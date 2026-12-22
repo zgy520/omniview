@@ -30,6 +30,8 @@ export interface TextSearchFilterBarProps {
   hitsTruncatedHint?: string;
   activeHitIdx: number;
   searchScanning: boolean;
+  /** LOG-15: inputs differ from the conditions behind the visible counts. */
+  resultsStale?: boolean;
   searchPartial?: boolean;
   searchTruncated?: boolean;
   resultsDrawerOpen: boolean;
@@ -102,6 +104,7 @@ export function TextSearchFilterBar({
   hitsTruncatedHint,
   activeHitIdx,
   searchScanning,
+  resultsStale = false,
   searchPartial = false,
   searchTruncated = false,
   resultsDrawerOpen,
@@ -156,6 +159,14 @@ export function TextSearchFilterBar({
         )
       : includeChips.length > 0 || excludeChips.length > 0;
 
+  // LOG-15: toolbar buttons hand focus back to the query input so typing
+  // keeps working after switching mode/level/toggles.
+  const focusSearchInput = () => searchInputRef.current?.focus();
+  const withFocus = (fn: () => void) => () => {
+    fn();
+    focusSearchInput();
+  };
+
   return (
     <>
       <div className="ov-searchbar" data-testid="text-search-filter-bar">
@@ -163,7 +174,7 @@ export function TextSearchFilterBar({
           <button
             type="button"
             data-testid="search-mode-find"
-            onClick={onSelectFindMode}
+            onClick={withFocus(onSelectFindMode)}
             className={`ov-seg-item ${searchMode === 'find' ? 'ov-seg-item-active' : ''}`}
           >
             {t('text_viewer.mode_find')}
@@ -171,7 +182,7 @@ export function TextSearchFilterBar({
           <button
             type="button"
             data-testid="search-mode-filter"
-            onClick={onSelectFilterMode}
+            onClick={withFocus(onSelectFilterMode)}
             className={`ov-seg-item ${searchMode === 'filter' ? 'ov-seg-item-active' : ''}`}
           >
             {t('text_viewer.mode_filter')}
@@ -184,6 +195,7 @@ export function TextSearchFilterBar({
             type="text"
             value={searchQuery}
             placeholder={t('text_viewer.search_placeholder')}
+            title={t('text_viewer.search_shortcut_hint')}
             onChange={(e) => onSearchQueryChange(e.target.value)}
             onKeyDown={onSearchInputKeyDown}
             className="ov-input pe-11"
@@ -194,7 +206,7 @@ export function TextSearchFilterBar({
               data-testid="search-query-clear"
               aria-label={t('text_viewer.search_clear_input')}
               title={t('text_viewer.search_clear_input')}
-              onClick={onClearSearchQuery}
+              onClick={withFocus(onClearSearchQuery)}
               className="absolute end-6 top-1/2 -translate-y-1/2 rounded px-1 text-xs leading-none text-[var(--ov-muted)] hover:bg-[var(--ov-accent-soft)] hover:text-[var(--ov-fg)]"
             >
               ×
@@ -254,7 +266,7 @@ export function TextSearchFilterBar({
           title={t('text_viewer.case_toggle')}
           aria-label={t('text_viewer.case_toggle')}
           aria-pressed={caseSensitive}
-          onClick={onToggleCaseSensitive}
+          onClick={withFocus(onToggleCaseSensitive)}
           className={`ov-btn-ghost font-mono ${caseSensitive ? 'ov-btn-ghost-active' : ''}`}
         >
           Aa
@@ -266,7 +278,7 @@ export function TextSearchFilterBar({
           title={t('text_viewer.regex_toggle')}
           aria-label={t('text_viewer.regex_toggle')}
           aria-pressed={useRegex}
-          onClick={onToggleUseRegex}
+          onClick={withFocus(onToggleUseRegex)}
           className={`ov-btn-ghost font-mono ${useRegex ? 'ov-btn-ghost-active' : ''}`}
         >
           .*
@@ -288,7 +300,7 @@ export function TextSearchFilterBar({
               data-testid="search-exclude-clear"
               aria-label={t('text_viewer.search_clear_input')}
               title={t('text_viewer.search_clear_input')}
-              onClick={onClearExcludeQuery}
+              onClick={withFocus(onClearExcludeQuery)}
               className="absolute end-1 top-1/2 -translate-y-1/2 rounded px-1 text-xs leading-none text-[var(--ov-muted)] hover:bg-[var(--ov-accent-soft)] hover:text-[var(--ov-fg)]"
             >
               ×
@@ -302,7 +314,7 @@ export function TextSearchFilterBar({
             data-testid="filter-add-exclude-btn"
             title={t('text_viewer.filter_chip_add')}
             aria-label={t('text_viewer.filter_chip_add')}
-            onClick={() => onCommitFilterChip('exclude', excludeQuery)}
+            onClick={() => { onCommitFilterChip('exclude', excludeQuery); focusSearchInput(); }}
             className="ov-btn-ghost px-1.5 font-mono text-xs font-semibold"
           >
             +
@@ -310,7 +322,12 @@ export function TextSearchFilterBar({
         )}
 
         {adaptiveCaps.showLevelFacets && (
-          <div className="flex items-center gap-1" data-testid="log-level-facets">
+          <div
+            className="flex items-center gap-1"
+            data-testid="log-level-facets"
+            data-filter-only={searchMode === 'find' || undefined}
+            title={searchMode === 'find' ? t('text_viewer.filter_only_hint') : undefined}
+          >
             {LEVEL_BUTTON_DEFS.filter((lvl) => adaptiveCaps.visibleLevels.includes(lvl.key)).map(
               (lvl) => {
                 const active = selectedLevels.includes(lvl.key);
@@ -322,11 +339,13 @@ export function TextSearchFilterBar({
                     key={lvl.key}
                     type="button"
                     data-testid={`level-facet-${lvl.key}`}
-                    onClick={() => onToggleLevel(lvl.key)}
+                    aria-pressed={active}
+                    title={searchMode === 'find' ? t('text_viewer.filter_only_hint') : undefined}
+                    onClick={withFocus(() => onToggleLevel(lvl.key))}
                     style={{ color: `var(${lvl.colorVar})` }}
                     className={`inline-flex h-6 items-center gap-1 rounded-full border px-2 font-mono text-[10px] font-semibold transition-colors ${
                       active
-                        ? 'border-[var(--ov-fg)] bg-[var(--ov-accent-soft)]'
+                        ? `border-[var(--ov-fg)] bg-[var(--ov-accent-soft)] ${searchMode === 'find' ? 'opacity-45' : ''}`
                         : 'border-[var(--ov-border)] bg-transparent opacity-80 hover:opacity-100'
                     }`}
                   >
@@ -343,12 +362,22 @@ export function TextSearchFilterBar({
           </div>
         )}
 
+        {searchMode === 'find' && (selectedLevels.length > 0 || selectedTimeRange) && (
+          <span
+            data-testid="find-filter-only-badge"
+            className="text-[11px] text-[var(--ov-muted)]"
+            title={t('text_viewer.filter_only_hint')}
+          >
+            {t('text_viewer.filter_only_hint')}
+          </span>
+        )}
+
         {searchMode === 'filter' && adaptiveCaps.showKeepStacks && (
           <button
             type="button"
             data-testid="filter-keep-stacks-toggle"
             title={t('text_viewer.filter_keep_stacks_title')}
-            onClick={onToggleIncludeStacks}
+            onClick={withFocus(onToggleIncludeStacks)}
             className={`ov-btn-ghost font-mono text-[11px] ${
               includeStackTraces ? 'ov-btn-ghost-active' : ''
             }`}
@@ -361,7 +390,7 @@ export function TextSearchFilterBar({
           <button
             type="button"
             data-testid="filter-clear-all-btn"
-            onClick={onClearAllFilters}
+            onClick={withFocus(onClearAllFilters)}
             className="ov-btn-ghost text-[11px] text-[var(--ov-muted)] hover:text-[var(--ov-fg)]"
           >
             {t('text_viewer.filter_clear_all')}
@@ -373,8 +402,10 @@ export function TextSearchFilterBar({
         ) : searchMode === 'filter' ? (
           <span
             data-testid="filter-match-count"
+            data-stale={resultsStale || undefined}
             role="status"
-            className="ov-num font-mono text-[11px] text-[var(--ov-muted)]"
+            title={t('text_viewer.filter_count_title')}
+            className={`ov-num font-mono text-[11px] text-[var(--ov-muted)] ${resultsStale ? 'opacity-50' : ''}`}
           >
             {t('text_viewer.filter_matches', {
               matched: new Intl.NumberFormat(i18n.language).format(
@@ -387,6 +418,13 @@ export function TextSearchFilterBar({
               ),
               total: formattedLineCount,
             })}
+            <span
+              data-testid={resultsStale ? 'results-stale-badge' : undefined}
+              aria-hidden={!resultsStale}
+              className={`ms-1 ${resultsStale ? '' : 'invisible'}`}
+            >
+              {t('text_viewer.results_stale')}
+            </span>
             {filterSummary?.scanning ? (
               <span data-testid="filter-scanning-badge" className="ms-1 opacity-80">
                 {t('text_viewer.search_results_scanning')}
@@ -419,6 +457,7 @@ export function TextSearchFilterBar({
             <button
               type="button"
               data-testid="search-results-count-trigger"
+              data-stale={resultsStale || undefined}
               title={
                 searchTruncated || searchHitsCount >= maxSearchHits
                   ? hitsTruncatedHint ?? t('text_viewer.search_hits_truncated_hint')
@@ -427,7 +466,7 @@ export function TextSearchFilterBar({
                     : undefined
               }
               onClick={onToggleResultsDrawer}
-              className="ov-num cursor-pointer rounded px-1 font-mono text-[11px] text-[var(--ov-muted)] hover:bg-[var(--ov-accent-soft)] hover:text-[var(--ov-fg)]"
+              className={`ov-num cursor-pointer rounded px-1 font-mono text-[11px] text-[var(--ov-muted)] hover:bg-[var(--ov-accent-soft)] hover:text-[var(--ov-fg)] ${resultsStale ? 'opacity-50' : ''}`}
             >
               {t('text_viewer.search_matches', {
                 count: searchHitsCount,
@@ -435,6 +474,13 @@ export function TextSearchFilterBar({
               })}
               {!searchScanning && (searchTruncated || searchHitsCount >= maxSearchHits) ? '+' : ''}
             </button>
+            <span
+              data-testid={resultsStale ? 'results-stale-badge' : undefined}
+              aria-hidden={!resultsStale}
+              className={`text-[11px] text-[var(--ov-muted)] ${resultsStale ? 'opacity-70' : 'invisible'}`}
+            >
+              {t('text_viewer.results_stale')}
+            </span>
             {searchPartial && (
               <span data-testid="search-partial-badge" className="text-[11px] text-[var(--ov-log-warn)]">
                 {t('text_viewer.long_line_partial_hint')}

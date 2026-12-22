@@ -10,6 +10,17 @@ import {
 import type { TextViewMode } from '../../types/text';
 import type { TextDocumentInfo, TextFilterSummary, TextTailPollResponse } from '../../types/engine';
 
+// LOG-15: poll fast while the file is changing, back off exponentially
+// (250ms -> 2s cap) while unchanged / hidden / erroring so an idle tail
+// does not burn four IPC round trips a second forever. Any append, a
+// resume, or the window becoming visible again polls immediately.
+export const TAIL_POLL_BASE_MS = 250;
+export const TAIL_POLL_MAX_MS = 2000;
+// Paused error counting reads in large chunks with merged state updates
+// and a total budget; beyond it the count stays a lower bound ("≥").
+export const TAIL_COUNT_CHUNK_LINES = 1024;
+export const TAIL_COUNT_BUDGET_LINES = 200_000;
+
 export interface TextTailActions {
   scrollToTailEnd: (rowCount: number) => void;
   loadViewport: (line: number, col: number) => Promise<void>;
@@ -22,7 +33,6 @@ export interface UseTextTailParams {
   activeRowCount: number;
   totalLines: number;
   visibleRows: number;
-  visibleRowsRef: React.RefObject<number>;
   isFilterActive: boolean;
   filterSummary: TextFilterSummary | null;
   needsScrollSyncRef: React.MutableRefObject<boolean>;
@@ -40,7 +50,6 @@ export function useTextTail({
   activeRowCount,
   totalLines,
   visibleRows,
-  visibleRowsRef,
   isFilterActive,
   filterSummary,
   needsScrollSyncRef,
@@ -57,6 +66,7 @@ export function useTextTail({
   const [pendingErrors, setPendingErrors] = useState(0);
   const [countIncomplete, setCountIncomplete] = useState(false);
   const pausedRange = useRef<{ start: number; cursor: number; end: number; busy: boolean } | null>(null);
+  const pollNowRef = useRef<(() => void) | null>(null);
 
   function resetCounts() {
     pausedRange.current = null;
@@ -69,19 +79,46 @@ export function useTextTail({
 
   async function countErrors(range: NonNullable<typeof pausedRange.current>) {
     if (range.busy || range.cursor >= range.end) return;
+    if (range.cursor - range.start >= TAIL_COUNT_BUDGET_LINES) {
+      // Budget exhausted: keep the known lower bound, shown with "≥".
+      setCountIncomplete(true);
+      return;
+    }
     range.busy = true;
     setCountIncomplete(true);
+    let unflushed = 0;
+    let sinceFlush = 0;
+    const flush = () => {
+      if (pausedRange.current !== range) return;
+      if (unflushed > 0) {
+        const delta = unflushed;
+        unflushed = 0;
+        setPendingErrors((n) => n + delta);
+      }
+      sinceFlush = 0;
+    };
     try {
       while (range.cursor < range.end) {
-        const count = Math.min(128, range.end - range.cursor);
+        const budgetLeft = TAIL_COUNT_BUDGET_LINES - (range.cursor - range.start);
+        if (budgetLeft <= 0) {
+          flush();
+          return; // countIncomplete stays true: the count is a lower bound.
+        }
+        const count = Math.min(TAIL_COUNT_CHUNK_LINES, range.end - range.cursor, budgetLeft);
         const { lines } = await engineClient.textReadViewport(docId, range.cursor, count, 0, 512);
-        if (pausedRange.current !== range || !lines.length || lines[0].line_number !== range.cursor) return;
-        const errors = lines.filter((line) => detectUiLogLevel(line.text) === 'error').length;
-        setPendingErrors((n) => n + errors);
+        if (pausedRange.current !== range || !lines.length || lines[0].line_number !== range.cursor) {
+          flush();
+          return;
+        }
+        unflushed += lines.filter((line) => detectUiLogLevel(line.text) === 'error').length;
         range.cursor += lines.length;
+        sinceFlush += lines.length;
+        if (sinceFlush >= TAIL_COUNT_CHUNK_LINES * 8) flush();
       }
+      flush();
       setCountIncomplete(false);
     } catch {
+      flush();
       // Keep the known lower bound and retry the same range on the next poll.
     } finally {
       range.busy = false;
@@ -95,6 +132,16 @@ export function useTextTail({
     pollErrorActiveRef.current = false;
     setTailEnabled(restoredEnabled);
     setTailPaused(false);
+    resetCounts();
+    setTailNotice(null);
+  }
+
+  // LOG-11: restore a saved Tail state after a trace/window round trip
+  // without jumping to the end or silently resuming a paused follow.
+  function restoreTailState(enabled: boolean, paused: boolean) {
+    pollErrorActiveRef.current = false;
+    setTailEnabled(enabled);
+    setTailPaused(enabled && paused);
     resetCounts();
     setTailNotice(null);
   }
@@ -117,6 +164,7 @@ export function useTextTail({
 
   function handleResumeTail() {
     setTailPaused(false);
+    pollNowRef.current?.();
     resetCounts();
     actionsRef.current.scrollToTailEnd(activeRowCount);
     if (isFilterActive) {
@@ -188,21 +236,13 @@ export function useTextTail({
         : t('text_viewer.tail_rotated_notice'));
       resetCounts();
       actionsRef.current.scrollToTailEnd(rowCount);
-      const start = Math.max(0, rowCount - visibleRowsRef.current);
-      if (isFilterActive) void actionsRef.current.loadFilteredViewport(start, 0);
-      else void actionsRef.current.loadViewport(start, 0);
       return;
     }
 
     if (tailPaused || window.getSelection()?.toString().trim()) return;
 
+    // Let the viewport effect read after React commits the new size/epoch.
     actionsRef.current.scrollToTailEnd(rowCount);
-    const nextStart = Math.max(0, rowCount - visibleRowsRef.current);
-    if (isFilterActive) {
-      void actionsRef.current.loadFilteredViewport(nextStart, 0);
-    } else {
-      void actionsRef.current.loadViewport(nextStart, 0);
-    }
   });
 
   const handlePollError = useEffectEvent((polledDocId: number) => {
@@ -220,27 +260,55 @@ export function useTextTail({
     });
     let active = true;
     let inFlight = false;
-    const timer = window.setInterval(() => {
-      if (inFlight) return;
+    let timer: number | null = null;
+    let delay = TAIL_POLL_BASE_MS;
+    const schedule = (ms: number) => {
+      if (!active) return;
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(poll, ms);
+    };
+    const poll = () => {
+      if (!active || inFlight) return;
       inFlight = true;
       void engineClient
         .textPollTail(docId)
         .then((resp) => {
-          if (active) {
-            applyPoll(docId, resp);
-            publishTextTailPoll(docId, resp, origin);
+          if (!active) return;
+          applyPoll(docId, resp);
+          publishTextTailPoll(docId, resp, origin);
+          const catchingUp = resp.kind === 'unchanged' && !(resp.indexing_complete ?? true);
+          if (resp.kind !== 'unchanged' || catchingUp) {
+            delay = TAIL_POLL_BASE_MS;
+          } else {
+            delay = Math.min(TAIL_POLL_MAX_MS, delay * 2);
           }
+          schedule(document.hidden ? TAIL_POLL_MAX_MS : delay);
         })
         .catch(() => {
-          if (active) handlePollError(docId);
+          if (!active) return;
+          handlePollError(docId);
+          delay = Math.min(TAIL_POLL_MAX_MS, delay * 2);
+          schedule(document.hidden ? TAIL_POLL_MAX_MS : delay);
         })
         .finally(() => {
           inFlight = false;
         });
-    }, 250);
+    };
+    pollNowRef.current = () => {
+      delay = TAIL_POLL_BASE_MS;
+      if (inFlight) return;
+      schedule(0);
+    };
+    const onVisibility = () => {
+      if (!document.hidden) pollNowRef.current?.();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    schedule(TAIL_POLL_BASE_MS);
     return () => {
       active = false;
-      window.clearInterval(timer);
+      if (timer !== null) window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+      if (pollNowRef.current) pollNowRef.current = null;
       unsubscribePoll();
       unregisterOwner();
     };
@@ -256,6 +324,7 @@ export function useTextTail({
     tailNotice,
     setTailNotice,
     resetTailForDocSwitch,
+    restoreTailState,
     handleToggleTail,
     handleResumeTail,
   };

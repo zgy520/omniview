@@ -1,0 +1,402 @@
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { I18nextProvider } from 'react-i18next';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { TextViewer } from '../components/TextViewer';
+import { initI18nWithManifest } from '../i18n';
+import { engineClient } from '../services/engineClient';
+import type { EngineEvent } from '../generated/core';
+import { useAppStore } from '../store/appStore';
+import type { DocOpenResponse } from '../types/engine';
+import type { TextFilterQuery } from '../types/text';
+
+const logTab: DocOpenResponse = {
+  doc_id: 501,
+  file_id: 'log-anchor',
+  uri: 'file:///D:/logs/anchor.log',
+  viewer_kind: 'text',
+  capabilities: {
+    read: true, search: true, outline: false, text_extract: true, edit: false, export: false,
+  },
+  metadata: { title: 'anchor.log', mime_or_ext: 'log', size_bytes: 64_000 },
+  fast_fingerprint: 'fp-log-anchor',
+  canonical_key: null,
+  identity_verified: false,
+  last_anchor: null,
+  zoom_scale: 1,
+  view_state: null,
+  open_ms: 3,
+};
+
+const TOTAL = 1000;
+
+function lineText(n: number): string {
+  const level = n % 10 === 0 ? 'ERROR' : n % 5 === 0 ? 'WARN' : 'INFO';
+  const trace = n === 300 || n === 100 || n === 500 ? ' trace_id=req-1' : '';
+  return `2026-12-04T10:00:00Z ${level} line-${n}${trace}`;
+}
+
+function slice(n: number) {
+  return {
+    line_number: n,
+    byte_offset: n * 64,
+    text: lineText(n),
+    truncated: false,
+    total_line_bytes: 64,
+  };
+}
+
+function matchedFor(payload: TextFilterQuery): number[] {
+  if (payload.correlation) return [100, 300, 500];
+  let lines = Array.from({ length: TOTAL }, (_, i) => i);
+  if (payload.levels.length > 0) {
+    lines = lines.filter((n) => {
+      const level = n % 10 === 0 ? 'error' : n % 5 === 0 ? 'warn' : 'info';
+      return payload.levels.includes(level);
+    });
+  }
+  if (payload.include) {
+    const needle = payload.include.toLowerCase();
+    lines = lines.filter((n) => lineText(n).toLowerCase().includes(needle));
+  }
+  if (payload.newest_first) lines = [...lines].reverse();
+  if (payload.recent_lines) lines = lines.slice(0, payload.recent_lines);
+  return lines;
+}
+
+async function renderAnchorLog() {
+  const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+  let emitEvent: ((evt: EngineEvent) => void) | undefined;
+  vi.spyOn(engineClient, 'onEngineEvent').mockImplementation(async (cb) => {
+    emitEvent = cb as typeof emitEvent;
+    return () => {};
+  });
+  vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+  vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
+  vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+  vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue({
+    encoding: 'UTF-8',
+    detected_encoding: 'UTF-8',
+    supported_encodings: ['UTF-8'],
+    total_lines: TOTAL,
+    indexing_complete: true,
+    is_markdown: false,
+    is_csv: false,
+    file_size: 64_000,
+  });
+  vi.spyOn(engineClient, 'textReadViewport').mockImplementation(async (_doc, start, count) => ({
+    start_line: start,
+    total_lines: TOTAL,
+    indexing_complete: true,
+    lines: Array.from(
+      { length: Math.min(count, Math.max(0, TOTAL - start)) },
+      (_, i) => slice(start + i),
+    ),
+  }));
+  let currentMatched: number[] = [];
+  const filterApplySpy = vi
+    .spyOn(engineClient, 'textFilterApply')
+    .mockImplementation(async (_doc, payload) => {
+      currentMatched = matchedFor(payload);
+      const active = Boolean(
+        payload.correlation || payload.include || payload.levels.length > 0 || payload.newest_first,
+      );
+      return {
+        active,
+        matched_lines: active ? currentMatched.length : 0,
+        scanned_lines: TOTAL,
+        level_counts: { error: 100, warn: 100, info: 800, debug: 0, other: 0 },
+        truncated: false,
+        attached_stack_lines: 0,
+        scanning: false,
+      };
+    });
+  vi.spyOn(engineClient, 'textReadFilteredViewport').mockImplementation(
+    async (_doc, start, count) => ({
+      start_index: start,
+      total_matched: currentMatched.length,
+      total_lines: TOTAL,
+      lines: currentMatched.slice(start, start + count).map(slice),
+    }),
+  );
+  vi.spyOn(engineClient, 'textSearch').mockImplementation(async (_doc, query, _cs, reqId) => {
+    const hits = Array.from({ length: TOTAL }, (_, i) => i)
+      .filter((n) => lineText(n).toLowerCase().includes(query.toLowerCase()))
+      .map((n) => ({
+        kind: 'text_byte_range' as const,
+        start_byte: n * 64,
+        end_byte: n * 64 + 5,
+        line_hint: n,
+      }));
+    emitEvent?.({
+      event: 'search_hit_batch',
+      request_id: reqId,
+      doc_id: logTab.doc_id,
+      anchors: hits,
+    });
+    emitEvent?.({
+      event: 'viewer_event',
+      viewer_kind: 'text',
+      topic: 'search_completed',
+      request_id: reqId,
+      doc_id: logTab.doc_id,
+      payload: {
+        total_hits: hits.length,
+        scanned_lines: TOTAL,
+        truncated: false,
+        partial: false,
+        cancelled: false,
+        completed: true,
+        failed: false,
+      },
+    });
+  });
+  vi.spyOn(engineClient, 'textPollTail').mockResolvedValue({
+    kind: 'unchanged',
+    total_lines: TOTAL,
+    added_lines: 0,
+    file_size: 64_000,
+    filtered_total_lines: null,
+    indexing_complete: true,
+  });
+  vi.spyOn(engineClient, 'textGetTimeHistogram').mockResolvedValue({
+    buckets: [0, 250, 500, 750].map((startLine, i) => ({
+      start_ms: i * 1000,
+      end_ms: (i + 1) * 1000,
+      label: `10:0${i}`,
+      total_count: 250,
+      error_count: 25,
+      warn_count: 25,
+      start_line: startLine,
+    })),
+    has_timestamps: true,
+    min_ms: 0,
+    max_ms: 4000,
+    total_lines: TOTAL,
+    filtered: false,
+    partial: false,
+  } as never);
+  render(
+    <I18nextProvider i18n={i18n}>
+      <TextViewer tab={logTab} />
+    </I18nextProvider>,
+  );
+  expect(await screen.findByTestId('log-line-0')).toBeInTheDocument();
+  return { filterApplySpy };
+}
+
+async function scrollUp(rows: number) {
+  for (let i = 0; i < rows; i += 1) {
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'ArrowUp' });
+    });
+  }
+}
+
+async function scrollDown(rows: number) {
+  for (let i = 0; i < rows; i += 1) {
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'ArrowDown' });
+    });
+  }
+}
+
+describe('LOG-11 position anchor round trips', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    useAppStore.setState({ tabs: [], activeDocId: null, viewerStates: {} });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('keeps the cached filtered row when a late End read resolves', async () => {
+    await renderAnchorLog();
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    fireEvent.click(await screen.findByTestId('level-facet-info'));
+    await screen.findByTestId('filter-match-count');
+    await scrollDown(1);
+    await waitFor(() => expect(screen.queryByTestId('log-line-1')).toBeNull());
+    expect(screen.getByTestId('log-line-2')).toBeVisible();
+    const spy = vi.mocked(engineClient.textReadFilteredViewport);
+    spy.mockClear();
+    const read = spy.getMockImplementation()!;
+    let release!: () => void;
+    spy.mockImplementationOnce((...args) => new Promise((resolve) => {
+      release = () => resolve(read(...args));
+    }));
+    fireEvent.keyDown(window, { ctrlKey: true, key: 'End' });
+    fireEvent.keyDown(window, { ctrlKey: true, key: 'Home' });
+    await scrollDown(1);
+    await act(async () => release());
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('log-line-2')).toBeVisible();
+    expect(screen.queryByTestId('log-line-999')).toBeNull();
+  });
+
+  it('keeps position across filter tweak and find/filter switches', async () => {
+    await renderAnchorLog();
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    const input = await screen.findByPlaceholderText('Find in document...');
+    // ERROR level facet activates the filter (100 matched, every 10 lines).
+    fireEvent.click(screen.getByTestId('level-facet-error'));
+    expect(await screen.findByTestId('filter-match-count')).toHaveTextContent('100 / 1,000');
+
+    // Scroll the filtered view to row 50 (source line 500).
+    await scrollDown(50);
+    expect(await screen.findByTestId('log-line-500')).toBeInTheDocument();
+
+    // Tweak conditions: add WARN. Nearest row at/after line 500 is line 500
+    // itself, not the top of the new result set.
+    fireEvent.click(screen.getByTestId('level-facet-warn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('filter-match-count')).toHaveTextContent('200 / 1,000');
+    });
+    expect(await screen.findByTestId('log-line-500')).toBeInTheDocument();
+    expect(screen.queryByTestId('log-line-0')).not.toBeInTheDocument();
+
+    // Typing a query in filter mode also keeps the anchor.
+    fireEvent.change(input, { target: { value: 'ERROR' } });
+    await waitFor(() => {
+      expect(screen.getByTestId('filter-match-count')).toHaveTextContent('100 / 1,000');
+    });
+    expect(await screen.findByTestId('log-line-500')).toBeInTheDocument();
+
+    // Switch to find: the hit nearest the anchor (line 500) is revealed.
+    fireEvent.click(screen.getByTestId('search-mode-find'));
+    await waitFor(() => {
+      expect(screen.getByTestId('search-results-count-trigger')).toHaveTextContent('51 / 100');
+    });
+    expect(await screen.findByTestId('log-line-500')).toBeInTheDocument();
+
+    // First Enter after the reveal steps to the next hit, not past it.
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => {
+      expect(screen.getByTestId('search-results-count-trigger')).toHaveTextContent('52 / 100');
+    });
+
+    // Back to filter: lands near line 510, not the top.
+    fireEvent.click(screen.getByTestId('search-mode-filter'));
+    await waitFor(() => {
+      expect(screen.getByTestId('filter-match-count')).toHaveTextContent('100 / 1,000');
+    });
+    expect(await screen.findByTestId('log-line-510')).toBeInTheDocument();
+    expect(screen.queryByTestId('log-line-0')).not.toBeInTheDocument();
+  });
+
+  it('clear-all keeps the anchor line instead of returning to the top (LOG-16)', async () => {
+    await renderAnchorLog();
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    await screen.findByPlaceholderText('Find in document...');
+    fireEvent.click(screen.getByTestId('level-facet-error'));
+    expect(await screen.findByTestId('filter-match-count')).toHaveTextContent('100 / 1,000');
+
+    // Filtered row 50 is source line 500.
+    await scrollDown(50);
+    expect(await screen.findByTestId('log-line-500')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('filter-clear-all-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('filter-match-count')).toHaveTextContent('1,000 / 1,000');
+    });
+    // Source view lands on the anchor line, not the top of the file.
+    expect(await screen.findByTestId('log-line-500')).toBeInTheDocument();
+    expect(screen.queryByTestId('log-line-0')).not.toBeInTheDocument();
+  });
+
+  it('reveals the first hit on Enter during debounce instead of skipping it', async () => {
+    await renderAnchorLog();
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    const input = await screen.findByPlaceholderText('Find in document...');
+    fireEvent.change(input, { target: { value: 'ERROR' } });
+    // Enter while the debounce is still pending: search runs and hit 1 shows.
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => {
+      expect(screen.getByTestId('search-results-count-trigger')).toHaveTextContent('1 / 100');
+    });
+    expect(await screen.findByTestId('log-line-0')).toBeInTheDocument();
+    // Next Enter steps to hit 2.
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => {
+      expect(screen.getByTestId('search-results-count-trigger')).toHaveTextContent('2 / 100');
+    });
+    expect(await screen.findByTestId('log-line-10')).toBeInTheDocument();
+  });
+
+  it('restores filter, drawer and paused Tail after a trace round trip', async () => {
+    await renderAnchorLog();
+    // Filter to ERROR and scroll to source line 300 (trace origin).
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    const input = await screen.findByPlaceholderText('Find in document...');
+    fireEvent.change(input, { target: { value: 'ERROR' } });
+    fireEvent.click(screen.getByTestId('level-facet-error'));
+    expect(await screen.findByTestId('filter-match-count')).toHaveTextContent('100 / 1,000');
+    await scrollDown(30);
+    expect(await screen.findByTestId('log-line-300')).toBeInTheDocument();
+
+    // Enable Tail (jumps to the filtered end), pause, scroll back to 300.
+    fireEvent.click(screen.getByTestId('tail-toggle-btn'));
+    expect(await screen.findByTestId('log-line-990')).toBeInTheDocument();
+    await scrollUp(69);
+    expect(await screen.findByTestId('log-line-300')).toBeInTheDocument();
+
+    // Inspect line 300 and start the trace.
+    fireEvent.doubleClick(screen.getByTestId('log-line-300'));
+    const drawer = await screen.findByTestId('log-inspector-drawer');
+    fireEvent.click(within(drawer).getByTestId('trace-trace_id'));
+    expect(await screen.findByTestId('log-trace-bar')).toBeInTheDocument();
+    expect(await screen.findByTestId('log-line-300')).toBeInTheDocument();
+
+    // Return: original ERROR filter, drawer and position come back.
+    fireEvent.click(screen.getByTestId('trace-return'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('log-trace-bar')).not.toBeInTheDocument();
+      expect(screen.getByTestId('filter-match-count')).toHaveTextContent('100 / 1,000');
+    });
+    expect(await screen.findByTestId('log-line-290')).toBeInTheDocument();
+    expect(await screen.findByTestId('log-inspector-drawer')).toBeInTheDocument();
+    // Tail is back on (paused state preserved, no jump to the end).
+    expect(screen.getByTestId('tail-toggle-btn')).toHaveClass('ov-btn-ghost-active');
+    expect(screen.queryByTestId('log-line-990')).not.toBeInTheDocument();
+  });
+
+  it('exiting a newest-first window returns to the original line and Tail state', async () => {
+    await renderAnchorLog();
+    // Tail on (jumps to end), pause, then go back to line 120.
+    fireEvent.click(screen.getByTestId('tail-toggle-btn'));
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'ArrowUp' });
+    });
+    fireEvent.keyDown(window, { key: 'g', ctrlKey: true });
+    const gotoInput = await screen.findByTestId('goto-input');
+    fireEvent.change(gotoInput, { target: { value: '121' } });
+    fireEvent.click(screen.getByTestId('goto-submit-btn'));
+    expect(await screen.findByTestId('log-line-120')).toBeInTheDocument();
+
+    // Open tools menu and enter the newest-first window.
+    fireEvent.click(screen.getByTestId('log-tools-menu-btn'));
+    const newest = await screen.findByTestId('log-newest');
+    fireEvent.click(newest);
+    expect(await screen.findByTestId('log-window-active')).toBeInTheDocument();
+    expect(await screen.findByTestId('log-line-999')).toBeInTheDocument();
+
+    // Exit: back at line 120 with Tail restored, not thrown to the oldest end.
+    fireEvent.click(screen.getByTestId('log-window-active'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('log-window-active')).not.toBeInTheDocument();
+    });
+    expect(await screen.findByTestId('log-line-120')).toBeInTheDocument();
+    expect(screen.getByTestId('tail-toggle-btn')).toHaveClass('ov-btn-ghost-active');
+  });
+
+  it('histogram plain click jumps to the bucket first line without filtering', async () => {
+    const { filterApplySpy } = await renderAnchorLog();
+    fireEvent.click(screen.getByTestId('log-tools-menu-btn'));
+    const histogramToggle = await screen.findByTestId('histogram-toggle-btn');
+    fireEvent.click(histogramToggle);
+    const bar = await screen.findByTestId('histogram-bar-2');
+    filterApplySpy.mockClear();
+    fireEvent.click(bar);
+    expect(await screen.findByTestId('log-line-500')).toBeInTheDocument();
+    expect(filterApplySpy).not.toHaveBeenCalled();
+  });
+});

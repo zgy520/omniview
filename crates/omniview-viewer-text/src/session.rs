@@ -188,9 +188,10 @@ pub struct TextViewerSession {
     scheduler: Option<Arc<WorkScheduler>>,
     /// Orders text by the rules of a language; the built-in order until the shell provides one.
     collation: Arc<CollationService>,
-    /// Cancel token of the current background index job, if any; a new job
-    /// (encoding switch, rotation) cancels the previous one.
-    index_cancel: Mutex<Option<CancelToken>>,
+    /// Current background index job: (token, storage identity, index
+    /// generation). A job for the same storage/generation is not restarted
+    /// by repeated polls; encoding switch/rotation cancels the previous.
+    index_cancel: Mutex<Option<(CancelToken, usize, u64)>>,
     /// Serializes poll_tail so concurrent polls cannot double-append.
     poll_lock: Mutex<()>,
     /// Object identity at last adoption, for rename-over detection in Tail.
@@ -198,6 +199,20 @@ pub struct TextViewerSession {
     /// Observation of the latest in-place adopted source version, taken once
     /// by the engine to advance its resource baseline/generation.
     adopted_observation: Mutex<Option<ResourceObservation>>,
+}
+
+impl Drop for TextViewerSession {
+    fn drop(&mut self) {
+        // Closing the document cancels the background index job.
+        if let Some((token, _, _)) = self
+            .index_cancel
+            .get_mut()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            token.cancel();
+        }
+    }
 }
 
 impl TextViewerSession {
@@ -387,40 +402,95 @@ impl TextViewerSession {
         )
     }
 
-    /// Schedules (or reschedules) background index completion, cancelling any
-    /// previous job; emits `index_completed` when the index reaches EOF.
+    /// Schedules background index completion for the current storage and
+    /// index generation. Repeated calls for the same storage/generation
+    /// (e.g. every tail poll while catching up) keep the running job, whose
+    /// target EOF follows appends. `index_completed` is emitted only when
+    /// the finishing job still matches the live storage/generation, so a
+    /// stale job never reports a superseded total.
     pub fn schedule_background_index(
         self: Arc<Self>,
         doc_id: u64,
         sink: Arc<dyn EventSink>,
         cancel: Option<CancelToken>,
     ) {
-        if self.info().indexing_complete {
+        let Some(large) = self.large_storage() else {
+            return;
+        };
+        if large.snapshot_stats().1 {
             return;
         }
-        let token = match cancel {
-            Some(token) => token,
-            None => {
-                let token = CancelToken::new();
-                let mut slot = self.index_cancel.lock().unwrap_or_else(|p| p.into_inner());
-                if let Some(previous) = slot.replace(token.clone()) {
-                    previous.cancel();
+        let storage_id = Arc::as_ptr(&large) as usize;
+        let generation = large.index_generation();
+        let content_rev = self.content_rev.load(Ordering::Acquire);
+        let token = CancelToken::new();
+        {
+            let mut slot = self.index_cancel.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some((existing, existing_storage, existing_generation)) = slot.as_ref() {
+                if *existing_storage == storage_id
+                    && *existing_generation == generation
+                    && !existing.is_cancelled()
+                {
+                    return;
                 }
-                token
             }
-        };
+            if let Some((previous, _, _)) = slot.replace((token.clone(), storage_id, generation)) {
+                previous.cancel();
+            }
+        }
         let sched = self.scheduler.clone();
         let cancel_for_sched = token.clone();
+        // Weak session: closing the document drops the session, which
+        // cancels this job instead of the job keeping the session alive.
+        let weak = Arc::downgrade(&self);
         let job = move || {
-            if let Ok((total_lines, true)) = self.complete_background_index(&token) {
-                sink.emit(EngineEvent::viewer_event(
-                    doc_id,
-                    "text",
-                    TextIndexCompleted::TOPIC,
-                    None,
-                    serde_json::to_value(TextIndexCompleted { total_lines })
-                        .expect("index event serialization"),
-                ));
+            // Scan without holding the storage lock; check the document
+            // cancel between bounded segments.
+            let result = loop {
+                if token.is_cancelled() || cancel.as_ref().is_some_and(CancelToken::is_cancelled) {
+                    break Ok((large.snapshot_stats().0, false));
+                }
+                match large.advance_index(&token, Some(VIEWPORT_ADVANCE_BYTES), None) {
+                    Ok((total, true)) => break Ok((total, true)),
+                    Ok(_) => continue,
+                    Err(err) => break Err(err),
+                }
+            };
+            let session = weak.upgrade();
+            // Clear our slot so a later poll can reschedule after failure.
+            if let Some(session) = &session {
+                let mut slot = session
+                    .index_cancel
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                if slot.as_ref().is_some_and(|(t, id, gen)| {
+                    *id == storage_id && *gen == generation && !t.is_cancelled()
+                }) {
+                    *slot = None;
+                }
+            }
+            if let Ok((total_lines, true)) = result {
+                let still_current = session.as_ref().is_some_and(|session| {
+                    session.large_storage().is_some_and(|current| {
+                        Arc::ptr_eq(&current, &large)
+                            && current.index_generation() == generation
+                            && current.snapshot_stats().1
+                            && current.snapshot_stats().0 == total_lines
+                    })
+                });
+                // content_rev may legitimately advance on appends the job
+                // itself indexed; storage+generation identity is the guard.
+                let _ = content_rev;
+                if still_current && !token.is_cancelled() {
+                    sink.emit(EngineEvent::viewer_event(
+                        doc_id,
+                        "text",
+                        TextIndexCompleted::TOPIC,
+                        None,
+                        serde_json::to_value(TextIndexCompleted { total_lines })
+                            .expect("index event serialization"),
+                    ));
+                }
             }
         };
         if let Some(s) = sched {
@@ -882,6 +952,7 @@ impl TextViewerSession {
         max_cols: usize,
     ) -> Result<TextViewportResponse, AppError> {
         let clamped_count = line_count.clamp(1, MAX_VIEWPORT_LINES);
+        let max_cols = crate::index::viewport_max_cols(clamped_count, max_cols);
         let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
         match &*storage {
             TextStorage::Small(small) => {
@@ -1010,20 +1081,35 @@ impl TextViewerSession {
     }
 
     pub fn complete_background_index(&self, cancel: &CancelToken) -> Result<(u64, bool), AppError> {
-        let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
-        match &*storage {
-            TextStorage::Small(small) => Ok((small.total_lines(), true)),
-            TextStorage::Large(large) => {
-                let total = large.complete_background_index(cancel)?;
-                let (_, complete, _) = large.snapshot_stats();
-                Ok((total, complete))
+        // Clone the storage Arc and release the read lock before scanning,
+        // so polls/encoding switches are not blocked behind a long index.
+        let large = {
+            let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
+            match &*storage {
+                TextStorage::Small(small) => return Ok((small.total_lines(), true)),
+                TextStorage::Large(large) => Arc::clone(large),
             }
+        };
+        let total = large.complete_background_index(cancel)?;
+        let (_, complete, _) = large.snapshot_stats();
+        Ok((total, complete))
+    }
+
+    fn cancel_background_index(&self) {
+        if let Some((token, _, _)) = self
+            .index_cancel
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            token.cancel();
         }
     }
 
     /// Marks the decoded content as changed. Call while holding the storage write lock, so a
     /// render that read the old content can never be cached under the new revision.
     fn content_changed(&self) {
+        self.cancel_background_index();
         self.content_rev.fetch_add(1, Ordering::AcqRel);
         *self.csv.lock().unwrap_or_else(|p| p.into_inner()) = None;
         *self.diff.lock().unwrap_or_else(|p| p.into_inner()) = None;
@@ -1687,9 +1773,13 @@ impl TextViewerSession {
         if omniview_core::observation_is_unsupported_snapshot(&obs) {
             return Ok(None);
         }
+        // Pure growth during the poll is not a replacement: same object and
+        // creation time with a size at or past the stat we adopted. A
+        // same-size observation must still match mtime exactly.
+        let pure_growth = obs.size_bytes.is_some_and(|size| size > stat.size_bytes);
         if !omniview_core::observation_is_live(&obs)
-            || obs.size_bytes != Some(stat.size_bytes)
-            || obs.modified_unix_nanos != stat.modified_unix_nanos
+            || obs.size_bytes.is_none_or(|size| size < stat.size_bytes)
+            || (!pure_growth && obs.modified_unix_nanos != stat.modified_unix_nanos)
             || obs.created_unix_nanos != stat.created_unix_nanos
             || &obs.object_identity != identity
         {
@@ -1752,34 +1842,68 @@ impl TextViewerSession {
         };
 
         if kind == TailPollKind::Unchanged {
-            // The file did not change, but a large index may still be catching up
-            // (encoding switch / rotation): advance one bounded segment and
-            // report newly indexed lines as appended so the UI keeps moving.
-            if let Some(large) = self.large_storage() {
-                let (old_total, complete, _) = large.snapshot_stats();
-                if !complete {
-                    let (total, _) = large.advance_index_bounded(TAIL_ADVANCE_BYTES, None)?;
-                    if total > old_total {
-                        // Index progress is not another file mutation. Restarting
-                        // the active filter here would starve a pending rescan.
-                        let info = self.info();
-                        return Ok(TextTailPollResponse {
-                            kind: TailPollKind::Appended,
-                            total_lines: info.total_lines,
-                            added_lines: total - old_total,
-                            file_size: info.file_size,
-                            filtered_total_lines: self.current_filtered_total(),
-                            indexing_complete: info.indexing_complete,
-                        });
-                    }
-                }
-            }
+            // Index catch-up is background work (rescheduled by the invoke
+            // layer when indexing is incomplete); a poll never synchronously
+            // scans a bounded segment just to report progress.
             return Ok(self.unchanged_tail_response());
+        }
+
+        let previous = self.info();
+
+        // Pure append to a large file: adopt in place, keeping checkpoints,
+        // cached chunks and filter state. Advance the index only by the
+        // appended segment (capped), never by a fixed 16 MiB window; the
+        // background job covers any remainder. Any verification doubt falls
+        // through to the full-reset candidate path below as a rotation.
+        if kind == TailPollKind::Appended
+            && new_stat.size_bytes > prev_size
+            && new_stat.size_bytes >= SMALL_FILE_THRESHOLD
+        {
+            if let Some(large) = self.large_storage() {
+                let scanned_before = large.snapshot_progress().2;
+                if large.adopt_append(new_stat.size_bytes).is_ok() {
+                    let budget = new_stat
+                        .size_bytes
+                        .saturating_sub(scanned_before)
+                        .min(TAIL_ADVANCE_BYTES);
+                    // A further append during advancement leaves the index
+                    // incomplete for the background job; it is not a poll
+                    // failure and must not discard the adopted prefix.
+                    let _ = large.advance_index_bounded(budget, None);
+                    let observation = self
+                        .verified_tail_observation(new_stat, &current_identity)
+                        .ok()
+                        .flatten();
+                    {
+                        let _storage = self.storage.write().unwrap_or_else(|p| p.into_inner());
+                        self.content_appended(prev_size);
+                        *self.last_stat.lock().unwrap_or_else(|p| p.into_inner()) = Some(new_stat);
+                        *self.last_identity.lock().unwrap_or_else(|p| p.into_inner()) =
+                            current_identity;
+                        *self
+                            .adopted_observation
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner()) = observation;
+                    }
+                    if let Some(ext) = &self.insights {
+                        ext.on_tail_appended(self, previous.total_lines)?;
+                    }
+                    let info = self.info();
+                    return Ok(TextTailPollResponse {
+                        kind,
+                        total_lines: info.total_lines,
+                        added_lines: info.total_lines.saturating_sub(previous.total_lines),
+                        file_size: info.file_size,
+                        filtered_total_lines: self.current_filtered_total(),
+                        indexing_complete: info.indexing_complete,
+                    });
+                }
+                kind = TailPollKind::Rotated;
+            }
         }
 
         // Prepare the entire candidate before touching the active view. Equal
         // tail bytes do not prove that the preceding lines still match.
-        let previous = self.info();
         let candidate = if new_stat.size_bytes < SMALL_FILE_THRESHOLD {
             let (reader, opened) = self
                 .handle
@@ -2212,6 +2336,22 @@ impl TextSessionBridge for TextViewerSession {
                 } else {
                     Ok(total)
                 }
+            }
+        }
+    }
+
+    fn ensure_total_lines_cancellable(
+        &self,
+        cancel: &CancelToken,
+        budget_bytes: u64,
+    ) -> Result<u64, AppError> {
+        let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
+        match &*storage {
+            TextStorage::Small(small) => Ok(small.total_lines()),
+            TextStorage::Large(large) => {
+                let large = Arc::clone(large);
+                drop(storage);
+                Ok(large.advance_index(cancel, Some(budget_bytes), None)?.0)
             }
         }
     }
@@ -2754,6 +2894,95 @@ mod tests {
                     .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                     .map(|d| d.as_nanos()),
             }))
+        }
+    }
+
+    /// Dynamic file handle with live guarded observations (identity from
+    /// inode where available), mirroring the engine's observed local file.
+    struct GuardedFileHandle {
+        uri: ResourceUri,
+        path: std::path::PathBuf,
+    }
+
+    impl GuardedFileHandle {
+        fn observation(&self) -> Result<omniview_core::ResourceObservation, AppError> {
+            let meta = fs::metadata(&self.path).map_err(|e| AppError::internal(e.to_string()))?;
+            #[cfg(unix)]
+            let key = {
+                use std::os::unix::fs::MetadataExt;
+                meta.ino().to_le_bytes().to_vec()
+            };
+            #[cfg(not(unix))]
+            let key = meta
+                .created()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos().to_le_bytes().to_vec())
+                .unwrap_or_default();
+            Ok(omniview_core::ResourceObservation {
+                scope: omniview_core::ObservationScope::OpenedObject,
+                availability: omniview_core::ResourceAvailability::Available,
+                read_access: omniview_core::ResourceAvailability::Available,
+                size_bytes: Some(meta.len()),
+                modified_unix_nanos: meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos()),
+                created_unix_nanos: meta
+                    .created()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos()),
+                object_identity: Some(omniview_core::ObjectIdentity {
+                    scope: "test-inode".into(),
+                    key,
+                }),
+                source_revision: None,
+                capabilities: omniview_core::ResourceStatusCapabilities {
+                    live_stat: true,
+                    immutable_snapshot: false,
+                    bounded_sampling: true,
+                    object_identity: true,
+                    source_revision: false,
+                },
+            })
+        }
+    }
+
+    impl ResourceHandle for GuardedFileHandle {
+        fn uri(&self) -> &ResourceUri {
+            &self.uri
+        }
+        fn try_local_path(&self) -> Option<&Path> {
+            Some(&self.path)
+        }
+        fn size_bytes(&self) -> Option<u64> {
+            fs::metadata(&self.path).ok().map(|m| m.len())
+        }
+        fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+            Ok(Box::new(
+                fs::File::open(&self.path).map_err(|e| AppError::internal(e.to_string()))?,
+            ))
+        }
+        fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+            Ok(Box::new(
+                fs::File::open(&self.path).map_err(|e| AppError::internal(e.to_string()))?,
+            ))
+        }
+        fn live_stat(&self) -> Result<Option<LiveResourceStat>, AppError> {
+            let obs = self.observation()?;
+            Ok(Some(LiveResourceStat {
+                size_bytes: obs.size_bytes.unwrap_or_default(),
+                modified_unix_nanos: obs.modified_unix_nanos,
+                created_unix_nanos: obs.created_unix_nanos,
+            }))
+        }
+        fn observe_status(
+            &self,
+            _cancel: &CancelToken,
+        ) -> Result<omniview_core::ResourceObservation, AppError> {
+            self.observation()
         }
     }
 
@@ -3327,6 +3556,294 @@ mod tests {
 
         drop(session);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn large_tail_append_is_incremental_and_middle_rewrite_rotates() {
+        use std::io::{Seek, SeekFrom, Write as _};
+        let dir = std::env::temp_dir().join(format!(
+            "omniview_large_tail_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("large.log");
+        let row = b"2026-12-21T10:00:00Z INFO heartbeat 012345678901234567890123456789\n";
+        fs::write(&path, row.repeat(100_000)).unwrap();
+        let uri = ResourceUri::parse(&format!(
+            "file:///{}",
+            path.to_string_lossy()
+                .replace('\\', "/")
+                .trim_start_matches('/')
+        ))
+        .unwrap();
+        let session = TextViewerSession::open(
+            Arc::new(DynamicFileHandle {
+                uri,
+                path: path.clone(),
+            }),
+            "log",
+        )
+        .expect("session");
+        let (total, complete) = session
+            .complete_background_index(&CancelToken::new())
+            .unwrap();
+        assert!(complete && total == 100_000);
+        let generation = session.large_storage().unwrap().index_generation();
+
+        // Repeated pure appends keep the index and report exact added lines.
+        for n in 1..=3u64 {
+            let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
+            writeln!(f, "2026-12-21T10:00:0{n}Z ERROR appended-{n}").unwrap();
+            drop(f);
+            let poll = session.poll_tail().unwrap();
+            assert_eq!(poll.kind, TailPollKind::Appended);
+            assert_eq!(poll.total_lines, 100_000 + n);
+            assert_eq!(poll.added_lines, 1);
+            assert!(poll.indexing_complete);
+            assert_eq!(
+                session.large_storage().unwrap().index_generation(),
+                generation,
+                "pure append must not restart the index"
+            );
+        }
+        let tail = session.read_viewport(100_002, 1, 0, 256).unwrap();
+        assert!(tail.lines[0].text.contains("appended-3"));
+
+        // Growth that also rewrites the sampled middle is a rotation, never
+        // a silent incremental adoption of mixed content.
+        let size = fs::metadata(&path).unwrap().len();
+        let mut f = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        f.seek(SeekFrom::Start(size / 2)).unwrap();
+        f.write_all(b"REWRITTEN-MIDDLE").unwrap();
+        drop(f);
+        let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(f, "2026-12-21T10:00:09Z ERROR after-rewrite").unwrap();
+        drop(f);
+        let poll = session.poll_tail().unwrap();
+        assert_eq!(poll.kind, TailPollKind::Rotated);
+
+        drop(session);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn large_tail_classification_matrix_guarded() {
+        use std::io::{Seek, SeekFrom, Write as _};
+        let dir = std::env::temp_dir().join(format!(
+            "omniview_large_matrix_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("matrix.log");
+        let row = b"2026-12-21T10:00:00Z INFO heartbeat 012345678901234567890123456789\n";
+        fs::write(&path, row.repeat(100_000)).unwrap();
+        let uri = ResourceUri::parse(&format!(
+            "file:///{}",
+            path.to_string_lossy()
+                .replace('\\', "/")
+                .trim_start_matches('/')
+        ))
+        .unwrap();
+        let session = TextViewerSession::open(
+            Arc::new(GuardedFileHandle {
+                uri,
+                path: path.clone(),
+            }),
+            "log",
+        )
+        .expect("session");
+        session
+            .complete_background_index(&CancelToken::new())
+            .unwrap();
+
+        // Pure growth racing reads: baseline verification allows it, and the
+        // next poll adopts incrementally.
+        let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(f, "2026-12-21T10:00:01Z ERROR grown").unwrap();
+        drop(f);
+        session
+            .large_storage()
+            .unwrap()
+            .verify_current_baseline()
+            .expect("pure growth must verify");
+        let poll = session.poll_tail().unwrap();
+        assert_eq!(poll.kind, TailPollKind::Appended);
+        assert_eq!(poll.added_lines, 1);
+
+        // Growth plus a sampled middle rewrite: verification fails closed
+        // and the poll resets as a rotation.
+        let size = fs::metadata(&path).unwrap().len();
+        let mut f = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        f.seek(SeekFrom::Start(size / 2)).unwrap();
+        f.write_all(b"REWRITTEN-MIDDLE").unwrap();
+        drop(f);
+        let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(f, "2026-12-21T10:00:02Z ERROR mixed").unwrap();
+        drop(f);
+        assert!(session
+            .large_storage()
+            .unwrap()
+            .verify_current_baseline()
+            .is_err());
+        assert_eq!(session.poll_tail().unwrap().kind, TailPollKind::Rotated);
+        session
+            .complete_background_index(&CancelToken::new())
+            .unwrap();
+
+        // Same-size rewrite is a rotation.
+        let size = fs::metadata(&path).unwrap().len();
+        let mut f = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        f.seek(SeekFrom::Start(size / 4)).unwrap();
+        f.write_all(b"SAME-SIZE-REWRITE").unwrap();
+        f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(2))
+            .unwrap();
+        drop(f);
+        assert_eq!(session.poll_tail().unwrap().kind, TailPollKind::Rotated);
+        session
+            .complete_background_index(&CancelToken::new())
+            .unwrap();
+
+        // Rotation (rename-over) followed by appends is a rotation, and the
+        // new content is what gets served.
+        let replacement = dir.join("matrix.log.new");
+        fs::write(&replacement, row.repeat(100_000)).unwrap();
+        let mut f = fs::OpenOptions::new()
+            .append(true)
+            .open(&replacement)
+            .unwrap();
+        writeln!(f, "2026-12-21T10:00:03Z ERROR rotated-file").unwrap();
+        drop(f);
+        fs::rename(&replacement, &path).unwrap();
+        let poll = session.poll_tail().unwrap();
+        assert_eq!(poll.kind, TailPollKind::Rotated);
+        session
+            .complete_background_index(&CancelToken::new())
+            .unwrap();
+        let info = session.info();
+        let tail = session
+            .read_viewport(info.total_lines - 1, 1, 0, 256)
+            .unwrap();
+        assert!(tail.lines[0].text.contains("rotated-file"));
+
+        // Truncation resets.
+        let f = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        f.set_len(size / 2).unwrap();
+        drop(f);
+        assert_eq!(session.poll_tail().unwrap().kind, TailPollKind::Truncated);
+
+        drop(session);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn background_index_dedupes_suppresses_stale_and_cancels_on_close() {
+        fn large_session(rows: usize, tag: &str) -> (Arc<TextViewerSession>, std::path::PathBuf) {
+            let dir = std::env::temp_dir().join(format!(
+                "omniview_bg_index_{}_{}_{}",
+                tag,
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("bg.log");
+            let row = b"2026-12-21T10:00:00Z INFO heartbeat 012345678901234567890123456789\n";
+            fs::write(&path, row.repeat(rows)).unwrap();
+            let uri = ResourceUri::parse(&format!(
+                "file:///{}",
+                path.to_string_lossy()
+                    .replace('\\', "/")
+                    .trim_start_matches('/')
+            ))
+            .unwrap();
+            let session = TextViewerSession::open(
+                Arc::new(DynamicFileHandle {
+                    uri,
+                    path: path.clone(),
+                }),
+                "log",
+            )
+            .unwrap();
+            (Arc::new(session), dir)
+        }
+        fn wait_events(sink: &SinkCollector, want: usize) -> usize {
+            for _ in 0..100 {
+                let n = sink.0.lock().unwrap().len();
+                if n >= want {
+                    return n;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            sink.0.lock().unwrap().len()
+        }
+
+        // Repeated scheduling for the same generation emits exactly once.
+        let (session, dir) = large_session(200_000, "dedupe");
+        let sink = Arc::new(SinkCollector(Mutex::new(Vec::new())));
+        for _ in 0..3 {
+            Arc::clone(&session).schedule_background_index(
+                1,
+                Arc::clone(&sink) as Arc<dyn EventSink>,
+                None,
+            );
+        }
+        assert_eq!(wait_events(&sink, 1), 1);
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let events = sink.0.lock().unwrap();
+        assert_eq!(events.len(), 1, "duplicate schedule must not re-emit");
+        assert!(format!("{:?}", events[0]).contains("200000"));
+        drop(events);
+        drop(session);
+        let _ = fs::remove_dir_all(&dir);
+
+        // Encoding switch supersedes the running job: only the new
+        // generation's completion is emitted.
+        let (session, dir) = large_session(400_000, "stale");
+        let sink = Arc::new(SinkCollector(Mutex::new(Vec::new())));
+        Arc::clone(&session).schedule_background_index(
+            2,
+            Arc::clone(&sink) as Arc<dyn EventSink>,
+            None,
+        );
+        session.set_encoding("UTF-8").unwrap();
+        Arc::clone(&session).schedule_background_index(
+            2,
+            Arc::clone(&sink) as Arc<dyn EventSink>,
+            None,
+        );
+        assert_eq!(wait_events(&sink, 1), 1);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert_eq!(
+            sink.0.lock().unwrap().len(),
+            1,
+            "stale generation must not emit index_completed"
+        );
+        drop(session);
+        let _ = fs::remove_dir_all(&dir);
+
+        // Closing the document (dropping the session) cancels the job and
+        // no completion event is emitted.
+        let (session, dir) = large_session(400_000, "close");
+        let sink = Arc::new(SinkCollector(Mutex::new(Vec::new())));
+        Arc::clone(&session).schedule_background_index(
+            3,
+            Arc::clone(&sink) as Arc<dyn EventSink>,
+            None,
+        );
+        drop(session);
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        assert_eq!(sink.0.lock().unwrap().len(), 0);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

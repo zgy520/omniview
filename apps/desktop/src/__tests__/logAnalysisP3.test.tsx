@@ -386,7 +386,10 @@ describe('Slice P3: Stack-preserving filter, streaming results drawer, debounce 
     filterSpy.mockClear();
     fireEvent.click(screen.getByTestId('filter-clear-all-btn'));
 
-    expect(await screen.findByText(/INFO line-0/)).toBeInTheDocument();
+    // LOG-16: clear-all keeps the anchor (filtered row was source line 9),
+    // it no longer returns to the top of the file.
+    expect(await screen.findByText(/INFO line-9/)).toBeInTheDocument();
+    expect(screen.queryByText(/INFO line-0/)).not.toBeInTheDocument();
     expect(filterSpy).toHaveBeenCalledWith(
       logTab.doc_id,
       {
@@ -406,7 +409,8 @@ describe('Slice P3: Stack-preserving filter, streaming results drawer, debounce 
 
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByTestId('text-search-filter-bar')).not.toBeInTheDocument();
-    expect(await screen.findByText(/INFO line-0/)).toBeInTheDocument();
+    // Escape/close shares the clear-all anchor semantics (LOG-16).
+    expect(await screen.findByText(/INFO line-9/)).toBeInTheDocument();
   });
 
   it.each([false, true])('distinguishes zero matches from an incomplete filter (partial=%s)', async (partial) => {

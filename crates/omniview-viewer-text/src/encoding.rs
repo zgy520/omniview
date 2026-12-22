@@ -278,6 +278,20 @@ pub fn decode_bytes_cow_with_errors<'a>(
             return (std::borrow::Cow::Borrowed(utf8), false);
         }
     }
+    // Pure-ASCII lines in ASCII-compatible encodings decode to themselves;
+    // borrow instead of allocating per line (LOG-14). UTF-16 and the
+    // stateful ISO-2022-JP are excluded.
+    if enc != encoding_rs::UTF_16LE
+        && enc != encoding_rs::UTF_16BE
+        && enc != encoding_rs::ISO_2022_JP
+        && sliced.is_ascii()
+    {
+        // ASCII is valid UTF-8.
+        return (
+            std::borrow::Cow::Borrowed(std::str::from_utf8(sliced).unwrap_or("")),
+            false,
+        );
+    }
 
     let (decoded, had_errors) = enc.decode_without_bom_handling(sliced);
     (decoded, had_errors)
@@ -885,13 +899,9 @@ where
         let mut i = 0usize;
         let mut stopped = false;
 
-        while i + 1 < chunk.len() {
-            let is_nl = if is_be {
-                chunk[i] == 0 && chunk[i + 1] == b'\n'
-            } else {
-                chunk[i] == b'\n' && chunk[i + 1] == 0
-            };
-            if is_nl {
+        while let Some(nl_unit) = find_utf16_newline(chunk, is_be, i, 0) {
+            i = nl_unit;
+            {
                 let next_off = file_offset + (i + 2 - start_idx) as u64;
                 if line_capped {
                     let flow = on_segment(LineSegment {
@@ -1037,7 +1047,6 @@ where
                 }
                 continue;
             }
-            i += 2;
         }
         if stopped {
             break;
@@ -1133,6 +1142,46 @@ where
     }
 
     Ok((file_offset, reached_eof))
+}
+
+/// First UTF-16 newline unit at or after `start` (unit-aligned), found via
+/// memchr on the 0x0A byte with parity + pair validation (LOG-14) instead
+/// of stepping every unit. A 0x0A byte inside another unit (wrong parity
+/// or non-zero partner) is not a newline.
+pub(crate) fn find_utf16_newline(
+    bytes: &[u8],
+    is_be: bool,
+    start: usize,
+    align: usize,
+) -> Option<usize> {
+    let mut pos = start;
+    while pos + 1 < bytes.len() {
+        let rel = memchr::memchr(b'\n', &bytes[pos..])?;
+        let at = pos + rel;
+        // Unit start holding this 0x0A: LE low byte at even offset, BE high
+        // byte at odd offset (relative to the aligned buffer start).
+        let unit = if is_be {
+            if at % 2 == (align + 1) % 2 && at >= 1 {
+                at - 1
+            } else {
+                usize::MAX
+            }
+        } else if at % 2 == align % 2 {
+            at
+        } else {
+            usize::MAX
+        };
+        if unit != usize::MAX
+            && unit >= start
+            && unit + 1 < bytes.len()
+            && bytes[unit + usize::from(is_be)] == b'\n'
+            && bytes[unit + usize::from(!is_be)] == 0
+        {
+            return Some(unit);
+        }
+        pos = at + 1;
+    }
+    None
 }
 
 #[inline]
@@ -1404,5 +1453,74 @@ mod tests {
         )
         .unwrap();
         assert_eq!(last_count0, 1);
+    }
+
+    #[test]
+    fn utf16_stream_survives_odd_short_reads() {
+        // LOG-14: a reader returning 1 or 3 bytes at a time must not
+        // misalign UTF-16 units (pending-byte carry + parity check).
+        struct ShortReader<'a> {
+            data: &'a [u8],
+            pos: usize,
+            step: usize,
+        }
+        impl Read for ShortReader<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let n = self.step.min(buf.len()).min(self.data.len() - self.pos);
+                buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+                self.pos += n;
+                Ok(n)
+            }
+        }
+        for (label, be) in [("UTF-16LE", false), ("UTF-16BE", true)] {
+            let text = "第一行 ERROR\nsecond \u{10a} line\r\n末行";
+            let mut raw = Vec::new();
+            for unit in text.encode_utf16() {
+                raw.extend_from_slice(&if be {
+                    unit.to_be_bytes()
+                } else {
+                    unit.to_le_bytes()
+                });
+            }
+            for step in [1usize, 3, 7] {
+                let mut reader = ShortReader {
+                    data: &raw,
+                    pos: 0,
+                    step,
+                };
+                let mut lines = Vec::new();
+                stream_utf16_lines(
+                    &mut reader,
+                    label,
+                    0,
+                    None,
+                    64 * 1024,
+                    0,
+                    &CancelToken::new(),
+                    &mut |seg: LineSegment<'_>| {
+                        if seg.is_last {
+                            lines.push(seg.text.into_owned());
+                        }
+                        Ok(std::ops::ControlFlow::Continue(()))
+                    },
+                )
+                .unwrap();
+                assert_eq!(
+                    lines,
+                    vec!["第一行 ERROR", "second \u{10a} line", "末行"],
+                    "{label} step {step}"
+                );
+            }
+        }
+        // 0x0A inside another unit is not a newline.
+        assert_eq!(
+            find_utf16_newline(&[0x0a, 0x01, 0x0a, 0x00], false, 0, 0),
+            Some(2)
+        );
+        assert_eq!(
+            find_utf16_newline(&[0x01, 0x0a, 0x00, 0x0a], true, 0, 0),
+            Some(2)
+        );
+        assert_eq!(find_utf16_newline(&[0x0a, 0x01], false, 0, 0), None);
     }
 }

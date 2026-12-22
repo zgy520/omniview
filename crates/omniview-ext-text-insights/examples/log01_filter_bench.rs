@@ -253,6 +253,7 @@ fn main() {
                     start_byte: 0,
                     start_line_number: 0,
                     initial_stack_state: StackFollowState::default(),
+                    initial_pending: None,
                     budget: FilterScanBudget::UNBOUNDED,
                 },
                 &CancelToken::new(),

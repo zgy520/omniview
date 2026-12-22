@@ -10,11 +10,15 @@ use omniview_core::{
 };
 use std::io::{Read, SeekFrom};
 use std::ops::ControlFlow;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const MAX_LINE_SCAN_BYTES: usize = 64 * 1024;
-const MAX_REGEX_LINE_BYTES: usize = 4 * 1024 * 1024;
+/// Regex window for over-long lines. 512 KiB keeps cancellation and quota
+/// checks responsive on multi-MB single lines (LOG-13); matches crossing a
+/// window beyond the overlap are reported `partial`, as before.
+const MAX_REGEX_LINE_BYTES: usize = 512 * 1024;
 /// Overlap between regex scan windows of an over-long line. Matches longer than
 /// this (or anchored across a window boundary) can still be missed, which is why
 /// windowed lines are reported as `partial` instead of silently complete.
@@ -27,6 +31,11 @@ const PARALLEL_SEARCH_MIN_BYTES: u64 = 16 * 1024 * 1024;
 const PARALLEL_INITIAL_SHARD_BYTES: u64 = 256 * 1024;
 const PARALLEL_SHARD_BYTES: u64 = 4 * 1024 * 1024;
 const PARALLEL_MAX_WORKERS: usize = 8;
+/// Serial newline-alignment budget per shard boundary (LOG-13). A line
+/// longer than this makes alignment itself a serial prescan of the line;
+/// the wave then degrades to sequential scanning of the remainder, which
+/// emits the first hit immediately instead of after alignment + shard scan.
+const PARALLEL_ALIGN_BUDGET_BYTES: u64 = 1024 * 1024;
 
 /// Streams confirmed search anchors to `EventSink`:
 /// - The very first confirmed hit flushes immediately (0-batch latency for sparse queries).
@@ -641,9 +650,15 @@ fn map_utf8_offsets_to_raw(
     let mut out = Vec::with_capacity(targets.len());
     let mut next = 0usize;
     let mut decoder = enc.new_decoder_without_bom_handling();
+    // Lagging twin kept at the current batch start (Decoder is not Clone):
+    // batches are decoded twice in bulk, still far cheaper than per-byte
+    // calls, and only the batch containing a target is replayed
+    // byte-by-byte on the twin to pinpoint its raw offset (LOG-14).
+    let mut lag = enc.new_decoder_without_bom_handling();
     let mut decoded = String::new();
     let mut cumulative = 0usize;
-    for i in 0..raw.len() {
+    let mut i = 0usize;
+    while i < raw.len() {
         while next < targets.len() && targets[next] <= cumulative {
             out.push(i + bom);
             next += 1;
@@ -651,10 +666,34 @@ fn map_utf8_offsets_to_raw(
         if next >= targets.len() {
             return out;
         }
+        let chunk_end = (i + 4096).min(raw.len());
         decoded.clear();
-        decoded.reserve(8);
-        let _ = decoder.decode_to_string(&raw[i..i + 1], &mut decoded, false);
-        cumulative += decoded.len();
+        // decode_to_string only writes into spare capacity.
+        if let Some(max) = decoder.max_utf8_buffer_length(chunk_end - i) {
+            decoded.reserve(max);
+        }
+        let _ = decoder.decode_to_string(&raw[i..chunk_end], &mut decoded, false);
+        if cumulative + decoded.len() < targets[next] {
+            cumulative += decoded.len();
+            decoded.clear();
+            let _ = lag.decode_to_string(&raw[i..chunk_end], &mut decoded, false);
+            i = chunk_end;
+            continue;
+        }
+        for j in i..chunk_end {
+            while next < targets.len() && targets[next] <= cumulative {
+                out.push(j + bom);
+                next += 1;
+            }
+            if next >= targets.len() {
+                return out;
+            }
+            decoded.clear();
+            decoded.reserve(8);
+            let _ = lag.decode_to_string(&raw[j..j + 1], &mut decoded, false);
+            cumulative += decoded.len();
+        }
+        i = chunk_end;
     }
     while next < targets.len() {
         out.push(raw.len() + bom);
@@ -710,36 +749,59 @@ pub fn search_small_buffer(
     let mut emitter = HitBatchEmitter::new(sink, params.doc_id, params.request_id);
 
     // One decoded line: collect its anchors (capped), update the outcome.
+    // LOG-14 raw pre-screen: non-UTF-8 lines that provably cannot match
+    // skip decoding entirely (ISO-2022-JP is stateful, excluded).
+    let prescreen_utf16_be = if enc == encoding_rs::UTF_16LE {
+        Some(Some(false))
+    } else if enc == encoding_rs::UTF_16BE {
+        Some(Some(true))
+    } else if enc == encoding_rs::UTF_8 || enc == encoding_rs::ISO_2022_JP {
+        None
+    } else {
+        Some(None)
+    };
     macro_rules! scan_line {
         ($raw_line:expr, $line_start:expr, $line_idx:expr) => {{
-            let (clean, had_errors) = decode_bytes_cow_with_errors($raw_line, enc, false);
-            if had_errors {
-                outcome.partial = true;
-            }
-            let hits = compiled.find_line_hits(clean.as_ref());
-            let anchors = anchors_for_hits(
-                $raw_line,
-                &hits,
-                enc,
-                had_errors,
-                false,
-                $line_start as u64,
-                $line_idx,
-            );
-            for anchor in anchors {
+            if prescreen_utf16_be.is_some_and(|be| !compiled.raw_may_match($raw_line, be)) {
+                outcome.scanned_lines += 1;
+                if outcome.scanned_lines.is_multiple_of(PROGRESS_EVERY_LINES) {
+                    emit_search_progress(sink, params, &outcome, false);
+                }
+            } else {
+                let (clean, had_errors) = decode_bytes_cow_with_errors($raw_line, enc, false);
+                if had_errors {
+                    outcome.partial = true;
+                }
+                let remaining = MAX_SEARCH_HITS.saturating_sub(outcome.total_hits);
+                let (hits, hits_overflow) =
+                    compiled.find_line_hits_limited(clean.as_ref(), remaining.saturating_add(1));
+                if hits_overflow {
+                    outcome.truncated = true;
+                }
+                let anchors = anchors_for_hits(
+                    $raw_line,
+                    &hits,
+                    enc,
+                    had_errors,
+                    false,
+                    $line_start as u64,
+                    $line_idx,
+                );
+                for anchor in anchors {
+                    if outcome.total_hits >= MAX_SEARCH_HITS {
+                        outcome.truncated = true;
+                        break;
+                    }
+                    outcome.total_hits += 1;
+                    emitter.push(anchor);
+                }
                 if outcome.total_hits >= MAX_SEARCH_HITS {
                     outcome.truncated = true;
-                    break;
                 }
-                outcome.total_hits += 1;
-                emitter.push(anchor);
-            }
-            if outcome.total_hits >= MAX_SEARCH_HITS {
-                outcome.truncated = true;
-            }
-            outcome.scanned_lines += 1;
-            if outcome.scanned_lines.is_multiple_of(PROGRESS_EVERY_LINES) {
-                emit_search_progress(sink, params, &outcome, false);
+                outcome.scanned_lines += 1;
+                if outcome.scanned_lines.is_multiple_of(PROGRESS_EVERY_LINES) {
+                    emit_search_progress(sink, params, &outcome, false);
+                }
             }
         }};
     }
@@ -900,17 +962,23 @@ struct ShardResult {
     scanned_lines: u64,
     partial: bool,
     truncated: bool,
+    /// Offset just past the last completed line (streaming delegation
+    /// resume point for the UTF-8 fast path, LOG-13).
+    resume_offset: u64,
 }
 
-fn align_offset_to_next_newline(
+/// Aligns to the next line start, scanning at most `budget_bytes`.
+/// `Ok(None)` means the line crossing `start` is longer than the budget.
+fn align_offset_to_next_newline_bounded(
     reader: &mut dyn omniview_core::ReadSeek,
     start: u64,
     file_size: u64,
     utf16_be: Option<bool>,
     cancel: &CancelToken,
-) -> Result<u64, AppError> {
+    budget_bytes: u64,
+) -> Result<Option<u64>, AppError> {
     if start >= file_size {
-        return Ok(file_size);
+        return Ok(Some(file_size));
     }
     let mut pos = if utf16_be.is_some() {
         start & !1
@@ -923,7 +991,10 @@ fn align_offset_to_next_newline(
     let mut buf = [0u8; 64 * 1024];
     while pos < file_size {
         if cancel.is_cancelled() {
-            return Ok(pos);
+            return Ok(Some(pos));
+        }
+        if pos.saturating_sub(start) >= budget_bytes {
+            return Ok(None);
         }
         let to_read = ((file_size - pos) as usize).min(buf.len());
         let to_read = if utf16_be.is_some() {
@@ -935,7 +1006,7 @@ fn align_offset_to_next_newline(
             .read(&mut buf[..to_read])
             .map_err(|e| AppError::internal(format!("parallel search align read: {e}")))?;
         if n == 0 {
-            return Ok(file_size);
+            return Ok(Some(file_size));
         }
         if let Some(is_be) = utf16_be {
             let even = n & !1;
@@ -947,22 +1018,22 @@ fn align_offset_to_next_newline(
                     buf[i] == b'\n' && buf[i + 1] == 0
                 };
                 if is_nl {
-                    return Ok(pos + i as u64 + 2);
+                    return Ok(Some(pos + i as u64 + 2));
                 }
                 i += 2;
             }
             pos += even as u64;
             if even == 0 {
-                return Ok(file_size);
+                return Ok(Some(file_size));
             }
         } else {
             if let Some(rel) = memchr::memchr(b'\n', &buf[..n]) {
-                return Ok(pos + rel as u64 + 1);
+                return Ok(Some(pos + rel as u64 + 1));
             }
             pos += n as u64;
         }
     }
-    Ok(file_size)
+    Ok(Some(file_size))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -979,6 +1050,8 @@ fn scan_shard_streaming(
     overlap_bytes: usize,
     max_hits: usize,
     cancel: &CancelToken,
+    stop_from: Option<(&AtomicUsize, usize)>,
+    stop_after_first_line: bool,
     out: &mut ShardResult,
 ) -> Result<(), AppError> {
     if start_offset >= end_offset && !is_last_shard {
@@ -1005,6 +1078,14 @@ fn scan_shard_streaming(
         if cancel.is_cancelled() || out.truncated {
             return Ok(ControlFlow::Break(()));
         }
+        if let Some((stop, idx)) = stop_from {
+            if stop.load(Ordering::Relaxed) < idx {
+                // An earlier shard already filled the remaining quota; the
+                // merge caps inside that shard, so this work is discard.
+                out.truncated = true;
+                return Ok(ControlFlow::Break(()));
+            }
+        }
         if seg.partial || seg.had_decode_errors {
             out.partial = true;
         }
@@ -1017,8 +1098,24 @@ fn scan_shard_streaming(
         }
 
         if immediate_emit || !seen_exclude {
-            let seg_hits =
-                compiled.eval_segment(seg.text.as_ref(), &mut seen_includes, &mut seen_exclude);
+            let quota = if immediate_emit {
+                max_hits.saturating_sub(out.hits.len())
+            } else {
+                max_hits.saturating_sub(out.hits.len() + pending_line_hits.len())
+            };
+            let dup_span = last_emitted_line_end.saturating_sub(seg.line_utf8_offset);
+            let (seg_hits, seg_overflow) = compiled.eval_segment_limited(
+                seg.text.as_ref(),
+                &mut seen_includes,
+                &mut seen_exclude,
+                quota.saturating_add(1).saturating_add(dup_span),
+            );
+            if seg_overflow {
+                pending_overflowed = true;
+                if immediate_emit {
+                    out.truncated = true;
+                }
+            }
             if !seen_exclude || immediate_emit {
                 let mut fresh: Vec<(usize, usize)> = Vec::new();
                 for (start, end) in seg_hits {
@@ -1059,6 +1156,26 @@ fn scan_shard_streaming(
             }
         }
 
+        if !seg.is_last && pending_overflowed && !compiled.has_excludes() {
+            // Quota already overflowed inside this line and every include
+            // term has been seen (All) / at least one has (Any), with no
+            // exclude that could still invalidate the line: the outcome is
+            // decided, so stop instead of scanning the rest of a huge line.
+            let inc_ok = match compiled.include_mode() {
+                FilterCombineMode::All => seen_includes.iter().all(|&x| x),
+                FilterCombineMode::Any => seen_includes.iter().any(|&x| x),
+            };
+            if inc_ok {
+                for anchor in pending_line_hits.drain(..) {
+                    if out.hits.len() >= max_hits {
+                        break;
+                    }
+                    out.hits.push((line_counter, anchor));
+                }
+                out.truncated = true;
+                return Ok(ControlFlow::Break(()));
+            }
+        }
         if seg.is_last {
             if !immediate_emit && !seen_exclude {
                 let inc_ok = if compiled.include_count() == 0 {
@@ -1086,7 +1203,8 @@ fn scan_shard_streaming(
             }
             line_counter += 1;
             out.scanned_lines = line_counter;
-            if out.truncated {
+            out.resume_offset = seg.next_offset;
+            if out.truncated || stop_after_first_line {
                 return Ok(ControlFlow::Break(()));
             }
         }
@@ -1130,6 +1248,7 @@ fn scan_shard_utf8_fast(
     overlap_bytes: usize,
     max_hits: usize,
     cancel: &CancelToken,
+    stop_from: Option<(&AtomicUsize, usize)>,
 ) -> Result<ShardResult, AppError> {
     const READ_BUF_BYTES: usize = 256 * 1024;
     let mut out = ShardResult::default();
@@ -1161,7 +1280,12 @@ fn scan_shard_utf8_fast(
         if had_errors {
             out.partial = true;
         }
-        let hits = compiled.find_line_hits(clean.as_ref());
+        let remaining = max_hits.saturating_sub(out.hits.len());
+        let (hits, hits_overflow) =
+            compiled.find_line_hits_limited(clean.as_ref(), remaining.saturating_add(1));
+        if hits_overflow {
+            out.truncated = true;
+        }
         if !hits.is_empty() {
             let anchors = anchors_for_hits(
                 trimmed,
@@ -1184,9 +1308,50 @@ fn scan_shard_utf8_fast(
         out.truncated
     };
 
-    loop {
+    // Delegate exactly one over-long line to the streaming scanner, then
+    // resume the ASCII fast path at the next line instead of degrading the
+    // rest of the shard to per-line decoding (LOG-13).
+    macro_rules! delegate_long_line {
+        ($label:lifetime) => {{
+            scan_shard_streaming(
+                reader,
+                line_start_offset,
+                end_offset,
+                is_last_shard,
+                "UTF-8",
+                encoding_rs::UTF_8,
+                false,
+                compiled,
+                MAX_LINE_SCAN_BYTES,
+                overlap_bytes,
+                max_hits,
+                cancel,
+                stop_from,
+                true,
+                &mut out,
+            )?;
+            if out.truncated || cancel.is_cancelled() || out.resume_offset == 0 {
+                return Ok(out);
+            }
+            line_start_offset = out.resume_offset;
+            carry.clear();
+            bytes_read_total = line_start_offset.saturating_sub(start_offset);
+            reader
+                .seek(SeekFrom::Start(line_start_offset))
+                .map_err(|e| AppError::internal(format!("parallel utf8 resume seek: {e}")))?;
+            continue $label;
+        }};
+    }
+
+    'outer: loop {
         if cancel.is_cancelled() || out.truncated {
             break;
+        }
+        if let Some((stop, idx)) = stop_from {
+            if stop.load(Ordering::Relaxed) < idx {
+                out.truncated = true;
+                break;
+            }
         }
         let to_read = match limit {
             Some(lim) => {
@@ -1204,22 +1369,7 @@ fn scan_shard_utf8_fast(
         if n == 0 {
             if is_last_shard && !carry.is_empty() {
                 if carry.len() > MAX_LINE_SCAN_BYTES {
-                    scan_shard_streaming(
-                        reader,
-                        line_start_offset,
-                        end_offset,
-                        is_last_shard,
-                        "UTF-8",
-                        encoding_rs::UTF_8,
-                        false,
-                        compiled,
-                        MAX_LINE_SCAN_BYTES,
-                        overlap_bytes,
-                        max_hits,
-                        cancel,
-                        &mut out,
-                    )?;
-                    return Ok(out);
+                    delegate_long_line!('outer);
                 }
                 let _ = scan_complete_line(&carry, line_start_offset, &mut out);
                 carry.clear();
@@ -1235,22 +1385,7 @@ fn scan_shard_utf8_fast(
             match memchr::memchr(b'\n', chunk) {
                 Some(nl) => {
                     if carry.len() + nl > MAX_LINE_SCAN_BYTES {
-                        scan_shard_streaming(
-                            reader,
-                            line_start_offset,
-                            end_offset,
-                            is_last_shard,
-                            "UTF-8",
-                            encoding_rs::UTF_8,
-                            false,
-                            compiled,
-                            MAX_LINE_SCAN_BYTES,
-                            overlap_bytes,
-                            max_hits,
-                            cancel,
-                            &mut out,
-                        )?;
-                        return Ok(out);
+                        delegate_long_line!('outer);
                     }
                     carry.extend_from_slice(&chunk[..nl]);
                     let stop = scan_complete_line(&carry, line_start_offset, &mut out);
@@ -1263,22 +1398,7 @@ fn scan_shard_utf8_fast(
                 }
                 None => {
                     if carry.len() + chunk.len() > MAX_LINE_SCAN_BYTES {
-                        scan_shard_streaming(
-                            reader,
-                            line_start_offset,
-                            end_offset,
-                            is_last_shard,
-                            "UTF-8",
-                            encoding_rs::UTF_8,
-                            false,
-                            compiled,
-                            MAX_LINE_SCAN_BYTES,
-                            overlap_bytes,
-                            max_hits,
-                            cancel,
-                            &mut out,
-                        )?;
-                        return Ok(out);
+                        delegate_long_line!('outer);
                     }
                     carry.extend_from_slice(chunk);
                     continue;
@@ -1321,22 +1441,7 @@ fn scan_shard_utf8_fast(
                 if remaining >= MAX_LINE_SCAN_BYTES {
                     // Single line exceeds MAX_LINE_SCAN_BYTES: delegate exact windowed
                     // scan from `line_start_offset` to `scan_shard_streaming`.
-                    scan_shard_streaming(
-                        reader,
-                        line_start_offset,
-                        end_offset,
-                        is_last_shard,
-                        "UTF-8",
-                        encoding_rs::UTF_8,
-                        false,
-                        compiled,
-                        MAX_LINE_SCAN_BYTES,
-                        overlap_bytes,
-                        max_hits,
-                        cancel,
-                        &mut out,
-                    )?;
-                    return Ok(out);
+                    delegate_long_line!('outer);
                 }
                 carry.extend_from_slice(&chunk[cursor..n]);
                 break;
@@ -1417,9 +1522,35 @@ fn search_large_parallel_with_config(
                 continue;
             }
             let aligned = if raw_target >= file_size {
-                file_size
+                Some(file_size)
             } else {
-                align_offset_to_next_newline(align_reader, raw_target, file_size, utf16_be, cancel)?
+                align_offset_to_next_newline_bounded(
+                    align_reader,
+                    raw_target,
+                    file_size,
+                    utf16_be,
+                    cancel,
+                    PARALLEL_ALIGN_BUDGET_BYTES,
+                )?
+            };
+            let Some(aligned) = aligned else {
+                // Line longer than the alignment budget: do not serially
+                // prescan it. Run this wave's already-aligned shards (if
+                // any); the next wave starts at the huge line and degrades
+                // to sequential scanning of the remainder.
+                if bounds.len() == 1 {
+                    return search_large_sequential_from(
+                        handle,
+                        params,
+                        compiled,
+                        cancel,
+                        sink,
+                        &mut emitter,
+                        wave_start,
+                        outcome,
+                    );
+                }
+                break;
             };
             if aligned > prev {
                 bounds.push(aligned);
@@ -1437,6 +1568,11 @@ fn search_large_parallel_with_config(
         }
 
         let remaining_hits = MAX_SEARCH_HITS.saturating_sub(outcome.total_hits);
+        // Lowest shard index that filled the remaining quota. Later shards
+        // stop early (merge caps inside the filling shard); earlier shards
+        // keep going so the first hits stay exact and in order.
+        let stop_from = AtomicUsize::new(usize::MAX);
+        let stop_ref = &stop_from;
         let shard_results: Vec<Result<ShardResult, AppError>> = std::thread::scope(|scope| {
             let mut handles = Vec::with_capacity(shard_count);
             for i in 0..shard_count {
@@ -1445,7 +1581,7 @@ fn search_large_parallel_with_config(
                 let is_last = s_end >= file_size;
                 handles.push(scope.spawn(move || {
                     let mut reader = handle.open_seekable_reader()?;
-                    if use_utf8_fast {
+                    let shard = if use_utf8_fast {
                         scan_shard_utf8_fast(
                             reader.as_mut(),
                             s_start,
@@ -1455,7 +1591,8 @@ fn search_large_parallel_with_config(
                             overlap_bytes,
                             remaining_hits,
                             cancel,
-                        )
+                            Some((stop_ref, i)),
+                        )?
                     } else {
                         let mut shard = ShardResult::default();
                         scan_shard_streaming(
@@ -1471,10 +1608,16 @@ fn search_large_parallel_with_config(
                             overlap_bytes,
                             remaining_hits,
                             cancel,
+                            Some((stop_ref, i)),
+                            false,
                             &mut shard,
                         )?;
-                        Ok(shard)
+                        shard
+                    };
+                    if shard.truncated && shard.hits.len() >= remaining_hits {
+                        stop_ref.fetch_min(i, Ordering::Relaxed);
                     }
+                    Ok(shard)
                 }));
             }
             handles
@@ -1548,8 +1691,33 @@ fn search_large_sequential_compiled(
     cancel: &CancelToken,
     sink: &dyn EventSink,
 ) -> Result<SearchOutcome, AppError> {
-    let mut outcome = SearchOutcome::default();
+    let mut emitter = HitBatchEmitter::new(sink, params.doc_id, params.request_id);
+    search_large_sequential_from(
+        handle,
+        params,
+        compiled,
+        cancel,
+        sink,
+        &mut emitter,
+        0,
+        SearchOutcome::default(),
+    )
+}
 
+/// Sequential scan from a line boundary, carrying an existing outcome and
+/// emitter. Used as the parallel fallback when a line is too long to align
+/// shard boundaries within budget (LOG-13).
+#[allow(clippy::too_many_arguments)]
+fn search_large_sequential_from(
+    handle: &dyn ResourceHandle,
+    params: &SearchParams<'_>,
+    compiled: &SearchMatcher,
+    cancel: &CancelToken,
+    sink: &dyn EventSink,
+    emitter: &mut HitBatchEmitter<'_>,
+    start_offset: u64,
+    mut outcome: SearchOutcome,
+) -> Result<SearchOutcome, AppError> {
     let enc = resolve_encoding(params.encoding);
     let utf16 = is_utf16_encoding(params.encoding);
     let literal_only = compiled.is_literal_only();
@@ -1575,9 +1743,16 @@ fn search_large_sequential_compiled(
         REGEX_WINDOW_OVERLAP_BYTES
     };
 
-    let mut reader = handle.open_reader()?;
-    let mut emitter = HitBatchEmitter::new(sink, params.doc_id, params.request_id);
-    let mut line_counter = 0u64;
+    let mut reader: Box<dyn Read + Send> = if start_offset > 0 {
+        let mut seekable = handle.open_seekable_reader()?;
+        seekable
+            .seek(SeekFrom::Start(start_offset))
+            .map_err(|e| AppError::internal(format!("sequential search seek: {e}")))?;
+        seekable
+    } else {
+        handle.open_reader()?
+    };
+    let mut line_counter = outcome.scanned_lines;
 
     let immediate_emit =
         compiled.include_mode() == FilterCombineMode::Any && !compiled.has_excludes();
@@ -1603,8 +1778,24 @@ fn search_large_sequential_compiled(
         }
 
         if immediate_emit || !seen_exclude {
-            let seg_hits =
-                compiled.eval_segment(seg.text.as_ref(), &mut seen_includes, &mut seen_exclude);
+            let quota = if immediate_emit {
+                MAX_SEARCH_HITS.saturating_sub(outcome.total_hits)
+            } else {
+                MAX_SEARCH_HITS.saturating_sub(outcome.total_hits + pending_line_hits.len())
+            };
+            let dup_span = last_emitted_line_end.saturating_sub(seg.line_utf8_offset);
+            let (seg_hits, seg_overflow) = compiled.eval_segment_limited(
+                seg.text.as_ref(),
+                &mut seen_includes,
+                &mut seen_exclude,
+                quota.saturating_add(1).saturating_add(dup_span),
+            );
+            if seg_overflow {
+                pending_overflowed = true;
+                if immediate_emit {
+                    outcome.truncated = true;
+                }
+            }
             if !seen_exclude || immediate_emit {
                 let mut fresh: Vec<(usize, usize)> = Vec::new();
                 for (start, end) in seg_hits {
@@ -1646,6 +1837,25 @@ fn search_large_sequential_compiled(
             }
         }
 
+        if !seg.is_last && pending_overflowed && !compiled.has_excludes() {
+            // See shard path: quota overflow + all includes seen + no
+            // exclude that could invalidate => stop mid-line (LOG-13).
+            let inc_ok = match compiled.include_mode() {
+                FilterCombineMode::All => seen_includes.iter().all(|&x| x),
+                FilterCombineMode::Any => seen_includes.iter().any(|&x| x),
+            };
+            if inc_ok {
+                for anchor in pending_line_hits.drain(..) {
+                    if outcome.total_hits >= MAX_SEARCH_HITS {
+                        break;
+                    }
+                    outcome.total_hits += 1;
+                    emitter.push(anchor);
+                }
+                outcome.truncated = true;
+                return Ok(ControlFlow::Break(()));
+            }
+        }
         if seg.is_last {
             if !immediate_emit && !seen_exclude {
                 let inc_ok = if compiled.include_count() == 0 {
@@ -1692,7 +1902,7 @@ fn search_large_sequential_compiled(
         stream_utf16_lines(
             reader.as_mut(),
             params.encoding,
-            0,
+            start_offset,
             None,
             max_line_bytes,
             overlap_bytes,
@@ -1703,7 +1913,7 @@ fn search_large_sequential_compiled(
         stream_byte_lines(
             reader.as_mut(),
             params.encoding,
-            0,
+            start_offset,
             None,
             true,
             max_line_bytes,
@@ -2041,6 +2251,62 @@ mod tests {
     }
 
     #[test]
+    fn overlap_does_not_hide_later_hits_or_truncate_below_quota() {
+        let handle = MemHandle {
+            uri: ResourceUri::parse("file:///overlap.log").unwrap(),
+            bytes: ("a".repeat(12000) + "\naa").into_bytes(),
+        };
+        for regex in [false, true] {
+            let p = SearchParams {
+                include_terms: &["aa".into()],
+                include_mode: FilterCombineMode::Any,
+                ..params("a", regex)
+            };
+            let cancel = CancelToken::new();
+            let sink = CaptureSink(Mutex::new(Vec::new()));
+            for result in [
+                search_small_buffer(&handle.bytes, &p, &cancel, &sink),
+                search_large_handle(&handle, &p, &cancel, &sink),
+            ] {
+                let out = result.unwrap();
+                assert_eq!(out.total_hits, 6001);
+                assert!(!out.truncated);
+                assert_eq!(out.scanned_lines, 2);
+            }
+        }
+    }
+
+    #[test]
+    fn raw_prescreen_preserves_all_ascii_ligature_outputs() {
+        for (query, text) in [("l", "ﬂ"), ("t", "ﬆ"), ("le", "ﬄe"), ("to", "ﬅo")] {
+            for encoding in ["UTF-16LE", "UTF-16BE"] {
+                let bytes: Vec<_> = text
+                    .encode_utf16()
+                    .flat_map(|c| {
+                        if encoding == "UTF-16LE" {
+                            c.to_le_bytes()
+                        } else {
+                            c.to_be_bytes()
+                        }
+                    })
+                    .collect();
+                let p = SearchParams {
+                    encoding,
+                    case_sensitive: false,
+                    ..params(query, false)
+                };
+                let sink = CaptureSink(Mutex::new(Vec::new()));
+                assert_eq!(
+                    search_small_buffer(&bytes, &p, &CancelToken::new(), &sink)
+                        .unwrap()
+                        .total_hits,
+                    1
+                );
+            }
+        }
+    }
+
+    #[test]
     fn regex_search_scans_past_4mib_line_cap_and_marks_partial() {
         let mut raw = vec![b'x'; 5 * 1024 * 1024];
         raw[100..112].copy_from_slice(b"HEAD_NEEDLE_");
@@ -2062,6 +2328,43 @@ mod tests {
         assert_eq!(outcome.total_hits, 2, "{outcome:?}");
         assert!(outcome.partial, "windowed line must be marked partial");
         assert!(!outcome.truncated);
+    }
+
+    #[test]
+    fn dense_huge_line_stops_mid_line_once_quota_overflows() {
+        // LOG-13: pending quota overflow inside one huge line used to scan
+        // to the line end before reporting truncated.
+        let mut raw = vec![b'a'; 8 * 1024 * 1024];
+        raw.push(b'\n');
+        raw.extend_from_slice(b"tail\n");
+        let handle = MemHandle {
+            uri: ResourceUri::parse("file:///D:/dense_huge.log").unwrap(),
+            bytes: raw,
+        };
+        let sink = CaptureSink(Mutex::new(Vec::new()));
+        let outcome =
+            search_large_sequential(&handle, &params("a", false), &CancelToken::new(), &sink)
+                .unwrap();
+        assert_eq!(outcome.total_hits, MAX_SEARCH_HITS);
+        assert!(outcome.truncated);
+        // Stopped inside line 0: it was never completed/counted as scanned.
+        assert_eq!(outcome.scanned_lines, 0);
+
+        // An exclude later in the line can still invalidate pending hits,
+        // so overflow must not stop early there.
+        let mut raw = vec![b'a'; 200 * 1024];
+        raw.extend_from_slice(b"EXCLUDE_ME\n");
+        let handle = MemHandle {
+            uri: ResourceUri::parse("file:///D:/dense_exclude.log").unwrap(),
+            bytes: raw,
+        };
+        let sink = CaptureSink(Mutex::new(Vec::new()));
+        let mut p = params("a", false);
+        p.exclude = "EXCLUDE_ME";
+        let outcome = search_large_sequential(&handle, &p, &CancelToken::new(), &sink).unwrap();
+        assert_eq!(outcome.total_hits, 0);
+        assert!(!outcome.truncated);
+        assert_eq!(outcome.scanned_lines, 1);
     }
 
     #[test]
@@ -2159,6 +2462,72 @@ mod tests {
         let out = search_large_handle(&handle, &p, &CancelToken::new(), &sink).expect("search");
         assert_eq!(out.total_hits, 1);
         assert!(!out.truncated);
+    }
+
+    #[test]
+    fn parallel_alignment_budget_degrades_huge_line_to_sequential() {
+        // LOG-13: one 20 MiB line used to be serially prescanned by shard
+        // alignment before any worker started.
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"NEEDLE_HEAD ");
+        raw.extend(std::iter::repeat_n(b'x', 20 * 1024 * 1024));
+        raw.extend_from_slice(b" NEEDLE_TAIL\nshort NEEDLE_HEAD\n");
+        assert_parallel_matches_sequential(raw, &params("NEEDLE_", false), 256 * 1024);
+    }
+
+    #[test]
+    fn shard_stops_when_earlier_shard_filled_quota() {
+        let raw = b"needle\n".repeat(10_000);
+        let compiled = SearchMatcher::compile_search("needle", "", true, false).unwrap();
+        let stop = AtomicUsize::new(0);
+        let mut reader = Cursor::new(raw.clone());
+        let out = scan_shard_utf8_fast(
+            &mut reader,
+            0,
+            raw.len() as u64,
+            true,
+            &compiled,
+            64,
+            MAX_SEARCH_HITS,
+            &CancelToken::new(),
+            Some((&stop, 1)),
+        )
+        .unwrap();
+        assert!(out.truncated);
+        assert!(out.hits.len() < 10_000, "later shard must stop early");
+    }
+
+    #[test]
+    fn utf8_fast_path_resumes_after_long_line() {
+        // LOG-13: one >64 KiB line used to degrade the whole shard to
+        // streaming; hits and line numbers after it must stay exact either
+        // way, and the fast path resumes at the next line.
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"head needle\n");
+        raw.extend(std::iter::repeat_n(b'x', 300 * 1024));
+        raw.extend_from_slice(b" needle\n");
+        for i in 0..5000 {
+            raw.extend_from_slice(format!("line {i} needle\n").as_bytes());
+        }
+        let compiled = SearchMatcher::compile_search("needle", "", true, false).unwrap();
+        let mut reader = Cursor::new(raw.clone());
+        let out = scan_shard_utf8_fast(
+            &mut reader,
+            0,
+            raw.len() as u64,
+            true,
+            &compiled,
+            64,
+            MAX_SEARCH_HITS,
+            &CancelToken::new(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(out.scanned_lines, 5002);
+        assert_eq!(out.hits.len(), 5002);
+        assert_eq!(out.hits[1].0, 1);
+        assert_eq!(out.hits[5001].0, 5001);
+        assert_parallel_matches_sequential(raw, &params("needle", false), 256 * 1024);
     }
 
     fn assert_parallel_matches_sequential(raw: Vec<u8>, p: &SearchParams<'_>, shard_bytes: u64) {

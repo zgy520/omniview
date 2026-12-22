@@ -71,7 +71,7 @@ import { TextHighlightBar } from './text/TextHighlightBar';
 import { TextLineViewport } from './text/TextLineViewport';
 import { isRichTextViewMode, TextRichViewStage } from './text/TextRichViewStage';
 import { TextSearchFilterBar } from './text/TextSearchFilterBar';
-import { TextViewerControls } from './text/TextViewerControls';
+import { TextViewerControls, type TextViewerControlsProps } from './text/TextViewerControls';
 import {
   useTextBookmarksExport,
   type TextBookmarksActions,
@@ -89,6 +89,7 @@ import {
   createLatestTaskCoalescer,
   type LatestTaskCoalescer,
 } from './text/utils/viewportCoalescer';
+import { WindowCache, windowFetchRows } from './text/utils/windowCache';
 import { recordViewerFirstContentPaint } from '../utils/perfTrace';
 
 const MAX_VIRTUAL_PX = 4_000_000;
@@ -131,6 +132,11 @@ export function TextViewer({
     viewportCoalescerRef.current = createLatestTaskCoalescer(viewportSeqRef);
   }
   const needsScrollSyncRef = useRef<boolean>(true);
+  // LOG-10: fetched source window reused across scroll steps (see windowCache).
+  const sourceWindowCacheRef = useRef<WindowCache | null>(null);
+  if (!sourceWindowCacheRef.current) sourceWindowCacheRef.current = new WindowCache();
+  const sourceWindowEpochRef = useRef<string>('');
+  const lastViewportStartRef = useRef<number>(0);
   const visibleRowsRef = useRef<number>(DEFAULT_VISIBLE_ROWS);
   const fetchRowsRef = useRef<number>(DEFAULT_VISIBLE_ROWS + OVERSCAN_ROWS);
   const initialDetectedEncodingRef = useRef<string | null>(null);
@@ -338,6 +344,7 @@ export function TextViewer({
   const searchFilter = useTextSearchFilter({
     progress,
     docId: tab.doc_id,
+    fileSize: info?.file_size ?? 0,
     maxCols: MAX_COLS,
     overscanRows: OVERSCAN_ROWS,
     viewMode,
@@ -358,6 +365,12 @@ export function TextViewer({
 
   const lineHeight = Math.round(fontSize * 1.6);
   const totalLines = info?.total_lines ?? 0;
+  // Any identity change (document, encoding, rotation/truncation epoch,
+  // file size) invalidates the cached source window; total_lines is
+  // checked separately against the window's reported total so appends and
+  // indexing progress also force a refetch.
+  sourceWindowEpochRef.current =
+    `${tab.doc_id}|${info?.encoding ?? ''}|${searchFilter.drawerCacheEpoch}|${info?.file_size ?? 0}`;
 
   // External reload may shrink the file: clamp restored line coordinates
   // once indexing is complete instead of showing an empty viewport past EOF.
@@ -410,12 +423,14 @@ export function TextViewer({
     clearFilterViewState: () => {},
     cancelPendingSearchTimers: () => {},
     jumpToLine: () => {},
+    jumpFilterToAnchor: () => {},
     applyTimeRangeFilter: () => {},
     openFilterWithTimeRange: () => {},
   });
 
   const timeline = useTextTimeline({
     docId: tab.doc_id,
+    contentEpoch: searchFilter.drawerCacheEpoch,
     info,
     totalLines,
     viewMode,
@@ -446,7 +461,6 @@ export function TextViewer({
     activeRowCount,
     totalLines,
     visibleRows,
-    visibleRowsRef,
     isFilterActive: searchFilter.isFilterActive,
     filterSummary: searchFilter.filterSummary,
     needsScrollSyncRef,
@@ -459,8 +473,65 @@ export function TextViewer({
   });
 
   function toggleTail() {
-    if (!tail.tailEnabled && (searchFilter.logWindow || searchFilter.trace)) searchFilter.closeSearchBarAndReset();
+    if (!tail.tailEnabled && (searchFilter.logWindow || searchFilter.trace)) {
+      roundTripRef.current = null;
+      searchFilter.closeSearchBarAndReset();
+    }
     tail.handleToggleTail();
+  }
+
+  // LOG-11: trace / log-window round trips save the search state, anchor,
+  // inspector drawer and Tail paused/following state, and restore them all
+  // on return instead of resetting to the top with Tail off.
+  const roundTripRef = useRef<{
+    kind: 'trace' | 'window';
+    snapshot: ReturnType<typeof searchFilter.captureSearchSnapshot>;
+    anchorLine: number;
+    tailEnabled: boolean;
+    tailPaused: boolean;
+    inspectedLine: TextLineSlice | null;
+    timeRange: { startMs: number; endMs: number } | null;
+  } | null>(null);
+  useEffect(() => {
+    roundTripRef.current = null;
+  }, [tab.doc_id]);
+
+  function captureRoundTrip(kind: 'trace' | 'window') {
+    roundTripRef.current = {
+      kind,
+      snapshot: searchFilter.captureSearchSnapshot(timeline.selectedTimeRange),
+      anchorLine: searchFilter.anchorNow(),
+      tailEnabled: tail.tailEnabled,
+      tailPaused: tail.tailPaused,
+      inspectedLine,
+      timeRange: timeline.selectedTimeRange,
+    };
+  }
+
+  function restoreRoundTrip(kind: 'trace' | 'window'): boolean {
+    const saved = roundTripRef.current;
+    if (!saved || saved.kind !== kind) return false;
+    roundTripRef.current = null;
+    searchFilter.restoreSearchSnapshot(saved.snapshot, saved.anchorLine);
+    if (saved.timeRange) timeline.setSelectedTimeRange(saved.timeRange);
+    else timeline.clearTimelineSelection();
+    setInspectedLine(saved.inspectedLine);
+    tail.restoreTailState(saved.tailEnabled, saved.tailPaused);
+    if (!saved.snapshot.params.searchOpen && !saved.snapshot.trace && !saved.snapshot.logWindow) {
+      jumpToLine(saved.anchorLine);
+    }
+    return true;
+  }
+
+  function handleLogWindow(scope: Parameters<typeof searchFilter.applyLogWindow>[0]) {
+    if (scope) {
+      // Switching between windows keeps the original pre-window snapshot.
+      if (!searchFilter.logWindow) captureRoundTrip('window');
+      if (tail.tailEnabled) tail.handleToggleTail();
+      searchFilter.applyLogWindow(scope);
+      return;
+    }
+    if (!restoreRoundTrip('window')) searchFilter.applyLogWindow(null);
   }
 
   const bookmarkActionsRef = useRef<TextBookmarksActions>({
@@ -469,6 +540,9 @@ export function TextViewer({
   });
   const bookmarkSuite = useTextBookmarksExport({
     docId: tab.doc_id,
+    contentEpochRef: sourceWindowEpochRef,
+    filterRequestRef: searchFilter.activeFilterIdRef,
+    filterSnapshot: searchFilter.exportFilterSnapshot,
     title: tab.metadata.title,
     activeDocIdRef,
     isFilterActive: searchFilter.isFilterActive,
@@ -643,28 +717,81 @@ export function TextViewer({
     (line: number, col: number) => {
       const docId = tab.doc_id;
       const rowsToFetch = fetchRows;
+      const cache = sourceWindowCacheRef.current!;
+      const epoch = sourceWindowEpochRef.current;
+      const scrollingUp = line < lastViewportStartRef.current;
+      lastViewportStartRef.current = line;
+      if (col === 0) {
+        const cached = cache.slice(epoch, line, rowsToFetch, totalLines);
+        if (cached) {
+          // A local hit supersedes both the running and queued viewport reads.
+          viewportSeqRef.current += 1;
+          setLines(cached);
+          const next = cache.nearEdge(epoch, line, rowsToFetch, totalLines);
+          const coalescer = viewportCoalescerRef.current!;
+          if (!scrollingUp && next !== null && !coalescer.isInFlight()) {
+            void coalescer.schedule(async () => {
+              const resp = await engineClient.textReadViewport(
+                docId, next, windowFetchRows(rowsToFetch), 0, MAX_COLS,
+              );
+              if (sourceWindowEpochRef.current === epoch) {
+                cache.extend(epoch, next, resp.lines, resp.total_lines);
+              }
+            });
+          }
+          return Promise.resolve();
+        }
+      }
+      const windowRows = windowFetchRows(rowsToFetch);
+      // Fetch with runway in the scroll direction: downward from the
+      // target, upward ending just past it.
+      const windowStart =
+        col === 0 && scrollingUp ? Math.max(0, line - (windowRows - rowsToFetch)) : line;
       return viewportCoalescerRef.current!.schedule(async (seq) => {
+        if (sourceWindowEpochRef.current !== epoch) return;
+        const ready = col === 0 && cache.slice(epoch, line, rowsToFetch, totalLines);
+        if (ready) {
+          setLines(ready);
+          return;
+        }
         const resp = await engineClient.textReadViewport(
           docId,
-          line,
-          rowsToFetch,
+          windowStart,
+          col === 0 ? windowRows : rowsToFetch,
           col,
           MAX_COLS,
         );
-        if (seq !== viewportSeqRef.current) return;
-        setLines(resp.lines);
-        setInfo((prev) =>
-          prev
-            ? {
-                ...prev,
-                total_lines: resp.total_lines,
-                indexing_complete: resp.indexing_complete,
-              }
-            : prev,
-        );
+        if (seq !== viewportSeqRef.current || sourceWindowEpochRef.current !== epoch) return;
+        if (col === 0) {
+          cache.store({
+            epoch,
+            start: windowStart,
+            lines: resp.lines,
+            total: resp.total_lines,
+          });
+          setLines(resp.lines.slice(line - windowStart, line - windowStart + rowsToFetch));
+        } else {
+          setLines(resp.lines.slice(0, rowsToFetch));
+        }
+        // LOG-16: a viewport read dispatched before background indexing
+        // completed (or before an append landed) carries a stale total.
+        // It must never regress the newer total/indexing state that
+        // index_completed or a tail poll already published — the spacer
+        // height and scrollbar would visibly jump backwards. Legitimate
+        // shrink (rotation/truncation) arrives via the tail poll's own
+        // setInfo plus an epoch bump, not through this path.
+        setInfo((prev) => {
+          if (!prev) return prev;
+          const total = Math.max(prev.total_lines, resp.total_lines);
+          const indexingComplete = prev.indexing_complete || resp.indexing_complete;
+          if (prev.total_lines === total && prev.indexing_complete === indexingComplete) {
+            return prev;
+          }
+          return { ...prev, total_lines: total, indexing_complete: indexingComplete };
+        });
       });
     },
-    [tab.doc_id, fetchRows],
+    [tab.doc_id, fetchRows, totalLines],
   );
 
   const jumpToLine = useCallback(
@@ -758,6 +885,7 @@ export function TextViewer({
     clearFilterViewState: searchFilter.clearFilterViewState,
     cancelPendingSearchTimers: searchFilter.cancelPendingSearchTimers,
     jumpToLine,
+    jumpFilterToAnchor: (lineNum) => void searchFilter.jumpFilterToAnchor(lineNum),
     applyTimeRangeFilter: (range) => {
       if (searchFilter.searchMode === 'filter') {
         void searchFilter.runSearchOrFilter({
@@ -1061,6 +1189,15 @@ export function TextViewer({
         indexing_complete: resp.indexing_complete,
       });
       setLines(resp.lines);
+      // Seed the scroll window cache with the initial fetch.
+      if (resp.lines.length > 0) {
+        sourceWindowCacheRef.current?.store({
+          epoch: `${tab.doc_id}|${docInfo.encoding}|${searchFilter.drawerCacheEpoch}|${docInfo.file_size}`,
+          start: resp.lines[0].line_number,
+          lines: resp.lines,
+          total: resp.total_lines,
+        });
+      }
 
       searchFilter.retriggerRestoredSearch(restoredSearch);
     }
@@ -1235,7 +1372,11 @@ export function TextViewer({
         searchFilter.closeSearchBarAndReset();
       } else {
         searchFilter.setSearchOpen(true);
-        window.setTimeout(() => searchFilter.searchInputRef.current?.focus(), 0);
+        window.setTimeout(() => {
+          const input = searchFilter.searchInputRef.current;
+          input?.focus();
+          input?.select();
+        }, 0);
       }
     },
     openProperties: () => setPropertiesOpen(true),
@@ -1302,8 +1443,16 @@ export function TextViewer({
           if (latestStateRef.current.startLine > 0) {
             needsScrollSyncRef.current = true;
           }
+          // LOG-16: never regress a total a tail poll already advanced
+          // past this completion snapshot.
           setInfo((prev) =>
-            prev ? { ...prev, total_lines: totalLines, indexing_complete: true } : prev,
+            prev
+              ? {
+                  ...prev,
+                  total_lines: Math.max(prev.total_lines, totalLines),
+                  indexing_complete: true,
+                }
+              : prev,
           );
         } else if (evt.event === 'search_hit_batch' && evt.doc_id === tab.doc_id) {
           searchFilter.enqueueSearchHitBatch(evt.request_id, evt.anchors);
@@ -1339,16 +1488,18 @@ export function TextViewer({
         if (cancelled) return;
         setInfo((prev) => {
           if (!prev) return prev;
-          if (
-            prev.total_lines === next.total_lines &&
-            prev.indexing_complete === next.indexing_complete
-          ) {
+          // LOG-16: an in-flight poll resolving after index_completed
+          // must not regress total/indexing state (same stale-snapshot
+          // race as the viewport path).
+          const total = Math.max(prev.total_lines, next.total_lines);
+          const indexingComplete = prev.indexing_complete || next.indexing_complete;
+          if (prev.total_lines === total && prev.indexing_complete === indexingComplete) {
             return prev;
           }
           if (latestStateRef.current.startLine > 0) {
             needsScrollSyncRef.current = true;
           }
-          return next;
+          return { ...next, total_lines: total, indexing_complete: indexingComplete };
         });
       });
     }, 400);
@@ -1480,7 +1631,7 @@ export function TextViewer({
 
   // Reload viewport when startLine, filterStartIndex, or viewMode changes after initial load
   useEffect(() => {
-    if (!initializedRef.current || !info || viewMode === 'markdown' || viewMode === 'csv_table') return;
+    if (!initializedRef.current || !info || viewMode !== 'source') return;
     if (searchFilter.isFilterActive) {
       if (searchFilter.skipNextFilterReloadRef.current) {
         searchFilter.skipNextFilterReloadRef.current = false;
@@ -1496,6 +1647,8 @@ export function TextViewer({
     searchFilter.filterStartIndex,
     viewMode,
     searchFilter.isFilterActive,
+    info?.file_size,
+    searchFilter.drawerCacheEpoch,
     loadViewport,
     searchFilter.loadFilteredViewport,
   ]);
@@ -1629,7 +1782,11 @@ export function TextViewer({
       if (ctx.mod && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         searchFilter.setSearchOpen(true);
-        window.setTimeout(() => searchFilter.searchInputRef.current?.focus(), 0);
+        window.setTimeout(() => {
+          const input = searchFilter.searchInputRef.current;
+          input?.focus();
+          input?.select();
+        }, 0);
         return true;
       }
       if (e.key === 'F3' && !ctx.mod && !e.altKey) {
@@ -1984,14 +2141,10 @@ export function TextViewer({
     const handledByRichView = await richViews.reloadRichViewsOnEncodingChange(docId, updated);
     if (handledByRichView || activeDocIdRef.current !== docId || encodingRevision.current !== revision) return;
     void loadCsvPrefix(updated, revision);
-    if (searchFilter.isFilterActive) {
-      await searchFilter.loadFilteredViewport(searchFilter.filterStartIndex, 0);
-    } else {
-      await loadViewport(startLine, 0);
-    }
+    // The viewport effect refreshes after the new encoding epoch commits.
   }
 
-  function handleToggleStackHead(headLine: number, currentlyCollapsed: boolean) {
+  const handleToggleStackHead = useCallback((headLine: number, currentlyCollapsed: boolean) => {
     progress.accept();
     if (foldAllStacks) {
       setExpandedStackHeads((prev) => {
@@ -2008,7 +2161,7 @@ export function TextViewer({
         return next;
       });
     }
-  }
+  }, [progress, foldAllStacks]);
 
   function handleToggleFoldAllStacks() {
     progress.accept();
@@ -2104,6 +2257,44 @@ export function TextViewer({
     [jumpToLine],
   );
 
+  // Stable row callbacks so memoized log rows survive scroll re-renders.
+  const bookmarkToggleRef = useRef(bookmarkSuite.handleToggleBookmark);
+  bookmarkToggleRef.current = bookmarkSuite.handleToggleBookmark;
+  const stableToggleBookmark = useCallback(
+    (line: TextLineSlice) => bookmarkToggleRef.current(line),
+    [],
+  );
+  const stableLoadMoreLine = useCallback(
+    (line: TextLineSlice) => void handleLoadMoreLine(line),
+    [handleLoadMoreLine],
+  );
+  const toggleContextRef = useRef(searchFilter.handleToggleContext);
+  toggleContextRef.current = searchFilter.handleToggleContext;
+  const stableToggleContext = useCallback(
+    (lineNum: number, radius: number) => void toggleContextRef.current(lineNum, radius),
+    [],
+  );
+  const effectiveHighlightRules = useMemo(
+    () =>
+      searchFilter.trace
+        ? [
+            {
+              id: 'trace',
+              pattern: searchFilter.trace.value,
+              enabled: true,
+              caseSensitive: true,
+              slot: 0 as const,
+            },
+            ...searchFilter.highlightRules,
+          ]
+        : searchFilter.highlightRules,
+    [searchFilter.trace, searchFilter.highlightRules],
+  );
+
+  const setHistogramOpenRef = useRef(timeline.setHistogramOpen);
+  setHistogramOpenRef.current = timeline.setHistogramOpen;
+  const stableCloseHistogram = useCallback(() => setHistogramOpenRef.current(false), []);
+
   const displayLines = searchFilter.isFilterActive ? searchFilter.filteredLines : lines;
   const displayRows = useMemo(
     () =>
@@ -2145,6 +2336,29 @@ export function TextViewer({
     lastScrollTopRef.current = appliedTop;
     programScrollTargetTopRef.current = appliedTop;
   }, [info, viewMode, currentTopPx, recordView, csv.page]);
+
+  // LOG-10: wrap/font/viewport-height changes (incl. histogram open/close
+  // squeezing the viewport) change the scroll metrics denominator. Rewrite
+  // scrollTop from the current start line under the new metrics, or the
+  // next scroll event would compute its ratio against a stale offset and
+  // jump to the wrong line.
+  const scrollMetricsKey = `${wrap}|${lineHeight}|${viewportHeight}|${timeline.histogramOpen}`;
+  const prevScrollMetricsKeyRef = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const prev = prevScrollMetricsKeyRef.current;
+    prevScrollMetricsKeyRef.current = scrollMetricsKey;
+    if (prev === null || prev === scrollMetricsKey) return;
+    if (!initializedRef.current || (viewMode !== 'source' && !recordView) || !info) return;
+    const el = scrollRef.current;
+    if (!el) return;
+    el.scrollTop = currentTopPx;
+    const appliedTop = el.scrollTop;
+    lastScrollTopRef.current = appliedTop;
+    programScrollTargetTopRef.current = appliedTop;
+    // currentTopPx is read at metrics-change time only; scroll-driven
+    // changes must not retrigger this effect.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scrollMetricsKey]);
 
   // Horizontally scroll jumped highlight match into view once the target line renders.
   useLayoutEffect(() => {
@@ -2383,6 +2597,117 @@ export function TextViewer({
   // In the rendered Markdown view, find counts DOM highlights, which stop at their own cap.
   const isMarkdownReaderFind = viewMode === 'markdown' && searchFilter.searchMode === 'find';
 
+  // LOG-10: toolbar callbacks delegate through a ref so their identity is
+  // stable across scroll re-renders; the memoized toolbar then only
+  // re-renders when a displayed value (incl. line position) changes.
+  type ControlsHandlers = Pick<
+    TextViewerControlsProps,
+    | 'onToggleWrap' | 'onToggleWhitespace' | 'onToggleMarkdown' | 'onMdWidthChange'
+    | 'onToggleCsvTable' | 'onToggleJsonTree' | 'onToggleIgnoreRules' | 'onToggleConfigView'
+    | 'onToggleXmlTree' | 'onToggleProseReader' | 'onToggleBookmarks' | 'onToggleLogEnd'
+    | 'onLogWindow' | 'onToggleTail' | 'onToggleToolsMenu' | 'onOpenGoTo'
+    | 'onToggleFoldAllStacks' | 'onToggleHistogram' | 'onOpenExport' | 'onOpenDiff'
+    | 'onToggleForceLogMode' | 'onEncodingChange'
+  >;
+  const controlsHandlersRef = useRef<ControlsHandlers | null>(null);
+  controlsHandlersRef.current = {
+    onToggleWrap: () => { progress.accept(); setWrap((w) => !w); },
+    onToggleWhitespace: () => { progress.accept(); setShowWhitespace((v) => !v); },
+    onToggleMarkdown: () => {
+      const action = progress.reserve();
+      void richViews.handleToggleMarkdown(() => progress.accept(action));
+    },
+    onMdWidthChange: (mode) => { progress.accept(); richViews.setMdWidthMode(mode); },
+    onToggleCsvTable: () => {
+      progress.accept();
+      if (viewMode === 'csv_table') {
+        if (csvTop) setStartLine(csvTop.line);
+        needsScrollSyncRef.current = true;
+        setViewMode('source');
+      } else {
+        needsScrollSyncRef.current = true;
+        setViewMode('csv_table');
+      }
+    },
+    onToggleJsonTree: () => { progress.accept(); void richViews.handleToggleJsonTree(); },
+    onToggleIgnoreRules: () => { progress.accept(); void richViews.handleToggleIgnoreRules(); },
+    onToggleConfigView: () => { progress.accept(); void richViews.handleToggleRichMode('config_view'); },
+    onToggleXmlTree: () => { progress.accept(); void richViews.handleToggleRichMode('xml_tree'); },
+    onToggleProseReader: () => { progress.accept(); void richViews.handleToggleRichMode('prose_reader'); },
+    onToggleBookmarks: () => { progress.accept(); bookmarkSuite.setBookmarksOpen((open) => !open); },
+    onToggleLogEnd: () => {
+      setOpenLogEnd(!openLogEnd);
+      try { localStorage.setItem(OPEN_LOG_END_KEY, openLogEnd ? '0' : '1'); } catch { /* Session only */ }
+      if (!openLogEnd && !searchFilter.isFilterActive) {
+        if (isIndexingComplete) scrollToTailEnd(totalLines);
+        else pendingLogEnd.current = tab.doc_id;
+      }
+    },
+    onLogWindow: (scope) => {
+      progress.accept();
+      pendingLogEnd.current = null;
+      handleLogWindow(scope);
+    },
+    onToggleTail: () => { progress.accept(); toggleTail(); },
+    onToggleToolsMenu: () => setToolsMenuOpen((open) => !open),
+    onOpenGoTo: () => {
+      setToolsMenuOpen(false);
+      setGotoError(null);
+      setGotoOpen((open) => !open);
+    },
+    onToggleFoldAllStacks: () => {
+      setToolsMenuOpen(false);
+      handleToggleFoldAllStacks();
+    },
+    onToggleHistogram: () => {
+      progress.accept();
+      setToolsMenuOpen(false);
+      timeline.setHistogramOpen((open) => !open);
+    },
+    onOpenExport: () => {
+      setToolsMenuOpen(false);
+      bookmarkSuite.setExportStatusMsg(null);
+      bookmarkSuite.setExportOpen((open) => !open);
+    },
+    onOpenDiff: () => setDiffPickerOpen(true),
+    onToggleForceLogMode: () => {
+      setToolsMenuOpen(false);
+      setForceLogMode((prev) => !prev);
+    },
+    onEncodingChange: (enc) => void handleEncodingChange(enc),
+  };
+  const controlsHandlers = useMemo<ControlsHandlers>(() => {
+    const delegate = <K extends keyof ControlsHandlers>(key: K): ControlsHandlers[K] =>
+      ((...args: unknown[]) =>
+        (controlsHandlersRef.current?.[key] as ((...a: unknown[]) => unknown) | undefined)?.(
+          ...args,
+        )) as ControlsHandlers[K];
+    return {
+      onToggleWrap: delegate('onToggleWrap'),
+      onToggleWhitespace: delegate('onToggleWhitespace'),
+      onToggleMarkdown: delegate('onToggleMarkdown'),
+      onMdWidthChange: delegate('onMdWidthChange'),
+      onToggleCsvTable: delegate('onToggleCsvTable'),
+      onToggleJsonTree: delegate('onToggleJsonTree'),
+      onToggleIgnoreRules: delegate('onToggleIgnoreRules'),
+      onToggleConfigView: delegate('onToggleConfigView'),
+      onToggleXmlTree: delegate('onToggleXmlTree'),
+      onToggleProseReader: delegate('onToggleProseReader'),
+      onToggleBookmarks: delegate('onToggleBookmarks'),
+      onToggleLogEnd: delegate('onToggleLogEnd'),
+      onLogWindow: delegate('onLogWindow'),
+      onToggleTail: delegate('onToggleTail'),
+      onToggleToolsMenu: delegate('onToggleToolsMenu'),
+      onOpenGoTo: delegate('onOpenGoTo'),
+      onToggleFoldAllStacks: delegate('onToggleFoldAllStacks'),
+      onToggleHistogram: delegate('onToggleHistogram'),
+      onOpenExport: delegate('onOpenExport'),
+      onOpenDiff: delegate('onOpenDiff'),
+      onToggleForceLogMode: delegate('onToggleForceLogMode'),
+      onEncodingChange: delegate('onEncodingChange'),
+    };
+  }, []);
+
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       {/* Document-Specific Toolbar & Status Bar Controls */}
@@ -2423,72 +2748,8 @@ export function TextViewer({
         encodingGroups={encodingGroups}
         encodingModified={encodingModified}
         detectedEncoding={detectedEncoding}
-        onToggleWrap={() => { progress.accept(); setWrap((w) => !w); }}
-        onToggleWhitespace={() => { progress.accept(); setShowWhitespace((v) => !v); }}
-        onToggleMarkdown={() => {
-          const action = progress.reserve();
-          void richViews.handleToggleMarkdown(() => progress.accept(action));
-        }}
-        onMdWidthChange={(mode) => { progress.accept(); richViews.setMdWidthMode(mode); }}
-        onToggleCsvTable={() => {
-          progress.accept();
-          if (viewMode === 'csv_table') {
-            if (csvTop) setStartLine(csvTop.line);
-            needsScrollSyncRef.current = true;
-            setViewMode('source');
-          } else {
-            needsScrollSyncRef.current = true;
-            setViewMode('csv_table');
-          }
-        }}
-        onToggleJsonTree={() => { progress.accept(); void richViews.handleToggleJsonTree(); }}
-        onToggleIgnoreRules={() => { progress.accept(); void richViews.handleToggleIgnoreRules(); }}
-        onToggleConfigView={() => { progress.accept(); void richViews.handleToggleRichMode('config_view'); }}
-        onToggleXmlTree={() => { progress.accept(); void richViews.handleToggleRichMode('xml_tree'); }}
-        onToggleProseReader={() => { progress.accept(); void richViews.handleToggleRichMode('prose_reader'); }}
-        onToggleBookmarks={() => { progress.accept(); bookmarkSuite.setBookmarksOpen((open) => !open); }}
         openLogEnd={openLogEnd}
-        onToggleLogEnd={() => {
-          setOpenLogEnd(!openLogEnd);
-          try { localStorage.setItem(OPEN_LOG_END_KEY, openLogEnd ? '0' : '1'); } catch { /* Session only */ }
-          if (!openLogEnd && !searchFilter.isFilterActive) {
-            if (isIndexingComplete) scrollToTailEnd(totalLines);
-            else pendingLogEnd.current = tab.doc_id;
-          }
-        }}
-        onLogWindow={(scope) => {
-          progress.accept();
-          pendingLogEnd.current = null;
-          if (tail.tailEnabled) tail.handleToggleTail();
-          searchFilter.applyLogWindow(scope);
-        }}
-        onToggleTail={() => { progress.accept(); toggleTail(); }}
-        onToggleToolsMenu={() => setToolsMenuOpen((open) => !open)}
-        onOpenGoTo={() => {
-          setToolsMenuOpen(false);
-          setGotoError(null);
-          setGotoOpen((open) => !open);
-        }}
-        onToggleFoldAllStacks={() => {
-          setToolsMenuOpen(false);
-          handleToggleFoldAllStacks();
-        }}
-        onToggleHistogram={() => {
-          progress.accept();
-          setToolsMenuOpen(false);
-          timeline.setHistogramOpen((open) => !open);
-        }}
-        onOpenExport={() => {
-          setToolsMenuOpen(false);
-          bookmarkSuite.setExportStatusMsg(null);
-          bookmarkSuite.setExportOpen((open) => !open);
-        }}
-        onOpenDiff={() => setDiffPickerOpen(true)}
-        onToggleForceLogMode={() => {
-          setToolsMenuOpen(false);
-          setForceLogMode((prev) => !prev);
-        }}
-        onEncodingChange={(enc) => void handleEncodingChange(enc)}
+        {...controlsHandlers}
       />
 
       {searchFilter.trace && (
@@ -2503,6 +2764,7 @@ export function TextViewer({
           inSource={searchFilter.searchMode === 'find'}
           onResume={searchFilter.handleSelectFilterMode}
           onReturn={() => {
+            if (restoreRoundTrip('trace')) return;
             const origin = searchFilter.trace?.sourceLine;
             searchFilter.closeSearchBarAndReset();
             if (origin !== undefined) jumpToLine(origin);
@@ -2512,7 +2774,7 @@ export function TextViewer({
       {searchFilter.logWindow && searchFilter.searchMode === 'filter' && (
         <div className="flex min-w-0 flex-wrap items-center gap-2 px-3 py-1 text-xs">
           <button type="button" className="ov-btn-ghost min-w-0 truncate" data-testid="log-window-active"
-            onClick={() => searchFilter.applyLogWindow(null)}>
+            onClick={() => handleLogWindow(null)}>
             {t(`text_viewer.${searchFilter.logWindow.key}`, {
               count: searchFilter.logWindow.lines ?? searchFilter.logWindow.minutes,
             })} ×
@@ -2552,6 +2814,7 @@ export function TextViewer({
           isMarkdownReaderFind ? richViews.mdReaderHitIdx : searchFilter.activeHitIdx
         }
         searchScanning={isMarkdownReaderFind ? false : searchFilter.searchScanning}
+        resultsStale={!isMarkdownReaderFind && searchFilter.resultsStale}
         searchPartial={Boolean(incompleteGzip || (!isMarkdownReaderFind && searchFilter.searchOutcome?.partial))}
         searchTruncated={!isMarkdownReaderFind && Boolean(searchFilter.searchOutcome?.truncated)}
         resultsDrawerOpen={searchFilter.resultsDrawerOpen}
@@ -2624,7 +2887,7 @@ export function TextViewer({
           onZoomOut={timeline.handleZoomOutHistogram}
           onResetZoom={timeline.handleResetHistogramZoom}
           onClearRange={timeline.handleClearHistogramRange}
-          onClose={() => timeline.setHistogramOpen(false)}
+          onClose={stableCloseHistogram}
         />
       )}
 
@@ -2835,9 +3098,7 @@ export function TextViewer({
                       includeChips={searchFilter.includeChips}
                       caseSensitive={searchFilter.caseSensitive}
                       useRegex={searchFilter.useRegex}
-                      highlightRules={searchFilter.trace ? [{
-                        id: 'trace', pattern: searchFilter.trace.value, enabled: true, caseSensitive: true, slot: 0,
-                      }, ...searchFilter.highlightRules] : searchFilter.highlightRules}
+                      highlightRules={effectiveHighlightRules}
                       expandedContexts={searchFilter.expandedContexts}
                       expandedLines={expandedLines}
                       bookmarks={bookmarkSuite.bookmarks}
@@ -2846,13 +3107,11 @@ export function TextViewer({
                       lineEnding={info?.line_ending}
                       onFocusLine={setFocusedLine}
                       onInspectLine={setInspectedLine}
-                      onLoadMoreLine={(line) => void handleLoadMoreLine(line)}
+                      onLoadMoreLine={stableLoadMoreLine}
                       onOpenContextMenu={setContextMenu}
-                      onToggleBookmark={bookmarkSuite.handleToggleBookmark}
+                      onToggleBookmark={stableToggleBookmark}
                       onToggleStackHead={handleToggleStackHead}
-                      onToggleContext={(lineNum, radius) =>
-                        void searchFilter.handleToggleContext(lineNum, radius)
-                      }
+                      onToggleContext={stableToggleContext}
                       onJumpFromFilteredToSource={searchFilter.handleJumpFromFilteredToSource}
                       onClearAllFilters={searchFilter.handleClearAllFilters}
                     />
@@ -2936,6 +3195,7 @@ export function TextViewer({
                 onClose={() => setInspectedLine(null)}
                 onTrace={(selection) => {
                   pendingLogEnd.current = null;
+                  captureRoundTrip('trace');
                   if (tail.tailEnabled) tail.handleToggleTail();
                   setInspectedLine(null);
                   searchFilter.startTrace(selection);
@@ -2951,6 +3211,7 @@ export function TextViewer({
         {bookmarkSuite.bookmarksOpen && (
           <LogBookmarksPanel
             bookmarks={bookmarkSuite.bookmarks}
+            notice={bookmarkSuite.bookmarkNotice}
             onJumpToLine={(lineNum) => {
               searchFilter.clearFilterViewState();
               needsScrollSyncRef.current = true;
@@ -2994,15 +3255,26 @@ export function TextViewer({
         scannedLines={searchFilter.searchOutcome?.scanned_lines}
         activeLineNumber={searchFilter.activeHitLine ?? null}
         scanning={searchFilter.searchScanning}
-        query={[
-          ...searchFilter.includeChips
-            .filter((c) => c.enabled && c.term.trim().length > 0)
-            .map((c) => c.term),
-          ...(searchFilter.searchQuery.trim().length > 0 ? [searchFilter.searchQuery] : []),
-        ]}
-        caseSensitive={searchFilter.caseSensitive}
-        useRegex={searchFilter.useRegex}
+        stale={searchFilter.resultsStale}
+        query={
+          searchFilter.committedSearch
+            ? [
+                ...searchFilter.committedSearch.includeTerms,
+                ...(searchFilter.committedSearch.query.trim().length > 0
+                  ? [searchFilter.committedSearch.query]
+                  : []),
+              ]
+            : [
+                ...searchFilter.includeChips
+                  .filter((c) => c.enabled && c.term.trim().length > 0)
+                  .map((c) => c.term),
+                ...(searchFilter.searchQuery.trim().length > 0 ? [searchFilter.searchQuery] : []),
+              ]
+        }
+        caseSensitive={searchFilter.committedSearch?.caseSens ?? searchFilter.caseSensitive}
+        useRegex={searchFilter.committedSearch?.regex ?? searchFilter.useRegex}
         onJumpLine={(lineNumber, firstHitIndex) => {
+          searchFilter.markFindRevealed();
           searchFilter.setActiveHitIdx(firstHitIndex);
           const hit = searchFilter.searchHits[firstHitIndex];
           searchFilter.jumpAndRevealSearchLine(

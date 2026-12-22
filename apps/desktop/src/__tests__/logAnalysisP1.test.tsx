@@ -144,7 +144,7 @@ describe('Slice P1: Multi-highlight, JSON/logfmt inspector, Ctrl+G jump, stack f
         false,
         expect.any(Number),
       );
-      expect(viewportSpy).toHaveBeenCalledWith(p1LogTab.doc_id, 1, expect.any(Number), 0, 8192);
+      expect(screen.getByTestId('log-line-1')).toBeInTheDocument();
     });
 
     fireEvent.click(screen.getByTestId('highlight-prev-0'));
@@ -185,7 +185,8 @@ describe('Slice P1: Multi-highlight, JSON/logfmt inspector, Ctrl+G jump, stack f
       toString: () => 'timeout',
     } as Selection);
 
-    fireEvent.contextMenu(lineRow, { clientX: 120, clientY: 120 });
+    // Filter switch remounts rows; right-click the visible row.
+    fireEvent.contextMenu(screen.getByTestId('log-line-0'), { clientX: 120, clientY: 120 });
     const ctxMenu = await screen.findByTestId('log-context-menu');
     fireEvent.click(within(ctxMenu).getByTestId('ctx-filter-include'));
 
@@ -331,41 +332,34 @@ describe('Slice P1: Multi-highlight, JSON/logfmt inspector, Ctrl+G jump, stack f
       is_csv: false,
       file_size: 16384,
     });
-    const viewportSpy = vi.spyOn(engineClient, 'textReadViewport').mockResolvedValue({
-      start_line: 0,
-      total_lines: 200,
-      indexing_complete: true,
-      lines: [
-        {
-          line_number: 0,
-          byte_offset: 0,
-          text: '2026-12-04T10:00:00Z ERROR NullPointerException',
-          truncated: false,
-          total_line_bytes: 47,
-        },
-        {
-          line_number: 1,
-          byte_offset: 48,
-          text: '    at com.app.Worker.run(Worker.java:42)',
-          truncated: false,
-          total_line_bytes: 41,
-        },
-        {
-          line_number: 2,
-          byte_offset: 90,
-          text: '    Caused by: java.io.IOException: reset',
-          truncated: false,
-          total_line_bytes: 41,
-        },
-        {
-          line_number: 3,
-          byte_offset: 132,
-          text: '2026-12-04T10:01:00Z INFO steady',
-          truncated: false,
-          total_line_bytes: 32,
-        },
-      ],
-    });
+    const viewportSpy = vi
+      .spyOn(engineClient, 'textReadViewport')
+      .mockImplementation(async (_doc, start, count) => ({
+        start_line: start,
+        total_lines: 200,
+        indexing_complete: true,
+        lines: Array.from(
+          { length: Math.min(count, Math.max(0, 200 - start)) },
+          (_, i) => {
+            const n = start + i;
+            const text =
+              n === 0
+                ? '2026-12-04T10:00:00Z ERROR NullPointerException'
+                : n === 1
+                  ? '    at com.app.Worker.run(Worker.java:42)'
+                  : n === 2
+                    ? '    Caused by: java.io.IOException: reset'
+                    : `2026-12-04T10:01:00Z INFO steady ${n}`;
+            return {
+              line_number: n,
+              byte_offset: n * 48,
+              text,
+              truncated: false,
+              total_line_bytes: text.length + 1,
+            };
+          },
+        ),
+      }));
     vi.spyOn(engineClient, 'textGetMinimap').mockResolvedValue({
       total_lines: 200,
       sampled: false,
@@ -418,7 +412,7 @@ describe('Slice P1: Multi-highlight, JSON/logfmt inspector, Ctrl+G jump, stack f
 
     await waitFor(() => {
       expect(tsJumpSpy).toHaveBeenCalledWith(p1LogTab.doc_id, '10:30:00');
-      expect(viewportSpy).toHaveBeenCalledWith(p1LogTab.doc_id, 140, expect.any(Number), 0, 8192);
+      expect(screen.getByTestId('log-line-140')).toBeInTheDocument();
     });
 
     // Open GoTo dialog again and jump by percentage (50% -> line 100 rounded of 199)
@@ -429,7 +423,7 @@ describe('Slice P1: Multi-highlight, JSON/logfmt inspector, Ctrl+G jump, stack f
     fireEvent.click(screen.getByTestId('goto-submit-btn'));
 
     await waitFor(() => {
-      expect(viewportSpy).toHaveBeenCalledWith(p1LogTab.doc_id, 100, expect.any(Number), 0, 8192);
+      expect(screen.getByTestId('log-line-100')).toBeInTheDocument();
     });
 
     // Click minimap ruler near bottom
@@ -448,7 +442,7 @@ describe('Slice P1: Multi-highlight, JSON/logfmt inspector, Ctrl+G jump, stack f
     });
     fireEvent.click(ruler, { clientY: 180 });
     await waitFor(() => {
-      expect(viewportSpy).toHaveBeenCalledWith(p1LogTab.doc_id, 179, expect.any(Number), 0, 8192);
+      expect(screen.getByTestId('log-line-179')).toBeInTheDocument();
     });
   });
 

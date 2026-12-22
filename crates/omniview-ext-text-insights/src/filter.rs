@@ -4,7 +4,10 @@ use omniview_viewer_text::encoding::{
     LineSegment,
 };
 use omniview_viewer_text::index::is_utf16_encoding;
-use omniview_viewer_text::matcher::{fold_pattern, FoldedText};
+use omniview_viewer_text::matcher::{
+    fold_pattern, literal_hits, merge_hit_streams, raw_ascii_needle_may_match,
+    text_has_fold_to_ascii, FoldedText, HitStream,
+};
 pub use omniview_viewer_text::FilterCombineMode;
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
@@ -18,7 +21,9 @@ pub const FIRST_STAGE_MAX_BYTES: u64 = 4 * 1024 * 1024;
 pub const BG_STAGE_BATCH_BYTES: u64 = 4 * 1024 * 1024;
 const FILTER_REGEX_SIZE_LIMIT: usize = 2 * 1024 * 1024;
 const MAX_LINE_SCAN_BYTES: usize = 64 * 1024;
-const MAX_REGEX_LINE_BYTES: usize = 4 * 1024 * 1024;
+/// Regex window for over-long lines (512 KiB cancellation granularity,
+/// LOG-13; see search).
+const MAX_REGEX_LINE_BYTES: usize = 512 * 1024;
 /// Overlap between regex scan windows of an over-long line (see search).
 const REGEX_WINDOW_OVERLAP_BYTES: usize = 64 * 1024;
 
@@ -60,6 +65,16 @@ pub struct LogLevelCounts {
 }
 
 impl LogLevelCounts {
+    pub fn unrecord(&mut self, level: LogLevel) {
+        match level {
+            LogLevel::Error => self.error = self.error.saturating_sub(1),
+            LogLevel::Warn => self.warn = self.warn.saturating_sub(1),
+            LogLevel::Info => self.info = self.info.saturating_sub(1),
+            LogLevel::Debug => self.debug = self.debug.saturating_sub(1),
+            LogLevel::Other => self.other = self.other.saturating_sub(1),
+        }
+    }
+
     pub fn record(&mut self, level: LogLevel) {
         match level {
             LogLevel::Error => self.error += 1,
@@ -229,6 +244,34 @@ fn contains_ascii_case_insensitive(haystack: &[u8], needle_lower: &[u8]) -> bool
     false
 }
 
+/// Per-line lazily-parsed structured views shared by every matcher and by
+/// level detection (LOG-14): N JSON/logfmt field conditions plus correlation
+/// plus level used to re-parse the whole line N+2 times.
+pub(crate) struct LineContext<'a> {
+    text: &'a str,
+    json: std::cell::OnceCell<Option<serde_json::Value>>,
+    logfmt: std::cell::OnceCell<Vec<(&'a str, &'a str)>>,
+}
+
+impl<'a> LineContext<'a> {
+    pub(crate) fn new(text: &'a str) -> Self {
+        Self {
+            text,
+            json: std::cell::OnceCell::new(),
+            logfmt: std::cell::OnceCell::new(),
+        }
+    }
+
+    fn json(&self) -> Option<&serde_json::Value> {
+        self.json.get_or_init(|| json_record(self.text)).as_ref()
+    }
+
+    fn logfmt(&self) -> &[(&'a str, &'a str)] {
+        self.logfmt
+            .get_or_init(|| logfmt_pairs(self.text).collect())
+    }
+}
+
 #[derive(Debug, Clone)]
 enum PatternMatcher {
     None,
@@ -341,18 +384,35 @@ impl PatternMatcher {
         }
     }
 
-    fn needs_non_ascii_lower(&self) -> bool {
-        matches!(
-            self,
+    fn raw_may_match(&self, raw: &[u8], case_sensitive: bool, utf16_be: Option<bool>) -> bool {
+        match self {
             Self::Literal {
-                ascii_lower: None,
-                lower,
-                ..
-            } if !lower.is_empty()
-        )
+                raw: needle, lower, ..
+            } => raw_ascii_needle_may_match(raw, needle, lower, case_sensitive, utf16_be),
+            _ => true,
+        }
     }
 
-    fn is_match(&self, text: &str, text_lower: Option<&FoldedText>, case_sensitive: bool) -> bool {
+    fn needs_fold(&self, text: &str) -> bool {
+        match self {
+            Self::Literal {
+                lower, ascii_lower, ..
+            } => {
+                !lower.is_empty()
+                    && !text.is_ascii()
+                    && (ascii_lower.is_none() || text_has_fold_to_ascii(text))
+            }
+            _ => false,
+        }
+    }
+
+    fn is_match(
+        &self,
+        ctx: &LineContext<'_>,
+        text_lower: Option<&FoldedText>,
+        case_sensitive: bool,
+    ) -> bool {
+        let text = ctx.text;
         match self {
             Self::None => true,
             Self::Literal {
@@ -367,16 +427,20 @@ impl PatternMatcher {
                     } else {
                         text.contains(raw.as_str())
                     }
+                } else if let Some(needle) = ascii_lower {
+                    // LOG-14: ASCII needle on a CJK line is a byte search;
+                    // only fold-to-ASCII characters need the folded form.
+                    contains_ascii_case_insensitive(text.as_bytes(), needle)
+                        || (text_has_fold_to_ascii(text)
+                            && match text_lower {
+                                Some(folded) => folded.contains(lower),
+                                None => FoldedText::new(text).contains(lower),
+                            })
                 } else if text.is_ascii() {
-                    match ascii_lower {
-                        Some(needle) => contains_ascii_case_insensitive(text.as_bytes(), needle),
-                        None => {
-                            if !lower.is_ascii() {
-                                false
-                            } else {
-                                text.to_ascii_lowercase().contains(lower.as_str())
-                            }
-                        }
+                    if !lower.is_ascii() {
+                        false
+                    } else {
+                        text.to_ascii_lowercase().contains(lower.as_str())
                     }
                 } else if let Some(folded) = text_lower {
                     folded.contains(lower)
@@ -388,16 +452,18 @@ impl PatternMatcher {
                 if !text.contains(value) && !text.contains('\\') {
                     return false;
                 }
-                if let Some(json) = json_record(text) {
-                    return matches_json_id(&json, key, value, 0);
+                if let Some(json) = ctx.json() {
+                    return matches_json_id(json, key, value, 0);
                 }
-                logfmt_pairs(text).any(|(k, v)| same_id_key(k, key) && unquote(v) == value.as_str())
+                ctx.logfmt()
+                    .iter()
+                    .any(|(k, v)| same_id_key(k, key) && unquote(v) == value.as_str())
             }
             Self::JsonField(path, expected) => {
-                let Some(root) = json_record(text) else {
+                let Some(root) = ctx.json() else {
                     return false;
                 };
-                let mut value = &root;
+                let mut value = root;
                 for key in path {
                     let Some(child) = value.get(key) else {
                         return false;
@@ -409,71 +475,28 @@ impl PatternMatcher {
                     _ => value == expected,
                 }
             }
-            Self::LogfmtField(key, expected) => logfmt_pairs(text)
-                .any(|(k, v)| k == key && field_eq(&unquote(v), expected, case_sensitive)),
+            Self::LogfmtField(key, expected) => ctx
+                .logfmt()
+                .iter()
+                .any(|(k, v)| *k == key && field_eq(&unquote(v), expected, case_sensitive)),
             Self::Regex(re) => re.is_match(text),
         }
     }
 
-    pub fn find_all_byte_ranges(
-        &self,
-        text: &str,
-        text_lower: Option<&FoldedText>,
-        case_sensitive: bool,
-    ) -> Vec<(usize, usize)> {
-        let mut ranges = Vec::new();
+    fn hits<'a>(&'a self, text: &'a str, folded: Option<&'a FoldedText>) -> HitStream<'a> {
         match self {
-            Self::None | Self::JsonField(..) | Self::LogfmtField(..) | Self::Correlation(..) => {}
-            Self::Literal {
-                raw, lower, finder, ..
-            } => {
-                if case_sensitive {
-                    if let Some(f) = finder {
-                        let bytes = text.as_bytes();
-                        let mut from = 0;
-                        while from < bytes.len() {
-                            let Some(pos) = f.find(&bytes[from..]) else {
-                                break;
-                            };
-                            let start = from + pos;
-                            let end = start + raw.len();
-                            ranges.push((start, end));
-                            from = end.max(start + 1);
-                        }
-                    } else {
-                        let mut from = 0;
-                        while let Some(pos) = text[from..].find(raw.as_str()) {
-                            let start = from + pos;
-                            let end = start + raw.len();
-                            ranges.push((start, end));
-                            from = end.max(start + 1);
-                        }
-                    }
-                } else if text.is_ascii() && lower.is_ascii() {
-                    let hay = text.to_ascii_lowercase();
-                    let mut from = 0;
-                    while let Some(pos) = hay[from..].find(lower.as_str()) {
-                        let start = from + pos;
-                        let end = start + lower.len();
-                        ranges.push((start, end));
-                        from = end.max(start + 1);
-                    }
-                } else {
-                    match text_lower {
-                        Some(folded) => ranges.extend(folded.find_ranges(lower)),
-                        None => ranges.extend(FoldedText::new(text).find_ranges(lower)),
-                    }
-                }
+            Self::None | Self::JsonField(..) | Self::LogfmtField(..) | Self::Correlation(..) => {
+                Box::new(std::iter::empty())
             }
-            Self::Regex(re) => {
-                for m in re.find_iter(text) {
-                    if m.end() > m.start() {
-                        ranges.push((m.start(), m.end()));
-                    }
-                }
+            Self::Literal { finder, lower, .. } => {
+                literal_hits(text, folded, finder.as_deref(), lower)
             }
+            Self::Regex(re) => Box::new(
+                re.find_iter(text)
+                    .filter(|m| !m.is_empty())
+                    .map(|m| (m.start(), m.end())),
+            ),
         }
-        ranges
     }
 }
 
@@ -483,12 +506,11 @@ pub struct CompiledFilter {
     excludes: Vec<PatternMatcher>,
     include_mode: FilterCombineMode,
     case_sensitive: bool,
-    needs_include_non_ascii_lower: bool,
-    needs_exclude_non_ascii_lower: bool,
     allowed_levels: Option<[bool; 5]>,
     time_range: Option<(i64, i64)>,
     include_stack_traces: bool,
     trace: bool,
+    collect_timestamps: bool,
 }
 
 fn push_unique_term<'a>(dst: &mut Vec<&'a str>, term: &'a str) {
@@ -498,6 +520,10 @@ fn push_unique_term<'a>(dst: &mut Vec<&'a str>, term: &'a str) {
 }
 
 impl CompiledFilter {
+    pub(crate) fn set_collect_timestamps(&mut self, collect: bool) {
+        self.collect_timestamps = collect;
+    }
+
     pub(crate) fn limit_recent(&mut self, end: i64, duration: u64) {
         let (lo, hi) = self.time_range.unwrap_or((i64::MIN, i64::MAX));
         self.time_range = Some((lo.max(end.saturating_sub_unsigned(duration)), hi.min(end)));
@@ -566,22 +592,16 @@ impl CompiledFilter {
             (None, None) => None,
         };
 
-        let needs_include_non_ascii_lower =
-            !query.case_sensitive && includes.iter().any(|m| m.needs_non_ascii_lower());
-        let needs_exclude_non_ascii_lower =
-            !query.case_sensitive && excludes.iter().any(|m| m.needs_non_ascii_lower());
-
         Ok(Self {
             includes,
             excludes,
             include_mode: query.include_mode,
             case_sensitive: query.case_sensitive,
-            needs_include_non_ascii_lower,
-            needs_exclude_non_ascii_lower,
             allowed_levels,
             time_range,
             include_stack_traces: query.include_stack_traces && query.correlation.is_none(),
             trace: query.correlation.is_some(),
+            collect_timestamps: false,
         })
     }
 
@@ -642,21 +662,16 @@ impl CompiledFilter {
             excludes.push(PatternMatcher::compile(term, case_sensitive, use_regex)?);
         }
 
-        let needs_include_non_ascii_lower =
-            !case_sensitive && includes.iter().any(|m| m.needs_non_ascii_lower());
-        let needs_exclude_non_ascii_lower =
-            !case_sensitive && excludes.iter().any(|m| m.needs_non_ascii_lower());
         Ok(Self {
             includes,
             excludes,
             include_mode,
             case_sensitive,
-            needs_include_non_ascii_lower,
-            needs_exclude_non_ascii_lower,
             allowed_levels: None,
             time_range: None,
             include_stack_traces: false,
             trace: false,
+            collect_timestamps: false,
         })
     }
 
@@ -664,14 +679,15 @@ impl CompiledFilter {
         if self.excludes.is_empty() {
             return false;
         }
-        let lower = if self.needs_exclude_non_ascii_lower {
-            (!line.is_ascii()).then(|| FoldedText::new(line))
-        } else {
-            None
-        };
+        let lower = self
+            .excludes
+            .iter()
+            .any(|m| m.needs_fold(line))
+            .then(|| FoldedText::new(line));
+        let ctx = LineContext::new(line);
         self.excludes
             .iter()
-            .any(|ex| ex.is_match(line, lower.as_ref(), self.case_sensitive))
+            .any(|ex| ex.is_match(&ctx, lower.as_ref(), self.case_sensitive))
     }
 
     pub fn include_stack_traces_enabled(&self) -> bool {
@@ -691,34 +707,35 @@ impl CompiledFilter {
     /// only for lines that pass everything (callers read the level only when
     /// the criteria pass; failing lines report `Other`).
     fn eval_criteria_inner(&self, line: &str, check_time_range: bool) -> (bool, LogLevel) {
-        let mut lower: Option<FoldedText> = if self.needs_exclude_non_ascii_lower {
-            (!line.is_ascii()).then(|| FoldedText::new(line))
-        } else {
-            None
-        };
+        let ctx = LineContext::new(line);
+        let mut lower: Option<FoldedText> = self
+            .excludes
+            .iter()
+            .any(|m| m.needs_fold(line))
+            .then(|| FoldedText::new(line));
 
         if !self.excludes.is_empty()
             && self
                 .excludes
                 .iter()
-                .any(|ex| ex.is_match(line, lower.as_ref(), self.case_sensitive))
+                .any(|ex| ex.is_match(&ctx, lower.as_ref(), self.case_sensitive))
         {
             return (false, LogLevel::Other);
         }
 
         if !self.includes.is_empty() {
-            if lower.is_none() && self.needs_include_non_ascii_lower {
-                lower = (!line.is_ascii()).then(|| FoldedText::new(line));
+            if lower.is_none() && self.includes.iter().any(|m| m.needs_fold(line)) {
+                lower = Some(FoldedText::new(line));
             }
             let matched = match self.include_mode {
                 FilterCombineMode::All => self
                     .includes
                     .iter()
-                    .all(|inc| inc.is_match(line, lower.as_ref(), self.case_sensitive)),
+                    .all(|inc| inc.is_match(&ctx, lower.as_ref(), self.case_sensitive)),
                 FilterCombineMode::Any => self
                     .includes
                     .iter()
-                    .any(|inc| inc.is_match(line, lower.as_ref(), self.case_sensitive)),
+                    .any(|inc| inc.is_match(&ctx, lower.as_ref(), self.case_sensitive)),
             };
             if !matched {
                 return (false, LogLevel::Other);
@@ -736,7 +753,7 @@ impl CompiledFilter {
             }
         }
 
-        (true, detect_log_level(line))
+        (true, detect_log_level_ctx(&ctx))
     }
 
     pub fn matches_non_level_criteria(&self, line: &str) -> (bool, LogLevel) {
@@ -752,6 +769,24 @@ impl CompiledFilter {
 
     pub fn include_count(&self) -> usize {
         self.includes.len()
+    }
+
+    /// Whether an undecoded raw line could satisfy the include terms;
+    /// see `raw_ascii_needle_may_match` for the safety contract (LOG-14).
+    pub fn raw_may_match(&self, raw: &[u8], utf16_be: Option<bool>) -> bool {
+        if self.includes.is_empty() {
+            return true;
+        }
+        match self.include_mode {
+            FilterCombineMode::All => self
+                .includes
+                .iter()
+                .all(|m| m.raw_may_match(raw, self.case_sensitive, utf16_be)),
+            FilterCombineMode::Any => self
+                .includes
+                .iter()
+                .any(|m| m.raw_may_match(raw, self.case_sensitive, utf16_be)),
+        }
     }
 
     pub fn is_literal_only(&self) -> bool {
@@ -786,26 +821,27 @@ impl CompiledFilter {
         seen_includes: &mut [bool],
         seen_exclude: &mut bool,
     ) {
+        let ctx = LineContext::new(segment);
         let mut lower: Option<FoldedText> = None;
         if !*seen_exclude && !self.excludes.is_empty() {
-            if self.needs_exclude_non_ascii_lower {
-                lower = (!segment.is_ascii()).then(|| FoldedText::new(segment));
+            if self.excludes.iter().any(|m| m.needs_fold(segment)) {
+                lower = Some(FoldedText::new(segment));
             }
             if self
                 .excludes
                 .iter()
-                .any(|ex| ex.is_match(segment, lower.as_ref(), self.case_sensitive))
+                .any(|ex| ex.is_match(&ctx, lower.as_ref(), self.case_sensitive))
             {
                 *seen_exclude = true;
             }
         }
         if !self.includes.is_empty() {
-            if lower.is_none() && self.needs_include_non_ascii_lower {
-                lower = (!segment.is_ascii()).then(|| FoldedText::new(segment));
+            if lower.is_none() && self.includes.iter().any(|m| m.needs_fold(segment)) {
+                lower = Some(FoldedText::new(segment));
             }
             for (idx, inc) in self.includes.iter().enumerate() {
                 if !seen_includes.get(idx).copied().unwrap_or(true)
-                    && inc.is_match(segment, lower.as_ref(), self.case_sensitive)
+                    && inc.is_match(&ctx, lower.as_ref(), self.case_sensitive)
                 {
                     if let Some(slot) = seen_includes.get_mut(idx) {
                         *slot = true;
@@ -830,41 +866,27 @@ impl CompiledFilter {
         (non_level_ok && self.allows_level(level), level)
     }
 
-    pub fn find_line_hits(&self, line: &str) -> Vec<(usize, usize)> {
+    pub fn find_line_hits_limited(&self, line: &str, limit: usize) -> (Vec<(usize, usize)>, bool) {
         if self.includes.is_empty() {
-            return Vec::new();
+            return (Vec::new(), false);
         }
         let (matched, _) = self.matches_non_level_criteria(line);
         if !matched {
-            return Vec::new();
+            return (Vec::new(), false);
         }
-        let needs_lower = !self.case_sensitive
-            && self
-                .includes
-                .iter()
-                .any(|m| matches!(m, PatternMatcher::Literal { .. }));
+        let needs_lower = !self.case_sensitive && self.includes.iter().any(|m| m.needs_fold(line));
         let lower = if needs_lower {
             (!line.is_ascii()).then(|| FoldedText::new(line))
         } else {
             None
         };
-        let mut ranges = Vec::new();
-        for inc in &self.includes {
-            ranges.extend(inc.find_all_byte_ranges(line, lower.as_ref(), self.case_sensitive));
-        }
-        if ranges.len() > 1 {
-            ranges.sort_by_key(|&(start, end)| (start, std::cmp::Reverse(end)));
-            let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
-            let mut tail = 0usize;
-            for (start, end) in ranges {
-                if start >= tail && end > start {
-                    merged.push((start, end));
-                    tail = end;
-                }
-            }
-            return merged;
-        }
-        ranges
+        merge_hit_streams(
+            self.includes
+                .iter()
+                .map(|term| term.hits(line, lower.as_ref())),
+            &mut [],
+            limit,
+        )
     }
 }
 
@@ -917,13 +939,23 @@ fn matches_json_id(json: &serde_json::Value, key: &str, expected: &str, depth: u
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static JSON_PARSE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static LOGFMT_PARSE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn json_record(line: &str) -> Option<serde_json::Value> {
+    #[cfg(test)]
+    JSON_PARSE_COUNT.with(|c| c.set(c.get() + 1));
     let start = line.find('{')?;
     let end = line.rfind('}')?;
     serde_json::from_str(line.get(start..=end)?).ok()
 }
 
 fn logfmt_pairs(line: &str) -> impl Iterator<Item = (&str, &str)> {
+    #[cfg(test)]
+    LOGFMT_PARSE_COUNT.with(|c| c.set(c.get() + 1));
     static PAIR: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
         Regex::new(r#"(?:^|\s)([A-Za-z_][A-Za-z0-9_.-]*)=("(?:\\.|[^"\\])*"|[^\s]+)"#).unwrap()
     });
@@ -950,13 +982,18 @@ fn level_key(key: &str) -> bool {
 
 /// Fast bounded-token log level detector for common structured/unstructured log lines.
 pub fn detect_log_level(line: &str) -> LogLevel {
+    detect_log_level_ctx(&LineContext::new(line))
+}
+
+pub(crate) fn detect_log_level_ctx(ctx: &LineContext<'_>) -> LogLevel {
+    let line = ctx.text;
     let bytes = line.as_bytes();
     let scan_len = bytes.len().min(512);
     let head = &bytes[..scan_len];
 
     // Explicit severity outranks words in a message or a "trace" field.
     if memchr::memchr(b'{', head).is_some() {
-        if let Some(serde_json::Value::Object(record)) = json_record(line) {
+        if let Some(serde_json::Value::Object(record)) = ctx.json() {
             if let Some(level) = record.iter().find_map(|(k, v)| {
                 level_key(k)
                     .then(|| match_level_token(v.as_str()?.as_bytes()))
@@ -972,7 +1009,7 @@ pub fn detect_log_level(line: &str) -> LogLevel {
             || suffix.eq_ignore_ascii_case(b"ty")
             || suffix.eq_ignore_ascii_case(b"vl")
     }) {
-        for (key, value) in logfmt_pairs(line) {
+        for (key, value) in ctx.logfmt() {
             if level_key(key) {
                 if let Some(level) = match_level_token(unquote(value).as_bytes()) {
                     return level;
@@ -1306,22 +1343,44 @@ pub fn is_stack_continuation_line(line: &str) -> bool {
     is_rust_backtrace_frame(trimmed)
 }
 
+#[derive(Clone, Copy, Default)]
 pub struct FilterScanBudget {
     pub max_matches: Option<usize>,
     pub max_bytes: Option<u64>,
+    /// Allow the byte budget to stop inside an over-long line, returning a
+    /// resumable [`PendingLineState`] instead of scanning to the line end
+    /// (LOG-13 segment-level budget). Only for forward progressive scans
+    /// that carry the pending state into the next chunk.
+    pub stop_mid_line: bool,
 }
 
 impl FilterScanBudget {
     pub const UNBOUNDED: Self = Self {
         max_matches: None,
         max_bytes: None,
+        stop_mid_line: false,
     };
+}
+
+/// Resumable state of an over-long line interrupted by the byte budget.
+/// The next chunk resumes at `next_byte_offset` (overlap-backed) with these
+/// flags, so the line is neither rescanned from its start nor split into
+/// two logical lines.
+#[derive(Clone)]
+pub struct PendingLineState {
+    pub line_head: String,
+    pub head_ok: bool,
+    pub head_level: LogLevel,
+    pub seen_includes: Vec<bool>,
+    pub seen_exclude: bool,
+    pub line_start_offset: u64,
 }
 
 pub struct FilterScanRequest {
     pub start_byte: u64,
     pub start_line_number: u64,
     pub initial_stack_state: StackFollowState,
+    pub initial_pending: Option<PendingLineState>,
     pub budget: FilterScanBudget,
 }
 
@@ -1364,6 +1423,10 @@ pub struct FilterScanOutput {
     pub matched_lines: Vec<u64>,
     pub matched_offsets: Vec<u64>,
     pub matched_is_attached: Vec<bool>,
+    /// Per-matched-line counted level (`None` for attached stack lines),
+    /// parallel to `matched_lines`; lets preview retirement subtract the
+    /// covered part from level counts exactly instead of zeroing them.
+    pub matched_levels: Vec<Option<LogLevel>>,
     pub scanned_lines: u64,
     pub level_counts: LogLevelCounts,
     pub truncated: bool,
@@ -1376,6 +1439,12 @@ pub struct FilterScanOutput {
     pub next_byte_offset: u64,
     pub next_line_number: u64,
     pub reached_eof: bool,
+    /// Set when the byte budget stopped inside an over-long line; carry
+    /// into the next chunk's `initial_pending`.
+    pub pending_line: Option<PendingLineState>,
+    /// Min/max line timestamps seen, when `collect_timestamps` was set
+    /// (reverse recent-window anchor probe reusing the chunk scan).
+    pub timestamp_range: Option<(i64, i64)>,
 }
 
 pub fn scan_filter_small(
@@ -1403,6 +1472,7 @@ pub fn scan_filter_small_with_state(
     let mut matched = Vec::new();
     let mut matched_offsets = Vec::new();
     let mut matched_is_attached = Vec::new();
+    let mut matched_levels = Vec::new();
     let mut counts = LogLevelCounts::default();
     let mut trace_times = TraceTimes::default();
     let mut scanned = 0u64;
@@ -1439,12 +1509,16 @@ pub fn scan_filter_small_with_state(
                     trace_times.record(compiled, trimmed);
                     matched.push(idx as u64);
                     matched_is_attached.push(is_attached);
+                    matched_levels.push(counts_for_facet.then_some(lvl));
                     if is_attached {
                         attached_stack_lines += 1;
                         last_line_attached_stack = true;
                     }
                 } else {
+                    // Cap reached and one more match exists: stop scanning
+                    // instead of walking the rest of the file (LOG-13).
                     truncated = true;
+                    break;
                 }
             }
         }
@@ -1453,6 +1527,7 @@ pub fn scan_filter_small_with_state(
             matched_lines: matched,
             matched_offsets,
             matched_is_attached,
+            matched_levels,
             scanned_lines: scanned,
             level_counts: counts,
             truncated,
@@ -1464,7 +1539,9 @@ pub fn scan_filter_small_with_state(
             last_counted_level,
             next_byte_offset: raw_bytes.len() as u64,
             next_line_number: total_lines,
-            reached_eof: true,
+            reached_eof: !truncated,
+            pending_line: None,
+            timestamp_range: None,
         };
     }
 
@@ -1481,6 +1558,26 @@ pub fn scan_filter_small_with_state(
         } else {
             &raw_bytes[pos..end]
         };
+        // LOG-14: skip decoding lines that provably cannot match, unless
+        // a stack trace is being followed (attached lines need the text).
+        if !stack_state.active
+            && resolved_enc != encoding_rs::UTF_8
+            && resolved_enc != encoding_rs::ISO_2022_JP
+            && !compiled.raw_may_match(line_slice, None)
+        {
+            scanned += 1;
+            pre_last_stack_state = stack_state;
+            last_counted_level = None;
+            last_line_attached_stack = false;
+            line_num += 1;
+            match next_nl {
+                Some(nl_idx) if nl_idx + 1 < raw_bytes.len() => {
+                    pos = nl_idx + 1;
+                    continue;
+                }
+                _ => break,
+            }
+        }
         let (decoded, had_errors) =
             decode_bytes_cow_with_errors(line_slice, resolved_enc, line_num == 0);
         partial = partial || had_errors;
@@ -1498,6 +1595,7 @@ pub fn scan_filter_small_with_state(
                 matched.push(line_num);
                 matched_offsets.push(pos as u64);
                 matched_is_attached.push(is_attached);
+                matched_levels.push(counts_for_facet.then_some(lvl));
                 if is_attached {
                     attached_stack_lines += 1;
                     last_line_attached_stack = true;
@@ -1507,6 +1605,9 @@ pub fn scan_filter_small_with_state(
             }
         }
         line_num += 1;
+        if truncated {
+            break;
+        }
         match next_nl {
             Some(nl_idx) if nl_idx + 1 < raw_bytes.len() => pos = nl_idx + 1,
             _ => break,
@@ -1518,6 +1619,7 @@ pub fn scan_filter_small_with_state(
         matched_lines: matched,
         matched_offsets,
         matched_is_attached,
+        matched_levels,
         scanned_lines: scanned,
         level_counts: counts,
         truncated,
@@ -1529,7 +1631,9 @@ pub fn scan_filter_small_with_state(
         last_counted_level,
         next_byte_offset: raw_bytes.len() as u64,
         next_line_number: line_num,
-        reached_eof: true,
+        reached_eof: !truncated,
+        pending_line: None,
+        timestamp_range: None,
     }
 }
 
@@ -1569,6 +1673,7 @@ pub fn scan_filter_large_with_state(
             start_byte,
             start_line_number,
             initial_stack_state,
+            initial_pending: None,
             budget: FilterScanBudget::UNBOUNDED,
         },
         cancel,
@@ -1585,6 +1690,7 @@ pub fn scan_filter_large_chunked(
     let mut matched = Vec::new();
     let mut matched_offsets = Vec::new();
     let mut matched_is_attached = Vec::new();
+    let mut matched_levels = Vec::new();
     let mut counts = LogLevelCounts::default();
     let mut trace_times = TraceTimes::default();
     let mut scanned = 0u64;
@@ -1637,8 +1743,24 @@ pub fn scan_filter_large_chunked(
     let mut head_level = LogLevel::Other;
     let mut seen_includes = vec![false; compiled.includes.len()];
     let mut seen_exclude = false;
+    let mut current_line_start = start_byte;
+    let mut resuming = false;
+    if let Some(pending) = req.initial_pending.clone() {
+        line_head = pending.line_head;
+        head_ok = pending.head_ok;
+        head_level = pending.head_level;
+        if pending.seen_includes.len() == seen_includes.len() {
+            seen_includes = pending.seen_includes;
+        }
+        seen_exclude = pending.seen_exclude;
+        current_line_start = pending.line_start_offset;
+        resuming = true;
+    }
     let mut budget_stopped = false;
     let mut stopped_next_offset = start_byte;
+    let mut pending_out: Option<PendingLineState> = None;
+    let mut timestamp_range: Option<(i64, i64)> = None;
+    let collect_timestamps = compiled.collect_timestamps;
 
     let mut handle_seg = |seg: LineSegment<'_>| -> Result<ControlFlow<()>, AppError> {
         if cancel.is_cancelled() {
@@ -1649,8 +1771,15 @@ pub fn scan_filter_large_chunked(
             partial = true;
         }
 
-        if seg.is_first && seg.is_last {
+        if seg.is_first && seg.is_last && !resuming {
             scanned += 1;
+            if collect_timestamps {
+                if let Some(ts) = crate::analysis::extract_line_timestamp_ms(seg.text.as_ref()) {
+                    let range = timestamp_range.get_or_insert((ts, ts));
+                    range.0 = range.0.min(ts);
+                    range.1 = range.1.max(ts);
+                }
+            }
             pre_last_stack_state = stack_state;
             let (ok, is_attached, counts_for_facet, lvl) =
                 stack_state.eval_line(seg.text.as_ref(), compiled);
@@ -1665,6 +1794,7 @@ pub fn scan_filter_large_chunked(
                     matched.push(line_num);
                     matched_offsets.push(seg.line_start_offset);
                     matched_is_attached.push(is_attached);
+                    matched_levels.push(counts_for_facet.then_some(lvl));
                     if is_attached {
                         attached_stack_lines += 1;
                         last_line_attached_stack = true;
@@ -1675,7 +1805,8 @@ pub fn scan_filter_large_chunked(
             }
             line_num += 1;
         } else {
-            if seg.is_first {
+            if seg.is_first && !resuming {
+                current_line_start = seg.line_start_offset;
                 line_head.clear();
                 let mut end = seg.text.len().min(4096);
                 while end > 0 && !seg.text.is_char_boundary(end) {
@@ -1691,6 +1822,13 @@ pub fn scan_filter_large_chunked(
             compiled.eval_segment_flags(seg.text.as_ref(), &mut seen_includes, &mut seen_exclude);
             if seg.is_last {
                 scanned += 1;
+                if collect_timestamps {
+                    if let Some(ts) = crate::analysis::extract_line_timestamp_ms(&line_head) {
+                        let range = timestamp_range.get_or_insert((ts, ts));
+                        range.0 = range.0.min(ts);
+                        range.1 = range.1.max(ts);
+                    }
+                }
                 let non_level_ok =
                     head_ok && !seen_exclude && compiled.includes_satisfied(&seen_includes);
                 pre_last_stack_state = stack_state;
@@ -1710,8 +1848,9 @@ pub fn scan_filter_large_chunked(
                     if matched.len() < MAX_FILTER_MATCHES {
                         trace_times.record(compiled, &line_head);
                         matched.push(line_num);
-                        matched_offsets.push(seg.line_start_offset);
+                        matched_offsets.push(current_line_start);
                         matched_is_attached.push(is_attached);
+                        matched_levels.push(counts_for_facet.then_some(lvl));
                         if is_attached {
                             attached_stack_lines += 1;
                             last_line_attached_stack = true;
@@ -1723,7 +1862,41 @@ pub fn scan_filter_large_chunked(
                 line_num += 1;
             }
         }
+        if seg.is_last {
+            resuming = false;
+        }
 
+        if truncated {
+            // Match cap overflowed: stop instead of scanning to EOF.
+            budget_stopped = true;
+            stopped_next_offset = seg.next_offset;
+            return Ok(ControlFlow::Break(()));
+        }
+        if !seg.is_last && req.budget.stop_mid_line {
+            if let Some(max_bytes) = req.budget.max_bytes {
+                let segment_end = seg.segment_start_offset + seg.raw.len() as u64;
+                if segment_end.saturating_sub(start_byte) >= max_bytes {
+                    // Segment-level budget: stop inside the over-long line
+                    // and hand back resumable state (overlap-backed so a
+                    // match straddling the stop point is not missed).
+                    let mut resume = segment_end.saturating_sub(overlap_bytes as u64);
+                    if utf16 {
+                        resume &= !1;
+                    }
+                    budget_stopped = true;
+                    stopped_next_offset = resume.max(start_byte);
+                    pending_out = Some(PendingLineState {
+                        line_head: line_head.clone(),
+                        head_ok,
+                        head_level,
+                        seen_includes: seen_includes.clone(),
+                        seen_exclude,
+                        line_start_offset: current_line_start,
+                    });
+                    return Ok(ControlFlow::Break(()));
+                }
+            }
+        }
         if seg.is_last
             && (req.budget.max_matches.is_some_and(|m| matched.len() >= m)
                 || req
@@ -1776,6 +1949,7 @@ pub fn scan_filter_large_chunked(
         matched_lines: matched,
         matched_offsets,
         matched_is_attached,
+        matched_levels,
         scanned_lines: scanned,
         level_counts: counts,
         truncated,
@@ -1788,6 +1962,8 @@ pub fn scan_filter_large_chunked(
         next_byte_offset,
         next_line_number: line_num,
         reached_eof,
+        pending_line: pending_out,
+        timestamp_range,
     })
 }
 
@@ -1823,6 +1999,108 @@ mod tests {
     }
 
     #[test]
+    fn segment_budget_stops_mid_huge_line_and_resumes() {
+        // LOG-13: the 4 MiB chunk budget used to be checked only at line
+        // end, so one huge line blew through it in a single chunk.
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"ERROR ");
+        raw.extend(std::iter::repeat_n(b'x', 600 * 1024));
+        raw.extend_from_slice(b" DEEP_KEY\nERROR second\n");
+        let handle = MemHandle {
+            uri: ResourceUri::parse("file:///huge_line_filter.log").unwrap(),
+            bytes: raw,
+        };
+        let compiled = CompiledFilter::compile(&TextFilterQuery {
+            include: "DEEP_KEY".into(),
+            case_sensitive: true,
+            ..Default::default()
+        })
+        .unwrap();
+        let first = scan_filter_large_chunked(
+            &handle,
+            "UTF-8",
+            &compiled,
+            FilterScanRequest {
+                start_byte: 0,
+                start_line_number: 0,
+                initial_stack_state: StackFollowState::default(),
+                initial_pending: None,
+                budget: FilterScanBudget {
+                    max_matches: None,
+                    max_bytes: Some(64 * 1024),
+                    stop_mid_line: true,
+                },
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+        assert!(first.pending_line.is_some(), "budget must stop mid-line");
+        assert_eq!(first.scanned_lines, 0);
+        assert!(!first.reached_eof);
+        assert!(first.next_byte_offset < 200 * 1024);
+
+        // Resume in bounded chunks until EOF; the huge line matches once,
+        // with its true start offset, and line numbering stays exact.
+        let mut matched = first.matched_lines.clone();
+        let mut offsets = first.matched_offsets.clone();
+        let (mut next_byte, mut next_line) = (first.next_byte_offset, first.next_line_number);
+        let mut stack_state = first.end_stack_state;
+        let mut pending = first.pending_line.clone();
+        loop {
+            let out = scan_filter_large_chunked(
+                &handle,
+                "UTF-8",
+                &compiled,
+                FilterScanRequest {
+                    start_byte: next_byte,
+                    start_line_number: next_line,
+                    initial_stack_state: stack_state,
+                    initial_pending: pending.take(),
+                    budget: FilterScanBudget {
+                        max_matches: None,
+                        max_bytes: Some(64 * 1024),
+                        stop_mid_line: true,
+                    },
+                },
+                &CancelToken::new(),
+            )
+            .unwrap();
+            matched.extend(&out.matched_lines);
+            offsets.extend(&out.matched_offsets);
+            next_byte = out.next_byte_offset;
+            next_line = out.next_line_number;
+            stack_state = out.end_stack_state;
+            pending = out.pending_line.clone();
+            if out.reached_eof {
+                break;
+            }
+        }
+        assert_eq!(matched, vec![0]);
+        assert_eq!(offsets, vec![0]);
+        assert_eq!(next_line, 2);
+    }
+
+    #[test]
+    fn filter_cap_overflow_stops_scanning() {
+        // LOG-13: reaching MAX_FILTER_MATCHES used to keep scanning to EOF.
+        let mut raw = Vec::new();
+        for _ in 0..(MAX_FILTER_MATCHES + 5_000) {
+            raw.extend_from_slice(b"ERROR x\n");
+        }
+        let compiled = CompiledFilter::compile(&TextFilterQuery {
+            include: "ERROR".into(),
+            case_sensitive: true,
+            ..Default::default()
+        })
+        .unwrap();
+        let out = scan_filter_small(&raw, "UTF-8", &compiled, &CancelToken::new());
+        assert_eq!(out.matched_lines.len(), MAX_FILTER_MATCHES);
+        assert!(out.truncated);
+        assert!(!out.reached_eof);
+        assert_eq!(out.scanned_lines, MAX_FILTER_MATCHES as u64 + 1);
+    }
+
+    #[test]
     fn chunked_filter_matches_long_lines_past_64kib_and_streams_utf16_with_budget() {
         let mut raw = Vec::new();
         raw.extend_from_slice(b"INFO boot\nERROR ");
@@ -1850,6 +2128,7 @@ mod tests {
                 start_byte: 0,
                 start_line_number: 0,
                 initial_stack_state: StackFollowState::default(),
+                initial_pending: None,
                 budget: FilterScanBudget::UNBOUNDED,
             },
             &CancelToken::new(),
@@ -1884,9 +2163,11 @@ mod tests {
                 start_byte: 0,
                 start_line_number: 0,
                 initial_stack_state: StackFollowState::default(),
+                initial_pending: None,
                 budget: FilterScanBudget {
                     max_matches: Some(1),
                     max_bytes: None,
+                    stop_mid_line: false,
                 },
             },
             &CancelToken::new(),
@@ -1904,6 +2185,7 @@ mod tests {
                 start_byte: part1.next_byte_offset,
                 start_line_number: part1.next_line_number,
                 initial_stack_state: part1.end_stack_state,
+                initial_pending: None,
                 budget: FilterScanBudget::UNBOUNDED,
             },
             &CancelToken::new(),
@@ -1938,6 +2220,7 @@ mod tests {
                 start_byte: 0,
                 start_line_number: 0,
                 initial_stack_state: StackFollowState::default(),
+                initial_pending: None,
                 budget: FilterScanBudget::UNBOUNDED,
             },
             &CancelToken::new(),
@@ -1993,6 +2276,21 @@ mod tests {
     }
 
     #[test]
+    fn filter_hit_budget_counts_only_disjoint_ranges() {
+        let compiled = CompiledFilter::compile(&TextFilterQuery {
+            include: "a".into(),
+            include_terms: vec!["aaaa".into()],
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            compiled.find_line_hits_limited("AAAAaaaaa", 3),
+            (vec![(0, 4), (4, 8), (8, 9)], false)
+        );
+        assert!(compiled.find_line_hits_limited("AAAAaaaaa", 2).1);
+    }
+
+    #[test]
     fn case_fold_filter_ranges_stay_on_original_boundaries() {
         let compiled = CompiledFilter::compile(&TextFilterQuery {
             include: "target".into(),
@@ -2003,7 +2301,7 @@ mod tests {
         let line = "İstanbul TARGET straße ΟΣ";
         let (ok, _) = compiled.line_matches(line);
         assert!(ok);
-        let hits = compiled.find_line_hits(line);
+        let hits = compiled.find_line_hits_limited(line, usize::MAX).0;
         assert_eq!(hits.len(), 1);
         assert_eq!(&line[hits[0].0..hits[0].1], "TARGET");
         let sharp = CompiledFilter::compile(&TextFilterQuery {
@@ -2013,7 +2311,7 @@ mod tests {
         })
         .unwrap();
         assert!(sharp.line_matches(line).0);
-        let hits = sharp.find_line_hits(line);
+        let hits = sharp.find_line_hits_limited(line, usize::MAX).0;
         assert_eq!(&line[hits[0].0..hits[0].1], "straße");
     }
 
@@ -2091,6 +2389,7 @@ mod tests {
         let mut scanned = 0u64;
         let (mut next_byte, mut next_line) = (0u64, 0u64);
         let mut stack_state = StackFollowState::default();
+        let mut pending = None;
         loop {
             let out = scan_filter_large_chunked(
                 &handle,
@@ -2100,9 +2399,11 @@ mod tests {
                     start_byte: next_byte,
                     start_line_number: next_line,
                     initial_stack_state: stack_state,
+                    initial_pending: pending.take(),
                     budget: FilterScanBudget {
                         max_matches: None,
                         max_bytes: Some(4096),
+                        stop_mid_line: true,
                     },
                 },
                 &CancelToken::new(),
@@ -2119,6 +2420,7 @@ mod tests {
             next_byte = out.next_byte_offset;
             next_line = out.next_line_number;
             stack_state = out.end_stack_state;
+            pending = out.pending_line.clone();
             if out.reached_eof {
                 break;
             }
@@ -2138,6 +2440,7 @@ mod tests {
                 start_byte: 0,
                 start_line_number: 0,
                 initial_stack_state: StackFollowState::default(),
+                initial_pending: None,
                 budget: FilterScanBudget::UNBOUNDED,
             },
             &cancel,
@@ -2145,5 +2448,48 @@ mod tests {
         .unwrap();
         assert!(!out.reached_eof);
         assert!(out.matched_lines.is_empty());
+    }
+
+    #[test]
+    fn structured_line_parsed_once_across_matchers_and_level() {
+        // LOG-14 slice 1: 3 JSON fields + correlation + level detection
+        // share one parse; logfmt fields + level share one pair scan.
+        let fields: Vec<String> = [
+            r#""level":"ERROR""#,
+            r#""http":{"status":500}"#,
+            r#""service":"api""#,
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let compiled = CompiledFilter::compile(&TextFilterQuery {
+            include_terms: fields.clone(),
+            field_terms: fields,
+            correlation: Some(["traceId".into(), "req-1".into()]),
+            ..Default::default()
+        })
+        .unwrap();
+        let line = r#"{"level":"ERROR","service":"api","traceId":"req-1","http":{"status":500}}"#;
+        JSON_PARSE_COUNT.with(|c| c.set(0));
+        let (ok, level) = compiled.line_matches(line);
+        assert!(ok);
+        assert_eq!(level, LogLevel::Error);
+        assert_eq!(JSON_PARSE_COUNT.with(|c| c.get()), 1);
+
+        let fields: Vec<String> = ["level=ERROR", "service=api", "status=500"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let compiled = CompiledFilter::compile(&TextFilterQuery {
+            include_terms: fields.clone(),
+            field_terms: fields,
+            ..Default::default()
+        })
+        .unwrap();
+        LOGFMT_PARSE_COUNT.with(|c| c.set(0));
+        let (ok, level) = compiled.line_matches("level=ERROR service=api status=500 msg=boom");
+        assert!(ok);
+        assert_eq!(level, LogLevel::Error);
+        assert_eq!(LOGFMT_PARSE_COUNT.with(|c| c.get()), 1);
     }
 }

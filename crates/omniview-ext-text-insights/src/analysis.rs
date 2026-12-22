@@ -15,6 +15,12 @@ use std::sync::OnceLock;
 const FULL_MINIMAP_MAX_BYTES: u64 = 16 * 1024 * 1024;
 const STREAM_CHUNK_BYTES: usize = 256 * 1024;
 const SAMPLE_WINDOW_BYTES: usize = 4 * 1024;
+/// LOG-16: sub-windows per minimap bucket. One 4 KiB window at each bucket
+/// start phase-locks with periodic fixed-length logs (e.g. an ERROR every
+/// 1000 lines of 81 B is systematically missed by every window, so the
+/// scaled estimate stays 0). Splitting the same byte budget into jittered
+/// sub-windows breaks that alignment without reading more bytes.
+const SAMPLE_SUBWINDOWS: u64 = 4;
 const BOUNDARY_PROBE_BYTES: usize = 64 * 1024;
 const DAY_MS: i64 = 86_400_000;
 
@@ -549,6 +555,42 @@ fn init_buckets(total_lines: u64, bucket_count: usize) -> Vec<MinimapBucket> {
         .collect()
 }
 
+/// Match buckets by byte offset, matching the sampled minimap's byte
+/// coordinate (exact paths bucket both errors and matches by line).
+pub(crate) fn apply_matched_offsets(
+    buckets: &mut [MinimapBucket],
+    file_size: u64,
+    matched_offsets: impl Iterator<Item = u64>,
+) {
+    if buckets.is_empty() || file_size == 0 {
+        return;
+    }
+    let count = buckets.len() as u64;
+    for off in matched_offsets {
+        let idx = ((off.min(file_size - 1) * count) / file_size) as usize;
+        if let Some(bucket) = buckets.get_mut(idx) {
+            bucket.match_count = bucket.match_count.saturating_add(1);
+        }
+    }
+}
+
+pub(crate) fn apply_matched_lines_iter(
+    buckets: &mut [MinimapBucket],
+    total_lines: u64,
+    matched_lines: impl Iterator<Item = u64>,
+) {
+    if buckets.is_empty() || total_lines == 0 {
+        return;
+    }
+    let count = buckets.len() as u64;
+    for ln in matched_lines {
+        let idx = ((ln.min(total_lines - 1) * count) / total_lines) as usize;
+        if let Some(bucket) = buckets.get_mut(idx) {
+            bucket.match_count = bucket.match_count.saturating_add(1);
+        }
+    }
+}
+
 fn apply_matched_lines(
     buckets: &mut [MinimapBucket],
     total_lines: u64,
@@ -793,7 +835,19 @@ pub fn compute_minimap_large(
         });
     }
 
-    // For files > 16 MiB (or UTF-16 large files), sample evenly spaced 4 KiB windows in O(B).
+    // For files > 16 MiB (or UTF-16 large files), sample each bucket with
+    // jittered sub-windows totalling 4 KiB in O(B) bytes.
+    // LOG-14: sampled counts are scaled to estimated bucket/file totals so
+    // they share semantics with exact counts (`sampled`/`partial` still
+    // mark them as estimates).
+    // LOG-16: a single window at the bucket start phase-locks with
+    // periodic fixed-length logs — an ERROR every 1000 lines of 81 B was
+    // missed by every window, so scaling still produced error=0. Four
+    // sub-windows at deterministic golden-ratio-jittered positions inside
+    // the bucket break the alignment; only complete lines are counted
+    // (edge fragments would misclassify), and scaling uses the counted
+    // complete-line bytes so the density estimate stays unbiased.
+    let mut sampled_bytes = 0u64;
     if file_size > 0 {
         let mut reader = handle.open_seekable_reader()?;
         let mut window = vec![0u8; SAMPLE_WINDOW_BYTES];
@@ -801,32 +855,118 @@ pub fn compute_minimap_large(
             if cancel.is_cancelled() {
                 break;
             }
-            let raw_offset = (idx as u64 * file_size) / (clamped_buckets as u64);
-            let offset = if utf16 { raw_offset & !1 } else { raw_offset };
-            if reader.seek(SeekFrom::Start(offset)).is_err() {
+            let span_start = (idx as u64 * file_size) / (clamped_buckets as u64);
+            let span_end = ((idx as u64 + 1) * file_size) / (clamped_buckets as u64);
+            let bucket_span = span_end - span_start;
+            if bucket_span == 0 {
                 continue;
             }
-            let n = match reader.read(&mut window) {
-                Ok(n) if n > 0 => n,
-                _ => continue,
+            // Tiny spans (small UTF-16 files on this path) keep one window;
+            // splitting would only re-read overlapping bytes.
+            let subwindows = if bucket_span > SAMPLE_WINDOW_BYTES as u64 {
+                SAMPLE_SUBWINDOWS
+            } else {
+                1
             };
-            let decoded = decode_bytes(&window[..n], encoding, offset == 0);
-            for line in decoded.lines() {
-                let lvl = detect_log_level(line);
-                level_counts.record(lvl);
-                if !has_timestamps && extract_line_timestamp(line).is_some() {
-                    has_timestamps = true;
+            let sub_bytes = (SAMPLE_WINDOW_BYTES as u64 / subwindows) as usize;
+            let mut win_error = 0u32;
+            let mut win_warn = 0u32;
+            let mut counted_bytes = 0u64;
+            for j in 0..subwindows {
+                if cancel.is_cancelled() {
+                    break;
                 }
-                if !has_stack_traces && is_stack_continuation_line(line) {
-                    has_stack_traces = true;
+                let seg_start = span_start + bucket_span * j / subwindows;
+                let seg_end = span_start + bucket_span * (j + 1) / subwindows;
+                let max_pos = seg_end.saturating_sub(sub_bytes as u64);
+                // Deterministic golden-ratio jitter: equidistributed
+                // positions that do not repeat with any line period.
+                let frac = ((idx as u64 * SAMPLE_SUBWINDOWS + j + 1) as f64
+                    * 0.618_033_988_749_894_9)
+                    .fract();
+                let raw_offset = if max_pos > seg_start {
+                    seg_start + (frac * (max_pos - seg_start) as f64) as u64
+                } else {
+                    seg_start
+                };
+                let offset = if utf16 { raw_offset & !1 } else { raw_offset };
+                if reader.seek(SeekFrom::Start(offset)).is_err() {
+                    continue;
                 }
-                match lvl {
-                    LogLevel::Error => bucket.error_count = bucket.error_count.saturating_add(1),
-                    LogLevel::Warn => bucket.warn_count = bucket.warn_count.saturating_add(1),
-                    _ => {}
+                let mut n = 0usize;
+                while n < sub_bytes {
+                    match reader.read(&mut window[n..sub_bytes]) {
+                        Ok(0) => break,
+                        Ok(read) => n += read,
+                        Err(_) => break,
+                    }
+                }
+                if n == 0 {
+                    continue;
+                }
+                // Count complete lines only (non-UTF-16): drop the head
+                // fragment unless the window starts at the file start, and
+                // the tail fragment unless it ends at EOF. Files without
+                // LF in the window (CR-only, huge lines) fall back to
+                // fragment counting as before.
+                let (count_start, count_end) = if utf16 {
+                    (0, n)
+                } else {
+                    let head = if offset == 0 {
+                        0
+                    } else {
+                        memchr::memchr(b'\n', &window[..n])
+                            .map(|p| p + 1)
+                            .unwrap_or(n)
+                    };
+                    let tail = if offset + n as u64 >= file_size {
+                        n
+                    } else {
+                        memchr::memrchr(b'\n', &window[..n])
+                            .map(|p| p + 1)
+                            .unwrap_or(0)
+                    };
+                    if head < tail {
+                        (head, tail)
+                    } else {
+                        (0, n)
+                    }
+                };
+                counted_bytes += (count_end - count_start) as u64;
+                let decoded = decode_bytes(&window[count_start..count_end], encoding, offset == 0);
+                for line in decoded.lines() {
+                    let lvl = detect_log_level(line);
+                    level_counts.record(lvl);
+                    if !has_timestamps && extract_line_timestamp(line).is_some() {
+                        has_timestamps = true;
+                    }
+                    if !has_stack_traces && is_stack_continuation_line(line) {
+                        has_stack_traces = true;
+                    }
+                    match lvl {
+                        LogLevel::Error => win_error += 1,
+                        LogLevel::Warn => win_warn += 1,
+                        _ => {}
+                    }
                 }
             }
+            if counted_bytes > 0 {
+                sampled_bytes += counted_bytes;
+                let scale = |count: u32| -> u32 {
+                    ((count as u64 * bucket_span) / counted_bytes).min(u32::MAX as u64) as u32
+                };
+                bucket.error_count = bucket.error_count.saturating_add(scale(win_error));
+                bucket.warn_count = bucket.warn_count.saturating_add(scale(win_warn));
+            }
         }
+    }
+    if sampled_bytes > 0 && file_size > sampled_bytes {
+        let scale_total = |count: u64| count * file_size / sampled_bytes;
+        level_counts.error = scale_total(level_counts.error);
+        level_counts.warn = scale_total(level_counts.warn);
+        level_counts.info = scale_total(level_counts.info);
+        level_counts.debug = scale_total(level_counts.debug);
+        level_counts.other = scale_total(level_counts.other);
     }
 
     apply_matched_lines(&mut buckets, total_lines, matched_lines);
@@ -920,7 +1060,7 @@ struct HistogramSample {
     level: LogLevel,
 }
 
-fn empty_histogram(sampled: bool, filtered: bool) -> TextTimeHistogramResponse {
+pub(crate) fn empty_histogram(sampled: bool, filtered: bool) -> TextTimeHistogramResponse {
     TextTimeHistogramResponse {
         has_timestamps: false,
         min_ms: None,
@@ -1447,12 +1587,17 @@ pub fn compute_time_histogram_large_with_options(
             let ts =
                 extract_timestamp_core(line).map(|(ms, dated, _, _)| normalize_ts((ms, dated)));
             if let Some(t) = ts {
-                observed_min = observed_min.min(t);
-                observed_max = observed_max.max(t);
                 last_ts = Some(t);
             }
             let chosen = if filtered { ts } else { last_ts };
-            if let Some(t) = chosen.filter(|t| (min_ms..=max_ms).contains(t)) {
+            // LOG-14: the retry range is the *filtered* observed range, so
+            // an out-of-range unfiltered line no longer forces a second
+            // full scan. Filter evaluation runs for timestamped lines
+            // whenever a retry is still possible.
+            let need_observed = opts.zoom_start_ms.is_none() || opts.zoom_end_ms.is_none();
+            let evaluate = chosen.is_some_and(|t| (min_ms..=max_ms).contains(&t))
+                || (filtered && need_observed && ts.is_some());
+            if evaluate {
                 let (ok, level) = match opts.filter {
                     Some(f) if seg.is_first => f.matches_without_time_range(line),
                     Some(f) => (
@@ -1464,15 +1609,26 @@ pub fn compute_time_histogram_large_with_options(
                     None => (true, detect_log_level(line)),
                 };
                 if ok {
-                    record_bucket_hit(
-                        &mut buckets,
-                        &mut bucket_has_line,
-                        min_ms,
-                        span_ms,
-                        t,
-                        line_no,
-                        level,
-                    );
+                    if let Some(t) = ts {
+                        observed_min = observed_min.min(t);
+                        observed_max = observed_max.max(t);
+                    }
+                    if let Some(t) = chosen.filter(|t| (min_ms..=max_ms).contains(t)) {
+                        record_bucket_hit(
+                            &mut buckets,
+                            &mut bucket_has_line,
+                            min_ms,
+                            span_ms,
+                            t,
+                            line_no,
+                            level,
+                        );
+                    }
+                }
+            } else if !filtered {
+                if let Some(t) = ts {
+                    observed_min = observed_min.min(t);
+                    observed_max = observed_max.max(t);
                 }
             }
             line_no += 1;
@@ -1505,6 +1661,14 @@ pub fn compute_time_histogram_large_with_options(
         }
 
         if observed_min > observed_max {
+            // Filter matched nothing timestamped: keep the timeline
+            // boundary as zero buckets (same as the small path).
+            if filtered && (file_min_ms <= file_max_ms) && max_ms >= min_ms {
+                let mut resp = enrich_histogram_anomalies(buckets, min_ms, max_ms, false, filtered);
+                resp.has_timestamps = file_max_ms > file_min_ms || opts.zoom_start_ms.is_some();
+                resp.partial = partial_scan || cancel.is_cancelled();
+                return Ok(resp);
+            }
             let mut empty = empty_histogram(false, filtered);
             empty.partial = partial_scan || cancel.is_cancelled();
             return Ok(empty);
@@ -1513,8 +1677,8 @@ pub fn compute_time_histogram_large_with_options(
         // gives exact bounds. Never loop on a changing or non-snapshot source.
         if !retried
             && !cancel.is_cancelled()
-            && ((opts.zoom_start_ms.is_none() && observed_min != file_min_ms)
-                || (opts.zoom_end_ms.is_none() && observed_max != file_max_ms))
+            && ((opts.zoom_start_ms.is_none() && observed_min < file_min_ms)
+                || (opts.zoom_end_ms.is_none() && observed_max > file_max_ms))
         {
             file_min_ms = observed_min;
             file_max_ms = observed_max;
@@ -2001,5 +2165,147 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn sampled_minimap_scales_counts_to_estimated_totals() {
+        use omniview_core::ResourceUri;
+        use std::io::Cursor;
+        struct MemHandle {
+            uri: ResourceUri,
+            bytes: Vec<u8>,
+        }
+        impl ResourceHandle for MemHandle {
+            fn uri(&self) -> &ResourceUri {
+                &self.uri
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                Some(self.bytes.len() as u64)
+            }
+            fn try_local_path(&self) -> Option<&std::path::Path> {
+                None
+            }
+            fn open_reader(&self) -> Result<Box<dyn std::io::Read + Send>, AppError> {
+                Ok(Box::new(Cursor::new(self.bytes.clone())))
+            }
+            fn open_seekable_reader(
+                &self,
+            ) -> Result<Box<dyn omniview_core::ReadSeek + Send>, AppError> {
+                Ok(Box::new(Cursor::new(self.bytes.clone())))
+            }
+        }
+        // >16 MiB, every 10th line ERROR: sampled estimate must be in
+        // the right ballpark, not the raw window count (LOG-14).
+        let mut raw = Vec::new();
+        let mut lines = 0u64;
+        let mut errors = 0u64;
+        while raw.len() <= 17 * 1024 * 1024 {
+            if lines.is_multiple_of(10) {
+                raw.extend_from_slice(b"2026-12-04T10:00:00Z ERROR boom padding padding\n");
+                errors += 1;
+            } else {
+                raw.extend_from_slice(b"2026-12-04T10:00:00Z INFO ok padding padding pad\n");
+            }
+            lines += 1;
+        }
+        let handle = MemHandle {
+            uri: ResourceUri::parse("file:///D:/big.log").unwrap(),
+            bytes: raw.clone(),
+        };
+        let resp = compute_minimap_large(
+            &handle,
+            "UTF-8",
+            raw.len() as u64,
+            lines,
+            120,
+            None,
+            &CancelToken::new(),
+        )
+        .unwrap();
+        assert!(resp.sampled);
+        let est = resp.level_counts.error;
+        assert!(
+            est > errors / 2 && est < errors * 2,
+            "estimated {est} vs actual {errors}"
+        );
+        let bucket_errors: u64 = resp.buckets.iter().map(|b| b.error_count as u64).sum();
+        assert!(bucket_errors > errors / 2, "bucket sum {bucket_errors}");
+    }
+
+    #[test]
+    fn sampled_minimap_jitter_breaks_fixed_length_phase_lock() {
+        use omniview_core::ResourceUri;
+        use std::io::Cursor;
+        struct MemHandle {
+            uri: ResourceUri,
+            bytes: Vec<u8>,
+        }
+        impl ResourceHandle for MemHandle {
+            fn uri(&self) -> &ResourceUri {
+                &self.uri
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                Some(self.bytes.len() as u64)
+            }
+            fn try_local_path(&self) -> Option<&std::path::Path> {
+                None
+            }
+            fn open_reader(&self) -> Result<Box<dyn std::io::Read + Send>, AppError> {
+                Ok(Box::new(Cursor::new(self.bytes.clone())))
+            }
+            fn open_seekable_reader(
+                &self,
+            ) -> Result<Box<dyn omniview_core::ReadSeek + Send>, AppError> {
+                Ok(Box::new(Cursor::new(self.bytes.clone())))
+            }
+        }
+        // LOG-16 regression: fixed 81-byte lines, one ERROR every 1000
+        // lines, 200 buckets over >16 MiB. A single 4 KiB window at each
+        // bucket start (span = 1100 lines) phase-locks between ERRORs and
+        // reports error=0; jittered sub-windows must estimate non-zero.
+        let total_lines = 220_000u64;
+        let mut raw = Vec::with_capacity((total_lines * 81) as usize);
+        let mut errors = 0u64;
+        for n in 0..total_lines {
+            let level = if n % 1000 == 999 {
+                errors += 1;
+                "ERROR"
+            } else {
+                "INFO"
+            };
+            let mut line = format!("2026-12-04T10:00:00Z {level} line-{n}");
+            while line.len() < 80 {
+                line.push(' ');
+            }
+            line.push('\n');
+            assert_eq!(line.len(), 81);
+            raw.extend_from_slice(line.as_bytes());
+        }
+        assert!(raw.len() as u64 > FULL_MINIMAP_MAX_BYTES);
+        let handle = MemHandle {
+            uri: ResourceUri::parse("file:///D:/fixed.log").unwrap(),
+            bytes: raw.clone(),
+        };
+        let resp = compute_minimap_large(
+            &handle,
+            "UTF-8",
+            raw.len() as u64,
+            total_lines,
+            200,
+            None,
+            &CancelToken::new(),
+        )
+        .unwrap();
+        assert!(resp.sampled && resp.partial);
+        let est = resp.level_counts.error;
+        assert!(
+            est > errors / 4 && est < errors * 4,
+            "estimated {est} vs actual {errors}"
+        );
+        let bucket_errors: u64 = resp.buckets.iter().map(|b| b.error_count as u64).sum();
+        assert!(
+            bucket_errors > errors / 4 && bucket_errors < errors * 4,
+            "bucket sum {bucket_errors} vs actual {errors}"
+        );
     }
 }

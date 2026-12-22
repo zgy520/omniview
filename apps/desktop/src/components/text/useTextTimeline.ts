@@ -30,11 +30,13 @@ export interface TextTimelineActions {
   cancelPendingSearchTimers: () => void;
   jumpToLine: (lineNum: number) => void;
   applyTimeRangeFilter: (range: TextTimeRange | null) => void;
+  jumpFilterToAnchor: (lineNum: number) => void;
   openFilterWithTimeRange: (range: TextTimeRange) => void;
 }
 
 export interface UseTextTimelineParams {
   docId: number;
+  contentEpoch: number;
   info: TextDocumentInfo | null;
   totalLines: number;
   viewMode: TextViewMode;
@@ -56,6 +58,7 @@ export interface UseTextTimelineParams {
 
 export function useTextTimeline({
   docId,
+  contentEpoch,
   info,
   totalLines,
   viewMode,
@@ -99,7 +102,7 @@ export function useTextTimeline({
       cancelled = true;
       void engineClient.requestCancel(reqId).catch(() => {});
     };
-  }, [docId, info?.total_lines, info?.file_size, info?.indexing_complete, isFilterActive]);
+  }, [docId, contentEpoch, info?.total_lines, info?.file_size, info?.indexing_complete, isFilterActive]);
 
   const activeHistogramZoom =
     histogramZoomStack.length > 0 ? histogramZoomStack[histogramZoomStack.length - 1] : null;
@@ -129,8 +132,15 @@ export function useTextTimeline({
 
   // Lazy-fetch exact & filter-linked time distribution histogram when panel is opened
   useEffect(() => {
-    if (!histogramOpen || !info || info.total_lines === 0) return;
-    if (filterHistogramKey === 'pending') return;
+    if (!histogramOpen || !info || info.total_lines === 0) {
+      setHistogramLoading(false);
+      return;
+    }
+    if (filterHistogramKey === 'pending') {
+      // Filter still scanning: the visible chart is the previous round.
+      setHistogramLoading(true);
+      return;
+    }
     let cancelled = false;
     const reqId = nextEngineRequestId();
     setHistogramLoading(true);
@@ -165,6 +175,8 @@ export function useTextTimeline({
   }, [
     histogramOpen,
     docId,
+    contentEpoch,
+    info?.indexing_complete,
     info?.total_lines,
     info?.file_size,
     filterHistogramKey,
@@ -242,12 +254,14 @@ export function useTextTimeline({
     (bucket: TimeHistogramBucket) => {
       setViewMode('source');
       if (isFilterActive) {
-        applyHistogramTimeRange({ startMs: bucket.start_ms, endMs: bucket.end_ms });
+        // LOG-11: jump within the current results to the bucket's first
+        // line instead of replacing the filter with a time range.
+        actionsRef.current.jumpFilterToAnchor(bucket.start_line);
         return;
       }
       actionsRef.current.jumpToLine(bucket.start_line);
     },
-    [actionsRef, applyHistogramTimeRange, isFilterActive, setViewMode],
+    [actionsRef, isFilterActive, setViewMode],
   );
 
   const handleZoomInHistogram = useCallback((range: TextTimeRange) => {
@@ -303,6 +317,7 @@ export function useTextTimeline({
     histogramLoading,
     histogramZoomStack,
     selectedTimeRange,
+    setSelectedTimeRange,
     resetTimelineForDocSwitch,
     clearTimelineSelection,
     handleMinimapJumpRatio,

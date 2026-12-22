@@ -214,6 +214,12 @@ export function LogTraceBar({
     current.current = true;
     return () => { current.current = false; };
   }, []);
+  // LOG-12: identity of the result set a copy was started for. If the
+  // trace/document/matched set changes while the excerpt builds, the
+  // stale content must not reach the clipboard.
+  const copyIdentityRef = useRef('');
+  copyIdentityRef.current =
+    `${docId}|${selection.key}|${selection.value}|${summary?.matched_lines ?? -1}|${summary?.scanning ? 1 : 0}`;
   const complete = summary?.active && !summary.scanning && !summary.truncated && !summary.partial && !error;
   const preview = useMemo(() => {
     if (!row) return '';
@@ -227,12 +233,13 @@ export function LogTraceBar({
 
   async function copyTrace() {
     if (!complete || !summary || copying) return;
+    const identity = copyIdentityRef.current;
     setCopying(true);
     setStatus('');
     try {
       const excerpt = await engineClient.textBuildExcerpt(docId, 'filtered', [], false, 50_000,
         { format: 'plain', include_line_numbers: false });
-      if (!current.current) return;
+      if (!current.current || identity !== copyIdentityRef.current) return;
       if (excerpt.truncated || excerpt.partial_lines || excerpt.line_count !== summary.matched_lines) {
         setStatus(t('text_viewer.trace_copy_limit'));
         return;
@@ -240,9 +247,11 @@ export function LogTraceBar({
       await navigator.clipboard.writeText(excerpt.content);
       setStatus(t('text_viewer.export_copied_status', { lines: excerpt.line_count, redacted: 0 }));
     } catch {
-      setStatus(t('text_viewer.trace_copy_failed'));
+      if (current.current && identity === copyIdentityRef.current) {
+        setStatus(t('text_viewer.trace_copy_failed'));
+      }
     } finally {
-      setCopying(false);
+      if (current.current) setCopying(false);
     }
   }
 

@@ -196,6 +196,34 @@ fn base_text_viewer_works_without_insights_and_rejects_insights_actions() {
     assert_eq!(err.code, ErrorCode::UnsupportedFormat);
 }
 
+#[test]
+fn invoking_insights_does_not_retain_closed_viewer() {
+    let uri = ResourceUri::parse("file:///release.log").unwrap();
+    let test = InsightsTestSession::open(
+        Arc::new(MemHandle {
+            uri: uri.clone(),
+            data: Arc::new(b"INFO boot\n".to_vec()),
+        }),
+        "log",
+    )
+    .unwrap();
+    let viewer = Arc::downgrade(&test.session);
+    let extension = Arc::downgrade(&test.insights);
+    let ctx = InvokeContext {
+        doc_id: 1,
+        doc_uri: &uri,
+        request_id: 1,
+        cancel: CancelToken::new(),
+        sink: Arc::new(SinkCollector(Mutex::new(Vec::new()))),
+    };
+    Arc::clone(&test.session)
+        .invoke("text.filter_status", serde_json::Value::Null, &ctx)
+        .unwrap();
+    drop(test);
+    assert!(viewer.upgrade().is_none());
+    assert!(extension.upgrade().is_none());
+}
+
 struct MemHandle {
     uri: ResourceUri,
     data: Arc<Vec<u8>>,
@@ -217,6 +245,153 @@ impl ResourceHandle for MemHandle {
     fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
         Ok(Box::new(Cursor::new(Arc::clone(&self.data).to_vec())))
     }
+}
+
+// Pause exactly one reader after it snapshots the old bytes. Other readers
+// (including the Tail poll) observe the updated file without timing sleeps.
+struct SnapshotLog {
+    uri: ResourceUri,
+    data: Mutex<(Vec<u8>, u128)>,
+    after_open: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+impl ResourceHandle for SnapshotLog {
+    fn uri(&self) -> &ResourceUri {
+        &self.uri
+    }
+    fn try_local_path(&self) -> Option<&Path> {
+        None
+    }
+    fn size_bytes(&self) -> Option<u64> {
+        Some(self.data.lock().unwrap().0.len() as u64)
+    }
+    fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+        Ok(Box::new(Cursor::new(self.data.lock().unwrap().0.clone())))
+    }
+    fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+        let snapshot = self.data.lock().unwrap().0.clone();
+        let hook = self.after_open.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook();
+        }
+        Ok(Box::new(Cursor::new(snapshot)))
+    }
+    fn live_stat(&self) -> Result<Option<LiveResourceStat>, AppError> {
+        let data = self.data.lock().unwrap();
+        Ok(Some(LiveResourceStat {
+            size_bytes: data.0.len() as u64,
+            modified_unix_nanos: Some(data.1),
+            created_unix_nanos: None,
+        }))
+    }
+}
+
+#[test]
+fn append_between_filter_read_and_eof_commit_replays_split_last_line() {
+    let mut data = b"ERROR test\n".repeat(120);
+    data.extend(b"INFO 0123456789012345678901234\n".repeat(135300));
+    assert!(data.len() >= 4 * 1024 * 1024 && data.len() - 120 * 11 < 4 * 1024 * 1024);
+    data.extend_from_slice(b"ERR");
+    let log = Arc::new(SnapshotLog {
+        uri: ResourceUri::parse("file:///race.log").unwrap(),
+        data: Mutex::new((data, 1)),
+        after_open: Mutex::new(None),
+    });
+    let session = InsightsTestSession::open(log.clone(), "log").unwrap();
+    let cancel = CancelToken::new();
+    session.complete_background_index(&cancel).unwrap();
+    let (_, job) = session
+        .start_filter_progressive(
+            TextFilterQuery {
+                include: "ERROR".into(),
+                ..Default::default()
+            },
+            &cancel,
+        )
+        .unwrap();
+    let viewer = session.session.clone();
+    let writer = log.clone();
+    *log.after_open.lock().unwrap() = Some(Box::new(move || {
+        writer
+            .data
+            .lock()
+            .unwrap()
+            .0
+            .extend_from_slice(b"OR joined\nERROR new\n");
+        assert_eq!(viewer.poll_tail().unwrap().kind, TailPollKind::Appended);
+    }));
+    session
+        .run_progressive_filter_job(job.unwrap(), &cancel)
+        .unwrap();
+    let status = session.filter_status();
+    assert!(!status.scanning);
+    assert_eq!(status.matched_lines, 122);
+    assert_eq!(status.scanned_lines, 135422);
+    assert_eq!(
+        session.read_filtered_viewport(120, 2, 0, 80).unwrap().lines[0].text,
+        "ERROR joined"
+    );
+}
+
+#[test]
+fn histogram_waiter_cancels_and_old_scan_cannot_cache_across_rotation() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let row = |level: &str| format!("2026-12-13T10:00:00Z {level} {}\n", "x".repeat(1024));
+    let data = row("ERROR").repeat(4100).into_bytes();
+    let log = Arc::new(SnapshotLog {
+        uri: ResourceUri::parse("file:///histogram.log").unwrap(),
+        data: Mutex::new((data, 1)),
+        after_open: Mutex::new(None),
+    });
+    let session = InsightsTestSession::open(log.clone(), "log").unwrap();
+    session
+        .complete_background_index(&CancelToken::new())
+        .unwrap();
+    let (opened, ready) = mpsc::channel();
+    let (resume, blocked) = mpsc::channel();
+    *log.after_open.lock().unwrap() = Some(Box::new(move || {
+        opened.send(()).unwrap();
+        blocked.recv_timeout(Duration::from_secs(10)).unwrap();
+    }));
+    std::thread::scope(|scope| {
+        let leader = scope.spawn(|| {
+            session
+                .compute_time_histogram(10, &CancelToken::new())
+                .unwrap()
+        });
+        ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        let (send, receive) = mpsc::channel();
+        let cancel = CancelToken::new();
+        let token = cancel.clone();
+        let viewer = &session;
+        scope.spawn(move || {
+            send.send(viewer.compute_time_histogram(10, &token).unwrap())
+                .unwrap()
+        });
+        assert!(receive.recv_timeout(Duration::from_millis(50)).is_err());
+        cancel.cancel();
+        let waiting = receive.recv_timeout(Duration::from_secs(2));
+        *log.data.lock().unwrap() = (row("INFO ").repeat(4100).into_bytes(), 2);
+        assert_eq!(session.poll_tail().unwrap().kind, TailPollKind::Rotated);
+        session
+            .complete_background_index(&CancelToken::new())
+            .unwrap();
+        let current = session
+            .compute_time_histogram(10, &CancelToken::new())
+            .unwrap();
+        resume.send(()).unwrap();
+        assert!(waiting.unwrap().partial);
+        assert!(leader.join().unwrap().partial);
+        assert_eq!(current.total_matched, 4100);
+        assert_eq!(current.total_errors, 0);
+        assert_eq!(
+            session
+                .compute_time_histogram(10, &CancelToken::new())
+                .unwrap(),
+            current
+        );
+    });
 }
 
 struct DynamicFileHandle {
@@ -935,14 +1110,16 @@ fn tail_preview_uses_new_index_and_merges_without_duplicates() {
         assert!(session.complete_background_index(&c).unwrap().1);
         let vp = session.read_filtered_viewport(0, 10, 0, 256).unwrap();
         assert_eq!(vp.total_matched, n);
-        assert!(vp.scanning);
+        // LOG-09: appends extend the filter incrementally and catch up in
+        // the same poll instead of restarting a full rescan.
+        assert!(!vp.scanning);
         assert_eq!(vp.lines.last().unwrap().line_number, 299_999 + n);
         assert_eq!(vp.lines.last().unwrap().text, format!("ERROR {n}"));
     }
     let excerpt = session
         .build_excerpt(TextExcerptSource::Filtered, &[], false, 10)
         .unwrap();
-    assert!(excerpt.truncated);
+    assert!(!excerpt.truncated);
     assert_eq!(excerpt.line_count, 3);
     assert!(excerpt.content.contains("ERROR 3"));
     for _ in 0..10 {
@@ -956,6 +1133,256 @@ fn tail_preview_uses_new_index_and_merges_without_duplicates() {
     assert!(!done.scanning && !done.partial);
     assert_eq!(done.scanned_lines, 300_003);
     assert_eq!(done.level_counts.error, 3);
+    drop(file);
+    drop(session);
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn rotation_preview_retires_without_hole_or_count_regression() {
+    // LOG-13: preview retirement must keep uncovered suffix matches
+    // visible (no hole, no total/level-count regression) while the
+    // forward scan catches up after rotation.
+    let dir = std::env::temp_dir().join(format!(
+        "ov-preview-retire-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("service.log");
+    let row = b"INFO heartbeat 01234567890123456789012345678901234567890123456789\n";
+    fs::write(&path, row.repeat(300_000)).unwrap();
+    let session = InsightsTestSession::open(
+        Arc::new(DynamicFileHandle {
+            uri: ResourceUri::parse("file:///preview-retire.log").unwrap(),
+            path: path.clone(),
+        }),
+        "log",
+    )
+    .unwrap();
+    let c = CancelToken::new();
+    session.complete_background_index(&c).unwrap();
+    session
+        .apply_filter(
+            TextFilterQuery {
+                include: "ERROR".into(),
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    // Rotate to a new large file with errors spread through it, including
+    // one inside the preview suffix.
+    fs::rename(&path, dir.join("service.log.1")).unwrap();
+    {
+        let mut file = fs::File::create(&path).unwrap();
+        for i in 0..300_000u64 {
+            if i % 100_000 == 0 || i == 299_999 {
+                writeln!(file, "ERROR rotated-{i} padding 01234567890123456789").unwrap();
+            } else {
+                file.write_all(row).unwrap();
+            }
+        }
+    }
+    session.poll_tail().unwrap();
+    session.complete_background_index(&c).unwrap();
+    let mut last_matched = 0u64;
+    let mut last_errors = 0u64;
+    for _ in 0..200 {
+        let status = session.filter_status();
+        assert!(
+            status.matched_lines >= last_matched,
+            "matched regressed {} -> {}",
+            last_matched,
+            status.matched_lines
+        );
+        assert!(
+            status.level_counts.error >= last_errors,
+            "error count regressed {} -> {}",
+            last_errors,
+            status.level_counts.error
+        );
+        last_matched = status.matched_lines;
+        last_errors = status.level_counts.error;
+        if !status.scanning {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let done = session.filter_status();
+    assert!(!done.scanning);
+    assert_eq!(done.matched_lines, 4);
+    assert_eq!(done.level_counts.error, 4);
+    let vp = session.read_filtered_viewport(0, 10, 0, 256).unwrap();
+    let lines: Vec<u64> = vp.lines.iter().map(|l| l.line_number).collect();
+    assert_eq!(lines, vec![0, 100_000, 200_000, 299_999]);
+    drop(session);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn large_tail_filter_appends_catch_up_without_duplicates() {
+    let path = std::env::temp_dir().join(format!(
+        "ov-tail-incremental-{}-{}.log",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .unwrap();
+    for i in 0..300_000u64 {
+        if i % 50_000 == 0 {
+            writeln!(
+                file,
+                "ERROR seed-{i} padding 012345678901234567890123456789"
+            )
+            .unwrap();
+        } else {
+            writeln!(
+                file,
+                "INFO heartbeat {i} padding 01234567890123456789012345"
+            )
+            .unwrap();
+        }
+    }
+    file.flush().unwrap();
+    let session = InsightsTestSession::open(
+        Arc::new(DynamicFileHandle {
+            uri: ResourceUri::parse("file:///tail-incremental.log").unwrap(),
+            path: path.clone(),
+        }),
+        "log",
+    )
+    .unwrap();
+    let c = CancelToken::new();
+    session.complete_background_index(&c).unwrap();
+    let summary = session
+        .apply_filter(
+            TextFilterQuery {
+                include: "ERROR".into(),
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(summary.matched_lines, 6);
+    assert!(!summary.scanning);
+
+    // Continuous appends: total monotonic, added exact, filter catches up
+    // in the same poll, no duplicates.
+    let mut prev_total = 300_000u64;
+    for n in 1..=5u64 {
+        writeln!(file, "ERROR appended-{n}").unwrap();
+        file.flush().unwrap();
+        let poll = session.poll_tail().unwrap();
+        assert_eq!(poll.kind, TailPollKind::Appended);
+        assert_eq!(poll.added_lines, 1);
+        assert!(poll.total_lines > prev_total);
+        prev_total = poll.total_lines;
+        assert_eq!(poll.filtered_total_lines, Some(6 + n));
+        let status = session.filter_status();
+        assert!(!status.scanning, "filter must catch up, not restart");
+        assert_eq!(status.matched_lines, 6 + n);
+        assert_eq!(status.scanned_lines, 300_000 + n);
+        assert_eq!(status.level_counts.error, 6 + n);
+    }
+
+    // A partial last line extended by the next append is replaced, not
+    // duplicated.
+    write!(file, "ERROR partial").unwrap();
+    file.flush().unwrap();
+    let poll = session.poll_tail().unwrap();
+    assert_eq!(poll.filtered_total_lines, Some(12));
+    writeln!(file, " completed").unwrap();
+    writeln!(file, "ERROR next").unwrap();
+    file.flush().unwrap();
+    let poll = session.poll_tail().unwrap();
+    assert_eq!(poll.filtered_total_lines, Some(13));
+    let vp = session.read_filtered_viewport(0, 20, 0, 256).unwrap();
+    assert_eq!(vp.total_matched, 13);
+    let numbers: Vec<u64> = vp.lines.iter().map(|l| l.line_number).collect();
+    let mut sorted = numbers.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(numbers, sorted, "matched lines unique and ordered");
+    assert!(vp.lines.iter().any(|l| l.text == "ERROR partial completed"));
+    let status = session.filter_status();
+    assert!(!status.scanning && !status.partial);
+    assert_eq!(status.scanned_lines, 300_007);
+
+    drop(file);
+    drop(session);
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn appends_during_progressive_filter_scan_are_not_lost() {
+    let path = std::env::temp_dir().join(format!(
+        "ov-tail-scanning-{}-{}.log",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .unwrap();
+    let row = b"INFO heartbeat 01234567890123456789012345678901234567890123456789\n";
+    file.write_all(&row.repeat(300_000)).unwrap();
+    file.flush().unwrap();
+    let session = InsightsTestSession::open(
+        Arc::new(DynamicFileHandle {
+            uri: ResourceUri::parse("file:///tail-scanning.log").unwrap(),
+            path: path.clone(),
+        }),
+        "log",
+    )
+    .unwrap();
+    session
+        .complete_background_index(&CancelToken::new())
+        .unwrap();
+    let cancel = CancelToken::new();
+    let (summary, job) = session
+        .start_filter_progressive(
+            TextFilterQuery {
+                include: "ERROR".into(),
+                ..Default::default()
+            },
+            &cancel,
+        )
+        .unwrap();
+    assert!(summary.scanning);
+    let job = job.expect("progressive job");
+
+    // Appends while scanning extend the job's target EOF; the generation
+    // is not restarted and the new matches are picked up by the same job.
+    for n in 1..=3 {
+        writeln!(file, "ERROR during-{n}").unwrap();
+        file.flush().unwrap();
+        let poll = session.poll_tail().unwrap();
+        assert_eq!(poll.kind, TailPollKind::Appended);
+    }
+    session.run_progressive_filter_job(job, &cancel).unwrap();
+    let status = session.filter_status();
+    assert!(!status.scanning && !status.partial);
+    assert_eq!(status.matched_lines, 3);
+    assert_eq!(status.scanned_lines, 300_003);
+    assert_eq!(status.level_counts.error, 3);
+    let vp = session.read_filtered_viewport(0, 10, 0, 256).unwrap();
+    assert_eq!(vp.total_matched, 3);
+    assert_eq!(vp.lines.last().unwrap().text, "ERROR during-3");
+
     drop(file);
     drop(session);
     fs::remove_file(path).unwrap();

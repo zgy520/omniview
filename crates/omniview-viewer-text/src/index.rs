@@ -1,6 +1,6 @@
 use crate::encoding::{
-    decode_bytes, decode_bytes_cow_with_errors, gb_floor, gb_highlight, is_gb_multibyte,
-    resolve_encoding,
+    decode_bytes, decode_bytes_cow_with_errors, find_utf16_newline, gb_floor, gb_highlight,
+    is_gb_multibyte, resolve_encoding,
 };
 use omniview_core::{
     observation_is_live, observation_is_unsupported_snapshot, verify_observation_matches_baseline,
@@ -35,6 +35,40 @@ pub const MAX_COL_START: usize = 262_144;
 /// never past this: a multi-megabyte match (a greedy regex on a huge single line) is
 /// clipped and flagged `truncated` instead of travelling over JSON IPC in one piece.
 pub const MAX_AROUND_WINDOW_BYTES: u64 = 64 * 1024;
+
+/// Total decoded-column budget for one viewport response (LOG-10): a tall
+/// window of very long lines must not serialize unbounded text over IPC.
+/// Per-line columns shrink only when line_count x max_cols would exceed it.
+pub const VIEWPORT_COL_BUDGET: usize = 2 * 1024 * 1024;
+
+pub fn viewport_max_cols(line_count: usize, max_cols: usize) -> usize {
+    let count = line_count.max(1);
+    max_cols.min((VIEWPORT_COL_BUDGET / count).max(512))
+}
+
+/// Bytes of one line window: borrowed from the chunk LRU when the line
+/// ends (or the window fills) inside a single cached chunk — the common
+/// short-line case copies nothing. Only lines spanning chunks copy, and
+/// then only up to the newline or the requested window, never the full
+/// 32 KiB column window for a short line.
+enum LineWindow {
+    Borrowed {
+        chunk: Arc<Vec<u8>>,
+        start: usize,
+        end: usize,
+    },
+    Owned(Vec<u8>),
+}
+
+impl std::ops::Deref for LineWindow {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match self {
+            LineWindow::Borrowed { chunk, start, end } => &chunk[*start..*end],
+            LineWindow::Owned(bytes) => bytes,
+        }
+    }
+}
 
 /// Offsets only, for the selected encoding and current contents. Never locked during I/O.
 #[derive(Default)]
@@ -223,27 +257,25 @@ fn is_false(value: &bool) -> bool {
 }
 
 struct ChunkLruCache {
-    map: HashMap<u64, Arc<Vec<u8>>>,
-    order: VecDeque<u64>,
+    map: HashMap<u64, (Arc<Vec<u8>>, u64)>,
+    tick: u64,
 }
 
 impl ChunkLruCache {
     fn new() -> Self {
         Self {
             map: HashMap::new(),
-            order: VecDeque::new(),
+            tick: 0,
         }
     }
 
     fn get(&mut self, chunk_idx: u64) -> Option<Arc<Vec<u8>>> {
-        if let Some(val) = self.map.get(&chunk_idx).cloned() {
-            if let Some(pos) = self.order.iter().position(|&k| k == chunk_idx) {
-                self.order.remove(pos);
-            }
-            self.order.push_back(chunk_idx);
-            return Some(val);
-        }
-        None
+        self.tick += 1;
+        let tick = self.tick;
+        self.map.get_mut(&chunk_idx).map(|(val, stamp)| {
+            *stamp = tick;
+            Arc::clone(val)
+        })
     }
 
     fn insert(&mut self, chunk_idx: u64, data: Arc<Vec<u8>>) {
@@ -251,18 +283,22 @@ impl ChunkLruCache {
             let _ = self.get(chunk_idx);
             return;
         }
-        if self.order.len() >= MAX_CACHED_CHUNKS {
-            if let Some(evict) = self.order.pop_front() {
+        if self.map.len() >= MAX_CACHED_CHUNKS {
+            if let Some((&evict, _)) = self.map.iter().min_by_key(|(_, (_, stamp))| *stamp) {
                 self.map.remove(&evict);
             }
         }
-        self.map.insert(chunk_idx, data);
-        self.order.push_back(chunk_idx);
+        self.tick += 1;
+        let tick = self.tick;
+        self.map.insert(chunk_idx, (data, tick));
     }
 
     fn clear(&mut self) {
         self.map.clear();
-        self.order.clear();
+    }
+
+    fn remove(&mut self, chunk_idx: u64) {
+        self.map.remove(&chunk_idx);
     }
 }
 
@@ -549,10 +585,13 @@ impl SmallTextStorage {
     }
 }
 
+/// Shared sparse checkpoints; snapshots clone the Arc, not the vector.
+pub type Checkpoints = Arc<Vec<(u64, u64)>>;
+
 pub struct SparseIndexState {
     /// `(line_number, byte_offset)` checkpoints, ascending; a checkpoint is taken
     /// every [`SPARSE_STRIDE`] lines or [`CHECKPOINT_MAX_BYTES`] bytes.
-    pub checkpoints: Vec<(u64, u64)>,
+    pub checkpoints: Checkpoints,
     pub total_lines: u64,
     pub complete: bool,
     pub encoding: String,
@@ -599,7 +638,28 @@ pub struct LargeTextStorage {
     index: Mutex<SparseIndexState>,
     baseline: Mutex<SourceBaseline>,
     tail_snapshot: Mutex<Option<(u64, Vec<u8>)>>,
+    /// Bounded samples of the adopted prefix (head/quarters/tail). An append
+    /// candidate must reproduce every sample at the same offset before the
+    /// existing checkpoints and chunk cache may be reused; a rewrite that
+    /// touches any sampled window falls back to a full reset.
+    prefix_samples: Mutex<Vec<(u64, Vec<u8>)>>,
+    /// Last (size, mtime) observation whose sampled prefix was verified as
+    /// pure growth, so per-chunk verification does not re-read samples.
+    growth_verified: Mutex<Option<(u64, Option<u128>)>>,
     content_epoch: AtomicU64,
+    /// Negative line-end cache (LOG-10): line offset -> (lower-bound total
+    /// bytes, content epoch) for lines whose end was beyond the scan
+    /// budget. Repeat renders report the same inexact total without
+    /// rescanning up to 8 MiB or evicting the chunk LRU. A checkpoint for
+    /// the next line, once indexed, takes precedence over this cache.
+    line_end_unknown: Mutex<HashMap<u64, (u64, u64)>>,
+    /// Recent resolved (generation, content epoch, line, offset) scroll
+    /// cursors (LOG-10): sequential scrolling continues from the last
+    /// viewport instead of re-walking up to SPARSE_STRIDE lines from the
+    /// nearest checkpoint every frame. Pure appends keep prefix offsets
+    /// valid; rotation/encoding bump generation+epoch and stale cursors
+    /// are ignored.
+    scroll_cursors: Mutex<Vec<(u64, u64, u64, u64)>>,
 }
 
 impl LargeTextStorage {
@@ -614,7 +674,7 @@ impl LargeTextStorage {
             file_size: AtomicU64::new(file_size),
             cache: Mutex::new(ChunkLruCache::new()),
             index: Mutex::new(SparseIndexState {
-                checkpoints: vec![(0, 0)],
+                checkpoints: Arc::new(vec![(0, 0)]),
                 total_lines: 1,
                 complete: false,
                 encoding,
@@ -623,7 +683,11 @@ impl LargeTextStorage {
             }),
             baseline: Mutex::new(SourceBaseline::Unverified),
             tail_snapshot: Mutex::new(None),
+            prefix_samples: Mutex::new(Vec::new()),
+            growth_verified: Mutex::new(None),
             content_epoch: AtomicU64::new(0),
+            line_end_unknown: Mutex::new(HashMap::new()),
+            scroll_cursors: Mutex::new(Vec::new()),
         };
         storage.capture_source_baseline(file_size);
         storage.scan_initial_window()?;
@@ -635,6 +699,7 @@ impl LargeTextStorage {
         match self.handle.open_seekable_reader_observed(&cancel) {
             Ok((mut reader, obs)) => {
                 let tail = read_tail_from_reader(reader.as_mut(), size);
+                let samples = Self::capture_prefix_samples(reader.as_mut(), size);
                 let size_mismatch = obs.object_identity.is_some()
                     && obs.size_bytes.is_some_and(|observed| observed != size);
                 let baseline = if observation_is_unsupported_snapshot(&obs) {
@@ -648,6 +713,11 @@ impl LargeTextStorage {
                 *self.baseline.lock().unwrap_or_else(|p| p.into_inner()) = baseline;
                 *self.tail_snapshot.lock().unwrap_or_else(|p| p.into_inner()) =
                     if verified { tail } else { None };
+                *self
+                    .prefix_samples
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner()) =
+                    if verified { samples } else { Vec::new() };
             }
             Err(_) => {
                 // Never leave a previous (or empty) baseline authorizing
@@ -655,6 +725,10 @@ impl LargeTextStorage {
                 *self.baseline.lock().unwrap_or_else(|p| p.into_inner()) =
                     SourceBaseline::Unverified;
                 *self.tail_snapshot.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                self.prefix_samples
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clear();
             }
         }
     }
@@ -677,17 +751,138 @@ impl LargeTextStorage {
                 }
             }
         };
-        let (_reader, current) = self
+        let (mut reader, current) = self
             .handle
             .open_seekable_reader_observed(&CancelToken::new())?;
-        verify_observation_matches_baseline(&baseline, &current)
+        if verify_observation_matches_baseline(&baseline, &current).is_ok() {
+            return Ok(());
+        }
+        self.verify_pure_growth(&baseline, &current, reader.as_mut())
     }
 
-    /// Verify an append candidate is the same object as the baseline (not a
-    /// rename-over with a matching tail) and adopt its observation as the new
-    /// baseline. Weak-evidence live sources cannot prove append continuity
-    /// and fail closed; the caller treats that as rotation.
-    fn adopt_append_baseline(&self, new_size: u64) -> Result<(), AppError> {
+    /// Pure-growth allowance for reads/scans racing an active writer: the
+    /// same object, unchanged creation time, size only grew, and every
+    /// sampled prefix window still matches. Anything else (replacement,
+    /// truncation, sampled rewrite, weak evidence) fails closed exactly
+    /// like the exact-baseline check.
+    fn verify_pure_growth(
+        &self,
+        base: &omniview_core::ResourceObservation,
+        current: &omniview_core::ResourceObservation,
+        reader: &mut dyn ReadSeek,
+    ) -> Result<(), AppError> {
+        let identity_same = match (&base.object_identity, &current.object_identity) {
+            (Some(a), Some(b)) => a.same_object(b) == Some(true),
+            _ => false,
+        };
+        let created_same = match (base.created_unix_nanos, current.created_unix_nanos) {
+            (Some(a), Some(b)) => a == b,
+            (None, None) => true,
+            _ => false,
+        };
+        let grew = match (base.size_bytes, current.size_bytes) {
+            (Some(a), Some(b)) => b > a,
+            _ => false,
+        };
+        if !observation_is_live(current) || !identity_same || !created_same || !grew {
+            return Err(AppError::resource_status_error("source_changed", true));
+        }
+        let stamp = (
+            current.size_bytes.unwrap_or_default(),
+            current.modified_unix_nanos,
+        );
+        if *self
+            .growth_verified
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            == Some(stamp)
+        {
+            return Ok(());
+        }
+        self.verify_prefix_samples(reader)?;
+        *self
+            .growth_verified
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(stamp);
+        Ok(())
+    }
+
+    /// Bounded prefix samples: head, quarter points and the old tail window.
+    /// Total read is at most 5 x 4 KiB regardless of file size.
+    fn capture_prefix_samples(reader: &mut dyn ReadSeek, size: u64) -> Vec<(u64, Vec<u8>)> {
+        const SAMPLE_BYTES: u64 = 4096;
+        if size == 0 {
+            return Vec::new();
+        }
+        let mut offsets = vec![
+            0,
+            size / 4,
+            size / 2,
+            size.saturating_mul(3) / 4,
+            size.saturating_sub(SAMPLE_BYTES),
+        ];
+        offsets.sort_unstable();
+        offsets.dedup();
+        let mut samples = Vec::new();
+        for offset in offsets {
+            let len = SAMPLE_BYTES.min(size - offset) as usize;
+            if len == 0 {
+                continue;
+            }
+            let mut buf = vec![0u8; len];
+            if reader.seek(SeekFrom::Start(offset)).is_err() || reader.read_exact(&mut buf).is_err()
+            {
+                return Vec::new();
+            }
+            samples.push((offset, buf));
+        }
+        samples
+    }
+
+    fn verify_prefix_samples(&self, reader: &mut dyn ReadSeek) -> Result<(), AppError> {
+        let samples = self
+            .prefix_samples
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        if samples.is_empty() && self.file_size() > 0 {
+            return Err(AppError::resource_status_error("source_changed", true));
+        }
+        for (offset, expected) in &samples {
+            let mut actual = vec![0u8; expected.len()];
+            reader
+                .seek(SeekFrom::Start(*offset))
+                .map_err(|e| AppError::internal(format!("append sample seek: {e}")))?;
+            reader
+                .read_exact(&mut actual)
+                .map_err(|_| AppError::resource_status_error("source_changed", true))?;
+            if actual != *expected {
+                return Err(AppError::resource_status_error("source_changed", true));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn index_generation(&self) -> u64 {
+        self.index
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .generation
+    }
+
+    /// Adopt a pure append in place: verify the candidate is the same object
+    /// with an unchanged sampled prefix, then extend the adopted size while
+    /// keeping checkpoints, cached chunks and index progress. Any doubt
+    /// (identity/created change, sampled prefix rewrite, weak evidence)
+    /// fails closed; the caller falls back to a full reset. The index is
+    /// marked incomplete until background/bounded advancement reaches the
+    /// new EOF, so callers keep serving the old snapshot meanwhile.
+    pub(crate) fn adopt_append(&self, new_size: u64) -> Result<(), AppError> {
+        let old_size = self.file_size();
+        if new_size <= old_size {
+            return Err(AppError::resource_status_error("source_changed", true));
+        }
+        let ended_with_newline = self.old_eof_ended_with_newline(old_size);
         let baseline = {
             let guard = self.baseline.lock().unwrap_or_else(|p| p.into_inner());
             match &*guard {
@@ -699,7 +894,15 @@ impl LargeTextStorage {
             }
         };
         let Some(base) = baseline else {
+            // Snapshot handles serve independent bytes; still verify the
+            // sampled prefix before extending, then recapture.
+            let (mut reader, _obs) = self
+                .handle
+                .open_seekable_reader_observed(&CancelToken::new())?;
+            self.verify_prefix_samples(reader.as_mut())?;
+            drop(reader);
             self.capture_source_baseline(new_size);
+            self.finish_adopt_append(old_size, new_size, ended_with_newline);
             return Ok(());
         };
         let (mut reader, obs) = self
@@ -725,33 +928,76 @@ impl LargeTextStorage {
         {
             return Err(AppError::resource_status_error("source_changed", true));
         }
-        // The old tail must still be present in this same opened object;
-        // growth plus a rewritten prefix is rotation, not append.
-        let old_size = self.file_size();
-        if old_size > 0 {
-            let check_len = old_size.min(64);
-            if let Some(expected) =
-                self.read_cached_tail(old_size - check_len, check_len as usize)?
-            {
-                use std::io::Seek;
-                reader
-                    .seek(SeekFrom::Start(old_size - check_len))
-                    .map_err(|e| AppError::internal(format!("append tail seek: {e}")))?;
-                let mut actual = vec![0u8; check_len as usize];
-                reader
-                    .read_exact(&mut actual)
-                    .map_err(|_| AppError::resource_status_error("source_changed", true))?;
-                if actual != expected {
-                    return Err(AppError::resource_status_error("source_changed", true));
-                }
-            } else {
-                return Err(AppError::resource_status_error("source_changed", true));
-            }
-        }
+        // Growth plus a rewritten sampled prefix is rotation, not append.
+        self.verify_prefix_samples(reader.as_mut())?;
         let tail = read_tail_from_reader(reader.as_mut(), new_size);
+        let samples = Self::capture_prefix_samples(reader.as_mut(), new_size);
+        if samples.is_empty() {
+            return Err(AppError::resource_status_error("source_changed", true));
+        }
         *self.baseline.lock().unwrap_or_else(|p| p.into_inner()) = SourceBaseline::Guarded(obs);
         *self.tail_snapshot.lock().unwrap_or_else(|p| p.into_inner()) = tail;
+        *self
+            .prefix_samples
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = samples;
+        self.finish_adopt_append(old_size, new_size, ended_with_newline);
         Ok(())
+    }
+
+    fn old_eof_ended_with_newline(&self, old_size: u64) -> bool {
+        if old_size == 0 {
+            return false;
+        }
+        let encoding = self
+            .index
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .encoding
+            .clone();
+        let want = old_size.min(2) as usize;
+        let Ok(Some(tail)) = self.read_cached_tail(old_size - want as u64, want) else {
+            return false;
+        };
+        // CR-only files are already normalized by CrSource. A trailing CR
+        // in ordinary logs can be the first half of a split CRLF.
+        let mode = NewlineMode::from_encoding(&encoding);
+        (!mode.is_utf16() || old_size.is_multiple_of(2)) && ends_with_newline(&tail, mode)
+    }
+
+    fn finish_adopt_append(&self, old_size: u64, new_size: u64, ended_with_newline: bool) {
+        // The chunk holding the old EOF may be cached truncated at the old
+        // size; drop it so reads past the old EOF see the appended bytes.
+        // All earlier chunks are prefix-stable and stay cached.
+        if !old_size.is_multiple_of(CHUNK_SIZE as u64) {
+            self.cache
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(old_size / (CHUNK_SIZE as u64));
+        }
+        self.file_size.store(new_size, Ordering::Release);
+        // Decoder boundary points are prefix-derived; keep the existing
+        // conservative invalidation on any content change.
+        self.gb_boundaries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .invalidate();
+        let mut guard = self.index.lock().unwrap_or_else(|p| p.into_inner());
+        // total_lines counts a line when its start is known; the newline at
+        // the old EOF was terminal and uncounted. Once bytes exist past it,
+        // it starts a new line. (When scanned_bytes < old_size the advance
+        // scan crosses that newline itself and counts it there.)
+        if ended_with_newline && guard.scanned_bytes == old_size && old_size > 0 {
+            guard.total_lines += 1;
+            let line_index = guard.total_lines - 1;
+            let (last_line, last_off) = *guard.checkpoints.last().unwrap_or(&(0, 0));
+            if line_index - last_line >= SPARSE_STRIDE as u64
+                || old_size - last_off >= CHECKPOINT_MAX_BYTES
+            {
+                Arc::make_mut(&mut guard.checkpoints).push((line_index, old_size));
+            }
+        }
+        guard.complete = guard.scanned_bytes >= new_size;
     }
 
     /// Opens a seekable reader and verifies its source observation matches the adopted baseline.
@@ -768,9 +1014,11 @@ impl LargeTextStorage {
                 }
             }
         };
-        let (reader, obs) = self.handle.open_seekable_reader_observed(&cancel)?;
+        let (mut reader, obs) = self.handle.open_seekable_reader_observed(&cancel)?;
         if let Some(base) = baseline {
-            verify_observation_matches_baseline(&base, &obs)?;
+            if verify_observation_matches_baseline(&base, &obs).is_err() {
+                self.verify_pure_growth(&base, &obs, reader.as_mut())?;
+            }
         }
         Ok(reader)
     }
@@ -831,6 +1079,14 @@ impl LargeTextStorage {
             .unwrap_or_else(|p| p.into_inner())
             .invalidate();
         self.cache.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        self.line_end_unknown
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        self.scroll_cursors
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
     }
 
     pub(crate) fn read_range(&self, start_byte: u64, len: usize) -> Result<Vec<u8>, AppError> {
@@ -933,20 +1189,29 @@ impl LargeTextStorage {
             }
             // The reader is sequential from `start_pos`; if another scan committed
             // further than our read position, resync instead of rereading wrongly.
-            let read_pos = pos;
+            let mode = NewlineMode::from_encoding(&encoding);
+            // Re-read the pending half unit on an odd short read / append.
+            let read_pos = if mode.is_utf16() { pos & !1 } else { pos };
             reader
                 .seek(SeekFrom::Start(read_pos))
                 .map_err(|e| AppError::internal(format!("index scan seek: {e}")))?;
-            let want = ((file_size - read_pos) as usize)
-                .min(buf.len())
-                .min(budget_left.unwrap_or(u64::MAX) as usize);
-            let n = reader
+            let want = ((file_size - read_pos) as usize).min(buf.len()).min(
+                budget_left
+                    .unwrap_or(u64::MAX)
+                    .saturating_add(pos - read_pos) as usize,
+            );
+            let mut n = reader
                 .read(&mut buf[..want])
                 .map_err(|e| AppError::internal(format!("index scan read: {e}")))?;
+            if n == 1 && read_pos < pos {
+                reader
+                    .read_exact(&mut buf[1..2])
+                    .map_err(|_| AppError::resource_status_error("source_changed", true))?;
+                n = 2;
+            }
             if n == 0 {
                 return Err(AppError::resource_status_error("source_changed", true));
             }
-            let mode = NewlineMode::from_encoding(&encoding);
             let known_size = file_size.max(read_pos + n as u64);
             let mut trailing_nl_at_end = false;
             for_each_newline_in_block(&buf[..n], read_pos, mode, |next_line_start| {
@@ -957,7 +1222,7 @@ impl LargeTextStorage {
                     if line_index - last_line >= SPARSE_STRIDE as u64
                         || next_line_start - last_off >= CHECKPOINT_MAX_BYTES
                     {
-                        checkpoints.push((line_index, next_line_start));
+                        Arc::make_mut(&mut checkpoints).push((line_index, next_line_start));
                     }
                 } else if next_line_start == read_pos + n as u64 {
                     trailing_nl_at_end = true;
@@ -979,7 +1244,7 @@ impl LargeTextStorage {
                 if line_index - last_line >= SPARSE_STRIDE as u64
                     || new_pos - last_off >= CHECKPOINT_MAX_BYTES
                 {
-                    checkpoints.push((line_index, new_pos));
+                    Arc::make_mut(&mut checkpoints).push((line_index, new_pos));
                 }
             }
             let now_complete = new_pos >= latest_file_size;
@@ -1035,10 +1300,9 @@ impl LargeTextStorage {
             return Ok((0, complete));
         }
         let old_total = self.snapshot_stats().0;
-        self.adopt_append_baseline(new_size)?;
-        // A matching tail rules out some rotations but cannot authorize reuse
-        // of old checkpoints or cached chunks after a prefix rewrite.
-        self.restart_index(new_size);
+        // Pure append keeps checkpoints/cache; a sampled-prefix rewrite or
+        // identity change fails closed for the caller to reset.
+        self.adopt_append(new_size)?;
         let (total, complete) = self.advance_index_bounded(max_bytes, None)?;
         Ok((total.saturating_sub(old_total), complete))
     }
@@ -1061,7 +1325,7 @@ impl LargeTextStorage {
         self.file_size.store(new_size, Ordering::Release);
         {
             let mut guard = self.index.lock().unwrap_or_else(|p| p.into_inner());
-            guard.checkpoints = vec![(0, 0)];
+            guard.checkpoints = Arc::new(vec![(0, 0)]);
             guard.total_lines = 1;
             guard.scanned_bytes = 0;
             guard.complete = false;
@@ -1089,6 +1353,39 @@ impl LargeTextStorage {
             .map(|i| checkpoints[i].1)
     }
 
+    /// Best known start at or before `target_line`: nearest checkpoint or
+    /// a recent scroll cursor, whichever is closer.
+    fn best_start_for_line(&self, checkpoints: &[(u64, u64)], target_line: u64) -> (u64, u64) {
+        let (mut best_line, mut best_offset) = Self::checkpoint_for_line(checkpoints, target_line);
+        let generation = self.index_generation();
+        let epoch = self.content_epoch.load(Ordering::Acquire);
+        let guard = self
+            .scroll_cursors
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        for &(gen, ep, line, offset) in guard.iter() {
+            if gen == generation && ep == epoch && line <= target_line && line > best_line {
+                best_line = line;
+                best_offset = offset;
+            }
+        }
+        (best_line, best_offset)
+    }
+
+    fn remember_scroll_cursor(&self, line: u64, offset: u64) {
+        let generation = self.index_generation();
+        let epoch = self.content_epoch.load(Ordering::Acquire);
+        let mut guard = self
+            .scroll_cursors
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        guard.retain(|&(gen, ep, l, _)| gen == generation && ep == epoch && l != line);
+        guard.push((generation, epoch, line, offset));
+        if guard.len() > 8 {
+            guard.remove(0);
+        }
+    }
+
     pub fn line_start_offset(&self, target_line: u64) -> Result<u64, AppError> {
         self.line_start_offset_inner(target_line, None)
     }
@@ -1103,7 +1400,7 @@ impl LargeTextStorage {
             return Ok(0);
         }
         let clamped = target_line.min(total_lines.saturating_sub(1));
-        let (mut cur_line, mut cur_offset) = Self::checkpoint_for_line(&checkpoints, clamped);
+        let (mut cur_line, mut cur_offset) = self.best_start_for_line(&checkpoints, clamped);
         let mode = NewlineMode::from_encoding(&encoding);
         let mut budget = CALL_SCAN_BUDGET;
         while cur_line < clamped {
@@ -1119,6 +1416,7 @@ impl LargeTextStorage {
                 }
             }
         }
+        self.remember_scroll_cursor(clamped, cur_offset);
         Ok(cur_offset)
     }
 
@@ -1129,7 +1427,7 @@ impl LargeTextStorage {
         {
             let mut guard = self.index.lock().unwrap_or_else(|p| p.into_inner());
             guard.encoding = encoding;
-            guard.checkpoints = vec![(0, 0)];
+            guard.checkpoints = Arc::new(vec![(0, 0)]);
             guard.total_lines = 1;
             guard.scanned_bytes = 0;
             guard.complete = false;
@@ -1163,7 +1461,7 @@ impl LargeTextStorage {
         (guard.total_lines, guard.complete, guard.scanned_bytes)
     }
 
-    pub fn snapshot_checkpoints(&self) -> (Vec<(u64, u64)>, u64, bool, String) {
+    pub fn snapshot_checkpoints(&self) -> (Checkpoints, u64, bool, String) {
         let guard = self.index.lock().unwrap_or_else(|p| p.into_inner());
         (
             guard.checkpoints.clone(),
@@ -1212,17 +1510,8 @@ impl LargeTextStorage {
             let found = if !mode.is_utf16() {
                 memchr::memchr(b'\n', slice).map(|rel| rel + 1)
             } else {
-                let lf = mode.lf_pair();
-                let mut i = if pos % 2 == 1 { 1 } else { 0 };
-                let mut hit = None;
-                while i + 1 < slice.len() {
-                    if slice[i] == lf[0] && slice[i + 1] == lf[1] {
-                        hit = Some(i + 2);
-                        break;
-                    }
-                    i += 2;
-                }
-                hit
+                let align = (pos % 2) as usize;
+                find_utf16_newline(slice, mode == NewlineMode::Utf16Be, align, align).map(|i| i + 2)
             };
             if let Some(rel_end) = found {
                 *budget -= rel_end as u64;
@@ -1235,6 +1524,29 @@ impl LargeTextStorage {
             }
         }
         Ok(Some(current_size))
+    }
+
+    fn line_end_unknown_lower_bound(&self, offset: u64) -> Option<u64> {
+        let epoch = self.content_epoch.load(Ordering::Acquire);
+        let guard = self
+            .line_end_unknown
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        guard
+            .get(&offset)
+            .and_then(|&(lower, cached_epoch)| (cached_epoch == epoch).then_some(lower))
+    }
+
+    fn remember_line_end_unknown(&self, offset: u64, lower_bound_total: u64) {
+        let epoch = self.content_epoch.load(Ordering::Acquire);
+        let mut guard = self
+            .line_end_unknown
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if guard.len() >= 128 && !guard.contains_key(&offset) {
+            guard.clear();
+        }
+        guard.insert(offset, (lower_bound_total, epoch));
     }
 
     /// Reads one line slice at a known byte offset without scanning to the end of
@@ -1256,7 +1568,7 @@ impl LargeTextStorage {
         let mode = NewlineMode::from_encoding(encoding);
         let file_size = self.file_size();
         let window_len = col_window_bytes(col_start, max_cols);
-        let bytes = self.read_range(offset, window_len)?;
+        let bytes = self.read_line_window(offset, window_len, mode, file_size)?;
         let window_end = offset + bytes.len() as u64;
 
         // Locate the line end inside the window first.
@@ -1268,6 +1580,9 @@ impl LargeTextStorage {
             (Some(file_size), Some(file_size - offset), bytes.len())
         } else if let Some(cp_next) = Self::checkpoint_offset(checkpoints, line_number + 1) {
             (Some(cp_next), Some(cp_next - offset), bytes.len())
+        } else if self.line_end_unknown_lower_bound(offset).is_some() {
+            // Known-unknown: do not rescan the huge line every frame.
+            (None, None, bytes.len())
         } else {
             let mut line_budget = (*scan_budget).min(LINE_END_SCAN_BUDGET);
             let before = line_budget;
@@ -1275,12 +1590,19 @@ impl LargeTextStorage {
             *scan_budget -= before - line_budget;
             match found {
                 Some(next) => (Some(next), Some(next - offset), bytes.len()),
-                None => (None, None, bytes.len()),
+                None => {
+                    let lower = (window_end - offset) + (before - line_budget);
+                    self.remember_line_end_unknown(offset, lower);
+                    (None, None, bytes.len())
+                }
             }
         };
 
         let content = trim_line_end(&bytes, 0, content_len, encoding);
-        let total_line_bytes = exact_total.unwrap_or(window_end - offset + LINE_END_SCAN_BUDGET);
+        let total_line_bytes = exact_total.unwrap_or_else(|| {
+            self.line_end_unknown_lower_bound(offset)
+                .unwrap_or(window_end - offset + LINE_END_SCAN_BUDGET)
+        });
         let mut slice = slice_line_columns(
             line_number,
             offset,
@@ -1299,6 +1621,61 @@ impl LargeTextStorage {
             slice.truncated = true;
         }
         Ok((slice, next_offset))
+    }
+
+    /// Zero-copy line window (LOG-10 slice 3): probe the cached chunk
+    /// holding `offset` first. Short lines borrow that chunk slice; only
+    /// a line crossing the chunk boundary copies, bounded by the newline
+    /// position or the requested window length.
+    fn read_line_window(
+        &self,
+        offset: u64,
+        window_len: usize,
+        mode: NewlineMode,
+        file_size: u64,
+    ) -> Result<LineWindow, AppError> {
+        if offset >= file_size || window_len == 0 {
+            return Ok(LineWindow::Owned(Vec::new()));
+        }
+        let chunk_idx = offset / (CHUNK_SIZE as u64);
+        let in_chunk = (offset % (CHUNK_SIZE as u64)) as usize;
+        let chunk = self.read_chunk(chunk_idx)?;
+        if in_chunk >= chunk.len() {
+            return Ok(LineWindow::Owned(Vec::new()));
+        }
+        let avail = (chunk.len() - in_chunk).min(window_len);
+        let probe = &chunk[in_chunk..in_chunk + avail];
+        if find_newline_in(probe, mode).is_some()
+            || avail == window_len
+            || offset + avail as u64 >= file_size
+        {
+            return Ok(LineWindow::Borrowed {
+                chunk,
+                start: in_chunk,
+                end: in_chunk + avail,
+            });
+        }
+        // The line continues past this chunk. Search following chunks for
+        // the newline within the window before copying anything.
+        let window_end = offset + window_len as u64;
+        let mut pos = offset + avail as u64;
+        while pos < window_end.min(file_size) {
+            let next_idx = pos / (CHUNK_SIZE as u64);
+            let next_in = (pos % (CHUNK_SIZE as u64)) as usize;
+            let next_chunk = self.read_chunk(next_idx)?;
+            if next_in >= next_chunk.len() {
+                break;
+            }
+            let take = (next_chunk.len() - next_in).min((window_end - pos) as usize);
+            if let Some((nl_pos, nl_len)) =
+                find_newline_in(&next_chunk[next_in..next_in + take], mode)
+            {
+                let line_len = (pos - offset) as usize + nl_pos + nl_len;
+                return Ok(LineWindow::Owned(self.read_range(offset, line_len)?));
+            }
+            pos += take as u64;
+        }
+        Ok(LineWindow::Owned(self.read_range(offset, window_len)?))
     }
 
     pub fn read_full_line(
@@ -1325,11 +1702,18 @@ impl LargeTextStorage {
             (Some(current_size), true)
         } else if let Some(cp_next) = Self::checkpoint_offset(&checkpoints, line_number + 1) {
             (Some(cp_next), true)
+        } else if self.line_end_unknown_lower_bound(cur_offset).is_some() {
+            (None, false)
         } else {
             let mut scan_budget = LINE_END_SCAN_BUDGET;
+            let before = scan_budget;
             match self.find_line_end(window_end, mode, &mut scan_budget)? {
                 Some(next) => (Some(next), true),
-                None => (None, false),
+                None => {
+                    let lower = (window_end - cur_offset) + (before - scan_budget);
+                    self.remember_line_end_unknown(cur_offset, lower);
+                    (None, false)
+                }
             }
         };
         let content_end = match next_offset {
@@ -1342,7 +1726,10 @@ impl LargeTextStorage {
         let text = decode_bytes(&bytes[..content_end], &encoding, line_number == 0);
         let total_line_bytes = next_offset
             .map(|next| next - cur_offset)
-            .unwrap_or(window_end - cur_offset + LINE_END_SCAN_BUDGET);
+            .unwrap_or_else(|| {
+                self.line_end_unknown_lower_bound(cur_offset)
+                    .unwrap_or(window_end - cur_offset + LINE_END_SCAN_BUDGET)
+            });
         Ok(Some(TextLineSlice {
             line_number,
             byte_offset: cur_offset,
@@ -1489,7 +1876,7 @@ impl LargeTextStorage {
         } else {
             start_line
         };
-        let (mut cur_line, mut cur_offset) = Self::checkpoint_for_line(&checkpoints, target_start);
+        let (mut cur_line, mut cur_offset) = self.best_start_for_line(&checkpoints, target_start);
         let mode = NewlineMode::from_encoding(&encoding);
         let current_size = self.file_size();
         let mut scan_budget = CALL_SCAN_BUDGET;
@@ -1503,6 +1890,7 @@ impl LargeTextStorage {
             }
         }
 
+        self.remember_scroll_cursor(target_start, cur_offset);
         let mut out = Vec::with_capacity(line_count);
         for _ in 0..line_count {
             if cur_offset >= current_size || cur_line >= total_lines {
@@ -1526,6 +1914,7 @@ impl LargeTextStorage {
                 None => break,
             }
         }
+        self.remember_scroll_cursor(cur_line, cur_offset);
         Ok(out)
     }
 
@@ -1550,7 +1939,7 @@ impl LargeTextStorage {
             if target_line >= total_lines {
                 continue;
             }
-            let (cp_line, cp_offset) = Self::checkpoint_for_line(&checkpoints, target_line);
+            let (cp_line, cp_offset) = self.best_start_for_line(&checkpoints, target_line);
             if target_line < cur_line || cp_line > cur_line {
                 cur_line = cp_line;
                 cur_offset = cp_offset;
@@ -1779,18 +2168,15 @@ pub fn detect_line_ending(sample: &[u8], encoding: &str) -> TextLineEnding {
             }
         }
     } else {
-        let lf = mode.lf_pair();
         let cr = mode.cr_pair();
         let mut i = 0usize;
-        while i + 1 < sample.len() {
-            if sample[i] == lf[0] && sample[i + 1] == lf[1] {
-                if i >= 2 && sample[i - 2] == cr[0] && sample[i - 1] == cr[1] {
-                    crlf += 1;
-                } else {
-                    lf_only += 1;
-                }
+        while let Some(nl) = find_utf16_newline(sample, mode == NewlineMode::Utf16Be, i, 0) {
+            if nl >= 2 && sample[nl - 2] == cr[0] && sample[nl - 1] == cr[1] {
+                crlf += 1;
+            } else {
+                lf_only += 1;
             }
-            i += 2;
+            i = nl + 2;
         }
     }
     match (lf_only > 0, crlf > 0) {
@@ -1839,13 +2225,10 @@ fn for_each_newline_in_block(
             on_next_line(base_offset + i as u64 + 1);
         }
     } else {
-        let lf = mode.lf_pair();
         let mut i = 0;
-        while i + 1 < block.len() {
-            if block[i] == lf[0] && block[i + 1] == lf[1] {
-                on_next_line(base_offset + i as u64 + 2);
-            }
-            i += 2;
+        while let Some(nl) = find_utf16_newline(block, mode == NewlineMode::Utf16Be, i, 0) {
+            on_next_line(base_offset + nl as u64 + 2);
+            i = nl + 2;
         }
     }
 }
@@ -1856,15 +2239,7 @@ fn find_newline_in(bytes: &[u8], mode: NewlineMode) -> Option<(usize, usize)> {
     if !mode.is_utf16() {
         memchr::memchr(b'\n', bytes).map(|pos| (pos, 1))
     } else {
-        let lf = mode.lf_pair();
-        let mut i = 0;
-        while i + 1 < bytes.len() {
-            if bytes[i] == lf[0] && bytes[i + 1] == lf[1] {
-                return Some((i, 2));
-            }
-            i += 2;
-        }
-        None
+        find_utf16_newline(bytes, mode == NewlineMode::Utf16Be, 0, 0).map(|i| (i, 2))
     }
 }
 
@@ -1873,14 +2248,11 @@ fn find_last_newline_before(bytes: &[u8], limit: usize, mode: NewlineMode) -> us
     if !mode.is_utf16() {
         memchr::memrchr(b'\n', slice).map(|p| p + 1).unwrap_or(0)
     } else {
-        let lf = mode.lf_pair();
         let mut last = 0usize;
         let mut i = 0usize;
-        while i + 1 < slice.len() {
-            if slice[i] == lf[0] && slice[i + 1] == lf[1] {
-                last = i + 2;
-            }
-            i += 2;
+        while let Some(nl) = find_utf16_newline(slice, mode == NewlineMode::Utf16Be, i, 0) {
+            last = nl + 2;
+            i = nl + 2;
         }
         last
     }
@@ -2024,29 +2396,24 @@ fn raw_bytes_to_utf16_range(
     let slice = &raw[bom.min(raw.len())..];
     let adj_start = target_start.saturating_sub(bom).min(slice.len());
     let adj_end = target_end.saturating_sub(bom).min(slice.len());
+    // LOG-14: two batch decodes (prefix, then hit span) instead of one
+    // decode call per raw byte. Incremental decoding is chunking-invariant;
+    // a split sequence at adj_start stays buffered in the decoder exactly
+    // as in the per-byte pass, and `last` flushes only at the true end.
     let mut decoder = enc.new_decoder_without_bom_handling();
     let mut buf = String::new();
-    let mut u16_total = 0usize;
-    let mut start_u16 = None;
-    let mut end_u16 = None;
-    for i in 0..=slice.len() {
-        if i == adj_start {
-            start_u16 = Some(u16_total);
-        }
-        if i == adj_end {
-            end_u16 = Some(u16_total);
-            break;
-        }
-        if i < slice.len() {
-            buf.clear();
-            buf.reserve(8);
-            let _ = decoder.decode_to_string(&slice[i..i + 1], &mut buf, i + 1 == slice.len());
-            u16_total += buf.encode_utf16().count();
-        }
+    if let Some(max) = decoder.max_utf8_buffer_length(adj_end) {
+        buf.reserve(max);
     }
-    match (start_u16, end_u16) {
-        (Some(a), Some(b)) if b > a => Some([a, b]),
-        _ => None,
+    let _ = decoder.decode_to_string(&slice[..adj_start], &mut buf, adj_start == slice.len());
+    let start_u16 = buf.encode_utf16().count();
+    buf.clear();
+    let _ = decoder.decode_to_string(&slice[adj_start..adj_end], &mut buf, adj_end == slice.len());
+    let end_u16 = start_u16 + buf.encode_utf16().count();
+    if end_u16 > start_u16 {
+        Some([start_u16, end_u16])
+    } else {
+        None
     }
 }
 
@@ -2187,6 +2554,39 @@ mod tests {
     }
 
     #[test]
+    fn incremental_split_crlf_matches_reopen_even_between_utf16_bytes() {
+        for encoding in ["UTF-8", "UTF-16LE", "UTF-16BE"] {
+            let encode = |text: &str| -> Vec<u8> {
+                match encoding {
+                    "UTF-16LE" => text.encode_utf16().flat_map(u16::to_le_bytes).collect(),
+                    "UTF-16BE" => text.encode_utf16().flat_map(u16::to_be_bytes).collect(),
+                    _ => text.as_bytes().to_vec(),
+                }
+            };
+            let bytes = encode("first\r\nlast\r\nnext\r\n");
+            let old = encode("first\r\nlast\r").len() as u64;
+            let size = bytes.len() as u64;
+            let handle = Arc::new(MemHandle {
+                uri: ResourceUri::parse("file:///split.log").unwrap(),
+                bytes: Arc::new(bytes),
+            });
+            let storage = LargeTextStorage::open(handle.clone(), old, encoding.into()).unwrap();
+            assert_eq!(storage.snapshot_stats().0, 2);
+            for end in old + 1..=size {
+                storage.adopt_append(end).unwrap();
+                storage.advance_index_bounded(1, None).unwrap();
+            }
+            let fresh = LargeTextStorage::open(handle, size, encoding.into()).unwrap();
+            assert_eq!(storage.snapshot_progress(), fresh.snapshot_progress());
+            assert_eq!(storage.snapshot_stats().0, 3);
+            assert_eq!(
+                storage.line_start_offset(2).unwrap(),
+                fresh.line_start_offset(2).unwrap()
+            );
+        }
+    }
+
+    #[test]
     fn initial_scan_is_byte_bounded_for_a_single_huge_line() {
         // One 32 MiB line: opening must not scan to EOF.
         let mut bytes = vec![b'x'; 32 * 1024 * 1024];
@@ -2226,6 +2626,128 @@ mod tests {
         assert_eq!(storage.line_start_offset(1).unwrap(), 32 * 1024 * 1024 + 1);
         let lines = storage.read_viewport(1, 10, 0, 240).expect("tail viewport");
         assert_eq!(lines[0].text, "tail");
+    }
+
+    #[test]
+    fn viewport_window_borrows_chunk_and_crosses_boundary_exactly() {
+        // LOG-10: short lines borrow the cached chunk; a line straddling
+        // the 64 KiB chunk boundary still reads exactly, and the column
+        // budget only shrinks per-line cols for tall windows.
+        assert_eq!(viewport_max_cols(60, 8192), 8192);
+        assert_eq!(viewport_max_cols(500, 8192), VIEWPORT_COL_BUDGET / 500);
+        assert_eq!(viewport_max_cols(500, 100), 100);
+
+        let mut bytes = Vec::new();
+        // Fill to just before the chunk boundary, then one straddling line.
+        while bytes.len() < CHUNK_SIZE - 10 {
+            bytes.extend_from_slice(b"filler line\n");
+        }
+        let straddle_start = bytes.len();
+        bytes.extend_from_slice(b"straddle-");
+        bytes.extend_from_slice(&[b's'; 64]);
+        bytes.push(b'\n');
+        bytes.extend_from_slice(b"after\n");
+        while bytes.len() < 5 * 1024 * 1024 {
+            bytes.extend_from_slice(b"filler line\n");
+        }
+        let storage = large_storage(bytes);
+        storage
+            .complete_background_index(&CancelToken::new())
+            .expect("index");
+        let straddle_line = (straddle_start / 12) as u64;
+        let lines = storage
+            .read_viewport(straddle_line, 3, 0, 8192)
+            .expect("viewport");
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].text.starts_with("straddle-"), "{}", lines[0].text);
+        assert_eq!(lines[0].text.len(), 73);
+        assert!(!lines[0].truncated);
+        assert!(lines[0].line_bytes_exact);
+        assert_eq!(lines[0].total_line_bytes, 74);
+        assert_eq!(lines[1].text, "after");
+    }
+
+    #[test]
+    fn huge_line_end_unknown_is_cached_not_rescanned() {
+        // LOG-10: first render scans the bounded budget and records the
+        // negative result; later renders reuse it with identical
+        // truncated/inexact semantics.
+        let mut bytes = vec![b'x'; 16 * 1024 * 1024];
+        bytes.push(b'\n');
+        bytes.extend_from_slice(b"tail\n");
+        while bytes.len() < 20 * 1024 * 1024 {
+            bytes.extend_from_slice(b"filler line\n");
+        }
+        let storage = large_storage(bytes);
+        let first = storage.read_viewport(0, 5, 0, 240).expect("first");
+        assert!(first[0].truncated);
+        assert!(!first[0].line_bytes_exact);
+        assert_eq!(
+            storage
+                .line_end_unknown
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .len(),
+            1
+        );
+        // Evict every chunk: a rescan would have to refill the LRU from
+        // disk, the cached path only needs the window chunk.
+        storage
+            .cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        let second = storage.read_viewport(0, 5, 0, 240).expect("second");
+        assert_eq!(second[0].total_line_bytes, first[0].total_line_bytes);
+        assert!(second[0].truncated);
+        assert!(!second[0].line_bytes_exact);
+        let cached_chunks = storage
+            .cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .map
+            .len();
+        assert!(
+            cached_chunks <= 2,
+            "negative cache must not rescan the line tail, cached {cached_chunks} chunks"
+        );
+    }
+
+    #[test]
+    fn scroll_cursor_continues_sequentially_and_invalidates_on_encoding() {
+        // LOG-10: sequential viewports resolve from the remembered cursor
+        // with exact offsets; an encoding switch bumps generation/epoch
+        // so stale cursors are ignored.
+        let mut bytes = Vec::new();
+        for i in 0..20_000u32 {
+            bytes.extend_from_slice(format!("line-{i:05} payload\n").as_bytes());
+        }
+        while bytes.len() < 5 * 1024 * 1024 {
+            bytes.extend_from_slice(b"filler line\n");
+        }
+        let storage = large_storage(bytes);
+        storage
+            .complete_background_index(&CancelToken::new())
+            .expect("index");
+        for start in [5_000u64, 5_001, 5_002, 9_999, 10_000] {
+            let lines = storage.read_viewport(start, 10, 0, 240).expect("viewport");
+            assert_eq!(lines[0].line_number, start);
+            assert_eq!(lines[0].text, format!("line-{start:05} payload"));
+            assert_eq!(lines[0].byte_offset, start * 19);
+        }
+        assert!(!storage
+            .scroll_cursors
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_empty());
+        storage
+            .set_encoding("GB18030".to_string())
+            .expect("encoding");
+        let (best_line, _) = storage.best_start_for_line(&[(0, 0)], 5_002);
+        assert_eq!(
+            best_line, 0,
+            "stale cursor must not survive encoding switch"
+        );
     }
 
     #[test]
