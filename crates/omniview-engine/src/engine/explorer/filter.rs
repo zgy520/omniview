@@ -21,7 +21,9 @@ impl ExplorerFilterKind {
     pub(crate) fn matches(self, item: &ExplorerItem) -> bool {
         match self {
             ExplorerFilterKind::All => true,
-            ExplorerFilterKind::Folders => item.kind == ResourceKind::Directory,
+            ExplorerFilterKind::Folders => {
+                matches!(item.kind, ResourceKind::Directory | ResourceKind::Volume)
+            }
             ExplorerFilterKind::Documents => ext_matches_any(
                 &item.name,
                 &[

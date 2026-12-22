@@ -696,7 +696,13 @@ describe('EXP-08a reselection preview', () => {
         />
       </I18nextProvider>,
     );
-    await waitFor(() => expect(screen.getByTestId('explorer-preview')).toBeTruthy());
+    const firstRow = (await screen.findAllByTestId('explorer-item'))[0];
+    expect(firstRow.dataset.focused).toBe('true');
+    expect(firstRow.ariaSelected).toBe('false');
+    expect(openSpy).not.toHaveBeenCalled();
+    fireEvent.click(firstRow);
+    expect(screen.getByTestId('explorer-preview')).toHaveTextContent('a.txt');
+    expect(openSpy).not.toHaveBeenCalled();
     await waitFor(() => expect(openSpy).toHaveBeenCalledTimes(1));
     expect(openSpy.mock.calls[0][1]).toMatchObject({ preview: true });
     // Rapid arrows: debounce coalesces, only the settled item opens.
@@ -857,6 +863,8 @@ describe('EXP-08a reselection preview', () => {
     expect(getActiveKeyMode()?.viewId).toBe('dir-s2-focused');
 
     // Alt+P toggles preview pane visibility.
+    expect(screen.queryByTestId('explorer-preview')).toBeNull();
+    fireEvent.click(screen.getAllByTestId('explorer-item')[0]);
     expect(screen.getByTestId('explorer-preview')).toBeTruthy();
     fireEvent.keyDown(window, { key: 'p', altKey: true, bubbles: true });
     await waitFor(() => expect(screen.queryByTestId('explorer-preview')).toBeNull());

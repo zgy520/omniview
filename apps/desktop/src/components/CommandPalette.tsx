@@ -506,7 +506,7 @@ function CommandPaletteDialog({
         ...recentDirectories,
       ];
       const dirLabel = (uri: string) =>
-        directoryTabLabel(uri, allDirUris) || t('explorer.directory');
+        directoryTabLabel(uri, allDirUris, t('explorer.location_this_pc')) || t('explorer.directory');
       for (const dirTab of directoryTabs) {
         seenUris.add(dirTab.uri);
         out.push({

@@ -1,5 +1,16 @@
 import { safeDecodeURIComponent } from '../../utils/resourceUri';
 
+export const VOLUMES_URI = 'disk://volumes/';
+
+/** Keep the requested parent (including junctions). URL path serialization matches
+ * the VFS for punctuation such as & and +; literal percent signs are not escapes. */
+export function logicalChildUri(parent: string, name: string, directory = true): string {
+  const url = new URL(parent);
+  const segment = name.replace(/[%/\\\t\r\n]/g, char => encodeURIComponent(char));
+  url.pathname += segment + (directory ? '/' : '');
+  return url.href;
+}
+
 /**
  * Directory URI helpers for the resource explorer (EXP-02). Only canonical
  * URIs ever live in frontend state; these helpers classify and navigate them
@@ -29,8 +40,8 @@ export function partitionDirectoryUris(uris: readonly string[]): {
 }
 
 /** Display name of a directory URI (last segment), '' at a root. */
-export function directoryDisplayName(uri: string): string {
-  if (uri === 'disk://volumes/') return '';
+export function directoryDisplayName(uri: string, volumesLabel = ''): string {
+  if (uri === VOLUMES_URI) return volumesLabel;
   const trimmed = uri.replace(/\/+$/, '');
   const seg = trimmed.slice(trimmed.lastIndexOf('/') + 1);
   return safeDecodeURIComponent(seg);
@@ -123,8 +134,8 @@ export function isAncestorDirectoryUri(ancestor: string, target: string): boolea
  * Tab label with parent disambiguation (EXP-05): when another open
  * directory shares the display name, prefix the parent segment.
  */
-export function directoryTabLabel(uri: string, allUris: readonly string[]): string {
-  const name = directoryDisplayName(uri);
+export function directoryTabLabel(uri: string, allUris: readonly string[], volumesLabel = ''): string {
+  const name = directoryDisplayName(uri, volumesLabel);
   const clash = allUris.some(
     (other) => other !== uri && directoryDisplayName(other) === name && name !== '',
   );

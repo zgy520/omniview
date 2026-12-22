@@ -39,7 +39,7 @@ export function ExplorerColumnsView({
       {shownColumns.map((columnUri) => {
         const columnIndex = chain.indexOf(columnUri);
         const items = columnItems.get(columnUri);
-        const title = directoryDisplayName(columnUri) || t('explorer.directory');
+        const title = directoryDisplayName(columnUri, t('explorer.location_this_pc')) || t('explorer.directory');
         return (
           <div
             key={columnUri}
@@ -81,8 +81,8 @@ export function ExplorerColumnsView({
                       data-testid="explorer-column-item"
                       onClick={() => onSelectColumnItem(columnUri, item, columnIndex)}
                       onDoubleClick={() => {
-                        if (isDir) onNavigate(columnChildUri(columnUri, item.name, true));
-                        else onOpenItem(item);
+                        if (isDir) onNavigate(item.uri ?? columnChildUri(columnUri, item.name, true));
+                        else onOpenItem({ ...item, uri: item.uri ?? columnChildUri(columnUri, item.name, false) });
                       }}
                       className={`ov-explorer-row flex min-w-0 cursor-default items-center gap-2 px-2 py-1.5 ${
                         selected ? 'bg-[var(--ov-accent-soft)] font-medium' : ''

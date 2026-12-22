@@ -1508,6 +1508,30 @@ body {
   }
 }
 
+.ov-explorer-toolbar {
+  justify-content: flex-start;
+  gap: 0.375rem;
+}
+
+.ov-explorer-results {
+  container-type: inline-size;
+}
+
+/* Size the columns against the results pane, not the outer window: two
+   panes and a preview may share even a wide desktop. */
+@container (inline-size < 36rem) {
+  .ov-explorer-header > .w-20,
+  .ov-explorer-row > .w-20 { display: none; }
+}
+@container (inline-size < 30rem) {
+  .ov-explorer-header > .w-36,
+  .ov-explorer-row > .w-36 { display: none; }
+}
+@container (inline-size < 21rem) {
+  .ov-explorer-header > .w-24,
+  .ov-explorer-row > .w-24 { display: none; }
+}
+
 .ov-explorer-pathbar {
   background-color: var(--ov-bg);
   border: 1px solid var(--ov-border-subtle);

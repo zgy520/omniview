@@ -20,6 +20,61 @@ async function library(ui, app) {
 
 export const explorer = [
   {
+    name: 'directory-preview-intent', checks: ['EXP-08a:1','EXP-08:2','EXP-24:3'],
+    async run(ui, app) {
+      const dir = join(app.dir, 'documents');
+      await mkdir(dir);
+      for (const n of [1,2,3,4]) await writeFile(join(dir, `document-${n}.txt`), `BODY-${n}`);
+      const opens = () => app.calls.get('doc_open') ?? 0;
+      const initial = opens();
+      await ui.folder('documents/');
+      await ui.expect('first row has focus without preview', `row('document-1.txt')?.dataset.focused==='true' && !id('explorer-preview')`);
+      await sleep(250);
+      if (opens() !== initial) throw Error('Folder entry opened a document');
+      const history = app.calls.get('history_get');
+      await ui.key('ArrowDown'); await ui.key('ArrowDown');
+      await ui.expect('only settled file is shown', `text(id('explorer-preview')).includes('BODY-3')`);
+      if (opens() !== initial + 1 || app.calls.get('history_get') !== history) throw Error('Unexpected preview work');
+      await ui.double(`row('document-4.txt')`);
+      await ui.expect('double click opens the chosen document', `tab('document-4.txt')?.ariaSelected==='true' && text(q('main')).includes('BODY-4')`);
+      if (opens() !== initial + 2) throw Error('Double click opened a redundant preview');
+    },
+  },
+  {
+    name: 'directory-compact-chrome', checks: ['EXP-21:2','EXP-07:1','EXP-24:2'],
+    async run(ui, app) {
+      await library(ui, app);
+      await ui.item('Shelf');
+      await ui.expect('folder uses full list width with one navigation row', `!id('explorer-preview') && !id('explorer-condition-builder') &&
+        id('explorer-list').clientWidth > innerWidth * .75 && q('.ov-explorer-toolbar').clientHeight < 50`);
+      await ui.hit('explorer-advanced-filter-btn');
+      await ui.expect('type filters are available on demand', `visible(id('explorer-condition-builder')) && !!btn('Images')`);
+      await ui.button('Images'); await ui.key('Escape');
+      await ui.expect('filter collapse preserves matching items', `!id('explorer-condition-builder') && !!row('tile.png') && !row('chapter2.txt')`);
+      await app.send('Emulation.setDeviceMetricsOverride', { width: 640, height: 520, deviceScaleFactor: 1, mobile: false });
+      await ui.hit('explorer-advanced-filter-btn');
+      await ui.expect('narrow filter sheet fits the pane', `(() => {const r=id('explorer-condition-builder')?.getBoundingClientRect();return r && r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight;})()`);
+    },
+  },
+  {
+    name: 'directory-logical-path', checks: ['EXP-04:2','EXP-06:2','EXP-24:1'],
+    async run(ui, app) {
+      const dir = join(app.dir, 'punctuation', 'R&D', 'C++ [2024]');
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, 'inside.txt'), 'INSIDE');
+      await ui.folder('punctuation/');
+      await ui.wait(`!!row('R&D')`);
+      await ui.ctrl('l'); await ui.wait(`active()===id('explorer-address-input')`);
+      await ui.type('R&D/C++ [2024]'); await ui.key('Enter');
+      await ui.expect('typed punctuation reaches the nested folder', `visible(row('inside.txt'))`);
+      await ui.open('unicode'); await ui.wait(`!id('explorer-view')`);
+      await ui.click(`tab('C++ [2024]')`);
+      await ui.expect('cached child is readable', `visible(row('inside.txt'))`);
+      await ui.button('Up one level');
+      await ui.expect('up reaches the requested logical parent', `visible(row('C++ [2024]')) && tab('R&D')?.ariaSelected==='true'`);
+    },
+  },
+  {
     name: 'replace-pane', checks: ['EXP-12:2','EXP-02:1'],
     async run({ open, hit, click, button, expect },app) {
       await open('unicode','matches'); await hit('shell-split-toggle-btn');
@@ -303,6 +358,7 @@ export const explorer = [
       await ui.double(`row('buried-note.txt')`);
       await ui.expect('document replaces folder', `!id('explorer-view') && text(q('main')).includes('INSIDE-SHELF')`);
       const opens = count('open'), docOpens = app.calls.get('doc_open');
+      const locations = app.calls.get('explorer_locations');
       await ui.click(`tab('Shelf')`);
       await ui.expect('Back and layout survive a document round trip', `!!row('buried-note.txt') && !btn('Back').disabled &&
         id('explorer-toggle-sidebar').ariaPressed==='false' && id('explorer-toggle-preview').ariaPressed==='false' && !id('explorer-preview')`);
@@ -311,6 +367,7 @@ export const explorer = [
       await ui.button('Forward');
       await ui.expect('forward restores child', `!!row('buried-note.txt') && !id('explorer-preview')`);
       if (count('open') !== opens || app.calls.get('doc_open') !== docOpens) throw Error('Unexpected rescan or hidden preview open');
+      if (app.calls.get('explorer_locations') !== locations || !count('revalidate')) throw Error('Expected revalidation without volume enumeration');
       await ui.hit('explorer-toggle-preview');
       await ui.expect('show preview loads the selected file', `text(id('explorer-preview')).includes('INSIDE-SHELF')`);
       await ui.button('Close folder tab');

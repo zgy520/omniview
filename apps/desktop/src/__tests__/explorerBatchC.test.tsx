@@ -491,6 +491,7 @@ describe('EXP-14 multi-select and context actions', () => {
     expect(copyPath.mock.calls[0][0]).toBe('file:///docs/a.txt');
     // Properties: metadata panel, no document session created for it.
     const opensBefore = docOpen.mock.calls.length;
+    expect(opensBefore).toBe(0);
     fireEvent.contextMenu(row, { clientX: 10, clientY: 10 });
     fireEvent.click(await screen.findByTestId('explorer-context-properties'));
     expect(await screen.findByTestId('explorer-properties')).toBeTruthy();

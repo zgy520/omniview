@@ -11,6 +11,7 @@ import {
 } from './filterSyntax';
 
 export interface ExplorerFilterBarProps {
+  allowRecursive: boolean;
   filterInputRef: RefObject<HTMLInputElement | null>;
   onFilterFocus: () => void;
   filterQuery: string;
@@ -52,6 +53,7 @@ const FILTER_KINDS: ExplorerFilterKind[] = [
 ];
 
 export function ExplorerFilterBar({
+  allowRecursive,
   filterInputRef,
   onFilterFocus,
   filterQuery,
@@ -88,8 +90,8 @@ export function ExplorerFilterBar({
   );
 
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-1.5 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-bg)] px-2.5 py-1.5 text-xs">
-      <div className="flex h-7 w-52 min-w-0 items-center gap-1.5 rounded-md bg-[var(--ov-surface)] px-2 text-[var(--ov-muted)] focus-within:ring-1 focus-within:ring-[var(--ov-accent)]">
+    <>
+      <div className="ov-explorer-pathbar order-1 flex h-7 min-w-0 flex-[1_1_10rem] items-center gap-1.5 px-2 text-xs text-[var(--ov-muted)] sm:max-w-60">
         <IconSearch size={13} className="shrink-0" />
         <input
           ref={filterInputRef}
@@ -104,69 +106,47 @@ export function ExplorerFilterBar({
           onKeyDown={onFilterKeyDown}
           className="min-w-0 flex-1 bg-transparent text-xs text-[var(--ov-fg)] outline-none placeholder:text-[var(--ov-muted)]"
         />
-        {filterQuery && (
+        {(filterQuery || filterKind !== 'all') && (
           <button
             type="button"
             aria-label={t('explorer.filter_clear')}
-            onClick={() => {
-              onSetFilterQuery('');
-              onApplyFilter('', filterKind);
-            }}
+            onClick={onClearFilter}
             className="shrink-0 rounded p-0.5 hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)]"
           >
             <IconClose size={11} />
           </button>
         )}
-      </div>
-
-      <button
-        type="button"
-        aria-pressed={recursive}
-        data-testid="explorer-recursive-toggle"
-        onClick={onToggleRecursive}
-        className={`ov-btn-ghost h-6 px-2 text-[11px] ${
-          recursive ? 'ov-btn-ghost-active' : 'text-[var(--ov-muted)]'
-        }`}
-      >
-        {t('explorer.search_recursive')}
-      </button>
-
-      <div className="ov-segmented flex-nowrap overflow-x-auto" role="group" aria-label={t('explorer.kind')}>
-        {FILTER_KINDS.map((kind) => (
-          <button
-            key={kind}
-            type="button"
-            aria-pressed={filterKind === kind}
-            onClick={() => onApplyFilter(filterQuery, kind)}
-            className={`ov-seg-item h-[1.35rem] px-2 text-[11px] ${
-              filterKind === kind ? 'ov-seg-item-active' : ''
-            }`}
-          >
-            {t(`explorer.filter_${kind}`)}
-          </button>
-        ))}
-      </div>
-
-      <div className="relative" onPointerDown={(e) => e.stopPropagation()}>
         <button
           type="button"
+          aria-label={t('explorer.advanced_filters')}
+          title={t('explorer.advanced_filters')}
           aria-expanded={advancedOpen}
           data-testid="explorer-advanced-filter-btn"
+          onPointerDown={(e) => e.stopPropagation()}
           onClick={onToggleAdvanced}
-          className={`ov-btn-ghost h-6 gap-1 px-2 text-[11px] ${
-            advancedOpen || hasSizeOrDateCondition
+          className={`ov-btn-ghost shrink-0 ${
+            advancedOpen || hasSizeOrDateCondition || filterKind !== 'all'
               ? 'ov-btn-ghost-active'
               : 'text-[var(--ov-muted)]'
           }`}
         >
-          <IconFilter size={12} />
-          <span>{t('explorer.advanced_filters')}</span>
+          <IconFilter size={13} />
         </button>
         {advancedOpen && (
           <div
             data-testid="explorer-condition-builder"
-            className="ov-popover absolute end-0 top-[calc(100%+6px)] z-40 flex w-72 flex-col gap-2.5 rounded-xl p-3 text-xs"
+            onPointerDown={(e) => e.stopPropagation()}
+            className="ov-popover absolute end-2 top-[calc(100%+4px)] z-40 flex max-h-[60vh] w-80 max-w-[calc(100%-1rem)] flex-col gap-2.5 overflow-auto rounded-xl p-3 text-xs"
           >
+            <div className="ov-segmented flex-wrap" role="group" aria-label={t('explorer.kind')}>
+              {FILTER_KINDS.map((kind) => (
+                <button key={kind} type="button" aria-pressed={filterKind === kind}
+                  onClick={() => onApplyFilter(filterQuery, kind)}
+                  className={`ov-seg-item flex-auto ${filterKind === kind ? 'ov-seg-item-active' : ''}`}>
+                  {t(`explorer.filter_${kind}`)}
+                </button>
+              ))}
+            </div>
             <div className="flex flex-col gap-1">
               <span className="text-[11px] font-medium text-[var(--ov-muted)]">
                 {t('explorer.condition_size')}
@@ -260,16 +240,23 @@ export function ExplorerFilterBar({
         )}
       </div>
 
-      {filterActive && (
-        <button
-          type="button"
-          onClick={onClearFilter}
-          className="ov-btn-ghost h-6 px-2 text-[11px] text-[var(--ov-muted)]"
-        >
-          {t('explorer.filter_clear')}
+      {allowRecursive && (filterQuery || recursive || advancedOpen) && (
+        <button type="button" aria-pressed={recursive} data-testid="explorer-recursive-toggle"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={onToggleRecursive}
+          className={`ov-btn-ghost order-1 ${recursive ? 'ov-btn-ghost-active' : 'text-[var(--ov-muted)]'}`}>
+          {t('explorer.search_recursive')}
+        </button>
+      )}
+      {filterKind !== 'all' && (
+        <button type="button" onClick={() => onApplyFilter(filterQuery, 'all')} className="ov-btn-ghost ov-btn-ghost-active order-3">
+          {t(`explorer.filter_${filterKind}`)} <IconClose size={10} />
         </button>
       )}
 
+      {(hasSizeOrDateCondition || parsedFilter.conditions.length > 0 || parsedFilter.invalid.length > 0 ||
+        (filterActive && meta && meta.status !== 'complete')) && (
+      <div className="order-3 flex min-w-0 basis-full flex-wrap items-center gap-1.5 text-xs">
       {hasSizeOrDateCondition && (
         <span role="status" data-testid="explorer-unknown-pending" className="shrink-0 text-[11px] text-[var(--ov-muted)]">
           {t('explorer.unknown_pending')}
@@ -333,6 +320,8 @@ export function ExplorerFilterBar({
           {t('explorer.found_scanning', { count: viewTotal })}
         </span>
       )}
-    </div>
+      </div>
+      )}
+    </>
   );
 }

@@ -128,7 +128,7 @@ export function ExplorerToolbar({
   const { t } = useTranslation('common');
 
   return (
-    <div className="ov-docbar min-h-[2.375rem] flex-nowrap gap-1.5 px-2.5 py-1">
+    <>
       <div className="flex shrink-0 items-center gap-0.5">
         <button
           type="button"
@@ -175,7 +175,7 @@ export function ExplorerToolbar({
       </div>
 
       <div
-        className="ov-explorer-pathbar relative flex h-7 min-w-0 flex-1 items-center gap-0.5 px-1.5"
+        className="ov-explorer-pathbar relative flex h-7 min-w-0 flex-[1_1_12rem] items-center gap-0.5 px-1.5"
         onClick={(e) => {
           if (!addressOpen && e.target === e.currentTarget) {
             onOpenAddress();
@@ -223,7 +223,7 @@ export function ExplorerToolbar({
             }}
           >
             {crumbs.map((crumb, index) => (
-              <span key={crumb.uri} className="group/crumb flex min-w-0 items-center gap-0.5">
+              <span key={crumb.uri} className={`group/crumb flex min-w-0 items-center gap-0.5 ${index === crumbs.length - 1 ? 'shrink' : 'shrink-[8]'}`}>
                 {index > 0 && (
                   <IconChevronRight size={10} className="ov-dir-glyph shrink-0 text-[var(--ov-muted)]/70" />
                 )}
@@ -351,7 +351,7 @@ export function ExplorerToolbar({
         )}
       </div>
 
-      <div className="flex shrink-0 items-center gap-1">
+      <div className="order-2 flex min-w-0 flex-wrap items-center gap-1">
         <div className="ov-segmented" role="group" aria-label={t('explorer.view_options')}>
           <button
             type="button"
@@ -490,6 +490,6 @@ export function ExplorerToolbar({
           <IconPreview size={14} />
         </button>
       </div>
-    </div>
+    </>
   );
 }

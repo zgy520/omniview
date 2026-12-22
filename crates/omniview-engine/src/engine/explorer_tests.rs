@@ -71,6 +71,14 @@ impl PlatformHost for ExplorerHost {
                 .to_string(),
         }]
     }
+    fn volumes(&self) -> Vec<omniview_core::VolumeInfo> {
+        vec![omniview_core::VolumeInfo {
+            uri: uri_from_local_path(&self.root.join("data")).unwrap().into(),
+            label: Some("Storage".into()),
+            total_bytes: Some(4096),
+            free_bytes: Some(1024),
+        }]
+    }
 }
 
 /// A directory source whose scan blocks until released or cancelled: the
@@ -711,6 +719,98 @@ fn filter_10k_engine_side_within_30ms_and_applies_to_continued_batches() {
         .all(|item| item.name.contains("file0009")));
     assert_eq!(window.view_total, 100);
     let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn this_pc_lists_only_host_volumes_and_opens_their_real_directory() {
+    let root = std::env::temp_dir().join(format!("ov_volumes_{}", Uuid::new_v4()));
+    let engine = make_engine(&root, None);
+    fs::write(root.join("data/probe.txt"), b"ok").unwrap();
+    let meta = engine
+        .explorer_snapshot_open_args(open_args("disk://volumes/", "pc", 9780, None))
+        .unwrap();
+    let mut args = window_args(meta.snapshot_id, 0, 10);
+    args.filter_kind = Some(ExplorerFilterKind::Folders);
+    let window = engine.explorer_snapshot_window_args(args).unwrap();
+    assert_eq!(window.view_total, 1);
+    let item = &window.items[0];
+    assert_eq!(item.kind, ResourceKind::Volume);
+    assert!(item.name.contains("Storage"));
+    let resolved = engine
+        .explorer_snapshot_resolve_args(ExplorerSnapshotResolveArgs {
+            snapshot_id: meta.snapshot_id,
+            name: item.name.clone(),
+        })
+        .unwrap();
+    assert_eq!(resolved.item.unwrap().uri, item.uri);
+    let dir = engine
+        .explorer_snapshot_open_args(open_args(item.uri.as_ref().unwrap(), "vol", 9781, None))
+        .unwrap();
+    assert!(engine
+        .explorer_snapshot_window_args(window_args(dir.snapshot_id, 0, 10))
+        .unwrap()
+        .items
+        .iter()
+        .any(|entry| entry.name == "probe.txt"));
+    assert!(engine
+        .explorer_snapshot_open_args(open_args("disk://volumes/other/", "bad", 9782, None))
+        .is_err());
+    drop(engine);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn revalidate_uses_resolved_target_without_changing_navigation_uri() {
+    let root = std::env::temp_dir().join(format!("ov_alias_{}", Uuid::new_v4()));
+    fs::create_dir_all(root.join("R&D")).unwrap();
+    let base = uri_from_local_path(&root).unwrap();
+    let engine = make_engine(&root, None);
+    let open = |name: &str| {
+        let uri = format!("{}{name}/", base.as_str());
+        let meta = engine
+            .explorer_snapshot_open_args(open_args(&uri, name, 9860, None))
+            .unwrap();
+        assert_eq!(meta.uri, uri);
+        meta.snapshot_id
+    };
+    let valid = |snapshot_id| {
+        engine
+            .explorer_snapshot_revalidate_args(ExplorerSnapshotRevalidateArgs { snapshot_id })
+            .unwrap()
+            .valid
+    };
+    assert!(valid(open("R%26D")));
+    #[cfg(windows)]
+    assert!(valid(open("r%26d")));
+
+    #[cfg(any(windows, unix))]
+    {
+        let alias = root.join("alias");
+        let link = |target: &Path| {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(target, &alias).unwrap();
+            #[cfg(windows)]
+            assert!(std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&alias)
+                .arg(target)
+                .output()
+                .unwrap()
+                .status
+                .success());
+        };
+        link(&root.join("data"));
+        let id = open("alias");
+        assert!(valid(id));
+        #[cfg(unix)]
+        fs::remove_file(&alias).unwrap();
+        #[cfg(windows)]
+        fs::remove_dir(&alias).unwrap();
+        link(&root.join("cache"));
+        assert!(!valid(id));
+    }
+    drop(engine);
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

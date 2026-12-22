@@ -147,7 +147,7 @@ export function ExplorerSidebar({
             quickAccess.pinned.map((pinnedUri) => {
               const active = sameDirectoryUri(pinnedUri, uri);
               const ancestor = isAncestorDirectoryUri(pinnedUri, uri);
-              const displayName = directoryDisplayName(pinnedUri) || pinnedUri;
+              const displayName = directoryDisplayName(pinnedUri, t('explorer.location_this_pc')) || pinnedUri;
               return (
                 <div
                   key={pinnedUri}

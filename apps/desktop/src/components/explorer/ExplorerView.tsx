@@ -69,8 +69,10 @@ import {
 import {
   breadcrumbSegments,
   isAncestorDirectoryUri,
+  logicalChildUri,
   parentDirectoryUri,
   sameDirectoryUri,
+  VOLUMES_URI,
 } from './directoryUri';
 import {
   beginExplorerVisit,
@@ -130,6 +132,8 @@ import {
 export const EXPLORER_WINDOW_CHUNK = 200;
 const OVERSCAN_ROWS = 12;
 const ROW_HEIGHT = { detailed: 32, compact: 24 } as const;
+const CLICK_PREVIEW_DELAY_MS = 150;
+const KEY_PREVIEW_DELAY_MS = 100;
 
 export type ExplorerDensity = keyof typeof ROW_HEIGHT;
 
@@ -400,7 +404,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           } else {
             dirs.push({
               name: item.name,
-              uri: `${parentUri}${encodeURIComponent(item.name)}/`,
+              uri: logicalChildUri(parentUri, item.name),
             });
           }
         }
@@ -448,7 +452,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const filterInputRef = useRef<HTMLInputElement | null>(null);
   const composingRef = useRef(false);
   const authRef = useRef<AuthorizationState>({
-    generation: '0:0', recentEpoch: 0, volumeGeneration: 0, privacy: false,
+    generation: '0:0', recentEpoch: 0, volumeGeneration: 0, privacy: true,
   });
   const focusZoneRef = useRef<'list' | 'filter'>('list');
   const previewGenRef = useRef(0);
@@ -480,7 +484,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   stateRef.current = {
     viewTotal, focusIndex, selection, sortKey, sortDesc, filterQuery, filterKind, showHidden,
   };
-  const filterActive = filterQuery.trim() !== '' || filterKind !== 'all' || !showHidden;
+  const filterActive = filterQuery.trim() !== '' || filterKind !== 'all';
   const parsedFilter = useMemo(() => parseFilterQuery(filterQuery), [filterQuery]);
 
   const rowHeight = Math.round(ROW_HEIGHT[density] * zoom);
@@ -617,23 +621,35 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     [ensureRange, fetchChunk, scrollToIndex],
   );
 
-  /** Current authorization: history epoch (clear-history signal),
-   *  volume generation (device signal), unified privacy switch
-   *  (existing record-recent setting). */
+  // Enumerating known folders may touch redirected devices. It must never
+  // gate a local scan, and a cached sidebar is not authorization evidence.
+  const loadLocations = useCallback((refresh = false) => {
+    const generation = generationRef.current;
+    void explorerClient.locations(refresh).then(locs => {
+      if (generation !== generationRef.current) return;
+      setLocations(locs);
+      const auth = authRef.current;
+      if (locs.volume_generation > auth.volumeGeneration) {
+        authRef.current = {
+          ...auth, volumeGeneration: locs.volume_generation,
+          generation: `${auth.recentEpoch}:${locs.volume_generation}`,
+        };
+      }
+    }).catch(() => {});
+  }, []);
+
   const fetchAuthorization = useCallback(async (): Promise<AuthorizationState> => {
-    const [history, locs] = await Promise.all([
-      docClient.historyGet().catch(() => null),
-      explorerClient.locations().catch(() => null),
-    ]);
-    if (locs) setLocations(locs);
+    const generation = generationRef.current;
+    const history = await docClient.historyGet().catch(() => null);
     const recentEpoch = history?.recent_epoch ?? authRef.current.recentEpoch;
-    const volumeGeneration = locs?.volume_generation ?? authRef.current.volumeGeneration;
+    const volumeGeneration = authRef.current.volumeGeneration;
     const auth: AuthorizationState = {
       generation: `${recentEpoch}:${volumeGeneration}`,
       recentEpoch,
       volumeGeneration,
-      privacy: history ? !history.record_recent_files : authRef.current.privacy,
+      privacy: !history?.record_recent_files,
     };
+    if (generation !== generationRef.current) return auth;
     authRef.current = auth;
     // Clear-history epoch / privacy prunes recent locations; pinned
     // directories survive both (EXP-09).
@@ -644,17 +660,15 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   /** Revalidation with the 1s hide deadline (EXP-06a). Timeout hides
    *  stale names; `changed` (EXP-06) triggers an in-place rescan. */
   const revalidate = useCallback(
-    async (snapshotId: number): Promise<{ valid: boolean; changed: boolean }> => {
+    async (snapshotId: number) => {
       let timer: ReturnType<typeof setTimeout> | undefined;
-      const timeout = new Promise<{ valid: boolean; changed: boolean }>((resolve) => {
-        timer = setTimeout(() => resolve({ valid: false, changed: false }), 1000);
+      const invalid = { valid: false, changed: false, volume_generation: -1 };
+      const timeout = new Promise<typeof invalid>((resolve) => {
+        timer = setTimeout(() => resolve(invalid), 1000);
       });
       try {
         return await Promise.race([
-          explorerClient
-            .snapshotRevalidate(snapshotId)
-            .then((r) => ({ valid: r.valid, changed: r.changed }))
-            .catch(() => ({ valid: false, changed: false })),
+          explorerClient.snapshotRevalidate(snapshotId).catch(() => invalid),
           timeout,
         ]);
       } finally {
@@ -673,10 +687,14 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     setPreviewDoc(null);
   }, []);
 
-  const withdraw = useCallback(() => {
-    // Authorization lost: names come down immediately, cache dropped.
-    previewGenRef.current++;
-    if (previewTimerRef.current) clearTimeout(previewTimerRef.current);
+  const cancelPreviewRequest = useCallback(() => {
+    previewGenRef.current += 1;
+    if (previewTimerRef.current !== null) clearTimeout(previewTimerRef.current);
+    previewTimerRef.current = null;
+  }, []);
+
+  const resetPreview = useCallback(() => {
+    cancelPreviewRequest();
     previewGenerationRef.current = null;
     pinnedPreviewRef.current = null;
     setPinnedPreview(null);
@@ -685,6 +703,11 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     setPreviewItem(null);
     setPreviewStatus('idle');
     closePreviewDoc();
+  }, [cancelPreviewRequest, closePreviewDoc]);
+
+  const withdraw = useCallback(() => {
+    // Authorization lost: names come down immediately, cache dropped.
+    resetPreview();
     clearLoadedFiles(viewId);
     searchGenRef.current++;
     if (searchIdRef.current !== null) {
@@ -710,7 +733,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     setSkeleton(false);
     setError(true);
     setLoading(false);
-  }, [closePreviewDoc, viewId]);
+  }, [resetPreview, viewId]);
 
   /**
    * Reselection preview (EXP-08a): placeholder/reparse precheck before
@@ -720,9 +743,10 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
    */
   const openPreview = useCallback(
     async (item: ExplorerItem, force = false) => {
-      const generation = ++previewGenRef.current;
+      cancelPreviewRequest();
+      const generation = previewGenRef.current;
+      const snapshotId = snapshotIdRef.current;
       setPreviewItem(item);
-      setPreviewZoomed(false);
       if (previewHiddenRef.current) {
         closePreviewDoc();
         setPreviewStatus('idle');
@@ -733,7 +757,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         setPreviewStatus('idle');
         return;
       }
-      if (item.attrs.cloud_placeholder || item.attrs.offline) {
+      if (item.attrs.cloud_placeholder || item.attrs.offline || item.attrs.unknown) {
         closePreviewDoc();
         setPreviewStatus('placeholder');
         return;
@@ -746,21 +770,24 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       setPreviewStatus('loading');
       const started = performance.now();
       const outcome = await requestPreviewOpen(viewId, async () => {
+        if (generation !== previewGenRef.current) return null;
         let itemUri = item.uri;
-        if (!itemUri && snapshotIdRef.current) {
+        if (!itemUri && snapshotId) {
           const resolved = await explorerClient.snapshotResolve(
-            snapshotIdRef.current,
+            snapshotId,
             item.name,
           );
+          if (generation !== previewGenRef.current) return null;
           itemUri = resolved.item?.uri ?? null;
           // Reparse target recheck: an unresolved link target is
           // metadata-only, never an automatic read through it.
-          if (resolved.item?.attrs.unknown) return null;
+          const attrs = resolved.item?.attrs;
+          if (attrs?.unknown || attrs?.cloud_placeholder || attrs?.offline) return null;
         }
         if (!itemUri) return null;
-        const history = await docClient.historyGet().catch(() => null);
         return docClient.docOpen(itemUri, {
-          recentEpoch: history?.recent_epoch ?? 1,
+          // Preview opens are isolated from history. Reuse the visit's policy epoch.
+          recentEpoch: authRef.current.recentEpoch || 1,
           preview: true,
         });
       });
@@ -786,12 +813,12 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         void docClient.docClose(previous.doc_id).catch(() => {});
       }
     },
-    [closePreviewDoc, viewId],
+    [cancelPreviewRequest, closePreviewDoc, viewId],
   );
 
-  /** Arrow reselection debounces 100ms; a click requests immediately. */
+  /** Metadata follows the selection immediately. Only the settled item reads bytes. */
   const schedulePreview = useCallback(
-    (item: ExplorerItem | null, immediate: boolean) => {
+    (item: ExplorerItem | null, delay = CLICK_PREVIEW_DELAY_MS) => {
       // EXP-15: while pinned, reselection moves only the list selection.
       if (
         pinnedPreviewRef.current &&
@@ -800,7 +827,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       ) {
         return;
       }
-      if (previewTimerRef.current) clearTimeout(previewTimerRef.current);
+      cancelPreviewRequest();
       if (!item) {
         setPreviewItem(null);
         closePreviewDoc();
@@ -810,19 +837,22 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       // Title/metadata update at once; the old body comes down. A
       // changed content generation (size/mtime) forces a fresh open
       // instead of reusing the stale preview body (EXP-08).
-      const generation = `${item.name}|${item.size_bytes ?? ''}|${item.modified_at ?? ''}`;
-      if (previewGenerationRef.current !== generation) {
-        previewGenerationRef.current = generation;
-        closePreviewDoc();
-      }
+      const generation = JSON.stringify([item.uri, item.name, item.size_bytes, item.modified_at]);
+      if (previewGenerationRef.current === generation && previewDocRef.current) return;
+      previewGenerationRef.current = generation;
+      closePreviewDoc();
+      setPreviewZoomed(false);
       setPreviewItem(item);
-      if (immediate) {
+      if (item.kind !== 'file' || previewHiddenRef.current) {
+        setPreviewStatus('idle');
+      } else if (!delay || item.attrs.cloud_placeholder || item.attrs.offline || item.attrs.unknown) {
         void openPreview(item);
       } else {
-        previewTimerRef.current = setTimeout(() => void openPreview(item), 100);
+        setPreviewStatus('idle');
+        previewTimerRef.current = setTimeout(() => void openPreview(item), delay);
       }
     },
-    [closePreviewDoc, openPreview],
+    [cancelPreviewRequest, closePreviewDoc, openPreview],
   );
 
   const restoreSession = useCallback(
@@ -874,33 +904,27 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         // (no temporary position is migrated across versions).
         setPinnedPreview(cached.pinnedPreview);
         pinnedPreviewRef.current = cached.pinnedPreview;
-        const located = await explorerClient
-          .snapshotLocate(cached.snapshotId, cached.pinnedPreview.name, {
-            sortKey: cached.sortKey,
-            sortDesc: cached.sortDesc,
-            filterQuery: '',
-            filterKind: 'all',
-          })
+        const resolved = await explorerClient
+          .snapshotResolve(cached.snapshotId, cached.pinnedPreview.name)
           .catch(() => null);
-        if (located?.index !== null && located?.index !== undefined) {
-          await fetchChunk(Math.floor(located.index / EXPLORER_WINDOW_CHUNK));
-          const pinnedItem = itemAt(located.index);
-          if (pinnedItem) {
-            const generation = `${pinnedItem.name}|${pinnedItem.size_bytes ?? ''}|${pinnedItem.modified_at ?? ''}`;
-            if (generation !== cached.pinnedPreview.generation) {
-              setPinnedNotice(true);
-              setPinnedPreview({ name: pinnedItem.name, generation });
-              pinnedPreviewRef.current = { name: pinnedItem.name, generation };
-            }
-            schedulePreview(pinnedItem, true);
+        if (generation !== generationRef.current || pinnedPreviewRef.current !== cached.pinnedPreview) return;
+        const pinnedItem = resolved?.item;
+        if (pinnedItem) {
+          const version = `${pinnedItem.name}|${pinnedItem.size_bytes ?? ''}|${pinnedItem.modified_at ?? ''}`;
+          if (version !== cached.pinnedPreview.generation) {
+            setPinnedNotice(true);
+            const nextPin = { name: pinnedItem.name, generation: version };
+            setPinnedPreview(nextPin);
+            pinnedPreviewRef.current = nextPin;
           }
+          schedulePreview(pinnedItem, 0);
         } else {
           setPinnedNotice(true);
           setPinnedPreview(null);
           pinnedPreviewRef.current = null;
-          if (focusItem) schedulePreview(focusItem, true);
+          if (focusItem && cached.selection.keys.has(focusItem.name)) schedulePreview(focusItem);
         }
-      } else if (focusItem) schedulePreview(focusItem, true);
+      } else if (focusItem && cached.selection.keys.has(focusItem.name)) schedulePreview(focusItem);
       // Name-restore time, reported separately from skeleton time.
       setRestoreMs(performance.now() - started);
     },
@@ -951,14 +975,11 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       if (scrollRef.current) scrollRef.current.scrollTop = 0;
       // Large directories show the labelled temporary order first frame.
       await fetchChunk(0, nextMeta.sort_state === 'temporary' ? false : undefined);
-      const first = itemAt(0);
-      if (first) {
-        focusKeyRef.current = first.name;
-        setSelection(selectSingle(emptySelection, first.name).selection);
-        schedulePreview(first, true);
-      }
+      if (generation !== generationRef.current) return;
+      // A focus anchor is not a selection. Passing through a folder is metadata-only.
+      focusKeyRef.current = itemAt(0)?.name ?? null;
     },
-    [uri, viewId, locale, fetchChunk, itemAt, schedulePreview],
+    [uri, viewId, locale, fetchChunk, itemAt],
   );
 
   /** EXP-06: rescan in place after a detected change (or manual
@@ -992,8 +1013,6 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       stateRef.current.sortDesc,
     );
   }, [uri, viewId, locale, restoreFocusByKey]);
-  const refreshPreservingRef = useRef(refreshPreservingScene);
-  refreshPreservingRef.current = refreshPreservingScene;
 
   const load = useCallback(async () => {
     // External activation (locate/return-to-source/open) of a different
@@ -1006,13 +1025,24 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     setBudgetNotice(false);
     if (requestIdRef.current) void explorerClient.cancel(requestIdRef.current).catch(() => {});
     const cached = peekExplorerSession(viewId, uri);
+    const visit = visitRef.current;
     const recordLocation = () => {
+      if (!visit?.isCurrent()) return;
       const { privacy, recentEpoch } = authRef.current;
       const now = Date.now();
       updateQuickAccess(state => noteRecent(state, uri, { privacy, epoch: recentEpoch, now }));
     };
     try {
-      const auth = await fetchAuthorization();
+      loadLocations();
+      const authorization = fetchAuthorization();
+      setLoading(true);
+      setSkeleton(cached?.tier === 'other');
+      // Start the snapshot immediately. Revisit checks run in parallel with
+      // history policy; only a matching live target can restore cached names.
+      const [auth, check] = await Promise.all([
+        authorization,
+        cached ? revalidate(cached.snapshotId) : loadFresh(generation).then(() => null),
+      ]);
       if (generation !== generationRef.current) return;
       if (auth.privacy) {
         // Privacy switch on: every cached name comes down at once.
@@ -1020,44 +1050,29 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           void explorerClient.snapshotClose(evicted.snapshotId).catch(() => {});
         });
       }
-      if (cached && !auth.privacy) {
-        const decision = decideRestore(cached, auth);
-        if (decision === 'drop') {
-          takeExplorerSession(viewId, uri);
-          void explorerClient.snapshotClose(cached.snapshotId).catch(() => {});
-        } else if (decision === 'skeleton_recheck') {
-          // No names or counts until revalidation passes.
-          setSkeleton(true);
-          setLoading(false);
-          const check = await revalidate(cached.snapshotId);
-          if (generation !== generationRef.current) return;
-          takeExplorerSession(viewId, uri);
-          if (check.valid) {
-            await restoreSession(cached, generation);
-            applyNavHistory(commitPending(navHistoryRef.current, uri));
-            recordLocation();
-            if (check.changed) void refreshPreservingRef.current().catch(() => {});
-            return;
-          }
-          void explorerClient.snapshotClose(cached.snapshotId).catch(() => {});
-          setSkeleton(false);
-        } else {
-          takeExplorerSession(viewId, uri);
+      if (cached && check) {
+        const current = {
+          ...auth, volumeGeneration: check.volume_generation,
+          generation: `${auth.recentEpoch}:${check.volume_generation}`,
+        };
+        authRef.current = current;
+        const retained = takeExplorerSession(viewId, uri);
+        if (check.valid && check.volume_generation !== cached.authorization.volumeGeneration) {
+          loadLocations(true);
+        }
+        if (retained === cached && check.valid && decideRestore(cached, current) !== 'drop') {
           await restoreSession(cached, generation);
-          applyNavHistory(commitPending(navHistoryRef.current, uri));
-          recordLocation();
-          // Async recheck: external revocation withdraws immediately;
-          // a changed directory rescans in place, scene preserved.
-          void revalidate(cached.snapshotId).then((check) => {
-            if (generation !== generationRef.current) return;
-            if (!check.valid) withdraw();
-            else if (check.changed) void refreshPreservingRef.current().catch(() => {});
+          if (generation !== generationRef.current) return;
+          if (check.changed) void refreshPreservingScene().catch(() => {
+            if (generation === generationRef.current) withdraw();
           });
-          return;
+        } else {
+          if (retained) void explorerClient.snapshotClose(retained.snapshotId).catch(() => {});
+          setSkeleton(false);
+          setLoading(true);
+          await loadFresh(generation);
         }
       }
-      setLoading(true);
-      await loadFresh(generation);
       if (generation === generationRef.current) {
         applyNavHistory(commitPending(navHistoryRef.current, uri));
         recordLocation();
@@ -1079,7 +1094,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     } finally {
       if (generation === generationRef.current) setLoading(false);
     }
-  }, [uri, viewId, fetchAuthorization, loadFresh, restoreSession, revalidate, withdraw, applyNavHistory, onNavigate]);
+  }, [uri, viewId, loadLocations, fetchAuthorization, loadFresh, restoreSession, revalidate, refreshPreservingScene, withdraw, applyNavHistory, onNavigate]);
 
   /** EXP-19: every change hint (focus/visibility/reactivate/manual,
    *  future watcher events) coalesces into one revalidation; a changed
@@ -1092,8 +1107,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       const generation = generationRef.current;
       await refreshCoalescerRef.current
         .run(async () => {
-          await fetchAuthorization();
-          const check = await revalidate(snapshotIdRef.current);
+          loadLocations(true);
+          const [, check] = await Promise.all([fetchAuthorization(), revalidate(snapshotIdRef.current)]);
           if (generation !== generationRef.current) return;
           if (!check.valid) {
             withdraw();
@@ -1106,7 +1121,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           if (generation === generationRef.current) withdraw();
         });
     },
-    [uri, fetchAuthorization, revalidate, withdraw, refreshPreservingScene],
+    [uri, loadLocations, fetchAuthorization, revalidate, withdraw, refreshPreservingScene],
   );
   const changeHintRef = useRef(handleDirectoryChangeHint);
   changeHintRef.current = handleDirectoryChangeHint;
@@ -1118,6 +1133,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     const generation = generationRef.current;
     try {
       await refreshCoalescerRef.current.run(async () => {
+        loadLocations(true);
         await fetchAuthorization();
         if (generation !== generationRef.current) return;
         await refreshPreservingScene();
@@ -1128,16 +1144,16 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     } catch {
       if (generation === generationRef.current) withdraw();
     }
-  }, [fetchAuthorization, refreshPreservingScene, withdraw]);
+  }, [loadLocations, fetchAuthorization, refreshPreservingScene, withdraw]);
 
   useEffect(() => {
     const visit = visitRef.current;
     void load();
     return () => {
       generationRef.current += 1;
-      previewGenRef.current += 1;
-      if (previewTimerRef.current) clearTimeout(previewTimerRef.current);
-      closePreviewDoc();
+      const pin = pinnedPreviewRef.current;
+      resetPreview();
+      columnSeqRef.current += 1;
       if (requestIdRef.current) void explorerClient.cancel(requestIdRef.current).catch(() => {});
       // Switching away caches the scene (EXP-06a) instead of closing the
       // snapshot; privacy mode clears on switch-away. Tab close clears
@@ -1167,7 +1183,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             tier: sourceTier(uri),
             authorization: authRef.current,
             savedAt: Date.now(),
-            pinnedPreview: pinnedPreviewRef.current,
+            pinnedPreview: pin,
             recursiveSearch: recursiveRef.current,
           },
           (evicted) => {
@@ -1180,7 +1196,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       snapshotIdRef.current = 0;
       inflightRef.current = new Map();
     };
-  }, [load, uri, viewId, closePreviewDoc]);
+  }, [load, uri, viewId, resetPreview]);
 
   // Focus return revalidates authorization (external revocation and
   // volume removal are discovered here when no signal fired).
@@ -1301,7 +1317,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         await fetchChunk(Math.floor(located.index / EXPLORER_WINDOW_CHUNK));
         scrollToIndex(located.index);
         const item = itemAt(located.index);
-        if (item) schedulePreview(item, true);
+        if (item) schedulePreview(item);
         scrollRef.current?.focus();
       } catch {
         /* locate is best-effort; the directory itself is open */
@@ -1404,7 +1420,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       }
       if (!item) return;
       focusKeyRef.current = item.name;
-      schedulePreview(item, false);
+      schedulePreview(item, KEY_PREVIEW_DELAY_MS);
       if (extend && current.anchorKey !== null) {
         const from = Math.min(anchorIndexRef.current, index);
         const to = Math.max(anchorIndexRef.current, index);
@@ -1425,6 +1441,16 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
 
   const openItem = useCallback(
     async (item: ExplorerItem) => {
+      if (columnStateRef.current.viewMode === 'columns') columnSeqRef.current++;
+      // Cancel the click's deferred preview before the first asynchronous resolve.
+      const pending = !previewDocRef.current && previewItemRef.current?.name === item.name;
+      if (pending) cancelPreviewRequest();
+      const request = previewGenRef.current;
+      const visit = generationRef.current;
+      if (item.kind === 'directory') {
+        navigateRef.current(item.uri ?? logicalChildUri(uri, item.name));
+        return;
+      }
       let itemUri = item.uri;
       if (!itemUri && snapshotIdRef.current) {
         const resolved = await explorerClient
@@ -1432,8 +1458,12 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           .catch(() => null);
         itemUri = resolved?.item?.uri ?? null;
       }
-      if (!itemUri) return;
-      if (item.kind === 'directory' || item.kind === 'volume') {
+      if (visit !== generationRef.current) return;
+      if (!itemUri) {
+        if (pending && request === previewGenRef.current) setPreviewStatus('error');
+        return;
+      }
+      if (item.kind === 'volume') {
         navigateRef.current(itemUri);
         return;
       }
@@ -1448,6 +1478,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           ? { previewDocId: preview.doc_id, fingerprint: preview.fast_fingerprint }
           : undefined;
       const opened = await onOpenDocument(itemUri, { viewId, uri }, promotion);
+      if (request !== previewGenRef.current) return;
+      if (opened === false && pending) schedulePreview(item, 0);
       if (opened !== false && promotion) {
         previewGenRef.current += 1;
         closePreviewDoc();
@@ -1456,13 +1488,17 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         setPreviewZoomed(false);
       }
     },
-    [closePreviewDoc, onOpenDocument, viewId, uri],
+    [cancelPreviewRequest, closePreviewDoc, onOpenDocument, schedulePreview, viewId, uri],
   );
 
   /** Middle-click: background tab, previous location untouched. */
   const openItemBackground = useCallback(
     async (item: ExplorerItem) => {
       if (!onOpenBackground) return;
+      if (item.kind === 'directory') {
+        onOpenBackground(item.uri ?? logicalChildUri(uri, item.name), 'directory');
+        return;
+      }
       let itemUri = item.uri;
       if (!itemUri && snapshotIdRef.current) {
         const resolved = await explorerClient
@@ -1473,10 +1509,10 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       if (!itemUri) return;
       onOpenBackground(
         itemUri,
-        item.kind === 'directory' || item.kind === 'volume' ? 'directory' : 'document',
+        item.kind === 'volume' ? 'directory' : 'document',
       );
     },
-    [onOpenBackground],
+    [onOpenBackground, uri],
   );
 
   // EXP-11 multi-column browsing. Each column is a bounded window of a
@@ -1536,18 +1572,16 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const selectColumnItem = useCallback(
     (columnUri: string, item: ExplorerItem, focusColumn: number) => {
       const isDir = item.kind === 'directory' || item.kind === 'volume';
-      columnSeqRef.current += 1; // revoke old-branch requests
+      const seq = ++columnSeqRef.current; // revoke old-branch requests
       for (const id of columnRequestIdsRef.current) {
         void explorerClient.cancel(id).catch(() => {});
       }
       columnRequestIdsRef.current.clear();
       setColumnSelection((prev) => new Map(prev).set(columnUri, item.name));
-      setBranchUri(branchAfterSelect(columnUri, item.name, isDir));
+      setBranchUri(isDir && item.uri ? item.uri : branchAfterSelect(columnUri, item.name, isDir));
       setColumnFocus(isDir ? focusColumn + 1 : focusColumn);
       if (isDir) {
-        setPreviewItem(null);
-        closePreviewDoc();
-        setPreviewStatus('idle');
+        schedulePreview(item);
       } else {
         // Resolve identity through the exact-name lookup of the owning
         // directory (bounded, no path fragments), then preview.
@@ -1557,12 +1591,12 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             const resolved = found.item?.uri
               ? { ...item, uri: found.item.uri }
               : { ...item, uri: columnChildUri(columnUri, item.name, false) };
-            schedulePreview(resolved, true);
+            if (seq === columnSeqRef.current) schedulePreview(resolved);
           })
-          .catch(() => schedulePreview(item, true));
+          .catch(() => { if (seq === columnSeqRef.current) setPreviewStatus('error'); });
       }
     },
-    [closePreviewDoc, schedulePreview],
+    [schedulePreview],
   );
   const columnStateRef = useRef({ viewMode, branchUri, columnItems, columnSelection, columnFocus });
   columnStateRef.current = { viewMode, branchUri, columnItems, columnSelection, columnFocus };
@@ -1637,7 +1671,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       focusKeyRef.current = item.name;
       anchorIndexRef.current = index;
       applySelection(selectSingle(stateRef.current.selection, item.name));
-      schedulePreview(item, true);
+      // Right-click requests actions on metadata, not a document read.
+      if (!pinnedPreviewRef.current) schedulePreview(null);
     }
     setContextMenu({ x: e.clientX, y: e.clientY, item, index });
   };
@@ -1760,8 +1795,13 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
 
   /** Clearing locates the previously selected item in the full list. */
   const clearFilter = useCallback(() => {
-    applyFilter('', 'all', true);
-  }, [applyFilter]);
+    applyFilter('', 'all');
+    if (recursiveRef.current) {
+      stopRecursiveSearch();
+      setRecursive(false);
+      setSearchHits([]);
+    }
+  }, [applyFilter, stopRecursiveSearch]);
 
   const selectAllInView = useCallback(async () => {
     const { viewTotal: total, selection: current } = stateRef.current;
@@ -1778,14 +1818,13 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     previewHiddenRef.current = next;
     setPreviewHidden(next);
     if (next) {
-      previewGenRef.current += 1;
-      if (previewTimerRef.current) clearTimeout(previewTimerRef.current);
+      cancelPreviewRequest();
       closePreviewDoc();
       setPreviewZoomed(false);
     } else if (previewItemRef.current) {
       void openPreview(previewItemRef.current);
     }
-  }, [closePreviewDoc, openPreview]);
+  }, [cancelPreviewRequest, closePreviewDoc, openPreview]);
 
   // Register open popovers with the Escape dismissible stack (inner-to-outer).
   useEffect(() => {
@@ -1976,17 +2015,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           );
           if (selected) {
             const isDir = selected.kind === 'directory' || selected.kind === 'volume';
-            if (isDir) navigateRef.current(columnChildUri(columnUri, selected.name, true));
-            else {
-              void explorerClient
-                .lookup(columnUri, selected.name)
-                .then((found) =>
-                  openItem(
-                    found.item?.uri ? { ...selected, uri: found.item.uri } : selected,
-                  ),
-                )
-                .catch(() => void openItem(selected));
-            }
+            if (isDir) navigateRef.current(selected.uri ?? columnChildUri(columnUri, selected.name, true));
+            else void openItem({ ...selected, uri: selected.uri ?? columnChildUri(columnUri, selected.name, false) });
           }
           return true;
         }
@@ -2001,7 +2031,10 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       // preview-zoom key (EXP-08a). IME composition never reaches here
       // (dispatcher layer 1) and composition in the filter input is
       // deferred until compositionend.
-      if (e.key === ' ' && !active && previewItemRef.current) {
+      if (e.key === ' ' && !active && !previewHiddenRef.current) {
+        const item = previewItemRef.current ?? itemAt(focus);
+        if (item?.kind !== 'file') return true;
+        if (!previewItemRef.current || previewTimerRef.current !== null) schedulePreview(item, 0);
         setPreviewZoomed((z) => !z);
         return true;
       }
@@ -2045,7 +2078,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     return () => {
       unregister();
     };
-  }, [viewId, uri, moveFocus, openItem, itemAt, selectAllInView, viewportHeight, rowHeight, applyFilter, clearFilter, refresh, goBack, goForward, selectColumnItem, togglePreviewHidden]);
+  }, [viewId, uri, moveFocus, openItem, itemAt, schedulePreview, selectAllInView, viewportHeight, rowHeight, applyFilter, clearFilter, refresh, goBack, goForward, selectColumnItem, togglePreviewHidden]);
 
   useEffect(
     () =>
@@ -2113,7 +2146,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const onRowClick = (index: number, item: ExplorerItem, e: React.MouseEvent) => {
     setFocusIndex(index);
     focusKeyRef.current = item.name;
-    schedulePreview(item, true);
+    if (e.detail < 2) schedulePreview(item);
     const current = stateRef.current.selection;
     if (e.shiftKey && current.anchorKey !== null) {
       const from = Math.min(anchorIndexRef.current, index);
@@ -2134,11 +2167,12 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     }
   };
 
-  const crumbs = breadcrumbSegments(uri);
+  const crumbs = uri === VOLUMES_URI ? [{ uri, label: t('explorer.location_this_pc') }] : breadcrumbSegments(uri);
   const chain = columnChain(branchUri);
+  const showPreview = previewItem?.kind === 'file' && !skeleton && !previewHidden;
   const shownColumns = visibleColumns(
     chain,
-    Math.max(COLUMN_WIDTH_PX, contentWidth - (previewItem && !previewHidden ? contentWidth * (previewWidthPct / 100) : 0)),
+    Math.max(COLUMN_WIDTH_PX, contentWidth - (showPreview ? contentWidth * (previewWidthPct / 100) : 0)),
   );
   const parent = parentDirectoryUri(uri);
   const columns: { key: ExplorerSortKey; label: string; className: string }[] = [
@@ -2306,7 +2340,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     const active = sameDirectoryUri(nodeUri, uri);
     const ancestor = isAncestorDirectoryUri(nodeUri, uri);
     const isPinned = quickAccess.pinned.some((p) => sameDirectoryUri(p, nodeUri));
-    const canPin = nodeUri !== 'disk://volumes/';
+    const canPin = nodeUri !== VOLUMES_URI;
     const tooltip = options?.tooltip ?? label;
     return (
       <div key={nodeUri} className="min-w-0">
@@ -2430,6 +2464,13 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
    *  IPC or logs — suggestions come from the bounded child listing. */
   const submitAddress = () => {
     const text = addressText.trim();
+    if (uri === VOLUMES_URI) {
+      const volume = knownItems.get(text);
+      if (volume?.kind !== 'volume' || !volume.uri) { setAddressInvalid(true); return; }
+      setAddressOpen(false);
+      navigate(volume.uri);
+      return;
+    }
     if (!text || text.includes('\\') || text.includes(':') || text.startsWith('/')) {
       setAddressInvalid(true);
       return;
@@ -2439,7 +2480,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       if (!target) break;
       if (segment === '' || segment === '.') continue;
       if (segment === '..') target = parentDirectoryUri(target);
-      else target = `${target}${encodeURIComponent(segment)}/`;
+      else target = logicalChildUri(target, segment);
     }
     if (!target) {
       setAddressInvalid(true);
@@ -2451,6 +2492,14 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   };
 
   const updateAddressSuggestions = (text: string) => {
+    if (uri === VOLUMES_URI) {
+      const suggestions = [...knownItems.values()].flatMap(item =>
+        item.kind === 'volume' && item.uri && item.name.toLowerCase().includes(text.toLowerCase())
+          ? [{ uri: item.uri, name: item.name }] : [],
+      );
+      setAddressSuggestions(suggestions.slice(0, 8));
+      return;
+    }
     const last = text.split('/').pop() ?? '';
     if (!last || last === '..') {
       setAddressSuggestions([]);
@@ -2514,6 +2563,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       )}
 
       <section className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--ov-bg)]">
+        <div className="ov-docbar ov-explorer-toolbar min-w-0">
         <ExplorerToolbar
           uri={uri}
           parent={parent}
@@ -2592,44 +2642,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           onAddressSubmit={submitAddress}
           onAddressClose={() => setAddressOpen(false)}
         />
-        {navFailed && (
-          <div role="alert" className="flex items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-log-error-bg)] px-3 py-1.5 text-xs text-[var(--ov-fg)]">
-            <span>{t('explorer.nav_failed')}</span>
-            <button type="button" onClick={() => setNavFailed(false)} className="ov-btn-ghost h-6 px-2">
-              {t('explorer.filter_clear')}
-            </button>
-          </div>
-        )}
-        {meta?.status === 'truncated' && (
-          <div role="status" className="flex items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-muted)]">
-            <span>{t('explorer.truncated', { count: meta.total_known })}</span>
-            {meta.can_continue && (
-              <button type="button" onClick={() => void continueScan()} className="ov-btn-ghost ov-btn-ghost-active h-6 px-2.5">
-                {t('explorer.continue_scan')}
-              </button>
-            )}
-          </div>
-        )}
-        {meta?.status === 'partial' && (
-          <div role="status" className="border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-muted)]">
-            {t('explorer.partial', { count: meta.skipped })}
-          </div>
-        )}
-        {dirChangedNotice && (
-          <div role="status" data-testid="explorer-dir-changed" className="flex items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-muted)]">
-            <span>{t('explorer.directory_changed')}</span>
-            <button type="button" onClick={() => setDirChangedNotice(false)} className="ov-btn-ghost h-6 px-2">
-              {t('explorer.split_cancel')}
-            </button>
-          </div>
-        )}
-        {budgetNotice && (
-          <div role="status" className="border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-muted)]">
-            {t('explorer.selection_budget')}
-          </div>
-        )}
-
         <ExplorerFilterBar
+          allowRecursive={uri !== VOLUMES_URI}
           filterInputRef={filterInputRef}
           onFilterFocus={() => {
             focusZoneRef.current = 'filter';
@@ -2694,8 +2708,46 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           onSetCondDateValue={setCondDateValue}
           onSetFilterQuery={setFilterQuery}
         />
+        </div>
 
-        {recursive && (
+        {navFailed && (
+          <div role="alert" className="flex items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-log-error-bg)] px-3 py-1.5 text-xs text-[var(--ov-fg)]">
+            <span>{t('explorer.nav_failed')}</span>
+            <button type="button" onClick={() => setNavFailed(false)} className="ov-btn-ghost h-6 px-2">
+              {t('entitlement.close')}
+            </button>
+          </div>
+        )}
+        {meta?.status === 'truncated' && (
+          <div role="status" className="flex items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-muted)]">
+            <span>{t('explorer.truncated', { count: meta.total_known })}</span>
+            {meta.can_continue && (
+              <button type="button" onClick={() => void continueScan()} className="ov-btn-ghost ov-btn-ghost-active h-6 px-2.5">
+                {t('explorer.continue_scan')}
+              </button>
+            )}
+          </div>
+        )}
+        {meta?.status === 'partial' && (
+          <div role="status" className="border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-muted)]">
+            {t('explorer.partial', { count: meta.skipped })}
+          </div>
+        )}
+        {dirChangedNotice && (
+          <div role="status" data-testid="explorer-dir-changed" className="flex items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-muted)]">
+            <span>{t('explorer.directory_changed')}</span>
+            <button type="button" onClick={() => setDirChangedNotice(false)} className="ov-btn-ghost h-6 px-2">
+              {t('entitlement.close')}
+            </button>
+          </div>
+        )}
+        {budgetNotice && (
+          <div role="status" className="border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-muted)]">
+            {t('explorer.selection_budget')}
+          </div>
+        )}
+
+        {recursive && uri !== VOLUMES_URI && (
           <ExplorerSearchResultsPanel
             uri={uri}
             searchHits={searchHits}
@@ -2705,21 +2757,19 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             onPreviewHit={(item) => {
               setPinnedPreview(null);
               pinnedPreviewRef.current = null;
-              schedulePreview(item, true);
+              schedulePreview(item);
             }}
             onOpenHit={(hit) => {
               if (hit.item.kind === 'directory' || hit.item.kind === 'volume') {
                 if (hit.item.uri) navigate(hit.item.uri);
-              } else if (hit.item.uri) {
-                void onOpenDocument(hit.item.uri, { viewId, uri });
-              }
+              } else if (hit.item.uri) void openItem(hit.item);
             }}
             onShowMore={() => setSearchShowCount((count) => count + 200)}
           />
         )}
 
         <div ref={contentRef} data-explorer-zoom={zoom} style={{ fontSize: `${zoom}rem` }} className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          <div className="ov-explorer-results flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
             {viewMode === 'grid' && !skeleton && !error ? (
               <ExplorerGridView
                 surfaceRef={scrollRef}
@@ -2849,7 +2899,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
               </>
             )}
           </div>
-          {previewItem && !skeleton && !previewHidden && (
+          {showPreview && (
             <>
               {!previewZoomed && (
                 <div
@@ -2888,7 +2938,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
                     pinnedPreviewRef.current = null;
                     const current = itemAt(stateRef.current.focusIndex);
                     if (current && current.name !== previewItem.name) {
-                      schedulePreview(current, true);
+                      schedulePreview(current, 0);
                     }
                   } else {
                     const generation = `${previewItem.name}|${previewItem.size_bytes ?? ''}|${previewItem.modified_at ?? ''}`;
@@ -2980,7 +3030,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
                 setCollectionStatus(entry.uri, 'ok');
                 setPinnedPreview(null);
                 pinnedPreviewRef.current = null;
-                schedulePreview({ ...found.item, uri: entry.uri }, true);
+                schedulePreview({ ...found.item, uri: entry.uri });
               } else {
                 setCollectionStatus(entry.uri, 'missing');
               }

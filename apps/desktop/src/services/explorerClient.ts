@@ -13,6 +13,11 @@ import {
 import { invokeCoreCommand } from './coreContractClient';
 import { isTauriRuntime, nextEngineRequestId } from './transport';
 
+// Shared by the panes of this WebView. Only sidebar presentation is cached;
+// snapshotRevalidate supplies the current volume generation for every revisit.
+let sidebarLocations: ExplorerLocations | undefined;
+let pendingLocations: Promise<ExplorerLocations> | undefined;
+
 /**
  * Resource explorer client (EXP-01). Directory snapshots live in the engine;
  * the frontend only ever holds canonical URIs and windowed items, never bare
@@ -20,9 +25,14 @@ import { isTauriRuntime, nextEngineRequestId } from './transport';
  * empty/complete result so the view renders its empty state.
  */
 export const explorerClient = {
-  async locations(): Promise<ExplorerLocations> {
+  async locations(refresh = false): Promise<ExplorerLocations> {
     if (!isTauriRuntime()) return { locations: [], volumes: [], volume_generation: 0 };
-    return invokeCoreCommand(CORE_COMMANDS.explorerLocations);
+    if (pendingLocations) return pendingLocations;
+    if (!refresh && sidebarLocations) return sidebarLocations;
+    pendingLocations = invokeCoreCommand(CORE_COMMANDS.explorerLocations)
+      .then(result => (sidebarLocations = result))
+      .finally(() => { pendingLocations = undefined; });
+    return pendingLocations;
   },
 
   async snapshotOpen(args: {

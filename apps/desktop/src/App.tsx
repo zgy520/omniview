@@ -3465,10 +3465,10 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     }
   }, [focusedDirectoryViewId]);
   const primaryPaneTitle = activeDirectoryTab
-    ? directoryDisplayName(activeDirectoryTab.uri) || t('explorer.directory')
+    ? directoryDisplayName(activeDirectoryTab.uri, t('explorer.location_this_pc')) || t('explorer.directory')
     : (activeTab?.metadata.title ?? '');
   const secondaryPaneTitle = secondaryDirectoryTab
-    ? directoryDisplayName(secondaryDirectoryTab.uri) || t('explorer.directory')
+    ? directoryDisplayName(secondaryDirectoryTab.uri, t('explorer.location_this_pc')) || t('explorer.directory')
     : (secondaryTab?.metadata.title ?? '');
 
   return (
@@ -3566,7 +3566,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
           <div className="flex h-full min-w-0 flex-1 items-center gap-1.5">
             {focusedDirectoryTab && (
               <span data-testid="titlebar-directory" className="min-w-0 truncate text-xs font-medium text-[var(--ov-fg)]">
-                {directoryDisplayName(focusedDirectoryTab.uri) || t('explorer.directory')}
+                {focusedPane === 'secondary' ? secondaryPaneTitle : primaryPaneTitle}
               </span>
             )}
             {focusedTab && activeLocation && (

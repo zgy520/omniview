@@ -197,7 +197,7 @@ export function ExplorerPreviewPane({
             ) : (
               <FileTypeBadgeIcon ext={ext} size={32} />
             )}
-            <span>{isDir ? t('explorer.folder_kind') : t('explorer.preview_loading')}</span>
+            {previewStatus === 'loading' && <span>{t('explorer.preview_loading')}</span>}
           </div>
         ) : (
           (() => {

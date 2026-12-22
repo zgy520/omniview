@@ -20,6 +20,8 @@ use omniview_core::{
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+const VOLUMES_URI: &str = "disk://volumes/";
+
 pub(super) struct Snapshot {
     pub(super) uri: ResourceUri,
     pub(super) view_id: String,
@@ -47,8 +49,14 @@ pub(super) struct Snapshot {
     max_examined: usize,
     pub(super) bytes_estimate: u64,
     pub(super) last_used_seq: u64,
-    /// Directory mtime at scan time, for change revalidation (EXP-06).
-    dir_modified_at: Option<i64>,
+    // Keep the logical URI for navigation; compare like-for-like VFS evidence on return.
+    baseline: Option<DirectoryBaseline>,
+}
+
+#[derive(Clone)]
+enum DirectoryBaseline {
+    Directory(ResourceUri, Option<i64>),
+    Volumes(u64),
 }
 
 impl Snapshot {
@@ -92,9 +100,11 @@ impl Snapshot {
 }
 
 pub(super) fn item_bytes(item: &ExplorerItem) -> u64 {
-    // Retained name + fixed fields + one u32 view-order index. URIs are
-    // resolved lazily per item and never retained for the whole snapshot.
-    ITEM_OVERHEAD_BYTES + item.name.len() as u64 + 4
+    // Only volume roots carry their URI eagerly.
+    ITEM_OVERHEAD_BYTES
+        + item.name.len() as u64
+        + item.uri.as_ref().map_or(0, String::len) as u64
+        + 4
 }
 
 fn filter_order(
@@ -176,6 +186,42 @@ fn refresh_snapshot_view(
 }
 
 impl OmniViewEngine {
+    // Only this virtual root is enumerable. Navigation always uses the host's
+    // canonical file URI, never a path reconstructed from the display label.
+    fn volume_items(&self) -> Vec<ExplorerItem> {
+        let mut names = std::collections::HashSet::new();
+        self.host
+            .volumes()
+            .into_iter()
+            .filter_map(|volume| {
+                let uri = canonical_dir_uri(&volume.uri).ok()?;
+                if uri.scheme() != "file" {
+                    return None;
+                }
+                let root = uri.last_segment().unwrap_or_else(|| uri.as_str().into());
+                let mut name = match volume.label {
+                    Some(label) if !label.is_empty() && label != root => {
+                        format!("{label} ({root})")
+                    }
+                    _ => root,
+                };
+                if !names.insert(name.clone()) {
+                    name = uri.as_str().into();
+                }
+                Some(ExplorerItem {
+                    name,
+                    uri: Some(uri.as_str().into()),
+                    kind: ResourceKind::Volume,
+                    is_link: false,
+                    size_bytes: volume.total_bytes,
+                    modified_at: None,
+                    attrs: Default::default(),
+                    item_index: None,
+                })
+            })
+            .collect()
+    }
+
     fn get_snapshot_arc(&self, snapshot_id: u64) -> Result<Arc<Mutex<Snapshot>>, AppError> {
         let mut state = self.explorer.lock().unwrap_or_else(|p| p.into_inner());
         state.use_seq += 1;
@@ -201,6 +247,21 @@ impl OmniViewEngine {
         folders_only: bool,
     ) -> Result<(Vec<ExplorerItem>, ExplorerSnapshotStatus, u64, u64, u64), AppError> {
         let _permit = ExplorerIoGate::acquire(&self.explorer_io, cancel)?;
+        if dir_uri.as_str() == VOLUMES_URI {
+            let mut items = self.volume_items();
+            if cancel.is_cancelled() {
+                return Err(AppError::internal("directory scan cancelled"));
+            }
+            let status = if items.len() > max_examined {
+                items.truncate(max_examined);
+                ExplorerSnapshotStatus::Truncated
+            } else {
+                ExplorerSnapshotStatus::Complete
+            };
+            let count = items.len() as u64;
+            let bytes = items.iter().map(item_bytes).sum();
+            return Ok((items, status, count, 0, bytes));
+        }
         // Child token triggers immediate stop of `vfs.scan_dir` when the
         // per-directory byte budget is exceeded, without cancelling caller.
         let scan_cancel = CancelToken::new();
@@ -279,7 +340,7 @@ impl OmniViewEngine {
         max_examined: usize,
         bytes_estimate: u64,
         seq: u64,
-        dir_modified_at: Option<i64>,
+        baseline: Option<DirectoryBaseline>,
         sort_key: ExplorerSortKey,
         sort_desc: bool,
         filter_query: String,
@@ -331,12 +392,24 @@ impl OmniViewEngine {
             max_examined,
             bytes_estimate,
             last_used_seq: seq,
-            dir_modified_at,
+            baseline,
         }
     }
 
-    fn dir_modified_at(&self, dir_uri: &ResourceUri) -> Option<i64> {
-        self.vfs.stat(dir_uri).ok().and_then(|e| e.modified_at)
+    fn directory_baseline(&self, uri: &ResourceUri) -> Option<DirectoryBaseline> {
+        if uri.as_str() == VOLUMES_URI {
+            return Some(DirectoryBaseline::Volumes(
+                self.host.volume_change_generation(),
+            ));
+        }
+        let entry = self.vfs.stat(uri).ok()?;
+        if entry.kind != ResourceKind::Directory {
+            return None;
+        }
+        Some(DirectoryBaseline::Directory(
+            canonical_dir_uri(entry.uri.as_str()).ok()?,
+            entry.modified_at,
+        ))
     }
 
     pub fn explorer_snapshot_open_args(
@@ -350,7 +423,7 @@ impl OmniViewEngine {
             .clamp(1, EXPLORER_MAX_EXAMINED);
         let locale = args.locale.clone().unwrap_or_else(|| "en".to_string());
         let cancel = TaskCancelRegistry::register(&self.tasks, args.request_id);
-        let dir_modified_at = self.dir_modified_at(&dir_uri);
+        let baseline = self.directory_baseline(&dir_uri);
         let (items, status, examined, skipped, bytes_estimate) = self.scan_snapshot(
             &dir_uri,
             max_examined,
@@ -369,7 +442,7 @@ impl OmniViewEngine {
             max_examined,
             bytes_estimate,
             0,
-            dir_modified_at,
+            baseline,
             args.sort_key.unwrap_or_default(),
             args.sort_desc.unwrap_or(false),
             args.filter_query.unwrap_or_default(),
@@ -454,6 +527,12 @@ impl OmniViewEngine {
                 item: None,
             });
         };
+        if item.kind == ResourceKind::Volume {
+            return Ok(ExplorerLookupResult {
+                found: true,
+                item: Some(item),
+            });
+        }
         let child = DirChild {
             name: &item.name,
             kind: item.kind,
@@ -517,31 +596,23 @@ impl OmniViewEngine {
             };
             arc.map(|snap_arc| {
                 let snap = snap_arc.lock().unwrap_or_else(|p| p.into_inner());
-                (snap.uri.clone(), snap.dir_modified_at)
+                (snap.uri.clone(), snap.baseline.clone())
             })
         };
-        let (valid, changed) = match snapshot_info {
-            Some((uri, stored_mtime)) => match self.vfs.stat(&uri) {
-                Ok(entry) => {
-                    let valid = entry.kind == ResourceKind::Directory
-                        && canonical_dir_uri(entry.uri.as_str())
-                            .map(|canonical| canonical.as_str() == uri.as_str())
-                            .unwrap_or(false);
-                    let changed = valid
-                        && matches!(
-                            (stored_mtime, entry.modified_at),
-                            (Some(a), Some(b)) if a != b
-                        );
-                    (valid, changed)
+        let changed = snapshot_info.and_then(|(uri, baseline)| {
+            use DirectoryBaseline::{Directory, Volumes};
+            match (baseline?, self.directory_baseline(&uri)?) {
+                (Volumes(old), Volumes(new)) => Some(old != new),
+                (Directory(target, old), Directory(now, new)) if target == now => {
+                    Some(matches!((old, new), (Some(a), Some(b)) if a != b))
                 }
-                Err(_) => (false, false),
-            },
-            None => (false, false),
-        };
+                _ => None,
+            }
+        });
         Ok(ExplorerRevalidateResult {
-            valid,
+            valid: changed.is_some(),
             volume_generation: self.host.volume_change_generation(),
-            changed,
+            changed: changed.unwrap_or(false),
         })
     }
 
@@ -598,7 +669,7 @@ impl OmniViewEngine {
             .unwrap_or_else(|| previous_max.saturating_mul(4))
             .clamp(previous_max + 1, EXPLORER_MAX_EXAMINED);
         let cancel = TaskCancelRegistry::register(&self.tasks, args.request_id);
-        let dir_modified_at = self.dir_modified_at(&dir_uri);
+        let baseline = self.directory_baseline(&dir_uri);
         let (items, status, examined, skipped, bytes_estimate) =
             self.scan_snapshot(&dir_uri, max_examined, &cancel, false)?;
         let snapshot = self.build_snapshot(
@@ -613,7 +684,7 @@ impl OmniViewEngine {
             max_examined,
             bytes_estimate,
             0,
-            dir_modified_at,
+            baseline,
             prev_sort,
             prev_desc,
             prev_query,
@@ -637,6 +708,16 @@ impl OmniViewEngine {
         args: ExplorerLookupArgs,
     ) -> Result<ExplorerLookupResult, AppError> {
         let dir_uri = canonical_dir_uri(&args.uri)?;
+        if dir_uri.as_str() == VOLUMES_URI {
+            let item = self
+                .volume_items()
+                .into_iter()
+                .find(|v| v.name == args.name);
+            return Ok(ExplorerLookupResult {
+                found: item.is_some(),
+                item,
+            });
+        }
         let found = self.vfs.lookup_child(&dir_uri, &args.name)?;
         Ok(match found {
             Some(entry) => ExplorerLookupResult {

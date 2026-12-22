@@ -197,12 +197,17 @@ describe('UI-01 consistency & accessibility', () => {
       'Chapter 4 The Return',
     );
 
-    // Jump lands the viewport on the chapter line.
+    // LOG-10 keeps this entire short document in the viewport cache. Verify
+    // the rendered jump itself and that it costs no second viewport read.
+    const firstRow = () => screen.getAllByTestId(/^log-line-\d+$/)[0];
+    expect(firstRow()).toBe(screen.getByTestId('log-line-0'));
     viewport.mockClear();
     fireEvent.click(screen.getByTestId('code-outline-item-6'));
     await waitFor(() => {
-      expect(viewport.mock.calls.some((c) => c[1] === 6)).toBe(true);
+      expect(firstRow()).toBe(screen.getByTestId('log-line-6'));
+      expect(firstRow()).toHaveTextContent('Chapter 4 The Return');
     });
+    expect(viewport).not.toHaveBeenCalled();
 
     // Escape closes only the outline (above a MODE/zen layer) and refocuses the handle.
     const modeDismiss = vi.fn(() => true);

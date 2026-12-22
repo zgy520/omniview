@@ -2509,6 +2509,8 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       assertNoLayoutViolations();
 
       fireEvent.click(screen.getByTestId('explorer-view-list'));
+      expect(screen.queryByTestId('explorer-condition-builder')).toBeNull();
+      fireEvent.change(screen.getByTestId('explorer-filter-input'), { target: { value: 'png' } });
       fireEvent.click(screen.getByTestId('explorer-recursive-toggle'));
       await screen.findByTestId('explorer-search-results');
       assertNoLayoutViolations();

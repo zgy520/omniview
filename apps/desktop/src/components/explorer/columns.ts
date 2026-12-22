@@ -1,4 +1,4 @@
-import { parentDirectoryUri } from './directoryUri';
+import { logicalChildUri, parentDirectoryUri } from './directoryUri';
 
 /**
  * Multi-column (Miller) browsing model (EXP-11): parent → current →
@@ -37,7 +37,7 @@ export function visibleColumns(
 
 /** Child URI inside a directory column (logical position, encoded). */
 export function columnChildUri(dirUri: string, name: string, isDirectory: boolean): string {
-  return `${dirUri}${encodeURIComponent(name)}${isDirectory ? '/' : ''}`;
+  return logicalChildUri(dirUri, name, isDirectory);
 }
 
 /**

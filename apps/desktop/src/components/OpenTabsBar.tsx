@@ -704,7 +704,7 @@ export function OpenTabsBar({
             if (!dirTab) return null;
             const isActive = dirTab.viewId === activeDirectoryViewId;
             const label =
-              directoryTabLabel(dirTab.uri, directoryTabs.map((d) => d.uri)) ||
+              directoryTabLabel(dirTab.uri, directoryTabs.map((d) => d.uri), t('explorer.location_this_pc')) ||
               t('explorer.directory');
             return (
               <div
@@ -943,7 +943,7 @@ export function OpenTabsBar({
               <div className="flex max-h-72 flex-col gap-0.5 overflow-y-auto">
                 {directoryTabs
                   .filter((dirTab) =>
-                    directoryTabLabel(dirTab.uri, directoryTabs.map((d) => d.uri))
+                    directoryTabLabel(dirTab.uri, directoryTabs.map((d) => d.uri), t('explorer.location_this_pc'))
                       .toLowerCase()
                       .includes(filterText.toLowerCase()),
                   )
@@ -963,7 +963,7 @@ export function OpenTabsBar({
                       >
                         <IconFolderOpen size={13} className="shrink-0" />
                         <span className="min-w-0 flex-1 truncate text-xs">
-                          {directoryTabLabel(dirTab.uri, directoryTabs.map((d) => d.uri)) ||
+                          {directoryTabLabel(dirTab.uri, directoryTabs.map((d) => d.uri), t('explorer.location_this_pc')) ||
                             t('explorer.directory')}
                         </span>
                         {dirTab.viewId === activeDirectoryViewId && (

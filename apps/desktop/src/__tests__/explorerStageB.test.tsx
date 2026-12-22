@@ -159,6 +159,32 @@ function Harness({ initial, onOpenDocument = vi.fn() }: { initial: string; onOpe
 }
 
 describe('EXP-04 ExplorerView navigation', () => {
+  it('shows the directory while the sidebar is still waiting for redirected locations', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    mockExplorer({ 'file:///root/': ['child/'] });
+    let finish!: (value: Awaited<ReturnType<typeof explorerClient.locations>>) => void;
+    vi.mocked(explorerClient.locations).mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    render(<I18nextProvider i18n={i18n}><Harness initial="file:///root/" /></I18nextProvider>);
+    expect(await screen.findByTestId('explorer-item')).toHaveTextContent('child');
+    finish({ locations: [{ kind: 'documents', uri: 'file:///docs/' }], volumes: [], volume_generation: 2 });
+    expect(await screen.findByText('Documents')).toBeTruthy();
+    expect(explorerClient.snapshotOpen).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens a volume by its host URI, not the volume label', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    mockExplorer({ 'file:///D:/': ['report.txt'] });
+    vi.mocked(explorerClient.snapshotWindow).mockResolvedValueOnce({
+      snapshot_id: 100, offset: 0, total_known: 1, view_total: 1, status: 'complete', sort_state: 'stable',
+      items: [{ name: 'Work (D:)', uri: 'file:///D:/', kind: 'volume', is_link: false,
+        size_bytes: 1000, modified_at: null, attrs }],
+    });
+    render(<I18nextProvider i18n={i18n}><Harness initial="disk://volumes/" /></I18nextProvider>);
+    fireEvent.doubleClick(await screen.findByTestId('explorer-item'));
+    await waitFor(() => expect(screen.getByTestId('explorer-item').textContent).toContain('report.txt'));
+    expect(explorerClient.snapshotOpen).toHaveBeenCalledWith(expect.objectContaining({ uri: 'file:///D:/' }));
+  });
+
   it('back/forward/up, tree arrow only expands, failed nav keeps place and forward branch', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
     mockExplorer(
@@ -595,7 +621,9 @@ describe('EXP-08 preview promotion and coexistence', () => {
           onNavigate={vi.fn()} onOpenDocument={onOpenDocument} />
       </I18nextProvider>,
     );
-    await waitFor(() => expect(screen.getByTestId('explorer-preview')).toBeTruthy());
+    fireEvent.click(await screen.findByTestId('explorer-item'));
+    await waitFor(() => expect(docClient.docOpen).toHaveBeenCalledTimes(1));
+    expect(screen.getByTestId('explorer-preview')).toBeTruthy();
     fireEvent.doubleClick(screen.getAllByTestId('explorer-item')[0]);
     await waitFor(() => expect(onOpenDocument).toHaveBeenCalled());
     expect(onOpenDocument.mock.calls[0][2]).toEqual({
