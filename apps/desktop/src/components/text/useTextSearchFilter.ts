@@ -67,6 +67,18 @@ export interface RunSearchOrFilterOptions {
   commitHistoryMode?: 'none' | 'dwell' | 'immediate';
 }
 
+export interface CommittedSearchSnapshot {
+  mode: 'find' | 'filter';
+  query: string;
+  exclude: string;
+  caseSens: boolean;
+  regex: boolean;
+  levels: string[];
+  includeTerms: string[];
+  excludeTerms: string[];
+  combineMode: FilterCombineMode;
+}
+
 export interface TextSearchFilterActions {
   jumpToLine: (lineNum: number, action?: number) => void;
   clearTimelineSelection: () => void;
@@ -225,6 +237,10 @@ export function useTextSearchFilter({
   const [filterStartIndex, setFilterStartIndex] = useState<number>(0);
   const [filteredLines, setFilteredLines] = useState<TextLineSlice[]>([]);
   const [filterSummary, setFilterSummary] = useState<TextFilterSummary | null>(null);
+  // LOG-15: snapshot of the conditions that produced the visible results.
+  // While the inputs differ (debounce window), counts/highlights are stale
+  // and must be labelled as the previous round, not the current query.
+  const [committedSearch, setCommittedSearch] = useState<CommittedSearchSnapshot | null>(null);
   const [expandedContexts, setExpandedContexts] = useState<
     Record<number, { radius: number; lines: TextLineSlice[] }>
   >({});
@@ -721,6 +737,7 @@ export function useTextSearchFilter({
     setSelectedLevels([]);
     actionsRef.current.clearTimelineSelection();
     setFilterSummary(null);
+    setCommittedSearch(null);
     setFilteredLines([]);
     invalidateContexts();
     setSearchError(null);
@@ -747,6 +764,21 @@ export function useTextSearchFilter({
     async (opts: RunSearchOrFilterOptions) => {
       // LOG-11: capture the anchor before anything can move the viewport.
       const anchorLine = opts.anchorLine ?? anchorNowRef.current();
+      setCommittedSearch({
+        mode: opts.mode,
+        query: opts.query,
+        exclude: opts.exclude,
+        caseSens: opts.caseSens,
+        regex: opts.regex,
+        levels: [...opts.levels],
+        includeTerms: (opts.includeTerms ?? includeChips)
+          .filter((c) => c.enabled && c.term.trim().length > 0)
+          .map((c) => c.term.trim()),
+        excludeTerms: (opts.excludeTerms ?? excludeChips)
+          .filter((c) => c.enabled && c.term.trim().length > 0)
+          .map((c) => c.term.trim()),
+        combineMode: opts.combineMode ?? includeMode,
+      });
       setTrace(opts.trace ?? null);
       const action = opts.readingAction ?? progress.reserve();
       if (sourceReturnRef.current) {
@@ -2551,7 +2583,26 @@ export function useTextSearchFilter({
     return grouped;
   }, [searchHits]);
 
+  const enabledTerms = (chips: FilterChipItem[]) =>
+    chips.filter((c) => c.enabled && c.term.trim().length > 0).map((c) => c.term.trim());
+  const sameList = (a: string[], b: string[]) =>
+    a.length === b.length && a.every((v, i) => v === b[i]);
+  const resultsStale = Boolean(
+    committedSearch &&
+      (committedSearch.mode !== searchMode ||
+        committedSearch.query !== searchQuery ||
+        committedSearch.exclude !== excludeQuery ||
+        committedSearch.caseSens !== caseSensitive ||
+        committedSearch.regex !== useRegex ||
+        committedSearch.combineMode !== includeMode ||
+        !sameList(committedSearch.includeTerms, enabledTerms(includeChips)) ||
+        !sameList(committedSearch.excludeTerms, enabledTerms(excludeChips)) ||
+        (searchMode === 'filter' && !sameList(committedSearch.levels, selectedLevels))),
+  );
+
   return {
+    committedSearch,
+    resultsStale,
     trace,
     startTrace,
     logWindow: windowRef.current,

@@ -20,6 +20,7 @@ interface SearchResultsDrawerProps {
   scannedLines?: number;
   activeLineNumber: number | null;
   scanning: boolean;
+  stale?: boolean;
   query: string | string[];
   caseSensitive: boolean;
   useRegex: boolean;
@@ -47,6 +48,7 @@ export function SearchResultsDrawer({
   scannedLines,
   activeLineNumber,
   scanning,
+  stale = false,
   query,
   caseSensitive,
   useRegex,
@@ -272,12 +274,17 @@ export function SearchResultsDrawer({
           <span className="font-semibold text-[var(--ov-fg)]">
             {t('text_viewer.search_results_title')}
           </span>
-          <span className="ov-num font-mono text-[11px] text-[var(--ov-muted)]">
+          <span className={`ov-num font-mono text-[11px] text-[var(--ov-muted)] ${stale ? 'opacity-50' : ''}`}>
             {t('text_viewer.search_results_line_hits', {
               lines: numFmt.format(groupedHits.length),
               hits: hitsTruncated ? `${numFmt.format(totalRawHits)}+` : numFmt.format(totalRawHits),
             })}
           </span>
+          {stale && (
+            <span data-testid="drawer-stale-badge" className="truncate rounded bg-[var(--ov-surface)] px-1.5 py-0.5 text-[10px] text-[var(--ov-muted)]">
+              {t('text_viewer.results_stale')}
+            </span>
+          )}
           {hitsTruncated && !scanning && (
             <span
               data-testid="search-hits-truncated-badge"

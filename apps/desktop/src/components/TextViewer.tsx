@@ -2798,6 +2798,7 @@ export function TextViewer({
           isMarkdownReaderFind ? richViews.mdReaderHitIdx : searchFilter.activeHitIdx
         }
         searchScanning={isMarkdownReaderFind ? false : searchFilter.searchScanning}
+        resultsStale={!isMarkdownReaderFind && searchFilter.resultsStale}
         searchPartial={Boolean(incompleteGzip || (!isMarkdownReaderFind && searchFilter.searchOutcome?.partial))}
         searchTruncated={!isMarkdownReaderFind && Boolean(searchFilter.searchOutcome?.truncated)}
         resultsDrawerOpen={searchFilter.resultsDrawerOpen}
@@ -3238,14 +3239,24 @@ export function TextViewer({
         scannedLines={searchFilter.searchOutcome?.scanned_lines}
         activeLineNumber={searchFilter.activeHitLine ?? null}
         scanning={searchFilter.searchScanning}
-        query={[
-          ...searchFilter.includeChips
-            .filter((c) => c.enabled && c.term.trim().length > 0)
-            .map((c) => c.term),
-          ...(searchFilter.searchQuery.trim().length > 0 ? [searchFilter.searchQuery] : []),
-        ]}
-        caseSensitive={searchFilter.caseSensitive}
-        useRegex={searchFilter.useRegex}
+        stale={searchFilter.resultsStale}
+        query={
+          searchFilter.committedSearch
+            ? [
+                ...searchFilter.committedSearch.includeTerms,
+                ...(searchFilter.committedSearch.query.trim().length > 0
+                  ? [searchFilter.committedSearch.query]
+                  : []),
+              ]
+            : [
+                ...searchFilter.includeChips
+                  .filter((c) => c.enabled && c.term.trim().length > 0)
+                  .map((c) => c.term),
+                ...(searchFilter.searchQuery.trim().length > 0 ? [searchFilter.searchQuery] : []),
+              ]
+        }
+        caseSensitive={searchFilter.committedSearch?.caseSens ?? searchFilter.caseSensitive}
+        useRegex={searchFilter.committedSearch?.regex ?? searchFilter.useRegex}
         onJumpLine={(lineNumber, firstHitIndex) => {
           searchFilter.markFindRevealed();
           searchFilter.setActiveHitIdx(firstHitIndex);

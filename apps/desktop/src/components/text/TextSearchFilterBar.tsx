@@ -30,6 +30,8 @@ export interface TextSearchFilterBarProps {
   hitsTruncatedHint?: string;
   activeHitIdx: number;
   searchScanning: boolean;
+  /** LOG-15: inputs differ from the conditions behind the visible counts. */
+  resultsStale?: boolean;
   searchPartial?: boolean;
   searchTruncated?: boolean;
   resultsDrawerOpen: boolean;
@@ -102,6 +104,7 @@ export function TextSearchFilterBar({
   hitsTruncatedHint,
   activeHitIdx,
   searchScanning,
+  resultsStale = false,
   searchPartial = false,
   searchTruncated = false,
   resultsDrawerOpen,
@@ -373,8 +376,10 @@ export function TextSearchFilterBar({
         ) : searchMode === 'filter' ? (
           <span
             data-testid="filter-match-count"
+            data-stale={resultsStale || undefined}
             role="status"
-            className="ov-num font-mono text-[11px] text-[var(--ov-muted)]"
+            title={t('text_viewer.filter_count_title')}
+            className={`ov-num font-mono text-[11px] text-[var(--ov-muted)] ${resultsStale ? 'opacity-50' : ''}`}
           >
             {t('text_viewer.filter_matches', {
               matched: new Intl.NumberFormat(i18n.language).format(
@@ -387,6 +392,11 @@ export function TextSearchFilterBar({
               ),
               total: formattedLineCount,
             })}
+            {resultsStale && (
+              <span data-testid="results-stale-badge" className="ms-1">
+                {t('text_viewer.results_stale')}
+              </span>
+            )}
             {filterSummary?.scanning ? (
               <span data-testid="filter-scanning-badge" className="ms-1 opacity-80">
                 {t('text_viewer.search_results_scanning')}
@@ -419,6 +429,7 @@ export function TextSearchFilterBar({
             <button
               type="button"
               data-testid="search-results-count-trigger"
+              data-stale={resultsStale || undefined}
               title={
                 searchTruncated || searchHitsCount >= maxSearchHits
                   ? hitsTruncatedHint ?? t('text_viewer.search_hits_truncated_hint')
@@ -427,7 +438,7 @@ export function TextSearchFilterBar({
                     : undefined
               }
               onClick={onToggleResultsDrawer}
-              className="ov-num cursor-pointer rounded px-1 font-mono text-[11px] text-[var(--ov-muted)] hover:bg-[var(--ov-accent-soft)] hover:text-[var(--ov-fg)]"
+              className={`ov-num cursor-pointer rounded px-1 font-mono text-[11px] text-[var(--ov-muted)] hover:bg-[var(--ov-accent-soft)] hover:text-[var(--ov-fg)] ${resultsStale ? 'opacity-50' : ''}`}
             >
               {t('text_viewer.search_matches', {
                 count: searchHitsCount,
@@ -435,6 +446,11 @@ export function TextSearchFilterBar({
               })}
               {!searchScanning && (searchTruncated || searchHitsCount >= maxSearchHits) ? '+' : ''}
             </button>
+            {resultsStale && (
+              <span data-testid="results-stale-badge" className="text-[11px] text-[var(--ov-muted)] opacity-70">
+                {t('text_viewer.results_stale')}
+              </span>
+            )}
             {searchPartial && (
               <span data-testid="search-partial-badge" className="text-[11px] text-[var(--ov-log-warn)]">
                 {t('text_viewer.long_line_partial_hint')}
