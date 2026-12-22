@@ -1447,12 +1447,17 @@ pub fn compute_time_histogram_large_with_options(
             let ts =
                 extract_timestamp_core(line).map(|(ms, dated, _, _)| normalize_ts((ms, dated)));
             if let Some(t) = ts {
-                observed_min = observed_min.min(t);
-                observed_max = observed_max.max(t);
                 last_ts = Some(t);
             }
             let chosen = if filtered { ts } else { last_ts };
-            if let Some(t) = chosen.filter(|t| (min_ms..=max_ms).contains(t)) {
+            // LOG-14: the retry range is the *filtered* observed range, so
+            // an out-of-range unfiltered line no longer forces a second
+            // full scan. Filter evaluation runs for timestamped lines
+            // whenever a retry is still possible.
+            let need_observed = opts.zoom_start_ms.is_none() || opts.zoom_end_ms.is_none();
+            let evaluate = chosen.is_some_and(|t| (min_ms..=max_ms).contains(&t))
+                || (filtered && need_observed && ts.is_some());
+            if evaluate {
                 let (ok, level) = match opts.filter {
                     Some(f) if seg.is_first => f.matches_without_time_range(line),
                     Some(f) => (
@@ -1464,15 +1469,26 @@ pub fn compute_time_histogram_large_with_options(
                     None => (true, detect_log_level(line)),
                 };
                 if ok {
-                    record_bucket_hit(
-                        &mut buckets,
-                        &mut bucket_has_line,
-                        min_ms,
-                        span_ms,
-                        t,
-                        line_no,
-                        level,
-                    );
+                    if let Some(t) = ts {
+                        observed_min = observed_min.min(t);
+                        observed_max = observed_max.max(t);
+                    }
+                    if let Some(t) = chosen.filter(|t| (min_ms..=max_ms).contains(t)) {
+                        record_bucket_hit(
+                            &mut buckets,
+                            &mut bucket_has_line,
+                            min_ms,
+                            span_ms,
+                            t,
+                            line_no,
+                            level,
+                        );
+                    }
+                }
+            } else if !filtered {
+                if let Some(t) = ts {
+                    observed_min = observed_min.min(t);
+                    observed_max = observed_max.max(t);
                 }
             }
             line_no += 1;
@@ -1505,6 +1521,14 @@ pub fn compute_time_histogram_large_with_options(
         }
 
         if observed_min > observed_max {
+            // Filter matched nothing timestamped: keep the timeline
+            // boundary as zero buckets (same as the small path).
+            if filtered && (file_min_ms <= file_max_ms) && max_ms >= min_ms {
+                let mut resp = enrich_histogram_anomalies(buckets, min_ms, max_ms, false, filtered);
+                resp.has_timestamps = file_max_ms > file_min_ms || opts.zoom_start_ms.is_some();
+                resp.partial = partial_scan || cancel.is_cancelled();
+                return Ok(resp);
+            }
             let mut empty = empty_histogram(false, filtered);
             empty.partial = partial_scan || cancel.is_cancelled();
             return Ok(empty);
@@ -1513,8 +1537,8 @@ pub fn compute_time_histogram_large_with_options(
         // gives exact bounds. Never loop on a changing or non-snapshot source.
         if !retried
             && !cancel.is_cancelled()
-            && ((opts.zoom_start_ms.is_none() && observed_min != file_min_ms)
-                || (opts.zoom_end_ms.is_none() && observed_max != file_max_ms))
+            && ((opts.zoom_start_ms.is_none() && observed_min < file_min_ms)
+                || (opts.zoom_end_ms.is_none() && observed_max > file_max_ms))
         {
             file_min_ms = observed_min;
             file_max_ms = observed_max;

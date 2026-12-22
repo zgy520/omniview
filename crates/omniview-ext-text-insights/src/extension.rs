@@ -25,7 +25,7 @@ use omniview_viewer_text::{TextInsightsFactory, TextInsightsPort, TextSessionBri
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 
 const MAX_VIEWPORT_LINES: usize = 500;
 /// Hard cap on exported excerpt content bytes, regardless of line/column caps.
@@ -208,6 +208,28 @@ pub struct ProgressiveFilterJob {
     replace_from_line: Option<u64>,
 }
 
+/// Histogram cache key: content version (size/total/indexed/encoding),
+/// filter generation and zoom (LOG-14). Cleared on encoding change,
+/// rotation and tail append.
+#[derive(Clone, PartialEq, Eq)]
+struct HistogramKey {
+    file_size: u64,
+    total_lines: u64,
+    indexed_bytes: u64,
+    encoding: String,
+    bucket_count: usize,
+    zoom_start_ms: Option<i64>,
+    zoom_end_ms: Option<i64>,
+    filter_generation: u64,
+    use_active_filter: bool,
+}
+
+#[derive(Default)]
+struct HistogramCacheState {
+    cached: Option<(HistogramKey, TextTimeHistogramResponse)>,
+    inflight: Option<HistogramKey>,
+}
+
 struct CachedDecodedJson {
     encoding: String,
     file_size: u64,
@@ -231,6 +253,8 @@ pub struct TextInsightsSession {
     filter_generation: AtomicU64,
     scheduler: Option<Arc<WorkScheduler>>,
     decoded_json_cache: Mutex<Option<CachedDecodedJson>>,
+    histogram_cache: Mutex<HistogramCacheState>,
+    histogram_done: Condvar,
 }
 
 impl Default for TextInsightsSession {
@@ -251,6 +275,8 @@ impl TextInsightsSession {
             filter_generation: AtomicU64::new(0),
             scheduler,
             decoded_json_cache: Mutex::new(None),
+            histogram_cache: Mutex::new(HistogramCacheState::default()),
+            histogram_done: Condvar::new(),
         }
     }
 
@@ -259,6 +285,10 @@ impl TextInsightsSession {
             .decoded_json_cache
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = None;
+        self.histogram_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .cached = None;
     }
 
     fn load_decoded_large_json(
@@ -1336,48 +1366,117 @@ impl TextInsightsSession {
         use_active_filter: bool,
         cancel: &CancelToken,
     ) -> Result<TextTimeHistogramResponse, AppError> {
-        let compiled_filter: Option<CompiledFilter> = if use_active_filter {
-            let guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
-            guard.as_ref().and_then(|state| {
-                if state.query.has_non_time_criteria() {
-                    Some(state.compiled.clone())
-                } else {
-                    None
+        let (compiled_filter, filter_generation): (Option<CompiledFilter>, u64) =
+            if use_active_filter {
+                let guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
+                match guard.as_ref() {
+                    Some(state) if state.query.has_non_time_criteria() => {
+                        (Some(state.compiled.clone()), state.generation)
+                    }
+                    _ => (None, 0),
                 }
-            })
-        } else {
-            None
+            } else {
+                (None, 0)
+            };
+        let info = bridge.info();
+        let key = HistogramKey {
+            file_size: info.file_size,
+            total_lines: info.total_lines,
+            indexed_bytes: info.indexed_bytes,
+            encoding: info.encoding.clone(),
+            bucket_count,
+            zoom_start_ms: start_ts_ms,
+            zoom_end_ms: end_ts_ms,
+            filter_generation,
+            use_active_filter,
         };
+        // LOG-14: single-entry cache + in-flight merge. Identical
+        // concurrent requests wait for the leader instead of each
+        // full-scanning; partial/cancelled results are never cached.
+        {
+            let mut state = self
+                .histogram_cache
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            loop {
+                if let Some((cached_key, resp)) = &state.cached {
+                    if *cached_key == key {
+                        return Ok(resp.clone());
+                    }
+                }
+                match &state.inflight {
+                    Some(inflight) if *inflight == key => {
+                        state = self
+                            .histogram_done
+                            .wait(state)
+                            .unwrap_or_else(|p| p.into_inner());
+                    }
+                    Some(_) => {
+                        // Different request in flight: compute uncached
+                        // rather than queue behind an unrelated scan.
+                        break;
+                    }
+                    None => {
+                        state.inflight = Some(key.clone());
+                        break;
+                    }
+                }
+            }
+        }
+        let leader = self
+            .histogram_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .inflight
+            .as_ref()
+            == Some(&key);
         let opts = TimeHistogramOptions {
             bucket_count,
             zoom_start_ms: start_ts_ms,
             zoom_end_ms: end_ts_ms,
             filter: compiled_filter.as_ref(),
         };
-        let mut small_res: Option<TextTimeHistogramResponse> = None;
-        let is_small = bridge.with_small_bytes(&mut |bytes, enc, total_lines| {
-            small_res = Some(compute_time_histogram_small_with_options(
-                bytes,
-                enc,
-                total_lines,
+        let result = (|| -> Result<TextTimeHistogramResponse, AppError> {
+            let mut small_res: Option<TextTimeHistogramResponse> = None;
+            let is_small = bridge.with_small_bytes(&mut |bytes, enc, total_lines| {
+                small_res = Some(compute_time_histogram_small_with_options(
+                    bytes,
+                    enc,
+                    total_lines,
+                    &opts,
+                    cancel,
+                ));
+            });
+            if is_small {
+                return Ok(small_res.expect("small histogram"));
+            }
+            let mut resp = compute_time_histogram_large_with_options(
+                bridge.handle().as_ref(),
+                &info.encoding,
+                info.file_size,
+                info.total_lines,
                 &opts,
                 cancel,
-            ));
-        });
-        if is_small {
-            return Ok(small_res.expect("small histogram"));
+            )?;
+            resp.partial = resp.partial || !info.indexing_complete;
+            Ok(resp)
+        })();
+        if leader {
+            let mut state = self
+                .histogram_cache
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if state.inflight.as_ref() == Some(&key) {
+                state.inflight = None;
+            }
+            if let Ok(resp) = &result {
+                if !resp.partial && !cancel.is_cancelled() {
+                    state.cached = Some((key, resp.clone()));
+                }
+            }
+            self.histogram_done.notify_all();
         }
-        let info = bridge.info();
-        let mut resp = compute_time_histogram_large_with_options(
-            bridge.handle().as_ref(),
-            &info.encoding,
-            info.file_size,
-            info.total_lines,
-            &opts,
-            cancel,
-        )?;
-        resp.partial = resp.partial || !info.indexing_complete;
-        Ok(resp)
+        result
     }
 
     pub fn build_excerpt_with_options(
