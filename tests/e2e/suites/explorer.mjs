@@ -2,6 +2,20 @@ import { copyFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { crc32, deflateSync } from 'node:zlib';
+
+function solidPng(width, height) {
+  const chunk = (name, data) => {
+    const body = Buffer.concat([Buffer.from(name), data]);
+    const size = Buffer.alloc(4), checksum = Buffer.alloc(4);
+    size.writeUInt32BE(data.length); checksum.writeUInt32BE(crc32(body));
+    return Buffer.concat([size, body, checksum]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width); header.writeUInt32BE(height, 4); header[8] = 8;
+  return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', header),
+    chunk('IDAT', deflateSync(Buffer.alloc((width + 1) * height))), chunk('IEND', Buffer.alloc(0))]);
+}
 
 async function library(ui, app) {
   const folder = join(app.dir, 'library');
@@ -19,6 +33,22 @@ async function library(ui, app) {
 }
 
 export const explorer = [
+  {
+    name: 'directory-thumbnail-budget', checks: ['EXP-13:1', 'EXP-28:1'],
+    async run(ui, app) {
+      const dir = join(app.dir, 'photos');
+      await mkdir(dir);
+      const source = solidPng(1024, 512);
+      for (let n = 0; n < 8; n++) await writeFile(join(dir, `photo-${n}.png`), source);
+      await writeFile(join(dir, 'oversized.png'), solidPng(4096, 2100));
+      const opens = app.calls.get('doc_open');
+      await ui.folder('photos/'); await ui.hit('explorer-view-grid');
+      await ui.expect('bounded thumbnails paint beyond the first queue and oversized sources fall back', `
+        all('[data-testid=explorer-thumb]').length===8 && all('[data-testid=explorer-thumb]').every(e=>painted(e)&&e.naturalWidth===180&&e.naturalHeight===90) &&
+        visible(id('explorer-thumb-fallback',find('[data-testid=explorer-grid-item]', 'oversized.png')))`, 12000);
+      if (app.calls.get('doc_open') !== opens) throw Error('Grid opened a document');
+    },
+  },
   {
     name: 'directory-recursive-conditions', checks: ['EXP-17:1','EXP-07:1', 'EXP-27:1'],
     async run(ui, app) {

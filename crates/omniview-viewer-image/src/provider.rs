@@ -8,8 +8,9 @@ use crate::tile_pyramid::{
 };
 use crate::ImageViewerSession;
 use omniview_core::{
-    AppError, CancelToken, CollationService, DocumentProvider, DocumentSession, OpenRequest,
-    ProviderInvokeContext, ResourceHandle, ResourceUri, VfsAccessor, WorkPriority, WorkScheduler,
+    AppError, AssetPayload, CancelToken, CollationService, DocumentProvider, DocumentSession,
+    OpenRequest, ProviderInvokeContext, ResourceHandle, ResourceUri, VfsAccessor, WorkPriority,
+    WorkScheduler,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -315,6 +316,55 @@ impl DocumentProvider for ImageViewerProvider {
         match_image_ext(ext)
     }
 
+    fn thumbnail(&self, bytes: &[u8], cancel: &CancelToken) -> Result<AssetPayload, AppError> {
+        use crate::tile_pyramid::{build_decode_limits, encode_png, resize_thumb_fast};
+        use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
+
+        const MAX_PIXELS: u64 = 8 * 1024 * 1024;
+        const MAX_BYTES: u64 = 32 * 1024 * 1024;
+        if bytes.len() > 4 * 1024 * 1024 || cancel.is_cancelled() {
+            return Err(AppError::unsupported_format());
+        }
+        let _permit = self.thumb_semaphore.acquire(cancel)?;
+        let mut reader = ImageReader::new(std::io::Cursor::new(bytes))
+            .with_guessed_format()
+            .map_err(|_| AppError::unsupported_format())?;
+        use ImageFormat::{Bmp, Gif, Ico, Jpeg, Png, WebP};
+        if !matches!(reader.format(), Some(Bmp | Gif | Ico | Jpeg | Png | WebP)) {
+            return Err(AppError::unsupported_format());
+        }
+        let mut limits = build_decode_limits();
+        limits.max_alloc = Some(MAX_BYTES);
+        reader.limits(limits);
+        let mut decoder = reader
+            .into_decoder()
+            .map_err(|_| AppError::unsupported_format())?;
+        let (w, h) = decoder.dimensions();
+        if w == 0
+            || h == 0
+            || u64::from(w) * u64::from(h) > MAX_PIXELS
+            || decoder.total_bytes() > MAX_BYTES
+            || cancel.is_cancelled()
+        {
+            return Err(AppError::unsupported_format());
+        }
+        let orientation = decoder.orientation().ok();
+        let decoded =
+            DynamicImage::from_decoder(decoder).map_err(|_| AppError::unsupported_format())?;
+        if cancel.is_cancelled() {
+            return Err(AppError::unsupported_format());
+        }
+        let mut thumb = resize_thumb_fast(&decoded);
+        drop(decoded);
+        if let Some(orientation) = orientation {
+            thumb.apply_orientation(orientation);
+        }
+        if cancel.is_cancelled() {
+            return Err(AppError::unsupported_format());
+        }
+        Ok(AssetPayload::from_vec(encode_png(&thumb)?, "image/png"))
+    }
+
     fn open(&self, req: &OpenRequest<'_>) -> Result<Arc<dyn DocumentSession>, AppError> {
         let current_stamp = build_cache_stamp(req.handle.as_ref());
         let cached = {
@@ -558,6 +608,23 @@ mod tests {
                 },
             })
         }
+    }
+
+    #[test]
+    fn stateless_grid_thumbnail_bounds_pixels_output_and_cancellation() {
+        let provider = ImageViewerProvider::new(None);
+        let cancel = CancelToken::new();
+        let png = crate::tile_pyramid::encode_png(&DynamicImage::new_rgba8(1024, 512)).unwrap();
+        let payload = provider.thumbnail(&png, &cancel).unwrap();
+        assert_eq!(payload.mime, "image/png");
+        let image = image::load_from_memory(&payload.bytes).unwrap();
+        assert_eq!((image.width(), image.height()), (180, 90));
+        let large = crate::tile_pyramid::encode_png(&DynamicImage::new_luma8(4096, 2100)).unwrap();
+        assert!(large.len() < 4 * 1024 * 1024);
+        assert!(provider.thumbnail(&large, &cancel).is_err());
+        assert!(provider.thumbnail(b"corrupt", &cancel).is_err());
+        cancel.cancel();
+        assert!(provider.thumbnail(&png, &cancel).is_err());
     }
 
     #[test]

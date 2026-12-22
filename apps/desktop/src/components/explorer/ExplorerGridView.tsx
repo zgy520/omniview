@@ -1,4 +1,4 @@
-import { useState, type MouseEvent as ReactMouseEvent, type RefObject } from 'react';
+import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ExplorerItem, ExplorerSnapshotMeta } from '../../generated/core';
 import { buildExplorerThumbUrl } from '../../services/assets';
@@ -8,6 +8,43 @@ import { formatSize } from './formatters';
 const THUMB_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'ico', 'pdf']);
 
 export const GRID_CARD_WIDTH = 144;
+
+// Both panes share a small admission queue. Only mounted cards can reserve
+// a slot; dropping a queued card never starts its protocol request.
+const waiting = new Set<() => void>();
+let activeThumbs = 0;
+function pumpThumbnails() {
+  for (const start of waiting) {
+    if (activeThumbs >= 4) break;
+    waiting.delete(start);
+    activeThumbs++;
+    start();
+  }
+}
+
+function GridThumbnail({ src, low, onError }: { src: string; low: boolean; onError: () => void }) {
+  const [admitted, setAdmitted] = useState(false);
+  const release = useRef<() => void>(() => {});
+  useEffect(() => {
+    let running = false;
+    const start = () => { running = true; setAdmitted(true); };
+    release.current = () => {
+      waiting.delete(start);
+      if (!running) return;
+      running = false;
+      activeThumbs--;
+      pumpThumbnails();
+    };
+    waiting.add(start);
+    pumpThumbnails();
+    return release.current;
+  }, [src]);
+  if (!admitted) return null;
+  return <img data-testid="explorer-thumb" src={src} alt="" decoding="async"
+    fetchPriority={low ? 'low' : 'auto'} onLoad={() => release.current()}
+    onError={() => { release.current(); onError(); }}
+    className="max-h-full max-w-full rounded object-contain shadow-sm" />;
+}
 
 export interface ExplorerGridViewProps {
   surfaceRef: RefObject<HTMLDivElement | null>;
@@ -81,6 +118,7 @@ export function ExplorerGridView({
             !isDir &&
             !item.attrs.cloud_placeholder &&
             !item.attrs.offline &&
+            !item.attrs.unknown && !item.attrs.reparse && !item.is_link &&
             THUMB_EXTS.has(ext);
           const thumbIdx = item.item_index ?? index;
           const thumbKey = `${meta?.snapshot_id ?? 0}:${thumbIdx}:${item.name}:${item.size_bytes ?? ''}:${item.modified_at ?? ''}`;
@@ -114,19 +152,15 @@ export function ExplorerGridView({
             >
               <div className="ov-explorer-thumb-frame flex h-20 w-full shrink-0 items-center justify-center overflow-hidden p-1.5">
                 {showThumb ? (
-                  <img
+                  <GridThumbnail
                     key={thumbKey}
-                    data-testid="explorer-thumb"
                     src={buildExplorerThumbUrl(meta.snapshot_id, thumbIdx)}
-                    alt=""
-                    loading="lazy"
-                    {...(ext === 'pdf' ? { fetchPriority: 'low' as const } : {})}
+                    low={ext === 'pdf'}
                     onError={() => setThumbFailed(previous => {
                       const next = new Set(previous);
                       if (next.size >= 200) next.delete(next.values().next().value!);
                       return next.add(thumbKey);
                     })}
-                    className="max-h-full max-w-full rounded object-contain shadow-sm"
                   />
                 ) : (
                   <span

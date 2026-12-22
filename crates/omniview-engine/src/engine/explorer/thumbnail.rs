@@ -3,7 +3,7 @@
 use super::super::OmniViewEngine;
 use super::filter::extension_of;
 use super::ExplorerIoGate;
-use omniview_core::{AppError, AssetPayload, CancelToken, ResourceKind};
+use omniview_core::{AppError, AssetPayload, ResourceKind};
 use std::io::Read;
 
 const THUMB_MAX_ORIGINAL_BYTES: u64 = 4 * 1024 * 1024;
@@ -212,7 +212,7 @@ impl OmniViewEngine {
         snapshot_id: u64,
         item_index: usize,
     ) -> Result<AssetPayload, AppError> {
-        let (dir_uri, item) = {
+        let (dir_uri, item, cancel) = {
             let snap_arc = {
                 let state = self.explorer.lock().unwrap_or_else(|p| p.into_inner());
                 state
@@ -226,64 +226,64 @@ impl OmniViewEngine {
                 .items
                 .get(item_index)
                 .ok_or_else(|| AppError::internal("explorer thumbnail out of range"))?;
-            (snap.uri.clone(), item.clone())
+            (snap.uri.clone(), item.clone(), snap.thumb_cancel.clone())
         };
         if item.kind != ResourceKind::File
-            || item.attrs.cloud_placeholder
-            || item.attrs.offline
-            || item.attrs.unknown
+            || item.attrs.blocks_auto_read()
+            || item.attrs.reparse
+            || item.is_link
         {
             return Err(AppError::unsupported_format());
         }
         let ext = extension_of(&item.name).to_ascii_lowercase();
-        let mime = thumb_mime(&ext).ok_or_else(AppError::unsupported_format)?;
+        thumb_mime(&ext).ok_or_else(AppError::unsupported_format)?;
+        let provider = self
+            .providers
+            .get_by_kind("image")
+            .ok_or_else(AppError::unsupported_format)?;
+        let _permit = ExplorerIoGate::acquire(&self.explorer_thumb_io, &cancel)?;
+        if cancel.is_cancelled() {
+            return Err(AppError::unsupported_format());
+        }
         let entry = self
             .vfs
             .lookup_child(&dir_uri, &item.name)?
             .ok_or_else(AppError::unsupported_format)?;
-        if entry.attrs.cloud_placeholder || entry.attrs.offline || entry.attrs.unknown {
+        if entry.kind != ResourceKind::File
+            || entry.attrs.blocks_auto_read()
+            || entry.attrs.reparse
+            || entry.is_link
+            || entry.size_bytes != item.size_bytes
+            || entry.modified_at != item.modified_at
+        {
             return Err(AppError::unsupported_format());
         }
-        // Dedicated thumbnail bulkhead so grid image bursts never starve
-        // directory scans or document workers.
-        let cancel = CancelToken::new();
-        let _permit = ExplorerIoGate::acquire(&self.explorer_thumb_io, &cancel)?;
         let handle = self.vfs.open_read(&entry.uri)?;
         let size = handle.size_bytes().or(item.size_bytes);
         let mut reader = handle.open_reader()?;
+        let mut bytes = Vec::new();
         if ext == "jpg" || ext == "jpeg" {
             // Read only 64 KiB first; extend up to 1 MiB only if APP1 spans further.
-            let mut head = Vec::with_capacity(THUMB_EXIF_INITIAL_BYTES);
-            read_up_to(&mut reader, &mut head, THUMB_EXIF_INITIAL_BYTES)?;
-            if head.len() == THUMB_EXIF_INITIAL_BYTES && jpeg_needs_more_exif_bytes(&head) {
-                read_up_to(&mut reader, &mut head, THUMB_EXIF_MAX_BYTES)?;
+            read_up_to(&mut reader, &mut bytes, THUMB_EXIF_INITIAL_BYTES)?;
+            if bytes.len() == THUMB_EXIF_INITIAL_BYTES && jpeg_needs_more_exif_bytes(&bytes) {
+                read_up_to(&mut reader, &mut bytes, THUMB_EXIF_MAX_BYTES)?;
             }
-            if let Some(thumb) = extract_exif_thumbnail(&head) {
-                return Ok(AssetPayload::from_vec(thumb, "image/jpeg"));
-            }
-            if size.is_some_and(|s| s <= THUMB_MAX_ORIGINAL_BYTES) {
-                let mut bytes = head;
-                reader
-                    .take((THUMB_MAX_ORIGINAL_BYTES + 1).saturating_sub(bytes.len() as u64))
-                    .read_to_end(&mut bytes)
-                    .map_err(|_| AppError::unsupported_format())?;
-                if bytes.len() as u64 <= THUMB_MAX_ORIGINAL_BYTES {
-                    return Ok(AssetPayload::from_vec(bytes, mime));
+            if let Some(thumb) = extract_exif_thumbnail(&bytes) {
+                if let Ok(result) = provider.thumbnail(&thumb, &cancel) {
+                    return Ok(result);
                 }
             }
+        }
+        if cancel.is_cancelled() || size.is_some_and(|s| s > THUMB_MAX_ORIGINAL_BYTES) {
             return Err(AppError::unsupported_format());
         }
-        if size.is_some_and(|s| s > THUMB_MAX_ORIGINAL_BYTES) {
-            return Err(AppError::unsupported_format());
-        }
-        let mut bytes = Vec::new();
         reader
-            .take(THUMB_MAX_ORIGINAL_BYTES + 1)
+            .take(THUMB_MAX_ORIGINAL_BYTES + 1 - bytes.len() as u64)
             .read_to_end(&mut bytes)
             .map_err(|_| AppError::unsupported_format())?;
         if bytes.is_empty() || bytes.len() as u64 > THUMB_MAX_ORIGINAL_BYTES {
             return Err(AppError::unsupported_format());
         }
-        Ok(AssetPayload::from_vec(bytes, mime))
+        provider.thumbnail(&bytes, &cancel)
     }
 }

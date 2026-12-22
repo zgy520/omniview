@@ -444,6 +444,10 @@ pub trait DocumentProvider: Send + Sync {
     fn match_extension(&self, _ext: &str) -> Option<String> { None }
     fn sniff_heuristic(&self, _header: &[u8], _ext: Option<&str>) -> Option<String> { None }
     fn open(&self, req: &OpenRequest<'_>) -> Result<Arc<dyn DocumentSession>, AppError>;
+    /// EXP-28：可选无会话缩略图。只处理引擎已核验并限长的编码字节，默认不支持。
+    fn thumbnail(&self, _bytes: &[u8], _cancel: &CancelToken) -> Result<AssetPayload, AppError> {
+        Err(AppError::unsupported_format())
+    }
     /// Provider 级动作（经 `provider_invoke` 分发），默认返回 unsupported_action
     fn invoke_provider(&self, action: &str, _payload: serde_json::Value, _ctx: &ProviderInvokeContext)
         -> Result<serde_json::Value, AppError> { Err(AppError::unsupported_action(self.viewer_kind(), action)) }
@@ -634,6 +638,7 @@ pub struct AppError {
     - `pdf.prefetch_pages` 接受 `{ page_indices, scale, rotation_deg?, lossless? }`（`rotation_deg` 默认 `0`，`lossless` 默认 `false`），经引擎共享 `WorkScheduler` 的 `WorkPriority::Prefetch` 队列派发（切走标签随 `Prefetch` 单层清理自动出队，存在高优可见页时让行；清理按任务提交时的优先级匹配，防饥饿老化只移动任务所在队列而不改变其归属，因此老化进 `Prefetch` 队列的 `Background` 哈希/索引不会被这次清理带走）；前台快滚临时低清占位（`RenderPriority::Low` 且 `scale <= 0.55`）仅单飞去重而不写入 64 MiB 高清渲染缓存。引擎共享 `WorkScheduler` 当前覆盖：文本视口/后台稀疏索引、文本洞察过滤、图片邻图预取、PDF 邻页预取与引擎后台 `BLAKE3` 哈希（`WorkPriority::FirstPaint` 与 `MemoryPressure::Moderate` 当前为预留分级；EPUB/Office 预取在前端轻量控频）。
     - `provider_invoke(viewer_kind, action, payload, request_id)`：透传至 `DocumentProvider::invoke_provider`，承载不绑定已打开文档的动作（如 `image.prefetch`）。
     - `explorer_search_start({rootUri, query, filterKind?, showHidden?})`：与当前目录使用同一编译筛选器，缺省 `all` 和显示隐藏项；隐藏关闭时不进入隐藏目录。允许仅按类型查找，不允许无条件递归。更换范围、条件、关闭或撤权时取消原作业。`step` / `cancel` 按 `searchId` 操作。
+    - `explorer-thumb/{snapshot_id}/{item_index}`：快照约束、复核文件属性、限长和并发归引擎。图片缩略图优先使用内嵌 EXIF，Provider 按像素与内存限额解码、输出长边 ≤256 px 的静态图片；失败回退图标，不建立文档会话，协议不承载文件路径。
     - **同目录图片顺序 `image.sibling_window`**：目录内全部受支持图片的顺序由引擎保存，调用方只持有其中一个窗口。输入 `sort`（`name` / `mtime_desc` / `size_desc`，缺省 `name`）、`locale`（BCP 47，只含字母、数字和 `-`，最长 64 字节，否则拒绝；缺省用内置回退）、`center`（可选，全序中的位置；超出末尾按末尾处理）、`radius`（每侧条数，上限 200）、`held`（可选，调用方持有的窗口 `{ version, start, count }`）与 `refresh`（缺省 `false`，为 `true` 时无条件重新扫描目录）。返回 `version`、窗口在全序中的 `start` 与 `count`、全序总数 `total`、当前图片的位置 `current`（仅按内容识别为图片、扩展名不受支持的文档为 `null`）、`unchanged`、`items`、`scan_truncated` 与 `collation`（`platform` / `fallback`）。
       - **次序**：`name` 按 `CollationService` 给出的排序键；`mtime_desc` / `size_desc` 按数值从大到小，没有该值的图片排最后，相同时按名称次序。排序器排不出某个文件名的键时，整个目录改用内置回退并标 `fallback`，不混用两种规则。
       - **窗口**：不带 `center` 时窗口跟随当前图片——以它为中心；但调用方持有同一顺序的窗口、且当前图片距窗口两端都不少于 `radius / 4`（位于全序首尾的一端不计）时保留该窗口。答案就是所持窗口时 `unchanged` 为 `true`、`items` 为空。`version` 标识一个顺序：换排序方式、换语言或目录内容变化都会得到新的 `version`。窗口内每个位置都有条目；数据源给不出 URI 的子项从列表中剔除后重新取窗。当前图片按打开它时的 URI 列出。

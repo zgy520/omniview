@@ -23,6 +23,7 @@ use std::sync::{Arc, Mutex};
 const VOLUMES_URI: &str = "disk://volumes/";
 
 pub(super) struct Snapshot {
+    pub(super) thumb_cancel: CancelToken,
     pub(super) uri: ResourceUri,
     pub(super) view_id: String,
     pub(super) generation: u64,
@@ -57,6 +58,12 @@ pub(super) struct Snapshot {
 enum DirectoryBaseline {
     Directory(ResourceUri, Option<i64>),
     Volumes(u64),
+}
+
+impl Drop for Snapshot {
+    fn drop(&mut self) {
+        self.thumb_cancel.cancel();
+    }
 }
 
 impl Snapshot {
@@ -371,6 +378,7 @@ impl OmniViewEngine {
             (None, Vec::new(), order, ExplorerSortState::Temporary)
         };
         Snapshot {
+            thumb_cancel: CancelToken::new(),
             uri,
             view_id,
             generation,

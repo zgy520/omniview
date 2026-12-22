@@ -434,6 +434,11 @@ pub trait DocumentProvider: Send + Sync {
         None
     }
     fn open(&self, req: &OpenRequest<'_>) -> Result<Arc<dyn DocumentSession>, AppError>;
+    /// Optional stateless thumbnail of a bounded encoded input. No document
+    /// session or history entry; unsupported providers fall back to an icon.
+    fn thumbnail(&self, _bytes: &[u8], _cancel: &CancelToken) -> Result<AssetPayload, AppError> {
+        Err(AppError::unsupported_format())
+    }
     fn invoke_provider(
         &self,
         action: &str,

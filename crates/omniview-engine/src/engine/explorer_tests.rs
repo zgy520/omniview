@@ -1062,6 +1062,36 @@ fn natural_sort_orders_numeric_runs() {
 
 #[test]
 fn exp13_thumbnail_route_snapshot_constrained_and_exif_first() {
+    // The kernel test inspects exactly what the image provider receives. Real
+    // decoding and dimension bounds are covered by viewer-image and the E2E grid.
+    struct ThumbProbe;
+    impl omniview_core::DocumentProvider for ThumbProbe {
+        fn id(&self) -> &'static str {
+            "test.thumb"
+        }
+        fn viewer_kind(&self) -> &'static str {
+            "image"
+        }
+        fn open(
+            &self,
+            _: &omniview_core::OpenRequest<'_>,
+        ) -> Result<Arc<dyn omniview_core::DocumentSession>, AppError> {
+            panic!("a thumbnail must not open a document")
+        }
+        fn thumbnail(
+            &self,
+            bytes: &[u8],
+            cancel: &CancelToken,
+        ) -> Result<omniview_core::AssetPayload, AppError> {
+            assert!(!cancel.is_cancelled());
+            let mime = if bytes.starts_with(b"\xff\xd8") {
+                "image/jpeg"
+            } else {
+                "image/png"
+            };
+            Ok(omniview_core::AssetPayload::from_vec(bytes.to_vec(), mime))
+        }
+    }
     // Route is opaque: snapshot id + view index, never a file URI/doc_id.
     assert_eq!(
         parse_explorer_thumb_route("/explorer-thumb/7/3"),
@@ -1107,7 +1137,15 @@ fn exp13_thumbnail_route_snapshot_constrained_and_exif_first() {
     fs::write(dir.join("b.txt"), b"text").unwrap();
     fs::write(dir.join("c.pdf"), b"%PDF-fake").unwrap();
     fs::write(dir.join("d.jpg"), &jpeg).unwrap();
-    let engine = make_engine(&root, None);
+    let host = Arc::new(ExplorerHost {
+        root: root.clone(),
+        slow: None,
+        big: None,
+    });
+    let engine = OmniViewEngine::builder(host, Arc::new(NullSink))
+        .unwrap()
+        .register_provider(Arc::new(ThumbProbe))
+        .build();
     let dir_uri = uri_from_local_path(&dir).unwrap();
     let meta = engine
         .explorer_snapshot_open_args(open_args(dir_uri.as_str(), "view-thumb", 1313, None))

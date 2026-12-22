@@ -223,7 +223,7 @@ function mockDirs(dirs: Record<string, string[]>) {
       uri: null,
       kind: name.endsWith('/') ? ('directory' as const) : ('file' as const),
       is_link: false, size_bytes: name.endsWith('/') ? null : 10,
-      modified_at: null, attrs: colAttrs,
+      modified_at: null, attrs: name === 'cloud.png' ? { ...colAttrs, cloud_placeholder: true } : colAttrs,
     }));
     return {
       snapshot_id: id, offset, total_known: (dirs[uri] ?? []).length,
@@ -407,11 +407,8 @@ describe('EXP-13 grid and thumbnails', () => {
 
   it('grid shows opaque thumbs, cloud placeholder never requests, error falls back', async () => {
     mockDirs({
-      'file:///pics/': ['a.png', 'b.pdf', 'c.txt', 'sub/'],
+      'file:///pics/': ['a.png', 'b.pdf', 'c.txt', 'sub/', 'cloud.png'],
     });
-    // Mark a.png as cloud placeholder via window override is complex;
-    // instead verify route shape + fallback behaviour here, cloud
-    // refusal is covered engine-side (attrs check).
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
     render(
       <I18nextProvider i18n={i18n}>
@@ -428,6 +425,7 @@ describe('EXP-13 grid and thumbnails', () => {
     const thumbs = await screen.findAllByTestId('explorer-thumb');
     // png + pdf attempt thumbnails; txt and folder use format icons.
     expect(thumbs).toHaveLength(2);
+    expect(screen.getByText('cloud.png').closest('[role=option]')?.querySelector('img')).toBeNull();
     for (const img of thumbs) {
       const src = img.getAttribute('src') ?? '';
       expect(src).toContain('/explorer-thumb/');
@@ -442,6 +440,24 @@ describe('EXP-13 grid and thumbnails', () => {
     fireEvent.click(screen.getByTestId('explorer-view-list'));
     expect(await screen.findByTestId('explorer-list')).toBeTruthy();
     expect(screen.getAllByText('a.png').length).toBeGreaterThan(0);
+  });
+
+  it('limits thumbnail requests, advances on load/error and drops queued cards on unmount', async () => {
+    mockDirs({ 'file:///pics/': Array.from({ length: 15 }, (_, i) => `${i}.png`) });
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    render(<I18nextProvider i18n={i18n}><ExplorerView viewId="grid-queue" uri="file:///pics/"
+      locale="en" onNavigate={vi.fn()} onOpenDocument={vi.fn()} /></I18nextProvider>);
+    await screen.findAllByTestId('explorer-item');
+    fireEvent.click(screen.getByTestId('explorer-view-grid'));
+    const first = await screen.findAllByTestId('explorer-thumb');
+    expect(first).toHaveLength(4);
+    fireEvent.load(first[0]);
+    expect(screen.getAllByTestId('explorer-thumb')).toHaveLength(5);
+    fireEvent.error(first[1]);
+    expect(screen.getAllByTestId('explorer-thumb')).toHaveLength(5);
+    fireEvent.click(screen.getByTestId('explorer-view-list'));
+    fireEvent.click(screen.getByTestId('explorer-view-grid'));
+    expect(await screen.findAllByTestId('explorer-thumb')).toHaveLength(4);
   });
 });
 
