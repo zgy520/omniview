@@ -2118,7 +2118,7 @@ mod tests {
         let mut lines = 0u64;
         let mut errors = 0u64;
         while raw.len() <= 17 * 1024 * 1024 {
-            if lines % 10 == 0 {
+            if lines.is_multiple_of(10) {
                 raw.extend_from_slice(b"2026-12-04T10:00:00Z ERROR boom padding padding\n");
                 errors += 1;
             } else {
