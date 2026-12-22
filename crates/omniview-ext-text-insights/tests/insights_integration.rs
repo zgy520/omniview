@@ -196,6 +196,34 @@ fn base_text_viewer_works_without_insights_and_rejects_insights_actions() {
     assert_eq!(err.code, ErrorCode::UnsupportedFormat);
 }
 
+#[test]
+fn invoking_insights_does_not_retain_closed_viewer() {
+    let uri = ResourceUri::parse("file:///release.log").unwrap();
+    let test = InsightsTestSession::open(
+        Arc::new(MemHandle {
+            uri: uri.clone(),
+            data: Arc::new(b"INFO boot\n".to_vec()),
+        }),
+        "log",
+    )
+    .unwrap();
+    let viewer = Arc::downgrade(&test.session);
+    let extension = Arc::downgrade(&test.insights);
+    let ctx = InvokeContext {
+        doc_id: 1,
+        doc_uri: &uri,
+        request_id: 1,
+        cancel: CancelToken::new(),
+        sink: Arc::new(SinkCollector(Mutex::new(Vec::new()))),
+    };
+    Arc::clone(&test.session)
+        .invoke("text.filter_status", serde_json::Value::Null, &ctx)
+        .unwrap();
+    drop(test);
+    assert!(viewer.upgrade().is_none());
+    assert!(extension.upgrade().is_none());
+}
+
 struct MemHandle {
     uri: ResourceUri,
     data: Arc<Vec<u8>>,
@@ -217,6 +245,153 @@ impl ResourceHandle for MemHandle {
     fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
         Ok(Box::new(Cursor::new(Arc::clone(&self.data).to_vec())))
     }
+}
+
+// Pause exactly one reader after it snapshots the old bytes. Other readers
+// (including the Tail poll) observe the updated file without timing sleeps.
+struct SnapshotLog {
+    uri: ResourceUri,
+    data: Mutex<(Vec<u8>, u128)>,
+    after_open: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+impl ResourceHandle for SnapshotLog {
+    fn uri(&self) -> &ResourceUri {
+        &self.uri
+    }
+    fn try_local_path(&self) -> Option<&Path> {
+        None
+    }
+    fn size_bytes(&self) -> Option<u64> {
+        Some(self.data.lock().unwrap().0.len() as u64)
+    }
+    fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+        Ok(Box::new(Cursor::new(self.data.lock().unwrap().0.clone())))
+    }
+    fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+        let snapshot = self.data.lock().unwrap().0.clone();
+        let hook = self.after_open.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook();
+        }
+        Ok(Box::new(Cursor::new(snapshot)))
+    }
+    fn live_stat(&self) -> Result<Option<LiveResourceStat>, AppError> {
+        let data = self.data.lock().unwrap();
+        Ok(Some(LiveResourceStat {
+            size_bytes: data.0.len() as u64,
+            modified_unix_nanos: Some(data.1),
+            created_unix_nanos: None,
+        }))
+    }
+}
+
+#[test]
+fn append_between_filter_read_and_eof_commit_replays_split_last_line() {
+    let mut data = b"ERROR test\n".repeat(120);
+    data.extend(b"INFO 0123456789012345678901234\n".repeat(135300));
+    assert!(data.len() >= 4 * 1024 * 1024 && data.len() - 120 * 11 < 4 * 1024 * 1024);
+    data.extend_from_slice(b"ERR");
+    let log = Arc::new(SnapshotLog {
+        uri: ResourceUri::parse("file:///race.log").unwrap(),
+        data: Mutex::new((data, 1)),
+        after_open: Mutex::new(None),
+    });
+    let session = InsightsTestSession::open(log.clone(), "log").unwrap();
+    let cancel = CancelToken::new();
+    session.complete_background_index(&cancel).unwrap();
+    let (_, job) = session
+        .start_filter_progressive(
+            TextFilterQuery {
+                include: "ERROR".into(),
+                ..Default::default()
+            },
+            &cancel,
+        )
+        .unwrap();
+    let viewer = session.session.clone();
+    let writer = log.clone();
+    *log.after_open.lock().unwrap() = Some(Box::new(move || {
+        writer
+            .data
+            .lock()
+            .unwrap()
+            .0
+            .extend_from_slice(b"OR joined\nERROR new\n");
+        assert_eq!(viewer.poll_tail().unwrap().kind, TailPollKind::Appended);
+    }));
+    session
+        .run_progressive_filter_job(job.unwrap(), &cancel)
+        .unwrap();
+    let status = session.filter_status();
+    assert!(!status.scanning);
+    assert_eq!(status.matched_lines, 122);
+    assert_eq!(status.scanned_lines, 135422);
+    assert_eq!(
+        session.read_filtered_viewport(120, 2, 0, 80).unwrap().lines[0].text,
+        "ERROR joined"
+    );
+}
+
+#[test]
+fn histogram_waiter_cancels_and_old_scan_cannot_cache_across_rotation() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let row = |level: &str| format!("2026-12-13T10:00:00Z {level} {}\n", "x".repeat(1024));
+    let data = row("ERROR").repeat(4100).into_bytes();
+    let log = Arc::new(SnapshotLog {
+        uri: ResourceUri::parse("file:///histogram.log").unwrap(),
+        data: Mutex::new((data, 1)),
+        after_open: Mutex::new(None),
+    });
+    let session = InsightsTestSession::open(log.clone(), "log").unwrap();
+    session
+        .complete_background_index(&CancelToken::new())
+        .unwrap();
+    let (opened, ready) = mpsc::channel();
+    let (resume, blocked) = mpsc::channel();
+    *log.after_open.lock().unwrap() = Some(Box::new(move || {
+        opened.send(()).unwrap();
+        blocked.recv_timeout(Duration::from_secs(10)).unwrap();
+    }));
+    std::thread::scope(|scope| {
+        let leader = scope.spawn(|| {
+            session
+                .compute_time_histogram(10, &CancelToken::new())
+                .unwrap()
+        });
+        ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        let (send, receive) = mpsc::channel();
+        let cancel = CancelToken::new();
+        let token = cancel.clone();
+        let viewer = &session;
+        scope.spawn(move || {
+            send.send(viewer.compute_time_histogram(10, &token).unwrap())
+                .unwrap()
+        });
+        assert!(receive.recv_timeout(Duration::from_millis(50)).is_err());
+        cancel.cancel();
+        let waiting = receive.recv_timeout(Duration::from_secs(2));
+        *log.data.lock().unwrap() = (row("INFO ").repeat(4100).into_bytes(), 2);
+        assert_eq!(session.poll_tail().unwrap().kind, TailPollKind::Rotated);
+        session
+            .complete_background_index(&CancelToken::new())
+            .unwrap();
+        let current = session
+            .compute_time_histogram(10, &CancelToken::new())
+            .unwrap();
+        resume.send(()).unwrap();
+        assert!(waiting.unwrap().partial);
+        assert!(leader.join().unwrap().partial);
+        assert_eq!(current.total_matched, 4100);
+        assert_eq!(current.total_errors, 0);
+        assert_eq!(
+            session
+                .compute_time_histogram(10, &CancelToken::new())
+                .unwrap(),
+            current
+        );
+    });
 }
 
 struct DynamicFileHandle {

@@ -1060,7 +1060,7 @@ struct HistogramSample {
     level: LogLevel,
 }
 
-fn empty_histogram(sampled: bool, filtered: bool) -> TextTimeHistogramResponse {
+pub(crate) fn empty_histogram(sampled: bool, filtered: bool) -> TextTimeHistogramResponse {
     TextTimeHistogramResponse {
         has_timestamps: false,
         min_ms: None,

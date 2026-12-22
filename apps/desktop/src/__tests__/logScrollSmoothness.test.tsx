@@ -32,7 +32,7 @@ const logTab: DocOpenResponse = {
 
 const TOTAL = 100_000;
 
-async function renderBigLog() {
+async function renderBigLog(total = TOTAL) {
   const i18n = await initI18nWithManifest(undefined, undefined, 'en');
   vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
   vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
@@ -40,7 +40,7 @@ async function renderBigLog() {
     encoding: 'UTF-8',
     detected_encoding: 'UTF-8',
     supported_encodings: ['UTF-8'],
-    total_lines: TOTAL,
+    total_lines: total,
     indexing_complete: true,
     is_markdown: false,
     is_csv: false,
@@ -50,10 +50,10 @@ async function renderBigLog() {
     .spyOn(engineClient, 'textReadViewport')
     .mockImplementation(async (_doc, start, count) => ({
       start_line: start,
-      total_lines: TOTAL,
+      total_lines: total,
       indexing_complete: true,
       lines: Array.from(
-        { length: Math.min(count, Math.max(0, TOTAL - start)) },
+        { length: Math.min(count, Math.max(0, total - start)) },
         (_, i) => ({
           line_number: start + i,
           byte_offset: (start + i) * 32,
@@ -78,6 +78,36 @@ describe('LOG-10 scroll smoothness', () => {
     useAppStore.setState({ tabs: [], activeDocId: null, viewerStates: {} });
   });
 
+  it('keeps Home visible when an older End read resolves after a cache hit', async () => {
+    const spy = await renderBigLog();
+    const read = spy.getMockImplementation()!;
+    let release!: () => void;
+    spy.mockImplementationOnce((...args) => new Promise((resolve) => {
+      release = () => resolve(read(...args));
+    }));
+    fireEvent.keyDown(window, { ctrlKey: true, key: 'End' });
+    fireEvent.keyDown(window, { ctrlKey: true, key: 'Home' });
+    await act(async () => release());
+    expect(screen.getByTestId('log-line-0')).toBeVisible();
+    expect(screen.queryByTestId('log-line-99999')).toBeNull();
+  });
+
+  it.each(['appended', 'rotated'] as const)('refreshes an unchanged row count on Tail %s', async (kind) => {
+    const spy = await renderBigLog(6);
+    const read = spy.getMockImplementation()!;
+    vi.spyOn(engineClient, 'textPollTail').mockImplementation(async () => {
+      spy.mockImplementation(async (...args) => {
+        const resp = await read(...args);
+        resp.lines[resp.lines.length - 1].text = 'ERROR updated';
+        return resp;
+      });
+      return { kind, total_lines: 6, added_lines: kind === 'rotated' ? 6 : 0,
+        file_size: kind === 'rotated' ? 3_200_000 : 3_200_005, filtered_total_lines: null, indexing_complete: true };
+    });
+    fireEvent.click(screen.getByTestId('tail-toggle-btn'));
+    expect(await screen.findByText('ERROR updated')).toBeVisible();
+  });
+
   it('scrolls 100 lines with single-digit viewport IPC calls', async () => {
     const viewportSpy = await renderBigLog();
     viewportSpy.mockClear();
@@ -89,6 +119,7 @@ describe('LOG-10 scroll smoothness', () => {
     // The window cache slices locally; only runway prefetches hit IPC.
     // Before LOG-10 this was ~100 calls.
     expect(viewportSpy.mock.calls.length).toBeLessThanOrEqual(5);
+    expect(viewportSpy.mock.calls[0][1]).toBe(60);
     expect(await screen.findByTestId('log-line-100')).toBeInTheDocument();
   });
 

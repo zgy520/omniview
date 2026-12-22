@@ -16,6 +16,9 @@ export interface TextBookmarksActions {
 
 export interface UseTextBookmarksExportParams {
   docId: number;
+  contentEpochRef: React.RefObject<string>;
+  filterRequestRef: React.RefObject<number>;
+  filterSnapshot: symbol;
   title: string;
   activeDocIdRef: React.RefObject<number>;
   isFilterActive: boolean;
@@ -34,6 +37,9 @@ export interface UseTextBookmarksExportParams {
 
 export function useTextBookmarksExport({
   docId,
+  contentEpochRef,
+  filterRequestRef,
+  filterSnapshot,
   title,
   activeDocIdRef,
   isFilterActive,
@@ -68,6 +74,8 @@ export function useTextBookmarksExport({
   // LOG-12: only the latest export/copy may write the clipboard or report
   // status; a superseded or cross-document result is discarded.
   const exportSeqRef = useRef<number>(0);
+  const filterSnapshotRef = useRef(filterSnapshot);
+  filterSnapshotRef.current = filterSnapshot;
 
   const enqueueBookmarkOp = useCallback(
     (task: () => Promise<void>, rollback?: () => void) => {
@@ -381,9 +389,14 @@ export function useTextBookmarksExport({
   async function handleCopyExcerpt(req: ExcerptExportRequest) {
     const seq = ++exportSeqRef.current;
     const generation = bookmarkGenerationRef.current;
-    const bookmarkSignature = bookmarksRef.current
-      .map((b) => `${b.lineNumber}:${b.note ?? ''}`)
-      .join('|');
+    const content = contentEpochRef.current;
+    const filterRequest = filterRequestRef.current;
+    const bookmarkSet = bookmarksRef.current;
+    const isCurrent = () => seq === exportSeqRef.current &&
+      generation === bookmarkGenerationRef.current && activeDocIdRef.current === docId &&
+      content === contentEpochRef.current && (req.source === 'filtered'
+        ? filterRequest === filterRequestRef.current && filterSnapshot === filterSnapshotRef.current
+        : bookmarkSet === bookmarksRef.current);
     setExportStatusMsg(null);
     try {
       const { bmLines, options } = buildExcerptRequestPayload(req);
@@ -395,22 +408,13 @@ export function useTextBookmarksExport({
         10000,
         options,
       );
-      // Document, bookmark set, or a newer export superseded this one:
-      // never write the stale excerpt to the clipboard.
-      if (
-        seq !== exportSeqRef.current ||
-        generation !== bookmarkGenerationRef.current ||
-        activeDocIdRef.current !== docId ||
-        bookmarksRef.current.map((b) => `${b.lineNumber}:${b.note ?? ''}`).join('|') !==
-          bookmarkSignature
-      ) {
-        return;
-      }
+      if (!isCurrent()) return;
       if (res.line_count === 0) {
         setExportStatusMsg(t('text_viewer.export_no_lines'));
         return;
       }
       await navigator.clipboard?.writeText(res.content);
+      if (!isCurrent()) return;
       const baseMsg = t('text_viewer.export_copied_status', {
         lines: res.line_count,
         redacted: res.redacted_count,
@@ -423,7 +427,7 @@ export function useTextBookmarksExport({
         `${baseMsg}${res.truncated ? ` ${t('text_viewer.export_truncated_hint')}` : ''}${partialHint}`,
       );
     } catch (err) {
-      if (seq !== exportSeqRef.current || activeDocIdRef.current !== docId) return;
+      if (!isCurrent()) return;
       if (isAppError(err)) {
         const normalized = normalizeAppError(err);
         setExportStatusMsg(

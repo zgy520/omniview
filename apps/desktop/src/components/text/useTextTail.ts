@@ -33,7 +33,6 @@ export interface UseTextTailParams {
   activeRowCount: number;
   totalLines: number;
   visibleRows: number;
-  visibleRowsRef: React.RefObject<number>;
   isFilterActive: boolean;
   filterSummary: TextFilterSummary | null;
   needsScrollSyncRef: React.MutableRefObject<boolean>;
@@ -51,7 +50,6 @@ export function useTextTail({
   activeRowCount,
   totalLines,
   visibleRows,
-  visibleRowsRef,
   isFilterActive,
   filterSummary,
   needsScrollSyncRef,
@@ -91,6 +89,7 @@ export function useTextTail({
     let unflushed = 0;
     let sinceFlush = 0;
     const flush = () => {
+      if (pausedRange.current !== range) return;
       if (unflushed > 0) {
         const delta = unflushed;
         unflushed = 0;
@@ -237,21 +236,13 @@ export function useTextTail({
         : t('text_viewer.tail_rotated_notice'));
       resetCounts();
       actionsRef.current.scrollToTailEnd(rowCount);
-      const start = Math.max(0, rowCount - visibleRowsRef.current);
-      if (isFilterActive) void actionsRef.current.loadFilteredViewport(start, 0);
-      else void actionsRef.current.loadViewport(start, 0);
       return;
     }
 
     if (tailPaused || window.getSelection()?.toString().trim()) return;
 
+    // Let the viewport effect read after React commits the new size/epoch.
     actionsRef.current.scrollToTailEnd(rowCount);
-    const nextStart = Math.max(0, rowCount - visibleRowsRef.current);
-    if (isFilterActive) {
-      void actionsRef.current.loadFilteredViewport(nextStart, 0);
-    } else {
-      void actionsRef.current.loadViewport(nextStart, 0);
-    }
   });
 
   const handlePollError = useEffectEvent((polledDocId: number) => {

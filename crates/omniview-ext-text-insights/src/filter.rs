@@ -5,8 +5,8 @@ use omniview_viewer_text::encoding::{
 };
 use omniview_viewer_text::index::is_utf16_encoding;
 use omniview_viewer_text::matcher::{
-    find_ascii_ci_ranges_limited, fold_pattern, raw_ascii_needle_may_match, text_has_fold_to_ascii,
-    FoldedText,
+    fold_pattern, literal_hits, merge_hit_streams, raw_ascii_needle_may_match,
+    text_has_fold_to_ascii, FoldedText, HitStream,
 };
 pub use omniview_viewer_text::FilterCombineMode;
 use regex::{Regex, RegexBuilder};
@@ -483,93 +483,20 @@ impl PatternMatcher {
         }
     }
 
-    /// Enumerates at most `limit` ranges; flag reports one more match
-    /// beyond the limit (LOG-13 quota at enumeration time).
-    pub fn find_all_byte_ranges_limited(
-        &self,
-        text: &str,
-        text_lower: Option<&FoldedText>,
-        case_sensitive: bool,
-        limit: usize,
-    ) -> (Vec<(usize, usize)>, bool) {
-        let mut ranges = Vec::new();
-        let mut overflow = false;
+    fn hits<'a>(&'a self, text: &'a str, folded: Option<&'a FoldedText>) -> HitStream<'a> {
         match self {
-            Self::None | Self::JsonField(..) | Self::LogfmtField(..) | Self::Correlation(..) => {}
-            Self::Literal {
-                raw,
-                lower,
-                ascii_lower,
-                finder,
-            } => {
-                if case_sensitive {
-                    if let Some(f) = finder {
-                        let bytes = text.as_bytes();
-                        let mut from = 0;
-                        while from < bytes.len() {
-                            let Some(pos) = f.find(&bytes[from..]) else {
-                                break;
-                            };
-                            if ranges.len() >= limit {
-                                overflow = true;
-                                break;
-                            }
-                            let start = from + pos;
-                            let end = start + raw.len();
-                            ranges.push((start, end));
-                            from = end.max(start + 1);
-                        }
-                    } else {
-                        let mut from = 0;
-                        while let Some(pos) = text[from..].find(raw.as_str()) {
-                            if ranges.len() >= limit {
-                                overflow = true;
-                                break;
-                            }
-                            let start = from + pos;
-                            let end = start + raw.len();
-                            ranges.push((start, end));
-                            from = end.max(start + 1);
-                        }
-                    }
-                } else if let Some(needle) = ascii_lower
-                    .as_ref()
-                    .filter(|_| !text_has_fold_to_ascii(text))
-                {
-                    let (found, over) = find_ascii_ci_ranges_limited(text, needle, limit);
-                    ranges = found;
-                    overflow = over;
-                } else if text.is_ascii() && lower.is_ascii() {
-                    let hay = text.to_ascii_lowercase();
-                    let mut from = 0;
-                    while let Some(pos) = hay[from..].find(lower.as_str()) {
-                        let start = from + pos;
-                        let end = start + lower.len();
-                        ranges.push((start, end));
-                        from = end.max(start + 1);
-                    }
-                } else {
-                    let (found, over) = match text_lower {
-                        Some(folded) => folded.find_ranges_limited(lower, limit),
-                        None => FoldedText::new(text).find_ranges_limited(lower, limit),
-                    };
-                    ranges = found;
-                    overflow = over;
-                }
+            Self::None | Self::JsonField(..) | Self::LogfmtField(..) | Self::Correlation(..) => {
+                Box::new(std::iter::empty())
             }
-            Self::Regex(re) => {
-                for m in re.find_iter(text) {
-                    if m.end() > m.start() {
-                        if ranges.len() >= limit {
-                            overflow = true;
-                            break;
-                        }
-                        ranges.push((m.start(), m.end()));
-                    }
-                }
+            Self::Literal { finder, lower, .. } => {
+                literal_hits(text, folded, finder.as_deref(), lower)
             }
+            Self::Regex(re) => Box::new(
+                re.find_iter(text)
+                    .filter(|m| !m.is_empty())
+                    .map(|m| (m.start(), m.end())),
+            ),
         }
-        (ranges, overflow)
     }
 }
 
@@ -953,39 +880,13 @@ impl CompiledFilter {
         } else {
             None
         };
-        let mut ranges = Vec::new();
-        let mut overflow = false;
-        for inc in &self.includes {
-            let (found, over) = inc.find_all_byte_ranges_limited(
-                line,
-                lower.as_ref(),
-                self.case_sensitive,
-                limit.saturating_add(1),
-            );
-            ranges.extend(found);
-            overflow = overflow || over;
-        }
-        if ranges.len() > 1 {
-            ranges.sort_by_key(|&(start, end)| (start, std::cmp::Reverse(end)));
-            let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len().min(limit));
-            let mut tail = 0usize;
-            for (start, end) in ranges {
-                if start >= tail && end > start {
-                    if merged.len() >= limit {
-                        overflow = true;
-                        break;
-                    }
-                    merged.push((start, end));
-                    tail = end;
-                }
-            }
-            return (merged, overflow);
-        }
-        if ranges.len() > limit {
-            ranges.truncate(limit);
-            overflow = true;
-        }
-        (ranges, overflow)
+        merge_hit_streams(
+            self.includes
+                .iter()
+                .map(|term| term.hits(line, lower.as_ref())),
+            &mut [],
+            limit,
+        )
     }
 }
 
@@ -2372,6 +2273,21 @@ mod tests {
         assert!(!m.line_matches(r#"msg=ok traceId="a.1""#).0);
         assert!(m.line_matches("msg=done traceId=a21").0);
         assert!(m.line_matches("msg=done traceId=a.12").0);
+    }
+
+    #[test]
+    fn filter_hit_budget_counts_only_disjoint_ranges() {
+        let compiled = CompiledFilter::compile(&TextFilterQuery {
+            include: "a".into(),
+            include_terms: vec!["aaaa".into()],
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            compiled.find_line_hits_limited("AAAAaaaaa", 3),
+            (vec![(0, 4), (4, 8), (8, 9)], false)
+        );
+        assert!(compiled.find_line_hits_limited("AAAAaaaaa", 2).1);
     }
 
     #[test]

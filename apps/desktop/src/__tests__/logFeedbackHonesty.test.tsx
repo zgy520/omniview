@@ -241,6 +241,40 @@ describe('LOG-15 feedback honesty', () => {
     vi.useRealTimers();
   });
 
+  it('does not flush a previous pause into the next error count', async () => {
+    let total = TOTAL;
+    let release!: () => void;
+    const { pollSpy } = await renderLog({
+      pollImpl: async () => {
+        const added = total === TOTAL ? 1025 : 1;
+        total += added;
+        return { kind: 'appended', total_lines: total, added_lines: added,
+          file_size: total * 64, filtered_total_lines: null, indexing_complete: true };
+      },
+      viewportImpl: async (start, count) => {
+        if (start === TOTAL + 1024 && count === 1) {
+          await new Promise<void>((resolve) => { release = resolve; });
+        }
+        return { start_line: start, total_lines: total, indexing_complete: true,
+          lines: Array.from({ length: Math.min(count, total - start) }, (_, i) => slice(start + i)) };
+      },
+    });
+    vi.useFakeTimers();
+    const pause = () => {
+      fireEvent.click(screen.getByTestId('tail-toggle-btn'));
+      fireEvent.keyDown(window, { key: 'ArrowUp' });
+    };
+    pause();
+    await act(async () => { await vi.advanceTimersByTimeAsync(260); });
+    expect(release).toBeDefined();
+    fireEvent.click(screen.getByTestId('tail-toggle-btn'));
+    pause();
+    await act(async () => { await vi.advanceTimersByTimeAsync(260); });
+    expect(pollSpy).toHaveBeenCalledTimes(2);
+    await act(async () => release());
+    expect(screen.getByTestId('tail-paused-banner')).toHaveTextContent(/· 0 ERROR/);
+  });
+
   it('paused error counting uses large chunks and stops at the budget with a lower bound', async () => {
     let polls = 0;
     const { viewportSpy } = await renderLog({

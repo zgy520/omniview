@@ -209,6 +209,30 @@ describe('LOG-11 position anchor round trips', () => {
     vi.useRealTimers();
   });
 
+  it('keeps the cached filtered row when a late End read resolves', async () => {
+    await renderAnchorLog();
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    fireEvent.click(await screen.findByTestId('level-facet-info'));
+    await screen.findByTestId('filter-match-count');
+    await scrollDown(1);
+    await waitFor(() => expect(screen.queryByTestId('log-line-1')).toBeNull());
+    expect(screen.getByTestId('log-line-2')).toBeVisible();
+    const spy = vi.mocked(engineClient.textReadFilteredViewport);
+    spy.mockClear();
+    const read = spy.getMockImplementation()!;
+    let release!: () => void;
+    spy.mockImplementationOnce((...args) => new Promise((resolve) => {
+      release = () => resolve(read(...args));
+    }));
+    fireEvent.keyDown(window, { ctrlKey: true, key: 'End' });
+    fireEvent.keyDown(window, { ctrlKey: true, key: 'Home' });
+    await scrollDown(1);
+    await act(async () => release());
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('log-line-2')).toBeVisible();
+    expect(screen.queryByTestId('log-line-999')).toBeNull();
+  });
+
   it('keeps position across filter tweak and find/filter switches', async () => {
     await renderAnchorLog();
     fireEvent.keyDown(window, { key: 'f', ctrlKey: true });

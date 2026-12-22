@@ -221,6 +221,7 @@ pub struct ProgressiveFilterJob {
 /// rotation and tail append.
 #[derive(Clone, PartialEq, Eq)]
 struct HistogramKey {
+    revision: u64,
     file_size: u64,
     total_lines: u64,
     indexed_bytes: u64,
@@ -254,11 +255,15 @@ pub struct TextInsightsSession {
     /// refreshes (which only receive `&self`) can spawn background filter
     /// jobs on the scheduler instead of relying on status polling.
     self_weak: Mutex<Option<Weak<TextInsightsSession>>>,
-    bridge_ref: Mutex<Option<Arc<dyn TextSessionBridge>>>,
+    // The viewer owns this extension. Only active work may retain the viewer.
+    bridge_ref: Mutex<Option<Weak<dyn TextSessionBridge>>>,
     doc_id: Mutex<Option<u64>>,
     /// Generation with a background filter runner currently active.
     runner_active: Mutex<Option<u64>>,
     filter_generation: AtomicU64,
+    // Published before the append callback takes active_filter. EOF commits
+    // under that lock either see the revision or precede a suffix rescan.
+    content_revision: AtomicU64,
     scheduler: Option<Arc<WorkScheduler>>,
     decoded_json_cache: Mutex<Option<CachedDecodedJson>>,
     histogram_cache: Mutex<HistogramCacheState>,
@@ -281,6 +286,7 @@ impl TextInsightsSession {
             doc_id: Mutex::new(None),
             runner_active: Mutex::new(None),
             filter_generation: AtomicU64::new(0),
+            content_revision: AtomicU64::new(0),
             scheduler,
             decoded_json_cache: Mutex::new(None),
             histogram_cache: Mutex::new(HistogramCacheState::default()),
@@ -288,15 +294,20 @@ impl TextInsightsSession {
         }
     }
 
-    fn clear_decoded_json_cache(&self) {
+    fn invalidate_content(&self) {
+        {
+            let mut state = self
+                .histogram_cache
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            self.content_revision.fetch_add(1, Ordering::AcqRel);
+            *state = HistogramCacheState::default();
+            self.histogram_done.notify_all();
+        }
         *self
             .decoded_json_cache
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = None;
-        self.histogram_cache
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .cached = None;
     }
 
     fn load_decoded_large_json(
@@ -497,6 +508,7 @@ impl TextInsightsSession {
         }
 
         let mut compiled = CompiledFilter::compile(&query)?;
+        let revision = self.content_revision.load(Ordering::Acquire);
         let mut small_out: Option<FilterScanOutput> = None;
         let is_small = reverse.is_none()
             && bridge.with_small_bytes(&mut |bytes, enc, _| {
@@ -601,6 +613,17 @@ impl TextInsightsSession {
             ));
         }
 
+        let mut guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
+        // An append can also land before the first bounded chunk is published.
+        // Retry from its original boundary, including a possibly split last line.
+        let scan_out = if reverse.is_none()
+            && scan_out.reached_eof
+            && revision != self.content_revision.load(Ordering::Acquire)
+        {
+            FilterScanOutput::default()
+        } else {
+            scan_out
+        };
         let scanning = !scan_out.reached_eof && !scan_out.truncated;
         let summary = TextFilterSummary {
             active: true,
@@ -630,7 +653,6 @@ impl TextInsightsSession {
             None
         };
 
-        let mut guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
         if self.filter_generation.load(Ordering::Acquire) != gen || cancel.is_cancelled() {
             return Ok((summary, None));
         }
@@ -681,6 +703,7 @@ impl TextInsightsSession {
                 return Ok(None);
             }
 
+            let revision = self.content_revision.load(Ordering::Acquire);
             let result = if let Some(window) = &mut job.reverse {
                 window.scan(bridge, &mut job.compiled, cancel)
             } else {
@@ -738,6 +761,14 @@ impl TextInsightsSession {
                 };
                 if state.generation != job.generation {
                     return Ok(None);
+                }
+                if job.reverse.is_none()
+                    && out.reached_eof
+                    && revision != self.content_revision.load(Ordering::Acquire)
+                {
+                    // The old EOF may be mid-line. Replay only this bounded
+                    // chunk, preserving the pending decoder and stack state.
+                    return Ok(Some(job));
                 }
 
                 if let Some(start_line) = job.replace_from_line.take() {
@@ -941,7 +972,9 @@ impl TextInsightsSession {
                 WorkPriority::Viewport,
                 Some(cancel_for_sched),
                 move || {
-                    let _ = ext.run_progressive_filter_job(bridge.as_ref(), job, &cancel);
+                    if let Some(bridge) = bridge.upgrade() {
+                        let _ = ext.run_progressive_filter_job(bridge.as_ref(), job, &cancel);
+                    }
                     finish();
                 },
             );
@@ -956,7 +989,9 @@ impl TextInsightsSession {
             }
         } else {
             std::thread::spawn(move || {
-                let _ = ext.run_progressive_filter_job(bridge.as_ref(), job, &cancel);
+                if let Some(bridge) = bridge.upgrade() {
+                    let _ = ext.run_progressive_filter_job(bridge.as_ref(), job, &cancel);
+                }
                 finish();
             });
         }
@@ -1396,6 +1431,7 @@ impl TextInsightsSession {
         use_active_filter: bool,
         cancel: &CancelToken,
     ) -> Result<TextTimeHistogramResponse, AppError> {
+        let revision = self.content_revision.load(Ordering::Acquire);
         let (compiled_filter, filter_generation): (Option<CompiledFilter>, u64) =
             if use_active_filter {
                 let guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
@@ -1410,6 +1446,7 @@ impl TextInsightsSession {
             };
         let info = bridge.info();
         let key = HistogramKey {
+            revision,
             file_size: info.file_size,
             total_lines: info.total_lines,
             indexed_bytes: info.indexed_bytes,
@@ -1423,12 +1460,22 @@ impl TextInsightsSession {
         // LOG-14: single-entry cache + in-flight merge. Identical
         // concurrent requests wait for the leader instead of each
         // full-scanning; partial/cancelled results are never cached.
-        {
+        let interrupted = || {
+            let mut response = crate::analysis::empty_histogram(false, compiled_filter.is_some());
+            response.partial = true;
+            Ok(response)
+        };
+        let leader = {
             let mut state = self
                 .histogram_cache
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
             loop {
+                if cancel.is_cancelled()
+                    || revision != self.content_revision.load(Ordering::Acquire)
+                {
+                    return interrupted();
+                }
                 if let Some((cached_key, resp)) = &state.cached {
                     if *cached_key == key {
                         return Ok(resp.clone());
@@ -1438,28 +1485,22 @@ impl TextInsightsSession {
                     Some(inflight) if *inflight == key => {
                         state = self
                             .histogram_done
-                            .wait(state)
-                            .unwrap_or_else(|p| p.into_inner());
+                            .wait_timeout(state, std::time::Duration::from_millis(25))
+                            .unwrap_or_else(|p| p.into_inner())
+                            .0;
                     }
                     Some(_) => {
                         // Different request in flight: compute uncached
                         // rather than queue behind an unrelated scan.
-                        break;
+                        break false;
                     }
                     None => {
                         state.inflight = Some(key.clone());
-                        break;
+                        break true;
                     }
                 }
             }
-        }
-        let leader = self
-            .histogram_cache
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .inflight
-            .as_ref()
-            == Some(&key);
+        };
         let opts = TimeHistogramOptions {
             bucket_count,
             zoom_start_ms: start_ts_ms,
@@ -1491,14 +1532,15 @@ impl TextInsightsSession {
             resp.partial = resp.partial || !info.indexing_complete;
             Ok(resp)
         })();
-        if leader {
-            let mut state = self
-                .histogram_cache
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            if state.inflight.as_ref() == Some(&key) {
-                state.inflight = None;
-            }
+        let mut state = self
+            .histogram_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if revision != self.content_revision.load(Ordering::Acquire) {
+            return interrupted();
+        }
+        if leader && state.inflight.as_ref() == Some(&key) {
+            state.inflight = None;
             if let Ok(resp) = &result {
                 if !resp.partial && !cancel.is_cancelled() {
                     state.cached = Some((key, resp.clone()));
@@ -2188,12 +2230,12 @@ impl BuildExcerptArgs {
 
 impl TextInsightsPort for TextInsightsSession {
     fn on_encoding_changed(&self, bridge: &dyn TextSessionBridge) -> Result<(), AppError> {
-        self.clear_decoded_json_cache();
+        self.invalidate_content();
         self.reapply_active_filter(bridge)
     }
 
     fn on_tail_reset(&self, bridge: &dyn TextSessionBridge) -> Result<(), AppError> {
-        self.clear_decoded_json_cache();
+        self.invalidate_content();
         self.reapply_active_filter(bridge)
     }
 
@@ -2202,7 +2244,7 @@ impl TextInsightsPort for TextInsightsSession {
         bridge: &dyn TextSessionBridge,
         old_total_lines: u64,
     ) -> Result<(), AppError> {
-        self.clear_decoded_json_cache();
+        self.invalidate_content();
         self.refresh_filter_after_append(bridge, old_total_lines)
     }
 
@@ -2221,7 +2263,7 @@ impl TextInsightsPort for TextInsightsSession {
         // Register Arc self/bridge so tail refreshes can spawn background
         // filter jobs on the scheduler.
         *self.self_weak.lock().unwrap_or_else(|p| p.into_inner()) = Some(Arc::downgrade(&self));
-        *self.bridge_ref.lock().unwrap_or_else(|p| p.into_inner()) = Some(Arc::clone(&bridge));
+        *self.bridge_ref.lock().unwrap_or_else(|p| p.into_inner()) = Some(Arc::downgrade(&bridge));
         *self.doc_id.lock().unwrap_or_else(|p| p.into_inner()) = Some(ctx.doc_id);
         let to_json = |val: Result<serde_json::Value, serde_json::Error>| {
             val.map_err(|e| AppError::internal(format!("serialize insights response: {e}")))

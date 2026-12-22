@@ -173,6 +173,41 @@ describe('LOG-12 race guards', () => {
     vi.useRealTimers();
   });
 
+  it('discards a filtered excerpt if the query changes before the clipboard write', async () => {
+    await renderRaceLog();
+    const input = await openFind();
+    vi.mocked(engineClient.textFilterApply).mockResolvedValue({
+      active: true, matched_lines: 1, scanned_lines: TOTAL, scanning: false,
+      level_counts: { error: 1, warn: 0, info: 0, debug: 0, other: 0 },
+      truncated: false, attached_stack_lines: 0,
+    });
+    vi.mocked(engineClient.textReadFilteredViewport).mockResolvedValue({
+      start_index: 0, total_matched: 1, total_lines: TOTAL, lines: [slice(0)],
+    });
+    fireEvent.click(screen.getByTestId('level-facet-error'));
+    await waitFor(() => expect(engineClient.textReadFilteredViewport).toHaveBeenCalled());
+    const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    const writeText = vi.fn();
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    try {
+      let finish!: () => void;
+      vi.spyOn(engineClient, 'textBuildExcerpt').mockImplementation(() => new Promise((resolve) => {
+        finish = () => resolve({ content: 'ERROR old', line_count: 1, redacted_count: 0, truncated: false });
+      }));
+      fireEvent.click(screen.getByTestId('log-tools-menu-btn'));
+      fireEvent.click(screen.getByTestId('export-toggle-btn'));
+      fireEvent.click(await screen.findByTestId('export-source-filtered'));
+      fireEvent.click(screen.getByTestId('export-copy-btn'));
+      fireEvent.change(input, { target: { value: 'replacement' } });
+      await act(async () => finish());
+      expect(writeText).not.toHaveBeenCalled();
+      expect(screen.queryByTestId('export-status-msg')).toBeNull();
+    } finally {
+      if (original) Object.defineProperty(navigator, 'clipboard', original);
+      else Reflect.deleteProperty(navigator, 'clipboard');
+    }
+  });
+
   it('a slow cancel ack cannot let an older find query win over the newer one', async () => {
     let releaseFirstCancel: (() => void) | undefined;
     let cancelCalls = 0;

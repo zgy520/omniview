@@ -36,6 +36,7 @@ export interface TextTimelineActions {
 
 export interface UseTextTimelineParams {
   docId: number;
+  contentEpoch: number;
   info: TextDocumentInfo | null;
   totalLines: number;
   viewMode: TextViewMode;
@@ -57,6 +58,7 @@ export interface UseTextTimelineParams {
 
 export function useTextTimeline({
   docId,
+  contentEpoch,
   info,
   totalLines,
   viewMode,
@@ -100,7 +102,7 @@ export function useTextTimeline({
       cancelled = true;
       void engineClient.requestCancel(reqId).catch(() => {});
     };
-  }, [docId, info?.total_lines, info?.file_size, info?.indexing_complete, isFilterActive]);
+  }, [docId, contentEpoch, info?.total_lines, info?.file_size, info?.indexing_complete, isFilterActive]);
 
   const activeHistogramZoom =
     histogramZoomStack.length > 0 ? histogramZoomStack[histogramZoomStack.length - 1] : null;
@@ -173,6 +175,8 @@ export function useTextTimeline({
   }, [
     histogramOpen,
     docId,
+    contentEpoch,
+    info?.indexing_complete,
     info?.total_lines,
     info?.file_size,
     filterHistogramKey,

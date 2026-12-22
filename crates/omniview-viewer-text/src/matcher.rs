@@ -101,34 +101,29 @@ pub fn find_ascii_ci_ranges_limited(
     needle_lower: &[u8],
     limit: usize,
 ) -> (Vec<(usize, usize)>, bool) {
-    let mut ranges = Vec::new();
-    if needle_lower.is_empty() {
-        return (ranges, false);
-    }
+    collect_limited(ascii_ranges(text, needle_lower), limit)
+}
+
+fn ascii_ranges<'a>(
+    text: &'a str,
+    needle_lower: &'a [u8],
+) -> impl Iterator<Item = (usize, usize)> + 'a {
     let hay = text.as_bytes();
     let n = needle_lower.len();
-    if hay.len() < n {
-        return (ranges, false);
-    }
-    let first_l = needle_lower[0];
+    let first_l = needle_lower.first().copied().unwrap_or_default();
     let first_u = first_l.to_ascii_uppercase();
     let mut pos = 0usize;
-    while pos + n <= hay.len() {
-        let Some(rel) = memchr::memchr2(first_l, first_u, &hay[pos..=hay.len() - n]) else {
-            break;
-        };
-        let idx = pos + rel;
-        if hay[idx..idx + n].eq_ignore_ascii_case(needle_lower) {
-            if ranges.len() >= limit {
-                return (ranges, true);
+    std::iter::from_fn(move || {
+        while n > 0 && pos + n <= hay.len() {
+            let idx = pos + memchr::memchr2(first_l, first_u, &hay[pos..=hay.len() - n])?;
+            if hay[idx..idx + n].eq_ignore_ascii_case(needle_lower) {
+                pos = idx + n;
+                return Some((idx, pos));
             }
-            ranges.push((idx, idx + n));
-            pos = idx + n;
-        } else {
             pos = idx + 1;
         }
-    }
-    (ranges, false)
+        None
+    })
 }
 
 /// Zero-allocation ASCII / scratch-reusing Unicode case-insensitive substring test.
@@ -161,7 +156,7 @@ pub(crate) fn contains_case_insensitive_with_buf(
 /// UTF-16LE/BE). Returns `false` only when the decoded line provably cannot
 /// match: ASCII characters encode as themselves (trail bytes may cause
 /// false positives, never false negatives), and case-insensitive needles
-/// containing fold-expansion output letters (`s f i k`, from `ß ﬀ İ K`)
+/// containing fold-expansion output letters (`s f i k l t`, including `ﬂ ﬆ`)
 /// are never screened out. Callers must exclude ISO-2022-JP (stateful)
 /// and UTF-8 (already borrowed) (LOG-14).
 pub fn raw_ascii_needle_may_match(
@@ -177,7 +172,7 @@ pub fn raw_ascii_needle_may_match(
     if !case_sensitive
         && lower_needle
             .bytes()
-            .any(|b| matches!(b, b's' | b'f' | b'i' | b'k'))
+            .any(|b| matches!(b, b's' | b'f' | b'i' | b'k' | b'l' | b't'))
     {
         return true;
     }
@@ -295,24 +290,91 @@ impl FoldedText {
         folded_pattern: &str,
         limit: usize,
     ) -> (Vec<(usize, usize)>, bool) {
-        let mut ranges = Vec::new();
-        if folded_pattern.is_empty() {
-            return (ranges, false);
-        }
-        let mut from = 0usize;
-        while let Some(pos) = self.folded[from..].find(folded_pattern) {
-            if ranges.len() >= limit {
-                return (ranges, true);
+        collect_limited(self.ranges(folded_pattern), limit)
+    }
+
+    fn ranges<'a>(&'a self, pattern: &'a str) -> impl Iterator<Item = (usize, usize)> + 'a {
+        let mut tail = 0;
+        self.folded
+            .match_indices(pattern)
+            .filter_map(move |(pos, matched)| {
+                let start = self.original_offset(pos, false);
+                if matched.is_empty() || start < tail {
+                    return None;
+                }
+                tail = self.original_offset(pos + matched.len(), true);
+                Some((start, tail))
+            })
+    }
+}
+
+fn collect_limited(
+    mut hits: impl Iterator<Item = (usize, usize)>,
+    limit: usize,
+) -> (Vec<(usize, usize)>, bool) {
+    let ranges = hits.by_ref().take(limit).collect();
+    (ranges, hits.next().is_some())
+}
+
+pub type HitStream<'a> = Box<dyn Iterator<Item = (usize, usize)> + 'a>;
+
+/// Merge ordered term streams before spending quota. Each stream retains
+/// only its next candidate, even when a long match hides millions of hits.
+pub fn merge_hit_streams<'a>(
+    streams: impl Iterator<Item = HitStream<'a>>,
+    seen: &mut [bool],
+    limit: usize,
+) -> (Vec<(usize, usize)>, bool) {
+    let mut streams: Vec<_> = streams
+        .enumerate()
+        .filter_map(|(idx, mut stream)| {
+            let first = stream.next()?;
+            if let Some(slot) = seen.get_mut(idx) {
+                *slot = true;
             }
-            let start = from + pos;
-            let end = start + folded_pattern.len();
-            ranges.push((
-                self.original_offset(start, false),
-                self.original_offset(end, true),
-            ));
-            from = end.max(start + 1);
+            Some((first, stream))
+        })
+        .collect();
+    let mut hits = Vec::new();
+    let mut tail = 0;
+    while let Some((idx, &((start, end), _))) = streams
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, ((start, end), _))| (*start, std::cmp::Reverse(*end)))
+    {
+        if start >= tail {
+            if hits.len() == limit {
+                return (hits, true);
+            }
+            hits.push((start, end));
+            tail = end;
         }
-        (ranges, false)
+        if let Some(next) = streams[idx].1.find(|&(start, _)| start >= tail) {
+            streams[idx].0 = next;
+        } else {
+            drop(streams.swap_remove(idx));
+        }
+    }
+    (hits, false)
+}
+
+pub fn literal_hits<'a>(
+    text: &'a str,
+    folded: Option<&'a FoldedText>,
+    finder: Option<&'a memchr::memmem::Finder<'static>>,
+    lower: &'a str,
+) -> HitStream<'a> {
+    if let Some(finder) = finder {
+        let len = finder.needle().len();
+        Box::new(
+            finder
+                .find_iter(text.as_bytes())
+                .map(move |pos| (pos, pos + len)),
+        )
+    } else if let Some(folded) = folded {
+        Box::new(folded.ranges(lower))
+    } else {
+        Box::new(ascii_ranges(text, lower.as_bytes()))
     }
 }
 
@@ -442,99 +504,18 @@ impl PatternMatcher {
             Self::Regex(re) => re.is_match(line),
         }
     }
-    /// Enumerates at most `limit` ranges; the flag reports one more match
-    /// beyond the limit. Quota lives here, at enumeration time, so a dense
-    /// segment cannot materialize millions of ranges before a cap check.
-    fn find_all_byte_ranges_limited(
-        &self,
-        text: &str,
-        text_lower: Option<&FoldedText>,
-        case_sensitive: bool,
-        limit: usize,
-    ) -> (Vec<(usize, usize)>, bool) {
-        let mut ranges = Vec::new();
-        let mut overflow = false;
+    fn hits<'a>(&'a self, text: &'a str, folded: Option<&'a FoldedText>) -> HitStream<'a> {
         match self {
-            Self::None => {}
-            Self::Literal {
-                raw,
-                lower,
-                ascii_lower,
-                finder,
-            } => {
-                if case_sensitive {
-                    if let Some(f) = finder {
-                        let bytes = text.as_bytes();
-                        let mut from = 0;
-                        while from < bytes.len() {
-                            let Some(pos) = f.find(&bytes[from..]) else {
-                                break;
-                            };
-                            if ranges.len() >= limit {
-                                overflow = true;
-                                break;
-                            }
-                            let start = from + pos;
-                            let end = start + raw.len();
-                            ranges.push((start, end));
-                            from = end.max(start + 1);
-                        }
-                    } else {
-                        let mut from = 0;
-                        while let Some(pos) = text[from..].find(raw.as_str()) {
-                            if ranges.len() >= limit {
-                                overflow = true;
-                                break;
-                            }
-                            let start = from + pos;
-                            let end = start + raw.len();
-                            ranges.push((start, end));
-                            from = end.max(start + 1);
-                        }
-                    }
-                } else if let Some(needle) = ascii_lower
-                    .as_ref()
-                    .filter(|_| !text_has_fold_to_ascii(text))
-                {
-                    let (found, over) =
-                        find_ascii_ci_ranges_limited(text, needle.as_slice(), limit);
-                    ranges = found;
-                    overflow = over;
-                } else if text.is_ascii() && lower.is_ascii() {
-                    let hay = text.to_ascii_lowercase();
-                    let mut from = 0;
-                    while let Some(pos) = hay[from..].find(lower.as_str()) {
-                        if ranges.len() >= limit {
-                            overflow = true;
-                            break;
-                        }
-                        let start = from + pos;
-                        let end = start + lower.len();
-                        ranges.push((start, end));
-                        from = end.max(start + 1);
-                    }
-                } else {
-                    let (found, over) = match text_lower {
-                        Some(folded) => folded.find_ranges_limited(lower, limit),
-                        None => FoldedText::new(text).find_ranges_limited(lower, limit),
-                    };
-                    ranges = found;
-                    overflow = over;
-                }
+            Self::None => Box::new(std::iter::empty()),
+            Self::Literal { finder, lower, .. } => {
+                literal_hits(text, folded, finder.as_deref(), lower)
             }
-            Self::Regex(re) => {
-                for m in re.find_iter(text) {
-                    if m.end() > m.start() {
-                        if ranges.len() >= limit {
-                            overflow = true;
-                            break;
-                        }
-                        ranges.push((m.start(), m.end()));
-                    }
-                }
-            }
+            Self::Regex(re) => Box::new(
+                re.find_iter(text)
+                    .filter(|m| !m.is_empty())
+                    .map(|m| (m.start(), m.end())),
+            ),
         }
-        (ranges, overflow)
     }
 }
 
@@ -688,35 +669,54 @@ impl SearchMatcher {
         }
     }
 
-    /// Sorts, deduplicates overlapping ranges, and caps at `limit`; the flag
-    /// reports ranges beyond the limit (including per-term overflow).
-    fn merge_ranges_limited(
-        mut ranges: Vec<(usize, usize)>,
-        overflow: bool,
+    fn collect_hits(
+        &self,
+        text: &str,
+        seen: &mut [bool],
         limit: usize,
     ) -> (Vec<(usize, usize)>, bool) {
-        if ranges.len() > 1 {
-            ranges.sort_by_key(|&(start, end)| (start, std::cmp::Reverse(end)));
-            let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len().min(limit));
-            let mut tail = 0usize;
-            let mut over = overflow;
-            for (start, end) in ranges {
-                if start >= tail && end > start {
-                    if merged.len() >= limit {
-                        over = true;
-                        break;
-                    }
-                    merged.push((start, end));
-                    tail = end;
+        let folded = self
+            .include_terms
+            .iter()
+            .any(|m| m.needs_fold(text))
+            .then(|| FoldedText::new(text));
+        if let [term] = self.include_terms.as_slice() {
+            // The common single-term scan needs neither a boxed stream nor a
+            // merge buffer per line (especially important on sparse logs).
+            let (hits, overflow) = match term {
+                PatternMatcher::None => (Vec::new(), false),
+                PatternMatcher::Literal {
+                    finder: Some(f), ..
+                } => {
+                    let len = f.needle().len();
+                    collect_limited(
+                        f.find_iter(text.as_bytes()).map(|pos| (pos, pos + len)),
+                        limit,
+                    )
                 }
+                PatternMatcher::Literal { lower, .. } => match &folded {
+                    Some(f) => f.find_ranges_limited(lower, limit),
+                    None => find_ascii_ci_ranges_limited(text, lower.as_bytes(), limit),
+                },
+                PatternMatcher::Regex(re) => collect_limited(
+                    re.find_iter(text)
+                        .filter(|m| !m.is_empty())
+                        .map(|m| (m.start(), m.end())),
+                    limit,
+                ),
+            };
+            if let Some(slot) = seen.first_mut() {
+                *slot |= !hits.is_empty() || overflow;
             }
-            return (merged, over);
+            return (hits, overflow);
         }
-        if ranges.len() > limit {
-            ranges.truncate(limit);
-            return (ranges, true);
-        }
-        (ranges, overflow)
+        merge_hit_streams(
+            self.include_terms
+                .iter()
+                .map(|term| term.hits(text, folded.as_ref())),
+            seen,
+            limit,
+        )
     }
 
     /// Evaluates one streaming segment of a line: updates per-include and
@@ -730,43 +730,13 @@ impl SearchMatcher {
         seen_exclude: &mut bool,
         limit: usize,
     ) -> (Vec<(usize, usize)>, bool) {
-        let needs_lower = !self.case_sensitive
-            && self
-                .include_terms
-                .iter()
-                .chain(self.exclude_terms.iter())
-                .any(|m| m.needs_fold(segment));
-        let lower = if needs_lower && !segment.is_ascii() {
-            Some(FoldedText::new(segment))
-        } else {
-            None
-        };
         if !*seen_exclude
             && !self.exclude_terms.is_empty()
             && self.exclude_terms.iter().any(|m| m.matches(segment))
         {
             *seen_exclude = true;
         }
-        let mut ranges = Vec::new();
-        let mut overflow = false;
-        for (idx, inc) in self.include_terms.iter().enumerate() {
-            // Each term enumerates at most limit+1 so seen-flags stay exact
-            // while total materialization stays quota-bounded.
-            let (found, over) = inc.find_all_byte_ranges_limited(
-                segment,
-                lower.as_ref(),
-                self.case_sensitive,
-                limit.saturating_add(1),
-            );
-            if !found.is_empty() || over {
-                if let Some(slot) = seen_includes.get_mut(idx) {
-                    *slot = true;
-                }
-                ranges.extend(found);
-                overflow = overflow || over;
-            }
-        }
-        Self::merge_ranges_limited(ranges, overflow, limit)
+        self.collect_hits(segment, seen_includes, limit)
     }
 
     #[inline]
@@ -789,26 +759,7 @@ impl SearchMatcher {
         if self.include_terms.is_empty() || !self.line_matches(line) {
             return (Vec::new(), false);
         }
-        let needs_lower =
-            !self.case_sensitive && self.include_terms.iter().any(|m| m.needs_fold(line));
-        let lower = if needs_lower && !line.is_ascii() {
-            Some(FoldedText::new(line))
-        } else {
-            None
-        };
-        let mut ranges = Vec::new();
-        let mut overflow = false;
-        for inc in &self.include_terms {
-            let (found, over) = inc.find_all_byte_ranges_limited(
-                line,
-                lower.as_ref(),
-                self.case_sensitive,
-                limit.saturating_add(1),
-            );
-            ranges.extend(found);
-            overflow = overflow || over;
-        }
-        Self::merge_ranges_limited(ranges, overflow, limit)
+        self.collect_hits(line, &mut [], limit)
     }
 }
 

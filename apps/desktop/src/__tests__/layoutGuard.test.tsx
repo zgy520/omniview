@@ -256,6 +256,25 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     }
   });
 
+  it('refreshes a long Tail row after rotation without widening the viewport', async () => {
+    const text = `ERROR ${LONG_ID}`;
+    mockTextDocument([`DEBUG ${LONG_ID}`]);
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'textPollTail').mockImplementation(async () => {
+      vi.mocked(engineClient.textReadViewport).mockResolvedValue({
+        start_line: 0, total_lines: 1, indexing_complete: true,
+        lines: [{ line_number: 0, byte_offset: 0, text, truncated: false, total_line_bytes: text.length }],
+      });
+      return { kind: 'rotated', total_lines: 1, added_lines: 1, file_size: text.length + 1,
+        indexing_complete: true, filtered_total_lines: null };
+    });
+    await renderWithI18n(<TextViewer tab={textTab(506, 'tail.log', 'log')} />);
+    await screen.findByTestId('log-line-0');
+    fireEvent.click(screen.getByTestId('tail-toggle-btn'));
+    await waitFor(() => expect(screen.getByTestId('log-line-0')).toHaveTextContent('ERROR'));
+    assertNoLayoutViolations();
+  });
+
   it('keeps newest-first controls and long log rows within the viewport', async () => {
     const text = '2026-12-04T10:00:00Z ERROR ' + LONG_ID;
     mockTextDocument([text]);

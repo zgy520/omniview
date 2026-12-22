@@ -27,6 +27,7 @@ export interface WindowCacheEntry {
 
 export class WindowCache {
   private entry: WindowCacheEntry | null = null;
+  private capacity = 0;
 
   clear(): void {
     this.entry = null;
@@ -34,6 +35,7 @@ export class WindowCache {
 
   store(entry: WindowCacheEntry): void {
     this.entry = entry;
+    this.capacity = entry.lines.length;
   }
 
   /**
@@ -41,12 +43,7 @@ export class WindowCache {
    * end (overlap allowed). Returns false when the merge is not contiguous
    * or the epoch moved on; the caller then just replaces on next fetch.
    *
-   * Prefetch deliberately bypasses the viewport coalescer (it is bounded
-   * to one in flight per caller and never touches rendered lines/info),
-   * so the only race it can lose is against a newer fetch replacing the
-   * entry: the epoch check rejects merges after identity changes, and
-   * the total only ever moves forward so a stale prefetch cannot poison
-   * the slice validity check into serving a regressed window (LOG-16).
+   * Retain at most two fetches so forward scrolling cannot pin the file.
    */
   extend(epoch: string, start: number, lines: TextLineSlice[], total: number): boolean {
     const cur = this.entry;
@@ -58,7 +55,10 @@ export class WindowCache {
       cur.total = Math.max(cur.total, total);
       return true;
     }
-    cur.lines = cur.lines.concat(lines.slice(skip));
+    this.capacity = Math.max(this.capacity, lines.length);
+    const drop = Math.max(0, cur.lines.length + lines.length - skip - 2 * this.capacity);
+    cur.start += drop;
+    cur.lines = cur.lines.slice(drop).concat(lines.slice(skip));
     cur.total = Math.max(cur.total, total);
     return true;
   }
@@ -82,8 +82,7 @@ export class WindowCache {
 
   /**
    * Rows remaining below `start` in the cached window, or null when the
-   * cache cannot serve `start` at all. Callers prefetch when this drops
-   * below one fetch height and EOF is not yet covered.
+   * cache cannot serve `start` at all. Includes the viewport itself.
    */
   remainingBelow(epoch: string, start: number, currentTotal: number): number | null {
     const cur = this.entry;
@@ -96,6 +95,14 @@ export class WindowCache {
   coversEof(epoch: string): boolean {
     const cur = this.entry;
     return Boolean(cur && cur.epoch === epoch && cur.start + cur.lines.length >= cur.total);
+  }
+
+  // Start before the last fully covered viewport, not after slice() misses.
+  nearEdge(epoch: string, start: number, count: number, total: number): number | null {
+    const remaining = this.remainingBelow(epoch, start, total);
+    return remaining !== null && remaining >= count && remaining - count <= 8
+      ? this.prefetchStart(epoch)
+      : null;
   }
 
   /** Next row index to prefetch from, or null when nothing to extend. */

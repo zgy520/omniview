@@ -136,7 +136,6 @@ export function TextViewer({
   const sourceWindowCacheRef = useRef<WindowCache | null>(null);
   if (!sourceWindowCacheRef.current) sourceWindowCacheRef.current = new WindowCache();
   const sourceWindowEpochRef = useRef<string>('');
-  const sourceWindowPrefetchRef = useRef<boolean>(false);
   const lastViewportStartRef = useRef<number>(0);
   const visibleRowsRef = useRef<number>(DEFAULT_VISIBLE_ROWS);
   const fetchRowsRef = useRef<number>(DEFAULT_VISIBLE_ROWS + OVERSCAN_ROWS);
@@ -345,6 +344,7 @@ export function TextViewer({
   const searchFilter = useTextSearchFilter({
     progress,
     docId: tab.doc_id,
+    fileSize: info?.file_size ?? 0,
     maxCols: MAX_COLS,
     overscanRows: OVERSCAN_ROWS,
     viewMode,
@@ -430,6 +430,7 @@ export function TextViewer({
 
   const timeline = useTextTimeline({
     docId: tab.doc_id,
+    contentEpoch: searchFilter.drawerCacheEpoch,
     info,
     totalLines,
     viewMode,
@@ -460,7 +461,6 @@ export function TextViewer({
     activeRowCount,
     totalLines,
     visibleRows,
-    visibleRowsRef,
     isFilterActive: searchFilter.isFilterActive,
     filterSummary: searchFilter.filterSummary,
     needsScrollSyncRef,
@@ -540,6 +540,9 @@ export function TextViewer({
   });
   const bookmarkSuite = useTextBookmarksExport({
     docId: tab.doc_id,
+    contentEpochRef: sourceWindowEpochRef,
+    filterRequestRef: searchFilter.activeFilterIdRef,
+    filterSnapshot: searchFilter.exportFilterSnapshot,
     title: tab.metadata.title,
     activeDocIdRef,
     isFilterActive: searchFilter.isFilterActive,
@@ -721,28 +724,20 @@ export function TextViewer({
       if (col === 0) {
         const cached = cache.slice(epoch, line, rowsToFetch, totalLines);
         if (cached) {
+          // A local hit supersedes both the running and queued viewport reads.
+          viewportSeqRef.current += 1;
           setLines(cached);
-          // Prefetch the next window before the runway runs out so a
-          // continuous scroll never waits on IPC at the edge.
-          const remaining = cache.remainingBelow(epoch, line, totalLines);
-          const prefetchStart = cache.prefetchStart(epoch);
-          if (
-            remaining !== null &&
-            remaining < rowsToFetch &&
-            prefetchStart !== null &&
-            !sourceWindowPrefetchRef.current
-          ) {
-            sourceWindowPrefetchRef.current = true;
-            void engineClient
-              .textReadViewport(docId, prefetchStart, windowFetchRows(rowsToFetch), 0, MAX_COLS)
-              .then((resp) => {
-                if (sourceWindowEpochRef.current !== epoch) return;
-                cache.extend(epoch, prefetchStart, resp.lines, resp.total_lines);
-              })
-              .catch(() => {})
-              .finally(() => {
-                sourceWindowPrefetchRef.current = false;
-              });
+          const next = cache.nearEdge(epoch, line, rowsToFetch, totalLines);
+          const coalescer = viewportCoalescerRef.current!;
+          if (!scrollingUp && next !== null && !coalescer.isInFlight()) {
+            void coalescer.schedule(async () => {
+              const resp = await engineClient.textReadViewport(
+                docId, next, windowFetchRows(rowsToFetch), 0, MAX_COLS,
+              );
+              if (sourceWindowEpochRef.current === epoch) {
+                cache.extend(epoch, next, resp.lines, resp.total_lines);
+              }
+            });
           }
           return Promise.resolve();
         }
@@ -753,6 +748,12 @@ export function TextViewer({
       const windowStart =
         col === 0 && scrollingUp ? Math.max(0, line - (windowRows - rowsToFetch)) : line;
       return viewportCoalescerRef.current!.schedule(async (seq) => {
+        if (sourceWindowEpochRef.current !== epoch) return;
+        const ready = col === 0 && cache.slice(epoch, line, rowsToFetch, totalLines);
+        if (ready) {
+          setLines(ready);
+          return;
+        }
         const resp = await engineClient.textReadViewport(
           docId,
           windowStart,
@@ -760,18 +761,15 @@ export function TextViewer({
           col,
           MAX_COLS,
         );
-        if (seq !== viewportSeqRef.current) return;
-        if (col === 0 && sourceWindowEpochRef.current === epoch) {
+        if (seq !== viewportSeqRef.current || sourceWindowEpochRef.current !== epoch) return;
+        if (col === 0) {
           cache.store({
             epoch,
             start: windowStart,
             lines: resp.lines,
             total: resp.total_lines,
           });
-          setLines(
-            cache.slice(epoch, line, rowsToFetch, resp.total_lines) ??
-              resp.lines.slice(0, rowsToFetch),
-          );
+          setLines(resp.lines.slice(line - windowStart, line - windowStart + rowsToFetch));
         } else {
           setLines(resp.lines.slice(0, rowsToFetch));
         }
@@ -782,17 +780,15 @@ export function TextViewer({
         // height and scrollbar would visibly jump backwards. Legitimate
         // shrink (rotation/truncation) arrives via the tail poll's own
         // setInfo plus an epoch bump, not through this path.
-        if (sourceWindowEpochRef.current === epoch) {
-          setInfo((prev) => {
-            if (!prev) return prev;
-            const total = Math.max(prev.total_lines, resp.total_lines);
-            const indexingComplete = prev.indexing_complete || resp.indexing_complete;
-            if (prev.total_lines === total && prev.indexing_complete === indexingComplete) {
-              return prev;
-            }
-            return { ...prev, total_lines: total, indexing_complete: indexingComplete };
-          });
-        }
+        setInfo((prev) => {
+          if (!prev) return prev;
+          const total = Math.max(prev.total_lines, resp.total_lines);
+          const indexingComplete = prev.indexing_complete || resp.indexing_complete;
+          if (prev.total_lines === total && prev.indexing_complete === indexingComplete) {
+            return prev;
+          }
+          return { ...prev, total_lines: total, indexing_complete: indexingComplete };
+        });
       });
     },
     [tab.doc_id, fetchRows, totalLines],
@@ -1635,7 +1631,7 @@ export function TextViewer({
 
   // Reload viewport when startLine, filterStartIndex, or viewMode changes after initial load
   useEffect(() => {
-    if (!initializedRef.current || !info || viewMode === 'markdown' || viewMode === 'csv_table') return;
+    if (!initializedRef.current || !info || viewMode !== 'source') return;
     if (searchFilter.isFilterActive) {
       if (searchFilter.skipNextFilterReloadRef.current) {
         searchFilter.skipNextFilterReloadRef.current = false;
@@ -1651,6 +1647,8 @@ export function TextViewer({
     searchFilter.filterStartIndex,
     viewMode,
     searchFilter.isFilterActive,
+    info?.file_size,
+    searchFilter.drawerCacheEpoch,
     loadViewport,
     searchFilter.loadFilteredViewport,
   ]);
@@ -2143,11 +2141,7 @@ export function TextViewer({
     const handledByRichView = await richViews.reloadRichViewsOnEncodingChange(docId, updated);
     if (handledByRichView || activeDocIdRef.current !== docId || encodingRevision.current !== revision) return;
     void loadCsvPrefix(updated, revision);
-    if (searchFilter.isFilterActive) {
-      await searchFilter.loadFilteredViewport(searchFilter.filterStartIndex, 0);
-    } else {
-      await loadViewport(startLine, 0);
-    }
+    // The viewport effect refreshes after the new encoding epoch commits.
   }
 
   const handleToggleStackHead = useCallback((headLine: number, currentlyCollapsed: boolean) => {

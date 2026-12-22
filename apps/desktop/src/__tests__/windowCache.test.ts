@@ -23,9 +23,8 @@ describe('WindowCache (LOG-10 scroll window reuse)', () => {
     const load = (start: number) => {
       const cached = cache.slice('e', start, fetchRows, total);
       if (cached) {
-        const remaining = cache.remainingBelow('e', start, total);
-        const prefetchStart = cache.prefetchStart('e');
-        if (remaining !== null && remaining < fetchRows && prefetchStart !== null) {
+        const prefetchStart = cache.nearEdge('e', start, fetchRows, total);
+        if (prefetchStart !== null) {
           fetches += 1;
           cache.extend('e', prefetchStart, lines(prefetchStart, windowFetchRows(fetchRows)), total);
         }
@@ -56,6 +55,18 @@ describe('WindowCache (LOG-10 scroll window reuse)', () => {
     expect(cache.slice('doc|utf8|0|1000', 10, 60, 501)).toBeNull();
     // File size change (append observed before total) changes the epoch.
     expect(cache.slice('doc|utf8|0|1100', 10, 60, 500)).toBeNull();
+  });
+
+  it('prefetches while the viewport is still covered and evicts distant rows', () => {
+    const cache = new WindowCache();
+    cache.store({ epoch: 'e', start: 0, lines: lines(0, 260), total: 10000 });
+    for (let end = 260; end <= 2600; end += 260) {
+      expect(cache.slice('e', end - 65, 60, 10000)).toHaveLength(60);
+      expect(cache.nearEdge('e', end - 65, 60, 10000)).toBe(end);
+      cache.extend('e', end, lines(end, 260), 10000);
+      expect(cache.slice('e', end - 1, 60, 10000)?.[1].line_number).toBe(end);
+      expect(cache.slice('e', end - 261, 1, 10000)).toBeNull();
+    }
   });
 
   it('covers EOF with a short final window and refuses gaps', () => {

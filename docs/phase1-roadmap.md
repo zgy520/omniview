@@ -321,6 +321,8 @@
 
 | LOG-16 | P1 / 中 | 自测待人工 QA | **大日志 E2E 缺陷修复（LOG-09～15 全面 E2E 后）**。三缺陷：`textViewer.test.tsx` 两用例 head 红（S4 滚轮断言仍按窗口缓存前语义、后台索引完成后的 total 被在途 viewport 旧快照写回致 spacer/滚动条回退）；clear-all 清除全部过滤丢 LOG-11 锚点回顶部；minimap 单窗口采样与定长行周期相位锁定（81 B/行、每 1000 行 ERROR、200 桶时 error 恒 0，缩放对 0 无效）。修复：S4 断言更新为缓存内零 IPC、边缘一次窗口取、反向本地切片、跳跃 latest-wins（prefetch 绕过 coalescer 的竞态口径核对：单在途、epoch 守卫、extend total 只进不退）；viewport/过滤视口/兜底轮询/index_completed 的 total 与 indexing 状态单调守卫，旧快照不得覆盖新 total（轮转/截断的合法收缩仍经 Tail poll 与 epoch 变更生效）；clear-all（及 Escape/关闭共用路径）捕获首行源行锚点并落回原行；minimap 每桶 4 个黄金比例抖动子窗口（总字节预算不变）只数完整行并按完整行字节缩放，定长行样本估算 error 212、桶和 206（真值 220，旧策略 0），sampled/partial 标记与 match 精确不变。前端日志 12 文件 80 项（含 textViewer 16 项全绿、新增 clear-all 锚点与 extend 单调断言）、tsc、Rust viewer-text 177 项与 ext-text-insights 37+25 项、fmt、相关 Clippy、架构/i18n 检查通过，真引擎桥 minimap 复测通过；IPC 字段不变。残余：GBK 自动检测误判（E2E 缺陷 4）按用户决定不修；第 10/11 条滚动模型未做；Windows/WebView2 实机未验证。 | LOG-15 |
 
+| LOG-17 | P0 / 中 | 自测待人工 QA | **大日志审查回归（2026-12-22）**。扩展弱引用会话，验证关闭后双方可回收；原文和过滤缓存命中使旧请求失效，预取与前台共用单在途调度，余量 ≤8 行预取并限制为两个窗口；Tail 按大小和轮转代次刷新同行数正文、Minimap 与直方图，暂停计数隔离旧任务。增量索引识别跨写入 CRLF 和 UTF-16 半码元；过滤提交 EOF 时核对内容版本，过期仅重扫最后一个有界块；直方图版本隔离在途计算，等待者每 25 ms 检查取消。搜索与过滤按非重叠区间合并后限额，补齐合字预筛，过滤摘录校验条件与结果身份。ADR-010 01/08/09/11/16；无新增依赖或 IPC 字段。Rust 文本 180、扩展 38+28 通过，另 2 项手动基准忽略；前端 22 文件 199 项通过（含真实 Rust IPC 桥、布局守卫），tsc、fmt、两 crate 全目标 Clippy、架构/i18n 通过。Windows WebView2 帧率、长时 RSS 和安装包增量待实测。 | LOG-16 |
+
 <a id="markdown"></a>
 ## 4. Markdown
 

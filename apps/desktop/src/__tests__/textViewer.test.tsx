@@ -1117,22 +1117,19 @@ describe('TextViewer component', () => {
     const scroller = screen.getByTestId('text-virtual-scroller');
     readViewportSpy.mockClear();
 
-    // LOG-10/16 semantics: 20 rapid wheel events (3 lines each -> target
-    // line 60). Steps inside the seeded window (lines 0..59, fetch height
-    // 42) slice locally with zero IPC; the first request is the single
-    // coalesced window fetch at the cache edge (line 21), and later steps
-    // coalesce into one latest-wins follow-up instead of 20 requests.
+    // The first IPC prefetches from the end of the seeded window (0..59).
+    // Further wheel events queue behind it rather than duplicating that read.
     for (let i = 0; i < 20; i += 1) {
       fireEvent.wheel(scroller, { deltaY: 3, deltaMode: 1 });
     }
     await waitFor(() => expect(readViewportSpy).toHaveBeenCalledTimes(1));
     expect(pendingQueue).toHaveLength(1);
-    expect(pendingQueue[0].startLine).toBe(21);
+    expect(pendingQueue[0].startLine).toBe(60);
 
-    // Resolve first scroll IPC -> exactly 1 follow-up IPC for latest target line 60
+    // A short prefetch cannot cover the target: exactly one foreground retry.
     const first = pendingQueue.shift()!;
     await act(async () => {
-      first.resolve(makeViewportResp(first.startLine, 60));
+      first.resolve(makeViewportResp(first.startLine, 5));
     });
     await waitFor(() => expect(readViewportSpy).toHaveBeenCalledTimes(2));
     expect(pendingQueue).toHaveLength(1);
@@ -1166,7 +1163,7 @@ describe('TextViewer component', () => {
     }
     await waitFor(() => expect(readViewportSpy).toHaveBeenCalledTimes(1));
     expect(pendingQueue).toHaveLength(1);
-    expect(pendingQueue[0].startLine).toBe(81);
+    expect(pendingQueue[0].startLine).toBe(120);
     fireEvent.keyDown(window, { key: 'g', ctrlKey: true });
     const gotoInput = await screen.findByTestId('goto-input');
     fireEvent.change(gotoInput, { target: { value: '500001' } });

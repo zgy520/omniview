@@ -2251,6 +2251,62 @@ mod tests {
     }
 
     #[test]
+    fn overlap_does_not_hide_later_hits_or_truncate_below_quota() {
+        let handle = MemHandle {
+            uri: ResourceUri::parse("file:///overlap.log").unwrap(),
+            bytes: ("a".repeat(12000) + "\naa").into_bytes(),
+        };
+        for regex in [false, true] {
+            let p = SearchParams {
+                include_terms: &["aa".into()],
+                include_mode: FilterCombineMode::Any,
+                ..params("a", regex)
+            };
+            let cancel = CancelToken::new();
+            let sink = CaptureSink(Mutex::new(Vec::new()));
+            for result in [
+                search_small_buffer(&handle.bytes, &p, &cancel, &sink),
+                search_large_handle(&handle, &p, &cancel, &sink),
+            ] {
+                let out = result.unwrap();
+                assert_eq!(out.total_hits, 6001);
+                assert!(!out.truncated);
+                assert_eq!(out.scanned_lines, 2);
+            }
+        }
+    }
+
+    #[test]
+    fn raw_prescreen_preserves_all_ascii_ligature_outputs() {
+        for (query, text) in [("l", "ﬂ"), ("t", "ﬆ"), ("le", "ﬄe"), ("to", "ﬅo")] {
+            for encoding in ["UTF-16LE", "UTF-16BE"] {
+                let bytes: Vec<_> = text
+                    .encode_utf16()
+                    .flat_map(|c| {
+                        if encoding == "UTF-16LE" {
+                            c.to_le_bytes()
+                        } else {
+                            c.to_be_bytes()
+                        }
+                    })
+                    .collect();
+                let p = SearchParams {
+                    encoding,
+                    case_sensitive: false,
+                    ..params(query, false)
+                };
+                let sink = CaptureSink(Mutex::new(Vec::new()));
+                assert_eq!(
+                    search_small_buffer(&bytes, &p, &CancelToken::new(), &sink)
+                        .unwrap()
+                        .total_hits,
+                    1
+                );
+            }
+        }
+    }
+
+    #[test]
     fn regex_search_scans_past_4mib_line_cap_and_marks_partial() {
         let mut raw = vec![b'x'; 5 * 1024 * 1024];
         raw[100..112].copy_from_slice(b"HEAD_NEEDLE_");

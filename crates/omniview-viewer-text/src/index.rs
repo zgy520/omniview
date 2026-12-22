@@ -959,11 +959,10 @@ impl LargeTextStorage {
         let Ok(Some(tail)) = self.read_cached_tail(old_size - want as u64, want) else {
             return false;
         };
-        match NewlineMode::from_encoding(&encoding) {
-            NewlineMode::Utf16Le => tail == [0x0a, 0x00],
-            NewlineMode::Utf16Be => tail == [0x00, 0x0a],
-            _ => tail.last() == Some(&b'\n') || tail.last() == Some(&b'\r'),
-        }
+        // CR-only files are already normalized by CrSource. A trailing CR
+        // in ordinary logs can be the first half of a split CRLF.
+        let mode = NewlineMode::from_encoding(&encoding);
+        (!mode.is_utf16() || old_size.is_multiple_of(2)) && ends_with_newline(&tail, mode)
     }
 
     fn finish_adopt_append(&self, old_size: u64, new_size: u64, ended_with_newline: bool) {
@@ -1190,20 +1189,29 @@ impl LargeTextStorage {
             }
             // The reader is sequential from `start_pos`; if another scan committed
             // further than our read position, resync instead of rereading wrongly.
-            let read_pos = pos;
+            let mode = NewlineMode::from_encoding(&encoding);
+            // Re-read the pending half unit on an odd short read / append.
+            let read_pos = if mode.is_utf16() { pos & !1 } else { pos };
             reader
                 .seek(SeekFrom::Start(read_pos))
                 .map_err(|e| AppError::internal(format!("index scan seek: {e}")))?;
-            let want = ((file_size - read_pos) as usize)
-                .min(buf.len())
-                .min(budget_left.unwrap_or(u64::MAX) as usize);
-            let n = reader
+            let want = ((file_size - read_pos) as usize).min(buf.len()).min(
+                budget_left
+                    .unwrap_or(u64::MAX)
+                    .saturating_add(pos - read_pos) as usize,
+            );
+            let mut n = reader
                 .read(&mut buf[..want])
                 .map_err(|e| AppError::internal(format!("index scan read: {e}")))?;
+            if n == 1 && read_pos < pos {
+                reader
+                    .read_exact(&mut buf[1..2])
+                    .map_err(|_| AppError::resource_status_error("source_changed", true))?;
+                n = 2;
+            }
             if n == 0 {
                 return Err(AppError::resource_status_error("source_changed", true));
             }
-            let mode = NewlineMode::from_encoding(&encoding);
             let known_size = file_size.max(read_pos + n as u64);
             let mut trailing_nl_at_end = false;
             for_each_newline_in_block(&buf[..n], read_pos, mode, |next_line_start| {
@@ -2543,6 +2551,39 @@ mod tests {
             "UTF-8".to_string(),
         )
         .expect("open large")
+    }
+
+    #[test]
+    fn incremental_split_crlf_matches_reopen_even_between_utf16_bytes() {
+        for encoding in ["UTF-8", "UTF-16LE", "UTF-16BE"] {
+            let encode = |text: &str| -> Vec<u8> {
+                match encoding {
+                    "UTF-16LE" => text.encode_utf16().flat_map(u16::to_le_bytes).collect(),
+                    "UTF-16BE" => text.encode_utf16().flat_map(u16::to_be_bytes).collect(),
+                    _ => text.as_bytes().to_vec(),
+                }
+            };
+            let bytes = encode("first\r\nlast\r\nnext\r\n");
+            let old = encode("first\r\nlast\r").len() as u64;
+            let size = bytes.len() as u64;
+            let handle = Arc::new(MemHandle {
+                uri: ResourceUri::parse("file:///split.log").unwrap(),
+                bytes: Arc::new(bytes),
+            });
+            let storage = LargeTextStorage::open(handle.clone(), old, encoding.into()).unwrap();
+            assert_eq!(storage.snapshot_stats().0, 2);
+            for end in old + 1..=size {
+                storage.adopt_append(end).unwrap();
+                storage.advance_index_bounded(1, None).unwrap();
+            }
+            let fresh = LargeTextStorage::open(handle, size, encoding.into()).unwrap();
+            assert_eq!(storage.snapshot_progress(), fresh.snapshot_progress());
+            assert_eq!(storage.snapshot_stats().0, 3);
+            assert_eq!(
+                storage.line_start_offset(2).unwrap(),
+                fresh.line_start_offset(2).unwrap()
+            );
+        }
     }
 
     #[test]
