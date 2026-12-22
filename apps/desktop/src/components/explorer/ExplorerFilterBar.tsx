@@ -240,7 +240,7 @@ export function ExplorerFilterBar({
         )}
       </div>
 
-      {allowRecursive && (filterQuery || recursive || advancedOpen) && (
+      {allowRecursive && (filterActive || recursive || advancedOpen) && (
         <button type="button" aria-pressed={recursive} data-testid="explorer-recursive-toggle"
           onPointerDown={(e) => e.stopPropagation()}
           onClick={onToggleRecursive}

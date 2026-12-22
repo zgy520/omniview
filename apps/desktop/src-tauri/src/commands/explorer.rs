@@ -194,9 +194,16 @@ pub(crate) async fn explorer_search_start(
     state: State<'_, AppState>,
     root_uri: String,
     query: String,
+    filter_kind: Option<ExplorerFilterKind>,
+    show_hidden: Option<bool>,
 ) -> Result<ExplorerSearchStartResult, AppError> {
     spawn_engine(&state, move |engine| {
-        engine.explorer_search_start_args(ExplorerSearchStartArgs { root_uri, query })
+        engine.explorer_search_start_args(ExplorerSearchStartArgs {
+            root_uri,
+            query,
+            filter_kind,
+            show_hidden,
+        })
     })
     .await
 }

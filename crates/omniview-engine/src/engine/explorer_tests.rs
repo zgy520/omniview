@@ -1007,6 +1007,34 @@ fn filter_advanced_conditions_and_hidden_visibility() {
     assert!(names("", Some(true)).contains(&".hidden.txt".to_string()));
     assert!(!names("", Some(false)).contains(&".hidden.txt".to_string()));
     assert_eq!(names("hidden:only", Some(true)), vec![".hidden.txt"]);
+    let recursive = |query: &str, filter_kind, show_hidden| {
+        let search = engine
+            .explorer_search_start_args(ExplorerSearchStartArgs {
+                root_uri: dir_uri.as_str().into(),
+                query: query.into(),
+                filter_kind,
+                show_hidden,
+            })
+            .unwrap();
+        let result = engine
+            .explorer_search_step_args(ExplorerSearchStepArgs {
+                search_id: search.search_id,
+            })
+            .unwrap();
+        assert!(result.complete);
+        result.matched
+    };
+    assert_eq!(recursive("*.txt", None, Some(false)), 0);
+    assert_eq!(recursive("*.txt", None, None), 1);
+    fs::create_dir(dir.join("sub")).unwrap();
+    fs::write(dir.join("sub/new report.pdf"), b"ok").unwrap();
+    assert_eq!(recursive("*.pdf size:>1b", None, None), 2);
+    assert_eq!(recursive("\"new report\" ext:pdf", None, None), 1);
+    assert_eq!(
+        recursive("*.pdf", Some(ExplorerFilterKind::Images), None),
+        0
+    );
+    assert_eq!(recursive("", Some(ExplorerFilterKind::Pdf), None), 3);
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -1159,6 +1187,8 @@ fn exp17_recursive_search_bounded_incremental_skips_links() {
         .explorer_search_start_args(ExplorerSearchStartArgs {
             root_uri: root_uri.as_str().to_string(),
             query: "report".into(),
+            filter_kind: None,
+            show_hidden: None,
         })
         .unwrap();
     let mut names: Vec<String> = Vec::new();
@@ -1191,6 +1221,8 @@ fn exp17_recursive_search_bounded_incremental_skips_links() {
         .explorer_search_start_args(ExplorerSearchStartArgs {
             root_uri: root_uri.as_str().to_string(),
             query: "report".into(),
+            filter_kind: None,
+            show_hidden: None,
         })
         .unwrap();
     engine
@@ -1307,6 +1339,8 @@ fn exp18_hung_search_occupies_only_search_bulkhead() {
         .explorer_search_start_args(ExplorerSearchStartArgs {
             root_uri: "slowdir://disk/".into(),
             query: "a".into(),
+            filter_kind: None,
+            show_hidden: None,
         })
         .unwrap();
     let search_engine = Arc::clone(&engine);
@@ -1883,6 +1917,8 @@ fn slice3_search_cancel_stops_in_scan_and_cleans_up() {
         .explorer_search_start_args(ExplorerSearchStartArgs {
             root_uri: "slowsrch://root/".into(),
             query: "foo".into(),
+            filter_kind: None,
+            show_hidden: None,
         })
         .unwrap();
     let e2 = Arc::clone(&engine);

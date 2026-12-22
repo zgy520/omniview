@@ -2,7 +2,7 @@
 //! per-item loop so filtering 100k items allocates zero query strings.
 
 use super::dto::{ExplorerFilterKind, ExplorerItem};
-use omniview_core::ResourceKind;
+use omniview_core::{DirChild, ResourceKind};
 
 pub(crate) fn extension_of(name: &str) -> &str {
     match name.rfind('.') {
@@ -18,27 +18,27 @@ fn ext_matches_any(name: &str, candidates: &[&str]) -> bool {
 }
 
 impl ExplorerFilterKind {
-    pub(crate) fn matches(self, item: &ExplorerItem) -> bool {
+    fn matches(self, item: &DirChild<'_>) -> bool {
         match self {
             ExplorerFilterKind::All => true,
             ExplorerFilterKind::Folders => {
                 matches!(item.kind, ResourceKind::Directory | ResourceKind::Volume)
             }
             ExplorerFilterKind::Documents => ext_matches_any(
-                &item.name,
+                item.name,
                 &[
                     "txt", "md", "markdown", "log", "csv", "json", "xml", "epub", "rtf",
                 ],
             ),
             ExplorerFilterKind::Images => ext_matches_any(
-                &item.name,
+                item.name,
                 &[
                     "png", "jpg", "jpeg", "webp", "gif", "bmp", "ico", "tif", "tiff", "svg", "avif",
                 ],
             ),
-            ExplorerFilterKind::Pdf => extension_of(&item.name).eq_ignore_ascii_case("pdf"),
+            ExplorerFilterKind::Pdf => extension_of(item.name).eq_ignore_ascii_case("pdf"),
             ExplorerFilterKind::Office => ext_matches_any(
-                &item.name,
+                item.name,
                 &[
                     "docx", "xlsx", "xlsm", "xlsb", "xls", "ods", "pptx", "doc", "ppt", "odt",
                     "odp",
@@ -101,6 +101,25 @@ impl CompiledFilter {
     }
 
     pub(crate) fn matches(&self, item: &ExplorerItem) -> bool {
+        self.matches_child(&DirChild {
+            name: &item.name,
+            kind: item.kind,
+            is_link: item.is_link,
+            size_bytes: item.size_bytes,
+            modified_at: item.modified_at,
+            attrs: item.attrs,
+        })
+    }
+
+    pub(super) fn is_unrestricted_query(&self) -> bool {
+        self.tokens.is_empty() && self.kind == ExplorerFilterKind::All
+    }
+
+    pub(super) fn includes_hidden(&self) -> bool {
+        self.show_hidden
+    }
+
+    pub(super) fn matches_child(&self, item: &DirChild<'_>) -> bool {
         if !self.show_hidden && item.attrs.hidden {
             return false;
         }
@@ -115,7 +134,7 @@ impl CompiledFilter {
             CompiledToken::Literal(needle) => lower_name
                 .as_deref()
                 .is_some_and(|name| name.contains(needle.as_str())),
-            CompiledToken::Ext(ext) => extension_of(&item.name).eq_ignore_ascii_case(ext),
+            CompiledToken::Ext(ext) => extension_of(item.name).eq_ignore_ascii_case(ext),
             CompiledToken::Glob(pattern) => lower_name
                 .as_deref()
                 .is_some_and(|name| glob_matches_chars(pattern, name)),

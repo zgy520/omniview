@@ -347,6 +347,12 @@ pub struct ExplorerRevalidateResult {
 pub struct ExplorerSearchStartArgs {
     pub root_uri: String,
     pub query: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub filter_kind: Option<ExplorerFilterKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub show_hidden: Option<bool>,
 }
 impl ExplorerSearchStartArgs {
     pub const COMMAND: &'static str = "explorer_search_start";

@@ -161,9 +161,9 @@ export const explorerClient = {
     if (!isTauriRuntime()) return;
     await invokeCoreCommand(CORE_COMMANDS.requestCancel, { requestId });
   },
-  async searchStart(rootUri: string, query: string): Promise<ExplorerSearchStartResult> {
+  async searchStart(rootUri: string, query: string, filterKind: ExplorerFilterKind = 'all', showHidden = true): Promise<ExplorerSearchStartResult> {
     if (!isTauriRuntime()) return { search_id: 0, root_uri: rootUri };
-    return invokeCoreCommand(CORE_COMMANDS.explorerSearchStart, { rootUri, query });
+    return invokeCoreCommand(CORE_COMMANDS.explorerSearchStart, { rootUri, query, filterKind, showHidden });
   },
 
   async searchStep(searchId: number): Promise<ExplorerSearchStepResult> {

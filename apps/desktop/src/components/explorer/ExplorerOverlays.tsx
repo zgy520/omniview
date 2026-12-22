@@ -1,4 +1,5 @@
-import { useRef, type ReactNode, type RefObject } from 'react';
+import { useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useExplorerSearch, type ExplorerSearchScope } from './useExplorerSearch';
 import { handleMenuKeyDown, useMenuFocus } from '../../utils/focusTrap';
 import { useTranslation } from 'react-i18next';
 import type { ExplorerItem, ExplorerSearchHit } from '../../generated/core';
@@ -20,25 +21,9 @@ import {
 import { directoryDisplayName } from './directoryUri';
 import { formatModified, formatSize } from './formatters';
 
-export interface SearchStats {
-  dirs: number;
-  examined: number;
-  matched: number;
-  skipped: number;
-  done: boolean;
-  complete: boolean;
-  cancelled: boolean;
-}
-
-export interface ExplorerSearchResultsPanelProps {
-  uri: string;
-  searchHits: ExplorerSearchHit[];
-  searchShowCount: number;
-  searchStats: SearchStats | null;
-  onStopSearch: () => void;
+export interface ExplorerSearchResultsPanelProps extends ExplorerSearchScope {
   onPreviewHit: (item: ExplorerItem) => void;
   onOpenHit: (hit: ExplorerSearchHit) => void;
-  onShowMore: () => void;
 }
 
 function contextActionIcon(id: ExplorerContextActionId): ReactNode {
@@ -60,16 +45,13 @@ function contextActionIcon(id: ExplorerContextActionId): ReactNode {
 }
 
 export function ExplorerSearchResultsPanel({
-  uri,
-  searchHits,
-  searchShowCount,
-  searchStats,
-  onStopSearch,
   onPreviewHit,
   onOpenHit,
-  onShowMore,
+  ...scope
 }: ExplorerSearchResultsPanelProps) {
   const { t } = useTranslation('common');
+  const { hits: searchHits, progress: searchStats, stop } = useExplorerSearch(scope);
+  const [searchShowCount, setSearchShowCount] = useState(200);
 
   return (
     <div
@@ -79,12 +61,12 @@ export function ExplorerSearchResultsPanel({
       <div role="status" className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-chrome)] px-3 py-1.5 text-[11px] text-[var(--ov-muted)]">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <span className="min-w-0 truncate font-medium text-[var(--ov-fg)]">
-            {t('explorer.search_scope', { dir: directoryDisplayName(uri) })}
+            {t('explorer.search_scope', { dir: directoryDisplayName(scope.uri) })}
           </span>
           {searchStats && (
             <span className="ov-num">
               {t('explorer.search_stats', {
-                dirs: searchStats.dirs,
+                dirs: searchStats.dirs_scanned,
                 examined: searchStats.examined,
                 matched: searchStats.matched,
                 skipped: searchStats.skipped,
@@ -104,7 +86,7 @@ export function ExplorerSearchResultsPanel({
           <button
             type="button"
             data-testid="explorer-search-stop"
-            onClick={onStopSearch}
+            onClick={stop}
             className="ov-btn-ghost ov-btn-ghost-active h-5 shrink-0 px-2 text-[11px]"
           >
             {t('explorer.search_stop')}
@@ -145,7 +127,7 @@ export function ExplorerSearchResultsPanel({
           <div className="pt-1 text-center">
             <button
               type="button"
-              onClick={onShowMore}
+              onClick={() => setSearchShowCount(count => count + 200)}
               className="ov-btn-ghost h-6 px-3 text-[11px]"
             >
               {t('explorer.search_more', { count: searchHits.length - searchShowCount })}

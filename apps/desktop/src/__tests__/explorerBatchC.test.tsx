@@ -641,6 +641,29 @@ describe('EXP-17 recursive search UI', () => {
     vi.restoreAllMocks();
   });
 
+  it('cancels a late search start after clearing the scope and never steps the retired job', async () => {
+    mockDirs({ 'file:///docs/': ['a.txt'] });
+    let resolve!: (value: { search_id: number; root_uri: string }) => void;
+    const start = vi.spyOn(explorerClient, 'searchStart').mockImplementation(() => new Promise(done => { resolve = done; }));
+    const step = vi.spyOn(explorerClient, 'searchStep');
+    const cancel = vi.spyOn(explorerClient, 'searchCancel').mockResolvedValue();
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    render(<I18nextProvider i18n={i18n}><ExplorerView viewId="cancel-search" uri="file:///docs/"
+      locale="en" onNavigate={vi.fn()} onOpenDocument={vi.fn()} /></I18nextProvider>);
+    await screen.findAllByTestId('explorer-item');
+    const input = screen.getByTestId('explorer-filter-input');
+    fireEvent.change(input, { target: { value: 'a' } });
+    fireEvent.click(screen.getByTestId('explorer-recursive-toggle'));
+    fireEvent.change(input, { target: { value: '*.txt' } });
+    await vi.waitFor(() => expect(start).toHaveBeenCalledWith('file:///docs/', '*.txt', 'all', true));
+    expect(start).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByTestId('explorer-recursive-toggle'));
+    resolve({ search_id: 41, root_uri: 'file:///docs/' });
+    await vi.waitFor(() => expect(cancel).toHaveBeenCalledWith(41));
+    expect(step).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('explorer-search-results')).toBeNull();
+  });
+
   it('explicit toggle runs incremental steps, shows scope/stats/completeness', async () => {
     mockDirs({ 'file:///docs/': ['a.txt'] });
     const hit = (name: string, dir: string) => ({

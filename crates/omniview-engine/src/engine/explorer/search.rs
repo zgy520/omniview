@@ -7,12 +7,13 @@ use super::dto::{
     EXPLORER_SEARCH_DIRS_PER_STEP, EXPLORER_SEARCH_MAX_DIRS, EXPLORER_SEARCH_MAX_EXAMINED,
     EXPLORER_SEARCH_MAX_MATCHES, EXPLORER_SEARCH_PER_DIR_EXAMINED,
 };
+use super::filter::CompiledFilter;
 use super::{canonical_dir_uri, ExplorerIoGate};
 use omniview_core::{AppError, CancelToken, DirChild, ResourceKind, ResourceUri, VfsAccessor};
 use std::collections::{HashSet, VecDeque};
 
 pub(super) struct SearchJob {
-    tokens: Vec<String>,
+    filter: CompiledFilter,
     queue: VecDeque<ResourceUri>,
     visited: HashSet<String>,
     dirs_scanned: u64,
@@ -29,16 +30,16 @@ impl OmniViewEngine {
         args: ExplorerSearchStartArgs,
     ) -> Result<ExplorerSearchStartResult, AppError> {
         let root = canonical_dir_uri(&args.root_uri)?;
-        let tokens: Vec<String> = args
-            .query
-            .split_whitespace()
-            .map(|token| token.to_lowercase())
-            .collect();
-        if tokens.is_empty() {
+        let filter = CompiledFilter::compile(
+            &args.query,
+            args.filter_kind.unwrap_or_default(),
+            args.show_hidden.unwrap_or(true),
+        );
+        if filter.is_unrestricted_query() {
             return Err(AppError::internal("explorer_search_empty_query"));
         }
         let mut state = self.explorer.lock().unwrap_or_else(|p| p.into_inner());
-        if state.searches.len() >= 4 {
+        if state.search_cancels.len() >= 4 {
             return Err(AppError::internal("explorer_search_busy"));
         }
         state.next_search_id += 1;
@@ -49,7 +50,7 @@ impl OmniViewEngine {
         state.searches.insert(
             search_id,
             SearchJob {
-                tokens,
+                filter,
                 queue: VecDeque::from([root.clone()]),
                 visited,
                 dirs_scanned: 0,
@@ -72,10 +73,17 @@ impl OmniViewEngine {
     ) -> Result<(), AppError> {
         let mut state = self.explorer.lock().unwrap_or_else(|p| p.into_inner());
         state.searches.remove(&args.search_id);
-        if let Some(handle) = state.search_cancels.get(&args.search_id) {
+        if let Some(handle) = state.search_cancels.remove(&args.search_id) {
             handle.cancel();
+            // A stopped UI may never request another step. Retain only a
+            // bounded set of recent acknowledgements for late callers.
+            if state.cancelled_searches.len() >= 64 {
+                if let Some(oldest) = state.cancelled_searches.iter().min().copied() {
+                    state.cancelled_searches.remove(&oldest);
+                }
+            }
+            state.cancelled_searches.insert(args.search_id);
         }
-        state.cancelled_searches.insert(args.search_id);
         Ok(())
     }
 
@@ -113,7 +121,12 @@ impl OmniViewEngine {
                 .unwrap_or_default();
             (job, token)
         };
-        let _permit = ExplorerIoGate::acquire(&self.explorer_search_io, &cancel)?;
+        let _permit =
+            ExplorerIoGate::acquire(&self.explorer_search_io, &cancel).inspect_err(|_| {
+                let mut state = self.explorer.lock().unwrap_or_else(|p| p.into_inner());
+                state.search_cancels.remove(&args.search_id);
+                state.cancelled_searches.remove(&args.search_id);
+            })?;
         let mut hits: Vec<ExplorerSearchHit> = Vec::new();
         let mut cancelled = false;
         let mut scanned_this_step = 0usize;
@@ -143,18 +156,20 @@ impl OmniViewEngine {
             let mut candidates: Vec<(ExplorerItem, bool, bool)> = Vec::new();
             let outcome = self.vfs.scan_dir(
                 &dir_uri,
-                EXPLORER_SEARCH_PER_DIR_EXAMINED,
+                EXPLORER_SEARCH_PER_DIR_EXAMINED
+                    .min((EXPLORER_SEARCH_MAX_EXAMINED - job.examined) as usize),
                 &cancel,
                 &mut |child| {
+                    if child.attrs.hidden && !job.filter.includes_hidden() {
+                        return;
+                    }
                     let is_dir = child.kind == ResourceKind::Directory;
                     let is_link_dir = is_dir && (child.is_link || child.attrs.reparse);
                     if is_link_dir {
                         job.skipped += 1;
                     }
                     let descend = is_dir && !is_link_dir;
-                    let lower = child.name.to_lowercase();
-                    let is_match = (job.matched as usize) < EXPLORER_SEARCH_MAX_MATCHES
-                        && job.tokens.iter().all(|token| lower.contains(token));
+                    let is_match = job.filter.matches_child(&child);
                     if is_match || descend {
                         candidates.push((
                             ExplorerItem {
@@ -187,6 +202,7 @@ impl OmniViewEngine {
             };
             job.examined += outcome.examined;
             job.skipped += outcome.skipped;
+            job.unreadable += outcome.skipped;
             if outcome.truncated {
                 job.truncated = true;
             }
@@ -212,7 +228,20 @@ impl OmniViewEngine {
                 .into_iter()
                 .zip(uris.into_iter().chain(std::iter::repeat(None)))
             {
-                if is_match && (job.matched as usize) < EXPLORER_SEARCH_MAX_MATCHES {
+                if cancel.is_cancelled() {
+                    cancelled = true;
+                    break;
+                }
+                if child_uri.is_none() {
+                    job.skipped += 1;
+                    job.unreadable += 1;
+                    continue;
+                }
+                if is_match && job.matched as usize >= EXPLORER_SEARCH_MAX_MATCHES {
+                    job.truncated = true;
+                    break;
+                }
+                if is_match {
                     job.matched += 1;
                     hits.push(ExplorerSearchHit {
                         dir_uri: dir_uri.as_str().to_string(),
@@ -234,13 +263,16 @@ impl OmniViewEngine {
                 }
             }
         }
+        let mut state = self.explorer.lock().unwrap_or_else(|p| p.into_inner());
+        cancelled |= cancel.is_cancelled();
         let done = cancelled
             || job.queue.is_empty()
             || job.truncated && scanned_this_step == 0
             || job.dirs_scanned >= EXPLORER_SEARCH_MAX_DIRS
             || job.examined >= EXPLORER_SEARCH_MAX_EXAMINED
             || job.matched as usize >= EXPLORER_SEARCH_MAX_MATCHES;
-        let complete = done && !cancelled && !job.truncated && job.unreadable == 0;
+        let complete =
+            done && job.queue.is_empty() && !cancelled && !job.truncated && job.unreadable == 0;
         let result = ExplorerSearchStepResult {
             search_id: args.search_id,
             hits,
@@ -253,16 +285,10 @@ impl OmniViewEngine {
             cancelled,
         };
         if done {
-            let mut state = self.explorer.lock().unwrap_or_else(|p| p.into_inner());
             state.cancelled_searches.remove(&args.search_id);
             state.search_cancels.remove(&args.search_id);
         } else {
-            let mut state = self.explorer.lock().unwrap_or_else(|p| p.into_inner());
-            if state.cancelled_searches.remove(&args.search_id) {
-                state.search_cancels.remove(&args.search_id);
-            } else {
-                state.searches.insert(args.search_id, job);
-            }
+            state.searches.insert(args.search_id, job);
         }
         Ok(result)
     }

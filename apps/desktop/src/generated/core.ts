@@ -244,7 +244,7 @@ valid: boolean, volume_generation: number,
  */
 changed: boolean, };
 
-export type ExplorerSearchStartArgs = { rootUri: string, query: string, };
+export type ExplorerSearchStartArgs = { rootUri: string, query: string, filterKind?: ExplorerFilterKind | null, showHidden?: boolean | null, };
 
 export type ExplorerSearchStartResult = { search_id: number, root_uri: string, };
 

@@ -30,7 +30,7 @@ export function filterTokens(query: string): string[] {
   let current = '';
   let inQuotes = false;
   for (const ch of query) {
-    if (ch === '"') inQuotes = !inQuotes;
+    if (ch === '"') { inQuotes = !inQuotes; current += ch; }
     else if (/\s/.test(ch) && !inQuotes) {
       if (current) tokens.push(current);
       current = '';
@@ -49,6 +49,10 @@ export function parseFilterQuery(query: string): ParsedFilter {
   const invalid: string[] = [];
   const terms: string[] = [];
   for (const token of filterTokens(query)) {
+    if (token.includes('"')) {
+      terms.push(token.replaceAll('"', ''));
+      continue;
+    }
     const colon = token.indexOf(':');
     if (colon <= 0) {
       terms.push(token);
@@ -84,15 +88,13 @@ export function removeFilterToken(query: string, raw: string): string {
   const tokens = filterTokens(query);
   const index = tokens.indexOf(raw);
   if (index >= 0) tokens.splice(index, 1);
-  return tokens
-    .map((t) => (t.includes(' ') ? `"${t}"` : t))
-    .join(' ');
+  return tokens.join(' ');
 }
 
 /** Keeps a token as an explicit literal search (quoted). */
 export function literalizeFilterToken(query: string, raw: string): string {
   return filterTokens(query)
-    .map((t) => (t === raw ? `"${t}"` : t.includes(' ') ? `"${t}"` : t))
+    .map((t) => (t === raw ? `"${t}"` : t))
     .join(' ');
 }
 
@@ -124,6 +126,6 @@ export function correctionFor(raw: string): string | null {
 
 export function replaceFilterToken(query: string, raw: string, next: string): string {
   return filterTokens(query)
-    .map((t) => (t === raw ? next : t.includes(' ') ? `"${t}"` : t))
+    .map((t) => (t === raw ? next : t))
     .join(' ');
 }

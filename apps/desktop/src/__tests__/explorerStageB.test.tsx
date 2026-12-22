@@ -565,6 +565,8 @@ describe('EXP-07 filter syntax (complete)', () => {
     expect(parsed.terms).toEqual(['budget']);
     expect(removeFilterToken('a type:pdf b', 'type:pdf')).toBe('a b');
     expect(literalizeFilterToken('type:bogus x', 'type:bogus')).toBe('"type:bogus" x');
+    expect(parseFilterQuery('"type:bogus" "size:>1mb"').terms).toEqual(['type:bogus', 'size:>1mb']);
+    expect(removeFilterToken('"type:bogus" "two words" ext:png', 'ext:png')).toBe('"type:bogus" "two words"');
     expect(correctionFor('type:img')).toBe('type:image');
     expect(correctionFor('size:10m')).toBe('size:>10mb');
   });
