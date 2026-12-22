@@ -89,6 +89,15 @@ struct ReverseWindow {
     line_limit: Option<u64>,
     duration: Option<u64>,
     last_only: bool,
+    /// LOG-19: recent-window lower bound once the anchor chunk fixed it.
+    recent_floor_ms: Option<i64>,
+    /// LOG-19: every timestamped line in the already-scanned suffix was
+    /// non-decreasing and chunks chained without a drop. Early stop is
+    /// only allowed while this holds; any disorder disables it for the
+    /// rest of the scan (full scan, results identical to brute force).
+    suffix_monotonic: bool,
+    /// First timestamp of the next-newer chunk, for chain checking.
+    newer_first_ts: Option<i64>,
 }
 
 impl ReverseWindow {
@@ -165,14 +174,17 @@ impl ReverseWindow {
             // 128-line viewports when no timestamp exists.
             compiled.set_collect_timestamps(true);
             let probe = scan_chunk(compiled)?;
-            compiled.set_collect_timestamps(false);
             match probe.timestamp_range {
                 Some((_, latest)) => {
                     compiled.limit_recent(latest, ms);
                     self.duration = None;
+                    self.recent_floor_ms = Some(latest.saturating_sub_unsigned(ms));
+                    // Keep collecting: LOG-19 early stop needs this
+                    // chunk's monotonicity, and later chunks' too.
                     scan_chunk(compiled)?
                 }
                 None => {
+                    compiled.set_collect_timestamps(false);
                     return Ok(FilterScanOutput {
                         scanned_lines: end - start,
                         reached_eof: start == self.floor,
@@ -182,13 +194,39 @@ impl ReverseWindow {
                 }
             }
         } else {
+            if self.recent_floor_ms.is_some() {
+                compiled.set_collect_timestamps(true);
+            }
             scan_chunk(compiled)?
         };
+        // LOG-19: stop once a whole chunk is older than the recent
+        // window and the scanned suffix is confirmed monotonic. Any
+        // disorder in the suffix disables early stop permanently, so
+        // disordered logs still get the exact full scan.
+        let mut early_stop = false;
+        if let Some(floor_ms) = self.recent_floor_ms {
+            let chunk_monotonic = out.timestamps_monotonic
+                && match (out.timestamp_last, self.newer_first_ts) {
+                    (Some(last), Some(newer_first)) => last <= newer_first,
+                    _ => true,
+                };
+            self.suffix_monotonic = self.suffix_monotonic && chunk_monotonic;
+            if out.timestamp_first.is_some() {
+                self.newer_first_ts = out.timestamp_first;
+            }
+            early_stop = self.suffix_monotonic
+                && out
+                    .timestamp_range
+                    .is_some_and(|(_, chunk_max)| chunk_max < floor_ms);
+            if early_stop {
+                compiled.set_collect_timestamps(false);
+            }
+        }
         out.matched_lines.reverse();
         out.matched_offsets.reverse();
         out.matched_is_attached.reverse();
         out.matched_levels.reverse();
-        out.reached_eof = start == self.floor;
+        out.reached_eof = start == self.floor || early_stop;
         if self.last_only && !out.matched_lines.is_empty() {
             out.matched_lines.truncate(1);
             out.matched_offsets.truncate(1);
@@ -216,15 +254,15 @@ pub struct ProgressiveFilterJob {
     replace_from_line: Option<u64>,
 }
 
-/// Histogram cache key: content version (size/total/indexed/encoding),
-/// filter generation and zoom (LOG-14). Cleared on encoding change,
-/// rotation and tail append.
+/// Histogram cache key: content version (revision/size/encoding),
+/// filter generation and zoom. LOG-19: total_lines/indexed_bytes are
+/// deliberately absent — indexing progress must not punch through the
+/// cache; appends/rotation/encoding bump `revision` (and size), which
+/// still invalidates. Cleared on encoding change, rotation and append.
 #[derive(Clone, PartialEq, Eq)]
 struct HistogramKey {
     revision: u64,
     file_size: u64,
-    total_lines: u64,
-    indexed_bytes: u64,
     encoding: String,
     bucket_count: usize,
     zoom_start_ms: Option<i64>,
@@ -233,10 +271,34 @@ struct HistogramKey {
     use_active_filter: bool,
 }
 
+/// LOG-19: a few entries, not one — full-file and filtered histograms
+/// (and a zoom or two) coexist instead of evicting each other on every
+/// toggle. LRU by insertion order, capped small: each entry is just
+/// bucket aggregates.
+const HISTOGRAM_CACHE_ENTRIES: usize = 4;
+
 #[derive(Default)]
 struct HistogramCacheState {
-    cached: Option<(HistogramKey, TextTimeHistogramResponse)>,
+    cached: Vec<(HistogramKey, TextTimeHistogramResponse)>,
     inflight: Option<HistogramKey>,
+}
+
+impl HistogramCacheState {
+    fn get(&mut self, key: &HistogramKey) -> Option<TextTimeHistogramResponse> {
+        let pos = self.cached.iter().position(|(k, _)| k == key)?;
+        let entry = self.cached.remove(pos);
+        let resp = entry.1.clone();
+        self.cached.push(entry);
+        Some(resp)
+    }
+
+    fn put(&mut self, key: HistogramKey, resp: TextTimeHistogramResponse) {
+        self.cached.retain(|(k, _)| k != &key);
+        self.cached.push((key, resp));
+        while self.cached.len() > HISTOGRAM_CACHE_ENTRIES {
+            self.cached.remove(0);
+        }
+    }
 }
 
 struct CachedDecodedJson {
@@ -478,6 +540,9 @@ impl TextInsightsSession {
                 line_limit: query.recent_lines,
                 duration: query.recent_ms,
                 last_only: query.last_only,
+                recent_floor_ms: None,
+                suffix_monotonic: true,
+                newer_first_ts: None,
             }
         });
         let gen = self.filter_generation.fetch_add(1, Ordering::AcqRel) + 1;
@@ -1448,8 +1513,6 @@ impl TextInsightsSession {
         let key = HistogramKey {
             revision,
             file_size: info.file_size,
-            total_lines: info.total_lines,
-            indexed_bytes: info.indexed_bytes,
             encoding: info.encoding.clone(),
             bucket_count,
             zoom_start_ms: start_ts_ms,
@@ -1457,7 +1520,7 @@ impl TextInsightsSession {
             filter_generation,
             use_active_filter,
         };
-        // LOG-14: single-entry cache + in-flight merge. Identical
+        // LOG-14/19: multi-entry cache + in-flight merge. Identical
         // concurrent requests wait for the leader instead of each
         // full-scanning; partial/cancelled results are never cached.
         let interrupted = || {
@@ -1476,10 +1539,8 @@ impl TextInsightsSession {
                 {
                     return interrupted();
                 }
-                if let Some((cached_key, resp)) = &state.cached {
-                    if *cached_key == key {
-                        return Ok(resp.clone());
-                    }
+                if let Some(resp) = state.get(&key) {
+                    return Ok(resp);
                 }
                 match &state.inflight {
                     Some(inflight) if *inflight == key => {
@@ -1541,12 +1602,14 @@ impl TextInsightsSession {
         }
         if leader && state.inflight.as_ref() == Some(&key) {
             state.inflight = None;
-            if let Ok(resp) = &result {
-                if !resp.partial && !cancel.is_cancelled() {
-                    state.cached = Some((key, resp.clone()));
-                }
-            }
             self.histogram_done.notify_all();
+        }
+        // LOG-19: non-leader computations (a different histogram was in
+        // flight) also populate the cache, so toggling back hits it.
+        if let Ok(resp) = &result {
+            if !resp.partial && !cancel.is_cancelled() {
+                state.put(key, resp.clone());
+            }
         }
         result
     }

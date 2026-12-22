@@ -13,6 +13,7 @@ use std::fs;
 use std::io::{Cursor, Read, Write};
 use std::ops::Deref;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 struct InsightsTestSession {
@@ -743,6 +744,150 @@ fn reverse_windows_preserve_lines_and_stop_at_latest_match() {
         assert_eq!(row.line_number, 5001);
         assert!(row.text.ends_with("two"));
     }
+}
+
+#[test]
+fn recent_ms_stops_early_on_monotonic_and_full_scans_when_disordered() {
+    // LOG-19: 200k lines, 1s apart. Recent 60s = last 61 lines.
+    let build = |disordered: bool| {
+        let mut data = String::new();
+        let mut expected = 0u64;
+        for i in 0..200_000u64 {
+            // Disorder: periodic spikes to the final timestamp. They sit
+            // inside the recent window, so a correct scan must find all
+            // of them — early stop must disable itself.
+            let sec = if disordered && i % 5_000 == 0 {
+                199_999
+            } else {
+                i
+            };
+            if sec >= 199_999 - 60 {
+                expected += 1;
+            }
+            data.push_str(&format!(
+                "2026-12-{:02}T{:02}:{:02}:{:02}Z INFO line {i}\n",
+                1 + sec / 86_400,
+                (sec / 3_600) % 24,
+                (sec / 60) % 60,
+                sec % 60,
+            ));
+        }
+        (data.into_bytes(), expected)
+    };
+    for disordered in [false, true] {
+        let (bytes, expected) = build(disordered);
+        let session = InsightsTestSession::open(
+            Arc::new(MemHandle {
+                uri: ResourceUri::parse("file:///recent-early-stop.log").unwrap(),
+                data: Arc::new(bytes),
+            }),
+            "log",
+        )
+        .unwrap();
+        let summary = session
+            .apply_filter(
+                TextFilterQuery {
+                    recent_ms: Some(60_000),
+                    ..Default::default()
+                },
+                &CancelToken::new(),
+            )
+            .unwrap();
+        assert_eq!(summary.matched_lines, expected, "disordered={disordered}");
+        if disordered {
+            assert_eq!(summary.scanned_lines, 200_000, "disorder must full-scan");
+        } else {
+            assert!(
+                summary.scanned_lines < 200_000,
+                "monotonic must stop early, scanned {}",
+                summary.scanned_lines
+            );
+        }
+    }
+}
+
+struct CountingHandle {
+    uri: ResourceUri,
+    data: Arc<Vec<u8>>,
+    opens: Arc<AtomicUsize>,
+}
+
+impl ResourceHandle for CountingHandle {
+    fn uri(&self) -> &ResourceUri {
+        &self.uri
+    }
+    fn try_local_path(&self) -> Option<&Path> {
+        None
+    }
+    fn size_bytes(&self) -> Option<u64> {
+        Some(self.data.len() as u64)
+    }
+    fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+        Ok(Box::new(Cursor::new(Arc::clone(&self.data).to_vec())))
+    }
+    fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+        self.opens.fetch_add(1, Ordering::SeqCst);
+        Ok(Box::new(Cursor::new(Arc::clone(&self.data).to_vec())))
+    }
+}
+
+#[test]
+fn histogram_cache_keeps_full_and_filtered_entries() {
+    // LOG-19: toggling full <-> filtered must hit the cache on the
+    // second round instead of evicting each other (single-entry cache
+    // rescanned ~4s per toggle on the 700k-line sample).
+    let mut data = String::new();
+    for i in 0..200_000u64 {
+        data.push_str(&format!(
+            "2026-12-{:02}T{:02}:{:02}:{:02}Z {} line {i}\n",
+            1 + i / 86_400,
+            (i / 3_600) % 24,
+            (i / 60) % 60,
+            i % 60,
+            if i % 1_000 == 0 { "ERROR" } else { "INFO" },
+        ));
+    }
+    let opens = Arc::new(AtomicUsize::new(0));
+    let session = InsightsTestSession::open(
+        Arc::new(CountingHandle {
+            uri: ResourceUri::parse("file:///hist-cache.log").unwrap(),
+            data: Arc::new(data.into_bytes()),
+            opens: Arc::clone(&opens),
+        }),
+        "log",
+    )
+    .unwrap();
+    let cancel = CancelToken::new();
+    // Force indexing to completion: partial histograms are never cached.
+    session.read_viewport(199_999, 1, 0, 240).unwrap();
+    session
+        .apply_filter(
+            TextFilterQuery {
+                levels: vec!["error".into()],
+                ..Default::default()
+            },
+            &cancel,
+        )
+        .unwrap();
+    let hist = |use_filter: bool| {
+        session
+            .compute_time_histogram_with_options(48, None, None, use_filter, &cancel)
+            .unwrap()
+    };
+    let full1 = hist(false);
+    let filtered1 = hist(true);
+    assert_eq!(full1.total_matched, 200_000);
+    assert_eq!(filtered1.total_matched, 200);
+    opens.store(0, Ordering::SeqCst);
+    let full2 = hist(false);
+    let filtered2 = hist(true);
+    assert_eq!(full2.total_matched, 200_000);
+    assert_eq!(filtered2.total_matched, 200);
+    assert_eq!(
+        opens.load(Ordering::SeqCst),
+        0,
+        "second toggle round must be served from cache, no rescan"
+    );
 }
 
 #[test]
