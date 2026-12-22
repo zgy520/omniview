@@ -3,6 +3,12 @@ import { I18nextProvider } from 'react-i18next';
 import { createRef } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ExplorerView } from '../components/explorer/ExplorerView';
+import * as sidebar from '../components/explorer/ExplorerSidebar';
+import * as preview from '../components/explorer/ExplorerPreviewPane';
+import * as toolbar from '../components/explorer/ExplorerToolbar';
+import * as formatters from '../components/explorer/formatters';
+import { clearLoadedFiles, getLoadedFiles } from '../components/explorer/loadedFiles';
+import { ExplorerWindowCache } from '../components/explorer/windowCache';
 import { clearExplorerSessions } from '../components/explorer/sessionCache';
 
 beforeEach(() => {
@@ -300,8 +306,105 @@ describe('EXP-03 selection model', () => {
 });
 
 describe('EXP-03 virtual list window pull', () => {
+  it('keeps at most 2,000 rows across the entire 100k scan, including delayed offscreen replies', () => {
+    const cache = new ExplorerWindowCache();
+    const chunk = (n: number) => Array.from({ length: 200 }, (_, i) => ({
+      name: `entry-${n * 200 + i}`, kind: 'file' as const, uri: null, is_link: false,
+      modified_at: null, size_bytes: i, attrs,
+    }));
+    for (let n = 0; n < 500; n++) {
+      cache.protect(Math.max(0, n * 200 - 10), n * 200 + 35);
+      cache.store(n, chunk(n), 0);
+      expect([...cache.items()].length).toBeLessThanOrEqual(2000);
+      expect(cache.itemAt(0)?.name).toBe('entry-0');
+    }
+    const notify = vi.fn();
+    const unsubscribe = cache.subscribe(notify);
+    for (let n = 10; n <= 30; n++) cache.store(n, chunk(n), 0);
+    expect(notify).not.toHaveBeenCalled();
+    expect(cache.itemAt(99799)?.name).toBe('entry-99799');
+    expect(cache.itemAt(99999)?.name).toBe('entry-99999');
+    expect(cache.itemAt(0)?.name).toBe('entry-0');
+    expect([...cache.items()]).toHaveLength(2000);
+    cache.clear();
+    expect(cache.itemAt(0)).toBeNull();
+    expect([...cache.items()]).toHaveLength(0);
+    unsubscribe();
+  });
+
+  it('evicts old windows without losing multi-selection, then reloads on return and rejects obsolete results', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    clearLoadedFiles();
+    const uri = 'file:///D:/long/';
+    const total = 100_000;
+    const meta = {
+      snapshot_id: 19, uri, status: 'complete' as const, total_known: total, examined: total,
+      skipped: 0, can_continue: false, bytes_estimate: 10_000_000, view_total: total,
+      sort_state: 'stable' as const, sort_key: 'name' as const, sort_desc: false,
+    };
+    vi.spyOn(explorerClient, 'snapshotOpen').mockResolvedValue({ requestId: 1, meta });
+    vi.spyOn(explorerClient, 'locations').mockResolvedValue({ locations: [], volumes: [], volume_generation: 0 });
+    vi.spyOn(docClient, 'historyGet').mockResolvedValue({
+      record_recent_files: true, restore_session: true, recent_epoch: 1, restore_epoch: 1, workspace_seq: 0,
+    });
+    vi.spyOn(explorerClient, 'snapshotLocate').mockResolvedValue({ index: null, view_total: 1, sort_state: 'stable' });
+    let release!: () => void;
+    const delayed = new Promise<void>(resolve => { release = resolve; });
+    const windows = vi.spyOn(explorerClient, 'snapshotWindow').mockImplementation(async (_, offset, limit, options) => {
+      if (offset === 6000 && !options?.filterQuery) await delayed;
+      const filtered = Boolean(options?.filterQuery);
+      return { ...meta, offset, view_total: filtered ? 1 : total,
+        items: Array.from({ length: filtered ? 1 : limit }, (_, i) => ({
+          name: filtered ? 'only.txt' : `item-${offset + i}.txt`, uri: null, kind: 'file' as const,
+          is_link: false, size_bytes: 8, modified_at: null, attrs,
+        })),
+      };
+    });
+    const { unmount } = render(<I18nextProvider i18n={i18n}>
+      <ExplorerView viewId="dir-evict" uri={uri} locale="en" onNavigate={vi.fn()} onOpenDocument={vi.fn()} />
+    </I18nextProvider>);
+    const list = await screen.findByTestId('explorer-list');
+    fireEvent.click(screen.getByTestId('explorer-toggle-preview'));
+    const jump = async (index: number) => {
+      await act(async () => { fireEvent.scroll(list, { target: { scrollTop: index * 32 } }); });
+    };
+    fireEvent.click(screen.getByText('item-1.txt'));
+    await jump(220);
+    fireEvent.click(screen.getByText('item-220.txt'), { ctrlKey: true });
+    for (let chunk = 2; chunk <= 12; chunk++) await jump(chunk * 200 + 20);
+    expect(screen.getByText('item-2420.txt')).toBeTruthy();
+    expect(screen.getByText(/2 selected/)).toHaveTextContent(/known size 16/);
+    expect(getLoadedFiles()).toHaveLength(2_000);
+    expect(getLoadedFiles().some(entry => entry.name === 'item-2420.txt')).toBe(true);
+    const reads = (start: number) => windows.mock.calls.filter(([, offset]) => offset === start).length;
+    await jump(220);
+    expect(reads(200)).toBe(1); // Focus survives eviction.
+    await jump(0);
+    expect(reads(0)).toBe(2);
+    expect(screen.getByText('item-1.txt').closest('[role=option]')).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByText(/2 selected/)).toHaveTextContent(/known size 16/);
+    await jump(6020);
+    expect(reads(6000)).toBe(1);
+    fireEvent.change(screen.getByTestId('explorer-filter-input'), { target: { value: 'only' } });
+    await screen.findByText('only.txt');
+    await act(async () => { release(); await delayed; });
+    expect(screen.getAllByTestId('explorer-item')).toHaveLength(1);
+    expect(getLoadedFiles().map(entry => entry.name)).toEqual(['only.txt']);
+    unmount();
+    clearLoadedFiles();
+    vi.restoreAllMocks();
+  });
+
   it('100k items render bounded rows and scroll pulls the right window', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const siblings = [vi.spyOn(sidebar, 'ExplorerSidebar'), vi.spyOn(preview, 'ExplorerPreviewPane'),
+      vi.spyOn(toolbar, 'ExplorerToolbar')];
+    const formatted = vi.spyOn(formatters, 'formatModified');
+    const opened = vi.spyOn(docClient, 'docOpen').mockResolvedValue({ ...makeDoc(7, 'file:///D:/big/file000000.txt'), viewer_kind: 'unknown-kind' });
+    vi.spyOn(explorerClient, 'snapshotResolve').mockResolvedValue({ found: true, item: {
+      name: 'file000000.txt', uri: 'file:///D:/big/file000000.txt', kind: 'file', is_link: false,
+      size_bytes: 0, modified_at: null, attrs,
+    } });
     const total = 100_000;
     vi.spyOn(explorerClient, 'snapshotOpen').mockResolvedValue({
       requestId: 1,
@@ -342,12 +445,31 @@ describe('EXP-03 virtual list window pull', () => {
     // Scroll deep: the engine window at that offset is pulled.
     const list = screen.getByTestId('explorer-list');
     Object.defineProperty(list, 'clientHeight', { value: 560, configurable: true });
+    fireEvent.click(screen.getAllByTestId('explorer-item')[0]);
+    await waitFor(() => expect(screen.getByTestId('explorer-preview')).toHaveAttribute('data-preview-ms'));
+    for (const spy of siblings) {
+      expect(spy).toHaveBeenCalled();
+      spy.mockClear();
+    }
+    formatted.mockClear();
+    fireEvent.scroll(list, { target: { scrollTop: 5 } });
+    expect(formatted).not.toHaveBeenCalled();
+    fireEvent.scroll(list, { target: { scrollTop: 32 } });
+    expect(formatted).toHaveBeenCalledTimes(1);
     fireEvent.scroll(list, { target: { scrollTop: 50_000 * 32 } });
     await waitFor(() =>
       expect(windowSpy.mock.calls.some(([, offset]) => offset >= 49_800)).toBe(true),
     );
     await waitFor(() => expect(screen.getByText('file050000.txt')).toBeTruthy());
     expect(screen.getAllByTestId('explorer-item').length).toBeLessThan(100);
+    for (const spy of siblings) expect(spy).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('explorer-view-grid'));
+    const grid = await screen.findByTestId('explorer-grid');
+    for (const spy of siblings) spy.mockClear();
+    fireEvent.scroll(grid, { target: { scrollTop: 600 * 148 } });
+    await waitFor(() => expect(Number(screen.getAllByTestId('explorer-grid-item')[0].ariaPosInSet)).toBeGreaterThan(200));
+    for (const spy of siblings) expect(spy).not.toHaveBeenCalled();
+    expect(opened).toHaveBeenCalledTimes(1);
     vi.restoreAllMocks();
   });
 });

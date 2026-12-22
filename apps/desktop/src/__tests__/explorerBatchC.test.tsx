@@ -51,6 +51,19 @@ describe('EXP-10 unified find', () => {
       { viewId: 'dir-1', dirUri: 'file:///a/', name: 'x.txt', kind: 'file' },
       { viewId: 'dir-1', dirUri: 'file:///a/', name: 'sub', kind: 'directory' },
     ]);
+    registerLoadedFiles('dir-1', 'file:///a/', [{ name: 'next.txt', kind: 'file' }]);
+    expect(getLoadedFiles().map(entry => entry.name)).toEqual(['x.txt', 'sub', 'next.txt']);
+    registerLoadedFiles('dir-1', 'file:///b/', [{ name: 'other.txt', kind: 'file' }]);
+    expect(getLoadedFiles().map(entry => entry.name)).toEqual(['other.txt']);
+    const many = Array.from({ length: 2100 }, (_, i) => ({ name: `${i}.txt`, kind: 'file' }));
+    for (let i = 2; i <= 7; i++) registerLoadedFiles(`dir-${i}`, `file:///root${i}/`, many);
+    const snapshot = getLoadedFiles();
+    expect(snapshot).toHaveLength(10_000);
+    expect(snapshot[0]).toMatchObject({ viewId: 'dir-3', name: '100.txt' });
+    expect(getLoadedFiles()).toBe(snapshot);
+    clearLoadedFiles('dir-4');
+    expect(getLoadedFiles()).toHaveLength(8_000);
+    expect(getLoadedFiles().some(entry => entry.viewId === 'dir-4')).toBe(false);
   });
 
   it('groups tabs/pinned/recent/loaded with badges, parent for same names, no scan', async () => {

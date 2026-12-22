@@ -1,4 +1,4 @@
-import type { MouseEvent as ReactMouseEvent, RefObject } from 'react';
+import { useState, type MouseEvent as ReactMouseEvent, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ExplorerItem, ExplorerSnapshotMeta } from '../../generated/core';
 import { buildExplorerThumbUrl } from '../../services/assets';
@@ -21,13 +21,12 @@ export interface ExplorerGridViewProps {
   gridVisibleStart: number;
   gridVisibleEnd: number;
   selectedKeys: ReadonlySet<string>;
-  thumbFailed: ReadonlySet<string>;
+  onFocus: () => void;
   itemAt: (index: number) => ExplorerItem | null;
   onScroll: (scrollTop: number) => void;
   onRowClick: (index: number, item: ExplorerItem, e: ReactMouseEvent) => void;
   onItemContextMenu: (index: number, item: ExplorerItem, e: ReactMouseEvent) => void;
   onOpenItem: (item: ExplorerItem) => void;
-  onThumbError: (thumbKey: string) => void;
 }
 
 export function ExplorerGridView({
@@ -42,15 +41,15 @@ export function ExplorerGridView({
   gridVisibleStart,
   gridVisibleEnd,
   selectedKeys,
-  thumbFailed,
+  onFocus,
   itemAt,
   onScroll,
   onRowClick,
   onItemContextMenu,
   onOpenItem,
-  onThumbError,
 }: ExplorerGridViewProps) {
   const { t } = useTranslation('common');
+  const [thumbFailed, setThumbFailed] = useState<ReadonlySet<string>>(() => new Set());
 
   return (
     <div
@@ -58,7 +57,8 @@ export function ExplorerGridView({
       ref={surfaceRef}
       role="listbox"
       aria-label={t('explorer.directory')}
-      aria-activedescendant={`${viewId}-grid-${focusIndex}`}
+      aria-activedescendant={focusIndex >= 0 ? `${viewId}-grid-${focusIndex}` : undefined}
+      onFocus={onFocus}
       aria-multiselectable="true"
       tabIndex={0}
       onScroll={(e) => onScroll(e.currentTarget.scrollTop)}
@@ -121,7 +121,11 @@ export function ExplorerGridView({
                     alt=""
                     loading="lazy"
                     {...(ext === 'pdf' ? { fetchPriority: 'low' as const } : {})}
-                    onError={() => onThumbError(thumbKey)}
+                    onError={() => setThumbFailed(previous => {
+                      const next = new Set(previous);
+                      if (next.size >= 200) next.delete(next.values().next().value!);
+                      return next.add(thumbKey);
+                    })}
                     className="max-h-full max-w-full rounded object-contain shadow-sm"
                   />
                 ) : (

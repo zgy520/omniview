@@ -1,0 +1,89 @@
+import type { ExplorerItem } from '../../generated/core';
+
+export const EXPLORER_WINDOW_CHUNK = 200;
+export const MAX_WINDOW_CHUNKS = 10;
+const chunkAt = (index: number) => Math.floor(index / EXPLORER_WINDOW_CHUNK);
+
+/** One per mounted directory. Only the viewport subscribes to pixel/range changes. */
+export class ExplorerWindowCache {
+  private revision = 0;
+  private readonly listeners = new Set<() => void>();
+  private readonly chunks = new Map<number, ExplorerItem[]>();
+  private first = 0;
+  private last = -1;
+  private order = 0;
+  get orderVersion() { return this.order; }
+  readonly offsets = { list: 0, grid: 0 };
+
+  version = () => this.revision;
+  subscribe = (notify: () => void) => {
+    this.listeners.add(notify);
+    return () => { this.listeners.delete(notify); };
+  };
+
+  private notify() {
+    this.revision++;
+    for (const listener of this.listeners) listener();
+  }
+
+  scroll(mode: 'list' | 'grid', top: number, height: number) {
+    const previous = this.offsets[mode];
+    this.offsets[mode] = top;
+    if (Math.floor(previous / height) !== Math.floor(top / height)) this.notify();
+  }
+
+  clear() {
+    this.chunks.clear();
+    // A sort/filter can replace every item without moving the viewport.
+    // Preserve its protection even when React sees the exact same range.
+    this.notify();
+  }
+
+  has(chunk: number) { return this.chunks.has(chunk); }
+
+  itemAt = (index: number) =>
+    this.chunks.get(chunkAt(index))?.[index % EXPLORER_WINDOW_CHUNK] ?? null;
+
+  // Touch at viewport boundaries only. Reads during render never mutate LRU order.
+  protect(start: number, end: number) {
+    const first = chunkAt(start);
+    const last = chunkAt(end - 1);
+    if (first === this.first && last === this.last) return;
+    this.first = first;
+    this.last = last;
+    for (let i = first; i <= last; i++) {
+      const items = this.chunks.get(i);
+      if (!items) continue;
+      this.chunks.delete(i);
+      this.chunks.set(i, items);
+    }
+  }
+
+  store(chunk: number, items: ExplorerItem[], focus: number) {
+    const visible = (i: number) => this.first <= i && i <= this.last;
+    // The first read of a new order belongs to the anchor request. Let the
+    // viewport fill any adjacent gaps only after that request settles.
+    const firstReply = this.chunks.size === 0;
+    if (firstReply) this.order++;
+    if (!this.chunks.has(chunk) && this.chunks.size >= MAX_WINDOW_CHUNKS) {
+      // A late reply after a fling must never evict a visible chunk. The
+      // focused chunk gets priority over other off-screen data, not visible rows.
+      const focused = chunkAt(focus);
+      let victim: number | undefined;
+      for (const i of this.chunks.keys()) {
+        if (visible(i)) continue;
+        victim = i;
+        if (i !== focused) break;
+      }
+      if (victim === undefined || (victim === focused && !visible(chunk))) return false;
+      this.chunks.delete(victim);
+    }
+    this.chunks.set(chunk, items);
+    if (firstReply || visible(chunk) || this.last < 0) this.notify();
+    return true;
+  }
+
+  *items() {
+    for (const chunk of this.chunks.values()) yield* chunk;
+  }
+}

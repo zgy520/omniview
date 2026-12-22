@@ -17,6 +17,27 @@ export interface SelectionModel {
   keys: ReadonlySet<string>;
   anchorKey: string | null;
   keyBytes: number;
+  /** Independent of the row LRU. Keep only known sizes, never complete rows or URIs. */
+  sizes?: ReadonlyMap<string, { size_bytes: number }>;
+}
+
+export type SelectionSizes = Map<string, { size_bytes: number }>;
+
+/** Add fresh observations without retaining any of the source window objects. */
+export function withObservedSizes(
+  selection: SelectionModel,
+  items: readonly { name: string; size_bytes: number | null }[],
+): SelectionModel {
+  if (!selection.keys.size) return selection;
+  let sizes: SelectionSizes | undefined;
+  for (const item of items) {
+    if (!selection.keys.has(item.name)) continue;
+    if ((selection.sizes?.get(item.name)?.size_bytes ?? null) === item.size_bytes) continue;
+    sizes ??= new Map(selection.sizes);
+    if (item.size_bytes === null) sizes.delete(item.name);
+    else sizes.set(item.name, { size_bytes: item.size_bytes });
+  }
+  return sizes ? { ...selection, sizes } : selection;
 }
 
 export const emptySelection: SelectionModel = {
@@ -50,7 +71,16 @@ function commit(
 ): SelectionResult {
   const { ok, keyBytes } = withinBudget(keys);
   if (!ok) return { ok: false, reason: 'budget', selection: previous };
-  return { ok: true, selection: { keys, anchorKey, keyBytes } };
+  const selection: SelectionModel = { keys, anchorKey, keyBytes };
+  if (previous.sizes?.size) {
+    const sizes: SelectionSizes = new Map();
+    for (const key of keys) {
+      const known = previous.sizes.get(key);
+      if (known) sizes.set(key, known);
+    }
+    selection.sizes = sizes;
+  }
+  return { ok: true, selection };
 }
 
 /** Plain click / arrow move: selection becomes exactly this key. */
@@ -109,12 +139,6 @@ export function reconcileSelection(
 ): SelectionModel {
   const keys = new Set([...previous.keys].filter(exists));
   if (keys.size === previous.keys.size) return previous;
-  return {
-    keys,
-    anchorKey:
-      previous.anchorKey !== null && keys.has(previous.anchorKey)
-        ? previous.anchorKey
-        : null,
-    keyBytes: keyBytesOf(keys),
-  };
+  const anchor = previous.anchorKey !== null && keys.has(previous.anchorKey) ? previous.anchorKey : null;
+  return commit(previous, keys, anchor).selection;
 }

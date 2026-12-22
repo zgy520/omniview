@@ -2986,6 +2986,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         privacy: !result.state.record_recent_files,
         epoch: result.state.recent_epoch,
       }));
+      clearLoadedFiles();
       clearExplorerSessions(null, ({ snapshotId }) => {
         void explorerClient.snapshotClose(snapshotId).catch(() => {});
       });

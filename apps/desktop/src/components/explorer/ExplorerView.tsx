@@ -37,10 +37,12 @@ import {
   summarizeSelection,
   type ExplorerContextActionId,
 } from './contextActions';
-import { formatModified, formatSize } from './formatters';
+import { formatSize } from './formatters';
 import { ExplorerColumnsView } from './ExplorerColumnsView';
 import { ExplorerFilterBar } from './ExplorerFilterBar';
-import { ExplorerGridView, GRID_CARD_WIDTH } from './ExplorerGridView';
+import { GRID_CARD_WIDTH } from './ExplorerGridView';
+import { ExplorerViewport } from './ExplorerViewport';
+import { ExplorerWindowCache, EXPLORER_WINDOW_CHUNK } from './windowCache';
 import { ExplorerOverlays, ExplorerSearchResultsPanel } from './ExplorerOverlays';
 import { ExplorerPreviewPane } from './ExplorerPreviewPane';
 import { ExplorerSidebar, type TreeNodeOptions } from './ExplorerSidebar';
@@ -54,11 +56,9 @@ import {
   setActiveKeyMode,
 } from '../../utils/shortcut';
 import {
-  FileTypeBadgeIcon,
   IconChevronDown,
   IconChevronRight,
   IconCollection,
-  IconExternalLink,
   IconFolderFilled,
   IconFolderOpen,
   IconInfo,
@@ -124,13 +124,13 @@ import {
   selectRange,
   selectSingle,
   toggleKey,
+  withObservedSizes,
+  type SelectionSizes,
   SELECTION_MAX_ITEMS,
   type SelectionModel,
 } from './selection';
 
-/** Rows per engine window pull; the list never holds the whole directory. */
-export const EXPLORER_WINDOW_CHUNK = 200;
-const OVERSCAN_ROWS = 12;
+export { EXPLORER_WINDOW_CHUNK } from './windowCache';
 const ROW_HEIGHT = { detailed: 32, compact: 24 } as const;
 const CLICK_PREVIEW_DELAY_MS = 150;
 const KEY_PREVIEW_DELAY_MS = 100;
@@ -195,8 +195,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const [columnSelection, setColumnSelection] = useState<ReadonlyMap<string, string>>(new Map());
   const [columnFocus, setColumnFocus] = useState(0);
   const [contentWidth, setContentWidth] = useState(960);
-  const [thumbFailed, setThumbFailed] = useState<ReadonlySet<string>>(new Set());
-  const [gridScrollTop, setGridScrollTop] = useState(0);
+  const [gridWidth, setGridWidth] = useState(0);
   const [contextMenu, setContextMenu] = useState<{
     x: number;
     y: number;
@@ -253,7 +252,6 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const [filterQuery, setFilterQuery] = useState('');
   const [filterKind, setFilterKind] = useState<ExplorerFilterKind>('all');
   const [showHidden, setShowHidden] = useState(true);
-  const [scrollTop, setScrollTop] = useState(0);
   const [skeleton, setSkeleton] = useState(false);
   const [previewItem, setPreviewItem] = useState<ExplorerItem | null>(null);
   const [previewDoc, setPreviewDoc] = useState<DocOpenResponse | null>(null);
@@ -437,13 +435,12 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     [fetchChildDirs, treeChildren],
   );
 
-  const [cacheVersion, setCacheVersion] = useState(0);
   const searchHitsRef = useRef<ExplorerSearchHit[]>([]);
 
   const generationRef = useRef(0);
   const snapshotIdRef = useRef(0);
   const requestIdRef = useRef(0);
-  const cacheRef = useRef(new Map<number, ExplorerItem[]>());
+  const [cache] = useState(() => new ExplorerWindowCache());
   // The map identity also scopes outstanding keyboard requests to one sort/filter order.
   const inflightRef = useRef(new Map<number, Promise<void>>());
   const focusKeyRef = useRef<string | null>(null);
@@ -474,8 +471,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       reportViewPreviewDoc(viewId, null);
     };
   }, [viewId, previewDoc]);
-  const sceneRef = useRef({ meta, density, scrollTop, viewMode, gridScrollTop });
-  sceneRef.current = { meta, density, scrollTop, viewMode, gridScrollTop };
+  const sceneRef = useRef({ meta, density, viewMode });
+  sceneRef.current = { meta, density, viewMode };
   const uriRef = useRef(uri);
   uriRef.current = uri;
   const stateRef = useRef({
@@ -492,20 +489,17 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   // preferences while the new per-directory value is still being written.
   const rowHeightRef = useRef(rowHeight);
   rowHeightRef.current = rowHeight;
-  const gridCols = Math.max(1, Math.floor(contentWidth / GRID_CARD_WIDTH));
+  const gridCols = Math.max(1, Math.floor((gridWidth ? gridWidth - 16 : contentWidth) / GRID_CARD_WIDTH));
   const gridRowHeight = Math.round(148 * zoom);
   const gridLayout = useRef({ gridCols, gridRowHeight });
   gridLayout.current = { gridCols, gridRowHeight };
 
-  const itemAt = useCallback((index: number): ExplorerItem | null => {
-    const chunk = cacheRef.current.get(Math.floor(index / EXPLORER_WINDOW_CHUNK));
-    return chunk?.[index % EXPLORER_WINDOW_CHUNK] ?? null;
-  }, []);
+  const itemAt = cache.itemAt;
 
   const fetchChunk = useCallback(
     (chunkIndex: number, applySort?: boolean): Promise<void> => {
       const snapshotId = snapshotIdRef.current;
-      if (!snapshotId || cacheRef.current.has(chunkIndex)) return Promise.resolve();
+      if (!snapshotId || cache.has(chunkIndex)) return Promise.resolve();
       const requests = inflightRef.current;
       const pending = requests.get(chunkIndex);
       if (pending) return pending;
@@ -526,24 +520,25 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         },
       ).then((window) => {
         if (!isCurrent()) return;
-        cacheRef.current.set(chunkIndex, window.items);
-        // EXP-10: publish already-loaded items for Ctrl+K unified find.
-        // Bounded windows only; typing in the palette never scans.
-        registerLoadedFiles(
-          viewId,
-          uriRef.current,
-          [...cacheRef.current.values()].flat(),
-        );
+        if (!cache.store(chunkIndex, window.items, stateRef.current.focusIndex)) return;
+        if (visitRef.current?.isCurrent()) registerLoadedFiles(viewId, uriRef.current, window.items);
+        const selection = stateRef.current.selection;
+        const observed = withObservedSizes(selection, window.items);
+        if (observed !== selection) {
+          stateRef.current.selection = observed;
+          setSelection(observed);
+        }
+        // The locate and window replies can share a React batch. Comparing to
+        // a render-time ref here would miss a queued total/order change.
         setViewTotal(window.view_total ?? window.total_known);
         setSortState(window.sort_state ?? 'stable');
-        setCacheVersion((v) => v + 1);
       }).catch(() => {
         if (isCurrent()) setError(true);
       }).finally(() => requests.delete(chunkIndex));
       requests.set(chunkIndex, request);
       return request;
     },
-    [viewId],
+    [viewId, cache],
   );
 
   const ensureRange = useCallback(
@@ -568,10 +563,9 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       else if (top + rowHeight + padding > el.scrollTop + el.clientHeight) {
         el.scrollTop = top + rowHeight + padding - el.clientHeight;
       }
-      if (grid) setGridScrollTop(el.scrollTop);
-      else setScrollTop(el.scrollTop);
+      cache.scroll(grid ? 'grid' : 'list', el.scrollTop, rowHeight);
     },
-    [],
+    [cache],
   );
 
   /** After a re-sort, restore focus by position key, never by row number. */
@@ -584,9 +578,10 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       nextFilterKind = stateRef.current.filterKind,
       nextShowHidden = stateRef.current.showHidden,
     ) => {
-      cacheRef.current.clear();
       const requests = new Map<number, Promise<void>>();
       inflightRef.current = requests;
+      cache.clear();
+      clearLoadedFiles(viewId);
       const snapshotId = snapshotIdRef.current;
       let index = 0;
       if (key && snapshotIdRef.current) {
@@ -599,8 +594,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             showHidden: nextShowHidden,
           });
           if (requests !== inflightRef.current || snapshotId !== snapshotIdRef.current) return;
-          setViewTotal(located.view_total);
-          setSortState(located.sort_state ?? 'stable');
+          // Locate supplies the anchor only. Publish total/order once with
+          // the fetched rows, not in a separate intermediate render.
           if (located.index !== null) index = located.index;
         } catch {
           /* keep index 0; selection keys are untouched either way */
@@ -609,16 +604,11 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       if (requests !== inflightRef.current || snapshotId !== snapshotIdRef.current) return;
       setFocusIndex(index);
       anchorIndexRef.current = index;
-      if (!key) {
-        // No anchor key: still refresh view_total under the new filter.
-        await fetchChunk(0);
-        if (requests !== inflightRef.current || snapshotId !== snapshotIdRef.current) return;
-      }
-      ensureRange(index, index + EXPLORER_WINDOW_CHUNK);
+      await fetchChunk(Math.floor(index / EXPLORER_WINDOW_CHUNK));
+      if (requests !== inflightRef.current || snapshotId !== snapshotIdRef.current) return;
       scrollToIndex(index);
-      setCacheVersion((v) => v + 1);
     },
-    [ensureRange, fetchChunk, scrollToIndex],
+    [cache, viewId, fetchChunk, scrollToIndex],
   );
 
   // Enumerating known folders may touch redirected devices. It must never
@@ -727,13 +717,13 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       void explorerClient.snapshotClose(snapshotIdRef.current).catch(() => {});
       snapshotIdRef.current = 0;
     }
-    cacheRef.current.clear();
+    cache.clear();
     setMeta(null);
     setViewTotal(0);
     setSkeleton(false);
     setError(true);
     setLoading(false);
-  }, [resetPreview, viewId]);
+  }, [cache, resetPreview, viewId]);
 
   /**
    * Reselection preview (EXP-08a): placeholder/reparse precheck before
@@ -859,8 +849,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     async (cached: CachedExplorerSession, generation: number) => {
       const started = performance.now();
       snapshotIdRef.current = cached.snapshotId;
-      cacheRef.current.clear();
       inflightRef.current = new Map();
+      cache.clear();
       setMeta(cached.meta);
       setViewTotal(cached.meta.view_total ?? cached.meta.total_known);
       setSortState(cached.meta.sort_state ?? 'stable');
@@ -872,7 +862,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       setShowHidden(cached.showHidden ?? true);
       setDensity(cached.density);
       setViewMode(cached.viewMode ?? 'list');
-      setGridScrollTop(cached.gridScrollTop ?? 0);
+      cache.offsets.grid = cached.gridScrollTop ?? 0;
       setSelection(cached.selection);
       setFocusIndex(cached.focusIndex);
       anchorIndexRef.current = cached.focusIndex;
@@ -888,7 +878,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         selection: cached.selection,
         focusIndex: cached.focusIndex,
       };
-      setScrollTop(cached.scrollTop);
+      cache.offsets.list = cached.scrollTop;
       setSkeleton(false);
       setLoading(false);
       await fetchChunk(Math.floor(cached.focusIndex / EXPLORER_WINDOW_CHUNK));
@@ -928,7 +918,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       // Name-restore time, reported separately from skeleton time.
       setRestoreMs(performance.now() - started);
     },
-    [fetchChunk, itemAt, schedulePreview],
+    [cache, fetchChunk, itemAt, schedulePreview],
   );
 
   const loadFresh = useCallback(
@@ -956,8 +946,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       // The previous directory's snapshot stays alive in the session
       // cache for back/forward restore; eviction closes it.
       snapshotIdRef.current = nextMeta.snapshot_id;
-      cacheRef.current.clear();
       inflightRef.current = new Map();
+      cache.clear();
       setMeta(nextMeta);
       setViewTotal(nextMeta.view_total ?? nextMeta.total_known);
       setSortState(nextMeta.sort_state ?? 'stable');
@@ -969,9 +959,9 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       setSelection(clearSelection());
       setFilterQuery('');
       setFilterKind('all');
-      stateRef.current = { ...stateRef.current, filterQuery: '', filterKind: 'all' };
-      setScrollTop(0);
-      setGridScrollTop(0);
+      stateRef.current = { ...stateRef.current, filterQuery: '', filterKind: 'all', focusIndex: 0, selection: emptySelection };
+      cache.offsets.list = 0;
+      cache.offsets.grid = 0;
       if (scrollRef.current) scrollRef.current.scrollTop = 0;
       // Large directories show the labelled temporary order first frame.
       await fetchChunk(0, nextMeta.sort_state === 'temporary' ? false : undefined);
@@ -979,7 +969,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       // A focus anchor is not a selection. Passing through a folder is metadata-only.
       focusKeyRef.current = itemAt(0)?.name ?? null;
     },
-    [uri, viewId, locale, fetchChunk, itemAt],
+    [cache, uri, viewId, locale, fetchChunk, itemAt],
   );
 
   /** EXP-06: rescan in place after a detected change (or manual
@@ -1005,6 +995,9 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       return;
     }
     snapshotIdRef.current = nextMeta.snapshot_id;
+    const nextSelection = { ...stateRef.current.selection, sizes: undefined };
+    stateRef.current.selection = nextSelection;
+    setSelection(nextSelection);
     setMeta(nextMeta);
     setSortState(nextMeta.sort_state ?? 'stable');
     await restoreFocusByKey(
@@ -1021,6 +1014,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       applyNavHistory(beginNavigation(navHistoryRef.current, uri));
     }
     const generation = ++generationRef.current;
+    clearLoadedFiles(viewId);
     setError(false);
     setBudgetNotice(false);
     if (requestIdRef.current) void explorerClient.cancel(requestIdRef.current).catch(() => {});
@@ -1176,8 +1170,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             focusKey: focusKeyRef.current,
             focusIndex: state.focusIndex,
             selection: state.selection,
-            scrollTop: scene.scrollTop,
-            gridScrollTop: scene.gridScrollTop,
+            scrollTop: cache.offsets.list,
+            gridScrollTop: cache.offsets.grid,
             viewMode: scene.viewMode,
             focusZone: focusZoneRef.current,
             tier: sourceTier(uri),
@@ -1193,10 +1187,11 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       } else if (snapshotIdRef.current) {
         void explorerClient.snapshotClose(snapshotIdRef.current).catch(() => {});
       }
+      if (authRef.current.privacy || !visit?.isCurrent()) clearLoadedFiles(viewId);
       snapshotIdRef.current = 0;
       inflightRef.current = new Map();
     };
-  }, [load, uri, viewId, resetPreview]);
+  }, [cache, load, uri, viewId, resetPreview]);
 
   // Focus return revalidates authorization (external revocation and
   // volume removal are discovered here when no signal fired).
@@ -1312,12 +1307,15 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         setFocusIndex(located.index);
         anchorIndexRef.current = located.index;
         focusKeyRef.current = locateKey;
-        applySelection(selectSingle(stateRef.current.selection, locateKey));
-        ensureRange(located.index, located.index + 1);
+        const requests = inflightRef.current;
         await fetchChunk(Math.floor(located.index / EXPLORER_WINDOW_CHUNK));
+        if (requests !== inflightRef.current || locateDoneSeqRef.current !== locateSeq) return;
         scrollToIndex(located.index);
         const item = itemAt(located.index);
-        if (item) schedulePreview(item);
+        if (item?.name === locateKey) {
+          applySelection(selectSingle(stateRef.current.selection, locateKey), item);
+          schedulePreview(item);
+        }
         scrollRef.current?.focus();
       } catch {
         /* locate is best-effort; the directory itself is open */
@@ -1329,21 +1327,16 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
-    const measure = () => setViewportHeight(el.clientHeight || 560);
+    const measure = () => {
+      setViewportHeight(el.clientHeight || 560);
+      if (viewMode === 'grid' && el.clientWidth) setGridWidth(el.clientWidth);
+    };
     measure();
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
   }, [loading, viewMode, skeleton, error, viewTotal === 0]);
-
-  // The scroller may not exist yet when the cached window resolves. Apply
-  // the saved viewport after the surface mounts, before the first paint.
-  useLayoutEffect(() => {
-    if (loading || skeleton || error || !scrollRef.current) return;
-    const scene = sceneRef.current;
-    scrollRef.current.scrollTop = scene.viewMode === 'grid' ? scene.gridScrollTop : scene.scrollTop;
-  }, [loading, skeleton, error, viewMode, meta?.snapshot_id]);
 
   // A new directory replaces the old list DOM. Restore keyboard focus only
   // for the foreground pane, never over an input, menu or another pane.
@@ -1353,39 +1346,26 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     surface?.focus({ preventScroll: true });
   }, [loading, skeleton, error, isFocusedPane, viewMode, uri, viewTotal === 0]);
 
-  const gridVisibleStart = Math.max(
-    0,
-    Math.floor(gridScrollTop / gridRowHeight) * gridCols - gridCols,
-  );
-  const gridVisibleEnd = Math.min(
-    viewTotal,
-    gridVisibleStart + gridCols * (Math.ceil(viewportHeight / gridRowHeight) + 3),
-  );
-  const visibleStart = Math.max(0, Math.floor(scrollTop / rowHeight) - OVERSCAN_ROWS);
-  const visibleEnd = Math.min(
-    viewTotal,
-    Math.ceil((scrollTop + viewportHeight) / rowHeight) + OVERSCAN_ROWS,
-  );
-  useEffect(() => {
-    if (viewMode === 'list' && !loading && viewTotal > 0) ensureRange(visibleStart, visibleEnd);
-  }, [viewMode, loading, viewTotal, visibleStart, visibleEnd, ensureRange]);
-
-  useEffect(() => {
-    if (viewMode === 'grid') ensureRange(gridVisibleStart, gridVisibleEnd);
-  }, [viewMode, gridVisibleStart, gridVisibleEnd, ensureRange]);
-
   const applySelection = useCallback(
-    (result: ReturnType<typeof selectSingle>) => {
-      setSelection(result.selection);
+    (result: ReturnType<typeof selectSingle>, source: ExplorerItem | SelectionSizes) => {
       setBudgetNotice(!result.ok);
+      if (!result.ok) return;
+      const next = source instanceof Map
+        ? { ...result.selection, sizes: source }
+        : withObservedSizes(result.selection, [source]);
+      stateRef.current.selection = next;
+      setSelection(next);
     },
     [],
   );
 
-  const fetchKeys = useCallback(async (from: number, to: number): Promise<string[]> => {
+  const fetchKeys = useCallback(async (from: number, to: number) => {
     const keys: string[] = [];
+    const sizes: SelectionSizes = new Map();
+    const requests = inflightRef.current;
+    const selection = stateRef.current.selection;
     const snapshotId = snapshotIdRef.current;
-    if (!snapshotId) return keys;
+    if (!snapshotId) return null;
     for (let offset = from; offset <= to; offset += 1000) {
       const window = await explorerClient.snapshotWindow(
         snapshotId,
@@ -1396,11 +1376,17 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           sortDesc: stateRef.current.sortDesc,
           filterQuery: stateRef.current.filterQuery,
           filterKind: stateRef.current.filterKind,
+          showHidden: stateRef.current.showHidden,
         },
-      );
-      keys.push(...window.items.map((item) => item.name));
+      ).catch(() => null);
+      if (!window || requests !== inflightRef.current || selection.keys !== stateRef.current.selection.keys ||
+        window.items.length !== Math.min(1000, to - offset + 1)) return null;
+      for (const item of window.items) {
+        keys.push(item.name);
+        if (item.size_bytes !== null) sizes.set(item.name, { size_bytes: item.size_bytes });
+      }
     }
-    return keys;
+    return { keys, sizes };
   }, []);
 
   const moveFocus = useCallback(
@@ -1428,12 +1414,12 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           setBudgetNotice(true);
           return;
         }
-        const keys = await fetchKeys(from, to);
-        if (requests !== inflightRef.current || stateRef.current.focusIndex !== index) return;
-        applySelection(selectRange(current, keys, item.name));
+        const range = await fetchKeys(from, to);
+        if (!range || requests !== inflightRef.current || stateRef.current.focusIndex !== index) return;
+        applySelection(selectRange(current, range.keys, item.name), range.sizes);
       } else {
         anchorIndexRef.current = index;
-        applySelection(selectSingle(current, item.name));
+        applySelection(selectSingle(current, item.name), item);
       }
     },
     [applySelection, fetchChunk, fetchKeys, itemAt, scrollToIndex, schedulePreview],
@@ -1670,7 +1656,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       setFocusIndex(index);
       focusKeyRef.current = item.name;
       anchorIndexRef.current = index;
-      applySelection(selectSingle(stateRef.current.selection, item.name));
+      applySelection(selectSingle(stateRef.current.selection, item.name), item);
       // Right-click requests actions on metadata, not a document read.
       if (!pinnedPreviewRef.current) schedulePreview(null);
     }
@@ -1754,18 +1740,9 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     onCompareSelected(mode, targets as [CompareTarget, CompareTarget]);
   }, [onCompareSelected, resolveItemUri]);
 
-  const knownItems = useMemo(() => {
-    const map = new Map<string, ExplorerItem>();
-    for (const chunk of cacheRef.current.values()) {
-      for (const item of chunk) map.set(item.name, item);
-    }
-    return map;
-    // cacheVersion increments whenever cacheRef is mutated.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cacheVersion]);
   const selectionSummary = useMemo(
-    () => summarizeSelection(selection.keys, knownItems),
-    [knownItems, selection.keys],
+    () => summarizeSelection(selection.keys, selection.sizes ?? new Map()),
+    [selection],
   );
 
   const changeSort = useCallback(
@@ -1806,8 +1783,12 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const selectAllInView = useCallback(async () => {
     const { viewTotal: total, selection: current } = stateRef.current;
     if (total === 0) return;
-    const keys = await fetchKeys(0, Math.min(total, SELECTION_MAX_ITEMS + 1) - 1);
-    applySelection(selectAll(current, keys, focusKeyRef.current));
+    if (total > SELECTION_MAX_ITEMS) {
+      setBudgetNotice(true);
+      return;
+    }
+    const range = await fetchKeys(0, total - 1);
+    if (range) applySelection(selectAll(current, range.keys, focusKeyRef.current), range.sizes);
   }, [applySelection, fetchKeys]);
 
   const addressOpenRef = useRef(addressOpen);
@@ -2155,15 +2136,17 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         setBudgetNotice(true);
         return;
       }
-      void fetchKeys(from, to).then((keys) =>
-        applySelection(selectRange(current, keys, item.name)),
-      );
+      void fetchKeys(from, to).then(range => {
+        if (range && focusKeyRef.current === item.name) {
+          applySelection(selectRange(current, range.keys, item.name), range.sizes);
+        }
+      });
     } else if (e.ctrlKey || e.metaKey) {
       anchorIndexRef.current = index;
-      applySelection(toggleKey(current, item.name));
+      applySelection(toggleKey(current, item.name), item);
     } else {
       anchorIndexRef.current = index;
-      applySelection(selectSingle(current, item.name));
+      applySelection(selectSingle(current, item.name), item);
     }
   };
 
@@ -2209,124 +2192,6 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
   };
-
-  const rows = [];
-  for (let index = visibleStart; index < visibleEnd; index += 1) {
-    const item = itemAt(index);
-    if (!item) {
-      rows.push(
-        <div
-          key={`pending-${index}`}
-          aria-hidden="true"
-          className="absolute inset-x-1.5"
-          style={{ top: index * rowHeight, height: rowHeight }}
-        />,
-      );
-      continue;
-    }
-    const selected = selection.keys.has(item.name);
-    const isDir = item.kind === 'directory' || item.kind === 'volume';
-    const ext = !isDir && item.name.includes('.')
-      ? item.name.split('.').pop()?.toLowerCase() ?? ''
-      : '';
-    const kindLabel = isDir
-      ? t('explorer.folder_kind')
-      : ext
-        ? ext.slice(0, 6).toUpperCase()
-        : t('explorer.file_kind');
-    rows.push(
-      <div
-        key={item.name}
-        id={`${viewId}-row-${index}`}
-        role="option"
-        aria-selected={selected}
-        aria-posinset={index + 1}
-        aria-setsize={viewTotal}
-        data-testid="explorer-item"
-        data-focused={index === focusIndex || undefined}
-        onClick={(e) => onRowClick(index, item, e)}
-        onContextMenu={(e) => onItemContextMenu(index, item, e)}
-        onMouseDown={(e) => {
-          if (e.button === 1) {
-            e.preventDefault();
-            void openItemBackground(item);
-          }
-        }}
-        onDoubleClick={() => void openItem(item)}
-        className={`ov-explorer-row group absolute inset-x-1.5 flex min-w-0 cursor-default items-center gap-2 px-2 ${
-          item.attrs.hidden ? 'opacity-60' : ''
-        }`}
-        style={{ top: index * rowHeight, height: rowHeight - 2 }}
-      >
-        <span className="flex min-w-0 flex-1 items-center gap-2">
-          {isDir ? (
-            <IconFolderFilled size={15} className="text-[var(--ov-syn-number)]" />
-          ) : (
-            <FileTypeBadgeIcon ext={ext} size={15} />
-          )}
-          <span className="min-w-0 truncate text-[var(--ov-fg)]" title={item.name}>
-            {item.name}
-          </span>
-          {item.is_link && (
-            <span className="shrink-0 rounded bg-[var(--ov-surface)] px-1.5 py-0.5 text-[10px] text-[var(--ov-muted)]">
-              {t('explorer.link')}
-            </span>
-          )}
-          {item.attrs.cloud_placeholder && (
-            <span className="shrink-0 rounded bg-[var(--ov-surface)] px-1.5 py-0.5 text-[10px] text-[var(--ov-muted)]">
-              {t('explorer.cloud_placeholder')}
-            </span>
-          )}
-          {item.attrs.hidden && (
-            <span className="shrink-0 rounded bg-[var(--ov-surface)] px-1.5 py-0.5 text-[10px] text-[var(--ov-muted)]">
-              {t('explorer.hidden')}
-            </span>
-          )}
-        </span>
-        <span className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
-          <button
-            type="button"
-            tabIndex={-1}
-            title={t('explorer.action_open')}
-            aria-label={t('explorer.action_open')}
-            onClick={(e) => {
-              e.stopPropagation();
-              void openItem(item);
-            }}
-            className="ov-btn-ghost h-5 w-5 px-0 text-[var(--ov-muted)]"
-          >
-            <IconExternalLink size={11} />
-          </button>
-          <button
-            type="button"
-            tabIndex={-1}
-            title={t('explorer.collect_add')}
-            aria-label={t('explorer.collect_add')}
-            onClick={(e) => {
-              e.stopPropagation();
-              void runContextAction('collect', item);
-            }}
-            className="ov-btn-ghost h-5 w-5 px-0 text-[var(--ov-muted)]"
-          >
-            <IconCollection size={11} />
-          </button>
-        </span>
-        {density === 'detailed' && (
-          <>
-            <span className="ov-num w-36 shrink-0 truncate text-[11px] text-[var(--ov-muted)]">
-              {formatModified(item.modified_at, locale)}
-            </span>
-            <span className="w-20 shrink-0 truncate text-[11px] text-[var(--ov-muted)]">
-              {kindLabel}
-            </span>
-            <span className="ov-num w-24 shrink-0 truncate text-end text-[11px] text-[var(--ov-muted)]">
-              {formatSize(item.size_bytes, locale)}
-            </span>
-          </>
-        )}
-      </div>,
-    );
-  }
 
   const renderTreeNode = (
     nodeUri: string,
@@ -2465,7 +2330,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const submitAddress = () => {
     const text = addressText.trim();
     if (uri === VOLUMES_URI) {
-      const volume = knownItems.get(text);
+      const volume = [...cache.items()].find(item => item.name === text);
       if (volume?.kind !== 'volume' || !volume.uri) { setAddressInvalid(true); return; }
       setAddressOpen(false);
       navigate(volume.uri);
@@ -2493,7 +2358,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
 
   const updateAddressSuggestions = (text: string) => {
     if (uri === VOLUMES_URI) {
-      const suggestions = [...knownItems.values()].flatMap(item =>
+      const suggestions = [...cache.items()].flatMap(item =>
         item.kind === 'volume' && item.uri && item.name.toLowerCase().includes(text.toLowerCase())
           ? [{ uri: item.uri, name: item.name }] : [],
       );
@@ -2770,30 +2635,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
 
         <div ref={contentRef} data-explorer-zoom={zoom} style={{ fontSize: `${zoom}rem` }} className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
           <div className="ov-explorer-results flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-            {viewMode === 'grid' && !skeleton && !error ? (
-              <ExplorerGridView
-                surfaceRef={scrollRef}
-                viewId={viewId}
-                locale={locale}
-                meta={meta}
-                viewTotal={viewTotal}
-                focusIndex={focusIndex}
-                gridCols={gridCols}
-                gridRowHeight={gridRowHeight}
-                gridVisibleStart={gridVisibleStart}
-                gridVisibleEnd={gridVisibleEnd}
-                selectedKeys={selection.keys}
-                thumbFailed={thumbFailed}
-                itemAt={itemAt}
-                onScroll={setGridScrollTop}
-                onRowClick={onRowClick}
-                onItemContextMenu={onItemContextMenu}
-                onOpenItem={(item) => void openItem(item)}
-                onThumbError={(thumbKey) =>
-                  setThumbFailed((prev) => new Set(prev).add(thumbKey))
-                }
-              />
-            ) : viewMode === 'columns' && !skeleton && !error ? (
+            {viewMode === 'columns' && !skeleton && !error ? (
               <ExplorerColumnsView
                 viewId={viewId}
                 chain={chain}
@@ -2857,7 +2699,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
               </div>
             ) : (
               <>
-                <div className="ov-explorer-header flex min-w-0 shrink-0 items-center gap-2 px-3.5 py-1.5 text-[11px] font-medium text-[var(--ov-muted)]">
+                {viewMode === 'list' && <div className="ov-explorer-header flex min-w-0 shrink-0 items-center gap-2 px-3.5 py-1.5 text-[11px] font-medium text-[var(--ov-muted)]">
                   {columns.map((column) => (
                     <button
                       key={column.key}
@@ -2877,25 +2719,29 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
                       )}
                     </button>
                   ))}
-                </div>
-                <div
-                  ref={scrollRef}
-                  data-testid="explorer-list"
-                  role="listbox"
-                  aria-label={t('explorer.directory')}
-                  aria-activedescendant={`${viewId}-row-${focusIndex}`}
-                  aria-multiselectable="true"
-                  tabIndex={0}
-                  onFocus={() => {
-                    focusZoneRef.current = 'list';
-                  }}
-                  onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
-                  className="ov-explorer-surface relative min-h-0 flex-1 overflow-auto py-1 text-xs"
-                >
-                  <div className="relative min-w-0" style={{ height: viewTotal * rowHeight }}>
-                    {rows}
-                  </div>
-                </div>
+                </div>}
+                <ExplorerViewport
+                  mode={viewMode === 'grid' ? 'grid' : 'list'}
+                  surfaceRef={scrollRef}
+                  viewId={viewId}
+                  locale={locale}
+                  meta={meta}
+                  viewTotal={viewTotal}
+                  focusIndex={focusIndex}
+                  selectedKeys={selection.keys}
+                  detailed={density === 'detailed'}
+                  rowHeight={viewMode === 'grid' ? gridRowHeight : rowHeight}
+                  columns={viewMode === 'grid' ? gridCols : 1}
+                  viewportHeight={viewportHeight}
+                  cache={cache}
+                  ensureRange={ensureRange}
+                  onListFocus={() => { focusZoneRef.current = 'list'; }}
+                  onRowClick={onRowClick}
+                  onItemContextMenu={onItemContextMenu}
+                  onOpenItem={openItem}
+                  onOpenBackground={openItemBackground}
+                  onCollect={item => void runContextAction('collect', item)}
+                />
               </>
             )}
           </div>

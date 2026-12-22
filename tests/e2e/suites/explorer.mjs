@@ -52,6 +52,9 @@ export const explorer = [
       await ui.button('Images'); await ui.key('Escape');
       await ui.expect('filter collapse preserves matching items', `!id('explorer-condition-builder') && !!row('tile.png') && !row('chapter2.txt')`);
       await app.send('Emulation.setDeviceMetricsOverride', { width: 640, height: 520, deviceScaleFactor: 1, mobile: false });
+      // ResizeObserver closes the sidebar and moves the toolbar. Wait for that
+      // actual layout transition before the driver resolves click coordinates.
+      await ui.expect('narrow pane collapses sidebar', `innerWidth===640 && id('explorer-toggle-sidebar').ariaPressed==='false' && !q('nav.ov-explorer-sidebar')`);
       await ui.hit('explorer-advanced-filter-btn');
       await ui.expect('narrow filter sheet fits the pane', `(() => {const r=id('explorer-condition-builder')?.getBoundingClientRect();return r && r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight;})()`);
     },
@@ -329,7 +332,7 @@ export const explorer = [
     },
   },
   {
-    name: 'directory-palette', checks: ['EXP-09:1','EXP-10a:1','EXP-10:1','EXP-10:2'],
+    name: 'directory-palette', checks: ['EXP-09:1','EXP-10a:1','EXP-10:1','EXP-10:2','EXP-26:1'],
     async run(ui, app) {
       const { hit, ctrl, expect, type, click, restart } = ui;
       await library(ui, app);
@@ -341,6 +344,10 @@ export const explorer = [
       if (app.calls.get('explorer_snapshot_open') !== scans) throw Error('Ctrl+K caused a rescan');
       await click(`find('button[role=option]', 'chapter10.txt')`);
       await expect('palette locates the selected directory entry', `row('chapter10.txt')?.ariaSelected==='true' && !id('command-palette')`);
+      await ctrl(','); await hit('settings-clear-recent-btn'); await ui.key('Escape');
+      await ctrl('k'); await type('chapter10');
+      await expect('clear history removes loaded-file names while folder is open', `active()?.value==='chapter10' && !find('button[role=option]', 'chapter10.txt')`);
+      await ui.key('Escape');
       await restart(); await ctrl('k'); await type('library');
       await expect('pinned directory survives a new engine', `all('button[role=option]').filter(e=>text(e).includes('library')).length===1`);
       await click(`find('button[role=option]', 'library')`);
@@ -453,8 +460,9 @@ export const explorer = [
     },
   },
   {
-    name: 'directory-windowing', checks: ['EXP-02:3','EXP-03:1','EXP-18:1','EXP-22b:2','EXP-23:1'],
-    async run({ folder, expect, key, item, double, metrics }, app) {
+    name: 'directory-windowing', checks: ['EXP-02:3','EXP-03:1','EXP-18:1','EXP-22b:2','EXP-23:1',
+      ...(Number(process.env.OV_E2E_ROWS) >= 10000 ? ['EXP-25:1','EXP-26:1'] : [])],
+    async run({ folder, expect, key, item, double, metrics, read }, app) {
       // The default is intentionally a small multi-window smoke, not the 100k hardware benchmark.
       const count = Number(process.env.OV_E2E_ROWS ?? 450);
       if (![450, 10000, 100000].includes(count)) throw Error('Unsupported directory size');
@@ -481,6 +489,26 @@ export const explorer = [
       await expect('Space expands without scrolling the list', `id('explorer-preview')?.clientWidth > innerWidth * 0.5`);
       await key('Escape');
       await expect('Escape returns at the same visible row', fullyVisible('sample-6.txt'));
+      if (count >= 10000) {
+        await expect('selected text is ready before scrolling', `text(id('explorer-preview')).includes('ROW 6!')`);
+        const opens = app.calls.get('doc_open');
+        const scans = app.calls.get('explorer_snapshot_open');
+        const pitch = await read(`row('sample-1.txt').offsetTop - row('sample-0.txt').offsetTop`);
+        const pos = await read(`(() => { const r=id('explorer-list').getBoundingClientRect(); return { x:r.left+30, y:r.top+60 }; })()`);
+        const wheel = deltaY => app.send('Input.dispatchMouseEvent', {type:'mouseWheel', ...pos, deltaX:0, deltaY});
+        const scrollTo = async index => {
+          const delta = await read(`${index * pitch} - id('explorer-list').scrollTop`);
+          await wheel(delta);
+          await expect(`scroll reaches item ${index}`, `!!row('sample-${index}.txt') && all('[data-testid=explorer-item]').length<100`);
+        };
+        for (let block=1; block<=13; block++) await scrollTo(block*200+40);
+        const windows = app.calls.get('explorer_snapshot_window');
+        await scrollTo(240);
+        if (app.calls.get('explorer_snapshot_window') <= windows) throw Error('Expected evicted window to be reloaded');
+        await scrollTo(0);
+        await expect('scroll back retains selection and preview', `${fullyVisible('sample-6.txt')} && text(id('explorer-preview')).includes('ROW 6!')`);
+        if (opens !== app.calls.get('doc_open') || scans !== app.calls.get('explorer_snapshot_open')) throw Error('Scrolling reopened the preview or directory');
+      }
       await key('End');
       await expect('End loads the actual last window', `row('${last}')?.dataset.focused==='true' && !row('sample-0.txt')`);
       await expect('last row is selected and fully visible', fullyVisible(last));

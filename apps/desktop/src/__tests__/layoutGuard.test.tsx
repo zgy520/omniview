@@ -2498,6 +2498,10 @@ describe('layout guard: viewers keep over-long real-world content inside the win
         locale,
       );
       await screen.findAllByText(LONG_FILE);
+      fireEvent.click(screen.getAllByTestId('explorer-item')[0]);
+      await screen.findByTestId('explorer-preview');
+      fireEvent.scroll(screen.getByTestId('explorer-list'), { target: { scrollTop: 32 } });
+      expect(screen.getAllByTestId('explorer-item')[0]).toHaveAttribute('aria-selected', 'true');
       assertNoLayoutViolations();
 
       fireEvent.click(screen.getByTestId('explorer-view-columns'));
@@ -2505,7 +2509,8 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       assertNoLayoutViolations();
 
       fireEvent.click(screen.getByTestId('explorer-view-grid'));
-      await screen.findByTestId('explorer-grid');
+      const grid = await screen.findByTestId('explorer-grid');
+      expect(grid.querySelector('[aria-selected=true]')).toHaveTextContent(LONG_FILE);
       assertNoLayoutViolations();
 
       fireEvent.click(screen.getByTestId('explorer-view-list'));
