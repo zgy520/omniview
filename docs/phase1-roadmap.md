@@ -318,6 +318,9 @@
 
 | LOG-15 | P1 / 中 | 自测待人工 QA | **大日志反馈诚实化（优化包 G，A–G 收官）**。2026-12-21 深度审计第 23、25、42、43、46 条：防抖期旧计数旧高亮冒充当前、250ms 固定轮询无退避且暂停计数 128 行串行无上限、查找模式级别/时间看似选中却不生效且错误一律报无效正则、minimap 只能点击且指示框口径不一致/直方图刷选双发与外松手吞点击、焦点丢失成簇。五切片：已提交查询快照与 stale 标记（改条件即置灰标「上一轮结果」、抽屉高亮用快照、徽标预留宽度不布局跳动）；Tail 轮询指数退避 250ms→2s（追加/恢复/窗口可见立即轮询）、暂停计数 1024 行大块+合并更新+20 万行预算超限显示 ≥；查找模式级别/时间明确标仅过滤模式生效、计数口径 title、仅 INVALID_REGEX 详情报正则无效其余保留真实本地化原因；minimap 拖动 scrub+键盘（方向/Page/Home/End）与指示框改滚动条分母、直方图刷选单发/外松手不吞点击/柱 memo/loading 置灰且不粘旧图；模式/级别/预设点击后焦点回查询框、Ctrl+F 全选已有查询、快捷键提示。新增文案 7 语种。前端日志 9 文件 53 项（含新增反馈诚实化 9 项）、tsc、架构/i18n 检查通过；后端零改动、IPC 字段不变。残余：第 10/11 条滚动模型（wrap 子行、拖滚动条 rAF）未做；Windows/WebView2 实机未验证。 | LOG-14 |
 
+
+| LOG-16 | P1 / 中 | 自测待人工 QA | **大日志 E2E 缺陷修复（LOG-09～15 全面 E2E 后）**。三缺陷：`textViewer.test.tsx` 两用例 head 红（S4 滚轮断言仍按窗口缓存前语义、后台索引完成后的 total 被在途 viewport 旧快照写回致 spacer/滚动条回退）；clear-all 清除全部过滤丢 LOG-11 锚点回顶部；minimap 单窗口采样与定长行周期相位锁定（81 B/行、每 1000 行 ERROR、200 桶时 error 恒 0，缩放对 0 无效）。修复：S4 断言更新为缓存内零 IPC、边缘一次窗口取、反向本地切片、跳跃 latest-wins（prefetch 绕过 coalescer 的竞态口径核对：单在途、epoch 守卫、extend total 只进不退）；viewport/过滤视口/兜底轮询/index_completed 的 total 与 indexing 状态单调守卫，旧快照不得覆盖新 total（轮转/截断的合法收缩仍经 Tail poll 与 epoch 变更生效）；clear-all（及 Escape/关闭共用路径）捕获首行源行锚点并落回原行；minimap 每桶 4 个黄金比例抖动子窗口（总字节预算不变）只数完整行并按完整行字节缩放，定长行样本估算 error 212、桶和 206（真值 220，旧策略 0），sampled/partial 标记与 match 精确不变。前端日志 12 文件 80 项（含 textViewer 16 项全绿、新增 clear-all 锚点与 extend 单调断言）、tsc、Rust viewer-text 177 项与 ext-text-insights 37+25 项、fmt、相关 Clippy、架构/i18n 检查通过，真引擎桥 minimap 复测通过；IPC 字段不变。残余：GBK 自动检测误判（E2E 缺陷 4）按用户决定不修；第 10/11 条滚动模型未做；Windows/WebView2 实机未验证。 | LOG-15 |
+
 <a id="markdown"></a>
 ## 4. Markdown
 
