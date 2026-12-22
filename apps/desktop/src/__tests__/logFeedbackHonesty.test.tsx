@@ -217,4 +217,61 @@ describe('LOG-15 feedback honesty', () => {
       { timeout: 3000 },
     );
   });
+  it('backs off tail polling while unchanged instead of polling every 250ms forever', async () => {
+    const { pollSpy } = await renderLog();
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByTestId('tail-toggle-btn'));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4000);
+    });
+    // 250 + 500 + 1000 + 2000 schedule: ~4 polls in 4s, not 16.
+    expect(pollSpy.mock.calls.length).toBeGreaterThanOrEqual(3);
+    expect(pollSpy.mock.calls.length).toBeLessThanOrEqual(5);
+    vi.useRealTimers();
+  });
+
+  it('paused error counting uses large chunks and stops at the budget with a lower bound', async () => {
+    let polls = 0;
+    const { viewportSpy } = await renderLog({
+      pollImpl: async () => {
+        polls += 1;
+        if (polls === 1) {
+          return {
+            kind: 'appended',
+            total_lines: 250_000,
+            added_lines: 249_000,
+            file_size: 16_000_000,
+            filtered_total_lines: null,
+            indexing_complete: true,
+          };
+        }
+        return {
+          kind: 'unchanged',
+          total_lines: 250_000,
+          added_lines: 0,
+          file_size: 16_000_000,
+          filtered_total_lines: null,
+          indexing_complete: true,
+        };
+      },
+      viewportImpl: async (start, count) => ({
+        start_line: start,
+        total_lines: 250_000,
+        indexing_complete: true,
+        lines: Array.from({ length: count }, (_, i) => slice(start + i)),
+      }),
+    });
+    fireEvent.click(screen.getByTestId('tail-toggle-btn'));
+    fireEvent.keyDown(window, { key: 'ArrowUp' });
+    const banner = await screen.findByTestId('tail-paused-banner', {}, { timeout: 5000 });
+    await waitFor(
+      () => {
+        expect(banner.textContent).toContain('≥');
+      },
+      { timeout: 8000 },
+    );
+    const countReads = viewportSpy.mock.calls.filter((c) => c[2] === 1024);
+    expect(countReads.length).toBeLessThanOrEqual(197);
+    expect(countReads.length).toBeGreaterThan(100);
+  });
 });
