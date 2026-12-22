@@ -65,6 +65,72 @@ pub fn fold_pattern(pattern: &str) -> String {
     out
 }
 
+/// True when some non-ASCII character folds to a form containing ASCII
+/// bytes (`ß`->`ss`, `ﬀ`->`ff`, `İ`->`i̇`, `K`->`k`, `ſ`->`s`), so an ASCII
+/// needle could match text where it does not literally occur. When false,
+/// ASCII-needle matching on the raw bytes is exactly equivalent to folded
+/// matching: ASCII bytes in UTF-8 only ever encode ASCII characters, and
+/// every other character folds to non-ASCII (LOG-14).
+pub fn text_has_fold_to_ascii(text: &str) -> bool {
+    if text.is_ascii() {
+        return false;
+    }
+    let mut buf = String::new();
+    for ch in text.chars() {
+        if ch.is_ascii() {
+            continue;
+        }
+        // Common CJK/kana/hangul blocks fold to themselves.
+        if matches!(ch, '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' | '\u{ac00}'..='\u{d7a3}' | '\u{f900}'..='\u{faff}')
+        {
+            continue;
+        }
+        buf.clear();
+        fold_char(ch, &mut buf);
+        if buf.bytes().any(|b| b.is_ascii()) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Non-overlapping ASCII case-insensitive occurrences as byte ranges,
+/// quota-bounded like [`FoldedText::find_ranges_limited`].
+pub fn find_ascii_ci_ranges_limited(
+    text: &str,
+    needle_lower: &[u8],
+    limit: usize,
+) -> (Vec<(usize, usize)>, bool) {
+    let mut ranges = Vec::new();
+    if needle_lower.is_empty() {
+        return (ranges, false);
+    }
+    let hay = text.as_bytes();
+    let n = needle_lower.len();
+    if hay.len() < n {
+        return (ranges, false);
+    }
+    let first_l = needle_lower[0];
+    let first_u = first_l.to_ascii_uppercase();
+    let mut pos = 0usize;
+    while pos + n <= hay.len() {
+        let Some(rel) = memchr::memchr2(first_l, first_u, &hay[pos..=hay.len() - n]) else {
+            break;
+        };
+        let idx = pos + rel;
+        if hay[idx..idx + n].eq_ignore_ascii_case(needle_lower) {
+            if ranges.len() >= limit {
+                return (ranges, true);
+            }
+            ranges.push((idx, idx + n));
+            pos = idx + n;
+        } else {
+            pos = idx + 1;
+        }
+    }
+    (ranges, false)
+}
+
 /// Zero-allocation ASCII / scratch-reusing Unicode case-insensitive substring test.
 pub(crate) fn contains_case_insensitive_with_buf(
     haystack: &str,
@@ -76,8 +142,11 @@ pub(crate) fn contains_case_insensitive_with_buf(
         return true;
     }
     if let Some(ascii) = ascii_needle_lower {
-        if haystack.is_ascii() {
-            return contains_ascii_case_insensitive(haystack.as_bytes(), ascii);
+        if contains_ascii_case_insensitive(haystack.as_bytes(), ascii) {
+            return true;
+        }
+        if !text_has_fold_to_ascii(haystack) {
+            return false;
         }
     }
     scratch.clear();
@@ -246,6 +315,22 @@ impl PatternMatcher {
         }
     }
 
+    /// Whether matching this literal against `text` needs the folded form:
+    /// non-ASCII patterns always do on non-ASCII text; ASCII patterns only
+    /// when a fold-to-ASCII character is present (LOG-14).
+    fn needs_fold(&self, text: &str) -> bool {
+        match self {
+            Self::Literal {
+                lower, ascii_lower, ..
+            } => {
+                !lower.is_empty()
+                    && !text.is_ascii()
+                    && (ascii_lower.is_none() || text_has_fold_to_ascii(text))
+            }
+            _ => false,
+        }
+    }
+
     #[inline]
     fn matches(&self, line: &str) -> bool {
         match self {
@@ -260,11 +345,11 @@ impl PatternMatcher {
                     f.find(line.as_bytes()).is_some()
                 } else if lower.is_empty() {
                     line.contains(raw.as_str())
+                } else if let Some(needle) = ascii_lower {
+                    contains_ascii_case_insensitive(line.as_bytes(), needle)
+                        || (text_has_fold_to_ascii(line) && FoldedText::new(line).contains(lower))
                 } else if line.is_ascii() {
-                    match ascii_lower {
-                        Some(needle) => contains_ascii_case_insensitive(line.as_bytes(), needle),
-                        None => line.to_ascii_lowercase().contains(lower.as_str()),
-                    }
+                    line.to_ascii_lowercase().contains(lower.as_str())
                 } else {
                     FoldedText::new(line).contains(lower)
                 }
@@ -287,7 +372,10 @@ impl PatternMatcher {
         match self {
             Self::None => {}
             Self::Literal {
-                raw, lower, finder, ..
+                raw,
+                lower,
+                ascii_lower,
+                finder,
             } => {
                 if case_sensitive {
                     if let Some(f) = finder {
@@ -319,6 +407,14 @@ impl PatternMatcher {
                             from = end.max(start + 1);
                         }
                     }
+                } else if let Some(needle) = ascii_lower
+                    .as_ref()
+                    .filter(|_| !text_has_fold_to_ascii(text))
+                {
+                    let (found, over) =
+                        find_ascii_ci_ranges_limited(text, needle.as_slice(), limit);
+                    ranges = found;
+                    overflow = over;
                 } else if text.is_ascii() && lower.is_ascii() {
                     let hay = text.to_ascii_lowercase();
                     let mut from = 0;
@@ -532,11 +628,11 @@ impl SearchMatcher {
         limit: usize,
     ) -> (Vec<(usize, usize)>, bool) {
         let needs_lower = !self.case_sensitive
-            && (self
+            && self
                 .include_terms
                 .iter()
                 .chain(self.exclude_terms.iter())
-                .any(|m| matches!(m, PatternMatcher::Literal { .. })));
+                .any(|m| m.needs_fold(segment));
         let lower = if needs_lower && !segment.is_ascii() {
             Some(FoldedText::new(segment))
         } else {
@@ -590,11 +686,8 @@ impl SearchMatcher {
         if self.include_terms.is_empty() || !self.line_matches(line) {
             return (Vec::new(), false);
         }
-        let needs_lower = !self.case_sensitive
-            && self
-                .include_terms
-                .iter()
-                .any(|m| matches!(m, PatternMatcher::Literal { .. }));
+        let needs_lower =
+            !self.case_sensitive && self.include_terms.iter().any(|m| m.needs_fold(line));
         let lower = if needs_lower && !line.is_ascii() {
             Some(FoldedText::new(line))
         } else {
@@ -775,5 +868,32 @@ mod tests {
         assert!(matcher.line_matches("STRASSE"));
         assert!(matcher.line_matches("straße"));
         assert!(!matcher.line_matches("strase"));
+    }
+
+    #[test]
+    fn ascii_needle_on_cjk_line_matches_folded_semantics() {
+        // LOG-14: byte pre-screen must agree with full folding, including
+        // fold-to-ASCII expansions and multibyte boundaries.
+        for (query, line, expect) in [
+            ("error", "中文日志 ERROR 发生", true),
+            ("error", "中文日志 eror 发生", false),
+            ("strasse", "中文 straße 街道", true),
+            ("ff", "中文 ﬀ 合字", true),
+            ("i", "xİy 中文", true),
+            ("k", "温度 K 中文", true),
+            ("s", "long ſ 中文", false), // ſ does not fold in existing semantics
+            ("target", "İstanbul TARGET", true),
+            ("abc", "中文aXbc", false),
+        ] {
+            let m = SearchMatcher::compile_search(query, "", false, false).unwrap();
+            assert_eq!(m.line_matches(line), expect, "{query} in {line}");
+            let hits = m.find_line_hits_limited(line, usize::MAX).0;
+            assert_eq!(!hits.is_empty(), expect, "hits {query} in {line}");
+            for (a, b) in hits {
+                assert!(line.is_char_boundary(a) && line.is_char_boundary(b));
+            }
+        }
+        assert!(!text_has_fold_to_ascii("中文日志 ERROR"));
+        assert!(text_has_fold_to_ascii("straße"));
     }
 }

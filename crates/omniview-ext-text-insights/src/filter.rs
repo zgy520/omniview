@@ -4,7 +4,9 @@ use omniview_viewer_text::encoding::{
     LineSegment,
 };
 use omniview_viewer_text::index::is_utf16_encoding;
-use omniview_viewer_text::matcher::{fold_pattern, FoldedText};
+use omniview_viewer_text::matcher::{
+    find_ascii_ci_ranges_limited, fold_pattern, text_has_fold_to_ascii, FoldedText,
+};
 pub use omniview_viewer_text::FilterCombineMode;
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
@@ -381,15 +383,17 @@ impl PatternMatcher {
         }
     }
 
-    fn needs_non_ascii_lower(&self) -> bool {
-        matches!(
-            self,
+    fn needs_fold(&self, text: &str) -> bool {
+        match self {
             Self::Literal {
-                ascii_lower: None,
-                lower,
-                ..
-            } if !lower.is_empty()
-        )
+                lower, ascii_lower, ..
+            } => {
+                !lower.is_empty()
+                    && !text.is_ascii()
+                    && (ascii_lower.is_none() || text_has_fold_to_ascii(text))
+            }
+            _ => false,
+        }
     }
 
     fn is_match(
@@ -413,16 +417,20 @@ impl PatternMatcher {
                     } else {
                         text.contains(raw.as_str())
                     }
+                } else if let Some(needle) = ascii_lower {
+                    // LOG-14: ASCII needle on a CJK line is a byte search;
+                    // only fold-to-ASCII characters need the folded form.
+                    contains_ascii_case_insensitive(text.as_bytes(), needle)
+                        || (text_has_fold_to_ascii(text)
+                            && match text_lower {
+                                Some(folded) => folded.contains(lower),
+                                None => FoldedText::new(text).contains(lower),
+                            })
                 } else if text.is_ascii() {
-                    match ascii_lower {
-                        Some(needle) => contains_ascii_case_insensitive(text.as_bytes(), needle),
-                        None => {
-                            if !lower.is_ascii() {
-                                false
-                            } else {
-                                text.to_ascii_lowercase().contains(lower.as_str())
-                            }
-                        }
+                    if !lower.is_ascii() {
+                        false
+                    } else {
+                        text.to_ascii_lowercase().contains(lower.as_str())
                     }
                 } else if let Some(folded) = text_lower {
                     folded.contains(lower)
@@ -479,7 +487,10 @@ impl PatternMatcher {
         match self {
             Self::None | Self::JsonField(..) | Self::LogfmtField(..) | Self::Correlation(..) => {}
             Self::Literal {
-                raw, lower, finder, ..
+                raw,
+                lower,
+                ascii_lower,
+                finder,
             } => {
                 if case_sensitive {
                     if let Some(f) = finder {
@@ -511,6 +522,13 @@ impl PatternMatcher {
                             from = end.max(start + 1);
                         }
                     }
+                } else if let Some(needle) = ascii_lower
+                    .as_ref()
+                    .filter(|_| !text_has_fold_to_ascii(text))
+                {
+                    let (found, over) = find_ascii_ci_ranges_limited(text, needle, limit);
+                    ranges = found;
+                    overflow = over;
                 } else if text.is_ascii() && lower.is_ascii() {
                     let hay = text.to_ascii_lowercase();
                     let mut from = 0;
@@ -551,8 +569,6 @@ pub struct CompiledFilter {
     excludes: Vec<PatternMatcher>,
     include_mode: FilterCombineMode,
     case_sensitive: bool,
-    needs_include_non_ascii_lower: bool,
-    needs_exclude_non_ascii_lower: bool,
     allowed_levels: Option<[bool; 5]>,
     time_range: Option<(i64, i64)>,
     include_stack_traces: bool,
@@ -634,18 +650,11 @@ impl CompiledFilter {
             (None, None) => None,
         };
 
-        let needs_include_non_ascii_lower =
-            !query.case_sensitive && includes.iter().any(|m| m.needs_non_ascii_lower());
-        let needs_exclude_non_ascii_lower =
-            !query.case_sensitive && excludes.iter().any(|m| m.needs_non_ascii_lower());
-
         Ok(Self {
             includes,
             excludes,
             include_mode: query.include_mode,
             case_sensitive: query.case_sensitive,
-            needs_include_non_ascii_lower,
-            needs_exclude_non_ascii_lower,
             allowed_levels,
             time_range,
             include_stack_traces: query.include_stack_traces && query.correlation.is_none(),
@@ -710,17 +719,11 @@ impl CompiledFilter {
             excludes.push(PatternMatcher::compile(term, case_sensitive, use_regex)?);
         }
 
-        let needs_include_non_ascii_lower =
-            !case_sensitive && includes.iter().any(|m| m.needs_non_ascii_lower());
-        let needs_exclude_non_ascii_lower =
-            !case_sensitive && excludes.iter().any(|m| m.needs_non_ascii_lower());
         Ok(Self {
             includes,
             excludes,
             include_mode,
             case_sensitive,
-            needs_include_non_ascii_lower,
-            needs_exclude_non_ascii_lower,
             allowed_levels: None,
             time_range: None,
             include_stack_traces: false,
@@ -732,11 +735,11 @@ impl CompiledFilter {
         if self.excludes.is_empty() {
             return false;
         }
-        let lower = if self.needs_exclude_non_ascii_lower {
-            (!line.is_ascii()).then(|| FoldedText::new(line))
-        } else {
-            None
-        };
+        let lower = self
+            .excludes
+            .iter()
+            .any(|m| m.needs_fold(line))
+            .then(|| FoldedText::new(line));
         let ctx = LineContext::new(line);
         self.excludes
             .iter()
@@ -761,11 +764,11 @@ impl CompiledFilter {
     /// the criteria pass; failing lines report `Other`).
     fn eval_criteria_inner(&self, line: &str, check_time_range: bool) -> (bool, LogLevel) {
         let ctx = LineContext::new(line);
-        let mut lower: Option<FoldedText> = if self.needs_exclude_non_ascii_lower {
-            (!line.is_ascii()).then(|| FoldedText::new(line))
-        } else {
-            None
-        };
+        let mut lower: Option<FoldedText> = self
+            .excludes
+            .iter()
+            .any(|m| m.needs_fold(line))
+            .then(|| FoldedText::new(line));
 
         if !self.excludes.is_empty()
             && self
@@ -777,8 +780,8 @@ impl CompiledFilter {
         }
 
         if !self.includes.is_empty() {
-            if lower.is_none() && self.needs_include_non_ascii_lower {
-                lower = (!line.is_ascii()).then(|| FoldedText::new(line));
+            if lower.is_none() && self.includes.iter().any(|m| m.needs_fold(line)) {
+                lower = Some(FoldedText::new(line));
             }
             let matched = match self.include_mode {
                 FilterCombineMode::All => self
@@ -859,8 +862,8 @@ impl CompiledFilter {
         let ctx = LineContext::new(segment);
         let mut lower: Option<FoldedText> = None;
         if !*seen_exclude && !self.excludes.is_empty() {
-            if self.needs_exclude_non_ascii_lower {
-                lower = (!segment.is_ascii()).then(|| FoldedText::new(segment));
+            if self.excludes.iter().any(|m| m.needs_fold(segment)) {
+                lower = Some(FoldedText::new(segment));
             }
             if self
                 .excludes
@@ -871,8 +874,8 @@ impl CompiledFilter {
             }
         }
         if !self.includes.is_empty() {
-            if lower.is_none() && self.needs_include_non_ascii_lower {
-                lower = (!segment.is_ascii()).then(|| FoldedText::new(segment));
+            if lower.is_none() && self.includes.iter().any(|m| m.needs_fold(segment)) {
+                lower = Some(FoldedText::new(segment));
             }
             for (idx, inc) in self.includes.iter().enumerate() {
                 if !seen_includes.get(idx).copied().unwrap_or(true)
@@ -909,11 +912,7 @@ impl CompiledFilter {
         if !matched {
             return (Vec::new(), false);
         }
-        let needs_lower = !self.case_sensitive
-            && self
-                .includes
-                .iter()
-                .any(|m| matches!(m, PatternMatcher::Literal { .. }));
+        let needs_lower = !self.case_sensitive && self.includes.iter().any(|m| m.needs_fold(line));
         let lower = if needs_lower {
             (!line.is_ascii()).then(|| FoldedText::new(line))
         } else {
