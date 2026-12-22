@@ -2509,6 +2509,11 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       const rows = await screen.findAllByTestId('explorer-item');
       fireEvent.contextMenu(rows[0], { clientX: 600, clientY: 500 });
       const propBtn = await screen.findByTestId('explorer-context-properties');
+      const menu = screen.getByTestId('explorer-context-menu');
+      expect(menu.contains(document.activeElement)).toBe(true);
+      fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' });
+      expect(menu.contains(document.activeElement)).toBe(true);
+      assertNoLayoutViolations();
       fireEvent.click(propBtn);
       await screen.findByTestId('explorer-properties');
       assertNoLayoutViolations();

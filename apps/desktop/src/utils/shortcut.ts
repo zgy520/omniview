@@ -1,4 +1,4 @@
-import { useAppStore } from '../store/appStore';
+import { focusedView, useAppStore } from '../store/appStore';
 import { isPreviewBodyFocused, isPreviewDocId } from '../viewers/ViewerHostModeContext';
 
 /** Default snapshot shortcut; the desktop shell holds the same value as its hotkey default. */
@@ -270,6 +270,8 @@ function dispatchKeyDownBubble(e: KeyboardEvent): void {
       const entry = modeHandlers[i];
       if (entry.mode !== activeMode.mode || entry.viewId !== activeMode.viewId) continue;
       if (entry.handler(e, ctx)) {
+        // A handled mode key replaces the browser action (scroll, select all, reload).
+        e.preventDefault();
         e.stopPropagation();
         return;
       }
@@ -320,13 +322,13 @@ export function registerDocumentKeyHandler(docId: number | undefined, handler: K
   return registerViewerKeyHandler((event, ctx) => {
     // Preview viewers only consume keys while their body has focus;
     // they never register document-level global shortcuts (EXP-08a).
-    if (docId !== undefined && isPreviewDocId(docId) && !isPreviewBodyFocused(docId)) {
-      return false;
+    if (docId !== undefined && isPreviewDocId(docId)) {
+      return isPreviewBodyFocused(docId) && handler(event, ctx);
     }
     const state = useAppStore.getState();
-    if (state.secondaryDocId !== null && docId !== undefined) {
-      const focused = state.focusedPane === 'secondary' ? state.secondaryDocId : state.activeDocId;
-      if (docId !== focused) return false;
+    if (docId !== undefined && (state.secondaryDocId !== null || state.secondaryDirectoryViewId)) {
+      const focused = focusedView(state);
+      if (focused?.kind !== 'document' || docId !== focused.docId) return false;
     }
     return handler(event, ctx);
   });

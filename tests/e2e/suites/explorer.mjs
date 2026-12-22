@@ -1,5 +1,6 @@
 import { copyFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 async function library(ui, app) {
@@ -61,6 +62,9 @@ export const explorer = [
       await expect('restored preview readable', `text(id('explorer-preview')).includes('Blue cedar')`);
       await ui.hit('explorer-view-grid');
       await expect('grid has loaded after recovery', `visible(id('explorer-grid-item'))`);
+      // A mounted card can still have its source file open. On Windows that races
+      // the fixture rename (EPERM); wait for the real PNG to finish decoding.
+      await expect('recovered grid paints the PNG before moving the directory', `painted(id('explorer-thumb', find('[data-testid=explorer-grid-item]', 'tile.png')))`);
       await rename(dir,dir+'-gone'); await key('F5');
       await expect('grid also withdraws stale entries and exposes retry', `!id('explorer-grid-item') && !id('explorer-pin-preview') && visible(btn('Retry'))`);
     },
@@ -289,6 +293,73 @@ export const explorer = [
     },
   },
   {
+    name: 'directory-tab-scene', checks: ['EXP-04:1','EXP-06:1','EXP-05:2','EXP-23:3'],
+    async run(ui, app) {
+      const count = name => app.calls.get(`explorer_snapshot_${name}`) ?? 0;
+      await library(ui, app);
+      await ui.double(`row('Shelf')`);
+      await ui.expect('new list owns keyboard focus', `!!row('buried-note.txt') && active()===id('explorer-list')`);
+      await ui.hit('explorer-toggle-preview'); await ui.hit('explorer-toggle-sidebar');
+      await ui.double(`row('buried-note.txt')`);
+      await ui.expect('document replaces folder', `!id('explorer-view') && text(q('main')).includes('INSIDE-SHELF')`);
+      const opens = count('open'), docOpens = app.calls.get('doc_open');
+      await ui.click(`tab('Shelf')`);
+      await ui.expect('Back and layout survive a document round trip', `!!row('buried-note.txt') && !btn('Back').disabled &&
+        id('explorer-toggle-sidebar').ariaPressed==='false' && id('explorer-toggle-preview').ariaPressed==='false' && !id('explorer-preview')`);
+      await ui.button('Back');
+      await ui.expect('back restores parent and enables forward', `!!row('Shelf') && !btn('Forward').disabled`);
+      await ui.button('Forward');
+      await ui.expect('forward restores child', `!!row('buried-note.txt') && !id('explorer-preview')`);
+      if (count('open') !== opens || app.calls.get('doc_open') !== docOpens) throw Error('Unexpected rescan or hidden preview open');
+      await ui.hit('explorer-toggle-preview');
+      await ui.expect('show preview loads the selected file', `text(id('explorer-preview')).includes('INSIDE-SHELF')`);
+      await ui.button('Close folder tab');
+      await ui.expect('folder tab removed', `!tab('Shelf') && !id('explorer-view')`);
+      for (let i = 0; count('close') !== opens; i++) {
+        if (i >= 150) throw Error(`Snapshot imbalance: ${opens} opened, ${count('close')} closed`);
+        await sleep(30);
+      }
+    },
+  },
+  {
+    name: 'directory-shell-commands', checks: ['EXP-02:1','EXP-05:1','EXP-19:1','EXP-23:2'],
+    async run(ui, app) {
+      const folder = await library(ui, app);
+      await ui.double(`row('chapter2.txt')`);
+      await ui.expect('document opened', `tab('chapter2.txt')?.ariaSelected==='true' && text(q('main')).includes('Blue cedar')`);
+      await ui.ctrl('Tab');
+      await ui.expect('cycle reaches folder and replaces document title', `tab('library')?.ariaSelected==='true' && text(id('titlebar-directory'))==='library' && !id('titlebar-filename') && !!row('Shelf')`);
+      await writeFile(join(folder, 'added.txt'), 'NEW');
+      await ui.ctrl('r');
+      await ui.expect('reload refreshes the folder', `!!row('added.txt') && tab('chapter2.txt')?.ariaSelected==='false'`);
+      await ui.button('Home');
+      await ui.expect('one click reaches Home', `visible(q('main h1')) && !id('explorer-view')`);
+      await ui.ctrl('1');
+      await ui.expect('number shortcut follows strip order', `visible(row('Shelf')) && tab('library')?.ariaSelected==='true'`);
+      await ui.ctrl('w');
+      await ui.expect('only the folder closes', `!tab('library') && tab('chapter2.txt')?.ariaSelected==='true' && text(q('main')).includes('Blue cedar')`);
+    },
+  },
+  {
+    name: 'document-tab-slots', checks: ['EXP-02:1','EXP-23:2'],
+    async run(ui, app) {
+      for (const [file, title] of [['unicode','unicode.txt'],['images/alpha.png','alpha.png'],['matches','matches.txt']]) {
+        await ui.open(file);
+        await ui.wait(`tab('${title}')?.ariaSelected==='true'`);
+      }
+      await ui.click(`tab('unicode.txt')`);
+      const before = app.calls.get('doc_close') ?? 0;
+      await ui.ctrl('r');
+      for (let i = 0; (app.calls.get('doc_close') ?? 0) <= before; i++) {
+        if (i >= 150) throw Error('Document was not reloaded');
+        await sleep(30);
+      }
+      await ui.expect('reload retains the first slot', `text(q('main')).includes('中文🙂') && all('[role=tab]')[0]===tab('unicode.txt')`);
+      await ui.click(`tab('alpha.png')`); await ui.hit('image-stage'); await ui.key('ArrowRight');
+      await ui.expect('sibling navigation retains the second slot', `tab('anim.gif')?.ariaSelected==='true' && all('[role=tab]')[1]===tab('anim.gif') && all('[role=tab]')[2]===tab('matches.txt')`);
+    },
+  },
+  {
     name: 'directory-split', checks: ['EXP-05:1','EXP-12:1','EXP-21:1','WS-02:1'],
     async run(ui, app) {
       const { hit, click, expect, key } = ui;
@@ -325,7 +396,7 @@ export const explorer = [
     },
   },
   {
-    name: 'directory-windowing', checks: ['EXP-02:3','EXP-03:1','EXP-18:1','EXP-22b:2'],
+    name: 'directory-windowing', checks: ['EXP-02:3','EXP-03:1','EXP-18:1','EXP-22b:2','EXP-23:1'],
     async run({ folder, expect, key, item, double, metrics }, app) {
       // The default is intentionally a small multi-window smoke, not the 100k hardware benchmark.
       const count = Number(process.env.OV_E2E_ROWS ?? 450);
@@ -340,10 +411,41 @@ export const explorer = [
       const last = `sample-${count-1}.txt`;
       await expect('first window exposes logical total without mounting everything', `row('sample-0.txt')?.ariaSetSize==='${count}' && !row('${last}') && all('[data-testid=explorer-item]').length<100`, 15000);
       metrics[`directory.${count}.firstWindow`] = Math.round(performance.now()-start);
-      await item('sample-0.txt'); await key('End');
+      await item('sample-0.txt');
+      for (let n = 0; n < 6; n++) await key('ArrowDown');
+      const fullyVisible = name => `(() => {
+        const list = id('explorer-list'), selected = row('${name}');
+        if (selected?.ariaSelected !== 'true' || active() !== list) return false;
+        const a = list.getBoundingClientRect(), b = selected.getBoundingClientRect();
+        return b.top >= a.top && b.bottom <= a.bottom;
+      })()`;
+      await expect('arrows keep the selected row inside the viewport', fullyVisible('sample-6.txt'));
+      await key(' ');
+      await expect('Space expands without scrolling the list', `id('explorer-preview')?.clientWidth > innerWidth * 0.5`);
+      await key('Escape');
+      await expect('Escape returns at the same visible row', fullyVisible('sample-6.txt'));
+      await key('End');
       await expect('End loads the actual last window', `row('${last}')?.dataset.focused==='true' && !row('sample-0.txt')`);
+      await expect('last row is selected and fully visible', fullyVisible(last));
       await double(`row('${last}')`);
       await expect('last row opens its own body', `text(id('log-line-0')).includes('ROW ${count-1}!')`);
+    },
+  },
+  {
+    name: 'directory-key-scope', checks: ['EXP-21:1','EXP-14:2','EXP-23:1'],
+    async run(ui, app) {
+      await library(ui, app);
+      await ui.right(`row('chapter2.txt')`);
+      await ui.wait(`!!id('explorer-context-menu')?.contains(active())`);
+      await ui.key('ArrowDown'); await ui.key('x');
+      await ui.expect('menu owns navigation and typing', `active()===id('explorer-context-reveal') && row('chapter2.txt')?.ariaSelected==='true' && !id('explorer-filter-input').value`);
+      await ui.key('Escape');
+      await ui.expect('menu returns focus to list', `active()===id('explorer-list')`);
+      await ui.ctrl('a');
+      await ui.expect('select all does not select page text', `all('[data-testid=explorer-item]').every(e=>e.ariaSelected==='true') && getSelection().isCollapsed`);
+      await ui.hit('explorer-view-grid');
+      await ui.key('Enter');
+      await ui.expect('toolbar activation leaves the folder active', `visible(id('explorer-grid')) && all('[role=tab]').length===1`);
     },
   },
   {

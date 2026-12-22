@@ -50,6 +50,7 @@ export interface ShellTopMenubarProps {
   closedTabUrisCount: number;
   tabs: DocOpenResponse[];
   activeTab: DocOpenResponse | null;
+  directoryActive?: boolean;
   activeLocationFullPath: string | null;
   pinnedDocIds: number[];
   pathCopied: boolean;
@@ -109,6 +110,7 @@ export function ShellTopMenubar({
   closedTabUrisCount,
   tabs,
   activeTab,
+  directoryActive,
   activeLocationFullPath,
   pinnedDocIds,
   pathCopied,
@@ -338,7 +340,7 @@ export function ShellTopMenubar({
               </button>
             )}
 
-            {tabs.length > 0 && (
+            {(tabs.length > 0 || directoryActive) && (
               <button
                 type="button"
                 role="menuitem"

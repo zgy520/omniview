@@ -89,9 +89,9 @@ export function SplitPaneContainer({
       `[data-testid="split-pane-${next}"]`,
     );
     const target =
-      pane?.querySelector<HTMLElement>(
-        '[data-testid="explorer-list"], [data-testid="explorer-grid"], [data-testid="explorer-columns"] [tabindex], [tabindex="0"]',
-      ) ?? pane?.querySelector<HTMLElement>('button, input, select, [tabindex]');
+      pane?.querySelector<HTMLElement>('.ov-explorer-surface, [data-testid="explorer-columns"] [role=listbox]:last-child')
+      ?? pane?.querySelector<HTMLElement>('[tabindex="0"]')
+      ?? pane?.querySelector<HTMLElement>('button, input, select, [tabindex]');
     target?.focus();
   };
 

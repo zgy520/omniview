@@ -474,7 +474,7 @@ describe('EXP-07a single-directory filter', () => {
     await waitFor(() => expect(screen.getAllByTestId('explorer-item')).toHaveLength(4));
   }
   const press = (key: string, init: KeyboardEventInit = {}) =>
-    window.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, ...init }));
+    screen.getByTestId('explorer-list').dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, ...init }));
 
   it('type-ahead filters, space is input while active, clear relocates selection', async () => {
     await renderFilter();
@@ -602,9 +602,8 @@ describe('EXP-06a cache authorization tiers', () => {
     );
     const first = render(element);
     await waitFor(() => expect(screen.getAllByTestId('explorer-item')).toHaveLength(3));
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', bubbles: true }));
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'd', bubbles: true }));
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true }));
+    const list = screen.getByTestId('explorer-list');
+    for (const key of 'pdf') list.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
     await waitFor(() => expect(screen.getAllByTestId('explorer-item')).toHaveLength(2));
     first.unmount();
     // Switch back repeatedly: no rescan, filter restored, restore < 50ms.
@@ -702,7 +701,7 @@ describe('EXP-08a reselection preview', () => {
     expect(openSpy.mock.calls[0][1]).toMatchObject({ preview: true });
     // Rapid arrows: debounce coalesces, only the settled item opens.
     const press = (key: string) =>
-      window.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+      screen.getByTestId('explorer-list').dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
     press('ArrowDown');
     press('ArrowDown');
     await waitFor(() =>

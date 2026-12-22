@@ -435,15 +435,15 @@ function CommandPaletteDialog({
           run: onOpenWithDefaultApp,
         });
       }
-      if (onCloseActiveTab) {
-        out.push({
-          id: 'action-close-tab',
-          group: t('palette.group_actions'),
-          label: t('palette.action_close_tab'),
-          shortcut: 'Ctrl+W',
-          run: onCloseActiveTab,
-        });
-      }
+    }
+    if (onCloseActiveTab && (activeDocId !== null || activeDirectoryViewId)) {
+      out.push({
+        id: 'action-close-tab',
+        group: t('palette.group_actions'),
+        label: t(activeDirectoryViewId ? 'explorer.close_tab' : 'palette.action_close_tab'),
+        shortcut: 'Ctrl+W',
+        run: onCloseActiveTab,
+      });
     }
     if (onToggleZenMode) {
       out.push({

@@ -1,4 +1,4 @@
-import type { MouseEvent as ReactMouseEvent } from 'react';
+import type { MouseEvent as ReactMouseEvent, RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ExplorerItem, ExplorerSnapshotMeta } from '../../generated/core';
 import { buildExplorerThumbUrl } from '../../services/assets';
@@ -10,6 +10,7 @@ const THUMB_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'ico', '
 export const GRID_CARD_WIDTH = 144;
 
 export interface ExplorerGridViewProps {
+  surfaceRef: RefObject<HTMLDivElement | null>;
   viewId: string;
   locale: string;
   meta: ExplorerSnapshotMeta | null;
@@ -30,6 +31,7 @@ export interface ExplorerGridViewProps {
 }
 
 export function ExplorerGridView({
+  surfaceRef,
   viewId,
   locale,
   meta,
@@ -53,6 +55,7 @@ export function ExplorerGridView({
   return (
     <div
       data-testid="explorer-grid"
+      ref={surfaceRef}
       role="listbox"
       aria-label={t('explorer.directory')}
       aria-activedescendant={`${viewId}-grid-${focusIndex}`}

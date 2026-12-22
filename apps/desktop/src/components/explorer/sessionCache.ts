@@ -4,6 +4,7 @@ import type {
   ExplorerSortKey,
 } from '../../generated/core';
 import type { ExplorerDensity } from './ExplorerView';
+import type { NavHistory } from './navHistory';
 import type { SelectionModel } from './selection';
 
 /**
@@ -53,6 +54,8 @@ export interface CachedExplorerSession {
   focusIndex: number;
   selection: SelectionModel;
   scrollTop: number;
+  gridScrollTop?: number;
+  viewMode?: 'list' | 'columns' | 'grid';
   focusZone: 'list' | 'filter';
   tier: ExplorerSourceTier;
   authorization: AuthorizationState;
@@ -104,6 +107,36 @@ export const MAX_CACHED_SESSIONS = 16;
 export const MAX_CACHED_BYTES = 48 * 1024 * 1024;
 const sessions = new Map<string, CachedExplorerSession>();
 
+/** One lightweight record per open folder tab. It outlives individual
+ * directory snapshots, but not a close or a history/privacy invalidation. */
+export interface ExplorerTabScene {
+  history: NavHistory;
+  sidebarOpen: boolean;
+  sidebarWidth: number;
+  sidebarUserToggled: boolean;
+  previewHidden: boolean;
+  previewWidthPct: number;
+  zoom: number;
+  collapsedSections: ReadonlySet<string>;
+}
+
+const tabScenes = new Map<string, { scene?: ExplorerTabScene }>();
+
+export function peekTabScene(viewId: string): ExplorerTabScene | undefined {
+  return tabScenes.get(viewId)?.scene;
+}
+
+/** A close can precede React's unmount cleanup. Deleting this identity
+ * invalidates the last writer so it cannot resurrect the closed tab. */
+export function beginExplorerVisit(viewId: string) {
+  const record = tabScenes.get(viewId) ?? {};
+  tabScenes.set(viewId, record);
+  return {
+    isCurrent: () => tabScenes.get(viewId) === record,
+    remember(scene: ExplorerTabScene) { record.scene = scene; },
+  };
+}
+
 function cacheKey(viewId: string, uri: string): string {
   return `${viewId}\n${uri}`;
 }
@@ -149,6 +182,8 @@ export function clearExplorerSessions(
   viewId: string | null,
   onEvict: (evicted: CachedExplorerSession) => void,
 ): void {
+  if (viewId === null) tabScenes.clear();
+  else tabScenes.delete(viewId);
   for (const [key, session] of [...sessions.entries()]) {
     if (viewId === null || session.viewId === viewId) {
       sessions.delete(key);

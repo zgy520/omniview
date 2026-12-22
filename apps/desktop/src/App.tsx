@@ -58,6 +58,7 @@ import { clearLoadedFiles } from './components/explorer/loadedFiles';
 import { noteFormalOpen } from './components/explorer/previewLimiter';
 import { requestTextDiff } from './components/explorer/compare';
 import { setActiveKeyMode } from './utils/shortcut';
+import { collectViewCommands } from './utils/commandRegistry';
 import { ShellSlotsProvider } from './components/ShellSlots';
 import { useExternalChangeMonitor } from './hooks/useExternalChangeMonitor';
 import { applyLocaleToDocument, defaultManifest } from './i18n';
@@ -71,6 +72,9 @@ import {
   allocateDormantDocId,
   createDormantTabPlaceholder,
   duplicateInstanceIndex,
+  focusedView,
+  normalizedViewOrder,
+  type ViewRef,
   useAppStore,
   type ClosedTabEntry,
   type DefaultViewportFitMode,
@@ -318,8 +322,14 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
       : null;
   const secondaryDirectoryTab =
     directoryTabs.find((tab) => tab.viewId === secondaryDirectoryViewId) ?? null;
-  const focusedTab = focusedPane === 'secondary' && secondaryTab ? secondaryTab : activeTab;
-  const focusedDocId = focusedTab?.doc_id ?? activeDocId;
+  const foreground = focusedView({
+    focusedPane, activeDocId, activeDirectoryViewId, secondaryDocId, secondaryDirectoryViewId,
+  });
+  const focusedDocId = foreground?.kind === 'document' ? foreground.docId : null;
+  const focusedTab = focusedDocId === null ? null : tabs.find(tab => tab.doc_id === focusedDocId) ?? null;
+  const focusedDirectoryViewId = foreground?.kind === 'directory' ? foreground.viewId : null;
+  const focusedDirectoryTab = directoryTabs.find(tab => tab.viewId === focusedDirectoryViewId) ?? null;
+  const primaryDocId = activeDirectoryTab ? null : activeDocId;
   const activeLocation = focusedTab
     ? formatResourceUriLocation(focusedTab.uri, focusedTab.metadata.title)
     : null;
@@ -342,6 +352,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   const [recentSubmenuOpen, setRecentSubmenuOpen] = useState<boolean>(false);
   const [tabMenuOpen, setTabMenuOpen] = useState<boolean>(false);
   const [pathCopied, setPathCopied] = useState<boolean>(false);
+  const pathCopiedTimerRef = useRef<number | null>(null);
   const [pasteNotice, setPasteNotice] = useState<'too_large' | 'unsupported' | 'failed' | null>(
     null,
   );
@@ -466,6 +477,8 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      if (pathCopiedTimerRef.current !== null) window.clearTimeout(pathCopiedTimerRef.current);
+      if (shellToastTimerRef.current !== null) window.clearTimeout(shellToastTimerRef.current);
     };
   }, []);
 
@@ -507,7 +520,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     (docId: number) => reloadTabRef.current(docId),
     [],
   );
-  const visibleTabs = [activeTab, secondaryTab].filter(
+  const visibleTabs = [activeDirectoryTab ? null : activeTab, secondaryTab].filter(
     (tab): tab is DocOpenResponse => tab !== null,
   );
   const {
@@ -1112,16 +1125,11 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   // Keep the Rust work budget aligned with the foreground tab (purges switched-away prefetch/background jobs).
   useEffect(() => {
     const visible: number[] = [];
-    if (activeDocId !== null && activeDocId > 0) visible.push(activeDocId);
-    if (secondaryDocId !== null && secondaryDocId > 0 && secondaryDocId !== activeDocId) {
+    if (primaryDocId !== null && primaryDocId > 0) visible.push(primaryDocId);
+    if (secondaryDocId !== null && secondaryDocId > 0 && secondaryDocId !== primaryDocId) {
       visible.push(secondaryDocId);
     }
-    const targetFocus =
-      focusedPane === 'secondary' && secondaryDocId !== null && secondaryDocId > 0
-        ? secondaryDocId
-        : activeDocId !== null && activeDocId > 0
-          ? activeDocId
-          : null;
+    const targetFocus = focusedDocId !== null && focusedDocId > 0 ? focusedDocId : null;
     if (!isTauriRuntime()) {
       void engineClient.docSetActive?.(targetFocus, visible)?.catch(() => {});
     } else {
@@ -1129,7 +1137,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         .windowUpdateDemand?.(windowLaunchCtx.windowId, targetFocus, visible)
         ?.catch(() => {});
     }
-  }, [activeDocId, secondaryDocId, focusedPane, windowLaunchCtx.windowId]);
+  }, [primaryDocId, secondaryDocId, focusedDocId, windowLaunchCtx.windowId]);
 
   // Follow OS light/dark changes live when `themePreference === 'system'`.
   useEffect(() => {
@@ -1388,7 +1396,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   // Never intercepts inputs, textareas, contenteditable elements, or open dialogs.
   useEffect(() => {
     const onPaste = (event: ClipboardEvent) => {
-      if (useAppStore.getState().activeDocId !== null) return;
+      if (focusedView(useAppStore.getState()) !== null) return;
       if (modalBlockingRef.current || isEditablePasteTarget(event.target)) return;
       const cd = event.clipboardData;
       if (!cd) return;
@@ -1471,10 +1479,10 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
 
   useEffect(() => {
     if (trayHibernated) return;
-    for (const id of [activeDocId, secondaryDocId]) {
+    for (const id of [primaryDocId, secondaryDocId]) {
       if (id !== null && hibernatedDocIds.includes(id) && !wakeErrors[id]) void wakeTabIfHibernated(id);
     }
-  }, [trayHibernated, activeDocId, secondaryDocId, hibernatedDocIds, wakeErrors, wakeTabIfHibernated]);
+  }, [trayHibernated, primaryDocId, secondaryDocId, hibernatedDocIds, wakeErrors, wakeTabIfHibernated]);
 
   /** Refreshes the recent list once; a failure here never fails the open. */
   const refreshRecentFiles = useCallback(async () => {
@@ -2400,9 +2408,14 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
       try {
         await navigator.clipboard.writeText(fullPath);
+        if (!mountedRef.current) return;
         setPathCopied(true);
         showShellToast(t('menu.path_copied'));
-        window.setTimeout(() => setPathCopied(false), 1400);
+        if (pathCopiedTimerRef.current !== null) window.clearTimeout(pathCopiedTimerRef.current);
+        pathCopiedTimerRef.current = window.setTimeout(() => {
+          pathCopiedTimerRef.current = null;
+          setPathCopied(false);
+        }, 1400);
       } catch {
         // Ignore clipboard denial in restricted environments
       }
@@ -2476,6 +2489,16 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     }
   }, [snapshotTriggerSeq]);
 
+  const handleCloseDirectory = useCallback((viewId: string) => {
+    const tab = useAppStore.getState().directoryTabs.find(tab => tab.viewId === viewId);
+    if (!tab || tab.pinned) return;
+    closeDirectoryTab(viewId);
+    clearExplorerSessions(viewId, ({ snapshotId }) => {
+      void explorerClient.snapshotClose(snapshotId).catch(() => {});
+    });
+    clearLoadedFiles(viewId);
+  }, [closeDirectoryTab]);
+
   // Shell capture-phase reserved & fallback shortcuts + layered Escape dismissibles
   useEffect(() => {
     return registerShellKeyHandlers({
@@ -2488,15 +2511,16 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         }
         if (ctx.isEditable && ((!ctx.mod && !e.altKey && !/^F\d+$/.test(e.key)) ||
           (ctx.mod && /^[acvxyz]$/i.test(e.key)) || e.key.startsWith('Arrow'))) return false;
-        const overrides = useAppStore.getState().shortcutOverrides;
+        const state = useAppStore.getState();
+        const overrides = state.shortcutOverrides;
+        const target = focusedView(state);
+        const selectView = (view: ViewRef) => {
+          if (view.kind === 'directory') selectDirectoryTab(view.viewId);
+          else selectTab(view.docId);
+        };
         // OPEN-03 preview keys win over viewer Space/Enter handling.
         {
-          const st = useAppStore.getState();
-          const focusedId =
-            st.focusedPane === 'secondary' && st.secondaryDocId !== null
-              ? st.secondaryDocId
-              : st.activeDocId;
-          const focused = st.tabs.find((tb) => tb.doc_id === focusedId);
+          const focused = target?.kind === 'document' && state.tabs.find(tb => tb.doc_id === target.docId);
           if (focused && isPreviewTab(focused)) {
             const action = previewKeyAction(e, {
               isEditable: ctx.isEditable,
@@ -2510,12 +2534,6 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
             }
           }
         }
-        const getFocusedDocId = () => {
-          const st = useAppStore.getState();
-          return st.focusedPane === 'secondary' && st.secondaryDocId !== null
-            ? st.secondaryDocId
-            : st.activeDocId;
-        };
         if (matchesActionShortcut(e, 'command_palette', overrides)) {
           e.preventDefault();
           setFileMenuOpen(false);
@@ -2542,10 +2560,10 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
           return true;
         }
         if (matchesActionShortcut(e, 'close_tab', overrides)) {
-          const curTarget = getFocusedDocId();
-          if (curTarget !== null) {
+          if (target) {
             e.preventDefault();
-            void closeTabRef.current(curTarget);
+            if (target.kind === 'directory') handleCloseDirectory(target.viewId);
+            else void closeTabRef.current(target.docId);
             return true;
           }
           return false;
@@ -2566,31 +2584,35 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
           return true;
         }
         if (e.ctrlKey && e.key === 'Tab') {
-          const state = useAppStore.getState();
-          if (state.tabs.length > 1) {
+          const order = normalizedViewOrder(state);
+          if (order.length > 1) {
             e.preventDefault();
-            const curIdx = state.tabs.findIndex((tb) => tb.doc_id === getFocusedDocId());
+            const curIdx = order.findIndex(view => view.kind === 'directory'
+              ? target?.kind === 'directory' && view.viewId === target.viewId
+              : target?.kind === 'document' && view.docId === target.docId);
             const step = e.shiftKey ? -1 : 1;
-            const nextIdx = (Math.max(0, curIdx) + step + state.tabs.length) % state.tabs.length;
-            selectTab(state.tabs[nextIdx].doc_id);
+            const nextIdx = ((curIdx < 0 && step < 0 ? 0 : curIdx) + step + order.length) % order.length;
+            selectView(order[nextIdx]);
             return true;
           }
           return false;
         }
-        if (matchesActionShortcut(e, 'reload_tab', overrides)) {
+        if (matchesActionShortcut(e, 'reload_tab', overrides) ||
+          (target?.kind === 'directory' && e.key === 'F5' && !ctx.mod && !e.altKey && !e.shiftKey)) {
           e.preventDefault();
-          const curTarget = getFocusedDocId();
-          if (curTarget !== null) {
-            void reloadTabRef.current(curTarget);
+          if (target?.kind === 'directory') {
+            collectViewCommands(target.viewId).find(cmd => cmd.id === 'explorer.refresh')?.run();
+          } else if (target) {
+            void reloadTabRef.current(target.docId);
           }
           return true;
         }
         if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key >= '1' && e.key <= '9') {
           const idx = Number(e.key) - 1;
-          const list = useAppStore.getState().tabs;
+          const list = normalizedViewOrder(state);
           if (idx < list.length) {
             e.preventDefault();
-            selectTab(list[idx].doc_id);
+            selectView(list[idx]);
             return true;
           }
           return false;
@@ -2625,8 +2647,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
           return false;
         }
         if (e.key === 'F11' && !ctx.mod && !e.altKey) {
-          const state = useAppStore.getState();
-          if (state.activeDocId !== null) {
+          if (target?.kind === 'document' || state.zenMode) {
             e.preventDefault();
             state.setZenMode(!state.zenMode);
             return true;
@@ -2639,7 +2660,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         if (e.key === 'F5' && !ctx.mod && !e.altKey) {
           e.preventDefault();
           const state = useAppStore.getState();
-          if (state.activeDocId !== null) {
+          if (focusedView(state)?.kind === 'document') {
             state.setZenMode(!state.zenMode);
           }
           return true;
@@ -2657,7 +2678,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         return false;
       },
     });
-  }, [selectTab]);
+  }, [selectTab, selectDirectoryTab, handleCloseDirectory]);
 
   // Startup trace. Effects run in declaration order, so the handlers above are already registered.
   useEffect(() => {
@@ -3433,12 +3454,6 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   const explorerSplit =
     secondaryDirectoryTab !== null ||
     (activeDirectoryTab !== null && secondaryTab !== null);
-  const focusedDirectoryTab = explorerSplit
-    ? focusedPane === 'secondary'
-      ? secondaryDirectoryTab
-      : activeDirectoryTab
-    : activeDirectoryTab;
-  const focusedDirectoryViewId = focusedDirectoryTab?.viewId ?? null;
   const focusedDocSourceAlive = Boolean(
     focusedTab &&
       docSources[focusedTab.uri] &&
@@ -3502,6 +3517,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
               closedTabUrisCount={closedTabs.length}
               tabs={tabs}
               activeTab={focusedTab}
+              directoryActive={focusedDirectoryTab !== null}
               activeLocationFullPath={activeLocation?.fullPath ?? null}
               pinnedDocIds={pinnedDocIds}
               pathCopied={pathCopied}
@@ -3548,6 +3564,11 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
 
           {/* Center: Active File Path (shrinks gracefully) + Window Drag Region */}
           <div className="flex h-full min-w-0 flex-1 items-center gap-1.5">
+            {focusedDirectoryTab && (
+              <span data-testid="titlebar-directory" className="min-w-0 truncate text-xs font-medium text-[var(--ov-fg)]">
+                {directoryDisplayName(focusedDirectoryTab.uri) || t('explorer.directory')}
+              </span>
+            )}
             {focusedTab && activeLocation && (
               <div
                 onContextMenu={(e) => openFileContextMenu(e, focusedTab.uri, focusedTab.doc_id)}
@@ -3597,13 +3618,13 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
               aria-label={t('menu.quick_tools')}
               className="flex shrink-0 items-center gap-0.5"
             >
-              {tabs.length > 0 && (
+              {(tabs.length > 0 || directoryTabs.length > 0) && (
                 <button
                   type="button"
                   title={t('app_shell.home_tooltip')}
                   aria-label={t('app_shell.home_tooltip')}
                   onClick={() => selectTab(null)}
-                  className={`ov-btn-ghost ${focusedTab === null ? 'ov-btn-ghost-active' : ''}`}
+                  className={`ov-btn-ghost ${foreground === null ? 'ov-btn-ghost-active' : ''}`}
                 >
                   <IconHome size={13} />
                 </button>
@@ -3793,21 +3814,15 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         {(tabs.length > 0 || directoryTabs.length > 0) && !zenMode && (
           <OpenTabsBar
             tabs={tabs}
-            activeDocId={activeDirectoryTab ? null : focusedDocId}
+            activeDocId={focusedDocId}
             directoryTabs={directoryTabs}
-            activeDirectoryViewId={activeDirectoryViewId}
+            activeDirectoryViewId={focusedDirectoryViewId}
             viewOrder={viewOrder}
             onReorderView={reorderView}
             onTogglePinDirectoryTab={togglePinDirectoryTab}
             onToggleLockDirectoryTab={toggleLockDirectoryTab}
             onSelectDirectoryTab={selectDirectoryTab}
-            onCloseDirectoryTab={(viewId) => {
-              clearExplorerSessions(viewId, (evicted) => {
-                void explorerClient.snapshotClose(evicted.snapshotId).catch(() => {});
-              });
-              clearLoadedFiles(viewId);
-              closeDirectoryTab(viewId);
-            }}
+            onCloseDirectoryTab={handleCloseDirectory}
             tabMenuOpen={tabMenuOpen}
             tabMenuWrapRef={tabMenuWrapRef}
             onSelectTab={selectTab}
@@ -4249,7 +4264,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         canReopenClosedDirectoryTab={closedDirectoryTabs.length > 0}
         onReopenClosedDirectoryTab={() => reopenClosedDirectoryTab()}
         directoryTabs={directoryTabs}
-        activeDirectoryViewId={activeDirectoryViewId}
+        activeDirectoryViewId={focusedDirectoryViewId}
         pinnedDirectories={quickAccess.pinned}
         recentDirectories={
           recordRecentFiles ? quickAccess.recent.map((r) => r.uri) : []
@@ -4260,8 +4275,10 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
           useAppStore.getState().locateLoadedFile(viewId, name)
         }
         onSelectTab={selectTab}
-        onCloseActiveTab={focusedTab && !pinnedDocIds.includes(focusedTab.doc_id)
-          ? () => void handleCloseTab(focusedTab.doc_id) : undefined}
+        onCloseActiveTab={focusedDirectoryTab && !focusedDirectoryTab.pinned
+          ? () => handleCloseDirectory(focusedDirectoryTab.viewId)
+          : focusedTab && !pinnedDocIds.includes(focusedTab.doc_id)
+            ? () => void handleCloseTab(focusedTab.doc_id) : undefined}
         isActiveTabPinned={focusedTab ? pinnedDocIds.includes(focusedTab.doc_id) : false}
         onTogglePinActiveTab={focusedTab ? () => togglePinTab(focusedTab.doc_id) : undefined}
         onDuplicateActiveTab={

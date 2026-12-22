@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ExplorerLocations } from '../../generated/core';
 import {
@@ -44,6 +44,8 @@ export interface ExplorerSidebarProps {
   width: number;
   quickAccess: QuickAccessState;
   locations: ExplorerLocations;
+  collapsed: ReadonlySet<string>;
+  onToggleSection: (section: SectionKey) => void;
   onNavigate: (uri: string) => void;
   renderTreeNode: (
     nodeUri: string,
@@ -84,18 +86,12 @@ export function ExplorerSidebar({
   width,
   quickAccess,
   locations,
+  collapsed,
+  onToggleSection,
   onNavigate,
   renderTreeNode,
 }: ExplorerSidebarProps) {
   const { t } = useTranslation('common');
-  const [collapsed, setCollapsed] = useState<Record<SectionKey, boolean>>({
-    quick: false,
-    locations: false,
-    volumes: false,
-    recent: false,
-  });
-  const toggleSection = (key: SectionKey) =>
-    setCollapsed((prev) => ({ ...prev, [key]: !prev[key] }));
 
   // Deduplicate recent entries against current dir, pinned, known locations, and volumes.
   const listedUris = [
@@ -113,13 +109,13 @@ export function ExplorerSidebar({
   }
 
   const renderSectionHeader = (key: SectionKey, label: string, count: number) => {
-    const isCollapsed = collapsed[key];
+    const isCollapsed = collapsed.has(key);
     return (
       <button
         type="button"
         aria-expanded={!isCollapsed}
         data-testid={`explorer-section-toggle-${key}`}
-        onClick={() => toggleSection(key)}
+        onClick={() => onToggleSection(key)}
         className="ov-explorer-nav-section"
       >
         <IconChevronRight
@@ -147,7 +143,7 @@ export function ExplorerSidebar({
       {quickAccess.pinned.length > 0 && (
         <div className="flex min-w-0 flex-col gap-0.5 pb-1.5">
           {renderSectionHeader('quick', t('explorer.quick_access'), quickAccess.pinned.length)}
-          {!collapsed.quick &&
+          {!collapsed.has('quick') &&
             quickAccess.pinned.map((pinnedUri) => {
               const active = sameDirectoryUri(pinnedUri, uri);
               const ancestor = isAncestorDirectoryUri(pinnedUri, uri);
@@ -199,7 +195,7 @@ export function ExplorerSidebar({
         }`}
       >
         {renderSectionHeader('locations', t('explorer.locations'), locations.locations.length)}
-        {!collapsed.locations &&
+        {!collapsed.has('locations') &&
           locations.locations.map((loc) =>
             renderTreeNode(loc.uri, t(`explorer.location_${loc.kind}`), 0, {
               icon: locationIcon(loc.kind),
@@ -211,7 +207,7 @@ export function ExplorerSidebar({
       {locations.volumes.length > 0 && (
         <div className="mt-1.5 flex min-w-0 flex-col gap-0.5 border-t border-[var(--ov-border-subtle)] pt-1.5 pb-1.5">
           {renderSectionHeader('volumes', t('explorer.volumes'), locations.volumes.length)}
-          {!collapsed.volumes &&
+          {!collapsed.has('volumes') &&
             locations.volumes.map((vol) => {
               const driveToken = directoryDisplayName(vol.uri);
               const hasSeparateLabel = Boolean(vol.label && vol.label !== driveToken);
@@ -251,7 +247,7 @@ export function ExplorerSidebar({
       {recentFiltered.length > 0 && (
         <div className="mt-1.5 flex min-w-0 flex-col gap-0.5 border-t border-[var(--ov-border-subtle)] pt-1.5">
           {renderSectionHeader('recent', t('explorer.recent_locations'), recentFiltered.length)}
-          {!collapsed.recent &&
+          {!collapsed.has('recent') &&
             recentFiltered.map((recent) => {
               const displayName = directoryDisplayName(recent.uri) || recent.uri;
               const parentUri = parentDirectoryUri(recent.uri);

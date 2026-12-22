@@ -1,4 +1,5 @@
-import type { ReactNode } from 'react';
+import { useRef, type ReactNode, type RefObject } from 'react';
+import { handleMenuKeyDown, useMenuFocus } from '../../utils/focusTrap';
 import { useTranslation } from 'react-i18next';
 import type { ExplorerItem, ExplorerSearchHit } from '../../generated/core';
 import {
@@ -166,7 +167,7 @@ export interface ExplorerOverlaysProps {
   onOpenCollectionEntry: (entry: CollectionEntry) => void;
   contextMenu: { x: number; y: number; index: number; item: ExplorerItem } | null;
   selectedCount: number;
-  onCloseContextMenu: () => void;
+  surfaceRef: RefObject<HTMLDivElement | null>;
   onRunContextAction: (actionId: ExplorerContextActionId, item: ExplorerItem) => void;
   propertiesItem: ExplorerItem | null;
   onCloseProperties: () => void;
@@ -181,12 +182,15 @@ export function ExplorerOverlays({
   onVerifyCollectionEntry,
   onOpenCollectionEntry,
   contextMenu,
+  surfaceRef,
   selectedCount,
   onRunContextAction,
   propertiesItem,
   onCloseProperties,
 }: ExplorerOverlaysProps) {
   const { t } = useTranslation('common');
+  const menuRef = useRef<HTMLDivElement>(null);
+  useMenuFocus(contextMenu !== null, menuRef, surfaceRef);
 
   return (
     <>
@@ -290,6 +294,8 @@ export function ExplorerOverlays({
       {contextMenu && (
         <div
           role="menu"
+          ref={menuRef}
+          onKeyDown={(event) => handleMenuKeyDown(menuRef.current, event)}
           aria-label={contextMenu.item.name}
           data-testid="explorer-context-menu"
           className="ov-popover fixed z-50 flex w-56 flex-col rounded-xl p-1.5 text-xs"
