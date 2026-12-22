@@ -1,9 +1,10 @@
 use crate::analysis::{
-    binary_search_timestamp, compute_minimap_large, compute_minimap_small,
-    compute_time_histogram_large_with_options, compute_time_histogram_small_with_options,
-    sanitize_log_text, ExcerptBookmarkMeta, TextExcerptFormat, TextExcerptOptions,
-    TextExcerptSource, TextExportExcerptResponse, TextMinimapResponse, TextTimeHistogramResponse,
-    TextTimestampJumpResponse, TimeHistogramOptions,
+    apply_matched_lines_iter, apply_matched_offsets, binary_search_timestamp,
+    compute_minimap_large, compute_minimap_small, compute_time_histogram_large_with_options,
+    compute_time_histogram_small_with_options, sanitize_log_text, ExcerptBookmarkMeta,
+    TextExcerptFormat, TextExcerptOptions, TextExcerptSource, TextExportExcerptResponse,
+    TextMinimapResponse, TextTimeHistogramResponse, TextTimestampJumpResponse,
+    TimeHistogramOptions,
 };
 use crate::filter::{
     scan_filter_large_chunked, scan_filter_large_with_state, scan_filter_small,
@@ -1318,12 +1319,8 @@ impl TextInsightsSession {
         bucket_count: usize,
         cancel: &CancelToken,
     ) -> Result<TextMinimapResponse, AppError> {
-        let matched_snapshot = {
-            let guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
-            guard
-                .as_ref()
-                .map(|f| f.visible_lines().collect::<Vec<_>>())
-        };
+        // LOG-14: matched lines are applied under the lock after the
+        // scan instead of cloning up to 1M line numbers up front.
         let mut small_res: Option<TextMinimapResponse> = None;
         let is_small = bridge.with_small_bytes(&mut |bytes, enc, total_lines| {
             small_res = Some(compute_minimap_small(
@@ -1331,29 +1328,55 @@ impl TextInsightsSession {
                 enc,
                 total_lines,
                 bucket_count,
-                matched_snapshot.as_deref(),
+                None,
                 cancel,
             ));
         });
-        if is_small {
-            return Ok(small_res.expect("small minimap"));
-        }
-        let info = bridge.info();
-        let total_lines = if !info.indexing_complete && info.file_size <= 16 * 1024 * 1024 {
-            bridge.ensure_total_lines(None)?
+        let (mut resp, total_lines, file_size) = if is_small {
+            let resp = small_res.expect("small minimap");
+            let total = resp.total_lines;
+            (resp, total, bridge.info().file_size)
         } else {
-            info.total_lines
+            let info = bridge.info();
+            let total_lines = if !info.indexing_complete && info.file_size <= 16 * 1024 * 1024 {
+                bridge.ensure_total_lines(None)?
+            } else {
+                info.total_lines
+            };
+            let mut resp = compute_minimap_large(
+                bridge.handle().as_ref(),
+                &info.encoding,
+                info.file_size,
+                total_lines,
+                bucket_count,
+                None,
+                cancel,
+            )?;
+            resp.partial = resp.partial || !bridge.info().indexing_complete;
+            (resp, total_lines, info.file_size)
         };
-        let mut resp = compute_minimap_large(
-            bridge.handle().as_ref(),
-            &info.encoding,
-            info.file_size,
-            total_lines,
-            bucket_count,
-            matched_snapshot.as_deref(),
-            cancel,
-        )?;
-        resp.partial = resp.partial || !bridge.info().indexing_complete;
+        {
+            let guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(filter) = guard.as_ref() {
+                if resp.sampled {
+                    // Sampled error buckets use byte coordinates; matches
+                    // must too, or uneven line lengths misalign them.
+                    let offsets = filter.matched_offsets.iter().copied().chain(
+                        filter
+                            .preview
+                            .iter()
+                            .flat_map(|p| p.matched_offsets.iter().copied()),
+                    );
+                    apply_matched_offsets(&mut resp.buckets, file_size, offsets);
+                } else {
+                    apply_matched_lines_iter(
+                        &mut resp.buckets,
+                        total_lines,
+                        filter.visible_lines(),
+                    );
+                }
+            }
+        }
         Ok(resp)
     }
 

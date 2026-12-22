@@ -549,6 +549,42 @@ fn init_buckets(total_lines: u64, bucket_count: usize) -> Vec<MinimapBucket> {
         .collect()
 }
 
+/// Match buckets by byte offset, matching the sampled minimap's byte
+/// coordinate (exact paths bucket both errors and matches by line).
+pub(crate) fn apply_matched_offsets(
+    buckets: &mut [MinimapBucket],
+    file_size: u64,
+    matched_offsets: impl Iterator<Item = u64>,
+) {
+    if buckets.is_empty() || file_size == 0 {
+        return;
+    }
+    let count = buckets.len() as u64;
+    for off in matched_offsets {
+        let idx = ((off.min(file_size - 1) * count) / file_size) as usize;
+        if let Some(bucket) = buckets.get_mut(idx) {
+            bucket.match_count = bucket.match_count.saturating_add(1);
+        }
+    }
+}
+
+pub(crate) fn apply_matched_lines_iter(
+    buckets: &mut [MinimapBucket],
+    total_lines: u64,
+    matched_lines: impl Iterator<Item = u64>,
+) {
+    if buckets.is_empty() || total_lines == 0 {
+        return;
+    }
+    let count = buckets.len() as u64;
+    for ln in matched_lines {
+        let idx = ((ln.min(total_lines - 1) * count) / total_lines) as usize;
+        if let Some(bucket) = buckets.get_mut(idx) {
+            bucket.match_count = bucket.match_count.saturating_add(1);
+        }
+    }
+}
+
 fn apply_matched_lines(
     buckets: &mut [MinimapBucket],
     total_lines: u64,
@@ -794,6 +830,10 @@ pub fn compute_minimap_large(
     }
 
     // For files > 16 MiB (or UTF-16 large files), sample evenly spaced 4 KiB windows in O(B).
+    // LOG-14: sampled counts are scaled to estimated bucket/file totals so
+    // they share semantics with exact counts (`sampled`/`partial` still
+    // mark them as estimates); previously a 77 MB log reported error=0.
+    let mut sampled_bytes = 0u64;
     if file_size > 0 {
         let mut reader = handle.open_seekable_reader()?;
         let mut window = vec![0u8; SAMPLE_WINDOW_BYTES];
@@ -810,6 +850,14 @@ pub fn compute_minimap_large(
                 Ok(n) if n > 0 => n,
                 _ => continue,
             };
+            sampled_bytes += n as u64;
+            let bucket_span = ((idx as u64 + 1) * file_size) / (clamped_buckets as u64)
+                - (idx as u64 * file_size) / (clamped_buckets as u64);
+            let scale = |count: u32| -> u32 {
+                ((count as u64 * bucket_span) / (n as u64).max(1)).min(u32::MAX as u64) as u32
+            };
+            let mut win_error = 0u32;
+            let mut win_warn = 0u32;
             let decoded = decode_bytes(&window[..n], encoding, offset == 0);
             for line in decoded.lines() {
                 let lvl = detect_log_level(line);
@@ -821,12 +869,22 @@ pub fn compute_minimap_large(
                     has_stack_traces = true;
                 }
                 match lvl {
-                    LogLevel::Error => bucket.error_count = bucket.error_count.saturating_add(1),
-                    LogLevel::Warn => bucket.warn_count = bucket.warn_count.saturating_add(1),
+                    LogLevel::Error => win_error += 1,
+                    LogLevel::Warn => win_warn += 1,
                     _ => {}
                 }
             }
+            bucket.error_count = bucket.error_count.saturating_add(scale(win_error));
+            bucket.warn_count = bucket.warn_count.saturating_add(scale(win_warn));
         }
+    }
+    if sampled_bytes > 0 && file_size > sampled_bytes {
+        let scale_total = |count: u64| count * file_size / sampled_bytes;
+        level_counts.error = scale_total(level_counts.error);
+        level_counts.warn = scale_total(level_counts.warn);
+        level_counts.info = scale_total(level_counts.info);
+        level_counts.debug = scale_total(level_counts.debug);
+        level_counts.other = scale_total(level_counts.other);
     }
 
     apply_matched_lines(&mut buckets, total_lines, matched_lines);
@@ -2025,5 +2083,70 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn sampled_minimap_scales_counts_to_estimated_totals() {
+        use omniview_core::ResourceUri;
+        use std::io::Cursor;
+        struct MemHandle {
+            uri: ResourceUri,
+            bytes: Vec<u8>,
+        }
+        impl ResourceHandle for MemHandle {
+            fn uri(&self) -> &ResourceUri {
+                &self.uri
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                Some(self.bytes.len() as u64)
+            }
+            fn try_local_path(&self) -> Option<&std::path::Path> {
+                None
+            }
+            fn open_reader(&self) -> Result<Box<dyn std::io::Read + Send>, AppError> {
+                Ok(Box::new(Cursor::new(self.bytes.clone())))
+            }
+            fn open_seekable_reader(
+                &self,
+            ) -> Result<Box<dyn omniview_core::ReadSeek + Send>, AppError> {
+                Ok(Box::new(Cursor::new(self.bytes.clone())))
+            }
+        }
+        // >16 MiB, every 10th line ERROR: sampled estimate must be in
+        // the right ballpark, not the raw window count (LOG-14).
+        let mut raw = Vec::new();
+        let mut lines = 0u64;
+        let mut errors = 0u64;
+        while raw.len() <= 17 * 1024 * 1024 {
+            if lines % 10 == 0 {
+                raw.extend_from_slice(b"2026-12-04T10:00:00Z ERROR boom padding padding\n");
+                errors += 1;
+            } else {
+                raw.extend_from_slice(b"2026-12-04T10:00:00Z INFO ok padding padding pad\n");
+            }
+            lines += 1;
+        }
+        let handle = MemHandle {
+            uri: ResourceUri::parse("file:///D:/big.log").unwrap(),
+            bytes: raw.clone(),
+        };
+        let resp = compute_minimap_large(
+            &handle,
+            "UTF-8",
+            raw.len() as u64,
+            lines,
+            120,
+            None,
+            &CancelToken::new(),
+        )
+        .unwrap();
+        assert!(resp.sampled);
+        let est = resp.level_counts.error;
+        assert!(
+            est > errors / 2 && est < errors * 2,
+            "estimated {est} vs actual {errors}"
+        );
+        let bucket_errors: u64 = resp.buckets.iter().map(|b| b.error_count as u64).sum();
+        assert!(bucket_errors > errors / 2, "bucket sum {bucket_errors}");
     }
 }
