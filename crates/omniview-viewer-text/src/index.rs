@@ -877,7 +877,11 @@ impl LargeTextStorage {
     /// fails closed; the caller falls back to a full reset. The index is
     /// marked incomplete until background/bounded advancement reaches the
     /// new EOF, so callers keep serving the old snapshot meanwhile.
-    pub(crate) fn adopt_append(&self, new_size: u64) -> Result<(), AppError> {
+    /// Returns the adopted size, which may exceed `new_size` when the writer
+    /// appended again between the caller's stat and this observation (LOG-20):
+    /// that is still pure growth, not a rotation, so adopt the observed size
+    /// instead of failing into the reset path and surfacing source_changed.
+    pub(crate) fn adopt_append(&self, new_size: u64) -> Result<u64, AppError> {
         let old_size = self.file_size();
         if new_size <= old_size {
             return Err(AppError::resource_status_error("source_changed", true));
@@ -903,7 +907,7 @@ impl LargeTextStorage {
             drop(reader);
             self.capture_source_baseline(new_size);
             self.finish_adopt_append(old_size, new_size, ended_with_newline);
-            return Ok(());
+            return Ok(new_size);
         };
         let (mut reader, obs) = self
             .handle
@@ -924,14 +928,15 @@ impl LargeTextStorage {
         if !observation_is_live(&obs)
             || !(identity_same || revision_same)
             || !created_same
-            || obs.size_bytes.is_some_and(|size| size != new_size)
+            || obs.size_bytes.is_some_and(|size| size < new_size)
         {
             return Err(AppError::resource_status_error("source_changed", true));
         }
         // Growth plus a rewritten sampled prefix is rotation, not append.
         self.verify_prefix_samples(reader.as_mut())?;
-        let tail = read_tail_from_reader(reader.as_mut(), new_size);
-        let samples = Self::capture_prefix_samples(reader.as_mut(), new_size);
+        let adopted_size = obs.size_bytes.unwrap_or(new_size).max(new_size);
+        let tail = read_tail_from_reader(reader.as_mut(), adopted_size);
+        let samples = Self::capture_prefix_samples(reader.as_mut(), adopted_size);
         if samples.is_empty() {
             return Err(AppError::resource_status_error("source_changed", true));
         }
@@ -941,8 +946,8 @@ impl LargeTextStorage {
             .prefix_samples
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = samples;
-        self.finish_adopt_append(old_size, new_size, ended_with_newline);
-        Ok(())
+        self.finish_adopt_append(old_size, adopted_size, ended_with_newline);
+        Ok(adopted_size)
     }
 
     fn old_eof_ended_with_newline(&self, old_size: u64) -> bool {
@@ -1302,7 +1307,7 @@ impl LargeTextStorage {
         let old_total = self.snapshot_stats().0;
         // Pure append keeps checkpoints/cache; a sampled-prefix rewrite or
         // identity change fails closed for the caller to reset.
-        self.adopt_append(new_size)?;
+        let _adopted = self.adopt_append(new_size)?;
         let (total, complete) = self.advance_index_bounded(max_bytes, None)?;
         Ok((total.saturating_sub(old_total), complete))
     }

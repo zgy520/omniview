@@ -1861,7 +1861,12 @@ impl TextViewerSession {
         {
             if let Some(large) = self.large_storage() {
                 let scanned_before = large.snapshot_progress().2;
-                if large.adopt_append(new_stat.size_bytes).is_ok() {
+                if let Ok(adopted_size) = large.adopt_append(new_stat.size_bytes) {
+                    // Writer may have appended past our stat; adopt that size
+                    // as the new baseline so the next poll does not see a
+                    // size regression and misclassify as rotation (LOG-20).
+                    let mut new_stat = new_stat;
+                    new_stat.size_bytes = adopted_size;
                     let budget = new_stat
                         .size_bytes
                         .saturating_sub(scanned_before)
@@ -1910,7 +1915,7 @@ impl TextViewerSession {
                 .open_seekable_reader_observed(&CancelToken::new())?;
             let mut bytes = Vec::with_capacity(new_stat.size_bytes as usize);
             reader
-                .take(new_stat.size_bytes + 1)
+                .take(new_stat.size_bytes)
                 .read_to_end(&mut bytes)
                 .map_err(|e| AppError::internal(format!("tail read: {e}")))?;
             if bytes.len() as u64 != new_stat.size_bytes
@@ -3626,6 +3631,91 @@ mod tests {
         let poll = session.poll_tail().unwrap();
         assert_eq!(poll.kind, TailPollKind::Rotated);
 
+        drop(session);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn large_tail_poll_never_errors_under_concurrent_appends() {
+        use std::io::Write as _;
+        let dir = std::env::temp_dir().join(format!(
+            "omniview_large_poll_race_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("race.log");
+        let row = b"2026-12-22T10:00:00Z INFO heartbeat 012345678901234567890123456789\n";
+        fs::write(&path, row.repeat(100_000)).unwrap();
+        let uri = ResourceUri::parse(&format!(
+            "file:///{}",
+            path.to_string_lossy()
+                .replace('\\', "/")
+                .trim_start_matches('/')
+        ))
+        .unwrap();
+        let session = TextViewerSession::open(
+            Arc::new(GuardedFileHandle {
+                uri,
+                path: path.clone(),
+            }),
+            "log",
+        )
+        .expect("session");
+        session
+            .complete_background_index(&CancelToken::new())
+            .unwrap();
+
+        // Writer appends one line every 5ms while we poll 100 times (LOG-20):
+        // pure growth racing the poll must never surface source_changed, and
+        // reported totals must be monotonic with no lost/duplicated lines.
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let writer = {
+            let stop = Arc::clone(&stop);
+            let path = path.clone();
+            std::thread::spawn(move || {
+                let mut n = 0u64;
+                while !stop.load(std::sync::atomic::Ordering::Acquire) {
+                    let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
+                    writeln!(f, "2026-12-22T10:00:01Z ERROR appended-{n}").unwrap();
+                    drop(f);
+                    n += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                n
+            })
+        };
+        let mut errors = 0usize;
+        let mut prev_total = 100_000u64;
+        for _ in 0..100 {
+            match session.poll_tail() {
+                Ok(poll) => {
+                    assert!(
+                        poll.total_lines >= prev_total,
+                        "total regressed {} -> {}",
+                        prev_total,
+                        poll.total_lines
+                    );
+                    prev_total = poll.total_lines;
+                }
+                Err(_) => errors += 1,
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        stop.store(true, std::sync::atomic::Ordering::Release);
+        let appended = writer.join().unwrap();
+        assert_eq!(errors, 0, "poll errored {errors}/100 under pure appends");
+        // Final poll(s) converge to the exact line count.
+        for _ in 0..5 {
+            let poll = session.poll_tail().unwrap();
+            if poll.total_lines == 100_000 + appended {
+                break;
+            }
+        }
+        assert_eq!(session.info().total_lines, 100_000 + appended);
         drop(session);
         let _ = fs::remove_dir_all(&dir);
     }

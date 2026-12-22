@@ -163,6 +163,7 @@ impl TextFilterQuery {
             || self.include_terms.iter().any(|s| !s.trim().is_empty())
             || !self.exclude.trim().is_empty()
             || self.exclude_terms.iter().any(|s| !s.trim().is_empty())
+            || self.field_terms.iter().any(|s| !s.trim().is_empty())
             || !self.levels.is_empty()
     }
 
@@ -289,7 +290,7 @@ enum PatternMatcher {
 
 impl PatternMatcher {
     fn filter_term(term: &str, query: &TextFilterQuery) -> Result<Self, AppError> {
-        if !query.field_terms.iter().any(|t| t == term) {
+        if !query.field_terms.iter().any(|t| t.trim() == term) {
             return Self::compile(term, query.case_sensitive, query.use_regex);
         }
         if term.starts_with('"') {
@@ -537,6 +538,20 @@ impl CompiledFilter {
         for term in &query.include_terms {
             let trimmed = term.trim();
             if !trimmed.is_empty() {
+                push_unique_term(&mut raw_includes, trimmed);
+            }
+        }
+        // LOG-20: field_terms normally mark include/exclude terms as
+        // structured; passed alone they are include conditions, never a
+        // silent unfiltered scan. Terms already listed as excludes keep
+        // that role (checked below once raw_excludes is known is too late
+        // for ordering, so exclude membership is tested here directly).
+        for term in &query.field_terms {
+            let trimmed = term.trim();
+            if !trimmed.is_empty()
+                && !query.exclude_terms.iter().any(|e| e.trim() == trimmed)
+                && query.exclude.trim() != trimmed
+            {
                 push_unique_term(&mut raw_includes, trimmed);
             }
         }
@@ -2260,6 +2275,30 @@ mod tests {
         .unwrap();
         assert_eq!(out.matched_lines, vec![0]);
         assert!(out.partial);
+    }
+
+    #[test]
+    fn field_terms_alone_activate_filtering() {
+        // LOG-20: field_terms passed without include/exclude terms must not
+        // silently degrade to an unfiltered full scan.
+        let q = TextFilterQuery {
+            field_terms: vec!["traceId=abc".into()],
+            ..Default::default()
+        };
+        assert!(q.has_non_time_criteria());
+        assert!(!q.is_empty());
+        let m = CompiledFilter::compile(&q).unwrap();
+        assert!(m.line_matches("msg=ok traceId=abc").0);
+        assert!(!m.line_matches("msg=ok traceId=xyz").0);
+        assert!(!m.line_matches("msg=ok").0);
+        // Invalid field term alone errors explicitly instead of full scan.
+        let bad = TextFilterQuery {
+            field_terms: vec!["\"http\":".into()],
+            ..Default::default()
+        };
+        assert!(CompiledFilter::compile(&bad).is_err());
+        // Empty query stays empty/full.
+        assert!(TextFilterQuery::default().is_empty());
     }
 
     #[test]
