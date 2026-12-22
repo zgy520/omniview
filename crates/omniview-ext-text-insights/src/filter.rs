@@ -583,6 +583,7 @@ pub struct CompiledFilter {
     time_range: Option<(i64, i64)>,
     include_stack_traces: bool,
     trace: bool,
+    collect_timestamps: bool,
 }
 
 fn push_unique_term<'a>(dst: &mut Vec<&'a str>, term: &'a str) {
@@ -592,6 +593,10 @@ fn push_unique_term<'a>(dst: &mut Vec<&'a str>, term: &'a str) {
 }
 
 impl CompiledFilter {
+    pub(crate) fn set_collect_timestamps(&mut self, collect: bool) {
+        self.collect_timestamps = collect;
+    }
+
     pub(crate) fn limit_recent(&mut self, end: i64, duration: u64) {
         let (lo, hi) = self.time_range.unwrap_or((i64::MIN, i64::MAX));
         self.time_range = Some((lo.max(end.saturating_sub_unsigned(duration)), hi.min(end)));
@@ -669,6 +674,7 @@ impl CompiledFilter {
             time_range,
             include_stack_traces: query.include_stack_traces && query.correlation.is_none(),
             trace: query.correlation.is_some(),
+            collect_timestamps: false,
         })
     }
 
@@ -738,6 +744,7 @@ impl CompiledFilter {
             time_range: None,
             include_stack_traces: false,
             trace: false,
+            collect_timestamps: false,
         })
     }
 
@@ -1534,6 +1541,9 @@ pub struct FilterScanOutput {
     /// Set when the byte budget stopped inside an over-long line; carry
     /// into the next chunk's `initial_pending`.
     pub pending_line: Option<PendingLineState>,
+    /// Min/max line timestamps seen, when `collect_timestamps` was set
+    /// (reverse recent-window anchor probe reusing the chunk scan).
+    pub timestamp_range: Option<(i64, i64)>,
 }
 
 pub fn scan_filter_small(
@@ -1630,6 +1640,7 @@ pub fn scan_filter_small_with_state(
             next_line_number: total_lines,
             reached_eof: !truncated,
             pending_line: None,
+            timestamp_range: None,
         };
     }
 
@@ -1721,6 +1732,7 @@ pub fn scan_filter_small_with_state(
         next_line_number: line_num,
         reached_eof: !truncated,
         pending_line: None,
+        timestamp_range: None,
     }
 }
 
@@ -1846,6 +1858,8 @@ pub fn scan_filter_large_chunked(
     let mut budget_stopped = false;
     let mut stopped_next_offset = start_byte;
     let mut pending_out: Option<PendingLineState> = None;
+    let mut timestamp_range: Option<(i64, i64)> = None;
+    let collect_timestamps = compiled.collect_timestamps;
 
     let mut handle_seg = |seg: LineSegment<'_>| -> Result<ControlFlow<()>, AppError> {
         if cancel.is_cancelled() {
@@ -1858,6 +1872,13 @@ pub fn scan_filter_large_chunked(
 
         if seg.is_first && seg.is_last && !resuming {
             scanned += 1;
+            if collect_timestamps {
+                if let Some(ts) = crate::analysis::extract_line_timestamp_ms(seg.text.as_ref()) {
+                    let range = timestamp_range.get_or_insert((ts, ts));
+                    range.0 = range.0.min(ts);
+                    range.1 = range.1.max(ts);
+                }
+            }
             pre_last_stack_state = stack_state;
             let (ok, is_attached, counts_for_facet, lvl) =
                 stack_state.eval_line(seg.text.as_ref(), compiled);
@@ -1900,6 +1921,13 @@ pub fn scan_filter_large_chunked(
             compiled.eval_segment_flags(seg.text.as_ref(), &mut seen_includes, &mut seen_exclude);
             if seg.is_last {
                 scanned += 1;
+                if collect_timestamps {
+                    if let Some(ts) = crate::analysis::extract_line_timestamp_ms(&line_head) {
+                        let range = timestamp_range.get_or_insert((ts, ts));
+                        range.0 = range.0.min(ts);
+                        range.1 = range.1.max(ts);
+                    }
+                }
                 let non_level_ok =
                     head_ok && !seen_exclude && compiled.includes_satisfied(&seen_includes);
                 pre_last_stack_state = stack_state;
@@ -2034,6 +2062,7 @@ pub fn scan_filter_large_chunked(
         next_line_number: line_num,
         reached_eof,
         pending_line: pending_out,
+        timestamp_range,
     })
 }
 

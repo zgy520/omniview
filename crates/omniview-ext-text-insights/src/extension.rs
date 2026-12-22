@@ -99,7 +99,9 @@ impl ReverseWindow {
         cancel: &CancelToken,
     ) -> Result<FilterScanOutput, AppError> {
         if self.end.is_none() && !bridge.info().indexing_complete {
-            bridge.ensure_total_lines(None)?;
+            // LOG-14: bounded cancellable advance instead of a synchronous
+            // 32 MiB ensure with no cancel channel.
+            bridge.ensure_total_lines_cancellable(cancel, BG_STAGE_BATCH_BYTES)?;
             if !bridge.info().indexing_complete {
                 return Ok(FilterScanOutput::default());
             }
@@ -123,7 +125,11 @@ impl ReverseWindow {
         } else {
             bridge.line_start_offset(end)?
         };
-        let mut start = end.saturating_sub(4096).max(self.floor);
+        // LOG-14: byte-budget chunk sizing from average line length
+        // (was fixed 4096 lines regardless of line size).
+        let avg_line_bytes = (info.file_size / info.total_lines.max(1)).max(1);
+        let chunk_lines = (BG_STAGE_BATCH_BYTES / avg_line_bytes).clamp(4096, 65_536);
+        let mut start = end.saturating_sub(chunk_lines).max(self.floor);
         let mut byte = bridge.line_start_offset(start)?;
         while end - start > 1
             && end_byte.saturating_sub(byte) > BG_STAGE_BATCH_BYTES
@@ -133,50 +139,51 @@ impl ReverseWindow {
             byte = bridge.line_start_offset(start)?;
         }
         self.end = Some(start);
-        if let Some(ms) = self.duration {
-            let mut cursor = end;
-            while cursor > start && !cancel.is_cancelled() {
-                let from = cursor.saturating_sub(128).max(start);
-                let rows = bridge.read_viewport(from, (cursor - from) as usize, 0, 512)?;
-                if let Some(ts) = rows
-                    .lines
-                    .iter()
-                    .rev()
-                    .find_map(|r| crate::analysis::extract_line_timestamp_ms(&r.text))
-                {
-                    compiled.limit_recent(ts, ms);
-                    self.duration = None;
-                    break;
-                }
-                cursor = from;
-            }
-            if self.duration.is_some() {
-                return Ok(FilterScanOutput {
-                    scanned_lines: end - start,
-                    reached_eof: start == self.floor,
-                    partial: start == self.floor,
-                    ..Default::default()
-                });
-            }
-        }
         let handle = self.handle.get_or_insert_with(|| bridge.handle());
-        let mut out = scan_filter_large_chunked(
-            handle.as_ref(),
-            &info.encoding,
-            compiled,
-            FilterScanRequest {
-                start_byte: byte,
-                start_line_number: start,
-                initial_stack_state: StackFollowState::default(),
-                initial_pending: None,
-                budget: FilterScanBudget {
-                    max_matches: None,
-                    max_bytes: Some(end_byte.saturating_sub(byte)),
-                    stop_mid_line: false,
+        let scan_chunk = |compiled: &CompiledFilter| {
+            scan_filter_large_chunked(
+                handle.as_ref(),
+                &info.encoding,
+                compiled,
+                FilterScanRequest {
+                    start_byte: byte,
+                    start_line_number: start,
+                    initial_stack_state: StackFollowState::default(),
+                    initial_pending: None,
+                    budget: FilterScanBudget {
+                        max_matches: None,
+                        max_bytes: Some(end_byte.saturating_sub(byte)),
+                        stop_mid_line: false,
+                    },
                 },
-            },
-            cancel,
-        )?;
+                cancel,
+            )
+        };
+        let mut out = if let Some(ms) = self.duration {
+            // LOG-14: reuse the chunk scan itself as the timestamp anchor
+            // probe instead of reading the whole file back through
+            // 128-line viewports when no timestamp exists.
+            compiled.set_collect_timestamps(true);
+            let probe = scan_chunk(compiled)?;
+            compiled.set_collect_timestamps(false);
+            match probe.timestamp_range {
+                Some((_, latest)) => {
+                    compiled.limit_recent(latest, ms);
+                    self.duration = None;
+                    scan_chunk(compiled)?
+                }
+                None => {
+                    return Ok(FilterScanOutput {
+                        scanned_lines: end - start,
+                        reached_eof: start == self.floor,
+                        partial: start == self.floor,
+                        ..Default::default()
+                    });
+                }
+            }
+        } else {
+            scan_chunk(compiled)?
+        };
         out.matched_lines.reverse();
         out.matched_offsets.reverse();
         out.matched_is_attached.reverse();

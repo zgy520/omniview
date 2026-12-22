@@ -2340,6 +2340,22 @@ impl TextSessionBridge for TextViewerSession {
         }
     }
 
+    fn ensure_total_lines_cancellable(
+        &self,
+        cancel: &CancelToken,
+        budget_bytes: u64,
+    ) -> Result<u64, AppError> {
+        let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
+        match &*storage {
+            TextStorage::Small(small) => Ok(small.total_lines()),
+            TextStorage::Large(large) => {
+                let large = Arc::clone(large);
+                drop(storage);
+                Ok(large.advance_index(cancel, Some(budget_bytes), None)?.0)
+            }
+        }
+    }
+
     fn line_start_offset(&self, line_number: u64) -> Result<u64, AppError> {
         let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
         match &*storage {
