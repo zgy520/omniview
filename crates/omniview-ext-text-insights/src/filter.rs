@@ -241,6 +241,34 @@ fn contains_ascii_case_insensitive(haystack: &[u8], needle_lower: &[u8]) -> bool
     false
 }
 
+/// Per-line lazily-parsed structured views shared by every matcher and by
+/// level detection (LOG-14): N JSON/logfmt field conditions plus correlation
+/// plus level used to re-parse the whole line N+2 times.
+pub(crate) struct LineContext<'a> {
+    text: &'a str,
+    json: std::cell::OnceCell<Option<serde_json::Value>>,
+    logfmt: std::cell::OnceCell<Vec<(&'a str, &'a str)>>,
+}
+
+impl<'a> LineContext<'a> {
+    pub(crate) fn new(text: &'a str) -> Self {
+        Self {
+            text,
+            json: std::cell::OnceCell::new(),
+            logfmt: std::cell::OnceCell::new(),
+        }
+    }
+
+    fn json(&self) -> Option<&serde_json::Value> {
+        self.json.get_or_init(|| json_record(self.text)).as_ref()
+    }
+
+    fn logfmt(&self) -> &[(&'a str, &'a str)] {
+        self.logfmt
+            .get_or_init(|| logfmt_pairs(self.text).collect())
+    }
+}
+
 #[derive(Debug, Clone)]
 enum PatternMatcher {
     None,
@@ -364,7 +392,13 @@ impl PatternMatcher {
         )
     }
 
-    fn is_match(&self, text: &str, text_lower: Option<&FoldedText>, case_sensitive: bool) -> bool {
+    fn is_match(
+        &self,
+        ctx: &LineContext<'_>,
+        text_lower: Option<&FoldedText>,
+        case_sensitive: bool,
+    ) -> bool {
+        let text = ctx.text;
         match self {
             Self::None => true,
             Self::Literal {
@@ -400,16 +434,18 @@ impl PatternMatcher {
                 if !text.contains(value) && !text.contains('\\') {
                     return false;
                 }
-                if let Some(json) = json_record(text) {
-                    return matches_json_id(&json, key, value, 0);
+                if let Some(json) = ctx.json() {
+                    return matches_json_id(json, key, value, 0);
                 }
-                logfmt_pairs(text).any(|(k, v)| same_id_key(k, key) && unquote(v) == value.as_str())
+                ctx.logfmt()
+                    .iter()
+                    .any(|(k, v)| same_id_key(k, key) && unquote(v) == value.as_str())
             }
             Self::JsonField(path, expected) => {
-                let Some(root) = json_record(text) else {
+                let Some(root) = ctx.json() else {
                     return false;
                 };
-                let mut value = &root;
+                let mut value = root;
                 for key in path {
                     let Some(child) = value.get(key) else {
                         return false;
@@ -421,8 +457,10 @@ impl PatternMatcher {
                     _ => value == expected,
                 }
             }
-            Self::LogfmtField(key, expected) => logfmt_pairs(text)
-                .any(|(k, v)| k == key && field_eq(&unquote(v), expected, case_sensitive)),
+            Self::LogfmtField(key, expected) => ctx
+                .logfmt()
+                .iter()
+                .any(|(k, v)| *k == key && field_eq(&unquote(v), expected, case_sensitive)),
             Self::Regex(re) => re.is_match(text),
         }
     }
@@ -699,9 +737,10 @@ impl CompiledFilter {
         } else {
             None
         };
+        let ctx = LineContext::new(line);
         self.excludes
             .iter()
-            .any(|ex| ex.is_match(line, lower.as_ref(), self.case_sensitive))
+            .any(|ex| ex.is_match(&ctx, lower.as_ref(), self.case_sensitive))
     }
 
     pub fn include_stack_traces_enabled(&self) -> bool {
@@ -721,6 +760,7 @@ impl CompiledFilter {
     /// only for lines that pass everything (callers read the level only when
     /// the criteria pass; failing lines report `Other`).
     fn eval_criteria_inner(&self, line: &str, check_time_range: bool) -> (bool, LogLevel) {
+        let ctx = LineContext::new(line);
         let mut lower: Option<FoldedText> = if self.needs_exclude_non_ascii_lower {
             (!line.is_ascii()).then(|| FoldedText::new(line))
         } else {
@@ -731,7 +771,7 @@ impl CompiledFilter {
             && self
                 .excludes
                 .iter()
-                .any(|ex| ex.is_match(line, lower.as_ref(), self.case_sensitive))
+                .any(|ex| ex.is_match(&ctx, lower.as_ref(), self.case_sensitive))
         {
             return (false, LogLevel::Other);
         }
@@ -744,11 +784,11 @@ impl CompiledFilter {
                 FilterCombineMode::All => self
                     .includes
                     .iter()
-                    .all(|inc| inc.is_match(line, lower.as_ref(), self.case_sensitive)),
+                    .all(|inc| inc.is_match(&ctx, lower.as_ref(), self.case_sensitive)),
                 FilterCombineMode::Any => self
                     .includes
                     .iter()
-                    .any(|inc| inc.is_match(line, lower.as_ref(), self.case_sensitive)),
+                    .any(|inc| inc.is_match(&ctx, lower.as_ref(), self.case_sensitive)),
             };
             if !matched {
                 return (false, LogLevel::Other);
@@ -766,7 +806,7 @@ impl CompiledFilter {
             }
         }
 
-        (true, detect_log_level(line))
+        (true, detect_log_level_ctx(&ctx))
     }
 
     pub fn matches_non_level_criteria(&self, line: &str) -> (bool, LogLevel) {
@@ -816,6 +856,7 @@ impl CompiledFilter {
         seen_includes: &mut [bool],
         seen_exclude: &mut bool,
     ) {
+        let ctx = LineContext::new(segment);
         let mut lower: Option<FoldedText> = None;
         if !*seen_exclude && !self.excludes.is_empty() {
             if self.needs_exclude_non_ascii_lower {
@@ -824,7 +865,7 @@ impl CompiledFilter {
             if self
                 .excludes
                 .iter()
-                .any(|ex| ex.is_match(segment, lower.as_ref(), self.case_sensitive))
+                .any(|ex| ex.is_match(&ctx, lower.as_ref(), self.case_sensitive))
             {
                 *seen_exclude = true;
             }
@@ -835,7 +876,7 @@ impl CompiledFilter {
             }
             for (idx, inc) in self.includes.iter().enumerate() {
                 if !seen_includes.get(idx).copied().unwrap_or(true)
-                    && inc.is_match(segment, lower.as_ref(), self.case_sensitive)
+                    && inc.is_match(&ctx, lower.as_ref(), self.case_sensitive)
                 {
                     if let Some(slot) = seen_includes.get_mut(idx) {
                         *slot = true;
@@ -963,13 +1004,23 @@ fn matches_json_id(json: &serde_json::Value, key: &str, expected: &str, depth: u
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static JSON_PARSE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static LOGFMT_PARSE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn json_record(line: &str) -> Option<serde_json::Value> {
+    #[cfg(test)]
+    JSON_PARSE_COUNT.with(|c| c.set(c.get() + 1));
     let start = line.find('{')?;
     let end = line.rfind('}')?;
     serde_json::from_str(line.get(start..=end)?).ok()
 }
 
 fn logfmt_pairs(line: &str) -> impl Iterator<Item = (&str, &str)> {
+    #[cfg(test)]
+    LOGFMT_PARSE_COUNT.with(|c| c.set(c.get() + 1));
     static PAIR: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
         Regex::new(r#"(?:^|\s)([A-Za-z_][A-Za-z0-9_.-]*)=("(?:\\.|[^"\\])*"|[^\s]+)"#).unwrap()
     });
@@ -996,13 +1047,18 @@ fn level_key(key: &str) -> bool {
 
 /// Fast bounded-token log level detector for common structured/unstructured log lines.
 pub fn detect_log_level(line: &str) -> LogLevel {
+    detect_log_level_ctx(&LineContext::new(line))
+}
+
+pub(crate) fn detect_log_level_ctx(ctx: &LineContext<'_>) -> LogLevel {
+    let line = ctx.text;
     let bytes = line.as_bytes();
     let scan_len = bytes.len().min(512);
     let head = &bytes[..scan_len];
 
     // Explicit severity outranks words in a message or a "trace" field.
     if memchr::memchr(b'{', head).is_some() {
-        if let Some(serde_json::Value::Object(record)) = json_record(line) {
+        if let Some(serde_json::Value::Object(record)) = ctx.json() {
             if let Some(level) = record.iter().find_map(|(k, v)| {
                 level_key(k)
                     .then(|| match_level_token(v.as_str()?.as_bytes()))
@@ -1018,7 +1074,7 @@ pub fn detect_log_level(line: &str) -> LogLevel {
             || suffix.eq_ignore_ascii_case(b"ty")
             || suffix.eq_ignore_ascii_case(b"vl")
     }) {
-        for (key, value) in logfmt_pairs(line) {
+        for (key, value) in ctx.logfmt() {
             if level_key(key) {
                 if let Some(level) = match_level_token(unquote(value).as_bytes()) {
                     return level;
@@ -2400,5 +2456,48 @@ mod tests {
         .unwrap();
         assert!(!out.reached_eof);
         assert!(out.matched_lines.is_empty());
+    }
+
+    #[test]
+    fn structured_line_parsed_once_across_matchers_and_level() {
+        // LOG-14 slice 1: 3 JSON fields + correlation + level detection
+        // share one parse; logfmt fields + level share one pair scan.
+        let fields: Vec<String> = [
+            r#""level":"ERROR""#,
+            r#""http":{"status":500}"#,
+            r#""service":"api""#,
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let compiled = CompiledFilter::compile(&TextFilterQuery {
+            include_terms: fields.clone(),
+            field_terms: fields,
+            correlation: Some(["traceId".into(), "req-1".into()]),
+            ..Default::default()
+        })
+        .unwrap();
+        let line = r#"{"level":"ERROR","service":"api","traceId":"req-1","http":{"status":500}}"#;
+        JSON_PARSE_COUNT.with(|c| c.set(0));
+        let (ok, level) = compiled.line_matches(line);
+        assert!(ok);
+        assert_eq!(level, LogLevel::Error);
+        assert_eq!(JSON_PARSE_COUNT.with(|c| c.get()), 1);
+
+        let fields: Vec<String> = ["level=ERROR", "service=api", "status=500"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let compiled = CompiledFilter::compile(&TextFilterQuery {
+            include_terms: fields.clone(),
+            field_terms: fields,
+            ..Default::default()
+        })
+        .unwrap();
+        LOGFMT_PARSE_COUNT.with(|c| c.set(0));
+        let (ok, level) = compiled.line_matches("level=ERROR service=api status=500 msg=boom");
+        assert!(ok);
+        assert_eq!(level, LogLevel::Error);
+        assert_eq!(LOGFMT_PARSE_COUNT.with(|c| c.get()), 1);
     }
 }
