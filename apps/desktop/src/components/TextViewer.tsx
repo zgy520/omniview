@@ -1372,7 +1372,11 @@ export function TextViewer({
         searchFilter.closeSearchBarAndReset();
       } else {
         searchFilter.setSearchOpen(true);
-        window.setTimeout(() => searchFilter.searchInputRef.current?.focus(), 0);
+        window.setTimeout(() => {
+          const input = searchFilter.searchInputRef.current;
+          input?.focus();
+          input?.select();
+        }, 0);
       }
     },
     openProperties: () => setPropertiesOpen(true),
@@ -1766,7 +1770,11 @@ export function TextViewer({
       if (ctx.mod && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         searchFilter.setSearchOpen(true);
-        window.setTimeout(() => searchFilter.searchInputRef.current?.focus(), 0);
+        window.setTimeout(() => {
+          const input = searchFilter.searchInputRef.current;
+          input?.focus();
+          input?.select();
+        }, 0);
         return true;
       }
       if (e.key === 'F3' && !ctx.mod && !e.altKey) {

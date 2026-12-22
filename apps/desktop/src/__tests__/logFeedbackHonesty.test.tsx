@@ -395,4 +395,38 @@ describe('LOG-15 feedback honesty', () => {
       expect(screen.getByTestId('log-line-500')).toBeInTheDocument();
     });
   });
+  it('returns focus to the query input after mode/level/preset clicks and Ctrl+F selects', async () => {
+    await renderLog();
+    const input = await openFind();
+    fireEvent.change(input, { target: { value: 'ERROR' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => {
+      expect(screen.getByTestId('search-results-count-trigger')).toHaveTextContent('1 / 100');
+    });
+    // Mode switch keeps typing in the query box.
+    fireEvent.click(screen.getByTestId('search-mode-filter'));
+    expect(document.activeElement).toBe(input);
+    fireEvent.click(screen.getByTestId('level-facet-warn'));
+    expect(document.activeElement).toBe(input);
+    // Applying a preset from the popover does not drop focus to body.
+    fireEvent.click(screen.getByTestId('search-history-toggle'));
+    fireEvent.click(await screen.findByTestId('search-preset-errors_only'));
+    await waitFor(() => {
+      expect(document.activeElement).toBe(input);
+    });
+    // Ctrl+F selects the existing query for overtyping.
+    fireEvent.change(input, { target: { value: 'WARN' } });
+    (input as HTMLInputElement).blur();
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    await waitFor(() => {
+      const el = input as HTMLInputElement;
+      expect(document.activeElement).toBe(el);
+      expect(el.selectionStart).toBe(0);
+      expect([el.value, el.selectionStart, el.selectionEnd, document.activeElement === el]).toEqual(['WARN',0,4,true]);
+    });
+    expect(input).toHaveAttribute(
+      'title',
+      'Ctrl+Enter: add term · Alt+ArrowUp/Down: history',
+    );
+  });
 });

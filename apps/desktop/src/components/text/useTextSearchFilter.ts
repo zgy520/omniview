@@ -1283,6 +1283,7 @@ export function useTextSearchFilter({
       setUseRegex(preset.useRegex);
       setSelectedLevels(preset.levels);
       setHistoryOpen(false);
+      searchInputRef.current?.focus();
       setHistoryCycleIdx(-1);
       if (viewMode !== 'source') {
         needsScrollSyncRef.current = true;
@@ -1321,6 +1322,7 @@ export function useTextSearchFilter({
       setUseRegex(item.useRegex);
       setSelectedLevels(item.levels);
       setHistoryOpen(false);
+      searchInputRef.current?.focus();
       if (item.mode === 'filter' && viewMode !== 'source') {
         needsScrollSyncRef.current = true;
         setViewMode('source');
