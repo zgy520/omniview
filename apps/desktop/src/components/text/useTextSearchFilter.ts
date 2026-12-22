@@ -392,8 +392,10 @@ export function useTextSearchFilter({
           }
           return { ...prev, matched_lines: resp.total_matched, scanning, partial };
         });
+        // LOG-16: stale filtered-viewport snapshots must not regress a
+        // total that indexing completion / a tail poll already advanced.
         setInfo((prev) =>
-          prev && prev.total_lines !== resp.total_lines
+          prev && resp.total_lines > prev.total_lines
             ? { ...prev, total_lines: resp.total_lines }
             : prev,
         );
@@ -728,6 +730,10 @@ export function useTextSearchFilter({
   }, [filterSummary?.active, invalidateContexts, needsScrollSyncRef, resetBackendFilterIfActive]);
 
   const handleClearAllFilters = useCallback(() => {
+    // LOG-16: clear-all keeps the LOG-11 anchor — capture the first
+    // visible source line before the filtered rows are dropped, and land
+    // back on it in the source view instead of returning to the top.
+    const anchorLine = filterSummary?.active ? filteredLines[0]?.line_number : undefined;
     setTrace(null);
     windowRef.current = null;
     cancelPendingSearchTimers();
@@ -766,13 +772,18 @@ export function useTextSearchFilter({
     setSearchError(null);
     setHistoryCycleIdx(-1);
     needsScrollSyncRef.current = true;
+    if (anchorLine != null && anchorLine !== startLine) {
+      actionsRef.current.jumpToLine(anchorLine);
+    }
   }, [
     actionsRef,
     cancelPendingSearchTimers,
     filterSummary?.active,
+    filteredLines,
     invalidateContexts,
     needsScrollSyncRef,
     resetBackendFilterIfActive,
+    startLine,
   ]);
 
   const closeSearchBarAndReset = useCallback(() => {

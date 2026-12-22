@@ -570,6 +570,15 @@ describe('TextViewer component', () => {
     expect(await screen.findByText('6,097,048 lines')).toBeInTheDocument();
     const spacer = scroller.firstElementChild as HTMLElement;
     expect(spacer.style.height).toBe('4000000px');
+    // LOG-16 regression: the in-flight viewport read dispatched by the
+    // scroll above resolves with the stale pre-completion snapshot
+    // (total 2000, indexing incomplete). Let it settle and assert the
+    // completed total/spacer never regress.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(screen.getByText('6,097,048 lines')).toBeInTheDocument();
+    expect(spacer.style.height).toBe('4000000px');
     expect(viewportLayer.style.position).toBe('sticky');
     expect(viewportLayer.style.top).toBe('0px');
   });
@@ -1108,13 +1117,17 @@ describe('TextViewer component', () => {
     const scroller = screen.getByTestId('text-virtual-scroller');
     readViewportSpy.mockClear();
 
-    // 20 rapid wheel events (3 lines each -> target line 60): only 1 in-flight request is dispatched
+    // LOG-10/16 semantics: 20 rapid wheel events (3 lines each -> target
+    // line 60). Steps inside the seeded window (lines 0..59, fetch height
+    // 42) slice locally with zero IPC; the first request is the single
+    // coalesced window fetch at the cache edge (line 21), and later steps
+    // coalesce into one latest-wins follow-up instead of 20 requests.
     for (let i = 0; i < 20; i += 1) {
       fireEvent.wheel(scroller, { deltaY: 3, deltaMode: 1 });
     }
     await waitFor(() => expect(readViewportSpy).toHaveBeenCalledTimes(1));
     expect(pendingQueue).toHaveLength(1);
-    expect(pendingQueue[0].startLine).toBe(3);
+    expect(pendingQueue[0].startLine).toBe(21);
 
     // Resolve first scroll IPC -> exactly 1 follow-up IPC for latest target line 60
     const first = pendingQueue.shift()!;
@@ -1131,7 +1144,8 @@ describe('TextViewer component', () => {
     });
     expect(await screen.findByTestId('log-line-60')).toHaveTextContent('INFO line-60');
 
-    // Reverse scroll: 3 down (+9 -> 69) then 2 up (-6 -> 63) while first read is in-flight
+    // Reverse scroll inside the cached window (60..119): 3 down (+9 -> 69)
+    // then 2 up (-6 -> 63) is served locally with zero IPC.
     readViewportSpy.mockClear();
     for (let i = 0; i < 3; i += 1) {
       fireEvent.wheel(scroller, { deltaY: 3, deltaMode: 1 });
@@ -1139,25 +1153,20 @@ describe('TextViewer component', () => {
     for (let i = 0; i < 2; i += 1) {
       fireEvent.wheel(scroller, { deltaY: -3, deltaMode: 1 });
     }
-    await waitFor(() => expect(readViewportSpy).toHaveBeenCalledTimes(1));
-    const revFirst = pendingQueue.shift()!;
-    expect(revFirst.startLine).toBe(63);
-    //Wait: state batching in React may dispatch once for 63 or twice if flushed; check both cleanly:
-    await act(async () => {
-      revFirst.resolve(makeViewportResp(revFirst.startLine, 60));
-    });
-    while (pendingQueue.length > 0) {
-      const next = pendingQueue.shift()!;
-      await act(async () => {
-        next.resolve(makeViewportResp(next.startLine, 60));
-      });
-    }
     expect(await screen.findByTestId('log-line-63')).toHaveTextContent('INFO line-63');
+    expect(readViewportSpy).not.toHaveBeenCalled();
+    expect(pendingQueue).toHaveLength(0);
 
-    // Jump while scrolling: wheel down (pending), then Ctrl+G jump to line 500001 (0-based 500000)
+    // Jump while scrolling: wheel past the cache edge so a coalesced read
+    // is in flight, then Ctrl+G jump to line 500001 (0-based 500000). The
+    // jump replaces the pending scroll target (latest wins).
     readViewportSpy.mockClear();
-    fireEvent.wheel(scroller, { deltaY: 3, deltaMode: 1 });
+    for (let i = 0; i < 10; i += 1) {
+      fireEvent.wheel(scroller, { deltaY: 3, deltaMode: 1 });
+    }
     await waitFor(() => expect(readViewportSpy).toHaveBeenCalledTimes(1));
+    expect(pendingQueue).toHaveLength(1);
+    expect(pendingQueue[0].startLine).toBe(81);
     fireEvent.keyDown(window, { key: 'g', ctrlKey: true });
     const gotoInput = await screen.findByTestId('goto-input');
     fireEvent.change(gotoInput, { target: { value: '500001' } });

@@ -40,6 +40,13 @@ export class WindowCache {
    * Merge a prefetched window that starts at or before the current window's
    * end (overlap allowed). Returns false when the merge is not contiguous
    * or the epoch moved on; the caller then just replaces on next fetch.
+   *
+   * Prefetch deliberately bypasses the viewport coalescer (it is bounded
+   * to one in flight per caller and never touches rendered lines/info),
+   * so the only race it can lose is against a newer fetch replacing the
+   * entry: the epoch check rejects merges after identity changes, and
+   * the total only ever moves forward so a stale prefetch cannot poison
+   * the slice validity check into serving a regressed window (LOG-16).
    */
   extend(epoch: string, start: number, lines: TextLineSlice[], total: number): boolean {
     const cur = this.entry;
@@ -48,11 +55,11 @@ export class WindowCache {
     if (start > curEnd) return false;
     const skip = Math.max(0, curEnd - start);
     if (skip >= lines.length) {
-      cur.total = total;
+      cur.total = Math.max(cur.total, total);
       return true;
     }
     cur.lines = cur.lines.concat(lines.slice(skip));
-    cur.total = total;
+    cur.total = Math.max(cur.total, total);
     return true;
   }
 

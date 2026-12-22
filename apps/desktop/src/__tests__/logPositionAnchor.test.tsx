@@ -259,6 +259,26 @@ describe('LOG-11 position anchor round trips', () => {
     expect(screen.queryByTestId('log-line-0')).not.toBeInTheDocument();
   });
 
+  it('clear-all keeps the anchor line instead of returning to the top (LOG-16)', async () => {
+    await renderAnchorLog();
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    await screen.findByPlaceholderText('Find in document...');
+    fireEvent.click(screen.getByTestId('level-facet-error'));
+    expect(await screen.findByTestId('filter-match-count')).toHaveTextContent('100 / 1,000');
+
+    // Filtered row 50 is source line 500.
+    await scrollDown(50);
+    expect(await screen.findByTestId('log-line-500')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('filter-clear-all-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('filter-match-count')).toHaveTextContent('1,000 / 1,000');
+    });
+    // Source view lands on the anchor line, not the top of the file.
+    expect(await screen.findByTestId('log-line-500')).toBeInTheDocument();
+    expect(screen.queryByTestId('log-line-0')).not.toBeInTheDocument();
+  });
+
   it('reveals the first hit on Enter during debounce instead of skipping it', async () => {
     await renderAnchorLog();
     fireEvent.keyDown(window, { key: 'f', ctrlKey: true });

@@ -775,20 +775,24 @@ export function TextViewer({
         } else {
           setLines(resp.lines.slice(0, rowsToFetch));
         }
-        setInfo((prev) => {
-          if (!prev) return prev;
-          if (
-            prev.total_lines === resp.total_lines &&
-            prev.indexing_complete === resp.indexing_complete
-          ) {
-            return prev;
-          }
-          return {
-            ...prev,
-            total_lines: resp.total_lines,
-            indexing_complete: resp.indexing_complete,
-          };
-        });
+        // LOG-16: a viewport read dispatched before background indexing
+        // completed (or before an append landed) carries a stale total.
+        // It must never regress the newer total/indexing state that
+        // index_completed or a tail poll already published — the spacer
+        // height and scrollbar would visibly jump backwards. Legitimate
+        // shrink (rotation/truncation) arrives via the tail poll's own
+        // setInfo plus an epoch bump, not through this path.
+        if (sourceWindowEpochRef.current === epoch) {
+          setInfo((prev) => {
+            if (!prev) return prev;
+            const total = Math.max(prev.total_lines, resp.total_lines);
+            const indexingComplete = prev.indexing_complete || resp.indexing_complete;
+            if (prev.total_lines === total && prev.indexing_complete === indexingComplete) {
+              return prev;
+            }
+            return { ...prev, total_lines: total, indexing_complete: indexingComplete };
+          });
+        }
       });
     },
     [tab.doc_id, fetchRows, totalLines],
@@ -1443,8 +1447,16 @@ export function TextViewer({
           if (latestStateRef.current.startLine > 0) {
             needsScrollSyncRef.current = true;
           }
+          // LOG-16: never regress a total a tail poll already advanced
+          // past this completion snapshot.
           setInfo((prev) =>
-            prev ? { ...prev, total_lines: totalLines, indexing_complete: true } : prev,
+            prev
+              ? {
+                  ...prev,
+                  total_lines: Math.max(prev.total_lines, totalLines),
+                  indexing_complete: true,
+                }
+              : prev,
           );
         } else if (evt.event === 'search_hit_batch' && evt.doc_id === tab.doc_id) {
           searchFilter.enqueueSearchHitBatch(evt.request_id, evt.anchors);
@@ -1480,16 +1492,18 @@ export function TextViewer({
         if (cancelled) return;
         setInfo((prev) => {
           if (!prev) return prev;
-          if (
-            prev.total_lines === next.total_lines &&
-            prev.indexing_complete === next.indexing_complete
-          ) {
+          // LOG-16: an in-flight poll resolving after index_completed
+          // must not regress total/indexing state (same stale-snapshot
+          // race as the viewport path).
+          const total = Math.max(prev.total_lines, next.total_lines);
+          const indexingComplete = prev.indexing_complete || next.indexing_complete;
+          if (prev.total_lines === total && prev.indexing_complete === indexingComplete) {
             return prev;
           }
           if (latestStateRef.current.startLine > 0) {
             needsScrollSyncRef.current = true;
           }
-          return next;
+          return { ...next, total_lines: total, indexing_complete: indexingComplete };
         });
       });
     }, 400);

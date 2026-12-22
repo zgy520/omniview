@@ -75,4 +75,13 @@ describe('WindowCache (LOG-10 scroll window reuse)', () => {
     expect(rows[0].line_number).toBe(300);
     expect(rows[59].line_number).toBe(359);
   });
+
+  it('extend never regresses the window total on a stale prefetch (LOG-16)', () => {
+    const cache = new WindowCache();
+    cache.store({ epoch: 'e', start: 0, lines: lines(0, 260), total: 1000 });
+    // Prefetch dispatched before indexing completed reports the old total.
+    expect(cache.extend('e', 260, lines(260, 260), 500)).toBe(true);
+    expect(cache.slice('e', 300, 60, 1000)).not.toBeNull();
+    expect(cache.slice('e', 300, 60, 500)).toBeNull();
+  });
 });
