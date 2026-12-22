@@ -147,14 +147,25 @@ async function renderLog(opts: HarnessOptions = {}) {
       indexing_complete: true,
     };
   });
-  vi.spyOn(engineClient, 'textGetTimeHistogram').mockResolvedValue({
-    buckets: [],
-    has_timestamps: false,
+  const histSpy = vi.spyOn(engineClient, 'textGetTimeHistogram').mockResolvedValue({
+    buckets: Array.from({ length: 4 }, (_, i) => ({
+      start_ms: i * 60_000,
+      end_ms: (i + 1) * 60_000,
+      label: `10:0${i}:00`,
+      total_count: 250,
+      error_count: 25,
+      warn_count: 25,
+      start_line: i * 250,
+    })),
+    has_timestamps: true,
     min_ms: 0,
-    max_ms: 0,
+    max_ms: 240_000,
     total_lines: TOTAL,
     filtered: false,
     partial: false,
+    peak_error_bucket_idx: 0,
+    largest_gap_start_idx: null,
+    largest_gap_end_idx: null,
   } as never);
   vi.spyOn(engineClient, 'textGetMinimap').mockResolvedValue({
     buckets: Array.from({ length: 96 }, (_, i) => ({
@@ -175,7 +186,7 @@ async function renderLog(opts: HarnessOptions = {}) {
     </I18nextProvider>,
   );
   expect(await screen.findByTestId('log-line-0')).toBeInTheDocument();
-  return { searchSpy, pollSpy, viewportSpy };
+  return { searchSpy, pollSpy, viewportSpy, histSpy };
 }
 
 async function openFind() {
@@ -319,5 +330,69 @@ describe('LOG-15 feedback honesty', () => {
     fireEvent.change(input, { target: { value: '[' } });
     fireEvent.keyDown(input, { key: 'Enter' });
     expect(await screen.findByRole('alert')).toHaveTextContent('Invalid regular expression');
+  });
+  it('minimap supports drag scrub and keyboard, indicator reaches track bottom', async () => {
+    await renderLog();
+    const ruler = await screen.findByTestId('log-minimap-ruler');
+    vi.spyOn(ruler, 'getBoundingClientRect').mockReturnValue({
+      top: 0, height: 200, left: 0, right: 14, bottom: 200, width: 14, x: 0, y: 0,
+      toJSON: () => ({}),
+    });
+    fireEvent(ruler, new MouseEvent('pointerdown', { bubbles: true, button: 0, clientY: 100 }));
+    await waitFor(() => {
+      expect(screen.getByTestId('log-line-500')).toBeInTheDocument();
+    });
+    fireEvent(ruler, new MouseEvent('pointermove', { bubbles: true, clientY: 190 }));
+    await waitFor(() => {
+      expect(screen.getByTestId('log-line-949')).toBeInTheDocument();
+    });
+    fireEvent(ruler, new MouseEvent('pointerup', { bubbles: true }));
+    // Keyboard: End jumps to the last line, indicator bottom aligns.
+    ruler.focus();
+    fireEvent.keyDown(ruler, { key: 'End' });
+    await waitFor(() => {
+      expect(screen.getByTestId('log-line-999')).toBeInTheDocument();
+    });
+    const indicator = screen.getByTestId('minimap-viewport-indicator');
+    const top = parseFloat(indicator.style.top);
+    const height = parseFloat(indicator.style.height);
+    expect(top + height).toBeCloseTo(100, 0);
+    fireEvent.keyDown(ruler, { key: 'Home' });
+    await waitFor(() => {
+      expect(screen.getByTestId('log-line-0')).toBeInTheDocument();
+    });
+  });
+
+  it('histogram brush emits once and an outside release does not swallow the next click', async () => {
+    await renderLog();
+    fireEvent.click(screen.getByTestId('log-tools-menu-btn'));
+    fireEvent.click(screen.getByTestId('histogram-toggle-btn'));
+    const bar0 = await screen.findByTestId('histogram-bar-0');
+    const bar1 = screen.getByTestId('histogram-bar-1');
+    const filterSpy = vi.mocked(engineClient.textFilterApply);
+    filterSpy.mockClear();
+    // Brush 0 -> 1, release on the plot (plot + window mouseup both fire).
+    fireEvent.mouseDown(bar0, { button: 0 });
+    fireEvent.mouseEnter(bar1);
+    fireEvent.mouseUp(bar1);
+    fireEvent.mouseUp(window);
+    await waitFor(() => {
+      expect(filterSpy).toHaveBeenCalledTimes(1);
+    });
+    // Brush again but release outside: no click follows, next plain
+    // click must still jump instead of being swallowed.
+    fireEvent.mouseDown(bar0, { button: 0 });
+    fireEvent.mouseEnter(bar1);
+    fireEvent.mouseUp(window);
+    await waitFor(() => {
+      expect(filterSpy).toHaveBeenCalledTimes(2);
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    fireEvent.click(screen.getByTestId('histogram-bar-2'));
+    await waitFor(() => {
+      expect(screen.getByTestId('log-line-500')).toBeInTheDocument();
+    });
   });
 });

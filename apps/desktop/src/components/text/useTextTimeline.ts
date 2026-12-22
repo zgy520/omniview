@@ -130,8 +130,15 @@ export function useTextTimeline({
 
   // Lazy-fetch exact & filter-linked time distribution histogram when panel is opened
   useEffect(() => {
-    if (!histogramOpen || !info || info.total_lines === 0) return;
-    if (filterHistogramKey === 'pending') return;
+    if (!histogramOpen || !info || info.total_lines === 0) {
+      setHistogramLoading(false);
+      return;
+    }
+    if (filterHistogramKey === 'pending') {
+      // Filter still scanning: the visible chart is the previous round.
+      setHistogramLoading(true);
+      return;
+    }
     let cancelled = false;
     const reqId = nextEngineRequestId();
     setHistogramLoading(true);

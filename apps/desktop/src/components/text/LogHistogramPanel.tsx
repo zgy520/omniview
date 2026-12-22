@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState, type MouseEvent } from 'react';
+import { memo, useCallback, useEffect, useRef, useState, type MouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TextTimeHistogramResponse, TimeHistogramBucket } from '../../types/engine';
 
@@ -80,7 +80,12 @@ export const LogHistogramPanel = memo(function LogHistogramPanel({
         }
       : null;
 
+  const brushFinishedRef = useRef(false);
   function finishBrush() {
+    // LOG-15: plot mouseup and window mouseup can both fire for one
+    // gesture; only the first may emit the range filter.
+    if (brushFinishedRef.current) return;
+    brushFinishedRef.current = true;
     if (dragStartIdx === null || dragCurIdx === null) {
       setDragStartIdx(null);
       setDragCurIdx(null);
@@ -91,6 +96,12 @@ export const LogHistogramPanel = memo(function LogHistogramPanel({
       const hi = Math.max(dragStartIdx, dragCurIdx);
       if (buckets[lo] && buckets[hi]) {
         justBrushedRef.current = true;
+        // The click that ends this gesture fires synchronously after
+        // mouseup; if the pointer was released outside, no click follows
+        // and the flag must not swallow the next genuine bar click.
+        window.setTimeout(() => {
+          justBrushedRef.current = false;
+        }, 0);
         onSelectRange({
           startMs: buckets[lo].start_ms,
           endMs: buckets[hi].end_ms,
@@ -108,7 +119,20 @@ export const LogHistogramPanel = memo(function LogHistogramPanel({
     return () => window.removeEventListener('mouseup', onWinUp);
   });
 
-  function handleBarClick(e: MouseEvent<HTMLButtonElement>, bucket: TimeHistogramBucket) {
+  const dragStartRef = useRef<number | null>(null);
+  dragStartRef.current = dragStartIdx;
+  const handleBarDown = useCallback((idx: number) => {
+    brushFinishedRef.current = false;
+    setDragStartIdx(idx);
+    setDragCurIdx(idx);
+  }, []);
+  const handleBarEnter = useCallback((idx: number) => {
+    setHoverIdx(idx);
+    if (dragStartRef.current !== null) {
+      setDragCurIdx(idx);
+    }
+  }, []);
+  const handleBarClick = useCallback((e: MouseEvent<HTMLButtonElement>, bucket: TimeHistogramBucket) => {
     if (justBrushedRef.current) {
       justBrushedRef.current = false;
       return;
@@ -120,7 +144,7 @@ export const LogHistogramPanel = memo(function LogHistogramPanel({
     } else {
       onJumpToBucket(bucket);
     }
-  }
+  }, [onJumpToBucket, onSelectBucket]);
 
   const peakErrIdx = histogram?.peak_error_bucket_idx ?? null;
   const peakErrBucket = peakErrIdx != null ? buckets[peakErrIdx] : undefined;
@@ -337,7 +361,11 @@ export const LogHistogramPanel = memo(function LogHistogramPanel({
           {t('text_viewer.histogram_empty')}
         </div>
       ) : (
-        <div className="relative flex flex-col gap-1">
+        <div
+          data-testid="histogram-chart"
+          data-loading={loading || undefined}
+          className={`relative flex flex-col gap-1 ${loading ? 'opacity-50' : ''}`}
+        >
           {/* Instant Hover Tooltip */}
           {hoveredBucket && hoverIdx !== null && (
             <div
@@ -394,94 +422,36 @@ export const LogHistogramPanel = memo(function LogHistogramPanel({
 
               {buckets.map((bucket, idx) => {
                 const metricVal = focusMetricValue(bucket, focusMode);
-                const totalPct =
-                  metricVal > 0 ? Math.max(6, Math.round((metricVal / maxCount) * 100)) : 0;
-                const errorPct =
-                  metricVal > 0 ? Math.round((bucket.error_count / metricVal) * 100) : 0;
-                const warnPct =
-                  focusMode !== 'error' && metricVal > 0
-                    ? Math.round((bucket.warn_count / metricVal) * 100)
-                    : 0;
                 const inSelected =
                   selectedRange !== null &&
                   bucket.end_ms >= selectedRange.startMs &&
                   bucket.start_ms <= selectedRange.endMs;
-                const inBrush =
-                  dragRangeIdx !== null && idx >= dragRangeIdx.lo && idx <= dragRangeIdx.hi;
-                const isPeakErr = peakErrIdx === idx && bucket.error_count > 0;
-                const barContainerBg =
-                  focusMode === 'all' ? 'bg-[var(--ov-log-info)]/55' : 'bg-transparent';
-
                 return (
-                  <button
+                  <HistogramBar
                     key={`${bucket.start_ms}-${idx}`}
-                    type="button"
-                    data-testid={`histogram-bar-${idx}`}
-                    aria-label={t('text_viewer.histogram_bar_aria', {
+                    idx={idx}
+                    bucket={bucket}
+                    totalPct={metricVal > 0 ? Math.max(6, Math.round((metricVal / maxCount) * 100)) : 0}
+                    errorPct={metricVal > 0 ? Math.round((bucket.error_count / metricVal) * 100) : 0}
+                    warnPct={
+                      focusMode !== 'error' && metricVal > 0
+                        ? Math.round((bucket.warn_count / metricVal) * 100)
+                        : 0
+                    }
+                    inBrush={dragRangeIdx !== null && idx >= dragRangeIdx.lo && idx <= dragRangeIdx.hi}
+                    dimmed={Boolean(selectedRange && !inSelected)}
+                    isPeakErr={peakErrIdx === idx && bucket.error_count > 0}
+                    barContainerBg={focusMode === 'all' ? 'bg-[var(--ov-log-info)]/55' : 'bg-transparent'}
+                    ariaLabel={t('text_viewer.histogram_bar_aria', {
                       label: bucket.label,
                       total: bucket.total_count,
                       errors: bucket.error_count,
                       warns: bucket.warn_count,
                     })}
-                    title={t('text_viewer.histogram_bar_aria', {
-                      label: bucket.label,
-                      total: bucket.total_count,
-                      errors: bucket.error_count,
-                      warns: bucket.warn_count,
-                    })}
-                    onMouseDown={(e) => {
-                      if (e.button !== 0) return;
-                      setDragStartIdx(idx);
-                      setDragCurIdx(idx);
-                    }}
-                    onMouseEnter={() => {
-                      setHoverIdx(idx);
-                      if (dragStartIdx !== null) {
-                        setDragCurIdx(idx);
-                      }
-                    }}
-                    onClick={(e) => handleBarClick(e, bucket)}
-                    className={`relative flex h-full flex-1 flex-col justify-end rounded-t-xs transition-opacity hover:opacity-100 ${
-                      inBrush
-                        ? 'bg-[var(--ov-accent-soft)] opacity-100 ring-1 ring-[var(--ov-fg)]/45'
-                        : selectedRange && !inSelected
-                          ? 'opacity-30'
-                          : 'opacity-95'
-                    }`}
-                  >
-                    {isPeakErr && (
-                      <span
-                        style={{ backgroundColor: 'var(--ov-log-error)' }}
-                        className="mx-auto mb-0.5 h-1 w-1 shrink-0 rounded-full"
-                      />
-                    )}
-                    {totalPct > 0 && (
-                      <div
-                        className={`flex w-full flex-col justify-end overflow-hidden rounded-t-xs ${barContainerBg}`}
-                        style={{ height: `${totalPct}%` }}
-                      >
-                        {warnPct > 0 && (
-                          <div
-                            style={{
-                              height: `${warnPct}%`,
-                              backgroundColor: 'var(--ov-log-warn)',
-                            }}
-                            className="w-full"
-                          />
-                        )}
-                        {errorPct > 0 && (
-                          <div
-                            style={{
-                              height: `${errorPct}%`,
-                              minHeight: '2px',
-                              backgroundColor: 'var(--ov-log-error)',
-                            }}
-                            className="w-full"
-                          />
-                        )}
-                      </div>
-                    )}
-                  </button>
+                    onBarDown={handleBarDown}
+                    onBarEnter={handleBarEnter}
+                    onBarClick={handleBarClick}
+                  />
                 );
               })}
             </div>
@@ -503,5 +473,89 @@ export const LogHistogramPanel = memo(function LogHistogramPanel({
         </div>
       )}
     </div>
+  );
+});
+
+// LOG-15: memoized bar so hover (tooltip state) does not re-render every
+// bar; only brush/selection changes touch the affected bars.
+const HistogramBar = memo(function HistogramBar({
+  idx,
+  bucket,
+  totalPct,
+  errorPct,
+  warnPct,
+  inBrush,
+  dimmed,
+  isPeakErr,
+  barContainerBg,
+  ariaLabel,
+  onBarDown,
+  onBarEnter,
+  onBarClick,
+}: {
+  idx: number;
+  bucket: TimeHistogramBucket;
+  totalPct: number;
+  errorPct: number;
+  warnPct: number;
+  inBrush: boolean;
+  dimmed: boolean;
+  isPeakErr: boolean;
+  barContainerBg: string;
+  ariaLabel: string;
+  onBarDown: (idx: number) => void;
+  onBarEnter: (idx: number) => void;
+  onBarClick: (e: MouseEvent<HTMLButtonElement>, bucket: TimeHistogramBucket) => void;
+}) {
+  return (
+    <button
+      type="button"
+      data-testid={`histogram-bar-${idx}`}
+      aria-label={ariaLabel}
+      title={ariaLabel}
+      onMouseDown={(e) => {
+        if (e.button !== 0) return;
+        onBarDown(idx);
+      }}
+      onMouseEnter={() => onBarEnter(idx)}
+      onClick={(e) => onBarClick(e, bucket)}
+      className={`relative flex h-full flex-1 flex-col justify-end rounded-t-xs transition-opacity hover:opacity-100 ${
+        inBrush
+          ? 'bg-[var(--ov-accent-soft)] opacity-100 ring-1 ring-[var(--ov-fg)]/45'
+          : dimmed
+            ? 'opacity-30'
+            : 'opacity-95'
+      }`}
+    >
+      {isPeakErr && (
+        <span
+          style={{ backgroundColor: 'var(--ov-log-error)' }}
+          className="mx-auto mb-0.5 h-1 w-1 shrink-0 rounded-full"
+        />
+      )}
+      {totalPct > 0 && (
+        <div
+          className={`flex w-full flex-col justify-end overflow-hidden rounded-t-xs ${barContainerBg}`}
+          style={{ height: `${totalPct}%` }}
+        >
+          {warnPct > 0 && (
+            <div
+              style={{ height: `${warnPct}%`, backgroundColor: 'var(--ov-log-warn)' }}
+              className="w-full"
+            />
+          )}
+          {errorPct > 0 && (
+            <div
+              style={{
+                height: `${errorPct}%`,
+                minHeight: '2px',
+                backgroundColor: 'var(--ov-log-error)',
+              }}
+              className="w-full"
+            />
+          )}
+        </div>
+      )}
+    </button>
   );
 });
