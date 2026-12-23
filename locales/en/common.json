@@ -1495,13 +1495,11 @@
     "action_reload_tab": "Reload Tab",
     "action_close_tab": "Close Tab",
     "action_reopen_closed": "Reopen Closed Tab",
+    "action_return_to_folder": "Switch Between File and Its Folder",
     "action_shortcuts_help": "Shortcut Cheatsheet",
     "action_open_settings": "Settings"
-    "action_return_to_folder": "Switch Between File and Its Folder",
   },
   "explorer": {
-    "open_folder": "Open Folder",
-    "directory": "Folder",
     "back_to_folder": "Back to Folder",
     "preview_back": "Back to previous preview",
     "preview_empty": "Select a file to preview it here",
@@ -1513,6 +1511,8 @@
     "paste_path_failed": "The clipboard has no path that can be opened",
     "resize_column": "Resize column {column}",
     "search_location": "Location",
+    "open_folder": "Open Folder",
+    "directory": "Folder",
     "name": "Name",
     "modified": "Modified",
     "kind": "Type",

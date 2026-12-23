@@ -1495,13 +1495,11 @@
     "action_reload_tab": "Recharger l'onglet",
     "action_close_tab": "Fermer l'onglet",
     "action_reopen_closed": "Rouvrir l'onglet fermé",
+    "action_return_to_folder": "Basculer entre le fichier et son dossier",
     "action_shortcuts_help": "Aide des raccourcis",
     "action_open_settings": "Paramètres"
-    "action_return_to_folder": "Basculer entre le fichier et son dossier",
   },
   "explorer": {
-    "open_folder": "Ouvrir un dossier",
-    "directory": "Dossier",
     "back_to_folder": "Retour au dossier",
     "preview_back": "Revenir à l'aperçu précédent",
     "preview_empty": "Sélectionnez un fichier pour l'afficher ici",
@@ -1513,6 +1511,8 @@
     "paste_path_failed": "Le presse-papiers ne contient aucun chemin à ouvrir",
     "resize_column": "Redimensionner la colonne {column}",
     "search_location": "Emplacement",
+    "open_folder": "Ouvrir un dossier",
+    "directory": "Dossier",
     "name": "Nom",
     "modified": "Modifié le",
     "kind": "Type",

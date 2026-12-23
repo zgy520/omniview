@@ -1495,13 +1495,11 @@
     "action_reload_tab": "タブを再読み込み",
     "action_close_tab": "タブを閉じる",
     "action_reopen_closed": "閉じたタブを開く",
+    "action_return_to_folder": "ファイルとフォルダーを切り替え",
     "action_shortcuts_help": "ショートカット一覧",
     "action_open_settings": "設定"
-    "action_return_to_folder": "ファイルとフォルダーを切り替え",
   },
   "explorer": {
-    "open_folder": "フォルダーを開く",
-    "directory": "フォルダー",
     "back_to_folder": "フォルダーに戻る",
     "preview_back": "前のプレビューに戻る",
     "preview_empty": "ファイルを選択するとここに表示されます",
@@ -1513,6 +1511,8 @@
     "paste_path_failed": "クリップボードに開けるパスがありません",
     "resize_column": "「{column}」の列幅を変更",
     "search_location": "場所",
+    "open_folder": "フォルダーを開く",
+    "directory": "フォルダー",
     "name": "名前",
     "modified": "更新日時",
     "kind": "種類",

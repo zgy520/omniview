@@ -1495,13 +1495,11 @@
     "action_reload_tab": "重新整理分頁",
     "action_close_tab": "關閉分頁",
     "action_reopen_closed": "恢復關閉分頁",
+    "action_return_to_folder": "在檔案與所在資料夾間切換",
     "action_shortcuts_help": "快速鍵速查",
     "action_open_settings": "設定"
-    "action_return_to_folder": "在檔案與所在資料夾間切換",
   },
   "explorer": {
-    "open_folder": "開啟資料夾",
-    "directory": "資料夾",
     "back_to_folder": "返回資料夾",
     "preview_back": "返回上一個預覽",
     "preview_empty": "選取檔案即可在此預覽",
@@ -1513,6 +1511,8 @@
     "paste_path_failed": "剪貼簿中沒有可開啟的路徑",
     "resize_column": "調整「{column}」欄寬",
     "search_location": "所在位置",
+    "open_folder": "開啟資料夾",
+    "directory": "資料夾",
     "name": "名稱",
     "modified": "修改時間",
     "kind": "類型",

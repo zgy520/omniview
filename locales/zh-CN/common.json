@@ -1495,13 +1495,11 @@
     "action_reload_tab": "刷新标签",
     "action_close_tab": "关闭标签",
     "action_reopen_closed": "恢复关闭标签",
+    "action_return_to_folder": "在文件与所在文件夹间切换",
     "action_shortcuts_help": "快捷键速查",
     "action_open_settings": "设置"
-    "action_return_to_folder": "在文件与所在文件夹间切换",
   },
   "explorer": {
-    "open_folder": "打开文件夹",
-    "directory": "文件夹",
     "back_to_folder": "返回文件夹",
     "preview_back": "返回上一个预览",
     "preview_empty": "选中文件即可在此预览",
@@ -1513,6 +1511,8 @@
     "paste_path_failed": "剪贴板中没有可打开的路径",
     "resize_column": "调整「{column}」列宽",
     "search_location": "所在位置",
+    "open_folder": "打开文件夹",
+    "directory": "文件夹",
     "name": "名称",
     "modified": "修改时间",
     "kind": "类型",
