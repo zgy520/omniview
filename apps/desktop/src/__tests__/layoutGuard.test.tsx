@@ -2557,6 +2557,11 @@ describe('layout guard: viewers keep over-long real-world content inside the win
         locale,
       );
       await screen.findAllByText(LONG_FILE);
+      const list = screen.getByTestId('explorer-list');
+      list.focus();
+      fireEvent.keyDown(list, { key: 'r' });
+      await waitFor(() => expect(list.querySelector('[aria-selected=true]')).toHaveTextContent(LONG_FILE));
+      assertNoLayoutViolations();
       fireEvent.click(screen.getAllByTestId('explorer-item')[0]);
       await screen.findByTestId('explorer-preview');
       fireEvent.scroll(screen.getByTestId('explorer-list'), { target: { scrollTop: 32 } });

@@ -480,6 +480,92 @@ describe('EXP-36 moving around', () => {
     expect(tree).toHaveTextContent('fresh');
   });
 
+  it.each(['window', 'locate'])('EXP-44 discards a late a %s when ab finishes first', async (phase) => {
+    const items = ['aa.txt', 'ab.txt', 'other.txt'].map(file);
+    disk['file:///D:/x/'] = items;
+    await mount();
+    let release!: () => void;
+    const hold = () => new Promise<void>((resolve) => { release = resolve; });
+    const read = vi.mocked(explorerClient.snapshotWindow).getMockImplementation()!;
+    vi.mocked(explorerClient.snapshotWindow).mockImplementation(async (id, offset, limit, options) => {
+      const prefix = options?.filterQuery?.trim().match(/^([a-z]+)\*$/)?.[1];
+      if (!prefix) return read(id, offset, limit, options);
+      if (phase === 'window' && prefix === 'a') await hold();
+      const hits = items.filter(item => item.name.startsWith(prefix));
+      return { snapshot_id: id, offset, total_known: 3, view_total: hits.length,
+        status: 'complete', sort_state: 'stable', items: hits };
+    });
+    const locate = vi.mocked(explorerClient.snapshotLocate).getMockImplementation()!;
+    vi.mocked(explorerClient.snapshotLocate).mockImplementation(async (...args) => {
+      if (phase === 'locate' && args[1] === 'aa.txt') await hold();
+      return locate(...args);
+    });
+    const list = screen.getByTestId('explorer-list');
+    list.focus();
+    fireEvent.keyDown(list, { key: 'a' });
+    await waitFor(() => expect(release).toBeTypeOf('function'));
+    fireEvent.keyDown(list, { key: 'b' });
+    await waitFor(() => expect(selectedNames()).toEqual(['ab.txt']));
+    await act(async () => release());
+    expect(selectedNames()).toEqual(['ab.txt']);
+    expect(row('ab.txt').dataset.focused).toBe('true');
+    expect(screen.getAllByTestId('explorer-item')).toHaveLength(3);
+  });
+
+  it('EXP-44 restores the active filter after a prefix miss and rejects a pending jump on click', async () => {
+    await mount();
+    fireEvent.change(screen.getByTestId('explorer-filter-input'), { target: { value: '.txt' } });
+    const list = screen.getByTestId('explorer-list');
+    await waitFor(() => expect(row('b.txt')).toBeTruthy());
+    list.focus();
+    const windows = vi.mocked(explorerClient.snapshotWindow);
+    windows.mockClear();
+    await act(async () => { fireEvent.keyDown(list, { key: 'z' }); });
+    expect(windows.mock.calls[0][3]?.filterQuery).toBe('.txt z*');
+    expect(windows.mock.lastCall?.[3]?.filterQuery).toBe('.txt');
+    fireEvent.click(row('b.txt'));
+    let release!: () => void;
+    windows.mockImplementationOnce(async (id) => {
+      await new Promise<void>((resolve) => { release = resolve; });
+      return { snapshot_id: id, offset: 0, total_known: 3, view_total: 1,
+        status: 'complete', sort_state: 'stable', items: [file('a.txt')] };
+    });
+    list.focus();
+    fireEvent.keyDown(list, { key: 'a' });
+    fireEvent.click(row('c.txt'));
+    await act(async () => release());
+    expect(selectedNames()).toEqual(['c.txt']);
+    expect(windows.mock.lastCall?.[3]?.filterQuery).toBe('.txt');
+  });
+
+  it('EXP-44 never publishes the prefix count inherited by a continuation', async () => {
+    const scan = vi.mocked(explorerClient.snapshotOpen).getMockImplementation()!;
+    vi.mocked(explorerClient.snapshotOpen).mockImplementationOnce(async (args) => {
+      const result = await scan(args);
+      return { ...result, meta: { ...result.meta, status: 'truncated', can_continue: true } };
+    });
+    const { container } = await mount();
+    const input = screen.getByTestId('explorer-filter-input');
+    fireEvent.change(input, { target: { value: 'b' } });
+    await waitFor(() => expect(screen.getAllByTestId('explorer-item')).toHaveLength(1));
+    disk['file:///D:/x/'] = ['a.txt', 'b.txt', 'bb.txt', 'c.txt'].map(file);
+    vi.spyOn(explorerClient, 'snapshotContinue').mockImplementationOnce(async () =>
+      (await scan({ uri: 'file:///D:/x/', viewId: 'more', generation: 2, filterQuery: 'b z*' })).meta);
+    const read = vi.mocked(explorerClient.snapshotWindow).getMockImplementation()!;
+    let release!: () => void;
+    vi.mocked(explorerClient.snapshotWindow).mockImplementationOnce(async (...args) => {
+      await new Promise<void>((resolve) => { release = resolve; });
+      return read(...args);
+    });
+    fireEvent.click(screen.getByText('Load more'));
+    await waitFor(() => expect(release).toBeTypeOf('function'));
+    expect(container.querySelector('.ov-statusbar')).not.toHaveTextContent('Showing 0');
+    await act(async () => release());
+    expect(container.querySelector('.ov-statusbar')).toHaveTextContent('Showing 2 of 4');
+    expect(row('bb.txt')).toBeVisible();
+    expect(input).toHaveValue('b');
+  });
+
   it('typing goes to names, the same letter walks on, and nothing is filtered', async () => {
     disk['file:///D:/x/'] = ['alpha.txt', 'beta.txt', 'bravo.txt', 'gamma.txt'].map(file);
     vi.mocked(explorerClient.snapshotWindow).mockImplementation(async (id, offset, limit, options) => {

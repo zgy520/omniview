@@ -505,7 +505,7 @@ export const explorer = [
     },
   },
   {
-    name: 'directory-moving-around', checks: ['EXP-36:1','EXP-36:2'],
+    name: 'directory-moving-around', checks: ['EXP-36:1','EXP-36:2','EXP-44:1'],
     async run(ui, app) {
       const dir = await library(ui, app);
       await ui.click(`id('explorer-list')`);
@@ -513,6 +513,14 @@ export const explorer = [
       await ui.expect('typing selects a name and filters nothing', `row('chapter2.txt')?.ariaSelected==='true' && !id('explorer-filter-input').value && !!row('Shelf')`);
       await ui.key('c');
       await ui.expect('the same letter goes on to the next one', `row('chapter10.txt')?.ariaSelected==='true'`);
+      await ui.hit('explorer-filter-input'); await ui.type('*.txt');
+      await ui.expect('only matching files remain', `!!row('chapter2.txt') && !row('Shelf')`);
+      await ui.item('chapter10.txt');
+      for (const key of 'chapter2') await ui.key(key);
+      await ui.expect('typing follows the last prefix inside the filtered list',
+        `row('chapter2.txt')?.ariaSelected==='true' && !!row('chapter10.txt') && id('explorer-filter-input').value==='*.txt'`);
+      await ui.key('Escape');
+      await ui.expect('clearing the filter brings folders back', `!!row('Shelf')`);
       await ui.click(`q('button',find('.group\\\\/crumb','library'))`);
       await ui.double(`row('Shelf')`);
       await ui.wait(`!!row('buried-note.txt')`);

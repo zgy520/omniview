@@ -346,6 +346,9 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   // A file to select once its folder has loaded.
   const arrivalRef = useRef<{ uri: string; name: string } | null>(null);
   const typeJump = useRef(new TypeJump());
+  useLayoutEffect(() => {
+    typeJump.current.reset();
+  }, [uri, viewId, isFocusedPane, filterQuery, filterKind, showHidden, sortKey, sortDesc, viewMode, recursive]);
   const [slowLoad, setSlowLoad] = useState(false);
   useEffect(() => {
     if (!loading) { setSlowLoad(false); return; }
@@ -1953,23 +1956,28 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   }, [cancelPreviewRequest, closePreviewDoc, openPreview, saveLayoutPrefs]);
 
   /** Selects a file by name, scrolls to it and previews it. */
-  const selectByName = useCallback(async (name: string) => {
+  const selectByName = useCallback(async (name: string, stillWanted?: () => boolean) => {
     const snapshotId = snapshotIdRef.current;
     if (!snapshotId) return false;
+    const requests = inflightRef.current;
+    const current = () => snapshotId === snapshotIdRef.current && requests === inflightRef.current &&
+      (!stillWanted || stillWanted());
     const { sortKey, sortDesc, filterQuery, filterKind, showHidden } = stateRef.current;
     const located = await explorerClient
       .snapshotLocate(snapshotId, name, { sortKey, sortDesc, filterQuery, filterKind, showHidden })
       .catch(() => null);
-    if (!located || located.index === null || snapshotId !== snapshotIdRef.current) return false;
+    if (!current() || !located || located.index === null) return false;
+    if (!itemAt(located.index)) await fetchChunk(Math.floor(located.index / EXPLORER_WINDOW_CHUNK));
+    if (!current() || itemAt(located.index)?.name !== name) return false;
     await moveFocus(located.index, false);
     return true;
-  }, [moveFocus]);
+  }, [moveFocus, itemAt, fetchChunk]);
   const selectByNameRef = useRef(selectByName);
   selectByNameRef.current = selectByName;
 
   /** EXP-36: typing in the list goes to the next name that starts with it. */
   const jumpTo = useCallback(async (key: string) => {
-    const { prefix, next } = typeJump.current.push(key);
+    const { prefix, next, isCurrent } = typeJump.current.push(key);
     const snapshotId = snapshotIdRef.current;
     const requests = inflightRef.current;
     const { sortKey, sortDesc, filterQuery, filterKind, showHidden, selection } = stateRef.current;
@@ -1977,10 +1985,20 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     const page = await explorerClient.snapshotWindow(snapshotId, 0, 1000, {
       sortKey, sortDesc, filterKind, showHidden, filterQuery: prefixQuery(filterQuery, prefix),
     }).catch(() => null);
-    if (!page || requests !== inflightRef.current) return;
+    if (snapshotId !== snapshotIdRef.current) return;
     const current = selection.keys.size > 0 ? focusKeyRef.current : null;
-    const name = pickMatch(page.items.map((item) => item.name), current, next);
-    if (name !== null) await selectByName(name);
+    const name = page && isCurrent() && requests === inflightRef.current
+      ? pickMatch(page.items.map((item) => item.name), current, next) : null;
+    if (name !== null) {
+      await selectByName(name, isCurrent);
+    } else {
+      // A miss or superseded prefix skips locate. Restore the actual query in the
+      // engine too, since continue inherits the last view used by this snapshot.
+      const { sortKey, sortDesc, filterQuery, filterKind, showHidden } = stateRef.current;
+      await explorerClient.snapshotWindow(snapshotId, 0, 1, {
+        sortKey, sortDesc, filterQuery, filterKind, showHidden,
+      }).catch(() => {});
+    }
   }, [selectByName]);
 
   /** EXP-36: the shell reads the clipboard; only a canonical URI comes back. */
@@ -2172,6 +2190,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       }
       // Never interpret activation of a toolbar button, menu or tree as a list action.
       if (!onSurface || e.ctrlKey || e.metaKey || e.altKey) return false;
+      if (e.key.length !== 1 || (e.key === ' ' && !typeJump.current.active)) typeJump.current.reset();
       if (shownUriRef.current !== uri) return true;
       // The results handle their own movement; only Space zooms the preview here.
       if (searchingRef.current) {
@@ -2233,7 +2252,6 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         void jumpTo(e.key);
         return true;
       }
-      typeJump.current.reset();
       if (e.key === ' ' && !previewHiddenRef.current) {
         const item = pendingGridItem.current ?? previewItemRef.current ?? itemAt(focus);
         if (item?.kind !== 'file') return true;
@@ -2348,8 +2366,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       }
       snapshotIdRef.current = nextMeta.snapshot_id;
       setMeta(nextMeta);
-      setViewTotal(nextMeta.view_total ?? nextMeta.total_known);
-      setSortState(nextMeta.sort_state ?? 'stable');
+      // A continuation can overlap a prefix probe. Only publish the count and
+      // order returned by the window read with the latest explicit view.
       await restoreFocusByKey(focusKeyRef.current, stateRef.current.sortKey, stateRef.current.sortDesc);
     } catch {
       if (current()) setError(true);
@@ -2360,6 +2378,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
 
   const fixedPreview = contentWidth >= FIXED_PREVIEW_MIN_WIDTH && viewMode !== 'columns';
   const onRowClick = (index: number, item: ExplorerItem, e: React.MouseEvent) => {
+    typeJump.current.reset();
     setFocusIndex(index);
     focusKeyRef.current = item.name;
     if (e.detail < 2) {
@@ -2643,6 +2662,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   return (
     <div
       data-testid="explorer-view"
+      onPointerDownCapture={() => typeJump.current.reset()}
       data-restore-ms={restoreMs ?? undefined}
       className="flex min-h-0 min-w-0 flex-1 overflow-hidden"
       onMouseDown={(e) => {
