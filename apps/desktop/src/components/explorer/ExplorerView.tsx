@@ -20,6 +20,7 @@ import {
   resolveDisplayPrefs,
   withDisplayPrefs,
   type DisplayPrefsStore,
+  type ExplorerDisplayPrefs,
 } from './displayPrefs';
 import {
   addToCollection,
@@ -104,6 +105,7 @@ import {
 import {
   clearSelection,
   emptySelection,
+  reconcileSelection,
   selectAll,
   selectRange,
   selectSingle,
@@ -208,6 +210,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const recursiveRef = useRef(false);
   const refreshCoalescerRef = useRef(new RefreshCoalescer());
   const [dirChangedNotice, setDirChangedNotice] = useState(false);
+  const [slowCheck, setSlowCheck] = useState(false);
   // EXP-20 display preference scope (global vs this directory).
   const [prefScope, setPrefScope] = useState<'global' | 'directory'>('global');
   const prefsStoreRef = useRef<DisplayPrefsStore | null>(null);
@@ -377,6 +380,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   // The map identity also scopes outstanding keyboard requests to one sort/filter order.
   const inflightRef = useRef(new Map<number, Promise<void>>());
   const focusKeyRef = useRef<string | null>(null);
+  const beforeFilterRef = useRef<SelectionModel | null>(null);
+  const reconciledKeysRef = useRef<ReadonlySet<string> | null>(null);
   const anchorIndexRef = useRef(0);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const filterInputRef = useRef<HTMLInputElement | null>(null);
@@ -760,6 +765,11 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           generation,
           requestId,
           locale,
+          // The engine only knows its own default order. Asking for the current one
+          // keeps a preference that loaded before this scan finished (EXP-33).
+          sortKey: stateRef.current.sortKey,
+          sortDesc: stateRef.current.sortDesc,
+          showHidden: stateRef.current.showHidden,
         }));
       } finally {
         if (requestIdRef.current === requestId) requestIdRef.current = 0;
@@ -776,8 +786,6 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       setMeta(nextMeta);
       setViewTotal(nextMeta.view_total ?? nextMeta.total_known);
       setSortState(nextMeta.sort_state ?? 'stable');
-      setSortKey(nextMeta.sort_key ?? 'name');
-      setSortDesc(nextMeta.sort_desc ?? false);
       setFocusIndex(0);
       anchorIndexRef.current = 0;
       focusKeyRef.current = null;
@@ -798,6 +806,38 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     [cache, uri, viewId, locale, fetchChunk, itemAt],
   );
 
+  /** Drops selected names the current view no longer shows, so a count, a copy or
+   *  a compare never covers rows the user cannot see (EXP-33). */
+  const reconcileVisibleSelection = useCallback(async () => {
+    const requests = inflightRef.current;
+    const snapshotId = snapshotIdRef.current;
+    const selection = stateRef.current.selection;
+    const { sortKey, sortDesc, filterQuery, filterKind, showHidden, viewTotal: total } = stateRef.current;
+    if (!snapshotId || selection.keys.size === 0) return;
+    const view = { sortKey, sortDesc, filterQuery, filterKind, showHidden };
+    const visible = new Set<string>();
+    if (selection.keys.size <= 20) {
+      await Promise.all([...selection.keys].map(async (key) => {
+        // An unanswered check keeps the key: only a clear "not here" drops it.
+        const located = await explorerClient.snapshotLocate(snapshotId, key, view).catch(() => null);
+        if (!located || located.index !== null) visible.add(key);
+      }));
+    } else {
+      for (let offset = 0; offset < Math.min(total, SELECTION_MAX_ITEMS); offset += 1000) {
+        const page = await explorerClient.snapshotWindow(snapshotId, offset, 1000, view).catch(() => null);
+        if (!page || requests !== inflightRef.current) return;
+        for (const item of page.items) visible.add(item.name);
+      }
+      if (total > SELECTION_MAX_ITEMS) return;
+    }
+    if (requests !== inflightRef.current || selection.keys !== stateRef.current.selection.keys) return;
+    const next = reconcileSelection(stateRef.current.selection, (key) => visible.has(key));
+    if (next === stateRef.current.selection) return;
+    stateRef.current.selection = next;
+    reconciledKeysRef.current = next.keys;
+    setSelection(next);
+  }, []);
+
   /** EXP-06: rescan in place after a detected change (or manual
    *  refresh), preserving sort/filter/selection/focus by position key. */
   const refreshPreservingScene = useCallback(async () => {
@@ -812,6 +852,11 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         generation,
         requestId,
         locale,
+        sortKey: stateRef.current.sortKey,
+        sortDesc: stateRef.current.sortDesc,
+        filterQuery: stateRef.current.filterQuery,
+        filterKind: stateRef.current.filterKind,
+        showHidden: stateRef.current.showHidden,
       }));
     } finally {
       if (requestIdRef.current === requestId) requestIdRef.current = 0;
@@ -831,7 +876,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       stateRef.current.sortKey,
       stateRef.current.sortDesc,
     );
-  }, [uri, viewId, locale, restoreFocusByKey]);
+    await reconcileVisibleSelection();
+  }, [uri, viewId, locale, restoreFocusByKey, reconcileVisibleSelection]);
 
   const load = useCallback(async () => {
     // External activation (locate/return-to-source/open) of a different
@@ -841,6 +887,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     clearLoadedFiles(viewId);
     setError(false);
     setBudgetNotice(false);
+    setDirChangedNotice(false);
+    setSlowCheck(false);
     if (requestIdRef.current) void explorerClient.cancel(requestIdRef.current).catch(() => {});
     const cached = peekExplorerSession(viewId, uri);
     const visit = visitRef.current;
@@ -918,8 +966,18 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       await refreshCoalescerRef.current
         .run(async () => {
           loadLocations(true);
-          const [, check] = await Promise.all([fetchAuthorization(), revalidate(snapshotIdRef.current)]);
+          // A disk that has to spin up is slow, not gone. Say so and keep the
+          // list; only an actual answer may take it down (EXP-33).
+          const slow = setTimeout(() => {
+            if (generation === generationRef.current) setSlowCheck(true);
+          }, 1000);
+          const [, check] = await Promise.all([
+            fetchAuthorization(),
+            explorerClient.snapshotRevalidate(snapshotIdRef.current)
+              .catch(() => ({ valid: false, changed: false, volume_generation: -1 })),
+          ]).finally(() => clearTimeout(slow));
           if (generation !== generationRef.current) return;
+          setSlowCheck(false);
           if (!check.valid) {
             withdraw();
           } else if (check.changed) {
@@ -931,7 +989,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           if (generation === generationRef.current) withdraw();
         });
     },
-    [uri, loadLocations, fetchAuthorization, revalidate, withdraw, refreshPreservingScene],
+    [uri, loadLocations, fetchAuthorization, withdraw, refreshPreservingScene],
   );
   const changeHintRef = useRef(handleDirectoryChangeHint);
   changeHintRef.current = handleDirectoryChangeHint;
@@ -1081,18 +1139,25 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     };
   }, [uri, viewId, restoreFocusByKey]);
 
-  useEffect(() => {
-    if (prefsLoadedForRef.current !== uri || !prefsStoreRef.current) return;
-    const next = withDisplayPrefs(prefsStoreRef.current, prefScope, uri, {
-      viewMode,
-      density,
-      sortKey,
-      sortDesc,
-      showHidden,
+  /** Saves only what the user just changed. A view that restores its own cached
+   *  order must not write that order over the shared default (EXP-33). */
+  const saveDisplayPrefs = useCallback((
+    change: Partial<ExplorerDisplayPrefs>, scope: 'global' | 'directory' = prefScope,
+  ) => {
+    const current = prefsStoreRef.current;
+    if (prefsLoadedForRef.current !== uri || !current) return;
+    const { viewMode, density } = sceneRef.current;
+    const { sortKey, sortDesc, showHidden } = stateRef.current;
+    const next = withDisplayPrefs(current, scope, uri, {
+      viewMode, density, sortKey, sortDesc, showHidden, ...change,
     });
     prefsStoreRef.current = next;
     void systemClient.prefsSet(DISPLAY_PREFS_KEY, next).catch(() => {});
-  }, [uri, prefScope, viewMode, density, sortKey, sortDesc, showHidden]);
+  }, [uri, prefScope]);
+  const changeViewMode = useCallback((mode: 'list' | 'columns' | 'grid') => {
+    setViewMode(mode);
+    saveDisplayPrefs({ viewMode: mode });
+  }, [saveDisplayPrefs]);
 
   // Stabilize a large directory's temporary order after the first frame.
   useEffect(() => {
@@ -1240,6 +1305,13 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     },
     [applySelection, fetchChunk, fetchKeys, itemAt, scrollToIndex, schedulePreview],
   );
+
+  /** Arrow keys. With nothing selected, the first press takes the row that already
+   *  holds the focus instead of skipping it (EXP-33). */
+  const stepFocus = useCallback((delta: number, extend: boolean) => {
+    const { focusIndex, selection } = stateRef.current;
+    return moveFocus(selection.keys.size === 0 ? focusIndex : focusIndex + delta, extend);
+  }, [moveFocus]);
 
   const openItem = useCallback(
     async (item: ExplorerItem) => {
@@ -1419,6 +1491,9 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const runContextAction = useCallback(
     async (action: ExplorerContextActionId, item: ExplorerItem) => {
       setContextMenu(null);
+      // An action on a row outside the selection means that row, not the selection.
+      const selected = stateRef.current.selection.keys;
+      const targets = selected.has(item.name) ? [...selected] : [item.name];
       switch (action) {
         case 'open':
           await openItem(item);
@@ -1429,9 +1504,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           break;
         }
         case 'copy_name': {
-          const names = [...stateRef.current.selection.keys];
-          const text = names.length > 0 ? names.join('\n') : item.name;
-          await navigator.clipboard?.writeText(text).catch(() => {});
+          await navigator.clipboard?.writeText(targets.join('\n')).catch(() => {});
           break;
         }
         case 'copy_path': {
@@ -1442,9 +1515,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           break;
         }
         case 'collect': {
-          const names = [...stateRef.current.selection.keys];
           const toAdd: { uri: string; name: string; dirUri: string }[] = [];
-          for (const name of names.length > 0 ? names : [item.name]) {
+          for (const name of targets) {
             const itemUri = await resolveItemUri({ name } as ExplorerItem);
             if (itemUri) toAdd.push({ uri: itemUri, name, dirUri: uri });
           }
@@ -1507,23 +1579,42 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       setSortKey(key);
       setSortDesc(nextDesc);
       stateRef.current = { ...stateRef.current, sortKey: key, sortDesc: nextDesc };
+      saveDisplayPrefs({});
       void restoreFocusByKey(focusKeyRef.current, key, nextDesc);
     },
-    [restoreFocusByKey, sortDesc, sortKey],
+    [restoreFocusByKey, saveDisplayPrefs, sortDesc, sortKey],
   );
 
   const applyFilter = useCallback(
     (query: string, kind: ExplorerFilterKind, nextShowHidden?: boolean) => {
       const hidden = nextShowHidden ?? stateRef.current.showHidden;
+      const previous = stateRef.current;
+      const wasActive = previous.filterQuery.trim() !== '' || previous.filterKind !== 'all';
+      const active = query.trim() !== '' || kind !== 'all';
+      if (!wasActive && active) beforeFilterRef.current = previous.selection;
       setFilterQuery(query);
       setFilterKind(kind);
       setShowHidden(hidden);
       stateRef.current = {
         ...stateRef.current, filterQuery: query, filterKind: kind, showHidden: hidden,
       };
-      void restoreFocusByKey(focusKeyRef.current, sortKey, sortDesc, query, kind, hidden);
+      if (hidden !== previous.showHidden) saveDisplayPrefs({});
+      // Clearing the filter brings back what it had hidden, unless the user has
+      // picked something else in the meantime.
+      if (wasActive && !active) {
+        const restored = beforeFilterRef.current;
+        beforeFilterRef.current = null;
+        const untouched = previous.selection.keys.size === 0 ||
+          previous.selection.keys === reconciledKeysRef.current;
+        if (restored?.keys.size && untouched) {
+          stateRef.current.selection = restored;
+          setSelection(restored);
+        }
+      }
+      void restoreFocusByKey(focusKeyRef.current, sortKey, sortDesc, query, kind, hidden)
+        .then(reconcileVisibleSelection);
     },
-    [restoreFocusByKey, sortDesc, sortKey],
+    [reconcileVisibleSelection, restoreFocusByKey, saveDisplayPrefs, sortDesc, sortKey],
   );
 
   /** Clearing locates the previously selected item in the full list. */
@@ -1710,10 +1801,10 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       // EXP-13 grid: arrows move by one cell / one row.
       if (columnStateRef.current.viewMode === 'grid') {
         const cols = gridLayout.current.gridCols;
-        if (e.key === 'ArrowRight') { void moveFocus(focus + 1, e.shiftKey); return true; }
-        if (e.key === 'ArrowLeft') { void moveFocus(focus - 1, e.shiftKey); return true; }
-        if (e.key === 'ArrowDown') { void moveFocus(focus + cols, e.shiftKey); return true; }
-        if (e.key === 'ArrowUp') { void moveFocus(focus - cols, e.shiftKey); return true; }
+        if (e.key === 'ArrowRight') { void stepFocus(1, e.shiftKey); return true; }
+        if (e.key === 'ArrowLeft') { void stepFocus(-1, e.shiftKey); return true; }
+        if (e.key === 'ArrowDown') { void stepFocus(cols, e.shiftKey); return true; }
+        if (e.key === 'ArrowUp') { void stepFocus(-cols, e.shiftKey); return true; }
       }
       // EXP-11 columns: Left/Right cross layers (logical direction),
       // Up/Down change the item in the focused column.
@@ -1778,10 +1869,10 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       }
       switch (e.key) {
         case 'ArrowDown':
-          void moveFocus(focus + 1, e.shiftKey);
+          void stepFocus(1, e.shiftKey);
           return true;
         case 'ArrowUp':
-          void moveFocus(focus - 1, e.shiftKey);
+          void stepFocus(-1, e.shiftKey);
           return true;
         case 'PageDown':
           void moveFocus(focus + page, e.shiftKey);
@@ -1812,7 +1903,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     return () => {
       unregister();
     };
-  }, [viewId, uri, moveFocus, openItem, itemAt, schedulePreview, selectAllInView, viewportHeight, rowHeight, applyFilter, clearFilter, refresh, goBack, goForward, selectColumnItem, togglePreviewHidden]);
+  }, [viewId, uri, moveFocus, stepFocus, openItem, itemAt, schedulePreview, selectAllInView, viewportHeight, rowHeight, applyFilter, clearFilter, refresh, goBack, goForward, selectColumnItem, togglePreviewHidden]);
 
   useEffect(
     () =>
@@ -2228,11 +2319,17 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           sortState={sortState}
           onRefresh={() => void refresh()}
           density={density}
-          onSetDensity={setDensity}
+          onSetDensity={(next) => {
+            setDensity(next);
+            saveDisplayPrefs({ density: next });
+          }}
           showHidden={showHidden}
           onToggleShowHidden={() => applyFilter(filterQuery, filterKind, !showHidden)}
           prefScope={prefScope}
-          onSetPrefScope={setPrefScope}
+          onSetPrefScope={(scope) => {
+            setPrefScope(scope);
+            saveDisplayPrefs({}, scope);
+          }}
           viewOptionsOpen={viewOptionsOpen}
           onToggleViewOptions={() => {
             setAdvancedOpen(false);
@@ -2241,15 +2338,15 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           }}
           viewMode={viewMode}
           onSelectList={() => {
-            setViewMode('list');
+            changeViewMode('list');
             requestAnimationFrame(() => scrollToIndex(stateRef.current.focusIndex));
           }}
           onSelectColumns={() => {
             setBranchUri(uri);
             setColumnFocus(Math.max(0, columnChain(uri).length - 1));
-            setViewMode('columns');
+            changeViewMode('columns');
           }}
-          onSelectGrid={() => setViewMode('grid')}
+          onSelectGrid={() => changeViewMode('grid')}
           sidebarOpen={sidebarOpen}
           onToggleSidebar={() => {
             sidebarUserToggledRef.current = true;
@@ -2323,10 +2420,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             if (composingRef.current || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229 || e.altKey) return;
             if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
               e.preventDefault();
-              void moveFocus(
-                stateRef.current.focusIndex + (e.key === 'ArrowDown' ? 1 : -1),
-                e.shiftKey,
-              );
+              void stepFocus(e.key === 'ArrowDown' ? 1 : -1, e.shiftKey);
             } else if (e.key === 'Enter') {
               const item = itemAt(stateRef.current.focusIndex);
               if (item) void openItem(item);
@@ -2365,6 +2459,11 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         {meta?.status === 'partial' && (
           <div role="status" className="border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-muted)]">
             {t('explorer.partial', { count: meta.skipped })}
+          </div>
+        )}
+        {slowCheck && (
+          <div role="status" data-testid="explorer-slow-check" className="border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-muted)]">
+            {t('explorer.recheck_slow')}
           </div>
         )}
         {dirChangedNotice && (

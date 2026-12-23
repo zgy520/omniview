@@ -10,6 +10,7 @@ import {
   type ExplorerSearchStartResult,
   type ExplorerSearchStepResult,
 } from '../generated/core';
+import { engineFilterQuery } from '../components/explorer/filterSyntax';
 import { invokeCoreCommand } from './coreContractClient';
 import { isTauriRuntime, nextEngineRequestId } from './transport';
 
@@ -77,7 +78,7 @@ export const explorerClient = {
       ...(args.foldersOnly !== undefined ? { foldersOnly: args.foldersOnly } : {}),
       ...(args.sortKey !== undefined ? { sortKey: args.sortKey } : {}),
       ...(args.sortDesc !== undefined ? { sortDesc: args.sortDesc } : {}),
-      ...(args.filterQuery !== undefined ? { filterQuery: args.filterQuery } : {}),
+      ...(args.filterQuery !== undefined ? { filterQuery: engineFilterQuery(args.filterQuery) } : {}),
       ...(args.filterKind !== undefined ? { filterKind: args.filterKind } : {}),
       ...(args.showHidden !== undefined ? { showHidden: args.showHidden } : {}),
     });
@@ -103,7 +104,7 @@ export const explorerClient = {
       ...(options?.sortKey !== undefined ? { sortKey: options.sortKey } : {}),
       ...(options?.sortDesc !== undefined ? { sortDesc: options.sortDesc } : {}),
       ...(options?.applySort !== undefined ? { applySort: options.applySort } : {}),
-      ...(options?.filterQuery !== undefined ? { filterQuery: options.filterQuery } : {}),
+      ...(options?.filterQuery !== undefined ? { filterQuery: engineFilterQuery(options.filterQuery) } : {}),
       ...(options?.filterKind !== undefined ? { filterKind: options.filterKind } : {}),
       ...(options?.showHidden !== undefined ? { showHidden: options.showHidden } : {}),
     });
@@ -127,7 +128,7 @@ export const explorerClient = {
       name,
       ...(options?.sortKey !== undefined ? { sortKey: options.sortKey } : {}),
       ...(options?.sortDesc !== undefined ? { sortDesc: options.sortDesc } : {}),
-      ...(options?.filterQuery !== undefined ? { filterQuery: options.filterQuery } : {}),
+      ...(options?.filterQuery !== undefined ? { filterQuery: engineFilterQuery(options.filterQuery) } : {}),
       ...(options?.filterKind !== undefined ? { filterKind: options.filterKind } : {}),
       ...(options?.showHidden !== undefined ? { showHidden: options.showHidden } : {}),
     });
@@ -163,7 +164,9 @@ export const explorerClient = {
   },
   async searchStart(rootUri: string, query: string, filterKind: ExplorerFilterKind = 'all', showHidden = true): Promise<ExplorerSearchStartResult> {
     if (!isTauriRuntime()) return { search_id: 0, root_uri: rootUri };
-    return invokeCoreCommand(CORE_COMMANDS.explorerSearchStart, { rootUri, query, filterKind, showHidden });
+    return invokeCoreCommand(CORE_COMMANDS.explorerSearchStart, {
+      rootUri, query: engineFilterQuery(query), filterKind, showHidden,
+    });
   },
 
   async searchStep(searchId: number): Promise<ExplorerSearchStepResult> {

@@ -1482,6 +1482,22 @@ fn exp20_date_condition_and_unknown_pending() {
         condition_matches("size:=0", &item("a.txt", None, Some(0))),
         Some(true)
     );
+    // A day sent as explicit bounds is the user's local day (EXP-33): in UTC+8,
+    // 2026-01-15 runs from 14T16:00Z to 15T16:00Z.
+    let (start, end) = (jan15_noon - 20 * 3_600, jan15_noon + 4 * 3_600);
+    let day = |op: &str| format!("modified:{op}@{start},{end}");
+    let early = item("a.txt", Some(start + 60), None);
+    assert_eq!(condition_matches(&day("="), &early), Some(true));
+    assert_eq!(
+        condition_matches("modified:=2026-01-15", &early),
+        Some(false)
+    );
+    assert_eq!(condition_matches(&day("<"), &early), Some(false));
+    assert_eq!(
+        condition_matches(&day(">"), &item("a.txt", Some(end), None)),
+        Some(true)
+    );
+    assert_eq!(condition_matches("modified:@5,5", &early), None);
     // Invalid dates stay literal tokens (return None).
     assert_eq!(
         condition_matches(

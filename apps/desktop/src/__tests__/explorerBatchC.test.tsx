@@ -254,6 +254,11 @@ function mockDirs(dirs: Record<string, string[]>) {
       },
     };
   });
+  vi.spyOn(explorerClient, 'snapshotLocate').mockImplementation(async (id, name) => {
+    const children = (dirs[idToUri.get(id) ?? ''] ?? []).map((child) => child.replace(/\/$/, ''));
+    const index = children.indexOf(name);
+    return { index: index < 0 ? null : index, view_total: children.length, sort_state: 'stable' as const };
+  });
   vi.spyOn(explorerClient, 'snapshotClose').mockResolvedValue(undefined);
   vi.spyOn(explorerClient, 'cancel').mockResolvedValue(undefined);
   vi.spyOn(explorerClient, 'snapshotRevalidate').mockResolvedValue({ valid: true, volume_generation: 0, changed: false });

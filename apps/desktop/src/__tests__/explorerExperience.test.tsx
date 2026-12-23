@@ -1,0 +1,186 @@
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { I18nextProvider } from 'react-i18next';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { clearCollection, getCollection } from '../components/explorer/collection';
+import { ExplorerView, type ExplorerViewProps } from '../components/explorer/ExplorerView';
+import { engineFilterQuery } from '../components/explorer/filterSyntax';
+import { clearExplorerSessions } from '../components/explorer/sessionCache';
+import type { ExplorerItem } from '../generated/core';
+import { initI18nWithManifest } from '../i18n';
+import { docClient } from '../services/docClient';
+import { explorerClient } from '../services/explorerClient';
+import { systemClient } from '../services/systemClient';
+
+const attrs = {
+  hidden: false, system: false, reparse: false, cloud_placeholder: false, offline: false, unknown: false,
+};
+const sleep = (ms: number) => act(async () => { await new Promise((resolve) => setTimeout(resolve, ms)); });
+const file = (name: string): ExplorerItem => ({
+  name, uri: null, kind: 'file', is_link: false, size_bytes: 1, modified_at: 1, attrs, item_index: null,
+});
+
+/** Directory contents by URI; tests edit this to change the "disk". */
+let disk: Record<string, ExplorerItem[]>;
+let saved: { global: Record<string, unknown> }[];
+let scanDelay: number;
+
+beforeEach(() => {
+  vi.restoreAllMocks();
+  clearExplorerSessions(null, () => {});
+  clearCollection();
+  disk = { 'file:///D:/x/': ['a.txt', 'b.txt', 'c.txt'].map(file) };
+  saved = [];
+  scanDelay = 0;
+  let nextId = 100;
+  const snapshots = new Map<number, ExplorerItem[]>();
+  const viewOf = (id: number, query = '') =>
+    (snapshots.get(id) ?? []).filter((item) => item.name.includes(query));
+  vi.spyOn(explorerClient, 'snapshotOpen').mockImplementation(async (args) => {
+    if (scanDelay) await new Promise((resolve) => setTimeout(resolve, scanDelay));
+    const items = disk[args.uri];
+    if (!items) throw new Error('unreadable');
+    const id = nextId++;
+    snapshots.set(id, items);
+    return { requestId: 1, meta: {
+      snapshot_id: id, uri: args.uri, status: 'complete', total_known: items.length, examined: items.length,
+      skipped: 0, can_continue: false, bytes_estimate: 0, view_total: viewOf(id, args.filterQuery).length,
+      sort_state: 'stable', sort_key: args.sortKey ?? 'name', sort_desc: args.sortDesc ?? false,
+    } };
+  });
+  vi.spyOn(explorerClient, 'snapshotWindow').mockImplementation(async (id, offset, limit, options) => {
+    const view = viewOf(id, options?.filterQuery);
+    return {
+      snapshot_id: id, offset, total_known: (snapshots.get(id) ?? []).length, view_total: view.length,
+      status: 'complete', sort_state: 'stable', items: view.slice(offset, offset + limit),
+    };
+  });
+  vi.spyOn(explorerClient, 'snapshotLocate').mockImplementation(async (id, name, options) => {
+    const view = viewOf(id, options?.filterQuery);
+    const index = view.findIndex((item) => item.name === name);
+    return { index: index < 0 ? null : index, view_total: view.length, sort_state: 'stable' };
+  });
+  vi.spyOn(explorerClient, 'snapshotResolve').mockImplementation(async (id, name) => {
+    const item = (snapshots.get(id) ?? []).find((entry) => entry.name === name);
+    return { found: Boolean(item), item: item ? { ...item, uri: `file:///D:/x/${name}` } : null };
+  });
+  vi.spyOn(explorerClient, 'snapshotRevalidate').mockResolvedValue({ valid: true, changed: false, volume_generation: 0 });
+  vi.spyOn(explorerClient, 'locations').mockResolvedValue({ locations: [], volumes: [], volume_generation: 0 });
+  vi.spyOn(docClient, 'historyGet').mockResolvedValue({
+    record_recent_files: true, restore_session: true, recent_epoch: 1, restore_epoch: 1, workspace_seq: 0,
+  });
+  vi.spyOn(docClient, 'docOpen').mockRejectedValue(new Error('not under test'));
+  vi.spyOn(systemClient, 'prefsGet').mockImplementation(async () => (saved.at(-1) ?? {
+    global: { viewMode: 'list', density: 'detailed', sortKey: 'modified', sortDesc: true, showHidden: true },
+    perDirectory: {},
+  }) as never);
+  vi.spyOn(systemClient, 'prefsSet').mockImplementation(async (_key, value) => { saved.push(value as never); });
+});
+
+async function mount(props: Partial<ExplorerViewProps> = {}) {
+  const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+  const element = (uri: string) => (
+    <I18nextProvider i18n={i18n}>
+      <ExplorerView viewId="dir-t" uri={uri} locale="en" onNavigate={vi.fn()} onOpenDocument={vi.fn()} {...props} />
+    </I18nextProvider>
+  );
+  const view = render(element('file:///D:/x/'));
+  await screen.findAllByTestId('explorer-item');
+  await sleep(20);
+  return { ...view, go: async (uri: string) => { view.rerender(element(uri)); await sleep(60); } };
+}
+
+const row = (name: string) => screen.getAllByTestId('explorer-item')
+  .find((el) => el.querySelector(`[title="${name}"]`))!;
+const selectedNames = () => screen.queryAllByRole('option', { selected: true })
+  .map((el) => el.querySelector('[title]')?.getAttribute('title'));
+
+describe('EXP-33 defects found in daily use', () => {
+  it('a saved order survives a scan that finishes after the preference is read', async () => {
+    scanDelay = 30;
+    await mount();
+    const lastWindow = vi.mocked(explorerClient.snapshotWindow).mock.calls.at(-1)?.[3];
+    expect(lastWindow).toMatchObject({ sortKey: 'modified', sortDesc: true });
+    // Opening a folder is not an edit: nothing is written back.
+    expect(saved).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Size' }));
+    expect(saved.at(-1)?.global).toMatchObject({ sortKey: 'size', sortDesc: false });
+  });
+
+  it('a slow disk keeps the list and says so; only a real answer takes it down', async () => {
+    await mount();
+    let answer!: (value: { valid: boolean; changed: boolean; volume_generation: number }) => void;
+    vi.mocked(explorerClient.snapshotRevalidate).mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    fireEvent(window, new Event('focus'));
+    await sleep(1100);
+    expect(screen.getAllByTestId('explorer-item')).toHaveLength(3);
+    expect(screen.getByTestId('explorer-slow-check')).toBeTruthy();
+    await act(async () => { answer({ valid: true, changed: false, volume_generation: 0 }); });
+    await waitFor(() => expect(screen.queryByTestId('explorer-slow-check')).toBeNull());
+    expect(screen.getAllByTestId('explorer-item')).toHaveLength(3);
+    fireEvent(window, new Event('focus'));
+    await sleep(0);
+    await act(async () => { answer({ valid: false, changed: false, volume_generation: 0 }); });
+    await waitFor(() => expect(screen.queryAllByTestId('explorer-item')).toHaveLength(0));
+  });
+
+  it('the collect button takes the row it sits on, or the selection when that row is part of it', async () => {
+    await mount();
+    fireEvent.click(row('a.txt'));
+    const collect = (name: string) => row(name).querySelectorAll('button')[1];
+    fireEvent.click(collect('c.txt'));
+    await waitFor(() => expect(getCollection().map((entry) => entry.name)).toEqual(['c.txt']));
+    fireEvent.click(row('b.txt'), { ctrlKey: true });
+    fireEvent.click(collect('b.txt'));
+    await waitFor(() => expect(getCollection().map((entry) => entry.name).sort()).toEqual(['a.txt', 'b.txt', 'c.txt']));
+  });
+
+  it('the first arrow press selects the first row, in the list and from the filter', async () => {
+    await mount();
+    const list = screen.getByTestId('explorer-list');
+    list.focus();
+    fireEvent.keyDown(list, { key: 'ArrowDown' });
+    await waitFor(() => expect(selectedNames()).toEqual(['a.txt']));
+    fireEvent.keyDown(list, { key: 'ArrowDown' });
+    await waitFor(() => expect(selectedNames()).toEqual(['b.txt']));
+    const input = screen.getByTestId('explorer-filter-input');
+    fireEvent.change(input, { target: { value: 'c' } });
+    await waitFor(() => expect(selectedNames()).toEqual([]));
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    await waitFor(() => expect(selectedNames()).toEqual(['c.txt']));
+  });
+
+  it('the changed notice belongs to the folder it was about', async () => {
+    disk['file:///D:/y/'] = [file('y.txt')];
+    const { go } = await mount();
+    vi.mocked(explorerClient.snapshotRevalidate).mockResolvedValue({ valid: true, changed: true, volume_generation: 0 });
+    fireEvent(window, new Event('focus'));
+    await screen.findByTestId('explorer-dir-changed');
+    await go('file:///D:/y/');
+    expect(screen.getByText('y.txt')).toBeTruthy();
+    expect(screen.queryByTestId('explorer-dir-changed')).toBeNull();
+  });
+
+  it('a filter drops rows it hides from the selection and brings them back when cleared', async () => {
+    await mount();
+    fireEvent.click(row('a.txt'));
+    fireEvent.click(row('b.txt'), { ctrlKey: true });
+    const input = screen.getByTestId('explorer-filter-input');
+    fireEvent.change(input, { target: { value: 'b' } });
+    await waitFor(() => expect(screen.getByText(/1 selected/)).toBeTruthy());
+    fireEvent.change(input, { target: { value: '' } });
+    await waitFor(() => expect(selectedNames()).toEqual(['a.txt', 'b.txt']));
+    fireEvent.change(input, { target: { value: 'c' } });
+    await waitFor(() => expect(screen.getByText(/0 selected/)).toBeTruthy());
+    fireEvent.change(input, { target: { value: '' } });
+    await waitFor(() => expect(selectedNames()).toEqual(['a.txt', 'b.txt']));
+  });
+
+  it('a typed day is the local day the list shows', () => {
+    const start = new Date(2026, 11, 23).getTime() / 1000;
+    const end = new Date(2026, 11, 24).getTime() / 1000;
+    expect(engineFilterQuery('report modified:>=2026-12-23')).toBe(`report modified:>=@${start},${end}`);
+    expect(engineFilterQuery('date:2026-12-23')).toBe(`modified:@${start},${end}`);
+    // Quoted text and everything else stays literal.
+    expect(engineFilterQuery('"modified:2026-12-23" *.pdf')).toBe('"modified:2026-12-23" *.pdf');
+  });
+});
