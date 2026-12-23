@@ -6,6 +6,7 @@ export type CustomShortcutActionId =
   | 'reload_tab'
   | 'close_tab'
   | 'reopen_closed_tab'
+  | 'return_to_folder'
   | 'shortcuts_help'
   | 'open_settings';
 
@@ -24,6 +25,11 @@ export const CUSTOM_SHORTCUT_DEFS: CustomShortcutDef[] = [
     id: 'reopen_closed_tab',
     defaultCombo: 'Ctrl+Shift+T',
     labelKey: 'key_bindings.action_reopen_closed',
+  },
+  {
+    id: 'return_to_folder',
+    defaultCombo: 'Ctrl+Shift+E',
+    labelKey: 'key_bindings.action_return_to_folder',
   },
   { id: 'shortcuts_help', defaultCombo: 'Ctrl+/', labelKey: 'key_bindings.action_shortcuts_help' },
   { id: 'open_settings', defaultCombo: 'Ctrl+,', labelKey: 'key_bindings.action_open_settings' },

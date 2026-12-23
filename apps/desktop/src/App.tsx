@@ -96,6 +96,7 @@ import {
 } from './utils/clipboardPreview';
 import {
   CUSTOM_SHORTCUTS_PREF_KEY,
+  getEffectiveShortcut,
   matchesActionShortcut,
   parseShortcutOverrides,
   type ShortcutOverrides,
@@ -431,6 +432,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   const explorerPreviewSeqRef = useRef(0);
   const reopenClosedTabRef = useRef<() => Promise<void>>(async () => {});
   const reloadTabRef = useRef<(docId: number) => Promise<boolean>>(async () => false);
+  const returnToFolderRef = useRef<() => boolean>(() => false);
   const reloadingDocIdsRef = useRef<Set<number>>(new Set());
   const handleWindowCloseRef = useRef<() => Promise<void>>(async () => {});
   const handleAppQuitRef = useRef<() => Promise<void>>(async () => {});
@@ -552,7 +554,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   // Callbacks of the active viewer: stable, so the memoized host skips the viewer when only the
   // shell re-renders; they call the handlers of the latest render.
   const viewerHandlersRef = useRef({
-    handleOpenUri,
+    handleOpenUri: handleOpenLinkedUri,
     handleRevealInFolder,
     handleReplaceTabUri,
     handleReloadTab,
@@ -560,7 +562,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     handleOpenWithDefaultApp,
   });
   viewerHandlersRef.current = {
-    handleOpenUri,
+    handleOpenUri: handleOpenLinkedUri,
     handleRevealInFolder,
     handleReplaceTabUri,
     handleReloadTab,
@@ -1663,6 +1665,31 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     return opened;
   }
 
+  /** A link followed inside a document keeps the folder that document came from,
+   *  so the way back survives any number of jumps (EXP-32). */
+  async function handleOpenLinkedUri(uri: string, fragment?: string | null): Promise<boolean> {
+    const state = useAppStore.getState();
+    const from = focusedView(state);
+    const origin = from?.kind === 'document' ? state.tabs.find((tb) => tb.doc_id === from.docId) : undefined;
+    const source = origin ? state.docSources[origin.uri] : undefined;
+    const inherit = source !== undefined && !isDirectoryUri(uri) &&
+      !state.docSources[uri] && !state.tabs.some((tb) => tb.uri === uri);
+    if (inherit) setDocSource(uri, source);
+    const opened = await handleOpenUri(uri, fragment);
+    if (inherit && !opened) setDocSource(uri, null);
+    return opened;
+  }
+
+  /** One key goes from a file to its folder, and from a folder back to the file. */
+  function handleReturnToFolder(): boolean {
+    const state = useAppStore.getState();
+    const from = focusedView(state);
+    if (from?.kind === 'directory') return goPreviousLocation();
+    const tab = from ? state.tabs.find((tb) => tb.doc_id === from.docId) : undefined;
+    if (!tab || !tab.uri.startsWith('file:')) return false;
+    return returnToSource(tab.uri) || locateInExplorer(tab.uri);
+  }
+
   /** OPEN-03: isolated preview tab; switching selection replaces it. */
   async function handleExplorerPreview(uri: string) {
     const seq = ++explorerPreviewSeqRef.current;
@@ -2201,6 +2228,14 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     await closeTabsBatch(toClose);
   }
 
+  /** Folder-tab menu: closes the given bar entries, documents and folders alike. */
+  async function closeViews(refs: ViewRef[]) {
+    for (const ref of refs) {
+      if (ref.kind === 'directory') handleCloseDirectory(ref.viewId);
+      else await handleCloseTab(ref.docId);
+    }
+  }
+
   async function handleCloseOtherTabs(keepDocId: number | null = activeDocId) {
     setTabMenuOpen(false);
     setFileContextMenu(null);
@@ -2445,6 +2480,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   closeTabRef.current = handleCloseTab;
   reopenClosedTabRef.current = handleReopenClosedTab;
   reloadTabRef.current = handleReloadTab;
+  returnToFolderRef.current = handleReturnToFolder;
 
   const showShellToast = useCallback((message: string) => {
     setShellToast(message);
@@ -2571,6 +2607,11 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         if (matchesActionShortcut(e, 'reopen_closed_tab', overrides)) {
           e.preventDefault();
           void reopenClosedTabRef.current();
+          return true;
+        }
+        if (matchesActionShortcut(e, 'return_to_folder', overrides)) {
+          e.preventDefault();
+          if (!e.repeat && !modalBlockingRef.current) returnToFolderRef.current();
           return true;
         }
         if (matchesActionShortcut(e, 'shortcuts_help', overrides)) {
@@ -3417,6 +3458,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
       onOpenDocument={async (uri, source, promotion) => {
         if (source) setDocSource(uri, source);
         const opened = await handleOpenUri(uri);
+        if (!opened && !useAppStore.getState().tabs.some((tb) => tb.uri === uri)) setDocSource(uri, null);
         if (opened && promotion) {
           const state = useAppStore.getState();
           const formal = state.tabs.find((tb) => tb.uri === uri && !tb.preview);
@@ -3690,32 +3732,16 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
                 </span>
               </button>
 
-              {focusedTab && !focusedDirectoryTab && focusedDocSourceAlive && (
+              {focusedTab && !focusedDirectoryTab && focusedTab.uri.startsWith('file:') && (
                 <button
                   type="button"
-                  data-testid="shell-return-to-source-btn"
-                  title={t('explorer.return_to_source')}
-                  aria-label={t('explorer.return_to_source')}
-                  onClick={() => returnToSource(focusedTab.uri)}
-                  className="ov-btn-ghost"
+                  data-testid={focusedDocSourceAlive ? 'shell-return-to-source-btn' : 'shell-locate-btn'}
+                  title={`${t(focusedDocSourceAlive ? 'explorer.return_to_source' : 'explorer.locate')} (${getEffectiveShortcut('return_to_folder', shortcutOverrides)})`}
+                  onClick={() => handleReturnToFolder()}
+                  className="ov-btn-ghost gap-1 px-2 text-[11px]"
                 >
-                  <span aria-hidden="true" className="font-mono text-[11px] leading-none">
-                    ⌂
-                  </span>
-                </button>
-              )}
-              {focusedTab && !focusedDirectoryTab && isDirectoryUri(focusedTab.uri) === false && focusedTab.uri.startsWith('file:') && (
-                <button
-                  type="button"
-                  data-testid="shell-locate-btn"
-                  title={t('explorer.locate')}
-                  aria-label={t('explorer.locate')}
-                  onClick={() => locateInExplorer(focusedTab.uri)}
-                  className="ov-btn-ghost"
-                >
-                  <span aria-hidden="true" className="font-mono text-[11px] leading-none">
-                    ◎
-                  </span>
+                  <IconFolderOpen size={13} className="shrink-0" />
+                  <span className="whitespace-nowrap">{t('explorer.back_to_folder')}</span>
                 </button>
               )}
 
@@ -3822,6 +3848,16 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
             onReorderView={reorderView}
             onTogglePinDirectoryTab={togglePinDirectoryTab}
             onToggleLockDirectoryTab={toggleLockDirectoryTab}
+            onCloseViewsToRight={(viewId) => {
+              const order = normalizedViewOrder(useAppStore.getState());
+              const at = order.findIndex((ref) => ref.kind === 'directory' && ref.viewId === viewId);
+              if (at >= 0) void closeViews(order.slice(at + 1));
+            }}
+            onCloseOtherViews={(viewId) => {
+              selectDirectoryTab(viewId);
+              void closeViews(normalizedViewOrder(useAppStore.getState())
+                .filter((ref) => ref.kind !== 'directory' || ref.viewId !== viewId));
+            }}
             onSelectDirectoryTab={selectDirectoryTab}
             onCloseDirectoryTab={handleCloseDirectory}
             tabMenuOpen={tabMenuOpen}
