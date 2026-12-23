@@ -1638,7 +1638,6 @@
     "search_cancelled": "Arrêté",
     "search_stop": "Arrêter",
     "search_more": "Afficher plus ({count} restants)",
-    "directory_changed": "Dossier modifié ; actualisé",
     "pref_scope": "Portée des préférences",
     "pref_scope_global": "Global",
     "pref_scope_directory": "Ce dossier",

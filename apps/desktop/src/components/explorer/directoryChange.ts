@@ -1,22 +1,14 @@
 /**
- * Directory-change handling (EXP-19, design §3.5). No filesystem watcher
- * is introduced in this phase; instead every trigger (window focus,
- * visibility return, reactivation, manual refresh, and a future event
- * source) funnels through one coalescer so bursts become a single
- * revalidation/rescan, with bounded retry on failure. This is separate
- * from opened-document change notices.
+ * Directory-change handling (EXP-19, EXP-35). Every trigger (folder watch or
+ * its polling fallback, window focus, visibility return, manual refresh) goes
+ * through one coalescer, so bursts become a single revalidation/rescan with
+ * bounded retry on failure. This is separate from opened-document change notices.
  */
 
 export interface DirectoryChangeEvent {
   uri: string;
-  /** Where the hint came from; a future watcher reports 'event'. */
-  source: 'focus' | 'visibility' | 'reactivate' | 'manual' | 'event';
-}
-
-/** Event-driver-ready seam: a future watcher implements this and the
- *  view subscribes without changing its refresh logic. */
-export interface DirectoryChangeSource {
-  subscribe(listener: (event: DirectoryChangeEvent) => void): () => void;
+  /** 'event' comes from the folder watch, 'poll' from the timer that replaces it. */
+  source: 'focus' | 'visibility' | 'reactivate' | 'manual' | 'event' | 'poll';
 }
 
 export class RefreshCoalescer {

@@ -11,6 +11,7 @@ interface ShellInspection {
   external_urls_opened: string[];
   revealed_targets: Array<{ kind: string; name: string | null }>;
   default_app_opened: string[];
+  directory_watches: string[];
   window_minimized: boolean;
   window_maximized: boolean;
   window_always_on_top: boolean;
@@ -133,6 +134,16 @@ describe('desktop system platform commands & shell events through Rust sandbox b
 
     const afterDefaultOpen = await inspectShell();
     expect(afterDefaultOpen.default_app_opened).toEqual(['source.log']);
+
+    expect(await systemClient.watchDirectory('watch-1', bridge.fixtures.directory)).toBe(true);
+    expect((await inspectShell()).directory_watches).toEqual(['watch-1']);
+    await systemClient.unwatchDirectory('watch-1');
+    expect((await inspectShell()).directory_watches).toEqual([]);
+    await expect(
+      systemClient.watchDirectory('watch-1', bridge.fixtures.missingRoot),
+    ).rejects.toMatchObject({ code: 'FILE_NOT_FOUND' });
+    // A quoted system path on the clipboard comes back as a URI only.
+    expect(await systemClient.pastedLocation()).toBe(bridge.fixtures.logs);
   });
 
   it('tracks tray labels, hide-to-tray gating, minimize/maximize toggles, and window close', async () => {
@@ -195,6 +206,8 @@ describe('desktop system platform commands & shell events through Rust sandbox b
     const u5 = await systemClient.onQuitRequested(() => {
       quitCount += 1;
     });
+    const changed: string[] = [];
+    const u6 = await systemClient.onDirectoryChanged((id) => changed.push(id));
 
     const batch = await invoke<{ events: Array<{ channel: string; payload: unknown }> }>(
       'contract.emit_desktop_events',
@@ -221,7 +234,10 @@ describe('desktop system platform commands & shell events through Rust sandbox b
     u3();
     u4();
     u5();
+    u6();
 
+    await emit(DESKTOP_EVENTS.directoryChanged, 'watch-2');
+    expect(changed).toEqual(['watch-1']);
     await emit(DESKTOP_EVENTS.openExternalUri, 'file:///ignored');
     await emit(DESKTOP_EVENTS.dragState, false);
     await emit(DESKTOP_EVENTS.closeRequested, null);

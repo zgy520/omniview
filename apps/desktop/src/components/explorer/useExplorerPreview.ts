@@ -37,7 +37,7 @@ export function useExplorerPreview(viewId: string, snapshot: RefObject<number>,
     if (previewTimerRef.current !== null) clearTimeout(previewTimerRef.current);
     previewTimerRef.current = null;
   }, []);
-  const openPreview = useCallback(async (item: ExplorerItem, force = false) => {
+  const openPreview = useCallback(async (item: ExplorerItem, force = false, quiet = false) => {
     cancelPreviewRequest();
     const generation = previewGenRef.current;
     const snapshotId = snapshot.current;
@@ -50,7 +50,8 @@ export function useExplorerPreview(viewId: string, snapshot: RefObject<number>,
       setPreviewStatus(blocked);
       return;
     }
-    setPreviewStatus('loading');
+    // A quiet reload keeps the current body until the new one is ready.
+    if (!quiet || !previewDocRef.current) setPreviewStatus('loading');
     const start = performance.now();
     const outcome = await requestPreviewOpen(viewId, async () => {
       if (generation !== previewGenRef.current) return null;

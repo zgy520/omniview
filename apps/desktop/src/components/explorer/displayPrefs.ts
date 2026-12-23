@@ -17,12 +17,15 @@ export interface ExplorerDisplayPrefs {
 export interface ExplorerLayoutPrefs {
   previewWidthPct: number;
   previewHidden: boolean;
+  /** EXP-35: keep the folder on screen current without being asked. */
+  autoRefresh: boolean;
 }
 
 export const PREVIEW_WIDTH = { min: 26, max: 75, default: 60 } as const;
 export const DEFAULT_LAYOUT_PREFS: ExplorerLayoutPrefs = {
   previewWidthPct: PREVIEW_WIDTH.default,
   previewHidden: false,
+  autoRefresh: true,
 };
 
 export function clampPreviewWidth(pct: number): number {
@@ -81,6 +84,7 @@ export function parseDisplayPrefsStore(raw: unknown): DisplayPrefsStore {
       previewWidthPct: typeof width === 'number' && Number.isFinite(width)
         ? clampPreviewWidth(width) : PREVIEW_WIDTH.default,
       previewHidden: value.layout?.previewHidden === true,
+      autoRefresh: value.layout?.autoRefresh !== false,
     },
   };
 }

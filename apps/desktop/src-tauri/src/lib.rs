@@ -1,6 +1,7 @@
 mod boot_trace;
 mod collation;
 mod commands;
+mod dir_watch;
 mod dpapi;
 mod explorer_preview;
 mod host;
@@ -133,6 +134,7 @@ pub fn run() {
                     commands::snapshot::release_snapshot(&state);
                 } else {
                     let state = window.state::<AppState>();
+                    state.directory_watches.release_window(window.label());
                     let (demand, docs, workspace) = {
                         let mut reg = state
                             .window_registry
@@ -305,6 +307,7 @@ pub fn run() {
                 window_registry: Mutex::new(WindowRegistry::new()),
                 handoff_payloads: Mutex::new(HashMap::new()),
                 explorer_preview,
+                directory_watches: Arc::default(),
             });
             boot_trace::mark("state");
             main_window::present_main_window(&handle);
@@ -367,6 +370,9 @@ pub fn run() {
             commands::system::open_external_url,
             commands::system::reveal_in_file_manager,
             commands::system::explorer_copy_system_path,
+            commands::system::explorer_watch_directory,
+            commands::system::explorer_unwatch_directory,
+            commands::system::explorer_pasted_location,
             commands::system::open_with_default_app,
             commands::system::window_minimize,
             commands::system::window_toggle_maximize,

@@ -1638,7 +1638,6 @@
     "search_cancelled": "停止済み",
     "search_stop": "停止",
     "search_more": "さらに表示（残り {count}）",
-    "directory_changed": "フォルダーが変更され、更新しました",
     "pref_scope": "設定範囲",
     "pref_scope_global": "全体",
     "pref_scope_directory": "このフォルダー",

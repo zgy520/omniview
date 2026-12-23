@@ -470,6 +470,26 @@ export const explorer = [
     },
   },
   {
+    name: 'directory-live-update', checks: ['EXP-35:1'],
+    async run(ui, app) {
+      const dir = await library(ui, app);
+      await ui.item('chapter2.txt');
+      await ui.expect('preview is ready', `text(id('explorer-preview')).includes('Blue cedar')`);
+      await writeFile(join(dir, 'arrived.txt'), 'HELLO');
+      await ui.expect('a new file appears with no click or focus change', `!!row('arrived.txt') && row('chapter2.txt')?.ariaSelected==='true' && text(id('explorer-auto-refresh')).includes('Updated')`);
+      await writeFile(join(dir, 'chapter2.txt'), 'SECOND-PAGE\nGreen maple and more');
+      await ui.expect('the previewed file follows its content', `text(id('explorer-preview')).includes('Green maple')`, 8000);
+      await rename(join(dir, 'arrived.txt'), join(dir, 'renamed.txt'));
+      await ui.expect('a rename is shown', `!!row('renamed.txt') && !row('arrived.txt')`);
+      await ui.hit('explorer-auto-refresh');
+      await writeFile(join(dir, 'silent.txt'), 'X');
+      await sleep(900);
+      await ui.expect('switched off it stays still', `!row('silent.txt') && text(id('explorer-auto-refresh')).includes('off')`);
+      await ui.hit('explorer-refresh-now');
+      await ui.expect('refresh still works by hand', `!!row('silent.txt')`);
+    },
+  },
+  {
     name: 'directory-tab-return', checks: ['EXP-32:1','EXP-34:1'],
     async run(ui, app) {
       const dir = await library(ui, app);

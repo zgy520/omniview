@@ -54,6 +54,13 @@ export function formatSize(bytes: number | null, locale: string): string {
   return getUnitFormatter(locale, 'gigabyte').format(bytes / 1024 ** 3);
 }
 
+/** Local time of day for an epoch in milliseconds. */
+export function formatClock(epochMs: number, locale: string): string {
+  return getOrEvict(
+    dateFormatCache, `${locale}\0clock`, () => new Intl.DateTimeFormat(locale, { timeStyle: 'medium' }),
+  ).format(new Date(epochMs));
+}
+
 /** Formats Unix timestamp in **seconds** (matching `VfsEntry.modified_at`). */
 export function formatModified(epochSecs: number | null, locale: string): string {
   if (epochSecs === null) return '';

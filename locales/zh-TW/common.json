@@ -1638,7 +1638,6 @@
     "search_cancelled": "已停止",
     "search_stop": "停止",
     "search_more": "再顯示（還剩 {count}）",
-    "directory_changed": "目錄內容已變更，已重新整理",
     "pref_scope": "偏好範圍",
     "pref_scope_global": "全域",
     "pref_scope_directory": "此目錄",

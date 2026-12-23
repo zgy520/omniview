@@ -23,11 +23,15 @@ function pumpThumbnails() {
 }
 
 function GridThumbnail({ src, low, onError }: { src: string; low: boolean; onError: () => void }) {
-  const [admitted, setAdmitted] = useState(false);
+  // A refresh gives the same picture a new address. Keep the one already loaded and
+  // use the latest address only for a picture that is not on screen yet (EXP-35).
+  const [shown, setShown] = useState<string | null>(null);
+  const latest = useRef(src);
+  latest.current = src;
   const release = useRef<() => void>(() => {});
   useEffect(() => {
     let running = false;
-    const start = () => { running = true; setAdmitted(true); };
+    const start = () => { running = true; setShown(latest.current); };
     release.current = () => {
       waiting.delete(start);
       if (!running) return;
@@ -38,11 +42,15 @@ function GridThumbnail({ src, low, onError }: { src: string; low: boolean; onErr
     waiting.add(start);
     pumpThumbnails();
     return release.current;
-  }, [src]);
-  if (!admitted) return null;
-  return <img data-testid="explorer-thumb" src={src} alt="" decoding="async"
+  }, []);
+  if (!shown) return null;
+  return <img data-testid="explorer-thumb" src={shown} alt="" decoding="async"
     fetchPriority={low ? 'low' : 'auto'} onLoad={() => release.current()}
-    onError={() => { release.current(); onError(); }}
+    onError={() => {
+      if (shown !== latest.current) { setShown(latest.current); return; }
+      release.current();
+      onError();
+    }}
     className="max-h-full max-w-full rounded object-contain shadow-sm" />;
 }
 
@@ -121,7 +129,7 @@ export function ExplorerGridView({
             !item.attrs.unknown && !item.attrs.reparse && !item.is_link &&
             THUMB_EXTS.has(ext);
           const thumbIdx = item.item_index ?? index;
-          const thumbKey = `${meta?.snapshot_id ?? 0}:${thumbIdx}:${item.name}:${item.size_bytes ?? ''}:${item.modified_at ?? ''}`;
+          const thumbKey = `${meta?.uri ?? ''}:${item.name}:${item.size_bytes ?? ''}:${item.modified_at ?? ''}`;
           const showThumb = thumbable && meta && !thumbFailed.has(thumbKey);
           const subLabel = item.attrs.cloud_placeholder
             ? t('explorer.cloud_placeholder')

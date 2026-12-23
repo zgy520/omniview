@@ -251,6 +251,88 @@ pub(crate) fn copy_system_path_to_clipboard(uri_raw: &str) -> Result<(), AppErro
     write_text_to_clipboard(&text)
 }
 
+/// EXP-36 "paste path and go": reads the clipboard inside the shell and returns
+/// only the canonical URI. `None` when it holds no existing absolute path.
+pub(crate) fn pasted_location() -> Result<Option<String>, AppError> {
+    match read_text_from_clipboard() {
+        Some(text) => resolve_pasted_location(&text),
+        None => Ok(None),
+    }
+}
+
+pub(crate) fn resolve_pasted_location(text: &str) -> Result<Option<String>, AppError> {
+    let Some(line) = text.lines().map(str::trim).find(|line| !line.is_empty()) else {
+        return Ok(None);
+    };
+    let line = line.trim_matches('"').trim();
+    let path = if line.starts_with("file://") {
+        match ResourceUri::parse(line).and_then(|uri| uri_to_local_path(&uri)) {
+            Ok(path) => path,
+            Err(_) => return Ok(None),
+        }
+    } else {
+        PathBuf::from(line)
+    };
+    // `C:name` and `\name` depend on hidden per-process state, so they are not paths here.
+    if !path.is_absolute() {
+        return Ok(None);
+    }
+    if path.is_dir() {
+        let uri = uri_from_local_path(&path)?.canonical_directory()?;
+        return Ok(Some(uri.as_str().to_string()));
+    }
+    if path.is_file() {
+        return Ok(Some(uri_from_local_path(&path)?.as_str().to_string()));
+    }
+    Ok(None)
+}
+
+fn read_text_from_clipboard() -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::c_void;
+        const CF_UNICODETEXT: u32 = 13;
+        #[link(name = "user32")]
+        extern "system" {
+            fn OpenClipboard(hwnd: *mut c_void) -> i32;
+            fn CloseClipboard() -> i32;
+            fn GetClipboardData(format: u32) -> *mut c_void;
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GlobalLock(hmem: *mut c_void) -> *mut c_void;
+            fn GlobalUnlock(hmem: *mut c_void) -> i32;
+            fn GlobalSize(hmem: *mut c_void) -> usize;
+        }
+        // SAFETY: the clipboard owns the block; it is read only while the clipboard
+        // is open and locked, and never beyond the size the system reports.
+        unsafe {
+            if OpenClipboard(std::ptr::null_mut()) == 0 {
+                return None;
+            }
+            let hmem = GetClipboardData(CF_UNICODETEXT);
+            let mut text = None;
+            if !hmem.is_null() {
+                let src = GlobalLock(hmem) as *const u16;
+                if !src.is_null() {
+                    // A path is short; never copy a large clipboard text for this.
+                    let len = (GlobalSize(hmem) / 2).min(33_000);
+                    let units = std::slice::from_raw_parts(src, len);
+                    let end = units.iter().position(|&unit| unit == 0).unwrap_or(len);
+                    text = Some(String::from_utf16_lossy(&units[..end]));
+                    GlobalUnlock(hmem);
+                }
+            }
+            CloseClipboard();
+            text
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
+    }
+}
+
 fn write_text_to_clipboard(text: &str) -> Result<(), AppError> {
     #[cfg(target_os = "windows")]
     {
@@ -581,6 +663,32 @@ pub(crate) fn resolve_launch_uri() -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pasted_paths_become_uris_only_when_absolute_and_present() {
+        let dir = std::env::temp_dir().join(format!("omniview_paste_{} a", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("R&D 50%.txt");
+        std::fs::write(&file, "x").unwrap();
+        let resolve = |text: String| super::resolve_pasted_location(&text).unwrap();
+        let folder = resolve(format!("\r\n  \"{}\"  \r\nsecond line", dir.display())).unwrap();
+        assert!(folder.starts_with("file:///") && folder.ends_with('/'));
+        let opened = resolve(file.display().to_string()).unwrap();
+        assert!(opened.starts_with(&folder) && !opened.ends_with('/'));
+        assert_eq!(resolve(opened.clone()), Some(opened));
+        for text in [
+            "",
+            "notes.txt",
+            "..\\up",
+            "C:relative",
+            "\\rooted",
+            "https://a.b/c",
+        ] {
+            assert_eq!(resolve(text.to_string()), None, "{text}");
+        }
+        assert_eq!(resolve(dir.join("gone").display().to_string()), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     use super::{
         is_allowed_webview_url, resolve_default_open_target, resolve_reveal_target,
         validate_external_url, ExternalUriQueue, RevealTarget,

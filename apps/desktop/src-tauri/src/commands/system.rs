@@ -2,11 +2,11 @@ use crate::main_window::{build_window, WindowKind};
 use crate::picker_trace::PickerTrace;
 use crate::shell::{
     copy_system_path_to_clipboard, launch_external_url, launch_open_with_default_app,
-    launch_reveal_in_file_manager,
+    launch_reveal_in_file_manager, pasted_location,
 };
 use crate::state::{
-    release_shell_resources, spawn_engine, AppState, EVENT_HANDOFF_COMMITTED, MAIN_WINDOW_LABEL,
-    SNAPSHOT_OVERLAY_LABEL,
+    release_shell_resources, spawn_engine, AppState, EVENT_DIRECTORY_CHANGED,
+    EVENT_HANDOFF_COMMITTED, MAIN_WINDOW_LABEL, SNAPSHOT_OVERLAY_LABEL,
 };
 use crate::tray::{self, TrayLabels};
 use crate::window_registry::{AggregatedDemand, PendingHandoff};
@@ -213,6 +213,34 @@ pub(crate) struct ExplorerCopySystemPathArgs {
 impl ExplorerCopySystemPathArgs {
     pub const COMMAND: &'static str = "explorer_copy_system_path";
 }
+
+#[cfg(feature = "ipc-contract")]
+#[derive(Debug, Clone, serde::Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ExplorerWatchDirectoryArgs {
+    pub watch_id: String,
+    pub uri: String,
+}
+
+#[cfg(feature = "ipc-contract")]
+impl ExplorerWatchDirectoryArgs {
+    pub const COMMAND: &'static str = "explorer_watch_directory";
+}
+
+#[cfg(feature = "ipc-contract")]
+#[derive(Debug, Clone, serde::Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ExplorerUnwatchDirectoryArgs {
+    pub watch_id: String,
+}
+
+#[cfg(feature = "ipc-contract")]
+impl ExplorerUnwatchDirectoryArgs {
+    pub const COMMAND: &'static str = "explorer_unwatch_directory";
+}
+
+#[cfg(feature = "ipc-contract")]
+pub(crate) const EXPLORER_PASTED_LOCATION_COMMAND: &str = "explorer_pasted_location";
 
 #[cfg(feature = "ipc-contract")]
 #[derive(Debug, Clone, serde::Deserialize, ts_rs::TS)]
@@ -480,6 +508,44 @@ pub(crate) async fn reveal_in_file_manager(uri: String) -> Result<(), AppError> 
 #[tauri::command]
 pub(crate) async fn explorer_copy_system_path(uri: String) -> Result<(), AppError> {
     tauri::async_runtime::spawn_blocking(move || copy_system_path_to_clipboard(&uri))
+        .await
+        .map_err(|e| AppError::internal(format!("task join: {e}")))?
+}
+
+/// EXP-35: reports changes of the folder on screen to the calling window. `false`
+/// means the folder cannot be watched and the page should recheck it on a timer.
+#[tauri::command]
+pub(crate) async fn explorer_watch_directory(
+    window: tauri::Window,
+    state: State<'_, AppState>,
+    watch_id: String,
+    uri: String,
+) -> Result<bool, AppError> {
+    let watches = Arc::clone(&state.directory_watches);
+    tauri::async_runtime::spawn_blocking(move || {
+        let label = window.label().to_string();
+        let event_id = watch_id.clone();
+        watches.watch(&label, &watch_id, &uri, move || {
+            let _ = window.emit_to(window.label(), EVENT_DIRECTORY_CHANGED, event_id.as_str());
+        })
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("task join: {e}")))?
+}
+
+#[tauri::command]
+pub(crate) fn explorer_unwatch_directory(
+    window: tauri::Window,
+    state: State<'_, AppState>,
+    watch_id: String,
+) {
+    state.directory_watches.unwatch(window.label(), &watch_id);
+}
+
+/// EXP-36: the folder or file whose system path is on the clipboard, as a URI.
+#[tauri::command]
+pub(crate) async fn explorer_pasted_location() -> Result<Option<String>, AppError> {
+    tauri::async_runtime::spawn_blocking(pasted_location)
         .await
         .map_err(|e| AppError::internal(format!("task join: {e}")))?
 }

@@ -39,6 +39,14 @@ export class ExplorerWindowCache {
     this.notify();
   }
 
+  /** Swaps in rows of a newer snapshot at once, so a refresh never blanks the list. */
+  replace(chunks: ReadonlyMap<number, ExplorerItem[]>) {
+    this.chunks.clear();
+    for (const [index, items] of chunks) this.chunks.set(index, items);
+    this.order++;
+    this.notify();
+  }
+
   has(chunk: number) { return this.chunks.has(chunk); }
 
   itemAt = (index: number) =>

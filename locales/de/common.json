@@ -1638,7 +1638,6 @@
     "search_cancelled": "Gestoppt",
     "search_stop": "Stopp",
     "search_more": "Mehr zeigen ({count} übrig)",
-    "directory_changed": "Ordner geändert; aktualisiert",
     "pref_scope": "Einstellungsbereich",
     "pref_scope_global": "Global",
     "pref_scope_directory": "Dieser Ordner",

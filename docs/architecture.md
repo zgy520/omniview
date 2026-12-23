@@ -671,6 +671,8 @@ pub struct AppError {
 | 窗口 | `window_close()` | 真正退出：清理临时目录、注销全局热键、销毁截图遮罩、关闭全部贴图、关闭主窗口 |
 | 托盘 | `tray_set_labels({ tooltip, open, snapshot, quit })` / `tray_destroy()` | 开启托盘驻留后按需创建/更新托盘图标文案；关闭驻留时调用 `tray_destroy` 销毁图标 |
 | 文件入口 | `pick_file_uri()` / `pick_file_uris()` / `take_launch_file_uri()` / `open_external_url(url)` / `reveal_in_file_manager(uri)` / `open_with_default_app(uri)` | 原生选择器与启动参数一律转成 `ResourceUri` 返回；外部链接仅放行 `http`/`https`/`mailto`；“用默认程序打开”拒绝可执行文件 |
+| 目录监听 | `explorer_watch_directory({watchId, uri}) -> bool` / `explorer_unwatch_directory({watchId})` | 监听调用窗口正在显示的文件夹（单层，仅本地固定磁盘，每窗口至多 8 个）。`false` 表示不可监听，由前端定时复核。窗口销毁或退出时全部释放 |
+| 粘贴路径 | `explorer_pasted_location() -> string \| null` | 壳内读取剪贴板首行，绝对且存在的系统路径转为规范 URI（目录带末尾 `/`）；其余返回 `null`，裸路径不出壳 |
 | 启动/代理 | `take_launch_file_uris()` / `remote_image_allow_host` / `remote_image_revoke_doc` | 冷启动消费全部多选参数 URI；Markdown 远程图按 `(doc_id, host)` 登记/撤销白名单（走 `/remote-img` WinHTTP 代理） |
 | 截图 | `trigger_system_snapshot()` | 冻结桌面并打开遮罩窗口 `snapshot-overlay`，遮罩铺满被冻结的区域 |
 | 截图 | `take_pending_screen_snapshot() -> bytes` | 取走待处理的冻结帧（格式见下），取后即释放 |
@@ -728,6 +730,7 @@ pub struct AppError {
 | :--- | :--- | :--- |
 | `omniview://close-requested` | 壳 → 主窗口 | 系统要求关闭主窗口（Alt+F4、任务栏）。由前端决定隐藏到托盘还是退出 |
 | `omniview://quit-requested` | 壳 → 主窗口 | 托盘“退出”。前端保存阅读状态后调用 `window_close`；2 秒内未完成则壳层直接退出 |
+| `omniview://directory-changed` | 壳 → 登记监听的窗口 | 载荷为 `watchId`。连续改动合并约 400 ms，仅提示有变化，内容由前端重新读取快照取得 |
 | `omniview://screen-snapshot-ready` | 壳 → 遮罩窗口 | 新的冻结帧已就绪，载荷为递增序号 |
 | `omniview://snapshot-scroll-progress` | 壳 → 遮罩窗口 | `ScrollProgress = {state, manual, width, height, revision}`；`state` 为 `paused / running / at_end / full`，`revision` 在一次会话内递增。 |
 

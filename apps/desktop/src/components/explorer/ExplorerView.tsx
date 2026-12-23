@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { flushSync } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type {
   ExplorerItem,
@@ -8,6 +9,7 @@ import type {
   ExplorerSortKey,
 } from '../../generated/core';
 import { docClient } from '../../services/docClient';
+import { useDirectoryAutoRefresh } from './useDirectoryAutoRefresh';
 import { useExplorerPreview } from './useExplorerPreview';
 import { explorerClient } from '../../services/explorerClient';
 import { nextEngineRequestId } from '../../services/transport';
@@ -35,7 +37,7 @@ import {
   summarizeSelection,
   type ExplorerContextActionId,
 } from './contextActions';
-import { formatSize } from './formatters';
+import { formatClock, formatSize } from './formatters';
 import { ExplorerColumnsView } from './ExplorerColumnsView';
 import { ExplorerFilterBar } from './ExplorerFilterBar';
 import { GRID_CARD_WIDTH } from './ExplorerGridView';
@@ -61,6 +63,7 @@ import {
   IconFolderFilled,
   IconFolderOpen,
   IconInfo,
+  IconRefresh,
   IconSearch,
   IconSplitPane,
   IconStar,
@@ -228,7 +231,15 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const [composing, setComposing] = useState(false);
   const recursiveRef = useRef(false);
   const refreshCoalescerRef = useRef(new RefreshCoalescer());
-  const [dirChangedNotice, setDirChangedNotice] = useState(false);
+  // EXP-35: when the list last changed by itself or by a manual refresh.
+  const [updatedAt, setUpdatedAt] = useState<number | null>(null);
+  const [autoRefresh, setAutoRefresh] = useState(true);
+  const autoRefreshRef = useRef(autoRefresh);
+  autoRefreshRef.current = autoRefresh;
+  const liveSnapshotRef = useRef(0);
+  const refreshAgainRef = useRef(false);
+  const previewReloadTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(previewReloadTimer.current), []);
   const [slowCheck, setSlowCheck] = useState(false);
   // EXP-20 display preference scope (global vs this directory).
   const [prefScope, setPrefScope] = useState<'global' | 'directory'>('global');
@@ -269,6 +280,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   previewWidthRef.current = previewWidthPct;
   // EXP-34: files visited through links in the pane, most recent last.
   const [previewTrail, setPreviewTrail] = useState<ExplorerItem[]>([]);
+  const previewTrailRef = useRef(previewTrail);
+  previewTrailRef.current = previewTrail;
   const [viewOptionsOpen, setViewOptionsOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [draggingResizer, setDraggingResizer] = useState<'sidebar' | 'preview' | null>(null);
@@ -862,46 +875,141 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     setSelection(next);
   }, []);
 
-  /** EXP-06: rescan in place after a detected change (or manual
-   *  refresh), preserving sort/filter/selection/focus by position key. */
+  /** Reloads the previewed file after it changed on disk. Waits for the writes to
+   *  settle, and never pulls a page away while the user is inside it. */
+  const syncPreviewWithDisk = useCallback(async () => {
+    const item = previewItemRef.current;
+    const snapshotId = snapshotIdRef.current;
+    if (!item || previewTrailRef.current.length > 0) return;
+    if (item.uri && item.kind === 'file' && !sameDirectoryUri(parentOfFileUri(item.uri) ?? '', uri)) return;
+    const found = await explorerClient.snapshotResolve(snapshotId, item.name).catch(() => null);
+    if (!found || snapshotId !== snapshotIdRef.current || previewItemRef.current !== item) return;
+    if (!found.item) {
+      if (!pinnedPreviewRef.current) schedulePreview(null);
+      return;
+    }
+    if (found.item.size_bytes === item.size_bytes && found.item.modified_at === item.modified_at) return;
+    const fresh = { ...found.item, uri: item.uri };
+    const generation = generationRef.current;
+    const reload = () => {
+      if (generation !== generationRef.current || previewItemRef.current !== item) return;
+      const pane = contentRef.current?.querySelector('[data-explorer-preview]');
+      if (pane?.contains(document.activeElement)) {
+        previewReloadTimer.current = setTimeout(reload, 2000);
+        return;
+      }
+      previewGenerationRef.current = JSON.stringify([fresh.uri, fresh.name, fresh.size_bytes, fresh.modified_at]);
+      if (fresh.kind === 'file') void openPreview(fresh, false, true);
+      else setPreviewItem(fresh);
+    };
+    clearTimeout(previewReloadTimer.current);
+    previewReloadTimer.current = setTimeout(reload, 1000);
+  }, [openPreview, schedulePreview, setPreviewItem, uri]);
+
+  /** EXP-06/35: rescan and swap the rows in one step. The old list stays on screen
+   *  and usable until the new one is ready; order, filter, selection, focus and the
+   *  first visible row are kept by name, never by row number. */
   const refreshPreservingScene = useCallback(async () => {
     const generation = generationRef.current;
     const requestId = nextEngineRequestId();
     requestIdRef.current = requestId;
+    const { sortKey, sortDesc, filterQuery, filterKind, showHidden } = stateRef.current;
+    const view = { sortKey, sortDesc, filterQuery, filterKind, showHidden };
+    const requests = inflightRef.current;
     let nextMeta: ExplorerSnapshotMeta;
     try {
       ({ meta: nextMeta } = await explorerClient.snapshotOpen({
         uri,
-        viewId: `${viewId}\n${uri}`,
+        // The engine drops the previous snapshot of the same view id. Alternate it,
+        // so scrolling still works while the new one is being read.
+        viewId: `${viewId}\n${uri}\nlive${(liveSnapshotRef.current ^= 1)}`,
         generation,
         requestId,
         locale,
-        sortKey: stateRef.current.sortKey,
-        sortDesc: stateRef.current.sortDesc,
-        filterQuery: stateRef.current.filterQuery,
-        filterKind: stateRef.current.filterKind,
-        showHidden: stateRef.current.showHidden,
+        ...view,
       }));
     } finally {
       if (requestIdRef.current === requestId) requestIdRef.current = 0;
     }
-    if (generation !== generationRef.current) {
-      void explorerClient.snapshotClose(nextMeta.snapshot_id).catch(() => {});
+    const nextId = nextMeta.snapshot_id;
+    const discard = () => { void explorerClient.snapshotClose(nextId).catch(() => {}); };
+    const isCurrent = () => generation === generationRef.current && requests === inflightRef.current;
+    if (generation !== generationRef.current) return discard();
+
+    const mode = columnStateRef.current.viewMode === 'grid' ? 'grid' : 'list';
+    const { gridCols, gridRowHeight } = gridLayout.current;
+    const cols = mode === 'grid' ? gridCols : 1;
+    const height = mode === 'grid' ? gridRowHeight : rowHeightRef.current;
+    const locate = (name: string | null) => name === null
+      ? Promise.resolve(null)
+      : explorerClient.snapshotLocate(nextId, name, view).then((found) => found.index, () => null);
+    const offset = cache.offsets[mode];
+    const topRow = Math.floor(offset / height);
+    let shift = 0;
+    // At the very top, stay there: new files that sort first should appear.
+    for (let step = 0; offset > 0 && step < 8; step += 1) {
+      const index = topRow * cols + step;
+      const at = await locate(itemAt(index)?.name ?? null);
+      if (at === null) continue;
+      shift = (Math.floor(at / cols) - Math.floor(index / cols)) * height;
+      break;
+    }
+    const [focusAt, anchorAt] = await Promise.all([
+      locate(focusKeyRef.current), locate(stateRef.current.selection.anchorKey),
+    ]);
+    const firstRow = Math.max(0, Math.floor((offset + shift) / height) - 12);
+    const lastRow = Math.ceil((offset + shift + (scrollRef.current?.clientHeight || 560)) / height) + 12;
+    const chunks = new Map<number, ExplorerItem[]>();
+    let total = nextMeta.view_total ?? nextMeta.total_known;
+    let order = nextMeta.sort_state ?? 'stable';
+    const lastChunk = Math.floor(Math.max(0, Math.min(total, (lastRow + 1) * cols) - 1) / EXPLORER_WINDOW_CHUNK);
+    const firstChunk = Math.min(lastChunk, Math.floor((firstRow * cols) / EXPLORER_WINDOW_CHUNK));
+    try {
+      for (let chunk = firstChunk; chunk <= lastChunk; chunk += 1) {
+        const page = await explorerClient.snapshotWindow(
+          nextId, chunk * EXPLORER_WINDOW_CHUNK, EXPLORER_WINDOW_CHUNK, view,
+        );
+        chunks.set(chunk, page.items);
+        total = page.view_total ?? page.total_known;
+        order = page.sort_state ?? 'stable';
+      }
+    } catch (error) {
+      discard();
+      throw error;
+    }
+    // A sort, filter or navigation meanwhile started its own read of the folder.
+    if (!isCurrent()) {
+      discard();
+      if (generation === generationRef.current) refreshAgainRef.current = true;
       return;
     }
-    snapshotIdRef.current = nextMeta.snapshot_id;
-    const nextSelection = { ...stateRef.current.selection, sizes: undefined };
-    stateRef.current.selection = nextSelection;
-    setSelection(nextSelection);
-    setMeta(nextMeta);
-    setSortState(nextMeta.sort_state ?? 'stable');
-    await restoreFocusByKey(
-      focusKeyRef.current,
-      stateRef.current.sortKey,
-      stateRef.current.sortDesc,
-    );
+    const previousId = snapshotIdRef.current;
+    const focus = Math.max(0, Math.min(total - 1, focusAt ?? stateRef.current.focusIndex));
+    flushSync(() => {
+      snapshotIdRef.current = nextId;
+      inflightRef.current = new Map();
+      // The user may have scrolled on while this was reading.
+      cache.offsets[mode] = Math.max(0, cache.offsets[mode] + shift);
+      const nextSelection = { ...stateRef.current.selection, sizes: undefined };
+      stateRef.current = { ...stateRef.current, viewTotal: total, focusIndex: focus, selection: nextSelection };
+      setSelection(nextSelection);
+      setMeta(nextMeta);
+      setViewTotal(total);
+      setSortState(order);
+      setFocusIndex(focus);
+      cache.replace(chunks);
+    });
+    if (focusAt === null) focusKeyRef.current = itemAt(focus)?.name ?? null;
+    anchorIndexRef.current = anchorAt ?? focus;
+    if (previousId && previousId !== nextId) void explorerClient.snapshotClose(previousId).catch(() => {});
+    if (visitRef.current?.isCurrent()) {
+      clearLoadedFiles(viewId);
+      for (const items of chunks.values()) registerLoadedFiles(viewId, uri, items);
+    }
+    setUpdatedAt(Date.now());
     await reconcileVisibleSelection();
-  }, [uri, viewId, locale, restoreFocusByKey, reconcileVisibleSelection]);
+    await syncPreviewWithDisk();
+  }, [cache, itemAt, uri, viewId, locale, reconcileVisibleSelection, syncPreviewWithDisk]);
 
   const load = useCallback(async () => {
     // External activation (locate/return-to-source/open) of a different
@@ -911,7 +1019,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     clearLoadedFiles(viewId);
     setError(false);
     setBudgetNotice(false);
-    setDirChangedNotice(false);
+    setUpdatedAt(null);
     setSlowCheck(false);
     if (requestIdRef.current) void explorerClient.cancel(requestIdRef.current).catch(() => {});
     const cached = peekExplorerSession(viewId, uri);
@@ -989,7 +1097,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       const generation = generationRef.current;
       await refreshCoalescerRef.current
         .run(async () => {
-          loadLocations(true);
+          if (event.source !== 'event' && event.source !== 'poll') loadLocations(true);
           // A disk that has to spin up is slow, not gone. Say so and keep the
           // list; only an actual answer may take it down (EXP-33).
           const slow = setTimeout(() => {
@@ -1004,9 +1112,13 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           setSlowCheck(false);
           if (!check.valid) {
             withdraw();
-          } else if (check.changed) {
-            await refreshPreservingScene();
-            setDirChangedNotice(true);
+          } else if (autoRefreshRef.current && (check.changed || event.source === 'event' || event.source === 'visibility')) {
+            // The folder's own time does not move when a file inside only grows, so a
+            // notification, or a return after nothing was watched, always rescans.
+            do {
+              refreshAgainRef.current = false;
+              await refreshPreservingScene();
+            } while (refreshAgainRef.current && generation === generationRef.current);
           }
         })
         .catch(() => {
@@ -1017,6 +1129,11 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   );
   const changeHintRef = useRef(handleDirectoryChangeHint);
   changeHintRef.current = handleDirectoryChangeHint;
+  useDirectoryAutoRefresh(
+    uri,
+    autoRefresh && !loading && !skeleton && !error && meta !== null,
+    (source) => changeHintRef.current({ uri, source }),
+  );
 
   /** Refresh: revalidate authorization, rescan preserving the scene;
    *  a directory that vanished falls back to the error state. Bursts
@@ -1032,7 +1149,6 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       });
       if (generation !== generationRef.current) return;
       setError(false);
-      setDirChangedNotice(false);
     } catch {
       if (generation === generationRef.current) withdraw();
     }
@@ -1125,6 +1241,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         prefsStoreRef.current = store;
         const { prefs, scope } = resolveDisplayPrefs(store, uri);
         setPrefScope(scope);
+        autoRefreshRef.current = store.layout.autoRefresh;
+        setAutoRefresh(store.layout.autoRefresh);
         // A tab that already has a layout keeps it; a new one starts from the saved one.
         if (!initialScene) {
           setPreviewWidthPct(store.layout.previewWidthPct);
@@ -1172,9 +1290,14 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const saveLayoutPrefs = useCallback(() => {
     const current = prefsStoreRef.current;
     if (!current) return;
-    const layout = { previewWidthPct: previewWidthRef.current, previewHidden: previewHiddenRef.current };
+    const layout = {
+      previewWidthPct: previewWidthRef.current,
+      previewHidden: previewHiddenRef.current,
+      autoRefresh: autoRefreshRef.current,
+    };
     if (layout.previewWidthPct === current.layout.previewWidthPct &&
-        layout.previewHidden === current.layout.previewHidden) return;
+        layout.previewHidden === current.layout.previewHidden &&
+        layout.autoRefresh === current.layout.autoRefresh) return;
     const next = { ...current, layout };
     prefsStoreRef.current = next;
     void systemClient.prefsSet(DISPLAY_PREFS_KEY, next).catch(() => {});
@@ -2559,14 +2682,6 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             {t('explorer.recheck_slow')}
           </div>
         )}
-        {dirChangedNotice && (
-          <div role="status" data-testid="explorer-dir-changed" className="flex items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-muted)]">
-            <span>{t('explorer.directory_changed')}</span>
-            <button type="button" onClick={() => setDirChangedNotice(false)} className="ov-btn-ghost h-6 px-2">
-              {t('entitlement.close')}
-            </button>
-          </div>
-        )}
         {budgetNotice && (
           <div role="status" className="border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-muted)]">
             {t('explorer.selection_budget')}
@@ -2794,6 +2909,33 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             </span>
           </div>
           <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              data-testid="explorer-refresh-now"
+              title={`${t('explorer.refresh')} (F5)`}
+              aria-label={t('explorer.refresh')}
+              onClick={() => void refresh()}
+              className="ov-btn-ghost h-5 w-5 px-0 text-[var(--ov-muted)] hover:text-[var(--ov-fg)]"
+            >
+              <IconRefresh size={11} />
+            </button>
+            <button
+              type="button"
+              aria-pressed={autoRefresh}
+              data-testid="explorer-auto-refresh"
+              onClick={() => {
+                autoRefreshRef.current = !autoRefresh;
+                setAutoRefresh(!autoRefresh);
+                saveLayoutPrefs();
+                if (!autoRefresh) void refresh();
+              }}
+              className={`ov-btn-ghost ov-num h-5 px-2 text-[11px] ${
+                autoRefresh ? 'text-[var(--ov-fg)]' : 'text-[var(--ov-muted)]'
+              }`}
+            >
+              {t(autoRefresh ? 'explorer.auto_refresh_on' : 'explorer.auto_refresh_off')}
+              {updatedAt !== null && ` · ${t('explorer.auto_refresh_updated', { time: formatClock(updatedAt, locale) })}`}
+            </button>
             {onOpenInSplit && (
               <button
                 type="button"

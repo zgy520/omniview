@@ -842,7 +842,7 @@ describe('EXP-19 directory changes', () => {
     fireEvent(window, new Event('focus'));
     fireEvent(window, new Event('focus'));
     fireEvent(window, new Event('focus'));
-    expect(await screen.findByTestId('explorer-dir-changed')).toBeTruthy();
+    await vi.waitFor(() => expect(screen.getByTestId('explorer-auto-refresh')).toHaveTextContent('Updated'));
     // Burst coalesced: at most one rescan plus one queued follow-up.
     expect(openSpy.mock.calls.length - opensBefore).toBeLessThanOrEqual(2);
     const selected = screen

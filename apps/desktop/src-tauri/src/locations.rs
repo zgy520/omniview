@@ -360,6 +360,28 @@ pub(crate) fn known_locations() -> Vec<KnownLocation> {
     out
 }
 
+/// Whether `path` sits on a fixed local drive (EXP-35 change notifications).
+pub(crate) fn is_on_fixed_drive(path: &std::path::Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        let Some(Component::Prefix(prefix)) = path.components().next() else {
+            return false;
+        };
+        match prefix.kind() {
+            Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
+                win::drive_type(&format!("{}:\\", char::from(letter))) == win::DRIVE_FIXED
+            }
+            _ => false,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 pub(crate) fn volumes() -> Vec<VolumeInfo> {
     let mut out = Vec::new();
     #[cfg(windows)]

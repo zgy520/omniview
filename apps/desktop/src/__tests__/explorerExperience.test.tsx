@@ -177,6 +177,98 @@ describe('EXP-34 preview pane', () => {
   });
 });
 
+describe('EXP-35 live folder', () => {
+  let notify: (id: string) => void;
+  let watched: string[];
+  beforeEach(() => {
+    watched = [];
+    notify = () => {};
+    vi.spyOn(systemClient, 'onDirectoryChanged').mockImplementation(async (handler) => {
+      notify = handler;
+      return () => { notify = () => {}; };
+    });
+    vi.spyOn(systemClient, 'watchDirectory').mockImplementation(async (id) => { watched.push(id); return true; });
+    vi.spyOn(systemClient, 'unwatchDirectory').mockImplementation(async (id) => {
+      watched = watched.filter((entry) => entry !== id);
+    });
+    vi.spyOn(explorerClient, 'snapshotClose').mockResolvedValue(undefined);
+  });
+  const change = async () => { await act(async () => { notify(watched[0]); }); };
+
+  it('shows a new file without any focus change, keeping selection and place', async () => {
+    disk['file:///D:/x/'] = Array.from({ length: 100 }, (_, i) => file(`f${String(i).padStart(3, '0')}.txt`));
+    await mount();
+    const list = screen.getByTestId('explorer-list');
+    await act(async () => { fireEvent.scroll(list, { target: { scrollTop: 32 * 40 + 5 } }); });
+    fireEvent.click(row('f045.txt'));
+    disk['file:///D:/x/'] = [file('a-new.txt'), ...disk['file:///D:/x/']];
+    await change();
+    await waitFor(() => expect(screen.getByTestId('explorer-auto-refresh')).toHaveTextContent('Updated'));
+    expect(screen.getByText(/of 101/)).toBeTruthy();
+    // One row came in above, so the same rows are now one row further down.
+    expect(list.scrollTop).toBe(32 * 41 + 5);
+    expect(selectedNames()).toEqual(['f045.txt']);
+    expect(row('f045.txt').dataset.focused).toBe('true');
+  });
+
+  it('never blanks the list while the folder is being read again', async () => {
+    await mount();
+    scanDelay = 60;
+    disk['file:///D:/x/'] = [file('a.txt'), file('z.txt')];
+    await change();
+    await sleep(20);
+    expect(screen.getAllByTestId('explorer-item')).toHaveLength(3);
+    await waitFor(() => expect(row('z.txt')).toBeTruthy());
+    expect(screen.getAllByTestId('explorer-item')).toHaveLength(2);
+  });
+
+  it('watches only the folder on screen and releases it', async () => {
+    disk['file:///D:/y/'] = [file('y.txt')];
+    const { go, unmount } = await mount();
+    expect(watched).toHaveLength(1);
+    const first = watched[0];
+    await go('file:///D:/y/');
+    expect(watched).toHaveLength(1);
+    expect(watched[0]).not.toBe(first);
+    unmount();
+    await sleep(0);
+    expect(watched).toHaveLength(0);
+  });
+
+  it('can be switched off, and says so', async () => {
+    await mount();
+    fireEvent.click(screen.getByTestId('explorer-auto-refresh'));
+    await sleep(0);
+    expect(watched).toHaveLength(0);
+    expect(screen.getByTestId('explorer-auto-refresh')).toHaveTextContent('off');
+    expect(saved.at(-1)).toMatchObject({ layout: { autoRefresh: false } });
+    const scans = vi.mocked(explorerClient.snapshotOpen).mock.calls.length;
+    vi.mocked(explorerClient.snapshotRevalidate).mockResolvedValue({ valid: true, changed: true, volume_generation: 0 });
+    fireEvent(window, new Event('focus'));
+    await sleep(30);
+    expect(vi.mocked(explorerClient.snapshotOpen).mock.calls.length).toBe(scans);
+    disk['file:///D:/x/'] = [file('later.txt')];
+    fireEvent.click(screen.getByTestId('explorer-refresh-now'));
+    await waitFor(() => expect(row('later.txt')).toBeTruthy());
+  });
+
+  it('reloads the previewed file once its writes settle, and drops it when it is deleted', async () => {
+    const opened = vi.mocked(docClient.docOpen);
+    await mount();
+    fireEvent.click(row('a.txt'));
+    await waitFor(() => expect(opened).toHaveBeenCalledTimes(1));
+    disk['file:///D:/x/'] = [{ ...file('a.txt'), size_bytes: 9, modified_at: 9 }, file('b.txt')];
+    await change();
+    await sleep(300);
+    expect(opened).toHaveBeenCalledTimes(1);
+    await sleep(900);
+    expect(opened).toHaveBeenCalledTimes(2);
+    disk['file:///D:/x/'] = [file('b.txt')];
+    await change();
+    await waitFor(() => expect(screen.queryByTestId('explorer-preview')).toBeNull());
+  });
+});
+
 describe('EXP-33 defects found in daily use', () => {
   it('a saved order survives a scan that finishes after the preference is read', async () => {
     scanDelay = 30;
@@ -232,15 +324,15 @@ describe('EXP-33 defects found in daily use', () => {
     await waitFor(() => expect(selectedNames()).toEqual(['c.txt']));
   });
 
-  it('the changed notice belongs to the folder it was about', async () => {
+  it('the update time belongs to the folder it was about', async () => {
     disk['file:///D:/y/'] = [file('y.txt')];
     const { go } = await mount();
     vi.mocked(explorerClient.snapshotRevalidate).mockResolvedValue({ valid: true, changed: true, volume_generation: 0 });
     fireEvent(window, new Event('focus'));
-    await screen.findByTestId('explorer-dir-changed');
+    await waitFor(() => expect(screen.getByTestId('explorer-auto-refresh')).toHaveTextContent('Updated'));
     await go('file:///D:/y/');
-    expect(screen.getByText('y.txt')).toBeTruthy();
-    expect(screen.queryByTestId('explorer-dir-changed')).toBeNull();
+    expect(row('y.txt')).toBeTruthy();
+    expect(screen.getByTestId('explorer-auto-refresh')).not.toHaveTextContent('Updated');
   });
 
   it('a filter drops rows it hides from the selection and brings them back when cleared', async () => {
