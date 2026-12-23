@@ -2514,13 +2514,16 @@ describe('layout guard: viewers keep over-long real-world content inside the win
         view_total: 2, sort_state: 'stable', sort_key: 'name', sort_desc: false,
       },
     });
+    const longItem = {
+      name: LONG_FILE, uri: 'file:///D:/x/long.png', kind: 'file' as const, is_link: false,
+      size_bytes: 123456789, modified_at: 1700000000, attrs, item_index: 0,
+    };
+    vi.spyOn(explorerClient, 'snapshotLocate').mockResolvedValue({ index: 0, view_total: 2, sort_state: 'stable' });
+    vi.spyOn(explorerClient, 'snapshotResolve').mockResolvedValue({ found: true, item: longItem });
     vi.spyOn(explorerClient, 'snapshotWindow').mockResolvedValue({
       snapshot_id: 9, offset: 0, total_known: 2, view_total: 2, status: 'complete', sort_state: 'stable',
       items: [
-        {
-          name: LONG_FILE, uri: 'file:///D:/x/long.png', kind: 'file', is_link: false,
-          size_bytes: 123456789, modified_at: 1700000000, attrs, item_index: 0,
-        },
+        longItem,
         {
           name: `sub-${LONG_FILE}`, uri: 'file:///D:/x/sub/', kind: 'directory', is_link: true,
           size_bytes: null, modified_at: null, attrs, item_index: 1,
@@ -2558,6 +2561,11 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       await screen.findByTestId('explorer-preview');
       fireEvent.scroll(screen.getByTestId('explorer-list'), { target: { scrollTop: 32 } });
       expect(screen.getAllByTestId('explorer-item')[0]).toHaveAttribute('aria-selected', 'true');
+      fireEvent.click(screen.getByTestId('explorer-refresh-now'));
+      await waitFor(() => expect(explorerClient.snapshotOpen).toHaveBeenCalledWith(
+        expect.objectContaining({ viewId: expect.stringContaining(`dir-guard-${locale}-${dir}\nfile:///D:/${longDir}/\nlive9`) }),
+      ));
+      expect(screen.getAllByTestId('explorer-item')[0]).toHaveTextContent(LONG_FILE);
       assertNoLayoutViolations();
 
       fireEvent.click(screen.getByTestId('explorer-view-columns'));

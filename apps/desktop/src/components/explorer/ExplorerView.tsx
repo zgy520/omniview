@@ -9,6 +9,7 @@ import type {
   ExplorerSortKey,
 } from '../../generated/core';
 import { docClient } from '../../services/docClient';
+import { isAppError } from '../../utils/appError';
 import { pickMatch, prefixQuery, TypeJump } from './typeJump';
 import { useDirectoryAutoRefresh } from './useDirectoryAutoRefresh';
 import { useExplorerTree } from './useExplorerTree';
@@ -248,7 +249,6 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const [autoRefresh, setAutoRefresh] = useState(true);
   const autoRefreshRef = useRef(autoRefresh);
   autoRefreshRef.current = autoRefresh;
-  const refreshAgainRef = useRef(false);
   const previewReloadTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(previewReloadTimer.current), []);
   const [slowCheck, setSlowCheck] = useState(false);
@@ -636,6 +636,11 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
 
   const withdraw = useCallback(() => {
     // Authorization lost: names come down immediately, cache dropped.
+    generationRef.current += 1;
+    inflightRef.current = new Map();
+    beforeFilterRef.current = null;
+    setContextMenu(null);
+    setPropertiesItem(null);
     clearTree();
     resetPreview();
     clearLoadedFiles(viewId);
@@ -968,11 +973,13 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
    *  first visible row are kept by name, never by row number. */
   const refreshPreservingScene = useCallback(async () => {
     const generation = generationRef.current;
+    const previousId = snapshotIdRef.current;
+    const isCurrent = () => generation === generationRef.current && previousId === snapshotIdRef.current;
+    if (!previousId) return;
     const requestId = nextEngineRequestId();
     requestIdRef.current = requestId;
     const { sortKey, sortDesc, filterQuery, filterKind, showHidden } = stateRef.current;
     const view = { sortKey, sortDesc, filterQuery, filterKind, showHidden };
-    const requests = inflightRef.current;
     let nextMeta: ExplorerSnapshotMeta;
     try {
       ({ meta: nextMeta } = await explorerClient.snapshotOpen({
@@ -984,95 +991,111 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         locale,
         ...view,
       }));
+    } catch (error) {
+      if (!isCurrent()) return;
+      if (isAppError(error) && (error.code === 'PERMISSION_DENIED' || error.code === 'FILE_NOT_FOUND')) {
+        withdraw();
+        return;
+      }
+      throw error;
     } finally {
       if (requestIdRef.current === requestId) requestIdRef.current = 0;
     }
     const nextId = nextMeta.snapshot_id;
     const discard = () => { void explorerClient.snapshotClose(nextId).catch(() => {}); };
-    const isCurrent = () => generation === generationRef.current && requests === inflightRef.current;
-    if (generation !== generationRef.current) return discard();
 
-    const mode = columnStateRef.current.viewMode === 'grid' ? 'grid' : 'list';
-    const { gridCols, gridRowHeight } = gridLayout.current;
-    const cols = mode === 'grid' ? gridCols : 1;
-    const height = mode === 'grid' ? gridRowHeight : rowHeightRef.current;
-    const locate = (name: string | null) => name === null
-      ? Promise.resolve(null)
-      : explorerClient.snapshotLocate(nextId, name, view).then((found) => found.index, () => null);
-    const offset = cache.offsets[mode];
-    const topRow = Math.floor(offset / height);
-    let shift = 0;
-    // At the very top, stay there: new files that sort first should appear.
-    for (let step = 0; offset > 0 && step < 8; step += 1) {
-      const index = topRow * cols + step;
-      const at = await locate(itemAt(index)?.name ?? null);
-      if (at === null) continue;
-      shift = (Math.floor(at / cols) - Math.floor(index / cols)) * height;
-      break;
-    }
-    const [focusAt, anchorAt] = await Promise.all([
-      locate(focusKeyRef.current), locate(stateRef.current.selection.anchorKey),
-    ]);
-    const firstRow = Math.max(0, Math.floor((offset + shift) / height) - 12);
-    const lastRow = Math.ceil((offset + shift + (scrollRef.current?.clientHeight || 560)) / height) + 12;
-    const chunks = new Map<number, ExplorerItem[]>();
-    let total = nextMeta.view_total ?? nextMeta.total_known;
-    let order = nextMeta.sort_state ?? 'stable';
-    const lastChunk = Math.floor(Math.max(0, Math.min(total, (lastRow + 1) * cols) - 1) / EXPLORER_WINDOW_CHUNK);
-    const firstChunk = Math.min(lastChunk, Math.floor((firstRow * cols) / EXPLORER_WINDOW_CHUNK));
-    try {
-      for (let chunk = firstChunk; chunk <= lastChunk; chunk += 1) {
-        const page = await explorerClient.snapshotWindow(
-          nextId, chunk * EXPLORER_WINDOW_CHUNK, EXPLORER_WINDOW_CHUNK, view,
-        );
-        chunks.set(chunk, page.items);
-        total = page.view_total ?? page.total_known;
-        order = page.sort_state ?? 'stable';
+    // Reuse the completed scan if the user changes the view while pages are in flight.
+    while (isCurrent()) {
+      const requests = inflightRef.current;
+      const { sortKey, sortDesc, filterQuery, filterKind, showHidden, selection, focusIndex } = stateRef.current;
+      const view = { sortKey, sortDesc, filterQuery, filterKind, showHidden };
+      const focusKey = focusKeyRef.current;
+      const mode = columnStateRef.current.viewMode === 'grid' ? 'grid' : 'list';
+      const cols = mode === 'grid' ? gridLayout.current.gridCols : 1;
+      const height = mode === 'grid' ? gridLayout.current.gridRowHeight : rowHeightRef.current;
+      const viewport = scrollRef.current?.clientHeight || 560;
+      const offset = cache.offsets[mode];
+      const topRow = Math.floor(offset / height);
+      const unchanged = () => isCurrent() && requests === inflightRef.current &&
+        focusKey === focusKeyRef.current && selection.keys === stateRef.current.selection.keys &&
+        focusIndex === stateRef.current.focusIndex && offset === cache.offsets[mode] &&
+        viewport === (scrollRef.current?.clientHeight || 560) &&
+        (mode === 'grid' ? columnStateRef.current.viewMode === 'grid' &&
+          cols === gridLayout.current.gridCols && height === gridLayout.current.gridRowHeight
+          : columnStateRef.current.viewMode !== 'grid' && height === rowHeightRef.current);
+      let total = nextMeta.view_total ?? nextMeta.total_known;
+      const locate = async (name: string | null) => {
+        if (name === null) return null;
+        const found = await explorerClient.snapshotLocate(nextId, name, view);
+        total = found.view_total;
+        return found.index;
+      };
+      let shift = 0;
+      let focusAt: number | null;
+      let anchorAt: number | null;
+      let staged: Awaited<ReturnType<typeof readChunks>>;
+      try {
+        // At the very top, stay there so new files that sort first appear.
+        for (let step = 0; offset > 0 && step < 8 && unchanged(); step += 1) {
+          const index = topRow * cols + step;
+          const at = await locate(itemAt(index)?.name ?? null);
+          if (at === null) continue;
+          shift = (Math.floor(at / cols) - Math.floor(index / cols)) * height;
+          break;
+        }
+        if (!unchanged()) continue;
+        [focusAt, anchorAt] = await Promise.all([locate(focusKey), locate(selection.anchorKey)]);
+        if (!unchanged()) continue;
+        const firstRow = Math.max(0, Math.floor((offset + shift) / height) - 12);
+        const lastRow = Math.ceil((offset + shift + viewport) / height) + 12;
+        const last = Math.max(0, Math.min(total, (lastRow + 1) * cols) - 1);
+        const positions = [last];
+        for (let i = firstRow * cols; i < last; i += EXPLORER_WINDOW_CHUNK) positions.push(i);
+        staged = await readChunks(nextId, view, positions);
+      } catch (error) {
+        discard();
+        if (isCurrent()) throw error;
+        return;
       }
-    } catch (error) {
-      discard();
-      throw error;
-    }
-    // A sort, filter or navigation meanwhile started its own read of the folder.
-    if (!isCurrent()) {
-      discard();
-      if (generation === generationRef.current) refreshAgainRef.current = true;
+      if (!unchanged()) continue;
+      const { items: chunks, order } = staged;
+      total = staged.total;
+      const focus = Math.max(0, Math.min(total - 1, focusAt ?? focusIndex));
+      flushSync(() => {
+        snapshotIdRef.current = nextId;
+        inflightRef.current = new Map();
+        cache.offsets[mode] = Math.max(0, offset + shift);
+        const nextSelection = { ...stateRef.current.selection, sizes: undefined };
+        stateRef.current = { ...stateRef.current, viewTotal: total, focusIndex: focus, selection: nextSelection };
+        setSelection(nextSelection);
+        setMeta(nextMeta);
+        setViewTotal(total);
+        setSortState(order);
+        setFocusIndex(focus);
+        cache.replace(chunks);
+      });
+      if (focusAt === null) focusKeyRef.current = itemAt(focus)?.name ?? null;
+      anchorIndexRef.current = anchorAt ?? focus;
+      if (previousId !== nextId) void explorerClient.snapshotClose(previousId).catch(() => {});
+      if (visitRef.current?.isCurrent()) {
+        clearLoadedFiles(viewId);
+        for (const items of chunks.values()) registerLoadedFiles(viewId, uri, items);
+      }
+      setUpdatedAt(Date.now());
+      refreshTreeNode(uri);
+      await reconcileVisibleSelection();
+      await syncPreviewWithDisk();
       return;
     }
-    const previousId = snapshotIdRef.current;
-    const focus = Math.max(0, Math.min(total - 1, focusAt ?? stateRef.current.focusIndex));
-    flushSync(() => {
-      snapshotIdRef.current = nextId;
-      inflightRef.current = new Map();
-      // The user may have scrolled on while this was reading.
-      cache.offsets[mode] = Math.max(0, cache.offsets[mode] + shift);
-      const nextSelection = { ...stateRef.current.selection, sizes: undefined };
-      stateRef.current = { ...stateRef.current, viewTotal: total, focusIndex: focus, selection: nextSelection };
-      setSelection(nextSelection);
-      setMeta(nextMeta);
-      setViewTotal(total);
-      setSortState(order);
-      setFocusIndex(focus);
-      cache.replace(chunks);
-    });
-    if (focusAt === null) focusKeyRef.current = itemAt(focus)?.name ?? null;
-    anchorIndexRef.current = anchorAt ?? focus;
-    if (previousId && previousId !== nextId) void explorerClient.snapshotClose(previousId).catch(() => {});
-    if (visitRef.current?.isCurrent()) {
-      clearLoadedFiles(viewId);
-      for (const items of chunks.values()) registerLoadedFiles(viewId, uri, items);
-    }
-    setUpdatedAt(Date.now());
-    refreshTreeNode(uri);
-    await reconcileVisibleSelection();
-    await syncPreviewWithDisk();
-  }, [cache, itemAt, uri, viewId, locale, reconcileVisibleSelection, syncPreviewWithDisk, refreshTreeNode]);
+    discard();
+  }, [cache, itemAt, uri, viewId, locale, reconcileVisibleSelection, syncPreviewWithDisk, refreshTreeNode, readChunks, withdraw]);
 
   const load = useCallback(async () => {
     // External activation (locate/return-to-source/open) of a different
     // directory counts as a new navigation, still commit-on-success.
     beginLoad();
     const generation = ++generationRef.current;
+    refreshCoalescerRef.current = new RefreshCoalescer();
     clearLoadedFiles(viewId);
     setError(false);
     setBudgetNotice(false);
@@ -1126,7 +1149,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           if (generation !== generationRef.current) return;
         }
         if (restored) {
-          if (check.changed) void refreshPreservingScene().catch(() => {
+          if (check.changed) void refreshCoalescerRef.current.run(refreshPreservingScene, 0).catch(() => {
             if (generation === generationRef.current) withdraw();
           });
         } else {
@@ -1168,6 +1191,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       const generation = generationRef.current;
       await refreshCoalescerRef.current
         .run(async () => {
+          if (generation !== generationRef.current || !snapshotIdRef.current) return;
+          const source = snapshotIdRef.current;
           if (event.source !== 'event' && event.source !== 'poll') loadLocations(true);
           // A disk that has to spin up is slow, not gone. Say so and keep the
           // list; only an actual answer may take it down (EXP-33).
@@ -1181,15 +1206,13 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           ]).finally(() => clearTimeout(slow));
           if (generation !== generationRef.current) return;
           setSlowCheck(false);
+          if (source !== snapshotIdRef.current) return;
           if (!check.valid) {
             withdraw();
           } else if (autoRefreshRef.current && (check.changed || event.source === 'event' || event.source === 'visibility')) {
             // The folder's own time does not move when a file inside only grows, so a
             // notification, or a return after nothing was watched, always rescans.
-            do {
-              refreshAgainRef.current = false;
-              await refreshPreservingScene();
-            } while (refreshAgainRef.current && generation === generationRef.current);
+            await refreshPreservingScene();
           }
         })
         .catch(() => {
@@ -1213,12 +1236,13 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     const generation = generationRef.current;
     try {
       await refreshCoalescerRef.current.run(async () => {
+        if (generation !== generationRef.current || !snapshotIdRef.current) return;
         loadLocations(true);
         await fetchAuthorization();
         if (generation !== generationRef.current) return;
         await refreshPreservingScene();
       });
-      if (generation !== generationRef.current) return;
+      if (generation !== generationRef.current || !snapshotIdRef.current) return;
       setError(false);
     } catch {
       if (generation === generationRef.current) withdraw();
@@ -1417,29 +1441,34 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         }
         const { sortKey, sortDesc, filterQuery, filterKind, showHidden } = stateRef.current;
         const snapshotId = snapshotIdRef.current;
+        let requests = inflightRef.current;
+        let selected = stateRef.current.selection.keys;
+        const current = () => snapshotId === snapshotIdRef.current && requests === inflightRef.current &&
+          locateDoneSeqRef.current === locateSeq && selected === stateRef.current.selection.keys;
         // Keep the user's filter when the file is inside it; drop it only to show the file.
         let located = await explorerClient.snapshotLocate(snapshotId, locateKey, {
           sortKey, sortDesc, filterQuery, filterKind, showHidden,
         });
+        if (!current()) return;
         if (located.index === null && (filterQuery || filterKind !== 'all')) {
           applyFilter('', 'all');
+          requests = inflightRef.current;
+          selected = stateRef.current.selection.keys;
           located = await explorerClient.snapshotLocate(snapshotId, locateKey, {
             sortKey, sortDesc, filterQuery: '', filterKind: 'all', showHidden,
           });
         }
-        if (located.index === null) return;
+        if (!current() || located.index === null) return;
+        await fetchChunk(Math.floor(located.index / EXPLORER_WINDOW_CHUNK));
+        if (!current()) return;
+        const item = itemAt(located.index);
+        if (item?.name !== locateKey) return;
         setFocusIndex(located.index);
         anchorIndexRef.current = located.index;
         focusKeyRef.current = locateKey;
-        const requests = inflightRef.current;
-        await fetchChunk(Math.floor(located.index / EXPLORER_WINDOW_CHUNK));
-        if (requests !== inflightRef.current || locateDoneSeqRef.current !== locateSeq) return;
         scrollToIndex(located.index);
-        const item = itemAt(located.index);
-        if (item?.name === locateKey) {
-          applySelection(selectSingle(stateRef.current.selection, locateKey), item);
-          schedulePreview(item);
-        }
+        applySelection(selectSingle(stateRef.current.selection, locateKey), item);
+        schedulePreview(item);
         scrollRef.current?.focus();
       } catch {
         /* locate is best-effort; the directory itself is open */

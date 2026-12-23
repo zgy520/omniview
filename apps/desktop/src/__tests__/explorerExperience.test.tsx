@@ -221,6 +221,78 @@ describe('EXP-35 live folder', () => {
   });
   const change = async () => { await act(async () => { notify(watched[0]); }); };
 
+  async function pauseRefreshWindow() {
+    const read = vi.mocked(explorerClient.snapshotWindow).getMockImplementation()!;
+    let release!: () => void;
+    vi.mocked(explorerClient.snapshotWindow).mockImplementationOnce(async (...args) => {
+      const page = await read(...args);
+      await new Promise<void>((resolve) => { release = resolve; });
+      return page;
+    });
+    fireEvent.click(screen.getByTestId('explorer-refresh-now'));
+    await waitFor(() => expect(release).toBeTypeOf('function'));
+    return () => act(async () => release());
+  }
+
+  it('EXP-43 reanchors a pending refresh to the latest viewport and selection', async () => {
+    const items = Array.from({ length: 650 }, (_, i) => file(`f${i}.txt`));
+    disk['file:///D:/x/'] = items;
+    await mount();
+    fireEvent.click(row('f1.txt'));
+    disk['file:///D:/x/'] = [file('new.txt'), ...items];
+    const release = await pauseRefreshWindow();
+    const list = screen.getByTestId('explorer-list');
+    fireEvent.scroll(list, { target: { scrollTop: 32 * 410 + 3 } });
+    await waitFor(() => expect(row('f415.txt')).toBeTruthy());
+    fireEvent.click(row('f415.txt'));
+    await release();
+    await waitFor(() => expect(screen.getByText(/of 651/)).toBeVisible());
+    expect(list.scrollTop).toBe(32 * 411 + 3);
+    expect(row('f415.txt').dataset.focused).toBe('true');
+    expect(selectedNames()).toEqual(['f415.txt']);
+  });
+
+  it('EXP-43 uses a filter applied during a manual refresh without losing the refresh', async () => {
+    await mount();
+    disk['file:///D:/x/'] = [file('b.txt'), file('bb.txt'), file('c.txt')];
+    const release = await pauseRefreshWindow();
+    fireEvent.change(screen.getByTestId('explorer-filter-input'), { target: { value: 'b' } });
+    await waitFor(() => expect(screen.getAllByTestId('explorer-item')).toHaveLength(1));
+    await release();
+    await waitFor(() => expect(row('bb.txt')).toBeTruthy());
+    expect(screen.getAllByTestId('explorer-item')).toHaveLength(2);
+    expect(row('c.txt')).toBeUndefined();
+    expect(explorerClient.snapshotOpen).toHaveBeenCalledTimes(2);
+  });
+
+  it('EXP-43 immediately withdraws the folder when a refresh confirms revocation', async () => {
+    await mount();
+    fireEvent.contextMenu(row('a.txt'));
+    expect(screen.getByTestId('explorer-context-menu')).toBeVisible();
+    vi.mocked(explorerClient.snapshotOpen).mockRejectedValueOnce({
+      code: 'PERMISSION_DENIED', params: {}, recoverable: false,
+    });
+    await act(async () => { fireEvent.click(screen.getByTestId('explorer-refresh-now')); });
+    expect(screen.queryByTestId('explorer-context-menu')).toBeNull();
+    expect(screen.queryByTestId('explorer-list')).toBeNull();
+    expect(screen.getByText('Retry')).toBeVisible();
+    expect(explorerClient.snapshotClose).toHaveBeenCalledWith(100);
+  });
+
+  it('EXP-43 a delayed refresh cannot block or replace the next directory', async () => {
+    const { go } = await mount();
+    const release = await pauseRefreshWindow();
+    disk['file:///D:/y/'] = [file('other.txt')];
+    await go('file:///D:/y/');
+    disk['file:///D:/y/'] = [file('updated.txt')];
+    fireEvent.click(screen.getByTestId('explorer-refresh-now'));
+    await waitFor(() => expect(row('updated.txt')).toBeTruthy());
+    await release();
+    expect(row('updated.txt')).toBeVisible();
+    expect(row('a.txt')).toBeUndefined();
+    expect(explorerClient.snapshotClose).toHaveBeenCalledWith(101);
+  });
+
   it('shows a new file without any focus change, keeping selection and place', async () => {
     disk['file:///D:/x/'] = Array.from({ length: 100 }, (_, i) => file(`f${String(i).padStart(3, '0')}.txt`));
     await mount();
