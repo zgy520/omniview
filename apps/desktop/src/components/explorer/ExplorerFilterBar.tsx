@@ -1,6 +1,9 @@
-import type { KeyboardEvent as ReactKeyboardEvent, RefObject } from 'react';
+import { useId, useLayoutEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type { ExplorerFilterKind, ExplorerSnapshotMeta } from '../../generated/core';
+import { trapModalFocusKeyDown } from '../../utils/focusTrap';
+import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 import { IconClose, IconFilter, IconSearch } from '../Icons';
 import {
   correctionFor,
@@ -19,6 +22,7 @@ export interface ExplorerFilterBarProps {
   filterActive: boolean;
   recursive: boolean;
   advancedOpen: boolean;
+  onCloseAdvanced: () => void;
   onToggleAdvanced: () => void;
   condSizeOp: string;
   condSizeValue: string;
@@ -61,6 +65,7 @@ export function ExplorerFilterBar({
   filterActive,
   recursive,
   advancedOpen,
+  onCloseAdvanced,
   onToggleAdvanced,
   condSizeOp,
   condSizeValue,
@@ -85,6 +90,44 @@ export function ExplorerFilterBar({
   onSetFilterQuery,
 }: ExplorerFilterBarProps) {
   const { t } = useTranslation('common');
+  const panelId = useId();
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const trigger = triggerRef.current;
+    const panel = panelRef.current;
+    if (!advancedOpen || !trigger || !panel) return;
+    // The preview has its own toolbar stacking context. Anchor outside both toolbars.
+    const position = () => {
+      const rect = trigger.getBoundingClientRect();
+      const edge = 8;
+      const rtl = getComputedStyle(trigger).direction === 'rtl';
+      const end = rtl ? window.innerWidth - rect.left : rect.right;
+      const start = Math.max(edge, Math.min(end - panel.offsetWidth, window.innerWidth - panel.offsetWidth - edge));
+      const below = window.innerHeight - rect.bottom - edge - 4;
+      const above = rect.top - edge - 4;
+      const up = below < panel.scrollHeight && above > below;
+      panel.style.insetInlineStart = `${start}px`;
+      panel.style.maxBlockSize = `${Math.max(0, up ? above : below)}px`;
+      panel.style.insetBlockStart = `${up ? rect.top - 4 - panel.offsetHeight : rect.bottom + 4}px`;
+    };
+    position();
+    panel.querySelector<HTMLButtonElement>('button[aria-pressed=true]')?.focus({ preventScroll: true });
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(position);
+    observer?.observe(panel);
+    if (trigger.parentElement) observer?.observe(trigger.parentElement);
+    window.addEventListener('resize', position);
+    const unregister = registerDismissible(DISMISS_PRIORITY.POPOVER, () => {
+      onCloseAdvanced();
+      trigger.focus({ preventScroll: true });
+      return true;
+    });
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', position);
+      unregister();
+    };
+  }, [advancedOpen, onCloseAdvanced]);
   const hasSizeOrDateCondition = parsedFilter.conditions.some(
     (condition) => condition.key === 'size' || condition.key === 'modified',
   );
@@ -117,8 +160,11 @@ export function ExplorerFilterBar({
           </button>
         )}
         <button
+          ref={triggerRef}
           type="button"
           aria-label={t('explorer.advanced_filters')}
+          aria-haspopup="dialog"
+          aria-controls={advancedOpen ? panelId : undefined}
           title={t('explorer.advanced_filters')}
           aria-expanded={advancedOpen}
           data-testid="explorer-advanced-filter-btn"
@@ -132,11 +178,16 @@ export function ExplorerFilterBar({
         >
           <IconFilter size={13} />
         </button>
-        {advancedOpen && (
+        {advancedOpen && createPortal(
           <div
+            ref={panelRef}
+            id={panelId}
+            role="dialog"
+            aria-label={t('explorer.advanced_filters')}
             data-testid="explorer-condition-builder"
+            onKeyDown={(event) => trapModalFocusKeyDown(panelRef.current, event)}
             onPointerDown={(e) => e.stopPropagation()}
-            className="ov-popover absolute end-2 top-[calc(100%+4px)] z-40 flex max-h-[60vh] w-80 max-w-[calc(100%-1rem)] flex-col gap-2.5 overflow-auto rounded-xl p-3 text-xs"
+            className="ov-popover fixed z-50 flex w-80 max-w-[calc(100%-1rem)] flex-col gap-2.5 overflow-auto rounded-xl p-3 text-xs [&>*]:shrink-0"
           >
             <div className="ov-segmented flex-wrap" role="group" aria-label={t('explorer.kind')}>
               {FILTER_KINDS.map((kind) => (
@@ -236,7 +287,8 @@ export function ExplorerFilterBar({
             <p className="text-[11px] leading-snug text-[var(--ov-muted)]">
               {t('explorer.unknown_pending')}
             </p>
-          </div>
+          </div>,
+          document.body,
         )}
       </div>
 

@@ -2589,8 +2589,14 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       assertNoLayoutViolations();
 
       fireEvent.click(screen.getByTestId('explorer-advanced-filter-btn'));
-      await screen.findByTestId('explorer-condition-builder');
+      const filters = await screen.findByTestId('explorer-condition-builder');
+      expect(filters.parentElement).toBe(document.body);
+      expect(filters.contains(document.activeElement)).toBe(true);
+      fireEvent.pointerDown(filters);
+      expect(filters).toBeVisible();
       assertNoLayoutViolations();
+      fireEvent.pointerDown(document.body);
+      expect(filters).not.toBeInTheDocument();
 
       const rows = await screen.findAllByTestId('explorer-search-hit');
       fireEvent.contextMenu(rows[0], { clientX: 600, clientY: 500 });

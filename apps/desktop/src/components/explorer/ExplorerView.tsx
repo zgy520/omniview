@@ -296,6 +296,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   previewTrailRef.current = previewTrail;
   const [viewOptionsOpen, setViewOptionsOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const closeAdvanced = useCallback(() => setAdvancedOpen(false), []);
+  useLayoutEffect(closeAdvanced, [closeAdvanced, viewId, uri, isFocusedPane]);
   const [draggingResizer, setDraggingResizer] = useState<'sidebar' | 'preview' | null>(null);
   const sidebarUserToggledRef = useRef(initialScene?.sidebarUserToggled ?? false);
   const previewHiddenRef = useRef(false);
@@ -2024,13 +2026,6 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     });
   }, [viewOptionsOpen]);
   useEffect(() => {
-    if (!advancedOpen) return;
-    return registerDismissible(DISMISS_PRIORITY.POPOVER, () => {
-      setAdvancedOpen(false);
-      return true;
-    });
-  }, [advancedOpen]);
-  useEffect(() => {
     if (!contextMenu && !siblingMenu && !viewOptionsOpen && !advancedOpen) return;
     const onPointerDown = () => {
       setContextMenu(null);
@@ -2738,6 +2733,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           filterActive={filterActive}
           recursive={recursive}
           advancedOpen={advancedOpen}
+          onCloseAdvanced={closeAdvanced}
           onToggleAdvanced={() => {
             setViewOptionsOpen(false);
             setSiblingMenu(null);

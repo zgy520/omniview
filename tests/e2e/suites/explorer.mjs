@@ -280,7 +280,7 @@ export const explorer = [
     },
   },
   {
-    name: 'preview-formats', checks: ['EXP-08a:1','EXP-08a:3','EXP-08:1','EXP-22b:2'],
+    name: 'preview-formats', checks: ['EXP-08a:1','EXP-08a:3','EXP-08:1','EXP-22b:2','EXP-38:1'],
     async run(ui, app) {
       await library(ui,app);
       for (const [name, result] of [
@@ -294,6 +294,17 @@ export const explorer = [
         await ui.item(name);
         await ui.expect(`decoded preview: ${name}`, `active()===id('explorer-list') && !tab('${name}') && text(id('explorer-preview')).includes('${name}') && ${result}`, 8500);
         ui.metrics[`preview.${name}`] = Math.round(performance.now()-start);
+        await ui.hit('explorer-advanced-filter-btn');
+        await ui.expect(`filter controls above ${name}`, `(() => {
+          const panel = id('explorer-condition-builder');
+          return visible(panel) && all('button,input,select',panel).every(control => {
+            const r = control.getBoundingClientRect();
+            return control.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+          });
+        })()`);
+        await ui.click(`q('input',id('explorer-condition-builder'))`);
+        await ui.key('Escape');
+        await ui.expect('Escape returns to the filter button', `!id('explorer-condition-builder') && active()===id('explorer-advanced-filter-btn')`);
       }
       await ui.button('Close folder tab'); await ui.restart();
       await ui.expect('no preview persisted across restart', `visible(q('main h1')) && !id('recent-favorite-btn') && !q('[role=tab]')`);
