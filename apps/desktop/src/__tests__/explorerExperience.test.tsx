@@ -517,6 +517,51 @@ describe('EXP-37 search takes the list', () => {
     expect(explorerClient.searchStart).toHaveBeenCalledTimes(1);
   });
 
+  it('EXP-41 scopes counts, compare and Ctrl+A to the visible list and restores the folder selection', async () => {
+    const { container } = await mount({ onCompareSelected: vi.fn() });
+    const status = () => container.querySelector('.ov-statusbar');
+    fireEvent.click(row('a.txt'));
+    fireEvent.click(row('b.txt'), { ctrlKey: true });
+    expect(status()).toHaveTextContent('2 selected');
+    expect(screen.getByTestId('explorer-compare-selected')).toBeVisible();
+    await search();
+    expect(status()).toHaveTextContent('Showing 2 of 2');
+    expect(status()).toHaveTextContent('0 selected');
+    expect(screen.queryByTestId('explorer-compare-selected')).toBeNull();
+    fireEvent.click(screen.getAllByTestId('explorer-search-hit')[1]);
+    expect(status()).toHaveTextContent('1 selected');
+    expect(status()).toHaveTextContent('known size 1');
+    fireEvent.keyDown(screen.getByRole('listbox'), { key: 'a', ctrlKey: true });
+    await sleep(20);
+    expect(picked()).toBe(1);
+    fireEvent.click(screen.getByTestId('explorer-recursive-toggle'));
+    expect(status()).toHaveTextContent('Showing 3 of 3');
+    expect(selectedNames()).toEqual(['a.txt', 'b.txt']);
+    expect(status()).toHaveTextContent('2 selected');
+    expect(screen.getByTestId('explorer-compare-selected')).toBeVisible();
+  });
+
+  it('EXP-41 reports partial hits, unknown sizes and clears the old menu on a new query', async () => {
+    const { container } = await mount();
+    const folder = hit('data', 'file:///D:/x/sub/');
+    vi.mocked(explorerClient.searchStep).mockResolvedValueOnce({
+      search_id: 5, hits: [{ ...folder, item: { ...folder.item, kind: 'directory', size_bytes: null } }],
+      dirs_scanned: 2, examined: 9, matched: 1, skipped: 1, done: true, complete: false, cancelled: false,
+    });
+    const input = screen.getByTestId('explorer-filter-input');
+    fireEvent.change(input, { target: { value: 'data' } });
+    fireEvent.click(screen.getByTestId('explorer-recursive-toggle'));
+    fireEvent.contextMenu(await screen.findByTestId('explorer-search-hit'));
+    const status = container.querySelector('.ov-statusbar');
+    expect(status).toHaveTextContent('Incomplete');
+    expect(status).toHaveTextContent('1 unknown size');
+    expect(status).not.toHaveTextContent('known size 0');
+    expect(screen.getByTestId('explorer-context-menu')).toBeVisible();
+    fireEvent.change(input, { target: { value: 'new' } });
+    expect(screen.queryByTestId('explorer-context-menu')).toBeNull();
+    expect(status).toHaveTextContent('0 selected');
+  });
+
   it('withholds the columns view and opens a folder saved with it as a list', async () => {
     vi.mocked(systemClient.prefsGet).mockResolvedValue({
       global: { viewMode: 'columns', density: 'detailed', sortKey: 'name', sortDesc: false, showHidden: true }, perDirectory: {},

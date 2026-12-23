@@ -431,6 +431,9 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   searchingRef.current = searching;
   const searchHandle = useRef<ExplorerSearchHandle>(null);
   const searchSurfaceRef = useRef<HTMLDivElement | null>(null);
+  const [searchStatusTarget, setSearchStatusTarget] = useState<HTMLDivElement | null>(null);
+  const searchKey = searching ? JSON.stringify([uri, filterQuery, filterKind, showHidden]) : null;
+  useLayoutEffect(() => { setContextMenu(null); }, [searchKey]);
   const focusSurface = useCallback(() => (searchSurfaceRef.current ?? scrollRef.current)?.focus(), []);
   const parsedFilter = useMemo(() => parseFilterQuery(filterQuery), [filterQuery]);
 
@@ -1824,13 +1827,14 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   };
 
   const compareSelected = useCallback(async () => {
-    const names = [...stateRef.current.selection.keys];
+    const keys = stateRef.current.selection.keys;
+    const names = [...keys];
     const mode = compareModeFor(names);
     if (!mode || !onCompareSelected) return;
     const targets: CompareTarget[] = [];
     for (const name of names) {
       const itemUri = await resolveItemUri({ name } as ExplorerItem);
-      if (!itemUri) return;
+      if (!itemUri || searchingRef.current || keys !== stateRef.current.selection.keys) return;
       targets.push({ uri: itemUri, name });
     }
     onCompareSelected(mode, targets as [CompareTarget, CompareTarget]);
@@ -2096,6 +2100,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       }
       if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'a') {
         if (!onSurface) return false;
+        // Recursive results are single-select. Never mutate the hidden folder selection.
+        if (searchingRef.current) return true;
         void selectAllInView();
         return true;
       }
@@ -2706,7 +2712,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           }}
           previewHidden={previewHidden}
           onTogglePreview={togglePreviewHidden}
-          canCompareSelected={Boolean(onCompareSelected && selection.keys.size === 2)}
+          canCompareSelected={Boolean(!searching && onCompareSelected && selection.keys.size === 2)}
           onCompareSelected={() => void compareSelected()}
           meta={meta}
           addressOpen={addressOpen}
@@ -2753,7 +2759,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           condDateOp={condDateOp}
           condDateValue={condDateValue}
           parsedFilter={parsedFilter}
-          meta={meta}
+          meta={searching ? null : meta}
           viewTotal={viewTotal}
           onCompositionStart={() => {
             composingRef.current = true;
@@ -2811,7 +2817,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             </button>
           </div>
         )}
-        {meta?.status === 'truncated' && (
+        {!searching && meta?.status === 'truncated' && (
           <div role="status" className="flex items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-muted)]">
             <span>{t('explorer.truncated', { count: meta.total_known })}</span>
             {meta.can_continue && (
@@ -2821,7 +2827,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             )}
           </div>
         )}
-        {meta?.status === 'partial' && (
+        {!searching && meta?.status === 'partial' && (
           <div role="status" className="border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-muted)]">
             {t('explorer.partial', { count: meta.skipped })}
           </div>
@@ -2831,7 +2837,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             {t('explorer.recheck_slow')}
           </div>
         )}
-        {budgetNotice && (
+        {!searching && budgetNotice && (
           <div role="status" className="border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-muted)]">
             {t('explorer.selection_budget')}
           </div>
@@ -2854,9 +2860,10 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             {searching ? (
               <ExplorerSearchResults
                 // Not tied to the snapshot: a live update must not start the search over.
-                key={JSON.stringify([uri, filterQuery, filterKind, showHidden])}
+                key={searchKey}
                 handle={searchHandle}
                 surfaceRef={searchSurfaceRef}
+                statusTarget={searchStatusTarget}
                 locale={locale}
                 uri={uri}
                 query={filterQuery}
@@ -3047,24 +3054,28 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         </div>
 
         <div role="status" className="ov-statusbar flex-nowrap gap-2 text-[11px]">
-          <div className="flex min-w-0 items-center gap-2 overflow-hidden">
-            {meta && (
-              <span className="ov-num shrink-0">
-                {t('explorer.showing', { shown: viewTotal, total: meta.total_known })}
+          {searching ? (
+            <div ref={setSearchStatusTarget} className="flex min-w-0 items-center gap-2 overflow-hidden" />
+          ) : (
+            <div className="flex min-w-0 items-center gap-2 overflow-hidden">
+              {meta && (
+                <span className="ov-num shrink-0">
+                  {t('explorer.showing', { shown: viewTotal, total: meta.total_known })}
+                </span>
+              )}
+              <span className="ov-num truncate">
+                {t('explorer.selected_count', { count: selectionSummary.count })}
+                {selectionSummary.count > 0 &&
+                  ` · ${t('explorer.selected_known_size', {
+                    size: formatSize(selectionSummary.knownBytes, locale),
+                  })}`}
+                {selectionSummary.missingCount > 0 &&
+                  ` · ${t('explorer.selected_unknown_size', {
+                    count: selectionSummary.missingCount,
+                  })}`}
               </span>
-            )}
-            <span className="ov-num truncate">
-              {t('explorer.selected_count', { count: selectionSummary.count })}
-              {selectionSummary.count > 0 &&
-                ` · ${t('explorer.selected_known_size', {
-                  size: formatSize(selectionSummary.knownBytes, locale),
-                })}`}
-              {selectionSummary.missingCount > 0 &&
-                ` · ${t('explorer.selected_unknown_size', {
-                  count: selectionSummary.missingCount,
-                })}`}
-            </span>
-          </div>
+            </div>
+          )}
           <div className="flex shrink-0 items-center gap-1">
             <button
               type="button"
@@ -3154,7 +3165,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         contextMenu={contextMenu}
         onRunFolderAction={runFolderAction}
         selectedCount={searching ? 1 : selection.keys.size}
-        surfaceRef={scrollRef}
+        surfaceRef={searching ? searchSurfaceRef : scrollRef}
         onRunContextAction={(actionId, item) => void runContextAction(actionId, item)}
         propertiesItem={propertiesItem}
         onCloseProperties={() => setPropertiesItem(null)}

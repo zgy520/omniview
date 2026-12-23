@@ -2608,6 +2608,9 @@ describe('layout guard: viewers keep over-long real-world content inside the win
 
       const rows = await screen.findAllByTestId('explorer-search-hit');
       fireEvent.contextMenu(rows[0], { clientX: 600, clientY: 500 });
+      expect(rows[0]).toHaveAttribute('aria-selected', 'true');
+      expect(document.querySelector('.ov-statusbar')).toHaveTextContent('100');
+      assertNoLayoutViolations();
       const propBtn = await screen.findByTestId('explorer-context-properties');
       const menu = screen.getByTestId('explorer-context-menu');
       expect(menu.contains(document.activeElement)).toBe(true);

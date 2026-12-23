@@ -89,18 +89,22 @@ export const explorer = [
     },
   },
   {
-    name: 'directory-recursive-conditions', checks: ['EXP-17:1','EXP-07:1', 'EXP-27:1', 'EXP-37:1'],
+    name: 'directory-recursive-conditions', checks: ['EXP-17:1','EXP-07:1', 'EXP-27:1', 'EXP-37:1', 'EXP-41:1'],
     async run(ui, app) {
       await library(ui, app);
       await ui.hit('explorer-filter-input'); await ui.type('*.txt size:>1b');
       await ui.hit('explorer-recursive-toggle');
       await ui.expect('glob and size match both levels', `all('[data-testid=explorer-search-hit]').length===3 && text(id('explorer-search-results')).includes('buried-note.txt')`);
       await ui.expect('results have the room of the list', `!id('explorer-list') && id('explorer-search-results').clientHeight > innerHeight * .6`);
+      const status = `text(q('.ov-statusbar',id('explorer-view')))`;
+      await ui.expect('status uses all three hits including the nested file', `${status}.includes('Showing 3 of 3') && ${status}.includes('0 selected')`);
       await ui.hit('explorer-filter-input');
       await ui.key('ArrowDown'); await ui.key('ArrowDown');
       await ui.expect('arrow keys walk the results and preview them', `(() => { const at=all('[data-testid=explorer-search-hit]')[1]; return at.ariaSelected==='true' && text(id('explorer-preview')).includes(q('[title]',at).title); })()`);
+      await ui.expect('status follows the active result', `${status}.includes('1 selected')`);
       await ui.hit('explorer-advanced-filter-btn'); await ui.button('Images'); await ui.key('Escape');
       await ui.expect('type chip restricts the same query', `text(id('explorer-search-results')).includes('Complete') && !id('explorer-search-hit')`);
+      await ui.expect('a changed scope has no previous selection', `${status}.includes('Showing 0 of 0') && ${status}.includes('0 selected')`);
       await ui.hit('explorer-filter-input'); await ui.ctrl('a'); await ui.key('Backspace');
       await ui.expect('type-only search works', `text(id('explorer-search-hit')).includes('tile.png')`);
       await ui.key('Escape');

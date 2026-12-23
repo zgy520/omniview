@@ -1,6 +1,7 @@
 import {
   useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type Ref, type RefObject,
 } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type { ExplorerItem, ExplorerSearchHit } from '../../generated/core';
 import { FileTypeBadgeIcon, IconFolderFilled } from '../Icons';
@@ -20,6 +21,7 @@ export interface ExplorerSearchResultsProps extends ExplorerSearchScope {
   locale: string;
   handle: Ref<ExplorerSearchHandle>;
   surfaceRef: RefObject<HTMLDivElement | null>;
+  statusTarget: HTMLDivElement | null;
   onPreviewHit: (item: ExplorerItem) => void;
   onOpenHit: (hit: ExplorerSearchHit) => void;
   onHitContextMenu: (item: ExplorerItem, x: number, y: number) => void;
@@ -27,7 +29,7 @@ export interface ExplorerSearchResultsProps extends ExplorerSearchScope {
 
 /** Search results take the place of the list, so they get its room and its keys (EXP-37). */
 export function ExplorerSearchResults({
-  locale, handle, surfaceRef, onPreviewHit, onOpenHit, onHitContextMenu, ...scope
+  locale, handle, surfaceRef, statusTarget, onPreviewHit, onOpenHit, onHitContextMenu, ...scope
 }: ExplorerSearchResultsProps) {
   const { t } = useTranslation('common');
   const { hits, progress, stop } = useExplorerSearch(scope);
@@ -76,9 +78,26 @@ export function ExplorerSearchResults({
   const state = progress.cancelled ? 'search_cancelled'
     : !progress.done ? 'search_running'
     : progress.complete ? 'search_complete' : 'search_incomplete';
+  const selected = hits[active]?.item;
+  const counts = t('explorer.showing', { shown: Math.min(shown, hits.length), total: progress.matched });
+  const summary = progress.complete ? counts : `${counts} · ${t(`explorer.${state}`)}`;
 
   return (
     <div data-testid="explorer-search-results" className="flex min-h-0 min-w-0 flex-1 flex-col text-xs">
+      {/* Keep each search's progress and selection local, even in a split window. */}
+      {statusTarget && createPortal(
+        <>
+          <span className="ov-num min-w-0 truncate" title={summary} aria-live="off">{summary}</span>
+          <span className="ov-num min-w-0 truncate">
+            {t('explorer.selected_count', { count: selected ? 1 : 0 })}
+            {selected && ' · '}
+            {selected && (selected.size_bytes === null
+              ? t('explorer.selected_unknown_size', { count: 1 })
+              : t('explorer.selected_known_size', { size: formatSize(selected.size_bytes, locale) }))}
+          </span>
+        </>,
+        statusTarget,
+      )}
       <div role="status" className="flex min-w-0 shrink-0 items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-chrome)] px-3 py-1.5 text-[11px] text-[var(--ov-muted)]">
         <div className="flex min-w-0 flex-wrap items-center gap-x-2">
           <span className="min-w-0 truncate font-medium text-[var(--ov-fg)]">
