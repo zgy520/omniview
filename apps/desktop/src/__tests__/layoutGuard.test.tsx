@@ -2497,6 +2497,10 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     // List row + preview header both carry the (truncated) name.
     expect((await screen.findAllByText(LONG_FILE)).length).toBeGreaterThan(0);
     assertNoLayoutViolations();
+    vi.mocked(explorerClient.snapshotOpen).mockRejectedValueOnce(new Error('offline'));
+    fireEvent.click(await screen.findByTestId('explorer-tree-toggle-file:///D:/docs/'));
+    await screen.findByTestId('explorer-tree-retry');
+    assertNoLayoutViolations();
   });
 
   it('explorer: columns, grid, recursive, collection, properties, preview, RTL, and DE/FR stay inside the window', async () => {

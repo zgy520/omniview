@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { explorerClient } from '../../services/explorerClient';
+import { nextEngineRequestId } from '../../services/transport';
 import { isAncestorDirectoryUri, logicalChildUri, parentDirectoryUri, sameDirectoryUri } from './directoryUri';
 
 export interface ChildDirectory {
@@ -9,7 +10,8 @@ export interface ChildDirectory {
 
 export interface ExplorerTreeState {
   expanded: ReadonlySet<string>;
-  children: ReadonlyMap<string, ChildDirectory[]>;
+  // Missing while loading, null after a failed read. Only a complete empty listing means empty.
+  children: ReadonlyMap<string, ChildDirectory[] | null>;
 }
 
 /** Folders between a tree root and `uri`, the root first and `uri` itself left out. */
@@ -42,19 +44,19 @@ export function useExplorerTree(options: {
 }) {
   const { viewId, locale, uri, roots, ready, initial } = options;
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => initial?.expanded ?? new Set());
-  const [children, setChildren] = useState<ReadonlyMap<string, ChildDirectory[]>>(() => initial?.children ?? new Map());
-  const childrenRef = useRef(children);
-  childrenRef.current = children;
-  const sequence = useRef(0);
+  const [children, setChildren] = useState<ExplorerTreeState['children']>(() => initial?.children ?? new Map());
+  const expandedRef = useRef(expanded);
+  expandedRef.current = expanded;
+  const revealed = useRef(initial ? uri : null);
+  const pending = useRef(new Map<string, number>());
 
   /** Bounded child-directory listing for tree/siblings/completion. Uses a
    *  throwaway snapshot identity so it never replaces the view snapshot;
    *  child URIs are constructed from the canonical parent URI + encoded
    *  name (logical parent semantics), never from a bare OS path. */
-  const fetchChildDirs = useCallback(async (parentUri: string): Promise<ChildDirectory[]> => {
-    const seq = ++sequence.current;
+  const fetchChildDirs = useCallback(async (parentUri: string, requestId = nextEngineRequestId()): Promise<ChildDirectory[]> => {
     const { meta } = await explorerClient.snapshotOpen({
-      uri: parentUri, viewId: `tree-${viewId}-${seq}`, generation: seq, locale, foldersOnly: true,
+      uri: parentUri, viewId: `tree-${viewId}-${requestId}`, generation: requestId, requestId, locale, foldersOnly: true,
     });
     try {
       const window = await explorerClient.snapshotWindow(meta.snapshot_id, 0, 2000, { filterKind: 'folders' });
@@ -66,28 +68,75 @@ export function useExplorerTree(options: {
           if (resolved?.item?.uri) dirs.push({ name: item.name, uri: resolved.item.uri });
         } else dirs.push({ name: item.name, uri: logicalChildUri(parentUri, item.name) });
       }
+      if (!dirs.length && (window.status !== 'complete' || window.items.length)) {
+        throw new Error('tree_listing_incomplete');
+      }
       return dirs;
     } finally {
       void explorerClient.snapshotClose(meta.snapshot_id).catch(() => {});
     }
   }, [locale, viewId]);
 
-  const loadNode = useCallback(async (nodeUri: string) => {
-    if (childrenRef.current.has(nodeUri)) return;
-    const dirs = await fetchChildDirs(nodeUri).catch(() => []);
-    setChildren((previous) => new Map(previous).set(nodeUri, dirs));
-  }, [fetchChildDirs]);
+  const cancelNode = useCallback((node: string) => {
+    const id = pending.current.get(node);
+    if (id === undefined) return;
+    pending.current.delete(node);
+    void explorerClient.cancel(id).catch(() => {});
+  }, []);
+  const cancelAll = useCallback(() => {
+    for (const node of pending.current.keys()) cancelNode(node);
+  }, [cancelNode]);
+  useEffect(() => cancelAll, [cancelAll]);
 
-  const toggleTreeNode = useCallback((nodeUri: string) => {
-    setExpanded((previous) => {
-      const next = new Set(previous);
-      if (!next.delete(nodeUri)) next.add(nodeUri);
+  const collapse = useCallback((root: string) => {
+    const keep = (node: string) => node !== root && !isAncestorDirectoryUri(root, node);
+    for (const node of pending.current.keys()) if (!keep(node)) cancelNode(node);
+    setExpanded(previous => new Set([...previous].filter(keep)));
+    setChildren(previous => new Map([...previous].filter(([node]) => keep(node))));
+  }, [cancelNode]);
+
+  const loadNode = useCallback(async (nodeUri: string) => {
+    if (pending.current.has(nodeUri)) return;
+    const id = nextEngineRequestId();
+    pending.current.set(nodeUri, id);
+    const dirs = await fetchChildDirs(nodeUri, id).catch(() => null);
+    if (pending.current.get(nodeUri) !== id) return;
+    pending.current.delete(nodeUri);
+    // A deleted or unreadable subtree must not reappear from the tab cache.
+    const present = new Set(dirs?.map(dir => dir.uri));
+    for (const node of expandedRef.current) {
+      if (parentDirectoryUri(node) === nodeUri && !present.has(node)) collapse(node);
+    }
+    setChildren(previous => new Map(previous).set(nodeUri, dirs));
+  }, [fetchChildDirs, collapse]);
+
+  const refreshTreeNode = useCallback((nodeUri: string) => {
+    if (!expandedRef.current.has(nodeUri)) return;
+    cancelNode(nodeUri);
+    setChildren(previous => {
+      if (previous.get(nodeUri) !== null) return previous;
+      const next = new Map(previous);
+      next.delete(nodeUri);
       return next;
     });
     void loadNode(nodeUri);
-  }, [loadNode]);
+  }, [cancelNode, loadNode]);
 
-  const revealed = useRef(initial ? uri : null);
+  const toggleTreeNode = useCallback((nodeUri: string) => {
+    if (expandedRef.current.has(nodeUri)) {
+      collapse(nodeUri);
+    } else {
+      setExpanded(previous => new Set(previous).add(nodeUri));
+    }
+  }, [collapse]);
+
+  const clearTree = useCallback(() => {
+    cancelAll();
+    revealed.current = null;
+    setChildren(new Map());
+    setExpanded(new Set());
+  }, [cancelAll]);
+
   const rootKey = roots.join('\n');
   useEffect(() => {
     if (!ready || revealed.current === uri) return;
@@ -95,13 +144,18 @@ export function useExplorerTree(options: {
     if (path.length === 0) return;
     revealed.current = uri;
     setExpanded((previous) => new Set([...previous, ...path]));
-    void (async () => {
-      for (const node of path) {
-        if (revealed.current !== uri) return; // The user has moved on.
-        await loadNode(node);
-      }
-    })();
-  }, [ready, uri, rootKey, loadNode]);
+  }, [ready, uri, rootKey]);
 
-  return { expanded, children, fetchChildDirs, toggleTreeNode };
+  // Restore interrupted expansions on remount. Wait for a parent, not for unrelated drives.
+  useEffect(() => {
+    if (!ready) return;
+    for (const node of expanded) {
+      if (children.has(node)) continue;
+      const parent = parentDirectoryUri(node);
+      if (parent && expanded.has(parent) && !children.get(parent)) continue;
+      void loadNode(node);
+    }
+  }, [ready, expanded, children, loadNode]);
+
+  return { expanded, children, fetchChildDirs, toggleTreeNode, refreshTreeNode, clearTree };
 }

@@ -326,6 +326,62 @@ describe('EXP-36 moving around', () => {
     expect(tree).toHaveTextContent('other');
   });
 
+  it('EXP-40 retries a failed branch and refreshes only the expanded folder', async () => {
+    const uri = 'file:///D:/x/';
+    vi.mocked(explorerClient.locations).mockResolvedValue({
+      locations: [{ kind: 'documents', uri }], volumes: [], volume_generation: 0,
+    });
+    await mount();
+    const tree = screen.getByRole('navigation');
+    const toggle = screen.getByTestId(`explorer-tree-toggle-${uri}`);
+    vi.mocked(explorerClient.snapshotOpen).mockRejectedValueOnce(new Error('offline'));
+    fireEvent.click(toggle);
+    const retry = await screen.findByTestId('explorer-tree-retry');
+    expect(tree).not.toHaveTextContent('This folder is empty');
+    disk[uri] = [folder('old')];
+    fireEvent.click(retry);
+    await waitFor(() => expect(tree).toHaveTextContent('old'));
+    disk[uri] = [folder('new')];
+    fireEvent.click(screen.getByTestId('explorer-refresh-now'));
+    await waitFor(() => expect(tree).toHaveTextContent('new'));
+    expect(tree).not.toHaveTextContent('old');
+    expect(row('new')).toBeTruthy();
+    fireEvent.click(toggle);
+    disk[uri] = [];
+    fireEvent.click(toggle);
+    await waitFor(() => expect(tree).toHaveTextContent('This folder is empty'));
+    expect(vi.mocked(explorerClient.snapshotOpen).mock.calls.every(([args]) => args.uri === uri)).toBe(true);
+  });
+
+  it('EXP-40 ignores a late tree response after collapse and re-expansion', async () => {
+    const uri = 'file:///D:/x/';
+    vi.mocked(explorerClient.locations).mockResolvedValue({
+      locations: [{ kind: 'documents', uri }], volumes: [], volume_generation: 0,
+    });
+    const cancel = vi.spyOn(explorerClient, 'cancel').mockResolvedValue(undefined);
+    await mount();
+    const toggle = screen.getByTestId(`explorer-tree-toggle-${uri}`);
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    const open = vi.mocked(explorerClient.snapshotOpen).getMockImplementation()!;
+    vi.mocked(explorerClient.snapshotOpen).mockImplementationOnce(async args => {
+      const result = await open(args);
+      await pending;
+      return result;
+    });
+    disk[uri] = [folder('stale')];
+    fireEvent.click(toggle);
+    fireEvent.click(toggle);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    disk[uri] = [folder('fresh')];
+    fireEvent.click(toggle);
+    const tree = screen.getByRole('navigation');
+    await waitFor(() => expect(tree).toHaveTextContent('fresh'));
+    await act(async () => release());
+    expect(tree).not.toHaveTextContent('stale');
+    expect(tree).toHaveTextContent('fresh');
+  });
+
   it('typing goes to names, the same letter walks on, and nothing is filtered', async () => {
     disk['file:///D:/x/'] = ['alpha.txt', 'beta.txt', 'bravo.txt', 'gamma.txt'].map(file);
     vi.mocked(explorerClient.snapshotWindow).mockImplementation(async (id, offset, limit, options) => {

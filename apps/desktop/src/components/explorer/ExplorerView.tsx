@@ -317,7 +317,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     ...locations.locations.filter((location) => location.kind !== 'this_pc').map((location) => location.uri),
     ...locations.volumes.map((volume) => volume.uri),
   ], [locations]);
-  const { expanded: treeExpanded, children: treeChildren, fetchChildDirs, toggleTreeNode } = useExplorerTree({
+  const { expanded: treeExpanded, children: treeChildren, fetchChildDirs, toggleTreeNode, refreshTreeNode, clearTree } = useExplorerTree({
     viewId, locale, uri, roots: treeRoots, ready: !loading && !error, initial: initialScene?.tree,
   });
   useLayoutEffect(() => {
@@ -634,6 +634,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
 
   const withdraw = useCallback(() => {
     // Authorization lost: names come down immediately, cache dropped.
+    clearTree();
     resetPreview();
     clearLoadedFiles(viewId);
     setRecursive(false);
@@ -652,7 +653,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     setSkeleton(false);
     setError(true);
     setLoading(false);
-  }, [cache, resetPreview, viewId]);
+  }, [cache, clearTree, resetPreview, viewId]);
 
   /** Metadata follows the selection immediately. Only the settled item reads bytes. */
   const schedulePreview = useCallback(
@@ -1060,9 +1061,10 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       for (const items of chunks.values()) registerLoadedFiles(viewId, uri, items);
     }
     setUpdatedAt(Date.now());
+    refreshTreeNode(uri);
     await reconcileVisibleSelection();
     await syncPreviewWithDisk();
-  }, [cache, itemAt, uri, viewId, locale, reconcileVisibleSelection, syncPreviewWithDisk]);
+  }, [cache, itemAt, uri, viewId, locale, reconcileVisibleSelection, syncPreviewWithDisk, refreshTreeNode]);
 
   const load = useCallback(async () => {
     // External activation (locate/return-to-source/open) of a different
@@ -2509,6 +2511,12 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           <div className="ov-explorer-tree-branch flex flex-col gap-0.5 pt-0.5">
             {children === undefined ? (
               <div className="px-2 py-0.5 text-[11px] text-[var(--ov-muted)]">{t('explorer.loading')}</div>
+            ) : children === null ? (
+              <div className="flex min-w-0 flex-wrap items-center gap-1 px-2 text-[11px] text-[var(--ov-muted)]">
+                <span className="min-w-0 wrap-anywhere">{t('explorer.error')}</span>
+                <button type="button" data-testid="explorer-tree-retry" className="ov-btn-ghost"
+                  onClick={() => refreshTreeNode(nodeUri)}>{t('explorer.retry')}</button>
+              </div>
             ) : children.length === 0 ? (
               <div className="px-2 py-0.5 text-[11px] text-[var(--ov-muted)]">{t('explorer.empty')}</div>
             ) : (
