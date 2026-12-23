@@ -246,10 +246,9 @@ function syncDocumentViewOrder(
 
 /** EXP-32: a file opened from a folder joins that folder's group in the bar
  *  instead of the far end. Pinned documents keep the leading document slots. */
-function placeOpenedDocument(state: AppState, doc: DocOpenResponse): Pick<AppState, 'tabs' | 'viewOrder'> {
+function placeOpenedDocument(state: AppState, doc: DocOpenResponse, source?: DocSource): Pick<AppState, 'tabs' | 'viewOrder'> {
   const order = normalizedViewOrder(state);
   const ref: ViewRef = { kind: 'document', docId: doc.doc_id };
-  const source = doc.preview ? undefined : state.docSources[doc.uri];
   const sourceAt = source
     ? order.findIndex((view) => view.kind === 'directory' && view.viewId === source.viewId)
     : -1;
@@ -264,7 +263,7 @@ function placeOpenedDocument(state: AppState, doc: DocOpenResponse): Pick<AppSta
   while (at < order.length) {
     const next = order[at];
     if (next.kind !== 'document') break;
-    if (state.docSources[byId.get(next.docId)?.uri ?? '']?.viewId !== source.viewId) break;
+    if (state.docSources[state.viewBindings[next.docId]?.viewId]?.viewId !== source.viewId) break;
     at += 1;
   }
   order.forEach((view, index) => {
@@ -309,7 +308,7 @@ export interface AppState {
   previousLocation: PreviousLocationState;
   /** EXP-05: session-only closed directory tabs for reopen. */
   closedDirectoryTabs: ClosedDirectoryTab[];
-  /** EXP-05: formal document URI -> source directory view. */
+  /** Stable reading view ID -> source directory view, local to this workspace. */
   docSources: Record<string, DocSource>;
   /** EXP-05: pending explorer.locate selection. */
   locateRequest: LocateRequest | null;
@@ -407,6 +406,7 @@ export interface AppState {
     options?: {
       activate?: boolean;
       viewId?: string;
+      source?: DocSource;
       /** WS-04: insert even when another instance of the same URI is open. */
       allowDuplicate?: boolean;
       /** WS-04: show the new instance in the secondary split pane. */
@@ -426,10 +426,9 @@ export interface AppState {
   toggleLockDirectoryTab: (viewId: string) => void;
   reopenClosedDirectoryTab: () => boolean;
   reorderView: (ref: ViewRef, toIndex: number) => void;
-  /** null forgets the source, for example after a failed open. */
-  setDocSource: (docUri: string, source: DocSource | null) => void;
+  setDocSource: (docId: number, source: DocSource) => void;
   /** explorer.return_to_source: activate the source directory view. */
-  returnToSource: (docUri: string) => boolean;
+  returnToSource: (docId: number) => boolean;
   /** explorer.locate: open the document's directory, select the file. */
   locateInExplorer: (docUri: string) => boolean;
   /** EXP-10: Ctrl+K loaded file — switch to its directory tab and locate. */
@@ -817,8 +816,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       const closedTabs = allowDuplicate
         ? state.closedTabs
         : state.closedTabs.filter((e) => e.uri !== doc.uri);
+      const source = !doc.preview && state.directoryTabs.some(t => t.viewId === options?.source?.viewId)
+        ? options?.source : undefined;
       return {
-        ...placeOpenedDocument(state, doc),
+        ...placeOpenedDocument(state, doc, source),
+        docSources: source ? { ...state.docSources, [binding.viewId]: source } : state.docSources,
         activeDirectoryViewId: activate && !openSecondary ? null : state.activeDirectoryViewId,
         secondaryDocId: openSecondary ? doc.doc_id : state.secondaryDocId,
         secondaryDirectoryViewId: openSecondary ? null : state.secondaryDirectoryViewId,
@@ -1094,18 +1096,18 @@ export const useAppStore = create<AppState>((set, get) => ({
       return { viewOrder: order, tabs };
     }),
 
-  setDocSource: (docUri, source) =>
+  setDocSource: (docId, source) =>
     set((state) => {
-      if (source) return { docSources: { ...state.docSources, [docUri]: source } };
-      if (!(docUri in state.docSources)) return state;
-      const { [docUri]: _forgotten, ...docSources } = state.docSources;
-      return { docSources };
+      const id = state.viewBindings[docId]?.viewId;
+      if (!id || !state.directoryTabs.some(t => t.viewId === source.viewId)) return state;
+      return { docSources: { ...state.docSources, [id]: source } };
     }),
 
-  returnToSource: (docUri) => {
+  returnToSource: (docId) => {
     const state = get();
-    const source = state.docSources[docUri];
-    if (!source) return false;
+    const docUri = state.tabs.find(t => t.doc_id === docId)?.uri;
+    const source = state.docSources[state.viewBindings[docId]?.viewId];
+    if (!source || !docUri) return false;
     const tab = state.directoryTabs.find((t) => t.viewId === source.viewId);
     if (!tab) return false; // source closed: never fabricate history
     if (tab.uri !== source.uri) get().navigateDirectoryTab(tab.viewId, source.uri);
@@ -1505,10 +1507,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       const { [docId]: _removed, ...restViewerStates } = state.viewerStates;
       const { [docId]: _removedPerf, ...restDocStartPerf } = state.docStartPerf;
       const { [docId]: _removedIdRev, ...restIdentityRevisions } = state.identityRevisions;
-      const { [docId]: _removedBinding, ...restBindings } = state.viewBindings;
+      const { [docId]: closedBinding, ...restBindings } = state.viewBindings;
       const nextPinnedDocIds = state.pinnedDocIds.filter((id) => id !== docId);
-      const closing = state.tabs.find((t) => t.doc_id === docId);
-      const source = closing ? state.docSources[closing.uri] : undefined;
+      const source = state.docSources[closedBinding?.viewId];
       // EXP-32: closing the file in front returns to the folder it came from.
       const returnTo =
         source && closedPrimary && !state.activeDirectoryViewId &&
@@ -1516,8 +1517,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         state.directoryTabs.some((tab) => tab.viewId === source.viewId)
           ? source.viewId
           : null;
-      const docSources = closing && source && !next.some((t) => t.uri === closing.uri)
-        ? Object.fromEntries(Object.entries(state.docSources).filter(([uri]) => uri !== closing.uri))
+      const docSources = source
+        ? Object.fromEntries(Object.entries(state.docSources).filter(([id]) => id !== closedBinding.viewId))
         : state.docSources;
       return {
         tabs: next,

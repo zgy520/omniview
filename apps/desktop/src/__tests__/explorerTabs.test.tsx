@@ -32,9 +32,33 @@ describe('EXP-32 files opened from a folder stay next to it', () => {
 
   function openFrom(viewId: string, docId: number) {
     const uri = `file:///D:/work/${docId}.txt`;
-    store().setDocSource(uri, { viewId, uri: 'file:///D:/work/' });
-    store().openTab(makeDoc(docId, uri));
+    store().openTab(makeDoc(docId, uri), { source: { viewId, uri: 'file:///D:/work/' } });
   }
+
+  it('EXP-49 keeps independent sources through split, reload and close of a duplicate URI', () => {
+    const a = 'file:///D:/a/';
+    const b = 'file:///D:/b/';
+    const first = { viewId: store().openDirectoryTab(a), uri: a };
+    const second = { viewId: store().openDirectoryTab(b), uri: b };
+    const uri = 'file:///D:/shared.txt';
+    store().openTab(makeDoc(1, uri), { source: first });
+    store().openTab(makeDoc(2, uri), { source: second, allowDuplicate: true, openInSecondary: true });
+    expect(bar()).toEqual([first.viewId, 1, second.viewId, 2]);
+    expect(store().secondaryDocId).toBe(2);
+    expect(store().replaceTab(1, makeDoc(3, uri), { allowDuplicate: true })).toBe(true);
+    expect(store().returnToSource(1)).toBe(false);
+    store().exitSplit();
+    expect(store().returnToSource(3)).toBe(true);
+    expect(store().activeDirectoryViewId).toBe(first.viewId);
+    store().closeTab(3);
+    expect(Object.values(store().docSources)).toEqual([second]);
+    expect(store().returnToSource(2)).toBe(true);
+    expect(store().activeDirectoryViewId).toBe(second.viewId);
+    store().closeDirectoryTab(second.viewId);
+    store().setDocSource(2, second);
+    expect(store().returnToSource(2)).toBe(false);
+    expect(store().docSources).toEqual({});
+  });
 
   it('groups them after the folder, in open order, however many tabs follow', () => {
     const dir = store().openDirectoryTab('file:///D:/work/');

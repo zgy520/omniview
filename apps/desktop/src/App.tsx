@@ -77,6 +77,7 @@ import {
   type ViewRef,
   useAppStore,
   type ClosedTabEntry,
+  type DocSource,
   type DefaultViewportFitMode,
   type ThemePreference,
 } from './store/appStore';
@@ -219,7 +220,6 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   const viewOrder = useAppStore((s) => s.viewOrder);
   const locateRequest = useAppStore((s) => s.locateRequest);
   const closedDirectoryTabs = useAppStore((s) => s.closedDirectoryTabs);
-  const docSources = useAppStore((s) => s.docSources);
   const quickAccess = useSyncExternalStore(subscribeQuickAccess, getQuickAccess);
   const activeDirectoryTab =
     directoryTabs.find((tab) => tab.viewId === activeDirectoryViewId) ?? null;
@@ -1514,7 +1514,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
    */
   async function openUriInternal(
     uri: string,
-    options: { fragment?: string | null; activate?: boolean; preview?: boolean } = {},
+    options: { fragment?: string | null; activate?: boolean; preview?: boolean; source?: DocSource } = {},
     policy = history.capture(),
   ): Promise<boolean> {
     if (useAppStore.getState().trayHibernated) {
@@ -1560,7 +1560,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
               void engineClient.docClose(opened.doc_id).catch(() => {});
               if (options.activate ?? true) selectTab(live.doc_id);
             } else {
-              const inserted = openTab(opened, { activate: options.activate ?? true });
+              const inserted = openTab(opened, { activate: options.activate ?? true, source: options.source });
               if (inserted) {
                 markDocOpenReady(opened, startPerf);
               } else {
@@ -1576,7 +1576,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         return true;
       }
       if (options.fragment) setPendingFragment(opened.uri, options.fragment);
-      const inserted = openTab(opened, { activate: options.activate ?? true });
+      const inserted = openTab(opened, { activate: options.activate ?? true, source: options.source });
       suppressLateEdit(policy);
       if (inserted) {
         markDocOpenReady(opened, startPerf);
@@ -1648,7 +1648,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     [removeFavorite, persistFavorites],
   );
 
-  async function handleOpenUri(uri: string, fragment?: string | null): Promise<boolean> {
+  async function handleOpenUri(uri: string, fragment?: string | null, source?: DocSource): Promise<boolean> {
     // Formal opens never queue behind preview backlog (EXP-08a).
     noteFormalOpen();
     if (isDirectoryUri(uri)) {
@@ -1657,10 +1657,16 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     }
     const existing = useAppStore.getState().tabs.find((tb) => tb.uri === uri);
     if (existing && isPreviewTab(existing)) {
-      await promotePreviewTab(existing.doc_id);
+      await promotePreviewTab(existing.doc_id, source);
       return useAppStore.getState().tabs.some((tb) => tb.uri === uri && !isPreviewTab(tb));
     }
-    const opened = await openUriInternal(uri, { fragment });
+    const existingView = existing && useAppStore.getState().viewBindings[existing.doc_id]?.viewId;
+    const opened = await openUriInternal(uri, { fragment, source });
+    if (opened && source && existingView) {
+      const state = useAppStore.getState();
+      const target = state.tabs.find(t => state.viewBindings[t.doc_id]?.viewId === existingView);
+      if (target) setDocSource(target.doc_id, source);
+    }
     if (opened) await refreshRecentFiles();
     return opened;
   }
@@ -1670,14 +1676,9 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   async function handleOpenLinkedUri(uri: string, fragment?: string | null): Promise<boolean> {
     const state = useAppStore.getState();
     const from = focusedView(state);
-    const origin = from?.kind === 'document' ? state.tabs.find((tb) => tb.doc_id === from.docId) : undefined;
-    const source = origin ? state.docSources[origin.uri] : undefined;
-    const inherit = source !== undefined && !isDirectoryUri(uri) &&
-      !state.docSources[uri] && !state.tabs.some((tb) => tb.uri === uri);
-    if (inherit) setDocSource(uri, source);
-    const opened = await handleOpenUri(uri, fragment);
-    if (inherit && !opened) setDocSource(uri, null);
-    return opened;
+    const source = from?.kind === 'document' && !state.tabs.some(tb => tb.uri === uri)
+      ? state.docSources[state.viewBindings[from.docId]?.viewId] : undefined;
+    return handleOpenUri(uri, fragment, source);
   }
 
   /** One key goes from a file to its folder, and from a folder back to the file. */
@@ -1687,7 +1688,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     if (from?.kind === 'directory') return goPreviousLocation();
     const tab = from ? state.tabs.find((tb) => tb.doc_id === from.docId) : undefined;
     if (!tab || !tab.uri.startsWith('file:')) return false;
-    return returnToSource(tab.uri) || locateInExplorer(tab.uri);
+    return returnToSource(tab.doc_id) || locateInExplorer(tab.uri);
   }
 
   /** OPEN-03: isolated preview tab; switching selection replaces it. */
@@ -1721,12 +1722,12 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   }
 
   /** Enter / formal open: preview becomes a regular tab (records history). */
-  async function promotePreviewTab(docId: number) {
+  async function promotePreviewTab(docId: number, source?: DocSource) {
     const target = useAppStore.getState().tabs.find((tb) => tb.doc_id === docId);
     if (!target || !isPreviewTab(target)) return;
     explorerPreviewSeqRef.current += 1;
     if (!(await closeOneTab(docId))) return;
-    const opened = await openUriInternal(target.uri, {});
+    const opened = await openUriInternal(target.uri, { source });
     if (opened) await refreshRecentFiles();
   }
 
@@ -2055,6 +2056,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     uri: string,
     options: {
       inSplit?: boolean;
+      source?: DocSource;
       allowDuplicate?: boolean;
       carry?: Pick<ClosedTabEntry, 'viewState' | 'anchor' | 'zoomScale'> | null;
     } = {},
@@ -2086,6 +2088,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         activate: true,
         allowDuplicate: options.allowDuplicate ?? true,
         openInSecondary: options.inSplit === true,
+        source: options.source,
       });
       if (!inserted) {
         void engineClient.docClose(opened.doc_id).catch(() => {});
@@ -2126,6 +2129,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     if (!flushed) return false;
     return openDuplicateInstance(flushed.uri, {
       inSplit,
+      source: current.docSources[current.viewBindings[docId]?.viewId],
       carry: {
         viewState: current.viewerStates[docId] ?? flushed.view_state,
         anchor: flushed.last_anchor,
@@ -3462,12 +3466,10 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
       locateSeq={locateRequest?.viewId === tab.viewId ? locateRequest.seq : 0}
       onOpenBackground={(uri, kind) => {
         if (kind === 'directory') openDirectoryTab(uri, { activate: false });
-        else void openUriInternal(uri, { activate: false });
+        else void openUriInternal(uri, { activate: false, source: { viewId: tab.viewId, uri: tab.uri } });
       }}
       onOpenDocument={async (uri, source, promotion) => {
-        if (source) setDocSource(uri, source);
-        const opened = await handleOpenUri(uri);
-        if (!opened && !useAppStore.getState().tabs.some((tb) => tb.uri === uri)) setDocSource(uri, null);
+        const opened = await handleOpenUri(uri, undefined, source);
         if (opened && promotion) {
           const state = useAppStore.getState();
           const formal = state.tabs.find((tb) => tb.uri === uri && !tb.preview);
@@ -3506,11 +3508,8 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   const explorerSplit =
     secondaryDirectoryTab !== null ||
     (activeDirectoryTab !== null && secondaryTab !== null);
-  const focusedDocSourceAlive = Boolean(
-    focusedTab &&
-      docSources[focusedTab.uri] &&
-      directoryTabs.some((tb) => tb.viewId === docSources[focusedTab.uri].viewId),
-  );
+  const focusedDocSourceAlive = useAppStore(s =>
+    !!focusedTab && !!s.docSources[s.viewBindings[focusedTab.doc_id]?.viewId]);
   useEffect(() => {
     if (!focusedDirectoryViewId) {
       setActiveKeyMode(null);
@@ -4299,7 +4298,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         onPreviousLocation={() => goPreviousLocation()}
         onReturnToSource={
           focusedTab && focusedDocSourceAlive
-            ? () => returnToSource(focusedTab.uri)
+            ? () => returnToSource(focusedTab.doc_id)
             : undefined
         }
         onLocateInExplorer={

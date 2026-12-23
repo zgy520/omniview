@@ -341,12 +341,12 @@ describe('EXP-05 multi-directory switching', () => {
     const store = useAppStore.getState();
     const dirA = store.openDirectoryTab('file:///root/alpha/');
     store.openTab(makeDoc(2, 'file:///root/alpha/report.txt'));
-    store.setDocSource('file:///root/alpha/report.txt', { viewId: dirA, uri: 'file:///root/alpha/' });
-    expect(store.returnToSource('file:///root/alpha/report.txt')).toBe(true);
+    store.setDocSource(2, { viewId: dirA, uri: 'file:///root/alpha/' });
+    expect(store.returnToSource(2)).toBe(true);
     expect(useAppStore.getState().activeDirectoryViewId).toBe(dirA);
     // Close source: return fails instead of reviving.
     store.closeDirectoryTab(dirA);
-    expect(store.returnToSource('file:///root/alpha/report.txt')).toBe(false);
+    expect(store.returnToSource(2)).toBe(false);
     // Locate opens parent directory and requests selection by name.
     expect(store.locateInExplorer('file:///root/alpha/report.txt')).toBe(true);
     const state = useAppStore.getState();
