@@ -738,7 +738,9 @@ export const explorer = [
       await hit('explorer-show-hidden');
       await button('Compact view'); await key('Escape');
       await expect('actual rows shrink', `row('chapter2.txt')?.clientHeight < ${height}`);
+      await expect('filter rows are ready for navigation', `!!row('Shelf')?.closest('.ov-explorer-results:not([aria-busy="true"])')`);
       await double(`row('Shelf')`);
+      await expect('double click enters the child directory', `!!row('buried-note.txt')`);
       await expect('unrelated folder retains its original density', `row('buried-note.txt')?.clientHeight === ${height}`);
       await key('ArrowLeft', 1);
       await expect('return restores compact rows', `row('chapter2.txt')?.clientHeight < ${height}`);
