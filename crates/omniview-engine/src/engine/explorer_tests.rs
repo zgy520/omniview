@@ -543,6 +543,88 @@ fn exp42_close_during_continue_does_not_resurrect_snapshot() {
 }
 
 #[test]
+fn exp45_late_temporary_page_never_relabels_a_stable_view() {
+    let root = std::env::temp_dir().join(format!("omniview_exp45_{}", Uuid::new_v4()));
+    let engine = make_big_engine(&root, 9000);
+    let meta = engine
+        .explorer_snapshot_open_args(open_args("bigdir://disk/", "orders", 4501, Some(6000)))
+        .unwrap();
+    let mut early = window_args(meta.snapshot_id, 0, 5);
+    early.apply_sort = Some(false);
+    early.filter_query = Some("file0001".into());
+    early.sort_desc = Some(true);
+    let mut latest = window_args(meta.snapshot_id, 0, 5);
+    latest.filter_query = Some("file0002".into());
+    latest.sort_desc = Some(false);
+    let expected = engine.explorer_snapshot_window_args(latest).unwrap();
+    assert_eq!(expected.items[0].name, "file000200.txt");
+    let late = engine.explorer_snapshot_window_args(early).unwrap();
+    assert_eq!(late.items[0].name, "file000199.txt");
+    assert_eq!(late.sort_state, ExplorerSortState::Temporary);
+    assert_eq!(
+        engine
+            .explorer_snapshot_window_args(window_args(meta.snapshot_id, 0, 5))
+            .unwrap(),
+        expected
+    );
+    let more = engine
+        .explorer_snapshot_continue_args(ExplorerSnapshotContinueArgs {
+            snapshot_id: meta.snapshot_id,
+            request_id: 4502,
+            max_examined: Some(9000),
+        })
+        .unwrap();
+    let page = engine
+        .explorer_snapshot_window_args(window_args(more.snapshot_id, 0, 5))
+        .unwrap();
+    assert_eq!(page.items[0].name, "file000200.txt");
+    assert_eq!(page.view_total, 100);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn exp45_concurrent_explicit_queries_keep_their_own_order_and_count() {
+    let root = std::env::temp_dir().join(format!("omniview_exp45_{}", Uuid::new_v4()));
+    let engine = make_big_engine(&root, 3000);
+    let id = engine
+        .explorer_snapshot_open_args(open_args("bigdir://disk/", "queries", 4503, None))
+        .unwrap()
+        .snapshot_id;
+    std::thread::scope(|scope| {
+        for (query, desc, first, count) in [
+            ("file000", true, "file000999.txt", 1000),
+            ("file0012", false, "file001200.txt", 100),
+        ] {
+            let engine = &engine;
+            scope.spawn(move || {
+                let mut args = window_args(id, 0, 7);
+                args.sort_desc = Some(desc);
+                args.filter_query = Some(query.into());
+                for _ in 0..4 {
+                    let page = engine.explorer_snapshot_window_args(args.clone()).unwrap();
+                    assert_eq!(page.items[0].name, first);
+                    assert_eq!(page.view_total, count);
+                    let located = engine
+                        .explorer_snapshot_locate_args(ExplorerSnapshotLocateArgs {
+                            snapshot_id: id,
+                            name: first.into(),
+                            prefix: None,
+                            filter_query: Some(query.into()),
+                            sort_desc: Some(desc),
+                            sort_key: None,
+                            filter_kind: None,
+                            show_hidden: None,
+                        })
+                        .unwrap();
+                    assert_eq!((located.index, located.view_total), (Some(0), count));
+                }
+            });
+        }
+    });
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn exp44_prefix_uses_visible_order_without_altering_filter_or_continuation() {
     let root = std::env::temp_dir().join(format!("omniview_exp44_{}", Uuid::new_v4()));
     let engine = make_big_engine(&root, 8000);
