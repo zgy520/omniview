@@ -55,7 +55,7 @@ export function ExplorerViewport(props: ViewportProps) {
     if (!el) return;
     el.scrollTop = cache.offsets[mode];
     cache.scroll(mode, el.scrollTop, rowHeight);
-  }, [cache, surfaceRef, mode, rowHeight, columns, viewTotal, meta?.snapshot_id]);
+  }, [cache, surfaceRef, mode, rowHeight, columns, viewTotal, meta?.snapshot_id, cache.orderVersion]);
 
   useLayoutEffect(() => {
     cache.protect(firstWindow, windowEnd);

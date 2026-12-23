@@ -134,6 +134,7 @@ import {
 
 export { EXPLORER_WINDOW_CHUNK } from './windowCache';
 const ROW_HEIGHT = { detailed: 32, compact: 24 } as const;
+const ignoreRows = () => {};
 const CLICK_PREVIEW_DELAY_MS = 150;
 const KEY_PREVIEW_DELAY_MS = 100;
 /** A folder that opens faster than this never shows a loading state. */
@@ -390,6 +391,10 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const [cache] = useState(() => new ExplorerWindowCache());
   // The map identity also scopes outstanding keyboard requests to one sort/filter order.
   const inflightRef = useRef(new Map<number, Promise<void>>());
+  const [pendingOrder, setPendingOrder] = useState<typeof inflightRef.current | null>(null);
+  const orderPending = pendingOrder === inflightRef.current;
+  const orderPendingRef = useRef(false);
+  orderPendingRef.current = orderPending;
   const focusKeyRef = useRef<string | null>(null);
   const beforeFilterRef = useRef<SelectionModel | null>(null);
   const reconciledKeysRef = useRef<ReadonlySet<string> | null>(null);
@@ -523,49 +528,6 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       cache.scroll(grid ? 'grid' : 'list', el.scrollTop, rowHeight);
     },
     [cache],
-  );
-
-  /** After a re-sort, restore focus by position key, never by row number. */
-  const restoreFocusByKey = useCallback(
-    async (
-      key: string | null,
-      nextSortKey: ExplorerSortKey,
-      nextSortDesc: boolean,
-      nextFilterQuery = stateRef.current.filterQuery,
-      nextFilterKind = stateRef.current.filterKind,
-      nextShowHidden = stateRef.current.showHidden,
-    ) => {
-      const requests = new Map<number, Promise<void>>();
-      inflightRef.current = requests;
-      cache.clear();
-      clearLoadedFiles(viewId);
-      const snapshotId = snapshotIdRef.current;
-      let index = 0;
-      if (key && snapshotIdRef.current) {
-        try {
-          const located = await explorerClient.snapshotLocate(snapshotIdRef.current, key, {
-            sortKey: nextSortKey,
-            sortDesc: nextSortDesc,
-            filterQuery: nextFilterQuery,
-            filterKind: nextFilterKind,
-            showHidden: nextShowHidden,
-          });
-          if (requests !== inflightRef.current || snapshotId !== snapshotIdRef.current) return;
-          // Locate supplies the anchor only. Publish total/order once with
-          // the fetched rows, not in a separate intermediate render.
-          if (located.index !== null) index = located.index;
-        } catch {
-          /* keep index 0; selection keys are untouched either way */
-        }
-      }
-      if (requests !== inflightRef.current || snapshotId !== snapshotIdRef.current) return;
-      setFocusIndex(index);
-      anchorIndexRef.current = index;
-      await fetchChunk(Math.floor(index / EXPLORER_WINDOW_CHUNK));
-      if (requests !== inflightRef.current || snapshotId !== snapshotIdRef.current) return;
-      scrollToIndex(index);
-    },
-    [cache, viewId, fetchChunk, scrollToIndex],
   );
 
   // Enumerating known folders may touch redirected devices. It must never
@@ -725,6 +687,61 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     }
     return { items, total, order };
   }, []);
+
+  /** The in-flight map identifies one query in one pane. Stage its rows outside
+   * the visible cache so an older locate or window cannot publish over it. */
+  const restoreFocusByKey = useCallback(async (
+    key: string | null,
+    sortKey: ExplorerSortKey,
+    sortDesc: boolean,
+    filterQuery = stateRef.current.filterQuery,
+    filterKind = stateRef.current.filterKind,
+    showHidden = stateRef.current.showHidden,
+  ) => {
+    const snapshotId = snapshotIdRef.current;
+    if (!snapshotId) return false;
+    const view = { sortKey, sortDesc, filterQuery, filterKind, showHidden };
+    const requests = new Map<number, Promise<void>>();
+    inflightRef.current = requests;
+    const current = () => requests === inflightRef.current && snapshotId === snapshotIdRef.current;
+    setPendingOrder(requests);
+    setContextMenu(null);
+    clearLoadedFiles(viewId);
+    try {
+      const located = key ? await explorerClient.snapshotLocate(snapshotId, key, view) : null;
+      if (!current()) return false;
+      const index = located?.index ?? 0;
+      const grid = columnStateRef.current.viewMode === 'grid';
+      const mode = grid ? 'grid' : 'list';
+      const cols = grid ? gridLayout.current.gridCols : 1;
+      const height = grid ? gridLayout.current.gridRowHeight : rowHeightRef.current;
+      const viewport = scrollRef.current?.clientHeight || 560;
+      const top = Math.floor(index / cols) * height;
+      const offset = Math.max(0, Math.min(top, Math.max(cache.offsets[mode], top + height - viewport)));
+      const first = Math.floor(offset / height) * cols;
+      const last = Math.min((located?.view_total ?? stateRef.current.viewTotal) - 1,
+        Math.ceil((offset + viewport) / height) * cols - 1);
+      const staged = await readChunks(snapshotId, view, [first, index, Math.max(0, last)]);
+      if (!current()) return false;
+      anchorIndexRef.current = index;
+      flushSync(() => {
+        cache.offsets[mode] = offset;
+        stateRef.current = { ...stateRef.current, focusIndex: index, viewTotal: staged.total };
+        setPendingOrder(null);
+        setFocusIndex(index);
+        setViewTotal(staged.total);
+        setSortState(staged.order);
+        cache.replace(staged.items);
+      });
+      if (visitRef.current?.isCurrent()) {
+        for (const items of staged.items.values()) registerLoadedFiles(viewId, uriRef.current, items);
+      }
+      return true;
+    } catch {
+      if (current()) withdraw();
+      return false;
+    }
+  }, [cache, viewId, readChunks, withdraw]);
 
   const restoreSession = useCallback(
     async (cached: CachedExplorerSession, generation: number) => {
@@ -1915,7 +1932,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         }
       }
       void restoreFocusByKey(focusKeyRef.current, sortKey, sortDesc, query, kind, hidden)
-        .then(reconcileVisibleSelection);
+        .then(committed => { if (committed) void reconcileVisibleSelection(); });
     },
     [reconcileVisibleSelection, restoreFocusByKey, saveDisplayPrefs, sortDesc, sortKey],
   );
@@ -2131,7 +2148,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'a') {
         if (!onSurface) return false;
         // Recursive results are single-select. Never mutate the hidden folder selection.
-        if (searchingRef.current) return true;
+        if (searchingRef.current || orderPendingRef.current) return true;
         void selectAllInView();
         return true;
       }
@@ -2175,7 +2192,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       // Never interpret activation of a toolbar button, menu or tree as a list action.
       if (!onSurface || e.ctrlKey || e.metaKey || e.altKey) return false;
       if (e.key.length !== 1 || (e.key === ' ' && !typeJump.current.active)) typeJump.current.reset();
-      if (shownUriRef.current !== uri) return true;
+      if (shownUriRef.current !== uri || (orderPendingRef.current && !searchingRef.current)) return true;
       // The results handle their own movement; only Space zooms the preview here.
       if (searchingRef.current) {
         if (e.key === ' ' && previewItemRef.current?.kind === 'file') setPreviewZoomed((z) => !z);
@@ -2754,7 +2771,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           }}
           previewHidden={previewHidden}
           onTogglePreview={togglePreviewHidden}
-          canCompareSelected={Boolean(!searching && onCompareSelected && selection.keys.size === 2)}
+          canCompareSelected={Boolean(!searching && !orderPending && onCompareSelected && selection.keys.size === 2)}
           onCompareSelected={() => void compareSelected()}
           meta={meta}
           addressOpen={addressOpen}
@@ -2820,6 +2837,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           }}
           onFilterKeyDown={(e) => {
             if (composingRef.current || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229 || e.altKey) return;
+            if (orderPending && !searching) return;
             if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
               e.preventDefault();
               if (searching) searchHandle.current?.step(e.key === 'ArrowDown' ? 1 : -1);
@@ -2888,16 +2906,16 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         <div ref={contentRef} data-explorer-zoom={zoom} style={{ fontSize: `${zoom}rem` }} className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
           <div
             style={columnWidthStyle(columnWidths)}
-            aria-busy={loading || undefined}
+            aria-busy={loading || (orderPending && !searching) || undefined}
             onContextMenu={(e) => {
               // The empty area below or beside the rows stands for the folder itself.
-              if (e.defaultPrevented || loading || error) return;
+              if (e.defaultPrevented || loading || error || orderPending) return;
               e.preventDefault();
               setContextMenu({ x: e.clientX, y: e.clientY, item: null });
             }}
             className={`ov-explorer-results flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden ${
               loading && !slowLoad ? 'pointer-events-none' : ''
-            }`}
+            } ${orderPending && !searching ? 'cursor-progress opacity-60' : ''}`}
           >
             {searching ? (
               <ExplorerSearchResults
@@ -3015,13 +3033,13 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
                   columns={viewMode === 'grid' ? gridCols : 1}
                   viewportHeight={viewportHeight}
                   cache={cache}
-                  ensureRange={ensureRange}
+                  ensureRange={orderPending ? ignoreRows : ensureRange}
                   onListFocus={() => { focusZoneRef.current = 'list'; }}
-                  onRowClick={onRowClick}
-                  onItemContextMenu={onItemContextMenu}
-                  onOpenItem={openItem}
-                  onOpenBackground={openItemBackground}
-                  onCollect={item => void runContextAction('collect', item)}
+                  onRowClick={orderPending ? ignoreRows : onRowClick}
+                  onItemContextMenu={orderPending ? ignoreRows : onItemContextMenu}
+                  onOpenItem={orderPending ? ignoreRows : openItem}
+                  onOpenBackground={orderPending ? ignoreRows : openItemBackground}
+                  onCollect={orderPending ? ignoreRows : item => void runContextAction('collect', item)}
                 />
               </>
             )}

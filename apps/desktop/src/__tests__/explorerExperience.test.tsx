@@ -127,6 +127,42 @@ it('EXP-42 ignores a late continuation after navigation and closes its unused re
   expect(second[0].generation).toBeGreaterThan(first[0].generation);
 });
 
+describe('EXP-46 query publication', () => {
+  it('holds the previous rows inert and commits only the latest query and focus', async () => {
+    const open = vi.fn();
+    const { container } = await mount({ onOpenDocument: open });
+    const input = screen.getByTestId('explorer-filter-input');
+    const list = screen.getByTestId('explorer-list');
+    const read = vi.mocked(explorerClient.snapshotWindow).getMockImplementation()!;
+    let release!: () => void;
+    vi.mocked(explorerClient.snapshotWindow).mockImplementationOnce(async (...args) => {
+      await new Promise<void>(resolve => { release = resolve; });
+      return read(...args);
+    });
+    fireEvent.change(input, { target: { value: 'a' } });
+    await waitFor(() => expect(release).toBeTypeOf('function'));
+    expect(screen.getAllByTestId('explorer-item')).toHaveLength(3);
+    expect(container.querySelector('.ov-explorer-results')).toHaveAttribute('aria-busy', 'true');
+    fireEvent.doubleClick(row('a.txt'));
+    fireEvent.contextMenu(row('b.txt'));
+    fireEvent.keyDown(input, { key: 'Enter' });
+    fireEvent.keyDown(list, { key: 'a', ctrlKey: true });
+    await sleep(0);
+    expect(open).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('explorer-context-menu')).toBeNull();
+    expect(selectedNames()).toEqual([]);
+    fireEvent.change(input, { target: { value: 'c' } });
+    await waitFor(() => expect(screen.getAllByTestId('explorer-item')).toHaveLength(1));
+    expect(row('c.txt').dataset.focused).toBe('true');
+    await act(async () => release());
+    expect(row('c.txt').dataset.focused).toBe('true');
+    expect(container.querySelector('.ov-statusbar')).toHaveTextContent('Showing 1 of 3');
+    expect(container.querySelector('.ov-explorer-results')).not.toHaveAttribute('aria-busy');
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(open).toHaveBeenCalledWith('file:///D:/x/c.txt', expect.anything(), undefined));
+  });
+});
+
 describe('EXP-34 preview pane', () => {
   const opened: string[] = [];
   beforeEach(() => {

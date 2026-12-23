@@ -2567,6 +2567,14 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       }));
       expect(explorerClient.snapshotWindow).not.toHaveBeenCalled();
       assertNoLayoutViolations();
+      const input = screen.getByTestId('explorer-filter-input');
+      fireEvent.change(input, { target: { value: LONG_FILE } });
+      expect(list.closest('.ov-explorer-results')).toHaveAttribute('aria-busy', 'true');
+      expect(list).toHaveTextContent(LONG_FILE);
+      assertNoLayoutViolations();
+      await waitFor(() => expect(list.closest('.ov-explorer-results')).not.toHaveAttribute('aria-busy'));
+      fireEvent.change(input, { target: { value: '' } });
+      await waitFor(() => expect(list.closest('.ov-explorer-results')).not.toHaveAttribute('aria-busy'));
       fireEvent.click(screen.getAllByTestId('explorer-item')[0]);
       await screen.findByTestId('explorer-preview');
       fireEvent.scroll(screen.getByTestId('explorer-list'), { target: { scrollTop: 32 } });
