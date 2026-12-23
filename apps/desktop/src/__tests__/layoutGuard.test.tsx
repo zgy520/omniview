@@ -2575,8 +2575,12 @@ describe('layout guard: viewers keep over-long real-world content inside the win
 
       fireEvent.click(screen.getByTestId('explorer-view-list'));
       expect(screen.queryByTestId('explorer-condition-builder')).toBeNull();
-      fireEvent.change(screen.getByTestId('explorer-filter-input'), { target: { value: 'png' } });
+      fireEvent.change(screen.getByTestId('explorer-filter-input'), { target: { value: LONG_FILE } });
       fireEvent.click(screen.getByTestId('explorer-recursive-toggle'));
+      fireEvent.click(screen.getByTestId('explorer-search-stop'));
+      expect(screen.getByTestId('explorer-search-results').querySelector('[role=listbox]')).toBeEmptyDOMElement();
+      assertNoLayoutViolations();
+      fireEvent.change(screen.getByTestId('explorer-filter-input'), { target: { value: 'png' } });
       expect(await screen.findByTestId('explorer-search-hit')).toHaveTextContent(LONG_FILE);
       assertNoLayoutViolations();
 

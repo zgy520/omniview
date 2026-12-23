@@ -119,7 +119,7 @@ export function ExplorerSearchResults({
         onKeyDown={onKeyDown}
         className="ov-explorer-surface min-h-0 flex-1 overflow-y-auto p-1"
       >
-        {progress.done && hits.length === 0 && (
+        {state === 'search_complete' && hits.length === 0 && (
           <div className="p-8 text-center text-[var(--ov-muted)]">{t('explorer.no_results')}</div>
         )}
         {hits.slice(0, shown).map((hit, index) => {

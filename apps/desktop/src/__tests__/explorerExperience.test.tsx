@@ -407,6 +407,29 @@ describe('EXP-37 search takes the list', () => {
   };
   const picked = () => screen.getAllByTestId('explorer-search-hit').findIndex((el) => el.getAttribute('aria-selected') === 'true');
 
+  it.each(['complete', 'stopped', 'incomplete', 'failed'] as const)(
+    'EXP-39 reports zero hits only for a fully searched scope (%s)',
+    async (outcome) => {
+      await mount();
+      if (outcome === 'failed') vi.mocked(explorerClient.searchStep).mockRejectedValueOnce(new Error('read'));
+      else vi.mocked(explorerClient.searchStep).mockResolvedValueOnce({
+        search_id: 5, hits: [], dirs_scanned: 1, examined: 4, matched: 0, skipped: 0,
+        done: true, complete: outcome === 'complete', cancelled: false,
+      });
+      fireEvent.change(screen.getByTestId('explorer-filter-input'), { target: { value: 'txt' } });
+      fireEvent.click(screen.getByTestId('explorer-recursive-toggle'));
+      const panel = screen.getByTestId('explorer-search-results');
+      expect(panel).not.toHaveTextContent('No matching items');
+      if (outcome === 'stopped') fireEvent.click(screen.getByTestId('explorer-search-stop'));
+      await waitFor(() => expect(screen.queryByTestId('explorer-search-stop')).toBeNull());
+      if (outcome === 'complete') expect(panel).toHaveTextContent('No matching items');
+      else {
+        expect(panel).toHaveTextContent(outcome === 'stopped' ? 'Stopped' : 'Incomplete');
+        expect(panel).not.toHaveTextContent('No matching items');
+      }
+    },
+  );
+
   it('replaces the rows, says where each hit is, and is driven by keys', async () => {
     const onOpenDocument = vi.fn();
     await mount({ onOpenDocument });
