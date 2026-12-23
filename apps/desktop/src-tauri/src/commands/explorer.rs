@@ -116,6 +116,7 @@ pub(crate) async fn explorer_snapshot_locate(
     state: State<'_, AppState>,
     snapshot_id: u64,
     name: String,
+    prefix: Option<String>,
     sort_key: Option<ExplorerSortKey>,
     sort_desc: Option<bool>,
     filter_query: Option<String>,
@@ -126,6 +127,7 @@ pub(crate) async fn explorer_snapshot_locate(
         engine.explorer_snapshot_locate_args(ExplorerSnapshotLocateArgs {
             snapshot_id,
             name,
+            prefix,
             sort_key,
             sort_desc,
             filter_query,

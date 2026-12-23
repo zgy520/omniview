@@ -10,7 +10,7 @@ import type {
 } from '../../generated/core';
 import { docClient } from '../../services/docClient';
 import { isAppError } from '../../utils/appError';
-import { pickMatch, prefixQuery, TypeJump } from './typeJump';
+import { TypeJump } from './typeJump';
 import { useDirectoryAutoRefresh } from './useDirectoryAutoRefresh';
 import { useExplorerTree } from './useExplorerTree';
 import { useExplorerPreview } from './useExplorerPreview';
@@ -1956,19 +1956,21 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   }, [cancelPreviewRequest, closePreviewDoc, openPreview, saveLayoutPrefs]);
 
   /** Selects a file by name, scrolls to it and previews it. */
-  const selectByName = useCallback(async (name: string, stillWanted?: () => boolean) => {
+  const selectByName = useCallback(async (name: string, jump?: ReturnType<TypeJump['push']>) => {
     const snapshotId = snapshotIdRef.current;
     if (!snapshotId) return false;
     const requests = inflightRef.current;
     const current = () => snapshotId === snapshotIdRef.current && requests === inflightRef.current &&
-      (!stillWanted || stillWanted());
+      (!jump || jump.isCurrent());
     const { sortKey, sortDesc, filterQuery, filterKind, showHidden } = stateRef.current;
     const located = await explorerClient
-      .snapshotLocate(snapshotId, name, { sortKey, sortDesc, filterQuery, filterKind, showHidden })
+      .snapshotLocate(snapshotId, name, { prefix: jump?.prefix, sortKey, sortDesc, filterQuery, filterKind, showHidden })
       .catch(() => null);
     if (!current() || !located || located.index === null) return false;
     if (!itemAt(located.index)) await fetchChunk(Math.floor(located.index / EXPLORER_WINDOW_CHUNK));
-    if (!current() || itemAt(located.index)?.name !== name) return false;
+    if (!current()) return false;
+    const item = itemAt(located.index);
+    if (!item || (jump ? !jump.matches(item.name) : item.name !== name)) return false;
     await moveFocus(located.index, false);
     return true;
   }, [moveFocus, itemAt, fetchChunk]);
@@ -1977,28 +1979,10 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
 
   /** EXP-36: typing in the list goes to the next name that starts with it. */
   const jumpTo = useCallback(async (key: string) => {
-    const { prefix, next, isCurrent } = typeJump.current.push(key);
-    const snapshotId = snapshotIdRef.current;
-    const requests = inflightRef.current;
-    const { sortKey, sortDesc, filterQuery, filterKind, showHidden, selection } = stateRef.current;
-    if (!snapshotId) return;
-    const page = await explorerClient.snapshotWindow(snapshotId, 0, 1000, {
-      sortKey, sortDesc, filterKind, showHidden, filterQuery: prefixQuery(filterQuery, prefix),
-    }).catch(() => null);
-    if (snapshotId !== snapshotIdRef.current) return;
-    const current = selection.keys.size > 0 ? focusKeyRef.current : null;
-    const name = page && isCurrent() && requests === inflightRef.current
-      ? pickMatch(page.items.map((item) => item.name), current, next) : null;
-    if (name !== null) {
-      await selectByName(name, isCurrent);
-    } else {
-      // A miss or superseded prefix skips locate. Restore the actual query in the
-      // engine too, since continue inherits the last view used by this snapshot.
-      const { sortKey, sortDesc, filterQuery, filterKind, showHidden } = stateRef.current;
-      await explorerClient.snapshotWindow(snapshotId, 0, 1, {
-        sortKey, sortDesc, filterQuery, filterKind, showHidden,
-      }).catch(() => {});
-    }
+    const jump = typeJump.current.push(key);
+    const anchor = stateRef.current.selection.keys.size > 0 ? focusKeyRef.current : null;
+    if (!jump.next && anchor && jump.matches(anchor)) return;
+    await selectByName(jump.next ? anchor ?? '' : '', jump);
   }, [selectByName]);
 
   /** EXP-36: the shell reads the clipboard; only a canonical URI comes back. */
@@ -2366,8 +2350,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       }
       snapshotIdRef.current = nextMeta.snapshot_id;
       setMeta(nextMeta);
-      // A continuation can overlap a prefix probe. Only publish the count and
-      // order returned by the window read with the latest explicit view.
+      // Publish counts with the rows read using the latest filter and sort.
       await restoreFocusByKey(focusKeyRef.current, stateRef.current.sortKey, stateRef.current.sortDesc);
     } catch {
       if (current()) setError(true);

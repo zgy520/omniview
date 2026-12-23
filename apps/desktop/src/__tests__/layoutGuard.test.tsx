@@ -2559,8 +2559,13 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       await screen.findAllByText(LONG_FILE);
       const list = screen.getByTestId('explorer-list');
       list.focus();
+      vi.mocked(explorerClient.snapshotWindow).mockClear();
       fireEvent.keyDown(list, { key: 'r' });
       await waitFor(() => expect(list.querySelector('[aria-selected=true]')).toHaveTextContent(LONG_FILE));
+      expect(explorerClient.snapshotLocate).toHaveBeenLastCalledWith(9, '', expect.objectContaining({
+        prefix: 'r', filterQuery: '',
+      }));
+      expect(explorerClient.snapshotWindow).not.toHaveBeenCalled();
       assertNoLayoutViolations();
       fireEvent.click(screen.getAllByTestId('explorer-item')[0]);
       await screen.findByTestId('explorer-preview');

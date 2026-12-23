@@ -494,6 +494,7 @@ fn exp42_late_open_cannot_replace_a_newer_view() {
         .explorer_snapshot_locate_args(ExplorerSnapshotLocateArgs {
             snapshot_id: id,
             name: page.items[0].name.clone(),
+            prefix: None,
             sort_key: None,
             sort_desc: None,
             filter_query: None,
@@ -542,6 +543,122 @@ fn exp42_close_during_continue_does_not_resurrect_snapshot() {
 }
 
 #[test]
+fn exp44_prefix_uses_visible_order_without_altering_filter_or_continuation() {
+    let root = std::env::temp_dir().join(format!("omniview_exp44_{}", Uuid::new_v4()));
+    let engine = make_big_engine(&root, 8000);
+    let mut args = open_args("bigdir://disk/", "prefix", 4401, Some(6000));
+    args.sort_desc = Some(true);
+    args.filter_query = Some("file00".into());
+    let meta = engine.explorer_snapshot_open_args(args).unwrap();
+    let id = meta.snapshot_id;
+    let locate = |prefix: &str, name: &str| ExplorerSnapshotLocateArgs {
+        snapshot_id: id,
+        name: name.into(),
+        prefix: Some(prefix.into()),
+        sort_key: None,
+        sort_desc: Some(true),
+        filter_query: Some("file00".into()),
+        filter_kind: None,
+        show_hidden: None,
+    };
+    let found = engine
+        .explorer_snapshot_locate_args(locate("FILE004", ""))
+        .unwrap();
+    assert_eq!(found.sort_state, ExplorerSortState::Temporary);
+    assert_eq!((found.index, found.view_total), (Some(1000), 6000));
+    let before = engine
+        .explorer_snapshot_window_args(window_args(id, 0, 20))
+        .unwrap();
+    assert_eq!(before.items[0].name, "file005999.txt");
+    for (prefix, anchor, index) in [
+        ("File00", "file004999.txt", Some(1001)),
+        ("file004", "file004000.txt", Some(1000)),
+        ("file003", "file005999.txt", Some(2000)),
+        ("file*", "", None),
+        ("", "", None),
+        ("absent", "", None),
+    ] {
+        let hit = engine
+            .explorer_snapshot_locate_args(locate(prefix, anchor))
+            .unwrap();
+        assert_eq!(hit.index, index);
+        assert_eq!(hit.view_total, before.view_total);
+    }
+    let mut stale = locate("file", "");
+    stale.sort_desc = Some(false);
+    stale.filter_query = Some("absent".into());
+    assert!(engine.explorer_snapshot_locate_args(stale).is_err());
+    assert_eq!(
+        engine
+            .explorer_snapshot_window_args(window_args(id, 0, 20))
+            .unwrap(),
+        before
+    );
+    let more = engine
+        .explorer_snapshot_continue_args(ExplorerSnapshotContinueArgs {
+            snapshot_id: id,
+            request_id: 4402,
+            max_examined: Some(8000),
+        })
+        .unwrap();
+    assert_eq!(more.view_total, 8000);
+    assert!(more.sort_desc);
+    assert!(engine
+        .explorer_snapshot_locate_args(locate("file", ""))
+        .is_err());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn exp44_prefix_is_literal_and_excludes_filtered_rows() {
+    let root = std::env::temp_dir().join(format!("omniview_exp44_{}", Uuid::new_v4()));
+    let engine = make_engine(&root, None);
+    let dir = root.join("names");
+    fs::create_dir_all(&dir).unwrap();
+    for name in ["Été 1.txt", "Été 2.txt", "Été 3.pdf", "ÉtéX4.txt"] {
+        fs::write(dir.join(name), b"x").unwrap();
+    }
+    let mut args = open_args(
+        uri_from_local_path(&dir).unwrap().as_str(),
+        "names",
+        4403,
+        None,
+    );
+    args.filter_query = Some("ext:txt".into());
+    let id = engine
+        .explorer_snapshot_open_args(args)
+        .unwrap()
+        .snapshot_id;
+    let page = engine
+        .explorer_snapshot_window_args(window_args(id, 0, 10))
+        .unwrap();
+    let legacy: ExplorerSnapshotLocateArgs = serde_json::from_value(serde_json::json!({
+        "snapshotId": id, "name": "Été 1.txt"
+    }))
+    .unwrap();
+    assert_eq!(legacy.prefix, None);
+    let exact = engine
+        .explorer_snapshot_locate_args(legacy.clone())
+        .unwrap();
+    assert_eq!(page.items[exact.index.unwrap() as usize].name, legacy.name);
+    for (prefix, expected) in [("été ", Some("Été 2.txt")), ("été 3", None), ("été?", None)]
+    {
+        let result = engine
+            .explorer_snapshot_locate_args(ExplorerSnapshotLocateArgs {
+                prefix: Some(prefix.into()),
+                ..legacy.clone()
+            })
+            .unwrap();
+        assert_eq!(
+            result.index.map(|i| page.items[i as usize].name.as_str()),
+            expected
+        );
+        assert_eq!(result.view_total, 3);
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn hundred_k_window_pull_temporary_then_stable_within_budget() {
     let root = std::env::temp_dir().join(format!("omniview_exp03_{}", Uuid::new_v4()));
     fs::create_dir_all(&root).unwrap();
@@ -576,6 +693,7 @@ fn hundred_k_window_pull_temporary_then_stable_within_budget() {
         .explorer_snapshot_locate_args(ExplorerSnapshotLocateArgs {
             snapshot_id: meta.snapshot_id,
             name: "file099999.txt".into(),
+            prefix: None,
             sort_key: None,
             sort_desc: None,
             filter_query: None,
@@ -595,6 +713,7 @@ fn hundred_k_window_pull_temporary_then_stable_within_budget() {
         .explorer_snapshot_locate_args(ExplorerSnapshotLocateArgs {
             snapshot_id: meta.snapshot_id,
             name: "file000000.txt".into(),
+            prefix: None,
             sort_key: Some(ExplorerSortKey::Size),
             sort_desc: Some(true),
             filter_query: None,
@@ -758,6 +877,7 @@ fn filter_tokens_intersection_extension_glob_and_kind() {
         .explorer_snapshot_locate_args(ExplorerSnapshotLocateArgs {
             snapshot_id: meta.snapshot_id,
             name: "invoice.pdf".into(),
+            prefix: None,
             sort_key: None,
             sort_desc: None,
             filter_query: Some("budget".into()),

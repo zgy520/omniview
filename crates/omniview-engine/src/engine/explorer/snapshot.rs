@@ -106,6 +106,64 @@ impl Snapshot {
     }
 }
 
+/// Type-ahead reads the published order, including a large folder's temporary
+/// order. Supplied view fields are preconditions, never changes to the snapshot.
+fn locate_prefix(
+    snapshot: &Snapshot,
+    args: &ExplorerSnapshotLocateArgs,
+    prefix: &str,
+) -> Result<ExplorerLocateResult, AppError> {
+    if args.sort_key.is_some_and(|key| key != snapshot.sort_key)
+        || args
+            .sort_desc
+            .is_some_and(|desc| desc != snapshot.sort_desc)
+        || args
+            .filter_query
+            .as_ref()
+            .is_some_and(|query| query != &snapshot.filter_query)
+        || args
+            .filter_kind
+            .is_some_and(|kind| kind != snapshot.filter_kind)
+        || args
+            .show_hidden
+            .is_some_and(|visible| visible != snapshot.show_hidden)
+    {
+        return Err(AppError::internal("explorer_snapshot_expired"));
+    }
+    let folded: String = prefix.chars().flat_map(char::to_lowercase).collect();
+    let matches = |name: &str| {
+        if let Some(head) = name.as_bytes().get(..folded.len()) {
+            if head.is_ascii() {
+                return head.eq_ignore_ascii_case(folded.as_bytes());
+            }
+        }
+        let mut chars = name.chars().flat_map(char::to_lowercase);
+        folded.chars().all(|ch| chars.next() == Some(ch))
+    };
+    let mut first = None;
+    let mut after_anchor = false;
+    if !prefix.is_empty() {
+        let cycle = matches(&args.name);
+        for (pos, &idx) in snapshot.order.iter().enumerate() {
+            let name = &snapshot.items[idx as usize].name;
+            if !matches(name) {
+                continue;
+            }
+            if after_anchor || !cycle {
+                first = Some(pos as u64);
+                break;
+            }
+            first.get_or_insert(pos as u64);
+            after_anchor = *name == args.name;
+        }
+    }
+    Ok(ExplorerLocateResult {
+        index: first,
+        view_total: snapshot.order.len() as u64,
+        sort_state: snapshot.sort_state,
+    })
+}
+
 pub(super) fn item_bytes(item: &ExplorerItem) -> u64 {
     // Only volume roots carry their URI eagerly.
     ITEM_OVERHEAD_BYTES
@@ -599,6 +657,9 @@ impl OmniViewEngine {
     ) -> Result<ExplorerLocateResult, AppError> {
         let snap_arc = self.get_snapshot_arc(args.snapshot_id)?;
         let mut snapshot = snap_arc.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(prefix) = &args.prefix {
+            return locate_prefix(&snapshot, &args, prefix);
+        }
         let collator = self.collation.collator(&snapshot.locale);
         refresh_snapshot_view(
             &mut snapshot,

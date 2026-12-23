@@ -134,8 +134,7 @@ pub struct ExplorerSnapshotOpenArgs {
     pub uri: String,
     /// Stable view identity of the requesting directory view.
     pub view_id: String,
-    /// Request generation; stale generations are the caller's to discard,
-    /// the engine echoes it in the meta through `snapshot_id` binding.
+    /// Monotonic per view. Older opens cannot supersede a newer pending or live snapshot.
     pub generation: u64,
     pub request_id: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -231,6 +230,10 @@ impl ExplorerSnapshotResolveArgs {
 pub struct ExplorerSnapshotLocateArgs {
     pub snapshot_id: u64,
     pub name: String,
+    /// Literal prefix in the published order. A matching name is the cycle anchor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub prefix: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
     pub sort_key: Option<ExplorerSortKey>,
@@ -255,8 +258,7 @@ impl ExplorerSnapshotLocateArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct ExplorerLocateResult {
-    /// Index in the current view order, `None` when the position key is
-    /// not in the view (filtered out or gone) — never a neighbour.
+    /// Index in the current view order, or None if no exact key or prefix matches.
     pub index: Option<u64>,
     pub view_total: u64,
     pub sort_state: ExplorerSortState,

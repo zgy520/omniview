@@ -18,10 +18,13 @@ export class TypeJump {
     const repeat = word !== '' && [...word].every((letter) => letter.toLowerCase() === key.toLowerCase());
     this.text = word + key;
     this.at = performance.now();
+    const prefix = repeat ? key : this.text;
+    const folded = foldPrefix(prefix);
     return {
-      prefix: repeat ? key : this.text,
+      prefix,
       next: repeat || word === '',
       isCurrent: () => revision === this.revision,
+      matches: (name: string) => foldPrefix(name).startsWith(folded),
     };
   }
 
@@ -31,15 +34,7 @@ export class TypeJump {
   }
 }
 
-/** Prefix match in the engine's own filter grammar, on top of the current filter. */
-export function prefixQuery(filterQuery: string, prefix: string): string {
-  return `${filterQuery} ${prefix.replace(/["\s]/g, '?')}*`.trim();
-}
-
-/** Which match to go to: names are in view order. */
-export function pickMatch(names: readonly string[], current: string | null, next: boolean): string | null {
-  if (names.length === 0) return null;
-  const at = current === null ? -1 : names.indexOf(current);
-  if (at < 0) return names[0];
-  return next ? names[(at + 1) % names.length] : names[at];
+// Match the engine's per-character lowercasing when checking a fetched row.
+function foldPrefix(text: string) {
+  return Array.from(text, ch => ch.toLowerCase()).join('');
 }

@@ -171,8 +171,7 @@ export type ExplorerSnapshotOpenArgs = { uri: string,
  */
 viewId: string,
 /**
- * Request generation; stale generations are the caller's to discard,
- * the engine echoes it in the meta through `snapshot_id` binding.
+ * Monotonic per view. Older opens cannot supersede a newer pending or live snapshot.
  */
 generation: number, requestId: number, maxExamined?: number | null, locale?: string | null,
 /**
@@ -221,7 +220,11 @@ export type ExplorerSnapshotResolveArgs = { snapshotId: number,
  */
 name: string, };
 
-export type ExplorerSnapshotLocateArgs = { snapshotId: number, name: string, sortKey?: ExplorerSortKey | null, sortDesc?: boolean | null, filterQuery?: string | null, filterKind?: ExplorerFilterKind | null,
+export type ExplorerSnapshotLocateArgs = { snapshotId: number, name: string,
+/**
+ * Literal prefix in the published order. A matching name is the cycle anchor.
+ */
+prefix?: string | null, sortKey?: ExplorerSortKey | null, sortDesc?: boolean | null, filterQuery?: string | null, filterKind?: ExplorerFilterKind | null,
 /**
  * EXP-07 hidden-file visibility by real attributes; absent = show.
  */
@@ -229,8 +232,7 @@ showHidden?: boolean | null, };
 
 export type ExplorerLocateResult = {
 /**
- * Index in the current view order, `None` when the position key is
- * not in the view (filtered out or gone) — never a neighbour.
+ * Index in the current view order, or None if no exact key or prefix matches.
  */
 index: number | null, view_total: number, sort_state: ExplorerSortState, };
 

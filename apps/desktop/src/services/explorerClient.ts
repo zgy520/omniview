@@ -117,16 +117,17 @@ export const explorerClient = {
     return invokeCoreCommand(CORE_COMMANDS.explorerSnapshotResolve, { snapshotId, name });
   },
 
-  /** Locate a position key in the current view order (EXP-03). */
+  /** A prefix reads the published order with name as the optional cycle anchor. */
   async snapshotLocate(
     snapshotId: number,
     name: string,
-    options?: { sortKey?: ExplorerSortKey; sortDesc?: boolean; filterQuery?: string; filterKind?: ExplorerFilterKind; showHidden?: boolean },
+    options?: { prefix?: string; sortKey?: ExplorerSortKey; sortDesc?: boolean; filterQuery?: string; filterKind?: ExplorerFilterKind; showHidden?: boolean },
   ): Promise<ExplorerLocateResult> {
     if (!isTauriRuntime()) return { index: null, view_total: 0, sort_state: 'stable' };
     return invokeCoreCommand(CORE_COMMANDS.explorerSnapshotLocate, {
       snapshotId,
       name,
+      ...(options?.prefix !== undefined ? { prefix: options.prefix } : {}),
       ...(options?.sortKey !== undefined ? { sortKey: options.sortKey } : {}),
       ...(options?.sortDesc !== undefined ? { sortDesc: options.sortDesc } : {}),
       ...(options?.filterQuery !== undefined ? { filterQuery: engineFilterQuery(options.filterQuery) } : {}),

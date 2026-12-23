@@ -640,7 +640,7 @@ export const explorer = [
   },
   {
     name: 'directory-windowing', checks: ['EXP-02:3','EXP-03:1','EXP-18:1','EXP-22b:2','EXP-23:1',
-      ...(Number(process.env.OV_E2E_ROWS) >= 10000 ? ['EXP-25:1','EXP-26:1'] : [])],
+      ...(Number(process.env.OV_E2E_ROWS) >= 10000 ? ['EXP-25:1','EXP-26:1','EXP-44:3'] : [])],
     async run({ folder, expect, key, item, double, metrics, read }, app) {
       // The default is intentionally a small multi-window smoke, not the 100k hardware benchmark.
       const count = Number(process.env.OV_E2E_ROWS ?? 450);
@@ -687,10 +687,22 @@ export const explorer = [
         await scrollTo(0);
         await expect('scroll back retains selection and preview', `${fullyVisible('sample-6.txt')} && text(id('explorer-preview')).includes('ROW 6!')`);
         if (opens !== app.calls.get('doc_open') || scans !== app.calls.get('explorer_snapshot_open')) throw Error('Scrolling reopened the preview or directory');
+        for (const letter of 'sample-999') await key(letter);
+        await expect('prefix jumps across windows', fullyVisible('sample-999.txt'));
+        await item('sample-999.txt');
+        await key('s');
+        await expect('cycling can pass the thousandth match', fullyVisible('sample-1000.txt'));
+        if (scans !== app.calls.get('explorer_snapshot_open')) throw Error('Type-ahead rescanned the folder');
       }
       await key('End');
       await expect('End loads the actual last window', `row('${last}')?.dataset.focused==='true' && !row('sample-0.txt')`);
       await expect('last row is selected and fully visible', fullyVisible(last));
+      if (count >= 10000) {
+        await key('s');
+        await expect('the last match wraps to the first', fullyVisible('sample-0.txt'));
+        await key('End');
+        await expect('End still reaches the same last row', fullyVisible(last));
+      }
       await double(`row('${last}')`);
       await expect('last row opens its own body', `text(id('log-line-0')).includes('ROW ${count-1}!')`);
     },
