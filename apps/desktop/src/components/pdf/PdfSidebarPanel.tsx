@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { useTranslation } from 'react-i18next';
+import { BookmarkList } from '../../features/bookmarks/BookmarkList';
 import { buildPdfPageAssetUrl } from '../../services/engineClient';
 import type { PdfSidebarMode } from '../../types/pdf';
 import type {
@@ -76,6 +77,8 @@ interface PdfSidebarPanelProps {
   currentPage: number;
   rotation: PdfRotation;
   bookmarks: DocBookmarkItem[];
+  bookmarkAvailable: boolean;
+  onRevealBookmark: (item: DocBookmarkItem) => void;
   annotations?: PdfDocumentAnnotationItem[];
   annotationsLoading?: boolean;
   attachments?: PdfAttachmentItem[];
@@ -176,6 +179,7 @@ export function PdfSidebarPanel({
   currentPage,
   rotation,
   bookmarks,
+  bookmarkAvailable, onRevealBookmark,
   annotations = [],
   annotationsLoading = false,
   attachments = [],
@@ -203,7 +207,6 @@ export function PdfSidebarPanel({
   const [collapsedNodes, setCollapsedNodes] = useState<Record<number, boolean>>({});
   const [thumbCols, setThumbCols] = useState<1 | 2>(1);
   const [internalWidth, setInternalWidth] = useState<number>(DEFAULT_SIDEBAR_WIDTH);
-  const [confirmClearBookmarks, setConfirmClearBookmarks] = useState(false);
   const sidebarWidth = controlledWidth ?? internalWidth;
   const setSidebarWidth = (next: number) => {
     setInternalWidth(next);
@@ -211,7 +214,6 @@ export function PdfSidebarPanel({
   };
   const resizeCleanupRef = useRef<(() => void) | null>(null);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const clearConfirmTimerRef = useRef<number | null>(null);
   const thumbScrollRef = useRef<HTMLDivElement | null>(null);
   const thumbScrollRafRef = useRef<number | null>(null);
 
@@ -219,9 +221,6 @@ export function PdfSidebarPanel({
     return () => {
       resizeCleanupRef.current?.();
       resizeCleanupRef.current = null;
-      if (clearConfirmTimerRef.current !== null) {
-        window.clearTimeout(clearConfirmTimerRef.current);
-      }
       if (thumbScrollRafRef.current !== null) {
         window.cancelAnimationFrame(thumbScrollRafRef.current);
       }
@@ -234,18 +233,11 @@ export function PdfSidebarPanel({
     setOutlineFilter('');
     setAnnotFilter('');
     setCollapsedNodes({});
-    setConfirmClearBookmarks(false);
     setThumbScrollTop(0);
     if (thumbScrollRef.current) {
       thumbScrollRef.current.scrollTop = 0;
     }
   }, [docId]);
-
-  useEffect(() => {
-    if (bookmarks.length === 0) {
-      setConfirmClearBookmarks(false);
-    }
-  }, [bookmarks.length]);
 
   const outlineTree = useMemo(() => buildOutlineTree(outline), [outline]);
   const activeOutlineIdx = useMemo(
@@ -767,90 +759,13 @@ export function PdfSidebarPanel({
 
       {/* Tab 3: Persisted User Bookmarks */}
       {mode === 'bookmarks' && (
-        <div className="flex min-h-0 flex-1 flex-col">
-          <div className="flex shrink-0 items-center justify-between gap-1 border-b border-[var(--ov-border-subtle)] p-2">
-            <button
-              type="button"
-              data-testid="pdf-bookmark-add-btn"
-              onClick={onAddCurrentBookmark}
-              className="rounded bg-[var(--ov-accent)] px-2.5 py-1 text-[11px] font-medium text-[var(--ov-bg)] hover:opacity-90"
-            >
-              {t('pdf_viewer.bookmarks_add_current')}
-            </button>
-            {bookmarks.length > 0 && (
-              <button
-                type="button"
-                data-testid="pdf-bookmark-clear-btn"
-                onClick={() => {
-                  if (!confirmClearBookmarks) {
-                    setConfirmClearBookmarks(true);
-                    if (clearConfirmTimerRef.current !== null) {
-                      window.clearTimeout(clearConfirmTimerRef.current);
-                    }
-                    clearConfirmTimerRef.current = window.setTimeout(() => {
-                      setConfirmClearBookmarks(false);
-                    }, 3000);
-                    return;
-                  }
-                  if (clearConfirmTimerRef.current !== null) {
-                    window.clearTimeout(clearConfirmTimerRef.current);
-                    clearConfirmTimerRef.current = null;
-                  }
-                  setConfirmClearBookmarks(false);
-                  onClearBookmarks();
-                }}
-                className={`ov-btn-ghost px-2 py-1 text-[11px] ${
-                  confirmClearBookmarks ? 'font-medium text-rose-500' : ''
-                }`}
-              >
-                {confirmClearBookmarks
-                  ? t('pdf_viewer.bookmarks_clear_confirm')
-                  : t('pdf_viewer.bookmarks_clear')}
-              </button>
-            )}
-          </div>
-          <div className="min-h-0 flex-1 overflow-auto p-2">
-            {sortedBookmarks.length === 0 ? (
-              <p className="p-2 text-[var(--ov-muted)]">{t('pdf_viewer.bookmarks_empty')}</p>
-            ) : (
-              <ul className="flex flex-col gap-1">
-                {sortedBookmarks.map((bm) => {
-                  const pIdx = bm.anchor.kind === 'pdf_page_rect' ? bm.anchor.page_index : 0;
-                  const label = formatPageDisplayLabel(pages[pIdx], pIdx, i18n.language);
-                  return (
-                    <li
-                      key={bm.id}
-                      data-testid={`pdf-bookmark-item-${bm.id}`}
-                      className="group flex items-start justify-between gap-1.5 rounded border border-[var(--ov-border-subtle)] p-2 hover:bg-[var(--ov-surface)]"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => onJumpPage(pIdx)}
-                        className="flex min-w-0 flex-1 flex-col gap-0.5 text-start"
-                      >
-                        <span className="line-clamp-2 font-medium text-[var(--ov-fg)]">
-                          {bm.title}
-                        </span>
-                        <span className="ov-num font-mono text-[10px] text-[var(--ov-muted)]">
-                          {t('pdf_viewer.page_number', { page: label })}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        data-testid={`pdf-bookmark-delete-${bm.id}`}
-                        aria-label={t('pdf_viewer.bookmarks_delete')}
-                        onClick={() => onDeleteBookmark(bm.id)}
-                        className="rounded px-1.5 py-0.5 text-[11px] text-[var(--ov-muted)] opacity-70 hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-danger)] hover:opacity-100"
-                      >
-                        ×
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </div>
-        </div>
+        <BookmarkList prefix="pdf" addLabel={t('pdf_viewer.bookmarks_add_current')} emptyLabel={t('pdf_viewer.bookmarks_empty')}
+          actions={{ available: bookmarkAvailable, items: sortedBookmarks, add: onAddCurrentBookmark,
+            reveal: onRevealBookmark, remove: onDeleteBookmark, clear: onClearBookmarks }}
+          canReveal={({anchor}) => anchor.kind === 'pdf_page_rect' && !!pages[anchor.page_index]}
+          detail={({anchor}) => anchor.kind === 'pdf_page_rect' ? t('pdf_viewer.page_number', {
+            page: formatPageDisplayLabel(pages[anchor.page_index], anchor.page_index, i18n.language),
+          }) : undefined} />
       )}
 
       {/* Tab 4: Document-Wide Read-Only Annotations Overview */}

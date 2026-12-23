@@ -189,6 +189,10 @@
     "placeholder_title": "Emplacement sponsor discret de lancement",
     "placeholder_desc": "Aucune publicité dans la zone de lecture. Passez à Pro pour masquer."
   },
+  "bookmarks": {
+    "title": "Signets", "add": "Ajouter un signet ici", "remove": "Supprimer le signet", "clear": "Effacer",
+    "confirm_clear": "Tout effacer ?", "empty": "Aucun signet", "exists": "Un signet existe déjà à cet endroit"
+  },
   "text_viewer": {
     "gzip_incomplete": "{reason, select, budget {Limite de mémoire atteinte pendant la décompression.} truncated {Le flux gzip est tronqué.} other {Échec de la vérification gzip.}} Seule la partie décompressée est affichée et prise en compte dans la recherche.",
     "encoding": "Encodage",

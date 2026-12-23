@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { useModalFocusTrap } from '../utils/focusTrap';
 import { DISMISS_PRIORITY, registerDismissible } from '../utils/shortcut';
 import type { ViewportFitController } from '../utils/viewportFitRegistry';
-import { bookmarkCapability, bookmarkCommands } from '../viewers/bookmarkCapability';
+import { bookmarkCapability, commandsForBookmarkCapability } from '../viewers/bookmarkCapability';
 
 interface ShortcutEntry {
   keys: string;
@@ -84,16 +84,17 @@ export function ShortcutCheatsheetModal({
       ],
     },
   ];
-  if (controller) {
-    const entries: ShortcutEntry[] = [];
-    if (controller.toggleFind) entries.push(
+  {
+    const entries: ShortcutEntry[] = commandsForBookmarkCapability(viewId ? bookmarkCapability(viewId) : undefined)
+      .map(cmd => ({ keys: cmd.shortcut, labelKey: cmd.label }));
+    if (controller?.toggleFind) entries.push(
       { keys: 'Ctrl+F', labelKey: 'menu.find' },
       { keys: 'F3 / Shift+F3', labelKey: 'shortcuts.action_find_step' },
     );
-    if (controller.zoomIn && controller.zoomOut) entries.push({ keys: 'Ctrl++ / Ctrl+-', labelKey: 'shortcuts.action_zoom_step' });
-    if (controller.resetZoom) entries.push({ keys: 'Ctrl+0', labelKey: 'menu.zoom_reset' });
-    if (controller.print && format !== 'docx') entries.push({ keys: 'Ctrl+P', labelKey: 'menu.print' });
-    if (controller.openProperties) entries.push({ keys: 'Alt+Enter', labelKey: controller.propertiesLabelKey ?? 'menu.document_properties' });
+    if (controller?.zoomIn && controller.zoomOut) entries.push({ keys: 'Ctrl++ / Ctrl+-', labelKey: 'shortcuts.action_zoom_step' });
+    if (controller?.resetZoom) entries.push({ keys: 'Ctrl+0', labelKey: 'menu.zoom_reset' });
+    if (controller?.print && format !== 'docx') entries.push({ keys: 'Ctrl+P', labelKey: 'menu.print' });
+    if (controller?.openProperties) entries.push({ keys: 'Alt+Enter', labelKey: controller.propertiesLabelKey ?? 'menu.document_properties' });
     if (entries.length) groups.push({
       id: 'document',
       titleKey: 'shortcuts.group_document',
@@ -109,7 +110,6 @@ export function ShortcutCheatsheetModal({
       entries: [
         { keys: 'Ctrl+B', labelKey: 'pdf_viewer.toc_open' },
         { keys: 'Ctrl+G', labelKey: 'pdf_viewer.goto_page_title' },
-        { keys: 'Ctrl+D', labelKey: 'pdf_viewer.bookmarks_add_current' },
         { keys: 'Alt+← / Alt+→', labelKey: 'shortcuts.action_history_nav' },
         { keys: '[ / ]', labelKey: 'shortcuts.action_rotate' },
         { keys: 'V / H', labelKey: 'shortcuts.action_pdf_tools' },
@@ -152,7 +152,6 @@ export function ShortcutCheatsheetModal({
       highlight: true,
       entries: [
         { keys: 'Ctrl+G', labelKey: 'text_viewer.goto_toggle' },
-        ...(viewId && bookmarkCapability(viewId) ? Object.values(bookmarkCommands).map(cmd => ({keys:cmd.shortcut,labelKey:cmd.label})) : []),
         { keys: 'Alt+L', labelKey: 'shortcuts.action_text_results_drawer' },
         ...(controller?.print ? [{ keys: 'Alt+← / Alt+→', labelKey: 'shortcuts.action_history_nav' }] : []),
       ],

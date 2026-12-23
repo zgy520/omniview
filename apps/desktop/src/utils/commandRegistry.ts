@@ -11,6 +11,18 @@ export interface ViewerPaletteCommand {
 type ViewerCommandProvider = () => ViewerPaletteCommand[];
 
 const providers = new Map<number, ViewerCommandProvider>();
+// Independent capabilities contribute commands without replacing a viewer's own provider.
+const contributions = new Map<number, Set<ViewerCommandProvider>>();
+export function contributeViewerCommands(docId: number, provider: ViewerCommandProvider): () => void {
+  if (isPreviewDocId(docId)) return () => {};
+  const set = contributions.get(docId) ?? new Set<ViewerCommandProvider>();
+  contributions.set(docId, set);
+  set.add(provider);
+  return () => {
+    set.delete(provider);
+    if (!set.size && contributions.get(docId) === set) contributions.delete(docId);
+  };
+}
 
 /**
  * Registers a lazy command getter for the active document.
@@ -36,12 +48,9 @@ export function registerViewerCommandProvider(
 export function collectViewerCommands(docId: number | null): ViewerPaletteCommand[] {
   if (docId === null) return [];
   const provider = providers.get(docId);
-  if (!provider) return [];
-  try {
-    return provider();
-  } catch {
-    return [];
-  }
+  return [...(provider ? [provider] : []), ...(contributions.get(docId) ?? [])].flatMap(get => {
+    try { return get(); } catch { return []; }
+  });
 }
 
 /** Collects commands for a stable pane `viewId` regardless of session reloads (WS-05). */

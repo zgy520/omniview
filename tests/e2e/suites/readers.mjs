@@ -9,6 +9,45 @@ const second = { width: 240, height: 360, rgb: [224, 96, 48] };
 
 export const readers = [
   {
+    name: 'pdf-bookmark-surfaces', checks: ['BM-03:1','BM-03:2'],
+    async run({ open, hit, expect, click, read, ctrl, key, type, wait }) {
+      const entries = `all('[data-testid^=pdf-bookmark-item-]')`;
+      const state = (main, split) => `text(id('pdf-page-jump-trigger')).includes('Page ${main} / 3') && text(id('pdf-split-page-indicator'))==='${split} / 3'`;
+      await open('pdfRich'); await wait(`painted(id('pdf-page-hi-0'))`);
+      await hit('pdf-split-toggle'); await hit('pdf-split-next'); await ctrl('d');
+      await hit('pdf-toc-toggle-btn'); await hit('pdf-sidebar-tab-bookmarks');
+      await expect('Ctrl+D in comparison adds physical page two only', `${entries}.length===1 && text(${entries}[0]).includes('ii') && ${state(1,2)}`);
+      await hit('pdf-bookmark-add-btn');
+      await expect('sidebar retains comparison context and reports duplicate', `text(id('pdf-toast')).includes('already exists') && ${entries}.length===1`);
+      await hit('pdf-split-next'); await ctrl('k'); await type('Add bookmark here'); await key('Enter');
+      await expect('palette adds third page without moving main', `${entries}.length===2 && ${state(1,3)}`);
+      await click(`q('button',${entries}[0])`);
+      await expect('list jumps only in last focused comparison', state(1,2));
+      await click(`id('pdf-viewport-stage')`); await hit('pdf-bookmark-add-btn');
+      await expect('sidebar adds main first page when main has focus', `${entries}.length===3 && ${state(1,2)}`);
+      await click(`q('button',${entries}[2])`);
+      await expect('main jump leaves comparison on second page', state(3,2));
+      await click(`q('[data-testid^=pdf-bookmark-delete-]',${entries}[1])`);
+      await expect('second page bookmark removed before adding a selection', `${entries}.length===2 && !${entries}.some(e=>text(e).includes('ii'))`);
+      const splitText = `q('[data-pdf-span="1"]',id('pdf-split-pane'))`;
+      await wait(`visible(${splitText}) && ${splitText}.textContent.includes('Rotated Page Two')`);
+      await read(`(() => {const r=document.createRange();r.selectNodeContents(${splitText});getSelection().removeAllRanges();getSelection().addRange(r);return true;})()`);
+      await click(splitText, {button:'right'}); await hit('pdf-ctx-bookmark');
+      await expect('selection in the comparison becomes the saved title at its page', `${entries}.length===3 && text(${entries}[1]).includes('Rotated Page Two')`);
+      await ctrl('d');
+      await expect('adding that page again preserves its selected text', `text(id('pdf-toast')).includes('already exists') && text(${entries}[1]).includes('Rotated Page Two')`);
+      await hit('pdf-split-close'); await ctrl('w'); await wait(`!id('pdf-viewport-stage')`);
+      await open('pdfRich'); await wait(`visible(id('pdf-viewport-stage'))`);
+      if (!await read(`visible(id('pdf-sidebar'))`)) await hit('pdf-toc-toggle-btn');
+      // The progressive initial toolbar is replaced once permissions/attachments arrive.
+      await wait(`visible(id('pdf-sidebar-tab-attachments'))`);
+      if (!await read(`id('pdf-sidebar-tab-bookmarks')?.ariaSelected==='true'`)) await hit('pdf-sidebar-tab-bookmarks');
+      await expect('three distinct pages survive reopening', `${entries}.length===3 && text(${entries}[1]).includes('Rotated Page Two')`);
+      await click(`q('[data-testid^=pdf-bookmark-delete-]',${entries}[1])`);
+      await expect('only the selected comparison bookmark is removed', `${entries}.length===2 && !${entries}.some(e=>text(e).includes('ii'))`);
+    },
+  },
+  {
     name: 'epub-narration', checks: ['EPUB-05:1','EPUB-05:2','EPUB-09:1'],
     async run({ open, expect, hit }, app) {
       samples(app,'audio');

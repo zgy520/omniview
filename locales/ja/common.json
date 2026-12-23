@@ -189,6 +189,10 @@
     "placeholder_title": "控えめな初期スポンサー枠",
     "placeholder_desc": "閲覧画面には広告を表示しません。Pro で非表示にできます。"
   },
+  "bookmarks": {
+    "title": "しおり", "add": "この位置にしおりを追加", "remove": "しおりを削除", "clear": "クリア",
+    "confirm_clear": "すべて削除しますか？", "empty": "しおりはありません", "exists": "この位置には既にしおりがあります"
+  },
   "text_viewer": {
     "gzip_incomplete": "{reason, select, budget {gzip 展開用メモリの上限に達しました。} truncated {gzip データが途中で終了しました。} other {gzip の検証に失敗しました。}}展開できた部分のみ表示・検索します。",
     "encoding": "文字コード",

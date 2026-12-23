@@ -1,4 +1,4 @@
-import type { BookmarkIntent, DocBookmarkItem } from '../../generated/core';
+import type { BookmarkIntent, BookmarkOutcome, DocBookmarkItem } from '../../generated/core';
 import { engineClient, nextEngineRequestId } from '../../services/engineClient';
 import type { BookmarkPosition } from '../../viewers/bookmarkCapability';
 import { subscribeViewerEvents } from '../../services/viewerEvents';
@@ -89,7 +89,8 @@ export class BookmarkSession {
 
   queueKey() { return this.verified ? this.fileId : `session:${this.docId}`; }
 
-  submit(prepare: () => Promise<{ intent: BookmarkIntent; position?: BookmarkPosition } | null>, current: () => boolean) {
+  submit(prepare: () => Promise<{ intent: BookmarkIntent; position?: BookmarkPosition } | null>, current: () => boolean,
+    onCommit?: (result: BookmarkOutcome) => void) {
     if (!this.live || !current()) return;
     const lease = this.lease;
     this.pending++;
@@ -123,6 +124,7 @@ export class BookmarkSession {
         this.rows = this.rows.map(b => b.id === result.id ? { ...b, title: intent.title, anchor: intent.anchor } : b);
       } else this.dirty = true;
       this.publish(this.rows);
+      if (current()) onCommit?.(result);
     }).catch(() => {
       // A missing reply is not evidence of rollback. Re-read, never replay toggle.
       this.dirty = true;

@@ -16,7 +16,7 @@ interface PdfSelectionContextMenuProps {
   onCopyRaw: (text: string) => void;
   onCopySmart: (text: string) => void;
   onSearchSelection: (text: string) => void;
-  onAddBookmark: (text: string, pageIndex: number) => void;
+  onAddBookmark?: (text: string, pageIndex: number) => void;
   fileActions?: ViewerFileContextActions;
   onClose: () => void;
 }
@@ -108,8 +108,9 @@ export function PdfSelectionContextMenu({
         type="button"
         role="menuitem"
         data-testid="pdf-ctx-bookmark"
+        disabled={!onAddBookmark}
         onClick={() => {
-          onAddBookmark(menu.text, menu.pageIndex);
+          onAddBookmark?.(menu.text, menu.pageIndex);
           onClose();
         }}
         className="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-start text-[var(--ov-popover-fg)] hover:bg-[var(--ov-popover-hover)]"

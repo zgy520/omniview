@@ -189,6 +189,10 @@
     "placeholder_title": "Unaufdringlicher Start-Sponsorenplatz",
     "placeholder_desc": "Keine Werbung im Lesebereich. Mit Pro dauerhaft ausblenden."
   },
+  "bookmarks": {
+    "title": "Lesezeichen", "add": "Lesezeichen hier setzen", "remove": "Lesezeichen löschen", "clear": "Leeren",
+    "confirm_clear": "Wirklich leeren?", "empty": "Noch keine Lesezeichen", "exists": "An dieser Stelle gibt es bereits ein Lesezeichen"
+  },
   "text_viewer": {
     "gzip_incomplete": "{reason, select, budget {Speichergrenze beim Entpacken erreicht.} truncated {Der gzip-Datenstrom endet vorzeitig.} other {Die gzip-Prüfung ist fehlgeschlagen.}} Nur der entpackte Teil wird angezeigt und durchsucht.",
     "encoding": "Kodierung",

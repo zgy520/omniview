@@ -189,6 +189,10 @@
     "placeholder_title": "비침해형 초기 스폰서 영역",
     "placeholder_desc": "문서 보기 영역에는 광고가 없습니다. Pro 업그레이드 시 숨겨집니다."
   },
+  "bookmarks": {
+    "title": "북마크", "add": "여기에 북마크 추가", "remove": "북마크 삭제", "clear": "지우기",
+    "confirm_clear": "모두 삭제?", "empty": "북마크가 없습니다", "exists": "현재 위치에 이미 북마크가 있습니다"
+  },
   "text_viewer": {
     "gzip_incomplete": "{reason, select, budget {gzip 압축 해제 메모리 한도에 도달했습니다.} truncated {gzip 데이터가 중간에 끝났습니다.} other {gzip 검증에 실패했습니다.}} 압축을 푼 부분만 표시하고 검색합니다.",
     "encoding": "인코딩",

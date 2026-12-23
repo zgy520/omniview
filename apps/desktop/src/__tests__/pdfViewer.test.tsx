@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { I18nextProvider } from 'react-i18next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { PdfViewer } from '../components/PdfViewer';
+import { mockBookmarkClient } from './support/bookmarkClient';
 import { PdfPageOverview } from '../components/pdf/PdfPageOverview';
 import { collectViewerCommands } from '../utils/commandRegistry';
 import {
@@ -241,6 +242,36 @@ describe('PdfViewer component', () => {
     pointer('pointerdown');
     pointer('pointercancel');
     expect(anchor()).toBeNull();
+  });
+
+  it('BM-B: a delayed list cannot overwrite a new PDF bookmark; failed add/delete are recoverable', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const apply = mockBookmarkClient();
+    let resume!: () => void;
+    vi.mocked(engineClient.docListBookmarks).mockImplementationOnce(() => new Promise(resolve => { resume = () => resolve([]); }));
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue(makePdfInfo({plugin_installed:true, page_count:2,
+      title:'bookmark.pdf', pages:makePdfPages(2)}));
+    render(<I18nextProvider i18n={i18n}><PdfViewer tab={basePdfTab} /></I18nextProvider>);
+    await screen.findByTestId('pdf-page-0');
+    fireEvent.click(screen.getByTestId('pdf-toc-toggle-btn'));
+    fireEvent.click(screen.getByTestId('pdf-sidebar-tab-bookmarks'));
+    fireEvent.click(screen.getByTestId('pdf-bookmark-add-btn'));
+    const item = await screen.findByTestId('pdf-bookmark-item-bm-test-1');
+    await act(async () => resume());
+    expect(item).toBeVisible();
+    apply.mockRejectedValueOnce(new Error('test: add failed'));
+    fireEvent.click(screen.getByTestId('pdf-bookmark-add-btn'));
+    await waitFor(() => expect(screen.getByTestId('pdf-toast')).toHaveTextContent('Could not confirm the bookmark change'));
+    fireEvent.click(screen.getByTestId('pdf-bookmark-add-btn'));
+    await waitFor(() => expect(screen.getByTestId('pdf-toast')).toHaveTextContent('already exists'));
+    apply.mockRejectedValueOnce(new Error('test: delete failed'));
+    fireEvent.click(screen.getByTestId('pdf-bookmark-delete-bm-test-1'));
+    await waitFor(() => expect(screen.getByTestId('pdf-toast')).toHaveTextContent('Could not confirm the bookmark change'));
+    expect(screen.getByTestId('pdf-bookmark-item-bm-test-1')).toBeVisible();
+    fireEvent.click(screen.getByTestId('pdf-bookmark-delete-bm-test-1'));
+    await waitFor(() => expect(screen.queryByTestId('pdf-bookmark-item-bm-test-1')).toBeNull());
+    expect(apply).toHaveBeenCalledTimes(5);
   });
 
   it('opens the 500-page overview from all entries and preserves the reading spot and history', async () => {
@@ -721,14 +752,7 @@ describe('PdfViewer component', () => {
         },
       ],
     });
-    const bookmarkSpy = vi.spyOn(engineClient, 'docUpsertBookmark').mockResolvedValue({
-      id: 'bm-1',
-      title: 'architecture',
-      anchor: { kind: 'pdf_page_rect', page_index: 0, x: 0, y: 0, w: 1, h: 1 },
-      preview: null,
-      stale: false,
-      created_at: 1,
-    });
+    const bookmarkSpy = mockBookmarkClient();
     vi.spyOn(engineClient, 'pdfPrefetchPages').mockResolvedValue();
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
     vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
@@ -790,7 +814,9 @@ describe('PdfViewer component', () => {
     fireEvent.contextMenu(screen.getByTestId('pdf-page-0'), { clientX: 200, clientY: 200 });
     fireEvent.click(await screen.findByTestId('pdf-ctx-bookmark'));
     await waitFor(() => {
-      expect(bookmarkSpy).toHaveBeenCalled();
+      expect(bookmarkSpy).toHaveBeenCalledWith(expect.objectContaining({docId: 34, intent: {
+        kind: 'add', title: 'architecture', anchor: {kind:'pdf_page_rect', page_index:0, x:0, y:0, w:1, h:1},
+      }}));
     });
 
     fireEvent.contextMenu(screen.getByTestId('pdf-page-0'), { clientX: 200, clientY: 200 });
@@ -850,16 +876,7 @@ describe('PdfViewer component', () => {
         : [],
     );
     const openExtSpy = vi.spyOn(engineClient, 'openExternalUrl').mockResolvedValue();
-    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
-    const upsertBmSpy = vi.spyOn(engineClient, 'docUpsertBookmark').mockResolvedValue({
-      id: 'bm-12',
-      title: 'Page 11',
-      anchor: { kind: 'pdf_page_rect', page_index: 12, x: 0, y: 0, w: 1, h: 1 },
-      preview: null,
-      stale: false,
-      created_at: 100,
-    });
-    const delBmSpy = vi.spyOn(engineClient, 'docDeleteBookmark').mockResolvedValue(true);
+    const applyBookmark = mockBookmarkClient();
     const richSearchSpy = vi.spyOn(engineClient, 'pdfSearchDetailed').mockResolvedValue({
       total_matches: 2,
       truncated: false,
@@ -932,12 +949,15 @@ describe('PdfViewer component', () => {
     fireEvent.click(screen.getByTestId('pdf-sidebar-tab-bookmarks'));
     fireEvent.keyDown(window, { key: 'd', ctrlKey: true });
     await waitFor(() => {
-      expect(upsertBmSpy).toHaveBeenCalled();
-      expect(screen.getByTestId('pdf-bookmark-item-bm-12')).toBeInTheDocument();
+      expect(applyBookmark).toHaveBeenCalledWith(expect.objectContaining({docId: 35, intent: {
+        kind: 'add', title: 'Page 11', anchor: {kind:'pdf_page_rect', page_index:12, x:0, y:0, w:1, h:1},
+      }}));
+      expect(screen.getByTestId('pdf-bookmark-item-bm-test-1')).toBeInTheDocument();
     });
-    fireEvent.click(screen.getByTestId('pdf-bookmark-delete-bm-12'));
+    fireEvent.click(screen.getByTestId('pdf-bookmark-delete-bm-test-1'));
     await waitFor(() => {
-      expect(delBmSpy).toHaveBeenCalledWith(35, 'bm-12');
+      expect(applyBookmark).toHaveBeenCalledWith(expect.objectContaining({docId:35,intent:{kind:'remove',id:'bm-test-1'}}));
+      expect(screen.queryByTestId('pdf-bookmark-item-bm-test-1')).not.toBeInTheDocument();
     });
 
     // Switch to Thumbnails tab -> shows all 150 pages virtualized (not capped at 100)
@@ -2442,7 +2462,7 @@ describe('PdfViewer component', () => {
     vi.spyOn(engineClient, 'pdfGetPageLinks').mockResolvedValue([]);
     vi.spyOn(engineClient, 'pdfGetPageAnnotations').mockResolvedValue([]);
     vi.spyOn(engineClient, 'pdfGetPageContentBox').mockResolvedValue({ x: 0.1, y: 0.1, w: 0.8, h: 0.8 });
-    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([
+    const clearBmSpy = mockBookmarkClient([
       {
         id: 'bm-1',
         title: 'Chapter 1',
@@ -2452,7 +2472,6 @@ describe('PdfViewer component', () => {
         created_at: 1000,
       },
     ]);
-    const clearBmSpy = vi.spyOn(engineClient, 'docClearBookmarks').mockResolvedValue(1);
     vi.spyOn(engineClient, 'pdfSearchDetailed').mockResolvedValue({
       total_matches: 2,
       truncated: false,
@@ -2553,7 +2572,7 @@ describe('PdfViewer component', () => {
       expect(clearBtn).toHaveTextContent('Confirm Clear?');
       fireEvent.click(clearBtn);
       await waitFor(() => {
-        expect(clearBmSpy).toHaveBeenCalledWith(50);
+        expect(clearBmSpy).toHaveBeenCalledWith(expect.objectContaining({docId: 50, intent:{kind:'clear'}}));
       });
 
       // Click chapter breadcrumb in status bar -> switches sidebar to Outline

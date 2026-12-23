@@ -480,7 +480,7 @@
 <a id="bookmark-pilot"></a>
 ### 书签能力样板 · Gate 1 方案确认单（2026-12-23）
 
-**状态：2026-12-23 用户批准 ADR-021 和 BM-A；BM-A 已实现，自测通过，待人工 QA。BM-B～D 待单独授权。** 设计见 [ADR-021](adr/021-viewer-capabilities-bookmark-pilot.md)，问题见 [BM-01～04](#bookmark-audit)。
+**状态：BM-A、BM-B 已实现，自测通过，待人工 QA。BM-C、BM-D 待单独授权。** 设计见 [ADR-021](adr/021-viewer-capabilities-bookmark-pilot.md)，问题见 [BM-01～04](#bookmark-audit)。
 
 | 切片 / 前置 | 交付界限 | 判据 |
 | --- | --- | --- |
@@ -496,6 +496,12 @@
 - Windows 无头浏览器 + 真引擎：`bookmark-two-windows` 在两个独立页面和真实窗口归属协调器上验证新增、改备注和删除；`bookmark-unsupported-view` 验证 JSON 树禁用隐式写和跳转，切回源码原书签仍在；Markdown 两条普通/分段路径覆盖换位、重开和源码回跳。四条路径连续两轮 **8/8**。系统窗口建窗与 OS 焦点由测试适配层模拟。
 - 并发 Rust 双会话、真实 IPC/SQLite 条件更新与重启、同绑定迟到空列表、提交后丢失应答均有回归。`cargo test --workspace --quiet` 890 通过 / 25 既有默认忽略；IPC 示例 9 通过，桌面契约 feature 105 通过 / 6 默认忽略。三组 Clippy、格式、类型、IPC 生成一致性（8+4 文件）、架构/i18n 和 Python 33 项通过。前端全量复测 `pnpm --dir apps/desktop test --maxWorkers=2 --silent --reporter=basic`：130 文件 1,224 项全过。首轮并行运行时目录筛选耗时断言超线，限制测试并发后通过，未修改阈值。
 - 运行中的旧 Release 占用共享 EXE；改用 `target/bm-a-qa` 输出、Cargo 中间缓存复用共享 `target/`。NSIS `release/bundle/nsis/OmniView_0.3.0_x64-setup.exe` **9,259,774 B（8.83 MiB）**，EXE + PDFium 合计 LZMA 8.60 MiB，体积检查通过。独立输出保留程序、运行库、词典和安装包；已清理本次 PDB、`.d`、空 examples 和 NSIS 中间目录。未占用用户桌面测空载 RSS、打开/滚动 A/B 或安装体验。操作见[人工 QA 清单](manual-qa.md#bm-a-qa)。
+
+**BM-B 交付与实测（2026-12-23，基线 `bceae18`）**：PDF 主栏与对照栏记录最后实际交互的阅读面；打开侧栏/命令面板不改变该目标。两栏的 `Ctrl+D`、选区菜单和侧栏统一走 BM-A 写意图和列表；选区仍是页书签的标题，重复添加保留标题。PDF 专属层仅提供页锚点、页标与目标栏导航，无专属书签写入或列表缓存。默认入口 [`BookmarkTools`](../apps/desktop/src/features/bookmarks/BookmarkTools.tsx) 组合共享命令、工作区绑定和列表；可选命令贡献不替换查看器自己的命令。沿用 ADR-010 07/08/09/10/15：文件拥有书签，当前阅读面拥有导航，不改变 Rust、IPC、数据库或依赖。
+
+- [非内置测试查看器](../apps/desktop/src/__tests__/bookmarkCapabilityContract.test.tsx) 只注册组件、提供 `capture/reveal` 并挂载默认入口，使用 `Custom` 锚点，未添加格式分支。真实 Rust/SQLite 验证两处标记、同处切换、引擎重启后回跳、按 ID 删除；隔离预览不显示入口、不读写书签。PDF 组件回归覆盖迟到空列表、身份变化、添加/删除失败的提示及重试；布局守卫覆盖超长标题、页标与 RTL。
+- `pnpm --dir apps/desktop typecheck`、架构/七语检查及 IPC 生成检查（8+4 文件）通过；前端全量 131 文件 **1,227 项通过**。Windows 无头浏览器 + 真引擎 `pdf-bookmark-surfaces` 专项连续 3 次通过，核对主栏 1 页、对照栏 2/3 页的添加与独立回跳、选区标题、重复添加、删除及重开；最终与 `markdown-f2`、`bookmark-two-windows` 一起跑两轮 **6/6**。原生窗口焦点及真实触控手感待[人工 QA](manual-qa.md#bm-b-qa)。
+- 共享 Release 正在使用，独立输出 `target/bm-b-qa`、中间缓存复用共享 `target/`。Windows x64 NSIS `release/bundle/nsis/OmniView_0.3.0_x64-setup.exe` **9,269,498 B（8.84 MiB）**，较 BM-A 增 9,724 B；`check_fitness.py --target-dir target/bm-b-qa` 通过。已清理独立输出的 PDB、`.d`、NSIS 中间文件和空 examples，保留程序、安装包、PDFium 与词典；未实测 WebView2 空载 RSS、冷启动或滚动帧率差值。
 
 ### QA-06 · Windows x64 Release 体积复测（2026-12-20，自测通过，待人工 QA）
 

@@ -3,7 +3,7 @@ import { I18nextProvider } from 'react-i18next';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { useEpubBookmarks } from '../components/epub/useEpubBookmarks';
-import { usePdfDocumentActions } from '../components/pdf/usePdfDocumentActions';
+import { usePdfBookmarks } from '../components/pdf/usePdfBookmarks';
 import type { DocIdentity, EngineEvent } from '../generated/core';
 import { initI18nWithManifest } from '../i18n';
 import { engineClient as client } from '../services/engineClient';
@@ -133,19 +133,18 @@ it('refreshes PDF and EPUB bookmark consumers once and ignores obsolete lists', 
   const old = deferred<[]>();
   const list = vi.spyOn(client, 'docListBookmarks').mockReturnValueOnce(old.promise).mockReturnValueOnce(old.promise)
     .mockImplementation(async id => [{ id: `new-${id}`, title: 'WS08', stale: false, preview: null,
-      created_at: 1, anchor: { kind: 'text_byte_range', start_byte: 0, end_byte: 1, line_hint: 0 } }]);
+       created_at: 1, anchor: id === 41 ? { kind: 'pdf_page_rect', page_index: 0, x:0, y:0, w:1, h:1 } :
+         {kind:'epub_cfi',spine_index:0,cfi:'epubcfi(/6/2!/4/0)'} }]);
   state().openTab({ ...opened, viewer_kind: 'pdf' });
   state().openTab({ ...opened, doc_id: 42, uri: `${uri}.epub`, viewer_kind: 'epub' });
   const progress = createReadingProgress(42);
   const { result } = renderHook(() => {
-    const pdf = usePdfDocumentActions({ docId: 41, isDocReady: false, info: null, setInfo: vi.fn(),
-      setCurrentPage: vi.fn(), currentPageRef: { current: 0 }, sidebar: 'none', loadInfo: vi.fn(),
-      nextReqId: () => 1, showToast: vi.fn() });
+    const pdf = usePdfBookmarks({...opened, viewer_kind:'pdf'}, [], true, 'main', 0, vi.fn(), vi.fn());
     const epub = useEpubBookmarks({ docId: 42, progress, book: null, chapterTitle: undefined,
       contentRef: { current: null }, setStaleAnchorToast: vi.fn(), navigateWithHistory: vi.fn() });
-    return [pdf.bookmarks, epub.bookmarks];
+    return [pdf.items, epub.bookmarks];
   }, { wrapper: ({ children }) => <I18nextProvider i18n={i18n}>{children}</I18nextProvider> });
-  expect(list).toHaveBeenCalledTimes(2);
+  await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
   await act(async () => {
     state().confirmIdentity(identity);
     state().confirmIdentity({ ...identity, doc_id: 42 });

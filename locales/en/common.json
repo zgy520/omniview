@@ -189,6 +189,10 @@
     "placeholder_title": "Non-intrusive Launch Sponsor Slot",
     "placeholder_desc": "Zero ads inside reading viewports. Upgrade to Pro to hide this card."
   },
+  "bookmarks": {
+    "title": "Bookmarks", "add": "Add bookmark here", "remove": "Delete bookmark", "clear": "Clear",
+    "confirm_clear": "Confirm Clear?", "empty": "No bookmarks yet", "exists": "Bookmark already exists here"
+  },
   "text_viewer": {
     "gzip_incomplete": "{reason, select, budget {Gzip memory limit reached.} truncated {The gzip stream ended early.} other {Gzip validation failed.}} Only the recovered portion is shown and searched.",
     "encoding": "Encoding",

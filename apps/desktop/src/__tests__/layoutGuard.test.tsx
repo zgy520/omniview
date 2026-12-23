@@ -29,6 +29,7 @@ import { CsvTableView } from '../components/text/CsvTableView';
 import { TextDiffView } from '../components/text/TextDiffView';
 import { CodeOutlinePanel } from '../components/text/CodeOutlinePanel';
 import { PdfSidebarPanel } from '../components/pdf/PdfSidebarPanel';
+import { BookmarkList } from '../features/bookmarks/BookmarkList';
 import { resetRemoteImageConsent } from '../components/text/utils/remoteImages';
 import { getViewportFitController } from '../utils/viewportFitRegistry';
 import { flushViewerState } from '../utils/viewerFlush';
@@ -2222,6 +2223,18 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     }
   });
 
+  it('BM-B: default PDF bookmark list keeps long page labels and bookmark titles inside a narrow RTL sidebar', async () => {
+    const item = { id:'long', title:LONG_URI, preview:null, stale:false, created_at:0,
+      anchor:{ kind:'pdf_page_rect' as const, page_index:1, x:0, y:0, w:1, h:1 } };
+    const reveal = vi.fn();
+    await renderWithI18n(<div dir="rtl" className="flex min-h-0 min-w-0 flex-col"><BookmarkList prefix="pdf" detail={() => LONG_KEY}
+      actions={{items:[item], available:true, add:vi.fn(), clear:vi.fn(), remove:vi.fn(), reveal}} /></div>);
+    fireEvent.click(screen.getByText(LONG_URI));
+    expect(reveal).toHaveBeenCalledWith(item);
+    fireEvent.click(screen.getByTestId('pdf-bookmark-clear-btn'));
+    assertNoLayoutViolations();
+  });
+
   it.each(['de', 'fr'])(
     'UI-01 sidebars: plain chapter outline and PDF sidebar with unbreakable titles in %s and RTL',
     async (lang) => {
@@ -2254,6 +2267,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
               currentPage={0}
               rotation={0}
               bookmarks={[]}
+              bookmarkAvailable onRevealBookmark={() => {}}
               searchQuery=""
               searching={false}
               searchMatches={[]}

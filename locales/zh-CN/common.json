@@ -189,6 +189,10 @@
     "placeholder_title": "推广期非侵入静态赞助位",
     "placeholder_desc": "阅读视口内恒定零广告，升级 Pro 后彻底隐藏此卡片"
   },
+  "bookmarks": {
+    "title": "书签", "add": "在此添加书签", "remove": "删除书签", "clear": "清空",
+    "confirm_clear": "确认清空？", "empty": "暂无书签", "exists": "当前位置已有书签"
+  },
   "text_viewer": {
     "gzip_incomplete": "{reason, select, budget {已达到 gzip 解压内存上限。} truncated {gzip 数据流提前结束。} other {gzip 校验失败。}}仅显示和搜索已解压的部分。",
     "encoding": "编码",

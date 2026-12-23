@@ -189,6 +189,10 @@
     "placeholder_title": "推廣期非侵入靜態贊助位",
     "placeholder_desc": "閱讀檢視區內永遠零廣告，升級 Pro 後可徹底隱藏此卡片"
   },
+  "bookmarks": {
+    "title": "書籤", "add": "在此新增書籤", "remove": "刪除書籤", "clear": "清空",
+    "confirm_clear": "確認清空？", "empty": "尚無書籤", "exists": "目前位置已有書籤"
+  },
   "text_viewer": {
     "gzip_incomplete": "{reason, select, budget {已達 gzip 解壓縮記憶體上限。} truncated {gzip 資料流提前結束。} other {gzip 驗證失敗。}}僅顯示及搜尋已解壓縮的部分。",
     "encoding": "編碼",
