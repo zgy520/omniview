@@ -522,6 +522,21 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     assertNoLayoutViolations();
   });
 
+  it('keeps the Markdown source selection inside the viewport for a long link and code line', async () => {
+    mockTextDocument([`[${LONG_KEY}](${LONG_URI})`, `\t${LONG_ID.repeat(12)}`], { isMarkdown: true });
+    presetTextView(580, { viewMode: 'source' });
+    await renderWithI18n(<TextViewer tab={textTab(580, 'copy.md', 'md')} />);
+    const scroller = await screen.findByTestId('text-virtual-scroller');
+    await screen.findByTestId('log-line-1');
+    scroller.focus();
+    fireEvent.keyDown(scroller, { key: 'a', ctrlKey: true });
+    const selection = document.getSelection()!;
+    expect(scroller.contains(selection.anchorNode)).toBe(true);
+    expect(selection.toString()).toContain(LONG_URI);
+    expect(selection.toString()).toContain(LONG_ID.repeat(12));
+    assertNoLayoutViolations();
+  });
+
   it('Markdown reader in full width with TOC, bookmarks panel, long code, wide table and long URLs', async () => {
     mockTextDocument(['# Release notes'], { isMarkdown: true });
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);

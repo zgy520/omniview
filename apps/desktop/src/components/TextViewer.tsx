@@ -56,6 +56,7 @@ import { CsvTableView } from './text/CsvTableView';
 import { TextDiffPicker, TextDiffView, type DiffTarget } from './text/TextDiffView';
 import { subscribeTextDiff, takeTextDiff } from './explorer/compare';
 import { useCsvWindow } from './text/useCsvWindow';
+import { useMarkdownSourceSelection } from './text/useMarkdownSourceSelection';
 import { DocumentPropertiesModal } from './DocumentPropertiesModal';
 import { ExportExcerptDialog } from './text/ExportExcerptDialog';
 import { TextPrintModal } from './text/TextPrintModal';
@@ -227,6 +228,11 @@ export function TextViewer({
     return DEFAULT_FONT_SIZE;
   }, [progress]);
   const [viewMode, setViewMode] = useState<TextViewMode>(savedView?.viewMode ?? 'source');
+  const focusSourceOnSwitch = useRef(false);
+  useLayoutEffect(() => {
+    if (viewMode === 'source' && focusSourceOnSwitch.current) scrollRef.current?.focus({ preventScroll: true });
+    focusSourceOnSwitch.current = false;
+  }, [viewMode]);
   const [selectedWord, setSelectedWord] = useState<string>('');
   const pendingWordSelection = useRef<SourceSelection | null>(null);
   useLayoutEffect(() => {
@@ -259,6 +265,7 @@ export function TextViewer({
         nextColStart: number;
         capped?: boolean;
         clippedStart?: boolean;
+        byteOffset?: number;
         highlightRange?: [number, number] | null;
         fromSearchReveal?: boolean;
       }
@@ -1541,6 +1548,10 @@ export function TextViewer({
     [recordView, csv.setStart, searchFilter.setFilterStartIndex, tail.setTailPaused, progress],
   );
 
+  const sourceCopyFailed = useMarkdownSourceSelection(scrollRef, tab.doc_id, info,
+    viewMode === 'source' && info?.is_markdown && !diffTarget && !searchFilter.isFilterActive && !switchingEncoding
+      ? sourceWindowEpochRef.current : null, scrollByLines);
+
   // Intercept vertical mouse wheel to scroll a predictable fixed number of lines regardless of file compression ratio.
   useEffect(() => {
     const el = scrollRef.current;
@@ -2068,6 +2079,7 @@ export function TextViewer({
             truncated: slice.truncated,
             nextColStart: Array.from(slice.text).length,
             clippedStart: Boolean(slice.clipped_start),
+            byteOffset: slice.byte_offset,
             highlightRange: slice.highlight_range ?? null,
             fromSearchReveal: true,
           };
@@ -2227,6 +2239,7 @@ export function TextViewer({
 
   const handleSwitchToSource = useCallback(() => {
     progress.accept();
+    focusSourceOnSwitch.current = true;
     // Leaving the rendered Markdown view keeps its exact spot as the source position.
     richViews.syncPositionFromReader();
     needsScrollSyncRef.current = true;
@@ -2615,7 +2628,11 @@ export function TextViewer({
     onToggleWhitespace: () => { progress.accept(); setShowWhitespace((v) => !v); },
     onToggleMarkdown: () => {
       const action = progress.reserve();
-      void richViews.handleToggleMarkdown(() => progress.accept(action));
+      void richViews.handleToggleMarkdown(() => {
+        const accepted = progress.accept(action);
+        if (accepted && viewMode === 'markdown') focusSourceOnSwitch.current = true;
+        return accepted;
+      });
     },
     onMdWidthChange: (mode) => { progress.accept(); richViews.setMdWidthMode(mode); },
     onToggleCsvTable: () => {
@@ -2896,6 +2913,7 @@ export function TextViewer({
           {t('text_viewer.gzip_incomplete', { reason: incompleteGzip })}
         </div>
       )}
+      {sourceCopyFailed && <div role="alert" className="px-3 py-1 text-xs">{t('office_viewer.copy_failed')}</div>}
       {/* Tail Truncation / Rotation Notice */}
       {tail.tailNotice && (
         <div

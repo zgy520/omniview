@@ -33,6 +33,10 @@ function shell() {
   Object.defineProperty(navigator, 'clipboard', { value: {
     async write(items) {
       for (const item of items) {
+        if (item.types.includes('text/plain')) {
+          window.qaCopies.push({ text: await (await item.getType('text/plain')).text() });
+          continue;
+        }
         const blob = await item.getType('image/png');
         const bitmap = await createImageBitmap(blob);
         const canvas = document.createElement('canvas');

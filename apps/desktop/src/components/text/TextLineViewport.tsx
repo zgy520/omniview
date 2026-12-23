@@ -61,6 +61,7 @@ export interface TextLineViewportProps {
       nextColStart: number;
       capped?: boolean;
       clippedStart?: boolean;
+      byteOffset?: number;
       highlightRange?: [number, number] | null;
       fromSearchReveal?: boolean;
     }
@@ -543,6 +544,7 @@ interface TextLineRowProps {
     nextColStart: number;
     capped?: boolean;
     clippedStart?: boolean;
+    byteOffset?: number;
     highlightRange?: [number, number] | null;
     fromSearchReveal?: boolean;
   };
@@ -668,6 +670,7 @@ const TextLineRow = memo(
       <div key={line.line_number} className="flex flex-col">
         <div
           data-testid={`log-line-${line.line_number}`}
+          data-source-byte={expandedLine?.byteOffset ?? line.byte_offset}
           onClick={() => onFocusLine(line)}
           onDoubleClick={() => {
             if (row.isStackHead && row.collapsed) {

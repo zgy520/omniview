@@ -61,6 +61,7 @@ fn asset_cache_control(path: &str, query: Option<&str>) -> &'static str {
     if region_copy
         || trimmed.ends_with("/docx-html")
         || trimmed.ends_with("/md-html")
+        || trimmed.contains("/md-source/")
         || trimmed.contains("/csv-window/")
         || trimmed.contains("/diff-window/")
         || !has_session_nonce(query)
@@ -507,6 +508,10 @@ mod tests {
 
     #[test]
     fn never_caches_rendered_html_asset_routes() {
+        assert_eq!(
+            asset_cache_control("/text/1/md-source/80/0/80", Some("s=nonce1")),
+            "no-store"
+        );
         assert_eq!(asset_cache_control("/office/1/docx-html", None), "no-store");
         assert_eq!(
             asset_cache_control("/office/1/docx-html", Some("s=nonce1")),

@@ -103,6 +103,11 @@ export function buildCsvWindowUrl(docId: number, assetId: string): string {
   return `${origin}/text/${docId}/csv-window/${encodeURIComponent(assetId)}`;
 }
 
+export function buildMarkdownSourceUrl(docId: number, size: number, offset: number, length: number): string {
+  const origin = isWindowsWebViewOrigin() ? 'http://omniview-asset.localhost' : 'omniview-asset://localhost';
+  return `${origin}/text/${docId}/md-source/${size}/${offset}/${length}`;
+}
+
 /** Read-only diff window body (TXT-04), raw bytes like the CSV window. */
 export function buildDiffWindowUrl(docId: number, assetId: string): string {
   const origin = isWindowsWebViewOrigin() ? 'http://omniview-asset.localhost' : 'omniview-asset://localhost';

@@ -7,6 +7,56 @@ const search = `q('input',id('text-search-filter-bar'))`;
 
 export const text = [
   {
+    name: 'markdown-source-copy', checks: ['MD-04:1','MD-04:2'],
+    async run({ open, button, expect, wait, read, ctrl, click, type }, app) {
+      const lines = Array.from({length: 900}, (_, i) => i % 17 ? `row ${i} 中文🙂\t${'sample '.repeat(55)}` : '');
+      const records = lines.map((s,i) => s + (i%3 ? '\r\n' : '\n'));
+      await writeFile(join(app.dir,'copy.md'), '\uFEFF'+records.join(''));
+      await open('copy.md'); await button('Switch to source view');
+      const field = `q('[data-source-content="2"]')`;
+      await wait(`visible(${field})`);
+      // A genuine mouse gesture at a character boundary (including syntax-token spans).
+      const pos = (line, offset) => read(`(() => {const el=q('[data-source-content="${line}"]');
+        const w=document.createTreeWalker(el,NodeFilter.SHOW_TEXT);let n,i=${offset};
+        while((n=w.nextNode())) {if(i<=n.length){const r=document.createRange();r.setStart(n,i);r.collapse(true);
+          const b=r.getBoundingClientRect();return {x:b.left+.1,y:b.top+b.height/2};}i-=n.length;}})()`);
+      const mouse = (type, pos, args) => app.send('Input.dispatchMouseEvent',{type,...pos,...args});
+      const lo = await pos(2,3);
+      await mouse('mousePressed',lo,{button:'left',buttons:1,clickCount:1});
+      await mouse('mouseWheel',lo,{deltaX:0,deltaY:6000,buttons:1});
+      await expect('the drag anchor row is unmounted while the button is down', `!${field}`);
+      const n = await read(`Number(q('[data-source-content]').dataset.sourceContent)+3`);
+      const hi = await pos(n,10);
+      await mouse('mouseMoved',hi,{button:'left',buttons:1});
+      await mouse('mouseReleased',hi,{button:'left',clickCount:1}); await ctrl('c');
+      const expected = records.slice(2,n).join('').slice(3)+lines[n].slice(0,10);
+      const copied = async (index, wanted) => {
+        await wait(`window.qaCopies.length===${index+1}`, 'clipboard data');
+        if (await read(`window.qaCopies[${index}].text`) !== wanted) throw Error('Clipboard text differs from the selected source');
+      };
+      await copied(0,expected);
+      await mouse('mousePressed',hi,{button:'left',buttons:1,clickCount:1});
+      await mouse('mouseWheel',hi,{deltaX:0,deltaY:-6500,buttons:1});
+      await wait(`visible(${field})`);
+      await mouse('mouseMoved',lo,{button:'left',buttons:1});
+      await mouse('mouseReleased',lo,{button:'left',clickCount:1}); await ctrl('c');
+      await copied(1,expected);
+      await ctrl('a'); await mouse('mouseWheel',lo,{deltaX:0,deltaY:11000});
+      await expect('full selection still highlights source after recycling the window', `!${field} &&
+        id('text-virtual-scroller').contains(getSelection().anchorNode) && !getSelection().isCollapsed`);
+      await ctrl('c'); await copied(2, records.join(''));
+      await ctrl('f'); await click(search); await type('only this query'); await ctrl('a');
+      await expect('find field retains native Select All', `active()===${search} && active().selectionStart===0 && active().selectionEnd===15`);
+      // The first detection sample contains only CR. A later LF and CRLF must survive,
+      // even inside an oversized line and without a newline at EOF.
+      const classic = '# mixed\r'+('正文🙂\t'.repeat(15000))+'\r尾\n下一行\r\nEND';
+      await writeFile(join(app.dir,'classic.md'), Buffer.from('\uFEFF'+classic,'utf16le'));
+      await open('classic.md'); await button('Switch to source view');
+      await expect('switching to source puts keyboard focus on its text', `active()===id('text-virtual-scroller')`);
+      await ctrl('a'); await ctrl('c'); await copied(3, classic);
+    },
+  },
+  {
     name: 'gzip-budget', checks: ['LOG-02:2'], heavy: true,
     async run({ open, expect, ctrl }, app) {
       samples(app,'gzip');
