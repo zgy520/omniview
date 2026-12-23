@@ -1,4 +1,5 @@
 import { engineClient } from '../../services/engineClient';
+import { isTauriRuntime } from '../../services/transport';
 import { isDirectoryUri } from './directoryUri';
 
 /**
@@ -107,29 +108,73 @@ export function subscribeQuickAccess(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-function persist(): void {
-  if (!writable) return; // A failed read must never replace saved pins with a partial list.
-  void engineClient.prefsSet(QUICK_ACCESS_PREF_KEY, current).catch(() => {});
+// Same-origin desktop windows share the preferences, but not their JS stores.
+// Serialize read/merge/write just like Home favorites. Keep local edits immediate.
+let localWrites = Promise.resolve();
+async function exclusive(run: () => Promise<void>): Promise<void> {
+  if (navigator.locks) {
+    await navigator.locks.request(QUICK_ACCESS_PREF_KEY, run);
+    return;
+  }
+  const next = localWrites.then(run);
+  localWrites = next.catch(() => {});
+  return next;
+}
+
+function mergeEdits(saved: QuickAccessState, before: QuickAccessState, after: QuickAccessState,
+  policy: Awaited<ReturnType<typeof engineClient.historyGet>>) {
+  // Apply add/remove intent. Replaying a toggle on fresh data can undo a pin.
+  const pinned = new Set(saved.pinned);
+  for (const uri of before.pinned) if (!after.pinned.includes(uri)) pinned.delete(uri);
+  for (const uri of after.pinned) if (!before.pinned.includes(uri)) pinned.add(uri);
+
+  // Only new visits may enter the saved list. A stale window cannot restore
+  // a cleared history or prune another window's newer history epoch.
+  const visits = after.recent.filter(entry => !before.recent.includes(entry));
+  let recent = saved.recent;
+  if (recent.length || visits.length) {
+    const byUri = new Map<string, RecentLocation>();
+    if (policy.record_recent_files) {
+      for (const entry of [...recent, ...visits]) {
+        if (entry.epoch !== policy.recent_epoch || (byUri.get(entry.uri)?.at ?? -1) > entry.at) continue;
+        byUri.set(entry.uri, entry);
+      }
+    }
+    recent = [...byUri.values()].sort((a, b) => b.at - a.at).slice(0, QUICK_ACCESS_RECENT_MAX);
+  }
+  return { pinned: [...pinned], recent };
 }
 
 export function loadQuickAccess(): Promise<QuickAccessState> {
   if (loaded) return Promise.resolve(current);
   if (loading) return loading;
-  // A directory can be opened and pinned before the first preference read finishes.
-  // Replay edits on the saved data before publishing, never on an empty placeholder.
   const edits = queued;
-  loading = engineClient.prefsGet(QUICK_ACCESS_PREF_KEY).catch(() => {
-    if (edits === queued) writable = false;
-    return null;
-  }).then(raw => {
-    if (edits !== queued) return current;
+  const read = async () => {
+    const [raw, policy] = await Promise.all([engineClient.prefsGet(QUICK_ACCESS_PREF_KEY), engineClient.historyGet()]);
+    if (edits !== queued) return;
     const saved = parseQuickAccess(raw);
-    current = edits.reduce((state, change) => change(state), saved);
+    const early = edits.reduce((state, change) => change(state), emptyQuickAccess);
+    const initial = mergeEdits(saved, emptyQuickAccess, early, policy);
+    current = initial;
     queued = [];
     loaded = true;
-    loading = undefined;
-    if (current !== saved) persist();
     emit();
+    if (edits.length || saved.recent.length !== initial.recent.length) {
+      await engineClient.prefsSet(QUICK_ACCESS_PREF_KEY, initial);
+    }
+  };
+  // Hold the same lock through any edits queued during the first read.
+  const pending = navigator.locks ? exclusive(read) : read();
+  if (!navigator.locks) localWrites = pending.catch(() => {});
+  loading = pending.catch(() => {
+    if (edits !== queued) return;
+    writable = false;
+    current = edits.reduce((state, change) => change(state), current);
+    queued = [];
+    loaded = true;
+    emit();
+  }).then(() => {
+    loading = undefined;
     return current;
   });
   return loading;
@@ -141,11 +186,24 @@ export function updateQuickAccess(change: QuickAccessChange): void {
     void loadQuickAccess();
     return;
   }
-  const next = change(current);
-  if (next === current) return;
+  const before = current;
+  const next = change(before);
+  if (next === before) return;
   current = next;
   emit();
-  persist();
+  if (!writable) return;
+  void exclusive(async () => {
+    const [raw, policy] = await Promise.all([engineClient.prefsGet(QUICK_ACCESS_PREF_KEY), engineClient.historyGet()]);
+    // In-memory hosts have no saved value to re-read. Their last local state
+    // is the only baseline until a preference store becomes available.
+    const saved = raw === null && !isTauriRuntime() ? before : parseQuickAccess(raw);
+    const merged = mergeEdits(saved, before, next, policy);
+    await engineClient.prefsSet(QUICK_ACCESS_PREF_KEY, merged);
+    // A subsequent optimistic edit owns the UI until its own write finishes.
+    if (current !== next) return;
+    current = merged;
+    emit();
+  }).catch(() => {});
 }
 
 /** Test hook: reset module state without touching preferences. */
