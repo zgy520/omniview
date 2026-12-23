@@ -598,19 +598,18 @@ describe('EXP-07a single-directory filter', () => {
   const press = (key: string, init: KeyboardEventInit = {}) =>
     screen.getByTestId('explorer-list').dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, ...init }));
 
-  it('type-ahead filters, space is input while active, clear relocates selection', async () => {
+  const typeFilter = (value: string) =>
+    fireEvent.change(screen.getByTestId('explorer-filter-input'), { target: { value } });
+
+  it('the filter field narrows within budget, space intersects, clear relocates selection', async () => {
     await renderFilter();
     const started = performance.now();
     // Include React's commit in the budget, without formatting failed assertions while it runs.
-    await act(async () => { press('b'); });
+    await act(async () => { typeFilter('b'); });
     expect(screen.getAllByTestId('explorer-item')).toHaveLength(2);
     // EXP-07a end-to-end (input -> filtered rows visible), Linux jsdom.
     expect(performance.now() - started).toBeLessThan(50);
-    // Space while filter active is the intersection separator, not zoom.
-    press(' ');
-    press('p');
-    press('d');
-    press('f');
+    typeFilter('b pdf');
     await waitFor(() => expect(screen.getAllByTestId('explorer-item')).toHaveLength(1));
     expect(screen.getAllByText('budget-notes.pdf').length).toBeGreaterThan(0);
     // Esc clears and the selected item is located again in the full list.
@@ -633,8 +632,7 @@ describe('EXP-07a single-directory filter', () => {
 
   it('scanning shows found-so-far instead of claiming no results', async () => {
     await renderFilter('truncated');
-    press('z');
-    press('z');
+    typeFilter('zz');
     await waitFor(() => expect(screen.getAllByText(/Found 0/).length).toBeGreaterThan(0));
     expect(screen.queryByText('No matching items')).toBeNull();
     vi.restoreAllMocks();
@@ -724,8 +722,7 @@ describe('EXP-06a cache authorization tiers', () => {
     );
     const first = render(element);
     await waitFor(() => expect(screen.getAllByTestId('explorer-item')).toHaveLength(3));
-    const list = screen.getByTestId('explorer-list');
-    for (const key of 'pdf') list.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+    fireEvent.change(screen.getByTestId('explorer-filter-input'), { target: { value: 'pdf' } });
     await waitFor(() => expect(screen.getAllByTestId('explorer-item')).toHaveLength(2));
     first.unmount();
     // Switch back repeatedly: no rescan, filter restored, restore < 50ms.

@@ -139,7 +139,7 @@ const ExplorerRow = memo(function ExplorerRow({ t, item, index, viewId, viewTota
           ),
         )}
       </span>
-      <span className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+      <span className="hidden shrink-0 items-center gap-0.5 focus-within:flex group-hover:flex">
         <button type="button" tabIndex={-1} title={t('explorer.action_open')} aria-label={t('explorer.action_open')}
           onClick={e => { e.stopPropagation(); onOpenItem(item); }}
           className="ov-btn-ghost h-5 w-5 px-0 text-[var(--ov-muted)]">
@@ -152,9 +152,9 @@ const ExplorerRow = memo(function ExplorerRow({ t, item, index, viewId, viewTota
         </button>
       </span>
       {detailed && <>
-        <span className="ov-num w-36 shrink-0 truncate text-[11px] text-[var(--ov-muted)]">{formatModified(item.modified_at, locale)}</span>
-        <span className="w-20 shrink-0 truncate text-[11px] text-[var(--ov-muted)]">{kind}</span>
-        <span className="ov-num w-24 shrink-0 truncate text-end text-[11px] text-[var(--ov-muted)]">{formatSize(item.size_bytes, locale)}</span>
+        <span className="ov-num ov-col-modified shrink-0 truncate text-[11px] text-[var(--ov-muted)]">{formatModified(item.modified_at, locale)}</span>
+        <span className="ov-col-kind shrink-0 truncate text-[11px] text-[var(--ov-muted)]">{kind}</span>
+        <span className="ov-num ov-col-size shrink-0 truncate text-end text-[11px] text-[var(--ov-muted)]">{formatSize(item.size_bytes, locale)}</span>
       </>}
     </div>
   );

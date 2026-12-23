@@ -95,6 +95,7 @@ export async function startApp(files, handoffMode) {
   const dir = fileURLToPath(base);
   const issues = [], calls = new Map(), watches = new Map();
   let eventDrains = 0;
+  let pasted = null;
   let picker, tab, poll, stopping = false, generation = 0, launchFiles = [];
   let desktop, child, childId;
   const handoff = [];
@@ -149,6 +150,7 @@ export async function startApp(files, handoffMode) {
       return reply;
     }
     if (native.has(command)) return null;
+    if (command === 'explorer_pasted_location') return pasted;
     // The shell's folder watch, on the same real files (its Win32 side has its own tests).
     if (command === 'explorer_watch_directory') {
       if (!new URL(args.uri).href.startsWith(base.href)) return false;
@@ -160,6 +162,8 @@ export async function startApp(files, handoffMode) {
         }, 100);
       });
       watcher.on('error', () => watcher.close());
+      // Ids start over after a restart. An orphaned watcher keeps this process alive.
+      watches.get(args.watchId)?.close();
       watches.set(args.watchId, watcher);
       return true;
     }
@@ -311,6 +315,7 @@ export async function startApp(files, handoffMode) {
       get eventDrains() { return eventDrains; },
       simulateUpdate(status) { updateStatus = status; },
       fixture: name => bridge.fixtures[name] ?? new URL(name, base).href,
+      paste(uri) { pasted = uri; },
       pick(command, answer) { if (picker) throw Error('Previous picker was not used'); picker = { command, answer }; },
       async restart(names = []) {
         generation++;

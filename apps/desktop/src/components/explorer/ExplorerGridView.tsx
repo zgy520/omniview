@@ -191,7 +191,7 @@ export function ExplorerGridView({
                 )}
               </div>
               <span
-                className="w-full min-w-0 truncate text-center text-[12px] font-medium text-[var(--ov-fg)]"
+                className="line-clamp-2 w-full min-w-0 text-center text-[12px] leading-4 font-medium break-all text-[var(--ov-fg)]"
                 title={item.name}
               >
                 {item.name}

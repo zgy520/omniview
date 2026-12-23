@@ -490,6 +490,31 @@ export const explorer = [
     },
   },
   {
+    name: 'directory-moving-around', checks: ['EXP-36:1','EXP-36:2'],
+    async run(ui, app) {
+      const dir = await library(ui, app);
+      await ui.click(`id('explorer-list')`);
+      await ui.key('c');
+      await ui.expect('typing selects a name and filters nothing', `row('chapter2.txt')?.ariaSelected==='true' && !id('explorer-filter-input').value && !!row('Shelf')`);
+      await ui.key('c');
+      await ui.expect('the same letter goes on to the next one', `row('chapter10.txt')?.ariaSelected==='true'`);
+      await ui.click(`q('button',find('.group\\\\/crumb','library'))`);
+      await ui.double(`row('Shelf')`);
+      await ui.wait(`!!row('buried-note.txt')`);
+      app.paste(new URL('chapter2.txt', app.fixture('library/')).href);
+      await ui.hit('explorer-paste-path');
+      await ui.expect('a pasted file path opens its folder at that file', `row('chapter2.txt')?.ariaSelected==='true' && tab('library')?.ariaSelected==='true'`);
+      const width = await ui.read(`q('.ov-explorer-row .ov-col-size').clientWidth`);
+      await ui.click(`id('explorer-resize-size')`);
+      const grip = await ui.read(`(() => { const r=id('explorer-resize-size').getBoundingClientRect(); return {x:r.left+r.width/2,y:r.top+r.height/2}; })()`);
+      const mouse = (type, x) => app.send('Input.dispatchMouseEvent', { type, x, y: grip.y, button: 'left', clickCount: 1 });
+      await mouse('mousePressed', grip.x); await mouse('mouseMoved', grip.x - 24); await mouse('mouseReleased', grip.x - 24);
+      await ui.expect('header and rows widen together', `q('.ov-explorer-row .ov-col-size').clientWidth > ${width} && q('.ov-explorer-header .ov-col-size').clientWidth === q('.ov-explorer-row .ov-col-size').clientWidth`);
+      await rename(join(dir, 'Shelf'), join(dir, 'Shelf2'));
+      await ui.expect('live update still works after navigation', `!!row('Shelf2')`);
+    },
+  },
+  {
     name: 'directory-tab-return', checks: ['EXP-32:1','EXP-34:1'],
     async run(ui, app) {
       const dir = await library(ui, app);
@@ -654,7 +679,7 @@ export const explorer = [
       await ui.right(`row('chapter2.txt')`);
       await ui.wait(`!!id('explorer-context-menu')?.contains(active())`);
       await ui.key('ArrowDown'); await ui.key('x');
-      await ui.expect('menu owns navigation and typing', `active()===id('explorer-context-reveal') && row('chapter2.txt')?.ariaSelected==='true' && !id('explorer-filter-input').value`);
+      await ui.expect('menu owns navigation and typing', `active()===id('explorer-context-open_default') && row('chapter2.txt')?.ariaSelected==='true' && !id('explorer-filter-input').value`);
       await ui.key('Escape');
       await ui.expect('menu returns focus to list', `active()===id('explorer-list')`);
       await ui.ctrl('a');

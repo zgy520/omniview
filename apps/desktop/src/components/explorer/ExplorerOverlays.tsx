@@ -12,11 +12,14 @@ import {
   IconFolderFilled,
   IconFolderOpen,
   IconInfo,
+  IconRefresh,
 } from '../Icons';
 import { clearCollection, removeFromCollection, type CollectionEntry } from './collection';
 import {
   buildExplorerContextActions,
+  EXPLORER_FOLDER_ACTIONS,
   type ExplorerContextActionId,
+  type ExplorerFolderActionId,
 } from './contextActions';
 import { directoryDisplayName } from './directoryUri';
 import { formatModified, formatSize } from './formatters';
@@ -29,6 +32,7 @@ export interface ExplorerSearchResultsPanelProps extends ExplorerSearchScope {
 function contextActionIcon(id: ExplorerContextActionId): ReactNode {
   switch (id) {
     case 'open':
+    case 'open_default':
       return <IconExternalLink size={13} className="shrink-0 text-[var(--ov-muted)]" />;
     case 'collect':
       return <IconCollection size={13} className="shrink-0 text-[var(--ov-muted)]" />;
@@ -42,6 +46,13 @@ function contextActionIcon(id: ExplorerContextActionId): ReactNode {
     default:
       return null;
   }
+}
+
+function folderActionIcon(id: ExplorerFolderActionId): ReactNode {
+  const className = 'shrink-0 text-[var(--ov-muted)]';
+  if (id === 'refresh') return <IconRefresh size={13} className={className} />;
+  if (id === 'copy_path') return <IconCopy size={13} className={className} />;
+  return <IconFolderOpen size={13} className={className} />;
 }
 
 export function ExplorerSearchResultsPanel({
@@ -147,7 +158,8 @@ export interface ExplorerOverlaysProps {
   onPreviewCollectionEntry: (entry: CollectionEntry) => void;
   onVerifyCollectionEntry: (entry: CollectionEntry) => void;
   onOpenCollectionEntry: (entry: CollectionEntry) => void;
-  contextMenu: { x: number; y: number; index: number; item: ExplorerItem } | null;
+  contextMenu: { x: number; y: number; item: ExplorerItem | null } | null;
+  onRunFolderAction: (actionId: ExplorerFolderActionId) => void;
   selectedCount: number;
   surfaceRef: RefObject<HTMLDivElement | null>;
   onRunContextAction: (actionId: ExplorerContextActionId, item: ExplorerItem) => void;
@@ -164,6 +176,7 @@ export function ExplorerOverlays({
   onVerifyCollectionEntry,
   onOpenCollectionEntry,
   contextMenu,
+  onRunFolderAction,
   surfaceRef,
   selectedCount,
   onRunContextAction,
@@ -173,6 +186,7 @@ export function ExplorerOverlays({
   const { t } = useTranslation('common');
   const menuRef = useRef<HTMLDivElement>(null);
   useMenuFocus(contextMenu !== null, menuRef, surfaceRef);
+  const contextItem = contextMenu?.item ?? null;
 
   return (
     <>
@@ -278,7 +292,7 @@ export function ExplorerOverlays({
           role="menu"
           ref={menuRef}
           onKeyDown={(event) => handleMenuKeyDown(menuRef.current, event)}
-          aria-label={contextMenu.item.name}
+          aria-label={contextItem?.name ?? t('explorer.directory')}
           data-testid="explorer-context-menu"
           className="ov-popover fixed z-50 flex w-56 flex-col rounded-xl p-1.5 text-xs"
           style={{
@@ -287,7 +301,22 @@ export function ExplorerOverlays({
           }}
           onPointerDown={(e) => e.stopPropagation()}
         >
-          {buildExplorerContextActions({ selectedCount }).map((action) => (
+          {contextMenu.item === null && EXPLORER_FOLDER_ACTIONS.map((action) => (
+            <button
+              key={action.id}
+              type="button"
+              role="menuitem"
+              data-testid={`explorer-folder-${action.id}`}
+              onClick={() => onRunFolderAction(action.id)}
+              className="ov-menu-item min-w-0"
+            >
+              {folderActionIcon(action.id)}
+              <span className="min-w-0 truncate">{t(action.labelKey)}</span>
+            </button>
+          ))}
+          {contextItem && buildExplorerContextActions({
+            selectedCount, isFile: contextItem.kind === 'file',
+          }).map((action) => (
             <div key={action.id}>
               {action.id === 'properties' && <div className="ov-menu-separator" />}
               <button
@@ -295,7 +324,7 @@ export function ExplorerOverlays({
                 role="menuitem"
                 data-testid={`explorer-context-${action.id}`}
                 disabled={!action.enabled}
-                onClick={() => onRunContextAction(action.id, contextMenu.item)}
+                onClick={() => onRunContextAction(action.id, contextItem)}
                 className="ov-menu-item min-w-0"
               >
                 {contextActionIcon(action.id)}

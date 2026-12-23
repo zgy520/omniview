@@ -269,6 +269,125 @@ describe('EXP-35 live folder', () => {
   });
 });
 
+describe('EXP-36 moving around', () => {
+  const folder = (name: string): ExplorerItem => ({ ...file(name), kind: 'directory', size_bytes: null });
+
+  it('keeps the old rows, out of reach, until a fast folder is ready; says loading only when slow', async () => {
+    disk['file:///D:/y/'] = [file('y.txt')];
+    const onOpenDocument = vi.fn();
+    const { rerender } = await mount({ onOpenDocument });
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const view = (uri: string) => <I18nextProvider i18n={i18n}><ExplorerView viewId="dir-t" uri={uri}
+      locale="en" onNavigate={vi.fn()} onOpenDocument={onOpenDocument} /></I18nextProvider>;
+    // The scan answers when told to, so a busy machine cannot change the outcome.
+    const scan = vi.mocked(explorerClient.snapshotOpen).getMockImplementation()!;
+    let finish!: () => void;
+    const holdNext = () => vi.mocked(explorerClient.snapshotOpen).mockImplementationOnce(async (args) => {
+      await new Promise<void>((resolve) => { finish = resolve; });
+      return scan(args);
+    });
+    holdNext();
+    rerender(view('file:///D:/y/'));
+    expect(screen.getAllByTestId('explorer-item')).toHaveLength(3);
+    expect(screen.queryByText('Loading…')).toBeNull();
+    fireEvent.doubleClick(row('a.txt'));
+    await act(async () => { finish(); });
+    await waitFor(() => expect(row('y.txt')).toBeTruthy());
+    expect(onOpenDocument).not.toHaveBeenCalled();
+    expect(screen.getAllByTestId('explorer-item')).toHaveLength(1);
+    disk['file:///D:/z/'] = [file('z.txt')];
+    holdNext();
+    rerender(view('file:///D:/z/'));
+    expect(await screen.findByText('Loading…')).toBeTruthy();
+    await act(async () => { finish(); });
+    await waitFor(() => expect(row('z.txt')).toBeTruthy());
+  });
+
+  it('going up selects the folder just left', async () => {
+    disk['file:///D:/'] = [...Array.from({ length: 40 }, (_, i) => folder(`d${i}`)), folder('x')];
+    const { go } = await mount();
+    await go('file:///D:/');
+    expect(selectedNames()).toEqual(['x']);
+    expect(row('x').dataset.focused).toBe('true');
+    expect(screen.getByTestId('explorer-list').scrollTop).toBeGreaterThan(0);
+  });
+
+  it('opens the tree down to the current folder and keeps it on return', async () => {
+    disk['file:///D:/'] = [folder('x'), folder('other')];
+    disk['file:///D:/x/'] = [folder('deep'), file('a.txt')];
+    disk['file:///D:/x/deep/'] = [file('in.txt')];
+    vi.mocked(explorerClient.locations).mockResolvedValue({
+      locations: [], volumes: [{ uri: 'file:///D:/', label: 'Data', total_bytes: null, free_bytes: null }], volume_generation: 0,
+    });
+    const { go } = await mount();
+    await go('file:///D:/x/deep/');
+    const tree = screen.getByRole('navigation');
+    await waitFor(() => expect(tree.querySelector('.ov-explorer-tree-branch [data-active="true"]')).toHaveTextContent('deep'));
+    expect(tree).toHaveTextContent('other');
+  });
+
+  it('typing goes to names, the same letter walks on, and nothing is filtered', async () => {
+    disk['file:///D:/x/'] = ['alpha.txt', 'beta.txt', 'bravo.txt', 'gamma.txt'].map(file);
+    vi.mocked(explorerClient.snapshotWindow).mockImplementation(async (id, offset, limit, options) => {
+      const glob = /(\S*)\*$/.exec(options?.filterQuery ?? '');
+      const view = disk['file:///D:/x/'].filter((item) => !glob || item.name.startsWith(glob[1].toLowerCase()));
+      return { snapshot_id: id, offset, total_known: 4, view_total: view.length, status: 'complete',
+        sort_state: 'stable', items: view.slice(offset, offset + limit) };
+    });
+    await mount();
+    const list = screen.getByTestId('explorer-list');
+    list.focus();
+    const press = (key: string) => fireEvent.keyDown(list, { key });
+    press('a');
+    await waitFor(() => expect(selectedNames()).toEqual(['alpha.txt']));
+    await sleep(950);
+    press('b');
+    await waitFor(() => expect(selectedNames()).toEqual(['beta.txt']));
+    press('b');
+    await waitFor(() => expect(selectedNames()).toEqual(['bravo.txt']));
+    await sleep(950);
+    press('B'); press('e');
+    await waitFor(() => expect(selectedNames()).toEqual(['beta.txt']));
+    expect(screen.getAllByTestId('explorer-item')).toHaveLength(4);
+    expect(screen.getByTestId('explorer-filter-input')).toHaveValue('');
+  });
+
+  it('goes to a pasted system path without ever holding it', async () => {
+    const onNavigate = vi.fn();
+    await mount({ onNavigate });
+    const paste = vi.spyOn(systemClient, 'pastedLocation').mockResolvedValue('file:///D:/work/plan.txt');
+    fireEvent.keyDown(screen.getByTestId('explorer-list'), { key: 'l', ctrlKey: true });
+    const input = await screen.findByTestId('explorer-address-input');
+    fireEvent.paste(input, { clipboardData: { getData: () => '"D:\\work\\plan.txt"' } });
+    await waitFor(() => expect(onNavigate).toHaveBeenCalledWith('dir-t', 'file:///D:/work/'));
+    expect(input).toHaveValue('');
+    paste.mockResolvedValue('file:///D:/x/c.txt');
+    fireEvent.click(screen.getByTestId('explorer-paste-path'));
+    await waitFor(() => expect(selectedNames()).toEqual(['c.txt']));
+    paste.mockResolvedValue(null);
+    fireEvent.click(screen.getByTestId('explorer-paste-path'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('no path');
+  });
+
+  it('column widths can be changed by keyboard and are remembered', async () => {
+    await mount();
+    fireEvent.keyDown(screen.getByTestId('explorer-resize-modified'), { key: 'ArrowLeft' });
+    expect(saved.at(-1)).toMatchObject({ layout: { columnWidths: { modified: 156, kind: 80, size: 96 } } });
+  });
+
+  it('offers the default app for files and folder actions on the empty area', async () => {
+    const onOpenWithDefaultApp = vi.fn();
+    await mount({ onOpenWithDefaultApp });
+    fireEvent.contextMenu(row('b.txt'));
+    fireEvent.click(await screen.findByTestId('explorer-context-open_default'));
+    await waitFor(() => expect(onOpenWithDefaultApp).toHaveBeenCalledWith('file:///D:/x/b.txt'));
+    const scans = vi.mocked(explorerClient.snapshotOpen).mock.calls.length;
+    fireEvent.contextMenu(screen.getByTestId('explorer-list'));
+    fireEvent.click(await screen.findByTestId('explorer-folder-refresh'));
+    await waitFor(() => expect(vi.mocked(explorerClient.snapshotOpen).mock.calls.length).toBe(scans + 1));
+  });
+});
+
 describe('EXP-33 defects found in daily use', () => {
   it('a saved order survives a scan that finishes after the preference is read', async () => {
     scanDelay = 30;

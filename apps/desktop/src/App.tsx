@@ -3432,6 +3432,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
       lockedRootUri={tab.lockedRootUri ?? null}
       onOpenDirectory={(uri) => openDirectoryTab(uri)}
       onOpenInSplit={(uri) => setSplitChooserUri(uri)}
+      onOpenWithDefaultApp={viewerCallbacks.onOpenWithDefaultApp}
       onCompareSelected={async (mode, targets) => {
         // EXP-15: reuse already-open instances; never overwrite the
         // existing reading scene of other tabs.

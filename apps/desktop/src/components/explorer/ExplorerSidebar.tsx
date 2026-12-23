@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ExplorerLocations } from '../../generated/core';
 import {
@@ -92,6 +92,16 @@ export function ExplorerSidebar({
   renderTreeNode,
 }: ExplorerSidebarProps) {
   const { t } = useTranslation('common');
+  const navRef = useRef<HTMLElement>(null);
+  const shownFor = useRef<string | null>(null);
+  // The tree opens level by level; bring the current folder into view once it exists.
+  useEffect(() => {
+    if (shownFor.current === uri) return;
+    const current = navRef.current?.querySelector('.ov-explorer-tree-branch [data-active="true"]');
+    if (!current) return;
+    shownFor.current = uri;
+    current.scrollIntoView?.({ block: 'nearest' });
+  });
 
   // Deduplicate recent entries against current dir, pinned, known locations, and volumes.
   const listedUris = [
@@ -136,6 +146,7 @@ export function ExplorerSidebar({
 
   return (
     <nav
+      ref={navRef}
       aria-label={t('explorer.locations')}
       style={{ width }}
       className="ov-explorer-sidebar flex shrink-0 flex-col overflow-y-auto px-2 py-2 text-xs select-none"

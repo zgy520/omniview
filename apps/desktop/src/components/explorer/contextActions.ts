@@ -8,11 +8,22 @@
 
 export type ExplorerContextActionId =
   | 'open'
+  | 'open_default'
   | 'reveal'
   | 'copy_name'
   | 'copy_path'
   | 'properties'
   | 'collect';
+
+/** Actions of the folder itself, offered on the empty area of the list (EXP-36). */
+export type ExplorerFolderActionId = 'refresh' | 'paste_path' | 'reveal' | 'copy_path';
+
+export const EXPLORER_FOLDER_ACTIONS: { id: ExplorerFolderActionId; labelKey: string }[] = [
+  { id: 'refresh', labelKey: 'explorer.refresh' },
+  { id: 'paste_path', labelKey: 'explorer.paste_path' },
+  { id: 'reveal', labelKey: 'explorer.reveal_in_system' },
+  { id: 'copy_path', labelKey: 'explorer.copy_system_path' },
+];
 
 export interface ExplorerContextAction {
   id: ExplorerContextActionId;
@@ -22,11 +33,15 @@ export interface ExplorerContextAction {
 
 export function buildExplorerContextActions(input: {
   selectedCount: number;
+  isFile?: boolean;
 }): ExplorerContextAction[] {
   const single = input.selectedCount === 1;
   const any = input.selectedCount > 0;
   return [
     { id: 'open', labelKey: 'explorer.action_open', enabled: single },
+    ...(input.isFile
+      ? [{ id: 'open_default' as const, labelKey: 'app_shell.open_with_default_app', enabled: single }]
+      : []),
     { id: 'reveal', labelKey: 'explorer.reveal_in_system', enabled: single },
     { id: 'copy_name', labelKey: 'explorer.copy_name', enabled: any },
     // Copy system path goes through the host boundary (single target);
