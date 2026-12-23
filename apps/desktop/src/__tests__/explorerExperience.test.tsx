@@ -95,6 +95,32 @@ const row = (name: string) => screen.getAllByTestId('explorer-item')
 const selectedNames = () => screen.queryAllByRole('option', { selected: true })
   .map((el) => el.querySelector('[title]')?.getAttribute('title'));
 
+it('EXP-42 ignores a late continuation after navigation and closes its unused result', async () => {
+  const scan = vi.mocked(explorerClient.snapshotOpen).getMockImplementation()!;
+  vi.mocked(explorerClient.snapshotOpen).mockImplementationOnce(async (args) => {
+    const result = await scan(args);
+    return { ...result, meta: { ...result.meta, status: 'truncated', can_continue: true } };
+  });
+  let release!: () => void;
+  const more = vi.spyOn(explorerClient, 'snapshotContinue').mockImplementation(async () => {
+    await new Promise<void>((resolve) => { release = resolve; });
+    return (await scan({ uri: 'file:///D:/x/', viewId: 'old', generation: 1 })).meta;
+  });
+  const close = vi.spyOn(explorerClient, 'snapshotClose');
+  disk['file:///D:/y/'] = [file('other.txt')];
+  const { go } = await mount();
+  fireEvent.click(screen.getByText('Load more'));
+  fireEvent.click(screen.getByText('Load more'));
+  expect(more).toHaveBeenCalledTimes(1);
+  await go('file:///D:/y/');
+  await act(async () => release());
+  expect(close).toHaveBeenCalledWith(102);
+  expect(row('other.txt')).toBeVisible();
+  expect(row('a.txt')).toBeUndefined();
+  const [first, second] = vi.mocked(explorerClient.snapshotOpen).mock.calls;
+  expect(second[0].generation).toBeGreaterThan(first[0].generation);
+});
+
 describe('EXP-34 preview pane', () => {
   const opened: string[] = [];
   beforeEach(() => {

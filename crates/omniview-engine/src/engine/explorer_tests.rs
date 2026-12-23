@@ -453,6 +453,94 @@ fn window_args(id: u64, offset: usize, limit: usize) -> ExplorerSnapshotWindowAr
     }
 }
 
+fn wait_for_scan(slow: &SlowDir) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !slow.entered.load(Ordering::SeqCst) {
+        assert!(Instant::now() < deadline, "scan never entered provider");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn exp42_late_open_cannot_replace_a_newer_view() {
+    let root = std::env::temp_dir().join(format!("omniview_exp42_{}", Uuid::new_v4()));
+    let slow = Arc::new(SlowDir {
+        entered: AtomicBool::new(false),
+        release: AtomicBool::new(false),
+    });
+    let engine = Arc::new(make_engine(&root, Some(slow.clone())));
+    let worker = engine.clone();
+    let old = std::thread::spawn(move || {
+        worker.explorer_snapshot_open_args(open_args("slowdir://disk/", "view", 101, None))
+    });
+    wait_for_scan(&slow);
+    let uri = uri_from_local_path(&root).unwrap();
+    let mut newer = open_args(uri.as_str(), "view", 102, None);
+    newer.generation = 2;
+    let id = engine
+        .explorer_snapshot_open_args(newer)
+        .unwrap()
+        .snapshot_id;
+    slow.release.store(true, Ordering::SeqCst);
+    let late = old.join().unwrap();
+    let page = engine
+        .explorer_snapshot_window_args(window_args(id, 0, 1))
+        .unwrap();
+    assert!(late.is_err());
+    assert!(engine
+        .explorer_snapshot_open_args(open_args(uri.as_str(), "view", 103, None))
+        .is_err());
+    let located = engine
+        .explorer_snapshot_locate_args(ExplorerSnapshotLocateArgs {
+            snapshot_id: id,
+            name: page.items[0].name.clone(),
+            sort_key: None,
+            sort_desc: None,
+            filter_query: None,
+            filter_kind: None,
+            show_hidden: None,
+        })
+        .unwrap();
+    assert_eq!(located.index, Some(0));
+    assert_eq!(engine.explorer.lock().unwrap().view_ids.len(), 1);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn exp42_close_during_continue_does_not_resurrect_snapshot() {
+    let root = std::env::temp_dir().join(format!("omniview_exp42_{}", Uuid::new_v4()));
+    let slow = Arc::new(SlowDir {
+        entered: AtomicBool::new(false),
+        release: AtomicBool::new(true),
+    });
+    let engine = Arc::new(make_engine(&root, Some(slow.clone())));
+    let meta = engine
+        .explorer_snapshot_open_args(open_args("slowdir://disk/", "view", 104, Some(10)))
+        .unwrap();
+    slow.entered.store(false, Ordering::SeqCst);
+    slow.release.store(false, Ordering::SeqCst);
+    let worker = engine.clone();
+    let scan = std::thread::spawn(move || {
+        worker.explorer_snapshot_continue_args(ExplorerSnapshotContinueArgs {
+            snapshot_id: meta.snapshot_id,
+            request_id: 105,
+            max_examined: Some(20),
+        })
+    });
+    wait_for_scan(&slow);
+    for _ in 0..2 {
+        engine
+            .explorer_snapshot_close_args(ExplorerSnapshotCloseArgs {
+                snapshot_id: meta.snapshot_id,
+            })
+            .unwrap();
+    }
+    slow.release.store(true, Ordering::SeqCst);
+    assert!(scan.join().unwrap().is_err());
+    assert!(engine.explorer.lock().unwrap().view_ids.is_empty());
+    let _ = fs::remove_dir_all(&root);
+}
+
 #[test]
 fn hundred_k_window_pull_temporary_then_stable_within_budget() {
     let root = std::env::temp_dir().join(format!("omniview_exp03_{}", Uuid::new_v4()));

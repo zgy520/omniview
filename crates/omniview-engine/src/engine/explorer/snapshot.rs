@@ -431,41 +431,71 @@ impl OmniViewEngine {
             .clamp(1, EXPLORER_MAX_EXAMINED);
         let locale = args.locale.clone().unwrap_or_else(|| "en".to_string());
         let cancel = TaskCancelRegistry::register(&self.tasks, args.request_id);
+        let ticket = {
+            let mut state = self.explorer.lock().unwrap_or_else(|p| p.into_inner());
+            if cancel.is_cancelled()
+                || state
+                    .pending_opens
+                    .get(&args.view_id)
+                    .is_some_and(|&(generation, _)| generation > args.generation)
+                || state.view_ids.values().any(|(view, generation)| {
+                    view == &args.view_id && *generation > args.generation
+                })
+            {
+                return Err(AppError::internal("explorer_snapshot_expired"));
+            }
+            state.use_seq += 1;
+            let ticket = (args.generation, state.use_seq);
+            state.pending_opens.insert(args.view_id.clone(), ticket);
+            ticket
+        };
+        // Neither directory I/O nor collation holds the registry lock.
         let baseline = self.directory_baseline(&dir_uri);
-        let (items, status, examined, skipped, bytes_estimate) = self.scan_snapshot(
-            &dir_uri,
-            max_examined,
-            &cancel,
-            args.folders_only.unwrap_or(false),
-        )?;
-        let snapshot = self.build_snapshot(
-            dir_uri,
-            args.view_id.clone(),
-            args.generation,
-            locale,
-            items,
-            status,
-            examined,
-            skipped,
-            max_examined,
-            bytes_estimate,
-            0,
-            baseline,
-            args.sort_key.unwrap_or_default(),
-            args.sort_desc.unwrap_or(false),
-            args.filter_query.unwrap_or_default(),
-            args.filter_kind.unwrap_or_default(),
-            args.show_hidden.unwrap_or(true),
-        );
-        let meta_base = snapshot.meta(0);
+        let built = self
+            .scan_snapshot(
+                &dir_uri,
+                max_examined,
+                &cancel,
+                args.folders_only.unwrap_or(false),
+            )
+            .map(|(items, status, examined, skipped, bytes_estimate)| {
+                self.build_snapshot(
+                    dir_uri,
+                    args.view_id.clone(),
+                    args.generation,
+                    locale,
+                    items,
+                    status,
+                    examined,
+                    skipped,
+                    max_examined,
+                    bytes_estimate,
+                    0,
+                    baseline,
+                    args.sort_key.unwrap_or_default(),
+                    args.sort_desc.unwrap_or(false),
+                    args.filter_query.unwrap_or_default(),
+                    args.filter_kind.unwrap_or_default(),
+                    args.show_hidden.unwrap_or(true),
+                )
+            });
         let mut state = self.explorer.lock().unwrap_or_else(|p| p.into_inner());
+        if state.pending_opens.get(&args.view_id) != Some(&ticket) {
+            return Err(AppError::internal("explorer_snapshot_expired"));
+        }
+        state.pending_opens.remove(&args.view_id);
+        let snapshot = built?;
+        if cancel.is_cancelled() {
+            return Err(AppError::internal("directory scan cancelled"));
+        }
+        let meta_base = snapshot.meta(0);
         state.use_seq += 1;
         let seq = state.use_seq;
         // A view re-opening a directory replaces its previous snapshot.
         let stale: Vec<u64> = state
             .view_ids
             .iter()
-            .filter(|(_, vid)| *vid == &args.view_id)
+            .filter(|(_, (vid, _))| vid == &args.view_id)
             .map(|(id, _)| *id)
             .collect();
         for id in stale {
@@ -672,6 +702,9 @@ impl OmniViewEngine {
                 snap.show_hidden,
             )
         };
+        if previous_max >= EXPLORER_MAX_EXAMINED {
+            return Err(AppError::internal("explorer_snapshot_expired"));
+        }
         let max_examined = args
             .max_examined
             .unwrap_or_else(|| previous_max.saturating_mul(4))
@@ -701,6 +734,10 @@ impl OmniViewEngine {
         );
         let meta_base = snapshot.meta(0);
         let mut state = self.explorer.lock().unwrap_or_else(|p| p.into_inner());
+        // Close, eviction, another continue or a replacement may have won the race.
+        if cancel.is_cancelled() || !state.snapshots.contains_key(&args.snapshot_id) {
+            return Err(AppError::internal("explorer_snapshot_expired"));
+        }
         state.remove_snapshot(args.snapshot_id);
         state.use_seq += 1;
         let seq = state.use_seq;

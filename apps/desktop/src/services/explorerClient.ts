@@ -11,6 +11,7 @@ import {
   type ExplorerSearchStepResult,
 } from '../generated/core';
 import { engineFilterQuery } from '../components/explorer/filterSyntax';
+import { getLocalWindowId } from '../utils/windowHandoff';
 import { invokeCoreCommand } from './coreContractClient';
 import { isTauriRuntime, nextEngineRequestId } from './transport';
 
@@ -71,7 +72,7 @@ export const explorerClient = {
     }
     const meta = await invokeCoreCommand(CORE_COMMANDS.explorerSnapshotOpen, {
       uri: args.uri,
-      viewId: args.viewId,
+      viewId: `${getLocalWindowId()}\n${args.viewId}`,
       generation: args.generation,
       requestId,
       locale: args.locale ?? null,

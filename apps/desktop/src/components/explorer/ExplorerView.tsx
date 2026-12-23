@@ -248,7 +248,6 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const [autoRefresh, setAutoRefresh] = useState(true);
   const autoRefreshRef = useRef(autoRefresh);
   autoRefreshRef.current = autoRefresh;
-  const liveSnapshotRef = useRef(0);
   const refreshAgainRef = useRef(false);
   const previewReloadTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(previewReloadTimer.current), []);
@@ -822,7 +821,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           // Per-directory snapshot identity: navigating away and back must
           // not let the engine replace the cached snapshot (EXP-04/06).
           viewId: `${viewId}\n${uri}`,
-          generation,
+          // Request IDs keep increasing across component remounts.
+          generation: requestId,
           requestId,
           locale,
           sortKey,
@@ -977,10 +977,9 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     try {
       ({ meta: nextMeta } = await explorerClient.snapshotOpen({
         uri,
-        // The engine drops the previous snapshot of the same view id. Alternate it,
-        // so scrolling still works while the new one is being read.
-        viewId: `${viewId}\n${uri}\nlive${(liveSnapshotRef.current ^= 1)}`,
-        generation,
+        // Stage against the source snapshot, even when returning to a cached tab.
+        viewId: `${viewId}\n${uri}\nlive${snapshotIdRef.current}`,
+        generation: requestId,
         requestId,
         locale,
         ...view,
@@ -1652,7 +1651,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         ({ meta: colMeta } = await explorerClient.snapshotOpen({
           uri: dirUri,
           viewId: `col-${viewId}-${seq}`,
-          generation: seq,
+          generation: requestId,
           requestId,
           locale,
         }));
@@ -2304,20 +2303,31 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     [viewId, uri, t, clearFilter, goBack, goForward, refresh, pasteLocation],
   );
 
+  const continuing = useRef(0);
   const continueScan = useCallback(async () => {
-    if (!snapshotIdRef.current) return;
+    const source = snapshotIdRef.current;
+    if (!source || continuing.current === source) return;
+    continuing.current = source;
+    const generation = generationRef.current;
+    const current = () => generation === generationRef.current && snapshotIdRef.current === source;
     try {
-      const nextMeta = await explorerClient.snapshotContinue(snapshotIdRef.current);
+      const nextMeta = await explorerClient.snapshotContinue(source);
       if (!nextMeta) return;
+      if (!current()) {
+        void explorerClient.snapshotClose(nextMeta.snapshot_id).catch(() => {});
+        return;
+      }
       snapshotIdRef.current = nextMeta.snapshot_id;
       setMeta(nextMeta);
       setViewTotal(nextMeta.view_total ?? nextMeta.total_known);
       setSortState(nextMeta.sort_state ?? 'stable');
-      await restoreFocusByKey(focusKeyRef.current, sortKey, sortDesc);
+      await restoreFocusByKey(focusKeyRef.current, stateRef.current.sortKey, stateRef.current.sortDesc);
     } catch {
-      setError(true);
+      if (current()) setError(true);
+    } finally {
+      if (continuing.current === source) continuing.current = 0;
     }
-  }, [restoreFocusByKey, sortDesc, sortKey]);
+  }, [restoreFocusByKey]);
 
   const fixedPreview = contentWidth >= FIXED_PREVIEW_MIN_WIDTH && viewMode !== 'columns';
   const onRowClick = (index: number, item: ExplorerItem, e: React.MouseEvent) => {

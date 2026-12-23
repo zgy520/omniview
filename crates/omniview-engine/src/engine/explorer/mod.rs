@@ -107,7 +107,9 @@ impl ExplorerIoGate {
 #[derive(Default)]
 pub(super) struct ExplorerState {
     snapshots: HashMap<u64, Arc<Mutex<Snapshot>>>,
-    pub(super) view_ids: HashMap<u64, String>,
+    view_ids: HashMap<u64, (String, u64)>,
+    // Only in-flight opens. The ticket also disambiguates equal generations.
+    pending_opens: HashMap<String, (u64, u64)>,
     pub(super) byte_sizes: HashMap<u64, u64>,
     pub(super) last_used: HashMap<u64, u64>,
     next_id: u64,
@@ -137,7 +139,7 @@ impl ExplorerState {
         let view_id = snapshot.view_id.clone();
         snapshot.last_used_seq = seq;
         self.total_bytes += bytes;
-        self.view_ids.insert(id, view_id);
+        self.view_ids.insert(id, (view_id, snapshot.generation));
         self.byte_sizes.insert(id, bytes);
         self.last_used.insert(id, seq);
         self.snapshots.insert(id, Arc::new(Mutex::new(snapshot)));
