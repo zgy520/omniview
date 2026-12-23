@@ -4,7 +4,9 @@
 
 use crate::commands::doc::request_id_belongs_to_window;
 use crate::state::{spawn_engine, AppState};
+use crate::window_registry::ExplorerResource::{self, Search, Snapshot};
 use omniview_core::AppError;
+use omniview_engine::OmniViewEngine;
 use omniview_engine::{
     ExplorerFilterKind, ExplorerLocateResult, ExplorerLocations, ExplorerLookupArgs,
     ExplorerLookupResult, ExplorerRevalidateResult, ExplorerSearchCancelArgs,
@@ -15,6 +17,65 @@ use omniview_engine::{
     ExplorerSnapshotWindowArgs, ExplorerSortKey,
 };
 use tauri::State;
+
+pub(crate) fn release(engine: &OmniViewEngine, resource: ExplorerResource) -> Result<(), AppError> {
+    match resource {
+        Snapshot(snapshot_id) => {
+            engine.explorer_snapshot_close_args(ExplorerSnapshotCloseArgs { snapshot_id })
+        }
+        Search(search_id) => {
+            engine.explorer_search_cancel_args(ExplorerSearchCancelArgs { search_id })
+        }
+    }
+}
+
+fn check_owner(state: &AppState, label: &str, resource: ExplorerResource) -> Result<(), AppError> {
+    if state
+        .window_registry
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .owns_explorer(label, resource)
+    {
+        Ok(())
+    } else {
+        Err(AppError::resource_status_error("access_denied", false))
+    }
+}
+
+async fn bind(
+    state: &State<'_, AppState>,
+    label: &str,
+    previous: Option<ExplorerResource>,
+    resource: ExplorerResource,
+) -> Result<(), AppError> {
+    if state
+        .window_registry
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .track_explorer(label, previous, resource)
+    {
+        return Ok(());
+    }
+    spawn_engine(state, move |engine| release(engine, resource)).await?;
+    Err(AppError::internal("window_closed"))
+}
+
+async fn close(
+    state: &State<'_, AppState>,
+    label: &str,
+    resource: ExplorerResource,
+) -> Result<(), AppError> {
+    if !state
+        .window_registry
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .release_explorer(label, resource)
+    {
+        // Duplicate and foreign closes have no effect.
+        return Ok(());
+    }
+    spawn_engine(state, move |engine| release(engine, resource)).await
+}
 
 fn validate_request_id(label: &str, request_id: u64) -> Result<(), AppError> {
     if request_id != 0 && !request_id_belongs_to_window(label, request_id) {
@@ -49,7 +110,7 @@ pub(crate) async fn explorer_snapshot_open(
     show_hidden: Option<bool>,
 ) -> Result<ExplorerSnapshotMeta, AppError> {
     validate_request_id(window.label(), request_id)?;
-    spawn_engine(&state, move |engine| {
+    let result = spawn_engine(&state, move |engine| {
         engine.explorer_snapshot_open_args(ExplorerSnapshotOpenArgs {
             uri,
             view_id,
@@ -65,12 +126,15 @@ pub(crate) async fn explorer_snapshot_open(
             show_hidden,
         })
     })
-    .await
+    .await?;
+    bind(&state, window.label(), None, Snapshot(result.snapshot_id)).await?;
+    Ok(result)
 }
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn explorer_snapshot_window(
+    window: tauri::Window,
     state: State<'_, AppState>,
     snapshot_id: u64,
     offset: usize,
@@ -82,7 +146,8 @@ pub(crate) async fn explorer_snapshot_window(
     filter_kind: Option<ExplorerFilterKind>,
     show_hidden: Option<bool>,
 ) -> Result<ExplorerSnapshotWindow, AppError> {
-    spawn_engine(&state, move |engine| {
+    check_owner(&state, window.label(), Snapshot(snapshot_id))?;
+    let result = spawn_engine(&state, move |engine| {
         engine.explorer_snapshot_window_args(ExplorerSnapshotWindowArgs {
             snapshot_id,
             offset,
@@ -95,24 +160,31 @@ pub(crate) async fn explorer_snapshot_window(
             show_hidden,
         })
     })
-    .await
+    .await?;
+    check_owner(&state, window.label(), Snapshot(snapshot_id))?;
+    Ok(result)
 }
 
 #[tauri::command]
 pub(crate) async fn explorer_snapshot_resolve(
+    window: tauri::Window,
     state: State<'_, AppState>,
     snapshot_id: u64,
     name: String,
 ) -> Result<ExplorerLookupResult, AppError> {
-    spawn_engine(&state, move |engine| {
+    check_owner(&state, window.label(), Snapshot(snapshot_id))?;
+    let result = spawn_engine(&state, move |engine| {
         engine.explorer_snapshot_resolve_args(ExplorerSnapshotResolveArgs { snapshot_id, name })
     })
-    .await
+    .await?;
+    check_owner(&state, window.label(), Snapshot(snapshot_id))?;
+    Ok(result)
 }
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn explorer_snapshot_locate(
+    window: tauri::Window,
     state: State<'_, AppState>,
     snapshot_id: u64,
     name: String,
@@ -123,7 +195,8 @@ pub(crate) async fn explorer_snapshot_locate(
     filter_kind: Option<ExplorerFilterKind>,
     show_hidden: Option<bool>,
 ) -> Result<ExplorerLocateResult, AppError> {
-    spawn_engine(&state, move |engine| {
+    check_owner(&state, window.label(), Snapshot(snapshot_id))?;
+    let result = spawn_engine(&state, move |engine| {
         engine.explorer_snapshot_locate_args(ExplorerSnapshotLocateArgs {
             snapshot_id,
             name,
@@ -135,29 +208,33 @@ pub(crate) async fn explorer_snapshot_locate(
             show_hidden,
         })
     })
-    .await
+    .await?;
+    check_owner(&state, window.label(), Snapshot(snapshot_id))?;
+    Ok(result)
 }
 
 #[tauri::command]
 pub(crate) async fn explorer_snapshot_revalidate(
+    window: tauri::Window,
     state: State<'_, AppState>,
     snapshot_id: u64,
 ) -> Result<ExplorerRevalidateResult, AppError> {
-    spawn_engine(&state, move |engine| {
+    check_owner(&state, window.label(), Snapshot(snapshot_id))?;
+    let result = spawn_engine(&state, move |engine| {
         engine.explorer_snapshot_revalidate_args(ExplorerSnapshotRevalidateArgs { snapshot_id })
     })
-    .await
+    .await?;
+    check_owner(&state, window.label(), Snapshot(snapshot_id))?;
+    Ok(result)
 }
 
 #[tauri::command]
 pub(crate) async fn explorer_snapshot_close(
+    window: tauri::Window,
     state: State<'_, AppState>,
     snapshot_id: u64,
 ) -> Result<(), AppError> {
-    spawn_engine(&state, move |engine| {
-        engine.explorer_snapshot_close_args(ExplorerSnapshotCloseArgs { snapshot_id })
-    })
-    .await
+    close(&state, window.label(), Snapshot(snapshot_id)).await
 }
 
 #[tauri::command]
@@ -169,14 +246,23 @@ pub(crate) async fn explorer_snapshot_continue(
     max_examined: Option<usize>,
 ) -> Result<ExplorerSnapshotMeta, AppError> {
     validate_request_id(window.label(), request_id)?;
-    spawn_engine(&state, move |engine| {
+    check_owner(&state, window.label(), Snapshot(snapshot_id))?;
+    let result = spawn_engine(&state, move |engine| {
         engine.explorer_snapshot_continue_args(ExplorerSnapshotContinueArgs {
             snapshot_id,
             request_id,
             max_examined,
         })
     })
-    .await
+    .await?;
+    bind(
+        &state,
+        window.label(),
+        Some(Snapshot(snapshot_id)),
+        Snapshot(result.snapshot_id),
+    )
+    .await?;
+    Ok(result)
 }
 
 #[tauri::command]
@@ -193,13 +279,14 @@ pub(crate) async fn explorer_lookup(
 
 #[tauri::command]
 pub(crate) async fn explorer_search_start(
+    window: tauri::Window,
     state: State<'_, AppState>,
     root_uri: String,
     query: String,
     filter_kind: Option<ExplorerFilterKind>,
     show_hidden: Option<bool>,
 ) -> Result<ExplorerSearchStartResult, AppError> {
-    spawn_engine(&state, move |engine| {
+    let result = spawn_engine(&state, move |engine| {
         engine.explorer_search_start_args(ExplorerSearchStartArgs {
             root_uri,
             query,
@@ -207,27 +294,38 @@ pub(crate) async fn explorer_search_start(
             show_hidden,
         })
     })
-    .await
+    .await?;
+    bind(&state, window.label(), None, Search(result.search_id)).await?;
+    Ok(result)
 }
 
 #[tauri::command]
 pub(crate) async fn explorer_search_step(
+    window: tauri::Window,
     state: State<'_, AppState>,
     search_id: u64,
 ) -> Result<ExplorerSearchStepResult, AppError> {
-    spawn_engine(&state, move |engine| {
+    check_owner(&state, window.label(), Search(search_id))?;
+    let result = spawn_engine(&state, move |engine| {
         engine.explorer_search_step_args(ExplorerSearchStepArgs { search_id })
     })
-    .await
+    .await?;
+    check_owner(&state, window.label(), Search(search_id))?;
+    if result.done {
+        state
+            .window_registry
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .release_explorer(window.label(), Search(search_id));
+    }
+    Ok(result)
 }
 
 #[tauri::command]
 pub(crate) async fn explorer_search_cancel(
+    window: tauri::Window,
     state: State<'_, AppState>,
     search_id: u64,
 ) -> Result<(), AppError> {
-    spawn_engine(&state, move |engine| {
-        engine.explorer_search_cancel_args(ExplorerSearchCancelArgs { search_id })
-    })
-    .await
+    close(&state, window.label(), Search(search_id)).await
 }

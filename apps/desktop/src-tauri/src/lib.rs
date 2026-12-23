@@ -135,21 +135,25 @@ pub fn run() {
                 } else {
                     let state = window.state::<AppState>();
                     state.directory_watches.release_window(window.label());
-                    let (demand, docs, workspace) = {
+                    let (demand, docs, explorer, workspace) = {
                         let mut reg = state
                             .window_registry
                             .lock()
                             .unwrap_or_else(|p| p.into_inner());
                         let docs = reg.docs_for_window(window.label());
+                        let explorer = reg.take_explorer(window.label());
                         let demand = reg.unregister_window(window.label());
                         state.handoff_payloads.lock().unwrap_or_else(|p| p.into_inner())
                             .retain(|token, _| reg.pending(token).is_some());
                         let workspace = if state.allow_close.load(Ordering::SeqCst) { None } else { reg.merged_workspace().ok().flatten() };
-                        (demand, docs, workspace)
+                        (demand, docs, explorer, workspace)
                     };
                     let app = window.app_handle().clone();
                     tauri::async_runtime::spawn_blocking(move || {
                         let state = app.state::<AppState>();
+                        for resource in explorer {
+                            let _ = commands::explorer::release(&state.engine, resource);
+                        }
                         for id in docs {
                             state::cleanup_attachment_temp_dirs(&state, Some(id));
                             state.remote_image_allowlist.revoke_doc(id);

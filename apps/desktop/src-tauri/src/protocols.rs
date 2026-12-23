@@ -100,6 +100,21 @@ pub(crate) fn handle_asset_protocol<R: tauri::Runtime>(
         responder.respond(empty_404());
         return;
     }
+    if let Some((id, _)) = omniview_engine::engine::explorer::parse_explorer_thumb_route(&path) {
+        let state = ctx.app_handle().state::<AppState>();
+        if !state
+            .window_registry
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .owns_explorer(
+                ctx.webview_label(),
+                crate::window_registry::ExplorerResource::Snapshot(id),
+            )
+        {
+            responder.respond(empty_404());
+            return;
+        }
+    }
     let query = request.uri().query().map(ToString::to_string);
     if path.trim_end_matches('/') == "/remote-img" {
         // The proxy URL carries a guessable doc_id, so every layer re-checks: GET only, the
