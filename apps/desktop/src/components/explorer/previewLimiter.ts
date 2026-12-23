@@ -1,13 +1,13 @@
 /**
  * Preview open limiter (EXP-08a, design §4.2): per directory view at
  * most 1 preview open executing + 1 replaceable waiting request, at
- * most 2 executing app-wide. A newer selection replaces the waiting
+ * most 2 executing per WebView. A newer selection replaces the waiting
  * request (the replaced one resolves as superseded, never opens).
  * Formal opens never queue behind previews: they bypass this limiter,
  * and `noteFormalOpen` drops waiting preview requests so a formal open
  * is never delayed by preview backlog. A running preview is not
  * interrupted (doc_open has no cancellation); its slot returns only
- * after it finishes and the stale session is cleaned up by the caller.
+ * after it finishes. The caller closes stale sessions.
  */
 
 export type PreviewOpenOutcome<T> =
@@ -17,6 +17,7 @@ export type PreviewOpenOutcome<T> =
 
 interface WaitingRequest {
   viewId: string;
+  owner?: object;
   run: () => Promise<unknown>;
   resolve: (outcome: PreviewOpenOutcome<never>) => void;
 }
@@ -54,17 +55,27 @@ async function execute(request: WaitingRequest): Promise<void> {
 export function requestPreviewOpen<T>(
   viewId: string,
   run: () => Promise<T>,
+  owner?: object,
 ): Promise<PreviewOpenOutcome<T>> {
   return new Promise((resolve) => {
     const previous = waiting.get(viewId);
     if (previous) previous.resolve({ status: 'superseded' });
     waiting.set(viewId, {
       viewId,
+      owner,
       run: run as () => Promise<unknown>,
       resolve: resolve as (outcome: PreviewOpenOutcome<never>) => void,
     });
     pump();
   });
+}
+
+/** Cleanup of an old mount must not discard its replacement's request. */
+export function cancelWaitingPreview(viewId: string, owner: object): void {
+  const request = waiting.get(viewId);
+  if (request?.owner !== owner) return;
+  waiting.delete(viewId);
+  request.resolve({ status: 'superseded' });
 }
 
 /** A formal open drops waiting previews; running ones finish cleanup. */

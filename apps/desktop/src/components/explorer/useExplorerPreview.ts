@@ -4,7 +4,7 @@ import type { DocOpenResponse } from '../../types/core';
 import { docClient } from '../../services/docClient';
 import { explorerClient } from '../../services/explorerClient';
 import { reportViewPreviewDoc } from '../../viewers/ViewerHostModeContext';
-import { requestPreviewOpen } from './previewLimiter';
+import { cancelWaitingPreview, requestPreviewOpen } from './previewLimiter';
 
 type Status = 'idle' | 'loading' | 'ready' | 'error' | 'placeholder' | 'large';
 
@@ -33,10 +33,11 @@ export function useExplorerPreview(viewId: string, snapshot: RefObject<number>,
   }, []);
   const cancelPreviewRequest = useCallback(() => {
     previewGenRef.current++;
+    cancelWaitingPreview(viewId, previewGenRef);
     pendingGridItem.current = null;
     if (previewTimerRef.current !== null) clearTimeout(previewTimerRef.current);
     previewTimerRef.current = null;
-  }, []);
+  }, [viewId]);
   const openPreview = useCallback(async (item: ExplorerItem, force = false, quiet = false) => {
     cancelPreviewRequest();
     const generation = previewGenRef.current;
@@ -63,8 +64,11 @@ export function useExplorerPreview(viewId: string, snapshot: RefObject<number>,
         target = resolved.uri;
       }
       return target ? docClient.docOpen(target, { preview: true, recentEpoch: authorization.current.recentEpoch || 1 }) : null;
-    });
-    if (outcome.status === 'superseded') return;
+    }, previewGenRef);
+    if (outcome.status === 'superseded') {
+      if (generation === previewGenRef.current) setPreviewStatus(previewDocRef.current ? 'ready' : 'idle');
+      return;
+    }
     if (generation !== previewGenRef.current) {
       if (outcome.status === 'opened' && outcome.value) void docClient.docClose(outcome.value.doc_id).catch(() => {});
       return;

@@ -743,6 +743,26 @@ describe('EXP-06a cache authorization tiers', () => {
 });
 
 describe('EXP-08a reselection preview', () => {
+  it('EXP-48 drops queued work immediately and isolates a remount of the same view', async () => {
+    const limiter = await import('../components/explorer/previewLimiter');
+    const old = {};
+    const current = {};
+    let release!: () => void;
+    const running = limiter.requestPreviewOpen('dir', () => new Promise<void>(resolve => { release = resolve; }), old);
+    const open = vi.fn(async () => 'unused');
+    const replaced = limiter.requestPreviewOpen('dir', open, old);
+    const queued = limiter.requestPreviewOpen('dir', open, current);
+    limiter.cancelWaitingPreview('dir', old);
+    expect(limiter.previewLimiterStats()).toEqual({ running: 1, waiting: 1 });
+    limiter.cancelWaitingPreview('dir', current);
+    expect(limiter.previewLimiterStats()).toEqual({ running: 1, waiting: 0 });
+    release();
+    await running;
+    await expect(replaced).resolves.toEqual({ status: 'superseded' });
+    await expect(queued).resolves.toEqual({ status: 'superseded' });
+    expect(open).not.toHaveBeenCalled();
+  });
+
   it('limiter: per-view 1+1 replaceable, global 2, formal open drops waiting', async () => {
     const limiter = await import('../components/explorer/previewLimiter');
     const gates: (() => void)[] = [];
