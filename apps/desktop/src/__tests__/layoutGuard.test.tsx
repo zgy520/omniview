@@ -36,6 +36,8 @@ import { flushViewerState } from '../utils/viewerFlush';
 import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
 import { ExplorerView } from '../components/explorer/ExplorerView';
+import { ExplorerViewport } from '../components/explorer/ExplorerViewport';
+import { ExplorerWindowCache } from '../components/explorer/windowCache';
 import { explorerClient } from '../services/explorerClient';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse, EngineEventPayload, TabViewState } from '../types/engine';
@@ -2500,6 +2502,26 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     vi.mocked(explorerClient.snapshotOpen).mockRejectedValueOnce(new Error('offline'));
     fireEvent.click(await screen.findByTestId('explorer-tree-toggle-file:///D:/docs/'));
     await screen.findByTestId('explorer-tree-retry');
+    assertNoLayoutViolations();
+  });
+
+  it.each(['list', 'grid'] as const)('explorer %s keeps gaps inert beside long loaded rows', async mode => {
+    const cache = new ExplorerWindowCache();
+    cache.store(0, [{
+      name: LONG_FILE, uri: null, kind: 'file', is_link: false, size_bytes: 1, modified_at: null,
+      attrs: { hidden: false, system: false, reparse: false, cloud_placeholder: false, offline: false, unknown: false },
+    }], 0);
+    await renderWithI18n(
+      <div dir="rtl" className="flex h-80 w-80 min-w-0 flex-col overflow-hidden">
+        <ExplorerViewport mode={mode} surfaceRef={{ current: null }} cache={cache} meta={null}
+          viewId="loading" viewTotal={4} focusIndex={1} selectedKeys={new Set()} locale="de"
+          detailed rowHeight={mode === 'grid' ? 164 : 32} columns={mode === 'grid' ? 2 : 1}
+          viewportHeight={320} ensureRange={vi.fn()} onListFocus={vi.fn()} onRowClick={vi.fn()}
+          onItemContextMenu={vi.fn()} onOpenItem={vi.fn()} onOpenBackground={vi.fn()} onCollect={vi.fn()} />
+      </div>, 'de');
+    expect(screen.getByRole('option')).toHaveTextContent(LONG_FILE);
+    expect(screen.getByRole('listbox')).not.toHaveAttribute('aria-activedescendant');
+    expect(screen.getAllByTestId(/explorer-(row|card)-placeholder/)).toHaveLength(3);
     assertNoLayoutViolations();
   });
 

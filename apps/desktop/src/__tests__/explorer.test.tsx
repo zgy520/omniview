@@ -369,6 +369,9 @@ describe('EXP-03 virtual list window pull', () => {
       await act(async () => { fireEvent.scroll(list, { target: { scrollTop: index * 32 } }); });
     };
     fireEvent.click(screen.getByText('item-1.txt'));
+    await jump(140);
+    await waitFor(() => expect(windows.mock.calls.some(([, offset]) => offset === 200)).toBe(true));
+    expect(windows.mock.calls.some(([, offset]) => offset >= 400)).toBe(false);
     await jump(220);
     fireEvent.click(screen.getByText('item-220.txt'), { ctrlKey: true });
     for (let chunk = 2; chunk <= 12; chunk++) await jump(chunk * 200 + 20);
@@ -385,6 +388,10 @@ describe('EXP-03 virtual list window pull', () => {
     expect(screen.getByText(/2 selected/)).toHaveTextContent(/known size 16/);
     await jump(6020);
     expect(reads(6000)).toBe(1);
+    const pending = screen.getAllByTestId('explorer-row-placeholder');
+    expect(pending[0]).toHaveAttribute('aria-hidden', 'true');
+    expect(pending[0]).toHaveStyle({ height: '32px' });
+    expect(list.querySelector('[role=option]')).toBeNull();
     fireEvent.change(screen.getByTestId('explorer-filter-input'), { target: { value: 'only' } });
     await screen.findByText('only.txt');
     await act(async () => { release(); await delayed; });
@@ -467,6 +474,7 @@ describe('EXP-03 virtual list window pull', () => {
     const grid = await screen.findByTestId('explorer-grid');
     for (const spy of siblings) spy.mockClear();
     fireEvent.scroll(grid, { target: { scrollTop: 600 * 148 } });
+    expect(screen.getAllByTestId('explorer-card-placeholder')[0]).toHaveAttribute('aria-hidden', 'true');
     await waitFor(() => expect(Number(screen.getAllByTestId('explorer-grid-item')[0].ariaPosInSet)).toBeGreaterThan(200));
     for (const spy of siblings) expect(spy).not.toHaveBeenCalled();
     expect(opened).toHaveBeenCalledTimes(1);

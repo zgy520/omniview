@@ -459,7 +459,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const itemAt = cache.itemAt;
 
   const fetchChunk = useCallback(
-    (chunkIndex: number, applySort?: boolean): Promise<void> => {
+    (chunkIndex: number, prefetch = false): Promise<void> => {
       const snapshotId = snapshotIdRef.current;
       if (!snapshotId || cache.has(chunkIndex)) return Promise.resolve();
       const requests = inflightRef.current;
@@ -478,7 +478,6 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           filterQuery: stateRef.current.filterQuery,
           filterKind: stateRef.current.filterKind,
           showHidden: stateRef.current.showHidden,
-          ...(applySort !== undefined ? { applySort } : {}),
         },
       ).then((window) => {
         if (!isCurrent()) return;
@@ -495,7 +494,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         setViewTotal(window.view_total ?? window.total_known);
         setSortState(window.sort_state ?? 'stable');
       }).catch(() => {
-        if (isCurrent()) setError(true);
+        if (isCurrent() && (!prefetch || cache.visible(chunkIndex))) setError(true);
       }).finally(() => requests.delete(chunkIndex));
       requests.set(chunkIndex, request);
       return request;
@@ -504,10 +503,11 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   );
 
   const ensureRange = useCallback(
-    (start: number, end: number) => {
+    (start: number, end: number, prefetch = false) => {
+      if (prefetch && inflightRef.current.size) return;
       const first = Math.max(0, Math.floor(start / EXPLORER_WINDOW_CHUNK));
       const last = Math.floor(Math.max(start, end - 1) / EXPLORER_WINDOW_CHUNK);
-      for (let chunk = first; chunk <= last; chunk += 1) void fetchChunk(chunk);
+      for (let chunk = first; chunk <= last; chunk += 1) void fetchChunk(chunk, prefetch);
     },
     [fetchChunk],
   );

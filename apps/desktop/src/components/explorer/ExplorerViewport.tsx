@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useSyncExternalStore, type MouseEvent, type RefObject } from 'react';
+import { memo, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type MouseEvent, type RefObject } from 'react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import type { ExplorerItem, ExplorerSnapshotMeta } from '../../generated/core';
@@ -29,7 +29,7 @@ interface ViewportProps extends RowActions {
   columns: number;
   viewportHeight: number;
   cache: ExplorerWindowCache;
-  ensureRange: (start: number, end: number) => void;
+  ensureRange: (start: number, end: number, prefetch?: boolean) => void;
   onListFocus: () => void;
 }
 
@@ -48,7 +48,11 @@ export function ExplorerViewport(props: ViewportProps) {
   const end = Math.min(viewTotal, (row + Math.ceil(viewportHeight / rowHeight) + 1 + overscan) * columns);
   const firstWindow = Math.floor(start / EXPLORER_WINDOW_CHUNK) * EXPLORER_WINDOW_CHUNK;
   const windowEnd = Math.ceil(end / EXPLORER_WINDOW_CHUNK) * EXPLORER_WINDOW_CHUNK;
-  const onScroll = (top: number) => cache.scroll(mode, top, rowHeight);
+  const direction = useRef(0);
+  const onScroll = (top: number) => {
+    direction.current = Math.sign(top - cache.offsets[mode]);
+    cache.scroll(mode, top, rowHeight);
+  };
 
   useLayoutEffect(() => {
     const el = surfaceRef.current;
@@ -65,6 +69,20 @@ export function ExplorerViewport(props: ViewportProps) {
     if (windowEnd > firstWindow) ensureRange(firstWindow, windowEnd);
   }, [firstWindow, windowEnd, ensureRange, meta?.snapshot_id, cache.orderVersion]);
 
+  // A fling supersedes the timer. Only warm the single adjacent block after
+  // the visible rows have arrived and the viewport is near its boundary.
+  const ready = end > start && cache.itemAt(start) !== null && cache.itemAt(end - 1) !== null;
+  useEffect(() => {
+    if (!ready || !direction.current) return;
+    const forward = direction.current > 0;
+    const distance = forward ? windowEnd - end : start - firstWindow;
+    const target = forward ? windowEnd : firstWindow - EXPLORER_WINDOW_CHUNK;
+    if (distance > EXPLORER_WINDOW_CHUNK / 4 || target < 0 || target >= viewTotal ||
+        cache.has(target / EXPLORER_WINDOW_CHUNK)) return;
+    const timer = setTimeout(() => ensureRange(target, target + EXPLORER_WINDOW_CHUNK, true), 50);
+    return () => clearTimeout(timer);
+  }, [cache, ready, start, end, firstWindow, windowEnd, viewTotal, ensureRange, meta?.snapshot_id, cache.orderVersion]);
+
   const active = focusIndex >= start && focusIndex < end && cache.itemAt(focusIndex) !== null;
   if (grid) {
     return <ExplorerGridView
@@ -79,7 +97,14 @@ export function ExplorerViewport(props: ViewportProps) {
   const rows = [];
   for (let index = start; index < end; index++) {
     const item = cache.itemAt(index);
-    if (!item) continue;
+    if (!item) {
+      rows.push(<div key={`pending/${index}`} aria-hidden="true" data-testid="explorer-row-placeholder"
+        className="pointer-events-none absolute inset-x-0 flex min-w-0 items-center px-3"
+        style={{ top: index * rowHeight, height: rowHeight }}>
+        <div className="h-2 w-2/5 rounded bg-[var(--ov-border-subtle)]" />
+      </div>);
+      continue;
+    }
     rows.push(<ExplorerRow key={item.name} t={t} item={item} index={index} viewId={viewId}
       selected={selectedKeys.has(item.name)} focused={focusIndex === index}
       rowHeight={rowHeight} viewTotal={viewTotal} locale={locale} detailed={detailed}

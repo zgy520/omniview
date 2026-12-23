@@ -118,7 +118,17 @@ export function ExplorerGridView({
           (_, offset) => gridVisibleStart + offset,
         ).map((index) => {
           const item = itemAt(index);
-          if (!item) return null;
+          const position = {
+            top: Math.floor(index / gridCols) * gridRowHeight,
+            insetInlineStart: (index % gridCols) * GRID_CARD_WIDTH,
+            width: GRID_CARD_WIDTH - 8,
+            height: gridRowHeight - 8,
+          };
+          if (!item) return (
+            <div key={`pending/${index}`} aria-hidden="true" data-testid="explorer-card-placeholder"
+              className="pointer-events-none absolute rounded bg-[var(--ov-border-subtle)] opacity-50"
+              style={position} />
+          );
           const selected = selectedKeys.has(item.name);
           const isDir = item.kind === 'directory' || item.kind === 'volume';
           const ext = item.name.includes('.') ? item.name.split('.').pop()?.toLowerCase() ?? '' : '';
@@ -151,12 +161,7 @@ export function ExplorerGridView({
               onContextMenu={(e) => onItemContextMenu(index, item, e)}
               onDoubleClick={() => onOpenItem(item)}
               className="ov-explorer-card absolute flex min-w-0 cursor-default flex-col items-center gap-1.5 p-2"
-              style={{
-                top: Math.floor(index / gridCols) * gridRowHeight,
-                insetInlineStart: (index % gridCols) * GRID_CARD_WIDTH,
-                width: GRID_CARD_WIDTH - 8,
-                height: gridRowHeight - 8,
-              }}
+              style={position}
             >
               <div className="ov-explorer-thumb-frame flex h-20 w-full shrink-0 items-center justify-center overflow-hidden p-1.5">
                 {showThumb ? (
