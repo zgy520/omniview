@@ -4,6 +4,13 @@ export const EXPLORER_WINDOW_CHUNK = 200;
 export const MAX_WINDOW_CHUNKS = 10;
 const chunkAt = (index: number) => Math.floor(index / EXPLORER_WINDOW_CHUNK);
 
+/** Half-open item range shared by directory rows, grid cards and search hits. */
+export function visibleRange(row: number, height: number, rowHeight: number, total: number, columns = 1, overscan = 12) {
+  const start = Math.max(0, row - overscan) * columns;
+  const end = Math.min(total, (row + Math.ceil(height / rowHeight) + 1 + overscan) * columns);
+  return { start, end };
+}
+
 /** One per mounted directory. Only the viewport subscribes to pixel/range changes. */
 export class ExplorerWindowCache {
   private revision = 0;

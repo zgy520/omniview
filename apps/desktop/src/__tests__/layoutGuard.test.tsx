@@ -2634,6 +2634,9 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       assertNoLayoutViolations();
       fireEvent.change(screen.getByTestId('explorer-filter-input'), { target: { value: 'png' } });
       expect(await screen.findByTestId('explorer-search-hit')).toHaveTextContent(LONG_FILE);
+      const searchList = screen.getByTestId('explorer-search-results').querySelector('[role=listbox]')!;
+      fireEvent.keyDown(searchList, { key: 'End' });
+      expect(screen.getByTestId('explorer-search-hit')).toHaveAttribute('aria-posinset', '1');
       assertNoLayoutViolations();
 
       fireEvent.click(screen.getByTestId('explorer-collection-toggle'));

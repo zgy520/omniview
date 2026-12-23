@@ -24,6 +24,18 @@ export function useExplorerSearch({ uri, query, kind, showHidden }: ExplorerSear
   useEffect(() => {
     let stopped = false;
     let id: number | undefined;
+    let pending: ExplorerSearchHit[] = [];
+    let latest: Progress | undefined;
+    let timerId: ReturnType<typeof setTimeout> | undefined;
+    const publish = () => {
+      clearTimeout(timerId);
+      timerId = undefined;
+      const batch = pending;
+      pending = [];
+      if (batch.length) setHits(previous => previous.concat(batch));
+      if (latest) setProgress(latest);
+      latest = undefined;
+    };
     const release = () => {
       if (id !== undefined) void explorerClient.searchCancel(id).catch(() => {});
       id = undefined;
@@ -35,25 +47,34 @@ export function useExplorerSearch({ uri, query, kind, showHidden }: ExplorerSear
         while (!stopped) {
           const step = await explorerClient.searchStep(id);
           if (stopped) return;
-          if (step.hits.length) setHits(previous => previous.concat(step.hits));
-          setProgress(step);
+          pending.push(...step.hits);
+          latest = step;
           if (step.done) {
+            publish();
             id = undefined;
             return;
           }
+          timerId ??= setTimeout(publish, 32);
         }
       } catch {
         release();
-        if (!stopped) setProgress(previous => ({ ...previous, done: true, complete: false }));
+        if (!stopped) {
+          publish();
+          setProgress(previous => ({ ...previous, done: true, complete: false }));
+        }
       }
     };
     const timer = setTimeout(() => void run(), SEARCH_DELAY_MS);
     const dispose = () => {
       stopped = true;
       clearTimeout(timer);
+      clearTimeout(timerId);
       release();
     };
-    cancel.current = dispose;
+    cancel.current = () => {
+      publish();
+      dispose();
+    };
     return dispose;
   }, [uri, query, kind, showHidden]);
 

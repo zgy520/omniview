@@ -2922,6 +2922,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
                 // Not tied to the snapshot: a live update must not start the search over.
                 key={searchKey}
                 handle={searchHandle}
+                rowHeight={rowHeight}
                 surfaceRef={searchSurfaceRef}
                 statusTarget={searchStatusTarget}
                 locale={locale}

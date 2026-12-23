@@ -5,7 +5,7 @@ import type { ExplorerItem, ExplorerSnapshotMeta } from '../../generated/core';
 import { FileTypeBadgeIcon, IconCollection, IconExternalLink, IconFolderFilled } from '../Icons';
 import { ExplorerGridView } from './ExplorerGridView';
 import { formatModified, formatSize } from './formatters';
-import { EXPLORER_WINDOW_CHUNK, type ExplorerWindowCache } from './windowCache';
+import { EXPLORER_WINDOW_CHUNK, visibleRange, type ExplorerWindowCache } from './windowCache';
 
 interface RowActions {
   onRowClick: (index: number, item: ExplorerItem, event: MouseEvent) => void;
@@ -42,10 +42,8 @@ export function ExplorerViewport(props: ViewportProps) {
   const { t } = useTranslation('common');
   useSyncExternalStore(cache.subscribe, cache.version);
   const grid = mode === 'grid';
-  const overscan = grid ? 1 : 12;
   const row = Math.floor(cache.offsets[mode] / rowHeight);
-  const start = Math.max(0, row - overscan) * columns;
-  const end = Math.min(viewTotal, (row + Math.ceil(viewportHeight / rowHeight) + 1 + overscan) * columns);
+  const { start, end } = visibleRange(row, viewportHeight, rowHeight, viewTotal, columns, grid ? 1 : 12);
   const firstWindow = Math.floor(start / EXPLORER_WINDOW_CHUNK) * EXPLORER_WINDOW_CHUNK;
   const windowEnd = Math.ceil(end / EXPLORER_WINDOW_CHUNK) * EXPLORER_WINDOW_CHUNK;
   const direction = useRef(0);

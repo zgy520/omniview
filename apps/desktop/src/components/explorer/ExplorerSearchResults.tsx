@@ -1,5 +1,5 @@
 import {
-  useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type Ref, type RefObject,
+  useId, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type Ref, type RefObject,
 } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
@@ -8,6 +8,7 @@ import { FileTypeBadgeIcon, IconFolderFilled } from '../Icons';
 import { directoryDisplayName, relativeLocation } from './directoryUri';
 import { formatModified, formatSize } from './formatters';
 import { useExplorerSearch, type ExplorerSearchScope } from './useExplorerSearch';
+import { visibleRange } from './windowCache';
 
 const PAGE = 200;
 
@@ -19,6 +20,7 @@ export interface ExplorerSearchHandle {
 
 export interface ExplorerSearchResultsProps extends ExplorerSearchScope {
   locale: string;
+  rowHeight: number;
   handle: Ref<ExplorerSearchHandle>;
   surfaceRef: RefObject<HTMLDivElement | null>;
   statusTarget: HTMLDivElement | null;
@@ -29,11 +31,16 @@ export interface ExplorerSearchResultsProps extends ExplorerSearchScope {
 
 /** Search results take the place of the list, so they get its room and its keys (EXP-37). */
 export function ExplorerSearchResults({
-  locale, handle, surfaceRef, statusTarget, onPreviewHit, onOpenHit, onHitContextMenu, ...scope
+  locale, rowHeight, handle, surfaceRef, statusTarget, onPreviewHit, onOpenHit, onHitContextMenu, ...scope
 }: ExplorerSearchResultsProps) {
   const { t } = useTranslation('common');
   const { hits, progress, stop } = useExplorerSearch(scope);
   const [shown, setShown] = useState(PAGE);
+  const listId = useId();
+  const [height, setHeight] = useState(560);
+  const [row, setRow] = useState(0);
+  const total = Math.min(hits.length, shown);
+  const { start, end } = visibleRange(row, height, rowHeight, total);
   const [active, setActive] = useState(-1);
   const activeRef = useRef(active);
   activeRef.current = active;
@@ -54,14 +61,31 @@ export function ExplorerSearchResults({
   };
   useImperativeHandle(handle, () => ({ step, open }));
 
-  useEffect(() => {
-    if (active < 0) return;
-    surfaceRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest' });
-  }, [active, shown, surfaceRef]);
+  useLayoutEffect(() => {
+    const el = surfaceRef.current;
+    if (!el) return;
+    const measure = () => setHeight(el.clientHeight || 560);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [surfaceRef]);
+
+  // End and PageDown can target a row that has never been mounted.
+  useLayoutEffect(() => {
+    const el = surfaceRef.current;
+    if (!el) return;
+    if (active >= 0) {
+      const top = active * rowHeight;
+      el.scrollTop = Math.max(0, Math.min(top, Math.max(el.scrollTop, top + rowHeight - height)));
+    }
+    setRow(Math.floor(el.scrollTop / rowHeight));
+  }, [active, rowHeight, height, surfaceRef]);
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
-    const page = Math.max(1, Math.floor((surfaceRef.current?.clientHeight || 560) / 28) - 1);
+    const page = Math.max(1, Math.floor(height / rowHeight) - 1);
     switch (event.key) {
       case 'ArrowDown': step(1); break;
       case 'ArrowUp': step(-1); break;
@@ -134,14 +158,17 @@ export function ExplorerSearchResults({
         role="listbox"
         tabIndex={0}
         aria-label={t('explorer.search_recursive')}
-        aria-activedescendant={active >= 0 ? `${scope.uri}#hit-${active}` : undefined}
+        aria-activedescendant={active >= start && active < end ? `${listId}-hit-${active}` : undefined}
+        onScroll={event => setRow(Math.floor(event.currentTarget.scrollTop / rowHeight))}
         onKeyDown={onKeyDown}
-        className="ov-explorer-surface min-h-0 flex-1 overflow-y-auto p-1"
+        className="ov-explorer-surface min-h-0 flex-1 overflow-y-auto px-1 [overflow-anchor:none]"
       >
         {state === 'search_complete' && hits.length === 0 && (
           <div className="p-8 text-center text-[var(--ov-muted)]">{t('explorer.no_results')}</div>
         )}
-        {hits.slice(0, shown).map((hit, index) => {
+        {start > 0 && <div aria-hidden="true" style={{ height: start * rowHeight }} />}
+        {hits.slice(start, end).map((hit, offset) => {
+          const index = start + offset;
           const { item } = hit;
           const folder = item.kind === 'directory' || item.kind === 'volume';
           const ext = !folder && item.name.includes('.') ? item.name.split('.').pop()?.toLowerCase() ?? '' : '';
@@ -149,8 +176,11 @@ export function ExplorerSearchResults({
           return (
             <div
               key={`${hit.dir_uri}|${item.name}`}
-              id={`${scope.uri}#hit-${index}`}
+              id={`${listId}-hit-${index}`}
               role="option"
+              aria-posinset={index + 1}
+              aria-setsize={hits.length}
+              style={{ height: rowHeight }}
               aria-selected={index === active}
               data-focused={index === active || undefined}
               data-testid="explorer-search-hit"
@@ -161,7 +191,7 @@ export function ExplorerSearchResults({
                 select(index);
                 onHitContextMenu(item, event.clientX, event.clientY);
               }}
-              className="ov-explorer-row flex min-w-0 cursor-default items-center gap-2 px-2 py-1"
+              className="ov-explorer-row flex min-w-0 cursor-default items-center gap-2 px-2"
             >
               <span className="flex min-w-0 flex-1 items-center gap-2">
                 {folder
@@ -175,6 +205,7 @@ export function ExplorerSearchResults({
             </div>
           );
         })}
+        {end < total && <div aria-hidden="true" style={{ height: (total - end) * rowHeight }} />}
         {hits.length > shown && (
           <div className="pt-1 text-center">
             <button type="button" onClick={() => setShown((count) => count + PAGE)} className="ov-btn-ghost h-6 px-3 text-[11px]">

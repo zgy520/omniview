@@ -727,6 +727,36 @@ describe('EXP-37 search takes the list', () => {
     },
   );
 
+  it.each([1, 200, 2000, 10000])('EXP-52 renders a bounded window of %i hits and opens the last hit by keyboard', async count => {
+    const onOpenDocument = vi.fn();
+    await mount({ onOpenDocument });
+    const hits = Array.from({ length: count }, (_, i) => hit(`match-${i}.txt`, 'file:///D:/x/'));
+    vi.mocked(explorerClient.searchStep).mockResolvedValueOnce({
+      search_id: 5, hits, dirs_scanned: 1, examined: count, matched: count, skipped: 0,
+      done: true, complete: true, cancelled: false,
+    });
+    fireEvent.change(screen.getByTestId('explorer-filter-input'), { target: { value: 'txt' } });
+    fireEvent.click(screen.getByTestId('explorer-recursive-toggle'));
+    await screen.findAllByTestId('explorer-search-hit');
+    const results = screen.getByRole('listbox');
+    const rows = () => screen.getAllByTestId('explorer-search-hit');
+    expect(rows().length).toBeLessThan(60);
+    fireEvent.keyDown(results, { key: 'End' });
+    expect(rows().at(-1)).toHaveAttribute('aria-posinset', String(count));
+    expect(rows().at(-1)).toHaveAttribute('aria-selected', 'true');
+    expect(results.getAttribute('aria-activedescendant')).toBe(rows().at(-1)?.id);
+    if (count > 1) {
+      fireEvent.scroll(results, { target: { scrollTop: 0 } });
+      expect(rows()[0]).toHaveAttribute('aria-posinset', '1');
+      expect(results).not.toHaveAttribute('aria-activedescendant');
+      fireEvent.keyDown(results, { key: 'Home' });
+      fireEvent.keyDown(results, { key: 'End' });
+      expect(rows().length).toBeLessThan(60);
+    }
+    fireEvent.keyDown(results, { key: 'Enter' });
+    await waitFor(() => expect(onOpenDocument.mock.calls[0]?.[0]).toBe(hits[count - 1].item.uri));
+  });
+
   it('replaces the rows, says where each hit is, and is driven by keys', async () => {
     const onOpenDocument = vi.fn();
     await mount({ onOpenDocument });
