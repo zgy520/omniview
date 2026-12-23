@@ -295,6 +295,7 @@ describe('EXP-11 multi-column browsing', () => {
       <I18nextProvider i18n={i18n}>
         <ExplorerView
           viewId="dir-col"
+          columnsView
           uri="file:///root/alpha/"
           locale="en"
           onNavigate={vi.fn()}

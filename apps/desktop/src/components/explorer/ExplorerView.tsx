@@ -48,7 +48,8 @@ import { GRID_CARD_WIDTH } from './ExplorerGridView';
 import { ExplorerViewport } from './ExplorerViewport';
 import { ExplorerWindowCache, EXPLORER_WINDOW_CHUNK } from './windowCache';
 import { columnWidthStyle, ExplorerListHeader } from './ExplorerListHeader';
-import { ExplorerOverlays, ExplorerSearchResultsPanel } from './ExplorerOverlays';
+import { ExplorerOverlays } from './ExplorerOverlays';
+import { ExplorerSearchResults, type ExplorerSearchHandle } from './ExplorerSearchResults';
 import { ExplorerPreviewPane } from './ExplorerPreviewPane';
 import { ExplorerSidebar, type TreeNodeOptions } from './ExplorerSidebar';
 import { ExplorerToolbar } from './ExplorerToolbar';
@@ -189,6 +190,8 @@ export interface ExplorerViewProps {
   locateSeq?: number;
   /** Whether this explorer pane owns keyboard focus in split-pane layouts. */
   isFocusedPane?: boolean;
+  /** EXP-37: withheld until the view follows filter, sort, hidden files and refresh. */
+  columnsView?: boolean;
 }
 
 /**
@@ -200,7 +203,7 @@ export interface ExplorerViewProps {
  * Breadcrumbs + locations only: address text input stays closed per the
  * EXP-01 review until EXP-04 re-examines native input cost.
  */
-export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, onOpenBackground, onOpenDirectory, onOpenInSplit, onOpenWithDefaultApp, onCompareSelected, lockedRootUri, locateKey, locateSeq, isFocusedPane = true }: ExplorerViewProps) {
+export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, onOpenBackground, onOpenDirectory, onOpenInSplit, onOpenWithDefaultApp, onCompareSelected, lockedRootUri, locateKey, locateSeq, isFocusedPane = true, columnsView = false }: ExplorerViewProps) {
   const { t } = useTranslation('common');
   const initialScene = useMemo(() => peekTabScene(viewId), [viewId]);
   const [meta, setMeta] = useState<ExplorerSnapshotMeta | null>(null);
@@ -420,6 +423,13 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     viewTotal, focusIndex, selection, sortKey, sortDesc, filterQuery, filterKind, showHidden,
   };
   const filterActive = filterQuery.trim() !== '' || filterKind !== 'all';
+  // EXP-37: results of a search below this folder stand in for its own list.
+  const searching = recursive && filterActive && !composing && !loading && !error && !skeleton && uri !== VOLUMES_URI;
+  const searchingRef = useRef(searching);
+  searchingRef.current = searching;
+  const searchHandle = useRef<ExplorerSearchHandle>(null);
+  const searchSurfaceRef = useRef<HTMLDivElement | null>(null);
+  const focusSurface = useCallback(() => (searchSurfaceRef.current ?? scrollRef.current)?.focus(), []);
   const parsedFilter = useMemo(() => parseFilterQuery(filterQuery), [filterQuery]);
 
   const rowHeight = Math.round(ROW_HEIGHT[density] * zoom);
@@ -1307,7 +1317,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           setPreviewHidden(store.layout.previewHidden);
         }
         if (!restoredFromCacheRef.current) {
-          setViewMode(prefs.viewMode);
+          setViewMode(prefs.viewMode === 'columns' && !columnsView ? 'list' : prefs.viewMode);
           setDensity(prefs.density);
           const validSortKey: ExplorerSortKey =
             prefs.sortKey === 'modified' || prefs.sortKey === 'size' || prefs.sortKey === 'kind'
@@ -1342,7 +1352,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     return () => {
       alive = false;
     };
-  }, [uri, viewId, restoreFocusByKey, initialScene]);
+  }, [uri, viewId, restoreFocusByKey, initialScene, columnsView]);
 
   const saveLayoutPrefs = useCallback(() => {
     const current = prefsStoreRef.current;
@@ -1444,7 +1454,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [loading, viewMode, skeleton, error, viewTotal === 0]);
+  }, [loading, viewMode, skeleton, error, viewTotal === 0, searching]);
 
   // A new directory replaces the old list DOM. Restore keyboard focus only
   // for the foreground pane, never over an input, menu or another pane.
@@ -1452,7 +1462,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     if (loading || skeleton || error || !isFocusedPane || document.activeElement !== document.body) return;
     const surface = scrollRef.current ?? contentRef.current?.querySelector<HTMLElement>('[role=listbox]:last-child');
     surface?.focus({ preventScroll: true });
-  }, [loading, skeleton, error, isFocusedPane, viewMode, uri, viewTotal === 0]);
+  }, [loading, skeleton, error, isFocusedPane, viewMode, uri, viewTotal === 0, searching]);
 
   const applySelection = useCallback(
     (result: ReturnType<typeof selectSingle>, source: ExplorerItem | SelectionSizes) => {
@@ -1724,9 +1734,15 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const runContextAction = useCallback(
     async (action: ExplorerContextActionId, item: ExplorerItem) => {
       setContextMenu(null);
+      // A search hit lives in another folder: the selection here says nothing about it.
+      const home = item.uri ? parentOfFileUri(item.uri) : null;
+      if (action === 'collect' && item.uri && home && !sameDirectoryUri(home, uri)) {
+        addToCollection([{ uri: item.uri, name: item.name, dirUri: home }]);
+        return;
+      }
       // An action on a row outside the selection means that row, not the selection.
       const selected = stateRef.current.selection.keys;
-      const targets = selected.has(item.name) ? [...selected] : [item.name];
+      const targets = !searchingRef.current && selected.has(item.name) ? [...selected] : [item.name];
       switch (action) {
         case 'open':
           await openItem(item);
@@ -2065,7 +2081,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         if (addressOpenRef.current) { setAddressOpen(false); return true; }
         if (previewZoomedRef.current) {
           setPreviewZoomed(false);
-          scrollRef.current?.focus();
+          focusSurface();
           return true;
         }
       }
@@ -2126,6 +2142,11 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       // Never interpret activation of a toolbar button, menu or tree as a list action.
       if (!onSurface || e.ctrlKey || e.metaKey || e.altKey) return false;
       if (shownUriRef.current !== uri) return true;
+      // The results handle their own movement; only Space zooms the preview here.
+      if (searchingRef.current) {
+        if (e.key === ' ' && previewItemRef.current?.kind === 'file') setPreviewZoomed((z) => !z);
+        return e.key.length === 1;
+      }
       // EXP-13 grid: arrows move by one cell / one row.
       if (columnStateRef.current.viewMode === 'grid') {
         const cols = gridLayout.current.gridCols;
@@ -2669,7 +2690,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             changeViewMode('list');
             requestAnimationFrame(() => scrollToIndex(stateRef.current.focusIndex));
           }}
-          onSelectColumns={() => {
+          onSelectColumns={!columnsView ? undefined : () => {
             setBranchUri(uri);
             setColumnFocus(Math.max(0, columnChain(uri).length - 1));
             changeViewMode('columns');
@@ -2749,7 +2770,10 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             if (composingRef.current || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229 || e.altKey) return;
             if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
               e.preventDefault();
-              void stepFocus(e.key === 'ArrowDown' ? 1 : -1, e.shiftKey);
+              if (searching) searchHandle.current?.step(e.key === 'ArrowDown' ? 1 : -1);
+              else void stepFocus(e.key === 'ArrowDown' ? 1 : -1, e.shiftKey);
+            } else if (e.key === 'Enter' && searching) {
+              searchHandle.current?.open();
             } else if (e.key === 'Enter') {
               const item = itemAt(stateRef.current.focusIndex);
               if (item) void openItem(item);
@@ -2809,26 +2833,6 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           </div>
         )}
 
-        {recursive && filterActive && !composing && !loading && !error && !skeleton && uri !== VOLUMES_URI && (
-          <ExplorerSearchResultsPanel
-            key={JSON.stringify([uri, meta?.snapshot_id, filterQuery, filterKind, showHidden])}
-            uri={uri}
-            query={filterQuery}
-            kind={filterKind}
-            showHidden={showHidden}
-            onPreviewHit={(item) => {
-              setPinnedPreview(null);
-              pinnedPreviewRef.current = null;
-              schedulePreview(item);
-            }}
-            onOpenHit={(hit) => {
-              if (hit.item.kind === 'directory' || hit.item.kind === 'volume') {
-                if (hit.item.uri) navigate(hit.item.uri);
-              } else if (hit.item.uri) void openItem(hit.item);
-            }}
-          />
-        )}
-
         <div ref={contentRef} data-explorer-zoom={zoom} style={{ fontSize: `${zoom}rem` }} className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
           <div
             style={columnWidthStyle(columnWidths)}
@@ -2843,7 +2847,30 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
               loading && !slowLoad ? 'pointer-events-none' : ''
             }`}
           >
-            {viewMode === 'columns' && !skeleton && !error ? (
+            {searching ? (
+              <ExplorerSearchResults
+                // Not tied to the snapshot: a live update must not start the search over.
+                key={JSON.stringify([uri, filterQuery, filterKind, showHidden])}
+                handle={searchHandle}
+                surfaceRef={searchSurfaceRef}
+                locale={locale}
+                uri={uri}
+                query={filterQuery}
+                kind={filterKind}
+                showHidden={showHidden}
+                onPreviewHit={(item) => {
+                  setPinnedPreview(null);
+                  pinnedPreviewRef.current = null;
+                  schedulePreview(item);
+                }}
+                onOpenHit={(hit) => {
+                  if (hit.item.kind === 'directory' || hit.item.kind === 'volume') {
+                    if (hit.item.uri) navigate(hit.item.uri);
+                  } else if (hit.item.uri) void openItem(hit.item);
+                }}
+                onHitContextMenu={(item, x, y) => setContextMenu({ x, y, item })}
+              />
+            ) : viewMode === 'columns' && !skeleton && !error ? (
               <ExplorerColumnsView
                 viewId={viewId}
                 chain={chain}
@@ -3003,7 +3030,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
                 }}
                 onToggleZoom={() => {
                   setPreviewZoomed((z) => !z);
-                  if (previewZoomed) scrollRef.current?.focus();
+                  if (previewZoomed) focusSurface();
                 }}
                 onOpenItem={(item) => void openItem(item)}
                 onDismissPinnedNotice={() => setPinnedNotice(false)}
@@ -3122,7 +3149,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         onOpenCollectionEntry={(entry) => void onOpenDocument(entry.uri, { viewId, uri })}
         contextMenu={contextMenu}
         onRunFolderAction={runFolderAction}
-        selectedCount={selection.keys.size}
+        selectedCount={searching ? 1 : selection.keys.size}
         surfaceRef={scrollRef}
         onRunContextAction={(actionId, item) => void runContextAction(actionId, item)}
         propertiesItem={propertiesItem}

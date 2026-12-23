@@ -388,6 +388,66 @@ describe('EXP-36 moving around', () => {
   });
 });
 
+describe('EXP-37 search takes the list', () => {
+  const hit = (name: string, dir: string) => ({
+    dir_uri: dir, item: { ...file(name), uri: `${dir}${name}` },
+  });
+  beforeEach(() => {
+    vi.spyOn(explorerClient, 'searchStart').mockResolvedValue({ search_id: 5, root_uri: 'file:///D:/x/' });
+    vi.spyOn(explorerClient, 'searchCancel').mockResolvedValue(undefined);
+    vi.spyOn(explorerClient, 'searchStep').mockResolvedValue({
+      search_id: 5, hits: [hit('a.txt', 'file:///D:/x/'), hit('deep.txt', 'file:///D:/x/R%26D/year%202026/')],
+      dirs_scanned: 3, examined: 9, matched: 2, skipped: 0, done: true, complete: true, cancelled: false,
+    });
+  });
+  const search = async () => {
+    fireEvent.change(screen.getByTestId('explorer-filter-input'), { target: { value: 'txt' } });
+    fireEvent.click(screen.getByTestId('explorer-recursive-toggle'));
+    await waitFor(() => expect(screen.getAllByTestId('explorer-search-hit')).toHaveLength(2));
+  };
+  const picked = () => screen.getAllByTestId('explorer-search-hit').findIndex((el) => el.getAttribute('aria-selected') === 'true');
+
+  it('replaces the rows, says where each hit is, and is driven by keys', async () => {
+    const onOpenDocument = vi.fn();
+    await mount({ onOpenDocument });
+    await search();
+    expect(screen.queryByTestId('explorer-list')).toBeNull();
+    expect(screen.getAllByTestId('explorer-search-hit')[1]).toHaveTextContent('x › R&D › year 2026');
+    fireEvent.keyDown(screen.getByTestId('explorer-filter-input'), { key: 'ArrowDown' });
+    expect(picked()).toBe(0);
+    const results = screen.getByRole('listbox');
+    fireEvent.keyDown(results, { key: 'ArrowDown' });
+    fireEvent.keyDown(results, { key: 'ArrowDown' });
+    expect(picked()).toBe(1);
+    expect(screen.getByTestId('explorer-preview')).toHaveTextContent('deep.txt');
+    fireEvent.keyDown(results, { key: 'Enter' });
+    await waitFor(() => expect(onOpenDocument.mock.calls[0][0]).toBe('file:///D:/x/R%26D/year%202026/deep.txt'));
+    fireEvent.click(screen.getByTestId('explorer-recursive-toggle'));
+    expect(await screen.findByTestId('explorer-list')).toBeTruthy();
+  });
+
+  it('acts on the hit from the menu and does not start over when the folder changes', async () => {
+    await mount();
+    fireEvent.click(row('a.txt'));
+    await search();
+    fireEvent.contextMenu(screen.getAllByTestId('explorer-search-hit')[1]);
+    fireEvent.click(await screen.findByTestId('explorer-context-collect'));
+    await waitFor(() => expect(getCollection()).toMatchObject([{ name: 'deep.txt', dirUri: 'file:///D:/x/R%26D/year%202026/' }]));
+    fireEvent.click(screen.getByTestId('explorer-refresh-now'));
+    await waitFor(() => expect(screen.getByTestId('explorer-auto-refresh')).toHaveTextContent('Updated'));
+    expect(explorerClient.searchStart).toHaveBeenCalledTimes(1);
+  });
+
+  it('withholds the columns view and opens a folder saved with it as a list', async () => {
+    vi.mocked(systemClient.prefsGet).mockResolvedValue({
+      global: { viewMode: 'columns', density: 'detailed', sortKey: 'name', sortDesc: false, showHidden: true }, perDirectory: {},
+    });
+    await mount();
+    expect(screen.queryByTestId('explorer-view-columns')).toBeNull();
+    expect(screen.getByTestId('explorer-list')).toBeTruthy();
+  });
+});
+
 describe('EXP-33 defects found in daily use', () => {
   it('a saved order survives a scan that finishes after the preference is read', async () => {
     scanDelay = 30;

@@ -64,7 +64,8 @@ export interface ExplorerToolbarProps {
   onToggleViewOptions: () => void;
   viewMode: 'list' | 'columns' | 'grid';
   onSelectList: () => void;
-  onSelectColumns: () => void;
+  /** Absent while the columns view is withheld. */
+  onSelectColumns?: () => void;
   onSelectGrid: () => void;
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
@@ -404,7 +405,7 @@ export function ExplorerToolbar({
           >
             <IconViewGrid size={13} />
           </button>
-          <button
+          {onSelectColumns && <button
             type="button"
             aria-pressed={viewMode === 'columns'}
             aria-label={t('explorer.view_columns')}
@@ -414,7 +415,7 @@ export function ExplorerToolbar({
             className={`ov-seg-item px-2 ${viewMode === 'columns' ? 'ov-seg-item-active' : ''}`}
           >
             <IconViewColumns size={13} />
-          </button>
+          </button>}
         </div>
 
         <span className="ov-divider" aria-hidden="true" />

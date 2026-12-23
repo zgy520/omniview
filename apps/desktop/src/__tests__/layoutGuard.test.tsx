@@ -2540,6 +2540,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
         <div dir={dir} className="flex h-[520px] w-[640px] min-w-0 flex-col overflow-hidden">
           <ExplorerView
             viewId={`dir-guard-${locale}-${dir}`}
+            columnsView
             uri={`file:///D:/${longDir}/`}
             locale={locale}
             onNavigate={() => {}}
@@ -2591,7 +2592,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       await screen.findByTestId('explorer-condition-builder');
       assertNoLayoutViolations();
 
-      const rows = await screen.findAllByTestId('explorer-item');
+      const rows = await screen.findAllByTestId('explorer-search-hit');
       fireEvent.contextMenu(rows[0], { clientX: 600, clientY: 500 });
       const propBtn = await screen.findByTestId('explorer-context-properties');
       const menu = screen.getByTestId('explorer-context-menu');

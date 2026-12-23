@@ -1,0 +1,169 @@
+import {
+  useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type Ref, type RefObject,
+} from 'react';
+import { useTranslation } from 'react-i18next';
+import type { ExplorerItem, ExplorerSearchHit } from '../../generated/core';
+import { FileTypeBadgeIcon, IconFolderFilled } from '../Icons';
+import { directoryDisplayName, relativeLocation } from './directoryUri';
+import { formatModified, formatSize } from './formatters';
+import { useExplorerSearch, type ExplorerSearchScope } from './useExplorerSearch';
+
+const PAGE = 200;
+
+export interface ExplorerSearchHandle {
+  /** Moves the selection; the first move takes the first hit. */
+  step: (delta: number) => void;
+  open: () => void;
+}
+
+export interface ExplorerSearchResultsProps extends ExplorerSearchScope {
+  locale: string;
+  handle: Ref<ExplorerSearchHandle>;
+  surfaceRef: RefObject<HTMLDivElement | null>;
+  onPreviewHit: (item: ExplorerItem) => void;
+  onOpenHit: (hit: ExplorerSearchHit) => void;
+  onHitContextMenu: (item: ExplorerItem, x: number, y: number) => void;
+}
+
+/** Search results take the place of the list, so they get its room and its keys (EXP-37). */
+export function ExplorerSearchResults({
+  locale, handle, surfaceRef, onPreviewHit, onOpenHit, onHitContextMenu, ...scope
+}: ExplorerSearchResultsProps) {
+  const { t } = useTranslation('common');
+  const { hits, progress, stop } = useExplorerSearch(scope);
+  const [shown, setShown] = useState(PAGE);
+  const [active, setActive] = useState(-1);
+  const activeRef = useRef(active);
+  activeRef.current = active;
+
+  const select = (index: number) => {
+    const hit = hits[index];
+    if (!hit) return;
+    activeRef.current = index;
+    setActive(index);
+    if (index >= shown) setShown(Math.ceil((index + 1) / PAGE) * PAGE);
+    onPreviewHit(hit.item);
+  };
+  const step = (delta: number) =>
+    select(activeRef.current < 0 ? 0 : Math.max(0, Math.min(hits.length - 1, activeRef.current + delta)));
+  const open = () => {
+    const hit = hits[Math.max(0, activeRef.current)];
+    if (hit) onOpenHit(hit);
+  };
+  useImperativeHandle(handle, () => ({ step, open }));
+
+  useEffect(() => {
+    if (active < 0) return;
+    surfaceRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest' });
+  }, [active, shown, surfaceRef]);
+
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    const page = Math.max(1, Math.floor((surfaceRef.current?.clientHeight || 560) / 28) - 1);
+    switch (event.key) {
+      case 'ArrowDown': step(1); break;
+      case 'ArrowUp': step(-1); break;
+      case 'PageDown': step(page); break;
+      case 'PageUp': step(-page); break;
+      case 'Home': select(0); break;
+      case 'End': select(hits.length - 1); break;
+      case 'Enter': open(); break;
+      default: return;
+    }
+    event.preventDefault();
+  };
+
+  const state = progress.cancelled ? 'search_cancelled'
+    : !progress.done ? 'search_running'
+    : progress.complete ? 'search_complete' : 'search_incomplete';
+
+  return (
+    <div data-testid="explorer-search-results" className="flex min-h-0 min-w-0 flex-1 flex-col text-xs">
+      <div role="status" className="flex min-w-0 shrink-0 items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-chrome)] px-3 py-1.5 text-[11px] text-[var(--ov-muted)]">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2">
+          <span className="min-w-0 truncate font-medium text-[var(--ov-fg)]">
+            {t('explorer.search_scope', { dir: directoryDisplayName(scope.uri) })}
+          </span>
+          <span className="ov-num min-w-0">
+            {t('explorer.search_stats', {
+              dirs: progress.dirs_scanned, examined: progress.examined,
+              matched: progress.matched, skipped: progress.skipped,
+            })}
+            {' · '}
+            {t(`explorer.${state}`)}
+          </span>
+        </div>
+        {!progress.done && (
+          <button
+            type="button"
+            data-testid="explorer-search-stop"
+            onClick={stop}
+            className="ov-btn-ghost ov-btn-ghost-active h-5 shrink-0 px-2 text-[11px]"
+          >
+            {t('explorer.search_stop')}
+          </button>
+        )}
+      </div>
+      <div className="ov-explorer-header flex min-w-0 shrink-0 items-center gap-2 px-3.5 py-1.5 text-[11px] font-medium text-[var(--ov-muted)]">
+        <span className="min-w-0 flex-1 truncate">{t('explorer.name')}</span>
+        <span className="min-w-0 basis-2/5 truncate">{t('explorer.search_location')}</span>
+        <span className="ov-col-modified shrink-0 truncate">{t('explorer.modified')}</span>
+        <span className="ov-col-size shrink-0 truncate text-end">{t('explorer.size')}</span>
+      </div>
+      <div
+        ref={surfaceRef}
+        role="listbox"
+        tabIndex={0}
+        aria-label={t('explorer.search_recursive')}
+        aria-activedescendant={active >= 0 ? `${scope.uri}#hit-${active}` : undefined}
+        onKeyDown={onKeyDown}
+        className="ov-explorer-surface min-h-0 flex-1 overflow-y-auto p-1"
+      >
+        {progress.done && hits.length === 0 && (
+          <div className="p-8 text-center text-[var(--ov-muted)]">{t('explorer.no_results')}</div>
+        )}
+        {hits.slice(0, shown).map((hit, index) => {
+          const { item } = hit;
+          const folder = item.kind === 'directory' || item.kind === 'volume';
+          const ext = !folder && item.name.includes('.') ? item.name.split('.').pop()?.toLowerCase() ?? '' : '';
+          const location = relativeLocation(scope.uri, hit.dir_uri);
+          return (
+            <div
+              key={`${hit.dir_uri}|${item.name}`}
+              id={`${scope.uri}#hit-${index}`}
+              role="option"
+              aria-selected={index === active}
+              data-focused={index === active || undefined}
+              data-testid="explorer-search-hit"
+              onClick={() => select(index)}
+              onDoubleClick={() => onOpenHit(hit)}
+              onContextMenu={(event) => {
+                event.preventDefault();
+                select(index);
+                onHitContextMenu(item, event.clientX, event.clientY);
+              }}
+              className="ov-explorer-row flex min-w-0 cursor-default items-center gap-2 px-2 py-1"
+            >
+              <span className="flex min-w-0 flex-1 items-center gap-2">
+                {folder
+                  ? <IconFolderFilled size={14} className="shrink-0 text-[var(--ov-syn-number)]" />
+                  : <FileTypeBadgeIcon ext={ext} size={14} />}
+                <span className="min-w-0 truncate" title={item.name}>{item.name}</span>
+              </span>
+              <span className="min-w-0 basis-2/5 truncate text-[11px] text-[var(--ov-muted)]" title={location}>{location}</span>
+              <span className="ov-num ov-col-modified shrink-0 truncate text-[11px] text-[var(--ov-muted)]">{formatModified(item.modified_at, locale)}</span>
+              <span className="ov-num ov-col-size shrink-0 truncate text-end text-[11px] text-[var(--ov-muted)]">{formatSize(item.size_bytes, locale)}</span>
+            </div>
+          );
+        })}
+        {hits.length > shown && (
+          <div className="pt-1 text-center">
+            <button type="button" onClick={() => setShown((count) => count + PAGE)} className="ov-btn-ghost h-6 px-3 text-[11px]">
+              {t('explorer.search_more', { count: hits.length - shown })}
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

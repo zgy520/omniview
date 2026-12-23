@@ -89,12 +89,16 @@ export const explorer = [
     },
   },
   {
-    name: 'directory-recursive-conditions', checks: ['EXP-17:1','EXP-07:1', 'EXP-27:1'],
+    name: 'directory-recursive-conditions', checks: ['EXP-17:1','EXP-07:1', 'EXP-27:1', 'EXP-37:1'],
     async run(ui, app) {
       await library(ui, app);
       await ui.hit('explorer-filter-input'); await ui.type('*.txt size:>1b');
       await ui.hit('explorer-recursive-toggle');
       await ui.expect('glob and size match both levels', `all('[data-testid=explorer-search-hit]').length===3 && text(id('explorer-search-results')).includes('buried-note.txt')`);
+      await ui.expect('results have the room of the list', `!id('explorer-list') && id('explorer-search-results').clientHeight > innerHeight * .6`);
+      await ui.hit('explorer-filter-input');
+      await ui.key('ArrowDown'); await ui.key('ArrowDown');
+      await ui.expect('arrow keys walk the results and preview them', `(() => { const at=all('[data-testid=explorer-search-hit]')[1]; return at.ariaSelected==='true' && text(id('explorer-preview')).includes(q('[title]',at).title); })()`);
       await ui.hit('explorer-advanced-filter-btn'); await ui.button('Images'); await ui.key('Escape');
       await ui.expect('type chip restricts the same query', `text(id('explorer-search-results')).includes('Complete') && !id('explorer-search-hit')`);
       await ui.hit('explorer-filter-input'); await ui.ctrl('a'); await ui.key('Backspace');
@@ -368,15 +372,11 @@ export const explorer = [
     },
   },
   {
-    name: 'directory-views', checks: ['EXP-11:1','EXP-11:2','EXP-13:1','EXP-13:2','EXP-03:2','EXP-14:1','EXP-14:2'],
+    name: 'directory-views', checks: ['EXP-13:1','EXP-13:2','EXP-03:2','EXP-14:1','EXP-14:2'],
     async run(ui, app) {
       const { hit, expect, click, item, right } = ui;
       await library(ui, app);
-      await hit('explorer-view-columns');
-      await click(`find('[data-testid=explorer-column-item]','Shelf')`);
-      await expect('Miller column shows children alongside parent', `all('[data-testid=explorer-column]').length>=2 && text(id('explorer-columns')).includes('buried-note.txt')`);
-      await click(`find('[data-testid=explorer-column-item]','chapter2.txt')`);
-      await expect('changing the ancestor removes the old column and previews its sibling', `!text(id('explorer-columns')).includes('buried-note.txt') && text(id('explorer-preview')).includes('Blue cedar')`);
+      await expect('the unfinished columns view is not offered', `!id('explorer-view-columns')`);
       await hit('explorer-view-grid');
       await expect('thumbnail decoded by the browser', `all('[data-testid=explorer-thumb]').some(painted)`);
       await click(`find('[data-testid=explorer-grid-item]','tile.png')`);
