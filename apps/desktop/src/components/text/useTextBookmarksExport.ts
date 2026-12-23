@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
 import type { ExcerptExportRequest } from './ExportExcerptDialog';
 import type { LogBookmarkItem } from './LogBookmarksPanel';
@@ -9,11 +9,6 @@ import { isAppError, normalizeAppError } from '../../utils/appError';
 import { extractJsTimestampMs, formatTimeDelta } from './utils/logTime';
 import { mapDocBookmarksToUi } from './utils/textViewerHelpers';
 
-export interface TextBookmarksActions {
-  clearFilterViewState: () => void;
-  jumpToLine: (lineNum: number) => void;
-}
-
 export interface UseTextBookmarksExportParams {
   docId: number;
   contentEpochRef: React.RefObject<string>;
@@ -21,17 +16,11 @@ export interface UseTextBookmarksExportParams {
   filterSnapshot: symbol;
   title: string;
   activeDocIdRef: React.RefObject<number>;
-  isFilterActive: boolean;
-  lines: TextLineSlice[];
-  filteredLines: TextLineSlice[];
-  focusedLine: TextLineSlice | null;
-  startLine: number;
   viewMode: TextViewMode;
-  needsScrollSyncRef: React.MutableRefObject<boolean>;
+  markdownRevision: number;
+  currentBookmarkLine: () => number;
+  jumpToBookmark: (line: number) => void;
   setFocusedLine: React.Dispatch<React.SetStateAction<TextLineSlice | null>>;
-  setSearchMode: React.Dispatch<React.SetStateAction<'find' | 'filter'>>;
-  setViewMode: React.Dispatch<React.SetStateAction<TextViewMode>>;
-  actionsRef: React.RefObject<TextBookmarksActions>;
   t: TFunction;
 }
 
@@ -42,21 +31,23 @@ export function useTextBookmarksExport({
   filterSnapshot,
   title,
   activeDocIdRef,
-  isFilterActive,
-  lines,
-  filteredLines,
-  focusedLine,
-  startLine,
   viewMode,
-  needsScrollSyncRef,
+  markdownRevision,
+  currentBookmarkLine,
+  jumpToBookmark,
   setFocusedLine,
-  setSearchMode,
-  setViewMode,
-  actionsRef,
   t,
 }: UseTextBookmarksExportParams) {
   const [bookmarksOpen, setBookmarksOpen] = useState<boolean>(false);
-  const [bookmarks, setBookmarks] = useState<LogBookmarkItem[]>([]);
+  const [bookmarks, renderBookmarks] = useState<LogBookmarkItem[]>([]);
+  const bookmarksRef = useRef(bookmarks);
+  // A reader line lookup may finish outside a React event. The persistence
+  // queue and subsequent edits need the latest intent before React renders it.
+  const setBookmarks = useCallback((update: React.SetStateAction<LogBookmarkItem[]>) => {
+    const next = typeof update === 'function' ? update(bookmarksRef.current) : update;
+    bookmarksRef.current = next;
+    renderBookmarks(next);
+  }, []);
   const [exportOpen, setExportOpen] = useState<boolean>(false);
   const [exportStatusMsg, setExportStatusMsg] = useState<string | null>(null);
   // LOG-12: optimistic bookmark failures surface here instead of silently
@@ -65,12 +56,12 @@ export function useTextBookmarksExport({
 
   const bookmarkIdByLineRef = useRef<Map<number, string>>(new Map());
   const bookmarkOpQueueRef = useRef<Promise<void>>(Promise.resolve());
-  const bookmarksRef = useRef<LogBookmarkItem[]>(bookmarks);
-  bookmarksRef.current = bookmarks;
   // LOG-12: bumped on document switch so queued ops for the previous
   // document still persist in order but never roll back / notify into the
   // new document's UI.
   const bookmarkGenerationRef = useRef<number>(0);
+  const readerBinding = useRef(0);
+  useEffect(() => () => { readerBinding.current++; }, [docId, viewMode, markdownRevision]);
   // LOG-12: only the latest export/copy may write the clipboard or report
   // status; a superseded or cross-document result is discarded.
   const exportSeqRef = useRef<number>(0);
@@ -124,11 +115,9 @@ export function useTextBookmarksExport({
     setBookmarkNotice(null);
   }, []);
 
-  function handleToggleBookmark(line: TextLineSlice) {
-    const activeSlice =
-      (isFilterActive ? filteredLines : lines).find((l) => l.line_number === line.line_number) ??
-      line;
-    setFocusedLine(activeSlice);
+  function handleToggleBookmark(activeSlice: TextLineSlice) {
+    setBookmarkNotice(null);
+    if (viewMode !== 'markdown') setFocusedLine(activeSlice);
     const existing = bookmarksRef.current.find((b) => b.lineNumber === activeSlice.line_number);
     if (existing) {
       const knownId = existing.id ?? bookmarkIdByLineRef.current.get(activeSlice.line_number);
@@ -159,21 +148,16 @@ export function useTextBookmarksExport({
 
     const startByte = activeSlice.byte_offset;
     const endByte = startByte + Math.max(0, activeSlice.total_line_bytes);
-    setBookmarks((prev) => {
-      if (prev.some((b) => b.lineNumber === activeSlice.line_number)) {
-        return prev;
-      }
-      return [
-        ...prev,
-        {
-          lineNumber: activeSlice.line_number,
-          byteOffset: startByte,
-          totalLineBytes: activeSlice.total_line_bytes,
-          preview: activeSlice.text.slice(0, 120),
-          tsMs: extractJsTimestampMs(activeSlice.text),
-        },
-      ].sort((a, b) => a.lineNumber - b.lineNumber);
-    });
+    setBookmarks((prev) => [
+      ...prev,
+      {
+        lineNumber: activeSlice.line_number,
+        byteOffset: startByte,
+        totalLineBytes: activeSlice.total_line_bytes,
+        preview: activeSlice.text.slice(0, 120),
+        tsMs: extractJsTimestampMs(activeSlice.text),
+      },
+    ].sort((a, b) => a.lineNumber - b.lineNumber));
     setBookmarksOpen(true);
 
     const generation = bookmarkGenerationRef.current;
@@ -209,10 +193,27 @@ export function useTextBookmarksExport({
     );
   }
 
+  async function toggleReaderBookmark() {
+    const line = currentBookmarkLine();
+    const binding = readerBinding.current;
+    const epoch = contentEpochRef.current;
+    const isCurrent = () => binding === readerBinding.current && epoch === contentEpochRef.current &&
+      activeDocIdRef.current === docId;
+    // The hidden source viewport need not contain the visible Markdown paragraph.
+    const [slice] = await engineClient.textReadLines(docId, [line], 0, 120).catch(() => []);
+    if (!isCurrent()) return;
+    if (!slice || slice.line_number !== line) {
+      setBookmarkNotice(t('text_viewer.bookmark_save_failed'));
+      setBookmarksOpen(true);
+      return;
+    }
+    handleToggleBookmark(slice);
+  }
+
   function handleStepBookmark(delta: number) {
-    if (bookmarks.length === 0) return;
-    const sorted = [...bookmarks].sort((a, b) => a.lineNumber - b.lineNumber);
-    const curLine = focusedLine?.line_number ?? startLine;
+    const sorted = bookmarks.filter((b) => !b.stale);
+    if (sorted.length === 0) return;
+    const curLine = currentBookmarkLine();
     let targetIdx = 0;
     if (delta > 0) {
       const found = sorted.findIndex((b) => b.lineNumber > curLine);
@@ -227,21 +228,7 @@ export function useTextBookmarksExport({
       }
       targetIdx = found >= 0 ? found : sorted.length - 1;
     }
-    const target = sorted[targetIdx];
-    setFocusedLine({
-      line_number: target.lineNumber,
-      byte_offset: 0,
-      text: target.preview,
-      truncated: false,
-      total_line_bytes: target.preview.length,
-    });
-    if (viewMode !== 'source') {
-      needsScrollSyncRef.current = true;
-    }
-    actionsRef.current.clearFilterViewState();
-    setSearchMode('find');
-    setViewMode('source');
-    actionsRef.current.jumpToLine(target.lineNumber);
+    jumpToBookmark(sorted[targetIdx].lineNumber);
   }
 
   function handleUpdateBookmarkNote(lineNumber: number, note: string) {
@@ -499,6 +486,7 @@ export function useTextBookmarksExport({
     hydrateBookmarks,
     resetBookmarksForDocSwitch,
     handleToggleBookmark,
+    toggleReaderBookmark,
     handleStepBookmark,
     handleUpdateBookmarkNote,
     handleRemoveBookmark,

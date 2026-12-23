@@ -539,7 +539,9 @@ describe('layout guard: viewers keep over-long real-world content inside the win
 
   it('Markdown reader in full width with TOC, bookmarks panel, long code, wide table and long URLs', async () => {
     mockTextDocument(['# Release notes'], { isMarkdown: true });
-    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([{ id: 'md', title: LONG_ID,
+      preview: LONG_VALUE, created_at: 1, stale: false,
+      anchor: { kind: 'text_byte_range', line_hint: 0, start_byte: 0, end_byte: 15 } }]);
     vi.spyOn(engineClient, 'textRenderMarkdown').mockResolvedValue(
       [
         '<h1 id="ov-md-h-0">Release notes</h1>',
@@ -559,6 +561,8 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     await waitFor(() => expect(screen.getByTestId('md-article')).toHaveTextContent(LONG_ID));
     expect(await screen.findByTestId('markdown-toc-panel')).toBeInTheDocument();
     expect(screen.getByTestId('log-bookmarks-panel')).toBeInTheDocument();
+    fireEvent.click(await screen.findByTestId('bookmark-jump-0'));
+    expect(screen.getByTestId('md-article')).toHaveTextContent(LONG_ID);
     assertNoLayoutViolations();
     fireEvent.click(screen.getByRole('button', { name: 'Hide table of contents' }));
     expect(screen.queryByTestId('markdown-toc-panel')).not.toBeInTheDocument();

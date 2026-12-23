@@ -7,6 +7,55 @@ const search = `q('input',id('text-search-filter-bar'))`;
 
 export const text = [
   {
+    name: 'markdown-f2', checks: ['MD-05:1'],
+    async run({ open, expect, wait, read, key, click, hit }, app) {
+      await writeFile(join(app.dir,'positions.md'), Array.from({length: 80}, (_, i) => `Paragraph ${i}\n\n`).join(''));
+      await open('positions.md');
+      await wait(`visible(id('md-article')) && visible(id('status-encoding-select'))`, 'Markdown viewer initialized');
+      const paragraph = line => `q('p[data-source-line="${line}"]',id('md-article'))`;
+      const atTop = line => `Math.abs(${paragraph(line)}.getBoundingClientRect().top-id('md-article').parentElement.getBoundingClientRect().top)<3`;
+      await click(paragraph(2)); await key('F2'); await wait(`visible(id('bookmark-jump-2'))`);
+      await click(paragraph(6)); await key('F2');
+      await expect('F2 on two different paragraphs keeps both bookmarks', `visible(id('bookmark-jump-2')) && visible(id('bookmark-jump-6'))`);
+      await key('F2');
+      await expect('F2 again removes only the bookmark on that paragraph', `visible(id('bookmark-jump-2')) && !id('bookmark-jump-6')`);
+      await read(`${paragraph(90)}.scrollIntoView({block:'start',behavior:'instant'})`);
+      await wait(atTop(90)); await key('F2');
+      await expect('scrolling replaces the old clicked paragraph as the F2 target', `visible(id('bookmark-jump-2')) && visible(id('bookmark-jump-90')) && !id('bookmark-jump-6')`);
+      await hit('bookmark-jump-2'); await expect('click returns to the first paragraph in the reader', atTop(2));
+    },
+  },
+  {
+    name: 'markdown-bookmarks', checks: ['MD-05:1','MD-05:2'],
+    async run({ open, hit, expect, wait, read, key, click, ctrl, button }, app) {
+      const filler = Array.from({length: 1800}, (_, i) => `Paragraph ${i} ${'example '.repeat(240)}\n\n`).join('');
+      const deepLine = 3602;
+      await writeFile(join(app.dir,'bookmarks.md'), '# Start\n\n'+filler+'# Deep chapter\n\n'+filler);
+      await open('bookmarks.md');
+      await wait(`visible(id('md-truncated-banner'))`);
+      const position = (line, root) => `q('[data-source-line="${line}"]:is(h1,p)',id('${root}'))`;
+      const nearTop = (line) => `(() => {const s=id('md-chunked-scroller'), el=${position(line,'md-chunked-scroller')};
+        return el && Math.abs(el.getBoundingClientRect().top-s.getBoundingClientRect().top)<48;})()`;
+      await key('F2'); await expect('preview bookmarks the opening heading', `visible(id('bookmark-jump-0'))`);
+      await hit('md-open-chunked-btn');
+      if (!await read(`visible(id('markdown-toc-panel'))`)) await hit('md-toc-toggle-btn');
+      await click(`find('button','Deep chapter',id('markdown-toc-panel'))`);
+      await expect('deep chapter reached past preview limit', nearTop(deepLine));
+      await key('F2'); await expect('chunked preview bookmarks the deep heading', `visible(id('bookmark-jump-${deepLine}'))`);
+      await hit('bookmark-jump-0'); await expect('click returns to opening chunk', nearTop(0));
+      await hit('md-open-chunked-btn');
+      await expect('back in bounded preview', `visible(id('md-article')) && !id('md-chunked-scroller')`);
+      await hit(`bookmark-jump-${deepLine}`); await expect('click loads the marked chapter in the reader', nearTop(deepLine));
+      await ctrl('w'); await wait(`!tab('bookmarks.md')`);
+      await open('bookmarks.md');
+      await wait(`visible(id('md-truncated-banner')) && visible(id('md-chunked-scroller')) && !!q('[data-chunk-id]')`, 'reopened Markdown reader ready');
+      await hit('bookmark-jump-0'); await expect('persisted bookmark reopens at the first heading', nearTop(0));
+      await key('F2',8); await expect('next persisted bookmark returns to the deep heading', nearTop(deepLine));
+      await button('Switch to source view'); await hit('bookmark-jump-0');
+      await expect('the same bookmark reveals its original line in source mode', `visible(id('text-virtual-scroller')) && text(id('log-line-0')).includes('# Start') && !id('md-chunked-scroller')`);
+    },
+  },
+  {
     name: 'markdown-source-copy', checks: ['MD-04:1','MD-04:2'],
     async run({ open, button, expect, wait, read, ctrl, click, type }, app) {
       const lines = Array.from({length: 900}, (_, i) => i % 17 ? `row ${i} 中文🙂\t${'sample '.repeat(55)}` : '');

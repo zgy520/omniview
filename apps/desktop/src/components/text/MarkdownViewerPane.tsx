@@ -165,6 +165,8 @@ interface MarkdownViewerPaneProps {
   onReaderScroll?: () => void;
   /** Receives a function measuring the live position (`null` while a restore is pinned). */
   readerProbeRef?: MutableRefObject<(() => MarkdownReaderAnchor | null) | null>;
+  /** Explicit paragraph for F2, valid only until the reader moves. */
+  bookmarkLineRef?: MutableRefObject<(() => number | null) | null>;
   /** Resource URI of this document; relative links resolve against it. */
   docUri?: string;
   /** Opens a linked local file in a tab, jumping to `fragment` once it is rendered. */
@@ -199,6 +201,7 @@ export function MarkdownViewerPane({
   onReaderAnchorChange,
   onReaderScroll,
   readerProbeRef,
+  bookmarkLineRef,
   docUri = '',
   onOpenUri,
   onRevealUri,
@@ -1462,6 +1465,10 @@ export function MarkdownViewerPane({
   );
 
   const widthClass = widthMode === 'full' ? 'max-w-none' : 'max-w-3xl';
+  const clearBookmarkLine = useCallback(() => {
+    if (bookmarkLineRef) bookmarkLineRef.current = null;
+  }, [bookmarkLineRef]);
+  useLayoutEffect(() => clearBookmarkLine, [clearBookmarkLine, docId, html, contentRevision, chunkedMode, restoreKey]);
 
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
@@ -1592,6 +1599,23 @@ export function MarkdownViewerPane({
 
       <div
         ref={stageRef}
+        onClickCapture={(event) => {
+          if (!bookmarkLineRef || !(event.target instanceof Element)) return;
+          const block = event.target.closest<HTMLElement>('[data-source-line]');
+          const scroller = block?.closest('.ov-markdown')?.parentElement;
+          const line = Number(block?.dataset.sourceLine);
+          clearBookmarkLine();
+          if (block && scroller && Number.isSafeInteger(line) && line >= 0 && !event.target.closest('a,button')) {
+            const top = scroller.scrollTop;
+            // F2 can precede the scroll event after the viewport has already moved.
+            bookmarkLineRef.current = () => block.isConnected && scroller.scrollTop === top ? line : null;
+          }
+        }}
+        onScrollCapture={() => {
+          // An earlier scroll event may be delivered after a new click.
+          if (bookmarkLineRef?.current?.() == null) clearBookmarkLine();
+        }}
+        onWheelCapture={clearBookmarkLine}
         className="ov-md-stage relative flex min-h-0 min-w-0 flex-1"
         data-side={tocSide}
         data-open={tocOpen && tocItems.length > 0}

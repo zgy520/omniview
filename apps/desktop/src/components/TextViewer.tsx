@@ -73,10 +73,7 @@ import { TextLineViewport } from './text/TextLineViewport';
 import { isRichTextViewMode, TextRichViewStage } from './text/TextRichViewStage';
 import { TextSearchFilterBar } from './text/TextSearchFilterBar';
 import { TextViewerControls, type TextViewerControlsProps } from './text/TextViewerControls';
-import {
-  useTextBookmarksExport,
-  type TextBookmarksActions,
-} from './text/useTextBookmarksExport';
+import { useTextBookmarksExport } from './text/useTextBookmarksExport';
 import { useTextRichViews } from './text/useTextRichViews';
 import {
   useTextSearchFilter,
@@ -541,10 +538,7 @@ export function TextViewer({
     if (!restoreRoundTrip('window')) searchFilter.applyLogWindow(null);
   }
 
-  const bookmarkActionsRef = useRef<TextBookmarksActions>({
-    clearFilterViewState: () => {},
-    jumpToLine: () => {},
-  });
+  const mdBookmarkLineRef = useRef<(() => number | null) | null>(null);
   const bookmarkSuite = useTextBookmarksExport({
     docId: tab.doc_id,
     contentEpochRef: sourceWindowEpochRef,
@@ -552,17 +546,13 @@ export function TextViewer({
     filterSnapshot: searchFilter.exportFilterSnapshot,
     title: tab.metadata.title,
     activeDocIdRef,
-    isFilterActive: searchFilter.isFilterActive,
-    lines,
-    filteredLines: searchFilter.filteredLines,
-    focusedLine,
-    startLine,
     viewMode,
-    needsScrollSyncRef,
+    markdownRevision: richViews.markdownRevision,
+    currentBookmarkLine: () => viewMode === 'markdown'
+      ? mdBookmarkLineRef.current?.() ?? (richViews.readerProbeRef.current?.() ?? richViews.mdReaderAnchorRef.current)?.topLine ?? startLine
+      : focusedLine?.line_number ?? startLine,
+    jumpToBookmark,
     setFocusedLine,
-    setSearchMode: searchFilter.setSearchMode,
-    setViewMode,
-    actionsRef: bookmarkActionsRef,
     t,
   });
 
@@ -930,10 +920,21 @@ export function TextViewer({
     loadViewport: recordView ? async () => {} : loadViewport,
     loadFilteredViewport: recordView ? async () => {} : searchFilter.loadFilteredViewport,
   };
-  bookmarkActionsRef.current = {
-    clearFilterViewState: searchFilter.clearFilterViewState,
-    jumpToLine,
-  };
+  function jumpToBookmark(line: number) {
+    if (viewMode === 'markdown') {
+      progress.accept();
+      setStartLine(line);
+      richViews.enterReaderAt({ kind: 'line', line });
+      return;
+    }
+    searchFilter.clearFilterViewState();
+    searchFilter.setSearchMode('find');
+    needsScrollSyncRef.current = true;
+    setViewMode('source');
+    pendingRevealRef.current = { lineNumber: line };
+    setFocusedLine({ line_number: line, byte_offset: 0, text: '', truncated: false, total_line_bytes: 0 });
+    jumpToLine(line);
+  }
 
   // Only the decoded prefix determines the dialect, never a filtered or scrolled window.
   async function loadCsvPrefix(docInfo: TextDocumentInfo, revision: number, viewport: TextLineSlice[] = []) {
@@ -1820,13 +1821,11 @@ export function TextViewer({
         e.preventDefault();
         if (e.shiftKey) {
           bookmarkSuite.handleStepBookmark(ctx.mod ? -1 : 1);
+        } else if (viewMode === 'markdown') {
+          void bookmarkSuite.toggleReaderBookmark();
         } else {
           const activeLines = searchFilter.isFilterActive ? searchFilter.filteredLines : lines;
-          const visibleFocused =
-            focusedLine &&
-            activeLines.some((item) => item.line_number === focusedLine.line_number)
-              ? focusedLine
-              : null;
+          const visibleFocused = activeLines.find((item) => item.line_number === focusedLine?.line_number);
           const target = visibleFocused ?? activeLines[0] ?? null;
           if (target) {
             bookmarkSuite.handleToggleBookmark(target);
@@ -1935,6 +1934,7 @@ export function TextViewer({
     contextMenu,
     bookmarkSuite.exportOpen,
     bookmarkSuite.bookmarks,
+    startLine,
     gotoOpen,
     focusedLine,
     lines,
@@ -2962,6 +2962,7 @@ export function TextViewer({
             mdRestoreTarget={richViews.mdRestore?.target ?? null}
             mdRestoreKey={richViews.mdRestore?.key ?? 0}
             mdReaderProbeRef={richViews.readerProbeRef}
+            mdBookmarkLineRef={mdBookmarkLineRef}
             onMdReaderAnchorChange={richViews.handleReaderAnchorChange}
             onMdReaderScroll={progress.accept}
             docUri={tab.uri}
@@ -3230,21 +3231,7 @@ export function TextViewer({
           <LogBookmarksPanel
             bookmarks={bookmarkSuite.bookmarks}
             notice={bookmarkSuite.bookmarkNotice}
-            onJumpToLine={(lineNum) => {
-              searchFilter.clearFilterViewState();
-              needsScrollSyncRef.current = true;
-              searchFilter.setSearchMode('find');
-              setViewMode('source');
-              pendingRevealRef.current = { lineNumber: lineNum };
-              setFocusedLine({
-                line_number: lineNum,
-                byte_offset: 0,
-                text: '',
-                truncated: false,
-                total_line_bytes: 0,
-              });
-              jumpToLine(lineNum);
-            }}
+            onJumpToLine={jumpToBookmark}
             onStepBookmark={bookmarkSuite.handleStepBookmark}
             onUpdateNote={bookmarkSuite.handleUpdateBookmarkNote}
             onRemoveBookmark={bookmarkSuite.handleRemoveBookmark}

@@ -756,6 +756,7 @@ export function useTextRichViews({
     mdReaderAnchor,
     mdReaderAnchorRef,
     mdRestore,
+    enterReaderAt,
     readerProbeRef,
     handleReaderAnchorChange,
     syncPositionFromReader,
