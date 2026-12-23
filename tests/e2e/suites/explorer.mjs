@@ -47,12 +47,12 @@ export const explorer = [
       });
       for (const gap of [60, 380]) {
         await ui.click(`find('[data-testid=explorer-grid-item]','Folder')`);
-        await ui.wait(`!id('explorer-preview') && ${grid}.clientWidth>450`);
+        await ui.wait(`text(id('explorer-preview')).includes('Folder') && ${grid}.clientWidth>200`);
         const {name,x,y} = await ui.read(`(() => {
           const g=${grid}.getBoundingClientRect();
-          const e=all('[data-testid=explorer-grid-item]').find(e=>{
-            const r=e.getBoundingClientRect(); return r.top<g.top+30 && r.left+r.width/2 > g.left+g.width*.62;
-          }); const r=e.getBoundingClientRect(); return {name:q('span[title]',e).title,x:r.left+r.width/2,y:r.top+30};
+          const e=all('[data-testid=explorer-grid-item]').filter(e=>{
+            const r=e.getBoundingClientRect(); return r.top<g.top+30 && !e.textContent.includes('Folder');
+          }).at(-1); const r=e.getBoundingClientRect(); return {name:q('span[title]',e).title,x:r.left+r.width/2,y:r.top+30};
         })()`);
         const before = opens();
         await clicksAt({x,y},1,'mousePressed'); await clicksAt({x,y},1,'mouseReleased');
@@ -64,7 +64,9 @@ export const explorer = [
         if (gap === 380) await sleep(180); // release after the 500 ms desktop fallback
         await clicksAt({x,y},2,'mouseReleased');
         await ui.expect('only the intended formal document opens',`tab('${name}')?.ariaSelected==='true' && text(q('main')).includes('CARD-${name.match(/\d+/)[0]}!')`);
-        if (opens() !== before+1) throw Error('Grid double click opened a redundant preview');
+        // The column no longer moves, so a slow second press may follow a normal
+        // preview; a fast one must still open the document only.
+        if (opens() > before + (gap === 60 ? 1 : 2)) throw Error('Grid double click opened a redundant preview');
         await ui.ctrl('w'); await ui.wait(`!tab('${name}')`);
         await ui.click(`tab('grid-click')`); await ui.wait(`visible(${grid})`);
       }
@@ -115,7 +117,7 @@ export const explorer = [
       if (opens() !== initial) throw Error('Folder entry opened a document');
       const history = app.calls.get('history_get');
       await ui.key('ArrowDown'); await ui.key('ArrowDown');
-      await ui.expect('only settled file is shown', `text(id('explorer-preview')).includes('BODY-3')`);
+      await ui.expect('only settled file is shown', `row('document-2.txt')?.ariaSelected==='true' && text(id('explorer-preview')).includes('BODY-2')`);
       if (opens() !== initial + 1 || app.calls.get('history_get') !== history) throw Error('Unexpected preview work');
       await ui.double(`row('document-4.txt')`);
       await ui.expect('double click opens the chosen document', `tab('document-4.txt')?.ariaSelected==='true' && text(q('main')).includes('BODY-4')`);
@@ -127,8 +129,8 @@ export const explorer = [
     async run(ui, app) {
       await library(ui, app);
       await ui.item('Shelf');
-      await ui.expect('folder uses full list width with one navigation row', `!id('explorer-preview') && !id('explorer-condition-builder') &&
-        id('explorer-list').clientWidth > innerWidth * .75 && q('.ov-explorer-toolbar').clientHeight < 50`);
+      await ui.expect('selecting a folder keeps the preview column and one navigation row', `text(id('explorer-preview')).includes('Shelf') && !id('explorer-condition-builder') &&
+        id('explorer-preview').clientWidth > id('explorer-list').clientWidth && q('.ov-explorer-toolbar').clientHeight < 50`);
       await ui.hit('explorer-advanced-filter-btn');
       await ui.expect('type filters are available on demand', `visible(id('explorer-condition-builder')) && !!btn('Images')`);
       await ui.button('Images'); await ui.key('Escape');
@@ -183,7 +185,7 @@ export const explorer = [
       await ui.ctrl(','); await ui.hit('settings-clear-recent-btn'); await ui.key('Escape');
       await ui.click(`tab('library')`);
       await ui.expect('cleared session returns to a fresh unfiltered directory', `id('explorer-filter-input')?.value==='' && visible(row('chapter10.txt'))`);
-      await ui.click(`tab('chapter2.txt')`); await ui.hit('shell-locate-btn');
+      await ui.click(`tab('chapter2.txt')`); await ui.hit('shell-return-to-source-btn');
       await ui.expect('locate returns to this directory and selects the original file', `row('chapter2.txt')?.ariaSelected==='true' && tab('library')?.ariaSelected==='true'`);
     },
   },
@@ -332,9 +334,9 @@ export const explorer = [
       await key('ArrowDown');
       await expect('ArrowDown settles on the next file', `row('chapter10.txt')?.dataset.focused==='true' && text(id('explorer-preview')).includes('Red pine')`);
       await key(' ');
-      await expect('Space expands preview', `id('explorer-preview')?.clientWidth > innerWidth * 0.5`);
+      await expect('Space expands preview', `id('explorer-preview')?.clientWidth > innerWidth * 0.7`);
       await key('Escape');
-      await expect('Escape restores list', `visible(id('explorer-list')) && id('explorer-preview')?.clientWidth < innerWidth * 0.5`);
+      await expect('Escape restores list', `visible(id('explorer-list')) && id('explorer-preview')?.clientWidth < innerWidth * 0.6`);
       await ui.button('Close folder tab');
       await expect('Home has no preview history', `visible(q('main h1')) && !/chapter(2|10)/.test(text(q('main')))`);
     },
@@ -468,6 +470,33 @@ export const explorer = [
     },
   },
   {
+    name: 'directory-tab-return', checks: ['EXP-32:1','EXP-34:1'],
+    async run(ui, app) {
+      const dir = await library(ui, app);
+      await writeFile(join(dir, 'guide.md'), '# Guide\n\n[to chapter](chapter2.txt)\n');
+      await ui.key('F5'); await ui.wait(`!!row('guide.md')`);
+      // The menu must really be on screen: the strip used to clip it.
+      await ui.right(`tab('library')`);
+      await ui.expect('folder tab menu is painted below the strip', `(() => {
+        const r=id('directory-tab-menu-pin')?.getBoundingClientRect();
+        return r && id('directory-tab-menu-pin').contains(document.elementFromPoint(r.left+r.width/2, r.top+r.height/2));})()`);
+      await ui.key('Escape');
+      await ui.item('guide.md');
+      await ui.expect('markdown preview has its link', `!!find('a','to chapter',id('explorer-preview')) || text(id('explorer-preview')).includes('to chapter')`);
+      await ui.right(`find('a','to chapter')`);
+      await ui.expect('preview has the document menu', `visible(id('file-context-menu')) && visible(id('ctx-viewer-preview-open')) && visible(id('ctx-open-default-app-btn'))`);
+      await ui.key('Escape');
+      await ui.click(`find('a','to chapter')`);
+      await ui.expect('link stays in the pane', `text(id('explorer-preview')).includes('Blue cedar') && !tab('chapter2.txt')`);
+      await ui.hit('explorer-preview-back');
+      await ui.expect('back shows the first file', `text(id('explorer-preview')).includes('to chapter')`);
+      await ui.double(`row('chapter10.txt')`);
+      await ui.expect('file sits right after its folder', `all('[role=tab]')[1]===tab('chapter10.txt') && visible(id('shell-return-to-source-btn'))`);
+      await ui.ctrl('w');
+      await ui.expect('closing it returns to the folder and row', `tab('library')?.ariaSelected==='true' && row('chapter10.txt')?.ariaSelected==='true'`);
+    },
+  },
+  {
     name: 'directory-shell-commands', checks: ['EXP-02:1','EXP-05:1','EXP-19:1','EXP-23:2'],
     async run(ui, app) {
       const folder = await library(ui, app);
@@ -568,7 +597,7 @@ export const explorer = [
       })()`;
       await expect('arrows keep the selected row inside the viewport', fullyVisible('sample-6.txt'));
       await key(' ');
-      await expect('Space expands without scrolling the list', `id('explorer-preview')?.clientWidth > innerWidth * 0.5`);
+      await expect('Space expands without scrolling the list', `id('explorer-preview')?.clientWidth > innerWidth * 0.7`);
       await key('Escape');
       await expect('Escape returns at the same visible row', fullyVisible('sample-6.txt'));
       if (count >= 10000) {

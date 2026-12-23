@@ -13,9 +13,26 @@ export interface ExplorerDisplayPrefs {
   showHidden: boolean;
 }
 
+/** Pane layout shared by every folder (EXP-34). */
+export interface ExplorerLayoutPrefs {
+  previewWidthPct: number;
+  previewHidden: boolean;
+}
+
+export const PREVIEW_WIDTH = { min: 26, max: 75, default: 60 } as const;
+export const DEFAULT_LAYOUT_PREFS: ExplorerLayoutPrefs = {
+  previewWidthPct: PREVIEW_WIDTH.default,
+  previewHidden: false,
+};
+
+export function clampPreviewWidth(pct: number): number {
+  return Math.max(PREVIEW_WIDTH.min, Math.min(PREVIEW_WIDTH.max, Math.round(pct)));
+}
+
 export interface DisplayPrefsStore {
   global: ExplorerDisplayPrefs;
   perDirectory: Record<string, ExplorerDisplayPrefs>;
+  layout: ExplorerLayoutPrefs;
 }
 
 export const DISPLAY_PREFS_KEY = 'explorer.display_prefs';
@@ -33,6 +50,7 @@ export function parseDisplayPrefsStore(raw: unknown): DisplayPrefsStore {
   const fallback: DisplayPrefsStore = {
     global: { ...DEFAULT_DISPLAY_PREFS },
     perDirectory: {},
+    layout: { ...DEFAULT_LAYOUT_PREFS },
   };
   if (!raw || typeof raw !== 'object') return fallback;
   const value = raw as Partial<DisplayPrefsStore>;
@@ -55,7 +73,16 @@ export function parseDisplayPrefsStore(raw: unknown): DisplayPrefsStore {
       perDirectory[uri] = sanitize(prefs);
     }
   }
-  return { global: sanitize(value.global), perDirectory };
+  const width = value.layout?.previewWidthPct;
+  return {
+    global: sanitize(value.global),
+    perDirectory,
+    layout: {
+      previewWidthPct: typeof width === 'number' && Number.isFinite(width)
+        ? clampPreviewWidth(width) : PREVIEW_WIDTH.default,
+      previewHidden: value.layout?.previewHidden === true,
+    },
+  };
 }
 
 /** Effective prefs for a directory and where they came from. */

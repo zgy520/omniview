@@ -28,6 +28,7 @@ import {
 import {
   fileDisplayName,
   parentOfFileUri,
+  sameDirectoryUri,
 } from '../components/explorer/directoryUri';
 
 export type ThemeId = 'light' | 'paper' | 'sepia' | 'dark';
@@ -1109,6 +1110,12 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!tab) return false; // source closed: never fabricate history
     if (tab.uri !== source.uri) get().navigateDirectoryTab(tab.viewId, source.uri);
     get().selectDirectoryTab(tab.viewId);
+    // The saved scene usually still has the file selected. Ask for it anyway: the
+    // scene may be gone (history cleared, evicted), and the row must not be lost.
+    const parent = parentOfFileUri(docUri);
+    if (parent && sameDirectoryUri(parent, source.uri)) {
+      get().locateLoadedFile(tab.viewId, fileDisplayName(docUri));
+    }
     return true;
   },
 

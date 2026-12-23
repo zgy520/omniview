@@ -10,6 +10,7 @@ import { initI18nWithManifest } from '../i18n';
 import { docClient } from '../services/docClient';
 import { explorerClient } from '../services/explorerClient';
 import { systemClient } from '../services/systemClient';
+import { registerViewer, type ViewerHostProps } from '../viewers/registry';
 
 const attrs = {
   hidden: false, system: false, reparse: false, cloud_placeholder: false, offline: false, unknown: false,
@@ -93,6 +94,88 @@ const row = (name: string) => screen.getAllByTestId('explorer-item')
   .find((el) => el.querySelector(`[title="${name}"]`))!;
 const selectedNames = () => screen.queryAllByRole('option', { selected: true })
   .map((el) => el.querySelector('[title]')?.getAttribute('title'));
+
+describe('EXP-34 preview pane', () => {
+  const opened: string[] = [];
+  beforeEach(() => {
+    opened.length = 0;
+    registerViewer('probe', function Probe({ tab, onOpenUri, onReplaceTabUri, onReloadTab }: ViewerHostProps) {
+      return (
+        <div>
+          <span data-testid="probe-body">{tab.uri}</span>
+          <button type="button" onClick={() => onOpenUri?.('file:///D:/other/linked.md', { fragment: 'part' })}>follow</button>
+          <button type="button" onClick={() => onReplaceTabUri?.(tab.doc_id, 'file:///D:/x/c.txt')}>next</button>
+          <button type="button" onClick={() => onReloadTab?.(tab.doc_id)}>reload</button>
+        </div>
+      );
+    });
+    let id = 0;
+    vi.mocked(docClient.docOpen).mockImplementation(async (uri) => {
+      opened.push(uri);
+      return {
+        doc_id: ++id, file_id: 'f', uri, viewer_kind: 'probe',
+        capabilities: { read: true, search: false, outline: false, text_extract: false, edit: false, export: false },
+        metadata: { title: uri, mime_or_ext: 'txt', size_bytes: 1 }, fast_fingerprint: 'a', canonical_key: null,
+        identity_verified: false, last_anchor: null, zoom_scale: 1, view_state: null, open_ms: 1,
+      };
+    });
+    vi.spyOn(docClient, 'docClose').mockResolvedValue(undefined);
+  });
+  const body = () => screen.queryByTestId('probe-body')?.textContent;
+
+  it('keeps its place whether nothing, a file or a folder is selected', async () => {
+    disk['file:///D:/x/'] = [{ ...file('sub'), kind: 'directory' }, file('a.txt')];
+    await mount();
+    const width = screen.getByTestId('explorer-preview-empty').style.width;
+    expect(width).toContain('60%');
+    fireEvent.click(row('a.txt'));
+    expect(screen.getByTestId('explorer-preview').style.width).toBe(width);
+    fireEvent.click(row('sub'));
+    expect(screen.getByTestId('explorer-preview').style.width).toBe(width);
+    expect(screen.getByTestId('explorer-preview')).toHaveTextContent('sub');
+  });
+
+  it('follows links inside the pane and comes back; Ctrl+click opens a tab', async () => {
+    const onOpenDocument = vi.fn();
+    await mount({ onOpenDocument });
+    fireEvent.click(row('a.txt'));
+    await waitFor(() => expect(body()).toBe('file:///D:/x/a.txt'));
+    fireEvent.click(screen.getByText('follow'));
+    await waitFor(() => expect(body()).toBe('file:///D:/other/linked.md'));
+    expect(screen.getByTestId('explorer-preview')).toHaveTextContent('linked.md');
+    expect(onOpenDocument).not.toHaveBeenCalled();
+    expect(selectedNames()).toEqual(['a.txt']);
+    fireEvent.click(screen.getByTestId('explorer-preview-back'));
+    await waitFor(() => expect(body()).toBe('file:///D:/x/a.txt'));
+    expect(screen.queryByTestId('explorer-preview-back')).toBeNull();
+    fireEvent.click(screen.getByText('follow'), { ctrlKey: true });
+    expect(onOpenDocument).toHaveBeenCalledWith('file:///D:/other/linked.md', { viewId: 'dir-t', uri: 'file:///D:/x/' });
+    expect(body()).toBe('file:///D:/x/a.txt');
+  });
+
+  it('previous / next moves the list selection, and reload opens the file again', async () => {
+    await mount();
+    fireEvent.click(row('a.txt'));
+    await waitFor(() => expect(body()).toBe('file:///D:/x/a.txt'));
+    fireEvent.click(screen.getByText('next'));
+    await waitFor(() => expect(selectedNames()).toEqual(['c.txt']));
+    await waitFor(() => expect(body()).toBe('file:///D:/x/c.txt'));
+    const before = opened.length;
+    fireEvent.click(screen.getByText('reload'));
+    await waitFor(() => expect(opened.length).toBe(before + 1));
+  });
+
+  it('remembers its width for new folder tabs, up to three quarters', async () => {
+    const first = await mount();
+    const handle = screen.getByRole('separator', { name: 'Preview' });
+    for (let i = 0; i < 10; i += 1) fireEvent.keyDown(handle, { key: 'ArrowLeft' });
+    expect(saved.at(-1)).toMatchObject({ layout: { previewWidthPct: 75, previewHidden: false } });
+    first.unmount();
+    clearExplorerSessions(null, () => {});
+    await mount({ viewId: 'dir-new' });
+    expect(screen.getByTestId('explorer-preview-empty').style.width).toContain('75%');
+  });
+});
 
 describe('EXP-33 defects found in daily use', () => {
   it('a saved order survives a scan that finishes after the preference is read', async () => {

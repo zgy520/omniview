@@ -465,7 +465,9 @@ describe('EXP-13 grid and thumbnails', () => {
     expect(await screen.findAllByTestId('explorer-thumb')).toHaveLength(4);
   });
 
-  it('changes grid pane width only after a settled pointer click, and drops a retired click on navigation', async () => {
+  it('changes a narrow grid pane only after a settled pointer click, and drops a retired click on navigation', async () => {
+    // Wide panes keep the preview column in place (EXP-34); only narrow ones still move.
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(500);
     mockDirs({ 'file:///pics/': ['a.txt', 'b.txt', 'sub/'], 'file:///next/': ['c.txt'] });
     const open = vi.spyOn(docClient, 'docOpen').mockImplementation(async uri => makeDoc(7, uri));
     vi.spyOn(docClient, 'docClose').mockResolvedValue(undefined);

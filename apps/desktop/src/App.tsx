@@ -2423,6 +2423,14 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     }
     // Always suppress WebView2's native browser context menu (which exposes page Reload).
     e.preventDefault();
+    // A folder's preview pane offers the same file menu as an open document (EXP-34).
+    const host = target ? topLevelHost(target) : null;
+    const previewUri = (host instanceof Element ? host : host?.parentElement)
+      ?.closest<HTMLElement>('[data-preview-uri]')?.dataset.previewUri;
+    if (previewUri && !paletteOpen && !entitlementOpen) {
+      openFileContextMenu(e, previewUri, null, viewerItems);
+      return;
+    }
     if (
       focusedTab &&
       !paletteOpen &&

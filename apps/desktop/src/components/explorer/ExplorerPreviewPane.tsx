@@ -1,6 +1,8 @@
+import { useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ExplorerItem } from '../../generated/core';
 import type { DocOpenResponse } from '../../types/core';
+import { contributeContextMenuItems, takeContextMenuContributions } from '../../utils/contextMenuContributions';
 import { getViewerComponent } from '../../viewers/registry';
 import {
   setPreviewBodyFocused,
@@ -8,6 +10,7 @@ import {
 } from '../../viewers/ViewerHostModeContext';
 import {
   FileTypeBadgeIcon,
+  IconArrowLeft,
   IconClose,
   IconExternalLink,
   IconFolderFilled,
@@ -15,34 +18,42 @@ import {
   IconMaximize,
   IconMinimize,
   IconPin,
+  IconPreview,
 } from '../Icons';
 import { formatModified, formatSize } from './formatters';
 
 export interface ExplorerPreviewPaneProps {
-  viewId: string;
-  uri: string;
   locale: string;
   widthPct: number;
-  previewItem: ExplorerItem;
+  /** null keeps the pane in place, so selecting a file never moves the list. */
+  previewItem: ExplorerItem | null;
   previewDoc: DocOpenResponse | null;
   previewStatus: 'idle' | 'loading' | 'ready' | 'error' | 'large' | 'placeholder';
   previewMs: number | null;
   previewZoomed: boolean;
   pinnedPreviewName: string | null;
   pinnedNotice: boolean;
+  /** Links followed inside the pane; back returns to the file before. */
+  canGoBack: boolean;
+  onGoBack: () => void;
+  onFollowUri: (uri: string, options: { fragment?: string | null; newTab: boolean }) => void;
+  onStepUri: (uri: string) => void;
+  onReload: () => void;
+  onRevealUri: (uri: string) => void;
+  onOpenWithDefaultApp: (uri: string) => void;
   onTogglePin: () => void;
   onToggleZoom: () => void;
   onOpenItem: (item: ExplorerItem) => void;
   onDismissPinnedNotice: () => void;
   onLoadAnyway: (item: ExplorerItem) => void;
-  onOpenDocument: (uri: string, source?: { viewId: string; uri: string }) => void;
   onClosePreviewDoc: () => void;
   onHidePreview: () => void;
 }
 
+// The list keeps a readable width even when a split leaves little room.
+const paneWidth = (pct: number) => `min(${pct}%, calc(100% - 15rem))`;
+
 export function ExplorerPreviewPane({
-  viewId,
-  uri,
   locale,
   widthPct,
   previewItem,
@@ -52,16 +63,37 @@ export function ExplorerPreviewPane({
   previewZoomed,
   pinnedPreviewName,
   pinnedNotice,
+  canGoBack,
+  onGoBack,
+  onFollowUri,
+  onStepUri,
+  onReload,
+  onRevealUri,
+  onOpenWithDefaultApp,
   onTogglePin,
   onToggleZoom,
   onOpenItem,
   onDismissPinnedNotice,
   onLoadAnyway,
-  onOpenDocument,
   onClosePreviewDoc,
   onHidePreview,
 }: ExplorerPreviewPaneProps) {
   const { t } = useTranslation('common');
+  // Viewers report a link without its modifier keys; remember them from the click.
+  const newTabRef = useRef(false);
+  if (!previewItem) {
+    return (
+      <aside
+        data-testid="explorer-preview-empty"
+        aria-label={t('explorer.preview')}
+        style={{ width: paneWidth(widthPct) }}
+        className="flex min-h-0 min-w-0 shrink-0 flex-col items-center justify-center gap-2 overflow-hidden border-s border-[var(--ov-border-subtle)] bg-[var(--ov-bg)] p-6 text-center text-xs text-[var(--ov-muted)]"
+      >
+        <IconPreview size={26} className="opacity-40" />
+        <span>{t('explorer.preview_empty')}</span>
+      </aside>
+    );
+  }
   const isPinned = pinnedPreviewName === previewItem.name;
   const isDir = previewItem.kind === 'directory' || previewItem.kind === 'volume';
   const ext = !isDir && previewItem.name.includes('.')
@@ -77,15 +109,27 @@ export function ExplorerPreviewPane({
     <aside
       data-testid="explorer-preview"
       data-explorer-preview="true"
+      data-preview-uri={previewDoc?.uri}
       data-preview-ms={previewMs ?? undefined}
       aria-label={t('explorer.preview')}
+      onClickCapture={(e) => { newTabRef.current = e.ctrlKey || e.metaKey; }}
+      onContextMenu={(e) => {
+        // The shell shows one menu for files everywhere; add what only a preview needs.
+        if (e.defaultPrevented || !previewDoc) return;
+        const fromViewer = takeContextMenuContributions();
+        contributeContextMenuItems([
+          { id: 'preview-open', label: t('explorer.preview_open'), run: () => onOpenItem(previewItem) },
+          { id: 'preview-reload', label: t('app_shell.reload_file'), run: onReload },
+          ...fromViewer,
+        ]);
+      }}
       onFocus={() => {
         if (previewDoc) setPreviewBodyFocused(previewDoc.doc_id, true);
       }}
       onBlur={() => {
         if (previewDoc) setPreviewBodyFocused(previewDoc.doc_id, false);
       }}
-      style={previewZoomed ? undefined : { width: `${widthPct}%` }}
+      style={previewZoomed ? undefined : { width: paneWidth(widthPct) }}
       className={
         previewZoomed
           ? 'absolute inset-0 z-10 flex min-h-0 min-w-0 flex-col overflow-hidden bg-[var(--ov-bg)]'
@@ -94,6 +138,18 @@ export function ExplorerPreviewPane({
     >
       <div className="flex min-w-0 items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-chrome)] px-3 py-2 text-xs">
         <div className="flex min-w-0 flex-1 items-center gap-2.5">
+          {canGoBack && (
+            <button
+              type="button"
+              data-testid="explorer-preview-back"
+              aria-label={t('explorer.preview_back')}
+              title={t('explorer.preview_back')}
+              onClick={onGoBack}
+              className="ov-btn-ghost h-6 w-6 shrink-0 px-0"
+            >
+              <IconArrowLeft size={12} />
+            </button>
+          )}
           {isDir ? (
             <IconFolderFilled size={18} className="text-[var(--ov-syn-number)]" />
           ) : (
@@ -215,7 +271,11 @@ export function ExplorerPreviewPane({
                 <Viewer
                   key={previewDoc.doc_id}
                   tab={previewDoc}
-                  onOpenUri={(docUri) => onOpenDocument(docUri, { viewId, uri })}
+                  onOpenUri={(docUri, options) => onFollowUri(docUri, { ...options, newTab: newTabRef.current })}
+                  onReplaceTabUri={(_docId, docUri) => onStepUri(docUri)}
+                  onReloadTab={onReload}
+                  onRevealUri={onRevealUri}
+                  onOpenWithDefaultApp={onOpenWithDefaultApp}
                   onCloseTab={onClosePreviewDoc}
                 />
               </ViewerHostModeProvider>

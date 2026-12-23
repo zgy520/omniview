@@ -15,7 +15,9 @@ import { systemClient } from '../../services/systemClient';
 import { compareModeFor, type CompareMode, type CompareTarget } from './compare';
 import { RefreshCoalescer, type DirectoryChangeEvent } from './directoryChange';
 import {
+  clampPreviewWidth,
   DISPLAY_PREFS_KEY,
+  PREVIEW_WIDTH,
   parseDisplayPrefsStore,
   resolveDisplayPrefs,
   withDisplayPrefs,
@@ -44,6 +46,7 @@ import { ExplorerPreviewPane } from './ExplorerPreviewPane';
 import { ExplorerSidebar, type TreeNodeOptions } from './ExplorerSidebar';
 import { ExplorerToolbar } from './ExplorerToolbar';
 import { registerViewCommandProvider } from '../../utils/commandRegistry';
+import { setPendingFragment } from '../../utils/pendingFragments';
 import {
   DISMISS_PRIORITY,
   getActiveKeyMode,
@@ -64,9 +67,12 @@ import {
 } from '../Icons';
 import {
   breadcrumbSegments,
+  fileDisplayName,
   isAncestorDirectoryUri,
+  isDirectoryUri,
   logicalChildUri,
   parentDirectoryUri,
+  parentOfFileUri,
   sameDirectoryUri,
   VOLUMES_URI,
 } from './directoryUri';
@@ -120,6 +126,19 @@ export { EXPLORER_WINDOW_CHUNK } from './windowCache';
 const ROW_HEIGHT = { detailed: 32, compact: 24 } as const;
 const CLICK_PREVIEW_DELAY_MS = 150;
 const KEY_PREVIEW_DELAY_MS = 100;
+/** Below this width an empty preview pane would only squeeze the list. */
+const FIXED_PREVIEW_MIN_WIDTH = 560;
+
+/** A file reached through a link is not a row of the list: only its URI is known. */
+function linkedPreviewItem(uri: string): ExplorerItem {
+  return {
+    name: fileDisplayName(uri), uri, kind: 'file', is_link: false, size_bytes: null, modified_at: null,
+    attrs: {
+      hidden: false, system: false, reparse: false, cloud_placeholder: false, offline: false, unknown: false,
+    },
+    item_index: null,
+  };
+}
 
 function gridClickInterval(): number {
   const value = (window as Window & { __OV_DOUBLE_CLICK_MS__?: number }).__OV_DOUBLE_CLICK_MS__;
@@ -245,7 +264,11 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const [collapsedSections, setCollapsedSections] = useState<ReadonlySet<string>>(
     () => initialScene?.collapsedSections ?? new Set(),
   );
-  const [previewWidthPct, setPreviewWidthPct] = useState(initialScene?.previewWidthPct ?? 42);
+  const [previewWidthPct, setPreviewWidthPct] = useState(initialScene?.previewWidthPct ?? PREVIEW_WIDTH.default);
+  const previewWidthRef = useRef(previewWidthPct);
+  previewWidthRef.current = previewWidthPct;
+  // EXP-34: files visited through links in the pane, most recent last.
+  const [previewTrail, setPreviewTrail] = useState<ExplorerItem[]>([]);
   const [viewOptionsOpen, setViewOptionsOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [draggingResizer, setDraggingResizer] = useState<'sidebar' | 'preview' | null>(null);
@@ -648,6 +671,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         return;
       }
       cancelPreviewRequest();
+      setPreviewTrail((trail) => (trail.length ? [] : trail));
       if (!item) {
         setPreviewItem(null);
         closePreviewDoc();
@@ -1101,6 +1125,12 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         prefsStoreRef.current = store;
         const { prefs, scope } = resolveDisplayPrefs(store, uri);
         setPrefScope(scope);
+        // A tab that already has a layout keeps it; a new one starts from the saved one.
+        if (!initialScene) {
+          setPreviewWidthPct(store.layout.previewWidthPct);
+          previewHiddenRef.current = store.layout.previewHidden;
+          setPreviewHidden(store.layout.previewHidden);
+        }
         if (!restoredFromCacheRef.current) {
           setViewMode(prefs.viewMode);
           setDensity(prefs.density);
@@ -1137,7 +1167,18 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     return () => {
       alive = false;
     };
-  }, [uri, viewId, restoreFocusByKey]);
+  }, [uri, viewId, restoreFocusByKey, initialScene]);
+
+  const saveLayoutPrefs = useCallback(() => {
+    const current = prefsStoreRef.current;
+    if (!current) return;
+    const layout = { previewWidthPct: previewWidthRef.current, previewHidden: previewHiddenRef.current };
+    if (layout.previewWidthPct === current.layout.previewWidthPct &&
+        layout.previewHidden === current.layout.previewHidden) return;
+    const next = { ...current, layout };
+    prefsStoreRef.current = next;
+    void systemClient.prefsSet(DISPLAY_PREFS_KEY, next).catch(() => {});
+  }, []);
 
   /** Saves only what the user just changed. A view that restores its own cached
    *  order must not write that order over the shared default (EXP-33). */
@@ -1175,16 +1216,23 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     locateDoneSeqRef.current = locateSeq;
     void (async () => {
       try {
-        const located = await explorerClient.snapshotLocate(snapshotIdRef.current, locateKey, {
-          sortKey: stateRef.current.sortKey,
-          sortDesc: stateRef.current.sortDesc,
-          filterQuery: '',
-          filterKind: 'all',
-        });
-        if (located.index === null) return;
-        if (stateRef.current.filterQuery || stateRef.current.filterKind !== 'all') {
-          applyFilter('', 'all');
+        if (stateRef.current.selection.keys.has(locateKey) && focusKeyRef.current === locateKey) {
+          scrollRef.current?.focus({ preventScroll: true });
+          return;
         }
+        const { sortKey, sortDesc, filterQuery, filterKind, showHidden } = stateRef.current;
+        const snapshotId = snapshotIdRef.current;
+        // Keep the user's filter when the file is inside it; drop it only to show the file.
+        let located = await explorerClient.snapshotLocate(snapshotId, locateKey, {
+          sortKey, sortDesc, filterQuery, filterKind, showHidden,
+        });
+        if (located.index === null && (filterQuery || filterKind !== 'all')) {
+          applyFilter('', 'all');
+          located = await explorerClient.snapshotLocate(snapshotId, locateKey, {
+            sortKey, sortDesc, filterQuery: '', filterKind: 'all', showHidden,
+          });
+        }
+        if (located.index === null) return;
         setFocusIndex(located.index);
         anchorIndexRef.current = located.index;
         focusKeyRef.current = locateKey;
@@ -1641,6 +1689,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     const next = !previewHiddenRef.current;
     previewHiddenRef.current = next;
     setPreviewHidden(next);
+    saveLayoutPrefs();
     if (next) {
       if (pendingGridItem.current) setPreviewItem(pendingGridItem.current);
       cancelPreviewRequest();
@@ -1649,7 +1698,49 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     } else if (previewItemRef.current) {
       void openPreview(previewItemRef.current);
     }
-  }, [cancelPreviewRequest, closePreviewDoc, openPreview]);
+  }, [cancelPreviewRequest, closePreviewDoc, openPreview, saveLayoutPrefs]);
+
+  /** Selects a file by name, scrolls to it and previews it. */
+  const selectByName = useCallback(async (name: string) => {
+    const snapshotId = snapshotIdRef.current;
+    if (!snapshotId) return false;
+    const { sortKey, sortDesc, filterQuery, filterKind, showHidden } = stateRef.current;
+    const located = await explorerClient
+      .snapshotLocate(snapshotId, name, { sortKey, sortDesc, filterQuery, filterKind, showHidden })
+      .catch(() => null);
+    if (!located || located.index === null || snapshotId !== snapshotIdRef.current) return false;
+    await moveFocus(located.index, false);
+    return true;
+  }, [moveFocus]);
+
+  /** EXP-34: a link stays in the pane; Ctrl+click opens a tab as usual. */
+  const followPreviewUri = useCallback((
+    target: string, options: { fragment?: string | null; newTab: boolean },
+  ) => {
+    if (isDirectoryUri(target)) { navigateRef.current(target); return; }
+    if (options.newTab) { void onOpenDocument(target, { viewId, uri }); return; }
+    const from = previewItemRef.current;
+    if (options.fragment) setPendingFragment(target, options.fragment);
+    if (from) setPreviewTrail((trail) => [...trail, from].slice(-20));
+    previewGenerationRef.current = null;
+    void openPreview(linkedPreviewItem(target));
+  }, [onOpenDocument, openPreview, uri, viewId]);
+
+  const stepPreviewUri = useCallback(async (target: string) => {
+    // Previous / next in a preview moves the list along, so both stay in step.
+    const sameFolder = sameDirectoryUri(parentOfFileUri(target) ?? '', uri);
+    if (sameFolder && !pinnedPreviewRef.current && await selectByName(fileDisplayName(target))) return;
+    previewGenerationRef.current = null;
+    void openPreview(linkedPreviewItem(target));
+  }, [openPreview, selectByName, uri]);
+
+  const previewGoBack = useCallback(() => {
+    const previous = previewTrail.at(-1);
+    if (!previous) return;
+    setPreviewTrail(previewTrail.slice(0, -1));
+    previewGenerationRef.current = null;
+    void openPreview(previous);
+  }, [openPreview, previewTrail]);
 
   // Register open popovers with the Escape dismissible stack (inner-to-outer).
   useEffect(() => {
@@ -1968,13 +2059,14 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     }
   }, [restoreFocusByKey, sortDesc, sortKey]);
 
+  const fixedPreview = contentWidth >= FIXED_PREVIEW_MIN_WIDTH && viewMode !== 'columns';
   const onRowClick = (index: number, item: ExplorerItem, e: React.MouseEvent) => {
     setFocusIndex(index);
     focusKeyRef.current = item.name;
     if (e.detail < 2) {
       // Only a change in pane presence can move the grid card between presses.
       // Selection stays immediate; ordinary file-to-file previews keep their short debounce.
-      if (e.detail === 1 && viewMode === 'grid' && !previewHidden && !pinnedPreview &&
+      if (e.detail === 1 && viewMode === 'grid' && !previewHidden && !pinnedPreview && !fixedPreview &&
           (item.kind === 'file') !== (previewItem?.kind === 'file')) {
         cancelPreviewRequest();
         pendingGridItem.current = item;
@@ -2016,7 +2108,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
 
   const crumbs = uri === VOLUMES_URI ? [{ uri, label: t('explorer.location_this_pc') }] : breadcrumbSegments(uri);
   const chain = columnChain(branchUri);
-  const showPreview = previewItem?.kind === 'file' && !skeleton && !previewHidden;
+  const showPreview = !previewHidden && !skeleton && !error &&
+    (fixedPreview || previewItem?.kind === 'file');
   const shownColumns = visibleColumns(
     chain,
     Math.max(COLUMN_WIDTH_PX, contentWidth - (showPreview ? contentWidth * (previewWidthPct / 100) : 0)),
@@ -2044,12 +2137,12 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       if (kind === 'sidebar') {
         setSidebarWidth(Math.max(168, Math.min(320, Math.round(startSidebar + dx))));
       } else {
-        const nextPct = startPreview - (dx / stageWidth) * 100;
-        setPreviewWidthPct(Math.max(26, Math.min(62, Math.round(nextPct))));
+        setPreviewWidthPct(clampPreviewWidth(startPreview - (dx / stageWidth) * 100));
       }
     };
     const onUp = () => {
       setDraggingResizer(null);
+      if (kind === 'preview') saveLayoutPrefs();
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
     };
@@ -2626,16 +2719,16 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
                     startResizerDrag('preview', e.clientX);
                   }}
                   onKeyDown={(e) => {
-                    const rtl = document.documentElement.dir === 'rtl';
-                    if (e.key === 'ArrowRight') setPreviewWidthPct((p) => Math.max(26, Math.min(62, p + (rtl ? 3 : -3))));
-                    else if (e.key === 'ArrowLeft') setPreviewWidthPct((p) => Math.max(26, Math.min(62, p + (rtl ? -3 : 3))));
+                    if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+                    const wider = (e.key === 'ArrowLeft') !== (document.documentElement.dir === 'rtl');
+                    previewWidthRef.current = clampPreviewWidth(previewWidthRef.current + (wider ? 3 : -3));
+                    setPreviewWidthPct(previewWidthRef.current);
+                    saveLayoutPrefs();
                   }}
                   className="ov-explorer-resizer -ms-[2px] -me-[3px] z-10"
                 />
               )}
               <ExplorerPreviewPane
-                viewId={viewId}
-                uri={uri}
                 locale={locale}
                 widthPct={previewWidthPct}
                 previewItem={previewItem}
@@ -2645,7 +2738,15 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
                 previewZoomed={previewZoomed}
                 pinnedPreviewName={pinnedPreview?.name ?? null}
                 pinnedNotice={pinnedNotice}
+                canGoBack={previewTrail.length > 0}
+                onGoBack={previewGoBack}
+                onFollowUri={followPreviewUri}
+                onStepUri={(target) => void stepPreviewUri(target)}
+                onReload={() => { if (previewItem) void openPreview(previewItem, true); }}
+                onRevealUri={(target) => void systemClient.revealInFileManager(target).catch(() => {})}
+                onOpenWithDefaultApp={(target) => void systemClient.openWithDefaultApp(target).catch(() => {})}
                 onTogglePin={() => {
+                  if (!previewItem) return;
                   if (pinnedPreview?.name === previewItem.name) {
                     setPinnedPreview(null);
                     pinnedPreviewRef.current = null;
@@ -2666,7 +2767,6 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
                 onOpenItem={(item) => void openItem(item)}
                 onDismissPinnedNotice={() => setPinnedNotice(false)}
                 onLoadAnyway={(item) => void openPreview(item, true)}
-                onOpenDocument={onOpenDocument}
                 onClosePreviewDoc={() => closePreviewDoc()}
                 onHidePreview={togglePreviewHidden}
               />
