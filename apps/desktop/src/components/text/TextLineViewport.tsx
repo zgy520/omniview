@@ -74,7 +74,7 @@ export interface TextLineViewportProps {
   onInspectLine: (line: TextLineSlice) => void;
   onLoadMoreLine?: (line: TextLineSlice) => void;
   onOpenContextMenu: (payload: TextLineContextMenuPayload) => void;
-  onToggleBookmark: (line: TextLineSlice) => void;
+  onToggleBookmark?: (line: TextLineSlice) => void;
   onToggleStackHead: (headLine: number, currentlyCollapsed: boolean) => void;
   onToggleContext: (lineNum: number, radius: number) => void;
   onJumpFromFilteredToSource: (lineNum: number) => void;
@@ -559,7 +559,7 @@ interface TextLineRowProps {
   onInspectLine: (line: TextLineSlice) => void;
   onLoadMoreLine?: (line: TextLineSlice) => void;
   onOpenContextMenu: (payload: TextLineContextMenuPayload) => void;
-  onToggleBookmark: (line: TextLineSlice) => void;
+  onToggleBookmark?: (line: TextLineSlice) => void;
   onToggleStackHead: (headLine: number, currentlyCollapsed: boolean) => void;
   onToggleContext: (lineNum: number, radius: number) => void;
   onJumpFromFilteredToSource: (lineNum: number) => void;
@@ -700,11 +700,12 @@ const TextLineRow = memo(
               <button
                 type="button"
                 data-testid={`bookmark-toggle-${line.line_number}`}
+                disabled={!onToggleBookmark}
                 title={t('text_viewer.bookmark_toggle_line')}
                 aria-label={t('text_viewer.bookmark_toggle_line')}
                 onClick={(e) => {
                   e.stopPropagation();
-                  onToggleBookmark(line);
+                  onToggleBookmark?.(line);
                 }}
                 className={`rounded px-0.5 text-[10px] transition-opacity ${
                   isBookmarked
@@ -766,12 +767,13 @@ const TextLineRow = memo(
             <div className="flex w-20 shrink-0 select-none items-center justify-end gap-0.5 border-e border-[var(--ov-border-subtle)] bg-transparent pe-2">
               <button
                 type="button"
+                disabled={!onToggleBookmark}
                 data-testid={`bookmark-toggle-${line.line_number}`}
                 title={t('text_viewer.bookmark_toggle_line')}
                 aria-label={t('text_viewer.bookmark_toggle_line')}
                 onClick={(e) => {
                   e.stopPropagation();
-                  onToggleBookmark(line);
+                  onToggleBookmark?.(line);
                 }}
                 className={`rounded px-0.5 text-[10px] transition-opacity ${
                   isBookmarked

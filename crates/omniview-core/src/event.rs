@@ -88,6 +88,9 @@ impl CancelToken {
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum EngineEvent {
+    BookmarksChanged {
+        file_id: String,
+    },
     SearchHitBatch {
         request_id: u64,
         doc_id: u64,

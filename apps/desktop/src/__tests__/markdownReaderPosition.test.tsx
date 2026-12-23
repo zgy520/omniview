@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next';
 import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
+import { mockBookmarkClient } from './support/bookmarkClient';
 import { MarkdownRenderUnavailableError, textClient } from '../services/textClient';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse, TabViewState } from '../types/engine';
@@ -302,8 +303,7 @@ describe('Markdown reading position', () => {
     const line = (n: number) => ({ line_number: n, text: `行 ${n}`, byte_offset: n * 12, total_line_bytes: 10, truncated: false });
     viewport.mockImplementation(async (_, start, count) => ({ start_line: start, total_lines: 100,
       indexing_complete: true, lines: Array.from({ length: Math.min(count, 100 - start) }, (_, i) => line(start + i)) }));
-    const upsert = vi.spyOn(engineClient, 'docUpsertBookmark').mockImplementation(async (_, id, title, anchor) =>
-      ({ id: id ?? JSON.stringify(anchor), title, anchor, created_at: 1, stale: false, preview: null }));
+    const upsert = mockBookmarkClient();
     vi.spyOn(engineClient, 'textReadLines').mockImplementation(async (_, [n]) => [line(n)]);
     presetView(docId, { viewMode: 'markdown' });
     await renderViewer(docId);
@@ -311,9 +311,9 @@ describe('Markdown reading position', () => {
     for (const n of [25, 55]) {
       userScrollTo(n * PX_PER_LINE);
       fireEvent.keyDown(window, { key: 'F2' });
-      await waitFor(() => expect(upsert).toHaveBeenCalledWith(docId, null, '', {
+      await waitFor(() => expect(upsert).toHaveBeenCalledWith(expect.objectContaining({docId, intent:{kind:'toggle', title:'', anchor:{
         kind: 'text_byte_range', line_hint: n, start_byte: n * 12, end_byte: n * 12 + 10,
-      }));
+      }}})));
     }
     userScrollTo(50);
     fireEvent.click(screen.getByTestId('bookmark-jump-55'));
@@ -330,7 +330,7 @@ describe('Markdown reading position', () => {
 
   it('does not create a bookmark on the wrong line when the reader lookup fails or the view closes', async () => {
     mockMarkdownDocument();
-    const upsert = vi.spyOn(engineClient, 'docUpsertBookmark');
+    const upsert = mockBookmarkClient();
     const lookup = vi.spyOn(engineClient, 'textReadLines').mockResolvedValue([]);
     presetView(923, { viewMode: 'markdown' });
     await renderViewer(923);

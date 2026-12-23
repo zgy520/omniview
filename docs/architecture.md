@@ -372,6 +372,10 @@ pub enum AnchorCoordinate {
 }
 ```
 
+#### 书签写意图（ADR-021）
+
+`doc_apply_bookmark_intent(docId, expectedFileId, contentGeneration, intent)` 对活文档在提交端校验身份和已采用内容代次，拒绝过期、临时和隔离预览绑定。`add`、`toggle` 按完整锚点在一个事务中处理；命中时 `add` 不改原备注，`toggle` 软删除；`remove` 按 ID、`clear` 按文件，`update` 按 ID 和预期旧标题/锚点校验。结果为带 `kind` 的 `added/exists/updated/removed/absent/cleared`，返回 ID 或数量；不依赖提交后的摘要读取。确有修改时经 `EngineEvent::BookmarksChanged { file_id }` 通知窗口重读；无正文和坐标。旧命令语义保留。
+
 #### EPUB CFI v2 锚点字符串契约（不改 SQLite 表结构）
 
 `AnchorCoordinate::EpubCfi { spine_index, cfi }` 保持原有 Rust/SQLite JSON 结构不变，其中 `cfi` 字符串遵循以下 v2 契约：

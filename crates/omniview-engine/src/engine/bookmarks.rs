@@ -1,10 +1,71 @@
-use super::{DocBookmarkItem, OmniViewEngine};
+use super::{ipc::DocApplyBookmarkIntentArgs, DocBookmarkItem, OmniViewEngine};
 use omniview_core::{
-    AnchorCoordinate, AppError, BookmarkRecord, DocumentSession, DomainEvent, ReadingOrder,
+    AnchorCoordinate, AppError, BookmarkOutcome, BookmarkRecord, DocumentSession, DomainEvent,
+    EngineEvent, ReadingOrder,
 };
 use std::sync::Arc;
 
 impl OmniViewEngine {
+    pub fn doc_apply_bookmark_intent_args(
+        &self,
+        args: DocApplyBookmarkIntentArgs,
+    ) -> Result<BookmarkOutcome, AppError> {
+        let binding = {
+            // Fence close, adoption and identity replacement through commit. No
+            // format IO/preview hydration or event callbacks inside this boundary.
+            let mut sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
+            let open = sessions
+                .get_mut(&args.doc_id)
+                .ok_or_else(|| AppError::internal("unknown_doc_id"))?;
+            if open.preview || open.file_id.starts_with("mem-") {
+                return Err(AppError::internal("preview_read_only"));
+            }
+            open.publish_adoption();
+            if open.verified_key.is_none()
+                || open.file_id != args.expected_file_id
+                || open.baseline.content_generation != args.content_generation
+            {
+                return Err(AppError::resource_status_error("stale_generation", true));
+            }
+            Arc::clone(&open.bookmark_binding)
+        };
+        let outcome = {
+            // Only this binding is pinned during disk I/O, not the session map.
+            let lease = binding.read().unwrap_or_else(|p| p.into_inner());
+            if !*lease {
+                return Err(AppError::resource_status_error("stale_generation", true));
+            }
+            self.storage.apply_bookmark_intent(
+                &args.expected_file_id,
+                self.host.device_id(),
+                &args.intent,
+                &self.clock.now().to_canonical(),
+            )?
+        };
+        let change = match &outcome {
+            BookmarkOutcome::Added { id } | BookmarkOutcome::Updated { id } => {
+                Some((Some(id.clone()), "upsert"))
+            }
+            BookmarkOutcome::Removed { id } => Some((Some(id.clone()), "delete")),
+            BookmarkOutcome::Cleared { count } if *count > 0 => Some((None, "clear")),
+            _ => None,
+        };
+        if let Some((bookmark_id, action)) = change {
+            self.notify_bookmarks(args.expected_file_id, bookmark_id, action);
+        }
+        Ok(outcome)
+    }
+
+    fn notify_bookmarks(&self, file_id: String, bookmark_id: Option<String>, action: &str) {
+        self.sink.emit(EngineEvent::BookmarksChanged {
+            file_id: file_id.clone(),
+        });
+        self.event_bus.publish(&DomainEvent::BookmarkMutated {
+            file_id,
+            bookmark_id,
+            action: action.into(),
+        });
+    }
     pub fn doc_begin_reading_epoch(&self) -> Result<u64, AppError> {
         self.storage.begin_reading_epoch(self.host.device_id())
     }
@@ -134,15 +195,11 @@ impl OmniViewEngine {
             &hlc_str,
         )?;
         let bookmark_id_saved = record.id.clone();
+        self.notify_bookmarks(record.file_id.clone(), Some(bookmark_id_saved), "upsert");
         let mut items = self.hydrate_bookmark_items(session.as_ref(), vec![record])?;
         let item = items
             .pop()
             .ok_or_else(|| AppError::internal("missing hydrated bookmark item"))?;
-        self.event_bus.publish(&DomainEvent::BookmarkMutated {
-            file_id,
-            bookmark_id: Some(bookmark_id_saved),
-            action: "upsert".to_string(),
-        });
         Ok(item)
     }
 
@@ -156,11 +213,7 @@ impl OmniViewEngine {
             .storage
             .soft_delete_bookmark(&file_id, &bookmark_id, &hlc_str)?;
         if deleted {
-            self.event_bus.publish(&DomainEvent::BookmarkMutated {
-                file_id,
-                bookmark_id: Some(bookmark_id),
-                action: "delete".to_string(),
-            });
+            self.notify_bookmarks(file_id, Some(bookmark_id), "delete");
         }
         Ok(deleted)
     }
@@ -173,11 +226,7 @@ impl OmniViewEngine {
         let hlc_str = self.clock.now().to_canonical();
         let count = self.storage.soft_delete_all_bookmarks(&file_id, &hlc_str)?;
         if count > 0 {
-            self.event_bus.publish(&DomainEvent::BookmarkMutated {
-                file_id,
-                bookmark_id: None,
-                action: "clear".to_string(),
-            });
+            self.notify_bookmarks(file_id, None, "clear");
         }
         Ok(count)
     }

@@ -309,7 +309,7 @@
     "bookmarks_toggle": "Lesezeichen",
     "bookmarks_title": "Lesezeichen",
     "bookmarks_empty": "Stern-Symbol klicken oder F2 drücken",
-    "bookmark_save_failed": "Lesezeichen konnte nicht gespeichert werden; Änderung wurde zurückgenommen",
+    "bookmark_save_failed": "Die Änderung am Lesezeichen konnte nicht bestätigt werden. Prüfen Sie die Liste vor einem erneuten Versuch.",
     "bookmarks_prev": "Vorherige",
     "bookmarks_next": "Nächste",
     "bookmarks_clear": "Leeren",

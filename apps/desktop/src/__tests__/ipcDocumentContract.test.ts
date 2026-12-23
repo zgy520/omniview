@@ -296,6 +296,42 @@ describe('document commands through the real client, engine and SQLite', () => {
     await docClient.docClose(reopened.doc_id);
   });
 
+  it('applies cross-session bookmark intents once, preserving notes, ownership and generation', async () => {
+    const a = await docClient.docOpen(bridge.fixtures.unicode);
+    const b = await docClient.docOpen(a.uri);
+    const token = { docId: a.doc_id, expectedFileId: a.file_id, contentGeneration: 1 };
+    const add = { kind: 'add', anchor: textAnchor, title: 'note' } as const;
+    const apply = docClient.docApplyBookmarkIntent;
+    const results = await Promise.all([apply({ ...token, intent: add }), apply({ ...token, docId:b.doc_id, intent:add })]);
+    expect(results.map(r => r.kind).sort()).toEqual(['added','exists']);
+    const [row] = await docClient.docListBookmarks(b.doc_id);
+    expect(results.every(r => 'id' in r && r.id === row.id)).toBe(true);
+    const notices = async () => (await invoke<{events: EngineEvent[]}>('contract.take_events')).events.filter(e => e.event === 'bookmarks_changed');
+    expect(await notices()).toEqual([{event:'bookmarks_changed',file_id:a.file_id}]);
+    const update = {kind:'update',id:row.id,expected_anchor:textAnchor,expected_title:'note',title:'kept',anchor:textAnchor} as const;
+    expect(await apply({...token,intent:update})).toEqual({kind:'updated', id:row.id});
+    await expect(apply({...token,intent:update})).rejects.toMatchObject({code:'INTERNAL_ERROR'});
+    expect(await apply({...token,intent:add})).toEqual({kind:'exists',id:row.id});
+    expect((await docClient.docListBookmarks(a.doc_id))[0].title).toBe('kept');
+    for (const changed of [{expectedFileId:'wrong'}, {contentGeneration:2}]) {
+      await expect(apply({...token,...changed,intent:{kind:'clear'}})).rejects.toBeDefined();
+    }
+    const preview = await docClient.docOpen(a.uri,{recentEpoch:1, preview:true});
+    await expect(apply({...token,docId:preview.doc_id,expectedFileId:preview.file_id,intent:add})).rejects.toBeDefined();
+    const other = {...textAnchor,end_byte:8};
+    expect((await apply({...token,intent:{...add,anchor:other}})).kind).toBe('added');
+    expect(await apply({...token,docId:b.doc_id,intent:{...add,kind:'toggle'}})).toEqual({kind:'removed',id:row.id});
+    await expect(apply({...token,intent:{...update,expected_title:'kept'}})).rejects.toBeDefined();
+    await docClient.docClose(a.doc_id);
+    await expect(apply({...token,intent:{kind:'clear'}})).rejects.toBeDefined();
+    await restart();
+    const reopened = await docClient.docOpen(a.uri);
+    expect(await docClient.docListBookmarks(reopened.doc_id)).toMatchObject([{anchor:other,title:'note'}]);
+    expect(await apply({...token,docId:reopened.doc_id,intent:{kind:'clear'}})).toEqual({kind:'cleared',count:1});
+    expect(await apply({...token,docId:reopened.doc_id,intent:{kind:'clear'}})).toEqual({kind:'cleared',count:0});
+    expect(await notices()).toEqual([{event:'bookmarks_changed',file_id:a.file_id}]);
+  });
+
   it('keeps close idempotent and preserves unknown-document errors for state and bookmark operations', async () => {
     const doc = await docClient.docOpen(bridge.fixtures.unicode);
     expect(await docClient.docSetActive(doc.doc_id)).toBeUndefined();

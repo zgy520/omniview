@@ -7,6 +7,23 @@ const search = `q('input',id('text-search-filter-bar'))`;
 
 export const text = [
   {
+    name: 'bookmark-unsupported-view', checks: ['BM-01+BM-02+BM-04:2'],
+    async run({open, expect, wait, hit, key, click}, app) {
+      await writeFile(join(app.dir, 'guard.json'), '{\n  "first":1,\n  "second":2\n}');
+      await open('guard.json'); await wait(`visible(id('text-mode-source-btn'))`);
+      await hit('text-mode-source-btn'); await hit('log-line-1'); await key('F2');
+      await expect('source bookmark is saved', `visible(id('bookmark-jump-1'))`);
+      const writes = app.calls.get('doc_apply_bookmark_intent');
+      await hit('json-tree-toggle-btn'); await hit('json-expand-all-btn');
+      await click(`all('[data-testid^=json-row-]',id('json-tree-rows')).at(-1)`);
+      await key('F2'); await key('F2',8);
+      await expect('unsupported representation keeps its reader and bookmark', `visible(id('json-tree-view')) && id('bookmark-jump-1')?.disabled && id('bookmarks-next-btn')?.disabled`);
+      if (writes!==app.calls.get('doc_apply_bookmark_intent')) throw Error('Unexpected hidden-source mutation');
+      await hit('text-mode-source-btn'); await hit('bookmark-jump-1');
+      await expect('same record is still reachable in source', `text(id('log-line-1')).includes('first')`);
+    },
+  },
+  {
     name: 'markdown-f2', checks: ['MD-05:1'],
     async run({ open, expect, wait, read, key, click, hit }, app) {
       await writeFile(join(app.dir,'positions.md'), Array.from({length: 80}, (_, i) => `Paragraph ${i}\n\n`).join(''));

@@ -42,7 +42,7 @@ pub use resource_status::{
 };
 pub use scheduler::{SubmitError, WorkBudgetStats, WorkPriority, WorkScheduler, MAX_QUEUED_JOBS};
 pub use storage_port::{
-    BookmarkRecord, HistoryChange, OpenedFileRecord, PreferenceScope, ReadingOrder,
-    RecentFileSummary, StoragePort,
+    BookmarkIntent, BookmarkOutcome, BookmarkRecord, HistoryChange, OpenedFileRecord,
+    PreferenceScope, ReadingOrder, RecentFileSummary, StoragePort,
 };
 pub use uri::ResourceUri;

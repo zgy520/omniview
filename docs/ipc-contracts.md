@@ -45,6 +45,7 @@
 | `doc_list_recent` / `doc_remove_recent` / `doc_clear_recent` | `limit` 可省略或 null（默认 12），`file_size` 必返 nullable；`doc_remove_recent` / `doc_clear_recent` 仅移除本机 `device_file_bindings` 最近历史 |
 | `doc_list_bookmarks` / `doc_upsert_bookmark` | bookmarkId 可省略或 null；anchor 必传；preview 必返 nullable，含 stale 及时间戳 |
 | `doc_delete_bookmark` / `doc_clear_bookmarks` | 返回删除是否发生／清空数量，继续使用存储软删除 |
+| `doc_apply_bookmark_intent`（BM-A） | `docId/expectedFileId/contentGeneration/intent`；按当前绑定原子添加、切换、删除、清空或条件更新；提交结果不作格式摘要读取，改变后广播 `bookmarks_changed`，失败/应答丢失不自动重放。 |
 | `request_cancel` | requestId 必传；wire 返回 null，客户端返回 void；沿用活跃任务／预取消注册表。`request_id` 在引擎实例内全局唯一（前端统一由 `nextEngineRequestId()` 分配）：重复编号会取消已持有它的任务，取消未运行的编号会在 30 秒内取消随后以它登记的任务；`doc_close` 另会取消该文档全部在途调用（见 [architecture.md](architecture.md) §3.1） |
 | `text.read_viewport` | 首个样板，视口行数据与 500 行上限 |
 | `text.csv_window` | [ADR-007](adr/007-csv-logical-record-windows.md)：逻辑记录号或物理行锚点、过滤和扫描进度；正文经 `csv-window/{asset_id}` 版本化资产读取，最多 128 条、256 KiB。 |
@@ -91,7 +92,7 @@
 | `explorer_search_start` / `explorer_search_step` / `explorer_search_cancel`（EXP-17、27） | `start` 的 `rootUri`、`query` 为必填，`filterKind`、`showHidden` 可选（默认 `all`、`true`）；筛选语法同目录快照。步进只交付本批命中并附累计统计，取消和超限均不能标记完整。 |
 | 错误消费、动态出口与资产边界收口（M12） | `AppError` / `ErrorCode` 同源收敛 `AppErrorPayload`；`utils/appError.ts` 统一区分 Rust `AppError` 与 JS/传输异常；仅 `docClient.{docInvoke,providerInvoke}` 保留插件动态 JSON 出口；`ipcMigrationClosure.test.ts` 补齐 Markdown／图片／PDF／Office／EPUB 资产协议边界回归 |
 
-`CoreCommandMap` 覆盖 32 个通用命令（含 WS-06 写入代次、WS-07 历史控制、WS-08 身份核对、FILE-01 资源状态及 EXP-01 资源管理器 6 个命令）；`doc_invoke` 和 `provider_invoke` 分别由动作映射约束。文本 `TextActionMap` 14 个动作（含 `text.csv_window`、`text.diff_window` 与 3 个 `text.md_*` 动作）加 `TextInsightsActionMap` 10 个动作、PDF `doc_invoke` 13 个动作（M1 + M2、`pdf.get_initial_info`／`pdf.get_document_details` 与 `pdf.get_signatures`）、图片 `doc_invoke` 3 个动作（M4 的 2 个及其后新增的 `image.sibling_window`）与 `image.prefetch`（M4）、Office `doc_invoke` 5 个动作（M5 及其后新增的两个搜索动作）、EPUB `doc_invoke` 5 个动作（M6 与 `epub.get_media_overlay`；含 EPUB-07/08 扩展字段）、文本摘录保存／PDF 附件与打印 4 个桌面命令（M3）、系统平台 16 个命令与 5 类壳事件（M9 及其后新增的 6 个命令）、Snapshot Studio 全部 15 个命令与 2 类事件（M10 + M11），以及 M12 错误消费归一化、动态出口审计与资产协议总回归现已全部收口完成。CSV 记录窗口、Diff 窗口、Markdown HTML、图片预览／缩略图／瓦片、Office 嵌入媒体与 EPUB 章节正文／CSS／资源保持二进制资产通道；`TabViewState`、布局模式与组合阅读模型保持纯 UI 类型，不交给生成器。
+`CoreCommandMap` 现含 39 个通用命令，包括阅读状态、书签写意图、文件身份、资源状态和资源管理器命令；`doc_invoke` 和 `provider_invoke` 分别由动作映射约束。具体动作及返回值以 Rust 生成的 [`core.ts`](../apps/desktop/src/generated/core.ts) 和各查看器映射为准。文本摘录、PDF 附件与打印、系统平台和 Snapshot Studio 的壳命令由桌面侧导出。CSV 记录窗口、Diff 窗口、Markdown HTML、图片预览／缩略图／瓦片、Office 嵌入媒体与 EPUB 章节正文／CSS／资源保持二进制资产通道；`TabViewState`、布局模式与组合阅读模型保持纯 UI 类型，不交给生成器。
 
 ## 更新方式
 

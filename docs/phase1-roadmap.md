@@ -442,6 +442,61 @@
 | QA-07 | P0 / 小 | 待验证 | **阶段验收**。按下方硬指标复测，逐项确认本表已验收或用户明确裁定不纳入；列出未达标项及取舍。未验证不能写通过；由用户确认本阶段完成。 | QA-06、BOOT-02、BOOT-03、QA-02、QA-04 |
 | TXT-06 | P2 / 小 | 已完成（用户验收通过） | **关闭标签时的未捕获 Promise 拒绝**。真实 WebView2 E2E 复现 `Uncaught (in promise)`，载荷 `code=INTERNAL_ERROR, detail="unknown doc_id {id}", recoverable=false`。两处迟到调用已收敛：① `TextViewer.tsx` 的 `initDoc()` 对 `textGetInfo`/首次 `textReadViewport` 在关闭后的拒绝补捕获（源码栈实证）；② `readingProgress.ts` 的 `carryReadingProgress()` 吞掉 `docSaveReadingState` 的非致命迟到，真实写失败仍重抛保持重试；共用 `closedDocumentError.ts` 判定。新增 `readingProgress.test.ts` 2 项、`textViewer.test.tsx` 1 项回归。前端 108 文件 979 项通过；真实 WebView2 简单路径 10 次、工作区路径 15 次 `Runtime.exceptionThrown` 均 0。 | TXT-03 |
 
+<a id="bookmark-audit"></a>
+### 跨格式书签专项（2026-12-23，缺陷已复现，待确认修复）
+
+基线 `1831f37`。Windows 无头浏览器、隔离样本、真实 Rust 引擎和 SQLite；同时核对 UI 条目和 `doc_list_bookmarks`，区分持久化误删和仅显示消失。未操作用户文件，未修改运行时代码。ADR-010 07/08/09/10：书签仍归文档，使用当前视图解释原文位置，工作区负责焦点归属。
+
+| 编号 | 复现与实测 | 建议修复后的验收点 |
+| --- | --- | --- |
+| BM-01 · P0 错删 | 分别打开 TXT 散文、JSON 树、CSV/TSV 表格、INI 配置、XML 树、`.gitignore` 规则视图，点两个不同的非首行段落、节点或单元格，各按 `F2`。7 种样本均为：第一次持久化到源码第 1 行（`line_hint=0`），第二次列表 **1 → 0**，引擎回读也为 **0**。重新添加再点书签，7 种都退回源码。[统一按键与回跳入口](../apps/desktop/src/components/TextViewer.tsx)会使用隐藏源码视口。 | 按当前视图解析位置；两处标记、原处取消、点击和步进均复核；映射不可靠时不得用首行兜底。保留日志过滤书签回原文的既定行为。 |
+| BM-02 · P1 迟到列表覆盖修改 | 文本、PDF、EPUB 各自延迟同一会话首次返回的真实空列表，期间添加书签并确认引擎已有 1 枚，再放行旧应答。3 类面板均从 **1 → 0**，引擎回读仍为 **1**。现有身份刷新测试并不覆盖同一身份内的读写交错。 | 旧列表不得覆盖新增，也不得恢复已删除的条目；切文档、身份刷新、重开时同时核对 UI 和持久化结果。 |
+| BM-03 · P1 PDF 对照栏定位 | 同一 PDF 主栏停第 1 页，在对照栏点“下一页”显示第 2 页，并直接按 `Ctrl+D`。写入 `page_index=0`（主栏），不是操作中的第 2 页。 | 确认书签归属规则，建议按焦点栏取页，覆盖快捷键与回跳。 |
+| BM-04 · P1 写失败反馈 | 在书签 IPC 边界注入 `INTERNAL_ERROR`。PDF 新增、删除和 EPUB 删除均产生未处理的 Promise 拒绝；失败的删除没有移除持久化记录。EPUB 新增失败已有可见提示。 | 失败时保留原有书签、给出可见反馈、允许重试，不产生未处理的异常。 |
+
+**已通过的对照**：TXT/JS/LOG 源码行分别在两行添加、原处取消一枚、关闭重开并跳到剩余原文行；PDF 主栏跨页、EPUB 跨章添加和回跳、删除一枚后重开；EPUB 同章滚动也写出两个不同的 CFI 并能往返。已有 7 个测试文件按书签／跨文档删除筛选，22 项通过，含真实 IPC 重启持久化、不可跨文档删除、日志过滤和 EPUB 失效位置。图片与 Office 当前没有文档位置书签入口。上述为定向专项，非全量模式或发行包人工验收。
+
+<a id="format-capability-review"></a>
+### 架构评审 · 新格式能否复用已有阅读能力（2026-12-23）
+
+**结论：部分满足。** 基线 `1831f37`，范围为 Phase 1 的无头引擎、存储与桌面查看器。判断标准是「增加一个使用已有能力的新视图时，只编写格式特有的解析、呈现和位置转换，不复制用户操作规则」。注册格式和保存数据已经做得到；从焦点视图取得位置、执行书签操作并在原视图回跳，尚不满足。依据 [ADR-001 双轨分发](adr/001-microkernel-decoupling-and-dual-track-dispatch.md)、[ADR-010](adr/010-long-term-architecture.md#principles) 01/03/07–10/15/16/18 及 [ADR-011 命令作用域](adr/011-shortcuts-and-command-scope.md)。本节记录评审与建议，不改变现行契约或任务授权。
+
+| 能力 | 已能复用 | 换一种格式仍需做什么 / 主要缺口 |
+| --- | --- | --- |
+| 格式识别、会话与渲染器装配 | [ProviderRegistry](../crates/omniview-engine/src/engine/registry.rs) 依契约探测，[wiring](../crates/omniview-wiring/src/lib.rs) 注入内置 Provider；桌面[查看器注册表](../apps/desktop/src/viewers/registry.tsx)按 `viewer_kind` 取组件，内置组件按需加载。 | 新后缀沿用已有视图即可沿用它的行为；全新表示需要 Provider/视图注册及格式专属动作的类型接线。注册组件不等于注册行为。休眠占位仍[根据后缀猜类型](../apps/desktop/src/store/appStore.ts#L103)，不应以占位猜测授予能力。 |
+| 书签存储与定位 | [引擎书签服务](../crates/omniview-engine/src/engine/bookmarks.rs)和 [StorageRepo](../crates/omniview-storage/src/repo.rs#L835)统一管理文件归属、完整锚点匹配和软删除。[位置协议](../crates/omniview-core/src/anchor.rs)允许已有坐标及 `Custom`；测试 Provider 已用自定义锚点写入并发出领域事件。 | `DocumentSession::hydrate_bookmark_previews` 只补摘要/失效标记，默认摘要为空，不代表视图能捕获或回跳。[文本](../apps/desktop/src/components/text/useTextBookmarksExport.ts)、[PDF](../apps/desktop/src/components/pdf/usePdfDocumentActions.ts)、[EPUB](../apps/desktop/src/components/epub/useEpubBookmarks.ts)各管列表与写后更新；文本还把行号用于识别书签，不能作为所有选区的通用身份。实际结果见 [BM-01～04](#bookmark-audit)。 |
+| 阅读进度、恢复与导航历史 | 五类查看器都调用 [readingProgress](../apps/desktop/src/utils/readingProgress.ts)，复用提交顺序、旧写丢弃和重试；[viewerFlush](../apps/desktop/src/utils/viewerFlush.ts)统一关闭/切换入口。 | 每种视图仍需生成快照、解释锚点并恢复布局，这部分应保留。PDF、EPUB 各自维护文内导航历史；一次性回跳、记录返回历史和保存默认进度是不同意图，不能把自动恢复当成用户新跳转。 |
+| 查找、缩放、打印、属性及命令入口 | [文档工具栏](../apps/desktop/src/components/ViewerDocumentBar.tsx)按已注册回调显示共用按钮；[命令面板](../apps/desktop/src/utils/commandRegistry.ts)按需取命令，可经 `viewId` 找到文档。 | 有按钮不等于有通用工作流。[文本、PDF、EPUB、Office 查找](ipc-contracts.md)的范围、批次、坐标与取消语义不同，查询与高亮由格式解释；适合复用的是取消旧查询、忽略迟到结果、命中步进和回跳。命令面板、键盘处理和[快捷键速查](../apps/desktop/src/components/ShortcutCheatsheetModal.tsx#L84)未完全同源；按 `doc_id` 找到文档不足以确定 PDF 文档内的焦点栏。 |
+| 分块、缓存与资源预算 | Markdown 与 DOCX 都向 [useChunkWindow / useChunkLayout](../apps/desktop/src/hooks/useChunkWindow.ts) 提供块描述和读取函数，共用窗口、缓存和过期请求处理。 | 块如何划分、怎样渲染仍归格式。这是可照搬的分工范例，不必让所有格式采用同一种分页或搜索算法。 |
+
+**建议的职责边界。** 文件身份（`file_id`）决定书签归属，SQLite 为权威来源；会话（`doc_id`）用于调用引擎；工作区的 `viewId`、当前模式和文档内焦点决定从哪里读取位置、向哪里跳转。一份书签可在同文件的两个视图中看到，但两个视图的滚动位置不能互相覆盖。新增同类格式沿用已有视图适配；新表示只提供局部适配：取得稳定原文位置、在当前视图揭示该位置、明确返回不可用或失效。采用已有坐标时不应修改通用 IPC、数据库或其他查看器。只有原文语义确实不同，才评估版本化的自定义坐标；自定义坐标可存不等于它已经可跳转。
+
+**建议先用书签验证这条边界。** 优先阻断 BM-01 错删：无可靠原文位置时不写入、不切换旧书签；以文本的两种表示和 PDF 或 EPUB 这类不同坐标作首批对照。共享书签操作负责区分添加/切换/删除、列表与写入顺序、失败反馈；格式保留位置适配、摘要及必要的专属展示。工作区复用现有命令入口，按焦点能力启用；按文件归属刷新列表，按视图隔离导航。随后让其余已支持的书签入口运行同一组测试，覆盖 BM-02～04。查找/历史是否抽取公共逻辑，待其自身出现多个一致使用方并有相应回归再决定。不以此评审启动 Office/图片书签、动态 UI 插件或新原生壳。现有 [C ABI](../crates/omniview-ffi/include/omniview_ffi.h)也未导出这些通用书签命令；Rust 服务可复用，不等于其他端已经接通。
+
+**建议的接入验收（尚未建立为门禁）。** 用一个非内置 `viewer_kind` 的测试查看器，只注册组件和位置适配，不复制列表、按钮处理和写入代码；使用既有坐标时不改共享模块或其他格式，即可验证两处添加、原处切换、按 ID 删除、重开与当前视图回跳。再以两个不同锚点家族验证：旧列表不能覆盖新写、删除失败可见且可重试、同文件双视图共享列表但互不抢焦点、内容变化或适配缺失不误跳、不误写、隔离预览不持久化。未声明的能力不显示可执行入口，也不为它初始化后台工作。**需要复制另一查看器的书签状态机，或在公共层新增后缀分支才能通过，即判复用未达标。**
+
+**本次验证。** `cargo test -p omniview-wiring --lib provider_registry_preserves_four_stage_sniff_precedence`、`cargo test -p omniview-engine --lib domain_event_bus_emits_lifecycle_and_bookmark_events` 各 1 项通过；Vitest 的 `readingProgress`、`shellRenders`、`viewerToolbarS3`、`viewerShortcutsS1` 共 20 项通过（含非内置 `probe` 查看器挂载）。`python tests/scripts/check_architecture.py` 0 违规。这些结果证明已有扩展点和共享基础可工作，不覆盖上面拟议的端到端接入门禁；书签缺陷依据前一节的专项实测。本次未改运行时代码或依赖。
+
+<a id="bookmark-pilot"></a>
+### 书签能力样板 · Gate 1 方案确认单（2026-12-23）
+
+**状态：2026-12-23 用户批准 ADR-021 和 BM-A；BM-A 已实现，自测通过，待人工 QA。BM-B～D 待单独授权。** 设计见 [ADR-021](adr/021-viewer-capabilities-bookmark-pilot.md)，问题见 [BM-01～04](#bookmark-audit)。
+
+| 切片 / 前置 | 交付界限 | 判据 |
+| --- | --- | --- |
+| BM-A · 防误删与首个闭环 / 无 | 立即封住未适配富视图误用隐藏源码行的路径，保留条目列表及显式管理。以**源码、Markdown**接通焦点视图适配、共享命令和列表，先登记再实现 ADR-021 的通用写意图及失效事件；旧记录原样可读。覆盖这些入口的 BM-01/02/04。 | 原位置重按只取消这一枚；保住既有备注；慢列表不覆盖新操作；两个窗口同处添加只有一枚；隔离预览不写。MD-05、原日志过滤与摘录回归通过。其他富视图暂时禁用不算完成 BM-01。 |
+| BM-B · 第二种位置与接入验收 / BM-A | 迁移 **PDF 主栏和对照栏**，解决 BM-03，并用非内置测试查看器证明新格式接入成本。 | PDF 页坐标和文本字节坐标共用同一套书签逻辑；侧栏/快捷键/菜单回到发起栏，探针仅注册能力和位置适配即可用默认列表，无格式白名单。 |
+| BM-C · 文本结构化表示 / BM-A、BM-B | 完成 TXT 散文、CSV/TSV、JSON 树、INI 配置、XML 树及忽略规则的原文映射，覆盖前述 7 种样本。沿用现有功能入口；缺少可靠映射时记录具体模式及原因，不能按验收通过。 | 每个样本均重放“两处添加 → 原处取消 → 回跳 → 重开”；多行记录、排序/过滤、重复键、折叠和超限边界不串位。不清用户筛选，不静默退回源码。 |
+| BM-D · EPUB 与存量入口收口 / BM-A～C | 接入 EPUB 的章节、选区、失效与旧 CFI 迁移，完成所有已支持入口的 BM-02/04、同文件多视图回归；删除迁移完的重复逻辑。 | 重跑书签专项和各格式既有用例，核对数据库和真实视口；复测七语、布局、打开耗时、RSS、包体与无消费者时资源回收，提交人工 QA 清单。 |
+
+**已确认**：按视图声明能力；新增一个通用写命令与一个失效事件，既有 IPC 保持兼容，SQLite 不迁表，无新增依赖。未适配视图先阻断误写。PDF 焦点栏、CSV 记录级定位作为后续切片口径，日志过滤书签仍回原文。查找和打印只确定迁移原则。
+
+**BM-A 交付与实测**：引擎验证已确认文件身份、会话绑定及内容代次；SQLite 在同一事务中处理完整锚点匹配和写意图。已提交操作不再因取摘要失败而被误判；丢失应答只回读核对。桌面 `features/bookmarks` 维护待处理操作、列表及迟到应答保护，`viewers/bookmarkCapability` 绑定视图，`textBookmarkCapability` 解释源码行和 Markdown 原文位置。跨窗只广播文件身份，侧栏编辑、删除使用记录 ID。文本读取/索引与书签复用原生事件订阅。未确认文件身份时不提交；临时预览、尚未适配的结构化表示不使用隐藏源码位置。
+
+- Windows 无头浏览器 + 真引擎：`bookmark-two-windows` 在两个独立页面和真实窗口归属协调器上验证新增、改备注和删除；`bookmark-unsupported-view` 验证 JSON 树禁用隐式写和跳转，切回源码原书签仍在；Markdown 两条普通/分段路径覆盖换位、重开和源码回跳。四条路径连续两轮 **8/8**。系统窗口建窗与 OS 焦点由测试适配层模拟。
+- 并发 Rust 双会话、真实 IPC/SQLite 条件更新与重启、同绑定迟到空列表、提交后丢失应答均有回归。`cargo test --workspace --quiet` 890 通过 / 25 既有默认忽略；IPC 示例 9 通过，桌面契约 feature 105 通过 / 6 默认忽略。三组 Clippy、格式、类型、IPC 生成一致性（8+4 文件）、架构/i18n 和 Python 33 项通过。前端全量复测 `pnpm --dir apps/desktop test --maxWorkers=2 --silent --reporter=basic`：130 文件 1,224 项全过。首轮并行运行时目录筛选耗时断言超线，限制测试并发后通过，未修改阈值。
+- 运行中的旧 Release 占用共享 EXE；改用 `target/bm-a-qa` 输出、Cargo 中间缓存复用共享 `target/`。NSIS `release/bundle/nsis/OmniView_0.3.0_x64-setup.exe` **9,259,774 B（8.83 MiB）**，EXE + PDFium 合计 LZMA 8.60 MiB，体积检查通过。独立输出保留程序、运行库、词典和安装包；已清理本次 PDB、`.d`、空 examples 和 NSIS 中间目录。未占用用户桌面测空载 RSS、打开/滚动 A/B 或安装体验。操作见[人工 QA 清单](manual-qa.md#bm-a-qa)。
+
 ### QA-06 · Windows x64 Release 体积复测（2026-12-20，自测通过，待人工 QA）
 
 - 基线 `a852f00`，Rust 1.100.1，0.3.0，同一份前端资源与 PDFium。仅 `omniview-desktop` 的 Release 优化级别改为 `z`，其余包保留 `s`，保留 LTO、单代码生成单元和 panic 展开。EXE 20,287,488 → 18,845,184 B（19.35 → 17.97 MiB，−7.11%），NSIS 9,261,188 → 9,040,749 B（8.83 → 8.62 MiB，−2.38%）。未达到 17 / 8.5 MiB 探索目标，通过 15 MiB 发布门禁。

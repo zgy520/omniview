@@ -368,6 +368,34 @@ pub(crate) async fn doc_list_bookmarks(
 }
 
 #[tauri::command]
+pub(crate) async fn doc_apply_bookmark_intent(
+    window: tauri::Window,
+    state: State<'_, AppState>,
+    doc_id: u64,
+    expected_file_id: String,
+    content_generation: u64,
+    intent: omniview_core::BookmarkIntent,
+) -> Result<omniview_core::BookmarkOutcome, AppError> {
+    spawn_engine(&state, move |engine| {
+        let state = window.state::<AppState>();
+        let owner = state
+            .window_registry
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if !owner.owns_doc(window.label(), doc_id) {
+            return Err(AppError::internal("stale_document_owner"));
+        }
+        engine.doc_apply_bookmark_intent_args(omniview_engine::DocApplyBookmarkIntentArgs {
+            doc_id,
+            expected_file_id,
+            content_generation,
+            intent,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
 pub(crate) async fn doc_upsert_bookmark(
     state: State<'_, AppState>,
     doc_id: u64,

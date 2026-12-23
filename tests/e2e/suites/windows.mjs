@@ -68,3 +68,28 @@ export const windows = ['success', 'build-failure', 'missing-payload', 'accept-r
     }
   },
 }));
+
+windows.push({ name: 'bookmark-two-windows', handoffMode: 'success', checks: ['BM-01+BM-02+BM-04:1'],
+  async run(main, app) {
+    await main.open('unicode');
+    await main.wait(`visible(id('log-line-1'))`);
+    await main.right(`tab('unicode.txt')`); await main.hit('ctx-duplicate-split-btn');
+    await main.wait(`all('[data-testid=text-virtual-scroller]').length===2`);
+    await main.right(`all('[role=tab]').at(-1)`); await main.hit('ctx-detach-tab-btn');
+    for (let i=0; !app.handoff.includes('host:delivered'); i++) {
+      if (i>400 || app.issues.length) throw Error('Missing bookmark window'); await sleep(50);
+    }
+    const child = actions(app.child); await child.ready();
+    for (const ui of [main,child]) {
+      await ui.wait(`visible(id('log-line-1')) && all('[data-testid=text-virtual-scroller]').length===1`);
+      await ui.hit('log-tools-menu-btn'); await ui.hit('bookmarks-toggle-btn');
+    }
+    await child.hit('bookmark-toggle-1');
+    await main.expect('a bookmark created in the other page appears without refocusing', `visible(id('bookmark-jump-1'))`);
+    await main.hit('bookmark-note-edit-1'); await main.type('two windows'); await main.key('Enter');
+    await child.expect('the original id receives the other window note', `text(id('bookmark-note-text-1'))==='two windows'`);
+    await main.hit('bookmark-toggle-1');
+    await child.expect('the other window observes the tombstone', `!id('bookmark-jump-1')`);
+    main.steps.push(...child.steps.map(step=>`child: ${step}`));
+  },
+});

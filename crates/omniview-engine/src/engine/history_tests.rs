@@ -83,6 +83,64 @@ fn drain(engine: &OmniViewEngine) {
 }
 
 #[test]
+fn concurrent_bookmark_adds_and_toggles_across_sessions_are_atomic() {
+    use omniview_core::{BookmarkIntent, BookmarkOutcome};
+    sandbox(Arc::new(MockProvider), |engine, _, uri| {
+        let a = engine.doc_open(uri).unwrap();
+        let b = engine.doc_open(uri).unwrap();
+        let race = |toggle: bool| {
+            let start = std::sync::Barrier::new(2);
+            let write = |doc_id| {
+                let anchor = AnchorCoordinate::TextByteRange {
+                    start_byte: 0,
+                    end_byte: 2,
+                    line_hint: Some(0),
+                };
+                let args = ipc::DocApplyBookmarkIntentArgs {
+                    doc_id,
+                    expected_file_id: a.file_id.clone(),
+                    content_generation: 1,
+                    intent: if toggle {
+                        BookmarkIntent::Toggle {
+                            anchor,
+                            title: String::new(),
+                        }
+                    } else {
+                        BookmarkIntent::Add {
+                            anchor,
+                            title: "kept".into(),
+                        }
+                    },
+                };
+                start.wait();
+                engine.doc_apply_bookmark_intent_args(args).unwrap()
+            };
+            std::thread::scope(|s| {
+                let first = s.spawn(|| write(a.doc_id));
+                let second = write(b.doc_id);
+                [first.join().unwrap(), second]
+            })
+        };
+        let results = race(false);
+        assert!(results
+            .iter()
+            .any(|r| matches!(r, BookmarkOutcome::Exists { .. })));
+        assert!(results
+            .iter()
+            .any(|r| matches!(r, BookmarkOutcome::Added { .. })));
+        let old = engine.doc_list_bookmarks(a.doc_id).unwrap();
+        assert_eq!(old.len(), 1);
+        let results = race(true);
+        assert!(results.contains(&BookmarkOutcome::Removed {
+            id: old[0].id.clone()
+        }));
+        let new = engine.doc_list_bookmarks(b.doc_id).unwrap();
+        assert_eq!(new.len(), 1);
+        assert_ne!(old[0].id, new[0].id);
+    });
+}
+
+#[test]
 fn clearing_during_open_invalidates_restore_but_manual_document_remains_readable() {
     for restore in [false, true] {
         let (entered, ready) = channel();

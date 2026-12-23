@@ -4452,6 +4452,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         open={shortcutsOpen}
         onClose={() => setShortcutsOpen(false)}
         activeViewerKind={focusedTab?.viewer_kind ?? null}
+        viewId={shortcutsOpen && focusedDocId != null ? useAppStore.getState().viewBindings[focusedDocId]?.viewId : undefined}
         format={focusedTab?.metadata.mime_or_ext.toLowerCase()}
         controller={shortcutsOpen ? getViewportFitController(focusedDocId) : null}
         snapshotShortcut={snapshotShortcut}

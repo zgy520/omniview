@@ -309,7 +309,7 @@
     "bookmarks_toggle": "북마크",
     "bookmarks_title": "북마크",
     "bookmarks_empty": "줄 별표 또는 F2 키로 북마크 추가",
-    "bookmark_save_failed": "북마크 저장에 실패했습니다. 변경이 되돌려졌습니다",
+    "bookmark_save_failed": "북마크 변경을 확인하지 못했습니다. 목록을 확인한 후 다시 시도하세요.",
     "bookmarks_prev": "이전",
     "bookmarks_next": "다음",
     "bookmarks_clear": "지우기",

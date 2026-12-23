@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { CORE_COMMANDS, type DocOpenArgs, type DocSaveReadingStateArgs, type ReadingOrder } from '../generated/core';
-import type { HistoryApplyArgs, HistoryState, OpenHistory, WorkspaceSaveArgs } from '../generated/core';
+import type { DocApplyBookmarkIntentArgs, HistoryApplyArgs, HistoryState, OpenHistory, WorkspaceSaveArgs } from '../generated/core';
 import type {
   AnchorCoordinate,
   DocBookmarkItem,
@@ -177,6 +177,10 @@ export const docClient = {
   async docListBookmarks(docId: number): Promise<DocBookmarkItem[]> {
     if (!isTauriRuntime()) return [];
     return invokeCoreCommand(CORE_COMMANDS.docListBookmarks, { docId });
+  },
+
+  docApplyBookmarkIntent(args: DocApplyBookmarkIntentArgs) {
+    return invokeCoreCommand(CORE_COMMANDS.docApplyBookmarkIntent, args);
   },
 
   async docUpsertBookmark(

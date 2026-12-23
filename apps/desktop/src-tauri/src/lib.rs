@@ -331,6 +331,7 @@ pub fn run() {
             commands::doc::doc_clear_recent,
             commands::doc::doc_list_bookmarks,
             commands::doc::doc_upsert_bookmark,
+            commands::doc::doc_apply_bookmark_intent,
             commands::doc::doc_delete_bookmark,
             commands::doc::doc_clear_bookmarks,
             commands::doc::request_cancel,

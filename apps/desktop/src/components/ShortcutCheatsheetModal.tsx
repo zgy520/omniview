@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { useModalFocusTrap } from '../utils/focusTrap';
 import { DISMISS_PRIORITY, registerDismissible } from '../utils/shortcut';
 import type { ViewportFitController } from '../utils/viewportFitRegistry';
+import { bookmarkCapability, bookmarkCommands } from '../viewers/bookmarkCapability';
 
 interface ShortcutEntry {
   keys: string;
@@ -20,6 +21,7 @@ interface ShortcutCheatsheetModalProps {
   open: boolean;
   onClose: () => void;
   activeViewerKind?: string | null;
+  viewId?: string;
   format?: string;
   controller?: ViewportFitController | null;
   snapshotShortcut: string;
@@ -33,6 +35,7 @@ export function ShortcutCheatsheetModal({
   open,
   onClose,
   activeViewerKind,
+  viewId,
   format,
   controller,
   snapshotShortcut,
@@ -149,7 +152,7 @@ export function ShortcutCheatsheetModal({
       highlight: true,
       entries: [
         { keys: 'Ctrl+G', labelKey: 'text_viewer.goto_toggle' },
-        { keys: 'F2 / Shift+F2', labelKey: 'shortcuts.action_text_bookmarks' },
+        ...(viewId && bookmarkCapability(viewId) ? Object.values(bookmarkCommands).map(cmd => ({keys:cmd.shortcut,labelKey:cmd.label})) : []),
         { keys: 'Alt+L', labelKey: 'shortcuts.action_text_results_drawer' },
         ...(controller?.print ? [{ keys: 'Alt+← / Alt+→', labelKey: 'shortcuts.action_history_nav' }] : []),
       ],

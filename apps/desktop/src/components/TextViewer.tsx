@@ -74,6 +74,9 @@ import { isRichTextViewMode, TextRichViewStage } from './text/TextRichViewStage'
 import { TextSearchFilterBar } from './text/TextSearchFilterBar';
 import { TextViewerControls, type TextViewerControlsProps } from './text/TextViewerControls';
 import { useTextBookmarksExport } from './text/useTextBookmarksExport';
+import { bookmarkCommands, bookmarkShortcut } from '../viewers/bookmarkCapability';
+import { useViewerHostMode } from '../viewers/ViewerHostModeContext';
+import { subscribeViewerEvents } from '../services/viewerEvents';
 import { useTextRichViews } from './text/useTextRichViews';
 import {
   useTextSearchFilter,
@@ -121,7 +124,10 @@ export function TextViewer({
 }: TextViewerProps) {
   const { t, i18n } = useTranslation('common');
   const tocSide = useAppStore((s) => s.tocSide);
-  const identityRevision = useAppStore((s) => s.identityRevisions[tab.doc_id] ?? 0);
+  const fileId = useAppStore(s => s.tabs.find(d => d.doc_id === tab.doc_id)?.file_id ?? tab.file_id);
+  const verified = useAppStore(s => s.tabs.find(d => d.doc_id === tab.doc_id)?.identity_verified ?? tab.identity_verified);
+  const viewId = useAppStore(s => s.viewBindings[tab.doc_id]?.viewId ?? `document:${tab.doc_id}`);
+  const hostMode = useViewerHostMode();
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const initializedRef = useRef<boolean>(false);
   const viewportSeqRef = useRef<number>(0);
@@ -134,6 +140,7 @@ export function TextViewer({
   const sourceWindowCacheRef = useRef<WindowCache | null>(null);
   if (!sourceWindowCacheRef.current) sourceWindowCacheRef.current = new WindowCache();
   const sourceWindowEpochRef = useRef<string>('');
+  const bookmarkProjectionRef = useRef('');
   const lastViewportStartRef = useRef<number>(0);
   const visibleRowsRef = useRef<number>(DEFAULT_VISIBLE_ROWS);
   const fetchRowsRef = useRef<number>(DEFAULT_VISIBLE_ROWS + OVERSCAN_ROWS);
@@ -195,8 +202,6 @@ export function TextViewer({
     docId: number; encoding: string; delimiter: CsvDelimiter;
   } | null>(null);
   const encodingRevision = useRef(0);
-  const bookmarkRequest = useRef(0);
-  const bookmarkInitial = useRef<{ open?: boolean } | null>(null);
   const compressed = tab.metadata.mime_or_ext.toLowerCase() === 'gz';
   const innerName = compressed ? tab.metadata.title.replace(/\.gz$/i, '') : tab.metadata.title;
   const textExt = compressed ? /\.([^.]+)$/.exec(innerName)?.[1] ?? 'txt' : tab.metadata.mime_or_ext;
@@ -375,6 +380,7 @@ export function TextViewer({
   // indexing progress also force a refetch.
   sourceWindowEpochRef.current =
     `${tab.doc_id}|${info?.encoding ?? ''}|${searchFilter.drawerCacheEpoch}|${info?.file_size ?? 0}`;
+  bookmarkProjectionRef.current = JSON.stringify([info?.encoding, searchFilter.drawerCacheEpoch, info?.file_size, richViews.markdownRevision]);
 
   // External reload may shrink the file: clamp restored line coordinates
   // once indexing is complete instead of showing an empty viewport past EOF.
@@ -540,8 +546,14 @@ export function TextViewer({
 
   const mdBookmarkLineRef = useRef<(() => number | null) | null>(null);
   const bookmarkSuite = useTextBookmarksExport({
+    viewId, fileId, verified, persistent: !!info && hostMode !== 'preview' && !fileId.startsWith('mem-') && !tab.uri.startsWith('memory:'),
+    ready: !!info && !switchingEncoding && !diffTarget && (viewMode !== 'markdown' || !!richViews.markdownHtml),
+    sourceSlice: () => {
+      const rows = searchFilter.isFilterActive ? searchFilter.filteredLines : lines;
+      return rows.find(l => l.line_number === focusedLine?.line_number) ?? rows[0];
+    },
     docId: tab.doc_id,
-    contentEpochRef: sourceWindowEpochRef,
+    contentEpochRef: bookmarkProjectionRef,
     filterRequestRef: searchFilter.activeFilterIdRef,
     filterSnapshot: searchFilter.exportFilterSnapshot,
     title: tab.metadata.title,
@@ -1050,7 +1062,6 @@ export function TextViewer({
     setExpandedStackHeads(new Set(restoredExpandedHeads));
     timeline.resetTimelineForDocSwitch(restoredHistogramOpen, restoredZoomStack, restoredTimeRange);
     bookmarkSuite.resetBookmarksForDocSwitch(restoredBookmarksOpenPref);
-    bookmarkInitial.current = { open: restoredBookmarksOpenPref };
     setFocusedLine(null);
     setToolsMenuOpen(false);
 
@@ -1229,28 +1240,7 @@ export function TextViewer({
     };
   }, [tab.doc_id]);
 
-  // Bookmark loading is independent of viewport initialization. A slow first viewport
-  // must never reapply an earlier list after an identity or encoding refresh.
-  const hydrateBookmarks = bookmarkSuite.hydrateBookmarks;
-  const loadBookmarks = useCallback(() => {
-    const docId = tab.doc_id;
-    // An encoding change may have awaited IPC across an identity change.
-    if ((useAppStore.getState().identityRevisions[docId] ?? 0) !== identityRevision) return;
-    const seq = ++bookmarkRequest.current;
-    void engineClient.docListBookmarks(docId).then(items => {
-      if (seq !== bookmarkRequest.current || activeDocIdRef.current !== docId ||
-          (useAppStore.getState().identityRevisions[docId] ?? 0) !== identityRevision) return;
-      const initial = bookmarkInitial.current;
-      bookmarkInitial.current = null;
-      hydrateBookmarks(items, initial?.open, !initial);
-    }).catch(() => {});
-  }, [tab.doc_id, identityRevision, hydrateBookmarks]);
-
-  useEffect(() => {
-    if (identityRevision > 0) hydrateBookmarks([], undefined, true);
-    loadBookmarks();
-    return () => { bookmarkRequest.current++; };
-  }, [loadBookmarks, identityRevision, hydrateBookmarks]);
+  const loadBookmarks = bookmarkSuite.loadBookmarks;
 
   const persistCurrentState = useCallback(async () => {
     if (!initializedRef.current) return;
@@ -1430,11 +1420,7 @@ export function TextViewer({
 
   // Listen to background sparse index completion and streaming search hits
   useEffect(() => {
-    let disposed = false;
-    let unlisten: (() => void) | undefined;
-    void engineClient
-      .onEngineEvent((evt) => {
-        if (disposed) return;
+    const subscription = subscribeViewerEvents((evt) => {
         if (
           evt.event === 'viewer_event' &&
           evt.viewer_kind === 'text' &&
@@ -1465,19 +1451,8 @@ export function TextViewer({
         } else if (evt.event === 'search_hit_batch' && evt.doc_id === tab.doc_id) {
           searchFilter.enqueueSearchHitBatch(evt.request_id, evt.anchors);
         }
-      })
-      .then((fn) => {
-        if (disposed) {
-          fn();
-        } else {
-          unlisten = fn;
-        }
-      })
-      .catch(() => {});
-    return () => {
-      disposed = true;
-      if (unlisten) unlisten();
-    };
+    });
+    return subscription.dispose;
   }, [tab.doc_id, searchFilter.enqueueSearchHitBatch, searchFilter.handleSearchCompleted]);
 
   // Fallback polling while large-file background indexing is running in case completion event raced
@@ -1817,12 +1792,14 @@ export function TextViewer({
         setGotoOpen((open) => !open);
         return true;
       }
-      if (e.key === 'F2') {
+      const bookmarkAction = bookmarkShortcut(e, ctx.mod);
+      if (bookmarkAction) {
+        if (!bookmarkSuite.available || ctx.isEditable) return false;
         e.preventDefault();
-        if (e.shiftKey) {
-          bookmarkSuite.handleStepBookmark(ctx.mod ? -1 : 1);
+        if (bookmarkAction !== 'toggle') {
+          bookmarkSuite.handleStepBookmark(bookmarkAction === 'previous' ? -1 : 1);
         } else if (viewMode === 'markdown') {
-          void bookmarkSuite.toggleReaderBookmark();
+          bookmarkSuite.handleToggleBookmark();
         } else {
           const activeLines = searchFilter.isFilterActive ? searchFilter.filteredLines : lines;
           const visibleFocused = activeLines.find((item) => item.line_number === focusedLine?.line_number);
@@ -1933,6 +1910,7 @@ export function TextViewer({
     searchFilter.filteredLines,
     contextMenu,
     bookmarkSuite.exportOpen,
+    bookmarkSuite.available,
     bookmarkSuite.bookmarks,
     startLine,
     gotoOpen,
@@ -2474,7 +2452,9 @@ export function TextViewer({
 
   const paletteCommandsRef = useRef<() => ViewerPaletteCommand[]>(() => []);
   paletteCommandsRef.current = () => {
-    const cmds: ViewerPaletteCommand[] = [];
+    const cmds: ViewerPaletteCommand[] = bookmarkSuite.available ? Object.entries(bookmarkCommands).map(([key, cmd]) => ({
+      ...cmd, label: t(cmd.label), run: () => key === 'toggle' ? bookmarkSuite.handleToggleBookmark() : bookmarkSuite.handleStepBookmark(key === 'next' ? 1 : -1),
+    })) : [];
     if (viewMode === 'source') {
       cmds.push({
         id: 'text-wrap',
@@ -3128,7 +3108,7 @@ export function TextViewer({
                       onInspectLine={setInspectedLine}
                       onLoadMoreLine={stableLoadMoreLine}
                       onOpenContextMenu={setContextMenu}
-                      onToggleBookmark={stableToggleBookmark}
+                      onToggleBookmark={bookmarkSuite.available ? stableToggleBookmark : undefined}
                       onToggleStackHead={handleToggleStackHead}
                       onToggleContext={stableToggleContext}
                       onJumpFromFilteredToSource={searchFilter.handleJumpFromFilteredToSource}
@@ -3231,7 +3211,8 @@ export function TextViewer({
           <LogBookmarksPanel
             bookmarks={bookmarkSuite.bookmarks}
             notice={bookmarkSuite.bookmarkNotice}
-            onJumpToLine={jumpToBookmark}
+            canReveal={bookmarkSuite.available}
+            onJump={bookmarkSuite.reveal}
             onStepBookmark={bookmarkSuite.handleStepBookmark}
             onUpdateNote={bookmarkSuite.handleUpdateBookmarkNote}
             onRemoveBookmark={bookmarkSuite.handleRemoveBookmark}
