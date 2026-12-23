@@ -443,7 +443,7 @@
 | TXT-06 | P2 / 小 | 已完成（用户验收通过） | **关闭标签时的未捕获 Promise 拒绝**。真实 WebView2 E2E 复现 `Uncaught (in promise)`，载荷 `code=INTERNAL_ERROR, detail="unknown doc_id {id}", recoverable=false`。两处迟到调用已收敛：① `TextViewer.tsx` 的 `initDoc()` 对 `textGetInfo`/首次 `textReadViewport` 在关闭后的拒绝补捕获（源码栈实证）；② `readingProgress.ts` 的 `carryReadingProgress()` 吞掉 `docSaveReadingState` 的非致命迟到，真实写失败仍重抛保持重试；共用 `closedDocumentError.ts` 判定。新增 `readingProgress.test.ts` 2 项、`textViewer.test.tsx` 1 项回归。前端 108 文件 979 项通过；真实 WebView2 简单路径 10 次、工作区路径 15 次 `Runtime.exceptionThrown` 均 0。 | TXT-03 |
 
 <a id="bookmark-audit"></a>
-### 跨格式书签专项（2026-12-23，缺陷已复现，待确认修复）
+### 跨格式书签专项（2026-12-23，原始复现；修复进度见[书签能力样板](#bookmark-pilot)）
 
 基线 `1831f37`。Windows 无头浏览器、隔离样本、真实 Rust 引擎和 SQLite；同时核对 UI 条目和 `doc_list_bookmarks`，区分持久化误删和仅显示消失。未操作用户文件，未修改运行时代码。ADR-010 07/08/09/10：书签仍归文档，使用当前视图解释原文位置，工作区负责焦点归属。
 
@@ -480,7 +480,7 @@
 <a id="bookmark-pilot"></a>
 ### 书签能力样板 · Gate 1 方案确认单（2026-12-23）
 
-**状态：BM-A、BM-B 已实现，自测通过，待人工 QA。BM-C、BM-D 待单独授权。** 设计见 [ADR-021](adr/021-viewer-capabilities-bookmark-pilot.md)，问题见 [BM-01～04](#bookmark-audit)。
+**状态：BM-A、BM-B 已实现；2026-12-23 用户授权的 BM-C 七种目标视图已接入，自测通过，待人工 QA。映射限制见下方实测；BM-D 待单独授权。** 设计见 [ADR-021](adr/021-viewer-capabilities-bookmark-pilot.md)，问题见 [BM-01～04](#bookmark-audit)。
 
 | 切片 / 前置 | 交付界限 | 判据 |
 | --- | --- | --- |
@@ -502,6 +502,14 @@
 - [非内置测试查看器](../apps/desktop/src/__tests__/bookmarkCapabilityContract.test.tsx) 只注册组件、提供 `capture/reveal` 并挂载默认入口，使用 `Custom` 锚点，未添加格式分支。真实 Rust/SQLite 验证两处标记、同处切换、引擎重启后回跳、按 ID 删除；隔离预览不显示入口、不读写书签。PDF 组件回归覆盖迟到空列表、身份变化、添加/删除失败的提示及重试；布局守卫覆盖超长标题、页标与 RTL。
 - `pnpm --dir apps/desktop typecheck`、架构/七语检查及 IPC 生成检查（8+4 文件）通过；前端全量 131 文件 **1,227 项通过**。Windows 无头浏览器 + 真引擎 `pdf-bookmark-surfaces` 专项连续 3 次通过，核对主栏 1 页、对照栏 2/3 页的添加与独立回跳、选区标题、重复添加、删除及重开；最终与 `markdown-f2`、`bookmark-two-windows` 一起跑两轮 **6/6**。原生窗口焦点及真实触控手感待[人工 QA](manual-qa.md#bm-b-qa)。
 - 共享 Release 正在使用，独立输出 `target/bm-b-qa`、中间缓存复用共享 `target/`。Windows x64 NSIS `release/bundle/nsis/OmniView_0.3.0_x64-setup.exe` **9,269,498 B（8.84 MiB）**，较 BM-A 增 9,724 B；`check_fitness.py --target-dir target/bm-b-qa` 通过。已清理独立输出的 PDB、`.d`、NSIS 中间文件和空 examples，保留程序、安装包、PDFium 与词典；未实测 WebView2 空载 RSS、冷启动或滚动帧率差值。
+
+**BM-C 交付与实测（2026-12-23，基线 `371db8e`）**：TXT 散文、CSV / TSV 表格、JSON 树、INI 配置、XML 树与 `.gitignore` 规则视图通过 [structuredBookmarks](../apps/desktop/src/components/text/structuredBookmarks.ts) 注册当前阅读面。段落、配置和规则取原文行；表格取原始逻辑记录起始行，续行书签可回到包含它的记录；树节点取原文字节位置，同一行的条目加显字节偏移。配置模式不显示原文摘要。书签列表、写意图和跨窗刷新复用 BM-A，沿用 `text_byte_range`、`text.csv_window` 和 JSON 分页动作，未新增依赖、IPC 或迁移。
+
+- **边界与预算（ADR-010 01/03/07–10/12/15/16/18）**：只在阅读面挂载期间监听交互；按书签操作取原文，滚动不查库。Rust 排序表按 `source_line` 重放至多一个 64 KiB 索引块，再查已有排序序列，每 4,096 项检查取消。视图核对真实记录、展开路径和可见落点，筛掉或不完整时不跳邻行，切换阅读面和用户接管使旧定位失效。
+- **不计作已覆盖的模式**：XML 格式化输出、带 DTD 的 XML、JSON 数组表格、嵌套字符串的派生节点和 JSONL 合成根没有可靠独立源坐标。非 UTF-8 懒树的偏移可能来自转码；普通树按 UTF-8 / UTF-16 或等长 ASCII 原文换算，无法无损核对、单行补读超过 256 KiB 或索引未就绪时不猜位置。小树自动补页最多到同级第 5,000 项；懒树单次最多补 32 页 × 200 项、深度 128。无法定位时禁用或提示，保留原书签与筛选条件。
+- **实测**：[浏览器路径](../tests/e2e/suites/text.mjs) 对七类样本逐一验证两处 F2、真实引擎回读、双向步进、只取消第二枚、点击和重开回跳；另验 700 条数据的降序跨窗、多行续行、超限行零写入、筛选隐藏、XML 折叠、同一行重复键/标签（含中文、表情、UTF-16LE BOM 与容错 JSON 的原始字节核对）、第 321 个虚拟数组项及 5 MiB 懒树重开。与 Markdown 普通/分段、双窗口、PDF 双栏、JSON 深搜共 11 条，两轮 **22/22**。浏览器命中测试等待列统计布局稳定后执行；未放宽可见范围断言。Windows 原生焦点与实际滚动体验待[人工 QA](manual-qa.md#bm-c-qa)。
+- `cargo fmt --check`、工作区 Clippy `-D warnings`、类型检查、IPC 生成一致性（8+4 文件）、架构/七语检查及 Python 33 项通过。`pnpm --dir apps/desktop test --maxWorkers=2 --silent --reporter=basic` **131 文件 1,228 项通过**，含布局、延迟表格窗口、配置遮蔽、日志原文与摘录。Rust 工作区首轮并发时 PDF-04 合成等待 133.9749 ms 超过 60 ms，单项复测 23.761 ms；`RUST_TEST_THREADS=2` 重跑 `cargo test --workspace --quiet` **892 通过、25 既有默认忽略**，PDF 隔离套件通过，断言未改。
+- 共享 Release 仍在运行，复用共享 `target/` 缓存，独立验收目录 `target/bm-c-qa`。Windows x64 NSIS `release/bundle/nsis/OmniView_0.3.0_x64-setup.exe` **9,280,111 B（8.85 MiB）**，较 BM-B 增 10,613 B；EXE + PDFium 合计 LZMA 8.61 MiB。`python tests/scripts/check_fitness.py --target-dir target/bm-c-qa` 通过。保留程序、运行资源、词典和安装包，已清理独立输出的 PDB、`.d`、空 examples 和 NSIS 中间文件。未实测 Release WebView2 冷启动、空载 RSS 或滚动帧率差值。
 
 ### QA-06 · Windows x64 Release 体积复测（2026-12-20，自测通过，待人工 QA）
 

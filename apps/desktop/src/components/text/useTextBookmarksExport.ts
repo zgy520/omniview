@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
 import { useBookmarks } from '../../features/bookmarks/useBookmarks';
 import { engineClient } from '../../services/engineClient';
@@ -8,6 +8,7 @@ import type { ExcerptExportRequest } from './ExportExcerptDialog';
 import { lineBookmark, textBookmarkCapability } from './textBookmarkCapability';
 import { formatTimeDelta } from './utils/logTime';
 import { mapDocBookmarksToUi } from './utils/textViewerHelpers';
+import { structuredCapability, type StructuredSurface } from './structuredBookmarks';
 
 interface Params {
   docId: number; viewId: string; fileId: string; verified: boolean; persistent: boolean; ready: boolean;
@@ -15,12 +16,13 @@ interface Params {
   title: string; activeDocIdRef: React.RefObject<number>; viewMode: TextViewMode; markdownRevision: number;
   currentBookmarkLine: () => number; sourceSlice: () => TextLineSlice | undefined;
   jumpToBookmark: (n: number) => void; setFocusedLine: (line: TextLineSlice) => void; t: TFunction;
+  encoding: string; totalLines: number; fileSize: number; onStructuredJump: (line: number) => void;
 }
 
 /** Text presentation and excerpt formatting; persistence and operation ordering belong to useBookmarks. */
 export function useTextBookmarksExport({ docId, viewId, fileId, verified, persistent, ready, contentEpochRef,
   filterRequestRef, filterSnapshot, title, activeDocIdRef, viewMode, markdownRevision,
-  currentBookmarkLine, sourceSlice, jumpToBookmark, setFocusedLine, t }: Params) {
+  currentBookmarkLine, sourceSlice, jumpToBookmark, setFocusedLine, t, encoding, totalLines, fileSize, onStructuredJump }: Params) {
   const [bookmarksOpen, setBookmarksOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [exportStatusMsg, setExportStatusMsg] = useState<string | null>(null);
@@ -30,15 +32,30 @@ export function useTextBookmarksExport({ docId, viewId, fileId, verified, persis
   const snapshotRef = useRef(filterSnapshot);
   snapshotRef.current = filterSnapshot;
   const source = viewMode === 'source';
-  const suite = useBookmarks({ docId, viewId, fileId, verified, persistent, surface: viewMode, revision: markdownRevision,
-    projection: () => contentEpochRef.current }, ready && (source || viewMode === 'markdown')
-    ? textBookmarkCapability(docId, source, currentBookmarkLine, sourceSlice, jumpToBookmark) : null,
+  const [{surface, epoch}, register] = useState<{surface: StructuredSurface | null; epoch: number}>({surface:null, epoch:0});
+  const setSurface = useCallback((next: StructuredSurface | null) => {
+    register(prev => ({surface:next, epoch:prev.epoch + 1}));
+  }, []);
+  useLayoutEffect(() => () => { surface?.begin(); }, [surface, fileId, docId, ready, contentEpochRef.current]);
+  const unavailable = () => { setBookmarksOpen(true); setBookmarkNotice(t('bookmarks.not_visible')); };
+  const adapter = source || viewMode === 'markdown'
+    ? textBookmarkCapability(docId, source, currentBookmarkLine, sourceSlice, jumpToBookmark)
+    : surface && (!surface.lazy || encoding.toLowerCase() === 'utf-8')
+      ? structuredCapability(docId, surface, encoding, totalLines, fileSize, n => { setBookmarkNotice(null); onStructuredJump(n); }, unavailable)
+      : null;
+  const suite = useBookmarks({ docId, viewId, fileId, verified, persistent, surface: `${viewMode}:${epoch}`, revision: markdownRevision,
+    projection: () => contentEpochRef.current }, ready ? adapter : null,
     rows => {
       if (!initial.current) return;
       if (initial.current.open === undefined && rows.length) setBookmarksOpen(true);
       initial.current = null;
     }, () => { setBookmarksOpen(true); setBookmarkNotice(t('text_viewer.bookmark_save_failed')); });
-  const bookmarks = useMemo(() => mapDocBookmarksToUi(suite.items), [suite.items]);
+  const bookmarks = useMemo(() => {
+    const mapped = mapDocBookmarksToUi(suite.items);
+    // Raw line previews must not reveal values masked by the structured config reader.
+    if (viewMode === 'config_view') for (const row of mapped) row.preview = '';
+    return mapped;
+  }, [suite.items, viewMode]);
   const bookmarksRef = useRef(bookmarks);
   bookmarksRef.current = bookmarks;
 
@@ -48,6 +65,7 @@ export function useTextBookmarksExport({ docId, viewId, fileId, verified, persis
   }, []);
   function handleToggleBookmark(line?: TextLineSlice) {
     if (!suite.available) return;
+    if (!source && viewMode !== 'markdown' && !surface?.current()) return unavailable();
     if (source && line) setFocusedLine(line);
     setBookmarkNotice(null); setBookmarksOpen(true);
     suite.dispatch('toggle', line && lineBookmark(line));
@@ -91,8 +109,11 @@ export function useTextBookmarksExport({ docId, viewId, fileId, verified, persis
       setExportStatusMsg(error ? t(`errors.${error.code}`, { defaultValue: t('text_viewer.export_failed'), ...error.params }) : t('text_viewer.export_failed'));
     }
   }
-  return { bookmarks, bookmarksRef, bookmarksOpen, setBookmarksOpen, bookmarkNotice, resetBookmarksForDocSwitch,
-    available: suite.available, loadBookmarks: suite.refresh, handleToggleBookmark, handleStepBookmark: suite.step,
+  const toggleRef = useRef(handleToggleBookmark);
+  toggleRef.current = handleToggleBookmark;
+  const toggle = useCallback((line?: TextLineSlice) => toggleRef.current(line), []);
+  return { bookmarks, bookmarksRef, bookmarksOpen, setBookmarksOpen, bookmarkNotice, resetBookmarksForDocSwitch, setSurface,
+    available: suite.available, loadBookmarks: suite.refresh, handleToggleBookmark: toggle, handleStepBookmark: suite.step,
     reveal(id: string) { const row = suite.items.find(b => b.id === id); if (row) suite.reveal(row); },
     handleUpdateBookmarkNote(id: string, note: string, expected: string) {
       const row = suite.items.find(b => b.id === id);

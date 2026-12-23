@@ -18,12 +18,28 @@ export interface CsvWindowOptions {
    * table goes back to its first row.
    */
   onSortedToTop?: () => void;
+  onBookmarkLocated?: () => void;
 }
 
 /** Delay between requests while the table is being indexed. */
 const INDEXING_POLL_MS = 20;
 /** Delay between requests while only a sort or column statistics are awaited. */
 const DERIVED_POLL_MS = 60;
+
+// A physical source bookmark may be on a continuation of a quoted field. Only
+// decoded, complete rows preserve every embedded newline. A nearby filtered
+// match (or a clamped row at EOF) is not evidence that the anchor was found.
+function containsLine(row: Page['rows'][number] | undefined, line: number, hasHeader: boolean) {
+  if (!row || row.incomplete || (hasHeader && row.record === 0) || row.line > line) return false;
+  let last = row.line;
+  if (last === line) return true;
+  for (const cell of row.cells) {
+    for (let i = cell.indexOf('\n'); i >= 0; i = cell.indexOf('\n', i + 1)) {
+      if (++last === line) return true;
+    }
+  }
+  return false;
+}
 
 export function useCsvWindow(
   docId: number,
@@ -38,6 +54,19 @@ export function useCsvWindow(
   const { locale } = options;
   const [filter, setFilter] = useState('');
   const [start, setStart] = useState<number | null>(null);
+  const [seek, setSeek] = useState<{
+    line: number; current: () => boolean; finish: (found: number | false) => void;
+  } | null>(null);
+  const pending = useRef<typeof seek>(null);
+  const locate = useCallback((target: number, current: () => boolean) =>
+    new Promise<number | false>(finish => {
+      pending.current?.finish(false);
+      pending.current = { line: target, current, finish };
+      setSeek(pending.current);
+    }), []);
+  const located = useRef(options.onBookmarkLocated);
+  located.current = options.onBookmarkLocated;
+  useEffect(() => () => { pending.current?.finish(false); pending.current = null; }, [docId, enabled]);
   const [hasHeader, setHasHeader] = useState(true);
   const [sort, setSort] = useState<CsvSortSpec | null>(null);
   const [statsCol, setStatsCol] = useState<number | null>(null);
@@ -67,9 +96,13 @@ export function useCsvWindow(
   // The sort last answered `pending`, so that its arrival can be told from a sort that was
   // ready all along.
   const awaitedSort = useRef<string | null>(null);
+  // The seek itself already returned a window. Do not issue the same request a
+  // second time when adopting its start index unless derived work is pending.
+  const adopted = useRef<string | null>(null);
   useEffect(() => {
     setFilter('');
     setStart(null);
+    setSeek(null);
     setHasHeader(true);
     setSort(null);
     setStatsCol(null);
@@ -83,13 +116,26 @@ export function useCsvWindow(
     let id = 0;
     let timer: number;
     const abort = new AbortController();
-    const anchor = start === null && sort === null ? line.current : null;
+    const anchor = seek?.line ?? (start === null && sort === null ? line.current : null);
     // Everything the order of a sort depends on, besides the content.
     const sortKey = sort
       ? JSON.stringify([sort.colIndex, hasHeader, numberFormat, locale, filter, delimiter, encoding, revision])
       : null;
+    const windowKey = (offset: number | null) => JSON.stringify([
+      docId, encoding, delimiter, revision, count, filter, hasHeader, sort, statsCol, numberFormat, locale, offset,
+    ]);
+    const ready = adopted.current;
+    adopted.current = null;
+    if (!seek && ready === windowKey(start)) return;
+    const finishSeek = (value: number | false) => {
+      if (!seek || pending.current !== seek) return;
+      pending.current = null;
+      seek.finish(value);
+      setSeek(null);
+    };
     setFailed(false);
     const poll = async () => {
+      if (seek && !seek.current()) { finishSeek(false); return; }
       id = nextEngineRequestId();
       try {
         const next = await engineClient.textCsvWindow(
@@ -110,6 +156,25 @@ export function useCsvWindow(
           abort.signal,
         );
         if (!active) return;
+        if (seek) {
+          if (pending.current !== seek) return;
+          if (!seek.current()) { finishSeek(false); return; }
+          const row = next.rows[0];
+          const found = containsLine(row, seek.line, hasHeader);
+          if (next.sort_status === 'pending' || (!next.complete && !row)) {
+            timer = window.setTimeout(() => void poll(), next.complete ? DERIVED_POLL_MS : INDEXING_POLL_MS);
+            return;
+          }
+          if (found) {
+            awaitedSort.current = null;
+            if (next.complete && next.stats_status !== 'pending') adopted.current = windowKey(next.start);
+            located.current?.();
+            setResult({ docId, encoding, delimiter, revision, filter, page: next });
+            setStart(next.start);
+          }
+          finishSeek(found ? row.line : false);
+          return;
+        }
         if (next.sort_status === 'pending') {
           awaitedSort.current = sortKey;
         } else if (awaitedSort.current !== null) {
@@ -131,6 +196,7 @@ export function useCsvWindow(
         }
       } catch {
         if (active) {
+          if (seek) { finishSeek(false); return; }
           setResult(null);
           setFailed(true);
         }
@@ -158,6 +224,7 @@ export function useCsvWindow(
     revision,
     sort,
     start,
+    seek,
     statsCol,
   ]);
 
@@ -185,11 +252,19 @@ export function useCsvWindow(
     [sort],
   );
 
+  const scroll = useCallback((value: number) => {
+    pending.current?.finish(false);
+    pending.current = null;
+    setSeek(null);
+    setStart(value);
+  }, []);
+
   return {
     page,
     failed,
     start,
-    setStart,
+    setStart: scroll,
+    locate,
     filter,
     changeFilter,
     hasHeader,

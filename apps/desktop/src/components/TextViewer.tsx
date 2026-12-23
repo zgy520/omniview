@@ -74,6 +74,7 @@ import { isRichTextViewMode, TextRichViewStage } from './text/TextRichViewStage'
 import { TextSearchFilterBar } from './text/TextSearchFilterBar';
 import { TextViewerControls, type TextViewerControlsProps } from './text/TextViewerControls';
 import { useTextBookmarksExport } from './text/useTextBookmarksExport';
+import { StructuredBookmarks } from './text/structuredBookmarks';
 import { bookmarkCommands, bookmarkShortcut } from '../viewers/bookmarkCapability';
 import { useViewerHostMode } from '../viewers/ViewerHostModeContext';
 import { subscribeViewerEvents } from '../services/viewerEvents';
@@ -403,7 +404,8 @@ export function TextViewer({
   const csv = useCsvWindow(tab.doc_id, recordView && !!currentPrefix, info?.encoding, csvDelimiter,
     startLine, Math.min(128, Math.max(20, Math.ceil(viewportHeight / lineHeight)) + OVERSCAN_ROWS),
     `${info?.file_size}:${searchFilter.drawerCacheEpoch}`,
-    { locale: i18n.language, onSortedToTop: () => { needsScrollSyncRef.current = true; } });
+    { locale: i18n.language, onSortedToTop: () => { needsScrollSyncRef.current = true; },
+      onBookmarkLocated: () => { needsScrollSyncRef.current = true; } });
   const csvTop = csv.page?.rows[0];
   const activeRowCount = recordView ? csv.page?.matched_records ?? 0 : searchFilter.isFilterActive
     ? (searchFilter.filterSummary?.matched_lines ?? 0)
@@ -546,6 +548,12 @@ export function TextViewer({
 
   const mdBookmarkLineRef = useRef<(() => number | null) | null>(null);
   const bookmarkSuite = useTextBookmarksExport({
+    encoding: info?.encoding ?? '', totalLines: info?.indexing_complete ? totalLines : 0, fileSize: info?.file_size ?? 0,
+    onStructuredJump: line => {
+      progress.accept();
+      pendingRestoreLineRef.current = null;
+      if (!recordView) setStartLine(line);
+    },
     viewId, fileId, verified, persistent: !!info && hostMode !== 'preview' && !fileId.startsWith('mem-') && !tab.uri.startsWith('memory:'),
     ready: !!info && !switchingEncoding && !diffTarget && (viewMode !== 'markdown' || !!richViews.markdownHtml),
     sourceSlice: () => {
@@ -1303,7 +1311,7 @@ export function TextViewer({
       snapshot.fontSize / DEFAULT_FONT_SIZE,
     );
     let anchorLine = snapshot.firstLine;
-    if ((snapshot.viewMode === 'markdown' || snapshot.viewMode === 'source') &&
+    if (snapshot.viewMode !== 'csv_table' &&
         anchorLine?.line_number !== sharedStartLine && action) {
       // The source viewport does not follow the reader; look up the exact byte offset instead.
       const [exact] = await engineClient
@@ -1798,7 +1806,7 @@ export function TextViewer({
         e.preventDefault();
         if (bookmarkAction !== 'toggle') {
           bookmarkSuite.handleStepBookmark(bookmarkAction === 'previous' ? -1 : 1);
-        } else if (viewMode === 'markdown') {
+        } else if (viewMode !== 'source') {
           bookmarkSuite.handleToggleBookmark();
         } else {
           const activeLines = searchFilter.isFilterActive ? searchFilter.filteredLines : lines;
@@ -2249,12 +2257,6 @@ export function TextViewer({
   );
 
   // Stable row callbacks so memoized log rows survive scroll re-renders.
-  const bookmarkToggleRef = useRef(bookmarkSuite.handleToggleBookmark);
-  bookmarkToggleRef.current = bookmarkSuite.handleToggleBookmark;
-  const stableToggleBookmark = useCallback(
-    (line: TextLineSlice) => bookmarkToggleRef.current(line),
-    [],
-  );
   const stableLoadMoreLine = useCallback(
     (line: TextLineSlice) => void handleLoadMoreLine(line),
     [handleLoadMoreLine],
@@ -2912,6 +2914,7 @@ export function TextViewer({
       )}
 
       {/* Main Content Area + Shared Bookmarks Panel */}
+      <StructuredBookmarks.Provider value={bookmarkSuite.setSurface}>
       <div
         data-testid="text-main-row"
         className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden"
@@ -3053,6 +3056,8 @@ export function TextViewer({
                 >
                   {viewMode === 'csv_table' ? (
                     <CsvTableView key={`${tab.doc_id}:${info?.encoding}:${csvDelimiter}`}
+                      bookmarkScroller={scrollRef}
+                      locateBookmark={csv.locate}
                       records={csv.page ?? {header:null,rows:[]}}
                       headerMatches={csv.page?.header_matches}
                       partial={csv.failed || csv.page?.partial}
@@ -3108,7 +3113,7 @@ export function TextViewer({
                       onInspectLine={setInspectedLine}
                       onLoadMoreLine={stableLoadMoreLine}
                       onOpenContextMenu={setContextMenu}
-                      onToggleBookmark={bookmarkSuite.available ? stableToggleBookmark : undefined}
+                      onToggleBookmark={bookmarkSuite.available ? bookmarkSuite.handleToggleBookmark : undefined}
                       onToggleStackHead={handleToggleStackHead}
                       onToggleContext={stableToggleContext}
                       onJumpFromFilteredToSource={searchFilter.handleJumpFromFilteredToSource}
@@ -3226,6 +3231,7 @@ export function TextViewer({
         )}
       </div>
 
+      </StructuredBookmarks.Provider>
       {/* Collapsible Streaming Search Results Drawer */}
       <SearchResultsDrawer
         open={searchFilter.resultsDrawerOpen && searchFilter.searchMode === 'find'}

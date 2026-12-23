@@ -1,6 +1,7 @@
 export interface ProseBlock {
   id: string;
   lineNumber: number; // 0-based
+  endLine: number;
   kind: 'chapter' | 'paragraph';
   text: string;
 }
@@ -46,7 +47,7 @@ export function parseProseDocument(rawText: string): ProseDocumentModel {
     const text = paraBuffer.join('\n').trim();
     if (text) {
       const id = `prose-p-${paraStartLine}-${blocks.length}`;
-      blocks.push({ id, lineNumber: paraStartLine, kind: 'paragraph', text });
+      blocks.push({ id, lineNumber: paraStartLine, endLine: paraStartLine + paraBuffer.length - 1, kind: 'paragraph', text });
     }
     paraBuffer = [];
   };
@@ -64,7 +65,7 @@ export function parseProseDocument(rawText: string): ProseDocumentModel {
     if (isChapterHeading(trimmed)) {
       flushParagraph();
       const id = `prose-ch-${chapters.length}`;
-      blocks.push({ id, lineNumber: i, kind: 'chapter', text: trimmed });
+      blocks.push({ id, lineNumber: i, endLine: i, kind: 'chapter', text: trimmed });
       chapters.push({ id, lineNumber: i, title: trimmed });
       continue;
     }

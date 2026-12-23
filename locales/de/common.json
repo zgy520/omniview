@@ -190,6 +190,7 @@
     "placeholder_desc": "Keine Werbung im Lesebereich. Mit Pro dauerhaft ausblenden."
   },
   "bookmarks": {
+    "not_visible": "Lesezeichen in dieser Ansicht nicht verfügbar. Prüfen Sie den Filter oder die Quellposition.",
     "title": "Lesezeichen", "add": "Lesezeichen hier setzen", "remove": "Lesezeichen löschen", "clear": "Leeren",
     "confirm_clear": "Wirklich leeren?", "empty": "Noch keine Lesezeichen", "exists": "An dieser Stelle gibt es bereits ein Lesezeichen"
   },

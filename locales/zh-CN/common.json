@@ -190,6 +190,7 @@
     "placeholder_desc": "阅读视口内恒定零广告，升级 Pro 后彻底隐藏此卡片"
   },
   "bookmarks": {
+    "not_visible": "当前视图无法定位此书签，请检查筛选条件或原文位置。",
     "title": "书签", "add": "在此添加书签", "remove": "删除书签", "clear": "清空",
     "confirm_clear": "确认清空？", "empty": "暂无书签", "exists": "当前位置已有书签"
   },

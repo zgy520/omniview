@@ -39,7 +39,8 @@ export function LogBookmarksPanel({
   onOpenExport,
   onClose,
 }: LogBookmarksPanelProps) {
-  const { t } = useTranslation('common');
+  const { t, i18n } = useTranslation('common');
+  const numbers = new Intl.NumberFormat(i18n.language);
   const [editing, setEditing] = useState<{id:string; note:string} | null>(null);
   const [confirmClear,setConfirmClear] = useState(false);
   useEffect(() => { setConfirmClear(false); }, [bookmarks]);
@@ -72,7 +73,7 @@ export function LogBookmarksPanel({
     >
       <div className="flex items-center justify-between gap-1 border-b border-[var(--ov-border)] px-3 py-2">
         <span className="truncate font-semibold text-[var(--ov-fg)]">
-          {t('text_viewer.bookmarks_title')} ({sorted.length})
+          {t('text_viewer.bookmarks_title')} ({numbers.format(sorted.length)})
         </span>
         <div className="flex items-center gap-1">
           <button
@@ -147,7 +148,9 @@ export function LogBookmarksPanel({
                       onClick={() => onJump(bm.id)}
                       className="ov-num font-mono text-[11px] font-semibold text-[var(--ov-fg)] hover:underline disabled:cursor-not-allowed disabled:opacity-60 disabled:no-underline"
                     >
-                      #{bm.lineNumber + 1}
+                      #{numbers.format(bm.lineNumber + 1)}
+                      {(prev?.lineNumber === bm.lineNumber || sorted[idx+1]?.lineNumber === bm.lineNumber) &&
+                        bm.byteOffset != null && ` @${numbers.format(bm.byteOffset)}`}
                     </button>
                     <div className="flex items-center gap-1">
                       {deltaText && (

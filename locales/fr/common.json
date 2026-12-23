@@ -190,6 +190,7 @@
     "placeholder_desc": "Aucune publicité dans la zone de lecture. Passez à Pro pour masquer."
   },
   "bookmarks": {
+    "not_visible": "Signet inaccessible dans cette vue. Vérifiez le filtre ou la position dans le document source.",
     "title": "Signets", "add": "Ajouter un signet ici", "remove": "Supprimer le signet", "clear": "Effacer",
     "confirm_clear": "Tout effacer ?", "empty": "Aucun signet", "exists": "Un signet existe déjà à cet endroit"
   },

@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useStructuredSurface } from './structuredBookmarks';
 import { MAX_XML_NODES, parseXmlDocument, type XmlTreeNode } from './utils/xmlParser';
 import { syntaxTokenStyle, tokenizeSyntaxLine } from './utils/syntaxHighlight';
 
@@ -65,24 +66,26 @@ export function XmlTreeView({
     return filterTree(parsed.root, q);
   }, [parsed, query]);
 
+  const bookmarkRoot = useStructuredSurface(subMode === 'tree' && !!parsed?.root?.source && !loading && !tooLarge, ({line,column}) => {
+    const path: XmlTreeNode[] = [];
+    function find(node: XmlTreeNode): boolean {
+      path.push(node);
+      if (node.source?.line === line && (column == null || node.source.column === column)) return true;
+      if (node.children.some(find)) return true;
+      path.pop(); return false;
+    }
+    if (!displayRoot || !find(displayRoot)) return false;
+    setSelectedNode(path.pop()!);
+    setCollapsed(prev => { const next = new Set(prev); for (const ancestor of path) next.delete(ancestor.id); return next; });
+    return true;
+  }, {scope:query});
+
   const copyText = (key: string, text: string) => {
     void navigator.clipboard?.writeText(text);
     setCopiedTag(key);
     window.setTimeout(() => {
       setCopiedTag((prev) => (prev === key ? null : prev));
     }, 1200);
-  };
-
-  const handleLocateInSource = (node: XmlTreeNode) => {
-    if (!rawText) {
-      onSwitchToSource();
-      return;
-    }
-    const lines = rawText.split(/\r?\n/);
-    const needle = node.kind === 'element' ? `<${node.name}` : node.text.slice(0, 40);
-    const idx = lines.findIndex((l) => l.includes(needle));
-    if (idx >= 0) onJumpToSourceLine(idx);
-    else onSwitchToSource();
   };
 
   if (tooLarge) {
@@ -160,6 +163,9 @@ export function XmlTreeView({
       <div key={node.id}>
         <div
           data-testid={`xml-node-${node.name}`}
+          data-bm-line={node.source?.line}
+          data-bm-column={node.source?.column}
+          data-bm-blocked={node.source ? undefined : true}
           onClick={() => setSelectedNode(node)}
           style={{
             paddingInlineStart: `${depth * 18 + 8}px`,
@@ -325,7 +331,7 @@ export function XmlTreeView({
           {t('text_viewer.xml_nodes_truncated', { count: MAX_XML_NODES })}
         </div>
       )}
-      <div className="min-h-0 flex-1 overflow-auto p-3">
+      <div ref={bookmarkRoot} className="min-h-0 flex-1 overflow-auto p-3">
         {subMode === 'tree' ? (
           displayRoot ? (
             renderNode(displayRoot, 0)
@@ -383,7 +389,7 @@ export function XmlTreeView({
           </button>
           <button
             type="button"
-            onClick={() => handleLocateInSource(activeNode)}
+            onClick={() => activeNode.source ? onJumpToSourceLine(activeNode.source.line) : onSwitchToSource()}
             className="ov-btn-ghost text-[11px]"
           >
             {t('text_viewer.mode_source')}

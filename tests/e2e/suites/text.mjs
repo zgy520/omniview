@@ -4,20 +4,179 @@ import { gzipSync } from 'node:zlib';
 import { samples } from './desktop.mjs';
 
 const search = `q('input',id('text-search-filter-bar'))`;
+// These journeys open exactly one file at a time. Compare the actual engine
+// anchors with the visible rows, including offsets that share one line number.
+const stored = `window.__TAURI_INTERNALS__.invoke('doc_list_bookmarks', {
+  docId:Number(q('[data-testid^=open-tab-]').dataset.testid.slice('open-tab-'.length))
+})`;
 
 export const text = [
   {
-    name: 'bookmark-unsupported-view', checks: ['BM-01+BM-02+BM-04:2'],
+    name: 'bookmark-csv-window', checks: ['BM-01:2'],
+    async run({open, key, click, hit, wait, expect, read}, app) {
+      const rows = Array.from({length: 700}, (_, i) => `${i},value${i}`);
+      rows[2] = '2,"target\ncontinuation"';
+      rows[5] = '5,' + 'x'.repeat(33000);
+      await writeFile(join(app.dir, 'long.csv'), ['id,value', ...rows].join('\n'));
+      await open('long.csv'); await wait(`visible(id('status-encoding-select'))`);
+      await click(`q('[data-source-content]',id('log-line-4'))`); await key('F2'); await wait(`visible(id('bookmark-jump-4'))`);
+      await click(`id('text-mode-source-btn').nextElementSibling`);
+      const writes = app.calls.get('doc_apply_bookmark_intent');
+      await click(`q('tr[data-bm-blocked] td:last-child',id('csv-table-view'))`);
+      await key('F2');
+      await expect('truncated record cannot toggle another bookmark', `visible(id('bookmarks-notice')) && visible(id('bookmark-jump-4')) && all('[data-testid^=bookmark-jump-]').length===1`);
+      if (writes !== app.calls.get('doc_apply_bookmark_intent')) throw Error('Truncated row sent a write');
+      await hit('csv-cell-3-0'); await key('F2'); await wait(`visible(id('bookmark-jump-3'))`);
+      await wait(`visible(id('csv-col-stats-range')) && !id('csv-stats-pending')`);
+      await hit('csv-th-0'); await wait(`text(id('csv-th-0')).includes('▲') && !id('csv-sort-status-badge')`);
+      await hit('csv-th-0');
+      await wait(`visible(id('csv-cell-701-0')) && !id('csv-cell-3-0')`, 'long table sorted descending');
+      const here = `(() => { const c=id('csv-cell-3-1'), s=id('text-virtual-scroller');
+        if (!c || c.closest('tr').dataset.bmActive!=='true') return false;
+        const box=c.getBoundingClientRect(); return box.top>=id('csv-sticky-thead').getBoundingClientRect().bottom-1 &&
+          box.bottom<s.getBoundingClientRect().bottom && s.scrollTop>0 && text(c).includes('target'); })()`;
+      for (const line of [4,3]) {
+        await hit(`bookmark-jump-${line}`);
+        await expect(`source line ${line} reaches the same visible record after reverse sorting`,here);
+        await read(`id('text-virtual-scroller').scrollTop=0`);
+        await wait(`visible(id('csv-cell-701-0')) && !id('csv-cell-3-0')`, `scroll back to sorted top after ${line}`);
+      }
+    },
+  },
+  {
+    name: 'bookmark-virtual-json', checks: ['BM-01:2'],
+    async run({open, key, hit, wait, expect, read, ctrl, click}, app) {
+      const file = 'pages.json';
+      await writeFile(join(app.dir,file), '[\n'+Array.from({length:330},(_,i)=>i).join(',\n')+'\n]');
+      const enter = async () => {
+        await open(file); await wait(`visible(id('status-encoding-select'))`);
+        if (await read(`id('text-mode-source-btn').ariaPressed==='true'`)) await hit('json-tree-toggle-btn');
+        await wait(`visible(id('json-row-$[0]'))`);
+      };
+      const scroller = `id('json-tree-rows').parentElement.parentElement`;
+      await enter();
+      await read(`${scroller}.scrollTop=${scroller}.scrollHeight`);
+      await click(`q('button',q('[data-bm-blocked]', id('json-tree-rows')))`);
+      await wait(`!id('json-row-$[0]') && ${scroller}.scrollHeight>7000`);
+      await read(`${scroller}.scrollTop=${scroller}.scrollHeight`);
+      await hit('json-row-$[320]'); await key('F2'); await wait(`visible(id('bookmark-jump-321'))`);
+      await ctrl('w'); await wait(`!id('viewer-document-bar')`); await enter();
+      await hit('bookmark-jump-321');
+      await expect('reopens a later virtual page with target in viewport', `(() => {
+        const row = id('json-row-$[320]'); if (row?.dataset.bmActive!=='true') return false;
+        const box = row.getBoundingClientRect(), view = ${scroller}.getBoundingClientRect();
+        return box.top>=view.top && box.bottom<=view.bottom && text(row).includes('320'); })()`);
+    },
+  },
+  {
+    name:'bookmark-node-offsets', checks:['BM-01:2'],
+    async run({open, hit, expect, read, wait, key, click, ctrl}, app) {
+      for (const [file, content, toggle, row] of [
+        ['compact.json', '{"中文🙂":true,"dup":11,"dup":22,}', 'json-tree-toggle-btn', 'json-row-$.dup'],
+        ['compact.xml', Buffer.from('\uFEFF<r a=">">中文🙂<![CDATA[<foo/>]]><foo>11</foo><foo>22</foo></r>', 'utf16le'), 'xml-tree-toggle-btn', 'xml-node-foo'],
+      ]) {
+        await writeFile(join(app.dir,file),content);
+        const nodes = `all('[data-testid="${row}"]')`;
+        const jumps = `all('[data-testid="bookmark-jump-0"]')`;
+        const enter = async () => {
+          await open(file); await wait(`visible(id('status-encoding-select'))`);
+          if (await read(`id('text-mode-source-btn').ariaPressed==='true'`)) await hit(toggle);
+          await wait(`${nodes}.length===2`, `${file} repeated nodes`);
+        };
+        await enter();
+        for (const order of [1,0]) {
+          await click(`${nodes}[${order}]`); await key('F2'); await wait(`${jumps}.length===${2-order}`,`${file} same-line toggle`);
+        }
+        const expected = [11,22].map(value => Buffer.isBuffer(content)
+          ? content.indexOf(Buffer.from(`<foo>${value}`, 'utf16le')) : Buffer.from(content).indexOf(String(value)));
+        await expect(`${file}: persisted byte offsets match the unmodified input`,
+          `${stored}.then(rows=>JSON.stringify(rows.map(r=>r.anchor.start_byte).sort((a,b)=>a-b))==='${JSON.stringify(expected)}')`);
+        await key('F2',8);
+        await expect(`${file}: next on the same physical line`, `${nodes}[1]?.dataset.bmActive==='true'`);
+        await key('F2',10);
+        await expect(`${file}: previous on same line`, `${nodes}[0]?.dataset.bmActive==='true'`);
+        await ctrl('w'); await wait(`!id('viewer-document-bar')`); await enter();
+        await click(`${jumps}[1]`);
+        await expect(`${file}: second node restored, not first match`, `${nodes}[1]?.dataset.bmActive==='true' && text(${nodes}[1]).includes('22')`);
+        await key('F2'); await expect(`${file}: only one of the pair is removed`, `${jumps}.length===1`);
+        await click(`${jumps}[0]`); await expect(`${file}: surviving bookmark is the first`, `${nodes}[0]?.dataset.bmActive==='true'`);
+        await ctrl('w'); await wait(`!id('viewer-document-bar')`);
+      }
+    },
+  },
+  {
+    name:'bookmark-lazy-tree', checks:['BM-01:2'],
+    async run({open,hit,wait,read,key,expect,ctrl,click},app) {
+      await writeFile(join(app.dir,'large-tree.json'), '{\n"branch":{"inner":{"target":"hello"}},\n"pad":"'+'p'.repeat(5*1024*1024)+'"}');
+      const enter = async () => {
+        await open('large-tree.json'); await wait(`visible(id('status-encoding-select'))`);
+        if (await read(`id('text-mode-source-btn').ariaPressed==='true'`)) await hit('json-tree-toggle-btn');
+        await wait(`visible(id('lazy-json-node-$.branch'))`);
+      };
+      const pick = path => click(`q('span',id('lazy-json-node-$.${path}'))`);
+      await enter(); await pick('branch'); await pick('branch.inner');
+      await pick('branch.inner.target'); await key('F2'); await wait(`visible(id('bookmark-jump-1'))`);
+      await ctrl('w'); await wait(`!id('viewer-document-bar')`); await enter(); await hit('bookmark-jump-1');
+      await expect('unmounted JSON ancestors restored from byte intervals', `id('lazy-json-node-$.branch.inner.target')?.dataset.bmActive==='true'`);
+    },
+  },
+  {
+    name: 'bookmark-structured', checks: ['BM-01:1','BM-01:2'],
+    async run({open, expect, wait, hit, key, click, ctrl, read, type}, app) {
+      const table = 'id,value\n1,"first\nrecord"\n2,second\n3,third\n';
+      const cases = [
+        ['story.txt','Chapter 1\n\nFirst paragraph\n\nSecond paragraph','prose-reader-view','prose-reader-toggle-btn',2,4],
+        ['demo.csv',table,'csv-table-view',null,1,3],
+        ['demo.tsv',table.replaceAll(',', '\t'),'csv-table-view',null,1,3],
+        ['tree.json','{\n  "dup":"first",\n  "dup":"second"\n}','json-tree-view','json-tree-toggle-btn',1,2],
+        ['settings.ini','[demo]\nalpha=one\nbeta=two','config-structured-view','config-view-toggle-btn',1,2],
+        ['tags.xml','<root><!-- <item/> -->\n<item>one</item>\n<item>two</item>\n</root>','xml-tree-view','xml-tree-toggle-btn',1,2],
+        ['.gitignore','# Test\n*.aaa\n!keep.aaa','ignore-rules-view','ignore-rules-toggle-btn',1,2],
+      ];
+      for (const [file, body, view, toggle, a, b] of cases) {
+        const row = n => `q('[data-bm-line="${n}"]',id('${view}'))`;
+        const target = n => toggle ? row(n) : `id('csv-cell-${n}-0')`;
+        const active = n => `visible(id('${view}')) && ${row(n)}?.dataset.bmActive==='true'`;
+        const enter = async () => {
+          await open(file); await wait(`visible(id('text-mode-source-btn'))`);
+          if (file === '.gitignore') await wait(`visible(id('ignore-rules-view'))`);
+          if (await read(`id('text-mode-source-btn').ariaPressed==='true'`)) await click(toggle ? `id('${toggle}')` : `id('text-mode-source-btn').nextElementSibling`);
+          await wait(`visible(${target(a)})`,`${file} rendering original row ${a}`);
+        };
+        await writeFile(join(app.dir,file),body);
+        await enter();
+        await click(target(a)); await key('F2'); await wait(`visible(id('bookmark-jump-${a}'))`);
+        await click(target(b)); await key('F2');
+        await expect(`${file}: both original positions saved`, `visible(id('bookmark-jump-${a}')) && visible(id('bookmark-jump-${b}'))`);
+        await expect(`${file}: both anchors persisted`, `${stored}.then(rows=>rows.map(r=>r.anchor.line_hint).sort().join(',')==='${a},${b}')`);
+        await key('F2',10); await expect(`${file}: previous stays in reader`, active(a));
+        await key('F2',8); await expect(`${file}: next stays in reader`, active(b));
+        await key('F2'); await expect(`${file}: repeat removes only the second`, `!id('bookmark-jump-${b}') && visible(id('bookmark-jump-${a}'))`);
+        if (!toggle) { await hit('csv-th-0'); await hit('csv-th-0'); await wait(`q('tbody tr',id('csv-table-view'))?.dataset.bmLine==='4'`); }
+        if (file==='tags.xml') await click(`q('button',id('xml-node-root'))`);
+        await hit(`bookmark-jump-${a}`); await expect(`${file}: reader jumps to original row`, active(a));
+        if (!toggle) {
+          await hit('csv-filter-input'); await type('third'); await wait(`!id('csv-cell-1-0') && visible(id('csv-cell-4-0'))`);
+          await hit(`bookmark-jump-${a}`); await expect(`${file}: hidden record leaves filter intact`, `visible(id('bookmarks-notice')) && id('csv-filter-input').value==='third' && !id('csv-cell-1-0')`);
+        }
+        await ctrl('w'); await wait(`!id('viewer-document-bar')`);
+        await enter(); await hit(`bookmark-jump-${a}`); await expect(`${file}: survives reopen`, active(a));
+        await ctrl('w'); await wait(`!id('viewer-document-bar')`);
+      }
+    },
+  },
+  {
+    name: 'bookmark-unsupported-view', checks: ['BM-01:2'],
     async run({open, expect, wait, hit, key, click}, app) {
-      await writeFile(join(app.dir, 'guard.json'), '{\n  "first":1,\n  "second":2\n}');
-      await open('guard.json'); await wait(`visible(id('text-mode-source-btn'))`);
+      await writeFile(join(app.dir, 'guard.xml'), '<root>\n<first/>\n<second/>\n</root>');
+      await open('guard.xml'); await wait(`visible(id('text-mode-source-btn'))`);
       await hit('text-mode-source-btn'); await hit('log-line-1'); await key('F2');
       await expect('source bookmark is saved', `visible(id('bookmark-jump-1'))`);
       const writes = app.calls.get('doc_apply_bookmark_intent');
-      await hit('json-tree-toggle-btn'); await hit('json-expand-all-btn');
-      await click(`all('[data-testid^=json-row-]',id('json-tree-rows')).at(-1)`);
+      await hit('xml-tree-toggle-btn'); await hit('xml-submode-formatted');
+      await click(`id('xml-formatted-pre')`);
       await key('F2'); await key('F2',8);
-      await expect('unsupported representation keeps its reader and bookmark', `visible(id('json-tree-view')) && id('bookmark-jump-1')?.disabled && id('bookmarks-next-btn')?.disabled`);
+      await expect('unsupported representation keeps its reader and bookmark', `visible(id('xml-formatted-pre')) && id('bookmark-jump-1')?.disabled && id('bookmarks-next-btn')?.disabled`);
       if (writes!==app.calls.get('doc_apply_bookmark_intent')) throw Error('Unexpected hidden-source mutation');
       await hit('text-mode-source-btn'); await hit('bookmark-jump-1');
       await expect('same record is still reachable in source', `text(id('log-line-1')).includes('first')`);

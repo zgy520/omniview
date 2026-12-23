@@ -1627,3 +1627,8 @@ body {
     outline-offset: -1px;
   }
 }
+/* Temporary reading focus only. Persistent bookmarks always use source coordinates. */
+[data-bm-active="true"] {
+  outline: 2px solid var(--ov-accent);
+  outline-offset: -2px;
+}

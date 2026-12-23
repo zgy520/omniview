@@ -1043,10 +1043,51 @@ impl CsvIndex {
 
         let start = if let Some(order) = order {
             let total_sorted = order.len() as u64;
+            // `source_line` is a physical line, including continuations inside
+            // quoted records. Replay just its index block, then locate the
+            // corresponding RowRef in the already bounded sort permutation.
+            let mut requested = args.start;
+            if let Some(line) = args.source_line {
+                let block_idx = self.blocks.partition_point(|b| b.end.line <= line);
+                if let Some(block) = self.blocks.get(block_idx) {
+                    let span = block.end.byte - block.start.byte;
+                    if span <= CHUNK as u64 {
+                        let buf = read(block.start.byte, span as usize)?;
+                        if buf.len() != span as usize {
+                            return Err(AppError::internal("csv_changed"));
+                        }
+                        let mut target = None;
+                        Scanner::at(block.start).scan(
+                            &buf,
+                            block.end.byte == size,
+                            &self.syntax,
+                            |pos, end, _, _| {
+                                if pos.line <= line && line < end.line {
+                                    target = Some(RowRef {
+                                        block_idx: block_idx as u32,
+                                        record_in_block: (pos.record - block.start.record) as u16,
+                                    });
+                                }
+                            },
+                        );
+                        if let Some(target) = target {
+                            for (index, row) in order.iter().enumerate() {
+                                if index % 4096 == 0 {
+                                    check()?;
+                                }
+                                if *row == target {
+                                    requested = index as u64;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             let wanted = if total_sorted == 0 {
                 0
             } else {
-                args.start.min(total_sorted - 1)
+                requested.min(total_sorted - 1)
             };
             let take_end = ((wanted as usize).saturating_add(count)).min(order.len());
             let slice = &order[(wanted as usize).min(take_end)..take_end];

@@ -74,6 +74,22 @@ describe('CSV window hook: sorts and statistics computed in the background', () 
     return { spy, hook, onSortedToTop };
   }
 
+  it('ignores a late bookmark window after the reader scrolls elsewhere', async () => {
+    let release!: (value: Page) => void;
+    const delayed = new Promise<Page>(resolve => { release = resolve; });
+    const {hook, spy} = mountHook(args => page({start: args.start}));
+    await waitFor(() => expect(hook.result.current.page?.start).toBe(0));
+    spy.mockReturnValueOnce(delayed);
+    let located!: Promise<number | false>;
+    act(() => { located = hook.result.current.locate(900, () => true); });
+    await waitFor(() => expect(spy.mock.calls.at(-1)?.[1].source_line).toBe(900));
+    act(() => hook.result.current.setStart(300));
+    await waitFor(() => expect(hook.result.current.page?.start).toBe(300));
+    await act(async () => { release(page({start: 900, rows: [row(900, ['target'])]})); });
+    expect(await located).toBe(false);
+    expect(hook.result.current.page?.start).toBe(300);
+  });
+
   it('keeps asking while a sort is pending and shows it from the first row once it arrives', async () => {
     let sorted = false;
     const { spy, hook, onSortedToTop } = mountHook((args) => {

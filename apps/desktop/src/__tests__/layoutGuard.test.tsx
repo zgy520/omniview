@@ -392,6 +392,8 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     // already shows LONG_VALUE in its one-line preview, i.e. before the default depth-2
     // expansion (applied in an effect after the first render) has produced these rows.
     const longValueCell = await screen.findByTestId(`json-value-$[0].${LONG_KEY}`);
+    fireEvent.click(longValueCell);
+    expect(longValueCell.closest('[data-bm-line]')).toHaveAttribute('data-bm-active', 'true');
     expect(screen.getByTestId('text-rich-stage')).toContainElement(tree);
     // Within the limit: shown in full. Beyond it: cut, with a size badge.
     expect(longValueCell.textContent).toBe(`"${LONG_VALUE}"`);
@@ -463,6 +465,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     fireEvent.click(await screen.findByTestId('json-tree-toggle-btn'));
     expect(await screen.findByTestId('large-json-tree-view')).toBeInTheDocument();
     fireEvent.click(screen.getByTestId(`lazy-json-node-$.${LONG_KEY}`));
+    expect(screen.getByTestId(`lazy-json-node-$.${LONG_KEY}`)).toHaveAttribute('data-bm-active', 'true');
     expect(screen.getByTestId('large-json-selected-path')).toHaveTextContent(LONG_KEY);
     // Single-line rows: full value within the limit, cut + size badge beyond it.
     // (A key that is not an identifier is addressed with bracket notation.)
@@ -865,6 +868,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       fireEvent.click(screen.getByRole('button', { name: 'Table View' }));
       expect(await screen.findByTestId('csv-table-view')).toBeInTheDocument();
       fireEvent.click(await screen.findByTestId('csv-cell-1-1'));
+      expect(screen.getByTestId('csv-cell-1-1').closest('tr')).toHaveAttribute('data-bm-active', 'true');
       expect(screen.getByTestId('csv-cell-full-value')).toHaveTextContent(LONG_VALUE);
       // A long selected value must truncate inside the visible toolbar instead of widening the table.
       expect(screen.getByTestId('csv-toolbar').style.width).toBe('900px');
@@ -957,12 +961,16 @@ describe('layout guard: viewers keep over-long real-world content inside the win
   });
 
   it('config, XML, prose and ignore-rule views with unbreakable keys, values, paths and words', async () => {
-    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([{id:'cfg', title:LONG_KEY, preview:LONG_ID,
+      created_at:1, stale:false, anchor:{kind:'text_byte_range',line_hint:2,start_byte:10,end_byte:12}}]);
 
     mockTextDocument([`[${LONG_KEY}]`, `${LONG_KEY} = "${LONG_VALUE}"`, `api_token = "${LONG_ID}"`]);
     const cfg = await renderWithI18n(<TextViewer tab={textTab(506, 'settings.toml', 'toml')} />);
     fireEvent.click(await screen.findByTestId('config-view-toggle-btn'));
     expect(await screen.findByTestId('config-structured-view')).toHaveTextContent(LONG_KEY);
+    fireEvent.click(await screen.findByTestId('bookmark-jump-2'));
+    await waitFor(() => expect(screen.getByTestId('cfg-entry-2')).toHaveAttribute('data-bm-active', 'true'));
+    expect(screen.getByTestId('log-bookmarks-panel')).not.toHaveTextContent(LONG_ID);
     assertNoLayoutViolations();
     cfg.unmount();
 
@@ -975,6 +983,8 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     await waitFor(() => {
       expect(document.body.textContent).toContain(LONG_ID);
     });
+    fireEvent.click(await screen.findByTestId('xml-node-item'));
+    expect(screen.getByTestId('xml-node-item')).toHaveAttribute('data-bm-active', 'true');
     assertNoLayoutViolations();
     xml.unmount();
 
@@ -990,12 +1000,16 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     await waitFor(() => {
       expect(document.body.textContent).toContain('Footnote');
     });
+    fireEvent.click(await screen.findByTestId('bookmark-jump-2'));
+    await waitFor(() => expect(prose.container.querySelector('[data-bm-active]')).toHaveTextContent(LONG_ID));
     assertNoLayoutViolations();
     prose.unmount();
 
     mockTextDocument([`# ${LONG_WORDS}`, `/${LONG_ID}/`, `!${LONG_KEY}/keep.txt`, `${LONG_KEY}/`]);
     await renderWithI18n(<TextViewer tab={textTab(509, '.gitignore', 'gitignore')} />);
     expect(await screen.findByTestId('ignore-rules-view')).toBeInTheDocument();
+    fireEvent.click(await screen.findByTestId('bookmark-jump-2'));
+    await waitFor(() => expect(screen.getByTestId('ignore-rule-row-2')).toHaveAttribute('data-bm-active', 'true'));
     fireEvent.change(screen.getByTestId('ignore-tester-input'), {
       target: { value: `${LONG_KEY}/keep.txt` },
     });

@@ -190,6 +190,7 @@
     "placeholder_desc": "閱讀檢視區內永遠零廣告，升級 Pro 後可徹底隱藏此卡片"
   },
   "bookmarks": {
+    "not_visible": "目前檢視無法定位此書籤，請檢查篩選條件或原文位置。",
     "title": "書籤", "add": "在此新增書籤", "remove": "刪除書籤", "clear": "清空",
     "confirm_clear": "確認清空？", "empty": "尚無書籤", "exists": "目前位置已有書籤"
   },

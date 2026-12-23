@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useStructuredSurface, type SourcePoint } from './structuredBookmarks';
 import { useTranslation } from 'react-i18next';
 import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 import {
@@ -171,6 +172,7 @@ export function JsonTreeView({
   const [embeddedExpandedPaths, setEmbeddedExpandedPaths] = useState<Set<string>>(() => new Set());
   const [pageLimits, setPageLimits] = useState<Record<string, number>>({});
   const [selectedPath, setSelectedPath] = useState<string>('$');
+  const [selectedNode, setSelectedNode] = useState<JsonAstNode | null>(null);
   const [copiedNotice, setCopiedNotice] = useState<string | null>(null);
   const [repairsOpen, setRepairsOpen] = useState(false);
   const [copyMenuOpen, setCopyMenuOpen] = useState(false);
@@ -195,6 +197,7 @@ export function JsonTreeView({
     setEmbeddedExpandedPaths(new Set());
     setPageLimits({});
     setSelectedPath('$');
+    setSelectedNode(null);
     setHoveredContainerPath(null);
     setScrollTop(0);
     if (parsed && parsed.ok) {
@@ -539,6 +542,65 @@ export function JsonTreeView({
     return { visibleRows: out, filterTruncated };
   }, [parsed, isJsonPathMode, jsonPathResult, expandedPaths, embeddedExpandedPaths, pageLimits, filterNeedle]);
 
+  const rowHeight = Math.max(22, Math.round(fontSize * 1.65));
+  const keyboardTarget = useRef<{point: SourcePoint; top: number} | null>(null);
+  const [pending, setPending] = useState<{point: SourcePoint; current: () => boolean} | null>(null);
+  const isOriginal = (row: VisibleTreeRow) => !row.closingBrace && !row.isShowMore && !row.rowKey.startsWith('root:emb') &&
+    !(parsed?.ok && parsed.isJsonl && row.node === parsed.root);
+  const matches = (node: JsonAstNode, point: SourcePoint) => node.line - 1 === point.line &&
+    (point.column == null || node.col - 1 === point.column);
+  useStructuredSurface(!!parsed?.ok && !loading && !tooLarge && !tableScope, (point, current) => {
+    if (!parsed?.ok) return false;
+    keyboardTarget.current = null;
+    if (!visibleRows.some(r => isOriginal(r) && matches(r.node, point))) {
+      if (trimmedQuery) return false;
+      // Node coordinates distinguish duplicate keys even when display paths coincide.
+      // Only follow the child preceding this position at each level, in source order.
+      const paths = new Set(expandedPaths);
+      const limits = {...pageLimits};
+      const segments: JsonPathSegment[] = [];
+      let node = parsed.root;
+      while (!matches(node, point) || (parsed.isJsonl && node === parsed.root)) {
+        const path = formatJsonPath(segments);
+        const child = (i: number): JsonAstNode | undefined => node.entries?.[i]?.value ?? node.items?.[i];
+        let lo = 0, hi = node.entries?.length ?? node.items?.length ?? 0;
+        while (lo < hi) {
+          const mid = (lo + hi) >>> 1;
+          const value = child(mid)!;
+          if (value.line - 1 < point.line || (value.line - 1 === point.line && value.col - 1 <= (point.column ?? Infinity))) lo = mid + 1;
+          else hi = mid;
+        }
+        const next = child(lo - 1);
+        if (!next || lo > Math.max(5000, limits[path] ?? 0)) return false;
+        paths.add(path);
+        limits[path] = Math.max(limits[path] ?? INITIAL_PAGE_SIZE, lo);
+        segments.push(node.entries?.[lo - 1]?.key ?? lo - 1);
+        node = next;
+      }
+      setExpandedPaths(paths); setPageLimits(limits);
+    }
+    setPending({point, current});
+    return true;
+  }, {root: treeScrollRef, scope: trimmedQuery, selected: () => {
+    const target = keyboardTarget.current;
+    return target && treeScrollRef.current?.scrollTop === target.top ? target.point : null;
+  }});
+  useLayoutEffect(() => {
+    if (!pending) return;
+    setPending(null);
+    const el = treeScrollRef.current;
+    if (!el || !pending.current()) return;
+    const idx = visibleRows.findIndex(r => isOriginal(r) && matches(r.node, pending.point));
+    if (idx < 0) return;
+    const row = visibleRows[idx];
+    setSelectedPath(row.path); setSelectedNode(row.node);
+    if (visibleRows.length > 200) {
+      el.scrollTop = Math.max(0, idx * rowHeight - el.clientHeight / 2);
+      setScrollTop(el.scrollTop);
+    }
+  }, [pending, visibleRows, rowHeight]);
+  useEffect(() => { keyboardTarget.current = null; }, [parsed, trimmedQuery]);
+
   const handleCopy = (text: string, label: string) => {
     void navigator.clipboard?.writeText(text);
     setCopiedNotice(label);
@@ -622,14 +684,15 @@ export function JsonTreeView({
     );
   }
 
-  const rowHeight = Math.max(22, Math.round(fontSize * 1.65));
   const selectedRowIdx = Math.max(
     0,
-    visibleRows.findIndex((r) => r.path === selectedPath),
+    visibleRows.findIndex((r) => r.path === selectedPath && (!selectedNode || selectedNode === r.node)),
   );
   const selectedRow = visibleRows[selectedRowIdx] ?? visibleRows[0] ?? null;
 
   const ensureRowVisible = (idx: number) => {
+    const target = visibleRows[idx];
+    setSelectedNode(target?.node ?? null);
     const el = treeScrollRef.current;
     if (!el) return;
     const top = idx * rowHeight;
@@ -643,6 +706,8 @@ export function JsonTreeView({
       el.scrollTop = nextTop;
       setScrollTop(nextTop);
     }
+    keyboardTarget.current = target && isOriginal(target)
+      ? {point: {line: target.node.line - 1, column: target.node.col - 1}, top: el.scrollTop} : null;
   };
 
   const applyDepthLevel = (maxDepth: number) => {
@@ -1061,7 +1126,10 @@ export function JsonTreeView({
         ref={treeScrollRef}
         tabIndex={0}
         onKeyDown={handleTreeKeyDown}
-        onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+        onScroll={(e) => {
+          if (keyboardTarget.current?.top !== e.currentTarget.scrollTop) keyboardTarget.current = null;
+          setScrollTop(e.currentTarget.scrollTop);
+        }}
         className="ov-text-mono min-h-0 flex-1 overflow-auto p-2 outline-none"
         style={{ fontSize: `${fontSize}px`, lineHeight: `${rowHeight}px` }}
       >
@@ -1088,9 +1156,10 @@ export function JsonTreeView({
                 const isBracketActive = activeBracketPath === ownerPath;
                 return (
                   <div
-                    key={row.rowKey}
+                    key={`${row.rowKey}:${row.node.line}:${row.node.col}`}
                     data-testid={`json-close-${ownerPath}`}
-                    onClick={() => setSelectedPath(ownerPath)}
+                    data-bm-blocked="true"
+                    onClick={() => { setSelectedNode(row.node); setSelectedPath(ownerPath); }}
                     onMouseEnter={() => setHoveredContainerPath(ownerPath)}
                     onMouseLeave={() =>
                       setHoveredContainerPath((cur) => (cur === ownerPath ? null : cur))
@@ -1117,7 +1186,8 @@ export function JsonTreeView({
                 const { containerPath, remaining } = row.isShowMore;
                 return (
                   <div
-                    key={row.rowKey}
+                    key={`${row.rowKey}:${row.node.line}:${row.node.col}`}
+                    data-bm-blocked="true"
                     style={{
                       height: `${rowHeight}px`,
                       paddingInlineStart: `${row.depth * 16 + 20}px`,
@@ -1140,7 +1210,7 @@ export function JsonTreeView({
                 );
               }
 
-              const isSelected = row.path === selectedPath;
+              const isSelected = row.path === selectedPath && (!selectedNode || selectedNode === row.node);
               const isBracketActive =
                 row.isContainer && row.expanded && row.childCount > 0 && activeBracketPath === row.path;
               const hint = detectSemanticHint(row.node);
@@ -1160,9 +1230,14 @@ export function JsonTreeView({
 
               return (
                 <div
-                  key={row.rowKey}
+                  key={`${row.rowKey}:${row.node.line}:${row.node.col}`}
                   data-testid={`json-row-${row.path}`}
+                  data-bm-line={isOriginal(row) ? row.node.line - 1 : undefined}
+                  data-bm-column={isOriginal(row) ? row.node.col - 1 : undefined}
+                  data-bm-blocked={isOriginal(row) ? undefined : true}
                   onClick={() => {
+                    keyboardTarget.current = null;
+                    setSelectedNode(row.node);
                     setSelectedPath(row.path);
                     if (row.isContainer) toggleRowExpand(row);
                   }}
@@ -1177,6 +1252,7 @@ export function JsonTreeView({
                     }
                   }}
                   onContextMenu={(e) => {
+                    setSelectedNode(row.node);
                     e.preventDefault();
                     setSelectedPath(row.path);
                     setNodeMenu({ x: e.clientX, y: e.clientY, row });
