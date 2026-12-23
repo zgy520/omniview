@@ -480,7 +480,7 @@
 <a id="bookmark-pilot"></a>
 ### 书签能力样板 · Gate 1 方案确认单（2026-12-23）
 
-**状态：BM-A、BM-B 已实现；2026-12-23 用户授权的 BM-C 七种目标视图已接入，自测通过，待人工 QA。映射限制见下方实测；BM-D 待单独授权。** 设计见 [ADR-021](adr/021-viewer-capabilities-bookmark-pilot.md)，问题见 [BM-01～04](#bookmark-audit)。
+**状态：BM-A～D 已实现，书签功能自测通过，待人工 QA。BM-D 首屏耗时的性能差异待实机复核。** 设计见 [ADR-021](adr/021-viewer-capabilities-bookmark-pilot.md)，问题见 [BM-01～04](#bookmark-audit)。
 
 | 切片 / 前置 | 交付界限 | 判据 |
 | --- | --- | --- |
@@ -510,6 +510,12 @@
 - **实测**：[浏览器路径](../tests/e2e/suites/text.mjs) 对七类样本逐一验证两处 F2、真实引擎回读、双向步进、只取消第二枚、点击和重开回跳；另验 700 条数据的降序跨窗、多行续行、超限行零写入、筛选隐藏、XML 折叠、同一行重复键/标签（含中文、表情、UTF-16LE BOM 与容错 JSON 的原始字节核对）、第 321 个虚拟数组项及 5 MiB 懒树重开。与 Markdown 普通/分段、双窗口、PDF 双栏、JSON 深搜共 11 条，两轮 **22/22**。浏览器命中测试等待列统计布局稳定后执行；未放宽可见范围断言。Windows 原生焦点与实际滚动体验待[人工 QA](manual-qa.md#bm-c-qa)。
 - `cargo fmt --check`、工作区 Clippy `-D warnings`、类型检查、IPC 生成一致性（8+4 文件）、架构/七语检查及 Python 33 项通过。`pnpm --dir apps/desktop test --maxWorkers=2 --silent --reporter=basic` **131 文件 1,228 项通过**，含布局、延迟表格窗口、配置遮蔽、日志原文与摘录。Rust 工作区首轮并发时 PDF-04 合成等待 133.9749 ms 超过 60 ms，单项复测 23.761 ms；`RUST_TEST_THREADS=2` 重跑 `cargo test --workspace --quiet` **892 通过、25 既有默认忽略**，PDF 隔离套件通过，断言未改。
 - 共享 Release 仍在运行，复用共享 `target/` 缓存，独立验收目录 `target/bm-c-qa`。Windows x64 NSIS `release/bundle/nsis/OmniView_0.3.0_x64-setup.exe` **9,280,111 B（8.85 MiB）**，较 BM-B 增 10,613 B；EXE + PDFium 合计 LZMA 8.61 MiB。`python tests/scripts/check_fitness.py --target-dir target/bm-c-qa` 通过。保留程序、运行资源、词典和安装包，已清理独立输出的 PDB、`.d`、空 examples 和 NSIS 中间文件。未实测 Release WebView2 冷启动、空载 RSS 或滚动帧率差值。
+
+**BM-D 交付与实测（2026-12-23，书签基线 `75f2541`）**：EPUB 复用 `useDocumentBookmarks`，章节及选区提供 CFI，列表、原子添加、按 ID 删除和跨窗刷新复用 BM-A。旧 CFI 经解析并导航成功后按原 ID、原锚点与原备注条件迁移。主栏和对照栏分别定位，导航失败与保存失败分开提示。沿用 ADR-010 07/08/09/10/15，没有新增依赖、数据库或 IPC 契约。
+
+- 用户复核三项分别先写失败用例：跳转报保存失败、无法定位的对照栏引文带上主栏 CFI、对照栏二次读章后滚动位置 540 → 0。修复后原断言 **3/3 通过**，无位置引文只含摘录、书名和来源章节；未缓存目标章只读一次。最终相关 Vitest **5 文件 137 项通过**，Rust EPUB 97 项、类型和七语架构检查通过。
+- Windows 无头浏览器与真实引擎/SQLite：15 条跨格式路径各通过两次（第二轮因命令时间预算拆分续跑）。覆盖 EPUB 选区、旧 CFI 原 ID 和备注重启保留、迟到列表与跳转、删除失败后重试、对照栏与独立窗口同步、卸载后窗口聚焦无书签读取。
+- BM-C / BM-D 前端包同机同书交替 10 对：打开应答至 EPUB 首个内容帧 P50 **109.3 / 114.8 ms**，P95 **123.4 / 169.2 ms**；P95 增幅超过 10%，待实机复核。隔离无头浏览器进程树工作集 P50：首页 618.72 / 617.68 MiB，开书 652.44 / 641.88 MiB；不是 Release WebView2 或主进程空载 RSS。Windows x64 NSIS 验收包位于 `target/bm-d-qa/release/bundle/nsis/OmniView_0.3.0_x64-setup.exe`。按用户指示未跑安装包体积检查；[人工验收清单](manual-qa.md#bm-d-qa)。
 
 ### QA-06 · Windows x64 Release 体积复测（2026-12-20，自测通过，待人工 QA）
 

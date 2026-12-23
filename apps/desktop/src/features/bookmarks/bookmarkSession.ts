@@ -116,6 +116,9 @@ export class BookmarkSession {
       if (!this.live) return;
       if (result.kind === 'added' && position) {
         this.rows = [...this.rows.filter(b => b.id !== result.id), { ...position, id: result.id, created_at: 0, stale: false }];
+        // The atomic reply carries no hydrated excerpt or creation time. Refresh
+        // even when the native event arrived early (or has not arrived at all).
+        this.dirty = true;
       } else if (result.kind === 'removed' || (result.kind === 'absent' && intent.kind === 'remove')) {
         const id = result.kind === 'removed' ? result.id : intent.kind === 'remove' ? intent.id : null;
         this.rows = this.rows.filter(b => b.id !== id);

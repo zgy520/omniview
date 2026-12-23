@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { actions } from '../support/actions.mjs';
+import { samples } from './desktop.mjs';
 
 // Two independent page instances share the Rust document engine and a desktop
 // WindowRegistry. Native window creation, OS focus and event routing are simulated.
@@ -90,6 +91,35 @@ windows.push({ name: 'bookmark-two-windows', handoffMode: 'success', checks: ['B
     await child.expect('the original id receives the other window note', `text(id('bookmark-note-text-1'))==='two windows'`);
     await main.hit('bookmark-toggle-1');
     await child.expect('the other window observes the tombstone', `!id('bookmark-jump-1')`);
+    main.steps.push(...child.steps.map(step=>`child: ${step}`));
+  },
+});
+
+windows.push({name:'epub-bookmark-two-windows', handoffMode:'success', checks:['BM-02+BM-04:2'],
+  async run(main, app) {
+    samples(app, 'book');
+    await main.open('standard.epub'); await main.wait(`frameText().includes('multi-chapter EPUB fixture')`);
+    await main.right(`tab('standard.epub')`); await main.hit('ctx-duplicate-split-btn');
+    await main.wait(`all('[data-testid=epub-current-chapter]').length===2`);
+    await main.right(`all('[role=tab]').at(-1)`); await main.hit('ctx-detach-tab-btn');
+    for (let i=0; !app.handoff.includes('host:delivered'); i++) {
+      if (i>400 || app.issues.length) throw Error('EPUB handoff failed'); await sleep(50);
+    }
+    const child = actions(app.child); await child.ready();
+    const entries = `all('li',id('epub-bookmarks-panel'))`;
+    for (const ui of [main,child]) {
+      await ui.wait(`frameText().includes('multi-chapter EPUB fixture') && all('[data-testid=epub-current-chapter]').length===1`);
+      if (!await ui.read(`visible(id('epub-toc-sidebar'))`)) await ui.hit('epub-toc-toggle-btn');
+      await ui.hit('epub-sidebar-tab-bookmarks');
+    }
+    await child.hit('epub-sidebar-tab-toc'); await child.click(`find('nav button','Chapter 2: Performance')`);
+    await child.wait(`frameText().includes('Paragraph 23: Pagination')`); await child.hit('epub-sidebar-tab-bookmarks');
+    await child.hit('epub-add-bookmark-btn');
+    await main.expect('other window observes addition without moving the first chapter',
+      `${entries}.length===1 && text(${entries}[0]).includes('Performance') && frameText().includes('multi-chapter EPUB fixture')`);
+    await main.click(`q('button:last-child',${entries}[0])`);
+    await child.expect('remote deletion preserves the second reading position',
+      `${entries}.length===0 && frameText().includes('Paragraph 23: Pagination')`);
     main.steps.push(...child.steps.map(step=>`child: ${step}`));
   },
 });

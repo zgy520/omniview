@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { rewriteEpubResourceUrls } from '../../services/engineClient';
 import type { ThemeId } from '../../store/appStore';
@@ -10,6 +10,7 @@ import type {
   EpubMeasureWidth,
   EpubParagraphIndent,
   EpubParagraphSpacing,
+  EpubResolvedLocation,
   EpubStyleMode,
   EpubTextAlign,
 } from '../../types/epub';
@@ -18,11 +19,20 @@ import { applyEpubThemeContrastGuard } from './epubContrast';
 import { isElementNode } from './epubDom';
 import { formatInteger } from './epubFormat';
 import { EpubFrame } from './EpubFrame';
-import { computeFontStack, computeMeasureMaxWidth, epubReaderTextAttrs } from './epubPagination';
+import { captureVisibleAnchor, computeFontStack, computeMeasureMaxWidth, epubReaderTextAttrs, locateCharRangeInBlock } from './epubPagination';
+import type { EpubMarkLocation } from './useEpubBookmarks';
+import type { EpubContentHandlers } from './useEpubContentInteractions';
 import { wrapEpubChapterHtml } from './epubRoot';
 import { resolveBookLayout } from './epubWritingMode';
 
+export interface SplitBookmarkSurface {
+  capture(): EpubMarkLocation | null;
+  reveal(loc: EpubResolvedLocation, valid: () => boolean): Promise<boolean>;
+}
 export interface EpubSplitPaneProps {
+  bookmarkRef?: RefObject<SplitBookmarkSurface | null>;
+  onInteract?: () => void;
+  selectionHandlers?: Pick<EpubContentHandlers, 'onContextMenu' | 'onKeyDown'>;
   docId: number;
   book: EpubBookInfo;
   splitSpineIndex: number;
@@ -51,6 +61,7 @@ export interface EpubSplitPaneProps {
 }
 
 export function EpubSplitPane({
+  bookmarkRef, onInteract, selectionHandlers,
   docId,
   book,
   splitSpineIndex,
@@ -86,7 +97,38 @@ export function EpubSplitPane({
   // chapter DOM wait for the frame document.
   const [frameDoc, setFrameDoc] = useState<Document | null>(null);
 
+  const landing = useRef<{loc:EpubResolvedLocation; valid:() => boolean; finish:(ok:boolean) => void} | null>(null);
+  const [landingSeq, markLanding] = useState(0);
+  useLayoutEffect(() => () => { landing.current?.finish(false); landing.current = null; }, []);
+  useLayoutEffect(() => {
+    if (!bookmarkRef) return;
+    bookmarkRef.current = {
+      capture() {
+        const article = articleRef.current, stage = stageRef.current;
+        if (!article || !stage || splitChapter?.spine_index !== splitSpineIndex) return null;
+        return {article, spineIndex:splitSpineIndex, chapterTitle:splitChapter.title,
+          ...captureVisibleAnchor(stage, article, 'horizontal', false, 0)};
+      },
+      async reveal(loc, valid) {
+        const chapter = loc.spine_index === splitChapter?.spine_index ? splitChapter : await loadChapterForSplit(loc.spine_index);
+        if (!valid()) return false;
+        if (!chapter) throw Error('bookmark_chapter_unavailable');
+        return new Promise(resolve => {
+          landing.current?.finish(false);
+          landing.current = {loc, valid, finish:resolve};
+          setSplitChapter(chapter);
+          onChangeSplitLocation(loc.spine_index, loc.fragment ?? null);
+          markLanding(n => n + 1);
+        });
+      },
+    };
+    return () => { bookmarkRef.current = null; };
+  }, [bookmarkRef, splitChapter, splitSpineIndex, loadChapterForSplit, onChangeSplitLocation]);
+
   useEffect(() => {
+    // reveal already obtained this chapter before changing the controlled index.
+    // Reading again can replace an uncacheable chapter after its landing was consumed.
+    if (splitChapter?.spine_index === splitSpineIndex) { setLoading(false); return; }
     let cancelled = false;
     setLoading(true);
     void loadChapterForSplit(splitSpineIndex)
@@ -99,7 +141,7 @@ export function EpubSplitPane({
     return () => {
       cancelled = true;
     };
-  }, [splitSpineIndex, loadChapterForSplit]);
+  }, [splitSpineIndex, splitChapter?.spine_index, loadChapterForSplit]);
 
   const processedHtml = useMemo(() => {
     if (!splitChapter) return '';
@@ -121,6 +163,19 @@ export function EpubSplitPane({
     const stage = stageRef.current;
     const article = articleRef.current;
     if (!stage || !article || !splitChapter) return;
+    const target = landing.current;
+    if (target) {
+      landing.current = null;
+      const {loc, valid, finish} = target;
+      if (!valid() || loc.spine_index !== splitChapter.spine_index) { finish(false); return; }
+      const block = article.querySelector<HTMLElement>(`[data-ov-block="${loc.block_index}"]`) ??
+        (loc.fragment ? article.ownerDocument.getElementById(loc.fragment) : null);
+      if (!block && loc.block_index !== 0) { finish(false); return; }
+      const rect = block && loc.char_offset ? locateCharRangeInBlock(block, loc.char_offset)?.getBoundingClientRect?.() : null;
+      stage.scrollTop = block ? stage.scrollTop + (rect ?? block.getBoundingClientRect()).top - stage.getBoundingClientRect().top : 0;
+      finish(true);
+      return;
+    }
     if (splitFragment) {
       const target = article.querySelector<HTMLElement>(`[id="${CSS.escape(splitFragment)}"]`);
       if (target) {
@@ -129,7 +184,7 @@ export function EpubSplitPane({
       }
     }
     stage.scrollTop = 0;
-  }, [splitChapter, splitFragment, frameDoc]);
+  }, [splitChapter, splitFragment, frameDoc, landingSeq]);
 
   const chapterTitles = useMemo(() => {
     const map = new Map<number, string>();
@@ -152,6 +207,7 @@ export function EpubSplitPane({
   return (
     <section
       data-testid="epub-split-pane"
+      onPointerDownCapture={onInteract} onFocusCapture={onInteract} onWheelCapture={onInteract}
       aria-label={t('epub_viewer.split_toggle')}
       className="flex min-h-0 min-w-0 flex-1 flex-col border-s border-[var(--ov-border-subtle)] bg-[var(--ov-surface)]"
     >
@@ -255,6 +311,9 @@ export function EpubSplitPane({
             <article
               ref={articleRef}
               data-testid="epub-split-article"
+              data-epub-spine={splitChapter.spine_index}
+              data-epub-title={splitChapter.title}
+              {...selectionHandlers}
               lang={book.language || undefined}
               data-ov-dir={contentDir}
               {...epubReaderTextAttrs({

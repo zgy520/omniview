@@ -28,8 +28,11 @@ import { findPopupFootnoteContainer } from './epubFootnotes';
 import type { EpubLightboxMedia } from './EpubImageLightbox';
 import type { EpubSelectionMenuState } from './EpubSelectionMenu';
 import type { EpubFootnotesApi } from './useEpubFootnotes';
+import type { EpubMarkLocation } from './useEpubBookmarks';
+import type { BookmarkPosition } from '../../viewers/bookmarkCapability';
 
 interface EpubContentInteractionsOptions {
+  captureBookmark: (loc: EpubMarkLocation, excerpt: string) => BookmarkPosition | null;
   docId: number;
   book: EpubBookInfo | null;
   chapter: EpubChapterContent | null;
@@ -51,6 +54,7 @@ interface EpubContentInteractionsOptions {
 
 /** Clicks, hovers and context menus inside the chapter: links, notes, images, selections. */
 export function useEpubContentInteractions({
+  captureBookmark,
   docId,
   book,
   chapter,
@@ -270,15 +274,16 @@ export function useEpubContentInteractions({
     }
   }
 
-  function openSelectionMenuFromSelection(coords?: { x: number; y: number }): boolean {
-    const article = contentRef.current;
+  function openSelectionMenuFromSelection(article: HTMLElement, coords?: { x: number; y: number }): boolean {
     // The chapter has its own document (book frame), hence its own selection.
     const sel = article ? ownerDocumentOf(article).getSelection() : null;
     if (!article || !sel || sel.isCollapsed) return false;
     const selectedText = sel.toString().trim();
     if (!selectedText) return false;
-    if (!article.contains(sel.anchorNode)) return false;
+    if (!article.contains(sel.anchorNode) || !article.contains(sel.focusNode)) return false;
     const range = sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
+    const start = range?.startContainer;
+    const block = (start?.nodeType === 1 ? start as Element : start?.parentElement)?.closest('[data-ov-block]');
     const { blockIndex: blk, charOffset } = range
       ? resolveSelectionBlockAndOffset(article, range)
       : { blockIndex, charOffset: 0 };
@@ -297,6 +302,9 @@ export function useEpubContentInteractions({
     // The menu is drawn by the app, over the frame.
     const point = toTopClientPoint(article, clientX, clientY);
     setSelectionMenu({
+      bookmark: block && article.contains(block) ? captureBookmark({article, spineIndex: Number(article.dataset.epubSpine ?? spineIndex),
+        chapterTitle: article.dataset.epubTitle ?? chapter?.title, blockIndex: blk, charOffset}, selectedText) : null,
+      chapterTitle: article.dataset.epubTitle ?? chapter?.title,
       x: point.x,
       y: point.y,
       text: selectedText,
@@ -307,14 +315,14 @@ export function useEpubContentInteractions({
   }
 
   function handleContentContextMenu(e: MouseEvent<HTMLElement>) {
-    if (!openSelectionMenuFromSelection({ x: e.clientX, y: e.clientY })) return;
+    if (!openSelectionMenuFromSelection(e.currentTarget, { x: e.clientX, y: e.clientY })) return;
     e.preventDefault();
     e.stopPropagation();
   }
 
   function handleContentKeyDown(e: KeyboardEvent<HTMLElement>) {
     if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
-      if (openSelectionMenuFromSelection()) {
+      if (openSelectionMenuFromSelection(e.currentTarget)) {
         e.preventDefault();
         e.stopPropagation();
       }

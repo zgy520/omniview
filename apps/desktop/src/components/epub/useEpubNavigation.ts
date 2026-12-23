@@ -23,6 +23,7 @@ import {
   registerDocumentKeyHandler,
 } from '../../utils/shortcut';
 import { emitZoomFeedback } from '../../utils/viewportFitRegistry';
+import { isAddBookmarkShortcut } from '../../viewers/bookmarkCapability';
 import { isElementNode, ownerDocumentOf } from './epubDom';
 import type { FxlSpreadSlot } from './epubFxlSpread';
 import {
@@ -53,7 +54,7 @@ interface EpubNavigationOptions {
   onFindStep?: (delta: -1 | 1) => void;
   onPrint?: () => void;
   onToggleProperties?: () => void;
-  onAddBookmark?: () => void;
+  onAddBookmark?: () => boolean;
 }
 
 /**
@@ -501,9 +502,8 @@ export function useEpubNavigation({
       if (ctx.isEditable) {
         return false;
       }
-      if (ctx.mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'd') {
+      if (isAddBookmarkShortcut(e, ctx.mod) && actionsRef.current.onAddBookmark?.()) {
         e.preventDefault();
-        actionsRef.current.onAddBookmark?.();
         return true;
       }
       if (isZoomInShortcut(e)) {
@@ -861,6 +861,7 @@ export function useEpubNavigation({
 
   return {
     history,
+    currentNavLocation,
     pushCurrentNavLocation,
     navigateWithHistory,
     seekToChapterRatio,

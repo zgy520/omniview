@@ -140,8 +140,8 @@ it('refreshes PDF and EPUB bookmark consumers once and ignores obsolete lists', 
   const progress = createReadingProgress(42);
   const { result } = renderHook(() => {
     const pdf = usePdfBookmarks({...opened, viewer_kind:'pdf'}, [], true, 'main', 0, vi.fn(), vi.fn());
-    const epub = useEpubBookmarks({ docId: 42, progress, book: null, chapterTitle: undefined,
-      contentRef: { current: null }, setStaleAnchorToast: vi.fn(), navigateWithHistory: vi.fn() });
+    const epub = useEpubBookmarks({tab:{...opened, doc_id:42, viewer_kind:'epub'}, progress, spine:[], ready:true,
+      currentPosition:() => null, surface:'main', setStaleAnchorToast: vi.fn(), navigate:vi.fn(), navigationVersion:() => 1});
     return [pdf.items, epub.bookmarks];
   }, { wrapper: ({ children }) => <I18nextProvider i18n={i18n}>{children}</I18nextProvider> });
   await waitFor(() => expect(list).toHaveBeenCalledTimes(2));

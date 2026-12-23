@@ -1158,6 +1158,8 @@ describe('layout guard: viewers keep over-long real-world content inside the win
   });
 
   it('EPUB TOC, image EXIF sidebar and PDF outline with long titles', async () => {
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([{id:'epub-long', title:LONG_URI,
+      anchor:{kind:'epub_cfi',spine_index:0,cfi:'epubcfi(/6/2!/4/2)'}, preview:LONG_ID, stale:false, created_at:1}]);
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
     vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
       title: `${LONG_KEY} ${LONG_WORDS}`,
@@ -1211,7 +1213,9 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     fireEvent.click(screen.getByTestId('epub-toc-toggle-btn'));
     expect(await screen.findByTestId('epub-toc-sidebar')).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('epub-sidebar-tab-bookmarks'));
-    expect(await screen.findByTestId('epub-bookmarks-panel')).toBeInTheDocument();
+    const bookmarkPanel = await screen.findByTestId('epub-bookmarks-panel');
+    expect(await within(bookmarkPanel).findByText(LONG_URI)).toBeVisible();
+    expect(within(bookmarkPanel).getByText(LONG_ID)).toBeVisible();
     assertNoLayoutViolations();
     fireEvent.keyDown(window, { key: 'Enter', altKey: true });
     expect(await screen.findByTestId('epub-properties-modal')).toBeInTheDocument();

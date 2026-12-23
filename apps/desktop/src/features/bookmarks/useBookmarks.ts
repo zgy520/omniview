@@ -35,7 +35,7 @@ export function useBookmarks(binding: { docId: number; viewId: string; fileId: s
     return () => { close(); session.current = null; };
   }, [binding.docId, binding.fileId, binding.verified, binding.persistent]);
 
-  const dispatch = (kind: 'add' | 'toggle', explicit?: BookmarkPosition) => {
+  const dispatch = (kind: 'add' | 'toggle', explicit?: BookmarkPosition, committed?: (result: BookmarkOutcome) => void) => {
     const adapter = bookmarkCapability(binding.viewId);
     if (!adapter || !available || (kind === 'toggle' && adapter.action === 'add')) return;
     const epoch = surfaceEpoch.current;
@@ -48,7 +48,7 @@ export function useBookmarks(binding: { docId: number; viewId: string; fileId: s
       const focused = focusedView(state);
       return (!state.viewBindings[binding.docId] || (focused?.kind === 'document' && focused.docId === binding.docId)) &&
         epoch === surfaceEpoch.current && latest.current.binding.projection() === projection;
-    }, result => latest.current.onCommit?.(result));
+    }, result => { latest.current.onCommit?.(result); committed?.(result); });
   };
   const manage = (intent: BookmarkIntent) => {
     const epoch = surfaceEpoch.current;

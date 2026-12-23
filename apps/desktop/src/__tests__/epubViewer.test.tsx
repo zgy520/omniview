@@ -1,7 +1,10 @@
 import { act, fireEvent, render, waitFor, within } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
+import { createRef, useState } from 'react';
+import { EpubSplitPane, type SplitBookmarkSurface } from '../components/epub/EpubSplitPane';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { EpubViewer } from '../components/EpubViewer';
+import { mockBookmarkClient } from './support/bookmarkClient';
 import {
   computeFontStack,
   parseEpubFontFamily,
@@ -888,17 +891,7 @@ describe('EpubViewer component', () => {
       scanned_chapters: 2,
       cancelled: false,
     }));
-    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
-    vi.spyOn(engineClient, 'docUpsertBookmark').mockResolvedValue({
-      id: 'bm-1',
-      title: 'Chapter 2',
-      anchor: { kind: 'epub_cfi', spine_index: 1, cfi: 'epubcfi(/6/4!/4/0)' },
-      // The core returns only the excerpt; the bookmark title already names the chapter.
-      preview: 'Second chapter explains Quantum indexing.',
-      stale: false,
-      created_at: 1700000000,
-    });
-    vi.spyOn(engineClient, 'docDeleteBookmark').mockResolvedValue(true);
+    const write = mockBookmarkClient();
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
 
     render(
@@ -922,7 +915,11 @@ describe('EpubViewer component', () => {
     fireEvent.click(frameScreen.getByTestId('epub-toc-toggle-btn'));
     fireEvent.click(frameScreen.getByTestId('epub-sidebar-tab-bookmarks'));
     fireEvent.click(frameScreen.getByTestId('epub-add-bookmark-btn'));
-    expect(await frameScreen.findByText('Second chapter explains Quantum indexing.')).toBeInTheDocument();
+    const panel = frameScreen.getByTestId('epub-bookmarks-panel');
+    expect(await within(panel).findByText('Chapter 2')).toBeInTheDocument();
+    fireEvent.click(within(panel).getByRole('button', {name:/delete/i}));
+    await waitFor(() => expect(within(panel).queryByRole('listitem')).toBeNull());
+    expect(write.mock.calls.at(-1)?.[0].intent).toMatchObject({kind:'remove', id:'bm-test-1'});
 
     // Selection context menu -> Copy quote with citation (the chapter has its own document)
     const pNode = frameScreen.getByTestId('epub-chapter-article').querySelector('p')!;
@@ -3318,9 +3315,7 @@ describe('EpubViewer component', () => {
     fireEvent.click(frameScreen.getByTestId('epub-sidebar-tab-bookmarks'));
     const bmBtn = await frameScreen.findByText('Deleted Section');
     fireEvent.click(bmBtn);
-    await waitFor(() => {
-      expect(resolveSpy).toHaveBeenCalledWith(75, 'epubcfi(/6/200!/4/2)');
-    });
+    expect(resolveSpy).not.toHaveBeenCalledWith(75, 'epubcfi(/6/200!/4/2)');
     expect(frameScreen.getByTestId('epub-stale-anchor-toast')).toBeInTheDocument();
     expect(readSpy.mock.calls.length).toBe(callsBefore);
   });
@@ -4359,15 +4354,7 @@ describe('EpubViewer component', () => {
       prev_index: spineIndex > 0 ? spineIndex - 1 : null,
       next_index: spineIndex < 1 ? spineIndex + 1 : null,
     }));
-    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
-    const upsertSpy = vi.spyOn(engineClient, 'docUpsertBookmark').mockResolvedValue({
-      id: 'bm-r1d',
-      title: 'Chapter One',
-      anchor: { kind: 'epub_cfi', spine_index: 0, cfi: '/6/2!/4/2:0' },
-      created_at: 1,
-      preview: '',
-      stale: false,
-    });
+    const write = mockBookmarkClient();
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
 
     render(
@@ -4393,17 +4380,93 @@ describe('EpubViewer component', () => {
     // Ctrl+D saves a bookmark at the current EPUB position
     fireEvent.keyDown(window, { key: 'd', ctrlKey: true });
     await waitFor(() => {
-      expect(upsertSpy).toHaveBeenCalledWith(
-        90,
-        null,
-        expect.stringContaining('Chapter One'),
-        expect.objectContaining({ kind: 'epub_cfi', spine_index: 0 }),
-      );
+      expect(write).toHaveBeenCalledWith(expect.objectContaining({docId:90,
+        intent:{kind:'add', title:'Chapter One', anchor:expect.objectContaining({kind:'epub_cfi', spine_index:0})}}));
     });
 
     // Clicking promoted next-chapter loads Chapter Two directly
     fireEvent.click(nextChBtn);
     expect(await frameScreen.findByText('Second chapter body.')).toBeInTheDocument();
+  });
+
+  function bookmarkFixture() {
+    const titles = ['Main chapter', 'Comparison chapter'];
+    const book = epubBook({ title:'Two chapters', author:'QA', language:'en', page_progression:'ltr', spine_count:2,
+      spine:titles.map((_,index) => ({index,id:`ch${index}`,href:`${index}.xhtml`,media_type:'application/xhtml+xml'})),
+      toc:titles.map((title,spine_index) => ({title,spine_index,level:1,fragment:null,href:`${spine_index}.xhtml`})) });
+    const chapter = (index: number) => epubChapter({spine_index:index,title:titles[index],href:book.spine[index].href,
+      html:`<span>Unmapped excerpt ${index}</span><p data-ov-block="0">Start ${index}</p><p data-ov-block="1">Destination ${index}</p>`,
+      prev_index:index ? 0 : null, next_index:index ? null : 1});
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(book);
+    vi.spyOn(engineClient, 'epubReadChapter').mockImplementation(async (_, i) => chapter(i));
+    return {book, chapter};
+  }
+
+  it('BM-D reports a bookmark jump failure independently of saving', async () => {
+    bookmarkFixture();
+    const write = mockBookmarkClient([{id:'jump',title:'Saved destination', preview:null, stale:false, created_at:1,
+      anchor:{kind:'epub_cfi', spine_index:1,cfi:'epubcfi(/6/4!/4/2)'}}]);
+    vi.spyOn(engineClient, 'epubResolveCfi').mockRejectedValue(new Error('read failed'));
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    render(<I18nextProvider i18n={i18n}><EpubViewer tab={baseEpubTab}/></I18nextProvider>);
+    await frameScreen.findByText('Start 0');
+    fireEvent.click(frameScreen.getByTestId('epub-toc-toggle-btn'));
+    fireEvent.click(frameScreen.getByTestId('epub-sidebar-tab-bookmarks'));
+    fireEvent.click(await frameScreen.findByText('Saved destination'));
+    const toast = await frameScreen.findByTestId('epub-bookmark-toast');
+    expect(toast).toHaveTextContent('Could not jump to this bookmark');
+    expect(toast).not.toHaveTextContent('Failed to save bookmark');
+    expect(write).not.toHaveBeenCalled();
+    expect(frameScreen.getByText('Start 0')).toBeVisible();
+  });
+
+  it('BM-D copies an unlocated comparison excerpt without inventing a main-pane CFI', async () => {
+    bookmarkFixture(); mockBookmarkClient();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {value:{writeText}, configurable:true});
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    render(<I18nextProvider i18n={i18n}><EpubViewer tab={{...baseEpubTab,view_state:{splitSpineIndex:1}}}/></I18nextProvider>);
+    const span = await frameScreen.findByText('Unmapped excerpt 1');
+    const range = span.ownerDocument.createRange(); range.selectNodeContents(span);
+    const selection = span.ownerDocument.getSelection()!;
+    selection.removeAllRanges(); selection.addRange(range);
+    fireEvent.contextMenu(span, {clientX:30, clientY:32});
+    expect(await frameScreen.findByTestId('epub-ctx-bookmark')).toBeDisabled();
+    fireEvent.click(frameScreen.getByTestId('epub-ctx-copy-citation'));
+    expect(writeText).toHaveBeenCalledWith('“Unmapped excerpt 1” — Two chapters (Comparison chapter)');
+  });
+
+  it('BM-D keeps an uncached split chapter at the target after every load settles', async () => {
+    const {book, chapter} = bookmarkFixture();
+    const surface = createRef<SplitBookmarkSurface>();
+    let release!: () => void;
+    const late = new Promise<void>(r => { release = r; });
+    let destinationReads = 0;
+    // Uncacheable chapters return a fresh object on every read. Hold any redundant
+    // request until the reader has visibly reached the requested block.
+    const read = async (i: number) => { if (i === 1 && ++destinationReads > 1) await late; return chapter(i); };
+    function Host() {
+      const [index, setIndex] = useState(0);
+      return <EpubSplitPane docId={20} book={book} splitSpineIndex={index} splitFragment={null} mainSpineIndex={0}
+        bookmarkRef={surface} theme="light" styleMode="publisher" fontSize={16} lineHeight={1.6} fontFamily="serif"
+        textAlign="auto" paragraphSpacing="normal" fontWeight="normal" loadChapterForSplit={read}
+        onChangeSplitLocation={setIndex} onSyncFromMain={vi.fn()} onJumpMainToSplit={vi.fn()} onClose={vi.fn()}/>;
+    }
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    render(<I18nextProvider i18n={i18n}><Host/></I18nextProvider>);
+    await frameScreen.findByText('Start 0');
+    const stage = frameScreen.getByTestId('epub-split-stage');
+    const proto = Object.getPrototypeOf(stage.ownerDocument.createElement('p')).constructor.prototype;
+    vi.spyOn(proto, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return new DOMRect(0, this.dataset.ovBlock === '1' ? 540 - stage.scrollTop : 0, 100, 20);
+    });
+    let result!: Promise<boolean>;
+    await act(async () => { result = surface.current!.reveal(epubLoc({spine_index:1, block_index:1}), () => true); });
+    expect(await result).toBe(true);
+    expect(stage.scrollTop).toBe(540);
+    await act(async () => { release(); await late; });
+    expect(stage.scrollTop).toBe(540);
+    expect(destinationReads).toBe(1);
   });
 
   it('W1: deduplicates repeated Ctrl+D bookmarks and surfaces save failures cleanly', async () => {
@@ -4447,19 +4510,8 @@ describe('EpubViewer component', () => {
       prev_index: null,
       next_index: null,
     });
-    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
-    const upsertSpy = vi
-      .spyOn(engineClient, 'docUpsertBookmark')
-      .mockRejectedValueOnce(new Error('disk full'))
-      .mockImplementationOnce(async (_docId, _id, title, anchor) => ({
-        id: 'bm-w1',
-        title,
-        anchor,
-        created_at: 2,
-        preview: '',
-        stale: false,
-      }));
+    const write = mockBookmarkClient().mockRejectedValueOnce(new Error('disk full'));
 
     render(
       <I18nextProvider i18n={i18n}>
@@ -4480,22 +4532,23 @@ describe('EpubViewer component', () => {
     expect(await frameScreen.findByTestId('epub-bookmark-toast')).toHaveTextContent(
       'Failed to save bookmark',
     );
-    expect(upsertSpy).toHaveBeenCalledTimes(1);
+    expect(write).toHaveBeenCalledTimes(1);
 
     // Retry Ctrl+D succeeds -> shows saved toast
     fireEvent.keyDown(window, { key: 'd', ctrlKey: true });
     await waitFor(() => {
-      expect(upsertSpy).toHaveBeenCalledTimes(2);
+      expect(write).toHaveBeenCalledTimes(2);
       expect(frameScreen.getByTestId('epub-bookmark-toast')).toHaveTextContent('Bookmark saved');
     });
 
-    // Pressing Ctrl+D again at the exact same location does not call upsert a 3rd time
+    // The atomic add is repeated, but the bookmark is neither deleted nor duplicated.
     fireEvent.keyDown(window, { key: 'd', ctrlKey: true });
     await waitFor(() => {
       expect(frameScreen.getByTestId('epub-bookmark-toast')).toHaveTextContent(
         'Bookmark already exists here',
       );
     });
-    expect(upsertSpy).toHaveBeenCalledTimes(2);
+    expect(write).toHaveBeenCalledTimes(3);
+    expect(await engineClient.docListBookmarks(91)).toHaveLength(1);
   });
 });

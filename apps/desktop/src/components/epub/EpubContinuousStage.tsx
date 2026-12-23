@@ -19,7 +19,7 @@ import {
   resolveActiveChapterFromOffsets,
 } from './epubContinuousWindow';
 import { wrapEpubChapterHtml } from './epubRoot';
-import { computeFontStack, computeMeasureMaxWidth, epubReaderTextAttrs } from './epubPagination';
+import { computeFontStack, computeMeasureMaxWidth, epubReaderTextAttrs, locateCharRangeInBlock } from './epubPagination';
 import type { EpubContentHandlers } from './useEpubContentInteractions';
 import type { EpubViewState } from './useEpubViewState';
 
@@ -28,6 +28,7 @@ export interface EpubContinuousLocate {
   spineIndex: number;
   ratio?: number | null;
   blockIndex?: number;
+  charOffset?: number;
   fragment?: string | null;
 }
 
@@ -271,7 +272,7 @@ function ContinuousBook({
     let offset = band.top;
     const article = articleRefs.current.get(target.spineIndex);
     let precise = false;
-    const needsArticle = Boolean(target.fragment) || (target.blockIndex ?? 0) > 0;
+    const needsArticle = Boolean(target.fragment) || (target.blockIndex ?? 0) > 0 || (target.charOffset ?? 0) > 0;
     if (article && needsArticle) {
       const el = target.fragment
         ? article.ownerDocument.getElementById(target.fragment)
@@ -279,7 +280,8 @@ function ContinuousBook({
       if (el) {
         const stageRect = stage.getBoundingClientRect();
         const frameTop = article.ownerDocument.defaultView?.frameElement?.getBoundingClientRect().top ?? 0;
-        offset = stage.scrollTop + frameTop + el.getBoundingClientRect().top - stageRect.top
+        const range = target.charOffset ? locateCharRangeInBlock(el, target.charOffset) : null;
+        offset = stage.scrollTop + frameTop + (range?.getBoundingClientRect?.() ?? el.getBoundingClientRect()).top - stageRect.top
           - Math.max(24, stage.clientHeight * 0.25);
         precise = true;
       }
@@ -431,6 +433,8 @@ function ContinuousBook({
                     }
                   }}
                   data-testid={`epub-continuous-article-${idx}`}
+                  data-epub-spine={idx}
+                  data-epub-title={ch.title}
                   lang={bookLanguage || undefined}
                   data-ov-dir={contentDir}
                   {...readerTextAttrs}

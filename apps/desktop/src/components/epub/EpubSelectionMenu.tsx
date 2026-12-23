@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { clampContextMenuPosition } from '../../utils/contextMenuPosition';
 import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 import { FileContextMenuActions, type ViewerFileContextActions } from '../FileContextMenuActions';
+import type { BookmarkPosition } from '../../viewers/bookmarkCapability';
 
 export interface EpubSelectionMenuState {
   x: number;
@@ -10,6 +11,8 @@ export interface EpubSelectionMenuState {
   text: string;
   blockIndex: number;
   charOffset: number;
+  bookmark?: BookmarkPosition | null;
+  chapterTitle?: string;
 }
 
 interface EpubSelectionMenuProps {
@@ -17,7 +20,7 @@ interface EpubSelectionMenuProps {
   onCopy: (text: string) => void;
   onCopyCitation: (menu: EpubSelectionMenuState) => void;
   onSearchSelection: (text: string) => void;
-  onAddBookmark: (menu: EpubSelectionMenuState) => void;
+  onAddBookmark?: (menu: EpubSelectionMenuState) => void;
   fileActions?: ViewerFileContextActions;
   onClose: () => void;
 }
@@ -137,8 +140,9 @@ export function EpubSelectionMenu({
         type="button"
         role="menuitem"
         data-testid="epub-ctx-bookmark"
+        disabled={!onAddBookmark}
         onClick={() => {
-          onAddBookmark(menu);
+          onAddBookmark?.(menu);
           onClose();
         }}
         className="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-start text-[var(--ov-popover-fg)] hover:bg-[var(--ov-popover-hover)]"

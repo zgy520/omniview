@@ -9,6 +9,97 @@ const second = { width: 240, height: 360, rgb: [224, 96, 48] };
 
 export const readers = [
   {
+    name:'epub-bookmark-races', checks:['BM-02+BM-04:1','BM-02+BM-04:3'],
+    async run({open, expect, hit, ctrl, click, read, wait},app) {
+      samples(app,'book');
+      // Delay delivery only: Rust and SQLite still execute each operation normally.
+      await read(`(() => {const api=window.__TAURI_INTERNALS__, invoke=api.invoke.bind(api);
+        window.qaSaved=()=>invoke('doc_list_bookmarks',{docId:window.qaDoc});
+        api.invoke=async(cmd,args)=>{const res=await invoke(cmd,args);
+          if(cmd==='doc_list_bookmarks'){window.qaDoc=args.docId;
+            if(!window.qaListSeen){window.qaListSeen=true; await new Promise(r=>window.qaReleaseList=r);}}
+          if(cmd==='doc_invoke' && args.action==='epub.resolve_cfi' && window.qaHold){window.qaHold=false; await new Promise(r=>window.qaReleaseJump=r);}
+          return res;};return true;})()`);
+      await open('standard.epub'); await wait(`frameText().includes('multi-chapter EPUB fixture') && !!window.qaReleaseList`);
+      await hit('epub-toc-toggle-btn'); await hit('epub-sidebar-tab-bookmarks'); await ctrl('d');
+      const entries = `all('li',id('epub-bookmarks-panel'))`;
+      await expect('add commits during initial list read',`${entries}.length===1 && qaSaved().then(r=>r.length===1)`);
+      await read(`(window.qaReleaseList(),true)`);
+      await hit('epub-sidebar-tab-toc'); await click(`find('nav button','Chapter 2: Performance')`);
+      await wait(`frameText().includes('Paragraph 23: Pagination')`); await hit('epub-sidebar-tab-bookmarks');
+      await expect('late empty reply does not erase the first bookmark',`${entries}.length===1 && qaSaved().then(r=>r.length===1)`);
+      await hit('epub-add-bookmark-btn'); await wait(`${entries}.length===2`);
+      await read(`(window.qaHold=true)`); await click(`q('button',${entries}[0])`); await wait(`!!window.qaReleaseJump`);
+      await click(`q('button',${entries}[1])`); await read(`(window.qaReleaseJump(),true)`);
+      await read(`new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))`);
+      await expect('late first jump cannot reclaim chapter from second', `frameText().includes('Paragraph 23: Pagination') && ${entries}.length===2`);
+      await ctrl('w'); await wait(`!id('viewer-document-bar')`);
+      const reads = app.calls.get('doc_list_bookmarks');
+      await read(`(window.dispatchEvent(new Event('focus')), true)`);
+      await read(`new Promise(r=>setTimeout(()=>r(true),120))`);
+      if (reads!==app.calls.get('doc_list_bookmarks')) throw Error('Closed reader kept a bookmark consumer');
+    },
+  },
+  {
+    name:'epub-bookmark-migration', checks:['BM-02+BM-04:1','BM-02+BM-04:3'],
+    async run({open, hit, click, expect, wait, read, ctrl, key, restart}, app) {
+      samples(app,'book');
+      const panel = `id('epub-bookmarks-panel')`;
+      const list = `all('li',${panel})`;
+      const doc = `Number(q('[data-testid^=open-tab-]').dataset.testid.slice(9))`;
+      const saved = `window.__TAURI_INTERNALS__.invoke('doc_list_bookmarks',{docId:${doc}})`;
+      const show = async () => {
+        await wait(`frameText().includes('multi-chapter EPUB fixture') || frameText().includes('Paragraph 23: Pagination')`);
+        if (!await read(`visible(id('epub-toc-sidebar'))`)) await hit('epub-toc-toggle-btn');
+        await hit('epub-sidebar-tab-bookmarks');
+      };
+      await open('standard.epub'); await show();
+      // Seed an actual old record, as left on disk by an earlier release.
+      const legacy = await read(`window.__TAURI_INTERNALS__.invoke('doc_upsert_bookmark',{docId:${doc},bookmarkId:null,title:'Old note',
+        anchor:{kind:'epub_cfi',spine_index:1,cfi:'epubcfi(/6/4!/4/1:4[;ov=1])'}})`);
+      await ctrl('w'); await wait(`!id('viewer-document-bar')`); await open('standard.epub'); await show();
+      await click(`find('button','Old note',${panel})`);
+      await expect('old CFI reaches the second chapter and upgrades the same SQLite row',
+        `frameText().includes('Paragraph 23: Pagination') && ${saved}.then(r=>r.length===1 && r[0].id===${JSON.stringify(legacy.id)} && r[0].title==='Old note' && !r[0].anchor.cfi.includes('ov=1'))`);
+      const upgraded = (await read(saved))[0];
+      // Native legacy calls are for fixture setup only; all user actions must use intents.
+      if (app.calls.get('doc_upsert_bookmark')!==1) throw Error('EPUB wrote through legacy upsert');
+      await restart('standard.epub'); await show();
+      await expect('migration and note survive engine restart', `${saved}.then(r=>r[0].anchor.cfi===${JSON.stringify(upgraded.anchor.cfi)} && r[0].title==='Old note')`);
+      const frame = `all('iframe').find(f=>f.contentDocument?.querySelector('[data-testid=epub-chapter-article]'))`;
+      await read(`(() => {const d=${frame}.contentDocument,p=q('p[data-ov-block]',d);const w=d.createTreeWalker(p,NodeFilter.SHOW_TEXT),n=w.nextNode();
+        const r=d.createRange();r.setStart(n,1);r.setEnd(n,Math.min(12,n.length));const sel=d.getSelection();sel.removeAllRanges();sel.addRange(r);
+        window.qaExcerpt=sel.toString().trim();p.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}));return true;})()`);
+      await hit('epub-ctx-bookmark');
+      await expect('selection contributes its excerpt and a second original CFI', `${list}.length===2 && ${saved}.then(r=>r.some(b=>b.id!==${JSON.stringify(legacy.id)} && b.title.includes(window.qaExcerpt) && b.anchor.cfi.includes(':1'))) `);
+      await read(`(() => {const api=window.__TAURI_INTERNALS__,invoke=api.invoke.bind(api);api.invoke=(cmd,args)=>{
+        if(cmd==='doc_apply_bookmark_intent' && args.intent.kind==='remove'){api.invoke=invoke;return Promise.reject({code:'INTERNAL_ERROR',params:{}})}return invoke(cmd,args)};return true;})()`);
+      const del = `q('button:last-child',find('li','Old note',${panel}))`;
+      await click(del); await expect('failed delete is visible and both records remain', `visible(id('epub-bookmark-toast')) && text(id('epub-bookmark-toast')).includes('Failed') && ${saved}.then(r=>r.length===2)`);
+      await click(del); await expect('retry removes only selected id', `${list}.length===1 && ${saved}.then(r=>r.length===1 && r[0].id!==${JSON.stringify(legacy.id)})`);
+    },
+  },
+  {
+    name:'epub-bookmark-panes', checks:['BM-02+BM-04:2'],
+    async run({open, hit, ctrl, type, key, expect, wait, read, click}, app) {
+      samples(app,'book'); await open('standard.epub'); await wait(`frameText().includes('multi-chapter EPUB fixture')`);
+      await ctrl('k'); await type('Split'); await key('Enter');
+      await hit('epub-split-next');
+      const split = `id('epub-split-frame')?.contentDocument?.body`;
+      await wait(`text(${split}).includes('Paragraph 23: Pagination')`);
+      await ctrl('d'); await hit('epub-toc-toggle-btn'); await hit('epub-sidebar-tab-bookmarks');
+      const list = `all('li',id('epub-bookmarks-panel'))`;
+      await expect('comparison chapter bookmarked',`${list}.length===1 && text(${list}[0]).includes('Performance')`);
+      await ctrl('k'); await type('Add bookmark here'); await key('Enter');
+      await expect('palette add preserves the comparison bookmark',`${list}.length===1 && text(id('epub-bookmark-toast')).includes('already exists')`);
+      await hit('epub-split-prev'); await wait(`text(${split}).includes('multi-chapter EPUB fixture')`);
+      await click(`q('button',${list}[0])`);
+      await expect('jump affects comparison only',`text(${split}).includes('Paragraph 23: Pagination') && !text(id('epub-current-chapter')).includes('Performance')`);
+      await hit('epub-split-close'); await hit('epub-add-bookmark-btn');
+      await expect('main chapter independent after closing comparison',`${list}.length===2`);
+    },
+  },
+  {
     name: 'pdf-bookmark-surfaces', checks: ['BM-03:1','BM-03:2'],
     async run({ open, hit, expect, click, read, ctrl, key, type, wait }) {
       const entries = `all('[data-testid^=pdf-bookmark-item-]')`;

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'r
 import { useTranslation } from 'react-i18next';
 import { engineClient, rewriteEpubResourceUrls } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
+import { addBookmarkCommand } from '../viewers/bookmarkCapability';
 import { formatResourceUriLocation } from '../utils/resourceUri';
 import { DISMISS_PRIORITY, registerDismissible } from '../utils/shortcut';
 import { registerViewportFitController } from '../utils/viewportFitRegistry';
@@ -26,7 +27,7 @@ import { EpubImageLightbox } from './epub/EpubImageLightbox';
 import { EpubPropertiesModal } from './epub/EpubPropertiesModal';
 import { EpubSearchBar } from './epub/EpubSearchBar';
 import { EpubSelectionMenu } from './epub/EpubSelectionMenu';
-import { EpubSplitPane } from './epub/EpubSplitPane';
+import { EpubSplitPane, type SplitBookmarkSurface } from './epub/EpubSplitPane';
 import { EpubTocSidebar } from './epub/EpubTocSidebar';
 import { EpubViewerMenu } from './epub/EpubViewerMenu';
 import { useEpubAutoScroll } from './epub/useEpubAutoScroll';
@@ -39,7 +40,7 @@ import {
   COLUMN_GAP,
   DEFAULT_EPUB_FONT_SIZE,
   computeBookProgressPercent,
-  formatStandardEpubCfi,
+  captureVisibleAnchor,
 } from './epub/epubPagination';
 import {
   computeLinearBookProgress,
@@ -186,7 +187,7 @@ export function EpubViewer({
     onFindStep?: (delta: -1 | 1) => void;
     onPrint?: () => void;
     onToggleProperties?: () => void;
-    onAddBookmark?: () => void;
+    onAddBookmark?: () => boolean;
   }>({});
 
   const nav = useEpubNavigation({
@@ -206,7 +207,7 @@ export function EpubViewer({
     onFindStep: (delta) => navActionsRef.current.onFindStep?.(delta),
     onPrint: () => navActionsRef.current.onPrint?.(),
     onToggleProperties: () => navActionsRef.current.onToggleProperties?.(),
-    onAddBookmark: () => navActionsRef.current.onAddBookmark?.(),
+    onAddBookmark: () => navActionsRef.current.onAddBookmark?.() ?? false,
   });
   const { navigateWithHistory, seekToChapterRatio } = nav;
   const lastScrubHistoryPushTsRef = useRef<number>(0);
@@ -247,23 +248,36 @@ export function EpubViewer({
     navForwardStack: nav.history.forwardStack,
   });
 
-  const {
-    bookmarks,
-    bookmarkFeedback,
-    handleAddBookmark,
-    handleSelectBookmark,
-    handleDeleteBookmark,
-  } = useEpubBookmarks({
-      progress: view.progress,
-      docId: tab.doc_id,
-      book,
-      chapterTitle: chapter?.title,
-      contentRef: pos.contentRef,
-      setStaleAnchorToast: pos.setStaleAnchorToast,
-      navigateWithHistory,
-    });
+  const splitSurface = useRef<SplitBookmarkSurface | null>(null);
+  const [comparisonActive, setComparisonActive] = useState(false);
+  const useComparison = comparisonActive && view.splitOpen && !isFixedLayout && !!splitSurface.current;
+  const marks = useEpubBookmarks({
+    tab, spine: book?.spine ?? [], ready: !!book && !!chapter, progress:view.progress, setStaleAnchorToast:pos.setStaleAnchorToast,
+    surface:useComparison ? 'comparison' : `${layout}:${view.continuousChapters}:${writingMode}:${isFixedLayout}`,
+    navigationVersion:loader.navigationVersion,
+    currentPosition:() => {
+      if (useComparison) return splitSurface.current?.capture() ?? null;
+      const article = pos.contentRef.current, stage = pos.stageRef.current;
+      if (!article || !stage || chapter?.spine_index !== spineIndex) return null;
+      const point = stage.ownerDocument === article.ownerDocument && !isFixedLayout
+        ? captureVisibleAnchor(stage, article, writingMode, isPaginated, blockIndex, pos.charOffset, view.verticalDirection)
+        : {blockIndex, charOffset:pos.charOffset};
+      return {article, spineIndex, chapterTitle:chapter.title, ...point};
+    },
+    async navigate(loc, action, valid) {
+      if (useComparison) return splitSurface.current?.reveal(loc, valid) ?? false;
+      const from = nav.currentNavLocation();
+      const reached = await loadChapter(loc.spine_index, loc.block_index, loc.fragment ?? null, 'start', loc.char_offset ?? 0, action, null, valid);
+      if (!reached || !valid()) return false;
+      nav.history.pushLocation(from);
+      return true;
+    },
+  });
+  const {bookmarks, bookmarkFeedback} = marks;
+  const chooseReadingPane = (comparison: boolean) => { marks.cancelNavigation(); setComparisonActive(comparison); };
 
   const content = useEpubContentInteractions({
+    captureBookmark:marks.captureSelection,
     docId: tab.doc_id,
     book,
     chapter,
@@ -336,7 +350,8 @@ export function EpubViewer({
     onPrint: handlePrintEpub,
     onToggleProperties: () => setPropertiesOpen((v) => !v),
     onAddBookmark: () => {
-      void handleAddBookmark(spineIndex, blockIndex, pos.charOffset);
+      if (marks.available) marks.add();
+      return marks.available;
     },
   };
 
@@ -444,15 +459,14 @@ export function EpubViewer({
   const paletteCommandsRef = useRef<() => ViewerPaletteCommand[]>(() => []);
   paletteCommandsRef.current = () => {
     if (!book) return [];
-    const cmds: ViewerPaletteCommand[] = [
+    const cmds: ViewerPaletteCommand[] = marks.available ? [
       {
-        id: 'epub-bookmark',
-        label: t('epub_viewer.bookmark_add'),
-        shortcut: 'Ctrl+D',
+        ...addBookmarkCommand,
+        label: t(addBookmarkCommand.label),
         keywords: 'bookmark',
-        run: () => void handleAddBookmark(spineIndex, blockIndex, pos.charOffset),
+        run: marks.add,
       },
-    ];
+    ] : [];
     if (!isFixedLayout && book.spine_count > 0) {
       cmds.push({
         id: 'epub-split',
@@ -591,10 +605,11 @@ export function EpubViewer({
       spineIndex: pos.spineIndex,
       ratio: ratio ?? pos.pendingRatioRef.current,
       blockIndex: pos.pendingBlockRef.current ?? pos.blockIndex,
+      charOffset: pos.pendingCharOffsetRef.current ?? pos.charOffset,
       fragment: pos.pendingFragmentRef.current ?? pos.activeFragment,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pos.spineIndex, pos.blockIndex, pos.activeFragment]);
+  }, [pos.spineIndex, pos.blockIndex, pos.charOffset, pos.activeFragment]);
   // Entering continuous mode (toggle, restore, mode re-entry) lands on the current anchor.
   useEffect(() => {
     if (continuousActive && !wasContinuousActiveRef.current) {
@@ -852,9 +867,9 @@ export function EpubViewer({
             sidebarTab={sidebarTab}
             onChangeSidebarTab={setSidebarTab}
             bookmarks={bookmarks}
-            onAddCurrentBookmark={() => void handleAddBookmark(spineIndex, blockIndex, pos.charOffset)}
-            onSelectBookmark={(bm) => void handleSelectBookmark(bm)}
-            onDeleteBookmark={(id) => void handleDeleteBookmark(id)}
+            onAddCurrentBookmark={marks.available ? marks.add : undefined}
+            onSelectBookmark={marks.select}
+            onDeleteBookmark={marks.remove}
             searchHits={searchHits}
             searchTruncated={searchTruncated}
             onLoadMoreSearch={searchApi.handleLoadMoreSearch}
@@ -870,7 +885,9 @@ export function EpubViewer({
           />
         )}
 
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+          onPointerDownCapture={() => chooseReadingPane(false)} onWheelCapture={() => chooseReadingPane(false)}
+          onFocusCapture={() => chooseReadingPane(false)}>
           {pos.missingAnchorToast && (
             <div
               data-testid="epub-missing-anchor-toast"
@@ -894,7 +911,7 @@ export function EpubViewer({
               data-testid="epub-bookmark-toast"
               role="status"
               className={`border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-4 py-1 text-[11px] ${
-                bookmarkFeedback === 'failed'
+                bookmarkFeedback === 'failed' || bookmarkFeedback === 'jump_failed'
                   ? 'text-[var(--ov-danger,var(--ov-warn))]'
                   : 'text-[var(--ov-muted)]'
               }`}
@@ -990,6 +1007,8 @@ export function EpubViewer({
         </div>
         {view.splitOpen && book && !isFixedLayout && !continuousActive && (
           <EpubSplitPane
+            bookmarkRef={splitSurface} onInteract={() => chooseReadingPane(true)}
+            selectionHandlers={{onContextMenu:content.contentHandlers.onContextMenu, onKeyDown:content.contentHandlers.onKeyDown}}
             docId={tab.doc_id}
             book={book}
             splitSpineIndex={view.splitSpineIndex}
@@ -1022,7 +1041,7 @@ export function EpubViewer({
             onJumpMainToSplit={() => {
               navigateWithHistory(view.splitSpineIndex, 0, view.splitFragment);
             }}
-            onClose={() => view.setSplitOpen(false)}
+            onClose={() => { chooseReadingPane(false); view.setSplitOpen(false); }}
           />
         )}
       </div>
@@ -1301,31 +1320,19 @@ export function EpubViewer({
         onCopy={(txt) => void navigator.clipboard?.writeText(txt)}
         onCopyCitation={(m) => {
           const title = book?.title || tab.metadata.title;
-          const chTitle = chapter?.title || '';
-          const spineIdref = book?.spine[spineIndex]?.id ?? null;
-          const cfi = formatStandardEpubCfi(
-            spineIndex,
-            spineIdref,
-            pos.contentRef.current,
-            m.blockIndex,
-            m.charOffset,
-          );
+          const cfi = m.bookmark?.anchor.kind === 'epub_cfi' ? m.bookmark.anchor.cfi : null;
           void navigator.clipboard?.writeText(
-            t('epub_viewer.citation_format', { text: m.text, title, chapter: chTitle, cfi }),
+            t(cfi ? 'epub_viewer.citation_format' : 'epub_viewer.citation_without_location',
+              { text: m.text, title, chapter: m.chapterTitle ?? '', cfi }),
           );
         }}
         onSearchSelection={(txt) => {
           setSearchOpen(true);
           setSearchQuery(txt);
         }}
-        onAddBookmark={(m) => {
-          void handleAddBookmark(spineIndex, m.blockIndex, m.charOffset, m.text).then((res) => {
-            if (res !== 'failed') {
-              setSidebarTab('bookmarks');
-              setTocOpen(true);
-            }
-          });
-        }}
+        onAddBookmark={marks.available && content.selectionMenu?.bookmark ? m => {
+          if (m.bookmark) marks.addSelection(m.bookmark, () => { setSidebarTab('bookmarks'); setTocOpen(true); });
+        } : undefined}
         fileActions={epubFileContextActions}
         onClose={() => content.setSelectionMenu(null)}
       />
