@@ -1632,6 +1632,7 @@
     "collection": "Collection ({count})",
     "collection_clear": "Clear",
     "collection_empty": "Empty — right-click files to add",
+    "collection_full": "The collection holds up to {max} items. The rest were not added.",
     "system_action_failed": "System action failed. Check whether the file is still accessible.",
     "collection_copy": "Copy URI list",
     "collection_copied": "URI list copied",

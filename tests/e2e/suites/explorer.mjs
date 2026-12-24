@@ -749,6 +749,24 @@ export const explorer = [
     },
   },
   {
+    name: 'directory-lone-split-menu-key', checks: ['EXP-67:1'],
+    async run(ui, app) {
+      const { click, hit, expect, key } = ui;
+      await library(ui, app);
+      await hit('explorer-open-in-split'); await hit('explorer-split-target-secondary');
+      const pane = side => `id('split-pane-${side}')`;
+      const rowIn = (side, name) => `find('[data-testid=explorer-item]','${name}',${pane(side)})`;
+      await expect('the only folder fills both panes', `visible(${rowIn('primary', 'Shelf')}) && visible(${rowIn('secondary', 'Shelf')})`);
+      await ui.double(rowIn('secondary', 'Shelf'));
+      await expect('the right pane moves on by itself', `visible(${rowIn('secondary', 'buried-note.txt')}) && visible(${rowIn('primary', 'Shelf')})`);
+      await click(rowIn('primary', 'chapter2.txt'));
+      await key('ContextMenu');
+      await expect('the menu key opens the menu of the selected file', `visible(id('explorer-context-properties')) && id('explorer-context-menu').contains(active())`);
+      await hit('explorer-context-properties');
+      await expect('it acts on that file', `text(id('explorer-properties')).includes('chapter2.txt')`);
+    },
+  },
+  {
     name: 'directory-windowing', checks: ['EXP-02:3','EXP-03:1','EXP-18:1','EXP-22b:2','EXP-23:1',
       ...(Number(process.env.OV_E2E_ROWS) >= 10000 ? ['EXP-25:1','EXP-26:1','EXP-44:3'] : [])],
     async run({ folder, expect, key, item, double, metrics, read }, app) {

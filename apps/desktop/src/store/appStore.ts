@@ -166,7 +166,7 @@ export function createDormantTabPlaceholder(uri: string, dormantDocId: number): 
   };
 }
 
-export type ShellErrorRetryKind = 'open' | 'wake' | 'reload' | 'close' | 'pick';
+export type ShellErrorRetryKind = 'open' | 'wake' | 'reload' | 'close' | 'pick' | 'pick_directory';
 
 /** A shell-level error the banner can act on: retry the failed operation,
  *  reveal the file, or open it with the default app. */
@@ -1205,6 +1205,18 @@ export const useAppStore = create<AppState>((set, get) => ({
         } else {
           const other = state.directoryTabs.find(tab => tab.viewId !== viewId);
           if (other) set({ activeDirectoryViewId: other.viewId, secondaryDirectoryViewId: viewId, focusedPane: 'secondary' });
+          else {
+            // Nothing else is open: show the folder twice, ready for one side to move on.
+            const copy = `dir-${allocateViewId()}`;
+            set({
+              directoryTabs: [...state.directoryTabs, { viewId: copy, uri }],
+              viewOrder: [...normalizedViewOrder(state), { kind: 'directory', viewId: copy }],
+              secondaryDirectoryViewId: copy,
+              focusedPane: 'secondary',
+            });
+            recordForeground(get, set);
+            return copy;
+          }
         }
       } else {
         get().setSecondaryDirectory(viewId);

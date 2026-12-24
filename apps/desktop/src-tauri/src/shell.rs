@@ -443,6 +443,31 @@ const BLOCKED_DEFAULT_OPEN_EXTENSIONS: &[&str] = &[
     "sh",
     "command",
     "desktop",
+    // Installers, packages and archives that run or register code when opened.
+    "jar",
+    "jnlp",
+    "application",
+    "appinstaller",
+    "appx",
+    "appxbundle",
+    "msix",
+    "msixbundle",
+    "ppkg",
+    "diagcab",
+    "inf",
+    "gadget",
+    "xll",
+    // Shell and help files that carry commands, and images Windows mounts.
+    "scf",
+    "chm",
+    "hlp",
+    "library-ms",
+    "search-ms",
+    "settingcontent-ms",
+    "iso",
+    "img",
+    "vhd",
+    "vhdx",
 ];
 
 pub(crate) fn resolve_default_open_target(uri_raw: &str) -> Result<PathBuf, AppError> {
@@ -858,7 +883,16 @@ mod tests {
             assert_eq!(resolve_default_open_target(uri.as_str()).unwrap(), p);
         }
 
-        for blocked in ["app.exe", "run.bat", "script.ps1", "shortcut.lnk"] {
+        for blocked in [
+            "app.exe",
+            "run.bat",
+            "script.ps1",
+            "shortcut.lnk",
+            "Tool.JAR",
+            "help.chm",
+            "folder.scf",
+            "setup.msix",
+        ] {
             let p = base_dir.join(blocked);
             std::fs::write(&p, b"blocked").expect("write blocked file");
             let uri = uri_from_local_path(&p).expect("uri");

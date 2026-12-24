@@ -150,7 +150,7 @@ it('offers help from the palette and keyboard without intercepting a typed quest
   await mount();
   key('k', { ctrlKey: true });
   const palette = screen.getByTestId('command-palette');
-  fireEvent.keyDown(within(palette).getByRole('textbox'), { key: '?' });
+  fireEvent.keyDown(within(palette).getByRole('combobox'), { key: '?' });
   expect(screen.queryByTestId('shortcuts-modal')).not.toBeInTheDocument();
   fireEvent.click(within(palette).getByRole('option', { name: /Keyboard Shortcuts/ }));
   const close = within(await screen.findByTestId('shortcuts-modal')).getByRole('button', { name: 'Close' });

@@ -23,16 +23,20 @@ import { RefreshCoalescer, type DirectoryChangeEvent } from './directoryChange';
 import {
   clampPreviewWidth,
   DEFAULT_LAYOUT_PREFS,
-  DISPLAY_PREFS_KEY,
   PREVIEW_WIDTH,
-  parseDisplayPrefsStore,
   resolveDisplayPrefs,
+  loadDisplayPrefs,
+  saveDisplayPrefsChange,
   withDisplayPrefs,
+  type DisplayPrefsChange,
+  type ExplorerLayoutPrefs,
   type DisplayPrefsStore,
   type ExplorerDisplayPrefs,
 } from './displayPrefs';
 import {
   addToCollection,
+  COLLECTION_MAX,
+  collectionHasAll,
   getCollection,
   verifyCollectionEntry,
   subscribeCollection,
@@ -297,6 +301,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const [focusIndex, setFocusIndex] = useState(0);
   const [selection, setSelection] = useState<SelectionModel>(emptySelection);
   const [budgetNotice, setBudgetNotice] = useState(false);
+  const [collectionFull, setCollectionFull] = useState(false);
   const [filterQuery, setFilterQuery] = useState('');
   const [filterKind, setFilterKind] = useState<ExplorerFilterKind>('all');
   const [showHidden, setShowHidden] = useState(true);
@@ -1160,6 +1165,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     clearLoadedFiles(viewId);
     setError(false);
     setBudgetNotice(false);
+    setCollectionFull(false);
     setUpdatedAt(null);
     setSlowCheck(false);
     setContextMenu(null);
@@ -1395,12 +1401,9 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     let alive = true;
     prefsLoadedForRef.current = null;
     restoredFromCacheRef.current = peekExplorerSession(viewId, uri) !== null;
-    void systemClient
-      .prefsGet(DISPLAY_PREFS_KEY)
-      .catch(() => null)
-      .then((raw) => {
+    void loadDisplayPrefs()
+      .then((store) => {
         if (!alive) return;
-        const store = parseDisplayPrefsStore(raw);
         prefsStoreRef.current = store;
         const { prefs, scope } = resolveDisplayPrefs(store, uri);
         setPrefScope(scope);
@@ -1452,36 +1455,40 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     };
   }, [uri, viewId, restoreFocusByKey, initialScene, columnsView]);
 
+  const savePrefs = useCallback((change: DisplayPrefsChange) => {
+    const known = prefsStoreRef.current;
+    if (!known) return;
+    prefsStoreRef.current = change(known);
+    void saveDisplayPrefsChange(known, change).catch(() => {});
+  }, []);
+
   const saveLayoutPrefs = useCallback(() => {
-    const current = prefsStoreRef.current;
-    if (!current) return;
-    const layout = {
+    const known = prefsStoreRef.current?.layout;
+    if (!known) return;
+    const layout: ExplorerLayoutPrefs = {
       previewWidthPct: previewWidthRef.current,
       previewHidden: previewHiddenRef.current,
       autoRefresh: autoRefreshRef.current,
       columnWidths: columnWidthsRef.current,
     };
-    if (JSON.stringify(layout) === JSON.stringify({ ...layout, ...current.layout })) return;
-    const next = { ...current, layout };
-    prefsStoreRef.current = next;
-    void systemClient.prefsSet(DISPLAY_PREFS_KEY, next).catch(() => {});
-  }, []);
+    // Another pane may have changed the rest since this one read it.
+    const changed = Object.fromEntries((Object.keys(layout) as (keyof ExplorerLayoutPrefs)[])
+      .filter((key) => JSON.stringify(layout[key]) !== JSON.stringify(known[key]))
+      .map((key) => [key, layout[key]]));
+    if (Object.keys(changed).length === 0) return;
+    savePrefs((store) => ({ ...store, layout: { ...store.layout, ...changed } }));
+  }, [savePrefs]);
 
   /** Saves only what the user just changed. A view that restores its own cached
    *  order must not write that order over the shared default (EXP-33). */
   const saveDisplayPrefs = useCallback((
     change: Partial<ExplorerDisplayPrefs>, scope: 'global' | 'directory' = prefScope,
   ) => {
-    const current = prefsStoreRef.current;
-    if (prefsLoadedForRef.current !== uri || !current) return;
-    const { viewMode, density } = sceneRef.current;
-    const { sortKey, sortDesc, showHidden } = stateRef.current;
-    const next = withDisplayPrefs(current, scope, uri, {
-      viewMode, density, sortKey, sortDesc, showHidden, ...change,
-    });
-    prefsStoreRef.current = next;
-    void systemClient.prefsSet(DISPLAY_PREFS_KEY, next).catch(() => {});
-  }, [uri, prefScope]);
+    if (prefsLoadedForRef.current !== uri) return;
+    savePrefs((store) => withDisplayPrefs(store, scope, uri, {
+      ...(scope === 'global' ? store.global : resolveDisplayPrefs(store, uri).prefs), ...change,
+    }));
+  }, [uri, prefScope, savePrefs]);
   const changeViewMode = useCallback((mode: 'list' | 'columns' | 'grid') => {
     setViewMode(mode);
     saveDisplayPrefs({ viewMode: mode });
@@ -1860,13 +1867,18 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
 
   const openWithDefaultApp = onOpenWithDefaultApp ?? systemClient.openWithDefaultApp;
 
+  const collect = useCallback((items: Parameters<typeof addToCollection>[0]) => {
+    addToCollection(items);
+    setCollectionFull(!collectionHasAll(items));
+  }, []);
+
   const runContextAction = useCallback(
     async (action: ExplorerContextActionId, item: ExplorerItem) => {
       setContextMenu(null);
       // A search hit lives in another folder: the selection here says nothing about it.
       const home = item.uri ? parentOfFileUri(item.uri) : null;
       if (action === 'collect' && item.uri && home && !sameDirectoryUri(home, uri)) {
-        addToCollection([{ uri: item.uri, name: item.name, dirUri: home }]);
+        collect([{ uri: item.uri, name: item.name, dirUri: home }]);
         return;
       }
       // An action on a row outside the selection means that row, not the selection.
@@ -1893,7 +1905,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             const itemUri = await resolveItemUri(name === item.name ? item : { name }, snapshotId);
             if (itemUri) toAdd.push({ uri: itemUri, name, dirUri: uri });
           }
-          addToCollection(toAdd);
+          collect(toAdd);
           break;
         }
         case 'properties':
@@ -1902,7 +1914,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           break;
       }
     },
-    [openItem, openWithDefaultApp, resolveItemUri, runSystemAction, uri],
+    [collect, openItem, openWithDefaultApp, resolveItemUri, runSystemAction, uri],
   );
 
   const runFolderAction = (action: ExplorerFolderActionId) => {
@@ -1976,7 +1988,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       setSortKey(key);
       setSortDesc(nextDesc);
       stateRef.current = { ...stateRef.current, sortKey: key, sortDesc: nextDesc };
-      saveDisplayPrefs({});
+      saveDisplayPrefs({ sortKey: key, sortDesc: nextDesc });
       void restoreFocusByKey(focusKeyRef.current, key, nextDesc);
     },
     [restoreFocusByKey, saveDisplayPrefs, sortDesc, sortKey],
@@ -1995,7 +2007,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       stateRef.current = {
         ...stateRef.current, filterQuery: query, filterKind: kind, showHidden: hidden,
       };
-      if (hidden !== previous.showHidden) saveDisplayPrefs({});
+      if (hidden !== previous.showHidden) saveDisplayPrefs({ showHidden: hidden });
       // Clearing the filter brings back what it had hidden, unless the user has
       // picked something else in the meantime.
       if (wasActive && !active) {
@@ -2844,7 +2856,9 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           prefScope={prefScope}
           onSetPrefScope={(scope) => {
             setPrefScope(scope);
-            saveDisplayPrefs({}, scope);
+            // Choosing a scope applies everything on screen to it.
+            const { sortKey, sortDesc, showHidden } = stateRef.current;
+            saveDisplayPrefs({ viewMode, density, sortKey, sortDesc, showHidden }, scope);
           }}
           viewOptionsOpen={viewOptionsOpen}
           onToggleViewOptions={() => {
@@ -2998,6 +3012,14 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             {t('explorer.recheck_slow')}
           </div>
         )}
+        {collectionFull && (
+          <div role="status" data-testid="explorer-collection-full" className="flex items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-fg)]">
+            <span className="min-w-0 wrap-anywhere">{t('explorer.collection_full', { max: COLLECTION_MAX })}</span>
+            <button type="button" onClick={() => setCollectionFull(false)} className="ov-btn-ghost h-6 shrink-0 px-2">
+              {t('entitlement.close')}
+            </button>
+          </div>
+        )}
         {!searching && budgetNotice && (
           <div role="status" className="border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-muted)]">
             {t('explorer.selection_budget')}
@@ -3012,6 +3034,18 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
               // The empty area below or beside the rows stands for the folder itself.
               if (e.defaultPrevented || loading || error || orderPending) return;
               e.preventDefault();
+              // No button: the menu key. It reports the list, which has the focus, but
+              // means the current row.
+              const surface = e.button === -1
+                ? searchSurfaceRef.current ?? scrollRef.current : null;
+              const current = document.getElementById(surface?.getAttribute('aria-activedescendant') ?? '');
+              if (current) {
+                const { left, bottom } = current.getBoundingClientRect();
+                current.dispatchEvent(new MouseEvent('contextmenu', {
+                  bubbles: true, cancelable: true, button: 2, clientX: left + 24, clientY: bottom,
+                }));
+                return;
+              }
               setContextMenu({ x: e.clientX, y: e.clientY, item: null });
             }}
             className={`ov-explorer-results flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden ${

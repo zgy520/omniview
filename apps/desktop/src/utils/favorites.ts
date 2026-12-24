@@ -1,3 +1,4 @@
+import { createPrefLock } from './prefLock';
 import { formatResourceUriLocation } from './resourceUri';
 
 export const HOME_FAVORITES_PREF_KEY = 'home.favorites';
@@ -121,7 +122,7 @@ interface FavoritePreferences {
   prefsSet(key: string, value: HomeFavoriteEntry[]): Promise<void>;
 }
 
-let localQueue = Promise.resolve();
+const exclusive = createPrefLock(HOME_FAVORITES_PREF_KEY);
 
 /** Serialize the entire read/modify/write across same-origin desktop windows. */
 export async function syncHomeFavorites(
@@ -129,7 +130,7 @@ export async function syncHomeFavorites(
   apply: (items: HomeFavoriteEntry[]) => void,
   change?: FavoriteChange,
 ): Promise<void> {
-  const run = async () => {
+  await exclusive(async () => {
     const current = parseHomeFavorites(await prefs.prefsGet(HOME_FAVORITES_PREF_KEY));
     let next = current;
     if (change) {
@@ -144,13 +145,5 @@ export async function syncHomeFavorites(
       if (next !== current) await prefs.prefsSet(HOME_FAVORITES_PREF_KEY, next);
     }
     apply(next);
-  };
-  if (navigator.locks) {
-    await navigator.locks.request(HOME_FAVORITES_PREF_KEY, run);
-    return;
-  }
-  // Hosts without Web Locks can still serialize requests within this window.
-  const pending = localQueue.then(run);
-  localQueue = pending.catch(() => {});
-  return pending;
+  });
 }

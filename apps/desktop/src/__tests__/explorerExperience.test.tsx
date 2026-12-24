@@ -1,7 +1,10 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearCollection, getCollection } from '../components/explorer/collection';
+import { addToCollection, clearCollection, getCollection } from '../components/explorer/collection';
+import {
+  DEFAULT_DISPLAY_PREFS, parseDisplayPrefsStore, withDisplayPrefs, type DisplayPrefsStore,
+} from '../components/explorer/displayPrefs';
 import { ExplorerView, type ExplorerViewProps } from '../components/explorer/ExplorerView';
 import { engineFilterQuery } from '../components/explorer/filterSyntax';
 import { clearExplorerSessions } from '../components/explorer/sessionCache';
@@ -288,7 +291,7 @@ describe('EXP-34 preview pane', () => {
     const first = await mount();
     const handle = screen.getByRole('separator', { name: 'Preview' });
     for (let i = 0; i < 10; i += 1) fireEvent.keyDown(handle, { key: 'ArrowLeft' });
-    expect(saved.at(-1)).toMatchObject({ layout: { previewWidthPct: 75, previewHidden: false } });
+    await waitFor(() => expect(saved.at(-1)).toMatchObject({ layout: { previewWidthPct: 75, previewHidden: false } }));
     first.unmount();
     clearExplorerSessions(null, () => {});
     await mount({ viewId: 'dir-new' });
@@ -432,7 +435,7 @@ describe('EXP-35 live folder', () => {
     await sleep(0);
     expect(watched).toHaveLength(0);
     expect(screen.getByTestId('explorer-auto-refresh')).toHaveTextContent('off');
-    expect(saved.at(-1)).toMatchObject({ layout: { autoRefresh: false } });
+    await waitFor(() => expect(saved.at(-1)).toMatchObject({ layout: { autoRefresh: false } }));
     const scans = vi.mocked(explorerClient.snapshotOpen).mock.calls.length;
     vi.mocked(explorerClient.snapshotRevalidate).mockResolvedValue({ valid: true, changed: true, volume_generation: 0 });
     fireEvent(window, new Event('focus'));
@@ -754,7 +757,7 @@ describe('EXP-36 moving around', () => {
   it('column widths can be changed by keyboard and are remembered', async () => {
     await mount();
     fireEvent.keyDown(screen.getByTestId('explorer-resize-modified'), { key: 'ArrowLeft' });
-    expect(saved.at(-1)).toMatchObject({ layout: { columnWidths: { modified: 156, kind: 80, size: 96 } } });
+    await waitFor(() => expect(saved.at(-1)).toMatchObject({ layout: { columnWidths: { modified: 156, kind: 80, size: 96 } } }));
   });
 
   it('EXP-58 keeps a pending collection action bound to the original snapshot across navigation', async () => {
@@ -980,6 +983,97 @@ describe('EXP-37 search takes the list', () => {
   });
 });
 
+describe('EXP-67 choices made in several places', () => {
+  type Saved = DisplayPrefsStore;
+  const last = () => saved.at(-1) as unknown as Saved;
+
+  it('adds one change to what another pane saved meanwhile', async () => {
+    await mount();
+    const elsewhere = parseDisplayPrefsStore({
+      global: { viewMode: 'list', density: 'compact', sortKey: 'size', sortDesc: true, showHidden: false },
+      perDirectory: { 'file:///D:/other/': { viewMode: 'grid' } },
+      layout: { previewWidthPct: 40, columnWidths: { modified: 200 } },
+    });
+    saved.push(elsewhere as never);
+    fireEvent.click(screen.getByRole('button', { name: /^Name/ }));
+    await waitFor(() => expect(last().global.sortKey).toBe('name'));
+    expect(last().global).toEqual({ ...elsewhere.global, sortKey: 'name', sortDesc: false });
+    expect(last().perDirectory).toEqual(elsewhere.perDirectory);
+
+    fireEvent.click(screen.getByTestId('explorer-toggle-preview'));
+    await waitFor(() => expect(last().layout.previewHidden).toBe(true));
+    expect(last().layout).toEqual({ ...elsewhere.layout, previewHidden: true });
+  });
+
+  it('shows a choice in the next folder even while it is still being saved', async () => {
+    disk['file:///D:/y/'] = [file('other.txt')];
+    const { go } = await mount();
+    const save = vi.mocked(systemClient.prefsSet).getMockImplementation()!;
+    vi.mocked(systemClient.prefsSet).mockImplementationOnce(async (...args) => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      return save(...args);
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Size' }));
+    await go('file:///D:/y/');
+    await waitFor(() => expect(vi.mocked(explorerClient.snapshotWindow).mock.calls.at(-1)?.[3])
+      .toMatchObject({ sortKey: 'size', sortDesc: false }));
+  });
+
+  it('writes nothing over saved choices it cannot read', async () => {
+    await mount();
+    vi.mocked(systemClient.prefsGet).mockRejectedValue(new Error('locked'));
+    fireEvent.click(screen.getByRole('button', { name: /^Name/ }));
+    await sleep(30);
+    expect(saved).toEqual([]);
+  });
+
+  it('drops the oldest folders before the store would refuse the value', () => {
+    const own = { ...DEFAULT_DISPLAY_PREFS, viewMode: 'grid' as const };
+    const uriOf = (i: number) => `file:///D:/${encodeURIComponent('很长的资料目录名称'.repeat(6))}/${i}/`;
+    let store = parseDisplayPrefsStore(null);
+    for (let i = 0; i < 190; i += 1) store = withDisplayPrefs(store, 'directory', uriOf(i), own);
+    expect(new TextEncoder().encode(JSON.stringify(store)).length).toBeLessThan(64 * 1024);
+    const kept = Object.keys(store.perDirectory);
+    expect(kept.length).toBeGreaterThan(50);
+    expect(kept.at(-1)).toBe(uriOf(189));
+    // Changing the oldest surviving folder again makes it the newest.
+    store = withDisplayPrefs(store, 'directory', kept[0], { ...own, density: 'compact' });
+    store = withDisplayPrefs(store, 'directory', uriOf(500), own);
+    expect(store.perDirectory[kept[0]]?.density).toBe('compact');
+  });
+
+  it('opens the menu of the current row from the keyboard, and of the folder by pointer', async () => {
+    await mount();
+    const keyboardMenu = (target: Element) => {
+      const event = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: -1 });
+      fireEvent(target, event);
+      return event;
+    };
+    const list = screen.getByTestId('explorer-list');
+    fireEvent.click(row('b.txt'));
+    expect(keyboardMenu(list).defaultPrevented).toBe(true);
+    fireEvent.click(await screen.findByTestId('explorer-context-properties'));
+    expect(await screen.findByTestId('explorer-properties')).toHaveTextContent('b.txt');
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    fireEvent.contextMenu(list);
+    expect(await screen.findByText('Paste path and go')).toBeVisible();
+    expect(screen.queryByTestId('explorer-context-properties')).toBeNull();
+  });
+
+  it('reports items the full collection left out', async () => {
+    addToCollection(Array.from({ length: 499 }, (_, i) => ({
+      uri: `file:///D:/z/${i}.txt`, name: `${i}.txt`, dirUri: 'file:///D:/z/',
+    })));
+    await mount();
+    fireEvent.click(row('a.txt'));
+    fireEvent.click(row('b.txt'), { ctrlKey: true });
+    fireEvent.contextMenu(row('b.txt'));
+    fireEvent.click(await screen.findByTestId('explorer-context-collect'));
+    expect(await screen.findByTestId('explorer-collection-full')).toHaveTextContent('500');
+    expect(getCollection()).toHaveLength(500);
+  });
+});
+
 describe('EXP-33 defects found in daily use', () => {
   it('a saved order survives a scan that finishes after the preference is read', async () => {
     scanDelay = 30;
@@ -989,7 +1083,7 @@ describe('EXP-33 defects found in daily use', () => {
     // Opening a folder is not an edit: nothing is written back.
     expect(saved).toHaveLength(0);
     fireEvent.click(screen.getByRole('button', { name: 'Size' }));
-    expect(saved.at(-1)?.global).toMatchObject({ sortKey: 'size', sortDesc: false });
+    await waitFor(() => expect(saved.at(-1)?.global).toMatchObject({ sortKey: 'size', sortDesc: false }));
   });
 
   it('a slow disk keeps the list and says so; only a real answer takes it down', async () => {

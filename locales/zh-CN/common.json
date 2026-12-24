@@ -1632,6 +1632,7 @@
     "collection": "临时集合（{count}）",
     "collection_clear": "清空",
     "collection_empty": "集合为空，右键文件可加入",
+    "collection_full": "临时集合最多保存 {max} 项，其余未加入",
     "system_action_failed": "系统操作失败，请检查文件是否仍可访问。",
     "collection_copy": "复制 URI 列表",
     "collection_copied": "已复制 URI 列表",

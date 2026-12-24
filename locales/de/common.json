@@ -1632,6 +1632,7 @@
     "collection": "Sammlung ({count})",
     "collection_clear": "Leeren",
     "collection_empty": "Leer — per Rechtsklick hinzufügen",
+    "collection_full": "Die Sammlung fasst höchstens {max} Einträge. Der Rest wurde nicht hinzugefügt.",
     "system_action_failed": "Systemaktion fehlgeschlagen. Prüfen Sie, ob die Datei noch zugänglich ist.",
     "collection_copy": "URI-Liste kopieren",
     "collection_copied": "URI-Liste kopiert",

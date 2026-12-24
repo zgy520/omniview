@@ -875,14 +875,14 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         const activeSessionUri =
           sessionObj && typeof sessionObj.active_uri === 'string' ? sessionObj.active_uri : null;
         // WS-04: a repeated URI is a separate instance, so keep every
-        // occurrence (24 entries total). Ephemeral memory resources are the
-        // one exception: they exist exactly once and never duplicate.
+        // occurrence. All of them come back: the list is saved again below, so
+        // leaving some out would lose them. Tabs not in front stay dormant.
+        // Ephemeral memory resources exist exactly once and never duplicate.
         const restoreUris: string[] = [];
         for (const raw of rawOpenUris) {
           if (typeof raw !== 'string' || raw.length === 0) continue;
           if (isEphemeralUri(raw) && restoreUris.includes(raw)) continue;
           restoreUris.push(raw);
-          if (restoreUris.length >= 24) break;
         }
         const canonicalByUri = new Map<string, string>();
         if (restoreUris.length > 0) {
@@ -1989,7 +1989,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     try {
       uri = await engineClient.pickDirectoryUri();
     } catch (err) {
-      setLastError({ ...normalizeAppError(err), retryKind: 'pick' });
+      setLastError({ ...normalizeAppError(err), retryKind: 'pick_directory' });
       return;
     } finally {
       pickerPendingRef.current = false;
@@ -2327,11 +2327,12 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         window.setTimeout(() => {
           void engineClient.windowRollbackHandoff(pending.token).catch(() => {});
         }, 15000);
-      } catch {
-        // Detach failure leaves source tab intact and open.
+      } catch (err) {
+        // The source tab stays open and intact; say why nothing moved.
+        setLastError({ ...normalizeAppError(err), uri: targetTab.uri, docId });
       }
     },
-    [windowLaunchCtx.windowId],
+    [windowLaunchCtx.windowId, setLastError],
   );
 
   /** The close button, Alt+F4 and the taskbar: hide to the tray, or quit when that is off. */
@@ -3096,6 +3097,9 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     switch (error.retryKind) {
       case 'pick':
         void handlePickFiles();
+        break;
+      case 'pick_directory':
+        void handlePickDirectory();
         break;
       case 'close':
         if (error.docId !== undefined) void handleCloseTab(error.docId);

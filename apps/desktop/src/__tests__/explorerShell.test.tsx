@@ -144,6 +144,65 @@ describe('EXP-61 split pane chooser', () => {
   });
 });
 
+describe('EXP-67 shell leftovers', () => {
+  it('brings back every saved tab and does not shrink the saved list', async () => {
+    const uris = Array.from({ length: 40 }, (_, i) => `file:///D:/many/${i}.txt`);
+    vi.mocked(client.prefsGet).mockImplementation(async (key) => (key === 'workspace_session'
+      ? { open_uris: uris, active_uri: uris[3], pinned_uris: [uris[39]] } as never : null));
+    const save = vi.spyOn(client, 'workspaceSave').mockResolvedValue(true);
+    await mount();
+    await waitFor(() => expect(state().tabs).toHaveLength(40));
+    expect(openUri(state().activeDocId)).toBe(uris[3]);
+    expect(state().pinnedUris).toEqual([uris[39]]);
+    // Only the file in front is opened; the rest wait until they are chosen.
+    expect(client.docOpen).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(save).toHaveBeenCalled());
+    for (const [args] of save.mock.calls) {
+      expect((args.snapshot as unknown as { open_uris: string[] }).open_uris).toHaveLength(40);
+    }
+  });
+
+  it('retries a failed folder pick with the folder picker', async () => {
+    const folder = vi.spyOn(client, 'pickDirectoryUri').mockRejectedValueOnce(new Error('busy')).mockResolvedValue(ROOT);
+    const files = vi.spyOn(client, 'pickFileUris').mockResolvedValue([]);
+    await mount();
+    fireEvent.click(screen.getAllByText('Open Folder')[0]);
+    fireEvent.click(await screen.findByTestId('shell-error-retry-btn'));
+    await waitFor(() => expect(state().directoryTabs.map((tab) => tab.uri)).toEqual([ROOT]));
+    expect(folder).toHaveBeenCalledTimes(2);
+    expect(files).not.toHaveBeenCalled();
+  });
+
+  it('says so when a tab cannot move to a new window', async () => {
+    await mount();
+    act(() => { state().openTab(doc(1, 'file:///D:/1.txt')); });
+    vi.spyOn(client, 'windowClaimTab').mockResolvedValue(1 as never);
+    vi.spyOn(client, 'windowDetachTab').mockRejectedValue(new Error('no window'));
+    fireEvent.contextMenu(screen.getByTestId('open-tab-1'));
+    fireEvent.click(screen.getByText('Move to New Window'));
+    expect(await screen.findByTestId('shell-error-banner')).toHaveTextContent('1.txt');
+    expect(bar()).toEqual([1]);
+  });
+
+  it('keeps the chosen command in view and names it to assistive technology', async () => {
+    await mount();
+    const scroll = vi.fn();
+    Element.prototype.scrollIntoView = scroll;
+    fireEvent.keyDown(document.body, { key: 'k', ctrlKey: true });
+    const input = await screen.findByRole('combobox');
+    const current = () => document.getElementById(input.getAttribute('aria-activedescendant')!);
+    expect(input).toHaveAttribute('aria-controls', screen.getByRole('listbox').id);
+    expect(current()).toHaveAttribute('aria-selected', 'true');
+    scroll.mockClear();
+    fireEvent.keyDown(input, { key: 'ArrowUp' });
+    const options = screen.getAllByRole('option');
+    expect(current()).toBe(options.at(-1));
+    expect(scroll.mock.instances).toEqual([options.at(-1)]);
+    fireEvent.change(input, { target: { value: 'no such command' } });
+    expect(input).not.toHaveAttribute('aria-activedescendant');
+  });
+});
+
 describe('EXP-61 bar-wide close actions include folder tabs', () => {
   /** Bar: folder a, document 1, folder b (pinned on request), document 2. */
   async function mountBar(pinFolder = false) {

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { IconSearch } from './Icons';
 import { useModalFocusTrap } from '../utils/focusTrap';
@@ -688,6 +688,13 @@ function CommandPaletteDialog({
   }, [onClose]);
 
   const clampedIdx = filtered.length === 0 ? 0 : Math.min(selectedIdx, filtered.length - 1);
+  const listId = useId();
+  const activeRef = useRef<HTMLButtonElement | null>(null);
+  const activeId = filtered[clampedIdx]?.id;
+  // The focus stays in the input, so the list does not follow the arrow keys by itself.
+  useLayoutEffect(() => {
+    activeRef.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [clampedIdx, activeId]);
 
   function executeItem(item: PaletteItem | undefined) {
     if (!item) return;
@@ -745,6 +752,11 @@ function CommandPaletteDialog({
                 onClose();
               }
             }}
+            role="combobox"
+            aria-expanded
+            aria-autocomplete="list"
+            aria-controls={listId}
+            aria-activedescendant={activeId === undefined ? undefined : `${listId}-${clampedIdx}`}
             aria-label={t('palette.placeholder')}
             placeholder={t('palette.placeholder')}
             className="w-full bg-transparent text-[13px] text-[var(--ov-fg)] outline-none placeholder:text-[var(--ov-muted)]"
@@ -752,7 +764,7 @@ function CommandPaletteDialog({
           <kbd className="ov-kbd shrink-0">Esc</kbd>
         </div>
 
-        <ul role="listbox" aria-label={t('palette.button_label')} className="max-h-80 overflow-auto p-1.5 text-[13px]">
+        <ul id={listId} role="listbox" aria-label={t('palette.button_label')} className="max-h-80 overflow-auto p-1.5 text-[13px]">
           {filtered.length === 0 ? (
             <li className="px-3 py-6 text-center text-xs text-[var(--ov-muted)]">
               {t('palette.empty')}
@@ -763,6 +775,8 @@ function CommandPaletteDialog({
                 <button
                   type="button"
                   role="option"
+                  id={`${listId}-${idx}`}
+                  ref={idx === clampedIdx ? activeRef : undefined}
                   aria-selected={idx === clampedIdx}
                   onClick={() => executeItem(item)}
                   className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-3 py-1.5 text-start transition-colors ${

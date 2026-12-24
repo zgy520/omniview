@@ -854,7 +854,7 @@ describe('EXP-10a Ctrl+K directory aggregation', () => {
         />
       </I18nextProvider>,
     );
-    const input = await screen.findByRole('textbox');
+    const input = await screen.findByRole('combobox');
     fireEvent.change(input, { target: { value: 'docs' } });
     // Open a/docs (switch) + pinned b/docs, deduped; parent shown.
     await waitFor(() => expect(screen.getByText('a / docs')).toBeTruthy());

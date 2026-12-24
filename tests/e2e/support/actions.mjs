@@ -67,7 +67,7 @@ export function actions(app) {
   }
   async function key(key, modifiers = 0) {
     const keys = { Enter: 13, Escape: 27, ' ': 32, Tab: 9, Backspace: 8, ArrowLeft: 37, ArrowUp: 38,
-      ArrowRight: 39, ArrowDown: 40, Home: 36, End: 35, PageUp: 33, PageDown: 34, ',': 188, '/': 191, '=':187 };
+      ArrowRight: 39, ArrowDown: 40, Home: 36, End: 35, PageUp: 33, PageDown: 34, ContextMenu: 93, ',': 188, '/': 191, '=':187 };
     const code = ({ ' ': 'Space', ',': 'Comma', '/': 'Slash', '=': 'Equal' })[key]
       ?? (key.length === 1 ? `Key${key.toUpperCase()}` : key);
     const windowsVirtualKeyCode = keys[key] ?? (/^F\d+$/.test(key) ? 111 + Number(key.slice(1)) : key.toUpperCase().charCodeAt(0));

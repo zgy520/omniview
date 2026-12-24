@@ -1,3 +1,6 @@
+import { systemClient } from '../../services/systemClient';
+import { createPrefLock } from '../../utils/prefLock';
+
 /**
  * Display preferences with explicit scope (EXP-20, design §3.2): a
  * global default plus optional per-directory overrides, persisted via
@@ -130,10 +133,49 @@ export function withDisplayPrefs(
     const { [uri]: _dropped, ...perDirectory } = store.perDirectory;
     return { ...store, global: prefs, perDirectory };
   }
-  const perDirectory = { ...store.perDirectory, [uri]: prefs };
-  const keys = Object.keys(perDirectory);
-  if (keys.length > MAX_PER_DIRECTORY) {
-    delete perDirectory[keys[0]];
+  // Oldest choice first, so the trimming below never drops the one just made.
+  const { [uri]: _moved, ...older } = store.perDirectory;
+  return trimToBudget({ ...store, perDirectory: { ...older, [uri]: prefs } });
+}
+
+/** The storage port refuses values over 64 KiB; long folder names get there well before
+ *  the entry limit does. */
+const MAX_STORED_BYTES = 60 * 1024;
+const byteLength = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
+
+function trimToBudget(store: DisplayPrefsStore): DisplayPrefsStore {
+  const entries = Object.entries(store.perDirectory);
+  let total = byteLength(store);
+  let from = Math.max(0, entries.length - MAX_PER_DIRECTORY);
+  for (const [uri, prefs] of entries.slice(0, from)) total -= byteLength({ [uri]: prefs });
+  while (total > MAX_STORED_BYTES && from < entries.length) {
+    const [uri, prefs] = entries[from];
+    total -= byteLength({ [uri]: prefs });
+    from += 1;
   }
-  return { ...store, perDirectory };
+  return from === 0 ? store : { ...store, perDirectory: Object.fromEntries(entries.slice(from)) };
+}
+
+export type DisplayPrefsChange = (store: DisplayPrefsStore) => DisplayPrefsStore;
+const exclusive = createPrefLock(DISPLAY_PREFS_KEY);
+
+/** Waits for saves already under way, so a folder opened right after a choice sees it. */
+export async function loadDisplayPrefs(): Promise<DisplayPrefsStore> {
+  let raw: unknown = null;
+  await exclusive(async () => {
+    raw = await systemClient.prefsGet(DISPLAY_PREFS_KEY).catch(() => null);
+  });
+  return parseDisplayPrefsStore(raw);
+}
+
+/** Applies one change to what is saved now: other panes and windows save here too.
+ *  `known` stands in where the host keeps no saved value. */
+export async function saveDisplayPrefsChange(
+  known: DisplayPrefsStore, change: DisplayPrefsChange,
+): Promise<void> {
+  await exclusive(async () => {
+    const raw = await systemClient.prefsGet(DISPLAY_PREFS_KEY);
+    const saved = raw === null ? known : parseDisplayPrefsStore(raw);
+    await systemClient.prefsSet(DISPLAY_PREFS_KEY, change(saved));
+  });
 }

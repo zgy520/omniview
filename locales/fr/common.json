@@ -1632,6 +1632,7 @@
     "collection": "Collection ({count})",
     "collection_clear": "Tout effacer",
     "collection_empty": "Vide — clic droit pour ajouter",
+    "collection_full": "La collection contient au maximum {max} éléments. Le reste n’a pas été ajouté.",
     "system_action_failed": "Échec de l’action système. Vérifiez que le fichier est toujours accessible.",
     "collection_copy": "Copier la liste des URI",
     "collection_copied": "Liste des URI copiée",

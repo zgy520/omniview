@@ -369,6 +369,21 @@ describe('EXP-12 dual-pane browsing', () => {
     expect(useAppStore.getState().secondaryDocId).toBeNull();
   });
 
+  it('EXP-67 a lone folder sent to the right pane is shown on both sides', () => {
+    const store = useAppStore.getState();
+    const only = store.openDirectoryTab('file:///a/');
+    const right = store.openDirectoryInPane('file:///a/', 'secondary');
+    let state = useAppStore.getState();
+    expect(right).not.toBe(only);
+    expect(state.activeDirectoryViewId).toBe(only);
+    expect(state.secondaryDirectoryViewId).toBe(right);
+    expect(state.viewOrder.map((ref) => ref.kind === 'directory' && ref.viewId)).toEqual([only, right]);
+    // The two are independent from here on.
+    store.navigateDirectoryTab(right, 'file:///a/sub/');
+    state = useAppStore.getState();
+    expect(state.directoryTabs.map((tab) => tab.uri)).toEqual(['file:///a/', 'file:///a/sub/']);
+  });
+
   it('two documents split: choosing a pane replaces its view, tab retained', () => {
     const store = useAppStore.getState();
     store.openTab(makeDoc(1, 'file:///a/x.txt'));

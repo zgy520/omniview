@@ -1632,6 +1632,7 @@
     "collection": "コレクション（{count}）",
     "collection_clear": "クリア",
     "collection_empty": "空です。右クリックで追加",
+    "collection_full": "コレクションに保存できるのは {max} 件までです。残りは追加されていません",
     "system_action_failed": "システム操作に失敗しました。ファイルにアクセスできるか確認してください。",
     "collection_copy": "URI 一覧をコピー",
     "collection_copied": "URI 一覧をコピーしました",

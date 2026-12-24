@@ -54,6 +54,12 @@ export function addToCollection(
   return additions.length;
 }
 
+/** False when the limit kept some of `items` out. */
+export function collectionHasAll(items: readonly { uri: string }[]): boolean {
+  const held = new Set(entries.map(entry => entry.uri));
+  return items.every(item => held.has(item.uri));
+}
+
 export function removeFromCollection(uri: string): void {
   entries = entries.filter((entry) => entry.uri !== uri);
   publish();
