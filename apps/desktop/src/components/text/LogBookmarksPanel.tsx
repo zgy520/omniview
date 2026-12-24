@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { formatTimeDelta } from './utils/logTime';
+import { bookmarkCommands } from '../../viewers/bookmarkCapability';
 
 export interface LogBookmarkItem {
-  id?: string;
+  id: string;
   lineNumber: number;
   byteOffset?: number;
   totalLineBytes?: number;
@@ -17,10 +18,11 @@ interface LogBookmarksPanelProps {
   bookmarks: LogBookmarkItem[];
   /** LOG-12: optimistic-update failure notice, shown instead of silent divergence. */
   notice?: string | null;
-  onJumpToLine: (lineNumber: number) => void;
+  canReveal: boolean;
+  onJump: (id: string) => void;
   onStepBookmark: (delta: number) => void;
-  onUpdateNote?: (lineNumber: number, note: string) => void;
-  onRemoveBookmark: (lineNumber: number) => void;
+  onUpdateNote?: (id: string, note: string, expected: string) => void;
+  onRemoveBookmark: (id: string) => void;
   onClearBookmarks: () => void;
   onOpenExport: () => void;
   onClose: () => void;
@@ -29,7 +31,7 @@ interface LogBookmarksPanelProps {
 export function LogBookmarksPanel({
   bookmarks,
   notice,
-  onJumpToLine,
+  canReveal, onJump,
   onStepBookmark,
   onUpdateNote,
   onRemoveBookmark,
@@ -37,8 +39,11 @@ export function LogBookmarksPanel({
   onOpenExport,
   onClose,
 }: LogBookmarksPanelProps) {
-  const { t } = useTranslation('common');
-  const [editingLine, setEditingLine] = useState<number | null>(null);
+  const { t, i18n } = useTranslation('common');
+  const numbers = new Intl.NumberFormat(i18n.language);
+  const [editing, setEditing] = useState<{id:string; note:string} | null>(null);
+  const [confirmClear,setConfirmClear] = useState(false);
+  useEffect(() => { setConfirmClear(false); }, [bookmarks]);
   const [draftNote, setDraftNote] = useState<string>('');
   const sorted = [...bookmarks].sort((a, b) => a.lineNumber - b.lineNumber);
   const spanInfo =
@@ -51,13 +56,13 @@ export function LogBookmarksPanel({
       : null;
 
   function startEditNote(bm: LogBookmarkItem) {
-    setEditingLine(bm.lineNumber);
+    setEditing({id: bm.id,note: bm.note ?? ''});
     setDraftNote(bm.note ?? '');
   }
 
-  function commitEditNote(lineNumber: number) {
-    onUpdateNote?.(lineNumber, draftNote.trim());
-    setEditingLine(null);
+  function commitEditNote() {
+    if (editing) onUpdateNote?.(editing.id, draftNote.trim(), editing.note);
+    setEditing(null);
   }
 
   return (
@@ -68,15 +73,15 @@ export function LogBookmarksPanel({
     >
       <div className="flex items-center justify-between gap-1 border-b border-[var(--ov-border)] px-3 py-2">
         <span className="truncate font-semibold text-[var(--ov-fg)]">
-          {t('text_viewer.bookmarks_title')} ({sorted.length})
+          {t('text_viewer.bookmarks_title')} ({numbers.format(sorted.length)})
         </span>
         <div className="flex items-center gap-1">
           <button
             type="button"
             data-testid="bookmarks-prev-btn"
-            title={`${t('text_viewer.bookmarks_prev')} (Ctrl+Shift+F2)`}
+            title={`${t(bookmarkCommands.previous.label)} (${bookmarkCommands.previous.shortcut})`}
             onClick={() => onStepBookmark(-1)}
-            disabled={sorted.length === 0}
+            disabled={!canReveal || sorted.length === 0}
             className="ov-btn-ghost px-1.5 text-[11px] disabled:opacity-40"
           >
             {t('text_viewer.bookmarks_prev')}
@@ -84,9 +89,9 @@ export function LogBookmarksPanel({
           <button
             type="button"
             data-testid="bookmarks-next-btn"
-            title={`${t('text_viewer.bookmarks_next')} (Shift+F2)`}
+            title={`${t(bookmarkCommands.next.label)} (${bookmarkCommands.next.shortcut})`}
             onClick={() => onStepBookmark(1)}
-            disabled={sorted.length === 0}
+            disabled={!canReveal || sorted.length === 0}
             className="ov-btn-ghost px-1.5 text-[11px] disabled:opacity-40"
           >
             {t('text_viewer.bookmarks_next')}
@@ -127,10 +132,10 @@ export function LogBookmarksPanel({
                   : bm.tsMs !== null && prev?.tsMs !== null && prev !== null
                     ? formatTimeDelta(bm.tsMs - prev.tsMs)
                     : null;
-              const isEditing = editingLine === bm.lineNumber;
+              const isEditing = editing?.id === bm.id;
               return (
                 <div
-                  key={bm.lineNumber}
+                  key={bm.id}
                   className={`rounded border border-[var(--ov-border-subtle)] bg-[var(--ov-bg)] p-2 ${
                     bm.stale ? 'opacity-75' : ''
                   }`}
@@ -139,11 +144,13 @@ export function LogBookmarksPanel({
                     <button
                       type="button"
                       data-testid={`bookmark-jump-${bm.lineNumber}`}
-                      disabled={bm.stale}
-                      onClick={() => onJumpToLine(bm.lineNumber)}
+                      disabled={!canReveal || bm.stale}
+                      onClick={() => onJump(bm.id)}
                       className="ov-num font-mono text-[11px] font-semibold text-[var(--ov-fg)] hover:underline disabled:cursor-not-allowed disabled:opacity-60 disabled:no-underline"
                     >
-                      #{bm.lineNumber + 1}
+                      #{numbers.format(bm.lineNumber + 1)}
+                      {(prev?.lineNumber === bm.lineNumber || sorted[idx+1]?.lineNumber === bm.lineNumber) &&
+                        bm.byteOffset != null && ` @${numbers.format(bm.byteOffset)}`}
                     </button>
                     <div className="flex items-center gap-1">
                       {deltaText && (
@@ -169,8 +176,8 @@ export function LogBookmarksPanel({
                       <button
                         type="button"
                         data-testid={`bookmark-remove-${bm.lineNumber}`}
-                        onClick={() => onRemoveBookmark(bm.lineNumber)}
-                        aria-label={t('text_viewer.search_close')}
+                        onClick={() => onRemoveBookmark(bm.id)}
+                        aria-label={t('pdf_viewer.bookmarks_delete')}
                         className="ov-btn-ghost px-1 text-xs leading-none"
                       >
                         ×
@@ -185,15 +192,15 @@ export function LogBookmarksPanel({
                       value={draftNote}
                       placeholder={t('text_viewer.bookmark_note_placeholder')}
                       onChange={(e) => setDraftNote(e.target.value)}
-                      onBlur={() => commitEditNote(bm.lineNumber)}
+                      onBlur={commitEditNote}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter') {
                           e.preventDefault();
-                          commitEditNote(bm.lineNumber);
+                          commitEditNote();
                         } else if (e.key === 'Escape') {
                           e.preventDefault();
                           e.stopPropagation();
-                          setEditingLine(null);
+                          setEditing(null);
                         }
                       }}
                       className="mt-1 h-6 w-full rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] px-1.5 text-[11px] text-[var(--ov-fg)] outline-none focus:border-[var(--ov-fg)]"
@@ -243,10 +250,11 @@ export function LogBookmarksPanel({
           <button
             type="button"
             data-testid="bookmarks-clear-btn"
-            onClick={onClearBookmarks}
+            onClick={() => { if (confirmClear) onClearBookmarks(); setConfirmClear(!confirmClear); }}
+            onBlur={() => setConfirmClear(false)}
             className="ov-btn-ghost text-[11px]"
           >
-            {t('text_viewer.bookmarks_clear')}
+            {t(confirmClear ? 'pdf_viewer.bookmarks_clear_confirm' : 'text_viewer.bookmarks_clear')}
           </button>
           <button
             type="button"

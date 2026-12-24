@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { flushSync } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type {
   ExplorerItem,
@@ -8,6 +9,10 @@ import type {
   ExplorerSortKey,
 } from '../../generated/core';
 import { docClient } from '../../services/docClient';
+import { isAppError } from '../../utils/appError';
+import { TypeJump } from './typeJump';
+import { useDirectoryAutoRefresh } from './useDirectoryAutoRefresh';
+import { useExplorerTree } from './useExplorerTree';
 import { useExplorerPreview } from './useExplorerPreview';
 import { explorerClient } from '../../services/explorerClient';
 import { nextEngineRequestId } from '../../services/transport';
@@ -15,11 +20,15 @@ import { systemClient } from '../../services/systemClient';
 import { compareModeFor, type CompareMode, type CompareTarget } from './compare';
 import { RefreshCoalescer, type DirectoryChangeEvent } from './directoryChange';
 import {
+  clampPreviewWidth,
+  DEFAULT_LAYOUT_PREFS,
   DISPLAY_PREFS_KEY,
+  PREVIEW_WIDTH,
   parseDisplayPrefsStore,
   resolveDisplayPrefs,
   withDisplayPrefs,
   type DisplayPrefsStore,
+  type ExplorerDisplayPrefs,
 } from './displayPrefs';
 import {
   addToCollection,
@@ -31,18 +40,22 @@ import {
 import {
   summarizeSelection,
   type ExplorerContextActionId,
+  type ExplorerFolderActionId,
 } from './contextActions';
-import { formatSize } from './formatters';
+import { formatClock, formatSize } from './formatters';
 import { ExplorerColumnsView } from './ExplorerColumnsView';
 import { ExplorerFilterBar } from './ExplorerFilterBar';
 import { GRID_CARD_WIDTH } from './ExplorerGridView';
 import { ExplorerViewport } from './ExplorerViewport';
 import { ExplorerWindowCache, EXPLORER_WINDOW_CHUNK } from './windowCache';
-import { ExplorerOverlays, ExplorerSearchResultsPanel } from './ExplorerOverlays';
+import { columnWidthStyle, ExplorerListHeader } from './ExplorerListHeader';
+import { ExplorerOverlays } from './ExplorerOverlays';
+import { ExplorerSearchResults, type ExplorerSearchHandle } from './ExplorerSearchResults';
 import { ExplorerPreviewPane } from './ExplorerPreviewPane';
 import { ExplorerSidebar, type TreeNodeOptions } from './ExplorerSidebar';
 import { ExplorerToolbar } from './ExplorerToolbar';
 import { registerViewCommandProvider } from '../../utils/commandRegistry';
+import { setPendingFragment } from '../../utils/pendingFragments';
 import {
   DISMISS_PRIORITY,
   getActiveKeyMode,
@@ -51,21 +64,25 @@ import {
   setActiveKeyMode,
 } from '../../utils/shortcut';
 import {
-  IconChevronDown,
   IconChevronRight,
   IconCollection,
   IconFolderFilled,
   IconFolderOpen,
   IconInfo,
+  IconRefresh,
   IconSearch,
   IconSplitPane,
   IconStar,
 } from '../Icons';
 import {
   breadcrumbSegments,
+  childOnPath,
+  fileDisplayName,
   isAncestorDirectoryUri,
+  isDirectoryUri,
   logicalChildUri,
   parentDirectoryUri,
+  parentOfFileUri,
   sameDirectoryUri,
   VOLUMES_URI,
 } from './directoryUri';
@@ -104,6 +121,7 @@ import {
 import {
   clearSelection,
   emptySelection,
+  reconcileSelection,
   selectAll,
   selectRange,
   selectSingle,
@@ -116,8 +134,24 @@ import {
 
 export { EXPLORER_WINDOW_CHUNK } from './windowCache';
 const ROW_HEIGHT = { detailed: 32, compact: 24 } as const;
+const ignoreRows = () => {};
 const CLICK_PREVIEW_DELAY_MS = 150;
 const KEY_PREVIEW_DELAY_MS = 100;
+/** A folder that opens faster than this never shows a loading state. */
+const LOADING_DELAY_MS = 150;
+/** Below this width an empty preview pane would only squeeze the list. */
+const FIXED_PREVIEW_MIN_WIDTH = 560;
+
+/** A file reached through a link is not a row of the list: only its URI is known. */
+function linkedPreviewItem(uri: string): ExplorerItem {
+  return {
+    name: fileDisplayName(uri), uri, kind: 'file', is_link: false, size_bytes: null, modified_at: null,
+    attrs: {
+      hidden: false, system: false, reparse: false, cloud_placeholder: false, offline: false, unknown: false,
+    },
+    item_index: null,
+  };
+}
 
 function gridClickInterval(): number {
   const value = (window as Window & { __OV_DOUBLE_CLICK_MS__?: number }).__OV_DOUBLE_CLICK_MS__;
@@ -150,12 +184,16 @@ export interface ExplorerViewProps {
   /** explorer.locate: position key to select once loaded. */
   /** EXP-12: open this directory in a split pane (chooser in shell). */
   onOpenInSplit?: (uri: string) => void;
+  /** The shell reports a refused or failed launch; without it failures are silent. */
+  onOpenWithDefaultApp?: (uri: string) => void;
   /** EXP-15: compare exactly two selected files. */
   onCompareSelected?: (mode: CompareMode, targets: [CompareTarget, CompareTarget]) => void;
   locateKey?: string | null;
   locateSeq?: number;
   /** Whether this explorer pane owns keyboard focus in split-pane layouts. */
   isFocusedPane?: boolean;
+  /** EXP-37: withheld until the view follows filter, sort, hidden files and refresh. */
+  columnsView?: boolean;
 }
 
 /**
@@ -167,7 +205,7 @@ export interface ExplorerViewProps {
  * Breadcrumbs + locations only: address text input stays closed per the
  * EXP-01 review until EXP-04 re-examines native input cost.
  */
-export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, onOpenBackground, onOpenDirectory, onOpenInSplit, onCompareSelected, lockedRootUri, locateKey, locateSeq, isFocusedPane = true }: ExplorerViewProps) {
+export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, onOpenBackground, onOpenDirectory, onOpenInSplit, onOpenWithDefaultApp, onCompareSelected, lockedRootUri, locateKey, locateSeq, isFocusedPane = true, columnsView = false }: ExplorerViewProps) {
   const { t } = useTranslation('common');
   const initialScene = useMemo(() => peekTabScene(viewId), [viewId]);
   const [meta, setMeta] = useState<ExplorerSnapshotMeta | null>(null);
@@ -188,8 +226,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const [contextMenu, setContextMenu] = useState<{
     x: number;
     y: number;
-    item: ExplorerItem;
-    index: number;
+    /** null is the folder itself. */
+    item: ExplorerItem | null;
   } | null>(null);
   const [propertiesItem, setPropertiesItem] = useState<ExplorerItem | null>(null);
   // EXP-15 pinned preview: selection and preview may differ.
@@ -207,7 +245,14 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const [composing, setComposing] = useState(false);
   const recursiveRef = useRef(false);
   const refreshCoalescerRef = useRef(new RefreshCoalescer());
-  const [dirChangedNotice, setDirChangedNotice] = useState(false);
+  // EXP-35: when the list last changed by itself or by a manual refresh.
+  const [updatedAt, setUpdatedAt] = useState<number | null>(null);
+  const [autoRefresh, setAutoRefresh] = useState(true);
+  const autoRefreshRef = useRef(autoRefresh);
+  autoRefreshRef.current = autoRefresh;
+  const previewReloadTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(previewReloadTimer.current), []);
+  const [slowCheck, setSlowCheck] = useState(false);
   // EXP-20 display preference scope (global vs this directory).
   const [prefScope, setPrefScope] = useState<'global' | 'directory'>('global');
   const prefsStoreRef = useRef<DisplayPrefsStore | null>(null);
@@ -242,9 +287,17 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const [collapsedSections, setCollapsedSections] = useState<ReadonlySet<string>>(
     () => initialScene?.collapsedSections ?? new Set(),
   );
-  const [previewWidthPct, setPreviewWidthPct] = useState(initialScene?.previewWidthPct ?? 42);
+  const [previewWidthPct, setPreviewWidthPct] = useState(initialScene?.previewWidthPct ?? PREVIEW_WIDTH.default);
+  const previewWidthRef = useRef(previewWidthPct);
+  previewWidthRef.current = previewWidthPct;
+  // EXP-34: files visited through links in the pane, most recent last.
+  const [previewTrail, setPreviewTrail] = useState<ExplorerItem[]>([]);
+  const previewTrailRef = useRef(previewTrail);
+  previewTrailRef.current = previewTrail;
   const [viewOptionsOpen, setViewOptionsOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const closeAdvanced = useCallback(() => setAdvancedOpen(false), []);
+  useLayoutEffect(closeAdvanced, [closeAdvanced, viewId, uri, isFocusedPane]);
   const [draggingResizer, setDraggingResizer] = useState<'sidebar' | 'preview' | null>(null);
   const sidebarUserToggledRef = useRef(initialScene?.sidebarUserToggled ?? false);
   const previewHiddenRef = useRef(false);
@@ -260,24 +313,49 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   useLayoutEffect(() => {
     visitRef.current = beginExplorerVisit(viewId);
   }, [viewId, uri]);
+  const treeRoots = useMemo(() => [
+    ...locations.locations.filter((location) => location.kind !== 'this_pc').map((location) => location.uri),
+    ...locations.volumes.map((volume) => volume.uri),
+  ], [locations]);
+  const { expanded: treeExpanded, children: treeChildren, fetchChildDirs, toggleTreeNode, refreshTreeNode, clearTree } = useExplorerTree({
+    viewId, locale, uri, roots: treeRoots, ready: !loading && !error, initial: initialScene?.tree,
+  });
   useLayoutEffect(() => {
     visitRef.current?.remember({
       history: cancelPending(navHistory), sidebarOpen, sidebarWidth, collapsedSections,
       sidebarUserToggled: sidebarUserToggledRef.current, previewHidden, previewWidthPct, zoom,
+      tree: { expanded: treeExpanded, children: treeChildren },
     });
-  }, [viewId, uri, navHistory, sidebarOpen, sidebarWidth, collapsedSections, previewHidden, previewWidthPct, zoom]);
+  }, [viewId, uri, navHistory, sidebarOpen, sidebarWidth, collapsedSections, previewHidden, previewWidthPct, zoom, treeExpanded, treeChildren]);
   const quickAccess = useSyncExternalStore(subscribeQuickAccess, getQuickAccess);
   useEffect(() => {
     void loadQuickAccess();
   }, []);
-  const [treeExpanded, setTreeExpanded] = useState<ReadonlySet<string>>(new Set());
-  const [treeChildren, setTreeChildren] = useState<ReadonlyMap<string, { name: string; uri: string }[]>>(new Map());
   const [addressOpen, setAddressOpen] = useState(false);
   const [addressText, setAddressText] = useState('');
   const [addressSuggestions, setAddressSuggestions] = useState<{ name: string; uri: string }[]>([]);
   const [addressInvalid, setAddressInvalid] = useState(false);
+  const [pasteFailed, setPasteFailed] = useState(false);
   const addressInputRef = useRef<HTMLInputElement | null>(null);
-  const treeFetchSeqRef = useRef(0);
+  const addressRequestRef = useRef(0);
+  const [columnWidths, setColumnWidths] = useState(DEFAULT_LAYOUT_PREFS.columnWidths);
+  const columnWidthsRef = useRef(columnWidths);
+  columnWidthsRef.current = columnWidths;
+  // The folder whose rows are on screen; it trails `uri` while the next one loads.
+  const shownUriRef = useRef<string | null>(null);
+  const committedUriRef = useRef<string | null>(null);
+  // A file to select once its folder has loaded.
+  const arrivalRef = useRef<{ uri: string; name: string } | null>(null);
+  const typeJump = useRef(new TypeJump());
+  useLayoutEffect(() => {
+    typeJump.current.reset();
+  }, [uri, viewId, isFocusedPane, filterQuery, filterKind, showHidden, sortKey, sortDesc, viewMode, recursive]);
+  const [slowLoad, setSlowLoad] = useState(false);
+  useEffect(() => {
+    if (!loading) { setSlowLoad(false); return; }
+    const timer = setTimeout(() => setSlowLoad(true), LOADING_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [loading, uri]);
 
   useEffect(() => {
     setBranchUri(uri);
@@ -307,76 +385,19 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const navigateRef = useRef(navigate);
   navigateRef.current = navigate;
 
-  /** Bounded child-directory listing for tree/siblings/completion. Uses a
-   *  throwaway snapshot identity so it never replaces the view snapshot;
-   *  child URIs are constructed from the canonical parent URI + encoded
-   *  name (logical parent semantics), never from a bare OS path. */
-  const fetchChildDirs = useCallback(
-    async (parentUri: string): Promise<{ name: string; uri: string }[]> => {
-      const seq = ++treeFetchSeqRef.current;
-      const { meta: treeMeta } = await explorerClient.snapshotOpen({
-        uri: parentUri,
-        viewId: `tree-${viewId}-${seq}`,
-        generation: seq,
-        locale,
-        foldersOnly: true,
-      });
-      try {
-        const window = await explorerClient.snapshotWindow(treeMeta.snapshot_id, 0, 2000, {
-          filterKind: 'folders',
-        });
-        const dirs: { name: string; uri: string }[] = [];
-        for (const item of window.items) {
-          if (item.uri) dirs.push({ name: item.name, uri: item.uri });
-          else if (parentUri.startsWith('disk://')) {
-            const resolved = await explorerClient
-              .snapshotResolve(treeMeta.snapshot_id, item.name)
-              .catch(() => null);
-            if (resolved?.item?.uri) dirs.push({ name: item.name, uri: resolved.item.uri });
-          } else {
-            dirs.push({
-              name: item.name,
-              uri: logicalChildUri(parentUri, item.name),
-            });
-          }
-        }
-        return dirs;
-      } finally {
-        void explorerClient.snapshotClose(treeMeta.snapshot_id).catch(() => {});
-      }
-    },
-    [locale, viewId],
-  );
-
-  const toggleTreeNode = useCallback(
-    (nodeUri: string) => {
-      setTreeExpanded((prev) => {
-        const next = new Set(prev);
-        if (next.has(nodeUri)) next.delete(nodeUri);
-        else next.add(nodeUri);
-        return next;
-      });
-      if (!treeChildren.has(nodeUri)) {
-        void fetchChildDirs(nodeUri)
-          .then((dirs) =>
-            setTreeChildren((prev) => new Map(prev).set(nodeUri, dirs)),
-          )
-          .catch(() =>
-            setTreeChildren((prev) => new Map(prev).set(nodeUri, [])),
-          );
-      }
-    },
-    [fetchChildDirs, treeChildren],
-  );
-
-
   const generationRef = useRef(0);
   const snapshotIdRef = useRef(0);
   const requestIdRef = useRef(0);
   const [cache] = useState(() => new ExplorerWindowCache());
   // The map identity also scopes outstanding keyboard requests to one sort/filter order.
   const inflightRef = useRef(new Map<number, Promise<void>>());
+  const [pendingOrder, setPendingOrder] = useState<typeof inflightRef.current | null>(null);
+  const orderPending = pendingOrder === inflightRef.current;
+  const orderPendingRef = useRef(false);
+  orderPendingRef.current = orderPending;
   const focusKeyRef = useRef<string | null>(null);
+  const beforeFilterRef = useRef<SelectionModel | null>(null);
+  const reconciledKeysRef = useRef<ReadonlySet<string> | null>(null);
   const anchorIndexRef = useRef(0);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const filterInputRef = useRef<HTMLInputElement | null>(null);
@@ -411,6 +432,16 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     viewTotal, focusIndex, selection, sortKey, sortDesc, filterQuery, filterKind, showHidden,
   };
   const filterActive = filterQuery.trim() !== '' || filterKind !== 'all';
+  // EXP-37: results of a search below this folder stand in for its own list.
+  const searching = recursive && filterActive && !composing && !loading && !error && !skeleton && uri !== VOLUMES_URI;
+  const searchingRef = useRef(searching);
+  searchingRef.current = searching;
+  const searchHandle = useRef<ExplorerSearchHandle>(null);
+  const searchSurfaceRef = useRef<HTMLDivElement | null>(null);
+  const [searchStatusTarget, setSearchStatusTarget] = useState<HTMLDivElement | null>(null);
+  const searchKey = searching ? JSON.stringify([uri, filterQuery, filterKind, showHidden]) : null;
+  useLayoutEffect(() => { setContextMenu(null); }, [searchKey]);
+  const focusSurface = useCallback(() => (searchSurfaceRef.current ?? scrollRef.current)?.focus(), []);
   const parsedFilter = useMemo(() => parseFilterQuery(filterQuery), [filterQuery]);
 
   const rowHeight = Math.round(ROW_HEIGHT[density] * zoom);
@@ -418,15 +449,17 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   // preferences while the new per-directory value is still being written.
   const rowHeightRef = useRef(rowHeight);
   rowHeightRef.current = rowHeight;
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
   const gridCols = Math.max(1, Math.floor((gridWidth ? gridWidth - 16 : contentWidth) / GRID_CARD_WIDTH));
-  const gridRowHeight = Math.round(148 * zoom);
+  const gridRowHeight = Math.round(164 * zoom);
   const gridLayout = useRef({ gridCols, gridRowHeight });
   gridLayout.current = { gridCols, gridRowHeight };
 
   const itemAt = cache.itemAt;
 
   const fetchChunk = useCallback(
-    (chunkIndex: number, applySort?: boolean): Promise<void> => {
+    (chunkIndex: number, prefetch = false): Promise<void> => {
       const snapshotId = snapshotIdRef.current;
       if (!snapshotId || cache.has(chunkIndex)) return Promise.resolve();
       const requests = inflightRef.current;
@@ -445,7 +478,6 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           filterQuery: stateRef.current.filterQuery,
           filterKind: stateRef.current.filterKind,
           showHidden: stateRef.current.showHidden,
-          ...(applySort !== undefined ? { applySort } : {}),
         },
       ).then((window) => {
         if (!isCurrent()) return;
@@ -462,7 +494,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         setViewTotal(window.view_total ?? window.total_known);
         setSortState(window.sort_state ?? 'stable');
       }).catch(() => {
-        if (isCurrent()) setError(true);
+        if (isCurrent() && (!prefetch || cache.visible(chunkIndex))) setError(true);
       }).finally(() => requests.delete(chunkIndex));
       requests.set(chunkIndex, request);
       return request;
@@ -471,10 +503,11 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   );
 
   const ensureRange = useCallback(
-    (start: number, end: number) => {
+    (start: number, end: number, prefetch = false) => {
+      if (prefetch && inflightRef.current.size) return;
       const first = Math.max(0, Math.floor(start / EXPLORER_WINDOW_CHUNK));
       const last = Math.floor(Math.max(start, end - 1) / EXPLORER_WINDOW_CHUNK);
-      for (let chunk = first; chunk <= last; chunk += 1) void fetchChunk(chunk);
+      for (let chunk = first; chunk <= last; chunk += 1) void fetchChunk(chunk, prefetch);
     },
     [fetchChunk],
   );
@@ -495,49 +528,6 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       cache.scroll(grid ? 'grid' : 'list', el.scrollTop, rowHeight);
     },
     [cache],
-  );
-
-  /** After a re-sort, restore focus by position key, never by row number. */
-  const restoreFocusByKey = useCallback(
-    async (
-      key: string | null,
-      nextSortKey: ExplorerSortKey,
-      nextSortDesc: boolean,
-      nextFilterQuery = stateRef.current.filterQuery,
-      nextFilterKind = stateRef.current.filterKind,
-      nextShowHidden = stateRef.current.showHidden,
-    ) => {
-      const requests = new Map<number, Promise<void>>();
-      inflightRef.current = requests;
-      cache.clear();
-      clearLoadedFiles(viewId);
-      const snapshotId = snapshotIdRef.current;
-      let index = 0;
-      if (key && snapshotIdRef.current) {
-        try {
-          const located = await explorerClient.snapshotLocate(snapshotIdRef.current, key, {
-            sortKey: nextSortKey,
-            sortDesc: nextSortDesc,
-            filterQuery: nextFilterQuery,
-            filterKind: nextFilterKind,
-            showHidden: nextShowHidden,
-          });
-          if (requests !== inflightRef.current || snapshotId !== snapshotIdRef.current) return;
-          // Locate supplies the anchor only. Publish total/order once with
-          // the fetched rows, not in a separate intermediate render.
-          if (located.index !== null) index = located.index;
-        } catch {
-          /* keep index 0; selection keys are untouched either way */
-        }
-      }
-      if (requests !== inflightRef.current || snapshotId !== snapshotIdRef.current) return;
-      setFocusIndex(index);
-      anchorIndexRef.current = index;
-      await fetchChunk(Math.floor(index / EXPLORER_WINDOW_CHUNK));
-      if (requests !== inflightRef.current || snapshotId !== snapshotIdRef.current) return;
-      scrollToIndex(index);
-    },
-    [cache, viewId, fetchChunk, scrollToIndex],
   );
 
   // Enumerating known folders may touch redirected devices. It must never
@@ -611,6 +601,12 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
 
   const withdraw = useCallback(() => {
     // Authorization lost: names come down immediately, cache dropped.
+    generationRef.current += 1;
+    inflightRef.current = new Map();
+    beforeFilterRef.current = null;
+    setContextMenu(null);
+    setPropertiesItem(null);
+    clearTree();
     resetPreview();
     clearLoadedFiles(viewId);
     setRecursive(false);
@@ -629,7 +625,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     setSkeleton(false);
     setError(true);
     setLoading(false);
-  }, [cache, resetPreview, viewId]);
+  }, [cache, clearTree, resetPreview, viewId]);
 
   /** Metadata follows the selection immediately. Only the settled item reads bytes. */
   const schedulePreview = useCallback(
@@ -643,6 +639,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         return;
       }
       cancelPreviewRequest();
+      setPreviewTrail((trail) => (trail.length ? [] : trail));
       if (!item) {
         setPreviewItem(null);
         closePreviewDoc();
@@ -670,15 +667,105 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     [cancelPreviewRequest, closePreviewDoc, openPreview],
   );
 
+  /** Reads the rows around some positions of a snapshot that is not on screen yet. */
+  const readChunks = useCallback(async (
+    snapshotId: number, view: Parameters<typeof explorerClient.snapshotWindow>[3],
+    positions: readonly number[], applySort?: boolean,
+  ) => {
+    const items = new Map<number, ExplorerItem[]>();
+    let total = 0;
+    let order: 'stable' | 'temporary' = 'stable';
+    const wanted = new Set(positions.map((index) => Math.floor(Math.max(0, index) / EXPLORER_WINDOW_CHUNK)));
+    for (const chunk of [...wanted].sort((a, b) => a - b)) {
+      const page = await explorerClient.snapshotWindow(
+        snapshotId, chunk * EXPLORER_WINDOW_CHUNK, EXPLORER_WINDOW_CHUNK,
+        { ...view, ...(applySort !== undefined ? { applySort } : {}) },
+      );
+      items.set(chunk, page.items);
+      total = page.view_total ?? page.total_known;
+      order = page.sort_state ?? 'stable';
+    }
+    return { items, total, order };
+  }, []);
+
+  /** The in-flight map identifies one query in one pane. Stage its rows outside
+   * the visible cache so an older locate or window cannot publish over it. */
+  const restoreFocusByKey = useCallback(async (
+    key: string | null,
+    sortKey: ExplorerSortKey,
+    sortDesc: boolean,
+    filterQuery = stateRef.current.filterQuery,
+    filterKind = stateRef.current.filterKind,
+    showHidden = stateRef.current.showHidden,
+  ) => {
+    const snapshotId = snapshotIdRef.current;
+    if (!snapshotId) return false;
+    const view = { sortKey, sortDesc, filterQuery, filterKind, showHidden };
+    const requests = new Map<number, Promise<void>>();
+    inflightRef.current = requests;
+    const current = () => requests === inflightRef.current && snapshotId === snapshotIdRef.current;
+    setPendingOrder(requests);
+    setContextMenu(null);
+    clearLoadedFiles(viewId);
+    try {
+      const located = key ? await explorerClient.snapshotLocate(snapshotId, key, view) : null;
+      if (!current()) return false;
+      const index = located?.index ?? 0;
+      const grid = columnStateRef.current.viewMode === 'grid';
+      const mode = grid ? 'grid' : 'list';
+      const cols = grid ? gridLayout.current.gridCols : 1;
+      const height = grid ? gridLayout.current.gridRowHeight : rowHeightRef.current;
+      const viewport = scrollRef.current?.clientHeight || 560;
+      const top = Math.floor(index / cols) * height;
+      const offset = Math.max(0, Math.min(top, Math.max(cache.offsets[mode], top + height - viewport)));
+      const first = Math.floor(offset / height) * cols;
+      const last = Math.min((located?.view_total ?? stateRef.current.viewTotal) - 1,
+        Math.ceil((offset + viewport) / height) * cols - 1);
+      const staged = await readChunks(snapshotId, view, [first, index, Math.max(0, last)]);
+      if (!current()) return false;
+      anchorIndexRef.current = index;
+      flushSync(() => {
+        cache.offsets[mode] = offset;
+        stateRef.current = { ...stateRef.current, focusIndex: index, viewTotal: staged.total };
+        setPendingOrder(null);
+        setFocusIndex(index);
+        setViewTotal(staged.total);
+        setSortState(staged.order);
+        cache.replace(staged.items);
+      });
+      if (visitRef.current?.isCurrent()) {
+        for (const items of staged.items.values()) registerLoadedFiles(viewId, uriRef.current, items);
+      }
+      return true;
+    } catch {
+      if (current()) withdraw();
+      return false;
+    }
+  }, [cache, viewId, readChunks, withdraw]);
+
   const restoreSession = useCallback(
     async (cached: CachedExplorerSession, generation: number) => {
       const started = performance.now();
+      const view = {
+        sortKey: cached.sortKey, sortDesc: cached.sortDesc, filterQuery: cached.filterQuery,
+        filterKind: cached.filterKind, showHidden: cached.showHidden ?? true,
+      };
+      const top = cached.viewMode === 'grid'
+        ? Math.floor((cached.gridScrollTop ?? 0) / gridLayout.current.gridRowHeight) * gridLayout.current.gridCols
+        : Math.floor(cached.scrollTop / Math.round(ROW_HEIGHT[cached.density] * zoomRef.current));
+      const chunks = await readChunks(cached.snapshotId, view, [cached.focusIndex, top, top + 60]);
+      if (generation !== generationRef.current) return;
+      // Time until the names are ready to show, as before; drawing them is not included.
+      const restoredIn = performance.now() - started;
+      flushSync(() => {
       snapshotIdRef.current = cached.snapshotId;
+      shownUriRef.current = uri;
       inflightRef.current = new Map();
-      cache.clear();
+      cache.offsets.list = cached.scrollTop;
+      cache.offsets.grid = cached.gridScrollTop ?? 0;
       setMeta(cached.meta);
-      setViewTotal(cached.meta.view_total ?? cached.meta.total_known);
-      setSortState(cached.meta.sort_state ?? 'stable');
+      setViewTotal(chunks.total);
+      setSortState(chunks.order);
       setSortKey(cached.sortKey);
       setSortDesc(cached.sortDesc);
       setFilterQuery(cached.filterQuery);
@@ -687,7 +774,6 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       setShowHidden(cached.showHidden ?? true);
       setDensity(cached.density);
       setViewMode(cached.viewMode ?? 'list');
-      cache.offsets.grid = cached.gridScrollTop ?? 0;
       setSelection(cached.selection);
       setFocusIndex(cached.focusIndex);
       anchorIndexRef.current = cached.focusIndex;
@@ -695,19 +781,18 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       focusZoneRef.current = cached.focusZone;
       stateRef.current = {
         ...stateRef.current,
-        sortKey: cached.sortKey,
-        sortDesc: cached.sortDesc,
-        filterQuery: cached.filterQuery,
-        filterKind: cached.filterKind,
-        showHidden: cached.showHidden ?? true,
+        ...view,
+        viewTotal: chunks.total,
         selection: cached.selection,
         focusIndex: cached.focusIndex,
       };
-      cache.offsets.list = cached.scrollTop;
+      cache.replace(chunks.items);
       setSkeleton(false);
       setLoading(false);
-      await fetchChunk(Math.floor(cached.focusIndex / EXPLORER_WINDOW_CHUNK));
-      if (generation !== generationRef.current) return;
+      });
+      if (visitRef.current?.isCurrent()) {
+        for (const items of chunks.items.values()) registerLoadedFiles(viewId, uri, items);
+      }
       if (paneFocused.current && cached.focusZone === 'filter') filterInputRef.current?.focus();
       else if (paneFocused.current && document.activeElement?.getAttribute('role') === 'tab') {
         scrollRef.current?.focus({ preventScroll: true });
@@ -741,15 +826,19 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         }
       } else if (focusItem && cached.selection.keys.has(focusItem.name)) schedulePreview(focusItem);
       // Name-restore time, reported separately from skeleton time.
-      setRestoreMs(performance.now() - started);
+      setRestoreMs(restoredIn);
     },
-    [cache, fetchChunk, itemAt, schedulePreview],
+    [cache, itemAt, readChunks, schedulePreview, uri, viewId],
   );
 
   const loadFresh = useCallback(
     async (generation: number) => {
       const requestId = nextEngineRequestId();
       requestIdRef.current = requestId;
+      // The engine only knows its own default order. Asking for the current one
+      // keeps a preference that loaded before this scan finished (EXP-33).
+      const { sortKey, sortDesc, showHidden } = stateRef.current;
+      const view = { sortKey, sortDesc, showHidden, filterQuery: '', filterKind: 'all' as const };
       let nextMeta: ExplorerSnapshotMeta;
       try {
         ({ meta: nextMeta } = await explorerClient.snapshotOpen({
@@ -757,90 +846,283 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           // Per-directory snapshot identity: navigating away and back must
           // not let the engine replace the cached snapshot (EXP-04/06).
           viewId: `${viewId}\n${uri}`,
-          generation,
+          // Request IDs keep increasing across component remounts.
+          generation: requestId,
           requestId,
           locale,
+          sortKey,
+          sortDesc,
+          showHidden,
         }));
       } finally {
         if (requestIdRef.current === requestId) requestIdRef.current = 0;
       }
-      if (generation !== generationRef.current) {
-        void explorerClient.snapshotClose(nextMeta.snapshot_id).catch(() => {});
-        return;
+      const nextId = nextMeta.snapshot_id;
+      const discard = () => { void explorerClient.snapshotClose(nextId).catch(() => {}); };
+      if (generation !== generationRef.current) return discard();
+
+      // Arriving for a certain file, or going up from a child: that row is the place to be.
+      const arrival = arrivalRef.current;
+      const asked = arrival && sameDirectoryUri(arrival.uri, uri) ? arrival.name : null;
+      const wanted = asked ?? childOnPath(uri, committedUriRef.current);
+      const total = nextMeta.view_total ?? nextMeta.total_known;
+      let at: number | null = null;
+      let chunks: Awaited<ReturnType<typeof readChunks>>;
+      try {
+        if (wanted !== null) at = (await explorerClient.snapshotLocate(nextId, wanted, view)).index;
+        // Large directories show the labelled temporary order first frame.
+        const applySort = at === null && nextMeta.sort_state === 'temporary' ? false : undefined;
+        chunks = await readChunks(nextId, view, [0, at ?? 0, Math.min(total - 1, (at ?? 0) + 60)], applySort);
+      } catch (error) {
+        discard();
+        throw error;
       }
-      // The previous directory's snapshot stays alive in the session
-      // cache for back/forward restore; eviction closes it.
-      snapshotIdRef.current = nextMeta.snapshot_id;
-      inflightRef.current = new Map();
-      cache.clear();
-      setMeta(nextMeta);
-      setViewTotal(nextMeta.view_total ?? nextMeta.total_known);
-      setSortState(nextMeta.sort_state ?? 'stable');
-      setSortKey(nextMeta.sort_key ?? 'name');
-      setSortDesc(nextMeta.sort_desc ?? false);
-      setFocusIndex(0);
-      anchorIndexRef.current = 0;
-      focusKeyRef.current = null;
-      setSelection(clearSelection());
-      setFilterQuery('');
-      setFilterKind('all');
-      setRecursive(false);
-      stateRef.current = { ...stateRef.current, filterQuery: '', filterKind: 'all', focusIndex: 0, selection: emptySelection };
-      cache.offsets.list = 0;
-      cache.offsets.grid = 0;
-      if (scrollRef.current) scrollRef.current.scrollTop = 0;
-      // Large directories show the labelled temporary order first frame.
-      await fetchChunk(0, nextMeta.sort_state === 'temporary' ? false : undefined);
-      if (generation !== generationRef.current) return;
+      if (generation !== generationRef.current) return discard();
+      if (asked !== null) arrivalRef.current = null;
+
+      const grid = sceneRef.current.viewMode === 'grid';
+      const { gridCols, gridRowHeight } = gridLayout.current;
+      const height = grid ? gridRowHeight : rowHeightRef.current;
+      const row = Math.floor((at ?? 0) / (grid ? gridCols : 1));
+      const offset = Math.max(0, (row + 0.5) * height - (scrollRef.current?.clientHeight || 560) / 2);
+      const nextSelection = at === null ? clearSelection() : selectSingle(emptySelection, wanted!).selection;
+      // The rows of the last folder stay on screen until this point, then everything
+      // changes in one frame. Its snapshot lives on in the session cache for back/forward.
+      flushSync(() => {
+        snapshotIdRef.current = nextId;
+        shownUriRef.current = uri;
+        inflightRef.current = new Map();
+        cache.offsets.list = grid ? 0 : offset;
+        cache.offsets.grid = grid ? offset : 0;
+        setMeta(nextMeta);
+        setViewTotal(chunks.total);
+        setSortState(chunks.order);
+        setFocusIndex(at ?? 0);
+        setSelection(nextSelection);
+        setFilterQuery('');
+        setFilterKind('all');
+        setRecursive(false);
+        stateRef.current = {
+          ...stateRef.current, filterQuery: '', filterKind: 'all', viewTotal: chunks.total,
+          focusIndex: at ?? 0, selection: nextSelection,
+        };
+        cache.replace(chunks.items);
+        setLoading(false);
+      });
+      if (visitRef.current?.isCurrent()) {
+        for (const items of chunks.items.values()) registerLoadedFiles(viewId, uri, items);
+      }
+      anchorIndexRef.current = at ?? 0;
       // A focus anchor is not a selection. Passing through a folder is metadata-only.
-      focusKeyRef.current = itemAt(0)?.name ?? null;
+      const item = itemAt(at ?? 0);
+      focusKeyRef.current = item?.name ?? null;
+      if (at !== null && item) schedulePreview(item);
+      const latest = stateRef.current;
+      if (latest.sortKey !== sortKey || latest.sortDesc !== sortDesc || latest.showHidden !== showHidden) {
+        await restoreFocusByKey(focusKeyRef.current, latest.sortKey, latest.sortDesc);
+      }
     },
-    [cache, uri, viewId, locale, fetchChunk, itemAt],
+    [cache, uri, viewId, locale, itemAt, readChunks, restoreFocusByKey, schedulePreview],
   );
 
-  /** EXP-06: rescan in place after a detected change (or manual
-   *  refresh), preserving sort/filter/selection/focus by position key. */
+  /** Drops selected names the current view no longer shows, so a count, a copy or
+   *  a compare never covers rows the user cannot see (EXP-33). */
+  const reconcileVisibleSelection = useCallback(async () => {
+    const requests = inflightRef.current;
+    const snapshotId = snapshotIdRef.current;
+    const selection = stateRef.current.selection;
+    const { sortKey, sortDesc, filterQuery, filterKind, showHidden, viewTotal: total } = stateRef.current;
+    if (!snapshotId || selection.keys.size === 0) return;
+    const view = { sortKey, sortDesc, filterQuery, filterKind, showHidden };
+    const visible = new Set<string>();
+    if (selection.keys.size <= 20) {
+      await Promise.all([...selection.keys].map(async (key) => {
+        // An unanswered check keeps the key: only a clear "not here" drops it.
+        const located = await explorerClient.snapshotLocate(snapshotId, key, view).catch(() => null);
+        if (!located || located.index !== null) visible.add(key);
+      }));
+    } else {
+      for (let offset = 0; offset < Math.min(total, SELECTION_MAX_ITEMS); offset += 1000) {
+        const page = await explorerClient.snapshotWindow(snapshotId, offset, 1000, view).catch(() => null);
+        if (!page || requests !== inflightRef.current) return;
+        for (const item of page.items) visible.add(item.name);
+      }
+      if (total > SELECTION_MAX_ITEMS) return;
+    }
+    if (requests !== inflightRef.current || selection.keys !== stateRef.current.selection.keys) return;
+    const next = reconcileSelection(stateRef.current.selection, (key) => visible.has(key));
+    if (next === stateRef.current.selection) return;
+    stateRef.current.selection = next;
+    reconciledKeysRef.current = next.keys;
+    setSelection(next);
+  }, []);
+
+  /** Reloads the previewed file after it changed on disk. Waits for the writes to
+   *  settle, and never pulls a page away while the user is inside it. */
+  const syncPreviewWithDisk = useCallback(async () => {
+    const item = previewItemRef.current;
+    const snapshotId = snapshotIdRef.current;
+    if (!item || previewTrailRef.current.length > 0) return;
+    if (item.uri && item.kind === 'file' && !sameDirectoryUri(parentOfFileUri(item.uri) ?? '', uri)) return;
+    const found = await explorerClient.snapshotResolve(snapshotId, item.name).catch(() => null);
+    if (!found || snapshotId !== snapshotIdRef.current || previewItemRef.current !== item) return;
+    if (!found.item) {
+      if (!pinnedPreviewRef.current) schedulePreview(null);
+      return;
+    }
+    if (found.item.size_bytes === item.size_bytes && found.item.modified_at === item.modified_at) return;
+    const fresh = { ...found.item, uri: item.uri };
+    const generation = generationRef.current;
+    const reload = () => {
+      if (generation !== generationRef.current || previewItemRef.current !== item) return;
+      const pane = contentRef.current?.querySelector('[data-explorer-preview]');
+      if (pane?.contains(document.activeElement)) {
+        previewReloadTimer.current = setTimeout(reload, 2000);
+        return;
+      }
+      previewGenerationRef.current = JSON.stringify([fresh.uri, fresh.name, fresh.size_bytes, fresh.modified_at]);
+      if (fresh.kind === 'file') void openPreview(fresh, false, true);
+      else setPreviewItem(fresh);
+    };
+    clearTimeout(previewReloadTimer.current);
+    previewReloadTimer.current = setTimeout(reload, 1000);
+  }, [openPreview, schedulePreview, setPreviewItem, uri]);
+
+  /** EXP-06/35: rescan and swap the rows in one step. The old list stays on screen
+   *  and usable until the new one is ready; order, filter, selection, focus and the
+   *  first visible row are kept by name, never by row number. */
   const refreshPreservingScene = useCallback(async () => {
     const generation = generationRef.current;
+    const previousId = snapshotIdRef.current;
+    const isCurrent = () => generation === generationRef.current && previousId === snapshotIdRef.current;
+    if (!previousId) return;
     const requestId = nextEngineRequestId();
     requestIdRef.current = requestId;
+    const { sortKey, sortDesc, filterQuery, filterKind, showHidden } = stateRef.current;
+    const view = { sortKey, sortDesc, filterQuery, filterKind, showHidden };
     let nextMeta: ExplorerSnapshotMeta;
     try {
       ({ meta: nextMeta } = await explorerClient.snapshotOpen({
         uri,
-        viewId: `${viewId}\n${uri}`,
-        generation,
+        // Stage against the source snapshot, even when returning to a cached tab.
+        viewId: `${viewId}\n${uri}\nlive${snapshotIdRef.current}`,
+        generation: requestId,
         requestId,
         locale,
+        ...view,
       }));
+    } catch (error) {
+      if (!isCurrent()) return;
+      if (isAppError(error) && (error.code === 'PERMISSION_DENIED' || error.code === 'FILE_NOT_FOUND')) {
+        withdraw();
+        return;
+      }
+      throw error;
     } finally {
       if (requestIdRef.current === requestId) requestIdRef.current = 0;
     }
-    if (generation !== generationRef.current) {
-      void explorerClient.snapshotClose(nextMeta.snapshot_id).catch(() => {});
+    const nextId = nextMeta.snapshot_id;
+    const discard = () => { void explorerClient.snapshotClose(nextId).catch(() => {}); };
+
+    // Reuse the completed scan if the user changes the view while pages are in flight.
+    while (isCurrent()) {
+      const requests = inflightRef.current;
+      const { sortKey, sortDesc, filterQuery, filterKind, showHidden, selection, focusIndex } = stateRef.current;
+      const view = { sortKey, sortDesc, filterQuery, filterKind, showHidden };
+      const focusKey = focusKeyRef.current;
+      const mode = columnStateRef.current.viewMode === 'grid' ? 'grid' : 'list';
+      const cols = mode === 'grid' ? gridLayout.current.gridCols : 1;
+      const height = mode === 'grid' ? gridLayout.current.gridRowHeight : rowHeightRef.current;
+      const viewport = scrollRef.current?.clientHeight || 560;
+      const offset = cache.offsets[mode];
+      const topRow = Math.floor(offset / height);
+      const unchanged = () => isCurrent() && requests === inflightRef.current &&
+        focusKey === focusKeyRef.current && selection.keys === stateRef.current.selection.keys &&
+        focusIndex === stateRef.current.focusIndex && offset === cache.offsets[mode] &&
+        viewport === (scrollRef.current?.clientHeight || 560) &&
+        (mode === 'grid' ? columnStateRef.current.viewMode === 'grid' &&
+          cols === gridLayout.current.gridCols && height === gridLayout.current.gridRowHeight
+          : columnStateRef.current.viewMode !== 'grid' && height === rowHeightRef.current);
+      let total = nextMeta.view_total ?? nextMeta.total_known;
+      const locate = async (name: string | null) => {
+        if (name === null) return null;
+        const found = await explorerClient.snapshotLocate(nextId, name, view);
+        total = found.view_total;
+        return found.index;
+      };
+      let shift = 0;
+      let focusAt: number | null;
+      let anchorAt: number | null;
+      let staged: Awaited<ReturnType<typeof readChunks>>;
+      try {
+        // At the very top, stay there so new files that sort first appear.
+        for (let step = 0; offset > 0 && step < 8 && unchanged(); step += 1) {
+          const index = topRow * cols + step;
+          const at = await locate(itemAt(index)?.name ?? null);
+          if (at === null) continue;
+          shift = (Math.floor(at / cols) - Math.floor(index / cols)) * height;
+          break;
+        }
+        if (!unchanged()) continue;
+        [focusAt, anchorAt] = await Promise.all([locate(focusKey), locate(selection.anchorKey)]);
+        if (!unchanged()) continue;
+        const firstRow = Math.max(0, Math.floor((offset + shift) / height) - 12);
+        const lastRow = Math.ceil((offset + shift + viewport) / height) + 12;
+        const last = Math.max(0, Math.min(total, (lastRow + 1) * cols) - 1);
+        const positions = [last];
+        for (let i = firstRow * cols; i < last; i += EXPLORER_WINDOW_CHUNK) positions.push(i);
+        staged = await readChunks(nextId, view, positions);
+      } catch (error) {
+        discard();
+        if (isCurrent()) throw error;
+        return;
+      }
+      if (!unchanged()) continue;
+      const { items: chunks, order } = staged;
+      total = staged.total;
+      const focus = Math.max(0, Math.min(total - 1, focusAt ?? focusIndex));
+      flushSync(() => {
+        snapshotIdRef.current = nextId;
+        inflightRef.current = new Map();
+        cache.offsets[mode] = Math.max(0, offset + shift);
+        const nextSelection = { ...stateRef.current.selection, sizes: undefined };
+        stateRef.current = { ...stateRef.current, viewTotal: total, focusIndex: focus, selection: nextSelection };
+        setSelection(nextSelection);
+        setMeta(nextMeta);
+        setViewTotal(total);
+        setSortState(order);
+        setFocusIndex(focus);
+        cache.replace(chunks);
+      });
+      if (focusAt === null) focusKeyRef.current = itemAt(focus)?.name ?? null;
+      anchorIndexRef.current = anchorAt ?? focus;
+      if (previousId !== nextId) void explorerClient.snapshotClose(previousId).catch(() => {});
+      if (visitRef.current?.isCurrent()) {
+        clearLoadedFiles(viewId);
+        for (const items of chunks.values()) registerLoadedFiles(viewId, uri, items);
+      }
+      setUpdatedAt(Date.now());
+      refreshTreeNode(uri);
+      await reconcileVisibleSelection();
+      await syncPreviewWithDisk();
       return;
     }
-    snapshotIdRef.current = nextMeta.snapshot_id;
-    const nextSelection = { ...stateRef.current.selection, sizes: undefined };
-    stateRef.current.selection = nextSelection;
-    setSelection(nextSelection);
-    setMeta(nextMeta);
-    setSortState(nextMeta.sort_state ?? 'stable');
-    await restoreFocusByKey(
-      focusKeyRef.current,
-      stateRef.current.sortKey,
-      stateRef.current.sortDesc,
-    );
-  }, [uri, viewId, locale, restoreFocusByKey]);
+    discard();
+  }, [cache, itemAt, uri, viewId, locale, reconcileVisibleSelection, syncPreviewWithDisk, refreshTreeNode, readChunks, withdraw]);
 
   const load = useCallback(async () => {
     // External activation (locate/return-to-source/open) of a different
     // directory counts as a new navigation, still commit-on-success.
     beginLoad();
     const generation = ++generationRef.current;
+    refreshCoalescerRef.current = new RefreshCoalescer();
     clearLoadedFiles(viewId);
     setError(false);
     setBudgetNotice(false);
+    setUpdatedAt(null);
+    setSlowCheck(false);
+    setContextMenu(null);
+    setPasteFailed(false);
     if (requestIdRef.current) void explorerClient.cancel(requestIdRef.current).catch(() => {});
     const cached = peekExplorerSession(viewId, uri);
     const visit = visitRef.current;
@@ -878,10 +1160,16 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         if (check.valid && check.volume_generation !== cached.authorization.volumeGeneration) {
           loadLocations(true);
         }
+        let restored = false;
         if (retained === cached && check.valid && decideRestore(cached, current) !== 'drop') {
-          await restoreSession(cached, generation);
+          try {
+            await restoreSession(cached, generation);
+            restored = true;
+          } catch { /* The engine has dropped this snapshot: read the folder again. */ }
           if (generation !== generationRef.current) return;
-          if (check.changed) void refreshPreservingScene().catch(() => {
+        }
+        if (restored) {
+          if (check.changed) void refreshCoalescerRef.current.run(refreshPreservingScene, 0).catch(() => {
             if (generation === generationRef.current) withdraw();
           });
         } else {
@@ -894,6 +1182,12 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       if (generation === generationRef.current) {
         commitLoad();
         recordLocation();
+        committedUriRef.current = uri;
+        const arrival = arrivalRef.current;
+        if (arrival && sameDirectoryUri(arrival.uri, uri)) {
+          arrivalRef.current = null;
+          void selectByNameRef.current(arrival.name);
+        }
       }
     } catch {
       if (generation === generationRef.current) {
@@ -917,24 +1211,43 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       const generation = generationRef.current;
       await refreshCoalescerRef.current
         .run(async () => {
-          loadLocations(true);
-          const [, check] = await Promise.all([fetchAuthorization(), revalidate(snapshotIdRef.current)]);
+          if (generation !== generationRef.current || !snapshotIdRef.current) return;
+          const source = snapshotIdRef.current;
+          if (event.source !== 'event' && event.source !== 'poll') loadLocations(true);
+          // A disk that has to spin up is slow, not gone. Say so and keep the
+          // list; only an actual answer may take it down (EXP-33).
+          const slow = setTimeout(() => {
+            if (generation === generationRef.current) setSlowCheck(true);
+          }, 1000);
+          const [, check] = await Promise.all([
+            fetchAuthorization(),
+            explorerClient.snapshotRevalidate(snapshotIdRef.current)
+              .catch(() => ({ valid: false, changed: false, volume_generation: -1 })),
+          ]).finally(() => clearTimeout(slow));
           if (generation !== generationRef.current) return;
+          setSlowCheck(false);
+          if (source !== snapshotIdRef.current) return;
           if (!check.valid) {
             withdraw();
-          } else if (check.changed) {
+          } else if (autoRefreshRef.current && (check.changed || event.source === 'event' || event.source === 'visibility')) {
+            // The folder's own time does not move when a file inside only grows, so a
+            // notification, or a return after nothing was watched, always rescans.
             await refreshPreservingScene();
-            setDirChangedNotice(true);
           }
         })
         .catch(() => {
           if (generation === generationRef.current) withdraw();
         });
     },
-    [uri, loadLocations, fetchAuthorization, revalidate, withdraw, refreshPreservingScene],
+    [uri, loadLocations, fetchAuthorization, withdraw, refreshPreservingScene],
   );
   const changeHintRef = useRef(handleDirectoryChangeHint);
   changeHintRef.current = handleDirectoryChangeHint;
+  useDirectoryAutoRefresh(
+    uri,
+    autoRefresh && !loading && !skeleton && !error && meta !== null,
+    (source) => changeHintRef.current({ uri, source }),
+  );
 
   /** Refresh: revalidate authorization, rescan preserving the scene;
    *  a directory that vanished falls back to the error state. Bursts
@@ -943,14 +1256,14 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     const generation = generationRef.current;
     try {
       await refreshCoalescerRef.current.run(async () => {
+        if (generation !== generationRef.current || !snapshotIdRef.current) return;
         loadLocations(true);
         await fetchAuthorization();
         if (generation !== generationRef.current) return;
         await refreshPreservingScene();
       });
-      if (generation !== generationRef.current) return;
+      if (generation !== generationRef.current || !snapshotIdRef.current) return;
       setError(false);
-      setDirChangedNotice(false);
     } catch {
       if (generation === generationRef.current) withdraw();
     }
@@ -1043,8 +1356,18 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         prefsStoreRef.current = store;
         const { prefs, scope } = resolveDisplayPrefs(store, uri);
         setPrefScope(scope);
+        autoRefreshRef.current = store.layout.autoRefresh;
+        setAutoRefresh(store.layout.autoRefresh);
+        // A tab that already has a layout keeps it; a new one starts from the saved one.
+        columnWidthsRef.current = store.layout.columnWidths;
+        setColumnWidths(store.layout.columnWidths);
+        if (!initialScene) {
+          setPreviewWidthPct(store.layout.previewWidthPct);
+          previewHiddenRef.current = store.layout.previewHidden;
+          setPreviewHidden(store.layout.previewHidden);
+        }
         if (!restoredFromCacheRef.current) {
-          setViewMode(prefs.viewMode);
+          setViewMode(prefs.viewMode === 'columns' && !columnsView ? 'list' : prefs.viewMode);
           setDensity(prefs.density);
           const validSortKey: ExplorerSortKey =
             prefs.sortKey === 'modified' || prefs.sortKey === 'size' || prefs.sortKey === 'kind'
@@ -1079,20 +1402,42 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     return () => {
       alive = false;
     };
-  }, [uri, viewId, restoreFocusByKey]);
+  }, [uri, viewId, restoreFocusByKey, initialScene, columnsView]);
 
-  useEffect(() => {
-    if (prefsLoadedForRef.current !== uri || !prefsStoreRef.current) return;
-    const next = withDisplayPrefs(prefsStoreRef.current, prefScope, uri, {
-      viewMode,
-      density,
-      sortKey,
-      sortDesc,
-      showHidden,
+  const saveLayoutPrefs = useCallback(() => {
+    const current = prefsStoreRef.current;
+    if (!current) return;
+    const layout = {
+      previewWidthPct: previewWidthRef.current,
+      previewHidden: previewHiddenRef.current,
+      autoRefresh: autoRefreshRef.current,
+      columnWidths: columnWidthsRef.current,
+    };
+    if (JSON.stringify(layout) === JSON.stringify({ ...layout, ...current.layout })) return;
+    const next = { ...current, layout };
+    prefsStoreRef.current = next;
+    void systemClient.prefsSet(DISPLAY_PREFS_KEY, next).catch(() => {});
+  }, []);
+
+  /** Saves only what the user just changed. A view that restores its own cached
+   *  order must not write that order over the shared default (EXP-33). */
+  const saveDisplayPrefs = useCallback((
+    change: Partial<ExplorerDisplayPrefs>, scope: 'global' | 'directory' = prefScope,
+  ) => {
+    const current = prefsStoreRef.current;
+    if (prefsLoadedForRef.current !== uri || !current) return;
+    const { viewMode, density } = sceneRef.current;
+    const { sortKey, sortDesc, showHidden } = stateRef.current;
+    const next = withDisplayPrefs(current, scope, uri, {
+      viewMode, density, sortKey, sortDesc, showHidden, ...change,
     });
     prefsStoreRef.current = next;
     void systemClient.prefsSet(DISPLAY_PREFS_KEY, next).catch(() => {});
-  }, [uri, prefScope, viewMode, density, sortKey, sortDesc, showHidden]);
+  }, [uri, prefScope]);
+  const changeViewMode = useCallback((mode: 'list' | 'columns' | 'grid') => {
+    setViewMode(mode);
+    saveDisplayPrefs({ viewMode: mode });
+  }, [saveDisplayPrefs]);
 
   // Stabilize a large directory's temporary order after the first frame.
   useEffect(() => {
@@ -1110,28 +1455,40 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     locateDoneSeqRef.current = locateSeq;
     void (async () => {
       try {
-        const located = await explorerClient.snapshotLocate(snapshotIdRef.current, locateKey, {
-          sortKey: stateRef.current.sortKey,
-          sortDesc: stateRef.current.sortDesc,
-          filterQuery: '',
-          filterKind: 'all',
-        });
-        if (located.index === null) return;
-        if (stateRef.current.filterQuery || stateRef.current.filterKind !== 'all') {
-          applyFilter('', 'all');
+        if (stateRef.current.selection.keys.has(locateKey) && focusKeyRef.current === locateKey) {
+          scrollRef.current?.focus({ preventScroll: true });
+          return;
         }
+        const { sortKey, sortDesc, filterQuery, filterKind, showHidden } = stateRef.current;
+        const snapshotId = snapshotIdRef.current;
+        let requests = inflightRef.current;
+        let selected = stateRef.current.selection.keys;
+        const current = () => snapshotId === snapshotIdRef.current && requests === inflightRef.current &&
+          locateDoneSeqRef.current === locateSeq && selected === stateRef.current.selection.keys;
+        // Keep the user's filter when the file is inside it; drop it only to show the file.
+        let located = await explorerClient.snapshotLocate(snapshotId, locateKey, {
+          sortKey, sortDesc, filterQuery, filterKind, showHidden,
+        });
+        if (!current()) return;
+        if (located.index === null && (filterQuery || filterKind !== 'all')) {
+          applyFilter('', 'all');
+          requests = inflightRef.current;
+          selected = stateRef.current.selection.keys;
+          located = await explorerClient.snapshotLocate(snapshotId, locateKey, {
+            sortKey, sortDesc, filterQuery: '', filterKind: 'all', showHidden,
+          });
+        }
+        if (!current() || located.index === null) return;
+        await fetchChunk(Math.floor(located.index / EXPLORER_WINDOW_CHUNK));
+        if (!current()) return;
+        const item = itemAt(located.index);
+        if (item?.name !== locateKey) return;
         setFocusIndex(located.index);
         anchorIndexRef.current = located.index;
         focusKeyRef.current = locateKey;
-        const requests = inflightRef.current;
-        await fetchChunk(Math.floor(located.index / EXPLORER_WINDOW_CHUNK));
-        if (requests !== inflightRef.current || locateDoneSeqRef.current !== locateSeq) return;
         scrollToIndex(located.index);
-        const item = itemAt(located.index);
-        if (item?.name === locateKey) {
-          applySelection(selectSingle(stateRef.current.selection, locateKey), item);
-          schedulePreview(item);
-        }
+        applySelection(selectSingle(stateRef.current.selection, locateKey), item);
+        schedulePreview(item);
         scrollRef.current?.focus();
       } catch {
         /* locate is best-effort; the directory itself is open */
@@ -1152,7 +1509,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [loading, viewMode, skeleton, error, viewTotal === 0]);
+  }, [loading, viewMode, skeleton, error, viewTotal === 0, searching]);
 
   // A new directory replaces the old list DOM. Restore keyboard focus only
   // for the foreground pane, never over an input, menu or another pane.
@@ -1160,7 +1517,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     if (loading || skeleton || error || !isFocusedPane || document.activeElement !== document.body) return;
     const surface = scrollRef.current ?? contentRef.current?.querySelector<HTMLElement>('[role=listbox]:last-child');
     surface?.focus({ preventScroll: true });
-  }, [loading, skeleton, error, isFocusedPane, viewMode, uri, viewTotal === 0]);
+  }, [loading, skeleton, error, isFocusedPane, viewMode, uri, viewTotal === 0, searching]);
 
   const applySelection = useCallback(
     (result: ReturnType<typeof selectSingle>, source: ExplorerItem | SelectionSizes) => {
@@ -1241,8 +1598,17 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     [applySelection, fetchChunk, fetchKeys, itemAt, scrollToIndex, schedulePreview],
   );
 
+  /** Arrow keys. With nothing selected, the first press takes the row that already
+   *  holds the focus instead of skipping it (EXP-33). */
+  const stepFocus = useCallback((delta: number, extend: boolean) => {
+    const { focusIndex, selection } = stateRef.current;
+    return moveFocus(selection.keys.size === 0 ? focusIndex : focusIndex + delta, extend);
+  }, [moveFocus]);
+
   const openItem = useCallback(
     async (item: ExplorerItem) => {
+      // Rows of the previous folder may still be on screen: they are not this folder's.
+      if (shownUriRef.current !== uri) return;
       if (columnStateRef.current.viewMode === 'columns') columnSeqRef.current++;
       // Cancel the click's deferred preview before the first asynchronous resolve.
       const pending = pendingGridItem.current?.name === item.name ||
@@ -1334,7 +1700,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         ({ meta: colMeta } = await explorerClient.snapshotOpen({
           uri: dirUri,
           viewId: `col-${viewId}-${seq}`,
-          generation: seq,
+          generation: requestId,
           requestId,
           locale,
         }));
@@ -1407,8 +1773,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const columnStateRef = useRef({ viewMode, branchUri, columnItems, columnSelection, columnFocus });
   columnStateRef.current = { viewMode, branchUri, columnItems, columnSelection, columnFocus };
 
-  const resolveItemUri = useCallback(async (item: ExplorerItem): Promise<string | null> => {
-    if (item.uri) return item.uri;
+  const resolveItemUri = useCallback(async (item: ExplorerItem): Promise<string | null> => {    if (item.uri) return item.uri;
     if (!snapshotIdRef.current) return null;
     const resolved = await explorerClient
       .snapshotResolve(snapshotIdRef.current, item.name)
@@ -1416,22 +1781,39 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     return resolved?.item?.uri ?? null;
   }, []);
 
+  const openWithDefaultApp = useCallback((target: string) => {
+    if (onOpenWithDefaultApp) onOpenWithDefaultApp(target);
+    else void systemClient.openWithDefaultApp(target).catch(() => {});
+  }, [onOpenWithDefaultApp]);
+
   const runContextAction = useCallback(
     async (action: ExplorerContextActionId, item: ExplorerItem) => {
       setContextMenu(null);
+      // A search hit lives in another folder: the selection here says nothing about it.
+      const home = item.uri ? parentOfFileUri(item.uri) : null;
+      if (action === 'collect' && item.uri && home && !sameDirectoryUri(home, uri)) {
+        addToCollection([{ uri: item.uri, name: item.name, dirUri: home }]);
+        return;
+      }
+      // An action on a row outside the selection means that row, not the selection.
+      const selected = stateRef.current.selection.keys;
+      const targets = !searchingRef.current && selected.has(item.name) ? [...selected] : [item.name];
       switch (action) {
         case 'open':
           await openItem(item);
           break;
+        case 'open_default': {
+          const itemUri = await resolveItemUri(item);
+          if (itemUri) openWithDefaultApp(itemUri);
+          break;
+        }
         case 'reveal': {
           const itemUri = await resolveItemUri(item);
           if (itemUri) await systemClient.revealInFileManager(itemUri).catch(() => {});
           break;
         }
         case 'copy_name': {
-          const names = [...stateRef.current.selection.keys];
-          const text = names.length > 0 ? names.join('\n') : item.name;
-          await navigator.clipboard?.writeText(text).catch(() => {});
+          await navigator.clipboard?.writeText(targets.join('\n')).catch(() => {});
           break;
         }
         case 'copy_path': {
@@ -1442,9 +1824,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           break;
         }
         case 'collect': {
-          const names = [...stateRef.current.selection.keys];
           const toAdd: { uri: string; name: string; dirUri: string }[] = [];
-          for (const name of names.length > 0 ? names : [item.name]) {
+          for (const name of targets) {
             const itemUri = await resolveItemUri({ name } as ExplorerItem);
             if (itemUri) toAdd.push({ uri: itemUri, name, dirUri: uri });
           }
@@ -1457,8 +1838,18 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           break;
       }
     },
-    [openItem, resolveItemUri, uri],
+    [openItem, openWithDefaultApp, resolveItemUri, uri],
   );
+
+  const runFolderAction = (action: ExplorerFolderActionId) => {
+    setContextMenu(null);
+    switch (action) {
+      case 'refresh': void refresh(); break;
+      case 'paste_path': void pasteLocation(); break;
+      case 'reveal': void systemClient.revealInFileManager(uri).catch(() => {}); break;
+      case 'copy_path': void systemClient.copySystemPath(uri).catch(() => {}); break;
+    }
+  };
 
   const verifyCollectionEntry = useCallback(async (entry: CollectionEntry) => {
     const found = await explorerClient.lookup(entry.dirUri, entry.name).catch(() => null);
@@ -1480,17 +1871,18 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       // Right-click requests actions on metadata, not a document read.
       if (!pinnedPreviewRef.current) schedulePreview(null);
     }
-    setContextMenu({ x: e.clientX, y: e.clientY, item, index });
+    setContextMenu({ x: e.clientX, y: e.clientY, item });
   };
 
   const compareSelected = useCallback(async () => {
-    const names = [...stateRef.current.selection.keys];
+    const keys = stateRef.current.selection.keys;
+    const names = [...keys];
     const mode = compareModeFor(names);
     if (!mode || !onCompareSelected) return;
     const targets: CompareTarget[] = [];
     for (const name of names) {
       const itemUri = await resolveItemUri({ name } as ExplorerItem);
-      if (!itemUri) return;
+      if (!itemUri || searchingRef.current || keys !== stateRef.current.selection.keys) return;
       targets.push({ uri: itemUri, name });
     }
     onCompareSelected(mode, targets as [CompareTarget, CompareTarget]);
@@ -1507,23 +1899,42 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       setSortKey(key);
       setSortDesc(nextDesc);
       stateRef.current = { ...stateRef.current, sortKey: key, sortDesc: nextDesc };
+      saveDisplayPrefs({});
       void restoreFocusByKey(focusKeyRef.current, key, nextDesc);
     },
-    [restoreFocusByKey, sortDesc, sortKey],
+    [restoreFocusByKey, saveDisplayPrefs, sortDesc, sortKey],
   );
 
   const applyFilter = useCallback(
     (query: string, kind: ExplorerFilterKind, nextShowHidden?: boolean) => {
       const hidden = nextShowHidden ?? stateRef.current.showHidden;
+      const previous = stateRef.current;
+      const wasActive = previous.filterQuery.trim() !== '' || previous.filterKind !== 'all';
+      const active = query.trim() !== '' || kind !== 'all';
+      if (!wasActive && active) beforeFilterRef.current = previous.selection;
       setFilterQuery(query);
       setFilterKind(kind);
       setShowHidden(hidden);
       stateRef.current = {
         ...stateRef.current, filterQuery: query, filterKind: kind, showHidden: hidden,
       };
-      void restoreFocusByKey(focusKeyRef.current, sortKey, sortDesc, query, kind, hidden);
+      if (hidden !== previous.showHidden) saveDisplayPrefs({});
+      // Clearing the filter brings back what it had hidden, unless the user has
+      // picked something else in the meantime.
+      if (wasActive && !active) {
+        const restored = beforeFilterRef.current;
+        beforeFilterRef.current = null;
+        const untouched = previous.selection.keys.size === 0 ||
+          previous.selection.keys === reconciledKeysRef.current;
+        if (restored?.keys.size && untouched) {
+          stateRef.current.selection = restored;
+          setSelection(restored);
+        }
+      }
+      void restoreFocusByKey(focusKeyRef.current, sortKey, sortDesc, query, kind, hidden)
+        .then(committed => { if (committed) void reconcileVisibleSelection(); });
     },
-    [restoreFocusByKey, sortDesc, sortKey],
+    [reconcileVisibleSelection, restoreFocusByKey, saveDisplayPrefs, sortDesc, sortKey],
   );
 
   /** Clearing locates the previously selected item in the full list. */
@@ -1550,6 +1961,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     const next = !previewHiddenRef.current;
     previewHiddenRef.current = next;
     setPreviewHidden(next);
+    saveLayoutPrefs();
     if (next) {
       if (pendingGridItem.current) setPreviewItem(pendingGridItem.current);
       cancelPreviewRequest();
@@ -1558,7 +1970,84 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     } else if (previewItemRef.current) {
       void openPreview(previewItemRef.current);
     }
-  }, [cancelPreviewRequest, closePreviewDoc, openPreview]);
+  }, [cancelPreviewRequest, closePreviewDoc, openPreview, saveLayoutPrefs]);
+
+  /** Selects a file by name, scrolls to it and previews it. */
+  const selectByName = useCallback(async (name: string, jump?: ReturnType<TypeJump['push']>) => {
+    const snapshotId = snapshotIdRef.current;
+    if (!snapshotId) return false;
+    const requests = inflightRef.current;
+    const current = () => snapshotId === snapshotIdRef.current && requests === inflightRef.current &&
+      (!jump || jump.isCurrent());
+    const { sortKey, sortDesc, filterQuery, filterKind, showHidden } = stateRef.current;
+    const located = await explorerClient
+      .snapshotLocate(snapshotId, name, { prefix: jump?.prefix, sortKey, sortDesc, filterQuery, filterKind, showHidden })
+      .catch(() => null);
+    if (!current() || !located || located.index === null) return false;
+    if (!itemAt(located.index)) await fetchChunk(Math.floor(located.index / EXPLORER_WINDOW_CHUNK));
+    if (!current()) return false;
+    const item = itemAt(located.index);
+    if (!item || (jump ? !jump.matches(item.name) : item.name !== name)) return false;
+    await moveFocus(located.index, false);
+    return true;
+  }, [moveFocus, itemAt, fetchChunk]);
+  const selectByNameRef = useRef(selectByName);
+  selectByNameRef.current = selectByName;
+
+  /** EXP-36: typing in the list goes to the next name that starts with it. */
+  const jumpTo = useCallback(async (key: string) => {
+    const jump = typeJump.current.push(key);
+    const anchor = stateRef.current.selection.keys.size > 0 ? focusKeyRef.current : null;
+    if (!jump.next && anchor && jump.matches(anchor)) return;
+    await selectByName(jump.next ? anchor ?? '' : '', jump);
+  }, [selectByName]);
+
+  /** EXP-36: the shell reads the clipboard; only a canonical URI comes back. */
+  const pasteLocation = useCallback(async () => {
+    const target = await systemClient.pastedLocation().catch(() => null);
+    const folder = target === null || isDirectoryUri(target) ? target : parentOfFileUri(target);
+    setPasteFailed(folder === null);
+    if (target === null || folder === null) return;
+    setAddressOpen(false);
+    if (target === folder) { navigateRef.current(folder); return; }
+    const name = fileDisplayName(target);
+    if (!sameDirectoryUri(folder, uri)) {
+      arrivalRef.current = { uri: folder, name };
+      navigateRef.current(folder);
+    } else if (!await selectByName(name)) {
+      applyFilter('', 'all');
+      await selectByName(name);
+    }
+  }, [applyFilter, selectByName, uri]);
+
+  /** EXP-34: a link stays in the pane; Ctrl+click opens a tab as usual. */
+  const followPreviewUri = useCallback((
+    target: string, options: { fragment?: string | null; newTab: boolean },
+  ) => {
+    if (isDirectoryUri(target)) { navigateRef.current(target); return; }
+    if (options.newTab) { void onOpenDocument(target, { viewId, uri }); return; }
+    const from = previewItemRef.current;
+    if (options.fragment) setPendingFragment(target, options.fragment);
+    if (from) setPreviewTrail((trail) => [...trail, from].slice(-20));
+    previewGenerationRef.current = null;
+    void openPreview(linkedPreviewItem(target));
+  }, [onOpenDocument, openPreview, uri, viewId]);
+
+  const stepPreviewUri = useCallback(async (target: string) => {
+    // Previous / next in a preview moves the list along, so both stay in step.
+    const sameFolder = sameDirectoryUri(parentOfFileUri(target) ?? '', uri);
+    if (sameFolder && !pinnedPreviewRef.current && await selectByName(fileDisplayName(target))) return;
+    previewGenerationRef.current = null;
+    void openPreview(linkedPreviewItem(target));
+  }, [openPreview, selectByName, uri]);
+
+  const previewGoBack = useCallback(() => {
+    const previous = previewTrail.at(-1);
+    if (!previous) return;
+    setPreviewTrail(previewTrail.slice(0, -1));
+    previewGenerationRef.current = null;
+    void openPreview(previous);
+  }, [openPreview, previewTrail]);
 
   // Register open popovers with the Escape dismissible stack (inner-to-outer).
   useEffect(() => {
@@ -1589,13 +2078,6 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       return true;
     });
   }, [viewOptionsOpen]);
-  useEffect(() => {
-    if (!advancedOpen) return;
-    return registerDismissible(DISMISS_PRIORITY.POPOVER, () => {
-      setAdvancedOpen(false);
-      return true;
-    });
-  }, [advancedOpen]);
   useEffect(() => {
     if (!contextMenu && !siblingMenu && !viewOptionsOpen && !advancedOpen) return;
     const onPointerDown = () => {
@@ -1647,7 +2129,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         if (addressOpenRef.current) { setAddressOpen(false); return true; }
         if (previewZoomedRef.current) {
           setPreviewZoomed(false);
-          scrollRef.current?.focus();
+          focusSurface();
           return true;
         }
       }
@@ -1665,6 +2147,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       }
       if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'a') {
         if (!onSurface) return false;
+        // Recursive results are single-select. Never mutate the hidden folder selection.
+        if (searchingRef.current || orderPendingRef.current) return true;
         void selectAllInView();
         return true;
       }
@@ -1707,13 +2191,20 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       }
       // Never interpret activation of a toolbar button, menu or tree as a list action.
       if (!onSurface || e.ctrlKey || e.metaKey || e.altKey) return false;
+      if (e.key.length !== 1 || (e.key === ' ' && !typeJump.current.active)) typeJump.current.reset();
+      if (shownUriRef.current !== uri || (orderPendingRef.current && !searchingRef.current)) return true;
+      // The results handle their own movement; only Space zooms the preview here.
+      if (searchingRef.current) {
+        if (e.key === ' ' && previewItemRef.current?.kind === 'file') setPreviewZoomed((z) => !z);
+        return e.key.length === 1;
+      }
       // EXP-13 grid: arrows move by one cell / one row.
       if (columnStateRef.current.viewMode === 'grid') {
         const cols = gridLayout.current.gridCols;
-        if (e.key === 'ArrowRight') { void moveFocus(focus + 1, e.shiftKey); return true; }
-        if (e.key === 'ArrowLeft') { void moveFocus(focus - 1, e.shiftKey); return true; }
-        if (e.key === 'ArrowDown') { void moveFocus(focus + cols, e.shiftKey); return true; }
-        if (e.key === 'ArrowUp') { void moveFocus(focus - cols, e.shiftKey); return true; }
+        if (e.key === 'ArrowRight') { void stepFocus(1, e.shiftKey); return true; }
+        if (e.key === 'ArrowLeft') { void stepFocus(-1, e.shiftKey); return true; }
+        if (e.key === 'ArrowDown') { void stepFocus(cols, e.shiftKey); return true; }
+        if (e.key === 'ArrowUp') { void stepFocus(-cols, e.shiftKey); return true; }
       }
       // EXP-11 columns: Left/Right cross layers (logical direction),
       // Up/Down change the item in the focused column.
@@ -1755,33 +2246,26 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           return true;
         }
       }
-      if (e.key === 'Backspace' && active) {
-        applyFilter(query.slice(0, -1), kind);
+      // Bare characters jump to a name; filtering has its own field (Ctrl+F).
+      // Space belongs to the word being typed, otherwise it zooms the preview
+      // (EXP-08a). IME composition never reaches here (dispatcher layer 1).
+      if (e.key.length === 1 && (e.key !== ' ' || typeJump.current.active)) {
+        void jumpTo(e.key);
         return true;
       }
-      // Type-ahead: bare printable characters filter the current
-      // directory. Space is an input space only while a filter is
-      // active (keyword intersection separator); otherwise it is the
-      // preview-zoom key (EXP-08a). IME composition never reaches here
-      // (dispatcher layer 1) and composition in the filter input is
-      // deferred until compositionend.
-      if (e.key === ' ' && !active && !previewHiddenRef.current) {
+      if (e.key === ' ' && !previewHiddenRef.current) {
         const item = pendingGridItem.current ?? previewItemRef.current ?? itemAt(focus);
         if (item?.kind !== 'file') return true;
         if (!previewItemRef.current || previewTimerRef.current !== null) schedulePreview(item, 0);
         setPreviewZoomed((z) => !z);
         return true;
       }
-      if (e.key.length === 1 && (e.key !== ' ' || active)) {
-        applyFilter(query + e.key, kind);
-        return true;
-      }
       switch (e.key) {
         case 'ArrowDown':
-          void moveFocus(focus + 1, e.shiftKey);
+          void stepFocus(1, e.shiftKey);
           return true;
         case 'ArrowUp':
-          void moveFocus(focus - 1, e.shiftKey);
+          void stepFocus(-1, e.shiftKey);
           return true;
         case 'PageDown':
           void moveFocus(focus + page, e.shiftKey);
@@ -1812,7 +2296,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     return () => {
       unregister();
     };
-  }, [viewId, uri, moveFocus, openItem, itemAt, schedulePreview, selectAllInView, viewportHeight, rowHeight, applyFilter, clearFilter, refresh, goBack, goForward, selectColumnItem, togglePreviewHidden]);
+  }, [viewId, uri, moveFocus, stepFocus, openItem, itemAt, schedulePreview, selectAllInView, viewportHeight, rowHeight, jumpTo, clearFilter, refresh, goBack, goForward, selectColumnItem, togglePreviewHidden]);
 
   useEffect(
     () =>
@@ -1851,6 +2335,11 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           },
         },
         {
+          id: 'explorer.paste_path',
+          label: t('explorer.paste_path'),
+          run: () => void pasteLocation(),
+        },
+        {
           id: 'explorer.up',
           label: t('explorer.up'),
           run: () => {
@@ -1859,31 +2348,43 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           },
         },
       ]),
-    [viewId, uri, t, clearFilter, goBack, goForward, refresh],
+    [viewId, uri, t, clearFilter, goBack, goForward, refresh, pasteLocation],
   );
 
+  const continuing = useRef(0);
   const continueScan = useCallback(async () => {
-    if (!snapshotIdRef.current) return;
+    const source = snapshotIdRef.current;
+    if (!source || continuing.current === source) return;
+    continuing.current = source;
+    const generation = generationRef.current;
+    const current = () => generation === generationRef.current && snapshotIdRef.current === source;
     try {
-      const nextMeta = await explorerClient.snapshotContinue(snapshotIdRef.current);
+      const nextMeta = await explorerClient.snapshotContinue(source);
       if (!nextMeta) return;
+      if (!current()) {
+        void explorerClient.snapshotClose(nextMeta.snapshot_id).catch(() => {});
+        return;
+      }
       snapshotIdRef.current = nextMeta.snapshot_id;
       setMeta(nextMeta);
-      setViewTotal(nextMeta.view_total ?? nextMeta.total_known);
-      setSortState(nextMeta.sort_state ?? 'stable');
-      await restoreFocusByKey(focusKeyRef.current, sortKey, sortDesc);
+      // Publish counts with the rows read using the latest filter and sort.
+      await restoreFocusByKey(focusKeyRef.current, stateRef.current.sortKey, stateRef.current.sortDesc);
     } catch {
-      setError(true);
+      if (current()) setError(true);
+    } finally {
+      if (continuing.current === source) continuing.current = 0;
     }
-  }, [restoreFocusByKey, sortDesc, sortKey]);
+  }, [restoreFocusByKey]);
 
+  const fixedPreview = contentWidth >= FIXED_PREVIEW_MIN_WIDTH && viewMode !== 'columns';
   const onRowClick = (index: number, item: ExplorerItem, e: React.MouseEvent) => {
+    typeJump.current.reset();
     setFocusIndex(index);
     focusKeyRef.current = item.name;
     if (e.detail < 2) {
       // Only a change in pane presence can move the grid card between presses.
       // Selection stays immediate; ordinary file-to-file previews keep their short debounce.
-      if (e.detail === 1 && viewMode === 'grid' && !previewHidden && !pinnedPreview &&
+      if (e.detail === 1 && viewMode === 'grid' && !previewHidden && !pinnedPreview && !fixedPreview &&
           (item.kind === 'file') !== (previewItem?.kind === 'file')) {
         cancelPreviewRequest();
         pendingGridItem.current = item;
@@ -1925,22 +2426,13 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
 
   const crumbs = uri === VOLUMES_URI ? [{ uri, label: t('explorer.location_this_pc') }] : breadcrumbSegments(uri);
   const chain = columnChain(branchUri);
-  const showPreview = previewItem?.kind === 'file' && !skeleton && !previewHidden;
+  const showPreview = !previewHidden && !skeleton && !error &&
+    (fixedPreview || previewItem?.kind === 'file');
   const shownColumns = visibleColumns(
     chain,
     Math.max(COLUMN_WIDTH_PX, contentWidth - (showPreview ? contentWidth * (previewWidthPct / 100) : 0)),
   );
   const parent = parentDirectoryUri(uri);
-  const columns: { key: ExplorerSortKey; label: string; className: string }[] = [
-    { key: 'name', label: t('explorer.name'), className: 'min-w-0 flex-1 text-start' },
-    ...(density === 'detailed'
-      ? [
-          { key: 'modified' as ExplorerSortKey, label: t('explorer.modified'), className: 'w-36 shrink-0 text-start' },
-          { key: 'kind' as ExplorerSortKey, label: t('explorer.kind'), className: 'w-20 shrink-0 text-start' },
-          { key: 'size' as ExplorerSortKey, label: t('explorer.size'), className: 'w-24 shrink-0 text-end' },
-        ]
-      : []),
-  ];
 
   const startResizerDrag = (kind: 'sidebar' | 'preview', startX: number) => {
     setDraggingResizer(kind);
@@ -1953,12 +2445,12 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       if (kind === 'sidebar') {
         setSidebarWidth(Math.max(168, Math.min(320, Math.round(startSidebar + dx))));
       } else {
-        const nextPct = startPreview - (dx / stageWidth) * 100;
-        setPreviewWidthPct(Math.max(26, Math.min(62, Math.round(nextPct))));
+        setPreviewWidthPct(clampPreviewWidth(startPreview - (dx / stageWidth) * 100));
       }
     };
     const onUp = () => {
       setDraggingResizer(null);
+      if (kind === 'preview') saveLayoutPrefs();
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
     };
@@ -2083,6 +2575,12 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           <div className="ov-explorer-tree-branch flex flex-col gap-0.5 pt-0.5">
             {children === undefined ? (
               <div className="px-2 py-0.5 text-[11px] text-[var(--ov-muted)]">{t('explorer.loading')}</div>
+            ) : children === null ? (
+              <div className="flex min-w-0 flex-wrap items-center gap-1 px-2 text-[11px] text-[var(--ov-muted)]">
+                <span className="min-w-0 wrap-anywhere">{t('explorer.error')}</span>
+                <button type="button" data-testid="explorer-tree-retry" className="ov-btn-ghost"
+                  onClick={() => refreshTreeNode(nodeUri)}>{t('explorer.retry')}</button>
+              </div>
             ) : children.length === 0 ? (
               <div className="px-2 py-0.5 text-[11px] text-[var(--ov-muted)]">{t('explorer.empty')}</div>
             ) : (
@@ -2143,18 +2641,28 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       setAddressSuggestions([]);
       return;
     }
-    void fetchChildDirs(uri)
-      .then((dirs) =>
+    // `a/b` completes inside `a`, not inside the current folder.
+    let base: string | null = uri;
+    for (const segment of text.split('/').slice(0, -1)) {
+      if (!base || segment === '' || segment === '.') continue;
+      base = segment === '..' ? parentDirectoryUri(base) : logicalChildUri(base, segment);
+    }
+    if (!base) { setAddressSuggestions([]); return; }
+    const request = ++addressRequestRef.current;
+    void fetchChildDirs(base)
+      .then((dirs) => {
+        if (request !== addressRequestRef.current) return;
         setAddressSuggestions(
           dirs.filter((d) => d.name.toLowerCase().startsWith(last.toLowerCase())).slice(0, 8),
-        ),
-      )
+        );
+      })
       .catch(() => setAddressSuggestions([]));
   };
 
   return (
     <div
       data-testid="explorer-view"
+      onPointerDownCapture={() => typeJump.current.reset()}
       data-restore-ms={restoreMs ?? undefined}
       className="flex min-h-0 min-w-0 flex-1 overflow-hidden"
       onMouseDown={(e) => {
@@ -2228,11 +2736,17 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           sortState={sortState}
           onRefresh={() => void refresh()}
           density={density}
-          onSetDensity={setDensity}
+          onSetDensity={(next) => {
+            setDensity(next);
+            saveDisplayPrefs({ density: next });
+          }}
           showHidden={showHidden}
           onToggleShowHidden={() => applyFilter(filterQuery, filterKind, !showHidden)}
           prefScope={prefScope}
-          onSetPrefScope={setPrefScope}
+          onSetPrefScope={(scope) => {
+            setPrefScope(scope);
+            saveDisplayPrefs({}, scope);
+          }}
           viewOptionsOpen={viewOptionsOpen}
           onToggleViewOptions={() => {
             setAdvancedOpen(false);
@@ -2241,15 +2755,15 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           }}
           viewMode={viewMode}
           onSelectList={() => {
-            setViewMode('list');
+            changeViewMode('list');
             requestAnimationFrame(() => scrollToIndex(stateRef.current.focusIndex));
           }}
-          onSelectColumns={() => {
+          onSelectColumns={!columnsView ? undefined : () => {
             setBranchUri(uri);
             setColumnFocus(Math.max(0, columnChain(uri).length - 1));
-            setViewMode('columns');
+            changeViewMode('columns');
           }}
-          onSelectGrid={() => setViewMode('grid')}
+          onSelectGrid={() => changeViewMode('grid')}
           sidebarOpen={sidebarOpen}
           onToggleSidebar={() => {
             sidebarUserToggledRef.current = true;
@@ -2257,7 +2771,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           }}
           previewHidden={previewHidden}
           onTogglePreview={togglePreviewHidden}
-          canCompareSelected={Boolean(onCompareSelected && selection.keys.size === 2)}
+          canCompareSelected={Boolean(!searching && !orderPending && onCompareSelected && selection.keys.size === 2)}
           onCompareSelected={() => void compareSelected()}
           meta={meta}
           addressOpen={addressOpen}
@@ -2279,6 +2793,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           }}
           onAddressSubmit={submitAddress}
           onAddressClose={() => setAddressOpen(false)}
+          onPastePath={() => void pasteLocation()}
         />
         <ExplorerFilterBar
           allowRecursive={uri !== VOLUMES_URI}
@@ -2291,6 +2806,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           filterActive={filterActive}
           recursive={recursive}
           advancedOpen={advancedOpen}
+          onCloseAdvanced={closeAdvanced}
           onToggleAdvanced={() => {
             setViewOptionsOpen(false);
             setSiblingMenu(null);
@@ -2302,7 +2818,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           condDateOp={condDateOp}
           condDateValue={condDateValue}
           parsedFilter={parsedFilter}
-          meta={meta}
+          meta={searching ? null : meta}
           viewTotal={viewTotal}
           onCompositionStart={() => {
             composingRef.current = true;
@@ -2321,12 +2837,13 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           }}
           onFilterKeyDown={(e) => {
             if (composingRef.current || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229 || e.altKey) return;
+            if (orderPending && !searching) return;
             if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
               e.preventDefault();
-              void moveFocus(
-                stateRef.current.focusIndex + (e.key === 'ArrowDown' ? 1 : -1),
-                e.shiftKey,
-              );
+              if (searching) searchHandle.current?.step(e.key === 'ArrowDown' ? 1 : -1);
+              else void stepFocus(e.key === 'ArrowDown' ? 1 : -1, e.shiftKey);
+            } else if (e.key === 'Enter' && searching) {
+              searchHandle.current?.open();
             } else if (e.key === 'Enter') {
               const item = itemAt(stateRef.current.focusIndex);
               if (item) void openItem(item);
@@ -2352,7 +2869,15 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             </button>
           </div>
         )}
-        {meta?.status === 'truncated' && (
+        {pasteFailed && (
+          <div role="alert" className="flex items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-fg)]">
+            <span className="min-w-0">{t('explorer.paste_path_failed')}</span>
+            <button type="button" onClick={() => setPasteFailed(false)} className="ov-btn-ghost h-6 shrink-0 px-2">
+              {t('entitlement.close')}
+            </button>
+          </div>
+        )}
+        {!searching && meta?.status === 'truncated' && (
           <div role="status" className="flex items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-muted)]">
             <span>{t('explorer.truncated', { count: meta.total_known })}</span>
             {meta.can_continue && (
@@ -2362,48 +2887,62 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             )}
           </div>
         )}
-        {meta?.status === 'partial' && (
+        {!searching && meta?.status === 'partial' && (
           <div role="status" className="border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-muted)]">
             {t('explorer.partial', { count: meta.skipped })}
           </div>
         )}
-        {dirChangedNotice && (
-          <div role="status" data-testid="explorer-dir-changed" className="flex items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-muted)]">
-            <span>{t('explorer.directory_changed')}</span>
-            <button type="button" onClick={() => setDirChangedNotice(false)} className="ov-btn-ghost h-6 px-2">
-              {t('entitlement.close')}
-            </button>
+        {slowCheck && (
+          <div role="status" data-testid="explorer-slow-check" className="border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-muted)]">
+            {t('explorer.recheck_slow')}
           </div>
         )}
-        {budgetNotice && (
+        {!searching && budgetNotice && (
           <div role="status" className="border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-muted)]">
             {t('explorer.selection_budget')}
           </div>
         )}
 
-        {recursive && filterActive && !composing && !loading && !error && !skeleton && uri !== VOLUMES_URI && (
-          <ExplorerSearchResultsPanel
-            key={JSON.stringify([uri, meta?.snapshot_id, filterQuery, filterKind, showHidden])}
-            uri={uri}
-            query={filterQuery}
-            kind={filterKind}
-            showHidden={showHidden}
-            onPreviewHit={(item) => {
-              setPinnedPreview(null);
-              pinnedPreviewRef.current = null;
-              schedulePreview(item);
-            }}
-            onOpenHit={(hit) => {
-              if (hit.item.kind === 'directory' || hit.item.kind === 'volume') {
-                if (hit.item.uri) navigate(hit.item.uri);
-              } else if (hit.item.uri) void openItem(hit.item);
-            }}
-          />
-        )}
-
         <div ref={contentRef} data-explorer-zoom={zoom} style={{ fontSize: `${zoom}rem` }} className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-          <div className="ov-explorer-results flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-            {viewMode === 'columns' && !skeleton && !error ? (
+          <div
+            style={columnWidthStyle(columnWidths)}
+            aria-busy={loading || (orderPending && !searching) || undefined}
+            onContextMenu={(e) => {
+              // The empty area below or beside the rows stands for the folder itself.
+              if (e.defaultPrevented || loading || error || orderPending) return;
+              e.preventDefault();
+              setContextMenu({ x: e.clientX, y: e.clientY, item: null });
+            }}
+            className={`ov-explorer-results flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden ${
+              loading && !slowLoad ? 'pointer-events-none' : ''
+            } ${orderPending && !searching ? 'cursor-progress opacity-60' : ''}`}
+          >
+            {searching ? (
+              <ExplorerSearchResults
+                // Not tied to the snapshot: a live update must not start the search over.
+                key={searchKey}
+                handle={searchHandle}
+                rowHeight={rowHeight}
+                surfaceRef={searchSurfaceRef}
+                statusTarget={searchStatusTarget}
+                locale={locale}
+                uri={uri}
+                query={filterQuery}
+                kind={filterKind}
+                showHidden={showHidden}
+                onPreviewHit={(item) => {
+                  setPinnedPreview(null);
+                  pinnedPreviewRef.current = null;
+                  schedulePreview(item);
+                }}
+                onOpenHit={(hit) => {
+                  if (hit.item.kind === 'directory' || hit.item.kind === 'volume') {
+                    if (hit.item.uri) navigate(hit.item.uri);
+                  } else if (hit.item.uri) void openItem(hit.item);
+                }}
+                onHitContextMenu={(item, x, y) => setContextMenu({ x, y, item })}
+              />
+            ) : viewMode === 'columns' && !skeleton && !error ? (
               <ExplorerColumnsView
                 viewId={viewId}
                 chain={chain}
@@ -2432,9 +2971,9 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
                   </div>
                 ))}
               </div>
-            ) : loading ? (
-              <div className="flex flex-1 items-center justify-center p-8 text-xs text-[var(--ov-muted)]">
-                {t('explorer.loading')}
+            ) : loading && (slowLoad || !meta) ? (
+              <div aria-busy="true" className="flex flex-1 items-center justify-center p-8 text-xs text-[var(--ov-muted)]">
+                {slowLoad && t('explorer.loading')}
               </div>
             ) : error ? (
               <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center text-xs text-[var(--ov-muted)]">
@@ -2467,27 +3006,20 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
               </div>
             ) : (
               <>
-                {viewMode === 'list' && <div className="ov-explorer-header flex min-w-0 shrink-0 items-center gap-2 px-3.5 py-1.5 text-[11px] font-medium text-[var(--ov-muted)]">
-                  {columns.map((column) => (
-                    <button
-                      key={column.key}
-                      type="button"
-                      aria-label={column.label}
-                      onClick={() => changeSort(column.key)}
-                      className={`${column.className} inline-flex min-w-0 cursor-pointer items-center gap-1 truncate transition-colors hover:text-[var(--ov-fg)] ${
-                        column.key === 'size' ? 'justify-end' : ''
-                      }`}
-                    >
-                      <span className="truncate">{column.label}</span>
-                      {sortKey === column.key && (
-                        <IconChevronDown
-                          size={10}
-                          className={`shrink-0 transition-transform ${sortDesc ? '' : 'rotate-180'}`}
-                        />
-                      )}
-                    </button>
-                  ))}
-                </div>}
+                {viewMode === 'list' && (
+                  <ExplorerListHeader
+                    detailed={density === 'detailed'}
+                    sortKey={sortKey}
+                    sortDesc={sortDesc}
+                    widths={columnWidths}
+                    onSort={changeSort}
+                    onResize={(column, width) => {
+                      columnWidthsRef.current = { ...columnWidthsRef.current, [column]: width };
+                      setColumnWidths(columnWidthsRef.current);
+                    }}
+                    onResizeEnd={saveLayoutPrefs}
+                  />
+                )}
                 <ExplorerViewport
                   mode={viewMode === 'grid' ? 'grid' : 'list'}
                   surfaceRef={scrollRef}
@@ -2502,13 +3034,13 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
                   columns={viewMode === 'grid' ? gridCols : 1}
                   viewportHeight={viewportHeight}
                   cache={cache}
-                  ensureRange={ensureRange}
+                  ensureRange={orderPending ? ignoreRows : ensureRange}
                   onListFocus={() => { focusZoneRef.current = 'list'; }}
-                  onRowClick={onRowClick}
-                  onItemContextMenu={onItemContextMenu}
-                  onOpenItem={openItem}
-                  onOpenBackground={openItemBackground}
-                  onCollect={item => void runContextAction('collect', item)}
+                  onRowClick={orderPending ? ignoreRows : onRowClick}
+                  onItemContextMenu={orderPending ? ignoreRows : onItemContextMenu}
+                  onOpenItem={orderPending ? ignoreRows : openItem}
+                  onOpenBackground={orderPending ? ignoreRows : openItemBackground}
+                  onCollect={orderPending ? ignoreRows : item => void runContextAction('collect', item)}
                 />
               </>
             )}
@@ -2527,16 +3059,16 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
                     startResizerDrag('preview', e.clientX);
                   }}
                   onKeyDown={(e) => {
-                    const rtl = document.documentElement.dir === 'rtl';
-                    if (e.key === 'ArrowRight') setPreviewWidthPct((p) => Math.max(26, Math.min(62, p + (rtl ? 3 : -3))));
-                    else if (e.key === 'ArrowLeft') setPreviewWidthPct((p) => Math.max(26, Math.min(62, p + (rtl ? -3 : 3))));
+                    if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+                    const wider = (e.key === 'ArrowLeft') !== (document.documentElement.dir === 'rtl');
+                    previewWidthRef.current = clampPreviewWidth(previewWidthRef.current + (wider ? 3 : -3));
+                    setPreviewWidthPct(previewWidthRef.current);
+                    saveLayoutPrefs();
                   }}
                   className="ov-explorer-resizer -ms-[2px] -me-[3px] z-10"
                 />
               )}
               <ExplorerPreviewPane
-                viewId={viewId}
-                uri={uri}
                 locale={locale}
                 widthPct={previewWidthPct}
                 previewItem={previewItem}
@@ -2546,7 +3078,15 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
                 previewZoomed={previewZoomed}
                 pinnedPreviewName={pinnedPreview?.name ?? null}
                 pinnedNotice={pinnedNotice}
+                canGoBack={previewTrail.length > 0}
+                onGoBack={previewGoBack}
+                onFollowUri={followPreviewUri}
+                onStepUri={(target) => void stepPreviewUri(target)}
+                onReload={() => { if (previewItem) void openPreview(previewItem, true); }}
+                onRevealUri={(target) => void systemClient.revealInFileManager(target).catch(() => {})}
+                onOpenWithDefaultApp={openWithDefaultApp}
                 onTogglePin={() => {
+                  if (!previewItem) return;
                   if (pinnedPreview?.name === previewItem.name) {
                     setPinnedPreview(null);
                     pinnedPreviewRef.current = null;
@@ -2562,12 +3102,11 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
                 }}
                 onToggleZoom={() => {
                   setPreviewZoomed((z) => !z);
-                  if (previewZoomed) scrollRef.current?.focus();
+                  if (previewZoomed) focusSurface();
                 }}
                 onOpenItem={(item) => void openItem(item)}
                 onDismissPinnedNotice={() => setPinnedNotice(false)}
                 onLoadAnyway={(item) => void openPreview(item, true)}
-                onOpenDocument={onOpenDocument}
                 onClosePreviewDoc={() => closePreviewDoc()}
                 onHidePreview={togglePreviewHidden}
               />
@@ -2576,25 +3115,56 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         </div>
 
         <div role="status" className="ov-statusbar flex-nowrap gap-2 text-[11px]">
-          <div className="flex min-w-0 items-center gap-2 overflow-hidden">
-            {meta && (
-              <span className="ov-num shrink-0">
-                {t('explorer.showing', { shown: viewTotal, total: meta.total_known })}
+          {searching ? (
+            <div ref={setSearchStatusTarget} className="flex min-w-0 items-center gap-2 overflow-hidden" />
+          ) : (
+            <div className="flex min-w-0 items-center gap-2 overflow-hidden">
+              {meta && (
+                <span className="ov-num shrink-0">
+                  {t('explorer.showing', { shown: viewTotal, total: meta.total_known })}
+                </span>
+              )}
+              <span className="ov-num truncate">
+                {t('explorer.selected_count', { count: selectionSummary.count })}
+                {selectionSummary.count > 0 &&
+                  ` · ${t('explorer.selected_known_size', {
+                    size: formatSize(selectionSummary.knownBytes, locale),
+                  })}`}
+                {selectionSummary.missingCount > 0 &&
+                  ` · ${t('explorer.selected_unknown_size', {
+                    count: selectionSummary.missingCount,
+                  })}`}
               </span>
-            )}
-            <span className="ov-num truncate">
-              {t('explorer.selected_count', { count: selectionSummary.count })}
-              {selectionSummary.count > 0 &&
-                ` · ${t('explorer.selected_known_size', {
-                  size: formatSize(selectionSummary.knownBytes, locale),
-                })}`}
-              {selectionSummary.missingCount > 0 &&
-                ` · ${t('explorer.selected_unknown_size', {
-                  count: selectionSummary.missingCount,
-                })}`}
-            </span>
-          </div>
+            </div>
+          )}
           <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              data-testid="explorer-refresh-now"
+              title={`${t('explorer.refresh')} (F5)`}
+              aria-label={t('explorer.refresh')}
+              onClick={() => void refresh()}
+              className="ov-btn-ghost h-5 w-5 px-0 text-[var(--ov-muted)] hover:text-[var(--ov-fg)]"
+            >
+              <IconRefresh size={11} />
+            </button>
+            <button
+              type="button"
+              aria-pressed={autoRefresh}
+              data-testid="explorer-auto-refresh"
+              onClick={() => {
+                autoRefreshRef.current = !autoRefresh;
+                setAutoRefresh(!autoRefresh);
+                saveLayoutPrefs();
+                if (!autoRefresh) void refresh();
+              }}
+              className={`ov-btn-ghost ov-num h-5 px-2 text-[11px] ${
+                autoRefresh ? 'text-[var(--ov-fg)]' : 'text-[var(--ov-muted)]'
+              }`}
+            >
+              {t(autoRefresh ? 'explorer.auto_refresh_on' : 'explorer.auto_refresh_off')}
+              {updatedAt !== null && ` · ${t('explorer.auto_refresh_updated', { time: formatClock(updatedAt, locale) })}`}
+            </button>
             {onOpenInSplit && (
               <button
                 type="button"
@@ -2654,8 +3224,9 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         onVerifyCollectionEntry={(entry) => void verifyCollectionEntry(entry)}
         onOpenCollectionEntry={(entry) => void onOpenDocument(entry.uri, { viewId, uri })}
         contextMenu={contextMenu}
-        selectedCount={selection.keys.size}
-        surfaceRef={scrollRef}
+        onRunFolderAction={runFolderAction}
+        selectedCount={searching ? 1 : selection.keys.size}
+        surfaceRef={searching ? searchSurfaceRef : scrollRef}
         onRunContextAction={(actionId, item) => void runContextAction(actionId, item)}
         propertiesItem={propertiesItem}
         onCloseProperties={() => setPropertiesItem(null)}

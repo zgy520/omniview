@@ -196,6 +196,8 @@ pub struct TextViewerSession {
     handle: Arc<dyn ResourceHandle>,
     gzip: Option<GzipStatus>,
     cr_only: bool,
+    /// Before CR normalization; used only to disambiguate original LF vs CR when copying.
+    md_cr_original: Option<Arc<dyn ResourceHandle>>,
     mime_or_ext: String,
     storage: RwLock<TextStorage>,
     /// Bumped (under the storage write lock) on every change of the decoded content.
@@ -604,6 +606,7 @@ impl TextViewerSession {
         let mode = crate::index::NewlineMode::from_encoding(&detected_encoding);
         let cr_only =
             crate::index::detect_line_ending(&sample, &detected_encoding) == TextLineEnding::Cr;
+        let md_cr_original = (cr_only && is_markdown).then(|| Arc::clone(&handle));
         let handle: Arc<dyn ResourceHandle> = if cr_only {
             Arc::new(CrSource(handle, mode))
         } else {
@@ -645,6 +648,7 @@ impl TextViewerSession {
                 handle,
                 gzip,
                 cr_only,
+                md_cr_original,
                 mime_or_ext: ext_lower,
                 storage: RwLock::new(TextStorage::Small(small)),
                 content_rev: AtomicU64::new(0),
@@ -679,6 +683,7 @@ impl TextViewerSession {
             handle,
             gzip,
             cr_only,
+            md_cr_original,
             mime_or_ext: ext_lower,
             storage: RwLock::new(TextStorage::Large(Arc::new(large))),
             content_rev: AtomicU64::new(0),
@@ -2530,6 +2535,103 @@ fn read_bounded_prefix(handle: &dyn ResourceHandle) -> Result<Vec<u8>, AppError>
     Ok(buf)
 }
 
+impl TextViewerSession {
+    fn markdown_source_window(
+        &self,
+        window: &str,
+        cancel: &CancelToken,
+    ) -> Result<AssetPayload, AppError> {
+        if !self.is_markdown {
+            return Err(AppError::unsupported_format());
+        }
+        if cancel.is_cancelled() {
+            return Err(AppError::resource_status_error("cancelled", true));
+        }
+        let invalid = || AppError::invalid_uri("md-source");
+        let mut parts = window.split('/');
+        let size: u64 = parts
+            .next()
+            .and_then(|v| v.parse().ok())
+            .ok_or_else(invalid)?;
+        let start: u64 = parts
+            .next()
+            .and_then(|v| v.parse().ok())
+            .ok_or_else(invalid)?;
+        let len: usize = parts
+            .next()
+            .and_then(|v| v.parse().ok())
+            .ok_or_else(invalid)?;
+        if parts.next().is_some()
+            || !(1..=256 * 1024).contains(&len)
+            || start.checked_add(len as u64).is_none_or(|end| end > size)
+        {
+            return Err(invalid());
+        }
+        let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
+        let rev = self.content_rev.load(Ordering::Acquire);
+        let mut frame = Vec::with_capacity(8 + len);
+        frame.extend_from_slice(&rev.to_le_bytes());
+        match &*storage {
+            TextStorage::Small(s) if s.byte_len() == size => {
+                frame.extend_from_slice(&s.raw_bytes()[start as usize..start as usize + len]);
+            }
+            TextStorage::Large(s) if s.file_size() == size => {
+                frame.extend_from_slice(&s.read_range(start, len)?);
+            }
+            _ => return Err(invalid()),
+        }
+        if frame.len() != 8 + len || self.content_rev.load(Ordering::Acquire) != rev {
+            return Err(AppError::resource_status_error("source_changed", true));
+        }
+        if let Some(original) = &self.md_cr_original {
+            // A sample classified as classic CR may contain LF or CRLF later.
+            // Never guess which LF bytes the indexing adapter actually converted.
+            use std::io::{Seek, SeekFrom};
+            let (mut reader, observation) = original.open_seekable_reader_observed(cancel)?;
+            let changed = || AppError::resource_status_error("source_changed", true);
+            let same_identity = observation
+                .object_identity
+                .as_ref()
+                .zip(
+                    self.last_identity
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .as_ref(),
+                )
+                .is_none_or(|(a, b)| a == b);
+            let mtime = self
+                .last_stat
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .as_ref()
+                .and_then(|s| s.modified_unix_nanos);
+            if observation.size_bytes.is_some_and(|n| n != size)
+                || !same_identity
+                || observation
+                    .modified_unix_nanos
+                    .zip(mtime)
+                    .is_some_and(|(a, b)| a != b)
+            {
+                return Err(changed());
+            }
+            let mut raw = vec![0; len];
+            reader
+                .seek(SeekFrom::Start(start))
+                .and_then(|_| reader.read_exact(&mut raw))
+                .map_err(|_| changed())?;
+            if raw
+                .iter()
+                .zip(&frame[8..])
+                .any(|(&a, &b)| a != b && (a, b) != (b'\r', b'\n'))
+            {
+                return Err(changed());
+            }
+            frame[8..].copy_from_slice(&raw);
+        }
+        Ok(AssetPayload::from_vec(frame, "application/octet-stream"))
+    }
+}
+
 impl AssetProvider for TextViewerSession {
     fn read_asset(
         &self,
@@ -2538,6 +2640,9 @@ impl AssetProvider for TextViewerSession {
         ctx: &InvokeContext<'_>,
     ) -> Result<AssetPayload, AppError> {
         let trimmed = sub_path.trim_start_matches('/');
+        if let Some(window) = trimmed.strip_prefix("md-source/") {
+            return self.markdown_source_window(window, &ctx.cancel);
+        }
         if let Some(id) = trimmed.strip_prefix("diff-window/") {
             let diff = self.diff.lock().unwrap_or_else(|p| p.into_inner());
             return diff
@@ -4527,6 +4632,34 @@ mod tests {
         )
         .expect("open txt");
         assert!(plain.read_asset(MARKDOWN_HTML_ASSET, None, &ctx).is_err());
+        let page = session.read_asset("md-source/8/1/7", None, &ctx).unwrap();
+        assert_eq!(&page.bytes[8..], b" Asset\n");
+        for route in [
+            "md-source/9/0/8",
+            "md-source/8/2/7",
+            "md-source/8/0/0",
+            "md-source/8/0/262145",
+        ] {
+            assert!(session.read_asset(route, None, &ctx).is_err());
+        }
+        assert!(plain.read_asset("md-source/15/0/1", None, &ctx).is_err());
+    }
+
+    #[test]
+    fn markdown_copy_reads_a_deep_window_before_the_large_index_finishes() {
+        let content = format!("{}\r\n末尾🙂", "# early\n".repeat(550_000));
+        let size = content.len();
+        let tail = "末尾🙂";
+        let session = small_markdown_session(&content);
+        assert!(session.large_storage().is_some());
+        let path = format!("{size}/{}/{}", size - tail.len(), tail.len());
+        let frame = session
+            .markdown_source_window(&path, &CancelToken::new())
+            .unwrap();
+        assert_eq!(&frame.bytes[8..], tail.as_bytes());
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        assert!(session.markdown_source_window(&path, &cancel).is_err());
     }
 
     #[test]

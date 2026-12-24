@@ -254,6 +254,11 @@ function mockDirs(dirs: Record<string, string[]>) {
       },
     };
   });
+  vi.spyOn(explorerClient, 'snapshotLocate').mockImplementation(async (id, name) => {
+    const children = (dirs[idToUri.get(id) ?? ''] ?? []).map((child) => child.replace(/\/$/, ''));
+    const index = children.indexOf(name);
+    return { index: index < 0 ? null : index, view_total: children.length, sort_state: 'stable' as const };
+  });
   vi.spyOn(explorerClient, 'snapshotClose').mockResolvedValue(undefined);
   vi.spyOn(explorerClient, 'cancel').mockResolvedValue(undefined);
   vi.spyOn(explorerClient, 'snapshotRevalidate').mockResolvedValue({ valid: true, volume_generation: 0, changed: false });
@@ -290,6 +295,7 @@ describe('EXP-11 multi-column browsing', () => {
       <I18nextProvider i18n={i18n}>
         <ExplorerView
           viewId="dir-col"
+          columnsView
           uri="file:///root/alpha/"
           locale="en"
           onNavigate={vi.fn()}
@@ -460,7 +466,9 @@ describe('EXP-13 grid and thumbnails', () => {
     expect(await screen.findAllByTestId('explorer-thumb')).toHaveLength(4);
   });
 
-  it('changes grid pane width only after a settled pointer click, and drops a retired click on navigation', async () => {
+  it('changes a narrow grid pane only after a settled pointer click, and drops a retired click on navigation', async () => {
+    // Wide panes keep the preview column in place (EXP-34); only narrow ones still move.
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(500);
     mockDirs({ 'file:///pics/': ['a.txt', 'b.txt', 'sub/'], 'file:///next/': ['c.txt'] });
     const open = vi.spyOn(docClient, 'docOpen').mockImplementation(async uri => makeDoc(7, uri));
     vi.spyOn(docClient, 'docClose').mockResolvedValue(undefined);
@@ -835,7 +843,7 @@ describe('EXP-19 directory changes', () => {
     fireEvent(window, new Event('focus'));
     fireEvent(window, new Event('focus'));
     fireEvent(window, new Event('focus'));
-    expect(await screen.findByTestId('explorer-dir-changed')).toBeTruthy();
+    await vi.waitFor(() => expect(screen.getByTestId('explorer-auto-refresh')).toHaveTextContent('Updated'));
     // Burst coalesced: at most one rescan plus one queued follow-up.
     expect(openSpy.mock.calls.length - opensBefore).toBeLessThanOrEqual(2);
     const selected = screen

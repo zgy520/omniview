@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useStructuredSurface } from './structuredBookmarks';
 import {
   parseIgnoreDocument,
   testIgnorePath,
@@ -98,6 +99,13 @@ export function IgnoreRulesView({
       .filter((sec) => sec.rules.length > 0);
   }, [model, filterKind, filterQuery]);
 
+  const bookmarkRoot = useStructuredSurface(!loading && !tooLarge && !!model, ({line}) => {
+    const section = filteredSections.find(s => s.rules.some(r => r.lineNumber === line));
+    if (!section) return false;
+    if (collapsedSections.has(section.id)) setCollapsedSections(prev => { const next = new Set(prev); next.delete(section.id); return next; });
+    return true;
+  }, {scope: JSON.stringify([filterKind,filterQuery])});
+
   const handleCopy = (key: string, text: string) => {
     void navigator.clipboard?.writeText(text);
     setCopiedKey(key);
@@ -194,6 +202,7 @@ export function IgnoreRulesView({
           else ruleRowRefs.current.delete(rule.lineNumber);
         }}
         data-testid={`ignore-rule-row-${rule.lineNumber}`}
+        data-bm-line={rule.lineNumber}
         className={`group flex flex-col gap-1 border-b border-[var(--ov-border-subtle)] px-3 py-2 last:border-b-0 transition-colors ${
           isWinningHit
             ? 'bg-amber-500/15 ring-1 ring-inset ring-amber-500/40'
@@ -487,7 +496,7 @@ export function IgnoreRulesView({
       </div>
 
       {/* Main Grouped Rules Canvas */}
-      <div className="min-h-0 flex-1 overflow-y-auto p-4">
+      <div ref={bookmarkRoot} className="min-h-0 flex-1 overflow-y-auto p-4">
         <div className="mx-auto flex max-w-4xl flex-col gap-3">
           {filteredSections.length === 0 ? (
             <div className="rounded-lg border border-[var(--ov-border)] bg-[var(--ov-surface)] p-6 text-center text-xs text-[var(--ov-muted)]">

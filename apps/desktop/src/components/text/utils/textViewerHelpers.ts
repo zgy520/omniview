@@ -31,10 +31,10 @@ export function mapDocBookmarksToUi(items: DocBookmarkItem[]): LogBookmarkItem[]
       preview: previewText.slice(0, 120),
       tsMs: extractJsTimestampMs(previewText),
       ...(item.title.length > 0 ? { note: item.title } : {}),
-      stale: item.stale,
+      stale: item.stale || item.anchor.line_hint == null,
     });
   }
-  return mapped.sort((a, b) => a.lineNumber - b.lineNumber);
+  return mapped.sort((a, b) => a.lineNumber - b.lineNumber || (a.byteOffset ?? 0) - (b.byteOffset ?? 0));
 }
 
 export function parseChipArray(raw: unknown): FilterChipItem[] {

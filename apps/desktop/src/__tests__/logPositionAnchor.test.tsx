@@ -8,6 +8,7 @@ import type { EngineEvent } from '../generated/core';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse } from '../types/engine';
 import type { TextFilterQuery } from '../types/text';
+import { mockBookmarkClient } from './support/bookmarkClient';
 
 const logTab: DocOpenResponse = {
   doc_id: 501,
@@ -72,17 +73,7 @@ async function renderAnchorLog() {
   });
   vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
   vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
-  vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
-  vi.spyOn(engineClient, 'docUpsertBookmark').mockImplementation(
-    async (_docId, bookmarkId, title, anchor) => ({
-      id: bookmarkId ?? 'bm-anchor',
-      title,
-      anchor,
-      preview: null,
-      stale: false,
-      created_at: 1733300020,
-    }),
-  );
+  mockBookmarkClient([], { 0: lineText(0) });
   vi.spyOn(engineClient, 'textReadContextLines').mockImplementation(
     async (_doc, line, before = 5, after = 5) =>
       Array.from(
@@ -495,7 +486,7 @@ describe('LOG-11 position anchor round trips', () => {
     // Bookmark line 0 before filtering; the panel opens on add.
     fireEvent.click(screen.getByTestId('bookmark-toggle-0'));
     const panel = await screen.findByTestId('log-bookmarks-panel');
-    expect(within(panel).getByTestId('bookmark-jump-0')).toBeInTheDocument();
+    expect(await within(panel).findByTestId('bookmark-jump-0')).toBeInTheDocument();
 
     // Filter to ERROR and scroll to source line 300.
     fireEvent.keyDown(window, { key: 'f', ctrlKey: true });

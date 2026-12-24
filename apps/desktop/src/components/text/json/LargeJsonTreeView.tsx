@@ -8,6 +8,7 @@ import type {
   TextJsonSearchResponse,
 } from '../../../types/engine';
 import { useInlineLimit } from '../structuredViewPrefs';
+import { useStructuredSurface } from '../structuredBookmarks';
 import { formatJsonPath, formatJsonPointer, type JsonPathSegment } from '../utils/jsonAst';
 import {
   cutInline,
@@ -420,6 +421,7 @@ export function LargeJsonTreeView({
       setSelectedPath(segments);
       setHighlightedStartByte(hit.start_byte);
       window.requestAnimationFrame(() => {
+        if (!isJumpCurrent()) return;
         const el = treeBodyRef.current?.querySelector(
           `[data-start-byte="${hit.start_byte}"]`,
         );
@@ -497,7 +499,10 @@ export function LargeJsonTreeView({
               <div
                 data-testid={`lazy-json-node-${childPath}`}
                 data-start-byte={child.start_byte}
+                data-bm-byte={child.start_byte}
                 onClick={() => {
+                  jumpGenerationRef.current++;
+                  setHighlightedStartByte(null);
                   setSelectedPath(childSegments);
                   if (isContainer) toggleNode(childKey, child);
                 }}
@@ -649,6 +654,48 @@ export function LargeJsonTreeView({
       </div>
     );
   };
+
+  // Recover an unmounted node from the containing byte intervals. Do not use
+  // displayed keys (duplicates) or re-run an unbounded full-document search.
+  useStructuredSurface(!rootLoading && !!rootMeta && !rootMeta.error, async ({byte}, current) => {
+    if (byte == null) return false;
+    const jump = ++jumpGenerationRef.current;
+    const valid = () => current() && jump === jumpGenerationRef.current;
+    let key = '$', start = 0, end = 0;
+    const opened: string[] = [];
+    const loaded: Record<string, LazyBranchState> = {};
+    const path: JsonPathSegment[] = [];
+    let budget = 32;
+    for (let depth = 0; depth < 128 && valid(); depth++) {
+      const cached = branches[key];
+      const children = [...(cached?.children ?? [])];
+      let more = cached?.hasMore ?? true;
+      let match: JsonLazyChild | undefined = children.find(c => c.start_byte <= byte && byte < c.end_byte);
+      while (!match && more && budget-- > 0) {
+        const result = await engineClient.textJsonInspectChildren(docId, start, end, children.length, PAGE_SIZE, rowLimit);
+        if (!valid() || result.error || !result.children.length) return false;
+        children.push(...result.children);
+        more = result.has_more;
+        match = result.children.find(c => c.start_byte <= byte && byte < c.end_byte);
+        loaded[key] = {children, loading:false, hasMore:more, nextOffset:children.length, error:null,
+          startByte:start, endByte:end, previewChars:rowLimit};
+      }
+      if (!match) return false;
+      opened.push(key);
+      path.push(match.key ?? match.index);
+      if (match.start_byte === byte) {
+        setBranches(prev => ({...prev,...loaded}));
+        setExpandedKeys(prev => new Set([...prev,...opened]));
+        setSelectedPath(path);
+        setHighlightedStartByte(byte);
+        return true;
+      }
+      if (match.kind !== 'object' && match.kind !== 'array') return false;
+      key += `/${match.index}`;
+      start = match.start_byte; end = match.end_byte;
+    }
+    return false;
+  }, {root:treeBodyRef, lazy:true, scope:`${docId}:${contentRevision}:${fileSize}`});
 
   if (rootLoading) {
     return (

@@ -372,6 +372,10 @@ pub enum AnchorCoordinate {
 }
 ```
 
+#### 书签写意图（ADR-021）
+
+`doc_apply_bookmark_intent(docId, expectedFileId, contentGeneration, intent)` 对活文档在提交端校验身份和已采用内容代次，拒绝过期、临时和隔离预览绑定。`add`、`toggle` 按完整锚点在一个事务中处理；命中时 `add` 不改原备注，`toggle` 软删除；`remove` 按 ID、`clear` 按文件，`update` 按 ID 和预期旧标题/锚点校验。结果为带 `kind` 的 `added/exists/updated/removed/absent/cleared`，返回 ID 或数量；不依赖提交后的摘要读取。确有修改时经 `EngineEvent::BookmarksChanged { file_id }` 通知窗口重读；无正文和坐标。旧命令语义保留。
+
 #### EPUB CFI v2 锚点字符串契约（不改 SQLite 表结构）
 
 `AnchorCoordinate::EpubCfi { spine_index, cfi }` 保持原有 Rust/SQLite JSON 结构不变，其中 `cfi` 字符串遵循以下 v2 契约：
@@ -382,6 +386,10 @@ pub enum AnchorCoordinate {
 - **非静默失效语义**：当 CFI 语法非法、`spine_index`/元素路径越界且 `[id]` 或文本断言均无法找回时，`epub.resolve_cfi` 返回 `EpubResolvedLocation { stale: true, ... }`，前端给出明确提示而不再静默回退到 `(0, 0)`。
 
 ### 2.4 文档能力矩阵、四级探测路由与提供者契约
+
+**文档能力与视图能力分层。** 下方 `DocumentCapabilities` 描述无头文档会话能提供什么；用户此刻能对哪一栏执行什么操作，由工作区按 `viewId`、当前模式和阅读栏查已注册的视图能力。同一 EPUB 在流式阅读时调字号，在固定版式下调页面比例；仅凭后缀或一个文档能力标志，不能决定缩放命令的含义。
+
+按[跨格式复用标准](../AGENTS.md#跨格式能力的复用标准)，存量迁移分两类：**查找、打印、缩放与适配、文内导航历史**各自提取独立的行为规则；**选区与引文、目录与大纲、属性、演示、对照**只提取多个视图确实相同的部分。例如打印模块管理本次任务，格式提供可打印内容，平台负责系统打印；打印无需实现书签或导航接口。各能力的适配边界、接入顺序和验收条件见[Phase 1 跨格式能力重构表](phase1-roadmap.md#capability-refactor)。这些是迁移边界，不是新增的 Rust Trait 或 IPC 契约。
 
 - **格式探测优先级（防扩展名错配与 OOM）**：
   1. **Magic Bytes 魔数嗅探**（读取文件头部字节匹配 `%PDF-`、ZIP/OOXML/EPUB、`PNG`/`JPEG`/`WebP` 等）
@@ -637,7 +645,9 @@ pub struct AppError {
     - `office.sheet_data_edge` 接受 `{ sheet_index, row, col, dr, dc }`（四方向单位步进），在已加载的稀疏工作表内存结构中跳过隐藏行列并按 Excel `Ctrl+方向键` 规则返回 `{ row, col }`，避免前端仅在 `64×24` 已加载块内截断。
     - `pdf.prefetch_pages` 接受 `{ page_indices, scale, rotation_deg?, lossless? }`（`rotation_deg` 默认 `0`，`lossless` 默认 `false`），经引擎共享 `WorkScheduler` 的 `WorkPriority::Prefetch` 队列派发（切走标签随 `Prefetch` 单层清理自动出队，存在高优可见页时让行；清理按任务提交时的优先级匹配，防饥饿老化只移动任务所在队列而不改变其归属，因此老化进 `Prefetch` 队列的 `Background` 哈希/索引不会被这次清理带走）；前台快滚临时低清占位（`RenderPriority::Low` 且 `scale <= 0.55`）仅单飞去重而不写入 64 MiB 高清渲染缓存。引擎共享 `WorkScheduler` 当前覆盖：文本视口/后台稀疏索引、文本洞察过滤、图片邻图预取、PDF 邻页预取与引擎后台 `BLAKE3` 哈希（`WorkPriority::FirstPaint` 与 `MemoryPressure::Moderate` 当前为预留分级；EPUB/Office 预取在前端轻量控频）。
     - `provider_invoke(viewer_kind, action, payload, request_id)`：透传至 `DocumentProvider::invoke_provider`，承载不绑定已打开文档的动作（如 `image.prefetch`）。
+    - `explorer_snapshot_locate({snapshotId, name, prefix?, sortKey?, sortDesc?, filterQuery?, filterKind?, showHidden?})` 省略 `prefix` 时仍按完整名称定位。提供前缀时，只读当前快照的可见顺序，按字面前缀忽略大小写匹配，空前缀不命中。传入的排序与筛选参数仅作一致性校验，过期请求拒绝。若 `name` 是匹配项，从其后一项开始循环查找，否则从首项开始。返回原视图中的 `index`、`view_total`、`sort_state`，未命中时索引为空。前缀不改变排序、筛选或续扫条件。
     - `explorer_search_start({rootUri, query, filterKind?, showHidden?})`：与当前目录使用同一编译筛选器，缺省 `all` 和显示隐藏项；隐藏关闭时不进入隐藏目录。允许仅按类型查找，不允许无条件递归。更换范围、条件、关闭或撤权时取消原作业。`step` / `cancel` 按 `searchId` 操作。
+    - 桌面壳以调用窗口和资源类型登记快照、递归搜索的所有者。后续读取、缩略图、续扫和释放只允许所属窗口操作，续扫成功原子替换旧编号。搜索结束移除登记，销毁窗口回收存活资源，关闭后才返回的资源直接释放。窗口身份来自 Tauri 上下文，视图内代次仍由各面板管理，IPC 字段不变。
     - `explorer-thumb/{snapshot_id}/{item_index}`：快照约束、复核文件属性、限长和并发归引擎。图片缩略图优先使用内嵌 EXIF，Provider 按像素与内存限额解码、输出长边 ≤256 px 的静态图片；失败回退图标，不建立文档会话，协议不承载文件路径。
     - **同目录图片顺序 `image.sibling_window`**：目录内全部受支持图片的顺序由引擎保存，调用方只持有其中一个窗口。输入 `sort`（`name` / `mtime_desc` / `size_desc`，缺省 `name`）、`locale`（BCP 47，只含字母、数字和 `-`，最长 64 字节，否则拒绝；缺省用内置回退）、`center`（可选，全序中的位置；超出末尾按末尾处理）、`radius`（每侧条数，上限 200）、`held`（可选，调用方持有的窗口 `{ version, start, count }`）与 `refresh`（缺省 `false`，为 `true` 时无条件重新扫描目录）。返回 `version`、窗口在全序中的 `start` 与 `count`、全序总数 `total`、当前图片的位置 `current`（仅按内容识别为图片、扩展名不受支持的文档为 `null`）、`unchanged`、`items`、`scan_truncated` 与 `collation`（`platform` / `fallback`）。
       - **次序**：`name` 按 `CollationService` 给出的排序键；`mtime_desc` / `size_desc` 按数值从大到小，没有该值的图片排最后，相同时按名称次序。排序器排不出某个文件名的键时，整个目录改用内置回退并标 `fallback`，不混用两种规则。
@@ -646,6 +656,7 @@ pub struct AppError {
       - **边界**：单次扫描最多检查 200,000 个子项、保留 16 MiB 文件名，超出时 `scan_truncated` 为 `true`，当前图片仍按其位置列入。只缓存最近一个目录（至多 4 个顺序）；最后一个文档关闭或内存回收时释放。扫描与排序可取消，但请求开始后 250 ms 内的工作照常做完并保留（连续翻图时上一张图片的请求随文档关闭被取消，下一张图片马上要用同一份列表）；超过这一时限被取消的扫描作废，原有列表继续使用到下一次到期。
       - `image.list_siblings` 保留：返回按名称排序、以当前图片为中心的至多 2,000 项，由同一份列表供数。
     - `read_doc_asset(doc_id, sub_path, query, request_id)`：透传至 `AssetProvider::read_asset`，返回零拷贝 `AssetPayload { bytes: Arc<[u8]>, mime }`。
+      - **Markdown 源码复制**：`text/<doc_id>/md-source/<size>/<offset>/<length>` 只读当前 Markdown 会话的文本存储窗口，`size` 为已知的解压后大小，`length` 为 1～262144 字节。返回 `application/octet-stream`（8 字节小端内容修订号 + 窗口字节；`no-store`）。超界、短读或修订变化不得作为成功复制。视图保存行、行或片段的字节起点和 UTF-16 字符偏移；复制时才读取并按当前编码解码。
       - **Markdown 资产路由**：`text/<doc_id>/md-html` 返回已清洗的 `text/html; charset=utf-8` 原始字节（已移除 JSON 动作 `text.render_markdown`），带 `?req=<id>` 时渲染可被 `request_cancel` 中止；本地图片经 `omniview-asset://localhost/md-img/<doc_id>/<path>?up=N` 读取，`up` 为上溯的目录层数（[ADR-004](adr/004-markdown-parent-directory-images.md)）；远程 `https://` 图片由桌面 CSP 禁止直连，仅经显式逐 `(doc_id, host)` 授权后通过桌面壳 `/remote-img?doc_id=...&url=...`（WinHTTP 无 Cookie/无 Referer、阻断私网 IP、限 16 MiB 栅格 MIME）代理加载并在关标签时撤销。渲染缓存、源码行号、安全清洗（[ADR-003](adr/003-markdown-raw-html-and-remote-images.md)）、数学公式与阅读器性能约定见 [`markdown-reader.md`](markdown-reader.md)。
       - **图片资产路由**：`image/<doc_id>/sibling-view?uri=<同目录图片 URI>` 供前端在后台预解码邻图：先校验目标与当前文档同目录且为受支持的图片，瓦片图返回长边 1600 的预览 PNG，其余返回 `raw` 字节。可选参数 `max_px=<正整数像素数>` 是调用方单张可接受的解码像素上限：邻图为非瓦片的静态位图且像素数超过该值时，改为返回长边不超过 1600、像素数不超过预算的预览。经 I1 补充批准，不透明 JPEG 照片采用 quality=90 JPEG，其余栅格（含透明图）保持 PNG；均应用 EXIF 方向并保留 ICC，以 Prefetch 优先级经重解码闸门生成，可取消，进入按 MIME/尺寸/资源身份区分的共享预览缓存。SVG、动图和引擎不解码的 AVIF 仍返回 `raw`；不带 `max_px` 时行为不变。其余子路径（`raw`、`preview`、`thumb`、`copy-image`、`sibling-thumb`、`tile/<z>/<x>/<y>`）不受影响。
       - **EPUB 章节路由**（[ADR-006](adr/006-epub-chapter-transport-and-iframe-isolation.md)）：`epub.read_chapter` 只返回章节元数据；正文与出版社 CSS 经 `omniview-epub://<doc_id>/<spine_href>?ov=body`（`text/html; charset=utf-8`）与 `?ov=css`（`text/css; charset=utf-8`）读取，路径必须是本书 spine 条目，带 `Cache-Control: no-store`；书内资源仍为 `omniview-epub://<doc_id>/<archive_path>`。桌面阅读器把每个显示中的章节文档放进独立的 `sandbox="allow-same-origin allow-modals"` iframe（无脚本，书专用 CSP），父页面同源操作其 DOM。
@@ -666,6 +677,8 @@ pub struct AppError {
 | 窗口 | `window_close()` | 真正退出：清理临时目录、注销全局热键、销毁截图遮罩、关闭全部贴图、关闭主窗口 |
 | 托盘 | `tray_set_labels({ tooltip, open, snapshot, quit })` / `tray_destroy()` | 开启托盘驻留后按需创建/更新托盘图标文案；关闭驻留时调用 `tray_destroy` 销毁图标 |
 | 文件入口 | `pick_file_uri()` / `pick_file_uris()` / `take_launch_file_uri()` / `open_external_url(url)` / `reveal_in_file_manager(uri)` / `open_with_default_app(uri)` | 原生选择器与启动参数一律转成 `ResourceUri` 返回；外部链接仅放行 `http`/`https`/`mailto`；“用默认程序打开”拒绝可执行文件 |
+| 目录监听 | `explorer_watch_directory({watchId, uri}) -> bool` / `explorer_unwatch_directory({watchId})` | 监听调用窗口正在显示的文件夹（单层，仅本地固定磁盘，每窗口至多 8 个）。`false` 表示不可监听，由前端定时复核。窗口销毁或退出时全部释放 |
+| 粘贴路径 | `explorer_pasted_location() -> string \| null` | 壳内读取剪贴板首行，绝对且存在的系统路径转为规范 URI（目录带末尾 `/`）；其余返回 `null`，裸路径不出壳 |
 | 启动/代理 | `take_launch_file_uris()` / `remote_image_allow_host` / `remote_image_revoke_doc` | 冷启动消费全部多选参数 URI；Markdown 远程图按 `(doc_id, host)` 登记/撤销白名单（走 `/remote-img` WinHTTP 代理） |
 | 截图 | `trigger_system_snapshot()` | 冻结桌面并打开遮罩窗口 `snapshot-overlay`，遮罩铺满被冻结的区域 |
 | 截图 | `take_pending_screen_snapshot() -> bytes` | 取走待处理的冻结帧（格式见下），取后即释放 |
@@ -723,6 +736,7 @@ pub struct AppError {
 | :--- | :--- | :--- |
 | `omniview://close-requested` | 壳 → 主窗口 | 系统要求关闭主窗口（Alt+F4、任务栏）。由前端决定隐藏到托盘还是退出 |
 | `omniview://quit-requested` | 壳 → 主窗口 | 托盘“退出”。前端保存阅读状态后调用 `window_close`；2 秒内未完成则壳层直接退出 |
+| `omniview://directory-changed` | 壳 → 登记监听的窗口 | 载荷为 `watchId`。连续改动合并约 400 ms，仅提示有变化，内容由前端重新读取快照取得 |
 | `omniview://screen-snapshot-ready` | 壳 → 遮罩窗口 | 新的冻结帧已就绪，载荷为递增序号 |
 | `omniview://snapshot-scroll-progress` | 壳 → 遮罩窗口 | `ScrollProgress = {state, manual, width, height, revision}`；`state` 为 `paused / running / at_end / full`，`revision` 在一次会话内递增。 |
 

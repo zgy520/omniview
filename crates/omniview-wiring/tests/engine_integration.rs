@@ -5293,6 +5293,7 @@ fn bench_explorer_tasks() {
             .explorer_snapshot_locate_args(ExplorerSnapshotLocateArgs {
                 snapshot_id: meta.snapshot_id,
                 name: found.items[0].name.clone(),
+                prefix: None,
                 sort_key: None,
                 sort_desc: None,
                 filter_query: Some(target.clone()),

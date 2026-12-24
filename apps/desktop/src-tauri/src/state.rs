@@ -1,3 +1,4 @@
+use crate::dir_watch::DirectoryWatches;
 use crate::explorer_preview::ExplorerPreviewManager;
 use crate::hotkey::GlobalHotkeyManager;
 use crate::remote_image::RemoteImageAllowlist;
@@ -17,6 +18,7 @@ pub(crate) const SNAPSHOT_HOTKEY_PREF_KEY: &str = "snapshot_global_hotkey";
 pub(crate) const EVENT_ENGINE_EVENT: &str = "omniview://engine-event";
 pub(crate) const EVENT_OPEN_EXTERNAL_URI: &str = "omniview://open-external-uri";
 pub(crate) const EVENT_EXPLORER_PREVIEW_URI: &str = "omniview://explorer-preview-uri";
+pub(crate) const EVENT_DIRECTORY_CHANGED: &str = "omniview://directory-changed";
 pub(crate) const EVENT_DRAG_STATE: &str = "omniview://drag-state";
 pub(crate) const EVENT_CLOSE_REQUESTED: &str = "omniview://close-requested";
 pub(crate) const EVENT_QUIT_REQUESTED: &str = "omniview://quit-requested";
@@ -45,6 +47,7 @@ pub(crate) struct AppState {
     pub(crate) window_registry: Mutex<WindowRegistry>,
     pub(crate) handoff_payloads: Mutex<HashMap<String, String>>,
     pub(crate) explorer_preview: Arc<ExplorerPreviewManager>,
+    pub(crate) directory_watches: Arc<DirectoryWatches>,
 }
 
 pub(crate) fn remove_attachment_temp_dirs(
@@ -77,6 +80,7 @@ pub(crate) fn release_shell_resources(app: &AppHandle) {
     state.allow_close.store(true, Ordering::SeqCst);
     state.hotkey_manager.shutdown();
     state.explorer_preview.shutdown();
+    state.directory_watches.release_all();
     crate::commands::snapshot::end_scroll(&state);
     crate::snapshot::close_all_pins();
     if let Some(overlay) = app.get_webview_window(SNAPSHOT_OVERLAY_LABEL) {

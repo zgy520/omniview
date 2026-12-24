@@ -5,6 +5,7 @@ import type { PdfPaperToneMode } from '../../types/pdf';
 import type { PdfContentBox, PdfPageMetric } from '../../types/engine';
 import { IconWinClose } from '../Icons';
 import { PdfPageSurface } from './PdfPageSurface';
+import type { ComponentProps } from 'react';
 import {
   clampAuxiliaryPdfZoom,
   computeNormalizedViewportCrop,
@@ -27,6 +28,8 @@ export interface PdfSplitPaneProps {
   onSyncFromMain: () => void;
   onJumpMainToSplit: () => void;
   onClose: () => void;
+  onActivate: () => void;
+  onSelectionContextMenu: ComponentProps<typeof PdfPageSurface>['onSelectionContextMenu'];
   rotation: PdfRotation;
   paperTone: PdfPaperToneMode;
   theme: ThemeId;
@@ -45,6 +48,7 @@ export function PdfSplitPane({
   onSyncFromMain,
   onJumpMainToSplit,
   onClose,
+  onActivate, onSelectionContextMenu,
   rotation,
   paperTone,
   theme,
@@ -137,6 +141,12 @@ export function PdfSplitPane({
   return (
     <section
       data-testid="pdf-split-pane"
+      data-pdf-reading-surface="split"
+      onPointerDownCapture={onActivate}
+      onClickCapture={onActivate}
+      onFocusCapture={onActivate}
+      onWheelCapture={onActivate}
+      onContextMenuCapture={onActivate}
       aria-label={t('pdf_viewer.split_pane_label')}
       className="flex min-h-0 min-w-0 flex-1 flex-col border-s border-[var(--ov-border-subtle)] bg-[var(--ov-surface)]"
     >
@@ -276,6 +286,7 @@ export function PdfSplitPane({
             pageLabel={t('pdf_viewer.page_number', { page: clampedPage + 1 })}
             onInternalLinkClick={(destPage) => onPageChange(destPage)}
             onExternalLinkClick={onExternalLinkClick}
+            onSelectionContextMenu={onSelectionContextMenu}
           />
         </div>
       </div>

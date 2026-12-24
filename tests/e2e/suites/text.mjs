@@ -5,8 +5,308 @@ import { gzipSync } from 'node:zlib';
 import { samples } from './desktop.mjs';
 
 const search = `q('input',id('text-search-filter-bar'))`;
+// These journeys open exactly one file at a time. Compare the actual engine
+// anchors with the visible rows, including offsets that share one line number.
+const stored = `window.__TAURI_INTERNALS__.invoke('doc_list_bookmarks', {
+  docId:Number(q('[data-testid^=open-tab-]').dataset.testid.slice('open-tab-'.length))
+})`;
 
 export const text = [
+  {
+    name: 'bookmark-log-deltas', checks: ['BM-01+BM-02+BM-04:1'],
+    async run({open, ctrl, wait, expect, read}, app) {
+      await writeFile(join(app.dir, 'ops.log'), [
+        '2026-12-04T10:00:00.000Z INFO startup',
+        '2026-12-04T10:00:00.250Z ERROR upstream refused',
+        '2026-12-04T10:00:04.750Z INFO done', ''].join('\n'));
+      const deltas = `['Start','+250 ms','+4.50 s'].every((label, n) => text(id('bookmark-delta-'+n)) === label)`;
+      // The toggles stay transparent until hovered, so wait for them to be usable.
+      const ready = `id('bookmark-toggle-2')?.disabled === false`;
+      await open('ops.log'); await wait(ready);
+      const reads = app.calls.get('doc_list_bookmarks') ?? 0;
+      // All three in one task: every write is queued before the first reply.
+      await read(`[0,1,2].forEach(n => id('bookmark-toggle-'+n).click())`);
+      await expect('three quick bookmarks show their time deltas', deltas);
+      for (let i = 0; (app.calls.get('doc_list_bookmarks') ?? 0) <= reads; i++) {
+        if (i >= 100) throw Error('Bookmarks were never read back from the engine');
+        await sleep(30);
+      }
+      await sleep(300);
+      await expect('the deltas survive the read-back', `${deltas} && all('[data-testid^=bookmark-jump-]').length===3 && !id('bookmarks-notice')`);
+      await ctrl('w'); await wait(`!tab('ops.log')`); await open('ops.log');
+      await expect('and reopening the file', deltas);
+    },
+  },
+  {
+    name: 'bookmark-csv-window', checks: ['BM-01:2'],
+    async run({open, key, click, hit, wait, expect, read}, app) {
+      const rows = Array.from({length: 700}, (_, i) => `${i},value${i}`);
+      rows[2] = '2,"target\ncontinuation"';
+      rows[5] = '5,' + 'x'.repeat(33000);
+      await writeFile(join(app.dir, 'long.csv'), ['id,value', ...rows].join('\n'));
+      await open('long.csv'); await wait(`visible(id('status-encoding-select'))`);
+      await click(`q('[data-source-content]',id('log-line-4'))`); await key('F2'); await wait(`visible(id('bookmark-jump-4'))`);
+      await click(`id('text-mode-source-btn').nextElementSibling`);
+      const writes = app.calls.get('doc_apply_bookmark_intent');
+      await click(`q('tr[data-bm-blocked] td:last-child',id('csv-table-view'))`);
+      await key('F2');
+      await expect('truncated record cannot toggle another bookmark', `visible(id('bookmarks-notice')) && visible(id('bookmark-jump-4')) && all('[data-testid^=bookmark-jump-]').length===1`);
+      if (writes !== app.calls.get('doc_apply_bookmark_intent')) throw Error('Truncated row sent a write');
+      await hit('csv-cell-3-0'); await key('F2'); await wait(`visible(id('bookmark-jump-3'))`);
+      await wait(`visible(id('csv-col-stats-range')) && !id('csv-stats-pending')`);
+      await hit('csv-th-0'); await wait(`text(id('csv-th-0')).includes('▲') && !id('csv-sort-status-badge')`);
+      await hit('csv-th-0');
+      await wait(`visible(id('csv-cell-701-0')) && !id('csv-cell-3-0')`, 'long table sorted descending');
+      const here = `(() => { const c=id('csv-cell-3-1'), s=id('text-virtual-scroller');
+        if (!c || c.closest('tr').dataset.bmActive!=='true') return false;
+        const box=c.getBoundingClientRect(); return box.top>=id('csv-sticky-thead').getBoundingClientRect().bottom-1 &&
+          box.bottom<s.getBoundingClientRect().bottom && s.scrollTop>0 && text(c).includes('target'); })()`;
+      for (const line of [4,3]) {
+        await hit(`bookmark-jump-${line}`);
+        await expect(`source line ${line} reaches the same visible record after reverse sorting`,here);
+        await read(`id('text-virtual-scroller').scrollTop=0`);
+        await wait(`visible(id('csv-cell-701-0')) && !id('csv-cell-3-0')`, `scroll back to sorted top after ${line}`);
+      }
+    },
+  },
+  {
+    name: 'bookmark-virtual-json', checks: ['BM-01:2'],
+    async run({open, key, hit, wait, expect, read, ctrl, click}, app) {
+      const file = 'pages.json';
+      await writeFile(join(app.dir,file), '[\n'+Array.from({length:330},(_,i)=>i).join(',\n')+'\n]');
+      const enter = async () => {
+        await open(file); await wait(`visible(id('status-encoding-select'))`);
+        if (await read(`id('text-mode-source-btn').ariaPressed==='true'`)) await hit('json-tree-toggle-btn');
+        await wait(`visible(id('json-row-$[0]'))`);
+      };
+      const scroller = `id('json-tree-rows').parentElement.parentElement`;
+      await enter();
+      await read(`${scroller}.scrollTop=${scroller}.scrollHeight`);
+      await click(`q('button',q('[data-bm-blocked]', id('json-tree-rows')))`);
+      await wait(`!id('json-row-$[0]') && ${scroller}.scrollHeight>7000`);
+      await read(`${scroller}.scrollTop=${scroller}.scrollHeight`);
+      await hit('json-row-$[320]'); await key('F2'); await wait(`visible(id('bookmark-jump-321'))`);
+      await ctrl('w'); await wait(`!id('viewer-document-bar')`); await enter();
+      await hit('bookmark-jump-321');
+      await expect('reopens a later virtual page with target in viewport', `(() => {
+        const row = id('json-row-$[320]'); if (row?.dataset.bmActive!=='true') return false;
+        const box = row.getBoundingClientRect(), view = ${scroller}.getBoundingClientRect();
+        return box.top>=view.top && box.bottom<=view.bottom && text(row).includes('320'); })()`);
+    },
+  },
+  {
+    name:'bookmark-node-offsets', checks:['BM-01:2'],
+    async run({open, hit, expect, read, wait, key, click, ctrl}, app) {
+      for (const [file, content, toggle, row] of [
+        ['compact.json', '{"中文🙂":true,"dup":11,"dup":22,}', 'json-tree-toggle-btn', 'json-row-$.dup'],
+        ['compact.xml', Buffer.from('\uFEFF<r a=">">中文🙂<![CDATA[<foo/>]]><foo>11</foo><foo>22</foo></r>', 'utf16le'), 'xml-tree-toggle-btn', 'xml-node-foo'],
+      ]) {
+        await writeFile(join(app.dir,file),content);
+        const nodes = `all('[data-testid="${row}"]')`;
+        const jumps = `all('[data-testid="bookmark-jump-0"]')`;
+        const enter = async () => {
+          await open(file); await wait(`visible(id('status-encoding-select'))`);
+          if (await read(`id('text-mode-source-btn').ariaPressed==='true'`)) await hit(toggle);
+          await wait(`${nodes}.length===2`, `${file} repeated nodes`);
+        };
+        await enter();
+        for (const order of [1,0]) {
+          await click(`${nodes}[${order}]`); await key('F2'); await wait(`${jumps}.length===${2-order}`,`${file} same-line toggle`);
+        }
+        const expected = [11,22].map(value => Buffer.isBuffer(content)
+          ? content.indexOf(Buffer.from(`<foo>${value}`, 'utf16le')) : Buffer.from(content).indexOf(String(value)));
+        await expect(`${file}: persisted byte offsets match the unmodified input`,
+          `${stored}.then(rows=>JSON.stringify(rows.map(r=>r.anchor.start_byte).sort((a,b)=>a-b))==='${JSON.stringify(expected)}')`);
+        await key('F2',8);
+        await expect(`${file}: next on the same physical line`, `${nodes}[1]?.dataset.bmActive==='true'`);
+        await key('F2',10);
+        await expect(`${file}: previous on same line`, `${nodes}[0]?.dataset.bmActive==='true'`);
+        await ctrl('w'); await wait(`!id('viewer-document-bar')`); await enter();
+        await click(`${jumps}[1]`);
+        await expect(`${file}: second node restored, not first match`, `${nodes}[1]?.dataset.bmActive==='true' && text(${nodes}[1]).includes('22')`);
+        await key('F2'); await expect(`${file}: only one of the pair is removed`, `${jumps}.length===1`);
+        await click(`${jumps}[0]`); await expect(`${file}: surviving bookmark is the first`, `${nodes}[0]?.dataset.bmActive==='true'`);
+        await ctrl('w'); await wait(`!id('viewer-document-bar')`);
+      }
+    },
+  },
+  {
+    name:'bookmark-lazy-tree', checks:['BM-01:2'],
+    async run({open,hit,wait,read,key,expect,ctrl,click},app) {
+      await writeFile(join(app.dir,'large-tree.json'), '{\n"branch":{"inner":{"target":"hello"}},\n"pad":"'+'p'.repeat(5*1024*1024)+'"}');
+      const enter = async () => {
+        await open('large-tree.json'); await wait(`visible(id('status-encoding-select'))`);
+        if (await read(`id('text-mode-source-btn').ariaPressed==='true'`)) await hit('json-tree-toggle-btn');
+        await wait(`visible(id('lazy-json-node-$.branch'))`);
+      };
+      const pick = path => click(`q('span',id('lazy-json-node-$.${path}'))`);
+      await enter(); await pick('branch'); await pick('branch.inner');
+      await pick('branch.inner.target'); await key('F2'); await wait(`visible(id('bookmark-jump-1'))`);
+      await ctrl('w'); await wait(`!id('viewer-document-bar')`); await enter(); await hit('bookmark-jump-1');
+      await expect('unmounted JSON ancestors restored from byte intervals', `id('lazy-json-node-$.branch.inner.target')?.dataset.bmActive==='true'`);
+    },
+  },
+  {
+    name: 'bookmark-structured', checks: ['BM-01:1','BM-01:2'],
+    async run({open, expect, wait, hit, key, click, ctrl, read, type}, app) {
+      const table = 'id,value\n1,"first\nrecord"\n2,second\n3,third\n';
+      const cases = [
+        ['story.txt','Chapter 1\n\nFirst paragraph\n\nSecond paragraph','prose-reader-view','prose-reader-toggle-btn',2,4],
+        ['demo.csv',table,'csv-table-view',null,1,3],
+        ['demo.tsv',table.replaceAll(',', '\t'),'csv-table-view',null,1,3],
+        ['tree.json','{\n  "dup":"first",\n  "dup":"second"\n}','json-tree-view','json-tree-toggle-btn',1,2],
+        ['settings.ini','[demo]\nalpha=one\nbeta=two','config-structured-view','config-view-toggle-btn',1,2],
+        ['tags.xml','<root><!-- <item/> -->\n<item>one</item>\n<item>two</item>\n</root>','xml-tree-view','xml-tree-toggle-btn',1,2],
+        ['.gitignore','# Test\n*.aaa\n!keep.aaa','ignore-rules-view','ignore-rules-toggle-btn',1,2],
+      ];
+      for (const [file, body, view, toggle, a, b] of cases) {
+        const row = n => `q('[data-bm-line="${n}"]',id('${view}'))`;
+        const target = n => toggle ? row(n) : `id('csv-cell-${n}-0')`;
+        const active = n => `visible(id('${view}')) && ${row(n)}?.dataset.bmActive==='true'`;
+        const enter = async () => {
+          await open(file); await wait(`visible(id('text-mode-source-btn'))`);
+          if (file === '.gitignore') await wait(`visible(id('ignore-rules-view'))`);
+          if (await read(`id('text-mode-source-btn').ariaPressed==='true'`)) await click(toggle ? `id('${toggle}')` : `id('text-mode-source-btn').nextElementSibling`);
+          await wait(`visible(${target(a)})`,`${file} rendering original row ${a}`);
+        };
+        await writeFile(join(app.dir,file),body);
+        await enter();
+        await click(target(a)); await key('F2'); await wait(`visible(id('bookmark-jump-${a}'))`);
+        await click(target(b)); await key('F2');
+        await expect(`${file}: both original positions saved`, `visible(id('bookmark-jump-${a}')) && visible(id('bookmark-jump-${b}'))`);
+        await expect(`${file}: both anchors persisted`, `${stored}.then(rows=>rows.map(r=>r.anchor.line_hint).sort().join(',')==='${a},${b}')`);
+        await key('F2',10); await expect(`${file}: previous stays in reader`, active(a));
+        await key('F2',8); await expect(`${file}: next stays in reader`, active(b));
+        await key('F2'); await expect(`${file}: repeat removes only the second`, `!id('bookmark-jump-${b}') && visible(id('bookmark-jump-${a}'))`);
+        if (!toggle) { await hit('csv-th-0'); await hit('csv-th-0'); await wait(`q('tbody tr',id('csv-table-view'))?.dataset.bmLine==='4'`); }
+        if (file==='tags.xml') await click(`q('button',id('xml-node-root'))`);
+        await hit(`bookmark-jump-${a}`); await expect(`${file}: reader jumps to original row`, active(a));
+        if (!toggle) {
+          await hit('csv-filter-input'); await type('third'); await wait(`!id('csv-cell-1-0') && visible(id('csv-cell-4-0'))`);
+          await hit(`bookmark-jump-${a}`); await expect(`${file}: hidden record leaves filter intact`, `visible(id('bookmarks-notice')) && id('csv-filter-input').value==='third' && !id('csv-cell-1-0')`);
+        }
+        await ctrl('w'); await wait(`!id('viewer-document-bar')`);
+        await enter(); await hit(`bookmark-jump-${a}`); await expect(`${file}: survives reopen`, active(a));
+        await ctrl('w'); await wait(`!id('viewer-document-bar')`);
+      }
+    },
+  },
+  {
+    name: 'bookmark-unsupported-view', checks: ['BM-01:2'],
+    async run({open, expect, wait, hit, key, click}, app) {
+      await writeFile(join(app.dir, 'guard.xml'), '<root>\n<first/>\n<second/>\n</root>');
+      await open('guard.xml'); await wait(`visible(id('text-mode-source-btn'))`);
+      await hit('text-mode-source-btn'); await hit('log-line-1'); await key('F2');
+      await expect('source bookmark is saved', `visible(id('bookmark-jump-1'))`);
+      const writes = app.calls.get('doc_apply_bookmark_intent');
+      await hit('xml-tree-toggle-btn'); await hit('xml-submode-formatted');
+      await click(`id('xml-formatted-pre')`);
+      await key('F2'); await key('F2',8);
+      await expect('unsupported representation keeps its reader and bookmark', `visible(id('xml-formatted-pre')) && id('bookmark-jump-1')?.disabled && id('bookmarks-next-btn')?.disabled`);
+      if (writes!==app.calls.get('doc_apply_bookmark_intent')) throw Error('Unexpected hidden-source mutation');
+      await hit('text-mode-source-btn'); await hit('bookmark-jump-1');
+      await expect('same record is still reachable in source', `text(id('log-line-1')).includes('first')`);
+    },
+  },
+  {
+    name: 'markdown-f2', checks: ['MD-05:1'],
+    async run({ open, expect, wait, read, key, click, hit }, app) {
+      await writeFile(join(app.dir,'positions.md'), Array.from({length: 80}, (_, i) => `Paragraph ${i}\n\n`).join(''));
+      await open('positions.md');
+      await wait(`visible(id('md-article')) && visible(id('status-encoding-select'))`, 'Markdown viewer initialized');
+      const paragraph = line => `q('p[data-source-line="${line}"]',id('md-article'))`;
+      const atTop = line => `Math.abs(${paragraph(line)}.getBoundingClientRect().top-id('md-article').parentElement.getBoundingClientRect().top)<3`;
+      await click(paragraph(2)); await key('F2'); await wait(`visible(id('bookmark-jump-2'))`);
+      await click(paragraph(6)); await key('F2');
+      await expect('F2 on two different paragraphs keeps both bookmarks', `visible(id('bookmark-jump-2')) && visible(id('bookmark-jump-6'))`);
+      await key('F2');
+      await expect('F2 again removes only the bookmark on that paragraph', `visible(id('bookmark-jump-2')) && !id('bookmark-jump-6')`);
+      await read(`${paragraph(90)}.scrollIntoView({block:'start',behavior:'instant'})`);
+      await wait(atTop(90)); await key('F2');
+      await expect('scrolling replaces the old clicked paragraph as the F2 target', `visible(id('bookmark-jump-2')) && visible(id('bookmark-jump-90')) && !id('bookmark-jump-6')`);
+      await hit('bookmark-jump-2'); await expect('click returns to the first paragraph in the reader', atTop(2));
+    },
+  },
+  {
+    name: 'markdown-bookmarks', checks: ['MD-05:1','MD-05:2'],
+    async run({ open, hit, expect, wait, read, key, click, ctrl, button }, app) {
+      const filler = Array.from({length: 1800}, (_, i) => `Paragraph ${i} ${'example '.repeat(240)}\n\n`).join('');
+      const deepLine = 3602;
+      await writeFile(join(app.dir,'bookmarks.md'), '# Start\n\n'+filler+'# Deep chapter\n\n'+filler);
+      await open('bookmarks.md');
+      await wait(`visible(id('md-truncated-banner'))`);
+      const position = (line, root) => `q('[data-source-line="${line}"]:is(h1,p)',id('${root}'))`;
+      const nearTop = (line) => `(() => {const s=id('md-chunked-scroller'), el=${position(line,'md-chunked-scroller')};
+        return el && Math.abs(el.getBoundingClientRect().top-s.getBoundingClientRect().top)<48;})()`;
+      await key('F2'); await expect('preview bookmarks the opening heading', `visible(id('bookmark-jump-0'))`);
+      await hit('md-open-chunked-btn');
+      if (!await read(`visible(id('markdown-toc-panel'))`)) await hit('md-toc-toggle-btn');
+      await click(`find('button','Deep chapter',id('markdown-toc-panel'))`);
+      await expect('deep chapter reached past preview limit', nearTop(deepLine));
+      await key('F2'); await expect('chunked preview bookmarks the deep heading', `visible(id('bookmark-jump-${deepLine}'))`);
+      await hit('bookmark-jump-0'); await expect('click returns to opening chunk', nearTop(0));
+      await hit('md-open-chunked-btn');
+      await expect('back in bounded preview', `visible(id('md-article')) && !id('md-chunked-scroller')`);
+      await hit(`bookmark-jump-${deepLine}`); await expect('click loads the marked chapter in the reader', nearTop(deepLine));
+      await ctrl('w'); await wait(`!tab('bookmarks.md')`);
+      await open('bookmarks.md');
+      await wait(`visible(id('md-truncated-banner')) && visible(id('md-chunked-scroller')) && !!q('[data-chunk-id]')`, 'reopened Markdown reader ready');
+      await hit('bookmark-jump-0'); await expect('persisted bookmark reopens at the first heading', nearTop(0));
+      await key('F2',8); await expect('next persisted bookmark returns to the deep heading', nearTop(deepLine));
+      await button('Switch to source view'); await hit('bookmark-jump-0');
+      await expect('the same bookmark reveals its original line in source mode', `visible(id('text-virtual-scroller')) && text(id('log-line-0')).includes('# Start') && !id('md-chunked-scroller')`);
+    },
+  },
+  {
+    name: 'markdown-source-copy', checks: ['MD-04:1','MD-04:2'],
+    async run({ open, button, expect, wait, read, ctrl, click, type }, app) {
+      const lines = Array.from({length: 900}, (_, i) => i % 17 ? `row ${i} 中文🙂\t${'sample '.repeat(55)}` : '');
+      const records = lines.map((s,i) => s + (i%3 ? '\r\n' : '\n'));
+      await writeFile(join(app.dir,'copy.md'), '\uFEFF'+records.join(''));
+      await open('copy.md'); await button('Switch to source view');
+      const field = `q('[data-source-content="2"]')`;
+      await wait(`visible(${field})`);
+      // A genuine mouse gesture at a character boundary (including syntax-token spans).
+      const pos = (line, offset) => read(`(() => {const el=q('[data-source-content="${line}"]');
+        const w=document.createTreeWalker(el,NodeFilter.SHOW_TEXT);let n,i=${offset};
+        while((n=w.nextNode())) {if(i<=n.length){const r=document.createRange();r.setStart(n,i);r.collapse(true);
+          const b=r.getBoundingClientRect();return {x:b.left+.1,y:b.top+b.height/2};}i-=n.length;}})()`);
+      const mouse = (type, pos, args) => app.send('Input.dispatchMouseEvent',{type,...pos,...args});
+      const lo = await pos(2,3);
+      await mouse('mousePressed',lo,{button:'left',buttons:1,clickCount:1});
+      await mouse('mouseWheel',lo,{deltaX:0,deltaY:6000,buttons:1});
+      await expect('the drag anchor row is unmounted while the button is down', `!${field}`);
+      const n = await read(`Number(q('[data-source-content]').dataset.sourceContent)+3`);
+      const hi = await pos(n,10);
+      await mouse('mouseMoved',hi,{button:'left',buttons:1});
+      await mouse('mouseReleased',hi,{button:'left',clickCount:1}); await ctrl('c');
+      const expected = records.slice(2,n).join('').slice(3)+lines[n].slice(0,10);
+      const copied = async (index, wanted) => {
+        await wait(`window.qaCopies.length===${index+1}`, 'clipboard data');
+        if (await read(`window.qaCopies[${index}].text`) !== wanted) throw Error('Clipboard text differs from the selected source');
+      };
+      await copied(0,expected);
+      await mouse('mousePressed',hi,{button:'left',buttons:1,clickCount:1});
+      await mouse('mouseWheel',hi,{deltaX:0,deltaY:-6500,buttons:1});
+      await wait(`visible(${field})`);
+      await mouse('mouseMoved',lo,{button:'left',buttons:1});
+      await mouse('mouseReleased',lo,{button:'left',clickCount:1}); await ctrl('c');
+      await copied(1,expected);
+      await ctrl('a'); await mouse('mouseWheel',lo,{deltaX:0,deltaY:11000});
+      await expect('full selection still highlights source after recycling the window', `!${field} &&
+        id('text-virtual-scroller').contains(getSelection().anchorNode) && !getSelection().isCollapsed`);
+      await ctrl('c'); await copied(2, records.join(''));
+      await ctrl('f'); await click(search); await type('only this query'); await ctrl('a');
+      await expect('find field retains native Select All', `active()===${search} && active().selectionStart===0 && active().selectionEnd===15`);
+      // The first detection sample contains only CR. A later LF and CRLF must survive,
+      // even inside an oversized line and without a newline at EOF.
+      const classic = '# mixed\r'+('正文🙂\t'.repeat(15000))+'\r尾\n下一行\r\nEND';
+      await writeFile(join(app.dir,'classic.md'), Buffer.from('\uFEFF'+classic,'utf16le'));
+      await open('classic.md'); await button('Switch to source view');
+      await expect('switching to source puts keyboard focus on its text', `active()===id('text-virtual-scroller')`);
+      await ctrl('a'); await ctrl('c'); await copied(3, classic);
+    },
+  },
   {
     name: 'gzip-budget', checks: ['LOG-02:2'], heavy: true,
     async run({ open, expect, ctrl }, app) {

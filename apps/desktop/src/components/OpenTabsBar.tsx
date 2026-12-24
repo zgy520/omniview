@@ -12,6 +12,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { FileTypeBadgeIcon, IconClose, IconFolderOpen, IconPin } from './Icons';
 import { normalizedViewOrder, type DirectoryTab, type ViewRef } from '../store/appStore';
+import { DirectoryTabMenu } from './DirectoryTabMenu';
 import { directoryTabLabel } from './explorer/directoryUri';
 import type { DocOpenResponse } from '../types/engine';
 import { formatResourceUriLocation } from '../utils/resourceUri';
@@ -56,6 +57,9 @@ interface OpenTabsBarProps {
   onReorderView?: (ref: ViewRef, toIndex: number) => void;
   onTogglePinDirectoryTab?: (viewId: string) => void;
   onToggleLockDirectoryTab?: (viewId: string) => void;
+  /** Both act on the whole bar: documents and folders, pinned ones excepted. */
+  onCloseViewsToRight?: (viewId: string) => void;
+  onCloseOtherViews?: (viewId: string) => void;
 }
 
 interface OverflowMetrics {
@@ -104,8 +108,11 @@ export function OpenTabsBar({
   onReorderView,
   onTogglePinDirectoryTab,
   onToggleLockDirectoryTab,
+  onCloseViewsToRight,
+  onCloseOtherViews,
 }: OpenTabsBarProps) {
-  const [dirMenuViewId, setDirMenuViewId] = useState<string | null>(null);
+  const [dirMenu, setDirMenu] = useState<{ viewId: string; x: number; y: number } | null>(null);
+  const dirMenuTriggerRef = useRef<HTMLElement | null>(null);
   const barOrder = normalizedViewOrder({ tabs, directoryTabs, viewOrder });
   const directoryTabById = useMemo(
     () => new Map(directoryTabs.map((d) => [d.viewId, d])),
@@ -114,6 +121,7 @@ export function OpenTabsBar({
   const { t } = useTranslation('common');
   const stripRef = useRef<HTMLDivElement | null>(null);
   const tabElsRef = useRef<Map<number, HTMLDivElement>>(new Map());
+  const dirElsRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const filterInputRef = useRef<HTMLInputElement | null>(null);
   const revealPendingRef = useRef<boolean>(false);
   const tabsRef = useRef(tabs);
@@ -165,7 +173,7 @@ export function OpenTabsBar({
     const ro = new ResizeObserver(recomputeOverflow);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [tabs.length, recomputeOverflow]);
+  }, [tabs.length, directoryTabs.length, recomputeOverflow]);
 
   // Convert vertical mouse wheel over tab strip into smooth horizontal scrolling
   useEffect(() => {
@@ -185,9 +193,10 @@ export function OpenTabsBar({
 
   const alignActiveTabInStrip = useCallback(() => {
     const el = stripRef.current;
-    if (!el || activeDocId === null) return;
-    const target = tabElsRef.current.get(activeDocId);
-    if (!target) return;
+    const target = activeDocId !== null
+      ? tabElsRef.current.get(activeDocId)
+      : activeDirectoryViewId !== null ? dirElsRef.current.get(activeDirectoryViewId) : undefined;
+    if (!el || !target) return;
     const elRect = el.getBoundingClientRect();
     const targetRect = target.getBoundingClientRect();
     if (el.clientWidth > 0 && targetRect.width > 0 && elRect.width > 0) {
@@ -198,13 +207,15 @@ export function OpenTabsBar({
       }
     }
     recomputeOverflow();
-  }, [activeDocId, recomputeOverflow]);
+  }, [activeDocId, activeDirectoryViewId, recomputeOverflow]);
 
-  // Auto-reveal active tab whenever activeDocId or tabs change
+  // Auto-reveal the active tab, document or folder, whenever it or the bar changes
   useEffect(() => {
-    if (activeDocId === null) return;
+    if (activeDocId === null && activeDirectoryViewId === null) return;
     revealPendingRef.current = true;
-    const target = tabElsRef.current.get(activeDocId);
+    const target = activeDocId !== null
+      ? tabElsRef.current.get(activeDocId)
+      : dirElsRef.current.get(activeDirectoryViewId!);
     if (target && typeof target.scrollIntoView === 'function') {
       target.scrollIntoView({ behavior: 'auto', block: 'nearest', inline: 'nearest' });
     }
@@ -220,7 +231,7 @@ export function OpenTabsBar({
       window.cancelAnimationFrame(rafId);
       window.clearTimeout(timer);
     };
-  }, [activeDocId, tabs.length, alignActiveTabInStrip]);
+  }, [activeDocId, activeDirectoryViewId, tabs.length, directoryTabs.length, alignActiveTabInStrip]);
 
   // Re-align active tab if mounting/unmounting `<` / `>` scroll buttons changed strip width
   useEffect(() => {
@@ -315,6 +326,11 @@ export function OpenTabsBar({
   }, [tabMetaList, filterText, showFilePaths]);
 
   const hasOverflow = overflow.canLeft || overflow.canRight;
+  const menuTab = dirMenu ? directoryTabById.get(dirMenu.viewId) : undefined;
+  const menuIndex = barOrder.findIndex((ref) => ref.kind === 'directory' && ref.viewId === dirMenu?.viewId);
+  const canClose = (refs: ViewRef[]) => refs.some((ref) => ref.kind === 'document'
+    ? !pinnedDocIds.includes(ref.docId)
+    : !directoryTabById.get(ref.viewId)?.pinned);
 
   const stopAutoScroll = useCallback(() => {
     if (autoScrollRafRef.current !== null) {
@@ -709,6 +725,10 @@ export function OpenTabsBar({
             return (
               <div
                 key={`dir-${dirTab.viewId}`}
+                ref={(node) => {
+                  if (node) dirElsRef.current.set(dirTab.viewId, node);
+                  else dirElsRef.current.delete(dirTab.viewId);
+                }}
                 data-testid={`directory-tab-${dirTab.viewId}`}
                 data-active={isActive ? 'true' : 'false'}
                 data-pinned={dirTab.pinned ? 'true' : undefined}
@@ -735,7 +755,10 @@ export function OpenTabsBar({
                 }}
                 onContextMenu={(e) => {
                   e.preventDefault();
-                  setDirMenuViewId(dirMenuViewId === dirTab.viewId ? null : dirTab.viewId);
+                  e.stopPropagation();
+                  onCloseTabMenu();
+                  dirMenuTriggerRef.current = e.currentTarget.querySelector<HTMLElement>('[role="tab"]');
+                  setDirMenu({ viewId: dirTab.viewId, x: e.clientX, y: e.clientY });
                 }}
                 onMouseDown={(e) => {
                   if (e.button === 1 && !dirTab.pinned) {
@@ -791,49 +814,6 @@ export function OpenTabsBar({
                   >
                     <IconClose size={10} />
                   </button>
-                )}
-                {dirMenuViewId === dirTab.viewId && (
-                  <div
-                    role="menu"
-                    data-testid={`directory-tab-menu-${dirTab.viewId}`}
-                    className="ov-popover absolute start-0 top-full z-40 flex w-48 flex-col rounded-lg p-1 text-xs"
-                  >
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="ov-menu-item"
-                      onClick={() => {
-                        onTogglePinDirectoryTab?.(dirTab.viewId);
-                        setDirMenuViewId(null);
-                      }}
-                    >
-                      {t(dirTab.pinned ? 'explorer.unpin_tab' : 'explorer.pin_tab')}
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="ov-menu-item"
-                      onClick={() => {
-                        onToggleLockDirectoryTab?.(dirTab.viewId);
-                        setDirMenuViewId(null);
-                      }}
-                    >
-                      {t(dirTab.lockedRootUri ? 'explorer.unlock_root' : 'explorer.lock_root')}
-                    </button>
-                    {!dirTab.pinned && (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="ov-menu-item"
-                        onClick={() => {
-                          onCloseDirectoryTab?.(dirTab.viewId);
-                          setDirMenuViewId(null);
-                        }}
-                      >
-                        {t('explorer.close_tab')}
-                      </button>
-                    )}
-                  </div>
                 )}
               </div>
             );
@@ -1086,6 +1066,21 @@ export function OpenTabsBar({
             </div>
           )}
         </div>
+      )}
+      {menuTab && dirMenu && (
+        <DirectoryTabMenu
+          key={dirMenu.viewId}
+          tab={menuTab}
+          x={dirMenu.x}
+          y={dirMenu.y}
+          returnFocusRef={dirMenuTriggerRef}
+          onClose={() => setDirMenu(null)}
+          onTogglePin={onTogglePinDirectoryTab}
+          onToggleLock={onToggleLockDirectoryTab}
+          onCloseTab={onCloseDirectoryTab}
+          onCloseToRight={canClose(barOrder.slice(menuIndex + 1)) ? onCloseViewsToRight : undefined}
+          onCloseOthers={canClose(barOrder.filter((_, i) => i !== menuIndex)) ? onCloseOtherViews : undefined}
+        />
       )}
     </div>
   );

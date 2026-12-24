@@ -29,12 +29,15 @@ import { CsvTableView } from '../components/text/CsvTableView';
 import { TextDiffView } from '../components/text/TextDiffView';
 import { CodeOutlinePanel } from '../components/text/CodeOutlinePanel';
 import { PdfSidebarPanel } from '../components/pdf/PdfSidebarPanel';
+import { BookmarkList } from '../features/bookmarks/BookmarkList';
 import { resetRemoteImageConsent } from '../components/text/utils/remoteImages';
 import { getViewportFitController } from '../utils/viewportFitRegistry';
 import { flushViewerState } from '../utils/viewerFlush';
 import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
 import { ExplorerView } from '../components/explorer/ExplorerView';
+import { ExplorerViewport } from '../components/explorer/ExplorerViewport';
+import { ExplorerWindowCache } from '../components/explorer/windowCache';
 import { explorerClient } from '../services/explorerClient';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse, EngineEventPayload, TabViewState } from '../types/engine';
@@ -391,6 +394,8 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     // already shows LONG_VALUE in its one-line preview, i.e. before the default depth-2
     // expansion (applied in an effect after the first render) has produced these rows.
     const longValueCell = await screen.findByTestId(`json-value-$[0].${LONG_KEY}`);
+    fireEvent.click(longValueCell);
+    expect(longValueCell.closest('[data-bm-line]')).toHaveAttribute('data-bm-active', 'true');
     expect(screen.getByTestId('text-rich-stage')).toContainElement(tree);
     // Within the limit: shown in full. Beyond it: cut, with a size badge.
     expect(longValueCell.textContent).toBe(`"${LONG_VALUE}"`);
@@ -462,6 +467,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     fireEvent.click(await screen.findByTestId('json-tree-toggle-btn'));
     expect(await screen.findByTestId('large-json-tree-view')).toBeInTheDocument();
     fireEvent.click(screen.getByTestId(`lazy-json-node-$.${LONG_KEY}`));
+    expect(screen.getByTestId(`lazy-json-node-$.${LONG_KEY}`)).toHaveAttribute('data-bm-active', 'true');
     expect(screen.getByTestId('large-json-selected-path')).toHaveTextContent(LONG_KEY);
     // Single-line rows: full value within the limit, cut + size badge beyond it.
     // (A key that is not an identifier is addressed with bracket notation.)
@@ -522,9 +528,26 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     assertNoLayoutViolations();
   });
 
+  it('keeps the Markdown source selection inside the viewport for a long link and code line', async () => {
+    mockTextDocument([`[${LONG_KEY}](${LONG_URI})`, `\t${LONG_ID.repeat(12)}`], { isMarkdown: true });
+    presetTextView(580, { viewMode: 'source' });
+    await renderWithI18n(<TextViewer tab={textTab(580, 'copy.md', 'md')} />);
+    const scroller = await screen.findByTestId('text-virtual-scroller');
+    await screen.findByTestId('log-line-1');
+    scroller.focus();
+    fireEvent.keyDown(scroller, { key: 'a', ctrlKey: true });
+    const selection = document.getSelection()!;
+    expect(scroller.contains(selection.anchorNode)).toBe(true);
+    expect(selection.toString()).toContain(LONG_URI);
+    expect(selection.toString()).toContain(LONG_ID.repeat(12));
+    assertNoLayoutViolations();
+  });
+
   it('Markdown reader in full width with TOC, bookmarks panel, long code, wide table and long URLs', async () => {
     mockTextDocument(['# Release notes'], { isMarkdown: true });
-    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([{ id: 'md', title: LONG_ID,
+      preview: LONG_VALUE, created_at: 1, stale: false,
+      anchor: { kind: 'text_byte_range', line_hint: 0, start_byte: 0, end_byte: 15 } }]);
     vi.spyOn(engineClient, 'textRenderMarkdown').mockResolvedValue(
       [
         '<h1 id="ov-md-h-0">Release notes</h1>',
@@ -544,6 +567,8 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     await waitFor(() => expect(screen.getByTestId('md-article')).toHaveTextContent(LONG_ID));
     expect(await screen.findByTestId('markdown-toc-panel')).toBeInTheDocument();
     expect(screen.getByTestId('log-bookmarks-panel')).toBeInTheDocument();
+    fireEvent.click(await screen.findByTestId('bookmark-jump-0'));
+    expect(screen.getByTestId('md-article')).toHaveTextContent(LONG_ID);
     assertNoLayoutViolations();
     fireEvent.click(screen.getByRole('button', { name: 'Hide table of contents' }));
     expect(screen.queryByTestId('markdown-toc-panel')).not.toBeInTheDocument();
@@ -845,6 +870,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       fireEvent.click(screen.getByRole('button', { name: 'Table View' }));
       expect(await screen.findByTestId('csv-table-view')).toBeInTheDocument();
       fireEvent.click(await screen.findByTestId('csv-cell-1-1'));
+      expect(screen.getByTestId('csv-cell-1-1').closest('tr')).toHaveAttribute('data-bm-active', 'true');
       expect(screen.getByTestId('csv-cell-full-value')).toHaveTextContent(LONG_VALUE);
       // A long selected value must truncate inside the visible toolbar instead of widening the table.
       expect(screen.getByTestId('csv-toolbar').style.width).toBe('900px');
@@ -937,12 +963,16 @@ describe('layout guard: viewers keep over-long real-world content inside the win
   });
 
   it('config, XML, prose and ignore-rule views with unbreakable keys, values, paths and words', async () => {
-    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([{id:'cfg', title:LONG_KEY, preview:LONG_ID,
+      created_at:1, stale:false, anchor:{kind:'text_byte_range',line_hint:2,start_byte:10,end_byte:12}}]);
 
     mockTextDocument([`[${LONG_KEY}]`, `${LONG_KEY} = "${LONG_VALUE}"`, `api_token = "${LONG_ID}"`]);
     const cfg = await renderWithI18n(<TextViewer tab={textTab(506, 'settings.toml', 'toml')} />);
     fireEvent.click(await screen.findByTestId('config-view-toggle-btn'));
     expect(await screen.findByTestId('config-structured-view')).toHaveTextContent(LONG_KEY);
+    fireEvent.click(await screen.findByTestId('bookmark-jump-2'));
+    await waitFor(() => expect(screen.getByTestId('cfg-entry-2')).toHaveAttribute('data-bm-active', 'true'));
+    expect(screen.getByTestId('log-bookmarks-panel')).not.toHaveTextContent(LONG_ID);
     assertNoLayoutViolations();
     cfg.unmount();
 
@@ -955,6 +985,8 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     await waitFor(() => {
       expect(document.body.textContent).toContain(LONG_ID);
     });
+    fireEvent.click(await screen.findByTestId('xml-node-item'));
+    expect(screen.getByTestId('xml-node-item')).toHaveAttribute('data-bm-active', 'true');
     assertNoLayoutViolations();
     xml.unmount();
 
@@ -970,12 +1002,16 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     await waitFor(() => {
       expect(document.body.textContent).toContain('Footnote');
     });
+    fireEvent.click(await screen.findByTestId('bookmark-jump-2'));
+    await waitFor(() => expect(prose.container.querySelector('[data-bm-active]')).toHaveTextContent(LONG_ID));
     assertNoLayoutViolations();
     prose.unmount();
 
     mockTextDocument([`# ${LONG_WORDS}`, `/${LONG_ID}/`, `!${LONG_KEY}/keep.txt`, `${LONG_KEY}/`]);
     await renderWithI18n(<TextViewer tab={textTab(509, '.gitignore', 'gitignore')} />);
     expect(await screen.findByTestId('ignore-rules-view')).toBeInTheDocument();
+    fireEvent.click(await screen.findByTestId('bookmark-jump-2'));
+    await waitFor(() => expect(screen.getByTestId('ignore-rule-row-2')).toHaveAttribute('data-bm-active', 'true'));
     fireEvent.change(screen.getByTestId('ignore-tester-input'), {
       target: { value: `${LONG_KEY}/keep.txt` },
     });
@@ -1124,6 +1160,8 @@ describe('layout guard: viewers keep over-long real-world content inside the win
   });
 
   it('EPUB TOC, image EXIF sidebar and PDF outline with long titles', async () => {
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([{id:'epub-long', title:LONG_URI,
+      anchor:{kind:'epub_cfi',spine_index:0,cfi:'epubcfi(/6/2!/4/2)'}, preview:LONG_ID, stale:false, created_at:1}]);
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
     vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
       title: `${LONG_KEY} ${LONG_WORDS}`,
@@ -1177,7 +1215,9 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     fireEvent.click(screen.getByTestId('epub-toc-toggle-btn'));
     expect(await screen.findByTestId('epub-toc-sidebar')).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('epub-sidebar-tab-bookmarks'));
-    expect(await screen.findByTestId('epub-bookmarks-panel')).toBeInTheDocument();
+    const bookmarkPanel = await screen.findByTestId('epub-bookmarks-panel');
+    expect(await within(bookmarkPanel).findByText(LONG_URI)).toBeVisible();
+    expect(within(bookmarkPanel).getByText(LONG_ID)).toBeVisible();
     assertNoLayoutViolations();
     fireEvent.keyDown(window, { key: 'Enter', altKey: true });
     expect(await screen.findByTestId('epub-properties-modal')).toBeInTheDocument();
@@ -2203,6 +2243,18 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     }
   });
 
+  it('BM-B: default PDF bookmark list keeps long page labels and bookmark titles inside a narrow RTL sidebar', async () => {
+    const item = { id:'long', title:LONG_URI, preview:null, stale:false, created_at:0,
+      anchor:{ kind:'pdf_page_rect' as const, page_index:1, x:0, y:0, w:1, h:1 } };
+    const reveal = vi.fn();
+    await renderWithI18n(<div dir="rtl" className="flex min-h-0 min-w-0 flex-col"><BookmarkList prefix="pdf" detail={() => LONG_KEY}
+      actions={{items:[item], available:true, add:vi.fn(), clear:vi.fn(), remove:vi.fn(), reveal}} /></div>);
+    fireEvent.click(screen.getByText(LONG_URI));
+    expect(reveal).toHaveBeenCalledWith(item);
+    fireEvent.click(screen.getByTestId('pdf-bookmark-clear-btn'));
+    assertNoLayoutViolations();
+  });
+
   it.each(['de', 'fr'])(
     'UI-01 sidebars: plain chapter outline and PDF sidebar with unbreakable titles in %s and RTL',
     async (lang) => {
@@ -2235,6 +2287,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
               currentPage={0}
               rotation={0}
               bookmarks={[]}
+              bookmarkAvailable onRevealBookmark={() => {}}
               searchQuery=""
               searching={false}
               searchMatches={[]}
@@ -2446,6 +2499,30 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     // List row + preview header both carry the (truncated) name.
     expect((await screen.findAllByText(LONG_FILE)).length).toBeGreaterThan(0);
     assertNoLayoutViolations();
+    vi.mocked(explorerClient.snapshotOpen).mockRejectedValueOnce(new Error('offline'));
+    fireEvent.click(await screen.findByTestId('explorer-tree-toggle-file:///D:/docs/'));
+    await screen.findByTestId('explorer-tree-retry');
+    assertNoLayoutViolations();
+  });
+
+  it.each(['list', 'grid'] as const)('explorer %s keeps gaps inert beside long loaded rows', async mode => {
+    const cache = new ExplorerWindowCache();
+    cache.store(0, [{
+      name: LONG_FILE, uri: null, kind: 'file', is_link: false, size_bytes: 1, modified_at: null,
+      attrs: { hidden: false, system: false, reparse: false, cloud_placeholder: false, offline: false, unknown: false },
+    }], 0);
+    await renderWithI18n(
+      <div dir="rtl" className="flex h-80 w-80 min-w-0 flex-col overflow-hidden">
+        <ExplorerViewport mode={mode} surfaceRef={{ current: null }} cache={cache} meta={null}
+          viewId="loading" viewTotal={4} focusIndex={1} selectedKeys={new Set()} locale="de"
+          detailed rowHeight={mode === 'grid' ? 164 : 32} columns={mode === 'grid' ? 2 : 1}
+          viewportHeight={320} ensureRange={vi.fn()} onListFocus={vi.fn()} onRowClick={vi.fn()}
+          onItemContextMenu={vi.fn()} onOpenItem={vi.fn()} onOpenBackground={vi.fn()} onCollect={vi.fn()} />
+      </div>, 'de');
+    expect(screen.getByRole('option')).toHaveTextContent(LONG_FILE);
+    expect(screen.getByRole('listbox')).not.toHaveAttribute('aria-activedescendant');
+    expect(screen.getAllByTestId(/explorer-(row|card)-placeholder/)).toHaveLength(3);
+    assertNoLayoutViolations();
   });
 
   it('explorer: columns, grid, recursive, collection, properties, preview, RTL, and DE/FR stay inside the window', async () => {
@@ -2459,13 +2536,16 @@ describe('layout guard: viewers keep over-long real-world content inside the win
         view_total: 2, sort_state: 'stable', sort_key: 'name', sort_desc: false,
       },
     });
+    const longItem = {
+      name: LONG_FILE, uri: 'file:///D:/x/long.png', kind: 'file' as const, is_link: false,
+      size_bytes: 123456789, modified_at: 1700000000, attrs, item_index: 0,
+    };
+    vi.spyOn(explorerClient, 'snapshotLocate').mockResolvedValue({ index: 0, view_total: 2, sort_state: 'stable' });
+    vi.spyOn(explorerClient, 'snapshotResolve').mockResolvedValue({ found: true, item: longItem });
     vi.spyOn(explorerClient, 'snapshotWindow').mockResolvedValue({
       snapshot_id: 9, offset: 0, total_known: 2, view_total: 2, status: 'complete', sort_state: 'stable',
       items: [
-        {
-          name: LONG_FILE, uri: 'file:///D:/x/long.png', kind: 'file', is_link: false,
-          size_bytes: 123456789, modified_at: 1700000000, attrs, item_index: 0,
-        },
+        longItem,
         {
           name: `sub-${LONG_FILE}`, uri: 'file:///D:/x/sub/', kind: 'directory', is_link: true,
           size_bytes: null, modified_at: null, attrs, item_index: 1,
@@ -2489,6 +2569,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
         <div dir={dir} className="flex h-[520px] w-[640px] min-w-0 flex-col overflow-hidden">
           <ExplorerView
             viewId={`dir-guard-${locale}-${dir}`}
+            columnsView
             uri={`file:///D:/${longDir}/`}
             locale={locale}
             onNavigate={() => {}}
@@ -2498,10 +2579,33 @@ describe('layout guard: viewers keep over-long real-world content inside the win
         locale,
       );
       await screen.findAllByText(LONG_FILE);
+      const list = screen.getByTestId('explorer-list');
+      list.focus();
+      vi.mocked(explorerClient.snapshotWindow).mockClear();
+      fireEvent.keyDown(list, { key: 'r' });
+      await waitFor(() => expect(list.querySelector('[aria-selected=true]')).toHaveTextContent(LONG_FILE));
+      expect(explorerClient.snapshotLocate).toHaveBeenLastCalledWith(9, '', expect.objectContaining({
+        prefix: 'r', filterQuery: '',
+      }));
+      expect(explorerClient.snapshotWindow).not.toHaveBeenCalled();
+      assertNoLayoutViolations();
+      const input = screen.getByTestId('explorer-filter-input');
+      fireEvent.change(input, { target: { value: LONG_FILE } });
+      expect(list.closest('.ov-explorer-results')).toHaveAttribute('aria-busy', 'true');
+      expect(list).toHaveTextContent(LONG_FILE);
+      assertNoLayoutViolations();
+      await waitFor(() => expect(list.closest('.ov-explorer-results')).not.toHaveAttribute('aria-busy'));
+      fireEvent.change(input, { target: { value: '' } });
+      await waitFor(() => expect(list.closest('.ov-explorer-results')).not.toHaveAttribute('aria-busy'));
       fireEvent.click(screen.getAllByTestId('explorer-item')[0]);
       await screen.findByTestId('explorer-preview');
       fireEvent.scroll(screen.getByTestId('explorer-list'), { target: { scrollTop: 32 } });
       expect(screen.getAllByTestId('explorer-item')[0]).toHaveAttribute('aria-selected', 'true');
+      fireEvent.click(screen.getByTestId('explorer-refresh-now'));
+      await waitFor(() => expect(explorerClient.snapshotOpen).toHaveBeenCalledWith(
+        expect.objectContaining({ viewId: expect.stringContaining(`dir-guard-${locale}-${dir}\nfile:///D:/${longDir}/\nlive9`) }),
+      ));
+      expect(screen.getAllByTestId('explorer-item')[0]).toHaveTextContent(LONG_FILE);
       assertNoLayoutViolations();
 
       fireEvent.click(screen.getByTestId('explorer-view-columns'));
@@ -2523,9 +2627,16 @@ describe('layout guard: viewers keep over-long real-world content inside the win
 
       fireEvent.click(screen.getByTestId('explorer-view-list'));
       expect(screen.queryByTestId('explorer-condition-builder')).toBeNull();
-      fireEvent.change(screen.getByTestId('explorer-filter-input'), { target: { value: 'png' } });
+      fireEvent.change(screen.getByTestId('explorer-filter-input'), { target: { value: LONG_FILE } });
       fireEvent.click(screen.getByTestId('explorer-recursive-toggle'));
+      fireEvent.click(screen.getByTestId('explorer-search-stop'));
+      expect(screen.getByTestId('explorer-search-results').querySelector('[role=listbox]')).toBeEmptyDOMElement();
+      assertNoLayoutViolations();
+      fireEvent.change(screen.getByTestId('explorer-filter-input'), { target: { value: 'png' } });
       expect(await screen.findByTestId('explorer-search-hit')).toHaveTextContent(LONG_FILE);
+      const searchList = screen.getByTestId('explorer-search-results').querySelector('[role=listbox]')!;
+      fireEvent.keyDown(searchList, { key: 'End' });
+      expect(screen.getByTestId('explorer-search-hit')).toHaveAttribute('aria-posinset', '1');
       assertNoLayoutViolations();
 
       fireEvent.click(screen.getByTestId('explorer-collection-toggle'));
@@ -2537,11 +2648,20 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       assertNoLayoutViolations();
 
       fireEvent.click(screen.getByTestId('explorer-advanced-filter-btn'));
-      await screen.findByTestId('explorer-condition-builder');
+      const filters = await screen.findByTestId('explorer-condition-builder');
+      expect(filters.parentElement).toBe(document.body);
+      expect(filters.contains(document.activeElement)).toBe(true);
+      fireEvent.pointerDown(filters);
+      expect(filters).toBeVisible();
       assertNoLayoutViolations();
+      fireEvent.pointerDown(document.body);
+      expect(filters).not.toBeInTheDocument();
 
-      const rows = await screen.findAllByTestId('explorer-item');
+      const rows = await screen.findAllByTestId('explorer-search-hit');
       fireEvent.contextMenu(rows[0], { clientX: 600, clientY: 500 });
+      expect(rows[0]).toHaveAttribute('aria-selected', 'true');
+      expect(document.querySelector('.ov-statusbar')).toHaveTextContent('100');
+      assertNoLayoutViolations();
       const propBtn = await screen.findByTestId('explorer-context-properties');
       const menu = screen.getByTestId('explorer-context-menu');
       expect(menu.contains(document.activeElement)).toBe(true);

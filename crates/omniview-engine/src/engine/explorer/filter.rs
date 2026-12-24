@@ -53,8 +53,16 @@ enum CompiledToken {
     Ext(String),
     Glob(Vec<char>),
     Type(ExplorerFilterKind),
-    Size { op: u8, bytes: u64 },
-    Modified { op: u8, day_start: i64 },
+    Size {
+        op: u8,
+        bytes: u64,
+    },
+    /// One calendar day as `[day_start, day_end)` in Unix seconds.
+    Modified {
+        op: u8,
+        day_start: i64,
+        day_end: i64,
+    },
     Hidden(bool),
 }
 
@@ -152,17 +160,21 @@ impl CompiledFilter {
                     _ => size <= *bytes,
                 }
             }
-            CompiledToken::Modified { op, day_start } => {
+            CompiledToken::Modified {
+                op,
+                day_start,
+                day_end,
+            } => {
                 // Unix seconds, matching VfsEntry.modified_at; unknown never matches.
                 let Some(modified) = item.modified_at else {
                     return false;
                 };
                 match op {
-                    0 => modified >= *day_start && modified < *day_start + 86_400,
-                    1 => modified >= *day_start + 86_400,
+                    0 => modified >= *day_start && modified < *day_end,
+                    1 => modified >= *day_end,
                     2 => modified >= *day_start,
                     3 => modified < *day_start,
-                    _ => modified < *day_start + 86_400,
+                    _ => modified < *day_end,
                 }
             }
             CompiledToken::Hidden(want_hidden) => item.attrs.hidden == *want_hidden,
@@ -196,8 +208,12 @@ fn compile_condition(token: &str) -> Option<CompiledToken> {
             Some(CompiledToken::Size { op, bytes })
         }
         "modified" | "date" => {
-            let (op, day_start) = parse_date_condition(&value)?;
-            Some(CompiledToken::Modified { op, day_start })
+            let (op, day_start, day_end) = parse_date_condition(&value)?;
+            Some(CompiledToken::Modified {
+                op,
+                day_start,
+                day_end,
+            })
         }
         "hidden" => match value.as_str() {
             "yes" | "true" | "only" => Some(CompiledToken::Hidden(true)),
@@ -296,11 +312,13 @@ fn parse_size_condition(value: &str) -> Option<(u8, u64)> {
     Some((op, (amount * multiplier as f64) as u64))
 }
 
-/// Parses `modified:` values: optional operator + YYYY-MM-DD, returning
-/// (op, UTC day-start epoch seconds), matching `VfsEntry.modified_at`.
-/// Civil-date conversion is the standard days-from-civil algorithm
-/// (no date dependency).
-fn parse_date_condition(value: &str) -> Option<(u8, i64)> {
+/// Parses `modified:` values: optional operator + a day, returning
+/// (op, day start, day end) in epoch seconds, matching `VfsEntry.modified_at`.
+/// A host that knows the user's time zone sends the day as `@start,end`
+/// (EXP-33), so it matches the local dates shown in the list, daylight saving
+/// included. A plain YYYY-MM-DD is a UTC day; its civil-date conversion is the
+/// standard days-from-civil algorithm (no date dependency).
+fn parse_date_condition(value: &str) -> Option<(u8, i64, i64)> {
     let (op, rest) = if let Some(r) = value.strip_prefix(">=") {
         (2, r)
     } else if let Some(r) = value.strip_prefix("<=") {
@@ -314,6 +332,11 @@ fn parse_date_condition(value: &str) -> Option<(u8, i64)> {
     } else {
         (0, value)
     };
+    if let Some(range) = rest.trim().strip_prefix('@') {
+        let (start, end) = range.split_once(',')?;
+        let (start, end) = (start.parse().ok()?, end.parse().ok()?);
+        return (start < end).then_some((op, start, end));
+    }
     let mut parts = rest.trim().split('-');
     let year: i64 = parts.next()?.parse().ok()?;
     let month: i64 = parts.next()?.parse().ok()?;
@@ -328,7 +351,7 @@ fn parse_date_condition(value: &str) -> Option<(u8, i64)> {
     let doy = (153 * mp + 2) / 5 + day - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146_097 + doe - 719_468;
-    Some((op, days * 86_400))
+    Some((op, days * 86_400, (days + 1) * 86_400))
 }
 
 #[cfg(test)]

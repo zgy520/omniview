@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useStructuredSurface } from './structuredBookmarks';
 import {
   parseConfigDocument,
   type ConfigEntry,
@@ -94,6 +95,13 @@ export function ConfigStructuredView({
       })
       .filter((sec) => sec.entries.length > 0 || (filterKind === 'issues' && sec.diagnostics.length > 0));
   }, [model, filterKind, query]);
+
+  const bookmarkRoot = useStructuredSurface(!loading && !tooLarge && !!model, ({line}) => {
+    const section = filteredSections.find(s => s.entries.some(e => e.lineNumber === line));
+    if (!section) return false;
+    if (collapsed.has(section.id)) setCollapsed(prev => { const next = new Set(prev); next.delete(section.id); return next; });
+    return true;
+  }, {scope: JSON.stringify([filterKind,query])});
 
   const copyText = (id: string, text: string) => {
     void navigator.clipboard?.writeText(text);
@@ -211,7 +219,7 @@ export function ConfigStructuredView({
       </div>
 
       {/* Grouped Sections */}
-      <div className="min-h-0 flex-1 overflow-y-auto p-4">
+      <div ref={bookmarkRoot} className="min-h-0 flex-1 overflow-y-auto p-4">
         <div className="mx-auto flex max-w-4xl flex-col gap-3">
           {filteredSections.length === 0 ? (
             <div className="rounded-lg border border-[var(--ov-border)] bg-[var(--ov-surface)] p-6 text-center text-xs text-[var(--ov-muted)]">
@@ -275,6 +283,7 @@ export function ConfigStructuredView({
                           <div
                             key={entry.id}
                             data-testid={`cfg-entry-${entry.lineNumber}`}
+                            data-bm-line={entry.lineNumber}
                             className="group flex flex-col gap-1 border-b border-[var(--ov-border-subtle)] px-3 py-1.5 last:border-b-0 hover:bg-[var(--ov-surface)]"
                             style={{ fontSize: `${Math.max(12, Math.min(17, fontSize))}px` }}
                           >

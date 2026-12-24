@@ -20,6 +20,7 @@ import { clearExplorerSessions } from '../components/explorer/sessionCache';
 import { initI18nWithManifest } from '../i18n';
 import { explorerClient } from '../services/explorerClient';
 import { docClient } from '../services/docClient';
+import { engineClient } from '../services/engineClient';
 
 const attrs = {
   hidden: false, system: false, reparse: false,
@@ -341,12 +342,12 @@ describe('EXP-05 multi-directory switching', () => {
     const store = useAppStore.getState();
     const dirA = store.openDirectoryTab('file:///root/alpha/');
     store.openTab(makeDoc(2, 'file:///root/alpha/report.txt'));
-    store.setDocSource('file:///root/alpha/report.txt', { viewId: dirA, uri: 'file:///root/alpha/' });
-    expect(store.returnToSource('file:///root/alpha/report.txt')).toBe(true);
+    store.setDocSource(2, { viewId: dirA, uri: 'file:///root/alpha/' });
+    expect(store.returnToSource(2)).toBe(true);
     expect(useAppStore.getState().activeDirectoryViewId).toBe(dirA);
     // Close source: return fails instead of reviving.
     store.closeDirectoryTab(dirA);
-    expect(store.returnToSource('file:///root/alpha/report.txt')).toBe(false);
+    expect(store.returnToSource(2)).toBe(false);
     // Locate opens parent directory and requests selection by name.
     expect(store.locateInExplorer('file:///root/alpha/report.txt')).toBe(true);
     const state = useAppStore.getState();
@@ -649,9 +650,45 @@ import {
   pruneRecent,
   resetQuickAccessForTest,
   togglePinned,
+  updateQuickAccess,
+  QUICK_ACCESS_PREF_KEY,
 } from '../components/explorer/quickAccess';
 
 describe('EXP-09 quick access', () => {
+  it('EXP-50 merges pin intent under the shared lock without reviving a previous history epoch', async () => {
+    const a = 'file:///a/';
+    const b = 'file:///b/';
+    const c = 'file:///c/';
+    let saved = { pinned: [a, b], recent: [{ uri: b, at: 10, epoch: 2 }] };
+    let tail = Promise.resolve();
+    const request = vi.fn((_key: string, run: () => Promise<void>) => {
+      tail = tail.then(run);
+      return tail;
+    });
+    vi.stubGlobal('navigator', { locks: { request } });
+    try {
+      vi.spyOn(engineClient, 'historyGet').mockResolvedValue({ recent_epoch: 2, record_recent_files: true } as never);
+      vi.spyOn(engineClient, 'prefsGet').mockImplementation(async () => saved);
+      vi.spyOn(engineClient, 'prefsSet').mockImplementation(async (_, value) => { saved = value as typeof saved; });
+      resetQuickAccessForTest({ pinned: [], recent: [{ uri: c, at: 1, epoch: 1 }] });
+      updateQuickAccess(s => togglePinned(s, a));
+      updateQuickAccess(s => togglePinned(s, c));
+      updateQuickAccess(s => noteRecent(s, c, { epoch: 1, privacy: false, now: 12 }));
+      await tail;
+      expect(request).toHaveBeenCalledWith(QUICK_ACCESS_PREF_KEY, expect.any(Function));
+      expect(saved).toEqual({ pinned: [a, b, c], recent: [{ uri: b, at: 10, epoch: 2 }] });
+      expect(getQuickAccess()).toEqual(saved);
+      saved = { ...saved, pinned: [b, c] };
+      updateQuickAccess(s => togglePinned(s, a));
+      await tail;
+      expect(saved.pinned).toEqual([b, c]);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+      resetQuickAccessForTest();
+    }
+  });
+
   it('pinned survives clear-history and privacy; recent does not', () => {
     let state = togglePinned({ pinned: [], recent: [] }, 'file:///root/alpha/');
     state = noteRecent(state, 'file:///root/beta/', { privacy: false, epoch: 1, now: 10 });

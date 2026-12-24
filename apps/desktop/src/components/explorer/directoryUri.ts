@@ -130,6 +130,30 @@ export function isAncestorDirectoryUri(ancestor: string, target: string): boolea
   return kt.startsWith(ka);
 }
 
+/** Path of `dir` below `root` for display, starting with the name of `root` itself. */
+export function relativeLocation(root: string, dir: string): string {
+  const names = [directoryDisplayName(root)];
+  const base = normalizeDirectoryKey(root);
+  const target = normalizeDirectoryKey(dir);
+  if (target.startsWith(base)) {
+    for (const segment of target.slice(base.length).split('/')) {
+      if (segment) names.push(safeDecodeURIComponent(segment));
+    }
+  }
+  return names.join(' › ');
+}
+
+/** Name of the folder directly inside `ancestor` on the way to `from`, or null. */
+export function childOnPath(ancestor: string, from: string | null): string | null {
+  if (from === null || !isAncestorDirectoryUri(ancestor, from)) return null;
+  let current = from;
+  for (let parent = parentDirectoryUri(current); parent; parent = parentDirectoryUri(current)) {
+    if (sameDirectoryUri(parent, ancestor)) return directoryDisplayName(current);
+    current = parent;
+  }
+  return null;
+}
+
 /**
  * Tab label with parent disambiguation (EXP-05): when another open
  * directory shares the display name, prefix the parent segment.

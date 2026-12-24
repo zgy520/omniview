@@ -453,6 +453,293 @@ fn window_args(id: u64, offset: usize, limit: usize) -> ExplorerSnapshotWindowAr
     }
 }
 
+fn wait_for_scan(slow: &SlowDir) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !slow.entered.load(Ordering::SeqCst) {
+        assert!(Instant::now() < deadline, "scan never entered provider");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn exp42_late_open_cannot_replace_a_newer_view() {
+    let root = std::env::temp_dir().join(format!("omniview_exp42_{}", Uuid::new_v4()));
+    let slow = Arc::new(SlowDir {
+        entered: AtomicBool::new(false),
+        release: AtomicBool::new(false),
+    });
+    let engine = Arc::new(make_engine(&root, Some(slow.clone())));
+    let worker = engine.clone();
+    let old = std::thread::spawn(move || {
+        worker.explorer_snapshot_open_args(open_args("slowdir://disk/", "view", 101, None))
+    });
+    wait_for_scan(&slow);
+    let uri = uri_from_local_path(&root).unwrap();
+    let mut newer = open_args(uri.as_str(), "view", 102, None);
+    newer.generation = 2;
+    let id = engine
+        .explorer_snapshot_open_args(newer)
+        .unwrap()
+        .snapshot_id;
+    slow.release.store(true, Ordering::SeqCst);
+    let late = old.join().unwrap();
+    let page = engine
+        .explorer_snapshot_window_args(window_args(id, 0, 1))
+        .unwrap();
+    assert!(late.is_err());
+    assert!(engine
+        .explorer_snapshot_open_args(open_args(uri.as_str(), "view", 103, None))
+        .is_err());
+    let located = engine
+        .explorer_snapshot_locate_args(ExplorerSnapshotLocateArgs {
+            snapshot_id: id,
+            name: page.items[0].name.clone(),
+            prefix: None,
+            sort_key: None,
+            sort_desc: None,
+            filter_query: None,
+            filter_kind: None,
+            show_hidden: None,
+        })
+        .unwrap();
+    assert_eq!(located.index, Some(0));
+    assert_eq!(engine.explorer.lock().unwrap().view_ids.len(), 1);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn exp42_close_during_continue_does_not_resurrect_snapshot() {
+    let root = std::env::temp_dir().join(format!("omniview_exp42_{}", Uuid::new_v4()));
+    let slow = Arc::new(SlowDir {
+        entered: AtomicBool::new(false),
+        release: AtomicBool::new(true),
+    });
+    let engine = Arc::new(make_engine(&root, Some(slow.clone())));
+    let meta = engine
+        .explorer_snapshot_open_args(open_args("slowdir://disk/", "view", 104, Some(10)))
+        .unwrap();
+    slow.entered.store(false, Ordering::SeqCst);
+    slow.release.store(false, Ordering::SeqCst);
+    let worker = engine.clone();
+    let scan = std::thread::spawn(move || {
+        worker.explorer_snapshot_continue_args(ExplorerSnapshotContinueArgs {
+            snapshot_id: meta.snapshot_id,
+            request_id: 105,
+            max_examined: Some(20),
+        })
+    });
+    wait_for_scan(&slow);
+    for _ in 0..2 {
+        engine
+            .explorer_snapshot_close_args(ExplorerSnapshotCloseArgs {
+                snapshot_id: meta.snapshot_id,
+            })
+            .unwrap();
+    }
+    slow.release.store(true, Ordering::SeqCst);
+    assert!(scan.join().unwrap().is_err());
+    assert!(engine.explorer.lock().unwrap().view_ids.is_empty());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn exp45_late_temporary_page_never_relabels_a_stable_view() {
+    let root = std::env::temp_dir().join(format!("omniview_exp45_{}", Uuid::new_v4()));
+    let engine = make_big_engine(&root, 9000);
+    let meta = engine
+        .explorer_snapshot_open_args(open_args("bigdir://disk/", "orders", 4501, Some(6000)))
+        .unwrap();
+    let mut early = window_args(meta.snapshot_id, 0, 5);
+    early.apply_sort = Some(false);
+    early.filter_query = Some("file0001".into());
+    early.sort_desc = Some(true);
+    let mut latest = window_args(meta.snapshot_id, 0, 5);
+    latest.filter_query = Some("file0002".into());
+    latest.sort_desc = Some(false);
+    let expected = engine.explorer_snapshot_window_args(latest).unwrap();
+    assert_eq!(expected.items[0].name, "file000200.txt");
+    let late = engine.explorer_snapshot_window_args(early).unwrap();
+    assert_eq!(late.items[0].name, "file000199.txt");
+    assert_eq!(late.sort_state, ExplorerSortState::Temporary);
+    assert_eq!(
+        engine
+            .explorer_snapshot_window_args(window_args(meta.snapshot_id, 0, 5))
+            .unwrap(),
+        expected
+    );
+    let more = engine
+        .explorer_snapshot_continue_args(ExplorerSnapshotContinueArgs {
+            snapshot_id: meta.snapshot_id,
+            request_id: 4502,
+            max_examined: Some(9000),
+        })
+        .unwrap();
+    let page = engine
+        .explorer_snapshot_window_args(window_args(more.snapshot_id, 0, 5))
+        .unwrap();
+    assert_eq!(page.items[0].name, "file000200.txt");
+    assert_eq!(page.view_total, 100);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn exp45_concurrent_explicit_queries_keep_their_own_order_and_count() {
+    let root = std::env::temp_dir().join(format!("omniview_exp45_{}", Uuid::new_v4()));
+    let engine = make_big_engine(&root, 3000);
+    let id = engine
+        .explorer_snapshot_open_args(open_args("bigdir://disk/", "queries", 4503, None))
+        .unwrap()
+        .snapshot_id;
+    std::thread::scope(|scope| {
+        for (query, desc, first, count) in [
+            ("file000", true, "file000999.txt", 1000),
+            ("file0012", false, "file001200.txt", 100),
+        ] {
+            let engine = &engine;
+            scope.spawn(move || {
+                let mut args = window_args(id, 0, 7);
+                args.sort_desc = Some(desc);
+                args.filter_query = Some(query.into());
+                for _ in 0..4 {
+                    let page = engine.explorer_snapshot_window_args(args.clone()).unwrap();
+                    assert_eq!(page.items[0].name, first);
+                    assert_eq!(page.view_total, count);
+                    let located = engine
+                        .explorer_snapshot_locate_args(ExplorerSnapshotLocateArgs {
+                            snapshot_id: id,
+                            name: first.into(),
+                            prefix: None,
+                            filter_query: Some(query.into()),
+                            sort_desc: Some(desc),
+                            sort_key: None,
+                            filter_kind: None,
+                            show_hidden: None,
+                        })
+                        .unwrap();
+                    assert_eq!((located.index, located.view_total), (Some(0), count));
+                }
+            });
+        }
+    });
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn exp44_prefix_uses_visible_order_without_altering_filter_or_continuation() {
+    let root = std::env::temp_dir().join(format!("omniview_exp44_{}", Uuid::new_v4()));
+    let engine = make_big_engine(&root, 8000);
+    let mut args = open_args("bigdir://disk/", "prefix", 4401, Some(6000));
+    args.sort_desc = Some(true);
+    args.filter_query = Some("file00".into());
+    let meta = engine.explorer_snapshot_open_args(args).unwrap();
+    let id = meta.snapshot_id;
+    let locate = |prefix: &str, name: &str| ExplorerSnapshotLocateArgs {
+        snapshot_id: id,
+        name: name.into(),
+        prefix: Some(prefix.into()),
+        sort_key: None,
+        sort_desc: Some(true),
+        filter_query: Some("file00".into()),
+        filter_kind: None,
+        show_hidden: None,
+    };
+    let found = engine
+        .explorer_snapshot_locate_args(locate("FILE004", ""))
+        .unwrap();
+    assert_eq!(found.sort_state, ExplorerSortState::Temporary);
+    assert_eq!((found.index, found.view_total), (Some(1000), 6000));
+    let before = engine
+        .explorer_snapshot_window_args(window_args(id, 0, 20))
+        .unwrap();
+    assert_eq!(before.items[0].name, "file005999.txt");
+    for (prefix, anchor, index) in [
+        ("File00", "file004999.txt", Some(1001)),
+        ("file004", "file004000.txt", Some(1000)),
+        ("file003", "file005999.txt", Some(2000)),
+        ("file*", "", None),
+        ("", "", None),
+        ("absent", "", None),
+    ] {
+        let hit = engine
+            .explorer_snapshot_locate_args(locate(prefix, anchor))
+            .unwrap();
+        assert_eq!(hit.index, index);
+        assert_eq!(hit.view_total, before.view_total);
+    }
+    let mut stale = locate("file", "");
+    stale.sort_desc = Some(false);
+    stale.filter_query = Some("absent".into());
+    assert!(engine.explorer_snapshot_locate_args(stale).is_err());
+    assert_eq!(
+        engine
+            .explorer_snapshot_window_args(window_args(id, 0, 20))
+            .unwrap(),
+        before
+    );
+    let more = engine
+        .explorer_snapshot_continue_args(ExplorerSnapshotContinueArgs {
+            snapshot_id: id,
+            request_id: 4402,
+            max_examined: Some(8000),
+        })
+        .unwrap();
+    assert_eq!(more.view_total, 8000);
+    assert!(more.sort_desc);
+    assert!(engine
+        .explorer_snapshot_locate_args(locate("file", ""))
+        .is_err());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn exp44_prefix_is_literal_and_excludes_filtered_rows() {
+    let root = std::env::temp_dir().join(format!("omniview_exp44_{}", Uuid::new_v4()));
+    let engine = make_engine(&root, None);
+    let dir = root.join("names");
+    fs::create_dir_all(&dir).unwrap();
+    for name in ["Été 1.txt", "Été 2.txt", "Été 3.pdf", "ÉtéX4.txt"] {
+        fs::write(dir.join(name), b"x").unwrap();
+    }
+    let mut args = open_args(
+        uri_from_local_path(&dir).unwrap().as_str(),
+        "names",
+        4403,
+        None,
+    );
+    args.filter_query = Some("ext:txt".into());
+    let id = engine
+        .explorer_snapshot_open_args(args)
+        .unwrap()
+        .snapshot_id;
+    let page = engine
+        .explorer_snapshot_window_args(window_args(id, 0, 10))
+        .unwrap();
+    let legacy: ExplorerSnapshotLocateArgs = serde_json::from_value(serde_json::json!({
+        "snapshotId": id, "name": "Été 1.txt"
+    }))
+    .unwrap();
+    assert_eq!(legacy.prefix, None);
+    let exact = engine
+        .explorer_snapshot_locate_args(legacy.clone())
+        .unwrap();
+    assert_eq!(page.items[exact.index.unwrap() as usize].name, legacy.name);
+    for (prefix, expected) in [("été ", Some("Été 2.txt")), ("été 3", None), ("été?", None)]
+    {
+        let result = engine
+            .explorer_snapshot_locate_args(ExplorerSnapshotLocateArgs {
+                prefix: Some(prefix.into()),
+                ..legacy.clone()
+            })
+            .unwrap();
+        assert_eq!(
+            result.index.map(|i| page.items[i as usize].name.as_str()),
+            expected
+        );
+        assert_eq!(result.view_total, 3);
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
 #[test]
 fn hundred_k_window_pull_temporary_then_stable_within_budget() {
     let root = std::env::temp_dir().join(format!("omniview_exp03_{}", Uuid::new_v4()));
@@ -488,6 +775,7 @@ fn hundred_k_window_pull_temporary_then_stable_within_budget() {
         .explorer_snapshot_locate_args(ExplorerSnapshotLocateArgs {
             snapshot_id: meta.snapshot_id,
             name: "file099999.txt".into(),
+            prefix: None,
             sort_key: None,
             sort_desc: None,
             filter_query: None,
@@ -507,6 +795,7 @@ fn hundred_k_window_pull_temporary_then_stable_within_budget() {
         .explorer_snapshot_locate_args(ExplorerSnapshotLocateArgs {
             snapshot_id: meta.snapshot_id,
             name: "file000000.txt".into(),
+            prefix: None,
             sort_key: Some(ExplorerSortKey::Size),
             sort_desc: Some(true),
             filter_query: None,
@@ -670,6 +959,7 @@ fn filter_tokens_intersection_extension_glob_and_kind() {
         .explorer_snapshot_locate_args(ExplorerSnapshotLocateArgs {
             snapshot_id: meta.snapshot_id,
             name: "invoice.pdf".into(),
+            prefix: None,
             sort_key: None,
             sort_desc: None,
             filter_query: Some("budget".into()),
@@ -1482,6 +1772,22 @@ fn exp20_date_condition_and_unknown_pending() {
         condition_matches("size:=0", &item("a.txt", None, Some(0))),
         Some(true)
     );
+    // A day sent as explicit bounds is the user's local day (EXP-33): in UTC+8,
+    // 2026-01-15 runs from 14T16:00Z to 15T16:00Z.
+    let (start, end) = (jan15_noon - 20 * 3_600, jan15_noon + 4 * 3_600);
+    let day = |op: &str| format!("modified:{op}@{start},{end}");
+    let early = item("a.txt", Some(start + 60), None);
+    assert_eq!(condition_matches(&day("="), &early), Some(true));
+    assert_eq!(
+        condition_matches("modified:=2026-01-15", &early),
+        Some(false)
+    );
+    assert_eq!(condition_matches(&day("<"), &early), Some(false));
+    assert_eq!(
+        condition_matches(&day(">"), &item("a.txt", Some(end), None)),
+        Some(true)
+    );
+    assert_eq!(condition_matches("modified:@5,5", &early), None);
     // Invalid dates stay literal tokens (return None).
     assert_eq!(
         condition_matches(

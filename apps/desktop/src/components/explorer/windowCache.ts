@@ -4,6 +4,13 @@ export const EXPLORER_WINDOW_CHUNK = 200;
 export const MAX_WINDOW_CHUNKS = 10;
 const chunkAt = (index: number) => Math.floor(index / EXPLORER_WINDOW_CHUNK);
 
+/** Half-open item range shared by directory rows, grid cards and search hits. */
+export function visibleRange(row: number, height: number, rowHeight: number, total: number, columns = 1, overscan = 12) {
+  const start = Math.max(0, row - overscan) * columns;
+  const end = Math.min(total, (row + Math.ceil(height / rowHeight) + 1 + overscan) * columns);
+  return { start, end };
+}
+
 /** One per mounted directory. Only the viewport subscribes to pixel/range changes. */
 export class ExplorerWindowCache {
   private revision = 0;
@@ -39,7 +46,16 @@ export class ExplorerWindowCache {
     this.notify();
   }
 
+  /** Swaps in rows of a newer snapshot at once, so a refresh never blanks the list. */
+  replace(chunks: ReadonlyMap<number, ExplorerItem[]>) {
+    this.chunks.clear();
+    for (const [index, items] of chunks) this.chunks.set(index, items);
+    this.order++;
+    this.notify();
+  }
+
   has(chunk: number) { return this.chunks.has(chunk); }
+  visible(chunk: number) { return this.first <= chunk && chunk <= this.last; }
 
   itemAt = (index: number) =>
     this.chunks.get(chunkAt(index))?.[index % EXPLORER_WINDOW_CHUNK] ?? null;
@@ -60,7 +76,6 @@ export class ExplorerWindowCache {
   }
 
   store(chunk: number, items: ExplorerItem[], focus: number) {
-    const visible = (i: number) => this.first <= i && i <= this.last;
     // The first read of a new order belongs to the anchor request. Let the
     // viewport fill any adjacent gaps only after that request settles.
     const firstReply = this.chunks.size === 0;
@@ -71,15 +86,15 @@ export class ExplorerWindowCache {
       const focused = chunkAt(focus);
       let victim: number | undefined;
       for (const i of this.chunks.keys()) {
-        if (visible(i)) continue;
+        if (this.visible(i)) continue;
         victim = i;
         if (i !== focused) break;
       }
-      if (victim === undefined || (victim === focused && !visible(chunk))) return false;
+      if (victim === undefined || (victim === focused && !this.visible(chunk))) return false;
       this.chunks.delete(victim);
     }
     this.chunks.set(chunk, items);
-    if (firstReply || visible(chunk) || this.last < 0) this.notify();
+    if (firstReply || this.visible(chunk) || this.last < 0) this.notify();
     return true;
   }
 

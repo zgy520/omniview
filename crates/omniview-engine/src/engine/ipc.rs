@@ -167,6 +167,19 @@ impl DocListBookmarksArgs {
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
+pub struct DocApplyBookmarkIntentArgs {
+    pub doc_id: u64,
+    pub expected_file_id: String,
+    pub content_generation: u64,
+    pub intent: omniview_core::BookmarkIntent,
+}
+impl DocApplyBookmarkIntentArgs {
+    pub const COMMAND: &'static str = "doc_apply_bookmark_intent";
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
 pub struct DocUpsertBookmarkArgs {
     pub doc_id: u64,
     #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]

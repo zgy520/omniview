@@ -205,6 +205,16 @@ describe('Text Reading Experience Suite (T1–T4)', () => {
     expect(parsed.prettyXml).toContain('  <dependencies>');
     const secondVersion = parsed.root?.children[0]?.children[1]?.children[0];
     expect(secondVersion?.xpath).toBe('/project/dependencies/dependency[2]/version');
+    expect(secondVersion?.source).toEqual({line:0, column:minified.lastIndexOf('<version>')});
+
+    const mixed = parseXmlDocument('<?xml version="1.0"?>\n<!--before--><r>text &amp; more<a/>\n' +
+      '<!--<a/>--><![CDATA[<a/>]]><?skip x?>\n  <a attr=">"/></r>');
+    const children = mixed.root!.children;
+    expect(children.find(node => node.kind === 'text')?.source).toEqual({line:1, column:16});
+    expect(children.find(node => node.kind === 'comment')?.source).toEqual({line:2, column:0});
+    expect(children.find(node => node.kind === 'cdata')?.source).toEqual({line:2, column:11});
+    expect(children.filter(node => node.name === 'a').at(-1)?.source).toEqual({line:3, column:2});
+    expect(parseXmlDocument('<!DOCTYPE r><r><a/></r>').root?.source).toBeUndefined();
 
     const broken = parseXmlDocument('<root><unclosed></root>');
     expect(broken.error).not.toBeNull();

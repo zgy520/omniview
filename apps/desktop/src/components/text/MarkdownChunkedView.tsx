@@ -26,6 +26,7 @@ import { BLOCKED_MARKDOWN_HREF, resolveMarkdownAnchor } from './utils/markdownAn
 import { classifyMarkdownLink } from './utils/markdownLinks';
 import {
   captureReaderAnchor,
+  resolveTargetScrollTop,
   sameReaderAnchor,
   scrollTopOfElement,
   type MarkdownReaderAnchor,
@@ -92,7 +93,7 @@ type IndexErrorKind = 'load' | 'stale';
 
 type PendingChunkTarget =
   | { kind: 'fragment'; blockId: number; href: string; flash: boolean }
-  | { kind: 'line'; blockId: number; line: number; ratio?: number; flash: boolean }
+  | { kind: 'position'; blockId: number; target: Exclude<MarkdownReaderTarget, { kind: 'fragment' }> }
   | { kind: 'searchHit'; blockId: number; blockHitIndex: number; line: number };
 
 /** A stale-epoch rejection from the engine, or our own epoch-mismatch fence. */
@@ -462,6 +463,7 @@ export function MarkdownChunkedView({
   const navigateTo = useCallback((target: MarkdownReaderTarget): boolean => {
     // Explicit navigation supersedes any pre-reindex scroll-spot anchor captured earlier in the same commit.
     pendingAnchorRef.current = null;
+    pendingTargetRef.current = null;
     const idx = indexRef.current;
     const scroller = scrollerRef.current;
     if (!idx || idx.blocks.length === 0 || !scroller) {
@@ -516,17 +518,10 @@ export function MarkdownChunkedView({
     }
 
     const line = target.kind === 'anchor' ? target.anchor.topLine : target.line;
-    const ratio = target.kind === 'anchor' ? target.anchor.ratio : undefined;
     const bi = blockIndexForLine(idx, line);
     if (bi < 0) return false;
     const block = idx.blocks[bi];
-    pendingTargetRef.current = {
-      kind: 'line',
-      blockId: block.block_id,
-      line,
-      ratio,
-      flash: false,
-    };
+    pendingTargetRef.current = { kind: 'position', blockId: block.block_id, target };
     setNavSeq((n) => n + 1);
     const top = curOffsets[bi] ?? 0;
     scroller.scrollTop = top;
@@ -610,26 +605,42 @@ export function MarkdownChunkedView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [docId, version, windowRange.start, windowRange.end, index, alertTitlesSignature]);
 
-  // Phase 2: once the target chunk mounts & hydrates, align to the exact inner element/line.
-  useEffect(() => {
+  // Phase 2: once the target and the overscan above it have real heights,
+  // align to the exact line. Earlier chunks can finish *after* the target;
+  // replacing a placeholder then would move an already-aligned paragraph.
+  useLayoutEffect(() => {
     const pending = pendingTargetRef.current;
     if (!pending) return;
     const scroller = scrollerRef.current;
     const article = articleRef.current;
     if (!scroller || !article) return;
-    const chunkEl = article.querySelector<HTMLElement>(`[data-chunk-id="${pending.blockId}"]`);
-    if (!chunkEl) return;
-
     if (pending.kind === 'searchHit') {
       // Search hit activation is finalized by the highlight effect below.
       return;
     }
+    const bi = blocks.findIndex((b) => b.block_id === pending.blockId);
+    if (bi < 0) return;
+    const fallbackTop = offsets[bi];
+    if (bi < windowRange.start || bi >= windowRange.end) {
+      scroller.scrollTop = fallbackTop;
+      setScrollTop(scroller.scrollTop);
+      return;
+    }
+    for (let i = windowRange.start; i <= bi; i++) {
+      if (failed.has(blocks[i].block_id)) continue;
+      const mounted = article.querySelector<HTMLElement>(`[data-chunk-id="${blocks[i].block_id}"]`);
+      if (!mounted) return;
+      // Until ResizeObserver publishes these heights, scrolling to the DOM
+      // offset can evict the destination from the *estimated* window again.
+      const height = mounted.getBoundingClientRect().height;
+      if (typeof ResizeObserver !== 'undefined' && height > 0 &&
+          Math.abs(height - (offsets[i + 1] - offsets[i])) > 1) return;
+    }
+    const chunkEl = article.querySelector<HTMLElement>(`[data-chunk-id="${pending.blockId}"]`);
+    if (!chunkEl) return;
     const zeroLayout =
       chunkEl.getBoundingClientRect().height === 0 &&
       scroller.getBoundingClientRect().height === 0;
-    const bi = index ? index.blocks.findIndex((b) => b.block_id === pending.blockId) : -1;
-    const fallbackTop =
-      bi >= 0 ? (offsetsRef.current[bi] ?? scroller.scrollTop) : scroller.scrollTop;
 
     pendingTargetRef.current = null;
     if (pending.kind === 'fragment') {
@@ -643,24 +654,17 @@ export function MarkdownChunkedView({
       if (pending.flash) flashElement(target);
       return;
     }
-    const tagged = Array.from(chunkEl.querySelectorAll<HTMLElement>('[data-source-line]'));
-    let dest: HTMLElement = chunkEl;
-    for (const el of tagged) {
-      const ln = Number(el.dataset.sourceLine);
-      if (Number.isFinite(ln) && ln >= pending.line) {
-        dest = el;
-        break;
-      }
-      if (Number.isFinite(ln)) dest = el;
+    // Use the same source-line mapping in both readers: a line inside a
+    // multi-line paragraph belongs to that paragraph, not the next one.
+    let top = fallbackTop;
+    if (!zeroLayout) {
+      const chunkTop = scrollTopOfElement(chunkEl, scroller);
+      const blocks = measureSourceBlocks(buildSourceBlockIndex(chunkEl), scroller);
+      top = Math.max(0, chunkTop, resolveTargetScrollTop(blocks, pending.target) ?? chunkTop);
     }
-    const ratioOffset =
-      pending.ratio && Number.isFinite(pending.ratio) && pending.ratio > 0
-        ? Math.round(dest.getBoundingClientRect().height * Math.min(1, pending.ratio))
-        : 0;
-    const top = zeroLayout ? fallbackTop : Math.max(0, scrollTopOfElement(dest, scroller) + ratioOffset);
     scroller.scrollTop = top;
     setScrollTop(top);
-  }, [version, windowRange.start, windowRange.end, index, navSeq]);
+  }, [version, windowRange.start, windowRange.end, blocks, offsets, failed, navSeq]);
 
   // Whole-document cross-chunk search (`MD-03`).
   useEffect(() => {
@@ -829,6 +833,9 @@ export function MarkdownChunkedView({
   };
 
   const widthClass = widthMode === 'full' ? 'max-w-none' : 'max-w-3xl';
+  const cancelPendingJump = () => {
+    if (pendingTargetRef.current?.kind !== 'searchHit') pendingTargetRef.current = null;
+  };
   const errorBanner = indexError && (
     <div
       data-testid="md-chunk-error"
@@ -855,6 +862,8 @@ export function MarkdownChunkedView({
       ref={scrollerRef}
       data-testid="md-chunked-scroller"
       onScroll={handleScroll}
+      onWheelCapture={cancelPendingJump}
+      onPointerDownCapture={cancelPendingJump}
       className="min-h-0 min-w-0 flex-1 overflow-auto px-9 py-6"
     >
       {indexLoading && (

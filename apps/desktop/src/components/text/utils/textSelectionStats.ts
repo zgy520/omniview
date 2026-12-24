@@ -19,7 +19,7 @@ export interface TextSelectionStats {
   partial: boolean;
 }
 
-function sourcePoint(root: HTMLElement, node: Node, offset: number): SourcePoint | null {
+export function sourcePoint(root: HTMLElement, node: Node, offset: number): SourcePoint | null {
   const element = node instanceof Element ? node : node.parentElement;
   const row = element?.closest<HTMLElement>('[data-source-content]');
   if (!row || !root.contains(row)) return null;
@@ -51,7 +51,7 @@ export function readSourceSelection(root: HTMLElement): SourceSelection | null {
   return { start, end, backwards };
 }
 
-function textLeaf({ row, offset }: SourcePoint): [Node, number] | null {
+export function textLeaf({ row, offset }: SourcePoint): [Node, number] | null {
   if (!row.isConnected) return null;
   const walker = row.ownerDocument.createTreeWalker(row, NodeFilter.SHOW_TEXT);
   while (walker.nextNode()) {

@@ -1,8 +1,7 @@
-import { useRef, useState, type ReactNode, type RefObject } from 'react';
-import { useExplorerSearch, type ExplorerSearchScope } from './useExplorerSearch';
+import { useRef, type ReactNode, type RefObject } from 'react';
 import { handleMenuKeyDown, useMenuFocus } from '../../utils/focusTrap';
 import { useTranslation } from 'react-i18next';
-import type { ExplorerItem, ExplorerSearchHit } from '../../generated/core';
+import type { ExplorerItem } from '../../generated/core';
 import {
   FileTypeBadgeIcon,
   IconClose,
@@ -12,23 +11,21 @@ import {
   IconFolderFilled,
   IconFolderOpen,
   IconInfo,
+  IconRefresh,
 } from '../Icons';
 import { clearCollection, removeFromCollection, type CollectionEntry } from './collection';
 import {
   buildExplorerContextActions,
+  EXPLORER_FOLDER_ACTIONS,
   type ExplorerContextActionId,
+  type ExplorerFolderActionId,
 } from './contextActions';
-import { directoryDisplayName } from './directoryUri';
 import { formatModified, formatSize } from './formatters';
-
-export interface ExplorerSearchResultsPanelProps extends ExplorerSearchScope {
-  onPreviewHit: (item: ExplorerItem) => void;
-  onOpenHit: (hit: ExplorerSearchHit) => void;
-}
 
 function contextActionIcon(id: ExplorerContextActionId): ReactNode {
   switch (id) {
     case 'open':
+    case 'open_default':
       return <IconExternalLink size={13} className="shrink-0 text-[var(--ov-muted)]" />;
     case 'collect':
       return <IconCollection size={13} className="shrink-0 text-[var(--ov-muted)]" />;
@@ -44,99 +41,11 @@ function contextActionIcon(id: ExplorerContextActionId): ReactNode {
   }
 }
 
-export function ExplorerSearchResultsPanel({
-  onPreviewHit,
-  onOpenHit,
-  ...scope
-}: ExplorerSearchResultsPanelProps) {
-  const { t } = useTranslation('common');
-  const { hits: searchHits, progress: searchStats, stop } = useExplorerSearch(scope);
-  const [searchShowCount, setSearchShowCount] = useState(200);
-
-  return (
-    <div
-      data-testid="explorer-search-results"
-      className="flex max-h-[42%] min-w-0 flex-col border-b border-[var(--ov-border-subtle)] bg-[var(--ov-bg)] text-xs"
-    >
-      <div role="status" className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-chrome)] px-3 py-1.5 text-[11px] text-[var(--ov-muted)]">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <span className="min-w-0 truncate font-medium text-[var(--ov-fg)]">
-            {t('explorer.search_scope', { dir: directoryDisplayName(scope.uri) })}
-          </span>
-          {searchStats && (
-            <span className="ov-num">
-              {t('explorer.search_stats', {
-                dirs: searchStats.dirs_scanned,
-                examined: searchStats.examined,
-                matched: searchStats.matched,
-                skipped: searchStats.skipped,
-              })}
-              {' · '}
-              {searchStats.cancelled
-                ? t('explorer.search_cancelled')
-                : searchStats.done
-                  ? searchStats.complete
-                    ? t('explorer.search_complete')
-                    : t('explorer.search_incomplete')
-                  : t('explorer.search_running')}
-            </span>
-          )}
-        </div>
-        {searchStats && !searchStats.done && (
-          <button
-            type="button"
-            data-testid="explorer-search-stop"
-            onClick={stop}
-            className="ov-btn-ghost ov-btn-ghost-active h-5 shrink-0 px-2 text-[11px]"
-          >
-            {t('explorer.search_stop')}
-          </button>
-        )}
-      </div>
-      <div className="min-h-0 overflow-y-auto p-1" role="listbox" aria-label={t('explorer.search_recursive')}>
-        {searchHits.slice(0, searchShowCount).map((hit) => {
-          const isDir = hit.item.kind === 'directory' || hit.item.kind === 'volume';
-          const ext = !isDir && hit.item.name.includes('.')
-            ? hit.item.name.split('.').pop()?.toLowerCase() ?? ''
-            : '';
-          return (
-            <button
-              key={`${hit.dir_uri}|${hit.item.name}`}
-              type="button"
-              role="option"
-              aria-selected="false"
-              data-testid="explorer-search-hit"
-              title={hit.item.name}
-              onClick={() => onPreviewHit(hit.item)}
-              onDoubleClick={() => onOpenHit(hit)}
-              className="ov-explorer-row flex min-w-0 w-full items-center gap-2 px-2 py-1 text-start"
-            >
-              {isDir ? (
-                <IconFolderFilled size={14} className="text-[var(--ov-syn-number)]" />
-              ) : (
-                <FileTypeBadgeIcon ext={ext} size={14} />
-              )}
-              <span className="min-w-0 flex-1 truncate">{hit.item.name}</span>
-              <span className="min-w-0 shrink truncate rounded bg-[var(--ov-surface)] px-1.5 py-0.5 text-[10px] text-[var(--ov-muted)]">
-                {directoryDisplayName(hit.dir_uri)}
-              </span>
-            </button>
-          );
-        })}
-        {searchHits.length > searchShowCount && (
-          <div className="pt-1 text-center">
-            <button
-              type="button"
-              onClick={() => setSearchShowCount(count => count + 200)}
-              className="ov-btn-ghost h-6 px-3 text-[11px]"
-            >
-              {t('explorer.search_more', { count: searchHits.length - searchShowCount })}
-            </button>
-          </div>
-        )}
-      </div>
-    </div>
-  );
+function folderActionIcon(id: ExplorerFolderActionId): ReactNode {
+  const className = 'shrink-0 text-[var(--ov-muted)]';
+  if (id === 'refresh') return <IconRefresh size={13} className={className} />;
+  if (id === 'copy_path') return <IconCopy size={13} className={className} />;
+  return <IconFolderOpen size={13} className={className} />;
 }
 
 export interface ExplorerOverlaysProps {
@@ -147,7 +56,8 @@ export interface ExplorerOverlaysProps {
   onPreviewCollectionEntry: (entry: CollectionEntry) => void;
   onVerifyCollectionEntry: (entry: CollectionEntry) => void;
   onOpenCollectionEntry: (entry: CollectionEntry) => void;
-  contextMenu: { x: number; y: number; index: number; item: ExplorerItem } | null;
+  contextMenu: { x: number; y: number; item: ExplorerItem | null } | null;
+  onRunFolderAction: (actionId: ExplorerFolderActionId) => void;
   selectedCount: number;
   surfaceRef: RefObject<HTMLDivElement | null>;
   onRunContextAction: (actionId: ExplorerContextActionId, item: ExplorerItem) => void;
@@ -164,6 +74,7 @@ export function ExplorerOverlays({
   onVerifyCollectionEntry,
   onOpenCollectionEntry,
   contextMenu,
+  onRunFolderAction,
   surfaceRef,
   selectedCount,
   onRunContextAction,
@@ -173,6 +84,7 @@ export function ExplorerOverlays({
   const { t } = useTranslation('common');
   const menuRef = useRef<HTMLDivElement>(null);
   useMenuFocus(contextMenu !== null, menuRef, surfaceRef);
+  const contextItem = contextMenu?.item ?? null;
 
   return (
     <>
@@ -278,7 +190,7 @@ export function ExplorerOverlays({
           role="menu"
           ref={menuRef}
           onKeyDown={(event) => handleMenuKeyDown(menuRef.current, event)}
-          aria-label={contextMenu.item.name}
+          aria-label={contextItem?.name ?? t('explorer.directory')}
           data-testid="explorer-context-menu"
           className="ov-popover fixed z-50 flex w-56 flex-col rounded-xl p-1.5 text-xs"
           style={{
@@ -287,7 +199,22 @@ export function ExplorerOverlays({
           }}
           onPointerDown={(e) => e.stopPropagation()}
         >
-          {buildExplorerContextActions({ selectedCount }).map((action) => (
+          {contextMenu.item === null && EXPLORER_FOLDER_ACTIONS.map((action) => (
+            <button
+              key={action.id}
+              type="button"
+              role="menuitem"
+              data-testid={`explorer-folder-${action.id}`}
+              onClick={() => onRunFolderAction(action.id)}
+              className="ov-menu-item min-w-0"
+            >
+              {folderActionIcon(action.id)}
+              <span className="min-w-0 truncate">{t(action.labelKey)}</span>
+            </button>
+          ))}
+          {contextItem && buildExplorerContextActions({
+            selectedCount, isFile: contextItem.kind === 'file',
+          }).map((action) => (
             <div key={action.id}>
               {action.id === 'properties' && <div className="ov-menu-separator" />}
               <button
@@ -295,7 +222,7 @@ export function ExplorerOverlays({
                 role="menuitem"
                 data-testid={`explorer-context-${action.id}`}
                 disabled={!action.enabled}
-                onClick={() => onRunContextAction(action.id, contextMenu.item)}
+                onClick={() => onRunContextAction(action.id, contextItem)}
                 className="ov-menu-item min-w-0"
               >
                 {contextActionIcon(action.id)}

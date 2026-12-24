@@ -61,7 +61,7 @@ modified_at: number | null,
  */
 created_at: number | null, capabilities: ResourceStatusCapabilities, change: ResourceChange, continuity_verified: boolean, };
 
-export type EngineEvent = { "event": "search_hit_batch", request_id: number, doc_id: number, anchors: Array<AnchorCoordinate>, } | { "event": "plugin_download_progress", plugin_id: string, received_bytes: number, total_bytes: number | null, } | { "event": "hash_computed", doc_id: number, file_id: string, canonical_key: string,
+export type EngineEvent = { "event": "bookmarks_changed", file_id: string, } | { "event": "search_hit_batch", request_id: number, doc_id: number, anchors: Array<AnchorCoordinate>, } | { "event": "plugin_download_progress", plugin_id: string, received_bytes: number, total_bytes: number | null, } | { "event": "hash_computed", doc_id: number, file_id: string, canonical_key: string,
 /**
  * Previous identity when background hashing merged/split this document
  * into a different `file_id`; the shell must refresh bookmarks/anchor.
@@ -103,6 +103,12 @@ export type DocRemoveRecentArgs = { uri: string, };
 export type DocListBookmarksArgs = { docId: number, };
 
 export type DocUpsertBookmarkArgs = { docId: number, bookmarkId?: string | null, title: string, anchor: AnchorCoordinate, };
+
+export type BookmarkIntent = { "kind": "add", anchor: AnchorCoordinate, title: string, } | { "kind": "toggle", anchor: AnchorCoordinate, title: string, } | { "kind": "remove", id: string, } | { "kind": "clear" } | { "kind": "update", id: string, expected_title: string, expected_anchor: AnchorCoordinate, title: string, anchor: AnchorCoordinate, };
+
+export type BookmarkOutcome = { "kind": "added", id: string, } | { "kind": "exists", id: string, } | { "kind": "updated", id: string, } | { "kind": "removed", id: string, } | { "kind": "absent" } | { "kind": "cleared", count: number, };
+
+export type DocApplyBookmarkIntentArgs = { docId: number, expectedFileId: string, contentGeneration: number, intent: BookmarkIntent, };
 
 export type DocDeleteBookmarkArgs = { docId: number, bookmarkId: string, };
 
@@ -165,8 +171,7 @@ export type ExplorerSnapshotOpenArgs = { uri: string,
  */
 viewId: string,
 /**
- * Request generation; stale generations are the caller's to discard,
- * the engine echoes it in the meta through `snapshot_id` binding.
+ * Monotonic per view. Older opens cannot supersede a newer pending or live snapshot.
  */
 generation: number, requestId: number, maxExamined?: number | null, locale?: string | null,
 /**
@@ -215,7 +220,11 @@ export type ExplorerSnapshotResolveArgs = { snapshotId: number,
  */
 name: string, };
 
-export type ExplorerSnapshotLocateArgs = { snapshotId: number, name: string, sortKey?: ExplorerSortKey | null, sortDesc?: boolean | null, filterQuery?: string | null, filterKind?: ExplorerFilterKind | null,
+export type ExplorerSnapshotLocateArgs = { snapshotId: number, name: string,
+/**
+ * Literal prefix in the published order. A matching name is the cycle anchor.
+ */
+prefix?: string | null, sortKey?: ExplorerSortKey | null, sortDesc?: boolean | null, filterQuery?: string | null, filterKind?: ExplorerFilterKind | null,
 /**
  * EXP-07 hidden-file visibility by real attributes; absent = show.
  */
@@ -223,8 +232,7 @@ showHidden?: boolean | null, };
 
 export type ExplorerLocateResult = {
 /**
- * Index in the current view order, `None` when the position key is
- * not in the view (filtered out or gone) — never a neighbour.
+ * Index in the current view order, or None if no exact key or prefix matches.
  */
 index: number | null, view_total: number, sort_state: ExplorerSortState, };
 
@@ -288,6 +296,7 @@ export type CoreCommandMap = {
   "doc_remove_recent": { request: DocRemoveRecentArgs; response: null };
   "doc_clear_recent": { request: undefined; response: null };
   "doc_list_bookmarks": { request: DocListBookmarksArgs; response: Array<DocBookmarkItem> };
+  "doc_apply_bookmark_intent": { request: DocApplyBookmarkIntentArgs; response: BookmarkOutcome };
   "doc_upsert_bookmark": { request: DocUpsertBookmarkArgs; response: DocBookmarkItem };
   "doc_delete_bookmark": { request: DocDeleteBookmarkArgs; response: boolean };
   "doc_clear_bookmarks": { request: DocClearBookmarksArgs; response: number };
@@ -331,6 +340,7 @@ export const CORE_COMMANDS = {
   docClearRecent: "doc_clear_recent",
   docListBookmarks: "doc_list_bookmarks",
   docUpsertBookmark: "doc_upsert_bookmark",
+  docApplyBookmarkIntent: "doc_apply_bookmark_intent",
   docDeleteBookmark: "doc_delete_bookmark",
   docClearBookmarks: "doc_clear_bookmarks",
   requestCancel: "request_cancel",

@@ -13,9 +13,40 @@ export interface ExplorerDisplayPrefs {
   showHidden: boolean;
 }
 
+export type ExplorerColumn = 'modified' | 'kind' | 'size';
+export type ExplorerColumnWidths = Record<ExplorerColumn, number>;
+
+const DEFAULT_COLUMN_WIDTHS: ExplorerColumnWidths = { modified: 144, kind: 80, size: 96 };
+
+export function clampColumnWidth(width: number): number {
+  return Math.max(48, Math.min(320, Math.round(width)));
+}
+
+/** Pane layout shared by every folder (EXP-34). */
+export interface ExplorerLayoutPrefs {
+  columnWidths: ExplorerColumnWidths;
+  previewWidthPct: number;
+  previewHidden: boolean;
+  /** EXP-35: keep the folder on screen current without being asked. */
+  autoRefresh: boolean;
+}
+
+export const PREVIEW_WIDTH = { min: 26, max: 75, default: 60 } as const;
+export const DEFAULT_LAYOUT_PREFS: ExplorerLayoutPrefs = {
+  columnWidths: DEFAULT_COLUMN_WIDTHS,
+  previewWidthPct: PREVIEW_WIDTH.default,
+  previewHidden: false,
+  autoRefresh: true,
+};
+
+export function clampPreviewWidth(pct: number): number {
+  return Math.max(PREVIEW_WIDTH.min, Math.min(PREVIEW_WIDTH.max, Math.round(pct)));
+}
+
 export interface DisplayPrefsStore {
   global: ExplorerDisplayPrefs;
   perDirectory: Record<string, ExplorerDisplayPrefs>;
+  layout: ExplorerLayoutPrefs;
 }
 
 export const DISPLAY_PREFS_KEY = 'explorer.display_prefs';
@@ -33,6 +64,7 @@ export function parseDisplayPrefsStore(raw: unknown): DisplayPrefsStore {
   const fallback: DisplayPrefsStore = {
     global: { ...DEFAULT_DISPLAY_PREFS },
     perDirectory: {},
+    layout: { ...DEFAULT_LAYOUT_PREFS },
   };
   if (!raw || typeof raw !== 'object') return fallback;
   const value = raw as Partial<DisplayPrefsStore>;
@@ -55,7 +87,25 @@ export function parseDisplayPrefsStore(raw: unknown): DisplayPrefsStore {
       perDirectory[uri] = sanitize(prefs);
     }
   }
-  return { global: sanitize(value.global), perDirectory };
+  const width = value.layout?.previewWidthPct;
+  const columnWidth = (column: ExplorerColumn) => {
+    const saved = value.layout?.columnWidths?.[column];
+    return typeof saved === 'number' && Number.isFinite(saved)
+      ? clampColumnWidth(saved) : DEFAULT_COLUMN_WIDTHS[column];
+  };
+  return {
+    global: sanitize(value.global),
+    perDirectory,
+    layout: {
+      columnWidths: {
+        modified: columnWidth('modified'), kind: columnWidth('kind'), size: columnWidth('size'),
+      },
+      previewWidthPct: typeof width === 'number' && Number.isFinite(width)
+        ? clampPreviewWidth(width) : PREVIEW_WIDTH.default,
+      previewHidden: value.layout?.previewHidden === true,
+      autoRefresh: value.layout?.autoRefresh !== false,
+    },
+  };
 }
 
 /** Effective prefs for a directory and where they came from. */

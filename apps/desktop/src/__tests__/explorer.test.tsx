@@ -369,6 +369,9 @@ describe('EXP-03 virtual list window pull', () => {
       await act(async () => { fireEvent.scroll(list, { target: { scrollTop: index * 32 } }); });
     };
     fireEvent.click(screen.getByText('item-1.txt'));
+    await jump(140);
+    await waitFor(() => expect(windows.mock.calls.some(([, offset]) => offset === 200)).toBe(true));
+    expect(windows.mock.calls.some(([, offset]) => offset >= 400)).toBe(false);
     await jump(220);
     fireEvent.click(screen.getByText('item-220.txt'), { ctrlKey: true });
     for (let chunk = 2; chunk <= 12; chunk++) await jump(chunk * 200 + 20);
@@ -385,6 +388,10 @@ describe('EXP-03 virtual list window pull', () => {
     expect(screen.getByText(/2 selected/)).toHaveTextContent(/known size 16/);
     await jump(6020);
     expect(reads(6000)).toBe(1);
+    const pending = screen.getAllByTestId('explorer-row-placeholder');
+    expect(pending[0]).toHaveAttribute('aria-hidden', 'true');
+    expect(pending[0]).toHaveStyle({ height: '32px' });
+    expect(list.querySelector('[role=option]')).toBeNull();
     fireEvent.change(screen.getByTestId('explorer-filter-input'), { target: { value: 'only' } });
     await screen.findByText('only.txt');
     await act(async () => { release(); await delayed; });
@@ -467,6 +474,7 @@ describe('EXP-03 virtual list window pull', () => {
     const grid = await screen.findByTestId('explorer-grid');
     for (const spy of siblings) spy.mockClear();
     fireEvent.scroll(grid, { target: { scrollTop: 600 * 148 } });
+    expect(screen.getAllByTestId('explorer-card-placeholder')[0]).toHaveAttribute('aria-hidden', 'true');
     await waitFor(() => expect(Number(screen.getAllByTestId('explorer-grid-item')[0].ariaPosInSet)).toBeGreaterThan(200));
     for (const spy of siblings) expect(spy).not.toHaveBeenCalled();
     expect(opened).toHaveBeenCalledTimes(1);
@@ -598,19 +606,18 @@ describe('EXP-07a single-directory filter', () => {
   const press = (key: string, init: KeyboardEventInit = {}) =>
     screen.getByTestId('explorer-list').dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, ...init }));
 
-  it('type-ahead filters, space is input while active, clear relocates selection', async () => {
+  const typeFilter = (value: string) =>
+    fireEvent.change(screen.getByTestId('explorer-filter-input'), { target: { value } });
+
+  it('the filter field narrows within budget, space intersects, clear relocates selection', async () => {
     await renderFilter();
     const started = performance.now();
     // Include React's commit in the budget, without formatting failed assertions while it runs.
-    await act(async () => { press('b'); });
+    await act(async () => { typeFilter('b'); });
     expect(screen.getAllByTestId('explorer-item')).toHaveLength(2);
     // EXP-07a end-to-end (input -> filtered rows visible), Linux jsdom.
     expect(performance.now() - started).toBeLessThan(50);
-    // Space while filter active is the intersection separator, not zoom.
-    press(' ');
-    press('p');
-    press('d');
-    press('f');
+    typeFilter('b pdf');
     await waitFor(() => expect(screen.getAllByTestId('explorer-item')).toHaveLength(1));
     expect(screen.getAllByText('budget-notes.pdf').length).toBeGreaterThan(0);
     // Esc clears and the selected item is located again in the full list.
@@ -633,8 +640,7 @@ describe('EXP-07a single-directory filter', () => {
 
   it('scanning shows found-so-far instead of claiming no results', async () => {
     await renderFilter('truncated');
-    press('z');
-    press('z');
+    typeFilter('zz');
     await waitFor(() => expect(screen.getAllByText(/Found 0/).length).toBeGreaterThan(0));
     expect(screen.queryByText('No matching items')).toBeNull();
     vi.restoreAllMocks();
@@ -724,8 +730,7 @@ describe('EXP-06a cache authorization tiers', () => {
     );
     const first = render(element);
     await waitFor(() => expect(screen.getAllByTestId('explorer-item')).toHaveLength(3));
-    const list = screen.getByTestId('explorer-list');
-    for (const key of 'pdf') list.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+    fireEvent.change(screen.getByTestId('explorer-filter-input'), { target: { value: 'pdf' } });
     await waitFor(() => expect(screen.getAllByTestId('explorer-item')).toHaveLength(2));
     first.unmount();
     // Switch back repeatedly: no rescan, filter restored, restore < 50ms.
@@ -746,6 +751,26 @@ describe('EXP-06a cache authorization tiers', () => {
 });
 
 describe('EXP-08a reselection preview', () => {
+  it('EXP-48 drops queued work immediately and isolates a remount of the same view', async () => {
+    const limiter = await import('../components/explorer/previewLimiter');
+    const old = {};
+    const current = {};
+    let release!: () => void;
+    const running = limiter.requestPreviewOpen('dir', () => new Promise<void>(resolve => { release = resolve; }), old);
+    const open = vi.fn(async () => 'unused');
+    const replaced = limiter.requestPreviewOpen('dir', open, old);
+    const queued = limiter.requestPreviewOpen('dir', open, current);
+    limiter.cancelWaitingPreview('dir', old);
+    expect(limiter.previewLimiterStats()).toEqual({ running: 1, waiting: 1 });
+    limiter.cancelWaitingPreview('dir', current);
+    expect(limiter.previewLimiterStats()).toEqual({ running: 1, waiting: 0 });
+    release();
+    await running;
+    await expect(replaced).resolves.toEqual({ status: 'superseded' });
+    await expect(queued).resolves.toEqual({ status: 'superseded' });
+    expect(open).not.toHaveBeenCalled();
+  });
+
   it('limiter: per-view 1+1 replaceable, global 2, formal open drops waiting', async () => {
     const limiter = await import('../components/explorer/previewLimiter');
     const gates: (() => void)[] = [];

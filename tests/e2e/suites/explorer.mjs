@@ -47,12 +47,12 @@ export const explorer = [
       });
       for (const gap of [60, 380]) {
         await ui.click(`find('[data-testid=explorer-grid-item]','Folder')`);
-        await ui.wait(`!id('explorer-preview') && ${grid}.clientWidth>450`);
+        await ui.wait(`text(id('explorer-preview')).includes('Folder') && ${grid}.clientWidth>200`);
         const {name,x,y} = await ui.read(`(() => {
           const g=${grid}.getBoundingClientRect();
-          const e=all('[data-testid=explorer-grid-item]').find(e=>{
-            const r=e.getBoundingClientRect(); return r.top<g.top+30 && r.left+r.width/2 > g.left+g.width*.62;
-          }); const r=e.getBoundingClientRect(); return {name:q('span[title]',e).title,x:r.left+r.width/2,y:r.top+30};
+          const e=all('[data-testid=explorer-grid-item]').filter(e=>{
+            const r=e.getBoundingClientRect(); return r.top<g.top+30 && !e.textContent.includes('Folder');
+          }).at(-1); const r=e.getBoundingClientRect(); return {name:q('span[title]',e).title,x:r.left+r.width/2,y:r.top+30};
         })()`);
         const before = opens();
         await clicksAt({x,y},1,'mousePressed'); await clicksAt({x,y},1,'mouseReleased');
@@ -64,7 +64,9 @@ export const explorer = [
         if (gap === 380) await sleep(180); // release after the 500 ms desktop fallback
         await clicksAt({x,y},2,'mouseReleased');
         await ui.expect('only the intended formal document opens',`tab('${name}')?.ariaSelected==='true' && text(q('main')).includes('CARD-${name.match(/\d+/)[0]}!')`);
-        if (opens() !== before+1) throw Error('Grid double click opened a redundant preview');
+        // The column no longer moves, so a slow second press may follow a normal
+        // preview; a fast one must still open the document only.
+        if (opens() > before + (gap === 60 ? 1 : 2)) throw Error('Grid double click opened a redundant preview');
         await ui.ctrl('w'); await ui.wait(`!tab('${name}')`);
         await ui.click(`tab('grid-click')`); await ui.wait(`visible(${grid})`);
       }
@@ -87,14 +89,22 @@ export const explorer = [
     },
   },
   {
-    name: 'directory-recursive-conditions', checks: ['EXP-17:1','EXP-07:1', 'EXP-27:1'],
+    name: 'directory-recursive-conditions', checks: ['EXP-17:1','EXP-07:1', 'EXP-27:1', 'EXP-37:1', 'EXP-41:1'],
     async run(ui, app) {
       await library(ui, app);
       await ui.hit('explorer-filter-input'); await ui.type('*.txt size:>1b');
       await ui.hit('explorer-recursive-toggle');
       await ui.expect('glob and size match both levels', `all('[data-testid=explorer-search-hit]').length===3 && text(id('explorer-search-results')).includes('buried-note.txt')`);
+      await ui.expect('results have the room of the list', `!id('explorer-list') && id('explorer-search-results').clientHeight > innerHeight * .6`);
+      const status = `text(q('.ov-statusbar',id('explorer-view')))`;
+      await ui.expect('status uses all three hits including the nested file', `${status}.includes('Showing 3 of 3') && ${status}.includes('0 selected')`);
+      await ui.hit('explorer-filter-input');
+      await ui.key('ArrowDown'); await ui.key('ArrowDown');
+      await ui.expect('arrow keys walk the results and preview them', `(() => { const at=all('[data-testid=explorer-search-hit]')[1]; return at.ariaSelected==='true' && text(id('explorer-preview')).includes(q('[title]',at).title); })()`);
+      await ui.expect('status follows the active result', `${status}.includes('1 selected')`);
       await ui.hit('explorer-advanced-filter-btn'); await ui.button('Images'); await ui.key('Escape');
       await ui.expect('type chip restricts the same query', `text(id('explorer-search-results')).includes('Complete') && !id('explorer-search-hit')`);
+      await ui.expect('a changed scope has no previous selection', `${status}.includes('Showing 0 of 0') && ${status}.includes('0 selected')`);
       await ui.hit('explorer-filter-input'); await ui.ctrl('a'); await ui.key('Backspace');
       await ui.expect('type-only search works', `text(id('explorer-search-hit')).includes('tile.png')`);
       await ui.key('Escape');
@@ -115,7 +125,7 @@ export const explorer = [
       if (opens() !== initial) throw Error('Folder entry opened a document');
       const history = app.calls.get('history_get');
       await ui.key('ArrowDown'); await ui.key('ArrowDown');
-      await ui.expect('only settled file is shown', `text(id('explorer-preview')).includes('BODY-3')`);
+      await ui.expect('only settled file is shown', `row('document-2.txt')?.ariaSelected==='true' && text(id('explorer-preview')).includes('BODY-2')`);
       if (opens() !== initial + 1 || app.calls.get('history_get') !== history) throw Error('Unexpected preview work');
       await ui.double(`row('document-4.txt')`);
       await ui.expect('double click opens the chosen document', `tab('document-4.txt')?.ariaSelected==='true' && text(q('main')).includes('BODY-4')`);
@@ -127,8 +137,8 @@ export const explorer = [
     async run(ui, app) {
       await library(ui, app);
       await ui.item('Shelf');
-      await ui.expect('folder uses full list width with one navigation row', `!id('explorer-preview') && !id('explorer-condition-builder') &&
-        id('explorer-list').clientWidth > innerWidth * .75 && q('.ov-explorer-toolbar').clientHeight < 50`);
+      await ui.expect('selecting a folder keeps the preview column and one navigation row', `text(id('explorer-preview')).includes('Shelf') && !id('explorer-condition-builder') &&
+        id('explorer-preview').clientWidth > id('explorer-list').clientWidth && q('.ov-explorer-toolbar').clientHeight < 50`);
       await ui.hit('explorer-advanced-filter-btn');
       await ui.expect('type filters are available on demand', `visible(id('explorer-condition-builder')) && !!btn('Images')`);
       await ui.button('Images'); await ui.key('Escape');
@@ -183,7 +193,7 @@ export const explorer = [
       await ui.ctrl(','); await ui.hit('settings-clear-recent-btn'); await ui.key('Escape');
       await ui.click(`tab('library')`);
       await ui.expect('cleared session returns to a fresh unfiltered directory', `id('explorer-filter-input')?.value==='' && visible(row('chapter10.txt'))`);
-      await ui.click(`tab('chapter2.txt')`); await ui.hit('shell-locate-btn');
+      await ui.click(`tab('chapter2.txt')`); await ui.hit('shell-return-to-source-btn');
       await ui.expect('locate returns to this directory and selects the original file', `row('chapter2.txt')?.ariaSelected==='true' && tab('library')?.ariaSelected==='true'`);
     },
   },
@@ -274,7 +284,7 @@ export const explorer = [
     },
   },
   {
-    name: 'preview-formats', checks: ['EXP-08a:1','EXP-08a:3','EXP-08:1','EXP-22b:2'],
+    name: 'preview-formats', checks: ['EXP-08a:1','EXP-08a:3','EXP-08:1','EXP-22b:2','EXP-38:1'],
     async run(ui, app) {
       await library(ui,app);
       for (const [name, result] of [
@@ -288,6 +298,17 @@ export const explorer = [
         await ui.item(name);
         await ui.expect(`decoded preview: ${name}`, `active()===id('explorer-list') && !tab('${name}') && text(id('explorer-preview')).includes('${name}') && ${result}`, 8500);
         ui.metrics[`preview.${name}`] = Math.round(performance.now()-start);
+        await ui.hit('explorer-advanced-filter-btn');
+        await ui.expect(`filter controls above ${name}`, `(() => {
+          const panel = id('explorer-condition-builder');
+          return visible(panel) && all('button,input,select',panel).every(control => {
+            const r = control.getBoundingClientRect();
+            return control.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+          });
+        })()`);
+        await ui.click(`q('input',id('explorer-condition-builder'))`);
+        await ui.key('Escape');
+        await ui.expect('Escape returns to the filter button', `!id('explorer-condition-builder') && active()===id('explorer-advanced-filter-btn')`);
       }
       await ui.button('Close folder tab'); await ui.restart();
       await ui.expect('no preview persisted across restart', `visible(q('main h1')) && !id('recent-favorite-btn') && !q('[role=tab]')`);
@@ -332,9 +353,9 @@ export const explorer = [
       await key('ArrowDown');
       await expect('ArrowDown settles on the next file', `row('chapter10.txt')?.dataset.focused==='true' && text(id('explorer-preview')).includes('Red pine')`);
       await key(' ');
-      await expect('Space expands preview', `id('explorer-preview')?.clientWidth > innerWidth * 0.5`);
+      await expect('Space expands preview', `id('explorer-preview')?.clientWidth > innerWidth * 0.7`);
       await key('Escape');
-      await expect('Escape restores list', `visible(id('explorer-list')) && id('explorer-preview')?.clientWidth < innerWidth * 0.5`);
+      await expect('Escape restores list', `visible(id('explorer-list')) && id('explorer-preview')?.clientWidth < innerWidth * 0.6`);
       await ui.button('Close folder tab');
       await expect('Home has no preview history', `visible(q('main h1')) && !/chapter(2|10)/.test(text(q('main')))`);
     },
@@ -366,15 +387,11 @@ export const explorer = [
     },
   },
   {
-    name: 'directory-views', checks: ['EXP-11:1','EXP-11:2','EXP-13:1','EXP-13:2','EXP-03:2','EXP-14:1','EXP-14:2'],
+    name: 'directory-views', checks: ['EXP-13:1','EXP-13:2','EXP-03:2','EXP-14:1','EXP-14:2'],
     async run(ui, app) {
       const { hit, expect, click, item, right } = ui;
       await library(ui, app);
-      await hit('explorer-view-columns');
-      await click(`find('[data-testid=explorer-column-item]','Shelf')`);
-      await expect('Miller column shows children alongside parent', `all('[data-testid=explorer-column]').length>=2 && text(id('explorer-columns')).includes('buried-note.txt')`);
-      await click(`find('[data-testid=explorer-column-item]','chapter2.txt')`);
-      await expect('changing the ancestor removes the old column and previews its sibling', `!text(id('explorer-columns')).includes('buried-note.txt') && text(id('explorer-preview')).includes('Blue cedar')`);
+      await expect('the unfinished columns view is not offered', `!id('explorer-view-columns')`);
       await hit('explorer-view-grid');
       await expect('thumbnail decoded by the browser', `all('[data-testid=explorer-thumb]').some(painted)`);
       await click(`find('[data-testid=explorer-grid-item]','tile.png')`);
@@ -468,6 +485,86 @@ export const explorer = [
     },
   },
   {
+    name: 'directory-live-update', checks: ['EXP-35:1'],
+    async run(ui, app) {
+      const dir = await library(ui, app);
+      await ui.item('chapter2.txt');
+      await ui.expect('preview is ready', `text(id('explorer-preview')).includes('Blue cedar')`);
+      await writeFile(join(dir, 'arrived.txt'), 'HELLO');
+      await ui.expect('a new file appears with no click or focus change', `!!row('arrived.txt') && row('chapter2.txt')?.ariaSelected==='true' && text(id('explorer-auto-refresh')).includes('Updated')`);
+      await writeFile(join(dir, 'chapter2.txt'), 'SECOND-PAGE\nGreen maple and more');
+      await ui.expect('the previewed file follows its content', `text(id('explorer-preview')).includes('Green maple')`, 8000);
+      await rename(join(dir, 'arrived.txt'), join(dir, 'renamed.txt'));
+      await ui.expect('a rename is shown', `!!row('renamed.txt') && !row('arrived.txt')`);
+      await ui.hit('explorer-auto-refresh');
+      await writeFile(join(dir, 'silent.txt'), 'X');
+      await sleep(900);
+      await ui.expect('switched off it stays still', `!row('silent.txt') && text(id('explorer-auto-refresh')).includes('off')`);
+      await ui.hit('explorer-refresh-now');
+      await ui.expect('refresh still works by hand', `!!row('silent.txt')`);
+    },
+  },
+  {
+    name: 'directory-moving-around', checks: ['EXP-36:1','EXP-36:2','EXP-44:1'],
+    async run(ui, app) {
+      const dir = await library(ui, app);
+      await ui.click(`id('explorer-list')`);
+      await ui.key('c');
+      await ui.expect('typing selects a name and filters nothing', `row('chapter2.txt')?.ariaSelected==='true' && !id('explorer-filter-input').value && !!row('Shelf')`);
+      await ui.key('c');
+      await ui.expect('the same letter goes on to the next one', `row('chapter10.txt')?.ariaSelected==='true'`);
+      await ui.hit('explorer-filter-input'); await ui.type('*.txt');
+      await ui.expect('only matching files remain', `!!row('chapter2.txt') && !row('Shelf')`);
+      await ui.item('chapter10.txt');
+      for (const key of 'chapter2') await ui.key(key);
+      await ui.expect('typing follows the last prefix inside the filtered list',
+        `row('chapter2.txt')?.ariaSelected==='true' && !!row('chapter10.txt') && id('explorer-filter-input').value==='*.txt'`);
+      await ui.key('Escape');
+      await ui.expect('clearing the filter brings folders back', `!!row('Shelf')`);
+      await ui.click(`q('button',find('.group\\\\/crumb','library'))`);
+      await ui.double(`row('Shelf')`);
+      await ui.wait(`!!row('buried-note.txt')`);
+      app.paste(new URL('chapter2.txt', app.fixture('library/')).href);
+      await ui.hit('explorer-paste-path');
+      await ui.expect('a pasted file path opens its folder at that file', `row('chapter2.txt')?.ariaSelected==='true' && tab('library')?.ariaSelected==='true'`);
+      const width = await ui.read(`q('.ov-explorer-row .ov-col-size').clientWidth`);
+      await ui.click(`id('explorer-resize-size')`);
+      const grip = await ui.read(`(() => { const r=id('explorer-resize-size').getBoundingClientRect(); return {x:r.left+r.width/2,y:r.top+r.height/2}; })()`);
+      const mouse = (type, x) => app.send('Input.dispatchMouseEvent', { type, x, y: grip.y, button: 'left', clickCount: 1 });
+      await mouse('mousePressed', grip.x); await mouse('mouseMoved', grip.x - 24); await mouse('mouseReleased', grip.x - 24);
+      await ui.expect('header and rows widen together', `q('.ov-explorer-row .ov-col-size').clientWidth > ${width} && q('.ov-explorer-header .ov-col-size').clientWidth === q('.ov-explorer-row .ov-col-size').clientWidth`);
+      await rename(join(dir, 'Shelf'), join(dir, 'Shelf2'));
+      await ui.expect('live update still works after navigation', `!!row('Shelf2')`);
+    },
+  },
+  {
+    name: 'directory-tab-return', checks: ['EXP-32:1','EXP-34:1'],
+    async run(ui, app) {
+      const dir = await library(ui, app);
+      await writeFile(join(dir, 'guide.md'), '# Guide\n\n[to chapter](chapter2.txt)\n');
+      await ui.key('F5'); await ui.wait(`!!row('guide.md')`);
+      // The menu must really be on screen: the strip used to clip it.
+      await ui.right(`tab('library')`);
+      await ui.expect('folder tab menu is painted below the strip', `(() => {
+        const r=id('directory-tab-menu-pin')?.getBoundingClientRect();
+        return r && id('directory-tab-menu-pin').contains(document.elementFromPoint(r.left+r.width/2, r.top+r.height/2));})()`);
+      await ui.key('Escape');
+      await ui.item('guide.md');
+      await ui.expect('markdown preview has its link', `!!find('a','to chapter',id('explorer-preview')) || text(id('explorer-preview')).includes('to chapter')`);
+      await ui.right(`find('a','to chapter')`);
+      await ui.expect('preview has the document menu', `visible(id('file-context-menu')) && visible(id('ctx-viewer-preview-open')) && visible(id('ctx-open-default-app-btn'))`);
+      await ui.key('Escape');
+      await ui.click(`find('a','to chapter')`);
+      await ui.expect('link stays in the pane', `text(id('explorer-preview')).includes('Blue cedar') && !tab('chapter2.txt')`);
+      await ui.hit('explorer-preview-back');
+      await ui.expect('back shows the first file', `text(id('explorer-preview')).includes('to chapter')`);
+      await ui.double(`row('chapter10.txt')`);
+      await ui.expect('file sits right after its folder', `all('[role=tab]')[1]===tab('chapter10.txt') && visible(id('shell-return-to-source-btn'))`);
+      await ui.ctrl('w');
+      await ui.expect('closing it returns to the folder and row', `tab('library')?.ariaSelected==='true' && row('chapter10.txt')?.ariaSelected==='true'`);
+    },
+  },
+  {
     name: 'directory-shell-commands', checks: ['EXP-02:1','EXP-05:1','EXP-19:1','EXP-23:2'],
     async run(ui, app) {
       const folder = await library(ui, app);
@@ -543,7 +640,7 @@ export const explorer = [
   },
   {
     name: 'directory-windowing', checks: ['EXP-02:3','EXP-03:1','EXP-18:1','EXP-22b:2','EXP-23:1',
-      ...(Number(process.env.OV_E2E_ROWS) >= 10000 ? ['EXP-25:1','EXP-26:1'] : [])],
+      ...(Number(process.env.OV_E2E_ROWS) >= 10000 ? ['EXP-25:1','EXP-26:1','EXP-44:3'] : [])],
     async run({ folder, expect, key, item, double, metrics, read }, app) {
       // The default is intentionally a small multi-window smoke, not the 100k hardware benchmark.
       const count = Number(process.env.OV_E2E_ROWS ?? 450);
@@ -568,7 +665,7 @@ export const explorer = [
       })()`;
       await expect('arrows keep the selected row inside the viewport', fullyVisible('sample-6.txt'));
       await key(' ');
-      await expect('Space expands without scrolling the list', `id('explorer-preview')?.clientWidth > innerWidth * 0.5`);
+      await expect('Space expands without scrolling the list', `id('explorer-preview')?.clientWidth > innerWidth * 0.7`);
       await key('Escape');
       await expect('Escape returns at the same visible row', fullyVisible('sample-6.txt'));
       if (count >= 10000) {
@@ -590,10 +687,22 @@ export const explorer = [
         await scrollTo(0);
         await expect('scroll back retains selection and preview', `${fullyVisible('sample-6.txt')} && text(id('explorer-preview')).includes('ROW 6!')`);
         if (opens !== app.calls.get('doc_open') || scans !== app.calls.get('explorer_snapshot_open')) throw Error('Scrolling reopened the preview or directory');
+        for (const letter of 'sample-999') await key(letter);
+        await expect('prefix jumps across windows', fullyVisible('sample-999.txt'));
+        await item('sample-999.txt');
+        await key('s');
+        await expect('cycling can pass the thousandth match', fullyVisible('sample-1000.txt'));
+        if (scans !== app.calls.get('explorer_snapshot_open')) throw Error('Type-ahead rescanned the folder');
       }
       await key('End');
       await expect('End loads the actual last window', `row('${last}')?.dataset.focused==='true' && !row('sample-0.txt')`);
       await expect('last row is selected and fully visible', fullyVisible(last));
+      if (count >= 10000) {
+        await key('s');
+        await expect('the last match wraps to the first', fullyVisible('sample-0.txt'));
+        await key('End');
+        await expect('End still reaches the same last row', fullyVisible(last));
+      }
       await double(`row('${last}')`);
       await expect('last row opens its own body', `text(id('log-line-0')).includes('ROW ${count-1}!')`);
     },
@@ -605,7 +714,7 @@ export const explorer = [
       await ui.right(`row('chapter2.txt')`);
       await ui.wait(`!!id('explorer-context-menu')?.contains(active())`);
       await ui.key('ArrowDown'); await ui.key('x');
-      await ui.expect('menu owns navigation and typing', `active()===id('explorer-context-reveal') && row('chapter2.txt')?.ariaSelected==='true' && !id('explorer-filter-input').value`);
+      await ui.expect('menu owns navigation and typing', `active()===id('explorer-context-open_default') && row('chapter2.txt')?.ariaSelected==='true' && !id('explorer-filter-input').value`);
       await ui.key('Escape');
       await ui.expect('menu returns focus to list', `active()===id('explorer-list')`);
       await ui.ctrl('a');
@@ -629,7 +738,9 @@ export const explorer = [
       await hit('explorer-show-hidden');
       await button('Compact view'); await key('Escape');
       await expect('actual rows shrink', `row('chapter2.txt')?.clientHeight < ${height}`);
+      await expect('filter rows are ready for navigation', `!!row('Shelf')?.closest('.ov-explorer-results:not([aria-busy="true"])')`);
       await double(`row('Shelf')`);
+      await expect('double click enters the child directory', `!!row('buried-note.txt')`);
       await expect('unrelated folder retains its original density', `row('buried-note.txt')?.clientHeight === ${height}`);
       await key('ArrowLeft', 1);
       await expect('return restores compact rows', `row('chapter2.txt')?.clientHeight < ${height}`);

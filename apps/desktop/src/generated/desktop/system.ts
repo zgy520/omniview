@@ -10,6 +10,10 @@ export type RevealInFileManagerArgs = { uri: string, };
 
 export type ExplorerCopySystemPathArgs = { uri: string, };
 
+export type ExplorerWatchDirectoryArgs = { watchId: string, uri: string, };
+
+export type ExplorerUnwatchDirectoryArgs = { watchId: string, };
+
 export type OpenWithDefaultAppArgs = { uri: string, };
 
 export type WindowSetAlwaysOnTopArgs = { enabled: boolean, };
@@ -51,6 +55,9 @@ export type DesktopSystemCommandMap = {
   "open_external_url": { request: OpenExternalUrlArgs; response: null };
   "reveal_in_file_manager": { request: RevealInFileManagerArgs; response: null };
   "explorer_copy_system_path": { request: ExplorerCopySystemPathArgs; response: null };
+  "explorer_watch_directory": { request: ExplorerWatchDirectoryArgs; response: boolean };
+  "explorer_unwatch_directory": { request: ExplorerUnwatchDirectoryArgs; response: null };
+  "explorer_pasted_location": { request: undefined; response: string | null };
   "open_with_default_app": { request: OpenWithDefaultAppArgs; response: null };
   "window_minimize": { request: undefined; response: null };
   "window_toggle_maximize": { request: undefined; response: boolean };
@@ -80,6 +87,9 @@ export const DESKTOP_SYSTEM_COMMANDS = {
   openExternalUrl: "open_external_url",
   revealInFileManager: "reveal_in_file_manager",
   explorerCopySystemPath: "explorer_copy_system_path",
+  explorerWatchDirectory: "explorer_watch_directory",
+  explorerUnwatchDirectory: "explorer_unwatch_directory",
+  explorerPastedLocation: "explorer_pasted_location",
   openWithDefaultApp: "open_with_default_app",
   windowMinimize: "window_minimize",
   windowToggleMaximize: "window_toggle_maximize",
@@ -105,6 +115,7 @@ export const DESKTOP_EVENTS = {
   engineEvent: "omniview://engine-event",
   openExternalUri: "omniview://open-external-uri",
   explorerPreviewUri: "omniview://explorer-preview-uri",
+  directoryChanged: "omniview://directory-changed",
   dragState: "omniview://drag-state",
   closeRequested: "omniview://close-requested",
   quitRequested: "omniview://quit-requested",
@@ -115,6 +126,7 @@ export type DesktopEventPayloadMap = {
   "omniview://engine-event": EngineEvent;
   "omniview://open-external-uri": string;
   "omniview://explorer-preview-uri": string;
+  "omniview://directory-changed": string;
   "omniview://drag-state": boolean;
   "omniview://close-requested": null;
   "omniview://quit-requested": null;

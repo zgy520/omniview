@@ -1,4 +1,4 @@
-import type { RefObject } from 'react';
+import { useEffect, useState, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ExplorerSnapshotMeta } from '../../generated/core';
 import {
@@ -8,6 +8,7 @@ import {
   IconChevronDown,
   IconChevronRight,
   IconClose,
+  IconCopy,
   IconEye,
   IconEyeOff,
   IconFolderFilled,
@@ -63,7 +64,8 @@ export interface ExplorerToolbarProps {
   onToggleViewOptions: () => void;
   viewMode: 'list' | 'columns' | 'grid';
   onSelectList: () => void;
-  onSelectColumns: () => void;
+  /** Absent while the columns view is withheld. */
+  onSelectColumns?: () => void;
   onSelectGrid: () => void;
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
@@ -81,6 +83,7 @@ export interface ExplorerToolbarProps {
   onAddressChange: (value: string) => void;
   onAddressSubmit: () => void;
   onAddressClose: () => void;
+  onPastePath: () => void;
 }
 
 export function ExplorerToolbar({
@@ -124,8 +127,11 @@ export function ExplorerToolbar({
   onAddressChange,
   onAddressSubmit,
   onAddressClose,
+  onPastePath,
 }: ExplorerToolbarProps) {
   const { t } = useTranslation('common');
+  const [picked, setPicked] = useState(-1);
+  useEffect(() => setPicked(-1), [addressSuggestions]);
 
   return (
     <>
@@ -193,9 +199,23 @@ export function ExplorerToolbar({
               aria-label={t('explorer.address')}
               aria-invalid={addressInvalid || undefined}
               onChange={(e) => onAddressChange(e.target.value)}
+              onPaste={(e) => {
+                // A system path is resolved by the shell and never kept in the page.
+                if (!/^\s*"?([a-z]:[\\/]|\\\\|file:)/i.test(e.clipboardData.getData('text'))) return;
+                e.preventDefault();
+                onPastePath();
+              }}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') onAddressSubmit();
-                else if (e.key === 'Escape') onAddressClose();
+                const count = addressSuggestions.length;
+                if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && count > 0) {
+                  e.preventDefault();
+                  setPicked((at) => (e.key === 'ArrowDown' ? (at + 1) % count : (at <= 0 ? count : at) - 1));
+                } else if (e.key === 'Enter') {
+                  const suggestion = addressSuggestions[picked];
+                  if (!suggestion) { onAddressSubmit(); return; }
+                  onAddressClose();
+                  onNavigate(suggestion.uri);
+                } else if (e.key === 'Escape') onAddressClose();
               }}
               className="min-w-0 flex-1 bg-transparent text-xs text-[var(--ov-fg)] outline-none placeholder:text-[var(--ov-muted)]"
             />
@@ -285,6 +305,16 @@ export function ExplorerToolbar({
           </button>
           <button
             type="button"
+            data-testid="explorer-paste-path"
+            aria-label={t('explorer.paste_path')}
+            title={t('explorer.paste_path')}
+            onClick={onPastePath}
+            className="ov-btn-ghost h-5 w-5 px-0 text-[var(--ov-muted)]"
+          >
+            <IconCopy size={12} />
+          </button>
+          <button
+            type="button"
             aria-label={t('explorer.refresh')}
             title={t('explorer.refresh')}
             onClick={onRefresh}
@@ -330,18 +360,18 @@ export function ExplorerToolbar({
             className="ov-popover absolute start-0 top-[calc(100%+4px)] z-40 flex max-h-60 w-64 flex-col overflow-y-auto rounded-lg p-1 text-xs"
             onPointerDown={(e) => e.stopPropagation()}
           >
-            {addressSuggestions.map((item) => (
+            {addressSuggestions.map((item, index) => (
               <button
                 key={item.uri}
                 type="button"
                 role="option"
-                aria-selected="false"
+                aria-selected={index === picked}
                 title={item.name}
                 onClick={() => {
                   onAddressClose();
                   onNavigate(item.uri);
                 }}
-                className="ov-menu-item min-w-0"
+                className={`ov-menu-item min-w-0 ${index === picked ? 'ov-menu-item-active' : ''}`}
               >
                 <IconFolderFilled size={13} className="text-[var(--ov-syn-number)]" />
                 <span className="min-w-0 truncate">{item.name}</span>
@@ -375,7 +405,7 @@ export function ExplorerToolbar({
           >
             <IconViewGrid size={13} />
           </button>
-          <button
+          {onSelectColumns && <button
             type="button"
             aria-pressed={viewMode === 'columns'}
             aria-label={t('explorer.view_columns')}
@@ -385,7 +415,7 @@ export function ExplorerToolbar({
             className={`ov-seg-item px-2 ${viewMode === 'columns' ? 'ov-seg-item-active' : ''}`}
           >
             <IconViewColumns size={13} />
-          </button>
+          </button>}
         </div>
 
         <span className="ov-divider" aria-hidden="true" />

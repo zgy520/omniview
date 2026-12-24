@@ -529,6 +529,16 @@ impl StoragePort for InMemoryStorage {
         Err(AppError::internal("unsupported_test_operation"))
     }
 
+    fn apply_bookmark_intent(
+        &self,
+        _: &str,
+        _: &str,
+        _: &omniview_core::BookmarkIntent,
+        _: &str,
+    ) -> Result<omniview_core::BookmarkOutcome, AppError> {
+        Err(AppError::internal("unsupported_test_operation"))
+    }
+
     fn list_bookmarks(
         &self,
         file_id: &str,

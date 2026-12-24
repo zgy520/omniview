@@ -6,6 +6,7 @@ import type {
 import type { ExplorerDensity } from './ExplorerView';
 import type { NavHistory } from './navHistory';
 import type { SelectionModel } from './selection';
+import type { ExplorerTreeState } from './useExplorerTree';
 
 /**
  * Single-directory session cache (EXP-06a, design §4.2). Switching away
@@ -118,6 +119,7 @@ export interface ExplorerTabScene {
   previewWidthPct: number;
   zoom: number;
   collapsedSections: ReadonlySet<string>;
+  tree: ExplorerTreeState;
 }
 
 const tabScenes = new Map<string, { scene?: ExplorerTabScene }>();

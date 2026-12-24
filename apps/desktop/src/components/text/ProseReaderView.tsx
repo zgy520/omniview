@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useStructuredSurface } from './structuredBookmarks';
 import { registerDocumentKeyHandler } from '../../utils/shortcut';
 import { parseProseDocument } from './utils/proseChapters';
 import { advancePastZeroLengthMatch, compileUserRegex } from '../../utils/userRegex';
@@ -134,6 +135,18 @@ export function ProseReaderView({
     if (rawText === null) return null;
     return parseProseDocument(rawText);
   }, [rawText]);
+
+  useStructuredSurface(!tooLarge && !loading && !!model, ({line}) => {
+    const blocks = model?.blocks;
+    if (!blocks) return false;
+    let lo = 0, hi = blocks.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (blocks[mid].lineNumber <= line) lo = mid + 1; else hi = mid;
+    }
+    const block = blocks[lo - 1];
+    return block && line <= block.endLine ? block.lineNumber : false;
+  }, {root:scrollRef});
 
   const searchRegex = useMemo(
     () => buildProseSearchRegex(searchQuery, caseSensitive, useRegex),
@@ -275,6 +288,7 @@ export function ProseReaderView({
                     else chapterRefs.current.delete(block.id);
                   }}
                   data-testid={`prose-chapter-${block.id}`}
+                  data-bm-line={block.lineNumber}
                   onDoubleClick={() => onJumpToSourceLine(block.lineNumber)}
                   className="mb-4 mt-8 border-b border-[var(--ov-border-subtle)] pb-2 text-[1.25em] font-semibold tracking-tight text-[var(--ov-fg)] first:mt-0"
                 >
@@ -283,6 +297,7 @@ export function ProseReaderView({
               ) : (
                 <p
                   key={block.id}
+                  data-bm-line={block.lineNumber}
                   onDoubleClick={() => onJumpToSourceLine(block.lineNumber)}
                   className="mb-4 whitespace-pre-wrap break-words"
                 >

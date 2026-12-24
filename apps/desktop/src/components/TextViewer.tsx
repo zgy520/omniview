@@ -56,6 +56,7 @@ import { CsvTableView } from './text/CsvTableView';
 import { TextDiffPicker, TextDiffView, type DiffTarget } from './text/TextDiffView';
 import { subscribeTextDiff, takeTextDiff } from './explorer/compare';
 import { useCsvWindow } from './text/useCsvWindow';
+import { useMarkdownSourceSelection } from './text/useMarkdownSourceSelection';
 import { DocumentPropertiesModal } from './DocumentPropertiesModal';
 import { ExportExcerptDialog } from './text/ExportExcerptDialog';
 import { TextPrintModal } from './text/TextPrintModal';
@@ -72,10 +73,11 @@ import { TextLineViewport } from './text/TextLineViewport';
 import { isRichTextViewMode, TextRichViewStage } from './text/TextRichViewStage';
 import { TextSearchFilterBar } from './text/TextSearchFilterBar';
 import { TextViewerControls, type TextViewerControlsProps } from './text/TextViewerControls';
-import {
-  useTextBookmarksExport,
-  type TextBookmarksActions,
-} from './text/useTextBookmarksExport';
+import { useTextBookmarksExport } from './text/useTextBookmarksExport';
+import { StructuredBookmarks } from './text/structuredBookmarks';
+import { bookmarkCommands, bookmarkShortcut } from '../viewers/bookmarkCapability';
+import { useViewerHostMode } from '../viewers/ViewerHostModeContext';
+import { subscribeViewerEvents } from '../services/viewerEvents';
 import { useTextRichViews } from './text/useTextRichViews';
 import {
   useTextSearchFilter,
@@ -130,7 +132,10 @@ export function TextViewer({
 }: TextViewerProps) {
   const { t, i18n } = useTranslation('common');
   const tocSide = useAppStore((s) => s.tocSide);
-  const identityRevision = useAppStore((s) => s.identityRevisions[tab.doc_id] ?? 0);
+  const fileId = useAppStore(s => s.tabs.find(d => d.doc_id === tab.doc_id)?.file_id ?? tab.file_id);
+  const verified = useAppStore(s => s.tabs.find(d => d.doc_id === tab.doc_id)?.identity_verified ?? tab.identity_verified);
+  const viewId = useAppStore(s => s.viewBindings[tab.doc_id]?.viewId ?? `document:${tab.doc_id}`);
+  const hostMode = useViewerHostMode();
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const initializedRef = useRef<boolean>(false);
   const viewportSeqRef = useRef<number>(0);
@@ -143,6 +148,7 @@ export function TextViewer({
   const sourceWindowCacheRef = useRef<WindowCache | null>(null);
   if (!sourceWindowCacheRef.current) sourceWindowCacheRef.current = new WindowCache();
   const sourceWindowEpochRef = useRef<string>('');
+  const bookmarkProjectionRef = useRef('');
   const lastViewportStartRef = useRef<number>(0);
   const visibleRowsRef = useRef<number>(DEFAULT_VISIBLE_ROWS);
   const fetchRowsRef = useRef<number>(DEFAULT_VISIBLE_ROWS + OVERSCAN_ROWS);
@@ -223,8 +229,6 @@ export function TextViewer({
     docId: number; encoding: string; delimiter: CsvDelimiter;
   } | null>(null);
   const encodingRevision = useRef(0);
-  const bookmarkRequest = useRef(0);
-  const bookmarkInitial = useRef<{ open?: boolean } | null>(null);
   const compressed = tab.metadata.mime_or_ext.toLowerCase() === 'gz';
   const innerName = compressed ? tab.metadata.title.replace(/\.gz$/i, '') : tab.metadata.title;
   const textExt = compressed ? /\.([^.]+)$/.exec(innerName)?.[1] ?? 'txt' : tab.metadata.mime_or_ext;
@@ -270,6 +274,11 @@ export function TextViewer({
     return DEFAULT_FONT_SIZE;
   }, [progress]);
   const [viewMode, setViewMode] = useState<TextViewMode>(savedView?.viewMode ?? 'source');
+  const focusSourceOnSwitch = useRef(false);
+  useLayoutEffect(() => {
+    if (viewMode === 'source' && focusSourceOnSwitch.current) scrollRef.current?.focus({ preventScroll: true });
+    focusSourceOnSwitch.current = false;
+  }, [viewMode]);
   const [selectedWord, setSelectedWord] = useState<string>('');
   const pendingWordSelection = useRef<SourceSelection | null>(null);
   useLayoutEffect(() => {
@@ -302,6 +311,7 @@ export function TextViewer({
         nextColStart: number;
         capped?: boolean;
         clippedStart?: boolean;
+        byteOffset?: number;
         highlightRange?: [number, number] | null;
         fromSearchReveal?: boolean;
       }
@@ -422,6 +432,7 @@ export function TextViewer({
   // refetches when the requested rows are not actually cached.
   sourceWindowEpochRef.current =
     `${tab.doc_id}|${info?.encoding ?? ''}|${searchFilter.drawerCacheEpoch}`;
+  bookmarkProjectionRef.current = JSON.stringify([info?.encoding, searchFilter.drawerCacheEpoch, info?.file_size, richViews.markdownRevision]);
 
   // External reload may shrink the file: clamp restored line coordinates
   // once indexing is complete instead of showing an empty viewport past EOF.
@@ -444,7 +455,8 @@ export function TextViewer({
   const csv = useCsvWindow(tab.doc_id, recordView && !!currentPrefix, info?.encoding, csvDelimiter,
     startLine, Math.min(128, Math.max(20, Math.ceil(viewportHeight / lineHeight)) + OVERSCAN_ROWS),
     `${info?.file_size}:${searchFilter.drawerCacheEpoch}`,
-    { locale: i18n.language, onSortedToTop: () => { needsScrollSyncRef.current = true; } });
+    { locale: i18n.language, onSortedToTop: () => { needsScrollSyncRef.current = true; },
+      onBookmarkLocated: () => { needsScrollSyncRef.current = true; } });
   const csvTop = csv.page?.rows[0];
   const activeRowCount = recordView ? csv.page?.matched_records ?? 0 : searchFilter.isFilterActive
     ? (searchFilter.filterSummary?.matched_lines ?? 0)
@@ -616,28 +628,33 @@ export function TextViewer({
     if (!restoreRoundTrip('window')) searchFilter.applyLogWindow(null);
   }
 
-  const bookmarkActionsRef = useRef<TextBookmarksActions>({
-    clearFilterViewState: () => {},
-    jumpToLine: () => {},
-  });
+  const mdBookmarkLineRef = useRef<(() => number | null) | null>(null);
   const bookmarkSuite = useTextBookmarksExport({
+    encoding: info?.encoding ?? '', totalLines: info?.indexing_complete ? totalLines : 0, fileSize: info?.file_size ?? 0,
+    onStructuredJump: line => {
+      progress.accept();
+      pendingRestoreLineRef.current = null;
+      if (!recordView) setStartLine(line);
+    },
+    viewId, fileId, verified, persistent: !!info && hostMode !== 'preview' && !fileId.startsWith('mem-') && !tab.uri.startsWith('memory:'),
+    ready: !!info && !switchingEncoding && !diffTarget && (viewMode !== 'markdown' || !!richViews.markdownHtml),
+    sourceSlice: () => {
+      const rows = searchFilter.isFilterActive ? searchFilter.filteredLines : lines;
+      return rows.find(l => l.line_number === focusedLine?.line_number) ?? rows[0];
+    },
     docId: tab.doc_id,
-    contentEpochRef: sourceWindowEpochRef,
+    contentEpochRef: bookmarkProjectionRef,
     filterRequestRef: searchFilter.activeFilterIdRef,
     filterSnapshot: searchFilter.exportFilterSnapshot,
     title: tab.metadata.title,
     activeDocIdRef,
-    isFilterActive: searchFilter.isFilterActive,
-    lines,
-    filteredLines: searchFilter.filteredLines,
-    focusedLine,
-    startLine,
     viewMode,
-    needsScrollSyncRef,
+    markdownRevision: richViews.markdownRevision,
+    currentBookmarkLine: () => viewMode === 'markdown'
+      ? mdBookmarkLineRef.current?.() ?? (richViews.readerProbeRef.current?.() ?? richViews.mdReaderAnchorRef.current)?.topLine ?? startLine
+      : focusedLine?.line_number ?? startLine,
+    jumpToBookmark,
     setFocusedLine,
-    setSearchMode: searchFilter.setSearchMode,
-    setViewMode,
-    actionsRef: bookmarkActionsRef,
     t,
   });
 
@@ -1075,15 +1092,22 @@ export function TextViewer({
     loadViewport: recordView ? async () => {} : loadViewport,
     loadFilteredViewport: recordView ? async () => {} : searchFilter.loadFilteredViewport,
   };
-  bookmarkActionsRef.current = {
-    // LOG-21: stepping to a bookmark clears the filter; save it first so
-    // the return-to-filter entry can restore it.
-    clearFilterViewState: () => {
-      captureBookmarkRoundTrip();
-      searchFilter.clearFilterViewState();
-    },
-    jumpToLine,
-  };
+  function jumpToBookmark(line: number) {
+    if (viewMode === 'markdown') {
+      progress.accept();
+      setStartLine(line);
+      richViews.enterReaderAt({ kind: 'line', line });
+      return;
+    }
+    captureBookmarkRoundTrip();
+    searchFilter.clearFilterViewState();
+    searchFilter.setSearchMode('find');
+    needsScrollSyncRef.current = true;
+    setViewMode('source');
+    pendingRevealRef.current = { lineNumber: line };
+    setFocusedLine({ line_number: line, byte_offset: 0, text: '', truncated: false, total_line_bytes: 0 });
+    jumpToLine(line);
+  }
 
   // Only the decoded prefix determines the dialect, never a filtered or scrolled window.
   async function loadCsvPrefix(docInfo: TextDocumentInfo, revision: number, viewport: TextLineSlice[] = []) {
@@ -1199,7 +1223,6 @@ export function TextViewer({
     setExpandedStackHeads(new Set(restoredExpandedHeads));
     timeline.resetTimelineForDocSwitch(restoredHistogramOpen, restoredZoomStack, restoredTimeRange);
     bookmarkSuite.resetBookmarksForDocSwitch(restoredBookmarksOpenPref);
-    bookmarkInitial.current = { open: restoredBookmarksOpenPref };
     setFocusedLine(null);
     setToolsMenuOpen(false);
 
@@ -1379,28 +1402,7 @@ export function TextViewer({
     };
   }, [tab.doc_id]);
 
-  // Bookmark loading is independent of viewport initialization. A slow first viewport
-  // must never reapply an earlier list after an identity or encoding refresh.
-  const hydrateBookmarks = bookmarkSuite.hydrateBookmarks;
-  const loadBookmarks = useCallback(() => {
-    const docId = tab.doc_id;
-    // An encoding change may have awaited IPC across an identity change.
-    if ((useAppStore.getState().identityRevisions[docId] ?? 0) !== identityRevision) return;
-    const seq = ++bookmarkRequest.current;
-    void engineClient.docListBookmarks(docId).then(items => {
-      if (seq !== bookmarkRequest.current || activeDocIdRef.current !== docId ||
-          (useAppStore.getState().identityRevisions[docId] ?? 0) !== identityRevision) return;
-      const initial = bookmarkInitial.current;
-      bookmarkInitial.current = null;
-      hydrateBookmarks(items, initial?.open, !initial);
-    }).catch(() => {});
-  }, [tab.doc_id, identityRevision, hydrateBookmarks]);
-
-  useEffect(() => {
-    if (identityRevision > 0) hydrateBookmarks([], undefined, true);
-    loadBookmarks();
-    return () => { bookmarkRequest.current++; };
-  }, [loadBookmarks, identityRevision, hydrateBookmarks]);
+  const loadBookmarks = bookmarkSuite.loadBookmarks;
 
   const persistCurrentState = useCallback(async () => {
     if (!initializedRef.current) return;
@@ -1463,7 +1465,7 @@ export function TextViewer({
       snapshot.fontSize / DEFAULT_FONT_SIZE,
     );
     let anchorLine = snapshot.firstLine;
-    if ((snapshot.viewMode === 'markdown' || snapshot.viewMode === 'source') &&
+    if (snapshot.viewMode !== 'csv_table' &&
         anchorLine?.line_number !== sharedStartLine && action) {
       // The source viewport does not follow the reader; look up the exact byte offset instead.
       const [exact] = await engineClient
@@ -1580,11 +1582,7 @@ export function TextViewer({
 
   // Listen to background sparse index completion and streaming search hits
   useEffect(() => {
-    let disposed = false;
-    let unlisten: (() => void) | undefined;
-    void engineClient
-      .onEngineEvent((evt) => {
-        if (disposed) return;
+    const subscription = subscribeViewerEvents((evt) => {
         if (
           evt.event === 'viewer_event' &&
           evt.viewer_kind === 'text' &&
@@ -1615,19 +1613,8 @@ export function TextViewer({
         } else if (evt.event === 'search_hit_batch' && evt.doc_id === tab.doc_id) {
           searchFilter.enqueueSearchHitBatch(evt.request_id, evt.anchors);
         }
-      })
-      .then((fn) => {
-        if (disposed) {
-          fn();
-        } else {
-          unlisten = fn;
-        }
-      })
-      .catch(() => {});
-    return () => {
-      disposed = true;
-      if (unlisten) unlisten();
-    };
+    });
+    return subscription.dispose;
   }, [tab.doc_id, searchFilter.enqueueSearchHitBatch, searchFilter.handleSearchCompleted]);
 
   // Fallback polling while large-file background indexing is running in case completion event raced
@@ -1756,6 +1743,10 @@ export function TextViewer({
     },
     [recordView, csv.setStart, searchFilter.setFilterStartIndex, tail.setTailPaused, progress, applyProgramScrollTop],
   );
+
+  const sourceCopyFailed = useMarkdownSourceSelection(scrollRef, tab.doc_id, info,
+    viewMode === 'source' && info?.is_markdown && !diffTarget && !searchFilter.isFilterActive && !switchingEncoding
+      ? `${sourceWindowEpochRef.current}|${info.file_size}` : null, scrollByLines);
 
   // Intercept vertical mouse wheel to scroll a predictable fixed number of lines regardless of file compression ratio.
   useEffect(() => {
@@ -2022,17 +2013,17 @@ export function TextViewer({
         setGotoOpen((open) => !open);
         return true;
       }
-      if (e.key === 'F2') {
+      const bookmarkAction = bookmarkShortcut(e, ctx.mod);
+      if (bookmarkAction) {
+        if (!bookmarkSuite.available || ctx.isEditable) return false;
         e.preventDefault();
-        if (e.shiftKey) {
-          bookmarkSuite.handleStepBookmark(ctx.mod ? -1 : 1);
+        if (bookmarkAction !== 'toggle') {
+          bookmarkSuite.handleStepBookmark(bookmarkAction === 'previous' ? -1 : 1);
+        } else if (viewMode !== 'source') {
+          bookmarkSuite.handleToggleBookmark();
         } else {
           const activeLines = searchFilter.isFilterActive ? searchFilter.filteredLines : lines;
-          const visibleFocused =
-            focusedLine &&
-            activeLines.some((item) => item.line_number === focusedLine.line_number)
-              ? focusedLine
-              : null;
+          const visibleFocused = activeLines.find((item) => item.line_number === focusedLine?.line_number);
           const target = visibleFocused ?? activeLines[0] ?? null;
           if (target) {
             bookmarkSuite.handleToggleBookmark(target);
@@ -2140,7 +2131,9 @@ export function TextViewer({
     searchFilter.filteredLines,
     contextMenu,
     bookmarkSuite.exportOpen,
+    bookmarkSuite.available,
     bookmarkSuite.bookmarks,
+    startLine,
     gotoOpen,
     focusedLine,
     lines,
@@ -2307,6 +2300,7 @@ export function TextViewer({
             truncated: slice.truncated,
             nextColStart: Array.from(slice.text).length,
             clippedStart: Boolean(slice.clipped_start),
+            byteOffset: slice.byte_offset,
             highlightRange: slice.highlight_range ?? null,
             fromSearchReveal: true,
           };
@@ -2466,6 +2460,7 @@ export function TextViewer({
 
   const handleSwitchToSource = useCallback(() => {
     progress.accept();
+    focusSourceOnSwitch.current = true;
     // Leaving the rendered Markdown view keeps its exact spot as the source position.
     richViews.syncPositionFromReader();
     needsScrollSyncRef.current = true;
@@ -2497,12 +2492,6 @@ export function TextViewer({
   );
 
   // Stable row callbacks so memoized log rows survive scroll re-renders.
-  const bookmarkToggleRef = useRef(bookmarkSuite.handleToggleBookmark);
-  bookmarkToggleRef.current = bookmarkSuite.handleToggleBookmark;
-  const stableToggleBookmark = useCallback(
-    (line: TextLineSlice) => bookmarkToggleRef.current(line),
-    [],
-  );
   const stableLoadMoreLine = useCallback(
     (line: TextLineSlice) => void handleLoadMoreLine(line),
     [handleLoadMoreLine],
@@ -2694,7 +2683,9 @@ export function TextViewer({
 
   const paletteCommandsRef = useRef<() => ViewerPaletteCommand[]>(() => []);
   paletteCommandsRef.current = () => {
-    const cmds: ViewerPaletteCommand[] = [];
+    const cmds: ViewerPaletteCommand[] = bookmarkSuite.available ? Object.entries(bookmarkCommands).map(([key, cmd]) => ({
+      ...cmd, label: t(cmd.label), run: () => key === 'toggle' ? bookmarkSuite.handleToggleBookmark() : bookmarkSuite.handleStepBookmark(key === 'next' ? 1 : -1),
+    })) : [];
     if (viewMode === 'source') {
       cmds.push({
         id: 'text-wrap',
@@ -2848,7 +2839,11 @@ export function TextViewer({
     onToggleWhitespace: () => { progress.accept(); setShowWhitespace((v) => !v); },
     onToggleMarkdown: () => {
       const action = progress.reserve();
-      void richViews.handleToggleMarkdown(() => progress.accept(action));
+      void richViews.handleToggleMarkdown(() => {
+        const accepted = progress.accept(action);
+        if (accepted && viewMode === 'markdown') focusSourceOnSwitch.current = true;
+        return accepted;
+      });
     },
     onMdWidthChange: (mode) => { progress.accept(); richViews.setMdWidthMode(mode); },
     onToggleCsvTable: () => {
@@ -3169,6 +3164,7 @@ export function TextViewer({
           {t('text_viewer.gzip_incomplete', { reason: incompleteGzip })}
         </div>
       )}
+      {sourceCopyFailed && <div role="alert" className="px-3 py-1 text-xs">{t('office_viewer.copy_failed')}</div>}
       {/* Tail Truncation / Rotation Notice */}
       {tail.tailNotice && (
         <div
@@ -3187,6 +3183,7 @@ export function TextViewer({
       )}
 
       {/* Main Content Area + Shared Bookmarks Panel */}
+      <StructuredBookmarks.Provider value={bookmarkSuite.setSurface}>
       <div
         data-testid="text-main-row"
         className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden"
@@ -3217,6 +3214,7 @@ export function TextViewer({
             mdRestoreTarget={richViews.mdRestore?.target ?? null}
             mdRestoreKey={richViews.mdRestore?.key ?? 0}
             mdReaderProbeRef={richViews.readerProbeRef}
+            mdBookmarkLineRef={mdBookmarkLineRef}
             onMdReaderAnchorChange={richViews.handleReaderAnchorChange}
             onMdReaderScroll={progress.accept}
             docUri={tab.uri}
@@ -3327,6 +3325,8 @@ export function TextViewer({
                 >
                   {viewMode === 'csv_table' ? (
                     <CsvTableView key={`${tab.doc_id}:${info?.encoding}:${csvDelimiter}`}
+                      bookmarkScroller={scrollRef}
+                      locateBookmark={csv.locate}
                       records={csv.page ?? {header:null,rows:[]}}
                       headerMatches={csv.page?.header_matches}
                       partial={csv.failed || csv.page?.partial}
@@ -3396,7 +3396,7 @@ export function TextViewer({
                       onInspectLine={setInspectedLine}
                       onLoadMoreLine={stableLoadMoreLine}
                       onOpenContextMenu={setContextMenu}
-                      onToggleBookmark={stableToggleBookmark}
+                      onToggleBookmark={bookmarkSuite.available ? bookmarkSuite.handleToggleBookmark : undefined}
                       onToggleStackHead={handleToggleStackHead}
                       onToggleContext={stableToggleContext}
                       onJumpFromFilteredToSource={searchFilter.handleJumpFromFilteredToSource}
@@ -3512,22 +3512,8 @@ export function TextViewer({
           <LogBookmarksPanel
             bookmarks={bookmarkSuite.bookmarks}
             notice={bookmarkSuite.bookmarkNotice}
-            onJumpToLine={(lineNum) => {
-              captureBookmarkRoundTrip();
-              searchFilter.clearFilterViewState();
-              needsScrollSyncRef.current = true;
-              searchFilter.setSearchMode('find');
-              setViewMode('source');
-              pendingRevealRef.current = { lineNumber: lineNum };
-              setFocusedLine({
-                line_number: lineNum,
-                byte_offset: 0,
-                text: '',
-                truncated: false,
-                total_line_bytes: 0,
-              });
-              jumpToLine(lineNum);
-            }}
+            canReveal={bookmarkSuite.available}
+            onJump={bookmarkSuite.reveal}
             onStepBookmark={bookmarkSuite.handleStepBookmark}
             onUpdateNote={bookmarkSuite.handleUpdateBookmarkNote}
             onRemoveBookmark={bookmarkSuite.handleRemoveBookmark}
@@ -3541,6 +3527,7 @@ export function TextViewer({
         )}
       </div>
 
+      </StructuredBookmarks.Provider>
       {/* Collapsible Streaming Search Results Drawer */}
       <SearchResultsDrawer
         open={searchFilter.resultsDrawerOpen && searchFilter.searchMode === 'find'}

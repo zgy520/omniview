@@ -45,7 +45,7 @@ interface EpubTocSidebarProps {
   sidebarTab: EpubSidebarTab;
   onChangeSidebarTab: (tab: EpubSidebarTab) => void;
   bookmarks: DocBookmarkItem[];
-  onAddCurrentBookmark: () => void;
+  onAddCurrentBookmark?: () => void;
   onSelectBookmark: (item: DocBookmarkItem) => void;
   onDeleteBookmark: (bookmarkId: string) => void;
   searchHits: EpubSearchHit[];
@@ -547,6 +547,7 @@ export function EpubTocSidebar({
             <button
               type="button"
               data-testid="epub-add-bookmark-btn"
+              disabled={!onAddCurrentBookmark}
               onClick={onAddCurrentBookmark}
               className="ov-btn-ghost w-full justify-center border border-[var(--ov-border)] bg-[var(--ov-bg)] py-1 text-[11px]"
             >

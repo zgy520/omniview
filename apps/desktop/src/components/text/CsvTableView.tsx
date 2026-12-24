@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useStructuredSurface } from './structuredBookmarks';
 import type { CollationKind } from '../../generated/core';
 import type {
   CsvColumnStats,
@@ -16,6 +17,8 @@ import { csvCellValue, resolveCsvNumberRule, type CsvNumberRule } from './utils/
 import { cutInline, utf8ByteLength } from './utils/jsonValueFormat';
 
 interface CsvTableViewProps {
+  bookmarkScroller?: React.RefObject<HTMLDivElement | null>;
+  locateBookmark?: (line: number, current: () => boolean) => Promise<number | false>;
   records: CsvWindowBody;
   headerMatches?: boolean;
   partial?: boolean;
@@ -78,6 +81,7 @@ const NUMBER_FORMAT_LABEL_KEYS: Record<CsvNumberFormat, string> = {
 };
 
 export function CsvTableView({
+  bookmarkScroller, locateBookmark,
   totalLines,
   hasHeader: controlledHasHeader,
   onHasHeaderChange,
@@ -159,6 +163,11 @@ export function CsvTableView({
   const isWholeFileFilter = typeof onFilterQueryChange === 'function';
   const filterText = filterQuery !== undefined ? filterQuery : localFilterText;
   const trimmedFilter = filterText.trim();
+  useStructuredSurface(!!locateBookmark && !!bookmarkScroller, async ({line}, current) => {
+    const found = await locateBookmark!(line, current);
+    if (found !== false && current()) setSelectedCell(null);
+    return found;
+  }, {root: bookmarkScroller, scope: JSON.stringify([filterText, sortState, hasHeader, numberFormat])});
   const handleFilterChange = (next: string) => {
     if (onFilterQueryChange) {
       onFilterQueryChange(next);
@@ -169,7 +178,7 @@ export function CsvTableView({
 
   const headerCells = hasHeader ? records.header?.cells ?? null : null;
   const parsedRows = useMemo(() => records.rows.filter((r) => !hasHeader || r.record !== 0)
-    .map((r) => ({ lineNumber: r.line, recordNumber: r.record, cells: r.cells, incomplete: r.incomplete })),
+    .map((r) => ({ lineNumber: r.line, recordNumber: r.record, byteOffset: r.byte_offset, cells: r.cells, incomplete: r.incomplete })),
   [hasHeader, records.rows]);
   const selectedRow = selection && parsedRows.find((r) => r.lineNumber === selection.rowLineNumber && !r.incomplete);
   const selectedCell = selection && selectedRow ? {...selection, value: selectedRow.cells[selection.colIndex] ?? ''} : null;
@@ -678,6 +687,10 @@ export function CsvTableView({
             displayedRows.map((row) => (
               <tr
                 key={row.lineNumber}
+                data-bm-line={row.incomplete ? undefined : row.lineNumber}
+                data-bm-record={row.byteOffset}
+                data-bm-blocked={row.incomplete ? true : undefined}
+                data-bm-window="csv"
                 className="border-b border-[var(--ov-border-subtle)] hover:bg-[var(--ov-surface)]"
               >
                 <td className="ov-num border-e border-[var(--ov-border)] bg-[var(--ov-surface)]/70 px-2 py-1 text-end font-mono text-[11px] text-[var(--ov-muted)]">

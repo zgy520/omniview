@@ -143,6 +143,8 @@ pub(super) struct OpenDocSession {
     pub(super) cancel_index: CancelToken,
     pub(super) session: Arc<dyn DocumentSession>,
     pub(super) preview: bool,
+    /// A write lease is valid only for this session identity and adopted generation.
+    bookmark_binding: Arc<std::sync::RwLock<bool>>,
     baseline: resource_status::ResourceBaseline,
 }
 
@@ -150,8 +152,18 @@ impl OpenDocSession {
     /// Only drains committed in-memory evidence. No reader or filesystem work.
     fn publish_adoption(&mut self) {
         if let Some(obs) = self.session.take_adopted_observation() {
-            self.baseline.adopt(obs);
+            if self.baseline.adopt(obs) {
+                self.replace_bookmark_binding();
+            }
         }
+    }
+
+    fn replace_bookmark_binding(&mut self) {
+        *self
+            .bookmark_binding
+            .write()
+            .unwrap_or_else(|p| p.into_inner()) = false;
+        self.bookmark_binding = Arc::new(std::sync::RwLock::new(true));
     }
 }
 
@@ -915,6 +927,7 @@ impl OmniViewEngine {
                     cancel_index: cancel_index.clone(),
                     session: Arc::clone(&session),
                     preview: history.preview == Some(true),
+                    bookmark_binding: Arc::new(std::sync::RwLock::new(true)),
                     baseline,
                 },
             );
@@ -1023,6 +1036,9 @@ impl OmniViewEngine {
                                 let mut guard =
                                     sessions_ref.lock().unwrap_or_else(|p| p.into_inner());
                                 if let Some(open) = guard.get_mut(&doc_id) {
+                                    if open.file_id != effective_file_id {
+                                        open.replace_bookmark_binding();
+                                    }
                                     open.file_id.clone_from(&effective_file_id);
                                     open.verified_key = Some(canonical.clone());
                                     if open.baseline.content_generation == baseline_gen
@@ -1154,6 +1170,10 @@ impl OmniViewEngine {
             guard.remove(&doc_id)
         };
         let closed = if let Some(session) = removed {
+            *session
+                .bookmark_binding
+                .write()
+                .unwrap_or_else(|p| p.into_inner()) = false;
             session.cancel_hash.cancel();
             self.history
                 .lock()

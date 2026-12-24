@@ -61,6 +61,7 @@ fn asset_cache_control(path: &str, query: Option<&str>) -> &'static str {
     if region_copy
         || trimmed.ends_with("/docx-html")
         || trimmed.ends_with("/md-html")
+        || trimmed.contains("/md-source/")
         || trimmed.contains("/csv-window/")
         || trimmed.contains("/diff-window/")
         || !has_session_nonce(query)
@@ -98,6 +99,21 @@ pub(crate) fn handle_asset_protocol<R: tauri::Runtime>(
     if is_internal_only_asset_path(&path) {
         responder.respond(empty_404());
         return;
+    }
+    if let Some((id, _)) = omniview_engine::engine::explorer::parse_explorer_thumb_route(&path) {
+        let state = ctx.app_handle().state::<AppState>();
+        if !state
+            .window_registry
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .owns_explorer(
+                ctx.webview_label(),
+                crate::window_registry::ExplorerResource::Snapshot(id),
+            )
+        {
+            responder.respond(empty_404());
+            return;
+        }
     }
     let query = request.uri().query().map(ToString::to_string);
     if path.trim_end_matches('/') == "/remote-img" {
@@ -507,6 +523,10 @@ mod tests {
 
     #[test]
     fn never_caches_rendered_html_asset_routes() {
+        assert_eq!(
+            asset_cache_control("/text/1/md-source/80/0/80", Some("s=nonce1")),
+            "no-store"
+        );
         assert_eq!(asset_cache_control("/office/1/docx-html", None), "no-store");
         assert_eq!(
             asset_cache_control("/office/1/docx-html", Some("s=nonce1")),

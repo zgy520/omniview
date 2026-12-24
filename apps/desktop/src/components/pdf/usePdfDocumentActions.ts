@@ -8,8 +8,6 @@ import {
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import { engineClient } from '../../services/engineClient';
-import { useAppStore } from '../../store/appStore';
-import type { DocBookmarkItem } from '../../types/core';
 import type {
   PdfDocumentAnnotationItem,
   PdfDocumentInfo,
@@ -21,7 +19,6 @@ export const PDFIUM_PLUGIN_ID = 'omniview.viewer.pdfium';
 export interface UsePdfDocumentActionsParams {
   docId: number;
   isDocReady: boolean;
-  info: PdfDocumentInfo | null;
   setInfo: Dispatch<SetStateAction<PdfDocumentInfo | null>>;
   setCurrentPage: Dispatch<SetStateAction<number>>;
   currentPageRef: MutableRefObject<number>;
@@ -35,7 +32,6 @@ export interface UsePdfDocumentActionsParams {
 export function usePdfDocumentActions({
   docId,
   isDocReady,
-  info,
   setInfo,
   setCurrentPage,
   currentPageRef,
@@ -47,7 +43,6 @@ export function usePdfDocumentActions({
 }: UsePdfDocumentActionsParams) {
   const { t } = useTranslation('common');
 
-  const [bookmarks, setBookmarks] = useState<DocBookmarkItem[]>([]);
   const [docAnnotations, setDocAnnotations] = useState<PdfDocumentAnnotationItem[]>([]);
   const [annotationsLoaded, setAnnotationsLoaded] = useState<boolean>(false);
   const [annotationsLoading, setAnnotationsLoading] = useState<boolean>(false);
@@ -61,23 +56,6 @@ export function usePdfDocumentActions({
   // Password-protected PDF unlock state (session-only, never persisted)
   const [unlocking, setUnlocking] = useState<boolean>(false);
   const [passwordError, setPasswordError] = useState<string | null>(null);
-
-  const identityRevision = useAppStore((s) => s.identityRevisions[docId] ?? 0);
-
-  // Load persisted SQLite bookmarks for this PDF; reload when background
-  // hashing merges/splits this document's identity.
-  useEffect(() => {
-    let cancelled = false;
-    void engineClient
-      .docListBookmarks(docId)
-      .then((items) => {
-        if (!cancelled) setBookmarks(items);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [docId, identityRevision]);
 
   // Reset cached document-wide annotations when switching doc
   useEffect(() => {
@@ -113,43 +91,6 @@ export function usePdfDocumentActions({
   const handlePluginProgressEvent = useCallback((bytes: number) => {
     setReceivedBytes(bytes);
   }, []);
-
-  const addBookmarkForPage = useCallback(
-    async (pageIndex: number, customTitle?: string) => {
-      const pMetric = info?.pages[pageIndex];
-      const pageNumLabel = pMetric?.label?.trim() || String(pageIndex + 1);
-      const title =
-        customTitle?.trim() ||
-        t('pdf_viewer.bookmark_default_title', { page: pageNumLabel });
-      const saved = await engineClient.docUpsertBookmark(docId, null, title, {
-        kind: 'pdf_page_rect',
-        page_index: pageIndex,
-        x: 0,
-        y: 0,
-        w: 1,
-        h: 1,
-      });
-      setBookmarks((prev) => {
-        const filtered = prev.filter((b) => b.id !== saved.id);
-        return [...filtered, saved];
-      });
-      showToast(t('pdf_viewer.toast_bookmark_added'));
-    },
-    [info?.pages, docId, t, showToast],
-  );
-
-  const handleDeleteBookmark = useCallback(
-    async (bookmarkId: string) => {
-      await engineClient.docDeleteBookmark(docId, bookmarkId);
-      setBookmarks((prev) => prev.filter((b) => b.id !== bookmarkId));
-    },
-    [docId],
-  );
-
-  const handleClearBookmarks = useCallback(async () => {
-    await engineClient.docClearBookmarks(docId);
-    setBookmarks([]);
-  }, [docId]);
 
   const handlePrintPdf = useCallback(async () => {
     if (!isDocReady || printing) return;
@@ -253,7 +194,6 @@ export function usePdfDocumentActions({
   );
 
   return {
-    bookmarks,
     docAnnotations,
     annotationsLoading,
     printing,
@@ -264,9 +204,6 @@ export function usePdfDocumentActions({
     passwordError,
     setPasswordError,
     handlePluginProgressEvent,
-    addBookmarkForPage,
-    handleDeleteBookmark,
-    handleClearBookmarks,
     handlePrintPdf,
     handleOpenAttachment,
     handleSaveAttachment,

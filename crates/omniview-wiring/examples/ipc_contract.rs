@@ -13,22 +13,22 @@ use omniview_core::{
     VfsProvider,
 };
 use omniview_engine::{
-    DocBookmarkItem, DocClearBookmarksArgs, DocCloseArgs, DocDeleteBookmarkArgs,
-    DocGetIdentityArgs, DocGetResourceStatusArgs, DocIdentity, DocInvokeArgs, DocListBookmarksArgs,
-    DocListRecentArgs, DocOpenArgs, DocOpenResponse, DocRemoveRecentArgs, DocSaveReadingStateArgs,
-    DocSetActiveArgs, DocUpsertBookmarkArgs, EntitlementApplyTokenArgs, ExplorerFilterKind,
-    ExplorerItem, ExplorerLocateResult, ExplorerLocations, ExplorerLookupArgs,
-    ExplorerLookupResult, ExplorerRevalidateResult, ExplorerSearchCancelArgs, ExplorerSearchHit,
-    ExplorerSearchStartArgs, ExplorerSearchStartResult, ExplorerSearchStepArgs,
-    ExplorerSearchStepResult, ExplorerSnapshotCloseArgs, ExplorerSnapshotContinueArgs,
-    ExplorerSnapshotLocateArgs, ExplorerSnapshotMeta, ExplorerSnapshotOpenArgs,
-    ExplorerSnapshotResolveArgs, ExplorerSnapshotRevalidateArgs, ExplorerSnapshotStatus,
-    ExplorerSnapshotWindow, ExplorerSnapshotWindowArgs, ExplorerSortKey, ExplorerSortState,
-    HistoryApplyArgs, HistoryState, OmniViewEngine, OpenHistory, PluginInstallArgs,
-    PluginStatusArgs, PrefsGetArgs, PrefsSetArgs, ProviderInvokeArgs, RequestCancelArgs,
-    WorkspaceSaveArgs, AD_SLOT_CONFIG_COMMAND, DOC_BEGIN_READING_EPOCH_COMMAND,
-    DOC_CLEAR_RECENT_COMMAND, ENTITLEMENT_CLEAR_TOKEN_COMMAND, ENTITLEMENT_STATUS_COMMAND,
-    EXPLORER_LOCATIONS_COMMAND, HISTORY_GET_COMMAND, PDFIUM_PLUGIN_ID,
+    DocApplyBookmarkIntentArgs, DocBookmarkItem, DocClearBookmarksArgs, DocCloseArgs,
+    DocDeleteBookmarkArgs, DocGetIdentityArgs, DocGetResourceStatusArgs, DocIdentity,
+    DocInvokeArgs, DocListBookmarksArgs, DocListRecentArgs, DocOpenArgs, DocOpenResponse,
+    DocRemoveRecentArgs, DocSaveReadingStateArgs, DocSetActiveArgs, DocUpsertBookmarkArgs,
+    EntitlementApplyTokenArgs, ExplorerFilterKind, ExplorerItem, ExplorerLocateResult,
+    ExplorerLocations, ExplorerLookupArgs, ExplorerLookupResult, ExplorerRevalidateResult,
+    ExplorerSearchCancelArgs, ExplorerSearchHit, ExplorerSearchStartArgs,
+    ExplorerSearchStartResult, ExplorerSearchStepArgs, ExplorerSearchStepResult,
+    ExplorerSnapshotCloseArgs, ExplorerSnapshotContinueArgs, ExplorerSnapshotLocateArgs,
+    ExplorerSnapshotMeta, ExplorerSnapshotOpenArgs, ExplorerSnapshotResolveArgs,
+    ExplorerSnapshotRevalidateArgs, ExplorerSnapshotStatus, ExplorerSnapshotWindow,
+    ExplorerSnapshotWindowArgs, ExplorerSortKey, ExplorerSortState, HistoryApplyArgs, HistoryState,
+    OmniViewEngine, OpenHistory, PluginInstallArgs, PluginStatusArgs, PrefsGetArgs, PrefsSetArgs,
+    ProviderInvokeArgs, RequestCancelArgs, WorkspaceSaveArgs, AD_SLOT_CONFIG_COMMAND,
+    DOC_BEGIN_READING_EPOCH_COMMAND, DOC_CLEAR_RECENT_COMMAND, ENTITLEMENT_CLEAR_TOKEN_COMMAND,
+    ENTITLEMENT_STATUS_COMMAND, EXPLORER_LOCATIONS_COMMAND, HISTORY_GET_COMMAND, PDFIUM_PLUGIN_ID,
 };
 use omniview_ext_text_insights as insights;
 use omniview_viewer_epub::{
@@ -931,6 +931,9 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<DocRemoveRecentArgs>(&cfg),
         declaration::<DocListBookmarksArgs>(&cfg),
         declaration::<DocUpsertBookmarkArgs>(&cfg),
+        declaration::<omniview_core::BookmarkIntent>(&cfg),
+        declaration::<omniview_core::BookmarkOutcome>(&cfg),
+        declaration::<DocApplyBookmarkIntentArgs>(&cfg),
         declaration::<DocDeleteBookmarkArgs>(&cfg),
         declaration::<DocClearBookmarksArgs>(&cfg),
         declaration::<RequestCancelArgs>(&cfg),
@@ -1029,6 +1032,11 @@ fn outputs() -> BTreeMap<&'static str, String> {
             &cfg,
             DocListBookmarksArgs::COMMAND,
             OmniViewEngine::doc_list_bookmarks_args,
+        ),
+        core_command(
+            &cfg,
+            DocApplyBookmarkIntentArgs::COMMAND,
+            OmniViewEngine::doc_apply_bookmark_intent_args,
         ),
         core_command(
             &cfg,
@@ -1158,6 +1166,10 @@ fn outputs() -> BTreeMap<&'static str, String> {
         ("docClearRecent", DOC_CLEAR_RECENT_COMMAND),
         ("docListBookmarks", DocListBookmarksArgs::COMMAND),
         ("docUpsertBookmark", DocUpsertBookmarkArgs::COMMAND),
+        (
+            "docApplyBookmarkIntent",
+            DocApplyBookmarkIntentArgs::COMMAND,
+        ),
         ("docDeleteBookmark", DocDeleteBookmarkArgs::COMMAND),
         ("docClearBookmarks", DocClearBookmarksArgs::COMMAND),
         ("requestCancel", RequestCancelArgs::COMMAND),
@@ -1984,6 +1996,11 @@ fn dispatch(
         }
         DocListBookmarksArgs::COMMAND => serde_json::to_value(
             engine.doc_list_bookmarks_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        DocApplyBookmarkIntentArgs::COMMAND => serde_json::to_value(
+            engine
+                .doc_apply_bookmark_intent_args(serde_json::from_value(args).map_err(invalid)?)?,
         )
         .map_err(invalid),
         DocUpsertBookmarkArgs::COMMAND => serde_json::to_value(

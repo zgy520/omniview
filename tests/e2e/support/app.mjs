@@ -1,3 +1,4 @@
+import { watch } from 'node:fs';
 import { readFile, unlink } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
@@ -33,6 +34,10 @@ function shell() {
   Object.defineProperty(navigator, 'clipboard', { value: {
     async write(items) {
       for (const item of items) {
+        if (item.types.includes('text/plain')) {
+          window.qaCopies.push({ text: await (await item.getType('text/plain')).text() });
+          continue;
+        }
         const blob = await item.getType('image/png');
         const bitmap = await createImageBitmap(blob);
         const canvas = document.createElement('canvas');
@@ -88,8 +93,9 @@ export async function startApp(files, handoffMode) {
   const bridge = await startRustContractBridge('core', root);
   const base = new URL('.', bridge.fixtures.unicode);
   const dir = fileURLToPath(base);
-  const issues = [], calls = new Map();
+  const issues = [], calls = new Map(), watches = new Map();
   let eventDrains = 0;
+  let pasted = null;
   let picker, tab, poll, stopping = false, generation = 0, launchFiles = [];
   let desktop, child, childId;
   const handoff = [];
@@ -144,6 +150,28 @@ export async function startApp(files, handoffMode) {
       return reply;
     }
     if (native.has(command)) return null;
+    if (command === 'explorer_pasted_location') return pasted;
+    // The shell's folder watch, on the same real files (its Win32 side has its own tests).
+    if (command === 'explorer_watch_directory') {
+      if (!new URL(args.uri).href.startsWith(base.href)) return false;
+      let settle;
+      const watcher = watch(fileURLToPath(args.uri), () => {
+        clearTimeout(settle);
+        settle = setTimeout(() => {
+          if (!stopping) void deliver(page, 'omniview://directory-changed', [args.watchId]).catch(() => {});
+        }, 100);
+      });
+      watcher.on('error', () => watcher.close());
+      // Ids start over after a restart. An orphaned watcher keeps this process alive.
+      watches.get(args.watchId)?.close();
+      watches.set(args.watchId, watcher);
+      return true;
+    }
+    if (command === 'explorer_unwatch_directory') {
+      watches.get(args.watchId)?.close();
+      watches.delete(args.watchId);
+      return null;
+    }
     if (command === 'take_launch_file_uris') return launchFiles.splice(0);
     if (command === 'pick_file_uris' || command === 'pick_file_uri' || command === 'pick_directory_uri') {
       if (!picker || picker.command !== command) throw Error(`Unexpected picker ${command}`);
@@ -240,6 +268,7 @@ export async function startApp(files, handoffMode) {
   async function close() {
     stopping = true;
     clearTimeout(poll);
+    for (const watcher of watches.values()) watcher.close();
     try { await Promise.all([tab?.close(), child?.close()]); }
     finally { await Promise.all([bridge.close(), desktop?.close()]); }
   }
@@ -286,6 +315,7 @@ export async function startApp(files, handoffMode) {
       get eventDrains() { return eventDrains; },
       simulateUpdate(status) { updateStatus = status; },
       fixture: name => bridge.fixtures[name] ?? new URL(name, base).href,
+      paste(uri) { pasted = uri; },
       pick(command, answer) { if (picker) throw Error('Previous picker was not used'); picker = { command, answer }; },
       async restart(names = []) {
         generation++;

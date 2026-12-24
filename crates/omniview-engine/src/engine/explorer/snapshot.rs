@@ -34,16 +34,9 @@ pub(super) struct Snapshot {
     /// Full sorted order for `(sort_key, sort_desc)` (when `Stable`),
     /// enabling O(N) filter-only updates with zero re-sorting.
     base_order: Vec<u32>,
-    /// View order: indices into `items` after sort and filter.
-    pub(super) order: Vec<u32>,
+    view: QueryView,
     /// Lazy position-key -> item index map for O(1) `resolve`.
     name_index: Option<HashMap<String, u32>>,
-    sort_key: ExplorerSortKey,
-    sort_desc: bool,
-    sort_state: ExplorerSortState,
-    filter_query: String,
-    filter_kind: ExplorerFilterKind,
-    show_hidden: bool,
     status: ExplorerSnapshotStatus,
     examined: u64,
     skipped: u64,
@@ -52,6 +45,19 @@ pub(super) struct Snapshot {
     pub(super) last_used_seq: u64,
     // Keep the logical URI for navigation; compare like-for-like VFS evidence on return.
     baseline: Option<DirectoryBaseline>,
+}
+
+/// One published view per snapshot. The sort arena and unfiltered order are
+/// shared across changes to the filter; detached reads are never cached.
+struct QueryView {
+    revision: u64,
+    order: Vec<u32>,
+    sort_key: ExplorerSortKey,
+    sort_desc: bool,
+    sort_state: ExplorerSortState,
+    filter_query: String,
+    filter_kind: ExplorerFilterKind,
+    show_hidden: bool,
 }
 
 #[derive(Clone)]
@@ -78,10 +84,10 @@ impl Snapshot {
             can_continue: self.status == ExplorerSnapshotStatus::Truncated
                 && self.max_examined < EXPLORER_MAX_EXAMINED,
             bytes_estimate: self.bytes_estimate,
-            view_total: self.order.len() as u64,
-            sort_state: self.sort_state,
-            sort_key: self.sort_key,
-            sort_desc: self.sort_desc,
+            view_total: self.view.order.len() as u64,
+            sort_state: self.view.sort_state,
+            sort_key: self.view.sort_key,
+            sort_desc: self.view.sort_desc,
         }
     }
 
@@ -104,6 +110,66 @@ impl Snapshot {
         }
         self.arena.as_ref().unwrap()
     }
+}
+
+/// Type-ahead reads the published order, including a large folder's temporary
+/// order. Supplied view fields are preconditions, never changes to the snapshot.
+fn locate_prefix(
+    snapshot: &Snapshot,
+    args: &ExplorerSnapshotLocateArgs,
+    prefix: &str,
+) -> Result<ExplorerLocateResult, AppError> {
+    if args
+        .sort_key
+        .is_some_and(|key| key != snapshot.view.sort_key)
+        || args
+            .sort_desc
+            .is_some_and(|desc| desc != snapshot.view.sort_desc)
+        || args
+            .filter_query
+            .as_ref()
+            .is_some_and(|query| query != &snapshot.view.filter_query)
+        || args
+            .filter_kind
+            .is_some_and(|kind| kind != snapshot.view.filter_kind)
+        || args
+            .show_hidden
+            .is_some_and(|visible| visible != snapshot.view.show_hidden)
+    {
+        return Err(AppError::internal("explorer_snapshot_expired"));
+    }
+    let folded: String = prefix.chars().flat_map(char::to_lowercase).collect();
+    let matches = |name: &str| {
+        if let Some(head) = name.as_bytes().get(..folded.len()) {
+            if head.is_ascii() {
+                return head.eq_ignore_ascii_case(folded.as_bytes());
+            }
+        }
+        let mut chars = name.chars().flat_map(char::to_lowercase);
+        folded.chars().all(|ch| chars.next() == Some(ch))
+    };
+    let mut first = None;
+    let mut after_anchor = false;
+    if !prefix.is_empty() {
+        let cycle = matches(&args.name);
+        for (pos, &idx) in snapshot.view.order.iter().enumerate() {
+            let name = &snapshot.items[idx as usize].name;
+            if !matches(name) {
+                continue;
+            }
+            if after_anchor || !cycle {
+                first = Some(pos as u64);
+                break;
+            }
+            first.get_or_insert(pos as u64);
+            after_anchor = *name == args.name;
+        }
+    }
+    Ok(ExplorerLocateResult {
+        index: first,
+        view_total: snapshot.view.order.len() as u64,
+        sort_state: snapshot.view.sort_state,
+    })
 }
 
 pub(super) fn item_bytes(item: &ExplorerItem) -> u64 {
@@ -130,13 +196,12 @@ fn filter_order(
         .collect()
 }
 
-/// Applies sort/filter requests to a snapshot's view order.
-/// When `sort_state == Stable` and only the filter changed (same
-/// `sort_key` and `sort_desc`), filters `base_order` linearly in O(N)
-/// with zero sorting and zero collation.
+/// Return a private view for a late or temporary read. A normal read publishes
+/// under the snapshot lock and uses the cached view directly (None).
 #[allow(clippy::too_many_arguments)]
-fn refresh_snapshot_view(
+fn prepare_view(
     snapshot: &mut Snapshot,
+    revision: u64,
     collator: &dyn TextCollator,
     sort_key: Option<ExplorerSortKey>,
     sort_desc: Option<bool>,
@@ -144,52 +209,77 @@ fn refresh_snapshot_view(
     filter_kind: Option<ExplorerFilterKind>,
     show_hidden: Option<bool>,
     apply_sort: bool,
-) {
-    let want_key = sort_key.unwrap_or(snapshot.sort_key);
-    let want_desc = sort_desc.unwrap_or(snapshot.sort_desc);
-    let want_query = filter_query.unwrap_or_else(|| snapshot.filter_query.clone());
-    let want_kind = filter_kind.unwrap_or(snapshot.filter_kind);
-    let want_hidden = show_hidden.unwrap_or(snapshot.show_hidden);
-    let filter_changed = want_query != snapshot.filter_query
-        || want_kind != snapshot.filter_kind
-        || want_hidden != snapshot.show_hidden;
-    let sort_changed = want_key != snapshot.sort_key || want_desc != snapshot.sort_desc;
-
-    if apply_sort && (snapshot.sort_state == ExplorerSortState::Temporary || sort_changed) {
-        snapshot.ensure_arena(collator);
-        let arena = snapshot.arena.as_ref().unwrap();
-        snapshot.base_order = compute_base_order(&snapshot.items, arena, want_key, want_desc);
-        snapshot.order = filter_order(
-            snapshot.base_order.iter().copied(),
+) -> Option<QueryView> {
+    let current = &snapshot.view;
+    let sort_key = sort_key.unwrap_or(current.sort_key);
+    let sort_desc = sort_desc.unwrap_or(current.sort_desc);
+    let filter_kind = filter_kind.unwrap_or(current.filter_kind);
+    let show_hidden = show_hidden.unwrap_or(current.show_hidden);
+    let sort_changed = sort_key != current.sort_key || sort_desc != current.sort_desc;
+    let filter_changed = filter_query
+        .as_ref()
+        .is_some_and(|q| q != &current.filter_query)
+        || filter_kind != current.filter_kind
+        || show_hidden != current.show_hidden;
+    let needs_order = current.sort_state == ExplorerSortState::Temporary || sort_changed;
+    let publish = apply_sort && revision >= current.revision;
+    if !filter_changed && !sort_changed && !(apply_sort && needs_order) {
+        if publish {
+            snapshot.view.revision = revision;
+        }
+        return None;
+    }
+    let filter_query = filter_query.unwrap_or_else(|| current.filter_query.clone());
+    let mut new_base = None;
+    let order = if apply_sort {
+        if needs_order {
+            snapshot.ensure_arena(collator);
+            new_base = Some(compute_base_order(
+                &snapshot.items,
+                snapshot.arena.as_ref().unwrap(),
+                sort_key,
+                sort_desc,
+            ));
+        }
+        let base = new_base.as_ref().unwrap_or(&snapshot.base_order);
+        filter_order(
+            base.iter().copied(),
             &snapshot.items,
-            &want_query,
-            want_kind,
-            want_hidden,
-        );
-        snapshot.sort_state = ExplorerSortState::Stable;
-    } else if apply_sort && filter_changed {
-        // Fast path: already stably sorted with same sort key/direction.
-        snapshot.order = filter_order(
-            snapshot.base_order.iter().copied(),
-            &snapshot.items,
-            &want_query,
-            want_kind,
-            want_hidden,
-        );
-    } else if !apply_sort && filter_changed {
-        snapshot.order = filter_order(
+            &filter_query,
+            filter_kind,
+            show_hidden,
+        )
+    } else {
+        filter_order(
             0..snapshot.items.len() as u32,
             &snapshot.items,
-            &want_query,
-            want_kind,
-            want_hidden,
-        );
+            &filter_query,
+            filter_kind,
+            show_hidden,
+        )
+    };
+    let view = QueryView {
+        revision,
+        order,
+        sort_key,
+        sort_desc,
+        filter_query,
+        filter_kind,
+        show_hidden,
+        sort_state: if apply_sort {
+            ExplorerSortState::Stable
+        } else {
+            ExplorerSortState::Temporary
+        },
+    };
+    if !publish {
+        return Some(view);
     }
-    snapshot.sort_key = want_key;
-    snapshot.sort_desc = want_desc;
-    snapshot.filter_query = want_query;
-    snapshot.filter_kind = want_kind;
-    snapshot.show_hidden = want_hidden;
+    if let Some(base) = new_base {
+        snapshot.base_order = base;
+    }
+    snapshot.view = view;
+    None
 }
 
 impl OmniViewEngine {
@@ -229,7 +319,7 @@ impl OmniViewEngine {
             .collect()
     }
 
-    fn get_snapshot_arc(&self, snapshot_id: u64) -> Result<Arc<Mutex<Snapshot>>, AppError> {
+    fn get_snapshot_arc(&self, snapshot_id: u64) -> Result<(Arc<Mutex<Snapshot>>, u64), AppError> {
         let mut state = self.explorer.lock().unwrap_or_else(|p| p.into_inner());
         state.use_seq += 1;
         let seq = state.use_seq;
@@ -243,7 +333,7 @@ impl OmniViewEngine {
         } else {
             state.last_used.insert(snapshot_id, seq);
         }
-        Ok(arc)
+        Ok((arc, seq))
     }
 
     fn scan_snapshot(
@@ -386,14 +476,17 @@ impl OmniViewEngine {
             items,
             arena,
             base_order,
-            order,
             name_index: None,
-            sort_key,
-            sort_desc,
-            sort_state,
-            filter_query,
-            filter_kind,
-            show_hidden,
+            view: QueryView {
+                revision: 0,
+                order,
+                sort_key,
+                sort_desc,
+                sort_state,
+                filter_query,
+                filter_kind,
+                show_hidden,
+            },
             status,
             examined,
             skipped,
@@ -431,41 +524,71 @@ impl OmniViewEngine {
             .clamp(1, EXPLORER_MAX_EXAMINED);
         let locale = args.locale.clone().unwrap_or_else(|| "en".to_string());
         let cancel = TaskCancelRegistry::register(&self.tasks, args.request_id);
+        let ticket = {
+            let mut state = self.explorer.lock().unwrap_or_else(|p| p.into_inner());
+            if cancel.is_cancelled()
+                || state
+                    .pending_opens
+                    .get(&args.view_id)
+                    .is_some_and(|&(generation, _)| generation > args.generation)
+                || state.view_ids.values().any(|(view, generation)| {
+                    view == &args.view_id && *generation > args.generation
+                })
+            {
+                return Err(AppError::internal("explorer_snapshot_expired"));
+            }
+            state.use_seq += 1;
+            let ticket = (args.generation, state.use_seq);
+            state.pending_opens.insert(args.view_id.clone(), ticket);
+            ticket
+        };
+        // Neither directory I/O nor collation holds the registry lock.
         let baseline = self.directory_baseline(&dir_uri);
-        let (items, status, examined, skipped, bytes_estimate) = self.scan_snapshot(
-            &dir_uri,
-            max_examined,
-            &cancel,
-            args.folders_only.unwrap_or(false),
-        )?;
-        let snapshot = self.build_snapshot(
-            dir_uri,
-            args.view_id.clone(),
-            args.generation,
-            locale,
-            items,
-            status,
-            examined,
-            skipped,
-            max_examined,
-            bytes_estimate,
-            0,
-            baseline,
-            args.sort_key.unwrap_or_default(),
-            args.sort_desc.unwrap_or(false),
-            args.filter_query.unwrap_or_default(),
-            args.filter_kind.unwrap_or_default(),
-            args.show_hidden.unwrap_or(true),
-        );
-        let meta_base = snapshot.meta(0);
+        let built = self
+            .scan_snapshot(
+                &dir_uri,
+                max_examined,
+                &cancel,
+                args.folders_only.unwrap_or(false),
+            )
+            .map(|(items, status, examined, skipped, bytes_estimate)| {
+                self.build_snapshot(
+                    dir_uri,
+                    args.view_id.clone(),
+                    args.generation,
+                    locale,
+                    items,
+                    status,
+                    examined,
+                    skipped,
+                    max_examined,
+                    bytes_estimate,
+                    0,
+                    baseline,
+                    args.sort_key.unwrap_or_default(),
+                    args.sort_desc.unwrap_or(false),
+                    args.filter_query.unwrap_or_default(),
+                    args.filter_kind.unwrap_or_default(),
+                    args.show_hidden.unwrap_or(true),
+                )
+            });
         let mut state = self.explorer.lock().unwrap_or_else(|p| p.into_inner());
+        if state.pending_opens.get(&args.view_id) != Some(&ticket) {
+            return Err(AppError::internal("explorer_snapshot_expired"));
+        }
+        state.pending_opens.remove(&args.view_id);
+        let snapshot = built?;
+        if cancel.is_cancelled() {
+            return Err(AppError::internal("directory scan cancelled"));
+        }
+        let meta_base = snapshot.meta(0);
         state.use_seq += 1;
         let seq = state.use_seq;
         // A view re-opening a directory replaces its previous snapshot.
         let stale: Vec<u64> = state
             .view_ids
             .iter()
-            .filter(|(_, vid)| *vid == &args.view_id)
+            .filter(|(_, (vid, _))| vid == &args.view_id)
             .map(|(id, _)| *id)
             .collect();
         for id in stale {
@@ -482,11 +605,12 @@ impl OmniViewEngine {
         &self,
         args: ExplorerSnapshotWindowArgs,
     ) -> Result<ExplorerSnapshotWindow, AppError> {
-        let snap_arc = self.get_snapshot_arc(args.snapshot_id)?;
+        let (snap_arc, revision) = self.get_snapshot_arc(args.snapshot_id)?;
         let mut snapshot = snap_arc.lock().unwrap_or_else(|p| p.into_inner());
         let collator = self.collation.collator(&snapshot.locale);
-        refresh_snapshot_view(
+        let detached = prepare_view(
             &mut snapshot,
+            revision,
             collator.collator.as_ref(),
             args.sort_key,
             args.sort_desc,
@@ -495,10 +619,11 @@ impl OmniViewEngine {
             args.show_hidden,
             args.apply_sort.unwrap_or(true),
         );
+        let view = detached.as_ref().unwrap_or(&snapshot.view);
         let limit = args.limit.clamp(1, EXPLORER_MAX_WINDOW);
-        let start = args.offset.min(snapshot.order.len());
-        let end = (start + limit).min(snapshot.order.len());
-        let items = snapshot.order[start..end]
+        let start = args.offset.min(view.order.len());
+        let end = (start + limit).min(view.order.len());
+        let items = view.order[start..end]
             .iter()
             .map(|&idx| {
                 let mut item = snapshot.items[idx as usize].clone();
@@ -510,9 +635,9 @@ impl OmniViewEngine {
             snapshot_id: args.snapshot_id,
             offset: start as u64,
             total_known: snapshot.items.len() as u64,
-            view_total: snapshot.order.len() as u64,
+            view_total: view.order.len() as u64,
             status: snapshot.status,
-            sort_state: snapshot.sort_state,
+            sort_state: view.sort_state,
             items,
         })
     }
@@ -523,7 +648,7 @@ impl OmniViewEngine {
         &self,
         args: ExplorerSnapshotResolveArgs,
     ) -> Result<ExplorerLookupResult, AppError> {
-        let snap_arc = self.get_snapshot_arc(args.snapshot_id)?;
+        let (snap_arc, _) = self.get_snapshot_arc(args.snapshot_id)?;
         let (dir_uri, item) = {
             let mut snapshot = snap_arc.lock().unwrap_or_else(|p| p.into_inner());
             let item = snapshot.resolve_item(&args.name);
@@ -567,11 +692,15 @@ impl OmniViewEngine {
         &self,
         args: ExplorerSnapshotLocateArgs,
     ) -> Result<ExplorerLocateResult, AppError> {
-        let snap_arc = self.get_snapshot_arc(args.snapshot_id)?;
+        let (snap_arc, revision) = self.get_snapshot_arc(args.snapshot_id)?;
         let mut snapshot = snap_arc.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(prefix) = &args.prefix {
+            return locate_prefix(&snapshot, &args, prefix);
+        }
         let collator = self.collation.collator(&snapshot.locale);
-        refresh_snapshot_view(
+        let detached = prepare_view(
             &mut snapshot,
+            revision,
             collator.collator.as_ref(),
             args.sort_key,
             args.sort_desc,
@@ -580,15 +709,16 @@ impl OmniViewEngine {
             args.show_hidden,
             true,
         );
-        let index = snapshot
+        let view = detached.as_ref().unwrap_or(&snapshot.view);
+        let index = view
             .order
             .iter()
             .position(|&idx| snapshot.items[idx as usize].name == args.name)
             .map(|pos| pos as u64);
         Ok(ExplorerLocateResult {
             index,
-            view_total: snapshot.order.len() as u64,
-            sort_state: snapshot.sort_state,
+            view_total: view.order.len() as u64,
+            sort_state: view.sort_state,
         })
     }
 
@@ -665,13 +795,16 @@ impl OmniViewEngine {
                 snap.generation,
                 snap.locale.clone(),
                 snap.max_examined,
-                snap.sort_key,
-                snap.sort_desc,
-                snap.filter_query.clone(),
-                snap.filter_kind,
-                snap.show_hidden,
+                snap.view.sort_key,
+                snap.view.sort_desc,
+                snap.view.filter_query.clone(),
+                snap.view.filter_kind,
+                snap.view.show_hidden,
             )
         };
+        if previous_max >= EXPLORER_MAX_EXAMINED {
+            return Err(AppError::internal("explorer_snapshot_expired"));
+        }
         let max_examined = args
             .max_examined
             .unwrap_or_else(|| previous_max.saturating_mul(4))
@@ -701,6 +834,10 @@ impl OmniViewEngine {
         );
         let meta_base = snapshot.meta(0);
         let mut state = self.explorer.lock().unwrap_or_else(|p| p.into_inner());
+        // Close, eviction, another continue or a replacement may have won the race.
+        if cancel.is_cancelled() || !state.snapshots.contains_key(&args.snapshot_id) {
+            return Err(AppError::internal("explorer_snapshot_expired"));
+        }
         state.remove_snapshot(args.snapshot_id);
         state.use_seq += 1;
         let seq = state.use_seq;

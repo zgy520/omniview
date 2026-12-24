@@ -10,6 +10,8 @@ import {
   type ExplorerSearchStartResult,
   type ExplorerSearchStepResult,
 } from '../generated/core';
+import { engineFilterQuery } from '../components/explorer/filterSyntax';
+import { getLocalWindowId } from '../utils/windowHandoff';
 import { invokeCoreCommand } from './coreContractClient';
 import { isTauriRuntime, nextEngineRequestId } from './transport';
 
@@ -70,14 +72,14 @@ export const explorerClient = {
     }
     const meta = await invokeCoreCommand(CORE_COMMANDS.explorerSnapshotOpen, {
       uri: args.uri,
-      viewId: args.viewId,
+      viewId: `${getLocalWindowId()}\n${args.viewId}`,
       generation: args.generation,
       requestId,
       locale: args.locale ?? null,
       ...(args.foldersOnly !== undefined ? { foldersOnly: args.foldersOnly } : {}),
       ...(args.sortKey !== undefined ? { sortKey: args.sortKey } : {}),
       ...(args.sortDesc !== undefined ? { sortDesc: args.sortDesc } : {}),
-      ...(args.filterQuery !== undefined ? { filterQuery: args.filterQuery } : {}),
+      ...(args.filterQuery !== undefined ? { filterQuery: engineFilterQuery(args.filterQuery) } : {}),
       ...(args.filterKind !== undefined ? { filterKind: args.filterKind } : {}),
       ...(args.showHidden !== undefined ? { showHidden: args.showHidden } : {}),
     });
@@ -103,7 +105,7 @@ export const explorerClient = {
       ...(options?.sortKey !== undefined ? { sortKey: options.sortKey } : {}),
       ...(options?.sortDesc !== undefined ? { sortDesc: options.sortDesc } : {}),
       ...(options?.applySort !== undefined ? { applySort: options.applySort } : {}),
-      ...(options?.filterQuery !== undefined ? { filterQuery: options.filterQuery } : {}),
+      ...(options?.filterQuery !== undefined ? { filterQuery: engineFilterQuery(options.filterQuery) } : {}),
       ...(options?.filterKind !== undefined ? { filterKind: options.filterKind } : {}),
       ...(options?.showHidden !== undefined ? { showHidden: options.showHidden } : {}),
     });
@@ -115,19 +117,20 @@ export const explorerClient = {
     return invokeCoreCommand(CORE_COMMANDS.explorerSnapshotResolve, { snapshotId, name });
   },
 
-  /** Locate a position key in the current view order (EXP-03). */
+  /** A prefix reads the published order with name as the optional cycle anchor. */
   async snapshotLocate(
     snapshotId: number,
     name: string,
-    options?: { sortKey?: ExplorerSortKey; sortDesc?: boolean; filterQuery?: string; filterKind?: ExplorerFilterKind; showHidden?: boolean },
+    options?: { prefix?: string; sortKey?: ExplorerSortKey; sortDesc?: boolean; filterQuery?: string; filterKind?: ExplorerFilterKind; showHidden?: boolean },
   ): Promise<ExplorerLocateResult> {
     if (!isTauriRuntime()) return { index: null, view_total: 0, sort_state: 'stable' };
     return invokeCoreCommand(CORE_COMMANDS.explorerSnapshotLocate, {
       snapshotId,
       name,
+      ...(options?.prefix !== undefined ? { prefix: options.prefix } : {}),
       ...(options?.sortKey !== undefined ? { sortKey: options.sortKey } : {}),
       ...(options?.sortDesc !== undefined ? { sortDesc: options.sortDesc } : {}),
-      ...(options?.filterQuery !== undefined ? { filterQuery: options.filterQuery } : {}),
+      ...(options?.filterQuery !== undefined ? { filterQuery: engineFilterQuery(options.filterQuery) } : {}),
       ...(options?.filterKind !== undefined ? { filterKind: options.filterKind } : {}),
       ...(options?.showHidden !== undefined ? { showHidden: options.showHidden } : {}),
     });
@@ -163,7 +166,9 @@ export const explorerClient = {
   },
   async searchStart(rootUri: string, query: string, filterKind: ExplorerFilterKind = 'all', showHidden = true): Promise<ExplorerSearchStartResult> {
     if (!isTauriRuntime()) return { search_id: 0, root_uri: rootUri };
-    return invokeCoreCommand(CORE_COMMANDS.explorerSearchStart, { rootUri, query, filterKind, showHidden });
+    return invokeCoreCommand(CORE_COMMANDS.explorerSearchStart, {
+      rootUri, query: engineFilterQuery(query), filterKind, showHidden,
+    });
   },
 
   async searchStep(searchId: number): Promise<ExplorerSearchStepResult> {

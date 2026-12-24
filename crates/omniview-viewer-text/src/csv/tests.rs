@@ -112,6 +112,48 @@ fn first_cells(body: &serde_json::Value) -> Vec<String> {
 }
 
 #[test]
+fn sorted_bookmark_locates_multiline_record_by_original_line() {
+    let input = b"name,value\nfirst,3\n\"more\ntext\",2\nlast,1\n";
+    let mut idx = CsvIndex::new(1, "UTF-8", ',', String::new());
+    for line in [2, 3] {
+        let (meta, body) = read_full(
+            &mut idx,
+            input,
+            CsvWindowArgs {
+                source_line: Some(line),
+                count: 1,
+                ..sorted_args(',', 1, CsvSortDirection::Asc)
+            },
+        );
+        assert_eq!(meta.start, 1);
+        assert_eq!(body["rows"][0]["line"], 2);
+        assert_eq!(body["rows"][0]["cells"][0], "more\ntext");
+    }
+}
+
+#[test]
+fn sorted_source_line_in_filtered_later_block_without_trailing_newline() {
+    let mut input = b"name\tscore\r\n".to_vec();
+    input.extend(b"ignore\t0\r\nkeep\t1\r\n".repeat(300));
+    input.extend_from_slice(b"\"keep\r\nlast\"\t2");
+    let mut index = CsvIndex::new(1, "UTF-8", '\t', "keep".into());
+    let (meta, body) = read_full(
+        &mut index,
+        &input,
+        CsvWindowArgs {
+            filter: "keep".into(),
+            source_line: Some(602),
+            count: 1,
+            ..sorted_args('\t', 1, CsvSortDirection::Asc)
+        },
+    );
+    assert_eq!(meta.sort_status, CsvSortStatus::Applied);
+    assert_eq!(meta.start, 300);
+    assert_eq!(body["rows"][0]["line"], 601);
+    assert_eq!(body["rows"][0]["record"], 601);
+}
+
+#[test]
 fn append_reopens_last_record_and_expires_the_old_asset() {
     let mut data = b"id,note\n".repeat(600);
     data.extend_from_slice(b"42,\"one\n");

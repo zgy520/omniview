@@ -1,9 +1,9 @@
 use crate::db::{open_and_migrate, open_readonly};
-use omniview_core::HistoryChange;
 pub use omniview_core::{
     AnchorCoordinate, AppError, BookmarkRecord, OpenedFileRecord, PreferenceScope, ReadingOrder,
     RecentFileSummary, ResourceUri, StoragePort,
 };
+use omniview_core::{BookmarkIntent, BookmarkOutcome, HistoryChange};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -883,62 +883,95 @@ impl StorageRepo {
             None
         };
 
+        let existing_match = match existing_by_id {
+            Some(found) => Some(found),
+            None => Self::match_anchor(&tx, file_id, anchor, &anchor_json)?,
+        };
+        let record = Self::write_bookmark(
+            &tx,
+            file_id,
+            device_id,
+            bookmark_id,
+            title,
+            anchor,
+            hlc_ts,
+            &anchor_json,
+            existing_match,
+        )?;
+        tx.commit().map_err(db_err)?;
+        Ok(record)
+    }
+
+    fn match_anchor(
+        tx: &Connection,
+        file_id: &str,
+        anchor: &AnchorCoordinate,
+        anchor_json: &str,
+    ) -> Result<Option<(String, i64)>, AppError> {
         // Dedup only on a complete anchor match. Same line_hint with a
         // different selection is a different bookmark. The exact-JSON query
         // uses the (file_id, deleted_at_hlc, ...) index; a bounded parsed
         // scan covers legacy JSON formatting differences.
-        let existing_match: Option<(String, i64)> = match existing_by_id {
-            Some(found) => Some(found),
-            None => {
-                let exact: Option<(String, i64)> = tx
-                    .query_row(
-                        "SELECT id, created_at FROM bookmarks
+        let exact: Option<(String, i64)> = tx
+            .query_row(
+                "SELECT id, created_at FROM bookmarks
                          WHERE file_id = ?1 AND deleted_at_hlc IS NULL AND anchor_json = ?2
                          ORDER BY created_at ASC, id ASC LIMIT 1;",
-                        params![file_id, anchor_json],
-                        |row| Ok((row.get(0)?, row.get(1)?)),
-                    )
-                    .optional()
-                    .map_err(db_err)?;
-                match exact {
-                    Some(found) => Some(found),
-                    None => {
-                        let mut stmt = tx
-                            .prepare(
-                                "SELECT id, anchor_json, created_at
+                params![file_id, anchor_json],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(db_err)?;
+        Ok(match exact {
+            Some(found) => Some(found),
+            None => {
+                let mut stmt = tx
+                    .prepare(
+                        "SELECT id, anchor_json, created_at
                                  FROM bookmarks
                                  WHERE file_id = ?1 AND deleted_at_hlc IS NULL
                                  ORDER BY created_at ASC, id ASC
                                  LIMIT ?2;",
-                            )
-                            .map_err(db_err)?;
-                        let rows = stmt
-                            .query_map(params![file_id, MAX_BOOKMARKS_PER_FILE as i64], |row| {
-                                Ok((
-                                    row.get::<_, String>(0)?,
-                                    row.get::<_, String>(1)?,
-                                    row.get::<_, i64>(2)?,
-                                ))
-                            })
-                            .map_err(db_err)?;
-                        let mut matched = None;
-                        for item in rows {
-                            let (id, existing_json, created_at) = item.map_err(db_err)?;
-                            if let Ok(existing_anchor) =
-                                serde_json::from_str::<AnchorCoordinate>(&existing_json)
-                            {
-                                if existing_anchor == *anchor {
-                                    matched = Some((id, created_at));
-                                    break;
-                                }
-                            }
+                    )
+                    .map_err(db_err)?;
+                let rows = stmt
+                    .query_map(params![file_id, MAX_BOOKMARKS_PER_FILE as i64], |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, i64>(2)?,
+                        ))
+                    })
+                    .map_err(db_err)?;
+                let mut matched = None;
+                for item in rows {
+                    let (id, existing_json, created_at) = item.map_err(db_err)?;
+                    if let Ok(existing_anchor) =
+                        serde_json::from_str::<AnchorCoordinate>(&existing_json)
+                    {
+                        if existing_anchor == *anchor {
+                            matched = Some((id, created_at));
+                            break;
                         }
-                        matched
                     }
                 }
+                matched
             }
-        };
+        })
+    }
 
+    #[allow(clippy::too_many_arguments)]
+    fn write_bookmark(
+        tx: &rusqlite::Transaction<'_>,
+        file_id: &str,
+        device_id: &str,
+        bookmark_id: Option<&str>,
+        title: &str,
+        anchor: &AnchorCoordinate,
+        hlc_ts: &str,
+        anchor_json: &str,
+        existing_match: Option<(String, i64)>,
+    ) -> Result<BookmarkRecord, AppError> {
         let record = match existing_match {
             Some((id, created_at)) => {
                 let affected = tx
@@ -1000,7 +1033,6 @@ impl StorageRepo {
             }
         };
 
-        tx.commit().map_err(db_err)?;
         Ok(record)
     }
 
@@ -1404,6 +1436,118 @@ impl StoragePort for StorageRepo {
 
     fn list_bookmarks(&self, file_id: &str) -> Result<Vec<BookmarkRecord>, AppError> {
         StorageRepo::list_bookmarks(self, file_id)
+    }
+
+    fn apply_bookmark_intent(
+        &self,
+        file_id: &str,
+        device_id: &str,
+        intent: &BookmarkIntent,
+        hlc_ts: &str,
+    ) -> Result<BookmarkOutcome, AppError> {
+        let mut writer = self.lock_writer();
+        let tx = writer
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(db_err)?;
+        if resolve_live_file_id(&tx, file_id)?.as_deref() != Some(file_id) {
+            return Err(invalid_input("bookmark_identity_changed"));
+        }
+        let remove = |id: &str| -> Result<BookmarkOutcome, AppError> {
+            validate_id(id, "invalid_bookmark_id")?;
+            let n = tx
+                .execute(
+                    "UPDATE bookmarks SET hlc_ts=?3, deleted_at_hlc=?3
+                 WHERE file_id=?1 AND id=?2 AND deleted_at_hlc IS NULL",
+                    params![file_id, id, hlc_ts],
+                )
+                .map_err(db_err)?;
+            Ok(if n == 0 {
+                BookmarkOutcome::Absent
+            } else {
+                BookmarkOutcome::Removed { id: id.into() }
+            })
+        };
+        let outcome = match intent {
+            BookmarkIntent::Add { title, anchor } | BookmarkIntent::Toggle { title, anchor } => {
+                validate_bookmark_title(title)?;
+                anchor.validate()?;
+                let json =
+                    serde_json::to_string(anchor).map_err(|_| invalid_input("invalid_anchor"))?;
+                match Self::match_anchor(&tx, file_id, anchor, &json)? {
+                    Some((id, _)) if matches!(intent, BookmarkIntent::Toggle { .. }) => {
+                        remove(&id)?
+                    }
+                    Some((id, _)) => BookmarkOutcome::Exists { id },
+                    None => BookmarkOutcome::Added {
+                        id: Self::write_bookmark(
+                            &tx, file_id, device_id, None, title, anchor, hlc_ts, &json, None,
+                        )?
+                        .id,
+                    },
+                }
+            }
+            BookmarkIntent::Remove { id } => remove(id)?,
+            BookmarkIntent::Clear => BookmarkOutcome::Cleared {
+                count: tx
+                    .execute(
+                        "UPDATE bookmarks SET hlc_ts=?2, deleted_at_hlc=?2
+                 WHERE file_id=?1 AND deleted_at_hlc IS NULL",
+                        params![file_id, hlc_ts],
+                    )
+                    .map_err(db_err)?,
+            },
+            BookmarkIntent::Update {
+                id,
+                expected_title,
+                expected_anchor,
+                title,
+                anchor,
+            } => {
+                validate_id(id, "invalid_bookmark_id")?;
+                validate_bookmark_title(title)?;
+                anchor.validate()?;
+                let row: Option<(String, String, i64)> = tx
+                    .query_row(
+                        "SELECT title, anchor_json, created_at FROM bookmarks
+                     WHERE file_id=?1 AND id=?2 AND deleted_at_hlc IS NULL",
+                        params![file_id, id],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .optional()
+                    .map_err(db_err)?;
+                let (old_title, old_anchor, created_at) =
+                    row.ok_or_else(|| invalid_input("bookmark_conflict"))?;
+                if old_title != *expected_title
+                    || serde_json::from_str::<AnchorCoordinate>(&old_anchor)
+                        .ok()
+                        .as_ref()
+                        != Some(expected_anchor)
+                {
+                    return Err(invalid_input("bookmark_conflict"));
+                }
+                let json =
+                    serde_json::to_string(anchor).map_err(|_| invalid_input("invalid_anchor"))?;
+                if anchor != expected_anchor
+                    && Self::match_anchor(&tx, file_id, anchor, &json)?.is_some()
+                {
+                    return Err(invalid_input("bookmark_conflict"));
+                }
+                Self::write_bookmark(
+                    &tx,
+                    file_id,
+                    device_id,
+                    Some(id),
+                    title,
+                    anchor,
+                    hlc_ts,
+                    &json,
+                    Some((id.clone(), created_at)),
+                )?;
+                BookmarkOutcome::Updated { id: id.clone() }
+            }
+        };
+        tx.commit().map_err(db_err)?;
+        Ok(outcome)
     }
 
     fn upsert_bookmark(

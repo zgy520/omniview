@@ -28,6 +28,7 @@ import {
 import {
   fileDisplayName,
   parentOfFileUri,
+  sameDirectoryUri,
 } from '../components/explorer/directoryUri';
 
 export type ThemeId = 'light' | 'paper' | 'sepia' | 'dark';
@@ -243,6 +244,41 @@ function syncDocumentViewOrder(
   );
 }
 
+/** EXP-32: a file opened from a folder joins that folder's group in the bar
+ *  instead of the far end. Pinned documents keep the leading document slots. */
+function placeOpenedDocument(state: AppState, doc: DocOpenResponse, source?: DocSource): Pick<AppState, 'tabs' | 'viewOrder'> {
+  const order = normalizedViewOrder(state);
+  const ref: ViewRef = { kind: 'document', docId: doc.doc_id };
+  const sourceAt = source
+    ? order.findIndex((view) => view.kind === 'directory' && view.viewId === source.viewId)
+    : -1;
+  if (!source || sourceAt < 0) {
+    return {
+      tabs: partitionPinnedTabs([...state.tabs, doc], state.pinnedDocIds),
+      viewOrder: [...order, ref],
+    };
+  }
+  const byId = new Map([...state.tabs, doc].map((tab) => [tab.doc_id, tab]));
+  let at = sourceAt + 1;
+  while (at < order.length) {
+    const next = order[at];
+    if (next.kind !== 'document') break;
+    if (state.docSources[state.viewBindings[next.docId]?.viewId]?.viewId !== source.viewId) break;
+    at += 1;
+  }
+  order.forEach((view, index) => {
+    if (view.kind === 'document' && state.pinnedDocIds.includes(view.docId)) at = Math.max(at, index + 1);
+  });
+  order.splice(at, 0, ref);
+  return {
+    viewOrder: order,
+    tabs: order.flatMap((view) => {
+      const tab = view.kind === 'document' ? byId.get(view.docId) : undefined;
+      return tab ? [tab] : [];
+    }),
+  };
+}
+
 export type ViewRef =
   | { kind: 'document'; docId: number }
   | { kind: 'directory'; viewId: string };
@@ -272,7 +308,7 @@ export interface AppState {
   previousLocation: PreviousLocationState;
   /** EXP-05: session-only closed directory tabs for reopen. */
   closedDirectoryTabs: ClosedDirectoryTab[];
-  /** EXP-05: formal document URI -> source directory view. */
+  /** Stable reading view ID -> source directory view, local to this workspace. */
   docSources: Record<string, DocSource>;
   /** EXP-05: pending explorer.locate selection. */
   locateRequest: LocateRequest | null;
@@ -370,6 +406,7 @@ export interface AppState {
     options?: {
       activate?: boolean;
       viewId?: string;
+      source?: DocSource;
       /** WS-04: insert even when another instance of the same URI is open. */
       allowDuplicate?: boolean;
       /** WS-04: show the new instance in the secondary split pane. */
@@ -389,9 +426,9 @@ export interface AppState {
   toggleLockDirectoryTab: (viewId: string) => void;
   reopenClosedDirectoryTab: () => boolean;
   reorderView: (ref: ViewRef, toIndex: number) => void;
-  setDocSource: (docUri: string, source: DocSource) => void;
+  setDocSource: (docId: number, source: DocSource) => void;
   /** explorer.return_to_source: activate the source directory view. */
-  returnToSource: (docUri: string) => boolean;
+  returnToSource: (docId: number) => boolean;
   /** explorer.locate: open the document's directory, select the file. */
   locateInExplorer: (docUri: string) => boolean;
   /** EXP-10: Ctrl+K loaded file — switch to its directory tab and locate. */
@@ -779,9 +816,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       const closedTabs = allowDuplicate
         ? state.closedTabs
         : state.closedTabs.filter((e) => e.uri !== doc.uri);
+      const source = !doc.preview && state.directoryTabs.some(t => t.viewId === options?.source?.viewId)
+        ? options?.source : undefined;
       return {
-        tabs: partitionPinnedTabs([...state.tabs, doc], state.pinnedDocIds),
-        viewOrder: [...normalizedViewOrder(state), { kind: 'document' as const, docId: doc.doc_id }],
+        ...placeOpenedDocument(state, doc, source),
+        docSources: source ? { ...state.docSources, [binding.viewId]: source } : state.docSources,
         activeDirectoryViewId: activate && !openSecondary ? null : state.activeDirectoryViewId,
         secondaryDocId: openSecondary ? doc.doc_id : state.secondaryDocId,
         secondaryDirectoryViewId: openSecondary ? null : state.secondaryDirectoryViewId,
@@ -986,11 +1025,27 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   togglePinDirectoryTab: (viewId) =>
-    set((state) => ({
-      directoryTabs: state.directoryTabs.map((tab) =>
+    set((state) => {
+      const target = state.directoryTabs.find((tab) => tab.viewId === viewId);
+      if (!target) return state;
+      const directoryTabs = state.directoryTabs.map((tab) =>
         tab.viewId === viewId ? { ...tab, pinned: !tab.pinned } : tab,
-      ),
-    })),
+      );
+      if (target.pinned) return { directoryTabs };
+      // EXP-32: a pinned folder stays reachable at the start of the bar.
+      const pinned = new Set(state.directoryTabs.filter((tab) => tab.pinned).map((tab) => tab.viewId));
+      const viewOrder = normalizedViewOrder(state).filter(
+        (ref) => !(ref.kind === 'directory' && ref.viewId === viewId),
+      );
+      let at = 0;
+      while (at < viewOrder.length) {
+        const ref = viewOrder[at];
+        if (ref.kind !== 'directory' || !pinned.has(ref.viewId)) break;
+        at += 1;
+      }
+      viewOrder.splice(at, 0, { kind: 'directory', viewId });
+      return { directoryTabs, viewOrder };
+    }),
 
   toggleLockDirectoryTab: (viewId) =>
     set((state) => ({
@@ -1041,17 +1096,28 @@ export const useAppStore = create<AppState>((set, get) => ({
       return { viewOrder: order, tabs };
     }),
 
-  setDocSource: (docUri, source) =>
-    set((state) => ({ docSources: { ...state.docSources, [docUri]: source } })),
+  setDocSource: (docId, source) =>
+    set((state) => {
+      const id = state.viewBindings[docId]?.viewId;
+      if (!id || !state.directoryTabs.some(t => t.viewId === source.viewId)) return state;
+      return { docSources: { ...state.docSources, [id]: source } };
+    }),
 
-  returnToSource: (docUri) => {
+  returnToSource: (docId) => {
     const state = get();
-    const source = state.docSources[docUri];
-    if (!source) return false;
+    const docUri = state.tabs.find(t => t.doc_id === docId)?.uri;
+    const source = state.docSources[state.viewBindings[docId]?.viewId];
+    if (!source || !docUri) return false;
     const tab = state.directoryTabs.find((t) => t.viewId === source.viewId);
     if (!tab) return false; // source closed: never fabricate history
     if (tab.uri !== source.uri) get().navigateDirectoryTab(tab.viewId, source.uri);
     get().selectDirectoryTab(tab.viewId);
+    // The saved scene usually still has the file selected. Ask for it anyway: the
+    // scene may be gone (history cleared, evicted), and the row must not be lost.
+    const parent = parentOfFileUri(docUri);
+    if (parent && sameDirectoryUri(parent, source.uri)) {
+      get().locateLoadedFile(tab.viewId, fileDisplayName(docUri));
+    }
     return true;
   },
 
@@ -1441,10 +1507,23 @@ export const useAppStore = create<AppState>((set, get) => ({
       const { [docId]: _removed, ...restViewerStates } = state.viewerStates;
       const { [docId]: _removedPerf, ...restDocStartPerf } = state.docStartPerf;
       const { [docId]: _removedIdRev, ...restIdentityRevisions } = state.identityRevisions;
-      const { [docId]: _removedBinding, ...restBindings } = state.viewBindings;
+      const { [docId]: closedBinding, ...restBindings } = state.viewBindings;
       const nextPinnedDocIds = state.pinnedDocIds.filter((id) => id !== docId);
+      const source = state.docSources[closedBinding?.viewId];
+      // EXP-32: closing the file in front returns to the folder it came from.
+      const returnTo =
+        source && closedPrimary && !state.activeDirectoryViewId &&
+        state.secondaryDocId === null && state.secondaryDirectoryViewId === null &&
+        state.directoryTabs.some((tab) => tab.viewId === source.viewId)
+          ? source.viewId
+          : null;
+      const docSources = source
+        ? Object.fromEntries(Object.entries(state.docSources).filter(([id]) => id !== closedBinding.viewId))
+        : state.docSources;
       return {
         tabs: next,
+        docSources,
+        ...(returnTo ? { activeDirectoryViewId: returnTo } : {}),
         viewOrder: state.viewOrder.filter(
           (ref) => !(ref.kind === 'document' && ref.docId === docId),
         ),

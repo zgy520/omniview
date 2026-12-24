@@ -5,6 +5,7 @@ import { PdfViewer } from '../components/PdfViewer';
 import { TextViewer } from '../components/TextViewer';
 import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
+import { mockBookmarkClient } from './support/bookmarkClient';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse, EngineEventPayload } from '../types/engine';
 
@@ -177,6 +178,7 @@ describe('E2E User Journeys across all log & viewer controls', () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
     vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
     const viewportSpy = setupCommonLogMocks({ indexingComplete: true });
+    mockBookmarkClient();
     const filterSpy = vi.spyOn(engineClient, 'textFilterApply').mockResolvedValue({
       active: true,
       matched_lines: 1,

@@ -83,6 +83,20 @@ export function parseFilterQuery(query: string): ParsedFilter {
   return { conditions, invalid, terms };
 }
 
+/** Dates in the list are local, so a typed day means a local day. The engine has
+ *  no time zone: it receives that day's start and end instead (EXP-33). */
+export function engineFilterQuery(query: string): string {
+  if (!/(modified|date):/i.test(query)) return query;
+  return filterTokens(query).map((token) => {
+    const match = /^(modified|date):(>=|<=|>|<|=)?(\d{4})-(\d{2})-(\d{2})$/i.exec(token);
+    if (!match) return token;
+    const [year, month, day] = [Number(match[3]), Number(match[4]) - 1, Number(match[5])];
+    const start = new Date(year, month, day).getTime() / 1000;
+    const end = new Date(year, month, day + 1).getTime() / 1000;
+    return `modified:${match[2] ?? ''}@${start},${end}`;
+  }).join(' ');
+}
+
 /** Removes one raw token from the query (chip removal). */
 export function removeFilterToken(query: string, raw: string): string {
   const tokens = filterTokens(query);

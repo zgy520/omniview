@@ -4,6 +4,7 @@ export interface XmlAttr {
 }
 
 export interface XmlTreeNode {
+  source?: {line: number; column: number};
   id: string;
   kind: 'element' | 'text' | 'comment' | 'cdata';
   name: string;
@@ -115,6 +116,65 @@ function locateParserError(errText: string): { line: number | null; column: numb
   return { line: null, column: null };
 }
 
+// DOMParser does not report offsets. Walk source tokens and the validated DOM
+// in lockstep. Stop on the first mismatch; never search by tag name alone.
+// A DTD can expand entities into elements, so don't infer positions for it.
+function nodePositions(raw: string, doc: Document) {
+  const positions = new WeakMap<Node, {line:number; column:number}>();
+  if (doc.doctype) return positions;
+  const walker = doc.createTreeWalker(doc, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_COMMENT |
+    NodeFilter.SHOW_CDATA_SECTION | NodeFilter.SHOW_TEXT);
+  let cursor = 0, line = 0, start = 0, depth = 0, count = 0;
+  const advance = (end: number) => {
+    while (cursor < end) {
+      if (raw[cursor++] === '\n') { line++; start = cursor; }
+    }
+  };
+  const mark = (kind: number) => {
+    const node = walker.nextNode();
+    if (!node || node.nodeType !== kind) return false;
+    if (kind === Node.ELEMENT_NODE) {
+      const name = (node as Element).tagName;
+      if (!raw.startsWith(name, cursor + 1) || !/[\s/>]/.test(raw[cursor + 1 + name.length])) return false;
+    }
+    if (kind !== Node.TEXT_NODE || node.nodeValue?.trim()) {
+      positions.set(node, {line, column: cursor - start});
+      count++;
+    }
+    return true;
+  };
+  while (count < MAX_XML_NODES && cursor < raw.length) {
+    const tag = raw.indexOf('<', cursor);
+    if (tag < 0) break;
+    if (depth > 0 && tag > cursor && !mark(Node.TEXT_NODE)) break;
+    advance(tag);
+    const terminator = raw.startsWith('<!--', tag) ? '-->' : raw.startsWith('<![CDATA[', tag) ? ']]>' :
+      raw.startsWith('<?', tag) ? '?>' : raw.startsWith('</', tag) ? '>' : null;
+    if (terminator) {
+      if (terminator === '-->' && !mark(Node.COMMENT_NODE)) break;
+      if (terminator === ']]>' && !mark(Node.CDATA_SECTION_NODE)) break;
+      if (terminator === '>') depth--;
+      const end = raw.indexOf(terminator, tag + 2);
+      if (end < 0) break;
+      advance(end + terminator.length);
+      continue;
+    }
+    if (!mark(Node.ELEMENT_NODE)) break;
+    let quote = '';
+    while (cursor < raw.length) {
+      const c = raw[cursor];
+      advance(cursor + 1);
+      if (quote) { if (c === quote) quote = ''; }
+      else if (c === '"' || c === "'") quote = c;
+      else if (c === '>') {
+        if (raw[cursor - 2] !== '/') depth++;
+        break;
+      }
+    }
+  }
+  return positions;
+}
+
 export function parseXmlDocument(rawText: string): XmlParseResult {
   if (!rawText.trim()) {
     return emptyResult();
@@ -140,6 +200,7 @@ export function parseXmlDocument(rawText: string): XmlParseResult {
   }
 
   let seq = 0;
+  const positions = nodePositions(rawText, doc);
   let truncated = false;
   const MAX_NODES = MAX_XML_NODES;
 
@@ -163,7 +224,7 @@ export function parseXmlDocument(rawText: string): XmlParseResult {
 
     const children: XmlTreeNode[] = [];
     const tagSeen = new Map<string, number>();
-    let nonEmptyTextParts: string[] = [];
+    const nonEmptyTextParts: {text: string; source: XmlTreeNode['source']}[] = [];
 
     for (const child of rawChildren) {
       if (seq >= MAX_NODES) {
@@ -180,7 +241,7 @@ export function parseXmlDocument(rawText: string): XmlParseResult {
       } else if (child.nodeType === 3) {
         const t = (child.nodeValue ?? '').trim();
         if (t) {
-          nonEmptyTextParts.push(t);
+          nonEmptyTextParts.push({text:t, source:positions.get(child)});
         }
       } else if (child.nodeType === 8) {
         const c = (child.nodeValue ?? '').trim();
@@ -188,6 +249,7 @@ export function parseXmlDocument(rawText: string): XmlParseResult {
           children.push({
             id: `xml-${seq++}`,
             kind: 'comment',
+            source: positions.get(child),
             name: '#comment',
             xpath: `${xpath}/comment()`,
             attrs: [],
@@ -201,6 +263,7 @@ export function parseXmlDocument(rawText: string): XmlParseResult {
         children.push({
           id: `xml-${seq++}`,
           kind: 'cdata',
+          source: positions.get(child),
           name: '#cdata',
           xpath: `${xpath}/text()`,
           attrs: [],
@@ -213,16 +276,18 @@ export function parseXmlDocument(rawText: string): XmlParseResult {
 
     let inlineText: string | null = null;
     if (children.length === 0 && nonEmptyTextParts.length > 0) {
-      inlineText = nonEmptyTextParts.join(' ');
+      inlineText = nonEmptyTextParts.map(part => part.text).join(' ');
     } else if (children.length > 0 && nonEmptyTextParts.length > 0) {
-      for (const txt of nonEmptyTextParts) {
+      for (const {text, source} of nonEmptyTextParts) {
+        if (seq >= MAX_NODES) { truncated = true; break; }
         children.push({
           id: `xml-${seq++}`,
           kind: 'text',
           name: '#text',
           xpath: `${xpath}/text()`,
           attrs: [],
-          text: txt,
+          text,
+          source,
           children: [],
           inlineText: null,
         });
@@ -232,6 +297,7 @@ export function parseXmlDocument(rawText: string): XmlParseResult {
     return {
       id,
       kind: 'element',
+      source: positions.get(el),
       name: el.tagName,
       xpath,
       attrs,

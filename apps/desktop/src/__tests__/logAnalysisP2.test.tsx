@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TextViewer } from '../components/TextViewer';
 import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
+import { mockBookmarkClient } from './support/bookmarkClient';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse } from '../types/engine';
 import type { EngineEvent } from '../generated/core';
@@ -184,6 +185,11 @@ describe('Slice P2: Time histogram, F2 bookmarks with time delta, and sanitized 
   });
 
   it('toggles bookmarks with F2 / gutter star, computes +ms deltas, and exports sanitized excerpt', async () => {
+    mockBookmarkClient([], {
+      0: '2026-12-04T10:00:00.000Z INFO startup',
+      1: '2026-12-04T10:00:00.250Z ERROR Bearer secret_12345678',
+      2: '2026-12-04T10:00:04.750Z INFO done',
+    });
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
 
     vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
@@ -254,11 +260,16 @@ describe('Slice P2: Time histogram, F2 bookmarks with time delta, and sanitized 
     await screen.findByTestId('log-line-0');
 
     // Toggle bookmarks on lines 0, 1, 2
+    const list = vi.mocked(engineClient.docListBookmarks);
+    const readsBefore = list.mock.calls.length;
     fireEvent.click(screen.getByTestId('bookmark-toggle-0'));
     fireEvent.click(screen.getByTestId('bookmark-toggle-1'));
     fireEvent.click(screen.getByTestId('bookmark-toggle-2'));
 
     const bmPanel = await screen.findByTestId('log-bookmarks-panel');
+    // The list is read back after the writes; the deltas must hold on that copy too.
+    await waitFor(() => expect(list.mock.calls.length).toBeGreaterThan(readsBefore));
+    await act(async () => { await list.mock.results.at(-1)?.value; });
     expect(within(bmPanel).getByTestId('bookmark-delta-0')).toHaveTextContent('Start');
     expect(within(bmPanel).getByTestId('bookmark-delta-1')).toHaveTextContent('+250 ms');
     expect(within(bmPanel).getByTestId('bookmark-delta-2')).toHaveTextContent('+4.50 s');
@@ -316,7 +327,7 @@ describe('Slice P2: Time histogram, F2 bookmarks with time delta, and sanitized 
     const noteInput = within(bmPanel).getByTestId('bookmark-note-input-1');
     fireEvent.change(noteInput, { target: { value: 'Secret leaked here' } });
     fireEvent.keyDown(noteInput, { key: 'Enter' });
-    expect(within(bmPanel).getByTestId('bookmark-note-text-1')).toHaveTextContent(
+    expect(await within(bmPanel).findByTestId('bookmark-note-text-1')).toHaveTextContent(
       'Secret leaked here',
     );
     expect(within(bmPanel).getByTestId('bookmarks-span-summary')).toHaveTextContent(
@@ -559,6 +570,7 @@ describe('Slice P2: Time histogram, F2 bookmarks with time delta, and sanitized 
   });
 
   it('adds and removes multiple bookmarks continuously with F2, steps with Shift+F2, and resolves visible filtered lines', async () => {
+    mockBookmarkClient();
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
 
     vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
@@ -637,11 +649,11 @@ describe('Slice P2: Time histogram, F2 bookmarks with time delta, and sanitized 
     // Second F2 on line 1 -> adds #2 (does not stall on jumping!)
     fireEvent.click(line1);
     fireEvent.keyDown(window, { key: 'F2' });
-    expect(within(bmPanel).getByTestId('bookmark-jump-1')).toBeInTheDocument();
+    expect(await within(bmPanel).findByTestId('bookmark-jump-1')).toBeInTheDocument();
 
     // Third F2 on line 1 -> toggles bookmark #2 off cleanly
     fireEvent.keyDown(window, { key: 'F2' });
-    expect(within(bmPanel).queryByTestId('bookmark-jump-1')).not.toBeInTheDocument();
+    await waitFor(() => expect(within(bmPanel).queryByTestId('bookmark-jump-1')).not.toBeInTheDocument());
     expect(within(bmPanel).getByTestId('bookmark-jump-0')).toBeInTheDocument();
 
     // Switch into filter view; pressing F2 targets visible filtered line #8 (line_number 7)
@@ -651,7 +663,7 @@ describe('Slice P2: Time histogram, F2 bookmarks with time delta, and sanitized 
     // The F2 handler picks up the filtered lines in an effect after they render; let it run first.
     await act(async () => {});
     fireEvent.keyDown(window, { key: 'F2' });
-    expect(within(bmPanel).getByTestId('bookmark-jump-7')).toBeInTheDocument();
+    expect(await within(bmPanel).findByTestId('bookmark-jump-7')).toBeInTheDocument();
 
     // Shift+F2 steps to next bookmark (#1 / line 0) and exits filter mode cleanly
     vpSpy.mockClear();
@@ -667,7 +679,7 @@ describe('Slice P2: Time histogram, F2 bookmarks with time delta, and sanitized 
     vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
     vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
-    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([
+    const apply = mockBookmarkClient([
       {
         id: 'bm-persisted-1',
         title: 'Root timeout note',
@@ -695,18 +707,6 @@ describe('Slice P2: Time histogram, F2 bookmarks with time delta, and sanitized 
         created_at: 1733300010,
       },
     ]);
-    const upsertSpy = vi
-      .spyOn(engineClient, 'docUpsertBookmark')
-      .mockImplementation(async (_docId, bookmarkId, title, anchor) => ({
-        id: bookmarkId ?? 'bm-new-line0',
-        title,
-        anchor,
-        preview: '2026-12-04T10:00:00.000Z INFO startup',
-        stale: false,
-        created_at: 1733300020,
-      }));
-    const deleteSpy = vi.spyOn(engineClient, 'docDeleteBookmark').mockResolvedValue(true);
-    const clearSpy = vi.spyOn(engineClient, 'docClearBookmarks').mockResolvedValue(2);
 
     vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue({
       encoding: 'UTF-8',
@@ -757,12 +757,12 @@ describe('Slice P2: Time histogram, F2 bookmarks with time delta, and sanitized 
     fireEvent.click(await screen.findByTestId('log-line-0'));
     fireEvent.keyDown(window, { key: 'F2' });
     await waitFor(() => {
-      expect(upsertSpy).toHaveBeenCalledWith(p2LogTab.doc_id, null, '', {
+      expect(apply).toHaveBeenCalledWith(expect.objectContaining({docId:p2LogTab.doc_id,intent:{kind:'toggle',title:'',anchor:{
         kind: 'text_byte_range',
         start_byte: 0,
         end_byte: 37,
         line_hint: 0,
-      });
+      }}}));
     });
 
     // Edit note on persisted line 1 -> updates with existing id
@@ -771,29 +771,27 @@ describe('Slice P2: Time histogram, F2 bookmarks with time delta, and sanitized 
     fireEvent.change(noteInput, { target: { value: 'Confirmed root cause' } });
     fireEvent.keyDown(noteInput, { key: 'Enter' });
     await waitFor(() => {
-      expect(upsertSpy).toHaveBeenCalledWith(
-        p2LogTab.doc_id,
-        'bm-persisted-1',
-        'Confirmed root cause',
-        {
+      expect(apply).toHaveBeenCalledWith(expect.objectContaining({docId:p2LogTab.doc_id, intent:expect.objectContaining({
+        id:'bm-persisted-1', title:'Confirmed root cause', expected_title:'Root timeout note', kind:'update', anchor:{
           kind: 'text_byte_range',
           start_byte: 38,
           end_byte: 78,
           line_hint: 1,
-        },
-      );
+        }})}));
     });
 
     // Remove stale bookmark -> soft deletes via docDeleteBookmark
     fireEvent.click(within(bmPanel).getByTestId('bookmark-remove-99'));
     await waitFor(() => {
-      expect(deleteSpy).toHaveBeenCalledWith(p2LogTab.doc_id, 'bm-persisted-stale');
+      expect(apply).toHaveBeenCalledWith(expect.objectContaining({docId:p2LogTab.doc_id,intent:{kind:'remove',id:'bm-persisted-stale'}}));
     });
 
     // Clear all -> calls docClearBookmarks
     fireEvent.click(within(bmPanel).getByTestId('bookmarks-clear-btn'));
+    expect(apply.mock.calls.some(([req]) => req.intent.kind === 'clear')).toBe(false);
+    fireEvent.click(within(bmPanel).getByTestId('bookmarks-clear-btn'));
     await waitFor(() => {
-      expect(clearSpy).toHaveBeenCalledWith(p2LogTab.doc_id);
+      expect(apply).toHaveBeenCalledWith(expect.objectContaining({docId:p2LogTab.doc_id,intent:{kind:'clear'}}));
     });
   });
 

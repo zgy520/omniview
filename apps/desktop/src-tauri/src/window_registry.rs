@@ -32,6 +32,12 @@ struct Workspace {
     pinned_uris: Vec<ResourceUri>,
 }
 
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum ExplorerResource {
+    Snapshot(u64),
+    Search(u64),
+}
+
 #[derive(Debug, Default)]
 struct WindowEntry {
     workspace: Option<Workspace>,
@@ -82,6 +88,7 @@ pub struct WindowRegistry {
     tab_epochs: HashMap<String, u64>,
     pending_handoffs: HashMap<String, PendingHandoff>,
     docs: HashMap<u64, String>,
+    explorer: HashMap<ExplorerResource, String>,
     workspace_seq: u64,
     restore_epoch: u64,
     write_seqs: HashMap<(String, String), u64>,
@@ -104,6 +111,7 @@ impl WindowRegistry {
             tab_epochs: HashMap::new(),
             pending_handoffs: HashMap::new(),
             docs: HashMap::new(),
+            explorer: HashMap::new(),
             workspace_seq: 0,
             restore_epoch: 0,
             write_seqs: HashMap::new(),
@@ -237,6 +245,47 @@ impl WindowRegistry {
 
     pub fn pending(&self, token: &str) -> Option<&PendingHandoff> {
         self.pending_handoffs.get(token)
+    }
+
+    pub(crate) fn owns_explorer(&self, window: &str, resource: ExplorerResource) -> bool {
+        self.explorer
+            .get(&resource)
+            .is_some_and(|owner| owner == window)
+    }
+
+    // Continue replaces the old snapshot only if close did not win the race.
+    pub(crate) fn track_explorer(
+        &mut self,
+        window: &str,
+        previous: Option<ExplorerResource>,
+        resource: ExplorerResource,
+    ) -> bool {
+        if !self.windows.contains_key(window) || self.explorer.contains_key(&resource) {
+            return false;
+        }
+        if let Some(old) = previous {
+            if !self.release_explorer(window, old) {
+                return false;
+            }
+        }
+        self.explorer.insert(resource, window.to_owned());
+        true
+    }
+
+    pub(crate) fn release_explorer(&mut self, window: &str, resource: ExplorerResource) -> bool {
+        self.owns_explorer(window, resource) && self.explorer.remove(&resource).is_some()
+    }
+
+    pub(crate) fn take_explorer(&mut self, window: &str) -> Vec<ExplorerResource> {
+        let mut resources = Vec::new();
+        self.explorer.retain(|resource, owner| {
+            if owner == window {
+                resources.push(*resource);
+                return false;
+            }
+            true
+        });
+        resources
     }
 
     pub fn register_window(&mut self, window_id: &str) {
@@ -461,6 +510,28 @@ impl WindowRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explorer_resources_are_window_scoped_even_during_continue_and_close() {
+        use ExplorerResource::{Search, Snapshot};
+        let mut reg = WindowRegistry::new();
+        reg.register_window("win-1");
+        assert!(reg.track_explorer("main", None, Snapshot(1)));
+        assert!(reg.track_explorer("win-1", None, Search(1)));
+        assert!(!reg.owns_explorer("win-1", Snapshot(1)));
+        assert!(!reg.release_explorer("main", Search(1)));
+        assert!(!reg.track_explorer("win-1", Some(Snapshot(1)), Snapshot(2)));
+        assert!(reg.track_explorer("main", Some(Snapshot(1)), Snapshot(2)));
+        assert!(!reg.owns_explorer("main", Snapshot(1)));
+        assert!(reg.release_explorer("main", Snapshot(2)));
+        assert!(!reg.track_explorer("main", Some(Snapshot(2)), Snapshot(3)));
+        assert!(reg.track_explorer("main", None, Search(2)));
+        assert_eq!(reg.take_explorer("main"), vec![Search(2)]);
+        reg.unregister_window("main");
+        assert!(!reg.track_explorer("main", None, Snapshot(4)));
+        assert!(reg.owns_explorer("win-1", Search(1)));
+        assert!(reg.take_explorer("main").is_empty());
+    }
 
     #[test]
     fn enforces_unique_ownership_two_phase_handoff_and_late_write_guard() {

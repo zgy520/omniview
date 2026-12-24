@@ -60,6 +60,28 @@ export const systemClient = {
     await invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.explorerCopySystemPath, { uri });
   },
 
+  /** EXP-35: false means the folder cannot be watched and must be polled. */
+  async watchDirectory(watchId: string, uri: string): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    return invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.explorerWatchDirectory, { watchId, uri });
+  },
+
+  async unwatchDirectory(watchId: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.explorerUnwatchDirectory, { watchId });
+  },
+
+  async onDirectoryChanged(handler: (watchId: string) => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return listenDesktopEvent(DESKTOP_EVENTS.directoryChanged, handler);
+  },
+
+  /** EXP-36: the folder or file whose system path is on the clipboard. */
+  async pastedLocation(): Promise<string | null> {
+    if (!isTauriRuntime()) return null;
+    return invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.explorerPastedLocation);
+  },
+
   async openWithDefaultApp(uri: string): Promise<void> {
     if (!isTauriRuntime()) return;
     await invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.openWithDefaultApp, { uri });

@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next';
 import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
+import { mockBookmarkClient } from './support/bookmarkClient';
 import { MarkdownRenderUnavailableError, textClient } from '../services/textClient';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse, TabViewState } from '../types/engine';
@@ -294,6 +295,60 @@ describe('Markdown reading position', () => {
     expect(save).toHaveBeenCalledTimes(1);
     expect(save.mock.lastCall?.[1]).toMatchObject({ line_hint: 55, start_byte: 660 });
     expect(useAppStore.getState().viewerStates[docId]).toMatchObject({ startLine: 55 });
+  });
+
+  it('bookmarks the live reader line before debounce and follows bookmarks in the current view', async () => {
+    const docId = 922;
+    const { viewport } = mockMarkdownDocument();
+    const line = (n: number) => ({ line_number: n, text: `行 ${n}`, byte_offset: n * 12, total_line_bytes: 10, truncated: false });
+    viewport.mockImplementation(async (_, start, count) => ({ start_line: start, total_lines: 100,
+      indexing_complete: true, lines: Array.from({ length: Math.min(count, 100 - start) }, (_, i) => line(start + i)) }));
+    const upsert = mockBookmarkClient();
+    vi.spyOn(engineClient, 'textReadLines').mockImplementation(async (_, [n]) => [line(n)]);
+    presetView(docId, { viewMode: 'markdown' });
+    await renderViewer(docId);
+    await findReader();
+    for (const n of [25, 55]) {
+      userScrollTo(n * PX_PER_LINE);
+      fireEvent.keyDown(window, { key: 'F2' });
+      await waitFor(() => expect(upsert).toHaveBeenCalledWith(expect.objectContaining({docId, intent:{kind:'toggle', title:'', anchor:{
+        kind: 'text_byte_range', line_hint: n, start_byte: n * 12, end_byte: n * 12 + 10,
+      }}})));
+    }
+    userScrollTo(50);
+    fireEvent.click(screen.getByTestId('bookmark-jump-55'));
+    expect(readerScroller().scrollTop).toBe(55 * PX_PER_LINE);
+    fireEvent.keyDown(window, { key: 'F2', shiftKey: true, ctrlKey: true });
+    expect(readerScroller().scrollTop).toBe(25 * PX_PER_LINE);
+    fireEvent.keyDown(window, { key: 'F2', shiftKey: true });
+    expect(readerScroller().scrollTop).toBe(55 * PX_PER_LINE);
+    fireEvent.click(screen.getByRole('button', { name: 'Switch to source view' }));
+    fireEvent.click(screen.getByTestId('bookmark-jump-25'));
+    expect(await screen.findByTestId('log-line-25')).toHaveTextContent('行 25');
+    expect(screen.queryByTestId('md-article')).not.toBeInTheDocument();
+  });
+
+  it('does not create a bookmark on the wrong line when the reader lookup fails or the view closes', async () => {
+    mockMarkdownDocument();
+    const upsert = mockBookmarkClient();
+    const lookup = vi.spyOn(engineClient, 'textReadLines').mockResolvedValue([]);
+    presetView(923, { viewMode: 'markdown' });
+    await renderViewer(923);
+    await findReader();
+    userScrollTo(500);
+    fireEvent.keyDown(window, { key: 'F2' });
+    expect(await screen.findByTestId('bookmarks-notice')).toBeVisible();
+
+    let finish!: () => void;
+    lookup.mockImplementationOnce(async () => {
+      await new Promise<void>((resolve) => { finish = resolve; });
+      return [{ line_number: 25, byte_offset: 300, text: 'line 25', truncated: false, total_line_bytes: 10 }];
+    });
+    fireEvent.keyDown(window, { key: 'F2' });
+    fireEvent.click(screen.getByRole('button', { name: 'Switch to source view' }));
+    await act(async () => finish());
+    expect(upsert).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('bookmark-jump-25')).not.toBeInTheDocument();
   });
 
   it('opens the source view on the reader line, and the reader on the source line', async () => {

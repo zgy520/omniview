@@ -28,6 +28,9 @@ import {
 } from './pdf/PdfSelectionContextMenu';
 import { PdfSidebarPanel, findActiveOutlineIndex } from './pdf/PdfSidebarPanel';
 import { PdfSplitPane } from './pdf/PdfSplitPane';
+import { usePdfBookmarks } from './pdf/usePdfBookmarks';
+import { addBookmarkCommand, isAddBookmarkShortcut } from '../viewers/bookmarkCapability';
+import { subscribeViewerEvents } from '../services/viewerEvents';
 import { PdfViewerControls } from './pdf/PdfViewerControls';
 import {
   PDF_CSS_PT_SCALE,
@@ -464,6 +467,9 @@ export function PdfViewer({
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [splitOpen, setSplitOpen] = useState<boolean>(false);
   const [splitPage, setSplitPage] = useState<number>(0);
+  const [lastReadingSurface, setLastReadingSurface] = useState<'main' | 'split'>('main');
+  const bookmarkSurface = splitOpen ? lastReadingSurface : 'main';
+  useEffect(() => { if (!splitOpen) setLastReadingSurface('main'); }, [splitOpen]);
   const [presentationOpen, setPresentationOpen] = useState<boolean>(false);
   const [overviewOpen, setOverviewOpen] = useState(false);
   const [readingGuideOpen, setReadingGuideOpen] = useState<boolean>(false);
@@ -1156,7 +1162,6 @@ export function PdfViewer({
   const docActions = usePdfDocumentActions({
     docId: tab.doc_id,
     isDocReady,
-    info,
     setInfo: ((next: React.SetStateAction<PdfDocumentInfo | null>) => {
       setInfo(next);
       setDetailsReady(true);
@@ -1169,6 +1174,15 @@ export function PdfViewer({
     showToast,
     onOpenUri,
   });
+
+  const pdfBookmarks = usePdfBookmarks(tab, info?.pages ?? [], isDocReady && !presentationOpen && !overviewOpen,
+    bookmarkSurface, bookmarkSurface === 'split' ? splitPage : currentPage, page => {
+      if (bookmarkSurface === 'split') setSplitPage(page);
+      else nav.navigateWithHistory(page, null, true);
+      closeSidebarWhenOverlay();
+    }, showToast);
+  const bookmarkRef = useRef(pdfBookmarks);
+  bookmarkRef.current = pdfBookmarks;
 
   latestRef.current = {
     currentPage,
@@ -1250,10 +1264,7 @@ export function PdfViewer({
   const handlePluginProgressEvent = docActions.handlePluginProgressEvent;
   const handleSearchProgressEvent = search.handleSearchProgressEvent;
   useEffect(() => {
-    let disposed = false;
-    let unlisten: (() => void) | undefined;
-    void engineClient
-      .onEngineEvent((evt) => {
+    const subscription = subscribeViewerEvents(evt => {
         if (evt.event === 'plugin_download_progress' && evt.plugin_id === PDFIUM_PLUGIN_ID) {
           handlePluginProgressEvent(evt.received_bytes);
         } else {
@@ -1262,19 +1273,8 @@ export function PdfViewer({
             handleSearchProgressEvent(decoded.doc_id, decoded.request_id, decoded.progress);
           }
         }
-      })
-      .then((fn) => {
-        if (disposed) {
-          fn();
-        } else {
-          unlisten = fn;
-        }
-      })
-      .catch(() => {});
-    return () => {
-      disposed = true;
-      if (unlisten) unlisten();
-    };
+    });
+    return subscription.dispose;
   }, [tab.doc_id, handlePluginProgressEvent, handleSearchProgressEvent]);
 
   // Reset cached content boxes and local overlays when switching doc
@@ -1839,9 +1839,9 @@ export function PdfViewer({
         return true;
       }
 
-      if (ctx.mod && lower === 'd') {
+      if (bookmarkRef.current.available && isAddBookmarkShortcut(e, ctx.mod)) {
         e.preventDefault();
-        void docActions.addBookmarkForPage(latestRef.current.currentPage);
+        bookmarkRef.current.add();
         return true;
       }
 
@@ -2046,7 +2046,6 @@ export function PdfViewer({
     nav.stepPage,
     nav.scrollOrStepPaged,
     info?.page_count,
-    docActions.addBookmarkForPage,
     docActions.handlePrintPdf,
     applyZoom,
     rotateBy,
@@ -2159,7 +2158,9 @@ export function PdfViewer({
   const handleSelectionContextMenu = useCallback(
     (e: ReactMouseEvent<HTMLDivElement>, pageIndex: number) => {
       const sel = window.getSelection();
-      const extracted = extractPdfSelectionText(sel, stageRef.current);
+      const owner = e.currentTarget.closest<HTMLElement>('[data-pdf-reading-surface]');
+      if (owner && [sel?.anchorNode, sel?.focusNode].some(node => node && !owner.contains(node))) return;
+      const extracted = extractPdfSelectionText(sel, owner ?? e.currentTarget);
       const selected = (extracted ?? sel?.toString() ?? '').trim();
       if (!selected) return;
       e.preventDefault();
@@ -2372,13 +2373,12 @@ export function PdfViewer({
         keywords: 'guide ruler focus',
         run: () => setReadingGuideOpen((v) => !v),
       },
-      {
-        id: 'pdf-bookmark',
-        label: t('pdf_viewer.bookmarks_add_current'),
-        shortcut: 'Ctrl+D',
+      ...(pdfBookmarks.available ? [{
+        ...addBookmarkCommand,
+        label: t(addBookmarkCommand.label),
         keywords: 'bookmark',
-        run: () => void docActions.addBookmarkForPage(latestRef.current.currentPage),
-      },
+        run: () => bookmarkRef.current.add(),
+      }] : []),
     ];
   };
 
@@ -2619,7 +2619,9 @@ export function PdfViewer({
             outline={info.outline}
             currentPage={currentPage}
             rotation={rotation}
-            bookmarks={docActions.bookmarks}
+            bookmarks={pdfBookmarks.items}
+            bookmarkAvailable={pdfBookmarks.available}
+            onRevealBookmark={pdfBookmarks.reveal}
             annotations={docActions.docAnnotations}
             annotationsLoading={docActions.annotationsLoading}
             attachments={info.attachments ?? []}
@@ -2635,9 +2637,9 @@ export function PdfViewer({
             }}
             splitActive={splitOpen}
             onJumpSplitPage={(pIdx) => setSplitPage(pIdx)}
-            onAddCurrentBookmark={() => void docActions.addBookmarkForPage(currentPage)}
-            onDeleteBookmark={(id) => void docActions.handleDeleteBookmark(id)}
-            onClearBookmarks={() => void docActions.handleClearBookmarks()}
+            onAddCurrentBookmark={pdfBookmarks.add}
+            onDeleteBookmark={id => pdfBookmarks.manage({kind: 'remove', id})}
+            onClearBookmarks={() => pdfBookmarks.manage({kind: 'clear'})}
             onOpenAttachment={
               onOpenUri ? (idx) => void docActions.handleOpenAttachment(idx) : undefined
             }
@@ -2730,6 +2732,12 @@ export function PdfViewer({
           <div
             ref={stageRef}
             data-testid="pdf-viewport-stage"
+            data-pdf-reading-surface="main"
+            onPointerDownCapture={() => setLastReadingSurface('main')}
+            onClickCapture={() => setLastReadingSurface('main')}
+            onFocusCapture={() => setLastReadingSurface('main')}
+            onWheelCapture={() => setLastReadingSurface('main')}
+            onContextMenuCapture={() => setLastReadingSurface('main')}
             onScroll={handleStageScroll}
             onPointerDown={handleStagePointerDown}
             onPointerMove={handleStagePointerMove}
@@ -2936,6 +2944,8 @@ export function PdfViewer({
             docId={tab.doc_id}
             pages={info.pages}
             pageIndex={splitPage}
+            onActivate={() => setLastReadingSurface('split')}
+            onSelectionContextMenu={handleSelectionContextMenu}
             onPageChange={(next) => setSplitPage(next)}
             mainCurrentPage={currentPage}
             onSyncFromMain={() => setSplitPage(currentPage)}
@@ -3044,10 +3054,10 @@ export function PdfViewer({
           const clean = smartJoinPdfSelection(txt).replace(/\s+/g, ' ').slice(0, 120);
           search.searchFromSelection(clean);
         }}
-        onAddBookmark={(txt, pIdx) => {
+        onAddBookmark={pdfBookmarks.available ? (txt, pIdx) => {
           const clean = smartJoinPdfSelection(txt).slice(0, 80);
-          void docActions.addBookmarkForPage(pIdx, clean);
-        }}
+          pdfBookmarks.addSelection(pIdx, clean);
+        } : undefined}
         fileActions={{
           onReload: onReloadTab ? () => onReloadTab(tab.doc_id) : undefined,
           onRevealInFolder: () => {

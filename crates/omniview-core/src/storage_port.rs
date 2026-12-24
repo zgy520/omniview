@@ -57,6 +57,43 @@ pub struct ReadingOrder {
     pub action_seq: u64,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BookmarkIntent {
+    Add {
+        anchor: AnchorCoordinate,
+        title: String,
+    },
+    Toggle {
+        anchor: AnchorCoordinate,
+        title: String,
+    },
+    Remove {
+        id: String,
+    },
+    Clear,
+    Update {
+        id: String,
+        expected_title: String,
+        expected_anchor: AnchorCoordinate,
+        title: String,
+        anchor: AnchorCoordinate,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BookmarkOutcome {
+    Added { id: String },
+    Exists { id: String },
+    Updated { id: String },
+    Removed { id: String },
+    Absent,
+    Cleared { count: usize },
+}
+
 impl ReadingOrder {
     pub fn validate(self) -> Result<(), AppError> {
         let safe = 1..=((1_u64 << 53) - 1);
@@ -167,6 +204,14 @@ pub trait StoragePort: Send + Sync {
     ) -> Result<bool, AppError>;
 
     fn list_bookmarks(&self, file_id: &str) -> Result<Vec<BookmarkRecord>, AppError>;
+
+    fn apply_bookmark_intent(
+        &self,
+        file_id: &str,
+        device_id: &str,
+        intent: &BookmarkIntent,
+        hlc_ts: &str,
+    ) -> Result<BookmarkOutcome, AppError>;
 
     fn upsert_bookmark(
         &self,
