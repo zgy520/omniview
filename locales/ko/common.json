@@ -199,7 +199,8 @@
     "title": "북마크", "add": "여기에 북마크 추가", "remove": "북마크 삭제", "clear": "지우기",
     "confirm_clear": "모두 삭제?", "empty": "북마크가 없습니다", "exists": "현재 위치에 이미 북마크가 있습니다",
     "review_title": "내용이 변경되어 위치 확인이 필요합니다 ({count, number})", "review_clear": "이 항목 모두 삭제",
-    "review_confirm": "확인", "review_confirm_hint": "이 북마크의 위치가 여전히 올바른지 확인"
+    "review_confirm": "확인", "review_confirm_hint": "이 북마크의 위치가 여전히 올바른지 확인",
+    "export_needs_review": "확인이 필요한 북마크가 {count, number}개 있습니다. 증거를 내보내기 전에 확인하거나 모두 삭제하세요."
   },
   "text_viewer": {
     "gzip_incomplete": "{reason, select, budget {gzip 압축 해제 메모리 한도에 도달했습니다.} truncated {gzip 데이터가 중간에 끝났습니다.} other {gzip 검증에 실패했습니다.}} 압축을 푼 부분만 표시하고 검색합니다.",

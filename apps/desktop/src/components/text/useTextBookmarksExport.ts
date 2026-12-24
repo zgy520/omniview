@@ -84,7 +84,11 @@ export function useTextBookmarksExport({ docId, viewId, fileId, verified, persis
       }),
     } };
   }
+  // LOG-47: carried bookmarks awaiting review must never reach the excerpt
+  // engine — their notes/line numbers describe the previous content.
+  const needsReviewCount = bookmarks.filter((b) => b.needsReview).length;
   async function previewExcerpt(req: ExcerptExportRequest): Promise<TextExportExcerptResponse | null> {
+    if (req.source !== 'filtered' && needsReviewCount > 0) return null;
     if (req.source === 'filtered' ? filteredStale : bookmarks.some((b) => b.stale)) return null;
     const epoch = contentEpochRef.current, filter = filterRequestRef.current;
     const { lines, options } = payload(req);
@@ -96,6 +100,10 @@ export function useTextBookmarksExport({ docId, viewId, fileId, verified, persis
     return response;
   }
   async function exportExcerpt(req: ExcerptExportRequest, save: boolean) {
+    if (req.source !== 'filtered' && needsReviewCount > 0) {
+      setExportStatusMsg(t('bookmarks.export_needs_review', { count: needsReviewCount }));
+      return;
+    }
     if (req.source === 'filtered' ? filteredStale : bookmarks.some((b) => b.stale)) {
       setExportStatusMsg(t(req.source === 'filtered' ? 'text_viewer.results_stale' : 'bookmarks.not_visible'));
       return;
@@ -143,7 +151,7 @@ export function useTextBookmarksExport({ docId, viewId, fileId, verified, persis
       confirm(id: string) { setBookmarkNotice(null); suite.review.confirm(id); },
       clear() { setBookmarkNotice(null); suite.review.clear(); },
     },
-    exportOpen, setExportOpen, exportStatusMsg, setExportStatusMsg,
+    exportOpen, setExportOpen, exportStatusMsg, setExportStatusMsg, needsReviewCount,
     filterPreviewVersion, bookmarkPreviewVersion, handlePreviewExcerpt: previewExcerpt,
     handleCopyExcerpt: (req: ExcerptExportRequest) => exportExcerpt(req, false),
     handleSaveExcerpt: (req: ExcerptExportRequest) => exportExcerpt(req, true),

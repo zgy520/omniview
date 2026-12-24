@@ -3866,6 +3866,7 @@ export function TextViewer({
         bookmarkCount={bookmarkSuite.bookmarks.length}
         bookmarkLines={bookmarkSuite.bookmarks.map((b) => b.lineNumber)}
         bookmarksStale={bookmarkSuite.bookmarks.some((b) => b.stale)}
+        bookmarksNeedReview={bookmarkSuite.needsReviewCount}
         totalLines={totalLines}
         indexingComplete={isIndexingComplete}
         isFilterActive={searchFilter.isFilterActive}

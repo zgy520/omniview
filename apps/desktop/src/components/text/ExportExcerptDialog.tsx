@@ -29,6 +29,7 @@ interface ExportExcerptDialogProps {
   statusMessage: string | null;
   filteredStale?: boolean;
   bookmarksStale?: boolean;
+  bookmarksNeedReview?: number;
   onCopy: (req: ExcerptExportRequest) => void;
   onSave: (req: ExcerptExportRequest) => void;
   onClose: () => void;
@@ -73,6 +74,7 @@ export function ExportExcerptDialog({
   statusMessage,
   filteredStale = false,
   bookmarksStale = false,
+  bookmarksNeedReview = 0,
   onCopy,
   onSave,
   onClose,
@@ -89,7 +91,8 @@ export function ExportExcerptDialog({
   const [previewBusy, setPreviewBusy] = useState(false);
   const previewSequence = useRef(0);
   const previewVersion = source === 'filtered' ? filterPreviewVersion : bookmarkPreviewVersion;
-  const sourceStale = source === 'filtered' ? filteredStale : bookmarksStale;
+  const reviewBlocked = source !== 'filtered' && bookmarksNeedReview > 0;
+  const sourceStale = source === 'filtered' ? filteredStale : bookmarksStale || reviewBlocked;
   const reqIdentity = JSON.stringify([open, source, sanitize, contextRadius, includeLineNumbers, format, sourceStale]);
   const previewIdentityRef = useRef({ identity: reqIdentity, version: previewVersion });
   previewIdentityRef.current = { identity: reqIdentity, version: previewVersion };
@@ -371,8 +374,10 @@ export function ExportExcerptDialog({
       </div>
 
       {sourceStale && (
-        <div role="status" className="text-[11px] text-[var(--ov-log-warn)]">
-          {t(source === 'filtered' ? 'text_viewer.results_stale' : 'bookmarks.not_visible')}
+        <div role="status" data-testid="export-blocked-msg" className="text-[11px] text-[var(--ov-log-warn)]">
+          {t(reviewBlocked ? 'bookmarks.export_needs_review'
+            : source === 'filtered' ? 'text_viewer.results_stale' : 'bookmarks.not_visible',
+            { count: bookmarksNeedReview })}
         </div>
       )}
       {statusMessage && (

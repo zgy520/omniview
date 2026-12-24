@@ -123,4 +123,23 @@ describe('LOG-25/26 evidence and long-line investigation', () => {
     await act(async () => resolve({ content: 'stale', line_count: 1, redacted_count: 0, truncated: false }));
     expect(within(dialog).queryByText('stale')).not.toBeInTheDocument();
   });
+
+  it('LOG-47: blocks bookmark evidence export while carried bookmarks need review', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const onPreview = vi.fn(); const onCopy = vi.fn(); const onSave = vi.fn();
+    render(<I18nextProvider i18n={i18n}><ExportExcerptDialog open defaultSource="bookmarks" bookmarkCount={2}
+      bookmarkLines={[0, 10]} bookmarkSpanRange="#1 ~ #11" bookmarkSpanLines={11} bookmarksNeedReview={1}
+      statusMessage={null} onPreview={onPreview} onCopy={onCopy} onSave={onSave} onClose={vi.fn()} /></I18nextProvider>);
+    const dialog = screen.getByTestId('export-excerpt-dialog');
+    expect(within(dialog).getByTestId('export-blocked-msg')).toHaveTextContent('need review');
+    for (const id of ['export-preview-btn', 'export-copy-btn', 'export-save-btn'])
+      expect(within(dialog).getByTestId(id)).toBeDisabled();
+    fireEvent.click(within(dialog).getByTestId('export-source-bookmark-span'));
+    expect(within(dialog).getByTestId('export-copy-btn')).toBeDisabled();
+    expect(within(dialog).getByTestId('export-blocked-msg')).toHaveTextContent('need review');
+    // Filtered source carries no bookmark notes, so it stays available.
+    fireEvent.click(within(dialog).getByTestId('export-source-filtered'));
+    expect(within(dialog).getByTestId('export-copy-btn')).not.toBeDisabled();
+    expect(onPreview).not.toHaveBeenCalled(); expect(onCopy).not.toHaveBeenCalled(); expect(onSave).not.toHaveBeenCalled();
+  });
 });

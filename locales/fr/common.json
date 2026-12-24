@@ -199,7 +199,8 @@
     "title": "Signets", "add": "Ajouter un signet ici", "remove": "Supprimer le signet", "clear": "Effacer",
     "confirm_clear": "Tout effacer ?", "empty": "Aucun signet", "exists": "Un signet existe déjà à cet endroit",
     "review_title": "Contenu modifié, positions à vérifier ({count, number})", "review_clear": "Effacer ceux-ci",
-    "review_confirm": "Confirmer", "review_confirm_hint": "Confirmer que ce signet pointe toujours au bon endroit"
+    "review_confirm": "Confirmer", "review_confirm_hint": "Confirmer que ce signet pointe toujours au bon endroit",
+    "export_needs_review": "{count, number} signet(s) à vérifier : confirmez-les ou effacez-les avant d’exporter les preuves."
   },
   "text_viewer": {
     "gzip_incomplete": "{reason, select, budget {Limite de mémoire atteinte pendant la décompression.} truncated {Le flux gzip est tronqué.} other {Échec de la vérification gzip.}} Seule la partie décompressée est affichée et prise en compte dans la recherche.",
