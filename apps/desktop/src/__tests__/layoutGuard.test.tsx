@@ -326,6 +326,10 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     fireEvent.click(screen.getByTestId('log-tools-menu-btn'));
     fireEvent.click(await screen.findByTestId('log-last_error'));
     await waitFor(() => expect(apply.mock.lastCall?.[1]).toMatchObject({ last_only: true, levels: ['error'] }));
+    await waitFor(() => expect(screen.queryByTestId('results-stale-badge')).not.toBeInTheDocument());
+    const total = screen.getByTestId('text-total-lines');
+    expect(total).toHaveAccessibleName(total.textContent ?? '');
+    total.focus();
     assertNoLayoutViolations();
   });
 

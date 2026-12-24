@@ -638,7 +638,7 @@ export const TextViewerControls = memo(function TextViewerControls({
           title={compactCounts ? exactCountLabel : undefined}
           aria-label={compactCounts ? exactCountLabel : undefined}
         >
-          {compactCounts ? <>
+          {displayCountLabel !== exactCountLabel ? <>
             <span aria-hidden="true" className="group-focus:hidden">{displayCountLabel}</span>
             <span aria-hidden="true" className="hidden group-focus:inline">{exactCountLabel}</span>
           </> : displayCountLabel}

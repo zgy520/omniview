@@ -2516,7 +2516,8 @@ impl TextInsightsSession {
         if current.file_size.saturating_sub(byte) > FIRST_STAGE_MAX_BYTES || byte >= old_size {
             return self.reapply_active_filter(bridge);
         }
-        if query.recent_ms.is_some() {
+        let fixed_interval = query.window_start_ts_ms.is_some();
+        if query.recent_ms.is_some() || fixed_interval {
             compiled.set_collect_timestamps(true);
         }
         let out = scan_filter_large_chunked(
@@ -2644,6 +2645,9 @@ impl TextInsightsSession {
             state.level_counts.debug += out.level_counts.debug;
             state.level_counts.other += out.level_counts.other;
         }
+        // A clock without a date cannot be placed in an absolute interval.
+        // Keep the same uncertainty as a fresh ReverseWindow scan.
+        state.partial |= fixed_interval && out.saw_time_only;
         state.scanned_lines = state.scanned_lines.saturating_sub(1) + out.scanned_lines;
         tail.total_lines = current.total_lines;
         tail.file_size = current.file_size;

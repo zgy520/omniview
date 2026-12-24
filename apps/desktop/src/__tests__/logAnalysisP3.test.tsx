@@ -104,26 +104,15 @@ describe('Slice P3: Stack-preserving filter, streaming results drawer, debounce 
         scanning: false,
       });
 
-    vi.spyOn(engineClient, 'textReadFilteredViewport').mockResolvedValue({
-      start_index: 0,
-      total_matched: 16,
-      total_lines: 40,
-      lines: [
-        {
-          line_number: 5,
-          byte_offset: 300,
-          text: '2026-12-04T10:00:05Z ERROR RuntimeException',
-          truncated: false,
-          total_line_bytes: 43,
-        },
-        {
-          line_number: 6,
-          byte_offset: 344,
-          text: '    at com.acme.App.run(App.java:18)',
-          truncated: false,
-          total_line_bytes: 36,
-        },
-      ],
+    const rows = Array.from({ length: 16 }, (_, i) => {
+      const text = i === 0 || i === 15
+        ? '2026-12-04T10:00:05Z ERROR RuntimeException'
+        : '    at com.acme.App.run(App.java:18)';
+      return { line_number: i + 5, byte_offset: 300 + i * 64, text, truncated: false, total_line_bytes: text.length };
+    });
+    const viewport = vi.spyOn(engineClient, 'textReadFilteredViewport').mockImplementation(async (_, start, count) => {
+      const matched = filterSpy.mock.lastCall?.[1].include_stack_traces === false ? [rows[0], rows[15]] : rows;
+      return { start_index: start, total_matched: matched.length, total_lines: 40, lines: matched.slice(start, start + count) };
     });
 
     render(
@@ -149,6 +138,8 @@ describe('Slice P3: Stack-preserving filter, streaming results drawer, debounce 
       expect.any(Number),
     );
 
+    expect(screen.getByTestId('log-line-6')).toBeInTheDocument();
+    viewport.mockClear();
     fireEvent.click(screen.getByTestId('filter-keep-stacks-toggle'));
 
     await waitFor(() => {
@@ -159,8 +150,12 @@ describe('Slice P3: Stack-preserving filter, streaming results drawer, debounce 
         expect.any(Number),
       );
     });
+    await waitFor(() => expect(screen.queryByTestId('log-line-6')).not.toBeInTheDocument());
+    expect(screen.getByTestId('log-line-20')).toBeInTheDocument();
     expect(screen.queryByTestId('filter-attached-stacks-count')).not.toBeInTheDocument();
     expect(screen.getByTestId('filter-match-count')).toHaveTextContent('2 / 40 lines');
+    // Single-row probes resolve the anchor. Only one page read should follow.
+    expect(viewport.mock.calls.filter(([, , count]) => count > 1)).toHaveLength(1);
   });
 
   it('aggregates streaming hits into SearchResultsDrawer, fetches snippets, highlights centered matches, and jumps cleanly', async () => {

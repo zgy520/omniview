@@ -405,7 +405,6 @@ export function TextViewer({
     jumpToLine: () => {},
     clearTimelineSelection: () => {},
     getSelectedTimeRange: () => null,
-    getWheelFilterState: () => ({ isFilterActive: false, activeStartRow: 0 }),
     getMarkdownHitCount: () => 0,
     stepMarkdownHit: () => {},
   });
@@ -1121,10 +1120,6 @@ export function TextViewer({
     jumpToLine,
     clearTimelineSelection: timeline.clearTimelineSelection,
     getSelectedTimeRange: () => timeline.selectedTimeRange,
-    getWheelFilterState: () => ({
-      isFilterActive: wheelStateRef.current.isFilterActive,
-      activeStartRow: wheelStateRef.current.activeStartRow,
-    }),
     getMarkdownHitCount: () => richViews.mdReaderHitCount,
     stepMarkdownHit: (delta: number) => {
       const count = richViews.mdReaderHitCount;
@@ -2013,14 +2008,12 @@ export function TextViewer({
   // Reload viewport when startLine, filterStartIndex, or viewMode changes after initial load
   useEffect(() => {
     if (!initializedRef.current || !info || viewMode !== 'source') return;
+    const appliedStart = searchFilter.appliedViewportStartRef.current;
+    searchFilter.appliedViewportStartRef.current = null;
     if (searchFilter.isFilterActive) {
-      if (searchFilter.skipNextFilterReloadRef.current) {
-        searchFilter.skipNextFilterReloadRef.current = false;
-        return;
-      }
+      if (appliedStart === searchFilter.filterStartIndex) return;
       void searchFilter.loadFilteredViewport(searchFilter.filterStartIndex, 0);
     } else {
-      searchFilter.skipNextFilterReloadRef.current = false;
       void loadViewport(startLine, 0);
     }
   }, [

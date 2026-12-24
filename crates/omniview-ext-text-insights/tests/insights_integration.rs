@@ -3197,6 +3197,82 @@ fn recent_date_window_reports_unplaceable_clock_rows() {
 }
 
 #[test]
+fn large_histogram_checks_timestamp_kinds_only_on_filtered_rows() {
+    let dated = "2026-12-01T00:00:10Z ERROR selected\n";
+    let clock = "00:00:20 INFO clock\n";
+    let data = format!("{clock}{}{}", dated.repeat(150_000), clock.repeat(30_000));
+    let session = InsightsTestSession::open(
+        Arc::new(MemHandle {
+            uri: ResourceUri::parse("file:///filtered-mixed-clock.log").unwrap(),
+            data: Arc::new(data.into_bytes()),
+        }),
+        "log",
+    )
+    .unwrap();
+    // Complete indexing first: an unfinished index independently marks the chart partial.
+    session.read_viewport(180_000, 1, 0, 512).unwrap();
+    assert!(session.info().indexing_complete);
+    let base = 1_796_083_210_000;
+    let cancel = CancelToken::new();
+    let summary = session
+        .apply_filter(
+            TextFilterQuery {
+                levels: vec!["error".into()],
+                ..Default::default()
+            },
+            &cancel,
+        )
+        .unwrap();
+    assert_eq!(summary.matched_lines, 150_000);
+    for bound in [None, Some(base)] {
+        let histogram = session
+            .compute_time_histogram_with_options(12, bound, bound, true, &cancel)
+            .unwrap();
+        assert!(histogram.filtered && histogram.has_timestamps && !histogram.partial);
+        assert_eq!(
+            (histogram.min_ms, histogram.max_ms),
+            (Some(base), Some(base))
+        );
+        assert_eq!(histogram.total_errors, 150_000);
+        assert_eq!(histogram.buckets[0].first_error_line, Some(1));
+    }
+
+    // The probes saw dates, but a dense clock-only filter needs a day-relative axis.
+    let clock_only = CancelToken::new();
+    session
+        .apply_filter(
+            TextFilterQuery {
+                levels: vec!["info".into()],
+                ..Default::default()
+            },
+            &clock_only,
+        )
+        .unwrap();
+    let histogram = session
+        .compute_time_histogram_with_options(12, None, None, true, &clock_only)
+        .unwrap();
+    assert!(!histogram.partial);
+    assert_eq!(histogram.total_matched, 30_001);
+    assert_eq!(histogram.min_ms, Some(20_000));
+    assert_eq!(histogram.max_ms, Some(20_000));
+
+    let mixed = CancelToken::new();
+    session
+        .apply_filter(
+            TextFilterQuery {
+                levels: vec!["error".into(), "info".into()],
+                ..Default::default()
+            },
+            &mixed,
+        )
+        .unwrap();
+    let histogram = session
+        .compute_time_histogram_with_options(12, None, None, true, &mixed)
+        .unwrap();
+    assert!(histogram.partial && !histogram.has_timestamps);
+}
+
+#[test]
 fn completed_sparse_filter_histogram_reuses_offsets_but_brush_recomputes_context() {
     let mut data = Vec::new();
     for i in 0..100_000 {
@@ -3466,6 +3542,29 @@ fn reverse_tail_fixed_interval_replays_eof_and_relative_anchor_change_rebuilds()
         status.level_counts.warn, 1,
         "new time bound brings the previously excluded future row into scope"
     );
+    let fixed = CancelToken::new();
+    let query = TextFilterQuery {
+        window_start_ts_ms: Some(base + 10_000),
+        window_end_ts_ms: Some(base + 30_000),
+        ..Default::default()
+    };
+    let before = session.apply_filter(query.clone(), &fixed).unwrap();
+    assert!(!before.partial);
+    writeln!(file, "00:00:15 ERROR unknown date").unwrap();
+    writeln!(file, "2026-12-01T00:00:25Z ERROR dated").unwrap();
+    file.flush().unwrap();
+    session.poll_tail().unwrap();
+    let after = session.filter_status();
+    assert!(after.partial && !after.scanning);
+    assert_eq!(after.matched_lines, before.matched_lines + 1);
+    let hist = session
+        .compute_time_histogram_with_options(12, None, None, true, &fixed)
+        .unwrap();
+    assert!(hist.partial);
+    let rebuilt = session.apply_filter(query, &CancelToken::new()).unwrap();
+    assert_eq!(after.partial, rebuilt.partial);
+    assert_eq!(after.matched_lines, rebuilt.matched_lines);
+    assert_eq!(after.level_counts, rebuilt.level_counts);
     drop(file);
     drop(session);
     fs::remove_file(path).unwrap();

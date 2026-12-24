@@ -1664,7 +1664,7 @@ pub fn compute_time_histogram_large_with_options(
 
     let mut reader = handle.open_seekable_reader()?;
 
-    // Probe the edges to seed the range and reference day.
+    // Probe the edges to seed the range.
     let head_len = (file_size as usize).min(BOUNDARY_PROBE_BYTES);
     let mut probe_pts = read_probe_timestamps(&mut reader, 0, head_len, encoding);
     if file_size > BOUNDARY_PROBE_BYTES as u64 {
@@ -1680,11 +1680,15 @@ pub fn compute_time_histogram_large_with_options(
             encoding,
         ));
     }
-    // Probe timestamps only seed the range. Keep their kinds separate until
-    // the streaming pass verifies that a single coordinate space is present.
+    // Never stretch a dated axis back to midnight of the Unix epoch because
+    // of an unrelated clock-only row. The scan can correct this initial guess.
+    let probe_has_date = probe_pts.iter().any(|&(_, dated)| dated);
     let mut file_min_ms = i64::MAX;
     let mut file_max_ms = i64::MIN;
-    for (ts, _) in probe_pts {
+    for (ts, dated) in probe_pts {
+        if dated != probe_has_date {
+            continue;
+        }
         file_min_ms = file_min_ms.min(ts);
         file_max_ms = file_max_ms.max(ts);
     }
@@ -1779,26 +1783,22 @@ pub fn compute_time_histogram_large_with_options(
             } else {
                 line_head.as_str()
             };
-            let ts = extract_timestamp_kind(line).map(|(ms, dated)| {
-                saw_date |= dated;
-                saw_clock |= !dated;
-                ms
-            });
-            if saw_date && saw_clock {
-                return Ok(ControlFlow::Break(()));
-            }
-            if let Some(t) = ts {
+            let timestamp = extract_timestamp_kind(line);
+            if let Some((t, _)) = timestamp {
                 last_ts = Some(t);
             }
-            let chosen = if filtered { ts } else { last_ts };
-            // LOG-14: the retry range is the *filtered* observed range, so
-            // an out-of-range unfiltered line no longer forces a second
-            // full scan. Filter evaluation runs for timestamped lines
-            // whenever a retry is still possible.
+            let chosen = if filtered {
+                timestamp.map(|(t, _)| t)
+            } else {
+                last_ts
+            };
+            let in_range = chosen.filter(|t| (min_ms..=max_ms).contains(t));
+            // Only matching timestamps can establish or invalidate the axis.
+            // With fixed zoom bounds, skip off-screen rows of an already known kind.
             let need_observed = opts.zoom_start_ms.is_none() || opts.zoom_end_ms.is_none();
-            let evaluate = chosen.is_some_and(|t| (min_ms..=max_ms).contains(&t))
-                || (filtered && need_observed && ts.is_some());
-            if evaluate {
+            let check_kind =
+                timestamp.is_some_and(|(_, dated)| if dated { !saw_date } else { !saw_clock });
+            if in_range.is_some() || check_kind || (need_observed && timestamp.is_some()) {
                 let (ok, level) = match opts.filter {
                     Some(f) if seg.is_first => f.matches_without_time_range(line),
                     Some(f) => (
@@ -1810,11 +1810,16 @@ pub fn compute_time_histogram_large_with_options(
                     None => (true, detect_log_level(line)),
                 };
                 if ok {
-                    if let Some(t) = ts {
+                    if let Some((t, dated)) = timestamp {
+                        saw_date |= dated;
+                        saw_clock |= !dated;
+                        if saw_date && saw_clock {
+                            return Ok(ControlFlow::Break(()));
+                        }
                         observed_min = observed_min.min(t);
                         observed_max = observed_max.max(t);
                     }
-                    if let Some(t) = chosen.filter(|t| (min_ms..=max_ms).contains(t)) {
+                    if let Some(t) = in_range {
                         record_bucket_hit(
                             &mut buckets,
                             &mut bucket_has_line,
@@ -1825,11 +1830,6 @@ pub fn compute_time_histogram_large_with_options(
                             level,
                         );
                     }
-                }
-            } else if !filtered {
-                if let Some(t) = ts {
-                    observed_min = observed_min.min(t);
-                    observed_max = observed_max.max(t);
                 }
             }
             line_no += 1;
@@ -1883,7 +1883,9 @@ pub fn compute_time_histogram_large_with_options(
         // gives exact bounds. Never loop on a changing or non-snapshot source.
         if !retried
             && !cancel.is_cancelled()
-            && ((opts.zoom_start_ms.is_none() && observed_min < file_min_ms)
+            && ((saw_date != probe_has_date
+                && (opts.zoom_start_ms.is_none() || opts.zoom_end_ms.is_none()))
+                || (opts.zoom_start_ms.is_none() && observed_min < file_min_ms)
                 || (opts.zoom_end_ms.is_none() && observed_max > file_max_ms))
         {
             file_min_ms = observed_min;

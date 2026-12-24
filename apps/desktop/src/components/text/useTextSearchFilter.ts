@@ -104,7 +104,6 @@ export interface TextSearchFilterActions {
   jumpToLine: (lineNum: number, action?: number) => void;
   clearTimelineSelection: () => void;
   getSelectedTimeRange: () => TextTimeRange | null;
-  getWheelFilterState: () => { isFilterActive: boolean; activeStartRow: number };
   getMarkdownHitCount: () => number;
   stepMarkdownHit: (delta: number) => void;
 }
@@ -209,7 +208,7 @@ export function useTextSearchFilter({
   const flushedFirstBatchRef = useRef<boolean>(false);
   const hitFlushTimerRef = useRef<number | null>(null);
   const filterChipSeqRef = useRef<number>(1);
-  const skipNextFilterReloadRef = useRef<boolean>(false);
+  const appliedViewportStartRef = useRef<number | null>(null);
   // LOG-11 position anchor state. The anchor is captured when a switch or
   // condition change starts, before any async work can move the viewport.
   const pendingFilterAnchorRef = useRef<{
@@ -381,6 +380,7 @@ export function useTextSearchFilter({
     const current = contentEpochRef.current;
     lastContentRef.current = current;
     if (previous === null || previous === current) return;
+    appliedViewportStartRef.current = null;
     invalidateContexts();
     sourceReturnRef.current = null;
     pendingRevealRef.current = null;
@@ -404,7 +404,6 @@ export function useTextSearchFilter({
     if (previous.slice(0, previous.lastIndexOf('|')) !== contentRevisionRef.current) {
       setFilteredLines([]);
       setFilteredViewportStart(-1);
-      skipNextFilterReloadRef.current = false;
     }
   }, [docId, drawerCacheEpoch, fileSize, invalidateContexts, pendingRevealRef]);
   const findContentStale = findContentRef.current !== null && findContentRef.current !== contentEpochRef.current;
@@ -1073,6 +1072,7 @@ export function useTextSearchFilter({
         return false;
       };
       activeFilterIdRef.current = nextFilterId;
+      appliedViewportStartRef.current = null;
       filterReadyRef.current = false;
       setFilterUpdating(true);
       pendingFilterAnchorRef.current = null;
@@ -1164,10 +1164,6 @@ export function useTextSearchFilter({
             ? { request: nextFilterId, anchorLine, order, startIndex: 0 }
             : null;
         }
-        const wheelState = actionsRef.current.getWheelFilterState();
-        skipNextFilterReloadRef.current =
-          summary.active &&
-          (!wheelState.isFilterActive || wheelState.activeStartRow !== targetFilterStart);
         if (summary.active) {
           ++viewportSeqRef.current;
           const vp = await engineClient.textReadFilteredViewport(
@@ -1184,12 +1180,13 @@ export function useTextSearchFilter({
           // source version; allow the normal current-content viewport/status
           // readers to converge without repeatedly applying the full query.
           if (applyContent === contentEpochRef.current) {
+            // Finishing an apply also triggers the viewport effect at an unchanged index.
+            appliedViewportStartRef.current = targetFilterStart;
             setFilteredLines(vp.lines);
             setFilteredViewportStart(targetFilterStart);
           } else {
             setFilteredLines([]);
             setFilteredViewportStart(-1);
-            skipNextFilterReloadRef.current = false;
             if (scope) targetFilterStart = 0;
           }
           if (opts.commitHistoryMode === 'immediate') {
@@ -1255,6 +1252,9 @@ export function useTextSearchFilter({
     setFilterStartIndex(0);
     setSearchQuery('');
     setExcludeQuery('');
+    setCaseSensitive(true);
+    setUseRegex(false);
+    setIncludeMode('all');
     setSelectedLevels([]);
     setIncludeChips([]);
     setExcludeChips([]);
@@ -1281,12 +1281,12 @@ export function useTextSearchFilter({
     const caseSens = fullFile ? false : base?.caseSensitive ?? caseSensitive;
     const regex = fullFile ? false : base?.useRegex ?? useRegex;
     const activeTrace = fullFile ? undefined : restoreBase ? restoreBase.trace ?? undefined : trace ?? undefined;
+    setSelectedLevels(levels);
     if (fullFile || base) {
       setSearchQuery(query);
       setExcludeQuery(excluded);
       setIncludeChips(includes);
       setExcludeChips(excludes);
-      setSelectedLevels(levels);
       setIncludeMode(mode);
       setCaseSensitive(caseSens);
       setUseRegex(regex);
@@ -2934,7 +2934,7 @@ export function useTextSearchFilter({
     applyLogWindow,
     searchInputRef,
     searchBarContainerRef,
-    skipNextFilterReloadRef,
+    appliedViewportStartRef,
     searchOpen,
     setSearchOpen,
     searchMode,

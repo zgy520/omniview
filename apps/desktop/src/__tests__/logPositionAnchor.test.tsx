@@ -61,6 +61,7 @@ function matchedFor(payload: TextFilterQuery, total = TOTAL): number[] {
     lines = lines.filter((n) => lineText(n).toLowerCase().includes(needle));
   }
   if (payload.newest_first) lines = [...lines].reverse();
+  if (payload.last_only) lines = lines.slice(0, 1);
   if (payload.last_matches) lines = lines.slice(0, payload.last_matches);
   return lines;
 }
@@ -372,6 +373,13 @@ describe('LOG-11 position anchor round trips', () => {
     expect(await screen.findByTestId('log-trace-bar')).toBeInTheDocument();
     expect(await screen.findByTestId('log-line-300')).toBeInTheDocument();
 
+    fireEvent.click(screen.getByTestId('log-tools-menu-btn'));
+    fireEvent.click(await screen.findByTestId('histogram-toggle-btn'));
+    expect(await screen.findByTestId('histogram-bar-2')).toBeInTheDocument();
+    expect(engineClient.textGetTimeHistogram).toHaveBeenCalledWith(
+      logTab.doc_id, 48, expect.any(Number), { useActiveFilter: true },
+    );
+
     // Return: original ERROR filter, drawer and position come back.
     fireEvent.click(screen.getByTestId('trace-return'));
     await waitFor(() => {
@@ -418,6 +426,27 @@ describe('LOG-11 position anchor round trips', () => {
     });
     expect(await screen.findByTestId('log-line-120')).toBeInTheDocument();
     expect(screen.getByTestId('tail-toggle-btn')).toHaveClass('ov-btn-ghost-active');
+  });
+
+  it('LOG-40 commits the last ERROR preset and restores the original multi-level filter', async () => {
+    const { filterApplySpy } = await renderAnchorLog();
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    fireEvent.click(await screen.findByTestId('level-facet-error'));
+    await waitFor(() => expect(screen.getByTestId('filter-match-count')).toHaveTextContent('100 / 1,000'));
+    fireEvent.click(screen.getByTestId('level-facet-info'));
+    await waitFor(() => expect(screen.getByTestId('filter-match-count')).toHaveTextContent('900 / 1,000'));
+
+    fireEvent.click(screen.getByTestId('log-window-custom-toggle'));
+    fireEvent.change(screen.getByTestId('log-window-custom-preset'), { target: { value: '1' } });
+    expect(await screen.findByTestId('log-line-990')).toBeInTheDocument();
+    expect(filterApplySpy.mock.lastCall?.[1]).toMatchObject({ levels: ['error'], last_only: true });
+    expect(screen.getByTestId('filter-match-count')).toHaveTextContent('1 / 1,000');
+    expect(screen.queryByTestId('results-stale-badge')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('log-window-active'));
+    await waitFor(() => expect(screen.getByTestId('filter-match-count')).toHaveTextContent('900 / 1,000'));
+    expect(filterApplySpy.mock.lastCall?.[1].levels).toEqual(['error', 'info']);
+    expect(screen.queryByTestId('results-stale-badge')).not.toBeInTheDocument();
   });
 
   it('LOG-31 switches current and whole-file recent scopes, then restores the pre-window filter', async () => {
