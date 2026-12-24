@@ -2588,6 +2588,15 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       fireEvent.pointerDown(document.body);
       expect(options).not.toBeInTheDocument();
       list.focus();
+      fireEvent.keyDown(list, { key: 'd', altKey: true });
+      const address = await screen.findByTestId('explorer-address-input');
+      fireEvent.change(address, { target: { value: 'sub-' } });
+      const suggestions = await screen.findByTestId('explorer-address-suggestions');
+      expect(suggestions).toHaveTextContent(LONG_FILE);
+      expect(suggestions.parentElement).toBe(document.body);
+      assertNoLayoutViolations();
+      fireEvent.keyDown(address, { key: 'Escape' });
+      list.focus();
       vi.mocked(explorerClient.snapshotWindow).mockClear();
       fireEvent.keyDown(list, { key: 'r' });
       await waitFor(() => expect(list.querySelector('[aria-selected=true]')).toHaveTextContent(LONG_FILE));

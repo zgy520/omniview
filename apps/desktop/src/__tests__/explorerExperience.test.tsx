@@ -127,6 +127,32 @@ it('EXP-42 ignores a late continuation after navigation and closes its unused re
   expect(second[0].generation).toBeGreaterThan(first[0].generation);
 });
 
+describe('EXP-54 address suggestions', () => {
+  it('opens with Alt+D, ignores composition and prevents obsolete suggestions after clearing', async () => {
+    const onNavigate = vi.fn();
+    await mount({ onNavigate });
+    const list = screen.getByTestId('explorer-list');
+    fireEvent.keyDown(list, { key: 'd', altKey: true });
+    const input = screen.getByTestId('explorer-address-input');
+    disk['file:///D:/x/'] = [{ ...file('child'), kind: 'directory' }];
+    scanDelay = 90;
+    fireEvent.change(input, { target: { value: 'chi' } });
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+    expect(onNavigate).not.toHaveBeenCalled();
+    await sleep(115);
+    fireEvent.change(input, { target: { value: '' } });
+    await sleep(150);
+    expect(screen.queryByTestId('explorer-address-suggestions')).toBeNull();
+    fireEvent.change(input, { target: { value: 'ch' } });
+    const suggestions = await screen.findByTestId('explorer-address-suggestions');
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    expect(input).toHaveAttribute('aria-activedescendant', suggestions.querySelector('[role=option]')!.id);
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(list).toHaveFocus();
+    expect(screen.queryByTestId('explorer-address-input')).toBeNull();
+  });
+});
+
 describe('EXP-53 toolbar focus and sizing', () => {
   it('anchors options outside the clipping pane and returns focus on Escape', async () => {
     await mount();

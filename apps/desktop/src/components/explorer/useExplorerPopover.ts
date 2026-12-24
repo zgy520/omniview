@@ -1,13 +1,8 @@
-import { useId, useLayoutEffect, useRef } from 'react';
+import { useId, useLayoutEffect, useRef, type RefObject } from 'react';
 import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 
-/** Toolbar panels live outside the clipping pane and belong to their own trigger. */
-export function useExplorerPopover(open: boolean | string | undefined, close: () => void) {
-  const closeRef = useRef(close);
-  closeRef.current = close;
-  const panelId = useId();
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const panelRef = useRef<HTMLDivElement>(null);
+export function useExplorerPlacement(open: boolean | string | undefined,
+  triggerRef: RefObject<HTMLElement | null>, panelRef: RefObject<HTMLDivElement | null>) {
   useLayoutEffect(() => {
     const trigger = triggerRef.current;
     const panel = panelRef.current;
@@ -27,24 +22,39 @@ export function useExplorerPopover(open: boolean | string | undefined, close: ()
       panel.style.insetBlockStart = `${up ? rect.top - 4 - panel.offsetHeight : rect.bottom + 4}px`;
     };
     position();
-    const initial = panel.querySelector<HTMLElement>('button[aria-pressed=true], [role=menuitem]');
-    (initial ?? panel).focus({ preventScroll: true });
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(position);
     observer?.observe(panel);
     if (trigger.parentElement) observer?.observe(trigger.parentElement);
     window.addEventListener('resize', position);
     window.addEventListener('scroll', position, true);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', position);
+      window.removeEventListener('scroll', position, true);
+    };
+  }, [open, triggerRef, panelRef]);
+}
+
+/** Toolbar panels live outside the clipping pane and belong to their own trigger. */
+export function useExplorerPopover(open: boolean | string | undefined, close: () => void) {
+  const closeRef = useRef(close);
+  closeRef.current = close;
+  const panelId = useId();
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  useExplorerPlacement(open, triggerRef, panelRef);
+  useLayoutEffect(() => {
+    const trigger = triggerRef.current;
+    const panel = panelRef.current;
+    if (!open || !trigger || !panel) return;
+    const initial = panel.querySelector<HTMLElement>('button[aria-pressed=true], [role=menuitem]');
+    (initial ?? panel).focus({ preventScroll: true });
     const unregister = registerDismissible(DISMISS_PRIORITY.POPOVER, () => {
       closeRef.current();
       trigger.focus({ preventScroll: true });
       return true;
     });
-    return () => {
-      observer?.disconnect();
-      window.removeEventListener('resize', position);
-      window.removeEventListener('scroll', position, true);
-      unregister();
-    };
+    return unregister;
   }, [open]);
   return { panelId, triggerRef, panelRef };
 }

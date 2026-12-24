@@ -1,7 +1,7 @@
-import { useEffect, useState, type RefObject } from 'react';
+import { useEffect, useId, useRef, useState, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { trapModalFocusKeyDown } from '../../utils/focusTrap';
-import { useExplorerPopover } from './useExplorerPopover';
+import { useExplorerPlacement, useExplorerPopover } from './useExplorerPopover';
 import { useTranslation } from 'react-i18next';
 import type { ExplorerSnapshotMeta } from '../../generated/core';
 import {
@@ -80,7 +80,6 @@ export interface ExplorerToolbarProps {
   meta: ExplorerSnapshotMeta | null;
   addressOpen: boolean;
   addressInputRef: RefObject<HTMLInputElement | null>;
-  addressText: string;
   addressInvalid: boolean;
   addressSuggestions: DirLinkItem[];
   onOpenAddress: () => void;
@@ -124,7 +123,6 @@ export function ExplorerToolbar({
   onCompareSelected,
   addressOpen,
   addressInputRef,
-  addressText,
   addressInvalid,
   addressSuggestions,
   onOpenAddress,
@@ -135,6 +133,13 @@ export function ExplorerToolbar({
 }: ExplorerToolbarProps) {
   const { t } = useTranslation('common');
   const [picked, setPicked] = useState(-1);
+  const suggestionId = useId();
+  const suggestionPanel = useRef<HTMLDivElement>(null);
+  const suggesting = addressOpen && addressSuggestions.length > 0;
+  useExplorerPlacement(suggesting, addressInputRef, suggestionPanel);
+  useEffect(() => {
+    suggestionPanel.current?.querySelector('[aria-selected=true]')?.scrollIntoView?.({ block: 'nearest' });
+  }, [picked]);
   const options = useExplorerPopover(viewOptionsOpen, onToggleViewOptions);
   const siblings = useExplorerPopover(siblingMenu?.crumbUri, () => {
     if (siblingMenu) onToggleSiblingMenu(siblingMenu.crumbUri);
@@ -208,7 +213,11 @@ export function ExplorerToolbar({
             <input
               ref={addressInputRef}
               data-testid="explorer-address-input"
-              value={addressText}
+              role="combobox"
+              aria-autocomplete="list"
+              aria-expanded={suggesting}
+              aria-controls={suggesting ? suggestionId : undefined}
+              aria-activedescendant={addressSuggestions[picked] ? `${suggestionId}-${picked}` : undefined}
               placeholder={t('explorer.address_placeholder')}
               aria-label={t('explorer.address')}
               aria-invalid={addressInvalid || undefined}
@@ -220,6 +229,7 @@ export function ExplorerToolbar({
                 onPastePath();
               }}
               onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
                 const count = addressSuggestions.length;
                 if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && count > 0) {
                   e.preventDefault();
@@ -234,7 +244,7 @@ export function ExplorerToolbar({
               className="min-w-0 flex-1 bg-transparent text-xs text-[var(--ov-fg)] outline-none placeholder:text-[var(--ov-muted)]"
             />
             {addressInvalid && (
-              <span role="alert" className="shrink-0 text-[11px] text-[var(--ov-danger)]">
+              <span role="alert" className="min-w-0 max-w-[50%] truncate text-[11px] text-[var(--ov-danger)]" title={t('explorer.address_invalid')}>
                 {t('explorer.address_invalid')}
               </span>
             )}
@@ -388,12 +398,14 @@ export function ExplorerToolbar({
           </div>, document.body,
         )}
 
-        {addressOpen && addressSuggestions.length > 0 && (
+        {suggesting && createPortal(
           <div
+            ref={suggestionPanel}
+            id={suggestionId}
             role="listbox"
             aria-label={t('explorer.address')}
             data-testid="explorer-address-suggestions"
-            className="ov-popover absolute start-0 top-[calc(100%+4px)] z-40 flex max-h-60 w-64 flex-col overflow-y-auto rounded-lg p-1 text-xs"
+            className="ov-popover fixed z-50 flex max-h-60 w-64 max-w-[calc(100%-1rem)] flex-col overflow-y-auto rounded-lg p-1 text-xs [&>*]:shrink-0"
             onPointerDown={(e) => e.stopPropagation()}
           >
             {addressSuggestions.map((item, index) => (
@@ -401,6 +413,9 @@ export function ExplorerToolbar({
                 key={item.uri}
                 type="button"
                 role="option"
+                tabIndex={-1}
+                id={`${suggestionId}-${index}`}
+                onMouseDown={e => e.preventDefault()}
                 aria-selected={index === picked}
                 title={item.name}
                 onClick={() => {
@@ -413,7 +428,7 @@ export function ExplorerToolbar({
                 <span className="min-w-0 truncate">{item.name}</span>
               </button>
             ))}
-          </div>
+          </div>, document.body,
         )}
       </div>
 

@@ -332,12 +332,32 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     void loadQuickAccess();
   }, []);
   const [addressOpen, setAddressOpen] = useState(false);
-  const [addressText, setAddressText] = useState('');
+  const [addressPrefix, setAddressPrefix] = useState('');
   const [addressSuggestions, setAddressSuggestions] = useState<{ name: string; uri: string }[]>([]);
   const [addressInvalid, setAddressInvalid] = useState(false);
   const [pasteFailed, setPasteFailed] = useState(false);
   const addressInputRef = useRef<HTMLInputElement | null>(null);
-  const addressRequestRef = useRef(0);
+  const submittedAddress = useRef<{ target: string; relative: string } | null>(null);
+  const retryAddress = useRef<string | null>(null);
+  const openAddress = useCallback(() => {
+    setAddressOpen(true);
+    setAddressInvalid(false);
+    setSiblingMenu(null);
+    addressInputRef.current?.focus();
+    addressInputRef.current?.select();
+  }, [setSiblingMenu]);
+  useLayoutEffect(() => {
+    const input = addressInputRef.current;
+    if (addressOpen && input) {
+      if (retryAddress.current !== null) input.value = retryAddress.current;
+      retryAddress.current = null;
+      input.focus();
+      input.select();
+    } else if (!addressOpen) {
+      setAddressPrefix('');
+      setAddressSuggestions([]);
+    }
+  }, [addressOpen]);
   const [columnWidths, setColumnWidths] = useState(DEFAULT_LAYOUT_PREFS.columnWidths);
   const columnWidthsRef = useRef(columnWidths);
   columnWidthsRef.current = columnWidths;
@@ -1180,6 +1200,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         }
       }
       if (generation === generationRef.current) {
+        submittedAddress.current = null;
         commitLoad();
         recordLocation();
         committedUriRef.current = uri;
@@ -1193,7 +1214,13 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       if (generation === generationRef.current) {
         // Failed/cancelled navigation never swallows history: clear the
         // pending target and return to the committed entry.
+        const submitted = submittedAddress.current;
+        submittedAddress.current = null;
         if (!rollbackLoad()) withdraw();
+        else if (submitted?.target === uri && paneFocused.current) {
+          retryAddress.current = submitted.relative;
+          setAddressOpen(true);
+        }
       }
     } finally {
       if (generation === generationRef.current) setLoading(false);
@@ -2067,6 +2094,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   useLayoutEffect(() => {
     setViewOptionsOpen(false);
     setSiblingMenu(null);
+    if (!isFocusedPane) setAddressOpen(false);
   }, [viewId, uri, isFocusedPane, setSiblingMenu]);
   useEffect(() => {
     if (!contextMenu && !siblingMenu && !viewOptionsOpen && !advancedOpen) return;
@@ -2116,7 +2144,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       const onSurface = target instanceof HTMLElement && contentRef.current?.contains(target) &&
         target.getAttribute('role') === 'listbox' && !inPreview;
       if (e.key === 'Escape') {
-        if (addressOpenRef.current) { setAddressOpen(false); return true; }
+        if (addressOpenRef.current) { setAddressOpen(false); focusSurface(); return true; }
         if (previewZoomedRef.current) {
           setPreviewZoomed(false);
           focusSurface();
@@ -2146,11 +2174,9 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         void refresh();
         return true;
       }
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'l') {
-        setAddressOpen(true);
-        setAddressText('');
-        setAddressInvalid(false);
-        requestAnimationFrame(() => addressInputRef.current?.focus());
+      if (!e.shiftKey && (((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'l') ||
+          (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'd'))) {
+        openAddress();
         return true;
       }
       if (e.altKey && !e.ctrlKey && !e.metaKey) {
@@ -2319,10 +2345,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         {
           id: 'explorer.address',
           label: t('explorer.address'),
-          run: () => {
-            setAddressOpen(true);
-            requestAnimationFrame(() => addressInputRef.current?.focus());
-          },
+          run: openAddress,
         },
         {
           id: 'explorer.paste_path',
@@ -2338,7 +2361,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           },
         },
       ]),
-    [viewId, uri, t, clearFilter, goBack, goForward, refresh, pasteLocation],
+    [viewId, uri, t, clearFilter, goBack, goForward, refresh, pasteLocation, openAddress],
   );
 
   const continuing = useRef(0);
@@ -2589,7 +2612,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
    *  backslash input is rejected; no bare OS path ever enters state,
    *  IPC or logs — suggestions come from the bounded child listing. */
   const submitAddress = () => {
-    const text = addressText.trim();
+    const text = addressInputRef.current?.value.trim() ?? '';
     if (uri === VOLUMES_URI) {
       const volume = [...cache.items()].find(item => item.name === text);
       if (volume?.kind !== 'volume' || !volume.uri) { setAddressInvalid(true); return; }
@@ -2614,10 +2637,15 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     }
     setAddressOpen(false);
     setAddressInvalid(false);
+    if (target !== uri && (!lockedRootUri || target.startsWith(lockedRootUri))) {
+      submittedAddress.current = { target, relative: text };
+    }
     navigate(target);
   };
 
-  const updateAddressSuggestions = (text: string) => {
+  useEffect(() => {
+    if (!addressOpen || !addressPrefix || error) return;
+    const text = addressPrefix;
     if (uri === VOLUMES_URI) {
       const suggestions = [...cache.items()].flatMap(item =>
         item.kind === 'volume' && item.uri && item.name.toLowerCase().includes(text.toLowerCase())
@@ -2638,16 +2666,23 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       base = segment === '..' ? parentDirectoryUri(base) : logicalChildUri(base, segment);
     }
     if (!base) { setAddressSuggestions([]); return; }
-    const request = ++addressRequestRef.current;
-    void fetchChildDirs(base)
-      .then((dirs) => {
-        if (request !== addressRequestRef.current) return;
-        setAddressSuggestions(
-          dirs.filter((d) => d.name.toLowerCase().startsWith(last.toLowerCase())).slice(0, 8),
+    const parent = base;
+    let current = true;
+    let pending: number | undefined;
+    const timer = setTimeout(() => {
+      pending = nextEngineRequestId();
+      void fetchChildDirs(parent, pending).then(dirs => {
+        if (current) setAddressSuggestions(
+          dirs.filter(d => d.name.toLowerCase().startsWith(last.toLowerCase())).slice(0, 8),
         );
-      })
-      .catch(() => setAddressSuggestions([]));
-  };
+      }).catch(() => {}).finally(() => { pending = undefined; });
+    }, 100);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+      if (pending !== undefined) void explorerClient.cancel(pending).catch(() => {});
+    };
+  }, [addressOpen, addressPrefix, uri, cache, error, fetchChildDirs]);
 
   return (
     <div
@@ -2771,23 +2806,17 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           meta={meta}
           addressOpen={addressOpen}
           addressInputRef={addressInputRef}
-          addressText={addressText}
           addressInvalid={addressInvalid}
           addressSuggestions={addressSuggestions}
-          onOpenAddress={() => {
-            setAddressText('');
+          onOpenAddress={openAddress}
+          onAddressChange={(value) => {
             setAddressInvalid(false);
             setAddressSuggestions([]);
-            setAddressOpen(true);
-            requestAnimationFrame(() => addressInputRef.current?.focus());
-          }}
-          onAddressChange={(value) => {
-            setAddressText(value);
-            setAddressInvalid(false);
-            updateAddressSuggestions(value);
+            // System paths are handled by the native paste command only.
+            setAddressPrefix(/[\\:]/.test(value) || value.trimStart().startsWith('/') ? '' : value);
           }}
           onAddressSubmit={submitAddress}
-          onAddressClose={() => setAddressOpen(false)}
+          onAddressClose={() => { setAddressOpen(false); focusSurface(); }}
           onPastePath={() => void pasteLocation()}
         />
         <ExplorerFilterBar
