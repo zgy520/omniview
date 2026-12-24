@@ -887,6 +887,17 @@ describe('EXP-20 advanced filtering and display prefs', () => {
       .toHaveLength(2);
   });
 
+  it('EXP-54 choosing global again drops this folder\'s override and no other', () => {
+    const own = { ...DEFAULT_DISPLAY_PREFS, viewMode: 'grid' as const };
+    let store = withDisplayPrefs(parseDisplayPrefsStore(null), 'directory', 'file:///a/', own);
+    store = withDisplayPrefs(store, 'directory', 'file:///b/', own);
+    store = withDisplayPrefs(store, 'global', 'file:///a/', DEFAULT_DISPLAY_PREFS);
+    // What the next visit reads back after a restart.
+    store = parseDisplayPrefsStore(JSON.parse(JSON.stringify(store)));
+    expect(resolveDisplayPrefs(store, 'file:///a/')).toEqual({ prefs: DEFAULT_DISPLAY_PREFS, scope: 'global' });
+    expect(resolveDisplayPrefs(store, 'file:///b/').scope).toBe('directory');
+  });
+
   it('visual builder adds removable size condition and pending note', async () => {
     mockDirs({ 'file:///docs/': ['a.txt'] });
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');

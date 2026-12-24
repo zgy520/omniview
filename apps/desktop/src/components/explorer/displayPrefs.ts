@@ -125,7 +125,11 @@ export function withDisplayPrefs(
   uri: string,
   prefs: ExplorerDisplayPrefs,
 ): DisplayPrefsStore {
-  if (scope === 'global') return { ...store, global: prefs };
+  if (scope === 'global') {
+    // An override left behind would win again on the next visit.
+    const { [uri]: _dropped, ...perDirectory } = store.perDirectory;
+    return { ...store, global: prefs, perDirectory };
+  }
   const perDirectory = { ...store.perDirectory, [uri]: prefs };
   const keys = Object.keys(perDirectory);
   if (keys.length > MAX_PER_DIRECTORY) {
