@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type RefObject } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { trapModalFocusKeyDown } from '../../utils/focusTrap';
 import { useExplorerPlacement, useExplorerPopover } from './useExplorerPopover';
@@ -151,7 +151,8 @@ export function ExplorerToolbar({
       panel.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true });
     }
   }, [siblingMenu, siblings.panelRef]);
-  useEffect(() => setPicked(-1), [addressSuggestions]);
+  // Reset before the new list can receive its first arrow key.
+  useLayoutEffect(() => setPicked(-1), [addressSuggestions]);
 
   return (
     <>

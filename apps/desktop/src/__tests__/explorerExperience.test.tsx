@@ -757,6 +757,24 @@ describe('EXP-36 moving around', () => {
     expect(saved.at(-1)).toMatchObject({ layout: { columnWidths: { modified: 156, kind: 80, size: 96 } } });
   });
 
+  it('EXP-58 keeps a pending collection action bound to the original snapshot across navigation', async () => {
+    disk['file:///D:/y/'] = [file('b.txt')];
+    const { go } = await mount();
+    const resolve = vi.mocked(explorerClient.snapshotResolve);
+    const lookup = resolve.getMockImplementation()!;
+    let resume!: () => void;
+    const pending = new Promise<void>(done => { resume = done; });
+    fireEvent.contextMenu(row('b.txt'));
+    resolve.mockImplementationOnce(async (...args) => {
+      await pending;
+      return lookup(...args);
+    });
+    fireEvent.click(await screen.findByTestId('explorer-context-collect'));
+    await go('file:///D:/y/');
+    await act(async () => resume());
+    expect(getCollection()).toMatchObject([{ uri: 'file:///D:/x/b.txt', dirUri: 'file:///D:/x/' }]);
+  });
+
   it('EXP-57 reports host failures without exposing errors and ignores late failures after navigation', async () => {
     const { go } = await mount();
     const reveal = vi.spyOn(systemClient, 'revealInFileManager').mockRejectedValue(new Error('sensitive detail'));

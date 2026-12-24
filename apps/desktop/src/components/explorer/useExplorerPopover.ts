@@ -19,7 +19,10 @@ export function useExplorerPlacement(open: boolean | string | undefined,
       const up = below < panel.scrollHeight && above > below;
       panel.style.insetInlineStart = `${start}px`;
       panel.style.maxBlockSize = `${Math.max(0, up ? above : below)}px`;
-      panel.style.insetBlockStart = `${up ? rect.top - 4 - panel.offsetHeight : rect.bottom + 4}px`;
+      // A late collection row can resize the panel between layout and ResizeObserver.
+      // Anchor its near edge so hit testing and the painted position stay in sync.
+      panel.style.insetBlockStart = up ? 'auto' : `${rect.bottom + 4}px`;
+      panel.style.insetBlockEnd = up ? `${window.innerHeight - rect.top + 4}px` : 'auto';
     };
     position();
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(position);

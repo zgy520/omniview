@@ -1821,11 +1821,14 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const columnStateRef = useRef({ viewMode, branchUri, columnItems, columnSelection, columnFocus });
   columnStateRef.current = { viewMode, branchUri, columnItems, columnSelection, columnFocus };
 
-  const resolveItemUri = useCallback(async (item: ExplorerItem): Promise<string | null> => {
+  const resolveItemUri = useCallback(async (
+    item: Pick<ExplorerItem, 'name'> & Partial<Pick<ExplorerItem, 'uri'>>,
+    snapshotId = snapshotIdRef.current,
+  ): Promise<string | null> => {
     if (item.uri) return item.uri;
-    if (!snapshotIdRef.current) return null;
+    if (!snapshotId) return null;
     const resolved = await explorerClient
-      .snapshotResolve(snapshotIdRef.current, item.name)
+      .snapshotResolve(snapshotId, item.name)
       .catch(() => null);
     return resolved?.item?.uri ?? null;
   }, []);
@@ -1883,12 +1886,11 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           // The host alone materializes the system path.
           return runSystemAction(item, systemClient.copySystemPath);
         case 'collect': {
-          const requests = inflightRef.current;
-          const visit = visitRef.current;
+          // The user can enter another folder before the host finishes resolving names.
+          const snapshotId = snapshotIdRef.current;
           const toAdd: { uri: string; name: string; dirUri: string }[] = [];
           for (const name of targets) {
-            const itemUri = await resolveItemUri(name === item.name ? item : { name } as ExplorerItem);
-            if (requests !== inflightRef.current || visit !== visitRef.current) return;
+            const itemUri = await resolveItemUri(name === item.name ? item : { name }, snapshotId);
             if (itemUri) toAdd.push({ uri: itemUri, name, dirUri: uri });
           }
           addToCollection(toAdd);
@@ -1956,7 +1958,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     if (!mode || !onCompareSelected) return;
     const targets: CompareTarget[] = [];
     for (const name of names) {
-      const itemUri = await resolveItemUri({ name } as ExplorerItem);
+      const itemUri = await resolveItemUri({ name });
       if (!itemUri || searchingRef.current || keys !== stateRef.current.selection.keys) return;
       targets.push({ uri: itemUri, name });
     }
