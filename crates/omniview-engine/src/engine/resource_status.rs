@@ -1364,9 +1364,9 @@ mod tests {
 
     #[test]
     fn coalesces_compatible_subscribers_and_bounds_queue_when_probe_is_blocked() {
-        let coord = Arc::new(ResourceProbeCoordinator::with_timeout(
-            Duration::from_millis(120),
-        ));
+        let coord = Arc::new(ResourceProbeCoordinator::with_timeout(Duration::from_secs(
+            5,
+        )));
         let vh = VirtualHandle::new(1024, Some(100), b'Q');
         let entered = Arc::new(Barrier::new(2));
         let release = Arc::new(Barrier::new(2));
@@ -1387,7 +1387,14 @@ mod tests {
         let t2 = thread::spawn(move || c2.check(1, b2, &CancelToken::new()));
 
         // Cancel subscriber 1 while subscriber 2 remains attached; probe must still succeed for 2.
-        thread::sleep(Duration::from_millis(20));
+        wait_until(|| {
+            let state = coord.inner.0.lock().unwrap();
+            let joined = state
+                .flights
+                .values()
+                .any(|slot| slot.lock().unwrap().flight.subscribers == 2);
+            joined
+        });
         cancel1.cancel();
         release.wait();
 
@@ -1405,7 +1412,9 @@ mod tests {
     fn timeout_keeps_blocking_probe_bounded_without_fabricating_missing() {
         let coord = ResourceProbeCoordinator::with_timeout(Duration::from_millis(80));
         let vh = VirtualHandle::new(1024, Some(100), b'T');
-        let entered = Arc::new(Barrier::new(2));
+        // The probe blocks until it is cancelled. Nobody waits for it to start: on a
+        // busy machine the timeout can come first, and then it never does.
+        let entered = Arc::new(Barrier::new(1));
         let release = Arc::new(Barrier::new(2));
         *vh.block_gate.lock().unwrap() = Some((Arc::clone(&entered), Arc::clone(&release)));
         vh.allow_cancel_unblock.store(true, Ordering::SeqCst);
@@ -1414,7 +1423,6 @@ mod tests {
         let err = coord.check(9, baseline, &CancelToken::new()).unwrap_err();
         assert_eq!(err.params["reason"], "timeout");
         assert!(err.recoverable);
-        entered.wait();
         // `allow_cancel_unblock` lets the worker exit on `cancel` without waiting on `release`.
         coord.shutdown();
     }
