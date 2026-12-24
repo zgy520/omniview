@@ -154,7 +154,7 @@ export function TextPrintModal({
           if (runIdRef.current !== myRunId) return;
           lastTotalLines = Math.max(lastTotalLines, vp.total_lines);
           lastIndexingComplete = vp.indexing_complete;
-          if (vp.lines.length === 0) break;
+          if (vp.locating || vp.approximate || vp.lines.length === 0) break;
           for (const l of vp.lines) {
             if (l.truncated) anyLineTruncated = true;
             collected.push(l.text);

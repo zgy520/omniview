@@ -1001,6 +1001,19 @@ impl TextViewerSession {
         col_start: usize,
         max_cols: usize,
     ) -> Result<TextViewportResponse, AppError> {
+        self.read_viewport_inner(start_line, line_count, col_start, max_cols, true)
+    }
+
+    // Only the display viewport preserves the locating/approximate flags.
+    // Context, filtering, Markdown and text extraction require physical rows.
+    fn read_viewport_inner(
+        &self,
+        start_line: u64,
+        line_count: usize,
+        col_start: usize,
+        max_cols: usize,
+        allow_preview: bool,
+    ) -> Result<TextViewportResponse, AppError> {
         let clamped_count = line_count.clamp(1, MAX_VIEWPORT_LINES);
         let max_cols = crate::index::viewport_max_cols(clamped_count, max_cols);
         let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
@@ -1039,7 +1052,7 @@ impl TextViewerSession {
                 let mut locating = false;
                 let mut approximate = false;
                 let mut estimated_total_lines = None;
-                if !indexing_complete {
+                if allow_preview && !indexing_complete {
                     if lines.is_empty() && start_line >= total_lines {
                         locating = true;
                         if let Some((estimated_lines, estimated_total)) = large
@@ -1061,7 +1074,7 @@ impl TextViewerSession {
                             .filter(|e| e.confident)
                             .map(|e| e.estimated_total_lines);
                     }
-                } else {
+                } else if indexing_complete {
                     large.discard_estimate_state();
                 }
                 Ok(TextViewportResponse {
@@ -1544,15 +1557,16 @@ impl TextViewerSession {
         loop {
             let remaining = limit - parts.len();
             if remaining == 0 || total_bytes >= LARGE_MD_PREVIEW_MAX_BYTES {
-                let vp = self.read_viewport(next, 1, 0, 1)?;
+                let vp = self.read_viewport_inner(next, 1, 0, 1, false)?;
                 has_more = has_more || !vp.lines.is_empty();
                 break;
             }
-            let vp = self.read_viewport(
+            let vp = self.read_viewport_inner(
                 next,
                 remaining.min(MAX_VIEWPORT_LINES),
                 0,
                 LARGE_MD_PREVIEW_COLS,
+                false,
             )?;
             if vp.lines.is_empty() {
                 if !vp.indexing_complete {
@@ -1585,7 +1599,7 @@ impl TextViewerSession {
                 total_bytes = total_bytes.saturating_add(line_text.len() + 1);
                 parts.push(line_text);
                 if total_bytes >= LARGE_MD_PREVIEW_MAX_BYTES {
-                    let probe = self.read_viewport(next, 1, 0, 1)?;
+                    let probe = self.read_viewport_inner(next, 1, 0, 1, false)?;
                     if !probe.lines.is_empty() {
                         has_more = true;
                     }
@@ -1743,7 +1757,7 @@ impl TextViewerSession {
         let after_clamped = after.min(100) as u64;
         let start = center_line.saturating_sub(before_clamped);
         let count = (before_clamped + 1 + after_clamped).min(201) as usize;
-        let vp = self.read_viewport(start, count, col_start, max_cols)?;
+        let vp = self.read_viewport_inner(start, count, col_start, max_cols, false)?;
         Ok(vp.lines)
     }
 
@@ -2518,7 +2532,7 @@ impl TextSessionBridge for TextViewerSession {
         col_start: usize,
         max_cols: usize,
     ) -> Result<TextViewportResponse, AppError> {
-        TextViewerSession::read_viewport(self, start_line, line_count, col_start, max_cols)
+        self.read_viewport_inner(start_line, line_count, col_start, max_cols, false)
     }
 }
 
@@ -2782,7 +2796,7 @@ impl DocumentSession for TextViewerSession {
     ) -> Result<(), AppError> {
         let mut cursor = 0u64;
         loop {
-            let page = self.read_viewport(cursor, MAX_VIEWPORT_LINES, 0, 8192)?;
+            let page = self.read_viewport_inner(cursor, MAX_VIEWPORT_LINES, 0, 8192, false)?;
             if page.lines.is_empty() {
                 if !page.indexing_complete {
                     // Extraction is inherently whole-file: keep advancing bounded
@@ -3907,6 +3921,20 @@ mod tests {
         assert_eq!(session.info().total_lines, 100_000 + appended);
         drop(session);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn estimated_viewport_never_becomes_exact_context() {
+        let session =
+            log_session(b"INFO abcdefghijklmnopqrstuvwxyz\n".repeat(650_000), "log").unwrap();
+        let preview = session.read_viewport(620_000, 1, 0, 80).unwrap();
+        assert!(preview.approximate && !preview.lines.is_empty());
+        let context = || session.read_context_lines(620_000, 0, 0, 0, 80).unwrap();
+        assert!(context().is_empty());
+        session
+            .complete_background_index(&CancelToken::new())
+            .unwrap();
+        assert_eq!(context()[0].byte_offset, 620_000 * 32);
     }
 
     #[test]

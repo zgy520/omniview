@@ -12,6 +12,7 @@ import type {
   TabViewState,
   TextDocumentInfo,
   TextLineSlice,
+  TextViewportResponse,
   TextViewMode,
 } from '../types/engine';
 import {
@@ -107,6 +108,15 @@ const OVERSCAN_ROWS = 15;
 const MAX_COLS = 8192;
 const MAX_SEARCH_HITS = 10_000;
 const DEFAULT_FONT_SIZE = 14;
+
+// Keep estimates outside every consumer of physical source coordinates.
+// A non-null, empty preview is the low-confidence locating placeholder.
+function sourceViewport(rows: TextLineSlice[], response?: TextViewportResponse) {
+  if (response?.locating || response?.approximate) {
+    return { lines: [], preview: rows.map(row => row.text) };
+  }
+  return { lines: rows, preview: null };
+}
 
 interface TextViewerProps {
   tab: DocOpenResponse;
@@ -236,11 +246,7 @@ export function TextViewer({
   const incompleteGzip = info?.gzip && info.gzip !== 'complete' ? info.gzip : null;
   const currentPrefix = csvPrefix?.docId === tab.doc_id && csvPrefix.encoding === info?.encoding ? csvPrefix : null;
   const csvDelimiter = isTsv ? '\t' : currentPrefix?.delimiter ?? ',';
-  const [lines, setLines] = useState<TextLineSlice[]>([]);
-  // LOG-22: deep jump beyond the indexed prefix — locating placeholder /
-  // approximate rows until the formal index catches up.
-  const [viewportLocating, setViewportLocating] = useState(false);
-  const [viewportApproximate, setViewportApproximate] = useState(false);
+  const [{ lines, preview }, setSourceViewport] = useState(() => sourceViewport([]));
   const [startLine, setStartLine] = useState<number>(initialLine);
   // LOG-23: wrap sub-line offset within the current start row, only while
   // that row is taller than the viewport. Keyed by row so external jumps
@@ -629,6 +635,8 @@ export function TextViewer({
   }
 
   const mdBookmarkLineRef = useRef<(() => number | null) | null>(null);
+  const sourceLocating = viewMode === 'source' && !searchFilter.isFilterActive &&
+    (preview !== null || (!!info && !info.indexing_complete && startLine >= totalLines));
   const bookmarkSuite = useTextBookmarksExport({
     encoding: info?.encoding ?? '', totalLines: info?.indexing_complete ? totalLines : 0, fileSize: info?.file_size ?? 0,
     onStructuredJump: line => {
@@ -637,7 +645,7 @@ export function TextViewer({
       if (!recordView) setStartLine(line);
     },
     viewId, fileId, verified, persistent: !!info && hostMode !== 'preview' && !fileId.startsWith('mem-') && !tab.uri.startsWith('memory:'),
-    ready: !!info && !switchingEncoding && !diffTarget && (viewMode !== 'markdown' || !!richViews.markdownHtml),
+    ready: !!info && !sourceLocating && !switchingEncoding && !diffTarget && (viewMode !== 'markdown' || !!richViews.markdownHtml),
     sourceSlice: () => {
       const rows = searchFilter.isFilterActive ? searchFilter.filteredLines : lines;
       return rows.find(l => l.line_number === focusedLine?.line_number) ?? rows[0];
@@ -664,6 +672,7 @@ export function TextViewer({
       : null;
 
   const latestStateRef = useRef({
+    sourceLocating,
     startLine,
     wrap,
     showWhitespace,
@@ -704,6 +713,7 @@ export function TextViewer({
   const firstMatch = viewMode === 'source' && searchFilter.isFilterActive
     ? searchFilter.filteredLines[0] : undefined;
   latestStateRef.current = {
+    sourceLocating,
     startLine: recordView ? csvTop?.line ?? startLine : firstMatch?.line_number ?? startLine,
     wrap,
     showWhitespace,
@@ -875,9 +885,7 @@ export function TextViewer({
         if (cached) {
           // A local hit supersedes both the running and queued viewport reads.
           viewportSeqRef.current += 1;
-          setViewportLocating(false);
-          setViewportApproximate(false);
-          setLines(cached);
+          setSourceViewport(sourceViewport(cached));
           const next = cache.nearEdge(epoch, line, rowsToFetch, totalLines, info?.file_size);
           const coalescer = viewportCoalescerRef.current!;
           if (!scrollingUp && next !== null && !coalescer.isInFlight()) {
@@ -885,7 +893,7 @@ export function TextViewer({
               const resp = await engineClient.textReadViewport(
                 docId, next, windowFetchRows(rowsToFetch), 0, MAX_COLS,
               );
-              if (sourceWindowEpochRef.current === epoch) {
+              if (sourceWindowEpochRef.current === epoch && !resp.locating && !resp.approximate) {
                 cache.extend(epoch, next, resp.lines, resp.total_lines, info?.file_size);
               }
             });
@@ -897,12 +905,12 @@ export function TextViewer({
       // Fetch with runway in the scroll direction: downward from the
       // target, upward ending just past it.
       const windowStart =
-        col === 0 && scrollingUp ? Math.max(0, line - (windowRows - rowsToFetch)) : line;
+        col === 0 && scrollingUp && line < totalLines ? Math.max(0, line - (windowRows - rowsToFetch)) : line;
       return viewportCoalescerRef.current!.schedule(async (seq) => {
         if (sourceWindowEpochRef.current !== epoch) return;
         const ready = col === 0 && cache.slice(epoch, line, rowsToFetch, totalLines, info?.file_size);
         if (ready) {
-          setLines(ready);
+          setSourceViewport(sourceViewport(ready));
           return;
         }
         const resp = await engineClient.textReadViewport(
@@ -913,24 +921,17 @@ export function TextViewer({
           MAX_COLS,
         );
         if (seq !== viewportSeqRef.current || sourceWindowEpochRef.current !== epoch) return;
-        setViewportLocating(Boolean(resp.locating));
-        setViewportApproximate(Boolean(resp.approximate));
-        if (col === 0) {
-          // LOG-22: approximate/locating rows must not enter the window
-          // cache — they would be served as exact after indexing lands.
-          if (!resp.locating && !resp.approximate) {
-            cache.store({
-              epoch,
-              start: windowStart,
-              lines: resp.lines,
-              total: resp.total_lines,
-              fileSize: info?.file_size,
-            });
-          }
-          setLines(resp.lines.slice(line - windowStart, line - windowStart + rowsToFetch));
-        } else {
-          setLines(resp.lines.slice(0, rowsToFetch));
+        const viewport = sourceViewport(resp.lines.slice(line - windowStart, line - windowStart + rowsToFetch), resp);
+        if (col === 0 && viewport.preview === null) {
+          cache.store({
+            epoch,
+            start: windowStart,
+            lines: resp.lines,
+            total: resp.total_lines,
+            fileSize: info?.file_size,
+          });
         }
+        setSourceViewport(viewport);
         // LOG-16: a viewport read dispatched before background indexing
         // completed (or before an append landed) carries a stale total.
         // It must never regress the newer total/indexing state that
@@ -1302,7 +1303,9 @@ export function TextViewer({
         maxVirtualPx: MAX_VIRTUAL_PX,
       });
       let targetStart = Math.min(requestedStart, postMetrics.maxStartLine);
-      if (!resp.indexing_complete && requestedStart > postMetrics.maxStartLine) {
+      if (resp.locating || resp.approximate) {
+        targetStart = requestedStart;
+      } else if (!resp.indexing_complete && requestedStart > postMetrics.maxStartLine) {
         // Still beyond the bounded advance segment: show the end of the indexed prefix
         // for now and finish restoring once background indexing catches up.
         pendingRestoreLineRef.current = requestedStart;
@@ -1329,6 +1332,7 @@ export function TextViewer({
         targetStart = Math.min(requestedStart, postMetrics.maxStartLine);
       }
 
+      const initialViewport = sourceViewport(resp.lines, resp);
       await richViews.hydrateRichViewsOnInit({
         docId: tab.doc_id,
         docInfo,
@@ -1338,7 +1342,7 @@ export function TextViewer({
         restoredStartLine: restoredLine,
         pendingFragment,
         targetStart,
-        respLines: resp.lines,
+        respLines: initialViewport.lines,
         respTotalLines: resp.total_lines,
         respIndexingComplete: resp.indexing_complete,
         markdownHtml,
@@ -1347,9 +1351,9 @@ export function TextViewer({
       if (cancelled) return;
       if (pendingFragment) clearPendingFragment(tab.uri);
 
-      void loadCsvPrefix(docInfo, revision, resp.lines);
+      void loadCsvPrefix(docInfo, revision, initialViewport.lines);
       if (restoredFocusedLineNum !== null) {
-        const matched = resp.lines.find((l) => l.line_number === restoredFocusedLineNum);
+        const matched = initialViewport.lines.find((l) => l.line_number === restoredFocusedLineNum);
         setFocusedLine(
           matched ?? {
             line_number: restoredFocusedLineNum,
@@ -1368,13 +1372,13 @@ export function TextViewer({
         total_lines: resp.total_lines,
         indexing_complete: resp.indexing_complete,
       });
-      setLines(resp.lines);
+      setSourceViewport(initialViewport);
       // Seed the scroll window cache with the initial fetch.
-      if (resp.lines.length > 0) {
+      if (initialViewport.lines.length > 0) {
         sourceWindowCacheRef.current?.store({
           epoch: `${tab.doc_id}|${docInfo.encoding}|${searchFilter.drawerCacheEpoch}`,
-          start: resp.lines[0].line_number,
-          lines: resp.lines,
+          start: initialViewport.lines[0].line_number,
+          lines: initialViewport.lines,
           total: resp.total_lines,
           fileSize: docInfo.file_size,
         });
@@ -1409,6 +1413,8 @@ export function TextViewer({
     const action = progress.current();
     const docId = tab.doc_id;
     const snapshot = latestStateRef.current;
+    // Do not freeze a provisional anchor for this action on debounce or close.
+    if (snapshot.sourceLocating) return;
     const store = useAppStore.getState();
     // Probe the rendered reader for its live scroll position before falling back to the
     // debounced ref, so reloading within the 150 ms scroll debounce never drops the spot.
@@ -1745,7 +1751,7 @@ export function TextViewer({
   );
 
   const sourceCopyFailed = useMarkdownSourceSelection(scrollRef, tab.doc_id, info,
-    viewMode === 'source' && info?.is_markdown && !diffTarget && !searchFilter.isFilterActive && !switchingEncoding
+    viewMode === 'source' && info?.is_markdown && !sourceLocating && !diffTarget && !searchFilter.isFilterActive && !switchingEncoding
       ? `${sourceWindowEpochRef.current}|${info.file_size}` : null, scrollByLines);
 
   // Intercept vertical mouse wheel to scroll a predictable fixed number of lines regardless of file compression ratio.
@@ -1856,6 +1862,7 @@ export function TextViewer({
     viewMode,
     searchFilter.isFilterActive,
     info?.file_size,
+    isIndexingComplete,
     searchFilter.drawerCacheEpoch,
     loadViewport,
     searchFilter.loadFilteredViewport,
@@ -2243,8 +2250,7 @@ export function TextViewer({
   useEffect(() => {
     setExpandedLines({});
     setSwitchingEncoding(false);
-    setViewportLocating(false);
-    setViewportApproximate(false);
+    setSourceViewport(sourceViewport([]));
     setDragTargetLine(null);
     wrapEnterFromBelowRef.current = null;
   }, [tab.doc_id]);
@@ -2585,7 +2591,7 @@ export function TextViewer({
   // Horizontally scroll jumped highlight match into view once the target line renders.
   useLayoutEffect(() => {
     const target = pendingRevealRef.current;
-    if (!target || viewMode !== 'source') return;
+    if (!target || viewMode !== 'source' || sourceLocating) return;
     const scroller = scrollRef.current;
     if (!scroller) return;
     const rowEl = scroller.querySelector(
@@ -3145,14 +3151,14 @@ export function TextViewer({
         />
       )}
 
-      {viewportLocating && viewMode === 'source' && !searchFilter.isFilterActive && (
+      {sourceLocating && (
         <div
           role="status"
-          data-testid={viewportApproximate ? 'viewport-approximate' : 'viewport-locating'}
+          data-testid={preview?.length ? 'viewport-approximate' : 'viewport-locating'}
           className="min-w-0 shrink-0 wrap-anywhere border-b border-[var(--ov-border)] px-3 py-1 text-xs"
         >
           {t(
-            viewportApproximate
+            preview?.length
               ? 'text_viewer.approximate_rows'
               : 'text_viewer.locating_line',
             { line: new Intl.NumberFormat(i18n.language).format(startLine + 1) },
@@ -3353,6 +3359,14 @@ export function TextViewer({
                       externalMatchedLines={csv.page?.matched_records ?? 0}
                       viewportWidth={viewportWidth}
                     />
+                  ) : sourceLocating ? (
+                    <div className="min-w-0 select-none px-3" inert>
+                      {preview?.map((text, i) => (
+                        <div key={i} data-testid={`log-line-${startLine + i}`}
+                          className={wrap ? 'whitespace-pre-wrap wrap-anywhere' : 'whitespace-pre'}
+                          style={{ minBlockSize: lineHeight }}>{text}</div>
+                      ))}
+                    </div>
                   ) : (
                     <div
                       data-testid="text-viewport-offset"
