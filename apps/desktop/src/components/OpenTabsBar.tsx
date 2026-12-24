@@ -258,6 +258,7 @@ export function OpenTabsBar({
   }, [tabMenuOpen, tabs.length, directoryTabs.length]);
 
   const handleTabListKeyDown = (e: ReactKeyboardEvent) => {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
     if (!['ArrowRight', 'ArrowLeft', 'Home', 'End', 'Delete'].includes(e.key)) return;
     const strip = stripRef.current;
     if (!strip || barOrder.length === 0) return;

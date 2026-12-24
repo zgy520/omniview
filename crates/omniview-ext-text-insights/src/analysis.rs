@@ -22,7 +22,7 @@ const SAMPLE_WINDOW_BYTES: usize = 4 * 1024;
 /// sub-windows breaks that alignment without reading more bytes.
 const SAMPLE_SUBWINDOWS: u64 = 4;
 const BOUNDARY_PROBE_BYTES: usize = 64 * 1024;
-const DAY_MS: i64 = 86_400_000;
+pub(crate) const DAY_MS: i64 = 86_400_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
@@ -71,6 +71,12 @@ pub struct TimeHistogramBucket {
     pub end_ms: i64,
     pub label: String,
     pub start_line: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional))]
+    pub first_error_line: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional))]
+    pub first_warn_line: Option<u64>,
     pub total_count: u32,
     pub error_count: u32,
     pub warn_count: u32,
@@ -363,7 +369,7 @@ fn extract_timestamp_core(line: &str) -> Option<(i64, bool, usize, usize)> {
             continue;
         }
         if let Some((time_ms, end)) = parse_time_at(bytes, i, false) {
-            return Some((time_ms, false, i, end));
+            return Some((time_ms.rem_euclid(DAY_MS), false, i, end));
         }
     }
 
@@ -385,6 +391,11 @@ pub fn extract_line_timestamp_ms(line: &str) -> Option<i64> {
     extract_timestamp_core(line).map(|(ts_ms, _, _, _)| ts_ms)
 }
 
+/// Keep the date-presence bit alongside the allocation-free millisecond clock.
+pub(crate) fn extract_timestamp_kind(line: &str) -> Option<(i64, bool)> {
+    extract_timestamp_core(line).map(|(ts_ms, has_date, _, _)| (ts_ms, has_date))
+}
+
 /// Parses a user `Ctrl+G` timestamp query, combining with `reference_day_ms` when time-only.
 pub fn parse_query_timestamp(query: &str, reference_day_ms: Option<i64>) -> Option<i64> {
     let trimmed = query.trim();
@@ -401,7 +412,7 @@ pub fn parse_query_timestamp(query: &str, reference_day_ms: Option<i64>) -> Opti
     if let Some((time_ms, _)) = parse_time_at(bytes, 0, true) {
         return Some(match reference_day_ms {
             Some(day_start) => day_start + time_ms,
-            None => time_ms,
+            None => time_ms.rem_euclid(DAY_MS),
         });
     }
     None
@@ -1247,6 +1258,8 @@ fn build_time_buckets(
                 end_ms,
                 label: format_timestamp_label(start_ms, span_ms),
                 start_line: (idx as u64 * total_lines.max(1)) / (b_count as u64),
+                first_error_line: None,
+                first_warn_line: None,
                 total_count: 0,
                 error_count: 0,
                 warn_count: 0,
@@ -1354,8 +1367,14 @@ fn record_bucket_hit(
     }
     b.total_count = b.total_count.saturating_add(1);
     match level {
-        LogLevel::Error => b.error_count = b.error_count.saturating_add(1),
-        LogLevel::Warn => b.warn_count = b.warn_count.saturating_add(1),
+        LogLevel::Error => {
+            b.first_error_line.get_or_insert(line_number);
+            b.error_count = b.error_count.saturating_add(1);
+        }
+        LogLevel::Warn => {
+            b.first_warn_line.get_or_insert(line_number);
+            b.warn_count = b.warn_count.saturating_add(1);
+        }
         _ => {}
     }
 }
@@ -1371,23 +1390,17 @@ fn finalize_histogram(
         return empty_histogram(sampled, filtered);
     }
 
-    let ref_day_ms = samples
-        .iter()
-        .find(|s| s.has_date)
-        .map(|s| s.ts_ms.div_euclid(DAY_MS) * DAY_MS);
-
+    // Absolute dates and day-relative clocks inhabit different coordinate
+    // spaces. No calendar day may be inferred for an undated entry.
+    let first_kind = samples[0].has_date;
+    if samples.iter().any(|sample| sample.has_date != first_kind) {
+        let mut response = empty_histogram(sampled, filtered);
+        response.partial = true;
+        return response;
+    }
     let normalized: Vec<(u64, i64, LogLevel)> = samples
         .into_iter()
-        .map(|s| {
-            let ts = if s.has_date {
-                s.ts_ms
-            } else if let Some(day_ms) = ref_day_ms {
-                day_ms + s.ts_ms
-            } else {
-                s.ts_ms
-            };
-            (s.line_number, ts, s.level)
-        })
+        .map(|s| (s.line_number, s.ts_ms, s.level))
         .collect();
 
     let natural_min = normalized.iter().map(|s| s.1).min().unwrap_or(0);
@@ -1420,6 +1433,55 @@ fn finalize_histogram(
     }
 
     enrich_histogram_anomalies(buckets, min_ms, max_ms, sampled, filtered)
+}
+
+/// Aggregate only the exact materialized source rows of an active reverse
+/// query. Using offsets avoids reparsing the entire prefix for a small suffix
+/// or last-N selection. Row buffers are bounded and cancellations checked
+/// between batches; the aggregate sample count is bounded by MAX_FILTER_MATCHES.
+pub(crate) fn compute_scoped_time_histogram(
+    bridge: &dyn omniview_viewer_text::TextSessionBridge,
+    mut rows: Vec<(u64, u64)>,
+    offsets_valid: bool,
+    total_lines: u64,
+    opts: &TimeHistogramOptions<'_>,
+    cancel: &CancelToken,
+    mut partial: bool,
+) -> Result<TextTimeHistogramResponse, AppError> {
+    // Ascending order is required for the first-error/warn anchor semantics.
+    rows.sort_unstable_by_key(|row| row.0);
+    rows.dedup_by_key(|row| row.0);
+    let mut samples = Vec::new();
+    for batch in rows.chunks(128) {
+        if cancel.is_cancelled() {
+            partial = true;
+            break;
+        }
+        let lines = if offsets_valid {
+            bridge.read_lines_at_offsets(batch, 0, 16_384)?
+        } else {
+            let nums: Vec<u64> = batch.iter().map(|row| row.0).collect();
+            bridge.read_lines_by_numbers(&nums, 0, 16_384)?
+        };
+        partial |= lines.len() != batch.len();
+        for line in lines {
+            // Like the existing filtered histogram, do not assign an
+            // invented timestamp to stack/continuation lines.
+            partial |= line.truncated;
+            if let Some((ts_ms, has_date, _, _)) = extract_timestamp_core(&line.text) {
+                samples.push(HistogramSample {
+                    line_number: line.line_number,
+                    ts_ms,
+                    has_date,
+                    level: detect_log_level(&line.text),
+                });
+            }
+        }
+    }
+    let mut response = finalize_histogram(samples, opts, total_lines, false);
+    response.filtered = true;
+    response.partial |= partial || cancel.is_cancelled();
+    Ok(response)
 }
 
 pub fn compute_time_histogram_small(
@@ -1519,7 +1581,7 @@ pub fn compute_time_histogram_small_with_options(
     }
 
     let mut resp = finalize_histogram(samples, opts, total_lines, false);
-    resp.partial = cancel.is_cancelled() && pos < bytes.len();
+    resp.partial |= cancel.is_cancelled() && pos < bytes.len();
     resp
 }
 
@@ -1602,7 +1664,7 @@ pub fn compute_time_histogram_large_with_options(
 
     let mut reader = handle.open_seekable_reader()?;
 
-    // Probe the edges to seed the range and reference day.
+    // Probe the edges to seed the range.
     let head_len = (file_size as usize).min(BOUNDARY_PROBE_BYTES);
     let mut probe_pts = read_probe_timestamps(&mut reader, 0, head_len, encoding);
     if file_size > BOUNDARY_PROBE_BYTES as u64 {
@@ -1618,26 +1680,15 @@ pub fn compute_time_histogram_large_with_options(
             encoding,
         ));
     }
-    let ref_day_ms = probe_pts
-        .iter()
-        .find(|s| s.1)
-        .map(|s| s.0.div_euclid(DAY_MS) * DAY_MS);
-    let normalize_ts = |(ts, has_date): (i64, bool)| -> i64 {
-        if has_date {
-            ts
-        } else if let Some(day_ms) = ref_day_ms {
-            day_ms + ts
-        } else {
-            ts
-        }
-    };
-
-    // Head/tail probes only suggest a first range. They do not establish
-    // monotonicity or provide a mapping from byte offsets to physical lines.
+    // Never stretch a dated axis back to midnight of the Unix epoch because
+    // of an unrelated clock-only row. The scan can correct this initial guess.
+    let probe_has_date = probe_pts.iter().any(|&(_, dated)| dated);
     let mut file_min_ms = i64::MAX;
     let mut file_max_ms = i64::MIN;
-    for pt in probe_pts {
-        let ts = normalize_ts(pt);
+    for (ts, dated) in probe_pts {
+        if dated != probe_has_date {
+            continue;
+        }
         file_min_ms = file_min_ms.min(ts);
         file_max_ms = file_max_ms.max(ts);
     }
@@ -1665,6 +1716,8 @@ pub fn compute_time_histogram_large_with_options(
         let mut observed_min = i64::MAX;
         let mut observed_max = i64::MIN;
         let mut partial_scan = false;
+        let mut saw_clock = false;
+        let mut saw_date = false;
         let overlap_bytes = match opts.filter {
             Some(f) if f.is_literal_only() => {
                 let pat = f.max_literal_pattern_bytes();
@@ -1730,20 +1783,22 @@ pub fn compute_time_histogram_large_with_options(
             } else {
                 line_head.as_str()
             };
-            let ts =
-                extract_timestamp_core(line).map(|(ms, dated, _, _)| normalize_ts((ms, dated)));
-            if let Some(t) = ts {
+            let timestamp = extract_timestamp_kind(line);
+            if let Some((t, _)) = timestamp {
                 last_ts = Some(t);
             }
-            let chosen = if filtered { ts } else { last_ts };
-            // LOG-14: the retry range is the *filtered* observed range, so
-            // an out-of-range unfiltered line no longer forces a second
-            // full scan. Filter evaluation runs for timestamped lines
-            // whenever a retry is still possible.
+            let chosen = if filtered {
+                timestamp.map(|(t, _)| t)
+            } else {
+                last_ts
+            };
+            let in_range = chosen.filter(|t| (min_ms..=max_ms).contains(t));
+            // Only matching timestamps can establish or invalidate the axis.
+            // With fixed zoom bounds, skip off-screen rows of an already known kind.
             let need_observed = opts.zoom_start_ms.is_none() || opts.zoom_end_ms.is_none();
-            let evaluate = chosen.is_some_and(|t| (min_ms..=max_ms).contains(&t))
-                || (filtered && need_observed && ts.is_some());
-            if evaluate {
+            let check_kind =
+                timestamp.is_some_and(|(_, dated)| if dated { !saw_date } else { !saw_clock });
+            if in_range.is_some() || check_kind || (need_observed && timestamp.is_some()) {
                 let (ok, level) = match opts.filter {
                     Some(f) if seg.is_first => f.matches_without_time_range(line),
                     Some(f) => (
@@ -1755,11 +1810,16 @@ pub fn compute_time_histogram_large_with_options(
                     None => (true, detect_log_level(line)),
                 };
                 if ok {
-                    if let Some(t) = ts {
+                    if let Some((t, dated)) = timestamp {
+                        saw_date |= dated;
+                        saw_clock |= !dated;
+                        if saw_date && saw_clock {
+                            return Ok(ControlFlow::Break(()));
+                        }
                         observed_min = observed_min.min(t);
                         observed_max = observed_max.max(t);
                     }
-                    if let Some(t) = chosen.filter(|t| (min_ms..=max_ms).contains(t)) {
+                    if let Some(t) = in_range {
                         record_bucket_hit(
                             &mut buckets,
                             &mut bucket_has_line,
@@ -1770,11 +1830,6 @@ pub fn compute_time_histogram_large_with_options(
                             level,
                         );
                     }
-                }
-            } else if !filtered {
-                if let Some(t) = ts {
-                    observed_min = observed_min.min(t);
-                    observed_max = observed_max.max(t);
                 }
             }
             line_no += 1;
@@ -1806,6 +1861,11 @@ pub fn compute_time_histogram_large_with_options(
             )?;
         }
 
+        if saw_date && saw_clock {
+            let mut response = empty_histogram(false, filtered);
+            response.partial = true;
+            return Ok(response);
+        }
         if observed_min > observed_max {
             // Filter matched nothing timestamped: keep the timeline
             // boundary as zero buckets (same as the small path).
@@ -1823,7 +1883,9 @@ pub fn compute_time_histogram_large_with_options(
         // gives exact bounds. Never loop on a changing or non-snapshot source.
         if !retried
             && !cancel.is_cancelled()
-            && ((opts.zoom_start_ms.is_none() && observed_min < file_min_ms)
+            && ((saw_date != probe_has_date
+                && (opts.zoom_start_ms.is_none() || opts.zoom_end_ms.is_none()))
+                || (opts.zoom_start_ms.is_none() && observed_min < file_min_ms)
                 || (opts.zoom_end_ms.is_none() && observed_max > file_max_ms))
         {
             file_min_ms = observed_min;
@@ -2091,6 +2153,14 @@ mod tests {
         assert_eq!(hist.total_errors, 1);
         assert_eq!(hist.total_warns, 1);
         assert_eq!(hist.peak_error_bucket_idx, Some(0));
+        assert_eq!(hist.buckets[0].start_line, 0);
+        assert_eq!(hist.buckets[0].first_error_line, Some(1));
+        assert_eq!(hist.buckets[0].first_warn_line, Some(2));
+        assert!(hist
+            .buckets
+            .iter()
+            .skip(1)
+            .all(|b| b.first_error_line.is_none() && b.first_warn_line.is_none()));
         assert!(hist.largest_gap_start_idx.is_some());
         assert!(hist.largest_gap_end_idx.is_some());
 

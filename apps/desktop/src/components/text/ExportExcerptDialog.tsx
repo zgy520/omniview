@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { TextExcerptFormat, TextExcerptSource } from '../../types/engine';
+import type { TextExcerptFormat, TextExcerptSource, TextExportExcerptResponse } from '../../types/engine';
 import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 
 export interface ExcerptExportRequest {
@@ -15,23 +15,64 @@ interface ExportExcerptDialogProps {
   open: boolean;
   defaultSource: TextExcerptSource;
   bookmarkCount: number;
+  bookmarkLines?: number[];
+  totalLines?: number;
+  indexingComplete?: boolean;
+  filteredLineCount?: number;
+  isFilterActive?: boolean;
+  filteredScopePartial?: boolean;
+  filterPreviewVersion?: symbol;
+  bookmarkPreviewVersion?: symbol;
+  onPreview?: (req: ExcerptExportRequest) => Promise<TextExportExcerptResponse | null>;
   bookmarkSpanRange?: string | null;
   bookmarkSpanLines?: number;
   statusMessage: string | null;
+  filteredStale?: boolean;
+  bookmarksStale?: boolean;
   onCopy: (req: ExcerptExportRequest) => void;
   onSave: (req: ExcerptExportRequest) => void;
   onClose: () => void;
 }
 
 const CONTEXT_OPTIONS = [0, 5, 20] as const;
+const EXPORT_LINE_CAP = 10_000;
+const PREVIEW_CHAR_CAP = 12_000;
+
+/** Count each source line at most once; the backend merges overlapping
+ * bookmark context intervals in the same way. Unknown total is an upper bound. */
+function bookmarkContextCount(bookmarks: number[], radius: number, total: number | undefined): number {
+  if (total === 0) return 0;
+  let count = 0;
+  let end = -1;
+  for (const line of [...new Set(bookmarks)].sort((a, b) => a - b)) {
+    const start = Math.max(0, line - radius);
+    const last = total === undefined ? line + radius : Math.min(total - 1, line + radius);
+    if (last < start) continue;
+    const next = Math.max(start, end + 1);
+    if (last >= next) count += last - next + 1;
+    end = Math.max(end, last);
+  }
+  return count;
+}
 
 export function ExportExcerptDialog({
   open,
   defaultSource,
   bookmarkCount,
+  bookmarkLines = [],
+  totalLines,
+  indexingComplete = false,
+  filteredLineCount,
+  isFilterActive = false,
+  filteredScopePartial = false,
+  filterPreviewVersion,
+  bookmarkPreviewVersion,
+  onPreview,
   bookmarkSpanRange = null,
   bookmarkSpanLines = 0,
   statusMessage,
+  filteredStale = false,
+  bookmarksStale = false,
   onCopy,
   onSave,
   onClose,
@@ -43,6 +84,21 @@ export function ExportExcerptDialog({
   const [includeLineNumbers, setIncludeLineNumbers] = useState<boolean>(false);
   const [format, setFormat] = useState<TextExcerptFormat>('plain');
   const [sanitize, setSanitize] = useState<boolean>(true);
+  const [preview, setPreview] = useState<{ identity: string; version?: symbol; result: TextExportExcerptResponse } | null>(null);
+  const [previewStatus, setPreviewStatus] = useState<string | null>(null);
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const previewSequence = useRef(0);
+  const previewVersion = source === 'filtered' ? filterPreviewVersion : bookmarkPreviewVersion;
+  const sourceStale = source === 'filtered' ? filteredStale : bookmarksStale;
+  const reqIdentity = JSON.stringify([open, source, sanitize, contextRadius, includeLineNumbers, format, sourceStale]);
+  const previewIdentityRef = useRef({ identity: reqIdentity, version: previewVersion });
+  previewIdentityRef.current = { identity: reqIdentity, version: previewVersion };
+  useEffect(() => {
+    setPreview(null);
+    setPreviewBusy(false);
+    setPreviewStatus(null);
+    return () => { previewSequence.current++; };
+  }, [reqIdentity, previewVersion]);
 
   useEffect(() => {
     if (open) {
@@ -80,6 +136,12 @@ export function ExportExcerptDialog({
 
   const canBookmarkSpan = bookmarkCount >= 2 && bookmarkSpanRange !== null;
   const numFmt = new Intl.NumberFormat(i18n.language);
+  const effectiveCount = source === 'bookmarks'
+    ? bookmarkLines.length ? bookmarkContextCount(bookmarkLines, contextRadius, indexingComplete ? totalLines : undefined) : bookmarkCount
+    : source === 'bookmark_span' ? bookmarkSpanLines : (isFilterActive ? filteredLineCount : totalLines);
+  const countUncertain = source === 'filtered' ? filteredScopePartial || !indexingComplete
+    : source === 'bookmarks' && contextRadius > 0 && !indexingComplete;
+  const actualPreview = preview?.identity === reqIdentity && preview.version === previewVersion ? preview.result : null;
 
   const buildReq = (): ExcerptExportRequest => ({
     source,
@@ -89,13 +151,31 @@ export function ExportExcerptDialog({
     format,
   });
 
+  async function loadPreview() {
+    if (!onPreview || previewBusy || sourceStale) return;
+    const seq = ++previewSequence.current;
+    const current = () => seq === previewSequence.current &&
+      previewIdentityRef.current.identity === reqIdentity && previewIdentityRef.current.version === previewVersion;
+    setPreview(null);
+    setPreviewStatus(null);
+    setPreviewBusy(true);
+    try {
+      const result = await onPreview(buildReq());
+      if (!current()) return;
+      if (result) setPreview({ identity: reqIdentity, version: previewVersion, result });
+      else setPreviewStatus(t('text_viewer.results_stale'));
+    } catch {
+      if (current()) setPreviewStatus(t('text_viewer.export_preview_failed'));
+    } finally { if (current()) setPreviewBusy(false); }
+  }
+
   return (
     <div
       ref={dialogRef}
       data-testid="export-excerpt-dialog"
       role="dialog"
       aria-label={t('text_viewer.export_title')}
-      className="ov-popover fixed end-6 top-16 z-40 flex w-96 flex-col gap-2.5 rounded-lg p-3 text-xs"
+      className="ov-popover fixed end-6 top-16 z-40 flex max-h-[calc(100dvh-5rem)] w-96 max-w-[calc(100vw-3rem)] flex-col gap-2.5 overflow-auto rounded-lg p-3 text-xs"
     >
       <div className="flex items-center justify-between gap-2">
         <span className="font-semibold text-[var(--ov-fg)]">
@@ -121,7 +201,7 @@ export function ExportExcerptDialog({
             checked={source === 'filtered'}
             onChange={() => setSource('filtered')}
           />
-          <span>{t('text_viewer.export_source_filtered')}</span>
+          <span>{t(isFilterActive ? 'text_viewer.export_source_filtered' : 'text_viewer.export_source_entire_file')}</span>
         </label>
 
         <div className="flex flex-col gap-1">
@@ -181,6 +261,18 @@ export function ExportExcerptDialog({
         </label>
       </div>
 
+      <div className="rounded bg-[var(--ov-surface)] px-2 py-1.5 text-[11px] text-[var(--ov-muted)]" data-testid="export-scope-description">
+        {effectiveCount !== undefined && <div>{t(countUncertain ? 'text_viewer.export_scope_estimate' : 'text_viewer.export_scope_count', { count: effectiveCount })}</div>}
+        {source === 'bookmarks' && <div>{t(contextRadius === 0 ? 'text_viewer.export_scope_marked_only' : 'text_viewer.export_scope_marked_context')}</div>}
+        {source === 'bookmark_span' && <div>{t('text_viewer.export_scope_contiguous')}</div>}
+        <div>{t('text_viewer.export_scope_limit')}</div>
+        {effectiveCount !== undefined && effectiveCount > EXPORT_LINE_CAP && (
+          <div role="status" data-testid="export-scope-limit-warning" className="text-[var(--ov-log-warn)]">
+            {t(source === 'bookmark_span' ? 'text_viewer.export_span_limit_warning' : 'text_viewer.export_scope_limit_warning')}
+          </div>
+        )}
+      </div>
+
       {/* Format & Presentation Options */}
       <div className="flex flex-col gap-2 border-t border-[var(--ov-border-subtle)] pt-2">
         <div className="flex items-center justify-between gap-2">
@@ -211,6 +303,8 @@ export function ExportExcerptDialog({
           </div>
         </div>
 
+        {format === 'markdown' && source !== 'filtered' &&
+          <div className="text-[11px] text-[var(--ov-muted)]">{t('text_viewer.export_report_notes_hint')}</div>}
         <label className="flex cursor-pointer items-center gap-2">
           <input
             type="checkbox"
@@ -232,9 +326,33 @@ export function ExportExcerptDialog({
         </label>
       </div>
 
+      {onPreview && (
+        <div className="flex min-w-0 flex-col gap-1 border-t border-[var(--ov-border-subtle)] pt-2">
+          <button type="button" data-testid="export-preview-btn" onClick={() => void loadPreview()}
+            disabled={previewBusy || sourceStale}
+            className="ov-btn-ghost self-start px-2 text-[11px] disabled:opacity-50">
+            {t(previewBusy ? 'text_viewer.export_preview_loading' : 'text_viewer.export_preview')}
+          </button>
+          {previewStatus && <div role="status" className="text-[var(--ov-muted)]">{previewStatus}</div>}
+          {actualPreview && (
+            <div className="flex min-w-0 flex-col gap-1" data-testid="export-preview">
+              <div>{t('text_viewer.export_preview_count', { lines: actualPreview.line_count, redacted: actualPreview.redacted_count })}</div>
+              {(actualPreview.truncated || (actualPreview.partial_lines ?? 0) > 0) && (
+                <div role="status" data-testid="export-preview-limit" className="text-[var(--ov-log-warn)]">
+                  {actualPreview.truncated && t('text_viewer.export_truncated_hint')}
+                  {(actualPreview.partial_lines ?? 0) > 0 && ' ' + t('text_viewer.export_partial_lines_hint', { count: actualPreview.partial_lines })}
+                </div>
+              )}
+              <pre className="max-h-36 min-w-0 overflow-auto whitespace-pre-wrap break-all rounded bg-[var(--ov-bg)] p-2 font-mono text-[10px]">{actualPreview.content.slice(0, PREVIEW_CHAR_CAP)}</pre>
+              {actualPreview.content.length > PREVIEW_CHAR_CAP && <div className="text-[var(--ov-muted)]">{t('text_viewer.export_preview_clipped')}</div>}
+            </div>
+          )}
+        </div>
+      )}
       <div className="flex items-center justify-end gap-2 pt-1">
         <button
           type="button"
+          disabled={sourceStale}
           data-testid="export-copy-btn"
           onClick={() => onCopy(buildReq())}
           className="ov-btn-ghost border border-[var(--ov-border)] px-2.5 py-1 text-[11px]"
@@ -243,6 +361,7 @@ export function ExportExcerptDialog({
         </button>
         <button
           type="button"
+          disabled={sourceStale}
           data-testid="export-save-btn"
           onClick={() => onSave(buildReq())}
           className="rounded bg-[var(--ov-fg)] px-2.5 py-1 text-[11px] font-medium text-[var(--ov-bg)] hover:opacity-85"
@@ -251,6 +370,11 @@ export function ExportExcerptDialog({
         </button>
       </div>
 
+      {sourceStale && (
+        <div role="status" className="text-[11px] text-[var(--ov-log-warn)]">
+          {t(source === 'filtered' ? 'text_viewer.results_stale' : 'bookmarks.not_visible')}
+        </div>
+      )}
       {statusMessage && (
         <div
           data-testid="export-status-msg"

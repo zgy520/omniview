@@ -294,6 +294,9 @@ describe('Slice P1: Multi-highlight, JSON/logfmt inspector, Ctrl+G jump, stack f
 
     const jsonLine = await screen.findByTestId('log-line-0');
     fireEvent.doubleClick(jsonLine);
+    expect(screen.queryByTestId('log-inspector-drawer')).not.toBeInTheDocument();
+    fireEvent.contextMenu(jsonLine);
+    fireEvent.click(await screen.findByTestId('ctx-inspect-line'));
 
     const drawer = await screen.findByTestId('log-inspector-drawer');
     expect(within(drawer).getByTestId('inspector-format-badge')).toHaveTextContent('JSON');
@@ -311,9 +314,9 @@ describe('Slice P1: Multi-highlight, JSON/logfmt inspector, Ctrl+G jump, stack f
     // Switch back to source and inspect logfmt line
     fireEvent.click(screen.getByTestId('search-mode-find'));
     const logfmtLine = await screen.findByTestId('log-line-1');
-    fireEvent.doubleClick(logfmtLine);
-    expect(within(drawer).getByTestId('inspector-format-badge')).toHaveTextContent('logfmt');
-    expect(within(drawer).getByText('billing')).toBeInTheDocument();
+    fireEvent.click(logfmtLine);
+    expect(within(await screen.findByTestId('log-inspector-drawer')).getByTestId('inspector-format-badge')).toHaveTextContent('logfmt');
+    expect(within(screen.getByTestId('log-inspector-drawer')).getByText('billing')).toBeInTheDocument();
   });
 
   it('supports Ctrl+G jump by line/percentage/timestamp, minimap click, and stack trace folding', async () => {

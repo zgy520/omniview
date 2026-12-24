@@ -594,7 +594,7 @@ export const text = [
   },
   {
     name: 'log-filter-roundtrip', checks: ['LOG-21:1','LOG-21:3'],
-    async run({ open, ctrl, hit, click, expect, double }, app) {
+    async run({ open, ctrl, hit, click, expect, right, double }, app) {
       const rows = [
         '{"timestamp":"2026-12-04T10:00:00Z","level":"ERROR","service":"billing","trace_id":"req-1","msg":"boom-billing"}',
         '  at worker.go:1',
@@ -616,6 +616,9 @@ export const text = [
       // Trace from the inspector keeps the user's stack switch and preserves
       // the filtered scene for return.
       await double(`id('log-line-0')`);
+      await expect('double-click selection does not open inspector', `!visible(id('log-inspector-drawer'))`);
+      await right(`id('log-line-0')`);
+      await hit('ctx-inspect-line');
       await expect('inspector opens for the error record', `visible(id('log-inspector-drawer')) &&
         visible(id('trace-trace_id'))`, 5000);
       await hit('trace-trace_id');
@@ -642,7 +645,7 @@ export const text = [
   },
   {
     name: 'log-field-filter', checks: ['LOG-20:3'],
-    async run({ open, ctrl, hit, expect, double }, app) {
+    async run({ open, ctrl, hit, expect, right }, app) {
       const rows = [
         '{"timestamp":"2026-12-04T10:00:00Z","level":"ERROR","service":"billing","trace_id":"req-1","msg":"boom-billing"}',
         '  at worker.go:1',
@@ -656,7 +659,8 @@ export const text = [
       await expect('log renders before opening find', `visible(id('log-line-0'))`, 10000);
       await ctrl('f');
       await expect('search bar opens before filtering', `visible(id('text-search-filter-bar'))`);
-      await double(`id('log-line-2')`);
+      await right(`id('log-line-2')`);
+      await hit('ctx-inspect-line');
       await expect('inspector opens on an INFO record', `visible(id('log-inspector-drawer')) &&
         visible(id('inspector-include-service'))`, 5000);
       await hit('inspector-include-service');

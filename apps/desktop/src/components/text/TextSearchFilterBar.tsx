@@ -1,10 +1,11 @@
-import type { RefObject } from 'react';
+import { useMemo, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { SearchHistoryPopover } from './SearchHistoryPopover';
 import type { FilterCombineMode, TextFilterSummary } from '../../types/engine';
 import type { SearchHistoryItem, SearchPreset } from './utils/searchHistory';
 import type { LogLevelKey, TextAdaptiveCapabilities } from './utils/textDocumentProfile';
 import type { FilterChipItem } from './utils/textViewerHelpers';
+import { createLogNumberFormat } from './utils/logNumbers';
 
 export interface TextSearchFilterBarProps {
   searchOpen: boolean;
@@ -24,6 +25,7 @@ export interface TextSearchFilterBarProps {
   totalLines: number;
   formattedLineCount: string;
   indexingIncomplete?: boolean;
+  sourcePartial?: boolean;
   searchHitsCount: number;
   maxSearchHits: number;
   /** Tooltip once `maxSearchHits` is reached; defaults to the source-search hint. */
@@ -32,6 +34,7 @@ export interface TextSearchFilterBarProps {
   searchScanning: boolean;
   /** LOG-15: inputs differ from the conditions behind the visible counts. */
   resultsStale?: boolean;
+  filterUpdating?: boolean;
   searchPartial?: boolean;
   searchTruncated?: boolean;
   resultsDrawerOpen: boolean;
@@ -99,12 +102,14 @@ export function TextSearchFilterBar({
   totalLines,
   formattedLineCount,
   indexingIncomplete = false,
+  sourcePartial = false,
   searchHitsCount,
   maxSearchHits,
   hitsTruncatedHint,
   activeHitIdx,
   searchScanning,
   resultsStale = false,
+  filterUpdating = false,
   searchPartial = false,
   searchTruncated = false,
   resultsDrawerOpen,
@@ -143,9 +148,36 @@ export function TextSearchFilterBar({
   onCloseSearchBar,
 }: TextSearchFilterBarProps) {
   const { t, i18n } = useTranslation('common');
+  const numbers = useMemo(() => createLogNumberFormat(i18n.language), [i18n.language]);
 
   if (!searchOpen) return null;
 
+  const compactCounts = adaptiveCaps.isLogProfile;
+  const matchedLines = filterSummary?.active
+    ? Math.max(0, filterSummary.matched_lines - (filterSummary.attached_stack_lines ?? 0))
+    : totalLines;
+  const filterRatio = compactCounts && !sourcePartial && !indexingIncomplete && !resultsStale && !filterUpdating &&
+    !filterSummary?.scanning && !filterSummary?.truncated && !filterSummary?.partial
+    ? numbers.ratio(matchedLines, totalLines) : null;
+  const matchCountLabel = (compact: boolean) => {
+    const label = t('text_viewer.filter_matches', {
+      matched: (compact ? numbers.count : numbers.exact)(matchedLines),
+      total: compact ? numbers.count(totalLines) : formattedLineCount,
+    });
+    return filterRatio === null ? label : t('text_viewer.filter_matches_with_ratio', { matches: label, ratio: filterRatio });
+  };
+  const countStateLabels = [
+    resultsStale && t('text_viewer.results_stale'),
+    (filterUpdating || (!resultsStale && filterSummary?.scanning))
+      ? t('text_viewer.search_results_scanning') : indexingIncomplete && t('text_viewer.filter_indexing_partial'),
+    !resultsStale && filterSummary?.truncated && t('text_viewer.filter_truncated'),
+    !resultsStale && filterSummary?.partial && t('text_viewer.filter_long_line_partial'),
+    !resultsStale && (filterSummary?.attached_stack_lines ?? 0) > 0 &&
+      t('text_viewer.filter_attached_stacks', { formatted: numbers.exact(filterSummary?.attached_stack_lines ?? 0) }),
+  ].filter(Boolean);
+  const detailLabel = (parts: string[]) => parts.filter(Boolean).reduce((leading, detail) =>
+    leading ? t('text_viewer.filter_count_detail', { leading, detail }) : detail, '');
+  const exactMatchCount = detailLabel([matchCountLabel(false), ...countStateLabels.filter((part): part is string => typeof part === 'string'), t('text_viewer.filter_count_title')]);
   const canClearFilters =
     searchMode === 'filter'
       ? Boolean(
@@ -340,10 +372,24 @@ export function TextSearchFilterBar({
                     type="button"
                     data-testid={`level-facet-${lvl.key}`}
                     aria-pressed={active}
-                    title={searchMode === 'find' ? t('text_viewer.filter_only_hint') : undefined}
-                    onClick={withFocus(() => onToggleLevel(lvl.key))}
+                    title={detailLabel([
+                      count !== undefined ? t('text_viewer.level_count', { level: t(`text_viewer.${lvl.labelKey}`), formatted: numbers.exact(count) }) : '',
+                      count !== undefined && resultsStale ? t('text_viewer.results_stale') : '',
+                      searchMode === 'find' ? t('text_viewer.filter_only_hint') : '',
+                    ]) || undefined}
+                    aria-label={count !== undefined && compactCounts
+                      ? detailLabel([
+                          t('text_viewer.level_count', { level: t(`text_viewer.${lvl.labelKey}`), formatted: numbers.exact(count) }),
+                          resultsStale ? t('text_viewer.results_stale') : '',
+                        ])
+                      : undefined}
+                    onClick={(event) => {
+                      onToggleLevel(lvl.key);
+                      if (searchQuery.trim()) focusSearchInput();
+                      else event.currentTarget.focus({ preventScroll: true });
+                    }}
                     style={{ color: `var(${lvl.colorVar})` }}
-                    className={`inline-flex h-6 items-center gap-1 rounded-full border px-2 font-mono text-[10px] font-semibold transition-colors ${
+                    className={`group inline-flex h-6 items-center gap-1 rounded-full border px-2 font-mono text-[10px] font-semibold transition-colors ${
                       active
                         ? `border-[var(--ov-fg)] bg-[var(--ov-accent-soft)] ${searchMode === 'find' ? 'opacity-45' : ''}`
                         : 'border-[var(--ov-border)] bg-transparent opacity-80 hover:opacity-100'
@@ -352,7 +398,10 @@ export function TextSearchFilterBar({
                     <span>{t(`text_viewer.${lvl.labelKey}`)}</span>
                     {count !== undefined && (
                       <span className="ov-num opacity-80">
-                        {new Intl.NumberFormat(i18n.language).format(count)}
+                        {compactCounts ? <>
+                          <span className="group-focus:hidden" aria-hidden="true">{numbers.count(count)}</span>
+                          <span className="hidden group-focus:inline" aria-hidden="true">{numbers.exact(count)}</span>
+                        </> : numbers.exact(count)}
                       </span>
                     )}
                   </button>
@@ -404,20 +453,15 @@ export function TextSearchFilterBar({
             data-testid="filter-match-count"
             data-stale={resultsStale || undefined}
             role="status"
-            title={t('text_viewer.filter_count_title')}
-            className={`ov-num font-mono text-[11px] text-[var(--ov-muted)] ${resultsStale ? 'opacity-50' : ''}`}
+            title={compactCounts ? exactMatchCount : t('text_viewer.filter_count_title')}
+            aria-label={compactCounts ? exactMatchCount : undefined}
+            tabIndex={compactCounts ? 0 : undefined}
+            className={`ov-num group min-w-0 font-mono text-[11px] text-[var(--ov-muted)] ${resultsStale ? 'opacity-50' : ''}`}
           >
-            {t('text_viewer.filter_matches', {
-              matched: new Intl.NumberFormat(i18n.language).format(
-                filterSummary?.active
-                  ? Math.max(
-                      0,
-                      filterSummary.matched_lines - (filterSummary.attached_stack_lines ?? 0),
-                    )
-                  : totalLines,
-              ),
-              total: formattedLineCount,
-            })}
+            {compactCounts ? <>
+              <span aria-hidden="true" className="group-focus:hidden">{matchCountLabel(true)}</span>
+              <span aria-hidden="true" className="hidden group-focus:inline">{matchCountLabel(false)}</span>
+            </> : matchCountLabel(false)}
             <span
               data-testid={resultsStale ? 'results-stale-badge' : undefined}
               aria-hidden={!resultsStale}
@@ -425,7 +469,7 @@ export function TextSearchFilterBar({
             >
               {t('text_viewer.results_stale')}
             </span>
-            {filterSummary?.scanning ? (
+            {filterUpdating || (!resultsStale && filterSummary?.scanning) ? (
               <span data-testid="filter-scanning-badge" className="ms-1 opacity-80">
                 {t('text_viewer.search_results_scanning')}
               </span>
@@ -434,20 +478,27 @@ export function TextSearchFilterBar({
                 {t('text_viewer.filter_indexing_partial')}
               </span>
             ) : null}
-            {filterSummary?.truncated && (
+            {!resultsStale && filterSummary?.truncated && (
               <span data-testid="filter-truncated-badge" className="ms-1 text-[var(--ov-log-warn)]">
                 {t('text_viewer.filter_truncated')}
               </span>
             )}
-            {filterSummary?.partial && (
+            {!resultsStale && filterSummary?.partial && (
               <span data-testid="filter-partial-badge" className="ms-1 text-[var(--ov-log-warn)]">
                 {t('text_viewer.filter_long_line_partial')}
               </span>
             )}
-            {(filterSummary?.attached_stack_lines ?? 0) > 0 && (
+            {!resultsStale && (filterSummary?.attached_stack_lines ?? 0) > 0 && (
               <span data-testid="filter-attached-stacks-count" className="ms-1 opacity-80">
-                {t('text_viewer.filter_attached_stacks', {
-                  count: filterSummary!.attached_stack_lines!,
+                {compactCounts ? <>
+                  <span aria-hidden="true" className="group-focus:hidden">{t('text_viewer.filter_attached_stacks', {
+                    formatted: numbers.count(filterSummary?.attached_stack_lines ?? 0),
+                  })}</span>
+                  <span aria-hidden="true" className="hidden group-focus:inline">{t('text_viewer.filter_attached_stacks', {
+                    formatted: numbers.exact(filterSummary?.attached_stack_lines ?? 0),
+                  })}</span>
+                </> : t('text_viewer.filter_attached_stacks', {
+                  formatted: numbers.exact(filterSummary?.attached_stack_lines ?? 0),
                 })}
               </span>
             )}

@@ -36,11 +36,17 @@ export type TextViewMode =
 
 export type MarkdownWidthMode = ContentWidthMode;
 
+export interface LogFixedPrefix {
+  mode: 'off' | 'line' | 'time' | 'level' | 'field';
+  field: string;
+}
+
 export interface TabViewState {
   startLine: number;
   colStart: number;
   wrap: boolean;
   showWhitespace?: boolean;
+  logFixedPrefix?: LogFixedPrefix;
   fontSize: number;
   viewMode: TextViewMode;
   encodingOverride?: string | null;

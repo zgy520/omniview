@@ -74,10 +74,12 @@ export function ViewerDocumentBar({
   const ctrl = docId !== undefined ? getViewportFitController(docId) : null;
 
   const hasFind = Boolean(ctrl?.toggleFind);
-  const hasZoom = Boolean(ctrl?.zoomIn && ctrl?.zoomOut);
-  const hasFit = Boolean(ctrl?.fitWidth || ctrl?.fitPage || ctrl?.actualSize);
-  const hasPrint = Boolean(ctrl?.print);
-  const hasProperties = Boolean(ctrl?.openProperties);
+  // Capability remains registered even when this viewer prefers the app menus.
+  const inMenu = Boolean(ctrl?.documentActionsInMenu);
+  const hasZoom = !inMenu && Boolean(ctrl?.zoomIn && ctrl?.zoomOut);
+  const hasFit = !inMenu && Boolean(ctrl?.fitWidth || ctrl?.fitPage || ctrl?.actualSize);
+  const hasPrint = !inMenu && Boolean(ctrl?.print);
+  const hasProperties = !inMenu && Boolean(ctrl?.openProperties);
   const hasCommonTools = hasFind || hasZoom || hasFit || hasPrint || hasProperties;
 
   const activeFitMode: ViewportFitAction | 'custom' = ctrl?.getActiveMode?.() ?? 'custom';

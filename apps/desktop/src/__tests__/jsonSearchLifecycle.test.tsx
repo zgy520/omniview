@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { LargeJsonTreeView } from '../components/text/json/LargeJsonTreeView';
+import { StructuredBookmarks, structuredCapability, type StructuredSurface } from '../components/text/structuredBookmarks';
 import { engineClient } from '../services/engineClient';
 import type { TextJsonChildrenResponse, TextJsonSearchResponse } from '../types/engine';
 
@@ -184,4 +185,88 @@ describe('JSON-01 large JSON search lifecycle', () => {
     expect(await screen.findByTestId('large-json-search-error')).toBeTruthy();
     expect(screen.queryByText(/json_search_count/)).toBeNull();
   });
+});
+
+const MANY = 200_000;
+const recordStart = (i: number) => 10 + i * 100;
+const leafStart = (i: number) => recordStart(i) + 10;
+const mockMany = () => vi.spyOn(engineClient, 'textJsonInspectChildren')
+  .mockImplementation(async (_doc, start = 0, end = 0, offset = 0, limit = 200) => {
+    const total = start === 0 ? MANY : 1;
+    const n = Math.max(0, Math.min(limit, total - offset));
+    const rows: TextJsonChildrenResponse['children'] = Array.from({length:n}, (_, j) => {
+      const index = offset + j;
+      return start === 0
+        ? {key:null,index,kind:'object',start_byte:recordStart(index),end_byte:recordStart(index)+99,preview:'{…}'}
+        : {key:'value',index,kind:'string',start_byte:start+10,end_byte:start+20,preview:'needle'};
+    });
+    return {...children(start, rows), end_byte:end || MANY*100+10, offset, has_more:offset+n<total,
+      container_kind:start===0?'array':'object'};
+  });
+const deepHit = (index: number) => ({
+  match_in: 'value' as const, kind:'string' as const, start_byte:leafStart(index), end_byte:leafStart(index)+10,
+  preview:'needle', path:[{key:null,index,start_byte:recordStart(index)}, {key:'value',index:0,start_byte:leafStart(index)}],
+});
+
+describe('large JSON sparse navigation', () => {
+  it('search jumps to the indexed deep page with two reads and preserves previous/next navigation', async () => {
+    const inspect = mockMany();
+    vi.spyOn(engineClient,'textJsonSearch').mockResolvedValue(hitResult({matches:[deepHit(199_999)]}));
+    render(<LargeJsonTreeView docId={31} fileSize={MANY*100+10} fontSize={13} onSwitchToSource={() => {}} />);
+    await screen.findByTestId('lazy-json-node-$[0]');
+    fireEvent.change(screen.getByTestId('large-json-search-input'),{target:{value:'needle'}});
+    fireEvent.click(screen.getByTestId('large-json-search-btn'));
+    fireEvent.click(await screen.findByTestId('large-json-search-hit-0'));
+    expect(await screen.findByTestId('lazy-json-node-$[199999].value')).toBeTruthy();
+    expect(screen.queryByTestId('lazy-json-node-$[0]')).toBeNull();
+    expect(inspect.mock.calls.map(c => [c[1],c[3],c[4]])).toEqual([[0,0,200],[0,199800,200],[recordStart(199999),0,200]]);
+    expect(screen.getByTestId('large-json-tree-rows').querySelectorAll('[data-start-byte]')).toHaveLength(201);
+    fireEvent.click(screen.getByTestId('lazy-load-previous-$'));
+    expect(await screen.findByTestId('lazy-json-node-$[199600]')).toBeTruthy();
+    expect(screen.queryByTestId('lazy-json-node-$[199999]')).toBeNull();
+    fireEvent.click(screen.getByTestId('lazy-load-more-$'));
+    expect(await screen.findByTestId('lazy-json-node-$[199999]')).toBeTruthy();
+  }, 60_000);
+
+  it('a new jump supersedes a late deep page and never reveals a stale hit', async () => {
+    const inspect = mockMany();
+    const real = inspect.getMockImplementation()!;
+    let release: (() => void) | undefined;
+    inspect.mockImplementation(async (...args) => {
+      if (args[1]===0 && args[3]===199800) await new Promise<void>(resolve => {release=resolve;});
+      return real(...args);
+    });
+    vi.spyOn(engineClient,'textJsonSearch').mockResolvedValue(hitResult({matches:[deepHit(199_999),deepHit(2)]}));
+    render(<LargeJsonTreeView docId={32} fileSize={MANY*100+10} fontSize={13} onSwitchToSource={() => {}} />);
+    await screen.findByTestId('lazy-json-node-$[0]');
+    fireEvent.change(screen.getByTestId('large-json-search-input'),{target:{value:'needle'}});
+    fireEvent.click(screen.getByTestId('large-json-search-btn'));
+    fireEvent.click(await screen.findByTestId('large-json-search-hit-0'));
+    fireEvent.click(screen.getByTestId('large-json-search-hit-1'));
+    expect(await screen.findByTestId('lazy-json-node-$[2].value')).toBeTruthy();
+    await act(async () => release?.());
+    expect(screen.queryByTestId('lazy-json-node-$[199999]')).toBeNull();
+    expect(screen.getByTestId('large-json-selected-path')).toHaveTextContent('$[2].value');
+  }, 60_000);
+  it('bookmark capability jumps by original byte, probing only logarithmically and rendering one page', async () => {
+    const inspect = mockMany();
+    const surfaced: {current: StructuredSurface | null} = {current:null};
+    const register = (value: StructuredSurface | null) => { surfaced.current = value; };
+    render(<StructuredBookmarks.Provider value={register}>
+      <LargeJsonTreeView docId={33} fileSize={MANY*100+10} fontSize={13} onSwitchToSource={() => {}} />
+    </StructuredBookmarks.Provider>);
+    await screen.findByTestId('lazy-json-node-$[0]');
+    const reached = vi.fn(), unavailable = vi.fn();
+    const cap = structuredCapability(33, surfaced.current!, 'UTF-8', 1, MANY*100+10, reached, unavailable);
+    const byte = leafStart(199_999);
+    cap.reveal({ id:'deep',title:'deep',preview:null,created_at:0,stale:false,needs_review:false,
+      anchor:{kind:'text_byte_range',start_byte:byte,end_byte:byte,line_hint:0}});
+    expect(await screen.findByTestId('lazy-json-node-$[199999].value')).toBeTruthy();
+    await waitFor(() => expect(reached).toHaveBeenCalledWith(0));
+    expect(unavailable).not.toHaveBeenCalled();
+    expect(inspect.mock.calls.length).toBeLessThan(40);
+    expect(inspect.mock.calls.filter(c => c[4] === 200)).toHaveLength(3);
+    expect(screen.getByTestId('large-json-tree-rows').querySelectorAll('[data-start-byte]')).toHaveLength(201);
+  });
+
 });

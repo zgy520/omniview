@@ -14,6 +14,8 @@ export interface ViewportFitController {
   isPrinting?: () => boolean;
   openProperties?: () => void;
   propertiesLabelKey?: string;
+  /** Presentation policy only: expose zoom, print and properties in the app menus instead of this viewer’s toolbar. */
+  documentActionsInMenu?: boolean;
 }
 
 const controllers = new Map<number, ViewportFitController>();

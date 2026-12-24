@@ -2,7 +2,7 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
 import { useBookmarks } from '../../features/bookmarks/useBookmarks';
 import { engineClient } from '../../services/engineClient';
-import type { TextExcerptOptions, TextLineSlice, TextViewMode } from '../../types/engine';
+import type { TextExcerptOptions, TextExportExcerptResponse, TextLineSlice, TextViewMode } from '../../types/engine';
 import { isAppError, normalizeAppError } from '../../utils/appError';
 import type { ExcerptExportRequest } from './ExportExcerptDialog';
 import { lineBookmark, textBookmarkCapability } from './textBookmarkCapability';
@@ -12,7 +12,7 @@ import { structuredCapability, type StructuredSurface } from './structuredBookma
 
 interface Params {
   docId: number; viewId: string; fileId: string; verified: boolean; persistent: boolean; ready: boolean;
-  contentEpochRef: React.RefObject<string>; filterRequestRef: React.RefObject<number>; filterSnapshot: symbol;
+  contentEpochRef: React.RefObject<string>; filterRequestRef: React.RefObject<number>; filterSnapshot: symbol; filteredStale?: boolean;
   title: string; activeDocIdRef: React.RefObject<number>; viewMode: TextViewMode; markdownRevision: number;
   currentBookmarkLine: () => number; sourceSlice: () => TextLineSlice | undefined;
   jumpToBookmark: (n: number) => void; setFocusedLine: (line: TextLineSlice) => void; t: TFunction;
@@ -21,7 +21,7 @@ interface Params {
 
 /** Text presentation and excerpt formatting; persistence and operation ordering belong to useBookmarks. */
 export function useTextBookmarksExport({ docId, viewId, fileId, verified, persistent, ready, contentEpochRef,
-  filterRequestRef, filterSnapshot, title, activeDocIdRef, viewMode, markdownRevision,
+  filterRequestRef, filterSnapshot, filteredStale = false, title, activeDocIdRef, viewMode, markdownRevision,
   currentBookmarkLine, sourceSlice, jumpToBookmark, setFocusedLine, t, encoding, totalLines, fileSize, onStructuredJump }: Params) {
   const [bookmarksOpen, setBookmarksOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
@@ -58,6 +58,8 @@ export function useTextBookmarksExport({ docId, viewId, fileId, verified, persis
   }, [suite.items, viewMode]);
   const bookmarksRef = useRef(bookmarks);
   bookmarksRef.current = bookmarks;
+  const filterPreviewVersion = useMemo(() => Symbol(), [docId, contentEpochRef.current, filterSnapshot, filteredStale]);
+  const bookmarkPreviewVersion = useMemo(() => Symbol(), [docId, contentEpochRef.current, bookmarks]);
 
   const resetBookmarksForDocSwitch = useCallback((open?: boolean) => {
     initial.current = { open }; setBookmarksOpen(open ?? false); setBookmarkNotice(null);
@@ -82,7 +84,22 @@ export function useTextBookmarksExport({ docId, viewId, fileId, verified, persis
       }),
     } };
   }
+  async function previewExcerpt(req: ExcerptExportRequest): Promise<TextExportExcerptResponse | null> {
+    if (req.source === 'filtered' ? filteredStale : bookmarks.some((b) => b.stale)) return null;
+    const epoch = contentEpochRef.current, filter = filterRequestRef.current;
+    const { lines, options } = payload(req);
+    const response = await engineClient.textBuildExcerpt(docId, req.source, lines, req.sanitize, 10000, options);
+    if (activeDocIdRef.current !== docId || epoch !== contentEpochRef.current ||
+      (req.source === 'filtered'
+        ? filter !== filterRequestRef.current || filterSnapshot !== snapshotRef.current
+        : bookmarks !== bookmarksRef.current)) return null;
+    return response;
+  }
   async function exportExcerpt(req: ExcerptExportRequest, save: boolean) {
+    if (req.source === 'filtered' ? filteredStale : bookmarks.some((b) => b.stale)) {
+      setExportStatusMsg(t(req.source === 'filtered' ? 'text_viewer.results_stale' : 'bookmarks.not_visible'));
+      return;
+    }
     const seq = ++exportSeq.current;
     const epoch = contentEpochRef.current, filter = filterRequestRef.current;
     const current = () => seq === exportSeq.current && activeDocIdRef.current === docId && (save ||
@@ -97,7 +114,8 @@ export function useTextBookmarksExport({ docId, viewId, fileId, verified, persis
       if (!current() || ('saved' in res && !res.saved)) return;
       if ('content' in res) {
         if (!res.line_count) { setExportStatusMsg(t('text_viewer.export_no_lines')); return; }
-        await navigator.clipboard?.writeText(res.content);
+        if (!navigator.clipboard) throw new Error();
+        await navigator.clipboard.writeText(res.content);
         if (!current()) return;
       }
       const msg = t(save ? 'text_viewer.export_saved_status' : 'text_viewer.export_copied_status', { lines: res.line_count, redacted: res.redacted_count });
@@ -126,6 +144,7 @@ export function useTextBookmarksExport({ docId, viewId, fileId, verified, persis
       clear() { setBookmarkNotice(null); suite.review.clear(); },
     },
     exportOpen, setExportOpen, exportStatusMsg, setExportStatusMsg,
+    filterPreviewVersion, bookmarkPreviewVersion, handlePreviewExcerpt: previewExcerpt,
     handleCopyExcerpt: (req: ExcerptExportRequest) => exportExcerpt(req, false),
     handleSaveExcerpt: (req: ExcerptExportRequest) => exportExcerpt(req, true),
   };

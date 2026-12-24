@@ -130,6 +130,18 @@ pub struct TextFilterQuery {
     #[serde(default)]
     #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
     pub last_only: bool,
+    /// Latest N matching primary records in original row order; attached stack rows are free.
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub last_matches: Option<u64>,
+    /// Explicit recent window, intersected with a timeline brush rather than
+    /// silently replacing it.
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub window_start_ts_ms: Option<i64>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub window_end_ts_ms: Option<i64>,
 }
 
 impl Default for TextFilterQuery {
@@ -152,6 +164,9 @@ impl Default for TextFilterQuery {
             recent_ms: None,
             correlation: None,
             last_only: false,
+            last_matches: None,
+            window_start_ts_ms: None,
+            window_end_ts_ms: None,
         }
     }
 }
@@ -172,6 +187,9 @@ impl TextFilterQuery {
             || self.recent_lines.is_some()
             || self.recent_ms.is_some()
             || self.last_only
+            || self.last_matches.is_some()
+            || self.window_start_ts_ms.is_some()
+            || self.window_end_ts_ms.is_some()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -185,6 +203,10 @@ impl TextFilterQuery {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct TextFilterSummary {
+    /// Resolved relative interval before intersection with other conditions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional))]
+    pub resolved_recent_range: Option<[i64; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ipc-contract", ts(optional))]
     pub trace_elapsed_ms: Option<u64>,
@@ -512,6 +534,10 @@ pub struct CompiledFilter {
     include_stack_traces: bool,
     trace: bool,
     collect_timestamps: bool,
+    resolved_recent_range: Option<[i64; 2]>,
+    // Relative clock intervals are cyclic, not Unix timestamps.
+    recent_clock: Option<(i64, u64)>,
+    explicit_date_window: bool,
 }
 
 fn push_unique_term<'a>(dst: &mut Vec<&'a str>, term: &'a str) {
@@ -525,12 +551,57 @@ impl CompiledFilter {
         self.collect_timestamps = collect;
     }
 
-    pub(crate) fn limit_recent(&mut self, end: i64, duration: u64) {
-        let (lo, hi) = self.time_range.unwrap_or((i64::MIN, i64::MAX));
-        self.time_range = Some((lo.max(end.saturating_sub_unsigned(duration)), hi.min(end)));
+    pub(crate) fn limit_recent(&mut self, end: i64, duration: u64, has_date: bool) {
+        let start = end.saturating_sub_unsigned(duration);
+        self.resolved_recent_range = Some([start, end]);
+        if has_date {
+            let (lo, hi) = self.time_range.unwrap_or((i64::MIN, i64::MAX));
+            self.time_range = Some((lo.max(start), hi.min(end)));
+        } else {
+            self.recent_clock = Some((end, duration));
+        }
+    }
+
+    pub(crate) fn recent_clock_only(&self) -> bool {
+        self.recent_clock.is_some()
+    }
+
+    fn matches_time(&self, line: &str) -> bool {
+        if self.time_range.is_none() && self.recent_clock.is_none() {
+            return true;
+        }
+        let Some((ts, has_date)) = crate::analysis::extract_timestamp_kind(line) else {
+            return false;
+        };
+        if self.explicit_date_window && !has_date {
+            return false;
+        }
+        if let Some((end, duration)) = self.recent_clock {
+            // Every matching clock reading is a candidate, including the
+            // previous side of midnight; without a date we cannot distinguish
+            // occurrences on different days. The caller marks it partial.
+            if has_date || (end - ts).rem_euclid(crate::analysis::DAY_MS) as u64 > duration {
+                return false;
+            }
+        } else if self.resolved_recent_range.is_some() && !has_date {
+            // A day-relative clock cannot satisfy an absolute recent interval.
+            return false;
+        }
+        self.time_range
+            .is_none_or(|(lo, hi)| (lo..=hi).contains(&ts))
+    }
+
+    pub(crate) fn resolved_recent_range(&self) -> Option<[i64; 2]> {
+        self.resolved_recent_range
     }
 
     pub fn compile(query: &TextFilterQuery) -> Result<Self, AppError> {
+        if query.last_matches == Some(0)
+            || query.recent_lines == Some(0)
+            || query.recent_ms == Some(0)
+        {
+            return Err(AppError::internal("log window must be positive"));
+        }
         let mut raw_includes: Vec<&str> = Vec::new();
         if !query.include.trim().is_empty() {
             push_unique_term(&mut raw_includes, query.include.as_str());
@@ -600,12 +671,27 @@ impl CompiledFilter {
             Some(flags)
         };
 
-        let time_range = match (query.start_ts_ms, query.end_ts_ms) {
+        let mut time_range = match (query.start_ts_ms, query.end_ts_ms) {
             (Some(lo), Some(hi)) => Some((lo.min(hi), lo.max(hi))),
             (Some(lo), None) => Some((lo, i64::MAX)),
             (None, Some(hi)) => Some((i64::MIN, hi)),
             (None, None) => None,
         };
+
+        if query.window_start_ts_ms.is_some() || query.window_end_ts_ms.is_some() {
+            let (Some(window_lo), Some(window_hi)) =
+                (query.window_start_ts_ms, query.window_end_ts_ms)
+            else {
+                return Err(AppError::internal(
+                    "log window interval requires both endpoints",
+                ));
+            };
+            if window_lo > window_hi {
+                return Err(AppError::internal("invalid log window interval"));
+            }
+            let (lo, hi) = time_range.unwrap_or((i64::MIN, i64::MAX));
+            time_range = Some((lo.max(window_lo), hi.min(window_hi)));
+        }
 
         Ok(Self {
             includes,
@@ -619,6 +705,10 @@ impl CompiledFilter {
             include_stack_traces: query.include_stack_traces,
             trace: query.correlation.is_some(),
             collect_timestamps: false,
+            resolved_recent_range: None,
+            recent_clock: None,
+            explicit_date_window: query.window_start_ts_ms.is_some()
+                || query.window_end_ts_ms.is_some(),
         })
     }
 
@@ -689,6 +779,9 @@ impl CompiledFilter {
             include_stack_traces: false,
             trace: false,
             collect_timestamps: false,
+            resolved_recent_range: None,
+            recent_clock: None,
+            explicit_date_window: false,
         })
     }
 
@@ -759,15 +852,8 @@ impl CompiledFilter {
             }
         }
 
-        if check_time_range {
-            if let Some((lo, hi)) = self.time_range {
-                let Some(ts_ms) = crate::analysis::extract_line_timestamp_ms(line) else {
-                    return (false, LogLevel::Other);
-                };
-                if ts_ms < lo || ts_ms > hi {
-                    return (false, LogLevel::Other);
-                }
-            }
+        if check_time_range && !self.matches_time(line) {
+            return (false, LogLevel::Other);
         }
 
         (true, detect_log_level_ctx(&ctx))
@@ -821,13 +907,8 @@ impl CompiledFilter {
     }
 
     pub fn eval_head_criteria(&self, head: &str) -> (bool, LogLevel) {
-        if let Some((lo, hi)) = self.time_range {
-            let Some(ts_ms) = crate::analysis::extract_line_timestamp_ms(head) else {
-                return (false, LogLevel::Other);
-            };
-            if ts_ms < lo || ts_ms > hi {
-                return (false, LogLevel::Other);
-            }
+        if !self.matches_time(head) {
+            return (false, LogLevel::Other);
         }
         (true, detect_log_level(head))
     }
@@ -1470,7 +1551,8 @@ pub struct FilterScanOutput {
     /// into the next chunk's `initial_pending`.
     pub pending_line: Option<PendingLineState>,
     /// Last parseable timestamp in physical order, not the maximum of a chunk.
-    pub timestamp_last: Option<i64>,
+    pub timestamp_last: Option<(i64, bool)>,
+    pub saw_time_only: bool,
 }
 
 pub fn scan_filter_small(
@@ -1568,6 +1650,7 @@ pub fn scan_filter_small_with_state(
             reached_eof: !truncated,
             pending_line: None,
             timestamp_last: None,
+            saw_time_only: false,
         };
     }
 
@@ -1660,6 +1743,7 @@ pub fn scan_filter_small_with_state(
         reached_eof: !truncated,
         pending_line: None,
         timestamp_last: None,
+        saw_time_only: false,
     }
 }
 
@@ -1785,7 +1869,8 @@ pub fn scan_filter_large_chunked(
     let mut budget_stopped = false;
     let mut stopped_next_offset = start_byte;
     let mut pending_out: Option<PendingLineState> = None;
-    let mut timestamp_last: Option<i64> = None;
+    let mut timestamp_last: Option<(i64, bool)> = None;
+    let mut saw_time_only = false;
     let collect_timestamps = compiled.collect_timestamps;
 
     let mut handle_seg = |seg: LineSegment<'_>| -> Result<ControlFlow<()>, AppError> {
@@ -1800,7 +1885,8 @@ pub fn scan_filter_large_chunked(
         if seg.is_first && seg.is_last && !resuming {
             scanned += 1;
             if collect_timestamps {
-                if let Some(ts) = crate::analysis::extract_line_timestamp_ms(seg.text.as_ref()) {
+                if let Some(ts) = crate::analysis::extract_timestamp_kind(seg.text.as_ref()) {
+                    saw_time_only |= !ts.1;
                     timestamp_last = Some(ts);
                 }
             }
@@ -1847,7 +1933,8 @@ pub fn scan_filter_large_chunked(
             if seg.is_last {
                 scanned += 1;
                 if collect_timestamps {
-                    if let Some(ts) = crate::analysis::extract_line_timestamp_ms(&line_head) {
+                    if let Some(ts) = crate::analysis::extract_timestamp_kind(&line_head) {
+                        saw_time_only |= !ts.1;
                         timestamp_last = Some(ts);
                     }
                 }
@@ -1986,6 +2073,7 @@ pub fn scan_filter_large_chunked(
         reached_eof,
         pending_line: pending_out,
         timestamp_last,
+        saw_time_only,
     })
 }
 

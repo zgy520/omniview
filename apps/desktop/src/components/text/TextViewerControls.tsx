@@ -1,5 +1,6 @@
 import { LOG_WINDOWS, type LogWindow } from './utils/logTime';
-import { memo, type RefObject } from 'react';
+import { LogWindowMenu } from './LogWindowMenu';
+import { memo, useMemo, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   IconBookmark,
@@ -13,22 +14,38 @@ import {
 import { ViewerStatusItems } from '../ShellSlots';
 import { ViewerDocumentBar } from '../ViewerDocumentBar';
 import { ViewerMoreMenu } from '../ViewerMoreMenu';
-import type { MarkdownWidthMode, TextViewMode } from '../../types/text';
+import type { LogFixedPrefix, MarkdownWidthMode, TextViewMode } from '../../types/text';
 import type { TextDocumentInfo } from '../../types/engine';
 import type { TextAdaptiveCapabilities } from './utils/textDocumentProfile';
 import type { EncodingGroup } from './utils/textViewerHelpers';
 import { useTextSelectionStats } from './useTextSelectionStats';
+import { createLogNumberFormat } from './utils/logNumbers';
 
-function SourcePosition({ scroller, filtered, fallback }: {
+function SourcePosition({ scroller, filtered, fallback, log, approximate }: {
   scroller: RefObject<HTMLDivElement | null>;
   filtered: boolean;
-  fallback: number;
+  fallback: number | null;
+  log: boolean;
+  approximate: boolean;
 }) {
   const { t, i18n } = useTranslation('common');
-  const stats = useTextSelectionStats(scroller, filtered);
-  const line = (stats?.line ?? fallback).toLocaleString(i18n.language);
-  const column = stats?.column?.toLocaleString(i18n.language);
-  const position = column ? t('status.line_column', { line, column }) : t('status.line_pos', { line });
+  const measured = useTextSelectionStats(scroller, filtered);
+  const stats = approximate || fallback === null ? null : measured;
+  const numbers = useMemo(() => createLogNumberFormat(i18n.language), [i18n.language]);
+  // Selection measurements describe an exact, materialized source row. A
+  // locating preview has no source coordinate; only its requested row is
+  // approximate. In particular, a filtered index is never a source line.
+  const sourceLine = stats?.line ?? fallback;
+  const estimated = approximate && !stats;
+  const line = sourceLine === null ? '' : numbers.exact(sourceLine);
+  const shortLine = log && sourceLine !== null ? numbers.count(sourceLine) : line;
+  const column = stats?.column == null ? undefined : numbers.exact(stats.column);
+  const positionLabel = (display: string) => sourceLine === null
+    ? t('status.source_line_pending')
+    : estimated ? t('status.source_line_estimated', { line: display })
+      : column ? t(log ? 'status.source_line_column' : 'status.line_column', { line: display, column })
+        : t(log ? 'status.source_line_pos' : 'status.line_pos', { line: display });
+  const position = positionLabel(line);
   const selection = stats?.characters ? t('status.selection_chars', { count: stats.characters }) : '';
   const lines = stats && stats.lines > 1 ? t('status.selection_lines', { count: stats.lines }) : '';
   const scope = selection && [
@@ -36,18 +53,26 @@ function SourcePosition({ scroller, filtered, fallback }: {
     filtered && t('status.selection_filtered'),
   ].filter(Boolean).join(' · ');
   const summary = [scope, lines, selection].filter(Boolean).join(' · ');
-  const label = [position, summary, t('status.selection_hint')].filter(Boolean).join(' · ');
+  const detailLabel = (parts: string[]) => log ? parts.filter(Boolean).reduce((leading, detail) =>
+    leading ? t('status.source_position_detail', { leading, detail }) : detail, '') : parts.filter(Boolean).join(' · ');
+  const label = detailLabel([position, summary, t('status.selection_hint')]);
   const compactScope = stats?.partial ? t('status.selection_partial') : scope;
 
   return (
     <span
       data-testid="text-source-position"
-      className="ov-num block min-w-0 max-w-full w-[24ch] truncate font-mono text-[11px] sm:w-[38ch] xl:w-[52ch]"
+      className={`ov-num group block min-w-0 max-w-full w-[24ch] truncate font-mono text-[11px] sm:w-[38ch] xl:w-[52ch]${log ? ' focus:w-auto focus:whitespace-normal focus:outline-offset-2' : ''}`}
+      tabIndex={log ? 0 : undefined}
       title={label}
       aria-label={label}
     >
-      <span className={column ? 'hidden xl:inline' : undefined}>{position}</span>
-      {column && <span className="xl:hidden">{line}:{column}</span>}
+      {log ? <>
+        <span aria-hidden="true" className="group-focus:hidden">{positionLabel(shortLine)}</span>
+        <span aria-hidden="true" className="hidden group-focus:inline">{position}</span>
+      </> : <>
+        <span className={column ? 'hidden xl:inline' : undefined}>{position}</span>
+        {column && <span className="xl:hidden">{line}:{column}</span>}
+      </>}
       {selection && (
         <>
           <span className="hidden xl:inline"> · {summary}</span>
@@ -68,6 +93,8 @@ export interface TextViewerControlsProps {
   filtered?: boolean;
   info: TextDocumentInfo | null;
   wrap: boolean;
+  logFixedPrefix?: LogFixedPrefix;
+  onLogFixedPrefixChange?: (value: LogFixedPrefix) => void;
   showWhitespace?: boolean;
   viewMode: TextViewMode;
   mdWidthMode: MarkdownWidthMode;
@@ -92,7 +119,8 @@ export interface TextViewerControlsProps {
   estimatedTotalLines?: number | null;
   formattedLineCount: string;
   startLine: number;
-  displayLineNumber?: number;
+  displayLineNumber?: number | null;
+  positionApproximate?: boolean;
   encodingGroups: EncodingGroup[];
   encodingModified: boolean;
   detectedEncoding: string | null;
@@ -127,6 +155,8 @@ export const TextViewerControls = memo(function TextViewerControls({
   filtered = false,
   info,
   wrap,
+  logFixedPrefix,
+  onLogFixedPrefixChange,
   showWhitespace = false,
   viewMode,
   mdWidthMode,
@@ -152,6 +182,7 @@ export const TextViewerControls = memo(function TextViewerControls({
   formattedLineCount,
   startLine,
   displayLineNumber,
+  positionApproximate = false,
   encodingGroups,
   encodingModified,
   detectedEncoding,
@@ -180,6 +211,18 @@ export const TextViewerControls = memo(function TextViewerControls({
   onEncodingChange,
 }: TextViewerControlsProps) {
   const { t, i18n } = useTranslation('common');
+  const numbers = useMemo(() => createLogNumberFormat(i18n.language), [i18n.language]);
+  const compactCounts = adaptiveCaps.isLogProfile;
+  const countLabel = (compact: boolean) => info && !info.indexing_complete
+    ? estimatedTotalLines
+      ? t('text_viewer.estimated_line_count', {
+          count: estimatedTotalLines,
+          formatted: (compact ? numbers.count : numbers.exact)(estimatedTotalLines),
+        })
+      : t('text_viewer.indexing_badge')
+    : t('text_viewer.line_count', { count: totalLines, formatted: compact ? numbers.count(totalLines) : formattedLineCount });
+  const exactCountLabel = countLabel(false);
+  const displayCountLabel = compactCounts ? countLabel(true) : exactCountLabel;
   const markdown = info?.is_markdown ?? (adaptiveCaps.profile === 'markdown');
   const reader = viewMode === 'markdown';
   const isSourceView = viewMode === 'source';
@@ -191,6 +234,7 @@ export const TextViewerControls = memo(function TextViewerControls({
     histogramOpen ||
     hasSelectedTimeRange ||
     forceLogMode ||
+    Boolean(logFixedPrefix && logFixedPrefix.mode !== 'off') ||
     gotoOpen ||
     exportOpen ||
     bookmarksOpen;
@@ -349,10 +393,13 @@ export const TextViewerControls = memo(function TextViewerControls({
               );
             })()}
 
+            {adaptiveCaps.isLogProfile && isSourceView && <LogWindowMenu filtered={Boolean(filtered)} onApply={onLogWindow} />}
+
             {adaptiveCaps.showTail && isSourceView && (
               <button
                 type="button"
                 data-testid="tail-toggle-btn"
+                aria-pressed={tailEnabled}
                 title={`${tailEnabled ? t('text_viewer.tail_following') : t('text_viewer.tail_toggle')} (Alt+T)`}
                 onClick={onToggleTail}
                 className={`ov-btn-ghost ${tailEnabled ? 'ov-btn-ghost-active' : ''}`}
@@ -396,6 +443,41 @@ export const TextViewerControls = memo(function TextViewerControls({
           >
             {adaptiveCaps.isLogProfile && (
               <>
+                {isSourceView && logFixedPrefix && onLogFixedPrefixChange && (
+                  <div className="flex min-w-0 flex-col gap-1 px-2 py-1">
+                    <label className="text-[11px] font-medium" htmlFor={`log-fixed-prefix-${docId}`}>
+                      {t('text_viewer.fixed_prefix')}
+                    </label>
+                    <select
+                      id={`log-fixed-prefix-${docId}`}
+                      data-testid="log-fixed-prefix-mode"
+                      className="ov-menu-item min-w-0 w-full"
+                      value={logFixedPrefix.mode}
+                      onKeyDown={(event) => { if (['Home', 'End', 'ArrowUp', 'ArrowDown'].includes(event.key)) event.stopPropagation(); }}
+                      onChange={(event) => onLogFixedPrefixChange({ ...logFixedPrefix, mode: event.target.value as LogFixedPrefix['mode'] })}
+                    >
+                      <option value="off">{t('text_viewer.fixed_prefix_off')}</option>
+                      <option value="line">{t('text_viewer.fixed_prefix_line')}</option>
+                      <option value="time">{t('text_viewer.fixed_prefix_time')}</option>
+                      <option value="level">{t('text_viewer.fixed_prefix_level')}</option>
+                      <option value="field">{t('text_viewer.fixed_prefix_field')}</option>
+                    </select>
+                    {logFixedPrefix.mode === 'field' && (
+                      <input
+                        aria-label={t('text_viewer.fixed_prefix_field_name')}
+                        title={t('text_viewer.fixed_prefix_field_name')}
+                        data-testid="log-fixed-prefix-field"
+                        className="min-w-0 w-full rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-2 py-1 font-mono text-xs"
+                        maxLength={64}
+                        value={logFixedPrefix.field}
+                        onKeyDown={(event) => { if (['Home', 'End', 'ArrowUp', 'ArrowDown'].includes(event.key)) event.stopPropagation(); }}
+                        onChange={(event) => onLogFixedPrefixChange({ ...logFixedPrefix, field: event.target.value })}
+                      />
+                    )}
+                    {wrap && logFixedPrefix.mode !== 'off' && logFixedPrefix.mode !== 'line' &&
+                      <span className="text-[11px] text-[var(--ov-muted)]">{t('text_viewer.fixed_prefix_wrap_paused')}</span>}
+                  </div>
+                )}
                 <button type="button" role="menuitemcheckbox" aria-checked={openLogEnd}
                   data-testid="open-log-end" className="ov-menu-item justify-between"
                   onClick={() => runMenuAction(onToggleLogEnd)}>
@@ -549,26 +631,30 @@ export const TextViewerControls = memo(function TextViewerControls({
       </ViewerDocumentBar>
 
       <ViewerStatusItems>
-        <span className="ov-num font-mono text-[11px]">
-          {info && !info.indexing_complete
-            ? estimatedTotalLines
-              ? t('text_viewer.estimated_line_count', {
-                  count: estimatedTotalLines,
-                  formatted: new Intl.NumberFormat(i18n.language).format(estimatedTotalLines),
-                })
-              : t('text_viewer.indexing_badge')
-            : t('text_viewer.line_count', { count: totalLines, formatted: formattedLineCount })}
+        <span
+          data-testid="text-total-lines"
+          className="ov-num group font-mono text-[11px]"
+          tabIndex={compactCounts ? 0 : undefined}
+          title={compactCounts ? exactCountLabel : undefined}
+          aria-label={compactCounts ? exactCountLabel : undefined}
+        >
+          {displayCountLabel !== exactCountLabel ? <>
+            <span aria-hidden="true" className="group-focus:hidden">{displayCountLabel}</span>
+            <span aria-hidden="true" className="hidden group-focus:inline">{exactCountLabel}</span>
+          </> : displayCountLabel}
         </span>
         {isSourceView && sourceScroller ? (
           <SourcePosition
             key={`${docId}:${info?.encoding}:${filtered}`}
             scroller={sourceScroller}
             filtered={filtered}
-            fallback={displayLineNumber ?? startLine + 1}
+            fallback={displayLineNumber === undefined ? startLine + 1 : displayLineNumber}
+            log={compactCounts}
+            approximate={positionApproximate}
           />
         ) : (isSourceView || viewMode === 'csv_table') && (
           <span className="ov-num font-mono text-[11px]">
-            {t('status.line_pos', { line: displayLineNumber ?? startLine + 1 })}
+            {displayLineNumber === null ? t('status.source_line_pending') : t('status.line_pos', { line: numbers.exact(displayLineNumber ?? startLine + 1) })}
           </span>
         )}
         {info && (

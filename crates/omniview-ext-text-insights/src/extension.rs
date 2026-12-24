@@ -1,10 +1,10 @@
 use crate::analysis::{
     apply_matched_lines_iter, apply_matched_offsets, binary_search_timestamp,
-    compute_minimap_large, compute_minimap_small, compute_time_histogram_large_with_options,
-    compute_time_histogram_small_with_options, sanitize_log_text, ExcerptBookmarkMeta,
-    TextExcerptFormat, TextExcerptOptions, TextExcerptSource, TextExportExcerptResponse,
-    TextMinimapResponse, TextTimeHistogramResponse, TextTimestampJumpResponse,
-    TimeHistogramOptions,
+    compute_minimap_large, compute_minimap_small, compute_scoped_time_histogram,
+    compute_time_histogram_large_with_options, compute_time_histogram_small_with_options,
+    sanitize_log_text, ExcerptBookmarkMeta, TextExcerptFormat, TextExcerptOptions,
+    TextExcerptSource, TextExportExcerptResponse, TextMinimapResponse, TextTimeHistogramResponse,
+    TextTimestampJumpResponse, TimeHistogramOptions,
 };
 use crate::filter::{
     is_potential_stack_continuation_line, scan_filter_large_chunked, scan_filter_large_with_state,
@@ -15,13 +15,16 @@ use crate::filter::{
     MAX_STACK_FOLLOW_LINES,
 };
 use crate::json_tree::{
-    inspect_json_children_encoded, inspect_json_children_large, inspect_json_children_small,
-    is_utf8_encoding, read_json_node_encoded, read_json_node_large, read_json_node_small,
-    search_json_encoded, search_json_large, search_json_small, JsonLazyKind,
-    TextJsonChildrenResponse, TextJsonNodeSliceResponse, TextJsonSearchResponse,
-    MAX_NON_UTF8_JSON_DECODE_BYTES,
+    inspect_json_children_encoded, inspect_json_children_large_resumed,
+    inspect_json_children_small, is_utf8_encoding, read_json_node_encoded, read_json_node_large,
+    read_json_node_small, search_json_encoded, search_json_large, search_json_small,
+    JsonInspectResume, JsonLazyKind, TextJsonChildrenResponse, TextJsonNodeSliceResponse,
+    TextJsonSearchResponse, MAX_NON_UTF8_JSON_DECODE_BYTES,
 };
-use omniview_core::{AppError, CancelToken, InvokeContext, WorkPriority, WorkScheduler};
+use omniview_core::{
+    verify_observation_matches_baseline, AppError, CancelToken, InvokeContext, ResourceObservation,
+    WorkPriority, WorkScheduler,
+};
 use omniview_viewer_text::encoding::decode_bytes;
 use omniview_viewer_text::{TextInsightsFactory, TextInsightsPort, TextSessionBridge};
 use serde::{Deserialize, Serialize};
@@ -55,6 +58,52 @@ struct ActiveFilterState {
     preview: Option<Box<FilterScanOutput>>,
     scanning: bool,
     cancel: CancelToken,
+    // Reverse scans walk from the newest chunk toward the start; only that
+    // first chunk has the state needed to replay an append at the old EOF.
+    reverse_tail: Option<ReverseTail>,
+}
+
+struct ReverseTail {
+    total_lines: u64,
+    file_size: u64,
+    pre_last_stack_state: StackFollowState,
+    last_counted_level: Option<LogLevel>,
+    last_line_attached_stack: bool,
+    // The quota includes primary records, not stack continuations. Keep
+    // their counted levels alongside the retained newest-first row ids.
+    levels: Vec<Option<LogLevel>>,
+    attached: Vec<bool>,
+}
+
+impl ReverseTail {
+    fn from_scan(window: &ReverseWindow, out: &FilterScanOutput) -> Option<Self> {
+        let (total_lines, file_size) = window.source?;
+        if total_lines == 0
+            || out.next_line_number != total_lines
+            || out.next_byte_offset != file_size
+            || out.partial
+            || out.truncated
+        {
+            return None;
+        }
+        Some(Self {
+            total_lines,
+            file_size,
+            pre_last_stack_state: out.pre_last_stack_state,
+            last_counted_level: out.last_counted_level,
+            last_line_attached_stack: out.last_line_attached_stack,
+            attached: if window.remaining_matches.is_some() {
+                out.matched_is_attached.clone()
+            } else {
+                Vec::new()
+            },
+            levels: if window.remaining_matches.is_some() {
+                out.matched_levels.clone()
+            } else {
+                Vec::new()
+            },
+        })
+    }
 }
 
 /// LOG-21: identity of the content a filter result was computed
@@ -77,6 +126,7 @@ struct FilterContentKey {
 struct CachedFilterResult {
     key: FilterContentKey,
     query: TextFilterQuery,
+    resolved_recent_range: Option<[i64; 2]>,
     matched_lines: Vec<u64>,
     matched_offsets: Vec<u64>,
     trace_times: crate::filter::TraceTimes,
@@ -136,7 +186,10 @@ struct ReverseWindow {
     floor: u64,
     line_limit: Option<u64>,
     duration: Option<u64>,
-    last_only: bool,
+    remaining_matches: Option<u64>,
+    explicit_time_window: bool,
+    saw_timestamp: bool,
+    source: Option<(u64, u64)>,
 }
 
 impl ReverseWindow {
@@ -156,6 +209,7 @@ impl ReverseWindow {
         }
         let info = bridge.info();
         let end = *self.end.get_or_insert_with(|| {
+            self.source = Some((info.total_lines, info.file_size));
             self.floor = info
                 .total_lines
                 .saturating_sub(self.line_limit.unwrap_or(u64::MAX));
@@ -164,12 +218,14 @@ impl ReverseWindow {
         if end <= self.floor {
             return Ok(FilterScanOutput {
                 reached_eof: true,
-                partial: self.duration.is_some(),
+                partial: self.duration.is_some()
+                    || (self.explicit_time_window && !self.saw_timestamp),
                 ..Default::default()
             });
         }
-        let end_byte = if end == info.total_lines {
-            info.file_size
+        let end_byte = if let Some((_, file_size)) = self.source.filter(|(lines, _)| *lines == end)
+        {
+            file_size
         } else {
             bridge.line_start_offset(end)?
         };
@@ -245,20 +301,39 @@ impl ReverseWindow {
             let probe = scan_chunk(compiled)?;
             compiled.set_collect_timestamps(false);
             match probe.timestamp_last {
-                Some(latest) => {
-                    compiled.limit_recent(latest, ms);
+                Some((latest, has_date)) => {
+                    compiled.limit_recent(latest, ms, has_date);
                     self.duration = None;
-                    scan_chunk(compiled)?
+                    let mut result = scan_chunk(compiled)?;
+                    result.partial |= probe.partial || !has_date || probe.saw_time_only;
+                    result
                 }
                 None => {
                     return Ok(FilterScanOutput {
                         scanned_lines: end - start,
                         reached_eof: start == self.floor,
-                        partial: start == self.floor,
+                        partial: probe.partial || start == self.floor,
                         ..Default::default()
                     });
                 }
             }
+        } else if compiled.resolved_recent_range().is_some() {
+            // Detect undated entries in a date-anchored interval too. They
+            // cannot be placed on an absolute day, even in an older chunk.
+            compiled.set_collect_timestamps(true);
+            let result = scan_chunk(compiled);
+            compiled.set_collect_timestamps(false);
+            let mut result = result?;
+            result.partial |= compiled.recent_clock_only() || result.saw_time_only;
+            result
+        } else if self.explicit_time_window {
+            compiled.set_collect_timestamps(true);
+            let out = scan_chunk(compiled);
+            compiled.set_collect_timestamps(false);
+            let mut out = out?;
+            self.saw_timestamp |= out.timestamp_last.is_some_and(|(_, has_date)| has_date);
+            out.partial |= out.saw_time_only;
+            out
         } else {
             scan_chunk(compiled)?
         };
@@ -269,17 +344,23 @@ impl ReverseWindow {
         // Even a completely ordered suffix says nothing about timestamps
         // in the unread prefix. Only a physical bound can finish the window.
         out.reached_eof = start == self.floor;
-        if self.last_only && !out.matched_lines.is_empty() {
-            // LOG-21: keep the latest match together with its attached
-            // stack (reversed order: stack lines first, head last).
-            // Only stop scanning once the head is inside this chunk.
-            let keep = out
-                .matched_is_attached
-                .iter()
-                .position(|attached| !attached)
-                .map_or(out.matched_lines.len(), |head| head + 1);
-            let found_head = keep <= out.matched_lines.len()
-                && out.matched_is_attached.get(keep - 1) == Some(&false);
+        if out.reached_eof && self.explicit_time_window && !self.saw_timestamp {
+            out.partial = true;
+        }
+        if let Some(remaining) = &mut self.remaining_matches {
+            // Reverse primary matches are counted across chunks. Attached stack
+            // rows appear before their head and do not consume the quota.
+            let mut keep = out.matched_lines.len();
+            for (idx, attached) in out.matched_is_attached.iter().enumerate() {
+                if !attached {
+                    *remaining = remaining.saturating_sub(1);
+                    if *remaining == 0 {
+                        keep = idx + 1;
+                        out.reached_eof = true;
+                        break;
+                    }
+                }
+            }
             out.matched_lines.truncate(keep);
             out.matched_offsets.truncate(keep);
             out.matched_is_attached.truncate(keep);
@@ -289,9 +370,6 @@ impl ReverseWindow {
             out.level_counts = LogLevelCounts::default();
             for level in out.matched_levels.iter().flatten() {
                 out.level_counts.record(*level);
-            }
-            if found_head {
-                out.reached_eof = true;
             }
         }
         Ok(out)
@@ -367,9 +445,25 @@ struct CachedDecodedJson {
     utf8_bytes: Arc<Vec<u8>>,
 }
 
+struct CachedJsonInspect {
+    revision: u64,
+    file_size: u64,
+    start: u64,
+    end: u64,
+    observation: ResourceObservation,
+    resume: JsonInspectResume,
+}
+
+impl CachedJsonInspect {
+    fn matches_source(&self, current: &ResourceObservation) -> bool {
+        verify_observation_matches_baseline(&self.observation, current).is_ok()
+    }
+}
+
 /// Pluggable per-session state for log filtering, histograms, minimap, JSON lazy tree, and excerpts.
 pub struct TextInsightsSession {
     active_filter: Mutex<Option<ActiveFilterState>>,
+    reverse_refresh: Mutex<()>,
     /// Progressive re-apply job (encoding switch / rotation / huge append) that
     /// has no background thread yet; `filter_status` steps it one chunk at a time.
     pending_filter_job: Mutex<Option<(ProgressiveFilterJob, CancelToken)>>,
@@ -388,6 +482,7 @@ pub struct TextInsightsSession {
     content_revision: AtomicU64,
     scheduler: Option<Arc<WorkScheduler>>,
     decoded_json_cache: Mutex<Option<CachedDecodedJson>>,
+    json_inspect_cache: Mutex<Vec<CachedJsonInspect>>,
     histogram_cache: Mutex<HistogramCacheState>,
     histogram_done: Condvar,
     /// LOG-21: previous completed filter round (see CachedFilterResult).
@@ -404,6 +499,7 @@ impl TextInsightsSession {
     pub fn new(scheduler: Option<Arc<WorkScheduler>>) -> Self {
         Self {
             active_filter: Mutex::new(None),
+            reverse_refresh: Mutex::new(()),
             pending_filter_job: Mutex::new(None),
             self_weak: Mutex::new(None),
             bridge_ref: Mutex::new(None),
@@ -413,6 +509,7 @@ impl TextInsightsSession {
             content_revision: AtomicU64::new(0),
             scheduler,
             decoded_json_cache: Mutex::new(None),
+            json_inspect_cache: Mutex::new(Vec::new()),
             histogram_cache: Mutex::new(HistogramCacheState::default()),
             histogram_done: Condvar::new(),
             filter_cache: Mutex::new(None),
@@ -433,6 +530,10 @@ impl TextInsightsSession {
             .decoded_json_cache
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = None;
+        self.json_inspect_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
         *self.filter_cache.lock().unwrap_or_else(|p| p.into_inner()) = None;
     }
 
@@ -492,9 +593,16 @@ impl TextInsightsSession {
             .pending_filter_job
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = None;
-        let compiled = CompiledFilter::compile(query).ok()?;
+        let mut compiled = CompiledFilter::compile(query).ok()?;
+        if let (Some([_, end]), Some(duration)) = (cached.resolved_recent_range, query.recent_ms) {
+            // Only non-partial completed filters enter the cache. A clock-only
+            // relative window is always partial and must resolve again.
+            debug_assert!(!cached.partial);
+            compiled.limit_recent(end, duration, true);
+        }
         let gen = self.filter_generation.fetch_add(1, Ordering::AcqRel) + 1;
         let summary = TextFilterSummary {
+            resolved_recent_range: cached.resolved_recent_range,
             active: true,
             matched_lines: cached.matched_lines.len() as u64,
             trace_elapsed_ms: cached.trace_times.elapsed(),
@@ -528,6 +636,7 @@ impl TextInsightsSession {
             preview: None,
             scanning: false,
             cancel: cancel.clone(),
+            reverse_tail: None,
         });
         Some(summary)
     }
@@ -542,6 +651,7 @@ impl TextInsightsSession {
                 .map(|state| CachedFilterResult {
                     key,
                     query: state.query.clone(),
+                    resolved_recent_range: state.compiled.resolved_recent_range(),
                     matched_lines: state.matched_lines.clone(),
                     matched_offsets: state.matched_offsets.clone(),
                     trace_times: state.trace_times,
@@ -632,6 +742,7 @@ impl TextInsightsSession {
                 drop(guard);
                 let info = bridge.info();
                 return Ok(TextFilterSummary {
+                    resolved_recent_range: None,
                     active: false,
                     matched_lines: info.total_lines,
                     trace_elapsed_ms: None,
@@ -668,6 +779,7 @@ impl TextInsightsSession {
         if cancel.is_cancelled() || self.filter_generation.load(Ordering::Acquire) != gen {
             let info = bridge.info();
             return Ok(TextFilterSummary {
+                resolved_recent_range: None,
                 active: false,
                 matched_lines: info.total_lines,
                 trace_elapsed_ms: None,
@@ -681,6 +793,7 @@ impl TextInsightsSession {
         }
 
         let summary = TextFilterSummary {
+            resolved_recent_range: compiled.resolved_recent_range(),
             active: true,
             matched_lines: scan_out.matched_lines.len() as u64,
             trace_elapsed_ms: scan_out.trace_times.elapsed(),
@@ -712,6 +825,7 @@ impl TextInsightsSession {
             preview: None,
             scanning: false,
             cancel: cancel.clone(),
+            reverse_tail: None,
         });
 
         Ok(summary)
@@ -735,7 +849,11 @@ impl TextInsightsSession {
             floor: 0,
             line_limit: query.recent_lines,
             duration: query.recent_ms,
-            last_only: query.last_only,
+            remaining_matches: query.last_matches.or(query.last_only.then_some(1)),
+            explicit_time_window: query.window_start_ts_ms.is_some()
+                || query.window_end_ts_ms.is_some(),
+            saw_timestamp: false,
+            source: None,
         });
         let gen = self.filter_generation.fetch_add(1, Ordering::AcqRel) + 1;
         {
@@ -749,6 +867,7 @@ impl TextInsightsSession {
                 let info = bridge.info();
                 return Ok((
                     TextFilterSummary {
+                        resolved_recent_range: None,
                         active: false,
                         matched_lines: info.total_lines,
                         trace_elapsed_ms: None,
@@ -777,6 +896,7 @@ impl TextInsightsSession {
                 let info = bridge.info();
                 return Ok((
                     TextFilterSummary {
+                        resolved_recent_range: None,
                         active: false,
                         matched_lines: info.total_lines,
                         trace_elapsed_ms: None,
@@ -791,6 +911,7 @@ impl TextInsightsSession {
                 ));
             }
             let summary = TextFilterSummary {
+                resolved_recent_range: None,
                 active: true,
                 matched_lines: scan_out.matched_lines.len() as u64,
                 trace_elapsed_ms: scan_out.trace_times.elapsed(),
@@ -824,6 +945,7 @@ impl TextInsightsSession {
                 preview: None,
                 scanning: false,
                 cancel: cancel.clone(),
+                reverse_tail: None,
             });
             return Ok((summary, None));
         }
@@ -857,6 +979,7 @@ impl TextInsightsSession {
             let info = bridge.info();
             return Ok((
                 TextFilterSummary {
+                    resolved_recent_range: None,
                     active: false,
                     matched_lines: info.total_lines,
                     trace_elapsed_ms: None,
@@ -884,6 +1007,7 @@ impl TextInsightsSession {
         };
         let scanning = !scan_out.reached_eof && !scan_out.truncated;
         let summary = TextFilterSummary {
+            resolved_recent_range: compiled.resolved_recent_range(),
             active: true,
             matched_lines: scan_out.matched_lines.len() as u64,
             trace_elapsed_ms: scan_out.trace_times.elapsed(),
@@ -895,6 +1019,9 @@ impl TextInsightsSession {
             partial: scan_out.partial,
         };
 
+        let reverse_tail = reverse
+            .as_ref()
+            .and_then(|window| ReverseTail::from_scan(window, &scan_out));
         let job = if scanning {
             Some(ProgressiveFilterJob {
                 reverse,
@@ -933,6 +1060,7 @@ impl TextInsightsSession {
             preview: None,
             scanning,
             cancel: cancel.clone(),
+            reverse_tail,
         });
 
         Ok((summary, job))
@@ -963,6 +1091,7 @@ impl TextInsightsSession {
             }
 
             let revision = self.content_revision.load(Ordering::Acquire);
+            let first_reverse_chunk = job.reverse.as_ref().is_some_and(|w| w.source.is_none());
             let result = if let Some(window) = &mut job.reverse {
                 window.scan(bridge, &mut job.compiled, cancel)
             } else {
@@ -1013,6 +1142,7 @@ impl TextInsightsSession {
             }
 
             let mut done = false;
+            let mut reconcile_reverse = false;
             {
                 let mut guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
                 let Some(state) = guard.as_mut() else {
@@ -1058,6 +1188,16 @@ impl TextInsightsSession {
                         *slot = slot.saturating_sub(1);
                     }
                     state.scanned_lines = state.scanned_lines.saturating_sub(1);
+                }
+                if let Some(window) = &job.reverse {
+                    if first_reverse_chunk {
+                        state.reverse_tail = ReverseTail::from_scan(window, &out);
+                    } else if let Some(tail) = &mut state.reverse_tail {
+                        if window.remaining_matches.is_some() {
+                            tail.levels.extend_from_slice(&out.matched_levels);
+                            tail.attached.extend_from_slice(&out.matched_is_attached);
+                        }
+                    }
                 }
                 let track_offsets = state.matched_offsets.len() == state.matched_lines.len()
                     && out.matched_offsets.len() == out.matched_lines.len();
@@ -1135,6 +1275,11 @@ impl TextInsightsSession {
                         }
                     }
                 }
+                if state.compiled.resolved_recent_range().is_none()
+                    && job.compiled.resolved_recent_range().is_some()
+                {
+                    state.compiled = job.compiled.clone();
+                }
                 state.trace_times.merge(out.trace_times);
                 state.scanned_lines += out.scanned_lines;
                 state.level_counts.error += out.level_counts.error;
@@ -1152,12 +1297,25 @@ impl TextInsightsSession {
                     state.scanning = false;
                     // LOG-21: the completed scan covers current content
                     // even if appends landed while it ran.
-                    state.content_key = self.content_key(bridge);
+                    if let Some(window) = &job.reverse {
+                        let current = self.content_key(bridge);
+                        reconcile_reverse = window.source.is_some_and(|(lines, bytes)| {
+                            lines != current.total_lines || bytes != current.file_size
+                        });
+                        if !reconcile_reverse {
+                            state.content_key = current;
+                        }
+                    } else {
+                        state.content_key = self.content_key(bridge);
+                    }
                     done = true;
                 }
             }
 
             if done {
+                if reconcile_reverse {
+                    self.refresh_reverse_after_append(bridge, job.generation)?;
+                }
                 return Ok(None);
             }
 
@@ -1294,7 +1452,13 @@ impl TextInsightsSession {
             let mut attached = state.attached_stack_lines;
             let mut trace = state.trace_times;
             let mut truncated = state.truncated;
-            let mut partial = state.partial;
+            // A reverse generation may have finished scanning its old
+            // snapshot while an append reconciliation is pending. Never
+            // describe that old population as a complete current result.
+            let mut partial = state.partial
+                || (state.query.reverse()
+                    && !state.scanning
+                    && state.content_key != self.content_key(bridge));
             if let Some(p) = &state.preview {
                 counts.error += p.level_counts.error;
                 counts.warn += p.level_counts.warn;
@@ -1308,6 +1472,7 @@ impl TextInsightsSession {
                 partial = partial || p.partial;
             }
             return TextFilterSummary {
+                resolved_recent_range: state.compiled.resolved_recent_range(),
                 active: true,
                 matched_lines: state.visible_total() as u64,
                 trace_elapsed_ms: trace.elapsed(),
@@ -1322,6 +1487,7 @@ impl TextInsightsSession {
         drop(guard);
         let info = bridge.info();
         TextFilterSummary {
+            resolved_recent_range: None,
             active: false,
             matched_lines: info.total_lines,
             trace_elapsed_ms: None,
@@ -1511,15 +1677,74 @@ impl TextInsightsSession {
                 error: Some("non_utf8_large_json_unsupported".to_string()),
             });
         }
-        inspect_json_children_large(
-            bridge.handle().as_ref(),
+        // Bind checkpoints to the actual opened file object, not just the
+        // session's last polled revision. This closes the same-size rotation
+        // window before an external-change callback can invalidate caches.
+        let revision = self.content_revision.load(Ordering::Acquire);
+        let handle = bridge.handle();
+        let cancel = CancelToken::new();
+        let (reader, observation) = handle.open_seekable_reader_observed(&cancel)?;
+        let cacheable = observation.size_bytes == Some(info.file_size)
+            && verify_observation_matches_baseline(&observation, &observation).is_ok();
+        let same_container = |entry: &CachedJsonInspect| {
+            entry.revision == revision
+                && entry.file_size == info.file_size
+                && entry.start == start_byte
+                && entry.end == end_byte
+        };
+        let mut resume = if cacheable {
+            self.json_inspect_cache
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .iter()
+                .find(|entry| same_container(entry) && entry.matches_source(&observation))
+                .map(|entry| entry.resume.clone())
+                .unwrap_or_default()
+        } else {
+            JsonInspectResume::default()
+        };
+        let result = inspect_json_children_large_resumed(
+            reader,
             info.file_size,
             start_byte,
             end_byte,
             offset,
             limit,
             preview_chars,
-        )
+            &mut resume,
+        );
+        // A mutable file may change during a scan. Never publish a checkpoint
+        // derived from it if the after-read observation no longer matches.
+        if cacheable && result.as_ref().is_ok_and(|page| page.error.is_none()) {
+            // A successful page is also a content-bound result. Fail closed
+            // for a newly observed replacement rather than exposing its bytes
+            // under a previously verified path/offset.
+            let after = handle.observe_status(&cancel)?;
+            verify_observation_matches_baseline(&observation, &after)?;
+            if revision != self.content_revision.load(Ordering::Acquire) {
+                return Err(AppError::resource_status_error("source_changed", true));
+            }
+            let mut cache = self
+                .json_inspect_cache
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if revision == self.content_revision.load(Ordering::Acquire) {
+                // At most eight containers of sparse checkpoints per document.
+                cache.retain(|entry| entry.revision == revision && !same_container(entry));
+                if cache.len() >= 8 {
+                    cache.remove(0);
+                }
+                cache.push(CachedJsonInspect {
+                    revision,
+                    file_size: info.file_size,
+                    start: start_byte,
+                    end: end_byte,
+                    observation,
+                    resume,
+                });
+            }
+        }
+        result
     }
 
     pub fn read_json_node(
@@ -1694,17 +1919,18 @@ impl TextInsightsSession {
         cancel: &CancelToken,
     ) -> Result<TextTimeHistogramResponse, AppError> {
         let revision = self.content_revision.load(Ordering::Acquire);
-        let (compiled_filter, filter_generation): (Option<CompiledFilter>, u64) =
+        let (compiled_filter, filter_generation, scoped): (Option<CompiledFilter>, u64, bool) =
             if use_active_filter {
                 let guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
                 match guard.as_ref() {
+                    Some(state) if state.query.reverse() => (None, state.generation, true),
                     Some(state) if state.query.has_non_time_criteria() => {
-                        (Some(state.compiled.clone()), state.generation)
+                        (Some(state.compiled.clone()), state.generation, false)
                     }
-                    _ => (None, 0),
+                    _ => (None, 0, false),
                 }
             } else {
-                (None, 0)
+                (None, 0, false)
             };
         let info = bridge.info();
         let key = HistogramKey {
@@ -1721,7 +1947,8 @@ impl TextInsightsSession {
         // concurrent requests wait for the leader instead of each
         // full-scanning; partial/cancelled results are never cached.
         let interrupted = || {
-            let mut response = crate::analysis::empty_histogram(false, compiled_filter.is_some());
+            let mut response =
+                crate::analysis::empty_histogram(false, scoped || compiled_filter.is_some());
             response.partial = true;
             Ok(response)
         };
@@ -1766,6 +1993,86 @@ impl TextInsightsSession {
             filter: compiled_filter.as_ref(),
         };
         let result = (|| -> Result<TextTimeHistogramResponse, AppError> {
+            if scoped {
+                let (rows, offsets_valid, partial) = {
+                    let guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
+                    let Some(active) = guard.as_ref().filter(|s| s.generation == filter_generation)
+                    else {
+                        return interrupted();
+                    };
+                    // Don't populate cache with a moving set of matches.
+                    if active.scanning || active.content_key != self.content_key(bridge) {
+                        return interrupted();
+                    }
+                    let offsets_valid = active.matched_offsets.len() == active.matched_lines.len();
+                    let rows = if offsets_valid {
+                        active.visible_slice(0, active.visible_total())
+                    } else {
+                        active.visible_lines().map(|line| (line, 0)).collect()
+                    };
+                    (
+                        rows,
+                        offsets_valid,
+                        active.partial || active.truncated || active.cancel.is_cancelled(),
+                    )
+                };
+                let response = compute_scoped_time_histogram(
+                    bridge,
+                    rows,
+                    offsets_valid,
+                    info.total_lines,
+                    &opts,
+                    cancel,
+                    partial,
+                )?;
+                if self.filter_generation.load(Ordering::Acquire) != filter_generation {
+                    return interrupted();
+                }
+                return Ok(response);
+            }
+            if compiled_filter.is_some() && info.indexing_complete {
+                let current_content_key = self.content_key(bridge);
+                let rows = {
+                    let guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
+                    guard
+                        .as_ref()
+                        .filter(|active| {
+                            active.generation == filter_generation
+                            && active.reusable_for(&current_content_key)
+                            // Brushing intentionally preserves non-time context;
+                            // materialized rows with a time constraint cannot.
+                            && active.query.start_ts_ms.is_none()
+                            && active.query.end_ts_ms.is_none()
+                            // Existing non-time histograms do not attach stacks.
+                            && active.attached_stack_lines == 0
+                            && !active.matched_lines.is_empty()
+                            && active.matched_offsets.len() == active.matched_lines.len()
+                            // The cost of individual offsets exceeds sequential
+                            // reads on dense results. Keep their streaming path.
+                            && active.matched_lines.len() as u64 <= info.total_lines / 8
+                        })
+                        .map(|active| active.visible_slice(0, active.visible_total()))
+                };
+                if let Some(rows) = rows {
+                    let response = compute_scoped_time_histogram(
+                        bridge,
+                        rows,
+                        true,
+                        info.total_lines,
+                        &opts,
+                        cancel,
+                        false,
+                    )?;
+                    if self.filter_generation.load(Ordering::Acquire) != filter_generation {
+                        return interrupted();
+                    }
+                    // A truncated preview may conceal a level field and an
+                    // empty timestamped population uses the full-file bounds.
+                    if (!response.partial && response.has_timestamps) || cancel.is_cancelled() {
+                        return Ok(response);
+                    }
+                }
+            }
             let mut small_res: Option<TextTimeHistogramResponse> = None;
             let is_small = bridge.with_small_bytes(&mut |bytes, enc, total_lines| {
                 small_res = Some(compute_time_histogram_small_with_options(
@@ -2154,6 +2461,203 @@ impl TextInsightsSession {
         Ok(())
     }
 
+    /// Replay only the old final row and the newly appended rows. The
+    /// reverse job keeps its already-verified older chunks; no full rescan
+    /// is needed when the quota or fixed time interval can be maintained.
+    fn refresh_reverse_after_append(
+        &self,
+        bridge: &dyn TextSessionBridge,
+        generation: u64,
+    ) -> Result<(), AppError> {
+        let _refresh = self
+            .reverse_refresh
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let current = self.content_key(bridge);
+        let snapshot = {
+            let guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
+            let Some(state) = guard.as_ref().filter(|s| s.generation == generation) else {
+                return Ok(());
+            };
+            if state.scanning || state.cancel.is_cancelled() || state.content_key == current {
+                return Ok(());
+            }
+            state.reverse_tail.as_ref().and_then(|tail| {
+                (!state.partial
+                    && !state.truncated
+                    && state.query.correlation.is_none()
+                    && state.query.recent_lines.is_none()
+                    && state.matched_offsets.len() == state.matched_lines.len()
+                    && current.indexing_complete
+                    && current.encoding == state.content_key.encoding
+                    && tail.file_size < current.file_size
+                    && tail.total_lines <= current.total_lines)
+                    .then(|| {
+                        (
+                            tail.total_lines,
+                            tail.file_size,
+                            tail.pre_last_stack_state,
+                            state.compiled.clone(),
+                            state.query.clone(),
+                            state.cancel.clone(),
+                        )
+                    })
+            })
+        };
+        let Some((old_lines, old_size, pre_last, mut compiled, query, cancel)) = snapshot else {
+            return self.reapply_active_filter(bridge);
+        };
+        let start_line = old_lines - 1;
+        let Ok(byte) = bridge.line_start_offset(start_line) else {
+            return self.reapply_active_filter(bridge);
+        };
+        // Typical poll: a tiny delta. Do not put a huge append or giant old
+        // final row on the Tail poll's synchronous path.
+        if current.file_size.saturating_sub(byte) > FIRST_STAGE_MAX_BYTES || byte >= old_size {
+            return self.reapply_active_filter(bridge);
+        }
+        let fixed_interval = query.window_start_ts_ms.is_some();
+        if query.recent_ms.is_some() || fixed_interval {
+            compiled.set_collect_timestamps(true);
+        }
+        let out = scan_filter_large_chunked(
+            bridge.handle().as_ref(),
+            &current.encoding,
+            &compiled,
+            FilterScanRequest {
+                start_byte: byte,
+                start_line_number: start_line,
+                initial_stack_state: pre_last,
+                initial_pending: None,
+                budget: FilterScanBudget {
+                    max_matches: None,
+                    max_bytes: Some(current.file_size.saturating_sub(byte)),
+                    stop_mid_line: false,
+                },
+            },
+            &cancel,
+        )?;
+        if cancel.is_cancelled() || self.filter_generation.load(Ordering::Acquire) != generation {
+            return Ok(());
+        }
+        // The old time anchor can only be retained when the replayed suffix
+        // proves it still ends at that parseable timestamp. A changed or
+        // unknown anchor can bring previously excluded rows into scope.
+        let anchor_changed = query.recent_ms.is_some()
+            && (compiled.recent_clock_only()
+                || out.saw_time_only
+                || out
+                    .timestamp_last
+                    .and_then(|(ts, has_date)| has_date.then_some(ts))
+                    != compiled.resolved_recent_range().map(|[_, end]| end)
+                || out.timestamp_last.is_none());
+        if anchor_changed
+            || out.partial
+            || out.truncated
+            || out.next_line_number != current.total_lines
+            || out.next_byte_offset != current.file_size
+            || self.content_key(bridge) != current
+        {
+            return self.reapply_active_filter(bridge);
+        }
+        let quota = query.last_matches.or(query.last_only.then_some(1));
+        let mut guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(state) = guard
+            .as_mut()
+            .filter(|s| s.generation == generation && !s.scanning && !s.cancel.is_cancelled())
+        else {
+            return Ok(());
+        };
+        let Some(tail) = state.reverse_tail.as_mut() else {
+            return Ok(());
+        };
+        let removed = usize::from(state.matched_lines.first() == Some(&start_line));
+        let old_primary = state.matched_lines.len() as u64 - state.attached_stack_lines;
+        let primary_after_replay = old_primary
+            .saturating_sub(u64::from(removed != 0 && !tail.last_line_attached_stack))
+            + out
+                .matched_is_attached
+                .iter()
+                .filter(|&&attached| !attached)
+                .count() as u64;
+        if quota.is_some_and(|n| {
+            primary_after_replay < n && (old_primary >= n || state.scanned_lines < old_lines)
+        }) || (quota.is_some()
+            && (tail.levels.len() != state.matched_lines.len()
+                || tail.attached.len() != state.matched_lines.len()))
+            || state.matched_lines.len().saturating_sub(removed) + out.matched_lines.len()
+                > MAX_FILTER_MATCHES
+        {
+            drop(guard);
+            return self.reapply_active_filter(bridge);
+        }
+        if removed != 0 {
+            state.matched_lines.remove(0);
+            state.matched_offsets.remove(0);
+            if tail.last_line_attached_stack {
+                state.attached_stack_lines = state.attached_stack_lines.saturating_sub(1);
+            }
+            if quota.is_some() {
+                tail.levels.remove(0);
+                tail.attached.remove(0);
+            }
+        }
+        state
+            .matched_lines
+            .splice(..0, out.matched_lines.iter().rev().copied());
+        state
+            .matched_offsets
+            .splice(..0, out.matched_offsets.iter().rev().copied());
+        state.attached_stack_lines += out.attached_stack_lines;
+        if let Some(n) = quota {
+            tail.levels
+                .splice(..0, out.matched_levels.iter().rev().copied());
+            tail.attached
+                .splice(..0, out.matched_is_attached.iter().rev().copied());
+            let mut seen = 0u64;
+            let keep = tail
+                .attached
+                .iter()
+                .position(|attached| {
+                    if !*attached {
+                        seen += 1;
+                    }
+                    seen == n
+                })
+                .map_or(tail.attached.len(), |i| i + 1);
+            state.matched_lines.truncate(keep);
+            state.matched_offsets.truncate(keep);
+            tail.levels.truncate(keep);
+            tail.attached.truncate(keep);
+            state.attached_stack_lines =
+                tail.attached.iter().filter(|&&attached| attached).count() as u64;
+            state.level_counts = LogLevelCounts::default();
+            for level in tail.levels.iter().flatten() {
+                state.level_counts.record(*level);
+            }
+        } else {
+            if let Some(level) = tail.last_counted_level {
+                state.level_counts.unrecord(level);
+            }
+            state.level_counts.error += out.level_counts.error;
+            state.level_counts.warn += out.level_counts.warn;
+            state.level_counts.info += out.level_counts.info;
+            state.level_counts.debug += out.level_counts.debug;
+            state.level_counts.other += out.level_counts.other;
+        }
+        // A clock without a date cannot be placed in an absolute interval.
+        // Keep the same uncertainty as a fresh ReverseWindow scan.
+        state.partial |= fixed_interval && out.saw_time_only;
+        state.scanned_lines = state.scanned_lines.saturating_sub(1) + out.scanned_lines;
+        tail.total_lines = current.total_lines;
+        tail.file_size = current.file_size;
+        tail.pre_last_stack_state = out.pre_last_stack_state;
+        tail.last_counted_level = out.last_counted_level;
+        tail.last_line_attached_stack = out.last_line_attached_stack;
+        state.content_key = current;
+        Ok(())
+    }
+
     fn refresh_filter_after_append(
         &self,
         bridge: &dyn TextSessionBridge,
@@ -2191,7 +2695,14 @@ impl TextInsightsSession {
         };
         // Correlation/reverse windows and truncated result sets cannot be
         // extended incrementally; they restart (background, with preview).
-        if correlation || reverse || truncated {
+        if reverse {
+            if scanning {
+                self.ensure_filter_runner(generation);
+                return Ok(());
+            }
+            return self.refresh_reverse_after_append(bridge, generation);
+        }
+        if correlation || truncated {
             return self.reapply_active_filter(bridge);
         }
         if scanning {
@@ -2511,7 +3022,7 @@ impl TextInsightsPort for TextInsightsSession {
         {
             let mut guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(state) = guard.as_mut() {
-                if !state.scanning {
+                if !state.scanning && !state.query.reverse() {
                     state.content_key = self.content_key(bridge);
                 }
             }
@@ -2700,5 +3211,50 @@ impl Drop for TextInsightsSession {
         {
             cancel.cancel();
         }
+    }
+}
+
+#[cfg(test)]
+mod json_inspect_cache_tests {
+    use super::*;
+    use omniview_core::{
+        ObjectIdentity, ObservationScope, ResourceAvailability, ResourceStatusCapabilities,
+    };
+
+    fn observed(identity: u8, modified: u128) -> ResourceObservation {
+        ResourceObservation {
+            scope: ObservationScope::OpenedObject,
+            availability: ResourceAvailability::Available,
+            read_access: ResourceAvailability::Available,
+            size_bytes: Some(4096),
+            modified_unix_nanos: Some(modified),
+            created_unix_nanos: Some(1),
+            object_identity: Some(ObjectIdentity {
+                scope: "test".into(),
+                key: vec![identity],
+            }),
+            source_revision: None,
+            capabilities: ResourceStatusCapabilities {
+                live_stat: true,
+                object_identity: true,
+                ..Default::default()
+            },
+        }
+    }
+
+    #[test]
+    fn json_cache_rejects_same_size_replacement_or_modification_before_tail_callback() {
+        let cache = CachedJsonInspect {
+            revision: 0,
+            file_size: 4096,
+            start: 0,
+            end: 0,
+            observation: observed(1, 1),
+            resume: JsonInspectResume::default(),
+        };
+        assert!(cache.matches_source(&observed(1, 1)));
+        assert!(!cache.matches_source(&observed(2, 1)));
+        assert!(!cache.matches_source(&observed(1, 2)));
+        assert!(!cache.matches_source(&ResourceObservation::cached_only(Some(4096))));
     }
 }

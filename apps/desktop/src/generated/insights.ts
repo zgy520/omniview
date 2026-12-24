@@ -4,9 +4,22 @@ import type { FilterCombineMode, TextLineSlice } from './text';
 
 export type LogLevelCounts = { error: number, warn: number, info: number, debug: number, other: number, };
 
-export type TextFilterQuery = { include: string, exclude: string, include_terms?: Array<string>, exclude_terms?: Array<string>, field_terms?: Array<string>, include_mode?: FilterCombineMode, case_sensitive: boolean, use_regex: boolean, levels: Array<string>, start_ts_ms?: number | null, end_ts_ms?: number | null, include_stack_traces?: boolean, newest_first?: boolean, recent_lines?: number | null, recent_ms?: number | null, correlation?: [string, string] | null, last_only?: boolean, };
+export type TextFilterQuery = { include: string, exclude: string, include_terms?: Array<string>, exclude_terms?: Array<string>, field_terms?: Array<string>, include_mode?: FilterCombineMode, case_sensitive: boolean, use_regex: boolean, levels: Array<string>, start_ts_ms?: number | null, end_ts_ms?: number | null, include_stack_traces?: boolean, newest_first?: boolean, recent_lines?: number | null, recent_ms?: number | null, correlation?: [string, string] | null, last_only?: boolean,
+/**
+ * Latest N matching primary records in original row order; attached stack rows are free.
+ */
+last_matches?: number | null,
+/**
+ * Explicit recent window, intersected with a timeline brush rather than
+ * silently replacing it.
+ */
+window_start_ts_ms?: number | null, window_end_ts_ms?: number | null, };
 
-export type TextFilterSummary = { trace_elapsed_ms?: number, active: boolean, matched_lines: number, scanned_lines: number, level_counts: LogLevelCounts, truncated: boolean, attached_stack_lines: number, scanning: boolean,
+export type TextFilterSummary = {
+/**
+ * Resolved relative interval before intersection with other conditions.
+ */
+resolved_recent_range?: [number, number], trace_elapsed_ms?: number, active: boolean, matched_lines: number, scanned_lines: number, level_counts: LogLevelCounts, truncated: boolean, attached_stack_lines: number, scanning: boolean,
 /**
  * Some lines were scanned in windows (or had invalid bytes): matches may
  * have been missed, so an empty result is not proof of absence.
@@ -29,7 +42,7 @@ export type TextMinimapResponse = { total_lines: number, buckets: Array<MinimapB
  */
 partial?: boolean, level_counts: LogLevelCounts, has_timestamps: boolean, has_stack_traces: boolean, };
 
-export type TimeHistogramBucket = { start_ms: number, end_ms: number, label: string, start_line: number, total_count: number, error_count: number, warn_count: number, };
+export type TimeHistogramBucket = { start_ms: number, end_ms: number, label: string, start_line: number, first_error_line?: number, first_warn_line?: number, total_count: number, error_count: number, warn_count: number, };
 
 export type TextTimeHistogramResponse = { has_timestamps: boolean, min_ms: number | null, max_ms: number | null, buckets: Array<TimeHistogramBucket>, sampled: boolean,
 /**

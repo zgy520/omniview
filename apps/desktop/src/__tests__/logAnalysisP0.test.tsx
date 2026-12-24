@@ -101,6 +101,8 @@ describe('Slice P0: Log filter view, context expansion, level facets, and Smart 
       ],
     });
     const contextSpy = vi.spyOn(engineClient, 'textReadContextLines').mockResolvedValue([
+      { line_number: 0, byte_offset: 0, text: '2026-12-04T10:00:00Z INFO startup', truncated: false, total_line_bytes: 33 },
+      { line_number: 1, byte_offset: 40, text: '2026-12-04T10:00:01Z INFO dispatch', truncated: false, total_line_bytes: 35 },
       {
         line_number: 2,
         byte_offset: 80,
@@ -122,6 +124,7 @@ describe('Slice P0: Log filter view, context expansion, level facets, and Smart 
         truncated: false,
         total_line_bytes: 44,
       },
+      { line_number: 5, byte_offset: 210, text: '2026-12-04T10:00:05Z DEBUG done', truncated: false, total_line_bytes: 32 },
     ]);
 
     render(

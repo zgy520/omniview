@@ -38,6 +38,24 @@ function makeTab(id: number, title: string, dir = 'D:/docs'): DocOpenResponse {
 }
 
 describe('OpenTabsBar overflow scrolling, wheel support, and searchable All-Tabs switcher', () => {
+  it('LOG-39 leaves modified Home/End for document commands', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const select = vi.fn();
+    render(<I18nextProvider i18n={i18n}><OpenTabsBar
+      tabs={[makeTab(1, 'first.log'), makeTab(2, 'second.log')]} activeDocId={1}
+      tabMenuOpen={false} tabMenuWrapRef={createRef<HTMLDivElement>()}
+      onSelectTab={select} onCloseTab={vi.fn()} onCloseOtherTabs={vi.fn()}
+      onCloseAllTabs={vi.fn()} onToggleTabMenu={vi.fn()} onCloseTabMenu={vi.fn()}
+      onOpenContextMenu={vi.fn()}
+    /></I18nextProvider>);
+    const first = screen.getAllByRole('tab')[0];
+    first.focus();
+    expect(fireEvent.keyDown(first, { key: 'End', ctrlKey: true })).toBe(true);
+    expect(select).not.toHaveBeenCalled();
+    fireEvent.keyDown(first, { key: 'End' });
+    expect(select).toHaveBeenCalledWith(2);
+  });
+
   it('shows overflow scroll controls on wide tab strips, converts vertical wheel to horizontal scroll, and reveals active tab', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
     const tabs = Array.from({ length: 12 }, (_, idx) =>

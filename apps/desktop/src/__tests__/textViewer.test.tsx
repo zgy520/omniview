@@ -908,7 +908,7 @@ describe('TextViewer component', () => {
     fireEvent.contextMenu(screen.getByTestId('log-line-0'), { clientX: 40, clientY: 40 });
     fireEvent.click(await screen.findByTestId('ctx-inspect-line'));
     await waitFor(() => {
-      expect(fullLineSpy).toHaveBeenCalledWith(7, 0);
+      expect(fullLineSpy).toHaveBeenCalledWith(7, 0, undefined, { requestId: expect.any(Number) });
     });
     const inspector = await screen.findByTestId('log-inspector-drawer');
     expect(inspector.parentElement).toBe(sourceRow);

@@ -1,17 +1,23 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { engineClient } from '../../services/engineClient';
-import { highlightTextSegmentsMulti } from './utils/logHighlight';
+import { engineClient, nextEngineRequestId } from '../../services/engineClient';
+import type { TextLineSlice } from '../../types/engine';
+import { highlightTextSegmentsMulti, type MultiHighlightSegment } from './utils/logHighlight';
 
 export interface GroupedSearchHitRow {
   lineNumber: number;
   hitCount: number;
   firstHitIndex: number;
+  firstHitStartByte?: number;
+  firstHitEndByte?: number;
 }
 
 interface SearchResultsDrawerProps {
   open: boolean;
   docId: number;
+  sourceTitle?: string;
+  sourceUri?: string;
+  logEvidence?: boolean;
   cacheResetKey: string;
   groupedHits: GroupedSearchHitRow[];
   totalRawHits: number;
@@ -36,10 +42,51 @@ const MAX_CACHE_LINES = 400;
 const MIN_HEIGHT_PX = 110;
 const MAX_HEIGHT_PX = 420;
 const DEFAULT_HEIGHT_PX = 180;
+const PREVIEW_CHARS = 400;
+const PREVIEW_BYTES = 768;
+const MAX_EVIDENCE_LINES = 10_000;
+
+const cacheKey = (row: GroupedSearchHitRow) =>
+  `${row.lineNumber}:${row.firstHitStartByte ?? ''}:${row.firstHitEndByte ?? ''}`;
+
+/** Preserve existing highlights when cropping, rather than rerunning regexes
+ * against an artificial start/end of the source line. */
+function snippetSegments(slice: TextLineSlice, query: string | string[], caseSensitive: boolean, useRegex: boolean, clip: boolean) {
+  const all: MultiHighlightSegment[] = slice.highlight_range
+    ? [
+        { text: slice.text.slice(0, slice.highlight_range[0]), kind: 'none' },
+        { text: slice.text.slice(...slice.highlight_range), kind: 'search' },
+        { text: slice.text.slice(slice.highlight_range[1]), kind: 'none' },
+      ]
+    : highlightTextSegmentsMulti(slice.text, query, caseSensitive, useRegex, []) ?? [{ text: slice.text, kind: 'none' }];
+  if (!clip) return { cropped: all, clippedStart: Boolean(slice.clipped_start), clippedEnd: slice.truncated };
+  let first = 0;
+  for (const segment of all) {
+    if (segment.kind === 'search') break;
+    first += segment.text.length;
+  }
+  // If no exact match could be located, show the prefix, not an invented hit.
+  if (first === slice.text.length) first = 0;
+  let start = slice.text.length <= PREVIEW_CHARS ? 0 : Math.max(0, first - 120);
+  let end = Math.min(slice.text.length, start + PREVIEW_CHARS);
+  if (start > 0 && /[\uDC00-\uDFFF]/.test(slice.text[start])) start--;
+  if (end < slice.text.length && /[\uDC00-\uDFFF]/.test(slice.text[end])) end++;
+  let offset = 0;
+  const cropped = all.flatMap((segment) => {
+    const lo = Math.max(0, start - offset);
+    const hi = Math.min(segment.text.length, end - offset);
+    offset += segment.text.length;
+    return hi > lo ? [{ ...segment, text: segment.text.slice(lo, hi) }] : [];
+  });
+  return { cropped, clippedStart: Boolean(slice.clipped_start || start > 0), clippedEnd: slice.truncated || end < slice.text.length };
+}
 
 export function SearchResultsDrawer({
   open,
   docId,
+  sourceTitle,
+  sourceUri,
+  logEvidence = true,
   cacheResetKey,
   groupedHits,
   totalRawHits,
@@ -65,9 +112,51 @@ export function SearchResultsDrawer({
 
   const listRef = useRef<HTMLDivElement>(null);
   const wasOpenRef = useRef(false);
-  const cacheRef = useRef<Map<number, string>>(new Map());
-  const inFlightRef = useRef<Set<number>>(new Set());
+  const cacheRef = useRef<Map<string, TextLineSlice | null>>(new Map());
+  const busyRef = useRef(false);
   const fetchSeqRef = useRef(0);
+  const requestIdsRef = useRef(new Set<number>());
+  const [selected, setSelected] = useState<Set<number>>(() => new Set());
+  const [copying, setCopying] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<string | null>(null);
+  const scope = JSON.stringify([open, docId, cacheResetKey, sourceUri, stale, query, caseSensitive, useRegex, logEvidence]);
+  const scopeRef = useRef(scope);
+  scopeRef.current = scope;
+  const staleRef = useRef(stale);
+  staleRef.current = stale;
+  const copySequence = useRef(0);
+  const selectedRows = useMemo(() => selected.size ? groupedHits.filter((row) => selected.has(row.lineNumber)) : [], [groupedHits, selected]);
+  const selectedIdentity = JSON.stringify(selectedRows.map((row) => [row.lineNumber, row.firstHitStartByte, row.firstHitEndByte]));
+  const selectedIdentityRef = useRef(selectedIdentity);
+  selectedIdentityRef.current = selectedIdentity;
+
+  async function copySelected() {
+    if (stale || copying || selectedRows.length === 0 || selectedRows.length > MAX_EVIDENCE_LINES) return;
+    const identity = selectedIdentity;
+    const seq = ++copySequence.current;
+    const current = () => scope === scopeRef.current && identity === selectedIdentityRef.current &&
+      seq === copySequence.current && !staleRef.current;
+    setCopying(true);
+    setCopyStatus(null);
+    try {
+      const response = await engineClient.textBuildExcerpt(docId, 'bookmarks',
+        selectedRows.map((row) => row.lineNumber), false, MAX_EVIDENCE_LINES,
+        { context_radius: 0, include_line_numbers: true, format: 'plain', title: sourceTitle });
+      if (!current()) return;
+      // A partial row or an omitted selected line is not complete evidence.
+      if (response.truncated || (response.partial_lines ?? 0) > 0 || response.line_count !== selectedRows.length) {
+        setCopyStatus(t('text_viewer.search_evidence_incomplete'));
+        return;
+      }
+      if (!navigator.clipboard) throw new Error();
+      await navigator.clipboard.writeText((sourceUri || sourceTitle ? (sourceUri ?? sourceTitle) + '\n' : '') + response.content);
+      if (current()) setCopyStatus(t('text_viewer.inspector_copied'));
+    } catch {
+      if (current()) setCopyStatus(t('text_viewer.inspector_copy_failed'));
+    } finally {
+      if (scope === scopeRef.current && seq === copySequence.current) setCopying(false);
+    }
+  }
 
   useEffect(() => {
     const justOpened = open && !wasOpenRef.current;
@@ -81,11 +170,20 @@ export function SearchResultsDrawer({
 
   useEffect(() => {
     cacheRef.current.clear();
-    inFlightRef.current.clear();
+    busyRef.current = false;
     fetchSeqRef.current += 1;
     setScrollTop(0);
+    setSelected(new Set());
+    setCopyStatus(null);
+    setCopying(false);
     setCacheTick((c) => c + 1);
-  }, [docId, cacheResetKey]);
+    return () => {
+      fetchSeqRef.current += 1;
+      copySequence.current++;
+      for (const requestId of requestIdsRef.current) void engineClient.requestCancel(requestId).catch(() => {});
+      requestIdsRef.current.clear();
+    };
+  }, [scope]);
 
   useEffect(() => {
     if (activeLineNumber === null) return;
@@ -104,47 +202,57 @@ export function SearchResultsDrawer({
     [groupedHits, startIdx, endIdx],
   );
 
-  // Batch fetch visible uncached snippets on demand with a 400-line LRU cache.
+  // A single visible batch at a time. Deep hits use bounded engine-provided
+  // byte windows with exact UTF-16 anchors; never infer legacy-encoding offsets.
   useEffect(() => {
-    if (!open || visibleSlice.length === 0) return;
-    const missing: number[] = [];
-    for (const row of visibleSlice) {
-      if (!cacheRef.current.has(row.lineNumber) && !inFlightRef.current.has(row.lineNumber)) {
-        missing.push(row.lineNumber);
-      }
-      if (missing.length >= 60) break;
-    }
+    if (!open || stale || busyRef.current || visibleSlice.length === 0) return;
+    const missing = visibleSlice.filter((row) => !cacheRef.current.has(cacheKey(row))).slice(0, 60);
     if (missing.length === 0) return;
-
-    const seq = ++fetchSeqRef.current;
-    for (const ln of missing) inFlightRef.current.add(ln);
-
-    void engineClient
-      .textReadLines(docId, missing, 0, 8192)
-      .then((slices) => {
-        if (seq !== fetchSeqRef.current) return;
-        const map = cacheRef.current;
-        for (const s of slices) {
-          if (map.has(s.line_number)) map.delete(s.line_number);
-          map.set(s.line_number, s.text);
-        }
-        for (const ln of missing) {
-          if (!map.has(ln)) {
-            map.set(ln, '');
+    const seq = fetchSeqRef.current;
+    busyRef.current = true;
+    const stillCurrent = () => seq === fetchSeqRef.current && scope === scopeRef.current;
+    const fetch = async () => {
+      let slices: TextLineSlice[] = [];
+      try {
+        slices = await engineClient.textReadLines(docId, missing.map((row) => row.lineNumber), 0, 8192);
+      } catch { /* mark missing previews unavailable until the next scope */ }
+      if (!stillCurrent()) return;
+      const byLine = new Map(slices.map((slice) => [slice.line_number, slice]));
+      let cursor = 0;
+      const process = async () => {
+        while (stillCurrent() && cursor < missing.length) {
+          const row = missing[cursor++];
+          let slice = byLine.get(row.lineNumber) ?? null;
+          if (logEvidence && row.firstHitStartByte !== undefined && slice?.truncated) {
+            const requestId = nextEngineRequestId();
+            requestIdsRef.current.add(requestId);
+            try {
+              const hit = await engineClient.textReadFullLine(docId, row.lineNumber, PREVIEW_BYTES, {
+                aroundByte: row.firstHitStartByte, aroundEndByte: row.firstHitEndByte, requestId,
+              });
+              if (hit?.line_number === row.lineNumber) slice = hit;
+            } catch { /* retain explicitly clipped prefix */ }
+            finally { requestIdsRef.current.delete(requestId); }
           }
+          if (!stillCurrent()) return;
+          const map = cacheRef.current;
+          map.set(cacheKey(row), slice);
+          while (map.size > MAX_CACHE_LINES) {
+            const key = map.keys().next().value;
+            if (key === undefined) break;
+            map.delete(key);
+          }
+          setCacheTick((c) => c + 1);
         }
-        while (map.size > MAX_CACHE_LINES) {
-          const oldestKey = map.keys().next().value;
-          if (oldestKey === undefined) break;
-          map.delete(oldestKey);
-        }
+      };
+      await Promise.all(Array.from({ length: 4 }, () => process()));
+      if (stillCurrent()) {
+        busyRef.current = false;
         setCacheTick((c) => c + 1);
-      })
-      .catch(() => {})
-      .finally(() => {
-        for (const ln of missing) inFlightRef.current.delete(ln);
-      });
-  }, [open, docId, visibleSlice, cacheTick]);
+      }
+    };
+    void fetch();
+  }, [open, stale, docId, scope, visibleSlice, cacheTick, logEvidence]);
 
   const handleResizePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -180,7 +288,7 @@ export function SearchResultsDrawer({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (groupedHits.length === 0) {
+    if (stale || groupedHits.length === 0) {
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
@@ -317,7 +425,17 @@ export function SearchResultsDrawer({
           )}
         </div>
 
-        <div className="flex items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1">
+          {logEvidence && selectedRows.length > 0 && (
+            <button
+              type="button"
+              data-testid="search-copy-evidence"
+              disabled={stale || copying || selectedRows.length > MAX_EVIDENCE_LINES}
+              title={t('text_viewer.search_copy_evidence', { count: selectedRows.length })}
+              onClick={() => void copySelected()}
+              className="ov-btn-ghost max-w-36 truncate px-2 text-[11px] disabled:opacity-50"
+            >{t('text_viewer.search_copy_evidence', { count: selectedRows.length })}</button>
+          )}
           {scanning && (
             <button
               type="button"
@@ -340,6 +458,7 @@ export function SearchResultsDrawer({
         </div>
       </div>
 
+      {copyStatus && <div role="status" data-testid="search-evidence-status" className="break-all px-3 py-1 text-[11px] text-[var(--ov-muted)]">{copyStatus}</div>}
       {/* Virtualized Results Body */}
       <div
         ref={listRef}
@@ -365,25 +484,42 @@ export function SearchResultsDrawer({
             <div style={{ transform: `translateY(${startIdx * ROW_HEIGHT_PX}px)` }}>
               {visibleSlice.map((row, offset) => {
                 const absoluteIdx = startIdx + offset;
-                const rawText = cacheRef.current.get(row.lineNumber);
+                const slice = stale ? undefined : cacheRef.current.get(cacheKey(row));
                 const isSelected =
                   absoluteIdx === cursorIdx || row.lineNumber === activeLineNumber;
-                const segments =
-                  rawText !== undefined
-                    ? highlightTextSegmentsMulti(rawText, query, caseSensitive, useRegex, [])
-                    : null;
+                const snippet = slice ? snippetSegments(slice, query, caseSensitive, useRegex, logEvidence) : null;
 
                 return (
-                  <button
-                    key={row.lineNumber}
+                  <div key={row.lineNumber} className="flex w-max min-w-full items-center gap-1 border-b border-[var(--ov-border-subtle)]/60 ps-2"
+                    style={{ height: `${ROW_HEIGHT_PX}px` }}>
+                    {logEvidence && <input
+                      type="checkbox"
+                      className="shrink-0"
+                      data-testid={`search-evidence-select-${row.lineNumber}`}
+                      aria-label={t('text_viewer.search_evidence_select', { line: numFmt.format(row.lineNumber + 1) })}
+                      checked={selected.has(row.lineNumber)}
+                      disabled={stale || copying}
+                      onChange={(e) => {
+                        const checked = e.currentTarget.checked;
+                        setSelected((prev) => {
+                          const next = new Set(prev);
+                          if (checked) next.add(row.lineNumber);
+                          else next.delete(row.lineNumber);
+                          return next;
+                        });
+                        setCopyStatus(null);
+                      }}
+                    />}
+                    <button
                     type="button"
                     data-testid={`search-result-row-${row.lineNumber}`}
+                    disabled={stale}
                     style={{ height: `${ROW_HEIGHT_PX}px` }}
                     onClick={() => {
                       setCursorIdx(absoluteIdx);
                       onJumpLine(row.lineNumber, row.firstHitIndex);
                     }}
-                    className={`flex w-max min-w-full items-center gap-2 border-b border-[var(--ov-border-subtle)]/60 px-3 text-start font-mono text-[11px] transition-colors ${
+                    className={`flex w-max min-w-0 flex-1 items-center gap-2 px-2 text-start font-mono text-[11px] transition-colors ${
                       isSelected
                         ? 'bg-[var(--ov-accent-soft)] text-[var(--ov-fg)]'
                         : 'text-[var(--ov-fg)] hover:bg-[var(--ov-chrome)]'
@@ -400,9 +536,10 @@ export function SearchResultsDrawer({
                         ×{row.hitCount}
                       </span>
                     )}
-                    <span className="whitespace-pre">
-                      {segments ? (
-                        segments.map((seg, segIdx) =>
+                    <span className="min-w-0 whitespace-pre">
+                      {snippet?.clippedStart && <span aria-label={t('text_viewer.search_excerpt_clipped')}>…</span>}
+                      {snippet ? (
+                        snippet.cropped.map((seg, segIdx) =>
                           seg.kind === 'search' ? (
                             <mark
                               key={segIdx}
@@ -415,10 +552,12 @@ export function SearchResultsDrawer({
                           ),
                         )
                       ) : (
-                        <span className="text-[var(--ov-muted)]">…</span>
+                        <span className="text-[var(--ov-muted)]">{slice === null ? t('text_viewer.search_excerpt_unavailable') : '…'}</span>
                       )}
+                      {snippet?.clippedEnd && <span aria-label={t('text_viewer.search_excerpt_clipped')}>…</span>}
                     </span>
                   </button>
+                  </div>
                 );
               })}
             </div>

@@ -21,6 +21,7 @@ import type { DocOpenResponse, RecentFileSummary } from '../../types/engine';
 import { handleMenuKeyDown } from '../../utils/focusTrap';
 import { formatResourceUriLocation } from '../../utils/resourceUri';
 import { THEME_SWATCHES } from '../../utils/themeSwatches';
+import { emitZoomFeedback, getViewportFitController, type ViewportFitController } from '../../utils/viewportFitRegistry';
 
 export type ShellTopMenuId = 'file' | 'view' | 'help';
 
@@ -53,6 +54,7 @@ export interface ShellTopMenubarProps {
   viewOrder?: ViewRef[];
   activeTab: DocOpenResponse | null;
   directoryActive?: boolean;
+  documentMenuController?: ViewportFitController;
   activeLocationFullPath: string | null;
   pinnedDocIds: number[];
   pathCopied: boolean;
@@ -115,6 +117,7 @@ export function ShellTopMenubar({
   viewOrder,
   activeTab,
   directoryActive,
+  documentMenuController,
   activeLocationFullPath,
   pinnedDocIds,
   pathCopied,
@@ -148,6 +151,20 @@ export function ShellTopMenubar({
   onOpenAbout,
 }: ShellTopMenubarProps) {
   const { t } = useTranslation('common');
+
+  const invokeDocumentAction = (action: 'print' | 'openProperties' | 'zoomIn' | 'zoomOut' | 'resetZoom') => {
+    // Resolve again on invocation: a pane may have changed its presentation
+    // policy or unmounted since the menu opened.
+    const controller = getViewportFitController(activeTab?.doc_id ?? null);
+    if (!controller?.documentActionsInMenu || !controller[action]) return;
+    if (action === 'print' && controller.isPrinting?.()) return;
+    setTopMenu(null);
+    controller[action]();
+    if (action === 'zoomIn' || action === 'zoomOut' || action === 'resetZoom') {
+      const display = controller.getZoomLabel?.();
+      if (display) emitZoomFeedback(display);
+    }
+  };
 
   return (
     <div
@@ -358,6 +375,23 @@ export function ShellTopMenubar({
               </button>
             )}
 
+            {documentMenuController?.print && (
+              <button type="button" role="menuitem" data-testid="file-menu-print-btn"
+                className="ov-menu-item justify-between gap-3"
+                disabled={documentMenuController.isPrinting?.() ?? false}
+                onClick={() => invokeDocumentAction('print')}>
+                <span className="min-w-0 truncate">{t('menu.print')}</span>
+                <kbd className="ov-kbd">Ctrl+P</kbd>
+              </button>
+            )}
+            {documentMenuController?.openProperties && (
+              <button type="button" role="menuitem" data-testid="file-menu-properties-btn"
+                className="ov-menu-item justify-between gap-3" onClick={() => invokeDocumentAction('openProperties')}>
+                <span className="min-w-0 truncate">{t(documentMenuController.propertiesLabelKey ?? 'menu.document_properties')}</span>
+                <kbd className="ov-kbd">Alt+Enter</kbd>
+              </button>
+            )}
+
             {activeTab && activeLocationFullPath !== null && (
               <>
                 <div className="ov-menu-separator" />
@@ -558,6 +592,32 @@ export function ShellTopMenubar({
             </button>
 
             <div className="ov-menu-separator" />
+            {documentMenuController && (
+              <>
+                {documentMenuController.zoomIn && (
+                  <button type="button" role="menuitem" data-testid="view-menu-zoom-in-btn"
+                    className="ov-menu-item justify-between gap-3" onClick={() => invokeDocumentAction('zoomIn')}>
+                    <span className="min-w-0 truncate">{t('menu.zoom_in')}</span>
+                    <kbd className="ov-kbd">Ctrl++</kbd>
+                  </button>
+                )}
+                {documentMenuController.zoomOut && (
+                  <button type="button" role="menuitem" data-testid="view-menu-zoom-out-btn"
+                    className="ov-menu-item justify-between gap-3" onClick={() => invokeDocumentAction('zoomOut')}>
+                    <span className="min-w-0 truncate">{t('menu.zoom_out')}</span>
+                    <kbd className="ov-kbd">Ctrl+-</kbd>
+                  </button>
+                )}
+                {documentMenuController.resetZoom && (
+                  <button type="button" role="menuitem" data-testid="view-menu-zoom-reset-btn"
+                    className="ov-menu-item justify-between gap-3" onClick={() => invokeDocumentAction('resetZoom')}>
+                    <span className="min-w-0 truncate">{t('menu.zoom_reset')}</span>
+                    <kbd className="ov-kbd">Ctrl+0</kbd>
+                  </button>
+                )}
+                <div className="ov-menu-separator" />
+              </>
+            )}
             <div className="ov-menu-section">{t('app_shell.settings_theme')}</div>
 
             <button

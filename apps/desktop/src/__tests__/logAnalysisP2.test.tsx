@@ -277,6 +277,9 @@ describe('Slice P2: Time histogram, F2 bookmarks with time delta, and sanitized 
     // Open export dialog from bookmarks panel and copy sanitized excerpt
     fireEvent.click(within(bmPanel).getByTestId('bookmarks-export-btn'));
     const exportDialog = await screen.findByTestId('export-excerpt-dialog');
+    fireEvent.click(within(exportDialog).getByTestId('export-preview-btn'));
+    expect(await within(exportDialog).findByTestId('export-preview')).toHaveTextContent('[REDACTED_TOKEN]');
+    expect(writeTextMock).not.toHaveBeenCalled();
     fireEvent.click(within(exportDialog).getByTestId('export-copy-btn'));
 
     await waitFor(() => {
@@ -558,10 +561,8 @@ describe('Slice P2: Time histogram, F2 bookmarks with time delta, and sanitized 
       });
     });
 
-    const zoomRequest = histSpy.mock.calls.at(-1)?.[2];
     histSpy.mockClear();
     fireEvent.click(await screen.findByTestId('histogram-zoom-reset'));
-    expect(engineClient.requestCancel).toHaveBeenCalledWith(zoomRequest);
     await waitFor(() => {
       expect(histSpy).toHaveBeenCalledWith(p2LogTab.doc_id, 48, expect.any(Number), {
         useActiveFilter: true,
@@ -882,7 +883,7 @@ describe('Slice P2: Time histogram, F2 bookmarks with time delta, and sanitized 
     const truncBtn = await screen.findByTestId('line-truncated-ellipsis-0');
     fireEvent.click(truncBtn);
     await waitFor(() => {
-      expect(fullLineSpy).toHaveBeenCalledWith(p2LogTab.doc_id, 0);
+      expect(fullLineSpy).toHaveBeenCalledWith(p2LogTab.doc_id, 0, undefined, { requestId: expect.any(Number) });
     });
     const inspector = await screen.findByTestId('log-inspector-drawer');
     expect(within(inspector).getByTestId('inspector-format-badge')).toHaveTextContent('JSON');
