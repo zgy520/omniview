@@ -253,6 +253,9 @@ pub trait PlatformHost: Send + Sync {
         on_progress: &dyn Fn(u64, Option<u64>)) -> Result<(), AppError> { /* 默认不支持 */ }
     /// 可选：平台对 `locale`（BCP 47）的文本排序能力，默认 None。
     fn text_collator(&self, locale: &str) -> Option<Arc<dyn TextCollator>> { None }
+    /// 可选：`uri` 是否经网络访问（EXP-65）。只查系统已有信息，不得连接目标，默认 false。
+    /// 目录扫描据此限流：远程位置最多占一个名额并单独排队，本地目录始终有名额可用
+    fn is_remote_location(&self, uri: &ResourceUri) -> bool { false }
 }
 
 /// 按某种语言的阅读习惯排序短文本（文件名、表格单元格）：忽略大小写与全半角，

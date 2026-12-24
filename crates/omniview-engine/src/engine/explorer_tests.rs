@@ -7,7 +7,7 @@ use omniview_core::{
 use omniview_vfs::uri_from_local_path;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -62,6 +62,9 @@ impl PlatformHost for ExplorerHost {
         }
         providers
     }
+    fn is_remote_location(&self, uri: &ResourceUri) -> bool {
+        uri.scheme() == "slowdir"
+    }
     fn known_locations(&self) -> Vec<omniview_core::KnownLocation> {
         vec![omniview_core::KnownLocation {
             kind: omniview_core::KnownLocationKind::Home,
@@ -83,9 +86,15 @@ impl PlatformHost for ExplorerHost {
 
 /// A directory source whose scan blocks until released or cancelled: the
 /// controlled slow-disk stand-in for the bulkhead test.
+#[derive(Default)]
 struct SlowDir {
     entered: AtomicBool,
     release: AtomicBool,
+    /// Scans that have reached the provider.
+    scans: AtomicUsize,
+    /// Also hold `stat`, like a share that no longer answers at all.
+    hang_stat: AtomicBool,
+    stats: AtomicUsize,
 }
 
 struct SlowDirProvider(Arc<SlowDir>);
@@ -95,6 +104,10 @@ impl VfsProvider for SlowDirProvider {
         "slowdir"
     }
     fn stat(&self, uri: &ResourceUri) -> Result<VfsEntry, AppError> {
+        self.0.stats.fetch_add(1, Ordering::SeqCst);
+        while self.0.hang_stat.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         Ok(VfsEntry {
             uri: uri.clone(),
             parent_uri: None,
@@ -116,6 +129,7 @@ impl VfsProvider for SlowDirProvider {
         cancel: &CancelToken,
         _visit: &mut dyn FnMut(DirChild<'_>),
     ) -> Result<DirScan, AppError> {
+        self.0.scans.fetch_add(1, Ordering::SeqCst);
         self.0.entered.store(true, Ordering::SeqCst);
         let deadline = Instant::now() + Duration::from_secs(30);
         while Instant::now() < deadline {
@@ -301,6 +315,7 @@ fn slow_directory_scan_does_not_block_document_open_and_cancels() {
     let slow = Arc::new(SlowDir {
         entered: AtomicBool::new(false),
         release: AtomicBool::new(false),
+        ..Default::default()
     });
     let engine = Arc::new(make_engine(&root, Some(Arc::clone(&slow))));
 
@@ -328,10 +343,119 @@ fn slow_directory_scan_does_not_block_document_open_and_cancels() {
 
     // Cancellation releases the bulkhead slot.
     engine.request_cancel(9101);
+    let cancelled_at = Instant::now();
     let result = scan.join().unwrap();
     assert!(result.is_err(), "cancelled scan must fail, got {result:?}");
+    // The scan never visited a child, so only the token itself can stop it.
+    assert!(cancelled_at.elapsed() < Duration::from_secs(5));
     assert_eq!(engine.explorer_io.counts(), (0, 0));
     let _ = fs::remove_dir_all(&root);
+}
+
+/// EXP-65: opens `count` folders of the hung source, one view each.
+fn open_slow(
+    engine: &Arc<OmniViewEngine>,
+    first_request: u64,
+    count: u64,
+) -> Vec<std::thread::JoinHandle<Result<ExplorerSnapshotMeta, AppError>>> {
+    (0..count)
+        .map(|n| {
+            let engine = Arc::clone(engine);
+            std::thread::spawn(move || {
+                let view = format!("slow-{}", first_request + n);
+                engine.explorer_snapshot_open_args(open_args(
+                    "slowdir://disk/",
+                    &view,
+                    first_request + n,
+                    None,
+                ))
+            })
+        })
+        .collect()
+}
+
+fn wait_until(what: &str, ready: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !ready() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn exp65_hung_remote_scans_leave_a_slot_and_the_queue_to_local_folders() {
+    let root = std::env::temp_dir().join(format!("omniview_exp65_{}", Uuid::new_v4()));
+    let local = root.join("local");
+    fs::create_dir_all(&local).unwrap();
+    fs::write(local.join("a.txt"), b"x").unwrap();
+    let slow = Arc::new(SlowDir::default());
+    let engine = Arc::new(make_engine(&root, Some(Arc::clone(&slow))));
+    let local_uri = uri_from_local_path(&local).unwrap();
+    let open_local = |request: u64| {
+        engine.explorer_snapshot_open_args(open_args(local_uri.as_str(), "local", request, None))
+    };
+
+    // One runs, four wait; the sixth is refused at once.
+    let mut scans = open_slow(&engine, 9500, 5);
+    wait_until("the remote queue to fill", || {
+        engine.explorer_io.counts() == (1, 4)
+    });
+    assert_eq!(slow.scans.load(Ordering::SeqCst), 1);
+    let refused = open_slow(&engine, 9510, 1).pop().unwrap().join().unwrap();
+    assert!(refused.is_err());
+    let started = Instant::now();
+    for request in 9600..9604 {
+        assert_eq!(open_local(request).unwrap().total_known, 1);
+    }
+    assert!(started.elapsed() < Duration::from_secs(5));
+
+    // Leaving a waiting folder frees its place without disturbing the rest.
+    engine.request_cancel(9504);
+    assert!(scans.pop().unwrap().join().unwrap().is_err());
+    wait_until("the cancelled wait to end", || {
+        engine.explorer_io.counts() == (1, 3)
+    });
+
+    // Once the share answers, the others proceed one after another.
+    slow.release.store(true, Ordering::SeqCst);
+    for scan in scans {
+        assert!(scan.join().unwrap().is_ok());
+    }
+    assert_eq!(engine.explorer_io.counts(), (0, 0));
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn exp65_a_share_that_hangs_on_stat_is_bounded_too() {
+    let root = std::env::temp_dir().join(format!("omniview_exp65_stat_{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).unwrap();
+    let slow = Arc::new(SlowDir::default());
+    slow.hang_stat.store(true, Ordering::SeqCst);
+    slow.release.store(true, Ordering::SeqCst);
+    let engine = Arc::new(make_engine(&root, Some(Arc::clone(&slow))));
+
+    let scans = open_slow(&engine, 9700, 3);
+    wait_until("one probe and two waiters", || {
+        engine.explorer_io.counts() == (1, 2)
+    });
+    assert_eq!(slow.stats.load(Ordering::SeqCst), 1);
+    slow.hang_stat.store(false, Ordering::SeqCst);
+    for scan in scans {
+        assert!(scan.join().unwrap().is_ok());
+    }
+    assert_eq!(engine.explorer_io.counts(), (0, 0));
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn exp65_a_request_cancelled_before_its_turn_takes_no_slot() {
+    let gate = ExplorerIoGate::with_capacity(2, 4);
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    for remote in [false, true] {
+        assert!(ExplorerIoGate::acquire(&gate, remote, &cancel).is_err());
+    }
+    assert_eq!(gate.counts(), (0, 0));
 }
 
 /// Synthetic huge directory (EXP-03): enumerates in reverse name order so
@@ -467,6 +591,7 @@ fn exp42_late_open_cannot_replace_a_newer_view() {
     let slow = Arc::new(SlowDir {
         entered: AtomicBool::new(false),
         release: AtomicBool::new(false),
+        ..Default::default()
     });
     let engine = Arc::new(make_engine(&root, Some(slow.clone())));
     let worker = engine.clone();
@@ -513,6 +638,7 @@ fn exp42_close_during_continue_does_not_resurrect_snapshot() {
     let slow = Arc::new(SlowDir {
         entered: AtomicBool::new(false),
         release: AtomicBool::new(true),
+        ..Default::default()
     });
     let engine = Arc::new(make_engine(&root, Some(slow.clone())));
     let meta = engine
@@ -1661,6 +1787,7 @@ fn exp18_hung_search_occupies_only_search_bulkhead() {
     let slow = Arc::new(SlowDir {
         entered: AtomicBool::new(false),
         release: AtomicBool::new(false),
+        ..Default::default()
     });
     let engine = Arc::new(make_engine(&root, Some(Arc::clone(&slow))));
     let started = engine

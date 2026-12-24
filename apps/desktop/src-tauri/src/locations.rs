@@ -259,6 +259,7 @@ mod win {
     }
 
     pub(super) const DRIVE_FIXED: u32 = 3;
+    pub(super) const DRIVE_REMOTE: u32 = 4;
     pub(super) const DRIVE_RAMDISK: u32 = 6;
 
     pub(super) fn drive_type(root: &str) -> u32 {
@@ -364,21 +365,46 @@ pub(crate) fn known_locations() -> Vec<KnownLocation> {
 pub(crate) fn is_on_fixed_drive(path: &std::path::Path) -> bool {
     #[cfg(windows)]
     {
-        use std::path::{Component, Prefix};
-        let Some(Component::Prefix(prefix)) = path.components().next() else {
-            return false;
-        };
-        match prefix.kind() {
-            Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
-                win::drive_type(&format!("{}:\\", char::from(letter))) == win::DRIVE_FIXED
-            }
-            _ => false,
-        }
+        drive_type_of(path) == Some(win::DRIVE_FIXED)
     }
     #[cfg(not(windows))]
     {
         let _ = path;
         false
+    }
+}
+
+/// Whether `path` is a network share or a mapped network drive (EXP-65).
+/// Windows answers from its own drive table; the server is not contacted.
+pub(crate) fn is_on_network(path: &std::path::Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        matches!(
+            path.components().next(),
+            Some(Component::Prefix(prefix))
+                if matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..))
+        ) || drive_type_of(path) == Some(win::DRIVE_REMOTE)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+/// Type of the lettered drive `path` starts with.
+#[cfg(windows)]
+fn drive_type_of(path: &std::path::Path) -> Option<u32> {
+    use std::path::{Component, Prefix};
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return None;
+    };
+    match prefix.kind() {
+        Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
+            Some(win::drive_type(&format!("{}:\\", char::from(letter))))
+        }
+        _ => None,
     }
 }
 
@@ -459,6 +485,27 @@ mod tests {
         assert_eq!(windows_drive_letters(0), Vec::<char>::new());
         assert_eq!(windows_drive_letters(0b101), vec!['A', 'C']);
         assert_eq!(windows_drive_letters(1 << 25), vec!['Z']);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn network_locations_are_told_apart_without_contacting_them() {
+        use omniview_core::ResourceUri;
+        use omniview_vfs::uri_to_local_path;
+        let started = std::time::Instant::now();
+        // `.invalid` never resolves, so any lookup would show up as a delay.
+        for raw in [
+            "file://server.invalid/share/",
+            "file://server.invalid/share/a/b.txt",
+        ] {
+            let path = uri_to_local_path(&ResourceUri::parse(raw).unwrap()).unwrap();
+            assert!(is_on_network(&path), "{raw}");
+            assert!(!is_on_fixed_drive(&path), "{raw}");
+        }
+        assert!(started.elapsed() < std::time::Duration::from_millis(500));
+        let system = std::env::var("SystemRoot").unwrap();
+        assert!(!is_on_network(std::path::Path::new(&system)));
+        assert!(is_on_fixed_drive(std::path::Path::new(&system)));
     }
 
     #[test]

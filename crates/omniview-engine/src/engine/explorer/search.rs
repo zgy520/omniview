@@ -121,8 +121,8 @@ impl OmniViewEngine {
                 .unwrap_or_default();
             (job, token)
         };
-        let _permit =
-            ExplorerIoGate::acquire(&self.explorer_search_io, &cancel).inspect_err(|_| {
+        let _permit = ExplorerIoGate::acquire(&self.explorer_search_io, false, &cancel)
+            .inspect_err(|_| {
                 let mut state = self.explorer.lock().unwrap_or_else(|p| p.into_inner());
                 state.search_cancels.remove(&args.search_id);
                 state.cancelled_searches.remove(&args.search_id);

@@ -91,6 +91,12 @@ pub trait PlatformHost: Send + Sync {
         Vec::new()
     }
 
+    /// Whether `uri` is served over a network, where a lost connection can stall
+    /// a read for a long time (EXP-65). Must answer without touching the location.
+    fn is_remote_location(&self, _uri: &ResourceUri) -> bool {
+        false
+    }
+
     /// Monotonic generation bumped when volumes are added/removed
     /// (EXP-06a authorization signal; Windows `WM_DEVICECHANGE`).
     /// Hosts without a signal return 0 and callers revalidate on

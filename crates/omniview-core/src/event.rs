@@ -7,6 +7,7 @@ use std::sync::{Arc, Weak};
 
 struct CancelInner {
     cancelled: AtomicBool,
+    parent: Option<CancelToken>,
     on_drop: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
@@ -56,6 +57,16 @@ impl CancelToken {
     pub fn new() -> Self {
         Self(Arc::new(CancelInner {
             cancelled: AtomicBool::new(false),
+            parent: None,
+            on_drop: None,
+        }))
+    }
+
+    /// Cancelled together with `self`; cancelling the child alone leaves `self` running.
+    pub fn child(&self) -> Self {
+        Self(Arc::new(CancelInner {
+            cancelled: AtomicBool::new(false),
+            parent: Some(self.clone()),
             on_drop: None,
         }))
     }
@@ -68,6 +79,7 @@ impl CancelToken {
     {
         let inner = Arc::new(CancelInner {
             cancelled: AtomicBool::new(false),
+            parent: None,
             on_drop: Some(Box::new(on_drop)),
         });
         let handle = CancelHandle(Arc::downgrade(&inner));
@@ -80,6 +92,7 @@ impl CancelToken {
 
     pub fn is_cancelled(&self) -> bool {
         self.0.cancelled.load(Ordering::Relaxed)
+            || self.0.parent.as_ref().is_some_and(Self::is_cancelled)
     }
 }
 
@@ -168,5 +181,16 @@ mod tests {
         assert!(!worker_copy.is_cancelled());
         token.cancel();
         assert!(worker_copy.is_cancelled());
+    }
+
+    #[test]
+    fn child_token_follows_its_parent_but_not_the_reverse() {
+        let request = CancelToken::new();
+        let (own_limit, other) = (request.child(), request.child());
+        own_limit.cancel();
+        assert!(own_limit.is_cancelled());
+        assert!(!request.is_cancelled() && !other.is_cancelled());
+        request.cancel();
+        assert!(other.is_cancelled());
     }
 }

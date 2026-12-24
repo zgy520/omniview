@@ -29,22 +29,30 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-/// Bounded admission gate for directory I/O (the bulkhead).
+/// Bounded admission gate for directory I/O (the bulkhead). A location that may
+/// stall never takes the last slot, and it waits in a queue of its own (EXP-65).
 pub(super) struct ExplorerIoGate {
-    state: Mutex<(usize, usize)>, // (running, waiting)
+    state: Mutex<[ExplorerIoLane; 2]>, // [local, remote]
     cvar: Condvar,
     capacity: usize,
     queue: usize,
 }
 
+#[derive(Default)]
+struct ExplorerIoLane {
+    running: usize,
+    waiting: usize,
+}
+
 pub(super) struct ExplorerIoPermit {
     gate: Arc<ExplorerIoGate>,
+    remote: bool,
 }
 
 impl Drop for ExplorerIoPermit {
     fn drop(&mut self) {
         let mut state = self.gate.state.lock().unwrap_or_else(|p| p.into_inner());
-        state.0 = state.0.saturating_sub(1);
+        state[usize::from(self.remote)].running -= 1;
         self.gate.cvar.notify_all();
     }
 }
@@ -56,51 +64,60 @@ impl ExplorerIoGate {
 
     pub(super) fn with_capacity(capacity: usize, queue: usize) -> Arc<Self> {
         Arc::new(Self {
-            state: Mutex::new((0, 0)),
+            state: Mutex::default(),
             cvar: Condvar::new(),
             capacity,
             queue,
         })
     }
 
+    fn has_room(&self, state: &[ExplorerIoLane; 2], remote: bool) -> bool {
+        state[0].running + state[1].running < self.capacity
+            && (!remote || state[1].running < self.capacity.saturating_sub(1).max(1))
+    }
+
     pub(super) fn acquire(
         gate: &Arc<Self>,
+        remote: bool,
         cancel: &CancelToken,
     ) -> Result<ExplorerIoPermit, AppError> {
+        let lane = usize::from(remote);
         let mut state = gate.state.lock().unwrap_or_else(|p| p.into_inner());
-        if state.0 < gate.capacity {
-            state.0 += 1;
-            return Ok(ExplorerIoPermit {
-                gate: Arc::clone(gate),
-            });
-        }
-        if state.1 >= gate.queue {
+        if !gate.has_room(&state, remote) && state[lane].waiting >= gate.queue {
             return Err(AppError::internal("explorer_io_busy"));
         }
-        state.1 += 1;
-        loop {
+        state[lane].waiting += 1;
+        let admitted = loop {
             if cancel.is_cancelled() {
-                state.1 -= 1;
-                return Err(AppError::internal("directory scan cancelled"));
+                break false;
             }
-            let (next, _) = gate
+            if gate.has_room(&state, remote) {
+                break true;
+            }
+            state = gate
                 .cvar
                 .wait_timeout(state, Duration::from_millis(10))
-                .unwrap_or_else(|p| p.into_inner());
-            state = next;
-            if state.0 < gate.capacity {
-                state.1 -= 1;
-                state.0 += 1;
-                return Ok(ExplorerIoPermit {
-                    gate: Arc::clone(gate),
-                });
-            }
+                .unwrap_or_else(|p| p.into_inner())
+                .0;
+        };
+        state[lane].waiting -= 1;
+        if !admitted {
+            return Err(AppError::internal("directory scan cancelled"));
         }
+        state[lane].running += 1;
+        Ok(ExplorerIoPermit {
+            gate: Arc::clone(gate),
+            remote,
+        })
     }
 
     #[cfg(test)]
     pub(super) fn counts(&self) -> (usize, usize) {
-        *self.state.lock().unwrap_or_else(|p| p.into_inner())
+        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        (
+            state[0].running + state[1].running,
+            state[0].waiting + state[1].waiting,
+        )
     }
 }
 

@@ -2,7 +2,7 @@ use omniview_core::{
     new_device_id, AppError, EngineEvent, EventSink, FormFactor, ObjectIdentity, PlatformHost,
     PlatformKind, PluginPolicy, ResourceUri, TextCollator, VfsProvider,
 };
-use omniview_vfs::{local_fs::win_file_object_identity, uri_from_local_path};
+use omniview_vfs::{local_fs::win_file_object_identity, uri_from_local_path, uri_to_local_path};
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
@@ -178,6 +178,10 @@ impl PlatformHost for WindowsDesktopHost {
 
     fn volumes(&self) -> Vec<omniview_core::VolumeInfo> {
         crate::locations::volumes()
+    }
+
+    fn is_remote_location(&self, uri: &ResourceUri) -> bool {
+        uri_to_local_path(uri).is_ok_and(|path| crate::locations::is_on_network(&path))
     }
 
     fn volume_change_generation(&self) -> u64 {

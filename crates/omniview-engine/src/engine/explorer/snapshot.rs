@@ -60,6 +60,16 @@ struct QueryView {
     show_hidden: bool,
 }
 
+/// What one pass over a directory found.
+struct DirectoryListing {
+    items: Vec<ExplorerItem>,
+    status: ExplorerSnapshotStatus,
+    examined: u64,
+    skipped: u64,
+    bytes_estimate: u64,
+    baseline: Option<DirectoryBaseline>,
+}
+
 #[derive(Clone)]
 enum DirectoryBaseline {
     Directory(ResourceUri, Option<i64>),
@@ -336,14 +346,18 @@ impl OmniViewEngine {
         Ok((arc, seq))
     }
 
+    /// Reads one directory. All of its I/O happens inside one bulkhead slot.
     fn scan_snapshot(
         &self,
         dir_uri: &ResourceUri,
         max_examined: usize,
         cancel: &CancelToken,
         folders_only: bool,
-    ) -> Result<(Vec<ExplorerItem>, ExplorerSnapshotStatus, u64, u64, u64), AppError> {
-        let _permit = ExplorerIoGate::acquire(&self.explorer_io, cancel)?;
+    ) -> Result<DirectoryListing, AppError> {
+        let remote = self.host.is_remote_location(dir_uri);
+        let _permit = ExplorerIoGate::acquire(&self.explorer_io, remote, cancel)?;
+        // The probe can stall just like the scan, so it needs the slot as well.
+        let baseline = self.directory_baseline(dir_uri);
         if dir_uri.as_str() == VOLUMES_URI {
             let mut items = self.volume_items();
             if cancel.is_cancelled() {
@@ -357,11 +371,18 @@ impl OmniViewEngine {
             };
             let count = items.len() as u64;
             let bytes = items.iter().map(item_bytes).sum();
-            return Ok((items, status, count, 0, bytes));
+            return Ok(DirectoryListing {
+                items,
+                status,
+                examined: count,
+                skipped: 0,
+                bytes_estimate: bytes,
+                baseline,
+            });
         }
         // Child token triggers immediate stop of `vfs.scan_dir` when the
         // per-directory byte budget is exceeded, without cancelling caller.
-        let scan_cancel = CancelToken::new();
+        let scan_cancel = cancel.child();
         let mut items: Vec<ExplorerItem> = Vec::new();
         let mut bytes: u64 = 0;
         let mut over_budget = false;
@@ -370,11 +391,7 @@ impl OmniViewEngine {
             .vfs
             .scan_dir(dir_uri, max_examined, &scan_cancel, &mut |child| {
                 examined_seen += 1;
-                if cancel.is_cancelled() {
-                    scan_cancel.cancel();
-                    return;
-                }
-                if over_budget {
+                if over_budget || cancel.is_cancelled() {
                     return;
                 }
                 if folders_only && child.kind != ResourceKind::Directory {
@@ -413,13 +430,14 @@ impl OmniViewEngine {
         } else {
             ExplorerSnapshotStatus::Complete
         };
-        Ok((
+        Ok(DirectoryListing {
             items,
             status,
-            outcome_examined,
-            outcome_skipped,
+            examined: outcome_examined,
+            skipped: outcome_skipped,
             bytes_estimate,
-        ))
+            baseline,
+        })
     }
 
     /// Builds a snapshot in a single pass with the target sort & filter.
@@ -543,7 +561,6 @@ impl OmniViewEngine {
             ticket
         };
         // Neither directory I/O nor collation holds the registry lock.
-        let baseline = self.directory_baseline(&dir_uri);
         let built = self
             .scan_snapshot(
                 &dir_uri,
@@ -551,20 +568,20 @@ impl OmniViewEngine {
                 &cancel,
                 args.folders_only.unwrap_or(false),
             )
-            .map(|(items, status, examined, skipped, bytes_estimate)| {
+            .map(|listing| {
                 self.build_snapshot(
                     dir_uri,
                     args.view_id.clone(),
                     args.generation,
                     locale,
-                    items,
-                    status,
-                    examined,
-                    skipped,
+                    listing.items,
+                    listing.status,
+                    listing.examined,
+                    listing.skipped,
                     max_examined,
-                    bytes_estimate,
+                    listing.bytes_estimate,
                     0,
-                    baseline,
+                    listing.baseline,
                     args.sort_key.unwrap_or_default(),
                     args.sort_desc.unwrap_or(false),
                     args.filter_query.unwrap_or_default(),
@@ -810,22 +827,20 @@ impl OmniViewEngine {
             .unwrap_or_else(|| previous_max.saturating_mul(4))
             .clamp(previous_max + 1, EXPLORER_MAX_EXAMINED);
         let cancel = TaskCancelRegistry::register(&self.tasks, args.request_id);
-        let baseline = self.directory_baseline(&dir_uri);
-        let (items, status, examined, skipped, bytes_estimate) =
-            self.scan_snapshot(&dir_uri, max_examined, &cancel, false)?;
+        let listing = self.scan_snapshot(&dir_uri, max_examined, &cancel, false)?;
         let snapshot = self.build_snapshot(
             dir_uri,
             view_id,
             generation,
             locale,
-            items,
-            status,
-            examined,
-            skipped,
+            listing.items,
+            listing.status,
+            listing.examined,
+            listing.skipped,
             max_examined,
-            bytes_estimate,
+            listing.bytes_estimate,
             0,
-            baseline,
+            listing.baseline,
             prev_sort,
             prev_desc,
             prev_query,

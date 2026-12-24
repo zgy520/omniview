@@ -241,7 +241,7 @@ impl OmniViewEngine {
             .providers
             .get_by_kind("image")
             .ok_or_else(AppError::unsupported_format)?;
-        let _permit = ExplorerIoGate::acquire(&self.explorer_thumb_io, &cancel)?;
+        let _permit = ExplorerIoGate::acquire(&self.explorer_thumb_io, false, &cancel)?;
         if cancel.is_cancelled() {
             return Err(AppError::unsupported_format());
         }
