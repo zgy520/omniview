@@ -859,15 +859,15 @@ DTO 已按 [ADR-005](adr/005-rust-owned-ipc-contracts.md) 从 Rust 生成客户�
   PRAGMA synchronous = NORMAL;
   PRAGMA busy_timeout = 5000;
   ```
-- 迁移文件存放于 `crates/omniview-storage/migrations/VNNN__<name>.sql`（三位顺序编号），并在 `db.rs` 的 `MIGRATIONS` 数组与 `LATEST_SCHEMA_VERSION` 中登记；现有 `V001__init`、`V002__reading_view_state`、`V003__identity_hardening`、`V004__reading_order`、`V005__bookmark_carry`。
+- 迁移文件存放于 `crates/omniview-storage/migrations/VNNN__<name>.sql`（三位顺序编号），并在 `db.rs` 的 `MIGRATIONS` 数组与 `LATEST_SCHEMA_VERSION` 中登记；现有 `V001__init`、`V002__reading_view_state`、`V003__identity_hardening`、`V004__reading_order`、`V005__bookmark_carry`、`V006__bookmark_review_basis`。
 - 迁移器以 `schema_migrations` 中的 `MAX(version)` 判断进度，所有待执行迁移在同一个 `IMMEDIATE` 事务内执行；升级已有数据库前先做完整性检查并 `VACUUM INTO` 备份；遇到比当前构建更新的库版本拒绝打开。
 - **只增不改**：已发布的迁移文件**严禁修改或复用编号**。迁移器只执行编号大于库内 `MAX(version)` 的文件，也不校验已执行文件的内容，改写旧文件不会作用于已升级的用户库，只会让新装与升级用户的表结构分叉。新表或新列一律新增下一个编号的迁移。CI 中 `tests/scripts/check_architecture.py` 校验迁移文件命名与连续编号、`MIGRATIONS` 逐一登记且版本号与文件名一致、`LATEST_SCHEMA_VERSION` 等于最新编号；已执行文件的内容是否被改动目前不做校验。
 
-### 4.2 Phase 1 核心表结构（V001～V005 合并后的当前结构，已面向跨端同步解耦）
+### 4.2 Phase 1 核心表结构（V001～V006 合并后的当前结构，已面向跨端同步解耦）
 
 V004 的 `reading_epochs` 为设备本地分配器。普通写入与哈希归并在事务内解析存活身份，按同设备 `(write_epoch, action_seq)` 字典序整行取胜；旧值不覆盖、同序同值幂等、同序异值报冲突。未分配的代次不能提交。时间戳不参与新进度仲裁。存量行保留为 `(0,0)`，不推断用户动作或清库。
 
-V005 支持内容变化后沿用书签（ADR-022）：地址解绑、换绑与沿用在同一事务内完成，旧身份的记录不动。沿用的阅读位置以 `(0,0)` 写入，归并时让位于该内容自己的位置；已有自己的书签或位置时，对应一类不沿用。旧内容已有全文哈希且恰为新内容的前缀时，视为末尾追加，取消旧长度以内字节书签的待核对标记：1 MiB 以内在打开事务中比对，更大的文件由后台全文哈希在同一次读取中比对，完成后发 `BookmarksChanged`。
+V005 支持内容变化后沿用书签（ADR-022）：地址解绑、换绑与沿用在同一事务内完成，旧身份的记录不动。沿用的阅读位置以 `(0,0)` 写入，归并时让位于该内容自己的位置；已有自己的书签或位置时，对应一类不沿用。实际前一版本（`review_basis_file_id`，非原始书签来源）已有全文哈希且恰为新内容的前缀时，视为末尾追加，取消旧长度以内字节书签的待核对标记；依据未知或不唯一时保留待核对：1 MiB 以内在打开事务中比对，更大的文件由后台全文哈希在同一次读取中比对，完成后发 `BookmarksChanged`。
 
 ```sql
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -935,7 +935,8 @@ CREATE TABLE IF NOT EXISTS bookmarks (
     deleted_at_hlc  TEXT,
     created_at      INTEGER NOT NULL,
     carried_from    TEXT,                      -- V005：沿用自哪枚原始书签，连续变化仍指向最初一枚
-    needs_review    INTEGER NOT NULL DEFAULT 0 -- V005：0 可信；1 待核对；2 仅因最近一次变化而待核对
+    needs_review    INTEGER NOT NULL DEFAULT 0, -- V005：0 可信；1 待核对；2 仅因最近一次变化而待核对
+    review_basis_file_id TEXT                 -- V006：待核对时为实际前一版本内容身份；可信时为已确认内容；未知为 NULL 且不得自动取消待核对
         CHECK (needs_review BETWEEN 0 AND 2)
 );
 CREATE INDEX IF NOT EXISTS idx_bookmarks_file_live ON bookmarks(file_id, deleted_at_hlc, created_at, id); -- V003

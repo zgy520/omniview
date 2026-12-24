@@ -1577,7 +1577,8 @@ impl StoragePort for StorageRepo {
                 validate_id(id, "invalid_bookmark_id")?;
                 let live = tx
                     .execute(
-                        "UPDATE bookmarks SET hlc_ts=?3, needs_review=0
+                        "UPDATE bookmarks SET hlc_ts=?3, needs_review=0,
+                             review_basis_file_id=?1
                          WHERE file_id=?1 AND id=?2 AND deleted_at_hlc IS NULL",
                         params![file_id, id, hlc_ts],
                     )
@@ -1871,6 +1872,8 @@ fn carry_to_new_content(
             tx.execute(
                 "UPDATE bookmarks
                  SET file_id = ?2, hlc_ts = ?3,
+                     review_basis_file_id = CASE needs_review WHEN 0 THEN ?1
+                                                 ELSE review_basis_file_id END,
                      needs_review = CASE needs_review WHEN 0 THEN 2 ELSE 1 END
                  WHERE file_id = ?1 AND deleted_at_hlc IS NULL AND carried_from IS NOT NULL
                    AND NOT EXISTS (
@@ -1905,8 +1908,10 @@ fn carry_to_new_content(
         for (source, original, review) in sources {
             tx.execute(
                 "INSERT INTO bookmarks (id, file_id, device_id, title, anchor_json, hlc_ts,
-                                        deleted_at_hlc, created_at, carried_from, needs_review)
-                 SELECT ?1, ?2, device_id, title, anchor_json, ?3, NULL, created_at, ?4, ?5
+                                        deleted_at_hlc, created_at, carried_from, needs_review,
+                                        review_basis_file_id)
+                 SELECT ?1, ?2, device_id, title, anchor_json, ?3, NULL, created_at, ?4, ?5,
+                        CASE needs_review WHEN 0 THEN file_id ELSE review_basis_file_id END
                  FROM bookmarks WHERE id = ?6;",
                 params![
                     Uuid::now_v7().to_string(),
@@ -1937,27 +1942,38 @@ fn carry_to_new_content(
 }
 
 /// Re-derives the append proof for a provisional identity from its carried
-/// bookmarks still flagged by that very change (needs_review = 2): the
-/// original bookmark's content is the replaced content. Only a shorter,
-/// fully hashed predecessor can be proven an unchanged prefix.
+/// bookmarks still flagged by that very change (needs_review = 2). The proof
+/// binds to review_basis_file_id — the actual previous content version —
+/// never to carried_from, which still points at the original bookmark
+/// after intermediate versions were manually confirmed (A -> B -> C).
+/// Unknown or ambiguous bases yield no proof: the bookmarks stay flagged.
 fn pending_append_proof(
     tx: &rusqlite::Transaction<'_>,
     file_id: &str,
     current_size: u64,
 ) -> Result<Option<ReplacedContent>, AppError> {
+    let bases: Vec<Option<String>> = {
+        let mut stmt = tx
+            .prepare(
+                "SELECT DISTINCT review_basis_file_id FROM bookmarks
+                 WHERE file_id = ?1 AND needs_review = 2 AND deleted_at_hlc IS NULL;",
+            )
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map(params![file_id], |row| row.get::<_, Option<String>>(0))
+            .map_err(db_err)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(db_err)?
+    };
+    let basis = match bases.as_slice() {
+        [Some(basis)] if basis != file_id => basis.clone(),
+        _ => return Ok(None),
+    };
     let row: Option<(i64, String)> = tx
         .query_row(
-            "SELECT old.file_size, old.blake3_hash
-             FROM bookmarks carried
-             JOIN bookmarks original ON original.id = carried.carried_from
-             JOIN files old ON old.id = original.file_id
-             WHERE carried.file_id = ?1 AND carried.needs_review = 2
-               AND carried.deleted_at_hlc IS NULL
-               AND old.file_size IS NOT NULL AND old.file_size < ?2
-               AND old.blake3_hash IS NOT NULL
-             ORDER BY old.file_size DESC
-             LIMIT 1;",
-            params![file_id, current_size as i64],
+            "SELECT file_size, blake3_hash FROM files
+             WHERE id = ?1 AND file_size IS NOT NULL AND file_size < ?2
+               AND blake3_hash IS NOT NULL;",
+            params![basis, current_size as i64],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()
@@ -1980,7 +1996,7 @@ fn accept_appended(
     hlc_ts: &str,
 ) -> Result<(), AppError> {
     tx.execute(
-        "UPDATE bookmarks SET needs_review = 0, hlc_ts = ?3
+        "UPDATE bookmarks SET needs_review = 0, review_basis_file_id = ?1, hlc_ts = ?3
          WHERE file_id = ?1 AND needs_review = 2 AND deleted_at_hlc IS NULL
            AND json_extract(anchor_json, '$.kind') = 'text_byte_range'
            AND json_extract(anchor_json, '$.end_byte') <= ?2;",
@@ -3482,7 +3498,7 @@ mod tests {
             })
             .unwrap()
         };
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
         drop(repo);
         // A pre-migration backup was taken.
         let backups: Vec<_> = fs::read_dir(&dir)
@@ -3543,7 +3559,7 @@ mod tests {
             )
             .unwrap();
             conn.execute(
-                "INSERT INTO bookmarks VALUES ('bm1', 'kept-bm', 'dev-win', 'T', '{\"kind\":\"text_byte_range\",\"start_byte\":0,\"end_byte\":1,\"line_hint\":1}', 'h', NULL, ?1, NULL, 0);",
+                "INSERT INTO bookmarks VALUES ('bm1', 'kept-bm', 'dev-win', 'T', '{\"kind\":\"text_byte_range\",\"start_byte\":0,\"end_byte\":1,\"line_hint\":1}', 'h', NULL, ?1, NULL, 0, NULL);",
                 params![old],
             )
             .unwrap();
@@ -4075,6 +4091,116 @@ mod tests {
 
         // Shorter content cannot continue the old one.
         assert_eq!(open("e3", 90).replaced, None);
+    }
+
+    #[test]
+    fn append_proof_binds_to_actual_previous_version_across_manual_confirm() {
+        // LOG-48 A -> B -> C: confirmed on B, so C's proof must be B's hash,
+        // never A's (carried_from still points at the original bookmark).
+        // C's prefix matches A but not B; using A would wrongly clear review.
+        let a = Address::new();
+        let port: &dyn StoragePort = &a.repo;
+        let open = |edges: &str, size| {
+            port.upsert_opened_file(
+                "dev-win",
+                true,
+                &a.uri,
+                edges,
+                None,
+                &|_| None,
+                Some(size),
+                "log",
+                "live.log",
+                "h",
+            )
+            .unwrap()
+        };
+        let settle = |file: &str, edges: &str, content: &str, appended| {
+            port.reconcile_opened_file_hash(
+                "dev-win", true, &a.uri, file, edges, None, "log", "live.log", content, appended,
+                "h",
+            )
+            .unwrap()
+            .0
+        };
+        let v_a = open("e-a", 100);
+        settle(&v_a.file_id, "e-a", "one", None);
+        a.mark(&v_a.file_id, 1, "m");
+
+        let v_b = open("e-b", 120);
+        assert_eq!(
+            v_b.replaced,
+            Some(ReplacedContent {
+                size_bytes: 100,
+                blake3_hex: "one".into()
+            })
+        );
+        settle(&v_b.file_id, "e-b", "two", None);
+        assert_eq!(a.marks(&v_b.file_id), [("m".into(), true)]);
+        let carried = a.repo.list_bookmarks(&v_b.file_id).unwrap()[0].clone();
+        a.intent(&v_b.file_id, BookmarkIntent::Confirm { id: carried.id });
+        assert_eq!(a.marks(&v_b.file_id), [("m".into(), false)]);
+
+        let v_c = open("e-c", 150);
+        let proof_b = ReplacedContent {
+            size_bytes: 120,
+            blake3_hex: "two".into(),
+        };
+        assert_eq!(v_c.replaced, Some(proof_b.clone()));
+        // Double-open before C's background hash lands: still B, not A.
+        let reopened = open("e-c", 150);
+        assert_eq!(reopened.file_id, v_c.file_id);
+        assert_eq!(reopened.replaced, Some(proof_b));
+        // Prefix matches A only, so no append proof against B: stays flagged.
+        settle(&v_c.file_id, "e-c", "three", None);
+        assert_eq!(a.marks(&v_c.file_id), [("m".into(), true)]);
+    }
+
+    #[test]
+    fn unknown_review_basis_yields_no_append_proof() {
+        // Rows flagged before V006 have no recorded predecessor; reopening
+        // must not guess one from carried_from.
+        let a = Address::new();
+        let port: &dyn StoragePort = &a.repo;
+        let open = |edges: &str, size| {
+            port.upsert_opened_file(
+                "dev-win",
+                true,
+                &a.uri,
+                edges,
+                None,
+                &|_| None,
+                Some(size),
+                "log",
+                "live.log",
+                "h",
+            )
+            .unwrap()
+        };
+        let v1 = open("e1", 100);
+        port.reconcile_opened_file_hash(
+            "dev-win",
+            true,
+            &a.uri,
+            &v1.file_id,
+            "e1",
+            None,
+            "log",
+            "live.log",
+            "one",
+            None,
+            "h",
+        )
+        .unwrap();
+        a.mark(&v1.file_id, 1, "m");
+        let v2 = open("e2", 150);
+        assert!(v2.replaced.is_some());
+        a.repo
+            .lock_writer()
+            .execute("UPDATE bookmarks SET review_basis_file_id = NULL", [])
+            .unwrap();
+        assert_eq!(open("e2", 150).replaced, None);
+        assert_eq!(a.marks(&v2.file_id), [("m".into(), true)]);
     }
 
     #[test]

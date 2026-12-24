@@ -10,11 +10,13 @@ const V003_IDENTITY_HARDENING_SQL: &str =
     include_str!("../migrations/V003__identity_hardening.sql");
 const V004_READING_ORDER_SQL: &str = include_str!("../migrations/V004__reading_order.sql");
 const V005_BOOKMARK_CARRY_SQL: &str = include_str!("../migrations/V005__bookmark_carry.sql");
+const V006_BOOKMARK_REVIEW_BASIS_SQL: &str =
+    include_str!("../migrations/V006__bookmark_review_basis.sql");
 
 /// Highest schema version this build understands. A database stamped with a
 /// newer version is refused rather than silently opened (and possibly
 /// corrupted) by older code.
-pub const LATEST_SCHEMA_VERSION: i64 = 5;
+pub const LATEST_SCHEMA_VERSION: i64 = 6;
 
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, V001_INIT_SQL),
@@ -22,6 +24,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (3, V003_IDENTITY_HARDENING_SQL),
     (4, V004_READING_ORDER_SQL),
     (5, V005_BOOKMARK_CARRY_SQL),
+    (6, V006_BOOKMARK_REVIEW_BASIS_SQL),
 ];
 
 /// Opens the primary read-write SQLite connection, enforces mandatory PRAGMAs, and applies forward-only migrations.
