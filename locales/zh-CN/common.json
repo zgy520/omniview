@@ -679,6 +679,7 @@
     "search_results_title": "搜索结果列表",
     "search_results_scanning": "正在扫描...",
     "results_stale": "上一轮结果",
+    "filter_recovered_after_rotation": "文件已轮转，已按新文件重新筛选。",
     "filter_only_hint": "级别与时间过滤仅在过滤模式生效",
     "filter_count_title": "命中行数（附带堆栈行单独计数）",
     "search_count_title": "命中次数",

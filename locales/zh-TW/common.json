@@ -679,6 +679,7 @@
     "search_results_title": "搜尋結果列表",
     "search_results_scanning": "掃描中...",
     "results_stale": "上一輪結果",
+    "filter_recovered_after_rotation": "檔案已輪轉，已按新檔案重新篩選。",
     "filter_only_hint": "級別與時間過濾僅在過濾模式生效",
     "filter_count_title": "符合行數（附帶堆疊行單獨計數）",
     "search_count_title": "符合次數",

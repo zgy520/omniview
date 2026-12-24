@@ -22,6 +22,7 @@ export interface TextSearchFilterBarProps {
   selectedTimeRange: { startMs: number; endMs: number } | null;
   filterSummary: TextFilterSummary | null;
   searchError: string | null;
+  searchNotice?: string | null;
   totalLines: number;
   formattedLineCount: string;
   indexingIncomplete?: boolean;
@@ -99,6 +100,7 @@ export function TextSearchFilterBar({
   selectedTimeRange,
   filterSummary,
   searchError,
+  searchNotice = null,
   totalLines,
   formattedLineCount,
   indexingIncomplete = false,
@@ -478,6 +480,9 @@ export function TextSearchFilterBar({
                 {t('text_viewer.filter_indexing_partial')}
               </span>
             ) : null}
+            {searchNotice && (
+              <span data-testid="filter-recovery-notice" className="ms-1 text-[var(--ov-log-warn)]">{searchNotice}</span>
+            )}
             {!resultsStale && filterSummary?.truncated && (
               <span data-testid="filter-truncated-badge" className="ms-1 text-[var(--ov-log-warn)]">
                 {t('text_viewer.filter_truncated')}

@@ -75,6 +75,9 @@ export interface RunSearchOrFilterOptions {
    * branch re-applies them instead of invalidating, so returning from a
    * trace / log window / bookmark jump keeps the expanded scene. */
   restoredContexts?: ExpandedContexts;
+  /** LOG-49 internal: bounded re-apply after rotation invalidated coordinates. */
+  recoveryAttempt?: number;
+  recoveredAfterRotation?: boolean;
 }
 
 // Context is a view-local, bounded read cache, never a filter result.
@@ -267,6 +270,7 @@ export function useTextSearchFilter({
   const [selectedLevels, setSelectedLevels] = useState<string[]>([]);
   const [includeStackTraces, setIncludeStackTraces] = useState<boolean>(true);
   const [searchError, setSearchError] = useState<string | null>(null);
+  const [searchNotice, setSearchNotice] = useState<string | null>(null);
   const [searchHits, setSearchHits] = useState<AnchorCoordinate[]>([]);
   const [activeHitIdx, setActiveHitIdx] = useState<number>(0);
   const [searchScanning, setSearchScanning] = useState<boolean>(false);
@@ -294,6 +298,7 @@ export function useTextSearchFilter({
   // LOG-36: only the current applied filter may serve rows/status. The
   // previous snapshot remains visible (marked stale) while apply/viewport wait.
   const filterReadyRef = useRef(true);
+  const runSearchOrFilterRef = useRef<((opts: RunSearchOrFilterOptions) => Promise<void>) | null>(null);
   const [filterUpdating, setFilterUpdating] = useState(false);
   // LOG-15: snapshot of the conditions that produced the visible results.
   // While the inputs differ (debounce window), counts/highlights are stale
@@ -940,6 +945,7 @@ export function useTextSearchFilter({
         if (opts.mode === 'find') clearFilterViewState();
       }
       setSearchError(null);
+      if (!opts.recoveredAfterRotation) setSearchNotice(null);
       if (opts.mode === 'find') {
         // LOG-12: reserve the id before awaiting cancellation, mirroring the
         // filter branch. Previously a slower cancel acknowledgement let an
@@ -1062,13 +1068,32 @@ export function useTextSearchFilter({
       const nextFilterId = nextEngineRequestId();
       const applyContent = contentEpochRef.current;
       const applyRevision = contentRevisionRef.current;
+      let recoveryScheduled = false;
       const isApplyCurrent = () => {
         if (nextFilterId !== activeFilterIdRef.current) return false;
         // An append does not change the active filter's query ownership.
         // Rotation/truncation does; the old source coordinates are invalid.
         if (applyRevision === contentRevisionRef.current) return true;
-        setFilterUpdating(false);
-        setSearchError(t('text_viewer.results_stale'));
+        // LOG-49: drop the old coordinates but keep the filter intent —
+        // re-apply the same conditions against the new content (bounded),
+        // instead of leaving the unfiltered file under a stale marker.
+        if ((opts.recoveryAttempt ?? 0) < 3 && !recoveryScheduled) {
+          recoveryScheduled = true;
+          window.setTimeout(() => {
+            if (nextFilterId !== activeFilterIdRef.current) return;
+            void runSearchOrFilterRef.current?.({
+              ...opts,
+              anchorLine: 0,
+              initialFilterStartIndex: undefined,
+              restoredContexts: undefined,
+              recoveryAttempt: (opts.recoveryAttempt ?? 0) + 1,
+              recoveredAfterRotation: true,
+            });
+          }, 0);
+        } else {
+          setFilterUpdating(false);
+          setSearchError(t('text_viewer.results_stale'));
+        }
         return false;
       };
       activeFilterIdRef.current = nextFilterId;
@@ -1206,8 +1231,13 @@ export function useTextSearchFilter({
         setFilterStartIndex(targetFilterStart);
         needsScrollSyncRef.current = true;
         setFilterUpdating(false);
+        if (opts.recoveredAfterRotation) {
+          setSearchNotice(t('text_viewer.filter_recovered_after_rotation'));
+        }
       } catch (err) {
-        if (activeFilterIdRef.current === nextFilterId) {
+        if (activeFilterIdRef.current === nextFilterId && !isApplyCurrent()) {
+          // Rotation raced the apply; recovery is already scheduled.
+        } else if (activeFilterIdRef.current === nextFilterId) {
           setFilterUpdating(false);
           setSearchError(describeSearchError(err, Boolean(opts.trace)));
         }
@@ -1312,7 +1342,6 @@ export function useTextSearchFilter({
     });
   }
 
-  const runSearchOrFilterRef = useRef(runSearchOrFilter);
   runSearchOrFilterRef.current = runSearchOrFilter;
 
   // A find deferred in the reader (see runSearchOrFilter) runs once the results drawer opens or
@@ -2947,6 +2976,7 @@ export function useTextSearchFilter({
     setSelectedLevels,
     includeStackTraces,
     searchError,
+    searchNotice,
     setSearchError,
     reportReaderSearchInvalid,
     searchHits,

@@ -679,6 +679,7 @@
     "search_results_title": "Suchergebnisse",
     "search_results_scanning": "Suche läuft...",
     "results_stale": "Vorherige Ergebnisse",
+    "filter_recovered_after_rotation": "Datei rotiert — mit dem neuen Inhalt erneut gefiltert.",
     "filter_only_hint": "Level- und Zeitfilter gelten nur im Filtermodus",
     "filter_count_title": "Trefferzeilen (angehängte Stack-Zeilen separat gezählt)",
     "search_count_title": "Trefferanzahl",

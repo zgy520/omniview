@@ -679,6 +679,7 @@
     "search_results_title": "Search Results",
     "search_results_scanning": "Scanning...",
     "results_stale": "Previous results",
+    "filter_recovered_after_rotation": "File rotated — re-filtered against the new content.",
     "filter_only_hint": "Level and time filters apply in Filter mode",
     "filter_count_title": "Matched lines (attached stack lines counted separately)",
     "search_count_title": "Match occurrences",

@@ -309,6 +309,52 @@ describe('Slice P0: Log filter view, context expansion, level facets, and Smart 
     expect(screen.getByTestId('tail-event-notice')).toHaveTextContent('Log file rotated');
   });
 
+
+  it('LOG-49: rotation racing a filter apply re-applies the intent on the new file', async () => {
+    const { setTotalLines } = await renderTailLog();
+    vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    let resolveFirst!: (v: unknown) => void;
+    const summary = (matched: number, total: number) => ({
+      active: true, matched_lines: matched, scanned_lines: total,
+      level_counts: { error: matched, warn: 0, info: total - matched, debug: 0, other: 0 },
+      truncated: false, attached_stack_lines: 0, scanning: false,
+    });
+    const applySpy = vi.spyOn(engineClient, 'textFilterApply')
+      .mockImplementationOnce(() => new Promise((r) => { resolveFirst = r as typeof resolveFirst; }))
+      .mockResolvedValue(summary(2, 11) as never);
+    vi.spyOn(engineClient, 'textReadFilteredViewport').mockResolvedValue({
+      start_index: 0, total_matched: 2, total_lines: 11,
+      lines: [3, 7].map((n) => ({
+        line_number: n, byte_offset: n * 32,
+        text: `2026-12-04T10:00:00Z ERROR new-${n + 1}`, truncated: false, total_line_bytes: 32,
+      })),
+    });
+    const pollSpy = vi.spyOn(engineClient, 'textPollTail')
+      .mockResolvedValueOnce({ kind: 'unchanged', total_lines: 120, added_lines: 0, file_size: 6400, filtered_total_lines: null, indexing_complete: true })
+      .mockResolvedValue({ kind: 'rotated', total_lines: 11, added_lines: 11, file_size: 352, filtered_total_lines: null, indexing_complete: true });
+    fireEvent.click(screen.getByTestId('tail-toggle-btn'));
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    expect(screen.getByTestId('text-search-filter-bar')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('level-facet-error'));
+    await tick(180);
+    expect(applySpy).toHaveBeenCalledTimes(1);
+    // Rotation lands while the first apply is still in flight.
+    setTotalLines(11);
+    await tick(1000);
+    expect(pollSpy).toHaveBeenCalled();
+    expect(screen.getByTestId('tail-event-notice')).toHaveTextContent('Log file rotated');
+    await act(async () => { resolveFirst(summary(12, 120)); });
+    await tick(0);
+    await tick(0);
+    expect(applySpy).toHaveBeenCalledTimes(2);
+    expect(applySpy.mock.calls[1][1]).toMatchObject({ levels: ['error'] });
+    expect(screen.getByText(/re-filtered against the new content/)).toBeInTheDocument();
+    expect(screen.getByTestId('filter-match-count')).toHaveTextContent('2 / 11 lines');
+    expect(screen.getByText('2026-12-04T10:00:00Z ERROR new-4')).toBeInTheDocument();
+    expect(screen.queryByText('2026-12-04T10:00:00Z INFO line-1')).not.toBeInTheDocument();
+  });
+
   it.each(['disable', 'switch document'])('ignores a late poll after %s, even with following enabled again', async (endSession) => {
     const { switchDoc } = await renderTailLog();
     const stale = pendingPoll();

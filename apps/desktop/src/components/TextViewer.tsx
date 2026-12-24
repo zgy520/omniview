@@ -3252,6 +3252,7 @@ export function TextViewer({
         selectedTimeRange={timeline.selectedTimeRange}
         filterSummary={searchFilter.filterSummary}
         searchError={searchFilter.searchError}
+        searchNotice={searchFilter.searchNotice}
         totalLines={totalLines}
         formattedLineCount={formattedLineCount}
         indexingIncomplete={Boolean(info && !info.indexing_complete)}
