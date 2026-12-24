@@ -41,6 +41,7 @@ export interface SiblingMenuState {
   crumbUri: string;
   items: DirLinkItem[];
   status: 'loading' | 'ready' | 'error';
+  incomplete?: boolean;
 }
 
 export interface ExplorerToolbarProps {
@@ -395,6 +396,9 @@ export function ExplorerToolbar({
                 </button>
               ))
             )}
+            {siblingMenu.incomplete && <span className="min-w-0 wrap-anywhere px-2 text-[var(--ov-muted)]">
+              {t('explorer.search_incomplete')}
+            </span>}
           </div>, document.body,
         )}
 

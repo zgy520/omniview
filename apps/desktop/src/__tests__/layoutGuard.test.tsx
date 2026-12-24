@@ -2587,6 +2587,11 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       assertNoLayoutViolations();
       fireEvent.pointerDown(document.body);
       expect(options).not.toBeInTheDocument();
+      const expand = screen.getByTestId('explorer-tree-toggle-file:///D:/docs/');
+      fireEvent.click(expand);
+      await waitFor(() => expect(screen.getByRole('navigation')).toHaveTextContent(LONG_FILE));
+      assertNoLayoutViolations();
+      fireEvent.click(expand);
       list.focus();
       fireEvent.keyDown(list, { key: 'd', altKey: true });
       const address = await screen.findByTestId('explorer-address-input');

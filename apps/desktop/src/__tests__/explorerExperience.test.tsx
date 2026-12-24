@@ -517,6 +517,40 @@ describe('EXP-36 moving around', () => {
     expect(tree).toHaveTextContent('other');
   });
 
+  it('EXP-55 caps branch reads, labels incomplete results and moves focus without navigating', async () => {
+    const roots = ['file:///D:/x/', 'file:///D:/second/', 'file:///D:/third/'];
+    vi.mocked(explorerClient.locations).mockResolvedValue({
+      locations: [], volume_generation: 0,
+      volumes: roots.map((uri, i) => ({ uri, label: `Root ${i}`, total_bytes: null, free_bytes: null })),
+    });
+    const onNavigate = vi.fn();
+    await mount({ onNavigate });
+    roots.forEach((uri, i) => { disk[uri] = [folder(`child-${i}`)]; });
+    const open = vi.mocked(explorerClient.snapshotOpen);
+    const scan = open.getMockImplementation()!;
+    const read = vi.mocked(explorerClient.snapshotWindow).getMockImplementation()!;
+    vi.mocked(explorerClient.snapshotWindow).mockImplementation(async (...args) => ({
+      ...await read(...args), status: 'truncated' as const,
+    }));
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    open.mockClear().mockImplementation(async args => { await gate; return scan(args); });
+    roots.forEach(uri => fireEvent.click(screen.getByTestId(`explorer-tree-toggle-${uri}`)));
+    expect(open).toHaveBeenCalledTimes(2);
+    release();
+    const tree = screen.getByRole('navigation');
+    await waitFor(() => expect(tree).toHaveTextContent('child-2'));
+    expect(tree).toHaveTextContent('Incomplete');
+    const links = tree.querySelectorAll<HTMLButtonElement>('[data-tree-link]');
+    fireEvent.keyDown(links[0], { key: 'ArrowRight' });
+    expect(links[1]).toHaveFocus();
+    fireEvent.keyDown(links[1], { key: 'ArrowLeft' });
+    expect(links[0]).toHaveFocus();
+    fireEvent.keyDown(links[0], { key: 'End' });
+    expect(links[links.length - 1]).toHaveFocus();
+    expect(onNavigate).not.toHaveBeenCalled();
+  });
+
   it('EXP-40 retries a failed branch and refreshes only the expanded folder', async () => {
     const uri = 'file:///D:/x/';
     vi.mocked(explorerClient.locations).mockResolvedValue({

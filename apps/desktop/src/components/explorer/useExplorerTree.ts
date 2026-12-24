@@ -10,9 +10,14 @@ export interface ChildDirectory {
 
 export interface ExplorerTreeState {
   expanded: ReadonlySet<string>;
-  // Missing while loading, null after a failed read. Only a complete empty listing means empty.
-  children: ReadonlyMap<string, ChildDirectory[] | null>;
 }
+
+interface ChildListing {
+  items: ChildDirectory[];
+  incomplete: boolean;
+}
+
+const MAX_TREE_READS = 2;
 
 /** Folders between a tree root and `uri`, the root first and `uri` itself left out. */
 export function treePath(roots: readonly string[], uri: string): string[] {
@@ -44,7 +49,8 @@ export function useExplorerTree(options: {
 }) {
   const { viewId, locale, uri, roots, ready, initial } = options;
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => initial?.expanded ?? new Set());
-  const [children, setChildren] = useState<ExplorerTreeState['children']>(() => initial?.children ?? new Map());
+  // Retain only expansion intent across tab switches. Recheck names on return.
+  const [children, setChildren] = useState(() => new Map<string, ChildListing | null>());
   const expandedRef = useRef(expanded);
   expandedRef.current = expanded;
   const revealed = useRef(initial ? uri : null);
@@ -54,7 +60,7 @@ export function useExplorerTree(options: {
    *  throwaway snapshot identity so it never replaces the view snapshot;
    *  child URIs are constructed from the canonical parent URI + encoded
    *  name (logical parent semantics), never from a bare OS path. */
-  const fetchChildDirs = useCallback(async (parentUri: string, requestId = nextEngineRequestId()): Promise<ChildDirectory[]> => {
+  const fetchChildDirs = useCallback(async (parentUri: string, requestId = nextEngineRequestId()): Promise<ChildListing> => {
     const { meta } = await explorerClient.snapshotOpen({
       uri: parentUri, viewId: `tree-${viewId}-${requestId}`, generation: requestId, requestId, locale, foldersOnly: true,
     });
@@ -71,7 +77,7 @@ export function useExplorerTree(options: {
       if (!dirs.length && (window.status !== 'complete' || window.items.length)) {
         throw new Error('tree_listing_incomplete');
       }
-      return dirs;
+      return { items: dirs, incomplete: window.status !== 'complete' || dirs.length < window.view_total };
     } finally {
       void explorerClient.snapshotClose(meta.snapshot_id).catch(() => {});
     }
@@ -103,7 +109,7 @@ export function useExplorerTree(options: {
     if (pending.current.get(nodeUri) !== id) return;
     pending.current.delete(nodeUri);
     // A deleted or unreadable subtree must not reappear from the tab cache.
-    const present = new Set(dirs?.map(dir => dir.uri));
+    const present = new Set(dirs?.items.map(dir => dir.uri));
     for (const node of expandedRef.current) {
       if (parentDirectoryUri(node) === nodeUri && !present.has(node)) collapse(node);
     }
@@ -114,13 +120,11 @@ export function useExplorerTree(options: {
     if (!expandedRef.current.has(nodeUri)) return;
     cancelNode(nodeUri);
     setChildren(previous => {
-      if (previous.get(nodeUri) !== null) return previous;
       const next = new Map(previous);
       next.delete(nodeUri);
       return next;
     });
-    void loadNode(nodeUri);
-  }, [cancelNode, loadNode]);
+  }, [cancelNode]);
 
   const toggleTreeNode = useCallback((nodeUri: string) => {
     if (expandedRef.current.has(nodeUri)) {
@@ -150,6 +154,7 @@ export function useExplorerTree(options: {
   useEffect(() => {
     if (!ready) return;
     for (const node of expanded) {
+      if (pending.current.size >= MAX_TREE_READS) break;
       if (children.has(node)) continue;
       const parent = parentDirectoryUri(node);
       if (parent && expanded.has(parent) && !children.get(parent)) continue;

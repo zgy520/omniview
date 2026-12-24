@@ -318,15 +318,15 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     ...locations.volumes.map((volume) => volume.uri),
   ], [locations]);
   const { expanded: treeExpanded, children: treeChildren, fetchChildDirs, toggleTreeNode, refreshTreeNode, clearTree } = useExplorerTree({
-    viewId, locale, uri, roots: treeRoots, ready: !loading && !error, initial: initialScene?.tree,
+    viewId, locale, uri, roots: treeRoots, ready: sidebarOpen && !loading && !error, initial: initialScene?.tree,
   });
   useLayoutEffect(() => {
     visitRef.current?.remember({
       history: cancelPending(navHistory), sidebarOpen, sidebarWidth, collapsedSections,
       sidebarUserToggled: sidebarUserToggledRef.current, previewHidden, previewWidthPct, zoom,
-      tree: { expanded: treeExpanded, children: treeChildren },
+      tree: { expanded: treeExpanded },
     });
-  }, [viewId, uri, navHistory, sidebarOpen, sidebarWidth, collapsedSections, previewHidden, previewWidthPct, zoom, treeExpanded, treeChildren]);
+  }, [viewId, uri, navHistory, sidebarOpen, sidebarWidth, collapsedSections, previewHidden, previewWidthPct, zoom, treeExpanded]);
   const quickAccess = useSyncExternalStore(subscribeQuickAccess, getQuickAccess);
   useEffect(() => {
     void loadQuickAccess();
@@ -2486,7 +2486,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     const canPin = nodeUri !== VOLUMES_URI;
     const tooltip = options?.tooltip ?? label;
     return (
-      <div key={nodeUri} className="min-w-0">
+      <div key={nodeUri} data-explorer-node className="min-w-0">
         <div
           data-active={active || undefined}
           data-ancestor={ancestor || undefined}
@@ -2496,6 +2496,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             <button
               type="button"
               aria-label={t(expanded ? 'explorer.collapse' : 'explorer.expand')}
+              aria-description={label}
               aria-expanded={expanded}
               data-testid={`explorer-tree-toggle-${nodeUri}`}
               onClick={() => toggleTreeNode(nodeUri)}
@@ -2516,22 +2517,37 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
               <button
                 type="button"
                 title={tooltip}
+                data-tree-link
+                aria-expanded={expandable ? expanded : undefined}
                 aria-current={active ? 'page' : undefined}
                 onClick={() => navigate(nodeUri)}
                 onDoubleClick={() => {
                   if (expandable) toggleTreeNode(nodeUri);
                 }}
                 onKeyDown={(e) => {
+                  if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+                  const node = e.currentTarget.closest('[data-explorer-node]');
+                  if (['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) {
+                    const links = [...(node?.closest('nav')?.querySelectorAll<HTMLButtonElement>('[data-tree-link]') ?? [])];
+                    const index = links.indexOf(e.currentTarget);
+                    const target = e.key === 'Home' ? 0 : e.key === 'End' ? links.length - 1 :
+                      index + (e.key === 'ArrowUp' ? -1 : 1);
+                    e.preventDefault();
+                    links[target]?.focus();
+                    return;
+                  }
                   if (!expandable) return;
                   const rtl = document.documentElement.dir === 'rtl';
                   const openKey = rtl ? 'ArrowLeft' : 'ArrowRight';
                   const closeKey = rtl ? 'ArrowRight' : 'ArrowLeft';
-                  if (e.key === openKey && !expanded) {
+                  if (e.key === openKey) {
                     e.preventDefault();
-                    toggleTreeNode(nodeUri);
-                  } else if (e.key === closeKey && expanded) {
+                    if (!expanded) toggleTreeNode(nodeUri);
+                    else node?.querySelector<HTMLButtonElement>('.ov-explorer-tree-branch [data-tree-link]')?.focus();
+                  } else if (e.key === closeKey) {
                     e.preventDefault();
-                    toggleTreeNode(nodeUri);
+                    if (expanded) toggleTreeNode(nodeUri);
+                    else node?.parentElement?.closest('[data-explorer-node]')?.querySelector<HTMLButtonElement>('[data-tree-link]')?.focus();
                   }
                 }}
                 className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-start"
@@ -2585,7 +2601,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           </div>
         </div>
         {expanded && (
-          <div className="ov-explorer-tree-branch flex flex-col gap-0.5 pt-0.5">
+          <div aria-busy={children === undefined} className="ov-explorer-tree-branch flex flex-col gap-0.5 pt-0.5">
             {children === undefined ? (
               <div className="px-2 py-0.5 text-[11px] text-[var(--ov-muted)]">{t('explorer.loading')}</div>
             ) : children === null ? (
@@ -2594,11 +2610,14 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
                 <button type="button" data-testid="explorer-tree-retry" className="ov-btn-ghost"
                   onClick={() => refreshTreeNode(nodeUri)}>{t('explorer.retry')}</button>
               </div>
-            ) : children.length === 0 ? (
+            ) : children.items.length === 0 ? (
               <div className="px-2 py-0.5 text-[11px] text-[var(--ov-muted)]">{t('explorer.empty')}</div>
             ) : (
-              children.map((child) => renderTreeNode(child.uri, child.name, depth + 1))
+              children.items.map((child) => renderTreeNode(child.uri, child.name, depth + 1))
             )}
+            {children?.incomplete && <span className="min-w-0 wrap-anywhere px-2 text-[11px] text-[var(--ov-muted)]">
+              {t('explorer.search_incomplete')}
+            </span>}
           </div>
         )}
       </div>
@@ -2671,7 +2690,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     let pending: number | undefined;
     const timer = setTimeout(() => {
       pending = nextEngineRequestId();
-      void fetchChildDirs(parent, pending).then(dirs => {
+      void fetchChildDirs(parent, pending).then(({ items: dirs }) => {
         if (current) setAddressSuggestions(
           dirs.filter(d => d.name.toLowerCase().startsWith(last.toLowerCase())).slice(0, 8),
         );
@@ -2759,7 +2778,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             const request = { crumbUri, items: [], status: 'loading' as const };
             setSiblingMenu(request);
             void fetchChildDirs(crumbParent).then(
-              items => setSiblingMenu(current => current === request ? { crumbUri, items, status: 'ready' } : current),
+              listing => setSiblingMenu(current => current === request ? { crumbUri, ...listing, status: 'ready' } : current),
               () => setSiblingMenu(current => current === request ? { crumbUri, items: [], status: 'error' } : current),
             );
           }}
