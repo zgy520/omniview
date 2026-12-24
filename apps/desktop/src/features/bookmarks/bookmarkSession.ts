@@ -115,15 +115,17 @@ export class BookmarkSession {
       for (const reader of readers) if (reader !== this && reader.fileId === this.fileId) reader.refresh();
       if (!this.live) return;
       if (result.kind === 'added' && position) {
-        this.rows = [...this.rows.filter(b => b.id !== result.id), { ...position, id: result.id, created_at: 0, stale: false }];
+        this.rows = [...this.rows.filter(b => b.id !== result.id), { ...position, id: result.id, created_at: 0, stale: false, needs_review: false }];
         // The atomic reply carries no hydrated excerpt or creation time. Refresh
         // even when the native event arrived early (or has not arrived at all).
         this.dirty = true;
       } else if (result.kind === 'removed' || (result.kind === 'absent' && intent.kind === 'remove')) {
         const id = result.kind === 'removed' ? result.id : intent.kind === 'remove' ? intent.id : null;
         this.rows = this.rows.filter(b => b.id !== id);
-      } else if (result.kind === 'cleared') this.rows = [];
-      else if (result.kind === 'updated' && intent.kind === 'update') {
+      } else if (result.kind === 'cleared') this.rows = intent.kind === 'clear_unreviewed' ? this.rows.filter(b => !b.needs_review) : [];
+      else if (result.kind === 'updated' && intent.kind === 'confirm') {
+        this.rows = this.rows.map(b => b.id === result.id ? { ...b, needs_review: false } : b);
+      } else if (result.kind === 'updated' && intent.kind === 'update') {
         this.rows = this.rows.map(b => b.id === result.id ? { ...b, title: intent.title, anchor: intent.anchor } : b);
       } else this.dirty = true;
       this.publish(this.rows);

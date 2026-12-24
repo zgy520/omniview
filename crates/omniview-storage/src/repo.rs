@@ -189,6 +189,7 @@ impl StorageRepo {
             .optional()
             .map_err(db_err)?;
 
+        let mut detached: Option<String> = None;
         let matched_bound = match existing {
             Some(bound) => {
                 let fp_matches = bound.fast_fingerprint.as_deref() == Some(fast_fingerprint);
@@ -213,6 +214,7 @@ impl StorageRepo {
                     )
                     .map_err(db_err)?;
                     forget_unlisted_names(&tx, Some(&bound.id))?;
+                    detached = Some(bound.id);
                     None
                 }
             }
@@ -347,6 +349,9 @@ impl StorageRepo {
         if record {
             bind_recent(&tx, device_id, &file_id, uri, now)?;
         }
+        if let Some(old_id) = detached {
+            carry_to_new_content(&tx, device_id, &old_id, &file_id, hlc_ts)?;
+        }
 
         let reading_row: Option<(String, f64, Option<String>)> = tx
             .query_row(
@@ -408,7 +413,7 @@ impl StorageRepo {
     /// If `file_id` has no `canonical_key` yet, applies/merges it normally; if `file_id` already
     /// owns a *different* `canonical_key` (e.g. middle bytes of a large file at the same path
     /// changed while head/tail stayed identical), detaches `(device_id, uri)` into a distinct
-    /// identity without mutating or inheriting the old file's bookmarks or reading state.
+    /// identity. The old identity keeps its records; the new one gets them for review (ADR-022).
     #[allow(clippy::too_many_arguments)]
     pub fn reconcile_opened_file_hash(
         &self,
@@ -559,6 +564,7 @@ impl StorageRepo {
 
                 if can_move {
                     bind_recent(&tx, device_id, &new_effective_id, uri, now)?;
+                    carry_to_new_content(&tx, device_id, file_id, &new_effective_id, hlc_ts)?;
                 }
 
                 (new_effective_id, canonical)
@@ -799,7 +805,7 @@ impl StorageRepo {
         let file_id = effective_file_id.as_str();
         let mut stmt = conn
             .prepare(
-                "SELECT id, file_id, device_id, title, anchor_json, hlc_ts, created_at
+                "SELECT id, file_id, device_id, title, anchor_json, hlc_ts, created_at, needs_review <> 0
                  FROM bookmarks
                  WHERE file_id = ?1 AND deleted_at_hlc IS NULL
                  ORDER BY created_at ASC, id ASC
@@ -816,13 +822,14 @@ impl StorageRepo {
                     row.get::<_, String>(4)?,
                     row.get::<_, String>(5)?,
                     row.get::<_, i64>(6)?,
+                    row.get::<_, bool>(7)?,
                 ))
             })
             .map_err(db_err)?;
 
         let mut out = Vec::new();
         for item in rows {
-            let (id, row_file_id, device_id, title, anchor_json, hlc_ts, created_at) =
+            let (id, row_file_id, device_id, title, anchor_json, hlc_ts, created_at, needs_review) =
                 item.map_err(db_err)?;
             let anchor: AnchorCoordinate = serde_json::from_str(&anchor_json)
                 .map_err(|e| AppError::internal(format!("decode bookmark anchor: {e}")))?;
@@ -834,6 +841,7 @@ impl StorageRepo {
                 anchor,
                 hlc_ts,
                 created_at,
+                needs_review,
             });
         }
         Ok(out)
@@ -981,17 +989,19 @@ impl StorageRepo {
     ) -> Result<BookmarkRecord, AppError> {
         let record = match existing_match {
             Some((id, created_at)) => {
-                let affected = tx
-                    .execute(
+                // Editing a note is not a confirmation: needs_review stays as it is.
+                let needs_review: bool = tx
+                    .query_row(
                         "UPDATE bookmarks
                          SET device_id = ?2, title = ?3, anchor_json = ?4, hlc_ts = ?5
-                         WHERE id = ?1 AND file_id = ?6 AND deleted_at_hlc IS NULL;",
+                         WHERE id = ?1 AND file_id = ?6 AND deleted_at_hlc IS NULL
+                         RETURNING needs_review <> 0;",
                         params![id, device_id, title, anchor_json, hlc_ts, file_id],
+                        |row| row.get(0),
                     )
-                    .map_err(db_err)?;
-                if affected == 0 {
-                    return Err(invalid_input("bookmark_id_conflict"));
-                }
+                    .optional()
+                    .map_err(db_err)?
+                    .ok_or_else(|| invalid_input("bookmark_id_conflict"))?;
                 BookmarkRecord {
                     id,
                     file_id: file_id.to_string(),
@@ -1000,6 +1010,7 @@ impl StorageRepo {
                     anchor: anchor.clone(),
                     hlc_ts: hlc_ts.to_string(),
                     created_at,
+                    needs_review,
                 }
             }
             None => {
@@ -1036,6 +1047,7 @@ impl StorageRepo {
                     anchor: anchor.clone(),
                     hlc_ts: hlc_ts.to_string(),
                     created_at,
+                    needs_review: false,
                 }
             }
         };
@@ -1517,6 +1529,30 @@ impl StoragePort for StorageRepo {
                     )
                     .map_err(db_err)?,
             },
+            BookmarkIntent::Confirm { id } => {
+                validate_id(id, "invalid_bookmark_id")?;
+                let live = tx
+                    .execute(
+                        "UPDATE bookmarks SET hlc_ts=?3, needs_review=0
+                         WHERE file_id=?1 AND id=?2 AND deleted_at_hlc IS NULL",
+                        params![file_id, id, hlc_ts],
+                    )
+                    .map_err(db_err)?;
+                if live == 0 {
+                    BookmarkOutcome::Absent
+                } else {
+                    BookmarkOutcome::Updated { id: id.clone() }
+                }
+            }
+            BookmarkIntent::ClearUnreviewed => BookmarkOutcome::Cleared {
+                count: tx
+                    .execute(
+                        "UPDATE bookmarks SET hlc_ts=?2, deleted_at_hlc=?2
+                         WHERE file_id=?1 AND needs_review<>0 AND deleted_at_hlc IS NULL",
+                        params![file_id, hlc_ts],
+                    )
+                    .map_err(db_err)?,
+            },
             BookmarkIntent::Update {
                 id,
                 expected_title,
@@ -1705,8 +1741,26 @@ fn apply_full_hash_in_tx(
             )
             .map_err(db_err)?;
 
+            // A carried bookmark gives way to what the surviving content already has:
+            // the same original (even deleted), or any bookmark of its own (ADR-022).
             tx.execute(
-                "UPDATE bookmarks SET file_id = ?1, hlc_ts = ?3 WHERE file_id = ?2;",
+                "UPDATE bookmarks SET hlc_ts = ?3, deleted_at_hlc = ?3
+                 WHERE file_id = ?2 AND deleted_at_hlc IS NULL AND carried_from IS NOT NULL
+                   AND (EXISTS (SELECT 1 FROM bookmarks own WHERE own.file_id = ?1
+                                AND (own.id = bookmarks.carried_from
+                                     OR own.carried_from = bookmarks.carried_from))
+                        OR (needs_review <> 0 AND EXISTS (
+                            SELECT 1 FROM bookmarks own
+                            WHERE own.file_id = ?1 AND own.deleted_at_hlc IS NULL)));",
+                params![owner_id, file_id, hlc_ts],
+            )
+            .map_err(db_err)?;
+            // Rows whose original the owner knows stay behind as tombstones.
+            tx.execute(
+                "UPDATE bookmarks SET file_id = ?1, hlc_ts = ?3
+                 WHERE file_id = ?2 AND NOT EXISTS (
+                     SELECT 1 FROM bookmarks own WHERE own.file_id = ?1
+                       AND own.carried_from = bookmarks.carried_from);",
                 params![owner_id, file_id, hlc_ts],
             )
             .map_err(db_err)?;
@@ -1735,6 +1789,106 @@ fn apply_full_hash_in_tx(
     };
 
     Ok((effective_id, canonical))
+}
+
+/// The content behind an address changed: hands bookmarks and the reading position
+/// of the old content to the new one (ADR-022). Runs after the old address binding
+/// is gone and the new one exists. The old content keeps its own records, so a copy
+/// of it, or changing the file back, still finds them.
+fn carry_to_new_content(
+    tx: &rusqlite::Transaction<'_>,
+    device_id: &str,
+    from: &str,
+    to: &str,
+    hlc_ts: &str,
+) -> Result<(), AppError> {
+    if from == to {
+        return Ok(());
+    }
+    let has_own: bool = tx
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM bookmarks WHERE file_id = ?1 AND deleted_at_hlc IS NULL);",
+            [to],
+            |row| row.get(0),
+        )
+        .map_err(db_err)?;
+    if !has_own {
+        let still_bound: bool = tx
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM device_file_bindings WHERE file_id = ?1);",
+                [from],
+                |row| row.get(0),
+            )
+            .map_err(db_err)?;
+        // Content nobody can reach any more passes its carried bookmarks on instead of
+        // copying them, so editing a file over and over does not pile up rows.
+        if !still_bound {
+            tx.execute(
+                "UPDATE bookmarks
+                 SET file_id = ?2, hlc_ts = ?3,
+                     needs_review = CASE needs_review WHEN 0 THEN 2 ELSE 1 END
+                 WHERE file_id = ?1 AND deleted_at_hlc IS NULL AND carried_from IS NOT NULL
+                   AND NOT EXISTS (
+                       SELECT 1 FROM bookmarks known WHERE known.file_id = ?2
+                         AND (known.id = bookmarks.carried_from
+                              OR known.carried_from = bookmarks.carried_from));",
+                params![from, to, hlc_ts],
+            )
+            .map_err(db_err)?;
+        }
+        let mut stmt = tx
+            .prepare(
+                "SELECT id, COALESCE(carried_from, id), needs_review FROM bookmarks b
+                 WHERE file_id = ?1 AND deleted_at_hlc IS NULL
+                   AND NOT EXISTS (
+                       SELECT 1 FROM bookmarks known WHERE known.file_id = ?2
+                         AND (known.id = COALESCE(b.carried_from, b.id)
+                              OR known.carried_from = COALESCE(b.carried_from, b.id)))
+                 ORDER BY created_at, id;",
+            )
+            .map_err(db_err)?;
+        let sources = stmt
+            .query_map(params![from, to], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })
+            .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())
+            .map_err(db_err)?;
+        for (source, original, review) in sources {
+            tx.execute(
+                "INSERT INTO bookmarks (id, file_id, device_id, title, anchor_json, hlc_ts,
+                                        deleted_at_hlc, created_at, carried_from, needs_review)
+                 SELECT ?1, ?2, device_id, title, anchor_json, ?3, NULL, created_at, ?4, ?5
+                 FROM bookmarks WHERE id = ?6;",
+                params![
+                    Uuid::now_v7().to_string(),
+                    to,
+                    hlc_ts,
+                    original,
+                    if review == 0 { 2 } else { 1 },
+                    source
+                ],
+            )
+            .map_err(db_err)?;
+        }
+    }
+    // Order (0, 0) loses to every real reading action, so a later merge into content
+    // with its own position keeps that one.
+    tx.execute(
+        "INSERT INTO reading_states (file_id, device_id, anchor_json, zoom_scale,
+                                     view_state_json, hlc_ts, last_opened_at, write_epoch, action_seq)
+         SELECT ?2, ?3, anchor_json, zoom_scale, view_state_json, ?4, last_opened_at, 0, 0
+         FROM reading_states
+         WHERE file_id = ?1 AND NOT EXISTS (SELECT 1 FROM reading_states WHERE file_id = ?2)
+         ORDER BY (device_id = ?3) DESC, last_opened_at DESC, device_id
+         LIMIT 1;",
+        params![from, to, device_id, hlc_ts],
+    )
+    .map_err(db_err)?;
+    Ok(())
 }
 
 /// Follows `merged_into_file_id` from a tombstone to the live identity row.
@@ -2688,7 +2842,7 @@ mod tests {
     }
 
     #[test]
-    fn same_uri_replaced_file_detaches_old_identity_and_clears_state() {
+    fn same_uri_replaced_file_detaches_old_identity_and_carries_state_for_review() {
         let dir = std::env::temp_dir().join(format!("omniview_replace_id_{}", Uuid::new_v4()));
         fs::create_dir_all(&dir).expect("mkdir");
         let db_path = dir.join("omniview.db");
@@ -2734,7 +2888,7 @@ mod tests {
         )
         .expect("bookmark v1");
 
-        // Replace file at the exact same URI -> must detach old file_id & return clean state
+        // Replace file at the exact same URI -> new identity, old records carried for review
         let rec_v2 = repo
             .upsert_opened_file(
                 "dev-win",
@@ -2749,11 +2903,10 @@ mod tests {
             .expect("open v2");
         assert_ne!(rec_v2.file_id, rec_v1.file_id);
         assert_eq!(rec_v2.canonical_key.as_deref(), Some("blake3:hash_v2"));
-        assert!(rec_v2.last_anchor.is_none());
-        assert!(repo
-            .list_bookmarks(&rec_v2.file_id)
-            .expect("bms v2")
-            .is_empty());
+        assert_eq!(rec_v2.last_anchor, Some(anchor_v1.clone()));
+        let carried = repo.list_bookmarks(&rec_v2.file_id).expect("bms v2");
+        assert_eq!(carried.len(), 1);
+        assert!(carried[0].needs_review);
 
         // Old `files` row and its bookmarks must remain intact if the original file opens elsewhere
         let old_bms = repo.list_bookmarks(&rec_v1.file_id).expect("bms v1");
@@ -2901,7 +3054,9 @@ mod tests {
             .expect("reconcile 2");
         assert_ne!(eff2, rec1.file_id);
         assert_eq!(ck2, "blake3:full_hash_two");
-        assert!(repo.list_bookmarks(&eff2).expect("new bms").is_empty());
+        let carried = repo.list_bookmarks(&eff2).expect("new bms");
+        assert_eq!(carried.len(), 1);
+        assert!(carried[0].needs_review);
         assert_eq!(
             repo.list_bookmarks(&rec1.file_id).expect("old bms").len(),
             1
@@ -3228,7 +3383,7 @@ mod tests {
             })
             .unwrap()
         };
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
         drop(repo);
         // A pre-migration backup was taken.
         let backups: Vec<_> = fs::read_dir(&dir)
@@ -3289,7 +3444,7 @@ mod tests {
             )
             .unwrap();
             conn.execute(
-                "INSERT INTO bookmarks VALUES ('bm1', 'kept-bm', 'dev-win', 'T', '{\"kind\":\"text_byte_range\",\"start_byte\":0,\"end_byte\":1,\"line_hint\":1}', 'h', NULL, ?1);",
+                "INSERT INTO bookmarks VALUES ('bm1', 'kept-bm', 'dev-win', 'T', '{\"kind\":\"text_byte_range\",\"start_byte\":0,\"end_byte\":1,\"line_hint\":1}', 'h', NULL, ?1, NULL, 0);",
                 params![old],
             )
             .unwrap();
@@ -3385,6 +3540,322 @@ mod tests {
         assert_eq!(repo.soft_delete_all_bookmarks("id-a", "h8").unwrap(), 1);
         assert!(repo.list_bookmarks("id-c").unwrap().is_empty());
 
+        drop(repo);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// ADR-022 fixture: one address whose content keeps changing.
+    struct Address {
+        dir: std::path::PathBuf,
+        repo: StorageRepo,
+        uri: ResourceUri,
+    }
+
+    impl Address {
+        fn new() -> Self {
+            let dir = std::env::temp_dir().join(format!("ov-carry-{}", Uuid::new_v4()));
+            let repo = StorageRepo::open(&dir.join("t.db")).unwrap();
+            let uri = ResourceUri::parse("file:///D:/logs/live.log").unwrap();
+            Self { dir, repo, uri }
+        }
+        fn try_open(&self, content: &str) -> Result<OpenedFileRecord, AppError> {
+            self.repo.upsert_opened_file(
+                "dev-win",
+                &self.uri,
+                &format!("fp-{content}"),
+                Some(content),
+                Some(100),
+                "log",
+                "live.log",
+                "h",
+            )
+        }
+        fn open(&self, content: &str) -> String {
+            self.try_open(content).unwrap().file_id
+        }
+        /// A large file: identified by its edges now, by its full hash later.
+        fn open_large(&self, edges: &str) -> String {
+            self.repo
+                .upsert_opened_file(
+                    "dev-win",
+                    &self.uri,
+                    edges,
+                    None,
+                    Some(100),
+                    "log",
+                    "live.log",
+                    "h",
+                )
+                .unwrap()
+                .file_id
+        }
+        fn settle(&self, file: &str, edges: &str, content: &str) -> String {
+            self.repo
+                .reconcile_opened_file_hash(
+                    "dev-win",
+                    &self.uri,
+                    file,
+                    edges,
+                    Some(100),
+                    "log",
+                    "live.log",
+                    content,
+                    "h",
+                )
+                .unwrap()
+                .0
+        }
+        fn mark(&self, file: &str, at: u64, title: &str) -> String {
+            self.repo
+                .upsert_bookmark(file, "dev-win", None, title, &byte(at), "h")
+                .unwrap()
+                .id
+        }
+        fn intent(&self, file: &str, intent: BookmarkIntent) -> BookmarkOutcome {
+            self.repo
+                .apply_bookmark_intent(file, "dev-win", &intent, "h")
+                .unwrap()
+        }
+        /// (title, needs_review) in list order.
+        fn marks(&self, file: &str) -> Vec<(String, bool)> {
+            let rows = self.repo.list_bookmarks(file).unwrap();
+            rows.into_iter()
+                .map(|b| (b.title, b.needs_review))
+                .collect()
+        }
+        fn count(&self, sql: &str) -> i64 {
+            self.repo
+                .lock_writer()
+                .query_row(sql, [], |row| row.get(0))
+                .unwrap()
+        }
+    }
+
+    impl Drop for Address {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn byte(at: u64) -> AnchorCoordinate {
+        AnchorCoordinate::TextByteRange {
+            start_byte: at,
+            end_byte: at,
+            line_hint: Some(1),
+        }
+    }
+
+    #[test]
+    fn changed_content_carries_bookmarks_once_and_changing_back_restores_its_own() {
+        let a = Address::new();
+        let v1 = a.open("one");
+        a.mark(&v1, 1, "kept");
+        let gone = a.mark(&v1, 2, "deleted");
+        a.intent(&v1, BookmarkIntent::Remove { id: gone });
+
+        let v2 = a.open("two");
+        assert_eq!(a.marks(&v2), [("kept".into(), true)]);
+        assert_eq!(a.marks(&v1), [("kept".into(), false)]);
+        a.mark(&v2, 9, "new");
+
+        // Back to known content: it shows its own bookmarks, untouched.
+        assert_eq!(a.open("one"), v1);
+        assert_eq!(a.marks(&v1), [("kept".into(), false)]);
+        assert_eq!(a.open("two"), v2);
+        assert_eq!(a.marks(&v2).len(), 2);
+
+        // Deleted from this content once: it does not return with the next visit.
+        a.intent(&v2, BookmarkIntent::Clear);
+        a.open("one");
+        assert_eq!(a.open("two"), v2);
+        assert!(a.marks(&v2).is_empty());
+    }
+
+    #[test]
+    fn review_ends_by_confirming_or_clearing_but_not_by_editing_the_note() {
+        let a = Address::new();
+        let v1 = a.open("one");
+        a.mark(&v1, 1, "first");
+        a.mark(&v1, 2, "second");
+        let v2 = a.open("two");
+        let own = a.mark(&v2, 3, "own");
+        let carried = a.repo.list_bookmarks(&v2).unwrap()[0].clone();
+        a.intent(
+            &v2,
+            BookmarkIntent::Update {
+                id: carried.id.clone(),
+                expected_title: "first".into(),
+                expected_anchor: byte(1),
+                title: "edited".into(),
+                anchor: byte(1),
+            },
+        );
+        assert_eq!(a.marks(&v2)[0], ("edited".into(), true));
+        assert_eq!(
+            a.intent(
+                &v2,
+                BookmarkIntent::Confirm {
+                    id: carried.id.clone()
+                }
+            ),
+            BookmarkOutcome::Updated { id: carried.id }
+        );
+        assert_eq!(
+            a.intent(&v2, BookmarkIntent::ClearUnreviewed),
+            BookmarkOutcome::Cleared { count: 1 }
+        );
+        assert_eq!(
+            a.marks(&v2),
+            [("edited".into(), false), ("own".into(), false)]
+        );
+        // Another content's bookmark cannot be confirmed from here.
+        assert_eq!(
+            a.intent(&v1, BookmarkIntent::Confirm { id: own }),
+            BookmarkOutcome::Absent
+        );
+    }
+
+    #[test]
+    fn repeated_edits_keep_at_most_one_extra_copy_per_bookmark() {
+        let a = Address::new();
+        let first = a.open("v0");
+        for at in 0..10 {
+            a.mark(&first, at, "m");
+        }
+        for n in 1..=50 {
+            let file = a.open(&format!("v{n}"));
+            assert_eq!(a.marks(&file).len(), 10);
+        }
+        assert_eq!(a.count("SELECT COUNT(*) FROM bookmarks"), 20);
+        assert_eq!(a.marks(&first).len(), 10);
+    }
+
+    #[test]
+    fn content_still_open_elsewhere_keeps_its_carried_bookmarks() {
+        let a = Address::new();
+        let v1 = a.open("one");
+        a.mark(&v1, 1, "m");
+        let v2 = a.open("two");
+        // Another device still lists this content under an address of its own.
+        let other = ResourceUri::parse("file:///D:/copy.log").unwrap();
+        a.repo
+            .upsert_opened_file(
+                "dev-b",
+                &other,
+                "fp-two",
+                Some("two"),
+                Some(100),
+                "log",
+                "c",
+                "h",
+            )
+            .unwrap();
+        let v3 = a.open("three");
+        assert_eq!(a.marks(&v2), [("m".into(), true)]);
+        assert_eq!(a.marks(&v3), [("m".into(), true)]);
+    }
+
+    #[test]
+    fn large_file_carries_at_open_and_yields_to_known_content_after_hashing() {
+        let a = Address::new();
+        let v1 = a.open_large("edges-1");
+        assert_eq!(a.settle(&v1, "edges-1", "one"), v1);
+        a.mark(&v1, 1, "m");
+
+        // Changed edges: shown for review right away and after the hash is known.
+        let v2 = a.open_large("edges-2");
+        assert_eq!(a.marks(&v2), [("m".into(), true)]);
+        assert_eq!(a.settle(&v2, "edges-2", "two"), v2);
+        assert_eq!(a.marks(&v2), [("m".into(), true)]);
+
+        // Changed back: the temporary identity merges into v1, which keeps its own.
+        let back = a.open_large("edges-1");
+        assert_ne!(back, v1);
+        assert_eq!(a.settle(&back, "edges-1", "one"), v1);
+        assert_eq!(a.marks(&v1), [("m".into(), false)]);
+
+        // Same edges, other middle: only the background hash can tell.
+        assert_eq!(a.open_large("edges-1"), v1);
+        let v3 = a.settle(&v1, "edges-1", "three");
+        assert_ne!(v3, v1);
+        assert_eq!(a.marks(&v3), [("m".into(), true)]);
+    }
+
+    #[test]
+    fn carried_position_never_replaces_one_made_in_the_content_itself() {
+        let a = Address::new();
+        let save = |file: &str, seq, at| {
+            let order = ReadingOrder {
+                write_epoch: 1,
+                action_seq: seq,
+            };
+            a.repo
+                .save_reading_state(file, "dev-win", order, Some(&byte(at)), 1.5, None, "h")
+                .unwrap();
+        };
+        a.repo.begin_reading_epoch("dev-win").unwrap();
+        let v1 = a.open_large("edges-1");
+        a.settle(&v1, "edges-1", "one");
+        save(&v1, 1, 10);
+        let v2 = a.try_open("two").unwrap();
+        assert_eq!((v2.last_anchor, v2.zoom_scale), (Some(byte(10)), 1.5));
+        save(&v2.file_id, 2, 20);
+
+        // The later position made in v2 is offered while v1 is not yet recognised...
+        let back = a.open_large("edges-1");
+        let state = |file: &str| a.repo.get_reading_state(file, "dev-win").unwrap();
+        assert_eq!(state(&back), Some((byte(20), 1.5)));
+        // ...and gives way to v1's own one afterwards.
+        a.settle(&back, "edges-1", "one");
+        assert_eq!(state(&v1), Some((byte(10), 1.5)));
+    }
+
+    #[test]
+    fn failed_carry_leaves_address_and_bookmarks_unchanged() {
+        let a = Address::new();
+        let v1 = a.open("one");
+        a.mark(&v1, 1, "m");
+        a.repo
+            .lock_writer()
+            .execute_batch(
+                "CREATE TEMP TRIGGER stop BEFORE INSERT ON bookmarks
+                 BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+            )
+            .unwrap();
+        assert!(a.try_open("two").is_err());
+        let recent = a.repo.list_recent_files("dev-win", 9).unwrap();
+        assert_eq!(recent.len(), 1);
+        assert_eq!(recent[0].file_id, v1);
+        assert_eq!(a.marks(&v1), [("m".into(), false)]);
+        assert_eq!(a.count("SELECT COUNT(*) FROM files"), 1);
+    }
+
+    #[test]
+    fn migrates_v004_bookmarks_as_reviewed_originals() {
+        let dir = std::env::temp_dir().join(format!("ov-v005-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for sql in [
+                include_str!("../migrations/V001__init.sql"),
+                include_str!("../migrations/V002__reading_view_state.sql"),
+                include_str!("../migrations/V003__identity_hardening.sql"),
+                include_str!("../migrations/V004__reading_order.sql"),
+            ] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.execute_batch(
+                "INSERT INTO schema_migrations VALUES (1, 1), (2, 1), (3, 1), (4, 1);
+                 INSERT INTO files VALUES ('f1', 'fp', NULL, NULL, 10, 'log', '', 'h', NULL, 1, 1, NULL);
+                 INSERT INTO bookmarks VALUES ('b1', 'f1', 'dev-win', 'T', '{\"kind\":\"text_byte_range\",\"start_byte\":0,\"end_byte\":1,\"line_hint\":1}', 'h', NULL, 1);",
+            )
+            .unwrap();
+        }
+        let repo = StorageRepo::open(&path).unwrap();
+        let rows = repo.list_bookmarks("f1").unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(!rows[0].needs_review);
         drop(repo);
         let _ = fs::remove_dir_all(&dir);
     }

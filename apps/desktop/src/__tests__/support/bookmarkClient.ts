@@ -18,6 +18,15 @@ export function mockBookmarkClient(initial: DocBookmarkItem[] = [], lines: Recor
   return vi.spyOn(engineClient, 'docApplyBookmarkIntent').mockImplementation(async ({ intent }) => {
     if (intent.kind === 'clear') { const count = rows.size; rows.clear(); return { kind: 'cleared', count }; }
     if (intent.kind === 'remove') { rows.delete(intent.id); return { kind: 'removed', id: intent.id }; }
+    if (intent.kind === 'clear_unreviewed') {
+      const old = [...rows.values()].filter(b => b.needs_review);
+      for (const row of old) rows.delete(row.id);
+      return { kind: 'cleared', count: old.length };
+    }
+    if (intent.kind === 'confirm') {
+      const row = rows.get(intent.id); if (!row) return { kind: 'absent' };
+      rows.set(row.id, { ...row, needs_review: false }); return { kind: 'updated', id: row.id };
+    }
     if (intent.kind === 'update') {
       const row = rows.get(intent.id); if (!row) throw new Error('unknown id');
       rows.set(row.id, { ...row, title: intent.title, anchor: intent.anchor }); return { kind: 'updated', id: row.id };
@@ -28,7 +37,7 @@ export function mockBookmarkClient(initial: DocBookmarkItem[] = [], lines: Recor
       rows.delete(existing.id); return { kind: 'removed', id: existing.id };
     }
     const id = `bm-test-${++sequence}`;
-    rows.set(id, { id, title: intent.title, anchor: intent.anchor, created_at: 1, stale: false, preview: previewOf(intent.anchor) });
+    rows.set(id, { id, title: intent.title, anchor: intent.anchor, created_at: 1, stale: false, needs_review: false, preview: previewOf(intent.anchor) });
     return { kind: 'added', id };
   });
 }

@@ -43,9 +43,9 @@
 | `doc_begin_reading_epoch` | 不带参数；每个工作区分配者首次保存时申请一次，返回持久递增的本设备写入代次 |
 | `doc_save_reading_state` | `order: { writeEpoch, actionSeq }`、`zoomScale` 必传；anchor/viewState 可省略或 null，整份替换；关闭后迟到保存须沿用原顺序 |
 | `doc_list_recent` / `doc_remove_recent` / `doc_clear_recent` | `limit` 可省略或 null（默认 12），`file_size` 必返 nullable；`doc_remove_recent` / `doc_clear_recent` 仅移除本机 `device_file_bindings` 最近历史 |
-| `doc_list_bookmarks` / `doc_upsert_bookmark` | bookmarkId 可省略或 null；anchor 必传；preview 必返 nullable，含 stale 及时间戳 |
+| `doc_list_bookmarks` / `doc_upsert_bookmark` | bookmarkId 可省略或 null；anchor 必传；preview 必返 nullable，含 stale、needs_review（内容变化后沿用、位置待核对，ADR-022）及时间戳 |
 | `doc_delete_bookmark` / `doc_clear_bookmarks` | 返回删除是否发生／清空数量，继续使用存储软删除 |
-| `doc_apply_bookmark_intent`（BM-A） | `docId/expectedFileId/contentGeneration/intent`；按当前绑定原子添加、切换、删除、清空或条件更新；提交结果不作格式摘要读取，改变后广播 `bookmarks_changed`，失败/应答丢失不自动重放。 |
+| `doc_apply_bookmark_intent`（BM-A） | `docId/expectedFileId/contentGeneration/intent`；按当前绑定原子添加、切换、删除、清空、条件更新、确认沿用的书签（`confirm`）或只清除待核对的书签（`clear_unreviewed`）；提交结果不作格式摘要读取，改变后广播 `bookmarks_changed`，失败/应答丢失不自动重放。 |
 | `request_cancel` | requestId 必传；wire 返回 null，客户端返回 void；沿用活跃任务／预取消注册表。`request_id` 在引擎实例内全局唯一（前端统一由 `nextEngineRequestId()` 分配）：重复编号会取消已持有它的任务，取消未运行的编号会在 30 秒内取消随后以它登记的任务；`doc_close` 另会取消该文档全部在途调用（见 [architecture.md](architecture.md) §3.1） |
 | `text.read_viewport` | 首个样板，视口行数据与 500 行上限 |
 | `text.csv_window` | [ADR-007](adr/007-csv-logical-record-windows.md)：逻辑记录号或物理行锚点、过滤和扫描进度；正文经 `csv-window/{asset_id}` 版本化资产读取，最多 128 条、256 KiB。 |

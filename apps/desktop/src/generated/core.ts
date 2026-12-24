@@ -70,7 +70,11 @@ previous_file_id?: string | null, } | { "event": "sync_handoff_received", file_i
 
 export type RecentFileSummary = { file_id: string, display_name: string, local_uri: string, mime_or_ext: string, file_size: number | null, last_opened_at: number, };
 
-export type DocBookmarkItem = { id: string, title: string, anchor: AnchorCoordinate, preview: string | null, stale: boolean, created_at: number, };
+export type DocBookmarkItem = { id: string, title: string, anchor: AnchorCoordinate, preview: string | null, stale: boolean,
+/**
+ * Carried over from earlier content of this file; the position is unconfirmed (ADR-022).
+ */
+needs_review: boolean, created_at: number, };
 
 export type EntitlementTier = "free" | "pro" | "pro_ai_addon";
 
@@ -104,7 +108,7 @@ export type DocListBookmarksArgs = { docId: number, };
 
 export type DocUpsertBookmarkArgs = { docId: number, bookmarkId?: string | null, title: string, anchor: AnchorCoordinate, };
 
-export type BookmarkIntent = { "kind": "add", anchor: AnchorCoordinate, title: string, } | { "kind": "toggle", anchor: AnchorCoordinate, title: string, } | { "kind": "remove", id: string, } | { "kind": "clear" } | { "kind": "update", id: string, expected_title: string, expected_anchor: AnchorCoordinate, title: string, anchor: AnchorCoordinate, };
+export type BookmarkIntent = { "kind": "add", anchor: AnchorCoordinate, title: string, } | { "kind": "toggle", anchor: AnchorCoordinate, title: string, } | { "kind": "remove", id: string, } | { "kind": "clear" } | { "kind": "confirm", id: string, } | { "kind": "clear_unreviewed" } | { "kind": "update", id: string, expected_title: string, expected_anchor: AnchorCoordinate, title: string, anchor: AnchorCoordinate, };
 
 export type BookmarkOutcome = { "kind": "added", id: string, } | { "kind": "exists", id: string, } | { "kind": "updated", id: string, } | { "kind": "removed", id: string, } | { "kind": "absent" } | { "kind": "cleared", count: number, };
 

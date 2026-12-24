@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { formatTimeDelta } from './utils/logTime';
 import { bookmarkCommands } from '../../viewers/bookmarkCapability';
+import { BookmarkConfirmButton, BookmarkReviewHeader, type BookmarkReviewActions } from '../../features/bookmarks/BookmarkReview';
 
 export interface LogBookmarkItem {
   id: string;
@@ -12,6 +13,7 @@ export interface LogBookmarkItem {
   tsMs: number | null;
   note?: string;
   stale?: boolean;
+  needsReview?: boolean;
 }
 
 interface LogBookmarksPanelProps {
@@ -24,6 +26,7 @@ interface LogBookmarksPanelProps {
   onUpdateNote?: (id: string, note: string, expected: string) => void;
   onRemoveBookmark: (id: string) => void;
   onClearBookmarks: () => void;
+  review: BookmarkReviewActions;
   onOpenExport: () => void;
   onClose: () => void;
 }
@@ -36,6 +39,7 @@ export function LogBookmarksPanel({
   onUpdateNote,
   onRemoveBookmark,
   onClearBookmarks,
+  review,
   onOpenExport,
   onClose,
 }: LogBookmarksPanelProps) {
@@ -124,8 +128,12 @@ export function LogBookmarksPanel({
           </div>
         ) : (
           <div className="flex flex-col gap-1.5">
-            {sorted.map((bm, idx) => {
-              const prev = idx > 0 ? sorted[idx - 1] : null;
+            {[sorted.filter(b => !b.needsReview), sorted.filter(b => b.needsReview)].flatMap((group, part) => [
+              part === 1 && group.length > 0 && (
+                <BookmarkReviewHeader key="review" count={group.length} disabled={!canReveal} onClear={review.clear} />
+              ),
+              ...group.map((bm, idx) => {
+              const prev = idx > 0 ? group[idx - 1] : null;
               const deltaText =
                 idx === 0
                   ? t('text_viewer.bookmark_base')
@@ -149,7 +157,7 @@ export function LogBookmarksPanel({
                       className="ov-num font-mono text-[11px] font-semibold text-[var(--ov-fg)] hover:underline disabled:cursor-not-allowed disabled:opacity-60 disabled:no-underline"
                     >
                       #{numbers.format(bm.lineNumber + 1)}
-                      {(prev?.lineNumber === bm.lineNumber || sorted[idx+1]?.lineNumber === bm.lineNumber) &&
+                      {(prev?.lineNumber === bm.lineNumber || group[idx+1]?.lineNumber === bm.lineNumber) &&
                         bm.byteOffset != null && ` @${numbers.format(bm.byteOffset)}`}
                     </button>
                     <div className="flex items-center gap-1">
@@ -161,6 +169,7 @@ export function LogBookmarksPanel({
                           {deltaText}
                         </span>
                       )}
+                      {bm.needsReview && <BookmarkConfirmButton id={bm.id} disabled={!canReveal} onConfirm={review.confirm} />}
                       {onUpdateNote && (
                         <button
                           type="button"
@@ -231,7 +240,8 @@ export function LogBookmarksPanel({
                   )}
                 </div>
               );
-            })}
+              }),
+            ])}
           </div>
         )}
       </div>

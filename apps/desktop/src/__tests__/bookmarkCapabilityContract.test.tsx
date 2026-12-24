@@ -76,3 +76,32 @@ it('an unlisted viewer inherits bookmark controls, persistent toggle and ID dele
   expect(list).not.toHaveBeenCalled(); expect(write).not.toHaveBeenCalled();
   isolated.unmount();
 }, 180_000);
+
+it('ADR-022: replaced content lists old bookmarks for review; confirming keeps one, clearing drops the rest', async () => {
+  bridge = await startRustContractBridge();
+  const backend = bridge;
+  mockIPC((command, args) => backend.request(command, args));
+  vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+  const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+  const uri = bridge.fixtures.tail;
+  registerViewer('section-probe', SectionProbe);
+  const old = await docClient.docOpen(uri);
+  for (const payload of [1, 2]) {
+    await docClient.docUpsertBookmark(old.doc_id, null, `Section ${payload}`, { kind: 'custom', format: 'section-probe', payload });
+  }
+  await docClient.docClose(old.doc_id);
+  await bridge.request('contract.mutate_tail', { operation: 'replace' });
+  const tab = { ...await docClient.docOpen(uri), viewer_kind: 'section-probe' };
+  const Viewer = getViewerComponent('section-probe')!;
+  const view = render(<I18nextProvider i18n={i18n}><ViewerHostModeContext.Provider value="formal"><Viewer tab={tab} />
+    </ViewerHostModeContext.Provider></I18nextProvider>);
+  expect(await screen.findByTestId('bookmark-review-header')).toHaveTextContent('Content changed, check positions (2)');
+  const [keep] = await docClient.docListBookmarks(tab.doc_id);
+  fireEvent.click(screen.getByTestId(`bookmark-confirm-${keep.id}`));
+  await waitFor(() => expect(screen.getByTestId('bookmark-review-header')).toHaveTextContent('(1)'));
+  fireEvent.click(screen.getByTestId('bookmark-review-clear-btn'));
+  fireEvent.click(screen.getByTestId('bookmark-review-clear-btn'));
+  await waitFor(() => expect(screen.queryByTestId('bookmark-review-header')).toBeNull());
+  expect(await docClient.docListBookmarks(tab.doc_id)).toMatchObject([{ id: keep.id, needs_review: false }]);
+  view.unmount();
+}, 180_000);

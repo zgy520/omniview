@@ -32,6 +32,7 @@ export function mapDocBookmarksToUi(items: DocBookmarkItem[]): LogBookmarkItem[]
       tsMs: extractJsTimestampMs(previewText),
       ...(item.title.length > 0 ? { note: item.title } : {}),
       stale: item.stale || item.anchor.line_hint == null,
+      needsReview: item.needs_review,
     });
   }
   return mapped.sort((a, b) => a.lineNumber - b.lineNumber || (a.byteOffset ?? 0) - (b.byteOffset ?? 0));

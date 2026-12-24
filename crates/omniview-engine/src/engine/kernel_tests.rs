@@ -570,6 +570,7 @@ impl StoragePort for InMemoryStorage {
             anchor: anchor.clone(),
             hlc_ts: hlc_ts.to_string(),
             created_at: 1,
+            needs_review: false,
         };
         self.bookmarks.lock().unwrap().push(rec.clone());
         Ok(rec)

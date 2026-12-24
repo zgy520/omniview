@@ -2640,6 +2640,7 @@ export function PdfViewer({
             onAddCurrentBookmark={pdfBookmarks.add}
             onDeleteBookmark={id => pdfBookmarks.manage({kind: 'remove', id})}
             onClearBookmarks={() => pdfBookmarks.manage({kind: 'clear'})}
+            bookmarkReview={pdfBookmarks.review}
             onOpenAttachment={
               onOpenUri ? (idx) => void docActions.handleOpenAttachment(idx) : undefined
             }

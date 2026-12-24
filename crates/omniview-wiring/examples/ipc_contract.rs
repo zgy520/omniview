@@ -844,8 +844,8 @@ fn samples() -> Value {
             RecentFileSummary { file_id: "unknown-size".into(), display_name: "stream.txt".into(), local_uri: "file:///contract/stream.txt".into(), mime_or_ext: "txt".into(), file_size: None, last_opened_at: 1_700_000_001 },
         ],
         "bookmarks": [
-            DocBookmarkItem { id: "valid".into(), title: "书签".into(), anchor: anchors[1].clone(), preview: Some("中文🙂".into()), stale: false, created_at: 1_700_000_000 },
-            DocBookmarkItem { id: "stale".into(), title: "stale".into(), anchor: anchors[0].clone(), preview: None, stale: true, created_at: 1_700_000_001 },
+            DocBookmarkItem { id: "valid".into(), title: "书签".into(), anchor: anchors[1].clone(), preview: Some("中文🙂".into()), stale: false, needs_review: false, created_at: 1_700_000_000 },
+            DocBookmarkItem { id: "stale".into(), title: "stale".into(), anchor: anchors[0].clone(), preview: None, stale: true, needs_review: true, created_at: 1_700_000_001 },
         ],
         "events": [
             EngineEvent::SearchHitBatch { doc_id: 3, request_id: 7, anchors: vec![anchors[1].clone()] },

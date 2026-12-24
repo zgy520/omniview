@@ -9,6 +9,7 @@ import type {
   EpubSidebarTab,
   EpubTocItem,
 } from '../../types/epub';
+import { BookmarkConfirmButton, BookmarkReviewHeader, type BookmarkReviewActions } from '../../features/bookmarks/BookmarkReview';
 import { buildEpubTocTree, type EpubTocTreeNode } from './epubPagination';
 
 const SEARCH_RENDER_BATCH = 200;
@@ -48,6 +49,7 @@ interface EpubTocSidebarProps {
   onAddCurrentBookmark?: () => void;
   onSelectBookmark: (item: DocBookmarkItem) => void;
   onDeleteBookmark: (bookmarkId: string) => void;
+  bookmarkReview: BookmarkReviewActions;
   searchHits: EpubSearchHit[];
   searchTruncated?: boolean;
   onLoadMoreSearch?: () => void;
@@ -70,6 +72,7 @@ export function EpubTocSidebar({
   onAddCurrentBookmark,
   onSelectBookmark,
   onDeleteBookmark,
+  bookmarkReview,
   searchHits,
   searchTruncated = false,
   onLoadMoreSearch,
@@ -560,8 +563,13 @@ export function EpubTocSidebar({
                 {t('epub_viewer.bookmarks_empty')}
               </div>
             ) : (
+              [bookmarks.filter((b) => !b.needs_review), bookmarks.filter((b) => b.needs_review)].map((group, part) => group.length > 0 && (
+              <div key={part}>
+              {part === 1 && (
+                <BookmarkReviewHeader count={group.length} disabled={!onAddCurrentBookmark} onClear={bookmarkReview.clear} />
+              )}
               <ul className="flex flex-col gap-1">
-                {bookmarks.map((bm) => (
+                {group.map((bm) => (
                   <li
                     key={bm.id}
                     className="group flex items-start gap-1 rounded border border-[var(--ov-border-subtle)] bg-[var(--ov-bg)] p-1.5"
@@ -578,6 +586,9 @@ export function EpubTocSidebar({
                         </div>
                       )}
                     </button>
+                    {bm.needs_review && (
+                      <BookmarkConfirmButton id={bm.id} disabled={!onAddCurrentBookmark} onConfirm={bookmarkReview.confirm} />
+                    )}
                     <button
                       type="button"
                       aria-label={t('epub_viewer.bookmark_delete')}
@@ -589,6 +600,8 @@ export function EpubTocSidebar({
                   </li>
                 ))}
               </ul>
+              </div>
+              ))
             )}
           </div>
         </div>

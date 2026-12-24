@@ -192,7 +192,9 @@
   "bookmarks": {
     "not_visible": "この表示ではしおりの位置を特定できません。フィルターまたは原文の位置を確認してください。",
     "title": "しおり", "add": "この位置にしおりを追加", "remove": "しおりを削除", "clear": "クリア",
-    "confirm_clear": "すべて削除しますか？", "empty": "しおりはありません", "exists": "この位置には既にしおりがあります"
+    "confirm_clear": "すべて削除しますか？", "empty": "しおりはありません", "exists": "この位置には既にしおりがあります",
+    "review_title": "内容が変更されました。位置を確認してください（{count, number}）", "review_clear": "これらを削除",
+    "review_confirm": "確認", "review_confirm_hint": "このしおりの位置が正しいことを確認"
   },
   "text_viewer": {
     "gzip_incomplete": "{reason, select, budget {gzip 展開用メモリの上限に達しました。} truncated {gzip データが途中で終了しました。} other {gzip の検証に失敗しました。}}展開できた部分のみ表示・検索します。",

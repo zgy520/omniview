@@ -324,6 +324,7 @@ describe('UI-01 consistency & accessibility', () => {
       onAddCurrentBookmark: () => {},
       onDeleteBookmark: () => {},
       onClearBookmarks: () => {},
+      bookmarkReview: { confirm: () => {}, clear: () => {} },
       onSelectSearchMatch: () => {},
     };
     const { rerender } = render(
@@ -381,6 +382,7 @@ describe('UI-01 consistency & accessibility', () => {
       onAddCurrentBookmark: () => {},
       onDeleteBookmark: () => {},
       onClearBookmarks: () => {},
+      bookmarkReview: { confirm: () => {}, clear: () => {} },
       onSelectSearchMatch: () => {},
       sidebarWidth: 256,
     };

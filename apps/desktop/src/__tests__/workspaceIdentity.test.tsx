@@ -132,7 +132,7 @@ it('refreshes PDF and EPUB bookmark consumers once and ignores obsolete lists', 
   const i18n = await initI18nWithManifest(undefined, undefined, 'en');
   const old = deferred<[]>();
   const list = vi.spyOn(client, 'docListBookmarks').mockReturnValueOnce(old.promise).mockReturnValueOnce(old.promise)
-    .mockImplementation(async id => [{ id: `new-${id}`, title: 'WS08', stale: false, preview: null,
+    .mockImplementation(async id => [{ id: `new-${id}`, title: 'WS08', stale: false, needs_review: false, preview: null,
        created_at: 1, anchor: id === 41 ? { kind: 'pdf_page_rect', page_index: 0, x:0, y:0, w:1, h:1 } :
          {kind:'epub_cfi',spine_index:0,cfi:'epubcfi(/6/2!/4/0)'} }]);
   state().openTab({ ...opened, viewer_kind: 'pdf' });

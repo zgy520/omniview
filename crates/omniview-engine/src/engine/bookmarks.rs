@@ -160,6 +160,7 @@ impl OmniViewEngine {
                 anchor: rec.anchor,
                 preview: hydrated.preview,
                 stale: hydrated.stale,
+                needs_review: rec.needs_review,
                 created_at: rec.created_at,
             })
             .collect())

@@ -870,6 +870,7 @@ export function EpubViewer({
             onAddCurrentBookmark={marks.available ? marks.add : undefined}
             onSelectBookmark={marks.select}
             onDeleteBookmark={marks.remove}
+            bookmarkReview={marks.review}
             searchHits={searchHits}
             searchTruncated={searchTruncated}
             onLoadMoreSearch={searchApi.handleLoadMoreSearch}

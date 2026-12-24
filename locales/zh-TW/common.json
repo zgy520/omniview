@@ -192,7 +192,9 @@
   "bookmarks": {
     "not_visible": "目前檢視無法定位此書籤，請檢查篩選條件或原文位置。",
     "title": "書籤", "add": "在此新增書籤", "remove": "刪除書籤", "clear": "清空",
-    "confirm_clear": "確認清空？", "empty": "尚無書籤", "exists": "目前位置已有書籤"
+    "confirm_clear": "確認清空？", "empty": "尚無書籤", "exists": "目前位置已有書籤",
+    "review_title": "內容已變更，位置待核對（{count, number}）", "review_clear": "全部清除",
+    "review_confirm": "確認", "review_confirm_hint": "確認此書籤的位置仍然正確"
   },
   "text_viewer": {
     "gzip_incomplete": "{reason, select, budget {已達 gzip 解壓縮記憶體上限。} truncated {gzip 資料流提前結束。} other {gzip 驗證失敗。}}僅顯示及搜尋已解壓縮的部分。",

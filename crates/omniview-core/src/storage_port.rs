@@ -46,6 +46,9 @@ pub struct BookmarkRecord {
     pub anchor: AnchorCoordinate,
     pub hlc_ts: String,
     pub created_at: i64,
+    /// Carried over from earlier content at the same address; position unconfirmed.
+    #[serde(default)]
+    pub needs_review: bool,
 }
 
 /// Ordered only within one device. Neither component is a wall-clock timestamp.
@@ -73,6 +76,12 @@ pub enum BookmarkIntent {
         id: String,
     },
     Clear,
+    /// The user checked a carried bookmark and accepts its position.
+    Confirm {
+        id: String,
+    },
+    /// Deletes every bookmark that still needs review, nothing else.
+    ClearUnreviewed,
     Update {
         id: String,
         expected_title: String,

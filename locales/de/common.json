@@ -192,7 +192,9 @@
   "bookmarks": {
     "not_visible": "Lesezeichen in dieser Ansicht nicht verfügbar. Prüfen Sie den Filter oder die Quellposition.",
     "title": "Lesezeichen", "add": "Lesezeichen hier setzen", "remove": "Lesezeichen löschen", "clear": "Leeren",
-    "confirm_clear": "Wirklich leeren?", "empty": "Noch keine Lesezeichen", "exists": "An dieser Stelle gibt es bereits ein Lesezeichen"
+    "confirm_clear": "Wirklich leeren?", "empty": "Noch keine Lesezeichen", "exists": "An dieser Stelle gibt es bereits ein Lesezeichen",
+    "review_title": "Inhalt geändert, Positionen prüfen ({count, number})", "review_clear": "Diese entfernen",
+    "review_confirm": "Bestätigen", "review_confirm_hint": "Bestätigen, dass dieses Lesezeichen noch an der richtigen Stelle steht"
   },
   "text_viewer": {
     "gzip_incomplete": "{reason, select, budget {Speichergrenze beim Entpacken erreicht.} truncated {Der gzip-Datenstrom endet vorzeitig.} other {Die gzip-Prüfung ist fehlgeschlagen.}} Nur der entpackte Teil wird angezeigt und durchsucht.",

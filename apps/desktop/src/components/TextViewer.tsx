@@ -3532,6 +3532,7 @@ export function TextViewer({
             onUpdateNote={bookmarkSuite.handleUpdateBookmarkNote}
             onRemoveBookmark={bookmarkSuite.handleRemoveBookmark}
             onClearBookmarks={bookmarkSuite.handleClearBookmarks}
+            review={bookmarkSuite.review}
             onOpenExport={() => {
               bookmarkSuite.setExportStatusMsg(null);
               bookmarkSuite.setExportOpen(true);

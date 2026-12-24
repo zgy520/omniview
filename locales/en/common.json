@@ -192,7 +192,9 @@
   "bookmarks": {
     "not_visible": "Bookmark unavailable in this view. Check the filter or source position.",
     "title": "Bookmarks", "add": "Add bookmark here", "remove": "Delete bookmark", "clear": "Clear",
-    "confirm_clear": "Confirm Clear?", "empty": "No bookmarks yet", "exists": "Bookmark already exists here"
+    "confirm_clear": "Confirm Clear?", "empty": "No bookmarks yet", "exists": "Bookmark already exists here",
+    "review_title": "Content changed, check positions ({count, number})", "review_clear": "Clear these",
+    "review_confirm": "Confirm", "review_confirm_hint": "Confirm that this bookmark still points to the right place"
   },
   "text_viewer": {
     "gzip_incomplete": "{reason, select, budget {Gzip memory limit reached.} truncated {The gzip stream ended early.} other {Gzip validation failed.}} Only the recovered portion is shown and searched.",

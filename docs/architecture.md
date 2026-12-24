@@ -377,7 +377,7 @@ pub enum AnchorCoordinate {
 
 #### 书签写意图（ADR-021）
 
-`doc_apply_bookmark_intent(docId, expectedFileId, contentGeneration, intent)` 对活文档在提交端校验身份和已采用内容代次，拒绝过期、临时和隔离预览绑定。`add`、`toggle` 按完整锚点在一个事务中处理；命中时 `add` 不改原备注，`toggle` 软删除；`remove` 按 ID、`clear` 按文件，`update` 按 ID 和预期旧标题/锚点校验。结果为带 `kind` 的 `added/exists/updated/removed/absent/cleared`，返回 ID 或数量；不依赖提交后的摘要读取。确有修改时经 `EngineEvent::BookmarksChanged { file_id }` 通知窗口重读；无正文和坐标。旧命令语义保留。
+`doc_apply_bookmark_intent(docId, expectedFileId, contentGeneration, intent)` 对活文档在提交端校验身份和已采用内容代次，拒绝过期、临时和隔离预览绑定。`add`、`toggle` 按完整锚点在一个事务中处理；命中时 `add` 不改原备注，`toggle` 软删除；`remove` 按 ID、`clear` 按文件，`update` 按 ID 和预期旧标题/锚点校验。`confirm` 按 ID 确认沿用书签的位置，`clear_unreviewed` 只软删除待核对的书签（[ADR-022](adr/022-carry-bookmarks-across-content-changes.md)）。结果为带 `kind` 的 `added/exists/updated/removed/absent/cleared`，返回 ID 或数量；不依赖提交后的摘要读取。确有修改时经 `EngineEvent::BookmarksChanged { file_id }` 通知窗口重读；无正文和坐标。旧命令语义保留。
 
 #### EPUB CFI v2 锚点字符串契约（不改 SQLite 表结构）
 
@@ -859,13 +859,15 @@ DTO 已按 [ADR-005](adr/005-rust-owned-ipc-contracts.md) 从 Rust 生成客户�
   PRAGMA synchronous = NORMAL;
   PRAGMA busy_timeout = 5000;
   ```
-- 迁移文件存放于 `crates/omniview-storage/migrations/VNNN__<name>.sql`（三位顺序编号），并在 `db.rs` 的 `MIGRATIONS` 数组与 `LATEST_SCHEMA_VERSION` 中登记；现有 `V001__init`、`V002__reading_view_state`、`V003__identity_hardening`、`V004__reading_order`。
+- 迁移文件存放于 `crates/omniview-storage/migrations/VNNN__<name>.sql`（三位顺序编号），并在 `db.rs` 的 `MIGRATIONS` 数组与 `LATEST_SCHEMA_VERSION` 中登记；现有 `V001__init`、`V002__reading_view_state`、`V003__identity_hardening`、`V004__reading_order`、`V005__bookmark_carry`。
 - 迁移器以 `schema_migrations` 中的 `MAX(version)` 判断进度，所有待执行迁移在同一个 `IMMEDIATE` 事务内执行；升级已有数据库前先做完整性检查并 `VACUUM INTO` 备份；遇到比当前构建更新的库版本拒绝打开。
 - **只增不改**：已发布的迁移文件**严禁修改或复用编号**。迁移器只执行编号大于库内 `MAX(version)` 的文件，也不校验已执行文件的内容，改写旧文件不会作用于已升级的用户库，只会让新装与升级用户的表结构分叉。新表或新列一律新增下一个编号的迁移。CI 中 `tests/scripts/check_architecture.py` 校验迁移文件命名与连续编号、`MIGRATIONS` 逐一登记且版本号与文件名一致、`LATEST_SCHEMA_VERSION` 等于最新编号；已执行文件的内容是否被改动目前不做校验。
 
-### 4.2 Phase 1 核心表结构（V001～V004 合并后的当前结构，已面向跨端同步解耦）
+### 4.2 Phase 1 核心表结构（V001～V005 合并后的当前结构，已面向跨端同步解耦）
 
 V004 的 `reading_epochs` 为设备本地分配器。普通写入与哈希归并在事务内解析存活身份，按同设备 `(write_epoch, action_seq)` 字典序整行取胜；旧值不覆盖、同序同值幂等、同序异值报冲突。未分配的代次不能提交。时间戳不参与新进度仲裁。存量行保留为 `(0,0)`，不推断用户动作或清库。
+
+V005 支持内容变化后沿用书签（ADR-022）：地址解绑、换绑与沿用在同一事务内完成，旧身份的记录不动。沿用的阅读位置以 `(0,0)` 写入，归并时让位于该内容自己的位置；已有自己的书签或位置时，对应一类不沿用。
 
 ```sql
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -931,9 +933,13 @@ CREATE TABLE IF NOT EXISTS bookmarks (
     anchor_json     TEXT NOT NULL,
     hlc_ts          TEXT NOT NULL,
     deleted_at_hlc  TEXT,
-    created_at      INTEGER NOT NULL
+    created_at      INTEGER NOT NULL,
+    carried_from    TEXT,                      -- V005：沿用自哪枚原始书签，连续变化仍指向最初一枚
+    needs_review    INTEGER NOT NULL DEFAULT 0 -- V005：0 可信；1 待核对；2 仅因最近一次变化而待核对
+        CHECK (needs_review BETWEEN 0 AND 2)
 );
 CREATE INDEX IF NOT EXISTS idx_bookmarks_file_live ON bookmarks(file_id, deleted_at_hlc, created_at, id); -- V003
+CREATE UNIQUE INDEX idx_bookmarks_carried ON bookmarks(file_id, carried_from) WHERE carried_from IS NOT NULL; -- V005
 
 -- V003 重建：主键改为 (scope, device_id, key)，同一键的本机值与全局同步值可并存；
 -- 旧表按非破坏性迁移规则保留为 preferences_legacy_v002（不 DROP）

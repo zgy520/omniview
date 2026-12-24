@@ -62,6 +62,7 @@ describe('EPUB-08 compatibility and accessibility metadata', () => {
           onAddCurrentBookmark={vi.fn()}
           onSelectBookmark={vi.fn()}
           onDeleteBookmark={vi.fn()}
+          bookmarkReview={{ confirm: vi.fn(), clear: vi.fn() }}
           searchHits={[]}
           activeSearchHitIndex={-1}
           onSelectSearchHit={vi.fn()}

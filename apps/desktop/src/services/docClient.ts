@@ -197,6 +197,7 @@ export const docClient = {
         anchor,
         preview: null,
         stale: false,
+        needs_review: false,
         created_at: Math.floor(Date.now() / 1000),
       };
     }

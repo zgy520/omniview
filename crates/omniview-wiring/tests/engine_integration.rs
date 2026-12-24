@@ -2718,7 +2718,7 @@ fn persists_bookmarks_across_restart_rename_and_truncation() {
         engine3.doc_close(open_moved.doc_id).expect("close moved");
     }
 
-    // 3. Replace file at the same path -> detached as new file identity without leaking old bookmarks
+    // 3. Replace file at the same path -> new file identity, old bookmarks come along for review
     fs::write(&moved_path, b"short\n").expect("replace log");
     {
         let engine4 = new_engine(host, sink).expect("engine 4");
@@ -2727,12 +2727,31 @@ fn persists_bookmarks_across_restart_rename_and_truncation() {
             open_replaced.file_id, moved_file_id,
             "replaced file at same path must not inherit old file_id"
         );
+        let carried = engine4
+            .doc_list_bookmarks(open_replaced.doc_id)
+            .expect("replaced bms");
+        assert_eq!(carried.len(), 1);
+        assert_eq!(carried[0].title, "Upstream down");
+        assert_ne!(carried[0].id, bm2_id, "the old content keeps its own copy");
         assert!(
-            engine4
-                .doc_list_bookmarks(open_replaced.doc_id)
-                .expect("replaced bms")
-                .is_empty(),
-            "replaced file must not leak bookmarks from previous document"
+            carried.iter().all(|b| b.needs_review),
+            "a carried bookmark must never look confirmed"
+        );
+        assert!(
+            carried[0].stale,
+            "the old position is outside the new content"
+        );
+        let cleared = engine4
+            .doc_apply_bookmark_intent_args(omniview_engine::DocApplyBookmarkIntentArgs {
+                doc_id: open_replaced.doc_id,
+                expected_file_id: open_replaced.file_id.clone(),
+                content_generation: 1,
+                intent: omniview_core::BookmarkIntent::ClearUnreviewed,
+            })
+            .expect("clear unreviewed");
+        assert_eq!(
+            cleared,
+            omniview_core::BookmarkOutcome::Cleared { count: 1 }
         );
 
         // Out-of-range bookmark on the same file marks stale without failing

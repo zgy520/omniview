@@ -691,6 +691,7 @@ describe('Slice P2: Time histogram, F2 bookmarks with time delta, and sanitized 
         },
         preview: '2026-12-04T10:00:01.000Z WARN slow query',
         stale: false,
+        needs_review: false,
         created_at: 1733300000,
       },
       {
@@ -704,6 +705,7 @@ describe('Slice P2: Time histogram, F2 bookmarks with time delta, and sanitized 
         },
         preview: null,
         stale: true,
+        needs_review: false,
         created_at: 1733300010,
       },
     ]);

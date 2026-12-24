@@ -1,6 +1,6 @@
 # ADR-022 · 文件内容变化后沿用书签与阅读位置
 
-- **状态**：Proposed（2026-12-24），待用户审阅，未实施。对应 [EXP-66](../phase1-roadmap.md#explorer)。用户已同意两点：允许沿用旧书签并标注，允许改掉「替换后不带出旧书签」的现行约定。
+- **状态**：Accepted（2026-12-24，用户批准）。对应 [EXP-66](../phase1-roadmap.md#explorer)，实施进度与验收结论见总表。
 - **依据**：[ADR-008](008-workspace-and-document-session-model.md)、[ADR-009](009-resource-status-and-content-version.md)、[ADR-010](010-long-term-architecture.md) 02、08～10、16、18，[ADR-021](021-viewer-capabilities-bookmark-pilot.md)。
 
 ## 1. 现状
@@ -28,7 +28,7 @@
    - 只适用于按字节定位的书签，且整段落在旧长度以内。PDF、EPUB、Office 一律待核对。
    - 1 MiB 以内的文件打开时即可证明。更大的文件先列为待核对，后台校验通过后自动取消标注。
    - 旧身份从未完成全文校验时无法证明，保持待核对。
-5. **存储**：迁移 V005 给 `bookmarks` 增加 `carried_from`（来源书签 ID，可空）和 `needs_review`（默认 0），并对 `(file_id, carried_from)` 建唯一索引，重复打开不会重复沿用。已有记录不变。
+5. **存储**：迁移 V005 给 `bookmarks` 增加 `carried_from`（来源书签 ID，可空）和 `needs_review`（默认 0；1 为待核对，2 为仅因最近一次变化而待核对，追加证明只能取消 2），并对 `(file_id, carried_from)` 建唯一索引，重复打开不会重复沿用。已有记录不变。
 6. **接口**：书签条目增加 `needs_review`。`BookmarkIntent` 增加 `confirm { id }` 与 `clear_unreviewed`，沿用 ADR-021 的提交校验和失效通知。TypeScript 类型由 Rust 生成。
 
 ## 4. 不采用的做法

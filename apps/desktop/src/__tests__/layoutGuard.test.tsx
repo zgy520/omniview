@@ -215,7 +215,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     const stale = new Promise<void>(resolve => { release = resolve; });
     const list = vi.spyOn(engineClient, 'docListBookmarks')
       .mockImplementationOnce(async () => { await stale; return []; })
-      .mockResolvedValue([{ id: 'merged', title: LONG_ID, preview: LONG_VALUE, stale: false,
+      .mockResolvedValue([{ id: 'merged', title: LONG_ID, preview: LONG_VALUE, stale: false, needs_review: false,
         created_at: 1, anchor: { kind: 'text_byte_range', start_byte: 0, end_byte: 1, line_hint: 0 } }]);
     await renderWithI18n(<TextViewer tab={tab} />);
     await waitFor(() => expect(list).toHaveBeenCalledTimes(1));
@@ -352,6 +352,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
         anchor: { kind: 'text_byte_range', start_byte: 0, end_byte: 40, line_hint: 0 },
         preview: viewportRow.slice(0, 2000),
         stale: false,
+        needs_review: true,
         created_at: 1733300000,
       },
     ]);
@@ -361,6 +362,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       anchor,
       preview: viewportRow.slice(0, 200),
       stale: false,
+      needs_review: false,
       created_at: 1733300010,
     }));
 
@@ -567,7 +569,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
   it('Markdown reader in full width with TOC, bookmarks panel, long code, wide table and long URLs', async () => {
     mockTextDocument(['# Release notes'], { isMarkdown: true });
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([{ id: 'md', title: LONG_ID,
-      preview: LONG_VALUE, created_at: 1, stale: false,
+      preview: LONG_VALUE, created_at: 1, stale: false, needs_review: true,
       anchor: { kind: 'text_byte_range', line_hint: 0, start_byte: 0, end_byte: 15 } }]);
     vi.spyOn(engineClient, 'textRenderMarkdown').mockResolvedValue(
       [
@@ -985,7 +987,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
 
   it('config, XML, prose and ignore-rule views with unbreakable keys, values, paths and words', async () => {
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([{id:'cfg', title:LONG_KEY, preview:LONG_ID,
-      created_at:1, stale:false, anchor:{kind:'text_byte_range',line_hint:2,start_byte:10,end_byte:12}}]);
+      created_at:1, stale:false, needs_review:false, anchor:{kind:'text_byte_range',line_hint:2,start_byte:10,end_byte:12}}]);
 
     mockTextDocument([`[${LONG_KEY}]`, `${LONG_KEY} = "${LONG_VALUE}"`, `api_token = "${LONG_ID}"`]);
     const cfg = await renderWithI18n(<TextViewer tab={textTab(506, 'settings.toml', 'toml')} />);
@@ -1182,7 +1184,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
 
   it('EPUB TOC, image EXIF sidebar and PDF outline with long titles', async () => {
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([{id:'epub-long', title:LONG_URI,
-      anchor:{kind:'epub_cfi',spine_index:0,cfi:'epubcfi(/6/2!/4/2)'}, preview:LONG_ID, stale:false, created_at:1}]);
+      anchor:{kind:'epub_cfi',spine_index:0,cfi:'epubcfi(/6/2!/4/2)'}, preview:LONG_ID, stale:false, needs_review:true, created_at:1}]);
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
     vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
       title: `${LONG_KEY} ${LONG_WORDS}`,
@@ -2265,13 +2267,25 @@ describe('layout guard: viewers keep over-long real-world content inside the win
   });
 
   it('BM-B: default PDF bookmark list keeps long page labels and bookmark titles inside a narrow RTL sidebar', async () => {
-    const item = { id:'long', title:LONG_URI, preview:null, stale:false, created_at:0,
+    const item = { id:'long', title:LONG_URI, preview:null, stale:false, needs_review:false, created_at:0,
       anchor:{ kind:'pdf_page_rect' as const, page_index:1, x:0, y:0, w:1, h:1 } };
     const reveal = vi.fn();
+    const review = { confirm:vi.fn(), clear:vi.fn() };
     await renderWithI18n(<div dir="rtl" className="flex min-h-0 min-w-0 flex-col"><BookmarkList prefix="pdf" detail={() => LONG_KEY}
-      actions={{items:[item], available:true, add:vi.fn(), clear:vi.fn(), remove:vi.fn(), reveal}} /></div>);
+      actions={{items:[item, {...item, id:'old', title:LONG_ID, needs_review:true}], available:true, add:vi.fn(), clear:vi.fn(), remove:vi.fn(), reveal, review}} /></div>);
     fireEvent.click(screen.getByText(LONG_URI));
     expect(reveal).toHaveBeenCalledWith(item);
+    // ADR-022: a carried bookmark can be opened, confirmed, or cleared with its group only.
+    fireEvent.click(screen.getByText(LONG_ID));
+    expect(reveal).toHaveBeenLastCalledWith(expect.objectContaining({ id:'old' }));
+    expect(screen.queryByTestId('bookmark-confirm-long')).toBeNull();
+    fireEvent.click(screen.getByTestId('bookmark-confirm-old'));
+    expect(review.confirm).toHaveBeenCalledWith('old');
+    fireEvent.click(screen.getByTestId('bookmark-review-clear-btn'));
+    expect(review.clear).not.toHaveBeenCalled();
+    assertNoLayoutViolations();
+    fireEvent.click(screen.getByTestId('bookmark-review-clear-btn'));
+    expect(review.clear).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByTestId('pdf-bookmark-clear-btn'));
     assertNoLayoutViolations();
   });
@@ -2318,6 +2332,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
               onAddCurrentBookmark={() => {}}
               onDeleteBookmark={() => {}}
               onClearBookmarks={() => {}}
+              bookmarkReview={{ confirm: () => {}, clear: () => {} }}
               onSelectSearchMatch={() => {}}
             />
           </div>

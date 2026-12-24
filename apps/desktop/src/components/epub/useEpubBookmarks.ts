@@ -107,6 +107,7 @@ export function useEpubBookmarks({tab, spine, ready, currentPosition,
       if (item.stale) { ticket.current++; setStaleAnchorToast(true); } else suite.reveal(item);
     },
     remove:(id: string) => suite.manage({kind:'remove', id}),
+    review:suite.review,
     cancelNavigation:() => { ticket.current++; },
   };
 }

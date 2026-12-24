@@ -2,6 +2,7 @@ import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import type { BookmarkIntent, BookmarkOutcome, DocBookmarkItem } from '../../generated/core';
 import { bookmarkCapability, registerBookmarkCapability, type BookmarkCapability, type BookmarkPosition } from '../../viewers/bookmarkCapability';
 import { BookmarkSession } from './bookmarkSession';
+import type { BookmarkReviewActions } from './BookmarkReview';
 import { focusedView, useAppStore } from '../../store/appStore';
 
 export function useBookmarks(binding: { docId: number; viewId: string; fileId: string; verified: boolean;
@@ -58,7 +59,11 @@ export function useBookmarks(binding: { docId: number; viewId: string; fileId: s
   const reveal = (item: DocBookmarkItem) => {
     if (!item.stale && available) bookmarkCapability(binding.viewId)?.reveal(item);
   };
-  return { items, available, dispatch, manage, reveal,
+  const review: BookmarkReviewActions = {
+    confirm: id => manage({ kind: 'confirm', id }),
+    clear: () => manage({ kind: 'clear_unreviewed' }),
+  };
+  return { items, available, dispatch, manage, reveal, review,
     step(delta: number) {
       const item = bookmarkCapability(binding.viewId)?.step?.(items.filter(b => !b.stale), delta);
       if (item) reveal(item);

@@ -3278,6 +3278,7 @@ describe('EpubViewer component', () => {
         anchor: { kind: 'epub_cfi', spine_index: 99, cfi: 'epubcfi(/6/200!/4/2)' },
         preview: null,
         stale: true,
+        needs_review: false,
         created_at: 1000,
       },
     ]);
@@ -3346,6 +3347,7 @@ describe('EpubViewer component', () => {
         anchor: { kind: 'epub_cfi', spine_index: 0, cfi: 'epubcfi(/6/2[c0]!/4/2[p0]/1:14)' },
         preview: 'efghij',
         stale: false,
+        needs_review: false,
         created_at: 1000,
       },
     ]);
@@ -4404,7 +4406,7 @@ describe('EpubViewer component', () => {
 
   it('BM-D reports a bookmark jump failure independently of saving', async () => {
     bookmarkFixture();
-    const write = mockBookmarkClient([{id:'jump',title:'Saved destination', preview:null, stale:false, created_at:1,
+    const write = mockBookmarkClient([{id:'jump',title:'Saved destination', preview:null, stale:false, needs_review:false, created_at:1,
       anchor:{kind:'epub_cfi', spine_index:1,cfi:'epubcfi(/6/4!/4/2)'}}]);
     vi.spyOn(engineClient, 'epubResolveCfi').mockRejectedValue(new Error('read failed'));
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');

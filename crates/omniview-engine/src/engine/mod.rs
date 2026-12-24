@@ -131,6 +131,8 @@ pub struct DocBookmarkItem {
     pub anchor: AnchorCoordinate,
     pub preview: Option<String>,
     pub stale: bool,
+    /// Carried over from earlier content of this file; the position is unconfirmed (ADR-022).
+    pub needs_review: bool,
     pub created_at: i64,
 }
 

@@ -121,6 +121,10 @@ export function useTextBookmarksExport({ docId, viewId, fileId, verified, persis
     },
     handleRemoveBookmark(id: string) { setBookmarkNotice(null); suite.manage({ kind: 'remove', id }); },
     handleClearBookmarks() { setBookmarkNotice(null); suite.manage({ kind: 'clear' }); },
+    review: {
+      confirm(id: string) { setBookmarkNotice(null); suite.review.confirm(id); },
+      clear() { setBookmarkNotice(null); suite.review.clear(); },
+    },
     exportOpen, setExportOpen, exportStatusMsg, setExportStatusMsg,
     handleCopyExcerpt: (req: ExcerptExportRequest) => exportExcerpt(req, false),
     handleSaveExcerpt: (req: ExcerptExportRequest) => exportExcerpt(req, true),

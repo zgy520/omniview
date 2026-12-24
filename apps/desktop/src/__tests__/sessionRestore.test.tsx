@@ -100,6 +100,7 @@ describe('Full workspace session & per-file view state restoration', () => {
         anchor: { kind: 'text_byte_range', start_byte: 0, end_byte: 30, line_hint: 0 },
         preview: '2026-12-05T01:00:00Z INFO ok',
         stale: false,
+        needs_review: false,
         created_at: 1733300000,
       },
     ]);

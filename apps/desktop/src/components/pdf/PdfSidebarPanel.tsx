@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { BookmarkList } from '../../features/bookmarks/BookmarkList';
+import type { BookmarkReviewActions } from '../../features/bookmarks/BookmarkReview';
 import { buildPdfPageAssetUrl } from '../../services/engineClient';
 import type { PdfSidebarMode } from '../../types/pdf';
 import type {
@@ -94,6 +95,7 @@ interface PdfSidebarPanelProps {
   onAddCurrentBookmark: () => void;
   onDeleteBookmark: (bookmarkId: string) => void;
   onClearBookmarks: () => void;
+  bookmarkReview: BookmarkReviewActions;
   onOpenAttachment?: (index: number) => void;
   onSaveAttachment?: (index: number) => void;
   onSelectSearchMatch: (matchIdx: number) => void;
@@ -195,6 +197,7 @@ export function PdfSidebarPanel({
   onAddCurrentBookmark,
   onDeleteBookmark,
   onClearBookmarks,
+  bookmarkReview,
   onOpenAttachment,
   onSaveAttachment,
   onSelectSearchMatch,
@@ -761,7 +764,7 @@ export function PdfSidebarPanel({
       {mode === 'bookmarks' && (
         <BookmarkList prefix="pdf" addLabel={t('pdf_viewer.bookmarks_add_current')} emptyLabel={t('pdf_viewer.bookmarks_empty')}
           actions={{ available: bookmarkAvailable, items: sortedBookmarks, add: onAddCurrentBookmark,
-            reveal: onRevealBookmark, remove: onDeleteBookmark, clear: onClearBookmarks }}
+            reveal: onRevealBookmark, remove: onDeleteBookmark, clear: onClearBookmarks, review: bookmarkReview }}
           canReveal={({anchor}) => anchor.kind === 'pdf_page_rect' && !!pages[anchor.page_index]}
           detail={({anchor}) => anchor.kind === 'pdf_page_rect' ? t('pdf_viewer.page_number', {
             page: formatPageDisplayLabel(pages[anchor.page_index], anchor.page_index, i18n.language),

@@ -100,6 +100,7 @@ export const samples = {
       },
       "created_at": 1700000000,
       "id": "valid",
+      "needs_review": false,
       "preview": "中文🙂",
       "stale": false,
       "title": "书签"
@@ -113,6 +114,7 @@ export const samples = {
       },
       "created_at": 1700000001,
       "id": "stale",
+      "needs_review": true,
       "preview": null,
       "stale": true,
       "title": "stale"
