@@ -1,0 +1,97 @@
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import type { ReactElement } from 'react';
+import { I18nextProvider } from 'react-i18next';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ConfigStructuredView } from '../components/text/ConfigStructuredView';
+import { IgnoreRulesView } from '../components/text/IgnoreRulesView';
+import { JsonArrayTable } from '../components/text/json/JsonArrayTable';
+import { LargeJsonTreeView } from '../components/text/json/LargeJsonTreeView';
+import { JsonTreeView } from '../components/text/JsonTreeView';
+import { parseJsonLosslessTolerant } from '../components/text/utils/jsonAst';
+import { XmlTreeView } from '../components/text/XmlTreeView';
+import { initI18nWithManifest } from '../i18n';
+import { engineClient } from '../services/engineClient';
+
+const noop = () => {};
+const rows = parseJsonLosslessTolerant('[{"id":1}]');
+if (!rows.ok) throw new Error('fixture must parse');
+const arrayNode = rows.root;
+const text = { loading: false, tooLarge: false, fontSize: 13, onSwitchToSource: noop, onJumpToSourceLine: noop };
+const click = (id: string) => fireEvent.click(screen.getByTestId(id));
+
+const views: [string, () => ReactElement, () => void][] = [
+  ['JSON tree', () => <JsonTreeView docId={1} fileSize={9} rawJson={'{"id":1}'} {...text} />, () => {
+    click('json-copy-menu-btn');
+    click('json-copy-minify-btn');
+  }],
+  ['large JSON tree', () => <LargeJsonTreeView docId={2} fileSize={9_000_000} fontSize={13} onSwitchToSource={noop} />,
+    () => click('lazy-copy-path-$.id')],
+  ['JSON table', () => <JsonArrayTable arrayNode={arrayNode} titlePath="$" onBackToTree={noop} />, () => {
+    click('json-table-cell-0-id');
+    click('json-table-copy-cell-btn');
+  }],
+  ['config', () => <ConfigStructuredView format="ini" rawText={'name=demo\n'} {...text} />,
+    () => click('cfg-copy-path-0')],
+  ['ignore rules', () => <IgnoreRulesView rawText={'dist/\n'} {...text} />,
+    () => fireEvent.click(screen.getAllByText(/^(Copy|Copied)/)[0])],
+  ['XML tree', () => <XmlTreeView rawText="<a><b/></a>" {...text} />, () => click('xml-copy-xpath-btn')],
+];
+
+const hint = () => screen.queryAllByText(/Copied/).length > 0;
+const wait = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
+
+describe('copy hint of the structured text views', () => {
+  beforeEach(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true, value: { writeText: vi.fn().mockResolvedValue(undefined) },
+    });
+    vi.spyOn(engineClient, 'textJsonInspectChildren').mockResolvedValue({
+      container_kind: 'object', start_byte: 0, end_byte: 9, offset: 0, has_more: false, is_jsonl: false, error: null,
+      children: [{ key: 'id', index: 0, kind: 'number', start_byte: 6, end_byte: 7, preview: '1' }],
+    });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  async function mount(view: () => ReactElement) {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const result = render(<I18nextProvider i18n={i18n}>{view()}</I18nextProvider>);
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    return result;
+  }
+
+  it.each(views)('%s: closing the view leaves no timer behind', async (_name, view, copy) => {
+    const { unmount } = await mount(view);
+    copy();
+    expect(hint()).toBe(true);
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(views)('%s: copying again restarts the hint, which then goes away', async (_name, view, copy) => {
+    await mount(view);
+    copy();
+    wait(1000);
+    copy();
+    wait(1000); // Past the end of the first hint, not of the second.
+    expect(hint()).toBe(true);
+    wait(600);
+    expect(hint()).toBe(false);
+  });
+
+  it('a value still being read when the view closes starts nothing', async () => {
+    let settle!: (slice: { content: string; truncated: boolean }) => void;
+    vi.spyOn(engineClient, 'textJsonReadNode').mockReturnValue(
+      new Promise((resolve) => { settle = resolve as typeof settle; }),
+    );
+    const { unmount } = await mount(views[1][1]);
+    click('lazy-copy-val-$.id');
+    unmount();
+    await act(async () => { settle({ content: '1', truncated: false }); });
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith('1');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});

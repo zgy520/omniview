@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useTransientHint } from '../../hooks/useTransientHint';
 import { useStructuredSurface } from './structuredBookmarks';
 import {
   parseIgnoreDocument,
@@ -63,7 +64,7 @@ export function IgnoreRulesView({
   const [testPath, setTestPath] = useState<string>('');
   const [testTargetMode, setTestTargetMode] = useState<'auto' | 'file' | 'dir'>('auto');
   const [highlightedLine, setHighlightedLine] = useState<number | null>(null);
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [copiedKey, showCopied] = useTransientHint<string>(1200);
   const ruleRowRefs = useRef<Map<number, HTMLDivElement>>(new Map());
 
   const model = useMemo(() => {
@@ -108,10 +109,7 @@ export function IgnoreRulesView({
 
   const handleCopy = (key: string, text: string) => {
     void navigator.clipboard?.writeText(text);
-    setCopiedKey(key);
-    window.setTimeout(() => {
-      setCopiedKey((prev) => (prev === key ? null : prev));
-    }, 1200);
+    showCopied(key);
   };
 
   const handleFocusRuleLine = (lineNumber: number) => {

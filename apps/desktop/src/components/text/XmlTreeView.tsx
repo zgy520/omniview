@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useTransientHint } from '../../hooks/useTransientHint';
 import { useStructuredSurface } from './structuredBookmarks';
 import { MAX_XML_NODES, parseXmlDocument, type XmlTreeNode } from './utils/xmlParser';
 import { syntaxTokenStyle, tokenizeSyntaxLine } from './utils/syntaxHighlight';
@@ -52,7 +53,7 @@ export function XmlTreeView({
   const [query, setQuery] = useState('');
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const [selectedNode, setSelectedNode] = useState<XmlTreeNode | null>(null);
-  const [copiedTag, setCopiedTag] = useState<string | null>(null);
+  const [copiedTag, showCopied] = useTransientHint<string>(1200);
 
   const parsed = useMemo(() => {
     if (rawText === null) return null;
@@ -82,10 +83,7 @@ export function XmlTreeView({
 
   const copyText = (key: string, text: string) => {
     void navigator.clipboard?.writeText(text);
-    setCopiedTag(key);
-    window.setTimeout(() => {
-      setCopiedTag((prev) => (prev === key ? null : prev));
-    }, 1200);
+    showCopied(key);
   };
 
   if (tooLarge) {

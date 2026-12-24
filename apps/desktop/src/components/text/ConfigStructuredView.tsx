@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useTransientHint } from '../../hooks/useTransientHint';
 import { useStructuredSurface } from './structuredBookmarks';
 import {
   parseConfigDocument,
@@ -68,7 +69,7 @@ export function ConfigStructuredView({
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const [revealAllSecrets, setRevealAllSecrets] = useState(false);
   const [revealedIds, setRevealedIds] = useState<Set<string>>(() => new Set());
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [copiedId, showCopied] = useTransientHint<string>(1200);
 
   const model = useMemo(() => {
     if (rawText === null) return null;
@@ -105,10 +106,7 @@ export function ConfigStructuredView({
 
   const copyText = (id: string, text: string) => {
     void navigator.clipboard?.writeText(text);
-    setCopiedId(id);
-    window.setTimeout(() => {
-      setCopiedId((prev) => (prev === id ? null : prev));
-    }, 1200);
+    showCopied(id);
   };
 
   if (tooLarge) {

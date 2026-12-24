@@ -14,6 +14,7 @@ import {
   type JsonPathSegment,
 } from './utils/jsonAst';
 import { clampContextMenuPosition } from '../../utils/contextMenuPosition';
+import { useTransientHint } from '../../hooks/useTransientHint';
 import { evaluateJsonPath } from './utils/jsonPath';
 import {
   astSerializedByteLength,
@@ -173,7 +174,7 @@ export function JsonTreeView({
   const [pageLimits, setPageLimits] = useState<Record<string, number>>({});
   const [selectedPath, setSelectedPath] = useState<string>('$');
   const [selectedNode, setSelectedNode] = useState<JsonAstNode | null>(null);
-  const [copiedNotice, setCopiedNotice] = useState<string | null>(null);
+  const [copiedNotice, showCopied] = useTransientHint<string>(1500);
   const [repairsOpen, setRepairsOpen] = useState(false);
   const [copyMenuOpen, setCopyMenuOpen] = useState(false);
   const [nodeMenu, setNodeMenu] = useState<NodeContextMenuState | null>(null);
@@ -603,10 +604,7 @@ export function JsonTreeView({
 
   const handleCopy = (text: string, label: string) => {
     void navigator.clipboard?.writeText(text);
-    setCopiedNotice(label);
-    window.setTimeout(() => {
-      setCopiedNotice((cur) => (cur === label ? null : cur));
-    }, 1500);
+    showCopied(label);
   };
 
   if (tooLarge) {

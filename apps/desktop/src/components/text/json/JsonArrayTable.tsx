@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useTransientHint } from '../../../hooks/useTransientHint';
 import { useInlineLimit } from '../structuredViewPrefs';
 import { stringifyAst, type JsonAstNode } from '../utils/jsonAst';
 import {
@@ -55,7 +56,7 @@ export function JsonArrayTable({ arrayNode, titlePath, onBackToTree }: JsonArray
   const [selected, setSelected] = useState<{ row: number; col: string; value: string } | null>(
     null,
   );
-  const [copied, setCopied] = useState(false);
+  const [copied, showCopied] = useTransientHint<true>(1200);
 
   const items = arrayNode.items ?? [];
   const visibleItems = useMemo(() => items.slice(0, MAX_TABLE_ROWS), [items]);
@@ -78,8 +79,7 @@ export function JsonArrayTable({ arrayNode, titlePath, onBackToTree }: JsonArray
   const handleCopyCell = () => {
     if (!selected) return;
     void navigator.clipboard?.writeText(selected.value);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1200);
+    showCopied(true);
   };
 
   return (

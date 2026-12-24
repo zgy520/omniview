@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useTransientHint } from '../../../hooks/useTransientHint';
 import { engineClient, nextEngineRequestId } from '../../../services/engineClient';
 import type {
   JsonLazyChild,
@@ -58,7 +59,7 @@ export function LargeJsonTreeView({
   const [branches, setBranches] = useState<Record<string, LazyBranchState>>({});
   const [selectedPath, setSelectedPath] = useState<JsonPathSegment[]>([]);
   const [hoveredContainerPath, setHoveredContainerPath] = useState<string | null>(null);
-  const [copiedMsg, setCopiedMsg] = useState<string | null>(null);
+  const [copiedMsg, flashCopied] = useTransientHint<string>(1400);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchCaseSensitive, setSearchCaseSensitive] = useState(false);
   const [searchLoading, setSearchLoading] = useState(false);
@@ -94,11 +95,6 @@ export function LargeJsonTreeView({
     setHighlightedStartByte(null);
     setSearchLoading(false);
   }, [cancelInFlightSearch]);
-
-  const flashCopied = (label: string) => {
-    setCopiedMsg(label);
-    window.setTimeout(() => setCopiedMsg((cur) => (cur === label ? null : cur)), 1400);
-  };
 
   useEffect(() => {
     let cancelled = false;
