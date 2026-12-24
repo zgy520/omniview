@@ -1,6 +1,6 @@
 import { isEphemeralUri } from '../utils/clipboardPreview';
 import { useTranslation } from 'react-i18next';
-import { normalizedViewOrder, type DirectoryTab, type ViewRef } from '../store/appStore';
+import { displayViewOrder, type DirectoryTab, type ViewRef } from '../store/appStore';
 import {
   IconCopy,
   IconExternalLink,
@@ -38,7 +38,7 @@ export function computeTabCloseAvailability(
   // The actions cover the whole bar, so folder tabs count as well.
   const { directoryTabs = [], viewOrder = [] } = folders;
   const pinnedFolders = new Set(directoryTabs.filter((tab) => tab.pinned).map((tab) => tab.viewId));
-  const bar = normalizedViewOrder({ tabs, directoryTabs, viewOrder });
+  const bar = displayViewOrder({ tabs, directoryTabs, viewOrder, pinnedDocIds });
   const closable = (ref: ViewRef) =>
     ref.kind === 'document' ? !pinnedDocIds.includes(ref.docId) : !pinnedFolders.has(ref.viewId);
   const targetIdx = bar.findIndex((ref) => ref.kind === 'document' && ref.docId === targetDocId);

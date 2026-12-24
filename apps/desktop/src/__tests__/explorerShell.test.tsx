@@ -260,3 +260,62 @@ describe('EXP-61 bar-wide close actions include folder tabs', () => {
     expect(state().activeDirectoryViewId).toBe(a);
   });
 });
+
+describe('TAB-03 recent-use switcher', () => {
+  it('Ctrl+Tab toggles previous view on release, previews choices without selecting, Escape cancels', async () => {
+    await mount();
+    act(() => {
+      state().openTab(doc(1, 'file:///D:/mr-a.txt'));
+      state().openTab(doc(2, 'file:///D:/mr-b.txt'));
+      state().openTab(doc(3, 'file:///D:/mr-c.txt'));
+      state().selectTab(1);
+      state().selectTab(3);
+    });
+    expect(state().activeDocId).toBe(3);
+    fireEvent.keyDown(window, { key:'Tab', ctrlKey:true });
+    expect(screen.getByTestId('recent-tabs-switcher')).toBeVisible();
+    expect(screen.getByTestId('recent-tab-choice-1')).toHaveTextContent('mr-a.txt');
+    expect(state().activeDocId).toBe(3);
+    fireEvent.keyUp(window,{key:'Control'});
+    expect(state().activeDocId).toBe(1);
+    expect(screen.queryByTestId('recent-tabs-switcher')).toBeNull();
+    fireEvent.keyDown(window,{key:'Tab',ctrlKey:true});
+    fireEvent.keyUp(window,{key:'Control'});
+    expect(state().activeDocId).toBe(3);
+    fireEvent.keyDown(window,{key:'Tab',ctrlKey:true});
+    fireEvent.keyDown(window,{key:'Tab',ctrlKey:true});
+    expect(state().activeDocId).toBe(3);
+    expect(screen.getByTestId('recent-tab-choice-2')).toHaveTextContent('mr-b.txt');
+    fireEvent.keyDown(window,{key:'Escape',ctrlKey:true});
+    fireEvent.keyUp(window,{key:'Control'});
+    expect(state().activeDocId).toBe(3);
+    expect(screen.queryByTestId('recent-tabs-switcher')).toBeNull();
+    fireEvent.keyDown(window,{key:'Tab',ctrlKey:true});
+    fireEvent.keyDown(window,{key:'Tab',ctrlKey:true});
+    fireEvent.keyUp(window,{key:'Control'});
+    expect(state().activeDocId).toBe(2);
+    expect(client.docOpen).not.toHaveBeenCalled();
+  });
+
+  it('MRU includes folders; numbered/adjacent shortcuts follow the fixed visual partition', async () => {
+    await mount();
+    let folder = '';
+    act(()=>{
+      state().openTab(doc(1,'file:///D:/mr-a.txt'));
+      folder=state().openDirectoryTab('file:///D:/reports/');
+      state().openTab(doc(2,'file:///D:/mr-b.txt'));
+      state().togglePinDirectoryTab(folder);
+    });
+    expect(state().activeDocId).toBe(2);
+    fireEvent.keyDown(window,{key:'Tab',ctrlKey:true});
+    expect(screen.getByTestId('recent-tab-choice-1')).toHaveTextContent('reports');
+    expect(state().activeDirectoryViewId).toBeNull();
+    fireEvent.keyUp(window,{key:'Control'});
+    expect(state().activeDirectoryViewId).toBe(folder);
+    fireEvent.keyDown(window,{key:'PageDown',ctrlKey:true});
+    expect(state().activeDocId).toBe(1);
+    fireEvent.keyDown(window,{key:'1',ctrlKey:true});
+    expect(state().activeDirectoryViewId).toBe(folder);
+    expect(screen.getByTestId('pinned-tab-zone')).toContainElement(screen.getByTestId(`directory-tab-${folder}`));
+  });
+});

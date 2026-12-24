@@ -79,7 +79,8 @@ export function ShortcutCheatsheetModal({
       entries: [
         { keys: 'Ctrl+W', labelKey: 'toolbar.close_tab' },
         { keys: 'Ctrl+Shift+T', labelKey: 'app_shell.reopen_closed_tab' },
-        { keys: 'Ctrl+Tab / Ctrl+Shift+Tab', labelKey: 'shortcuts.action_cycle_tabs' },
+        { keys: 'Ctrl+Tab / Ctrl+Shift+Tab', labelKey: 'shortcuts.action_recent_tabs' },
+        { keys: 'Ctrl+PageUp / Ctrl+PageDown', labelKey: 'shortcuts.action_cycle_tabs' },
         { keys: 'Ctrl+1..9', labelKey: 'shortcuts.action_jump_tab' },
       ],
     },

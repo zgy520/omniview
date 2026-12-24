@@ -1,10 +1,11 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
-import { createRef } from 'react';
+import { createRef, useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { OpenTabsBar } from '../components/OpenTabsBar';
 import { initI18nWithManifest } from '../i18n';
 import type { DocOpenResponse } from '../types/engine';
+import { planPinnedTabs } from '../utils/tabLayout';
 import { computeEdgeScrollDelta, computeTabDropTarget } from '../utils/tabReorder';
 
 function makeTab(id: number, title: string, dir = 'D:/docs'): DocOpenResponse {
@@ -56,7 +57,7 @@ describe('OpenTabsBar overflow scrolling, wheel support, and searchable All-Tabs
     expect(select).toHaveBeenCalledWith(2);
   });
 
-  it('shows overflow scroll controls on wide tab strips, converts vertical wheel to horizontal scroll, and reveals active tab', async () => {
+  it('keeps overflow indicator without arrows, converts vertical wheel to horizontal scroll and shows active tab', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
     const tabs = Array.from({ length: 12 }, (_, idx) =>
       makeTab(idx + 1, `document-${idx + 1}.toml`, idx % 2 === 0 ? 'D:/repo/a' : 'D:/repo/b'),
@@ -87,8 +88,8 @@ describe('OpenTabsBar overflow scrolling, wheel support, and searchable All-Tabs
       </I18nextProvider>,
     );
 
-    // Active tab automatically called scrollIntoView
-    expect(scrollIntoViewMock).toHaveBeenCalled();
+    // No ancestor scrolling; regular viewport is aligned directly.
+    expect(scrollIntoViewMock).not.toHaveBeenCalled();
 
     // Simulate horizontal overflow on the tab strip
     const strip = screen.getByTestId('tab-bar');
@@ -97,9 +98,9 @@ describe('OpenTabsBar overflow scrolling, wheel support, and searchable All-Tabs
     strip.scrollLeft = 100;
     fireEvent.scroll(strip);
 
-    // Both left & right scroll arrows and top-edge hover scroll indicator appear
-    expect(screen.getByTestId('tab-scroll-left-btn')).toBeInTheDocument();
-    expect(screen.getByTestId('tab-scroll-right-btn')).toBeInTheDocument();
+    // The strip has a positional cue, but the old shifting arrow hitboxes are gone.
+    expect(screen.queryByTestId('tab-scroll-left-btn')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('tab-scroll-right-btn')).not.toBeInTheDocument();
     const scrollIndicator = screen.getByTestId('tab-scroll-indicator');
     expect(scrollIndicator).toBeInTheDocument();
     expect(scrollIndicator.className).toContain('top-0');
@@ -187,7 +188,7 @@ describe('OpenTabsBar overflow scrolling, wheel support, and searchable All-Tabs
     expect(onCloseTab).toHaveBeenCalledWith(2);
   });
 
-  it('re-aligns active tab scrollLeft when right-edge clipping occurs after overflow buttons resize strip', async () => {
+  it('re-aligns the selected regular tab if its measured right edge is clipped', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
     const tabs = Array.from({ length: 12 }, (_, idx) =>
       makeTab(idx + 1, idx === 11 ? 'media_av_sample.epub' : `doc-${idx + 1}.epub`),
@@ -513,5 +514,87 @@ describe('tabReorder geometry helpers and OpenTabsBar drag-to-reorder', () => {
     expect(tab).not.toHaveAttribute('data-dragging');
     dispatchPointer(window, 'pointerup', 120, 16);
     expect(onReorderTab).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('TAB-01/02 pinned partition and searchable overflow', () => {
+  const props = () => ({
+    tabMenuWrapRef: createRef<HTMLDivElement>(), onSelectTab: vi.fn(), onCloseTab: vi.fn(),
+    onCloseOtherTabs: vi.fn(), onCloseAllTabs: vi.fn(), onToggleTabMenu: vi.fn(),
+    onCloseTabMenu: vi.fn(), onOpenContextMenu: vi.fn(),
+  });
+  it('five pinned files stay in a separate non-scrolling group while fifty ordinary files scroll', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const tabs = Array.from({ length: 55 }, (_, i) => makeTab(i + 1, `long-document-${i+1}.pdf`));
+    const p = props();
+    const node = (activeDocId: number) => <I18nextProvider i18n={i18n}><OpenTabsBar
+      {...p} tabs={tabs} pinnedDocIds={[1,2,3,4,5]} activeDocId={activeDocId} tabMenuOpen={false} /></I18nextProvider>;
+    const { rerender } = render(node(55));
+    const pin = screen.getByTestId('pinned-tab-zone');
+    const strip = screen.getByTestId('tab-bar');
+    expect(within(pin).getAllByRole('tab')).toHaveLength(5);
+    expect(within(strip).getAllByRole('tab')).toHaveLength(50);
+    expect(strip.contains(screen.getByTestId('open-tab-1'))).toBe(false);
+    Object.defineProperty(strip, 'clientWidth', { value: 700, configurable: true });
+    Object.defineProperty(strip, 'scrollWidth', { value: 5000, configurable: true });
+    strip.scrollLeft = 2700;
+    fireEvent.wheel(strip, { deltaY: 100 });
+    expect(strip.scrollLeft).toBe(2800);
+    rerender(node(1));
+    expect(strip.scrollLeft).toBe(2800);
+    expect(screen.getByTestId('open-tab-1')).toHaveAttribute('data-active', 'true');
+    expect(pin.scrollLeft).toBe(0);
+    expect(screen.queryByTestId('tab-scroll-right-btn')).toBeNull();
+  });
+
+  it('bounded pinned overflow keeps the selected pinned instance and exposes hidden pins', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const tabs = Array.from({ length: 20 }, (_, i) => makeTab(i + 1, `doc-${i+1}.pdf`));
+    const p = props();
+    const pinnedDocIds = Array.from({length:12},(_,i)=>i+1);
+    function Harness() {
+      const [open,setOpen] = useState(false);
+      return <I18nextProvider i18n={i18n}><OpenTabsBar {...p} tabs={tabs}
+        pinnedDocIds={pinnedDocIds} activeDocId={12} tabMenuOpen={open}
+        onToggleTabMenu={()=>setOpen(v=>!v)} onCloseTabMenu={()=>setOpen(false)}/></I18nextProvider>;
+    }
+    render(<Harness/>);
+    expect(within(screen.getByTestId('pinned-tab-zone')).getByRole('tab',{name:/doc-12/})).toBeVisible();
+    const overflow = screen.getByTestId('pinned-tab-overflow-btn');
+    expect(overflow.textContent).toMatch(/^\+\d+/);
+    fireEvent.click(overflow);
+    expect(screen.getByTestId('tab-overflow-popover')).toBeVisible();
+    expect(screen.getByTestId('tab-list-item-12')).toBeVisible();
+    expect(screen.queryByTestId('tab-list-item-13')).toBeNull();
+    const input = screen.getByTestId('tab-list-filter-input');
+    fireEvent.change(input,{target:{value:'doc-11.pdf'}});
+    fireEvent.keyDown(input,{key:'Enter'});
+    expect(p.onSelectTab).toHaveBeenCalledWith(11);
+    expect(screen.queryByTestId('tab-overflow-popover')).toBeNull();
+  });
+
+  it('one picker search and keyboard path works for directory and document matches', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const p = props(), selectDirectory = vi.fn();
+    render(<I18nextProvider i18n={i18n}><OpenTabsBar {...p}
+      tabs={[makeTab(1,'notes.pdf')]} directoryTabs={[{viewId:'folder',uri:'file:///D:/reports/'}]}
+      activeDocId={1} tabMenuOpen onSelectDirectoryTab={selectDirectory}/></I18nextProvider>);
+    const input=screen.getByTestId('tab-list-filter-input');
+    fireEvent.change(input,{target:{value:'reports'}});
+    expect(screen.getByTestId('tab-list-directory-folder')).toBeVisible();
+    expect(screen.queryByText('No matching files')).toBeNull();
+    fireEvent.keyDown(input,{key:'Enter'});
+    expect(selectDirectory).toHaveBeenCalledWith('folder');
+    expect(p.onSelectTab).not.toHaveBeenCalled();
+  });
+
+  it('pin budget is bounded in a narrow viewport and active pin is preferentially reachable', () => {
+    const refs=Array.from({length:25},(_,i)=>({kind:'document' as const,docId:i+1}));
+    const plan=planPinnedTabs(refs,800,refs[24]);
+    expect(plan.visible).toContainEqual(refs[24]);
+    expect(plan.visible.length*(plan.width+2)+50).toBeLessThanOrEqual(800*.4);
+    expect(plan.hidden.length+plan.visible.length).toBe(25);
+    expect(planPinnedTabs(refs,220,refs[24]).hidden.length).toBe(25);
   });
 });

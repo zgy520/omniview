@@ -39,7 +39,7 @@ describe('B2 features (KEY-02, PPT-03)', () => {
       }),
     ).toBeNull();
 
-    for (const key of ['X', 'Shift+X', 'Ctrl+V', 'Ctrl+Tab', 'Ctrl+ArrowLeft', 'F10', 'F11']) {
+    for (const key of ['X', 'Shift+X', 'Ctrl+V', 'Ctrl+Tab', 'Ctrl+PageUp', 'Ctrl+PageDown', 'Ctrl+ArrowLeft', 'F10', 'F11']) {
       expect(detectShortcutConflict('close_tab', key, {})).toEqual({ kind: 'reserved' });
       expect(parseShortcutOverrides({ close_tab: key })).toEqual({});
     }

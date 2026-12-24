@@ -231,6 +231,22 @@ export function normalizedViewOrder(state: {
   return order;
 }
 
+/** Visual bar order is a projection, not a second persisted ordering. Both
+ * documents and folders share the leading pinned partition. */
+export function displayViewOrder(state: Parameters<typeof normalizedViewOrder>[0] & {
+  pinnedDocIds?: readonly number[];
+}): ViewRef[] {
+  const order = normalizedViewOrder(state);
+  const pinnedDocs = new Set(state.pinnedDocIds ?? []);
+  const pinnedDirs = new Set(state.directoryTabs.filter(tab => tab.pinned).map(tab => tab.viewId));
+  const pinned = (ref: ViewRef) => ref.kind === 'document' ? pinnedDocs.has(ref.docId) : pinnedDirs.has(ref.viewId);
+  return [...order.filter(pinned), ...order.filter(ref => !pinned(ref))];
+}
+
+export function tabViewKey(ref: ViewRef): string {
+  return ref.kind === 'document' ? `doc-${ref.docId}` : `dir-${ref.viewId}`;
+}
+
 function syncDocumentViewOrder(
   state: Pick<AppState, 'tabs' | 'directoryTabs' | 'viewOrder'>,
   nextTabs: DocOpenResponse[],

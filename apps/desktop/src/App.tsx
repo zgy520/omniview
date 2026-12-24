@@ -39,6 +39,8 @@ import {
   IconWinMin,
 } from './components/Icons';
 import { OpenTabsBar } from './components/OpenTabsBar';
+import { RecentTabsSwitcher } from './components/RecentTabsSwitcher';
+import { useRecentTabSwitcher } from './hooks/useRecentTabSwitcher';
 import {
   directoryDisplayName,
   isDirectoryUri,
@@ -74,7 +76,7 @@ import {
   createDormantTabPlaceholder,
   duplicateInstanceIndex,
   focusedView,
-  normalizedViewOrder,
+  displayViewOrder,
   type ViewRef,
   useAppStore,
   type ClosedTabEntry,
@@ -2249,7 +2251,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   async function handleCloseTabsToRight(docId: number) {
     setTabMenuOpen(false);
     setFileContextMenu(null);
-    const order = normalizedViewOrder(useAppStore.getState());
+    const order = displayViewOrder(useAppStore.getState());
     const at = order.findIndex((ref) => ref.kind === 'document' && ref.docId === docId);
     if (at >= 0) await closeViews(order.slice(at + 1));
   }
@@ -2269,7 +2271,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     setFileContextMenu(null);
     const state = useAppStore.getState();
     const keep: ViewRef | null = docId === undefined ? focusedView(state) : { kind: 'document', docId };
-    await closeViews(normalizedViewOrder(state).filter((ref) =>
+    await closeViews(displayViewOrder(state).filter((ref) =>
       ref.kind === 'document'
         ? keep?.kind !== 'document' || ref.docId !== keep.docId
         : keep?.kind !== 'directory' || ref.viewId !== keep.viewId));
@@ -2278,7 +2280,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   async function handleCloseAllTabs() {
     setTabMenuOpen(false);
     setFileContextMenu(null);
-    await closeViews(normalizedViewOrder(useAppStore.getState()));
+    await closeViews(displayViewOrder(useAppStore.getState()));
   }
 
   // Saves what the next start restores (viewer positions, open tabs). Bounded and tolerant of
@@ -2567,6 +2569,9 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     clearLoadedFiles(viewId);
   }, [closeDirectoryTab]);
 
+  const recentTabsSwitcher = useRecentTabSwitcher();
+  const recentTabsKeyHandler = recentTabsSwitcher.handleKey;
+
   // Shell capture-phase reserved & fallback shortcuts + layered Escape dismissibles
   useEffect(() => {
     return registerShellKeyHandlers({
@@ -2575,6 +2580,15 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         if (snapshotKeys && matchesShortcut(e, snapshotKeys)) {
           e.preventDefault();
           void triggerSnapshotRef.current();
+          return true;
+        }
+        if (!modalBlockingRef.current && recentTabsKeyHandler(e)) {
+          e.preventDefault();
+          setFileMenuOpen(false);
+          setRecentSubmenuOpen(false);
+          setViewMenuOpen(false);
+          setHelpMenuOpen(false);
+          setTabMenuOpen(false);
           return true;
         }
         if (ctx.isEditable && ((!ctx.mod && !e.altKey && !/^F\d+$/.test(e.key)) ||
@@ -2656,16 +2670,17 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
           setShortcutsOpen((prev) => !prev);
           return true;
         }
-        if (e.ctrlKey && e.key === 'Tab') {
-          const order = normalizedViewOrder(state);
+        // Ctrl+PageUp/PageDown retain physical order; Ctrl+Tab is MRU.
+        if (e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey &&
+          (e.key === 'PageDown' || e.key === 'PageUp')) {
+          const order = displayViewOrder(state);
           if (order.length > 1) {
-            e.preventDefault();
             const curIdx = order.findIndex(view => view.kind === 'directory'
               ? target?.kind === 'directory' && view.viewId === target.viewId
               : target?.kind === 'document' && view.docId === target.docId);
-            const step = e.shiftKey ? -1 : 1;
-            const nextIdx = ((curIdx < 0 && step < 0 ? 0 : curIdx) + step + order.length) % order.length;
-            selectView(order[nextIdx]);
+            const step = e.key === 'PageUp' ? -1 : 1;
+            e.preventDefault();
+            selectView(order[((curIdx < 0 && step < 0 ? 0 : curIdx) + step + order.length) % order.length]);
             return true;
           }
           return false;
@@ -2682,7 +2697,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         }
         if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key >= '1' && e.key <= '9') {
           const idx = Number(e.key) - 1;
-          const list = normalizedViewOrder(state);
+          const list = displayViewOrder(state);
           if (idx < list.length) {
             e.preventDefault();
             selectView(list[idx]);
@@ -2751,7 +2766,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         return false;
       },
     });
-  }, [selectTab, selectDirectoryTab, handleCloseDirectory]);
+  }, [selectTab, selectDirectoryTab, handleCloseDirectory, recentTabsKeyHandler]);
 
   // Startup trace. Effects run in declaration order, so the handlers above are already registered.
   useEffect(() => {
@@ -3859,13 +3874,13 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
             onTogglePinDirectoryTab={togglePinDirectoryTab}
             onToggleLockDirectoryTab={toggleLockDirectoryTab}
             onCloseViewsToRight={(viewId) => {
-              const order = normalizedViewOrder(useAppStore.getState());
+              const order = displayViewOrder(useAppStore.getState());
               const at = order.findIndex((ref) => ref.kind === 'directory' && ref.viewId === viewId);
               if (at >= 0) void closeViews(order.slice(at + 1));
             }}
             onCloseOtherViews={(viewId) => {
               selectDirectoryTab(viewId);
-              void closeViews(normalizedViewOrder(useAppStore.getState())
+              void closeViews(displayViewOrder(useAppStore.getState())
                 .filter((ref) => ref.kind !== 'directory' || ref.viewId !== viewId));
             }}
             onSelectDirectoryTab={selectDirectoryTab}
@@ -3888,6 +3903,10 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
             pinnedDocIds={pinnedDocIds}
           />
         )}
+
+      {recentTabsSwitcher.snapshot && <RecentTabsSwitcher
+        keys={recentTabsSwitcher.snapshot.keys} index={recentTabsSwitcher.snapshot.index}
+        onSelect={recentTabsSwitcher.commit} showFilePaths={recordRecentFiles} />}
 
       <ShellErrorBanner
         errors={shellErrors}

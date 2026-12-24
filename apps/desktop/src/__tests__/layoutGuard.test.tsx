@@ -405,6 +405,11 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     expect(await screen.findByLabelText('Wrap On')).toBeInTheDocument();
     vi.spyOn(engineClient, 'textBuildExcerpt').mockResolvedValue({ content: viewportRow.repeat(3), line_count: 1, redacted_count: 0, truncated: true });
     fireEvent.click(screen.getByTestId('bookmarks-export-btn'));
+    expect(screen.getByTestId('export-preview-btn')).toBeDisabled();
+    expect(screen.getByTestId('export-blocked-msg')).toBeVisible();
+    assertNoLayoutViolations();
+    fireEvent.click(screen.getByTestId('export-source-filtered'));
+    expect(screen.getByTestId('export-review-excluded-msg')).toBeVisible();
     fireEvent.click(screen.getByTestId('export-preview-btn'));
     expect(await screen.findByTestId('export-preview')).toBeInTheDocument();
     assertNoLayoutViolations();
@@ -2053,7 +2058,13 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     fireEvent.contextMenu(tab531);
     fireEvent.click(screen.getByTestId('ctx-toggle-pin-tab-btn'));
     expect(screen.getByTestId('open-tab-pin-531')).toBeInTheDocument();
-    expect(tabBar.firstElementChild).toBe(tab531);
+    expect(screen.getByTestId('pinned-tab-zone').firstElementChild).toBe(screen.getByTestId('open-tab-531'));
+    expect(tabBar).not.toContainElement(screen.getByTestId('open-tab-531'));
+    fireEvent.keyDown(window, { key: 'Tab', ctrlKey: true });
+    expect(screen.getByTestId('recent-tabs-switcher')).toBeVisible();
+    assertNoLayoutViolations();
+    fireEvent.keyDown(window, { key: 'Escape', ctrlKey: true });
+    fireEvent.keyUp(window, { key: 'Control' });
     fireEvent.keyDown(window, { key: '/', ctrlKey: true });
     expect(await screen.findByRole('dialog', { name: 'Keyboard Shortcuts' })).toBeInTheDocument();
     assertNoLayoutViolations();

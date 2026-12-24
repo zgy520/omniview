@@ -68,6 +68,13 @@
 | UI-01 | P1 / 中 | 自测通过，待人工 QA | **一致性与无障碍补差**。已按 [D1 第 2 批审阅单](#d1-batch2-design) 修复 6 项缺口（`96146da`）：①纯文本章节大纲按需入口（CJK/英文/编号标题探测、上限 600 项）与 `loading`/`empty`/`too_large`/`ready` 4 状态；②`codeOutlineOpen` 按文档持久化；③右侧停靠标题对称 `px-8`、浮层单层 `Esc` 关闭/窄屏跳转自动收起/焦点归还把手；④`PdfSidebarPanel` 页签方向键/Home/End 切换与 RTL 拖拽方向 `dirSign` 修复；⑤`.ov-md-toc-handle` 高对比 `:focus-visible` 与粗指针触控热区；⑥七语长文案/RTL/布局守卫与打印隐藏 chrome。`ui01Consistency.test.tsx` 10 项及 `layoutGuard.test.tsx` 增补覆盖。RTL 拖拽、窄屏浮层与触控热区、打印预览待 Windows 实机。 | KEY-01 |
 | UI-02 | P2 / 小 | 自测通过，待人工 QA | **关于与默认应用引导**。`SettingsModal` 的 `AboutSection.tsx` 展示版本（构建期注入 `package.json` 版本，与 Cargo/tauri 配置同为 0.2.0）、PDFium 实时探测状态、开源组件清单、本地脱敏日志说明及默认应用设置引导入口，绝不自动修改文件关联，七语齐全。2026-12-20 验收补强：探测失败/空结果显示「未能确认」而非误报随包内置、非 Windows 点击默认应用入口显示本地化引导且不发 `ms-settings:` 请求、开源清单补齐主要运行时组件与许可证口径、PDFium 状态 `aria-live`；新增 `aboutSection.test.tsx` 5 项。Windows 默认应用设置跳转待实机复测。 | — |
 | UI-03 | P1 / 小 | 自测通过，待人工 QA | **轻量版本更新检查与提醒（方案 A）**。基于 GitHub Releases（`zgy520/omniview`）`releases/latest`：桌面壳零新依赖 WinHTTP 只读 HTTPS 检查（支持系统代理、8s 总超时、256 KiB 上限、single-flight、URL 白名单与纯文本摘要清洗）；主窗口首帧 2000ms 后及每日固定本地 10:00 各检查一次（按日去重，偏好键 `update_check_prefs` 属 `DeviceLocal`、零迁移）；发现新稳定版后每版本仅弹一次右下角非阻塞 `UpdateToast`（专注模式/副窗抑制），保留标题栏设置小红点、Home 提示条与「关于」页手动检查/开关/忽略/前往下载（默认浏览器打开）。2026-12-20 自动化验证全绿（Rust `update_check` 5 项 + 偏好登记单测、全工作区 clippy/test、双端 `ipc-contract`、桌面 IPC 沙箱契约 6 项、`updateCheck.test.tsx` 11 项、布局守卫 `de`/`fr` RTL、`check_architecture.py` 七语一致、Python 32 项、前端全量 121 文件 1,088 项）。Windows 实机断网/系统代理连通 GitHub Releases 与默认浏览器跳转待人工 QA。 | UI-02 |
+| UI-04 | P0 / 中 | 自测通过，待 Windows QA | **固定页签独立投影与有界容量**。文件/目录统一固定在普通滚动区之外；窄窗固定区最多约 40%，短标签保留可辨名称，溢出独立入口、活动固定项优先可见，不改变固定身份或防误关契约。 | WS-05、EXP-05 |
+| UI-05 | P1 / 中 | 自测通过，待 Windows QA | **多页签导航**。普通页签先收缩后滚动，取消动态左右箭头，保留滚轮/触控板与位置指示；统一全页签搜索、键盘选择、同名路径与混排，固定切换不滚动普通区。 | UI-04 |
+| UI-06 | P1 / 中 | 自测通过，待 Windows QA | **最近使用切换**。Ctrl+Tab/Shift+Tab 按当前窗口稳定视图 MRU 预选，释放 Ctrl 或 Enter 才激活；Esc、失焦取消，Ctrl+PageUp/Down 保留顺序切换。零新增依赖/IPC/数据库与持久化变更。 | UI-04、KEY-01、WS-05 |
+
+**2026-12-24 用户批准 UI-04～06 独立分支实施**。按 ADR-010 01/07/08/12/15/16/17/18：仅桌面工作区视图投影，固定属性仍由既有 store 持有；显示顺序与键盘、关闭右侧共同使用同一投影，MRU 按窗口内稳定 viewId 排序，预选不激活会话。零新增依赖、IPC、Schema、文件内容读取或持久化。固定区优先, 普通区自适应且保持滚动位置，数量超额固定项专属入口，统一文档/目录搜索并遵守路径隐私；顺序键改为 Ctrl+PageUp/Down。15 个相关前端文件 234 项自测通过，细节收口后 4 文件 90 项复测通过；TypeScript、生产构建、架构与七语检查、Python 33 项通过。55 页签为组件几何模拟，并非 Windows 实时绘制；云端本地浏览器无法启动/访问测试页，实际缩放、鼠标滚轮手感、首帧与唤醒耗时待人工 QA。旧布局测试中待核对书签场景改为断言禁止书签导出、切换正常筛选源后继续长内容布局验收，未放宽守卫。见 [人工 QA](manual-qa.md)。
+
+
 
 <a id="workspace-scenarios"></a>
 ### 工作区：先保护单窗，再扩展视图 · 2026-12-18 复审

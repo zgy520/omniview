@@ -56,6 +56,8 @@ const HARD_RESERVED = new Set<string>([
  * itself customizable elsewhere; only its default is listed here.
  */
 const FIXED_APP_SHORTCUTS = new Set<string>([
+  'Ctrl+PageUp',
+  'Ctrl+PageDown',
   'Ctrl+F',
   'Ctrl+P',
   'Ctrl+B',

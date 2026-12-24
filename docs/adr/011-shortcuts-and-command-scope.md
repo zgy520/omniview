@@ -30,7 +30,7 @@
 | 1 | IME 组合态 | `shortcut.ts` 捕获层 | `e.isComposing \|\| e.keyCode === 229` 直接放行给输入法，不触发任何命令或 `Esc` 关闭。 |
 | 2 | 单层退出（`Escape`） | `shortcut.ts` 关闭栈 | 按 `MODAL > CONTEXT_MENU > POPOVER > BAR > MODE`，同级后挂载先关闭；一次 `Esc` 只关闭最顶层。 |
 | 3 | 模态 / 右键菜单隔离 | `shortcut.ts` 捕获层 | 存在 `priority >= CONTEXT_MENU` 或 `[role="dialog"][aria-modal="true"]` 时，阻止穿透至底层窗格与外壳快捷键；仅允许弹层内部控件响应。 |
-| 4 | 外壳保留键 | 桌面壳（`reserved`） | `Ctrl+O`、`Ctrl+W`、`Ctrl+R`、`Ctrl+K`、`Ctrl+,`、`Ctrl+/`、`Ctrl+Tab`、`Ctrl+Shift+T`、`Ctrl+1..9`、`F10`、`F11` 等不可被查看器覆盖。 |
+| 4 | 外壳保留键 | 桌面壳（`reserved`） | `Ctrl+O`、`Ctrl+W`、`Ctrl+R`、`Ctrl+K`、`Ctrl+,`、`Ctrl+/`、`Ctrl+Tab`（MRU）、`Ctrl+PageUp/Down`（顺序）、`Ctrl+Shift+T`、`Ctrl+1..9`、`F10`、`F11` 等不可被查看器覆盖。 |
 | 5 | 编辑框文本输入保护 | `shortcut.ts` + 查看器 | `INPUT`、`TEXTAREA`、`SELECT`、`isContentEditable` 获焦时，普通字符、`Space`、`Arrow`、`Home/End`、`Backspace/Delete` 及常用编辑组合（`Ctrl+A/C/V/X/Z/Y`、`Alt+Arrow`、`Ctrl+Arrow`）优先归输入控件。 |
 | 6 | 当前焦点窗格（`view_id`） | 目标查看器 / 子模式 | 单栏下等价于当前活动视图；启用 `WS-02`/`WS-04` 后，**仅路由给当前聚焦窗格**，禁止未聚焦窗格截获。瞬态模式（如 `PPT-03` 演示态）在同窗格内高于默认查看键。 |
 | 7 | 外壳兜底（`fallback`） | 桌面壳 | 仅在目标窗格未消费时处理（如全局 `?` 速查表）。 |
