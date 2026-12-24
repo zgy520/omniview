@@ -878,7 +878,7 @@ export function TextViewer({
           setViewportLocating(false);
           setViewportApproximate(false);
           setLines(cached);
-          const next = cache.nearEdge(epoch, line, rowsToFetch, totalLines);
+          const next = cache.nearEdge(epoch, line, rowsToFetch, totalLines, info?.file_size);
           const coalescer = viewportCoalescerRef.current!;
           if (!scrollingUp && next !== null && !coalescer.isInFlight()) {
             void coalescer.schedule(async () => {

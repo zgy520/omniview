@@ -31,6 +31,14 @@ export interface WindowCacheEntry {
   fileSize?: number;
 }
 
+// A writer may finish the old last line before appending additional rows.
+// Overlap prefetch at that line and replace it rather than skipping it.
+function mutableTail(entry: WindowCacheEntry, fileSize?: number): number | null {
+  return fileSize !== undefined && entry.fileSize !== undefined && fileSize !== entry.fileSize &&
+    entry.start < entry.total && entry.start + entry.lines.length >= entry.total
+    ? entry.total - 1 : null;
+}
+
 export class WindowCache {
   private entry: WindowCacheEntry | null = null;
   private capacity = 0;
@@ -54,9 +62,15 @@ export class WindowCache {
   extend(epoch: string, start: number, lines: TextLineSlice[], total: number, fileSize?: number): boolean {
     const cur = this.entry;
     if (!cur || cur.epoch !== epoch) return false;
-    const curEnd = cur.start + cur.lines.length;
+    if (cur.fileSize !== undefined && fileSize !== undefined && fileSize < cur.fileSize) return false;
+    const tail = mutableTail(cur, fileSize);
+    const curEnd = tail ?? cur.start + cur.lines.length;
     if (start > curEnd) return false;
     const skip = Math.max(0, curEnd - start);
+    if (tail !== null) {
+      if (skip >= lines.length) return false;
+      cur.lines = cur.lines.slice(0, tail - cur.start);
+    }
     if (skip >= lines.length) {
       cur.total = Math.max(cur.total, total);
       if (fileSize !== undefined) cur.fileSize = fileSize;
@@ -89,16 +103,8 @@ export class WindowCache {
     // line, which may have been completed in place. If the file grew
     // and this slice includes that row, refetch; a paused reader
     // anywhere else keeps zero-IPC service.
-    if (
-      fileSize !== undefined &&
-      cur.fileSize !== undefined &&
-      fileSize !== cur.fileSize &&
-      cur.start + cur.lines.length >= cur.total &&
-      start + Math.min(count, available) > cur.total - 1 &&
-      start <= cur.total - 1
-    ) {
-      return null;
-    }
+    const tail = mutableTail(cur, fileSize);
+    if (tail !== null && start <= tail && start + Math.min(count, available) > tail) return null;
     return cur.lines.slice(offset, offset + count);
   }
 
@@ -120,7 +126,7 @@ export class WindowCache {
   }
 
   // Start before the last fully covered viewport, not after slice() misses.
-  nearEdge(epoch: string, start: number, count: number, total: number): number | null {
+  nearEdge(epoch: string, start: number, count: number, total: number, fileSize?: number): number | null {
     const remaining = this.remainingBelow(epoch, start, total);
     if (remaining === null || remaining < count || remaining - count > 8) return null;
     const cur = this.entry;
@@ -128,7 +134,7 @@ export class WindowCache {
     // LOG-19 review: grow the prefetch target to the caller's current total,
     // not the cached (pre-append) total, so rows appended after the old EOF
     // are prefetched instead of waiting for a slice miss.
-    const end = cur.start + cur.lines.length;
+    const end = mutableTail(cur, fileSize) ?? cur.start + cur.lines.length;
     return end < total ? end : null;
   }
 

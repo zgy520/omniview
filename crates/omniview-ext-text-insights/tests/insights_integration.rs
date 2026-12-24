@@ -747,16 +747,15 @@ fn reverse_windows_preserve_lines_and_stop_at_latest_match() {
 }
 
 #[test]
-fn recent_ms_stops_early_on_monotonic_and_full_scans_when_disordered() {
+fn recent_ms_streams_bounded_chunks_and_checks_even_an_isolated_prefix_spike() {
     // LOG-19: 200k lines, 1s apart. Recent 60s = last 61 lines.
-    let build = |disordered: bool| {
+    let build = |spike_interval: Option<u64>| {
         let mut data = String::new();
         let mut expected = 0u64;
         for i in 0..200_000u64 {
-            // Disorder: periodic spikes to the final timestamp. They sit
-            // inside the recent window, so a correct scan must find all
-            // of them — early stop must disable itself.
-            let sec = if disordered && i % 5_000 == 0 {
+            // The 200k interval gives just one spike at line zero, beyond
+            // multiple perfectly ordered chunks older than the cutoff.
+            let sec = if spike_interval.is_some_and(|step| i.is_multiple_of(step)) {
                 199_999
             } else {
                 i
@@ -774,8 +773,8 @@ fn recent_ms_stops_early_on_monotonic_and_full_scans_when_disordered() {
         }
         (data.into_bytes(), expected)
     };
-    for disordered in [false, true] {
-        let (bytes, expected) = build(disordered);
+    for interval in [Some(200_000), Some(5_000), None] {
+        let (bytes, expected) = build(interval);
         let session = InsightsTestSession::open(
             Arc::new(MemHandle {
                 uri: ResourceUri::parse("file:///recent-early-stop.log").unwrap(),
@@ -784,26 +783,56 @@ fn recent_ms_stops_early_on_monotonic_and_full_scans_when_disordered() {
             "log",
         )
         .unwrap();
-        let summary = session
-            .apply_filter(
+        let cancel = CancelToken::new();
+        session.complete_background_index(&cancel).unwrap();
+        let (first, job) = session
+            .start_filter_progressive(
                 TextFilterQuery {
                     recent_ms: Some(60_000),
                     ..Default::default()
                 },
-                &CancelToken::new(),
+                &cancel,
             )
             .unwrap();
-        assert_eq!(summary.matched_lines, expected, "disordered={disordered}");
-        if disordered {
-            assert_eq!(summary.scanned_lines, 200_000, "disorder must full-scan");
-        } else {
-            assert!(
-                summary.scanned_lines < 200_000,
-                "monotonic must stop early, scanned {}",
-                summary.scanned_lines
-            );
-        }
+        assert!(first.scanning && first.scanned_lines <= 65_536);
+        assert!(first.matched_lines >= 61);
+        session
+            .run_progressive_filter_job(job.unwrap(), &cancel)
+            .unwrap();
+        let summary = session.filter_status();
+        assert_eq!(summary.matched_lines, expected, "interval={interval:?}");
+        assert_eq!(summary.scanned_lines, 200_000);
+        assert!(!summary.partial && !summary.scanning);
     }
+}
+
+#[test]
+fn recent_window_anchors_on_last_parseable_line_not_a_future_spike() {
+    let session = InsightsTestSession::open(
+        Arc::new(MemHandle {
+            uri: ResourceUri::parse("file:///recent-tail.log").unwrap(),
+            data: Arc::new(
+                b"2026-12-01T00:01:00Z INFO first\n2026-12-01T11:00:00Z INFO spike\n2026-12-01T00:02:00Z INFO last\nno timestamp\n".to_vec(),
+            ),
+        }),
+        "log",
+    )
+    .unwrap();
+    let summary = session
+        .apply_filter(
+            TextFilterQuery {
+                recent_ms: Some(60_000),
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(summary.matched_lines, 2);
+    let rows = session.read_filtered_viewport(0, 2, 0, 128).unwrap();
+    assert_eq!(
+        (rows.lines[0].line_number, rows.lines[1].line_number),
+        (2, 0)
+    );
 }
 
 struct CountingHandle {

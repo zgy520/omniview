@@ -126,15 +126,6 @@ struct ReverseWindow {
     line_limit: Option<u64>,
     duration: Option<u64>,
     last_only: bool,
-    /// LOG-19: recent-window lower bound once the anchor chunk fixed it.
-    recent_floor_ms: Option<i64>,
-    /// LOG-19: every timestamped line in the already-scanned suffix was
-    /// non-decreasing and chunks chained without a drop. Early stop is
-    /// only allowed while this holds; any disorder disables it for the
-    /// rest of the scan (full scan, results identical to brute force).
-    suffix_monotonic: bool,
-    /// First timestamp of the next-newer chunk, for chain checking.
-    newer_first_ts: Option<i64>,
 }
 
 impl ReverseWindow {
@@ -241,17 +232,14 @@ impl ReverseWindow {
             // 128-line viewports when no timestamp exists.
             compiled.set_collect_timestamps(true);
             let probe = scan_chunk(compiled)?;
-            match probe.timestamp_range {
-                Some((_, latest)) => {
+            compiled.set_collect_timestamps(false);
+            match probe.timestamp_last {
+                Some(latest) => {
                     compiled.limit_recent(latest, ms);
                     self.duration = None;
-                    self.recent_floor_ms = Some(latest.saturating_sub_unsigned(ms));
-                    // Keep collecting: LOG-19 early stop needs this
-                    // chunk's monotonicity, and later chunks' too.
                     scan_chunk(compiled)?
                 }
                 None => {
-                    compiled.set_collect_timestamps(false);
                     return Ok(FilterScanOutput {
                         scanned_lines: end - start,
                         reached_eof: start == self.floor,
@@ -261,39 +249,15 @@ impl ReverseWindow {
                 }
             }
         } else {
-            if self.recent_floor_ms.is_some() {
-                compiled.set_collect_timestamps(true);
-            }
             scan_chunk(compiled)?
         };
-        // LOG-19: stop once a whole chunk is older than the recent
-        // window and the scanned suffix is confirmed monotonic. Any
-        // disorder in the suffix disables early stop permanently, so
-        // disordered logs still get the exact full scan.
-        let mut early_stop = false;
-        if let Some(floor_ms) = self.recent_floor_ms {
-            let chunk_monotonic = out.timestamps_monotonic
-                && match (out.timestamp_last, self.newer_first_ts) {
-                    (Some(last), Some(newer_first)) => last <= newer_first,
-                    _ => true,
-                };
-            self.suffix_monotonic = self.suffix_monotonic && chunk_monotonic;
-            if out.timestamp_first.is_some() {
-                self.newer_first_ts = out.timestamp_first;
-            }
-            early_stop = self.suffix_monotonic
-                && out
-                    .timestamp_range
-                    .is_some_and(|(_, chunk_max)| chunk_max < floor_ms);
-            if early_stop {
-                compiled.set_collect_timestamps(false);
-            }
-        }
         out.matched_lines.reverse();
         out.matched_offsets.reverse();
         out.matched_is_attached.reverse();
         out.matched_levels.reverse();
-        out.reached_eof = start == self.floor || early_stop;
+        // Even a completely ordered suffix says nothing about timestamps
+        // in the unread prefix. Only a physical bound can finish the window.
+        out.reached_eof = start == self.floor;
         if self.last_only && !out.matched_lines.is_empty() {
             // LOG-21: keep the latest match together with its attached
             // stack (reversed order: stack lines first, head last).
@@ -762,9 +726,6 @@ impl TextInsightsSession {
             line_limit: query.recent_lines,
             duration: query.recent_ms,
             last_only: query.last_only,
-            recent_floor_ms: None,
-            suffix_monotonic: true,
-            newer_first_ts: None,
         });
         let gen = self.filter_generation.fetch_add(1, Ordering::AcqRel) + 1;
         {

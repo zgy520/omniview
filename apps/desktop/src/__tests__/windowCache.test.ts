@@ -87,6 +87,24 @@ describe('WindowCache (LOG-10 scroll window reuse)', () => {
     expect(tail.slice('e', 0, 6, 6, 1000)).toHaveLength(6);
   });
 
+  it('refetches the unfinished last line when a prefetch crosses the old EOF', () => {
+    const cache = new WindowCache();
+    const old = lines(940, 60);
+    old[59].text = 'ERR';
+    cache.store({ epoch: 'e', start: 940, lines: old, total: 1000, fileSize: 4096 });
+    expect(cache.slice('e', 952, 40, 1001, 4104)).toHaveLength(40);
+    // A prefetch that skipped the mutable row must not relabel it as current.
+    expect(cache.extend('e', 1000, lines(1000, 1), 1001, 4104)).toBe(false);
+    expect(cache.slice('e', 999, 1, 1001, 4104)).toBeNull();
+    const next = cache.nearEdge('e', 952, 40, 1001, 4104);
+    expect(next).toBe(999);
+    const fresh = lines(999, 2);
+    fresh[0].text = 'ERROR';
+    expect(cache.extend('e', next!, fresh, 1001, 4104)).toBe(true);
+    expect(cache.slice('e', 998, 3, 1001, 4104)?.map(row => row.text))
+      .toEqual(['line 998', 'ERROR', 'line 1000']);
+  });
+
   it('prefetches while the viewport is still covered and evicts distant rows', () => {
     const cache = new WindowCache();
     cache.store({ epoch: 'e', start: 0, lines: lines(0, 260), total: 10000 });

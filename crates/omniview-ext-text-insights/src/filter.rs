@@ -1469,16 +1469,8 @@ pub struct FilterScanOutput {
     /// Set when the byte budget stopped inside an over-long line; carry
     /// into the next chunk's `initial_pending`.
     pub pending_line: Option<PendingLineState>,
-    /// Min/max line timestamps seen, when `collect_timestamps` was set
-    /// (reverse recent-window anchor probe reusing the chunk scan).
-    pub timestamp_range: Option<(i64, i64)>,
-    /// LOG-19: first/last line timestamps in scan order and whether the
-    /// timestamped lines were non-decreasing, when collecting. The
-    /// reverse recent-window uses this to stop once a whole chunk is
-    /// older than the window and the scanned suffix is monotonic.
-    pub timestamp_first: Option<i64>,
+    /// Last parseable timestamp in physical order, not the maximum of a chunk.
     pub timestamp_last: Option<i64>,
-    pub timestamps_monotonic: bool,
 }
 
 pub fn scan_filter_small(
@@ -1575,10 +1567,7 @@ pub fn scan_filter_small_with_state(
             next_line_number: total_lines,
             reached_eof: !truncated,
             pending_line: None,
-            timestamp_range: None,
-            timestamp_first: None,
             timestamp_last: None,
-            timestamps_monotonic: true,
         };
     }
 
@@ -1670,10 +1659,7 @@ pub fn scan_filter_small_with_state(
         next_line_number: line_num,
         reached_eof: !truncated,
         pending_line: None,
-        timestamp_range: None,
-        timestamp_first: None,
         timestamp_last: None,
-        timestamps_monotonic: true,
     }
 }
 
@@ -1799,28 +1785,8 @@ pub fn scan_filter_large_chunked(
     let mut budget_stopped = false;
     let mut stopped_next_offset = start_byte;
     let mut pending_out: Option<PendingLineState> = None;
-    let mut timestamp_range: Option<(i64, i64)> = None;
-    let mut timestamp_first: Option<i64> = None;
     let mut timestamp_last: Option<i64> = None;
-    let mut timestamps_monotonic = true;
     let collect_timestamps = compiled.collect_timestamps;
-    macro_rules! record_timestamp {
-        ($ts:expr) => {{
-            let ts = $ts;
-            let range = timestamp_range.get_or_insert((ts, ts));
-            range.0 = range.0.min(ts);
-            range.1 = range.1.max(ts);
-            if timestamp_first.is_none() {
-                timestamp_first = Some(ts);
-            }
-            if let Some(prev) = timestamp_last {
-                if ts < prev {
-                    timestamps_monotonic = false;
-                }
-            }
-            timestamp_last = Some(ts);
-        }};
-    }
 
     let mut handle_seg = |seg: LineSegment<'_>| -> Result<ControlFlow<()>, AppError> {
         if cancel.is_cancelled() {
@@ -1835,7 +1801,7 @@ pub fn scan_filter_large_chunked(
             scanned += 1;
             if collect_timestamps {
                 if let Some(ts) = crate::analysis::extract_line_timestamp_ms(seg.text.as_ref()) {
-                    record_timestamp!(ts);
+                    timestamp_last = Some(ts);
                 }
             }
             pre_last_stack_state = stack_state;
@@ -1882,7 +1848,7 @@ pub fn scan_filter_large_chunked(
                 scanned += 1;
                 if collect_timestamps {
                     if let Some(ts) = crate::analysis::extract_line_timestamp_ms(&line_head) {
-                        record_timestamp!(ts);
+                        timestamp_last = Some(ts);
                     }
                 }
                 let non_level_ok =
@@ -2019,10 +1985,7 @@ pub fn scan_filter_large_chunked(
         next_line_number: line_num,
         reached_eof,
         pending_line: pending_out,
-        timestamp_range,
-        timestamp_first,
         timestamp_last,
-        timestamps_monotonic,
     })
 }
 
