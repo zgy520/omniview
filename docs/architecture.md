@@ -610,7 +610,9 @@ pub struct AppError {
 
 **单文件关联（LOG-08）**：`TextFilterQuery.correlation?: [string, string]` 分别为关联键与原值。支持 traceId（含 trace）、requestId、spanId、correlationId，同一键名忽略大小写及下划线、点、连字符差异，值区分大小写、整值匹配。使用现有文档会话、过滤进度和原始行定位。可选返回 `TextFilterSummary.trace_elapsed_ms`，至少两个可解析时间戳时为最大与最小之差，仅表示日志时间跨度。关联内容不写入历史、诊断日志或偏好。复制遵守现有摘录限制。
 
-**日志倒序（LOG-07）**：`text.filter_apply` 的 `TextFilterQuery` 可选 `newest_first`、`recent_lines`、`recent_ms`、`last_only`，缺省沿用正序。任一窗口或末条条件启用倒序，等待当前版本的稀疏行索引就绪后从末尾分块向前，原文行号和偏移不变。按物理行匹配，不自动附带堆栈。时间相对窗口内最后可解析时间戳，和已有时间条件取交集，无可解析时间时标记不完整。末条条件找到首个匹配即停止。
+**日志倒序（LOG-07、19、21）**：`text.filter_apply` 的 `TextFilterQuery` 可选 `newest_first`、`recent_lines`、`recent_ms`、`last_only`，缺省沿用正序。任一窗口或末条条件启用倒序，等待当前版本的稀疏行索引就绪后从末尾分块向前，原文行号和偏移不变。正序、倒序和关联查询都遵守 `include_stack_traces`。时间相对窗口内最后可解析时间戳，和已有时间条件取交集，无可解析时间时标记不完整。已扫描后缀单调不能证明前缀有序，时间过滤须覆盖指定物理范围；末条条件找到最新匹配及其附带堆栈即可停止。仅完整且仍有效的结果可复用；取消、失败、截断或扫描中的结果须允许重新扫描。
+
+**深跳预览（LOG-22）**：索引未完成时，`TextDocumentInfo` 和 `TextViewportResponse` 可选返回 `estimated_total_lines` 作为滚动量程参考。`text.read_viewport` 返回 `locating: true` 表示尚未精确定位；若同时返回 `approximate: true`，行仅作临时展示。两项缺省为假。预览不得作为原文缓存、上下文、书签、阅读进度、统计或打印的数据源，索引追平后重新读取精确行。
 
 **日志排障修复（LOG-03）**：`text.filter_apply` 的 `TextFilterQuery.field_terms?: string[]` 标记来自详情抽屉的包含/排除条件，缺省为空。JSON 以单字段成员片段表达嵌套路径与类型，logfmt 使用键值对，按完整值匹配，独立于普通词条的正则开关。保留原有 AND/OR、排除优先及行号语义。过滤 `truncated` 表示命中上限，`partial` 表示扫描不完整（包括中断、解码或分窗限制），均不得呈现为完整结果。
 
