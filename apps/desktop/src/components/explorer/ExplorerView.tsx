@@ -13,6 +13,7 @@ import { isAppError } from '../../utils/appError';
 import { TypeJump } from './typeJump';
 import { useDirectoryAutoRefresh } from './useDirectoryAutoRefresh';
 import { useExplorerTree } from './useExplorerTree';
+import { useExplorerPopover } from './useExplorerPopover';
 import { useExplorerPreview } from './useExplorerPreview';
 import { explorerClient } from '../../services/explorerClient';
 import { nextEngineRequestId } from '../../services/transport';
@@ -33,7 +34,7 @@ import {
 import {
   addToCollection,
   getCollection,
-  setCollectionStatus,
+  verifyCollectionEntry,
   subscribeCollection,
   type CollectionEntry,
 } from './collection';
@@ -240,6 +241,26 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const [pinnedNotice, setPinnedNotice] = useState(false);
   const collection = useSyncExternalStore(subscribeCollection, getCollection);
   const [collectionOpen, setCollectionOpen] = useState(false);
+  const collectionPanel = useExplorerPopover(collectionOpen, () => setCollectionOpen(false));
+  const collectionVisit = useRef(0);
+  useLayoutEffect(() => {
+    if (!isFocusedPane) setCollectionOpen(false);
+  }, [isFocusedPane]);
+  useEffect(() => {
+    if (!collectionOpen) return;
+    const visit = ++collectionVisit.current;
+    const entries = getCollection().values();
+    const checkNext = async () => {
+      while (collectionVisit.current === visit) {
+        const entry = entries.next();
+        if (entry.done) break;
+        await verifyCollectionEntry(entry.value);
+      }
+    };
+    void checkNext();
+    void checkNext();
+    return () => { collectionVisit.current++; };
+  }, [collectionOpen, uri, viewId]);
   // EXP-17 recursive filename search (explicit opt-in).
   const [recursive, setRecursive] = useState(false);
   const [composing, setComposing] = useState(false);
@@ -1878,11 +1899,24 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     }
   };
 
-  const verifyCollectionEntry = useCallback(async (entry: CollectionEntry) => {
-    const found = await explorerClient.lookup(entry.dirUri, entry.name).catch(() => null);
-    setCollectionStatus(entry.uri, found?.found ? 'ok' : 'missing');
-    return found?.found ?? false;
-  }, []);
+  const activateCollectionEntry = async (entry: CollectionEntry, action: 'open' | 'preview') => {
+    const visit = collectionVisit.current;
+    cancelPreviewRequest();
+    if (previewStatus === 'loading') setPreviewStatus('idle');
+    const intent = previewGenRef.current;
+    const item = await verifyCollectionEntry(entry);
+    if (!item || visit !== collectionVisit.current || intent !== previewGenRef.current) return;
+    if (item.kind === 'directory' || item.kind === 'volume') {
+      setCollectionOpen(false);
+      navigate(entry.uri);
+    } else if (action === 'open') {
+      void onOpenDocument(entry.uri, { viewId, uri });
+    } else {
+      setPinnedPreview(null);
+      pinnedPreviewRef.current = null;
+      schedulePreview(item);
+    }
+  };
 
   const onItemContextMenu = (
     index: number,
@@ -3221,17 +3255,12 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             )}
             <button
               type="button"
-              aria-pressed={collectionOpen}
+              ref={collectionPanel.triggerRef}
+              aria-expanded={collectionOpen}
+              aria-controls={collectionOpen ? collectionPanel.panelId : undefined}
+              aria-haspopup="dialog"
               data-testid="explorer-collection-toggle"
-              onClick={() => {
-                const next = !collectionOpen;
-                setCollectionOpen(next);
-                if (next) {
-                  for (const entry of getCollection()) {
-                    void verifyCollectionEntry(entry);
-                  }
-                }
-              }}
+              onClick={() => setCollectionOpen(open => !open)}
               className={`ov-btn-ghost h-5 gap-1 px-2 text-[11px] ${
                 collectionOpen || collection.length > 0
                   ? 'ov-btn-ghost-active'
@@ -3247,25 +3276,15 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       <ExplorerOverlays
         locale={locale}
         collectionOpen={collectionOpen}
+        collectionPanel={collectionPanel}
         collection={collection}
-        onCloseCollection={() => setCollectionOpen(false)}
-        onPreviewCollectionEntry={(entry) => {
-          void explorerClient
-            .lookup(entry.dirUri, entry.name)
-            .then((found) => {
-              if (found.item) {
-                setCollectionStatus(entry.uri, 'ok');
-                setPinnedPreview(null);
-                pinnedPreviewRef.current = null;
-                schedulePreview({ ...found.item, uri: entry.uri });
-              } else {
-                setCollectionStatus(entry.uri, 'missing');
-              }
-            })
-            .catch(() => setCollectionStatus(entry.uri, 'missing'));
+        onCloseCollection={() => {
+          setCollectionOpen(false);
+          collectionPanel.triggerRef.current?.focus();
         }}
+        onPreviewCollectionEntry={entry => void activateCollectionEntry(entry, 'preview')}
         onVerifyCollectionEntry={(entry) => void verifyCollectionEntry(entry)}
-        onOpenCollectionEntry={(entry) => void onOpenDocument(entry.uri, { viewId, uri })}
+        onOpenCollectionEntry={entry => void activateCollectionEntry(entry, 'open')}
         contextMenu={contextMenu}
         onRunFolderAction={runFolderAction}
         selectedCount={searching ? 1 : selection.keys.size}

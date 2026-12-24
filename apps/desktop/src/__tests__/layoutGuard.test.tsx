@@ -38,6 +38,7 @@ import { engineClient } from '../services/engineClient';
 import { ExplorerView } from '../components/explorer/ExplorerView';
 import { ExplorerViewport } from '../components/explorer/ExplorerViewport';
 import { ExplorerWindowCache } from '../components/explorer/windowCache';
+import { addToCollection, clearCollection } from '../components/explorer/collection';
 import { explorerClient } from '../services/explorerClient';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse, EngineEventPayload, TabViewState } from '../types/engine';
@@ -2660,9 +2661,18 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       expect(screen.getByTestId('explorer-search-hit')).toHaveAttribute('aria-posinset', '1');
       assertNoLayoutViolations();
 
+      act(() => {
+        clearCollection();
+        addToCollection([{ name: LONG_FILE, uri: longItem.uri, dirUri: `file:///D:/${longDir}/` }]);
+      });
       fireEvent.click(screen.getByTestId('explorer-collection-toggle'));
-      await screen.findByTestId('explorer-collection');
+      const collection = await screen.findByTestId('explorer-collection');
+      expect(collection).toHaveTextContent(longDir);
+      expect(collection.parentElement).toBe(document.body);
       assertNoLayoutViolations();
+      fireEvent.keyDown(collection, { key: 'Escape' });
+      expect(screen.getByTestId('explorer-collection-toggle')).toHaveFocus();
+      act(() => clearCollection());
 
       fireEvent.click(screen.getByTestId('explorer-view-options-btn'));
       await screen.findByTestId('explorer-view-options-menu');
