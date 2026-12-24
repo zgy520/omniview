@@ -639,7 +639,7 @@ export const explorer = [
     },
   },
   {
-    name: 'directory-compare-panes', checks: ['EXP-53:1', 'EXP-53:2'],
+    name: 'directory-compare-panes', checks: ['EXP-59:1', 'EXP-59:2'],
     async run(ui, app) {
       const { item, click, hit, expect } = ui;
       const folder = await library(ui, app);
@@ -662,7 +662,7 @@ export const explorer = [
     },
   },
   {
-    name: 'directory-tab-drag', checks: ['EXP-54:1', 'EXP-55:1', 'EXP-55:2', 'EXP-55:3'],
+    name: 'directory-tab-drag', checks: ['EXP-60:1', 'EXP-61:1', 'EXP-61:2', 'EXP-61:3'],
     async run(ui, app) {
       const { click, hit, expect, key } = ui;
       await library(ui, app);

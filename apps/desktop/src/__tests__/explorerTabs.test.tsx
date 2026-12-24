@@ -115,7 +115,7 @@ describe('EXP-32 files opened from a folder stay next to it', () => {
   });
 });
 
-describe('EXP-55 folder tabs drag with the pointer', () => {
+describe('EXP-61 folder tabs drag with the pointer', () => {
   // HTML5 drag never starts in WebView2 while the native file-drop handler is on.
   const pointer = (target: Element | Window, type: string, clientX: number) =>
     fireEvent(target, new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX, clientY: 16 }));

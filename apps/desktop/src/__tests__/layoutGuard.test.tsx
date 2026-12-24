@@ -2696,7 +2696,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     document.documentElement.dir = 'ltr';
   });
 
-  it.each([['de', 'ltr'], ['fr', 'rtl']])('EXP-55 split pane chooser keeps long titles inside (%s, %s)', async (locale, dir) => {
+  it.each([['de', 'ltr'], ['fr', 'rtl']])('EXP-61 split pane chooser keeps long titles inside (%s, %s)', async (locale, dir) => {
     document.documentElement.dir = dir;
     await renderWithI18n(
       <SplitPaneChooser titles={{ primary: LONG_FILE, secondary: LONG_ID }} onChoose={vi.fn()} onClose={vi.fn()} />,

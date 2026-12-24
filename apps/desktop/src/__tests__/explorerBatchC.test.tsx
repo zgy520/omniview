@@ -887,7 +887,7 @@ describe('EXP-20 advanced filtering and display prefs', () => {
       .toHaveLength(2);
   });
 
-  it('EXP-54 choosing global again drops this folder\'s override and no other', () => {
+  it('EXP-60 choosing global again drops this folder\'s override and no other', () => {
     const own = { ...DEFAULT_DISPLAY_PREFS, viewMode: 'grid' as const };
     let store = withDisplayPrefs(parseDisplayPrefsStore(null), 'directory', 'file:///a/', own);
     store = withDisplayPrefs(store, 'directory', 'file:///b/', own);

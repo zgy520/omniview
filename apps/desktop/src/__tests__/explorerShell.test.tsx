@@ -84,7 +84,7 @@ async function compare(a: string, b: string) {
 const openUri = (docId: number | null) => state().tabs.find((tab) => tab.doc_id === docId)?.uri;
 const folderUri = (viewId: string | null) => state().directoryTabs.find((tab) => tab.viewId === viewId)?.uri;
 
-describe('EXP-53 comparing two selected items', () => {
+describe('EXP-59 comparing two selected items', () => {
   it('puts two images that were not open yet side by side, in the order they were picked', async () => {
     await mountFolder();
     await compare('left.png', 'right.png');
@@ -128,7 +128,7 @@ describe('EXP-53 comparing two selected items', () => {
   });
 });
 
-describe('EXP-55 split pane chooser', () => {
+describe('EXP-61 split pane chooser', () => {
   it('takes focus, closes on Escape without changing panes and gives focus back', async () => {
     const folder = await mountFolder();
     const trigger = screen.getByTestId('explorer-open-in-split');
@@ -144,7 +144,7 @@ describe('EXP-55 split pane chooser', () => {
   });
 });
 
-describe('EXP-55 bar-wide close actions include folder tabs', () => {
+describe('EXP-61 bar-wide close actions include folder tabs', () => {
   /** Bar: folder a, document 1, folder b (pinned on request), document 2. */
   async function mountBar(pinFolder = false) {
     await mount();
