@@ -200,7 +200,8 @@
     "confirm_clear": "Confirm Clear?", "empty": "No bookmarks yet", "exists": "Bookmark already exists here",
     "review_title": "Content changed, check positions ({count, number})", "review_clear": "Clear these",
     "review_confirm": "Confirm", "review_confirm_hint": "Confirm that this bookmark still points to the right place",
-    "export_needs_review": "{count, number} bookmark(s) need review: confirm or clear them before exporting evidence."
+    "export_needs_review": "{count, number} bookmark(s) need review: confirm or clear them before exporting evidence.",
+    "export_needs_review_excluded": "{count, number} bookmark(s) awaiting review are excluded from this export (their notes and line numbers describe the previous content); confirm or clear them to include them."
   },
   "text_viewer": {
     "gzip_incomplete": "{reason, select, budget {Gzip memory limit reached.} truncated {The gzip stream ended early.} other {Gzip validation failed.}} Only the recovered portion is shown and searched.",

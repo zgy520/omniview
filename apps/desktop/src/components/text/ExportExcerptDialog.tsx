@@ -380,6 +380,11 @@ export function ExportExcerptDialog({
             { count: bookmarksNeedReview })}
         </div>
       )}
+      {source === 'filtered' && bookmarksNeedReview > 0 && (
+        <div role="status" data-testid="export-review-excluded-msg" className="text-[11px] text-[var(--ov-log-warn)]">
+          {t('bookmarks.export_needs_review_excluded', { count: bookmarksNeedReview })}
+        </div>
+      )}
       {statusMessage && (
         <div
           data-testid="export-status-msg"

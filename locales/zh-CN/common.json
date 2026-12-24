@@ -200,7 +200,8 @@
     "confirm_clear": "确认清空？", "empty": "暂无书签", "exists": "当前位置已有书签",
     "review_title": "内容已变化，位置待核对（{count, number}）", "review_clear": "全部清除",
     "review_confirm": "确认", "review_confirm_hint": "确认此书签的位置仍然正确",
-    "export_needs_review": "有 {count, number} 条待核对书签：请先逐条确认或全部清除，之后才能导出取证。"
+    "export_needs_review": "有 {count, number} 条待核对书签：请先逐条确认或全部清除，之后才能导出取证。",
+    "export_needs_review_excluded": "有 {count, number} 条待核对书签不会进入本次导出（备注与行号属于旧内容）；确认或清除后才会包含。"
   },
   "text_viewer": {
     "gzip_incomplete": "{reason, select, budget {已达到 gzip 解压内存上限。} truncated {gzip 数据流提前结束。} other {gzip 校验失败。}}仅显示和搜索已解压的部分。",

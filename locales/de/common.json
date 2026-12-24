@@ -200,7 +200,8 @@
     "confirm_clear": "Wirklich leeren?", "empty": "Noch keine Lesezeichen", "exists": "An dieser Stelle gibt es bereits ein Lesezeichen",
     "review_title": "Inhalt geändert, Positionen prüfen ({count, number})", "review_clear": "Diese entfernen",
     "review_confirm": "Bestätigen", "review_confirm_hint": "Bestätigen, dass dieses Lesezeichen noch an der richtigen Stelle steht",
-    "export_needs_review": "{count, number} Lesezeichen müssen geprüft werden: Bitte bestätigen oder entfernen, bevor Belege exportiert werden."
+    "export_needs_review": "{count, number} Lesezeichen müssen geprüft werden: Bitte bestätigen oder entfernen, bevor Belege exportiert werden.",
+    "export_needs_review_excluded": "{count, number} zu prüfende Lesezeichen werden aus diesem Export ausgeschlossen (Notizen und Zeilennummern beschreiben den alten Inhalt); bestätigen oder entfernen, um sie einzuschließen."
   },
   "text_viewer": {
     "gzip_incomplete": "{reason, select, budget {Speichergrenze beim Entpacken erreicht.} truncated {Der gzip-Datenstrom endet vorzeitig.} other {Die gzip-Prüfung ist fehlgeschlagen.}} Nur der entpackte Teil wird angezeigt und durchsucht.",

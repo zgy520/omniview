@@ -2,11 +2,11 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
 import { useBookmarks } from '../../features/bookmarks/useBookmarks';
 import { engineClient } from '../../services/engineClient';
-import type { TextExcerptOptions, TextExportExcerptResponse, TextLineSlice, TextViewMode } from '../../types/engine';
+import type { TextExportExcerptResponse, TextLineSlice, TextViewMode } from '../../types/engine';
 import { isAppError, normalizeAppError } from '../../utils/appError';
 import type { ExcerptExportRequest } from './ExportExcerptDialog';
 import { lineBookmark, textBookmarkCapability } from './textBookmarkCapability';
-import { formatTimeDelta } from './utils/logTime';
+import { buildExcerptPayload } from './excerptPayload';
 import { mapDocBookmarksToUi } from './utils/textViewerHelpers';
 import { structuredCapability, type StructuredSurface } from './structuredBookmarks';
 
@@ -73,19 +73,14 @@ export function useTextBookmarksExport({ docId, viewId, fileId, verified, persis
     suite.dispatch('toggle', line && lineBookmark(line));
   }
 
-  function payload(req: ExcerptExportRequest): { lines: number[]; options: TextExcerptOptions } {
-    return { lines: bookmarks.map(b => b.lineNumber), options: {
-      context_radius: req.contextRadius, include_line_numbers: req.includeLineNumbers, format: req.format, title,
-      bookmark_meta: bookmarks.map((b, i) => {
-        const previous = bookmarks[i - 1];
-        const delta = !previous ? t('text_viewer.bookmark_base') : b.tsMs !== null && previous.tsMs !== null
-          ? formatTimeDelta(b.tsMs - previous.tsMs) : null;
-        return { line_number: b.lineNumber, ...(b.note ? { note: b.note } : {}), ...(delta ? { delta_label: delta } : {}) };
-      }),
-    } };
+  // LOG-47: buildExcerptPayload is the unified assembly layer for every
+  // source; it excludes carried bookmarks awaiting review, whose notes and
+  // line numbers describe the previous content. The guards below keep
+  // bookmark/span exports blocked outright, and the dialog tells the user
+  // how many were excluded from a filtered export.
+  function payload(req: ExcerptExportRequest) {
+    return buildExcerptPayload(bookmarks, req, title, t('text_viewer.bookmark_base'));
   }
-  // LOG-47: carried bookmarks awaiting review must never reach the excerpt
-  // engine — their notes/line numbers describe the previous content.
   const needsReviewCount = bookmarks.filter((b) => b.needsReview).length;
   async function previewExcerpt(req: ExcerptExportRequest): Promise<TextExportExcerptResponse | null> {
     if (req.source !== 'filtered' && needsReviewCount > 0) return null;

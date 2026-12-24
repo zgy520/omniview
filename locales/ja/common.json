@@ -200,7 +200,8 @@
     "confirm_clear": "すべて削除しますか？", "empty": "しおりはありません", "exists": "この位置には既にしおりがあります",
     "review_title": "内容が変更されました。位置を確認してください（{count, number}）", "review_clear": "これらを削除",
     "review_confirm": "確認", "review_confirm_hint": "このしおりの位置が正しいことを確認",
-    "export_needs_review": "確認が必要なしおりが {count, number} 件あります。証拠をエクスポートする前に確認または削除してください。"
+    "export_needs_review": "確認が必要なしおりが {count, number} 件あります。証拠をエクスポートする前に確認または削除してください。",
+    "export_needs_review_excluded": "確認が必要なしおり {count, number} 件は今回のエクスポートに含まれません（メモと行番号は旧内容のものです）。確認または削除すると含まれます。"
   },
   "text_viewer": {
     "gzip_incomplete": "{reason, select, budget {gzip 展開用メモリの上限に達しました。} truncated {gzip データが途中で終了しました。} other {gzip の検証に失敗しました。}}展開できた部分のみ表示・検索します。",

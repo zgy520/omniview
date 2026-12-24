@@ -5,6 +5,7 @@ import { initI18nWithManifest } from '../i18n';
 import { LogInspectorDrawer } from '../components/text/LogInspectorDrawer';
 import { SearchResultsDrawer } from '../components/text/SearchResultsDrawer';
 import { ExportExcerptDialog } from '../components/text/ExportExcerptDialog';
+import { buildExcerptPayload } from '../components/text/excerptPayload';
 import { engineClient } from '../services/engineClient';
 import type { TextLineSlice } from '../types/engine';
 
@@ -137,9 +138,32 @@ describe('LOG-25/26 evidence and long-line investigation', () => {
     fireEvent.click(within(dialog).getByTestId('export-source-bookmark-span'));
     expect(within(dialog).getByTestId('export-copy-btn')).toBeDisabled();
     expect(within(dialog).getByTestId('export-blocked-msg')).toHaveTextContent('need review');
-    // Filtered source carries no bookmark notes, so it stays available.
+    // Filtered source stays available, but the excluded unreviewed
+    // bookmarks are announced rather than skipped silently.
     fireEvent.click(within(dialog).getByTestId('export-source-filtered'));
     expect(within(dialog).getByTestId('export-copy-btn')).not.toBeDisabled();
+    expect(within(dialog).getByTestId('export-review-excluded-msg')).toHaveTextContent('excluded from this export');
     expect(onPreview).not.toHaveBeenCalled(); expect(onCopy).not.toHaveBeenCalled(); expect(onSave).not.toHaveBeenCalled();
+  });
+});
+
+describe('LOG-47 unified excerpt assembly', () => {
+  it('never assembles unreviewed bookmark lines or notes, for any source', () => {
+    const bookmarks = [
+      { lineNumber: 2, note: 'confirmed fault', tsMs: 1_000 },
+      { lineNumber: 7, note: 'old fault description', tsMs: 2_000, needsReview: true },
+      { lineNumber: 9, note: 'later confirmed', tsMs: 4_000 },
+    ];
+    for (const source of ['filtered', 'bookmarks', 'bookmark_span'] as const) {
+      const payload = buildExcerptPayload(bookmarks, {
+        source, sanitize: true, contextRadius: 0, includeLineNumbers: true, format: 'markdown',
+      }, 'live.log', 'base');
+      expect(payload.lines).toEqual([2, 9]);
+      expect(payload.options.bookmark_meta).toEqual([
+        { line_number: 2, note: 'confirmed fault', delta_label: 'base' },
+        expect.objectContaining({ line_number: 9, note: 'later confirmed' }),
+      ]);
+      expect(JSON.stringify(payload)).not.toContain('old fault description');
+    }
   });
 });
