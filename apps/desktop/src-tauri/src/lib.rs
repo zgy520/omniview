@@ -24,18 +24,18 @@ mod window_registry;
 use explorer_preview::{ExplorerPreviewManager, EXPLORER_PREVIEW_PREF_KEY};
 use host::{TauriEventSink, WindowsDesktopHost};
 use hotkey::{GlobalHotkeyManager, DEFAULT_SNAPSHOT_HOTKEY};
-use omniview_vfs::uri_from_local_path;
 use omniview_wiring::{create_desktop_engine_with_pdf_worker, PdfWorkerConfig};
 use remote_image::RemoteImageAllowlist;
 use shell::{
-    frontend_ready, is_allowed_webview_url, launch_external_url, normalize_arg_to_uri,
-    queue_external_uri, resolve_launch_uris,
+    existing_path_to_uri, frontend_ready, is_allowed_webview_url, launch_external_url,
+    normalize_arg_to_uri, queue_external_uri, resolve_launch_uris,
 };
 use state::{
     AppState, EVENT_CLOSE_REQUESTED, EVENT_DRAG_STATE, EVENT_EXPLORER_PREVIEW_URI,
     EVENT_OPEN_EXTERNAL_URI, MAIN_WINDOW_LABEL, SNAPSHOT_HOTKEY_PREF_KEY, SNAPSHOT_OVERLAY_LABEL,
 };
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager};
@@ -46,8 +46,21 @@ pub fn boot_trace_process_entry() {
     boot_trace::process_entry();
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
-fn deliver_external_uris(app: &tauri::AppHandle, args: &[String]) {
+/// Called from window procedures: resolving a path can block on an unreachable
+/// drive, so it runs on a worker and only the delivery returns to the UI thread.
+fn open_external_args(app: &tauri::AppHandle, args: Vec<String>, cwd: PathBuf) {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let uris: Vec<String> = args
+            .iter()
+            .filter_map(|arg| normalize_arg_to_uri(arg, &cwd))
+            .collect();
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || deliver_external_uris(&handle, uris));
+    });
+}
+
+fn deliver_external_uris(app: &tauri::AppHandle, uris: Vec<String>) {
     let mut queued_for_home = false;
     let mut delivered = false;
     let target_label = {
@@ -58,26 +71,24 @@ fn deliver_external_uris(app: &tauri::AppHandle, args: &[String]) {
             .unwrap_or_else(|p| p.into_inner());
         reg.last_active_window()
     };
-    for arg in args {
-        if let Some(uri) = normalize_arg_to_uri(arg) {
-            // During startup the frontend may not be listening yet;
-            // the URI queues in the shell and is handed over with
-            // the launch files instead of being lost.
-            if queue_external_uri(uri.clone()) {
-                if let Some(label) = target_label.as_deref() {
-                    if let Some(win) = app.get_webview_window(label) {
-                        let _ = win.emit_to(label, EVENT_OPEN_EXTERNAL_URI, uri);
-                        let _ = win.show();
-                        let _ = win.unminimize();
-                        let _ = win.set_focus();
-                        delivered = true;
-                        continue;
-                    }
+    for uri in uris {
+        // During startup the frontend may not be listening yet;
+        // the URI queues in the shell and is handed over with
+        // the launch files instead of being lost.
+        if queue_external_uri(uri.clone()) {
+            if let Some(label) = target_label.as_deref() {
+                if let Some(win) = app.get_webview_window(label) {
+                    let _ = win.emit_to(label, EVENT_OPEN_EXTERNAL_URI, uri);
+                    let _ = win.show();
+                    let _ = win.unminimize();
+                    let _ = win.set_focus();
+                    delivered = true;
+                    continue;
                 }
-                let _ = app.emit_to(MAIN_WINDOW_LABEL, EVENT_OPEN_EXTERNAL_URI, uri);
-            } else {
-                queued_for_home = true;
             }
+            let _ = app.emit_to(MAIN_WINDOW_LABEL, EVENT_OPEN_EXTERNAL_URI, uri);
+        } else {
+            queued_for_home = true;
         }
     }
     if queued_for_home {
@@ -87,6 +98,7 @@ fn deliver_external_uris(app: &tauri::AppHandle, args: &[String]) {
     }
 }
 
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     boot_trace::process_entry();
     boot_trace::mark("run");
@@ -104,8 +116,8 @@ pub fn run() {
             .build(),
     );
     boot_trace::mark("plugin_nav_guard");
-    builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-        deliver_external_uris(app, &argv[1..]);
+    builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+        open_external_args(app, argv.into_iter().skip(1).collect(), cwd.into());
     }));
     boot_trace::mark("plugin_single_instance");
     builder = builder.plugin(tauri_plugin_dialog::init());
@@ -195,15 +207,14 @@ pub fn run() {
                 }
                 tauri::DragDropEvent::Drop { paths, .. } => {
                     let _ = window.emit_to(window.label(), EVENT_DRAG_STATE, false);
-                    for path in paths {
-                        if path.is_file() || path.is_dir() {
-                            if let Ok(uri) = uri_from_local_path(path) {
-                                if queue_external_uri(uri.as_str().to_string()) {
-                                    let _ = window.emit_to(window.label(), EVENT_OPEN_EXTERNAL_URI, uri.as_str());
-                                }
+                    let (window, paths) = (window.clone(), paths.clone());
+                    tauri::async_runtime::spawn_blocking(move || {
+                        for uri in paths.iter().filter_map(|path| existing_path_to_uri(path)) {
+                            if queue_external_uri(uri.clone()) {
+                                let _ = window.emit_to(window.label(), EVENT_OPEN_EXTERNAL_URI, uri);
                             }
                         }
-                    }
+                    });
                 }
                 _ => {}
             },
@@ -436,7 +447,7 @@ pub fn run() {
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Opened { urls } = &event {
             let args: Vec<String> = urls.iter().map(|u| u.as_str().to_string()).collect();
-            deliver_external_uris(app_handle, &args);
+            open_external_args(app_handle, args, PathBuf::new());
         }
         let _ = (&app_handle, &event);
     });

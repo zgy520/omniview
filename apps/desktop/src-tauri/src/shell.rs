@@ -1,6 +1,6 @@
 use omniview_core::{AppError, ResourceUri};
 use omniview_vfs::{uri_from_local_path, uri_to_local_path};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 /// External URIs (second-instance opens, drag-and-drop) that arrive before
@@ -628,7 +628,8 @@ pub(crate) fn launch_open_with_default_app(uri_raw: &str) -> Result<(), AppError
     Ok(())
 }
 
-pub(crate) fn normalize_arg_to_uri(raw: &str) -> Option<String> {
+/// `base` is the directory a relative argument was typed in.
+pub(crate) fn normalize_arg_to_uri(raw: &str, base: &Path) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.starts_with('-') {
         return None;
@@ -636,14 +637,17 @@ pub(crate) fn normalize_arg_to_uri(raw: &str) -> Option<String> {
     if let Ok(uri) = ResourceUri::parse(trimmed) {
         return Some(uri.into());
     }
-    let path = PathBuf::from(trimmed);
     // EXP-02: directories route to a directory tab, not the document opener.
-    if path.is_file() || path.is_dir() {
-        if let Ok(uri) = uri_from_local_path(&path) {
-            return Some(uri.into());
-        }
+    existing_path_to_uri(&base.join(trimmed))
+}
+
+/// Touches the disk: an unreachable network drive can hold this for a long
+/// time, so window and single-instance callbacks must not call it directly.
+pub(crate) fn existing_path_to_uri(path: &Path) -> Option<String> {
+    if !(path.is_file() || path.is_dir()) {
+        return None;
     }
-    None
+    uri_from_local_path(path).ok().map(Into::into)
 }
 
 pub(crate) fn resolve_launch_uris() -> Vec<String> {
@@ -651,7 +655,7 @@ pub(crate) fn resolve_launch_uris() -> Vec<String> {
         .skip(1)
         .filter_map(|arg| {
             let arg_str = arg.to_string_lossy();
-            normalize_arg_to_uri(&arg_str)
+            normalize_arg_to_uri(&arg_str, Path::new(""))
         })
         .collect()
 }
@@ -724,6 +728,26 @@ mod tests {
             let url = tauri::Url::parse(raw).expect("valid blocked test url");
             assert!(!is_allowed_webview_url(&url), "should block {raw}");
         }
+    }
+
+    #[test]
+    fn launch_arguments_resolve_against_the_callers_directory() {
+        let dir = std::env::temp_dir().join(format!("omniview_args_{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("notes.txt"), "x").unwrap();
+        let resolve = |raw: &str| super::normalize_arg_to_uri(raw, &dir);
+
+        let file = resolve("notes.txt").unwrap();
+        assert!(file.starts_with("file:///") && file.ends_with("/notes.txt"));
+        // An absolute path ignores the caller's directory; a folder is accepted too.
+        let absolute = dir.join("notes.txt").display().to_string();
+        assert_eq!(resolve(&absolute), Some(file.clone()));
+        assert_eq!(resolve(&file), Some(file));
+        assert!(resolve("sub").is_some());
+        for raw in ["", "  ", "--flag", "gone.txt"] {
+            assert_eq!(resolve(raw), None, "{raw}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
