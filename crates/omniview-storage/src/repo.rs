@@ -733,7 +733,7 @@ impl StorageRepo {
         let mut stmt = conn
             .prepare(
                 "SELECT f.id, f.display_name, b.local_uri, f.mime_or_ext, f.file_size,
-                        COALESCE(r.last_opened_at, b.last_seen_at) AS opened_at
+                        MAX(b.last_seen_at, COALESCE(r.last_opened_at, 0)) AS opened_at
                  FROM device_file_bindings b
                  JOIN files f ON f.id = b.file_id
                  LEFT JOIN reading_states r ON r.file_id = f.id AND r.device_id = b.device_id
@@ -2154,6 +2154,51 @@ mod tests {
 
         drop(repo);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recent_files_rank_by_latest_open_or_read() {
+        let root = std::env::temp_dir().join(format!("ov-recent-{}", Uuid::new_v4()));
+        let repo = StorageRepo::open(&root.join("recent.db")).unwrap();
+        let old = open_test_file(&repo, "file:///D:/logs/old.log", "fp_old");
+        let other = open_test_file(&repo, "file:///D:/logs/other.log", "fp_other");
+        let set_times = |file_id: &str, opened: i64, read: Option<i64>| {
+            let conn = repo.lock_writer();
+            conn.execute(
+                "UPDATE device_file_bindings SET last_seen_at = ?2 WHERE file_id = ?1;",
+                params![file_id, opened],
+            )
+            .unwrap();
+            if let Some(read) = read {
+                conn.execute(
+                    "INSERT INTO reading_states (file_id, device_id, anchor_json, zoom_scale, hlc_ts, last_opened_at)
+                     VALUES (?1, 'dev-win', '{}', 1.0, 'h', ?2)
+                     ON CONFLICT(file_id, device_id) DO UPDATE SET last_opened_at = excluded.last_opened_at;",
+                    params![file_id, read],
+                )
+                .unwrap();
+            }
+        };
+        let order = || {
+            repo.list_recent_files("dev-win", 10)
+                .unwrap()
+                .into_iter()
+                .map(|file| (file.file_id, file.last_opened_at))
+                .collect::<Vec<_>>()
+        };
+        // Read long ago, reopened just now without moving: it leads the list.
+        set_times(&old.file_id, 300, Some(100));
+        set_times(&other.file_id, 200, None);
+        assert_eq!(
+            order(),
+            [(old.file_id.clone(), 300), (other.file_id.clone(), 200)]
+        );
+        // Reading on in a file opened earlier still counts as use.
+        set_times(&other.file_id, 200, Some(400));
+        assert_eq!(order(), [(other.file_id, 400), (old.file_id, 300)]);
+
+        drop(repo);
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
