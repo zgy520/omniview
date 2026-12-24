@@ -1881,12 +1881,23 @@ pub fn compute_time_histogram_large_with_options(
         }
         // A delayed event outside the probes requires rebucketing. The full pass
         // gives exact bounds. Never loop on a changing or non-snapshot source.
+        // LOG-50: the edge probes are unfiltered, so a dense filter whose
+        // hits cluster in a minute can inherit a decade-wide axis from two
+        // outlier INFO rows and collapse into one bucket. When the matched
+        // span is less than half the axis, rebucket on the matched range —
+        // the same axis the small-file and scoped paths already produce.
+        // Zoom bounds are the user's axis and are never narrowed.
+        let filtered_narrower = filtered
+            && ((opts.zoom_start_ms.is_none() && observed_min > min_ms)
+                || (opts.zoom_end_ms.is_none() && observed_max < max_ms))
+            && observed_max.saturating_sub(observed_min).saturating_mul(2) < span_ms;
         if !retried
             && !cancel.is_cancelled()
             && ((saw_date != probe_has_date
                 && (opts.zoom_start_ms.is_none() || opts.zoom_end_ms.is_none()))
                 || (opts.zoom_start_ms.is_none() && observed_min < file_min_ms)
-                || (opts.zoom_end_ms.is_none() && observed_max > file_max_ms))
+                || (opts.zoom_end_ms.is_none() && observed_max > file_max_ms)
+                || filtered_narrower)
         {
             file_min_ms = observed_min;
             file_max_ms = observed_max;
@@ -2200,6 +2211,46 @@ mod tests {
         assert!(clean.contains("local=127.0.0.1"));
         assert!(clean.contains("jwt=[REDACTED_JWT]"));
         assert_eq!(count, 5);
+    }
+
+
+    #[test]
+    fn large_filtered_histogram_axis_follows_matched_span_not_edge_outliers() {
+        use omniview_core::ResourceUri;
+        use std::io::Cursor;
+        struct MemHandle { uri: ResourceUri, bytes: Vec<u8> }
+        impl ResourceHandle for MemHandle {
+            fn uri(&self) -> &ResourceUri { &self.uri }
+            fn size_bytes(&self) -> Option<u64> { Some(self.bytes.len() as u64) }
+            fn try_local_path(&self) -> Option<&std::path::Path> { None }
+            fn open_reader(&self) -> Result<Box<dyn std::io::Read + Send>, AppError> {
+                Ok(Box::new(Cursor::new(self.bytes.clone())))
+            }
+            fn open_seekable_reader(&self) -> Result<Box<dyn omniview_core::ReadSeek + Send>, AppError> {
+                Ok(Box::new(Cursor::new(self.bytes.clone())))
+            }
+        }
+        // LOG-50: 300k ERRORs inside 60s, bracketed by INFO a decade apart.
+        let mut raw = String::from("2020-01-01T00:00:00Z INFO first\n");
+        for i in 0..300_000u32 {
+            raw.push_str(&format!("2026-12-04T10:00:{:02}.{:03}Z ERROR burst-{i}\n", i / 5000, i % 1000));
+        }
+        raw.push_str("2030-01-01T00:00:00Z INFO last\n");
+        let len = raw.len() as u64;
+        let handle = MemHandle { uri: ResourceUri::parse("file:///D:/dense.log").unwrap(), bytes: raw.into_bytes() };
+        let compiled = CompiledFilter::compile(&crate::filter::TextFilterQuery {
+            levels: vec!["error".to_string()], ..Default::default()
+        }).unwrap();
+        let res = compute_time_histogram_large_with_options(
+            &handle, "UTF-8", len, 300_002,
+            &TimeHistogramOptions { bucket_count: 48, zoom_start_ms: None, zoom_end_ms: None, filter: Some(&compiled) },
+            &CancelToken::new(),
+        ).unwrap();
+        assert_eq!(res.total_matched, 300_000);
+        assert_eq!(res.total_errors, 300_000);
+        let span = res.max_ms.unwrap() - res.min_ms.unwrap();
+        assert!(span <= 60_000, "axis span {span}ms must follow the matched minute");
+        assert!(res.buckets.iter().filter(|b| b.total_count > 0).count() > 1);
     }
 
     #[test]
