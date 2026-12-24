@@ -3,7 +3,7 @@ pub use omniview_core::{
     AnchorCoordinate, AppError, BookmarkRecord, OpenedFileRecord, PreferenceScope, ReadingOrder,
     RecentFileSummary, ResourceUri, StoragePort,
 };
-use omniview_core::{BookmarkIntent, BookmarkOutcome, HistoryChange};
+use omniview_core::{BookmarkIntent, BookmarkOutcome, HistoryChange, ReplacedContent};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -134,6 +134,7 @@ impl StorageRepo {
             uri,
             fast_fingerprint,
             full_blake3_hex,
+            &|_| None,
             file_size,
             mime_or_ext,
             display_name,
@@ -149,6 +150,7 @@ impl StorageRepo {
         uri: &ResourceUri,
         fast_fingerprint: &str,
         full_blake3_hex: Option<&str>,
+        prefix_hash: &dyn Fn(u64) -> Option<String>,
         file_size: Option<u64>,
         mime_or_ext: &str,
         display_name: &str,
@@ -166,12 +168,13 @@ impl StorageRepo {
             fast_fingerprint: Option<String>,
             file_size: Option<i64>,
             canonical_key: Option<String>,
+            blake3_hash: Option<String>,
         }
 
         // 1. Check whether this device's local URI is still bound to the exact same file.
         let existing: Option<BoundFileRow> = tx
             .query_row(
-                "SELECT f.id, f.fast_fingerprint, f.file_size, f.canonical_key
+                "SELECT f.id, f.fast_fingerprint, f.file_size, f.canonical_key, f.blake3_hash
                  FROM device_file_bindings b
                  JOIN files f ON f.id = b.file_id
                  WHERE ?3 AND b.device_id = ?1 AND b.local_uri = ?2 AND f.deleted_at_hlc IS NULL
@@ -183,13 +186,14 @@ impl StorageRepo {
                         fast_fingerprint: row.get(1)?,
                         file_size: row.get(2)?,
                         canonical_key: row.get(3)?,
+                        blake3_hash: row.get(4)?,
                     })
                 },
             )
             .optional()
             .map_err(db_err)?;
 
-        let mut detached: Option<String> = None;
+        let mut detached: Option<(String, Option<ReplacedContent>)> = None;
         let matched_bound = match existing {
             Some(bound) => {
                 let fp_matches = bound.fast_fingerprint.as_deref() == Some(fast_fingerprint);
@@ -214,7 +218,15 @@ impl StorageRepo {
                     )
                     .map_err(db_err)?;
                     forget_unlisted_names(&tx, Some(&bound.id))?;
-                    detached = Some(bound.id);
+                    let content = bound
+                        .file_size
+                        .and_then(|size| u64::try_from(size).ok())
+                        .zip(bound.blake3_hash)
+                        .map(|(size_bytes, blake3_hex)| ReplacedContent {
+                            size_bytes,
+                            blake3_hex,
+                        });
+                    detached = Some((bound.id, content));
                     None
                 }
             }
@@ -349,8 +361,19 @@ impl StorageRepo {
         if record {
             bind_recent(&tx, device_id, &file_id, uri, now)?;
         }
-        if let Some(old_id) = detached {
-            carry_to_new_content(&tx, device_id, &old_id, &file_id, hlc_ts)?;
+        let mut replaced = None;
+        if let Some((old_id, content)) = detached {
+            let carried = carry_to_new_content(&tx, device_id, &old_id, &file_id, hlc_ts)?;
+            // Only content that got longer can be a continuation of the old one.
+            if let Some(old) =
+                content.filter(|old| carried && file_size.is_some_and(|size| size > old.size_bytes))
+            {
+                if full_blake3_hex.is_none() {
+                    replaced = Some(old);
+                } else if prefix_hash(old.size_bytes).as_ref() == Some(&old.blake3_hex) {
+                    accept_appended(&tx, &file_id, old.size_bytes, hlc_ts)?;
+                }
+            }
         }
 
         let reading_row: Option<(String, f64, Option<String>)> = tx
@@ -389,6 +412,7 @@ impl StorageRepo {
             last_anchor,
             zoom_scale,
             view_state,
+            replaced,
         })
     }
 
@@ -437,6 +461,7 @@ impl StorageRepo {
             mime_or_ext,
             display_name,
             blake3_hex,
+            None,
             hlc_ts,
         )
     }
@@ -453,6 +478,7 @@ impl StorageRepo {
         mime_or_ext: &str,
         display_name: &str,
         blake3_hex: &str,
+        appended_after: Option<u64>,
         hlc_ts: &str,
     ) -> Result<(String, String), AppError> {
         let canonical = format!("blake3:{blake3_hex}");
@@ -480,6 +506,10 @@ impl StorageRepo {
             .optional()
             .map_err(db_err)?;
 
+        // Before a merge: bookmarks the known content already has are not covered by this proof.
+        if let Some(size) = appended_after {
+            accept_appended(&tx, file_id, size, hlc_ts)?;
+        }
         let effective = match current_canonical {
             // A newer open now owns this provisional row. Only its hash may reparent it.
             Some(None) if binding.is_some() && !can_move => {
@@ -1362,6 +1392,7 @@ impl StoragePort for StorageRepo {
         uri: &ResourceUri,
         fast_fingerprint: &str,
         full_blake3_hex: Option<&str>,
+        prefix_hash: &dyn Fn(u64) -> Option<String>,
         file_size: Option<u64>,
         mime_or_ext: &str,
         display_name: &str,
@@ -1373,6 +1404,7 @@ impl StoragePort for StorageRepo {
             uri,
             fast_fingerprint,
             full_blake3_hex,
+            prefix_hash,
             file_size,
             mime_or_ext,
             display_name,
@@ -1400,6 +1432,7 @@ impl StoragePort for StorageRepo {
         mime_or_ext: &str,
         display_name: &str,
         blake3_hex: &str,
+        appended_after: Option<u64>,
         hlc_ts: &str,
     ) -> Result<(String, String), AppError> {
         self.reconcile_with_history(
@@ -1412,6 +1445,7 @@ impl StoragePort for StorageRepo {
             mime_or_ext,
             display_name,
             blake3_hex,
+            appended_after,
             hlc_ts,
         )
     }
@@ -1749,9 +1783,9 @@ fn apply_full_hash_in_tx(
                    AND (EXISTS (SELECT 1 FROM bookmarks own WHERE own.file_id = ?1
                                 AND (own.id = bookmarks.carried_from
                                      OR own.carried_from = bookmarks.carried_from))
-                        OR (needs_review <> 0 AND EXISTS (
+                        OR EXISTS (
                             SELECT 1 FROM bookmarks own
-                            WHERE own.file_id = ?1 AND own.deleted_at_hlc IS NULL)));",
+                            WHERE own.file_id = ?1 AND own.deleted_at_hlc IS NULL));",
                 params![owner_id, file_id, hlc_ts],
             )
             .map_err(db_err)?;
@@ -1795,15 +1829,16 @@ fn apply_full_hash_in_tx(
 /// of the old content to the new one (ADR-022). Runs after the old address binding
 /// is gone and the new one exists. The old content keeps its own records, so a copy
 /// of it, or changing the file back, still finds them.
+/// Returns false when the new content already had bookmarks and took none over.
 fn carry_to_new_content(
     tx: &rusqlite::Transaction<'_>,
     device_id: &str,
     from: &str,
     to: &str,
     hlc_ts: &str,
-) -> Result<(), AppError> {
+) -> Result<bool, AppError> {
     if from == to {
-        return Ok(());
+        return Ok(false);
     }
     let has_own: bool = tx
         .query_row(
@@ -1886,6 +1921,26 @@ fn carry_to_new_content(
          ORDER BY (device_id = ?3) DESC, last_opened_at DESC, device_id
          LIMIT 1;",
         params![from, to, device_id, hlc_ts],
+    )
+    .map_err(db_err)?;
+    Ok(!has_own)
+}
+
+/// The replaced content, `size` bytes long, is an unchanged prefix of this one: byte
+/// positions inside it still hold. Only lifts what that very change flagged (2);
+/// positions already in doubt before stay in doubt, as do other kinds of anchors.
+fn accept_appended(
+    tx: &rusqlite::Transaction<'_>,
+    file_id: &str,
+    size: u64,
+    hlc_ts: &str,
+) -> Result<(), AppError> {
+    tx.execute(
+        "UPDATE bookmarks SET needs_review = 0, hlc_ts = ?3
+         WHERE file_id = ?1 AND needs_review = 2 AND deleted_at_hlc IS NULL
+           AND json_extract(anchor_json, '$.kind') = 'text_byte_range'
+           AND json_extract(anchor_json, '$.end_byte') <= ?2;",
+        params![file_id, size as i64, hlc_ts],
     )
     .map_err(db_err)?;
     Ok(())
@@ -3858,6 +3913,119 @@ mod tests {
         assert!(!rows[0].needs_review);
         drop(repo);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn proven_append_lifts_only_byte_positions_flagged_by_that_change() {
+        let a = Address::new();
+        let port: &dyn StoragePort = &a.repo;
+        // Content is named by its hash; `grow` offers the hash of its first 100 bytes.
+        let grow = |content: &str, size, prefix: &str| {
+            port.upsert_opened_file(
+                "dev-win",
+                true,
+                &a.uri,
+                &format!("fp-{content}"),
+                Some(content),
+                &|len| (len == 100).then(|| prefix.to_string()),
+                Some(size),
+                "log",
+                "live.log",
+                "h",
+            )
+            .unwrap()
+            .file_id
+        };
+        let v1 = a.open("one");
+        a.mark(&v1, 100, "inside");
+        a.mark(&v1, 101, "beyond");
+        a.repo
+            .upsert_bookmark(
+                &v1,
+                "dev-win",
+                None,
+                "page",
+                &AnchorCoordinate::PdfPageRect {
+                    page_index: 0,
+                    x: 0.0,
+                    y: 0.0,
+                    w: 1.0,
+                    h: 1.0,
+                },
+                "h",
+            )
+            .unwrap();
+        let flags = |file: &str| {
+            let mut marks = a.marks(file);
+            marks.sort();
+            marks
+                .into_iter()
+                .map(|(_, review)| review)
+                .collect::<Vec<_>>()
+        };
+        // Order: beyond, inside, page.
+        let v2 = grow("two", 150, "one");
+        assert_eq!(flags(&v2), [true, false, true]);
+
+        // An edit puts all in doubt; appending to the edited content does not clear that.
+        let v3 = grow("three", 100, "other");
+        assert_eq!(flags(&v3), [true, true, true]);
+        let v4 = grow("four", 150, "three");
+        assert_eq!(flags(&v4), [true, true, true]);
+
+        // Longer, but the old part differs.
+        a.open("one");
+        let v5 = grow("five", 150, "changed");
+        assert_eq!(flags(&v5), [true, true, true]);
+    }
+
+    #[test]
+    fn large_append_is_lifted_with_the_background_hash() {
+        let a = Address::new();
+        let port: &dyn StoragePort = &a.repo;
+        let open = |edges: &str, size| {
+            port.upsert_opened_file(
+                "dev-win",
+                true,
+                &a.uri,
+                edges,
+                None,
+                &|_| None,
+                Some(size),
+                "log",
+                "live.log",
+                "h",
+            )
+            .unwrap()
+        };
+        let settle = |file: &str, edges: &str, content: &str, appended| {
+            port.reconcile_opened_file_hash(
+                "dev-win", true, &a.uri, file, edges, None, "log", "live.log", content, appended,
+                "h",
+            )
+            .unwrap()
+            .0
+        };
+        let v1 = open("e1", 100);
+        assert_eq!(v1.replaced, None);
+        // Never hashed: there is nothing to prove an append against.
+        assert_eq!(open("e1b", 120).replaced, None);
+        let v1 = open("e1", 100).file_id;
+        settle(&v1, "e1", "one", None);
+        a.mark(&v1, 1, "m");
+
+        let v2 = open("e2", 150);
+        let expected = ReplacedContent {
+            size_bytes: 100,
+            blake3_hex: "one".into(),
+        };
+        assert_eq!(v2.replaced, Some(expected));
+        assert_eq!(a.marks(&v2.file_id), [("m".into(), true)]);
+        settle(&v2.file_id, "e2", "two", Some(100));
+        assert_eq!(a.marks(&v2.file_id), [("m".into(), false)]);
+
+        // Shorter content cannot continue the old one.
+        assert_eq!(open("e3", 90).replaced, None);
     }
 
     #[test]

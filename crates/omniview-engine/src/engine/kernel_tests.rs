@@ -408,6 +408,7 @@ impl StoragePort for InMemoryStorage {
         uri: &ResourceUri,
         _fast_fingerprint: &str,
         full_blake3_hex: Option<&str>,
+        _prefix_hash: &dyn Fn(u64) -> Option<String>,
         file_size: Option<u64>,
         mime_or_ext: &str,
         display_name: &str,
@@ -430,6 +431,7 @@ impl StoragePort for InMemoryStorage {
             last_anchor: None,
             zoom_scale: 1.0,
             view_state: None,
+            replaced: None,
         })
     }
 
@@ -453,6 +455,7 @@ impl StoragePort for InMemoryStorage {
         _mime_or_ext: &str,
         _display_name: &str,
         blake3_hex: &str,
+        _appended_after: Option<u64>,
         _hlc_ts: &str,
     ) -> Result<(String, String), AppError> {
         Ok((file_id.to_string(), format!("blake3:{blake3_hex}")))

@@ -2791,6 +2791,83 @@ fn persists_bookmarks_across_restart_rename_and_truncation() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// ADR-022: a growing log keeps its bookmarks without review; any other change flags them.
+#[test]
+fn appended_content_keeps_bookmarks_trusted_and_edits_flag_them() {
+    use omniview_core::EngineEvent;
+    // Hashed while opening, and hashed in the background.
+    for size in [4_000usize, 1_400_000] {
+        let root = std::env::temp_dir().join(format!("omniview_append_{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).expect("create root");
+        let path = root.join("live.log");
+        let uri = uri_from_local_path(&path).expect("uri");
+        let sink = Arc::new(CaptureSink {
+            events: Mutex::new(Vec::new()),
+        });
+        let engine =
+            new_engine(Arc::new(TestHost { root: root.clone() }), sink.clone()).expect("engine");
+        let line = b"0123456789abcdef\n";
+        let mut content: Vec<u8> = line.iter().copied().cycle().take(size).collect();
+
+        // Opens the current content and waits until its full hash is settled.
+        let open = |content: &[u8]| {
+            fs::write(&path, content).expect("write");
+            let doc = engine.doc_open(uri.as_str()).expect("open");
+            let at_open: Vec<bool> = engine
+                .doc_list_bookmarks(doc.doc_id)
+                .expect("list")
+                .iter()
+                .map(|b| b.needs_review)
+                .collect();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while !sink.events.lock().unwrap().iter().any(
+                |e| matches!(e, EngineEvent::HashComputed { doc_id, .. } if *doc_id == doc.doc_id),
+            ) {
+                assert!(std::time::Instant::now() < deadline, "hash timeout");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let settled = engine.doc_list_bookmarks(doc.doc_id).expect("list");
+            (doc, at_open, settled)
+        };
+
+        let (first, _, _) = open(&content);
+        engine
+            .doc_upsert_bookmark(
+                first.doc_id,
+                None,
+                "m".to_string(),
+                AnchorCoordinate::TextByteRange {
+                    start_byte: 17,
+                    end_byte: 17,
+                    line_hint: Some(1),
+                },
+            )
+            .expect("bookmark");
+        engine.doc_close(first.doc_id).expect("close");
+
+        // Two appends in a row: trusted each time, a large file only once it is hashed.
+        for _ in 0..2 {
+            content.extend_from_slice(line);
+            let (doc, at_open, settled) = open(&content);
+            assert_eq!(at_open, [size > 1024 * 1024]);
+            assert_eq!(settled.len(), 1);
+            assert!(!settled[0].needs_review);
+            engine.doc_close(doc.doc_id).expect("close");
+        }
+
+        // One changed byte in the old part, plus an append.
+        content[size / 2] = b'#';
+        content.extend_from_slice(line);
+        let (doc, _, settled) = open(&content);
+        assert_eq!(settled.len(), 1);
+        assert!(settled[0].needs_review);
+        engine.doc_close(doc.doc_id).expect("close");
+
+        drop(engine);
+        let _ = fs::remove_dir_all(&root);
+    }
+}
+
 #[test]
 fn isolates_large_files_with_same_head_tail_and_merges_renamed_large_file() {
     let root = std::env::temp_dir().join(format!("omniview_large_id_{}", Uuid::new_v4()));

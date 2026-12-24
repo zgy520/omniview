@@ -5,6 +5,13 @@ const EDGE_SAMPLE_BYTES: usize = 64 * 1024;
 const FULL_CHUNK_BYTES: usize = 256 * 1024;
 pub const SYNC_FULL_HASH_MAX_BYTES: u64 = 1024 * 1024;
 
+pub struct InitialFingerprints {
+    pub fast: String,
+    /// Full BLAKE3 and the bytes it covers, for files small enough to hash at once.
+    pub full: Option<(String, Vec<u8>)>,
+    pub observation: omniview_core::ResourceObservation,
+}
+
 /// Computes the initial fast fingerprint (`head 64KB + tail 64KB + size`) and, for small files
 /// (`<= SYNC_FULL_HASH_MAX_BYTES`), also computes the full BLAKE3 hash synchronously in one pass.
 ///
@@ -13,9 +20,12 @@ pub const SYNC_FULL_HASH_MAX_BYTES: u64 = 1024 * 1024;
 /// actual length with exact edge reads. Cached handle size is never used to
 /// position the tail, and a short read is an error rather than a fingerprint
 /// stitched from a second reader.
+///
+/// The content of a synchronously hashed file is returned too, so that a prefix
+/// of it can be hashed without reading the file again.
 pub fn compute_initial_fingerprints(
     handle: &dyn ResourceHandle,
-) -> Result<(String, Option<String>, omniview_core::ResourceObservation), AppError> {
+) -> Result<InitialFingerprints, AppError> {
     let (mut reader, obs) = handle.open_seekable_reader_observed(&CancelToken::new())?;
     let actual_size = reader
         .seek(SeekFrom::End(0))
@@ -35,11 +45,19 @@ pub fn compute_initial_fingerprints(
         }
         let fast_fp = fast_fingerprint_from_bytes(actual_size, &buf);
         let full_hex = blake3::hash(&buf).to_hex().to_string();
-        return Ok((fast_fp, Some(full_hex), obs));
+        return Ok(InitialFingerprints {
+            fast: fast_fp,
+            full: Some((full_hex, buf)),
+            observation: obs,
+        });
     }
 
     let fast_fp = compute_fast_fingerprint_with_reader(reader.as_mut(), actual_size)?;
-    Ok((fast_fp, None, obs))
+    Ok(InitialFingerprints {
+        fast: fast_fp,
+        full: None,
+        observation: obs,
+    })
 }
 
 fn fast_fingerprint_from_bytes(size: u64, buf: &[u8]) -> String {
@@ -233,12 +251,16 @@ impl IdentityStat {
 /// equal the expected size (when known), and both must still match after.
 /// Any drift discards the result (`Ok(None)`) instead of binding a hash of
 /// different content to the opened identity.
+///
+/// With `prefix_len`, the hash of that many leading bytes is taken in the same
+/// pass and returned second; it is `None` when the content is shorter.
 pub fn compute_full_blake3_verified(
     handle: &dyn ResourceHandle,
     cancel: &CancelToken,
     expected_fast_fingerprint: &str,
     expected_stat: IdentityStat,
-) -> Result<Option<String>, AppError> {
+    prefix_len: Option<u64>,
+) -> Result<Option<(String, Option<String>)>, AppError> {
     if !IdentityStat::capture(handle).matches(&expected_stat) {
         return Ok(None);
     }
@@ -254,6 +276,7 @@ pub fn compute_full_blake3_verified(
     let mut hasher = blake3::Hasher::new();
     let mut buf = vec![0u8; FULL_CHUNK_BYTES];
     let mut total: u64 = 0;
+    let mut prefix = None;
     loop {
         if cancel.is_cancelled() {
             return Ok(None);
@@ -264,8 +287,17 @@ pub fn compute_full_blake3_verified(
         if n == 0 {
             break;
         }
+        // Stop at the prefix boundary once, wherever it falls inside the chunk.
+        let split = prefix_len
+            .and_then(|len| len.checked_sub(total))
+            .filter(|&rest| rest > 0 && rest <= n as u64)
+            .map_or(0, |rest| rest as usize);
+        if split > 0 {
+            hasher.update(&buf[..split]);
+            prefix = Some(hasher.finalize().to_hex().to_string());
+        }
+        hasher.update(&buf[split..n]);
         total += n as u64;
-        hasher.update(&buf[..n]);
     }
     if let Some(expected_size) = expected_stat.size_bytes {
         if total != expected_size {
@@ -278,7 +310,7 @@ pub fn compute_full_blake3_verified(
     if compute_fast_fingerprint(handle)? != expected_fast_fingerprint {
         return Ok(None);
     }
-    Ok(Some(hasher.finalize().to_hex().to_string()))
+    Ok(Some((hasher.finalize().to_hex().to_string(), prefix)))
 }
 
 #[cfg(test)]
@@ -330,21 +362,34 @@ mod tests {
         let fast = compute_fast_fingerprint(&handle).unwrap();
         let stat = IdentityStat::capture(&handle);
         let cancel = CancelToken::new();
-        let ok = compute_full_blake3_verified(&handle, &cancel, &fast, stat.clone()).unwrap();
+        let content = vec![b'a'; 2 * 1024 * 1024];
+        let hex = |len: usize| blake3::hash(&content[..len]).to_hex().to_string();
+        let run =
+            |len| compute_full_blake3_verified(&handle, &cancel, &fast, stat.clone(), len).unwrap();
+        assert_eq!(run(None), Some((hex(content.len()), None)));
+        // The prefix may end inside a chunk, on a chunk edge or at the very end.
+        for len in [
+            1,
+            FULL_CHUNK_BYTES,
+            FULL_CHUNK_BYTES + 1,
+            1_500_000,
+            content.len(),
+        ] {
+            assert_eq!(
+                run(Some(len as u64)),
+                Some((hex(content.len()), Some(hex(len))))
+            );
+        }
         assert_eq!(
-            ok,
-            Some(
-                blake3::hash(&vec![b'a'; 2 * 1024 * 1024])
-                    .to_hex()
-                    .to_string()
-            )
+            run(Some(content.len() as u64 + 1)),
+            Some((hex(content.len()), None))
         );
 
         // Middle bytes change (fast fingerprint unchanged): mtime drift discards.
         handle.data.lock().unwrap()[1024 * 1024] = b'b';
         *handle.mtime.lock().unwrap() = Some(200);
         assert_eq!(
-            compute_full_blake3_verified(&handle, &cancel, &fast, stat.clone()).unwrap(),
+            compute_full_blake3_verified(&handle, &cancel, &fast, stat.clone(), None).unwrap(),
             None
         );
 
@@ -353,7 +398,7 @@ mod tests {
         *handle.mtime.lock().unwrap() = Some(100);
         handle.data.lock().unwrap()[0] = b'z';
         assert_eq!(
-            compute_full_blake3_verified(&handle, &cancel, &fast, stat.clone()).unwrap(),
+            compute_full_blake3_verified(&handle, &cancel, &fast, stat.clone(), None).unwrap(),
             None
         );
     }

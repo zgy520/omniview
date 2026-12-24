@@ -29,7 +29,7 @@ pub use explorer::{
 pub use registry::ProviderRegistry;
 
 use crate::fingerprint::{
-    compute_full_blake3_verified, compute_initial_fingerprints, IdentityStat,
+    compute_full_blake3_verified, compute_initial_fingerprints, IdentityStat, InitialFingerprints,
 };
 use crate::logger::{LogLevel, SanitizedLogger};
 use omniview_core::{
@@ -826,8 +826,12 @@ impl OmniViewEngine {
             );
         })?;
 
-        let (fast_fp, sync_full_hash, fingerprint_obs) =
-            compute_initial_fingerprints(handle_arc.as_ref())?;
+        let InitialFingerprints {
+            fast: fast_fp,
+            full,
+            observation: fingerprint_obs,
+        } = compute_initial_fingerprints(handle_arc.as_ref())?;
+        let (sync_full_hash, sync_content) = full.unzip();
         let post_obs = handle_arc.observe_status(&CancelToken::new()).ok();
         // Don't persist a fingerprint of a different file than the viewer opened.
         if [&pre_obs, &post_obs]
@@ -862,10 +866,11 @@ impl OmniViewEngine {
             opened_zoom,
             opened_view_state,
             record_recent,
+            replaced,
         ) = if isolated {
             // Ephemeral snapshots and Explorer previews never touch SQLite,
             // recent history, device bindings or saved reading state.
-            (format!("mem-{doc_id}"), None, None, 1.0, None, false)
+            (format!("mem-{doc_id}"), None, None, 1.0, None, false, None)
         } else {
             let mut gate = self.history.lock().unwrap_or_else(|p| p.into_inner());
             if history
@@ -882,6 +887,10 @@ impl OmniViewEngine {
                 &uri,
                 &fast_fp,
                 sync_full_hash.as_deref(),
+                &|len| {
+                    let prefix = sync_content.as_deref()?.get(..usize::try_from(len).ok()?)?;
+                    Some(blake3::hash(prefix).to_hex().to_string())
+                },
                 entry.size_bytes,
                 &detected.mime_or_ext,
                 &entry.name,
@@ -902,6 +911,7 @@ impl OmniViewEngine {
                 opened.zoom_scale,
                 opened.view_state,
                 record_recent,
+                opened.replaced,
             )
         };
         let cancel_hash = CancelToken::new();
@@ -1010,6 +1020,7 @@ impl OmniViewEngine {
                         &cancel_bg,
                         &fast_fp_bg,
                         identity_stat,
+                        replaced.as_ref().map(|old| old.size_bytes),
                     );
                     let mut gate = history_gate.lock().unwrap_or_else(|p| p.into_inner());
                     let owns_binding =
@@ -1017,7 +1028,10 @@ impl OmniViewEngine {
                     if cancel_bg.is_cancelled() {
                         return;
                     }
-                    if let Ok(Some(hex)) = verified {
+                    if let Ok(Some((hex, prefix))) = verified {
+                        let appended_after = replaced
+                            .filter(|old| prefix.as_ref() == Some(&old.blake3_hex))
+                            .map(|old| old.size_bytes);
                         let ts = clock.now().to_canonical();
                         let result = storage.reconcile_opened_file_hash(
                             &device_id,
@@ -1029,6 +1043,7 @@ impl OmniViewEngine {
                             &mime_bg,
                             &name_bg,
                             &hex,
+                            appended_after,
                             &ts,
                         );
                         drop(gate);
@@ -1076,10 +1091,16 @@ impl OmniViewEngine {
                             });
                             sink.emit(EngineEvent::HashComputed {
                                 doc_id,
-                                file_id: effective_file_id,
+                                file_id: effective_file_id.clone(),
                                 canonical_key: canonical,
                                 previous_file_id: merged_from,
                             });
+                            // Same identity, but carried bookmarks are no longer under review.
+                            if appended_after.is_some() {
+                                sink.emit(EngineEvent::BookmarksChanged {
+                                    file_id: effective_file_id,
+                                });
+                            }
                         }
                     }
                 },

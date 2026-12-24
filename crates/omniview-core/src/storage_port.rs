@@ -24,6 +24,16 @@ pub struct OpenedFileRecord {
     pub last_anchor: Option<AnchorCoordinate>,
     pub zoom_scale: f64,
     pub view_state: Option<serde_json::Value>,
+    /// The hashed content this open replaced at the address, while it is still unknown
+    /// whether the new content merely continues it (ADR-022).
+    #[serde(default)]
+    pub replaced: Option<ReplacedContent>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplacedContent {
+    pub size_bytes: u64,
+    pub blake3_hex: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -125,6 +135,8 @@ pub enum HistoryChange {
 
 /// Hexagonal storage port decoupling `omniview-engine` from concrete SQLite/storage adapters.
 pub trait StoragePort: Send + Sync {
+    /// `prefix_hash` returns the BLAKE3 of the first n bytes when the content is at hand;
+    /// it is only asked when the address held other content before.
     #[allow(clippy::too_many_arguments)]
     fn upsert_opened_file(
         &self,
@@ -133,6 +145,7 @@ pub trait StoragePort: Send + Sync {
         uri: &ResourceUri,
         fast_fingerprint: &str,
         full_blake3_hex: Option<&str>,
+        prefix_hash: &dyn Fn(u64) -> Option<String>,
         file_size: Option<u64>,
         mime_or_ext: &str,
         display_name: &str,
@@ -146,6 +159,8 @@ pub trait StoragePort: Send + Sync {
         hlc_ts: &str,
     ) -> Result<(String, String), AppError>;
 
+    /// `appended_after` is the size of the replaced content once its bytes are proven to
+    /// be an unchanged prefix of the new content.
     #[allow(clippy::too_many_arguments)]
     fn reconcile_opened_file_hash(
         &self,
@@ -158,6 +173,7 @@ pub trait StoragePort: Send + Sync {
         mime_or_ext: &str,
         display_name: &str,
         blake3_hex: &str,
+        appended_after: Option<u64>,
         hlc_ts: &str,
     ) -> Result<(String, String), AppError>;
 
