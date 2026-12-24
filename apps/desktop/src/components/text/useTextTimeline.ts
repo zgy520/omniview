@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useRef,
   useState,
   type Dispatch,
   type MutableRefObject,
@@ -85,22 +86,46 @@ export function useTextTimeline({
   const [histogramZoomStack, setHistogramZoomStack] = useState<TextTimeRange[]>([]);
   const [selectedTimeRange, setSelectedTimeRange] = useState<TextTimeRange | null>(null);
 
+  // LOG-19: tail appends change total_lines/file_size every poll.
+  // Refetching minimap/histogram per poll is a full-scan-class IPC per
+  // round; only identity changes (doc, epoch, filter, zoom, open) fetch
+  // immediately, pure growth is trailing-debounced past the maximum
+  // tail poll interval (2s) so continuous appends coalesce into one
+  // refresh after they pause.
+  const minimapIdentityRef = useRef<string | null>(null);
+  const histogramIdentityRef = useRef<string | null>(null);
+
   // Fetch minimap density ticks on document index/mode updates (skip during active filter to avoid redundant disk scan)
   useEffect(() => {
-    if (!info || info.total_lines === 0 || isFilterActive) return;
+    if (!info || info.total_lines === 0 || isFilterActive) {
+      // LOG-19 review: an identity change (clear filter, reopen doc) must
+      // fetch immediately; leaving the old ref would misclassify it as
+      // growth-only and delay the refresh behind the trailing debounce.
+      minimapIdentityRef.current = null;
+      return;
+    }
+    const identity = `${docId}|${contentEpoch}|${info.indexing_complete}|${isFilterActive}`;
+    const growthOnly = minimapIdentityRef.current === identity;
+    minimapIdentityRef.current = identity;
     let cancelled = false;
-    const reqId = nextEngineRequestId();
-    void engineClient
-      .textGetMinimap(docId, 96, reqId)
-      .then((res) => {
-        if (!cancelled && res.buckets.length > 0) {
-          setMinimap(res);
-        }
-      })
-      .catch(() => {});
+    let reqId: number | null = null;
+    const fetchMinimap = () => {
+      reqId = nextEngineRequestId();
+      void engineClient
+        .textGetMinimap(docId, 96, reqId)
+        .then((res) => {
+          if (!cancelled && res.buckets.length > 0) {
+            setMinimap(res);
+          }
+        })
+        .catch(() => {});
+    };
+    const timer = growthOnly ? window.setTimeout(fetchMinimap, 2_500) : null;
+    if (!growthOnly) fetchMinimap();
     return () => {
       cancelled = true;
-      void engineClient.requestCancel(reqId).catch(() => {});
+      if (timer !== null) window.clearTimeout(timer);
+      if (reqId !== null) void engineClient.requestCancel(reqId).catch(() => {});
     };
   }, [docId, contentEpoch, info?.total_lines, info?.file_size, info?.indexing_complete, isFilterActive]);
 
@@ -133,44 +158,67 @@ export function useTextTimeline({
   // Lazy-fetch exact & filter-linked time distribution histogram when panel is opened
   useEffect(() => {
     if (!histogramOpen || !info || info.total_lines === 0) {
+      // LOG-19 review: reopen/append-after-close is an identity change and
+      // fetches immediately instead of waiting behind the 3s debounce.
+      histogramIdentityRef.current = null;
       setHistogramLoading(false);
       return;
     }
     if (filterHistogramKey === 'pending') {
       // Filter still scanning: the visible chart is the previous round.
+      histogramIdentityRef.current = null;
       setHistogramLoading(true);
       return;
     }
+    const identity = [
+      docId,
+      contentEpoch,
+      info.indexing_complete,
+      filterHistogramKey,
+      activeHistogramZoom?.startMs ?? '',
+      activeHistogramZoom?.endMs ?? '',
+      hasNonTimeFilterCriteria,
+    ].join('|');
+    const growthOnly = histogramIdentityRef.current === identity;
+    histogramIdentityRef.current = identity;
     let cancelled = false;
-    const reqId = nextEngineRequestId();
-    setHistogramLoading(true);
-    const hasCustomOpts = Boolean(activeHistogramZoom) || hasNonTimeFilterCriteria;
-    const fetchPromise = hasCustomOpts
-      ? engineClient.textGetTimeHistogram(docId, 48, reqId, {
-          ...(activeHistogramZoom
-            ? {
-                startTsMs: activeHistogramZoom.startMs,
-                endTsMs: activeHistogramZoom.endMs,
-              }
-            : {}),
-          ...(hasNonTimeFilterCriteria ? { useActiveFilter: true } : {}),
+    let reqId: number | null = null;
+    const fetchHistogram = () => {
+      reqId = nextEngineRequestId();
+      setHistogramLoading(true);
+      const hasCustomOpts = Boolean(activeHistogramZoom) || hasNonTimeFilterCriteria;
+      const fetchPromise = hasCustomOpts
+        ? engineClient.textGetTimeHistogram(docId, 48, reqId, {
+            ...(activeHistogramZoom
+              ? {
+                  startTsMs: activeHistogramZoom.startMs,
+                  endTsMs: activeHistogramZoom.endMs,
+                }
+              : {}),
+            ...(hasNonTimeFilterCriteria ? { useActiveFilter: true } : {}),
+          })
+        : engineClient.textGetTimeHistogram(docId, 48, reqId);
+      void fetchPromise
+        .then((res) => {
+          if (!cancelled) {
+            setHistogram(res);
+          }
         })
-      : engineClient.textGetTimeHistogram(docId, 48, reqId);
-    void fetchPromise
-      .then((res) => {
-        if (!cancelled) {
-          setHistogram(res);
-        }
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (!cancelled) {
-          setHistogramLoading(false);
-        }
-      });
+        .catch(() => {})
+        .finally(() => {
+          if (!cancelled) {
+            setHistogramLoading(false);
+          }
+        });
+    };
+    // LOG-19: see minimap note — growth-only changes debounce 3s so
+    // 10 tail rounds cost at most one histogram scan, after the pause.
+    const timer = growthOnly ? window.setTimeout(fetchHistogram, 3_000) : null;
+    if (!growthOnly) fetchHistogram();
     return () => {
       cancelled = true;
-      void engineClient.requestCancel(reqId).catch(() => {});
+      if (timer !== null) window.clearTimeout(timer);
+      if (reqId !== null) void engineClient.requestCancel(reqId).catch(() => {});
     };
   }, [
     histogramOpen,

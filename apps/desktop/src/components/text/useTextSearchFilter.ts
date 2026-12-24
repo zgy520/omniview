@@ -70,7 +70,13 @@ export interface RunSearchOrFilterOptions {
   /** LOG-11: reveal the hit nearest the anchor as soon as it streams in. */
   revealAnchorHit?: boolean;
   commitHistoryMode?: 'none' | 'dwell' | 'immediate';
+  /** LOG-21: expanded contexts from a round-trip snapshot. The filter
+   * branch re-applies them instead of invalidating, so returning from a
+   * trace / log window / bookmark jump keeps the expanded scene. */
+  restoredContexts?: ExpandedContexts;
 }
+
+export type ExpandedContexts = Record<number, { radius: number; lines: TextLineSlice[] }>;
 
 export interface CommittedSearchSnapshot {
   mode: 'find' | 'filter';
@@ -115,6 +121,9 @@ export interface SearchRoundTripSnapshot {
   params: RestoreSearchStateParams;
   trace: TraceSelection | null;
   logWindow: LogWindow | null;
+  /** LOG-21: scene state beyond the search conditions themselves. */
+  expandedContexts: ExpandedContexts;
+  focusedLine: TextLineSlice | null;
 }
 
 export interface ActiveSearchHitTarget {
@@ -210,6 +219,14 @@ export function useTextSearchFilter({
     pendingContextRef.current.clear();
     setExpandedContexts({});
   }, []);
+  // LOG-21: same generation bump as invalidateContexts (in-flight context
+  // fetches from the previous result set are dropped), but the snapshot's
+  // expanded contexts survive the restore's own filter re-apply.
+  const restoreContexts = useCallback((contexts: ExpandedContexts) => {
+    contextGenerationRef.current += 1;
+    pendingContextRef.current.clear();
+    setExpandedContexts(contexts);
+  }, []);
   const revealHitRef = useRef<(index: number) => void>(() => {});
 
   const [searchOpen, setSearchOpen] = useState<boolean>(false);
@@ -243,14 +260,15 @@ export function useTextSearchFilter({
   const [includeMode, setIncludeMode] = useState<FilterCombineMode>('all');
   const [filterStartIndex, setFilterStartIndex] = useState<number>(0);
   const [filteredLines, setFilteredLines] = useState<TextLineSlice[]>([]);
+  // LOG-23 review: first filtered row index of the currently rendered window;
+  // the DOM may still show the previous window while a scroll fetch is pending.
+  const [filteredViewportStart, setFilteredViewportStart] = useState<number>(-1);
   const [filterSummary, setFilterSummary] = useState<TextFilterSummary | null>(null);
   // LOG-15: snapshot of the conditions that produced the visible results.
   // While the inputs differ (debounce window), counts/highlights are stale
   // and must be labelled as the previous round, not the current query.
   const [committedSearch, setCommittedSearch] = useState<CommittedSearchSnapshot | null>(null);
-  const [expandedContexts, setExpandedContexts] = useState<
-    Record<number, { radius: number; lines: TextLineSlice[] }>
-  >({});
+  const [expandedContexts, setExpandedContexts] = useState<ExpandedContexts>({});
 
 
   const [highlightRules, setHighlightRules] = useState<HighlightRule[]>([]);
@@ -329,6 +347,7 @@ export function useTextSearchFilter({
         if (cached) {
           viewportSeqRef.current += 1;
           setFilteredLines(cached);
+          setFilteredViewportStart(idx);
           const next = cache.nearEdge(epoch, idx, rowsToFetch, matchedLinesRef.current);
           if (!scrollingUp && next !== null && !viewportCoalescer.isInFlight()) {
             void viewportCoalescer.schedule(async () => {
@@ -350,6 +369,7 @@ export function useTextSearchFilter({
           cache.slice(epoch, idx, rowsToFetch, matchedLinesRef.current);
         if (ready) {
           setFilteredLines(ready);
+          setFilteredViewportStart(idx);
           return;
         }
         const resp = await engineClient.textReadFilteredViewport(
@@ -368,8 +388,10 @@ export function useTextSearchFilter({
             total: resp.total_matched,
           });
           setFilteredLines(resp.lines.slice(idx - windowStart, idx - windowStart + rowsToFetch));
+          setFilteredViewportStart(idx);
         } else {
           setFilteredLines(resp.lines.slice(0, rowsToFetch));
+          setFilteredViewportStart(idx);
         }
         setFilterSummary((prev) => {
           if (!prev) return prev;
@@ -721,6 +743,7 @@ export function useTextSearchFilter({
     resetBackendFilterIfActive(Boolean(filterSummary?.active));
     setFilterSummary(null);
     setFilteredLines([]);
+    setFilteredViewportStart(-1);
     invalidateContexts();
     needsScrollSyncRef.current = true;
   }, [filterSummary?.active, invalidateContexts, needsScrollSyncRef, resetBackendFilterIfActive]);
@@ -764,6 +787,7 @@ export function useTextSearchFilter({
     setFilterSummary(null);
     setCommittedSearch(null);
     setFilteredLines([]);
+    setFilteredViewportStart(-1);
     invalidateContexts();
     setSearchError(null);
     setHistoryCycleIdx(-1);
@@ -851,6 +875,13 @@ export function useTextSearchFilter({
         if (!opts.query.trim() && activeIncludeTerms.length === 0) {
           engineFindDeferredRef.current = false;
           setSearchScanning(false);
+          // LOG-21 (P1-11): switching to find with an empty query has no
+          // hit to reveal, but the reader still sits on the filter anchor
+          // — land the source view on it instead of wherever startLine
+          // was left before filtering.
+          if (opts.revealAnchorHit && anchorLine !== startLine) {
+            actionsRef.current.jumpToLine(anchorLine);
+          }
           return;
         }
         // The reader counts and highlights hits in its own page. The engine's line hits only
@@ -934,7 +965,10 @@ export function useTextSearchFilter({
       if (previousSearch > 0) await engineClient.requestCancel(previousSearch).catch(() => {});
       if (previousFilter > 0) await engineClient.requestCancel(previousFilter).catch(() => {});
       if (nextFilterId !== activeFilterIdRef.current) return;
-      invalidateContexts();
+      // LOG-21: a round-trip restore re-applies its expanded contexts
+      // instead of clearing them with the condition change.
+      if (opts.restoredContexts) restoreContexts(opts.restoredContexts);
+      else invalidateContexts();
       const effectiveRange =
         opts.timeRange !== undefined ? opts.timeRange : actionsRef.current.getSelectedTimeRange();
       const effectiveKeepStacks = opts.keepStacks ?? includeStackTraces;
@@ -950,7 +984,9 @@ export function useTextSearchFilter({
       const scope = windowRef.current;
       const filterPayload: TextFilterQuery = {
         ...(opts.trace ? { correlation: [opts.trace.key, opts.trace.value] as [string, string] } : {}),
-        ...(scope ? { newest_first: true, include_stack_traces: false } : {}),
+        // LOG-21: reverse (log window) attaches stacks under the same
+        // includeStackTraces switch as forward filtering — no forced off.
+        ...(scope ? { newest_first: true } : {}),
         ...(scope?.level ? { last_only: true } : {}),
         ...(scope?.lines ? { recent_lines: scope.lines } : {}),
         ...(scope?.minutes ? { recent_ms: scope.minutes * 60_000 } : {}),
@@ -1026,7 +1062,10 @@ export function useTextSearchFilter({
           );
           if (nextFilterId !== activeFilterIdRef.current || content !== contentEpochRef.current) return;
           if (action) progress.accept(action);
-          if (seq === viewportSeqRef.current) setFilteredLines(vp.lines);
+          if (seq === viewportSeqRef.current) {
+            setFilteredLines(vp.lines);
+            setFilteredViewportStart(targetFilterStart);
+          }
           if (opts.commitHistoryMode === 'immediate') {
             commitHistoryEntry(opts);
           } else if (opts.commitHistoryMode === 'dwell') {
@@ -1035,6 +1074,7 @@ export function useTextSearchFilter({
         } else {
           if (action) progress.accept(action);
           setFilteredLines([]);
+          setFilteredViewportStart(-1);
         }
       } catch (err) {
         if (activeFilterIdRef.current === nextFilterId) {
@@ -1058,9 +1098,11 @@ export function useTextSearchFilter({
       needsScrollSyncRef,
       overscanRows,
       resolveFilterAnchorIndex,
+      restoreContexts,
       resultsDrawerOpen,
       scheduleHistoryCommit,
       describeSearchError,
+      startLine,
       t,
       viewMode,
       visibleRowsRef,
@@ -1075,6 +1117,7 @@ export function useTextSearchFilter({
     setViewMode('source');
     setFilterSummary(null);
     setFilteredLines([]);
+    setFilteredViewportStart(-1);
     setFilterStartIndex(0);
     setSearchQuery('');
     setExcludeQuery('');
@@ -1086,7 +1129,8 @@ export function useTextSearchFilter({
       trace: selection, mode: 'filter', query: '', exclude: '', caseSens: true, regex: false,
       anchorLine: selection.sourceLine,
       levels: [], includeTerms: [], excludeTerms: [], combineMode: 'all', timeRange: null,
-      keepStacks: false, commitHistoryMode: 'none',
+      // LOG-21: trace attaches stacks under the user's switch, like filter.
+      keepStacks: includeStackTraces, commitHistoryMode: 'none',
     });
   }
 
@@ -2431,6 +2475,7 @@ export function useTextSearchFilter({
     }
     setFilterSummary(null);
     setFilteredLines([]);
+    setFilteredViewportStart(-1);
     setFilterStartIndex(params.filterStartIndex);
     setIncludeChips(params.includeChips);
     setExcludeChips(params.excludeChips);
@@ -2441,7 +2486,11 @@ export function useTextSearchFilter({
     setNewHighlightInput('');
   }, [invalidateContexts]);
 
-  const retriggerRestoredSearch = useCallback((params: RestoreSearchStateParams, anchorLine?: number) => {
+  const retriggerRestoredSearch = useCallback((
+    params: RestoreSearchStateParams,
+    anchorLine?: number,
+    restoredContexts?: ExpandedContexts,
+  ) => {
     const hasActiveFilterCriteria = Boolean(
       params.searchQuery.trim() ||
         params.excludeQuery.trim() ||
@@ -2464,6 +2513,7 @@ export function useTextSearchFilter({
         levels: params.selectedLevels,
         keepStacks: params.includeStackTraces,
         timeRange: params.timeRange,
+        ...(restoredContexts ? { restoredContexts } : {}),
         ...(anchorLine !== undefined
           ? { anchorLine }
           : { initialFilterStartIndex: params.filterStartIndex }),
@@ -2515,11 +2565,20 @@ export function useTextSearchFilter({
       },
       trace,
       logWindow: windowRef.current,
+      // LOG-21: copy, so later expand/collapse cannot mutate the snapshot.
+      expandedContexts: Object.fromEntries(
+        Object.entries(expandedContexts).map(([line, ctx]) => [
+          line,
+          { radius: ctx.radius, lines: [...ctx.lines] },
+        ]),
+      ),
+      focusedLine: focusedLine ? { ...focusedLine } : null,
     }),
     [
-      caseSensitive, excludeChips, excludeQuery, filterStartIndex, highlightRules,
-      includeChips, includeMode, includeStackTraces, resultsDrawerOpen, searchMode,
-      searchOpen, searchQuery, selectedLevels, trace, useRegex,
+      caseSensitive, excludeChips, excludeQuery, expandedContexts, filterStartIndex,
+      focusedLine, highlightRules, includeChips, includeMode, includeStackTraces,
+      resultsDrawerOpen, searchMode, searchOpen, searchQuery, selectedLevels, trace,
+      useRegex,
     ],
   );
 
@@ -2528,6 +2587,12 @@ export function useTextSearchFilter({
       cancelPendingSearchTimers();
       const { params } = snapshot;
       restoreSearchForDocSwitch(params);
+      // LOG-21: restore the scene (expanded contexts + focus) the trip
+      // started from. restoreSearchForDocSwitch just invalidated contexts,
+      // so set them now; the filter re-apply below also receives them as
+      // restoredContexts so its own invalidation re-applies, not clears.
+      setExpandedContexts(snapshot.expandedContexts);
+      setFocusedLine(snapshot.focusedLine);
       if (snapshot.trace) {
         setSearchOpen(false);
         setSearchMode('filter');
@@ -2536,7 +2601,8 @@ export function useTextSearchFilter({
           trace: snapshot.trace, mode: 'filter', query: '', exclude: '',
           caseSens: true, regex: false, levels: [], includeTerms: [],
           excludeTerms: [], combineMode: 'all', timeRange: null,
-          keepStacks: false, anchorLine, commitHistoryMode: 'none',
+          keepStacks: params.includeStackTraces, anchorLine, commitHistoryMode: 'none',
+          restoredContexts: snapshot.expandedContexts,
         });
         return;
       }
@@ -2550,9 +2616,11 @@ export function useTextSearchFilter({
           includeTerms: params.includeChips, excludeTerms: params.excludeChips,
           combineMode: params.includeMode, caseSens: params.caseSensitive,
           regex: params.useRegex, levels: params.selectedLevels,
+          keepStacks: params.includeStackTraces,
           timeRange: params.timeRange,
           initialFilterStartIndex: params.filterStartIndex,
           commitHistoryMode: 'none',
+          restoredContexts: snapshot.expandedContexts,
         });
         return;
       }
@@ -2567,15 +2635,16 @@ export function useTextSearchFilter({
         resetBackendFilterIfActive(Boolean(filterSummary?.active));
         setFilterSummary(null);
         setFilteredLines([]);
+        setFilteredViewportStart(-1);
         needsScrollSyncRef.current = true;
         return;
       }
-      retriggerRestoredSearch(params, anchorLine);
+      retriggerRestoredSearch(params, anchorLine, snapshot.expandedContexts);
     },
     [
       cancelPendingSearchTimers, filterSummary?.active, needsScrollSyncRef,
       resetBackendFilterIfActive, restoreSearchForDocSwitch, retriggerRestoredSearch,
-      setViewMode,
+      setFocusedLine, setViewMode,
     ],
   );
 
@@ -2683,6 +2752,7 @@ export function useTextSearchFilter({
     filterStartIndex,
     setFilterStartIndex,
     filteredLines,
+    filteredViewportStart,
     filterSummary,
     setFilterSummary,
     expandedContexts,

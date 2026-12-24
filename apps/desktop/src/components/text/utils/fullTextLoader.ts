@@ -67,7 +67,7 @@ export async function loadFullDocumentText(
     total = vp.total_lines;
     if (total > opts.maxLines) return { status: 'too_large', totalLines: total };
 
-    if (vp.lines.length === 0) {
+    if (vp.locating || vp.approximate || vp.lines.length === 0) {
       if (vp.indexing_complete || idlePolls > 0) break;
       idlePolls += 1;
       continue;

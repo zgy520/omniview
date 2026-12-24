@@ -86,7 +86,7 @@ impl LogLevelCounts {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct TextFilterQuery {
     pub include: String,
@@ -163,6 +163,7 @@ impl TextFilterQuery {
             || self.include_terms.iter().any(|s| !s.trim().is_empty())
             || !self.exclude.trim().is_empty()
             || self.exclude_terms.iter().any(|s| !s.trim().is_empty())
+            || self.field_terms.iter().any(|s| !s.trim().is_empty())
             || !self.levels.is_empty()
     }
 
@@ -289,7 +290,7 @@ enum PatternMatcher {
 
 impl PatternMatcher {
     fn filter_term(term: &str, query: &TextFilterQuery) -> Result<Self, AppError> {
-        if !query.field_terms.iter().any(|t| t == term) {
+        if !query.field_terms.iter().any(|t| t.trim() == term) {
             return Self::compile(term, query.case_sensitive, query.use_regex);
         }
         if term.starts_with('"') {
@@ -540,6 +541,20 @@ impl CompiledFilter {
                 push_unique_term(&mut raw_includes, trimmed);
             }
         }
+        // LOG-20: field_terms normally mark include/exclude terms as
+        // structured; passed alone they are include conditions, never a
+        // silent unfiltered scan. Terms already listed as excludes keep
+        // that role (checked below once raw_excludes is known is too late
+        // for ordering, so exclude membership is tested here directly).
+        for term in &query.field_terms {
+            let trimmed = term.trim();
+            if !trimmed.is_empty()
+                && !query.exclude_terms.iter().any(|e| e.trim() == trimmed)
+                && query.exclude.trim() != trimmed
+            {
+                push_unique_term(&mut raw_includes, trimmed);
+            }
+        }
         let mut includes = Vec::with_capacity(raw_includes.len());
         if let Some([key, value]) = &query.correlation {
             let kind = ["traceid", "requestid", "spanid", "correlationid"]
@@ -599,7 +614,9 @@ impl CompiledFilter {
             case_sensitive: query.case_sensitive,
             allowed_levels,
             time_range,
-            include_stack_traces: query.include_stack_traces && query.correlation.is_none(),
+            // LOG-21: correlation (Trace) attaches stacks like every other
+            // mode; previously it silently dropped them.
+            include_stack_traces: query.include_stack_traces,
             trace: query.correlation.is_some(),
             collect_timestamps: false,
         })
@@ -1290,6 +1307,16 @@ fn is_java_elided_frame(trimmed: &str) -> bool {
         || starts_with_ignore_ascii_case(suffix, " common frames omitted")
 }
 
+/// LOG-21: conservative superset used only to keep reverse-scan chunk
+/// boundaries from splitting a stack group: any line that could be an
+/// attached continuation under some follow state.
+pub fn is_potential_stack_continuation_line(line: &str) -> bool {
+    is_stack_continuation_line(line)
+        || is_indented_code_line(line)
+        || is_python_exception_summary_line(line)
+        || is_go_frame_symbol_line(line)
+}
+
 /// Fast zero-allocation detector for stack trace continuation lines across Java/JS/C#/Python/Go/Rust.
 pub fn is_stack_continuation_line(line: &str) -> bool {
     if line.is_empty() {
@@ -1442,9 +1469,8 @@ pub struct FilterScanOutput {
     /// Set when the byte budget stopped inside an over-long line; carry
     /// into the next chunk's `initial_pending`.
     pub pending_line: Option<PendingLineState>,
-    /// Min/max line timestamps seen, when `collect_timestamps` was set
-    /// (reverse recent-window anchor probe reusing the chunk scan).
-    pub timestamp_range: Option<(i64, i64)>,
+    /// Last parseable timestamp in physical order, not the maximum of a chunk.
+    pub timestamp_last: Option<i64>,
 }
 
 pub fn scan_filter_small(
@@ -1541,7 +1567,7 @@ pub fn scan_filter_small_with_state(
             next_line_number: total_lines,
             reached_eof: !truncated,
             pending_line: None,
-            timestamp_range: None,
+            timestamp_last: None,
         };
     }
 
@@ -1633,7 +1659,7 @@ pub fn scan_filter_small_with_state(
         next_line_number: line_num,
         reached_eof: !truncated,
         pending_line: None,
-        timestamp_range: None,
+        timestamp_last: None,
     }
 }
 
@@ -1759,7 +1785,7 @@ pub fn scan_filter_large_chunked(
     let mut budget_stopped = false;
     let mut stopped_next_offset = start_byte;
     let mut pending_out: Option<PendingLineState> = None;
-    let mut timestamp_range: Option<(i64, i64)> = None;
+    let mut timestamp_last: Option<i64> = None;
     let collect_timestamps = compiled.collect_timestamps;
 
     let mut handle_seg = |seg: LineSegment<'_>| -> Result<ControlFlow<()>, AppError> {
@@ -1775,9 +1801,7 @@ pub fn scan_filter_large_chunked(
             scanned += 1;
             if collect_timestamps {
                 if let Some(ts) = crate::analysis::extract_line_timestamp_ms(seg.text.as_ref()) {
-                    let range = timestamp_range.get_or_insert((ts, ts));
-                    range.0 = range.0.min(ts);
-                    range.1 = range.1.max(ts);
+                    timestamp_last = Some(ts);
                 }
             }
             pre_last_stack_state = stack_state;
@@ -1824,9 +1848,7 @@ pub fn scan_filter_large_chunked(
                 scanned += 1;
                 if collect_timestamps {
                     if let Some(ts) = crate::analysis::extract_line_timestamp_ms(&line_head) {
-                        let range = timestamp_range.get_or_insert((ts, ts));
-                        range.0 = range.0.min(ts);
-                        range.1 = range.1.max(ts);
+                        timestamp_last = Some(ts);
                     }
                 }
                 let non_level_ok =
@@ -1963,7 +1985,7 @@ pub fn scan_filter_large_chunked(
         next_line_number: line_num,
         reached_eof,
         pending_line: pending_out,
-        timestamp_range,
+        timestamp_last,
     })
 }
 
@@ -2228,6 +2250,30 @@ mod tests {
         .unwrap();
         assert_eq!(out.matched_lines, vec![0]);
         assert!(out.partial);
+    }
+
+    #[test]
+    fn field_terms_alone_activate_filtering() {
+        // LOG-20: field_terms passed without include/exclude terms must not
+        // silently degrade to an unfiltered full scan.
+        let q = TextFilterQuery {
+            field_terms: vec!["traceId=abc".into()],
+            ..Default::default()
+        };
+        assert!(q.has_non_time_criteria());
+        assert!(!q.is_empty());
+        let m = CompiledFilter::compile(&q).unwrap();
+        assert!(m.line_matches("msg=ok traceId=abc").0);
+        assert!(!m.line_matches("msg=ok traceId=xyz").0);
+        assert!(!m.line_matches("msg=ok").0);
+        // Invalid field term alone errors explicitly instead of full scan.
+        let bad = TextFilterQuery {
+            field_terms: vec!["\"http\":".into()],
+            ..Default::default()
+        };
+        assert!(CompiledFilter::compile(&bad).is_err());
+        // Empty query stays empty/full.
+        assert!(TextFilterQuery::default().is_empty());
     }
 
     #[test]

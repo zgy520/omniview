@@ -673,6 +673,125 @@ pub fn compute_minimap_small(
     }
 }
 
+/// LOG-18: turn raw sampled hits per bucket into bucket estimates.
+///
+/// Scaling each bucket by span/counted-bytes is unbiased for the total
+/// but useless as a distribution when hits are sparse: a bucket with
+/// one sampled hit reports the full scale factor (e.g. 91) and its
+/// neighbours report 0, so uniform errors look like fake bursts. The
+/// sampled data cannot localize sparse hits to one bucket, so the
+/// estimate spreads each hit over a neighbourhood whose width adapts
+/// to the number of sampled hits (few hits → wide, honest blur; many
+/// hits → narrow, near-exact), shrinks toward the file-wide mean with
+/// a weight that likewise fades as hits accumulate, and renormalizes
+/// to the scaled total so bucket sums and level totals agree exactly.
+/// High coverage (small UTF-16 files on the sampled path) fades both
+/// effects out, leaving the exact scaled counts. Buckets that were
+/// never sampled (cancellation, read failure) stay 0 rather than
+/// inheriting a fabricated distribution.
+fn estimate_sampled_buckets(
+    raw_hits: &[u32],
+    counted_bytes: &[u64],
+    bucket_spans: &[u64],
+) -> (Vec<u32>, u64) {
+    let bucket_count = raw_hits.len();
+    let mut estimates = vec![0u32; bucket_count];
+    let active: Vec<usize> = (0..bucket_count)
+        .filter(|&i| counted_bytes[i] > 0 && bucket_spans[i] > 0)
+        .collect();
+    if active.is_empty() {
+        return (estimates, 0);
+    }
+    // Unbiased per-bucket scaled counts and their total.
+    let scaled: Vec<f64> = active
+        .iter()
+        .map(|&i| raw_hits[i] as f64 * bucket_spans[i] as f64 / counted_bytes[i] as f64)
+        .collect();
+    let total = scaled.iter().sum::<f64>().round() as u64;
+    if total == 0 {
+        return (estimates, 0);
+    }
+    let sampled_hits: u64 = active.iter().map(|&i| raw_hits[i] as u64).sum();
+    let coverage = {
+        let counted: u64 = active.iter().map(|&i| counted_bytes[i]).sum();
+        let span: u64 = active.iter().map(|&i| bucket_spans[i]).sum();
+        (counted as f64 / span.max(1) as f64).clamp(0.0, 1.0)
+    };
+    let trust = 1.0 - coverage;
+    let mean = total as f64 / active.len() as f64;
+    // Neighbourhood width in buckets: with K sampled hits over B
+    // buckets the hits are ~B/K buckets apart, so a kernel narrower
+    // than that mostly interpolates zeros between spikes.
+    let sigma = ((active.len() as f64 / sampled_hits.max(1) as f64)
+        .clamp(1.0, (active.len() as f64 / 6.0).max(1.0)))
+        * trust;
+    let prior_weight = (8.0 / (8.0 + sampled_hits as f64)) * trust;
+    let mut smoothed = vec![0f64; active.len()];
+    if sigma < 0.5 {
+        smoothed.copy_from_slice(&scaled);
+    } else {
+        let radius = (3.0 * sigma).ceil() as i64;
+        for (pos, &idx) in active.iter().enumerate() {
+            let mut weight_sum = 0.0;
+            let mut value_sum = 0.0;
+            for (other_pos, &other_idx) in active.iter().enumerate() {
+                let distance = idx as i64 - other_idx as i64;
+                if distance.abs() > radius {
+                    continue;
+                }
+                let weight = (-(distance as f64 * distance as f64) / (2.0 * sigma * sigma)).exp();
+                weight_sum += weight;
+                value_sum += weight * scaled[other_pos];
+            }
+            // Edge buckets renormalize over the available neighbours
+            // instead of treating outside-the-file as zero density.
+            smoothed[pos] = if weight_sum > 0.0 {
+                value_sum / weight_sum
+            } else {
+                scaled[pos]
+            };
+        }
+    }
+    let mut values: Vec<f64> = smoothed
+        .iter()
+        .map(|value| (1.0 - prior_weight) * value + prior_weight * mean)
+        .collect();
+    // Renormalize to the scaled total, then round by largest remainder
+    // so the integer bucket sum equals the total exactly.
+    let value_sum: f64 = values.iter().sum();
+    if value_sum > 0.0 {
+        let factor = total as f64 / value_sum;
+        for value in &mut values {
+            *value *= factor;
+        }
+    }
+    let mut assigned = 0u64;
+    let mut remainders: Vec<(usize, f64)> = Vec::with_capacity(active.len());
+    for (pos, &idx) in active.iter().enumerate() {
+        let floor = values[pos].floor().max(0.0);
+        let count = (floor as u64).min(u32::MAX as u64);
+        estimates[idx] = count as u32;
+        assigned += count;
+        remainders.push((idx, values[pos] - floor));
+    }
+    remainders.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.0.cmp(&b.0))
+    });
+    let mut leftover = total.saturating_sub(assigned);
+    for (idx, _) in remainders {
+        if leftover == 0 {
+            break;
+        }
+        if estimates[idx] < u32::MAX {
+            estimates[idx] += 1;
+            leftover -= 1;
+        }
+    }
+    (estimates, total)
+}
+
 pub fn compute_minimap_large(
     handle: &dyn ResourceHandle,
     encoding: &str,
@@ -847,11 +966,24 @@ pub fn compute_minimap_large(
     // the bucket break the alignment; only complete lines are counted
     // (edge fragments would misclassify), and scaling uses the counted
     // complete-line bytes so the density estimate stays unbiased.
+    // LOG-18: per-bucket scaling alone projects the sampling windows
+    // onto the distribution — with sparse errors a bucket either
+    // samples zero hits (scaled 0) or one hit (scaled by the full
+    // span/coverage ratio, e.g. 91), so uniform errors rendered as a
+    // few fake bursts. Bucket estimates therefore go through
+    // `estimate_sampled_buckets` (spatial smoothing + shrinkage to the
+    // file-wide mean, both fading out as sampled hits/coverage grow),
+    // renormalized so bucket sums and `level_counts` share one total.
+    // The sampled byte budget is unchanged.
     let mut sampled_bytes = 0u64;
+    let mut raw_errors = vec![0u32; clamped_buckets];
+    let mut raw_warns = vec![0u32; clamped_buckets];
+    let mut counted_per_bucket = vec![0u64; clamped_buckets];
+    let mut span_per_bucket = vec![0u64; clamped_buckets];
     if file_size > 0 {
         let mut reader = handle.open_seekable_reader()?;
         let mut window = vec![0u8; SAMPLE_WINDOW_BYTES];
-        for (idx, bucket) in buckets.iter_mut().enumerate() {
+        for idx in 0..clamped_buckets {
             if cancel.is_cancelled() {
                 break;
             }
@@ -952,18 +1084,32 @@ pub fn compute_minimap_large(
             }
             if counted_bytes > 0 {
                 sampled_bytes += counted_bytes;
-                let scale = |count: u32| -> u32 {
-                    ((count as u64 * bucket_span) / counted_bytes).min(u32::MAX as u64) as u32
-                };
-                bucket.error_count = bucket.error_count.saturating_add(scale(win_error));
-                bucket.warn_count = bucket.warn_count.saturating_add(scale(win_warn));
+                raw_errors[idx] = win_error;
+                raw_warns[idx] = win_warn;
+                counted_per_bucket[idx] = counted_bytes;
+                span_per_bucket[idx] = bucket_span;
             }
         }
     }
+    if sampled_bytes > 0 {
+        let (error_buckets, error_total) =
+            estimate_sampled_buckets(&raw_errors, &counted_per_bucket, &span_per_bucket);
+        let (warn_buckets, warn_total) =
+            estimate_sampled_buckets(&raw_warns, &counted_per_bucket, &span_per_bucket);
+        for (bucket, (error_count, warn_count)) in buckets
+            .iter_mut()
+            .zip(error_buckets.into_iter().zip(warn_buckets))
+        {
+            bucket.error_count = error_count;
+            bucket.warn_count = warn_count;
+        }
+        // One source for both views: the level totals are exactly the
+        // bucket sums (LOG-18), not a separately scaled estimate.
+        level_counts.error = error_total;
+        level_counts.warn = warn_total;
+    }
     if sampled_bytes > 0 && file_size > sampled_bytes {
         let scale_total = |count: u64| count * file_size / sampled_bytes;
-        level_counts.error = scale_total(level_counts.error);
-        level_counts.warn = scale_total(level_counts.warn);
         level_counts.info = scale_total(level_counts.info);
         level_counts.debug = scale_total(level_counts.debug);
         level_counts.other = scale_total(level_counts.other);
@@ -2306,6 +2452,147 @@ mod tests {
         assert!(
             bucket_errors > errors / 4 && bucket_errors < errors * 4,
             "bucket sum {bucket_errors} vs actual {errors}"
+        );
+    }
+
+    struct MinimapMemHandle {
+        uri: omniview_core::ResourceUri,
+        bytes: Vec<u8>,
+    }
+    impl ResourceHandle for MinimapMemHandle {
+        fn uri(&self) -> &omniview_core::ResourceUri {
+            &self.uri
+        }
+        fn size_bytes(&self) -> Option<u64> {
+            Some(self.bytes.len() as u64)
+        }
+        fn try_local_path(&self) -> Option<&std::path::Path> {
+            None
+        }
+        fn open_reader(&self) -> Result<Box<dyn std::io::Read + Send>, AppError> {
+            Ok(Box::new(std::io::Cursor::new(self.bytes.clone())))
+        }
+        fn open_seekable_reader(
+            &self,
+        ) -> Result<Box<dyn omniview_core::ReadSeek + Send>, AppError> {
+            Ok(Box::new(std::io::Cursor::new(self.bytes.clone())))
+        }
+    }
+
+    fn fixed_line_log(
+        total_lines: u64,
+        line_len: usize,
+        is_error: impl Fn(u64) -> bool,
+    ) -> Vec<u8> {
+        let mut raw = Vec::with_capacity((total_lines as usize) * line_len);
+        for n in 0..total_lines {
+            let level = if is_error(n) { "ERROR" } else { "INFO" };
+            let mut line = format!("2026-12-04T10:00:00Z {level} line-{n}");
+            while line.len() < line_len - 1 {
+                line.push(' ');
+            }
+            line.push('\n');
+            assert_eq!(line.len(), line_len);
+            raw.extend_from_slice(line.as_bytes());
+        }
+        raw
+    }
+
+    #[test]
+    fn sampled_minimap_uniform_errors_do_not_form_fake_peaks() {
+        // LOG-18 regression: ~80 MiB / 700,700 lines, one ERROR every
+        // 1000 lines (700 total, truth ~2.9 per bucket over 240
+        // buckets). Per-bucket scaling of the 4 KiB sample turned the
+        // handful of sampled hits into 67-93-count fake bursts with
+        // only 7-9 non-zero buckets.
+        let total_lines = 700_700u64;
+        let raw = fixed_line_log(total_lines, 114, |n| n % 1000 == 999);
+        let errors = 700u64;
+        let handle = MinimapMemHandle {
+            uri: omniview_core::ResourceUri::parse("file:///D:/uniform.log").unwrap(),
+            bytes: raw.clone(),
+        };
+        let started = std::time::Instant::now();
+        let resp = compute_minimap_large(
+            &handle,
+            "UTF-8",
+            raw.len() as u64,
+            total_lines,
+            240,
+            None,
+            &CancelToken::new(),
+        )
+        .unwrap();
+        let nonzero = resp.buckets.iter().filter(|b| b.error_count > 0).count();
+        let max_bucket = resp.buckets.iter().map(|b| b.error_count).max().unwrap();
+        let bucket_sum: u64 = resp.buckets.iter().map(|b| b.error_count as u64).sum();
+        eprintln!(
+            "LOG-18 uniform: nonzero={nonzero}/240 max={max_bucket} bucket_sum={bucket_sum} \
+             level_error={} truth={errors} elapsed={:?}",
+            resp.level_counts.error,
+            started.elapsed()
+        );
+        assert!(resp.sampled && resp.partial);
+        assert!(nonzero >= 216, "nonzero buckets {nonzero}/240");
+        assert!(max_bucket <= 12, "fake peak bucket {max_bucket}");
+        assert_eq!(bucket_sum, resp.level_counts.error);
+        // Total estimate is bounded by the handful of sampled hits;
+        // LOG-18 preserves it exactly rather than improving it.
+        assert!(
+            resp.level_counts.error > errors / 2 && resp.level_counts.error < errors * 2,
+            "estimated {} vs actual {errors}",
+            resp.level_counts.error
+        );
+    }
+
+    #[test]
+    fn sampled_minimap_real_burst_stays_localized() {
+        // LOG-18 guard: smoothing must not flatten a genuine burst.
+        // 1000 ERRORs inside the first 10k of 220k lines (~first 11 of
+        // 240 buckets); the peak and most of the mass must stay there.
+        let total_lines = 220_000u64;
+        let raw = fixed_line_log(total_lines, 81, |n| n < 10_000 && n % 10 == 9);
+        let handle = MinimapMemHandle {
+            uri: omniview_core::ResourceUri::parse("file:///D:/burst.log").unwrap(),
+            bytes: raw.clone(),
+        };
+        let resp = compute_minimap_large(
+            &handle,
+            "UTF-8",
+            raw.len() as u64,
+            total_lines,
+            240,
+            None,
+            &CancelToken::new(),
+        )
+        .unwrap();
+        let bucket_sum: u64 = resp.buckets.iter().map(|b| b.error_count as u64).sum();
+        let (peak_idx, peak) = resp
+            .buckets
+            .iter()
+            .enumerate()
+            .map(|(i, b)| (i, b.error_count))
+            .max_by_key(|(_, c)| *c)
+            .unwrap();
+        let head_mass: u64 = resp.buckets[..24]
+            .iter()
+            .map(|b| b.error_count as u64)
+            .sum();
+        eprintln!(
+            "LOG-18 burst: peak_idx={peak_idx} peak={peak} head24={head_mass} \
+             bucket_sum={bucket_sum} level_error={}",
+            resp.level_counts.error
+        );
+        assert_eq!(bucket_sum, resp.level_counts.error);
+        assert!(peak_idx < 24, "peak bucket {peak_idx}");
+        assert!(
+            head_mass * 2 >= bucket_sum,
+            "head mass {head_mass} of {bucket_sum}"
+        );
+        assert!(
+            (peak as u64) * 240 >= bucket_sum * 4,
+            "peak {peak} vs mean {}",
+            bucket_sum / 240
         );
     }
 }

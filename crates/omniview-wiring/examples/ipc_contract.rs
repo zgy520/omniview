@@ -330,6 +330,9 @@ fn samples() -> Value {
         start_line: 0,
         total_lines: 1,
         indexing_complete: true,
+        locating: false,
+        approximate: false,
+        estimated_total_lines: None,
         lines: vec![TextLineSlice {
             line_number: 0,
             byte_offset: 0,
@@ -353,6 +356,7 @@ fn samples() -> Value {
         indexed_bytes: 10,
         line_ending: omniview_viewer_text::TextLineEnding::Lf,
         gzip: None,
+        estimated_total_lines: None,
     };
     let tail_states: Vec<_> = [
         TailPollKind::Unchanged,

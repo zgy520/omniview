@@ -12,6 +12,7 @@ import type {
   TabViewState,
   TextDocumentInfo,
   TextLineSlice,
+  TextViewportResponse,
   TextViewMode,
 } from '../types/engine';
 import {
@@ -92,6 +93,13 @@ import {
   type LatestTaskCoalescer,
 } from './text/utils/viewportCoalescer';
 import { WindowCache, windowFetchRows } from './text/utils/windowCache';
+import {
+  advanceWrapSubline,
+  createRafCoalescer,
+  mapRowToScrollTop,
+  mapScrollTopToRow,
+  type RafCoalescer,
+} from './text/utils/scrollModel';
 import { recordViewerFirstContentPaint } from '../utils/perfTrace';
 
 const MAX_VIRTUAL_PX = 4_000_000;
@@ -100,6 +108,15 @@ const OVERSCAN_ROWS = 15;
 const MAX_COLS = 8192;
 const MAX_SEARCH_HITS = 10_000;
 const DEFAULT_FONT_SIZE = 14;
+
+// Keep estimates outside every consumer of physical source coordinates.
+// A non-null, empty preview is the low-confidence locating placeholder.
+function sourceViewport(rows: TextLineSlice[], response?: TextViewportResponse) {
+  if (response?.locating || response?.approximate) {
+    return { lines: [], preview: rows.map(row => row.text) };
+  }
+  return { lines: rows, preview: null };
+}
 
 interface TextViewerProps {
   tab: DocOpenResponse;
@@ -148,6 +165,25 @@ export function TextViewer({
   const initialDetectedEncodingRef = useRef<string | null>(null);
   const lastScrollTopRef = useRef<number>(0);
   const programScrollTargetTopRef = useRef<number | null>(null);
+  // LOG-23: rAF-coalesced native scroll commits + drag target hint timer.
+  const dragHintTimerRef = useRef<number | null>(null);
+  const scrollCommitRef = useRef<(scrollTop: number) => void>(() => {});
+  const scrollCoalescerRef = useRef<RafCoalescer<number> | null>(null);
+  if (!scrollCoalescerRef.current) {
+    scrollCoalescerRef.current = createRafCoalescer<number>(
+      (cb) => window.requestAnimationFrame(cb),
+      (scrollTop) => scrollCommitRef.current(scrollTop),
+    );
+  }
+  const applyProgramScrollTop = useCallback((el: HTMLElement, top: number) => {
+    // Cancel any coalesced drag position before writing a programmatic scroll;
+    // otherwise the pending frame would overwrite the jump one frame later.
+    scrollCoalescerRef.current?.cancel();
+    el.scrollTop = top;
+    const appliedTop = el.scrollTop;
+    lastScrollTopRef.current = appliedTop;
+    programScrollTargetTopRef.current = appliedTop;
+  }, []);
   const pendingRevealRef = useRef<PendingRevealTarget | null>(null);
   // Restored target line still beyond the scanned prefix of a large file being indexed.
   const pendingRestoreLineRef = useRef<number | null>(null);
@@ -210,8 +246,21 @@ export function TextViewer({
   const incompleteGzip = info?.gzip && info.gzip !== 'complete' ? info.gzip : null;
   const currentPrefix = csvPrefix?.docId === tab.doc_id && csvPrefix.encoding === info?.encoding ? csvPrefix : null;
   const csvDelimiter = isTsv ? '\t' : currentPrefix?.delimiter ?? ',';
-  const [lines, setLines] = useState<TextLineSlice[]>([]);
+  const [{ lines, preview }, setSourceViewport] = useState(() => sourceViewport([]));
   const [startLine, setStartLine] = useState<number>(initialLine);
+  // LOG-23: wrap sub-line offset within the current start row, only while
+  // that row is taller than the viewport. Keyed by row so external jumps
+  // (anchor restore, goto, filter) naturally drop the offset.
+  const [wrapSubline, setWrapSubline] = useState<{ row: number; offsetPx: number } | null>(null);
+  // LOG-23 review: scrolling up from below into a tall row lands on its bottom
+  // screen (then walks upward) instead of snapping to the row top.
+  const wrapEnterFromBelowRef = useRef<number | null>(null);
+  // Small wrapped files (rows <= viewport) normally don't scroll, but once a
+  // tall wrapped row is found the remaining rows must stay keyboard/wheel
+  // navigable (including returning to that row from below).
+  const smallWrapOverflowRef = useRef<boolean>(false);
+  // LOG-23: scrollbar-drag target line hint, cleared shortly after settling.
+  const [dragTargetLine, setDragTargetLine] = useState<number | null>(null);
   const [wrap, setWrap] = useState<boolean>(savedView?.wrap ?? false);
   const [showWhitespace, setShowWhitespace] = useState<boolean>(savedView?.showWhitespace ?? false);
   const [fontSize, setFontSize] = useState<number>(savedView?.fontSize ?? DEFAULT_FONT_SIZE);
@@ -375,12 +424,20 @@ export function TextViewer({
 
   const lineHeight = Math.round(fontSize * 1.6);
   const totalLines = info?.total_lines ?? 0;
-  // Any identity change (document, encoding, rotation/truncation epoch,
-  // file size) invalidates the cached source window; total_lines is
-  // checked separately against the window's reported total so appends and
-  // indexing progress also force a refetch.
+  // LOG-22: while indexing, the scrollbar range uses the sampled
+  // estimated total (labelled estimated in the status bar) instead of
+  // the growing known lower bound, so the range does not drift and the
+  // viewport line does not jump when the exact total lands.
+  const estimatedTotalLines =
+    info && !info.indexing_complete ? (info.estimated_total_lines ?? null) : null;
+  const effectiveTotalLines = Math.max(totalLines, estimatedTotalLines ?? 0);
+  // Any identity change (document, encoding, rotation/truncation epoch)
+  // invalidates the cached source window. LOG-19: file_size is NOT part
+  // of the epoch — a tail append must not discard the window a paused
+  // reader is looking at; WindowCache tolerates total growth and only
+  // refetches when the requested rows are not actually cached.
   sourceWindowEpochRef.current =
-    `${tab.doc_id}|${info?.encoding ?? ''}|${searchFilter.drawerCacheEpoch}|${info?.file_size ?? 0}`;
+    `${tab.doc_id}|${info?.encoding ?? ''}|${searchFilter.drawerCacheEpoch}`;
   bookmarkProjectionRef.current = JSON.stringify([info?.encoding, searchFilter.drawerCacheEpoch, info?.file_size, richViews.markdownRevision]);
 
   // External reload may shrink the file: clamp restored line coordinates
@@ -409,7 +466,7 @@ export function TextViewer({
   const csvTop = csv.page?.rows[0];
   const activeRowCount = recordView ? csv.page?.matched_records ?? 0 : searchFilter.isFilterActive
     ? (searchFilter.filterSummary?.matched_lines ?? 0)
-    : totalLines;
+    : effectiveTotalLines;
   const activeStartRow = recordView ? csv.page?.start ?? csv.start ?? 0 : searchFilter.isFilterActive
     ? searchFilter.filterStartIndex
     : startLine;
@@ -430,6 +487,12 @@ export function TextViewer({
   const maxScrollTop = scrollMetrics.maxScrollTop;
   const maxStartLine = scrollMetrics.maxStartLine;
   maxStartLineRef.current = maxStartLine;
+  // LOG-23: the DOM may still show the previous window while a scroll fetch is
+  // pending; only measure a wrapped row after the rendered first line matches
+  // the current start row (groupStackTraces always starts with its first line).
+  const firstRenderedLineNumber = searchFilter.isFilterActive
+    ? searchFilter.filteredLines[0]?.line_number ?? null
+    : lines[0]?.line_number ?? null;
 
   const timelineActionsRef = useRef<TextTimelineActions>({
     clearFilterViewState: () => {},
@@ -484,9 +547,12 @@ export function TextViewer({
     t,
   });
 
+  const [bookmarkReturnVisible, setBookmarkReturnVisible] = useState<boolean>(false);
+
   function toggleTail() {
     if (!tail.tailEnabled && (searchFilter.logWindow || searchFilter.trace)) {
       roundTripRef.current = null;
+      setBookmarkReturnVisible(false);
       searchFilter.closeSearchBarAndReset();
     }
     tail.handleToggleTail();
@@ -495,8 +561,10 @@ export function TextViewer({
   // LOG-11: trace / log-window round trips save the search state, anchor,
   // inspector drawer and Tail paused/following state, and restore them all
   // on return instead of resetting to the top with Tail off.
+  // LOG-21: a bookmark jump that clears an active filter saves the same
+  // snapshot (kind 'bookmark') and offers a return-to-filter entry.
   const roundTripRef = useRef<{
-    kind: 'trace' | 'window';
+    kind: 'trace' | 'window' | 'bookmark';
     snapshot: ReturnType<typeof searchFilter.captureSearchSnapshot>;
     anchorLine: number;
     tailEnabled: boolean;
@@ -506,9 +574,12 @@ export function TextViewer({
   } | null>(null);
   useEffect(() => {
     roundTripRef.current = null;
+    setBookmarkReturnVisible(false);
   }, [tab.doc_id]);
 
-  function captureRoundTrip(kind: 'trace' | 'window') {
+  function captureRoundTrip(kind: 'trace' | 'window' | 'bookmark') {
+    // A trace / window trip supersedes any pending bookmark return.
+    if (kind !== 'bookmark') setBookmarkReturnVisible(false);
     roundTripRef.current = {
       kind,
       snapshot: searchFilter.captureSearchSnapshot(timeline.selectedTimeRange),
@@ -520,19 +591,36 @@ export function TextViewer({
     };
   }
 
-  function restoreRoundTrip(kind: 'trace' | 'window'): boolean {
+  function restoreRoundTrip(kind: 'trace' | 'window' | 'bookmark'): boolean {
     const saved = roundTripRef.current;
     if (!saved || saved.kind !== kind) return false;
     roundTripRef.current = null;
+    if (kind === 'bookmark') setBookmarkReturnVisible(false);
     searchFilter.restoreSearchSnapshot(saved.snapshot, saved.anchorLine);
     if (saved.timeRange) timeline.setSelectedTimeRange(saved.timeRange);
     else timeline.clearTimelineSelection();
     setInspectedLine(saved.inspectedLine);
     tail.restoreTailState(saved.tailEnabled, saved.tailPaused);
-    if (!saved.snapshot.params.searchOpen && !saved.snapshot.trace && !saved.snapshot.logWindow) {
+    // A bookmark snapshot is only captured with an active filter, whose
+    // restore already re-anchors; the plain-source jump is for trips that
+    // started from an unfiltered view.
+    if (
+      kind !== 'bookmark' &&
+      !saved.snapshot.params.searchOpen && !saved.snapshot.trace && !saved.snapshot.logWindow
+    ) {
       jumpToLine(saved.anchorLine);
     }
     return true;
+  }
+
+  // LOG-21: called before a bookmark jump clears the filter view. Only an
+  // active filter is worth returning to; a jump from the source view (or a
+  // second bookmark step after the first already cleared the filter) keeps
+  // the original snapshot untouched.
+  function captureBookmarkRoundTrip() {
+    if (!searchFilter.isFilterActive) return;
+    captureRoundTrip('bookmark');
+    setBookmarkReturnVisible(true);
   }
 
   function handleLogWindow(scope: Parameters<typeof searchFilter.applyLogWindow>[0]) {
@@ -547,6 +635,8 @@ export function TextViewer({
   }
 
   const mdBookmarkLineRef = useRef<(() => number | null) | null>(null);
+  const sourceLocating = viewMode === 'source' && !searchFilter.isFilterActive &&
+    (preview !== null || (!!info && !info.indexing_complete && startLine >= totalLines));
   const bookmarkSuite = useTextBookmarksExport({
     encoding: info?.encoding ?? '', totalLines: info?.indexing_complete ? totalLines : 0, fileSize: info?.file_size ?? 0,
     onStructuredJump: line => {
@@ -555,7 +645,7 @@ export function TextViewer({
       if (!recordView) setStartLine(line);
     },
     viewId, fileId, verified, persistent: !!info && hostMode !== 'preview' && !fileId.startsWith('mem-') && !tab.uri.startsWith('memory:'),
-    ready: !!info && !switchingEncoding && !diffTarget && (viewMode !== 'markdown' || !!richViews.markdownHtml),
+    ready: !!info && !sourceLocating && !switchingEncoding && !diffTarget && (viewMode !== 'markdown' || !!richViews.markdownHtml),
     sourceSlice: () => {
       const rows = searchFilter.isFilterActive ? searchFilter.filteredLines : lines;
       return rows.find(l => l.line_number === focusedLine?.line_number) ?? rows[0];
@@ -582,6 +672,7 @@ export function TextViewer({
       : null;
 
   const latestStateRef = useRef({
+    sourceLocating,
     startLine,
     wrap,
     showWhitespace,
@@ -622,6 +713,7 @@ export function TextViewer({
   const firstMatch = viewMode === 'source' && searchFilter.isFilterActive
     ? searchFilter.filteredLines[0] : undefined;
   latestStateRef.current = {
+    sourceLocating,
     startLine: recordView ? csvTop?.line ?? startLine : firstMatch?.line_number ?? startLine,
     wrap,
     showWhitespace,
@@ -661,6 +753,44 @@ export function TextViewer({
   };
 
   const wheelPixelAccumRef = useRef<number>(0);
+  // LOG-23: any external position/metrics change drops the wrap sub-line
+  // offset instead of resurrecting it when the same row is shown again.
+  // Entering a tall row from below is the one scroll-driven exception: wait
+  // for the new window to render, then align to its bottom screen.
+  useEffect(() => {
+    smallWrapOverflowRef.current = false;
+  }, [wrap, tab.doc_id, fontSize, viewportHeight, searchFilter.isFilterActive, viewMode]);
+
+  useLayoutEffect(() => {
+    if (wrapEnterFromBelowRef.current !== null) {
+      if (wrapEnterFromBelowRef.current !== activeStartRow) {
+        wrapEnterFromBelowRef.current = null;
+      } else if (wrap && !recordView) {
+        const rowWindowReady = searchFilter.isFilterActive
+          ? searchFilter.filteredViewportStart === activeStartRow
+          : firstRenderedLineNumber === activeStartRow;
+        if (!rowWindowReady) return;
+        const rowEl = firstRenderedLineNumber === null
+          ? null
+          : scrollRef.current?.querySelector<HTMLElement>(
+              `[data-testid="log-line-${firstRenderedLineNumber}"]`,
+            );
+        const rowHeight = rowEl?.offsetHeight ?? 0;
+        wrapEnterFromBelowRef.current = null;
+        if (rowHeight > viewportHeight) {
+          setWrapSubline({ row: activeStartRow, offsetPx: rowHeight - viewportHeight });
+          return;
+        }
+      } else {
+        wrapEnterFromBelowRef.current = null;
+      }
+    }
+    setWrapSubline(null);
+  }, [
+    activeStartRow, wrap, tab.doc_id, viewMode, fontSize, searchFilter.isFilterActive,
+    searchFilter.filteredViewportStart, firstRenderedLineNumber, viewportHeight, recordView,
+  ]);
+
   const wheelStateRef = useRef({
     activeRowCount,
     visibleRows,
@@ -669,7 +799,13 @@ export function TextViewer({
     maxScrollTop,
     lineHeight,
     isFilterActive: searchFilter.isFilterActive,
+    filteredViewportStart: searchFilter.filteredViewportStart,
     tailEnabled: tail.tailEnabled,
+    wrap,
+    viewportHeight,
+    firstRenderedLineNumber,
+    wrapSublineOffsetPx:
+      wrapSubline && wrapSubline.row === activeStartRow ? wrapSubline.offsetPx : 0,
   });
   wheelStateRef.current = {
     activeRowCount,
@@ -679,7 +815,13 @@ export function TextViewer({
     maxScrollTop,
     lineHeight,
     isFilterActive: searchFilter.isFilterActive,
+    filteredViewportStart: searchFilter.filteredViewportStart,
     tailEnabled: tail.tailEnabled,
+    wrap,
+    viewportHeight,
+    firstRenderedLineNumber,
+    wrapSublineOffsetPx:
+      wrapSubline && wrapSubline.row === activeStartRow ? wrapSubline.offsetPx : 0,
   };
 
   const closeSearchBarRef = useRef<() => void>(() => {});
@@ -739,20 +881,20 @@ export function TextViewer({
       const scrollingUp = line < lastViewportStartRef.current;
       lastViewportStartRef.current = line;
       if (col === 0) {
-        const cached = cache.slice(epoch, line, rowsToFetch, totalLines);
+        const cached = cache.slice(epoch, line, rowsToFetch, totalLines, info?.file_size);
         if (cached) {
           // A local hit supersedes both the running and queued viewport reads.
           viewportSeqRef.current += 1;
-          setLines(cached);
-          const next = cache.nearEdge(epoch, line, rowsToFetch, totalLines);
+          setSourceViewport(sourceViewport(cached));
+          const next = cache.nearEdge(epoch, line, rowsToFetch, totalLines, info?.file_size);
           const coalescer = viewportCoalescerRef.current!;
           if (!scrollingUp && next !== null && !coalescer.isInFlight()) {
             void coalescer.schedule(async () => {
               const resp = await engineClient.textReadViewport(
                 docId, next, windowFetchRows(rowsToFetch), 0, MAX_COLS,
               );
-              if (sourceWindowEpochRef.current === epoch) {
-                cache.extend(epoch, next, resp.lines, resp.total_lines);
+              if (sourceWindowEpochRef.current === epoch && !resp.locating && !resp.approximate) {
+                cache.extend(epoch, next, resp.lines, resp.total_lines, info?.file_size);
               }
             });
           }
@@ -763,12 +905,12 @@ export function TextViewer({
       // Fetch with runway in the scroll direction: downward from the
       // target, upward ending just past it.
       const windowStart =
-        col === 0 && scrollingUp ? Math.max(0, line - (windowRows - rowsToFetch)) : line;
+        col === 0 && scrollingUp && line < totalLines ? Math.max(0, line - (windowRows - rowsToFetch)) : line;
       return viewportCoalescerRef.current!.schedule(async (seq) => {
         if (sourceWindowEpochRef.current !== epoch) return;
-        const ready = col === 0 && cache.slice(epoch, line, rowsToFetch, totalLines);
+        const ready = col === 0 && cache.slice(epoch, line, rowsToFetch, totalLines, info?.file_size);
         if (ready) {
-          setLines(ready);
+          setSourceViewport(sourceViewport(ready));
           return;
         }
         const resp = await engineClient.textReadViewport(
@@ -779,17 +921,17 @@ export function TextViewer({
           MAX_COLS,
         );
         if (seq !== viewportSeqRef.current || sourceWindowEpochRef.current !== epoch) return;
-        if (col === 0) {
+        const viewport = sourceViewport(resp.lines.slice(line - windowStart, line - windowStart + rowsToFetch), resp);
+        if (col === 0 && viewport.preview === null) {
           cache.store({
             epoch,
             start: windowStart,
             lines: resp.lines,
             total: resp.total_lines,
+            fileSize: info?.file_size,
           });
-          setLines(resp.lines.slice(line - windowStart, line - windowStart + rowsToFetch));
-        } else {
-          setLines(resp.lines.slice(0, rowsToFetch));
         }
+        setSourceViewport(viewport);
         // LOG-16: a viewport read dispatched before background indexing
         // completed (or before an append landed) carries a stale total.
         // It must never regress the newer total/indexing state that
@@ -801,21 +943,35 @@ export function TextViewer({
           if (!prev) return prev;
           const total = Math.max(prev.total_lines, resp.total_lines);
           const indexingComplete = prev.indexing_complete || resp.indexing_complete;
-          if (prev.total_lines === total && prev.indexing_complete === indexingComplete) {
+          const estimated = indexingComplete
+            ? undefined
+            : (resp.estimated_total_lines ?? prev.estimated_total_lines);
+          if (
+            prev.total_lines === total &&
+            prev.indexing_complete === indexingComplete &&
+            prev.estimated_total_lines === estimated
+          ) {
             return prev;
           }
-          return { ...prev, total_lines: total, indexing_complete: indexingComplete };
+          return {
+            ...prev,
+            total_lines: total,
+            indexing_complete: indexingComplete,
+            estimated_total_lines: estimated,
+          };
         });
       });
     },
-    [tab.doc_id, fetchRows, totalLines],
+    [tab.doc_id, fetchRows, totalLines, info?.file_size],
   );
 
   const jumpToLine = useCallback(
     (lineNum: number, action = progress.reserve()) => {
       if (!progress.accept(action)) return;
       const effectiveTotal =
-        info && !info.indexing_complete ? Math.max(totalLines, lineNum + 1) : totalLines;
+        info && !info.indexing_complete
+          ? Math.max(effectiveTotalLines, lineNum + 1)
+          : totalLines;
       const targetMetrics = computeVirtualScrollMetrics({
         activeRowCount: effectiveTotal,
         viewportHeight,
@@ -832,17 +988,17 @@ export function TextViewer({
           : Math.max(0, Math.min(lineNum, Math.max(0, totalLines - 1)));
       pendingRestoreLineRef.current = null;
       pendingLogEnd.current = null;
+      setWrapSubline(null);
       setStartLine(clamped);
       const el = scrollRef.current;
       if (el && targetMax > 0) {
-        const nextTop = (Math.min(clamped, targetMax) / targetMax) * targetMaxScroll;
-        el.scrollTop = nextTop;
-        const appliedTop = el.scrollTop;
-        lastScrollTopRef.current = appliedTop;
-        programScrollTargetTopRef.current = appliedTop;
+        applyProgramScrollTop(
+          el,
+          mapRowToScrollTop(Math.min(clamped, targetMax), targetMaxScroll, targetMax),
+        );
       }
     },
-    [info, totalLines, lineHeight, viewportHeight, wrap, progress],
+    [info, totalLines, effectiveTotalLines, lineHeight, viewportHeight, wrap, progress, applyProgramScrollTop],
   );
 
   const scrollToTailEnd = useCallback(
@@ -864,6 +1020,7 @@ export function TextViewer({
       });
       const targetMax = targetMetrics.maxStartLine;
       const targetMaxScroll = targetMetrics.maxScrollTop;
+      setWrapSubline(null);
       if (searchFilter.isFilterActive) {
         searchFilter.setFilterStartIndex(targetMax);
       } else {
@@ -871,14 +1028,10 @@ export function TextViewer({
       }
       const el = scrollRef.current;
       if (el) {
-        const nextTop = targetMax > 0 ? targetMaxScroll : 0;
-        el.scrollTop = nextTop;
-        const appliedTop = el.scrollTop;
-        lastScrollTopRef.current = appliedTop;
-        programScrollTargetTopRef.current = appliedTop;
+        applyProgramScrollTop(el, targetMax > 0 ? targetMaxScroll : 0);
       }
     },
-    [recordView, csv.setStart, searchFilter.isFilterActive, searchFilter.setFilterStartIndex, lineHeight, viewportHeight, wrap],
+    [recordView, csv.setStart, searchFilter.isFilterActive, searchFilter.setFilterStartIndex, lineHeight, viewportHeight, wrap, applyProgramScrollTop],
   );
 
   searchActionsRef.current = {
@@ -947,6 +1100,7 @@ export function TextViewer({
       richViews.enterReaderAt({ kind: 'line', line });
       return;
     }
+    captureBookmarkRoundTrip();
     searchFilter.clearFilterViewState();
     searchFilter.setSearchMode('find');
     needsScrollSyncRef.current = true;
@@ -1149,7 +1303,9 @@ export function TextViewer({
         maxVirtualPx: MAX_VIRTUAL_PX,
       });
       let targetStart = Math.min(requestedStart, postMetrics.maxStartLine);
-      if (!resp.indexing_complete && requestedStart > postMetrics.maxStartLine) {
+      if (resp.locating || resp.approximate) {
+        targetStart = requestedStart;
+      } else if (!resp.indexing_complete && requestedStart > postMetrics.maxStartLine) {
         // Still beyond the bounded advance segment: show the end of the indexed prefix
         // for now and finish restoring once background indexing catches up.
         pendingRestoreLineRef.current = requestedStart;
@@ -1176,6 +1332,7 @@ export function TextViewer({
         targetStart = Math.min(requestedStart, postMetrics.maxStartLine);
       }
 
+      const initialViewport = sourceViewport(resp.lines, resp);
       await richViews.hydrateRichViewsOnInit({
         docId: tab.doc_id,
         docInfo,
@@ -1185,7 +1342,7 @@ export function TextViewer({
         restoredStartLine: restoredLine,
         pendingFragment,
         targetStart,
-        respLines: resp.lines,
+        respLines: initialViewport.lines,
         respTotalLines: resp.total_lines,
         respIndexingComplete: resp.indexing_complete,
         markdownHtml,
@@ -1194,9 +1351,9 @@ export function TextViewer({
       if (cancelled) return;
       if (pendingFragment) clearPendingFragment(tab.uri);
 
-      void loadCsvPrefix(docInfo, revision, resp.lines);
+      void loadCsvPrefix(docInfo, revision, initialViewport.lines);
       if (restoredFocusedLineNum !== null) {
-        const matched = resp.lines.find((l) => l.line_number === restoredFocusedLineNum);
+        const matched = initialViewport.lines.find((l) => l.line_number === restoredFocusedLineNum);
         setFocusedLine(
           matched ?? {
             line_number: restoredFocusedLineNum,
@@ -1215,14 +1372,15 @@ export function TextViewer({
         total_lines: resp.total_lines,
         indexing_complete: resp.indexing_complete,
       });
-      setLines(resp.lines);
+      setSourceViewport(initialViewport);
       // Seed the scroll window cache with the initial fetch.
-      if (resp.lines.length > 0) {
+      if (initialViewport.lines.length > 0) {
         sourceWindowCacheRef.current?.store({
-          epoch: `${tab.doc_id}|${docInfo.encoding}|${searchFilter.drawerCacheEpoch}|${docInfo.file_size}`,
-          start: resp.lines[0].line_number,
-          lines: resp.lines,
+          epoch: `${tab.doc_id}|${docInfo.encoding}|${searchFilter.drawerCacheEpoch}`,
+          start: initialViewport.lines[0].line_number,
+          lines: initialViewport.lines,
           total: resp.total_lines,
+          fileSize: docInfo.file_size,
         });
       }
 
@@ -1255,6 +1413,8 @@ export function TextViewer({
     const action = progress.current();
     const docId = tab.doc_id;
     const snapshot = latestStateRef.current;
+    // Do not freeze a provisional anchor for this action on debounce or close.
+    if (snapshot.sourceLocating) return;
     const store = useAppStore.getState();
     // Probe the rendered reader for its live scroll position before falling back to the
     // debounced ref, so reloading within the 150 ms scroll debounce never drops the spot.
@@ -1501,15 +1661,74 @@ export function TextViewer({
   }, [tab.doc_id, isIndexingComplete, hasInfo]);
 
   const scrollByLines = useCallback(
-    (deltaLines: number) => {
+    (deltaLines: number, boundaryJump = false) => {
       if (deltaLines === 0) return;
       const ws = wheelStateRef.current;
-      if (ws.activeRowCount <= ws.visibleRows || ws.maxStartLine <= 0) return;
-      const nextRow = Math.max(0, Math.min(ws.maxStartLine, ws.activeStartRow + deltaLines));
+      // LOG-23 slice 1: a wrap row taller than the viewport is walked in
+      // sub-line steps (one lineHeight per logical line) before the start
+      // row advances, so its middle screens are reachable. The start row
+      // (and therefore the LOG-11 anchor) does not move while offsetting.
+      // Ctrl+Home/End (explicit boundaryJump) must leave the row immediately.
+      const rowWindowReady = ws.isFilterActive
+        ? ws.filteredViewportStart === ws.activeStartRow
+        : ws.firstRenderedLineNumber === ws.activeStartRow;
+      const wrapTallReady = ws.wrap && !recordView && rowWindowReady;
+      const firstRowEl = wrapTallReady && ws.firstRenderedLineNumber !== null
+        ? scrollRef.current?.querySelector<HTMLElement>(
+            `[data-testid="log-line-${ws.firstRenderedLineNumber}"]`,
+          )
+        : null;
+      const rowHeightPx = firstRowEl?.offsetHeight ?? 0;
+      const tallRowActive =
+        wrapTallReady && (rowHeightPx > ws.viewportHeight || ws.wrapSublineOffsetPx > 0);
+      if (tallRowActive && ws.activeRowCount <= ws.visibleRows) {
+        smallWrapOverflowRef.current = true;
+      }
+      // Small files (rows <= viewport) still need sub-line walking through a
+      // tall wrapped row even though normal virtual scrolling is inactive.
+      const smallWrapNav = ws.wrap && !recordView && ws.activeRowCount <= ws.visibleRows &&
+        (tallRowActive || smallWrapOverflowRef.current);
+      if (!tallRowActive && !smallWrapNav &&
+          (ws.activeRowCount <= ws.visibleRows || ws.maxStartLine <= 0)) return;
+      let clearSubline = false;
+      if (tallRowActive && !boundaryJump) {
+        const step = advanceWrapSubline({
+          offsetPx: ws.wrapSublineOffsetPx,
+          deltaPx: deltaLines * ws.lineHeight,
+          rowHeightPx,
+          viewportHeightPx: ws.viewportHeight,
+        });
+        if (step.rowDelta === 0) {
+          if (deltaLines < 0 && ws.tailEnabled) tail.setTailPaused(true);
+          progress.accept();
+          setWrapSubline({ row: ws.activeStartRow, offsetPx: step.offsetPx });
+          return;
+        }
+        // Leaving the tall row: fall through with a single-row step so
+        // the remainder of a large delta is not applied twice.
+        deltaLines = step.rowDelta;
+        clearSubline = true;
+      } else if (ws.wrap && !recordView && (boundaryJump || ws.wrapSublineOffsetPx > 0)) {
+        clearSubline = true;
+      }
+      if (boundaryJump) wrapEnterFromBelowRef.current = null;
+      const maxStartRow = ws.maxStartLine > 0
+        ? ws.maxStartLine
+        : (ws.wrap && !recordView ? Math.max(0, ws.activeRowCount - 1) : 0);
+      const nextRow = Math.max(0, Math.min(maxStartRow, ws.activeStartRow + deltaLines));
       if (deltaLines < 0 && ws.tailEnabled) {
         tail.setTailPaused(true);
       }
-      if (nextRow === ws.activeStartRow) return;
+      if (nextRow === ws.activeStartRow) {
+        // Single tall row (or already at the boundary): keep the current
+        // screen instead of snapping back to the row top; boundary jumps
+        // still reset to the exact first/last line.
+        if (clearSubline && boundaryJump) setWrapSubline(null);
+        return;
+      }
+      if (clearSubline) setWrapSubline(null);
+      wrapEnterFromBelowRef.current =
+        ws.wrap && !recordView && !boundaryJump && deltaLines < 0 ? nextRow : null;
       progress.accept();
       pendingRestoreLineRef.current = null;
       ws.activeStartRow = nextRow;
@@ -1522,19 +1741,18 @@ export function TextViewer({
       }
       const el = scrollRef.current;
       if (el) {
-        const nextTop = (nextRow / ws.maxStartLine) * ws.maxScrollTop;
-        el.scrollTop = nextTop;
-        const appliedTop = el.scrollTop;
-        lastScrollTopRef.current = appliedTop;
-        programScrollTargetTopRef.current = appliedTop;
+        applyProgramScrollTop(
+          el,
+          mapRowToScrollTop(nextRow, ws.maxScrollTop, ws.maxStartLine),
+        );
       }
     },
-    [recordView, csv.setStart, searchFilter.setFilterStartIndex, tail.setTailPaused, progress],
+    [recordView, csv.setStart, searchFilter.setFilterStartIndex, tail.setTailPaused, progress, applyProgramScrollTop],
   );
 
   const sourceCopyFailed = useMarkdownSourceSelection(scrollRef, tab.doc_id, info,
-    viewMode === 'source' && info?.is_markdown && !diffTarget && !searchFilter.isFilterActive && !switchingEncoding
-      ? sourceWindowEpochRef.current : null, scrollByLines);
+    viewMode === 'source' && info?.is_markdown && !sourceLocating && !diffTarget && !searchFilter.isFilterActive && !switchingEncoding
+      ? `${sourceWindowEpochRef.current}|${info.file_size}` : null, scrollByLines);
 
   // Intercept vertical mouse wheel to scroll a predictable fixed number of lines regardless of file compression ratio.
   useEffect(() => {
@@ -1551,7 +1769,8 @@ export function TextViewer({
         return;
       }
       const ws = wheelStateRef.current;
-      if (ws.activeRowCount <= ws.visibleRows || ws.maxStartLine <= 0) {
+      if ((ws.activeRowCount <= ws.visibleRows || ws.maxStartLine <= 0) &&
+          !(ws.wrap && !recordView)) {
         return;
       }
       e.preventDefault();
@@ -1643,6 +1862,7 @@ export function TextViewer({
     viewMode,
     searchFilter.isFilterActive,
     info?.file_size,
+    isIndexingComplete,
     searchFilter.drawerCacheEpoch,
     loadViewport,
     searchFilter.loadFilteredViewport,
@@ -1900,12 +2120,12 @@ export function TextViewer({
         }
         if (ctx.mod && e.key === 'Home') {
           e.preventDefault();
-          scrollByLines(-ws.activeRowCount);
+          scrollByLines(-ws.activeRowCount, true);
           return true;
         }
         if (ctx.mod && e.key === 'End') {
           e.preventDefault();
-          scrollByLines(ws.activeRowCount);
+          scrollByLines(ws.activeRowCount, true);
           return true;
         }
       }
@@ -1972,31 +2192,23 @@ export function TextViewer({
     };
   }, [contextMenu]);
 
-  function handleScroll() {
-    if (!initializedRef.current || !info || needsScrollSyncRef.current) return;
-    const el = scrollRef.current;
-    if (
-      el &&
-      programScrollTargetTopRef.current !== null &&
-      Math.abs(el.scrollTop - programScrollTargetTopRef.current) <= 2
-    ) {
-      programScrollTargetTopRef.current = null;
-      lastScrollTopRef.current = el.scrollTop;
-      return;
-    }
-    programScrollTargetTopRef.current = null;
-    if (!el || activeRowCount <= visibleRows) {
+  // LOG-23 slice 2: scrollbar drags fire a burst of scroll events; only
+  // record the latest position and commit once per animation frame, with
+  // a target-line hint while dragging (1px can cover several rows at the
+  // 4M virtual cap). Programmatic scrolls are filtered before coalescing.
+  scrollCommitRef.current = (scrollTop: number) => {
+    if (!info) return;
+    if (activeRowCount <= visibleRows) {
       if (recordView) return;
       if (searchFilter.isFilterActive) searchFilter.setFilterStartIndex(0);
       else setStartLine(0);
       return;
     }
     const prevTop = lastScrollTopRef.current;
-    lastScrollTopRef.current = el.scrollTop;
-    const ratio = Math.min(1, Math.max(0, el.scrollTop / maxScrollTop));
-    const nextRow = Math.round(ratio * maxStartLine);
+    lastScrollTopRef.current = scrollTop;
+    const nextRow = mapScrollTopToRow(scrollTop, maxScrollTop, maxStartLine);
     if (nextRow !== activeStartRow) progress.accept();
-    if (tail.tailEnabled && (el.scrollTop < prevTop || nextRow + 1 < maxStartLine)) {
+    if (tail.tailEnabled && (scrollTop < prevTop || nextRow + 1 < maxStartLine)) {
       tail.setTailPaused(true);
     }
     if (recordView) {
@@ -2007,11 +2219,40 @@ export function TextViewer({
       pendingRestoreLineRef.current = null;
       setStartLine(nextRow);
     }
+    setDragTargetLine(nextRow + 1);
+    if (dragHintTimerRef.current !== null) window.clearTimeout(dragHintTimerRef.current);
+    dragHintTimerRef.current = window.setTimeout(() => setDragTargetLine(null), 700);
+  };
+  useEffect(
+    () => () => {
+      scrollCoalescerRef.current?.cancel();
+      if (dragHintTimerRef.current !== null) window.clearTimeout(dragHintTimerRef.current);
+    },
+    [],
+  );
+
+  function handleScroll() {
+    if (!initializedRef.current || !info || needsScrollSyncRef.current) return;
+    const el = scrollRef.current;
+    if (!el) return;
+    if (
+      programScrollTargetTopRef.current !== null &&
+      Math.abs(el.scrollTop - programScrollTargetTopRef.current) <= 2
+    ) {
+      programScrollTargetTopRef.current = null;
+      lastScrollTopRef.current = el.scrollTop;
+      return;
+    }
+    programScrollTargetTopRef.current = null;
+    scrollCoalescerRef.current?.push(el.scrollTop);
   }
 
   useEffect(() => {
     setExpandedLines({});
     setSwitchingEncoding(false);
+    setSourceViewport(sourceViewport([]));
+    setDragTargetLine(null);
+    wrapEnterFromBelowRef.current = null;
   }, [tab.doc_id]);
 
   // Depend on the actual target, not the identity of frequently refreshed viewport arrays.
@@ -2324,11 +2565,8 @@ export function TextViewer({
     const el = scrollRef.current;
     if (!el) return;
     needsScrollSyncRef.current = false;
-    el.scrollTop = currentTopPx;
-    const appliedTop = el.scrollTop;
-    lastScrollTopRef.current = appliedTop;
-    programScrollTargetTopRef.current = appliedTop;
-  }, [info, viewMode, currentTopPx, recordView, csv.page]);
+    applyProgramScrollTop(el, currentTopPx);
+  }, [info, viewMode, currentTopPx, recordView, csv.page, applyProgramScrollTop]);
 
   // LOG-10: wrap/font/viewport-height changes (incl. histogram open/close
   // squeezing the viewport) change the scroll metrics denominator. Rewrite
@@ -2344,10 +2582,7 @@ export function TextViewer({
     if (!initializedRef.current || (viewMode !== 'source' && !recordView) || !info) return;
     const el = scrollRef.current;
     if (!el) return;
-    el.scrollTop = currentTopPx;
-    const appliedTop = el.scrollTop;
-    lastScrollTopRef.current = appliedTop;
-    programScrollTargetTopRef.current = appliedTop;
+    applyProgramScrollTop(el, currentTopPx);
     // currentTopPx is read at metrics-change time only; scroll-driven
     // changes must not retrigger this effect.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2356,7 +2591,7 @@ export function TextViewer({
   // Horizontally scroll jumped highlight match into view once the target line renders.
   useLayoutEffect(() => {
     const target = pendingRevealRef.current;
-    if (!target || viewMode !== 'source') return;
+    if (!target || viewMode !== 'source' || sourceLocating) return;
     const scroller = scrollRef.current;
     if (!scroller) return;
     const rowEl = scroller.querySelector(
@@ -2737,6 +2972,7 @@ export function TextViewer({
         exportOpen={bookmarkSuite.exportOpen}
         adaptiveCaps={adaptiveCaps}
         totalLines={totalLines}
+        estimatedTotalLines={estimatedTotalLines}
         formattedLineCount={formattedLineCount}
         startLine={startLine}
         displayLineNumber={
@@ -2779,6 +3015,31 @@ export function TextViewer({
             })} ×
           </button>
           <span>{t('text_viewer.reverse_hint')}</span>
+        </div>
+      )}
+      {bookmarkReturnVisible && !searchFilter.isFilterActive && (
+        <div className="flex min-w-0 flex-wrap items-center gap-2 px-3 py-1 text-xs">
+          <button
+            type="button"
+            className="ov-btn-ghost min-w-0 truncate"
+            data-testid="return-to-filter"
+            onClick={() => {
+              if (!restoreRoundTrip('bookmark')) setBookmarkReturnVisible(false);
+            }}
+          >
+            {t('text_viewer.return_to_filter')}
+          </button>
+          <button
+            type="button"
+            className="ov-btn-ghost shrink-0"
+            data-testid="return-to-filter-dismiss"
+            onClick={() => {
+              if (roundTripRef.current?.kind === 'bookmark') roundTripRef.current = null;
+              setBookmarkReturnVisible(false);
+            }}
+          >
+            ×
+          </button>
         </div>
       )}
       {/* Streaming Search & Filter Bar + Multi-Term Chips */}
@@ -2890,6 +3151,20 @@ export function TextViewer({
         />
       )}
 
+      {sourceLocating && (
+        <div
+          role="status"
+          data-testid={preview?.length ? 'viewport-approximate' : 'viewport-locating'}
+          className="min-w-0 shrink-0 wrap-anywhere border-b border-[var(--ov-border)] px-3 py-1 text-xs"
+        >
+          {t(
+            preview?.length
+              ? 'text_viewer.approximate_rows'
+              : 'text_viewer.locating_line',
+            { line: new Intl.NumberFormat(i18n.language).format(startLine + 1) },
+          )}
+        </div>
+      )}
       {incompleteGzip && (
         <div role="status" data-testid="gzip-incomplete" className="min-w-0 shrink-0 wrap-anywhere border-b border-[var(--ov-border)] px-3 py-1 text-xs">
           {t('text_viewer.gzip_incomplete', { reason: incompleteGzip })}
@@ -3084,7 +3359,29 @@ export function TextViewer({
                       externalMatchedLines={csv.page?.matched_records ?? 0}
                       viewportWidth={viewportWidth}
                     />
+                  ) : sourceLocating ? (
+                    <div className="min-w-0 select-none px-3" inert>
+                      {preview?.map((text, i) => (
+                        <div key={i} data-testid={`log-line-${startLine + i}`}
+                          className={wrap ? 'whitespace-pre-wrap wrap-anywhere' : 'whitespace-pre'}
+                          style={{ minBlockSize: lineHeight }}>{text}</div>
+                      ))}
+                    </div>
                   ) : (
+                    <div
+                      data-testid="text-viewport-offset"
+                      data-offset-px={
+                        wrap && wrapSubline && wrapSubline.row === activeStartRow
+                          ? wrapSubline.offsetPx
+                          : 0
+                      }
+                      style={
+                        wrap && wrapSubline && wrapSubline.row === activeStartRow &&
+                        wrapSubline.offsetPx > 0
+                          ? { transform: `translateY(-${wrapSubline.offsetPx}px)` }
+                          : undefined
+                      }
+                    >
                     <TextLineViewport
                       key={`${tab.doc_id}:${info?.encoding}`}
                       displayRows={displayRows}
@@ -3119,9 +3416,22 @@ export function TextViewer({
                       onJumpFromFilteredToSource={searchFilter.handleJumpFromFilteredToSource}
                       onClearAllFilters={searchFilter.handleClearAllFilters}
                     />
+                    </div>
                   )}
                 </div>
               </div>
+
+              {dragTargetLine !== null && (
+                <div
+                  data-testid="scroll-drag-target"
+                  role="status"
+                  className="ov-popover fixed end-6 top-24 z-30 rounded-full px-3 py-1 text-xs"
+                >
+                  <span className="ov-num font-mono">
+                    {t('text_viewer.drag_target_line', { line: dragTargetLine })}
+                  </span>
+                </div>
+              )}
 
               {/* Smart Tail Auto-Paused Floating Resume Banner */}
               {tail.tailEnabled && tail.tailPaused && (

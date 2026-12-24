@@ -151,6 +151,24 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     vi.restoreAllMocks();
   });
 
+  it('contains an estimated deep viewport with a long log row while restoring', async () => {
+    const tab = textTab(598, LONG_FILE, 'log', 1_100_000_000);
+    presetTextView(tab.doc_id, { startLine: 270_000, wrap: true });
+    mockTextDocument([LONG_WORDS]);
+    vi.mocked(engineClient.textGetInfo).mockResolvedValue({
+      encoding: 'UTF-8', detected_encoding: 'UTF-8', supported_encodings: ['UTF-8'],
+      total_lines: 2000, indexing_complete: false, is_markdown: false, is_csv: false,
+      estimated_total_lines: 300_000, file_size: 1_100_000_000,
+    });
+    vi.mocked(engineClient.textReadViewport).mockResolvedValue({
+      start_line: 270_000, total_lines: 2000, indexing_complete: false, approximate: true, locating: true,
+      lines: [{ line_number: 270_000, text: LONG_ID, byte_offset: 9216000, truncated: false, total_line_bytes: LONG_ID.length }],
+    });
+    await renderWithI18n(<TextViewer tab={tab} />);
+    expect(await screen.findByTestId('viewport-approximate')).toBeVisible();
+    expect(screen.getByTestId('log-line-270000')).toHaveTextContent(LONG_ID);
+  });
+
   it('keeps clipboard text actions local even with long names and content', async () => {
     const tab = { ...textTab(529, LONG_FILE, 'log'), uri: 'memory://ephemeral/qa/clipboard.log' };
     mockTextDocument([LONG_WORDS]);

@@ -50,6 +50,12 @@ pub struct TextDocumentInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ipc-contract", ts(optional))]
     pub gzip: Option<GzipStatus>,
+    /// LOG-22: sampled estimate of the final line count while indexing is
+    /// incomplete, so the scrollbar range does not drift with the known
+    /// lower bound. Absent once indexing completes (exact total rules).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional))]
+    pub estimated_total_lines: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -59,6 +65,26 @@ pub struct TextViewportResponse {
     pub total_lines: u64,
     pub indexing_complete: bool,
     pub lines: Vec<TextLineSlice>,
+    /// LOG-22: the requested start is beyond the indexed prefix and the
+    /// exact rows are still being located. The frontend shows a locating
+    /// placeholder (or approximate rows) instead of a blank viewport.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub locating: bool,
+    /// LOG-22: `lines` are density-estimated rows near the target, not
+    /// exact line numbers; replaced by an exact read once indexed.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub approximate: bool,
+    /// LOG-22: sampled estimate of the final line count (scrollbar range
+    /// while indexing); absent when complete or not estimable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional))]
+    pub estimated_total_lines: Option<u64>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -887,29 +913,47 @@ impl TextViewerSession {
 
     pub fn info(&self) -> TextDocumentInfo {
         let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
-        let (total_lines, indexing_complete, encoding, file_size, indexed_bytes, line_ending) =
-            match &*storage {
-                TextStorage::Small(small) => (
-                    small.total_lines(),
-                    true,
-                    small.encoding().to_string(),
-                    small.byte_len(),
-                    small.byte_len(),
-                    small.line_ending(),
-                ),
-                TextStorage::Large(large) => {
-                    let (lines, complete, enc) = large.snapshot_stats();
-                    let (_, _, scanned) = large.snapshot_progress();
-                    (
-                        lines,
-                        complete,
-                        enc,
-                        large.file_size(),
-                        scanned,
-                        large.line_ending(),
-                    )
-                }
-            };
+        let (
+            total_lines,
+            indexing_complete,
+            encoding,
+            file_size,
+            indexed_bytes,
+            line_ending,
+            estimated_total_lines,
+        ) = match &*storage {
+            TextStorage::Small(small) => (
+                small.total_lines(),
+                true,
+                small.encoding().to_string(),
+                small.byte_len(),
+                small.byte_len(),
+                small.line_ending(),
+                None,
+            ),
+            TextStorage::Large(large) => {
+                let (lines, complete, enc) = large.snapshot_stats();
+                let (_, _, scanned) = large.snapshot_progress();
+                let estimated = if complete {
+                    large.discard_estimate_state();
+                    None
+                } else {
+                    large
+                        .estimated_total_lines()
+                        .filter(|e| e.confident)
+                        .map(|e| e.estimated_total_lines)
+                };
+                (
+                    lines,
+                    complete,
+                    enc,
+                    large.file_size(),
+                    scanned,
+                    large.line_ending(),
+                    estimated,
+                )
+            }
+        };
 
         let mut supported_encodings: Vec<String> = SUPPORTED_ENCODINGS
             .iter()
@@ -938,6 +982,7 @@ impl TextViewerSession {
                 line_ending
             },
             gzip: self.gzip,
+            estimated_total_lines,
         }
     }
 
@@ -956,6 +1001,19 @@ impl TextViewerSession {
         col_start: usize,
         max_cols: usize,
     ) -> Result<TextViewportResponse, AppError> {
+        self.read_viewport_inner(start_line, line_count, col_start, max_cols, true)
+    }
+
+    // Only the display viewport preserves the locating/approximate flags.
+    // Context, filtering, Markdown and text extraction require physical rows.
+    fn read_viewport_inner(
+        &self,
+        start_line: u64,
+        line_count: usize,
+        col_start: usize,
+        max_cols: usize,
+        allow_preview: bool,
+    ) -> Result<TextViewportResponse, AppError> {
         let clamped_count = line_count.clamp(1, MAX_VIEWPORT_LINES);
         let max_cols = crate::index::viewport_max_cols(clamped_count, max_cols);
         let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
@@ -967,6 +1025,9 @@ impl TextViewerSession {
                     total_lines: small.total_lines(),
                     indexing_complete: true,
                     lines,
+                    locating: false,
+                    approximate: false,
+                    estimated_total_lines: None,
                 })
             }
             TextStorage::Large(large) => {
@@ -982,12 +1043,48 @@ impl TextViewerSession {
                     total_lines = total;
                     indexing_complete = complete;
                 }
-                let lines = large.read_viewport(start_line, clamped_count, col_start, max_cols)?;
+                let mut lines =
+                    large.read_viewport(start_line, clamped_count, col_start, max_cols)?;
+                // LOG-22: a deep jump past the indexed prefix used to
+                // return 0 lines with no locating semantics. Report
+                // locating explicitly and serve density-estimated rows
+                // when the estimate is confident.
+                let mut locating = false;
+                let mut approximate = false;
+                let mut estimated_total_lines = None;
+                if allow_preview && !indexing_complete {
+                    if lines.is_empty() && start_line >= total_lines {
+                        locating = true;
+                        if let Some((estimated_lines, estimated_total)) = large
+                            .read_viewport_estimated(
+                                start_line,
+                                clamped_count,
+                                col_start,
+                                max_cols,
+                            )?
+                        {
+                            lines = estimated_lines;
+                            approximate = true;
+                            estimated_total_lines = Some(estimated_total);
+                        }
+                    }
+                    if estimated_total_lines.is_none() {
+                        estimated_total_lines = large
+                            .estimated_total_lines()
+                            .filter(|e| e.confident)
+                            .map(|e| e.estimated_total_lines);
+                    }
+                } else if indexing_complete {
+                    large.discard_estimate_state();
+                }
                 Ok(TextViewportResponse {
                     start_line,
                     total_lines,
                     indexing_complete,
                     lines,
+                    locating,
+                    approximate,
+                    estimated_total_lines,
                 })
             }
         }
@@ -1460,15 +1557,16 @@ impl TextViewerSession {
         loop {
             let remaining = limit - parts.len();
             if remaining == 0 || total_bytes >= LARGE_MD_PREVIEW_MAX_BYTES {
-                let vp = self.read_viewport(next, 1, 0, 1)?;
+                let vp = self.read_viewport_inner(next, 1, 0, 1, false)?;
                 has_more = has_more || !vp.lines.is_empty();
                 break;
             }
-            let vp = self.read_viewport(
+            let vp = self.read_viewport_inner(
                 next,
                 remaining.min(MAX_VIEWPORT_LINES),
                 0,
                 LARGE_MD_PREVIEW_COLS,
+                false,
             )?;
             if vp.lines.is_empty() {
                 if !vp.indexing_complete {
@@ -1501,7 +1599,7 @@ impl TextViewerSession {
                 total_bytes = total_bytes.saturating_add(line_text.len() + 1);
                 parts.push(line_text);
                 if total_bytes >= LARGE_MD_PREVIEW_MAX_BYTES {
-                    let probe = self.read_viewport(next, 1, 0, 1)?;
+                    let probe = self.read_viewport_inner(next, 1, 0, 1, false)?;
                     if !probe.lines.is_empty() {
                         has_more = true;
                     }
@@ -1659,7 +1757,7 @@ impl TextViewerSession {
         let after_clamped = after.min(100) as u64;
         let start = center_line.saturating_sub(before_clamped);
         let count = (before_clamped + 1 + after_clamped).min(201) as usize;
-        let vp = self.read_viewport(start, count, col_start, max_cols)?;
+        let vp = self.read_viewport_inner(start, count, col_start, max_cols, false)?;
         Ok(vp.lines)
     }
 
@@ -1866,7 +1964,12 @@ impl TextViewerSession {
         {
             if let Some(large) = self.large_storage() {
                 let scanned_before = large.snapshot_progress().2;
-                if large.adopt_append(new_stat.size_bytes).is_ok() {
+                if let Ok(adopted_size) = large.adopt_append(new_stat.size_bytes) {
+                    // Writer may have appended past our stat; adopt that size
+                    // as the new baseline so the next poll does not see a
+                    // size regression and misclassify as rotation (LOG-20).
+                    let mut new_stat = new_stat;
+                    new_stat.size_bytes = adopted_size;
                     let budget = new_stat
                         .size_bytes
                         .saturating_sub(scanned_before)
@@ -1915,7 +2018,7 @@ impl TextViewerSession {
                 .open_seekable_reader_observed(&CancelToken::new())?;
             let mut bytes = Vec::with_capacity(new_stat.size_bytes as usize);
             reader
-                .take(new_stat.size_bytes + 1)
+                .take(new_stat.size_bytes)
                 .read_to_end(&mut bytes)
                 .map_err(|e| AppError::internal(format!("tail read: {e}")))?;
             if bytes.len() as u64 != new_stat.size_bytes
@@ -2429,7 +2532,7 @@ impl TextSessionBridge for TextViewerSession {
         col_start: usize,
         max_cols: usize,
     ) -> Result<TextViewportResponse, AppError> {
-        TextViewerSession::read_viewport(self, start_line, line_count, col_start, max_cols)
+        self.read_viewport_inner(start_line, line_count, col_start, max_cols, false)
     }
 }
 
@@ -2693,7 +2796,7 @@ impl DocumentSession for TextViewerSession {
     ) -> Result<(), AppError> {
         let mut cursor = 0u64;
         loop {
-            let page = self.read_viewport(cursor, MAX_VIEWPORT_LINES, 0, 8192)?;
+            let page = self.read_viewport_inner(cursor, MAX_VIEWPORT_LINES, 0, 8192, false)?;
             if page.lines.is_empty() {
                 if !page.indexing_complete {
                     // Extraction is inherently whole-file: keep advancing bounded
@@ -3731,6 +3834,154 @@ mod tests {
         let poll = session.poll_tail().unwrap();
         assert_eq!(poll.kind, TailPollKind::Rotated);
 
+        drop(session);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn large_tail_poll_never_errors_under_concurrent_appends() {
+        use std::io::Write as _;
+        let dir = std::env::temp_dir().join(format!(
+            "omniview_large_poll_race_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("race.log");
+        let row = b"2026-12-22T10:00:00Z INFO heartbeat 012345678901234567890123456789\n";
+        fs::write(&path, row.repeat(100_000)).unwrap();
+        let uri = ResourceUri::parse(&format!(
+            "file:///{}",
+            path.to_string_lossy()
+                .replace('\\', "/")
+                .trim_start_matches('/')
+        ))
+        .unwrap();
+        let session = TextViewerSession::open(
+            Arc::new(GuardedFileHandle {
+                uri,
+                path: path.clone(),
+            }),
+            "log",
+        )
+        .expect("session");
+        session
+            .complete_background_index(&CancelToken::new())
+            .unwrap();
+
+        // Writer appends one line every 5ms while we poll 100 times (LOG-20):
+        // pure growth racing the poll must never surface source_changed, and
+        // reported totals must be monotonic with no lost/duplicated lines.
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let writer = {
+            let stop = Arc::clone(&stop);
+            let path = path.clone();
+            std::thread::spawn(move || {
+                let mut n = 0u64;
+                while !stop.load(std::sync::atomic::Ordering::Acquire) {
+                    let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
+                    writeln!(f, "2026-12-22T10:00:01Z ERROR appended-{n}").unwrap();
+                    drop(f);
+                    n += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                n
+            })
+        };
+        let mut errors = 0usize;
+        let mut prev_total = 100_000u64;
+        for _ in 0..100 {
+            match session.poll_tail() {
+                Ok(poll) => {
+                    assert!(
+                        poll.total_lines >= prev_total,
+                        "total regressed {} -> {}",
+                        prev_total,
+                        poll.total_lines
+                    );
+                    prev_total = poll.total_lines;
+                }
+                Err(_) => errors += 1,
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        stop.store(true, std::sync::atomic::Ordering::Release);
+        let appended = writer.join().unwrap();
+        assert_eq!(errors, 0, "poll errored {errors}/100 under pure appends");
+        // Final poll(s) converge to the exact line count.
+        for _ in 0..5 {
+            let poll = session.poll_tail().unwrap();
+            if poll.total_lines == 100_000 + appended {
+                break;
+            }
+        }
+        assert_eq!(session.info().total_lines, 100_000 + appended);
+        drop(session);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn estimated_viewport_never_becomes_exact_context() {
+        let session =
+            log_session(b"INFO abcdefghijklmnopqrstuvwxyz\n".repeat(650_000), "log").unwrap();
+        let preview = session.read_viewport(620_000, 1, 0, 80).unwrap();
+        assert!(preview.approximate && !preview.lines.is_empty());
+        let context = || session.read_context_lines(620_000, 0, 0, 0, 80).unwrap();
+        assert!(context().is_empty());
+        session
+            .complete_background_index(&CancelToken::new())
+            .unwrap();
+        assert_eq!(context()[0].byte_offset, 620_000 * 32);
+    }
+
+    #[test]
+    fn large_unconfident_line_estimate_is_not_exposed_as_a_range() {
+        let dir = std::env::temp_dir().join(format!(
+            "omniview_unconfident_estimate_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("mixed.log");
+        let mut data = Vec::new();
+        for i in 0..100_000u32 {
+            data.extend_from_slice(format!("h{i}\n").as_bytes());
+        }
+        for _ in 0..2_000 {
+            data.extend_from_slice(&[b'x'; 4096]);
+            data.push(b'\n');
+        }
+        fs::write(&path, &data).unwrap();
+        let uri = ResourceUri::parse(&format!(
+            "file:///{}",
+            path.to_string_lossy()
+                .replace('\\', "/")
+                .trim_start_matches('/')
+        ))
+        .unwrap();
+        let session = TextViewerSession::open(
+            Arc::new(GuardedFileHandle {
+                uri,
+                path: path.clone(),
+            }),
+            "log",
+        )
+        .expect("session");
+        let info = session.info();
+        assert!(!info.indexing_complete);
+        // LOG-22 review: unconfident density estimates must not leak into the
+        // status/range as `estimated_total_lines`; locating-only is the honest state.
+        assert_eq!(info.estimated_total_lines, None);
+        let response = session.read_viewport(10_000_000, 10, 0, 240).unwrap();
+        assert!(response.locating);
+        assert!(!response.approximate);
+        assert_eq!(response.estimated_total_lines, None);
         drop(session);
         let _ = fs::remove_dir_all(&dir);
     }

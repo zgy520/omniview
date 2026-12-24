@@ -630,6 +630,15 @@ enum SourceBaseline {
     Unverified,
 }
 
+/// LOG-22: sampled line-count estimate while the sparse index is still
+/// catching up. `confident` is false when sampled line density varies too
+/// much across the file to show approximate rows honestly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LineEstimate {
+    pub estimated_total_lines: u64,
+    pub confident: bool,
+}
+
 pub struct LargeTextStorage {
     gb_boundaries: Mutex<GbBoundaries>,
     handle: Arc<dyn ResourceHandle>,
@@ -660,6 +669,14 @@ pub struct LargeTextStorage {
     /// valid; rotation/encoding bump generation+epoch and stale cursors
     /// are ignored.
     scroll_cursors: Mutex<Vec<(u64, u64, u64, u64)>>,
+    /// LOG-22: density-sample estimate cache, keyed by (generation, content
+    /// epoch, file size). Separate from the formal sparse index; dropped
+    /// implicitly when generation/epoch/size moves on.
+    estimate_cache: Mutex<Option<(u64, u64, u64, LineEstimate)>>,
+    /// LOG-22: temporary estimated checkpoint (generation, epoch, line,
+    /// offset) for a deep jump into the unindexed region. Never merged
+    /// into formal checkpoints; discarded once indexing completes.
+    temp_checkpoint: Mutex<Option<(u64, u64, u64, u64)>>,
 }
 
 impl LargeTextStorage {
@@ -688,6 +705,8 @@ impl LargeTextStorage {
             content_epoch: AtomicU64::new(0),
             line_end_unknown: Mutex::new(HashMap::new()),
             scroll_cursors: Mutex::new(Vec::new()),
+            estimate_cache: Mutex::new(None),
+            temp_checkpoint: Mutex::new(None),
         };
         storage.capture_source_baseline(file_size);
         storage.scan_initial_window()?;
@@ -877,7 +896,11 @@ impl LargeTextStorage {
     /// fails closed; the caller falls back to a full reset. The index is
     /// marked incomplete until background/bounded advancement reaches the
     /// new EOF, so callers keep serving the old snapshot meanwhile.
-    pub(crate) fn adopt_append(&self, new_size: u64) -> Result<(), AppError> {
+    /// Returns the adopted size, which may exceed `new_size` when the writer
+    /// appended again between the caller's stat and this observation (LOG-20):
+    /// that is still pure growth, not a rotation, so adopt the observed size
+    /// instead of failing into the reset path and surfacing source_changed.
+    pub(crate) fn adopt_append(&self, new_size: u64) -> Result<u64, AppError> {
         let old_size = self.file_size();
         if new_size <= old_size {
             return Err(AppError::resource_status_error("source_changed", true));
@@ -903,7 +926,7 @@ impl LargeTextStorage {
             drop(reader);
             self.capture_source_baseline(new_size);
             self.finish_adopt_append(old_size, new_size, ended_with_newline);
-            return Ok(());
+            return Ok(new_size);
         };
         let (mut reader, obs) = self
             .handle
@@ -924,14 +947,15 @@ impl LargeTextStorage {
         if !observation_is_live(&obs)
             || !(identity_same || revision_same)
             || !created_same
-            || obs.size_bytes.is_some_and(|size| size != new_size)
+            || obs.size_bytes.is_some_and(|size| size < new_size)
         {
             return Err(AppError::resource_status_error("source_changed", true));
         }
         // Growth plus a rewritten sampled prefix is rotation, not append.
         self.verify_prefix_samples(reader.as_mut())?;
-        let tail = read_tail_from_reader(reader.as_mut(), new_size);
-        let samples = Self::capture_prefix_samples(reader.as_mut(), new_size);
+        let adopted_size = obs.size_bytes.unwrap_or(new_size).max(new_size);
+        let tail = read_tail_from_reader(reader.as_mut(), adopted_size);
+        let samples = Self::capture_prefix_samples(reader.as_mut(), adopted_size);
         if samples.is_empty() {
             return Err(AppError::resource_status_error("source_changed", true));
         }
@@ -941,8 +965,8 @@ impl LargeTextStorage {
             .prefix_samples
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = samples;
-        self.finish_adopt_append(old_size, new_size, ended_with_newline);
-        Ok(())
+        self.finish_adopt_append(old_size, adopted_size, ended_with_newline);
+        Ok(adopted_size)
     }
 
     fn old_eof_ended_with_newline(&self, old_size: u64) -> bool {
@@ -1302,7 +1326,7 @@ impl LargeTextStorage {
         let old_total = self.snapshot_stats().0;
         // Pure append keeps checkpoints/cache; a sampled-prefix rewrite or
         // identity change fails closed for the caller to reset.
-        self.adopt_append(new_size)?;
+        let _adopted = self.adopt_append(new_size)?;
         let (total, complete) = self.advance_index_bounded(max_bytes, None)?;
         Ok((total.saturating_sub(old_total), complete))
     }
@@ -1469,6 +1493,186 @@ impl LargeTextStorage {
             guard.complete,
             guard.encoding.clone(),
         )
+    }
+
+    /// LOG-22: estimated total lines from line-density samples spread
+    /// across the whole file (not just the indexed prefix, whose density
+    /// may not represent the tail). `None` when indexing is complete
+    /// (the exact total is authoritative) or the file is too small to
+    /// sample. Sampling reads at most 4 x 1 MiB through the chunk cache
+    /// and is cached per (generation, epoch, file size).
+    pub fn estimated_total_lines(&self) -> Option<LineEstimate> {
+        let (total_lines, complete, encoding) = self.snapshot_stats();
+        if complete {
+            return None;
+        }
+        let file_size = self.file_size();
+        if file_size < 256 * 1024 {
+            return None;
+        }
+        let generation = self.index_generation();
+        let epoch = self.content_epoch.load(Ordering::Acquire);
+        if let Some((gen, ep, size, estimate)) = *self
+            .estimate_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+        {
+            if gen == generation && ep == epoch && size == file_size {
+                return Some(estimate);
+            }
+        }
+        let mode = NewlineMode::from_encoding(&encoding);
+        let window = (1024 * 1024u64).min(file_size / 4);
+        let mut densities: Vec<f64> = Vec::new();
+        for quarter in 0..4u64 {
+            let start = (file_size / 4).saturating_mul(quarter);
+            let start = if mode.is_utf16() { start & !1 } else { start };
+            let Ok(bytes) = self.read_range(start, window as usize) else {
+                return None;
+            };
+            if bytes.len() < 1024 {
+                continue;
+            }
+            let mut newlines = 0u64;
+            for_each_newline_in_block(&bytes, start, mode, |_| newlines += 1);
+            if newlines == 0 {
+                // CR-only or huge-line region: density sampling cannot
+                // speak for this file; locating-only is the honest state.
+                let estimate = LineEstimate {
+                    estimated_total_lines: total_lines,
+                    confident: false,
+                };
+                *self
+                    .estimate_cache
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner()) =
+                    Some((generation, epoch, file_size, estimate));
+                return Some(estimate);
+            }
+            densities.push(newlines as f64 / bytes.len() as f64);
+        }
+        if densities.len() < 3 {
+            return None;
+        }
+        let mean = densities.iter().sum::<f64>() / densities.len() as f64;
+        if mean <= 0.0 {
+            return None;
+        }
+        let variance = densities
+            .iter()
+            .map(|d| (d - mean) * (d - mean))
+            .sum::<f64>()
+            / densities.len() as f64;
+        let cv = variance.sqrt() / mean;
+        let estimated = ((file_size as f64 * mean).round() as u64).max(total_lines);
+        let estimate = LineEstimate {
+            estimated_total_lines: estimated,
+            // Density varying more than ~35% across quarters means an
+            // approximate row could be far from the requested line;
+            // show locating instead of misleading rows.
+            confident: cv <= 0.35,
+        };
+        *self
+            .estimate_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some((generation, epoch, file_size, estimate));
+        Some(estimate)
+    }
+
+    /// LOG-22: approximate viewport for a deep jump beyond the indexed
+    /// prefix. The byte offset is estimated proportionally from the
+    /// sampled total, aligned forward to a line start, and rows are
+    /// numbered from the requested line (estimated numbering; the caller
+    /// flags the response approximate + locating until the formal index
+    /// catches up and an exact read replaces it). Returns `None` when
+    /// the estimate is not confident or the target is past the estimate.
+    pub fn read_viewport_estimated(
+        &self,
+        start_line: u64,
+        line_count: usize,
+        col_start: usize,
+        max_cols: usize,
+    ) -> Result<Option<(Vec<TextLineSlice>, u64)>, AppError> {
+        let (checkpoints, total_lines, complete, encoding) = self.snapshot_checkpoints();
+        if complete || start_line < total_lines || line_count == 0 {
+            return Ok(None);
+        }
+        let Some(estimate) = self.estimated_total_lines() else {
+            return Ok(None);
+        };
+        if !estimate.confident || start_line >= estimate.estimated_total_lines {
+            return Ok(None);
+        }
+        let file_size = self.file_size();
+        let approx_offset = ((file_size as u128 * start_line as u128)
+            / estimate.estimated_total_lines.max(1) as u128) as u64;
+        let mode = NewlineMode::from_encoding(&encoding);
+        // Align forward to the next line start (bounded; a huge line
+        // spanning the whole budget falls back to locating-only).
+        let mut budget = 1024 * 1024u64;
+        let aligned = if approx_offset == 0 {
+            Some(0)
+        } else {
+            match self.find_line_end(approx_offset, mode, &mut budget)? {
+                Some(next) if next < file_size => Some(next),
+                _ => None,
+            }
+        };
+        let Some(mut cur_offset) = aligned else {
+            return Ok(None);
+        };
+        // Temporary checkpoint, kept apart from the formal index.
+        *self
+            .temp_checkpoint
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some((
+            self.index_generation(),
+            self.content_epoch.load(Ordering::Acquire),
+            start_line,
+            cur_offset,
+        ));
+        let mut scan_budget = CALL_SCAN_BUDGET;
+        let mut out = Vec::with_capacity(line_count);
+        let mut cur_line = start_line;
+        for _ in 0..line_count {
+            if cur_offset >= file_size {
+                break;
+            }
+            let (slice, next_offset) = self.read_line_slice(
+                cur_offset,
+                cur_line,
+                col_start,
+                max_cols,
+                &encoding,
+                &checkpoints,
+                &mut scan_budget,
+            )?;
+            out.push(slice);
+            match next_offset {
+                Some(next) => {
+                    cur_offset = next;
+                    cur_line += 1;
+                }
+                None => break,
+            }
+        }
+        if out.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some((out, estimate.estimated_total_lines)))
+    }
+
+    /// Drops LOG-22 temporary estimate state once the formal index is
+    /// complete; called by session paths that observe completion.
+    pub fn discard_estimate_state(&self) {
+        *self
+            .estimate_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
+        *self
+            .temp_checkpoint
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
     }
 
     /// Scans from `from` for the next line start, spending at most `budget` bytes
@@ -3492,5 +3696,76 @@ mod tests {
         };
         let err = storage.sync_appended_bounded(grown, 1024).unwrap_err();
         assert_eq!(err.params["reason"], "source_changed");
+    }
+
+    #[test]
+    fn log22_deep_jump_estimated_viewport_and_locating_fallback() {
+        // Uniform density: deep jump past the indexed prefix returns
+        // approximate rows near the target instead of 0 lines (P1-5).
+        let mut bytes = Vec::new();
+        for i in 0..300_000u32 {
+            bytes.extend_from_slice(
+                format!("2026-12-22T20:00:00 INFO line-{i:06} payload-padding\n").as_bytes(),
+            );
+        }
+        let storage = large_storage(bytes);
+        assert!(!storage.snapshot_stats().1);
+        assert!(storage
+            .read_viewport(270_000, 10, 0, 240)
+            .unwrap()
+            .is_empty());
+        let formal_before = storage.snapshot_checkpoints().0.len();
+        let (lines, estimated_total) = storage
+            .read_viewport_estimated(270_000, 10, 0, 240)
+            .unwrap()
+            .expect("confident estimate");
+        assert_eq!(lines.len(), 10);
+        assert_eq!(lines[0].line_number, 270_000);
+        let shown: u32 = lines[0].text[30..36].parse().unwrap();
+        assert!(
+            shown.abs_diff(270_000) <= 300,
+            "approximate first row {shown} too far from 270000"
+        );
+        assert!(
+            estimated_total.abs_diff(300_000) <= 3_000,
+            "estimated total {estimated_total}"
+        );
+        // Temporary checkpoint is separate from the formal index and is
+        // discarded on completion.
+        assert_eq!(storage.snapshot_checkpoints().0.len(), formal_before);
+        assert!(storage
+            .temp_checkpoint
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_some());
+        storage
+            .complete_background_index(&CancelToken::new())
+            .unwrap();
+        storage.discard_estimate_state();
+        assert!(storage
+            .temp_checkpoint
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_none());
+        let exact = storage.read_viewport(270_000, 1, 0, 240).unwrap();
+        assert!(exact[0].text.contains("line-270000"));
+
+        // Extreme density change (short head, huge-line tail): estimate
+        // is not confident, so no approximate rows are shown.
+        let mut mixed = Vec::new();
+        for i in 0..100_000u32 {
+            mixed.extend_from_slice(format!("h{i}\n").as_bytes());
+        }
+        for _ in 0..2_000 {
+            mixed.extend_from_slice(&[b'x'; 4096]);
+            mixed.push(b'\n');
+        }
+        let storage = large_storage(mixed);
+        let estimate = storage.estimated_total_lines().expect("estimate");
+        assert!(!estimate.confident, "mixed density must not be confident");
+        assert!(storage
+            .read_viewport_estimated(90_000, 10, 0, 240)
+            .unwrap()
+            .is_none());
     }
 }

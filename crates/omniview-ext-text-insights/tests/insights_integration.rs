@@ -13,6 +13,7 @@ use std::fs;
 use std::io::{Cursor, Read, Write};
 use std::ops::Deref;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 struct InsightsTestSession {
@@ -743,6 +744,179 @@ fn reverse_windows_preserve_lines_and_stop_at_latest_match() {
         assert_eq!(row.line_number, 5001);
         assert!(row.text.ends_with("two"));
     }
+}
+
+#[test]
+fn recent_ms_streams_bounded_chunks_and_checks_even_an_isolated_prefix_spike() {
+    // LOG-19: 200k lines, 1s apart. Recent 60s = last 61 lines.
+    let build = |spike_interval: Option<u64>| {
+        let mut data = String::new();
+        let mut expected = 0u64;
+        for i in 0..200_000u64 {
+            // The 200k interval gives just one spike at line zero, beyond
+            // multiple perfectly ordered chunks older than the cutoff.
+            let sec = if spike_interval.is_some_and(|step| i.is_multiple_of(step)) {
+                199_999
+            } else {
+                i
+            };
+            if sec >= 199_999 - 60 {
+                expected += 1;
+            }
+            data.push_str(&format!(
+                "2026-12-{:02}T{:02}:{:02}:{:02}Z INFO line {i}\n",
+                1 + sec / 86_400,
+                (sec / 3_600) % 24,
+                (sec / 60) % 60,
+                sec % 60,
+            ));
+        }
+        (data.into_bytes(), expected)
+    };
+    for interval in [Some(200_000), Some(5_000), None] {
+        let (bytes, expected) = build(interval);
+        let session = InsightsTestSession::open(
+            Arc::new(MemHandle {
+                uri: ResourceUri::parse("file:///recent-early-stop.log").unwrap(),
+                data: Arc::new(bytes),
+            }),
+            "log",
+        )
+        .unwrap();
+        let cancel = CancelToken::new();
+        session.complete_background_index(&cancel).unwrap();
+        let (first, job) = session
+            .start_filter_progressive(
+                TextFilterQuery {
+                    recent_ms: Some(60_000),
+                    ..Default::default()
+                },
+                &cancel,
+            )
+            .unwrap();
+        assert!(first.scanning && first.scanned_lines <= 65_536);
+        assert!(first.matched_lines >= 61);
+        session
+            .run_progressive_filter_job(job.unwrap(), &cancel)
+            .unwrap();
+        let summary = session.filter_status();
+        assert_eq!(summary.matched_lines, expected, "interval={interval:?}");
+        assert_eq!(summary.scanned_lines, 200_000);
+        assert!(!summary.partial && !summary.scanning);
+    }
+}
+
+#[test]
+fn recent_window_anchors_on_last_parseable_line_not_a_future_spike() {
+    let session = InsightsTestSession::open(
+        Arc::new(MemHandle {
+            uri: ResourceUri::parse("file:///recent-tail.log").unwrap(),
+            data: Arc::new(
+                b"2026-12-01T00:01:00Z INFO first\n2026-12-01T11:00:00Z INFO spike\n2026-12-01T00:02:00Z INFO last\nno timestamp\n".to_vec(),
+            ),
+        }),
+        "log",
+    )
+    .unwrap();
+    let summary = session
+        .apply_filter(
+            TextFilterQuery {
+                recent_ms: Some(60_000),
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(summary.matched_lines, 2);
+    let rows = session.read_filtered_viewport(0, 2, 0, 128).unwrap();
+    assert_eq!(
+        (rows.lines[0].line_number, rows.lines[1].line_number),
+        (2, 0)
+    );
+}
+
+struct CountingHandle {
+    uri: ResourceUri,
+    data: Arc<Vec<u8>>,
+    opens: Arc<AtomicUsize>,
+}
+
+impl ResourceHandle for CountingHandle {
+    fn uri(&self) -> &ResourceUri {
+        &self.uri
+    }
+    fn try_local_path(&self) -> Option<&Path> {
+        None
+    }
+    fn size_bytes(&self) -> Option<u64> {
+        Some(self.data.len() as u64)
+    }
+    fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+        Ok(Box::new(Cursor::new(Arc::clone(&self.data).to_vec())))
+    }
+    fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+        self.opens.fetch_add(1, Ordering::SeqCst);
+        Ok(Box::new(Cursor::new(Arc::clone(&self.data).to_vec())))
+    }
+}
+
+#[test]
+fn histogram_cache_keeps_full_and_filtered_entries() {
+    // LOG-19: toggling full <-> filtered must hit the cache on the
+    // second round instead of evicting each other (single-entry cache
+    // rescanned ~4s per toggle on the 700k-line sample).
+    let mut data = String::new();
+    for i in 0..200_000u64 {
+        data.push_str(&format!(
+            "2026-12-{:02}T{:02}:{:02}:{:02}Z {} line {i}\n",
+            1 + i / 86_400,
+            (i / 3_600) % 24,
+            (i / 60) % 60,
+            i % 60,
+            if i % 1_000 == 0 { "ERROR" } else { "INFO" },
+        ));
+    }
+    let opens = Arc::new(AtomicUsize::new(0));
+    let session = InsightsTestSession::open(
+        Arc::new(CountingHandle {
+            uri: ResourceUri::parse("file:///hist-cache.log").unwrap(),
+            data: Arc::new(data.into_bytes()),
+            opens: Arc::clone(&opens),
+        }),
+        "log",
+    )
+    .unwrap();
+    let cancel = CancelToken::new();
+    // Force indexing to completion: partial histograms are never cached.
+    session.read_viewport(199_999, 1, 0, 240).unwrap();
+    session
+        .apply_filter(
+            TextFilterQuery {
+                levels: vec!["error".into()],
+                ..Default::default()
+            },
+            &cancel,
+        )
+        .unwrap();
+    let hist = |use_filter: bool| {
+        session
+            .compute_time_histogram_with_options(48, None, None, use_filter, &cancel)
+            .unwrap()
+    };
+    let full1 = hist(false);
+    let filtered1 = hist(true);
+    assert_eq!(full1.total_matched, 200_000);
+    assert_eq!(filtered1.total_matched, 200);
+    opens.store(0, Ordering::SeqCst);
+    let full2 = hist(false);
+    let filtered2 = hist(true);
+    assert_eq!(full2.total_matched, 200_000);
+    assert_eq!(filtered2.total_matched, 200);
+    assert_eq!(
+        opens.load(Ordering::SeqCst),
+        0,
+        "second toggle round must be served from cache, no rescan"
+    );
 }
 
 #[test]
@@ -2444,4 +2618,278 @@ fn markdown_bookmark_excerpt_without_bookmark_meta_still_populates_previews() {
         resp.content
     );
     assert!(resp.content.contains("ERROR boom"), "{}", resp.content);
+}
+
+// LOG-21: forward / trace / reverse must agree on matched + attached
+// stack counts for the same ERROR set (previously trace and reverse
+// silently dropped the stacks).
+#[test]
+fn log21_forward_trace_reverse_stack_counts_agree() {
+    // >4 MiB so the large streaming path (and reverse chunking) is used.
+    let mut data = String::new();
+    for i in 0..700u64 {
+        data.push_str(&format!(
+            "2026-12-22T10:{:02}:{:02}Z ERROR traceId=Ab1 boom {i} {}\n",
+            (i / 60) % 60,
+            i % 60,
+            "padding ".repeat(900)
+        ));
+        data.push_str("  at com.example.Service.run(Service.java:42)\n");
+        data.push_str("  at com.example.Main.main(Main.java:10)\n");
+        data.push_str("2026-12-22T10:00:00Z INFO heartbeat\n");
+    }
+    assert!(data.len() > 4 * 1024 * 1024);
+    let session = InsightsTestSession::open(
+        Arc::new(MemHandle {
+            uri: ResourceUri::parse("file:///log21-stacks.log").unwrap(),
+            data: Arc::new(data.into_bytes()),
+        }),
+        "log",
+    )
+    .unwrap();
+    let c = CancelToken::new();
+    session.complete_background_index(&c).unwrap();
+
+    let forward = session
+        .apply_filter(
+            TextFilterQuery {
+                levels: vec!["error".into()],
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(
+        (forward.matched_lines, forward.attached_stack_lines),
+        (2100, 1400),
+        "forward"
+    );
+
+    let trace = session
+        .apply_filter(
+            TextFilterQuery {
+                correlation: Some(["traceId".into(), "Ab1".into()]),
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(
+        (trace.matched_lines, trace.attached_stack_lines),
+        (2100, 1400),
+        "trace"
+    );
+
+    let reverse = session
+        .apply_filter(
+            TextFilterQuery {
+                levels: vec!["error".into()],
+                newest_first: true,
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(
+        (reverse.matched_lines, reverse.attached_stack_lines),
+        (2100, 1400),
+        "reverse"
+    );
+    // Newest first: the last stack line of the last ERROR leads.
+    let rows = session.read_filtered_viewport(0, 3, 0, 240).unwrap().lines;
+    assert_eq!(
+        rows.iter().map(|l| l.line_number).collect::<Vec<_>>(),
+        [2798, 2797, 2796]
+    );
+
+    // include_stack_traces=false is honoured in every mode.
+    let no_stacks = session
+        .apply_filter(
+            TextFilterQuery {
+                correlation: Some(["traceId".into(), "Ab1".into()]),
+                include_stack_traces: false,
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(
+        (no_stacks.matched_lines, no_stacks.attached_stack_lines),
+        (700, 0)
+    );
+    let no_stacks_rev = session
+        .apply_filter(
+            TextFilterQuery {
+                levels: vec!["error".into()],
+                newest_first: true,
+                include_stack_traces: false,
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(
+        (
+            no_stacks_rev.matched_lines,
+            no_stacks_rev.attached_stack_lines
+        ),
+        (700, 0)
+    );
+
+    // last_only keeps the latest ERROR together with its stack.
+    let last = session
+        .apply_filter(
+            TextFilterQuery {
+                levels: vec!["error".into()],
+                last_only: true,
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!((last.matched_lines, last.attached_stack_lines), (3, 2));
+}
+
+#[test]
+fn log21_cancelled_filter_retries_directly_and_after_clearing() {
+    let data = Arc::new(b"2026-12-01T00:01:00Z INFO reading\n".repeat(200_000));
+    for clear in [false, true] {
+        let session = InsightsTestSession::open(
+            Arc::new(MemHandle {
+                uri: ResourceUri::parse("file:///cancel-retry.log").unwrap(),
+                data: Arc::clone(&data),
+            }),
+            "log",
+        )
+        .unwrap();
+        let query = TextFilterQuery {
+            include: "INFO".into(),
+            ..Default::default()
+        };
+        let token = CancelToken::new();
+        session.complete_background_index(&token).unwrap();
+        let (first, job) = session
+            .start_filter_progressive(query.clone(), &token)
+            .unwrap();
+        assert!(first.scanning && first.matched_lines < 200_000);
+        token.cancel();
+        session
+            .run_progressive_filter_job(job.unwrap(), &token)
+            .unwrap();
+        assert!(session.filter_status().partial);
+        if clear {
+            session
+                .apply_filter(TextFilterQuery::default(), &CancelToken::new())
+                .unwrap();
+        }
+        let retry = CancelToken::new();
+        let (summary, job) = session.start_filter_progressive(query, &retry).unwrap();
+        assert!(summary.scanning && !summary.partial, "clear={clear}");
+        session
+            .run_progressive_filter_job(job.unwrap(), &retry)
+            .unwrap();
+        let done = session.filter_status();
+        assert_eq!(done.matched_lines, 200_000);
+        assert!(!done.partial && !done.scanning);
+    }
+}
+
+// LOG-21: re-applying the same filter, or toggling away and back, must
+// not rescan; an append must invalidate the cached round.
+#[test]
+fn log21_filter_result_cache_round_trip_and_append_invalidation() {
+    let path = std::env::temp_dir().join(format!(
+        "ov-log21-cache-{}-{}.log",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let mut file = fs::File::create(&path).unwrap();
+    for i in 0..200_000u64 {
+        if i % 1000 == 0 {
+            writeln!(file, "2026-12-22T10:00:00Z ERROR boom {i}").unwrap();
+        } else {
+            writeln!(
+                file,
+                "2026-12-22T10:00:00Z INFO heartbeat {i} padding 0123456789"
+            )
+            .unwrap();
+        }
+    }
+    file.flush().unwrap();
+    let session = InsightsTestSession::open(
+        Arc::new(DynamicFileHandle {
+            uri: ResourceUri::parse("file:///log21-cache.log").unwrap(),
+            path: path.clone(),
+        }),
+        "log",
+    )
+    .unwrap();
+    let c = CancelToken::new();
+    session.complete_background_index(&c).unwrap();
+    let errors = TextFilterQuery {
+        levels: vec!["error".into()],
+        ..Default::default()
+    };
+    let first = session
+        .apply_filter(errors.clone(), &CancelToken::new())
+        .unwrap();
+    assert_eq!(first.matched_lines, 200);
+    assert!(!first.scanning);
+
+    // Same conditions again: served from the active result, no rescan.
+    // (Timing is asserted in the bench example; here the observable
+    // contract is an identical, complete summary.)
+    let again = session
+        .apply_filter(errors.clone(), &CancelToken::new())
+        .unwrap();
+    assert_eq!(again.matched_lines, 200);
+    assert_eq!(again.scanned_lines, first.scanned_lines);
+    assert!(!again.scanning);
+
+    // Toggle away (trace) and back: the previous round is restored.
+    let trace = session
+        .apply_filter(
+            TextFilterQuery {
+                include: "heartbeat".into(),
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(trace.matched_lines, 199_800);
+    let back = session
+        .apply_filter(errors.clone(), &CancelToken::new())
+        .unwrap();
+    assert_eq!(back.matched_lines, 200);
+    assert!(!back.scanning);
+    let rows = session.read_filtered_viewport(0, 2, 0, 240).unwrap().lines;
+    assert_eq!(rows[0].line_number, 0);
+    assert_eq!(rows[1].line_number, 1000);
+
+    // Append: cached round must not serve stale results.
+    writeln!(file, "2026-12-22T10:01:00Z ERROR appended").unwrap();
+    file.flush().unwrap();
+    let poll = session.poll_tail().unwrap();
+    assert_eq!(poll.kind, TailPollKind::Appended);
+    // The active filter catches up incrementally...
+    assert_eq!(session.filter_status().matched_lines, 201);
+    // ...and toggling away and back after the append still sees it.
+    session
+        .apply_filter(
+            TextFilterQuery {
+                include: "heartbeat".into(),
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    let back = session.apply_filter(errors, &CancelToken::new()).unwrap();
+    assert_eq!(back.matched_lines, 201);
+
+    drop(file);
+    drop(session);
+    fs::remove_file(path).unwrap();
 }

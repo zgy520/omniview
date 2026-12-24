@@ -7,11 +7,12 @@ use crate::analysis::{
     TimeHistogramOptions,
 };
 use crate::filter::{
-    scan_filter_large_chunked, scan_filter_large_with_state, scan_filter_small,
-    scan_filter_small_with_state, CompiledFilter, FilterScanBudget, FilterScanOutput,
-    FilterScanRequest, LogLevel, LogLevelCounts, PendingLineState, StackFollowState,
-    TextFilterQuery, TextFilterSummary, TextFilteredViewportResponse, BG_STAGE_BATCH_BYTES,
-    FIRST_STAGE_MAX_BYTES, FIRST_STAGE_TARGET_MATCHES, MAX_FILTER_MATCHES,
+    is_potential_stack_continuation_line, scan_filter_large_chunked, scan_filter_large_with_state,
+    scan_filter_small, scan_filter_small_with_state, CompiledFilter, FilterScanBudget,
+    FilterScanOutput, FilterScanRequest, LogLevel, LogLevelCounts, PendingLineState,
+    StackFollowState, TextFilterQuery, TextFilterSummary, TextFilteredViewportResponse,
+    BG_STAGE_BATCH_BYTES, FIRST_STAGE_MAX_BYTES, FIRST_STAGE_TARGET_MATCHES, MAX_FILTER_MATCHES,
+    MAX_STACK_FOLLOW_LINES,
 };
 use crate::json_tree::{
     inspect_json_children_encoded, inspect_json_children_large, inspect_json_children_small,
@@ -35,6 +36,9 @@ const MAX_EXCERPT_BYTES: usize = 4 * 1024 * 1024;
 struct ActiveFilterState {
     generation: u64,
     query: TextFilterQuery,
+    /// LOG-21: content identity this result was computed against; the
+    /// one-round result cache only serves/snapshots on an exact match.
+    content_key: FilterContentKey,
     compiled: CompiledFilter,
     matched_lines: Vec<u64>,
     matched_offsets: Vec<u64>,
@@ -53,7 +57,51 @@ struct ActiveFilterState {
     cancel: CancelToken,
 }
 
+/// LOG-21: identity of the content a filter result was computed
+/// against. Any append/rotation/encoding change moves at least one
+/// field (revision is bumped by `invalidate_content`), so a cached
+/// round can never serve stale rows.
+#[derive(Clone, PartialEq, Eq)]
+struct FilterContentKey {
+    revision: u64,
+    file_size: u64,
+    total_lines: u64,
+    encoding: String,
+    indexing_complete: bool,
+}
+
+/// LOG-21: the previous completed filter round, kept so toggling away
+/// and back (trace round trip, bookmark jump, level toggle) restores
+/// instead of rescanning. One entry only; bounded by
+/// MAX_FILTER_MATCHES line/offset pairs.
+struct CachedFilterResult {
+    key: FilterContentKey,
+    query: TextFilterQuery,
+    matched_lines: Vec<u64>,
+    matched_offsets: Vec<u64>,
+    trace_times: crate::filter::TraceTimes,
+    scanned_lines: u64,
+    level_counts: LogLevelCounts,
+    truncated: bool,
+    partial: bool,
+    attached_stack_lines: u64,
+    pre_last_stack_state: StackFollowState,
+    last_line_attached_stack: bool,
+    last_counted_level: Option<LogLevel>,
+}
+
 impl ActiveFilterState {
+    // Cancellation and scan errors also clear `scanning`. Neither the
+    // active fast path nor the previous-round cache may freeze that prefix.
+    fn reusable_for(&self, key: &FilterContentKey) -> bool {
+        !self.scanning
+            && !self.partial
+            && !self.truncated
+            && self.preview.is_none()
+            && !self.cancel.is_cancelled()
+            && &self.content_key == key
+    }
+
     fn visible_total(&self) -> usize {
         self.matched_lines.len() + self.preview.as_ref().map_or(0, |p| p.matched_lines.len())
     }
@@ -138,6 +186,36 @@ impl ReverseWindow {
             start += (end - start) / 2;
             byte = bridge.line_start_offset(start)?;
         }
+        // LOG-21: reverse chunks attach stacks like the forward scan.
+        // Keep the chunk boundary out of a stack group: if the first
+        // line of this (newer) chunk could be a continuation, move the
+        // boundary above the group so the head line is scanned in the
+        // same chunk as its stack. Bounded by the follow cap — a group
+        // longer than that would not attach across the boundary in a
+        // forward scan either.
+        if compiled.include_stack_traces_enabled() && start > self.floor {
+            let probe_from = start.saturating_sub(MAX_STACK_FOLLOW_LINES as u64 + 1);
+            let numbers: Vec<u64> = (probe_from..=start).collect();
+            if let Ok(slices) = bridge.read_lines_by_numbers(&numbers, 0, 512) {
+                let text_of = |line: u64| {
+                    slices
+                        .iter()
+                        .find(|slice| slice.line_number == line)
+                        .map(|slice| slice.text.as_str())
+                };
+                let mut moved = 0usize;
+                while start > self.floor
+                    && moved <= MAX_STACK_FOLLOW_LINES
+                    && text_of(start).is_some_and(is_potential_stack_continuation_line)
+                {
+                    start -= 1;
+                    moved += 1;
+                }
+                if moved > 0 {
+                    byte = bridge.line_start_offset(start)?;
+                }
+            }
+        }
         self.end = Some(start);
         let handle = self.handle.get_or_insert_with(|| bridge.handle());
         let scan_chunk = |compiled: &CompiledFilter| {
@@ -166,8 +244,8 @@ impl ReverseWindow {
             compiled.set_collect_timestamps(true);
             let probe = scan_chunk(compiled)?;
             compiled.set_collect_timestamps(false);
-            match probe.timestamp_range {
-                Some((_, latest)) => {
+            match probe.timestamp_last {
+                Some(latest) => {
                     compiled.limit_recent(latest, ms);
                     self.duration = None;
                     scan_chunk(compiled)?
@@ -188,13 +266,33 @@ impl ReverseWindow {
         out.matched_offsets.reverse();
         out.matched_is_attached.reverse();
         out.matched_levels.reverse();
+        // Even a completely ordered suffix says nothing about timestamps
+        // in the unread prefix. Only a physical bound can finish the window.
         out.reached_eof = start == self.floor;
         if self.last_only && !out.matched_lines.is_empty() {
-            out.matched_lines.truncate(1);
-            out.matched_offsets.truncate(1);
-            out.matched_is_attached.truncate(1);
-            out.matched_levels.truncate(1);
-            out.reached_eof = true;
+            // LOG-21: keep the latest match together with its attached
+            // stack (reversed order: stack lines first, head last).
+            // Only stop scanning once the head is inside this chunk.
+            let keep = out
+                .matched_is_attached
+                .iter()
+                .position(|attached| !attached)
+                .map_or(out.matched_lines.len(), |head| head + 1);
+            let found_head = keep <= out.matched_lines.len()
+                && out.matched_is_attached.get(keep - 1) == Some(&false);
+            out.matched_lines.truncate(keep);
+            out.matched_offsets.truncate(keep);
+            out.matched_is_attached.truncate(keep);
+            out.matched_levels.truncate(keep);
+            out.attached_stack_lines =
+                out.matched_is_attached.iter().filter(|&&a| a).count() as u64;
+            out.level_counts = LogLevelCounts::default();
+            for level in out.matched_levels.iter().flatten() {
+                out.level_counts.record(*level);
+            }
+            if found_head {
+                out.reached_eof = true;
+            }
         }
         Ok(out)
     }
@@ -216,15 +314,15 @@ pub struct ProgressiveFilterJob {
     replace_from_line: Option<u64>,
 }
 
-/// Histogram cache key: content version (size/total/indexed/encoding),
-/// filter generation and zoom (LOG-14). Cleared on encoding change,
-/// rotation and tail append.
+/// Histogram cache key: content version (revision/size/encoding),
+/// filter generation and zoom. LOG-19: total_lines/indexed_bytes are
+/// deliberately absent — indexing progress must not punch through the
+/// cache; appends/rotation/encoding bump `revision` (and size), which
+/// still invalidates. Cleared on encoding change, rotation and append.
 #[derive(Clone, PartialEq, Eq)]
 struct HistogramKey {
     revision: u64,
     file_size: u64,
-    total_lines: u64,
-    indexed_bytes: u64,
     encoding: String,
     bucket_count: usize,
     zoom_start_ms: Option<i64>,
@@ -233,10 +331,34 @@ struct HistogramKey {
     use_active_filter: bool,
 }
 
+/// LOG-19: a few entries, not one — full-file and filtered histograms
+/// (and a zoom or two) coexist instead of evicting each other on every
+/// toggle. LRU by insertion order, capped small: each entry is just
+/// bucket aggregates.
+const HISTOGRAM_CACHE_ENTRIES: usize = 4;
+
 #[derive(Default)]
 struct HistogramCacheState {
-    cached: Option<(HistogramKey, TextTimeHistogramResponse)>,
+    cached: Vec<(HistogramKey, TextTimeHistogramResponse)>,
     inflight: Option<HistogramKey>,
+}
+
+impl HistogramCacheState {
+    fn get(&mut self, key: &HistogramKey) -> Option<TextTimeHistogramResponse> {
+        let pos = self.cached.iter().position(|(k, _)| k == key)?;
+        let entry = self.cached.remove(pos);
+        let resp = entry.1.clone();
+        self.cached.push(entry);
+        Some(resp)
+    }
+
+    fn put(&mut self, key: HistogramKey, resp: TextTimeHistogramResponse) {
+        self.cached.retain(|(k, _)| k != &key);
+        self.cached.push((key, resp));
+        while self.cached.len() > HISTOGRAM_CACHE_ENTRIES {
+            self.cached.remove(0);
+        }
+    }
 }
 
 struct CachedDecodedJson {
@@ -268,6 +390,8 @@ pub struct TextInsightsSession {
     decoded_json_cache: Mutex<Option<CachedDecodedJson>>,
     histogram_cache: Mutex<HistogramCacheState>,
     histogram_done: Condvar,
+    /// LOG-21: previous completed filter round (see CachedFilterResult).
+    filter_cache: Mutex<Option<CachedFilterResult>>,
 }
 
 impl Default for TextInsightsSession {
@@ -291,6 +415,7 @@ impl TextInsightsSession {
             decoded_json_cache: Mutex::new(None),
             histogram_cache: Mutex::new(HistogramCacheState::default()),
             histogram_done: Condvar::new(),
+            filter_cache: Mutex::new(None),
         }
     }
 
@@ -308,6 +433,131 @@ impl TextInsightsSession {
             .decoded_json_cache
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = None;
+        *self.filter_cache.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+
+    fn content_key(&self, bridge: &dyn TextSessionBridge) -> FilterContentKey {
+        let info = bridge.info();
+        FilterContentKey {
+            revision: self.content_revision.load(Ordering::Acquire),
+            file_size: info.file_size,
+            total_lines: info.total_lines,
+            encoding: info.encoding,
+            indexing_complete: info.indexing_complete,
+        }
+    }
+
+    /// LOG-21: before a filter switch, (a) serve an identical re-apply
+    /// from the active result, (b) restore the cached previous round
+    /// on an exact query+content match (swapping the outgoing round
+    /// into the cache), or (c) snapshot the outgoing completed round
+    /// into the cache and let the caller scan. Returns a summary when
+    /// no scan is needed.
+    fn prepare_filter_switch(
+        &self,
+        bridge: &dyn TextSessionBridge,
+        query: &TextFilterQuery,
+        cancel: &CancelToken,
+    ) -> Option<TextFilterSummary> {
+        if query.is_empty() {
+            // Clearing still snapshots the outgoing round so a later
+            // "return to filter" can restore it without rescanning.
+            self.snapshot_outgoing_filter(bridge);
+            return None;
+        }
+        let key = self.content_key(bridge);
+        {
+            let guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(state) = guard.as_ref() {
+                if &state.query == query && state.reusable_for(&key) {
+                    drop(guard);
+                    return Some(self.filter_status(bridge));
+                }
+            }
+        }
+        let cached = {
+            let mut cache = self.filter_cache.lock().unwrap_or_else(|p| p.into_inner());
+            match cache.as_ref() {
+                Some(entry) if &entry.query == query && entry.key == key => cache.take(),
+                _ => None,
+            }
+        };
+        let Some(cached) = cached else {
+            self.snapshot_outgoing_filter(bridge);
+            return None;
+        };
+        // Swap: outgoing completed round becomes the cached round.
+        self.snapshot_outgoing_filter(bridge);
+        *self
+            .pending_filter_job
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
+        let compiled = CompiledFilter::compile(query).ok()?;
+        let gen = self.filter_generation.fetch_add(1, Ordering::AcqRel) + 1;
+        let summary = TextFilterSummary {
+            active: true,
+            matched_lines: cached.matched_lines.len() as u64,
+            trace_elapsed_ms: cached.trace_times.elapsed(),
+            scanned_lines: cached.scanned_lines,
+            level_counts: cached.level_counts.clone(),
+            truncated: cached.truncated,
+            attached_stack_lines: cached.attached_stack_lines,
+            scanning: false,
+            partial: cached.partial,
+        };
+        let mut guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(prev) = guard.as_ref() {
+            prev.cancel.cancel();
+        }
+        *guard = Some(ActiveFilterState {
+            generation: gen,
+            query: cached.query,
+            content_key: cached.key,
+            compiled,
+            matched_lines: cached.matched_lines,
+            matched_offsets: cached.matched_offsets,
+            trace_times: cached.trace_times,
+            scanned_lines: cached.scanned_lines,
+            level_counts: cached.level_counts,
+            truncated: cached.truncated,
+            partial: cached.partial,
+            attached_stack_lines: cached.attached_stack_lines,
+            pre_last_stack_state: cached.pre_last_stack_state,
+            last_line_attached_stack: cached.last_line_attached_stack,
+            last_counted_level: cached.last_counted_level,
+            preview: None,
+            scanning: false,
+            cancel: cancel.clone(),
+        });
+        Some(summary)
+    }
+
+    fn snapshot_outgoing_filter(&self, bridge: &dyn TextSessionBridge) {
+        let key = self.content_key(bridge);
+        let snapshot = {
+            let guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
+            guard
+                .as_ref()
+                .filter(|state| state.reusable_for(&key))
+                .map(|state| CachedFilterResult {
+                    key,
+                    query: state.query.clone(),
+                    matched_lines: state.matched_lines.clone(),
+                    matched_offsets: state.matched_offsets.clone(),
+                    trace_times: state.trace_times,
+                    scanned_lines: state.scanned_lines,
+                    level_counts: state.level_counts.clone(),
+                    truncated: state.truncated,
+                    partial: state.partial,
+                    attached_stack_lines: state.attached_stack_lines,
+                    pre_last_stack_state: state.pre_last_stack_state,
+                    last_line_attached_stack: state.last_line_attached_stack,
+                    last_counted_level: state.last_counted_level,
+                })
+        };
+        if let Some(snapshot) = snapshot {
+            *self.filter_cache.lock().unwrap_or_else(|p| p.into_inner()) = Some(snapshot);
+        }
     }
 
     fn load_decoded_large_json(
@@ -367,6 +617,10 @@ impl TextInsightsSession {
             }
             return Ok(summary);
         }
+        if let Some(summary) = self.prepare_filter_switch(bridge, &query, cancel) {
+            return Ok(summary);
+        }
+        let content_key = self.content_key(bridge);
         let gen = self.filter_generation.fetch_add(1, Ordering::AcqRel) + 1;
         {
             let mut guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
@@ -442,6 +696,7 @@ impl TextInsightsSession {
         *guard = Some(ActiveFilterState {
             generation: gen,
             query,
+            content_key,
             compiled,
             matched_lines: scan_out.matched_lines,
             matched_offsets: scan_out.matched_offsets,
@@ -468,17 +723,19 @@ impl TextInsightsSession {
         query: TextFilterQuery,
         cancel: &CancelToken,
     ) -> Result<(TextFilterSummary, Option<ProgressiveFilterJob>), AppError> {
-        let mut query = query;
-        let mut reverse = query.reverse().then(|| {
-            query.include_stack_traces = false;
-            ReverseWindow {
-                handle: None,
-                end: None,
-                floor: 0,
-                line_limit: query.recent_lines,
-                duration: query.recent_ms,
-                last_only: query.last_only,
-            }
+        if let Some(summary) = self.prepare_filter_switch(bridge, &query, cancel) {
+            return Ok((summary, None));
+        }
+        let content_key = self.content_key(bridge);
+        // LOG-21: reverse windows keep the caller's include_stack_traces
+        // instead of silently dropping attached stacks.
+        let mut reverse = query.reverse().then(|| ReverseWindow {
+            handle: None,
+            end: None,
+            floor: 0,
+            line_limit: query.recent_lines,
+            duration: query.recent_ms,
+            last_only: query.last_only,
         });
         let gen = self.filter_generation.fetch_add(1, Ordering::AcqRel) + 1;
         {
@@ -551,6 +808,7 @@ impl TextInsightsSession {
             *guard = Some(ActiveFilterState {
                 generation: gen,
                 query,
+                content_key,
                 compiled,
                 matched_lines: scan_out.matched_lines,
                 matched_offsets: scan_out.matched_offsets,
@@ -659,6 +917,7 @@ impl TextInsightsSession {
         *guard = Some(ActiveFilterState {
             generation: gen,
             query,
+            content_key,
             compiled,
             matched_lines: scan_out.matched_lines,
             matched_offsets: scan_out.matched_offsets,
@@ -891,6 +1150,9 @@ impl TextInsightsSession {
 
                 if out.reached_eof || state.truncated {
                     state.scanning = false;
+                    // LOG-21: the completed scan covers current content
+                    // even if appends landed while it ran.
+                    state.content_key = self.content_key(bridge);
                     done = true;
                 }
             }
@@ -1448,8 +1710,6 @@ impl TextInsightsSession {
         let key = HistogramKey {
             revision,
             file_size: info.file_size,
-            total_lines: info.total_lines,
-            indexed_bytes: info.indexed_bytes,
             encoding: info.encoding.clone(),
             bucket_count,
             zoom_start_ms: start_ts_ms,
@@ -1457,7 +1717,7 @@ impl TextInsightsSession {
             filter_generation,
             use_active_filter,
         };
-        // LOG-14: single-entry cache + in-flight merge. Identical
+        // LOG-14/19: multi-entry cache + in-flight merge. Identical
         // concurrent requests wait for the leader instead of each
         // full-scanning; partial/cancelled results are never cached.
         let interrupted = || {
@@ -1476,10 +1736,8 @@ impl TextInsightsSession {
                 {
                     return interrupted();
                 }
-                if let Some((cached_key, resp)) = &state.cached {
-                    if *cached_key == key {
-                        return Ok(resp.clone());
-                    }
+                if let Some(resp) = state.get(&key) {
+                    return Ok(resp);
                 }
                 match &state.inflight {
                     Some(inflight) if *inflight == key => {
@@ -1541,12 +1799,14 @@ impl TextInsightsSession {
         }
         if leader && state.inflight.as_ref() == Some(&key) {
             state.inflight = None;
-            if let Ok(resp) = &result {
-                if !resp.partial && !cancel.is_cancelled() {
-                    state.cached = Some((key, resp.clone()));
-                }
-            }
             self.histogram_done.notify_all();
+        }
+        // LOG-19: non-leader computations (a different histogram was in
+        // flight) also populate the cache, so toggling back hits it.
+        if let Ok(resp) = &result {
+            if !resp.partial && !cancel.is_cancelled() {
+                state.put(key, resp.clone());
+            }
         }
         result
     }
@@ -2245,7 +2505,18 @@ impl TextInsightsPort for TextInsightsSession {
         old_total_lines: u64,
     ) -> Result<(), AppError> {
         self.invalidate_content();
-        self.refresh_filter_after_append(bridge, old_total_lines)
+        self.refresh_filter_after_append(bridge, old_total_lines)?;
+        // LOG-21: a completed incremental refresh covers current
+        // content; keep its cache identity current.
+        {
+            let mut guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(state) = guard.as_mut() {
+                if !state.scanning {
+                    state.content_key = self.content_key(bridge);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn current_filtered_total(&self) -> Option<u64> {

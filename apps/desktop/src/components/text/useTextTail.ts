@@ -105,8 +105,8 @@ export function useTextTail({
           return; // countIncomplete stays true: the count is a lower bound.
         }
         const count = Math.min(TAIL_COUNT_CHUNK_LINES, range.end - range.cursor, budgetLeft);
-        const { lines } = await engineClient.textReadViewport(docId, range.cursor, count, 0, 512);
-        if (pausedRange.current !== range || !lines.length || lines[0].line_number !== range.cursor) {
+        const { lines, locating, approximate } = await engineClient.textReadViewport(docId, range.cursor, count, 0, 512);
+        if (pausedRange.current !== range || locating || approximate || !lines.length || lines[0].line_number !== range.cursor) {
           flush();
           return;
         }
