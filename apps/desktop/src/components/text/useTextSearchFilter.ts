@@ -298,7 +298,7 @@ export function useTextSearchFilter({
   // LOG-36: only the current applied filter may serve rows/status. The
   // previous snapshot remains visible (marked stale) while apply/viewport wait.
   const filterReadyRef = useRef(true);
-  const runSearchOrFilterRef = useRef<((opts: RunSearchOrFilterOptions) => Promise<void>) | null>(null);
+  const runSearchOrFilterRef = useRef<(opts: RunSearchOrFilterOptions) => Promise<void>>(async () => {});
   const [filterUpdating, setFilterUpdating] = useState(false);
   // LOG-15: snapshot of the conditions that produced the visible results.
   // While the inputs differ (debounce window), counts/highlights are stale
@@ -1081,7 +1081,7 @@ export function useTextSearchFilter({
           recoveryScheduled = true;
           window.setTimeout(() => {
             if (nextFilterId !== activeFilterIdRef.current) return;
-            void runSearchOrFilterRef.current?.({
+            void runSearchOrFilterRef.current({
               ...opts,
               anchorLine: 0,
               initialFilterStartIndex: undefined,

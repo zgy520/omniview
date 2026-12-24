@@ -2213,43 +2213,74 @@ mod tests {
         assert_eq!(count, 5);
     }
 
-
     #[test]
     fn large_filtered_histogram_axis_follows_matched_span_not_edge_outliers() {
         use omniview_core::ResourceUri;
         use std::io::Cursor;
-        struct MemHandle { uri: ResourceUri, bytes: Vec<u8> }
+        struct MemHandle {
+            uri: ResourceUri,
+            bytes: Vec<u8>,
+        }
         impl ResourceHandle for MemHandle {
-            fn uri(&self) -> &ResourceUri { &self.uri }
-            fn size_bytes(&self) -> Option<u64> { Some(self.bytes.len() as u64) }
-            fn try_local_path(&self) -> Option<&std::path::Path> { None }
+            fn uri(&self) -> &ResourceUri {
+                &self.uri
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                Some(self.bytes.len() as u64)
+            }
+            fn try_local_path(&self) -> Option<&std::path::Path> {
+                None
+            }
             fn open_reader(&self) -> Result<Box<dyn std::io::Read + Send>, AppError> {
                 Ok(Box::new(Cursor::new(self.bytes.clone())))
             }
-            fn open_seekable_reader(&self) -> Result<Box<dyn omniview_core::ReadSeek + Send>, AppError> {
+            fn open_seekable_reader(
+                &self,
+            ) -> Result<Box<dyn omniview_core::ReadSeek + Send>, AppError> {
                 Ok(Box::new(Cursor::new(self.bytes.clone())))
             }
         }
         // LOG-50: 300k ERRORs inside 60s, bracketed by INFO a decade apart.
         let mut raw = String::from("2020-01-01T00:00:00Z INFO first\n");
         for i in 0..300_000u32 {
-            raw.push_str(&format!("2026-12-04T10:00:{:02}.{:03}Z ERROR burst-{i}\n", i / 5000, i % 1000));
+            raw.push_str(&format!(
+                "2026-12-04T10:00:{:02}.{:03}Z ERROR burst-{i}\n",
+                i / 5000,
+                i % 1000
+            ));
         }
         raw.push_str("2030-01-01T00:00:00Z INFO last\n");
         let len = raw.len() as u64;
-        let handle = MemHandle { uri: ResourceUri::parse("file:///D:/dense.log").unwrap(), bytes: raw.into_bytes() };
+        let handle = MemHandle {
+            uri: ResourceUri::parse("file:///D:/dense.log").unwrap(),
+            bytes: raw.into_bytes(),
+        };
         let compiled = CompiledFilter::compile(&crate::filter::TextFilterQuery {
-            levels: vec!["error".to_string()], ..Default::default()
-        }).unwrap();
+            levels: vec!["error".to_string()],
+            ..Default::default()
+        })
+        .unwrap();
         let res = compute_time_histogram_large_with_options(
-            &handle, "UTF-8", len, 300_002,
-            &TimeHistogramOptions { bucket_count: 48, zoom_start_ms: None, zoom_end_ms: None, filter: Some(&compiled) },
+            &handle,
+            "UTF-8",
+            len,
+            300_002,
+            &TimeHistogramOptions {
+                bucket_count: 48,
+                zoom_start_ms: None,
+                zoom_end_ms: None,
+                filter: Some(&compiled),
+            },
             &CancelToken::new(),
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(res.total_matched, 300_000);
         assert_eq!(res.total_errors, 300_000);
         let span = res.max_ms.unwrap() - res.min_ms.unwrap();
-        assert!(span <= 60_000, "axis span {span}ms must follow the matched minute");
+        assert!(
+            span <= 60_000,
+            "axis span {span}ms must follow the matched minute"
+        );
         assert!(res.buckets.iter().filter(|b| b.total_count > 0).count() > 1);
     }
 
