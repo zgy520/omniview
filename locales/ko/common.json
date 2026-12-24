@@ -1627,6 +1627,7 @@
     "collection": "모음 ({count})",
     "collection_clear": "비우기",
     "collection_empty": "비어 있음 — 우클릭으로 추가",
+    "system_action_failed": "시스템 작업에 실패했습니다. 파일에 계속 접근할 수 있는지 확인하세요.",
     "collection_copy": "URI 목록 복사",
     "collection_copied": "URI 목록을 복사했습니다",
     "collection_copy_failed": "목록을 복사할 수 없습니다",

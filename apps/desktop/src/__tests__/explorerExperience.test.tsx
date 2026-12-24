@@ -757,6 +757,40 @@ describe('EXP-36 moving around', () => {
     expect(saved.at(-1)).toMatchObject({ layout: { columnWidths: { modified: 156, kind: 80, size: 96 } } });
   });
 
+  it('EXP-57 reports host failures without exposing errors and ignores late failures after navigation', async () => {
+    const { go } = await mount();
+    const reveal = vi.spyOn(systemClient, 'revealInFileManager').mockRejectedValue(new Error('sensitive detail'));
+    fireEvent.contextMenu(row('b.txt'));
+    fireEvent.click(await screen.findByTestId('explorer-context-reveal'));
+    const notice = await screen.findByTestId('explorer-system-error');
+    expect(reveal).toHaveBeenCalledWith('file:///D:/x/b.txt');
+    expect(notice).not.toHaveTextContent('sensitive detail');
+    fireEvent.click(notice.querySelector('button')!);
+    expect(notice).not.toBeInTheDocument();
+    let fail!: () => void;
+    const copy = vi.spyOn(systemClient, 'copySystemPath').mockImplementation(() =>
+      new Promise((_, reject) => { fail = reject; }));
+    fireEvent.contextMenu(screen.getByTestId('explorer-list'));
+    fireEvent.click(await screen.findByTestId('explorer-folder-copy_path'));
+    expect(copy).toHaveBeenCalledWith('file:///D:/x/');
+    await go('file:///D:/y/');
+    await act(async () => fail());
+    expect(screen.queryByTestId('explorer-system-error')).toBeNull();
+  });
+
+  it('EXP-57 offers an explicit system fallback when opening a local folder fails', async () => {
+    vi.mocked(explorerClient.snapshotOpen).mockRejectedValue(new Error('offline'));
+    const reveal = vi.spyOn(systemClient, 'revealInFileManager').mockResolvedValue(undefined);
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    render(<I18nextProvider i18n={i18n}>
+      <ExplorerView viewId="unavailable" uri="file:///D:/lost/" locale="en" onNavigate={vi.fn()} onOpenDocument={vi.fn()} />
+    </I18nextProvider>);
+    const fallback = await screen.findByTestId('explorer-error-reveal');
+    expect(reveal).not.toHaveBeenCalled();
+    fireEvent.click(fallback);
+    expect(reveal).toHaveBeenCalledWith('file:///D:/lost/');
+  });
+
   it('offers the default app for files and folder actions on the empty area', async () => {
     const onOpenWithDefaultApp = vi.fn();
     await mount({ onOpenWithDefaultApp });

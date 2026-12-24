@@ -1821,7 +1821,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const columnStateRef = useRef({ viewMode, branchUri, columnItems, columnSelection, columnFocus });
   columnStateRef.current = { viewMode, branchUri, columnItems, columnSelection, columnFocus };
 
-  const resolveItemUri = useCallback(async (item: ExplorerItem): Promise<string | null> => {    if (item.uri) return item.uri;
+  const resolveItemUri = useCallback(async (item: ExplorerItem): Promise<string | null> => {
+    if (item.uri) return item.uri;
     if (!snapshotIdRef.current) return null;
     const resolved = await explorerClient
       .snapshotResolve(snapshotIdRef.current, item.name)
@@ -1829,10 +1830,32 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     return resolved?.item?.uri ?? null;
   }, []);
 
-  const openWithDefaultApp = useCallback((target: string) => {
-    if (onOpenWithDefaultApp) onOpenWithDefaultApp(target);
-    else void systemClient.openWithDefaultApp(target).catch(() => {});
-  }, [onOpenWithDefaultApp]);
+  const [systemActionFailed, setSystemActionFailed] = useState(false);
+  const systemActionSeq = useRef(0);
+  useLayoutEffect(() => {
+    setSystemActionFailed(false);
+    return () => { systemActionSeq.current++; };
+  }, [viewId, uri]);
+
+  const runSystemAction = useCallback(async (
+    target: string | ExplorerItem, action: (resource: string) => void | Promise<void>,
+  ) => {
+    const seq = ++systemActionSeq.current;
+    setSystemActionFailed(false);
+    try {
+      const resource = typeof target === 'string' ? target : await resolveItemUri(target);
+      if (seq !== systemActionSeq.current) return;
+      if (!resource) {
+        setSystemActionFailed(true);
+        return;
+      }
+      await action(resource);
+    } catch {
+      if (seq === systemActionSeq.current) setSystemActionFailed(true);
+    }
+  }, [resolveItemUri]);
+
+  const openWithDefaultApp = onOpenWithDefaultApp ?? systemClient.openWithDefaultApp;
 
   const runContextAction = useCallback(
     async (action: ExplorerContextActionId, item: ExplorerItem) => {
@@ -1850,31 +1873,22 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         case 'open':
           await openItem(item);
           break;
-        case 'open_default': {
-          const itemUri = await resolveItemUri(item);
-          if (itemUri) openWithDefaultApp(itemUri);
-          break;
-        }
-        case 'reveal': {
-          const itemUri = await resolveItemUri(item);
-          if (itemUri) await systemClient.revealInFileManager(itemUri).catch(() => {});
-          break;
-        }
-        case 'copy_name': {
-          await navigator.clipboard?.writeText(targets.join('\n')).catch(() => {});
-          break;
-        }
-        case 'copy_path': {
-          // Host boundary: only the canonical URI crosses; the bare
-          // system path is materialized and copied inside the shell.
-          const itemUri = await resolveItemUri(item);
-          if (itemUri) await systemClient.copySystemPath(itemUri).catch(() => {});
-          break;
-        }
+        case 'open_default':
+          return runSystemAction(item, openWithDefaultApp);
+        case 'reveal':
+          return runSystemAction(item, systemClient.revealInFileManager);
+        case 'copy_name':
+          return runSystemAction(uri, () => navigator.clipboard.writeText(targets.join('\n')));
+        case 'copy_path':
+          // The host alone materializes the system path.
+          return runSystemAction(item, systemClient.copySystemPath);
         case 'collect': {
+          const requests = inflightRef.current;
+          const visit = visitRef.current;
           const toAdd: { uri: string; name: string; dirUri: string }[] = [];
           for (const name of targets) {
-            const itemUri = await resolveItemUri({ name } as ExplorerItem);
+            const itemUri = await resolveItemUri(name === item.name ? item : { name } as ExplorerItem);
+            if (requests !== inflightRef.current || visit !== visitRef.current) return;
             if (itemUri) toAdd.push({ uri: itemUri, name, dirUri: uri });
           }
           addToCollection(toAdd);
@@ -1886,7 +1900,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           break;
       }
     },
-    [openItem, openWithDefaultApp, resolveItemUri, uri],
+    [openItem, openWithDefaultApp, resolveItemUri, runSystemAction, uri],
   );
 
   const runFolderAction = (action: ExplorerFolderActionId) => {
@@ -1894,8 +1908,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     switch (action) {
       case 'refresh': void refresh(); break;
       case 'paste_path': void pasteLocation(); break;
-      case 'reveal': void systemClient.revealInFileManager(uri).catch(() => {}); break;
-      case 'copy_path': void systemClient.copySystemPath(uri).catch(() => {}); break;
+      case 'reveal': void runSystemAction(uri, systemClient.revealInFileManager); break;
+      case 'copy_path': void runSystemAction(uri, systemClient.copySystemPath); break;
     }
   };
 
@@ -2946,6 +2960,14 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             </button>
           </div>
         )}
+        {systemActionFailed && (
+          <div role="alert" data-testid="explorer-system-error" className="flex items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-fg)]">
+            <span className="min-w-0 wrap-anywhere">{t('explorer.system_action_failed')}</span>
+            <button type="button" onClick={() => setSystemActionFailed(false)} className="ov-btn-ghost h-6 shrink-0 px-2">
+              {t('entitlement.close')}
+            </button>
+          </div>
+        )}
         {pasteFailed && (
           <div role="alert" className="flex items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-fg)]">
             <span className="min-w-0">{t('explorer.paste_path_failed')}</span>
@@ -3059,6 +3081,12 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
                 <button type="button" onClick={() => void load()} className="ov-btn-ghost ov-btn-ghost-active px-3">
                   {t('explorer.retry')}
                 </button>
+                {uri.startsWith('file:') && (
+                  <button type="button" data-testid="explorer-error-reveal"
+                    onClick={() => runFolderAction('reveal')} className="ov-btn-ghost max-w-full whitespace-normal px-3 wrap-anywhere">
+                    {t('explorer.reveal_in_system')}
+                  </button>
+                )}
               </div>
             ) : viewTotal === 0 ? (
               <div ref={scrollRef} role="listbox" aria-label={t('explorer.directory')} tabIndex={0}
@@ -3160,8 +3188,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
                 onFollowUri={followPreviewUri}
                 onStepUri={(target) => void stepPreviewUri(target)}
                 onReload={() => { if (previewItem) void openPreview(previewItem, true); }}
-                onRevealUri={(target) => void systemClient.revealInFileManager(target).catch(() => {})}
-                onOpenWithDefaultApp={openWithDefaultApp}
+                onRevealUri={(target) => void runSystemAction(target, systemClient.revealInFileManager)}
+                onOpenWithDefaultApp={(target) => void runSystemAction(target, openWithDefaultApp)}
                 onTogglePin={() => {
                   if (!previewItem) return;
                   if (pinnedPreview?.name === previewItem.name) {

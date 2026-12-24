@@ -1627,6 +1627,7 @@
     "collection": "臨時集合（{count}）",
     "collection_clear": "清空",
     "collection_empty": "集合為空，右鍵檔案可加入",
+    "system_action_failed": "系統操作失敗，請檢查是否仍可存取檔案。",
     "collection_copy": "複製 URI 清單",
     "collection_copied": "已複製 URI 清單",
     "collection_copy_failed": "無法複製清單",
