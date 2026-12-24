@@ -1,10 +1,10 @@
 use crate::analysis::{
     apply_matched_lines_iter, apply_matched_offsets, binary_search_timestamp,
-    compute_minimap_large, compute_minimap_small, compute_time_histogram_large_with_options,
-    compute_time_histogram_small_with_options, sanitize_log_text, ExcerptBookmarkMeta,
-    TextExcerptFormat, TextExcerptOptions, TextExcerptSource, TextExportExcerptResponse,
-    TextMinimapResponse, TextTimeHistogramResponse, TextTimestampJumpResponse,
-    TimeHistogramOptions,
+    compute_minimap_large, compute_minimap_small, compute_scoped_time_histogram,
+    compute_time_histogram_large_with_options, compute_time_histogram_small_with_options,
+    sanitize_log_text, ExcerptBookmarkMeta, TextExcerptFormat, TextExcerptOptions,
+    TextExcerptSource, TextExportExcerptResponse, TextMinimapResponse, TextTimeHistogramResponse,
+    TextTimestampJumpResponse, TimeHistogramOptions,
 };
 use crate::filter::{
     is_potential_stack_continuation_line, scan_filter_large_chunked, scan_filter_large_with_state,
@@ -77,6 +77,7 @@ struct FilterContentKey {
 struct CachedFilterResult {
     key: FilterContentKey,
     query: TextFilterQuery,
+    resolved_recent_range: Option<[i64; 2]>,
     matched_lines: Vec<u64>,
     matched_offsets: Vec<u64>,
     trace_times: crate::filter::TraceTimes,
@@ -136,7 +137,9 @@ struct ReverseWindow {
     floor: u64,
     line_limit: Option<u64>,
     duration: Option<u64>,
-    last_only: bool,
+    remaining_matches: Option<u64>,
+    explicit_time_window: bool,
+    saw_timestamp: bool,
 }
 
 impl ReverseWindow {
@@ -164,7 +167,8 @@ impl ReverseWindow {
         if end <= self.floor {
             return Ok(FilterScanOutput {
                 reached_eof: true,
-                partial: self.duration.is_some(),
+                partial: self.duration.is_some()
+                    || (self.explicit_time_window && !self.saw_timestamp),
                 ..Default::default()
             });
         }
@@ -259,6 +263,13 @@ impl ReverseWindow {
                     });
                 }
             }
+        } else if self.explicit_time_window && !self.saw_timestamp {
+            compiled.set_collect_timestamps(true);
+            let out = scan_chunk(compiled);
+            compiled.set_collect_timestamps(false);
+            let out = out?;
+            self.saw_timestamp = out.timestamp_last.is_some();
+            out
         } else {
             scan_chunk(compiled)?
         };
@@ -269,17 +280,23 @@ impl ReverseWindow {
         // Even a completely ordered suffix says nothing about timestamps
         // in the unread prefix. Only a physical bound can finish the window.
         out.reached_eof = start == self.floor;
-        if self.last_only && !out.matched_lines.is_empty() {
-            // LOG-21: keep the latest match together with its attached
-            // stack (reversed order: stack lines first, head last).
-            // Only stop scanning once the head is inside this chunk.
-            let keep = out
-                .matched_is_attached
-                .iter()
-                .position(|attached| !attached)
-                .map_or(out.matched_lines.len(), |head| head + 1);
-            let found_head = keep <= out.matched_lines.len()
-                && out.matched_is_attached.get(keep - 1) == Some(&false);
+        if out.reached_eof && self.explicit_time_window && !self.saw_timestamp {
+            out.partial = true;
+        }
+        if let Some(remaining) = &mut self.remaining_matches {
+            // Reverse primary matches are counted across chunks. Attached stack
+            // rows appear before their head and do not consume the quota.
+            let mut keep = out.matched_lines.len();
+            for (idx, attached) in out.matched_is_attached.iter().enumerate() {
+                if !attached {
+                    *remaining = remaining.saturating_sub(1);
+                    if *remaining == 0 {
+                        keep = idx + 1;
+                        out.reached_eof = true;
+                        break;
+                    }
+                }
+            }
             out.matched_lines.truncate(keep);
             out.matched_offsets.truncate(keep);
             out.matched_is_attached.truncate(keep);
@@ -289,9 +306,6 @@ impl ReverseWindow {
             out.level_counts = LogLevelCounts::default();
             for level in out.matched_levels.iter().flatten() {
                 out.level_counts.record(*level);
-            }
-            if found_head {
-                out.reached_eof = true;
             }
         }
         Ok(out)
@@ -492,9 +506,13 @@ impl TextInsightsSession {
             .pending_filter_job
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = None;
-        let compiled = CompiledFilter::compile(query).ok()?;
+        let mut compiled = CompiledFilter::compile(query).ok()?;
+        if let (Some([_, end]), Some(duration)) = (cached.resolved_recent_range, query.recent_ms) {
+            compiled.limit_recent(end, duration);
+        }
         let gen = self.filter_generation.fetch_add(1, Ordering::AcqRel) + 1;
         let summary = TextFilterSummary {
+            resolved_recent_range: cached.resolved_recent_range,
             active: true,
             matched_lines: cached.matched_lines.len() as u64,
             trace_elapsed_ms: cached.trace_times.elapsed(),
@@ -542,6 +560,7 @@ impl TextInsightsSession {
                 .map(|state| CachedFilterResult {
                     key,
                     query: state.query.clone(),
+                    resolved_recent_range: state.compiled.resolved_recent_range(),
                     matched_lines: state.matched_lines.clone(),
                     matched_offsets: state.matched_offsets.clone(),
                     trace_times: state.trace_times,
@@ -632,6 +651,7 @@ impl TextInsightsSession {
                 drop(guard);
                 let info = bridge.info();
                 return Ok(TextFilterSummary {
+                    resolved_recent_range: None,
                     active: false,
                     matched_lines: info.total_lines,
                     trace_elapsed_ms: None,
@@ -668,6 +688,7 @@ impl TextInsightsSession {
         if cancel.is_cancelled() || self.filter_generation.load(Ordering::Acquire) != gen {
             let info = bridge.info();
             return Ok(TextFilterSummary {
+                resolved_recent_range: None,
                 active: false,
                 matched_lines: info.total_lines,
                 trace_elapsed_ms: None,
@@ -681,6 +702,7 @@ impl TextInsightsSession {
         }
 
         let summary = TextFilterSummary {
+            resolved_recent_range: compiled.resolved_recent_range(),
             active: true,
             matched_lines: scan_out.matched_lines.len() as u64,
             trace_elapsed_ms: scan_out.trace_times.elapsed(),
@@ -735,7 +757,9 @@ impl TextInsightsSession {
             floor: 0,
             line_limit: query.recent_lines,
             duration: query.recent_ms,
-            last_only: query.last_only,
+            remaining_matches: query.last_matches.or(query.last_only.then_some(1)),
+            explicit_time_window: query.window_start_ts_ms.is_some(),
+            saw_timestamp: false,
         });
         let gen = self.filter_generation.fetch_add(1, Ordering::AcqRel) + 1;
         {
@@ -749,6 +773,7 @@ impl TextInsightsSession {
                 let info = bridge.info();
                 return Ok((
                     TextFilterSummary {
+                        resolved_recent_range: None,
                         active: false,
                         matched_lines: info.total_lines,
                         trace_elapsed_ms: None,
@@ -777,6 +802,7 @@ impl TextInsightsSession {
                 let info = bridge.info();
                 return Ok((
                     TextFilterSummary {
+                        resolved_recent_range: None,
                         active: false,
                         matched_lines: info.total_lines,
                         trace_elapsed_ms: None,
@@ -791,6 +817,7 @@ impl TextInsightsSession {
                 ));
             }
             let summary = TextFilterSummary {
+                resolved_recent_range: None,
                 active: true,
                 matched_lines: scan_out.matched_lines.len() as u64,
                 trace_elapsed_ms: scan_out.trace_times.elapsed(),
@@ -857,6 +884,7 @@ impl TextInsightsSession {
             let info = bridge.info();
             return Ok((
                 TextFilterSummary {
+                    resolved_recent_range: None,
                     active: false,
                     matched_lines: info.total_lines,
                     trace_elapsed_ms: None,
@@ -884,6 +912,7 @@ impl TextInsightsSession {
         };
         let scanning = !scan_out.reached_eof && !scan_out.truncated;
         let summary = TextFilterSummary {
+            resolved_recent_range: compiled.resolved_recent_range(),
             active: true,
             matched_lines: scan_out.matched_lines.len() as u64,
             trace_elapsed_ms: scan_out.trace_times.elapsed(),
@@ -1135,6 +1164,11 @@ impl TextInsightsSession {
                         }
                     }
                 }
+                if state.compiled.resolved_recent_range().is_none()
+                    && job.compiled.resolved_recent_range().is_some()
+                {
+                    state.compiled = job.compiled.clone();
+                }
                 state.trace_times.merge(out.trace_times);
                 state.scanned_lines += out.scanned_lines;
                 state.level_counts.error += out.level_counts.error;
@@ -1308,6 +1342,7 @@ impl TextInsightsSession {
                 partial = partial || p.partial;
             }
             return TextFilterSummary {
+                resolved_recent_range: state.compiled.resolved_recent_range(),
                 active: true,
                 matched_lines: state.visible_total() as u64,
                 trace_elapsed_ms: trace.elapsed(),
@@ -1322,6 +1357,7 @@ impl TextInsightsSession {
         drop(guard);
         let info = bridge.info();
         TextFilterSummary {
+            resolved_recent_range: None,
             active: false,
             matched_lines: info.total_lines,
             trace_elapsed_ms: None,
@@ -1694,17 +1730,18 @@ impl TextInsightsSession {
         cancel: &CancelToken,
     ) -> Result<TextTimeHistogramResponse, AppError> {
         let revision = self.content_revision.load(Ordering::Acquire);
-        let (compiled_filter, filter_generation): (Option<CompiledFilter>, u64) =
+        let (compiled_filter, filter_generation, scoped): (Option<CompiledFilter>, u64, bool) =
             if use_active_filter {
                 let guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
                 match guard.as_ref() {
+                    Some(state) if state.query.reverse() => (None, state.generation, true),
                     Some(state) if state.query.has_non_time_criteria() => {
-                        (Some(state.compiled.clone()), state.generation)
+                        (Some(state.compiled.clone()), state.generation, false)
                     }
-                    _ => (None, 0),
+                    _ => (None, 0, false),
                 }
             } else {
-                (None, 0)
+                (None, 0, false)
             };
         let info = bridge.info();
         let key = HistogramKey {
@@ -1721,7 +1758,8 @@ impl TextInsightsSession {
         // concurrent requests wait for the leader instead of each
         // full-scanning; partial/cancelled results are never cached.
         let interrupted = || {
-            let mut response = crate::analysis::empty_histogram(false, compiled_filter.is_some());
+            let mut response =
+                crate::analysis::empty_histogram(false, scoped || compiled_filter.is_some());
             response.partial = true;
             Ok(response)
         };
@@ -1766,6 +1804,43 @@ impl TextInsightsSession {
             filter: compiled_filter.as_ref(),
         };
         let result = (|| -> Result<TextTimeHistogramResponse, AppError> {
+            if scoped {
+                let (rows, offsets_valid, partial) = {
+                    let guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
+                    let Some(active) = guard.as_ref().filter(|s| s.generation == filter_generation)
+                    else {
+                        return interrupted();
+                    };
+                    // Don't populate cache with a moving set of matches.
+                    if active.scanning || active.content_key != self.content_key(bridge) {
+                        return interrupted();
+                    }
+                    let offsets_valid = active.matched_offsets.len() == active.matched_lines.len();
+                    let rows = if offsets_valid {
+                        active.visible_slice(0, active.visible_total())
+                    } else {
+                        active.visible_lines().map(|line| (line, 0)).collect()
+                    };
+                    (
+                        rows,
+                        offsets_valid,
+                        active.partial || active.truncated || active.cancel.is_cancelled(),
+                    )
+                };
+                let response = compute_scoped_time_histogram(
+                    bridge,
+                    rows,
+                    offsets_valid,
+                    info.total_lines,
+                    &opts,
+                    cancel,
+                    partial,
+                )?;
+                if self.filter_generation.load(Ordering::Acquire) != filter_generation {
+                    return interrupted();
+                }
+                return Ok(response);
+            }
             let mut small_res: Option<TextTimeHistogramResponse> = None;
             let is_small = bridge.with_small_bytes(&mut |bytes, enc, total_lines| {
                 small_res = Some(compute_time_histogram_small_with_options(

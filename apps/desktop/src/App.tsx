@@ -1243,7 +1243,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     [i18n, setLocale, setLastError],
   );
 
-  // Viewers register fit actions for the Command Palette. Track only fit capability changes
+  // Viewers register fit actions for the Command Palette and menu placement. Track capability changes only
   // so the shell never re-renders on live zoom or viewport changes.
   const focusedDocIdRef = useRef(focusedDocId);
   focusedDocIdRef.current = focusedDocId;
@@ -1256,7 +1256,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
       if (cancelled) return;
       const ctrl = getViewportFitController(focusedDocIdRef.current);
       const signature = ctrl
-        ? `${Boolean(ctrl.fitWidth)}|${Boolean(ctrl.fitPage)}|${Boolean(ctrl.actualSize)}`
+        ? [ctrl.fitWidth, ctrl.fitPage, ctrl.actualSize, ctrl.documentActionsInMenu, ctrl.zoomIn, ctrl.zoomOut, ctrl.resetZoom, ctrl.print, ctrl.openProperties].map(Boolean).join('|')
         : '';
       if (signature === fitSignatureRef.current) return;
       fitSignatureRef.current = signature;
@@ -3570,6 +3570,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
               viewOrder={viewOrder}
               activeTab={focusedTab}
               directoryActive={focusedDirectoryTab !== null}
+              documentMenuController={activeFitCtrl?.documentActionsInMenu ? activeFitCtrl : undefined}
               activeLocationFullPath={activeLocation?.fullPath ?? null}
               pinnedDocIds={pinnedDocIds}
               pathCopied={pathCopied}

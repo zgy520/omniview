@@ -3,6 +3,8 @@ import { useTranslation } from 'react-i18next';
 import type { LogBookmarkItem } from './LogBookmarksPanel';
 import type { CsvDelimiter } from './utils/csv';
 import type { TextFilterSummary, TextLineSlice } from '../../types/engine';
+import type { LogFixedPrefix } from '../../types/text';
+import { DEFAULT_LOG_FIXED_PREFIX, fixedPrefixEnd, splitPrefixSegments } from './utils/logFixedPrefix';
 import type { TextLineEnding } from '../../generated/text';
 import {
   findMatchingBracketInLines,
@@ -13,6 +15,7 @@ import {
   detectUiLogLevel,
   highlightTextSegmentsMulti,
   type HighlightRule,
+  type MultiHighlightSegment,
 } from './utils/logHighlight';
 import type { FoldableLineRow } from './utils/stackTraceFold';
 import {
@@ -22,6 +25,7 @@ import {
 } from './utils/syntaxHighlight';
 import type { TextAdaptiveCapabilities } from './utils/textDocumentProfile';
 import type { FilterChipItem } from './utils/textViewerHelpers';
+import { CONTEXT_MAX_LINES, CONTEXT_MAX_OPEN, type ExpandedContext, type ExpandedContexts } from './useTextSearchFilter';
 
 export interface TextLineContextMenuPayload {
   x: number;
@@ -52,7 +56,12 @@ export interface TextLineViewportProps {
   caseSensitive: boolean;
   useRegex: boolean;
   highlightRules: HighlightRule[];
-  expandedContexts: Record<number, { radius: number; lines: TextLineSlice[] }>;
+  expandedContexts: ExpandedContexts;
+  contextTotalLines?: number;
+  contextIndexingComplete?: boolean;
+  contextMaxHeight?: number;
+  contextMaxWidth?: number;
+  contextControlsDisabled?: boolean;
   expandedLines?: Record<
     number,
     {
@@ -68,6 +77,9 @@ export interface TextLineViewportProps {
   >;
   bookmarks: LogBookmarkItem[];
   wrap: boolean;
+  logFixedPrefix?: LogFixedPrefix;
+  viewportWidth?: number;
+  fontSize?: number;
   showWhitespace?: boolean;
   lineEnding?: TextLineEnding;
   onFocusLine: (line: TextLineSlice) => void;
@@ -76,7 +88,8 @@ export interface TextLineViewportProps {
   onOpenContextMenu: (payload: TextLineContextMenuPayload) => void;
   onToggleBookmark?: (line: TextLineSlice) => void;
   onToggleStackHead: (headLine: number, currentlyCollapsed: boolean) => void;
-  onToggleContext: (lineNum: number, radius: number) => void;
+  onToggleContext: (lineNum: number) => void;
+  onMoreContext?: (lineNum: number) => void;
   onJumpFromFilteredToSource: (lineNum: number) => void;
   onClearAllFilters: () => void;
 }
@@ -398,9 +411,17 @@ export function TextLineViewport({
   useRegex,
   highlightRules,
   expandedContexts,
+  contextTotalLines = 0,
+  contextIndexingComplete = false,
+  contextMaxHeight = 160,
+  contextMaxWidth,
+  contextControlsDisabled = false,
   expandedLines,
   bookmarks,
   wrap,
+  logFixedPrefix = DEFAULT_LOG_FIXED_PREFIX,
+  viewportWidth = 0,
+  fontSize = 14,
   showWhitespace = false,
   lineEnding,
   onFocusLine,
@@ -410,11 +431,13 @@ export function TextLineViewport({
   onToggleBookmark,
   onToggleStackHead,
   onToggleContext,
+  onMoreContext,
   onJumpFromFilteredToSource,
   onClearAllFilters,
 }: TextLineViewportProps) {
   const { t } = useTranslation('common');
   const [hoveredBracket, setHoveredBracket] = useState<BracketPosition | null>(null);
+  const contextSlotsFull = Object.keys(expandedContexts).length >= CONTEXT_MAX_OPEN;
 
   const visibleLinesForBracket = useMemo(
     () =>
@@ -445,6 +468,11 @@ export function TextLineViewport({
           ],
     [searchOpen, includeChips, searchQuery],
   );
+  const fixedGutter = adaptiveCaps.isLogProfile && logFixedPrefix.mode !== 'off' && viewportWidth >= 160;
+  const gutterWidth = isFilterActive ? 96 : 80;
+  const fixedCells = fixedGutter && !wrap
+    ? Math.max(0, Math.floor((Math.min(viewportWidth * 0.48, viewportWidth - 120) - gutterWidth - 16) / (fontSize * 0.75)))
+    : 0;
   const bookmarkedLines = useMemo(
     () => new Set(bookmarks.map((b) => b.lineNumber)),
     [bookmarks],
@@ -503,8 +531,17 @@ export function TextLineViewport({
             activeTarget={activeTarget}
             expandedLine={expandedLine}
             expandedCtx={isFilterActive ? expandedContexts[line.line_number] : undefined}
+            contextSlotsFull={contextSlotsFull}
+            contextTotalLines={contextTotalLines}
+            contextIndexingComplete={contextIndexingComplete}
+            contextMaxHeight={contextMaxHeight}
+            contextMaxWidth={contextMaxWidth}
+            contextControlsDisabled={contextControlsDisabled}
             isBookmarked={bookmarkedLines.has(line.line_number)}
             wrap={wrap}
+            fixedGutter={fixedGutter}
+            fixedCells={fixedCells}
+            logFixedPrefix={logFixedPrefix}
             showWhitespace={showWhitespace}
             lineEnding={lineEnding}
             matchedBrackets={matchedBrackets}
@@ -516,6 +553,7 @@ export function TextLineViewport({
             onToggleBookmark={onToggleBookmark}
             onToggleStackHead={onToggleStackHead}
             onToggleContext={onToggleContext}
+            onMoreContext={onMoreContext}
             onJumpFromFilteredToSource={onJumpFromFilteredToSource}
           />
         );
@@ -548,9 +586,18 @@ interface TextLineRowProps {
     highlightRange?: [number, number] | null;
     fromSearchReveal?: boolean;
   };
-  expandedCtx?: { radius: number; lines: TextLineSlice[] };
+  expandedCtx?: ExpandedContext;
+  contextSlotsFull: boolean;
+  contextTotalLines: number;
+  contextIndexingComplete: boolean;
+  contextMaxHeight: number;
+  contextMaxWidth?: number;
+  contextControlsDisabled: boolean;
   isBookmarked: boolean;
   wrap: boolean;
+  fixedGutter: boolean;
+  fixedCells: number;
+  logFixedPrefix: LogFixedPrefix;
   showWhitespace: boolean;
   lineEnding?: TextLineEnding;
   matchedBrackets: BracketPairMatch | null;
@@ -561,7 +608,8 @@ interface TextLineRowProps {
   onOpenContextMenu: (payload: TextLineContextMenuPayload) => void;
   onToggleBookmark?: (line: TextLineSlice) => void;
   onToggleStackHead: (headLine: number, currentlyCollapsed: boolean) => void;
-  onToggleContext: (lineNum: number, radius: number) => void;
+  onToggleContext: (lineNum: number) => void;
+  onMoreContext?: (lineNum: number) => void;
   onJumpFromFilteredToSource: (lineNum: number) => void;
 }
 
@@ -590,8 +638,17 @@ const TextLineRow = memo(
     activeTarget,
     expandedLine,
     expandedCtx,
+    contextSlotsFull,
+    contextTotalLines,
+    contextIndexingComplete,
+    contextMaxHeight,
+    contextMaxWidth,
+    contextControlsDisabled,
     isBookmarked,
     wrap,
+    fixedGutter,
+    fixedCells,
+    logFixedPrefix,
     showWhitespace,
     lineEnding,
     matchedBrackets,
@@ -603,10 +660,17 @@ const TextLineRow = memo(
     onToggleBookmark,
     onToggleStackHead,
     onToggleContext,
+    onMoreContext,
     onJumpFromFilteredToSource,
   }: TextLineRowProps) {
     const { t, i18n } = useTranslation('common');
     const { line } = row;
+    const contextLastLine = expandedCtx?.lines.at(-1)?.line_number;
+    const contextAtEnd = contextIndexingComplete && contextLastLine !== undefined && contextLastLine + 1 >= contextTotalLines;
+    const contextAtLimit = (expandedCtx?.lines.length ?? 0) >= CONTEXT_MAX_LINES;
+    const contextOpenBlocked = !expandedCtx && (contextControlsDisabled || contextSlotsFull);
+    const contextToggleLabel = expandedCtx ? t('text_viewer.collapse_context')
+      : contextSlotsFull ? t('text_viewer.context_open_limit', { count: CONTEXT_MAX_OPEN }) : t('text_viewer.expand_context');
     const level = showLogRowTinting ? detectUiLogLevel(line.text) : null;
     const diffKind =
       syntaxLang === 'diff'
@@ -666,163 +730,36 @@ const TextLineRow = memo(
       activeTarget,
     );
 
-    return (
-      <div key={line.line_number} className="flex flex-col">
-        <div
-          data-testid={`log-line-${line.line_number}`}
-          data-source-byte={expandedLine?.byteOffset ?? line.byte_offset}
-          onClick={() => onFocusLine(line)}
-          onDoubleClick={() => {
-            if (row.isStackHead && row.collapsed) {
-              onToggleStackHead(line.line_number, true);
-              return;
-            }
-          }}
-          onContextMenu={(e) => {
-            e.preventDefault();
-            onFocusLine(line);
-            const sel =
-              typeof window !== 'undefined'
-                ? (window.getSelection()?.toString().trim() ?? '')
-                : '';
-            onOpenContextMenu({
-              x: e.clientX,
-              y: e.clientY,
-              selectedText: sel,
-              line,
-            });
-          }}
-          className={`group flex items-stretch ${gutterAccent} ${rowBg} ${focusRing}`}
-        >
-          {isFilterActive ? (
-            <div className="flex w-24 shrink-0 items-center justify-end gap-1 border-e border-[var(--ov-border-subtle)] pe-1.5">
-              <button
-                type="button"
-                data-testid={`bookmark-toggle-${line.line_number}`}
-                disabled={!onToggleBookmark}
-                title={t('text_viewer.bookmark_toggle_line')}
-                aria-label={t('text_viewer.bookmark_toggle_line')}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onToggleBookmark?.(line);
-                }}
-                className={`rounded px-0.5 text-[10px] transition-opacity ${
-                  isBookmarked
-                    ? 'text-[var(--ov-log-warn)] opacity-100'
-                    : 'text-[var(--ov-muted)] opacity-0 hover:opacity-100 focus-visible:opacity-100 group-focus-within:opacity-75 group-hover:opacity-75'
-                }`}
-              >
-                {isBookmarked ? '★' : '☆'}
-              </button>
-              {row.isStackHead && (
-                <button
-                  type="button"
-                  data-testid={`stack-fold-toggle-${line.line_number}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onToggleStackHead(line.line_number, row.collapsed);
-                  }}
-                  onDoubleClick={(e) => e.stopPropagation()}
-                  className="rounded px-1 font-mono text-[10px] text-[var(--ov-muted)] hover:bg-[var(--ov-accent-soft)] hover:text-[var(--ov-fg)]"
-                >
-                  {row.collapsed ? `+${row.hiddenStackLines}` : '▾'}
-                </button>
-              )}
-              <button
-                type="button"
-                data-testid={`context-toggle-${line.line_number}`}
-                title={
-                  expandedCtx
-                    ? t('text_viewer.collapse_context')
-                    : t('text_viewer.expand_context')
-                }
-                aria-label={
-                  expandedCtx
-                    ? t('text_viewer.collapse_context')
-                    : t('text_viewer.expand_context')
-                }
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onToggleContext(line.line_number, 5);
-                }}
-                className="rounded px-1 text-[10px] text-[var(--ov-muted)] hover:bg-[var(--ov-accent-soft)] hover:text-[var(--ov-fg)]"
-              >
-                {expandedCtx ? '−' : '±'}
-              </button>
-              <button
-                type="button"
-                data-testid={`jump-source-${line.line_number}`}
-                title={t('text_viewer.jump_to_line', { line: line.line_number + 1 })}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onJumpFromFilteredToSource(line.line_number);
-                }}
-                className="ov-num text-end text-xs text-[var(--ov-muted)] hover:text-[var(--ov-fg)] hover:underline"
-              >
-                {line.line_number + 1}
-              </button>
-            </div>
-          ) : (
-            <div className="flex w-20 shrink-0 select-none items-center justify-end gap-0.5 border-e border-[var(--ov-border-subtle)] bg-transparent pe-2">
-              <button
-                type="button"
-                disabled={!onToggleBookmark}
-                data-testid={`bookmark-toggle-${line.line_number}`}
-                title={t('text_viewer.bookmark_toggle_line')}
-                aria-label={t('text_viewer.bookmark_toggle_line')}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onToggleBookmark?.(line);
-                }}
-                className={`rounded px-0.5 text-[10px] transition-opacity ${
-                  isBookmarked
-                    ? 'text-[var(--ov-log-warn)] opacity-100'
-                    : 'text-[var(--ov-muted)] opacity-0 hover:opacity-100 focus-visible:opacity-100 group-focus-within:opacity-75 group-hover:opacity-75'
-                }`}
-              >
-                {isBookmarked ? '★' : '☆'}
-              </button>
-              {row.isStackHead && (
-                <button
-                  type="button"
-                  data-testid={`stack-fold-toggle-${line.line_number}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onToggleStackHead(line.line_number, row.collapsed);
-                  }}
-                  onDoubleClick={(e) => e.stopPropagation()}
-                  className="rounded px-1 font-mono text-[10px] text-[var(--ov-muted)] hover:bg-[var(--ov-accent-soft)] hover:text-[var(--ov-fg)]"
-                >
-                  {row.collapsed ? `+${row.hiddenStackLines}` : '▾'}
-                </button>
-              )}
-              <span className="ov-num text-end text-xs text-[var(--ov-muted)]/60">
-                {line.line_number + 1}
-              </span>
-            </div>
-          )}
-          <span
-            className={`pe-4 ps-3 ${textTone} ${
-              wrap ? 'min-w-0 flex-1 whitespace-pre-wrap break-all' : 'whitespace-pre'
-            }`}
-          >
-            {clippedStart && (
-              <span
-                data-testid={`line-clipped-start-${line.line_number}`}
-                className="me-1 select-none font-mono text-[11px] text-[var(--ov-muted)]"
-              >
-                …
-              </span>
-            )}
-            <span
-              key={`${isFilterActive}:${clippedStart ? 'fragment' : 'prefix'}`}
-              data-source-content={line.line_number}
-              data-clipped-start={clippedStart || undefined}
-              data-truncated={effectiveTruncated || undefined}
-              data-gap-after={row.collapsed || !!expandedCtx || undefined}
-            >
-              {segments
-              ? segments.map((seg, idx) =>
+    const bodyPrefixEnd = !wrap && fixedGutter && !csvDelimiter
+      ? fixedPrefixEnd(effectiveText, logFixedPrefix, fixedCells, Boolean(clippedStart), effectiveTruncated, segments)
+      : 0;
+    const parts = bodyPrefixEnd > 0
+      ? splitPrefixSegments(segments ?? [{ text: effectiveText, kind: 'none' }], bodyPrefixEnd)
+      : null;
+    // The fixed segments are real source nodes, not overlays or generated
+    // metadata. Fill short rows to the same scrolling layer width so their
+    // sticky prefix remains within the containing block at the far right.
+    const fixedTint = isHit || isFocused ? 'var(--ov-accent-soft)'
+      : level === 'error' ? 'var(--ov-log-error-bg)'
+      : level === 'warn' ? 'var(--ov-log-warn-bg)' : null;
+    const fixedBackground = {
+      backgroundColor: 'var(--ov-bg)',
+      ...(fixedTint ? { backgroundImage: `linear-gradient(${fixedTint}, ${fixedTint})` } : {}),
+    };
+    const gutterStyle = fixedGutter ? {
+      ...fixedBackground,
+      position: 'sticky' as const,
+      insetInlineStart: 0,
+      zIndex: 3,
+    } : undefined;
+    const bodyPrefixStyle = {
+      ...fixedBackground,
+      position: 'sticky' as const,
+      // The gutter owns the full width before the real source prefix.
+      insetInlineStart: isFilterActive ? '6rem' : '5rem',
+      zIndex: 2,
+    };
+    const renderSegments = (parts: MultiHighlightSegment[]) => parts.map((seg, idx) =>
                   seg.kind === 'search' ? (
                     <mark
                       key={idx}
@@ -865,7 +802,169 @@ const TextLineRow = memo(
                       )}
                     </span>
                   ),
-                )
+                );
+
+    return (
+      <div key={line.line_number} className="flex flex-col">
+        <div
+          data-testid={`log-line-${line.line_number}`}
+          data-source-byte={expandedLine?.byteOffset ?? line.byte_offset}
+          onClick={() => onFocusLine(line)}
+          onDoubleClick={() => {
+            if (row.isStackHead && row.collapsed) {
+              onToggleStackHead(line.line_number, true);
+              return;
+            }
+          }}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            onFocusLine(line);
+            const sel =
+              typeof window !== 'undefined'
+                ? (window.getSelection()?.toString().trim() ?? '')
+                : '';
+            onOpenContextMenu({
+              x: e.clientX,
+              y: e.clientY,
+              selectedText: sel,
+              line,
+            });
+          }}
+          className={`group flex items-stretch ${gutterAccent} ${rowBg} ${focusRing}`}
+        >
+          {isFilterActive ? (
+            <div data-log-fixed-gutter={fixedGutter ? true : undefined} style={gutterStyle}
+              className="flex w-24 shrink-0 select-none items-center justify-end gap-1 border-e border-[var(--ov-border-subtle)] pe-1.5">
+              <button
+                type="button"
+                data-testid={`bookmark-toggle-${line.line_number}`}
+                disabled={!onToggleBookmark}
+                title={t('text_viewer.bookmark_toggle_line')}
+                aria-label={t('text_viewer.bookmark_toggle_line')}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleBookmark?.(line);
+                }}
+                className={`rounded px-0.5 text-[10px] transition-opacity ${
+                  isBookmarked
+                    ? 'text-[var(--ov-log-warn)] opacity-100'
+                    : 'text-[var(--ov-muted)] opacity-0 hover:opacity-100 focus-visible:opacity-100 group-focus-within:opacity-75 group-hover:opacity-75'
+                }`}
+              >
+                {isBookmarked ? '★' : '☆'}
+              </button>
+              {row.isStackHead && (
+                <button
+                  type="button"
+                  data-testid={`stack-fold-toggle-${line.line_number}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onToggleStackHead(line.line_number, row.collapsed);
+                  }}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                  className="rounded px-1 font-mono text-[10px] text-[var(--ov-muted)] hover:bg-[var(--ov-accent-soft)] hover:text-[var(--ov-fg)]"
+                >
+                  {row.collapsed ? `+${row.hiddenStackLines}` : '▾'}
+                </button>
+              )}
+              <button
+                type="button"
+                data-testid={`context-toggle-${line.line_number}`}
+                title={contextToggleLabel}
+                aria-label={contextToggleLabel}
+                aria-expanded={!!expandedCtx}
+                disabled={contextOpenBlocked}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleContext(line.line_number);
+                }}
+                className="rounded px-1 text-[10px] text-[var(--ov-muted)] hover:bg-[var(--ov-accent-soft)] hover:text-[var(--ov-fg)]"
+              >
+                {expandedCtx ? '−' : '±'}
+              </button>
+              <button
+                type="button"
+                data-testid={`jump-source-${line.line_number}`}
+                title={t('text_viewer.jump_to_line', { line: line.line_number + 1 })}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onJumpFromFilteredToSource(line.line_number);
+                }}
+                className="ov-num text-end text-xs text-[var(--ov-muted)] hover:text-[var(--ov-fg)] hover:underline"
+              >
+                {line.line_number + 1}
+              </button>
+            </div>
+          ) : (
+            <div data-log-fixed-gutter={fixedGutter ? true : undefined} style={gutterStyle}
+              className="flex w-20 shrink-0 select-none items-center justify-end gap-0.5 border-e border-[var(--ov-border-subtle)] bg-transparent pe-2">
+              <button
+                type="button"
+                disabled={!onToggleBookmark}
+                data-testid={`bookmark-toggle-${line.line_number}`}
+                title={t('text_viewer.bookmark_toggle_line')}
+                aria-label={t('text_viewer.bookmark_toggle_line')}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleBookmark?.(line);
+                }}
+                className={`rounded px-0.5 text-[10px] transition-opacity ${
+                  isBookmarked
+                    ? 'text-[var(--ov-log-warn)] opacity-100'
+                    : 'text-[var(--ov-muted)] opacity-0 hover:opacity-100 focus-visible:opacity-100 group-focus-within:opacity-75 group-hover:opacity-75'
+                }`}
+              >
+                {isBookmarked ? '★' : '☆'}
+              </button>
+              {row.isStackHead && (
+                <button
+                  type="button"
+                  data-testid={`stack-fold-toggle-${line.line_number}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onToggleStackHead(line.line_number, row.collapsed);
+                  }}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                  className="rounded px-1 font-mono text-[10px] text-[var(--ov-muted)] hover:bg-[var(--ov-accent-soft)] hover:text-[var(--ov-fg)]"
+                >
+                  {row.collapsed ? `+${row.hiddenStackLines}` : '▾'}
+                </button>
+              )}
+              <span className="ov-num text-end text-xs text-[var(--ov-muted)]/60">
+                {line.line_number + 1}
+              </span>
+            </div>
+          )}
+          <span
+            className={`pe-4 ps-3 ${textTone} ${
+              wrap ? 'min-w-0 flex-1 whitespace-pre-wrap break-all' : fixedGutter ? 'grow min-w-0 whitespace-pre' : 'whitespace-pre'
+            }`}
+          >
+            {clippedStart && (
+              <span
+                data-testid={`line-clipped-start-${line.line_number}`}
+                className="me-1 select-none font-mono text-[11px] text-[var(--ov-muted)]"
+              >
+                …
+              </span>
+            )}
+            <span
+              key={`${isFilterActive}:${clippedStart ? 'fragment' : 'prefix'}`}
+              data-source-content={line.line_number}
+              data-clipped-start={clippedStart || undefined}
+              data-truncated={effectiveTruncated || undefined}
+              data-gap-after={row.collapsed || !!expandedCtx || undefined}
+            >
+              {parts ? (
+                <>
+                  <span data-log-fixed-prefix={true} className="inline-block border-e border-[var(--ov-border)]"
+                    style={bodyPrefixStyle}>
+                    {renderSegments(parts.prefix)}
+                  </span>
+                  {renderSegments(parts.suffix)}
+                </>
+              ) : segments
+              ? renderSegments(segments)
               : csvDelimiter
                 ? renderRainbowCsvLine(
                     effectiveText,
@@ -996,40 +1095,89 @@ const TextLineRow = memo(
         {expandedCtx && (
           <div
             data-testid={`context-drawer-${line.line_number}`}
+            aria-busy={expandedCtx.status === 'loading'}
             className="border-y border-[var(--ov-border)] bg-[var(--ov-surface)] py-1 text-xs"
           >
-            {expandedCtx.lines.map((ctxLine) => (
+            {expandedCtx.lines.length > 0 && (
               <div
-                key={ctxLine.line_number}
-                className={`flex items-stretch ${
-                  ctxLine.line_number === line.line_number
-                    ? 'bg-[var(--ov-accent-soft)] font-medium'
-                    : ''
-                }`}
+                data-context-scroll=""
+                data-testid={`context-rows-${line.line_number}`}
+                tabIndex={0}
+                className="overflow-auto outline-none overscroll-y-contain"
+                style={{ maxBlockSize: contextMaxHeight }}
+                onKeyDown={(e) => {
+                  if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey &&
+                    ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(e.key)) {
+                    e.stopPropagation();
+                  }
+                }}
               >
-                <span className="ov-num inline-block w-20 shrink-0 select-none border-e border-[var(--ov-border-subtle)] pe-2 text-end text-[11px] text-[var(--ov-muted)]">
-                  {ctxLine.line_number + 1}
-                </span>
-                <span
-                  className={`pe-4 ps-3 ${
-                    wrap ? 'min-w-0 flex-1 whitespace-pre-wrap break-all' : 'whitespace-pre'
-                  }`}
-                >
-                  {ctxLine.text}
-                </span>
-              </div>
-            ))}
-            {expandedCtx.radius < 20 && (
-              <div className="flex justify-end gap-2 px-3 pt-1">
-                <button
-                  type="button"
-                  onClick={() => onToggleContext(line.line_number, 20)}
-                  className="ov-btn-ghost text-[11px]"
-                >
-                  {t('text_viewer.expand_more_context')}
-                </button>
+                {expandedCtx.lines.map((ctxLine) => {
+                  const contextEnd = !wrap && fixedGutter
+                    ? fixedPrefixEnd(ctxLine.text, logFixedPrefix, fixedCells, Boolean(ctxLine.clipped_start), ctxLine.truncated)
+                    : 0;
+                  return (
+                    <div
+                      key={ctxLine.line_number}
+                      data-context-line={ctxLine.line_number}
+                      className={`flex items-stretch ${ctxLine.line_number === line.line_number
+                        ? 'bg-[var(--ov-accent-soft)] font-medium' : ''}`}
+                    >
+                      <span data-log-fixed-gutter={fixedGutter ? true : undefined}
+                        style={gutterStyle}
+                        className={`ov-num inline-block ${fixedGutter ? 'w-24' : 'w-20'} shrink-0 select-none border-e border-[var(--ov-border-subtle)] pe-2 text-end text-[11px] text-[var(--ov-muted)]`}>
+                        {ctxLine.line_number + 1}
+                      </span>
+                      <span className={`pe-4 ps-3 ${wrap ? 'min-w-0 flex-1 whitespace-pre-wrap break-all'
+                        : fixedGutter ? 'grow min-w-0 whitespace-pre' : 'whitespace-pre'}`}>
+                        <span data-log-copy-content={true}>
+                          {contextEnd > 0 ? <>
+                            <span data-log-fixed-prefix={true} className="inline-block border-e border-[var(--ov-border)]" style={bodyPrefixStyle}>{ctxLine.text.slice(0, contextEnd)}</span>
+                            {ctxLine.text.slice(contextEnd)}
+                          </> : ctxLine.text}
+                        </span>
+                        {ctxLine.truncated && (
+                          <span className="ms-1 select-none text-[var(--ov-muted)]">
+                            … {t('text_viewer.line_truncated_badge')}
+                          </span>
+                        )}
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
             )}
+            <div className="sticky start-0 flex flex-wrap justify-start gap-2 px-3 pt-1"
+              style={{ maxInlineSize: contextMaxWidth }}>
+              {expandedCtx.status === 'loading' ? (
+                <span role="status" className="text-[var(--ov-muted)]">{t('text_viewer.context_loading')}</span>
+              ) : contextAtEnd ? (
+                <span role="status" data-testid={`context-end-${line.line_number}`} className="text-[var(--ov-muted)]">{t('text_viewer.context_end')}</span>
+              ) : contextAtLimit ? (
+                <>
+                  <span className="text-[var(--ov-muted)]">{t('text_viewer.context_line_limit', { count: CONTEXT_MAX_LINES })}</span>
+                  <button type="button" disabled={contextControlsDisabled} className="ov-btn-ghost text-[11px]"
+                    onClick={() => onJumpFromFilteredToSource(contextLastLine! + 1)}>
+                    {t('text_viewer.context_continue_source')}
+                  </button>
+                </>
+              ) : (
+                <>
+                  {(expandedCtx.status === 'error' || expandedCtx.status === 'busy') && (
+                    <span role="alert" className="text-[var(--ov-log-warn)]">{t(expandedCtx.status === 'busy' ? 'text_viewer.context_busy' : 'text_viewer.context_failed')}</span>
+                  )}
+                  <button
+                    type="button"
+                    data-testid={`context-more-${line.line_number}`}
+                    disabled={contextControlsDisabled || !onMoreContext}
+                    onClick={() => onMoreContext?.(line.line_number)}
+                    className="ov-btn-ghost text-[11px]"
+                  >
+                    {t(expandedCtx.status === 'ready' ? 'text_viewer.expand_more_context' : 'text_viewer.context_retry')}
+                  </button>
+                </>
+              )}
+            </div>
           </div>
         )}
       </div>
@@ -1054,8 +1202,21 @@ const TextLineRow = memo(
     prev.activeTarget === next.activeTarget &&
     prev.expandedLine === next.expandedLine &&
     prev.expandedCtx === next.expandedCtx &&
+    (!next.isFilterActive || (
+      prev.contextSlotsFull === next.contextSlotsFull &&
+      prev.contextControlsDisabled === next.contextControlsDisabled &&
+      (!next.expandedCtx || (
+        prev.contextTotalLines === next.contextTotalLines &&
+        prev.contextIndexingComplete === next.contextIndexingComplete &&
+        prev.contextMaxHeight === next.contextMaxHeight &&
+        prev.contextMaxWidth === next.contextMaxWidth
+      ))
+    )) &&
     prev.isBookmarked === next.isBookmarked &&
     prev.wrap === next.wrap &&
+    prev.fixedGutter === next.fixedGutter &&
+    prev.fixedCells === next.fixedCells &&
+    prev.logFixedPrefix === next.logFixedPrefix &&
     prev.showWhitespace === next.showWhitespace &&
     prev.lineEnding === next.lineEnding &&
     prev.matchedBrackets === next.matchedBrackets &&
@@ -1067,5 +1228,6 @@ const TextLineRow = memo(
     prev.onToggleBookmark === next.onToggleBookmark &&
     prev.onToggleStackHead === next.onToggleStackHead &&
     prev.onToggleContext === next.onToggleContext &&
+    prev.onMoreContext === next.onMoreContext &&
     prev.onJumpFromFilteredToSource === next.onJumpFromFilteredToSource,
 );

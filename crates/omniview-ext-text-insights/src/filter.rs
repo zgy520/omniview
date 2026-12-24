@@ -130,6 +130,18 @@ pub struct TextFilterQuery {
     #[serde(default)]
     #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
     pub last_only: bool,
+    /// Latest N matching primary records in original row order; attached stack rows are free.
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub last_matches: Option<u64>,
+    /// Explicit recent window, intersected with a timeline brush rather than
+    /// silently replacing it.
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub window_start_ts_ms: Option<i64>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub window_end_ts_ms: Option<i64>,
 }
 
 impl Default for TextFilterQuery {
@@ -152,6 +164,9 @@ impl Default for TextFilterQuery {
             recent_ms: None,
             correlation: None,
             last_only: false,
+            last_matches: None,
+            window_start_ts_ms: None,
+            window_end_ts_ms: None,
         }
     }
 }
@@ -172,6 +187,9 @@ impl TextFilterQuery {
             || self.recent_lines.is_some()
             || self.recent_ms.is_some()
             || self.last_only
+            || self.last_matches.is_some()
+            || self.window_start_ts_ms.is_some()
+            || self.window_end_ts_ms.is_some()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -185,6 +203,10 @@ impl TextFilterQuery {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct TextFilterSummary {
+    /// Resolved relative interval before intersection with other conditions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional))]
+    pub resolved_recent_range: Option<[i64; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ipc-contract", ts(optional))]
     pub trace_elapsed_ms: Option<u64>,
@@ -512,6 +534,7 @@ pub struct CompiledFilter {
     include_stack_traces: bool,
     trace: bool,
     collect_timestamps: bool,
+    resolved_recent_range: Option<[i64; 2]>,
 }
 
 fn push_unique_term<'a>(dst: &mut Vec<&'a str>, term: &'a str) {
@@ -527,10 +550,22 @@ impl CompiledFilter {
 
     pub(crate) fn limit_recent(&mut self, end: i64, duration: u64) {
         let (lo, hi) = self.time_range.unwrap_or((i64::MIN, i64::MAX));
-        self.time_range = Some((lo.max(end.saturating_sub_unsigned(duration)), hi.min(end)));
+        let start = end.saturating_sub_unsigned(duration);
+        self.resolved_recent_range = Some([start, end]);
+        self.time_range = Some((lo.max(start), hi.min(end)));
+    }
+
+    pub(crate) fn resolved_recent_range(&self) -> Option<[i64; 2]> {
+        self.resolved_recent_range
     }
 
     pub fn compile(query: &TextFilterQuery) -> Result<Self, AppError> {
+        if query.last_matches == Some(0)
+            || query.recent_lines == Some(0)
+            || query.recent_ms == Some(0)
+        {
+            return Err(AppError::internal("log window must be positive"));
+        }
         let mut raw_includes: Vec<&str> = Vec::new();
         if !query.include.trim().is_empty() {
             push_unique_term(&mut raw_includes, query.include.as_str());
@@ -600,12 +635,27 @@ impl CompiledFilter {
             Some(flags)
         };
 
-        let time_range = match (query.start_ts_ms, query.end_ts_ms) {
+        let mut time_range = match (query.start_ts_ms, query.end_ts_ms) {
             (Some(lo), Some(hi)) => Some((lo.min(hi), lo.max(hi))),
             (Some(lo), None) => Some((lo, i64::MAX)),
             (None, Some(hi)) => Some((i64::MIN, hi)),
             (None, None) => None,
         };
+
+        if query.window_start_ts_ms.is_some() || query.window_end_ts_ms.is_some() {
+            let (Some(window_lo), Some(window_hi)) =
+                (query.window_start_ts_ms, query.window_end_ts_ms)
+            else {
+                return Err(AppError::internal(
+                    "log window interval requires both endpoints",
+                ));
+            };
+            if window_lo > window_hi {
+                return Err(AppError::internal("invalid log window interval"));
+            }
+            let (lo, hi) = time_range.unwrap_or((i64::MIN, i64::MAX));
+            time_range = Some((lo.max(window_lo), hi.min(window_hi)));
+        }
 
         Ok(Self {
             includes,
@@ -619,6 +669,7 @@ impl CompiledFilter {
             include_stack_traces: query.include_stack_traces,
             trace: query.correlation.is_some(),
             collect_timestamps: false,
+            resolved_recent_range: None,
         })
     }
 
@@ -689,6 +740,7 @@ impl CompiledFilter {
             include_stack_traces: false,
             trace: false,
             collect_timestamps: false,
+            resolved_recent_range: None,
         })
     }
 

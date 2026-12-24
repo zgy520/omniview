@@ -30,58 +30,112 @@ export interface ParsedLogLine {
   unparsed?: string;
 }
 
+/**
+ * Read just the direct value lexemes of an already-validated JSON object.
+ * JSON.parse rounds large numbers (and numbers inside arrays); retaining the
+ * original spelling avoids handing off a silently changed identifier/value.
+ * Scan nested values without recursing, then only descend into the bounded
+ * depth/field count that the inspector already presents.
+ */
+function jsonObjectLexemes(source: string): Map<string, string> {
+  const values = new Map<string, string>();
+  let i = 1;
+  const skipSpace = () => { while (i < source.length && /\s/.test(source[i])) i++; };
+  const skipString = () => {
+    i++;
+    while (i < source.length) {
+      const c = source[i++];
+      if (c === '\\') i++;
+      else if (c === '"') return;
+    }
+  };
+  const skipValue = () => {
+    if (source[i] === '"') { skipString(); return; }
+    if (source[i] !== '{' && source[i] !== '[') {
+      while (i < source.length && !/[\s,}\]]/.test(source[i])) i++;
+      return;
+    }
+    let depth = 0;
+    while (i < source.length) {
+      const c = source[i];
+      if (c === '"') { skipString(); continue; }
+      i++;
+      if (c === '{' || c === '[') depth++;
+      else if (c === '}' || c === ']') {
+        if (--depth === 0) return;
+      }
+    }
+  };
+  while (i < source.length) {
+    skipSpace();
+    if (source[i] !== '"') break;
+    const keyStart = i;
+    skipString();
+    const key = JSON.parse(source.slice(keyStart, i)) as string;
+    skipSpace();
+    i++; // colon
+    skipSpace();
+    const start = i;
+    skipValue();
+    values.set(key, source.slice(start, i)); // duplicate keys follow JSON.parse's last-value semantics
+    skipSpace();
+    if (source[i] !== ',') break;
+    i++;
+  }
+  return values;
+}
+
 function flattenJsonFields(
   value: Record<string, unknown>,
+  source: string,
   prefix: string[],
   out: ParsedLogField[],
   depth = 0,
 ): void {
   if (depth > 4 || out.length >= 120) return;
+  const lexemes = jsonObjectLexemes(source);
   for (const [k, v] of Object.entries(value)) {
     if (out.length >= 120) break;
     const keys = [...prefix, k];
     const path = keys.join('.');
+    const raw = lexemes.get(k);
     if (v === null) {
       out.push({ key: k, path, keys, value: 'null', valueType: 'null' });
     } else if (typeof v === 'string') {
       out.push({ key: k, path, keys, value: v, valueType: 'string' });
     } else if (typeof v === 'number') {
-      out.push({ key: k, path, keys, value: String(v), valueType: 'number' });
+      // Validated source always has the corresponding lexeme. Never round
+      // numbers through Number.toString for evidence copying.
+      if (raw !== undefined) out.push({ key: k, path, keys, value: raw, valueType: 'number' });
     } else if (typeof v === 'boolean') {
       out.push({ key: k, path, keys, value: String(v), valueType: 'boolean' });
     } else if (Array.isArray(v)) {
-      out.push({ key: k, path, keys, value: JSON.stringify(v), valueType: 'object' });
-    } else if (typeof v === 'object') {
-      flattenJsonFields(v as Record<string, unknown>, keys, out, depth + 1);
+      if (raw !== undefined) out.push({ key: k, path, keys, value: raw, valueType: 'object' });
+    } else if (typeof v === 'object' && raw !== undefined) {
+      flattenJsonFields(v as Record<string, unknown>, raw, keys, out, depth + 1);
     }
   }
 }
 
-function tryParseJsonObject(raw: string): Record<string, unknown> | null {
+function tryParseJsonObject(raw: string): { value: Record<string, unknown>; source: string } | null {
   const trimmed = raw.trim();
-  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
-    try {
-      const parsed: unknown = JSON.parse(trimmed);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        return parsed as Record<string, unknown>;
-      }
-    } catch {
-      return null;
-    }
-  }
   const braceStart = trimmed.indexOf('{');
   const braceEnd = trimmed.lastIndexOf('}');
-  if (braceStart > 0 && braceEnd > braceStart + 2) {
-    const candidate = trimmed.slice(braceStart, braceEnd + 1);
-    try {
-      const parsed: unknown = JSON.parse(candidate);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        return parsed as Record<string, unknown>;
-      }
-    } catch {
-      return null;
+  if (braceStart === -1 || braceEnd <= braceStart) return null;
+  // Prefer the whole JSON object and otherwise accept the existing prefixed
+  // JSON log convention; only scan lexemes after JSON.parse validates it.
+  const candidate = braceStart === 0 && braceEnd === trimmed.length - 1
+    ? trimmed
+    : braceStart > 0 && braceEnd > braceStart + 2
+      ? trimmed.slice(braceStart, braceEnd + 1)
+      : null;
+  if (candidate === null) return null;
+  try {
+    const parsed: unknown = JSON.parse(candidate);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return { value: parsed as Record<string, unknown>, source: candidate };
     }
-  }
+  } catch { /* not a valid JSON object */ }
   return null;
 }
 
@@ -98,7 +152,7 @@ export function parseStructuredLogLine(line: string): ParsedLogLine {
   const jsonObj = tryParseJsonObject(line);
   if (jsonObj) {
     const fields: ParsedLogField[] = [];
-    flattenJsonFields(jsonObj, [], fields);
+    flattenJsonFields(jsonObj.value, jsonObj.source, [], fields);
     if (fields.length > 0) {
       return { format: 'json', fields, raw: line };
     }

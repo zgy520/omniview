@@ -1436,6 +1436,55 @@ fn finalize_histogram(
     enrich_histogram_anomalies(buckets, min_ms, max_ms, sampled, filtered)
 }
 
+/// Aggregate only the exact materialized source rows of an active reverse
+/// query. Using offsets avoids reparsing the entire prefix for a small suffix
+/// or last-N selection. Row buffers are bounded and cancellations checked
+/// between batches; the aggregate sample count is bounded by MAX_FILTER_MATCHES.
+pub(crate) fn compute_scoped_time_histogram(
+    bridge: &dyn omniview_viewer_text::TextSessionBridge,
+    mut rows: Vec<(u64, u64)>,
+    offsets_valid: bool,
+    total_lines: u64,
+    opts: &TimeHistogramOptions<'_>,
+    cancel: &CancelToken,
+    mut partial: bool,
+) -> Result<TextTimeHistogramResponse, AppError> {
+    // Ascending order is required for the first-error/warn anchor semantics.
+    rows.sort_unstable_by_key(|row| row.0);
+    rows.dedup_by_key(|row| row.0);
+    let mut samples = Vec::new();
+    for batch in rows.chunks(128) {
+        if cancel.is_cancelled() {
+            partial = true;
+            break;
+        }
+        let lines = if offsets_valid {
+            bridge.read_lines_at_offsets(batch, 0, 16_384)?
+        } else {
+            let nums: Vec<u64> = batch.iter().map(|row| row.0).collect();
+            bridge.read_lines_by_numbers(&nums, 0, 16_384)?
+        };
+        partial |= lines.len() != batch.len();
+        for line in lines {
+            // Like the existing filtered histogram, do not assign an
+            // invented timestamp to stack/continuation lines.
+            partial |= line.truncated;
+            if let Some((ts_ms, has_date, _, _)) = extract_timestamp_core(&line.text) {
+                samples.push(HistogramSample {
+                    line_number: line.line_number,
+                    ts_ms,
+                    has_date,
+                    level: detect_log_level(&line.text),
+                });
+            }
+        }
+    }
+    let mut response = finalize_histogram(samples, opts, total_lines, false);
+    response.filtered = true;
+    response.partial |= partial || cancel.is_cancelled();
+    Ok(response)
+}
+
 pub fn compute_time_histogram_small(
     bytes: &[u8],
     encoding: &str,

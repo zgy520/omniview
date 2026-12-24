@@ -25,6 +25,7 @@ import { ShellSlotsProvider } from '../components/ShellSlots';
 import type { SnapshotFrame } from '../components/snapshot/model/frame';
 import { SnapshotStudio } from '../components/snapshot/SnapshotStudio';
 import { TextViewer } from '../components/TextViewer';
+import { LogHistogramPanel } from '../components/text/LogHistogramPanel';
 import { CsvTableView } from '../components/text/CsvTableView';
 import { TextDiffView } from '../components/text/TextDiffView';
 import { CodeOutlinePanel } from '../components/text/CodeOutlinePanel';
@@ -386,12 +387,22 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     });
     assertNoLayoutViolations();
 
+    fireEvent.change(within(inspector).getByTestId('inspector-field-search'), { target: { value: LONG_KEY } });
+    expect(within(inspector).getByTestId(`inspector-copy-field-payload.${LONG_KEY}`)).toBeInTheDocument();
+    assertNoLayoutViolations();
+    fireEvent.change(within(inspector).getByTestId('inspector-field-search'), { target: { value: '' } });
     fireEvent.click(within(inspector).getByTestId('inspector-highlight-payload.text'));
     expect(await screen.findByTestId('highlight-chip-0')).toHaveTextContent(LONG_ID);
     assertNoLayoutViolations();
 
     fireEvent.click(screen.getByLabelText('Wrap Off'));
     expect(await screen.findByLabelText('Wrap On')).toBeInTheDocument();
+    vi.spyOn(engineClient, 'textBuildExcerpt').mockResolvedValue({ content: viewportRow.repeat(3), line_count: 1, redacted_count: 0, truncated: true });
+    fireEvent.click(screen.getByTestId('bookmarks-export-btn'));
+    fireEvent.click(screen.getByTestId('export-preview-btn'));
+    expect(await screen.findByTestId('export-preview')).toBeInTheDocument();
+    assertNoLayoutViolations();
+    fireEvent.mouseDown(document.body);
     await flushViewerState(501);
     expect(vi.mocked(engineClient.docSaveReadingState).mock.lastCall?.[3]).toMatchObject({ wrap: true });
     assertNoLayoutViolations();
@@ -2732,6 +2743,30 @@ describe('layout guard: viewers keep over-long real-world content inside the win
 
       unmount();
     }
+    document.documentElement.dir = 'ltr';
+  });
+
+  it.each([['de', 'ltr'], ['fr', 'rtl']])('LOG-34 narrow histogram with long localized dates and large counts (%s, %s)', async (locale, dir) => {
+    document.documentElement.dir = dir;
+    const start = Date.parse('2026-12-31T23:59:59.999Z');
+    const end = start + 4_920_000 - 1;
+    const bucket = { start_ms: start, end_ms: end, label: '12-31 23:59', start_line: 6_475_000,
+      first_error_line: 6_478_737, total_count: 4_294_967_295, error_count: 1_894_281_994, warn_count: 9_712 };
+    await renderWithI18n(
+      <div className="min-w-0" style={{ width: 340 }}>
+        <LogHistogramPanel histogram={{ has_timestamps: true, min_ms: start, max_ms: end,
+          buckets: [bucket], sampled: false, partial: false, filtered: true,
+          total_matched: bucket.total_count, total_errors: bucket.error_count, total_warns: bucket.warn_count,
+          peak_error_bucket_idx: 0, peak_total_bucket_idx: 0, largest_gap_start_idx: null, largest_gap_end_idx: null }}
+          selectedRange={{ startMs: start, endMs: end }} scanStartedAt={Date.now()} recentPopulation
+          onSelectBucket={vi.fn()} onSelectRange={vi.fn()} onJumpToBucket={vi.fn()}
+          onZoomIn={vi.fn()} onZoomOut={vi.fn()} canZoomOut onClearRange={vi.fn()} onClose={vi.fn()} />
+      </div>, locale);
+    fireEvent.mouseEnter(screen.getByTestId('histogram-bar-0'));
+    expect(screen.getByTestId('histogram-tooltip')).toBeVisible();
+    assertNoLayoutViolations();
+    fireEvent.click(screen.getByTestId('histogram-focus-error'));
+    assertNoLayoutViolations();
     document.documentElement.dir = 'ltr';
   });
 

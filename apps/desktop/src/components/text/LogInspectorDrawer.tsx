@@ -14,6 +14,7 @@ import {
 interface LogInspectorDrawerProps {
   docId: number;
   line: TextLineSlice;
+  sourceTitle?: string;
   onClose: () => void;
   onTrace?: (selection: TraceSelection) => void;
   onIncludeField: (token: string, structured: boolean) => void;
@@ -24,6 +25,7 @@ interface LogInspectorDrawerProps {
 export function LogInspectorDrawer({
   docId,
   line,
+  sourceTitle,
   onClose,
   onTrace,
   onIncludeField,
@@ -33,6 +35,13 @@ export function LogInspectorDrawer({
   const { t } = useTranslation('common');
   const [fullLine, setFullLine] = useState<{ docId: number; base: TextLineSlice; result: TextLineSlice } | null>(null);
   const [loadingFull, setLoadingFull] = useState<boolean>(false);
+  const [fieldQuery, setFieldQuery] = useState('');
+  const [copyStatus, setCopyStatus] = useState<string | null>(null);
+  const copySequence = useRef(0);
+  useEffect(() => {
+    setCopyStatus(null);
+    return () => { copySequence.current++; };
+  }, [docId, line.line_number, line.byte_offset, line.text]);
 
   useEffect(() => {
     if (!line.truncated) {
@@ -68,9 +77,28 @@ export function LogInspectorDrawer({
     fullLine.base.text === line.text && fullLine.base.total_line_bytes === line.total_line_bytes
     ? fullLine.result : null;
   const effectiveText = loaded?.text ?? line.text;
-  const incomplete = line.truncated && (!loaded || loaded.truncated || loaded.clipped_start);
+  const incomplete = line.truncated
+    ? !loaded || loaded.truncated || loaded.clipped_start || loaded.line_bytes_exact === false
+    : Boolean(line.clipped_start || line.line_bytes_exact === false);
   const actionable = !loadingFull && !incomplete;
   const parsed = useMemo(() => parseStructuredLogLine(effectiveText), [effectiveText]);
+  const matchingFields = useMemo(() => {
+    const query = fieldQuery.trim().toLowerCase();
+    return query ? parsed.fields.filter((field) =>
+      field.path.toLowerCase().includes(query) || field.value.toLowerCase().includes(query))
+      : parsed.fields;
+  }, [parsed, fieldQuery]);
+  async function copyEvidence(value: string) {
+    if (!actionable) return;
+    const seq = ++copySequence.current;
+    try {
+      if (!navigator.clipboard) throw new Error();
+      await navigator.clipboard.writeText(value);
+      if (seq === copySequence.current) setCopyStatus(t('text_viewer.inspector_copied'));
+    } catch {
+      if (seq === copySequence.current) setCopyStatus(t('text_viewer.inspector_copy_failed'));
+    }
+  }
 
   const formatLabel =
     parsed.format === 'json'
@@ -113,9 +141,7 @@ export function LogInspectorDrawer({
             title={t('text_viewer.inspector_copy_raw')}
             aria-label={t('text_viewer.inspector_copy_raw')}
             disabled={!actionable}
-            onClick={() => {
-              if (actionable) void navigator.clipboard?.writeText(effectiveText);
-            }}
+            onClick={() => void copyEvidence(effectiveText)}
             className="ov-btn-ghost text-[11px]"
           >
             {t('text_viewer.inspector_copy_raw')}
@@ -133,6 +159,26 @@ export function LogInspectorDrawer({
         </div>
       </div>
 
+      <div className="flex shrink-0 flex-col gap-1 border-b border-[var(--ov-border-subtle)] px-2 py-2">
+        <button
+          type="button"
+          data-testid="inspector-copy-evidence"
+          disabled={!actionable}
+          className="ov-btn-ghost self-start text-start text-[11px] disabled:opacity-50"
+          onClick={() => void copyEvidence(`${sourceTitle ? sourceTitle + '\n' : ''}L${line.line_number + 1} | ${effectiveText}`)}
+        >
+          {t('text_viewer.inspector_copy_line_number')}
+        </button>
+        <input
+          value={fieldQuery}
+          onChange={(e) => setFieldQuery(e.currentTarget.value)}
+          placeholder={t('text_viewer.inspector_find_field')}
+          aria-label={t('text_viewer.inspector_find_field')}
+          className="ov-input w-full min-w-0 text-xs"
+          data-testid="inspector-field-search"
+        />
+        {copyStatus && <div role="status" className="break-all text-[11px] text-[var(--ov-muted)]">{copyStatus}</div>}
+      </div>
       <div className="min-h-0 flex-1 overflow-y-auto p-2">
         {loadingFull && (
           <div
@@ -154,7 +200,8 @@ export function LogInspectorDrawer({
           </div>
         )}
         <div className="flex flex-col gap-1.5">
-          {parsed.fields.map((field) => (
+          {matchingFields.length === 0 && <div role="status" className="text-[var(--ov-muted)]">{t('text_viewer.inspector_no_fields')}</div>}
+          {matchingFields.map((field) => (
             <div
               key={`${field.path}:${field.value}`}
               className="rounded border border-[var(--ov-border-subtle)] bg-[var(--ov-bg)] p-2"
@@ -164,6 +211,17 @@ export function LogInspectorDrawer({
                   {field.path}
                 </span>
                 <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={!actionable}
+                    data-testid={`inspector-copy-field-${field.path}`}
+                    title={t('text_viewer.inspector_copy_field')}
+                    aria-label={t('text_viewer.inspector_copy_field')}
+                    onClick={() => void copyEvidence(field.value)}
+                    className="ov-btn-ghost px-1 font-mono text-[10px] disabled:opacity-40"
+                  >
+                    {t('text_viewer.inspector_copy_field')}
+                  </button>
                   <button
                     type="button"
                     disabled={!actionable}
@@ -205,6 +263,7 @@ export function LogInspectorDrawer({
               {onTrace && isTraceField(field) && (
                 <button type="button" className="ov-btn-ghost mt-1 max-w-full truncate"
                   data-testid={`trace-${field.path}`}
+                  disabled={!actionable}
                   onClick={() => onTrace({ key: field.key, value: field.value, sourceLine: line.line_number })}>
                   {t('text_viewer.trace_action')}
                 </button>

@@ -49,6 +49,7 @@ function slice(n: number) {
 function matchedFor(payload: TextFilterQuery): number[] {
   if (payload.correlation) return [100, 300, 500];
   let lines = Array.from({ length: TOTAL }, (_, i) => i);
+  if (payload.recent_lines) lines = lines.slice(-payload.recent_lines);
   if (payload.levels.length > 0) {
     lines = lines.filter((n) => {
       const level = n % 10 === 0 ? 'error' : n % 5 === 0 ? 'warn' : 'info';
@@ -60,7 +61,7 @@ function matchedFor(payload: TextFilterQuery): number[] {
     lines = lines.filter((n) => lineText(n).toLowerCase().includes(needle));
   }
   if (payload.newest_first) lines = [...lines].reverse();
-  if (payload.recent_lines) lines = lines.slice(0, payload.recent_lines);
+  if (payload.last_matches) lines = lines.slice(0, payload.last_matches);
   return lines;
 }
 
@@ -405,6 +406,45 @@ describe('LOG-11 position anchor round trips', () => {
     expect(screen.getByTestId('tail-toggle-btn')).toHaveClass('ov-btn-ghost-active');
   });
 
+  it('LOG-31 switches current and whole-file recent scopes, then restores the pre-window filter', async () => {
+    const { filterApplySpy } = await renderAnchorLog();
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    fireEvent.click(await screen.findByTestId('level-facet-error'));
+    await waitFor(() => expect(screen.getByTestId('filter-match-count')).toHaveTextContent('100 / 1,000'));
+    await scrollDown(20);
+    expect(await screen.findByTestId('log-line-200')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('log-window-custom-toggle'));
+    fireEvent.change(screen.getByTestId('log-window-kind'), { target: { value: 'matches' } });
+    fireEvent.change(screen.getByTestId('log-window-quantity'), { target: { value: '2' } });
+    fireEvent.click(screen.getByTestId('log-window-apply'));
+    await waitFor(() => expect(filterApplySpy.mock.lastCall?.[1]).toMatchObject({
+      levels: ['error'], newest_first: true, last_matches: 2,
+    }));
+    expect(await screen.findByTestId('log-line-990')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('log-window-custom-toggle'));
+    fireEvent.change(screen.getByTestId('log-window-scope'), { target: { value: 'file' } });
+    fireEvent.click(screen.getByTestId('log-window-apply'));
+    await waitFor(() => expect(filterApplySpy.mock.lastCall?.[1]).toMatchObject({
+      levels: [], newest_first: true, last_matches: 2,
+    }));
+    expect(await screen.findByTestId('log-line-999')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('log-window-custom-toggle'));
+    fireEvent.change(screen.getByTestId('log-window-scope'), { target: { value: 'current' } });
+    fireEvent.click(screen.getByTestId('log-window-apply'));
+    await waitFor(() => expect(filterApplySpy.mock.lastCall?.[1]).toMatchObject({
+      levels: ['error'], newest_first: true, last_matches: 2,
+    }));
+    expect(await screen.findByTestId('log-line-990')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('log-window-active'));
+    await waitFor(() => expect(screen.queryByTestId('log-window-active')).not.toBeInTheDocument());
+    expect(await screen.findByTestId('log-line-200')).toBeInTheDocument();
+    expect(screen.getByTestId('filter-match-count')).toHaveTextContent('100 / 1,000');
+  });
+
   it('histogram plain click jumps to the bucket first line without filtering', async () => {
     const { filterApplySpy } = await renderAnchorLog();
     fireEvent.click(screen.getByTestId('log-tools-menu-btn'));
@@ -482,6 +522,94 @@ describe('LOG-11 position anchor round trips', () => {
     expect(within(restoredDrawer).getByText(/line-298/)).toBeInTheDocument();
     expect(screen.getByTestId('log-line-300').className).toContain('ring-1');
   });
+
+  it('LOG-30 appends only contiguous original rows in newest-first, handles EOF, and restores the context on return', async () => {
+    const { filterApplySpy } = await renderAnchorLog();
+    fireEvent.click(screen.getByTestId('log-tools-menu-btn'));
+    fireEvent.click(await screen.findByTestId('log-newest'));
+    expect(await screen.findByTestId('log-line-999')).toBeInTheDocument();
+    expect(await screen.findByTestId('log-line-960')).toBeInTheDocument();
+    const calls = vi.mocked(engineClient.textReadContextLines);
+    fireEvent.click(screen.getByTestId('context-toggle-960'));
+    const drawer = await screen.findByTestId('context-drawer-960');
+    const sourceRows = () => Array.from(drawer.querySelectorAll('[data-context-line]'))
+      .map((el) => Number(el.getAttribute('data-context-line')));
+    await waitFor(() => expect(sourceRows()).toEqual(Array.from({ length: 11 }, (_, i) => 955 + i)));
+    expect(calls).toHaveBeenLastCalledWith(logTab.doc_id, 960, 5, 5, 0, 8192);
+    // A second open drawer has independent paging state.
+    fireEvent.click(screen.getByTestId('context-toggle-959'));
+    await waitFor(() => expect(screen.getByTestId('context-rows-959').querySelectorAll('[data-context-line]')).toHaveLength(11));
+    const filterCalls = filterApplySpy.mock.calls.length;
+    fireEvent.click(within(drawer).getByTestId('context-more-960'));
+    await waitFor(() => expect(sourceRows()).toHaveLength(31));
+    expect(calls).toHaveBeenLastCalledWith(logTab.doc_id, 966, 0, 19, 0, 8192);
+    fireEvent.click(within(drawer).getByTestId('context-more-960'));
+    await waitFor(() => expect(sourceRows()).toHaveLength(45));
+    expect(calls).toHaveBeenLastCalledWith(logTab.doc_id, 986, 0, 19, 0, 8192);
+    expect(await within(drawer).findByTestId('context-end-960')).toHaveTextContent('End of file');
+    expect(sourceRows()).toEqual(Array.from({ length: 45 }, (_, i) => i + 955));
+    expect(screen.getByTestId('context-rows-959').querySelectorAll('[data-context-line]')).toHaveLength(11);
+    expect(filterApplySpy).toHaveBeenCalledTimes(filterCalls);
+    fireEvent.click(screen.getByTestId('jump-source-960'));
+    expect(await screen.findByTestId('log-line-960')).toBeInTheDocument();
+    // Returning to the same filter preserves all loaded pages and match count.
+    fireEvent.click(await screen.findByTestId('search-mode-filter'));
+    const restored = await screen.findByTestId('context-drawer-960');
+    expect(Array.from(restored.querySelectorAll('[data-context-line]'))
+      .map((el) => Number(el.getAttribute('data-context-line')))).toEqual(Array.from({ length: 45 }, (_, i) => i + 955));
+    expect(filterApplySpy).toHaveBeenCalledTimes(filterCalls);
+  });
+
+  it('LOG-30 errors retry the same next line, and collapsing a pending page discards its response', async () => {
+    await renderAnchorLog();
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    fireEvent.click(await screen.findByTestId('level-facet-error'));
+    const button = await screen.findByTestId('context-toggle-10');
+    fireEvent.click(button);
+    const drawer = await screen.findByTestId('context-drawer-10');
+    await waitFor(() => expect(drawer.querySelectorAll('[data-context-line]')).toHaveLength(11));
+    const calls = vi.mocked(engineClient.textReadContextLines);
+    calls.mockRejectedValueOnce(new Error('read failure'));
+    fireEvent.click(await within(drawer).findByTestId('context-more-10'));
+    expect(await within(drawer).findByRole('alert')).toHaveTextContent('Context read failed');
+    expect(drawer.querySelectorAll('[data-context-line]')).toHaveLength(11);
+    expect(calls).toHaveBeenLastCalledWith(logTab.doc_id, 16, 0, 19, 0, 8192);
+    fireEvent.click(within(drawer).getByTestId('context-more-10'));
+    await waitFor(() => expect(drawer.querySelectorAll('[data-context-line]')).toHaveLength(31));
+    expect(calls).toHaveBeenLastCalledWith(logTab.doc_id, 16, 0, 19, 0, 8192);
+
+    let release!: () => void;
+    calls.mockImplementationOnce(async () => new Promise((resolve) => {
+      release = () => resolve(Array.from({ length: 20 }, (_, i) => slice(36 + i)));
+    }));
+    fireEvent.click(within(drawer).getByTestId('context-more-10'));
+    expect(await within(drawer).findByRole('status')).toHaveTextContent('Loading context');
+    expect(within(drawer).queryByTestId('context-more-10')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('context-toggle-10'));
+    await act(async () => release());
+    expect(screen.queryByTestId('context-drawer-10')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('context-toggle-10'));
+    await waitFor(() => expect(screen.getByTestId('context-drawer-10').querySelectorAll('[data-context-line]')).toHaveLength(11));
+  });
+
+  it('LOG-30 explicitly offers continuation in source when a drawer reaches its bounded line budget', async () => {
+    await renderAnchorLog();
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    fireEvent.click(await screen.findByTestId('level-facet-error'));
+    fireEvent.click(await screen.findByTestId('context-toggle-10'));
+    const drawer = await screen.findByTestId('context-drawer-10');
+    await waitFor(() => expect(drawer.querySelectorAll('[data-context-line]')).toHaveLength(11));
+    for (let page = 1; page <= 10; page++) {
+      fireEvent.click(within(drawer).getByTestId('context-more-10'));
+      await waitFor(() => expect(drawer.querySelectorAll('[data-context-line]')).toHaveLength(11 + page * 20));
+    }
+    expect(within(drawer).queryByTestId('context-more-10')).not.toBeInTheDocument();
+    const continuation = within(drawer).getByRole('button', { name: 'Continue in original source' });
+    fireEvent.click(continuation);
+    expect(await screen.findByTestId('log-line-216')).toBeInTheDocument();
+    fireEvent.click(await screen.findByTestId('search-mode-filter'));
+    expect((await screen.findByTestId('context-drawer-10')).querySelectorAll('[data-context-line]')).toHaveLength(211);
+  }, 90_000); // Ten sequential pages; preserve all row/count assertions.
 
   it('bookmark jump from an active filter offers return-to-filter (LOG-21 P2-11)', async () => {
     await renderAnchorLog();

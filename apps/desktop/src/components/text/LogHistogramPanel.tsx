@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useState, type MouseEvent } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TextTimeHistogramResponse, TimeHistogramBucket } from '../../types/engine';
 
@@ -9,6 +9,9 @@ interface LogHistogramPanelProps {
   loading?: boolean;
   error?: boolean;
   scopeBlocked?: boolean;
+  scanStartedAt?: number | null;
+  recentPopulation?: boolean;
+  snapshotJumpMaxLine?: number | null;
   onRetry?: () => void;
   selectedRange: { startMs: number; endMs: number } | null;
   canZoomOut?: boolean;
@@ -29,20 +32,48 @@ function focusMetricValue(b: TimeHistogramBucket, mode: HistogramFocusMode): num
   return b.total_count;
 }
 
-function formatAxisLabel(tsMs: number, spanMs: number): string {
-  const dayMs = 86_400_000;
-  const modMs = ((tsMs % dayMs) + dayMs) % dayMs;
-  const secs = Math.floor(modMs / 1000);
-  const hh = String(Math.floor(secs / 3600) % 24).padStart(2, '0');
-  const mm = String(Math.floor((secs % 3600) / 60)).padStart(2, '0');
-  const ss = String(secs % 60).padStart(2, '0');
-  if (spanMs > dayMs && tsMs > dayMs) {
-    const d = new Date(tsMs);
-    const mo = String(d.getUTCMonth() + 1).padStart(2, '0');
-    const da = String(d.getUTCDate()).padStart(2, '0');
-    return `${mo}-${da} ${hh}:${mm}`;
-  }
-  return `${hh}:${mm}:${ss}`;
+const DAY_MS = 86_400_000;
+
+function formatters(language: string, dated: boolean) {
+  const clockOptions: Intl.DateTimeFormatOptions = {
+    hour: '2-digit', minute: '2-digit', second: '2-digit',
+    hourCycle: 'h23', timeZone: 'UTC',
+  };
+  const full = new Intl.DateTimeFormat(language, {
+    ...clockOptions, fractionalSecondDigits: 3,
+    ...(dated ? { year: 'numeric', month: '2-digit', day: '2-digit' } : {}),
+  });
+  const axis = new Intl.DateTimeFormat(language, {
+    ...clockOptions,
+    ...(dated ? { month: '2-digit', day: '2-digit' } : {}),
+  });
+  const durations = new Intl.ListFormat(language, { type: 'unit', style: 'short' });
+  const units = [
+    ['day', DAY_MS], ['hour', 3_600_000], ['minute', 60_000],
+    ['second', 1_000], ['millisecond', 1],
+  ] as const;
+  const unitFmt = units.map(([unit, size]) => ({
+    size, fmt: new Intl.NumberFormat(language, { style: 'unit', unit, unitDisplay: 'short' }),
+  }));
+  return {
+    full: (ms: number) => full.format(ms),
+    axis: (ms: number) => axis.format(ms),
+    duration: (ms: number) => {
+      const parts: string[] = [];
+      for (const { size, fmt } of unitFmt) {
+        const count = Math.floor(ms / size);
+        if (count > 0) parts.push(fmt.format(count));
+        ms %= size;
+      }
+      return durations.format(parts.length > 0 ? parts : [unitFmt[4].fmt.format(0)]);
+    },
+  };
+}
+
+// Engine filter endpoints are inclusive millisecond coordinates. Do not
+// infer a duration from the label or divide a total span by bar count.
+function bucketDuration(bucket: TimeHistogramBucket): number {
+  return Math.max(0, bucket.end_ms - bucket.start_ms + 1);
 }
 
 export const LogHistogramPanel = memo(function LogHistogramPanel({
@@ -50,6 +81,9 @@ export const LogHistogramPanel = memo(function LogHistogramPanel({
   loading = false,
   error = false,
   scopeBlocked = false,
+  scanStartedAt = null,
+  recentPopulation = false,
+  snapshotJumpMaxLine = null,
   onRetry,
   selectedRange,
   canZoomOut = false,
@@ -73,21 +107,34 @@ export const LogHistogramPanel = memo(function LogHistogramPanel({
   const buckets = histogram?.buckets ?? [];
   const busy = loading || (!histogram && !error && !scopeBlocked);
   const canInteract = !busy && !error && !scopeBlocked;
+  const canJumpSnapshot = busy && !error && !scopeBlocked && !recentPopulation && snapshotJumpMaxLine !== null;
   const jumpTo = useCallback((bucket: TimeHistogramBucket, mode: HistogramFocusMode) => {
-    if (!canInteract || !onJumpToBucket || focusMetricValue(bucket, mode) === 0) return;
+    if ((!canInteract && !canJumpSnapshot) || !onJumpToBucket || focusMetricValue(bucket, mode) === 0) return;
     const line = mode === 'all' ? bucket.start_line
       : mode === 'error' ? bucket.first_error_line
       : Math.min(bucket.first_error_line ?? Infinity, bucket.first_warn_line ?? Infinity);
     // A placeholder/empty bucket is not an exact source anchor.
-    if (line == null || !Number.isFinite(line)) return;
+    if (line == null || !Number.isFinite(line) || (!canInteract && (snapshotJumpMaxLine === null || line > snapshotJumpMaxLine))) return;
     onJumpToBucket({ ...bucket, start_line: line });
-  }, [canInteract, onJumpToBucket]);
+  }, [canInteract, canJumpSnapshot, snapshotJumpMaxLine, onJumpToBucket]);
   const numFmt = new Intl.NumberFormat(i18n.language);
   const maxCount = Math.max(1, ...buckets.map((b) => focusMetricValue(b, focusMode)));
-  const spanMs =
-    histogram?.min_ms != null && histogram?.max_ms != null
-      ? Math.max(0, histogram.max_ms - histogram.min_ms)
-      : 0;
+  // Time-only logs use a day-relative coordinate. For dated values the
+  // engine uses normalized UTC-like coordinates (without inferring a zone for
+  // source timestamps that don't declare one).
+  const dated = histogram?.min_ms != null && histogram?.max_ms != null &&
+    (histogram.min_ms < 0 || histogram.max_ms >= DAY_MS);
+  const fmt = useMemo(() => formatters(i18n.language, dated), [i18n.language, dated]);
+  const scanClock = useMemo(() => new Intl.DateTimeFormat(i18n.language, {
+    year: 'numeric', month: 'short', day: 'numeric',
+    hour: '2-digit', minute: '2-digit', second: '2-digit',
+  }), [i18n.language]);
+  const rangeLabel = (start: number, end: number) => t('text_viewer.histogram_range_label', {
+    start: fmt.full(start), end: fmt.full(end),
+  });
+  const durations = buckets.map(bucketDuration);
+  const minBucketDuration = durations.length > 0 ? Math.min(...durations) : 0;
+  const maxBucketDuration = durations.length > 0 ? Math.max(...durations) : 0;
 
   const dragRangeIdx =
     dragStartIdx !== null && dragCurIdx !== null
@@ -136,6 +183,13 @@ export const LogHistogramPanel = memo(function LogHistogramPanel({
     return () => window.removeEventListener('mouseup', onWinUp);
   });
 
+  useEffect(() => {
+    setHoverIdx(null);
+    setDragStartIdx(null);
+    setDragCurIdx(null);
+    brushFinishedRef.current = true;
+  }, [histogram]);
+
   const dragStartRef = useRef<number | null>(null);
   dragStartRef.current = dragStartIdx;
   const handleBarDown = useCallback((idx: number) => {
@@ -151,9 +205,14 @@ export const LogHistogramPanel = memo(function LogHistogramPanel({
     }
   }, []);
   const handleBarClick = useCallback((e: MouseEvent<HTMLButtonElement>, bucket: TimeHistogramBucket) => {
-    if (!canInteract) return;
     if (justBrushedRef.current) {
       justBrushedRef.current = false;
+      return;
+    }
+    if (!canInteract) {
+      // An as-of prefix can still be read while a same-identity append is
+      // being aggregated. Selection/filtering stays blocked until current.
+      if (!e.shiftKey && canJumpSnapshot) jumpTo(bucket, focusMode);
       return;
     }
     // LOG-11: a plain click jumps to the bucket's first line; Shift+click
@@ -163,7 +222,7 @@ export const LogHistogramPanel = memo(function LogHistogramPanel({
     } else {
       jumpTo(bucket, focusMode);
     }
-  }, [canInteract, jumpTo, focusMode, onJumpToBucket, onSelectBucket]);
+  }, [canInteract, canJumpSnapshot, jumpTo, focusMode, onJumpToBucket, onSelectBucket]);
 
   const peakErrIdx = histogram?.peak_error_bucket_idx ?? null;
   const peakErrBucket = peakErrIdx != null ? buckets[peakErrIdx] : undefined;
@@ -220,6 +279,8 @@ export const LogHistogramPanel = memo(function LogHistogramPanel({
               type="button"
               data-testid="histogram-focus-all"
               onClick={() => setFocusMode('all')}
+              aria-pressed={focusMode === 'all'}
+              title={t('text_viewer.histogram_focus_hint')}
               className={`ov-seg-item text-[10px] ${
                 focusMode === 'all' ? 'ov-seg-item-active' : ''
               }`}
@@ -230,6 +291,8 @@ export const LogHistogramPanel = memo(function LogHistogramPanel({
               type="button"
               data-testid="histogram-focus-error"
               onClick={() => setFocusMode('error')}
+              aria-pressed={focusMode === 'error'}
+              title={t('text_viewer.histogram_focus_hint')}
               className={`ov-seg-item text-[10px] ${
                 focusMode === 'error' ? 'ov-seg-item-active' : ''
               }`}
@@ -240,6 +303,8 @@ export const LogHistogramPanel = memo(function LogHistogramPanel({
               type="button"
               data-testid="histogram-focus-error-warn"
               onClick={() => setFocusMode('error_warn')}
+              aria-pressed={focusMode === 'error_warn'}
+              title={t('text_viewer.histogram_focus_hint')}
               className={`ov-seg-item text-[10px] ${
                 focusMode === 'error_warn' ? 'ov-seg-item-active' : ''
               }`}
@@ -254,6 +319,7 @@ export const LogHistogramPanel = memo(function LogHistogramPanel({
             <button
               type="button"
               data-testid="histogram-zoom-in"
+              title={t('text_viewer.histogram_zoom_hint')}
               onClick={() => onZoomIn(selectedRange)}
               className="rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--ov-fg)] hover:bg-[var(--ov-accent-soft)]"
             >
@@ -301,6 +367,38 @@ export const LogHistogramPanel = memo(function LogHistogramPanel({
         </div>
       </div>
 
+      {!scopeBlocked && histogram && (
+        <div className="min-w-0 flex flex-wrap gap-x-3 gap-y-0.5 text-[10px] text-[var(--ov-muted)]">
+          <span data-testid="histogram-population">
+            {t(recentPopulation ? 'text_viewer.histogram_population_recent' : histogram.filtered
+              ? 'text_viewer.histogram_population_filter' : 'text_viewer.histogram_population_file')}
+          </span>
+          {histogram.min_ms != null && histogram.max_ms != null && (
+            <span data-testid="histogram-time-range" className="min-w-0 break-words">
+              {t('text_viewer.histogram_display_range', { range: rangeLabel(histogram.min_ms, histogram.max_ms) })}
+            </span>
+          )}
+          {minBucketDuration > 0 && (
+            <span data-testid="histogram-bucket-width">
+              {t('text_viewer.histogram_bucket_width', {
+                duration: minBucketDuration === maxBucketDuration ? fmt.duration(minBucketDuration)
+                  : t('text_viewer.histogram_range_label', { start: fmt.duration(minBucketDuration), end: fmt.duration(maxBucketDuration) }),
+              })}
+            </span>
+          )}
+          <span data-testid="histogram-count-summary">
+            {t('text_viewer.histogram_tooltip_counts', { total: histogram.total_matched, error: histogram.total_errors, warn: histogram.total_warns })}
+          </span>
+          {scanStartedAt !== null && (
+            <span data-testid="histogram-scan-start">
+              {t('text_viewer.histogram_scan_started', { time: scanClock.format(scanStartedAt) })}
+            </span>
+          )}
+          {(loading || error) && <span data-testid="histogram-previous-hint">{t(canJumpSnapshot ? 'text_viewer.histogram_snapshot_prefix' : 'text_viewer.histogram_previous_snapshot')}</span>}
+          <span className="min-w-0 basis-full break-words">{t('text_viewer.histogram_count_explainer')} {t('text_viewer.histogram_focus_hint')}</span>
+        </div>
+      )}
+
       {/* Anomaly Insight & Legend Strip */}
       {!scopeBlocked && histogram?.has_timestamps && buckets.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
@@ -309,6 +407,7 @@ export const LogHistogramPanel = memo(function LogHistogramPanel({
               <button
                 type="button"
                 data-testid="histogram-peak-error-chip"
+                title={t('text_viewer.histogram_peak_filter_hint')}
                 disabled={!canInteract}
                 onClick={() => {
                   onSelectRange({
@@ -316,12 +415,23 @@ export const LogHistogramPanel = memo(function LogHistogramPanel({
                     endMs: peakErrBucket.end_ms,
                   }, 'error');
                 }}
-                className="inline-flex items-center gap-1 rounded-full border border-[var(--ov-log-error)]/45 bg-[var(--ov-log-error)]/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-[var(--ov-log-error)] hover:bg-[var(--ov-log-error)]/20"
+                className="inline-flex min-w-0 max-w-full items-center gap-1 whitespace-normal break-words text-start rounded-full border border-[var(--ov-log-error)]/45 bg-[var(--ov-log-error)]/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-[var(--ov-log-error)] hover:bg-[var(--ov-log-error)]/20"
               >
                 {t('text_viewer.histogram_peak_error', {
-                  label: peakErrBucket.label,
+                  label: rangeLabel(peakErrBucket.start_ms, peakErrBucket.end_ms),
                   count: peakErrBucket.error_count,
                 })}
+              </button>
+            )}
+            {peakErrBucket && peakErrBucket.error_count > 0 && peakErrBucket.first_error_line != null && onJumpToBucket && (
+              <button
+                type="button"
+                data-testid="histogram-peak-jump"
+                disabled={!canInteract && (!canJumpSnapshot || snapshotJumpMaxLine === null || peakErrBucket.first_error_line > snapshotJumpMaxLine)}
+                onClick={() => jumpTo(peakErrBucket, 'error')}
+                className="rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] px-1.5 py-0.5 text-[var(--ov-fg)]"
+              >
+                {t('text_viewer.histogram_peak_jump')}
               </button>
             )}
             {gapStartBucket && gapEndBucket && gapStartIdx !== null && (
@@ -337,15 +447,14 @@ export const LogHistogramPanel = memo(function LogHistogramPanel({
                 className="inline-flex items-center gap-1 rounded-full border border-[var(--ov-log-warn)]/45 bg-[var(--ov-log-warn)]/10 px-2 py-0.5 font-mono text-[10px] text-[var(--ov-log-warn)] hover:bg-[var(--ov-log-warn)]/20"
               >
                 {t('text_viewer.histogram_silence_gap', {
-                  start: gapStartBucket.label,
-                  end: formatAxisLabel(gapEndBucket.end_ms, spanMs),
+                  start: fmt.full(gapStartBucket.start_ms),
+                  end: fmt.full(gapEndBucket.end_ms),
                 })}
               </button>
             )}
             {selectedRange && (
               <span className="font-mono text-[var(--ov-fg)]">
-                {formatAxisLabel(selectedRange.startMs, spanMs)} ~{' '}
-                {formatAxisLabel(selectedRange.endMs, spanMs)}
+                {t('text_viewer.histogram_range_active')}: {rangeLabel(selectedRange.startMs, selectedRange.endMs)}
               </span>
             )}
           </div>
@@ -398,35 +507,23 @@ export const LogHistogramPanel = memo(function LogHistogramPanel({
           data-loading={loading || undefined}
           className={`relative flex flex-col gap-1 ${loading ? 'opacity-50' : ''}`}
         >
-          {/* Instant Hover Tooltip */}
-          {hoveredBucket && hoverIdx !== null && (
-            <div
-              data-testid="histogram-tooltip"
-              style={{
-                insetInlineStart: `${Math.min(72, Math.max(4, ((hoverIdx + 0.5) / buckets.length) * 100 - 12))}%`,
-              }}
-              className="pointer-events-none absolute -top-7 z-20 whitespace-nowrap rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] px-2 py-0.5 font-mono text-[10px] text-[var(--ov-fg)] shadow-sm"
-            >
-              <span>
-                {hoveredBucket.label} ~ {formatAxisLabel(hoveredBucket.end_ms, spanMs)}
-              </span>
-              <span className="ms-2 text-[var(--ov-muted)]">
-                {t('text_viewer.histogram_tooltip_counts', {
-                  total: hoveredBucket.total_count,
-                  error: hoveredBucket.error_count,
-                  pct:
-                    hoveredBucket.total_count > 0
-                      ? ((hoveredBucket.error_count / hoveredBucket.total_count) * 100).toFixed(1)
-                      : '0.0',
-                  warn: hoveredBucket.warn_count,
-                })}
-              </span>
-            </div>
-          )}
+          {/* A stable wrapped detail row stays readable even in a narrow split. */}
+          <div className="min-w-0 flex flex-wrap gap-x-2 gap-y-0.5 text-[10px] text-[var(--ov-muted)]"
+            data-testid={hoveredBucket ? 'histogram-tooltip' : undefined}>
+            {hoveredBucket ? (
+              <>
+                <span className="min-w-0 break-words">{rangeLabel(hoveredBucket.start_ms, hoveredBucket.end_ms)}</span>
+                <span>{t('text_viewer.histogram_bucket_width', { duration: fmt.duration(bucketDuration(hoveredBucket)) })}</span>
+                <span>{t('text_viewer.histogram_tooltip_counts', {
+                  total: hoveredBucket.total_count, error: hoveredBucket.error_count, warn: hoveredBucket.warn_count,
+                })}</span>
+              </>
+            ) : t('text_viewer.histogram_brush_hint')}
+          </div>
 
-          <div className="flex items-stretch gap-1">
+          <div className="flex min-w-0 items-stretch gap-1">
             {/* Y-Axis Scale */}
-            <div className="flex w-12 shrink-0 flex-col justify-between py-0.5 text-end font-mono text-[10px] text-[var(--ov-muted)]">
+            <div className="flex shrink-0 flex-col justify-between py-0.5 text-end font-mono text-[10px] text-[var(--ov-muted)]">
               <span className="ov-num">{numFmt.format(maxCount)}</span>
               <span className="ov-num">{numFmt.format(Math.round(maxCount / 2))}</span>
               <span>0</span>
@@ -436,7 +533,7 @@ export const LogHistogramPanel = memo(function LogHistogramPanel({
             <div
               onMouseLeave={() => setHoverIdx(null)}
               onMouseUp={() => finishBrush()}
-              className="relative flex h-24 flex-1 items-end gap-0.5 rounded border border-[var(--ov-border-subtle)] bg-[var(--ov-bg)] px-1.5 pt-1.5"
+              className="relative flex h-24 min-w-0 flex-1 items-end gap-0.5 rounded border border-[var(--ov-border-subtle)] bg-[var(--ov-bg)] px-1.5 pt-1.5"
             >
               {/* Mid horizontal grid guideline */}
               <div className="pointer-events-none absolute inset-x-0 top-1/2 border-b border-dashed border-[var(--ov-border-subtle)]/70" />
@@ -475,7 +572,7 @@ export const LogHistogramPanel = memo(function LogHistogramPanel({
                     isPeakErr={peakErrIdx === idx && bucket.error_count > 0}
                     barContainerBg={focusMode === 'all' ? 'bg-[var(--ov-log-info)]/55' : 'bg-transparent'}
                     ariaLabel={t('text_viewer.histogram_bar_aria', {
-                      label: bucket.label,
+                      label: rangeLabel(bucket.start_ms, bucket.end_ms),
                       total: bucket.total_count,
                       errors: bucket.error_count,
                       warns: bucket.warn_count,
@@ -489,18 +586,11 @@ export const LogHistogramPanel = memo(function LogHistogramPanel({
             </div>
           </div>
 
-          {/* X-Axis Labels + Brush Hint */}
-          <div className="flex items-center justify-between gap-2 ps-13 font-mono text-[10px] text-[var(--ov-muted)]">
-            <div className="flex flex-1 justify-between">
-              <span>{buckets[0]?.label}</span>
-              <span>{buckets[Math.floor(buckets.length * 0.25)]?.label}</span>
-              <span>{buckets[Math.floor(buckets.length * 0.5)]?.label}</span>
-              <span>{buckets[Math.floor(buckets.length * 0.75)]?.label}</span>
-              <span>{formatAxisLabel(buckets[buckets.length - 1]?.end_ms ?? 0, spanMs)}</span>
-            </div>
-            <span className="hidden font-sans text-[10px] opacity-80 sm:inline">
-              {t('text_viewer.histogram_brush_hint')}
-            </span>
+          {/* Full range is printed above; shorten only the axis ticks. */}
+          <div className="grid min-w-0 grid-cols-3 gap-1 ps-10 font-mono text-[10px] text-[var(--ov-muted)]">
+            <span className="min-w-0 truncate" title={fmt.full(buckets[0].start_ms)}>{fmt.axis(buckets[0].start_ms)}</span>
+            <span className="min-w-0 truncate text-center" title={fmt.full(buckets[Math.floor(buckets.length / 2)].start_ms)}>{fmt.axis(buckets[Math.floor(buckets.length / 2)].start_ms)}</span>
+            <span className="min-w-0 truncate text-end" title={fmt.full(buckets[buckets.length - 1].end_ms)}>{fmt.axis(buckets[buckets.length - 1].end_ms)}</span>
           </div>
         </div>
       )}
@@ -550,6 +640,7 @@ const HistogramBar = memo(function HistogramBar({
         onBarDown(idx);
       }}
       onMouseEnter={() => onBarEnter(idx)}
+      onFocus={() => onBarEnter(idx)}
       onClick={(e) => onBarClick(e, bucket)}
       className={`relative flex h-full flex-1 flex-col justify-end rounded-t-xs transition-opacity hover:opacity-100 ${
         inBrush

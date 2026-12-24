@@ -2893,3 +2893,156 @@ fn log21_filter_result_cache_round_trip_and_append_invalidation() {
     drop(session);
     fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn log31_last_n_matches_crosses_chunks_and_keeps_stacks_without_spending_quota() {
+    let mut data = String::from("2026-12-01T00:00:00Z ERROR order=A\n    at test.first()\n");
+    data.push_str(&"2026-12-01T00:01:00Z INFO no-order\n".repeat(70_000));
+    data.push_str(
+        "2026-12-01T00:02:00Z ERROR order=B\n    at test.last()\n2026-12-01T00:03:00Z INFO after\n",
+    );
+    let session = InsightsTestSession::open(
+        Arc::new(MemHandle {
+            uri: ResourceUri::parse("file:///recent-cross-chunk.log").unwrap(),
+            data: Arc::new(data.into_bytes()),
+        }),
+        "log",
+    )
+    .unwrap();
+    let c = CancelToken::new();
+    let physical = session
+        .apply_filter(
+            TextFilterQuery {
+                include: "order=".into(),
+                recent_lines: Some(1),
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert!(physical.active);
+    assert_eq!(physical.matched_lines, 0);
+    let result = session
+        .apply_filter(
+            TextFilterQuery {
+                include: "order=".into(),
+                last_matches: Some(2),
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert!(result.active && !result.partial);
+    assert_eq!((result.matched_lines, result.attached_stack_lines), (4, 2));
+    let rows = session.read_filtered_viewport(0, 4, 0, 512).unwrap().lines;
+    assert_eq!(
+        rows.iter().map(|r| r.line_number).collect::<Vec<_>>(),
+        [70_003, 70_002, 1, 0]
+    );
+    let hist = session
+        .compute_time_histogram_with_options(12, None, None, true, &c)
+        .unwrap();
+    assert!(hist.filtered && !hist.partial);
+    assert_eq!((hist.total_matched, hist.total_errors), (2, 2));
+    assert_eq!(
+        hist.buckets.iter().find_map(|b| b.first_error_line),
+        Some(0)
+    );
+}
+
+#[test]
+fn log31_explicit_interval_is_inclusive_and_intersects_existing_time_condition() {
+    let session = InsightsTestSession::open(Arc::new(MemHandle {
+        uri: ResourceUri::parse("file:///recent-interval.log").unwrap(),
+        data: Arc::new(b"2026-12-01T00:00:00.001Z ERROR order=A\n2026-12-01T00:00:00.003Z INFO order=B\n2026-12-01T00:00:00.002Z WARN order=C\n2026-12-01T00:00:00.004Z INFO other\n".to_vec()),
+    }), "log").unwrap();
+    let c = CancelToken::new();
+    let base = 1_796_083_200_000_i64; // 2026-12-01 00:00 UTC
+    let query = TextFilterQuery {
+        include: "order=".into(),
+        window_start_ts_ms: Some(base + 2),
+        window_end_ts_ms: Some(base + 3),
+        ..Default::default()
+    };
+    assert_eq!(
+        session
+            .apply_filter(query.clone(), &CancelToken::new())
+            .unwrap()
+            .matched_lines,
+        2
+    );
+    let rows = session.read_filtered_viewport(0, 2, 0, 256).unwrap().lines;
+    assert_eq!(
+        rows.iter().map(|r| r.line_number).collect::<Vec<_>>(),
+        [2, 1]
+    );
+    let hist = session
+        .compute_time_histogram_with_options(12, None, None, true, &c)
+        .unwrap();
+    assert_eq!(hist.total_matched, 2);
+    assert_eq!(hist.buckets.iter().find_map(|b| b.first_warn_line), Some(2));
+    let disjoint = session
+        .apply_filter(
+            TextFilterQuery {
+                start_ts_ms: Some(base),
+                end_ts_ms: Some(base + 1),
+                ..query
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert!(disjoint.active && !disjoint.partial);
+    assert_eq!(disjoint.matched_lines, 0);
+    let empty = session
+        .compute_time_histogram_with_options(12, None, None, true, &c)
+        .unwrap();
+    assert!(empty.filtered);
+    assert_eq!(empty.total_matched, 0);
+}
+
+#[test]
+fn log31_relative_interval_reports_actual_last_timestamp_and_cached_restore() {
+    let session = InsightsTestSession::open(Arc::new(MemHandle {
+        uri: ResourceUri::parse("file:///recent-relative.log").unwrap(),
+        data: Arc::new(b"2026-12-01T00:00:10Z INFO early\n2026-12-01T00:00:50Z WARN future\n2026-12-01T00:00:30Z ERROR end\ncontinuation\n".to_vec()),
+    }), "log").unwrap();
+    let c = CancelToken::new();
+    let base = 1_796_083_200_000_i64;
+    let query = TextFilterQuery {
+        recent_ms: Some(20_000),
+        ..Default::default()
+    };
+    let summary = session
+        .apply_filter(query.clone(), &CancelToken::new())
+        .unwrap();
+    assert_eq!(
+        summary.resolved_recent_range,
+        Some([base + 10_000, base + 30_000])
+    );
+    assert_eq!(summary.matched_lines, 2);
+    let chart = session
+        .compute_time_histogram_with_options(12, None, None, true, &c)
+        .unwrap();
+    assert_eq!(
+        (chart.total_matched, chart.total_warns, chart.total_errors),
+        (2, 0, 1)
+    );
+    let switched = session
+        .apply_filter(
+            TextFilterQuery {
+                include: "future".into(),
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert!(switched.active);
+    assert_eq!(switched.matched_lines, 1);
+    let restored = session.apply_filter(query, &CancelToken::new()).unwrap();
+    assert!(restored.active);
+    assert_eq!(restored.matched_lines, 2);
+    assert_eq!(
+        restored.resolved_recent_range,
+        summary.resolved_recent_range
+    );
+}

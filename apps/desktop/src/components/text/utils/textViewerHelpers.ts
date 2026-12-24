@@ -3,6 +3,7 @@ import type { TabViewState, TextViewMode } from '../../../types/text';
 import type { DocBookmarkItem } from '../../../types/engine';
 import type { HighlightRule, HighlightSlot } from './logHighlight';
 import { extractJsTimestampMs } from './logTime';
+import { parseLogFixedPrefix } from './logFixedPrefix';
 import { parseReaderAnchor } from './markdownPosition';
 
 export interface FilterChipItem {
@@ -150,6 +151,7 @@ export function parsePersistedTextViewState(
     startLine,
     colStart,
     wrap,
+    logFixedPrefix: parseLogFixedPrefix(raw.logFixedPrefix),
     fontSize,
     viewMode,
     encodingOverride: typeof raw.encodingOverride === 'string' ? raw.encodingOverride : null,
@@ -294,6 +296,9 @@ export function computeVirtualScrollMetrics(params: {
   wrap: boolean;
   overscanRows: number;
   maxVirtualPx: number;
+  /** Expanded context has variable-height inline rows. Permit the last
+   * match to reach the top so its drawer/footer cannot be clipped. */
+  lastRowAtTop?: boolean;
 }): VirtualScrollMetrics {
   const safeLineHeight = Math.max(1, params.lineHeight);
   const safeViewportHeight = Math.max(safeLineHeight, params.viewportHeight);
@@ -306,7 +311,9 @@ export function computeVirtualScrollMetrics(params: {
   // - wrap=true: allow scrolling until the last 2 logical lines reach the top of the viewport,
   //   ensuring even heavily wrapped trailing TOML/XML/JSON lines are 100% reachable
   const bottomCushionRows = needsVirtualScroll
-    ? params.wrap
+    ? params.lastRowAtTop
+      ? Math.max(0, fittingRows - 1)
+      : params.wrap
       ? Math.max(1, fittingRows - 2)
       : Math.min(3, Math.max(1, fittingRows - 1))
     : 0;

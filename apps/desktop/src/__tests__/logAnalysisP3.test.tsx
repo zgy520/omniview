@@ -594,11 +594,15 @@ describe('Slice P3: Stack-preserving filter, streaming results drawer, debounce 
     fireEvent.click(screen.getByTestId('level-facet-error'));
 
     expect(await screen.findByTestId('filter-attached-stacks-count')).toHaveTextContent(
-      '(+135,174 stack)',
+      '(+135.17K stack)',
     );
-    expect(screen.getByTestId('filter-match-count')).toHaveTextContent('45,062 / 40 lines');
-    expect(screen.getByTestId('level-facet-error')).toHaveTextContent('ERROR45,062');
-    expect(screen.getByTestId('level-facet-warn')).toHaveTextContent('WARN171,375');
+    expect(screen.getByTestId('filter-match-count')).toHaveTextContent('45.06K / 40 lines');
+    expect(screen.getByTestId('filter-match-count')).toHaveAccessibleName(/45,062 \/ 40 lines/);
+    expect(screen.getByTestId('filter-match-count')).toHaveAccessibleName(/135,174 stack/);
+    expect(screen.getByTestId('level-facet-error')).toHaveTextContent('ERROR45.06K');
+    expect(screen.getByTestId('level-facet-error')).toHaveAccessibleName('ERROR: 45,062');
+    expect(screen.getByTestId('level-facet-warn')).toHaveTextContent('WARN171.38K');
+    expect(screen.getByTestId('level-facet-warn')).toHaveAccessibleName('WARN: 171,375');
   });
 
   it('supports multi-term include chips (AND/OR), multi-exclude chips, toggle/remove, and clear all', async () => {

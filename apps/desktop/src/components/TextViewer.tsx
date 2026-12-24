@@ -1,4 +1,4 @@
-import { OPEN_LOG_END_KEY } from './text/utils/logTime';
+import { OPEN_LOG_END_KEY, logWindowLabel, formatWindowTimestamp } from './text/utils/logTime';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { decodeTextIndexCompleted, decodeTextSearchCompleted } from '../services/textClient';
@@ -21,6 +21,8 @@ import {
 } from './text/utils/codeOutline';
 import { CSV_SAMPLE_COLS, CSV_SAMPLE_LINES, detectCsvDelimiter, type CsvDelimiter } from './text/utils/csv';
 import { isIgnoreFile as detectIgnoreFile } from './text/utils/ignoreRules';
+import type { LogFixedPrefix } from '../types/text';
+import { parseLogFixedPrefix, readFixedLogCopy } from './text/utils/logFixedPrefix';
 import type { HighlightRule } from './text/utils/logHighlight';
 import { printMarkdownArticle } from './text/utils/markdownPrint';
 import { groupStackTraces } from './text/utils/stackTraceFold';
@@ -46,6 +48,7 @@ import {
   registerDocumentKeyHandler,
 } from '../utils/shortcut';
 import { emitZoomFeedback, registerViewportFitController } from '../utils/viewportFitRegistry';
+import { useCtrlWheelZoom } from '../hooks/useCtrlWheelZoom';
 import {
   registerViewerCommandProvider,
   type ViewerPaletteCommand,
@@ -262,6 +265,7 @@ export function TextViewer({
   // LOG-23: scrollbar-drag target line hint, cleared shortly after settling.
   const [dragTargetLine, setDragTargetLine] = useState<number | null>(null);
   const [wrap, setWrap] = useState<boolean>(savedView?.wrap ?? false);
+  const [logFixedPrefix, setLogFixedPrefix] = useState<LogFixedPrefix>(() => parseLogFixedPrefix(savedView?.logFixedPrefix));
   const [showWhitespace, setShowWhitespace] = useState<boolean>(savedView?.showWhitespace ?? false);
   const [fontSize, setFontSize] = useState<number>(savedView?.fontSize ?? DEFAULT_FONT_SIZE);
   const fontSizeRef = useRef<number>(fontSize);
@@ -408,6 +412,8 @@ export function TextViewer({
     progress,
     docId: tab.doc_id,
     fileSize: info?.file_size ?? 0,
+    totalLines: info?.total_lines ?? 0,
+    indexingComplete: info?.indexing_complete ?? false,
     maxCols: MAX_COLS,
     overscanRows: OVERSCAN_ROWS,
     viewMode,
@@ -474,6 +480,7 @@ export function TextViewer({
   const activeStartRow = recordView ? csv.page?.start ?? csv.start ?? 0 : searchFilter.isFilterActive
     ? searchFilter.filterStartIndex
     : startLine;
+  const contextOpen = searchFilter.isFilterActive && Object.keys(searchFilter.expandedContexts).length > 0;
   const scrollMetrics = computeVirtualScrollMetrics({
     activeRowCount,
     viewportHeight,
@@ -481,6 +488,7 @@ export function TextViewer({
     wrap,
     overscanRows: OVERSCAN_ROWS,
     maxVirtualPx: MAX_VIRTUAL_PX,
+    lastRowAtTop: contextOpen,
   });
   const visibleRows = scrollMetrics.fittingRows;
   const fetchRows = scrollMetrics.fetchRows;
@@ -520,7 +528,7 @@ export function TextViewer({
     filterUpdating: searchFilter.filterUpdating || (searchFilter.searchMode === 'filter' && searchFilter.resultsStale),
     filterFailed: searchFilter.searchMode === 'filter' && searchFilter.resultsStale && Boolean(searchFilter.searchError),
     traceIdentity: searchFilter.trace ? JSON.stringify(searchFilter.trace) : undefined,
-    recentScope: Boolean(searchFilter.logWindow),
+    recentScope: searchFilter.logWindow ? JSON.stringify(searchFilter.logWindow) : undefined,
     filterSummary: searchFilter.filterSummary,
     searchQuery: searchFilter.searchQuery,
     excludeQuery: searchFilter.excludeQuery,
@@ -633,10 +641,22 @@ export function TextViewer({
 
   function handleLogWindow(scope: Parameters<typeof searchFilter.applyLogWindow>[0]) {
     if (scope) {
-      // Switching between windows keeps the original pre-window snapshot.
+      const chosenScope = scope.scope ?? (scope.level || !searchFilter.isFilterActive ? 'file' : 'current');
+      const original = roundTripRef.current?.kind === 'window' ? roundTripRef.current : null;
+      const restoreBase = chosenScope === 'current' && searchFilter.logWindow?.scope === 'file' ? original?.snapshot : undefined;
+      const currentLevels = restoreBase?.params.selectedLevels ?? searchFilter.selectedLevels;
+      if (chosenScope === 'current' && scope.level && currentLevels.length && !currentLevels.includes(scope.level)) {
+        searchFilter.setSearchError(t('text_viewer.histogram_level_conflict'));
+        return;
+      }
+      // Switching between windows keeps the initial pre-window snapshot.
       if (!searchFilter.logWindow) captureRoundTrip('window');
       if (tail.tailEnabled) tail.handleToggleTail();
-      searchFilter.applyLogWindow(scope);
+      if (restoreBase) {
+        if (restoreBase.params.timeRange) timeline.setSelectedTimeRange(restoreBase.params.timeRange);
+        else timeline.clearTimelineSelection();
+      }
+      searchFilter.applyLogWindow({ ...scope, scope: chosenScope }, restoreBase);
       return;
     }
     if (!restoreRoundTrip('window')) searchFilter.applyLogWindow(null);
@@ -684,6 +704,7 @@ export function TextViewer({
     sourceLocating,
     startLine,
     wrap,
+    logFixedPrefix,
     showWhitespace,
     fontSize,
     viewMode,
@@ -725,6 +746,7 @@ export function TextViewer({
     sourceLocating,
     startLine: recordView ? csvTop?.line ?? startLine : firstMatch?.line_number ?? startLine,
     wrap,
+    logFixedPrefix,
     showWhitespace,
     fontSize,
     viewMode,
@@ -1026,6 +1048,7 @@ export function TextViewer({
         wrap,
         overscanRows: OVERSCAN_ROWS,
         maxVirtualPx: MAX_VIRTUAL_PX,
+        lastRowAtTop: contextOpen,
       });
       const targetMax = targetMetrics.maxStartLine;
       const targetMaxScroll = targetMetrics.maxScrollTop;
@@ -1040,7 +1063,7 @@ export function TextViewer({
         applyProgramScrollTop(el, targetMax > 0 ? targetMaxScroll : 0);
       }
     },
-    [recordView, csv.setStart, searchFilter.isFilterActive, searchFilter.setFilterStartIndex, lineHeight, viewportHeight, wrap, applyProgramScrollTop],
+    [recordView, csv.setStart, searchFilter.isFilterActive, searchFilter.setFilterStartIndex, lineHeight, viewportHeight, wrap, contextOpen, applyProgramScrollTop],
   );
 
   searchActionsRef.current = {
@@ -1225,6 +1248,7 @@ export function TextViewer({
 
     setStartLine(restoredLine);
     setWrap(restoredWrap);
+    setLogFixedPrefix(parseLogFixedPrefix(currentSavedView?.logFixedPrefix));
     setShowWhitespace(Boolean(currentSavedView?.showWhitespace));
     setFontSize(restoredFontSize);
     setViewMode(restoredMode);
@@ -1454,6 +1478,7 @@ export function TextViewer({
       startLine: sharedStartLine,
       colStart: 0,
       wrap: snapshot.wrap,
+      logFixedPrefix: snapshot.logFixedPrefix,
       showWhitespace: snapshot.showWhitespace,
       fontSize: snapshot.fontSize,
       viewMode: snapshot.viewMode,
@@ -1541,6 +1566,52 @@ export function TextViewer({
     };
   }, [tab.doc_id, persistCurrentState, progress]);
 
+  const adaptiveCaps = useMemo(
+    () =>
+      resolveTextAdaptiveCapabilities({
+        compressed,
+        mimeOrExt: textExt,
+        title: innerName,
+        info,
+        minimap: timeline.minimap,
+        filterSummary: searchFilter.filterSummary,
+        selectedLevels: searchFilter.selectedLevels,
+        forceLogMode,
+        tailEnabled: tail.tailEnabled,
+        foldAllStacks,
+        includeStackTraces: searchFilter.includeStackTraces,
+        histogramOpen: timeline.histogramOpen,
+        hasSelectedTimeRange: Boolean(timeline.selectedTimeRange),
+        hasSearchHits: searchFilter.searchHits.length > 0,
+      }),
+    [
+      compressed,
+      textExt,
+      innerName,
+      info,
+      timeline.minimap,
+      searchFilter.filterSummary,
+      searchFilter.selectedLevels,
+      forceLogMode,
+      tail.tailEnabled,
+      foldAllStacks,
+      searchFilter.includeStackTraces,
+      timeline.histogramOpen,
+      timeline.selectedTimeRange,
+      searchFilter.searchHits.length,
+    ],
+  );
+
+  const logToolbar = adaptiveCaps.isLogProfile && viewMode === 'source';
+  const handleLogWheelZoom = useCallback((step: -1 | 1) => {
+    const next = adjustFontSize(step);
+    emitZoomFeedback(`${Math.round((next / DEFAULT_FONT_SIZE) * 100)}%`);
+  }, [adjustFontSize]);
+  // Like Markdown, consume only Ctrl+vertical wheel on the current document
+  // viewport. The ordinary virtual-scroll listener remains unchanged.
+  useCtrlWheelZoom(scrollRef, logToolbar ? handleLogWheelZoom : undefined,
+    [tab.doc_id, logToolbar, handleLogWheelZoom, switchingEncoding, diffTarget]);
+
   // Register unified system-level Viewport Fit, Zoom, Find & Print actions
   const shellCtrlRef = useRef({
     setMdWidthMode: richViews.setMdWidthMode,
@@ -1605,11 +1676,12 @@ export function TextViewer({
       toggleFind: () => shellCtrlRef.current.toggleFind(),
       openProperties: () => shellCtrlRef.current.openProperties(),
       propertiesLabelKey: 'menu.document_properties',
+      documentActionsInMenu: logToolbar,
       ...(isMarkdownDoc && viewMode === 'markdown'
         ? { print: () => { if (richViews.mdPrintRef.current) richViews.mdPrintRef.current(); else printMarkdownArticle(window, tab.doc_id); } }
         : { print: () => shellCtrlRef.current.openPrint() }),
     });
-  }, [tab.doc_id, viewMode, richViews.mdWidthMode, wrap, isMarkdownDoc]);
+  }, [tab.doc_id, viewMode, richViews.mdWidthMode, wrap, isMarkdownDoc, logToolbar]);
 
   // Listen to background sparse index completion and streaming search hits
   useEffect(() => {
@@ -1793,6 +1865,16 @@ export function TextViewer({
       ) {
         return;
       }
+      // Context drawers own their own bounded vertical scroll. Do not
+      // interpret their pixel wheel as a jump between filter matches.
+      const contextScroll = e.target instanceof Element
+        ? e.target.closest<HTMLElement>('[data-context-scroll]') : null;
+      if (contextScroll) {
+        const atEdge = e.deltaY < 0 ? contextScroll.scrollTop <= 0
+          : contextScroll.scrollTop + contextScroll.clientHeight >= contextScroll.scrollHeight - 1;
+        if (atEdge) e.preventDefault();
+        return;
+      }
       const ws = wheelStateRef.current;
       if ((ws.activeRowCount <= ws.visibleRows || ws.maxStartLine <= 0) &&
           !(ws.wrap && !recordView)) {
@@ -1908,6 +1990,7 @@ export function TextViewer({
     lines,
     startLine,
     wrap,
+    logFixedPrefix,
     fontSize,
     viewMode,
     info?.encoding,
@@ -2532,9 +2615,12 @@ export function TextViewer({
   const toggleContextRef = useRef(searchFilter.handleToggleContext);
   toggleContextRef.current = searchFilter.handleToggleContext;
   const stableToggleContext = useCallback(
-    (lineNum: number, radius: number) => void toggleContextRef.current(lineNum, radius),
+    (lineNum: number) => void toggleContextRef.current(lineNum),
     [],
   );
+  const moreContextRef = useRef(searchFilter.handleMoreContext);
+  moreContextRef.current = searchFilter.handleMoreContext;
+  const stableMoreContext = useCallback((lineNum: number) => void moreContextRef.current(lineNum), []);
   const effectiveHighlightRules = useMemo(
     () =>
       searchFilter.trace
@@ -2590,7 +2676,10 @@ export function TextViewer({
       focusedLine?.line_number,
     ],
   );
-  const formattedLineCount = new Intl.NumberFormat(i18n.language).format(totalLines);
+  const formattedLineCount = useMemo(
+    () => new Intl.NumberFormat(i18n.language).format(totalLines),
+    [i18n.language, totalLines],
+  );
 
   const clampedStartLine = Math.min(activeStartRow, maxStartLine);
   const currentTopPx =
@@ -2613,7 +2702,7 @@ export function TextViewer({
   // scrollTop from the current start line under the new metrics, or the
   // next scroll event would compute its ratio against a stale offset and
   // jump to the wrong line.
-  const scrollMetricsKey = `${wrap}|${lineHeight}|${viewportHeight}|${timeline.histogramOpen}`;
+  const scrollMetricsKey = `${wrap}|${lineHeight}|${viewportHeight}|${timeline.histogramOpen}|${contextOpen}`;
   const prevScrollMetricsKeyRef = useRef<string | null>(null);
   useLayoutEffect(() => {
     const prev = prevScrollMetricsKeyRef.current;
@@ -2622,6 +2711,9 @@ export function TextViewer({
     if (!initializedRef.current || (viewMode !== 'source' && !recordView) || !info) return;
     const el = scrollRef.current;
     if (!el) return;
+    if (searchFilter.isFilterActive && activeStartRow > maxStartLine) {
+      searchFilter.setFilterStartIndex(maxStartLine);
+    }
     applyProgramScrollTop(el, currentTopPx);
     // currentTopPx is read at metrics-change time only; scroll-driven
     // changes must not retrigger this effect.
@@ -2653,8 +2745,17 @@ export function TextViewer({
     const scrollerRect = scroller.getBoundingClientRect();
     const markRect = markEl.getBoundingClientRect();
     if (scrollerRect.width > 0 && markRect.width > 0) {
-      if (markRect.right > scrollerRect.right - 24 || markRect.left < scrollerRect.left + 80) {
-        const deltaX = markRect.left - scrollerRect.left - Math.max(96, scrollerRect.width * 0.25);
+      // A mark inside the fixed prefix is already visible. A mark on the
+      // scrolling side must clear that row's actual frozen edge, not merely
+      // the viewport's left edge.
+      if (markEl.closest('[data-log-fixed-prefix]')) return;
+      const fixed = rowEl.querySelector<HTMLElement>('[data-log-fixed-prefix]') ??
+        rowEl.querySelector<HTMLElement>('[data-log-fixed-gutter]');
+      const frozenRight = fixed?.getBoundingClientRect().right ?? scrollerRect.left + 80;
+      const safeLeft = Math.max(scrollerRect.left, frozenRight);
+      if (markRect.right > scrollerRect.right - 24 || markRect.left < safeLeft) {
+        const targetLeft = Math.max(safeLeft + 4, scrollerRect.left + Math.max(96, scrollerRect.width * 0.25));
+        const deltaX = markRect.left - targetLeft;
         scroller.scrollLeft = Math.max(0, scroller.scrollLeft + deltaX);
       }
     }
@@ -2687,41 +2788,6 @@ export function TextViewer({
       info.encoding.toLowerCase() !== detectedEncoding.toLowerCase(),
   );
 
-  const adaptiveCaps = useMemo(
-    () =>
-      resolveTextAdaptiveCapabilities({
-        compressed,
-        mimeOrExt: textExt,
-        title: innerName,
-        info,
-        minimap: timeline.minimap,
-        filterSummary: searchFilter.filterSummary,
-        selectedLevels: searchFilter.selectedLevels,
-        forceLogMode,
-        tailEnabled: tail.tailEnabled,
-        foldAllStacks,
-        includeStackTraces: searchFilter.includeStackTraces,
-        histogramOpen: timeline.histogramOpen,
-        hasSelectedTimeRange: Boolean(timeline.selectedTimeRange),
-        hasSearchHits: searchFilter.searchHits.length > 0,
-      }),
-    [
-      compressed,
-      textExt,
-      innerName,
-      info,
-      timeline.minimap,
-      searchFilter.filterSummary,
-      searchFilter.selectedLevels,
-      forceLogMode,
-      tail.tailEnabled,
-      foldAllStacks,
-      searchFilter.includeStackTraces,
-      timeline.histogramOpen,
-      timeline.selectedTimeRange,
-      searchFilter.searchHits.length,
-    ],
-  );
   adaptiveCapsRef.current = {
     showTail: adaptiveCaps.showTail,
     showTimeline: adaptiveCaps.showTimeline,
@@ -2991,6 +3057,8 @@ export function TextViewer({
         filtered={searchFilter.isFilterActive}
         info={info}
         wrap={wrap}
+        logFixedPrefix={logFixedPrefix}
+        onLogFixedPrefixChange={setLogFixedPrefix}
         showWhitespace={showWhitespace}
         viewMode={viewMode}
         mdWidthMode={richViews.mdWidthMode}
@@ -3017,9 +3085,10 @@ export function TextViewer({
         startLine={startLine}
         displayLineNumber={
           recordView ? (csvTop?.line ?? startLine) + 1 : searchFilter.isFilterActive
-            ? (searchFilter.filteredLines[0]?.line_number ?? searchFilter.filterStartIndex) + 1
-            : startLine + 1
+            ? searchFilter.filteredLines[0] ? searchFilter.filteredLines[0].line_number + 1 : null
+            : logToolbar && !sourceLocating ? lines[0] ? lines[0].line_number + 1 : null : startLine + 1
         }
+        positionApproximate={sourceLocating}
         encodingGroups={encodingGroups}
         encodingModified={encodingModified}
         detectedEncoding={detectedEncoding}
@@ -3050,11 +3119,22 @@ export function TextViewer({
         <div className="flex min-w-0 flex-wrap items-center gap-2 px-3 py-1 text-xs">
           <button type="button" className="ov-btn-ghost min-w-0 truncate" data-testid="log-window-active"
             onClick={() => handleLogWindow(null)}>
-            {t(`text_viewer.${searchFilter.logWindow.key}`, {
-              count: searchFilter.logWindow.lines ?? searchFilter.logWindow.minutes,
-            })} ×
+            {t(logWindowLabel(searchFilter.logWindow).key, logWindowLabel(searchFilter.logWindow).params)} ×
           </button>
-          <span>{t('text_viewer.reverse_hint')}</span>
+          <span>{t(searchFilter.logWindow.scope === 'file' ? 'text_viewer.recent_scope_file' : 'text_viewer.recent_scope_current')} · {t('text_viewer.reverse_hint')}</span>
+          {!searchFilter.resultsStale && searchFilter.filterSummary?.resolved_recent_range && (
+            <span className="min-w-0 break-words" data-testid="log-window-relative-range">
+              {t('text_viewer.recent_interval', {
+                start: formatWindowTimestamp(searchFilter.filterSummary.resolved_recent_range[0]),
+                end: formatWindowTimestamp(searchFilter.filterSummary.resolved_recent_range[1]),
+              })}
+            </span>
+          )}
+          {!searchFilter.resultsStale && (searchFilter.logWindow.durationMs || searchFilter.logWindow.minutes) &&
+            searchFilter.filterSummary?.partial && !searchFilter.filterSummary.scanning &&
+            !searchFilter.filterSummary.resolved_recent_range && (
+              <span role="status">{t('text_viewer.recent_timestamp_unknown')}</span>
+            )}
         </div>
       )}
       {bookmarkReturnVisible && !searchFilter.isFilterActive && (
@@ -3101,6 +3181,7 @@ export function TextViewer({
         totalLines={totalLines}
         formattedLineCount={formattedLineCount}
         indexingIncomplete={Boolean(info && !info.indexing_complete)}
+        sourcePartial={Boolean(incompleteGzip)}
         searchHitsCount={
           isMarkdownReaderFind ? richViews.mdReaderHitCount : searchFilter.searchHits.length
         }
@@ -3175,7 +3256,9 @@ export function TextViewer({
           histogram={timeline.histogram}
           loading={timeline.histogramLoading}
           error={timeline.histogramError}
-          scopeBlocked={Boolean(searchFilter.logWindow)}
+          scanStartedAt={timeline.histogramScanStartedAt}
+          recentPopulation={timeline.histogramRecentPopulation}
+          snapshotJumpMaxLine={timeline.histogramSnapshotJumpMaxLine}
           onRetry={searchFilter.searchMode === 'filter' && searchFilter.resultsStale && searchFilter.searchError ? undefined : timeline.retryHistogram}
           selectedRange={timeline.selectedTimeRange}
           canZoomOut={timeline.histogramZoomStack.length > 0}
@@ -3337,6 +3420,14 @@ export function TextViewer({
               ref={scrollRef}
               tabIndex={-1}
               onScroll={handleScroll}
+              onCopy={(event) => {
+                if (viewMode !== 'source' || !adaptiveCaps.isLogProfile ||
+                    sourceLocating || logFixedPrefix.mode === 'off') return;
+                const copied = readFixedLogCopy(event.currentTarget);
+                if (copied === null) return;
+                event.preventDefault();
+                event.clipboardData.setData('text/plain', copied);
+              }}
               onMouseUp={(event) => {
                 if (viewMode !== 'source') return;
                 const selection = readSourceSelection(event.currentTarget);
@@ -3445,9 +3536,17 @@ export function TextViewer({
                       useRegex={searchFilter.useRegex}
                       highlightRules={effectiveHighlightRules}
                       expandedContexts={searchFilter.expandedContexts}
+                      contextTotalLines={totalLines}
+                      contextIndexingComplete={info?.indexing_complete}
+                      contextMaxHeight={Math.max(lineHeight, Math.floor(viewportHeight * 0.45))}
+                      contextMaxWidth={viewportWidth > 0 ? viewportWidth : undefined}
+                      contextControlsDisabled={searchFilter.resultsStale}
                       expandedLines={expandedLines}
                       bookmarks={bookmarkSuite.bookmarks}
                       wrap={wrap}
+                      logFixedPrefix={logFixedPrefix}
+                      viewportWidth={viewportWidth}
+                      fontSize={fontSize}
                       showWhitespace={showWhitespace}
                       lineEnding={info?.line_ending}
                       onFocusLine={setFocusedLine}
@@ -3457,6 +3556,7 @@ export function TextViewer({
                       onToggleBookmark={bookmarkSuite.available ? bookmarkSuite.handleToggleBookmark : undefined}
                       onToggleStackHead={handleToggleStackHead}
                       onToggleContext={stableToggleContext}
+                      onMoreContext={stableMoreContext}
                       onJumpFromFilteredToSource={searchFilter.handleJumpFromFilteredToSource}
                       onClearAllFilters={searchFilter.handleClearAllFilters}
                     />
@@ -3558,6 +3658,7 @@ export function TextViewer({
                 key={`${tab.doc_id}:${searchFilter.drawerCacheEpoch}:${inspectorRow.line_number}:${inspectorRow.byte_offset}`}
                 docId={tab.doc_id}
                 line={inspectorRow}
+                sourceTitle={tab.metadata.title}
                 onClose={() => setInspectedLine(null)}
                 onTrace={(selection) => {
                   pendingLogEnd.current = null;
@@ -3598,6 +3699,8 @@ export function TextViewer({
       <SearchResultsDrawer
         open={searchFilter.resultsDrawerOpen && searchFilter.searchMode === 'find'}
         docId={tab.doc_id}
+        sourceTitle={tab.metadata.title}
+        logEvidence={adaptiveCaps.isLogProfile}
         cacheResetKey={String(searchFilter.drawerCacheEpoch)}
         groupedHits={searchFilter.groupedSearchHits}
         totalRawHits={searchFilter.searchHits.length}
@@ -3684,6 +3787,16 @@ export function TextViewer({
             : 'filtered'
         }
         bookmarkCount={bookmarkSuite.bookmarks.length}
+        bookmarkLines={bookmarkSuite.bookmarks.map((b) => b.lineNumber)}
+        bookmarksStale={bookmarkSuite.bookmarks.some((b) => b.stale)}
+        totalLines={totalLines}
+        indexingComplete={isIndexingComplete}
+        isFilterActive={searchFilter.isFilterActive}
+        filteredLineCount={searchFilter.filterSummary?.matched_lines}
+        filteredScopePartial={Boolean(searchFilter.filterSummary?.scanning || searchFilter.filterSummary?.partial || searchFilter.filterSummary?.truncated)}
+        filterPreviewVersion={bookmarkSuite.filterPreviewVersion}
+        bookmarkPreviewVersion={bookmarkSuite.bookmarkPreviewVersion}
+        onPreview={bookmarkSuite.handlePreviewExcerpt}
         bookmarkSpanRange={
           bookmarkSuite.bookmarks.length >= 2
             ? `#${bookmarkSuite.bookmarks[0].lineNumber + 1} ~ #${bookmarkSuite.bookmarks[bookmarkSuite.bookmarks.length - 1].lineNumber + 1}`

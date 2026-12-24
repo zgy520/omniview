@@ -6,7 +6,55 @@ export const LOG_WINDOWS = [
   ...[5, 15, 60].map((minutes) => ({ key: 'recent_minutes', minutes })),
 ] satisfies LogWindow[];
 
-export type LogWindow = { key: string; level?: string; lines?: number; minutes?: number };
+export type LogWindowScope = 'current' | 'file';
+export type LogWindow = {
+  key: string;
+  level?: string;
+  lines?: number;
+  minutes?: number;
+  matches?: number;
+  durationMs?: number;
+  startMs?: number;
+  endMs?: number;
+  scope?: LogWindowScope;
+};
+
+export function logWindowLabel(window: LogWindow) {
+  const key = window.key;
+  return {
+    key: `text_viewer.${key}`,
+    params: {
+      count: window.lines ?? window.minutes ?? window.matches ??
+        (window.durationMs === undefined ? undefined :
+          key === 'recent_hours' ? window.durationMs / 3_600_000 :
+          key === 'recent_minutes' ? window.durationMs / 60_000 : window.durationMs / 1000),
+      start: window.startMs === undefined ? undefined : formatWindowTimestamp(window.startMs, true),
+      end: window.endMs === undefined ? undefined : formatWindowTimestamp(window.endMs, true),
+    },
+  };
+}
+
+// Engine timestamps without an offset are interpreted as UTC (or a clock
+// time for undated records). Preserve milliseconds and label this convention.
+export function formatWindowTimestamp(ms: number, absolute = false): string {
+  if (!Number.isFinite(ms)) return '';
+  if (!absolute && ms >= 0 && ms < 86_400_000) return new Date(ms).toISOString().slice(11, 23);
+  try { return new Date(ms).toISOString().replace('T', ' ').replace('Z', ' UTC'); }
+  catch { return String(ms); }
+}
+
+export function parseWindowTimestamp(raw: string): number | null {
+  const value = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/.exec(raw);
+  if (!value) return null;
+  const [, y, m, d, hh, mm, ss = '0', fraction = ''] = value;
+  const ms = Number(fraction.padEnd(3, '0'));
+  const date = new Date(0);
+  date.setUTCFullYear(+y, +m - 1, +d);
+  date.setUTCHours(+hh, +mm, +ss, ms);
+  return date.getUTCFullYear() === +y && date.getUTCMonth() === +m - 1 &&
+    date.getUTCDate() === +d && date.getUTCHours() === +hh &&
+    date.getUTCMinutes() === +mm && date.getUTCSeconds() === +ss ? date.getTime() : null;
+}
 
 export const OPEN_LOG_END_KEY = 'omniview.log.openEnd';
 
