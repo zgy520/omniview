@@ -56,7 +56,8 @@ import {
 import { explorerClient } from './services/explorerClient';
 import { clearLoadedFiles } from './components/explorer/loadedFiles';
 import { noteFormalOpen } from './components/explorer/previewLimiter';
-import { requestTextDiff } from './components/explorer/compare';
+import { requestTextDiff, type CompareMode, type CompareTarget } from './components/explorer/compare';
+import { SplitPaneChooser } from './components/explorer/SplitPaneChooser';
 import { setActiveKeyMode } from './utils/shortcut';
 import { collectViewCommands } from './utils/commandRegistry';
 import { ShellSlotsProvider } from './components/ShellSlots';
@@ -344,6 +345,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   }, [needsQuickAccess]);
   // EXP-12 explicit split target chooser (directory URI awaiting a pane).
   const [splitChooserUri, setSplitChooserUri] = useState<string | null>(null);
+  const closeSplitChooser = useCallback(() => setSplitChooserUri(null), []);
   const [entitlementOpen, setEntitlementOpen] = useState<boolean>(false);
   const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(false);
   const [aboutOpen, setAboutOpen] = useState<boolean>(false);
@@ -1671,6 +1673,40 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     return opened;
   }
 
+  /** EXP-15: two selected items side by side (two text files: a diff). Already
+   *  open instances are reused, so no other tab loses its reading position. */
+  async function handleCompareSelected(mode: CompareMode, [left, right]: [CompareTarget, CompareTarget]) {
+    const uris = [left.uri, right.uri];
+    if (mode === 'text_diff' && !uris.some(isDirectoryUri)) {
+      requestTextDiff(left.uri, right.uri, right.name);
+      await handleOpenUri(left.uri);
+      return;
+    }
+    noteFormalOpen();
+    // Both load behind the folder and are shown in one step: activating either
+    // on its own would depend on which pane happens to have focus.
+    const viewOf = (uri: string): ViewRef | null => {
+      const { tabs: docs, directoryTabs: folders } = useAppStore.getState();
+      const folder = folders.find((tab) => tab.uri === uri);
+      if (folder) return { kind: 'directory', viewId: folder.viewId };
+      const found = docs.find((tab) => tab.uri === uri && !isPreviewTab(tab));
+      return found ? { kind: 'document', docId: found.doc_id } : null;
+    };
+    for (const uri of uris) {
+      const preview = useAppStore.getState().tabs.find((tab) => tab.uri === uri && isPreviewTab(tab));
+      if (isDirectoryUri(uri)) openDirectoryTab(uri, { activate: false });
+      else if (preview) await promotePreviewTab(preview.doc_id);
+      else if (!(await openUriInternal(uri, { activate: false }))) break;
+    }
+    const first = viewOf(left.uri);
+    const second = viewOf(right.uri);
+    if (first && !(second && useAppStore.getState().showSideBySide(first, second))) {
+      if (first.kind === 'directory') selectDirectoryTab(first.viewId);
+      else selectTab(first.docId);
+    }
+    await refreshRecentFiles();
+  }
+
   /** A link followed inside a document keeps the folder that document came from,
    *  so the way back survives any number of jumps (EXP-32). */
   async function handleOpenLinkedUri(uri: string, fragment?: string | null): Promise<boolean> {
@@ -2210,29 +2246,16 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     await openDuplicateInstance(entry.uri, { carry: entry, allowDuplicate: entry.wasDuplicate });
   }
 
-  /** Batch close: every tab is attempted; failures stay open and visible. */
-  async function closeTabsBatch(docIds: number[]) {
-    for (const docId of docIds) {
-      await handleCloseTab(docId);
-    }
-  }
-
-  async function handleCloseTabsToRight(anchorDocId: number | null = activeDocId) {
+  async function handleCloseTabsToRight(docId: number) {
     setTabMenuOpen(false);
     setFileContextMenu(null);
-    if (anchorDocId === null) return;
-    const state = useAppStore.getState();
-    const idx = state.tabs.findIndex((tb) => tb.doc_id === anchorDocId);
-    if (idx < 0) return;
-    const pinnedSet = new Set(state.pinnedDocIds);
-    const toClose = state.tabs
-      .slice(idx + 1)
-      .filter((tb) => !pinnedSet.has(tb.doc_id))
-      .map((tb) => tb.doc_id);
-    await closeTabsBatch(toClose);
+    const order = normalizedViewOrder(useAppStore.getState());
+    const at = order.findIndex((ref) => ref.kind === 'document' && ref.docId === docId);
+    if (at >= 0) await closeViews(order.slice(at + 1));
   }
 
-  /** Folder-tab menu: closes the given bar entries, documents and folders alike. */
+  /** Closes the given bar entries, documents and folders alike. Pinned ones and
+   *  failures stay open and visible. */
   async function closeViews(refs: ViewRef[]) {
     for (const ref of refs) {
       if (ref.kind === 'directory') handleCloseDirectory(ref.viewId);
@@ -2240,26 +2263,22 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     }
   }
 
-  async function handleCloseOtherTabs(keepDocId: number | null = activeDocId) {
+  /** Without a document, keeps whatever is in front: a document or a folder. */
+  async function handleCloseOtherTabs(docId?: number) {
     setTabMenuOpen(false);
     setFileContextMenu(null);
     const state = useAppStore.getState();
-    const pinnedSet = new Set(state.pinnedDocIds);
-    await closeTabsBatch(
-      state.tabs
-        .filter((tb) => tb.doc_id !== keepDocId && !pinnedSet.has(tb.doc_id))
-        .map((tb) => tb.doc_id),
-    );
+    const keep: ViewRef | null = docId === undefined ? focusedView(state) : { kind: 'document', docId };
+    await closeViews(normalizedViewOrder(state).filter((ref) =>
+      ref.kind === 'document'
+        ? keep?.kind !== 'document' || ref.docId !== keep.docId
+        : keep?.kind !== 'directory' || ref.viewId !== keep.viewId));
   }
 
   async function handleCloseAllTabs() {
     setTabMenuOpen(false);
     setFileContextMenu(null);
-    const state = useAppStore.getState();
-    const pinnedSet = new Set(state.pinnedDocIds);
-    await closeTabsBatch(
-      state.tabs.filter((tb) => !pinnedSet.has(tb.doc_id)).map((tb) => tb.doc_id),
-    );
+    await closeViews(normalizedViewOrder(useAppStore.getState()));
   }
 
   // Saves what the next start restores (viewer positions, open tabs). Bounded and tolerant of
@@ -3437,31 +3456,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
       onOpenDirectory={(uri) => openDirectoryTab(uri)}
       onOpenInSplit={(uri) => setSplitChooserUri(uri)}
       onOpenWithDefaultApp={viewerCallbacks.onOpenWithDefaultApp}
-      onCompareSelected={async (mode, targets) => {
-        // EXP-15: reuse already-open instances; never overwrite the
-        // existing reading scene of other tabs.
-        const [left, right] = targets;
-        if (mode === 'text_diff') {
-          requestTextDiff(left.uri, right.uri, right.name);
-          await handleOpenUri(left.uri);
-          return;
-        }
-        await handleOpenUri(left.uri);
-        const existingRight = useAppStore
-          .getState()
-          .tabs.find((tb) => tb.uri === right.uri && !isPreviewTab(tb));
-        if (existingRight) {
-          useAppStore.getState().setSecondaryDoc(existingRight.doc_id);
-          return;
-        }
-        await openUriInternal(right.uri, {});
-        const openedRight = useAppStore
-          .getState()
-          .tabs.find((tb) => tb.uri === right.uri && !isPreviewTab(tb));
-        if (openedRight) {
-          useAppStore.getState().setSecondaryDoc(openedRight.doc_id);
-        }
-      }}
+      onCompareSelected={(mode, targets) => void handleCompareSelected(mode, targets)}
       locateKey={locateRequest?.viewId === tab.viewId ? locateRequest.key : null}
       locateSeq={locateRequest?.viewId === tab.viewId ? locateRequest.seq : 0}
       onOpenBackground={(uri, kind) => {
@@ -3567,6 +3562,8 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
               recentFiles={recentFilesMenu}
               closedTabUrisCount={closedTabs.length}
               tabs={tabs}
+              directoryTabs={directoryTabs}
+              viewOrder={viewOrder}
               activeTab={focusedTab}
               directoryActive={focusedDirectoryTab !== null}
               activeLocationFullPath={activeLocation?.fullPath ?? null}
@@ -4231,59 +4228,14 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
       )}
 
       {splitChooserUri !== null && (
-        <div
-          data-testid="explorer-split-chooser"
-          role="dialog"
-          aria-modal="true"
-          aria-label={t('explorer.split_choose_pane')}
-          className="fixed inset-0 z-50 flex items-start justify-center bg-black/40 p-4 pt-16"
-          onClick={() => setSplitChooserUri(null)}
-        >
-          <div
-            className="ov-popover flex w-full max-w-sm flex-col gap-1 rounded-xl p-2 text-[13px]"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="px-2 py-1 font-medium">{t('explorer.split_choose_pane')}</div>
-            {(['primary', 'secondary'] as const).map((pane) => {
-              const title =
-                pane === 'primary' ? primaryPaneTitle : secondaryPaneTitle;
-              const occupied = title !== '';
-              return (
-                <button
-                  key={pane}
-                  type="button"
-                  data-testid={`explorer-split-target-${pane}`}
-                  onClick={() => {
-                    useAppStore.getState().openDirectoryInPane(splitChooserUri, pane);
-                    setSplitChooserUri(null);
-                  }}
-                  className="flex min-w-0 items-center justify-between gap-2 rounded-md px-3 py-1.5 text-start hover:bg-[var(--ov-popover-hover)]"
-                >
-                  <span className="min-w-0 truncate">
-                    {t(
-                      pane === 'primary'
-                        ? 'explorer.split_pane_primary'
-                        : 'explorer.split_pane_secondary',
-                    )}
-                    {occupied ? ` · ${title}` : ''}
-                  </span>
-                  {occupied && (
-                    <span className="shrink-0 text-[11px] text-[var(--ov-muted)]">
-                      {t('explorer.split_replace_keep_tab')}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-            <button
-              type="button"
-              onClick={() => setSplitChooserUri(null)}
-              className="rounded-md px-3 py-1.5 text-start text-[var(--ov-muted)] hover:bg-[var(--ov-popover-hover)]"
-            >
-              {t('explorer.split_cancel')}
-            </button>
-          </div>
-        </div>
+        <SplitPaneChooser
+          titles={{ primary: primaryPaneTitle, secondary: secondaryPaneTitle }}
+          onChoose={(pane) => {
+            useAppStore.getState().openDirectoryInPane(splitChooserUri, pane);
+            setSplitChooserUri(null);
+          }}
+          onClose={closeSplitChooser}
+        />
       )}
 
       <CommandPalette
@@ -4506,6 +4458,8 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         menu={fileContextMenu}
         menuRef={contextMenuRef}
         tabs={tabs}
+        directoryTabs={directoryTabs}
+        viewOrder={viewOrder}
         pinnedDocIds={pinnedDocIds}
         favoriteUris={favoriteUriSet}
         onCloseMenu={() => setFileContextMenu(null)}

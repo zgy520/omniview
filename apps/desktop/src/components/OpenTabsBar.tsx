@@ -70,8 +70,7 @@ interface OverflowMetrics {
 }
 
 interface TabDragSession {
-  docId: number;
-  fromIndex: number;
+  view: ViewRef;
   startX: number;
   startY: number;
   lastX: number;
@@ -80,9 +79,13 @@ interface TabDragSession {
 }
 
 interface TabDragUiState {
-  draggingDocId: number;
+  dragging: ViewRef;
   dropTarget: TabDropTarget | null;
 }
+
+const sameView = (a: ViewRef, b: ViewRef) => a.kind === 'document'
+  ? b.kind === 'document' && a.docId === b.docId
+  : b.kind === 'directory' && a.viewId === b.viewId;
 
 export function OpenTabsBar({
   tabs,
@@ -128,6 +131,10 @@ export function OpenTabsBar({
   tabsRef.current = tabs;
   const onReorderTabRef = useRef(onReorderTab);
   onReorderTabRef.current = onReorderTab;
+  const onReorderViewRef = useRef(onReorderView);
+  onReorderViewRef.current = onReorderView;
+  const barOrderRef = useRef(barOrder);
+  barOrderRef.current = barOrder;
   const dragSessionRef = useRef<TabDragSession | null>(null);
   const suppressClickRef = useRef<boolean>(false);
   const suppressClickTimerRef = useRef<number | null>(null);
@@ -302,9 +309,8 @@ export function OpenTabsBar({
 
   const tabMetaList = useMemo(
     () =>
-      tabs.map((tab, docIndex) => ({
+      tabs.map((tab) => ({
         tab,
-        docIndex,
         loc: formatResourceUriLocation(tab.uri, tab.metadata.title),
       })),
     [tabs],
@@ -358,11 +364,11 @@ export function OpenTabsBar({
     }
   }, []);
 
-  const syncDragUi = useCallback((docId: number, dropTarget: TabDropTarget | null) => {
+  const syncDragUi = useCallback((dragging: ViewRef, dropTarget: TabDropTarget | null) => {
     setDragUi((prev) => {
       if (
         prev &&
-        prev.draggingDocId === docId &&
+        sameView(prev.dragging, dragging) &&
         prev.dropTarget?.insertSlot === dropTarget?.insertSlot &&
         prev.dropTarget?.targetIndex === dropTarget?.targetIndex &&
         Math.round(prev.dropTarget?.indicatorOffsetPx ?? -1) ===
@@ -370,24 +376,35 @@ export function OpenTabsBar({
       ) {
         return prev;
       }
-      return { draggingDocId: docId, dropTarget };
+      return { dragging, dropTarget };
     });
   }, []);
 
-  const computeDropTargetAt = useCallback((fromIndex: number, clientX: number): TabDropTarget | null => {
+  /** Documents trade places among documents, a folder with anything in the bar.
+   *  Neither crosses the pinned entries leading its list. */
+  const computeDropTargetAt = useCallback((view: ViewRef, clientX: number): TabDropTarget | null => {
     const strip = stripRef.current;
     if (!strip) return null;
-    const tabs = tabsRef.current;
-    if (!tabs[fromIndex]) return null;
-    const pinnedCount = pinnedDocIds.length;
+    const views: ViewRef[] = view.kind === 'document'
+      ? tabsRef.current.map((tab) => ({ kind: 'document', docId: tab.doc_id }))
+      : barOrderRef.current;
+    const fromIndex = views.findIndex((ref) => sameView(ref, view));
+    if (fromIndex < 0) return null;
+    let pinnedCount = pinnedDocIds.length;
+    if (view.kind === 'directory') {
+      const unpinned = views.findIndex(
+        (ref) => ref.kind !== 'directory' || !directoryTabById.get(ref.viewId)?.pinned,
+      );
+      pinnedCount = unpinned < 0 ? views.length : unpinned;
+    }
     const start = fromIndex < pinnedCount ? 0 : pinnedCount;
-    const end = fromIndex < pinnedCount ? pinnedCount : tabs.length;
+    const end = fromIndex < pinnedCount ? pinnedCount : views.length;
     const rects: TabRect[] = [];
-    for (const tab of tabs.slice(start, end)) {
-      const el = tabElsRef.current.get(tab.doc_id);
+    for (const ref of views.slice(start, end)) {
+      const el = ref.kind === 'document' ? tabElsRef.current.get(ref.docId) : dirElsRef.current.get(ref.viewId);
       if (!el) return null;
       const r = el.getBoundingClientRect();
-      rects.push({ docId: tab.doc_id, left: r.left, right: r.right });
+      rects.push({ left: r.left, right: r.right });
     }
     const stripRect = strip.getBoundingClientRect();
     const isRtl =
@@ -402,7 +419,7 @@ export function OpenTabsBar({
       isRtl,
     });
     return target && { ...target, insertSlot: target.insertSlot + start, targetIndex: target.targetIndex + start };
-  }, [pinnedDocIds.length]);
+  }, [pinnedDocIds.length, directoryTabById]);
 
   const cleanupDrag = useCallback(() => {
     dragListenersCleanupRef.current?.();
@@ -425,7 +442,9 @@ export function OpenTabsBar({
     if (session?.active) {
       armSuppressClick();
       if (session.dropTarget) {
-        onReorderTabRef.current?.(session.docId, session.dropTarget.targetIndex);
+        const { view, dropTarget } = session;
+        if (view.kind === 'document') onReorderTabRef.current?.(view.docId, dropTarget.targetIndex);
+        else onReorderViewRef.current?.(view, dropTarget.targetIndex);
       }
     }
   }, [armSuppressClick, cleanupDrag]);
@@ -447,9 +466,9 @@ export function OpenTabsBar({
       if (strip.scrollLeft !== prevScrollLeft) {
         recomputeOverflow();
       }
-      const nextDrop = computeDropTargetAt(session.fromIndex, session.lastX);
+      const nextDrop = computeDropTargetAt(session.view, session.lastX);
       session.dropTarget = nextDrop;
-      syncDragUi(session.docId, nextDrop);
+      syncDragUi(session.view, nextDrop);
       autoScrollRafRef.current = window.requestAnimationFrame(step);
     };
     autoScrollRafRef.current = window.requestAnimationFrame(step);
@@ -474,8 +493,11 @@ export function OpenTabsBar({
   }, [stopAutoScroll, clearSuppressClick]);
 
   const handleTabPointerDown = useCallback(
-    (e: ReactPointerEvent<HTMLDivElement>, docId: number, index: number) => {
-      if (!onReorderTabRef.current || tabsRef.current.length <= 1) return;
+    (e: ReactPointerEvent<HTMLDivElement>, view: ViewRef) => {
+      const movable = view.kind === 'document'
+        ? onReorderTabRef.current && tabsRef.current.length > 1
+        : onReorderViewRef.current && barOrderRef.current.length > 1;
+      if (!movable) return;
       if (e.button !== 0 || e.isPrimary === false) return;
       const targetEl = e.target as HTMLElement | null;
       if (targetEl?.closest?.('[data-tab-no-drag="true"]')) return;
@@ -484,8 +506,7 @@ export function OpenTabsBar({
       cleanupDrag();
 
       dragSessionRef.current = {
-        docId,
-        fromIndex: index,
+        view,
         startX: e.clientX,
         startY: e.clientY,
         lastX: e.clientX,
@@ -506,9 +527,9 @@ export function OpenTabsBar({
           session.active = true;
           window.getSelection?.()?.removeAllRanges?.();
         }
-        const nextDrop = computeDropTargetAt(session.fromIndex, moveEvent.clientX);
+        const nextDrop = computeDropTargetAt(session.view, moveEvent.clientX);
         session.dropTarget = nextDrop;
-        syncDragUi(session.docId, nextDrop);
+        syncDragUi(session.view, nextDrop);
 
         const strip = stripRef.current;
         if (strip && strip.scrollWidth > strip.clientWidth + 1) {
@@ -604,12 +625,12 @@ export function OpenTabsBar({
           aria-label={t('app_shell.tabs_all_open', { count: tabs.length + directoryTabs.length })}
         >
           {barOrder.map((ref, barIndex) => {
+            const isDragging = dragUi !== null && sameView(dragUi.dragging, ref);
             if (ref.kind === 'document') {
               const entry = docMetaById.get(ref.docId);
               if (!entry) return null;
-              const { tab, loc, docIndex } = entry;
+              const { tab, loc } = entry;
               const isActive = tab.doc_id === activeDocId;
-              const isDragging = dragUi?.draggingDocId === tab.doc_id;
               const isPinned = pinnedDocIds.includes(tab.doc_id);
               const duplicateBadge = duplicateInstanceIndex(tabs, tab.doc_id);
               const tooltip =
@@ -629,7 +650,7 @@ export function OpenTabsBar({
                   data-pinned={isPinned ? 'true' : undefined}
                   data-wake-error={hasWakeError ? 'true' : undefined}
                   data-dragging={isDragging ? 'true' : undefined}
-                  onPointerDown={(e) => handleTabPointerDown(e, tab.doc_id, docIndex)}
+                  onPointerDown={(e) => handleTabPointerDown(e, ref)}
                   onClick={(e) => {
                     if (e.target === e.currentTarget) {
                       onSelectTab(tab.doc_id);
@@ -733,26 +754,8 @@ export function OpenTabsBar({
                 data-active={isActive ? 'true' : 'false'}
                 data-pinned={dirTab.pinned ? 'true' : undefined}
                 data-locked={dirTab.lockedRootUri ? 'true' : undefined}
-                draggable={Boolean(onReorderView)}
-                onDragStart={(e) => {
-                  e.dataTransfer.setData('text/x-omniview-directory-tab', dirTab.viewId);
-                  e.dataTransfer.effectAllowed = 'move';
-                }}
-                onDragOver={(e) => {
-                  if (e.dataTransfer.types.includes('text/x-omniview-directory-tab')) {
-                    e.preventDefault();
-                  }
-                }}
-                onDrop={(e) => {
-                  const dragged = e.dataTransfer.getData('text/x-omniview-directory-tab');
-                  if (dragged && dragged !== dirTab.viewId) {
-                    e.preventDefault();
-                    onReorderView?.(
-                      { kind: 'directory', viewId: dragged },
-                      barIndex,
-                    );
-                  }
-                }}
+                data-dragging={isDragging ? 'true' : undefined}
+                onPointerDown={(e) => handleTabPointerDown(e, ref)}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
@@ -766,7 +769,9 @@ export function OpenTabsBar({
                     onCloseDirectoryTab?.(dirTab.viewId);
                   }
                 }}
-                className={`group ov-tab relative ${isActive ? 'ov-tab-active' : ''}`}
+                className={`group ov-tab relative ${isActive ? 'ov-tab-active' : ''} ${
+                  isDragging ? 'ov-tab-dragging' : ''
+                }`}
               >
                 <button
                   type="button"

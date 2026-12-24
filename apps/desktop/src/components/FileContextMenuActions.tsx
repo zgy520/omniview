@@ -1,5 +1,6 @@
 import { isEphemeralUri } from '../utils/clipboardPreview';
 import { useTranslation } from 'react-i18next';
+import { normalizedViewOrder, type DirectoryTab, type ViewRef } from '../store/appStore';
 import {
   IconCopy,
   IconExternalLink,
@@ -24,6 +25,7 @@ export function computeTabCloseAvailability(
   tabs: readonly { doc_id: number; uri: string }[],
   targetDocId: number | null,
   pinnedDocIds: readonly number[],
+  folders: { directoryTabs?: DirectoryTab[]; viewOrder?: ViewRef[] } = {},
 ): TabCloseAvailability {
   if (targetDocId === null) {
     return {
@@ -33,16 +35,19 @@ export function computeTabCloseAvailability(
       hasClosableAny: false,
     };
   }
-  const targetIdx = tabs.findIndex((tb) => tb.doc_id === targetDocId);
-  const isPinned = targetIdx >= 0 && pinnedDocIds.includes(targetDocId);
-  const hasClosableRight =
-    targetIdx >= 0 && tabs.slice(targetIdx + 1).some((tb) => !pinnedDocIds.includes(tb.doc_id));
-  const hasClosableOther = tabs.some(
-    (tb) => tb.doc_id !== targetDocId && !pinnedDocIds.includes(tb.doc_id),
-  );
-  const hasClosableAny =
-    tabs.length > 1 && tabs.some((tb) => !pinnedDocIds.includes(tb.doc_id));
-  return { isPinned, hasClosableRight, hasClosableOther, hasClosableAny };
+  // The actions cover the whole bar, so folder tabs count as well.
+  const { directoryTabs = [], viewOrder = [] } = folders;
+  const pinnedFolders = new Set(directoryTabs.filter((tab) => tab.pinned).map((tab) => tab.viewId));
+  const bar = normalizedViewOrder({ tabs, directoryTabs, viewOrder });
+  const closable = (ref: ViewRef) =>
+    ref.kind === 'document' ? !pinnedDocIds.includes(ref.docId) : !pinnedFolders.has(ref.viewId);
+  const targetIdx = bar.findIndex((ref) => ref.kind === 'document' && ref.docId === targetDocId);
+  return {
+    isPinned: targetIdx >= 0 && pinnedDocIds.includes(targetDocId),
+    hasClosableRight: targetIdx >= 0 && bar.slice(targetIdx + 1).some(closable),
+    hasClosableOther: bar.some((ref, index) => index !== targetIdx && closable(ref)),
+    hasClosableAny: bar.length > 1 && bar.some(closable),
+  };
 }
 
 export interface ViewerFileContextActions {

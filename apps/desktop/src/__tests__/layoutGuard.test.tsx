@@ -37,6 +37,7 @@ import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
 import { ExplorerView } from '../components/explorer/ExplorerView';
 import { ExplorerViewport } from '../components/explorer/ExplorerViewport';
+import { SplitPaneChooser } from '../components/explorer/SplitPaneChooser';
 import { ExplorerWindowCache } from '../components/explorer/windowCache';
 import { explorerClient } from '../services/explorerClient';
 import { useAppStore } from '../store/appStore';
@@ -2692,6 +2693,17 @@ describe('layout guard: viewers keep over-long real-world content inside the win
 
       unmount();
     }
+    document.documentElement.dir = 'ltr';
+  });
+
+  it.each([['de', 'ltr'], ['fr', 'rtl']])('EXP-55 split pane chooser keeps long titles inside (%s, %s)', async (locale, dir) => {
+    document.documentElement.dir = dir;
+    await renderWithI18n(
+      <SplitPaneChooser titles={{ primary: LONG_FILE, secondary: LONG_ID }} onChoose={vi.fn()} onClose={vi.fn()} />,
+      locale,
+    );
+    expect(screen.getByTestId('explorer-split-target-primary')).toHaveTextContent(LONG_FILE);
+    assertNoLayoutViolations();
     document.documentElement.dir = 'ltr';
   });
 });

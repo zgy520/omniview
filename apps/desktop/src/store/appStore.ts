@@ -217,7 +217,7 @@ export interface LocateRequest {
 /** Normalized bar order: recorded open order for surviving views, then
  *  any views missing from it (restored documents) in tab order. */
 export function normalizedViewOrder(state: {
-  tabs: DocOpenResponse[];
+  tabs: readonly Pick<DocOpenResponse, 'doc_id'>[];
   directoryTabs: DirectoryTab[];
   viewOrder: ViewRef[];
 }): ViewRef[] {
@@ -446,6 +446,9 @@ export interface AppState {
    *  two documents are split, the chosen pane's view is replaced and
    *  its tab is retained. */
   openDirectoryInPane: (uri: string, pane: 'primary' | 'secondary') => string;
+  /** Fills both panes at once, whatever was split before. False (and no
+   *  change) when a view is gone or both are the same one. */
+  showSideBySide: (left: ViewRef, right: ViewRef) => boolean;
   focusPane: (pane: 'primary' | 'secondary') => void;
   swapSplitPanes: () => void;
   setSplitRatio: (ratio: number) => void;
@@ -1218,6 +1221,30 @@ export const useAppStore = create<AppState>((set, get) => ({
       recordForeground(get, set);
     }
     return viewId;
+  },
+
+  showSideBySide: (left, right) => {
+    const state = get();
+    const at = (ref: ViewRef) => normalizedViewOrder(state).findIndex((view) =>
+      view.kind === 'document'
+        ? ref.kind === 'document' && view.docId === ref.docId
+        : ref.kind === 'directory' && view.viewId === ref.viewId,
+    );
+    if (at(left) < 0 || at(right) < 0 || at(left) === at(right)) return false;
+    set({
+      ...(left.kind === 'document'
+        ? {
+            activeDocId: left.docId,
+            activeViewId: state.viewBindings[left.docId]?.viewId ?? null,
+            activeDirectoryViewId: null,
+          }
+        : { activeDirectoryViewId: left.viewId }),
+      secondaryDocId: right.kind === 'document' ? right.docId : null,
+      secondaryDirectoryViewId: right.kind === 'directory' ? right.viewId : null,
+      focusedPane: 'primary',
+    });
+    recordForeground(get, set);
+    return true;
   },
 
   closeDirectoryTab: (viewId) => {

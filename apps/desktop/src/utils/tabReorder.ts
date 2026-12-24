@@ -3,7 +3,6 @@ export const TAB_EDGE_SCROLL_ZONE_PX = 36;
 export const TAB_EDGE_SCROLL_MAX_STEP_PX = 12;
 
 export interface TabRect {
-  docId: number;
   left: number;
   right: number;
 }

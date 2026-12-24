@@ -115,6 +115,79 @@ describe('EXP-32 files opened from a folder stay next to it', () => {
   });
 });
 
+describe('EXP-55 folder tabs drag with the pointer', () => {
+  // HTML5 drag never starts in WebView2 while the native file-drop handler is on.
+  const pointer = (target: Element | Window, type: string, clientX: number) =>
+    fireEvent(target, new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX, clientY: 16 }));
+
+  async function mount(pinned: string[] = []) {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const calls = { reorder: vi.fn(), select: vi.fn(), close: vi.fn() };
+    render(
+      <I18nextProvider i18n={i18n}>
+        <OpenTabsBar
+          tabs={[makeDoc(1, 'file:///D:/other/1.txt')]}
+          activeDocId={1}
+          directoryTabs={['dir-1', 'dir-2'].map((viewId) => ({
+            viewId, uri: `file:///D:/${viewId}/`, pinned: pinned.includes(viewId),
+          }))}
+          viewOrder={[
+            { kind: 'directory', viewId: 'dir-1' }, { kind: 'document', docId: 1 }, { kind: 'directory', viewId: 'dir-2' },
+          ]}
+          onReorderView={calls.reorder}
+          onSelectDirectoryTab={calls.select}
+          onCloseDirectoryTab={calls.close}
+          tabMenuOpen={false}
+          tabMenuWrapRef={createRef<HTMLDivElement>()}
+          onSelectTab={vi.fn()} onCloseTab={vi.fn()} onCloseOtherTabs={vi.fn()} onCloseAllTabs={vi.fn()}
+          onToggleTabMenu={vi.fn()} onCloseTabMenu={vi.fn()} onOpenContextMenu={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+    const place = (id: string, left: number, right: number) =>
+      vi.spyOn(screen.getByTestId(id), 'getBoundingClientRect').mockReturnValue(new DOMRect(left, 0, right - left, 36));
+    place('tab-bar', 0, 400);
+    place('directory-tab-dir-1', 0, 100);
+    place('open-tab-1', 100, 200);
+    place('directory-tab-dir-2', 200, 300);
+    return calls;
+  }
+
+  it('moves past documents and folders alike without selecting the tab', async () => {
+    const calls = await mount();
+    const last = screen.getByTestId('directory-tab-dir-2');
+    expect(last).not.toHaveAttribute('draggable', 'true');
+    pointer(last, 'pointerdown', 250);
+    pointer(window, 'pointermove', 252);
+    expect(last).not.toHaveAttribute('data-dragging');
+    pointer(window, 'pointermove', 120);
+    expect(last).toHaveAttribute('data-dragging', 'true');
+    expect(screen.getByTestId('tab-drop-indicator')).toHaveAttribute('data-insert-slot', '1');
+    pointer(window, 'pointerup', 120);
+    fireEvent.click(last.querySelector('[role=tab]')!);
+    expect(calls.reorder).toHaveBeenCalledExactlyOnceWith({ kind: 'directory', viewId: 'dir-2' }, 1);
+    expect(calls.select).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('tab-drop-indicator')).toBeNull();
+  });
+
+  it('stops at pinned folders, and a press on the close button is not a drag', async () => {
+    const calls = await mount(['dir-1']);
+    const last = screen.getByTestId('directory-tab-dir-2');
+    pointer(last, 'pointerdown', 250);
+    pointer(window, 'pointermove', 10);
+    pointer(window, 'pointerup', 10);
+    expect(calls.reorder).toHaveBeenCalledExactlyOnceWith({ kind: 'directory', viewId: 'dir-2' }, 1);
+    calls.reorder.mockClear();
+    pointer(last.querySelector('[data-tab-no-drag]')!, 'pointerdown', 290);
+    pointer(window, 'pointermove', 10);
+    pointer(window, 'pointerup', 10);
+    pointer(screen.getByTestId('directory-tab-dir-1'), 'pointerdown', 50);
+    pointer(window, 'pointermove', 290);
+    pointer(window, 'pointerup', 290);
+    expect(calls.reorder).not.toHaveBeenCalled();
+  });
+});
+
 describe('EXP-32 folder tab menu', () => {
   async function mount(pinned = false) {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');

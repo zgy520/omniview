@@ -4,6 +4,7 @@ import {
   computeTabCloseAvailability,
   FileContextMenuActions,
 } from '../FileContextMenuActions';
+import type { DirectoryTab, ViewRef } from '../../store/appStore';
 import type { DocOpenResponse } from '../../types/engine';
 import type { ContextMenuContribution } from '../../utils/contextMenuContributions';
 import { handleMenuKeyDown } from '../../utils/focusTrap';
@@ -23,6 +24,8 @@ export interface ShellFileContextMenuProps {
   menu: FileContextMenuState | null;
   menuRef: RefObject<HTMLDivElement | null>;
   tabs: DocOpenResponse[];
+  directoryTabs?: DirectoryTab[];
+  viewOrder?: ViewRef[];
   pinnedDocIds: number[];
   favoriteUris?: ReadonlySet<string>;
   onCloseMenu: () => void;
@@ -45,6 +48,8 @@ export function ShellFileContextMenu({
   menu,
   menuRef,
   tabs,
+  directoryTabs,
+  viewOrder,
   pinnedDocIds,
   favoriteUris,
   onCloseMenu,
@@ -66,7 +71,7 @@ export function ShellFileContextMenu({
   if (!menu) return null;
 
   const targetDocId = menu.docId;
-  const avail = computeTabCloseAvailability(tabs, targetDocId, pinnedDocIds);
+  const avail = computeTabCloseAvailability(tabs, targetDocId, pinnedDocIds, { directoryTabs, viewOrder });
   const targetTab = tabs.find((tb) => tb.doc_id === targetDocId) ?? null;
   const canDuplicate =
     targetDocId !== null &&

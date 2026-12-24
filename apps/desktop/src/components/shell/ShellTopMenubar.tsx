@@ -16,7 +16,7 @@ import {
   computeTabCloseAvailability,
   FileContextMenuActions,
 } from '../FileContextMenuActions';
-import type { ThemePreference } from '../../store/appStore';
+import type { DirectoryTab, ThemePreference, ViewRef } from '../../store/appStore';
 import type { DocOpenResponse, RecentFileSummary } from '../../types/engine';
 import { handleMenuKeyDown } from '../../utils/focusTrap';
 import { formatResourceUriLocation } from '../../utils/resourceUri';
@@ -49,6 +49,8 @@ export interface ShellTopMenubarProps {
   recentFiles: RecentFileSummary[];
   closedTabUrisCount: number;
   tabs: DocOpenResponse[];
+  directoryTabs?: DirectoryTab[];
+  viewOrder?: ViewRef[];
   activeTab: DocOpenResponse | null;
   directoryActive?: boolean;
   activeLocationFullPath: string | null;
@@ -109,6 +111,8 @@ export function ShellTopMenubar({
   recentFiles,
   closedTabUrisCount,
   tabs,
+  directoryTabs,
+  viewOrder,
   activeTab,
   directoryActive,
   activeLocationFullPath,
@@ -362,6 +366,7 @@ export function ShellTopMenubar({
                     tabs,
                     activeTab.doc_id,
                     pinnedDocIds,
+                    { directoryTabs, viewOrder },
                   );
                   return (
                     <FileContextMenuActions

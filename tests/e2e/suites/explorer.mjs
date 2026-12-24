@@ -639,6 +639,73 @@ export const explorer = [
     },
   },
   {
+    name: 'directory-compare-panes', checks: ['EXP-53:1', 'EXP-53:2'],
+    async run(ui, app) {
+      const { item, click, hit, expect } = ui;
+      const folder = await library(ui, app);
+      await copyFile(join(folder, 'tile.png'), join(folder, 'tile-b.png'));
+      await mkdir(join(folder, 'Annex'));
+      await writeFile(join(folder, 'Annex', 'annex-note.txt'), 'INSIDE-ANNEX');
+      await ui.ctrl('r'); await ui.wait(`!!row('tile-b.png') && !!row('Annex')`);
+      await item('tile.png'); await click(`row('tile-b.png')`, { modifiers: 2 });
+      await hit('explorer-compare-selected');
+      await expect('two images that were not open are painted in separate panes', `
+        ['split-pane-primary','split-pane-secondary'].every(pane => all('img', id(pane)).some(painted)) && !id('explorer-view')`, 12000);
+      await click(`tab('library')`);
+      await hit('split-exit-btn');
+      await click(`row('Annex')`); await click(`row('Shelf')`, { modifiers: 2 });
+      const opens = app.calls.get('doc_open');
+      await hit('explorer-compare-selected');
+      await expect('two folders are listed side by side', `
+        ['buried-note.txt','annex-note.txt'].every(name => visible(row(name))) && visible(id('split-pane-divider')) && !q('[role=alert]')`);
+      if (app.calls.get('doc_open') !== opens) throw Error('A folder was sent to the document opener');
+    },
+  },
+  {
+    name: 'directory-tab-drag', checks: ['EXP-54:1', 'EXP-55:1', 'EXP-55:2', 'EXP-55:3'],
+    async run(ui, app) {
+      const { click, hit, expect, key } = ui;
+      await library(ui, app);
+      await click(`row('chapter2.txt')`, { button: 'middle' });
+      await click(`row('Shelf')`, { button: 'middle' });
+      await ui.wait(`all('[role=tab]').length===3`);
+      const order = names => `all('[role=tab]').map(e=>text(e).trim()).join('|')==='${names.join('|')}'`;
+      await expect('tabs start in opening order', order(['library', 'chapter2.txt', 'Shelf']));
+      const from = await ui.point(`tab('Shelf')`);
+      const to = await ui.read(`(() => { const r=tab('library').getBoundingClientRect(); return {x:r.left+4,y:r.top+r.height/2}; })()`);
+      const mouse = (type, pos, rest = {}) => app.send('Input.dispatchMouseEvent', { type, ...pos, ...rest });
+      await mouse('mouseMoved', from);
+      await mouse('mousePressed', from, { button: 'left', clickCount: 1 });
+      for (let n = 1; n <= 6; n++) {
+        await mouse('mouseMoved', { x: from.x + (to.x - from.x) * n / 6, y: from.y }, { button: 'left', buttons: 1 });
+      }
+      await expect('drag shows where the folder will land', `visible(id('tab-drop-indicator'))`);
+      await mouse('mouseReleased', to, { button: 'left', clickCount: 1 });
+      await expect('the folder tab moved without being selected', `${order(['Shelf', 'library', 'chapter2.txt'])} && tab('library')?.ariaSelected==='true'`);
+
+      await hit('explorer-open-in-split');
+      await expect('chooser owns the keyboard', `id('explorer-split-chooser')?.contains(active())`);
+      await key('Escape');
+      await expect('Escape closes the chooser and nothing else', `!id('explorer-split-chooser') && !id('split-pane-divider') && active()===id('explorer-open-in-split')`);
+
+      await hit('explorer-view-options-btn'); await hit('explorer-pref-scope');
+      await key('End'); await key('Enter');
+      await expect('folder scope chosen', `id('explorer-pref-scope')?.value==='directory'`);
+      await hit('explorer-pref-scope'); await key('Home'); await key('Enter');
+      await expect('global scope chosen', `id('explorer-pref-scope')?.value==='global'`);
+      await key('Escape');
+      await ui.double(`row('Shelf')`); await ui.wait(`!!row('buried-note.txt')`);
+      await key('ArrowLeft', 1); await ui.wait(`!!row('chapter2.txt')`);
+      await hit('explorer-view-options-btn');
+      await expect('the choice survives leaving and returning', `id('explorer-pref-scope')?.value==='global'`);
+      await key('Escape');
+
+      await click(`tab('chapter2.txt')`, { button: 'right' });
+      await click(`find('[role=menuitem]','Close All Tabs')`);
+      await expect('close all reaches folder tabs too', `all('[role=tab]').length===0`);
+    },
+  },
+  {
     name: 'directory-windowing', checks: ['EXP-02:3','EXP-03:1','EXP-18:1','EXP-22b:2','EXP-23:1',
       ...(Number(process.env.OV_E2E_ROWS) >= 10000 ? ['EXP-25:1','EXP-26:1','EXP-44:3'] : [])],
     async run({ folder, expect, key, item, double, metrics, read }, app) {
