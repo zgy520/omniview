@@ -34,6 +34,49 @@ async function library(ui, app) {
 
 export const explorer = [
   {
+    name: 'directory-narrow-keyboard', checks: ['EXP-53:1','EXP-53:2','EXP-54:1','EXP-56:1'],
+    async run(ui, app) {
+      const dir = join(app.dir, 'narrow');
+      const name = 'long-name-'.repeat(9) + 'end.txt';
+      await mkdir(join(dir, 'Shelf'), { recursive: true });
+      await writeFile(join(dir, name), 'ROOT');
+      await writeFile(join(dir, 'Shelf', name), 'CHILD');
+      await ui.folder('narrow/');
+      const rowExpr = `row('${name}')`;
+      const label = `q('span[title]',${rowExpr})`;
+      const fits = testId => `(() => {
+        const el=id('${testId}'), r=el?.getBoundingClientRect();
+        return visible(el) && r.left>=0 && r.right<=innerWidth && r.top>=0 && r.bottom<=innerHeight;
+      })()`;
+      await ui.wait(`visible(${rowExpr}) && visible(row('Shelf'))`);
+      await app.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
+      await ui.wait(`${label}.scrollWidth > ${label}.clientWidth`);
+      const width = await ui.read(`${label}.clientWidth`);
+      await app.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...await ui.point(rowExpr) });
+      await ui.expect('hover preserves the long name width', `${rowExpr}.matches(':hover') && ${label}.clientWidth===${width}`);
+      await ui.right(rowExpr); await ui.hit('explorer-context-collect');
+      await app.send('Emulation.setDeviceMetricsOverride', { width: 640, height: 520, deviceScaleFactor: 1.5, mobile: false });
+      await ui.wait(`innerWidth===640 && !q('nav.ov-explorer-sidebar')`);
+      await ui.hit('explorer-view-options-btn');
+      await ui.expect('view options fit and receive focus', `${fits('explorer-view-options-menu')} && id('explorer-view-options-menu').contains(active())`);
+      await ui.key('Tab'); await ui.key('Escape');
+      await ui.expect('Escape restores the view trigger', `!id('explorer-view-options-menu') && active()===id('explorer-view-options-btn')`);
+      await ui.key('d', 1);
+      await ui.wait(`active()===id('explorer-address-input')`);
+      await ui.type('She');
+      await ui.expect('relative suggestion fits the narrow window', `${fits('explorer-address-suggestions')} && text(id('explorer-address-suggestions')).includes('Shelf')`);
+      await ui.key('ArrowDown'); await ui.key('Enter');
+      await ui.expect('keyboard enters the suggested folder', `visible(${rowExpr}) && !row('Shelf') && !id('explorer-address-input')`);
+      await ui.right(rowExpr); await ui.hit('explorer-context-collect');
+      await ui.hit('explorer-collection-toggle');
+      await ui.expect('same names have different folder labels', `${fits('explorer-collection')} &&
+        all('[data-testid=explorer-collection-entry]').length===2 &&
+        all('[data-testid=explorer-collection-entry]').filter(el=>text(el).includes('Shelf')).length===1`);
+      await ui.key('Escape');
+      await ui.expect('Escape returns focus to the collection trigger', `!id('explorer-collection') && active()===id('explorer-collection-toggle')`);
+    },
+  },
+  {
     name: 'directory-grid-double-click', checks: ['EXP-24:3', 'EXP-29:1', 'EXP-31:1'],
     async run(ui, app) {
       const dir = join(app.dir, 'grid-click');
@@ -722,7 +765,14 @@ export const explorer = [
       const last = `sample-${count-1}.txt`;
       await expect('first window exposes logical total without mounting everything', `row('sample-0.txt')?.ariaSetSize==='${count}' && !row('${last}') && all('[data-testid=explorer-item]').length<100`, 15000);
       metrics[`directory.${count}.firstWindow`] = Math.round(performance.now()-start);
+      // The first frame may still be in temporary order. Measure it separately
+      // from the first interactive, naturally sorted window.
+      await expect('the first rows are sorted and accept keyboard selection',
+        `!!row('sample-0.txt')?.closest('.ov-explorer-results:not([aria-busy=true])') &&
+         !q('.ov-explorer-toolbar [role=status]') && visible(row('sample-6.txt'))`);
+      metrics[`directory.${count}.ready`] = Math.round(performance.now()-start);
       await item('sample-0.txt');
+      await expect('the first row is selected before moving', `row('sample-0.txt')?.ariaSelected==='true' && active()===id('explorer-list')`);
       for (let n = 0; n < 6; n++) await key('ArrowDown');
       const fullyVisible = name => `(() => {
         const list = id('explorer-list'), selected = row('${name}');

@@ -1,5 +1,8 @@
-import { useRef, type ReactNode, type RefObject } from 'react';
-import { handleMenuKeyDown, useMenuFocus } from '../../utils/focusTrap';
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { createPortal } from 'react-dom';
+import { handleMenuKeyDown, trapModalFocusKeyDown, useMenuFocus } from '../../utils/focusTrap';
+import { formatResourceUriLocation } from '../../utils/resourceUri';
+import type { useExplorerPopover } from './useExplorerPopover';
 import { useTranslation } from 'react-i18next';
 import type { ExplorerItem } from '../../generated/core';
 import {
@@ -51,6 +54,7 @@ function folderActionIcon(id: ExplorerFolderActionId): ReactNode {
 export interface ExplorerOverlaysProps {
   locale: string;
   collectionOpen: boolean;
+  collectionPanel: ReturnType<typeof useExplorerPopover>;
   collection: CollectionEntry[];
   onCloseCollection: () => void;
   onPreviewCollectionEntry: (entry: CollectionEntry) => void;
@@ -68,6 +72,7 @@ export interface ExplorerOverlaysProps {
 export function ExplorerOverlays({
   locale,
   collectionOpen,
+  collectionPanel,
   collection,
   onCloseCollection,
   onPreviewCollectionEntry,
@@ -85,15 +90,34 @@ export function ExplorerOverlays({
   const menuRef = useRef<HTMLDivElement>(null);
   useMenuFocus(contextMenu !== null, menuRef, surfaceRef);
   const contextItem = contextMenu?.item ?? null;
+  const [copyStatus, setCopyStatus] = useState<'collection_copied' | 'collection_copy_failed' | null>(null);
+  const copyRequest = useRef(0);
+  useEffect(() => {
+    copyRequest.current++;
+    setCopyStatus(null);
+  }, [collectionOpen, collection.length]);
+  const copyList = async () => {
+    const request = ++copyRequest.current;
+    try {
+      await navigator.clipboard.writeText(collection.map(entry => entry.uri).join('\n'));
+      if (request === copyRequest.current) setCopyStatus('collection_copied');
+    } catch {
+      if (request === copyRequest.current) setCopyStatus('collection_copy_failed');
+    }
+  };
 
   return (
     <>
-      {collectionOpen && (
+      {collectionOpen && createPortal(
         <div
+          ref={collectionPanel.panelRef}
+          id={collectionPanel.panelId}
+          tabIndex={-1}
+          onKeyDown={event => trapModalFocusKeyDown(collectionPanel.panelRef.current, event)}
           role="dialog"
           aria-label={t('explorer.collection', { count: collection.length })}
           data-testid="explorer-collection"
-          className="ov-popover fixed bottom-10 end-4 z-40 flex max-h-[65vh] w-80 flex-col overflow-hidden rounded-xl text-xs"
+          className="ov-popover fixed z-50 flex max-h-[65vh] w-96 max-w-[calc(100%-1rem)] flex-col overflow-hidden rounded-xl text-xs"
           onPointerDown={(e) => e.stopPropagation()}
         >
           <div className="flex min-w-0 items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-chrome)] px-3 py-2">
@@ -121,6 +145,14 @@ export function ExplorerOverlays({
               </button>
             </span>
           </div>
+          <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-1 px-2 pt-1">
+            <button type="button" data-testid="explorer-collection-copy" disabled={!collection.length}
+              onClick={() => void copyList()} className="ov-btn-ghost min-w-0 px-2 py-1 text-[11px]">
+              <IconCopy size={12} />
+              <span className="min-w-0 wrap-anywhere">{t('explorer.collection_copy')}</span>
+            </button>
+            {copyStatus && <span role="status" className="min-w-0 wrap-anywhere text-[11px]">{t(`explorer.${copyStatus}`)}</span>}
+          </div>
           <div className="flex min-h-0 flex-col gap-0.5 overflow-y-auto p-1.5">
             {collection.length === 0 ? (
               <div className="px-3 py-6 text-center text-[var(--ov-muted)]">
@@ -129,20 +161,24 @@ export function ExplorerOverlays({
             ) : (
               collection.map((entry) => {
                 const ext = entry.name.includes('.') ? entry.name.split('.').pop()?.toLowerCase() ?? '' : '';
+                const source = formatResourceUriLocation(entry.dirUri).fullPath;
                 return (
                   <div
                     key={entry.uri}
                     data-testid="explorer-collection-entry"
-                    className="group flex min-w-0 items-center gap-1.5 rounded-md px-2 py-1 hover:bg-[var(--ov-popover-hover)]"
+                    className="group flex min-w-0 shrink-0 flex-wrap items-center gap-1.5 rounded-md px-2 py-1 hover:bg-[var(--ov-popover-hover)]"
                   >
                     <button
                       type="button"
-                      title={entry.name}
+                      title={`${entry.name}\n${source}`}
                       onClick={() => onPreviewCollectionEntry(entry)}
-                      className="flex min-w-0 flex-1 items-center gap-2 text-start"
+                      className="flex min-w-0 flex-[1_1_8rem] items-center gap-2 text-start"
                     >
                       <FileTypeBadgeIcon ext={ext} size={14} />
-                      <span className="min-w-0 truncate">{entry.name}</span>
+                      <span className="flex min-w-0 flex-1 flex-col">
+                        <span className="min-w-0 truncate">{entry.name}</span>
+                        <span className="min-w-0 truncate text-[11px] text-[var(--ov-muted)]">{source}</span>
+                      </span>
                       {entry.status === 'missing' && (
                         <span className="shrink-0 rounded bg-[var(--ov-log-error-bg)] px-1 py-0.5 text-[10px] text-[var(--ov-danger)]">
                           {t('explorer.collection_missing')}
@@ -182,7 +218,7 @@ export function ExplorerOverlays({
               })
             )}
           </div>
-        </div>
+        </div>, document.body,
       )}
 
       {contextMenu && (

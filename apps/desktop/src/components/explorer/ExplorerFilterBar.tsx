@@ -1,9 +1,9 @@
-import { useId, useLayoutEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent, RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type { ExplorerFilterKind, ExplorerSnapshotMeta } from '../../generated/core';
 import { trapModalFocusKeyDown } from '../../utils/focusTrap';
-import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
+import { useExplorerPopover } from './useExplorerPopover';
 import { IconClose, IconFilter, IconSearch } from '../Icons';
 import {
   correctionFor,
@@ -90,44 +90,7 @@ export function ExplorerFilterBar({
   onSetFilterQuery,
 }: ExplorerFilterBarProps) {
   const { t } = useTranslation('common');
-  const panelId = useId();
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const panelRef = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const trigger = triggerRef.current;
-    const panel = panelRef.current;
-    if (!advancedOpen || !trigger || !panel) return;
-    // The preview has its own toolbar stacking context. Anchor outside both toolbars.
-    const position = () => {
-      const rect = trigger.getBoundingClientRect();
-      const edge = 8;
-      const rtl = getComputedStyle(trigger).direction === 'rtl';
-      const end = rtl ? window.innerWidth - rect.left : rect.right;
-      const start = Math.max(edge, Math.min(end - panel.offsetWidth, window.innerWidth - panel.offsetWidth - edge));
-      const below = window.innerHeight - rect.bottom - edge - 4;
-      const above = rect.top - edge - 4;
-      const up = below < panel.scrollHeight && above > below;
-      panel.style.insetInlineStart = `${start}px`;
-      panel.style.maxBlockSize = `${Math.max(0, up ? above : below)}px`;
-      panel.style.insetBlockStart = `${up ? rect.top - 4 - panel.offsetHeight : rect.bottom + 4}px`;
-    };
-    position();
-    panel.querySelector<HTMLButtonElement>('button[aria-pressed=true]')?.focus({ preventScroll: true });
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(position);
-    observer?.observe(panel);
-    if (trigger.parentElement) observer?.observe(trigger.parentElement);
-    window.addEventListener('resize', position);
-    const unregister = registerDismissible(DISMISS_PRIORITY.POPOVER, () => {
-      onCloseAdvanced();
-      trigger.focus({ preventScroll: true });
-      return true;
-    });
-    return () => {
-      observer?.disconnect();
-      window.removeEventListener('resize', position);
-      unregister();
-    };
-  }, [advancedOpen, onCloseAdvanced]);
+  const { panelId, triggerRef, panelRef } = useExplorerPopover(advancedOpen, onCloseAdvanced);
   const hasSizeOrDateCondition = parsedFilter.conditions.some(
     (condition) => condition.key === 'size' || condition.key === 'modified',
   );

@@ -1,11 +1,13 @@
 import { setTimeout as sleep } from 'node:timers/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { actions } from '../support/actions.mjs';
 import { samples } from './desktop.mjs';
 
 // Two independent page instances share the Rust document engine and a desktop
 // WindowRegistry. Native window creation, OS focus and event routing are simulated.
 export const windows = ['success', 'build-failure', 'missing-payload', 'accept-rejected'].map(handoffMode => ({
-  name: `detach-${handoffMode}`, handoffMode, checks: handoffMode === 'success' ? ['HOME-02:3', 'PERF-01:2'] : [],
+  name: `detach-${handoffMode}`, handoffMode, checks: handoffMode === 'success' ? ['HOME-02:3', 'PERF-01:2', 'EXP-58:1'] : [],
   async run(main, app) {
     await main.open('unicode','matches');
     await main.expect('both tabs open with distinct content', `visible(tab('matches.txt')) && text(id('log-line-1')).includes('中文🙂')`);
@@ -39,6 +41,26 @@ export const windows = ['success', 'build-failure', 'missing-payload', 'accept-r
         await ui.expect(`${name} marked as a favorite`, `text(id('ctx-toggle-favorite')).includes('Remove from Favorites')`);
         await ui.key('Escape');
       }
+      const shared = join(app.dir, 'two-windows');
+      await mkdir(shared, { recursive: true });
+      await writeFile(join(shared, 'shared.txt'), 'TWO-WINDOWS');
+      for (const ui of [main, child]) {
+        app.pick('pick_directory_uri', app.fixture('two-windows/'));
+        await ui.click(`q('[role=menubar] [role=menuitem]')`); await ui.button('Open Folder');
+        await ui.expect('shared folder opens in each page', `visible(row('shared.txt'))`);
+      }
+      await child.right(`row('shared.txt')`); await child.hit('explorer-context-collect');
+      await child.hit('explorer-collection-toggle');
+      await child.expect('child reference is visible', `text(id('explorer-collection-entry')).includes('shared.txt')`);
+      await main.hit('explorer-collection-toggle');
+      await main.expect('source collection stays empty', `visible(id('explorer-collection')) && !id('explorer-collection-entry')`);
+      await main.key('Escape');
+      await child.key('Escape'); await child.button('Close folder tab');
+      await child.expect('child returns to its own document', `!id('explorer-view') && text(id('log-line-1')).includes('中文🙂')`);
+      await main.item('shared.txt');
+      await main.expect('source snapshot still previews after child folder close', `text(id('explorer-preview')).includes('TWO-WINDOWS')`);
+      await main.button('Close folder tab');
+      await main.expect('source returns to its own document', `!id('explorer-view') && text(id('log-line-2')).includes('MATCH again')`);
       await child.click(`id('titlebar-pin-window-btn').parentElement.lastElementChild`);
       for (let n = 0; !app.handoff.includes('host:child-closed'); n++) {
         if (n > 120) throw Error('Secondary close did not complete');

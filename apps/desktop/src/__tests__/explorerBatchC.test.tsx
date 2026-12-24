@@ -649,6 +649,7 @@ import {
   getCollection,
   removeFromCollection,
   setCollectionStatus,
+  verifyCollectionEntry,
 } from '../components/explorer/collection';
 
 describe('EXP-16 temporary collection', () => {
@@ -674,6 +675,22 @@ describe('EXP-16 temporary collection', () => {
     expect(getCollection()).toEqual([]);
   });
 
+  it('EXP-56 coalesces checks, ignores removed references and refuses changed targets', async () => {
+    mockDirs({ 'file:///docs/': ['a.txt'] });
+    const entry = { uri: 'file:///docs/a.txt', name: 'a.txt', dirUri: 'file:///docs/' };
+    addToCollection([entry]);
+    const pending = verifyCollectionEntry(getCollection()[0]);
+    expect(verifyCollectionEntry(getCollection()[0])).toBe(pending);
+    removeFromCollection(entry.uri);
+    addToCollection([entry]);
+    expect(await pending).toBeNull();
+    expect(getCollection()[0].status).toBe('unknown');
+    const changed = await explorerClient.lookup('file:///elsewhere/', entry.name);
+    vi.mocked(explorerClient.lookup).mockResolvedValueOnce(changed);
+    expect(await verifyCollectionEntry(getCollection()[0])).toBeNull();
+    expect(getCollection()[0].status).toBe('missing');
+  });
+
   it('collect from context menu, panel previews/opens, missing is visible', async () => {
     mockDirs({ 'file:///docs/': ['a.txt'] });
     const onOpenDocument = vi.fn();
@@ -696,10 +713,22 @@ describe('EXP-16 temporary collection', () => {
     fireEvent.click(screen.getByTestId('explorer-collection-toggle'));
     expect(await screen.findByTestId('explorer-collection-entry')).toBeTruthy();
     fireEvent.click(screen.getByTestId('explorer-collection-open'));
-    expect(onOpenDocument).toHaveBeenCalledWith(
+    await vi.waitFor(() => expect(onOpenDocument).toHaveBeenCalledWith(
       'file:///docs/a.txt',
       expect.objectContaining({ viewId: 'dir-collect' }),
-    );
+    ));
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    try {
+      fireEvent.click(screen.getByTestId('explorer-collection-copy'));
+      expect(await screen.findByText('URI list copied')).toBeVisible();
+      expect(writeText).toHaveBeenCalledWith('file:///docs/a.txt');
+      writeText.mockRejectedValueOnce(new Error('blocked'));
+      fireEvent.click(screen.getByTestId('explorer-collection-copy'));
+      expect(await screen.findByText('Could not copy the list')).toBeVisible();
+    } finally {
+      vi.unstubAllGlobals();
+    }
     fireEvent.click(screen.getByTestId('explorer-collection-clear'));
     expect(getCollection()).toEqual([]);
   });

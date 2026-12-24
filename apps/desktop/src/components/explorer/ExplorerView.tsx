@@ -13,6 +13,7 @@ import { isAppError } from '../../utils/appError';
 import { TypeJump } from './typeJump';
 import { useDirectoryAutoRefresh } from './useDirectoryAutoRefresh';
 import { useExplorerTree } from './useExplorerTree';
+import { useExplorerPopover } from './useExplorerPopover';
 import { useExplorerPreview } from './useExplorerPreview';
 import { explorerClient } from '../../services/explorerClient';
 import { nextEngineRequestId } from '../../services/transport';
@@ -33,7 +34,7 @@ import {
 import {
   addToCollection,
   getCollection,
-  setCollectionStatus,
+  verifyCollectionEntry,
   subscribeCollection,
   type CollectionEntry,
 } from './collection';
@@ -240,6 +241,26 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const [pinnedNotice, setPinnedNotice] = useState(false);
   const collection = useSyncExternalStore(subscribeCollection, getCollection);
   const [collectionOpen, setCollectionOpen] = useState(false);
+  const collectionPanel = useExplorerPopover(collectionOpen, () => setCollectionOpen(false));
+  const collectionVisit = useRef(0);
+  useLayoutEffect(() => {
+    if (!isFocusedPane) setCollectionOpen(false);
+  }, [isFocusedPane]);
+  useEffect(() => {
+    if (!collectionOpen) return;
+    const visit = ++collectionVisit.current;
+    const entries = getCollection().values();
+    const checkNext = async () => {
+      while (collectionVisit.current === visit) {
+        const entry = entries.next();
+        if (entry.done) break;
+        await verifyCollectionEntry(entry.value);
+      }
+    };
+    void checkNext();
+    void checkNext();
+    return () => { collectionVisit.current++; };
+  }, [collectionOpen, uri, viewId]);
   // EXP-17 recursive filename search (explicit opt-in).
   const [recursive, setRecursive] = useState(false);
   const [composing, setComposing] = useState(false);
@@ -318,26 +339,46 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     ...locations.volumes.map((volume) => volume.uri),
   ], [locations]);
   const { expanded: treeExpanded, children: treeChildren, fetchChildDirs, toggleTreeNode, refreshTreeNode, clearTree } = useExplorerTree({
-    viewId, locale, uri, roots: treeRoots, ready: !loading && !error, initial: initialScene?.tree,
+    viewId, locale, uri, roots: treeRoots, ready: sidebarOpen && !loading && !error, initial: initialScene?.tree,
   });
   useLayoutEffect(() => {
     visitRef.current?.remember({
       history: cancelPending(navHistory), sidebarOpen, sidebarWidth, collapsedSections,
       sidebarUserToggled: sidebarUserToggledRef.current, previewHidden, previewWidthPct, zoom,
-      tree: { expanded: treeExpanded, children: treeChildren },
+      tree: { expanded: treeExpanded },
     });
-  }, [viewId, uri, navHistory, sidebarOpen, sidebarWidth, collapsedSections, previewHidden, previewWidthPct, zoom, treeExpanded, treeChildren]);
+  }, [viewId, uri, navHistory, sidebarOpen, sidebarWidth, collapsedSections, previewHidden, previewWidthPct, zoom, treeExpanded]);
   const quickAccess = useSyncExternalStore(subscribeQuickAccess, getQuickAccess);
   useEffect(() => {
     void loadQuickAccess();
   }, []);
   const [addressOpen, setAddressOpen] = useState(false);
-  const [addressText, setAddressText] = useState('');
+  const [addressPrefix, setAddressPrefix] = useState('');
   const [addressSuggestions, setAddressSuggestions] = useState<{ name: string; uri: string }[]>([]);
   const [addressInvalid, setAddressInvalid] = useState(false);
   const [pasteFailed, setPasteFailed] = useState(false);
   const addressInputRef = useRef<HTMLInputElement | null>(null);
-  const addressRequestRef = useRef(0);
+  const submittedAddress = useRef<{ target: string; relative: string } | null>(null);
+  const retryAddress = useRef<string | null>(null);
+  const openAddress = useCallback(() => {
+    setAddressOpen(true);
+    setAddressInvalid(false);
+    setSiblingMenu(null);
+    addressInputRef.current?.focus();
+    addressInputRef.current?.select();
+  }, [setSiblingMenu]);
+  useLayoutEffect(() => {
+    const input = addressInputRef.current;
+    if (addressOpen && input) {
+      if (retryAddress.current !== null) input.value = retryAddress.current;
+      retryAddress.current = null;
+      input.focus();
+      input.select();
+    } else if (!addressOpen) {
+      setAddressPrefix('');
+      setAddressSuggestions([]);
+    }
+  }, [addressOpen]);
   const [columnWidths, setColumnWidths] = useState(DEFAULT_LAYOUT_PREFS.columnWidths);
   const columnWidthsRef = useRef(columnWidths);
   columnWidthsRef.current = columnWidths;
@@ -1180,6 +1221,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         }
       }
       if (generation === generationRef.current) {
+        submittedAddress.current = null;
         commitLoad();
         recordLocation();
         committedUriRef.current = uri;
@@ -1193,7 +1235,13 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       if (generation === generationRef.current) {
         // Failed/cancelled navigation never swallows history: clear the
         // pending target and return to the committed entry.
+        const submitted = submittedAddress.current;
+        submittedAddress.current = null;
         if (!rollbackLoad()) withdraw();
+        else if (submitted?.target === uri && paneFocused.current) {
+          retryAddress.current = submitted.relative;
+          setAddressOpen(true);
+        }
       }
     } finally {
       if (generation === generationRef.current) setLoading(false);
@@ -1773,18 +1821,44 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const columnStateRef = useRef({ viewMode, branchUri, columnItems, columnSelection, columnFocus });
   columnStateRef.current = { viewMode, branchUri, columnItems, columnSelection, columnFocus };
 
-  const resolveItemUri = useCallback(async (item: ExplorerItem): Promise<string | null> => {    if (item.uri) return item.uri;
-    if (!snapshotIdRef.current) return null;
+  const resolveItemUri = useCallback(async (
+    item: Pick<ExplorerItem, 'name'> & Partial<Pick<ExplorerItem, 'uri'>>,
+    snapshotId = snapshotIdRef.current,
+  ): Promise<string | null> => {
+    if (item.uri) return item.uri;
+    if (!snapshotId) return null;
     const resolved = await explorerClient
-      .snapshotResolve(snapshotIdRef.current, item.name)
+      .snapshotResolve(snapshotId, item.name)
       .catch(() => null);
     return resolved?.item?.uri ?? null;
   }, []);
 
-  const openWithDefaultApp = useCallback((target: string) => {
-    if (onOpenWithDefaultApp) onOpenWithDefaultApp(target);
-    else void systemClient.openWithDefaultApp(target).catch(() => {});
-  }, [onOpenWithDefaultApp]);
+  const [systemActionFailed, setSystemActionFailed] = useState(false);
+  const systemActionSeq = useRef(0);
+  useLayoutEffect(() => {
+    setSystemActionFailed(false);
+    return () => { systemActionSeq.current++; };
+  }, [viewId, uri]);
+
+  const runSystemAction = useCallback(async (
+    target: string | ExplorerItem, action: (resource: string) => void | Promise<void>,
+  ) => {
+    const seq = ++systemActionSeq.current;
+    setSystemActionFailed(false);
+    try {
+      const resource = typeof target === 'string' ? target : await resolveItemUri(target);
+      if (seq !== systemActionSeq.current) return;
+      if (!resource) {
+        setSystemActionFailed(true);
+        return;
+      }
+      await action(resource);
+    } catch {
+      if (seq === systemActionSeq.current) setSystemActionFailed(true);
+    }
+  }, [resolveItemUri]);
+
+  const openWithDefaultApp = onOpenWithDefaultApp ?? systemClient.openWithDefaultApp;
 
   const runContextAction = useCallback(
     async (action: ExplorerContextActionId, item: ExplorerItem) => {
@@ -1802,31 +1876,21 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         case 'open':
           await openItem(item);
           break;
-        case 'open_default': {
-          const itemUri = await resolveItemUri(item);
-          if (itemUri) openWithDefaultApp(itemUri);
-          break;
-        }
-        case 'reveal': {
-          const itemUri = await resolveItemUri(item);
-          if (itemUri) await systemClient.revealInFileManager(itemUri).catch(() => {});
-          break;
-        }
-        case 'copy_name': {
-          await navigator.clipboard?.writeText(targets.join('\n')).catch(() => {});
-          break;
-        }
-        case 'copy_path': {
-          // Host boundary: only the canonical URI crosses; the bare
-          // system path is materialized and copied inside the shell.
-          const itemUri = await resolveItemUri(item);
-          if (itemUri) await systemClient.copySystemPath(itemUri).catch(() => {});
-          break;
-        }
+        case 'open_default':
+          return runSystemAction(item, openWithDefaultApp);
+        case 'reveal':
+          return runSystemAction(item, systemClient.revealInFileManager);
+        case 'copy_name':
+          return runSystemAction(uri, () => navigator.clipboard.writeText(targets.join('\n')));
+        case 'copy_path':
+          // The host alone materializes the system path.
+          return runSystemAction(item, systemClient.copySystemPath);
         case 'collect': {
+          // The user can enter another folder before the host finishes resolving names.
+          const snapshotId = snapshotIdRef.current;
           const toAdd: { uri: string; name: string; dirUri: string }[] = [];
           for (const name of targets) {
-            const itemUri = await resolveItemUri({ name } as ExplorerItem);
+            const itemUri = await resolveItemUri(name === item.name ? item : { name }, snapshotId);
             if (itemUri) toAdd.push({ uri: itemUri, name, dirUri: uri });
           }
           addToCollection(toAdd);
@@ -1838,7 +1902,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           break;
       }
     },
-    [openItem, openWithDefaultApp, resolveItemUri, uri],
+    [openItem, openWithDefaultApp, resolveItemUri, runSystemAction, uri],
   );
 
   const runFolderAction = (action: ExplorerFolderActionId) => {
@@ -1846,16 +1910,29 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     switch (action) {
       case 'refresh': void refresh(); break;
       case 'paste_path': void pasteLocation(); break;
-      case 'reveal': void systemClient.revealInFileManager(uri).catch(() => {}); break;
-      case 'copy_path': void systemClient.copySystemPath(uri).catch(() => {}); break;
+      case 'reveal': void runSystemAction(uri, systemClient.revealInFileManager); break;
+      case 'copy_path': void runSystemAction(uri, systemClient.copySystemPath); break;
     }
   };
 
-  const verifyCollectionEntry = useCallback(async (entry: CollectionEntry) => {
-    const found = await explorerClient.lookup(entry.dirUri, entry.name).catch(() => null);
-    setCollectionStatus(entry.uri, found?.found ? 'ok' : 'missing');
-    return found?.found ?? false;
-  }, []);
+  const activateCollectionEntry = async (entry: CollectionEntry, action: 'open' | 'preview') => {
+    const visit = collectionVisit.current;
+    cancelPreviewRequest();
+    if (previewStatus === 'loading') setPreviewStatus('idle');
+    const intent = previewGenRef.current;
+    const item = await verifyCollectionEntry(entry);
+    if (!item || visit !== collectionVisit.current || intent !== previewGenRef.current) return;
+    if (item.kind === 'directory' || item.kind === 'volume') {
+      setCollectionOpen(false);
+      navigate(entry.uri);
+    } else if (action === 'open') {
+      void onOpenDocument(entry.uri, { viewId, uri });
+    } else {
+      setPinnedPreview(null);
+      pinnedPreviewRef.current = null;
+      schedulePreview(item);
+    }
+  };
 
   const onItemContextMenu = (
     index: number,
@@ -1881,7 +1958,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     if (!mode || !onCompareSelected) return;
     const targets: CompareTarget[] = [];
     for (const name of names) {
-      const itemUri = await resolveItemUri({ name } as ExplorerItem);
+      const itemUri = await resolveItemUri({ name });
       if (!itemUri || searchingRef.current || keys !== stateRef.current.selection.keys) return;
       targets.push({ uri: itemUri, name });
     }
@@ -2064,20 +2141,11 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       return true;
     });
   }, [propertiesItem]);
-  useEffect(() => {
-    if (!siblingMenu) return;
-    return registerDismissible(DISMISS_PRIORITY.POPOVER, () => {
-      setSiblingMenu(null);
-      return true;
-    });
-  }, [siblingMenu]);
-  useEffect(() => {
-    if (!viewOptionsOpen) return;
-    return registerDismissible(DISMISS_PRIORITY.POPOVER, () => {
-      setViewOptionsOpen(false);
-      return true;
-    });
-  }, [viewOptionsOpen]);
+  useLayoutEffect(() => {
+    setViewOptionsOpen(false);
+    setSiblingMenu(null);
+    if (!isFocusedPane) setAddressOpen(false);
+  }, [viewId, uri, isFocusedPane, setSiblingMenu]);
   useEffect(() => {
     if (!contextMenu && !siblingMenu && !viewOptionsOpen && !advancedOpen) return;
     const onPointerDown = () => {
@@ -2126,7 +2194,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       const onSurface = target instanceof HTMLElement && contentRef.current?.contains(target) &&
         target.getAttribute('role') === 'listbox' && !inPreview;
       if (e.key === 'Escape') {
-        if (addressOpenRef.current) { setAddressOpen(false); return true; }
+        if (addressOpenRef.current) { setAddressOpen(false); focusSurface(); return true; }
         if (previewZoomedRef.current) {
           setPreviewZoomed(false);
           focusSurface();
@@ -2156,11 +2224,9 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         void refresh();
         return true;
       }
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'l') {
-        setAddressOpen(true);
-        setAddressText('');
-        setAddressInvalid(false);
-        requestAnimationFrame(() => addressInputRef.current?.focus());
+      if (!e.shiftKey && (((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'l') ||
+          (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'd'))) {
+        openAddress();
         return true;
       }
       if (e.altKey && !e.ctrlKey && !e.metaKey) {
@@ -2329,10 +2395,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         {
           id: 'explorer.address',
           label: t('explorer.address'),
-          run: () => {
-            setAddressOpen(true);
-            requestAnimationFrame(() => addressInputRef.current?.focus());
-          },
+          run: openAddress,
         },
         {
           id: 'explorer.paste_path',
@@ -2348,7 +2411,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           },
         },
       ]),
-    [viewId, uri, t, clearFilter, goBack, goForward, refresh, pasteLocation],
+    [viewId, uri, t, clearFilter, goBack, goForward, refresh, pasteLocation, openAddress],
   );
 
   const continuing = useRef(0);
@@ -2473,7 +2536,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     const canPin = nodeUri !== VOLUMES_URI;
     const tooltip = options?.tooltip ?? label;
     return (
-      <div key={nodeUri} className="min-w-0">
+      <div key={nodeUri} data-explorer-node className="min-w-0">
         <div
           data-active={active || undefined}
           data-ancestor={ancestor || undefined}
@@ -2483,6 +2546,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             <button
               type="button"
               aria-label={t(expanded ? 'explorer.collapse' : 'explorer.expand')}
+              aria-description={label}
               aria-expanded={expanded}
               data-testid={`explorer-tree-toggle-${nodeUri}`}
               onClick={() => toggleTreeNode(nodeUri)}
@@ -2503,22 +2567,37 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
               <button
                 type="button"
                 title={tooltip}
+                data-tree-link
+                aria-expanded={expandable ? expanded : undefined}
                 aria-current={active ? 'page' : undefined}
                 onClick={() => navigate(nodeUri)}
                 onDoubleClick={() => {
                   if (expandable) toggleTreeNode(nodeUri);
                 }}
                 onKeyDown={(e) => {
+                  if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+                  const node = e.currentTarget.closest('[data-explorer-node]');
+                  if (['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) {
+                    const links = [...(node?.closest('nav')?.querySelectorAll<HTMLButtonElement>('[data-tree-link]') ?? [])];
+                    const index = links.indexOf(e.currentTarget);
+                    const target = e.key === 'Home' ? 0 : e.key === 'End' ? links.length - 1 :
+                      index + (e.key === 'ArrowUp' ? -1 : 1);
+                    e.preventDefault();
+                    links[target]?.focus();
+                    return;
+                  }
                   if (!expandable) return;
                   const rtl = document.documentElement.dir === 'rtl';
                   const openKey = rtl ? 'ArrowLeft' : 'ArrowRight';
                   const closeKey = rtl ? 'ArrowRight' : 'ArrowLeft';
-                  if (e.key === openKey && !expanded) {
+                  if (e.key === openKey) {
                     e.preventDefault();
-                    toggleTreeNode(nodeUri);
-                  } else if (e.key === closeKey && expanded) {
+                    if (!expanded) toggleTreeNode(nodeUri);
+                    else node?.querySelector<HTMLButtonElement>('.ov-explorer-tree-branch [data-tree-link]')?.focus();
+                  } else if (e.key === closeKey) {
                     e.preventDefault();
-                    toggleTreeNode(nodeUri);
+                    if (expanded) toggleTreeNode(nodeUri);
+                    else node?.parentElement?.closest('[data-explorer-node]')?.querySelector<HTMLButtonElement>('[data-tree-link]')?.focus();
                   }
                 }}
                 className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-start"
@@ -2572,7 +2651,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           </div>
         </div>
         {expanded && (
-          <div className="ov-explorer-tree-branch flex flex-col gap-0.5 pt-0.5">
+          <div aria-busy={children === undefined} className="ov-explorer-tree-branch flex flex-col gap-0.5 pt-0.5">
             {children === undefined ? (
               <div className="px-2 py-0.5 text-[11px] text-[var(--ov-muted)]">{t('explorer.loading')}</div>
             ) : children === null ? (
@@ -2581,11 +2660,14 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
                 <button type="button" data-testid="explorer-tree-retry" className="ov-btn-ghost"
                   onClick={() => refreshTreeNode(nodeUri)}>{t('explorer.retry')}</button>
               </div>
-            ) : children.length === 0 ? (
+            ) : children.items.length === 0 ? (
               <div className="px-2 py-0.5 text-[11px] text-[var(--ov-muted)]">{t('explorer.empty')}</div>
             ) : (
-              children.map((child) => renderTreeNode(child.uri, child.name, depth + 1))
+              children.items.map((child) => renderTreeNode(child.uri, child.name, depth + 1))
             )}
+            {children?.incomplete && <span className="min-w-0 wrap-anywhere px-2 text-[11px] text-[var(--ov-muted)]">
+              {t('explorer.search_incomplete')}
+            </span>}
           </div>
         )}
       </div>
@@ -2599,7 +2681,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
    *  backslash input is rejected; no bare OS path ever enters state,
    *  IPC or logs — suggestions come from the bounded child listing. */
   const submitAddress = () => {
-    const text = addressText.trim();
+    const text = addressInputRef.current?.value.trim() ?? '';
     if (uri === VOLUMES_URI) {
       const volume = [...cache.items()].find(item => item.name === text);
       if (volume?.kind !== 'volume' || !volume.uri) { setAddressInvalid(true); return; }
@@ -2624,10 +2706,15 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     }
     setAddressOpen(false);
     setAddressInvalid(false);
+    if (target !== uri && (!lockedRootUri || target.startsWith(lockedRootUri))) {
+      submittedAddress.current = { target, relative: text };
+    }
     navigate(target);
   };
 
-  const updateAddressSuggestions = (text: string) => {
+  useEffect(() => {
+    if (!addressOpen || !addressPrefix || error) return;
+    const text = addressPrefix;
     if (uri === VOLUMES_URI) {
       const suggestions = [...cache.items()].flatMap(item =>
         item.kind === 'volume' && item.uri && item.name.toLowerCase().includes(text.toLowerCase())
@@ -2648,16 +2735,23 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       base = segment === '..' ? parentDirectoryUri(base) : logicalChildUri(base, segment);
     }
     if (!base) { setAddressSuggestions([]); return; }
-    const request = ++addressRequestRef.current;
-    void fetchChildDirs(base)
-      .then((dirs) => {
-        if (request !== addressRequestRef.current) return;
-        setAddressSuggestions(
-          dirs.filter((d) => d.name.toLowerCase().startsWith(last.toLowerCase())).slice(0, 8),
+    const parent = base;
+    let current = true;
+    let pending: number | undefined;
+    const timer = setTimeout(() => {
+      pending = nextEngineRequestId();
+      void fetchChildDirs(parent, pending).then(({ items: dirs }) => {
+        if (current) setAddressSuggestions(
+          dirs.filter(d => d.name.toLowerCase().startsWith(last.toLowerCase())).slice(0, 8),
         );
-      })
-      .catch(() => setAddressSuggestions([]));
-  };
+      }).catch(() => {}).finally(() => { pending = undefined; });
+    }, 100);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+      if (pending !== undefined) void explorerClient.cancel(pending).catch(() => {});
+    };
+  }, [addressOpen, addressPrefix, uri, cache, error, fetchChildDirs]);
 
   return (
     <div
@@ -2729,9 +2823,14 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             }
             const crumbParent = parentDirectoryUri(crumbUri);
             if (!crumbParent) return;
-            void fetchChildDirs(crumbParent)
-              .then((items) => setSiblingMenu({ crumbUri, items }))
-              .catch(() => setSiblingMenu({ crumbUri, items: [] }));
+            setAdvancedOpen(false);
+            setViewOptionsOpen(false);
+            const request = { crumbUri, items: [], status: 'loading' as const };
+            setSiblingMenu(request);
+            void fetchChildDirs(crumbParent).then(
+              listing => setSiblingMenu(current => current === request ? { crumbUri, ...listing, status: 'ready' } : current),
+              () => setSiblingMenu(current => current === request ? { crumbUri, items: [], status: 'error' } : current),
+            );
           }}
           sortState={sortState}
           onRefresh={() => void refresh()}
@@ -2776,23 +2875,17 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           meta={meta}
           addressOpen={addressOpen}
           addressInputRef={addressInputRef}
-          addressText={addressText}
           addressInvalid={addressInvalid}
           addressSuggestions={addressSuggestions}
-          onOpenAddress={() => {
-            setAddressText('');
+          onOpenAddress={openAddress}
+          onAddressChange={(value) => {
             setAddressInvalid(false);
             setAddressSuggestions([]);
-            setAddressOpen(true);
-            requestAnimationFrame(() => addressInputRef.current?.focus());
-          }}
-          onAddressChange={(value) => {
-            setAddressText(value);
-            setAddressInvalid(false);
-            updateAddressSuggestions(value);
+            // System paths are handled by the native paste command only.
+            setAddressPrefix(/[\\:]/.test(value) || value.trimStart().startsWith('/') ? '' : value);
           }}
           onAddressSubmit={submitAddress}
-          onAddressClose={() => setAddressOpen(false)}
+          onAddressClose={() => { setAddressOpen(false); focusSurface(); }}
           onPastePath={() => void pasteLocation()}
         />
         <ExplorerFilterBar
@@ -2865,6 +2958,14 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           <div role="alert" className="flex items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-log-error-bg)] px-3 py-1.5 text-xs text-[var(--ov-fg)]">
             <span>{t('explorer.nav_failed')}</span>
             <button type="button" onClick={() => setNavFailed(false)} className="ov-btn-ghost h-6 px-2">
+              {t('entitlement.close')}
+            </button>
+          </div>
+        )}
+        {systemActionFailed && (
+          <div role="alert" data-testid="explorer-system-error" className="flex items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-fg)]">
+            <span className="min-w-0 wrap-anywhere">{t('explorer.system_action_failed')}</span>
+            <button type="button" onClick={() => setSystemActionFailed(false)} className="ov-btn-ghost h-6 shrink-0 px-2">
               {t('entitlement.close')}
             </button>
           </div>
@@ -2982,6 +3083,12 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
                 <button type="button" onClick={() => void load()} className="ov-btn-ghost ov-btn-ghost-active px-3">
                   {t('explorer.retry')}
                 </button>
+                {uri.startsWith('file:') && (
+                  <button type="button" data-testid="explorer-error-reveal"
+                    onClick={() => runFolderAction('reveal')} className="ov-btn-ghost max-w-full whitespace-normal px-3 wrap-anywhere">
+                    {t('explorer.reveal_in_system')}
+                  </button>
+                )}
               </div>
             ) : viewTotal === 0 ? (
               <div ref={scrollRef} role="listbox" aria-label={t('explorer.directory')} tabIndex={0}
@@ -3083,8 +3190,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
                 onFollowUri={followPreviewUri}
                 onStepUri={(target) => void stepPreviewUri(target)}
                 onReload={() => { if (previewItem) void openPreview(previewItem, true); }}
-                onRevealUri={(target) => void systemClient.revealInFileManager(target).catch(() => {})}
-                onOpenWithDefaultApp={openWithDefaultApp}
+                onRevealUri={(target) => void runSystemAction(target, systemClient.revealInFileManager)}
+                onOpenWithDefaultApp={(target) => void runSystemAction(target, openWithDefaultApp)}
                 onTogglePin={() => {
                   if (!previewItem) return;
                   if (pinnedPreview?.name === previewItem.name) {
@@ -3178,17 +3285,12 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             )}
             <button
               type="button"
-              aria-pressed={collectionOpen}
+              ref={collectionPanel.triggerRef}
+              aria-expanded={collectionOpen}
+              aria-controls={collectionOpen ? collectionPanel.panelId : undefined}
+              aria-haspopup="dialog"
               data-testid="explorer-collection-toggle"
-              onClick={() => {
-                const next = !collectionOpen;
-                setCollectionOpen(next);
-                if (next) {
-                  for (const entry of getCollection()) {
-                    void verifyCollectionEntry(entry);
-                  }
-                }
-              }}
+              onClick={() => setCollectionOpen(open => !open)}
               className={`ov-btn-ghost h-5 gap-1 px-2 text-[11px] ${
                 collectionOpen || collection.length > 0
                   ? 'ov-btn-ghost-active'
@@ -3204,25 +3306,15 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       <ExplorerOverlays
         locale={locale}
         collectionOpen={collectionOpen}
+        collectionPanel={collectionPanel}
         collection={collection}
-        onCloseCollection={() => setCollectionOpen(false)}
-        onPreviewCollectionEntry={(entry) => {
-          void explorerClient
-            .lookup(entry.dirUri, entry.name)
-            .then((found) => {
-              if (found.item) {
-                setCollectionStatus(entry.uri, 'ok');
-                setPinnedPreview(null);
-                pinnedPreviewRef.current = null;
-                schedulePreview({ ...found.item, uri: entry.uri });
-              } else {
-                setCollectionStatus(entry.uri, 'missing');
-              }
-            })
-            .catch(() => setCollectionStatus(entry.uri, 'missing'));
+        onCloseCollection={() => {
+          setCollectionOpen(false);
+          collectionPanel.triggerRef.current?.focus();
         }}
+        onPreviewCollectionEntry={entry => void activateCollectionEntry(entry, 'preview')}
         onVerifyCollectionEntry={(entry) => void verifyCollectionEntry(entry)}
-        onOpenCollectionEntry={(entry) => void onOpenDocument(entry.uri, { viewId, uri })}
+        onOpenCollectionEntry={entry => void activateCollectionEntry(entry, 'open')}
         contextMenu={contextMenu}
         onRunFolderAction={runFolderAction}
         selectedCount={searching ? 1 : selection.keys.size}

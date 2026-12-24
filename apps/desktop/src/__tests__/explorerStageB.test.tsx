@@ -236,6 +236,19 @@ describe('EXP-04 ExplorerView navigation', () => {
     await waitFor(() => expect(screen.getAllByTestId('explorer-item')).toHaveLength(1));
   });
 
+  it('EXP-54 restores the relative address after an unreadable folder rolls back', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    mockExplorer({ 'file:///root/': ['child/'] }, ['file:///root/missing/']);
+    render(<I18nextProvider i18n={i18n}><Harness initial="file:///root/" /></I18nextProvider>);
+    const list = await screen.findByTestId('explorer-list');
+    fireEvent.keyDown(list, { key: 'l', ctrlKey: true });
+    const input = await screen.findByTestId('explorer-address-input');
+    fireEvent.change(input, { target: { value: 'missing' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(screen.getByTestId('explorer-address-input')).toHaveValue('missing'));
+    expect(screen.getByTestId('explorer-item')).toHaveTextContent('child');
+  });
+
   it('breadcrumb sibling dropdown and restricted address completion', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
     mockExplorer({
@@ -254,6 +267,11 @@ describe('EXP-04 ExplorerView navigation', () => {
     fireEvent.click(screen.getByTestId('explorer-siblings-file:///root/alpha/'));
     await waitFor(() => expect(screen.getByTestId('explorer-sibling-menu')).toBeTruthy());
     const menu = screen.getByTestId('explorer-sibling-menu');
+    await waitFor(() => expect(menu).toHaveTextContent('beta'));
+    expect(menu.parentElement).toBe(document.body);
+    expect(menu.querySelector('button')).toHaveFocus();
+    fireEvent.keyDown(document.activeElement!, { key: 'End' });
+    expect(document.activeElement).toHaveTextContent('beta');
     fireEvent.click([...menu.querySelectorAll('button')].find((b) => b.textContent === 'beta')!);
     await waitFor(() => expect(screen.getAllByTestId('explorer-item')[0].textContent).toContain('x.txt'));
 

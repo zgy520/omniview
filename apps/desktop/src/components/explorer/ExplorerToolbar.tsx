@@ -1,4 +1,7 @@
-import { useEffect, useState, type RefObject } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { createPortal } from 'react-dom';
+import { trapModalFocusKeyDown } from '../../utils/focusTrap';
+import { useExplorerPlacement, useExplorerPopover } from './useExplorerPopover';
 import { useTranslation } from 'react-i18next';
 import type { ExplorerSnapshotMeta } from '../../generated/core';
 import {
@@ -37,6 +40,8 @@ export interface DirLinkItem {
 export interface SiblingMenuState {
   crumbUri: string;
   items: DirLinkItem[];
+  status: 'loading' | 'ready' | 'error';
+  incomplete?: boolean;
 }
 
 export interface ExplorerToolbarProps {
@@ -76,7 +81,6 @@ export interface ExplorerToolbarProps {
   meta: ExplorerSnapshotMeta | null;
   addressOpen: boolean;
   addressInputRef: RefObject<HTMLInputElement | null>;
-  addressText: string;
   addressInvalid: boolean;
   addressSuggestions: DirLinkItem[];
   onOpenAddress: () => void;
@@ -120,7 +124,6 @@ export function ExplorerToolbar({
   onCompareSelected,
   addressOpen,
   addressInputRef,
-  addressText,
   addressInvalid,
   addressSuggestions,
   onOpenAddress,
@@ -131,7 +134,25 @@ export function ExplorerToolbar({
 }: ExplorerToolbarProps) {
   const { t } = useTranslation('common');
   const [picked, setPicked] = useState(-1);
-  useEffect(() => setPicked(-1), [addressSuggestions]);
+  const suggestionId = useId();
+  const suggestionPanel = useRef<HTMLDivElement>(null);
+  const suggesting = addressOpen && addressSuggestions.length > 0;
+  useExplorerPlacement(suggesting, addressInputRef, suggestionPanel);
+  useEffect(() => {
+    suggestionPanel.current?.querySelector('[aria-selected=true]')?.scrollIntoView?.({ block: 'nearest' });
+  }, [picked]);
+  const options = useExplorerPopover(viewOptionsOpen, onToggleViewOptions);
+  const siblings = useExplorerPopover(siblingMenu?.crumbUri, () => {
+    if (siblingMenu) onToggleSiblingMenu(siblingMenu.crumbUri);
+  });
+  useEffect(() => {
+    const panel = siblings.panelRef.current;
+    if (panel && document.activeElement === panel && siblingMenu?.status === 'ready') {
+      panel.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true });
+    }
+  }, [siblingMenu, siblings.panelRef]);
+  // Reset before the new list can receive its first arrow key.
+  useLayoutEffect(() => setPicked(-1), [addressSuggestions]);
 
   return (
     <>
@@ -194,7 +215,11 @@ export function ExplorerToolbar({
             <input
               ref={addressInputRef}
               data-testid="explorer-address-input"
-              value={addressText}
+              role="combobox"
+              aria-autocomplete="list"
+              aria-expanded={suggesting}
+              aria-controls={suggesting ? suggestionId : undefined}
+              aria-activedescendant={addressSuggestions[picked] ? `${suggestionId}-${picked}` : undefined}
               placeholder={t('explorer.address_placeholder')}
               aria-label={t('explorer.address')}
               aria-invalid={addressInvalid || undefined}
@@ -206,6 +231,7 @@ export function ExplorerToolbar({
                 onPastePath();
               }}
               onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
                 const count = addressSuggestions.length;
                 if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && count > 0) {
                   e.preventDefault();
@@ -220,7 +246,7 @@ export function ExplorerToolbar({
               className="min-w-0 flex-1 bg-transparent text-xs text-[var(--ov-fg)] outline-none placeholder:text-[var(--ov-muted)]"
             />
             {addressInvalid && (
-              <span role="alert" className="shrink-0 text-[11px] text-[var(--ov-danger)]">
+              <span role="alert" className="min-w-0 max-w-[50%] truncate text-[11px] text-[var(--ov-danger)]" title={t('explorer.address_invalid')}>
                 {t('explorer.address_invalid')}
               </span>
             )}
@@ -265,9 +291,12 @@ export function ExplorerToolbar({
                     aria-label={t('explorer.siblings')}
                     aria-haspopup="menu"
                     aria-expanded={siblingMenu?.crumbUri === crumb.uri}
+                    aria-controls={siblingMenu?.crumbUri === crumb.uri ? siblings.panelId : undefined}
                     data-testid={`explorer-siblings-${crumb.uri}`}
+                    onPointerDown={e => e.stopPropagation()}
                     onClick={(e) => {
                       e.stopPropagation();
+                      siblings.triggerRef.current = e.currentTarget;
                       onToggleSiblingMenu(crumb.uri);
                     }}
                     className={`shrink-0 rounded p-0.5 text-[var(--ov-muted)] transition-opacity hover:bg-[var(--ov-surface)] hover:text-[var(--ov-fg)] focus-visible:opacity-100 ${
@@ -324,15 +353,34 @@ export function ExplorerToolbar({
           </button>
         </div>
 
-        {siblingMenu && (
+        {siblingMenu && createPortal(
           <div
+            id={siblings.panelId}
+            ref={siblings.panelRef}
+            tabIndex={-1}
             role="menu"
             aria-label={t('explorer.siblings')}
             data-testid="explorer-sibling-menu"
-            className="ov-popover absolute start-2 top-[calc(100%+4px)] z-40 flex max-h-64 w-56 flex-col overflow-y-auto rounded-lg p-1 text-xs"
+            className="ov-popover fixed z-50 flex max-h-64 w-56 max-w-[calc(100%-1rem)] flex-col overflow-y-auto rounded-lg p-1 text-xs [&>*]:shrink-0"
             onPointerDown={(e) => e.stopPropagation()}
+            onKeyDown={e => {
+              trapModalFocusKeyDown(siblings.panelRef.current, e);
+              const items = [...e.currentTarget.querySelectorAll('button')];
+              if (!items.length) return;
+              const index = items.indexOf(document.activeElement as HTMLButtonElement);
+              const next = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 :
+                e.key === 'ArrowDown' ? (index + 1) % items.length :
+                e.key === 'ArrowUp' ? (index + items.length - 1) % items.length : null;
+              if (next === null) return;
+              e.preventDefault();
+              items[next].focus();
+            }}
           >
-            {siblingMenu.items.length === 0 ? (
+            {siblingMenu.status !== 'ready' ? (
+              <span role="status" className="px-2.5 py-1.5 wrap-anywhere text-[var(--ov-muted)]">
+                {t(siblingMenu.status === 'loading' ? 'explorer.loading' : 'explorer.error')}
+              </span>
+            ) : siblingMenu.items.length === 0 ? (
               <span className="px-2.5 py-1.5 text-[var(--ov-muted)]">{t('explorer.empty')}</span>
             ) : (
               siblingMenu.items.map((item) => (
@@ -349,15 +397,20 @@ export function ExplorerToolbar({
                 </button>
               ))
             )}
-          </div>
+            {siblingMenu.incomplete && <span className="min-w-0 wrap-anywhere px-2 text-[var(--ov-muted)]">
+              {t('explorer.search_incomplete')}
+            </span>}
+          </div>, document.body,
         )}
 
-        {addressOpen && addressSuggestions.length > 0 && (
+        {suggesting && createPortal(
           <div
+            ref={suggestionPanel}
+            id={suggestionId}
             role="listbox"
             aria-label={t('explorer.address')}
             data-testid="explorer-address-suggestions"
-            className="ov-popover absolute start-0 top-[calc(100%+4px)] z-40 flex max-h-60 w-64 flex-col overflow-y-auto rounded-lg p-1 text-xs"
+            className="ov-popover fixed z-50 flex max-h-60 w-64 max-w-[calc(100%-1rem)] flex-col overflow-y-auto rounded-lg p-1 text-xs [&>*]:shrink-0"
             onPointerDown={(e) => e.stopPropagation()}
           >
             {addressSuggestions.map((item, index) => (
@@ -365,6 +418,9 @@ export function ExplorerToolbar({
                 key={item.uri}
                 type="button"
                 role="option"
+                tabIndex={-1}
+                id={`${suggestionId}-${index}`}
+                onMouseDown={e => e.preventDefault()}
                 aria-selected={index === picked}
                 title={item.name}
                 onClick={() => {
@@ -377,7 +433,7 @@ export function ExplorerToolbar({
                 <span className="min-w-0 truncate">{item.name}</span>
               </button>
             ))}
-          </div>
+          </div>, document.body,
         )}
       </div>
 
@@ -423,7 +479,9 @@ export function ExplorerToolbar({
         <div className="relative" onPointerDown={(e) => e.stopPropagation()}>
           <button
             type="button"
-            aria-haspopup="menu"
+            ref={options.triggerRef}
+            aria-haspopup="dialog"
+            aria-controls={viewOptionsOpen ? options.panelId : undefined}
             aria-expanded={viewOptionsOpen}
             aria-label={t('explorer.view_options')}
             title={t('explorer.view_options')}
@@ -434,16 +492,19 @@ export function ExplorerToolbar({
             <IconSliders size={13} />
             <IconChevronDown size={10} className="text-[var(--ov-muted)]" />
           </button>
-          {viewOptionsOpen && (
+          {viewOptionsOpen && createPortal(
             <div
-              role="menu"
+              id={options.panelId}
+              ref={options.panelRef}
+              role="dialog"
               aria-label={t('explorer.view_options')}
               data-testid="explorer-view-options-menu"
-              className="ov-popover absolute end-0 top-[calc(100%+6px)] z-40 flex w-60 flex-col gap-2 rounded-xl p-2.5 text-xs"
+              onKeyDown={e => trapModalFocusKeyDown(options.panelRef.current, e)}
+              className="ov-popover fixed z-50 flex w-60 max-w-[calc(100%-1rem)] flex-col gap-2 overflow-auto rounded-xl p-2.5 text-xs [&>*]:shrink-0"
             >
               <div className="flex flex-col gap-1">
                 <span className="ov-menu-section px-0.5 py-0">{t('explorer.view_options')}</span>
-                <div className="ov-segmented w-full">
+                <div className="ov-segmented w-full flex-wrap">
                   <button
                     type="button"
                     aria-pressed={density === 'detailed'}
@@ -464,14 +525,13 @@ export function ExplorerToolbar({
               </div>
               <button
                 type="button"
-                role="menuitemcheckbox"
+                role="checkbox"
                 aria-checked={showHidden}
-                aria-pressed={showHidden}
                 data-testid="explorer-show-hidden"
                 onClick={onToggleShowHidden}
                 className={`ov-menu-item justify-between ${showHidden ? 'ov-menu-item-active' : ''}`}
               >
-                <span className="flex items-center gap-2">
+                <span className="flex min-w-0 items-center gap-2 whitespace-normal wrap-anywhere">
                   {showHidden ? <IconEye size={13} /> : <IconEyeOff size={13} />}
                   <span>{t('explorer.show_hidden')}</span>
                 </span>
@@ -493,7 +553,7 @@ export function ExplorerToolbar({
                   <option value="directory">{t('explorer.pref_scope_directory')}</option>
                 </select>
               </label>
-            </div>
+            </div>, document.body,
           )}
         </div>
 
