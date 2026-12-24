@@ -91,6 +91,17 @@ struct CachedFilterResult {
 }
 
 impl ActiveFilterState {
+    // Cancellation and scan errors also clear `scanning`. Neither the
+    // active fast path nor the previous-round cache may freeze that prefix.
+    fn reusable_for(&self, key: &FilterContentKey) -> bool {
+        !self.scanning
+            && !self.partial
+            && !self.truncated
+            && self.preview.is_none()
+            && !self.cancel.is_cancelled()
+            && &self.content_key == key
+    }
+
     fn visible_total(&self) -> usize {
         self.matched_lines.len() + self.preview.as_ref().map_or(0, |p| p.matched_lines.len())
     }
@@ -458,7 +469,7 @@ impl TextInsightsSession {
         {
             let guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(state) = guard.as_ref() {
-                if &state.query == query && state.content_key == key {
+                if &state.query == query && state.reusable_for(&key) {
                     drop(guard);
                     return Some(self.filter_status(bridge));
                 }
@@ -525,25 +536,24 @@ impl TextInsightsSession {
         let key = self.content_key(bridge);
         let snapshot = {
             let guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
-            guard.as_ref().and_then(|state| {
-                (!state.scanning && state.preview.is_none() && state.content_key == key).then(
-                    || CachedFilterResult {
-                        key: state.content_key.clone(),
-                        query: state.query.clone(),
-                        matched_lines: state.matched_lines.clone(),
-                        matched_offsets: state.matched_offsets.clone(),
-                        trace_times: state.trace_times,
-                        scanned_lines: state.scanned_lines,
-                        level_counts: state.level_counts.clone(),
-                        truncated: state.truncated,
-                        partial: state.partial,
-                        attached_stack_lines: state.attached_stack_lines,
-                        pre_last_stack_state: state.pre_last_stack_state,
-                        last_line_attached_stack: state.last_line_attached_stack,
-                        last_counted_level: state.last_counted_level,
-                    },
-                )
-            })
+            guard
+                .as_ref()
+                .filter(|state| state.reusable_for(&key))
+                .map(|state| CachedFilterResult {
+                    key,
+                    query: state.query.clone(),
+                    matched_lines: state.matched_lines.clone(),
+                    matched_offsets: state.matched_offsets.clone(),
+                    trace_times: state.trace_times,
+                    scanned_lines: state.scanned_lines,
+                    level_counts: state.level_counts.clone(),
+                    truncated: state.truncated,
+                    partial: state.partial,
+                    attached_stack_lines: state.attached_stack_lines,
+                    pre_last_stack_state: state.pre_last_stack_state,
+                    last_line_attached_stack: state.last_line_attached_stack,
+                    last_counted_level: state.last_counted_level,
+                })
         };
         if let Some(snapshot) = snapshot {
             *self.filter_cache.lock().unwrap_or_else(|p| p.into_inner()) = Some(snapshot);
@@ -2495,7 +2505,7 @@ impl TextInsightsPort for TextInsightsSession {
         old_total_lines: u64,
     ) -> Result<(), AppError> {
         self.invalidate_content();
-        let result = self.refresh_filter_after_append(bridge, old_total_lines);
+        self.refresh_filter_after_append(bridge, old_total_lines)?;
         // LOG-21: a completed incremental refresh covers current
         // content; keep its cache identity current.
         {
@@ -2506,7 +2516,7 @@ impl TextInsightsPort for TextInsightsSession {
                 }
             }
         }
-        result
+        Ok(())
     }
 
     fn current_filtered_total(&self) -> Option<u64> {

@@ -2750,6 +2750,50 @@ fn log21_forward_trace_reverse_stack_counts_agree() {
     assert_eq!((last.matched_lines, last.attached_stack_lines), (3, 2));
 }
 
+#[test]
+fn log21_cancelled_filter_retries_directly_and_after_clearing() {
+    let data = Arc::new(b"2026-12-01T00:01:00Z INFO reading\n".repeat(200_000));
+    for clear in [false, true] {
+        let session = InsightsTestSession::open(
+            Arc::new(MemHandle {
+                uri: ResourceUri::parse("file:///cancel-retry.log").unwrap(),
+                data: Arc::clone(&data),
+            }),
+            "log",
+        )
+        .unwrap();
+        let query = TextFilterQuery {
+            include: "INFO".into(),
+            ..Default::default()
+        };
+        let token = CancelToken::new();
+        session.complete_background_index(&token).unwrap();
+        let (first, job) = session
+            .start_filter_progressive(query.clone(), &token)
+            .unwrap();
+        assert!(first.scanning && first.matched_lines < 200_000);
+        token.cancel();
+        session
+            .run_progressive_filter_job(job.unwrap(), &token)
+            .unwrap();
+        assert!(session.filter_status().partial);
+        if clear {
+            session
+                .apply_filter(TextFilterQuery::default(), &CancelToken::new())
+                .unwrap();
+        }
+        let retry = CancelToken::new();
+        let (summary, job) = session.start_filter_progressive(query, &retry).unwrap();
+        assert!(summary.scanning && !summary.partial, "clear={clear}");
+        session
+            .run_progressive_filter_job(job.unwrap(), &retry)
+            .unwrap();
+        let done = session.filter_status();
+        assert_eq!(done.matched_lines, 200_000);
+        assert!(!done.partial && !done.scanning);
+    }
+}
+
 // LOG-21: re-applying the same filter, or toggling away and back, must
 // not rescan; an append must invalidate the cached round.
 #[test]
