@@ -25,6 +25,7 @@ it('LOG-34 shows full bounds, inclusive bucket duration, population and separate
   expect(screen.getByTestId('histogram-time-range')).toHaveTextContent('20:53:59.999');
   expect(screen.getByTestId('histogram-bucket-width')).toHaveTextContent('1 hr, 22 min');
   expect(screen.getByText(/not unique orders or failure rates/i)).toBeInTheDocument();
+  expect(screen.getByText(/attached stack lines without timestamps are excluded/i)).toBeInTheDocument();
   expect(screen.getByTestId('histogram-count-summary')).toHaveTextContent('2,500');
   expect(screen.getByTestId('histogram-scan-start')).toBeInTheDocument();
   const peak = screen.getByTestId('histogram-peak-error-chip');

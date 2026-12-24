@@ -34,6 +34,7 @@ export interface UseTextTailParams {
   totalLines: number;
   visibleRows: number;
   isFilterActive: boolean;
+  newestFirst: boolean;
   filterSummary: TextFilterSummary | null;
   needsScrollSyncRef: React.MutableRefObject<boolean>;
   setViewMode: React.Dispatch<React.SetStateAction<TextViewMode>>;
@@ -51,6 +52,7 @@ export function useTextTail({
   totalLines,
   visibleRows,
   isFilterActive,
+  newestFirst,
   filterSummary,
   needsScrollSyncRef,
   setViewMode,
@@ -168,7 +170,7 @@ export function useTextTail({
     resetCounts();
     actionsRef.current.scrollToTailEnd(activeRowCount);
     if (isFilterActive) {
-      const targetIdx = Math.max(0, (filterSummary?.matched_lines ?? 0) - visibleRows);
+      const targetIdx = newestFirst ? 0 : Math.max(0, (filterSummary?.matched_lines ?? 0) - visibleRows);
       void actionsRef.current.loadFilteredViewport(targetIdx, 0);
     } else {
       const targetLine = Math.max(0, totalLines - visibleRows);

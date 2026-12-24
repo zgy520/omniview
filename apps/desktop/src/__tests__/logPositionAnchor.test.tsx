@@ -46,9 +46,9 @@ function slice(n: number) {
   };
 }
 
-function matchedFor(payload: TextFilterQuery): number[] {
+function matchedFor(payload: TextFilterQuery, total = TOTAL): number[] {
   if (payload.correlation) return [100, 300, 500];
-  let lines = Array.from({ length: TOTAL }, (_, i) => i);
+  let lines = Array.from({ length: total }, (_, i) => i);
   if (payload.recent_lines) lines = lines.slice(-payload.recent_lines);
   if (payload.levels.length > 0) {
     lines = lines.filter((n) => {
@@ -104,28 +104,42 @@ async function renderAnchorLog() {
     ),
   }));
   let currentMatched: number[] = [];
+  let currentQuery: TextFilterQuery | undefined;
+  let currentTotal = TOTAL;
+  const appendTo = (total: number) => {
+    currentTotal = total;
+    if (currentQuery) currentMatched = matchedFor(currentQuery, currentTotal);
+  };
+  vi.spyOn(engineClient, 'textFilterStatus').mockImplementation(async () => ({
+    active: Boolean(currentQuery), matched_lines: currentMatched.length,
+    scanned_lines: currentTotal,
+    level_counts: { error: 100, warn: 100, info: 800, debug: 0, other: 0 },
+    truncated: false, attached_stack_lines: 0, scanning: false,
+  }));
   const filterApplySpy = vi
     .spyOn(engineClient, 'textFilterApply')
     .mockImplementation(async (_doc, payload) => {
-      currentMatched = matchedFor(payload);
+      currentQuery = payload;
+      currentMatched = matchedFor(payload, currentTotal);
       const active = Boolean(
         payload.correlation || payload.include || payload.levels.length > 0 || payload.newest_first,
       );
       return {
         active,
         matched_lines: active ? currentMatched.length : 0,
-        scanned_lines: TOTAL,
+        scanned_lines: currentTotal,
         level_counts: { error: 100, warn: 100, info: 800, debug: 0, other: 0 },
         truncated: false,
         attached_stack_lines: 0,
         scanning: false,
+        ...(payload.recent_ms ? { partial: true, resolved_recent_range: [-60_000, 60_000] as [number, number] } : {}),
       };
     });
   vi.spyOn(engineClient, 'textReadFilteredViewport').mockImplementation(
     async (_doc, start, count) => ({
       start_index: start,
       total_matched: currentMatched.length,
-      total_lines: TOTAL,
+      total_lines: currentTotal,
       lines: currentMatched.slice(start, start + count).map(slice),
     }),
   );
@@ -192,7 +206,7 @@ async function renderAnchorLog() {
     </I18nextProvider>,
   );
   expect(await screen.findByTestId('log-line-0')).toBeInTheDocument();
-  return { filterApplySpy };
+  return { filterApplySpy, appendTo };
 }
 
 async function scrollUp(rows: number) {
@@ -443,6 +457,106 @@ describe('LOG-11 position anchor round trips', () => {
     await waitFor(() => expect(screen.queryByTestId('log-window-active')).not.toBeInTheDocument());
     expect(await screen.findByTestId('log-line-200')).toBeInTheDocument();
     expect(screen.getByTestId('filter-match-count')).toHaveTextContent('100 / 1,000');
+  });
+
+  it('keeps the current ERROR window and returns to the pre-window filter when Tail is enabled', async () => {
+    const { filterApplySpy, appendTo } = await renderAnchorLog();
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    fireEvent.click(await screen.findByTestId('level-facet-error'));
+    await waitFor(() => expect(screen.getByTestId('filter-match-count')).toHaveTextContent('100 / 1,000'));
+    await scrollDown(20);
+    expect(await screen.findByTestId('log-line-200')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('log-window-custom-toggle'));
+    fireEvent.change(screen.getByTestId('log-window-kind'), { target: { value: 'matches' } });
+    fireEvent.change(screen.getByTestId('log-window-quantity'), { target: { value: '80' } });
+    fireEvent.click(screen.getByTestId('log-window-apply'));
+    await waitFor(() => expect(filterApplySpy.mock.lastCall?.[1]).toMatchObject({
+      levels: ['error'], newest_first: true, last_matches: 80,
+    }));
+    expect(await screen.findByTestId('log-line-990')).toBeInTheDocument();
+
+    // Enabling Tail must not close the current query or snap to the oldest end.
+    fireEvent.click(screen.getByTestId('tail-toggle-btn'));
+    expect(screen.getByTestId('log-window-active')).toBeInTheDocument();
+    expect(screen.getByTestId('tail-toggle-btn')).toHaveClass('ov-btn-ghost-active');
+    expect(screen.getByTestId('log-line-990')).toBeInTheDocument();
+    expect(filterApplySpy.mock.lastCall?.[1]).toMatchObject({
+      levels: ['error'], newest_first: true, last_matches: 80,
+    });
+
+    // A new matching line replaces the oldest row while the count stays 80.
+    const applyCount = filterApplySpy.mock.calls.length;
+    vi.mocked(engineClient.textPollTail).mockImplementationOnce(async () => {
+      appendTo(1001);
+      return { kind: 'appended', total_lines: 1001, added_lines: 1,
+        file_size: 64_064, filtered_total_lines: 80, indexing_complete: true };
+    }).mockResolvedValue({ kind: 'unchanged', total_lines: 1001, added_lines: 0,
+      file_size: 64_064, filtered_total_lines: null, indexing_complete: true });
+    expect(await screen.findByTestId('log-line-1000', {}, { timeout: 5000 })).toBeInTheDocument();
+    expect(filterApplySpy.mock.calls.length).toBe(applyCount);
+
+    // Moving downward in a reverse result means moving away from the newest row.
+    await scrollDown(15);
+    expect(await screen.findByTestId('tail-paused-banner')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('tail-resume-btn'));
+    expect(await screen.findByTestId('log-line-1000')).toBeInTheDocument();
+    expect(screen.queryByTestId('tail-paused-banner')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('log-window-active'));
+    await waitFor(() => expect(screen.queryByTestId('log-window-active')).not.toBeInTheDocument());
+    expect(await screen.findByTestId('log-line-200')).toBeInTheDocument();
+    expect(screen.getByTestId('filter-match-count')).toHaveTextContent('101 / 1,001');
+  }, 40_000);
+
+  it('commits the live filter once even when an append overtakes its first response', async () => {
+    const { filterApplySpy, appendTo } = await renderAnchorLog();
+    fireEvent.click(screen.getByTestId('tail-toggle-btn'));
+    const impl = filterApplySpy.getMockImplementation()!;
+    let finish: (() => void) | undefined;
+    filterApplySpy.mockImplementationOnce(async (...args) => {
+      const initial = await impl(...args);
+      await new Promise<void>((resolve) => { finish = resolve; });
+      return initial;
+    });
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    fireEvent.click(await screen.findByTestId('level-facet-error'));
+    await waitFor(() => expect(finish).toBeTypeOf('function'));
+
+    let didAppend = false;
+    vi.mocked(engineClient.textPollTail).mockImplementationOnce(async () => {
+      didAppend = true;
+      appendTo(1001);
+      return { kind: 'appended', total_lines: 1001, added_lines: 1,
+        file_size: 64_064, filtered_total_lines: 101, indexing_complete: true };
+    }).mockResolvedValue({ kind: 'unchanged', total_lines: 1001, added_lines: 0,
+      file_size: 64_064, filtered_total_lines: null, indexing_complete: true });
+    await waitFor(() => {
+      expect(didAppend).toBe(true);
+      expect(screen.getByTestId('tail-toggle-btn')).toHaveClass('ov-btn-ghost-active');
+    }, { timeout: 5000 });
+    // Wait for the size change to commit before finishing the initial response.
+    await act(async () => { await Promise.resolve(); });
+    await act(async () => { finish!(); });
+    await waitFor(() => expect(screen.getByTestId('filter-match-count')).toHaveTextContent('101 / 1,001'), { timeout: 5000 });
+    expect(filterApplySpy).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('tail-toggle-btn')).toHaveClass('ov-btn-ghost-active');
+  }, 40_000);
+  it('renders a midnight-spanning clock-only recent window without inventing a calendar date', async () => {
+    const { filterApplySpy } = await renderAnchorLog();
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    fireEvent.click(await screen.findByTestId('log-window-custom-toggle'));
+    fireEvent.change(screen.getByTestId('log-window-kind'), { target: { value: 'duration' } });
+    fireEvent.change(screen.getByTestId('log-window-quantity'), { target: { value: '2' } });
+    fireEvent.change(screen.getByTestId('log-window-unit'), { target: { value: 'minutes' } });
+    fireEvent.click(screen.getByTestId('log-window-apply'));
+    await waitFor(() => expect(filterApplySpy.mock.lastCall?.[1]).toMatchObject({ recent_ms: 120_000 }));
+    const range = await screen.findByTestId('log-window-relative-range');
+    expect(range).toHaveTextContent('23:59:00.000');
+    expect(range).toHaveTextContent('00:01:00.000');
+    expect(range).not.toHaveTextContent('1969');
+    expect(range).toHaveTextContent('different days');
+    expect(screen.getByTestId('filter-partial-badge')).toBeVisible();
   });
 
   it('histogram plain click jumps to the bucket first line without filtering', async () => {

@@ -10,7 +10,7 @@ use omniview_ext_text_insights::{
 };
 use omniview_viewer_text::{TailPollKind, TextInsightsPort, TextViewerSession};
 use std::fs;
-use std::io::{Cursor, Read, Write};
+use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 use std::ops::Deref;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -839,6 +839,26 @@ struct CountingHandle {
     uri: ResourceUri,
     data: Arc<Vec<u8>>,
     opens: Arc<AtomicUsize>,
+    bytes_read: Arc<AtomicUsize>,
+}
+
+struct MeteredReader {
+    cursor: Cursor<Vec<u8>>,
+    bytes_read: Arc<AtomicUsize>,
+}
+
+impl Read for MeteredReader {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.cursor.read(buffer)?;
+        self.bytes_read.fetch_add(n, Ordering::SeqCst);
+        Ok(n)
+    }
+}
+
+impl Seek for MeteredReader {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        self.cursor.seek(pos)
+    }
 }
 
 impl ResourceHandle for CountingHandle {
@@ -856,7 +876,10 @@ impl ResourceHandle for CountingHandle {
     }
     fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
         self.opens.fetch_add(1, Ordering::SeqCst);
-        Ok(Box::new(Cursor::new(Arc::clone(&self.data).to_vec())))
+        Ok(Box::new(MeteredReader {
+            cursor: Cursor::new(Arc::clone(&self.data).to_vec()),
+            bytes_read: Arc::clone(&self.bytes_read),
+        }))
     }
 }
 
@@ -882,6 +905,7 @@ fn histogram_cache_keeps_full_and_filtered_entries() {
             uri: ResourceUri::parse("file:///hist-cache.log").unwrap(),
             data: Arc::new(data.into_bytes()),
             opens: Arc::clone(&opens),
+            bytes_read: Arc::new(AtomicUsize::new(0)),
         }),
         "log",
     )
@@ -3045,4 +3069,404 @@ fn log31_relative_interval_reports_actual_last_timestamp_and_cached_restore() {
         restored.resolved_recent_range,
         summary.resolved_recent_range
     );
+}
+
+#[test]
+fn recent_clock_window_crosses_midnight_without_claiming_a_date() {
+    let raw = concat!(
+        "23:58:59.999 INFO outside\n",
+        "23:59:00.000 ERROR inclusive boundary\n",
+        "23:59:59.999 WARN before midnight\n",
+        "00:00:00.000 INFO after midnight\n",
+        "00:01:00.000 ERROR latest\n",
+        "    at Example.method(Example.java:1)\n",
+    );
+    let session = InsightsTestSession::open(
+        Arc::new(MemHandle {
+            uri: ResourceUri::parse("file:///midnight.log").unwrap(),
+            data: Arc::new(raw.as_bytes().to_vec()),
+        }),
+        "log",
+    )
+    .unwrap();
+    let c = CancelToken::new();
+    let summary = session
+        .apply_filter(
+            TextFilterQuery {
+                recent_ms: Some(120_000),
+                ..Default::default()
+            },
+            &c,
+        )
+        .unwrap();
+    assert!(!summary.scanning && summary.partial);
+    assert_eq!(summary.resolved_recent_range, Some([-60_000, 60_000]));
+    assert_eq!(summary.matched_lines, 5);
+    assert_eq!(summary.attached_stack_lines, 1);
+    let lines = session.read_filtered_viewport(0, 5, 0, 512).unwrap().lines;
+    assert_eq!(
+        lines
+            .iter()
+            .map(|line| line.line_number)
+            .collect::<Vec<_>>(),
+        [5, 4, 3, 2, 1]
+    );
+    let hist = session
+        .compute_time_histogram_with_options(12, None, None, true, &c)
+        .unwrap();
+    assert!(hist.partial && hist.filtered);
+    assert_eq!(
+        (hist.total_matched, hist.total_errors, hist.total_warns),
+        (4, 2, 1)
+    );
+    assert_eq!(hist.min_ms, Some(0));
+    assert_eq!(hist.max_ms, Some(86_399_999));
+    // Clock-only partial results must not be restored as an absolute date
+    // after switching queries or re-applying the same query.
+    session
+        .apply_filter(
+            TextFilterQuery {
+                include: "outside".into(),
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    for _ in 0..2 {
+        let repeated = session
+            .apply_filter(
+                TextFilterQuery {
+                    recent_ms: Some(120_000),
+                    ..Default::default()
+                },
+                &CancelToken::new(),
+            )
+            .unwrap();
+        assert!(repeated.partial);
+        assert_eq!(repeated.resolved_recent_range, Some([-60_000, 60_000]));
+        assert_eq!(repeated.matched_lines, 5);
+    }
+}
+
+#[test]
+fn recent_date_window_reports_unplaceable_clock_rows() {
+    let raw = concat!(
+        "2026-12-01T00:00:10Z INFO dated\n",
+        "00:00:20 ERROR uncertain day\n",
+        "2026-12-01T00:00:30Z INFO anchor\n",
+    );
+    let session = InsightsTestSession::open(
+        Arc::new(MemHandle {
+            uri: ResourceUri::parse("file:///mixed-clock.log").unwrap(),
+            data: Arc::new(raw.as_bytes().to_vec()),
+        }),
+        "log",
+    )
+    .unwrap();
+    let summary = session
+        .apply_filter(
+            TextFilterQuery {
+                recent_ms: Some(60_000),
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert!(summary.partial);
+    assert_eq!(summary.matched_lines, 2);
+    let full = session
+        .compute_time_histogram(12, &CancelToken::new())
+        .unwrap();
+    assert!(full.partial && !full.has_timestamps);
+    assert!(
+        full.buckets.is_empty(),
+        "incompatible clock/date coordinate spaces must not be merged"
+    );
+    let explicit = session
+        .apply_filter(
+            TextFilterQuery {
+                window_start_ts_ms: Some(1_796_083_200_000),
+                window_end_ts_ms: Some(1_796_083_260_000),
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert!(explicit.partial);
+    assert_eq!(explicit.matched_lines, 2);
+}
+
+#[test]
+fn completed_sparse_filter_histogram_reuses_offsets_but_brush_recomputes_context() {
+    let mut data = Vec::new();
+    for i in 0..100_000 {
+        writeln!(
+            data,
+            "2026-12-01T00:{:02}:{:02}Z {} line {i} padding_0123456789abcdef0123456789",
+            (i / 60) % 60,
+            i % 60,
+            if i == 11 || i == 99_999 {
+                "ERROR"
+            } else {
+                "INFO"
+            }
+        )
+        .unwrap();
+    }
+    let file_size = data.len();
+    let opens = Arc::new(AtomicUsize::new(0));
+    let bytes_read = Arc::new(AtomicUsize::new(0));
+    let session = InsightsTestSession::open(
+        Arc::new(CountingHandle {
+            uri: ResourceUri::parse("file:///hist-offsets.log").unwrap(),
+            data: Arc::new(data),
+            opens: Arc::clone(&opens),
+            bytes_read: Arc::clone(&bytes_read),
+        }),
+        "log",
+    )
+    .unwrap();
+    session.read_viewport(99_999, 1, 0, 512).unwrap();
+    let c = CancelToken::new();
+    let query = TextFilterQuery {
+        levels: vec!["error".into()],
+        ..Default::default()
+    };
+    let summary = session.apply_filter(query.clone(), &c).unwrap();
+    assert!(!summary.partial && !summary.truncated);
+    assert_eq!(summary.matched_lines, 2);
+    bytes_read.store(0, Ordering::SeqCst);
+    let hist = session
+        .compute_time_histogram_with_options(12, None, None, true, &c)
+        .unwrap();
+    assert!(hist.filtered && !hist.partial);
+    assert_eq!(hist.total_errors, 2);
+    assert!(hist.buckets.iter().any(|b| b.first_error_line == Some(11)));
+    assert!(hist
+        .buckets
+        .iter()
+        .any(|b| b.first_error_line == Some(99_999)));
+    // Cache misses may open readers, but only the few indexed chunks should
+    // be fetched, not another whole-file stream.
+    assert!(bytes_read.load(Ordering::SeqCst) < file_size / 4);
+    let base = 1_796_083_200_000;
+    let filtered = session
+        .apply_filter(
+            TextFilterQuery {
+                start_ts_ms: Some(base + 11_000),
+                end_ts_ms: Some(base + 11_000),
+                ..query
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(filtered.matched_lines, 1);
+    bytes_read.store(0, Ordering::SeqCst);
+    // Switching the active filter cancels its request token. The chart is
+    // a distinct IPC request, as in the UI, so it needs a fresh token.
+    let context = session
+        .compute_time_histogram_with_options(12, None, None, true, &CancelToken::new())
+        .unwrap();
+    assert!(context.filtered && !context.partial);
+    assert_eq!(context.total_errors, 2);
+    assert!(
+        bytes_read.load(Ordering::SeqCst) >= file_size,
+        "time-filter context requires full scan"
+    );
+}
+
+#[test]
+fn reverse_tail_sparse_matches_complete_despite_appends_and_keep_quota() {
+    let path = std::env::temp_dir().join(format!(
+        "ov-reverse-tail-{}-{}.log",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .unwrap();
+    writeln!(file, "ERROR order=first").unwrap();
+    writeln!(file, "    at example.first()").unwrap();
+    file.write_all(&b"INFO heartbeat 012345678901234567890123456789\n".repeat(250_000))
+        .unwrap();
+    writeln!(file, "ERROR order=second").unwrap();
+    writeln!(file, "    at example.second()").unwrap();
+    file.flush().unwrap();
+    let session = InsightsTestSession::open(
+        Arc::new(DynamicFileHandle {
+            uri: ResourceUri::parse("file:///reverse-tail.log").unwrap(),
+            path: path.clone(),
+        }),
+        "log",
+    )
+    .unwrap();
+    session
+        .complete_background_index(&CancelToken::new())
+        .unwrap();
+    let cancel = CancelToken::new();
+    let query = TextFilterQuery {
+        include: "order=".into(),
+        last_matches: Some(2),
+        ..Default::default()
+    };
+    let (summary, job) = session
+        .start_filter_progressive(query.clone(), &cancel)
+        .unwrap();
+    assert!(summary.scanning);
+    let job = job.expect("first sparse scan needs more chunks");
+    for _ in 0..4 {
+        writeln!(file, "INFO while-scanning").unwrap();
+        file.flush().unwrap();
+        assert_eq!(session.poll_tail().unwrap().kind, TailPollKind::Appended);
+        assert!(
+            !cancel.is_cancelled(),
+            "append must not supersede the reverse job"
+        );
+    }
+    session.run_progressive_filter_job(job, &cancel).unwrap();
+    let status = session.filter_status();
+    assert!(!status.scanning && !status.partial);
+    assert_eq!((status.matched_lines, status.attached_stack_lines), (4, 2));
+    assert_eq!(status.level_counts.error, 2);
+    let before = status.scanned_lines;
+    for i in 1..=5 {
+        writeln!(file, "INFO heartbeat-{i}").unwrap();
+        file.flush().unwrap();
+        assert_eq!(session.poll_tail().unwrap().kind, TailPollKind::Appended);
+        let status = session.filter_status();
+        assert!(!status.scanning && !status.partial);
+        assert_eq!(status.scanned_lines, before + i);
+        assert_eq!((status.matched_lines, status.attached_stack_lines), (4, 2));
+        assert!(!cancel.is_cancelled());
+    }
+    // New primary match replaces the oldest; appended stack continuations
+    // add display rows without consuming the match quota.
+    write!(file, "ERROR order=third").unwrap();
+    file.flush().unwrap();
+    session.poll_tail().unwrap();
+    writeln!(file, " completed").unwrap();
+    writeln!(file, "    at example.third()").unwrap();
+    file.flush().unwrap();
+    session.poll_tail().unwrap();
+    let status = session.filter_status();
+    assert!(!status.scanning && !status.partial);
+    assert_eq!((status.matched_lines, status.attached_stack_lines), (4, 2));
+    assert_eq!(status.level_counts.error, 2);
+    let rows = session.read_filtered_viewport(0, 4, 0, 256).unwrap().lines;
+    assert_eq!(
+        rows.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(),
+        [
+            "    at example.third()",
+            "ERROR order=third completed",
+            "    at example.second()",
+            "ERROR order=second"
+        ]
+    );
+    assert!(
+        !cancel.is_cancelled(),
+        "eligible append work retains the query generation"
+    );
+    // Compare against an entirely new session/filter, including facet counts.
+    let fresh = InsightsTestSession::open(
+        Arc::new(DynamicFileHandle {
+            uri: ResourceUri::parse("file:///reverse-tail-fresh.log").unwrap(),
+            path: path.clone(),
+        }),
+        "log",
+    )
+    .unwrap();
+    let exact = fresh.apply_filter(query, &CancelToken::new()).unwrap();
+    assert_eq!(status.matched_lines, exact.matched_lines);
+    assert_eq!(status.level_counts, exact.level_counts);
+    assert_eq!(status.attached_stack_lines, exact.attached_stack_lines);
+    drop(fresh);
+    drop(file);
+    drop(session);
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn reverse_tail_fixed_interval_replays_eof_and_relative_anchor_change_rebuilds() {
+    let path = std::env::temp_dir().join(format!(
+        "ov-reverse-interval-tail-{}-{}.log",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .unwrap();
+    writeln!(file, "2026-12-01T00:00:10Z ERROR first").unwrap();
+    writeln!(file, "2026-12-01T00:00:50Z WARN future").unwrap();
+    write!(file, "2026-12-01T00:00:30Z INFO partial").unwrap();
+    file.flush().unwrap();
+    let session = InsightsTestSession::open(
+        Arc::new(DynamicFileHandle {
+            uri: ResourceUri::parse("file:///reverse-interval-tail.log").unwrap(),
+            path: path.clone(),
+        }),
+        "log",
+    )
+    .unwrap();
+    let base = 1_796_083_200_000_i64;
+    let token = CancelToken::new();
+    let query = TextFilterQuery {
+        window_start_ts_ms: Some(base + 10_000),
+        window_end_ts_ms: Some(base + 30_000),
+        ..Default::default()
+    };
+    let status = session.apply_filter(query, &token).unwrap();
+    assert_eq!(status.matched_lines, 2);
+    writeln!(file, " completed").unwrap();
+    writeln!(file, "2026-12-01T00:00:20Z ERROR extra").unwrap();
+    file.flush().unwrap();
+    session.poll_tail().unwrap();
+    let status = session.filter_status();
+    assert!(!status.scanning && !status.partial);
+    assert!(!token.is_cancelled());
+    assert_eq!(status.matched_lines, 3);
+    assert_eq!(status.level_counts.error, 2);
+    assert_eq!(status.level_counts.info, 1);
+    let recent = CancelToken::new();
+    let status = session
+        .apply_filter(
+            TextFilterQuery {
+                recent_ms: Some(20_000),
+                ..Default::default()
+            },
+            &recent,
+        )
+        .unwrap();
+    assert_eq!(status.resolved_recent_range, Some([base, base + 20_000]));
+    assert_eq!(status.matched_lines, 2);
+    writeln!(file, "2026-12-01T00:01:00Z INFO new anchor").unwrap();
+    file.flush().unwrap();
+    session.poll_tail().unwrap();
+    let status = session.filter_status();
+    assert!(!status.scanning && !status.partial);
+    assert!(
+        recent.is_cancelled(),
+        "changed anchor invalidates an uncertain older prefix"
+    );
+    assert_eq!(
+        status.resolved_recent_range,
+        Some([base + 40_000, base + 60_000])
+    );
+    assert_eq!(status.matched_lines, 2);
+    assert_eq!(
+        status.level_counts.warn, 1,
+        "new time bound brings the previously excluded future row into scope"
+    );
+    drop(file);
+    drop(session);
+    fs::remove_file(path).unwrap();
 }

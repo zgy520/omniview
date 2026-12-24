@@ -1,5 +1,6 @@
 use omniview_core::{AppError, ResourceHandle};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
 
 const CURSOR_BUF_BYTES: usize = 64 * 1024;
@@ -283,13 +284,21 @@ impl<'a> ByteCursor<'a> {
         start: u64,
         end: u64,
     ) -> Result<Self, AppError> {
+        Self::from_reader(handle.open_seekable_reader()?, file_len, start, end)
+    }
+
+    fn from_reader(
+        mut reader: Box<dyn omniview_core::ReadSeek + Send>,
+        file_len: u64,
+        start: u64,
+        end: u64,
+    ) -> Result<Self, AppError> {
         let clamped_end = if end == 0 || end > file_len {
             file_len
         } else {
             end
         };
         let clamped_start = start.min(clamped_end);
-        let mut reader = handle.open_seekable_reader()?;
         reader
             .seek(SeekFrom::Start(clamped_start))
             .map_err(|e| AppError::internal(format!("json seek: {e}")))?;
@@ -781,6 +790,35 @@ impl<'a> ByteCursor<'a> {
     }
 }
 
+/// Session-local, bounded index of validated sibling boundaries. Offsets are
+/// ordinal children (including duplicates), not paths or display row numbers.
+#[derive(Clone, Default)]
+pub(crate) struct JsonInspectResume {
+    is_jsonl: Option<bool>,
+    checkpoints: BTreeMap<u64, u64>,
+    // Zero is the default/initial 256-child stride.
+    stride: u64,
+}
+
+impl JsonInspectResume {
+    fn remember(&mut self, index: u64, byte: u64) {
+        const MAX_CHECKPOINTS: usize = 4096;
+        let mut stride = self.stride.max(256);
+        if !index.is_multiple_of(stride) {
+            return;
+        }
+        if self.checkpoints.len() >= MAX_CHECKPOINTS && !self.checkpoints.contains_key(&index) {
+            stride *= 2;
+            self.stride = stride;
+            self.checkpoints
+                .retain(|ordinal, _| ordinal.is_multiple_of(stride));
+        }
+        if index.is_multiple_of(stride) {
+            self.checkpoints.insert(index, byte);
+        }
+    }
+}
+
 fn inspect_cursor(
     cursor: &mut ByteCursor<'_>,
     start_byte: u64,
@@ -788,6 +826,7 @@ fn inspect_cursor(
     offset: u64,
     limit: usize,
     preview_chars: Option<usize>,
+    resume: &mut JsonInspectResume,
 ) -> Result<TextJsonChildrenResponse, AppError> {
     let clamped_limit = limit.clamp(1, 500);
     let capture = match preview_chars {
@@ -813,53 +852,69 @@ fn inspect_cursor(
         });
     };
 
-    // Detect JSONL/NDJSON at root: if root value finishes before EOF and another `{`/`[` follows.
-    if is_root && (first == b'{' || first == b'[') {
+    // The first root probe can span the whole document. Reuse the detected
+    // shape only for the same content revision, supplied by the session.
+    let mut is_jsonl = resume.is_jsonl.unwrap_or(false);
+    let mut first_record = None;
+    if resume.is_jsonl.is_none() && is_root && (first == b'{' || first == b'[') {
         let probe_pos = cursor.pos();
-        if let Some(first_record) = cursor.scan_value(capture)? {
+        if let Some(record) = cursor.scan_value(if offset == 0 {
+            capture
+        } else {
+            PreviewSpec::Skip
+        })? {
             cursor.skip_ws_and_comments()?;
-            let next_after = cursor.peek()?;
-            if matches!(next_after, Some(b'{') | Some(b'[')) {
-                // Virtual JSONL root array: stream record-by-record!
-                let mut children = Vec::new();
-                let mut idx = 0u64;
-                let mut has_more = false;
-                if offset == 0 {
-                    children.push(first_record.into_child(None, 0));
-                }
-                idx += 1;
-                loop {
-                    cursor.skip_ws_and_comments()?;
-                    if cursor.peek()?.is_none() {
-                        break;
-                    }
-                    let want = idx >= offset && children.len() < clamped_limit;
-                    if idx >= offset && children.len() >= clamped_limit {
-                        has_more = true;
-                        break;
-                    }
-                    let Some(record) = cursor.scan_value(spec_for(want))? else {
-                        break;
-                    };
-                    if want {
-                        children.push(record.into_child(None, idx));
-                    }
-                    idx += 1;
-                }
-                return Ok(TextJsonChildrenResponse {
-                    container_kind: JsonLazyKind::Array,
-                    start_byte: 0,
-                    end_byte: cursor.limit,
-                    offset,
-                    children,
-                    has_more,
-                    is_jsonl: true,
-                    error: None,
-                });
+            is_jsonl = matches!(cursor.peek()?, Some(b'{') | Some(b'['));
+            if is_jsonl {
+                first_record = Some(record);
+            } else {
+                cursor.pos = probe_pos;
             }
-            // Regular single root JSON: rewind to root start
-            cursor.pos = probe_pos;
+            resume.is_jsonl = Some(is_jsonl);
         }
+    }
+    if is_jsonl {
+        let mut children = Vec::new();
+        let mut idx = 0u64;
+        if let Some(record) = first_record {
+            if offset == 0 {
+                children.push(record.into_child(None, 0));
+            }
+            idx = 1;
+        } else if let Some((&index, &pos)) = resume.checkpoints.range(..=offset).next_back() {
+            idx = index;
+            cursor.pos = pos;
+        }
+        let mut has_more = false;
+        loop {
+            cursor.skip_ws_and_comments()?;
+            if cursor.peek()?.is_none() {
+                break;
+            }
+            resume.remember(idx, cursor.pos());
+            if idx >= offset && children.len() >= clamped_limit {
+                has_more = true;
+                break;
+            }
+            let want = idx >= offset;
+            let Some(record) = cursor.scan_value(spec_for(want))? else {
+                break;
+            };
+            if want {
+                children.push(record.into_child(None, idx));
+            }
+            idx += 1;
+        }
+        return Ok(TextJsonChildrenResponse {
+            container_kind: JsonLazyKind::Array,
+            start_byte: 0,
+            end_byte: cursor.limit,
+            offset,
+            children,
+            has_more,
+            is_jsonl: true,
+            error: None,
+        });
     }
 
     if first != b'{' && first != b'[' {
@@ -903,6 +958,10 @@ fn inspect_cursor(
 
     let mut children = Vec::new();
     let mut idx = 0u64;
+    if let Some((&index, &pos)) = resume.checkpoints.range(..=offset).next_back() {
+        idx = index;
+        cursor.pos = pos;
+    }
     let mut has_more = false;
 
     loop {
@@ -920,6 +979,7 @@ fn inspect_cursor(
             _ => {}
         }
 
+        resume.remember(idx, cursor.pos());
         if idx >= offset && children.len() >= clamped_limit {
             has_more = true;
             break;
@@ -1010,6 +1070,7 @@ pub fn inspect_json_children_small(
         offset,
         limit,
         preview_chars,
+        &mut JsonInspectResume::default(),
     )
 }
 
@@ -1023,7 +1084,30 @@ pub fn inspect_json_children_large(
     limit: usize,
     preview_chars: Option<usize>,
 ) -> Result<TextJsonChildrenResponse, AppError> {
-    let mut cursor = ByteCursor::from_handle(handle, file_size, start_byte, end_byte)?;
+    inspect_json_children_large_resumed(
+        handle.open_seekable_reader()?,
+        file_size,
+        start_byte,
+        end_byte,
+        offset,
+        limit,
+        preview_chars,
+        &mut JsonInspectResume::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn inspect_json_children_large_resumed(
+    reader: Box<dyn omniview_core::ReadSeek + Send>,
+    file_size: u64,
+    start_byte: u64,
+    end_byte: u64,
+    offset: u64,
+    limit: usize,
+    preview_chars: Option<usize>,
+    resume: &mut JsonInspectResume,
+) -> Result<TextJsonChildrenResponse, AppError> {
+    let mut cursor = ByteCursor::from_reader(reader, file_size, start_byte, end_byte)?;
     inspect_cursor(
         &mut cursor,
         start_byte,
@@ -1031,6 +1115,7 @@ pub fn inspect_json_children_large(
         offset,
         limit,
         preview_chars,
+        resume,
     )
 }
 
@@ -2403,6 +2488,105 @@ mod tests {
             &self,
         ) -> Result<Box<dyn omniview_core::ReadSeek + Send>, AppError> {
             Ok(Box::new(std::io::Cursor::new(self.data.clone())))
+        }
+    }
+
+    #[test]
+    fn resumed_pages_match_cold_pages_and_skip_the_repeated_root_probe() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        struct CountReader {
+            cursor: std::io::Cursor<Arc<[u8]>>,
+            bytes_read: Arc<AtomicUsize>,
+        }
+        impl Read for CountReader {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let n = self.cursor.read(buf)?;
+                self.bytes_read.fetch_add(n, Ordering::Relaxed);
+                Ok(n)
+            }
+        }
+        impl Seek for CountReader {
+            fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+                self.cursor.seek(pos)
+            }
+        }
+        struct CountHandle {
+            uri: omniview_core::ResourceUri,
+            data: Arc<[u8]>,
+            bytes_read: Arc<AtomicUsize>,
+        }
+        impl ResourceHandle for CountHandle {
+            fn uri(&self) -> &omniview_core::ResourceUri {
+                &self.uri
+            }
+            fn try_local_path(&self) -> Option<&std::path::Path> {
+                None
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                Some(self.data.len() as u64)
+            }
+            fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+                Ok(Box::new(CountReader {
+                    cursor: std::io::Cursor::new(self.data.clone()),
+                    bytes_read: self.bytes_read.clone(),
+                }))
+            }
+            fn open_seekable_reader(
+                &self,
+            ) -> Result<Box<dyn omniview_core::ReadSeek + Send>, AppError> {
+                Ok(Box::new(CountReader {
+                    cursor: std::io::Cursor::new(self.data.clone()),
+                    bytes_read: self.bytes_read.clone(),
+                }))
+            }
+        }
+
+        for jsonl in [false, true] {
+            let record = format!("{{\"dup\":1,\"dup\":\"{}\"}}", "中文".repeat(50));
+            let body = vec![record; 20_000].join(if jsonl { "\n" } else { "," });
+            let doc = if jsonl { body } else { format!("[{body}]") };
+            let handle = CountHandle {
+                uri: omniview_core::ResourceUri::parse("file:///D:/samples/count.json").unwrap(),
+                data: doc.into_bytes().into(),
+                bytes_read: Arc::new(AtomicUsize::new(0)),
+            };
+            let size = handle.data.len() as u64;
+            let mut resume = JsonInspectResume::default();
+            let warm = inspect_json_children_large_resumed(
+                handle.open_seekable_reader().unwrap(),
+                size,
+                0,
+                0,
+                19_800,
+                200,
+                Some(32),
+                &mut resume,
+            )
+            .unwrap();
+            assert_eq!(warm.children.len(), 200);
+            assert_eq!(warm.is_jsonl, jsonl);
+            handle.bytes_read.store(0, Ordering::Relaxed);
+            let nearby = inspect_json_children_large_resumed(
+                handle.open_seekable_reader().unwrap(),
+                size,
+                0,
+                0,
+                19_600,
+                200,
+                Some(64),
+                &mut resume,
+            )
+            .unwrap();
+            let resumed_bytes = handle.bytes_read.swap(0, Ordering::Relaxed);
+            let cold =
+                inspect_json_children_large(&handle, size, 0, 0, 19_600, 200, Some(64)).unwrap();
+            assert_eq!(nearby, cold);
+            assert!(resumed_bytes < 512 * 1024, "resumed read: {resumed_bytes}");
+            assert!(handle.bytes_read.load(Ordering::Relaxed) > 5 * 1024 * 1024);
         }
     }
 

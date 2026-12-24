@@ -32,6 +32,7 @@ interface LazyBranchState {
   loading: boolean;
   children: JsonLazyChild[];
   hasMore: boolean;
+  offset: number;
   nextOffset: number;
   error: string | null;
   /** Byte range of the container this branch lists (0 / 0 for the document root). */
@@ -42,8 +43,42 @@ interface LazyBranchState {
 }
 
 const PAGE_SIZE = 200;
-/** Largest page the engine serves in one `text.json_inspect_children` call. */
-const MAX_ENGINE_PAGE = 500;
+/** One page per expanded container; jumping never accumulates skipped siblings. */
+function branchFromPage(
+  page: TextJsonChildrenResponse,
+  startByte: number,
+  endByte: number,
+  previewChars: number,
+): LazyBranchState {
+  return {
+    loading: false,
+    children: page.children,
+    hasMore: page.has_more,
+    offset: page.offset,
+    nextOffset: page.offset + page.children.length,
+    error: page.error,
+    startByte, endByte, previewChars,
+  };
+}
+
+// A page replacement drops only descendants of omitted siblings; otherwise
+// repeated jumps through large containers would accumulate hidden subtrees.
+function outsidePages(key: string, pages: Record<string, LazyBranchState>) {
+  return Object.entries(pages).some(([parent, page]) => {
+    if (!key.startsWith(`${parent}/`)) return false;
+    const ordinal = Number(key.slice(parent.length + 1).split('/')[0]);
+    return !page.children.some(child => child.index === ordinal);
+  });
+}
+function replacePages(previous: Record<string, LazyBranchState>, pages: Record<string, LazyBranchState>) {
+  const next = {...previous, ...pages};
+  for (const key of Object.keys(next)) if (outsidePages(key, pages)) delete next[key];
+  return next;
+}
+
+function containingChild(children: JsonLazyChild[], byte: number) {
+  return children.find(child => child.start_byte <= byte && byte < child.end_byte);
+}
 
 export function LargeJsonTreeView({
   docId,
@@ -80,6 +115,7 @@ export function LargeJsonTreeView({
   const searchRequestIdRef = useRef(0);
   /** Bumped on each hit jump so a newer click supersedes an older pagination loop. */
   const jumpGenerationRef = useRef(0);
+  const branchRequests = useRef(new Map<string, symbol>());
   const cancelInFlightSearch = useCallback(() => {
     const reqId = searchRequestIdRef.current;
     if (reqId > 0) {
@@ -104,6 +140,7 @@ export function LargeJsonTreeView({
     cancelInFlightSearch();
     const previewChars = rowLimitRef.current;
     setRootLoading(true);
+    branchRequests.current.clear();
     setBranches({});
     setExpandedKeys(new Set(['$']));
     setSelectedPath([]);
@@ -116,16 +153,7 @@ export function LargeJsonTreeView({
         if (cancelled) return;
         setRootMeta(res);
         setBranches({
-          $: {
-            loading: false,
-            children: res.children,
-            hasMore: res.has_more,
-            nextOffset: res.children.length,
-            error: res.error,
-            startByte: 0,
-            endByte: 0,
-            previewChars,
-          },
+          $: branchFromPage(res, 0, 0, previewChars),
         });
       })
       .catch((err) => {
@@ -146,130 +174,90 @@ export function LargeJsonTreeView({
       });
     return () => {
       cancelled = true;
+      generationRef.current++;
+      jumpGenerationRef.current++;
+      branchRequests.current.clear();
       cancelInFlightSearch();
     };
   }, [docId, fileSize, contentRevision, cancelInFlightSearch]);
 
-  const loadMoreBranch = useCallback(
-    async (branchKey: string, startByte: number, endByte: number, offset: number) => {
-      const generation = generationRef.current;
-      const previewChars = rowLimitRef.current;
-      setBranches((prev) => ({
-        ...prev,
-        [branchKey]: {
-          loading: true,
-          children: prev[branchKey]?.children ?? [],
-          hasMore: prev[branchKey]?.hasMore ?? false,
-          nextOffset: offset,
-          error: null,
-          startByte,
-          endByte,
-          previewChars: prev[branchKey]?.previewChars ?? previewChars,
-        },
-      }));
-      try {
-        const res = await engineClient.textJsonInspectChildren(
-          docId,
-          startByte,
-          endByte,
-          offset,
-          PAGE_SIZE,
-          previewChars,
-        );
-        if (generationRef.current !== generation) return;
-        setBranches((prev) => {
-          const existing = offset === 0 ? [] : (prev[branchKey]?.children ?? []);
-          const merged = [...existing, ...res.children];
-          return {
-            ...prev,
-            [branchKey]: {
-              loading: false,
-              children: merged,
-              hasMore: res.has_more,
-              nextOffset: merged.length,
-              error: res.error,
-              startByte,
-              endByte,
-              previewChars:
-                offset === 0
-                  ? previewChars
-                  : Math.min(prev[branchKey]?.previewChars ?? previewChars, previewChars),
-            },
-          };
-        });
-      } catch (err) {
-        if (generationRef.current !== generation) return;
-        setBranches((prev) => ({
-          ...prev,
-          [branchKey]: {
-            loading: false,
-            children: prev[branchKey]?.children ?? [],
-            hasMore: false,
-            nextOffset: offset,
-            error: String(err),
-            startByte,
-            endByte,
-            previewChars: prev[branchKey]?.previewChars ?? previewChars,
-          },
-        }));
-      }
-    },
+  const readPage = useCallback(
+    async (startByte: number, endByte: number, offset: number, previewChars: number, limit = PAGE_SIZE) =>
+      engineClient.textJsonInspectChildren(docId, startByte, endByte, offset, limit, previewChars),
     [docId],
   );
 
-  // Raising the inline limit needs longer previews than the loaded rows carry: re-read the
-  // already loaded range of each affected branch in place, keeping expansion and position.
-  // (Lowering the limit needs no I/O; rows are simply cut shorter.)
+  const loadMoreBranch = useCallback(
+    async (branchKey: string, startByte: number, endByte: number, offset: number) => {
+      const generation = generationRef.current;
+      const request = Symbol();
+      branchRequests.current.set(branchKey, request);
+      const previewChars = rowLimitRef.current;
+      const current = () => generationRef.current === generation &&
+        branchRequests.current.get(branchKey) === request;
+      setBranches(prev => ({
+        ...prev,
+        [branchKey]: {
+          ...(prev[branchKey] ?? {
+            children: [], hasMore: false, offset, nextOffset: offset,
+            startByte, endByte, previewChars,
+          }),
+          loading: true, error: null,
+        },
+      }));
+      try {
+        const page = await readPage(startByte, endByte, offset, previewChars);
+        if (!current()) return;
+        if (page.error) {
+          setBranches(prev => ({...prev, [branchKey]: {...prev[branchKey], loading:false, error:page.error}}));
+          return;
+        }
+        const next = {[branchKey]: branchFromPage(page, startByte, endByte, previewChars)};
+        for (const key of branchRequests.current.keys()) {
+          if (outsidePages(key, next)) branchRequests.current.delete(key);
+        }
+        setBranches(prev => replacePages(prev, next));
+        setExpandedKeys(prev => new Set([...prev].filter(key => !outsidePages(key, next))));
+      } catch (err) {
+        if (!current()) return;
+        setBranches(prev => {
+          const branch = prev[branchKey];
+          return branch ? { ...prev, [branchKey]: { ...branch, loading: false, error: String(err) } } : prev;
+        });
+      }
+    },
+    [readPage],
+  );
+
+  // Raising the inline limit rereads only the current page, including a page
+  // reached by a sparse jump. A newer branch/page request supersedes the read.
   const upgradeBranchPreviews = useCallback(
     async (branchKey: string, branch: LazyBranchState, previewChars: number) => {
       const generation = generationRef.current;
-      setBranches((prev) =>
-        prev[branchKey] ? { ...prev, [branchKey]: { ...prev[branchKey], loading: true } } : prev,
-      );
-      const wanted = branch.children.length;
-      const fresh: JsonLazyChild[] = [];
-      let hasMore = branch.hasMore;
+      const request = Symbol();
+      branchRequests.current.set(branchKey, request);
+      setBranches(prev => prev[branchKey]
+        ? { ...prev, [branchKey]: { ...prev[branchKey], loading: true } } : prev);
+      let fresh: TextJsonChildrenResponse | null = null;
       try {
-        while (fresh.length < wanted) {
-          const res = await engineClient.textJsonInspectChildren(
-            docId,
-            branch.startByte,
-            branch.endByte,
-            fresh.length,
-            Math.min(MAX_ENGINE_PAGE, wanted - fresh.length),
-            previewChars,
-          );
-          if (res.children.length === 0) break;
-          fresh.push(...res.children);
-          hasMore = res.has_more;
-        }
+        fresh = await readPage(branch.startByte, branch.endByte, branch.offset, previewChars, branch.children.length);
       } catch {
-        // Keep the rows already shown; they stay cut at their original preview length.
+        // Keep the already displayed page.
       }
-      // The view moved on to another document while this re-read was in flight: its rows
-      // belong to the old document and must not touch the new tree.
-      if (generationRef.current !== generation) return;
-      setBranches((prev) => {
+      if (generationRef.current !== generation || branchRequests.current.get(branchKey) !== request) return;
+      setBranches(prev => {
         const current = prev[branchKey];
         if (!current) return prev;
-        const sameContainer =
-          current.startByte === branch.startByte && current.endByte === branch.endByte;
-        const complete =
-          sameContainer && fresh.length === wanted && current.children.length === wanted;
+        const complete = fresh && !fresh.error && fresh.children.length === branch.children.length;
         return {
           ...prev,
-          [branchKey]: {
-            ...current,
-            loading: false,
-            children: complete ? fresh : current.children,
-            hasMore: complete ? hasMore : current.hasMore,
-            // Recorded even when the re-read failed so it is not retried in a loop.
-            previewChars,
-          },
+          [branchKey]: complete
+            ? branchFromPage(fresh!, branch.startByte, branch.endByte, previewChars)
+            : { ...current, loading: false, previewChars },
         };
       });
     },
-    [docId],
+    [readPage],
   );
 
   useEffect(() => {
@@ -304,6 +292,7 @@ export function LargeJsonTreeView({
     }
     const generation = generationRef.current;
     const searchGeneration = (searchGenerationRef.current += 1);
+    jumpGenerationRef.current++;
     cancelInFlightSearch();
     const requestId = nextEngineRequestId();
     searchRequestIdRef.current = requestId;
@@ -333,101 +322,66 @@ export function LargeJsonTreeView({
     }
   }, [docId, searchQuery, searchCaseSensitive, cancelInFlightSearch]);
 
-  const jumpToSearchHit = useCallback(
-    async (hit: JsonSearchHit) => {
-      const generation = generationRef.current;
-      const jumpGeneration = (jumpGenerationRef.current += 1);
-      const isJumpCurrent = () =>
-        generationRef.current === generation && jumpGenerationRef.current === jumpGeneration;
-      const previewChars = rowLimitRef.current;
-      let parentKey = '$';
-      let parentStart = 0;
-      let parentEnd = 0;
-      const nextExpanded = new Set<string>(['$']);
-      const segments: JsonPathSegment[] = [];
-      const fetchedBranches: Record<string, LazyBranchState> = {};
+  const commitJump = (
+    loaded: Record<string, LazyBranchState>,
+    opened: string[],
+    path: JsonPathSegment[],
+    byte: number,
+  ) => {
+    for (const key of branchRequests.current.keys()) {
+      if (loaded[key] || outsidePages(key, loaded)) branchRequests.current.delete(key);
+    }
+    setBranches(prev => replacePages(prev, loaded));
+    setExpandedKeys(prev => new Set([...prev, ...opened].filter(key => !outsidePages(key, loaded))));
+    setSelectedPath(path);
+    setHighlightedStartByte(byte);
+  };
 
-      for (let depth = 0; depth < hit.path.length; depth += 1) {
-        const step = hit.path[depth];
-        const seg: JsonPathSegment = step.key !== null ? step.key : step.index;
-        segments.push(seg);
-        const childKey = `${parentKey}/${step.index}`;
-
-        // Locate child strictly by index so duplicate keys & paginated arrays resolve accurately.
-        let branchState = fetchedBranches[parentKey] ?? branches[parentKey];
-        let matched = branchState?.children.find((c) => c.index === step.index);
-        if (!matched) {
-          let offset = branchState?.nextOffset ?? 0;
-          const acc: JsonLazyChild[] = [...(branchState?.children ?? [])];
-          let hasMore = branchState?.hasMore ?? true;
-          while (!matched && hasMore) {
-            const pageSize = Math.min(
-              MAX_ENGINE_PAGE,
-              Math.max(PAGE_SIZE, step.index - offset + 1),
-            );
-            const res = await engineClient.textJsonInspectChildren(
-              docId,
-              parentStart,
-              parentEnd,
-              offset,
-              Math.min(MAX_ENGINE_PAGE, pageSize),
-              previewChars,
-            );
-            if (!isJumpCurrent()) return;
-            if (res.children.length === 0) break;
-            acc.push(...res.children);
-            hasMore = res.has_more;
-            offset = acc.length;
-            matched = res.children.find((c) => c.index === step.index);
-            if (res.children[res.children.length - 1].index >= step.index && !matched) {
-              break;
-            }
-          }
-          branchState = {
-            loading: false,
-            children: acc,
-            hasMore,
-            nextOffset: offset,
-            error: null,
-            startByte: parentStart,
-            endByte: parentEnd,
-            previewChars,
-          };
-          fetchedBranches[parentKey] = branchState;
+  const jumpToSearchHit = async (hit: JsonSearchHit) => {
+    const generation = generationRef.current;
+    const jump = ++jumpGenerationRef.current;
+    const valid = () => generationRef.current === generation && jumpGenerationRef.current === jump;
+    const previewChars = rowLimitRef.current;
+    let key = '$', start = 0, end = 0;
+    const opened: string[] = [];
+    const loaded: Record<string, LazyBranchState> = {};
+    const path: JsonPathSegment[] = [];
+    try {
+      for (const [depth, step] of hit.path.entries()) {
+        // Internal index plus raw byte anchor distinguishes duplicate keys.
+        const matches = (c: JsonLazyChild) =>
+          c.index === step.index && c.start_byte === step.start_byte;
+        let branch = branches[key];
+        let match = branch?.children.find(matches);
+        if (!match) {
+          const page = await readPage(start, end, Math.floor(step.index / PAGE_SIZE) * PAGE_SIZE, previewChars);
+          if (!valid() || page.error) return;
+          branch = branchFromPage(page, start, end, previewChars);
+          match = branch.children.find(matches);
         }
-        if (!matched) break;
-        const isLast = depth === hit.path.length - 1;
-        if (!isLast && (matched.kind === 'object' || matched.kind === 'array')) {
-          nextExpanded.add(childKey);
-          parentKey = childKey;
-          parentStart = matched.start_byte;
-          parentEnd = matched.end_byte;
+        if (!valid() || !match) return;
+        loaded[key] = { ...branch, loading: false };
+        opened.push(key);
+        path.push(match.key ?? match.index);
+        if (depth === hit.path.length - 1) {
+          if (match.start_byte !== hit.start_byte) return;
+          commitJump(loaded, opened, path, hit.start_byte);
+          window.requestAnimationFrame(() => {
+            if (!valid()) return;
+            treeBodyRef.current?.querySelector<HTMLElement>(
+              `[data-start-byte="${hit.start_byte}"]`,
+            )?.scrollIntoView?.({block: 'center'});
+          });
+          return;
         }
+        if (match.kind !== 'object' && match.kind !== 'array') return;
+        key += `/${match.index}`;
+        start = match.start_byte; end = match.end_byte;
       }
-
-      if (!isJumpCurrent()) return;
-      if (Object.keys(fetchedBranches).length > 0) {
-        setBranches((prev) => ({ ...prev, ...fetchedBranches }));
-      }
-      setExpandedKeys((prev) => {
-        const merged = new Set(prev);
-        for (const k of nextExpanded) merged.add(k);
-        return merged;
-      });
-      setSelectedPath(segments);
-      setHighlightedStartByte(hit.start_byte);
-      window.requestAnimationFrame(() => {
-        if (!isJumpCurrent()) return;
-        const el = treeBodyRef.current?.querySelector(
-          `[data-start-byte="${hit.start_byte}"]`,
-        );
-        if (el && typeof el.scrollIntoView === 'function') {
-          el.scrollIntoView({ block: 'center' });
-        }
-      });
-    },
-    [branches, docId],
-  );
+    } catch {
+      // A failed/stale page must never partially expand the wrong path.
+    }
+  };
 
   const handleCopyLazyNode = async (node: JsonLazyChild, pretty: boolean) => {
     const slice = await engineClient.textJsonReadNode(
@@ -473,6 +427,25 @@ export function LargeJsonTreeView({
     }
     return (
       <div>
+        {branch.offset > 0 && (
+          <div style={{ paddingInlineStart: `${depth * 16 + 24}px` }} className="py-1">
+            <button
+              type="button"
+              data-testid={`lazy-load-previous-${branchPath}`}
+              disabled={branch.loading}
+              onClick={() => {
+                jumpGenerationRef.current++;
+                setHighlightedStartByte(null);
+                setSelectedPath([]);
+                void loadMoreBranch(branchKey, startByte, endByte, Math.max(0, branch.offset - PAGE_SIZE));
+              }}
+              className="ov-btn-ghost border border-[var(--ov-border)] px-2 text-[11px]"
+            >
+              {t('text_viewer.json_prev_page_lazy')}
+            </button>
+          </div>
+        )}
+        {branch.error && <div className="max-w-full wrap-anywhere text-[var(--ov-danger)]">{branch.error}</div>}
         {branch.children.map((child) => {
           const seg: JsonPathSegment = child.key !== null ? child.key : child.index;
           const childSegments = [...parentSegments, seg];
@@ -636,14 +609,17 @@ export function LargeJsonTreeView({
               type="button"
               data-testid={`lazy-load-more-${branchPath}`}
               disabled={branch.loading}
-              onClick={() =>
-                void loadMoreBranch(branchKey, startByte, endByte, branch.nextOffset)
-              }
+              onClick={() => {
+                jumpGenerationRef.current++;
+                setHighlightedStartByte(null);
+                setSelectedPath([]);
+                void loadMoreBranch(branchKey, startByte, endByte, branch.nextOffset);
+              }}
               className="ov-btn-ghost border border-[var(--ov-border)] px-2 text-[11px]"
             >
               {branch.loading
                 ? t('text_viewer.inspector_loading_full')
-                : t('text_viewer.json_load_more_lazy')}
+                : t('text_viewer.json_next_page_lazy')}
             </button>
           </div>
         )}
@@ -651,44 +627,71 @@ export function LargeJsonTreeView({
     );
   };
 
-  // Recover an unmounted node from the containing byte intervals. Do not use
-  // displayed keys (duplicates) or re-run an unbounded full-document search.
+  // A bookmark stores a byte, not a display index. Locate the containing
+  // sibling with logarithmic probes of the existing ordinal paging API.
+  // Probe pages are never rendered; only the exact matched page is loaded.
   useStructuredSurface(!rootLoading && !!rootMeta && !rootMeta.error, async ({byte}, current) => {
     if (byte == null) return false;
+    const generation = generationRef.current;
     const jump = ++jumpGenerationRef.current;
-    const valid = () => current() && jump === jumpGenerationRef.current;
+    const valid = () => current() && generation === generationRef.current && jump === jumpGenerationRef.current;
     let key = '$', start = 0, end = 0;
     const opened: string[] = [];
     const loaded: Record<string, LazyBranchState> = {};
     const path: JsonPathSegment[] = [];
-    let budget = 32;
-    for (let depth = 0; depth < 128 && valid(); depth++) {
-      const cached = branches[key];
-      const children = [...(cached?.children ?? [])];
-      let more = cached?.hasMore ?? true;
-      let match: JsonLazyChild | undefined = children.find(c => c.start_byte <= byte && byte < c.end_byte);
-      while (!match && more && budget-- > 0) {
-        const result = await engineClient.textJsonInspectChildren(docId, start, end, children.length, PAGE_SIZE, rowLimit);
-        if (!valid() || result.error || !result.children.length) return false;
-        children.push(...result.children);
-        more = result.has_more;
-        match = result.children.find(c => c.start_byte <= byte && byte < c.end_byte);
-        loaded[key] = {children, loading:false, hasMore:more, nextOffset:children.length, error:null,
-          startByte:start, endByte:end, previewChars:rowLimit};
+    const previewChars = rowLimitRef.current;
+
+    // Exponential search finds an upper bound even without exact child count;
+    // binary search then finds the last child start <= byte.
+    const locate = async (cached?: LazyBranchState): Promise<LazyBranchState | null> => {
+      if (cached && containingChild(cached.children, byte)) return { ...cached, loading: false };
+      let lo = 0, hi: number | null = null, probe = 0;
+      if (cached?.children.length && cached.children[0].start_byte <= byte) {
+        lo = cached.nextOffset;
+        if (!cached.hasMore) return null;
+        probe = lo;
+      } else if (cached?.children.length) {
+        hi = cached.offset - 1;
       }
-      if (!match) return false;
-      opened.push(key);
-      path.push(match.key ?? match.index);
-      if (match.start_byte === byte) {
-        setBranches(prev => ({...prev,...loaded}));
-        setExpandedKeys(prev => new Set([...prev,...opened]));
-        setSelectedPath(path);
-        setHighlightedStartByte(byte);
-        return true;
+      while (valid() && (hi == null || lo <= hi)) {
+        const ordinal = hi == null ? probe : lo + Math.floor((hi - lo) / 2);
+        if (!Number.isSafeInteger(ordinal) || ordinal < 0) return null;
+        const result = await readPage(start, end, ordinal, 16, 1);
+        if (!valid() || result.error) return null;
+        const row = result.children[0];
+        if (!row || row.start_byte > byte) {
+          hi = ordinal - 1;
+        } else if (byte < row.end_byte) {
+          const page = await readPage(start, end, Math.floor(row.index / PAGE_SIZE) * PAGE_SIZE, previewChars);
+          return valid() && !page.error ? branchFromPage(page, start, end, previewChars) : null;
+        } else {
+          if (!result.has_more) return null;
+          lo = ordinal + 1;
+          probe = Math.max(lo, ordinal * 2);
+        }
       }
-      if (match.kind !== 'object' && match.kind !== 'array') return false;
-      key += `/${match.index}`;
-      start = match.start_byte; end = match.end_byte;
+      return null;
+    };
+
+    try {
+      for (let depth = 0; depth < 128 && valid(); depth++) {
+        const branch = await locate(branches[key]);
+        if (!valid() || !branch) return false;
+        const match = containingChild(branch.children, byte);
+        if (!match) return false;
+        loaded[key] = branch;
+        opened.push(key);
+        path.push(match.key ?? match.index);
+        if (match.start_byte === byte) {
+          commitJump(loaded, opened, path, byte);
+          return true;
+        }
+        if (match.kind !== 'object' && match.kind !== 'array') return false;
+        key += `/${match.index}`;
+        start = match.start_byte; end = match.end_byte;
+      }
+    } catch {
+      // Unavailable bookmark is reported by the common bookmark capability.
     }
     return false;
   }, {root:treeBodyRef, lazy:true, scope:`${docId}:${contentRevision}:${fileSize}`});

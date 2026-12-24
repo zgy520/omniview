@@ -36,9 +36,20 @@ export function logWindowLabel(window: LogWindow) {
 
 // Engine timestamps without an offset are interpreted as UTC (or a clock
 // time for undated records). Preserve milliseconds and label this convention.
+export const LOG_CLOCK_DAY_MS = 86_400_000;
+export function formatClockTimestamp(ms: number): string {
+  return new Date(((ms % LOG_CLOCK_DAY_MS) + LOG_CLOCK_DAY_MS) % LOG_CLOCK_DAY_MS).toISOString().slice(11, 23);
+}
+
+// The protocol still uses a signed start coordinate for windows that cross
+// midnight. The end is a clock reading and must not be rendered as 1969.
+export function isClockRecentRange(range: readonly [number, number], partial?: boolean): boolean {
+  return partial === true && range[1] >= 0 && range[1] < LOG_CLOCK_DAY_MS;
+}
+
 export function formatWindowTimestamp(ms: number, absolute = false): string {
   if (!Number.isFinite(ms)) return '';
-  if (!absolute && ms >= 0 && ms < 86_400_000) return new Date(ms).toISOString().slice(11, 23);
+  if (!absolute && ms >= 0 && ms < LOG_CLOCK_DAY_MS) return formatClockTimestamp(ms);
   try { return new Date(ms).toISOString().replace('T', ' ').replace('Z', ' UTC'); }
   catch { return String(ms); }
 }

@@ -256,7 +256,7 @@ export const LogHistogramPanel = memo(function LogHistogramPanel({
               data-testid="histogram-partial-badge"
               className="rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] px-1.5 py-0 font-mono text-[10px] text-[var(--ov-log-warn)]"
             >
-              {t('text_viewer.long_line_partial_hint')}
+              {t('text_viewer.filter_long_line_partial')}
             </span>
           )}
           {histogram?.sampled && (
@@ -395,7 +395,7 @@ export const LogHistogramPanel = memo(function LogHistogramPanel({
             </span>
           )}
           {(loading || error) && <span data-testid="histogram-previous-hint">{t(canJumpSnapshot ? 'text_viewer.histogram_snapshot_prefix' : 'text_viewer.histogram_previous_snapshot')}</span>}
-          <span className="min-w-0 basis-full break-words">{t('text_viewer.histogram_count_explainer')} {t('text_viewer.histogram_focus_hint')}</span>
+          <span className="min-w-0 basis-full break-words">{t('text_viewer.histogram_count_explainer')} {t(histogram.filtered ? 'text_viewer.histogram_timestamped_counts' : 'text_viewer.histogram_inherited_counts')} { !dated && t('text_viewer.histogram_clock_counts')} {t('text_viewer.histogram_focus_hint')}</span>
         </div>
       )}
 
@@ -498,7 +498,7 @@ export const LogHistogramPanel = memo(function LogHistogramPanel({
         </div>
       ) : !histogram || !histogram.has_timestamps || buckets.length === 0 ? (
         !busy && <div role="status" className="py-2 text-[11px] text-[var(--ov-muted)]">
-          {t(histogram?.partial ? 'text_viewer.long_line_partial_hint'
+          {t(histogram?.partial ? 'text_viewer.filter_long_line_partial'
             : histogram?.filtered ? 'text_viewer.histogram_no_matches' : 'text_viewer.histogram_empty')}
         </div>
       ) : (

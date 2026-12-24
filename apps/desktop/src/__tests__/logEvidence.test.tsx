@@ -28,7 +28,7 @@ describe('LOG-25/26 evidence and long-line investigation', () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
     const write = mockClipboard();
     const raw = '{"payId":90071992547409931234,"details":{"amount":0.12000000000000000001},"note":"exact \\n value","longArray":[90071992547409931234, 2]}';
-    render(<I18nextProvider i18n={i18n}><LogInspectorDrawer docId={5} line={line(900, raw)} sourceTitle="payments.log"
+    render(<I18nextProvider i18n={i18n}><LogInspectorDrawer docId={5} line={line(900, raw)} sourceTitle="payments.log" sourceUri="file:///D:/payments.log"
       onClose={vi.fn()} onIncludeField={vi.fn()} onExcludeField={vi.fn()} onHighlightField={vi.fn()} /></I18nextProvider>);
     fireEvent.change(screen.getByTestId('inspector-field-search'), { target: { value: 'payId' } });
     expect(screen.queryByText('details.amount')).not.toBeInTheDocument();
@@ -41,7 +41,7 @@ describe('LOG-25/26 evidence and long-line investigation', () => {
     fireEvent.click(screen.getByTestId('inspector-copy-field-longArray'));
     await waitFor(() => expect(write).toHaveBeenLastCalledWith('[90071992547409931234, 2]'));
     fireEvent.click(screen.getByTestId('inspector-copy-evidence'));
-    await waitFor(() => expect(write).toHaveBeenLastCalledWith('payments.log\nL901 | ' + raw));
+    await waitFor(() => expect(write).toHaveBeenLastCalledWith('file:///D:/payments.log\nL901 | ' + raw));
   });
 
   it('disables field and source evidence actions while the truncated line is not complete', async () => {
@@ -74,7 +74,7 @@ describe('LOG-25/26 evidence and long-line investigation', () => {
       .mockResolvedValueOnce({ content: 'incomplete', line_count: 2, redacted_count: 0, truncated: true })
       .mockResolvedValueOnce({ content: 'L11 | hit\nL21 | hit', line_count: 2, redacted_count: 0, truncated: false });
     const jump = vi.fn();
-    render(<I18nextProvider i18n={i18n}><SearchResultsDrawer open docId={7} sourceTitle="logs.log" cacheResetKey="a"
+    render(<I18nextProvider i18n={i18n}><SearchResultsDrawer open docId={7} sourceTitle="logs.log" sourceUri="file:///D:/logs.log" cacheResetKey="a"
       groupedHits={[{ lineNumber: 10, hitCount: 1, firstHitIndex: 0, firstHitStartByte: 45000, firstHitEndByte: 45003 },
         { lineNumber: 20, hitCount: 1, firstHitIndex: 1, firstHitStartByte: 90000, firstHitEndByte: 90003 }]}
       totalRawHits={2} activeLineNumber={10} scanning={false} query="hit" caseSensitive useRegex={false}
@@ -92,7 +92,7 @@ describe('LOG-25/26 evidence and long-line investigation', () => {
     expect(await screen.findByTestId('search-evidence-status')).toHaveTextContent('nothing copied');
     expect(write).not.toHaveBeenCalled();
     fireEvent.click(screen.getByTestId('search-copy-evidence'));
-    await waitFor(() => expect(write).toHaveBeenCalledWith('logs.log\nL11 | hit\nL21 | hit'));
+    await waitFor(() => expect(write).toHaveBeenCalledWith('file:///D:/logs.log\nL11 | hit\nL21 | hit'));
     expect(excerpt).toHaveBeenLastCalledWith(7, 'bookmarks', [10, 20], false, 10000,
       expect.objectContaining({ include_line_numbers: true, context_radius: 0 }));
   });

@@ -370,8 +370,44 @@ export function useTextSearchFilter({
   const lastFilteredStartRef = useRef<number>(0);
   const contentEpochRef = useRef('');
   contentEpochRef.current = `${docId}|${drawerCacheEpoch}|${fileSize}`;
+  const findContentRef = useRef<string | null>(null);
+  const lastContentRef = useRef<string | null>(null);
   const contentRevisionRef = useRef('');
   contentRevisionRef.current = `${docId}|${drawerCacheEpoch}`;
+  // A find is a snapshot, unlike the engine's incremental live filter. Keep
+  // its count visibly stale after a source change and reject all old events.
+  useLayoutEffect(() => {
+    const previous = lastContentRef.current;
+    const current = contentEpochRef.current;
+    lastContentRef.current = current;
+    if (previous === null || previous === current) return;
+    invalidateContexts();
+    sourceReturnRef.current = null;
+    pendingRevealRef.current = null;
+    pendingFilterAnchorRef.current = null;
+    if (findNextIdRef.current > 0) void engineClient.requestCancel(findNextIdRef.current).catch(() => {});
+    findNextIdRef.current = 0;
+    if (findContentRef.current === previous) {
+      const oldRequest = activeSearchIdRef.current;
+      activeSearchIdRef.current = nextEngineRequestId();
+      if (oldRequest > 0) void engineClient.requestCancel(oldRequest).catch(() => {});
+      pendingHitBatchRef.current = [];
+      if (hitFlushTimerRef.current !== null) {
+        window.clearTimeout(hitFlushTimerRef.current);
+        hitFlushTimerRef.current = null;
+      }
+      revealAnchorHitRef.current = false;
+      setSearchScanning(false);
+    }
+    // Same-size replacements also change the physical epoch. Never retain
+    // rendered rows or a pending filter apply from an older source.
+    if (previous.slice(0, previous.lastIndexOf('|')) !== contentRevisionRef.current) {
+      setFilteredLines([]);
+      setFilteredViewportStart(-1);
+      skipNextFilterReloadRef.current = false;
+    }
+  }, [docId, drawerCacheEpoch, fileSize, invalidateContexts, pendingRevealRef]);
+  const findContentStale = findContentRef.current !== null && findContentRef.current !== contentEpochRef.current;
   const matchedLinesRef = useRef<number>(0);
   matchedLinesRef.current = filterSummary?.matched_lines ?? 0;
 
@@ -849,6 +885,7 @@ export function useTextSearchFilter({
     setSelectedLevels([]);
     actionsRef.current.clearTimelineSelection();
     setFilterSummary(null);
+    findContentRef.current = null;
     setCommittedSearch(null);
     setFilteredLines([]);
     setFilteredViewportStart(-1);
@@ -909,6 +946,7 @@ export function useTextSearchFilter({
         // filter branch. Previously a slower cancel acknowledgement let an
         // older query allocate a larger id afterwards and win over the
         // newer conditions.
+        findContentRef.current = contentEpochRef.current;
         const previousSearch = activeSearchIdRef.current;
         const nextId = nextEngineRequestId();
         activeSearchIdRef.current = nextId;
@@ -1016,12 +1054,24 @@ export function useTextSearchFilter({
         return;
       }
 
+      findContentRef.current = null;
       // Reserve before awaiting cancellation. A slower acknowledgement must
       // not allow an older set of conditions to replace the latest request.
       const previousSearch = activeSearchIdRef.current;
       const previousFilter = activeFilterIdRef.current;
       activeSearchIdRef.current = nextEngineRequestId();
       const nextFilterId = nextEngineRequestId();
+      const applyContent = contentEpochRef.current;
+      const applyRevision = contentRevisionRef.current;
+      const isApplyCurrent = () => {
+        if (nextFilterId !== activeFilterIdRef.current) return false;
+        // An append does not change the active filter's query ownership.
+        // Rotation/truncation does; the old source coordinates are invalid.
+        if (applyRevision === contentRevisionRef.current) return true;
+        setFilterUpdating(false);
+        setSearchError(t('text_viewer.results_stale'));
+        return false;
+      };
       activeFilterIdRef.current = nextFilterId;
       filterReadyRef.current = false;
       setFilterUpdating(true);
@@ -1031,10 +1081,10 @@ export function useTextSearchFilter({
       setSearchOutcome(null);
       if (previousSearch > 0) await engineClient.requestCancel(previousSearch).catch(() => {});
       if (previousFilter > 0) await engineClient.requestCancel(previousFilter).catch(() => {});
-      if (nextFilterId !== activeFilterIdRef.current) return;
+      if (!isApplyCurrent()) return;
       // LOG-21: a round-trip restore re-applies its expanded contexts
       // instead of clearing them with the condition change.
-      if (opts.restoredContexts) restoreContexts(opts.restoredContexts);
+      if (opts.restoredContexts && applyContent === contentEpochRef.current) restoreContexts(opts.restoredContexts);
       else invalidateContexts();
       const effectiveRange =
         opts.timeRange !== undefined ? opts.timeRange : actionsRef.current.getSelectedTimeRange();
@@ -1080,7 +1130,7 @@ export function useTextSearchFilter({
       };
       try {
         const summary = await engineClient.textFilterApply(docId, filterPayload, nextFilterId);
-        if (nextFilterId !== activeFilterIdRef.current) return;
+        if (!isApplyCurrent()) return;
         // LOG-11: an explicit start index wins (restore); otherwise land on
         // the row nearest the anchor instead of resetting to the top.
         const order = scope ? 'descending' : 'ascending';
@@ -1101,7 +1151,7 @@ export function useTextSearchFilter({
             anchorLine,
             order,
           );
-          if (nextFilterId !== activeFilterIdRef.current) return;
+          if (!isApplyCurrent()) return;
           targetFilterStart = resolved ?? 0;
           // Partial first-stage results may not reach the anchor yet; the
           // scan poll re-resolves once scanning completes.
@@ -1120,7 +1170,6 @@ export function useTextSearchFilter({
           (!wheelState.isFilterActive || wheelState.activeStartRow !== targetFilterStart);
         if (summary.active) {
           ++viewportSeqRef.current;
-          const revision = contentRevisionRef.current;
           const vp = await engineClient.textReadFilteredViewport(
             docId,
             targetFilterStart,
@@ -1128,17 +1177,21 @@ export function useTextSearchFilter({
             0,
             maxCols,
           );
-          if (nextFilterId !== activeFilterIdRef.current) return;
-          if (revision !== contentRevisionRef.current) {
-            // The source was rotated or re-decoded while the viewport was in flight. Do not
-            // commit it; a replacement/reload owns the new content.
-            setFilterUpdating(false);
-            setSearchError(t('text_viewer.results_stale'));
-            return;
-          }
+          if (!isApplyCurrent()) return;
           if (action) progress.accept(action);
-          setFilteredLines(vp.lines);
-          setFilteredViewportStart(targetFilterStart);
+          // The engine may have extended/reconciled the live query while the
+          // first page was in flight. Do not publish stale rows under the new
+          // source version; allow the normal current-content viewport/status
+          // readers to converge without repeatedly applying the full query.
+          if (applyContent === contentEpochRef.current) {
+            setFilteredLines(vp.lines);
+            setFilteredViewportStart(targetFilterStart);
+          } else {
+            setFilteredLines([]);
+            setFilteredViewportStart(-1);
+            skipNextFilterReloadRef.current = false;
+            if (scope) targetFilterStart = 0;
+          }
           if (opts.commitHistoryMode === 'immediate') {
             commitHistoryEntry(opts);
           } else if (opts.commitHistoryMode === 'dwell') {
@@ -1151,7 +1204,8 @@ export function useTextSearchFilter({
         }
         // Publish the new rows, summary and anchor together.
         filterReadyRef.current = true;
-        setFilterSummary(summary);
+        setFilterSummary(applyContent !== contentEpochRef.current && summary.active
+          ? { ...summary, scanning: true } : summary);
         setFilterStartIndex(targetFilterStart);
         needsScrollSyncRef.current = true;
         setFilterUpdating(false);
@@ -1376,6 +1430,16 @@ export function useTextSearchFilter({
         actionsRef.current.stepMarkdownHit(delta);
         return;
       }
+      if (findContentRef.current !== null && findContentRef.current !== contentEpochRef.current) {
+        // Enter / next / previous is the explicit refresh action; do not
+        // start an expensive full scan on every live append.
+        void runSearchOrFilterRef.current({
+          mode: 'find', query: searchQuery, exclude: excludeQuery,
+          caseSens: caseSensitive, regex: useRegex, levels: selectedLevels,
+          revealAnchorHit: true, commitHistoryMode: 'none',
+        });
+        return;
+      }
       if (searchHits.length === 0) return;
       if (!findRevealedRef.current) {
         // First step lands on the hit nearest the anchor instead of
@@ -1416,7 +1480,7 @@ export function useTextSearchFilter({
         });
       }
     },
-    [actionsRef, activeHitIdx, jumpAndRevealSearchLine, searchHits, searchMode, viewMode],
+    [actionsRef, activeHitIdx, jumpAndRevealSearchLine, searchHits, searchMode, searchQuery, excludeQuery, caseSensitive, useRegex, selectedLevels, viewMode],
   );
 
   const handleApplyPreset = useCallback(
@@ -1652,13 +1716,13 @@ export function useTextSearchFilter({
       const upper = nextLine + after;
       const generation = contextGenerationRef.current;
       const filterRequest = activeFilterIdRef.current;
-      const revision = contentRevisionRef.current;
+      const revision = contentEpochRef.current;
       const token = {};
       pendingContextRef.current.set(lineNum, token);
       const current = () =>
         generation === contextGenerationRef.current &&
         filterRequest === activeFilterIdRef.current &&
-        revision === contentRevisionRef.current &&
+        revision === contentEpochRef.current &&
         pendingContextRef.current.get(lineNum) === token;
       replaceContexts({
         ...expandedContextsRef.current,
@@ -2566,6 +2630,7 @@ export function useTextSearchFilter({
     revealAnchorHitRef.current = false;
     searchHitsRef.current = [];
     setTrace(null);
+    findContentRef.current = null;
     windowRef.current = null;
     sourceReturnRef.current = null;
     // LOG-12: rotate both ids (previously only the filter id was cleared,
@@ -2792,6 +2857,7 @@ export function useTextSearchFilter({
   );
 
   const activeHit = useMemo<ActiveSearchHitTarget | null>(() => {
+    if (findContentStale) return null;
     const hit = searchHits[activeHitIdx];
     if (!hit || hit.kind !== 'text_byte_range' || hit.line_hint == null) return null;
     let occurrenceIndex = 0;
@@ -2807,7 +2873,7 @@ export function useTextSearchFilter({
       endByte: hit.end_byte,
       occurrenceIndex,
     };
-  }, [searchHits, activeHitIdx]);
+  }, [searchHits, activeHitIdx, findContentStale]);
 
   const activeHitLine = activeHit?.lineNumber;
 
@@ -2839,9 +2905,10 @@ export function useTextSearchFilter({
   const exportFilterSnapshot = useMemo(() => Symbol(), [
     searchMode, searchQuery, excludeQuery, caseSensitive, useRegex, includeMode,
     includeChips, excludeChips, selectedLevels, includeStackTraces, trace, windowRef.current,
-    filterSummary?.matched_lines, filterSummary?.scanned_lines, filterSummary?.scanning, filterUpdating,
+    filterSummary?.matched_lines, filterSummary?.scanned_lines, filterSummary?.scanning, filterUpdating, docId, drawerCacheEpoch, fileSize,
   ]);
   const resultsStale = Boolean(
+    (searchMode === 'find' && findContentStale) ||
     (searchMode === 'filter' && (!filterReadyRef.current || filterUpdating)) ||
     committedSearch &&
       (committedSearch.mode !== searchMode ||

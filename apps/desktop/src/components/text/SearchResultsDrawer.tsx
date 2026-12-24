@@ -16,6 +16,7 @@ interface SearchResultsDrawerProps {
   open: boolean;
   docId: number;
   sourceTitle?: string;
+  sourceUri?: string;
   logEvidence?: boolean;
   cacheResetKey: string;
   groupedHits: GroupedSearchHitRow[];
@@ -84,6 +85,7 @@ export function SearchResultsDrawer({
   open,
   docId,
   sourceTitle,
+  sourceUri,
   logEvidence = true,
   cacheResetKey,
   groupedHits,
@@ -117,7 +119,7 @@ export function SearchResultsDrawer({
   const [selected, setSelected] = useState<Set<number>>(() => new Set());
   const [copying, setCopying] = useState(false);
   const [copyStatus, setCopyStatus] = useState<string | null>(null);
-  const scope = JSON.stringify([open, docId, cacheResetKey, query, caseSensitive, useRegex, logEvidence]);
+  const scope = JSON.stringify([open, docId, cacheResetKey, sourceUri, stale, query, caseSensitive, useRegex, logEvidence]);
   const scopeRef = useRef(scope);
   scopeRef.current = scope;
   const staleRef = useRef(stale);
@@ -147,7 +149,7 @@ export function SearchResultsDrawer({
         return;
       }
       if (!navigator.clipboard) throw new Error();
-      await navigator.clipboard.writeText((sourceTitle ? sourceTitle + '\n' : '') + response.content);
+      await navigator.clipboard.writeText((sourceUri || sourceTitle ? (sourceUri ?? sourceTitle) + '\n' : '') + response.content);
       if (current()) setCopyStatus(t('text_viewer.inspector_copied'));
     } catch {
       if (current()) setCopyStatus(t('text_viewer.inspector_copy_failed'));
@@ -286,7 +288,7 @@ export function SearchResultsDrawer({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (groupedHits.length === 0) {
+    if (stale || groupedHits.length === 0) {
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
@@ -482,7 +484,7 @@ export function SearchResultsDrawer({
             <div style={{ transform: `translateY(${startIdx * ROW_HEIGHT_PX}px)` }}>
               {visibleSlice.map((row, offset) => {
                 const absoluteIdx = startIdx + offset;
-                const slice = cacheRef.current.get(cacheKey(row));
+                const slice = stale ? undefined : cacheRef.current.get(cacheKey(row));
                 const isSelected =
                   absoluteIdx === cursorIdx || row.lineNumber === activeLineNumber;
                 const snippet = slice ? snippetSegments(slice, query, caseSensitive, useRegex, logEvidence) : null;
@@ -511,6 +513,7 @@ export function SearchResultsDrawer({
                     <button
                     type="button"
                     data-testid={`search-result-row-${row.lineNumber}`}
+                    disabled={stale}
                     style={{ height: `${ROW_HEIGHT_PX}px` }}
                     onClick={() => {
                       setCursorIdx(absoluteIdx);

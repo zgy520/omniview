@@ -1,4 +1,4 @@
-import { OPEN_LOG_END_KEY, logWindowLabel, formatWindowTimestamp } from './text/utils/logTime';
+import { OPEN_LOG_END_KEY, logWindowLabel, formatWindowTimestamp, formatClockTimestamp, isClockRecentRange } from './text/utils/logTime';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { decodeTextIndexCompleted, decodeTextSearchCompleted } from '../services/textClient';
@@ -151,6 +151,7 @@ export function TextViewer({
   const hostMode = useViewerHostMode();
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const initializedRef = useRef<boolean>(false);
+  const pendingRestoredSearchRef = useRef<{ docId: number; params: RestoreSearchStateParams; anchorLine?: number } | null>(null);
   const viewportSeqRef = useRef<number>(0);
   const viewportCoalescerRef = useRef<LatestTaskCoalescer | null>(null);
   if (!viewportCoalescerRef.current) {
@@ -161,6 +162,7 @@ export function TextViewer({
   const sourceWindowCacheRef = useRef<WindowCache | null>(null);
   if (!sourceWindowCacheRef.current) sourceWindowCacheRef.current = new WindowCache();
   const sourceWindowEpochRef = useRef<string>('');
+  const sourceContentIdentityRef = useRef('');
   const bookmarkProjectionRef = useRef('');
   const lastViewportStartRef = useRef<number>(0);
   const visibleRowsRef = useRef<number>(DEFAULT_VISIBLE_ROWS);
@@ -448,6 +450,7 @@ export function TextViewer({
   // refetches when the requested rows are not actually cached.
   sourceWindowEpochRef.current =
     `${tab.doc_id}|${info?.encoding ?? ''}|${searchFilter.drawerCacheEpoch}`;
+  sourceContentIdentityRef.current = JSON.stringify([sourceWindowEpochRef.current, info?.file_size]);
   bookmarkProjectionRef.current = JSON.stringify([info?.encoding, searchFilter.drawerCacheEpoch, info?.file_size, richViews.markdownRevision]);
 
   // External reload may shrink the file: clamp restored line coordinates
@@ -553,6 +556,7 @@ export function TextViewer({
     totalLines,
     visibleRows,
     isFilterActive: searchFilter.isFilterActive,
+    newestFirst: Boolean(searchFilter.logWindow && searchFilter.isFilterActive),
     filterSummary: searchFilter.filterSummary,
     needsScrollSyncRef,
     setViewMode,
@@ -566,7 +570,7 @@ export function TextViewer({
   const [bookmarkReturnVisible, setBookmarkReturnVisible] = useState<boolean>(false);
 
   function toggleTail() {
-    if (!tail.tailEnabled && (searchFilter.logWindow || searchFilter.trace)) {
+    if (!tail.tailEnabled && searchFilter.trace && !searchFilter.logWindow) {
       roundTripRef.current = null;
       setBookmarkReturnVisible(false);
       searchFilter.closeSearchBarAndReset();
@@ -588,10 +592,52 @@ export function TextViewer({
     inspectedLine: TextLineSlice | null;
     timeRange: { startMs: number; endMs: number } | null;
   } | null>(null);
-  useEffect(() => {
-    roundTripRef.current = null;
-    setBookmarkReturnVisible(false);
-  }, [tab.doc_id]);
+  const roundTripContentRef = useRef({ docId: tab.doc_id, epoch: searchFilter.drawerCacheEpoch, size: info?.file_size });
+  useLayoutEffect(() => {
+    const previous = roundTripContentRef.current;
+    roundTripContentRef.current = { docId: tab.doc_id, epoch: searchFilter.drawerCacheEpoch, size: info?.file_size };
+    const saved = roundTripRef.current;
+    if (previous.docId !== tab.doc_id) {
+      roundTripRef.current = null;
+      setBookmarkReturnVisible(false);
+      return;
+    }
+    if (!saved || (previous.epoch === searchFilter.drawerCacheEpoch && previous.size === info?.file_size)) return;
+    // A live recent window still owns the original query. On a source
+    // revision discard materialized text and inspector selection, not the
+    // user's filter intent. A replacement invalidates the saved coordinate;
+    // an append preserves physical line positions (including the former EOF).
+    if (saved.kind === 'bookmark' && previous.epoch !== searchFilter.drawerCacheEpoch) {
+      roundTripRef.current = null;
+      setBookmarkReturnVisible(false);
+      return;
+    }
+    roundTripRef.current = {
+      ...saved,
+      anchorLine: previous.epoch === searchFilter.drawerCacheEpoch ? saved.anchorLine : 0,
+      inspectedLine: null,
+      snapshot: { ...saved.snapshot, expandedContexts: {}, focusedLine: null },
+    };
+  }, [tab.doc_id, searchFilter.drawerCacheEpoch, info?.file_size]);
+  // The last physical row can change even on append (unterminated line).
+  // Never allow cached inspector fields, context menu or expanded source
+  // text to be copied/reused after the underlying bytes change.
+  const previousInspectionDocRef = useRef<{ docId: number; size: number | undefined }>({docId: tab.doc_id, size: undefined});
+  useLayoutEffect(() => {
+    const previous = previousInspectionDocRef.current;
+    previousInspectionDocRef.current = {docId: tab.doc_id, size: info?.file_size};
+    // Initial/replacement document setup explicitly restores its own focus.
+    if (previous.docId !== tab.doc_id || previous.size === undefined) return;
+    setInspectedLine(null);
+    setFocusedLine(null);
+    setContextMenu(null);
+    setExpandedLines({});
+  }, [tab.doc_id, searchFilter.drawerCacheEpoch, info?.file_size]);
+
+  useLayoutEffect(() => {
+    // Replace the old physical viewport before exposing the new file.
+    setSourceViewport(sourceViewport([]));
+  }, [searchFilter.drawerCacheEpoch]);
 
   function captureRoundTrip(kind: 'trace' | 'window' | 'bookmark') {
     // A trace / window trip supersedes any pending bookmark return.
@@ -651,7 +697,8 @@ export function TextViewer({
       }
       // Switching between windows keeps the initial pre-window snapshot.
       if (!searchFilter.logWindow) captureRoundTrip('window');
-      if (tail.tailEnabled) tail.handleToggleTail();
+      // A recent window is a query, not a replacement for the live-follow mode.
+      // Keep the prior paused/following state; the new window opens newest first.
       if (restoreBase) {
         if (restoreBase.params.timeRange) timeline.setSelectedTimeRange(restoreBase.params.timeRange);
         else timeline.clearTimelineSelection();
@@ -832,6 +879,7 @@ export function TextViewer({
     isFilterActive: searchFilter.isFilterActive,
     filteredViewportStart: searchFilter.filteredViewportStart,
     tailEnabled: tail.tailEnabled,
+    newestFirst: searchFilter.isFilterActive && Boolean(searchFilter.logWindow),
     wrap,
     viewportHeight,
     firstRenderedLineNumber,
@@ -848,6 +896,7 @@ export function TextViewer({
     isFilterActive: searchFilter.isFilterActive,
     filteredViewportStart: searchFilter.filteredViewportStart,
     tailEnabled: tail.tailEnabled,
+    newestFirst: searchFilter.isFilterActive && Boolean(searchFilter.logWindow),
     wrap,
     viewportHeight,
     firstRenderedLineNumber,
@@ -909,6 +958,7 @@ export function TextViewer({
       const rowsToFetch = fetchRows;
       const cache = sourceWindowCacheRef.current!;
       const epoch = sourceWindowEpochRef.current;
+      const sourceContent = sourceContentIdentityRef.current;
       const scrollingUp = line < lastViewportStartRef.current;
       lastViewportStartRef.current = line;
       if (col === 0) {
@@ -924,7 +974,7 @@ export function TextViewer({
               const resp = await engineClient.textReadViewport(
                 docId, next, windowFetchRows(rowsToFetch), 0, MAX_COLS,
               );
-              if (sourceWindowEpochRef.current === epoch && !resp.locating && !resp.approximate) {
+              if (sourceContentIdentityRef.current === sourceContent && !resp.locating && !resp.approximate) {
                 cache.extend(epoch, next, resp.lines, resp.total_lines, info?.file_size);
               }
             });
@@ -938,7 +988,7 @@ export function TextViewer({
       const windowStart =
         col === 0 && scrollingUp && line < totalLines ? Math.max(0, line - (windowRows - rowsToFetch)) : line;
       return viewportCoalescerRef.current!.schedule(async (seq) => {
-        if (sourceWindowEpochRef.current !== epoch) return;
+        if (sourceContentIdentityRef.current !== sourceContent) return;
         const ready = col === 0 && cache.slice(epoch, line, rowsToFetch, totalLines, info?.file_size);
         if (ready) {
           setSourceViewport(sourceViewport(ready));
@@ -951,7 +1001,7 @@ export function TextViewer({
           col,
           MAX_COLS,
         );
-        if (seq !== viewportSeqRef.current || sourceWindowEpochRef.current !== epoch) return;
+        if (seq !== viewportSeqRef.current || sourceContentIdentityRef.current !== sourceContent) return;
         const viewport = sourceViewport(resp.lines.slice(line - windowStart, line - windowStart + rowsToFetch), resp);
         if (col === 0 && viewport.preview === null) {
           cache.store({
@@ -1050,8 +1100,9 @@ export function TextViewer({
         maxVirtualPx: MAX_VIRTUAL_PX,
         lastRowAtTop: contextOpen,
       });
-      const targetMax = targetMetrics.maxStartLine;
-      const targetMaxScroll = targetMetrics.maxScrollTop;
+      const newestFirst = searchFilter.isFilterActive && Boolean(searchFilter.logWindow);
+      const targetMax = newestFirst ? 0 : targetMetrics.maxStartLine;
+      const targetMaxScroll = newestFirst ? 0 : targetMetrics.maxScrollTop;
       setWrapSubline(null);
       if (searchFilter.isFilterActive) {
         searchFilter.setFilterStartIndex(targetMax);
@@ -1063,7 +1114,7 @@ export function TextViewer({
         applyProgramScrollTop(el, targetMax > 0 ? targetMaxScroll : 0);
       }
     },
-    [recordView, csv.setStart, searchFilter.isFilterActive, searchFilter.setFilterStartIndex, lineHeight, viewportHeight, wrap, contextOpen, applyProgramScrollTop],
+    [recordView, csv.setStart, searchFilter.isFilterActive, searchFilter.logWindow, searchFilter.setFilterStartIndex, lineHeight, viewportHeight, wrap, contextOpen, applyProgramScrollTop],
   );
 
   searchActionsRef.current = {
@@ -1433,7 +1484,7 @@ export function TextViewer({
         });
       }
 
-      searchFilter.retriggerRestoredSearch(restoredSearch);
+      pendingRestoredSearchRef.current = {docId: tab.doc_id, params: restoredSearch};
     }
 
     async function initDoc() {
@@ -1454,6 +1505,15 @@ export function TextViewer({
       viewportCoalescerRef.current?.cancel();
     };
   }, [tab.doc_id]);
+
+  // Start restored searches only after the initial document size/version
+  // has committed, not against the previous (or empty) source identity.
+  useEffect(() => {
+    const saved = pendingRestoredSearchRef.current;
+    if (!saved || saved.docId !== tab.doc_id || !info || !initializedRef.current) return;
+    pendingRestoredSearchRef.current = null;
+    searchFilter.retriggerRestoredSearch(saved.params, saved.anchorLine);
+  }, [tab.doc_id, info, searchFilter.retriggerRestoredSearch]);
 
   const loadBookmarks = bookmarkSuite.loadBookmarks;
 
@@ -1796,7 +1856,7 @@ export function TextViewer({
           viewportHeightPx: ws.viewportHeight,
         });
         if (step.rowDelta === 0) {
-          if (deltaLines < 0 && ws.tailEnabled) tail.setTailPaused(true);
+          if (ws.tailEnabled && (ws.newestFirst ? deltaLines > 0 : deltaLines < 0)) tail.setTailPaused(true);
           progress.accept();
           setWrapSubline({ row: ws.activeStartRow, offsetPx: step.offsetPx });
           return;
@@ -1813,7 +1873,7 @@ export function TextViewer({
         ? ws.maxStartLine
         : (ws.wrap && !recordView ? Math.max(0, ws.activeRowCount - 1) : 0);
       const nextRow = Math.max(0, Math.min(maxStartRow, ws.activeStartRow + deltaLines));
-      if (deltaLines < 0 && ws.tailEnabled) {
+      if (ws.tailEnabled && (ws.newestFirst ? deltaLines > 0 : deltaLines < 0)) {
         tail.setTailPaused(true);
       }
       if (nextRow === ws.activeStartRow) {
@@ -1968,6 +2028,7 @@ export function TextViewer({
     searchFilter.filterStartIndex,
     viewMode,
     searchFilter.isFilterActive,
+    searchFilter.filterUpdating,
     info?.file_size,
     isIndexingComplete,
     searchFilter.drawerCacheEpoch,
@@ -2316,7 +2377,10 @@ export function TextViewer({
     lastScrollTopRef.current = scrollTop;
     const nextRow = mapScrollTopToRow(scrollTop, maxScrollTop, maxStartLine);
     if (nextRow !== activeStartRow) progress.accept();
-    if (tail.tailEnabled && (scrollTop < prevTop || nextRow + 1 < maxStartLine)) {
+    const newestFirst = searchFilter.isFilterActive && Boolean(searchFilter.logWindow);
+    if (tail.tailEnabled && (newestFirst
+      ? scrollTop > prevTop || nextRow > 0
+      : scrollTop < prevTop || nextRow + 1 < maxStartLine)) {
       tail.setTailPaused(true);
     }
     if (recordView) {
@@ -2441,12 +2505,13 @@ export function TextViewer({
   const handleLoadMoreLine = useCallback(
     async (line: TextLineSlice) => {
       const docId = tab.doc_id;
+      const content = sourceContentIdentityRef.current;
       const existing = expandedLinesRef.current[line.line_number];
       const baseText = existing ? existing.text : line.text;
       const colStart = existing ? existing.nextColStart : Array.from(baseText).length;
       try {
         const chunks = await engineClient.textReadLines(docId, [line.line_number], colStart, MAX_COLS);
-        if (activeDocIdRef.current !== docId) return;
+        if (activeDocIdRef.current !== docId || sourceContentIdentityRef.current !== content) return;
         const nextChunk = chunks.find((c) => c.line_number === line.line_number);
         if (!nextChunk) return;
         const combinedText = baseText + nextChunk.text;
@@ -2481,6 +2546,17 @@ export function TextViewer({
     }
     if (activeDocIdRef.current !== docId || encodingRevision.current !== revision) return;
     progress.accept(action);
+    // Byte anchors are encoding-specific. An explicit encoding change should
+    // automatically repeat the current Find against the committed new version
+    // instead of keeping old byte anchors or leaving the result stale.
+    const latest = latestStateRef.current;
+    if (latest.searchOpen && latest.searchMode === 'find') {
+      pendingRestoredSearchRef.current = {
+        docId,
+        params: { ...latest, timeRange: latest.selectedTimeRange },
+        anchorLine: latest.focusedLineNumber ?? latest.startLine,
+      };
+    }
     setInfo(updated);
     setExpandedLines({});
     searchFilter.setDrawerCacheEpoch((e) => e + 1);
@@ -3124,10 +3200,15 @@ export function TextViewer({
           <span>{t(searchFilter.logWindow.scope === 'file' ? 'text_viewer.recent_scope_file' : 'text_viewer.recent_scope_current')} · {t('text_viewer.reverse_hint')}</span>
           {!searchFilter.resultsStale && searchFilter.filterSummary?.resolved_recent_range && (
             <span className="min-w-0 break-words" data-testid="log-window-relative-range">
-              {t('text_viewer.recent_interval', {
-                start: formatWindowTimestamp(searchFilter.filterSummary.resolved_recent_range[0]),
-                end: formatWindowTimestamp(searchFilter.filterSummary.resolved_recent_range[1]),
-              })}
+              {isClockRecentRange(searchFilter.filterSummary.resolved_recent_range, searchFilter.filterSummary.partial)
+                ? t('text_viewer.recent_clock_uncertain', {
+                    start: formatClockTimestamp(searchFilter.filterSummary.resolved_recent_range[0]),
+                    end: formatClockTimestamp(searchFilter.filterSummary.resolved_recent_range[1]),
+                  })
+                : t('text_viewer.recent_interval', {
+                    start: formatWindowTimestamp(searchFilter.filterSummary.resolved_recent_range[0], true),
+                    end: formatWindowTimestamp(searchFilter.filterSummary.resolved_recent_range[1], true),
+                  })}
             </span>
           )}
           {!searchFilter.resultsStale && (searchFilter.logWindow.durationMs || searchFilter.logWindow.minutes) &&
@@ -3659,6 +3740,7 @@ export function TextViewer({
                 docId={tab.doc_id}
                 line={inspectorRow}
                 sourceTitle={tab.metadata.title}
+                sourceUri={tab.uri}
                 onClose={() => setInspectedLine(null)}
                 onTrace={(selection) => {
                   pendingLogEnd.current = null;
@@ -3700,8 +3782,9 @@ export function TextViewer({
         open={searchFilter.resultsDrawerOpen && searchFilter.searchMode === 'find'}
         docId={tab.doc_id}
         sourceTitle={tab.metadata.title}
+        sourceUri={tab.uri}
         logEvidence={adaptiveCaps.isLogProfile}
-        cacheResetKey={String(searchFilter.drawerCacheEpoch)}
+        cacheResetKey={`${searchFilter.drawerCacheEpoch}:${info?.file_size ?? 0}`}
         groupedHits={searchFilter.groupedSearchHits}
         totalRawHits={searchFilter.searchHits.length}
         hitsTruncated={

@@ -456,13 +456,13 @@ describe('layout guard: viewers keep over-long real-world content inside the win
   it('streaming large JSON tree with long keys, previews and selected path', async () => {
     mockTextDocument(['{'], { fileSize: 64 * 1024 * 1024 });
     const recordsPreview = `[{"id":"${LONG_ID}","text":"${'r'.repeat(2400)}`.slice(0, 2000);
-    vi.spyOn(engineClient, 'textJsonInspectChildren').mockResolvedValue({
+    const inspect = vi.spyOn(engineClient, 'textJsonInspectChildren').mockResolvedValue({
       container_kind: 'object',
       start_byte: 0,
       end_byte: 64 * 1024 * 1024,
       offset: 0,
       is_jsonl: false,
-      has_more: false,
+      has_more: true,
       error: null,
       children: [
         {
@@ -513,6 +513,24 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     expect(screen.getByTestId('lazy-json-size-$.cut_string')).toHaveTextContent('391 KB');
     expect(screen.getByTestId('inline-limit-control')).toBeInTheDocument();
     assertNoLayoutViolations();
+
+    // A sparse page keeps the long key/value readable and previous-page
+    // navigation visible without widening the surrounding viewer.
+    inspect.mockResolvedValueOnce({
+      container_kind: 'object', start_byte: 0, end_byte: 64 * 1024 * 1024,
+      offset: 3, is_jsonl: false, has_more: false, error: null,
+      children: [{
+        key: `${LONG_KEY}_later`, index: 3, kind: 'string',
+        start_byte: 9_400_010, end_byte: 9_401_000, preview: LONG_VALUE,
+        preview_truncated: false,
+      }],
+    });
+    fireEvent.click(screen.getByTestId('lazy-load-more-$'));
+    expect(await screen.findByTestId(`lazy-json-node-$.${LONG_KEY}_later`)).toBeInTheDocument();
+    expect(screen.getByTestId('lazy-load-previous-$')).toBeInTheDocument();
+    assertNoLayoutViolations();
+    fireEvent.click(screen.getByTestId('lazy-load-previous-$'));
+    expect(await screen.findByTestId(`lazy-json-node-$.${LONG_KEY}`)).toBeInTheDocument();
   });
 
   it('keeps long content within both segmented readers', async () => {

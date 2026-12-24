@@ -203,6 +203,77 @@ describe('LOG-15 feedback honesty', () => {
     vi.useRealTimers();
   });
 
+  it.each(['appended', 'truncated', 'rotated'] as const)('invalidates visible find evidence on Tail %s, including a pending copy', async (kind) => {
+    let settlePoll!: (value: Record<string, unknown>) => void;
+    const pending = new Promise<Record<string, unknown>>(resolve => { settlePoll = resolve; });
+    const { searchSpy, pollSpy } = await renderLog({ pollImpl: () => new Promise(() => {}) });
+    pollSpy.mockImplementationOnce(() => pending as never);
+    const read = vi.spyOn(engineClient, 'textReadLines').mockResolvedValue([slice(0)]);
+    const input = await openFind();
+    fireEvent.change(input, { target: { value: 'ERROR' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(screen.getByTestId('search-results-count-trigger')).toHaveTextContent('1 / 100'));
+    fireEvent.click(screen.getByTestId('search-results-drawer-toggle'));
+    const result = await screen.findByTestId('search-result-row-0');
+    await waitFor(() => expect(result.querySelector('mark')).toHaveTextContent('ERROR'));
+    fireEvent.click(screen.getByTestId('search-evidence-select-0'));
+    let settleCopy!: (value: { content: string; line_count: number; truncated: boolean; redacted_count: number }) => void;
+    const copyResponse = new Promise<{ content: string; line_count: number; truncated: boolean; redacted_count: number }>(resolve => { settleCopy = resolve; });
+    const copy = vi.spyOn(engineClient, 'textBuildExcerpt').mockReturnValue(copyResponse);
+    const descriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    const write = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: write } });
+    try {
+      fireEvent.click(screen.getByTestId('search-copy-evidence'));
+      expect(copy).toHaveBeenCalledTimes(1);
+      fireEvent.click(screen.getByTestId('tail-toggle-btn'));
+      await waitFor(() => expect(pollSpy).toHaveBeenCalled());
+      // Rotation may preserve the exact size; an ordinary append must not
+      // make the previous find count (or evidence line offsets) current.
+      await act(async () => settlePoll({
+        kind, total_lines: kind === 'appended' ? TOTAL + 1 : TOTAL,
+        added_lines: 1, file_size: kind === 'appended' ? 64_064 : kind === 'truncated' ? 32_000 : 64_000,
+        filtered_total_lines: null, indexing_complete: true,
+      }));
+      expect(screen.getByTestId('drawer-stale-badge')).toBeInTheDocument();
+      expect(result).toBeDisabled();
+      expect(result.querySelector('mark')).toBeNull();
+      expect(searchSpy).toHaveBeenCalledTimes(1);
+      const reads = read.mock.calls.length;
+      await act(async () => settleCopy({ content: 'replaced bytes', line_count: 1, truncated: false, redacted_count: 0 }));
+      expect(write).not.toHaveBeenCalled();
+      expect(read).toHaveBeenCalledTimes(reads);
+      fireEvent.click(screen.getByTestId('tail-toggle-btn'));
+      fireEvent.keyDown(input, { key: 'Enter' });
+      await waitFor(() => expect(searchSpy).toHaveBeenCalledTimes(2));
+      expect(screen.queryByTestId('drawer-stale-badge')).not.toBeInTheDocument();
+      expect(screen.getByTestId('search-result-row-0')).not.toBeDisabled();
+    } finally {
+      if (descriptor) Object.defineProperty(navigator, 'clipboard', descriptor);
+      else Reflect.deleteProperty(navigator, 'clipboard');
+    }
+  });
+
+  it('closes an old inspector after same-size rotation while Tail is following', async () => {
+    let settle!: (value: Record<string, unknown>) => void;
+    const pending = new Promise<Record<string, unknown>>(resolve => { settle = resolve; });
+    const { pollSpy } = await renderLog({ pollImpl: () => new Promise(() => {}) });
+    pollSpy.mockImplementationOnce(() => pending as never);
+    fireEvent.contextMenu(screen.getByTestId('log-line-0'));
+    fireEvent.click(await screen.findByTestId('ctx-inspect-line'));
+    expect(await screen.findByTestId('log-inspector-drawer')).toBeInTheDocument();
+    expect(screen.getByTestId('inspector-copy-evidence')).not.toBeDisabled();
+    fireEvent.click(screen.getByTestId('tail-toggle-btn'));
+    await waitFor(() => expect(pollSpy).toHaveBeenCalled());
+    await act(async () => settle({
+      kind: 'rotated', total_lines: TOTAL, added_lines: TOTAL, file_size: 64_000,
+      filtered_total_lines: null, indexing_complete: true,
+    }));
+    expect(screen.queryByTestId('log-inspector-drawer')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('inspector-copy-evidence')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('tail-toggle-btn'));
+  });
+
   it('marks counts stale immediately when the query changes, until the new round lands', async () => {
     await renderLog();
     const input = await openFind();

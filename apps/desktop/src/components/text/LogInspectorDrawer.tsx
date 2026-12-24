@@ -15,6 +15,7 @@ interface LogInspectorDrawerProps {
   docId: number;
   line: TextLineSlice;
   sourceTitle?: string;
+  sourceUri?: string;
   onClose: () => void;
   onTrace?: (selection: TraceSelection) => void;
   onIncludeField: (token: string, structured: boolean) => void;
@@ -26,6 +27,7 @@ export function LogInspectorDrawer({
   docId,
   line,
   sourceTitle,
+  sourceUri,
   onClose,
   onTrace,
   onIncludeField,
@@ -165,7 +167,7 @@ export function LogInspectorDrawer({
           data-testid="inspector-copy-evidence"
           disabled={!actionable}
           className="ov-btn-ghost self-start text-start text-[11px] disabled:opacity-50"
-          onClick={() => void copyEvidence(`${sourceTitle ? sourceTitle + '\n' : ''}L${line.line_number + 1} | ${effectiveText}`)}
+          onClick={() => void copyEvidence(`${sourceUri || sourceTitle ? (sourceUri ?? sourceTitle) + '\n' : ''}L${line.line_number + 1} | ${effectiveText}`)}
         >
           {t('text_viewer.inspector_copy_line_number')}
         </button>

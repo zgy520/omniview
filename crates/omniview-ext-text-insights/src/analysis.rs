@@ -22,7 +22,7 @@ const SAMPLE_WINDOW_BYTES: usize = 4 * 1024;
 /// sub-windows breaks that alignment without reading more bytes.
 const SAMPLE_SUBWINDOWS: u64 = 4;
 const BOUNDARY_PROBE_BYTES: usize = 64 * 1024;
-const DAY_MS: i64 = 86_400_000;
+pub(crate) const DAY_MS: i64 = 86_400_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
@@ -369,7 +369,7 @@ fn extract_timestamp_core(line: &str) -> Option<(i64, bool, usize, usize)> {
             continue;
         }
         if let Some((time_ms, end)) = parse_time_at(bytes, i, false) {
-            return Some((time_ms, false, i, end));
+            return Some((time_ms.rem_euclid(DAY_MS), false, i, end));
         }
     }
 
@@ -391,6 +391,11 @@ pub fn extract_line_timestamp_ms(line: &str) -> Option<i64> {
     extract_timestamp_core(line).map(|(ts_ms, _, _, _)| ts_ms)
 }
 
+/// Keep the date-presence bit alongside the allocation-free millisecond clock.
+pub(crate) fn extract_timestamp_kind(line: &str) -> Option<(i64, bool)> {
+    extract_timestamp_core(line).map(|(ts_ms, has_date, _, _)| (ts_ms, has_date))
+}
+
 /// Parses a user `Ctrl+G` timestamp query, combining with `reference_day_ms` when time-only.
 pub fn parse_query_timestamp(query: &str, reference_day_ms: Option<i64>) -> Option<i64> {
     let trimmed = query.trim();
@@ -407,7 +412,7 @@ pub fn parse_query_timestamp(query: &str, reference_day_ms: Option<i64>) -> Opti
     if let Some((time_ms, _)) = parse_time_at(bytes, 0, true) {
         return Some(match reference_day_ms {
             Some(day_start) => day_start + time_ms,
-            None => time_ms,
+            None => time_ms.rem_euclid(DAY_MS),
         });
     }
     None
@@ -1385,23 +1390,17 @@ fn finalize_histogram(
         return empty_histogram(sampled, filtered);
     }
 
-    let ref_day_ms = samples
-        .iter()
-        .find(|s| s.has_date)
-        .map(|s| s.ts_ms.div_euclid(DAY_MS) * DAY_MS);
-
+    // Absolute dates and day-relative clocks inhabit different coordinate
+    // spaces. No calendar day may be inferred for an undated entry.
+    let first_kind = samples[0].has_date;
+    if samples.iter().any(|sample| sample.has_date != first_kind) {
+        let mut response = empty_histogram(sampled, filtered);
+        response.partial = true;
+        return response;
+    }
     let normalized: Vec<(u64, i64, LogLevel)> = samples
         .into_iter()
-        .map(|s| {
-            let ts = if s.has_date {
-                s.ts_ms
-            } else if let Some(day_ms) = ref_day_ms {
-                day_ms + s.ts_ms
-            } else {
-                s.ts_ms
-            };
-            (s.line_number, ts, s.level)
-        })
+        .map(|s| (s.line_number, s.ts_ms, s.level))
         .collect();
 
     let natural_min = normalized.iter().map(|s| s.1).min().unwrap_or(0);
@@ -1582,7 +1581,7 @@ pub fn compute_time_histogram_small_with_options(
     }
 
     let mut resp = finalize_histogram(samples, opts, total_lines, false);
-    resp.partial = cancel.is_cancelled() && pos < bytes.len();
+    resp.partial |= cancel.is_cancelled() && pos < bytes.len();
     resp
 }
 
@@ -1681,26 +1680,11 @@ pub fn compute_time_histogram_large_with_options(
             encoding,
         ));
     }
-    let ref_day_ms = probe_pts
-        .iter()
-        .find(|s| s.1)
-        .map(|s| s.0.div_euclid(DAY_MS) * DAY_MS);
-    let normalize_ts = |(ts, has_date): (i64, bool)| -> i64 {
-        if has_date {
-            ts
-        } else if let Some(day_ms) = ref_day_ms {
-            day_ms + ts
-        } else {
-            ts
-        }
-    };
-
-    // Head/tail probes only suggest a first range. They do not establish
-    // monotonicity or provide a mapping from byte offsets to physical lines.
+    // Probe timestamps only seed the range. Keep their kinds separate until
+    // the streaming pass verifies that a single coordinate space is present.
     let mut file_min_ms = i64::MAX;
     let mut file_max_ms = i64::MIN;
-    for pt in probe_pts {
-        let ts = normalize_ts(pt);
+    for (ts, _) in probe_pts {
         file_min_ms = file_min_ms.min(ts);
         file_max_ms = file_max_ms.max(ts);
     }
@@ -1728,6 +1712,8 @@ pub fn compute_time_histogram_large_with_options(
         let mut observed_min = i64::MAX;
         let mut observed_max = i64::MIN;
         let mut partial_scan = false;
+        let mut saw_clock = false;
+        let mut saw_date = false;
         let overlap_bytes = match opts.filter {
             Some(f) if f.is_literal_only() => {
                 let pat = f.max_literal_pattern_bytes();
@@ -1793,8 +1779,14 @@ pub fn compute_time_histogram_large_with_options(
             } else {
                 line_head.as_str()
             };
-            let ts =
-                extract_timestamp_core(line).map(|(ms, dated, _, _)| normalize_ts((ms, dated)));
+            let ts = extract_timestamp_kind(line).map(|(ms, dated)| {
+                saw_date |= dated;
+                saw_clock |= !dated;
+                ms
+            });
+            if saw_date && saw_clock {
+                return Ok(ControlFlow::Break(()));
+            }
             if let Some(t) = ts {
                 last_ts = Some(t);
             }
@@ -1869,6 +1861,11 @@ pub fn compute_time_histogram_large_with_options(
             )?;
         }
 
+        if saw_date && saw_clock {
+            let mut response = empty_histogram(false, filtered);
+            response.partial = true;
+            return Ok(response);
+        }
         if observed_min > observed_max {
             // Filter matched nothing timestamped: keep the timeline
             // boundary as zero buckets (same as the small path).
