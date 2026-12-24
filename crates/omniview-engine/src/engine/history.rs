@@ -129,6 +129,23 @@ impl OmniViewEngine {
         Ok(state)
     }
 
+    /// For a host whose saved device identity is unavailable: the user's history
+    /// settings cannot be read, and a missing setting would count as consent.
+    pub fn history_stop(&self) -> Result<(), AppError> {
+        for change in [
+            HistoryChange::SetRecording { enabled: false },
+            HistoryChange::SetRestore { enabled: false },
+        ] {
+            let state = self.history_get()?;
+            self.history_apply(HistoryApplyArgs {
+                expected_recent_epoch: state.recent_epoch,
+                expected_restore_epoch: state.restore_epoch,
+                change,
+            })?;
+        }
+        Ok(())
+    }
+
     pub fn workspace_save(&self, args: WorkspaceSaveArgs) -> Result<bool, AppError> {
         if !(1..=MAX_SAFE).contains(&args.seq) || !(1..=MAX_SAFE).contains(&args.restore_epoch) {
             return Err(AppError::internal("invalid_workspace_order"));

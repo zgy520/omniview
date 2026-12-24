@@ -16,6 +16,7 @@ pub struct WindowsDesktopHost {
     log_dir: PathBuf,
     bundled_resource_dir: Option<PathBuf>,
     device_id: String,
+    device_id_kept: bool,
     secure_store_path: PathBuf,
     secure_mem: Mutex<HashMap<String, String>>,
 }
@@ -66,15 +67,7 @@ impl WindowsDesktopHost {
             .cloned()
             .or_else(|| candidates.into_iter().next());
 
-        let device_file = data_dir.join("device.id");
-        let device_id = match fs::read_to_string(&device_file) {
-            Ok(id) if !id.trim().is_empty() => id.trim().to_string(),
-            _ => {
-                let id = new_device_id();
-                let _ = fs::write(&device_file, &id);
-                id
-            }
-        };
+        let (device_id, device_id_kept) = load_device_id(&data_dir.join("device.id"));
 
         let secure_store_path = data_dir.join("secure_store.dpapi");
         let legacy_plaintext_path = data_dir.join("secure_store.json");
@@ -88,10 +81,39 @@ impl WindowsDesktopHost {
             log_dir,
             bundled_resource_dir,
             device_id,
+            device_id_kept,
             secure_store_path,
             secure_mem: Mutex::new(initial_store),
         })
     }
+
+    /// False when this run uses a stand-in identity: the user's own settings,
+    /// including "do not record", are stored under an id that could not be read.
+    pub fn device_id_kept(&self) -> bool {
+        self.device_id_kept
+    }
+}
+
+/// The saved id, or a new one that was saved. An existing file that cannot be
+/// read is left alone; replacing it would orphan this device's settings for good.
+fn load_device_id(path: &std::path::Path) -> (String, bool) {
+    for attempt in 0..4 {
+        match fs::read_to_string(path) {
+            Ok(id) if !id.trim().is_empty() => return (id.trim().to_string(), true),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                // Backup and antivirus tools hold small files for a moment.
+                if attempt < 3 {
+                    std::thread::sleep(std::time::Duration::from_millis(40));
+                }
+            }
+            _ => {
+                let id = new_device_id();
+                let kept = fs::write(path, &id).is_ok();
+                return (id, kept);
+            }
+        }
+    }
+    (new_device_id(), false)
 }
 
 impl PlatformHost for WindowsDesktopHost {
@@ -326,6 +348,31 @@ mod tests {
     }
 
     #[test]
+    fn device_id_is_created_once_and_never_replaces_an_unreadable_one() {
+        let root = std::env::temp_dir().join(format!("omniview_device_id_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("device.id");
+
+        let (first, kept) = load_device_id(&path);
+        assert!(kept);
+        assert_eq!(load_device_id(&path), (first.clone(), true));
+        fs::write(&path, " \n").unwrap();
+        let (renewed, kept) = load_device_id(&path);
+        assert!(kept && renewed != first);
+
+        // Unreadable content stands in for a locked or denied file.
+        fs::write(&path, [0xff, 0xfe, 0x00]).unwrap();
+        let (stand_in, kept) = load_device_id(&path);
+        assert!(!kept && !stand_in.is_empty());
+        assert_eq!(fs::read(&path).unwrap(), [0xff, 0xfe, 0x00]);
+
+        // A new id that cannot be saved would differ on every start.
+        assert!(!load_device_id(&root.join("missing").join("device.id")).1);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn secure_store_set_does_not_mutate_memory_when_save_fails() {
         let root = std::env::temp_dir().join(format!(
             "omniview_secure_store_atomic_{}",
@@ -345,6 +392,7 @@ mod tests {
             log_dir: root.clone(),
             bundled_resource_dir: None,
             device_id: "dev-test".to_string(),
+            device_id_kept: true,
             secure_store_path: bad_store_path,
             secure_mem: Mutex::new(initial),
         };

@@ -311,8 +311,25 @@ fn opted_out_hash_cannot_delete_later_manual_open() {
         let rows = engine.doc_list_recent(10).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].local_uri, uri);
+        // The row that survives was created while recording was off, without a name.
+        assert_eq!(rows[0].display_name, "sample.mock");
         engine.doc_close(old.doc_id).unwrap();
         engine.doc_close(new.doc_id).unwrap();
+    });
+}
+
+#[test]
+fn history_stop_records_nothing_until_the_user_opts_in() {
+    sandbox(Arc::new(MockProvider), |engine, _, uri| {
+        engine.history_stop().unwrap();
+        let state = engine.history_get().unwrap();
+        assert!(!state.record_recent_files && !state.restore_session);
+        let doc = engine.doc_open(uri).unwrap();
+        assert!(engine.doc_list_recent(10).unwrap().is_empty());
+        engine.doc_close(doc.doc_id).unwrap();
+        change(engine, HistoryChange::SetRecording { enabled: true });
+        engine.doc_open(uri).unwrap();
+        assert_eq!(engine.doc_list_recent(10).unwrap().len(), 1);
     });
 }
 

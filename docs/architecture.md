@@ -790,6 +790,8 @@ pub struct AppError {
 
 `doc_clear_recent` 仍只清最近并推进最近代次。`prefs_get` 可读上述本机偏好，`prefs_set` 禁止直接写 `record_recent_files`、`restore_session`、`workspace_session`。清空与写入在同一引擎串行提交；文件读取、解析和哈希在锁外。地址绑定与内容身份分开，哈希分拆需核对打开归属和现存绑定，不得按 URI 补偿删除。该机制与 WS-06 阅读顺序无关，不新增迁移。
 
+**文件名随最近记录（EXP-64）**：`files.display_name` 只在该文件仍有 `device_file_bindings` 时保存，否则为空串。关闭记录、清空、单条移除、内容替换解绑及归并在同一事务内维持该规则，启动时清扫旧数据；书签与阅读进度不受影响。桌面壳无法读取已有 `device.id` 时使用临时标识，不覆盖原文件，并以 `history_stop()` 关闭本次运行的记录与恢复。
+
 <a id="workspace-model"></a>
 ### 3.3 桌面工作区与文档会话（ADR-008）
 

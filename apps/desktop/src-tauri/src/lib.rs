@@ -240,6 +240,7 @@ pub fn run() {
                     .map_err(|e| std::io::Error::other(e.to_string()))?,
             );
             boot_trace::mark("host");
+            let device_id_kept = host.device_id_kept();
             let sink = Arc::new(TauriEventSink::new(handle.clone()));
             // PDF parsing must run out-of-process. If the executable path
             // cannot be resolved we degrade to in-process parsing, but never
@@ -258,6 +259,12 @@ pub fn run() {
                     .map_err(|e| std::io::Error::other(e.to_string()))?,
             );
             boot_trace::mark("engine");
+            if !device_id_kept {
+                eprintln!("omniview: device_id_unavailable; history is off for this run");
+                engine
+                    .history_stop()
+                    .map_err(|e| std::io::Error::other(e.to_string()))?;
+            }
             let initial_hotkey = engine
                 .prefs_get(SNAPSHOT_HOTKEY_PREF_KEY)
                 .ok()

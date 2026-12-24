@@ -92,6 +92,7 @@ impl StorageRepo {
         // Bounded best-effort cleanup of orphan identity rows; failure must not
         // prevent opening the database.
         let _ = repo.cleanup_orphan_identities(now_epoch_secs());
+        let _ = forget_unlisted_names(&repo.lock_writer(), None);
         Ok(repo)
     }
 
@@ -159,6 +160,7 @@ impl StorageRepo {
         let tx = conn.transaction().map_err(db_err)?;
 
         let record = allow_binding && history_enabled(&tx, device_id, "record_recent_files")?;
+        let display_name = if record { display_name } else { "" };
         struct BoundFileRow {
             id: String,
             fast_fingerprint: Option<String>,
@@ -210,6 +212,7 @@ impl StorageRepo {
                         params![device_id, uri.as_str()],
                     )
                     .map_err(db_err)?;
+                    forget_unlisted_names(&tx, Some(&bound.id))?;
                     None
                 }
             }
@@ -489,7 +492,9 @@ impl StorageRepo {
                         params![device_id, file_id, uri.as_str()],
                     )
                     .map_err(db_err)?;
+                    forget_unlisted_names(&tx, Some(file_id))?;
                 }
+                let display_name = if can_move { display_name } else { "" };
 
                 let existing_owner: Option<String> = tx
                     .query_row(
@@ -764,23 +769,25 @@ impl StorageRepo {
     }
 
     pub fn remove_recent_file(&self, device_id: &str, uri: &str) -> Result<(), AppError> {
-        let conn = self.lock_writer();
-        conn.execute(
+        self.forget_recent(
             "DELETE FROM device_file_bindings WHERE device_id = ?1 AND local_uri = ?2;",
             params![device_id, uri],
         )
-        .map_err(db_err)?;
-        Ok(())
     }
 
     pub fn clear_recent_files(&self, device_id: &str) -> Result<(), AppError> {
-        let conn = self.lock_writer();
-        conn.execute(
+        self.forget_recent(
             "DELETE FROM device_file_bindings WHERE device_id = ?1;",
             params![device_id],
         )
-        .map_err(db_err)?;
-        Ok(())
+    }
+
+    fn forget_recent(&self, delete: &str, args: &[&dyn rusqlite::ToSql]) -> Result<(), AppError> {
+        let mut conn = self.lock_writer();
+        let tx = conn.transaction().map_err(db_err)?;
+        tx.execute(delete, args).map_err(db_err)?;
+        forget_unlisted_names(&tx, None)?;
+        tx.commit().map_err(db_err)
     }
 
     pub fn list_bookmarks(&self, file_id: &str) -> Result<Vec<BookmarkRecord>, AppError> {
@@ -1130,6 +1137,19 @@ fn bind_recent(
     Ok(())
 }
 
+/// A file name is private history: it stays only while the recent list shows the
+/// file. Bookmarks and reading positions do not need it. `None` checks every file.
+fn forget_unlisted_names(conn: &Connection, file_id: Option<&str>) -> Result<(), AppError> {
+    conn.execute(
+        "UPDATE files SET display_name = ''
+         WHERE display_name <> '' AND (?1 IS NULL OR id = ?1)
+           AND id NOT IN (SELECT file_id FROM device_file_bindings);",
+        params![file_id],
+    )
+    .map_err(db_err)?;
+    Ok(())
+}
+
 fn history_enabled(conn: &Connection, device_id: &str, key: &str) -> Result<bool, AppError> {
     Ok(match read_preference(conn, key, device_id)? {
         None => true,
@@ -1285,6 +1305,7 @@ impl StoragePort for StorageRepo {
                 [device_id],
             )
             .map_err(db_err)?;
+            forget_unlisted_names(&tx, None)?;
         }
         if matches!(
             change,
@@ -1647,6 +1668,18 @@ fn apply_full_hash_in_tx(
                 params![owner_id, file_id],
             )
             .map_err(db_err)?;
+            // The surviving row is listed under the address it just took over.
+            tx.execute(
+                "UPDATE files SET display_name = (SELECT display_name FROM files WHERE id = ?2)
+                 WHERE id = ?1 AND EXISTS (
+                     SELECT 1 FROM device_file_bindings kept
+                     JOIN device_file_bindings moved
+                       ON moved.device_id = kept.device_id AND moved.local_uri = kept.local_uri
+                     WHERE kept.file_id = ?1 AND moved.file_id = ?2
+                 );",
+                params![owner_id, file_id],
+            )
+            .map_err(db_err)?;
             tx.execute(
                 "DELETE FROM device_file_bindings WHERE file_id = ?1;",
                 params![file_id],
@@ -1681,7 +1714,7 @@ fn apply_full_hash_in_tx(
             tx.execute(
                 "UPDATE files
                  SET canonical_key = NULL, deleted_at_hlc = ?2, hlc_ts = ?2, updated_at = ?3,
-                     merged_into_file_id = ?4
+                     merged_into_file_id = ?4, display_name = ''
                  WHERE id = ?1;",
                 params![file_id, hlc_ts, now, owner_id],
             )
@@ -2154,6 +2187,104 @@ mod tests {
 
         drop(repo);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// EXP-64: a file name is kept only while the file is in the recent list.
+    #[test]
+    fn names_are_stored_only_for_files_in_the_recent_list() {
+        let root = std::env::temp_dir().join(format!("ov-names-{}", Uuid::new_v4()));
+        let path = root.join("names.db");
+        let repo = StorageRepo::open(&path).unwrap();
+        let device = "dev-win";
+        let hlc = "0000000000000100-00000-dev-win";
+        let open = |repo: &StorageRepo, name: &str, fp: &str, hash: Option<&str>| {
+            let uri = ResourceUri::parse(&format!("file:///D:/{name}")).unwrap();
+            repo.upsert_opened_file(device, &uri, fp, hash, Some(9), "log", name, hlc)
+                .unwrap()
+                .file_id
+        };
+        let settle = |repo: &StorageRepo, name: &str, id: &str, fp: &str, hash: &str| {
+            let uri = ResourceUri::parse(&format!("file:///D:/{name}")).unwrap();
+            repo.reconcile_opened_file_hash(device, &uri, id, fp, Some(9), "log", name, hash, hlc)
+                .unwrap()
+                .0
+        };
+        let stored = |repo: &StorageRepo| -> Vec<String> {
+            let conn = repo.lock_reader();
+            let mut stmt = conn
+                .prepare("SELECT display_name FROM files WHERE display_name <> '' ORDER BY 1;")
+                .unwrap();
+            let names = stmt.query_map([], |row| row.get(0)).unwrap();
+            names.map(Result::unwrap).collect()
+        };
+        let recording = |repo: &StorageRepo, enabled| {
+            repo.apply_history_change(device, HistoryChange::SetRecording { enabled }, hlc)
+                .unwrap();
+        };
+
+        // Replaced content leaves the list, and its name goes with it.
+        let first = open(&repo, "a.log", "fp-a", Some("hash-a"));
+        repo.upsert_bookmark(
+            &first,
+            device,
+            None,
+            "Keep",
+            &AnchorCoordinate::TextByteRange {
+                start_byte: 0,
+                end_byte: 1,
+                line_hint: Some(1),
+            },
+            hlc,
+        )
+        .unwrap();
+        open(&repo, "a.log", "fp-a2", Some("hash-a2"));
+        open(&repo, "b.log", "fp-b", Some("hash-b"));
+        assert_eq!(stored(&repo), ["a.log", "b.log"]);
+        assert_eq!(repo.list_bookmarks(&first).unwrap().len(), 1);
+
+        // Each way of leaving the list forgets the name.
+        repo.remove_recent_file(device, "file:///D:/a.log").unwrap();
+        assert_eq!(stored(&repo), ["b.log"]);
+        repo.clear_recent_files(device).unwrap();
+        assert!(stored(&repo).is_empty());
+        open(&repo, "b.log", "fp-b", Some("hash-b"));
+        repo.apply_history_change(device, HistoryChange::ClearAll, hlc)
+            .unwrap();
+        assert!(stored(&repo).is_empty());
+        open(&repo, "b.log", "fp-b", Some("hash-b"));
+        recording(&repo, false);
+        assert!(stored(&repo).is_empty());
+
+        // Nothing opened while recording is off leaves one, hashed or not.
+        open(&repo, "small.log", "fp-s", Some("hash-s"));
+        let big = open(&repo, "big.log", "fp-big", None);
+        let big = settle(&repo, "big.log", &big, "fp-big", "hash-big");
+        settle(&repo, "big.log", &big, "fp-big", "hash-big-edited");
+        assert!(stored(&repo).is_empty());
+
+        // Back on: a large file merging into its nameless row is listed by name.
+        recording(&repo, true);
+        let again = open(&repo, "big.log", "fp-big", None);
+        assert_eq!(settle(&repo, "big.log", &again, "fp-big", "hash-big"), big);
+        let recent = repo.list_recent_files(device, 10).unwrap();
+        assert_eq!(recent.len(), 1);
+        assert_eq!(recent[0].display_name, "big.log");
+        assert_eq!(stored(&repo), ["big.log"]);
+
+        // Names kept by earlier versions go on the next start.
+        repo.lock_writer()
+            .execute(
+                "UPDATE files SET display_name = 'old.log' WHERE id = ?1",
+                [&first],
+            )
+            .unwrap();
+        drop(repo);
+        let repo = StorageRepo::open(&path).unwrap();
+        assert_eq!(stored(&repo), ["big.log"]);
+        assert_eq!(repo.list_bookmarks(&first).unwrap().len(), 1);
+
+        drop(repo);
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
