@@ -376,6 +376,16 @@ impl StorageRepo {
             }
         }
 
+        // LOG-48: the append proof belongs to this provisional content identity,
+        // not to the open that first carried the bookmarks. Reopening the same
+        // content before its background hash lands must hand the proof out
+        // again, or the newer session settles the hash with nothing to lift.
+        if replaced.is_none() && full_blake3_hex.is_none() && canonical_key.is_none() {
+            if let Some(size) = file_size {
+                replaced = pending_append_proof(&tx, &file_id, size)?;
+            }
+        }
+
         let reading_row: Option<(String, f64, Option<String>)> = tx
             .query_row(
                 "SELECT anchor_json, zoom_scale, view_state_json
@@ -1924,6 +1934,40 @@ fn carry_to_new_content(
     )
     .map_err(db_err)?;
     Ok(!has_own)
+}
+
+/// Re-derives the append proof for a provisional identity from its carried
+/// bookmarks still flagged by that very change (needs_review = 2): the
+/// original bookmark's content is the replaced content. Only a shorter,
+/// fully hashed predecessor can be proven an unchanged prefix.
+fn pending_append_proof(
+    tx: &rusqlite::Transaction<'_>,
+    file_id: &str,
+    current_size: u64,
+) -> Result<Option<ReplacedContent>, AppError> {
+    let row: Option<(i64, String)> = tx
+        .query_row(
+            "SELECT old.file_size, old.blake3_hash
+             FROM bookmarks carried
+             JOIN bookmarks original ON original.id = carried.carried_from
+             JOIN files old ON old.id = original.file_id
+             WHERE carried.file_id = ?1 AND carried.needs_review = 2
+               AND carried.deleted_at_hlc IS NULL
+               AND old.file_size IS NOT NULL AND old.file_size < ?2
+               AND old.blake3_hash IS NOT NULL
+             ORDER BY old.file_size DESC
+             LIMIT 1;",
+            params![file_id, current_size as i64],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(db_err)?;
+    Ok(row.and_then(|(size, hash)| {
+        u64::try_from(size).ok().map(|size_bytes| ReplacedContent {
+            size_bytes,
+            blake3_hex: hash,
+        })
+    }))
 }
 
 /// The replaced content, `size` bytes long, is an unchanged prefix of this one: byte
@@ -4019,8 +4063,13 @@ mod tests {
             size_bytes: 100,
             blake3_hex: "one".into(),
         };
-        assert_eq!(v2.replaced, Some(expected));
+        assert_eq!(v2.replaced, Some(expected.clone()));
         assert_eq!(a.marks(&v2.file_id), [("m".into(), true)]);
+        // LOG-48: reopening the same appended content before the background
+        // hash lands keeps the proof with the content identity.
+        let reopened = open("e2", 150);
+        assert_eq!(reopened.file_id, v2.file_id);
+        assert_eq!(reopened.replaced, Some(expected));
         settle(&v2.file_id, "e2", "two", Some(100));
         assert_eq!(a.marks(&v2.file_id), [("m".into(), false)]);
 
