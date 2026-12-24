@@ -1,3 +1,6 @@
+import type { ExplorerItem } from '../../generated/core';
+import { explorerClient } from '../../services/explorerClient';
+
 /**
  * Temporary collection (EXP-16, design §3.4): cross-directory references
  * held only in this window's memory. Removing/clearing changes only the
@@ -36,15 +39,19 @@ export function subscribeCollection(listener: () => void): () => void {
 export function addToCollection(
   items: readonly { uri: string; name: string; dirUri: string }[],
 ): number {
-  let added = 0;
+  const additions: CollectionEntry[] = [];
+  const seen = new Set(entries.map(entry => entry.uri));
   for (const item of items) {
-    if (entries.length >= COLLECTION_MAX) break;
-    if (entries.some((entry) => entry.uri === item.uri)) continue;
-    entries.push({ ...item, status: 'unknown' });
-    added += 1;
+    if (seen.size >= COLLECTION_MAX) break;
+    if (seen.has(item.uri)) continue;
+    seen.add(item.uri);
+    additions.push({ ...item, status: 'unknown' });
   }
-  if (added > 0) publish();
-  return added;
+  if (additions.length) {
+    entries = entries.concat(additions);
+    publish();
+  }
+  return additions.length;
 }
 
 export function removeFromCollection(uri: string): void {
@@ -58,6 +65,24 @@ export function clearCollection(): void {
 }
 
 export function setCollectionStatus(uri: string, status: CollectionEntry['status']): void {
+  if (!entries.some(entry => entry.uri === uri && entry.status !== status)) return;
   entries = entries.map((entry) => (entry.uri === uri ? { ...entry, status } : entry));
   publish();
+}
+
+const checks = new WeakMap<CollectionEntry, Promise<ExplorerItem | null>>();
+
+/** Removing and re-adding a URI creates a different reference. */
+export function verifyCollectionEntry(entry: CollectionEntry): Promise<ExplorerItem | null> {
+  if (!entries.includes(entry)) return Promise.resolve(null);
+  const pending = checks.get(entry);
+  if (pending) return pending;
+  const lookup = explorerClient.lookup(entry.dirUri, entry.name).catch(() => null).then(found => {
+    if (!entries.includes(entry)) return null;
+    const item = found?.found && found.item?.uri === entry.uri ? found.item : null;
+    setCollectionStatus(entry.uri, item ? 'ok' : 'missing');
+    return item;
+  }).finally(() => checks.delete(entry));
+  checks.set(entry, lookup);
+  return lookup;
 }

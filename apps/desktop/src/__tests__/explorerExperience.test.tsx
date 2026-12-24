@@ -127,6 +127,57 @@ it('EXP-42 ignores a late continuation after navigation and closes its unused re
   expect(second[0].generation).toBeGreaterThan(first[0].generation);
 });
 
+describe('EXP-54 address suggestions', () => {
+  it('opens with Alt+D, ignores composition and prevents obsolete suggestions after clearing', async () => {
+    const onNavigate = vi.fn();
+    await mount({ onNavigate });
+    const list = screen.getByTestId('explorer-list');
+    fireEvent.keyDown(list, { key: 'd', altKey: true });
+    const input = screen.getByTestId('explorer-address-input');
+    disk['file:///D:/x/'] = [{ ...file('child'), kind: 'directory' }];
+    scanDelay = 90;
+    fireEvent.change(input, { target: { value: 'chi' } });
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+    expect(onNavigate).not.toHaveBeenCalled();
+    await sleep(115);
+    fireEvent.change(input, { target: { value: '' } });
+    await sleep(150);
+    expect(screen.queryByTestId('explorer-address-suggestions')).toBeNull();
+    fireEvent.change(input, { target: { value: 'ch' } });
+    const suggestions = await screen.findByTestId('explorer-address-suggestions');
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    expect(input).toHaveAttribute('aria-activedescendant', suggestions.querySelector('[role=option]')!.id);
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(list).toHaveFocus();
+    expect(screen.queryByTestId('explorer-address-input')).toBeNull();
+  });
+});
+
+describe('EXP-53 toolbar focus and sizing', () => {
+  it('anchors options outside the clipping pane and returns focus on Escape', async () => {
+    await mount();
+    const trigger = screen.getByTestId('explorer-view-options-btn');
+    fireEvent.click(trigger);
+    const panel = screen.getByTestId('explorer-view-options-menu');
+    expect(panel.parentElement).toBe(document.body);
+    expect(panel.contains(document.activeElement)).toBe(true);
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    expect(trigger).toHaveFocus();
+    expect(panel).not.toBeInTheDocument();
+  });
+
+  it('does not open a late sibling list over a newer toolbar action', async () => {
+    await mount();
+    disk['file:///D:/'] = [{ ...file('x'), kind: 'directory' }];
+    scanDelay = 30;
+    fireEvent.click(screen.getByTestId('explorer-siblings-file:///D:/x/'));
+    fireEvent.click(screen.getByTestId('explorer-view-options-btn'));
+    await sleep(70);
+    expect(screen.queryByTestId('explorer-sibling-menu')).toBeNull();
+    expect(screen.getByTestId('explorer-view-options-menu')).toBeVisible();
+  });
+});
+
 describe('EXP-46 query publication', () => {
   it('holds the previous rows inert and commits only the latest query and focus', async () => {
     const open = vi.fn();
@@ -466,6 +517,40 @@ describe('EXP-36 moving around', () => {
     expect(tree).toHaveTextContent('other');
   });
 
+  it('EXP-55 caps branch reads, labels incomplete results and moves focus without navigating', async () => {
+    const roots = ['file:///D:/x/', 'file:///D:/second/', 'file:///D:/third/'];
+    vi.mocked(explorerClient.locations).mockResolvedValue({
+      locations: [], volume_generation: 0,
+      volumes: roots.map((uri, i) => ({ uri, label: `Root ${i}`, total_bytes: null, free_bytes: null })),
+    });
+    const onNavigate = vi.fn();
+    await mount({ onNavigate });
+    roots.forEach((uri, i) => { disk[uri] = [folder(`child-${i}`)]; });
+    const open = vi.mocked(explorerClient.snapshotOpen);
+    const scan = open.getMockImplementation()!;
+    const read = vi.mocked(explorerClient.snapshotWindow).getMockImplementation()!;
+    vi.mocked(explorerClient.snapshotWindow).mockImplementation(async (...args) => ({
+      ...await read(...args), status: 'truncated' as const,
+    }));
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    open.mockClear().mockImplementation(async args => { await gate; return scan(args); });
+    roots.forEach(uri => fireEvent.click(screen.getByTestId(`explorer-tree-toggle-${uri}`)));
+    expect(open).toHaveBeenCalledTimes(2);
+    release();
+    const tree = screen.getByRole('navigation');
+    await waitFor(() => expect(tree).toHaveTextContent('child-2'));
+    expect(tree).toHaveTextContent('Incomplete');
+    const links = tree.querySelectorAll<HTMLButtonElement>('[data-tree-link]');
+    fireEvent.keyDown(links[0], { key: 'ArrowRight' });
+    expect(links[1]).toHaveFocus();
+    fireEvent.keyDown(links[1], { key: 'ArrowLeft' });
+    expect(links[0]).toHaveFocus();
+    fireEvent.keyDown(links[0], { key: 'End' });
+    expect(links[links.length - 1]).toHaveFocus();
+    expect(onNavigate).not.toHaveBeenCalled();
+  });
+
   it('EXP-40 retries a failed branch and refreshes only the expanded folder', async () => {
     const uri = 'file:///D:/x/';
     vi.mocked(explorerClient.locations).mockResolvedValue({
@@ -670,6 +755,58 @@ describe('EXP-36 moving around', () => {
     await mount();
     fireEvent.keyDown(screen.getByTestId('explorer-resize-modified'), { key: 'ArrowLeft' });
     expect(saved.at(-1)).toMatchObject({ layout: { columnWidths: { modified: 156, kind: 80, size: 96 } } });
+  });
+
+  it('EXP-58 keeps a pending collection action bound to the original snapshot across navigation', async () => {
+    disk['file:///D:/y/'] = [file('b.txt')];
+    const { go } = await mount();
+    const resolve = vi.mocked(explorerClient.snapshotResolve);
+    const lookup = resolve.getMockImplementation()!;
+    let resume!: () => void;
+    const pending = new Promise<void>(done => { resume = done; });
+    fireEvent.contextMenu(row('b.txt'));
+    resolve.mockImplementationOnce(async (...args) => {
+      await pending;
+      return lookup(...args);
+    });
+    fireEvent.click(await screen.findByTestId('explorer-context-collect'));
+    await go('file:///D:/y/');
+    await act(async () => resume());
+    expect(getCollection()).toMatchObject([{ uri: 'file:///D:/x/b.txt', dirUri: 'file:///D:/x/' }]);
+  });
+
+  it('EXP-57 reports host failures without exposing errors and ignores late failures after navigation', async () => {
+    const { go } = await mount();
+    const reveal = vi.spyOn(systemClient, 'revealInFileManager').mockRejectedValue(new Error('sensitive detail'));
+    fireEvent.contextMenu(row('b.txt'));
+    fireEvent.click(await screen.findByTestId('explorer-context-reveal'));
+    const notice = await screen.findByTestId('explorer-system-error');
+    expect(reveal).toHaveBeenCalledWith('file:///D:/x/b.txt');
+    expect(notice).not.toHaveTextContent('sensitive detail');
+    fireEvent.click(notice.querySelector('button')!);
+    expect(notice).not.toBeInTheDocument();
+    let fail!: () => void;
+    const copy = vi.spyOn(systemClient, 'copySystemPath').mockImplementation(() =>
+      new Promise((_, reject) => { fail = reject; }));
+    fireEvent.contextMenu(screen.getByTestId('explorer-list'));
+    fireEvent.click(await screen.findByTestId('explorer-folder-copy_path'));
+    expect(copy).toHaveBeenCalledWith('file:///D:/x/');
+    await go('file:///D:/y/');
+    await act(async () => fail());
+    expect(screen.queryByTestId('explorer-system-error')).toBeNull();
+  });
+
+  it('EXP-57 offers an explicit system fallback when opening a local folder fails', async () => {
+    vi.mocked(explorerClient.snapshotOpen).mockRejectedValue(new Error('offline'));
+    const reveal = vi.spyOn(systemClient, 'revealInFileManager').mockResolvedValue(undefined);
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    render(<I18nextProvider i18n={i18n}>
+      <ExplorerView viewId="unavailable" uri="file:///D:/lost/" locale="en" onNavigate={vi.fn()} onOpenDocument={vi.fn()} />
+    </I18nextProvider>);
+    const fallback = await screen.findByTestId('explorer-error-reveal');
+    expect(reveal).not.toHaveBeenCalled();
+    fireEvent.click(fallback);
+    expect(reveal).toHaveBeenCalledWith('file:///D:/lost/');
   });
 
   it('offers the default app for files and folder actions on the empty area', async () => {

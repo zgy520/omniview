@@ -162,7 +162,7 @@ const ExplorerRow = memo(function ExplorerRow({ t, item, index, viewId, viewTota
           ),
         )}
       </span>
-      <span className="hidden shrink-0 items-center gap-0.5 focus-within:flex group-hover:flex">
+      <span className="invisible flex shrink-0 items-center gap-0.5 group-hover:visible focus-within:visible">
         <button type="button" tabIndex={-1} title={t('explorer.action_open')} aria-label={t('explorer.action_open')}
           onClick={e => { e.stopPropagation(); onOpenItem(item); }}
           className="ov-btn-ghost h-5 w-5 px-0 text-[var(--ov-muted)]">
