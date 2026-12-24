@@ -1,3 +1,4 @@
+import type { SiblingMenuState } from './ExplorerToolbar';
 import { useCallback, useRef, useState } from 'react';
 import { beginBack, beginForward, beginNavigation, commitPending, createNavHistory, currentUri, failPending, type NavHistory } from './navHistory';
 
@@ -9,7 +10,7 @@ export function useExplorerNavigation(viewId: string, uri: string, initial: NavH
   const [navHistory, setHistory] = useState(() => initial ?? createNavHistory(uri));
   const history = useRef(navHistory);
   const [navFailed, setNavFailed] = useState(false);
-  const [siblingMenu, setSiblingMenu] = useState<{ crumbUri: string; items: { name: string; uri: string }[] } | null>(null);
+  const [siblingMenu, setSiblingMenu] = useState<SiblingMenuState | null>(null);
   const update = useCallback((next: NavHistory) => {
     history.current = next;
     setHistory(next);

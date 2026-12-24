@@ -127,6 +127,31 @@ it('EXP-42 ignores a late continuation after navigation and closes its unused re
   expect(second[0].generation).toBeGreaterThan(first[0].generation);
 });
 
+describe('EXP-53 toolbar focus and sizing', () => {
+  it('anchors options outside the clipping pane and returns focus on Escape', async () => {
+    await mount();
+    const trigger = screen.getByTestId('explorer-view-options-btn');
+    fireEvent.click(trigger);
+    const panel = screen.getByTestId('explorer-view-options-menu');
+    expect(panel.parentElement).toBe(document.body);
+    expect(panel.contains(document.activeElement)).toBe(true);
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    expect(trigger).toHaveFocus();
+    expect(panel).not.toBeInTheDocument();
+  });
+
+  it('does not open a late sibling list over a newer toolbar action', async () => {
+    await mount();
+    disk['file:///D:/'] = [{ ...file('x'), kind: 'directory' }];
+    scanDelay = 30;
+    fireEvent.click(screen.getByTestId('explorer-siblings-file:///D:/x/'));
+    fireEvent.click(screen.getByTestId('explorer-view-options-btn'));
+    await sleep(70);
+    expect(screen.queryByTestId('explorer-sibling-menu')).toBeNull();
+    expect(screen.getByTestId('explorer-view-options-menu')).toBeVisible();
+  });
+});
+
 describe('EXP-46 query publication', () => {
   it('holds the previous rows inert and commits only the latest query and focus', async () => {
     const open = vi.fn();

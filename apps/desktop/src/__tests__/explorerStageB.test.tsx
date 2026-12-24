@@ -254,6 +254,11 @@ describe('EXP-04 ExplorerView navigation', () => {
     fireEvent.click(screen.getByTestId('explorer-siblings-file:///root/alpha/'));
     await waitFor(() => expect(screen.getByTestId('explorer-sibling-menu')).toBeTruthy());
     const menu = screen.getByTestId('explorer-sibling-menu');
+    await waitFor(() => expect(menu).toHaveTextContent('beta'));
+    expect(menu.parentElement).toBe(document.body);
+    expect(menu.querySelector('button')).toHaveFocus();
+    fireEvent.keyDown(document.activeElement!, { key: 'End' });
+    expect(document.activeElement).toHaveTextContent('beta');
     fireEvent.click([...menu.querySelectorAll('button')].find((b) => b.textContent === 'beta')!);
     await waitFor(() => expect(screen.getAllByTestId('explorer-item')[0].textContent).toContain('x.txt'));
 

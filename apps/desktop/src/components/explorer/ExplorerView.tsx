@@ -2064,20 +2064,10 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       return true;
     });
   }, [propertiesItem]);
-  useEffect(() => {
-    if (!siblingMenu) return;
-    return registerDismissible(DISMISS_PRIORITY.POPOVER, () => {
-      setSiblingMenu(null);
-      return true;
-    });
-  }, [siblingMenu]);
-  useEffect(() => {
-    if (!viewOptionsOpen) return;
-    return registerDismissible(DISMISS_PRIORITY.POPOVER, () => {
-      setViewOptionsOpen(false);
-      return true;
-    });
-  }, [viewOptionsOpen]);
+  useLayoutEffect(() => {
+    setViewOptionsOpen(false);
+    setSiblingMenu(null);
+  }, [viewId, uri, isFocusedPane, setSiblingMenu]);
   useEffect(() => {
     if (!contextMenu && !siblingMenu && !viewOptionsOpen && !advancedOpen) return;
     const onPointerDown = () => {
@@ -2729,9 +2719,14 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             }
             const crumbParent = parentDirectoryUri(crumbUri);
             if (!crumbParent) return;
-            void fetchChildDirs(crumbParent)
-              .then((items) => setSiblingMenu({ crumbUri, items }))
-              .catch(() => setSiblingMenu({ crumbUri, items: [] }));
+            setAdvancedOpen(false);
+            setViewOptionsOpen(false);
+            const request = { crumbUri, items: [], status: 'loading' as const };
+            setSiblingMenu(request);
+            void fetchChildDirs(crumbParent).then(
+              items => setSiblingMenu(current => current === request ? { crumbUri, items, status: 'ready' } : current),
+              () => setSiblingMenu(current => current === request ? { crumbUri, items: [], status: 'error' } : current),
+            );
           }}
           sortState={sortState}
           onRefresh={() => void refresh()}

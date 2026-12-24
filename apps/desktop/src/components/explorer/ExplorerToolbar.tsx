@@ -1,4 +1,7 @@
 import { useEffect, useState, type RefObject } from 'react';
+import { createPortal } from 'react-dom';
+import { trapModalFocusKeyDown } from '../../utils/focusTrap';
+import { useExplorerPopover } from './useExplorerPopover';
 import { useTranslation } from 'react-i18next';
 import type { ExplorerSnapshotMeta } from '../../generated/core';
 import {
@@ -37,6 +40,7 @@ export interface DirLinkItem {
 export interface SiblingMenuState {
   crumbUri: string;
   items: DirLinkItem[];
+  status: 'loading' | 'ready' | 'error';
 }
 
 export interface ExplorerToolbarProps {
@@ -131,6 +135,16 @@ export function ExplorerToolbar({
 }: ExplorerToolbarProps) {
   const { t } = useTranslation('common');
   const [picked, setPicked] = useState(-1);
+  const options = useExplorerPopover(viewOptionsOpen, onToggleViewOptions);
+  const siblings = useExplorerPopover(siblingMenu?.crumbUri, () => {
+    if (siblingMenu) onToggleSiblingMenu(siblingMenu.crumbUri);
+  });
+  useEffect(() => {
+    const panel = siblings.panelRef.current;
+    if (panel && document.activeElement === panel && siblingMenu?.status === 'ready') {
+      panel.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true });
+    }
+  }, [siblingMenu, siblings.panelRef]);
   useEffect(() => setPicked(-1), [addressSuggestions]);
 
   return (
@@ -265,9 +279,12 @@ export function ExplorerToolbar({
                     aria-label={t('explorer.siblings')}
                     aria-haspopup="menu"
                     aria-expanded={siblingMenu?.crumbUri === crumb.uri}
+                    aria-controls={siblingMenu?.crumbUri === crumb.uri ? siblings.panelId : undefined}
                     data-testid={`explorer-siblings-${crumb.uri}`}
+                    onPointerDown={e => e.stopPropagation()}
                     onClick={(e) => {
                       e.stopPropagation();
+                      siblings.triggerRef.current = e.currentTarget;
                       onToggleSiblingMenu(crumb.uri);
                     }}
                     className={`shrink-0 rounded p-0.5 text-[var(--ov-muted)] transition-opacity hover:bg-[var(--ov-surface)] hover:text-[var(--ov-fg)] focus-visible:opacity-100 ${
@@ -324,15 +341,34 @@ export function ExplorerToolbar({
           </button>
         </div>
 
-        {siblingMenu && (
+        {siblingMenu && createPortal(
           <div
+            id={siblings.panelId}
+            ref={siblings.panelRef}
+            tabIndex={-1}
             role="menu"
             aria-label={t('explorer.siblings')}
             data-testid="explorer-sibling-menu"
-            className="ov-popover absolute start-2 top-[calc(100%+4px)] z-40 flex max-h-64 w-56 flex-col overflow-y-auto rounded-lg p-1 text-xs"
+            className="ov-popover fixed z-50 flex max-h-64 w-56 max-w-[calc(100%-1rem)] flex-col overflow-y-auto rounded-lg p-1 text-xs [&>*]:shrink-0"
             onPointerDown={(e) => e.stopPropagation()}
+            onKeyDown={e => {
+              trapModalFocusKeyDown(siblings.panelRef.current, e);
+              const items = [...e.currentTarget.querySelectorAll('button')];
+              if (!items.length) return;
+              const index = items.indexOf(document.activeElement as HTMLButtonElement);
+              const next = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 :
+                e.key === 'ArrowDown' ? (index + 1) % items.length :
+                e.key === 'ArrowUp' ? (index + items.length - 1) % items.length : null;
+              if (next === null) return;
+              e.preventDefault();
+              items[next].focus();
+            }}
           >
-            {siblingMenu.items.length === 0 ? (
+            {siblingMenu.status !== 'ready' ? (
+              <span role="status" className="px-2.5 py-1.5 wrap-anywhere text-[var(--ov-muted)]">
+                {t(siblingMenu.status === 'loading' ? 'explorer.loading' : 'explorer.error')}
+              </span>
+            ) : siblingMenu.items.length === 0 ? (
               <span className="px-2.5 py-1.5 text-[var(--ov-muted)]">{t('explorer.empty')}</span>
             ) : (
               siblingMenu.items.map((item) => (
@@ -349,7 +385,7 @@ export function ExplorerToolbar({
                 </button>
               ))
             )}
-          </div>
+          </div>, document.body,
         )}
 
         {addressOpen && addressSuggestions.length > 0 && (
@@ -423,7 +459,9 @@ export function ExplorerToolbar({
         <div className="relative" onPointerDown={(e) => e.stopPropagation()}>
           <button
             type="button"
-            aria-haspopup="menu"
+            ref={options.triggerRef}
+            aria-haspopup="dialog"
+            aria-controls={viewOptionsOpen ? options.panelId : undefined}
             aria-expanded={viewOptionsOpen}
             aria-label={t('explorer.view_options')}
             title={t('explorer.view_options')}
@@ -434,16 +472,19 @@ export function ExplorerToolbar({
             <IconSliders size={13} />
             <IconChevronDown size={10} className="text-[var(--ov-muted)]" />
           </button>
-          {viewOptionsOpen && (
+          {viewOptionsOpen && createPortal(
             <div
-              role="menu"
+              id={options.panelId}
+              ref={options.panelRef}
+              role="dialog"
               aria-label={t('explorer.view_options')}
               data-testid="explorer-view-options-menu"
-              className="ov-popover absolute end-0 top-[calc(100%+6px)] z-40 flex w-60 flex-col gap-2 rounded-xl p-2.5 text-xs"
+              onKeyDown={e => trapModalFocusKeyDown(options.panelRef.current, e)}
+              className="ov-popover fixed z-50 flex w-60 max-w-[calc(100%-1rem)] flex-col gap-2 overflow-auto rounded-xl p-2.5 text-xs [&>*]:shrink-0"
             >
               <div className="flex flex-col gap-1">
                 <span className="ov-menu-section px-0.5 py-0">{t('explorer.view_options')}</span>
-                <div className="ov-segmented w-full">
+                <div className="ov-segmented w-full flex-wrap">
                   <button
                     type="button"
                     aria-pressed={density === 'detailed'}
@@ -464,14 +505,13 @@ export function ExplorerToolbar({
               </div>
               <button
                 type="button"
-                role="menuitemcheckbox"
+                role="checkbox"
                 aria-checked={showHidden}
-                aria-pressed={showHidden}
                 data-testid="explorer-show-hidden"
                 onClick={onToggleShowHidden}
                 className={`ov-menu-item justify-between ${showHidden ? 'ov-menu-item-active' : ''}`}
               >
-                <span className="flex items-center gap-2">
+                <span className="flex min-w-0 items-center gap-2 whitespace-normal wrap-anywhere">
                   {showHidden ? <IconEye size={13} /> : <IconEyeOff size={13} />}
                   <span>{t('explorer.show_hidden')}</span>
                 </span>
@@ -493,7 +533,7 @@ export function ExplorerToolbar({
                   <option value="directory">{t('explorer.pref_scope_directory')}</option>
                 </select>
               </label>
-            </div>
+            </div>, document.body,
           )}
         </div>
 

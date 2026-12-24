@@ -2580,6 +2580,13 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       );
       await screen.findAllByText(LONG_FILE);
       const list = screen.getByTestId('explorer-list');
+      fireEvent.click(screen.getByTestId('explorer-view-options-btn'));
+      const options = screen.getByTestId('explorer-view-options-menu');
+      expect(options.parentElement).toBe(document.body);
+      expect(options.contains(document.activeElement)).toBe(true);
+      assertNoLayoutViolations();
+      fireEvent.pointerDown(document.body);
+      expect(options).not.toBeInTheDocument();
       list.focus();
       vi.mocked(explorerClient.snapshotWindow).mockClear();
       fireEvent.keyDown(list, { key: 'r' });
