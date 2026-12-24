@@ -614,6 +614,8 @@ export const explorer = [
       await ui.double(`row('chapter2.txt')`);
       await ui.expect('document opened', `tab('chapter2.txt')?.ariaSelected==='true' && text(q('main')).includes('Blue cedar')`);
       await ui.ctrl('Tab');
+      await ui.wait(`visible(id('recent-tabs-switcher'))`);
+      await app.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Control', code: 'ControlLeft', windowsVirtualKeyCode: 17 });
       await ui.expect('cycle reaches folder and replaces document title', `tab('library')?.ariaSelected==='true' && text(id('titlebar-directory'))==='library' && !id('titlebar-filename') && !!row('Shelf')`);
       await writeFile(join(folder, 'added.txt'), 'NEW');
       await ui.ctrl('r');

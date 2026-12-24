@@ -228,7 +228,8 @@ describe('layout invariant guard', () => {
       // `@media print { ... display: none }` must not hide the bars from the guard
       expect(derived.get(bar)).not.toContain('hidden');
     }
-    expect(derived.get('ov-tab')).toEqual(expect.arrayContaining(['flex', 'shrink-0', 'max-w-[13rem]']));
+    expect(derived.get('ov-tab')).toEqual(expect.arrayContaining(['flex', 'max-w-[13rem]']));
+    expect(derived.get('ov-tab')).not.toContain('shrink-0');
     expect(derived.get('ov-btn-ghost')).toEqual(
       expect.arrayContaining(['inline-flex', 'whitespace-nowrap']),
     );
