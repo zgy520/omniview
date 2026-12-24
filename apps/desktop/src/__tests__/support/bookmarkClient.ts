@@ -2,10 +2,14 @@ import { vi } from 'vitest';
 import { engineClient } from '../../services/engineClient';
 import type { DocBookmarkItem } from '../../types/core';
 
-/** In-memory transport for component tests. Transaction semantics are tested against real SQLite. */
-export function mockBookmarkClient(initial: DocBookmarkItem[] = []) {
+/** In-memory transport for component tests. Transaction semantics are tested against real SQLite.
+ *  The engine reads each bookmark's line again when it lists them: pass `lines` whenever a test
+ *  depends on that text, which otherwise comes back empty. */
+export function mockBookmarkClient(initial: DocBookmarkItem[] = [], lines: Record<number, string> = {}) {
   const rows = new Map(initial.map(b => [b.id, b]));
   let sequence = 0;
+  const previewOf = (anchor: DocBookmarkItem['anchor']) =>
+    (anchor.kind === 'text_byte_range' ? lines[anchor.line_hint ?? -1]?.slice(0, 120) : undefined) ?? null;
   vi.spyOn(engineClient, 'docListBookmarks').mockImplementation(async () => [...rows.values()]);
   vi.spyOn(engineClient, 'docGetResourceStatus').mockImplementation(async doc_id => ({ doc_id, content_generation: 1,
     availability: 'available', read_access: 'available', size_bytes: 1024, modified_at: null, created_at: null,
@@ -24,7 +28,7 @@ export function mockBookmarkClient(initial: DocBookmarkItem[] = []) {
       rows.delete(existing.id); return { kind: 'removed', id: existing.id };
     }
     const id = `bm-test-${++sequence}`;
-    rows.set(id, { id, title: intent.title, anchor: intent.anchor, created_at: 1, stale: false, preview: null });
+    rows.set(id, { id, title: intent.title, anchor: intent.anchor, created_at: 1, stale: false, preview: previewOf(intent.anchor) });
     return { kind: 'added', id };
   });
 }

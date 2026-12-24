@@ -185,7 +185,11 @@ describe('Slice P2: Time histogram, F2 bookmarks with time delta, and sanitized 
   });
 
   it('toggles bookmarks with F2 / gutter star, computes +ms deltas, and exports sanitized excerpt', async () => {
-    mockBookmarkClient();
+    mockBookmarkClient([], {
+      0: '2026-12-04T10:00:00.000Z INFO startup',
+      1: '2026-12-04T10:00:00.250Z ERROR Bearer secret_12345678',
+      2: '2026-12-04T10:00:04.750Z INFO done',
+    });
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
 
     vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
@@ -256,11 +260,16 @@ describe('Slice P2: Time histogram, F2 bookmarks with time delta, and sanitized 
     await screen.findByTestId('log-line-0');
 
     // Toggle bookmarks on lines 0, 1, 2
+    const list = vi.mocked(engineClient.docListBookmarks);
+    const readsBefore = list.mock.calls.length;
     fireEvent.click(screen.getByTestId('bookmark-toggle-0'));
     fireEvent.click(screen.getByTestId('bookmark-toggle-1'));
     fireEvent.click(screen.getByTestId('bookmark-toggle-2'));
 
     const bmPanel = await screen.findByTestId('log-bookmarks-panel');
+    // The list is read back after the writes; the deltas must hold on that copy too.
+    await waitFor(() => expect(list.mock.calls.length).toBeGreaterThan(readsBefore));
+    await act(async () => { await list.mock.results.at(-1)?.value; });
     expect(within(bmPanel).getByTestId('bookmark-delta-0')).toHaveTextContent('Start');
     expect(within(bmPanel).getByTestId('bookmark-delta-1')).toHaveTextContent('+250 ms');
     expect(within(bmPanel).getByTestId('bookmark-delta-2')).toHaveTextContent('+4.50 s');

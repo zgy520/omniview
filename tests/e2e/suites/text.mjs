@@ -1,5 +1,6 @@
 import { appendFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { gzipSync } from 'node:zlib';
 import { samples } from './desktop.mjs';
 
@@ -11,6 +12,31 @@ const stored = `window.__TAURI_INTERNALS__.invoke('doc_list_bookmarks', {
 })`;
 
 export const text = [
+  {
+    name: 'bookmark-log-deltas', checks: ['BM-01+BM-02+BM-04:1'],
+    async run({open, ctrl, wait, expect, read}, app) {
+      await writeFile(join(app.dir, 'ops.log'), [
+        '2026-12-04T10:00:00.000Z INFO startup',
+        '2026-12-04T10:00:00.250Z ERROR upstream refused',
+        '2026-12-04T10:00:04.750Z INFO done', ''].join('\n'));
+      const deltas = `['Start','+250 ms','+4.50 s'].every((label, n) => text(id('bookmark-delta-'+n)) === label)`;
+      // The toggles stay transparent until hovered, so wait for them to be usable.
+      const ready = `id('bookmark-toggle-2')?.disabled === false`;
+      await open('ops.log'); await wait(ready);
+      const reads = app.calls.get('doc_list_bookmarks') ?? 0;
+      // All three in one task: every write is queued before the first reply.
+      await read(`[0,1,2].forEach(n => id('bookmark-toggle-'+n).click())`);
+      await expect('three quick bookmarks show their time deltas', deltas);
+      for (let i = 0; (app.calls.get('doc_list_bookmarks') ?? 0) <= reads; i++) {
+        if (i >= 100) throw Error('Bookmarks were never read back from the engine');
+        await sleep(30);
+      }
+      await sleep(300);
+      await expect('the deltas survive the read-back', `${deltas} && all('[data-testid^=bookmark-jump-]').length===3 && !id('bookmarks-notice')`);
+      await ctrl('w'); await wait(`!tab('ops.log')`); await open('ops.log');
+      await expect('and reopening the file', deltas);
+    },
+  },
   {
     name: 'bookmark-csv-window', checks: ['BM-01:2'],
     async run({open, key, click, hit, wait, expect, read}, app) {
