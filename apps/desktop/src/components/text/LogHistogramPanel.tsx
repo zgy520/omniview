@@ -7,11 +7,14 @@ export type HistogramFocusMode = 'all' | 'error' | 'error_warn';
 interface LogHistogramPanelProps {
   histogram: TextTimeHistogramResponse | null;
   loading?: boolean;
+  error?: boolean;
+  scopeBlocked?: boolean;
+  onRetry?: () => void;
   selectedRange: { startMs: number; endMs: number } | null;
   canZoomOut?: boolean;
   currentViewportRatio?: number | null;
-  onSelectBucket: (bucket: TimeHistogramBucket, extendRange: boolean) => void;
-  onSelectRange: (range: { startMs: number; endMs: number }) => void;
+  onSelectBucket: (bucket: TimeHistogramBucket, extendRange: boolean, focusMode?: HistogramFocusMode) => void;
+  onSelectRange: (range: { startMs: number; endMs: number }, focusMode?: HistogramFocusMode) => void;
   onJumpToBucket?: (bucket: TimeHistogramBucket) => void;
   onZoomIn?: (range: { startMs: number; endMs: number }) => void;
   onZoomOut?: () => void;
@@ -45,6 +48,9 @@ function formatAxisLabel(tsMs: number, spanMs: number): string {
 export const LogHistogramPanel = memo(function LogHistogramPanel({
   histogram,
   loading = false,
+  error = false,
+  scopeBlocked = false,
+  onRetry,
   selectedRange,
   canZoomOut = false,
   currentViewportRatio = null,
@@ -65,6 +71,17 @@ export const LogHistogramPanel = memo(function LogHistogramPanel({
   const justBrushedRef = useRef<boolean>(false);
 
   const buckets = histogram?.buckets ?? [];
+  const busy = loading || (!histogram && !error && !scopeBlocked);
+  const canInteract = !busy && !error && !scopeBlocked;
+  const jumpTo = useCallback((bucket: TimeHistogramBucket, mode: HistogramFocusMode) => {
+    if (!canInteract || !onJumpToBucket || focusMetricValue(bucket, mode) === 0) return;
+    const line = mode === 'all' ? bucket.start_line
+      : mode === 'error' ? bucket.first_error_line
+      : Math.min(bucket.first_error_line ?? Infinity, bucket.first_warn_line ?? Infinity);
+    // A placeholder/empty bucket is not an exact source anchor.
+    if (line == null || !Number.isFinite(line)) return;
+    onJumpToBucket({ ...bucket, start_line: line });
+  }, [canInteract, onJumpToBucket]);
   const numFmt = new Intl.NumberFormat(i18n.language);
   const maxCount = Math.max(1, ...buckets.map((b) => focusMetricValue(b, focusMode)));
   const spanMs =
@@ -91,7 +108,7 @@ export const LogHistogramPanel = memo(function LogHistogramPanel({
       setDragCurIdx(null);
       return;
     }
-    if (dragStartIdx !== dragCurIdx && buckets.length > 0) {
+    if (canInteract && dragStartIdx !== dragCurIdx && buckets.length > 0) {
       const lo = Math.min(dragStartIdx, dragCurIdx);
       const hi = Math.max(dragStartIdx, dragCurIdx);
       if (buckets[lo] && buckets[hi]) {
@@ -105,7 +122,7 @@ export const LogHistogramPanel = memo(function LogHistogramPanel({
         onSelectRange({
           startMs: buckets[lo].start_ms,
           endMs: buckets[hi].end_ms,
-        });
+        }, focusMode);
       }
     }
     setDragStartIdx(null);
@@ -122,10 +139,11 @@ export const LogHistogramPanel = memo(function LogHistogramPanel({
   const dragStartRef = useRef<number | null>(null);
   dragStartRef.current = dragStartIdx;
   const handleBarDown = useCallback((idx: number) => {
+    if (!canInteract) return;
     brushFinishedRef.current = false;
     setDragStartIdx(idx);
     setDragCurIdx(idx);
-  }, []);
+  }, [canInteract]);
   const handleBarEnter = useCallback((idx: number) => {
     setHoverIdx(idx);
     if (dragStartRef.current !== null) {
@@ -133,6 +151,7 @@ export const LogHistogramPanel = memo(function LogHistogramPanel({
     }
   }, []);
   const handleBarClick = useCallback((e: MouseEvent<HTMLButtonElement>, bucket: TimeHistogramBucket) => {
+    if (!canInteract) return;
     if (justBrushedRef.current) {
       justBrushedRef.current = false;
       return;
@@ -140,11 +159,11 @@ export const LogHistogramPanel = memo(function LogHistogramPanel({
     // LOG-11: a plain click jumps to the bucket's first line; Shift+click
     // extends the selected range and dragging brushes a range filter.
     if (e.shiftKey || !onJumpToBucket) {
-      onSelectBucket(bucket, e.shiftKey);
+      onSelectBucket(bucket, e.shiftKey, focusMode);
     } else {
-      onJumpToBucket(bucket);
+      jumpTo(bucket, focusMode);
     }
-  }, [onJumpToBucket, onSelectBucket]);
+  }, [canInteract, jumpTo, focusMode, onJumpToBucket, onSelectBucket]);
 
   const peakErrIdx = histogram?.peak_error_bucket_idx ?? null;
   const peakErrBucket = peakErrIdx != null ? buckets[peakErrIdx] : undefined;
@@ -186,7 +205,7 @@ export const LogHistogramPanel = memo(function LogHistogramPanel({
               {t('text_viewer.histogram_sampled')}
             </span>
           )}
-          {loading && (
+          {busy && !scopeBlocked && (
             <span
               data-testid="histogram-loading-badge"
               className="font-mono text-[10px] text-[var(--ov-muted)]"
@@ -283,19 +302,19 @@ export const LogHistogramPanel = memo(function LogHistogramPanel({
       </div>
 
       {/* Anomaly Insight & Legend Strip */}
-      {histogram?.has_timestamps && buckets.length > 0 && (
+      {!scopeBlocked && histogram?.has_timestamps && buckets.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
           <div className="flex flex-wrap items-center gap-1.5">
             {peakErrBucket && peakErrBucket.error_count > 0 && (
               <button
                 type="button"
                 data-testid="histogram-peak-error-chip"
+                disabled={!canInteract}
                 onClick={() => {
                   onSelectRange({
                     startMs: peakErrBucket.start_ms,
                     endMs: peakErrBucket.end_ms,
-                  });
-                  onJumpToBucket?.(peakErrBucket);
+                  }, 'error');
                 }}
                 className="inline-flex items-center gap-1 rounded-full border border-[var(--ov-log-error)]/45 bg-[var(--ov-log-error)]/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-[var(--ov-log-error)] hover:bg-[var(--ov-log-error)]/20"
               >
@@ -309,10 +328,11 @@ export const LogHistogramPanel = memo(function LogHistogramPanel({
               <button
                 type="button"
                 data-testid="histogram-gap-chip"
+                disabled={!canInteract}
                 onClick={() => {
                   const targetIdx = Math.max(0, gapStartIdx - 1);
                   const anchorBucket = buckets[targetIdx] ?? gapStartBucket;
-                  onJumpToBucket?.(anchorBucket);
+                  jumpTo(anchorBucket, 'all');
                 }}
                 className="inline-flex items-center gap-1 rounded-full border border-[var(--ov-log-warn)]/45 bg-[var(--ov-log-warn)]/10 px-2 py-0.5 font-mono text-[10px] text-[var(--ov-log-warn)] hover:bg-[var(--ov-log-warn)]/20"
               >
@@ -355,10 +375,22 @@ export const LogHistogramPanel = memo(function LogHistogramPanel({
         </div>
       )}
 
+      {!busy && !error && !scopeBlocked && histogram?.filtered && !histogram.partial &&
+        histogram.has_timestamps && buckets.length > 0 && histogram.total_matched === 0 && (
+          <div role="status" className="text-[11px] text-[var(--ov-muted)]">{t('text_viewer.histogram_no_matches')}</div>
+        )}
       {/* Main Chart Body */}
-      {!histogram || !histogram.has_timestamps || buckets.length === 0 ? (
-        <div className="py-2 text-[11px] text-[var(--ov-muted)]">
-          {t('text_viewer.histogram_empty')}
+      {scopeBlocked ? (
+        <div role="status" className="py-2 text-[11px] text-[var(--ov-muted)]">{t('text_viewer.histogram_scope_blocked')}</div>
+      ) : error ? (
+        <div role="alert" className="py-2 text-[11px] text-[var(--ov-log-warn)]">
+          {t('text_viewer.histogram_failed')}
+          {onRetry && <button type="button" className="ov-btn-ghost ms-2" onClick={onRetry}>{t('text_viewer.histogram_retry')}</button>}
+        </div>
+      ) : !histogram || !histogram.has_timestamps || buckets.length === 0 ? (
+        !busy && <div role="status" className="py-2 text-[11px] text-[var(--ov-muted)]">
+          {t(histogram?.partial ? 'text_viewer.long_line_partial_hint'
+            : histogram?.filtered ? 'text_viewer.histogram_no_matches' : 'text_viewer.histogram_empty')}
         </div>
       ) : (
         <div

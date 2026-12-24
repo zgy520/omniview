@@ -219,6 +219,9 @@ describe('E2E User Journeys across all log & viewer controls', () => {
     // An inspector field must not replace the active HTTP 5xx preset.
     const jsonLine = await screen.findByTestId('log-line-1');
     fireEvent.doubleClick(jsonLine);
+    expect(screen.queryByTestId('log-inspector-drawer')).not.toBeInTheDocument();
+    fireEvent.contextMenu(jsonLine);
+    fireEvent.click(await screen.findByTestId('ctx-inspect-line'));
     const drawer = await screen.findByTestId('log-inspector-drawer');
     fireEvent.click(within(drawer).getByTestId('inspector-include-service'));
 

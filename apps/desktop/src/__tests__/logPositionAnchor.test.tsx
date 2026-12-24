@@ -350,7 +350,8 @@ describe('LOG-11 position anchor round trips', () => {
     expect(await screen.findByTestId('log-line-300')).toBeInTheDocument();
 
     // Inspect line 300 and start the trace.
-    fireEvent.doubleClick(screen.getByTestId('log-line-300'));
+    fireEvent.contextMenu(screen.getByTestId('log-line-300'));
+    fireEvent.click(await screen.findByTestId('ctx-inspect-line'));
     const drawer = await screen.findByTestId('log-inspector-drawer');
     fireEvent.click(within(drawer).getByTestId('trace-trace_id'));
     expect(await screen.findByTestId('log-trace-bar')).toBeInTheDocument();
@@ -453,7 +454,8 @@ describe('LOG-11 position anchor round trips', () => {
     expect(screen.getByTestId('log-line-300').className).toContain('ring-1');
 
     // Start the trace from the inspector; the scene is captured here.
-    fireEvent.doubleClick(screen.getByTestId('log-line-300'));
+    fireEvent.contextMenu(screen.getByTestId('log-line-300'));
+    fireEvent.click(await screen.findByTestId('ctx-inspect-line'));
     const inspector = await screen.findByTestId('log-inspector-drawer');
     fireEvent.click(within(inspector).getByTestId('trace-trace_id'));
     expect(await screen.findByTestId('log-trace-bar')).toBeInTheDocument();

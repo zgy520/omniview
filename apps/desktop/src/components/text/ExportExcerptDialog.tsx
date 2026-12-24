@@ -18,6 +18,7 @@ interface ExportExcerptDialogProps {
   bookmarkSpanRange?: string | null;
   bookmarkSpanLines?: number;
   statusMessage: string | null;
+  filteredStale?: boolean;
   onCopy: (req: ExcerptExportRequest) => void;
   onSave: (req: ExcerptExportRequest) => void;
   onClose: () => void;
@@ -32,6 +33,7 @@ export function ExportExcerptDialog({
   bookmarkSpanRange = null,
   bookmarkSpanLines = 0,
   statusMessage,
+  filteredStale = false,
   onCopy,
   onSave,
   onClose,
@@ -235,6 +237,7 @@ export function ExportExcerptDialog({
       <div className="flex items-center justify-end gap-2 pt-1">
         <button
           type="button"
+          disabled={filteredStale && source === 'filtered'}
           data-testid="export-copy-btn"
           onClick={() => onCopy(buildReq())}
           className="ov-btn-ghost border border-[var(--ov-border)] px-2.5 py-1 text-[11px]"
@@ -243,6 +246,7 @@ export function ExportExcerptDialog({
         </button>
         <button
           type="button"
+          disabled={filteredStale && source === 'filtered'}
           data-testid="export-save-btn"
           onClick={() => onSave(buildReq())}
           className="rounded bg-[var(--ov-fg)] px-2.5 py-1 text-[11px] font-medium text-[var(--ov-bg)] hover:opacity-85"
@@ -251,6 +255,11 @@ export function ExportExcerptDialog({
         </button>
       </div>
 
+      {filteredStale && source === 'filtered' && (
+        <div role="status" className="text-[11px] text-[var(--ov-log-warn)]">
+          {t('text_viewer.results_stale')}
+        </div>
+      )}
       {statusMessage && (
         <div
           data-testid="export-status-msg"

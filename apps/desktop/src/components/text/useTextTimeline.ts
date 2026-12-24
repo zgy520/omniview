@@ -19,6 +19,7 @@ import type {
   TimeHistogramBucket,
 } from '../../types/text';
 import { extractJsTimestampMs } from './utils/logTime';
+import type { HistogramFocusMode } from './LogHistogramPanel';
 import type { FilterChipItem } from './utils/textViewerHelpers';
 
 export interface TextTimeRange {
@@ -32,7 +33,7 @@ export interface TextTimelineActions {
   jumpToLine: (lineNum: number) => void;
   applyTimeRangeFilter: (range: TextTimeRange | null) => void;
   jumpFilterToAnchor: (lineNum: number) => void;
-  openFilterWithTimeRange: (range: TextTimeRange) => void;
+  openFilterWithTimeRange: (range: TextTimeRange, focusMode?: HistogramFocusMode) => boolean | void;
 }
 
 export interface UseTextTimelineParams {
@@ -45,6 +46,10 @@ export interface UseTextTimelineParams {
   setSearchMode: Dispatch<SetStateAction<'find' | 'filter'>>;
   needsScrollSyncRef: MutableRefObject<boolean>;
   isFilterActive: boolean;
+  filterUpdating?: boolean;
+  filterFailed?: boolean;
+  traceIdentity?: string;
+  recentScope?: boolean;
   filterSummary: TextFilterSummary | null;
   searchQuery: string;
   excludeQuery: string;
@@ -67,6 +72,10 @@ export function useTextTimeline({
   setSearchMode,
   needsScrollSyncRef,
   isFilterActive,
+  filterUpdating = false,
+  filterFailed = false,
+  traceIdentity,
+  recentScope = false,
   filterSummary,
   searchQuery,
   excludeQuery,
@@ -83,6 +92,8 @@ export function useTextTimeline({
   const [histogramOpen, setHistogramOpen] = useState<boolean>(false);
   const [histogram, setHistogram] = useState<TextTimeHistogramResponse | null>(null);
   const [histogramLoading, setHistogramLoading] = useState<boolean>(false);
+  const [histogramError, setHistogramError] = useState(false);
+  const [histogramRetry, setHistogramRetry] = useState(0);
   const [histogramZoomStack, setHistogramZoomStack] = useState<TextTimeRange[]>([]);
   const [selectedTimeRange, setSelectedTimeRange] = useState<TextTimeRange | null>(null);
 
@@ -134,21 +145,22 @@ export function useTextTimeline({
   const hasNonTimeFilterCriteria =
     isFilterActive &&
     Boolean(
-      searchQuery.trim() ||
+      traceIdentity || searchQuery.trim() ||
         excludeQuery.trim() ||
         includeChips.some((c) => c.enabled && c.term.trim().length > 0) ||
         excludeChips.some((c) => c.enabled && c.term.trim().length > 0) ||
         selectedLevels.length > 0,
     );
-  const filterHistogramKey = !hasNonTimeFilterCriteria
-    ? 'unfiltered'
-    : filterSummary?.scanning
-      ? 'pending'
+  const filterHistogramKey = filterFailed ? 'failed' : filterUpdating || (hasNonTimeFilterCriteria && filterSummary?.scanning)
+    ? 'pending'
+    : !hasNonTimeFilterCriteria
+      ? 'unfiltered'
       : JSON.stringify({
+          trace: traceIdentity,
           q: searchQuery,
           ex: excludeQuery,
-          ic: includeChips.filter((c) => c.enabled).map((c) => c.term),
-          ec: excludeChips.filter((c) => c.enabled).map((c) => c.term),
+          ic: includeChips.filter((c) => c.enabled).map((c) => [c.term, c.field]),
+          ec: excludeChips.filter((c) => c.enabled).map((c) => [c.term, c.field]),
           m: includeMode,
           lv: selectedLevels,
           cs: caseSensitive,
@@ -157,22 +169,40 @@ export function useTextTimeline({
 
   // Lazy-fetch exact & filter-linked time distribution histogram when panel is opened
   useEffect(() => {
-    if (!histogramOpen || !info || info.total_lines === 0) {
+    if (!histogramOpen || !info || info.total_lines === 0 || recentScope) {
+      if (recentScope) setHistogram(null);
+      else if (histogramOpen && info?.indexing_complete && info.total_lines === 0) {
+        setHistogram({
+          has_timestamps: false, min_ms: null, max_ms: null, buckets: [], sampled: false,
+          partial: false, total_matched: 0, total_errors: 0, total_warns: 0, filtered: false,
+          peak_error_bucket_idx: null, peak_total_bucket_idx: null,
+          largest_gap_start_idx: null, largest_gap_end_idx: null,
+        });
+      }
+      setHistogramError(false);
       // LOG-19 review: reopen/append-after-close is an identity change and
       // fetches immediately instead of waiting behind the 3s debounce.
       histogramIdentityRef.current = null;
       setHistogramLoading(false);
       return;
     }
+    if (filterHistogramKey === 'failed') {
+      histogramIdentityRef.current = null;
+      setHistogramLoading(false);
+      setHistogramError(true);
+      return;
+    }
     if (filterHistogramKey === 'pending') {
       // Filter still scanning: the visible chart is the previous round.
       histogramIdentityRef.current = null;
       setHistogramLoading(true);
+      setHistogramError(false);
       return;
     }
     const identity = [
       docId,
       contentEpoch,
+      histogramRetry,
       info.indexing_complete,
       filterHistogramKey,
       activeHistogramZoom?.startMs ?? '',
@@ -186,6 +216,7 @@ export function useTextTimeline({
     const fetchHistogram = () => {
       reqId = nextEngineRequestId();
       setHistogramLoading(true);
+      setHistogramError(false);
       const hasCustomOpts = Boolean(activeHistogramZoom) || hasNonTimeFilterCriteria;
       const fetchPromise = hasCustomOpts
         ? engineClient.textGetTimeHistogram(docId, 48, reqId, {
@@ -204,7 +235,7 @@ export function useTextTimeline({
             setHistogram(res);
           }
         })
-        .catch(() => {})
+        .catch(() => { if (!cancelled) setHistogramError(true); })
         .finally(() => {
           if (!cancelled) {
             setHistogramLoading(false);
@@ -214,7 +245,8 @@ export function useTextTimeline({
     // LOG-19: see minimap note — growth-only changes debounce 3s so
     // 10 tail rounds cost at most one histogram scan, after the pause.
     const timer = growthOnly ? window.setTimeout(fetchHistogram, 3_000) : null;
-    if (!growthOnly) fetchHistogram();
+    if (growthOnly) setHistogramLoading(true); // previous chart is not current during debounce
+    else fetchHistogram();
     return () => {
       cancelled = true;
       if (timer !== null) window.clearTimeout(timer);
@@ -222,6 +254,8 @@ export function useTextTimeline({
     };
   }, [
     histogramOpen,
+    histogramRetry,
+    recentScope,
     docId,
     contentEpoch,
     info?.indexing_complete,
@@ -243,6 +277,7 @@ export function useTextTimeline({
       setHistogramOpen(restoredHistogramOpen);
       setHistogram(null);
       setHistogramLoading(false);
+      setHistogramError(false);
       setHistogramZoomStack(restoredZoomStack);
       setSelectedTimeRange(restoredTimeRange);
     },
@@ -270,15 +305,16 @@ export function useTextTimeline({
   );
 
   const applyHistogramTimeRange = useCallback(
-    (nextRange: TextTimeRange) => {
-      setSelectedTimeRange(nextRange);
-      actionsRef.current.openFilterWithTimeRange(nextRange);
+    (nextRange: TextTimeRange, focusMode?: HistogramFocusMode) => {
+      if (actionsRef.current.openFilterWithTimeRange(nextRange, focusMode) !== false) {
+        setSelectedTimeRange(nextRange);
+      }
     },
     [actionsRef],
   );
 
   const handleSelectHistogramBucket = useCallback(
-    (bucket: TimeHistogramBucket, extendRange: boolean) => {
+    (bucket: TimeHistogramBucket, extendRange: boolean, focusMode?: HistogramFocusMode) => {
       const nextRange =
         extendRange && selectedTimeRange
           ? {
@@ -286,14 +322,14 @@ export function useTextTimeline({
               endMs: Math.max(selectedTimeRange.endMs, bucket.end_ms),
             }
           : { startMs: bucket.start_ms, endMs: bucket.end_ms };
-      applyHistogramTimeRange(nextRange);
+      applyHistogramTimeRange(nextRange, focusMode);
     },
     [applyHistogramTimeRange, selectedTimeRange],
   );
 
   const handleSelectHistogramRange = useCallback(
-    (range: TextTimeRange) => {
-      applyHistogramTimeRange(range);
+    (range: TextTimeRange, focusMode?: HistogramFocusMode) => {
+      applyHistogramTimeRange(range, focusMode);
     },
     [applyHistogramTimeRange],
   );
@@ -363,6 +399,8 @@ export function useTextTimeline({
     setHistogramOpen,
     histogram,
     histogramLoading,
+    histogramError,
+    retryHistogram: () => setHistogramRetry((v) => v + 1),
     histogramZoomStack,
     selectedTimeRange,
     setSelectedTimeRange,

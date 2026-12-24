@@ -677,7 +677,6 @@ const TextLineRow = memo(
               onToggleStackHead(line.line_number, true);
               return;
             }
-            onInspectLine(line);
           }}
           onContextMenu={(e) => {
             e.preventDefault();

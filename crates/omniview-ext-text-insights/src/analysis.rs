@@ -71,6 +71,12 @@ pub struct TimeHistogramBucket {
     pub end_ms: i64,
     pub label: String,
     pub start_line: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional))]
+    pub first_error_line: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional))]
+    pub first_warn_line: Option<u64>,
     pub total_count: u32,
     pub error_count: u32,
     pub warn_count: u32,
@@ -1247,6 +1253,8 @@ fn build_time_buckets(
                 end_ms,
                 label: format_timestamp_label(start_ms, span_ms),
                 start_line: (idx as u64 * total_lines.max(1)) / (b_count as u64),
+                first_error_line: None,
+                first_warn_line: None,
                 total_count: 0,
                 error_count: 0,
                 warn_count: 0,
@@ -1354,8 +1362,14 @@ fn record_bucket_hit(
     }
     b.total_count = b.total_count.saturating_add(1);
     match level {
-        LogLevel::Error => b.error_count = b.error_count.saturating_add(1),
-        LogLevel::Warn => b.warn_count = b.warn_count.saturating_add(1),
+        LogLevel::Error => {
+            b.first_error_line.get_or_insert(line_number);
+            b.error_count = b.error_count.saturating_add(1);
+        }
+        LogLevel::Warn => {
+            b.first_warn_line.get_or_insert(line_number);
+            b.warn_count = b.warn_count.saturating_add(1);
+        }
         _ => {}
     }
 }
@@ -2091,6 +2105,14 @@ mod tests {
         assert_eq!(hist.total_errors, 1);
         assert_eq!(hist.total_warns, 1);
         assert_eq!(hist.peak_error_bucket_idx, Some(0));
+        assert_eq!(hist.buckets[0].start_line, 0);
+        assert_eq!(hist.buckets[0].first_error_line, Some(1));
+        assert_eq!(hist.buckets[0].first_warn_line, Some(2));
+        assert!(hist
+            .buckets
+            .iter()
+            .skip(1)
+            .all(|b| b.first_error_line.is_none() && b.first_warn_line.is_none()));
         assert!(hist.largest_gap_start_idx.is_some());
         assert!(hist.largest_gap_end_idx.is_some());
 

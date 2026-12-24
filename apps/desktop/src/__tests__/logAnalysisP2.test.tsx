@@ -880,7 +880,7 @@ describe('Slice P2: Time histogram, F2 bookmarks with time delta, and sanitized 
     const truncBtn = await screen.findByTestId('line-truncated-ellipsis-0');
     fireEvent.click(truncBtn);
     await waitFor(() => {
-      expect(fullLineSpy).toHaveBeenCalledWith(p2LogTab.doc_id, 0);
+      expect(fullLineSpy).toHaveBeenCalledWith(p2LogTab.doc_id, 0, undefined, { requestId: expect.any(Number) });
     });
     const inspector = await screen.findByTestId('log-inspector-drawer');
     expect(within(inspector).getByTestId('inspector-format-badge')).toHaveTextContent('JSON');

@@ -12,7 +12,7 @@ import { structuredCapability, type StructuredSurface } from './structuredBookma
 
 interface Params {
   docId: number; viewId: string; fileId: string; verified: boolean; persistent: boolean; ready: boolean;
-  contentEpochRef: React.RefObject<string>; filterRequestRef: React.RefObject<number>; filterSnapshot: symbol;
+  contentEpochRef: React.RefObject<string>; filterRequestRef: React.RefObject<number>; filterSnapshot: symbol; filteredStale?: boolean;
   title: string; activeDocIdRef: React.RefObject<number>; viewMode: TextViewMode; markdownRevision: number;
   currentBookmarkLine: () => number; sourceSlice: () => TextLineSlice | undefined;
   jumpToBookmark: (n: number) => void; setFocusedLine: (line: TextLineSlice) => void; t: TFunction;
@@ -21,7 +21,7 @@ interface Params {
 
 /** Text presentation and excerpt formatting; persistence and operation ordering belong to useBookmarks. */
 export function useTextBookmarksExport({ docId, viewId, fileId, verified, persistent, ready, contentEpochRef,
-  filterRequestRef, filterSnapshot, title, activeDocIdRef, viewMode, markdownRevision,
+  filterRequestRef, filterSnapshot, filteredStale = false, title, activeDocIdRef, viewMode, markdownRevision,
   currentBookmarkLine, sourceSlice, jumpToBookmark, setFocusedLine, t, encoding, totalLines, fileSize, onStructuredJump }: Params) {
   const [bookmarksOpen, setBookmarksOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
@@ -83,6 +83,10 @@ export function useTextBookmarksExport({ docId, viewId, fileId, verified, persis
     } };
   }
   async function exportExcerpt(req: ExcerptExportRequest, save: boolean) {
+    if (req.source === 'filtered' && filteredStale) {
+      setExportStatusMsg(t('text_viewer.results_stale'));
+      return;
+    }
     const seq = ++exportSeq.current;
     const epoch = contentEpochRef.current, filter = filterRequestRef.current;
     const current = () => seq === exportSeq.current && activeDocIdRef.current === docId && (save ||

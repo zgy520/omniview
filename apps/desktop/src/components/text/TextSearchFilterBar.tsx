@@ -32,6 +32,7 @@ export interface TextSearchFilterBarProps {
   searchScanning: boolean;
   /** LOG-15: inputs differ from the conditions behind the visible counts. */
   resultsStale?: boolean;
+  filterUpdating?: boolean;
   searchPartial?: boolean;
   searchTruncated?: boolean;
   resultsDrawerOpen: boolean;
@@ -105,6 +106,7 @@ export function TextSearchFilterBar({
   activeHitIdx,
   searchScanning,
   resultsStale = false,
+  filterUpdating = false,
   searchPartial = false,
   searchTruncated = false,
   resultsDrawerOpen,
@@ -341,7 +343,11 @@ export function TextSearchFilterBar({
                     data-testid={`level-facet-${lvl.key}`}
                     aria-pressed={active}
                     title={searchMode === 'find' ? t('text_viewer.filter_only_hint') : undefined}
-                    onClick={withFocus(() => onToggleLevel(lvl.key))}
+                    onClick={(event) => {
+                      onToggleLevel(lvl.key);
+                      if (searchQuery.trim()) focusSearchInput();
+                      else event.currentTarget.focus({ preventScroll: true });
+                    }}
                     style={{ color: `var(${lvl.colorVar})` }}
                     className={`inline-flex h-6 items-center gap-1 rounded-full border px-2 font-mono text-[10px] font-semibold transition-colors ${
                       active
@@ -425,7 +431,7 @@ export function TextSearchFilterBar({
             >
               {t('text_viewer.results_stale')}
             </span>
-            {filterSummary?.scanning ? (
+            {filterUpdating || (!resultsStale && filterSummary?.scanning) ? (
               <span data-testid="filter-scanning-badge" className="ms-1 opacity-80">
                 {t('text_viewer.search_results_scanning')}
               </span>
@@ -434,17 +440,17 @@ export function TextSearchFilterBar({
                 {t('text_viewer.filter_indexing_partial')}
               </span>
             ) : null}
-            {filterSummary?.truncated && (
+            {!resultsStale && filterSummary?.truncated && (
               <span data-testid="filter-truncated-badge" className="ms-1 text-[var(--ov-log-warn)]">
                 {t('text_viewer.filter_truncated')}
               </span>
             )}
-            {filterSummary?.partial && (
+            {!resultsStale && filterSummary?.partial && (
               <span data-testid="filter-partial-badge" className="ms-1 text-[var(--ov-log-warn)]">
                 {t('text_viewer.filter_long_line_partial')}
               </span>
             )}
-            {(filterSummary?.attached_stack_lines ?? 0) > 0 && (
+            {!resultsStale && (filterSummary?.attached_stack_lines ?? 0) > 0 && (
               <span data-testid="filter-attached-stacks-count" className="ms-1 opacity-80">
                 {t('text_viewer.filter_attached_stacks', {
                   count: filterSummary!.attached_stack_lines!,

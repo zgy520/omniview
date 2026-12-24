@@ -29,7 +29,7 @@ export type TextMinimapResponse = { total_lines: number, buckets: Array<MinimapB
  */
 partial?: boolean, level_counts: LogLevelCounts, has_timestamps: boolean, has_stack_traces: boolean, };
 
-export type TimeHistogramBucket = { start_ms: number, end_ms: number, label: string, start_line: number, total_count: number, error_count: number, warn_count: number, };
+export type TimeHistogramBucket = { start_ms: number, end_ms: number, label: string, start_line: number, first_error_line?: number, first_warn_line?: number, total_count: number, error_count: number, warn_count: number, };
 
 export type TextTimeHistogramResponse = { has_timestamps: boolean, min_ms: number | null, max_ms: number | null, buckets: Array<TimeHistogramBucket>, sampled: boolean,
 /**

@@ -257,7 +257,8 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: copy } });
     try {
       await renderWithI18n(<TextViewer tab={textTab(507, 'trace.log', 'log')} />);
-      fireEvent.doubleClick(await screen.findByTestId('log-line-1'));
+      fireEvent.contextMenu(await screen.findByTestId('log-line-1'));
+      fireEvent.click(await screen.findByTestId('ctx-inspect-line'));
       fireEvent.click(await screen.findByTestId('trace-context.traceId'));
       const bar = await screen.findByTestId('log-trace-bar');
       await waitFor(() => expect(bar).toHaveTextContent('215 ms'));

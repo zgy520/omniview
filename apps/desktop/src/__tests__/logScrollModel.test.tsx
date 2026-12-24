@@ -183,6 +183,38 @@ describe('LOG-23 TextViewer wiring', () => {
     vi.unstubAllGlobals();
   });
 
+  it('LOG-24 preserves an exact deep jump through horizontal scroll events', async () => {
+    await renderLog(6_478_737);
+    const scroller = screen.getByTestId('text-virtual-scroller');
+    // jsdom does not quantize scrollTop like a browser; emulate its pixel rounding.
+    let top = 0;
+    Object.defineProperty(scroller, 'scrollTop', {
+      configurable: true, get: () => top, set: (v: number) => { top = Math.round(v); },
+    });
+    fireEvent.keyDown(window, { key: 'g', ctrlKey: true });
+    fireEvent.change(await screen.findByTestId('goto-input'), { target: { value: '3587252' } });
+    fireEvent.click(screen.getByTestId('goto-submit-btn'));
+    expect(await screen.findByTestId('log-line-3587251')).toBeInTheDocument();
+    const initialTop = scroller.scrollTop;
+    // Consume the programmatic event, then a pure horizontal event.
+    fireEvent.scroll(scroller);
+    await act(async () => {
+      fireEvent.scroll(scroller, { target: { scrollLeft: 1200 } });
+      await new Promise((r) => setTimeout(r, 40));
+    });
+    expect(scroller.scrollTop).toBe(initialTop);
+    expect(screen.getByTestId('log-line-3587251')).toBeInTheDocument();
+    expect(screen.queryByTestId('scroll-drag-target')).not.toBeInTheDocument();
+    // A vertical move and return within the same frame is also a no-op.
+    await act(async () => {
+      fireEvent.scroll(scroller, { target: { scrollTop: initialTop + 10 } });
+      fireEvent.scroll(scroller, { target: { scrollTop: initialTop } });
+      await new Promise((r) => setTimeout(r, 40));
+    });
+    expect(screen.getByTestId('log-line-3587251')).toBeInTheDocument();
+    expect(screen.queryByTestId('scroll-drag-target')).not.toBeInTheDocument();
+  });
+
   it('walks sub-line screens of a tall wrap row before advancing the start row', async () => {
     await renderLog();
     await act(async () => {

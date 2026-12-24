@@ -264,6 +264,10 @@ export function useTextSearchFilter({
   // the DOM may still show the previous window while a scroll fetch is pending.
   const [filteredViewportStart, setFilteredViewportStart] = useState<number>(-1);
   const [filterSummary, setFilterSummary] = useState<TextFilterSummary | null>(null);
+  // LOG-36: only the current applied filter may serve rows/status. The
+  // previous snapshot remains visible (marked stale) while apply/viewport wait.
+  const filterReadyRef = useRef(true);
+  const [filterUpdating, setFilterUpdating] = useState(false);
   // LOG-15: snapshot of the conditions that produced the visible results.
   // While the inputs differ (debounce window), counts/highlights are stale
   // and must be labelled as the previous round, not the current query.
@@ -327,11 +331,14 @@ export function useTextSearchFilter({
   const lastFilteredStartRef = useRef<number>(0);
   const contentEpochRef = useRef('');
   contentEpochRef.current = `${docId}|${drawerCacheEpoch}|${fileSize}`;
+  const contentRevisionRef = useRef('');
+  contentRevisionRef.current = `${docId}|${drawerCacheEpoch}`;
   const matchedLinesRef = useRef<number>(0);
   matchedLinesRef.current = filterSummary?.matched_lines ?? 0;
 
   const loadFilteredViewport = useCallback(
     (idx: number, col: number) => {
+      if (!filterReadyRef.current) return Promise.resolve();
       const targetDocId = docId;
       const rowsToFetch = fetchRowsRef.current;
       const filterRequest = activeFilterIdRef.current;
@@ -339,7 +346,7 @@ export function useTextSearchFilter({
       const content = contentEpochRef.current;
       const epoch = `${content}|${filterRequest}`;
       const current = () =>
-        filterRequest === activeFilterIdRef.current && content === contentEpochRef.current;
+        filterReadyRef.current && filterRequest === activeFilterIdRef.current && content === contentEpochRef.current;
       const scrollingUp = idx < lastFilteredStartRef.current;
       lastFilteredStartRef.current = idx;
       if (col === 0 && filterRequest > 0) {
@@ -466,18 +473,33 @@ export function useTextSearchFilter({
   // Jump the active filter view to the row nearest a source line (histogram
   // bucket click, returning from source inspection). No condition change.
   const jumpFilterToAnchor = useCallback(
-    async (anchorLine: number) => {
+    async (anchorLine: number, exact = false) => {
       const request = activeFilterIdRef.current;
       const matched = matchedLinesRef.current;
-      if (request <= 0 || matched <= 0) return;
+      if (!filterReadyRef.current || request <= 0 || matched <= 0) return;
       const order = windowRef.current ? 'descending' : 'ascending';
       const index = await resolveFilterAnchorIndex(request, matched, anchorLine, order);
-      if (index === null || request !== activeFilterIdRef.current) return;
+      if (index === null || request !== activeFilterIdRef.current || !filterReadyRef.current) return;
+      if (exact) {
+        try {
+          const row = await engineClient.textReadFilteredViewport(docId, index, 1, 0, maxCols);
+          if (request !== activeFilterIdRef.current || !filterReadyRef.current) return;
+          if (row.lines[0]?.line_number !== anchorLine) {
+            setSearchError(t('text_viewer.histogram_anchor_unavailable'));
+            return;
+          }
+          setSearchError(null);
+          setFocusedLine(row.lines[0]);
+        } catch {
+          if (request === activeFilterIdRef.current) setSearchError(t('text_viewer.histogram_anchor_unavailable'));
+          return;
+        }
+      }
       needsScrollSyncRef.current = true;
       setFilterStartIndex(index);
       void loadFilteredViewport(index, 0);
     },
-    [loadFilteredViewport, needsScrollSyncRef, resolveFilterAnchorIndex],
+    [docId, maxCols, t, setFocusedLine, loadFilteredViewport, needsScrollSyncRef, resolveFilterAnchorIndex],
   );
 
   // LOG-11: reveal the hit nearest the anchor once streaming hits reach it
@@ -566,18 +588,18 @@ export function useTextSearchFilter({
 
   // Poll progressive background filter scan and pull first screen if Stage 1 had sparse matches
   useEffect(() => {
-    if (!isFilterScanning) return;
+    if (!isFilterScanning || filterUpdating) return;
     let cancelled = false;
     let inFlight = false;
     const timer = window.setInterval(() => {
-      if (inFlight) return;
+      if (inFlight || !filterReadyRef.current) return;
       inFlight = true;
       const request = activeFilterIdRef.current;
       const content = contentEpochRef.current;
       void engineClient
         .textFilterStatus(docId)
         .then((next) => {
-          if (cancelled || request !== activeFilterIdRef.current ||
+          if (cancelled || !filterReadyRef.current || request !== activeFilterIdRef.current ||
               content !== contentEpochRef.current || !next.active) return;
           matchedLinesRef.current = next.matched_lines;
           setFilterSummary(next);
@@ -622,7 +644,7 @@ export function useTextSearchFilter({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [isFilterScanning, docId, loadFilteredViewport, needsScrollSyncRef, overscanRows, resolveFilterAnchorIndex, visibleRowsRef]);
+  }, [isFilterScanning, filterUpdating, docId, loadFilteredViewport, needsScrollSyncRef, overscanRows, resolveFilterAnchorIndex, visibleRowsRef]);
 
   const cancelPendingSearchTimers = useCallback(() => {
     if (searchDebounceRef.current !== null) {
@@ -717,7 +739,10 @@ export function useTextSearchFilter({
       }
       const nextFilterId = nextEngineRequestId();
       activeFilterIdRef.current = nextFilterId;
-      if (wasActive) {
+      const needsReset = wasActive || !filterReadyRef.current;
+      filterReadyRef.current = true;
+      setFilterUpdating(false);
+      if (needsReset) {
         void engineClient
           .textFilterApply(
             docId,
@@ -959,6 +984,9 @@ export function useTextSearchFilter({
       activeSearchIdRef.current = nextEngineRequestId();
       const nextFilterId = nextEngineRequestId();
       activeFilterIdRef.current = nextFilterId;
+      filterReadyRef.current = false;
+      setFilterUpdating(true);
+      pendingFilterAnchorRef.current = null;
       flushedFirstBatchRef.current = false;
       setSearchScanning(false);
       setSearchOutcome(null);
@@ -1047,12 +1075,9 @@ export function useTextSearchFilter({
         skipNextFilterReloadRef.current =
           summary.active &&
           (!wheelState.isFilterActive || wheelState.activeStartRow !== targetFilterStart);
-        setFilterSummary(summary);
-        setFilterStartIndex(targetFilterStart);
-        needsScrollSyncRef.current = true;
         if (summary.active) {
-          const seq = ++viewportSeqRef.current;
-          const content = contentEpochRef.current;
+          ++viewportSeqRef.current;
+          const revision = contentRevisionRef.current;
           const vp = await engineClient.textReadFilteredViewport(
             docId,
             targetFilterStart,
@@ -1060,12 +1085,17 @@ export function useTextSearchFilter({
             0,
             maxCols,
           );
-          if (nextFilterId !== activeFilterIdRef.current || content !== contentEpochRef.current) return;
-          if (action) progress.accept(action);
-          if (seq === viewportSeqRef.current) {
-            setFilteredLines(vp.lines);
-            setFilteredViewportStart(targetFilterStart);
+          if (nextFilterId !== activeFilterIdRef.current) return;
+          if (revision !== contentRevisionRef.current) {
+            // The source was rotated or re-decoded while the viewport was in flight. Do not
+            // commit it; a replacement/reload owns the new content.
+            setFilterUpdating(false);
+            setSearchError(t('text_viewer.results_stale'));
+            return;
           }
+          if (action) progress.accept(action);
+          setFilteredLines(vp.lines);
+          setFilteredViewportStart(targetFilterStart);
           if (opts.commitHistoryMode === 'immediate') {
             commitHistoryEntry(opts);
           } else if (opts.commitHistoryMode === 'dwell') {
@@ -1076,8 +1106,15 @@ export function useTextSearchFilter({
           setFilteredLines([]);
           setFilteredViewportStart(-1);
         }
+        // Publish the new rows, summary and anchor together.
+        filterReadyRef.current = true;
+        setFilterSummary(summary);
+        setFilterStartIndex(targetFilterStart);
+        needsScrollSyncRef.current = true;
+        setFilterUpdating(false);
       } catch (err) {
         if (activeFilterIdRef.current === nextFilterId) {
+          setFilterUpdating(false);
           setSearchError(describeSearchError(err, Boolean(opts.trace)));
         }
       }
@@ -2439,6 +2476,8 @@ export function useTextSearchFilter({
     }
     activeSearchIdRef.current = nextEngineRequestId();
     activeFilterIdRef.current = nextEngineRequestId();
+    filterReadyRef.current = true;
+    setFilterUpdating(false);
     pendingHitBatchRef.current = [];
     flushedFirstBatchRef.current = false;
     filterChipSeqRef.current = Math.max(
@@ -2695,9 +2734,10 @@ export function useTextSearchFilter({
   const exportFilterSnapshot = useMemo(() => Symbol(), [
     searchMode, searchQuery, excludeQuery, caseSensitive, useRegex, includeMode,
     includeChips, excludeChips, selectedLevels, includeStackTraces, trace, windowRef.current,
-    filterSummary?.matched_lines, filterSummary?.scanned_lines, filterSummary?.scanning,
+    filterSummary?.matched_lines, filterSummary?.scanned_lines, filterSummary?.scanning, filterUpdating,
   ]);
   const resultsStale = Boolean(
+    (searchMode === 'filter' && (!filterReadyRef.current || filterUpdating)) ||
     committedSearch &&
       (committedSearch.mode !== searchMode ||
         committedSearch.query !== searchQuery ||
@@ -2715,6 +2755,7 @@ export function useTextSearchFilter({
     exportFilterSnapshot,
     committedSearch,
     resultsStale,
+    filterUpdating,
     trace,
     startTrace,
     logWindow: windowRef.current,
@@ -2731,8 +2772,10 @@ export function useTextSearchFilter({
     caseSensitive,
     useRegex,
     selectedLevels,
+    setSelectedLevels,
     includeStackTraces,
     searchError,
+    setSearchError,
     reportReaderSearchInvalid,
     searchHits,
     activeHitIdx,

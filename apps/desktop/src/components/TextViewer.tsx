@@ -164,7 +164,7 @@ export function TextViewer({
   const fetchRowsRef = useRef<number>(DEFAULT_VISIBLE_ROWS + OVERSCAN_ROWS);
   const initialDetectedEncodingRef = useRef<string | null>(null);
   const lastScrollTopRef = useRef<number>(0);
-  const programScrollTargetTopRef = useRef<number | null>(null);
+  const observedScrollTopRef = useRef<number>(0);
   // LOG-23: rAF-coalesced native scroll commits + drag target hint timer.
   const dragHintTimerRef = useRef<number | null>(null);
   const scrollCommitRef = useRef<(scrollTop: number) => void>(() => {});
@@ -182,7 +182,7 @@ export function TextViewer({
     el.scrollTop = top;
     const appliedTop = el.scrollTop;
     lastScrollTopRef.current = appliedTop;
-    programScrollTargetTopRef.current = appliedTop;
+    observedScrollTopRef.current = appliedTop;
   }, []);
   const pendingRevealRef = useRef<PendingRevealTarget | null>(null);
   // Restored target line still beyond the scanned prefix of a large file being indexed.
@@ -308,6 +308,10 @@ export function TextViewer({
     line: TextLineSlice;
   } | null>(null);
   const [inspectedLine, setInspectedLine] = useState<TextLineSlice | null>(null);
+  const openInspector = useCallback((line: TextLineSlice) => {
+    setFocusedLine(line);
+    setInspectedLine(line);
+  }, []);
   const [expandedLines, setExpandedLines] = useState<
     Record<
       number,
@@ -513,6 +517,10 @@ export function TextViewer({
     setSearchMode: searchFilter.setSearchMode,
     needsScrollSyncRef,
     isFilterActive: searchFilter.isFilterActive,
+    filterUpdating: searchFilter.filterUpdating || (searchFilter.searchMode === 'filter' && searchFilter.resultsStale),
+    filterFailed: searchFilter.searchMode === 'filter' && searchFilter.resultsStale && Boolean(searchFilter.searchError),
+    traceIdentity: searchFilter.trace ? JSON.stringify(searchFilter.trace) : undefined,
+    recentScope: Boolean(searchFilter.logWindow),
     filterSummary: searchFilter.filterSummary,
     searchQuery: searchFilter.searchQuery,
     excludeQuery: searchFilter.excludeQuery,
@@ -654,6 +662,7 @@ export function TextViewer({
     contentEpochRef: bookmarkProjectionRef,
     filterRequestRef: searchFilter.activeFilterIdRef,
     filterSnapshot: searchFilter.exportFilterSnapshot,
+    filteredStale: searchFilter.searchMode === 'filter' && searchFilter.resultsStale,
     title: tab.metadata.title,
     activeDocIdRef,
     viewMode,
@@ -1054,8 +1063,11 @@ export function TextViewer({
   timelineActionsRef.current = {
     clearFilterViewState: searchFilter.clearFilterViewState,
     cancelPendingSearchTimers: searchFilter.cancelPendingSearchTimers,
-    jumpToLine,
-    jumpFilterToAnchor: (lineNum) => void searchFilter.jumpFilterToAnchor(lineNum),
+    jumpToLine: (lineNum) => {
+      setFocusedLine({ line_number: lineNum, byte_offset: 0, text: '', truncated: false, total_line_bytes: 0 });
+      jumpToLine(lineNum);
+    },
+    jumpFilterToAnchor: (lineNum) => void searchFilter.jumpFilterToAnchor(lineNum, true),
     applyTimeRangeFilter: (range) => {
       if (searchFilter.searchMode === 'filter') {
         void searchFilter.runSearchOrFilter({
@@ -1065,11 +1077,23 @@ export function TextViewer({
           caseSens: searchFilter.caseSensitive,
           regex: searchFilter.useRegex,
           levels: searchFilter.selectedLevels,
+          ...(searchFilter.trace ? { trace: searchFilter.trace } : {}),
           timeRange: range,
         });
       }
     },
-    openFilterWithTimeRange: (nextRange) => {
+    openFilterWithTimeRange: (nextRange, focusMode) => {
+      const requested = focusMode === 'error' ? ['error'] : focusMode === 'error_warn' ? ['error', 'warn'] : null;
+      const levels = requested
+        ? (searchFilter.selectedLevels.length
+          ? searchFilter.selectedLevels.filter((level) => requested.includes(level))
+          : requested)
+        : searchFilter.selectedLevels;
+      if (requested && levels.length === 0) {
+        searchFilter.setSearchError(t('text_viewer.histogram_level_conflict'));
+        return false;
+      }
+      searchFilter.setSelectedLevels(levels);
       searchFilter.setSearchOpen(true);
       searchFilter.setSearchMode('filter');
       if (viewMode !== 'source') {
@@ -1082,7 +1106,8 @@ export function TextViewer({
         exclude: searchFilter.excludeQuery,
         caseSens: searchFilter.caseSensitive,
         regex: searchFilter.useRegex,
-        levels: searchFilter.selectedLevels,
+        levels,
+        ...(searchFilter.trace ? { trace: searchFilter.trace } : {}),
         timeRange: nextRange,
       });
     },
@@ -2235,16 +2260,18 @@ export function TextViewer({
     if (!initializedRef.current || !info || needsScrollSyncRef.current) return;
     const el = scrollRef.current;
     if (!el) return;
-    if (
-      programScrollTargetTopRef.current !== null &&
-      Math.abs(el.scrollTop - programScrollTargetTopRef.current) <= 2
-    ) {
-      programScrollTargetTopRef.current = null;
-      lastScrollTopRef.current = el.scrollTop;
+    // Native scroll events also fire when only scrollLeft changes. At the
+    // virtual-height cap, round-tripping an unchanged Y through pixels
+    // can lose the exact source row selected by a search or jump.
+    const top = el.scrollTop;
+    if (top === observedScrollTopRef.current) return;
+    observedScrollTopRef.current = top;
+    if (top === lastScrollTopRef.current) {
+      // A vertical drag returned to the committed position before the rAF.
+      scrollCoalescerRef.current?.cancel();
       return;
     }
-    programScrollTargetTopRef.current = null;
-    scrollCoalescerRef.current?.push(el.scrollTop);
+    scrollCoalescerRef.current?.push(top);
   }
 
   useEffect(() => {
@@ -2530,6 +2557,19 @@ export function TextViewer({
   const stableCloseHistogram = useCallback(() => setHistogramOpenRef.current(false), []);
 
   const displayLines = searchFilter.isFilterActive ? searchFilter.filteredLines : lines;
+  const inspectorTarget = focusedLine?.line_number ?? inspectedLine?.line_number;
+  const inspectorMatch = !sourceLocating && !switchingEncoding && !searchFilter.resultsStale
+    ? displayLines.find((row) => row.line_number === inspectorTarget) : undefined;
+  useEffect(() => {
+    if (inspectedLine && inspectorMatch && inspectedLine !== inspectorMatch &&
+      (inspectedLine.line_number !== inspectorMatch.line_number || inspectedLine.text !== inspectorMatch.text ||
+        inspectedLine.truncated !== inspectorMatch.truncated || inspectedLine.total_line_bytes !== inspectorMatch.total_line_bytes)) {
+      setInspectedLine(inspectorMatch);
+    }
+  }, [inspectedLine, inspectorMatch]);
+  const inspectorRow = !sourceLocating && !switchingEncoding && !searchFilter.resultsStale
+    ? (inspectorMatch ?? (inspectedLine?.line_number === inspectorTarget ? inspectedLine : null))
+    : null;
   const displayRows = useMemo(
     () =>
       viewMode === 'source'
@@ -3075,6 +3115,7 @@ export function TextViewer({
         }
         searchScanning={isMarkdownReaderFind ? false : searchFilter.searchScanning}
         resultsStale={!isMarkdownReaderFind && searchFilter.resultsStale}
+        filterUpdating={searchFilter.filterUpdating}
         searchPartial={Boolean(incompleteGzip || (!isMarkdownReaderFind && searchFilter.searchOutcome?.partial))}
         searchTruncated={!isMarkdownReaderFind && Boolean(searchFilter.searchOutcome?.truncated)}
         resultsDrawerOpen={searchFilter.resultsDrawerOpen}
@@ -3133,6 +3174,9 @@ export function TextViewer({
         <LogHistogramPanel
           histogram={timeline.histogram}
           loading={timeline.histogramLoading}
+          error={timeline.histogramError}
+          scopeBlocked={Boolean(searchFilter.logWindow)}
+          onRetry={searchFilter.searchMode === 'filter' && searchFilter.resultsStale && searchFilter.searchError ? undefined : timeline.retryHistogram}
           selectedRange={timeline.selectedTimeRange}
           canZoomOut={timeline.histogramZoomStack.length > 0}
           currentViewportRatio={timeline.computeCurrentViewportRatio(
@@ -3407,7 +3451,7 @@ export function TextViewer({
                       showWhitespace={showWhitespace}
                       lineEnding={info?.line_ending}
                       onFocusLine={setFocusedLine}
-                      onInspectLine={setInspectedLine}
+                      onInspectLine={openInspector}
                       onLoadMoreLine={stableLoadMoreLine}
                       onOpenContextMenu={setContextMenu}
                       onToggleBookmark={bookmarkSuite.available ? bookmarkSuite.handleToggleBookmark : undefined}
@@ -3502,10 +3546,18 @@ export function TextViewer({
               />
             )}
 
-            {inspectedLine && (
+            {inspectedLine && !inspectorRow && (
+              <aside className="flex w-80 shrink-0 flex-col border-s border-[var(--ov-border)] bg-[var(--ov-chrome)] p-2 text-xs">
+                <button type="button" className="ov-btn-ghost self-end" onClick={() => setInspectedLine(null)}
+                  aria-label={t('text_viewer.inspector_close')}>×</button>
+                <span role="status">{t('text_viewer.inspector_loading_full')}</span>
+              </aside>
+            )}
+            {inspectedLine && inspectorRow && (
               <LogInspectorDrawer
+                key={`${tab.doc_id}:${searchFilter.drawerCacheEpoch}:${inspectorRow.line_number}:${inspectorRow.byte_offset}`}
                 docId={tab.doc_id}
-                line={inspectedLine}
+                line={inspectorRow}
                 onClose={() => setInspectedLine(null)}
                 onTrace={(selection) => {
                   pendingLogEnd.current = null;
@@ -3597,7 +3649,7 @@ export function TextViewer({
         menuRef={contextMenuRef}
         onHighlightSelection={searchFilter.handleAddHighlightRule}
         onQuickFilter={searchFilter.handleQuickFilter}
-        onInspectLine={setInspectedLine}
+        onInspectLine={openInspector}
         fileActions={fileContextActions}
         onClose={() => setContextMenu(null)}
       />
@@ -3645,6 +3697,7 @@ export function TextViewer({
             : 0
         }
         statusMessage={bookmarkSuite.exportStatusMsg}
+        filteredStale={searchFilter.searchMode === 'filter' && searchFilter.resultsStale}
         onCopy={(req) => void bookmarkSuite.handleCopyExcerpt(req)}
         onSave={(req) => void bookmarkSuite.handleSaveExcerpt(req)}
         onClose={() => bookmarkSuite.setExportOpen(false)}

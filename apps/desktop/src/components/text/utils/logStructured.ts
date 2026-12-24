@@ -26,6 +26,8 @@ export interface ParsedLogLine {
   format: LogStructureFormat;
   fields: ParsedLogField[];
   raw: string;
+  /** Non-field spans from a mixed logfmt line, not filterable fields. */
+  unparsed?: string;
 }
 
 function flattenJsonFields(
@@ -105,7 +107,11 @@ export function parseStructuredLogLine(line: string): ParsedLogLine {
   const logfmtFields: ParsedLogField[] = [];
   LOGFMT_PAIR_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
+  const nonFields: string[] = [];
+  let lastFieldEnd = 0;
   while ((match = LOGFMT_PAIR_RE.exec(line)) !== null && logfmtFields.length < 120) {
+    nonFields.push(line.slice(lastFieldEnd, match.index));
+    lastFieldEnd = match.index + match[0].length;
     const key = match[1];
     const quotedVal = match[2];
     const bareVal = match[3];
@@ -125,7 +131,9 @@ export function parseStructuredLogLine(line: string): ParsedLogLine {
     });
   }
   if (logfmtFields.length >= 2 || logfmtFields.some(isTraceField)) {
-    return { format: 'logfmt', fields: logfmtFields, raw: line };
+    nonFields.push(line.slice(lastFieldEnd));
+    return { format: 'logfmt', fields: logfmtFields, raw: line,
+      unparsed: nonFields.map((part) => part.trim()).filter(Boolean).join(' ') };
   }
 
   const tsMatch = /^(\[?\d{4}[-/]\d{2}[-/]\d{2}[T ]\d{2}:\d{2}:\d{2}[^\s\]]*\]?)/.exec(line);

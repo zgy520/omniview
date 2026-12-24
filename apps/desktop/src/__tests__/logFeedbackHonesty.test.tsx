@@ -228,6 +228,37 @@ describe('LOG-15 feedback honesty', () => {
       { timeout: 3000 },
     );
   });
+  it('LOG-36 marks old rows and counts stale while a replacement filter waits', async () => {
+    await renderLog();
+    await openFind();
+    const summary = { active: true, matched_lines: 800, scanned_lines: TOTAL,
+      level_counts: { error: 100, warn: 100, info: 800, debug: 0, other: 0 },
+      truncated: true, attached_stack_lines: 0, scanning: false };
+    const filterSpy = vi.mocked(engineClient.textFilterApply);
+    filterSpy.mockResolvedValue(summary);
+    vi.mocked(engineClient.textReadFilteredViewport).mockResolvedValue({
+      start_index: 0, total_matched: 800, total_lines: TOTAL, lines: [slice(1)],
+    });
+    fireEvent.click(screen.getByTestId('level-facet-info'));
+    await waitFor(() => expect(screen.getByTestId('filter-match-count')).toHaveTextContent('800'));
+    let finish!: (value: typeof summary) => void;
+    filterSpy.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    fireEvent.click(screen.getByTestId('level-facet-error'));
+    await waitFor(() => expect(typeof finish).toBe('function'));
+    expect(screen.getByTestId('filter-match-count')).toHaveAttribute('data-stale', 'true');
+    expect(screen.getByTestId('filter-match-count')).toHaveTextContent('800');
+    expect(screen.queryByTestId('filter-truncated-badge')).not.toBeInTheDocument();
+    expect(screen.getByTestId('filter-scanning-badge')).toBeInTheDocument();
+    vi.mocked(engineClient.textReadFilteredViewport).mockResolvedValue({
+      start_index: 0, total_matched: 100, total_lines: TOTAL, lines: [slice(10)],
+    });
+    await act(async () => finish({ ...summary, matched_lines: 100, truncated: false }));
+    await waitFor(() => {
+      expect(screen.getByTestId('filter-match-count')).toHaveTextContent('100');
+      expect(screen.getByTestId('filter-match-count')).not.toHaveAttribute('data-stale', 'true');
+    });
+  });
+
   it('backs off tail polling while unchanged instead of polling every 250ms forever', async () => {
     const { pollSpy } = await renderLog();
     vi.useFakeTimers();
@@ -429,6 +460,15 @@ describe('LOG-15 feedback honesty', () => {
       expect(screen.getByTestId('log-line-500')).toBeInTheDocument();
     });
   });
+  it('LOG-38 empty-query level click does not trap document navigation in the input', async () => {
+    await renderLog();
+    const input = await openFind();
+    expect(input).toHaveValue('');
+    const level = screen.getByTestId('level-facet-error');
+    fireEvent.click(level);
+    expect(document.activeElement).toBe(level);
+  });
+
   it('returns focus to the query input after mode/level/preset clicks and Ctrl+F selects', async () => {
     await renderLog();
     const input = await openFind();
