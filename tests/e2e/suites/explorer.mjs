@@ -789,6 +789,10 @@ export const explorer = [
       const pane = side => `id('split-pane-${side}')`;
       const rowIn = (side, name) => `find('[data-testid=explorer-item]','${name}',${pane(side)})`;
       await expect('the only folder fills both panes', `visible(${rowIn('primary', 'Shelf')}) && visible(${rowIn('secondary', 'Shelf')})`);
+      // Visible rows ignore clicks until each pane finishes its initial sort.
+      await expect('both lists accept input', ['primary', 'secondary'].map(side =>
+        `!!${rowIn(side, 'Shelf')}?.closest('.ov-explorer-results:not([aria-busy="true"])')`
+      ).join(' && '));
       await ui.double(rowIn('secondary', 'Shelf'));
       await expect('the right pane moves on by itself', `visible(${rowIn('secondary', 'buried-note.txt')}) && visible(${rowIn('primary', 'Shelf')})`);
       await click(rowIn('primary', 'chapter2.txt'));
