@@ -203,7 +203,10 @@ export function useTabStripScroll(activeKey: string | null, count: number, rtl: 
 
   const reveal = useCallback(() => {
     const strip = stripRef.current;
-    if (!strip || browsing.current) return;
+    // UI-05: during a run of pointer closes the strip position is owned by
+    // the close sequence; aligning the newly active tab here made closing
+    // the active tab jump. finishClose/revealSelection release first.
+    if (!strip || browsing.current || closeWidths.current) return;
     const target = strip.querySelector<HTMLElement>('[data-active="true"]');
     if (!target) return;
     const viewport = strip.getBoundingClientRect(), tab = target.getBoundingClientRect();
@@ -216,15 +219,17 @@ export function useTabStripScroll(activeKey: string | null, count: number, rtl: 
   const finishClose = useCallback(() => {
     if (!closeWidths.current) return;
     releaseWidths();
+    browsing.current = false;
     recomputeOverflow();
     reveal();
   }, [releaseWidths, recomputeOverflow, reveal]);
 
   const revealSelection = useCallback(() => {
     stop();
+    releaseWidths();
     browsing.current = false;
     reveal();
-  }, [stop, reveal]);
+  }, [stop, reveal, releaseWidths]);
 
   useLayoutEffect(() => {
     window.addEventListener('blur', finishClose);
@@ -236,8 +241,14 @@ export function useTabStripScroll(activeKey: string | null, count: number, rtl: 
   }, [finishClose]);
 
   // A new selection owns the viewport. Background changes never reclaim it from the user.
+  // Exception: closing the active tab mid-run must not reclaim it either —
+  // the next close target stays under the cursor until finishClose.
   useLayoutEffect(() => {
     stop();
+    if (closeWidths.current) {
+      browsing.current = true;
+      return;
+    }
     browsing.current = !activeKey;
     if (!activeKey) return;
     reveal();
