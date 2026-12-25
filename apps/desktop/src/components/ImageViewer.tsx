@@ -1,3 +1,4 @@
+import { appendDocRefToCanvas } from '../services/notesBridge';
 import {
   useCallback,
   useEffect,
@@ -3529,6 +3530,20 @@ export function ImageViewer({
           onActualSize={applyActualSize}
           onRotateCcw={() => rotateBy(-90)}
           onRotateCw={() => rotateBy(90)}
+          onExcerptToCanvas={() => {
+            void appendDocRefToCanvas({
+              title: tab.metadata.title,
+              sourceUri: tab.uri,
+              viewerKind: 'image',
+              excerpt: `${tab.metadata.title} (${info.width}×${info.height})`,
+              anchorJson: JSON.stringify({ kind: 'image_ref', width: info.width, height: info.height }),
+              defaults: {
+                defaultNotebookTitle: t('notes.default_notebook'),
+                defaultSectionTitle: t('notes.default_section'),
+                defaultPageTitle: t('notes.default_page'),
+              },
+            });
+          }}
           onReload={onReloadTab ? () => onReloadTab(tab.doc_id) : undefined}
           onOpenWithDefaultApp={handleOpenWithDefaultApp}
           onCopyPath={() => void handleCopyPath()}

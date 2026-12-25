@@ -73,6 +73,8 @@ export function ShortcutCheatsheetModal({
         { keys: 'F10', labelKey: 'shortcuts.action_menubar' },
         { keys: 'F11', labelKey: 'app_shell.zen_mode' },
         { keys: 'Esc', labelKey: 'shortcuts.action_dismiss' },
+        { keys: 'Ctrl+N', labelKey: 'shortcuts.action_new_draft' },
+        { keys: 'Ctrl+Shift+N', labelKey: 'shortcuts.action_open_canvas' },
         ...(snapshotShortcut
           ? [{ keys: snapshotShortcut, labelKey: 'tray.snapshot' }]
           : []),
@@ -123,6 +125,40 @@ export function ShortcutCheatsheetModal({
         { keys: 'Alt+P', labelKey: 'explorer.preview' },
         { keys: 'Enter', labelKey: 'explorer.action_open' },
         { keys: 'F5 / Ctrl+R', labelKey: 'explorer.refresh' },
+        { keys: 'Ctrl+Shift+N', labelKey: 'explorer.new_folder' },
+        { keys: 'F2', labelKey: 'explorer.rename' },
+        { keys: 'Delete', labelKey: 'explorer.delete_trash' },
+        { keys: 'Shift+Delete', labelKey: 'explorer.delete_permanent' },
+        { keys: 'Ctrl+X / C / V', labelKey: 'explorer.fs_paste' },
+        { keys: 'Ctrl+Z', labelKey: 'explorer.undo_action' },
+      ],
+    });
+  } else if (activeViewerKind === 'editor_draft' || activeViewerKind === 'editor') {
+    groups.push({
+      id: 'mode-editor',
+      titleKey: 'shortcuts.group_editor',
+      highlight: true,
+      entries: [
+        { keys: 'Ctrl+S / Ctrl+Shift+S', labelKey: 'shortcuts.action_save' },
+        { keys: 'Ctrl+E', labelKey: 'shortcuts.action_toggle_edit' },
+        { keys: 'Ctrl+/', labelKey: 'shortcuts.action_toggle_comment' },
+        { keys: 'Ctrl+D', labelKey: 'shortcuts.action_select_next' },
+        { keys: 'Ctrl+G', labelKey: 'editor.goto_line' },
+        { keys: 'Alt+Z', labelKey: 'editor.word_wrap' },
+        { keys: 'Ctrl+F', labelKey: 'editor.find_replace' },
+      ],
+    });
+  } else if (activeViewerKind === 'canvas_page') {
+    groups.push({
+      id: 'mode-canvas',
+      titleKey: 'shortcuts.group_canvas',
+      highlight: true,
+      entries: [
+        { keys: 'Space + Drag', labelKey: 'shortcuts.action_canvas_pan' },
+        { keys: 'Ctrl+0 / + / -', labelKey: 'shortcuts.action_zoom_step' },
+        { keys: 'Ctrl+Z / Ctrl+Y', labelKey: 'shortcuts.action_canvas_undo' },
+        { keys: 'Delete / Backspace', labelKey: 'shortcuts.action_canvas_delete' },
+        { keys: 'Ctrl+S', labelKey: 'editor.save' },
       ],
     });
   } else if (activeViewerKind === 'pdf') {

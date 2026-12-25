@@ -263,7 +263,8 @@ describe('P2-09 canvas performance, culling & open export', () => {
     expect(container.querySelectorAll('video').length).toBe(0);
 
     // Open export: `.ovnote`
-    fireEvent.click(screen.getByTestId('canvas-export-ovnote-btn'));
+    fireEvent.click(screen.getByTestId('canvas-more-menu-btn'));
+    fireEvent.click(await screen.findByTestId('canvas-export-ovnote-btn'));
     await waitFor(() => {
       expect(notesClient.pickExportOvnoteUri).toHaveBeenCalledWith('Media Export Page.ovnote');
       expect(notesClient.exportOvnote).toHaveBeenCalledWith({
@@ -275,7 +276,8 @@ describe('P2-09 canvas performance, culling & open export', () => {
     });
 
     // Open export: Markdown + attachments directory
-    fireEvent.click(screen.getByTestId('canvas-export-markdown-btn'));
+    fireEvent.click(screen.getByTestId('canvas-more-menu-btn'));
+    fireEvent.click(await screen.findByTestId('canvas-export-markdown-btn'));
     await waitFor(() => {
       expect(systemClient.pickDirectoryUri).toHaveBeenCalled();
       expect(notesClient.exportMarkdownDir).toHaveBeenCalledWith({

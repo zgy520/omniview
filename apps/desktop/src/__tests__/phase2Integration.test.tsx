@@ -302,7 +302,8 @@ describe('P2-08 cross-pillar integration', () => {
         initialLineEnding="lf"
       />,
     );
-    fireEvent.click(screen.getByTestId('editor-excerpt-to-canvas-btn'));
+    fireEvent.click(screen.getByTestId('editor-more-menu-btn'));
+    fireEvent.click(await screen.findByTestId('editor-excerpt-to-canvas-btn'));
     await waitFor(() => {
       expect(notesClient.savePagePatch).toHaveBeenCalledWith(
         expect.objectContaining({

@@ -21,6 +21,7 @@ interface EpubSelectionMenuProps {
   onCopyCitation: (menu: EpubSelectionMenuState) => void;
   onSearchSelection: (text: string) => void;
   onAddBookmark?: (menu: EpubSelectionMenuState) => void;
+  onExcerptToCanvas?: (menu: EpubSelectionMenuState) => void;
   fileActions?: ViewerFileContextActions;
   onClose: () => void;
 }
@@ -31,6 +32,7 @@ export function EpubSelectionMenu({
   onCopyCitation,
   onSearchSelection,
   onAddBookmark,
+  onExcerptToCanvas,
   fileActions,
   onClose,
 }: EpubSelectionMenuProps) {
@@ -120,6 +122,21 @@ export function EpubSelectionMenu({
       >
         <span>{t('epub_viewer.ctx_copy_citation')}</span>
       </button>
+
+      {onExcerptToCanvas && (
+        <button
+          type="button"
+          role="menuitem"
+          data-testid="epub-ctx-excerpt-canvas"
+          onClick={() => {
+            onExcerptToCanvas(menu);
+            onClose();
+          }}
+          className="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-start text-[var(--ov-popover-fg)] hover:bg-[var(--ov-popover-hover)]"
+        >
+          <span>{t('notes.excerpt_to_canvas')}</span>
+        </button>
+      )}
 
       <div className="my-0.5 h-px bg-[var(--ov-border-subtle)]" />
 

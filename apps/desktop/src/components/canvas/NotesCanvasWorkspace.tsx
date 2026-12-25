@@ -23,6 +23,7 @@ export interface NotesCanvasWorkspaceProps {
   onLocateInExplorer?: (uri: string) => void;
   onEditUri?: (uri: string, line?: number) => void;
   onJumpToRef?: (uri: string, anchorJson?: string | null) => void;
+  onOpenPageInNewTab?: (pageId: string) => void;
   onPageTitleChange?: (pageId: string, title: string) => void;
 }
 
@@ -34,6 +35,7 @@ export function NotesCanvasWorkspace({
   onLocateInExplorer,
   onEditUri,
   onJumpToRef,
+  onOpenPageInNewTab,
   onPageTitleChange,
 }: NotesCanvasWorkspaceProps) {
   const { t } = useTranslation('common');
@@ -240,6 +242,7 @@ export function NotesCanvasWorkspace({
           activePageId={activeSnapshot?.page.id ?? null}
           busy={loading}
           onSelectPage={(id) => void handleSelectPage(id)}
+          onOpenPageInNewTab={onOpenPageInNewTab}
           onCreateNotebook={(title) => void handleCreateNotebook(title)}
           onRenameNotebook={(nb, title) => void handleRenameNotebook(nb, title)}
           onDeleteNotebook={(nb) => void handleDeleteNotebook(nb)}

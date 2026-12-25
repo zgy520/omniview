@@ -40,7 +40,7 @@ export function DocRefBlock({
     >
       <div className="flex min-w-0 shrink-0 items-center gap-1.5">
         <span className="shrink-0 rounded bg-[var(--ov-chrome)] px-1.5 py-0.5 font-mono text-[10px] uppercase text-[var(--ov-muted)]">
-          {payload.viewerKind || 'doc'}
+          {payload.viewerKind || t('notes.docref_badge_fallback')}
         </span>
         <span className="min-w-0 flex-1 truncate font-semibold text-[var(--ov-fg)]" title={payload.title}>
           {payload.title}

@@ -74,7 +74,9 @@ import { formatClock, formatSize } from './formatters';
 import { ExplorerColumnsView } from './ExplorerColumnsView';
 import { ExplorerFilterBar } from './ExplorerFilterBar';
 import { GRID_CARD_WIDTH } from './ExplorerGridView';
-import { ExplorerViewport } from './ExplorerViewport';
+import { ExplorerViewport, type InlineRenameState } from './ExplorerViewport';
+import { FileUndoStack } from './fileUndoStack';
+import { validateClientEntryName } from './fileOps';
 import { ExplorerWindowCache, EXPLORER_WINDOW_CHUNK } from './windowCache';
 import { columnWidthStyle, ExplorerListHeader } from './ExplorerListHeader';
 import { ExplorerOverlays } from './ExplorerOverlays';
@@ -294,6 +296,11 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const [composing, setComposing] = useState(false);
   const recursiveRef = useRef(false);
   const refreshCoalescerRef = useRef(new RefreshCoalescer());
+  const fileUndoRef = useRef(new FileUndoStack());
+  const [inlineRename, setInlineRename] = useState<InlineRenameState | null>(null);
+  const inlineRenameRef = useRef<InlineRenameState | null>(null);
+  inlineRenameRef.current = inlineRename;
+  const inlineCommittingRef = useRef(false);
   // EXP-35: when the list last changed by itself or by a manual refresh.
   const [updatedAt, setUpdatedAt] = useState<number | null>(null);
   const [autoRefresh, setAutoRefresh] = useState(true);
@@ -2069,7 +2076,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   );
 
   const submitCreateFile = useCallback(
-    async (name: string, initialText: string) => {
+    async (name: string, initialText: string, openEdit?: boolean) => {
       setFileOpBusy(true);
       setFileOpError(null);
       try {
@@ -2078,6 +2085,10 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         focusKeyRef.current = res.name;
         applySelection(selectSingle(emptySelection, res.name), new Map());
         await refreshPreservingScene();
+        if (openEdit && res.uri && onEditDocument) {
+          await onEditDocument(res.uri, { viewId, uri });
+          return;
+        }
         focusSurface();
       } catch (err) {
         setFileOpError(formatFsErr(err));
@@ -2085,16 +2096,25 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         setFileOpBusy(false);
       }
     },
-    [applySelection, focusSurface, formatFsErr, refreshPreservingScene, uri],
+    [applySelection, focusSurface, formatFsErr, onEditDocument, refreshPreservingScene, uri, viewId],
   );
 
   const submitRename = useCallback(
-    async (targetUri: string, newName: string) => {
+    async (targetUri: string, newName: string, previousName?: string) => {
       setFileOpBusy(true);
       setFileOpError(null);
       try {
         const res = await explorerClient.rename(targetUri, newName);
+        if (previousName && previousName !== res.name && res.uri) {
+          fileUndoRef.current.push({
+            kind: 'rename',
+            currentUri: res.uri,
+            previousName,
+            label: `${previousName} → ${res.name}`,
+          });
+        }
         setFileOpDialog(null);
+        setInlineRename(null);
         focusKeyRef.current = res.name;
         applySelection(selectSingle(emptySelection, res.name), new Map());
         await refreshPreservingScene();
@@ -2108,19 +2128,105 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     [applySelection, focusSurface, formatFsErr, refreshPreservingScene],
   );
 
+  const commitInlineRename = useCallback(async () => {
+    const cur = inlineRenameRef.current;
+    if (!cur || inlineCommittingRef.current) return;
+    const trimmed = cur.value;
+    if (trimmed === cur.originalName) {
+      setInlineRename(null);
+      focusSurface();
+      return;
+    }
+    const validation = validateClientEntryName(trimmed);
+    if (validation === 'empty') {
+      setInlineRename((prev) => (prev ? { ...prev, error: t('explorer.fs_err_empty_name') } : null));
+      return;
+    }
+    if (validation === 'invalid') {
+      setInlineRename((prev) =>
+        prev ? { ...prev, error: t('explorer.fs_err_invalid_name', { name: trimmed }) } : null,
+      );
+      return;
+    }
+    inlineCommittingRef.current = true;
+    try {
+      const res = await explorerClient.rename(cur.uri, trimmed);
+      if (res.uri) {
+        fileUndoRef.current.push({
+          kind: 'rename',
+          currentUri: res.uri,
+          previousName: cur.originalName,
+          label: `${cur.originalName} → ${res.name}`,
+        });
+      }
+      setInlineRename(null);
+      focusKeyRef.current = res.name;
+      applySelection(selectSingle(emptySelection, res.name), new Map());
+      await refreshPreservingScene();
+      focusSurface();
+    } catch (err) {
+      setInlineRename((prev) => (prev ? { ...prev, error: formatFsErr(err) } : null));
+    } finally {
+      inlineCommittingRef.current = false;
+    }
+  }, [applySelection, focusSurface, formatFsErr, refreshPreservingScene, t]);
+
+  const undoLastFileOp = useCallback(async () => {
+    const entry = fileUndoRef.current.pop();
+    if (!entry) {
+      setFileOpNotice(t('explorer.undo_nothing'));
+      return;
+    }
+    try {
+      if (entry.kind === 'rename') {
+        const res = await explorerClient.rename(entry.currentUri, entry.previousName);
+        focusKeyRef.current = res.name;
+        applySelection(selectSingle(emptySelection, res.name), new Map());
+        await refreshPreservingScene();
+        setFileOpNotice(t('explorer.undo_done', { name: entry.previousName }));
+      } else if (entry.kind === 'move') {
+        for (const m of entry.moves) {
+          await explorerClient.transferEntries({
+            uris: [m.currentUri],
+            destDirUri: m.originalParentUri,
+            mode: 'move',
+            policy: 'auto_rename',
+            requestId: nextEngineRequestId(),
+          });
+        }
+        await refreshPreservingScene();
+        setFileOpNotice(t('explorer.undo_done', { name: entry.label }));
+      }
+      focusSurface();
+    } catch {
+      setFileOpNotice(t('explorer.undo_failed'));
+    }
+  }, [applySelection, focusSurface, refreshPreservingScene, t]);
+
   const openRenameForItem = useCallback(
     async (item: ExplorerItem) => {
       const targetUri = item.uri ?? (await resolveItemUri(item, snapshotIdRef.current));
       if (!targetUri) return;
+      const isDir = item.kind === 'directory' || item.kind === 'volume';
+      if (viewMode === 'list' && !searching) {
+        setInlineRename({
+          uri: targetUri,
+          originalName: item.name,
+          isDir,
+          value: item.name,
+          error: null,
+        });
+        return;
+      }
       setFileOpError(null);
       setFileOpDialog({
         kind: 'rename',
         uri: targetUri,
         name: item.name,
-        isDir: item.kind === 'directory' || item.kind === 'volume',
+        isDir,
       });
     },
-    [resolveItemUri],
+    [resolveItemUri, searching, viewMode],
   );
 
   const finalizeTransferSummary = useCallback(
@@ -2155,6 +2261,24 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         setFileOpNotice(null);
       }
       if (summary.completed.length > 0) {
+        if (summary.mode === 'move') {
+          const moves = summary.completed
+            .map((item) => {
+              const originalParentUri = parentDirectoryUri(item.src_uri);
+              return originalParentUri && item.dest_uri
+                ? { currentUri: item.dest_uri, originalParentUri, name: item.name }
+                : null;
+            })
+            .filter((x): x is { currentUri: string; originalParentUri: string; name: string } => x !== null);
+          if (moves.length > 0) {
+            fileUndoRef.current.push({
+              kind: 'move',
+              destDirUri: summary.destDirUri,
+              moves,
+              label: moves.length === 1 ? moves[0].name : `${moves.length}`,
+            });
+          }
+        }
         if (sameDirectoryUri(summary.destDirUri, uri) && summary.completed.length === 1) {
           focusKeyRef.current = summary.completed[0].name;
           applySelection(selectSingle(emptySelection, summary.completed[0].name), new Map());
@@ -2903,7 +3027,15 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         } else if (lower === 'v' && canWriteRef.current && fileOpDialogRef.current === null && getFileClipboard()) {
           void pasteInto(uri);
           return true;
+        } else if (lower === 'z' && canWriteRef.current && fileOpDialogRef.current === null && inlineRenameRef.current === null) {
+          void undoLastFileOp();
+          return true;
         }
+      }
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && !ctx.isEditable && !e.isComposing && e.key.toLowerCase() === 'n' && canWriteRef.current && fileOpDialogRef.current === null) {
+        setFileOpError(null);
+        setFileOpDialog({ kind: 'create_dir' });
+        return true;
       }
       if (e.key === 'F5' && !ctx.mod && !e.altKey && !e.shiftKey) {
         void refresh();
@@ -3930,6 +4062,15 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
                   rowHeight={viewMode === 'grid' ? gridRowHeight : rowHeight}
                   columns={viewMode === 'grid' ? gridCols : 1}
                   viewportHeight={viewportHeight}
+                  inlineRename={viewMode === 'list' ? inlineRename : null}
+                  onInlineRenameChange={(val) =>
+                    setInlineRename((prev) => (prev ? { ...prev, value: val, error: null } : null))
+                  }
+                  onInlineRenameCommit={() => void commitInlineRename()}
+                  onInlineRenameCancel={() => {
+                    setInlineRename(null);
+                    focusSurface();
+                  }}
                   cache={cache}
                   ensureRange={orderPending ? ignoreRows : ensureRange}
                   onListFocus={() => { focusZoneRef.current = 'list'; }}
@@ -4138,8 +4279,14 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           focusSurface();
         }}
         onSubmitCreateDir={(name) => void submitCreateDir(name)}
-        onSubmitCreateFile={(name, initialText) => void submitCreateFile(name, initialText)}
-        onSubmitRename={(targetUri, newName) => void submitRename(targetUri, newName)}
+        onSubmitCreateFile={(name, initialText, openEdit) => void submitCreateFile(name, initialText, openEdit)}
+        onSubmitRename={(targetUri, newName) =>
+          void submitRename(
+            targetUri,
+            newName,
+            fileOpDialog?.kind === 'rename' ? fileOpDialog.name : undefined,
+          )
+        }
         onConfirmPermanentDelete={(uris, names) =>
           void executeDelete(
             uris,

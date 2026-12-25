@@ -11,6 +11,7 @@ export interface TextContextMenuProps {
   onHighlightSelection: (text: string) => void;
   onQuickFilter: (kind: 'include' | 'exclude', token: string) => void;
   onInspectLine: (line: TextLineSlice) => void;
+  onExcerptToCanvas?: (text: string, line: TextLineSlice) => void;
   fileActions?: ViewerFileContextActions;
   onClose: () => void;
 }
@@ -21,6 +22,7 @@ export function TextContextMenu({
   onHighlightSelection,
   onQuickFilter,
   onInspectLine,
+  onExcerptToCanvas,
   fileActions,
   onClose,
 }: TextContextMenuProps) {
@@ -115,6 +117,20 @@ export function TextContextMenu({
       >
         {t('text_viewer.ctx_inspect_line')}
       </button>
+      {onExcerptToCanvas && (
+        <button
+          type="button"
+          role="menuitem"
+          data-testid="ctx-excerpt-canvas"
+          onClick={() => {
+            onExcerptToCanvas(menu.selectedText || menu.line.text, menu.line);
+            onClose();
+          }}
+          className="ov-menu-item text-start"
+        >
+          {t('notes.excerpt_to_canvas')}
+        </button>
+      )}
       {fileActions && (
         <>
           <div className="my-1 border-t border-[var(--ov-border-subtle)]" />

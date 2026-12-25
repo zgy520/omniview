@@ -1,3 +1,4 @@
+import { appendDocRefToCanvas } from '../services/notesBridge';
 import {
   useCallback,
   useEffect,
@@ -3059,6 +3060,23 @@ export function PdfViewer({
           const clean = smartJoinPdfSelection(txt).slice(0, 80);
           pdfBookmarks.addSelection(pIdx, clean);
         } : undefined}
+        onExcerptToCanvas={(txt, pIdx) => {
+          const clean = smartJoinPdfSelection(txt).slice(0, 2000);
+          if (!clean.trim()) return;
+          void appendDocRefToCanvas({
+            title: tab.metadata.title,
+            sourceUri: tab.uri,
+            viewerKind: 'pdf',
+            excerpt: clean,
+            lineHint: pIdx + 1,
+            anchorJson: JSON.stringify({ kind: 'pdf_page_rect', page_index: pIdx }),
+            defaults: {
+              defaultNotebookTitle: t('notes.default_notebook'),
+              defaultSectionTitle: t('notes.default_section'),
+              defaultPageTitle: t('notes.default_page'),
+            },
+          });
+        }}
         fileActions={{
           onReload: onReloadTab ? () => onReloadTab(tab.doc_id) : undefined,
           onRevealInFolder: () => {

@@ -56,7 +56,11 @@ pub fn drive_root_for_recycle_check(path: &std::path::Path) -> Option<String> {
         raw_text.as_ref()
     };
     let bytes = normalized.as_bytes();
-    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && (bytes[2] == b'\\' || bytes[2] == b'/') {
+    if bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/')
+    {
         let letter = (bytes[0] as char).to_ascii_uppercase();
         return Some(format!("{letter}:\\"));
     }
@@ -79,7 +83,10 @@ fn is_drive_recycle_bin_supported(root: &str) -> bool {
 
     #[link(name = "shell32")]
     extern "system" {
-        fn SHQueryRecycleBinW(psz_root_path: *const u16, p_sh_query_rb_info: *mut ShQueryRbInfo) -> i32;
+        fn SHQueryRecycleBinW(
+            psz_root_path: *const u16,
+            p_sh_query_rb_info: *mut ShQueryRbInfo,
+        ) -> i32;
     }
 
     const DRIVE_FIXED: u32 = 3;
@@ -232,8 +239,13 @@ mod tests {
             drive_root_for_recycle_check(std::path::Path::new(r"D:/Docs/report.md")).as_deref(),
             Some("D:\\")
         );
-        assert!(drive_root_for_recycle_check(std::path::Path::new(r"\\server\share\a.txt")).is_none());
-        assert!(drive_root_for_recycle_check(std::path::Path::new(r"\\?\UNC\server\share\a.txt")).is_none());
+        assert!(
+            drive_root_for_recycle_check(std::path::Path::new(r"\\server\share\a.txt")).is_none()
+        );
+        assert!(
+            drive_root_for_recycle_check(std::path::Path::new(r"\\?\UNC\server\share\a.txt"))
+                .is_none()
+        );
         assert!(drive_root_for_recycle_check(std::path::Path::new(r"relative\a.txt")).is_none());
     }
 }

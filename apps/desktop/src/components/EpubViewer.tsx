@@ -1,3 +1,4 @@
+import { appendDocRefToCanvas } from '../services/notesBridge';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { engineClient, rewriteEpubResourceUrls } from '../services/engineClient';
@@ -1334,6 +1335,28 @@ export function EpubViewer({
         onAddBookmark={marks.available && content.selectionMenu?.bookmark ? m => {
           if (m.bookmark) marks.addSelection(m.bookmark, () => { setSidebarTab('bookmarks'); setTocOpen(true); });
         } : undefined}
+        onExcerptToCanvas={(m) => {
+          const clean = m.text.slice(0, 2000);
+          if (!clean.trim()) return;
+          void appendDocRefToCanvas({
+            title: tab.metadata.title,
+            sourceUri: tab.uri,
+            viewerKind: 'epub',
+            excerpt: clean,
+            lineHint: null,
+            anchorJson: JSON.stringify({
+              kind: 'epub_chapter',
+              chapter_title: m.chapterTitle ?? null,
+              block_index: m.blockIndex,
+              char_offset: m.charOffset,
+            }),
+            defaults: {
+              defaultNotebookTitle: t('notes.default_notebook'),
+              defaultSectionTitle: t('notes.default_section'),
+              defaultPageTitle: t('notes.default_page'),
+            },
+          });
+        }}
         fileActions={epubFileContextActions}
         onClose={() => content.setSelectionMenu(null)}
       />

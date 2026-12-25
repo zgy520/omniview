@@ -1,3 +1,5 @@
+import { appendDocRefToCanvas } from '../services/notesBridge';
+import { registerViewerCommandProvider } from '../utils/commandRegistry';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { isPreviewDocId } from '../viewers/ViewerHostModeContext';
 import { useTranslation } from 'react-i18next';
@@ -214,6 +216,47 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
       void persistOfficeState().catch(() => {});
     };
   }, [tab.doc_id, persistOfficeState]);
+
+  // Register excerpt-to-canvas command so Office files participate in the Ctrl+K cross-pillar workflow.
+  useEffect(() => {
+    if (!info || info.kind === 'legacy_unsupported') return;
+    return registerViewerCommandProvider(tab.doc_id, () => [
+      {
+        id: 'office.excerpt_to_canvas',
+        label: t('notes.excerpt_to_canvas'),
+        group: t('notes.palette_group'),
+        run: () => {
+          const loc =
+            info.kind === 'pptx'
+              ? `Slide ${slideIndex + 1}`
+              : info.kind === 'spreadsheet'
+                ? `Sheet ${sheetIndex + 1} · R${selectedRow + 1}C${selectedCol + 1}`
+                : `Paragraph ${paragraphIndex + 1}`;
+          void appendDocRefToCanvas({
+            title: tab.metadata.title,
+            sourceUri: tab.uri,
+            viewerKind: 'office',
+            excerpt: `${tab.metadata.title} — ${loc}`,
+            lineHint: info.kind === 'pptx' ? slideIndex + 1 : info.kind === 'docx' ? paragraphIndex + 1 : selectedRow + 1,
+            anchorJson: JSON.stringify({
+              kind: 'office_location',
+              office_kind: info.kind,
+              sheet_index: sheetIndex,
+              row: selectedRow,
+              col: selectedCol,
+              slide_index: slideIndex,
+              paragraph_index: paragraphIndex,
+            }),
+            defaults: {
+              defaultNotebookTitle: t('notes.default_notebook'),
+              defaultSectionTitle: t('notes.default_section'),
+              defaultPageTitle: t('notes.default_page'),
+            },
+          });
+        },
+      },
+    ]);
+  }, [info, paragraphIndex, selectedCol, selectedRow, sheetIndex, slideIndex, t, tab.doc_id, tab.metadata.title, tab.uri]);
 
   // Debounced Office state save
   useEffect(() => {

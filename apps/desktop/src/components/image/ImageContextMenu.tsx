@@ -7,6 +7,7 @@ import {
   IconCopy,
   IconFitPage,
   IconPrint,
+  IconQuote,
   IconRotateCcw,
   IconRotateCw,
 } from '../Icons';
@@ -21,6 +22,7 @@ interface ImageContextMenuProps {
   onActualSize: () => void;
   onRotateCcw: () => void;
   onRotateCw: () => void;
+  onExcerptToCanvas?: () => void;
   resourceUri?: string;
   onReload?: () => void;
   onOpenWithDefaultApp?: () => void;
@@ -39,6 +41,7 @@ export function ImageContextMenu({
   onActualSize,
   onRotateCcw,
   onRotateCw,
+  onExcerptToCanvas,
   resourceUri,
   onReload,
   onOpenWithDefaultApp,
@@ -110,6 +113,18 @@ export function ImageContextMenu({
         </span>
         <kbd className="ov-kbd">Ctrl+C</kbd>
       </button>
+      {onExcerptToCanvas && (
+        <button
+          type="button"
+          role="menuitem"
+          data-testid="image-ctx-excerpt-canvas"
+          onClick={() => run(onExcerptToCanvas)}
+          className="ov-menu-item gap-2"
+        >
+          <IconQuote size={13} className="shrink-0 text-[var(--ov-accent)]" />
+          <span>{t('notes.excerpt_to_canvas')}</span>
+        </button>
+      )}
       <button
         type="button"
         role="menuitem"

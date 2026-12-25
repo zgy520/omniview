@@ -53,6 +53,25 @@ fn stats_match(expected: &LiveResourceStat, actual: &LiveResourceStat) -> bool {
     true
 }
 
+fn hide_temp_file_on_windows(path: &Path) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn SetFileAttributesW(lp_file_name: *const u16, dw_file_attributes: u32) -> i32;
+        }
+        const FILE_ATTRIBUTE_HIDDEN: u32 = 0x0000_0002;
+        let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+        wide.push(0);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            SetFileAttributesW(wide.as_ptr(), FILE_ATTRIBUTE_HIDDEN)
+        }));
+    }
+    #[cfg(not(windows))]
+    let _ = path;
+}
+
 fn create_unique_temp_file(parent: &Path) -> io::Result<(PathBuf, File)> {
     let pid = std::process::id();
     for _ in 0..64 {
@@ -63,7 +82,10 @@ fn create_unique_temp_file(parent: &Path) -> io::Result<(PathBuf, File)> {
             .create_new(true)
             .open(&candidate)
         {
-            Ok(file) => return Ok((candidate, file)),
+            Ok(file) => {
+                hide_temp_file_on_windows(&candidate);
+                return Ok((candidate, file));
+            }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
         }
@@ -259,6 +281,9 @@ struct CopyContext<'a> {
     bytes_copied: u64,
     items_done: u64,
     total_bytes: Option<u64>,
+    /// Multi-file recursive copies skip per-file `sync_all` to keep NTFS throughput high;
+    /// single-file atomic saves and cross-volume moves keep durability enabled.
+    sync_each_file: bool,
     on_progress: &'a dyn Fn(FileOpProgress),
 }
 
@@ -299,9 +324,11 @@ fn copy_file_cancellable(
                 total_items: None,
             });
         }
-        writer
-            .sync_all()
-            .map_err(|e| map_write_io_err(ctx.uri_hint, e))?;
+        if ctx.sync_each_file {
+            writer
+                .sync_all()
+                .map_err(|e| map_write_io_err(ctx.uri_hint, e))?;
+        }
         drop(writer);
         if let Some(expected) = expected_len {
             if copied_this_file != expected {
@@ -402,6 +429,7 @@ pub(crate) fn move_entry_via_copy_fallback(
         bytes_copied: 0,
         items_done: 0,
         total_bytes: meta.is_file().then_some(meta.len()),
+        sync_each_file: true,
         on_progress,
     };
     let mut created_root = false;
@@ -634,6 +662,7 @@ impl VfsFileOps for LocalFsProvider {
             bytes_copied: 0,
             items_done: 0,
             total_bytes: src_meta.is_file().then_some(src_meta.len()),
+            sync_each_file: !src_meta.is_dir(),
             on_progress,
         };
         let mut created_root = false;

@@ -42,7 +42,24 @@ import { CanvasHistoryStack } from './canvasHistory';
 import { SpatialGridIndex } from './spatialIndex';
 import { useModalFocusTrap } from '../../utils/focusTrap';
 import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
-import { IconClose } from '../Icons';
+import {
+  IconAlignLeft,
+  IconClose,
+  IconConnect,
+  IconExport,
+  IconFitPage,
+  IconGrid,
+  IconImage,
+  IconLink,
+  IconMic,
+  IconRedo,
+  IconSidebar,
+  IconTrash,
+  IconUndo,
+} from '../Icons';
+import { ViewerStatusItems } from '../ShellSlots';
+import { ViewerMoreMenu } from '../ViewerMoreMenu';
+import { ViewerZoomCapsule } from '../ViewerZoomCapsule';
 import { useAudioRecorder } from './useAudioRecorder';
 
 export interface CanvasViewportStageProps {
@@ -81,9 +98,24 @@ interface DragState {
   blockIds?: string[];
   origPositions?: Map<string, { x: number; y: number; w: number; h: number }>;
   fromBlockId?: string;
+  fromPort?: PortSide;
   curWorldX?: number;
   curWorldY?: number;
   snapshotTaken?: boolean;
+}
+
+type PortSide = 'top' | 'right' | 'bottom' | 'left';
+const PORT_SIDES: readonly PortSide[] = ['top', 'right', 'bottom', 'left'];
+
+function nearestPortSide(from: { x: number; y: number }, target: CanvasBlockDto): PortSide {
+  const cx = target.x + target.w / 2;
+  const cy = target.y + target.h / 2;
+  const dx = from.x - cx;
+  const dy = from.y - cy;
+  if (Math.abs(dx / Math.max(1, target.w)) > Math.abs(dy / Math.max(1, target.h))) {
+    return dx >= 0 ? 'right' : 'left';
+  }
+  return dy >= 0 ? 'bottom' : 'top';
 }
 
 function makeId(prefix: string): string {
@@ -196,6 +228,10 @@ export function CanvasViewportStage({
   const [editingBlockId, setEditingBlockId] = useState<string | null>(null);
   const [showGrid, setShowGrid] = useState(true);
   const [connectMode, setConnectMode] = useState(false);
+  const [zoomMenuOpen, setZoomMenuOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const zoomWrapRef = useRef<HTMLDivElement | null>(null);
+  const moreMenuWrapRef = useRef<HTMLDivElement | null>(null);
   const [spacePressed, setSpacePressed] = useState(false);
   const [saveState, setSaveState] = useState<SaveState>('saved');
   const [noticeError, setNoticeError] = useState<string | null>(null);
@@ -642,6 +678,17 @@ export function CanvasViewportStage({
     });
   }, [flushSave, viewId]);
 
+  useEffect(() => {
+    if (!moreMenuOpen && !zoomMenuOpen) return;
+    const onPointerDown = (ev: MouseEvent) => {
+      const target = ev.target as Node;
+      if (moreMenuOpen && !moreMenuWrapRef.current?.contains(target)) setMoreMenuOpen(false);
+      if (zoomMenuOpen && !zoomWrapRef.current?.contains(target)) setZoomMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    return () => document.removeEventListener('pointerdown', onPointerDown, true);
+  }, [moreMenuOpen, zoomMenuOpen]);
+
   // Track container dimensions for the viewport-sized background <canvas>.
   useEffect(() => {
     const el = stageRef.current;
@@ -963,7 +1010,7 @@ export function CanvasViewportStage({
     if (drag.kind === 'edge' && drag.fromBlockId) {
       const from = blockMap.get(drag.fromBlockId);
       if (!from) return;
-      const p1 = portPoint(from, 'right');
+      const p1 = portPoint(from, drag.fromPort ?? 'right');
       const cur = screenToWorld(e.clientX, e.clientY);
       drag.curWorldX = cur.wx;
       drag.curWorldY = cur.wy;
@@ -1007,14 +1054,25 @@ export function CanvasViewportStage({
       const cur = screenToWorld(e.clientX, e.clientY);
       const targetId = spatialRef.current.hitTestPoint(cur.wx, cur.wy);
       if (targetId && targetId !== drag.fromBlockId) {
+        const fromBlock = blockMap.get(drag.fromBlockId);
+        const toBlock = blockMap.get(targetId);
+        const chosenFromPort: PortSide =
+          drag.fromPort ??
+          (fromBlock && toBlock
+            ? nearestPortSide({ x: toBlock.x + toBlock.w / 2, y: toBlock.y + toBlock.h / 2 }, fromBlock)
+            : 'right');
+        const chosenToPort: PortSide =
+          fromBlock && toBlock
+            ? nearestPortSide({ x: fromBlock.x + fromBlock.w / 2, y: fromBlock.y + fromBlock.h / 2 }, toBlock)
+            : 'left';
         pushHistory();
         const edge: CanvasEdgeDto = {
           id: makeId('edg'),
           page_id: pageId,
           from_block_id: drag.fromBlockId,
           to_block_id: targetId,
-          from_port: 'right',
-          to_port: 'left',
+          from_port: chosenFromPort,
+          to_port: chosenToPort,
           style_json: JSON.stringify({ curve: 'bezier' }),
           label: null,
           updated_at: Date.now(),
@@ -1462,184 +1520,253 @@ export function CanvasViewportStage({
       onPaste={handlePaste}
       className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--ov-bg)] text-[var(--ov-fg)] outline-none"
     >
-      <div className="ov-docbar flex min-w-0 shrink-0 flex-wrap items-center gap-1.5 px-2 py-1 text-xs">
-        <button
-          type="button"
-          onClick={onToggleSidebar}
-          aria-pressed={sidebarOpen}
-          className="ov-btn-ghost h-6 shrink-0 px-2"
-        >
-          {t('notes.sidebar_toggle')}
-        </button>
-        <span className="ov-divider" aria-hidden="true" />
-        <button
-          type="button"
-          data-testid="canvas-add-text-btn"
-          onClick={() => {
-            const { wx, wy } = centerWorldCoords();
-            createTextBlockAt(wx - 120, wy - 60);
-          }}
-          className="ov-btn-ghost h-6 shrink-0 px-2"
-        >
-          {t('notes.new_text_block')}
-        </button>
-        <button
-          type="button"
-          data-testid="canvas-add-media-btn"
-          onClick={() => void handleImportPickedFiles()}
-          className="ov-btn-ghost h-6 shrink-0 px-2"
-        >
-          {t('notes.insert_media')}
-        </button>
-        <button
-          type="button"
-          data-testid="canvas-add-link-btn"
-          onClick={() =>
-            insertBlock('link', { url: '', title: '', note: '' }, { w: 280, h: 148, edit: true })
-          }
-          className="ov-btn-ghost h-6 shrink-0 px-2"
-        >
-          {t('notes.insert_link')}
-        </button>
-        <button
-          type="button"
-          data-testid="canvas-record-audio-btn"
-          onClick={() => {
-            if (recorder.recording) recorder.stop();
-            else void recorder.start();
-          }}
-          className={`ov-btn-ghost h-6 shrink-0 px-2 ${
-            recorder.recording ? 'bg-[var(--ov-log-error-bg)] text-[var(--ov-danger)] font-medium' : ''
-          }`}
-        >
-          {recorder.recording
-            ? t('notes.record_stop', { sec: recorder.elapsedSec })
-            : t('notes.record_start')}
-        </button>
-        <button
-          type="button"
-          data-testid="canvas-connect-toggle"
-          aria-pressed={connectMode}
-          onClick={() => setConnectMode((prev) => !prev)}
-          className={`ov-btn-ghost h-6 shrink-0 px-2 ${
-            connectMode ? 'bg-[var(--ov-accent-soft)] font-medium' : ''
-          }`}
-        >
-          {t('notes.connect_blocks')}
-        </button>
-        <button
-          type="button"
-          data-testid="canvas-undo-btn"
-          disabled={!historyRef.current.canUndo}
-          onClick={handleUndo}
-          className="ov-btn-ghost h-6 shrink-0 px-2"
-        >
-          {t('notes.undo')}
-        </button>
-        <button
-          type="button"
-          data-testid="canvas-redo-btn"
-          disabled={!historyRef.current.canRedo}
-          onClick={handleRedo}
-          className="ov-btn-ghost h-6 shrink-0 px-2"
-        >
-          {t('notes.redo')}
-        </button>
-        <button
-          type="button"
-          data-testid="canvas-delete-btn"
-          disabled={selectedBlockIds.size === 0 && !selectedEdgeId}
-          onClick={deleteSelection}
-          className="ov-btn-ghost h-6 shrink-0 px-2 text-[var(--ov-danger)]"
-        >
-          {t('notes.delete_selected')}
-        </button>
-        {selectedEdge && (
-          <div className="flex shrink-0 items-center gap-1 rounded border border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-1.5 py-0.5">
-            {(['bezier', 'straight', 'step'] as EdgeCurveKind[]).map((curve) => {
-              const active = (parseEdgeStyle(selectedEdge.style_json).curve ?? 'bezier') === curve;
-              return (
-                <button
-                  key={curve}
-                  type="button"
-                  data-testid={`canvas-edge-curve-${curve}`}
-                  onClick={() => updateSelectedEdge({ curve })}
-                  className={`h-5 rounded px-1.5 text-[10px] ${
-                    active ? 'bg-[var(--ov-accent-soft)] font-medium' : 'text-[var(--ov-muted)]'
-                  }`}
-                >
-                  {t(`notes.edge_${curve}`)}
-                </button>
-              );
-            })}
-            <input
-              type="text"
-              data-testid="canvas-edge-label-input"
-              value={selectedEdge.label ?? ''}
-              placeholder={t('notes.edge_label_placeholder')}
-              onChange={(ev) => updateSelectedEdge({ label: ev.target.value })}
-              className="h-5 w-24 rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-1 text-[10px] outline-none"
-            />
-          </div>
-        )}
-        <div className="ms-auto flex shrink-0 items-center gap-1">
+      <div className="ov-docbar flex min-w-0 shrink-0 items-center justify-between gap-2 px-2 py-1 text-xs">
+        <div className="flex min-w-0 items-center gap-0.5">
           <button
             type="button"
-            aria-label={t('notes.zoom_out')}
-            onClick={() => zoomAt(viewportRef.current.zoom / 1.2)}
-            className="ov-btn-ghost h-6 px-1.5"
+            onClick={onToggleSidebar}
+            aria-label={t('notes.sidebar_toggle')}
+            title={t('notes.sidebar_toggle')}
+            aria-pressed={sidebarOpen}
+            className={`ov-btn-ghost ov-md-tool shrink-0 ${sidebarOpen ? 'ov-btn-ghost-active' : ''}`}
           >
-            −
-          </button>
-          <button
-            type="button"
-            data-testid="canvas-zoom-reset-btn"
-            title={t('notes.zoom_reset')}
-            onClick={() => zoomAt(1)}
-            className="ov-btn-ghost ov-num h-6 min-w-12 px-1.5 text-[11px]"
-          >
-            {Math.round(viewport.zoom * 100)}%
-          </button>
-          <button
-            type="button"
-            aria-label={t('notes.zoom_in')}
-            onClick={() => zoomAt(viewportRef.current.zoom * 1.2)}
-            className="ov-btn-ghost h-6 px-1.5"
-          >
-            +
-          </button>
-          <button
-            type="button"
-            onClick={fitView}
-            className="ov-btn-ghost h-6 px-2 text-[11px]"
-          >
-            {t('notes.fit_view')}
-          </button>
-          <button
-            type="button"
-            aria-pressed={showGrid}
-            onClick={() => setShowGrid((g) => !g)}
-            className="ov-btn-ghost h-6 px-2 text-[11px]"
-          >
-            {t('notes.toggle_grid')}
+            <IconSidebar size={16} />
           </button>
           <span className="ov-divider" aria-hidden="true" />
           <button
             type="button"
-            data-testid="canvas-export-ovnote-btn"
-            onClick={() => void handleExportOvnote()}
-            className="ov-btn-ghost h-6 px-2 text-[11px]"
+            data-testid="canvas-add-text-btn"
+            aria-label={t('notes.new_text_block')}
+            title={t('notes.new_text_block')}
+            onClick={() => {
+              const { wx, wy } = centerWorldCoords();
+              createTextBlockAt(wx - 120, wy - 60);
+            }}
+            className="ov-btn-ghost ov-md-tool shrink-0"
           >
-            {t('notes.export_ovnote')}
+            <IconAlignLeft size={16} />
           </button>
           <button
             type="button"
-            data-testid="canvas-export-markdown-btn"
-            onClick={() => void handleExportMarkdownDir()}
-            className="ov-btn-ghost h-6 px-2 text-[11px]"
+            data-testid="canvas-add-media-btn"
+            aria-label={t('notes.insert_media')}
+            title={t('notes.insert_media')}
+            onClick={() => void handleImportPickedFiles()}
+            className="ov-btn-ghost ov-md-tool shrink-0"
           >
-            {t('notes.export_markdown')}
+            <IconImage size={16} />
           </button>
+          <button
+            type="button"
+            data-testid="canvas-add-link-btn"
+            aria-label={t('notes.insert_link')}
+            title={t('notes.insert_link')}
+            onClick={() =>
+              insertBlock('link', { url: '', title: '', note: '' }, { w: 280, h: 148, edit: true })
+            }
+            className="ov-btn-ghost ov-md-tool shrink-0"
+          >
+            <IconLink size={16} />
+          </button>
+          <button
+            type="button"
+            data-testid="canvas-record-audio-btn"
+            aria-label={
+              recorder.recording
+                ? t('notes.record_stop', { sec: recorder.elapsedSec })
+                : t('notes.record_start')
+            }
+            title={
+              recorder.recording
+                ? t('notes.record_stop', { sec: recorder.elapsedSec })
+                : t('notes.record_start')
+            }
+            onClick={() => {
+              if (recorder.recording) recorder.stop();
+              else void recorder.start();
+            }}
+            className={`ov-btn-ghost h-7 shrink-0 gap-1 ${
+              recorder.recording
+                ? 'bg-[var(--ov-log-error-bg)] px-2 text-[var(--ov-danger)] font-medium'
+                : 'ov-md-tool'
+            }`}
+          >
+            <IconMic size={16} />
+            {recorder.recording && (
+              <span className="ov-num text-[11px]">{recorder.elapsedSec}s</span>
+            )}
+          </button>
+          <button
+            type="button"
+            data-testid="canvas-connect-toggle"
+            aria-label={t('notes.connect_blocks')}
+            title={t('notes.connect_blocks')}
+            aria-pressed={connectMode}
+            onClick={() => setConnectMode((prev) => !prev)}
+            className={`ov-btn-ghost ov-md-tool shrink-0 ${connectMode ? 'ov-btn-ghost-active' : ''}`}
+          >
+            <IconConnect size={16} />
+          </button>
+          <span className="ov-divider" aria-hidden="true" />
+          <button
+            type="button"
+            data-testid="canvas-undo-btn"
+            aria-label={t('notes.undo')}
+            title={`${t('notes.undo')} (Ctrl+Z)`}
+            disabled={!historyRef.current.canUndo}
+            onClick={handleUndo}
+            className="ov-btn-ghost ov-md-tool shrink-0 disabled:opacity-40"
+          >
+            <IconUndo size={16} />
+          </button>
+          <button
+            type="button"
+            data-testid="canvas-redo-btn"
+            aria-label={t('notes.redo')}
+            title={`${t('notes.redo')} (Ctrl+Y)`}
+            disabled={!historyRef.current.canRedo}
+            onClick={handleRedo}
+            className="ov-btn-ghost ov-md-tool shrink-0 disabled:opacity-40"
+          >
+            <IconRedo size={16} />
+          </button>
+          <button
+            type="button"
+            data-testid="canvas-delete-btn"
+            aria-label={t('notes.delete_selected')}
+            title={`${t('notes.delete_selected')} (Del)`}
+            disabled={selectedBlockIds.size === 0 && !selectedEdgeId}
+            onClick={deleteSelection}
+            className="ov-btn-ghost ov-md-tool shrink-0 text-[var(--ov-danger)] disabled:opacity-40"
+          >
+            <IconTrash size={16} />
+          </button>
+          {selectedEdge && (
+            <div className="ms-1 flex shrink-0 items-center gap-1 rounded border border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-1.5 py-0.5">
+              {(['bezier', 'straight', 'step'] as EdgeCurveKind[]).map((curve) => {
+                const active = (parseEdgeStyle(selectedEdge.style_json).curve ?? 'bezier') === curve;
+                return (
+                  <button
+                    key={curve}
+                    type="button"
+                    data-testid={`canvas-edge-curve-${curve}`}
+                    onClick={() => updateSelectedEdge({ curve })}
+                    className={`h-5 rounded px-1.5 text-[10px] ${
+                      active ? 'bg-[var(--ov-accent-soft)] font-medium' : 'text-[var(--ov-muted)]'
+                    }`}
+                  >
+                    {t(`notes.edge_${curve}`)}
+                  </button>
+                );
+              })}
+              <input
+                type="text"
+                aria-label={t('notes.edge_label_placeholder')}
+                data-testid="canvas-edge-label-input"
+                value={selectedEdge.label ?? ''}
+                placeholder={t('notes.edge_label_placeholder')}
+                onChange={(ev) => updateSelectedEdge({ label: ev.target.value })}
+                className="h-5 w-24 rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-1 text-[10px] outline-none"
+              />
+            </div>
+          )}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1">
+          <ViewerZoomCapsule
+            wrapRef={zoomWrapRef}
+            open={zoomMenuOpen}
+            onToggle={() => setZoomMenuOpen((o) => !o)}
+            onClose={() => setZoomMenuOpen(false)}
+            zoomLabel={`${Math.round(viewport.zoom * 100)}%`}
+            zoomInLabel={t('notes.zoom_in')}
+            zoomOutLabel={t('notes.zoom_out')}
+            zoomPresetsLabel={t('notes.zoom_reset')}
+            onZoomIn={() => zoomAt(viewportRef.current.zoom * 1.2)}
+            onZoomOut={() => zoomAt(viewportRef.current.zoom / 1.2)}
+            triggerTestId="canvas-zoom-reset-btn"
+            fitOptions={[
+              {
+                id: 'fit',
+                label: t('notes.fit_view'),
+                onSelect: fitView,
+              },
+              {
+                id: 'reset',
+                label: t('notes.zoom_reset'),
+                shortcut: 'Ctrl+0',
+                onSelect: () => zoomAt(1),
+              },
+            ]}
+            presets={[0.5, 0.75, 1, 1.25, 1.5, 2].map((p) => ({
+              key: p,
+              label: `${Math.round(p * 100)}%`,
+              active: Math.abs(viewport.zoom - p) < 0.01,
+              onSelect: () => zoomAt(p),
+            }))}
+          />
+          <button
+            type="button"
+            aria-label={t('notes.fit_view')}
+            title={t('notes.fit_view')}
+            onClick={fitView}
+            className="ov-btn-ghost ov-md-tool shrink-0"
+          >
+            <IconFitPage size={16} />
+          </button>
+          <ViewerMoreMenu
+            wrapRef={moreMenuWrapRef}
+            open={moreMenuOpen}
+            label={t('notes.more_actions')}
+            onToggle={() => setMoreMenuOpen((prev) => !prev)}
+            buttonTestId="canvas-more-menu-btn"
+            menuTestId="canvas-more-menu"
+            menuClassName="w-56"
+          >
+            <button
+              type="button"
+              role="menuitemcheckbox"
+              aria-checked={showGrid}
+              onClick={() => {
+                setShowGrid((g) => !g);
+                setMoreMenuOpen(false);
+              }}
+              className={`ov-menu-item justify-between gap-2 ${showGrid ? 'ov-menu-item-active' : ''}`}
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                <IconGrid size={14} className="shrink-0 text-[var(--ov-muted)]" />
+                <span className="truncate">{t('notes.toggle_grid')}</span>
+              </span>
+              {showGrid && <span aria-hidden="true">✓</span>}
+            </button>
+            <div className="ov-menu-separator" />
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="canvas-export-ovnote-btn"
+              onClick={() => {
+                setMoreMenuOpen(false);
+                void handleExportOvnote();
+              }}
+              className="ov-menu-item gap-2"
+            >
+              <IconExport size={14} className="shrink-0 text-[var(--ov-muted)]" />
+              <span className="truncate">{t('notes.export_ovnote')}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="canvas-export-markdown-btn"
+              onClick={() => {
+                setMoreMenuOpen(false);
+                void handleExportMarkdownDir();
+              }}
+              className="ov-menu-item gap-2"
+            >
+              <IconExport size={14} className="shrink-0 text-[var(--ov-muted)]" />
+              <span className="truncate">{t('notes.export_markdown')}</span>
+            </button>
+          </ViewerMoreMenu>
         </div>
       </div>
 
@@ -1805,7 +1932,7 @@ export function CanvasViewportStage({
                   height: block.h,
                   zIndex: block.z_index,
                 }}
-                className={`pointer-events-auto flex flex-col overflow-hidden rounded-md border bg-[var(--ov-surface)] shadow-sm ${
+                className={`group pointer-events-auto flex flex-col overflow-hidden rounded-md border bg-[var(--ov-surface)] shadow-sm ${
                   selected
                     ? 'border-[var(--ov-log-info)] ring-1 ring-[var(--ov-log-info)]'
                     : 'border-[var(--ov-border)]'
@@ -1877,26 +2004,44 @@ export function CanvasViewportStage({
                   </div>
                 )}
 
-                <button
-                  type="button"
-                  aria-label={t('notes.connect_blocks')}
-                  data-testid="canvas-block-port-right"
-                  onMouseDown={(ev) => {
-                    ev.stopPropagation();
-                    const p1 = portPoint(block, 'right');
-                    dragRef.current = {
-                      kind: 'edge',
-                      startClientX: ev.clientX,
-                      startClientY: ev.clientY,
-                      startViewport: viewportRef.current,
-                      fromBlockId: block.id,
-                    };
-                    setEdgePreview({ x1: p1.x, y1: p1.y, x2: p1.x, y2: p1.y });
-                  }}
-                  className="absolute -end-1.5 top-1/2 h-3 w-3 -translate-y-1/2 cursor-crosshair rounded-full border border-[var(--ov-border)] bg-[var(--ov-bg)] hover:bg-[var(--ov-log-info)]"
-                />
+                {PORT_SIDES.map((side) => {
+                  const posClass =
+                    side === 'top'
+                      ? 'left-1/2 -top-1.5 -translate-x-1/2'
+                      : side === 'bottom'
+                        ? 'left-1/2 -bottom-1.5 -translate-x-1/2'
+                        : side === 'left'
+                          ? '-start-1.5 top-1/2 -translate-y-1/2'
+                          : '-end-1.5 top-1/2 -translate-y-1/2';
+                  return (
+                    <button
+                      key={side}
+                      type="button"
+                      aria-label={t('notes.connect_port', { port: t(`notes.port_${side}`) })}
+                      data-testid={`canvas-block-port-${side}`}
+                      onMouseDown={(ev) => {
+                        ev.stopPropagation();
+                        const p1 = portPoint(block, side);
+                        dragRef.current = {
+                          kind: 'edge',
+                          startClientX: ev.clientX,
+                          startClientY: ev.clientY,
+                          startViewport: viewportRef.current,
+                          fromBlockId: block.id,
+                          fromPort: side,
+                        };
+                        setEdgePreview({ x1: p1.x, y1: p1.y, x2: p1.x, y2: p1.y });
+                      }}
+                      className={`absolute ${posClass} h-3 w-3 cursor-crosshair rounded-full border border-[var(--ov-border)] bg-[var(--ov-bg)] transition-opacity hover:bg-[var(--ov-log-info)] ${
+                        selected || connectMode ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
+                      }`}
+                    />
+                  );
+                })}
 
                 <div
+                  role="presentation"
+                  aria-label={t('notes.resize_block')}
                   data-testid="canvas-block-resize"
                   onMouseDown={(ev) => {
                     ev.stopPropagation();
@@ -1913,8 +2058,14 @@ export function CanvasViewportStage({
                       snapshotTaken: false,
                     };
                   }}
-                  className="absolute bottom-0 end-0 h-3 w-3 cursor-nwse-resize"
-                />
+                  className={`absolute bottom-0 end-0 flex h-4 w-4 cursor-nwse-resize items-end justify-end p-0.5 text-[var(--ov-muted)] transition-opacity hover:text-[var(--ov-fg)] ${
+                    selected ? 'opacity-90' : 'opacity-0 group-hover:opacity-60'
+                  }`}
+                >
+                  <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" aria-hidden="true">
+                    <path d="M9 3 3 9M9 6.5 6.5 9" />
+                  </svg>
+                </div>
               </div>
             );
           })}
@@ -1927,7 +2078,7 @@ export function CanvasViewportStage({
         )}
       </div>
 
-      <div className="flex min-w-0 shrink-0 items-center justify-between gap-3 border-t border-[var(--ov-border-subtle)] bg-[var(--ov-chrome)] px-3 py-1 text-[11px] text-[var(--ov-muted)]">
+      <ViewerStatusItems>
         <span className="ov-num truncate">
           {t('notes.blocks_count', { visible: visibleBlocks.length, total: blocks.length })}
         </span>
@@ -1941,7 +2092,7 @@ export function CanvasViewportStage({
               ? t('notes.save_failed')
               : t('notes.saved')}
         </span>
-      </div>
+      </ViewerStatusItems>
 
       {pendingLargeMedia && (
         <MediaImportModeDialog

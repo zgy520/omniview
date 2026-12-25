@@ -30,10 +30,11 @@ import {
   IconBrand,
   IconCommand,
   IconFileOpen,
+  IconFilePlus,
   IconFolderOpen,
   IconHome,
   IconAlwaysOnTop,
-  IconPlus,
+  IconNotebook,
   IconUpload,
   IconWinClose,
   IconWinMax,
@@ -704,26 +705,31 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   );
 
   const handleOpenNotesCanvas = useCallback(
-    (initialPageId?: string) => {
-      const existing = useAppStore
-        .getState()
-        .tabs.find((tb) => isCanvasTab(tb));
-      if (existing) {
-        if (initialPageId) {
-          useAppStore.setState((st) => ({
-            tabs: st.tabs.map((tb) =>
-              tb.doc_id === existing.doc_id ? { ...tb, uri: `note://${initialPageId}` } : tb,
-            ),
-          }));
+    (initialPageId?: string, opts?: { forceNewTab?: boolean }) => {
+      if (!opts?.forceNewTab) {
+        const existing = useAppStore
+          .getState()
+          .tabs.find((tb) =>
+            isCanvasTab(tb) &&
+            (!initialPageId || tb.uri === `note://${initialPageId}` || tb.uri === 'note://workspace'),
+          );
+        if (existing) {
+          if (initialPageId && existing.uri !== `note://${initialPageId}`) {
+            useAppStore.setState((st) => ({
+              tabs: st.tabs.map((tb) =>
+                tb.doc_id === existing.doc_id ? { ...tb, uri: `note://${initialPageId}` } : tb,
+              ),
+            }));
+          }
+          useAppStore.getState().selectTab(existing.doc_id);
+          return;
         }
-        useAppStore.getState().selectTab(existing.doc_id);
-        return;
       }
       const canvasDocId = nextDraftDocIdRef.current;
       nextDraftDocIdRef.current -= 1;
       const canvasTab: DocOpenResponse = {
         doc_id: canvasDocId,
-        file_id: initialPageId ? `note:${initialPageId}` : 'note:workspace',
+        file_id: initialPageId ? `note:${initialPageId}` : `note:workspace:${canvasDocId}`,
         uri: initialPageId ? `note://${initialPageId}` : 'note://workspace',
         viewer_kind: 'canvas_page',
         capabilities: {
@@ -747,7 +753,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         view_state: null,
         open_ms: 0,
       };
-      openTab(canvasTab, { activate: true, allowDuplicate: false });
+      openTab(canvasTab, { activate: true, allowDuplicate: Boolean(opts?.forceNewTab) });
     },
     [openTab, t],
   );
@@ -755,32 +761,30 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   const persistWorkspaceSession = useCallback(async () => {
     if (!restoreSessionRef.current || !sessionHydratedRef.current) return;
     const state = useAppStore.getState();
-    const isSyntheticTab = (tb: DocOpenResponse) =>
-      tb.viewer_kind === 'editor_draft' || tb.viewer_kind === 'canvas_page';
-    const isSyntheticUri = (u: string) =>
-      u.startsWith('draft://') || u.startsWith('note://');
+    const isDraftOnlyTab = (tb: DocOpenResponse) =>
+      tb.viewer_kind === 'editor_draft' || tb.uri.startsWith('draft://');
     const open_uris = state.tabs
-      .filter((tb) => !isPreviewTab(tb) && !isSyntheticTab(tb))
+      .filter((tb) => !isPreviewTab(tb) && !isDraftOnlyTab(tb))
       .map((tb) => tb.uri)
-      .filter((u) => !isEphemeralUri(u) && !isSyntheticUri(u));
+      .filter((u) => !isEphemeralUri(u) && !u.startsWith('draft://'));
     const activeTab = state.tabs.find((tb) => tb.doc_id === state.activeDocId);
     const activeCandidate =
-      activeTab && !isPreviewTab(activeTab) && !isSyntheticTab(activeTab)
+      activeTab && !isPreviewTab(activeTab) && !isDraftOnlyTab(activeTab)
         ? activeTab.uri
         : null;
     const active_uri =
-      activeCandidate && !isEphemeralUri(activeCandidate) && !isSyntheticUri(activeCandidate)
+      activeCandidate && !isEphemeralUri(activeCandidate) && !activeCandidate.startsWith('draft://')
         ? activeCandidate
         : null;
-    // One entry per pinned instance (WS-04); preview/ephemeral/draft/canvas instances excluded.
+    // One entry per pinned instance (WS-04); preview/ephemeral/draft instances excluded.
     const pinned_uris = state.tabs
       .filter(
         (tb) =>
           state.pinnedDocIds.includes(tb.doc_id) &&
           !isPreviewTab(tb) &&
-          !isSyntheticTab(tb) &&
+          !isDraftOnlyTab(tb) &&
           !isEphemeralUri(tb.uri) &&
-          !isSyntheticUri(tb.uri),
+          !tb.uri.startsWith('draft://'),
       )
       .map((tb) => tb.uri);
     if (open_uris.length > 0) everHadDocumentRef.current = true;
@@ -1167,10 +1171,43 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         // leaving some out would lose them. Tabs not in front stay dormant.
         // Ephemeral memory resources exist exactly once and never duplicate.
         const restoreUris: string[] = [];
+        const restoreCanvasUris: string[] = [];
         for (const raw of rawOpenUris) {
           if (typeof raw !== 'string' || raw.length === 0) continue;
+          if (raw.startsWith('note://')) {
+            if (!restoreCanvasUris.includes(raw)) restoreCanvasUris.push(raw);
+            continue;
+          }
           if (isEphemeralUri(raw) && restoreUris.includes(raw)) continue;
           restoreUris.push(raw);
+        }
+        for (const noteUri of restoreCanvasUris) {
+          if (closedBeforeHydrationUrisRef.current.has(noteUri)) continue;
+          const rawPageId = noteUri.slice('note://'.length);
+          const pageId = rawPageId && rawPageId !== 'workspace' ? rawPageId : undefined;
+          const canvasDocId = nextDraftDocIdRef.current;
+          nextDraftDocIdRef.current -= 1;
+          openTab(
+            {
+              doc_id: canvasDocId,
+              file_id: pageId ? `note:${pageId}` : `note:workspace:${canvasDocId}`,
+              uri: noteUri,
+              viewer_kind: 'canvas_page',
+              capabilities: { read: true, search: false, outline: false, text_extract: false, edit: true, export: false },
+              metadata: { title: t('notes.open_canvas'), mime_or_ext: 'ovnote', size_bytes: 0 },
+              fast_fingerprint: '',
+              canonical_key: null,
+              identity_verified: false,
+              last_anchor: null,
+              zoom_scale: 1,
+              view_state: null,
+              open_ms: 0,
+            },
+            { activate: activeSessionUri === noteUri, allowDuplicate: true },
+          );
+          if (rawPinnedUris.includes(noteUri)) {
+            useAppStore.getState().togglePinTab(canvasDocId);
+          }
         }
         const canonicalByUri = new Map<string, string>();
         if (restoreUris.length > 0) {
@@ -2934,6 +2971,10 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
           }
         }
         if (ctx.mod && !e.altKey && !e.isComposing && e.key.toLowerCase() === 'n') {
+          if (e.shiftKey && target?.kind === 'directory') {
+            // Let Explorer handle Ctrl+Shift+N as New Folder (OS muscle memory).
+            return false;
+          }
           e.preventDefault();
           if (e.shiftKey) handleOpenNotesCanvas();
           else void handleNewDraft();
@@ -3833,6 +3874,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
       <LazyLightweightEditor
         key={editSession.draft_id}
         viewId={viewId}
+        docId={tabItem.doc_id}
         draftId={editSession.draft_id}
         initialUri={editSession.uri}
         initialTitle={editSession.title}
@@ -3930,6 +3972,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
           onLocateInExplorer={(uri) => locateInExplorer(uri)}
           onEditUri={(uri, line) => void handleOpenUriForEdit(uri, line)}
           onJumpToRef={handleJumpToCanvasRef}
+          onOpenPageInNewTab={(pageId) => handleOpenNotesCanvas(pageId, { forceNewTab: true })}
           onPageTitleChange={(pageId, nextTitle) => {
             useAppStore.setState((st) => ({
               tabs: st.tabs.map((tb) =>
@@ -4537,7 +4580,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
                     onClick={() => void handlePickFiles()}
                     className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-md bg-[var(--ov-surface)] px-3 text-xs font-medium text-[var(--ov-fg)] transition-colors hover:bg-[var(--ov-surface-hover)]"
                   >
-                    <IconPlus size={13} />
+                    <IconFileOpen size={14} />
                     <span>{t('app_shell.open_multi_cta')}</span>
                     <kbd className="ov-kbd">{getEffectiveShortcut('open_file', shortcutOverrides)}</kbd>
                   </button>
@@ -4546,8 +4589,18 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
                     onClick={() => void handlePickDirectory()}
                     className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-md bg-[var(--ov-surface)] px-3 text-xs font-medium text-[var(--ov-fg)] transition-colors hover:bg-[var(--ov-surface-hover)]"
                   >
-                    <IconFolderOpen size={13} />
+                    <IconFolderOpen size={14} />
                     <span>{t('explorer.open_folder')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="home-new-draft-btn"
+                    onClick={() => void handleNewDraft()}
+                    className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-md bg-[var(--ov-surface)] px-3 text-xs font-medium text-[var(--ov-fg)] transition-colors hover:bg-[var(--ov-surface-hover)]"
+                  >
+                    <IconFilePlus size={14} />
+                    <span>{t('editor.new_draft')}</span>
+                    <kbd className="ov-kbd">Ctrl+N</kbd>
                   </button>
                   <button
                     type="button"
@@ -4555,6 +4608,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
                     onClick={() => handleOpenNotesCanvas()}
                     className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-md bg-[var(--ov-surface)] px-3 text-xs font-medium text-[var(--ov-fg)] transition-colors hover:bg-[var(--ov-surface-hover)]"
                   >
+                    <IconNotebook size={14} />
                     <span>{t('notes.open_canvas')}</span>
                     <kbd className="ov-kbd">Ctrl+Shift+N</kbd>
                   </button>
@@ -4682,6 +4736,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         zenMode={zenMode}
         activeTab={focusedTab}
         hasActiveDirectory={focusedDirectoryTab !== null}
+        isEditingActive={Boolean(focusedTab && editingSessions[focusedTab.doc_id])}
         recentCount={recentFiles.length}
         locale={locale}
         activeLocaleNativeName={activeLocaleEntry.native_name}
@@ -4934,7 +4989,11 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
       <ShortcutCheatsheetModal
         open={shortcutsOpen}
         onClose={() => setShortcutsOpen(false)}
-        activeViewerKind={focusedTab?.viewer_kind ?? null}
+        activeViewerKind={
+          focusedTab && editingSessions[focusedTab.doc_id]
+            ? 'editor'
+            : (focusedTab?.viewer_kind ?? null)
+        }
         isExplorerActive={focusedDirectoryTab !== null}
         viewId={shortcutsOpen && focusedDocId != null ? useAppStore.getState().viewBindings[focusedDocId]?.viewId : undefined}
         format={focusedTab?.metadata.mime_or_ext.toLowerCase()}

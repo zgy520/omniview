@@ -17,6 +17,7 @@ interface PdfSelectionContextMenuProps {
   onCopySmart: (text: string) => void;
   onSearchSelection: (text: string) => void;
   onAddBookmark?: (text: string, pageIndex: number) => void;
+  onExcerptToCanvas?: (text: string, pageIndex: number) => void;
   fileActions?: ViewerFileContextActions;
   onClose: () => void;
 }
@@ -27,6 +28,7 @@ export function PdfSelectionContextMenu({
   onCopySmart,
   onSearchSelection,
   onAddBookmark,
+  onExcerptToCanvas,
   fileActions,
   onClose,
 }: PdfSelectionContextMenuProps) {
@@ -117,6 +119,21 @@ export function PdfSelectionContextMenu({
       >
         <span>{t('pdf_viewer.ctx_add_bookmark')}</span>
       </button>
+
+      {onExcerptToCanvas && (
+        <button
+          type="button"
+          role="menuitem"
+          data-testid="pdf-ctx-excerpt-canvas"
+          onClick={() => {
+            onExcerptToCanvas(menu.text, menu.pageIndex);
+            onClose();
+          }}
+          className="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-start text-[var(--ov-popover-fg)] hover:bg-[var(--ov-popover-hover)]"
+        >
+          <span>{t('notes.excerpt_to_canvas')}</span>
+        </button>
+      )}
 
       {fileActions && (
         <>

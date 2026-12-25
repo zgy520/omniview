@@ -1,5 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import { buildNotesAssetUrl } from '../../../services/assets';
+import { IconMaximize, IconRotateCw } from '../../Icons';
 import { parseImagePayload } from '../blockSchemas';
 
 export interface ImageBlockProps {
@@ -62,20 +63,22 @@ export function ImageBlock({
             <button
               type="button"
               data-testid="canvas-image-rotate-btn"
+              aria-label={t('notes.image_rotate')}
               title={t('notes.image_rotate')}
               onClick={rotate90}
-              className="ov-btn-ghost h-5 px-1 text-[10px]"
+              className="ov-btn-ghost inline-flex h-6 w-6 items-center justify-center px-0!"
             >
-              ↻
+              <IconRotateCw size={14} />
             </button>
             <button
               type="button"
               data-testid="canvas-image-open-btn"
+              aria-label={t('notes.image_open_full')}
               title={t('notes.image_open_full')}
               onClick={() => onOpenLightbox(src, payload.caption ?? '')}
-              className="ov-btn-ghost h-5 px-1 text-[10px]"
+              className="ov-btn-ghost inline-flex h-6 w-6 items-center justify-center px-0!"
             >
-              ⤢
+              <IconMaximize size={14} />
             </button>
           </div>
         )}

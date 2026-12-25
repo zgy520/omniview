@@ -176,3 +176,26 @@ flowchart TB
 | *React Key Concepts*（Code Splitting） | `9781836202271_ch014_sec014_p01` | `React.lazy()` 与 `<Suspense>` 按需分块加载 |
 | *React Design Patterns and Best Practices* Ch.16 | `9781806108251_ch020_sec009` | 对 `100 KB+` 且非首屏必需的重型编辑器与画布执行手动代码分割 |
 | *Building Evolutionary Architectures* Ch.4 | `9781492097532_ch011_sec003_p02` | 将架构边界、懒加载与包体预算固化为 CI 自动化适应度函数 |
+
+---
+
+## 7. 2026-12-26 深度审查与整改收口（WP1–WP3）
+
+基于 O'Reilly / Digital 专著知识库、外部一流极简软件标杆及全栈实证审查，在 `feat/phase2-lightweight-edit` 上连续完成三个工作包（**零新增 Rust crate、零新增 npm 依赖、零 SQLite 迁移维持 V007**）：
+
+- **WP1（提交 `fb55ba2`，P0 安全/阻断修复 + 真浏览器 Phase 2 E2E 闭环）**
+  - [trash.rs](../apps/desktop/src-tauri/src/trash.rs)：Windows 回收站增加 `GetDriveTypeW`（仅允许 `DRIVE_FIXED` 且非 UNC）、`SHQueryRecycleBinW` 前置校验与 `FOF_WANTNUKEWARNING`，杜绝可移动盘/网络盘/超配额静默永久删除；
+  - [theme.css](../apps/desktop/src/styles/theme.css) 新增 `--ov-danger-solid`/`--ov-danger-solid-fg`，主确认按钮统一 `bg-[var(--ov-fg)] text-[var(--ov-bg)]`（解决暗色白底白字，实测 WCAG 对比度 >= 4.5:1）；
+  - 修复 `RichTextBlock` 工具栏 `onMouseDown` 失焦失效、`AudioBlock`/`VideoBlock` 根容器阻断拖拽、`Ctrl+/` 被全局速查表劫持、退出编辑脏弹窗保存后只读不刷新、`draft://`/`note://` 菜单泄露磁盘项、侧栏删笔记本/分区/页无确认、模态框缺焦点陷阱/Esc 与 CodeMirror 缺 `aria-label`；
+  - **新 E2E 额外捕获并修复两处严重生产缺陷**：① `App.tsx` 单栏路径 `renderTabViewer` 遗漏 `canvas_page` 分发（误渲染 `viewer-unavailable-card`）；② `dirtyGuardRegistry.ts` 每次刷新新建 `Set` 引用叠加编辑器重注册导致的 React #185 无限渲染崩溃；
+  - 新增真浏览器 + Rust 桥 `tests/e2e/suites/phase2.mjs`（4 条端到端用例并接入 CI 门禁）。
+- **WP2（P1 极简 UI 统一、编辑器升级与跨查看器摘录）**
+  - 消除编辑器与画布双底栏，`ShellStatusBar` 统一经 `<ViewerStatusItems>` 承载编辑器光标/诊断/编码/EOL/语言及画布块计数/保存状态；
+  - 编辑器与画布顶部工具栏收敛为统一 16×16 线性图标栏（`ViewerZoomCapsule` + `ViewerMoreMenu`），清除 `LinkBlock`/`FileCardBlock`/`DocRefBlock` 硬编码英文与 `ImageBlock` 裸 Unicode，修正首页图标并新增「新建草稿 (`Ctrl+N`)」入口；
+  - 编辑器移除每次击键全量 UTF-8 编码（改为 250 ms 防抖）、补齐 `indentWithTab`、`gotoLine` (`Ctrl+G`)、`highlightSelectionMatches`、`Alt+Z` 软换行、字体缩放（接入 `ViewportFitController`）及真实 `undoDepth`/`redoDepth` 禁用态；
+  - 补齐五大只读查看器（文本/PDF/EPUB/图片/Office）「摘录到画布」、Explorer「创建并编辑」、`Ctrl+Shift+N` 在 Explorer 内新建文件夹、`ShortcutCheatsheetModal` 编辑器/画布/Explorer 写操作分组及 `note://` 画布页签会话持久化。
+- **WP3（P2 极致打磨）**
+  - Explorer 列表视图 `F2`/右键行内原地重命名、可逆重命名/移动 `FileUndoStack`（`Ctrl+Z`）；[local_fs_write.rs](../crates/omniview-vfs/src/local_fs_write.rs) Windows `.omniview-tmp-*` 设 `FILE_ATTRIBUTE_HIDDEN`、多文件递归复制跳过逐文件 `sync_all()`（单文件原子写与跨卷移动保留刷盘）；
+  - 画布四向智能连接桩（`top`/`right`/`bottom`/`left` + 自动最近边）、选中块可见缩放手柄、侧栏「在新标签页打开」支持多页画布分屏、`RichTextBlock` 内 `Ctrl+B`/`Ctrl+I`/`Ctrl+Shift+H` 快捷键；
+  - 编辑器 `⋯` 菜单新增可选 1.5 s 防抖自动保存开关（默认关闭，遇外部冲突自动暂停）。
+- **验证摘要**：`check_architecture.py` 0 违规（7 语种全量一致）、Python 34/34、`tsc --noEmit` 0 错、`vite build` 2.72 s（`index` 9.24 kB / `TextViewer` 441.75 kB / `LightweightTextEditor` 29.14 kB 懒加载 / `NotesCanvasWorkspace` 82.82 kB 懒加载 / `vendor-codemirror` 371.02 kB 懒加载）、Vitest **157 文件 1,499/1,499 通过**、`cargo fmt --check` 通过、`cargo clippy -p omniview-vfs -p omniview-desktop --all-targets -- -D warnings` 0 警告、`omniview-desktop` 108/0（4 ignored）、`omniview-vfs` 18/0、`omniview-wiring --lib` 1/0、`ipc_contract` 9/9、`phase2_e2e` 1/1、真浏览器 + Rust 桥 E2E **8/8 通过**（含 `phase2-*` 4 条与 Phase 1 4 条核心回归）。待 Windows 真机 QA：USB/网络盘/超配额卷回收站实测、WebView2 视觉/IME/麦克风/206 大视频拖动及 Release NSIS 体积复测。

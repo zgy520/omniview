@@ -97,6 +97,23 @@ export const phase2 = [
       await ui.click(`id('explorer-dialog-submit')`);
       await ui.expect('created file appears', `!!row('draft.md')`);
 
+      // Ctrl+Shift+N inside Explorer opens New Folder (OS muscle memory)
+      await ui.key('n', 2 | 8);
+      await ui.expect('Ctrl+Shift+N opened new folder dialog inside Explorer', `visible(id('explorer-dialog-create_dir'))`);
+      await ui.key('Escape');
+      await ui.expect('new folder dialog closed by Escape', `!visible(id('explorer-dialog-create_dir'))`);
+
+      // Inline rename (F2) + Ctrl+Z undo back to original name
+      await ui.click(`row('draft.md')`);
+      await ui.key('F2');
+      await ui.expect('inline rename input mounted', `visible(id('explorer-inline-rename-input'))`);
+      await ui.ctrl('a');
+      await ui.type('renamed.md');
+      await ui.key('Enter');
+      await ui.expect('file renamed inline', `!!row('renamed.md') && !row('draft.md')`);
+      await ui.ctrl('z');
+      await ui.expect('Ctrl+Z undid inline rename', `!!row('draft.md') && !row('renamed.md')`);
+
       // Verify permanent delete confirm dialog contrast & Escape dismissal
       await ui.click(`row('draft.md')`);
       await ui.key('Delete', 8); // Shift+Delete
@@ -123,7 +140,14 @@ export const phase2 = [
       await ui.ctrl('e');
       await ui.expect('lightweight editor mounted', `visible(id('lightweight-text-editor'))`, 8000);
       await ui.expect('JS language extension loaded', `id('lightweight-text-editor').dataset.langLoaded==='javascript'`, 8000);
-      await ui.expect('single bottom statusbar', `all('footer,[data-testid="app-statusbar"]').filter(visible).length===1`);
+      await ui.expect('single bottom statusbar', `all('footer,[data-testid="app-statusbar"]').filter(visible).length===1 && all('[data-testid="viewer-inline-status"]').filter(visible).length===0`);
+
+      // Word wrap toggle + more menu (Save As / Auto-save / Excerpt)
+      await ui.click(`id('editor-wrap-toggle-btn')`);
+      await ui.expect('word wrap toggled on', `id('editor-wrap-toggle-btn').getAttribute('aria-pressed')==='true'`);
+      await ui.click(`id('editor-more-menu-btn')`);
+      await ui.expect('editor more menu opened', `visible(id('editor-more-menu')) && visible(id('editor-save-as-btn')) && visible(id('editor-autosave-toggle'))`);
+      await ui.key('Escape');
 
       // Verify Ctrl+/ toggles line comment in CodeMirror instead of opening shortcuts cheatsheet!
       await ui.click(`q('.cm-line')`);
@@ -164,6 +188,10 @@ export const phase2 = [
       await enableDarkTheme(ui, app);
       await ui.click(`id('home-open-notes-btn')`);
       await ui.expect('notes canvas mounted', `visible(id('notes-canvas-workspace')) && visible(id('notes-canvas-stage'))`, 8000);
+      await ui.expect('single bottom statusbar on canvas', `all('footer,[data-testid="app-statusbar"]').filter(visible).length===1 && all('[data-testid="viewer-inline-status"]').filter(visible).length===0`);
+      await ui.click(`id('canvas-more-menu-btn')`);
+      await ui.expect('canvas more menu exposes exports', `visible(id('canvas-more-menu')) && visible(id('canvas-export-ovnote-btn')) && visible(id('canvas-export-markdown-btn'))`);
+      await ui.key('Escape');
 
       // Add a text block and verify toolbar Bold & color swatch work without blur uninstalling!
       await ui.click(`id('canvas-add-text-btn')`);

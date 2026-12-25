@@ -1,3 +1,4 @@
+import { appendDocRefToCanvas } from '../services/notesBridge';
 import { OPEN_LOG_END_KEY, logWindowLabel, formatWindowTimestamp, formatClockTimestamp, isClockRecentRange } from './text/utils/logTime';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -3851,6 +3852,28 @@ export function TextViewer({
         onHighlightSelection={searchFilter.handleAddHighlightRule}
         onQuickFilter={searchFilter.handleQuickFilter}
         onInspectLine={openInspector}
+        onExcerptToCanvas={(txt, line) => {
+          const clean = txt.slice(0, 2000);
+          if (!clean.trim()) return;
+          void appendDocRefToCanvas({
+            title: tab.metadata.title,
+            sourceUri: tab.uri,
+            viewerKind: 'text',
+            excerpt: clean,
+            lineHint: line.line_number,
+            anchorJson: JSON.stringify({
+              kind: 'text_byte_range',
+              start_byte: line.byte_offset,
+              end_byte: line.byte_offset + line.text.length,
+              line_hint: line.line_number,
+            }),
+            defaults: {
+              defaultNotebookTitle: t('notes.default_notebook'),
+              defaultSectionTitle: t('notes.default_section'),
+              defaultPageTitle: t('notes.default_page'),
+            },
+          });
+        }}
         fileActions={fileContextActions}
         onClose={() => setContextMenu(null)}
       />

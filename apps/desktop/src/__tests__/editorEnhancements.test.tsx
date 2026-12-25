@@ -160,7 +160,8 @@ describe('P2-05 editor enhancements', () => {
     });
 
     // Minify JSON replaces the buffer via editorClient.formatJson(minify: true).
-    fireEvent.click(screen.getByTestId('editor-json-minify-btn'));
+    fireEvent.click(screen.getByTestId('editor-more-menu-btn'));
+    fireEvent.click(await screen.findByTestId('editor-json-minify-btn'));
     await waitFor(() => {
       expect(editorClient.formatJson).toHaveBeenCalledWith({
         content: '{\n  "a": 1\n}',

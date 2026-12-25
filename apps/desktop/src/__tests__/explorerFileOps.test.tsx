@@ -230,15 +230,15 @@ describe('P2-02 ExplorerView file management flows', () => {
     fireEvent.keyDown(filterInput, { key: 'F2' });
     expect(screen.queryByTestId('explorer-dialog-rename')).not.toBeInTheDocument();
 
-    // Open rename via context menu.
+    // Open rename via context menu (list view uses inline rename directly in the row).
     fireEvent.contextMenu(option);
     fireEvent.click(await screen.findByTestId('explorer-context-rename'));
-    const input = (await screen.findByTestId('explorer-dialog-input')) as HTMLInputElement;
+    const input = (await screen.findByTestId('explorer-inline-rename-input')) as HTMLInputElement;
     expect(input.value).toBe('notes.md');
 
     fireEvent.change(input, { target: { value: 'notes.txt' } });
-    expect(screen.getByTestId('explorer-rename-ext-hint')).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId('explorer-dialog-submit'));
+    expect(screen.getByText(/extension/i)).toBeInTheDocument();
+    fireEvent.keyDown(input, { key: 'Enter' });
 
     await waitFor(() => {
       expect(explorerClient.rename).toHaveBeenCalledWith('file:///D:/work/notes.md', 'notes.txt');

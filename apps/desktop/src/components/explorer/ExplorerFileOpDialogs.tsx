@@ -7,6 +7,7 @@ import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 import {
   didExtensionChange,
   FILE_TEMPLATES,
+  isLightweightEditableExt,
   stemSelectionRange,
   validateClientEntryName,
   type FileTemplate,
@@ -38,7 +39,7 @@ export interface ExplorerFileOpDialogsProps {
   onClearError: () => void;
   onCancel: () => void;
   onSubmitCreateDir: (name: string) => void;
-  onSubmitCreateFile: (name: string, initialText: string) => void;
+  onSubmitCreateFile: (name: string, initialText: string, openEdit?: boolean) => void;
   onSubmitRename: (uri: string, newName: string) => void;
   onConfirmPermanentDelete: (uris: string[], names: string[]) => void;
   onResolveTransferConflict?: (policy: 'skip' | 'auto_rename' | 'overwrite', applyToAll: boolean) => void;
@@ -380,6 +381,31 @@ export function ExplorerFileOpDialogs({
               >
                 {t('explorer.dialog_cancel')}
               </button>
+              {dialog.kind === 'create_file' && isLightweightEditableExt(value) && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  data-testid="explorer-dialog-create-edit"
+                  onClick={() => {
+                    if (busy) return;
+                    const validation = validateClientEntryName(value);
+                    if (validation === 'empty') {
+                      setLocalError(t('explorer.fs_err_empty_name'));
+                      return;
+                    }
+                    if (validation === 'invalid') {
+                      setLocalError(t('explorer.fs_err_invalid_name', { name: value }));
+                      return;
+                    }
+                    setLocalError(null);
+                    const tpl = FILE_TEMPLATES.find((item) => item.id === templateId) ?? FILE_TEMPLATES[0];
+                    onSubmitCreateFile(value, tpl.initialText, true);
+                  }}
+                  className="ov-btn-ghost min-w-0 border border-[var(--ov-border)] px-3 py-1.5"
+                >
+                  {t('explorer.create_and_edit')}
+                </button>
+              )}
               <button
                 type="submit"
                 disabled={busy}

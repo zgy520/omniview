@@ -39,7 +39,7 @@ export function FileCardBlock({
     >
       <div className="flex min-w-0 items-center gap-2">
         <span className="shrink-0 rounded bg-[var(--ov-chrome)] px-1.5 py-1 font-mono text-[10px] font-semibold uppercase text-[var(--ov-fg)]">
-          {payload.ext || 'FILE'}
+          {payload.ext || t('notes.file_badge_fallback')}
         </span>
         <div className="min-w-0 flex-1">
           <div className="truncate font-medium text-[var(--ov-fg)]" title={payload.title}>

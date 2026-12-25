@@ -266,7 +266,7 @@ export const TextViewerControls = memo(function TextViewerControls({
             onClick={onRequestEdit}
             className="ov-btn-ghost ov-md-tool shrink-0"
           >
-            <IconPencil size={14} />
+            <IconPencil size={16} />
           </button>
         )}
         {markdown ? (

@@ -229,6 +229,20 @@ export function RichTextBlock({
             if (ev.key === 'Escape') {
               ev.stopPropagation();
               onExitEdit();
+              return;
+            }
+            if ((ev.ctrlKey || ev.metaKey) && !ev.altKey) {
+              const k = ev.key.toLowerCase();
+              if (k === 'b' && !ev.shiftKey) {
+                ev.preventDefault();
+                wrapSelection('**', '**');
+              } else if (k === 'i' && !ev.shiftKey) {
+                ev.preventDefault();
+                wrapSelection('*', '*');
+              } else if (k === 'h' && ev.shiftKey) {
+                ev.preventDefault();
+                wrapSelection('==', '==');
+              }
             }
           }}
           className="min-h-0 min-w-0 flex-1 resize-none bg-transparent p-2.5 text-xs leading-relaxed text-[var(--ov-fg)] outline-none"

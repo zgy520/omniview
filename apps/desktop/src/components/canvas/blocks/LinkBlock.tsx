@@ -90,7 +90,7 @@ export function LinkBlock({
             onClick={onExitEdit}
             className="ov-btn-ghost ms-auto h-5 px-2 text-[11px]"
           >
-            OK
+            {t('notes.link_done')}
           </button>
         </div>
       </div>

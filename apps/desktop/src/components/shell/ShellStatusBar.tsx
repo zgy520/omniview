@@ -24,6 +24,7 @@ export interface ShellStatusBarProps {
   zenMode: boolean;
   activeTab: DocOpenResponse | null;
   hasActiveDirectory?: boolean;
+  isEditingActive?: boolean;
   recentCount: number;
   locale: string;
   activeLocaleNativeName: string;
@@ -39,6 +40,7 @@ export function ShellStatusBar({
   zenMode,
   activeTab,
   hasActiveDirectory = false,
+  isEditingActive = false,
   recentCount,
   locale,
   activeLocaleNativeName,
@@ -51,6 +53,12 @@ export function ShellStatusBar({
 }: ShellStatusBarProps) {
   const { t } = useTranslation('common');
 
+  const isSyntheticOrEditView =
+    isEditingActive ||
+    activeTab?.viewer_kind === 'canvas_page' ||
+    activeTab?.viewer_kind === 'editor_draft';
+  const useFullSlot = isSyntheticOrEditView || (hasActiveDirectory && !activeTab);
+
   return (
     <>
       <footer
@@ -58,8 +66,8 @@ export function ShellStatusBar({
         aria-label={t('status.bar_label')}
         className={`ov-statusbar ${zenMode ? 'hidden' : ''}`}
       >
-        <div className={`flex min-w-0 items-center gap-2 ${hasActiveDirectory && !activeTab ? 'flex-1 flex-nowrap' : 'flex-wrap'}`}>
-          {activeTab ? (
+        <div className={`flex min-w-0 items-center gap-2 ${useFullSlot ? 'flex-1 flex-nowrap' : 'flex-wrap'}`}>
+          {activeTab && !isSyntheticOrEditView ? (
             <>
               <span className="shrink-0 rounded bg-[var(--ov-accent-soft)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--ov-fg)]">
                 {(activeTab.metadata.mime_or_ext || activeTab.viewer_kind).toUpperCase()}
@@ -79,7 +87,7 @@ export function ShellStatusBar({
                 className="flex min-w-0 flex-wrap items-center gap-2"
               />
             </>
-          ) : hasActiveDirectory ? (
+          ) : useFullSlot ? (
             <div
               ref={setStatusSlotEl}
               data-testid="contextual-status-slot"
