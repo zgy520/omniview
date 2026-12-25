@@ -1,7 +1,42 @@
-import { rename, writeFile } from 'node:fs/promises';
+import { mkdir, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 export const workspace = [
+  {
+    name: 'tab-picker-paths', checks: ['UI-05:7', 'UI-05:8'],
+    async run({ open, wait, hit, type, key, expect }, app) {
+      const folders = Array.from({length: 31}, (_, i) =>
+        `benchmark/报告/very-long-common-prefix/${'项目'.repeat(10)}-Q${100+i}-${'分析'.repeat(10)}/src/docs`);
+      await Promise.all(folders.map(async (folder, i) => {
+        await mkdir(join(app.dir, folder), { recursive: true });
+        await writeFile(join(app.dir, folder, 'README.md'), `# Sample ${100+i}\n`);
+      }));
+      await open(...folders.map(folder => `${folder}/README.md`));
+      await wait(`all('[role=tab]').length===31 && !q('[data-testid^="open-tab--"]')`, '31 same-name files', 30000);
+      await hit('tab-list-menu-btn');
+      await type('READ');
+      const paths = `all('.ov-picker-directory')`;
+      for (const [width, scale, expected] of [[1280, 1, 480], [800, 1.5, 420], [375, 1.5, 359]]) {
+        await app.send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: scale, mobile: false });
+        await expect(`31 distinct visible directories at ${width}px DPR ${scale}`, `(() => {
+          const panel = id('tab-overflow-popover').getBoundingClientRect(), paths = ${paths};
+          return panel.width===${expected} && panel.left>=0 && panel.right<=innerWidth && paths.length===31 &&
+            new Set(paths.map(el=>el.textContent)).size===31 && paths.every(el=>{
+              const code = el.closest('button').title.match(/Q\\d{3}/)?.[0];
+              return code && q('.font-semibold',el)?.textContent.includes(code) && el.textContent.includes('…') &&
+                el.textContent.endsWith('docs') && getComputedStyle(el).fontSize==='12px' && el.scrollWidth<=el.clientWidth+1;
+            });
+        })()`);
+      }
+      await type(' benchmark');
+      await expect('matches in the hidden prefix remain visible alongside the difference', `${paths}.length===31 && ${paths}.every(el=>
+        el.textContent.includes('benchmark') && /Q\\d{3}/.test(el.textContent) && el.scrollWidth<=el.clientWidth+1)`);
+      await type(' Q128');
+      await expect('path query narrows to one file', `${paths}.length===1 && ${paths}[0].textContent.includes('Q128')`);
+      await key('Enter');
+      await expect('switches to the matching README', `!id('tab-overflow-popover') && text(q('main')).includes('Sample 128')`);
+    },
+  },
   {
     name: 'tab-picker-layer', checks: ['UI-05:6'],
     async run({ open, wait, hit, expect, key, click, type }, app) {

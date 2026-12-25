@@ -27,7 +27,7 @@ import {
   type TabDropTarget,
   type TabRect,
 } from '../utils/tabReorder';
-import { planPinnedTabs, tabDirectoryHints, tabMatchScore, tabNameParts } from '../utils/tabLayout';
+import { pickerPath, planPinnedTabs, tabDirectoryHints, tabMatchScore, tabNameParts, type TabDirectoryHint } from '../utils/tabLayout';
 
 interface OpenTabsBarProps {
   tabs: DocOpenResponse[];
@@ -120,6 +120,47 @@ interface TabDragSession {
   active: boolean;
   dropTarget: TabDropTarget | null;
 }
+
+let pathMeasure: CanvasRenderingContext2D | null | undefined;
+
+const PickerDirectory = memo(function PickerDirectory({ directory, hint, query }: {
+  directory: string; hint?: TabDirectoryHint; query: string;
+}) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const [slot, setSlot] = useState<{ width: number; font: string }>();
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    // Use the actual text slot: pins, duplicate badges and the scrollbar all take space.
+    const measure = (width: number) => {
+      if (!width) return;
+      const style = getComputedStyle(el);
+      const font = `600 ${style.fontSize} ${style.fontFamily}`;
+      setSlot(prev => prev?.width === width && prev.font === font ? prev : { width, font });
+    };
+    measure(Math.floor(el.getBoundingClientRect().width));
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(([entry]) => measure(Math.floor(entry.contentRect.width)));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  const parts = useMemo(() => {
+    const terms = query ? query.split(' ') : [];
+    if (!slot?.width) return pickerPath(directory, hint, terms, () => true);
+    if (pathMeasure === undefined) pathMeasure = document.createElement('canvas').getContext('2d');
+    const ctx = pathMeasure;
+    if (ctx) ctx.font = slot.font;
+    return pickerPath(directory, hint, terms, text => !ctx || ctx.measureText(text).width <= slot.width - 1);
+  }, [directory, hint, query, slot]);
+  return (
+    <span ref={ref} dir="ltr" aria-hidden="true" className="ov-picker-directory min-w-0 truncate font-mono text-xs text-[var(--ov-muted)]">
+      {parts.map(({ text, difference, match }, i) => (
+        <span key={i} className={match !== undefined ? 'font-semibold text-[var(--ov-accent)]'
+          : difference !== undefined ? 'font-semibold text-[var(--ov-popover-fg)]' : undefined}>{text}</span>
+      ))}
+    </span>
+  );
+});
 
 const TabFace = memo(function TabFace({ tab, directoryId, label, tooltip, active, hint, locked,
   duplicate, failed, focusable, selectDoc, selectDir }: {
@@ -387,12 +428,14 @@ export function OpenTabsBar({
     const entry = ref.kind === 'document' ? docMetaById.get(ref.docId) : undefined;
     const dir = ref.kind === 'directory' ? directoryTabById.get(ref.viewId) : undefined;
     const title = entry?.tab.metadata.title ?? (dir && directoryLabel(dir)) ?? '';
-    const location = showFilePaths ? entry?.loc.directory ?? (dir && formatResourceUriLocation(dir.uri).directory) : undefined;
-    const score = terms.length ? tabMatchScore(terms, title, location) : 0;
+    const loc = showFilePaths ? entry?.loc ?? (dir && formatResourceUriLocation(dir.uri)) : undefined;
+    const location = loc?.directory;
+    const pathTerms: string[] = [];
+    const score = terms.length ? tabMatchScore(terms, title, location, pathTerms) : 0;
     if (!Number.isFinite(score)) return [];
     const rank = pinned ? -1 : recent.get(key) ?? recent.size;
     const group = pinned ? 'app_shell.tabs_pinned_group' : recent.has(key) ? 'app_shell.tabs_recent' : 'app_shell.tabs_regular_group';
-    return [{ ref, pinned, key, entry, title, location, group, rank, score }];
+    return [{ ref, pinned, key, entry, title, location, pathQuery: pathTerms.join(' '), tooltip: loc?.fullPath || title, group, rank, score }];
   }).sort((a, b) => a.score - b.score || a.rank - b.rank);
   const defaultIndex = terms.length ? 0 : Math.max(0, rows.findIndex(row => row.key === activeKey));
   const selectedMenuIndex = Math.min(menuIndexSelected ?? defaultIndex, Math.max(0, rows.length - 1));
@@ -694,7 +737,7 @@ export function OpenTabsBar({
             isDragging ? 'ov-tab-dragging' : ''
           }`}
         >
-          <TabFace tab={tab} label={tab.metadata.title} tooltip={tooltip} active={isActive} hint={hints?.get(tab.uri)}
+          <TabFace tab={tab} label={tab.metadata.title} tooltip={tooltip} active={isActive} hint={hints?.get(tab.uri)?.suffix}
             duplicate={duplicateBadge} failed={hasWakeError} focusable={isActive || (!hasRenderedActive && barIndex === 0)}
             selectDoc={onSelectTab} selectDir={onSelectDirectoryTab} />
           {isPinned ? (
@@ -918,7 +961,7 @@ export function OpenTabsBar({
               role="dialog"
               aria-label={t(menuScope === 'pinned' ? 'app_shell.tabs_pinned_group' : 'app_shell.tabs_all_open', { count: tabs.length + directoryTabs.length })}
               data-testid="tab-overflow-popover"
-              className="ov-popover absolute end-0 top-full z-40 mt-1 flex max-h-[calc(100vh-5rem)] w-80 max-w-[calc(100vw-1rem)] flex-col rounded-lg p-1.5 text-xs"
+              className="ov-popover absolute end-0 top-full z-40 mt-1 flex max-h-[calc(100vh-5rem)] w-[clamp(26.25rem,45vw,30rem)] max-w-[calc(100vw-1rem)] flex-col rounded-lg p-1.5 text-xs"
             >
               <div className="flex items-center justify-between px-2 pb-1 text-[11px] font-semibold text-[var(--ov-muted)]">
                 <span>{t(menuScope === 'pinned' ? 'app_shell.tabs_pinned_group' : 'app_shell.tabs_all_open', { count: tabs.length + directoryTabs.length })}</span>
@@ -947,7 +990,7 @@ export function OpenTabsBar({
 
               <div ref={menuListRef} className="flex max-h-72 min-h-0 min-w-0 flex-col gap-0.5 overflow-y-auto">
                 {rows.length === 0 && <div className="px-2 py-3 text-center text-[11px] text-[var(--ov-muted)]">{t('app_shell.tabs_no_match')}</div>}
-                {rows.map(({ ref, pinned, key, entry, title, location, group }, index) => {
+                {rows.map(({ ref, pinned, key, entry, title, location, pathQuery, tooltip, group }, index) => {
                   const duplicateBadge = entry?.duplicate ?? null;
                   const selected = index === selectedMenuIndex;
                   const active = key === activeKey;
@@ -959,12 +1002,15 @@ export function OpenTabsBar({
                         data-highlighted={selected ? 'true' : undefined}
                         className={`group flex min-w-0 items-center rounded ${selected ? 'bg-[var(--ov-surface-hover)]' : 'hover:bg-[var(--ov-popover-hover)]'}`}>
                         <button type="button" onClick={() => { selectView(ref); onCloseTabMenu(); }}
-                          aria-current={active ? 'true' : undefined} title={location ? `${title}\n${location}` : title}
+                          aria-current={active ? 'true' : undefined} title={tooltip}
                           className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 px-2 py-1.5 text-start">
                           {entry ? <FileTypeBadgeIcon ext={entry.tab.metadata.mime_or_ext} viewerKind={entry.tab.viewer_kind} size={13} /> : <IconFolderOpen size={13} className="shrink-0" />}
                           <span className="flex min-w-0 flex-1 flex-col">
                             <span className={`truncate text-xs ${active ? 'font-semibold' : ''}`}>{title}</span>
-                            {location && <span className="truncate font-mono text-[10px] text-[var(--ov-muted)]">{location}</span>}
+                            {location && <>
+                              <span className="sr-only">{location}</span>
+                              <PickerDirectory directory={location} hint={entry && hints?.get(entry.tab.uri)} query={pathQuery} />
+                            </>}
                           </span>
                           {duplicateBadge !== null && <span data-testid={`tab-list-duplicate-badge-${entry?.tab.doc_id}`} aria-label={t('app_shell.duplicate_instance', { index: duplicateBadge })} className="shrink-0 rounded bg-[var(--ov-accent-soft)] px-1 font-mono text-[10px]">{`#${duplicateBadge}`}</span>}
                           {pinned && <IconPin size={10} className="shrink-0 text-[var(--ov-accent)]" />}

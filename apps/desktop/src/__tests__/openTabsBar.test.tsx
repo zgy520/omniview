@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { OpenTabsBar } from '../components/OpenTabsBar';
 import { initI18nWithManifest } from '../i18n';
 import type { DocOpenResponse } from '../types/engine';
-import { planPinnedTabs } from '../utils/tabLayout';
+import { pickerPath, planPinnedTabs, tabDirectoryHints } from '../utils/tabLayout';
 import { computeEdgeScrollDelta, computeTabDropTarget } from '../utils/tabReorder';
 
 function makeTab(id: number, title: string, dir = 'D:/docs'): DocOpenResponse {
@@ -590,6 +590,60 @@ describe('TAB-01/02 pinned partition and searchable overflow', () => {
     expect(within(first).getByRole('tab')).toHaveAttribute('title', title);
   });
 
+  it('preserves distinguishing parents and search hits before optional path context', () => {
+    const prefix = 'D:/workspace/benchmark/very-long-shared-prefix';
+    const names = ['alpha', 'bravo'];
+    const tabs = names.map((name, i) => makeTab(i + 1, 'README.md', `${prefix}/${name}/src/docs`));
+    const hints = tabDirectoryHints(tabs);
+    tabs.forEach((tab, i) => {
+      const suffix = `${names[i]}\\src\\docs`;
+      const path = `${prefix.replaceAll('/', '\\')}\\${suffix}`;
+      const fit = (width: number, terms: string[]) => pickerPath(path, hints.get(tab.uri), terms, s => s.length <= width)
+        .map(p => p.text).join('');
+      expect(fit(100, [])).toBe(path);
+      expect(fit(18, [])).toBe(`…\\${suffix}`);
+      expect(fit(30, ['benchmark'])).toBe(`…\\benchmark\\…\\${suffix}`);
+    });
+    expect(pickerPath('/opt/reports', undefined, [], () => true).map(p => p.text).join('')).toBe('/opt/reports');
+  });
+
+  it('keeps an internal difference and query inside a long directory without splitting graphemes', () => {
+    const names = ['👨‍💻', '👨‍🔬'].map(icon => `${'项目'.repeat(30)}${icon}${'迭代'.repeat(12)}beta${'归档'.repeat(20)}`);
+    const tabs = names.map((name, i) => makeTab(i + 1, 'README.md', `D:/work/${name}/docs`));
+    const hints = tabDirectoryHints(tabs);
+    const rows = names.map((name, i) => pickerPath(`D:\\work\\${name}\\docs`, hints.get(tabs[i].uri), ['beta'],
+      text => [...text].length <= 42).map(p => p.text).join(''));
+    expect(rows[0]).toMatch(/👨‍💻.*beta.*档\\docs$/);
+    expect(rows[1]).toMatch(/👨‍🔬.*beta.*档\\docs$/);
+    for (const row of rows) expect([...row].length).toBeLessThanOrEqual(42);
+  });
+
+  it('distinguishes picker rows and removes paths, tooltips and matches in privacy mode', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const p = props();
+    const tabs = ['项目甲', '项目乙', '项目乙'].map((name, i) => makeTab(i + 1, 'README.md', `D:/work/${name}/src/docs`));
+    const node = (showFilePaths: boolean) => <I18nextProvider i18n={i18n}><OpenTabsBar {...p}
+      tabs={tabs} activeDocId={1} tabMenuOpen showFilePaths={showFilePaths} /></I18nextProvider>;
+    const { rerender } = render(node(true));
+    const input = screen.getByTestId('tab-list-filter-input');
+    fireEvent.change(input, { target: { value: 'READ' } });
+    const second = screen.getByTestId('tab-list-item-2');
+    expect(second.querySelector('.ov-picker-directory .font-semibold')).toHaveTextContent('项目乙');
+    expect(second.querySelector('button')).toHaveAttribute('title', 'D:\\work\\项目乙\\src\\docs\\README.md');
+    expect(second.querySelector('button')).toHaveAccessibleName(/README\.md.*D:\\work\\项目乙\\src\\docs/);
+    expect(screen.getByTestId('tab-list-duplicate-badge-3')).toHaveTextContent('#2');
+    fireEvent.change(input, { target: { value: 'work read' } });
+    expect(second.querySelector('.ov-picker-directory .font-semibold')).toHaveTextContent('work');
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(p.onSelectTab).toHaveBeenCalledWith(2);
+    rerender(node(false));
+    expect(screen.queryByTestId('tab-list-item-2')).toBeNull();
+    fireEvent.change(input, { target: { value: 'read' } });
+    expect(screen.getByTestId('tab-overflow-popover').innerHTML).not.toMatch(/work|项目|src\\docs/);
+    expect(screen.getByTestId('tab-list-item-2').querySelector('button')).toHaveAttribute('title', 'README.md');
+  });
+
   it('repeats only while held, with no extra page on release or continued scrolling after blur', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
     const p = props();
@@ -708,6 +762,8 @@ describe('TAB-01/02 pinned partition and searchable overflow', () => {
   it('bounded pinned overflow keeps the selected pinned instance and exposes hidden pins', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
     const tabs = Array.from({ length: 20 }, (_, i) => makeTab(i + 1, `doc-${i+1}.pdf`));
+    tabs[0] = makeTab(1, 'README.md', 'D:/work/dev/docs');
+    tabs[1] = makeTab(2, 'README.md', 'D:/work/prod/docs');
     const p = props();
     const pinnedDocIds = Array.from({length:12},(_,i)=>i+1);
     function Harness() {
@@ -723,6 +779,7 @@ describe('TAB-01/02 pinned partition and searchable overflow', () => {
     fireEvent.click(overflow);
     expect(screen.getByTestId('tab-overflow-popover')).toBeVisible();
     expect(screen.getByTestId('tab-list-item-12')).toBeVisible();
+    expect(screen.getByTestId('tab-list-item-2').querySelector('.ov-picker-directory .font-semibold')).toHaveTextContent('prod');
     expect(screen.queryByTestId('tab-list-item-13')).toBeNull();
     const input = screen.getByTestId('tab-list-filter-input');
     fireEvent.change(input,{target:{value:'doc-11.pdf'}});

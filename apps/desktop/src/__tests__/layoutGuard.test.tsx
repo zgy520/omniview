@@ -2001,10 +2001,10 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     };
     const siblings = [531, 532, 533, 534, 535].map((id) => ({
       ...tab,
-      uri: `${LONG_URI}.${id}`,
+      uri: `file:///D:/${'技术文档'.repeat(18)}-${id}/src/docs/${id === 534 ? '' : `${id}-`}${LONG_FILE}`,
       doc_id: id,
       file_id: `layout-${id}`,
-      metadata: { ...tab.metadata, title: `${id}-${LONG_FILE}` },
+      metadata: { ...tab.metadata, title: id === 534 ? LONG_FILE : `${id}-${LONG_FILE}` },
     }));
     useAppStore.setState({
       tabs: [tab, ...siblings],
@@ -2088,9 +2088,13 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     // All-tabs switcher lists every long title + directory
     fireEvent.click(screen.getByTestId('tab-list-menu-btn'));
     expect(await screen.findByTestId('tab-overflow-popover')).toHaveTextContent(LONG_FILE);
+    expect(screen.getByTestId('tab-list-item-534').querySelector('.ov-picker-directory .font-semibold')).toHaveTextContent('docs');
     const tabFilter = screen.getByTestId('tab-list-filter-input');
     fireEvent.change(tabFilter, { target: { value: `535 ${LONG_FILE}` } });
     expect(screen.getByTestId('tab-list-item-535')).toHaveAttribute('data-highlighted', 'true');
+    assertNoLayoutViolations();
+    fireEvent.change(tabFilter, { target: { value: '技术文档-534 rollout' } });
+    expect(screen.getByTestId('tab-list-item-534').querySelector('.ov-picker-directory .font-semibold')).toHaveTextContent('技术文档-534');
     assertNoLayoutViolations();
     fireEvent.keyDown(window, { key: 'Escape' });
     fireEvent.contextMenu(tab531);
