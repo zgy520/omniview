@@ -462,6 +462,14 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     fireEvent.click(within(table).getByTestId(`json-table-cell-0-${LONG_KEY}`));
     expect(await screen.findByTestId('json-table-cell-value')).toHaveTextContent(LONG_VALUE);
     assertNoLayoutViolations();
+
+    fireEvent.click(screen.getByTestId('text-mode-source-btn'));
+    expect(await screen.findByTestId('text-virtual-scroller')).toBeVisible();
+    expect(screen.queryByTestId('json-tree-view')).not.toBeInTheDocument();
+    assertNoLayoutViolations();
+    fireEvent.click(screen.getByTestId('json-tree-toggle-btn'));
+    expect(await screen.findByTestId(`json-value-$[0].${LONG_KEY}`)).toHaveTextContent(LONG_VALUE);
+    assertNoLayoutViolations();
   });
 
   it('streaming large JSON tree with long keys, previews and selected path', async () => {

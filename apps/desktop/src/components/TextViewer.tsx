@@ -69,7 +69,7 @@ import { LogBookmarksPanel } from './text/LogBookmarksPanel';
 import { LogHistogramPanel } from './text/LogHistogramPanel';
 import { LogInspectorDrawer, LogTraceBar } from './text/LogInspectorDrawer';
 import { LogMinimapRuler } from './text/LogMinimapRuler';
-import { MD_READER_MAX_HITS } from './text/MarkdownViewerPane';
+import { MD_READER_MAX_HITS } from './text/utils/readerSearch';
 import { SearchResultsDrawer } from './text/SearchResultsDrawer';
 import { TextContextMenu } from './text/TextContextMenu';
 import { TextHighlightBar } from './text/TextHighlightBar';

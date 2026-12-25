@@ -85,7 +85,6 @@ import { searchReader, type ReaderSearchHits } from './utils/readerSearch';
 import { scrollAndSettle, scrollTopFor, type ScrollBlock } from './utils/settleScroll';
 
 export type { MarkdownTocItem };
-export { MD_READER_MAX_HITS } from './utils/readerSearch';
 
 /** Dictionary keys for the GitHub alert kinds emitted by the Rust renderer (`data-md-alert-title`). */
 const ALERT_TITLE_KEYS: Readonly<Record<string, string>> = {

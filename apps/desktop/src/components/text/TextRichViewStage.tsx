@@ -1,14 +1,16 @@
 import type { MutableRefObject } from 'react';
 import type { MarkdownWidthMode, TextViewMode } from '../../types/text';
+import { deferPanel } from '../DeferredPanel';
 import type { ViewerFileContextActions } from '../FileContextMenuActions';
 import type { ConfigFormat } from './utils/configParser';
 import type { MarkdownReaderAnchor, MarkdownReaderTarget } from './utils/markdownPosition';
 import { ConfigStructuredView } from './ConfigStructuredView';
 import { IgnoreRulesView } from './IgnoreRulesView';
-import { JsonTreeView } from './JsonTreeView';
-import { MarkdownViewerPane } from './MarkdownViewerPane';
 import { ProseReaderView } from './ProseReaderView';
 import { XmlTreeView } from './XmlTreeView';
+
+const JsonTreeView = deferPanel(() => import('./JsonTreeView').then(m => m.JsonTreeView));
+const MarkdownViewerPane = deferPanel(() => import('./MarkdownViewerPane').then(m => m.MarkdownViewerPane));
 
 export interface TextRichViewStageProps {
   viewMode: TextViewMode;

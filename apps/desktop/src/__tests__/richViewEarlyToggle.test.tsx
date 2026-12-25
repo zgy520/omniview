@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TextViewer } from '../components/TextViewer';
@@ -153,8 +153,8 @@ describe('rich views toggled before the document info has arrived', () => {
 
     fireEvent.click(await screen.findByTestId(c.toggle));
 
-    // Nothing can be loaded yet: the view shows its loading text, neither content nor an error.
-    expect(screen.getByTestId('text-rich-stage')).toHaveTextContent(i18n.t(c.loadingKey));
+    // Once the panel code is ready, the document info is still pending.
+    await waitFor(() => expect(screen.getByTestId('text-rich-stage')).toHaveTextContent(i18n.t(c.loadingKey)));
     expect(screen.queryByTestId(c.view)).not.toBeInTheDocument();
     expect(screen.queryByTestId('json-tree-invalid')).not.toBeInTheDocument();
     expect(engineClient.textReadViewport).not.toHaveBeenCalled();
