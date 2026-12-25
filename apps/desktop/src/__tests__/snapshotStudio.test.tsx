@@ -1680,12 +1680,11 @@ describe('Snapshot capture UI', () => {
     );
     // The new default leads the presets; a previously saved shortcut stays selected and offered.
     const hotkeySelect = within(modal).getByTestId<HTMLSelectElement>('snapshot-hotkey-select');
-    // High-conflict F1 / Alt+A are no longer offered as presets.
+    // High-conflict F1 / Alt+A / Ctrl+Shift+S (Editor Save As) are no longer offered as presets.
     expect(Array.from(hotkeySelect.options, (option) => option.value)).toEqual([
       'Alt+Shift+S',
       'Ctrl+Shift+A',
       'Ctrl+Alt+A',
-      'Ctrl+Shift+S',
       'off',
     ]);
     expect(hotkeySelect.value).toBe('Ctrl+Shift+A');

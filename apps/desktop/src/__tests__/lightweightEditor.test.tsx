@@ -97,7 +97,8 @@ describe('P2-04 LightweightTextEditor & dirty close guard', () => {
     );
 
     expect(screen.getByTestId('lightweight-text-editor')).toBeInTheDocument();
-    expect(screen.getByText('note.md')).toBeInTheDocument();
+    // Redundant filename was removed from the editor docbar; the CodeMirror surface carries aria-label.
+    expect(screen.getByLabelText('note.md')).toBeInTheDocument();
 
     // Switching encoding marks the view dirty.
     fireEvent.change(screen.getByTestId('editor-encoding-select'), {
@@ -153,7 +154,7 @@ describe('P2-04 LightweightTextEditor & dirty close guard', () => {
       });
     });
     await waitFor(() => {
-      expect(screen.getByText('renamed.txt')).toBeInTheDocument();
+      expect(screen.getByLabelText('renamed.txt')).toBeInTheDocument();
     });
 
     act(() => {

@@ -1396,7 +1396,10 @@
     "sheet_print_repeat_header": "重复首行表头",
     "sheet_print_gridlines": "显示网格线",
     "sheet_print_truncated": "已限制在 {rows} 行 × {cols} 列范围内。",
-    "print_action": "打印"
+    "print_action": "打印",
+    "excerpt_slide": "幻灯片 {index}",
+    "excerpt_sheet_cell": "工作表 {sheet} · R{row}C{col}",
+    "excerpt_paragraph": "段落 {index}"
   },
   "palette": {
     "button_label": "命令面板 (Ctrl+K)",

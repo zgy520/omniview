@@ -174,11 +174,11 @@ export const phase2 = [
       if (!onDisk.includes('//')) throw Error(`Expected commented line on disk, got: ${onDisk}`);
       ui.steps.push('disk file verified updated after dirty exit save');
 
-      // Open File menu on a draft:// tab and assert no disk actions leak
+      // Open File menu on a draft:// tab: shows Save/Save As and hides disk reveal/reload
       await ui.ctrl('n');
       await ui.expect('draft editor opened', `visible(id('lightweight-text-editor'))`);
       await ui.click(`q('#root [role=menubar] [role=menuitem]')`);
-      await ui.expect('draft File menu hides disk reveal/reload', `!visible(id('file-menu-reload-btn')) && !visible(id('file-menu-open-default-btn'))`);
+      await ui.expect('draft File menu exposes Save/Save As and hides disk reveal/reload', `visible(id('file-menu-save-btn')) && visible(id('file-menu-save-as-btn')) && !visible(id('file-menu-reload-btn')) && !visible(id('file-menu-open-default-btn'))`);
     },
   },
   {
@@ -200,10 +200,20 @@ export const phase2 = [
       await ui.ctrl('a');
       await ui.click(`id('richtext-fmt-bold')`);
       await ui.expect('bold formatting kept textarea mounted and wrapped text', `visible(id('canvas-block-textarea')) && id('canvas-block-textarea').value.includes('**Important**')`);
+      await ui.click(`id('richtext-fmt-bold')`);
+      await ui.expect('second bold click toggled formatting off', `visible(id('canvas-block-textarea')) && !id('canvas-block-textarea').value.includes('**')`);
+      await ui.click(`id('richtext-fmt-bold')`);
+      await ui.expect('third bold click re-wrapped text', `visible(id('canvas-block-textarea')) && id('canvas-block-textarea').value.includes('**Important**')`);
       await ui.click(`id('richtext-bg-yellow')`);
       await ui.expect('yellow background swatch stayed active', `visible(id('canvas-block-textarea')) && id('richtext-bg-yellow').getAttribute('aria-pressed')==='true'`);
       await ui.key('Escape');
       await ui.expect('rendered rich text shows bold Important', `visible(id('canvas-richtext-rendered')) && text(id('canvas-richtext-rendered')).includes('Important')`);
+
+      // Undo #1 reverts typing/formatting without deleting the text block!
+      await ui.click(`id('canvas-undo-btn')`);
+      await ui.expect('canvas undo kept block alive instead of deleting it', `all('[data-testid="canvas-block-text"]').length===1`);
+      await ui.click(`id('canvas-redo-btn')`);
+      await ui.expect('canvas redo restored formatted block text', `visible(id('canvas-richtext-rendered')) && text(id('canvas-richtext-rendered')).includes('Important')`);
 
       // Verify File menu on note:// tab hides disk actions
       await ui.click(`q('#root [role=menubar] [role=menuitem]')`);

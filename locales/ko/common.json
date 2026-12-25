@@ -1396,7 +1396,10 @@
     "sheet_print_repeat_header": "머리글 행 반복",
     "sheet_print_gridlines": "눈금선 표시",
     "sheet_print_truncated": "{rows}행 × {cols}열로 제한됩니다.",
-    "print_action": "인쇄"
+    "print_action": "인쇄",
+    "excerpt_slide": "슬라이드 {index}",
+    "excerpt_sheet_cell": "시트 {sheet} · R{row}C{col}",
+    "excerpt_paragraph": "단락 {index}"
   },
   "palette": {
     "button_label": "명령 팔레트 (Ctrl+K)",

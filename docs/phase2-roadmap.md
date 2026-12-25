@@ -199,3 +199,35 @@ flowchart TB
   - 画布四向智能连接桩（`top`/`right`/`bottom`/`left` + 自动最近边）、选中块可见缩放手柄、侧栏「在新标签页打开」支持多页画布分屏、`RichTextBlock` 内 `Ctrl+B`/`Ctrl+I`/`Ctrl+Shift+H` 快捷键；
   - 编辑器 `⋯` 菜单新增可选 1.5 s 防抖自动保存开关（默认关闭，遇外部冲突自动暂停）。
 - **验证摘要**：`check_architecture.py` 0 违规（7 语种全量一致）、Python 34/34、`tsc --noEmit` 0 错、`vite build` 2.72 s（`index` 9.24 kB / `TextViewer` 441.75 kB / `LightweightTextEditor` 29.14 kB 懒加载 / `NotesCanvasWorkspace` 82.82 kB 懒加载 / `vendor-codemirror` 371.02 kB 懒加载）、Vitest **157 文件 1,499/1,499 通过**、`cargo fmt --check` 通过、`cargo clippy -p omniview-vfs -p omniview-desktop --all-targets -- -D warnings` 0 警告、`omniview-desktop` 108/0（4 ignored）、`omniview-vfs` 18/0、`omniview-wiring --lib` 1/0、`ipc_contract` 9/9、`phase2_e2e` 1/1、真浏览器 + Rust 桥 E2E **8/8 通过**（含 `phase2-*` 4 条与 Phase 1 4 条核心回归）。待 Windows 真机 QA：USB/网络盘/超配额卷回收站实测、WebView2 视觉/IME/麦克风/206 大视频拖动及 Release NSIS 体积复测。
+
+---
+
+## 8. 2026-12-26 深度复核整改包（Package A–C）
+
+在 `feat/phase2-lightweight-edit` 分支（worktree `OmniView-phase2-edit`）按路线图顺序完成 A → B → C 三个整改包；全程**零新增 Rust crate、零新增 npm 依赖、零 SQLite schema 迁移（维持 V007）**，主工作区未改动。
+
+- **Package A（提交 `5ab60a1`，P0 数据安全、回跳与交互阻断）**
+  - **VFS / 原子写安全**：[local_fs_write.rs](../crates/omniview-vfs/src/local_fs_write.rs) 在 Windows `write_atomic` 与 `copy_file_cancellable` 执行 `rename` 前清除临时文件 `FILE_ATTRIBUTE_HIDDEN`；跨卷移动/删除检测符号链接/Junction 并以 `AppError::cross_volume_link_unsupported` / `cross_volume_contains_links` 拒绝而非静默删除。
+  - **托盘与退出保护**：[tray.rs](../apps/desktop/src-tauri/src/tray.rs) 增加 `QUIT_GENERATION` 与 `tray_defer_quit` 延后退出命令，脏检查期间保持 `<main>` 挂载并跳过虚拟/非文件 URI 与活跃编辑会话误关。
+  - **草稿恢复与编码防损坏**：`EditorCreateDraftArgs` 支持 `uri` 与 `recovery_draft_id`，保存/另存为后清理关联 WAL；[encoding.rs](../crates/omniview-editor-text/src/encoding.rs) 对非 UTF-8/BOM/UTF-16/GB18030/GBK 编码显式返回 `unsupported_editor_encoding`（拒绝静默 GB18030 回退，例如 Shift_JIS）。
+  - **跨查看器回跳与多窗摘录**：新增 `viewerJumpBus.ts` 并接入文本/PDF/EPUB（按 `book.toc` 匹配）/Office（迁至 `contributeViewerCommands`）及 `DocRefBlock` 徽章；`notesBridge.ts` 持久化活动画布页/目录供多窗 Snapshot Studio 定位并补充 `notes.excerpt_sent` / `notes.excerpt_failed` 提示；修正音视频时间戳 `timeMs`/`text` 导出。
+  - **画布撤销与性能**：文字块载荷按编辑会话合并撤销快照，撤销/重做清理 `editingBlockId`；空间索引 `rebuild` 独立 `useMemo([blocks])`，视口保存不触发脏守卫；优化 Ctrl+滚轮缩放与 `Space` 默认行为；Explorer 行内重命名加 `renameSettledRef` 守卫与失焦后焦点恢复；`CommandPalette` 加 IME 组合守卫与快捷键匹配。
+- **Package B（提交 `6da59d3`，P1 菜单/工具栏统一、Explorer/编辑/画布修复）**
+  - **Chrome 与快捷键同源**：`formatResourceUriLocation` 对 `draft://`/`note://`/`memory://` 返回空目录；`ShellTopMenubar` 的 File 菜单从活动页签动态提取 `Save`/`Save As`；`CommandPalette`/`ShortcutCheatsheetModal` 补齐并去重 `Ctrl+Shift+N`、`Ctrl+E`、`F6`、`Ctrl+Shift+Z` 与 `Ctrl+,`；移除 `SettingsModal` 预置冲突项 `Ctrl+Shift+S`；Zen 模式隐藏编辑器与画布工具栏及侧栏，统一 `role="toolbar"`、`flex-wrap` 与 `registerDismissible` 层级管理。
+  - **Explorer / 回收站 / 编辑器 / 媒体**：`trash.rs` 区分多选部分删除并映射 `0x20` 为 `sharing_violation`；`fs_ops.rs` 汇总已知字节进度；`local_fs_write.rs` 拦截文件/目录类型不匹配；`ExplorerView` 保留失败项选中状态、修正 Undo 失败/取消提示与当前目录变更响应；`MarkdownSplitPreview` 重写相对本地图片 URL，修复 Markdown 块 `</div>` 不平衡与 YAML 行内注释/跨行流式结构诊断；`omniview-storage` 级联软删关联边、`omniview-notes` 按 MIME 去重并导出可读连接摘要；`VideoBlock`/`AudioBlock`/`useAudioRecorder` 补齐异步 seek、卸载清理与 `visibilitychange` 暂停。
+- **Package C（本次提交，P2 体验打磨、RichText/画布增强与 CI 门禁）**
+  - **UI 细节与多语种**：7 语种补齐 `office_viewer.excerpt_slide` / `excerpt_sheet_cell` / `excerpt_paragraph`，移除 `OfficeViewer` 硬编码英文摘录；首页 CTA 重排为只读优先主行 + 次级创作行；统一 `ShellStatusBar` 档位提示与 `ShellQuickTools` 更新圆点色；`Icons.tsx` 增加 `IconCheck` 与 `canvas` 家族；`ExplorerOverlays` 右键菜单补 `<kbd>` 提示并为属性弹窗补 `useModalFocusTrap`/`registerDismissible`/`aria-modal`；修复 `closeViews` 跳过置顶标签保护的缺陷；修复 `NotesSidebarTree` 行内重命名 `Escape` 冒泡。
+  - **RichText 与画布快捷键**：`RichTextBlock` 支持加粗/斜体等包裹式开关（包裹后保持内文选中便于连点切换）、标题/待办行前缀切换、清单/列表回车续行以及删除线/引用/有序列表渲染；`CanvasViewportStage` 补齐 `Ctrl+A` 全选、`Ctrl+D` 复制偏移（+24px）与方向键微调（8px / `Shift` 24px）。
+  - **CI / E2E 门禁**：`.github/workflows/ci.yml` 纳入 `phase2-explorer-write-ops`；`.github/workflows/release.yml` 升级 Node 22 并纳入 `omniview-vfs`、`omniview-editor-text`、`omniview-notes` 测试；`tests/e2e/suites/phase2.mjs` 增补草稿菜单 `Save`/`Save As`、RichText 加粗开→关→开与画布 Undo 首步保活断言；同步更新 `lightweightEditor.test.tsx` 与 `snapshotStudio.test.tsx` 预期。
+
+### 实测验证结果
+
+- **Rust（Package A/B 及 Package C 前基线）**：`cargo fmt --all -- --check` 通过；7 个核心 crate `cargo clippy --all-targets -- -D warnings` 零警告；`cargo test`（`omniview-desktop` 108/0/4 ignored、`omniview-editor-text` 10/0、`omniview-engine` 86/0、`omniview-notes` 7/0、`omniview-storage` 36/0、`omniview-vfs` 20/0）通过；`ipc:check` 通过。
+- **架构与脚本**：`python tests/scripts/check_architecture.py` 0 违规（7 语种一致）；`python -m unittest discover -s tests/scripts -p "test_*.py"` 通过。
+- **前端与构建（Package C 最终 4 项修复后复跑）**：`tsc --noEmit` 0 错误；受影响 3 个 Vitest 文件（`lightweightEditor`、`shellFeatures`、`snapshotStudio`）**3/3 文件、37/37 用例通过**（此前全量 157 文件中其余 154 文件 1,495 用例通过）；`vite build` 2.72 s 通过，懒加载分块隔离良好：`index` 9.24 kB（gzip 3.57 kB）、`LightweightTextEditor` 30.72 kB（gzip 9.29 kB）、`NotesCanvasWorkspace` 88.56 kB（gzip 23.53 kB）、`vendor-codemirror` 371.02 kB（gzip 120.49 kB）。
+- **真浏览器 + Rust 桥 E2E（Package C 最终复跑）**：`a11y-dark-theme-and-chrome`（854 ms）、`phase2-explorer-write-ops`（809 ms）、`phase2-editor-lifecycle`（790 ms）、`phase2-notes-canvas`（1,032 ms）、`phase2-a11y-dark-chrome`（372 ms）**5/5 通过**（`navigationToInteractive` P50 165.6 ms / P95 297.1 ms）。
+
+### 延后项与待人工 QA 事项
+
+- **未在本次整改包内实现（后续按需独立排期）**：`canvas_attachments.ref_count` 软删递减/GC、`protocols.rs` 中 >64 MiB `Linked` 视频 `HEAD`/流式响应、画布内 `Ctrl+F` 搜索条、`NotesSidebarTree` 笔记本导出按钮、`tab-overflow-popover` 焦点陷阱与 combobox ARIA、以及 `Icons.tsx` 全量旧弹窗 `×`/`✓` 替换与描边归一化。
+- **待 Windows 真机人工 QA（不与自动化自测混同）**：真实 USB/网络盘/禁用回收站卷行为、WebView2 中文 IME/麦克风录音/206 大视频拖动、多屏 Snapshot Studio 摘录定向与合并后 Release NSIS 安装包体积/空载 RSS 复测（详见 [manual-qa.md](manual-qa.md#phase2-remediation-abc)）。

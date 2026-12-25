@@ -2618,17 +2618,23 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   /** Closes the given bar entries, documents and folders alike. Pinned ones and
    *  failures stay open and visible. */
   async function closeViews(refs: ViewRef[]) {
-    const viewIdsToCheck = refs
+    const state = useAppStore.getState();
+    const closable = refs.filter((ref) =>
+      ref.kind === 'directory'
+        ? !state.directoryTabs.find((d) => d.viewId === ref.viewId)?.pinned
+        : !state.pinnedDocIds.includes(ref.docId),
+    );
+    const viewIdsToCheck = closable
       .map((ref) =>
         ref.kind === 'directory'
           ? ref.viewId
-          : useAppStore.getState().viewBindings[ref.docId]?.viewId,
+          : state.viewBindings[ref.docId]?.viewId,
       )
       .filter((id): id is string => Boolean(id));
     if (viewIdsToCheck.length > 0 && hasDirtyViews(viewIdsToCheck)) {
       if (!(await confirmCloseViews(viewIdsToCheck, 'tab'))) return;
     }
-    for (const ref of refs) {
+    for (const ref of closable) {
       if (ref.kind === 'directory') handleCloseDirectory(ref.viewId);
       else await closeOneTab(ref.docId);
     }
@@ -4607,52 +4613,57 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
                   </h1>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void handlePickFiles()}
-                    className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-md bg-[var(--ov-surface)] px-3 text-xs font-medium text-[var(--ov-fg)] transition-colors hover:bg-[var(--ov-surface-hover)]"
-                  >
-                    <IconFileOpen size={14} />
-                    <span>{t('app_shell.open_multi_cta')}</span>
-                    <kbd className="ov-kbd">{getEffectiveShortcut('open_file', shortcutOverrides)}</kbd>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handlePickDirectory()}
-                    className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-md bg-[var(--ov-surface)] px-3 text-xs font-medium text-[var(--ov-fg)] transition-colors hover:bg-[var(--ov-surface-hover)]"
-                  >
-                    <IconFolderOpen size={14} />
-                    <span>{t('explorer.open_folder')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="home-new-draft-btn"
-                    onClick={() => void handleNewDraft()}
-                    className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-md bg-[var(--ov-surface)] px-3 text-xs font-medium text-[var(--ov-fg)] transition-colors hover:bg-[var(--ov-surface-hover)]"
-                  >
-                    <IconFilePlus size={14} />
-                    <span>{t('editor.new_draft')}</span>
-                    <kbd className="ov-kbd">Ctrl+N</kbd>
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="home-open-notes-btn"
-                    onClick={() => handleOpenNotesCanvas()}
-                    className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-md bg-[var(--ov-surface)] px-3 text-xs font-medium text-[var(--ov-fg)] transition-colors hover:bg-[var(--ov-surface-hover)]"
-                  >
-                    <IconNotebook size={14} />
-                    <span>{t('notes.open_canvas')}</span>
-                    <kbd className="ov-kbd">Ctrl+Shift+N</kbd>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPaletteOpen(true)}
-                    className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-md px-2.5 text-xs text-[var(--ov-muted)] transition-colors hover:bg-[var(--ov-surface)] hover:text-[var(--ov-fg)]"
-                  >
-                    <IconCommand size={13} />
-                    <kbd className="ov-kbd">{getEffectiveShortcut('command_palette', shortcutOverrides)}</kbd>
-                  </button>
+                <div className="flex flex-col gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handlePickFiles()}
+                      className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-md bg-[var(--ov-surface)] px-3 text-xs font-medium text-[var(--ov-fg)] transition-colors hover:bg-[var(--ov-surface-hover)]"
+                    >
+                      <IconFileOpen size={14} />
+                      <span>{t('app_shell.open_multi_cta')}</span>
+                      <kbd className="ov-kbd">{getEffectiveShortcut('open_file', shortcutOverrides)}</kbd>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handlePickDirectory()}
+                      className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-md bg-[var(--ov-surface)] px-3 text-xs font-medium text-[var(--ov-fg)] transition-colors hover:bg-[var(--ov-surface-hover)]"
+                    >
+                      <IconFolderOpen size={14} />
+                      <span>{t('explorer.open_folder')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPaletteOpen(true)}
+                      className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-md px-2.5 text-xs text-[var(--ov-muted)] transition-colors hover:bg-[var(--ov-surface)] hover:text-[var(--ov-fg)]"
+                    >
+                      <IconCommand size={13} />
+                      <kbd className="ov-kbd">{getEffectiveShortcut('command_palette', shortcutOverrides)}</kbd>
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="home-new-draft-btn"
+                      onClick={() => void handleNewDraft()}
+                      className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-[var(--ov-border-subtle)] bg-transparent px-2.5 text-[11px] text-[var(--ov-muted)] transition-colors hover:bg-[var(--ov-surface)] hover:text-[var(--ov-fg)]"
+                    >
+                      <IconFilePlus size={13} />
+                      <span>{t('editor.new_draft')}</span>
+                      <kbd className="ov-kbd">Ctrl+N</kbd>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="home-open-notes-btn"
+                      onClick={() => handleOpenNotesCanvas()}
+                      className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-[var(--ov-border-subtle)] bg-transparent px-2.5 text-[11px] text-[var(--ov-muted)] transition-colors hover:bg-[var(--ov-surface)] hover:text-[var(--ov-fg)]"
+                    >
+                      <IconNotebook size={13} />
+                      <span>{t('notes.open_canvas')}</span>
+                      <kbd className="ov-kbd">Ctrl+Shift+N</kbd>
+                    </button>
+                  </div>
                 </div>
               </div>
 

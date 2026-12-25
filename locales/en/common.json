@@ -1396,7 +1396,10 @@
     "sheet_print_repeat_header": "Repeat header row",
     "sheet_print_gridlines": "Gridlines",
     "sheet_print_truncated": "Bounded to {rows} rows × {cols} columns.",
-    "print_action": "Print"
+    "print_action": "Print",
+    "excerpt_slide": "Slide {index}",
+    "excerpt_sheet_cell": "Sheet {sheet} · R{row}C{col}",
+    "excerpt_paragraph": "Paragraph {index}"
   },
   "palette": {
     "button_label": "Commands (Ctrl+K)",

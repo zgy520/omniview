@@ -1396,7 +1396,10 @@
     "sheet_print_repeat_header": "Répéter la ligne d’en-tête",
     "sheet_print_gridlines": "Quadrillage",
     "sheet_print_truncated": "Limité à {rows} lignes × {cols} colonnes.",
-    "print_action": "Imprimer"
+    "print_action": "Imprimer",
+    "excerpt_slide": "Diapositive {index}",
+    "excerpt_sheet_cell": "Feuille {sheet} · R{row}C{col}",
+    "excerpt_paragraph": "Paragraphe {index}"
   },
   "palette": {
     "button_label": "Commandes (Ctrl+K)",

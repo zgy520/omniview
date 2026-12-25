@@ -1396,7 +1396,10 @@
     "sheet_print_repeat_header": "重複首列標題",
     "sheet_print_gridlines": "顯示格線",
     "sheet_print_truncated": "已限制在 {rows} 列 × {cols} 欄範圍內。",
-    "print_action": "列印"
+    "print_action": "列印",
+    "excerpt_slide": "投影片 {index}",
+    "excerpt_sheet_cell": "工作表 {sheet} · R{row}C{col}",
+    "excerpt_paragraph": "段落 {index}"
   },
   "palette": {
     "button_label": "命令面板 (Ctrl+K)",

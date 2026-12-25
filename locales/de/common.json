@@ -1396,7 +1396,10 @@
     "sheet_print_repeat_header": "Kopfzeile wiederholen",
     "sheet_print_gridlines": "Gitternetzlinien",
     "sheet_print_truncated": "Begrenzt auf {rows} Zeilen × {cols} Spalten.",
-    "print_action": "Drucken"
+    "print_action": "Drucken",
+    "excerpt_slide": "Folie {index}",
+    "excerpt_sheet_cell": "Blatt {sheet} · R{row}C{col}",
+    "excerpt_paragraph": "Absatz {index}"
   },
   "palette": {
     "button_label": "Befehle (Ctrl+K)",

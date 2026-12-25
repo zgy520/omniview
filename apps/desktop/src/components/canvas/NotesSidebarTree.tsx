@@ -138,7 +138,10 @@ export function NotesSidebarTree({
                     onKeyDown={(e) => {
                       if (e.nativeEvent.isComposing) return;
                       if (e.key === 'Enter') commitRename();
-                      if (e.key === 'Escape') setEditing(null);
+                      if (e.key === 'Escape') {
+                        e.stopPropagation();
+                        setEditing(null);
+                      }
                     }}
                     className="min-w-0 flex-1 rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-1 py-0.5 text-xs text-[var(--ov-fg)]"
                   />
@@ -202,7 +205,10 @@ export function NotesSidebarTree({
                             onKeyDown={(e) => {
                               if (e.nativeEvent.isComposing) return;
                               if (e.key === 'Enter') commitRename();
-                              if (e.key === 'Escape') setEditing(null);
+                              if (e.key === 'Escape') {
+                                e.stopPropagation();
+                                setEditing(null);
+                              }
                             }}
                             className="min-w-0 flex-1 rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-1 py-0.5 text-xs text-[var(--ov-fg)]"
                           />
@@ -277,7 +283,10 @@ export function NotesSidebarTree({
                                   onKeyDown={(e) => {
                                     if (e.nativeEvent.isComposing) return;
                                     if (e.key === 'Enter') commitRename();
-                                    if (e.key === 'Escape') setEditing(null);
+                                    if (e.key === 'Escape') {
+                                      e.stopPropagation();
+                                      setEditing(null);
+                                    }
                                   }}
                                   className="min-w-0 flex-1 rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-1 py-0.5 text-xs text-[var(--ov-fg)]"
                                 />

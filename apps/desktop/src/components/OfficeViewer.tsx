@@ -229,10 +229,14 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
         run: () => {
           const loc =
             info.kind === 'pptx'
-              ? `Slide ${slideIndex + 1}`
+              ? t('office_viewer.excerpt_slide', { index: slideIndex + 1 })
               : info.kind === 'spreadsheet'
-                ? `Sheet ${sheetIndex + 1} · R${selectedRow + 1}C${selectedCol + 1}`
-                : `Paragraph ${paragraphIndex + 1}`;
+                ? t('office_viewer.excerpt_sheet_cell', {
+                    sheet: sheetIndex + 1,
+                    row: selectedRow + 1,
+                    col: selectedCol + 1,
+                  })
+                : t('office_viewer.excerpt_paragraph', { index: paragraphIndex + 1 });
           void appendDocRefToCanvas({
             title: tab.metadata.title,
             sourceUri: tab.uri,

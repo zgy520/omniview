@@ -1396,7 +1396,10 @@
     "sheet_print_repeat_header": "見出し行を繰り返す",
     "sheet_print_gridlines": "枠線を表示",
     "sheet_print_truncated": "{rows} 行 × {cols} 列に制限されています。",
-    "print_action": "印刷"
+    "print_action": "印刷",
+    "excerpt_slide": "スライド {index}",
+    "excerpt_sheet_cell": "シート {sheet} · R{row}C{col}",
+    "excerpt_paragraph": "段落 {index}"
   },
   "palette": {
     "button_label": "コマンド (Ctrl+K)",

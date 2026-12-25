@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { handleMenuKeyDown, trapModalFocusKeyDown, useMenuFocus } from '../../utils/focusTrap';
+import { handleMenuKeyDown, trapModalFocusKeyDown, useMenuFocus, useModalFocusTrap } from '../../utils/focusTrap';
+import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 import { formatResourceUriLocation } from '../../utils/resourceUri';
 import type { useExplorerPopover } from './useExplorerPopover';
 import { useTranslation } from 'react-i18next';
@@ -131,6 +132,17 @@ export function ExplorerOverlays({
       if (request === copyRequest.current) setCopyStatus('collection_copy_failed');
     }
   };
+
+  const propsDialogRef = useRef<HTMLDivElement | null>(null);
+  const propsCloseBtnRef = useRef<HTMLButtonElement | null>(null);
+  useModalFocusTrap(Boolean(propertiesItem), propsDialogRef, propsCloseBtnRef);
+  useEffect(() => {
+    if (!propertiesItem) return;
+    return registerDismissible(DISMISS_PRIORITY.MODAL, () => {
+      onCloseProperties();
+      return true;
+    });
+  }, [onCloseProperties, propertiesItem]);
 
   return (
     <>
@@ -294,10 +306,29 @@ export function ExplorerOverlays({
                 data-testid={`explorer-context-${action.id}`}
                 disabled={!action.enabled}
                 onClick={() => onRunContextAction(action.id, contextItem)}
-                className={`ov-menu-item min-w-0 ${action.id === 'delete_permanent' ? 'text-[var(--ov-danger)]' : ''}`}
+                className={`ov-menu-item min-w-0 justify-between gap-3 ${action.id === 'delete_permanent' ? 'text-[var(--ov-danger)]' : ''}`}
               >
-                {contextActionIcon(action.id)}
-                <span className="min-w-0 truncate">{t(action.labelKey)}</span>
+                <span className="flex min-w-0 items-center gap-2">
+                  {contextActionIcon(action.id)}
+                  <span className="min-w-0 truncate">{t(action.labelKey)}</span>
+                </span>
+                {(() => {
+                  const kbd =
+                    action.id === 'rename'
+                      ? 'F2'
+                      : action.id === 'delete_trash'
+                        ? 'Del'
+                        : action.id === 'delete_permanent'
+                          ? 'Shift+Del'
+                          : action.id === 'cut'
+                            ? 'Ctrl+X'
+                            : action.id === 'copy'
+                              ? 'Ctrl+C'
+                              : action.id === 'paste_into'
+                                ? 'Ctrl+V'
+                                : null;
+                  return kbd ? <kbd className="ov-kbd shrink-0">{kbd}</kbd> : null;
+                })()}
               </button>
             </div>
           ))}
@@ -306,7 +337,9 @@ export function ExplorerOverlays({
 
       {propertiesItem && (
         <div
+          ref={propsDialogRef}
           role="dialog"
+          aria-modal="true"
           aria-label={t('explorer.properties')}
           data-testid="explorer-properties"
           className="ov-popover fixed end-4 top-16 z-50 flex w-76 flex-col overflow-hidden rounded-xl text-xs"
@@ -327,6 +360,7 @@ export function ExplorerOverlays({
               </span>
             </div>
             <button
+              ref={propsCloseBtnRef}
               type="button"
               aria-label={t('explorer.split_cancel')}
               onClick={onCloseProperties}

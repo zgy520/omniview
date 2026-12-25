@@ -85,7 +85,7 @@ export function ShellQuickTools({
       {compact && shortcut && <kbd className="ov-kbd">{shortcut}</kbd>}
       {update && (
         <span data-testid="settings-update-dot" aria-hidden="true"
-          className="pointer-events-none absolute end-1 top-1 h-1.5 w-1.5 rounded-full bg-amber-500" />
+          className="pointer-events-none absolute end-1 top-1 h-1.5 w-1.5 rounded-full bg-[var(--ov-log-info)]" />
       )}
     </button>
   ));

@@ -28,7 +28,7 @@ const BG_SWATCHES: { id: TextCardBg; className: string }[] = [
   { id: 'rose', className: 'bg-[var(--ov-hl-2-bg)]' },
 ];
 
-const INLINE_TOKEN_RE = /(\*\*[^*]+\*\*|\*[^*]+\*|==[^=]+==|`[^`]+`)/g;
+const INLINE_TOKEN_RE = /(\*\*[^*]+\*\*|~~[^~]+~~|\*[^*]+\*|==[^=]+==|`[^`]+`)/g;
 
 function renderInline(text: string, keyPrefix: string): ReactNode[] {
   const parts = text.split(INLINE_TOKEN_RE);
@@ -36,6 +36,9 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
     const key = `${keyPrefix}-${idx}`;
     if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
       return <strong key={key}>{part.slice(2, -2)}</strong>;
+    }
+    if (part.startsWith('~~') && part.endsWith('~~') && part.length > 4) {
+      return <del key={key} className="text-[var(--ov-muted)]">{part.slice(2, -2)}</del>;
     }
     if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
       return <em key={key}>{part.slice(1, -1)}</em>;
@@ -102,6 +105,34 @@ export function RichTextBlock({
     const start = el.selectionStart ?? payload.text.length;
     const end = el.selectionEnd ?? payload.text.length;
     const selected = payload.text.slice(start, end);
+    // Toggle off when selection is already wrapped with identical markers.
+    if (after && selected.startsWith(before) && selected.endsWith(after) && selected.length >= before.length + after.length) {
+      const unwrapped = selected.slice(before.length, selected.length - after.length);
+      const next = payload.text.slice(0, start) + unwrapped + payload.text.slice(end);
+      update({ text: next });
+      window.requestAnimationFrame(() => {
+        el.focus();
+        el.setSelectionRange(start, start + unwrapped.length);
+      });
+      return;
+    }
+    if (
+      after &&
+      start >= before.length &&
+      payload.text.slice(start - before.length, start) === before &&
+      payload.text.slice(end, end + after.length) === after
+    ) {
+      const next =
+        payload.text.slice(0, start - before.length) +
+        selected +
+        payload.text.slice(end + after.length);
+      update({ text: next });
+      window.requestAnimationFrame(() => {
+        el.focus();
+        el.setSelectionRange(start - before.length, end - before.length);
+      });
+      return;
+    }
     const next =
       payload.text.slice(0, start) +
       before +
@@ -111,8 +142,32 @@ export function RichTextBlock({
     update({ text: next });
     window.requestAnimationFrame(() => {
       el.focus();
-      const cursor = start + before.length + selected.length + after.length;
-      el.setSelectionRange(cursor, cursor);
+      if (after && selected.length > 0) {
+        // Keep the inner text selected so a second click immediately toggles formatting off.
+        el.setSelectionRange(start + before.length, start + before.length + selected.length);
+      } else {
+        const cursor = start + before.length + selected.length + after.length;
+        el.setSelectionRange(cursor, cursor);
+      }
+    });
+  };
+
+  const toggleLinePrefix = (prefix: string) => {
+    const el = textareaRef.current;
+    if (!el) return;
+    const start = el.selectionStart ?? 0;
+    const lineStart = payload.text.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
+    const lineEndIdx = payload.text.indexOf('\n', start);
+    const lineEnd = lineEndIdx < 0 ? payload.text.length : lineEndIdx;
+    const line = payload.text.slice(lineStart, lineEnd);
+    const nextLine = line.startsWith(prefix) ? line.slice(prefix.length) : `${prefix}${line}`;
+    const delta = nextLine.length - line.length;
+    const next = payload.text.slice(0, lineStart) + nextLine + payload.text.slice(lineEnd);
+    update({ text: next });
+    window.requestAnimationFrame(() => {
+      el.focus();
+      const pos = Math.max(lineStart, start + delta);
+      el.setSelectionRange(pos, pos);
     });
   };
 
@@ -131,7 +186,7 @@ export function RichTextBlock({
             data-testid="richtext-fmt-heading"
             aria-label={t('notes.fmt_heading')}
             title={t('notes.fmt_heading')}
-            onClick={() => wrapSelection('## ')}
+            onClick={() => toggleLinePrefix('## ')}
             className="ov-btn-ghost h-5 px-1 font-semibold"
           >
             H
@@ -170,7 +225,7 @@ export function RichTextBlock({
             data-testid="richtext-fmt-todo"
             aria-label={t('notes.fmt_todo')}
             title={t('notes.fmt_todo')}
-            onClick={() => wrapSelection('- [ ] ')}
+            onClick={() => toggleLinePrefix('- [ ] ')}
             className="ov-btn-ghost inline-flex h-5 w-5 items-center justify-center px-0!"
           >
             <IconCheckSquare size={12} />
@@ -230,6 +285,29 @@ export function RichTextBlock({
               ev.stopPropagation();
               onExitEdit();
               return;
+            }
+            if (ev.key === 'Enter' && !ev.shiftKey) {
+              const el = textareaRef.current;
+              if (el) {
+                const pos = el.selectionStart ?? 0;
+                const lineStart = payload.text.lastIndexOf('\n', Math.max(0, pos - 1)) + 1;
+                const curLine = payload.text.slice(lineStart, pos);
+                const listMatch = /^(\s*(?:[-*]\s+\[[ xX]\]\s+|[-*]\s+|\d+\.\s+))/.exec(curLine);
+                if (listMatch) {
+                  ev.preventDefault();
+                  const prefix = listMatch[1]!.replace(/\[[xX]\]/, '[ ]');
+                  const numMatch = /^(\s*)(\d+)\.\s+$/.exec(prefix);
+                  const nextPrefix = numMatch ? `${numMatch[1]}${Number(numMatch[2]) + 1}. ` : prefix;
+                  const next = `${payload.text.slice(0, pos)}\n${nextPrefix}${payload.text.slice(el.selectionEnd ?? pos)}`;
+                  update({ text: next });
+                  window.requestAnimationFrame(() => {
+                    el.focus();
+                    const caret = pos + 1 + nextPrefix.length;
+                    el.setSelectionRange(caret, caret);
+                  });
+                  return;
+                }
+              }
             }
             if ((ev.ctrlKey || ev.metaKey) && !ev.altKey) {
               const k = ev.key.toLowerCase();
@@ -326,6 +404,22 @@ export function RichTextBlock({
         <h1 key={`h1-${i}`} className="text-base font-bold wrap-anywhere text-[var(--ov-fg)]">
           {renderInline(line.slice(2), `h1-${i}`)}
         </h1>,
+      );
+    } else if (line.startsWith('> ')) {
+      nodes.push(
+        <blockquote key={`bq-${i}`} className="border-s-2 border-[var(--ov-border)] ps-2 text-xs italic text-[var(--ov-muted)] wrap-anywhere">
+          {renderInline(line.slice(2), `bq-${i}`)}
+        </blockquote>,
+      );
+    } else if (/^\s*\d+\.\s+/.test(line)) {
+      const numMatch = /^(\s*\d+\.)\s+(.*)$/.exec(line)!;
+      nodes.push(
+        <div key={`ol-${i}`} className="flex items-start gap-1.5 ps-1 text-xs">
+          <span className="ov-num shrink-0 text-[var(--ov-muted)]">{numMatch[1]}</span>
+          <span className="min-w-0 flex-1 wrap-anywhere">
+            {renderInline(numMatch[2]!, `ol-${i}`)}
+          </span>
+        </div>,
       );
     } else if (/^\s*[-*]\s+/.test(line)) {
       nodes.push(

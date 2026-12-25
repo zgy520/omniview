@@ -34,7 +34,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: pnpm
           cache-dependency-path: apps/desktop/pnpm-lock.yaml
 
@@ -54,6 +54,9 @@ jobs:
 
       - name: Frontend Vitest suite
         run: pnpm --dir apps/desktop test
+
+      - name: Core Rust write/editor/notes tests
+        run: cargo test -p omniview-vfs -p omniview-editor-text -p omniview-notes
 
       - name: Architecture & artifact pin checks
         run: python tests/scripts/check_architecture.py

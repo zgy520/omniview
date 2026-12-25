@@ -901,9 +901,10 @@ function resolveFileBadgeColor(ext?: string, viewerKind?: string): string {
 }
 
 function resolveFileBadgeFamily(ext?: string, viewerKind?: string):
-  'pdf' | 'epub' | 'image' | 'spreadsheet' | 'slides' | 'markdown' | 'config' | 'code' | 'office' | 'text' {
+  'pdf' | 'epub' | 'image' | 'spreadsheet' | 'slides' | 'markdown' | 'config' | 'code' | 'office' | 'canvas' | 'text' {
   const e = (ext ?? '').trim().toLowerCase().replace(/^\./, '');
   const k = (viewerKind ?? '').trim().toLowerCase();
+  if (k === 'canvas_page' || e === 'ovnote') return 'canvas';
   if (k === 'pdf' || e === 'pdf') return 'pdf';
   if (k === 'epub' || e === 'epub') return 'epub';
   if (
@@ -964,6 +965,11 @@ export function FileTypeBadgeIcon({
             <rect x="2" y="2.4" width="12" height="11.2" rx="1.2" />
             <path d="M2 6.2h12M2 9.9h12M6.4 6.2v7.4" />
           </>
+        ) : family === 'canvas' ? (
+          <>
+            <rect x="2.6" y="2.2" width="10.8" height="11.6" rx="1.4" />
+            <path d="M5.4 2.2v11.6M7.6 6h3.6M7.6 8.8h2.6" />
+          </>
         ) : family === 'slides' ? (
           <>
             <rect x="1.8" y="2.6" width="12.4" height="8.8" rx="1.2" />
@@ -982,6 +988,14 @@ export function FileTypeBadgeIcon({
         )}
       </svg>
     </span>
+  );
+}
+
+export function IconCheck({ size = 14, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d="m3.2 8.4 3.1 3.1 6.5-6.8" />
+    </svg>
   );
 }
 

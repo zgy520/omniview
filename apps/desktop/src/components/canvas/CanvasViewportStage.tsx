@@ -1524,7 +1524,55 @@ export function CanvasViewportStage({
       } else if (k === '-' && !inEditable) {
         e.preventDefault();
         zoomAt(viewportRef.current.zoom / 1.2);
+      } else if (k === 'a' && !inEditable) {
+        e.preventDefault();
+        setSelectedBlockIds(new Set(blocksRef.current.map((b) => b.id)));
+        setSelectedEdgeId(null);
+      } else if (k === 'd' && !inEditable && selectedBlockIds.size > 0) {
+        e.preventDefault();
+        pushHistory();
+        const maxZ = blocksRef.current.reduce((m, b) => Math.max(m, b.z_index), 0);
+        const dupes: CanvasBlockDto[] = [];
+        let zOffset = 1;
+        for (const id of selectedBlockIds) {
+          const orig = blocksRef.current.find((b) => b.id === id);
+          if (!orig) continue;
+          dupes.push({
+            ...orig,
+            id: makeId('blk'),
+            x: orig.x + 24,
+            y: orig.y + 24,
+            z_index: maxZ + zOffset++,
+            updated_at: Date.now(),
+          });
+        }
+        if (dupes.length > 0) {
+          setBlocks((prev) => [...prev, ...dupes]);
+          setSelectedBlockIds(new Set(dupes.map((d) => d.id)));
+          setSelectedEdgeId(null);
+          scheduleSave();
+        }
       }
+      return;
+    }
+    if (
+      !inEditable &&
+      selectedBlockIds.size > 0 &&
+      ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)
+    ) {
+      e.preventDefault();
+      const step = e.shiftKey ? 24 : 8;
+      const dx = e.key === 'ArrowRight' ? step : e.key === 'ArrowLeft' ? -step : 0;
+      const dy = e.key === 'ArrowDown' ? step : e.key === 'ArrowUp' ? -step : 0;
+      pushHistory();
+      setBlocks((prev) =>
+        prev.map((b) =>
+          selectedBlockIds.has(b.id)
+            ? { ...b, x: b.x + dx, y: b.y + dy, updated_at: Date.now() }
+            : b,
+        ),
+      );
+      scheduleSave();
       return;
     }
     if ((e.key === 'Delete' || e.key === 'Backspace') && !inEditable) {

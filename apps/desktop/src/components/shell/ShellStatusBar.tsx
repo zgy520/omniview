@@ -118,6 +118,8 @@ export function ShellStatusBar({
           <span className="ov-divider hidden md:inline" />
           <button
             type="button"
+            title={t('settings.title')}
+            aria-label={`${t('status.tier_label', { tier: t(`entitlement.tiers.${entitlementTier}`) })} — ${t('settings.title')}`}
             onClick={onOpenEntitlement}
             className="rounded px-1.5 py-0.5 text-[11px] font-medium text-[var(--ov-fg)] transition-colors hover:bg-[var(--ov-accent-soft)]"
           >
