@@ -141,7 +141,8 @@ it('restores system preference, follows live OS changes, and stops following aft
   act(() => { dark = false; events.dispatchEvent(new Event('change')); });
   expect(document.documentElement.dataset.theme).toBe('light');
   fireEvent.click(screen.getByRole('menuitem', { name: 'View' }));
-  fireEvent.click(within(screen.getByTestId('view-menu-popover')).getByText('Paper'));
+  fireEvent.click(screen.getByTestId('view-menu-theme-btn'));
+  fireEvent.click(within(screen.getByTestId('view-menu-theme-submenu')).getByText('Paper'));
   act(() => { dark = true; events.dispatchEvent(new Event('change')); });
   expect(document.documentElement.dataset.theme).toBe('paper');
   expect(engineClient.prefsSet).toHaveBeenCalledWith('theme', 'paper');

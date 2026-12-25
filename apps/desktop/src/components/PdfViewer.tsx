@@ -2313,6 +2313,11 @@ export function PdfViewer({
 
   useEffect(() => {
     return registerViewportFitController(tab.doc_id, {
+      fitLabelKeys: {
+        fit_width: 'pdf_viewer.fit_width',
+        fit_page: 'pdf_viewer.fit_page',
+        actual_size: 'viewport_fit.default_actual_size',
+      },
       fitWidth: () => fitHandlersRef.current.fitWidth(),
       fitPage: () => fitHandlersRef.current.fitPage(),
       actualSize: () => fitHandlersRef.current.actualSize(),

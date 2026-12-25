@@ -515,6 +515,11 @@ export function DocxReaderView({
 
   useEffect(() => {
     return registerViewportFitController(docId, {
+      fitLabelKeys: {
+        fit_width: 'text_viewer.md_width_full',
+        fit_page: 'text_viewer.md_width_wide',
+        actual_size: 'text_viewer.md_width_standard',
+      },
       fitWidth: () => shellCtrlRef.current.onSetWidthMode('full'),
       fitPage: () => shellCtrlRef.current.onSetWidthMode('wide'),
       actualSize: () => shellCtrlRef.current.onSetWidthMode('standard'),

@@ -36,7 +36,7 @@ const DEFAULT_FIT_OPTIONS: readonly DefaultViewportFitMode[] = [
 
 interface SettingsModalProps {
   open: boolean;
-  initialPage?: 'appearance' | 'subscription';
+  initialPage?: 'appearance' | 'subscription' | 'about';
   onClose: () => void;
   entitlement: EntitlementStatus;
   adPrivacyConsent: boolean;
@@ -628,7 +628,7 @@ export function SettingsModal({
     },
     { id: 'privacy', render: privacySettings },
     { id: 'subscription', render: subscriptionSettings },
-    { id: 'about', render: () => <AboutSection update={updateProps} /> },
+    { id: 'about', render: () => <AboutSection tier={entitlement.tier} update={updateProps} /> },
   ];
 
   return (

@@ -124,7 +124,9 @@ export const desktop = [
       await key('Escape'); await restart(); await hit('shell-settings-btn'); await hit('settings-category-about');
       await expect('saved switch remains off after restart', `id('about-update-auto-toggle')?.checked===false`);
       await key('Escape'); await hit('help-menu-btn'); await hit('help-menu-about-btn');
-      await expect('standalone About dialog has the same version and keyboard focus', `text(id('about-modal')).includes('${version}') && id('about-modal').contains(active())`);
+      await expect('Help opens About in Settings with version, plan, saved update preference and focus',
+        `text(id('about-section')).includes('${version}') && visible(id('about-tier')) &&
+          id('about-update-auto-toggle')?.checked===false && id('settings-modal').contains(active())`);
       await key('Escape'); await expect('Escape returns to unobstructed Home', `visible(q('main h1')) && !q('[role=dialog]')`);
     },
   },

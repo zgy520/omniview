@@ -397,12 +397,12 @@ export function EpubViewer({
   const hasChapter = Boolean(chapter);
 
   useEffect(() => {
+    const fitFixedPage = () => view.applyFxlZoom('fit');
     return registerViewportFitController(tab.doc_id, {
       ...(isFixedLayout
         ? {
-            fitPage: () => {
-              view.applyFxlZoom('fit');
-            },
+            fitPage: fitFixedPage,
+            fitLabelKeys: { actual_size: 'epub_viewer.fxl_actual_size' },
             actualSize: () => {
               view.applyFxlZoom(1);
             },
@@ -418,9 +418,7 @@ export function EpubViewer({
             zoomOut: () => {
               view.stepFxlZoom(-1);
             },
-            resetZoom: () => {
-              view.applyFxlZoom('fit');
-            },
+            resetZoom: fitFixedPage,
             getZoomLabel: () => {
               const cur = view.fxlZoomRef.current;
               return cur === 'fit'

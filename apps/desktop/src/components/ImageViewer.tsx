@@ -1310,6 +1310,10 @@ export function ImageViewer({
 
   useEffect(() => {
     return registerViewportFitController(tab.doc_id, {
+      fitLabelKeys: {
+        fit_page: 'image_viewer.fit_window',
+        actual_size: 'viewport_fit.default_actual_size',
+      },
       fitWidth: () => shellCtrlRef.current.applyFitWidth(),
       fitPage: () => shellCtrlRef.current.applyFit(),
       actualSize: () => shellCtrlRef.current.applyActualSize(),

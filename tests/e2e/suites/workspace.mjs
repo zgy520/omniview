@@ -3,6 +3,73 @@ import { join } from 'node:path';
 
 export const workspace = [
   {
+    name: 'top-menu-navigation', checks: ['UI-10:1','UI-10:2','UI-10:3'],
+    async run({ open, folder, wait, hit, key, click, expect, ctrl, type }, app) {
+      const resize = height => app.send('Emulation.setDeviceMetricsOverride', {
+        width: 760, height, deviceScaleFactor: 1, mobile: false,
+      });
+      const top = index => click(`all('button[aria-haspopup=menu]',id('app-menubar'))[${index}]`);
+      const focused = name => `(() => {
+        const e=id('${name}');
+        if (!e || active()!==e) return false;
+        const r=e.getBoundingClientRect();
+        return e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+      })()`;
+      await mkdir(join(app.dir,'menu-folder'));
+      await folder('menu-folder/');
+      await top(0);
+      await hit('file-menu-close-btn');
+      await expect('close folder from File', "!id('explorer-view')");
+      await top(0);
+      await hit('file-menu-reopen-directory-btn');
+      await wait("visible(id('explorer-view'))");
+      await open('unicode','matches','pdfRich');
+      await wait("all('[role=tab]').length===4");
+      await click("tab('unicode.txt')");
+      await wait("visible(id('log-line-1'))");
+      await resize(520);
+      await top(0);
+      await expect('all File commands fit the minimum window', `(() => {
+        const m=id('file-menu-popover');
+        return m && m.scrollHeight===m.clientHeight && !text(m).includes('Close All Tabs') &&
+          all('button',m).every(b=>{
+            const r=b.getBoundingClientRect();
+            return b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+          });
+      })()`);
+      await resize(250);
+      await key('End');
+      await expect('End scrolls Exit into view', focused('file-menu-quit-btn'));
+      await key('Home');
+      await key('ArrowDown');
+      await key('ArrowDown');
+      await key('ArrowRight');
+      await key('End');
+      await expect('recent submenu keeps its last command reachable', focused('file-menu-clear-recent-btn'));
+      await key('Escape');
+      await expect('Escape returns to Recent', focused('file-menu-recent-btn'));
+      await key('Escape');
+      await resize(520);
+      await top(1);
+      await expect('text offers wrapping instead of page zoom', "visible(id('view-menu-fit_width')) && !id('view-menu-fit_page')");
+      await hit('view-menu-theme-btn');
+      await hit('view-menu-theme-dark');
+      await expect('theme applies through the submenu', "document.documentElement.dataset.theme==='dark'");
+      await key('Escape');
+      await key('Escape');
+      await click("all('[role=tab]')[3]");
+      await wait("painted(id('pdf-page-hi-0'))");
+      await top(1);
+      await hit('view-menu-fit_page');
+      await expect('fit page closes the menu', "!id('view-menu-popover')");
+      await ctrl('k');
+      await type('About');
+      await click("find('[role=option]','About')");
+      await expect('palette reaches the shared About page', "visible(id('about-update-check-btn')) && visible(id('about-tier'))");
+      await key('Escape');
+    },
+  },
+  {
     name: 'shell-navigation', checks: ['UI-08:1','UI-08:2','UI-08:3'],
     async run({ open, wait, hit, key, expect, read }, app) {
       const names = Array.from({ length: 34 }, (_, i) => 'report-'+i+'-monthly-review-'+'x'.repeat(56)+'.md');
@@ -81,8 +148,8 @@ export const workspace = [
     },
   },
   {
-    name: 'split-status-owner', checks: ['QA-08:3','WS-02:1'],
-    async run({ open, wait, hit, click, expect }) {
+    name: 'split-status-owner', checks: ['QA-08:3','WS-02:1','UI-10:2'],
+    async run({ open, wait, hit, click, expect, key }) {
       await open('officeXlsx','pdfRich');
       await wait("visible(id('office-cell-ref'))");
       await hit('shell-split-toggle-btn');
@@ -90,8 +157,14 @@ export const workspace = [
       const sheet = "text(id('contextual-status-slot')).includes('3 rows') && !id('pdf-next-page-btn')";
       const pdf = "visible(id('pdf-next-page-btn')) && !text(id('contextual-status-slot')).includes('3 rows')";
       await expect('only the focused sheet contributes status', sheet);
+      await click("find('[role=menuitem]','View',id('app-menubar'))");
+      await expect('sheet menu has zoom without PDF fit modes', "visible(id('view-menu-zoom-in-btn')) && !id('view-menu-fit_page')");
+      await key('Escape');
       await click("id('docbar-zoom-in',id('split-pane-secondary'))");
       await expect('PDF focus replaces sheet dimensions', pdf);
+      await click("find('[role=menuitem]','View',id('app-menubar'))");
+      await hit('view-menu-fit_page');
+      await expect('the focused PDF receives Fit Page', `!id('view-menu-popover') && ${pdf}`);
       await hit('split-swap-btn');
       await expect('status follows the focused document after swap',
         `id('split-pane-primary').dataset.focused==='true' ? (${pdf}) : (${sheet})`);

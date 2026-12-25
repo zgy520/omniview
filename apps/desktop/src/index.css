@@ -87,6 +87,24 @@ body,
   }
 }
 
+.ov-top-menu {
+  inline-size: max-content;
+  min-inline-size: min(15rem, 60vw);
+  max-inline-size: min(24rem, 60vw);
+  max-block-size: calc(100dvh - 3rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+
+.ov-top-menu .ov-menu-item {
+  text-align: start;
+}
+
+.ov-top-menu .ov-kbd {
+  flex-shrink: 0;
+}
+
 .ov-menu-item {
   display: flex;
   width: 100%;

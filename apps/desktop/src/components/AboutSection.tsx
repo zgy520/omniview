@@ -34,6 +34,7 @@ export interface AboutUpdateProps {
 
 interface AboutSectionProps {
   version?: string;
+  tier?: string;
   update?: AboutUpdateProps;
 }
 
@@ -48,7 +49,7 @@ type PdfiumProbeState =
  * Never modifies system file associations automatically; probes PDFium availability live,
  * surfaces open-source component summary, and local-only redacted log policy.
  */
-export function AboutSection({ version, update }: AboutSectionProps) {
+export function AboutSection({ version, tier, update }: AboutSectionProps) {
   const { t, i18n } = useTranslation('common');
   const [note, setNote] = useState<'windows-hint' | 'unsupported' | null>(null);
   const [pdfiumState, setPdfiumState] = useState<PdfiumProbeState>(() =>
@@ -116,6 +117,12 @@ export function AboutSection({ version, update }: AboutSectionProps) {
           {t('about.version_label')} {resolvedVersion}
         </span>
       </div>
+      <p className="text-[var(--ov-muted)]">{t('app.tagline')}</p>
+      {tier && (
+        <div data-testid="about-tier">
+          {t('status.tier_label', { tier: t(`entitlement.tiers.${tier}`) })}
+        </div>
+      )}
       {update && (
         <div
           data-testid="about-update-section"

@@ -89,7 +89,7 @@ export function ViewerDocumentBar({
   if (ctrl?.fitWidth) {
     fitOptions.push({
       id: 'fit_width',
-      label: t('viewport_fit.fit_width'),
+      label: t(ctrl?.fitLabelKeys?.fit_width ?? 'viewport_fit.fit_width'),
       active: activeFitMode === 'fit_width',
       testId: 'docbar-fit-width',
       onSelect: () => {
@@ -101,7 +101,7 @@ export function ViewerDocumentBar({
   if (ctrl?.fitPage) {
     fitOptions.push({
       id: 'fit_page',
-      label: t('viewport_fit.fit_page'),
+      label: t(ctrl?.fitLabelKeys?.fit_page ?? 'viewport_fit.fit_page'),
       active: activeFitMode === 'fit_page',
       testId: 'docbar-fit-page',
       onSelect: () => {
@@ -113,7 +113,7 @@ export function ViewerDocumentBar({
   if (ctrl?.actualSize) {
     fitOptions.push({
       id: 'actual_size',
-      label: t('viewport_fit.actual_size'),
+      label: t(ctrl?.fitLabelKeys?.actual_size ?? 'viewport_fit.actual_size'),
       active: activeFitMode === 'actual_size',
       testId: 'docbar-actual-size',
       onSelect: () => {
@@ -202,7 +202,7 @@ export function ViewerDocumentBar({
                 }}
                 className={`ov-btn-ghost ${activeFitMode === 'fit_width' ? 'ov-btn-ghost-active' : ''}`}
               >
-                {t('viewport_fit.fit_width')}
+                {t(ctrl?.fitLabelKeys?.fit_width ?? 'viewport_fit.fit_width')}
               </button>
             )}
             {ctrl?.fitPage && (
@@ -215,7 +215,7 @@ export function ViewerDocumentBar({
                 }}
                 className={`ov-btn-ghost ${activeFitMode === 'fit_page' ? 'ov-btn-ghost-active' : ''}`}
               >
-                {t('viewport_fit.fit_page')}
+                {t(ctrl?.fitLabelKeys?.fit_page ?? 'viewport_fit.fit_page')}
               </button>
             )}
             {ctrl?.actualSize && (
@@ -228,7 +228,7 @@ export function ViewerDocumentBar({
                 }}
                 className={`ov-btn-ghost ${activeFitMode === 'actual_size' ? 'ov-btn-ghost-active' : ''}`}
               >
-                {t('viewport_fit.actual_size')}
+                {t(ctrl?.fitLabelKeys?.actual_size ?? 'viewport_fit.actual_size')}
               </button>
             )}
           </div>

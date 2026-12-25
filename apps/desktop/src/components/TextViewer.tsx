@@ -1714,6 +1714,7 @@ export function TextViewer({
         ? {}
         : viewMode === 'markdown'
           ? {
+              fitLabelKeys: { fit_width: 'text_viewer.md_width_full', actual_size: 'text_viewer.md_width_standard' },
               fitWidth: () => { progress.accept(); shellCtrlRef.current.setMdWidthMode('full'); },
               actualSize: () => { progress.accept(); shellCtrlRef.current.setMdWidthMode('standard'); },
               getActiveMode: () =>
@@ -1722,6 +1723,7 @@ export function TextViewer({
                   | 'actual_size',
             }
           : {
+              fitLabelKeys: { fit_width: 'text_viewer.wrap_on', actual_size: 'text_viewer.wrap_off' },
               fitWidth: () => { progress.accept(); setWrap(true); },
               actualSize: () => { progress.accept(); setWrap(false); },
               getActiveMode: () =>

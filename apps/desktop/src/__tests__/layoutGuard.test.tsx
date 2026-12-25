@@ -2256,6 +2256,22 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     await renderWithI18n(<App />);
     expect(await screen.findByTestId('recent-clear-btn')).toBeInTheDocument();
     expect(screen.getByTestId('recent-remove-btn')).toBeInTheDocument();
+    const previousDir = document.documentElement.dir;
+    try {
+      document.documentElement.dir = 'rtl';
+      fireEvent.click(screen.getByRole('menuitem', { name: 'File' }));
+      const trigger = screen.getByTestId('file-menu-recent-btn');
+      fireEvent.keyDown(trigger, { key: 'ArrowLeft' });
+      const recent = screen.getByTestId('file-menu-recent-submenu');
+      expect(within(recent).getByText(LONG_FILE)).toBeVisible();
+      assertNoLayoutViolations();
+      fireEvent.keyDown(recent, { key: 'ArrowRight' });
+      expect(trigger).toHaveFocus();
+      fireEvent.keyDown(window, { key: 'Escape' });
+      expect(screen.queryByTestId('file-menu-popover')).toBeNull();
+    } finally {
+      document.documentElement.dir = previousDir;
+    }
     assertNoLayoutViolations();
     const search = screen.getByRole('searchbox');
     fireEvent.change(search, { target: { value: LONG_FILE } });

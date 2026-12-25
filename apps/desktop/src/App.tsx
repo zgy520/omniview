@@ -128,7 +128,7 @@ import {
   normalizeAppError,
   sanitizeErrorParamsForDisplay,
 } from './utils/appError';
-import { focusFirstMenuItem, useMenuFocus } from './utils/focusTrap';
+import { focusFirstMenuItem } from './utils/focusTrap';
 import {
   attemptSessionCandidates,
   runBoundedConcurrency,
@@ -193,7 +193,6 @@ import {
 
 const ExplorerView = deferPanel(() => import('./components/explorer/ExplorerView').then(m => m.ExplorerView));
 const SettingsModal = deferDialog(() => import('./components/SettingsModal').then(m => m.SettingsModal));
-const AboutModal = deferDialog(() => import('./components/AboutModal').then(m => m.AboutModal));
 const ShortcutCheatsheetModal = deferDialog(() =>
   import('./components/ShortcutCheatsheetModal').then(m => m.ShortcutCheatsheetModal),
 );
@@ -350,20 +349,16 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   // EXP-12 explicit split target chooser (directory URI awaiting a pane).
   const [splitChooserUri, setSplitChooserUri] = useState<string | null>(null);
   const closeSplitChooser = useCallback(() => setSplitChooserUri(null), []);
-  const [settingsEntry, setSettingsEntry] = useState<'appearance' | 'subscription' | null>(null);
+  const [settingsEntry, setSettingsEntry] = useState<'appearance' | 'subscription' | 'about' | null>(null);
   const entitlementOpen = settingsEntry !== null;
   const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(false);
-  const [aboutOpen, setAboutOpen] = useState<boolean>(false);
   const [fileMenuOpen, setFileMenuOpen] = useState<boolean>(false);
   const [viewMenuOpen, setViewMenuOpen] = useState<boolean>(false);
   const [helpMenuOpen, setHelpMenuOpen] = useState<boolean>(false);
-  const [recentSubmenuOpen, setRecentSubmenuOpen] = useState<boolean>(false);
   const [tabMenuOpen, setTabMenuOpen] = useState<boolean>(false);
   useEffect(() => {
     if (tabMenuOpen && !tabs.length && !directoryTabs.length) setTabMenuOpen(false);
   }, [tabMenuOpen, tabs.length, directoryTabs.length]);
-  const [pathCopied, setPathCopied] = useState<boolean>(false);
-  const pathCopiedTimerRef = useRef<number | null>(null);
   const [pasteNotice, setPasteNotice] = useState<'too_large' | 'unsupported' | 'failed' | null>(
     null,
   );
@@ -425,13 +420,11 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   const fileMenuRef = useRef<HTMLDivElement | null>(null);
   const viewMenuRef = useRef<HTMLDivElement | null>(null);
   const helpMenuRef = useRef<HTMLDivElement | null>(null);
-  const recentTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const recentSubmenuRef = useRef<HTMLDivElement | null>(null);
   const tabMenuWrapRef = useRef<HTMLDivElement | null>(null);
   const menubarReturnFocusRef = useRef<HTMLElement | null>(null);
   const menubarButtonsRef = useRef<Array<HTMLButtonElement | null>>([]);
   const modalBlockingRef = useRef<boolean>(false);
-  modalBlockingRef.current = paletteOpen || entitlementOpen || shortcutsOpen || aboutOpen;
+  modalBlockingRef.current = paletteOpen || entitlementOpen || shortcutsOpen;
   const mainWorkspaceRef = useRef<HTMLElement | null>(null);
   const contextMenuRef = useRef<HTMLDivElement | null>(null);
   const openManyRef = useRef<typeof handleOpenMany>(async () => false);
@@ -489,7 +482,6 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      if (pathCopiedTimerRef.current !== null) window.clearTimeout(pathCopiedTimerRef.current);
       if (shellToastTimerRef.current !== null) window.clearTimeout(shellToastTimerRef.current);
     };
   }, []);
@@ -1205,7 +1197,6 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
       const target = e.target as Node | null;
       if (fileMenuOpen && fileMenuWrapRef.current && target && !fileMenuWrapRef.current.contains(target)) {
         setFileMenuOpen(false);
-        setRecentSubmenuOpen(false);
       }
       if (viewMenuOpen && viewMenuWrapRef.current && target && !viewMenuWrapRef.current.contains(target)) {
         setViewMenuOpen(false);
@@ -2491,13 +2482,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
       try {
         await navigator.clipboard.writeText(fullPath);
         if (!mountedRef.current) return;
-        setPathCopied(true);
         showShellToast(t('menu.path_copied'));
-        if (pathCopiedTimerRef.current !== null) window.clearTimeout(pathCopiedTimerRef.current);
-        pathCopiedTimerRef.current = window.setTimeout(() => {
-          pathCopiedTimerRef.current = null;
-          setPathCopied(false);
-        }, 1400);
       } catch {
         // Ignore clipboard denial in restricted environments
       }
@@ -2542,7 +2527,6 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
 
   const triggerWindowSnapshot = useCallback(async () => {
     setFileMenuOpen(false);
-    setRecentSubmenuOpen(false);
     setViewMenuOpen(false);
     setHelpMenuOpen(false);
     setTabMenuOpen(false);
@@ -2582,6 +2566,12 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     clearLoadedFiles(viewId);
   }, [closeDirectoryTab]);
 
+  const closeActiveTab = focusedDirectoryTab && !focusedDirectoryTab.pinned
+    ? () => handleCloseDirectory(focusedDirectoryTab.viewId)
+    : focusedTab && !pinnedDocIds.includes(focusedTab.doc_id)
+      ? () => void handleCloseTab(focusedTab.doc_id)
+      : undefined;
+
   const recentTabsSwitcher = useRecentTabSwitcher();
   const recentTabsKeyHandler = recentTabsSwitcher.handleKey;
 
@@ -2598,7 +2588,6 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         if (!modalBlockingRef.current && recentTabsKeyHandler(e)) {
           e.preventDefault();
           setFileMenuOpen(false);
-          setRecentSubmenuOpen(false);
           setViewMenuOpen(false);
           setHelpMenuOpen(false);
           setTabMenuOpen(false);
@@ -2632,7 +2621,6 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         if (matchesActionShortcut(e, 'command_palette', overrides)) {
           e.preventDefault();
           setFileMenuOpen(false);
-          setRecentSubmenuOpen(false);
           setViewMenuOpen(false);
           setHelpMenuOpen(false);
           setTabMenuOpen(false);
@@ -2642,7 +2630,6 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         if (matchesActionShortcut(e, 'open_settings', overrides)) {
           e.preventDefault();
           setFileMenuOpen(false);
-          setRecentSubmenuOpen(false);
           setViewMenuOpen(false);
           setHelpMenuOpen(false);
           setTabMenuOpen(false);
@@ -2676,7 +2663,6 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         if (matchesActionShortcut(e, 'shortcuts_help', overrides)) {
           e.preventDefault();
           setFileMenuOpen(false);
-          setRecentSubmenuOpen(false);
           setViewMenuOpen(false);
           setHelpMenuOpen(false);
           setTabMenuOpen(false);
@@ -2728,7 +2714,6 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
               const inMenubar = buttons.some((b) => b === activeEl);
               if (inMenubar) {
                 setFileMenuOpen(false);
-                setRecentSubmenuOpen(false);
                 setViewMenuOpen(false);
                 setHelpMenuOpen(false);
                 const prev = menubarReturnFocusRef.current;
@@ -2769,7 +2754,6 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         if (!ctx.isEditable && !ctx.mod && !e.altKey && e.key === '?') {
           e.preventDefault();
           setFileMenuOpen(false);
-          setRecentSubmenuOpen(false);
           setViewMenuOpen(false);
           setHelpMenuOpen(false);
           setTabMenuOpen(false);
@@ -2844,7 +2828,6 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
       const inMenubar = buttons.some((b) => b === activeEl);
       if (inMenubar) {
         setFileMenuOpen(false);
-        setRecentSubmenuOpen(false);
         setViewMenuOpen(false);
         setHelpMenuOpen(false);
         const prev = menubarReturnFocusRef.current;
@@ -2883,18 +2866,13 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   useEffect(() => {
     if (!fileMenuOpen && !viewMenuOpen && !helpMenuOpen && !tabMenuOpen) return;
     return registerDismissible(DISMISS_PRIORITY.POPOVER, () => {
-      if (recentSubmenuOpen) {
-        setRecentSubmenuOpen(false);
-        recentTriggerRef.current?.focus({ preventScroll: true });
-        return true;
-      }
       setFileMenuOpen(false);
       setViewMenuOpen(false);
       setHelpMenuOpen(false);
       setTabMenuOpen(false);
       return true;
     });
-  }, [fileMenuOpen, viewMenuOpen, helpMenuOpen, tabMenuOpen, recentSubmenuOpen]);
+  }, [fileMenuOpen, viewMenuOpen, helpMenuOpen, tabMenuOpen]);
 
   useEffect(() => {
     if (!zenMode) return;
@@ -3158,7 +3136,6 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     setFileMenuOpen(next === 'file');
     setViewMenuOpen(next === 'view');
     setHelpMenuOpen(next === 'help');
-    setRecentSubmenuOpen(false);
     if (next !== null) setTabMenuOpen(false);
   }, []);
 
@@ -3197,8 +3174,6 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
       }
     };
   }, [openTopMenuName]);
-
-  useMenuFocus(recentSubmenuOpen, recentSubmenuRef, recentTriggerRef);
 
   // Menubar keyboard support: Left/Right move between top menus (switching menus
   // if one is already open), Down opens the focused menu onto its first item.
@@ -3578,8 +3553,6 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
               viewMenuOpen={viewMenuOpen}
               helpMenuOpen={helpMenuOpen}
               openTopMenuName={openTopMenuName}
-              recentSubmenuOpen={recentSubmenuOpen}
-              setRecentSubmenuOpen={setRecentSubmenuOpen}
               setTopMenu={setTopMenu}
               stepOpenTopMenu={stepOpenTopMenu}
               handleMenubarKeyDown={handleMenubarKeyDown}
@@ -3592,20 +3565,13 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
               fileMenuRef={fileMenuRef}
               viewMenuRef={viewMenuRef}
               helpMenuRef={helpMenuRef}
-              recentTriggerRef={recentTriggerRef}
-              recentSubmenuRef={recentSubmenuRef}
               recordRecentFiles={recordRecentFiles}
               recentFiles={recentFilesMenu}
-              closedTabUrisCount={closedTabs.length}
-              tabs={tabs}
-              directoryTabs={directoryTabs}
-              viewOrder={viewOrder}
+              onReopenDirectory={closedDirectoryTabs.length ? () => reopenClosedDirectoryTab() : undefined}
               activeTab={focusedTab}
-              directoryActive={focusedDirectoryTab !== null}
               documentMenuController={activeFitCtrl ?? undefined}
-              activeLocationFullPath={activeLocation?.fullPath ?? null}
-              pinnedDocIds={pinnedDocIds}
-              pathCopied={pathCopied}
+              onViewportFit={handleViewportFitAction}
+              onCloseActiveTab={closeActiveTab}
               zenMode={zenMode}
               alwaysOnTop={alwaysOnTop}
               themePreference={themePreference}
@@ -3615,27 +3581,8 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
               onClearRecentFiles={() =>
                 void handleClearRecentFiles().catch((err) => setLastError(normalizeAppError(err)))
               }
-              onReopenClosedTab={() => void handleReopenClosedTab()}
-              onGoHome={() => selectTab(null)}
+              onReopenClosedTab={closedTabs.length ? () => void handleReopenClosedTab() : undefined}
               onReloadTab={(docId) => void handleReloadTab(docId)}
-              onRevealInFolder={(uri) => void handleRevealInFolder(uri)}
-              onOpenWithDefaultApp={(uri) => void handleOpenWithDefaultApp(uri)}
-              onCopyFilePath={(fullPath) => void handleCopyFilePath(fullPath)}
-              onTogglePinTab={togglePinTab}
-              onDuplicateTab={
-                focusedTab && !isEphemeralUri(focusedTab.uri) && !isPreviewTab(focusedTab)
-                  ? (docId) => void handleDuplicateTab(docId)
-                  : undefined
-              }
-              onDuplicateInSplit={
-                focusedTab && !isEphemeralUri(focusedTab.uri) && !isPreviewTab(focusedTab)
-                  ? (docId) => void handleDuplicateTab(docId, true)
-                  : undefined
-              }
-              onCloseTab={(docId) => void handleCloseTab(docId)}
-              onCloseTabsToRight={(docId) => void handleCloseTabsToRight(docId)}
-              onCloseOtherTabs={(docId) => void handleCloseOtherTabs(docId)}
-              onCloseAllTabs={() => void handleCloseAllTabs()}
               onOpenSettings={() => setSettingsEntry('appearance')}
               onQuit={() => void handleAppQuit()}
               onToggleZenMode={() => setZenMode(!zenMode)}
@@ -3643,7 +3590,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
               onThemeChange={handleThemeChange}
               onOpenShortcuts={() => setShortcutsOpen(true)}
               onOpenPalette={() => setPaletteOpen(true)}
-              onOpenAbout={() => setAboutOpen(true)}
+              onOpenAbout={() => setSettingsEntry('about')}
             />
           </div>
 
@@ -4249,10 +4196,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
           useAppStore.getState().locateLoadedFile(viewId, name)
         }
         onSelectTab={selectTab}
-        onCloseActiveTab={focusedDirectoryTab && !focusedDirectoryTab.pinned
-          ? () => handleCloseDirectory(focusedDirectoryTab.viewId)
-          : focusedTab && !pinnedDocIds.includes(focusedTab.doc_id)
-            ? () => void handleCloseTab(focusedTab.doc_id) : undefined}
+        onCloseActiveTab={closeActiveTab}
         isActiveTabPinned={focusedTab ? pinnedDocIds.includes(focusedTab.doc_id) : false}
         onTogglePinActiveTab={focusedTab ? () => togglePinTab(focusedTab.doc_id) : undefined}
         onDuplicateActiveTab={
@@ -4287,7 +4231,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
           void changeHistory({ kind: 'set_recording', enabled: !recordRecentFiles })
             .catch((err) => setLastError(normalizeAppError(err)));
         }}
-        onOpenAbout={() => setAboutOpen(true)}
+        onOpenAbout={() => setSettingsEntry('about')}
         onOpenShortcuts={() => setShortcutsOpen(true)}
         onOpenWithDefaultApp={
           focusedTab && !isEphemeralUri(focusedTab.uri)
@@ -4416,12 +4360,6 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
           onIgnore={() => handleIgnoreUpdateVersion(availableUpdate.version)}
         />
       )}
-
-      <AboutModal
-        open={aboutOpen}
-        onClose={() => setAboutOpen(false)}
-        tier={entitlement.tier}
-      />
 
       <ShortcutCheatsheetModal
         open={shortcutsOpen}

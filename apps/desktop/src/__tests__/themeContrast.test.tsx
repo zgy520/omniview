@@ -266,7 +266,7 @@ describe('Theme contrast, surface separation, and dropdown menu adaptation', () 
     fireEvent.click(within(menubar).getByText('File'));
     const filePopover = await screen.findByTestId('file-menu-popover');
     expect(filePopover.className).toContain('ov-popover');
-    expect(within(filePopover).getByText('Close All Tabs').className).toContain(
+    expect(within(filePopover).getByTestId('file-menu-quit-btn').className).toContain(
       'ov-menu-item-danger',
     );
 
@@ -277,13 +277,15 @@ describe('Theme contrast, surface separation, and dropdown menu adaptation', () 
     expect(screen.queryByTestId('file-menu-popover')).not.toBeInTheDocument();
 
     // 3. Switch across all 4 themes via View menu
+    fireEvent.click(within(viewPopover).getByTestId('view-menu-theme-btn'));
+    const themes = within(viewPopover).getByTestId('view-menu-theme-submenu');
     for (const [label, expectedTheme] of [
       ['Paper', 'paper'],
       ['Sepia', 'sepia'],
       ['Dark', 'dark'],
       ['Light', 'light'],
     ] as const) {
-      fireEvent.click(within(viewPopover).getByText(label));
+      fireEvent.click(within(themes).getByText(label));
       expect(document.documentElement.getAttribute('data-theme')).toBe(expectedTheme);
     }
 
@@ -296,6 +298,7 @@ describe('Theme contrast, surface separation, and dropdown menu adaptation', () 
     // 5. Right-click tab -> Context menu opens and overflow closes; Escape clears all
     fireEvent.contextMenu(within(screen.getByTestId('tab-bar')).getByText('beta.txt'));
     const ctxMenu = await screen.findByTestId('file-context-menu');
+    expect(within(ctxMenu).getByText('Close All Tabs')).toHaveClass('ov-menu-item-danger');
     expect(ctxMenu.className).toContain('ov-popover');
     expect(screen.queryByTestId('tab-overflow-popover')).not.toBeInTheDocument();
 
