@@ -262,6 +262,122 @@ pub trait VfsProvider: Send + Sync {
     fn as_writer(&self) -> Option<&dyn VfsWriter> {
         None
     }
+    /// Optional structural file-management write port (ISP: read-only VFS returns `None`).
+    fn as_file_ops(&self) -> Option<&dyn VfsFileOps> {
+        None
+    }
+}
+
+/// Conflict resolution policy for structural move/copy operations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ConflictPolicy {
+    Skip,
+    AutoRename,
+    Overwrite,
+}
+
+/// Progress snapshot reported during potentially long-running copy/move operations.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct FileOpProgress {
+    pub bytes_copied: u64,
+    pub total_bytes: Option<u64>,
+    pub items_done: u64,
+    pub total_items: Option<u64>,
+}
+
+/// Outcome of a move/copy operation (distinguishes skipped conflicts from completed writes).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileOpOutcome {
+    Completed(VfsEntry),
+    Skipped,
+}
+
+/// Validates a single plain file or directory name across desktop filesystems
+/// (rejecting path separators, traversal names, illegal characters, control
+/// characters, trailing dots/spaces, and Windows reserved device names).
+pub fn validate_entry_name(name: &str) -> Result<(), AppError> {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.ends_with([' ', '.'])
+        || name.chars().any(|c| {
+            c.is_control()
+                || matches!(
+                    c,
+                    '/' | '\\' | '\0' | ':' | '*' | '?' | '"' | '<' | '>' | '|'
+                )
+        })
+    {
+        return Err(AppError::invalid_name(name));
+    }
+    let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
+    if matches!(
+        stem.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    ) {
+        return Err(AppError::invalid_name(name));
+    }
+    Ok(())
+}
+
+/// Phase 2+ structural file-management port (ADR-023). Implementations must
+/// reject cycles, preserve sources when cross-volume copies fail or cancel,
+/// and never follow directory symlinks/junctions recursively on delete.
+pub trait VfsFileOps: Send + Sync {
+    fn create_file(
+        &self,
+        parent_uri: &ResourceUri,
+        name: &str,
+        initial_bytes: &[u8],
+    ) -> Result<VfsEntry, AppError>;
+
+    fn create_dir(&self, parent_uri: &ResourceUri, name: &str) -> Result<VfsEntry, AppError>;
+
+    fn rename(&self, uri: &ResourceUri, new_name: &str) -> Result<VfsEntry, AppError>;
+
+    fn move_entry(
+        &self,
+        src_uri: &ResourceUri,
+        dest_dir_uri: &ResourceUri,
+        policy: ConflictPolicy,
+        cancel: &CancelToken,
+        on_progress: &dyn Fn(FileOpProgress),
+    ) -> Result<FileOpOutcome, AppError>;
+
+    fn copy_entry(
+        &self,
+        src_uri: &ResourceUri,
+        dest_dir_uri: &ResourceUri,
+        policy: ConflictPolicy,
+        cancel: &CancelToken,
+        on_progress: &dyn Fn(FileOpProgress),
+    ) -> Result<FileOpOutcome, AppError>;
+
+    fn delete_permanent(&self, uri: &ResourceUri, cancel: &CancelToken) -> Result<(), AppError>;
 }
 
 /// Phase 2+ atomic write-back port enforcing temp-write + fsync + replace with optional conflict check.

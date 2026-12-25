@@ -394,10 +394,36 @@ fn domain_event_bus_emits_lifecycle_and_bookmark_events() {
 }
 
 #[derive(Default)]
-struct InMemoryStorage {
+pub(crate) struct InMemoryStorage {
     prefs: Mutex<HashMap<String, (String, serde_json::Value)>>,
     bookmarks: Mutex<Vec<omniview_core::BookmarkRecord>>,
     files: Mutex<Vec<RecentFileSummary>>,
+}
+
+impl InMemoryStorage {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn seed_recent(&self, _device_id: &str, uri: &ResourceUri, display_name: &str) {
+        self.files.lock().unwrap().push(RecentFileSummary {
+            file_id: format!("mem-{}", display_name),
+            display_name: display_name.to_string(),
+            local_uri: uri.as_str().to_string(),
+            mime_or_ext: "txt".to_string(),
+            file_size: Some(1),
+            last_opened_at: 1,
+        });
+    }
+
+    pub(crate) fn recent_uris(&self) -> Vec<String> {
+        self.files
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|f| f.local_uri.clone())
+            .collect()
+    }
 }
 
 impl StoragePort for InMemoryStorage {
@@ -613,6 +639,45 @@ impl StoragePort for InMemoryStorage {
         _device_id: &str,
     ) -> Result<Option<(String, serde_json::Value)>, AppError> {
         Ok(self.prefs.lock().unwrap().get(key).cloned())
+    }
+
+    fn relocate_device_bindings(
+        &self,
+        _device_id: &str,
+        from_uri: &ResourceUri,
+        to_uri: &ResourceUri,
+        is_dir: bool,
+        _hlc_ts: &str,
+    ) -> Result<usize, AppError> {
+        let mut files = self.files.lock().unwrap();
+        let mut count = 0usize;
+        if !is_dir {
+            for f in files.iter_mut() {
+                if f.local_uri == from_uri.as_str() {
+                    f.local_uri = to_uri.as_str().to_string();
+                    f.display_name = omniview_core::error::display_name_for_uri(to_uri.as_str());
+                    count += 1;
+                }
+            }
+        } else {
+            let from_prefix = if from_uri.as_str().ends_with('/') {
+                from_uri.as_str().to_string()
+            } else {
+                format!("{}/", from_uri.as_str())
+            };
+            let to_prefix = if to_uri.as_str().ends_with('/') {
+                to_uri.as_str().to_string()
+            } else {
+                format!("{}/", to_uri.as_str())
+            };
+            for f in files.iter_mut() {
+                if let Some(rest) = f.local_uri.strip_prefix(&from_prefix) {
+                    f.local_uri = format!("{to_prefix}{rest}");
+                    count += 1;
+                }
+            }
+        }
+        Ok(count)
     }
 }
 

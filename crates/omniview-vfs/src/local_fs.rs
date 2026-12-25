@@ -1,7 +1,8 @@
 use omniview_core::{
     is_plain_child_name, AppError, CancelToken, DirChild, DirChildAttrs, DirScan, LiveResourceStat,
     ObjectIdentity, ObservationScope, ReadSeek, ResourceAvailability, ResourceHandle, ResourceKind,
-    ResourceObservation, ResourceStatusCapabilities, ResourceUri, VfsEntry, VfsProvider,
+    ResourceObservation, ResourceStatusCapabilities, ResourceUri, VfsEntry, VfsFileOps,
+    VfsProvider, VfsWriter,
 };
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
@@ -131,7 +132,11 @@ pub(crate) fn reparse_tag_is_cloud(tag: u32) -> bool {
     tag >> 16 == 0x9000 && tag & 0x0000_0FFF == 0x001A
 }
 
-fn attrs_of(meta: &fs::Metadata, name: &std::ffi::OsStr, path: Option<&Path>) -> DirChildAttrs {
+pub(crate) fn attrs_of(
+    meta: &fs::Metadata,
+    name: &std::ffi::OsStr,
+    path: Option<&Path>,
+) -> DirChildAttrs {
     #[cfg(windows)]
     {
         let _ = name;
@@ -388,7 +393,7 @@ fn child_uri(dir_path: &Path, child: &DirChild<'_>) -> Option<ResourceUri> {
 /// stripping the Windows verbatim `\\?\` prefix so the result round-trips
 /// through `file://` URIs. Preserves the underlying `io::Error` (e.g.
 /// `PermissionDenied` vs `NotFound`).
-fn canonicalize_existing(path: &Path) -> io::Result<PathBuf> {
+pub(crate) fn canonicalize_existing(path: &Path) -> io::Result<PathBuf> {
     fs::canonicalize(path).map(strip_verbatim_prefix)
 }
 
@@ -426,7 +431,7 @@ fn normalize_lexical(path: &Path) -> PathBuf {
 }
 
 /// The `file://` URI of `path`, which is canonical already: nothing is looked up again.
-fn uri_of_canonical(path: &Path, is_dir: bool) -> Result<ResourceUri, AppError> {
+pub(crate) fn uri_of_canonical(path: &Path, is_dir: bool) -> Result<ResourceUri, AppError> {
     let url = if is_dir {
         Url::from_directory_path(path)
     } else {
@@ -527,7 +532,7 @@ fn open_shared_readonly_file(path: &Path) -> io::Result<File> {
     opts.open(path)
 }
 
-fn map_io_err(uri: &ResourceUri, err: io::Error) -> AppError {
+pub(crate) fn map_io_err(uri: &ResourceUri, err: io::Error) -> AppError {
     match err.kind() {
         io::ErrorKind::NotFound => AppError::file_not_found(uri.as_str()),
         io::ErrorKind::PermissionDenied => AppError::permission_denied(uri.as_str()),
@@ -535,7 +540,7 @@ fn map_io_err(uri: &ResourceUri, err: io::Error) -> AppError {
     }
 }
 
-fn metadata_timestamps(meta: &fs::Metadata) -> (Option<u128>, Option<u128>) {
+pub(crate) fn metadata_timestamps(meta: &fs::Metadata) -> (Option<u128>, Option<u128>) {
     let modified = meta
         .modified()
         .ok()
@@ -549,7 +554,7 @@ fn metadata_timestamps(meta: &fs::Metadata) -> (Option<u128>, Option<u128>) {
     (modified, created)
 }
 
-fn is_sharing_violation(err: &io::Error) -> bool {
+pub(crate) fn is_sharing_violation(err: &io::Error) -> bool {
     #[cfg(windows)]
     {
         matches!(err.raw_os_error(), Some(32 | 33))
@@ -1097,6 +1102,14 @@ impl VfsProvider for LocalFsProvider {
             size_bytes: Some(meta.len()),
             identity_probe: self.identity_probe.clone(),
         }))
+    }
+
+    fn as_writer(&self) -> Option<&dyn VfsWriter> {
+        Some(self)
+    }
+
+    fn as_file_ops(&self) -> Option<&dyn VfsFileOps> {
+        Some(self)
     }
 }
 

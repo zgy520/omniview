@@ -17,6 +17,7 @@ mod remote_image;
 mod shell;
 mod snapshot;
 mod state;
+mod trash;
 mod tray;
 mod update_check;
 mod window_registry;

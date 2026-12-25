@@ -66,7 +66,7 @@ export type EngineEvent = { "event": "bookmarks_changed", file_id: string, } | {
  * Previous identity when background hashing merged/split this document
  * into a different `file_id`; the shell must refresh bookmarks/anchor.
  */
-previous_file_id?: string | null, } | { "event": "sync_handoff_received", file_id: string, source_device: string, } | { "event": "plugin_crashed", plugin_id: string, doc_id: number, } | { "event": "document_external_modified", doc_id: number, uri: string, } | { "event": "viewer_event", doc_id: number, viewer_kind: string, topic: string, request_id: number | null, payload: JsonValue, };
+previous_file_id?: string | null, } | { "event": "sync_handoff_received", file_id: string, source_device: string, } | { "event": "plugin_crashed", plugin_id: string, doc_id: number, } | { "event": "document_external_modified", doc_id: number, uri: string, } | { "event": "resource_mutated", op_id: number, kind: ResourceMutationKind, uri: string, target_uri: string | null, is_dir: boolean, trashed: boolean, } | { "event": "viewer_event", doc_id: number, viewer_kind: string, topic: string, request_id: number | null, payload: JsonValue, };
 
 export type RecentFileSummary = { file_id: string, display_name: string, local_uri: string, mime_or_ext: string, file_size: number | null, last_opened_at: number, };
 
@@ -131,6 +131,8 @@ export type PluginStatusArgs = { pluginId: string, };
 export type PluginInstallArgs = { pluginId: string, localSourceUri?: string | null, };
 
 export type ResourceKind = "file" | "directory" | "volume" | "web_page";
+
+export type ResourceMutationKind = "created" | "renamed" | "moved" | "copied" | "deleted";
 
 export type DirChildAttrs = { hidden: boolean, system: boolean, reparse: boolean, cloud_placeholder: boolean, offline: boolean, unknown: boolean, };
 

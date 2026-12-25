@@ -1,0 +1,139 @@
+/**
+ * View-scoped dirty-state close guard registry (ADR-008 / ADR-024 / ADR-025).
+ *
+ * Keyed by stable `viewId` with per-registration tokens so a stale unmount
+ * can never remove a newer guard for the same view. Read-only Phase 1 tabs
+ * register no guard and hit the synchronous clean fast-path immediately.
+ */
+
+export type DirtyCloseReason = 'tab' | 'window' | 'quit';
+export type DirtyCloseAction = 'save' | 'discard' | 'cancel';
+
+export interface DirtyViewSummary {
+  viewId: string;
+  title: string;
+}
+
+export interface DirtyViewGuard {
+  viewId: string;
+  isDirty: () => boolean;
+  getTitle: () => string;
+  save?: () => Promise<boolean>;
+  discard?: () => Promise<void> | void;
+}
+
+export type DirtyPromptResolver = (
+  entries: DirtyViewSummary[],
+  reason: DirtyCloseReason,
+) => Promise<DirtyCloseAction>;
+
+interface RegisteredGuard {
+  token: number;
+  guard: DirtyViewGuard;
+}
+
+const guardsByViewId = new Map<string, RegisteredGuard>();
+let nextToken = 1;
+let promptResolver: DirtyPromptResolver | null = null;
+
+function defaultCancelResolver(): Promise<DirtyCloseAction> {
+  return Promise.resolve('cancel');
+}
+
+/** Registers a dirty-state guard for `guard.viewId` and returns a token-safe unregister closure. */
+export function registerDirtyGuard(guard: DirtyViewGuard): () => void {
+  const token = nextToken;
+  nextToken += 1;
+  guardsByViewId.set(guard.viewId, { token, guard });
+  return () => {
+    const current = guardsByViewId.get(guard.viewId);
+    if (current && current.token === token) {
+      guardsByViewId.delete(guard.viewId);
+    }
+  };
+}
+
+/** Installs or clears the UI prompt resolver used when closing dirty views. */
+export function setDirtyPromptResolver(resolver: DirtyPromptResolver | null): void {
+  promptResolver = resolver;
+}
+
+function matchingDirtyGuards(viewIds: readonly string[] | 'all'): DirtyViewGuard[] {
+  const out: DirtyViewGuard[] = [];
+  if (viewIds === 'all') {
+    for (const entry of guardsByViewId.values()) {
+      if (entry.guard.isDirty()) out.push(entry.guard);
+    }
+    return out;
+  }
+  const seen = new Set<string>();
+  for (const viewId of viewIds) {
+    if (seen.has(viewId)) continue;
+    seen.add(viewId);
+    const entry = guardsByViewId.get(viewId);
+    if (entry && entry.guard.isDirty()) {
+      out.push(entry.guard);
+    }
+  }
+  return out;
+}
+
+export function hasDirtyViews(viewIds: readonly string[] | 'all' = 'all'): boolean {
+  return matchingDirtyGuards(viewIds).length > 0;
+}
+
+export function getDirtyViews(viewIds: readonly string[] | 'all' = 'all'): DirtyViewSummary[] {
+  return matchingDirtyGuards(viewIds).map((g) => ({
+    viewId: g.viewId,
+    title: g.getTitle(),
+  }));
+}
+
+/**
+ * Prompts before closing any dirty views matching `viewIds`.
+ * Returns `true` when closing may proceed, `false` when cancelled or any save fails.
+ */
+export async function confirmCloseViews(
+  viewIds: readonly string[] | 'all',
+  reason: DirtyCloseReason,
+): Promise<boolean> {
+  const dirty = matchingDirtyGuards(viewIds);
+  if (dirty.length === 0) {
+    return true;
+  }
+  const summaries: DirtyViewSummary[] = dirty.map((g) => ({
+    viewId: g.viewId,
+    title: g.getTitle(),
+  }));
+  const resolver = promptResolver ?? defaultCancelResolver;
+  const action = await resolver(summaries, reason);
+  if (action === 'cancel') {
+    return false;
+  }
+  if (action === 'discard') {
+    for (const guard of dirty) {
+      await guard.discard?.();
+    }
+    return true;
+  }
+  for (const guard of dirty) {
+    if (!guard.save) {
+      return false;
+    }
+    try {
+      const ok = await guard.save();
+      if (!ok) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Clears all guards and the custom prompt resolver (tests only). */
+export function resetDirtyGuardRegistryForTests(): void {
+  guardsByViewId.clear();
+  promptResolver = null;
+}

@@ -943,6 +943,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<PluginStatusArgs>(&cfg),
         declaration::<PluginInstallArgs>(&cfg),
         declaration::<omniview_core::ResourceKind>(&cfg),
+        declaration::<omniview_core::ResourceMutationKind>(&cfg),
         declaration::<omniview_core::DirChildAttrs>(&cfg),
         declaration::<omniview_core::KnownLocationKind>(&cfg),
         declaration::<omniview_core::KnownLocation>(&cfg),

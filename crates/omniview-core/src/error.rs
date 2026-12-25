@@ -145,6 +145,62 @@ impl AppError {
             recoverable,
         )
     }
+
+    pub fn write_conflict(uri: &str) -> Self {
+        Self::new(
+            ErrorCode::InternalError,
+            json!({ "reason": "write_conflict", "uri": display_name_for_uri(uri) }),
+            true,
+        )
+    }
+
+    pub fn already_exists(uri: &str) -> Self {
+        Self::new(
+            ErrorCode::InternalError,
+            json!({ "reason": "already_exists", "uri": display_name_for_uri(uri) }),
+            true,
+        )
+    }
+
+    pub fn sharing_violation(uri: &str) -> Self {
+        Self::new(
+            ErrorCode::PermissionDenied,
+            json!({ "reason": "sharing_violation", "uri": display_name_for_uri(uri) }),
+            true,
+        )
+    }
+
+    pub fn invalid_name(name: &str) -> Self {
+        Self::new(
+            ErrorCode::InvalidResourceUri,
+            json!({ "reason": "invalid_name", "name": display_name_for_uri(name) }),
+            true,
+        )
+    }
+
+    pub fn cycle_detected(uri: &str) -> Self {
+        Self::new(
+            ErrorCode::InvalidResourceUri,
+            json!({ "reason": "cycle_detected", "uri": display_name_for_uri(uri) }),
+            true,
+        )
+    }
+
+    pub fn operation_cancelled() -> Self {
+        Self::new(
+            ErrorCode::InternalError,
+            json!({ "reason": "cancelled" }),
+            true,
+        )
+    }
+
+    pub fn unsupported_operation(op: &str) -> Self {
+        Self::new(
+            ErrorCode::UnsupportedFormat,
+            json!({ "reason": "unsupported_operation", "op": op }),
+            true,
+        )
+    }
 }
 
 const MAX_DETAIL_CHARS: usize = 160;

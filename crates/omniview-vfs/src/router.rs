@@ -1,6 +1,6 @@
 use omniview_core::{
     AppError, CancelToken, DirChild, DirScan, ResourceHandle, ResourceUri, VfsAccessor, VfsEntry,
-    VfsProvider,
+    VfsFileOps, VfsProvider, VfsWriter,
 };
 use std::collections::HashMap;
 
@@ -58,6 +58,25 @@ impl VfsRouter {
             return Err(AppError::invalid_uri(uri.as_str()));
         }
         self.provider_for(uri)?.open_read_within(base_dir_uri, uri)
+    }
+
+    pub fn ensure_same_scheme(a: &ResourceUri, b: &ResourceUri) -> Result<(), AppError> {
+        if !a.scheme().eq_ignore_ascii_case(b.scheme()) {
+            return Err(AppError::unsupported_operation("cross_scheme_file_op"));
+        }
+        Ok(())
+    }
+
+    pub fn writer_for(&self, uri: &ResourceUri) -> Result<&dyn VfsWriter, AppError> {
+        self.provider_for(uri)?
+            .as_writer()
+            .ok_or_else(|| AppError::unsupported_operation("vfs_write"))
+    }
+
+    pub fn file_ops_for(&self, uri: &ResourceUri) -> Result<&dyn VfsFileOps, AppError> {
+        self.provider_for(uri)?
+            .as_file_ops()
+            .ok_or_else(|| AppError::unsupported_operation("vfs_file_ops"))
     }
 }
 

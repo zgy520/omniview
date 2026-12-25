@@ -9,8 +9,8 @@
  */
 
 export interface LocationRef {
-  kind: 'document' | 'directory';
-  /** Stable view identity: document binding viewId or directory viewId. */
+  kind: 'document' | 'directory' | 'editor_draft' | 'canvas_page';
+  /** Stable view identity: document binding viewId, directory viewId, draft viewId, or canvas page viewId. */
   viewId: string;
 }
 

@@ -259,22 +259,40 @@ def check_crates() -> list[str]:
             if re.search(rf"(?m)^\s*{re.escape(dep)}\s*=", text):
                 errors.append(f"{crate_name}/Cargo.toml has forbidden UI/OS dependency: {dep}")
         if crate_name == "omniview-engine":
-            for match in re.finditer(r"(?m)^\s*(omniview-(?:viewer|ext)-[a-z0-9_-]+)\s*=", text):
+            for match in re.finditer(
+                r"(?m)^\s*(omniview-(?:viewer|ext|editor)-[a-z0-9_-]+|omniview-notes)\s*=",
+                text,
+            ):
                 errors.append(
                     f"omniview-engine/Cargo.toml must remain a pure microkernel and not depend on {match.group(1)}"
                 )
         if crate_name.startswith("omniview-viewer-"):
             if re.search(r"(?m)^\s*omniview-vfs\s*=", text):
                 errors.append(f"{crate_name}/Cargo.toml must not depend directly on omniview-vfs")
-            for match in re.finditer(r"(?m)^\s*(omniview-ext-[a-z0-9_-]+)\s*=", text):
+            for match in re.finditer(
+                r"(?m)^\s*(omniview-(?:ext|editor)-[a-z0-9_-]+|omniview-notes)\s*=",
+                text,
+            ):
                 errors.append(
-                    f"{crate_name}/Cargo.toml must not depend on optional extension crate: {match.group(1)}"
+                    f"{crate_name}/Cargo.toml must not depend on sibling/optional crate: {match.group(1)}"
                 )
             for match in re.finditer(r"(?m)^\s*(omniview-viewer-[a-z0-9_-]+)\s*=", text):
                 other = match.group(1)
                 if other != crate_name:
                     errors.append(
                         f"{crate_name}/Cargo.toml must not depend on sibling viewer crate: {other}"
+                    )
+        if crate_name.startswith("omniview-editor-") or crate_name == "omniview-notes":
+            if re.search(r"(?m)^\s*omniview-vfs\s*=", text):
+                errors.append(f"{crate_name}/Cargo.toml must not depend directly on omniview-vfs")
+            for match in re.finditer(
+                r"(?m)^\s*(omniview-(?:viewer|editor)-[a-z0-9_-]+|omniview-notes)\s*=",
+                text,
+            ):
+                other = match.group(1)
+                if other != crate_name:
+                    errors.append(
+                        f"{crate_name}/Cargo.toml must not depend on sibling domain crate: {other}"
                     )
 
     # Guard omniview-core purity: no format-specific EngineEvent variants
@@ -307,7 +325,10 @@ def check_crates() -> list[str]:
     tauri_cargo = ROOT / "apps" / "desktop" / "src-tauri" / "Cargo.toml"
     if tauri_cargo.exists():
         tauri_text = tauri_cargo.read_text(encoding="utf-8")
-        for match in re.finditer(r"(?m)^\s*(omniview-viewer-[a-z0-9_-]+)\s*=", tauri_text):
+        for match in re.finditer(
+            r"(?m)^\s*(omniview-(?:viewer|editor)-[a-z0-9_-]+|omniview-notes)\s*=",
+            tauri_text,
+        ):
             errors.append(
                 f"apps/desktop/src-tauri/Cargo.toml must not depend directly on {match.group(1)}; wire via omniview-wiring"
             )
@@ -416,6 +437,16 @@ def check_i18n_key_usage() -> list[str]:
 
 
 IMPORT_RE = re.compile(r"""(?:from\s+|import\s*\(\s*)['"](\.[^'"]+)['"]""")
+STATIC_IMPORT_RE = re.compile(r"""^\s*import\s+(?:[^'"]+\s+from\s+)?['"]([^'"]+)['"]""", re.M)
+EAGER_ENTRY_FILES = frozenset({"App.tsx", "main.tsx", "components/TextViewer.tsx"})
+LAZY_ONLY_PREFIXES = (
+    "@codemirror/",
+    "@lezer/",
+    "./components/editor/",
+    "../components/editor/",
+    "./components/canvas/",
+    "./components/notes/",
+)
 
 VIEWER_SLICES = ("text", "pdf", "image", "epub", "office")
 
@@ -518,6 +549,13 @@ def check_frontend_antipatterns() -> list[str]:
                 if resolved and resolved.startswith("types/") and Path(resolved).stem in VIEWER_SLICES:
                     errors.append(
                         f"Global store must stay format-agnostic: {rel_posix} imports {resolved}"
+                    )
+        if rel_posix in EAGER_ENTRY_FILES:
+            for match in STATIC_IMPORT_RE.finditer(content):
+                spec = match.group(1)
+                if spec.startswith(LAZY_ONLY_PREFIXES):
+                    errors.append(
+                        f"Eager entry {rel_posix} must lazy-load heavy Phase 2 module instead of statically importing {spec}"
                     )
     return errors
 

@@ -2,13 +2,14 @@ mod asset;
 mod bookmarks;
 mod event_bus;
 pub mod explorer;
+mod fs_ops;
 mod history;
 pub mod ipc;
 #[cfg(test)]
 mod kernel_tests;
 #[cfg(test)]
 pub(crate) mod kernel_tests_support {
-    pub(crate) use super::kernel_tests::{MockProvider, NullSink};
+    pub(crate) use super::kernel_tests::{InMemoryStorage, MockProvider, NullSink};
 }
 mod plugin;
 mod registry;
@@ -535,6 +536,7 @@ impl EngineBuilder {
             event_bus: self.event_bus,
             scheduler: self.scheduler,
             next_doc_id: AtomicU64::new(1),
+            next_mutation_op_id: AtomicU64::new(1),
             sessions: Arc::new(Mutex::new(HashMap::new())),
             recent_closed_files: Arc::new(Mutex::new(VecDeque::with_capacity(32))),
             tasks: Arc::new(Mutex::new(TaskCancelRegistry::default())),
@@ -564,6 +566,7 @@ pub struct OmniViewEngine {
     pub(super) event_bus: Arc<DomainEventBus>,
     scheduler: Arc<WorkScheduler>,
     next_doc_id: AtomicU64,
+    next_mutation_op_id: AtomicU64,
     sessions: Arc<Mutex<HashMap<u64, OpenDocSession>>>,
     recent_closed_files: Arc<Mutex<VecDeque<(u64, String)>>>,
     tasks: Arc<Mutex<TaskCancelRegistry>>,

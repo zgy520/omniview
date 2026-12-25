@@ -1,4 +1,5 @@
 use crate::anchor::AnchorCoordinate;
+use crate::domain_event::ResourceMutationKind;
 use crate::uri::ResourceUri;
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -137,6 +138,17 @@ pub enum EngineEvent {
         // ResourceUri serializes through String; keep its parser and representation unchanged.
         #[cfg_attr(feature = "ipc-contract", ts(type = "string"))]
         uri: ResourceUri,
+    },
+    /// Structural resource mutation emitted after an in-app write completes (ADR-023).
+    ResourceMutated {
+        op_id: u64,
+        kind: ResourceMutationKind,
+        #[cfg_attr(feature = "ipc-contract", ts(type = "string"))]
+        uri: ResourceUri,
+        #[cfg_attr(feature = "ipc-contract", ts(type = "string | null"))]
+        target_uri: Option<ResourceUri>,
+        is_dir: bool,
+        trashed: bool,
     },
     /// Generic format/plugin event envelope preventing format-specific variants from leaking into `omniview-core`.
     ViewerEvent {

@@ -62,6 +62,7 @@ import { requestTextDiff, type CompareMode, type CompareTarget } from './compone
 import { SplitPaneChooser } from './components/explorer/SplitPaneChooser';
 import { setActiveKeyMode } from './utils/shortcut';
 import { collectViewCommands } from './utils/commandRegistry';
+import { confirmCloseViews, hasDirtyViews } from './utils/dirtyGuardRegistry';
 import { ShellSlotsProvider } from './components/ShellSlots';
 import { useExternalChangeMonitor } from './hooks/useExternalChangeMonitor';
 import { applyLocaleToDocument, defaultManifest } from './i18n';
@@ -2238,6 +2239,10 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   async function handleCloseTab(docId: number) {
     const state = useAppStore.getState();
     if (state.pinnedDocIds.includes(docId)) return;
+    const viewId = state.viewBindings[docId]?.viewId;
+    if (viewId && hasDirtyViews([viewId])) {
+      if (!(await confirmCloseViews([viewId], 'tab'))) return;
+    }
     await closeOneTab(docId);
   }
 
@@ -2298,6 +2303,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   /** Ends the app: tray "Quit", or the close button when it does not hide to the tray. */
   const handleAppQuit = useCallback(async () => {
     if (closingWindowRef.current) return;
+    if (hasDirtyViews('all') && !(await confirmCloseViews('all', 'quit'))) return;
     closingWindowRef.current = true;
     await saveStateBeforeLeaving();
     await engineClient.windowClose().catch(() => {
@@ -2344,6 +2350,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   const handleWindowClose = useCallback(async () => {
     if (closingWindowRef.current) return;
     if (isSecondaryWindow) {
+      if (hasDirtyViews('all') && !(await confirmCloseViews('all', 'window'))) return;
       closingWindowRef.current = true;
       await saveStateBeforeLeaving();
       await engineClient.windowClose().catch(() => {
@@ -2396,6 +2403,11 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     const hidden = await engineClient.windowHideToTray().catch(() => false);
     if (hidden) {
       setAlwaysOnTop(false);
+      closingWindowRef.current = false;
+      return;
+    }
+    if (hasDirtyViews('all') && !(await confirmCloseViews('all', 'window'))) {
+      setTrayHibernated(false);
       closingWindowRef.current = false;
       return;
     }

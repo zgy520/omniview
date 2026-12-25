@@ -1,6 +1,6 @@
 use omniview_core::{
     new_device_id, AppError, EngineEvent, EventSink, FormFactor, ObjectIdentity, PlatformHost,
-    PlatformKind, PluginPolicy, ResourceUri, TextCollator, VfsProvider,
+    PlatformKind, PluginPolicy, ResourceUri, TextCollator, TrashOutcome, VfsProvider,
 };
 use omniview_vfs::{local_fs::win_file_object_identity, uri_from_local_path, uri_to_local_path};
 use std::collections::HashMap;
@@ -186,6 +186,17 @@ impl PlatformHost for WindowsDesktopHost {
 
     fn volume_change_generation(&self) -> u64 {
         crate::locations::volume_change_generation()
+    }
+
+    fn trash_delete(&self, uris: &[ResourceUri]) -> Result<TrashOutcome, AppError> {
+        let mut paths = Vec::with_capacity(uris.len());
+        for uri in uris {
+            match uri_to_local_path(uri) {
+                Ok(path) => paths.push(path),
+                Err(_) => return Ok(TrashOutcome::Unsupported),
+            }
+        }
+        crate::trash::trash_local_paths(&paths)
     }
 
     fn secure_store_get(&self, key: &str) -> Result<Option<String>, AppError> {

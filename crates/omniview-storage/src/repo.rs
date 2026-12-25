@@ -1302,6 +1302,136 @@ impl StorageRepo {
         Ok(removed)
     }
 
+    /// Relocates device-local URI bindings (single file or directory prefix) in one
+    /// IMMEDIATE transaction, preserving `file_id`, bookmarks, and reading progress (ADR-023).
+    pub fn relocate_device_bindings(
+        &self,
+        device_id: &str,
+        from_uri: &ResourceUri,
+        to_uri: &ResourceUri,
+        is_dir: bool,
+        hlc_ts: &str,
+    ) -> Result<usize, AppError> {
+        validate_id(device_id, "invalid_device_id")?;
+        if from_uri == to_uri {
+            return Ok(0);
+        }
+        let now = now_epoch_secs();
+        let mut conn = self.lock_writer();
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(db_err)?;
+
+        let relocated = if !is_dir {
+            let bound: Option<String> = tx
+                .query_row(
+                    "SELECT file_id FROM device_file_bindings WHERE device_id = ?1 AND local_uri = ?2 LIMIT 1;",
+                    params![device_id, from_uri.as_str()],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(db_err)?;
+            let Some(file_id) = bound else {
+                return Ok(0);
+            };
+            let displaced: Option<String> = tx
+                .query_row(
+                    "SELECT file_id FROM device_file_bindings WHERE device_id = ?1 AND local_uri = ?2 AND file_id != ?3 LIMIT 1;",
+                    params![device_id, to_uri.as_str(), file_id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(db_err)?;
+            if let Some(old_target_id) = displaced {
+                tx.execute(
+                    "DELETE FROM device_file_bindings WHERE device_id = ?1 AND file_id = ?2;",
+                    params![device_id, old_target_id],
+                )
+                .map_err(db_err)?;
+                forget_unlisted_names(&tx, Some(&old_target_id))?;
+            }
+            tx.execute(
+                "UPDATE device_file_bindings
+                 SET local_uri = ?1, uri_scheme = ?2, last_seen_at = ?3
+                 WHERE device_id = ?4 AND file_id = ?5;",
+                params![to_uri.as_str(), to_uri.scheme(), now, device_id, file_id],
+            )
+            .map_err(db_err)?;
+            let new_name = omniview_core::error::display_name_for_uri(to_uri.as_str());
+            tx.execute(
+                "UPDATE files SET display_name = ?1, hlc_ts = ?2, updated_at = ?3 WHERE id = ?4;",
+                params![new_name, hlc_ts, now, file_id],
+            )
+            .map_err(db_err)?;
+            1usize
+        } else {
+            let from_prefix = if from_uri.as_str().ends_with('/') {
+                from_uri.as_str().to_string()
+            } else {
+                format!("{}/", from_uri.as_str())
+            };
+            let to_prefix = if to_uri.as_str().ends_with('/') {
+                to_uri.as_str().to_string()
+            } else {
+                format!("{}/", to_uri.as_str())
+            };
+            let rows: Vec<(String, String)> = {
+                let mut stmt = tx
+                    .prepare(
+                        "SELECT file_id, local_uri FROM device_file_bindings WHERE device_id = ?1;",
+                    )
+                    .map_err(db_err)?;
+                let iter = stmt
+                    .query_map(params![device_id], |row| Ok((row.get(0)?, row.get(1)?)))
+                    .map_err(db_err)?;
+                let mut collected = Vec::new();
+                for row in iter {
+                    collected.push(row.map_err(db_err)?);
+                }
+                collected
+            };
+            // Filter in Rust with exact strip_prefix to avoid SQL LIKE wildcard bugs (`%`, `_`).
+            let matches: Vec<(String, String)> = rows
+                .into_iter()
+                .filter_map(|(file_id, local_uri)| {
+                    local_uri
+                        .strip_prefix(&from_prefix)
+                        .map(|rest| (file_id, format!("{to_prefix}{rest}")))
+                })
+                .collect();
+            let count = matches.len();
+            let to_scheme = to_uri.scheme();
+            for (file_id, new_uri) in matches {
+                let displaced: Option<String> = tx
+                    .query_row(
+                        "SELECT file_id FROM device_file_bindings WHERE device_id = ?1 AND local_uri = ?2 AND file_id != ?3 LIMIT 1;",
+                        params![device_id, new_uri, file_id],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(db_err)?;
+                if let Some(old_target_id) = displaced {
+                    tx.execute(
+                        "DELETE FROM device_file_bindings WHERE device_id = ?1 AND file_id = ?2;",
+                        params![device_id, old_target_id],
+                    )
+                    .map_err(db_err)?;
+                    forget_unlisted_names(&tx, Some(&old_target_id))?;
+                }
+                tx.execute(
+                    "UPDATE device_file_bindings
+                     SET local_uri = ?1, uri_scheme = ?2, last_seen_at = ?3
+                     WHERE device_id = ?4 AND file_id = ?5;",
+                    params![new_uri, to_scheme, now, device_id, file_id],
+                )
+                .map_err(db_err)?;
+            }
+            count
+        };
+        tx.commit().map_err(db_err)?;
+        Ok(relocated)
+    }
+
     /// Exposes FTS5 compilation check for Phase 3 readiness without creating Phase 3 tables in V001.
     pub fn check_fts5_compiled(&self) -> Result<bool, AppError> {
         let conn = self.lock_reader();
@@ -1694,6 +1824,17 @@ impl StoragePort for StorageRepo {
         device_id: &str,
     ) -> Result<Option<(String, serde_json::Value)>, AppError> {
         StorageRepo::get_preference(self, key, device_id)
+    }
+
+    fn relocate_device_bindings(
+        &self,
+        device_id: &str,
+        from_uri: &ResourceUri,
+        to_uri: &ResourceUri,
+        is_dir: bool,
+        hlc_ts: &str,
+    ) -> Result<usize, AppError> {
+        StorageRepo::relocate_device_bindings(self, device_id, from_uri, to_uri, is_dir, hlc_ts)
     }
 }
 
@@ -4227,6 +4368,149 @@ mod tests {
             .unwrap();
         assert_eq!(first.file_id, second.file_id);
         assert_eq!(repo.list_recent_files("dev-win", 10).unwrap().len(), 1);
+        drop(repo);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn relocate_device_bindings_handles_single_file_and_dir_prefix_with_wildcards() {
+        let dir = std::env::temp_dir().join(format!("omniview_relocate_{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let repo = StorageRepo::open(&dir.join("omniview.db")).unwrap();
+
+        let f_old = ResourceUri::parse("file:///D:/work/old.txt").unwrap();
+        let f_new = ResourceUri::parse("file:///D:/work/renamed.txt").unwrap();
+        let f_target = ResourceUri::parse("file:///D:/work/renamed.txt").unwrap();
+        let rec_old = repo
+            .upsert_opened_file(
+                "dev-1",
+                &f_old,
+                "fp_old",
+                Some("aa"),
+                Some(10),
+                "txt",
+                "old.txt",
+                "h1",
+            )
+            .unwrap();
+        let rec_displaced = repo
+            .upsert_opened_file(
+                "dev-1",
+                &f_target,
+                "fp_disp",
+                Some("bb"),
+                Some(20),
+                "txt",
+                "renamed.txt",
+                "h2",
+            )
+            .unwrap();
+        repo.upsert_bookmark(
+            &rec_old.file_id,
+            "dev-1",
+            None,
+            "keep-bm",
+            &AnchorCoordinate::TextByteRange {
+                start_byte: 0,
+                end_byte: 5,
+                line_hint: Some(1),
+            },
+            "h3",
+        )
+        .unwrap();
+        let epoch = repo.begin_reading_epoch("dev-1").unwrap();
+        repo.save_reading_state(
+            &rec_old.file_id,
+            "dev-1",
+            ReadingOrder {
+                write_epoch: epoch,
+                action_seq: 1,
+            },
+            Some(&AnchorCoordinate::TextByteRange {
+                start_byte: 2,
+                end_byte: 4,
+                line_hint: Some(1),
+            }),
+            1.25,
+            None,
+            "h4",
+        )
+        .unwrap();
+
+        let count = repo
+            .relocate_device_bindings("dev-1", &f_old, &f_new, false, "h5")
+            .unwrap();
+        assert_eq!(count, 1);
+
+        let recents = repo.list_recent_files("dev-1", 10).unwrap();
+        let moved = recents
+            .iter()
+            .find(|r| r.file_id == rec_old.file_id)
+            .unwrap();
+        assert_eq!(moved.local_uri, f_new.as_str());
+        assert_eq!(moved.display_name, "renamed.txt");
+        assert!(recents.iter().all(|r| r.file_id != rec_displaced.file_id));
+        assert_eq!(repo.list_bookmarks(&rec_old.file_id).unwrap().len(), 1);
+        assert_eq!(
+            repo.get_reading_state(&rec_old.file_id, "dev-1")
+                .unwrap()
+                .unwrap()
+                .1,
+            1.25
+        );
+
+        // Directory prefix with SQL LIKE wildcard characters (`%`, `_`).
+        let d_child = ResourceUri::parse("file:///D:/a%25_b/sub/doc.txt").unwrap();
+        let d_other = ResourceUri::parse("file:///D:/aX_b/sub/doc.txt").unwrap();
+        let d_from = ResourceUri::parse("file:///D:/a%25_b/").unwrap();
+        let d_to = ResourceUri::parse("file:///D:/moved_dir/").unwrap();
+        let r_child = repo
+            .upsert_opened_file(
+                "dev-1",
+                &d_child,
+                "fp_c",
+                Some("cc"),
+                Some(5),
+                "txt",
+                "doc.txt",
+                "h6",
+            )
+            .unwrap();
+        let r_other = repo
+            .upsert_opened_file(
+                "dev-1",
+                &d_other,
+                "fp_o",
+                Some("dd"),
+                Some(6),
+                "txt",
+                "doc.txt",
+                "h7",
+            )
+            .unwrap();
+
+        let moved_dir_count = repo
+            .relocate_device_bindings("dev-1", &d_from, &d_to, true, "h8")
+            .unwrap();
+        assert_eq!(moved_dir_count, 1);
+        let recents2 = repo.list_recent_files("dev-1", 10).unwrap();
+        assert_eq!(
+            recents2
+                .iter()
+                .find(|r| r.file_id == r_child.file_id)
+                .unwrap()
+                .local_uri,
+            "file:///D:/moved_dir/sub/doc.txt"
+        );
+        assert_eq!(
+            recents2
+                .iter()
+                .find(|r| r.file_id == r_other.file_id)
+                .unwrap()
+                .local_uri,
+            d_other.as_str()
+        );
+
         drop(repo);
         let _ = fs::remove_dir_all(&dir);
     }

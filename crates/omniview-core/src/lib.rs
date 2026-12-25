@@ -17,20 +17,21 @@ pub use collation::{
     CollationKind, CollationService, FallbackCollator, ResolvedCollator, TextCollator,
 };
 pub use document::{
-    is_plain_child_name, AdSlotConfig, AssetPayload, AssetProvider, AssetRangeOutcome,
-    AssetRangePayload, BookmarkPreview, ByteRangeSpec, DirChild, DirChildAttrs, DirScan,
-    DocumentCapabilities, DocumentMetadata, DocumentProvider, DocumentSession, EditableDocument,
-    EntitlementStatus, EntitlementTier, ExportableDocument, InvokeContext, LiveResourceStat,
-    MemoryPressure, OpenRequest, OutlineNode, PluginResolver, ProviderInvokeContext, ReadSeek,
-    ResourceHandle, ResourceKind, TextChunk, VfsAccessor, VfsEntry, VfsProvider, VfsWriter,
+    is_plain_child_name, validate_entry_name, AdSlotConfig, AssetPayload, AssetProvider,
+    AssetRangeOutcome, AssetRangePayload, BookmarkPreview, ByteRangeSpec, ConflictPolicy, DirChild,
+    DirChildAttrs, DirScan, DocumentCapabilities, DocumentMetadata, DocumentProvider,
+    DocumentSession, EditableDocument, EntitlementStatus, EntitlementTier, ExportableDocument,
+    FileOpOutcome, FileOpProgress, InvokeContext, LiveResourceStat, MemoryPressure, OpenRequest,
+    OutlineNode, PluginResolver, ProviderInvokeContext, ReadSeek, ResourceHandle, ResourceKind,
+    TextChunk, VfsAccessor, VfsEntry, VfsFileOps, VfsProvider, VfsWriter,
 };
-pub use domain_event::{DomainEvent, DomainEventSubscriber};
+pub use domain_event::{DomainEvent, DomainEventSubscriber, ResourceMutationKind};
 pub use error::{AppError, ErrorCode};
 pub use event::{CancelHandle, CancelToken, EngineEvent, EventSink};
 pub use hlc::{HlcClock, HlcTimestamp};
 pub use host::{
     new_device_id, FormFactor, KnownLocation, KnownLocationKind, PlatformHost, PlatformKind,
-    PluginPolicy, RenderPixelBuffer, VolumeInfo,
+    PluginPolicy, RenderPixelBuffer, TrashOutcome, VolumeInfo,
 };
 pub use plugin_port::{IsolationMode, PluginHostPort, PluginStatus};
 pub use resource_status::{
