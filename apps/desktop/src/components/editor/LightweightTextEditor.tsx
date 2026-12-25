@@ -58,6 +58,7 @@ import type {
   EditorDiffRow,
   EditorEncoding,
   EditorLineEnding,
+  EditorSessionSnapshot,
 } from '../../generated/core';
 import { editorClient } from '../../services/editorClient';
 import {
@@ -101,7 +102,24 @@ export interface LightweightEditorProps {
   initialDirty?: boolean;
   onExitToReadOnly?: (saved: boolean, line?: number) => void;
   onSavedUri?: (uri: string, title: string, sizeBytes: number) => void;
+  onReloadedSession?: (snap: EditorSessionSnapshot) => void;
 }
+
+const DIAG_CODE_TO_I18N_KEY: Record<string, string> = {
+  ini_section: 'editor.diag_ini_section',
+  ini_kv: 'editor.diag_ini_kv',
+  ini_quote: 'editor.diag_ini_quote',
+  toml_table: 'editor.diag_toml_table',
+  toml_kv: 'editor.diag_toml_kv',
+  toml_quote: 'editor.diag_toml_quote',
+  toml_multiline: 'editor.diag_toml_multiline',
+  toml_bracket: 'editor.diag_toml_bracket',
+  toml_brace: 'editor.diag_toml_brace',
+  yaml_tab_indent: 'editor.diag_yaml_tab_indent',
+  yaml_quote: 'editor.diag_yaml_quote',
+  yaml_seq_space: 'editor.diag_yaml_seq_space',
+  yaml_flow_balance: 'editor.diag_yaml_flow_balance',
+};
 
 const RECOVERY_DEBOUNCE_MS = 2500;
 const DIAGNOSTICS_DEBOUNCE_MS = 350;
@@ -172,6 +190,7 @@ export function LightweightTextEditor({
   initialDirty = false,
   onExitToReadOnly,
   onSavedUri,
+  onReloadedSession,
 }: LightweightEditorProps) {
   const { t } = useTranslation('common');
   const zenMode = useAppStore((s) => s.zenMode);
@@ -1367,7 +1386,7 @@ export function LightweightTextEditor({
                     {d.line}:{d.column}
                   </span>
                   <span className="min-w-0 flex-1 wrap-anywhere text-[var(--ov-fg)]">
-                    {d.message}
+                    {DIAG_CODE_TO_I18N_KEY[d.code] ? t(DIAG_CODE_TO_I18N_KEY[d.code]!) : d.message}
                   </span>
                 </button>
               </li>
@@ -1465,6 +1484,27 @@ export function LightweightTextEditor({
           truncated={conflict.truncated}
           busy={saving}
           onCancel={() => setConflict(null)}
+          onReloadFromDisk={
+            !conflict.targetUri && uriRef.current && onReloadedSession
+              ? () => {
+                  const target = uriRef.current;
+                  if (!target) return;
+                  setSaving(true);
+                  void editorClient
+                    .openFile({ uri: target, preferredEncoding: encodingRef.current })
+                    .then((fresh) => {
+                      clearRecoveryTimer();
+                      setConflict(null);
+                      onReloadedSession(fresh);
+                    })
+                    .catch((err) => {
+                      const norm = normalizeAppError(err);
+                      setSaveError(t(appErrorI18nKey(norm), norm.params));
+                    })
+                    .finally(() => setSaving(false));
+                }
+              : undefined
+          }
           onSaveAs={() => {
             setConflict(null);
             void handleSaveAs();

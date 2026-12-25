@@ -13,6 +13,7 @@ export interface AudioBlockProps {
   pageId: string;
   payloadJson: string;
   onChangePayload: (nextJson: string) => void;
+  onOpenWithDefaultApp?: (uri: string) => void;
 }
 
 const SPEEDS = [0.75, 1, 1.25, 1.5, 2] as const;
@@ -24,11 +25,12 @@ function makeNoteId(): string {
   return `ts-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
-export function AudioBlock({ pageId, payloadJson, onChangePayload }: AudioBlockProps) {
+export function AudioBlock({ pageId, payloadJson, onChangePayload, onOpenWithDefaultApp }: AudioBlockProps) {
   const { t } = useTranslation('common');
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [speed, setSpeed] = useState<number>(1);
   const [noteDraft, setNoteDraft] = useState('');
+  const [decodeError, setDecodeError] = useState(false);
   const payload = parseAudioPayload(payloadJson);
 
   useEffect(() => {
@@ -116,19 +118,49 @@ export function AudioBlock({ pageId, payloadJson, onChangePayload }: AudioBlockP
         </select>
       </div>
 
-      <audio
-        ref={audioRef}
-        data-testid="canvas-audio-element"
-        controls
-        preload="metadata"
-        src={src}
-        onMouseDown={(ev) => ev.stopPropagation()}
-        className="h-8 w-full shrink-0"
-      />
+      {payload.sourceMissing && (
+        <div
+          data-testid="canvas-audio-missing-badge"
+          className="shrink-0 rounded bg-[var(--ov-log-error-bg)] px-1.5 py-0.5 text-[10px] text-[var(--ov-danger)]"
+        >
+          {t('notes.docref_missing')}
+        </div>
+      )}
+
+      {decodeError ? (
+        <div
+          data-testid="canvas-audio-unsupported"
+          className="flex shrink-0 flex-col items-center justify-center gap-1.5 rounded bg-[var(--ov-chrome)] p-2 text-center text-[11px] text-[var(--ov-muted)]"
+        >
+          <span className="wrap-anywhere">{t('notes.audio_unsupported')}</span>
+          {payload.localUri && onOpenWithDefaultApp && (
+            <button
+              type="button"
+              onMouseDown={(ev) => ev.stopPropagation()}
+              onClick={() => onOpenWithDefaultApp(payload.localUri!)}
+              className="rounded bg-[var(--ov-fg)] px-2 py-0.5 text-[10px] font-medium text-[var(--ov-bg)]"
+            >
+              {t('notes.open_default_app')}
+            </button>
+          )}
+        </div>
+      ) : (
+        <audio
+          ref={audioRef}
+          data-testid="canvas-audio-element"
+          controls
+          preload="metadata"
+          src={src}
+          onMouseDown={(ev) => ev.stopPropagation()}
+          onError={() => setDecodeError(true)}
+          className="h-8 w-full shrink-0"
+        />
+      )}
 
       <div className="flex min-w-0 shrink-0 items-center gap-1">
         <input
           type="text"
+          aria-label={t('notes.media_timestamp_placeholder')}
           data-testid="canvas-audio-timestamp-input"
           value={noteDraft}
           placeholder={t('notes.media_timestamp_placeholder')}

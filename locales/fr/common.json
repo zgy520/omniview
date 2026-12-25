@@ -1924,7 +1924,21 @@
     "auto_save": "Enregistrement auto",
     "auto_save_hint": "Enregistre 1,5 s après modification (pause en cas de conflit)",
     "more_actions": "Plus d'actions d'édition",
-    "unsupported_encoding": "L’édition directe des fichiers {encoding} n’est pas encore prise en charge. Convertissez l’encodage ou restez en lecture seule."
+    "unsupported_encoding": "L’édition directe des fichiers {encoding} n’est pas encore prise en charge. Convertissez l’encodage ou restez en lecture seule.",
+    "conflict_reload_disk": "Recharger la version disque",
+    "diag_ini_section": "En-tête de section vide ou non fermé",
+    "diag_ini_kv": "Format clé = valeur attendu",
+    "diag_ini_quote": "Guillemet non fermé",
+    "diag_toml_table": "En-tête de table vide ou non fermé",
+    "diag_toml_kv": "Format clé = valeur attendu",
+    "diag_toml_quote": "Chaîne non fermée",
+    "diag_toml_multiline": "Chaîne multiligne non fermée",
+    "diag_toml_bracket": "Crochet non apparié ou non fermé",
+    "diag_toml_brace": "Accolade non appariée ou non fermée",
+    "diag_yaml_tab_indent": "Les tabulations ne sont pas autorisées pour l'indentation YAML",
+    "diag_yaml_quote": "Guillemet non fermé dans la valeur YAML",
+    "diag_yaml_seq_space": "Espace attendu après '-'",
+    "diag_yaml_flow_balance": "Crochets ou accolades en ligne déséquilibrés"
   },
   "notes": {
     "open_canvas": "Canevas de notes",
@@ -2031,6 +2045,8 @@
     "search_prev": "Occurrence précédente",
     "search_next": "Occurrence suivante",
     "search_no_match": "Aucun résultat",
-    "export_notebook": "Exporter le carnet"
+    "export_notebook": "Exporter le carnet",
+    "drop_folder_unsupported": "Les dossiers ne peuvent pas être déposés directement sur le canevas.",
+    "audio_unsupported": "Ce fichier audio ne peut pas être lu ici (introuvable ou codec non pris en charge)."
   }
 }

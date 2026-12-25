@@ -75,7 +75,7 @@ import { ExplorerColumnsView } from './ExplorerColumnsView';
 import { ExplorerFilterBar } from './ExplorerFilterBar';
 import { GRID_CARD_WIDTH } from './ExplorerGridView';
 import { ExplorerViewport, type InlineRenameState } from './ExplorerViewport';
-import { FileUndoStack } from './fileUndoStack';
+import { getExplorerUndoStack } from './fileUndoStack';
 import { validateClientEntryName } from './fileOps';
 import { ExplorerWindowCache, EXPLORER_WINDOW_CHUNK } from './windowCache';
 import { columnWidthStyle, ExplorerListHeader } from './ExplorerListHeader';
@@ -297,7 +297,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const [composing, setComposing] = useState(false);
   const recursiveRef = useRef(false);
   const refreshCoalescerRef = useRef(new RefreshCoalescer());
-  const fileUndoRef = useRef(new FileUndoStack());
+  const fileUndoRef = useRef(getExplorerUndoStack(viewId));
+  fileUndoRef.current = getExplorerUndoStack(viewId);
   const [inlineRename, setInlineRename] = useState<InlineRenameState | null>(null);
   const inlineRenameRef = useRef<InlineRenameState | null>(null);
   inlineRenameRef.current = inlineRename;
@@ -2195,12 +2196,30 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     try {
       if (entry.kind === 'rename') {
         const res = await explorerClient.rename(entry.currentUri, entry.previousName);
+        if (res.uri) {
+          const prevName = entry.currentUri.split(/[?#]/)[0]?.split('/').pop();
+          let decodedPrev = entry.previousName;
+          if (prevName) {
+            try {
+              decodedPrev = decodeURIComponent(prevName);
+            } catch {
+              decodedPrev = prevName;
+            }
+          }
+          fileUndoRef.current.pushRedo({
+            kind: 'rename',
+            currentUri: res.uri,
+            previousName: decodedPrev,
+            label: `${res.name} → ${decodedPrev}`,
+          });
+        }
         focusKeyRef.current = res.name;
         applySelection(selectSingle(emptySelection, res.name), new Map());
         await refreshPreservingScene();
         setFileOpNotice(t('explorer.undo_done', { name: entry.previousName }));
       } else if (entry.kind === 'move') {
         let hadFailure = false;
+        const redoMoves: Array<{ currentUri: string; originalParentUri: string; name: string }> = [];
         for (const m of entry.moves) {
           const res = await explorerClient.transferEntries({
             uris: [m.currentUri],
@@ -2211,7 +2230,96 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           });
           if (res.failed.length > 0 || res.status === 'cancelled') {
             hadFailure = true;
+          } else if (res.completed[0]?.dest_uri) {
+            const nextParent = parentDirectoryUri(m.currentUri);
+            if (nextParent) {
+              redoMoves.push({
+                currentUri: res.completed[0].dest_uri,
+                originalParentUri: nextParent,
+                name: res.completed[0].name,
+              });
+            }
           }
+        }
+        if (redoMoves.length > 0) {
+          fileUndoRef.current.pushRedo({
+            kind: 'move',
+            destDirUri: entry.destDirUri,
+            moves: redoMoves,
+            label: entry.label,
+          });
+        }
+        await refreshPreservingScene();
+        setFileOpNotice(
+          hadFailure
+            ? t('explorer.undo_failed')
+            : t('explorer.undo_done', { name: entry.label }),
+        );
+      }
+      focusSurface();
+    } catch {
+      setFileOpNotice(t('explorer.undo_failed'));
+    }
+  }, [applySelection, focusSurface, refreshPreservingScene, t]);
+
+  const redoLastFileOp = useCallback(async () => {
+    const entry = fileUndoRef.current.popRedo();
+    if (!entry) return;
+    try {
+      if (entry.kind === 'rename') {
+        const res = await explorerClient.rename(entry.currentUri, entry.previousName);
+        if (res.uri) {
+          const prevName = entry.currentUri.split(/[?#]/)[0]?.split('/').pop();
+          let decodedPrev = entry.previousName;
+          if (prevName) {
+            try {
+              decodedPrev = decodeURIComponent(prevName);
+            } catch {
+              decodedPrev = prevName;
+            }
+          }
+          fileUndoRef.current.push({
+            kind: 'rename',
+            currentUri: res.uri,
+            previousName: decodedPrev,
+            label: `${decodedPrev} → ${res.name}`,
+          });
+        }
+        focusKeyRef.current = res.name;
+        applySelection(selectSingle(emptySelection, res.name), new Map());
+        await refreshPreservingScene();
+        setFileOpNotice(t('explorer.undo_done', { name: entry.previousName }));
+      } else if (entry.kind === 'move') {
+        let hadFailure = false;
+        const undoMoves: Array<{ currentUri: string; originalParentUri: string; name: string }> = [];
+        for (const m of entry.moves) {
+          const res = await explorerClient.transferEntries({
+            uris: [m.currentUri],
+            destDirUri: m.originalParentUri,
+            mode: 'move',
+            policy: 'auto_rename',
+            requestId: nextEngineRequestId(),
+          });
+          if (res.failed.length > 0 || res.status === 'cancelled') {
+            hadFailure = true;
+          } else if (res.completed[0]?.dest_uri) {
+            const nextParent = parentDirectoryUri(m.currentUri);
+            if (nextParent) {
+              undoMoves.push({
+                currentUri: res.completed[0].dest_uri,
+                originalParentUri: nextParent,
+                name: res.completed[0].name,
+              });
+            }
+          }
+        }
+        if (undoMoves.length > 0) {
+          fileUndoRef.current.push({
+            kind: 'move',
+            destDirUri: entry.destDirUri,
+            moves: undoMoves,
+            label: entry.label,
+          });
         }
         await refreshPreservingScene();
         setFileOpNotice(
@@ -3071,9 +3179,16 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           return true;
         }
       }
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && !ctx.isEditable && !e.isComposing && !searchingRef.current && e.key.toLowerCase() === 'z' && (onSurface || target === document.body) && canWriteRef.current && fileOpDialogRef.current === null && inlineRenameRef.current === null) {
-        void undoLastFileOp();
-        return true;
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !ctx.isEditable && !e.isComposing && !searchingRef.current && (onSurface || target === document.body) && canWriteRef.current && fileOpDialogRef.current === null && inlineRenameRef.current === null) {
+        const k = e.key.toLowerCase();
+        if (k === 'z' && !e.shiftKey) {
+          void undoLastFileOp();
+          return true;
+        }
+        if ((k === 'y' && !e.shiftKey) || (k === 'z' && e.shiftKey)) {
+          void redoLastFileOp();
+          return true;
+        }
       }
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && !ctx.isEditable && !e.isComposing && e.key.toLowerCase() === 'n' && canWriteRef.current && fileOpDialogRef.current === null) {
         setFileOpError(null);
@@ -3239,7 +3354,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     return () => {
       unregister();
     };
-  }, [viewId, uri, moveFocus, stepFocus, openItem, itemAt, schedulePreview, selectAllInView, viewportHeight, rowHeight, jumpTo, clearFilter, refresh, goBack, goForward, selectColumnItem, togglePreviewHidden, copyOrCutSelected, pasteInto, openRenameForItem, undoLastFileOp, openPermanentDeleteConfirm, triggerTrashDelete, viewMode]);
+  }, [viewId, uri, moveFocus, stepFocus, openItem, itemAt, schedulePreview, selectAllInView, viewportHeight, rowHeight, jumpTo, clearFilter, refresh, goBack, goForward, selectColumnItem, togglePreviewHidden, copyOrCutSelected, pasteInto, openRenameForItem, undoLastFileOp, redoLastFileOp, openPermanentDeleteConfirm, triggerTrashDelete, viewMode]);
 
   useEffect(
     () =>

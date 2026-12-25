@@ -8,6 +8,7 @@ import type {
   NotesProbeFileResult,
 } from '../../generated/core';
 import { notesClient } from '../../services/notesClient';
+import { publishNotesPageChanged } from '../../services/notesBridge';
 import { systemClient } from '../../services/systemClient';
 import { editorClient } from '../../services/editorClient';
 import { subscribeResourceMutated } from '../../services/resourceMutationBus';
@@ -41,7 +42,13 @@ import { VideoBlock } from './blocks/VideoBlock';
 import { CanvasHistoryStack } from './canvasHistory';
 import { SpatialGridIndex } from './spatialIndex';
 import { useModalFocusTrap } from '../../utils/focusTrap';
-import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
+import {
+  DISMISS_PRIORITY,
+  registerDismissible,
+  registerDocumentKeyHandler,
+} from '../../utils/shortcut';
+import { contributeViewerCommands } from '../../utils/commandRegistry';
+import { registerViewportFitController } from '../../utils/viewportFitRegistry';
 import { useAppStore } from '../../store/appStore';
 import {
   IconAlignLeft,
@@ -106,6 +113,7 @@ interface DragState {
   curWorldX?: number;
   curWorldY?: number;
   snapshotTaken?: boolean;
+  additive?: boolean;
 }
 
 type PortSide = 'top' | 'right' | 'bottom' | 'left';
@@ -249,7 +257,7 @@ function buildEdgePath(
  */
 export function CanvasViewportStage({
   viewId,
-  docId: _docId,
+  docId,
   pageSnapshot,
   pageTitle,
   flushRef,
@@ -294,7 +302,11 @@ export function CanvasViewportStage({
   const [marquee, setMarquee] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   const [guides, setGuides] = useState<SnapGuide[]>([]);
   const [edgePreview, setEdgePreview] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
-  const [lightbox, setLightbox] = useState<{ url: string; caption: string } | null>(null);
+  const [lightbox, setLightbox] = useState<{
+    url: string;
+    caption: string;
+    rotation?: number;
+  } | null>(null);
   const lightboxRef = useRef<HTMLDivElement | null>(null);
   const lightboxCloseBtnRef = useRef<HTMLButtonElement | null>(null);
   useModalFocusTrap(Boolean(lightbox), lightboxRef, lightboxCloseBtnRef);
@@ -343,13 +355,17 @@ export function CanvasViewportStage({
       return false;
     });
   }, [searchOpen, connectMode, editingBlockId, selectedBlockIds, selectedEdgeId]);
-  const [pendingLargeMedia, setPendingLargeMedia] = useState<NotesProbeFileResult | null>(null);
+  const [pendingLargeMediaQueue, setPendingLargeMediaQueue] = useState<
+    Array<{ probe: NotesProbeFileResult; pos?: { wx: number; wy: number } }>
+  >([]);
+  const pendingLargeMedia = pendingLargeMediaQueue[0] ?? null;
   const [, setHistoryVersion] = useState(0);
 
   const dragRef = useRef<DragState | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const dirtyRef = useRef(false);
   const editSnapshotBlockRef = useRef<string | null>(null);
+  const coalesceSnapshotRef = useRef<{ blockId: string; key: string; at: number } | null>(null);
   const edgeLabelSnapshotIdRef = useRef<string | null>(null);
   const handleStageMouseMoveRef = useRef<(e: { clientX: number; clientY: number }) => void>(() => {});
   const handleStageMouseUpRef = useRef<(e: { clientX: number; clientY: number }) => void>(() => {});
@@ -445,12 +461,13 @@ export function CanvasViewportStage({
       dirtyRef.current = false;
       setSaveState('saved');
       notifyDirtyGuardChanged();
+      publishNotesPageChanged(pageId, viewId);
       return true;
     } catch {
       setSaveState('error');
       return false;
     }
-  }, [pageId]);
+  }, [pageId, viewId]);
 
   const scheduleSave = useCallback(() => {
     dirtyRef.current = true;
@@ -537,7 +554,7 @@ export function CanvasViewportStage({
   );
 
   const updateBlockPayload = useCallback(
-    (blockId: string, nextJson: string) => {
+    (blockId: string, nextJson: string, coalesceKey?: string) => {
       const current = blocksRef.current.find((item) => item.id === blockId);
       if (!current || current.payload_json === nextJson) return;
       if (editingBlockId === blockId) {
@@ -547,7 +564,20 @@ export function CanvasViewportStage({
           pushHistory();
           editSnapshotBlockRef.current = blockId;
         }
+      } else if (coalesceKey) {
+        const now = Date.now();
+        const prev = coalesceSnapshotRef.current;
+        if (
+          !prev ||
+          prev.blockId !== blockId ||
+          prev.key !== coalesceKey ||
+          now - prev.at > 800
+        ) {
+          pushHistory();
+        }
+        coalesceSnapshotRef.current = { blockId, key: coalesceKey, at: now };
       } else {
+        coalesceSnapshotRef.current = null;
         pushHistory();
       }
       setBlocks((prev) =>
@@ -607,7 +637,11 @@ export function CanvasViewportStage({
   );
 
   const ingestFileUriWithMode = useCallback(
-    async (probe: NotesProbeFileResult, mode: 'managed' | 'linked') => {
+    async (
+      probe: NotesProbeFileResult,
+      mode: 'managed' | 'linked',
+      pos?: { wx: number; wy: number },
+    ) => {
       const kind = classifyMediaKind(probe.mime, probe.title);
       try {
         const res = await notesClient.ingestFileUri({
@@ -626,7 +660,7 @@ export function CanvasViewportStage({
               rotation: 0,
               originalUri: probe.uri,
             },
-            { w: 300, h: 240, sourceUri: probe.uri },
+            { wx: pos?.wx, wy: pos?.wy, w: 300, h: 240, sourceUri: probe.uri },
           );
         } else if (kind === 'audio') {
           insertBlock(
@@ -640,7 +674,7 @@ export function CanvasViewportStage({
               sizeBytes: probe.size_bytes,
               timestamps: [],
             },
-            { w: 300, h: 180, sourceUri: probe.uri },
+            { wx: pos?.wx, wy: pos?.wy, w: 300, h: 180, sourceUri: probe.uri },
           );
         } else if (kind === 'video') {
           insertBlock(
@@ -654,7 +688,7 @@ export function CanvasViewportStage({
               sizeBytes: probe.size_bytes,
               timestamps: [],
             },
-            { w: 340, h: 260, sourceUri: probe.uri },
+            { wx: pos?.wx, wy: pos?.wy, w: 340, h: 260, sourceUri: probe.uri },
           );
         }
       } catch {
@@ -668,7 +702,12 @@ export function CanvasViewportStage({
     const uris = await systemClient.pickFileUris();
     if (uris.length === 0) return;
     setNoticeError(null);
+    const largeQueue: Array<{ probe: NotesProbeFileResult; pos?: { wx: number; wy: number } }> = [];
     for (const uri of uris) {
+      if (uri.split(/[?#]/)[0]?.endsWith('/')) {
+        setNoticeError(t('notes.drop_folder_unsupported'));
+        continue;
+      }
       try {
         const probe = await notesClient.probeFileUri(uri);
         const kind = classifyMediaKind(probe.mime, probe.title);
@@ -688,13 +727,16 @@ export function CanvasViewportStage({
           continue;
         }
         if ((kind === 'audio' || kind === 'video') && probe.size_bytes > LARGE_MEDIA_THRESHOLD_BYTES) {
-          setPendingLargeMedia(probe);
-          return;
+          largeQueue.push({ probe });
+          continue;
         }
         await ingestFileUriWithMode(probe, 'managed');
       } catch {
         setNoticeError(t('notes.save_failed'));
       }
+    }
+    if (largeQueue.length > 0) {
+      setPendingLargeMediaQueue((prev) => [...prev, ...largeQueue]);
     }
   }, [ingestFileUriWithMode, insertBlock, t]);
 
@@ -1112,6 +1154,7 @@ export function CanvasViewportStage({
       startClientX: e.clientX,
       startClientY: e.clientY,
       startViewport: viewportRef.current,
+      additive: e.shiftKey,
     };
   };
 
@@ -1227,7 +1270,11 @@ export function CanvasViewportStage({
           w: Math.abs(end.wx - start.wx),
           h: Math.abs(end.wy - start.wy),
         });
-        setSelectedBlockIds(new Set(hits));
+        if (drag.additive) {
+          setSelectedBlockIds((prev) => new Set([...prev, ...hits]));
+        } else {
+          setSelectedBlockIds(new Set(hits));
+        }
       }
       setMarquee(null);
       return;
@@ -1496,13 +1543,27 @@ export function CanvasViewportStage({
       if (evt.kind === 'deleted') {
         setBlocks((prev) =>
           prev.map((b) => {
-            if (b.block_type !== 'file' && b.block_type !== 'doc_ref') return b;
+            if (
+              b.block_type !== 'file' &&
+              b.block_type !== 'doc_ref' &&
+              b.block_type !== 'video' &&
+              b.block_type !== 'audio'
+            ) {
+              return b;
+            }
             const matchesSource =
               b.source_uri && uriMatchesMutation(b.source_uri, evt.uri, evt.is_dir);
             let matchesPayload = false;
             try {
               const obj = JSON.parse(b.payload_json) as Record<string, unknown>;
-              const uriVal = typeof obj.uri === 'string' ? obj.uri : typeof obj.sourceUri === 'string' ? obj.sourceUri : null;
+              const uriVal =
+                typeof obj.uri === 'string'
+                  ? obj.uri
+                  : typeof obj.sourceUri === 'string'
+                    ? obj.sourceUri
+                    : typeof obj.localUri === 'string'
+                      ? obj.localUri
+                      : null;
               if (uriVal && uriMatchesMutation(uriVal, evt.uri, evt.is_dir)) {
                 matchesPayload = true;
               }
@@ -1544,8 +1605,14 @@ export function CanvasViewportStage({
     if (explorerUris.length > 0) {
       e.preventDefault();
       void (async () => {
+        const largeQueue: Array<{ probe: NotesProbeFileResult; pos?: { wx: number; wy: number } }> = [];
         for (let i = 0; i < explorerUris.length; i += 1) {
           const uri = explorerUris[i]!;
+          const pos = { wx: wx + i * 24, wy: wy + i * 24 };
+          if (uri.split(/[?#]/)[0]?.endsWith('/')) {
+            setNoticeError(t('notes.drop_folder_unsupported'));
+            continue;
+          }
           try {
             const probe = await notesClient.probeFileUri(uri);
             const kind = classifyMediaKind(probe.mime, probe.title);
@@ -1555,20 +1622,23 @@ export function CanvasViewportStage({
               insertBlock(
                 'file',
                 { title: probe.title, ext, sizeBytes: probe.size_bytes, uri: probe.uri },
-                { wx: wx + i * 24, wy: wy + i * 24, w: 260, h: 120, sourceUri: probe.uri },
+                { wx: pos.wx, wy: pos.wy, w: 260, h: 120, sourceUri: probe.uri },
               );
             } else if (
               (kind === 'audio' || kind === 'video') &&
               probe.size_bytes > LARGE_MEDIA_THRESHOLD_BYTES
             ) {
-              setPendingLargeMedia(probe);
-              return;
+              largeQueue.push({ probe, pos });
+              continue;
             } else {
-              await ingestFileUriWithMode(probe, 'managed');
+              await ingestFileUriWithMode(probe, 'managed', pos);
             }
           } catch {
             setNoticeError(t('notes.save_failed'));
           }
+        }
+        if (largeQueue.length > 0) {
+          setPendingLargeMediaQueue((prev) => [...prev, ...largeQueue]);
         }
       })();
       return;
@@ -1596,6 +1666,32 @@ export function CanvasViewportStage({
     }
   };
 
+  const duplicateSelection = useCallback(() => {
+    if (selectedBlockIds.size === 0) return;
+    pushHistory();
+    const maxZ = blocksRef.current.reduce((m, b) => Math.max(m, b.z_index), 0);
+    const dupes: CanvasBlockDto[] = [];
+    let zOffset = 1;
+    for (const id of selectedBlockIds) {
+      const orig = blocksRef.current.find((b) => b.id === id);
+      if (!orig) continue;
+      dupes.push({
+        ...orig,
+        id: makeId('blk'),
+        x: orig.x + 24,
+        y: orig.y + 24,
+        z_index: maxZ + zOffset++,
+        updated_at: Date.now(),
+      });
+    }
+    if (dupes.length > 0) {
+      setBlocks((prev) => [...prev, ...dupes]);
+      setSelectedBlockIds(new Set(dupes.map((d) => d.id)));
+      setSelectedEdgeId(null);
+      scheduleSave();
+    }
+  }, [pushHistory, scheduleSave, selectedBlockIds]);
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.nativeEvent.isComposing) return;
     const target = e.target as HTMLElement | null;
@@ -1609,7 +1705,7 @@ export function CanvasViewportStage({
         setLightbox(null);
       } else if (pendingLargeMedia) {
         e.preventDefault();
-        setPendingLargeMedia(null);
+        setPendingLargeMediaQueue((prev) => prev.slice(1));
       } else if (connectMode) {
         e.preventDefault();
         setConnectMode(false);
@@ -1665,28 +1761,7 @@ export function CanvasViewportStage({
         setSelectedEdgeId(null);
       } else if (k === 'd' && !inEditable && selectedBlockIds.size > 0) {
         e.preventDefault();
-        pushHistory();
-        const maxZ = blocksRef.current.reduce((m, b) => Math.max(m, b.z_index), 0);
-        const dupes: CanvasBlockDto[] = [];
-        let zOffset = 1;
-        for (const id of selectedBlockIds) {
-          const orig = blocksRef.current.find((b) => b.id === id);
-          if (!orig) continue;
-          dupes.push({
-            ...orig,
-            id: makeId('blk'),
-            x: orig.x + 24,
-            y: orig.y + 24,
-            z_index: maxZ + zOffset++,
-            updated_at: Date.now(),
-          });
-        }
-        if (dupes.length > 0) {
-          setBlocks((prev) => [...prev, ...dupes]);
-          setSelectedBlockIds(new Set(dupes.map((d) => d.id)));
-          setSelectedEdgeId(null);
-          scheduleSave();
-        }
+        duplicateSelection();
       }
       return;
     }
@@ -1829,6 +1904,160 @@ export function CanvasViewportStage({
       setNoticeError(t('notes.export_failed'));
     }
   }, [flushSave, pageId, t]);
+
+  // Register unified shell controllers so View menu Zoom, File menu Save,
+  // Command Palette, and shortcuts (e.g. Ctrl+F from sidebar) work natively.
+  useEffect(() => {
+    if (docId === undefined) return;
+    const openFind = () => {
+      setSearchOpen(true);
+      window.requestAnimationFrame(() => {
+        searchInputRef.current?.focus({ preventScroll: true });
+        searchInputRef.current?.select();
+      });
+    };
+    const unregFit = registerViewportFitController(docId, {
+      fitPage: fitView,
+      zoomIn: () => zoomAt(viewportRef.current.zoom * 1.2),
+      zoomOut: () => zoomAt(viewportRef.current.zoom / 1.2),
+      resetZoom: () => zoomAt(1),
+      getZoomLabel: () => `${Math.round(viewportRef.current.zoom * 100)}%`,
+      toggleFind: openFind,
+    });
+    const unregKey = registerDocumentKeyHandler(docId, (e, ctx) => {
+      if (e.defaultPrevented || e.isComposing) return false;
+      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+        const k = e.key.toLowerCase();
+        if (k === 'f') {
+          e.preventDefault();
+          openFind();
+          return true;
+        }
+        if (k === 's') {
+          e.preventDefault();
+          void flushSave();
+          return true;
+        }
+        if (!ctx.isEditable) {
+          if (k === 'z') {
+            e.preventDefault();
+            if (e.shiftKey) handleRedo();
+            else handleUndo();
+            return true;
+          }
+          if (k === 'y') {
+            e.preventDefault();
+            handleRedo();
+            return true;
+          }
+          if (k === '0') {
+            e.preventDefault();
+            zoomAt(1);
+            return true;
+          }
+          if (k === '=' || k === '+') {
+            e.preventDefault();
+            zoomAt(viewportRef.current.zoom * 1.2);
+            return true;
+          }
+          if (k === '-') {
+            e.preventDefault();
+            zoomAt(viewportRef.current.zoom / 1.2);
+            return true;
+          }
+          if (k === 'a') {
+            e.preventDefault();
+            setSelectedBlockIds(new Set(blocksRef.current.map((b) => b.id)));
+            setSelectedEdgeId(null);
+            return true;
+          }
+          if (k === 'd' && selectedBlockIds.size > 0) {
+            e.preventDefault();
+            duplicateSelection();
+            return true;
+          }
+        }
+      }
+      if ((e.key === 'Delete' || e.key === 'Backspace') && !ctx.isEditable) {
+        if (selectedBlockIds.size > 0 || selectedEdgeId) {
+          e.preventDefault();
+          deleteSelection();
+          return true;
+        }
+      }
+      return false;
+    });
+    const unregCmd = contributeViewerCommands(docId, () => [
+      {
+        id: 'editor.save',
+        label: t('editor.save'),
+        shortcut: 'Ctrl+S',
+        group: t('shortcuts.group_canvas'),
+        run: () => void flushSave(),
+      },
+      {
+        id: 'canvas.add_text',
+        label: t('notes.new_text_block'),
+        group: t('shortcuts.group_canvas'),
+        run: () => {
+          const { wx, wy } = centerWorldCoords();
+          createTextBlockAt(wx - 120, wy - 60);
+        },
+      },
+      {
+        id: 'canvas.find',
+        label: t('notes.search_canvas'),
+        shortcut: 'Ctrl+F',
+        group: t('shortcuts.group_canvas'),
+        run: openFind,
+      },
+      {
+        id: 'canvas.fit_view',
+        label: t('notes.fit_view'),
+        group: t('shortcuts.group_canvas'),
+        run: fitView,
+      },
+      {
+        id: 'canvas.toggle_grid',
+        label: t('notes.toggle_grid'),
+        group: t('shortcuts.group_canvas'),
+        run: () => setShowGrid((g) => !g),
+      },
+      {
+        id: 'canvas.export_ovnote',
+        label: t('notes.export_ovnote'),
+        group: t('shortcuts.group_canvas'),
+        run: () => void handleExportOvnote(),
+      },
+      {
+        id: 'canvas.export_markdown',
+        label: t('notes.export_markdown'),
+        group: t('shortcuts.group_canvas'),
+        run: () => void handleExportMarkdownDir(),
+      },
+    ]);
+    return () => {
+      unregFit();
+      unregKey();
+      unregCmd();
+    };
+  }, [
+    centerWorldCoords,
+    createTextBlockAt,
+    deleteSelection,
+    docId,
+    duplicateSelection,
+    fitView,
+    flushSave,
+    handleExportMarkdownDir,
+    handleExportOvnote,
+    handleRedo,
+    handleUndo,
+    selectedBlockIds.size,
+    selectedEdgeId,
+    t,
+    zoomAt,
+  ]);
 
   const activeError =
     noticeError ??
@@ -2362,7 +2591,7 @@ export function CanvasViewportStage({
                   height: block.h,
                   zIndex: block.z_index,
                 }}
-                className={`group pointer-events-auto flex flex-col overflow-hidden rounded-md border bg-[var(--ov-surface)] shadow-sm ${
+                className={`group pointer-events-auto flex flex-col rounded-md border bg-[var(--ov-surface)] shadow-sm ${
                   selected
                     ? 'border-[var(--ov-log-info)] ring-1 ring-[var(--ov-log-info)]'
                     : isSearchMatch
@@ -2370,6 +2599,7 @@ export function CanvasViewportStage({
                       : 'border-[var(--ov-border)]'
                 }`}
               >
+                <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-md">
                 {block.block_type === 'text' ? (
                   <RichTextBlock
                     payloadJson={block.payload_json}
@@ -2383,8 +2613,12 @@ export function CanvasViewportStage({
                     pageId={pageId}
                     payloadJson={block.payload_json}
                     selected={selected}
-                    onChangePayload={(next) => updateBlockPayload(block.id, next)}
-                    onOpenLightbox={(url, caption) => setLightbox({ url, caption })}
+                    onChangePayload={(next, coalesceKey) =>
+                      updateBlockPayload(block.id, next, coalesceKey)
+                    }
+                    onOpenLightbox={(url, caption, rotation) =>
+                      setLightbox({ url, caption, rotation })
+                    }
                   />
                 ) : block.block_type === 'link' ? (
                   <LinkBlock
@@ -2398,6 +2632,7 @@ export function CanvasViewportStage({
                     pageId={pageId}
                     payloadJson={block.payload_json}
                     onChangePayload={(next) => updateBlockPayload(block.id, next)}
+                    onOpenWithDefaultApp={onOpenWithDefaultApp}
                   />
                 ) : block.block_type === 'video' ? (
                   <VideoBlock
@@ -2435,6 +2670,7 @@ export function CanvasViewportStage({
                     </div>
                   </div>
                 )}
+                </div>
 
                 {PORT_SIDES.map((side) => {
                   const posClass =
@@ -2528,13 +2764,13 @@ export function CanvasViewportStage({
 
       {pendingLargeMedia && (
         <MediaImportModeDialog
-          title={pendingLargeMedia.title}
-          sizeBytes={pendingLargeMedia.size_bytes}
+          title={pendingLargeMedia.probe.title}
+          sizeBytes={pendingLargeMedia.probe.size_bytes}
           onChoose={(choice) => {
             const item = pendingLargeMedia;
-            setPendingLargeMedia(null);
+            setPendingLargeMediaQueue((prev) => prev.slice(1));
             if (choice === 'managed' || choice === 'linked') {
-              void ingestFileUriWithMode(item, choice);
+              void ingestFileUriWithMode(item.probe, choice, item.pos);
             }
           }}
         />
@@ -2575,6 +2811,9 @@ export function CanvasViewportStage({
             src={lightbox.url}
             alt={lightbox.caption || t('notes.image_open_full')}
             onClick={(ev) => ev.stopPropagation()}
+            style={
+              lightbox.rotation ? { transform: `rotate(${lightbox.rotation}deg)` } : undefined
+            }
             className="max-h-[80vh] max-w-[90vw] rounded object-contain shadow-xl"
           />
           {lightbox.caption && (

@@ -38,6 +38,7 @@ export interface AudioBlockPayload {
   localUri?: string | null;
   sizeBytes?: number;
   timestamps?: MediaTimestampNote[];
+  sourceMissing?: boolean;
 }
 
 export interface VideoBlockPayload {
@@ -48,6 +49,7 @@ export interface VideoBlockPayload {
   localUri?: string | null;
   sizeBytes?: number;
   timestamps?: MediaTimestampNote[];
+  sourceMissing?: boolean;
 }
 
 export interface FileCardPayload {
@@ -144,6 +146,7 @@ export function parseAudioPayload(raw: string): AudioBlockPayload | null {
     localUri: typeof obj.localUri === 'string' ? obj.localUri : null,
     sizeBytes: typeof obj.sizeBytes === 'number' ? obj.sizeBytes : undefined,
     timestamps: normalizeTimestamps(obj.timestamps),
+    sourceMissing: Boolean(obj.sourceMissing),
   };
 }
 
@@ -158,6 +161,7 @@ export function parseVideoPayload(raw: string): VideoBlockPayload | null {
     localUri: typeof obj.localUri === 'string' ? obj.localUri : null,
     sizeBytes: typeof obj.sizeBytes === 'number' ? obj.sizeBytes : undefined,
     timestamps: normalizeTimestamps(obj.timestamps),
+    sourceMissing: Boolean(obj.sourceMissing),
   };
 }
 

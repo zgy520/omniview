@@ -75,10 +75,11 @@ export function DocRefBlock({
         {onJumpToRef && (
           <button
             type="button"
+            disabled={Boolean(payload.sourceMissing)}
             data-testid="canvas-docref-jump-btn"
             onMouseDown={(ev) => ev.stopPropagation()}
             onClick={() => onJumpToRef(payload.sourceUri, anchorJson ?? null)}
-            className="ov-btn-ghost h-5 px-1.5 text-[10px]"
+            className="ov-btn-ghost h-5 px-1.5 text-[10px] disabled:opacity-40"
           >
             {t('notes.docref_jump')}
           </button>
@@ -86,10 +87,11 @@ export function DocRefBlock({
         {onLocateInExplorer && (
           <button
             type="button"
+            disabled={Boolean(payload.sourceMissing)}
             data-testid="canvas-docref-locate-btn"
             onMouseDown={(ev) => ev.stopPropagation()}
             onClick={() => onLocateInExplorer(payload.sourceUri)}
-            className="ov-btn-ghost h-5 px-1.5 text-[10px]"
+            className="ov-btn-ghost h-5 px-1.5 text-[10px] disabled:opacity-40"
           >
             {t('notes.docref_locate')}
           </button>
@@ -97,10 +99,11 @@ export function DocRefBlock({
         {canEdit && (
           <button
             type="button"
+            disabled={Boolean(payload.sourceMissing)}
             data-testid="canvas-docref-edit-btn"
             onMouseDown={(ev) => ev.stopPropagation()}
             onClick={() => onEditUri?.(payload.sourceUri, payload.lineHint ?? undefined)}
-            className="ov-btn-ghost h-5 px-1.5 text-[10px]"
+            className="ov-btn-ghost h-5 px-1.5 text-[10px] disabled:opacity-40"
           >
             {t('notes.docref_edit')}
           </button>

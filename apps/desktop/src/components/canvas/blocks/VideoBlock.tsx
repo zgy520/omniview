@@ -129,6 +129,15 @@ export function VideoBlock({
         </span>
       </div>
 
+      {payload.sourceMissing && (
+        <div
+          data-testid="canvas-video-missing-badge"
+          className="shrink-0 rounded bg-[var(--ov-log-error-bg)] px-1.5 py-0.5 text-[10px] text-[var(--ov-danger)]"
+        >
+          {t('notes.docref_missing')}
+        </div>
+      )}
+
       {decodeError ? (
         <div
           data-testid="canvas-video-unsupported"
@@ -230,6 +239,7 @@ export function VideoBlock({
       <div className="flex min-w-0 shrink-0 items-center gap-1">
         <input
           type="text"
+          aria-label={t('notes.media_timestamp_placeholder')}
           value={noteDraft}
           placeholder={t('notes.media_timestamp_placeholder')}
           onMouseDown={(ev) => ev.stopPropagation()}

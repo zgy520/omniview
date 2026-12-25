@@ -40,6 +40,11 @@ import { ExplorerView } from '../components/explorer/ExplorerView';
 import { ExplorerViewport } from '../components/explorer/ExplorerViewport';
 import { SplitPaneChooser } from '../components/explorer/SplitPaneChooser';
 import { ExplorerWindowCache } from '../components/explorer/windowCache';
+import { LightweightTextEditor } from '../components/editor/LightweightTextEditor';
+import { NotesCanvasWorkspace } from '../components/canvas/NotesCanvasWorkspace';
+import { editorClient } from '../services/editorClient';
+import { notesClient } from '../services/notesClient';
+import { clearAllEditorSessionCaches } from '../services/editorSessionCache';
 import { addToCollection, clearCollection } from '../components/explorer/collection';
 import { explorerClient } from '../services/explorerClient';
 import { systemClient } from '../services/systemClient';
@@ -2879,6 +2884,144 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     );
     expect(screen.getByTestId('explorer-split-target-primary')).toHaveTextContent(LONG_FILE);
     assertNoLayoutViolations();
+    document.documentElement.dir = 'ltr';
+  });
+
+  it.each([['de', 'ltr'], ['fr', 'rtl']])('P2-F lightweight editor keeps diagnostics and markdown preview inside (%s, %s)', async (locale, dir) => {
+    document.documentElement.dir = dir;
+    clearAllEditorSessionCaches();
+    vi.spyOn(editorClient, 'validateConfig').mockResolvedValue({
+      valid: false,
+      diagnostics: [
+        { line: 1, column: 1, severity: 'error', code: 'toml_table', message: LONG_VALUE },
+      ],
+    });
+    vi.spyOn(editorClient, 'renderMarkdownPreview').mockResolvedValue({
+      html: `<h1 data-source-line="1">${LONG_ID}</h1><p data-source-line="3">${LONG_WORDS}</p>`,
+      block_count: 2,
+    });
+    const { unmount } = await renderWithI18n(
+      <div className="flex h-[600px] w-[900px] min-w-0 flex-col overflow-hidden">
+        <LightweightTextEditor
+          viewId={`lg-ed-${locale}`}
+          draftId={`lg-draft-${locale}`}
+          initialUri={`file:///D:/samples/${LONG_FILE}.md`}
+          initialTitle={`${LONG_FILE}.md`}
+          initialContent={`# ${LONG_ID}\n\n${LONG_WORDS}\n`}
+          initialEncoding="utf8"
+          initialLineEnding="lf"
+        />
+      </div>,
+      locale,
+    );
+    await screen.findByTestId('lightweight-text-editor');
+    fireEvent.click(screen.getByTestId('editor-md-preview-toggle'));
+    await screen.findByTestId('editor-md-preview');
+    assertNoLayoutViolations();
+    unmount();
+    clearAllEditorSessionCaches();
+    document.documentElement.dir = 'ltr';
+  });
+
+  it.each([['de', 'ltr'], ['fr', 'rtl']])('P2-F notes canvas keeps long tree titles, cards and search bar inside (%s, %s)', async (locale, dir) => {
+    document.documentElement.dir = dir;
+    const longPage = {
+      id: 'pg-lg-1',
+      section_id: 'sec-lg-1',
+      title: LONG_FILE,
+      sort_order: 0,
+      updated_at: 1,
+    };
+    const tree = {
+      notebooks: [{ id: 'nb-lg-1', title: LONG_ID, sort_order: 0, updated_at: 1 }],
+      sections: [{ id: 'sec-lg-1', notebook_id: 'nb-lg-1', title: LONG_KEY, sort_order: 0, updated_at: 1 }],
+      pages: [longPage],
+    };
+    const snapshot = {
+      page: longPage,
+      viewport: { x: 0, y: 0, zoom: 1 },
+      blocks: [
+        {
+          id: 'b-ref',
+          page_id: longPage.id,
+          block_type: 'doc_ref',
+          x: 24,
+          y: 24,
+          w: 280,
+          h: 160,
+          z_index: 1,
+          payload_json: JSON.stringify({
+            title: LONG_FILE,
+            sourceUri: LONG_URI,
+            viewerKind: 'text',
+            excerpt: LONG_VALUE,
+            lineHint: 42,
+            sourceMissing: true,
+          }),
+          source_uri: LONG_URI,
+          anchor_json: null,
+          fallback_text: null,
+          schema_version: 1,
+          updated_at: 1,
+        },
+        {
+          id: 'b-file',
+          page_id: longPage.id,
+          block_type: 'file',
+          x: 328,
+          y: 24,
+          w: 260,
+          h: 140,
+          z_index: 2,
+          payload_json: JSON.stringify({
+            title: LONG_FILE,
+            ext: 'jsonl',
+            sizeBytes: 9_876_543,
+            uri: LONG_URI,
+          }),
+          source_uri: LONG_URI,
+          anchor_json: null,
+          fallback_text: null,
+          schema_version: 1,
+          updated_at: 1,
+        },
+        {
+          id: 'b-link',
+          page_id: longPage.id,
+          block_type: 'link',
+          x: 24,
+          y: 210,
+          w: 280,
+          h: 140,
+          z_index: 3,
+          payload_json: JSON.stringify({
+            url: `https://example.com/${LONG_ID}`,
+            title: LONG_KEY,
+            note: LONG_WORDS,
+          }),
+          source_uri: null,
+          anchor_json: null,
+          fallback_text: null,
+          schema_version: 1,
+          updated_at: 1,
+        },
+      ],
+      edges: [],
+    };
+    vi.spyOn(notesClient, 'listTree').mockResolvedValue(tree);
+    vi.spyOn(notesClient, 'loadPage').mockResolvedValue(snapshot);
+    vi.spyOn(notesClient, 'savePagePatch').mockResolvedValue();
+    const { unmount } = await renderWithI18n(
+      <div className="flex h-[600px] w-[960px] min-w-0 flex-col overflow-hidden">
+        <NotesCanvasWorkspace viewId={`lg-canvas-${locale}`} initialPageId={longPage.id} />
+      </div>,
+      locale,
+    );
+    await screen.findByTestId('notes-canvas-stage');
+    fireEvent.click(screen.getByTestId('canvas-search-btn'));
+    await screen.findByTestId('canvas-search-bar');
+    assertNoLayoutViolations();
+    unmount();
     document.documentElement.dir = 'ltr';
   });
 });

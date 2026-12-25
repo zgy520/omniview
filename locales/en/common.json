@@ -1924,7 +1924,21 @@
     "auto_save": "Auto-save",
     "auto_save_hint": "Save disk files 1.5s after edits (pauses on conflicts)",
     "more_actions": "More editor actions",
-    "unsupported_encoding": "Direct editing of {encoding} files is not supported yet. Convert the file encoding or stay in read-only mode."
+    "unsupported_encoding": "Direct editing of {encoding} files is not supported yet. Convert the file encoding or stay in read-only mode.",
+    "conflict_reload_disk": "Reload Disk Version",
+    "diag_ini_section": "Unclosed or empty section header",
+    "diag_ini_kv": "Expected key = value",
+    "diag_ini_quote": "Unclosed quote",
+    "diag_toml_table": "Unclosed or empty table header",
+    "diag_toml_kv": "Expected key = value",
+    "diag_toml_quote": "Unclosed string literal",
+    "diag_toml_multiline": "Unclosed multiline string",
+    "diag_toml_bracket": "Unmatched or unclosed bracket",
+    "diag_toml_brace": "Unmatched or unclosed brace",
+    "diag_yaml_tab_indent": "Tabs are not allowed for YAML indentation",
+    "diag_yaml_quote": "Unclosed quote in YAML value",
+    "diag_yaml_seq_space": "Expected space after '-'",
+    "diag_yaml_flow_balance": "Unbalanced inline flow brackets or braces"
   },
   "notes": {
     "open_canvas": "Notes Canvas",
@@ -2031,6 +2045,8 @@
     "search_prev": "Previous match",
     "search_next": "Next match",
     "search_no_match": "No matches",
-    "export_notebook": "Export notebook"
+    "export_notebook": "Export notebook",
+    "drop_folder_unsupported": "Folders cannot be dropped directly onto the canvas.",
+    "audio_unsupported": "This audio file cannot be played here. It may be missing or use an unsupported codec."
   }
 }

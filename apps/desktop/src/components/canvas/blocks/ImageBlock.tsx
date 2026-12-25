@@ -7,8 +7,8 @@ export interface ImageBlockProps {
   pageId: string;
   payloadJson: string;
   selected: boolean;
-  onChangePayload: (nextJson: string) => void;
-  onOpenLightbox: (url: string, caption: string) => void;
+  onChangePayload: (nextJson: string, coalesceKey?: string) => void;
+  onOpenLightbox: (url: string, caption: string, rotation?: number) => void;
 }
 
 export function ImageBlock({
@@ -43,7 +43,7 @@ export function ImageBlock({
       <div
         onDoubleClick={(ev) => {
           ev.stopPropagation();
-          onOpenLightbox(src, payload.caption ?? '');
+          onOpenLightbox(src, payload.caption ?? '', rotation);
         }}
         className="relative flex min-h-0 min-w-0 flex-1 items-center justify-center overflow-hidden bg-[var(--ov-img-stage-bg)]"
       >
@@ -75,7 +75,7 @@ export function ImageBlock({
               data-testid="canvas-image-open-btn"
               aria-label={t('notes.image_open_full')}
               title={t('notes.image_open_full')}
-              onClick={() => onOpenLightbox(src, payload.caption ?? '')}
+              onClick={() => onOpenLightbox(src, payload.caption ?? '', rotation)}
               className="ov-btn-ghost inline-flex h-6 w-6 items-center justify-center px-0!"
             >
               <IconMaximize size={14} />
@@ -85,12 +85,16 @@ export function ImageBlock({
       </div>
       <input
         type="text"
+        aria-label={t('notes.image_caption_placeholder')}
         data-testid="canvas-image-caption-input"
         value={payload.caption ?? ''}
         placeholder={t('notes.image_caption_placeholder')}
         onMouseDown={(ev) => ev.stopPropagation()}
         onChange={(ev) =>
-          onChangePayload(JSON.stringify({ ...payload, caption: ev.target.value }))
+          onChangePayload(
+            JSON.stringify({ ...payload, caption: ev.target.value }),
+            'caption',
+          )
         }
         className="w-full shrink-0 border-t border-[var(--ov-border-subtle)] bg-[var(--ov-chrome)]/60 px-2 py-1 text-[11px] text-[var(--ov-fg)] outline-none placeholder:text-[var(--ov-muted)]"
       />

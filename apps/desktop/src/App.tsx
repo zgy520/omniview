@@ -82,6 +82,7 @@ import { isLightweightEditableExt } from './components/explorer/fileOps';
 import { editorClient } from './services/editorClient';
 import {
   initEditorSessionCache,
+  rebindEditorSessionDoc,
   removeEditorSessionCache,
   updateEditorSessionCache,
 } from './services/editorSessionCache';
@@ -790,7 +791,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         viewer_kind: 'canvas_page',
         capabilities: {
           read: true,
-          search: false,
+          search: true,
           outline: false,
           text_extract: false,
           edit: true,
@@ -1249,7 +1250,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
               file_id: pageId ? `note:${pageId}` : `note:workspace:${canvasDocId}`,
               uri: noteUri,
               viewer_kind: 'canvas_page',
-              capabilities: { read: true, search: false, outline: false, text_extract: false, edit: true, export: false },
+              capabilities: { read: true, search: true, outline: false, text_extract: false, edit: true, export: false },
               metadata: { title: t('notes.open_canvas'), mime_or_ext: 'ovnote', size_bytes: 0 },
               fast_fingerprint: '',
               canonical_key: null,
@@ -3061,7 +3062,9 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         }
         if (ctx.mod && !e.altKey && !e.isComposing && e.key.toLowerCase() === 'n') {
           if (!e.shiftKey && ctx.isEditable) {
-            return false;
+            const el = e.target as HTMLElement | null;
+            const inEditor = Boolean(el?.closest?.('[data-testid="lightweight-text-editor"]'));
+            if (!inEditor) return false;
           }
           if (e.shiftKey && target?.kind === 'directory') {
             // Let Explorer handle Ctrl+Shift+N as New Folder (OS muscle memory).
@@ -3988,6 +3991,35 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
             ? (saved, line) => void handleExitEditMode(tabItem.doc_id, saved, line)
             : undefined
         }
+        onReloadedSession={(fresh) => {
+          const oldDraftId = editSession.draft_id;
+          removeEditorSessionCache(oldDraftId);
+          void editorClient.closeDraft(oldDraftId).catch(() => {});
+          const curViewId =
+            useAppStore.getState().viewBindings[tabItem.doc_id]?.viewId ??
+            `doc-${tabItem.doc_id}`;
+          initEditorSessionCache({
+            viewId: curViewId,
+            docId: tabItem.doc_id,
+            draftId: fresh.draft_id,
+            uri: fresh.uri,
+            title: fresh.title,
+            content: fresh.content,
+            encoding: fresh.encoding,
+            lineEnding: fresh.line_ending,
+            dirty: false,
+            missing: false,
+            savedAny: false,
+            wordWrap: false,
+            fontSize: 13,
+            mdPreviewOpen: false,
+            autoSave: false,
+          });
+          setEditingSessions((prev) => ({
+            ...prev,
+            [tabItem.doc_id]: { ...fresh, initialDirty: false },
+          }));
+        }}
         onSavedUri={(nextUri, nextTitle, sizeBytes) => {
           updateEditorSessionCache(editSession.draft_id, {
             uri: nextUri,
@@ -4004,17 +4036,64 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
               [tabItem.doc_id]: { ...cur, uri: nextUri, title: nextTitle, size_bytes: sizeBytes },
             };
           });
+          const dotIdx = nextTitle.lastIndexOf('.');
+          const nextExt = dotIdx > 0 ? nextTitle.slice(dotIdx + 1).toLowerCase() : 'txt';
           useAppStore.setState((st) => ({
             tabs: st.tabs.map((tb) =>
               tb.doc_id === tabItem.doc_id
                 ? {
                     ...tb,
                     uri: nextUri,
-                    metadata: { ...tb.metadata, title: nextTitle, size_bytes: sizeBytes },
+                    metadata: {
+                      ...tb.metadata,
+                      title: nextTitle,
+                      mime_or_ext: nextExt,
+                      size_bytes: sizeBytes,
+                    },
                   }
                 : tb,
             ),
           }));
+          // Promote a saved Ctrl+N draft (negative doc_id) into a real engine document
+          // so Markdown relative images, File menu disk actions, and session restore work seamlessly.
+          if (tabItem.doc_id < 0 && nextUri.startsWith('file:')) {
+            const oldDocId = tabItem.doc_id;
+            const draftId = editSession.draft_id;
+            void engineClient
+              .docOpen(nextUri)
+              .then((opened) => {
+                if (!useAppStore.getState().tabs.some((tb) => tb.doc_id === oldDocId)) {
+                  void engineClient.docClose(opened.doc_id).catch(() => {});
+                  return;
+                }
+                const curEdit = editingSessionsRef.current[oldDocId];
+                if (!curEdit || curEdit.draft_id !== draftId) {
+                  void engineClient.docClose(opened.doc_id).catch(() => {});
+                  return;
+                }
+                const promoted = replaceTab(oldDocId, opened, { allowDuplicate: true });
+                if (!promoted) {
+                  void engineClient.docClose(opened.doc_id).catch(() => {});
+                  return;
+                }
+                const nextViewId =
+                  useAppStore.getState().viewBindings[opened.doc_id]?.viewId ??
+                  `doc-${opened.doc_id}`;
+                rebindEditorSessionDoc(draftId, opened.doc_id, nextViewId);
+                setEditingSessions((prev) => {
+                  const next = { ...prev };
+                  delete next[oldDocId];
+                  next[opened.doc_id] = {
+                    ...curEdit,
+                    uri: opened.uri,
+                    title: opened.metadata.title,
+                    size_bytes: opened.metadata.size_bytes ?? sizeBytes,
+                  };
+                  return next;
+                });
+              })
+              .catch(() => {});
+          }
         }}
       />
     );
@@ -4067,6 +4146,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         <LazyNotesCanvas
           key={viewId}
           viewId={viewId}
+          docId={tab.doc_id}
           initialPageId={initialPageId}
           onOpenUri={viewerCallbacks.onOpenUri}
           onOpenWithDefaultApp={viewerCallbacks.onOpenWithDefaultApp}

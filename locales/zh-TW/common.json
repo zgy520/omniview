@@ -1924,7 +1924,21 @@
     "auto_save": "自動儲存",
     "auto_save_hint": "編輯磁碟檔案時 1.5 秒後自動儲存（遇外部衝突自動暫停）",
     "more_actions": "更多編輯操作",
-    "unsupported_encoding": "暫不支援以 {encoding} 編碼直接編輯，請先轉換編碼或保持唯讀檢視"
+    "unsupported_encoding": "暫不支援以 {encoding} 編碼直接編輯，請先轉換編碼或保持唯讀檢視",
+    "conflict_reload_disk": "載入磁碟版本",
+    "diag_ini_section": "未閉合或為空的區段標題",
+    "diag_ini_kv": "應為 key = value 格式",
+    "diag_ini_quote": "未閉合的引號",
+    "diag_toml_table": "未閉合或為空的表頭",
+    "diag_toml_kv": "應為 key = value 格式",
+    "diag_toml_quote": "未閉合的字串常值",
+    "diag_toml_multiline": "未閉合的多行字串",
+    "diag_toml_bracket": "不匹配或未閉合的方括號",
+    "diag_toml_brace": "不匹配或未閉合的花括號",
+    "diag_yaml_tab_indent": "YAML 縮排不允許使用定位字元",
+    "diag_yaml_quote": "YAML 值中存在未閉合的引號",
+    "diag_yaml_seq_space": "'-' 後應有空格",
+    "diag_yaml_flow_balance": "行內流式方括號或花括號不匹配"
   },
   "notes": {
     "open_canvas": "自由畫布",
@@ -2031,6 +2045,8 @@
     "search_prev": "上一個符合項目",
     "search_next": "下一個符合項目",
     "search_no_match": "無符合項目",
-    "export_notebook": "匯出筆記本"
+    "export_notebook": "匯出筆記本",
+    "drop_folder_unsupported": "暫不支援將資料夾直接拖入畫布。",
+    "audio_unsupported": "無法在此播放該音訊，檔案可能已遺失或編碼不支援。"
   }
 }

@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { IconCheckSquare } from '../../Icons';
 import { parseTextPayload, type TextBlockPayload, type TextCardBg } from '../blockSchemas';
@@ -92,11 +92,87 @@ export function RichTextBlock({
 }: RichTextBlockProps) {
   const { t } = useTranslation('common');
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const localHistoryRef = useRef<{
+    past: Array<{ text: string; start: number; end: number }>;
+    future: Array<{ text: string; start: number; end: number }>;
+    lastPushAt: number;
+  }>({ past: [], future: [], lastPushAt: 0 });
   const payload = parseTextPayload(payloadJson);
   const bgClass = BG_CLASSES[payload.bg ?? 'default'];
 
+  useEffect(() => {
+    if (!editing) {
+      localHistoryRef.current = { past: [], future: [], lastPushAt: 0 };
+    }
+  }, [editing]);
+
+  const recordLocalSnapshot = (force = false) => {
+    const now = Date.now();
+    const hist = localHistoryRef.current;
+    if (!force && hist.past.length > 0 && now - hist.lastPushAt < 400) {
+      return;
+    }
+    const el = textareaRef.current;
+    hist.past.push({
+      text: payload.text,
+      start: el?.selectionStart ?? payload.text.length,
+      end: el?.selectionEnd ?? payload.text.length,
+    });
+    if (hist.past.length > 100) hist.past.shift();
+    hist.future = [];
+    hist.lastPushAt = now;
+  };
+
+  const applyTextUpdate = (nextText: string, forceSnapshot = false) => {
+    if (nextText === payload.text) return;
+    recordLocalSnapshot(forceSnapshot);
+    onChangePayload(JSON.stringify({ ...payload, text: nextText }));
+  };
+
   const update = (patch: Partial<TextBlockPayload>) => {
+    if (patch.text !== undefined) {
+      applyTextUpdate(patch.text, false);
+      return;
+    }
     onChangePayload(JSON.stringify({ ...payload, ...patch }));
+  };
+
+  const runLocalUndo = () => {
+    const hist = localHistoryRef.current;
+    const prev = hist.past.pop();
+    if (!prev) return;
+    const el = textareaRef.current;
+    hist.future.push({
+      text: payload.text,
+      start: el?.selectionStart ?? payload.text.length,
+      end: el?.selectionEnd ?? payload.text.length,
+    });
+    onChangePayload(JSON.stringify({ ...payload, text: prev.text }));
+    window.requestAnimationFrame(() => {
+      if (textareaRef.current) {
+        textareaRef.current.focus();
+        textareaRef.current.setSelectionRange(prev.start, prev.end);
+      }
+    });
+  };
+
+  const runLocalRedo = () => {
+    const hist = localHistoryRef.current;
+    const next = hist.future.pop();
+    if (!next) return;
+    const el = textareaRef.current;
+    hist.past.push({
+      text: payload.text,
+      start: el?.selectionStart ?? payload.text.length,
+      end: el?.selectionEnd ?? payload.text.length,
+    });
+    onChangePayload(JSON.stringify({ ...payload, text: next.text }));
+    window.requestAnimationFrame(() => {
+      if (textareaRef.current) {
+        textareaRef.current.focus();
+        textareaRef.current.setSelectionRange(next.start, next.end);
+      }
+    });
   };
 
   const wrapSelection = (before: string, after = '') => {
@@ -109,7 +185,7 @@ export function RichTextBlock({
     if (after && selected.startsWith(before) && selected.endsWith(after) && selected.length >= before.length + after.length) {
       const unwrapped = selected.slice(before.length, selected.length - after.length);
       const next = payload.text.slice(0, start) + unwrapped + payload.text.slice(end);
-      update({ text: next });
+      applyTextUpdate(next, true);
       window.requestAnimationFrame(() => {
         el.focus();
         el.setSelectionRange(start, start + unwrapped.length);
@@ -126,7 +202,7 @@ export function RichTextBlock({
         payload.text.slice(0, start - before.length) +
         selected +
         payload.text.slice(end + after.length);
-      update({ text: next });
+      applyTextUpdate(next, true);
       window.requestAnimationFrame(() => {
         el.focus();
         el.setSelectionRange(start - before.length, end - before.length);
@@ -139,7 +215,7 @@ export function RichTextBlock({
       selected +
       after +
       payload.text.slice(end);
-    update({ text: next });
+    applyTextUpdate(next, true);
     window.requestAnimationFrame(() => {
       el.focus();
       if (after && selected.length > 0) {
@@ -163,7 +239,7 @@ export function RichTextBlock({
     const nextLine = line.startsWith(prefix) ? line.slice(prefix.length) : `${prefix}${line}`;
     const delta = nextLine.length - line.length;
     const next = payload.text.slice(0, lineStart) + nextLine + payload.text.slice(lineEnd);
-    update({ text: next });
+    applyTextUpdate(next, true);
     window.requestAnimationFrame(() => {
       el.focus();
       const pos = Math.max(lineStart, start + delta);
@@ -273,11 +349,12 @@ export function RichTextBlock({
         <textarea
           ref={textareaRef}
           autoFocus
+          aria-label={t('notes.text_placeholder')}
           data-testid="canvas-block-textarea"
           value={payload.text}
           placeholder={t('notes.text_placeholder')}
           onMouseDown={(ev) => ev.stopPropagation()}
-          onChange={(ev) => update({ text: ev.target.value })}
+          onChange={(ev) => applyTextUpdate(ev.target.value, false)}
           onBlur={onExitEdit}
           onKeyDown={(ev) => {
             if (ev.nativeEvent.isComposing) return;
@@ -286,12 +363,39 @@ export function RichTextBlock({
               onExitEdit();
               return;
             }
+            if ((ev.ctrlKey || ev.metaKey) && !ev.altKey) {
+              const k = ev.key.toLowerCase();
+              if (k === 'z') {
+                ev.preventDefault();
+                ev.stopPropagation();
+                if (ev.shiftKey) runLocalRedo();
+                else runLocalUndo();
+                return;
+              }
+              if (k === 'y') {
+                ev.preventDefault();
+                ev.stopPropagation();
+                runLocalRedo();
+                return;
+              }
+            }
             if (ev.key === 'Enter' && !ev.shiftKey) {
               const el = textareaRef.current;
               if (el) {
                 const pos = el.selectionStart ?? 0;
                 const lineStart = payload.text.lastIndexOf('\n', Math.max(0, pos - 1)) + 1;
                 const curLine = payload.text.slice(lineStart, pos);
+                const emptyListMatch = /^(\s*(?:[-*]\s+\[[ xX]\]|[-*]|\d+\.)\s*)$/.exec(curLine);
+                if (emptyListMatch) {
+                  ev.preventDefault();
+                  const next = `${payload.text.slice(0, lineStart)}${payload.text.slice(el.selectionEnd ?? pos)}`;
+                  applyTextUpdate(next, true);
+                  window.requestAnimationFrame(() => {
+                    el.focus();
+                    el.setSelectionRange(lineStart, lineStart);
+                  });
+                  return;
+                }
                 const listMatch = /^(\s*(?:[-*]\s+\[[ xX]\]\s+|[-*]\s+|\d+\.\s+))/.exec(curLine);
                 if (listMatch) {
                   ev.preventDefault();
@@ -299,7 +403,7 @@ export function RichTextBlock({
                   const numMatch = /^(\s*)(\d+)\.\s+$/.exec(prefix);
                   const nextPrefix = numMatch ? `${numMatch[1]}${Number(numMatch[2]) + 1}. ` : prefix;
                   const next = `${payload.text.slice(0, pos)}\n${nextPrefix}${payload.text.slice(el.selectionEnd ?? pos)}`;
-                  update({ text: next });
+                  applyTextUpdate(next, true);
                   window.requestAnimationFrame(() => {
                     el.focus();
                     const caret = pos + 1 + nextPrefix.length;

@@ -61,20 +61,22 @@ export function FileCardBlock({
       <div className="flex shrink-0 flex-wrap items-center gap-1">
         <button
           type="button"
+          disabled={Boolean(payload.sourceMissing)}
           data-testid="canvas-file-open-btn"
           onMouseDown={(ev) => ev.stopPropagation()}
           onClick={() => onOpenUri?.(payload.uri)}
-          className="ov-btn-ghost h-6 px-2 text-[11px]"
+          className="ov-btn-ghost h-6 px-2 text-[11px] disabled:opacity-40"
         >
           {t('notes.file_open')}
         </button>
         {canEdit && (
           <button
             type="button"
+            disabled={Boolean(payload.sourceMissing)}
             data-testid="canvas-file-edit-btn"
             onMouseDown={(ev) => ev.stopPropagation()}
             onClick={() => onEditUri?.(payload.uri)}
-            className="ov-btn-ghost h-6 px-2 text-[11px]"
+            className="ov-btn-ghost h-6 px-2 text-[11px] disabled:opacity-40"
           >
             {t('notes.docref_edit')}
           </button>
@@ -82,10 +84,11 @@ export function FileCardBlock({
         {onLocateInExplorer && (
           <button
             type="button"
+            disabled={Boolean(payload.sourceMissing)}
             data-testid="canvas-file-locate-btn"
             onMouseDown={(ev) => ev.stopPropagation()}
             onClick={() => onLocateInExplorer(payload.uri)}
-            className="ov-btn-ghost h-6 px-2 text-[11px]"
+            className="ov-btn-ghost h-6 px-2 text-[11px] disabled:opacity-40"
           >
             {t('notes.docref_locate')}
           </button>
@@ -93,9 +96,10 @@ export function FileCardBlock({
         {onOpenWithDefaultApp && (
           <button
             type="button"
+            disabled={Boolean(payload.sourceMissing)}
             onMouseDown={(ev) => ev.stopPropagation()}
             onClick={() => onOpenWithDefaultApp(payload.uri)}
-            className="ov-btn-ghost h-6 px-2 text-[11px]"
+            className="ov-btn-ghost h-6 px-2 text-[11px] disabled:opacity-40"
           >
             {t('notes.open_default_app')}
           </button>

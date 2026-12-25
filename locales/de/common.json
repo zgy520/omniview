@@ -1924,7 +1924,21 @@
     "auto_save": "Automatisch speichern",
     "auto_save_hint": "Dateien 1,5 s nach Bearbeitung speichern (pausiert bei Konflikten)",
     "more_actions": "Weitere Editor-Aktionen",
-    "unsupported_encoding": "Direktes Bearbeiten von {encoding}-Dateien wird noch nicht unterstützt. Konvertieren Sie die Kodierung oder bleiben Sie im Schreibschutz."
+    "unsupported_encoding": "Direktes Bearbeiten von {encoding}-Dateien wird noch nicht unterstützt. Konvertieren Sie die Kodierung oder bleiben Sie im Schreibschutz.",
+    "conflict_reload_disk": "Dateiversion neu laden",
+    "diag_ini_section": "Nicht geschlossener oder leerer Abschnittsname",
+    "diag_ini_kv": "Format key = value erwartet",
+    "diag_ini_quote": "Nicht geschlossenes Anführungszeichen",
+    "diag_toml_table": "Nicht geschlossener oder leerer Tabellenkopf",
+    "diag_toml_kv": "Format key = value erwartet",
+    "diag_toml_quote": "Nicht geschlossene Zeichenkette",
+    "diag_toml_multiline": "Nicht geschlossene mehrzeilige Zeichenkette",
+    "diag_toml_bracket": "Unpaarige oder nicht geschlossene eckige Klammer",
+    "diag_toml_brace": "Unpaarige oder nicht geschlossene geschweifte Klammer",
+    "diag_yaml_tab_indent": "Tabulatoren sind für YAML-Einrückung nicht erlaubt",
+    "diag_yaml_quote": "Nicht geschlossenes Anführungszeichen im YAML-Wert",
+    "diag_yaml_seq_space": "Leerzeichen nach '-' erwartet",
+    "diag_yaml_flow_balance": "Unpaarige Inline-Klammern"
   },
   "notes": {
     "open_canvas": "Notiz-Canvas",
@@ -2031,6 +2045,8 @@
     "search_prev": "Vorheriger Treffer",
     "search_next": "Nächster Treffer",
     "search_no_match": "Keine Treffer",
-    "export_notebook": "Notizbuch exportieren"
+    "export_notebook": "Notizbuch exportieren",
+    "drop_folder_unsupported": "Ordner können nicht direkt auf die Leinwand gezogen werden.",
+    "audio_unsupported": "Diese Audiodatei kann hier nicht wiedergegeben werden (fehlt oder nicht unterstützter Codec)."
   }
 }

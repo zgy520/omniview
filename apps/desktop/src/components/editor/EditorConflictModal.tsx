@@ -11,6 +11,7 @@ interface EditorConflictModalProps {
   truncated: boolean;
   busy: boolean;
   onCancel: () => void;
+  onReloadFromDisk?: () => void;
   onSaveAs: () => void;
   onForceOverwrite: () => void;
 }
@@ -21,6 +22,7 @@ export function EditorConflictModal({
   truncated,
   busy,
   onCancel,
+  onReloadFromDisk,
   onSaveAs,
   onForceOverwrite,
 }: EditorConflictModalProps) {
@@ -128,6 +130,17 @@ export function EditorConflictModal({
           >
             {t('editor.dirty_cancel')}
           </button>
+          {onReloadFromDisk && (
+            <button
+              type="button"
+              disabled={busy}
+              data-testid="editor-conflict-reload-disk"
+              onClick={onReloadFromDisk}
+              className="ov-btn-ghost min-w-0 px-3 py-1.5"
+            >
+              {t('editor.conflict_reload_disk')}
+            </button>
+          )}
           <button
             type="button"
             disabled={busy}

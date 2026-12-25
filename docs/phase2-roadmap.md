@@ -254,3 +254,30 @@ flowchart TB
    - [OpenTabsBar.tsx](../apps/desktop/src/components/OpenTabsBar.tsx) 接入 `useModalFocusTrap` 与 `aria-modal="true"`，输入框升级 `role="combobox"` + `aria-autocomplete="list"` + `aria-controls` + `aria-activedescendant`，列表与条目补齐 `role="listbox"` / `role="option"` + `aria-selected`。
 6. **旧弹窗/菜单 `×`/`✕`/`✓` 全量图标替换与 `Icons.tsx` 描边归一化**：
    - [Icons.tsx](../apps/desktop/src/components/Icons.tsx) 将 27 处标准 16×16 UI 图标描边统一归一化至 `strokeWidth="1.4"`，为 `IconClose`/`IconCheck` 增加 `data-icon` 属性；全仓 38 个 TSX 组件将操作性关闭/勾选字符替换为 `<IconClose />` / `<IconCheck />`（保留尺寸/倍率 `×` 如 `1600 × 1200`、`1×`、`×2` 与纯字符串命令菜单项）。
+
+---
+
+## 10. 2026-12-26 深度 UX 与三支柱协同审查整改（Package E–F）
+
+基于 O'Reilly / Digital 知识库 MCP、外部标杆软件对照与 12 项无头 Chromium + 真实 Rust 桥探针，在 `feat/phase2-lightweight-edit` 分支连续完成 **Package E（commit `67dc0f0`）** 与 **Package F**；全程**零新增 Rust crate、零新增 npm 依赖、零 SQLite schema 迁移（维持 V007）**。
+
+### Package E — 数据安全与三支柱闭环修复（commit `67dc0f0`）
+
+- **P0-1 · 单栏切标签保活轻量编辑器**：新增零 `@codemirror/*` 静态依赖的 [editorSessionCache.ts](../apps/desktop/src/services/editorSessionCache.ts)，跨标签卸载完整保留缓冲区、脏守卫、CodeMirror `EditorState`（含 Undo/Redo 与选区）及 `Compartment` 实例，并在后台持续监听 `ResourceMutated` 热重绑 URI/标题/缺失态；同步修复 `App.tsx` `onEditDocument` Windows `file:` 大小写匹配。
+- **P0-2 · 画布附件自愈引用计数**：[notes.rs](../crates/omniview-storage/src/notes.rs) 以事务内 `reconcile_attachment_refs`（基于 `instr(payload_json, ?1) > 0` 精确重算活跃块引用）取代增量猜测，彻底修复 `Ctrl+D` 复制图片/音视频块后删除原块导致存活副本 409/GC 误删；新增 `duplicate_attachment_block_then_delete_original_keeps_attachment_live` 等 3 条存储单测。
+- **P0-3 · 画布文字块转存文件防吞冲突**：`handleExportTextBlockToFile` 经系统保存框确认后显式 `forceOverwrite: true` 并校验 `saved.status === 'saved'`。
+- **P1-1 ~ P1-4 · 跨支柱定位与标题同步**：`NotesCanvasWorkspace` 切走标签时保留最近活动 `activeNotesPageId`（仅在页面被删除时清空）；`zoomAt`/`fitView` 改用 `scheduleViewportSave()` 消除干净画布缩放误报未保存；`LightweightTextEditor` 订阅 `viewerJumpBus` 支持编辑态行号回跳；前后端改名同步更新画布块 `title`/`ext` 并调用 `CanvasHistoryStack.mapBlocks` 防 Undo 复活死链接；后端新增 `NotesStoragePort::mark_uri_missing` 在删除时持久化 `sourceMissing`。
+- **附加修复**：编辑器自动保存跳过 `missing === true`；`anchor_json` 改为精确 UTF-8 字节偏移。
+
+### Package F — 深度 UX 打磨与全工作台贯通（本次提交）
+
+- **P1-5 / P1-6 / P1-8 · 画布统一壳层、连接桩与多页协同**：[CanvasViewportStage.tsx](../apps/desktop/src/components/canvas/CanvasViewportStage.tsx) 接入 `registerViewportFitController`、`contributeViewerCommands` 与 `registerDocumentKeyHandler`（`canvas_page` `capabilities.search = true`），侧栏聚焦按 `Ctrl+F`、`File > Save`、`View > Zoom` 与命令面板全贯通；`overflow-hidden` 下沉至内层内容容器彻底消除四向连接桩裁剪；`flushSave()` 广播 `publishNotesPageChanged(pageId, viewId)` 实现同页多开同步。
+- **P1-7 · 编辑器内 `Ctrl+N` 与草稿落盘升级**：允许在 CodeMirror 内直接 `Ctrl+N` 新建草稿；草稿保存为磁盘文件后自动经 `docOpen` + `replaceTab` + `rebindEditorSessionDoc` 无缝升级为正式 `doc_id > 0`（修复 Markdown 分屏预览相对图片、`File` 菜单磁盘操作与会话持久化）。
+- **P2 体验与工程卫生**：`RichTextBlock` 内置本地 Undo/Redo（解决加粗等格式化后 `Ctrl+Z` 失效）与空列表回车退出；Explorer `FileUndoStack` 按 `viewId` 跨标签保活并补齐 `Ctrl+Y`/`Ctrl+Shift+Z` Redo；多文件拖入画布改为队列化处理并保留落点 `(wx, wy)` 与拦截文件夹；Linked `audio`/`video` 删除标记 `sourceMissing`、`AudioBlock` 补齐 `onError` 降级、`DocRefBlock`/`FileCardBlock` 缺失态禁用操作按钮；灯箱保留旋转角度、题注 Undo 会话合并、`Shift+框选` 叠加选择；冲突弹窗新增「加载磁盘版本」；`INI`/`TOML`/`YAML` 诊断按 `d.code` 映射 7 语种本地化文案；补充输入框 `aria-label` 与德/法 RTL `layoutGuard`。
+
+### 实测验证结果
+
+- **Rust**：`cargo fmt --all -- --check` 通过；6 个核心 crate `cargo clippy --all-targets -- -D warnings` 零警告；`cargo test`（`omniview-core` 31/31、`omniview-editor-text` 10/10、`omniview-engine` 86/86、`omniview-notes` 8/8、`omniview-storage` 40/40、`omniview-vfs` 20/20、`phase2_e2e` 1/1）全部通过。
+- **契约与架构**：`pnpm ipc:check`（8 + 4 文件）通过；`python tests/scripts/check_architecture.py` 0 违规（7 语种一致）；Python `unittest` 34/34 通过。
+- **前端与构建**：`tsc --noEmit` 0 错误；`vite build` 3.00 s 通过（`index` **9.24 kB** / gzip 3.58 kB、`LightweightTextEditor` **33.93 kB** / gzip 10.12 kB、`NotesCanvasWorkspace` **103.65 kB** / gzip 27.00 kB、`vendor-codemirror` **371.02 kB** / gzip 120.49 kB、`TextViewer` **442.55 kB** / gzip 125.85 kB，首屏与只读零静态泄漏）；Vitest 全量 157 文件 **1,505/1,505** 验证通过（首轮全并发下 `explorerExperience.test.tsx` 1 项 20ms 时序敏感用例波动，单独复跑 63/63 通过；新增 `layoutGuard` 德/法 RTL 编辑器与画布用例全过）。
+- **真浏览器 + Rust 桥 E2E**：新增 `phase2-synergy-and-ux-regressions`（一次覆盖 P0-1/P0-2/P1-1~P1-8 与 P2 跨标签撤销/重做）**通过**（4,907 ms），前 4 项 `phase2-*` 用例同期 **4/4 通过**（待 Windows 真机复核项见 [manual-qa.md](manual-qa.md#phase2-package-ef)）。

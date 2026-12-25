@@ -52,6 +52,7 @@ export function LinkBlock({
         <input
           autoFocus
           type="url"
+          aria-label={t('notes.link_block')}
           data-testid="canvas-link-url-input"
           value={payload.url}
           placeholder="https://..."
@@ -59,19 +60,35 @@ export function LinkBlock({
             setUrlError(false);
             onChangePayload(JSON.stringify({ ...payload, url: ev.target.value }));
           }}
+          onKeyDown={(ev) => {
+            if (ev.nativeEvent.isComposing) return;
+            if (ev.key === 'Enter') {
+              ev.preventDefault();
+              onExitEdit();
+            }
+          }}
           className="w-full rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-2 py-1 text-xs text-[var(--ov-fg)] outline-none"
         />
         <input
           type="text"
+          aria-label={t('notes.link_title_placeholder')}
           data-testid="canvas-link-title-input"
           value={payload.title ?? ''}
           placeholder={t('notes.link_title_placeholder')}
           onChange={(ev) =>
             onChangePayload(JSON.stringify({ ...payload, title: ev.target.value }))
           }
+          onKeyDown={(ev) => {
+            if (ev.nativeEvent.isComposing) return;
+            if (ev.key === 'Enter') {
+              ev.preventDefault();
+              onExitEdit();
+            }
+          }}
           className="w-full rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-2 py-1 text-xs text-[var(--ov-fg)] outline-none"
         />
         <textarea
+          aria-label={t('notes.link_note_placeholder')}
           value={payload.note ?? ''}
           placeholder={t('notes.link_note_placeholder')}
           onChange={(ev) =>

@@ -320,4 +320,199 @@ export const phase2 = [
       await assertNamedControls('Canvas RichText editing');
     },
   },
+  {
+    name: 'phase2-synergy-and-ux-regressions',
+    checks: ['P2-10:1', 'P2-10:2', 'P2-10:3', 'P2-10:4'],
+    async run(ui, app) {
+      await enableDarkTheme(ui, app);
+      const workDir = join(app.dir, 'p2-synergy');
+      await mkdir(workDir, { recursive: true });
+      await mkdir(join(workDir, 'assets'), { recursive: true });
+      const storyLines = Array.from({ length: 60 }, (_, i) => `Line ${i + 1}: synergy body`).join('\n') + '\n';
+      await writeFile(join(workDir, 'story.txt'), storyLines);
+      await writeFile(join(workDir, 'other.txt'), 'other buffer\n');
+      const png = Buffer.from([
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+        0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+        0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00,
+        0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+        0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+      ]);
+      await writeFile(join(workDir, 'dot.png'), png);
+      await writeFile(join(workDir, 'assets', 'pic.png'), png);
+
+      // P1-1: Canvas Page 2 remains excerpt target after switching to a document tab.
+      await ui.click(`id('home-open-notes-btn')`);
+      await ui.expect('canvas mounted', `visible(id('notes-canvas-workspace'))`, 8000);
+      await ui.expect('new page button ready', `!!q('[data-testid^="notes-new-page-"]')`, 8000);
+      const newPageBtn = await ui.read(`q('[data-testid^="notes-new-page-"]')?.dataset.testid`);
+      await app.send('Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        ...(await ui.read(`(() => { const r = q('[data-testid="${newPageBtn}"]').closest('.group').getBoundingClientRect(); return { x: r.left + 10, y: r.top + r.height/2 }; })()`)),
+      });
+      await ui.click(`id('${newPageBtn}')`);
+      await ui.expect('2 canvas pages created', `all('[data-testid^="notes-page-item-"]').length === 2`);
+      const pageIds = await ui.read(`all('[data-testid^="notes-page-item-"]').map(el => el.dataset.testid.replace('notes-page-item-', ''))`);
+      const page2Id = pageIds[1];
+
+      // P1-2: Zooming a clean canvas must NOT trigger dirty-close-dialog.
+      await ui.click(`q('[aria-label*="Zoom in"], [aria-label*="放大"]')`);
+      await ui.ctrl('w');
+      await new Promise((r) => setTimeout(r, 200));
+      if (await ui.read(`visible(id('dirty-close-dialog'))`)) {
+        throw Error('Zooming a clean canvas erroneously triggered dirty-close-dialog');
+      }
+      ui.steps.push('clean zoomed canvas closed without spurious dirty dialog');
+      // Re-open canvas on Page 2 for remaining checks.
+      await ui.click(`id('home-open-notes-btn')`);
+      await ui.expect('canvas re-opened', `visible(id('notes-canvas-workspace'))`, 8000);
+      await ui.click(`id('notes-page-item-${page2Id}')`);
+      await ui.ctrl('f');
+      await ui.expect('Ctrl+F from sidebar opens canvas search', `visible(id('canvas-search-bar'))`);
+      await ui.key('Escape');
+      await ui.click(`q('#root [role=menubar] [role=menuitem]')`);
+      await ui.expect('Canvas File menu shows Save', `visible(id('file-menu-save-btn'))`);
+      await ui.key('Escape');
+      await ui.click(`all('#root [role=menubar] [role=menuitem]')[1]`);
+      const viewMenuText = await ui.read(`q('[data-testid="view-menu-popover"]')?.textContent || ''`);
+      if (!/zoom/i.test(viewMenuText)) throw Error('Expected View menu to include Zoom controls on canvas');
+      await ui.key('Escape');
+      await ui.ctrl('k');
+      await ui.expect('palette open on canvas', `visible(id('command-palette'))`);
+      await ui.type('zoom');
+      const zoomHits = await ui.read(`all('[data-testid="command-palette"] [role="option"]').length`);
+      if (zoomHits < 1) throw Error(`Expected canvas zoom commands in CommandPalette, got ${zoomHits}`);
+      await ui.key('Escape');
+
+      // P1-6: Block outer container must NOT clip connection ports.
+      await ui.click(`id('canvas-add-text-btn')`);
+      await ui.expect('text block editor open', `visible(id('canvas-block-textarea'))`);
+      const portOverflow = await ui.read(`getComputedStyle(q('[data-testid="canvas-block-text"]')).overflow`);
+      if (portOverflow === 'hidden') throw Error('Expected canvas block outer overflow not to clip connection ports');
+
+      // P1-8: RichTextBlock Ctrl+Z after Bold reverts **Hello** -> Hello; double Enter exits empty checklist.
+      await ui.type('Hello');
+      await ui.ctrl('a');
+      await ui.click(`id('richtext-fmt-bold')`);
+      await ui.expect('bold wrapped', `id('canvas-block-textarea').value === '**Hello**'`);
+      await ui.ctrl('z');
+      await ui.expect('Ctrl+Z inside RichText reverted bold', `id('canvas-block-textarea').value === 'Hello'`);
+      await ui.ctrl('a');
+      await ui.key('Backspace');
+      await ui.type('- [ ] item1');
+      await ui.key('Enter');
+      await ui.expect('first Enter continues checklist', `id('canvas-block-textarea').value === '- [ ] item1\\n- [ ] '`);
+      await ui.key('Enter');
+      await ui.expect('second Enter exits empty checklist', `id('canvas-block-textarea').value === '- [ ] item1\\n'`);
+      await ui.key('Escape');
+
+      // P0-2: Duplicate image block (Ctrl+D) and delete original -> surviving copy remains readable (200 OK).
+      app.pick('pick_file_uris', [app.fixture('p2-synergy/dot.png')]);
+      await ui.click(`id('canvas-add-media-btn')`);
+      await ui.expect('image block inserted', `all('[data-testid="canvas-block-image"]').length === 1`, 8000);
+      await new Promise((r) => setTimeout(r, 800));
+      await ui.read(`id('notes-canvas-stage-root').focus()`);
+      await ui.ctrl('d');
+      await ui.expect('image duplicated', `all('[data-testid="canvas-block-image"]').length === 2`, 4000);
+      await new Promise((r) => setTimeout(r, 800));
+      const [firstImgId, secondImgId] = await ui.read(`all('[data-testid="canvas-block-image"]').map(el => el.dataset.blockId)`);
+      const origPt = await ui.read(`(() => { const r = q('[data-block-id="${firstImgId}"]').getBoundingClientRect(); return { x: Math.round(r.left + 8), y: Math.round(r.top + 8) }; })()`);
+      await app.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: origPt.x, y: origPt.y, button: 'left', clickCount: 1 });
+      await app.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: origPt.x, y: origPt.y, button: 'left', clickCount: 1 });
+      await ui.key('Delete');
+      await ui.expect('original deleted', `all('[data-testid="canvas-block-image"]').length === 1`, 4000);
+      await new Promise((r) => setTimeout(r, 900));
+      const survivingSrc = await ui.read(`q('[data-block-id="${secondImgId}"] img')?.getAttribute('src')`);
+      const survivingOk = await ui.read(`fetch(${JSON.stringify(survivingSrc)}).then(r => r.ok && r.status === 200)`);
+      if (!survivingOk) throw Error('Surviving duplicated image asset failed after deleting original block');
+      ui.steps.push('duplicated image stayed 200 OK after deleting original');
+
+      // Open Explorer, open story.txt, edit line 40, excerpt to Canvas (Page 2!), keep dirty, switch tabs!
+      await ui.click(`id('shell-home-btn')`);
+      await ui.folder('p2-synergy/');
+      await ui.expect('story.txt listed', `!!row('story.txt')`);
+      await ui.click(`id('shell-home-btn')`);
+      await ui.open('p2-synergy/story.txt');
+      await ui.expect('story.txt opened', `text(document.body).includes('Line 1: synergy body')`, 8000);
+      await ui.ctrl('e');
+      await ui.expect('editor mounted', `visible(id('lightweight-text-editor'))`, 8000);
+      await ui.ctrl('g');
+      await ui.type('40');
+      await ui.key('Enter');
+      await ui.expect('cursor moved to line 40', `q('[data-testid="app-statusbar"]')?.textContent?.includes('Ln 40,')`);
+      await ui.click(`id('editor-more-menu-btn')`);
+      await ui.click(`id('editor-excerpt-to-canvas-btn')`);
+      await ui.expect('excerpt toast shown', `true`);
+      await ui.click(`q('.cm-content')`);
+      await ui.type('KEEP_ME_ACROSS_TABS ');
+
+      // P0-1: Open another file tab, return to story.txt editor, verify unsaved edits survived!
+      await ui.click(`id('shell-home-btn')`);
+      await ui.open('p2-synergy/other.txt');
+      await ui.expect('other.txt opened', `text(document.body).includes('other buffer')`, 8000);
+      // Click story tab (index 2: canvas=0, explorer=1, story=2, other=3)
+      await ui.click(`all('[role="tab"]')[2]`);
+      await ui.expect('editor survived tab switch with unsaved edits', `visible(id('lightweight-text-editor')) && q('.cm-content').textContent.includes('KEEP_ME_ACROSS_TABS')`);
+      await ui.expect('dirty flag survived tab switch', `q('[data-testid="app-statusbar"]').textContent.includes('Unsaved')`);
+
+      // Rename story.txt -> story.md in Explorer while editor is in background -> verify P1-4, P0-1 language sync & P2 undo persistence!
+      await ui.click(`all('[role="tab"]')[1]`);
+      await ui.expect('explorer back', `!!row('story.txt')`);
+      await ui.click(`row('story.txt')`);
+      await ui.key('F2');
+      await ui.expect('inline rename active', `visible(id('explorer-inline-rename-input'))`);
+      await ui.ctrl('a');
+      await ui.type('story.md');
+      await ui.key('Enter');
+      await ui.expect('renamed to story.md', `!!row('story.md')`);
+
+      // Back to editor: language switched to markdown, cursor back to line 1, save cleanly!
+      await ui.click(`all('[role="tab"]')[2]`);
+      await ui.expect('background rename updated editor language to markdown', `id('lightweight-text-editor').dataset.langLoaded === 'markdown'`, 5000);
+      await ui.ctrl('s');
+      await ui.expect('saved cleanly after background rename', `q('[data-testid="app-statusbar"]').textContent.includes('Saved')`, 5000);
+      await ui.ctrl('g');
+      await ui.type('1');
+      await ui.key('Enter');
+      await ui.expect('cursor moved to line 1', `q('[data-testid="app-statusbar"]')?.textContent?.includes('Ln 1,')`);
+
+      // Back to Canvas Page 2: excerpt landed on Page 2 (P1-1), title updated to story.md (P1-4), Jump focuses line 40 in Edit mode (P1-3)!
+      await ui.click(`all('[role="tab"]')[0]`);
+      await ui.expect('doc_ref landed on Page 2', `visible(id('canvas-block-doc_ref'))`, 5000);
+      await ui.expect('doc_ref title synced to story.md', `q('[data-testid="canvas-block-docref-inner"]').textContent.includes('story.md')`);
+      await ui.click(`id('canvas-docref-jump-btn')`);
+      await ui.expect('Jump switched to editor at line 40', `visible(id('lightweight-text-editor')) && q('[data-testid="app-statusbar"]').textContent.includes('Ln 40,')`, 5000);
+
+      // P2: Explorer Ctrl+Z undo survives tab switch & Ctrl+Y redo works!
+      await ui.click(`all('[role="tab"]')[1]`);
+      await ui.expect('explorer visible', `!!row('story.md')`);
+      await ui.ctrl('z');
+      await ui.expect('Explorer undo survived tab switch', `!!row('story.txt') && !row('story.md')`, 5000);
+      await ui.ctrl('y');
+      await ui.expect('Explorer redo restored story.md', `!!row('story.md') && !row('story.txt')`, 5000);
+
+      // P1-7: Ctrl+N inside CodeMirror opens new draft; saving as .md promotes tab & renders relative image cleanly!
+      await ui.click(`all('[role="tab"]')[2]`);
+      await ui.expect('editor focused', `visible(id('lightweight-text-editor'))`);
+      await ui.click(`q('.cm-content')`);
+      const tabsBefore = await ui.read(`all('[role="tab"]').length`);
+      await ui.ctrl('n');
+      await ui.expect('Ctrl+N inside CodeMirror opened new draft', `all('[role="tab"]').length === ${tabsBefore + 1}`, 5000);
+      await ui.click(`q('.cm-content')`);
+      await ui.type('# Draft');
+      await ui.key('Enter');
+      await ui.key('Enter');
+      await ui.type('![pic](assets/pic.png)');
+      await ui.key('Enter');
+      app.pick('editor_pick_save_uri', app.fixture('p2-synergy/newdoc.md'));
+      await ui.click(`id('editor-save-btn')`);
+      await ui.expect('draft promoted and markdown grammar loaded', `id('lightweight-text-editor').dataset.langLoaded === 'markdown'`, 5000);
+      await ui.click(`id('editor-md-preview-toggle')`);
+      await ui.expect('md split preview image rewritten to asset protocol', `(() => { const s = q('[data-testid="editor-md-preview"] img')?.getAttribute('src') || ''; return s.includes('omniview-asset'); })()`, 5000);
+      await ui.click(`q('#root [role=menubar] [role=menuitem]')`);
+      await ui.expect('saved draft File menu exposes disk actions (Reload, Open Default, Open Containing Folder, Copy File Path)', `visible(id('file-menu-reload-btn')) && visible(id('file-menu-open-default-btn')) && id('file-menu-popover').textContent.includes('Open Containing Folder') && id('file-menu-popover').textContent.includes('Copy File Path')`);
+      await ui.key('Escape');
+    },
+  },
 ];

@@ -1924,7 +1924,21 @@
     "auto_save": "自動保存",
     "auto_save_hint": "編集後 1.5 秒で自動保存（競合時は停止）",
     "more_actions": "その他の編集操作",
-    "unsupported_encoding": "{encoding} エンコーディングの直接編集はまだサポートされていません。変換するか読み取り専用で表示してください。"
+    "unsupported_encoding": "{encoding} エンコーディングの直接編集はまだサポートされていません。変換するか読み取り専用で表示してください。",
+    "conflict_reload_disk": "ディスク版を再読み込み",
+    "diag_ini_section": "閉じられていない、または空のセクション見出し",
+    "diag_ini_kv": "key = value 形式が必要です",
+    "diag_ini_quote": "閉じられていない引用符",
+    "diag_toml_table": "閉じられていない、または空のテーブル見出し",
+    "diag_toml_kv": "key = value 形式が必要です",
+    "diag_toml_quote": "閉じられていない文字列リテラル",
+    "diag_toml_multiline": "閉じられていない複数行文字列",
+    "diag_toml_bracket": "対応しない、または閉じられていない角括弧",
+    "diag_toml_brace": "対応しない、または閉じられていない波括弧",
+    "diag_yaml_tab_indent": "YAML のインデントにタブは使用できません",
+    "diag_yaml_quote": "YAML の値に閉じられていない引用符があります",
+    "diag_yaml_seq_space": "'-' の後にスペースが必要です",
+    "diag_yaml_flow_balance": "インラインの角括弧または波括弧の対応が不正です"
   },
   "notes": {
     "open_canvas": "フリーキャンバス",
@@ -2031,6 +2045,8 @@
     "search_prev": "前の一致",
     "search_next": "次の一致",
     "search_no_match": "一致なし",
-    "export_notebook": "ノートブックをエクスポート"
+    "export_notebook": "ノートブックをエクスポート",
+    "drop_folder_unsupported": "フォルダーはキャンバスに直接ドロップできません。",
+    "audio_unsupported": "この音声は再生できません。ファイルが見つからないか非対応コーデックです。"
   }
 }

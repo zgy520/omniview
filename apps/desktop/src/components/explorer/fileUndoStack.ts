@@ -26,16 +26,29 @@ const MAX_UNDO_ENTRIES = 20;
 
 export class FileUndoStack {
   private entries: FileUndoEntry[] = [];
+  private future: FileUndoEntry[] = [];
 
   push(entry: FileUndoEntry): void {
     this.entries.push(entry);
     if (this.entries.length > MAX_UNDO_ENTRIES) {
       this.entries.splice(0, this.entries.length - MAX_UNDO_ENTRIES);
     }
+    this.future = [];
   }
 
   pop(): FileUndoEntry | undefined {
     return this.entries.pop();
+  }
+
+  pushRedo(entry: FileUndoEntry): void {
+    this.future.push(entry);
+    if (this.future.length > MAX_UNDO_ENTRIES) {
+      this.future.splice(0, this.future.length - MAX_UNDO_ENTRIES);
+    }
+  }
+
+  popRedo(): FileUndoEntry | undefined {
+    return this.future.pop();
   }
 
   peek(): FileUndoEntry | undefined {
@@ -46,7 +59,27 @@ export class FileUndoStack {
     return this.entries.length;
   }
 
+  get redoSize(): number {
+    return this.future.length;
+  }
+
   clear(): void {
     this.entries = [];
+    this.future = [];
   }
+}
+
+const undoStacksByViewId = new Map<string, FileUndoStack>();
+
+export function getExplorerUndoStack(viewId: string): FileUndoStack {
+  let stack = undoStacksByViewId.get(viewId);
+  if (!stack) {
+    stack = new FileUndoStack();
+    undoStacksByViewId.set(viewId, stack);
+  }
+  return stack;
+}
+
+export function clearExplorerUndoStack(viewId: string): void {
+  undoStacksByViewId.delete(viewId);
 }

@@ -1924,7 +1924,21 @@
     "auto_save": "自动保存",
     "auto_save_hint": "编辑磁盘文件时 1.5 秒后自动保存（遇外部冲突自动暂停）",
     "more_actions": "更多编辑操作",
-    "unsupported_encoding": "暂不支持以 {encoding} 编码直接编辑，请先转换编码或保持只读查看"
+    "unsupported_encoding": "暂不支持以 {encoding} 编码直接编辑，请先转换编码或保持只读查看",
+    "conflict_reload_disk": "加载磁盘版本",
+    "diag_ini_section": "未闭合或为空的节标题",
+    "diag_ini_kv": "应为 key = value 格式",
+    "diag_ini_quote": "未闭合的引号",
+    "diag_toml_table": "未闭合或为空的表头",
+    "diag_toml_kv": "应为 key = value 格式",
+    "diag_toml_quote": "未闭合的字符串字面量",
+    "diag_toml_multiline": "未闭合的多行字符串",
+    "diag_toml_bracket": "不匹配或未闭合的方括号",
+    "diag_toml_brace": "不匹配或未闭合的花括号",
+    "diag_yaml_tab_indent": "YAML 缩进不允许使用制表符",
+    "diag_yaml_quote": "YAML 值中存在未闭合的引号",
+    "diag_yaml_seq_space": "'-' 后应有空格",
+    "diag_yaml_flow_balance": "行内流式方括号或花括号不匹配"
   },
   "notes": {
     "open_canvas": "自由画布",
@@ -2031,6 +2045,8 @@
     "search_prev": "上一个匹配",
     "search_next": "下一个匹配",
     "search_no_match": "无匹配",
-    "export_notebook": "导出笔记本"
+    "export_notebook": "导出笔记本",
+    "drop_folder_unsupported": "暂不支持将文件夹直接拖入画布。",
+    "audio_unsupported": "无法在此播放该音频，文件可能已缺失或编码不受支持。"
   }
 }
