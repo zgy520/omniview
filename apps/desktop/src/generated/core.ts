@@ -419,6 +419,12 @@ export type NotesRegisterLinkedAttachmentArgs = { pageId: string, uri: string, m
 
 export type NotesIngestAttachmentResult = { attachment: CanvasAttachmentDto, asset_url: string, };
 
+export type NotesProbeFileUriArgs = { uri: string, };
+
+export type NotesProbeFileResult = { uri: string, title: string, mime: string, size_bytes: number, };
+
+export type NotesIngestFileUriArgs = { pageId: string, uri: string, mode: NotesAttachmentMode, mime: string | null, };
+
 export type CoreCommandMap = {
   "history_get": { request: undefined; response: HistoryState };
   "history_apply": { request: HistoryApplyArgs; response: HistoryState };
@@ -489,6 +495,8 @@ export type CoreCommandMap = {
   "notes_load_page": { request: NotesLoadPageArgs; response: NotePageSnapshot };
   "notes_save_page_patch": { request: NotesSavePagePatchArgs; response: null };
   "notes_register_linked_attachment": { request: NotesRegisterLinkedAttachmentArgs; response: NotesIngestAttachmentResult };
+  "notes_probe_file_uri": { request: NotesProbeFileUriArgs; response: NotesProbeFileResult };
+  "notes_ingest_file_uri": { request: NotesIngestFileUriArgs; response: NotesIngestAttachmentResult };
 };
 export const CORE_COMMANDS = {
   historyGet: "history_get",
@@ -562,4 +570,6 @@ export const CORE_COMMANDS = {
   notesLoadPage: "notes_load_page",
   notesSavePagePatch: "notes_save_page_patch",
   notesRegisterLinkedAttachment: "notes_register_linked_attachment",
+  notesProbeFileUri: "notes_probe_file_uri",
+  notesIngestFileUri: "notes_ingest_file_uri",
 } as const;

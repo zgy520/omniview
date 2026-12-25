@@ -8,7 +8,9 @@ import {
   type NotePageSummary,
   type NoteSectionSummary,
   type NotebookSummary,
+  type NotesAttachmentMode,
   type NotesIngestAttachmentResult,
+  type NotesProbeFileResult,
   type NotesTreeSnapshot,
 } from '../generated/core';
 import { invokeCoreCommand } from './coreContractClient';
@@ -91,6 +93,24 @@ export const notesClient = {
     sizeBytes: number;
   }): Promise<NotesIngestAttachmentResult> {
     return invokeCoreCommand(CORE_COMMANDS.notesRegisterLinkedAttachment, args);
+  },
+
+  async probeFileUri(uri: string): Promise<NotesProbeFileResult> {
+    return invokeCoreCommand(CORE_COMMANDS.notesProbeFileUri, { uri });
+  },
+
+  async ingestFileUri(args: {
+    pageId: string;
+    uri: string;
+    mode: NotesAttachmentMode;
+    mime?: string | null;
+  }): Promise<NotesIngestAttachmentResult> {
+    return invokeCoreCommand(CORE_COMMANDS.notesIngestFileUri, {
+      pageId: args.pageId,
+      uri: args.uri,
+      mode: args.mode,
+      mime: args.mime ?? null,
+    });
   },
 
   /**

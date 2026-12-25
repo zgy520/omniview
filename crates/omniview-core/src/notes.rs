@@ -18,6 +18,8 @@ pub const NOTES_DELETE_PAGE_COMMAND: &str = "notes_delete_page";
 pub const NOTES_LOAD_PAGE_COMMAND: &str = "notes_load_page";
 pub const NOTES_SAVE_PAGE_PATCH_COMMAND: &str = "notes_save_page_patch";
 pub const NOTES_REGISTER_LINKED_ATTACHMENT_COMMAND: &str = "notes_register_linked_attachment";
+pub const NOTES_PROBE_FILE_URI_COMMAND: &str = "notes_probe_file_uri";
+pub const NOTES_INGEST_FILE_URI_COMMAND: &str = "notes_ingest_file_uri";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
@@ -263,6 +265,32 @@ pub struct NotesRegisterLinkedAttachmentArgs {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct NotesProbeFileUriArgs {
+    pub uri: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct NotesProbeFileResult {
+    pub uri: String,
+    pub title: String,
+    pub mime: String,
+    pub size_bytes: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct NotesIngestFileUriArgs {
+    pub page_id: String,
+    pub uri: String,
+    pub mode: NotesAttachmentMode,
+    pub mime: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct NotesIngestAttachmentResult {
     pub attachment: CanvasAttachmentDto,
     pub asset_url: String,
@@ -361,6 +389,7 @@ pub trait NotesStoragePort: Send + Sync {
 pub trait NotesCasPort: Send + Sync {
     fn write_atomic(&self, uri: &ResourceUri, bytes: &[u8]) -> Result<(), AppError>;
     fn exists(&self, uri: &ResourceUri) -> Result<bool, AppError>;
+    fn stat_size(&self, uri: &ResourceUri) -> Result<u64, AppError>;
     fn read_full(&self, uri: &ResourceUri, max_bytes: usize) -> Result<Vec<u8>, AppError>;
     fn read_range(
         &self,
@@ -396,6 +425,12 @@ pub trait NotesPort: Send + Sync {
     fn register_linked_attachment(
         &self,
         args: NotesRegisterLinkedAttachmentArgs,
+    ) -> Result<NotesIngestAttachmentResult, AppError>;
+    fn probe_file_uri(&self, args: NotesProbeFileUriArgs)
+        -> Result<NotesProbeFileResult, AppError>;
+    fn ingest_file_uri(
+        &self,
+        args: NotesIngestFileUriArgs,
     ) -> Result<NotesIngestAttachmentResult, AppError>;
     fn read_attachment_asset(&self, page_id: &str, att_id: &str) -> Result<AssetPayload, AppError>;
     fn read_attachment_range(

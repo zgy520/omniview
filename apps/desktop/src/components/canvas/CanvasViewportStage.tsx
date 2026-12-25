@@ -5,20 +5,39 @@ import type {
   CanvasEdgeDto,
   CanvasViewport,
   NotePageSnapshot,
+  NotesProbeFileResult,
 } from '../../generated/core';
 import { notesClient } from '../../services/notesClient';
+import { systemClient } from '../../services/systemClient';
 import {
   notifyDirtyGuardChanged,
   registerDirtyGuard,
 } from '../../utils/dirtyGuardRegistry';
+import {
+  classifyMediaKind,
+  isSafeExternalHttpUrl,
+  LARGE_MEDIA_THRESHOLD_BYTES,
+  parseEdgeStyle,
+  type EdgeCurveKind,
+} from './blockSchemas';
+import { AudioBlock } from './blocks/AudioBlock';
+import { FileCardBlock } from './blocks/FileCardBlock';
+import { ImageBlock } from './blocks/ImageBlock';
+import { LinkBlock } from './blocks/LinkBlock';
+import { MediaImportModeDialog } from './blocks/MediaImportModeDialog';
+import { RichTextBlock } from './blocks/RichTextBlock';
+import { VideoBlock } from './blocks/VideoBlock';
 import { CanvasHistoryStack } from './canvasHistory';
 import { SpatialGridIndex } from './spatialIndex';
+import { useAudioRecorder } from './useAudioRecorder';
 
 export interface CanvasViewportStageProps {
   viewId: string;
   pageSnapshot: NotePageSnapshot;
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
+  onOpenUri?: (uri: string) => void;
+  onOpenWithDefaultApp?: (uri: string) => void;
 }
 
 const AUTOSAVE_DEBOUNCE_MS = 600;
@@ -52,15 +71,6 @@ function makeId(prefix: string): string {
     return `${prefix}-${crypto.randomUUID()}`;
   }
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
-}
-
-function parseTextPayload(payloadJson: string): string {
-  try {
-    const parsed = JSON.parse(payloadJson) as { text?: unknown };
-    return typeof parsed.text === 'string' ? parsed.text : '';
-  } catch {
-    return '';
-  }
 }
 
 function clampZoom(z: number): number {
@@ -108,17 +118,42 @@ function portPoint(block: CanvasBlockDto, port: string): { x: number; y: number 
   }
 }
 
+function buildEdgePath(
+  p1: { x: number; y: number },
+  p2: { x: number; y: number },
+  curve: EdgeCurveKind,
+): { d: string; midX: number; midY: number } {
+  const midX = (p1.x + p2.x) / 2;
+  const midY = (p1.y + p2.y) / 2;
+  if (curve === 'straight') {
+    return { d: `M ${p1.x} ${p1.y} L ${p2.x} ${p2.y}`, midX, midY };
+  }
+  if (curve === 'step') {
+    return {
+      d: `M ${p1.x} ${p1.y} L ${midX} ${p1.y} L ${midX} ${p2.y} L ${p2.x} ${p2.y}`,
+      midX,
+      midY,
+    };
+  }
+  return {
+    d: `M ${p1.x} ${p1.y} C ${midX} ${p1.y}, ${midX} ${p2.y}, ${p2.x} ${p2.y}`,
+    midX,
+    midY,
+  };
+}
+
 /**
- * Three-layer hybrid infinite canvas engine (ADR-025):
- * 1. Viewport-sized `<canvas>` for dot grid, marquee box, and snap guides.
- * 2. SVG vector layer for edges and arrowheads.
- * 3. GPU-transformed DOM world container culled by a 512px `SpatialGridIndex`.
+ * Three-layer hybrid infinite canvas engine (ADR-025) supporting all Phase 2
+ * media blocks (`text`, `image`, `link`, `audio`, `video`, `file`), connector
+ * curves/labels, native `MediaRecorder`, and lossless unknown-block fallback.
  */
 export function CanvasViewportStage({
   viewId,
   pageSnapshot,
   sidebarOpen,
   onToggleSidebar,
+  onOpenUri,
+  onOpenWithDefaultApp,
 }: CanvasViewportStageProps) {
   const { t } = useTranslation('common');
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -137,9 +172,12 @@ export function CanvasViewportStage({
   const [connectMode, setConnectMode] = useState(false);
   const [spacePressed, setSpacePressed] = useState(false);
   const [saveState, setSaveState] = useState<SaveState>('saved');
+  const [noticeError, setNoticeError] = useState<string | null>(null);
   const [marquee, setMarquee] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   const [guides, setGuides] = useState<SnapGuide[]>([]);
   const [edgePreview, setEdgePreview] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
+  const [lightbox, setLightbox] = useState<{ url: string; caption: string } | null>(null);
+  const [pendingLargeMedia, setPendingLargeMedia] = useState<NotesProbeFileResult | null>(null);
   const [, setHistoryVersion] = useState(0);
 
   const dragRef = useRef<DragState | null>(null);
@@ -253,6 +291,212 @@ export function CanvasViewportStage({
     }, AUTOSAVE_DEBOUNCE_MS);
   }, [flushSave]);
 
+  const pushHistory = useCallback(() => {
+    historyRef.current.push({ blocks: blocksRef.current, edges: edgesRef.current });
+    setHistoryVersion((v) => v + 1);
+  }, []);
+
+  const centerWorldCoords = useCallback((): { wx: number; wy: number } => {
+    return {
+      wx: (-viewportRef.current.x + stageSize.w / 2) / viewportRef.current.zoom,
+      wy: (-viewportRef.current.y + stageSize.h / 2) / viewportRef.current.zoom,
+    };
+  }, [stageSize.h, stageSize.w]);
+
+  const insertBlock = useCallback(
+    (
+      blockType: string,
+      payload: unknown,
+      opts?: { wx?: number; wy?: number; w?: number; h?: number; sourceUri?: string | null; edit?: boolean },
+    ) => {
+      pushHistory();
+      const center = centerWorldCoords();
+      const w = opts?.w ?? 260;
+      const h = opts?.h ?? 140;
+      const wx = opts?.wx ?? center.wx - w / 2;
+      const wy = opts?.wy ?? center.wy - h / 2;
+      const maxZ = blocksRef.current.reduce((m, b) => Math.max(m, b.z_index), 0);
+      const id = makeId('blk');
+      const block: CanvasBlockDto = {
+        id,
+        page_id: pageId,
+        block_type: blockType,
+        x: Math.round(wx / SNAP_GRID) * SNAP_GRID,
+        y: Math.round(wy / SNAP_GRID) * SNAP_GRID,
+        w,
+        h,
+        z_index: maxZ + 1,
+        payload_json: JSON.stringify(payload),
+        source_uri: opts?.sourceUri ?? null,
+        anchor_json: null,
+        fallback_text: null,
+        schema_version: 1,
+        updated_at: Date.now(),
+      };
+      setBlocks((prev) => [...prev, block]);
+      setSelectedBlockIds(new Set([id]));
+      setSelectedEdgeId(null);
+      if (opts?.edit) setEditingBlockId(id);
+      scheduleSave();
+    },
+    [centerWorldCoords, pageId, pushHistory, scheduleSave],
+  );
+
+  const updateBlockPayload = useCallback(
+    (blockId: string, nextJson: string) => {
+      setBlocks((prev) =>
+        prev.map((item) =>
+          item.id === blockId ? { ...item, payload_json: nextJson, updated_at: Date.now() } : item,
+        ),
+      );
+      scheduleSave();
+    },
+    [scheduleSave],
+  );
+
+  const ingestRawMediaBlob = useCallback(
+    async (bytes: Uint8Array, mime: string, title: string, pos?: { wx: number; wy: number }) => {
+      const kind = classifyMediaKind(mime, title);
+      if (kind === 'file') return;
+      try {
+        const res = await notesClient.ingestAttachment(pageId, mime, bytes);
+        if (kind === 'image') {
+          insertBlock(
+            'image',
+            { attachmentId: res.attachment.id, mime: res.attachment.mime, caption: '', rotation: 0 },
+            { wx: pos?.wx, wy: pos?.wy, w: 300, h: 240 },
+          );
+        } else if (kind === 'audio') {
+          insertBlock(
+            'audio',
+            {
+              attachmentId: res.attachment.id,
+              title,
+              mime: res.attachment.mime,
+              storageMode: res.attachment.storage_mode,
+              sizeBytes: res.attachment.size_bytes,
+              timestamps: [],
+            },
+            { wx: pos?.wx, wy: pos?.wy, w: 300, h: 170 },
+          );
+        } else if (kind === 'video') {
+          insertBlock(
+            'video',
+            {
+              attachmentId: res.attachment.id,
+              title,
+              mime: res.attachment.mime,
+              storageMode: res.attachment.storage_mode,
+              sizeBytes: res.attachment.size_bytes,
+              timestamps: [],
+            },
+            { wx: pos?.wx, wy: pos?.wy, w: 340, h: 260 },
+          );
+        }
+      } catch {
+        setNoticeError(t('notes.save_failed'));
+      }
+    },
+    [insertBlock, pageId, t],
+  );
+
+  const ingestFileUriWithMode = useCallback(
+    async (probe: NotesProbeFileResult, mode: 'managed' | 'linked') => {
+      const kind = classifyMediaKind(probe.mime, probe.title);
+      try {
+        const res = await notesClient.ingestFileUri({
+          pageId,
+          uri: probe.uri,
+          mode,
+          mime: probe.mime,
+        });
+        if (kind === 'image') {
+          insertBlock(
+            'image',
+            {
+              attachmentId: res.attachment.id,
+              mime: res.attachment.mime,
+              caption: '',
+              rotation: 0,
+              originalUri: probe.uri,
+            },
+            { w: 300, h: 240, sourceUri: probe.uri },
+          );
+        } else if (kind === 'audio') {
+          insertBlock(
+            'audio',
+            {
+              attachmentId: res.attachment.id,
+              title: probe.title,
+              mime: res.attachment.mime,
+              storageMode: res.attachment.storage_mode,
+              localUri: probe.uri,
+              sizeBytes: probe.size_bytes,
+              timestamps: [],
+            },
+            { w: 300, h: 180, sourceUri: probe.uri },
+          );
+        } else if (kind === 'video') {
+          insertBlock(
+            'video',
+            {
+              attachmentId: res.attachment.id,
+              title: probe.title,
+              mime: res.attachment.mime,
+              storageMode: res.attachment.storage_mode,
+              localUri: probe.uri,
+              sizeBytes: probe.size_bytes,
+              timestamps: [],
+            },
+            { w: 340, h: 260, sourceUri: probe.uri },
+          );
+        }
+      } catch {
+        setNoticeError(t('notes.save_failed'));
+      }
+    },
+    [insertBlock, pageId, t],
+  );
+
+  const handleImportPickedFiles = useCallback(async () => {
+    const uris = await systemClient.pickFileUris();
+    if (uris.length === 0) return;
+    setNoticeError(null);
+    for (const uri of uris) {
+      try {
+        const probe = await notesClient.probeFileUri(uri);
+        const kind = classifyMediaKind(probe.mime, probe.title);
+        if (kind === 'file') {
+          const dot = probe.title.lastIndexOf('.');
+          const ext = dot > 0 ? probe.title.slice(dot + 1).toLowerCase() : '';
+          insertBlock(
+            'file',
+            {
+              title: probe.title,
+              ext,
+              sizeBytes: probe.size_bytes,
+              uri: probe.uri,
+            },
+            { w: 260, h: 112, sourceUri: probe.uri },
+          );
+          continue;
+        }
+        if ((kind === 'audio' || kind === 'video') && probe.size_bytes > LARGE_MEDIA_THRESHOLD_BYTES) {
+          setPendingLargeMedia(probe);
+          return;
+        }
+        await ingestFileUriWithMode(probe, 'managed');
+      } catch {
+        setNoticeError(t('notes.save_failed'));
+      }
+    }
+  }, [ingestFileUriWithMode, insertBlock, t]);
+
+  const recorder = useAudioRecorder(async (bytes, mime) => {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    await ingestRawMediaBlob(bytes, mime, `recording-${stamp}.webm`);
+  });
+
   // Reset state whenever switching to another page snapshot.
   useEffect(() => {
     historyRef.current.clear();
@@ -334,6 +578,10 @@ export function CanvasViewportStage({
   }, [blocks, editingBlockId, selectedBlockIds, stageSize.h, stageSize.w, viewport.x, viewport.y, viewport.zoom]);
 
   const blockMap = useMemo(() => new Map(blocks.map((b) => [b.id, b])), [blocks]);
+  const selectedEdge = useMemo(
+    () => (selectedEdgeId ? edges.find((e) => e.id === selectedEdgeId) ?? null : null),
+    [edges, selectedEdgeId],
+  );
 
   // Layer 1: viewport-sized <canvas> dot grid, marquee box, and snap guides.
   useEffect(() => {
@@ -410,11 +658,6 @@ export function CanvasViewportStage({
     [],
   );
 
-  const pushHistory = useCallback(() => {
-    historyRef.current.push({ blocks: blocksRef.current, edges: edgesRef.current });
-    setHistoryVersion((v) => v + 1);
-  }, []);
-
   const handleUndo = useCallback(() => {
     const prev = historyRef.current.undo({ blocks: blocksRef.current, edges: edgesRef.current });
     if (!prev) return;
@@ -439,32 +682,9 @@ export function CanvasViewportStage({
 
   const createTextBlockAt = useCallback(
     (wx: number, wy: number) => {
-      pushHistory();
-      const maxZ = blocksRef.current.reduce((m, b) => Math.max(m, b.z_index), 0);
-      const id = makeId('blk');
-      const block: CanvasBlockDto = {
-        id,
-        page_id: pageId,
-        block_type: 'text',
-        x: Math.round(wx / SNAP_GRID) * SNAP_GRID,
-        y: Math.round(wy / SNAP_GRID) * SNAP_GRID,
-        w: 240,
-        h: 112,
-        z_index: maxZ + 1,
-        payload_json: JSON.stringify({ text: '' }),
-        source_uri: null,
-        anchor_json: null,
-        fallback_text: null,
-        schema_version: 1,
-        updated_at: Date.now(),
-      };
-      setBlocks((prev) => [...prev, block]);
-      setSelectedBlockIds(new Set([id]));
-      setSelectedEdgeId(null);
-      setEditingBlockId(id);
-      scheduleSave();
+      insertBlock('text', { text: '', bg: 'default' }, { wx, wy, w: 240, h: 120, edit: true });
     },
-    [pageId, pushHistory, scheduleSave],
+    [insertBlock],
   );
 
   const deleteSelection = useCallback(() => {
@@ -631,8 +851,8 @@ export function CanvasViewportStage({
       if (!orig) return;
       const dxWorld = dxScreen / viewportRef.current.zoom;
       const dyWorld = dyScreen / viewportRef.current.zoom;
-      const nw = Math.max(120, Math.round((orig.w + dxWorld) / SNAP_GRID) * SNAP_GRID);
-      const nh = Math.max(72, Math.round((orig.h + dyWorld) / SNAP_GRID) * SNAP_GRID);
+      const nw = Math.max(160, Math.round((orig.w + dxWorld) / SNAP_GRID) * SNAP_GRID);
+      const nh = Math.max(96, Math.round((orig.h + dyWorld) / SNAP_GRID) * SNAP_GRID);
       setBlocks((prev) =>
         prev.map((b) => (b.id === targetId ? { ...b, w: nw, h: nh, updated_at: Date.now() } : b)),
       );
@@ -694,11 +914,12 @@ export function CanvasViewportStage({
           to_block_id: targetId,
           from_port: 'right',
           to_port: 'left',
-          style_json: '{}',
+          style_json: JSON.stringify({ curve: 'bezier' }),
           label: null,
           updated_at: Date.now(),
         };
         setEdges((prev) => [...prev, edge]);
+        setSelectedEdgeId(edge.id);
         scheduleSave();
       }
       setEdgePreview(null);
@@ -726,6 +947,73 @@ export function CanvasViewportStage({
         y: vp.y - e.deltaY,
       }));
       scheduleSave();
+    }
+  };
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null;
+    const inEditable =
+      target?.tagName === 'TEXTAREA' ||
+      target?.tagName === 'INPUT' ||
+      target?.isContentEditable;
+    const files = e.clipboardData?.files;
+    if (files && files.length > 0) {
+      const file = files[0];
+      if (file && file.type.startsWith('image/')) {
+        e.preventDefault();
+        void file
+          .arrayBuffer()
+          .then((buf) => ingestRawMediaBlob(new Uint8Array(buf), file.type, file.name || 'image.png'));
+        return;
+      }
+    }
+    const items = e.clipboardData?.items;
+    if (items) {
+      for (let i = 0; i < items.length; i += 1) {
+        const item = items[i];
+        if (item && item.type.startsWith('image/')) {
+          const blob = item.getAsFile();
+          if (blob) {
+            e.preventDefault();
+            void blob
+              .arrayBuffer()
+              .then((buf) =>
+                ingestRawMediaBlob(new Uint8Array(buf), item.type, blob.name || 'image.png'),
+              );
+            return;
+          }
+        }
+      }
+    }
+    if (!inEditable) {
+      const text = e.clipboardData?.getData('text/plain')?.trim() ?? '';
+      if (isSafeExternalHttpUrl(text)) {
+        e.preventDefault();
+        insertBlock('link', { url: text, title: '', note: '' }, { w: 280, h: 120 });
+      }
+    }
+  };
+
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    const files = e.dataTransfer?.files;
+    if (!files || files.length === 0) return;
+    e.preventDefault();
+    const { wx, wy } = screenToWorld(e.clientX, e.clientY);
+    for (let i = 0; i < files.length; i += 1) {
+      const file = files[i];
+      if (!file) continue;
+      const mime = file.type || 'application/octet-stream';
+      const kind = classifyMediaKind(mime, file.name);
+      if (kind === 'image' || kind === 'audio' || kind === 'video') {
+        void file
+          .arrayBuffer()
+          .then((buf) =>
+            ingestRawMediaBlob(new Uint8Array(buf), mime, file.name, {
+              wx: wx + i * 24,
+              wy: wy + i * 24,
+            }),
+          );
+      }
     }
   };
 
@@ -804,12 +1092,39 @@ export function CanvasViewportStage({
     };
   };
 
+  const updateSelectedEdge = (patch: Partial<{ curve: EdgeCurveKind; label: string | null }>) => {
+    if (!selectedEdge) return;
+    pushHistory();
+    const curStyle = parseEdgeStyle(selectedEdge.style_json);
+    const nextStyle = patch.curve ? JSON.stringify({ ...curStyle, curve: patch.curve }) : selectedEdge.style_json;
+    const nextLabel = patch.label !== undefined ? patch.label : selectedEdge.label;
+    setEdges((prev) =>
+      prev.map((e) =>
+        e.id === selectedEdge.id
+          ? { ...e, style_json: nextStyle, label: nextLabel, updated_at: Date.now() }
+          : e,
+      ),
+    );
+    scheduleSave();
+  };
+
+  const activeError =
+    noticeError ??
+    (recorder.error === 'unsupported'
+      ? t('notes.record_unsupported')
+      : recorder.error === 'permission_denied'
+        ? t('notes.record_permission_denied')
+        : recorder.error === 'failed'
+          ? t('notes.record_failed')
+          : null);
+
   return (
     <div
       data-testid="notes-canvas-stage-root"
       tabIndex={0}
       onKeyDown={handleKeyDown}
       onKeyUp={handleKeyUp}
+      onPaste={handlePaste}
       className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--ov-bg)] text-[var(--ov-fg)] outline-none"
     >
       <div className="ov-docbar flex min-w-0 shrink-0 flex-wrap items-center gap-1.5 px-2 py-1 text-xs">
@@ -825,15 +1140,46 @@ export function CanvasViewportStage({
         <button
           type="button"
           data-testid="canvas-add-text-btn"
-          onClick={() =>
-            createTextBlockAt(
-              (-viewportRef.current.x + stageSize.w / 2) / viewportRef.current.zoom - 120,
-              (-viewportRef.current.y + stageSize.h / 2) / viewportRef.current.zoom - 56,
-            )
-          }
+          onClick={() => {
+            const { wx, wy } = centerWorldCoords();
+            createTextBlockAt(wx - 120, wy - 60);
+          }}
           className="ov-btn-ghost h-6 shrink-0 px-2"
         >
           {t('notes.new_text_block')}
+        </button>
+        <button
+          type="button"
+          data-testid="canvas-add-media-btn"
+          onClick={() => void handleImportPickedFiles()}
+          className="ov-btn-ghost h-6 shrink-0 px-2"
+        >
+          {t('notes.insert_media')}
+        </button>
+        <button
+          type="button"
+          data-testid="canvas-add-link-btn"
+          onClick={() =>
+            insertBlock('link', { url: '', title: '', note: '' }, { w: 280, h: 148, edit: true })
+          }
+          className="ov-btn-ghost h-6 shrink-0 px-2"
+        >
+          {t('notes.insert_link')}
+        </button>
+        <button
+          type="button"
+          data-testid="canvas-record-audio-btn"
+          onClick={() => {
+            if (recorder.recording) recorder.stop();
+            else void recorder.start();
+          }}
+          className={`ov-btn-ghost h-6 shrink-0 px-2 ${
+            recorder.recording ? 'bg-[var(--ov-log-error-bg)] text-[var(--ov-danger)] font-medium' : ''
+          }`}
+        >
+          {recorder.recording
+            ? t('notes.record_stop', { sec: recorder.elapsedSec })
+            : t('notes.record_start')}
         </button>
         <button
           type="button"
@@ -873,6 +1219,34 @@ export function CanvasViewportStage({
         >
           {t('notes.delete_selected')}
         </button>
+        {selectedEdge && (
+          <div className="flex shrink-0 items-center gap-1 rounded border border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-1.5 py-0.5">
+            {(['bezier', 'straight', 'step'] as EdgeCurveKind[]).map((curve) => {
+              const active = (parseEdgeStyle(selectedEdge.style_json).curve ?? 'bezier') === curve;
+              return (
+                <button
+                  key={curve}
+                  type="button"
+                  data-testid={`canvas-edge-curve-${curve}`}
+                  onClick={() => updateSelectedEdge({ curve })}
+                  className={`h-5 rounded px-1.5 text-[10px] ${
+                    active ? 'bg-[var(--ov-accent-soft)] font-medium' : 'text-[var(--ov-muted)]'
+                  }`}
+                >
+                  {t(`notes.edge_${curve}`)}
+                </button>
+              );
+            })}
+            <input
+              type="text"
+              data-testid="canvas-edge-label-input"
+              value={selectedEdge.label ?? ''}
+              placeholder={t('notes.edge_label_placeholder')}
+              onChange={(ev) => updateSelectedEdge({ label: ev.target.value })}
+              className="h-5 w-24 rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-1 text-[10px] outline-none"
+            />
+          </div>
+        )}
         <div className="ms-auto flex shrink-0 items-center gap-1">
           <button
             type="button"
@@ -917,6 +1291,26 @@ export function CanvasViewportStage({
         </div>
       </div>
 
+      {activeError && (
+        <div
+          role="alert"
+          data-testid="canvas-notice-error"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-log-error-bg)] px-3 py-1 text-xs text-[var(--ov-danger)]"
+        >
+          <span className="min-w-0 wrap-anywhere">{activeError}</span>
+          <button
+            type="button"
+            onClick={() => {
+              setNoticeError(null);
+              recorder.clearError();
+            }}
+            className="ov-btn-ghost h-5 px-1.5"
+          >
+            {t('entitlement.close')}
+          </button>
+        </div>
+      )}
+
       <div
         ref={stageRef}
         data-testid="notes-canvas-stage"
@@ -925,17 +1319,17 @@ export function CanvasViewportStage({
         onMouseUp={handleStageMouseUp}
         onDoubleClick={handleStageDoubleClick}
         onWheel={handleWheel}
+        onDragOver={(ev) => ev.preventDefault()}
+        onDrop={handleDrop}
         className={`relative min-h-0 min-w-0 flex-1 overflow-hidden bg-[var(--ov-bg)] ${
           spacePressed ? 'cursor-grab' : connectMode ? 'cursor-crosshair' : 'cursor-default'
         }`}
       >
-        {/* Layer 1: viewport-sized <canvas> */}
         <canvas
           ref={bgCanvasRef}
           className="pointer-events-none absolute inset-0 h-full w-full"
         />
 
-        {/* Layer 2 & 3 world transform container */}
         <div
           style={{
             transform: `translate3d(${viewport.x}px, ${viewport.y}px, 0) scale(${viewport.zoom})`,
@@ -943,7 +1337,6 @@ export function CanvasViewportStage({
           }}
           className="pointer-events-none absolute inset-0"
         >
-          {/* Layer 2: SVG vector edge layer */}
           <svg
             width="1"
             height="1"
@@ -968,25 +1361,37 @@ export function CanvasViewportStage({
               if (!from || !to) return null;
               const p1 = portPoint(from, edge.from_port);
               const p2 = portPoint(to, edge.to_port);
-              const mx = (p1.x + p2.x) / 2;
-              const d = `M ${p1.x} ${p1.y} C ${mx} ${p1.y}, ${mx} ${p2.y}, ${p2.x} ${p2.y}`;
+              const curve = parseEdgeStyle(edge.style_json).curve ?? 'bezier';
+              const { d, midX, midY } = buildEdgePath(p1, p2, curve);
               const selected = selectedEdgeId === edge.id;
               return (
-                <path
-                  key={edge.id}
-                  data-testid="canvas-edge-path"
-                  d={d}
-                  fill="none"
-                  stroke={selected ? 'var(--ov-log-info)' : 'var(--ov-muted)'}
-                  strokeWidth={selected ? 2.5 : 1.5}
-                  markerEnd={`url(#ov-arrow-${pageId})`}
-                  style={{ pointerEvents: 'stroke', cursor: 'pointer' }}
-                  onClick={(ev) => {
-                    ev.stopPropagation();
-                    setSelectedEdgeId(edge.id);
-                    setSelectedBlockIds(new Set());
-                  }}
-                />
+                <g key={edge.id}>
+                  <path
+                    data-testid="canvas-edge-path"
+                    d={d}
+                    fill="none"
+                    stroke={selected ? 'var(--ov-log-info)' : 'var(--ov-muted)'}
+                    strokeWidth={selected ? 2.5 : 1.5}
+                    markerEnd={`url(#ov-arrow-${pageId})`}
+                    style={{ pointerEvents: 'stroke', cursor: 'pointer' }}
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      setSelectedEdgeId(edge.id);
+                      setSelectedBlockIds(new Set());
+                    }}
+                  />
+                  {edge.label && (
+                    <text
+                      x={midX}
+                      y={midY - 6}
+                      textAnchor="middle"
+                      fontSize="11"
+                      fill="var(--ov-fg)"
+                    >
+                      {edge.label}
+                    </text>
+                  )}
+                </g>
               );
             })}
             {edgePreview && (
@@ -1002,21 +1407,23 @@ export function CanvasViewportStage({
             )}
           </svg>
 
-          {/* Layer 3: Spatially culled DOM blocks */}
           {visibleBlocks.map((block) => {
             const selected = selectedBlockIds.has(block.id);
             const editing = editingBlockId === block.id;
-            const isText = block.block_type === 'text';
-            const textValue = isText ? parseTextPayload(block.payload_json) : '';
+            const knownTypes = new Set(['text', 'image', 'link', 'audio', 'video', 'file']);
+            const testId = knownTypes.has(block.block_type)
+              ? `canvas-block-${block.block_type}`
+              : 'canvas-block-unknown';
+
             return (
               <div
                 key={block.id}
-                data-testid={isText ? 'canvas-block-text' : 'canvas-block-unknown'}
+                data-testid={testId}
                 data-block-id={block.id}
                 onMouseDown={(ev) => beginBlockDrag(ev, block)}
                 onDoubleClick={(ev) => {
                   ev.stopPropagation();
-                  if (isText) {
+                  if (block.block_type === 'text' || block.block_type === 'link') {
                     setEditingBlockId(block.id);
                     setSelectedBlockIds(new Set([block.id]));
                   }
@@ -1035,43 +1442,47 @@ export function CanvasViewportStage({
                     : 'border-[var(--ov-border)]'
                 }`}
               >
-                {isText ? (
-                  editing ? (
-                    <textarea
-                      autoFocus
-                      data-testid="canvas-block-textarea"
-                      value={textValue}
-                      placeholder={t('notes.text_placeholder')}
-                      onMouseDown={(ev) => ev.stopPropagation()}
-                      onChange={(ev) => {
-                        const nextText = ev.target.value;
-                        const nextPayload = JSON.stringify({ text: nextText });
-                        setBlocks((prev) =>
-                          prev.map((item) =>
-                            item.id === block.id
-                              ? { ...item, payload_json: nextPayload, updated_at: Date.now() }
-                              : item,
-                          ),
-                        );
-                        scheduleSave();
-                      }}
-                      onBlur={() => setEditingBlockId(null)}
-                      onKeyDown={(ev) => {
-                        if (ev.nativeEvent.isComposing) return;
-                        if (ev.key === 'Escape') {
-                          ev.stopPropagation();
-                          setEditingBlockId(null);
-                        }
-                      }}
-                      className="min-h-0 min-w-0 flex-1 resize-none bg-transparent p-2.5 text-xs leading-relaxed text-[var(--ov-fg)] outline-none"
-                    />
-                  ) : (
-                    <div className="min-h-0 min-w-0 flex-1 overflow-auto p-2.5 text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere text-[var(--ov-fg)]">
-                      {textValue || (
-                        <span className="text-[var(--ov-muted)]">{t('notes.text_placeholder')}</span>
-                      )}
-                    </div>
-                  )
+                {block.block_type === 'text' ? (
+                  <RichTextBlock
+                    payloadJson={block.payload_json}
+                    editing={editing}
+                    onChangePayload={(next) => updateBlockPayload(block.id, next)}
+                    onExitEdit={() => setEditingBlockId(null)}
+                  />
+                ) : block.block_type === 'image' ? (
+                  <ImageBlock
+                    pageId={pageId}
+                    payloadJson={block.payload_json}
+                    selected={selected}
+                    onChangePayload={(next) => updateBlockPayload(block.id, next)}
+                    onOpenLightbox={(url, caption) => setLightbox({ url, caption })}
+                  />
+                ) : block.block_type === 'link' ? (
+                  <LinkBlock
+                    payloadJson={block.payload_json}
+                    editing={editing}
+                    onChangePayload={(next) => updateBlockPayload(block.id, next)}
+                    onExitEdit={() => setEditingBlockId(null)}
+                  />
+                ) : block.block_type === 'audio' ? (
+                  <AudioBlock
+                    pageId={pageId}
+                    payloadJson={block.payload_json}
+                    onChangePayload={(next) => updateBlockPayload(block.id, next)}
+                  />
+                ) : block.block_type === 'video' ? (
+                  <VideoBlock
+                    pageId={pageId}
+                    payloadJson={block.payload_json}
+                    onChangePayload={(next) => updateBlockPayload(block.id, next)}
+                    onOpenWithDefaultApp={onOpenWithDefaultApp}
+                  />
+                ) : block.block_type === 'file' ? (
+                  <FileCardBlock
+                    payloadJson={block.payload_json}
+                    onOpenUri={onOpenUri}
+                    onOpenWithDefaultApp={onOpenWithDefaultApp}
+                  />
                 ) : (
                   <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-1 overflow-hidden p-2.5 text-xs">
                     <div className="truncate font-semibold text-[var(--ov-fg)]">
@@ -1086,7 +1497,6 @@ export function CanvasViewportStage({
                   </div>
                 )}
 
-                {/* Right edge-connector port */}
                 <button
                   type="button"
                   aria-label={t('notes.connect_blocks')}
@@ -1106,7 +1516,6 @@ export function CanvasViewportStage({
                   className="absolute -end-1.5 top-1/2 h-3 w-3 -translate-y-1/2 cursor-crosshair rounded-full border border-[var(--ov-border)] bg-[var(--ov-bg)] hover:bg-[var(--ov-log-info)]"
                 />
 
-                {/* Bottom-right resize handle */}
                 <div
                   data-testid="canvas-block-resize"
                   onMouseDown={(ev) => {
@@ -1153,6 +1562,42 @@ export function CanvasViewportStage({
               : t('notes.saved')}
         </span>
       </div>
+
+      {pendingLargeMedia && (
+        <MediaImportModeDialog
+          title={pendingLargeMedia.title}
+          sizeBytes={pendingLargeMedia.size_bytes}
+          onChoose={(choice) => {
+            const item = pendingLargeMedia;
+            setPendingLargeMedia(null);
+            if (choice === 'managed' || choice === 'linked') {
+              void ingestFileUriWithMode(item, choice);
+            }
+          }}
+        />
+      )}
+
+      {lightbox && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-testid="canvas-image-lightbox"
+          onClick={() => setLightbox(null)}
+          className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-black/75 p-6"
+        >
+          <img
+            src={lightbox.url}
+            alt={lightbox.caption}
+            onClick={(ev) => ev.stopPropagation()}
+            className="max-h-[80vh] max-w-[90vw] rounded object-contain shadow-xl"
+          />
+          {lightbox.caption && (
+            <div className="max-w-lg truncate rounded bg-black/60 px-3 py-1 text-xs text-white">
+              {lightbox.caption}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

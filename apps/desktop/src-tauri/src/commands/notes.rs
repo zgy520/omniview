@@ -4,9 +4,9 @@ use omniview_engine::{
     NotePageSnapshot, NotePageSummary, NoteSectionSummary, NotebookSummary,
     NotesCreateNotebookArgs, NotesCreatePageArgs, NotesCreateSectionArgs, NotesDeleteNotebookArgs,
     NotesDeletePageArgs, NotesDeleteSectionArgs, NotesEnsureDefaultPageArgs,
-    NotesIngestAttachmentResult, NotesLoadPageArgs, NotesRegisterLinkedAttachmentArgs,
-    NotesRenameNotebookArgs, NotesRenamePageArgs, NotesRenameSectionArgs, NotesSavePagePatchArgs,
-    NotesTreeSnapshot,
+    NotesIngestAttachmentResult, NotesIngestFileUriArgs, NotesLoadPageArgs, NotesProbeFileResult,
+    NotesProbeFileUriArgs, NotesRegisterLinkedAttachmentArgs, NotesRenameNotebookArgs,
+    NotesRenamePageArgs, NotesRenameSectionArgs, NotesSavePagePatchArgs, NotesTreeSnapshot,
 };
 use tauri::State;
 
@@ -206,6 +206,36 @@ pub(crate) async fn notes_register_linked_attachment(
             uri,
             mime,
             size_bytes,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn notes_probe_file_uri(
+    state: State<'_, AppState>,
+    uri: String,
+) -> Result<NotesProbeFileResult, AppError> {
+    spawn_engine(&state, move |engine| {
+        engine.notes_probe_file_uri_args(NotesProbeFileUriArgs { uri })
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn notes_ingest_file_uri(
+    state: State<'_, AppState>,
+    page_id: String,
+    uri: String,
+    mode: omniview_engine::NotesAttachmentMode,
+    mime: Option<String>,
+) -> Result<NotesIngestAttachmentResult, AppError> {
+    spawn_engine(&state, move |engine| {
+        engine.notes_ingest_file_uri_args(NotesIngestFileUriArgs {
+            page_id,
+            uri,
+            mode,
+            mime,
         })
     })
     .await

@@ -38,7 +38,8 @@ use omniview_engine::{
     HistoryState, NotePageSnapshot, NotePageSummary, NoteSectionSummary, NotebookSummary,
     NotesAttachmentMode, NotesCreateNotebookArgs, NotesCreatePageArgs, NotesCreateSectionArgs,
     NotesDeleteNotebookArgs, NotesDeletePageArgs, NotesDeleteSectionArgs,
-    NotesEnsureDefaultPageArgs, NotesIngestAttachmentResult, NotesLoadPageArgs,
+    NotesEnsureDefaultPageArgs, NotesIngestAttachmentResult, NotesIngestFileUriArgs,
+    NotesLoadPageArgs, NotesProbeFileResult, NotesProbeFileUriArgs,
     NotesRegisterLinkedAttachmentArgs, NotesRenameNotebookArgs, NotesRenamePageArgs,
     NotesRenameSectionArgs, NotesSavePagePatchArgs, NotesTreeSnapshot, OmniViewEngine, OpenHistory,
     PluginInstallArgs, PluginStatusArgs, PrefsGetArgs, PrefsSetArgs, ProviderInvokeArgs,
@@ -47,7 +48,8 @@ use omniview_engine::{
     ENTITLEMENT_STATUS_COMMAND, EXPLORER_LOCATIONS_COMMAND, HISTORY_GET_COMMAND,
     NOTES_CREATE_NOTEBOOK_COMMAND, NOTES_CREATE_PAGE_COMMAND, NOTES_CREATE_SECTION_COMMAND,
     NOTES_DELETE_NOTEBOOK_COMMAND, NOTES_DELETE_PAGE_COMMAND, NOTES_DELETE_SECTION_COMMAND,
-    NOTES_ENSURE_DEFAULT_PAGE_COMMAND, NOTES_LIST_TREE_COMMAND, NOTES_LOAD_PAGE_COMMAND,
+    NOTES_ENSURE_DEFAULT_PAGE_COMMAND, NOTES_INGEST_FILE_URI_COMMAND, NOTES_LIST_TREE_COMMAND,
+    NOTES_LOAD_PAGE_COMMAND, NOTES_PROBE_FILE_URI_COMMAND,
     NOTES_REGISTER_LINKED_ATTACHMENT_COMMAND, NOTES_RENAME_NOTEBOOK_COMMAND,
     NOTES_RENAME_PAGE_COMMAND, NOTES_RENAME_SECTION_COMMAND, NOTES_SAVE_PAGE_PATCH_COMMAND,
     PDFIUM_PLUGIN_ID,
@@ -1061,6 +1063,9 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<NotesSavePagePatchArgs>(&cfg),
         declaration::<NotesRegisterLinkedAttachmentArgs>(&cfg),
         declaration::<NotesIngestAttachmentResult>(&cfg),
+        declaration::<NotesProbeFileUriArgs>(&cfg),
+        declaration::<NotesProbeFileResult>(&cfg),
+        declaration::<NotesIngestFileUriArgs>(&cfg),
     ]
     .concat();
     let core_commands = [
@@ -1377,6 +1382,16 @@ fn outputs() -> BTreeMap<&'static str, String> {
             NOTES_REGISTER_LINKED_ATTACHMENT_COMMAND,
             OmniViewEngine::notes_register_linked_attachment_args,
         ),
+        core_command(
+            &cfg,
+            NOTES_PROBE_FILE_URI_COMMAND,
+            OmniViewEngine::notes_probe_file_uri_args,
+        ),
+        core_command(
+            &cfg,
+            NOTES_INGEST_FILE_URI_COMMAND,
+            OmniViewEngine::notes_ingest_file_uri_args,
+        ),
     ]
     .concat();
     let command_names = [
@@ -1475,6 +1490,8 @@ fn outputs() -> BTreeMap<&'static str, String> {
             "notesRegisterLinkedAttachment",
             NOTES_REGISTER_LINKED_ATTACHMENT_COMMAND,
         ),
+        ("notesProbeFileUri", NOTES_PROBE_FILE_URI_COMMAND),
+        ("notesIngestFileUri", NOTES_INGEST_FILE_URI_COMMAND),
     ]
     .map(|(key, command)| format!("  {key}: {command:?},\n"))
     .concat();
@@ -2483,6 +2500,14 @@ fn dispatch(
             )?)
             .map_err(invalid)
         }
+        NOTES_PROBE_FILE_URI_COMMAND => serde_json::to_value(
+            engine.notes_probe_file_uri_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        NOTES_INGEST_FILE_URI_COMMAND => serde_json::to_value(
+            engine.notes_ingest_file_uri_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
         _ => Err(AppError::unsupported_action("contract", "unknown-command")),
     }
 }

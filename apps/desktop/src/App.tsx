@@ -3836,6 +3836,8 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
           key={viewId}
           viewId={viewId}
           initialPageId={initialPageId}
+          onOpenUri={viewerCallbacks.onOpenUri}
+          onOpenWithDefaultApp={viewerCallbacks.onOpenWithDefaultApp}
           onPageTitleChange={(pageId, nextTitle) => {
             useAppStore.setState((st) => ({
               tabs: st.tabs.map((tb) =>

@@ -405,6 +405,8 @@ pub fn run() {
             commands::notes::notes_load_page,
             commands::notes::notes_save_page_patch,
             commands::notes::notes_register_linked_attachment,
+            commands::notes::notes_probe_file_uri,
+            commands::notes::notes_ingest_file_uri,
             commands::notes::notes_ingest_attachment,
             commands::text::text_save_excerpt_file,
             commands::pdf::pdf_save_attachment,

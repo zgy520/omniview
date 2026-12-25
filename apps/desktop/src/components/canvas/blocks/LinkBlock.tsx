@@ -1,0 +1,137 @@
+import { useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { systemClient } from '../../../services/systemClient';
+import { isSafeExternalHttpUrl, parseLinkPayload } from '../blockSchemas';
+
+export interface LinkBlockProps {
+  payloadJson: string;
+  editing: boolean;
+  onChangePayload: (nextJson: string) => void;
+  onExitEdit: () => void;
+}
+
+/**
+ * External web link card with ZERO silent network metadata fetching (ADR-010 #17).
+ * Only allows opening `http:` / `https:` URLs through the OS shell.
+ */
+export function LinkBlock({
+  payloadJson,
+  editing,
+  onChangePayload,
+  onExitEdit,
+}: LinkBlockProps) {
+  const { t } = useTranslation('common');
+  const payload = parseLinkPayload(payloadJson);
+  const [urlError, setUrlError] = useState(false);
+
+  const safe = isSafeExternalHttpUrl(payload.url);
+  let host = '';
+  if (safe) {
+    try {
+      host = new URL(payload.url).hostname;
+    } catch {
+      host = '';
+    }
+  }
+
+  const handleOpen = () => {
+    if (!isSafeExternalHttpUrl(payload.url)) {
+      setUrlError(true);
+      return;
+    }
+    setUrlError(false);
+    void systemClient.openExternalUrl(payload.url.trim());
+  };
+
+  if (editing) {
+    return (
+      <div
+        onMouseDown={(ev) => ev.stopPropagation()}
+        className="flex min-h-0 min-w-0 flex-1 flex-col gap-1.5 overflow-auto p-2.5 text-xs"
+      >
+        <input
+          autoFocus
+          type="url"
+          data-testid="canvas-link-url-input"
+          value={payload.url}
+          placeholder="https://..."
+          onChange={(ev) => {
+            setUrlError(false);
+            onChangePayload(JSON.stringify({ ...payload, url: ev.target.value }));
+          }}
+          className="w-full rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-2 py-1 text-xs text-[var(--ov-fg)] outline-none"
+        />
+        <input
+          type="text"
+          data-testid="canvas-link-title-input"
+          value={payload.title ?? ''}
+          placeholder={t('notes.link_title_placeholder')}
+          onChange={(ev) =>
+            onChangePayload(JSON.stringify({ ...payload, title: ev.target.value }))
+          }
+          className="w-full rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-2 py-1 text-xs text-[var(--ov-fg)] outline-none"
+        />
+        <textarea
+          value={payload.note ?? ''}
+          placeholder={t('notes.link_note_placeholder')}
+          onChange={(ev) =>
+            onChangePayload(JSON.stringify({ ...payload, note: ev.target.value }))
+          }
+          className="min-h-0 flex-1 resize-none rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-2 py-1 text-[11px] text-[var(--ov-fg)] outline-none"
+        />
+        <div className="flex shrink-0 items-center justify-between gap-2">
+          {urlError && (
+            <span className="truncate text-[10px] text-[var(--ov-danger)]">
+              {t('notes.link_invalid_url')}
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={onExitEdit}
+            className="ov-btn-ghost ms-auto h-5 px-2 text-[11px]"
+          >
+            OK
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      data-testid="canvas-block-link-inner"
+      className="flex min-h-0 min-w-0 flex-1 flex-col gap-1 overflow-hidden p-2.5 text-xs"
+    >
+      <div className="flex min-w-0 items-center justify-between gap-2">
+        <span className="min-w-0 truncate rounded bg-[var(--ov-chrome)] px-1.5 py-0.5 text-[10px] text-[var(--ov-muted)]">
+          {host || t('notes.link_block')}
+        </span>
+        <button
+          type="button"
+          data-testid="canvas-link-open-btn"
+          onMouseDown={(ev) => ev.stopPropagation()}
+          onClick={handleOpen}
+          className="ov-btn-ghost h-5 shrink-0 px-1.5 text-[10px]"
+        >
+          {t('notes.link_open')}
+        </button>
+      </div>
+      <div className="truncate font-semibold text-[var(--ov-fg)]" title={payload.title || payload.url}>
+        {payload.title || payload.url || t('notes.link_title_placeholder')}
+      </div>
+      <div className="truncate text-[11px] text-[var(--ov-muted)]" title={payload.url}>
+        {payload.url}
+      </div>
+      {payload.note && (
+        <div className="min-h-0 flex-1 overflow-auto text-[11px] wrap-anywhere text-[var(--ov-muted)]">
+          {payload.note}
+        </div>
+      )}
+      {urlError && (
+        <div data-testid="canvas-link-url-error" className="shrink-0 text-[10px] text-[var(--ov-danger)]">
+          {t('notes.link_invalid_url')}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -3,12 +3,14 @@ pub mod cas;
 use omniview_core::{
     AppError, AssetPayload, AssetRangeOutcome, ByteRangeSpec, CanvasBlockDto, CanvasEdgeDto,
     CanvasViewport, HlcClock, NotePageSnapshot, NotePageSummary, NoteSectionSummary,
-    NotebookSummary, NotesCasPort, NotesCreateNotebookArgs, NotesCreatePageArgs,
-    NotesCreateSectionArgs, NotesDeleteNotebookArgs, NotesDeletePageArgs, NotesDeleteSectionArgs,
-    NotesEnsureDefaultPageArgs, NotesIngestAttachmentResult, NotesLoadPageArgs, NotesPort,
-    NotesRegisterLinkedAttachmentArgs, NotesRenameNotebookArgs, NotesRenamePageArgs,
-    NotesRenameSectionArgs, NotesSavePagePatchArgs, NotesStoragePort, NotesTreeSnapshot,
-    ResourceUri, MAX_CANVAS_PAYLOAD_BYTES, MAX_NOTE_TITLE_CHARS,
+    NotebookSummary, NotesAttachmentMode, NotesCasPort, NotesCreateNotebookArgs,
+    NotesCreatePageArgs, NotesCreateSectionArgs, NotesDeleteNotebookArgs, NotesDeletePageArgs,
+    NotesDeleteSectionArgs, NotesEnsureDefaultPageArgs, NotesIngestAttachmentResult,
+    NotesIngestFileUriArgs, NotesLoadPageArgs, NotesPort, NotesProbeFileResult,
+    NotesProbeFileUriArgs, NotesRegisterLinkedAttachmentArgs, NotesRenameNotebookArgs,
+    NotesRenamePageArgs, NotesRenameSectionArgs, NotesSavePagePatchArgs, NotesStoragePort,
+    NotesTreeSnapshot, ResourceUri, MAX_CANVAS_MANAGED_ATTACHMENT_BYTES, MAX_CANVAS_PAYLOAD_BYTES,
+    MAX_NOTE_TITLE_CHARS,
 };
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -300,6 +302,63 @@ impl NotesPort for NotesService {
             &args.mime,
             args.size_bytes,
         )
+    }
+
+    fn probe_file_uri(
+        &self,
+        args: NotesProbeFileUriArgs,
+    ) -> Result<NotesProbeFileResult, AppError> {
+        let uri = ResourceUri::parse(&args.uri)?;
+        let size_bytes = self.cas.stat_size(&uri)?;
+        let title = cas::uri_basename(&uri);
+        let mime = cas::infer_mime_from_name(&title).to_string();
+        Ok(NotesProbeFileResult {
+            uri: uri.as_str().to_string(),
+            title,
+            mime,
+            size_bytes: size_bytes.min(i64::MAX as u64) as i64,
+        })
+    }
+
+    fn ingest_file_uri(
+        &self,
+        args: NotesIngestFileUriArgs,
+    ) -> Result<NotesIngestAttachmentResult, AppError> {
+        let uri = ResourceUri::parse(&args.uri)?;
+        let title = cas::uri_basename(&uri);
+        let mime = args
+            .mime
+            .as_deref()
+            .map(cas::normalize_mime)
+            .unwrap_or_else(|| cas::infer_mime_from_name(&title).to_string());
+        match args.mode {
+            NotesAttachmentMode::Linked => {
+                let size_bytes = self.cas.stat_size(&uri)?.min(i64::MAX as u64) as i64;
+                cas::register_linked(
+                    self.storage.as_ref(),
+                    &self.device_id,
+                    &self.next_hlc(),
+                    &args.page_id,
+                    uri.as_str(),
+                    &mime,
+                    size_bytes,
+                )
+            }
+            NotesAttachmentMode::Managed => {
+                let bytes = self
+                    .cas
+                    .read_full(&uri, MAX_CANVAS_MANAGED_ATTACHMENT_BYTES)?;
+                let hlc_ts = self.next_hlc();
+                let ctx = cas::CasContext {
+                    storage: self.storage.as_ref(),
+                    cas: self.cas.as_ref(),
+                    app_data_uri: &self.app_data_uri,
+                    device_id: &self.device_id,
+                    hlc_ts: &hlc_ts,
+                };
+                cas::ingest_managed(&ctx, &args.page_id, &mime, &bytes)
+            }
+        }
     }
 
     fn read_attachment_asset(&self, page_id: &str, att_id: &str) -> Result<AssetPayload, AppError> {
@@ -650,6 +709,15 @@ mod tests {
             Ok(self.0.lock().unwrap().cas_files.contains_key(uri.as_str()))
         }
 
+        fn stat_size(&self, uri: &ResourceUri) -> Result<u64, AppError> {
+            let st = self.0.lock().unwrap();
+            let data = st
+                .cas_files
+                .get(uri.as_str())
+                .ok_or_else(|| AppError::internal("missing"))?;
+            Ok(data.len() as u64)
+        }
+
         fn read_full(&self, uri: &ResourceUri, max_bytes: usize) -> Result<Vec<u8>, AppError> {
             let st = self.0.lock().unwrap();
             let data = st
@@ -946,5 +1014,81 @@ mod tests {
         assert!(tree.pages.is_empty());
         // Physical row still exists with HLC tombstone.
         assert!(backend.0.lock().unwrap().pages.contains_key(&page.id));
+    }
+
+    #[test]
+    fn probe_and_ingest_file_uri_support_managed_dedup_and_linked_zero_copy() {
+        let (svc, backend) = make_service();
+        let page = svc
+            .ensure_default_page(NotesEnsureDefaultPageArgs {
+                default_notebook_title: "NB".into(),
+                default_section_title: "SEC".into(),
+                default_page_title: "PAGE".into(),
+            })
+            .unwrap();
+
+        let src_uri = "file:///D:/clips/Demo%20Video.mp4";
+        backend
+            .0
+            .lock()
+            .unwrap()
+            .cas_files
+            .insert(src_uri.to_string(), b"MP4PAYLOAD123456".to_vec());
+
+        let probed = svc
+            .probe_file_uri(NotesProbeFileUriArgs {
+                uri: src_uri.to_string(),
+            })
+            .unwrap();
+        assert_eq!(probed.title, "Demo Video.mp4");
+        assert_eq!(probed.mime, "video/mp4");
+        assert_eq!(probed.size_bytes, 16);
+
+        let managed_a = svc
+            .ingest_file_uri(NotesIngestFileUriArgs {
+                page_id: page.page.id.clone(),
+                uri: src_uri.to_string(),
+                mode: NotesAttachmentMode::Managed,
+                mime: None,
+            })
+            .unwrap();
+        let managed_b = svc
+            .ingest_file_uri(NotesIngestFileUriArgs {
+                page_id: page.page.id.clone(),
+                uri: src_uri.to_string(),
+                mode: NotesAttachmentMode::Managed,
+                mime: None,
+            })
+            .unwrap();
+        assert_eq!(managed_a.attachment.id, managed_b.attachment.id);
+        assert_eq!(managed_b.attachment.ref_count, 2);
+        assert_eq!(backend.0.lock().unwrap().cas_writes, 1);
+
+        let linked = svc
+            .ingest_file_uri(NotesIngestFileUriArgs {
+                page_id: page.page.id.clone(),
+                uri: src_uri.to_string(),
+                mode: NotesAttachmentMode::Linked,
+                mime: None,
+            })
+            .unwrap();
+        assert_eq!(linked.attachment.storage_mode, NotesAttachmentMode::Linked);
+        assert_eq!(linked.attachment.local_uri.as_deref(), Some(src_uri));
+        assert_eq!(backend.0.lock().unwrap().cas_writes, 1);
+
+        // Oversized managed ingest is refused cleanly.
+        let huge_uri = "file:///D:/clips/huge.mp4";
+        backend.0.lock().unwrap().cas_files.insert(
+            huge_uri.to_string(),
+            vec![0u8; MAX_CANVAS_MANAGED_ATTACHMENT_BYTES + 1],
+        );
+        assert!(svc
+            .ingest_file_uri(NotesIngestFileUriArgs {
+                page_id: page.page.id,
+                uri: huge_uri.to_string(),
+                mode: NotesAttachmentMode::Managed,
+                mime: None,
+            })
+            .is_err());
     }
 }

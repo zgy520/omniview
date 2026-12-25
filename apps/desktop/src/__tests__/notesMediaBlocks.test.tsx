@@ -1,0 +1,330 @@
+import { createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { I18nextProvider } from 'react-i18next';
+import type { CanvasBlockDto, NotePageSnapshot } from '../generated/core';
+import { applyLocaleToDocument, defaultManifest, initI18nWithManifest } from '../i18n';
+import { NotesCanvasWorkspace } from '../components/canvas/NotesCanvasWorkspace';
+import { notesClient } from '../services/notesClient';
+import { systemClient } from '../services/systemClient';
+import { setDirtyPromptResolver } from '../utils/dirtyGuardRegistry';
+
+vi.mock('../services/notesClient', () => ({
+  notesClient: {
+    listTree: vi.fn(),
+    ensureDefaultPage: vi.fn(),
+    createNotebook: vi.fn(),
+    renameNotebook: vi.fn(),
+    deleteNotebook: vi.fn(),
+    createSection: vi.fn(),
+    renameSection: vi.fn(),
+    deleteSection: vi.fn(),
+    createPage: vi.fn(),
+    renamePage: vi.fn(),
+    deletePage: vi.fn(),
+    loadPage: vi.fn(),
+    savePagePatch: vi.fn().mockResolvedValue(undefined),
+    registerLinkedAttachment: vi.fn(),
+    probeFileUri: vi.fn(),
+    ingestFileUri: vi.fn(),
+    ingestAttachment: vi.fn(),
+  },
+}));
+
+vi.mock('../services/systemClient', () => ({
+  systemClient: {
+    pickFileUris: vi.fn().mockResolvedValue([]),
+    openExternalUrl: vi.fn().mockResolvedValue(undefined),
+    openWithDefaultApp: vi.fn().mockResolvedValue(undefined),
+  },
+}));
+
+async function renderWithI18n(ui: React.ReactElement, locale = 'en') {
+  const instance = await initI18nWithManifest(undefined, undefined, locale);
+  applyLocaleToDocument(defaultManifest, locale);
+  return render(<I18nextProvider i18n={instance}>{ui}</I18nextProvider>);
+}
+
+function makeBlock(
+  id: string,
+  blockType: string,
+  payload: unknown,
+  x: number,
+  y: number,
+  extra?: Partial<CanvasBlockDto>,
+): CanvasBlockDto {
+  return {
+    id,
+    page_id: 'pg-media',
+    block_type: blockType,
+    x,
+    y,
+    w: 280,
+    h: 180,
+    z_index: 1,
+    payload_json: JSON.stringify(payload),
+    source_uri: null,
+    anchor_json: null,
+    fallback_text: null,
+    schema_version: 1,
+    updated_at: 100,
+    ...extra,
+  };
+}
+
+function setupPage(snap: NotePageSnapshot) {
+  vi.mocked(notesClient.listTree).mockResolvedValue({
+    notebooks: [{ id: 'nb-1', title: 'Media Notebook', sort_order: 0, updated_at: 100 }],
+    sections: [{ id: 'sec-1', notebook_id: 'nb-1', title: 'Assets', sort_order: 0, updated_at: 100 }],
+    pages: [snap.page],
+  });
+  vi.mocked(notesClient.loadPage).mockResolvedValue(snap);
+}
+
+describe('P2-07 Notes all-media canvas blocks', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setDirtyPromptResolver(null);
+    vi.mocked(notesClient.savePagePatch).mockResolvedValue(undefined);
+    vi.mocked(systemClient.pickFileUris).mockResolvedValue([]);
+  });
+
+  afterEach(() => {
+    setDirtyPromptResolver(null);
+    vi.unstubAllGlobals();
+    applyLocaleToDocument(defaultManifest, 'en');
+  });
+
+  it('renders rich text Markdown, toggles checklist, validates links, opens files, and preserves edge curve/label', async () => {
+    const snap: NotePageSnapshot = {
+      page: { id: 'pg-media', section_id: 'sec-1', title: 'All Media', sort_order: 0, updated_at: 100 },
+      viewport: { x: 0, y: 0, zoom: 1 },
+      blocks: [
+        makeBlock(
+          'b-txt',
+          'text',
+          { text: '# Heading\n**Bold** ==Glow==\n- [ ] Ship P2-07', bg: 'yellow' },
+          0,
+          0,
+        ),
+        makeBlock('b-bad-link', 'link', { url: 'javascript:alert(1)', title: 'Unsafe Link' }, 300, 0),
+        makeBlock('b-good-link', 'link', { url: 'https://example.com/docs', title: 'OmniView Docs' }, 600, 0),
+        makeBlock(
+          'b-file',
+          'file',
+          { title: 'Architecture_Spec_Very_Long_Filename_Check.pdf', ext: 'pdf', sizeBytes: 4096, uri: 'file:///D:/docs/spec.pdf' },
+          0,
+          220,
+        ),
+        makeBlock('b-unk', 'future.mindmap', { raw: true }, 300, 220, {
+          schema_version: 4,
+          fallback_text: 'Keep intact',
+        }),
+      ],
+      edges: [
+        {
+          id: 'e-1',
+          page_id: 'pg-media',
+          from_block_id: 'b-txt',
+          to_block_id: 'b-bad-link',
+          from_port: 'right',
+          to_port: 'left',
+          style_json: '{"curve":"bezier"}',
+          label: 'rel',
+          updated_at: 100,
+        },
+      ],
+    };
+    setupPage(snap);
+    const onOpenUri = vi.fn();
+
+    await renderWithI18n(<NotesCanvasWorkspace viewId="v-media-1" onOpenUri={onOpenUri} />);
+    await screen.findByTestId('canvas-richtext-rendered');
+
+    // Checklist toggles inline and triggers save.
+    const checkbox = screen.getByRole('checkbox');
+    expect(checkbox).not.toBeChecked();
+    fireEvent.click(checkbox);
+    expect(checkbox).toBeChecked();
+
+    // Unsafe javascript: URL is blocked.
+    const openButtons = screen.getAllByTestId('canvas-link-open-btn');
+    fireEvent.click(openButtons[0]!);
+    expect(systemClient.openExternalUrl).not.toHaveBeenCalled();
+    expect(await screen.findByTestId('canvas-link-url-error')).toBeInTheDocument();
+
+    // Safe https URL opens via systemClient.
+    fireEvent.click(openButtons[1]!);
+    expect(systemClient.openExternalUrl).toHaveBeenCalledWith('https://example.com/docs');
+
+    // File card delegates to onOpenUri.
+    fireEvent.click(screen.getByTestId('canvas-file-open-btn'));
+    expect(onOpenUri).toHaveBeenCalledWith('file:///D:/docs/spec.pdf');
+
+    // Selecting edge reveals curve switcher and label input.
+    fireEvent.click(screen.getByTestId('canvas-edge-path'));
+    fireEvent.click(screen.getByTestId('canvas-edge-curve-straight'));
+    fireEvent.change(screen.getByTestId('canvas-edge-label-input'), {
+      target: { value: 'depends' },
+    });
+
+    await waitFor(
+      () => {
+        expect(notesClient.savePagePatch).toHaveBeenCalled();
+      },
+      { timeout: 2500 },
+    );
+    const patch = vi.mocked(notesClient.savePagePatch).mock.calls.at(-1)?.[0];
+    expect(patch?.upsertBlocks.some((b) => b.id === 'b-unk')).toBe(false);
+    expect(patch?.upsertBlocks.find((b) => b.id === 'b-txt')?.payload_json).toContain('[x] Ship P2-07');
+    expect(patch?.upsertEdges[0]?.label).toBe('depends');
+    expect(patch?.upsertEdges[0]?.style_json).toContain('straight');
+  });
+
+  it('handles image paste, audio timestamping, video lazy mount/fallback, large-media mode dialog, and recorder', async () => {
+    const snap: NotePageSnapshot = {
+      page: { id: 'pg-media', section_id: 'sec-1', title: 'Media Stage', sort_order: 0, updated_at: 100 },
+      viewport: { x: 0, y: 0, zoom: 1 },
+      blocks: [
+        makeBlock(
+          'b-img',
+          'image',
+          { attachmentId: 'att-img', mime: 'image/png', caption: 'Old caption', rotation: 0 },
+          0,
+          0,
+        ),
+        makeBlock(
+          'b-aud',
+          'audio',
+          {
+            attachmentId: 'att-aud',
+            title: 'Voice Note',
+            mime: 'audio/webm',
+            storageMode: 'managed',
+            timestamps: [],
+          },
+          320,
+          0,
+        ),
+        makeBlock(
+          'b-vid',
+          'video',
+          {
+            attachmentId: 'att-vid',
+            title: 'Clip.mkv',
+            mime: 'video/x-matroska',
+            storageMode: 'linked',
+            localUri: 'file:///D:/videos/Clip.mkv',
+            sizeBytes: 30 * 1024 * 1024,
+          },
+          0,
+          260,
+        ),
+      ],
+      edges: [],
+    };
+    setupPage(snap);
+    vi.mocked(notesClient.ingestAttachment).mockResolvedValue({
+      attachment: {
+        id: 'att-new',
+        blake3_hash: 'abcd1234',
+        mime: 'image/png',
+        size_bytes: 8,
+        storage_mode: 'managed',
+        local_uri: null,
+        ref_count: 1,
+      },
+      asset_url: 'omniview-asset://notes/pg-media/att/att-new',
+    });
+    vi.mocked(notesClient.probeFileUri).mockResolvedValue({
+      uri: 'file:///D:/videos/Big.mp4',
+      title: 'Big.mp4',
+      mime: 'video/mp4',
+      size_bytes: 30 * 1024 * 1024,
+    });
+    vi.mocked(notesClient.ingestFileUri).mockResolvedValue({
+      attachment: {
+        id: 'att-big',
+        blake3_hash: 'deadbeef',
+        mime: 'video/mp4',
+        size_bytes: 30 * 1024 * 1024,
+        storage_mode: 'linked',
+        local_uri: 'file:///D:/videos/Big.mp4',
+        ref_count: 1,
+      },
+      asset_url: 'omniview-asset://notes/pg-media/att/att-big',
+    });
+    vi.mocked(systemClient.pickFileUris).mockResolvedValue(['file:///D:/videos/Big.mp4']);
+
+    const onOpenWithDefaultApp = vi.fn();
+    await renderWithI18n(
+      <NotesCanvasWorkspace viewId="v-media-2" onOpenWithDefaultApp={onOpenWithDefaultApp} />,
+    );
+
+    // Video renders static poster initially (ZERO <video> elements mounted).
+    expect(await screen.findByTestId('canvas-video-poster')).toBeInTheDocument();
+    expect(screen.queryByTestId('canvas-video-element')).not.toBeInTheDocument();
+
+    // Clicking Play mounts <video>; decode error falls back to "Open with default app".
+    fireEvent.click(screen.getByTestId('canvas-video-play-btn'));
+    const vidEl = await screen.findByTestId('canvas-video-element');
+    expect(vidEl.getAttribute('src')).toContain('/notes/pg-media/att/att-vid');
+    fireEvent.error(vidEl);
+    expect(await screen.findByTestId('canvas-video-unsupported')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('canvas-video-open-default-btn'));
+    expect(onOpenWithDefaultApp).toHaveBeenCalledWith('file:///D:/videos/Clip.mkv');
+
+    // Audio block streams from notes asset URL and records timestamp notes.
+    const audEl = screen.getByTestId('canvas-audio-element') as HTMLAudioElement;
+    expect(audEl.getAttribute('src')).toContain('/notes/pg-media/att/att-aud');
+    Object.defineProperty(audEl, 'currentTime', { value: 65, writable: true });
+    fireEvent.change(screen.getByTestId('canvas-audio-timestamp-input'), {
+      target: { value: 'Key quote' },
+    });
+    fireEvent.click(screen.getByTestId('canvas-audio-add-timestamp-btn'));
+    expect(await screen.findByTestId('canvas-media-timestamp-seek')).toHaveTextContent('01:05');
+
+    // Image caption edits and pasting raw PNG sends Uint8Array.
+    fireEvent.change(screen.getByTestId('canvas-image-caption-input'), {
+      target: { value: 'Updated caption' },
+    });
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const imageFile = {
+      type: 'image/png',
+      name: 'paste.png',
+      arrayBuffer: async () => pngBytes.buffer.slice(0),
+    } as unknown as File;
+    const pasteEv = createEvent.paste(screen.getByTestId('notes-canvas-stage-root'));
+    Object.defineProperty(pasteEv, 'clipboardData', { value: { files: [imageFile] } });
+    fireEvent(screen.getByTestId('notes-canvas-stage-root'), pasteEv);
+    await waitFor(() => {
+      expect(notesClient.ingestAttachment).toHaveBeenCalledTimes(1);
+    });
+    expect(vi.mocked(notesClient.ingestAttachment).mock.calls[0]?.[2]).toBeInstanceOf(Uint8Array);
+
+    // Importing > 25 MiB video prompts managed vs linked dialog.
+    fireEvent.click(screen.getByTestId('canvas-add-media-btn'));
+    expect(await screen.findByTestId('media-import-mode-dialog')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('media-import-linked-btn'));
+    await waitFor(() => {
+      expect(notesClient.ingestFileUri).toHaveBeenCalledWith({
+        pageId: 'pg-media',
+        uri: 'file:///D:/videos/Big.mp4',
+        mode: 'linked',
+        mime: 'video/mp4',
+      });
+    });
+
+    // Denied microphone permission reports localized alert.
+    vi.stubGlobal('MediaRecorder', class { static isTypeSupported() { return true; } });
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getUserMedia: vi.fn().mockRejectedValue(Object.assign(new Error('denied'), { name: 'NotAllowedError' })),
+      },
+    });
+    fireEvent.click(screen.getByTestId('canvas-record-audio-btn'));
+    expect(await screen.findByTestId('canvas-notice-error')).toHaveTextContent(
+      'Microphone permission denied.',
+    );
+  });
+});

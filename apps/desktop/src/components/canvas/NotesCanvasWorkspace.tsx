@@ -14,12 +14,16 @@ import { NotesSidebarTree } from './NotesSidebarTree';
 export interface NotesCanvasWorkspaceProps {
   viewId: string;
   initialPageId?: string | null;
+  onOpenUri?: (uri: string) => void;
+  onOpenWithDefaultApp?: (uri: string) => void;
   onPageTitleChange?: (pageId: string, title: string) => void;
 }
 
 export function NotesCanvasWorkspace({
   viewId,
   initialPageId,
+  onOpenUri,
+  onOpenWithDefaultApp,
   onPageTitleChange,
 }: NotesCanvasWorkspaceProps) {
   const { t } = useTranslation('common');
@@ -222,6 +226,8 @@ export function NotesCanvasWorkspace({
             pageSnapshot={activeSnapshot}
             sidebarOpen={sidebarOpen}
             onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
+            onOpenUri={onOpenUri}
+            onOpenWithDefaultApp={onOpenWithDefaultApp}
           />
         ) : null}
       </div>

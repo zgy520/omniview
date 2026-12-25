@@ -19,15 +19,86 @@ pub fn safe_ext_for_mime(mime: &str) -> &'static str {
         "image/webp" => "webp",
         "image/gif" => "gif",
         "image/svg+xml" => "svg",
+        "image/bmp" => "bmp",
+        "image/avif" => "avif",
         "audio/mpeg" | "audio/mp3" => "mp3",
         "audio/wav" | "audio/x-wav" => "wav",
         "audio/ogg" => "ogg",
         "audio/mp4" | "audio/x-m4a" | "audio/m4a" => "m4a",
         "audio/flac" => "flac",
         "audio/webm" => "webm",
+        "audio/aac" => "aac",
+        "audio/opus" => "opus",
         "video/webm" => "webm",
         "video/mp4" => "mp4",
+        "video/quicktime" => "mov",
+        "video/x-matroska" => "mkv",
+        "video/x-msvideo" => "avi",
         _ => "bin",
+    }
+}
+
+pub fn infer_mime_from_name(name: &str) -> &'static str {
+    let ext = name
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "svg" => "image/svg+xml",
+        "bmp" => "image/bmp",
+        "avif" => "image/avif",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "ogg" => "audio/ogg",
+        "m4a" => "audio/mp4",
+        "flac" => "audio/flac",
+        "aac" => "audio/aac",
+        "opus" => "audio/opus",
+        "mp4" | "m4v" => "video/mp4",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "mkv" => "video/x-matroska",
+        "avi" => "video/x-msvideo",
+        "pdf" => "application/pdf",
+        "md" | "markdown" => "text/markdown",
+        "txt" | "log" => "text/plain",
+        "json" => "application/json",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        _ => "application/octet-stream",
+    }
+}
+
+pub fn uri_basename(uri: &ResourceUri) -> String {
+    let raw = uri.as_str();
+    let without_query = raw.split(['?', '#']).next().unwrap_or(raw);
+    let seg = without_query.rsplit(['/', '\\']).next().unwrap_or("file");
+    let mut out = Vec::with_capacity(seg.len());
+    let bytes = seg.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    let decoded = String::from_utf8_lossy(&out).into_owned();
+    if decoded.is_empty() {
+        "file".to_string()
+    } else {
+        decoded
     }
 }
 
@@ -208,14 +279,21 @@ fn static_mime(mime: &str) -> &'static str {
         "image/webp" => "image/webp",
         "image/gif" => "image/gif",
         "image/svg+xml" => "image/svg+xml",
+        "image/bmp" => "image/bmp",
+        "image/avif" => "image/avif",
         "audio/mpeg" | "audio/mp3" => "audio/mpeg",
         "audio/wav" | "audio/x-wav" => "audio/wav",
         "audio/ogg" => "audio/ogg",
         "audio/mp4" | "audio/x-m4a" | "audio/m4a" => "audio/mp4",
         "audio/flac" => "audio/flac",
         "audio/webm" => "audio/webm",
+        "audio/aac" => "audio/aac",
+        "audio/opus" => "audio/opus",
         "video/webm" => "video/webm",
         "video/mp4" => "video/mp4",
+        "video/quicktime" => "video/quicktime",
+        "video/x-matroska" => "video/x-matroska",
+        "video/x-msvideo" => "video/x-msvideo",
         _ => "application/octet-stream",
     }
 }

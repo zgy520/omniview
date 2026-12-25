@@ -25,6 +25,8 @@ vi.mock('../services/notesClient', () => ({
     loadPage: vi.fn(),
     savePagePatch: vi.fn().mockResolvedValue(undefined),
     registerLinkedAttachment: vi.fn(),
+    probeFileUri: vi.fn(),
+    ingestFileUri: vi.fn(),
     ingestAttachment: vi.fn(),
   },
 }));

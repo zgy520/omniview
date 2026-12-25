@@ -4,7 +4,8 @@ use omniview_core::{
     NotePageSummary, NoteSectionSummary, NotebookSummary, NotesCasPort, NotesCreateNotebookArgs,
     NotesCreatePageArgs, NotesCreateSectionArgs, NotesDeleteNotebookArgs, NotesDeletePageArgs,
     NotesDeleteSectionArgs, NotesEnsureDefaultPageArgs, NotesIngestAttachmentResult,
-    NotesLoadPageArgs, NotesPort, NotesRegisterLinkedAttachmentArgs, NotesRenameNotebookArgs,
+    NotesIngestFileUriArgs, NotesLoadPageArgs, NotesPort, NotesProbeFileResult,
+    NotesProbeFileUriArgs, NotesRegisterLinkedAttachmentArgs, NotesRenameNotebookArgs,
     NotesRenamePageArgs, NotesRenameSectionArgs, NotesSavePagePatchArgs, NotesTreeSnapshot,
     ResourceUri,
 };
@@ -53,6 +54,11 @@ impl NotesCasPort for VfsNotesCasAdapter {
 
     fn exists(&self, uri: &ResourceUri) -> Result<bool, AppError> {
         Ok(self.vfs.stat(uri).is_ok())
+    }
+
+    fn stat_size(&self, uri: &ResourceUri) -> Result<u64, AppError> {
+        let stat = self.vfs.stat(uri)?;
+        Ok(stat.size_bytes.unwrap_or(0))
     }
 
     fn read_full(&self, uri: &ResourceUri, max_bytes: usize) -> Result<Vec<u8>, AppError> {
@@ -241,6 +247,20 @@ impl OmniViewEngine {
         args: NotesRegisterLinkedAttachmentArgs,
     ) -> Result<NotesIngestAttachmentResult, AppError> {
         self.notes_port()?.register_linked_attachment(args)
+    }
+
+    pub fn notes_probe_file_uri_args(
+        &self,
+        args: NotesProbeFileUriArgs,
+    ) -> Result<NotesProbeFileResult, AppError> {
+        self.notes_port()?.probe_file_uri(args)
+    }
+
+    pub fn notes_ingest_file_uri_args(
+        &self,
+        args: NotesIngestFileUriArgs,
+    ) -> Result<NotesIngestAttachmentResult, AppError> {
+        self.notes_port()?.ingest_file_uri(args)
     }
 
     pub(super) fn read_notes_asset(

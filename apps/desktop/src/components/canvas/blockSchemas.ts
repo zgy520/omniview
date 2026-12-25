@@ -1,0 +1,216 @@
+import type { NotesAttachmentMode } from '../../generated/core';
+
+export const LARGE_MEDIA_THRESHOLD_BYTES = 25 * 1024 * 1024;
+export const MAX_MANAGED_ATTACHMENT_BYTES = 64 * 1024 * 1024;
+
+export type TextCardBg = 'default' | 'yellow' | 'blue' | 'green' | 'rose';
+
+export interface TextBlockPayload {
+  text: string;
+  bg?: TextCardBg;
+}
+
+export interface ImageBlockPayload {
+  attachmentId: string;
+  mime: string;
+  caption?: string;
+  rotation?: 0 | 90 | 180 | 270;
+  originalUri?: string | null;
+}
+
+export interface LinkBlockPayload {
+  url: string;
+  title?: string;
+  note?: string;
+}
+
+export interface MediaTimestampNote {
+  id: string;
+  timeMs: number;
+  text: string;
+}
+
+export interface AudioBlockPayload {
+  attachmentId: string;
+  title: string;
+  mime: string;
+  storageMode: NotesAttachmentMode;
+  localUri?: string | null;
+  sizeBytes?: number;
+  timestamps?: MediaTimestampNote[];
+}
+
+export interface VideoBlockPayload {
+  attachmentId: string;
+  title: string;
+  mime: string;
+  storageMode: NotesAttachmentMode;
+  localUri?: string | null;
+  sizeBytes?: number;
+  timestamps?: MediaTimestampNote[];
+}
+
+export interface FileCardPayload {
+  title: string;
+  ext: string;
+  sizeBytes: number;
+  uri: string;
+}
+
+export type EdgeCurveKind = 'bezier' | 'straight' | 'step';
+
+export interface EdgeStylePayload {
+  curve?: EdgeCurveKind;
+}
+
+export type MediaKind = 'image' | 'audio' | 'video' | 'file';
+
+export function safeJsonParse<T>(raw: string, fallback: T): T {
+  try {
+    const parsed = JSON.parse(raw) as T;
+    return parsed && typeof parsed === 'object' ? parsed : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export function parseTextPayload(raw: string): TextBlockPayload {
+  const obj = safeJsonParse<Partial<TextBlockPayload>>(raw, {});
+  const text = typeof obj.text === 'string' ? obj.text : '';
+  const bg =
+    obj.bg === 'yellow' || obj.bg === 'blue' || obj.bg === 'green' || obj.bg === 'rose'
+      ? obj.bg
+      : 'default';
+  return { text, bg };
+}
+
+export function parseImagePayload(raw: string): ImageBlockPayload | null {
+  const obj = safeJsonParse<Partial<ImageBlockPayload>>(raw, {});
+  if (typeof obj.attachmentId !== 'string' || !obj.attachmentId) return null;
+  const rot = obj.rotation;
+  const rotation: 0 | 90 | 180 | 270 =
+    rot === 90 || rot === 180 || rot === 270 ? rot : 0;
+  return {
+    attachmentId: obj.attachmentId,
+    mime: typeof obj.mime === 'string' ? obj.mime : 'image/png',
+    caption: typeof obj.caption === 'string' ? obj.caption : '',
+    rotation,
+    originalUri: typeof obj.originalUri === 'string' ? obj.originalUri : null,
+  };
+}
+
+export function parseLinkPayload(raw: string): LinkBlockPayload {
+  const obj = safeJsonParse<Partial<LinkBlockPayload>>(raw, {});
+  return {
+    url: typeof obj.url === 'string' ? obj.url : '',
+    title: typeof obj.title === 'string' ? obj.title : '',
+    note: typeof obj.note === 'string' ? obj.note : '',
+  };
+}
+
+function normalizeTimestamps(raw: unknown): MediaTimestampNote[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter(
+      (item): item is MediaTimestampNote =>
+        Boolean(item) &&
+        typeof item === 'object' &&
+        typeof (item as MediaTimestampNote).id === 'string' &&
+        typeof (item as MediaTimestampNote).timeMs === 'number' &&
+        Number.isFinite((item as MediaTimestampNote).timeMs) &&
+        typeof (item as MediaTimestampNote).text === 'string',
+    )
+    .sort((a, b) => a.timeMs - b.timeMs);
+}
+
+export function parseAudioPayload(raw: string): AudioBlockPayload | null {
+  const obj = safeJsonParse<Partial<AudioBlockPayload>>(raw, {});
+  if (typeof obj.attachmentId !== 'string' || !obj.attachmentId) return null;
+  return {
+    attachmentId: obj.attachmentId,
+    title: typeof obj.title === 'string' ? obj.title : 'audio',
+    mime: typeof obj.mime === 'string' ? obj.mime : 'audio/webm',
+    storageMode: obj.storageMode === 'linked' ? 'linked' : 'managed',
+    localUri: typeof obj.localUri === 'string' ? obj.localUri : null,
+    sizeBytes: typeof obj.sizeBytes === 'number' ? obj.sizeBytes : undefined,
+    timestamps: normalizeTimestamps(obj.timestamps),
+  };
+}
+
+export function parseVideoPayload(raw: string): VideoBlockPayload | null {
+  const obj = safeJsonParse<Partial<VideoBlockPayload>>(raw, {});
+  if (typeof obj.attachmentId !== 'string' || !obj.attachmentId) return null;
+  return {
+    attachmentId: obj.attachmentId,
+    title: typeof obj.title === 'string' ? obj.title : 'video',
+    mime: typeof obj.mime === 'string' ? obj.mime : 'video/mp4',
+    storageMode: obj.storageMode === 'linked' ? 'linked' : 'managed',
+    localUri: typeof obj.localUri === 'string' ? obj.localUri : null,
+    sizeBytes: typeof obj.sizeBytes === 'number' ? obj.sizeBytes : undefined,
+    timestamps: normalizeTimestamps(obj.timestamps),
+  };
+}
+
+export function parseFileCardPayload(raw: string): FileCardPayload | null {
+  const obj = safeJsonParse<Partial<FileCardPayload>>(raw, {});
+  if (typeof obj.uri !== 'string' || !obj.uri) return null;
+  return {
+    title: typeof obj.title === 'string' ? obj.title : 'file',
+    ext: typeof obj.ext === 'string' ? obj.ext : '',
+    sizeBytes: typeof obj.sizeBytes === 'number' ? obj.sizeBytes : 0,
+    uri: obj.uri,
+  };
+}
+
+export function parseEdgeStyle(raw: string): EdgeStylePayload {
+  const obj = safeJsonParse<Partial<EdgeStylePayload>>(raw, {});
+  const curve: EdgeCurveKind =
+    obj.curve === 'straight' || obj.curve === 'step' ? obj.curve : 'bezier';
+  return { curve };
+}
+
+export function isSafeExternalHttpUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+export function classifyMediaKind(mime: string, name: string): MediaKind {
+  const m = mime.toLowerCase();
+  if (m.startsWith('image/')) return 'image';
+  if (m.startsWith('audio/')) return 'audio';
+  if (m.startsWith('video/')) return 'video';
+  const ext = name.split('.').pop()?.toLowerCase() ?? '';
+  if (['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg', 'bmp', 'avif'].includes(ext)) {
+    return 'image';
+  }
+  if (['mp3', 'wav', 'ogg', 'm4a', 'flac', 'aac', 'opus'].includes(ext)) {
+    return 'audio';
+  }
+  if (['mp4', 'm4v', 'webm', 'mov', 'mkv', 'avi'].includes(ext)) {
+    return 'video';
+  }
+  return 'file';
+}
+
+export function formatTimestampMs(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const hrs = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  const pad = (n: number) => n.toString().padStart(2, '0');
+  return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
+}
+
+export function formatByteSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
