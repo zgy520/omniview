@@ -12,11 +12,12 @@ const V004_READING_ORDER_SQL: &str = include_str!("../migrations/V004__reading_o
 const V005_BOOKMARK_CARRY_SQL: &str = include_str!("../migrations/V005__bookmark_carry.sql");
 const V006_BOOKMARK_REVIEW_BASIS_SQL: &str =
     include_str!("../migrations/V006__bookmark_review_basis.sql");
+const V007_NOTES_CANVAS_SQL: &str = include_str!("../migrations/V007__notes_canvas.sql");
 
 /// Highest schema version this build understands. A database stamped with a
 /// newer version is refused rather than silently opened (and possibly
 /// corrupted) by older code.
-pub const LATEST_SCHEMA_VERSION: i64 = 6;
+pub const LATEST_SCHEMA_VERSION: i64 = 7;
 
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, V001_INIT_SQL),
@@ -25,6 +26,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (4, V004_READING_ORDER_SQL),
     (5, V005_BOOKMARK_CARRY_SQL),
     (6, V006_BOOKMARK_REVIEW_BASIS_SQL),
+    (7, V007_NOTES_CANVAS_SQL),
 ];
 
 /// Opens the primary read-write SQLite connection, enforces mandatory PRAGMAs, and applies forward-only migrations.

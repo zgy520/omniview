@@ -27,6 +27,7 @@ omniview-core.workspace = true
 omniview-engine.workspace = true
 omniview-viewer-text.workspace = true
 omniview-editor-text.workspace = true
+omniview-notes.workspace = true
 omniview-ext-text-insights.workspace = true
 omniview-viewer-image.workspace = true
 omniview-viewer-epub.workspace = true

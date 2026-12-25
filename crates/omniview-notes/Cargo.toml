@@ -1,0 +1,12 @@
+[package]
+name = "omniview-notes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+omniview-core.workspace = true
+blake3.workspace = true
+uuid.workspace = true
+serde.workspace = true
+serde_json.workspace = true

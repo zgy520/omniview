@@ -1,0 +1,230 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import type {
+  NotePageSnapshot,
+  NotePageSummary,
+  NoteSectionSummary,
+  NotebookSummary,
+  NotesTreeSnapshot,
+} from '../../generated/core';
+import { notesClient } from '../../services/notesClient';
+import { CanvasViewportStage } from './CanvasViewportStage';
+import { NotesSidebarTree } from './NotesSidebarTree';
+
+export interface NotesCanvasWorkspaceProps {
+  viewId: string;
+  initialPageId?: string | null;
+  onPageTitleChange?: (pageId: string, title: string) => void;
+}
+
+export function NotesCanvasWorkspace({
+  viewId,
+  initialPageId,
+  onPageTitleChange,
+}: NotesCanvasWorkspaceProps) {
+  const { t } = useTranslation('common');
+  const [tree, setTree] = useState<NotesTreeSnapshot>({
+    notebooks: [],
+    sections: [],
+    pages: [],
+  });
+  const [activeSnapshot, setActiveSnapshot] = useState<NotePageSnapshot | null>(null);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const titleCbRef = useRef(onPageTitleChange);
+  titleCbRef.current = onPageTitleChange;
+
+  const ensureAndLoad = useCallback(
+    async (preferredPageId?: string | null) => {
+      setLoading(true);
+      setError(null);
+      try {
+        let nextTree = await notesClient.listTree();
+        let snap: NotePageSnapshot | null = null;
+        if (preferredPageId && nextTree.pages.some((p) => p.id === preferredPageId)) {
+          snap = await notesClient.loadPage(preferredPageId);
+        } else if (nextTree.pages.length > 0) {
+          snap = await notesClient.loadPage(nextTree.pages[0]!.id);
+        } else {
+          snap = await notesClient.ensureDefaultPage({
+            defaultNotebookTitle: t('notes.default_notebook'),
+            defaultSectionTitle: t('notes.default_section'),
+            defaultPageTitle: t('notes.default_page'),
+          });
+          nextTree = await notesClient.listTree();
+        }
+        setTree(nextTree);
+        setActiveSnapshot(snap);
+        titleCbRef.current?.(snap.page.id, snap.page.title);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : t('notes.save_failed'));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [t],
+  );
+
+  useEffect(() => {
+    void ensureAndLoad(initialPageId);
+  }, [ensureAndLoad, initialPageId]);
+
+  const refreshTree = useCallback(async () => {
+    const nextTree = await notesClient.listTree();
+    setTree(nextTree);
+    return nextTree;
+  }, []);
+
+  const handleSelectPage = useCallback(
+    async (pageId: string) => {
+      try {
+        const snap = await notesClient.loadPage(pageId);
+        setActiveSnapshot(snap);
+        titleCbRef.current?.(snap.page.id, snap.page.title);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : t('notes.save_failed'));
+      }
+    },
+    [t],
+  );
+
+  const handleCreateNotebook = useCallback(
+    async (title: string) => {
+      const nb = await notesClient.createNotebook(title);
+      const sec = await notesClient.createSection(nb.id, t('notes.default_section'));
+      const page = await notesClient.createPage(sec.id, t('notes.default_page'));
+      await refreshTree();
+      await handleSelectPage(page.id);
+    },
+    [handleSelectPage, refreshTree, t],
+  );
+
+  const handleRenameNotebook = useCallback(
+    async (nb: NotebookSummary, title: string) => {
+      await notesClient.renameNotebook(nb.id, title);
+      await refreshTree();
+    },
+    [refreshTree],
+  );
+
+  const handleDeleteNotebook = useCallback(
+    async (nb: NotebookSummary) => {
+      await notesClient.deleteNotebook(nb.id);
+      await ensureAndLoad(activeSnapshot?.page.id);
+    },
+    [activeSnapshot?.page.id, ensureAndLoad],
+  );
+
+  const handleCreateSection = useCallback(
+    async (notebookId: string, title: string) => {
+      const sec = await notesClient.createSection(notebookId, title);
+      const page = await notesClient.createPage(sec.id, t('notes.default_page'));
+      await refreshTree();
+      await handleSelectPage(page.id);
+    },
+    [handleSelectPage, refreshTree, t],
+  );
+
+  const handleRenameSection = useCallback(
+    async (sec: NoteSectionSummary, title: string) => {
+      await notesClient.renameSection(sec.id, title);
+      await refreshTree();
+    },
+    [refreshTree],
+  );
+
+  const handleDeleteSection = useCallback(
+    async (sec: NoteSectionSummary) => {
+      await notesClient.deleteSection(sec.id);
+      await ensureAndLoad(activeSnapshot?.page.id);
+    },
+    [activeSnapshot?.page.id, ensureAndLoad],
+  );
+
+  const handleCreatePage = useCallback(
+    async (sectionId: string, title: string) => {
+      const page = await notesClient.createPage(sectionId, title);
+      await refreshTree();
+      await handleSelectPage(page.id);
+    },
+    [handleSelectPage, refreshTree],
+  );
+
+  const handleRenamePage = useCallback(
+    async (page: NotePageSummary, title: string) => {
+      await notesClient.renamePage(page.id, title);
+      await refreshTree();
+      if (activeSnapshot?.page.id === page.id) {
+        setActiveSnapshot((prev) =>
+          prev ? { ...prev, page: { ...prev.page, title } } : prev,
+        );
+        titleCbRef.current?.(page.id, title);
+      }
+    },
+    [activeSnapshot?.page.id, refreshTree],
+  );
+
+  const handleDeletePage = useCallback(
+    async (page: NotePageSummary) => {
+      await notesClient.deletePage(page.id);
+      await ensureAndLoad(activeSnapshot?.page.id === page.id ? null : activeSnapshot?.page.id);
+    },
+    [activeSnapshot?.page.id, ensureAndLoad],
+  );
+
+  return (
+    <div
+      data-testid="notes-canvas-workspace"
+      className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-[var(--ov-bg)] text-[var(--ov-fg)]"
+    >
+      {sidebarOpen && (
+        <NotesSidebarTree
+          tree={tree}
+          activePageId={activeSnapshot?.page.id ?? null}
+          busy={loading}
+          onSelectPage={(id) => void handleSelectPage(id)}
+          onCreateNotebook={(title) => void handleCreateNotebook(title)}
+          onRenameNotebook={(nb, title) => void handleRenameNotebook(nb, title)}
+          onDeleteNotebook={(nb) => void handleDeleteNotebook(nb)}
+          onCreateSection={(nbId, title) => void handleCreateSection(nbId, title)}
+          onRenameSection={(sec, title) => void handleRenameSection(sec, title)}
+          onDeleteSection={(sec) => void handleDeleteSection(sec)}
+          onCreatePage={(secId, title) => void handleCreatePage(secId, title)}
+          onRenamePage={(page, title) => void handleRenamePage(page, title)}
+          onDeletePage={(page) => void handleDeletePage(page)}
+        />
+      )}
+
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        {error && (
+          <div
+            role="alert"
+            className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-log-error-bg)] px-3 py-1.5 text-xs text-[var(--ov-danger)]"
+          >
+            <span className="min-w-0 wrap-anywhere">{error}</span>
+            <button
+              type="button"
+              onClick={() => setError(null)}
+              className="ov-btn-ghost h-5 px-1.5"
+            >
+              {t('entitlement.close')}
+            </button>
+          </div>
+        )}
+        {loading && !activeSnapshot ? (
+          <div className="flex flex-1 items-center justify-center p-6 text-xs text-[var(--ov-muted)]">
+            {t('app.loading')}
+          </div>
+        ) : activeSnapshot ? (
+          <CanvasViewportStage
+            viewId={viewId}
+            pageSnapshot={activeSnapshot}
+            sidebarOpen={sidebarOpen}
+            onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
+          />
+        ) : null}
+      </div>
+    </div>
+  );
+}

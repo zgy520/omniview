@@ -100,13 +100,13 @@ impl StorageRepo {
         self.readers.len()
     }
 
-    fn lock_writer(&self) -> std::sync::MutexGuard<'_, Connection> {
+    pub(crate) fn lock_writer(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.writer
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn lock_reader(&self) -> std::sync::MutexGuard<'_, Connection> {
+    pub(crate) fn lock_reader(&self) -> std::sync::MutexGuard<'_, Connection> {
         let idx = self.next_reader.fetch_add(1, Ordering::Relaxed) % self.readers.len();
         self.readers[idx]
             .lock()
@@ -3639,7 +3639,7 @@ mod tests {
             })
             .unwrap()
         };
-        assert_eq!(version, 6);
+        assert_eq!(version, crate::db::LATEST_SCHEMA_VERSION);
         drop(repo);
         // A pre-migration backup was taken.
         let backups: Vec<_> = fs::read_dir(&dir)

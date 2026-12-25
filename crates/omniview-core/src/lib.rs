@@ -7,6 +7,7 @@ pub mod error;
 pub mod event;
 pub mod hlc;
 pub mod host;
+pub mod notes;
 pub mod plugin_port;
 pub mod resource_status;
 pub mod scheduler;
@@ -43,6 +44,21 @@ pub use hlc::{HlcClock, HlcTimestamp};
 pub use host::{
     new_device_id, FormFactor, KnownLocation, KnownLocationKind, PlatformHost, PlatformKind,
     PluginPolicy, RenderPixelBuffer, TrashOutcome, VolumeInfo,
+};
+pub use notes::{
+    CanvasAttachmentDto, CanvasBlockDto, CanvasEdgeDto, CanvasViewport, NotePageSnapshot,
+    NotePageSummary, NoteSectionSummary, NotebookSummary, NotesAttachmentMode, NotesCasPort,
+    NotesCreateNotebookArgs, NotesCreatePageArgs, NotesCreateSectionArgs, NotesDeleteNotebookArgs,
+    NotesDeletePageArgs, NotesDeleteSectionArgs, NotesEnsureDefaultPageArgs,
+    NotesIngestAttachmentResult, NotesLoadPageArgs, NotesPort, NotesRegisterLinkedAttachmentArgs,
+    NotesRenameNotebookArgs, NotesRenamePageArgs, NotesRenameSectionArgs, NotesSavePagePatchArgs,
+    NotesStoragePort, NotesTreeSnapshot, MAX_CANVAS_MANAGED_ATTACHMENT_BYTES,
+    MAX_CANVAS_PAYLOAD_BYTES, MAX_NOTE_TITLE_CHARS, NOTES_CREATE_NOTEBOOK_COMMAND,
+    NOTES_CREATE_PAGE_COMMAND, NOTES_CREATE_SECTION_COMMAND, NOTES_DELETE_NOTEBOOK_COMMAND,
+    NOTES_DELETE_PAGE_COMMAND, NOTES_DELETE_SECTION_COMMAND, NOTES_ENSURE_DEFAULT_PAGE_COMMAND,
+    NOTES_LIST_TREE_COMMAND, NOTES_LOAD_PAGE_COMMAND, NOTES_REGISTER_LINKED_ATTACHMENT_COMMAND,
+    NOTES_RENAME_NOTEBOOK_COMMAND, NOTES_RENAME_PAGE_COMMAND, NOTES_RENAME_SECTION_COMMAND,
+    NOTES_SAVE_PAGE_PATCH_COMMAND,
 };
 pub use plugin_port::{IsolationMode, PluginHostPort, PluginStatus};
 pub use resource_status::{

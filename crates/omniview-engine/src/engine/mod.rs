@@ -8,6 +8,7 @@ mod history;
 pub mod ipc;
 #[cfg(test)]
 mod kernel_tests;
+mod notes;
 #[cfg(test)]
 pub(crate) mod kernel_tests_support {
     pub(crate) use super::kernel_tests::{InMemoryStorage, MockProvider, NullSink};
@@ -34,6 +35,7 @@ pub use fs_ops::{
     FsTransferConflictPolicy, FsTransferFailure, FsTransferItemResult, FsTransferMode,
     FsTransferResult, FsTransferStatus,
 };
+pub use notes::parse_notes_asset_route;
 pub use registry::ProviderRegistry;
 
 use crate::fingerprint::{
@@ -404,12 +406,14 @@ pub struct EngineBuilder {
     vfs: Arc<VfsRouter>,
     memory_vfs: MemoryVfsProvider,
     storage: Arc<dyn StoragePort>,
+    notes_storage: Option<Arc<dyn omniview_core::NotesStoragePort>>,
     logger: Arc<SanitizedLogger>,
     clock: Arc<HlcClock>,
     plugin_host: Arc<dyn PluginHostPort>,
     entitlement: Arc<EntitlementService>,
     providers: ProviderRegistry,
     text_editor: Option<Arc<dyn omniview_core::TextEditorPort>>,
+    notes: Option<Arc<dyn omniview_core::NotesPort>>,
     event_bus: Arc<DomainEventBus>,
     scheduler: Arc<WorkScheduler>,
     collation: Arc<CollationService>,
@@ -432,7 +436,10 @@ impl EngineBuilder {
 
         let app_data_uri = host.app_data_dir_uri()?;
         let db_path = uri_to_local_path(&app_data_uri)?.join("omniview.db");
-        let storage: Arc<dyn StoragePort> = Arc::new(StorageRepo::open(&db_path)?);
+        let storage_repo = Arc::new(StorageRepo::open(&db_path)?);
+        let storage: Arc<dyn StoragePort> = Arc::clone(&storage_repo) as Arc<dyn StoragePort>;
+        let notes_storage: Option<Arc<dyn omniview_core::NotesStoragePort>> =
+            Some(Arc::clone(&storage_repo) as Arc<dyn omniview_core::NotesStoragePort>);
 
         let log_dir_uri = host.log_dir_uri()?;
         let log_dir = uri_to_local_path(&log_dir_uri)?;
@@ -458,12 +465,14 @@ impl EngineBuilder {
             vfs: Arc::new(router),
             memory_vfs,
             storage,
+            notes_storage,
             logger,
             clock,
             plugin_host,
             entitlement,
             providers: ProviderRegistry::new(),
             text_editor: None,
+            notes: None,
             event_bus: Arc::new(DomainEventBus::new()),
             scheduler: Arc::new(WorkScheduler::new(
                 std::thread::available_parallelism()
@@ -519,6 +528,32 @@ impl EngineBuilder {
         self
     }
 
+    /// Exposes the SQLite-backed notes storage port for `omniview-notes` assembly.
+    pub fn notes_storage_port(&self) -> Option<Arc<dyn omniview_core::NotesStoragePort>> {
+        self.notes_storage.as_ref().map(Arc::clone)
+    }
+
+    /// Exposes the VFS-backed CAS / range-streaming port for `omniview-notes`.
+    pub fn notes_cas_port(&self) -> Arc<dyn omniview_core::NotesCasPort> {
+        Arc::new(notes::VfsNotesCasAdapter::new(Arc::clone(&self.vfs)))
+    }
+
+    /// Exposes the host device identifier for HLC-tagged records.
+    pub fn device_id(&self) -> String {
+        self.host.device_id().to_string()
+    }
+
+    /// Exposes the shared HLC clock.
+    pub fn hlc_clock(&self) -> Arc<HlcClock> {
+        Arc::clone(&self.clock)
+    }
+
+    /// Injects the headless free-form notes & infinite canvas port (wired in `omniview-wiring`).
+    pub fn with_notes(mut self, notes: Arc<dyn omniview_core::NotesPort>) -> Self {
+        self.notes = Some(notes);
+        self
+    }
+
     /// Exposes the plugin resolver port so composition roots can inject it into plugin-backed providers (e.g. PDF).
     pub fn plugin_resolver(&self) -> Arc<dyn PluginResolver> {
         Arc::new(PluginHostResolverBridge(Arc::clone(&self.plugin_host)))
@@ -559,6 +594,7 @@ impl EngineBuilder {
             entitlement: self.entitlement,
             providers: self.providers,
             text_editor: self.text_editor,
+            notes: self.notes,
             event_bus: self.event_bus,
             scheduler: self.scheduler,
             next_doc_id: AtomicU64::new(1),
@@ -590,6 +626,7 @@ pub struct OmniViewEngine {
     entitlement: Arc<EntitlementService>,
     providers: ProviderRegistry,
     text_editor: Option<Arc<dyn omniview_core::TextEditorPort>>,
+    notes: Option<Arc<dyn omniview_core::NotesPort>>,
     pub(super) event_bus: Arc<DomainEventBus>,
     scheduler: Arc<WorkScheduler>,
     next_doc_id: AtomicU64,

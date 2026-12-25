@@ -1,0 +1,407 @@
+use crate::{AppError, AssetPayload, AssetRangeOutcome, ByteRangeSpec, ResourceUri};
+use serde::{Deserialize, Serialize};
+
+pub const MAX_NOTE_TITLE_CHARS: usize = 256;
+pub const MAX_CANVAS_PAYLOAD_BYTES: usize = 512 * 1024;
+pub const MAX_CANVAS_MANAGED_ATTACHMENT_BYTES: usize = 64 * 1024 * 1024;
+pub const NOTES_LIST_TREE_COMMAND: &str = "notes_list_tree";
+pub const NOTES_ENSURE_DEFAULT_PAGE_COMMAND: &str = "notes_ensure_default_page";
+pub const NOTES_CREATE_NOTEBOOK_COMMAND: &str = "notes_create_notebook";
+pub const NOTES_RENAME_NOTEBOOK_COMMAND: &str = "notes_rename_notebook";
+pub const NOTES_DELETE_NOTEBOOK_COMMAND: &str = "notes_delete_notebook";
+pub const NOTES_CREATE_SECTION_COMMAND: &str = "notes_create_section";
+pub const NOTES_RENAME_SECTION_COMMAND: &str = "notes_rename_section";
+pub const NOTES_DELETE_SECTION_COMMAND: &str = "notes_delete_section";
+pub const NOTES_CREATE_PAGE_COMMAND: &str = "notes_create_page";
+pub const NOTES_RENAME_PAGE_COMMAND: &str = "notes_rename_page";
+pub const NOTES_DELETE_PAGE_COMMAND: &str = "notes_delete_page";
+pub const NOTES_LOAD_PAGE_COMMAND: &str = "notes_load_page";
+pub const NOTES_SAVE_PAGE_PATCH_COMMAND: &str = "notes_save_page_patch";
+pub const NOTES_REGISTER_LINKED_ATTACHMENT_COMMAND: &str = "notes_register_linked_attachment";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum NotesAttachmentMode {
+    Managed,
+    Linked,
+}
+
+impl NotesAttachmentMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Managed => "managed",
+            Self::Linked => "linked",
+        }
+    }
+
+    pub fn from_db(raw: &str) -> Result<Self, AppError> {
+        match raw {
+            "managed" => Ok(Self::Managed),
+            "linked" => Ok(Self::Linked),
+            _ => Err(AppError::internal(format!(
+                "invalid notes attachment mode: {raw}"
+            ))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct CanvasViewport {
+    pub x: f64,
+    pub y: f64,
+    pub zoom: f64,
+}
+
+impl Default for CanvasViewport {
+    fn default() -> Self {
+        Self {
+            x: 0.0,
+            y: 0.0,
+            zoom: 1.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct NotebookSummary {
+    pub id: String,
+    pub title: String,
+    pub sort_order: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct NoteSectionSummary {
+    pub id: String,
+    pub notebook_id: String,
+    pub title: String,
+    pub sort_order: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct NotePageSummary {
+    pub id: String,
+    pub section_id: String,
+    pub title: String,
+    pub sort_order: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct NotesTreeSnapshot {
+    pub notebooks: Vec<NotebookSummary>,
+    pub sections: Vec<NoteSectionSummary>,
+    pub pages: Vec<NotePageSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct CanvasBlockDto {
+    pub id: String,
+    pub page_id: String,
+    pub block_type: String,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    pub z_index: i64,
+    pub payload_json: String,
+    pub source_uri: Option<String>,
+    pub anchor_json: Option<String>,
+    pub fallback_text: Option<String>,
+    pub schema_version: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct CanvasEdgeDto {
+    pub id: String,
+    pub page_id: String,
+    pub from_block_id: String,
+    pub to_block_id: String,
+    pub from_port: String,
+    pub to_port: String,
+    pub style_json: String,
+    pub label: Option<String>,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct CanvasAttachmentDto {
+    pub id: String,
+    pub blake3_hash: String,
+    pub mime: String,
+    pub size_bytes: i64,
+    pub storage_mode: NotesAttachmentMode,
+    pub local_uri: Option<String>,
+    pub ref_count: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct NotePageSnapshot {
+    pub page: NotePageSummary,
+    pub viewport: CanvasViewport,
+    pub blocks: Vec<CanvasBlockDto>,
+    pub edges: Vec<CanvasEdgeDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct NotesEnsureDefaultPageArgs {
+    pub default_notebook_title: String,
+    pub default_section_title: String,
+    pub default_page_title: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct NotesCreateNotebookArgs {
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct NotesRenameNotebookArgs {
+    pub notebook_id: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct NotesDeleteNotebookArgs {
+    pub notebook_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct NotesCreateSectionArgs {
+    pub notebook_id: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct NotesRenameSectionArgs {
+    pub section_id: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct NotesDeleteSectionArgs {
+    pub section_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct NotesCreatePageArgs {
+    pub section_id: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct NotesRenamePageArgs {
+    pub page_id: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct NotesDeletePageArgs {
+    pub page_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct NotesLoadPageArgs {
+    pub page_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct NotesSavePagePatchArgs {
+    pub page_id: String,
+    pub viewport: Option<CanvasViewport>,
+    pub upsert_blocks: Vec<CanvasBlockDto>,
+    pub delete_block_ids: Vec<String>,
+    pub upsert_edges: Vec<CanvasEdgeDto>,
+    pub delete_edge_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct NotesRegisterLinkedAttachmentArgs {
+    pub page_id: String,
+    pub uri: String,
+    pub mime: String,
+    pub size_bytes: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct NotesIngestAttachmentResult {
+    pub attachment: CanvasAttachmentDto,
+    pub asset_url: String,
+}
+
+/// Sync-ready metadata persistence port implemented by `omniview-storage`.
+/// All deletions MUST be HLC tombstones (`deleted_at_hlc = ?`), never physical `DELETE`.
+pub trait NotesStoragePort: Send + Sync {
+    fn list_tree(&self) -> Result<NotesTreeSnapshot, AppError>;
+    fn page_exists(&self, page_id: &str) -> Result<bool, AppError>;
+    fn create_notebook(
+        &self,
+        id: &str,
+        title: &str,
+        device_id: &str,
+        hlc_ts: &str,
+        now_ms: i64,
+    ) -> Result<NotebookSummary, AppError>;
+    fn rename_notebook(
+        &self,
+        notebook_id: &str,
+        title: &str,
+        hlc_ts: &str,
+        now_ms: i64,
+    ) -> Result<NotebookSummary, AppError>;
+    fn soft_delete_notebook(
+        &self,
+        notebook_id: &str,
+        hlc_ts: &str,
+        now_ms: i64,
+    ) -> Result<(), AppError>;
+    fn create_section(
+        &self,
+        id: &str,
+        notebook_id: &str,
+        title: &str,
+        device_id: &str,
+        hlc_ts: &str,
+        now_ms: i64,
+    ) -> Result<NoteSectionSummary, AppError>;
+    fn rename_section(
+        &self,
+        section_id: &str,
+        title: &str,
+        hlc_ts: &str,
+        now_ms: i64,
+    ) -> Result<NoteSectionSummary, AppError>;
+    fn soft_delete_section(
+        &self,
+        section_id: &str,
+        hlc_ts: &str,
+        now_ms: i64,
+    ) -> Result<(), AppError>;
+    fn create_page(
+        &self,
+        id: &str,
+        section_id: &str,
+        title: &str,
+        device_id: &str,
+        hlc_ts: &str,
+        now_ms: i64,
+    ) -> Result<NotePageSummary, AppError>;
+    fn rename_page(
+        &self,
+        page_id: &str,
+        title: &str,
+        hlc_ts: &str,
+        now_ms: i64,
+    ) -> Result<NotePageSummary, AppError>;
+    fn soft_delete_page(&self, page_id: &str, hlc_ts: &str, now_ms: i64) -> Result<(), AppError>;
+    fn load_page(&self, page_id: &str) -> Result<NotePageSnapshot, AppError>;
+    fn apply_page_patch(
+        &self,
+        patch: &NotesSavePagePatchArgs,
+        device_id: &str,
+        hlc_ts: &str,
+        now_ms: i64,
+    ) -> Result<(), AppError>;
+    fn get_attachment(&self, att_id: &str) -> Result<Option<CanvasAttachmentDto>, AppError>;
+    fn find_attachment_by_hash(
+        &self,
+        blake3_hash: &str,
+        mode: NotesAttachmentMode,
+    ) -> Result<Option<CanvasAttachmentDto>, AppError>;
+    fn insert_attachment(
+        &self,
+        att: &CanvasAttachmentDto,
+        device_id: &str,
+        hlc_ts: &str,
+        now_ms: i64,
+    ) -> Result<(), AppError>;
+    fn increment_attachment_ref(&self, att_id: &str, hlc_ts: &str) -> Result<i64, AppError>;
+}
+
+/// External Content-Addressed Storage (CAS) & local media streaming port injected from the kernel.
+pub trait NotesCasPort: Send + Sync {
+    fn write_atomic(&self, uri: &ResourceUri, bytes: &[u8]) -> Result<(), AppError>;
+    fn exists(&self, uri: &ResourceUri) -> Result<bool, AppError>;
+    fn read_full(&self, uri: &ResourceUri, max_bytes: usize) -> Result<Vec<u8>, AppError>;
+    fn read_range(
+        &self,
+        uri: &ResourceUri,
+        spec: ByteRangeSpec,
+    ) -> Result<AssetRangeOutcome, AppError>;
+}
+
+/// Headless domain port implemented by `crates/omniview-notes` and wired in `omniview-wiring`.
+pub trait NotesPort: Send + Sync {
+    fn list_tree(&self) -> Result<NotesTreeSnapshot, AppError>;
+    fn ensure_default_page(
+        &self,
+        args: NotesEnsureDefaultPageArgs,
+    ) -> Result<NotePageSnapshot, AppError>;
+    fn create_notebook(&self, args: NotesCreateNotebookArgs) -> Result<NotebookSummary, AppError>;
+    fn rename_notebook(&self, args: NotesRenameNotebookArgs) -> Result<NotebookSummary, AppError>;
+    fn delete_notebook(&self, args: NotesDeleteNotebookArgs) -> Result<(), AppError>;
+    fn create_section(&self, args: NotesCreateSectionArgs) -> Result<NoteSectionSummary, AppError>;
+    fn rename_section(&self, args: NotesRenameSectionArgs) -> Result<NoteSectionSummary, AppError>;
+    fn delete_section(&self, args: NotesDeleteSectionArgs) -> Result<(), AppError>;
+    fn create_page(&self, args: NotesCreatePageArgs) -> Result<NotePageSummary, AppError>;
+    fn rename_page(&self, args: NotesRenamePageArgs) -> Result<NotePageSummary, AppError>;
+    fn delete_page(&self, args: NotesDeletePageArgs) -> Result<(), AppError>;
+    fn load_page(&self, args: NotesLoadPageArgs) -> Result<NotePageSnapshot, AppError>;
+    fn save_page_patch(&self, args: NotesSavePagePatchArgs) -> Result<(), AppError>;
+    fn ingest_managed_attachment(
+        &self,
+        page_id: &str,
+        mime: &str,
+        bytes: &[u8],
+    ) -> Result<NotesIngestAttachmentResult, AppError>;
+    fn register_linked_attachment(
+        &self,
+        args: NotesRegisterLinkedAttachmentArgs,
+    ) -> Result<NotesIngestAttachmentResult, AppError>;
+    fn read_attachment_asset(&self, page_id: &str, att_id: &str) -> Result<AssetPayload, AppError>;
+    fn read_attachment_range(
+        &self,
+        page_id: &str,
+        att_id: &str,
+        spec: ByteRangeSpec,
+    ) -> Result<AssetRangeOutcome, AppError>;
+}

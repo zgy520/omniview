@@ -152,13 +152,34 @@ pub(crate) fn handle_asset_protocol<R: tauri::Runtime>(
         return;
     }
     let cache_control = asset_cache_control(&path, query.as_deref());
+    let range_header = request
+        .headers()
+        .get("range")
+        .and_then(|v| v.to_str().ok())
+        .map(ToString::to_string);
     let engine = Arc::clone(&ctx.app_handle().state::<AppState>().engine);
     tauri::async_runtime::spawn_blocking(move || {
+        let parsed_range = range_header
+            .as_deref()
+            .map(parse_byte_range_header)
+            .unwrap_or(ParsedRangeHeader::Ignore);
+        if matches!(parsed_range, ParsedRangeHeader::Invalid) {
+            responder.respond(epub_416_response(None));
+            return;
+        }
+        if let ParsedRangeHeader::Valid(spec) = parsed_range {
+            if let Some(res) = engine.read_asset_uri_range(&path, query.as_deref(), spec) {
+                let resp = build_asset_range_response(res, cache_control);
+                responder.respond(resp);
+                return;
+            }
+        }
         let resp = match engine.read_asset_uri(&path, query.as_deref()) {
             Some(Ok(asset)) => {
                 let mut builder = Response::builder()
                     .status(200)
                     .header("Content-Type", asset.mime)
+                    .header("Accept-Ranges", "bytes")
                     .header("Access-Control-Allow-Origin", "*")
                     .header("Cache-Control", cache_control);
                 if let Some(csp) = svg_asset_csp(asset.mime) {
@@ -175,6 +196,37 @@ pub(crate) fn handle_asset_protocol<R: tauri::Runtime>(
         };
         responder.respond(resp);
     });
+}
+
+fn build_asset_range_response(
+    result: Result<AssetRangeOutcome, AppError>,
+    cache_control: &'static str,
+) -> Response<Vec<u8>> {
+    match result {
+        Ok(AssetRangeOutcome::Satisfied(range)) => {
+            let len = range.bytes.len();
+            let mut builder = Response::builder()
+                .status(206)
+                .header("Content-Type", range.mime)
+                .header("Accept-Ranges", "bytes")
+                .header(
+                    "Content-Range",
+                    format!("bytes {}-{}/{}", range.start, range.end, range.total),
+                )
+                .header("Content-Length", len.to_string())
+                .header("Access-Control-Allow-Origin", "*")
+                .header("X-Content-Type-Options", "nosniff")
+                .header("Cache-Control", cache_control);
+            if let Some(csp) = svg_asset_csp(range.mime) {
+                builder = builder.header("Content-Security-Policy", csp);
+            }
+            builder
+                .body(range.bytes)
+                .unwrap_or_else(|_| Response::new(Vec::new()))
+        }
+        Ok(AssetRangeOutcome::Unsatisfiable { total }) => epub_416_response(Some(total)),
+        Err(err) => asset_error_response(&err),
+    }
 }
 
 enum ParsedRangeHeader {
@@ -417,10 +469,11 @@ pub(crate) fn handle_epub_protocol<R: tauri::Runtime>(
 #[cfg(test)]
 mod tests {
     use super::{
-        asset_cache_control, asset_error_response, epub_cache_control, is_internal_only_asset_path,
-        parse_byte_range, parse_byte_range_spec, parse_remote_image_query, svg_asset_csp,
+        asset_cache_control, asset_error_response, build_asset_range_response, epub_cache_control,
+        is_internal_only_asset_path, parse_byte_range, parse_byte_range_spec,
+        parse_remote_image_query, svg_asset_csp,
     };
-    use omniview_core::{AppError, ByteRangeSpec};
+    use omniview_core::{AppError, AssetRangeOutcome, ByteRangeSpec};
 
     #[test]
     fn blocks_internal_pdf_print_and_attachment_protocol_routes() {
@@ -624,5 +677,33 @@ mod tests {
         assert!(parse_remote_image_query(Some("doc_id=bad&url=https://a.com/a.png")).is_none());
         assert!(parse_remote_image_query(Some("doc_id=42&url=")).is_none());
         assert!(parse_remote_image_query(None).is_none());
+    }
+
+    #[test]
+    fn builds_206_and_416_responses_for_asset_ranges() {
+        let ok = build_asset_range_response(
+            Ok(AssetRangeOutcome::Satisfied(
+                omniview_core::AssetRangePayload {
+                    bytes: b"0123".to_vec(),
+                    mime: "video/mp4",
+                    total: 16,
+                    start: 0,
+                    end: 3,
+                },
+            )),
+            "no-store",
+        );
+        assert_eq!(ok.status(), 206);
+        assert_eq!(ok.headers().get("content-range").unwrap(), "bytes 0-3/16");
+        assert_eq!(ok.headers().get("accept-ranges").unwrap(), "bytes");
+        assert_eq!(ok.headers().get("content-length").unwrap(), "4");
+        assert_eq!(ok.body().as_slice(), b"0123");
+
+        let oob = build_asset_range_response(
+            Ok(AssetRangeOutcome::Unsatisfiable { total: 16 }),
+            "no-store",
+        );
+        assert_eq!(oob.status(), 416);
+        assert_eq!(oob.headers().get("content-range").unwrap(), "bytes */16");
     }
 }

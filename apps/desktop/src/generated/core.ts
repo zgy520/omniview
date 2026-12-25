@@ -371,6 +371,54 @@ export type EditorRenderMarkdownResult = { html: string, block_count: number, };
 
 export type EditorSavePastedImageResult = { uri: string, relative_path: string, size_bytes: number, };
 
+export type NotesAttachmentMode = "managed" | "linked";
+
+export type CanvasViewport = { x: number, y: number, zoom: number, };
+
+export type NotebookSummary = { id: string, title: string, sort_order: number, updated_at: number, };
+
+export type NoteSectionSummary = { id: string, notebook_id: string, title: string, sort_order: number, updated_at: number, };
+
+export type NotePageSummary = { id: string, section_id: string, title: string, sort_order: number, updated_at: number, };
+
+export type NotesTreeSnapshot = { notebooks: Array<NotebookSummary>, sections: Array<NoteSectionSummary>, pages: Array<NotePageSummary>, };
+
+export type CanvasBlockDto = { id: string, page_id: string, block_type: string, x: number, y: number, w: number, h: number, z_index: number, payload_json: string, source_uri: string | null, anchor_json: string | null, fallback_text: string | null, schema_version: number, updated_at: number, };
+
+export type CanvasEdgeDto = { id: string, page_id: string, from_block_id: string, to_block_id: string, from_port: string, to_port: string, style_json: string, label: string | null, updated_at: number, };
+
+export type CanvasAttachmentDto = { id: string, blake3_hash: string, mime: string, size_bytes: number, storage_mode: NotesAttachmentMode, local_uri: string | null, ref_count: number, };
+
+export type NotePageSnapshot = { page: NotePageSummary, viewport: CanvasViewport, blocks: Array<CanvasBlockDto>, edges: Array<CanvasEdgeDto>, };
+
+export type NotesEnsureDefaultPageArgs = { defaultNotebookTitle: string, defaultSectionTitle: string, defaultPageTitle: string, };
+
+export type NotesCreateNotebookArgs = { title: string, };
+
+export type NotesRenameNotebookArgs = { notebookId: string, title: string, };
+
+export type NotesDeleteNotebookArgs = { notebookId: string, };
+
+export type NotesCreateSectionArgs = { notebookId: string, title: string, };
+
+export type NotesRenameSectionArgs = { sectionId: string, title: string, };
+
+export type NotesDeleteSectionArgs = { sectionId: string, };
+
+export type NotesCreatePageArgs = { sectionId: string, title: string, };
+
+export type NotesRenamePageArgs = { pageId: string, title: string, };
+
+export type NotesDeletePageArgs = { pageId: string, };
+
+export type NotesLoadPageArgs = { pageId: string, };
+
+export type NotesSavePagePatchArgs = { pageId: string, viewport: CanvasViewport | null, upsertBlocks: Array<CanvasBlockDto>, deleteBlockIds: Array<string>, upsertEdges: Array<CanvasEdgeDto>, deleteEdgeIds: Array<string>, };
+
+export type NotesRegisterLinkedAttachmentArgs = { pageId: string, uri: string, mime: string, sizeBytes: number, };
+
+export type NotesIngestAttachmentResult = { attachment: CanvasAttachmentDto, asset_url: string, };
+
 export type CoreCommandMap = {
   "history_get": { request: undefined; response: HistoryState };
   "history_apply": { request: HistoryApplyArgs; response: HistoryState };
@@ -427,6 +475,20 @@ export type CoreCommandMap = {
   "editor_validate_config": { request: EditorValidateConfigArgs; response: EditorValidateConfigResult };
   "editor_format_json": { request: EditorFormatJsonArgs; response: EditorFormatJsonResult };
   "editor_render_markdown_preview": { request: EditorRenderMarkdownArgs; response: EditorRenderMarkdownResult };
+  "notes_list_tree": { request: undefined; response: NotesTreeSnapshot };
+  "notes_ensure_default_page": { request: NotesEnsureDefaultPageArgs; response: NotePageSnapshot };
+  "notes_create_notebook": { request: NotesCreateNotebookArgs; response: NotebookSummary };
+  "notes_rename_notebook": { request: NotesRenameNotebookArgs; response: NotebookSummary };
+  "notes_delete_notebook": { request: NotesDeleteNotebookArgs; response: null };
+  "notes_create_section": { request: NotesCreateSectionArgs; response: NoteSectionSummary };
+  "notes_rename_section": { request: NotesRenameSectionArgs; response: NoteSectionSummary };
+  "notes_delete_section": { request: NotesDeleteSectionArgs; response: null };
+  "notes_create_page": { request: NotesCreatePageArgs; response: NotePageSummary };
+  "notes_rename_page": { request: NotesRenamePageArgs; response: NotePageSummary };
+  "notes_delete_page": { request: NotesDeletePageArgs; response: null };
+  "notes_load_page": { request: NotesLoadPageArgs; response: NotePageSnapshot };
+  "notes_save_page_patch": { request: NotesSavePagePatchArgs; response: null };
+  "notes_register_linked_attachment": { request: NotesRegisterLinkedAttachmentArgs; response: NotesIngestAttachmentResult };
 };
 export const CORE_COMMANDS = {
   historyGet: "history_get",
@@ -486,4 +548,18 @@ export const CORE_COMMANDS = {
   editorValidateConfig: "editor_validate_config",
   editorFormatJson: "editor_format_json",
   editorRenderMarkdownPreview: "editor_render_markdown_preview",
+  notesListTree: "notes_list_tree",
+  notesEnsureDefaultPage: "notes_ensure_default_page",
+  notesCreateNotebook: "notes_create_notebook",
+  notesRenameNotebook: "notes_rename_notebook",
+  notesDeleteNotebook: "notes_delete_notebook",
+  notesCreateSection: "notes_create_section",
+  notesRenameSection: "notes_rename_section",
+  notesDeleteSection: "notes_delete_section",
+  notesCreatePage: "notes_create_page",
+  notesRenamePage: "notes_rename_page",
+  notesDeletePage: "notes_delete_page",
+  notesLoadPage: "notes_load_page",
+  notesSavePagePatch: "notes_save_page_patch",
+  notesRegisterLinkedAttachment: "notes_register_linked_attachment",
 } as const;

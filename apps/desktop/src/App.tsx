@@ -76,6 +76,7 @@ import { DirtyCloseDialog } from './components/DirtyCloseDialog';
 import { isLightweightEditableExt } from './components/explorer/fileOps';
 import { editorClient } from './services/editorClient';
 import { LazyLightweightEditor } from './viewers/lightweightEditorEntry';
+import { LazyNotesCanvas } from './viewers/notesCanvasEntry';
 import type {
   EditorEncoding,
   EditorRecoveryItem,
@@ -563,6 +564,9 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   const isDraftTab = (tab: DocOpenResponse | undefined | null): boolean =>
     Boolean(tab && (tab.viewer_kind === 'editor_draft' || tab.uri.startsWith('draft://')));
 
+  const isCanvasTab = (tab: DocOpenResponse | undefined | null): boolean =>
+    Boolean(tab && (tab.viewer_kind === 'canvas_page' || tab.uri.startsWith('note://')));
+
   const mapTextEncodingToEditor = (enc?: string): EditorEncoding | null => {
     if (!enc) return null;
     const norm = enc.toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -677,31 +681,77 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     [openTab, t],
   );
 
+  const handleOpenNotesCanvas = useCallback(
+    (initialPageId?: string) => {
+      const existing = useAppStore
+        .getState()
+        .tabs.find((tb) => isCanvasTab(tb));
+      if (existing) {
+        useAppStore.getState().selectTab(existing.doc_id);
+        return;
+      }
+      const canvasDocId = nextDraftDocIdRef.current;
+      nextDraftDocIdRef.current -= 1;
+      const canvasTab: DocOpenResponse = {
+        doc_id: canvasDocId,
+        file_id: initialPageId ? `note:${initialPageId}` : 'note:workspace',
+        uri: initialPageId ? `note://${initialPageId}` : 'note://workspace',
+        viewer_kind: 'canvas_page',
+        capabilities: {
+          read: true,
+          search: false,
+          outline: false,
+          text_extract: false,
+          edit: true,
+          export: false,
+        },
+        metadata: {
+          title: t('notes.open_canvas'),
+          mime_or_ext: 'ovnote',
+          size_bytes: 0,
+        },
+        fast_fingerprint: '',
+        canonical_key: null,
+        identity_verified: false,
+        last_anchor: null,
+        zoom_scale: 1,
+        view_state: null,
+        open_ms: 0,
+      };
+      openTab(canvasTab, { activate: true, allowDuplicate: false });
+    },
+    [openTab, t],
+  );
+
   const persistWorkspaceSession = useCallback(async () => {
     if (!restoreSessionRef.current || !sessionHydratedRef.current) return;
     const state = useAppStore.getState();
+    const isSyntheticTab = (tb: DocOpenResponse) =>
+      tb.viewer_kind === 'editor_draft' || tb.viewer_kind === 'canvas_page';
+    const isSyntheticUri = (u: string) =>
+      u.startsWith('draft://') || u.startsWith('note://');
     const open_uris = state.tabs
-      .filter((tb) => !isPreviewTab(tb) && tb.viewer_kind !== 'editor_draft')
+      .filter((tb) => !isPreviewTab(tb) && !isSyntheticTab(tb))
       .map((tb) => tb.uri)
-      .filter((u) => !isEphemeralUri(u) && !u.startsWith('draft://'));
+      .filter((u) => !isEphemeralUri(u) && !isSyntheticUri(u));
     const activeTab = state.tabs.find((tb) => tb.doc_id === state.activeDocId);
     const activeCandidate =
-      activeTab && !isPreviewTab(activeTab) && activeTab.viewer_kind !== 'editor_draft'
+      activeTab && !isPreviewTab(activeTab) && !isSyntheticTab(activeTab)
         ? activeTab.uri
         : null;
     const active_uri =
-      activeCandidate && !isEphemeralUri(activeCandidate) && !activeCandidate.startsWith('draft://')
+      activeCandidate && !isEphemeralUri(activeCandidate) && !isSyntheticUri(activeCandidate)
         ? activeCandidate
         : null;
-    // One entry per pinned instance (WS-04); preview/ephemeral/draft instances excluded.
+    // One entry per pinned instance (WS-04); preview/ephemeral/draft/canvas instances excluded.
     const pinned_uris = state.tabs
       .filter(
         (tb) =>
           state.pinnedDocIds.includes(tb.doc_id) &&
           !isPreviewTab(tb) &&
-          tb.viewer_kind !== 'editor_draft' &&
+          !isSyntheticTab(tb) &&
           !isEphemeralUri(tb.uri) &&
-          !tb.uri.startsWith('draft://'),
+          !isSyntheticUri(tb.uri),
       )
       .map((tb) => tb.uri);
     if (open_uris.length > 0) everHadDocumentRef.current = true;
@@ -2847,9 +2897,10 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
             }
           }
         }
-        if (ctx.mod && !e.altKey && !e.shiftKey && !e.isComposing && e.key.toLowerCase() === 'n') {
+        if (ctx.mod && !e.altKey && !e.isComposing && e.key.toLowerCase() === 'n') {
           e.preventDefault();
-          void handleNewDraft();
+          if (e.shiftKey) handleOpenNotesCanvas();
+          else void handleNewDraft();
           return true;
         }
         if (matchesActionShortcut(e, 'command_palette', overrides)) {
@@ -3776,6 +3827,31 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     );
   };
   const renderDocPane = (tab: DocOpenResponse) => {
+    if (tab.viewer_kind === 'canvas_page') {
+      const viewId = viewBindings[tab.doc_id]?.viewId ?? `canvas-${tab.doc_id}`;
+      const rawId = tab.uri.startsWith('note://') ? tab.uri.slice('note://'.length) : '';
+      const initialPageId = rawId && rawId !== 'workspace' ? rawId : null;
+      return (
+        <LazyNotesCanvas
+          key={viewId}
+          viewId={viewId}
+          initialPageId={initialPageId}
+          onPageTitleChange={(pageId, nextTitle) => {
+            useAppStore.setState((st) => ({
+              tabs: st.tabs.map((tb) =>
+                tb.doc_id === tab.doc_id
+                  ? {
+                      ...tb,
+                      uri: `note://${pageId}`,
+                      metadata: { ...tb.metadata, title: nextTitle },
+                    }
+                  : tb,
+              ),
+            }));
+          }}
+        />
+      );
+    }
     const activeEdit = editingSessions[tab.doc_id];
     if (activeEdit) return renderEditingPane(tab, activeEdit);
     const ViewerComp = getViewerComponent(tab.viewer_kind);
@@ -4435,6 +4511,15 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
                   >
                     <IconFolderOpen size={13} />
                     <span>{t('explorer.open_folder')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="home-open-notes-btn"
+                    onClick={() => handleOpenNotesCanvas()}
+                    className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-md bg-[var(--ov-surface)] px-3 text-xs font-medium text-[var(--ov-fg)] transition-colors hover:bg-[var(--ov-surface-hover)]"
+                  >
+                    <span>{t('notes.open_canvas')}</span>
+                    <kbd className="ov-kbd">Ctrl+Shift+N</kbd>
                   </button>
                   <button
                     type="button"

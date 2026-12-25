@@ -2904,6 +2904,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "omniview-notes"
+version = "0.3.0"
+dependencies = [
+ "blake3",
+ "omniview-core",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "omniview-plugin-host"
 version = "0.3.0"
 dependencies = [
@@ -3023,6 +3034,7 @@ dependencies = [
  "omniview-editor-text",
  "omniview-engine",
  "omniview-ext-text-insights",
+ "omniview-notes",
  "omniview-plugin-host",
  "omniview-vfs",
  "omniview-viewer-epub",

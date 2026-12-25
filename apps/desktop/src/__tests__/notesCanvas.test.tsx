@@ -1,0 +1,203 @@
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { I18nextProvider } from 'react-i18next';
+import type { CanvasBlockDto, NotePageSnapshot } from '../generated/core';
+import { applyLocaleToDocument, defaultManifest, initI18nWithManifest } from '../i18n';
+import { CanvasHistoryStack } from '../components/canvas/canvasHistory';
+import { SpatialGridIndex } from '../components/canvas/spatialIndex';
+import { NotesCanvasWorkspace } from '../components/canvas/NotesCanvasWorkspace';
+import { notesClient } from '../services/notesClient';
+import { setDirtyPromptResolver } from '../utils/dirtyGuardRegistry';
+
+vi.mock('../services/notesClient', () => ({
+  notesClient: {
+    listTree: vi.fn(),
+    ensureDefaultPage: vi.fn(),
+    createNotebook: vi.fn(),
+    renameNotebook: vi.fn(),
+    deleteNotebook: vi.fn(),
+    createSection: vi.fn(),
+    renameSection: vi.fn(),
+    deleteSection: vi.fn(),
+    createPage: vi.fn(),
+    renamePage: vi.fn(),
+    deletePage: vi.fn(),
+    loadPage: vi.fn(),
+    savePagePatch: vi.fn().mockResolvedValue(undefined),
+    registerLinkedAttachment: vi.fn(),
+    ingestAttachment: vi.fn(),
+  },
+}));
+
+async function renderWithI18n(ui: React.ReactElement, locale = 'en') {
+  const instance = await initI18nWithManifest(undefined, undefined, locale);
+  applyLocaleToDocument(defaultManifest, locale);
+  return render(<I18nextProvider i18n={instance}>{ui}</I18nextProvider>);
+}
+
+function makeBlock(id: string, x: number, y: number, extra?: Partial<CanvasBlockDto>): CanvasBlockDto {
+  return {
+    id,
+    page_id: 'pg-1',
+    block_type: 'text',
+    x,
+    y,
+    w: 220,
+    h: 100,
+    z_index: 0,
+    payload_json: JSON.stringify({ text: `note ${id}` }),
+    source_uri: null,
+    anchor_json: null,
+    fallback_text: null,
+    schema_version: 1,
+    updated_at: 100,
+    ...extra,
+  };
+}
+
+describe('P2-06 Notes & Infinite Canvas engine', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setDirtyPromptResolver(null);
+    vi.mocked(notesClient.savePagePatch).mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    setDirtyPromptResolver(null);
+    applyLocaleToDocument(defaultManifest, 'en');
+  });
+
+  it('culls 1,000 blocks via SpatialGridIndex to only the visible viewport subset', () => {
+    const blocks: CanvasBlockDto[] = [];
+    // 40 x 25 grid spaced 600px apart -> spans 24,000 x 15,000 world units.
+    for (let row = 0; row < 25; row += 1) {
+      for (let col = 0; col < 40; col += 1) {
+        blocks.push(makeBlock(`b-${row}-${col}`, col * 600, row * 600));
+      }
+    }
+    const index = new SpatialGridIndex();
+    index.rebuild(blocks);
+
+    const visible = index.queryRect({ x: 0, y: 0, w: 1200, h: 720 });
+    expect(visible.length).toBeGreaterThan(0);
+    expect(visible.length).toBeLessThan(20);
+    expect(visible).toContain('b-0-0');
+    expect(visible).not.toContain('b-24-39');
+    expect(index.hitTestPoint(610, 610)).toBe('b-1-1');
+  });
+
+  it('manages CanvasHistoryStack undo, redo, branch truncation, and 100-step cap', () => {
+    const history = new CanvasHistoryStack(100);
+    expect(history.canUndo).toBe(false);
+    expect(history.canRedo).toBe(false);
+
+    for (let i = 0; i < 110; i += 1) {
+      history.push({ blocks: [makeBlock(`b-${i}`, i * 10, 0)], edges: [] });
+    }
+    expect(history.undoDepth).toBe(100);
+
+    const cur = { blocks: [makeBlock('cur', 999, 0)], edges: [] };
+    const u1 = history.undo(cur);
+    expect(u1?.blocks[0]?.id).toBe('b-109');
+    expect(history.canRedo).toBe(true);
+
+    const r1 = history.redo(u1!);
+    expect(r1?.blocks[0]?.id).toBe('cur');
+
+    // Pushing a new change truncates the redo stack.
+    history.undo(r1!);
+    history.push({ blocks: [makeBlock('branch', 0, 0)], edges: [] });
+    expect(history.canRedo).toBe(false);
+  });
+
+  it('creates text blocks, auto-saves patches, preserves unknown blocks losslessly, and handles tree CRUD', async () => {
+    const unknownPayload = '{"nodes":[{"id":"n1","nested":{"flag":true}}]}';
+    const initialSnap: NotePageSnapshot = {
+      page: {
+        id: 'pg-1',
+        section_id: 'sec-1',
+        title: 'Sprint Board with a reasonably long descriptive title',
+        sort_order: 0,
+        updated_at: 100,
+      },
+      viewport: { x: 0, y: 0, zoom: 1 },
+      blocks: [
+        makeBlock('blk-future', 20, 20, {
+          block_type: 'future.mindmap',
+          schema_version: 3,
+          payload_json: unknownPayload,
+          fallback_text: 'Future mindmap node placeholder awaiting plugin',
+        }),
+      ],
+      edges: [],
+    };
+
+    vi.mocked(notesClient.listTree).mockResolvedValue({
+      notebooks: [{ id: 'nb-1', title: 'Workspace Notebook', sort_order: 0, updated_at: 100 }],
+      sections: [{ id: 'sec-1', notebook_id: 'nb-1', title: 'Architecture', sort_order: 0, updated_at: 100 }],
+      pages: [initialSnap.page],
+    });
+    vi.mocked(notesClient.loadPage).mockResolvedValue(initialSnap);
+    vi.mocked(notesClient.createPage).mockResolvedValue({
+      id: 'pg-2',
+      section_id: 'sec-1',
+      title: 'Untitled Canvas',
+      sort_order: 1,
+      updated_at: 200,
+    });
+    vi.mocked(notesClient.deletePage).mockResolvedValue(undefined);
+
+    const onPageTitleChange = vi.fn();
+    await renderWithI18n(
+      <NotesCanvasWorkspace viewId="v-canvas-1" onPageTitleChange={onPageTitleChange} />,
+    );
+
+    expect(await screen.findByTestId('notes-canvas-workspace')).toBeInTheDocument();
+    expect(onPageTitleChange).toHaveBeenCalledWith('pg-1', initialSnap.page.title);
+
+    // Unknown block renders its fallback card without dropping payload.
+    const unknownCard = await screen.findByTestId('canvas-block-unknown');
+    expect(unknownCard.textContent).toContain('future.mindmap');
+    expect(unknownCard.textContent).toContain('Future mindmap node placeholder awaiting plugin');
+
+    // Add a new text block, type into it, and wait for debounced savePagePatch.
+    fireEvent.click(screen.getByTestId('canvas-add-text-btn'));
+    const textarea = await screen.findByTestId('canvas-block-textarea');
+    fireEvent.change(textarea, { target: { value: 'Hello infinite canvas!' } });
+    fireEvent.blur(textarea);
+
+    await waitFor(
+      () => {
+        expect(notesClient.savePagePatch).toHaveBeenCalled();
+      },
+      { timeout: 2500 },
+    );
+
+    const savedArgs = vi.mocked(notesClient.savePagePatch).mock.calls.at(-1)?.[0];
+    expect(savedArgs?.pageId).toBe('pg-1');
+    // Unknown block was NOT modified or rewritten in upsertBlocks.
+    expect(savedArgs?.upsertBlocks.some((b) => b.id === 'blk-future')).toBe(false);
+    expect(savedArgs?.upsertBlocks.some((b) => b.block_type === 'text')).toBe(true);
+
+    // Undo removes the newly added text block, Redo restores it.
+    fireEvent.click(screen.getByTestId('canvas-undo-btn'));
+    await waitFor(() => {
+      expect(screen.queryAllByTestId('canvas-block-text')).toHaveLength(0);
+    });
+    fireEvent.click(screen.getByTestId('canvas-redo-btn'));
+    await waitFor(() => {
+      expect(screen.queryAllByTestId('canvas-block-text')).toHaveLength(1);
+    });
+
+    // Sidebar tree creates a new page and soft-deletes a page.
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('notes-new-page-sec-1'));
+    });
+    expect(notesClient.createPage).toHaveBeenCalledWith('sec-1', 'Untitled Canvas');
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('notes-delete-page-pg-1'));
+    });
+    expect(notesClient.deletePage).toHaveBeenCalledWith('pg-1');
+  });
+});

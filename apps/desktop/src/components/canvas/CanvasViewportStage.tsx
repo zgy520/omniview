@@ -1,0 +1,1158 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import type {
+  CanvasBlockDto,
+  CanvasEdgeDto,
+  CanvasViewport,
+  NotePageSnapshot,
+} from '../../generated/core';
+import { notesClient } from '../../services/notesClient';
+import {
+  notifyDirtyGuardChanged,
+  registerDirtyGuard,
+} from '../../utils/dirtyGuardRegistry';
+import { CanvasHistoryStack } from './canvasHistory';
+import { SpatialGridIndex } from './spatialIndex';
+
+export interface CanvasViewportStageProps {
+  viewId: string;
+  pageSnapshot: NotePageSnapshot;
+  sidebarOpen: boolean;
+  onToggleSidebar: () => void;
+}
+
+const AUTOSAVE_DEBOUNCE_MS = 600;
+const MIN_ZOOM = 0.2;
+const MAX_ZOOM = 3.0;
+const SNAP_GRID = 8;
+const SNAP_THRESHOLD = 6;
+
+type SaveState = 'saved' | 'saving' | 'error';
+
+interface SnapGuide {
+  axis: 'x' | 'y';
+  pos: number;
+}
+
+interface DragState {
+  kind: 'pan' | 'move' | 'resize' | 'marquee' | 'edge';
+  startClientX: number;
+  startClientY: number;
+  startViewport: CanvasViewport;
+  blockIds?: string[];
+  origPositions?: Map<string, { x: number; y: number; w: number; h: number }>;
+  fromBlockId?: string;
+  curWorldX?: number;
+  curWorldY?: number;
+  snapshotTaken?: boolean;
+}
+
+function makeId(prefix: string): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}-${crypto.randomUUID()}`;
+  }
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+}
+
+function parseTextPayload(payloadJson: string): string {
+  try {
+    const parsed = JSON.parse(payloadJson) as { text?: unknown };
+    return typeof parsed.text === 'string' ? parsed.text : '';
+  } catch {
+    return '';
+  }
+}
+
+function clampZoom(z: number): number {
+  return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(z * 100) / 100));
+}
+
+function blockEqual(a: CanvasBlockDto, b: CanvasBlockDto): boolean {
+  return (
+    a.x === b.x &&
+    a.y === b.y &&
+    a.w === b.w &&
+    a.h === b.h &&
+    a.z_index === b.z_index &&
+    a.payload_json === b.payload_json &&
+    a.source_uri === b.source_uri &&
+    a.anchor_json === b.anchor_json &&
+    a.fallback_text === b.fallback_text &&
+    a.schema_version === b.schema_version &&
+    a.block_type === b.block_type
+  );
+}
+
+function edgeEqual(a: CanvasEdgeDto, b: CanvasEdgeDto): boolean {
+  return (
+    a.from_block_id === b.from_block_id &&
+    a.to_block_id === b.to_block_id &&
+    a.from_port === b.from_port &&
+    a.to_port === b.to_port &&
+    a.style_json === b.style_json &&
+    a.label === b.label
+  );
+}
+
+function portPoint(block: CanvasBlockDto, port: string): { x: number; y: number } {
+  switch (port) {
+    case 'left':
+      return { x: block.x, y: block.y + block.h / 2 };
+    case 'top':
+      return { x: block.x + block.w / 2, y: block.y };
+    case 'bottom':
+      return { x: block.x + block.w / 2, y: block.y + block.h };
+    case 'right':
+    default:
+      return { x: block.x + block.w, y: block.y + block.h / 2 };
+  }
+}
+
+/**
+ * Three-layer hybrid infinite canvas engine (ADR-025):
+ * 1. Viewport-sized `<canvas>` for dot grid, marquee box, and snap guides.
+ * 2. SVG vector layer for edges and arrowheads.
+ * 3. GPU-transformed DOM world container culled by a 512px `SpatialGridIndex`.
+ */
+export function CanvasViewportStage({
+  viewId,
+  pageSnapshot,
+  sidebarOpen,
+  onToggleSidebar,
+}: CanvasViewportStageProps) {
+  const { t } = useTranslation('common');
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const bgCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const historyRef = useRef(new CanvasHistoryStack());
+  const spatialRef = useRef(new SpatialGridIndex());
+
+  const [blocks, setBlocks] = useState<CanvasBlockDto[]>(pageSnapshot.blocks);
+  const [edges, setEdges] = useState<CanvasEdgeDto[]>(pageSnapshot.edges);
+  const [viewport, setViewport] = useState<CanvasViewport>(pageSnapshot.viewport);
+  const [stageSize, setStageSize] = useState({ w: 1200, h: 720 });
+  const [selectedBlockIds, setSelectedBlockIds] = useState<Set<string>>(() => new Set());
+  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const [editingBlockId, setEditingBlockId] = useState<string | null>(null);
+  const [showGrid, setShowGrid] = useState(true);
+  const [connectMode, setConnectMode] = useState(false);
+  const [spacePressed, setSpacePressed] = useState(false);
+  const [saveState, setSaveState] = useState<SaveState>('saved');
+  const [marquee, setMarquee] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
+  const [guides, setGuides] = useState<SnapGuide[]>([]);
+  const [edgePreview, setEdgePreview] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
+  const [, setHistoryVersion] = useState(0);
+
+  const dragRef = useRef<DragState | null>(null);
+  const saveTimerRef = useRef<number | null>(null);
+  const dirtyRef = useRef(false);
+  const blocksRef = useRef(blocks);
+  blocksRef.current = blocks;
+  const edgesRef = useRef(edges);
+  edgesRef.current = edges;
+  const viewportRef = useRef(viewport);
+  viewportRef.current = viewport;
+  const lastSavedRef = useRef<{
+    blocks: Map<string, CanvasBlockDto>;
+    edges: Map<string, CanvasEdgeDto>;
+    viewport: CanvasViewport;
+  }>({
+    blocks: new Map(pageSnapshot.blocks.map((b) => [b.id, b])),
+    edges: new Map(pageSnapshot.edges.map((e) => [e.id, e])),
+    viewport: pageSnapshot.viewport,
+  });
+
+  const pageId = pageSnapshot.page.id;
+  const pageTitleRef = useRef(pageSnapshot.page.title);
+  pageTitleRef.current = pageSnapshot.page.title;
+
+  const flushSave = useCallback(async (): Promise<boolean> => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const prev = lastSavedRef.current;
+    const curBlocks = blocksRef.current;
+    const curEdges = edgesRef.current;
+    const curVp = viewportRef.current;
+
+    const curBlockMap = new Map(curBlocks.map((b) => [b.id, b]));
+    const curEdgeMap = new Map(curEdges.map((e) => [e.id, e]));
+
+    const upsertBlocks: CanvasBlockDto[] = [];
+    for (const b of curBlocks) {
+      const old = prev.blocks.get(b.id);
+      if (!old || !blockEqual(old, b)) upsertBlocks.push(b);
+    }
+    const deleteBlockIds: string[] = [];
+    for (const id of prev.blocks.keys()) {
+      if (!curBlockMap.has(id)) deleteBlockIds.push(id);
+    }
+
+    const upsertEdges: CanvasEdgeDto[] = [];
+    for (const e of curEdges) {
+      const old = prev.edges.get(e.id);
+      if (!old || !edgeEqual(old, e)) upsertEdges.push(e);
+    }
+    const deleteEdgeIds: string[] = [];
+    for (const id of prev.edges.keys()) {
+      if (!curEdgeMap.has(id)) deleteEdgeIds.push(id);
+    }
+
+    const vpChanged =
+      prev.viewport.x !== curVp.x ||
+      prev.viewport.y !== curVp.y ||
+      prev.viewport.zoom !== curVp.zoom;
+
+    if (
+      !vpChanged &&
+      upsertBlocks.length === 0 &&
+      deleteBlockIds.length === 0 &&
+      upsertEdges.length === 0 &&
+      deleteEdgeIds.length === 0
+    ) {
+      dirtyRef.current = false;
+      setSaveState('saved');
+      notifyDirtyGuardChanged();
+      return true;
+    }
+
+    setSaveState('saving');
+    try {
+      await notesClient.savePagePatch({
+        pageId,
+        viewport: vpChanged ? curVp : null,
+        upsertBlocks,
+        deleteBlockIds,
+        upsertEdges,
+        deleteEdgeIds,
+      });
+      lastSavedRef.current = {
+        blocks: new Map(curBlocks.map((b) => [b.id, { ...b }])),
+        edges: new Map(curEdges.map((e) => [e.id, { ...e }])),
+        viewport: { ...curVp },
+      };
+      dirtyRef.current = false;
+      setSaveState('saved');
+      notifyDirtyGuardChanged();
+      return true;
+    } catch {
+      setSaveState('error');
+      return false;
+    }
+  }, [pageId]);
+
+  const scheduleSave = useCallback(() => {
+    dirtyRef.current = true;
+    notifyDirtyGuardChanged();
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+    }
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null;
+      void flushSave();
+    }, AUTOSAVE_DEBOUNCE_MS);
+  }, [flushSave]);
+
+  // Reset state whenever switching to another page snapshot.
+  useEffect(() => {
+    historyRef.current.clear();
+    setBlocks(pageSnapshot.blocks);
+    setEdges(pageSnapshot.edges);
+    setViewport(pageSnapshot.viewport);
+    setSelectedBlockIds(new Set());
+    setSelectedEdgeId(null);
+    setEditingBlockId(null);
+    setSaveState('saved');
+    dirtyRef.current = false;
+    lastSavedRef.current = {
+      blocks: new Map(pageSnapshot.blocks.map((b) => [b.id, b])),
+      edges: new Map(pageSnapshot.edges.map((e) => [e.id, e])),
+      viewport: pageSnapshot.viewport,
+    };
+    setHistoryVersion((v) => v + 1);
+    return () => {
+      if (dirtyRef.current) {
+        void flushSave();
+      } else if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+    };
+  }, [pageSnapshot, flushSave]);
+
+  useEffect(() => {
+    return registerDirtyGuard({
+      viewId,
+      isDirty: () => dirtyRef.current,
+      getTitle: () => pageTitleRef.current,
+      save: flushSave,
+      discard: async () => {
+        if (saveTimerRef.current !== null) {
+          window.clearTimeout(saveTimerRef.current);
+          saveTimerRef.current = null;
+        }
+        dirtyRef.current = false;
+        notifyDirtyGuardChanged();
+      },
+    });
+  }, [flushSave, viewId]);
+
+  // Track container dimensions for the viewport-sized background <canvas>.
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const measure = () => {
+      const w = Math.max(320, el.clientWidth || 1200);
+      const h = Math.max(240, el.clientHeight || 720);
+      setStageSize({ w, h });
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // Rebuild spatial index whenever blocks change and compute viewport + 1-screen buffer culling.
+  const visibleBlocks = useMemo(() => {
+    spatialRef.current.rebuild(blocks);
+    const padX = stageSize.w / viewport.zoom;
+    const padY = stageSize.h / viewport.zoom;
+    const worldX = -viewport.x / viewport.zoom;
+    const worldY = -viewport.y / viewport.zoom;
+    const visibleIds = new Set(
+      spatialRef.current.queryRect({
+        x: worldX - padX,
+        y: worldY - padY,
+        w: stageSize.w / viewport.zoom + padX * 2,
+        h: stageSize.h / viewport.zoom + padY * 2,
+      }),
+    );
+    return blocks
+      .filter((b) => visibleIds.has(b.id) || selectedBlockIds.has(b.id) || editingBlockId === b.id)
+      .sort((a, b) => a.z_index - b.z_index);
+  }, [blocks, editingBlockId, selectedBlockIds, stageSize.h, stageSize.w, viewport.x, viewport.y, viewport.zoom]);
+
+  const blockMap = useMemo(() => new Map(blocks.map((b) => [b.id, b])), [blocks]);
+
+  // Layer 1: viewport-sized <canvas> dot grid, marquee box, and snap guides.
+  useEffect(() => {
+    const canvas = bgCanvasRef.current;
+    if (!canvas) return;
+    const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+    canvas.width = Math.floor(stageSize.w * dpr);
+    canvas.height = Math.floor(stageSize.h * dpr);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, stageSize.w, stageSize.h);
+
+    const style = getComputedStyle(canvas);
+    if (showGrid) {
+      const step = 32 * viewport.zoom;
+      if (step >= 8) {
+        const dotColor = style.getPropertyValue('--ov-border').trim() || 'rgba(128,128,128,0.25)';
+        ctx.fillStyle = dotColor;
+        const offsetX = ((viewport.x % step) + step) % step;
+        const offsetY = ((viewport.y % step) + step) % step;
+        for (let y = offsetY; y < stageSize.h; y += step) {
+          for (let x = offsetX; x < stageSize.w; x += step) {
+            ctx.fillRect(x - 0.75, y - 0.75, 1.5, 1.5);
+          }
+        }
+      }
+    }
+
+    if (guides.length > 0) {
+      const guideColor = style.getPropertyValue('--ov-log-info').trim() || '#3b82f6';
+      ctx.strokeStyle = guideColor;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 4]);
+      for (const g of guides) {
+        ctx.beginPath();
+        if (g.axis === 'x') {
+          const sx = g.pos * viewport.zoom + viewport.x;
+          ctx.moveTo(sx, 0);
+          ctx.lineTo(sx, stageSize.h);
+        } else {
+          const sy = g.pos * viewport.zoom + viewport.y;
+          ctx.moveTo(0, sy);
+          ctx.lineTo(stageSize.w, sy);
+        }
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+    }
+
+    if (marquee) {
+      const accent = style.getPropertyValue('--ov-log-info').trim() || '#3b82f6';
+      ctx.fillStyle = 'rgba(59, 130, 246, 0.12)';
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1;
+      ctx.fillRect(marquee.x, marquee.y, marquee.w, marquee.h);
+      ctx.strokeRect(marquee.x, marquee.y, marquee.w, marquee.h);
+    }
+  }, [guides, marquee, showGrid, stageSize.h, stageSize.w, viewport.x, viewport.y, viewport.zoom]);
+
+  const screenToWorld = useCallback(
+    (clientX: number, clientY: number) => {
+      const rect = stageRef.current?.getBoundingClientRect();
+      const sx = clientX - (rect?.left ?? 0);
+      const sy = clientY - (rect?.top ?? 0);
+      return {
+        sx,
+        sy,
+        wx: (sx - viewportRef.current.x) / viewportRef.current.zoom,
+        wy: (sy - viewportRef.current.y) / viewportRef.current.zoom,
+      };
+    },
+    [],
+  );
+
+  const pushHistory = useCallback(() => {
+    historyRef.current.push({ blocks: blocksRef.current, edges: edgesRef.current });
+    setHistoryVersion((v) => v + 1);
+  }, []);
+
+  const handleUndo = useCallback(() => {
+    const prev = historyRef.current.undo({ blocks: blocksRef.current, edges: edgesRef.current });
+    if (!prev) return;
+    setBlocks(prev.blocks);
+    setEdges(prev.edges);
+    setSelectedBlockIds(new Set());
+    setSelectedEdgeId(null);
+    setHistoryVersion((v) => v + 1);
+    scheduleSave();
+  }, [scheduleSave]);
+
+  const handleRedo = useCallback(() => {
+    const next = historyRef.current.redo({ blocks: blocksRef.current, edges: edgesRef.current });
+    if (!next) return;
+    setBlocks(next.blocks);
+    setEdges(next.edges);
+    setSelectedBlockIds(new Set());
+    setSelectedEdgeId(null);
+    setHistoryVersion((v) => v + 1);
+    scheduleSave();
+  }, [scheduleSave]);
+
+  const createTextBlockAt = useCallback(
+    (wx: number, wy: number) => {
+      pushHistory();
+      const maxZ = blocksRef.current.reduce((m, b) => Math.max(m, b.z_index), 0);
+      const id = makeId('blk');
+      const block: CanvasBlockDto = {
+        id,
+        page_id: pageId,
+        block_type: 'text',
+        x: Math.round(wx / SNAP_GRID) * SNAP_GRID,
+        y: Math.round(wy / SNAP_GRID) * SNAP_GRID,
+        w: 240,
+        h: 112,
+        z_index: maxZ + 1,
+        payload_json: JSON.stringify({ text: '' }),
+        source_uri: null,
+        anchor_json: null,
+        fallback_text: null,
+        schema_version: 1,
+        updated_at: Date.now(),
+      };
+      setBlocks((prev) => [...prev, block]);
+      setSelectedBlockIds(new Set([id]));
+      setSelectedEdgeId(null);
+      setEditingBlockId(id);
+      scheduleSave();
+    },
+    [pageId, pushHistory, scheduleSave],
+  );
+
+  const deleteSelection = useCallback(() => {
+    if (selectedEdgeId) {
+      pushHistory();
+      setEdges((prev) => prev.filter((e) => e.id !== selectedEdgeId));
+      setSelectedEdgeId(null);
+      scheduleSave();
+      return;
+    }
+    if (selectedBlockIds.size === 0) return;
+    pushHistory();
+    const doomed = selectedBlockIds;
+    setBlocks((prev) => prev.filter((b) => !doomed.has(b.id)));
+    setEdges((prev) =>
+      prev.filter((e) => !doomed.has(e.from_block_id) && !doomed.has(e.to_block_id)),
+    );
+    setSelectedBlockIds(new Set());
+    setEditingBlockId(null);
+    scheduleSave();
+  }, [pushHistory, scheduleSave, selectedBlockIds, selectedEdgeId]);
+
+  const zoomAt = useCallback(
+    (nextZoomRaw: number, anchorSx?: number, anchorSy?: number) => {
+      const nextZoom = clampZoom(nextZoomRaw);
+      setViewport((vp) => {
+        const sx = anchorSx ?? stageSize.w / 2;
+        const sy = anchorSy ?? stageSize.h / 2;
+        const wx = (sx - vp.x) / vp.zoom;
+        const wy = (sy - vp.y) / vp.zoom;
+        return {
+          x: sx - wx * nextZoom,
+          y: sy - wy * nextZoom,
+          zoom: nextZoom,
+        };
+      });
+      scheduleSave();
+    },
+    [scheduleSave, stageSize.h, stageSize.w],
+  );
+
+  const fitView = useCallback(() => {
+    const cur = blocksRef.current;
+    if (cur.length === 0) {
+      setViewport({ x: 0, y: 0, zoom: 1 });
+      scheduleSave();
+      return;
+    }
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const b of cur) {
+      minX = Math.min(minX, b.x);
+      minY = Math.min(minY, b.y);
+      maxX = Math.max(maxX, b.x + b.w);
+      maxY = Math.max(maxY, b.y + b.h);
+    }
+    const bw = Math.max(100, maxX - minX + 120);
+    const bh = Math.max(100, maxY - minY + 120);
+    const zoom = clampZoom(Math.min(stageSize.w / bw, stageSize.h / bh, 1.5));
+    setViewport({
+      x: (stageSize.w - (maxX - minX) * zoom) / 2 - minX * zoom,
+      y: (stageSize.h - (maxY - minY) * zoom) / 2 - minY * zoom,
+      zoom,
+    });
+    scheduleSave();
+  }, [scheduleSave, stageSize.h, stageSize.w]);
+
+  const handleStageMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button === 1 || spacePressed) {
+      e.preventDefault();
+      dragRef.current = {
+        kind: 'pan',
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startViewport: viewportRef.current,
+      };
+      return;
+    }
+    if (e.button !== 0) return;
+    if (e.target !== stageRef.current && e.target !== bgCanvasRef.current) return;
+    setEditingBlockId(null);
+    setSelectedEdgeId(null);
+    if (!e.shiftKey) setSelectedBlockIds(new Set());
+    dragRef.current = {
+      kind: 'marquee',
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      startViewport: viewportRef.current,
+    };
+  };
+
+  const handleStageMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag) return;
+    const dxScreen = e.clientX - drag.startClientX;
+    const dyScreen = e.clientY - drag.startClientY;
+
+    if (drag.kind === 'pan') {
+      setViewport({
+        ...drag.startViewport,
+        x: drag.startViewport.x + dxScreen,
+        y: drag.startViewport.y + dyScreen,
+      });
+      return;
+    }
+
+    if (drag.kind === 'marquee') {
+      const start = screenToWorld(drag.startClientX, drag.startClientY);
+      const cur = screenToWorld(e.clientX, e.clientY);
+      setMarquee({
+        x: Math.min(start.sx, cur.sx),
+        y: Math.min(start.sy, cur.sy),
+        w: Math.abs(cur.sx - start.sx),
+        h: Math.abs(cur.sy - start.sy),
+      });
+      return;
+    }
+
+    if (drag.kind === 'move' && drag.blockIds && drag.origPositions) {
+      if (!drag.snapshotTaken && (Math.abs(dxScreen) > 2 || Math.abs(dyScreen) > 2)) {
+        pushHistory();
+        drag.snapshotTaken = true;
+      }
+      const dxWorld = dxScreen / viewportRef.current.zoom;
+      const dyWorld = dyScreen / viewportRef.current.zoom;
+      const movingSet = new Set(drag.blockIds);
+      const nextGuides: SnapGuide[] = [];
+
+      setBlocks((prev) =>
+        prev.map((b) => {
+          const orig = drag.origPositions?.get(b.id);
+          if (!orig) return b;
+          let nx = Math.round((orig.x + dxWorld) / SNAP_GRID) * SNAP_GRID;
+          let ny = Math.round((orig.y + dyWorld) / SNAP_GRID) * SNAP_GRID;
+          if (drag.blockIds!.length === 1) {
+            for (const other of prev) {
+              if (movingSet.has(other.id)) continue;
+              if (Math.abs(nx - other.x) <= SNAP_THRESHOLD) {
+                nx = other.x;
+                nextGuides.push({ axis: 'x', pos: other.x });
+              }
+              if (Math.abs(ny - other.y) <= SNAP_THRESHOLD) {
+                ny = other.y;
+                nextGuides.push({ axis: 'y', pos: other.y });
+              }
+            }
+          }
+          return { ...b, x: nx, y: ny, updated_at: Date.now() };
+        }),
+      );
+      setGuides(nextGuides.slice(0, 2));
+      return;
+    }
+
+    if (drag.kind === 'resize' && drag.blockIds?.[0] && drag.origPositions) {
+      if (!drag.snapshotTaken) {
+        pushHistory();
+        drag.snapshotTaken = true;
+      }
+      const targetId = drag.blockIds[0];
+      const orig = drag.origPositions.get(targetId);
+      if (!orig) return;
+      const dxWorld = dxScreen / viewportRef.current.zoom;
+      const dyWorld = dyScreen / viewportRef.current.zoom;
+      const nw = Math.max(120, Math.round((orig.w + dxWorld) / SNAP_GRID) * SNAP_GRID);
+      const nh = Math.max(72, Math.round((orig.h + dyWorld) / SNAP_GRID) * SNAP_GRID);
+      setBlocks((prev) =>
+        prev.map((b) => (b.id === targetId ? { ...b, w: nw, h: nh, updated_at: Date.now() } : b)),
+      );
+      return;
+    }
+
+    if (drag.kind === 'edge' && drag.fromBlockId) {
+      const from = blockMap.get(drag.fromBlockId);
+      if (!from) return;
+      const p1 = portPoint(from, 'right');
+      const cur = screenToWorld(e.clientX, e.clientY);
+      drag.curWorldX = cur.wx;
+      drag.curWorldY = cur.wy;
+      setEdgePreview({ x1: p1.x, y1: p1.y, x2: cur.wx, y2: cur.wy });
+    }
+  };
+
+  const handleStageMouseUp = (e: React.MouseEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    dragRef.current = null;
+    if (!drag) return;
+
+    if (drag.kind === 'pan') {
+      scheduleSave();
+      return;
+    }
+
+    if (drag.kind === 'marquee') {
+      if (marquee && (marquee.w > 6 || marquee.h > 6)) {
+        const start = screenToWorld(drag.startClientX, drag.startClientY);
+        const end = screenToWorld(e.clientX, e.clientY);
+        const hits = spatialRef.current.queryRect({
+          x: Math.min(start.wx, end.wx),
+          y: Math.min(start.wy, end.wy),
+          w: Math.abs(end.wx - start.wx),
+          h: Math.abs(end.wy - start.wy),
+        });
+        setSelectedBlockIds(new Set(hits));
+      }
+      setMarquee(null);
+      return;
+    }
+
+    if (drag.kind === 'move' || drag.kind === 'resize') {
+      setGuides([]);
+      if (drag.snapshotTaken) scheduleSave();
+      return;
+    }
+
+    if (drag.kind === 'edge' && drag.fromBlockId) {
+      const cur = screenToWorld(e.clientX, e.clientY);
+      const targetId = spatialRef.current.hitTestPoint(cur.wx, cur.wy);
+      if (targetId && targetId !== drag.fromBlockId) {
+        pushHistory();
+        const edge: CanvasEdgeDto = {
+          id: makeId('edg'),
+          page_id: pageId,
+          from_block_id: drag.fromBlockId,
+          to_block_id: targetId,
+          from_port: 'right',
+          to_port: 'left',
+          style_json: '{}',
+          label: null,
+          updated_at: Date.now(),
+        };
+        setEdges((prev) => [...prev, edge]);
+        scheduleSave();
+      }
+      setEdgePreview(null);
+    }
+  };
+
+  const handleStageDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.target !== stageRef.current && e.target !== bgCanvasRef.current) return;
+    const { wx, wy } = screenToWorld(e.clientX, e.clientY);
+    createTextBlockAt(wx, wy);
+  };
+
+  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      const rect = stageRef.current?.getBoundingClientRect();
+      const sx = e.clientX - (rect?.left ?? 0);
+      const sy = e.clientY - (rect?.top ?? 0);
+      const factor = e.deltaY < 0 ? 1.1 : 0.9;
+      zoomAt(viewportRef.current.zoom * factor, sx, sy);
+    } else {
+      setViewport((vp) => ({
+        ...vp,
+        x: vp.x - e.deltaX,
+        y: vp.y - e.deltaY,
+      }));
+      scheduleSave();
+    }
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.nativeEvent.isComposing) return;
+    const target = e.target as HTMLElement | null;
+    const inEditable =
+      target?.tagName === 'TEXTAREA' ||
+      target?.tagName === 'INPUT' ||
+      target?.isContentEditable;
+    if (e.code === 'Space' && !inEditable) {
+      setSpacePressed(true);
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+      const k = e.key.toLowerCase();
+      if (k === 'z' && !inEditable) {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+      } else if (k === 'y' && !inEditable) {
+        e.preventDefault();
+        handleRedo();
+      } else if (k === 's') {
+        e.preventDefault();
+        void flushSave();
+      }
+      return;
+    }
+    if ((e.key === 'Delete' || e.key === 'Backspace') && !inEditable) {
+      e.preventDefault();
+      deleteSelection();
+    }
+  };
+
+  const handleKeyUp = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.code === 'Space') setSpacePressed(false);
+  };
+
+  const beginBlockDrag = (e: React.MouseEvent, block: CanvasBlockDto) => {
+    if (e.button !== 0 || spacePressed) return;
+    if (connectMode) {
+      e.stopPropagation();
+      const p1 = portPoint(block, 'right');
+      dragRef.current = {
+        kind: 'edge',
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startViewport: viewportRef.current,
+        fromBlockId: block.id,
+      };
+      setEdgePreview({ x1: p1.x, y1: p1.y, x2: p1.x, y2: p1.y });
+      return;
+    }
+    e.stopPropagation();
+    const nextSel = e.shiftKey
+      ? new Set([...selectedBlockIds, block.id])
+      : selectedBlockIds.has(block.id)
+        ? new Set(selectedBlockIds)
+        : new Set([block.id]);
+    setSelectedBlockIds(nextSel);
+    setSelectedEdgeId(null);
+    const origPositions = new Map<string, { x: number; y: number; w: number; h: number }>();
+    for (const id of nextSel) {
+      const b = blockMap.get(id);
+      if (b) origPositions.set(id, { x: b.x, y: b.y, w: b.w, h: b.h });
+    }
+    dragRef.current = {
+      kind: 'move',
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      startViewport: viewportRef.current,
+      blockIds: Array.from(nextSel),
+      origPositions,
+      snapshotTaken: false,
+    };
+  };
+
+  return (
+    <div
+      data-testid="notes-canvas-stage-root"
+      tabIndex={0}
+      onKeyDown={handleKeyDown}
+      onKeyUp={handleKeyUp}
+      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--ov-bg)] text-[var(--ov-fg)] outline-none"
+    >
+      <div className="ov-docbar flex min-w-0 shrink-0 flex-wrap items-center gap-1.5 px-2 py-1 text-xs">
+        <button
+          type="button"
+          onClick={onToggleSidebar}
+          aria-pressed={sidebarOpen}
+          className="ov-btn-ghost h-6 shrink-0 px-2"
+        >
+          {t('notes.sidebar_toggle')}
+        </button>
+        <span className="ov-divider" aria-hidden="true" />
+        <button
+          type="button"
+          data-testid="canvas-add-text-btn"
+          onClick={() =>
+            createTextBlockAt(
+              (-viewportRef.current.x + stageSize.w / 2) / viewportRef.current.zoom - 120,
+              (-viewportRef.current.y + stageSize.h / 2) / viewportRef.current.zoom - 56,
+            )
+          }
+          className="ov-btn-ghost h-6 shrink-0 px-2"
+        >
+          {t('notes.new_text_block')}
+        </button>
+        <button
+          type="button"
+          data-testid="canvas-connect-toggle"
+          aria-pressed={connectMode}
+          onClick={() => setConnectMode((prev) => !prev)}
+          className={`ov-btn-ghost h-6 shrink-0 px-2 ${
+            connectMode ? 'bg-[var(--ov-accent-soft)] font-medium' : ''
+          }`}
+        >
+          {t('notes.connect_blocks')}
+        </button>
+        <button
+          type="button"
+          data-testid="canvas-undo-btn"
+          disabled={!historyRef.current.canUndo}
+          onClick={handleUndo}
+          className="ov-btn-ghost h-6 shrink-0 px-2"
+        >
+          {t('notes.undo')}
+        </button>
+        <button
+          type="button"
+          data-testid="canvas-redo-btn"
+          disabled={!historyRef.current.canRedo}
+          onClick={handleRedo}
+          className="ov-btn-ghost h-6 shrink-0 px-2"
+        >
+          {t('notes.redo')}
+        </button>
+        <button
+          type="button"
+          data-testid="canvas-delete-btn"
+          disabled={selectedBlockIds.size === 0 && !selectedEdgeId}
+          onClick={deleteSelection}
+          className="ov-btn-ghost h-6 shrink-0 px-2 text-[var(--ov-danger)]"
+        >
+          {t('notes.delete_selected')}
+        </button>
+        <div className="ms-auto flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            aria-label={t('notes.zoom_out')}
+            onClick={() => zoomAt(viewportRef.current.zoom / 1.2)}
+            className="ov-btn-ghost h-6 px-1.5"
+          >
+            −
+          </button>
+          <button
+            type="button"
+            data-testid="canvas-zoom-reset-btn"
+            title={t('notes.zoom_reset')}
+            onClick={() => zoomAt(1)}
+            className="ov-btn-ghost ov-num h-6 min-w-12 px-1.5 text-[11px]"
+          >
+            {Math.round(viewport.zoom * 100)}%
+          </button>
+          <button
+            type="button"
+            aria-label={t('notes.zoom_in')}
+            onClick={() => zoomAt(viewportRef.current.zoom * 1.2)}
+            className="ov-btn-ghost h-6 px-1.5"
+          >
+            +
+          </button>
+          <button
+            type="button"
+            onClick={fitView}
+            className="ov-btn-ghost h-6 px-2 text-[11px]"
+          >
+            {t('notes.fit_view')}
+          </button>
+          <button
+            type="button"
+            aria-pressed={showGrid}
+            onClick={() => setShowGrid((g) => !g)}
+            className="ov-btn-ghost h-6 px-2 text-[11px]"
+          >
+            {t('notes.toggle_grid')}
+          </button>
+        </div>
+      </div>
+
+      <div
+        ref={stageRef}
+        data-testid="notes-canvas-stage"
+        onMouseDown={handleStageMouseDown}
+        onMouseMove={handleStageMouseMove}
+        onMouseUp={handleStageMouseUp}
+        onDoubleClick={handleStageDoubleClick}
+        onWheel={handleWheel}
+        className={`relative min-h-0 min-w-0 flex-1 overflow-hidden bg-[var(--ov-bg)] ${
+          spacePressed ? 'cursor-grab' : connectMode ? 'cursor-crosshair' : 'cursor-default'
+        }`}
+      >
+        {/* Layer 1: viewport-sized <canvas> */}
+        <canvas
+          ref={bgCanvasRef}
+          className="pointer-events-none absolute inset-0 h-full w-full"
+        />
+
+        {/* Layer 2 & 3 world transform container */}
+        <div
+          style={{
+            transform: `translate3d(${viewport.x}px, ${viewport.y}px, 0) scale(${viewport.zoom})`,
+            transformOrigin: '0 0',
+          }}
+          className="pointer-events-none absolute inset-0"
+        >
+          {/* Layer 2: SVG vector edge layer */}
+          <svg
+            width="1"
+            height="1"
+            style={{ overflow: 'visible' }}
+            className="pointer-events-none absolute inset-0"
+          >
+            <defs>
+              <marker
+                id={`ov-arrow-${pageId}`}
+                markerWidth="10"
+                markerHeight="7"
+                refX="9"
+                refY="3.5"
+                orient="auto"
+              >
+                <polygon points="0 0, 10 3.5, 0 7" fill="var(--ov-muted)" />
+              </marker>
+            </defs>
+            {edges.map((edge) => {
+              const from = blockMap.get(edge.from_block_id);
+              const to = blockMap.get(edge.to_block_id);
+              if (!from || !to) return null;
+              const p1 = portPoint(from, edge.from_port);
+              const p2 = portPoint(to, edge.to_port);
+              const mx = (p1.x + p2.x) / 2;
+              const d = `M ${p1.x} ${p1.y} C ${mx} ${p1.y}, ${mx} ${p2.y}, ${p2.x} ${p2.y}`;
+              const selected = selectedEdgeId === edge.id;
+              return (
+                <path
+                  key={edge.id}
+                  data-testid="canvas-edge-path"
+                  d={d}
+                  fill="none"
+                  stroke={selected ? 'var(--ov-log-info)' : 'var(--ov-muted)'}
+                  strokeWidth={selected ? 2.5 : 1.5}
+                  markerEnd={`url(#ov-arrow-${pageId})`}
+                  style={{ pointerEvents: 'stroke', cursor: 'pointer' }}
+                  onClick={(ev) => {
+                    ev.stopPropagation();
+                    setSelectedEdgeId(edge.id);
+                    setSelectedBlockIds(new Set());
+                  }}
+                />
+              );
+            })}
+            {edgePreview && (
+              <line
+                x1={edgePreview.x1}
+                y1={edgePreview.y1}
+                x2={edgePreview.x2}
+                y2={edgePreview.y2}
+                stroke="var(--ov-log-info)"
+                strokeWidth="1.5"
+                strokeDasharray="5 4"
+              />
+            )}
+          </svg>
+
+          {/* Layer 3: Spatially culled DOM blocks */}
+          {visibleBlocks.map((block) => {
+            const selected = selectedBlockIds.has(block.id);
+            const editing = editingBlockId === block.id;
+            const isText = block.block_type === 'text';
+            const textValue = isText ? parseTextPayload(block.payload_json) : '';
+            return (
+              <div
+                key={block.id}
+                data-testid={isText ? 'canvas-block-text' : 'canvas-block-unknown'}
+                data-block-id={block.id}
+                onMouseDown={(ev) => beginBlockDrag(ev, block)}
+                onDoubleClick={(ev) => {
+                  ev.stopPropagation();
+                  if (isText) {
+                    setEditingBlockId(block.id);
+                    setSelectedBlockIds(new Set([block.id]));
+                  }
+                }}
+                style={{
+                  position: 'absolute',
+                  left: block.x,
+                  top: block.y,
+                  width: block.w,
+                  height: block.h,
+                  zIndex: block.z_index,
+                }}
+                className={`pointer-events-auto flex flex-col overflow-hidden rounded-md border bg-[var(--ov-surface)] shadow-sm ${
+                  selected
+                    ? 'border-[var(--ov-log-info)] ring-1 ring-[var(--ov-log-info)]'
+                    : 'border-[var(--ov-border)]'
+                }`}
+              >
+                {isText ? (
+                  editing ? (
+                    <textarea
+                      autoFocus
+                      data-testid="canvas-block-textarea"
+                      value={textValue}
+                      placeholder={t('notes.text_placeholder')}
+                      onMouseDown={(ev) => ev.stopPropagation()}
+                      onChange={(ev) => {
+                        const nextText = ev.target.value;
+                        const nextPayload = JSON.stringify({ text: nextText });
+                        setBlocks((prev) =>
+                          prev.map((item) =>
+                            item.id === block.id
+                              ? { ...item, payload_json: nextPayload, updated_at: Date.now() }
+                              : item,
+                          ),
+                        );
+                        scheduleSave();
+                      }}
+                      onBlur={() => setEditingBlockId(null)}
+                      onKeyDown={(ev) => {
+                        if (ev.nativeEvent.isComposing) return;
+                        if (ev.key === 'Escape') {
+                          ev.stopPropagation();
+                          setEditingBlockId(null);
+                        }
+                      }}
+                      className="min-h-0 min-w-0 flex-1 resize-none bg-transparent p-2.5 text-xs leading-relaxed text-[var(--ov-fg)] outline-none"
+                    />
+                  ) : (
+                    <div className="min-h-0 min-w-0 flex-1 overflow-auto p-2.5 text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere text-[var(--ov-fg)]">
+                      {textValue || (
+                        <span className="text-[var(--ov-muted)]">{t('notes.text_placeholder')}</span>
+                      )}
+                    </div>
+                  )
+                ) : (
+                  <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-1 overflow-hidden p-2.5 text-xs">
+                    <div className="truncate font-semibold text-[var(--ov-fg)]">
+                      {t('notes.unknown_block_title', {
+                        type: block.block_type,
+                        version: block.schema_version,
+                      })}
+                    </div>
+                    <div className="min-h-0 flex-1 overflow-auto text-[11px] wrap-anywhere text-[var(--ov-muted)]">
+                      {block.fallback_text || t('notes.unknown_block_desc')}
+                    </div>
+                  </div>
+                )}
+
+                {/* Right edge-connector port */}
+                <button
+                  type="button"
+                  aria-label={t('notes.connect_blocks')}
+                  data-testid="canvas-block-port-right"
+                  onMouseDown={(ev) => {
+                    ev.stopPropagation();
+                    const p1 = portPoint(block, 'right');
+                    dragRef.current = {
+                      kind: 'edge',
+                      startClientX: ev.clientX,
+                      startClientY: ev.clientY,
+                      startViewport: viewportRef.current,
+                      fromBlockId: block.id,
+                    };
+                    setEdgePreview({ x1: p1.x, y1: p1.y, x2: p1.x, y2: p1.y });
+                  }}
+                  className="absolute -end-1.5 top-1/2 h-3 w-3 -translate-y-1/2 cursor-crosshair rounded-full border border-[var(--ov-border)] bg-[var(--ov-bg)] hover:bg-[var(--ov-log-info)]"
+                />
+
+                {/* Bottom-right resize handle */}
+                <div
+                  data-testid="canvas-block-resize"
+                  onMouseDown={(ev) => {
+                    ev.stopPropagation();
+                    const origPositions = new Map([
+                      [block.id, { x: block.x, y: block.y, w: block.w, h: block.h }],
+                    ]);
+                    dragRef.current = {
+                      kind: 'resize',
+                      startClientX: ev.clientX,
+                      startClientY: ev.clientY,
+                      startViewport: viewportRef.current,
+                      blockIds: [block.id],
+                      origPositions,
+                      snapshotTaken: false,
+                    };
+                  }}
+                  className="absolute bottom-0 end-0 h-3 w-3 cursor-nwse-resize"
+                />
+              </div>
+            );
+          })}
+        </div>
+
+        {blocks.length === 0 && (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-6 text-xs text-[var(--ov-muted)]">
+            {t('notes.empty_page_hint')}
+          </div>
+        )}
+      </div>
+
+      <div className="flex min-w-0 shrink-0 items-center justify-between gap-3 border-t border-[var(--ov-border-subtle)] bg-[var(--ov-chrome)] px-3 py-1 text-[11px] text-[var(--ov-muted)]">
+        <span className="ov-num truncate">
+          {t('notes.blocks_count', { visible: visibleBlocks.length, total: blocks.length })}
+        </span>
+        <span
+          data-testid="canvas-save-status"
+          className={`shrink-0 ${saveState === 'error' ? 'text-[var(--ov-danger)]' : ''}`}
+        >
+          {saveState === 'saving'
+            ? t('notes.saving')
+            : saveState === 'error'
+              ? t('notes.save_failed')
+              : t('notes.saved')}
+        </span>
+      </div>
+    </div>
+  );
+}
