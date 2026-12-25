@@ -198,7 +198,7 @@
     "zoom": "縮放",
     "zoom_in": "放大",
     "zoom_out": "縮小",
-    "zoom_reset": "重設",
+    "zoom_reset": "重設縮放",
     "context_menu": "內容功能表",
     "quick_tools": "快捷工具",
     "recent_files": "最近開啟",
@@ -1539,6 +1539,15 @@
     "INTERNAL_ERROR": "發生內部錯誤（代碼：{detail}）"
   },
   "settings": {
+    "category_label": "設定分類",
+    "categories": {
+      "appearance": "外觀與閱讀",
+      "desktop": "桌面整合",
+      "shortcuts": "快速鍵",
+      "privacy": "歷程記錄與隱私",
+      "subscription": "訂閱",
+      "about": "關於與更新"
+    },
     "title": "設定",
     "history_privacy_title": "歷史記錄與隱私",
     "record_recent_toggle": "記錄最近開啟的檔案歷史",

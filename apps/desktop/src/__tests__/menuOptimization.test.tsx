@@ -241,8 +241,14 @@ describe('Menu optimization (M1–M5)', () => {
     const viewMenu = await screen.findByTestId('view-menu-popover');
     expect(viewMenu).toHaveAttribute('role', 'menu');
     expect(screen.queryByTestId('file-menu-popover')).not.toBeInTheDocument();
+    const themes = within(viewMenu).getByTestId('view-menu-theme-btn');
+    expect(themes).toHaveTextContent('Light');
+    fireEvent.keyDown(themes, { key: 'ArrowRight' });
     expect(within(viewMenu).getByTestId('view-menu-theme-light')).toHaveAttribute('role', 'menuitemradio');
     expect(within(viewMenu).getByTestId('view-menu-theme-light')).toHaveAttribute('aria-checked', 'true');
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(themes).toHaveFocus();
+    expect(themes).toHaveAttribute('aria-expanded', 'false');
 
     // Hovering Help trigger while View menu is open switches to Help menu
     fireEvent.pointerEnter(topItems[2]);
@@ -299,7 +305,8 @@ describe('Menu optimization (M1–M5)', () => {
     const fileMenu = await screen.findByTestId('file-menu-popover');
     expect(within(fileMenu).queryByText('Close Tabs to Right')).not.toBeInTheDocument();
     expect(within(fileMenu).queryByText('Close Other Tabs')).not.toBeInTheDocument();
-    expect(within(fileMenu).getByText('Close All Tabs')).toBeInTheDocument();
+    expect(within(fileMenu).queryByText('Close All Tabs')).toBeNull();
+    expect(within(fileMenu).getByTestId('file-menu-close-btn')).toHaveTextContent('Ctrl+W');
 
     // Open Recent submenu lists recent item and opens it on click
     const recentTrigger = within(fileMenu).getByTestId('file-menu-recent-btn');
@@ -324,7 +331,7 @@ describe('Menu optimization (M1–M5)', () => {
     });
   });
 
-  it('M3: Settings modal controls theme & language, and Help -> About shows version modal', async () => {
+  it('M3: Help opens the shared About page after changing language in Settings', async () => {
     await renderApp();
 
     // Open Settings -> change theme and language
@@ -343,15 +350,18 @@ describe('Menu optimization (M1–M5)', () => {
     });
     fireEvent.keyDown(window, { key: 'Escape' });
 
-    // Open Help -> About modal
+    // Help opens the same page as the Settings navigation.
     fireEvent.click(screen.getByTestId('help-menu-btn'));
     fireEvent.click(await screen.findByTestId('help-menu-about-btn'));
-    const about = await screen.findByTestId('about-modal');
+    const about = await screen.findByTestId('about-section');
+    expect(screen.getByTestId('settings-category-about')).toHaveAttribute('aria-current', 'page');
+    expect(within(about).getByTestId('about-tier')).toBeVisible();
+    expect(within(about).getByTestId('about-update-check-btn')).toBeVisible();
     expect(about).toHaveTextContent('OmniView');
     expect(about).toHaveTextContent(__APP_VERSION__);
 
     fireEvent.keyDown(window, { key: 'Escape' });
-    expect(screen.queryByTestId('about-modal')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('settings-modal')).not.toBeInTheDocument();
   });
 
   it('M5: JSON text viewer uses segmented Source/Tree toggle with explicit aria-pressed state', async () => {

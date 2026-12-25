@@ -198,7 +198,7 @@
     "zoom": "Zoom",
     "zoom_in": "Zoom In",
     "zoom_out": "Zoom Out",
-    "zoom_reset": "Reset",
+    "zoom_reset": "Reset Zoom",
     "context_menu": "Context Menu",
     "quick_tools": "Quick Tools",
     "recent_files": "Open Recent",
@@ -1539,6 +1539,15 @@
     "INTERNAL_ERROR": "Internal error occurred ({detail})"
   },
   "settings": {
+    "category_label": "Settings category",
+    "categories": {
+      "appearance": "Appearance & reading",
+      "desktop": "Desktop integration",
+      "shortcuts": "Shortcuts",
+      "privacy": "History & privacy",
+      "subscription": "Subscription",
+      "about": "About & updates"
+    },
     "title": "Settings",
     "history_privacy_title": "History & Privacy",
     "record_recent_toggle": "Record recently opened files",

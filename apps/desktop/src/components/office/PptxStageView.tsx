@@ -295,13 +295,10 @@ export function PptxStageView({
   };
 
   useEffect(() => {
+    const fitSlide = () => setZoomFactor(1);
     return registerViewportFitController(docId, {
-      fitPage: () => {
-        setZoomFactor(1);
-      },
-      actualSize: () => {
-        setZoomFactor(1);
-      },
+      fitPage: fitSlide,
+      actualSize: fitSlide,
       getActiveMode: () => (Math.abs(zoomFactorRef.current - 1) < 0.01 ? 'fit_page' : 'custom'),
       zoomIn: () => {
         const next = Math.min(2.5, Math.round((zoomFactorRef.current + 0.15) * 100) / 100);
@@ -311,9 +308,7 @@ export function PptxStageView({
         const next = Math.max(0.5, Math.round((zoomFactorRef.current - 0.15) * 100) / 100);
         setZoomFactor(next);
       },
-      resetZoom: () => {
-        setZoomFactor(1);
-      },
+      resetZoom: fitSlide,
       getZoomLabel: () => `${Math.round(zoomFactorRef.current * 100)}%`,
       toggleFind: () => shellCtrlRef.current.toggleFind(),
       print: () => setHandoutPrintOpen(true),

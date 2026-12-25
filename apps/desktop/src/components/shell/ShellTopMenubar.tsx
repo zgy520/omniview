@@ -6,24 +6,21 @@ import type {
 import { useTranslation } from 'react-i18next';
 import {
   IconAlwaysOnTop,
-  IconChevronRight,
   IconCommand,
   IconInfo,
   IconKeyboard,
   IconSettings,
   IconCheck,
 } from '../Icons';
-import {
-  computeTabCloseAvailability,
-  FileContextMenuActions,
-} from '../FileContextMenuActions';
-import type { DirectoryTab, ThemePreference, ViewRef } from '../../store/appStore';
+import { TopSubmenu } from './TopSubmenu';
+import { isEphemeralUri } from '../../utils/clipboardPreview';
+import type { ThemePreference } from '../../store/appStore';
 import type { DocOpenResponse, RecentFileSummary } from '../../types/engine';
 import { handleMenuKeyDown } from '../../utils/focusTrap';
 import { getEffectiveShortcut, type ShortcutOverrides } from '../../utils/customShortcuts';
 import { formatResourceUriLocation } from '../../utils/resourceUri';
 import { THEME_SWATCHES } from '../../utils/themeSwatches';
-import { emitZoomFeedback, getViewportFitController, type ViewportFitController } from '../../utils/viewportFitRegistry';
+import { emitZoomFeedback, getViewportFitController, type ViewportFitAction, type ViewportFitController } from '../../utils/viewportFitRegistry';
 import { collectViewerCommands } from '../../utils/commandRegistry';
 
 export type ShellTopMenuId = 'file' | 'view' | 'help';
@@ -33,8 +30,6 @@ export interface ShellTopMenubarProps {
   viewMenuOpen: boolean;
   helpMenuOpen: boolean;
   openTopMenuName: ShellTopMenuId | null;
-  recentSubmenuOpen: boolean;
-  setRecentSubmenuOpen: (next: boolean | ((prev: boolean) => boolean)) => void;
   setTopMenu: (next: ShellTopMenuId | null) => void;
   stepOpenTopMenu: (current: ShellTopMenuId, dir: -1 | 1) => void;
   handleMenubarKeyDown: (e: ReactKeyboardEvent, index: number) => void;
@@ -47,20 +42,13 @@ export interface ShellTopMenubarProps {
   fileMenuRef: RefObject<HTMLDivElement | null>;
   viewMenuRef: RefObject<HTMLDivElement | null>;
   helpMenuRef: RefObject<HTMLDivElement | null>;
-  recentTriggerRef: RefObject<HTMLButtonElement | null>;
-  recentSubmenuRef: RefObject<HTMLDivElement | null>;
   recordRecentFiles: boolean;
   recentFiles: RecentFileSummary[];
-  closedTabUrisCount: number;
-  tabs: DocOpenResponse[];
-  directoryTabs?: DirectoryTab[];
-  viewOrder?: ViewRef[];
   activeTab: DocOpenResponse | null;
   directoryActive?: boolean;
   documentMenuController?: ViewportFitController;
-  activeLocationFullPath: string | null;
-  pinnedDocIds: number[];
-  pathCopied: boolean;
+  onViewportFit: (action: ViewportFitAction) => void;
+  onCloseActiveTab?: () => void;
   zenMode: boolean;
   alwaysOnTop: boolean;
   themePreference: ThemePreference;
@@ -70,19 +58,9 @@ export interface ShellTopMenubarProps {
   onOpenNotesCanvas?: () => void;
   onOpenUri: (uri: string) => void;
   onClearRecentFiles: () => void;
-  onReopenClosedTab: () => void;
-  onGoHome: () => void;
+  onReopenClosedTab?: () => void;
+  onReopenDirectory?: () => void;
   onReloadTab: (docId: number) => void;
-  onRevealInFolder: (uri: string) => void;
-  onOpenWithDefaultApp: (uri: string) => void;
-  onCopyFilePath: (fullPath: string) => void;
-  onTogglePinTab: (docId: number) => void;
-  onDuplicateTab?: (docId: number) => void;
-  onDuplicateInSplit?: (docId: number) => void;
-  onCloseTab: (docId: number) => void;
-  onCloseTabsToRight: (docId: number) => void;
-  onCloseOtherTabs: (docId: number) => void;
-  onCloseAllTabs: () => void;
   onOpenSettings: () => void;
   onQuit: () => void;
   onToggleZenMode: () => void;
@@ -99,8 +77,6 @@ export function ShellTopMenubar({
   viewMenuOpen,
   helpMenuOpen,
   openTopMenuName,
-  recentSubmenuOpen,
-  setRecentSubmenuOpen,
   setTopMenu,
   stepOpenTopMenu,
   handleMenubarKeyDown,
@@ -113,20 +89,13 @@ export function ShellTopMenubar({
   fileMenuRef,
   viewMenuRef,
   helpMenuRef,
-  recentTriggerRef,
-  recentSubmenuRef,
   recordRecentFiles,
   recentFiles,
-  closedTabUrisCount,
-  tabs,
-  directoryTabs,
-  viewOrder,
   activeTab,
   directoryActive,
   documentMenuController,
-  activeLocationFullPath,
-  pinnedDocIds,
-  pathCopied,
+  onViewportFit,
+  onCloseActiveTab,
   zenMode,
   alwaysOnTop,
   themePreference,
@@ -137,18 +106,8 @@ export function ShellTopMenubar({
   onOpenUri,
   onClearRecentFiles,
   onReopenClosedTab,
-  onGoHome,
+  onReopenDirectory,
   onReloadTab,
-  onRevealInFolder,
-  onOpenWithDefaultApp,
-  onCopyFilePath,
-  onTogglePinTab,
-  onDuplicateTab,
-  onDuplicateInSplit,
-  onCloseTab,
-  onCloseTabsToRight,
-  onCloseOtherTabs,
-  onCloseAllTabs,
   onOpenSettings,
   onQuit,
   onToggleZenMode,
@@ -160,6 +119,24 @@ export function ShellTopMenubar({
   onOpenAbout,
 }: ShellTopMenubarProps) {
   const { t } = useTranslation('common');
+
+  const isVirtualPhase2Tab = Boolean(
+    activeTab &&
+      (activeTab.viewer_kind === 'editor_draft' ||
+        activeTab.viewer_kind === 'canvas_page' ||
+        activeTab.uri.startsWith('draft://') ||
+        activeTab.uri.startsWith('note://')),
+  );
+  const reloadable =
+    activeTab !== null && !isEphemeralUri(activeTab.uri) && !isVirtualPhase2Tab;
+  const ctrl = documentMenuController;
+  const showZoom = ctrl?.zoomIn || ctrl?.zoomOut || ctrl?.resetZoom;
+  const resetLabel = ctrl?.resetZoom === ctrl?.fitPage ? 'viewport_fit.fit_page' : 'menu.zoom_reset';
+  const activeMode = viewMenuOpen ? ctrl?.getActiveMode?.() : undefined;
+  const fits: ViewportFitAction[] = [];
+  if (ctrl?.fitWidth) fits.push('fit_width');
+  if (ctrl?.fitPage && ctrl.fitPage !== ctrl.resetZoom) fits.push('fit_page');
+  if (ctrl?.actualSize && ctrl.actualSize !== ctrl.resetZoom) fits.push('actual_size');
 
   const invokeDocumentAction = (action: 'print' | 'openProperties' | 'zoomIn' | 'zoomOut' | 'resetZoom') => {
     // Resolve again on invocation: a pane may have changed its presentation
@@ -179,6 +156,11 @@ export function ShellTopMenubar({
     <div
       data-testid="app-menubar"
       role="menubar"
+      onFocus={event => {
+        if (event.target.closest('[role="menu"]')) {
+          event.target.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+        }
+      }}
       aria-label={t('menu.common_group')}
       className="flex shrink-0 items-center gap-0.5"
     >
@@ -212,11 +194,10 @@ export function ShellTopMenubar({
             role="menu"
             aria-label={t('menu.file')}
             onKeyDown={(e) => {
-              if (recentSubmenuOpen) return;
               handleMenuKeyDown(e.currentTarget, e, (dir) => stepOpenTopMenu('file', dir));
             }}
             data-testid="file-menu-popover"
-            className="ov-popover absolute start-0 top-full z-40 mt-1 flex w-64 flex-col rounded-lg p-1 text-xs"
+            className="ov-popover ov-top-menu absolute start-0 top-full z-40 mt-1 rounded-lg p-1 text-xs"
           >
             <button
               type="button"
@@ -323,118 +304,66 @@ export function ShellTopMenubar({
             })()}
 
             {recordRecentFiles && (
-              <div
-                className="relative"
-                onPointerEnter={() => setRecentSubmenuOpen(true)}
-                onPointerLeave={() => setRecentSubmenuOpen(false)}
-              >
-                <button
-                  ref={recentTriggerRef}
-                  type="button"
-                  role="menuitem"
-                  aria-haspopup="menu"
-                  aria-expanded={recentSubmenuOpen}
-                  data-testid="file-menu-recent-btn"
-                  onClick={() => setRecentSubmenuOpen((o) => !o)}
-                  onKeyDown={(e) => {
-                    const rtl = document.documentElement.dir === 'rtl';
-                    const openKey = rtl ? 'ArrowLeft' : 'ArrowRight';
-                    if (e.key === openKey) {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      setRecentSubmenuOpen(true);
-                    }
-                  }}
-                  className={`ov-menu-item justify-between gap-2 ${
-                    recentSubmenuOpen ? 'ov-menu-item-active' : ''
-                  }`}
-                >
-                  <span className="min-w-0 truncate">{t('menu.recent_files')}</span>
-                  <IconChevronRight size={12} className="shrink-0 opacity-70" />
-                </button>
-
-                {recentSubmenuOpen && (
-                  <div
-                    ref={recentSubmenuRef}
-                    role="menu"
-                    aria-label={t('menu.recent_files')}
-                    data-testid="file-menu-recent-submenu"
-                    onKeyDown={(e) => {
-                      const rtl = document.documentElement.dir === 'rtl';
-                      const closeKey = rtl ? 'ArrowRight' : 'ArrowLeft';
-                      if (e.key === closeKey) {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        setRecentSubmenuOpen(false);
-                        recentTriggerRef.current?.focus({ preventScroll: true });
-                        return;
-                      }
-                      e.stopPropagation();
-                      handleMenuKeyDown(e.currentTarget, e);
-                    }}
-                    className="ov-popover absolute start-full top-0 z-50 ms-1 flex max-h-80 w-64 flex-col overflow-y-auto rounded-lg p-1 text-xs"
+              <TopSubmenu id="file-menu-recent" label={t('menu.recent_files')}>
+                {recentFiles.length === 0 ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled
+                    data-testid="file-menu-recent-empty"
+                    className="ov-menu-item"
                   >
-                    {recentFiles.length === 0 ? (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        disabled
-                        data-testid="file-menu-recent-empty"
-                        className="ov-menu-item"
-                      >
-                        {t('menu.recent_empty')}
-                      </button>
-                    ) : (
-                      <>
-                        {recentFiles.slice(0, 10).map((item) => {
-                          const loc = formatResourceUriLocation(
-                            item.local_uri,
-                            item.display_name,
-                          );
-                          return (
-                            <button
-                              key={item.file_id}
-                              type="button"
-                              role="menuitem"
-                              title={loc.fullPath}
-                              onClick={() => {
-                                setTopMenu(null);
-                                onOpenUri(item.local_uri);
-                              }}
-                              className="ov-menu-item flex-col items-start gap-0.5"
-                            >
-                              <span className="w-full truncate font-medium">
-                                {loc.fileName}
-                              </span>
-                              {loc.directory && (
-                                <span className="w-full truncate font-mono text-[10px] text-[var(--ov-muted)]">
-                                  {loc.directory}
-                                </span>
-                              )}
-                            </button>
-                          );
-                        })}
-                        <div className="ov-menu-separator" />
+                    {t('menu.recent_empty')}
+                  </button>
+                ) : (
+                  <>
+                    {recentFiles.slice(0, 10).map((item) => {
+                      const loc = formatResourceUriLocation(
+                        item.local_uri,
+                        item.display_name,
+                      );
+                      return (
                         <button
+                          key={item.file_id}
                           type="button"
                           role="menuitem"
-                          data-testid="file-menu-clear-recent-btn"
+                          title={loc.fullPath}
                           onClick={() => {
                             setTopMenu(null);
-                            onClearRecentFiles();
+                            onOpenUri(item.local_uri);
                           }}
-                          className="ov-menu-item ov-menu-item-danger"
+                          className="ov-menu-item flex-col items-start gap-0.5"
                         >
-                          {t('menu.clear_recent')}
+                          <span className="w-full truncate font-medium">
+                            {loc.fileName}
+                          </span>
+                          {loc.directory && (
+                            <span className="w-full truncate font-mono text-[10px] text-[var(--ov-muted)]">
+                              {loc.directory}
+                            </span>
+                          )}
                         </button>
-                      </>
-                    )}
-                  </div>
+                      );
+                    })}
+                    <div className="ov-menu-separator" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="file-menu-clear-recent-btn"
+                      onClick={() => {
+                        setTopMenu(null);
+                        onClearRecentFiles();
+                      }}
+                      className="ov-menu-item ov-menu-item-danger"
+                    >
+                      {t('menu.clear_recent')}
+                    </button>
+                  </>
                 )}
-              </div>
+              </TopSubmenu>
             )}
 
-            {closedTabUrisCount > 0 && (
+            {recordRecentFiles && onReopenClosedTab && (
               <button
                 type="button"
                 role="menuitem"
@@ -442,131 +371,75 @@ export function ShellTopMenubar({
                 onClick={onReopenClosedTab}
                 className="ov-menu-item justify-between gap-3"
               >
-                <span className="min-w-0 truncate">{t('app_shell.reopen_closed_tab')}</span>
+                <span className="min-w-0">{t('app_shell.reopen_closed_tab')}</span>
                 <kbd className="ov-kbd shrink-0">{getEffectiveShortcut('reopen_closed_tab', shortcutOverrides)}</kbd>
               </button>
             )}
 
-            {(tabs.length > 0 || directoryActive) && (
+            {recordRecentFiles && onReopenDirectory && (
               <button
                 type="button"
                 role="menuitem"
+                data-testid="file-menu-reopen-directory-btn"
                 onClick={() => {
                   setTopMenu(null);
-                  onGoHome();
+                  onReopenDirectory();
                 }}
                 className="ov-menu-item"
               >
-                {t('app_shell.home_tooltip')}
+                {t('explorer.reopen_closed_directory')}
               </button>
             )}
 
+            {(reloadable || ctrl?.print || ctrl?.openProperties) && <div className="ov-menu-separator" />}
+            {reloadable && activeTab && (
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="file-menu-reload-btn"
+                className="ov-menu-item justify-between"
+                onClick={() => {
+                  setTopMenu(null);
+                  onReloadTab(activeTab.doc_id);
+                }}
+              >
+                <span>{t('app_shell.reload_file')}</span>
+                <kbd className="ov-kbd">{getEffectiveShortcut('reload_tab', shortcutOverrides)}</kbd>
+              </button>
+            )}
             {documentMenuController?.print && (
               <button type="button" role="menuitem" data-testid="file-menu-print-btn"
                 className="ov-menu-item justify-between gap-3"
                 disabled={documentMenuController.isPrinting?.() ?? false}
                 onClick={() => invokeDocumentAction('print')}>
-                <span className="min-w-0 truncate">{t('menu.print')}</span>
+                <span className="min-w-0">{t('menu.print')}</span>
                 <kbd className="ov-kbd">Ctrl+P</kbd>
               </button>
             )}
             {documentMenuController?.openProperties && (
               <button type="button" role="menuitem" data-testid="file-menu-properties-btn"
                 className="ov-menu-item justify-between gap-3" onClick={() => invokeDocumentAction('openProperties')}>
-                <span className="min-w-0 truncate">{t(documentMenuController.propertiesLabelKey ?? 'menu.document_properties')}</span>
+                <span className="min-w-0">{t(documentMenuController.propertiesLabelKey ?? 'menu.document_properties')}</span>
                 <kbd className="ov-kbd">Alt+Enter</kbd>
               </button>
             )}
 
-            {activeTab && activeLocationFullPath !== null && (
+            {onCloseActiveTab && (
               <>
                 <div className="ov-menu-separator" />
-                {(() => {
-                  const avail = computeTabCloseAvailability(
-                    tabs,
-                    activeTab.doc_id,
-                    pinnedDocIds,
-                    { directoryTabs, viewOrder },
-                  );
-                  return (
-                    <FileContextMenuActions
-                      resourceUri={activeTab.uri}
-                      shortcutOverrides={shortcutOverrides}
-                      onReload={() => {
-                        setTopMenu(null);
-                        onReloadTab(activeTab.doc_id);
-                      }}
-                      onRevealInFolder={() => {
-                        setTopMenu(null);
-                        onRevealInFolder(activeTab.uri);
-                      }}
-                      onOpenWithDefaultApp={() => {
-                        setTopMenu(null);
-                        onOpenWithDefaultApp(activeTab.uri);
-                      }}
-                      onCopyPath={() => onCopyFilePath(activeLocationFullPath)}
-                      pathCopied={pathCopied}
-                      showCloseShortcut
-                      isPinned={avail.isPinned}
-                      onTogglePin={() => {
-                        setTopMenu(null);
-                        onTogglePinTab(activeTab.doc_id);
-                      }}
-                      onDuplicateTab={
-                        onDuplicateTab
-                          ? () => {
-                              setTopMenu(null);
-                              onDuplicateTab(activeTab.doc_id);
-                            }
-                          : undefined
-                      }
-                      onDuplicateInSplit={
-                        onDuplicateInSplit
-                          ? () => {
-                              setTopMenu(null);
-                              onDuplicateInSplit(activeTab.doc_id);
-                            }
-                          : undefined
-                      }
-                      onCloseTab={() => {
-                        setTopMenu(null);
-                        onCloseTab(activeTab.doc_id);
-                      }}
-                      onCloseTabsToRight={
-                        avail.hasClosableRight
-                          ? () => {
-                              setTopMenu(null);
-                              onCloseTabsToRight(activeTab.doc_id);
-                            }
-                          : undefined
-                      }
-                      onCloseOtherTabs={
-                        avail.hasClosableOther
-                          ? () => {
-                              setTopMenu(null);
-                              onCloseOtherTabs(activeTab.doc_id);
-                            }
-                          : undefined
-                      }
-                      onCloseAllTabs={
-                        avail.hasClosableAny
-                          ? () => {
-                              setTopMenu(null);
-                              onCloseAllTabs();
-                            }
-                          : undefined
-                      }
-                      testIds={{
-                        reload: 'file-menu-reload-btn',
-                        openDefault: 'file-menu-open-default-btn',
-                        togglePin: 'file-menu-pin-tab-btn',
-                        duplicateTab: 'file-menu-duplicate-tab-btn',
-                        duplicateInSplit: 'file-menu-duplicate-split-btn',
-                        closeTabsToRight: 'file-menu-close-right-btn',
-                      }}
-                    />
-                  );
-                })()}
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="file-menu-close-btn"
+                  className="ov-menu-item justify-between"
+                  onClick={() => {
+                    setTopMenu(null);
+                    onCloseActiveTab();
+                  }}
+                >
+                  <span>{t('toolbar.close_tab')}</span>
+                  <kbd className="ov-kbd">{getEffectiveShortcut('close_tab', shortcutOverrides)}</kbd>
+                </button>
               </>
             )}
 
@@ -583,7 +456,7 @@ export function ShellTopMenubar({
             >
               <span className="flex min-w-0 items-center gap-2">
                 <IconSettings size={13} className="shrink-0 text-[var(--ov-muted)]" />
-                <span className="truncate">{t('menu.settings')}</span>
+                <span className="min-w-0">{t('menu.settings')}</span>
               </span>
               <kbd className="ov-kbd shrink-0">{getEffectiveShortcut('open_settings', shortcutOverrides)}</kbd>
             </button>
@@ -636,26 +509,72 @@ export function ShellTopMenubar({
               handleMenuKeyDown(e.currentTarget, e, (dir) => stepOpenTopMenu('view', dir))
             }
             data-testid="view-menu-popover"
-            className="ov-popover absolute start-0 top-full z-40 mt-1 flex w-56 flex-col gap-0.5 rounded-lg p-1 text-xs"
+            className="ov-popover ov-top-menu absolute start-0 top-full z-40 mt-1 rounded-lg p-1 text-xs"
           >
-            <button
-              type="button"
-              role="menuitemcheckbox"
-              aria-checked={zenMode}
-              disabled={!activeTab}
-              data-testid="view-menu-zen-btn"
-              onClick={() => {
-                setTopMenu(null);
-                onToggleZenMode();
-              }}
-              className={`ov-menu-item justify-between gap-3 ${zenMode ? 'ov-menu-item-active' : ''}`}
-            >
-              <span className="min-w-0 truncate">{t('app_shell.zen_mode')}</span>
-              <span className="flex shrink-0 items-center gap-1.5">
-                {zenMode && <IconCheck size={12} className="shrink-0" />}
-                <kbd className="ov-kbd">F11</kbd>
-              </span>
-            </button>
+            {showZoom && documentMenuController && (
+              <>
+                {documentMenuController.zoomIn && (
+                  <button type="button" role="menuitem" data-testid="view-menu-zoom-in-btn"
+                    className="ov-menu-item justify-between gap-3" onClick={() => invokeDocumentAction('zoomIn')}>
+                    <span className="min-w-0">{t('menu.zoom_in')}</span>
+                    <kbd className="ov-kbd">Ctrl++</kbd>
+                  </button>
+                )}
+                {documentMenuController.zoomOut && (
+                  <button type="button" role="menuitem" data-testid="view-menu-zoom-out-btn"
+                    className="ov-menu-item justify-between gap-3" onClick={() => invokeDocumentAction('zoomOut')}>
+                    <span className="min-w-0">{t('menu.zoom_out')}</span>
+                    <kbd className="ov-kbd">Ctrl+-</kbd>
+                  </button>
+                )}
+                {documentMenuController.resetZoom && (
+                  <button type="button" role="menuitem" data-testid="view-menu-zoom-reset-btn"
+                    className="ov-menu-item justify-between gap-3" onClick={() => invokeDocumentAction('resetZoom')}>
+                    <span className="min-w-0">{t(resetLabel)}</span>
+                    <kbd className="ov-kbd">Ctrl+0</kbd>
+                  </button>
+                )}
+                <div className="ov-menu-separator" />
+              </>
+            )}
+            {fits.length > 0 && (
+              <>
+                {fits.map(action => (
+                  <button
+                    key={action}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={activeMode === action}
+                    data-testid={`view-menu-${action}`}
+                    className="ov-menu-item justify-between"
+                    onClick={() => onViewportFit(action)}
+                  >
+                    {t(ctrl?.fitLabelKeys?.[action] ?? `viewport_fit.${action}`)}
+                    {activeMode === action && <IconCheck size={12} className="shrink-0" />}
+                  </button>
+                ))}
+                <div className="ov-menu-separator" />
+              </>
+            )}
+            {activeTab && (
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={zenMode}
+                data-testid="view-menu-zen-btn"
+                onClick={() => {
+                  setTopMenu(null);
+                  onToggleZenMode();
+                }}
+                className={`ov-menu-item justify-between gap-3 ${zenMode ? 'ov-menu-item-active' : ''}`}
+              >
+                <span className="min-w-0">{t('app_shell.zen_mode')}</span>
+                <span className="flex shrink-0 items-center gap-1.5">
+                  {zenMode && <IconCheck size={12} className="shrink-0" />}
+                  <kbd className="ov-kbd">F11</kbd>
+                </span>
+              </button>
+            )}
             <button
               type="button"
               role="menuitemcheckbox"
@@ -669,7 +588,7 @@ export function ShellTopMenubar({
             >
               <span className="flex min-w-0 items-center gap-2">
                 <IconAlwaysOnTop size={13} className="shrink-0 text-[var(--ov-muted)]" />
-                <span className="truncate">{t('app_shell.always_on_top')}</span>
+                <span className="min-w-0">{t('app_shell.always_on_top')}</span>
               </span>
               {alwaysOnTop && (
                 <IconCheck size={12} className="shrink-0" />
@@ -677,73 +596,51 @@ export function ShellTopMenubar({
             </button>
 
             <div className="ov-menu-separator" />
-            {documentMenuController && (
-              <>
-                {documentMenuController.zoomIn && (
-                  <button type="button" role="menuitem" data-testid="view-menu-zoom-in-btn"
-                    className="ov-menu-item justify-between gap-3" onClick={() => invokeDocumentAction('zoomIn')}>
-                    <span className="min-w-0 truncate">{t('menu.zoom_in')}</span>
-                    <kbd className="ov-kbd">Ctrl++</kbd>
-                  </button>
-                )}
-                {documentMenuController.zoomOut && (
-                  <button type="button" role="menuitem" data-testid="view-menu-zoom-out-btn"
-                    className="ov-menu-item justify-between gap-3" onClick={() => invokeDocumentAction('zoomOut')}>
-                    <span className="min-w-0 truncate">{t('menu.zoom_out')}</span>
-                    <kbd className="ov-kbd">Ctrl+-</kbd>
-                  </button>
-                )}
-                {documentMenuController.resetZoom && (
-                  <button type="button" role="menuitem" data-testid="view-menu-zoom-reset-btn"
-                    className="ov-menu-item justify-between gap-3" onClick={() => invokeDocumentAction('resetZoom')}>
-                    <span className="min-w-0 truncate">{t('menu.zoom_reset')}</span>
-                    <kbd className="ov-kbd">Ctrl+0</kbd>
-                  </button>
-                )}
-                <div className="ov-menu-separator" />
-              </>
-            )}
-            <div className="ov-menu-section">{t('app_shell.settings_theme')}</div>
-
-            <button
-              type="button"
-              role="menuitemradio"
-              aria-checked={themePreference === 'system'}
-              data-testid="view-menu-theme-system"
-              onClick={() => onThemeChange('system')}
-              className={`ov-menu-item justify-between ${
-                themePreference === 'system' ? 'ov-menu-item-active' : ''
-              }`}
+            <TopSubmenu
+              id="view-menu-theme"
+              label={t('toolbar.theme')}
+              value={t(`themes.${themePreference}`)}
             >
-              <span>{t('themes.system')}</span>
-              {themePreference === 'system' && <IconCheck size={12} className="shrink-0" />}
-            </button>
-            {THEME_SWATCHES.map((sw) => {
-              const active = themePreference === sw.id;
-              return (
-                <button
-                  key={sw.id}
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={active}
-                  data-testid={`view-menu-theme-${sw.id}`}
-                  onClick={() => onThemeChange(sw.id)}
-                  className={`ov-menu-item justify-between ${active ? 'ov-menu-item-active' : ''}`}
-                >
-                  <span className="flex min-w-0 items-center gap-2">
-                    <span
-                      style={{ backgroundColor: sw.bg, color: sw.fg }}
-                      aria-hidden="true"
-                      className="inline-flex h-3.5 w-4 shrink-0 items-center justify-center rounded border border-[var(--ov-border)] text-[9px] font-semibold"
-                    >
-                      A
+              <button
+                type="button"
+                role="menuitemradio"
+                aria-checked={themePreference === 'system'}
+                data-testid="view-menu-theme-system"
+                onClick={() => onThemeChange('system')}
+                className={`ov-menu-item justify-between ${
+                  themePreference === 'system' ? 'ov-menu-item-active' : ''
+                }`}
+              >
+                <span>{t('themes.system')}</span>
+                {themePreference === 'system' && <IconCheck size={12} className="shrink-0" />}
+              </button>
+              {THEME_SWATCHES.map((sw) => {
+                const active = themePreference === sw.id;
+                return (
+                  <button
+                    key={sw.id}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={active}
+                    data-testid={`view-menu-theme-${sw.id}`}
+                    onClick={() => onThemeChange(sw.id)}
+                    className={`ov-menu-item justify-between ${active ? 'ov-menu-item-active' : ''}`}
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      <span
+                        style={{ backgroundColor: sw.bg, color: sw.fg }}
+                        aria-hidden="true"
+                        className="inline-flex h-3.5 w-4 shrink-0 items-center justify-center rounded border border-[var(--ov-border)] text-[9px] font-semibold"
+                      >
+                        A
+                      </span>
+                      <span className="min-w-0">{t(`themes.${sw.id}`)}</span>
                     </span>
-                    <span className="truncate">{t(`themes.${sw.id}`)}</span>
-                  </span>
-                  {active && <IconCheck size={12} className="shrink-0" />}
-                </button>
-              );
-            })}
+                    {active && <IconCheck size={12} className="shrink-0" />}
+                  </button>
+                );
+              })}
+            </TopSubmenu>
           </div>
         )}
       </div>
@@ -782,7 +679,7 @@ export function ShellTopMenubar({
               handleMenuKeyDown(e.currentTarget, e, (dir) => stepOpenTopMenu('help', dir))
             }
             data-testid="help-menu-popover"
-            className="ov-popover absolute start-0 top-full z-40 mt-1 flex w-56 flex-col gap-0.5 rounded-lg p-1 text-xs"
+            className="ov-popover ov-top-menu absolute start-0 top-full z-40 mt-1 rounded-lg p-1 text-xs"
           >
             <button
               type="button"
@@ -796,7 +693,7 @@ export function ShellTopMenubar({
             >
               <span className="flex min-w-0 items-center gap-2">
                 <IconKeyboard size={13} className="shrink-0 text-[var(--ov-muted)]" />
-                <span className="truncate">{t('shortcuts.title')}</span>
+                <span className="min-w-0">{t('shortcuts.title')}</span>
               </span>
               <kbd className="ov-kbd shrink-0">{getEffectiveShortcut('shortcuts_help', shortcutOverrides)}</kbd>
             </button>
@@ -812,7 +709,7 @@ export function ShellTopMenubar({
             >
               <span className="flex min-w-0 items-center gap-2">
                 <IconCommand size={13} className="shrink-0 text-[var(--ov-muted)]" />
-                <span className="truncate">{t('key_bindings.action_palette')}</span>
+                <span className="min-w-0">{t('key_bindings.action_palette')}</span>
               </span>
               <kbd className="ov-kbd shrink-0">{getEffectiveShortcut('command_palette', shortcutOverrides)}</kbd>
             </button>
@@ -828,7 +725,7 @@ export function ShellTopMenubar({
               className="ov-menu-item"
             >
               <IconInfo size={13} className="shrink-0 text-[var(--ov-muted)]" />
-              <span className="truncate">{t('menu.about')}</span>
+              <span className="min-w-0">{t('settings.categories.about')}</span>
             </button>
           </div>
         )}

@@ -262,7 +262,7 @@ export const explorer = [
       await ui.expect('directory filtered', `visible(row('chapter2.txt')) && !row('chapter10.txt')`);
       await ui.double(`row('chapter2.txt')`);
       await ui.expect('formal body readable', `text(id('log-line-1')).includes('Blue cedar') && !id('explorer-view')`);
-      await ui.ctrl(','); await ui.hit('settings-clear-recent-btn'); await ui.key('Escape');
+      await ui.ctrl(','); await ui.hit('settings-category-privacy'); await ui.hit('settings-clear-recent-btn'); await ui.key('Escape');
       await ui.click(`tab('library')`);
       await ui.expect('cleared session returns to a fresh unfiltered directory', `id('explorer-filter-input')?.value==='' && visible(row('chapter10.txt'))`);
       await ui.click(`tab('chapter2.txt')`); await ui.hit('shell-return-to-source-btn');
@@ -321,12 +321,12 @@ export const explorer = [
       await button('Close folder tab');
       await ctrl('k'); await type('Shelf');
       await expect('recent location offered after closing its tab', `!!find('button[role=option]','Shelf')`);
-      await key('Escape'); await ctrl(','); await hit('settings-clear-recent-btn');
+      await key('Escape'); await ctrl(','); await hit('settings-category-privacy'); await hit('settings-clear-recent-btn');
       await key('Escape'); await ctrl('k'); await type('Shelf');
       await expect('clear removes the recent location from Ctrl+K', `active()?.value==='Shelf' && !find('button[role=option]','Shelf')`);
       await key('Escape'); await restart(); await ctrl('k');
       await expect('pin persists without the cleared location', `!!find('button[role=option]','library') && !find('button[role=option]','Shelf')`);
-      await key('Escape'); await ctrl(','); await hit('record-recent-toggle');
+      await key('Escape'); await ctrl(','); await hit('settings-category-privacy'); await hit('record-recent-toggle');
       await expect('privacy turned on', `id('record-recent-toggle')?.checked===false`);
       await key('Escape'); await ui.folder('library/Shelf/');
       await expect('directory can still be read', `visible(row('buried-note.txt'))`);
@@ -515,7 +515,7 @@ export const explorer = [
       if (app.calls.get('explorer_snapshot_open') !== scans) throw Error('Ctrl+K caused a rescan');
       await click(`find('button[role=option]', 'chapter10.txt')`);
       await expect('palette locates the selected directory entry', `row('chapter10.txt')?.ariaSelected==='true' && !id('command-palette')`);
-      await ctrl(','); await hit('settings-clear-recent-btn'); await ui.key('Escape');
+      await ctrl(','); await hit('settings-category-privacy'); await hit('settings-clear-recent-btn'); await ui.key('Escape');
       await ctrl('k'); await type('chapter10');
       await expect('clear history removes loaded-file names while folder is open', `active()?.value==='chapter10' && !find('button[role=option]', 'chapter10.txt')`);
       await ui.key('Escape');

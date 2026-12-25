@@ -62,6 +62,49 @@ body,
   box-shadow: var(--ov-shadow);
 }
 
+.ov-settings-body {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.ov-settings-sidebar {
+  display: none;
+}
+
+@media (min-width: 40rem) and (min-height: 26rem) {
+  .ov-settings-body {
+    grid-template-rows: minmax(0, 1fr);
+    grid-template-columns: minmax(0, 28%) minmax(0, 1fr);
+  }
+
+  .ov-settings-sidebar {
+    display: block;
+  }
+
+  .ov-settings-picker {
+    display: none;
+  }
+}
+
+.ov-top-menu {
+  inline-size: max-content;
+  min-inline-size: min(15rem, 60vw);
+  max-inline-size: min(24rem, 60vw);
+  max-block-size: calc(100dvh - 3rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+
+.ov-top-menu .ov-menu-item {
+  text-align: start;
+}
+
+.ov-top-menu .ov-kbd {
+  flex-shrink: 0;
+}
+
 .ov-menu-item {
   display: flex;
   width: 100%;

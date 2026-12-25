@@ -1675,6 +1675,7 @@ describe('Snapshot capture UI', () => {
     );
 
     const modal = screen.getByTestId('settings-modal');
+    fireEvent.click(await screen.findByTestId('settings-category-shortcuts'));
     expect(within(modal).getByTestId('snapshot-hotkey-status')).toHaveTextContent(
       'Ctrl+Shift+A is already used by another app',
     );

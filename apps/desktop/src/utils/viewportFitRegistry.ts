@@ -4,6 +4,8 @@ export interface ViewportFitController {
   fitWidth?: () => void;
   fitPage?: () => void;
   actualSize?: () => void;
+  /** Some readers use the fit controls for line wrapping or column width. */
+  fitLabelKeys?: Partial<Record<ViewportFitAction, string>>;
   getActiveMode?: () => ViewportFitAction | 'custom';
   zoomIn?: () => void;
   zoomOut?: () => void;

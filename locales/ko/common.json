@@ -198,7 +198,7 @@
     "zoom": "확대/축소",
     "zoom_in": "확대",
     "zoom_out": "축소",
-    "zoom_reset": "초기화",
+    "zoom_reset": "확대/축소 초기화",
     "context_menu": "컨텍스트 메뉴",
     "quick_tools": "빠른 도구",
     "recent_files": "최근 연 파일",
@@ -1539,6 +1539,15 @@
     "INTERNAL_ERROR": "내부 오류가 발생했습니다 ({detail})"
   },
   "settings": {
+    "category_label": "설정 범주",
+    "categories": {
+      "appearance": "모양 및 읽기",
+      "desktop": "데스크톱 통합",
+      "shortcuts": "단축키",
+      "privacy": "기록 및 개인정보",
+      "subscription": "구독",
+      "about": "정보 및 업데이트"
+    },
     "title": "설정",
     "history_privacy_title": "기록 및 개인 정보",
     "record_recent_toggle": "최근 열어본 파일 기록",

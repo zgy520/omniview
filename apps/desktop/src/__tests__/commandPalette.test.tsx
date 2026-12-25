@@ -129,11 +129,13 @@ describe('CommandPalette and SettingsModal components', () => {
       </I18nextProvider>,
     );
 
+    fireEvent.click(await screen.findByTestId('settings-category-subscription'));
     expect(await screen.findByText('Current Plan: Pro')).toBeInTheDocument();
     expect(
       screen.getByText('Offline grace window active — paid features remain unlocked'),
     ).toBeInTheDocument();
 
+    fireEvent.click(await screen.findByTestId('settings-category-privacy'));
     const checkbox = screen.getByRole('checkbox', {
       name: i18n.t('entitlement.privacy_toggle'),
     });

@@ -62,7 +62,6 @@ export interface ViewerFileContextActions {
 
 export interface FileContextMenuActionsProps extends ViewerFileContextActions {
   isPinned?: boolean;
-  pathCopied?: boolean;
   showCloseShortcut?: boolean;
   shortcutOverrides?: ShortcutOverrides;
   onTogglePin?: () => void;
@@ -100,7 +99,6 @@ export function FileContextMenuActions({
   onOpenWithDefaultApp,
   onCopyPath,
   isPinned = false,
-  pathCopied = false,
   showCloseShortcut = false,
   shortcutOverrides = {},
   onTogglePin,
@@ -182,7 +180,7 @@ export function FileContextMenuActions({
         >
           <IconCopy size={13} className="shrink-0 text-[var(--ov-muted)]" />
           <span className="truncate">
-            {pathCopied ? t('menu.path_copied') : t('menu.copy_path')}
+            {t('menu.copy_path')}
           </span>
         </button>
       )}

@@ -417,7 +417,7 @@ function CommandPaletteDialog({
         out.push({
           id: 'action-fit-width',
           group: viewerGroup,
-          label: t('viewport_fit.fit_width'),
+          label: t(ctrl?.fitLabelKeys?.fit_width ?? 'viewport_fit.fit_width'),
           run: () => onViewportFit('fit_width'),
         });
       }
@@ -425,7 +425,7 @@ function CommandPaletteDialog({
         out.push({
           id: 'action-fit-page',
           group: viewerGroup,
-          label: t('viewport_fit.fit_page'),
+          label: t(ctrl?.fitLabelKeys?.fit_page ?? 'viewport_fit.fit_page'),
           run: () => onViewportFit('fit_page'),
         });
       }
@@ -433,7 +433,7 @@ function CommandPaletteDialog({
         out.push({
           id: 'action-actual-size',
           group: viewerGroup,
-          label: t('viewport_fit.actual_size'),
+          label: t(ctrl?.fitLabelKeys?.actual_size ?? 'viewport_fit.actual_size'),
           run: () => onViewportFit('actual_size'),
         });
       }
@@ -544,7 +544,7 @@ function CommandPaletteDialog({
       out.push({
         id: 'setting-about',
         group: t('palette.group_settings'),
-        label: t('menu.about'),
+        label: t('settings.categories.about'),
         keywords: 'about version',
         run: onOpenAbout,
       });

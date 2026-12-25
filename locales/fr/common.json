@@ -198,7 +198,7 @@
     "zoom": "Zoom",
     "zoom_in": "Zoom avant",
     "zoom_out": "Zoom arrière",
-    "zoom_reset": "Réinitialiser",
+    "zoom_reset": "Réinitialiser le zoom",
     "context_menu": "Menu contextuel",
     "quick_tools": "Outils rapides",
     "recent_files": "Fichiers récents",
@@ -1539,6 +1539,15 @@
     "INTERNAL_ERROR": "Une erreur interne est survenue ({detail})"
   },
   "settings": {
+    "category_label": "Catégorie de réglages",
+    "categories": {
+      "appearance": "Apparence et lecture",
+      "desktop": "Intégration au bureau",
+      "shortcuts": "Raccourcis",
+      "privacy": "Historique et confidentialité",
+      "subscription": "Abonnement",
+      "about": "À propos et mises à jour"
+    },
     "title": "Paramètres",
     "history_privacy_title": "Historique et confidentialité",
     "record_recent_toggle": "Enregistrer les fichiers récents",

@@ -9,10 +9,57 @@ export function samples(app, kind = 'sections') {
 
 export const desktop = [
   {
+    name: 'settings-navigation', checks: ['UI-09:1','UI-09:2'],
+    async run({ ctrl, hit, key, click, read, expect }, app) {
+      const resize = (width, height) => app.send('Emulation.setDeviceMetricsOverride', {
+        width, height, deviceScaleFactor: 1, mobile: false,
+      });
+      const reachable = expr => `(() => {
+        const el = ${expr};
+        if (!visible(el)) return false;
+        const r = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+      })()`;
+      await resize(1024, 460);
+      await ctrl(',');
+      await expect('appearance opens with About directly reachable',
+        `visible(id('settings-language-select')) && !id('about-section') && ${reachable("id('settings-category-about')")}`);
+      await hit('settings-category-shortcuts');
+      const center = await read(`(() => {
+        const r = id('settings-content').getBoundingClientRect();
+        return {x: r.x + r.width / 2, y: r.y + r.height / 2};
+      })()`);
+      await app.send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...center, deltaX: 0, deltaY: 800 });
+      await expect('scrolling shortcuts leaves the categories and close button reachable',
+        `id('settings-content').scrollTop > 0 && id('settings-modal').scrollTop === 0 &&
+          ${reachable("id('settings-category-about')")} && ${reachable("find('button','Close',id('settings-modal'))")}`);
+      await hit('settings-category-about');
+      await expect('About starts at the top with the update action in view',
+        `!id('shortcut-bindings-section') && id('settings-content').scrollTop === 0 && ${reachable("id('about-update-check-btn')")}`);
+      await key('Escape');
+      await click(`btn('Plan: Free')`);
+      await expect('status bar opens the current subscription', `text(id('settings-content')).includes('Current Plan: Free')`);
+      await key('Escape');
+
+      await resize(360, 420);
+      await ctrl(',');
+      await expect('narrow window opens on appearance with a top category picker',
+        `visible(id('settings-language-select')) && !visible(id('settings-category-about')) && ${reachable("id('settings-category-select')")}`);
+      await key('Tab');
+      await expect('Tab reaches the category picker', `active() === id('settings-category-select')`);
+      await key('End');
+      await expect('keyboard switches directly to About in the narrow window',
+        `!id('settings-language-select') && ${reachable("id('about-update-check-btn')")} && ${reachable("find('button','Close',id('settings-modal'))")} &&
+          id('settings-content').scrollWidth === id('settings-content').clientWidth`);
+      await key('Escape');
+      await resize(1024, 600);
+    },
+  },
+  {
     name: 'update-retry', checks: ['UI-03:1','UI-03:3'],
     async run({ ctrl, hit, key, expect, restart }, app) {
       app.simulateUpdate('offline');
-      await ctrl(','); await hit('about-update-check-btn');
+      await ctrl(','); await hit('settings-category-about'); await hit('about-update-check-btn');
       await expect('manual offline check offers retry', `visible(id('about-update-retry-btn')) && !id('update-toast')`);
       app.simulateUpdate('update_available');
       await hit('about-update-retry-btn');
@@ -23,7 +70,7 @@ export const desktop = [
       await expect('later persists notification dismissal but preserves banner', `text(id('home-update-banner')).includes('99.0.1') && !id('update-toast')`);
       await hit('home-update-ignore-btn');
       await expect('ignore hides banner', `!id('home-update-banner')`);
-      await restart(); await ctrl(',');
+      await restart(); await ctrl(','); await hit('settings-category-about');
       await expect('ignored version stays hidden after loading saved preferences', `visible(id('about-update-section')) && !id('home-update-banner') && !id('update-toast')`);
     },
   },
@@ -70,14 +117,16 @@ export const desktop = [
     name: 'settings-about', checks: ['UI-02:1','UI-03:2','QA-05:1','BOOT-02:5'],
     async run({ hit, key, expect, restart }) {
       const { version } = JSON.parse(await readFile(new URL('../../../apps/desktop/package.json', import.meta.url)));
-      await hit('shell-settings-btn');
+      await hit('shell-settings-btn'); await hit('settings-category-about');
       await expect('about identifies actual build and local PDF engine', `text(id('about-section')).includes('${version}') && text(id('about-pdfium-status')).includes('PDFium ready')`);
       await hit('about-update-auto-toggle');
       await expect('auto-check switch turned off', `id('about-update-auto-toggle')?.checked===false`);
-      await key('Escape'); await restart(); await hit('shell-settings-btn');
+      await key('Escape'); await restart(); await hit('shell-settings-btn'); await hit('settings-category-about');
       await expect('saved switch remains off after restart', `id('about-update-auto-toggle')?.checked===false`);
       await key('Escape'); await hit('help-menu-btn'); await hit('help-menu-about-btn');
-      await expect('standalone About dialog has the same version and keyboard focus', `text(id('about-modal')).includes('${version}') && id('about-modal').contains(active())`);
+      await expect('Help opens About in Settings with version, plan, saved update preference and focus',
+        `text(id('about-section')).includes('${version}') && visible(id('about-tier')) &&
+          id('about-update-auto-toggle')?.checked===false && id('settings-modal').contains(active())`);
       await key('Escape'); await expect('Escape returns to unobstructed Home', `visible(q('main h1')) && !q('[role=dialog]')`);
     },
   },

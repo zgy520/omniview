@@ -279,6 +279,7 @@ describe('shell hardening (review item 9)', () => {
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'secret-plan' } });
 
     fireEvent.click(screen.getByLabelText('Settings'));
+    fireEvent.click(await screen.findByTestId('settings-category-privacy'));
     fireEvent.click(await screen.findByTestId('record-recent-toggle'));
     await waitFor(() => expect(clearSpy).toHaveBeenCalledWith({
       expectedRecentEpoch: 1, expectedRestoreEpoch: 1, change: { kind: 'set_recording', enabled: false },
@@ -373,6 +374,7 @@ describe('shell hardening (review item 9)', () => {
 
     await renderApp();
     fireEvent.click(screen.getByLabelText('Settings'));
+    fireEvent.click(await screen.findByTestId('settings-category-desktop'));
     const toggle = await screen.findByTestId('close-to-tray-toggle');
     await waitFor(() => expect(toggle).toBeChecked());
     fireEvent.click(toggle);
@@ -432,6 +434,7 @@ describe('shell hardening (review item 9)', () => {
     await waitFor(() => expect(captureSpy).toHaveBeenCalledTimes(1));
 
     fireEvent.click(screen.getByLabelText('Settings'));
+    fireEvent.click(await screen.findByTestId('settings-category-shortcuts'));
     const select = await screen.findByTestId('snapshot-hotkey-select');
     const values = Array.from(select.querySelectorAll('option')).map((o) => o.value);
     expect(values).not.toContain('F1');
@@ -514,6 +517,7 @@ describe('shell hardening (review item 9)', () => {
     expect(dialog).toHaveAttribute('aria-labelledby', 'settings-modal-title');
     expect(dialog.contains(document.activeElement)).toBe(true);
 
+    fireEvent.click(within(dialog).getByTestId('settings-category-privacy'));
     const focusables = Array.from(
       dialog.querySelectorAll<HTMLElement>('button:not([disabled]), input, select, textarea'),
     );

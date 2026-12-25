@@ -198,7 +198,7 @@
     "zoom": "缩放",
     "zoom_in": "放大",
     "zoom_out": "缩小",
-    "zoom_reset": "重置",
+    "zoom_reset": "重置缩放",
     "context_menu": "上下文菜单",
     "quick_tools": "快捷工具",
     "recent_files": "最近打开",
@@ -1539,6 +1539,15 @@
     "INTERNAL_ERROR": "发生内部错误（错误码：{detail}）"
   },
   "settings": {
+    "category_label": "设置分类",
+    "categories": {
+      "appearance": "外观与阅读",
+      "desktop": "桌面集成",
+      "shortcuts": "快捷键",
+      "privacy": "历史与隐私",
+      "subscription": "订阅",
+      "about": "关于与更新"
+    },
     "title": "设置",
     "history_privacy_title": "历史记录与隐私",
     "record_recent_toggle": "记录最近打开的文件历史",

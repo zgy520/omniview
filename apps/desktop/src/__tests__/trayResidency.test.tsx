@@ -184,6 +184,7 @@ describe('tray residency: closing hides the window, quitting ends the app', () =
     const { destroySpy } = await renderShell();
 
     fireEvent.click(screen.getByLabelText('Settings'));
+    fireEvent.click(await screen.findByTestId('settings-category-desktop'));
     const toggle = await screen.findByTestId('close-to-tray-toggle');
     expect(toggle).toBeChecked();
     fireEvent.click(toggle);
