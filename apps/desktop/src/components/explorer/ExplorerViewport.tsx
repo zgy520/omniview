@@ -198,8 +198,13 @@ const ExplorerRow = memo(function ExplorerRow({ t, item, index, viewId, viewTota
   const kind = folder ? t('explorer.folder_kind') : ext.slice(0, 6).toUpperCase() || t('explorer.file_kind');
   const draggable = Boolean(canWrite && item.kind !== 'volume' && !inlineRename);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
+  const renameSettledRef = useRef(false);
   useEffect(() => {
-    if (!inlineRename) return;
+    if (!inlineRename) {
+      renameSettledRef.current = false;
+      return;
+    }
+    renameSettledRef.current = false;
     const el = renameInputRef.current;
     if (!el) return;
     el.focus();
@@ -251,16 +256,23 @@ const ExplorerRow = memo(function ExplorerRow({ t, item, index, viewId, viewTota
               value={inlineRename.value}
               title={t('explorer.inline_rename_hint')}
               onChange={(e) => onInlineRenameChange?.(e.target.value)}
-              onBlur={() => onInlineRenameCommit?.()}
+              onBlur={() => {
+                if (renameSettledRef.current) return;
+                renameSettledRef.current = true;
+                onInlineRenameCommit?.();
+              }}
               onKeyDown={(e) => {
                 if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
                 if (e.key === 'Enter') {
                   e.preventDefault();
                   e.stopPropagation();
+                  if (renameSettledRef.current) return;
+                  renameSettledRef.current = true;
                   onInlineRenameCommit?.();
                 } else if (e.key === 'Escape') {
                   e.preventDefault();
                   e.stopPropagation();
+                  renameSettledRef.current = true;
                   onInlineRenameCancel?.();
                 }
               }}

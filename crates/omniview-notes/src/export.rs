@@ -445,11 +445,20 @@ fn render_block_markdown(
             if let Some(items) = payload.get("timestamps").and_then(Value::as_array) {
                 for item in items {
                     let sec = item
-                        .get("timeSec")
-                        .or_else(|| item.get("seconds"))
+                        .get("timeMs")
                         .and_then(Value::as_f64)
+                        .map(|ms| ms / 1000.0)
+                        .or_else(|| {
+                            item.get("timeSec")
+                                .or_else(|| item.get("seconds"))
+                                .and_then(Value::as_f64)
+                        })
                         .unwrap_or(0.0);
-                    let label = item.get("label").and_then(Value::as_str).unwrap_or("");
+                    let label = item
+                        .get("text")
+                        .or_else(|| item.get("label"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
                     out.push_str(&format!("\n  - [{}] {label}", format_timestamp_mm_ss(sec)));
                 }
             }

@@ -1,4 +1,5 @@
 import { appendDocRefToCanvas } from '../services/notesBridge';
+import { consumePendingViewerJump, subscribeViewerJump } from '../utils/viewerJumpBus';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { engineClient, rewriteEpubResourceUrls } from '../services/engineClient';
@@ -701,6 +702,21 @@ export function EpubViewer({
       layoutApi.focusElementInStage(el, Math.max(1, pos.totalPages), pageStride);
     },
   });
+
+  // Typed anchor jumps from canvas `doc_ref` cards (EPUB chapter / block).
+  useEffect(() => {
+    if (!book) return;
+    const applyJump = (target: ReturnType<typeof consumePendingViewerJump>) => {
+      if (!target || target.kind !== 'epub_chapter') return;
+      const tocMatch = target.chapterTitle
+        ? book.toc.find((item) => item.title === target.chapterTitle)?.spine_index
+        : undefined;
+      const targetSpine = typeof tocMatch === 'number' ? tocMatch : spineIndex;
+      void loadChapter(targetSpine, target.blockIndex ?? 0, null, 'start');
+    };
+    applyJump(consumePendingViewerJump(tab.uri));
+    return subscribeViewerJump(tab.uri, applyJump);
+  }, [book, loadChapter, spineIndex, tab.uri]);
 
   // EPUB-01: pointer drag only previews the target percent; the jump (and its single
   // history entry) commits on release, and Esc / pointercancel abandons it. Keyboard

@@ -43,6 +43,8 @@ pub(crate) const WINDOW_HIDE_TO_TRAY_COMMAND: &str = "window_hide_to_tray";
 #[cfg(feature = "ipc-contract")]
 pub(crate) const TRAY_DESTROY_COMMAND: &str = "tray_destroy";
 #[cfg(feature = "ipc-contract")]
+pub(crate) const TRAY_DEFER_QUIT_COMMAND: &str = "tray_defer_quit";
+#[cfg(feature = "ipc-contract")]
 pub(crate) const EXPLORER_PREVIEW_RESTORE_FOCUS_COMMAND: &str = "explorer_preview_restore_focus";
 #[cfg(feature = "ipc-contract")]
 pub(crate) const APP_CHECK_UPDATE_COMMAND: &str = "app_check_update";
@@ -903,6 +905,13 @@ pub(crate) fn tray_set_labels(app: tauri::AppHandle, labels: TrayLabels) -> Resu
 #[tauri::command]
 pub(crate) fn tray_destroy(app: tauri::AppHandle) -> Result<(), AppError> {
     tray::destroy(&app)
+}
+
+/// Disarms any in-flight tray quit watchdog and surfaces the main window so unsaved
+/// confirmation dialogs stay interactive.
+#[tauri::command]
+pub(crate) fn tray_defer_quit(app: tauri::AppHandle) {
+    tray::defer_quit(&app);
 }
 
 /// Grants one host for one document. The document must currently be open and be a Markdown

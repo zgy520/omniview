@@ -1918,7 +1918,8 @@
     "goto_line": "跳转到行",
     "auto_save": "自动保存",
     "auto_save_hint": "编辑磁盘文件时 1.5 秒后自动保存（遇外部冲突自动暂停）",
-    "more_actions": "更多编辑操作"
+    "more_actions": "更多编辑操作",
+    "unsupported_encoding": "暂不支持以 {encoding} 编码直接编辑，请先转换编码或保持只读查看"
   },
   "notes": {
     "open_canvas": "自由画布",
@@ -2018,6 +2019,7 @@
     "port_bottom": "下边",
     "port_left": "左边",
     "excerpt_sent": "已摘录到画布",
-    "excerpt_to_canvas": "摘录到画布"
+    "excerpt_to_canvas": "摘录到画布",
+    "excerpt_failed": "摘录发送到画布失败"
   }
 }

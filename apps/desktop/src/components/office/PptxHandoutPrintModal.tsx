@@ -133,7 +133,7 @@ export function PptxHandoutPrintModal({
               data-testid="pptx-handout-print-confirm"
               disabled={loading || slides.length === 0}
               onClick={() => printReaderArticle('office', window, docId, onClose)}
-              className="rounded bg-[var(--ov-accent)] px-3 py-1 font-medium text-white disabled:opacity-50"
+              className="ov-btn-primary px-3 py-1"
             >
               {t('office_viewer.print_action')}
             </button>

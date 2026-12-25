@@ -1,4 +1,5 @@
 import { appendDocRefToCanvas } from '../services/notesBridge';
+import { consumePendingViewerJump, subscribeViewerJump } from '../utils/viewerJumpBus';
 import { OPEN_LOG_END_KEY, logWindowLabel, formatWindowTimestamp, formatClockTimestamp, isClockRecentRange } from './text/utils/logTime';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -1491,6 +1492,11 @@ export function TextViewer({
       }
 
       pendingRestoredSearchRef.current = {docId: tab.doc_id, params: restoredSearch};
+      const pendingJump = consumePendingViewerJump(tab.uri);
+      if (pendingJump?.kind === 'text_line' && pendingJump.line > 0) {
+        const jumpTarget = pendingJump.line;
+        window.requestAnimationFrame(() => jumpToLine(jumpTarget));
+      }
     }
 
     async function initDoc() {
@@ -1511,6 +1517,22 @@ export function TextViewer({
       viewportCoalescerRef.current?.cancel();
     };
   }, [tab.doc_id]);
+
+  // Live typed anchor jumps from canvas `doc_ref` cards (works for already-open tabs too).
+  useEffect(() => {
+    return subscribeViewerJump(tab.uri, (target) => {
+      if (target.kind === 'text_line' && target.line > 0) {
+        setFocusedLine({
+          line_number: target.line,
+          byte_offset: 0,
+          text: '',
+          truncated: false,
+          total_line_bytes: 0,
+        });
+        jumpToLine(target.line);
+      }
+    });
+  }, [tab.uri, jumpToLine]);
 
   // Start restored searches only after the initial document size/version
   // has committed, not against the previous (or empty) source identity.

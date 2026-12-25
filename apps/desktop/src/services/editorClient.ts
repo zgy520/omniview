@@ -35,12 +35,16 @@ export const editorClient = {
     initialText?: string | null;
     encoding?: EditorEncoding | null;
     lineEnding?: EditorLineEnding | null;
+    uri?: string | null;
+    recoveryDraftId?: string | null;
   }): Promise<EditorSessionSnapshot> {
     return invokeCoreCommand(CORE_COMMANDS.editorCreateDraft, {
       title: args?.title ?? null,
       initialText: args?.initialText ?? null,
       encoding: args?.encoding ?? null,
       lineEnding: args?.lineEnding ?? null,
+      uri: args?.uri ?? null,
+      recoveryDraftId: args?.recoveryDraftId ?? null,
     });
   },
 

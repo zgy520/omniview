@@ -1918,7 +1918,8 @@
     "goto_line": "Go to line",
     "auto_save": "Auto-save",
     "auto_save_hint": "Save disk files 1.5s after edits (pauses on conflicts)",
-    "more_actions": "More editor actions"
+    "more_actions": "More editor actions",
+    "unsupported_encoding": "Direct editing of {encoding} files is not supported yet. Convert the file encoding or stay in read-only mode."
   },
   "notes": {
     "open_canvas": "Notes Canvas",
@@ -2018,6 +2019,7 @@
     "port_bottom": "bottom",
     "port_left": "left",
     "excerpt_sent": "Excerpted to canvas",
-    "excerpt_to_canvas": "Excerpt to canvas"
+    "excerpt_to_canvas": "Excerpt to canvas",
+    "excerpt_failed": "Failed to send excerpt to canvas"
   }
 }

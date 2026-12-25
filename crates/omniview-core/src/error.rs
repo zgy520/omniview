@@ -201,6 +201,26 @@ impl AppError {
             true,
         )
     }
+
+    pub fn cross_volume_link_unsupported(uri: &str) -> Self {
+        Self::new(
+            ErrorCode::UnsupportedFormat,
+            json!({ "reason": "cross_volume_link_unsupported", "uri": display_name_for_uri(uri) }),
+            true,
+        )
+    }
+
+    pub fn cross_volume_contains_links(uri: &str, skipped_links: usize) -> Self {
+        Self::new(
+            ErrorCode::UnsupportedFormat,
+            json!({
+                "reason": "cross_volume_contains_links",
+                "uri": display_name_for_uri(uri),
+                "skipped_links": skipped_links,
+            }),
+            true,
+        )
+    }
 }
 
 const MAX_DETAIL_CHARS: usize = 160;

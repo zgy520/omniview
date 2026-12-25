@@ -1408,7 +1408,10 @@ mod tests {
                     payload_json: serde_json::json!({
                         "attachmentId": audio.attachment.id,
                         "title": "Interview",
-                        "timestamps": [{ "timeSec": 125.0, "label": "Key point" }]
+                        "timestamps": [
+                            { "timeSec": 125.0, "label": "Key point" },
+                            { "id": "t2", "timeMs": 65000, "text": "Quote" }
+                        ]
                     })
                     .to_string(),
                     source_uri: None,
@@ -1468,6 +1471,7 @@ mod tests {
         let md = std::str::from_utf8(md_bytes).unwrap();
         assert!(md.contains("Hello **World**"));
         assert!(md.contains("[02:05] Key point"));
+        assert!(md.contains("[01:05] Quote"));
         assert!(md.contains("Flow fallback"));
         assert!(md.contains("future.flow"));
         assert!(md.contains("## Connections"));

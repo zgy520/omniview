@@ -1,4 +1,5 @@
 import { appendDocRefToCanvas } from '../services/notesBridge';
+import { consumePendingViewerJump, subscribeViewerJump } from '../utils/viewerJumpBus';
 import {
   useCallback,
   useEffect,
@@ -1148,6 +1149,18 @@ export function PdfViewer({
     viewportBox,
     setViewportBox,
   });
+
+  // Typed anchor jumps from canvas `doc_ref` cards (PDF page).
+  useEffect(() => {
+    if (!isDocReady || !info) return;
+    const applyJump = (target: ReturnType<typeof consumePendingViewerJump>) => {
+      if (!target || target.kind !== 'pdf_page') return;
+      const pageOneBased = Math.min(Math.max(1, target.pageIndex + 1), info.page_count);
+      nav.jumpToPageDirect(pageOneBased);
+    };
+    applyJump(consumePendingViewerJump(tab.uri));
+    return subscribeViewerJump(tab.uri, applyJump);
+  }, [info, isDocReady, nav, tab.uri]);
 
   const search = usePdfSearch({
     progress,

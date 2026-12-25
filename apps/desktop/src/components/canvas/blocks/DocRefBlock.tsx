@@ -47,7 +47,13 @@ export function DocRefBlock({
         </span>
         {typeof payload.lineHint === 'number' && payload.lineHint > 0 && (
           <span className="ov-num shrink-0 font-mono text-[10px] text-[var(--ov-muted)]">
-            L{payload.lineHint}
+            {payload.viewerKind === 'pdf'
+              ? `P.${payload.lineHint}`
+              : payload.viewerKind === 'epub'
+                ? `§${payload.lineHint}`
+                : payload.viewerKind === 'office'
+                  ? `#${payload.lineHint}`
+                  : `L${payload.lineHint}`}
           </span>
         )}
       </div>

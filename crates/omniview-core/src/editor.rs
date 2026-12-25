@@ -105,6 +105,12 @@ pub struct EditorCreateDraftArgs {
     #[serde(default)]
     #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
     pub line_ending: Option<EditorLineEnding>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub uri: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub recovery_draft_id: Option<String>,
 }
 
 impl EditorCreateDraftArgs {

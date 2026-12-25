@@ -194,6 +194,11 @@ export const systemClient = {
     await invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.trayDestroy);
   },
 
+  async trayDeferQuit(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.trayDeferQuit);
+  },
+
   async remoteImageAllowHost(docId: number, host: string): Promise<void> {
     if (!isTauriRuntime()) return;
     await invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.remoteImageAllowHost, { docId, host });

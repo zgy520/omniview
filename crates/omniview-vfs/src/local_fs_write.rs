@@ -72,6 +72,56 @@ fn hide_temp_file_on_windows(path: &Path) {
     let _ = path;
 }
 
+/// Clears the temp-file `FILE_ATTRIBUTE_HIDDEN` bit before atomic rename on Windows.
+/// When `inherit_from` exists (overwrite/copy), preserves its non-reparse attributes;
+/// otherwise restores `FILE_ATTRIBUTE_NORMAL` so newly saved/copied files stay visible.
+fn restore_attrs_before_rename_on_windows(tmp_path: &Path, inherit_from: Option<&Path>) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetFileAttributesW(lp_file_name: *const u16) -> u32;
+            fn SetFileAttributesW(lp_file_name: *const u16, dw_file_attributes: u32) -> i32;
+        }
+        const INVALID_FILE_ATTRIBUTES: u32 = u32::MAX;
+        const FILE_ATTRIBUTE_NORMAL: u32 = 0x0000_0080;
+        const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0000_0010;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+        const FILE_ATTRIBUTE_READONLY: u32 = 0x0000_0001;
+
+        let mut target_attrs = FILE_ATTRIBUTE_NORMAL;
+        if let Some(src) = inherit_from {
+            let mut src_wide: Vec<u16> = src.as_os_str().encode_wide().collect();
+            src_wide.push(0);
+            let attrs = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+                GetFileAttributesW(src_wide.as_ptr())
+            }))
+            .unwrap_or(INVALID_FILE_ATTRIBUTES);
+            if attrs != INVALID_FILE_ATTRIBUTES {
+                let masked = attrs
+                    & !(FILE_ATTRIBUTE_DIRECTORY
+                        | FILE_ATTRIBUTE_REPARSE_POINT
+                        | FILE_ATTRIBUTE_READONLY);
+                target_attrs = if masked == 0 {
+                    FILE_ATTRIBUTE_NORMAL
+                } else {
+                    masked
+                };
+            }
+        }
+        let mut tmp_wide: Vec<u16> = tmp_path.as_os_str().encode_wide().collect();
+        tmp_wide.push(0);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            SetFileAttributesW(tmp_wide.as_ptr(), target_attrs)
+        }));
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (tmp_path, inherit_from);
+    }
+}
+
 fn create_unique_temp_file(parent: &Path) -> io::Result<(PathBuf, File)> {
     let pid = std::process::id();
     for _ in 0..64 {
@@ -284,6 +334,7 @@ struct CopyContext<'a> {
     /// Multi-file recursive copies skip per-file `sync_all` to keep NTFS throughput high;
     /// single-file atomic saves and cross-volume moves keep durability enabled.
     sync_each_file: bool,
+    skipped_links: usize,
     on_progress: &'a dyn Fn(FileOpProgress),
 }
 
@@ -335,6 +386,7 @@ fn copy_file_cancellable(
                 return Err(AppError::internal("copy_size_mismatch"));
             }
         }
+        restore_attrs_before_rename_on_windows(&tmp_path, Some(src));
         fs::rename(&tmp_path, dest).map_err(|e| map_write_io_err(ctx.uri_hint, e))?;
         ctx.items_done += 1;
         (ctx.on_progress)(FileOpProgress {
@@ -364,6 +416,7 @@ fn copy_entry_recursive(
     let meta = fs::symlink_metadata(src).map_err(|e| map_write_io_err(ctx.uri_hint, e))?;
     if is_link_or_reparse(&meta) {
         // Never recurse into symlinks or junctions during recursive copy.
+        ctx.skipped_links = ctx.skipped_links.saturating_add(1);
         return Ok(());
     }
     if meta.is_dir() {
@@ -422,6 +475,9 @@ pub(crate) fn move_entry_via_copy_fallback(
     on_progress: &dyn Fn(FileOpProgress),
 ) -> Result<VfsEntry, AppError> {
     let meta = fs::symlink_metadata(src_path).map_err(|e| map_write_io_err(src_uri, e))?;
+    if is_link_or_reparse(&meta) {
+        return Err(AppError::cross_volume_link_unsupported(src_uri.as_str()));
+    }
     let mut ctx = CopyContext {
         uri_hint: src_uri,
         policy,
@@ -430,6 +486,7 @@ pub(crate) fn move_entry_via_copy_fallback(
         items_done: 0,
         total_bytes: meta.is_file().then_some(meta.len()),
         sync_each_file: true,
+        skipped_links: 0,
         on_progress,
     };
     let mut created_root = false;
@@ -439,6 +496,12 @@ pub(crate) fn move_entry_via_copy_fallback(
             let _ = delete_path_permanent(dest_path, src_uri, &CancelToken::new());
         }
         return Err(err);
+    }
+    if ctx.skipped_links > 0 {
+        return Err(AppError::cross_volume_contains_links(
+            src_uri.as_str(),
+            ctx.skipped_links,
+        ));
     }
     delete_path_permanent(src_path, src_uri, cancel)?;
     build_entry(dest_path, src_uri)
@@ -492,6 +555,8 @@ impl VfsWriter for LocalFsProvider {
                     return Err(AppError::write_conflict(uri.as_str()));
                 }
             }
+            let inherit_from = target_path.exists().then_some(target_path.as_path());
+            restore_attrs_before_rename_on_windows(&tmp_path, inherit_from);
             fs::rename(&tmp_path, &target_path).map_err(|e| map_write_io_err(uri, e))?;
             Ok(())
         })();
@@ -663,6 +728,7 @@ impl VfsFileOps for LocalFsProvider {
             items_done: 0,
             total_bytes: src_meta.is_file().then_some(src_meta.len()),
             sync_each_file: !src_meta.is_dir(),
+            skipped_links: 0,
             on_progress,
         };
         let mut created_root = false;
@@ -836,6 +902,95 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().contains(".omniview-tmp-"))
             .collect();
         assert!(leftovers.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn write_atomic_and_copy_clear_temp_hidden_attribute_on_windows() {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_HIDDEN: u32 = 0x0000_0002;
+        let dir = temp_dir("hidden_attr");
+        let file = dir.join("note.txt");
+        let file_uri = uri_from_local_path(&file).unwrap();
+        let copy_dest = dir.join("copied");
+        fs::create_dir_all(&copy_dest).unwrap();
+        let copy_dest_uri = uri_from_local_path(&copy_dest).unwrap();
+        let provider = LocalFsProvider::new();
+
+        // New file via atomic write must stay visible (not hidden).
+        provider.write_atomic(&file_uri, None, b"v1").unwrap();
+        assert_eq!(
+            fs::metadata(&file).unwrap().file_attributes() & FILE_ATTRIBUTE_HIDDEN,
+            0,
+            "newly atomically saved file must not inherit temp hidden bit"
+        );
+
+        // Overwrite existing visible file must stay visible.
+        provider.write_atomic(&file_uri, None, b"v2").unwrap();
+        assert_eq!(
+            fs::metadata(&file).unwrap().file_attributes() & FILE_ATTRIBUTE_HIDDEN,
+            0,
+            "overwritten visible file must not become hidden"
+        );
+
+        // Copy must stay visible.
+        let copied = provider
+            .copy_entry(
+                &file_uri,
+                &copy_dest_uri,
+                ConflictPolicy::Overwrite,
+                &CancelToken::new(),
+                &|_| {},
+            )
+            .unwrap();
+        match copied {
+            FileOpOutcome::Completed(entry) => assert_eq!(entry.name, "note.txt"),
+            other => panic!("expected Completed outcome, got {other:?}"),
+        }
+        assert_eq!(
+            fs::metadata(copy_dest.join("note.txt"))
+                .unwrap()
+                .file_attributes()
+                & FILE_ATTRIBUTE_HIDDEN,
+            0,
+            "copied file must not inherit temp hidden bit"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn move_fallback_preserves_junction_instead_of_deleting_it() {
+        let dir = temp_dir("fallback_junction");
+        let src_root = dir.join("src");
+        let target = dir.join("target");
+        let link = src_root.join("link");
+        let dest_root = dir.join("dest");
+        fs::create_dir_all(&src_root).unwrap();
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("keep.txt"), b"ok").unwrap();
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&target)
+            .status()
+            .expect("create junction");
+        assert!(status.success(), "mklink /J failed");
+
+        let src_uri = uri_from_local_path(&src_root).unwrap();
+        let err = move_entry_via_copy_fallback(
+            &src_root,
+            &dest_root,
+            &src_uri,
+            ConflictPolicy::Overwrite,
+            &CancelToken::new(),
+            &|_| {},
+        )
+        .unwrap_err();
+        assert_eq!(err.params["reason"], "cross_volume_contains_links");
+        assert!(link.exists(), "junction in source must remain untouched");
+        assert_eq!(fs::read(target.join("keep.txt")).unwrap(), b"ok");
         let _ = fs::remove_dir_all(&dir);
     }
 

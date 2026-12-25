@@ -77,6 +77,7 @@ export type DesktopSystemCommandMap = {
   "window_update_demand": { request: WindowUpdateDemandArgs; response: AggregatedDemand };
   "tray_set_labels": { request: TraySetLabelsArgs; response: null };
   "tray_destroy": { request: undefined; response: null };
+  "tray_defer_quit": { request: undefined; response: null };
   "remote_image_allow_host": { request: RemoteImageAllowHostArgs; response: null };
   "explorer_preview_restore_focus": { request: undefined; response: boolean };
   "remote_image_revoke_doc": { request: RemoteImageRevokeDocArgs; response: null };
@@ -111,6 +112,7 @@ export const DESKTOP_SYSTEM_COMMANDS = {
   windowUpdateDemand: "window_update_demand",
   traySetLabels: "tray_set_labels",
   trayDestroy: "tray_destroy",
+  trayDeferQuit: "tray_defer_quit",
   remoteImageAllowHost: "remote_image_allow_host",
   remoteImageRevokeDoc: "remote_image_revoke_doc",
   explorerPreviewRestoreFocus: "explorer_preview_restore_focus",

@@ -37,6 +37,7 @@ struct LiveEditorDraft {
     uri: Option<ResourceUri>,
     title: String,
     baseline: Option<LiveResourceStat>,
+    recovery_draft_id: Option<String>,
 }
 
 /// Stateful coordinator implementing [`TextEditorPort`].
@@ -175,9 +176,10 @@ impl TextEditorPort for TextEditorService {
             }
         }
         let (bytes, baseline) = self.read_file_bytes_bounded(&uri)?;
-        let encoding = args
-            .preferred_encoding
-            .unwrap_or_else(|| detect_encoding(&bytes));
+        let encoding = match args.preferred_encoding {
+            Some(enc) => enc,
+            None => detect_encoding(&bytes)?,
+        };
         let decoded = decode_text(&bytes, encoding);
         let line_ending = detect_line_ending(&decoded);
         let content = normalize_to_lf(&decoded);
@@ -194,6 +196,7 @@ impl TextEditorPort for TextEditorService {
                     uri: Some(uri.clone()),
                     title: title.clone(),
                     baseline,
+                    recovery_draft_id: None,
                 },
             );
 
@@ -211,8 +214,25 @@ impl TextEditorPort for TextEditorService {
     }
 
     fn create_draft(&self, args: EditorCreateDraftArgs) -> Result<EditorSessionSnapshot, AppError> {
-        let draft_id = uuid::Uuid::now_v7().to_string();
-        let title = args.title.unwrap_or_else(|| "untitled.txt".to_string());
+        let parsed_uri = args
+            .uri
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(ResourceUri::parse)
+            .transpose()?;
+        let baseline = parsed_uri
+            .as_ref()
+            .and_then(|u| self.fs.open_read(u).ok())
+            .and_then(|h| h.live_stat().ok().flatten());
+        let draft_id = args
+            .recovery_draft_id
+            .clone()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
+        let title = args
+            .title
+            .or_else(|| parsed_uri.as_ref().and_then(|u| u.last_segment()))
+            .unwrap_or_else(|| "untitled.txt".to_string());
         let content = args
             .initial_text
             .map(|t| normalize_to_lf(&t))
@@ -227,20 +247,21 @@ impl TextEditorPort for TextEditorService {
             .insert(
                 draft_id.clone(),
                 LiveEditorDraft {
-                    uri: None,
+                    uri: parsed_uri.clone(),
                     title: title.clone(),
-                    baseline: None,
+                    baseline,
+                    recovery_draft_id: args.recovery_draft_id.filter(|s| !s.is_empty()),
                 },
             );
 
         Ok(EditorSessionSnapshot {
             draft_id,
-            uri: None,
+            uri: parsed_uri.map(|u| u.as_str().to_string()),
             title,
             content,
             encoding,
             line_ending,
-            baseline: None,
+            baseline: baseline.as_ref().map(EditorStatSnapshot::from),
             initial_line: None,
             size_bytes,
         })
@@ -279,19 +300,29 @@ impl TextEditorPort for TextEditorService {
         };
         match self.fs.write_atomic(&uri, &bytes, expected) {
             Ok(new_stat) => {
-                if let Some(draft) = self
-                    .sessions
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .get_mut(&args.draft_id)
-                {
-                    draft.baseline = Some(new_stat);
-                }
+                let linked_recovery = {
+                    let mut sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
+                    if let Some(draft) = sessions.get_mut(&args.draft_id) {
+                        draft.baseline = Some(new_stat);
+                        draft.recovery_draft_id.take()
+                    } else {
+                        None
+                    }
+                };
                 let _ = recovery::discard_recovery(
                     self.fs.as_ref(),
                     &self.app_data_dir_uri,
                     &args.draft_id,
                 );
+                if let Some(rec_id) = linked_recovery {
+                    if rec_id != args.draft_id {
+                        let _ = recovery::discard_recovery(
+                            self.fs.as_ref(),
+                            &self.app_data_dir_uri,
+                            &rec_id,
+                        );
+                    }
+                }
                 Ok(EditorSaveResult {
                     status: EditorSaveStatus::Saved,
                     uri: uri.as_str().to_string(),
@@ -369,7 +400,7 @@ impl TextEditorPort for TextEditorService {
         }
 
         let new_stat = self.fs.write_atomic(&target_uri, &bytes, None)?;
-        {
+        let linked_recovery = {
             let mut sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
             let entry = sessions
                 .entry(args.draft_id.clone())
@@ -377,13 +408,21 @@ impl TextEditorPort for TextEditorService {
                     uri: None,
                     title: title.clone(),
                     baseline: None,
+                    recovery_draft_id: None,
                 });
             entry.uri = Some(target_uri.clone());
             entry.title = title.clone();
             entry.baseline = Some(new_stat);
-        }
+            entry.recovery_draft_id.take()
+        };
         let _ =
             recovery::discard_recovery(self.fs.as_ref(), &self.app_data_dir_uri, &args.draft_id);
+        if let Some(rec_id) = linked_recovery {
+            if rec_id != args.draft_id {
+                let _ =
+                    recovery::discard_recovery(self.fs.as_ref(), &self.app_data_dir_uri, &rec_id);
+            }
+        }
         Ok(EditorSaveResult {
             status: EditorSaveStatus::Saved,
             uri: target_uri.as_str().to_string(),
@@ -661,7 +700,7 @@ mod tests {
 
     #[test]
     fn encoding_and_line_ending_round_trips() {
-        let sample = "你好 OmniView\nline2\nline3";
+        let sample = "你好，欢迎使用 OmniView 轻量编辑器，支持简体中文编码保真。\nline2\nline3";
         for enc in [
             EditorEncoding::Utf8,
             EditorEncoding::Utf8Bom,
@@ -675,13 +714,67 @@ mod tests {
                 EditorLineEnding::Cr,
             ] {
                 let encoded = encode_text(sample, enc, eol);
-                let detected_enc = detect_encoding(&encoded);
+                let detected_enc = detect_encoding(&encoded).expect("detect_encoding");
                 assert_eq!(detected_enc, enc, "encoding detection failed for {enc:?}");
                 let decoded = decode_text(&encoded, enc);
                 assert_eq!(detect_line_ending(&decoded), eol);
                 assert_eq!(normalize_to_lf(&decoded), sample);
             }
         }
+    }
+
+    #[test]
+    fn detect_encoding_refuses_shift_jis_instead_of_corrupting_as_gb18030() {
+        // Valid Shift_JIS bytes for Japanese katakana/hiragana phrase ("こんにちは世界")
+        let (sjis, _, _) = encoding_rs::SHIFT_JIS.encode("こんにちは、世界！テストデータです。");
+        let err = detect_encoding(&sjis).unwrap_err();
+        assert_eq!(err.params["reason"], "unsupported_editor_encoding");
+    }
+
+    #[test]
+    fn create_draft_with_uri_and_recovery_id_saves_and_clears_wal() {
+        let fs = Arc::new(MockEditorFs::default());
+        let uri = "file:///D:/work/recovered.md";
+        fs.put(uri, b"original disk".to_vec());
+        let app_data = ResourceUri::parse("file:///D:/appdata/").unwrap();
+        let svc = TextEditorService::new(Arc::clone(&fs) as Arc<dyn EditorFsPort>, app_data);
+
+        svc.write_recovery(EditorRecoveryWriteArgs {
+            draft_id: "rec-123".to_string(),
+            uri: Some(uri.to_string()),
+            title: "recovered.md".to_string(),
+            content: "recovered content".to_string(),
+            encoding: EditorEncoding::Utf8,
+            line_ending: EditorLineEnding::Lf,
+        })
+        .unwrap();
+
+        let snap = svc
+            .create_draft(EditorCreateDraftArgs {
+                title: Some("recovered.md".to_string()),
+                initial_text: Some("recovered content".to_string()),
+                encoding: Some(EditorEncoding::Utf8),
+                line_ending: Some(EditorLineEnding::Lf),
+                uri: Some(uri.to_string()),
+                recovery_draft_id: Some("rec-123".to_string()),
+            })
+            .unwrap();
+        assert_eq!(snap.uri.as_deref(), Some(uri));
+        assert_eq!(snap.draft_id, "rec-123");
+        assert_eq!(svc.list_recoveries().unwrap().len(), 1);
+
+        let saved = svc
+            .save(EditorSaveArgs {
+                draft_id: snap.draft_id,
+                content: "recovered content updated".to_string(),
+                encoding: EditorEncoding::Utf8,
+                line_ending: EditorLineEnding::Lf,
+                force_overwrite: false,
+            })
+            .unwrap();
+        assert_eq!(saved.status, EditorSaveStatus::Saved);
+        assert_eq!(fs.get(uri).unwrap(), b"recovered content updated");
+        assert!(svc.list_recoveries().unwrap().is_empty());
     }
 
     #[test]
@@ -761,6 +854,8 @@ mod tests {
                 initial_text: Some("# draft".to_string()),
                 encoding: None,
                 line_ending: None,
+                uri: None,
+                recovery_draft_id: None,
             })
             .unwrap();
 

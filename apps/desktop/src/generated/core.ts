@@ -327,7 +327,7 @@ export type EditorStatSnapshot = { size_bytes: number, modified_unix_nanos?: str
 
 export type EditorOpenFileArgs = { uri: string, preferredEncoding?: EditorEncoding | null, initialLine?: number | null, };
 
-export type EditorCreateDraftArgs = { title?: string | null, initialText?: string | null, encoding?: EditorEncoding | null, lineEnding?: EditorLineEnding | null, };
+export type EditorCreateDraftArgs = { title?: string | null, initialText?: string | null, encoding?: EditorEncoding | null, lineEnding?: EditorLineEnding | null, uri?: string | null, recoveryDraftId?: string | null, };
 
 export type EditorSessionSnapshot = { draft_id: string, uri: string | null, title: string, content: string, encoding: EditorEncoding, line_ending: EditorLineEnding, baseline: EditorStatSnapshot | null, initial_line: number | null, size_bytes: number, };
 

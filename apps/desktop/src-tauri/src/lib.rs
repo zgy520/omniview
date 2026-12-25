@@ -449,6 +449,7 @@ pub fn run() {
             commands::system::window_update_demand,
             commands::system::tray_set_labels,
             commands::system::tray_destroy,
+            commands::system::tray_defer_quit,
             commands::system::remote_image_allow_host,
             commands::system::remote_image_revoke_doc,
             commands::system::explorer_preview_restore_focus,

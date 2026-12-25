@@ -141,10 +141,16 @@ export function sanitizeErrorParamsForDisplay(
   return out;
 }
 
-/** Maps a structured error payload to its user-facing locale key, preserving DRM hints. */
+/** Maps a structured error payload to its user-facing locale key, preserving specific hints. */
 export function appErrorI18nKey(err: AppErrorPayload): string {
   if (err.code === 'UNSUPPORTED_FORMAT' && err.params.reason === 'epub_drm_protected') {
     return 'errors.EPUB_DRM_PROTECTED';
+  }
+  if (err.params.reason === 'unsupported_editor_encoding') {
+    return 'editor.unsupported_encoding';
+  }
+  if (err.params.reason === 'file_too_large') {
+    return 'editor.file_too_large';
   }
   return `errors.${err.code}`;
 }

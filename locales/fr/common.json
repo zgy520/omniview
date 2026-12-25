@@ -1918,7 +1918,8 @@
     "goto_line": "Aller à la ligne",
     "auto_save": "Enregistrement auto",
     "auto_save_hint": "Enregistre 1,5 s après modification (pause en cas de conflit)",
-    "more_actions": "Plus d'actions d'édition"
+    "more_actions": "Plus d'actions d'édition",
+    "unsupported_encoding": "L’édition directe des fichiers {encoding} n’est pas encore prise en charge. Convertissez l’encodage ou restez en lecture seule."
   },
   "notes": {
     "open_canvas": "Canevas de notes",
@@ -2018,6 +2019,7 @@
     "port_bottom": "bas",
     "port_left": "gauche",
     "excerpt_sent": "Extrait ajouté au canevas",
-    "excerpt_to_canvas": "Extraire vers le canevas"
+    "excerpt_to_canvas": "Extraire vers le canevas",
+    "excerpt_failed": "Échec de l’envoi de l’extrait vers le canevas"
   }
 }

@@ -12,7 +12,7 @@ import {
   DISMISS_PRIORITY,
   registerDismissible,
 } from '../utils/shortcut';
-import { getEffectiveShortcut, type ShortcutOverrides } from '../utils/customShortcuts';
+import { getEffectiveShortcut, matchesActionShortcut, type ShortcutOverrides } from '../utils/customShortcuts';
 import { collectViewCommands, collectViewerCommands } from '../utils/commandRegistry';
 import { directoryDisplayName, directoryTabLabel, parentOfFileUri } from './explorer/directoryUri';
 import {
@@ -801,6 +801,7 @@ function CommandPaletteDialog({
               setSelectedIdx(0);
             }}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === 'ArrowDown') {
                 e.preventDefault();
                 setSelectedIdx((idx) => (filtered.length ? (idx + 1) % filtered.length : 0));
@@ -812,7 +813,7 @@ function CommandPaletteDialog({
               } else if (e.key === 'Enter') {
                 e.preventDefault();
                 executeItem(filtered[clampedIdx]);
-              } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+              } else if (matchesActionShortcut(e.nativeEvent, 'command_palette', shortcutOverrides)) {
                 e.preventDefault();
                 onClose();
               } else if (e.key === 'Escape') {

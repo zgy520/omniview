@@ -1,37 +1,46 @@
-use encoding_rs::{GB18030, UTF_16BE, UTF_16LE};
-use omniview_core::{EditorEncoding, EditorLineEnding};
+use encoding_rs::{GB18030, GBK, UTF_16BE, UTF_16LE};
+use omniview_core::{AppError, EditorEncoding, EditorLineEnding, ErrorCode};
 
 const UTF8_BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
 const UTF16_LE_BOM: &[u8] = &[0xFF, 0xFE];
 const UTF16_BE_BOM: &[u8] = &[0xFE, 0xFF];
 
 /// Detects the most likely encoding of `bytes` using BOM precedence, strict
-/// UTF-8 validation, and `chardetng` fallback for legacy encodings (GB18030).
-pub fn detect_encoding(bytes: &[u8]) -> EditorEncoding {
+/// UTF-8 validation, and `chardetng` fallback. Refuses unsupported legacy
+/// encodings (e.g. Shift_JIS, EUC-KR, Big5, Windows-1252) rather than silently
+/// misdecoding and corrupting them as GB18030.
+pub fn detect_encoding(bytes: &[u8]) -> Result<EditorEncoding, AppError> {
     if bytes.starts_with(UTF8_BOM) {
-        return EditorEncoding::Utf8Bom;
+        return Ok(EditorEncoding::Utf8Bom);
     }
     if bytes.starts_with(UTF16_LE_BOM) {
-        return EditorEncoding::Utf16Le;
+        return Ok(EditorEncoding::Utf16Le);
     }
     if bytes.starts_with(UTF16_BE_BOM) {
-        return EditorEncoding::Utf16Be;
+        return Ok(EditorEncoding::Utf16Be);
     }
     if bytes.is_empty() || std::str::from_utf8(bytes).is_ok() {
-        return EditorEncoding::Utf8;
+        return Ok(EditorEncoding::Utf8);
     }
     let mut detector = chardetng::EncodingDetector::new();
     let sample_len = bytes.len().min(64 * 1024);
     detector.feed(&bytes[..sample_len], sample_len == bytes.len());
     let guessed = detector.guess(None, true);
-    if guessed == GB18030 {
-        EditorEncoding::Gb18030
+    if guessed == GB18030 || guessed == GBK {
+        Ok(EditorEncoding::Gb18030)
     } else if guessed == UTF_16LE {
-        EditorEncoding::Utf16Le
+        Ok(EditorEncoding::Utf16Le)
     } else if guessed == UTF_16BE {
-        EditorEncoding::Utf16Be
+        Ok(EditorEncoding::Utf16Be)
     } else {
-        EditorEncoding::Gb18030
+        Err(AppError::new(
+            ErrorCode::UnsupportedFormat,
+            serde_json::json!({
+                "reason": "unsupported_editor_encoding",
+                "encoding": guessed.name(),
+            }),
+            true,
+        ))
     }
 }
 

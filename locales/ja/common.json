@@ -1918,7 +1918,8 @@
     "goto_line": "行へ移動",
     "auto_save": "自動保存",
     "auto_save_hint": "編集後 1.5 秒で自動保存（競合時は停止）",
-    "more_actions": "その他の編集操作"
+    "more_actions": "その他の編集操作",
+    "unsupported_encoding": "{encoding} エンコーディングの直接編集はまだサポートされていません。変換するか読み取り専用で表示してください。"
   },
   "notes": {
     "open_canvas": "フリーキャンバス",
@@ -2018,6 +2019,7 @@
     "port_bottom": "下",
     "port_left": "左",
     "excerpt_sent": "キャンバスへ抜粋しました",
-    "excerpt_to_canvas": "キャンバスへ抜粋"
+    "excerpt_to_canvas": "キャンバスへ抜粋",
+    "excerpt_failed": "抜粋をキャンバスへ送信できませんでした"
   }
 }

@@ -41,6 +41,8 @@ pub(crate) async fn editor_create_draft(
     initial_text: Option<String>,
     encoding: Option<EditorEncoding>,
     line_ending: Option<EditorLineEnding>,
+    uri: Option<String>,
+    recovery_draft_id: Option<String>,
 ) -> Result<EditorSessionSnapshot, AppError> {
     spawn_engine(&state, move |engine| {
         engine.editor_create_draft_args(EditorCreateDraftArgs {
@@ -48,6 +50,8 @@ pub(crate) async fn editor_create_draft(
             initial_text,
             encoding,
             line_ending,
+            uri,
+            recovery_draft_id,
         })
     })
     .await

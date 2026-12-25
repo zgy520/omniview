@@ -1,5 +1,6 @@
 import { appendDocRefToCanvas } from '../services/notesBridge';
-import { registerViewerCommandProvider } from '../utils/commandRegistry';
+import { contributeViewerCommands } from '../utils/commandRegistry';
+import { consumePendingViewerJump, subscribeViewerJump, type ViewerJumpTarget } from '../utils/viewerJumpBus';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { isPreviewDocId } from '../viewers/ViewerHostModeContext';
 import { useTranslation } from 'react-i18next';
@@ -220,7 +221,7 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
   // Register excerpt-to-canvas command so Office files participate in the Ctrl+K cross-pillar workflow.
   useEffect(() => {
     if (!info || info.kind === 'legacy_unsupported') return;
-    return registerViewerCommandProvider(tab.doc_id, () => [
+    return contributeViewerCommands(tab.doc_id, () => [
       {
         id: 'office.excerpt_to_canvas',
         label: t('notes.excerpt_to_canvas'),
@@ -257,6 +258,27 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
       },
     ]);
   }, [info, paragraphIndex, selectedCol, selectedRow, sheetIndex, slideIndex, t, tab.doc_id, tab.metadata.title, tab.uri]);
+
+  // Typed anchor jumps from canvas `doc_ref` cards (DOCX / PPTX / XLSX).
+  useEffect(() => {
+    if (!info || info.kind === 'legacy_unsupported') return;
+    const applyJump = (target: ViewerJumpTarget | null) => {
+      if (!target || target.kind !== 'office_location') return;
+      if (info.kind === 'pptx' && typeof target.slideIndex === 'number') {
+        setSlideIndex(Math.min(Math.max(0, info.slide_count - 1), target.slideIndex));
+      } else if (info.kind === 'spreadsheet') {
+        if (typeof target.sheetIndex === 'number' && info.sheets.length > 0) {
+          setSheetIndex(Math.min(info.sheets.length - 1, target.sheetIndex));
+        }
+        if (typeof target.row === 'number') setSelectedRow(target.row);
+        if (typeof target.col === 'number') setSelectedCol(target.col);
+      } else if (info.kind === 'docx' && typeof target.paragraphIndex === 'number') {
+        setParagraphIndex(target.paragraphIndex);
+      }
+    };
+    applyJump(consumePendingViewerJump(tab.uri));
+    return subscribeViewerJump(tab.uri, applyJump);
+  }, [info, tab.uri]);
 
   // Debounced Office state save
   useEffect(() => {

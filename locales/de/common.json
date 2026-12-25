@@ -1918,7 +1918,8 @@
     "goto_line": "Gehe zu Zeile",
     "auto_save": "Automatisch speichern",
     "auto_save_hint": "Dateien 1,5 s nach Bearbeitung speichern (pausiert bei Konflikten)",
-    "more_actions": "Weitere Editor-Aktionen"
+    "more_actions": "Weitere Editor-Aktionen",
+    "unsupported_encoding": "Direktes Bearbeiten von {encoding}-Dateien wird noch nicht unterstützt. Konvertieren Sie die Kodierung oder bleiben Sie im Schreibschutz."
   },
   "notes": {
     "open_canvas": "Notiz-Canvas",
@@ -2018,6 +2019,7 @@
     "port_bottom": "unten",
     "port_left": "links",
     "excerpt_sent": "Auf Leinwand übernommen",
-    "excerpt_to_canvas": "Auf Leinwand übernehmen"
+    "excerpt_to_canvas": "Auf Leinwand übernehmen",
+    "excerpt_failed": "Auszug konnte nicht an die Arbeitsfläche gesendet werden"
   }
 }

@@ -3,6 +3,13 @@ import type { CanvasBlockDto } from '../generated/core';
 import { notesClient } from './notesClient';
 
 const NOTES_CHANGED_STORAGE_KEY = 'omniview:notes-page-changed';
+const ACTIVE_NOTES_PAGE_KEY = 'omniview:active-notes-page-id';
+const ACTIVE_EXPLORER_DIR_KEY = 'omniview:active-explorer-dir-uri';
+
+export interface NotesToastPayload {
+  kind: 'success' | 'error';
+  messageKey: 'notes.excerpt_sent' | 'notes.excerpt_failed';
+}
 
 export interface NotesDefaultTitles {
   defaultNotebookTitle: string;
@@ -13,21 +20,63 @@ export interface NotesDefaultTitles {
 let activeNotesPageId: string | null = null;
 let activeExplorerDirUri: string | null = null;
 const pageChangeListeners = new Set<(pageId: string) => void>();
+const toastListeners = new Set<(payload: NotesToastPayload) => void>();
+
+function readSharedKey(key: string): string | null {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const value = window.localStorage.getItem(key);
+      return value && value.length > 0 ? value : null;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function writeSharedKey(key: string, value: string | null): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      if (value && value.length > 0) {
+        window.localStorage.setItem(key, value);
+      } else {
+        window.localStorage.removeItem(key);
+      }
+    }
+  } catch {
+    // ignore storage quota / privacy mode errors
+  }
+}
 
 export function getActiveNotesPageId(): string | null {
-  return activeNotesPageId;
+  return activeNotesPageId ?? readSharedKey(ACTIVE_NOTES_PAGE_KEY);
 }
 
 export function setActiveNotesPageId(pageId: string | null): void {
   activeNotesPageId = pageId;
+  writeSharedKey(ACTIVE_NOTES_PAGE_KEY, pageId);
 }
 
 export function getActiveExplorerDirUri(): string | null {
-  return activeExplorerDirUri;
+  return activeExplorerDirUri ?? readSharedKey(ACTIVE_EXPLORER_DIR_KEY);
 }
 
 export function setActiveExplorerDirUri(dirUri: string | null): void {
   activeExplorerDirUri = dirUri;
+  writeSharedKey(ACTIVE_EXPLORER_DIR_KEY, dirUri);
+}
+
+export function subscribeNotesToast(listener: (payload: NotesToastPayload) => void): () => void {
+  toastListeners.add(listener);
+  return () => {
+    toastListeners.delete(listener);
+  };
+}
+
+function emitNotesToast(payload: NotesToastPayload): void {
+  for (const listener of toastListeners) {
+    listener(payload);
+  }
 }
 
 export function publishNotesPageChanged(pageId: string): void {
@@ -85,9 +134,10 @@ function nextSlotPosition(existing: readonly CanvasBlockDto[]): { x: number; y: 
 }
 
 export async function resolveTargetPageId(defaults: NotesDefaultTitles): Promise<string> {
-  if (activeNotesPageId) return activeNotesPageId;
+  const shared = getActiveNotesPageId();
+  if (shared) return shared;
   const ensured = await notesClient.ensureDefaultPage(defaults);
-  activeNotesPageId = ensured.page.id;
+  setActiveNotesPageId(ensured.page.id);
   return ensured.page.id;
 }
 
@@ -104,41 +154,47 @@ export async function appendDocRefToCanvas(args: {
   anchorJson?: string | null;
   defaults: NotesDefaultTitles;
 }): Promise<string> {
-  const pageId = await resolveTargetPageId(args.defaults);
-  const snap = await notesClient.loadPage(pageId);
-  const pos = nextSlotPosition(snap.blocks);
-  const block: CanvasBlockDto = {
-    id: makeBlockId('ref'),
-    page_id: pageId,
-    block_type: 'doc_ref',
-    x: pos.x,
-    y: pos.y,
-    w: 300,
-    h: 156,
-    z_index: pos.z,
-    payload_json: JSON.stringify({
-      title: args.title,
-      sourceUri: args.sourceUri,
-      viewerKind: args.viewerKind ?? 'text',
-      excerpt: args.excerpt,
-      lineHint: args.lineHint ?? null,
-    }),
-    source_uri: args.sourceUri,
-    anchor_json: args.anchorJson ?? null,
-    fallback_text: args.excerpt,
-    schema_version: 1,
-    updated_at: Date.now(),
-  };
-  await notesClient.savePagePatch({
-    pageId,
-    viewport: null,
-    upsertBlocks: [block],
-    deleteBlockIds: [],
-    upsertEdges: [],
-    deleteEdgeIds: [],
-  });
-  publishNotesPageChanged(pageId);
-  return pageId;
+  try {
+    const pageId = await resolveTargetPageId(args.defaults);
+    const snap = await notesClient.loadPage(pageId);
+    const pos = nextSlotPosition(snap.blocks);
+    const block: CanvasBlockDto = {
+      id: makeBlockId('ref'),
+      page_id: pageId,
+      block_type: 'doc_ref',
+      x: pos.x,
+      y: pos.y,
+      w: 300,
+      h: 156,
+      z_index: pos.z,
+      payload_json: JSON.stringify({
+        title: args.title,
+        sourceUri: args.sourceUri,
+        viewerKind: args.viewerKind ?? 'text',
+        excerpt: args.excerpt,
+        lineHint: args.lineHint ?? null,
+      }),
+      source_uri: args.sourceUri,
+      anchor_json: args.anchorJson ?? null,
+      fallback_text: args.excerpt,
+      schema_version: 1,
+      updated_at: Date.now(),
+    };
+    await notesClient.savePagePatch({
+      pageId,
+      viewport: null,
+      upsertBlocks: [block],
+      deleteBlockIds: [],
+      upsertEdges: [],
+      deleteEdgeIds: [],
+    });
+    publishNotesPageChanged(pageId);
+    emitNotesToast({ kind: 'success', messageKey: 'notes.excerpt_sent' });
+    return pageId;
+  } catch (err) {
+    emitNotesToast({ kind: 'error', messageKey: 'notes.excerpt_failed' });
+    throw err;
+  }
 }
 
 /**

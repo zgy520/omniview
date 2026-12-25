@@ -23,8 +23,8 @@ use crate::commands::system::{
     APP_CHECK_UPDATE_COMMAND, EXPLORER_PASTED_LOCATION_COMMAND,
     EXPLORER_PREVIEW_RESTORE_FOCUS_COMMAND, PICK_DIRECTORY_URI_COMMAND, PICK_FILE_URIS_COMMAND,
     PICK_FILE_URI_COMMAND, TAKE_LAUNCH_FILE_URIS_COMMAND, TAKE_LAUNCH_FILE_URI_COMMAND,
-    TRAY_DESTROY_COMMAND, WINDOW_CLOSE_COMMAND, WINDOW_HIDE_TO_TRAY_COMMAND,
-    WINDOW_MINIMIZE_COMMAND, WINDOW_TOGGLE_MAXIMIZE_COMMAND,
+    TRAY_DEFER_QUIT_COMMAND, TRAY_DESTROY_COMMAND, WINDOW_CLOSE_COMMAND,
+    WINDOW_HIDE_TO_TRAY_COMMAND, WINDOW_MINIMIZE_COMMAND, WINDOW_TOGGLE_MAXIMIZE_COMMAND,
 };
 use crate::commands::text_excerpt::{
     prepare_excerpt, PreparedExcerpt, TextSaveExcerptArgs, TextSaveExcerptResponse,
@@ -317,6 +317,11 @@ fn outputs() -> BTreeMap<&'static str, String> {
             <()>::name(&cfg)
         ),
         format!(
+            "  {:?}: {{ request: undefined; response: {} }};\n",
+            TRAY_DEFER_QUIT_COMMAND,
+            <()>::name(&cfg)
+        ),
+        format!(
             "  {:?}: {{ request: {}; response: {} }};\n",
             RemoteImageAllowHostArgs::COMMAND,
             RemoteImageAllowHostArgs::name(&cfg),
@@ -353,7 +358,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
     ]
     .concat();
     let system_commands = format!(
-        "export const DESKTOP_SYSTEM_COMMANDS = {{\n  pickFileUri: {:?},\n  pickFileUris: {:?},\n  pickDirectoryUri: {:?},\n  takeLaunchFileUri: {:?},\n  takeLaunchFileUris: {:?},\n  openExternalUrl: {:?},\n  revealInFileManager: {:?},\n  explorerCopySystemPath: {:?},\n  explorerWatchDirectory: {:?},\n  explorerUnwatchDirectory: {:?},\n  explorerPastedLocation: {:?},\n  openWithDefaultApp: {:?},\n  windowMinimize: {:?},\n  windowToggleMaximize: {:?},\n  windowSetAlwaysOnTop: {:?},\n  windowClose: {:?},\n  windowHideToTray: {:?},\n  windowClaimTab: {:?},\n  windowDetachTab: {:?},\n  windowAcceptHandoff: {:?},\n  windowTakeHandoffPayload: {:?},\n  windowRollbackHandoff: {:?},\n  windowCheckWriteGuard: {:?},\n  windowUpdateDemand: {:?},\n  traySetLabels: {:?},\n  trayDestroy: {:?},\n  remoteImageAllowHost: {:?},\n  remoteImageRevokeDoc: {:?},\n  explorerPreviewRestoreFocus: {:?},\n  appCheckUpdate: {:?},\n  editorPickSaveUri: {:?},\n  notesPickExportOvnoteUri: {:?},\n}} as const;\n",
+        "export const DESKTOP_SYSTEM_COMMANDS = {{\n  pickFileUri: {:?},\n  pickFileUris: {:?},\n  pickDirectoryUri: {:?},\n  takeLaunchFileUri: {:?},\n  takeLaunchFileUris: {:?},\n  openExternalUrl: {:?},\n  revealInFileManager: {:?},\n  explorerCopySystemPath: {:?},\n  explorerWatchDirectory: {:?},\n  explorerUnwatchDirectory: {:?},\n  explorerPastedLocation: {:?},\n  openWithDefaultApp: {:?},\n  windowMinimize: {:?},\n  windowToggleMaximize: {:?},\n  windowSetAlwaysOnTop: {:?},\n  windowClose: {:?},\n  windowHideToTray: {:?},\n  windowClaimTab: {:?},\n  windowDetachTab: {:?},\n  windowAcceptHandoff: {:?},\n  windowTakeHandoffPayload: {:?},\n  windowRollbackHandoff: {:?},\n  windowCheckWriteGuard: {:?},\n  windowUpdateDemand: {:?},\n  traySetLabels: {:?},\n  trayDestroy: {:?},\n  trayDeferQuit: {:?},\n  remoteImageAllowHost: {:?},\n  remoteImageRevokeDoc: {:?},\n  explorerPreviewRestoreFocus: {:?},\n  appCheckUpdate: {:?},\n  editorPickSaveUri: {:?},\n  notesPickExportOvnoteUri: {:?},\n}} as const;\n",
         PICK_FILE_URI_COMMAND,
         PICK_FILE_URIS_COMMAND,
         PICK_DIRECTORY_URI_COMMAND,
@@ -380,6 +385,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
         WindowUpdateDemandArgs::COMMAND,
         TraySetLabelsArgs::COMMAND,
         TRAY_DESTROY_COMMAND,
+        TRAY_DEFER_QUIT_COMMAND,
         RemoteImageAllowHostArgs::COMMAND,
         RemoteImageRevokeDocArgs::COMMAND,
         EXPLORER_PREVIEW_RESTORE_FOCUS_COMMAND,
@@ -1356,6 +1362,7 @@ fn dispatch(
             probe.tray_active = false;
             Ok(Value::Null)
         }
+        TRAY_DEFER_QUIT_COMMAND => Ok(Value::Null),
         RemoteImageAllowHostArgs::COMMAND => {
             let args: RemoteImageAllowHostArgs = serde_json::from_value(args).map_err(invalid)?;
             probe

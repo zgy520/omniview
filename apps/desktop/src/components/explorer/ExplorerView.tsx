@@ -2162,8 +2162,10 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       setInlineRename(null);
       focusKeyRef.current = res.name;
       applySelection(selectSingle(emptySelection, res.name), new Map());
+      focusSurface();
       await refreshPreservingScene();
       focusSurface();
+      window.requestAnimationFrame(() => focusSurface());
     } catch (err) {
       setInlineRename((prev) => (prev ? { ...prev, error: formatFsErr(err) } : null));
     } finally {
@@ -3027,10 +3029,11 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         } else if (lower === 'v' && canWriteRef.current && fileOpDialogRef.current === null && getFileClipboard()) {
           void pasteInto(uri);
           return true;
-        } else if (lower === 'z' && canWriteRef.current && fileOpDialogRef.current === null && inlineRenameRef.current === null) {
-          void undoLastFileOp();
-          return true;
         }
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && !ctx.isEditable && !e.isComposing && e.key.toLowerCase() === 'z' && (onSurface || target === document.body) && canWriteRef.current && fileOpDialogRef.current === null && inlineRenameRef.current === null) {
+        void undoLastFileOp();
+        return true;
       }
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && !ctx.isEditable && !e.isComposing && e.key.toLowerCase() === 'n' && canWriteRef.current && fileOpDialogRef.current === null) {
         setFileOpError(null);

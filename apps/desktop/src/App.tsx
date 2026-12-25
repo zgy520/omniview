@@ -79,7 +79,8 @@ import {
 import { DirtyCloseDialog } from './components/DirtyCloseDialog';
 import { isLightweightEditableExt } from './components/explorer/fileOps';
 import { editorClient } from './services/editorClient';
-import { setActiveExplorerDirUri } from './services/notesBridge';
+import { setActiveExplorerDirUri, subscribeNotesToast } from './services/notesBridge';
+import { parseAnchorJsonToJumpTarget, publishViewerJump } from './utils/viewerJumpBus';
 import { LazyLightweightEditor } from './viewers/lightweightEditorEntry';
 import { LazyNotesCanvas } from './viewers/notesCanvasEntry';
 import type {
@@ -461,6 +462,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   const contextMenuRef = useRef<HTMLDivElement | null>(null);
   const openManyRef = useRef<typeof handleOpenMany>(async () => false);
   const pickFilesRef = useRef<() => Promise<void>>(async () => {});
+  const showShellToastRef = useRef<(message: string) => void>(() => {});
   const pickerPendingRef = useRef(false);
   const closeTabRef = useRef<(docId: number) => Promise<void>>(async () => {});
   const [editingSessions, setEditingSessions] = useState<
@@ -546,6 +548,12 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
       if (shellToastTimerRef.current !== null) window.clearTimeout(shellToastTimerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    return subscribeNotesToast((payload) => {
+      showShellToastRef.current(t(payload.messageKey));
+    });
+  }, [t]);
 
   useEffect(() => {
     setDirtyPromptResolver(
@@ -655,9 +663,11 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
           initialText: recovery?.content ?? '',
           encoding: recovery?.encoding ?? 'utf8',
           lineEnding: recovery?.line_ending ?? 'lf',
+          uri: recovery?.uri ?? null,
+          recoveryDraftId: recovery?.draft_id ?? null,
         });
         if (recovery) {
-          await editorClient.discardRecovery(recovery.draft_id).catch(() => {});
+          // Keep the on-disk .wal until the user saves or explicitly discards it.
           setRecoveries((prev) => prev.filter((item) => item.draft_id !== recovery.draft_id));
         }
         const draftDocId = nextDraftDocIdRef.current;
@@ -665,7 +675,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         const draftTab: DocOpenResponse = {
           doc_id: draftDocId,
           file_id: `draft:${snap.draft_id}`,
-          uri: recovery?.uri ?? `draft://${snap.draft_id}`,
+          uri: snap.uri ?? `draft://${snap.draft_id}`,
           viewer_kind: 'editor_draft',
           capabilities: {
             read: true,
@@ -692,7 +702,6 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
           ...prev,
           [draftDocId]: {
             ...snap,
-            uri: recovery?.uri ?? null,
             initialDirty: Boolean(recovery),
           },
         }));
@@ -2642,7 +2651,11 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   /** Ends the app: tray "Quit", or the close button when it does not hide to the tray. */
   const handleAppQuit = useCallback(async () => {
     if (closingWindowRef.current) return;
-    if (hasDirtyViews('all') && !(await confirmCloseViews('all', 'quit'))) return;
+    if (hasDirtyViews('all')) {
+      // Disarm the native tray quit watchdog and surface the window so the user can decide.
+      void engineClient.trayDeferQuit().catch(() => {});
+      if (!(await confirmCloseViews('all', 'quit'))) return;
+    }
     closingWindowRef.current = true;
     await saveStateBeforeLeaving();
     await engineClient.windowClose().catch(() => {
@@ -2723,8 +2736,11 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     } = useAppStore.getState();
     const toCloseDocIds: number[] = [];
     for (const tb of openTabs) {
-      // A memory URI cannot reopen after docClose releases the only snapshot.
-      if (isEphemeralUri(tb.uri)) continue;
+      // Never hibernate ephemeral, draft, canvas, or actively edited tabs: closing
+      // them would destroy unsaved buffers or trap draft tabs on wake.
+      if (tb.doc_id <= 0 || isNonFileResourceUri(tb.uri) || editingSessionsRef.current[tb.doc_id]) {
+        continue;
+      }
       if (!alreadyHibernated.includes(tb.doc_id) && !protectedDocIds.includes(tb.doc_id)) {
         markDocHibernated(tb.doc_id);
         toCloseDocIds.push(tb.doc_id);
@@ -2880,6 +2896,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
       shellToastTimerRef.current = null;
     }, 2200);
   }, []);
+  showShellToastRef.current = showShellToast;
 
   const triggerWindowSnapshot = useCallback(async () => {
     setFileMenuOpen(false);
@@ -3935,24 +3952,11 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
 
   const handleJumpToCanvasRef = useCallback(
     (uri: string, anchorJson?: string | null) => {
-      let fragment: string | undefined;
-      if (anchorJson) {
-        try {
-          const parsed = JSON.parse(anchorJson) as {
-            kind?: string;
-            line_hint?: number;
-            page_index?: number;
-          };
-          if (parsed.kind === 'text_byte_range' && typeof parsed.line_hint === 'number') {
-            fragment = `L${parsed.line_hint}`;
-          } else if (parsed.kind === 'pdf_page_rect' && typeof parsed.page_index === 'number') {
-            fragment = `page=${parsed.page_index + 1}`;
-          }
-        } catch {
-          // ignore unparsed anchor JSON
-        }
+      const target = parseAnchorJsonToJumpTarget(uri, anchorJson);
+      if (target) {
+        publishViewerJump(target);
       }
-      void handleOpenUri(uri, fragment);
+      void handleOpenUri(uri);
     },
     [handleOpenUri],
   );
@@ -4403,7 +4407,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
               type="button"
               data-testid="editor-recovery-restore"
               onClick={() => void handleNewDraft(recoveries[0])}
-              className="h-6 rounded bg-[var(--ov-accent)] px-2.5 font-medium text-white"
+              className="ov-btn-primary h-6 px-2.5"
             >
               {t('editor.recovery_restore')}
             </button>
@@ -4413,9 +4417,14 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
 
       {/* Main Content Workspace */}
       <main ref={mainWorkspaceRef} className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        {trayHibernated ? (
+        {trayHibernated &&
+        !hasDirtyViews('all') &&
+        Object.keys(editingSessions).length === 0 &&
+        !tabs.some((tb) => tb.doc_id <= 0) ? (
           <div data-testid="tray-hibernated-placeholder" className="flex-1" />
-        ) : explorerSplit ? (
+        ) : (
+        <div className={trayHibernated ? 'hidden' : 'flex min-h-0 flex-1 flex-col overflow-hidden'}>
+        {explorerSplit ? (
           <SplitPaneContainer
             primaryTitle={primaryPaneTitle}
             secondaryTitle={secondaryPaneTitle}
@@ -4729,6 +4738,8 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
             </section>
           </div>
         )}
+        </div>
+        )}
       </main>
 
       {/* Part 3: Persistent Bottom Status Bar & Zen Exit Pill */}
@@ -4820,12 +4831,12 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         isActiveTabPinned={focusedTab ? pinnedDocIds.includes(focusedTab.doc_id) : false}
         onTogglePinActiveTab={focusedTab ? () => togglePinTab(focusedTab.doc_id) : undefined}
         onDuplicateActiveTab={
-          focusedTab && !isEphemeralUri(focusedTab.uri) && !isPreviewTab(focusedTab)
+          focusedTab && !isNonFileResourceUri(focusedTab.uri) && !isPreviewTab(focusedTab)
             ? () => void handleDuplicateTab(focusedTab.doc_id)
             : undefined
         }
         onDuplicateActiveInSplit={
-          focusedTab && !isEphemeralUri(focusedTab.uri) && !isPreviewTab(focusedTab)
+          focusedTab && !isNonFileResourceUri(focusedTab.uri) && !isPreviewTab(focusedTab)
             ? () => void handleDuplicateTab(focusedTab.doc_id, true)
             : undefined
         }
@@ -4854,7 +4865,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         onOpenAbout={() => setAboutOpen(true)}
         onOpenShortcuts={() => setShortcutsOpen(true)}
         onOpenWithDefaultApp={
-          focusedTab && !isEphemeralUri(focusedTab.uri)
+          focusedTab && !isNonFileResourceUri(focusedTab.uri)
             ? () => void handleOpenWithDefaultApp(focusedTab.uri) : undefined
         }
         onOpenRecent={(uri) => void handleOpenUri(uri)}

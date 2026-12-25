@@ -47,7 +47,7 @@ export function PdfPluginInstallCard({
             type="button"
             disabled={installing}
             onClick={onInstallOnline}
-            className="rounded bg-[var(--ov-accent)] px-4 py-2 text-sm font-medium text-white hover:opacity-90 disabled:opacity-50"
+            className="ov-btn-primary px-4 py-2 text-sm"
           >
             {t('plugin.install_online')}
           </button>

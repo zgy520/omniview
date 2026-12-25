@@ -181,14 +181,24 @@ describe('P2-06 Notes & Infinite Canvas engine', () => {
     expect(savedArgs?.upsertBlocks.some((b) => b.id === 'blk-future')).toBe(false);
     expect(savedArgs?.upsertBlocks.some((b) => b.block_type === 'text')).toBe(true);
 
-    // Undo removes the newly added text block, Redo restores it.
+    // First Undo reverts the typing edit (preserving the block), second Undo removes the block.
+    fireEvent.click(screen.getByTestId('canvas-undo-btn'));
+    await waitFor(() => {
+      expect(screen.queryAllByTestId('canvas-block-text')).toHaveLength(1);
+    });
+    expect(screen.queryByText('Hello infinite canvas!')).toBeNull();
     fireEvent.click(screen.getByTestId('canvas-undo-btn'));
     await waitFor(() => {
       expect(screen.queryAllByTestId('canvas-block-text')).toHaveLength(0);
     });
+    // Redo restores the block and then the typed text.
     fireEvent.click(screen.getByTestId('canvas-redo-btn'));
     await waitFor(() => {
       expect(screen.queryAllByTestId('canvas-block-text')).toHaveLength(1);
+    });
+    fireEvent.click(screen.getByTestId('canvas-redo-btn'));
+    await waitFor(() => {
+      expect(screen.queryByText('Hello infinite canvas!')).not.toBeNull();
     });
 
     // Sidebar tree creates a new page and soft-deletes a page.

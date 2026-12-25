@@ -256,6 +256,10 @@ export function CanvasViewportStage({
   const dragRef = useRef<DragState | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const dirtyRef = useRef(false);
+  const editSnapshotBlockRef = useRef<string | null>(null);
+  const edgeLabelSnapshotIdRef = useRef<string | null>(null);
+  const handleStageMouseMoveRef = useRef<(e: { clientX: number; clientY: number }) => void>(() => {});
+  const handleStageMouseUpRef = useRef<(e: { clientX: number; clientY: number }) => void>(() => {});
   const blocksRef = useRef(blocks);
   blocksRef.current = blocks;
   const edgesRef = useRef(edges);
@@ -367,10 +371,31 @@ export function CanvasViewportStage({
     }, AUTOSAVE_DEBOUNCE_MS);
   }, [flushSave]);
 
+  // Viewport-only pan/zoom persistence: avoid notifying dirtyGuardRegistry on every wheel frame.
+  const scheduleViewportSave = useCallback(() => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+    }
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null;
+      void flushSave();
+    }, AUTOSAVE_DEBOUNCE_MS);
+  }, [flushSave]);
+
   const pushHistory = useCallback(() => {
     historyRef.current.push({ blocks: blocksRef.current, edges: edgesRef.current });
     setHistoryVersion((v) => v + 1);
   }, []);
+
+  useEffect(() => {
+    if (editingBlockId === null) {
+      editSnapshotBlockRef.current = null;
+    }
+  }, [editingBlockId]);
+
+  useEffect(() => {
+    edgeLabelSnapshotIdRef.current = null;
+  }, [selectedEdgeId]);
 
   const centerWorldCoords = useCallback((): { wx: number; wy: number } => {
     return {
@@ -420,6 +445,18 @@ export function CanvasViewportStage({
 
   const updateBlockPayload = useCallback(
     (blockId: string, nextJson: string) => {
+      const current = blocksRef.current.find((item) => item.id === blockId);
+      if (!current || current.payload_json === nextJson) return;
+      if (editingBlockId === blockId) {
+        // Record a single undo snapshot per active block edit session so Ctrl+Z
+        // reverts typing/formatting instead of deleting the entire block.
+        if (editSnapshotBlockRef.current !== blockId) {
+          pushHistory();
+          editSnapshotBlockRef.current = blockId;
+        }
+      } else {
+        pushHistory();
+      }
       setBlocks((prev) =>
         prev.map((item) =>
           item.id === blockId ? { ...item, payload_json: nextJson, updated_at: Date.now() } : item,
@@ -427,7 +464,7 @@ export function CanvasViewportStage({
       );
       scheduleSave();
     },
-    [scheduleSave],
+    [editingBlockId, pushHistory, scheduleSave],
   );
 
   const ingestRawMediaBlob = useCallback(
@@ -705,9 +742,14 @@ export function CanvasViewportStage({
     return () => ro.disconnect();
   }, []);
 
-  // Rebuild spatial index whenever blocks change and compute viewport + 1-screen buffer culling.
-  const visibleBlocks = useMemo(() => {
+  // Rebuild spatial index ONLY when blocks change (never on pan/zoom frames).
+  const indexedBlocks = useMemo(() => {
     spatialRef.current.rebuild(blocks);
+    return blocks;
+  }, [blocks]);
+
+  // Compute viewport + 1-screen buffer culling against the cached spatial grid.
+  const visibleBlocks = useMemo(() => {
     const padX = stageSize.w / viewport.zoom;
     const padY = stageSize.h / viewport.zoom;
     const worldX = -viewport.x / viewport.zoom;
@@ -720,10 +762,10 @@ export function CanvasViewportStage({
         h: stageSize.h / viewport.zoom + padY * 2,
       }),
     );
-    return blocks
+    return indexedBlocks
       .filter((b) => visibleIds.has(b.id) || selectedBlockIds.has(b.id) || editingBlockId === b.id)
       .sort((a, b) => a.z_index - b.z_index);
-  }, [blocks, editingBlockId, selectedBlockIds, stageSize.h, stageSize.w, viewport.x, viewport.y, viewport.zoom]);
+  }, [indexedBlocks, editingBlockId, selectedBlockIds, stageSize.h, stageSize.w, viewport.x, viewport.y, viewport.zoom]);
 
   const blockMap = useMemo(() => new Map(blocks.map((b) => [b.id, b])), [blocks]);
   const selectedEdge = useMemo(
@@ -809,6 +851,7 @@ export function CanvasViewportStage({
   const handleUndo = useCallback(() => {
     const prev = historyRef.current.undo({ blocks: blocksRef.current, edges: edgesRef.current });
     if (!prev) return;
+    setEditingBlockId(null);
     setBlocks(prev.blocks);
     setEdges(prev.edges);
     setSelectedBlockIds(new Set());
@@ -820,6 +863,7 @@ export function CanvasViewportStage({
   const handleRedo = useCallback(() => {
     const next = historyRef.current.redo({ blocks: blocksRef.current, edges: edgesRef.current });
     if (!next) return;
+    setEditingBlockId(null);
     setBlocks(next.blocks);
     setEdges(next.edges);
     setSelectedBlockIds(new Set());
@@ -926,7 +970,7 @@ export function CanvasViewportStage({
     };
   };
 
-  const handleStageMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+  const handleStageMouseMove = (e: { clientX: number; clientY: number }) => {
     const drag = dragRef.current;
     if (!drag) return;
     const dxScreen = e.clientX - drag.startClientX;
@@ -962,29 +1006,29 @@ export function CanvasViewportStage({
       const dyWorld = dyScreen / viewportRef.current.zoom;
       const movingSet = new Set(drag.blockIds);
       const nextGuides: SnapGuide[] = [];
-
-      setBlocks((prev) =>
-        prev.map((b) => {
-          const orig = drag.origPositions?.get(b.id);
-          if (!orig) return b;
-          let nx = Math.round((orig.x + dxWorld) / SNAP_GRID) * SNAP_GRID;
-          let ny = Math.round((orig.y + dyWorld) / SNAP_GRID) * SNAP_GRID;
-          if (drag.blockIds!.length === 1) {
-            for (const other of prev) {
-              if (movingSet.has(other.id)) continue;
-              if (Math.abs(nx - other.x) <= SNAP_THRESHOLD) {
-                nx = other.x;
-                nextGuides.push({ axis: 'x', pos: other.x });
-              }
-              if (Math.abs(ny - other.y) <= SNAP_THRESHOLD) {
-                ny = other.y;
-                nextGuides.push({ axis: 'y', pos: other.y });
-              }
+      const snapshot = blocksRef.current;
+      const now = Date.now();
+      const nextBlocks = snapshot.map((b) => {
+        const orig = drag.origPositions?.get(b.id);
+        if (!orig) return b;
+        let nx = Math.round((orig.x + dxWorld) / SNAP_GRID) * SNAP_GRID;
+        let ny = Math.round((orig.y + dyWorld) / SNAP_GRID) * SNAP_GRID;
+        if (drag.blockIds!.length === 1) {
+          for (const other of snapshot) {
+            if (movingSet.has(other.id)) continue;
+            if (Math.abs(nx - other.x) <= SNAP_THRESHOLD) {
+              nx = other.x;
+              nextGuides.push({ axis: 'x', pos: other.x });
+            }
+            if (Math.abs(ny - other.y) <= SNAP_THRESHOLD) {
+              ny = other.y;
+              nextGuides.push({ axis: 'y', pos: other.y });
             }
           }
-          return { ...b, x: nx, y: ny, updated_at: Date.now() };
-        }),
-      );
+        }
+        return { ...b, x: nx, y: ny, updated_at: now };
+      });
+      setBlocks(nextBlocks);
       setGuides(nextGuides.slice(0, 2));
       return;
     }
@@ -1018,13 +1062,13 @@ export function CanvasViewportStage({
     }
   };
 
-  const handleStageMouseUp = (e: React.MouseEvent<HTMLDivElement>) => {
+  const handleStageMouseUp = (e: { clientX: number; clientY: number }) => {
     const drag = dragRef.current;
     dragRef.current = null;
     if (!drag) return;
 
     if (drag.kind === 'pan') {
-      scheduleSave();
+      scheduleViewportSave();
       return;
     }
 
@@ -1084,6 +1128,42 @@ export function CanvasViewportStage({
       setEdgePreview(null);
     }
   };
+  handleStageMouseMoveRef.current = handleStageMouseMove;
+  handleStageMouseUpRef.current = handleStageMouseUp;
+
+  // Release drags cleanly even when mouse is released outside the stage or window blurs.
+  useEffect(() => {
+    const onWinMove = (ev: MouseEvent) => {
+      if (!dragRef.current) return;
+      handleStageMouseMoveRef.current(ev);
+    };
+    const onWinUp = (ev: MouseEvent) => {
+      if (!dragRef.current) return;
+      handleStageMouseUpRef.current(ev);
+    };
+    const onWinBlur = () => {
+      setSpacePressed(false);
+      if (dragRef.current) {
+        dragRef.current = null;
+        setGuides([]);
+        setMarquee(null);
+        setEdgePreview(null);
+      }
+    };
+    const onWinKeyUp = (ev: KeyboardEvent) => {
+      if (ev.code === 'Space') setSpacePressed(false);
+    };
+    window.addEventListener('mousemove', onWinMove);
+    window.addEventListener('mouseup', onWinUp);
+    window.addEventListener('blur', onWinBlur);
+    window.addEventListener('keyup', onWinKeyUp);
+    return () => {
+      window.removeEventListener('mousemove', onWinMove);
+      window.removeEventListener('mouseup', onWinUp);
+      window.removeEventListener('blur', onWinBlur);
+      window.removeEventListener('keyup', onWinKeyUp);
+    };
+  }, []);
 
   const handleStageDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (e.target !== stageRef.current && e.target !== bgCanvasRef.current) return;
@@ -1097,7 +1177,8 @@ export function CanvasViewportStage({
       const rect = stageRef.current?.getBoundingClientRect();
       const sx = e.clientX - (rect?.left ?? 0);
       const sy = e.clientY - (rect?.top ?? 0);
-      const factor = e.deltaY < 0 ? 1.1 : 0.9;
+      const clampedDelta = Math.max(-240, Math.min(240, e.deltaY));
+      const factor = Math.exp(-clampedDelta * 0.005);
       zoomAt(viewportRef.current.zoom * factor, sx, sy);
     } else {
       setViewport((vp) => ({
@@ -1105,7 +1186,7 @@ export function CanvasViewportStage({
         x: vp.x - e.deltaX,
         y: vp.y - e.deltaY,
       }));
-      scheduleSave();
+      scheduleViewportSave();
     }
   };
 
@@ -1359,6 +1440,10 @@ export function CanvasViewportStage({
       return;
     }
     if (e.code === 'Space' && !inEditable) {
+      const isButton = target?.tagName === 'BUTTON';
+      if (!isButton) {
+        e.preventDefault();
+      }
       setSpacePressed(true);
       return;
     }
@@ -1437,7 +1522,12 @@ export function CanvasViewportStage({
 
   const updateSelectedEdge = (patch: Partial<{ curve: EdgeCurveKind; label: string | null }>) => {
     if (!selectedEdge) return;
-    pushHistory();
+    if (patch.curve !== undefined) {
+      pushHistory();
+    } else if (patch.label !== undefined && edgeLabelSnapshotIdRef.current !== selectedEdge.id) {
+      pushHistory();
+      edgeLabelSnapshotIdRef.current = selectedEdge.id;
+    }
     const curStyle = parseEdgeStyle(selectedEdge.style_json);
     const nextStyle = patch.curve ? JSON.stringify({ ...curStyle, curve: patch.curve }) : selectedEdge.style_json;
     const nextLabel = patch.label !== undefined ? patch.label : selectedEdge.label;

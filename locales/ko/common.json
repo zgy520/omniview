@@ -1918,7 +1918,8 @@
     "goto_line": "줄 이동",
     "auto_save": "자동 저장",
     "auto_save_hint": "편집 1.5초 후 자동 저장 (충돌 시 일시 중지)",
-    "more_actions": "추가 편집 작업"
+    "more_actions": "추가 편집 작업",
+    "unsupported_encoding": "{encoding} 인코딩 파일은 아직 직접 편집을 지원하지 않습니다. 인코딩을 변환하거나 읽기 전용으로 보세요."
   },
   "notes": {
     "open_canvas": "자유 캔버스",
@@ -2018,6 +2019,7 @@
     "port_bottom": "아래",
     "port_left": "왼쪽",
     "excerpt_sent": "캔버스로 발췌됨",
-    "excerpt_to_canvas": "캔버스로 발췌"
+    "excerpt_to_canvas": "캔버스로 발췌",
+    "excerpt_failed": "발췌 내용을 캔버스로 보내지 못했습니다"
   }
 }
