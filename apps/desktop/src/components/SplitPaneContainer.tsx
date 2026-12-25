@@ -1,5 +1,6 @@
 import { useRef, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import { PaneStatusActive } from './ShellSlots';
 
 interface SplitPaneContainerProps {
   primaryTitle: string;
@@ -171,7 +172,9 @@ export function SplitPaneContainer({
       >
         {renderPaneHeader('primary', primaryTitle, primaryBadge)}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-          {primaryContent}
+          <PaneStatusActive.Provider value={focusedPane === 'primary'}>
+            {primaryContent}
+          </PaneStatusActive.Provider>
         </div>
       </div>
 
@@ -201,7 +204,9 @@ export function SplitPaneContainer({
       >
         {renderPaneHeader('secondary', secondaryTitle, secondaryBadge)}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-          {secondaryContent}
+          <PaneStatusActive.Provider value={focusedPane === 'secondary'}>
+            {secondaryContent}
+          </PaneStatusActive.Provider>
         </div>
       </div>
     </div>

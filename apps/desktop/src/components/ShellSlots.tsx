@@ -10,6 +10,8 @@ export const ShellSlotsContext = createContext<ShellSlotsValue>({
   statusSlot: null,
 });
 
+export const PaneStatusActive = createContext(true);
+
 interface ShellSlotsProviderProps {
   statusSlot: HTMLElement | null;
   children: ReactNode;
@@ -28,8 +30,8 @@ export function ShellSlotsProvider({ statusSlot, children }: ShellSlotsProviderP
  */
 export function ViewerStatusItems({ children }: { children: ReactNode }) {
   const { statusSlot } = useContext(ShellSlotsContext);
-  // Preview host mode never writes the shell status bar (EXP-08a).
-  if (useViewerHostMode() === 'preview') return null;
+  const active = useContext(PaneStatusActive);
+  if (useViewerHostMode() === 'preview' || !active) return null;
   if (statusSlot) {
     return createPortal(children, statusSlot);
   }

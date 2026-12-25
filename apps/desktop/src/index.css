@@ -361,6 +361,12 @@ body,
   transition: border-color 100ms ease, background-color 100ms ease;
 }
 
+/* The name box and filter share a toolbar with actions even in a quarter pane. */
+.ov-sheet-tools .ov-input {
+  min-inline-size: 0;
+  flex: 0 1 auto;
+}
+
 .ov-input:focus {
   border-color: var(--ov-fg);
   background-color: var(--ov-bg);

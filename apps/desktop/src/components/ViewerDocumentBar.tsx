@@ -146,7 +146,7 @@ export function ViewerDocumentBar({
     >
       <div
         data-testid="docbar-common-group"
-        className={`flex min-w-0 items-center gap-1 ${leading ? 'flex-1' : 'shrink-0'}`}
+        className={`flex min-w-0 items-center gap-1 ${leading ? 'flex-[1_1_20rem] flex-wrap' : 'shrink-0'}`}
       >
         {hasFind && (
           <button
@@ -265,7 +265,7 @@ export function ViewerDocumentBar({
         {leading && (
           <>
             {hasCommonTools && <div className="ov-divider shrink-0" />}
-            <div className="flex min-w-0 flex-1 items-center gap-2">{leading}</div>
+            <div className="flex min-w-0 flex-[1_1_7rem] items-center gap-2">{leading}</div>
           </>
         )}
       </div>
@@ -273,7 +273,7 @@ export function ViewerDocumentBar({
       {children && (
         <div
           data-testid="docbar-specific-group"
-          className="ms-auto flex min-w-0 shrink-0 flex-wrap items-center justify-end gap-1"
+          className={`ms-auto flex min-w-0 shrink-0 flex-wrap items-center justify-end gap-1 ${leading ? 'max-w-full' : ''}`}
         >
           {children}
         </div>

@@ -3,6 +3,56 @@ import { join } from 'node:path';
 
 export const workspace = [
   {
+    name: 'split-sheet-tools', checks: ['QA-08:2'],
+    async run({ open, wait, hit, key, expect }, app) {
+      await open('officeXlsx', 'pdfRich');
+      await wait("visible(id('office-cell-ref'))");
+      await hit('shell-split-toggle-btn');
+      await wait("visible(id('split-pane-secondary'))");
+      const reachable = `(() => {
+        const pane=id('split-pane-primary').getBoundingClientRect();
+        return ['office-cell-ref','office-filter-input','office-sort-asc-btn','xlsx-print-sheet-btn','xlsx-copy-cell-btn']
+          .every(name => {
+            const e=id(name); if (!visible(e)) return false;
+            const r=e.getBoundingClientRect();
+            return r.left>=pane.left && r.right<=pane.right && e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+          });
+      })()`;
+      for (const width of [1280,1200,1080,760]) {
+        await app.send('Emulation.setDeviceMetricsOverride', {width,height:520,deviceScaleFactor:1,mobile:false});
+        await expect('sheet actions fit their pane at '+width, reachable);
+        await hit('office-cell-ref');
+        await expect('address is editable without sorting', "active()===id('office-name-box-input') && active().value==='A1' && !id('office-sort-reset-btn')");
+        await key('Escape');
+      }
+      await hit('office-sort-asc-btn');
+      await expect('sorting keeps all sheet actions reachable', reachable);
+      await hit('office-sort-reset-btn');
+      await hit('xlsx-print-sheet-btn');
+      await expect('print dialog opens from narrow pane', "visible(id('sheet-print-modal'))");
+    },
+  },
+  {
+    name: 'split-status-owner', checks: ['QA-08:3','WS-02:1'],
+    async run({ open, wait, hit, click, expect }) {
+      await open('officeXlsx','pdfRich');
+      await wait("visible(id('office-cell-ref'))");
+      await hit('shell-split-toggle-btn');
+      await wait("painted(id('pdf-page-hi-0'))");
+      const sheet = "text(id('contextual-status-slot')).includes('3 rows') && !id('pdf-next-page-btn')";
+      const pdf = "visible(id('pdf-next-page-btn')) && !text(id('contextual-status-slot')).includes('3 rows')";
+      await expect('only the focused sheet contributes status', sheet);
+      await click("id('docbar-zoom-in',id('split-pane-secondary'))");
+      await expect('PDF focus replaces sheet dimensions', pdf);
+      await hit('split-swap-btn');
+      await expect('status follows the focused document after swap',
+        `id('split-pane-primary').dataset.focused==='true' ? (${pdf}) : (${sheet})`);
+      await click("id('docbar-zoom-in',id('split-pane-primary'))");
+      await hit('split-exit-btn');
+      await expect('single pane still owns its status', pdf);
+    },
+  },
+  {
     name: 'tab-picker-paths', checks: ['UI-05:7', 'UI-05:8'],
     async run({ open, wait, hit, type, key, expect }, app) {
       const folders = Array.from({length: 31}, (_, i) =>

@@ -2119,6 +2119,7 @@ export function SpreadsheetCanvasView({
       {/* Unified Single-Row Spreadsheet Document Bar (Find + Name Box + Formula Preview + Freeze/Copy) */}
       <ViewerDocumentBar
         docId={docId}
+        className="ov-sheet-tools"
         leading={
           <>
             {nameBoxEditing ? (
@@ -2167,7 +2168,7 @@ export function SpreadsheetCanvasView({
               </button>
             )}
             {copyNotice && (
-              <span data-testid="office-copy-notice" className="shrink-0 text-[11px] text-[var(--ov-muted)]">
+              <span data-testid="office-copy-notice" className="min-w-0 truncate text-[11px] text-[var(--ov-muted)]">
                 {copyNotice === 'copied'
                   ? t('office_viewer.copied')
                   : copyNotice === 'truncated'
@@ -2238,7 +2239,7 @@ export function SpreadsheetCanvasView({
               return next;
             });
           }}
-          className="ov-input w-24 shrink-0 rounded px-1.5 py-0.5 text-[11px]"
+          className="ov-input w-28 rounded px-1.5 py-0.5 text-[11px]"
         />
         {hasActiveTransform && (
           <>

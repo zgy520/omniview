@@ -1163,6 +1163,10 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       expect(screen.getByTestId('office-cell-value')).toHaveTextContent(LONG_VALUE);
     });
     expect(await screen.findByTestId('office-cell-formula')).toHaveTextContent(LONG_KEY);
+    fireEvent.click(screen.getByTestId('office-cell-ref'));
+    expect(screen.getByTestId('office-name-box-input')).toBeInTheDocument();
+    assertNoLayoutViolations();
+    fireEvent.keyDown(screen.getByTestId('office-name-box-input'), { key: 'Escape' });
     fireEvent.keyDown(window, { key: 'ArrowRight' });
     await flushViewerState(officeTab.doc_id);
     expect(saveProgress.mock.lastCall?.[1]).toMatchObject({ kind: 'spreadsheet_cell', sheet: LONG_KEY, col: 1 });
