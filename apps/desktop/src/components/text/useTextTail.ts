@@ -40,6 +40,7 @@ export interface UseTextTailParams {
   setViewMode: React.Dispatch<React.SetStateAction<TextViewMode>>;
   setInfo: React.Dispatch<React.SetStateAction<TextDocumentInfo | null>>;
   setFilterSummary: React.Dispatch<React.SetStateAction<TextFilterSummary | null>>;
+  beginWindowRefresh: (paused: boolean) => boolean;
   setDrawerCacheEpoch: React.Dispatch<React.SetStateAction<number>>;
   actionsRef: React.RefObject<TextTailActions>;
   t: TFunction;
@@ -58,6 +59,7 @@ export function useTextTail({
   setViewMode,
   setInfo,
   setFilterSummary,
+  beginWindowRefresh,
   setDrawerCacheEpoch,
   actionsRef,
   t,
@@ -212,8 +214,8 @@ export function useTextTail({
       };
     });
     if (resp.kind === 'unchanged' && !pausedRange.current) return;
-    if ((resp.kind === 'appended' || resp.kind === 'unchanged') &&
-        (tailPaused || window.getSelection()?.toString().trim())) {
+    const paused = tailPaused || Boolean(window.getSelection()?.toString().trim());
+    if ((resp.kind === 'appended' || resp.kind === 'unchanged') && paused) {
       setTailPaused(true);
       const start = indexingComplete ? resp.total_lines - resp.added_lines : totalLines;
       const range = pausedRange.current ??= { start, cursor: start, end: start, busy: false };
@@ -225,10 +227,13 @@ export function useTextTail({
     }
     if (resp.kind === 'unchanged') return;
     const filteredTotal = resp.filtered_total_lines;
-    if (filteredTotal !== null) {
+    const refreshingWindow = resp.kind === 'appended' && newestFirst && beginWindowRefresh(paused);
+    if (filteredTotal !== null || refreshingWindow) {
       // Ask for a fresh summary even if the previous scan had finished. Poll
       // only reports a count, without the new facets, truncation or error state.
-      setFilterSummary((prev) => prev && { ...prev, matched_lines: filteredTotal, scanning: true });
+      setFilterSummary((prev) => prev && { ...prev,
+        matched_lines: refreshingWindow ? prev.matched_lines : filteredTotal ?? prev.matched_lines,
+        scanning: true });
     }
     const rowCount = isFilterActive ? filteredTotal ?? resp.total_lines : resp.total_lines;
     if (resp.kind === 'truncated' || resp.kind === 'rotated') {
@@ -241,7 +246,7 @@ export function useTextTail({
       return;
     }
 
-    if (tailPaused || window.getSelection()?.toString().trim()) return;
+    if (paused) return;
 
     // Let the viewport effect read after React commits the new size/epoch.
     actionsRef.current.scrollToTailEnd(rowCount);

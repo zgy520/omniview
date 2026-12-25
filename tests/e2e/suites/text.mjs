@@ -644,6 +644,68 @@ export const text = [
     },
   },
   {
+    name: 'log-paused-recent', checks: ['LOG-29+LOG-51:1'],
+    async run({open, hit, ctrl, key, type, read, wait, expect}, app) {
+      const path = join(app.dir, 'recent-tail.log');
+      const record = n => `2026-12-04T10:00:00Z ERROR row=${n}\n`;
+      await writeFile(path, Array.from({length: 150}, (_, i) => record(i).trimEnd() + 'x'.repeat(450)).join('\n') + '\n');
+      await open('recent-tail.log');
+      await wait(`visible(id('log-line-0'))`);
+      await ctrl('f'); await hit('search-mode-filter'); await hit('level-facet-error');
+      await wait(`text(id('filter-match-count')).includes('150 / 150')`);
+      await hit('log-window-custom-toggle');
+      await read(`(() => {const s=id('log-window-kind');s.value='matches';s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+      await hit('log-window-quantity'); await ctrl('a'); await type('100'); await hit('log-window-apply');
+      const first = `q('[data-testid^=log-line-]', id('text-virtual-scroller'))?.dataset.testid`;
+      await wait(`${first}==='log-line-149'`);
+      await hit('tail-toggle-btn'); await key('h',1); await wait(`visible(id('histogram-chart'))`);
+      await key('PageDown'); await wait(`visible(id('tail-paused-banner')) && ${first}!=='log-line-149'`);
+      const anchor = await read(first);
+      await appendFile(path, [150,151,152,153].map(record).join(''));
+      await wait(`text(id('filter-match-count')).includes('100 / 154') && !id('filter-scanning-badge')`, 'append settled', 10000);
+      await expect('paused source row survives new matches', `${first}==='${anchor}' && !id('filter-recovery-notice')`);
+      await appendFile(path, Array.from({length: 101}, (_,i) => record(154+i)).join(''));
+      await wait(`visible(id('filter-recovery-notice'))`, 'anchor expired', 10000);
+      // Short replacements remove the horizontal scrollbar. Wait through layout and native scroll events.
+      await sleep(450);
+      await expect('closest surviving row remains at the top', `${first}==='log-line-155' && visible(id('tail-paused-banner'))`);
+      await hit('tail-resume-btn');
+      await expect('resume follows newest source row', `${first}==='log-line-254' && !id('filter-recovery-notice')`);
+    },
+  },
+  {
+    name: 'log-fixed-prefix-scroll', checks: ['LOG-29+LOG-51:3'],
+    async run({open, hit, key, ctrl, expect, read, wait}, app) {
+      const line = '2026-11-11 20:02:02.452 ERROR service=payment note=' + 'x'.repeat(500);
+      await writeFile(join(app.dir, 'sticky.log'), (line + '\n').repeat(80));
+      await open('sticky.log');
+      await wait(`visible(id('log-line-0'))`);
+      await hit('log-tools-menu-btn');
+      await read(`(() => {const select=id('log-fixed-prefix-mode'); select.value='level';
+        select.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+      await key('Escape');
+      const coordinates = `(() => {
+        const s=id('text-virtual-scroller'), row=id('log-line-0');
+        const x = selector => q(selector,row)?.getBoundingClientRect().left;
+        return [x('[data-log-fixed-gutter]'),x('[data-log-fixed-prefix]')];
+      })()`;
+      for (const filtered of [false,true]) {
+        if (filtered) {
+          await ctrl('f'); await hit('level-facet-error');
+          await wait(`visible(id('context-toggle-0'))`);
+        }
+        await wait(`!!q('[data-log-fixed-prefix]',id('log-line-0'))`);
+        const start = await read(coordinates);
+        for (const dx of [6,900,0]) {
+          await read(`id('text-virtual-scroller').scrollLeft=${dx}`);
+          await expect(`fixed prefix stays at its initial position (${filtered}, ${dx})`,
+            `id('text-virtual-scroller').scrollLeft===${dx} && ${coordinates}.every((x,i)=>Math.abs(x-${JSON.stringify(start)}[i])<0.5) &&
+            q('[data-source-content]',id('log-line-0')).textContent===${JSON.stringify(line)}`);
+        }
+      }
+    },
+  },
+  {
     name: 'log-field-filter', checks: ['LOG-20:3'],
     async run({ open, ctrl, hit, expect, right }, app) {
       const rows = [

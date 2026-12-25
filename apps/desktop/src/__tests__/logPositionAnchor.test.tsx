@@ -538,6 +538,51 @@ describe('LOG-11 position anchor round trips', () => {
     expect(screen.getByTestId('filter-match-count')).toHaveTextContent('101 / 1,001');
   }, 40_000);
 
+  it('LOG-51 keeps the paused source row during a reverse refresh, then reports eviction', async () => {
+    const { appendTo } = await renderAnchorLog();
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    fireEvent.click(await screen.findByTestId('level-facet-error'));
+    await screen.findByTestId('log-line-0');
+    fireEvent.click(screen.getByTestId('log-window-custom-toggle'));
+    fireEvent.change(screen.getByTestId('log-window-kind'), { target: { value: 'matches' } });
+    fireEvent.change(screen.getByTestId('log-window-quantity'), { target: { value: '80' } });
+    fireEvent.click(screen.getByTestId('log-window-apply'));
+    await screen.findByTestId('log-line-990');
+    fireEvent.click(screen.getByTestId('tail-toggle-btn'));
+    await scrollDown(5);
+    const first = () => screen.getByTestId('text-viewport-layer').querySelector('[data-testid^="log-line-"]')?.getAttribute('data-testid');
+    await waitFor(() => expect(first()).toBe('log-line-940'));
+    const append = (from: number, total: number) => {
+      vi.mocked(engineClient.textPollTail).mockImplementationOnce(async () => {
+        appendTo(total);
+        return { kind: 'appended', total_lines: total, added_lines: total - from,
+          file_size: total * 64, filtered_total_lines: 0, indexing_complete: true };
+      }).mockResolvedValue({ kind: 'unchanged', total_lines: total, added_lines: 0,
+        file_size: total * 64, filtered_total_lines: null, indexing_complete: true });
+    };
+    const status = vi.mocked(engineClient.textFilterStatus);
+    const read = status.getMockImplementation()!;
+    let pending = true;
+    status.mockImplementation(async (...args) => {
+      const result = await read(...args);
+      return pending ? { ...result, matched_lines: 0, scanning: true } : result;
+    });
+    append(1000, 1040);
+    await waitFor(() => expect(status).toHaveBeenCalled(), { timeout: 5000 });
+    expect(first()).toBe('log-line-940');
+    pending = false;
+    await waitFor(() => expect(screen.queryByTestId('filter-scanning-badge')).toBeNull());
+    expect(first()).toBe('log-line-940');
+    await scrollDown(1);
+    await waitFor(() => expect(first()).toBe('log-line-930'));
+    append(1040, 2000);
+    await waitFor(() => expect(first()).toBe('log-line-1200'), { timeout: 5000 });
+    expect(screen.getByTestId('filter-recovery-notice')).toHaveTextContent(/outside/i);
+    fireEvent.click(screen.getByTestId('tail-resume-btn'));
+    await waitFor(() => expect(first()).toBe('log-line-1990'));
+    expect(screen.queryByTestId('filter-recovery-notice')).toBeNull();
+  }, 20_000);
+
   it('commits the live filter once even when an append overtakes its first response', async () => {
     const { filterApplySpy, appendTo } = await renderAnchorLog();
     fireEvent.click(screen.getByTestId('tail-toggle-btn'));

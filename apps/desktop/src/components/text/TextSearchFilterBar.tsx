@@ -160,7 +160,8 @@ export function TextSearchFilterBar({
     : totalLines;
   const filterRatio = compactCounts && !sourcePartial && !indexingIncomplete && !resultsStale && !filterUpdating &&
     !filterSummary?.scanning && !filterSummary?.truncated && !filterSummary?.partial
-    ? numbers.ratio(matchedLines, totalLines) : null;
+    ? numbers.ratio(matchedLines, totalLines, threshold => t('text_viewer.filter_ratio_below', { threshold }))
+    : null;
   const matchCountLabel = (compact: boolean) => {
     const label = t('text_viewer.filter_matches', {
       matched: (compact ? numbers.count : numbers.exact)(matchedLines),

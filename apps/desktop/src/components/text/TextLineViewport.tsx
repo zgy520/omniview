@@ -746,6 +746,8 @@ const TextLineRow = memo(
       backgroundColor: 'var(--ov-bg)',
       ...(fixedTint ? { backgroundImage: `linear-gradient(${fixedTint}, ${fixedTint})` } : {}),
     };
+    // Keep the level border and source padding inside their sticky boxes.
+    // Otherwise the first horizontal pixels scroll those spacers away.
     const gutterStyle = fixedGutter ? {
       ...fixedBackground,
       position: 'sticky' as const,
@@ -830,11 +832,11 @@ const TextLineRow = memo(
               line,
             });
           }}
-          className={`group flex items-stretch ${gutterAccent} ${rowBg} ${focusRing}`}
+          className={`group flex items-stretch ${fixedGutter ? '' : gutterAccent} ${rowBg} ${focusRing}`}
         >
           {isFilterActive ? (
             <div data-log-fixed-gutter={fixedGutter ? true : undefined} style={gutterStyle}
-              className="flex w-24 shrink-0 select-none items-center justify-end gap-1 border-e border-[var(--ov-border-subtle)] pe-1.5">
+              className={`flex w-24 shrink-0 select-none items-center justify-end gap-1 border-e border-e-[var(--ov-border-subtle)] pe-1.5 ${fixedGutter ? gutterAccent : ''}`}>
               <button
                 type="button"
                 data-testid={`bookmark-toggle-${line.line_number}`}
@@ -897,7 +899,7 @@ const TextLineRow = memo(
             </div>
           ) : (
             <div data-log-fixed-gutter={fixedGutter ? true : undefined} style={gutterStyle}
-              className="flex w-20 shrink-0 select-none items-center justify-end gap-0.5 border-e border-[var(--ov-border-subtle)] bg-transparent pe-2">
+              className={`flex w-20 shrink-0 select-none items-center justify-end gap-0.5 border-e border-e-[var(--ov-border-subtle)] bg-transparent pe-2 ${fixedGutter ? gutterAccent : ''}`}>
               <button
                 type="button"
                 disabled={!onToggleBookmark}
@@ -936,7 +938,7 @@ const TextLineRow = memo(
             </div>
           )}
           <span
-            className={`pe-4 ps-3 ${textTone} ${
+            className={`pe-4 ${parts ? '' : 'ps-3'} ${textTone} ${
               wrap ? 'min-w-0 flex-1 whitespace-pre-wrap break-all' : fixedGutter ? 'grow min-w-0 whitespace-pre' : 'whitespace-pre'
             }`}
           >
@@ -957,7 +959,7 @@ const TextLineRow = memo(
             >
               {parts ? (
                 <>
-                  <span data-log-fixed-prefix={true} className="inline-block border-e border-[var(--ov-border)]"
+                  <span data-log-fixed-prefix={true} className="inline-block ps-3 border-e border-[var(--ov-border)]"
                     style={bodyPrefixStyle}>
                     {renderSegments(parts.prefix)}
                   </span>
@@ -1128,11 +1130,11 @@ const TextLineRow = memo(
                         className={`ov-num inline-block ${fixedGutter ? 'w-24' : 'w-20'} shrink-0 select-none border-e border-[var(--ov-border-subtle)] pe-2 text-end text-[11px] text-[var(--ov-muted)]`}>
                         {ctxLine.line_number + 1}
                       </span>
-                      <span className={`pe-4 ps-3 ${wrap ? 'min-w-0 flex-1 whitespace-pre-wrap break-all'
+                      <span className={`pe-4 ${contextEnd > 0 ? '' : 'ps-3'} ${wrap ? 'min-w-0 flex-1 whitespace-pre-wrap break-all'
                         : fixedGutter ? 'grow min-w-0 whitespace-pre' : 'whitespace-pre'}`}>
                         <span data-log-copy-content={true}>
                           {contextEnd > 0 ? <>
-                            <span data-log-fixed-prefix={true} className="inline-block border-e border-[var(--ov-border)]" style={bodyPrefixStyle}>{ctxLine.text.slice(0, contextEnd)}</span>
+                            <span data-log-fixed-prefix={true} className="inline-block ps-3 border-e border-[var(--ov-border)]" style={bodyPrefixStyle}>{ctxLine.text.slice(0, contextEnd)}</span>
                             {ctxLine.text.slice(contextEnd)}
                           </> : ctxLine.text}
                         </span>

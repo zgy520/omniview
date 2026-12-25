@@ -483,6 +483,7 @@ export function TextViewer({
     ? searchFilter.filterStartIndex
     : startLine;
   const contextOpen = searchFilter.isFilterActive && Object.keys(searchFilter.expandedContexts).length > 0;
+  const reverseWindow = searchFilter.isFilterActive && Boolean(searchFilter.logWindow);
   const scrollMetrics = computeVirtualScrollMetrics({
     activeRowCount,
     viewportHeight,
@@ -490,7 +491,7 @@ export function TextViewer({
     wrap,
     overscanRows: OVERSCAN_ROWS,
     maxVirtualPx: MAX_VIRTUAL_PX,
-    lastRowAtTop: contextOpen,
+    lastRowAtTop: contextOpen || reverseWindow,
   });
   const visibleRows = scrollMetrics.fittingRows;
   const fetchRows = scrollMetrics.fetchRows;
@@ -561,6 +562,7 @@ export function TextViewer({
     setViewMode,
     setInfo,
     setFilterSummary: searchFilter.setFilterSummary,
+    beginWindowRefresh: searchFilter.beginWindowRefresh,
     setDrawerCacheEpoch: searchFilter.setDrawerCacheEpoch,
     actionsRef: tailActionsRef,
     t,
@@ -569,6 +571,7 @@ export function TextViewer({
   const [bookmarkReturnVisible, setBookmarkReturnVisible] = useState<boolean>(false);
 
   function toggleTail() {
+    searchFilter.cancelWindowAnchor();
     if (!tail.tailEnabled && searchFilter.trace && !searchFilter.logWindow) {
       roundTripRef.current = null;
       setBookmarkReturnVisible(false);
@@ -2400,6 +2403,14 @@ export function TextViewer({
     if (!initializedRef.current || !info || needsScrollSyncRef.current) return;
     const el = scrollRef.current;
     if (!el) return;
+    // When the last visible row is short, the horizontal bar can disappear.
+    // Chromium clamps scrollTop before ResizeObserver reports the new height.
+    // Never turn that clamp into a user drag against the old denominator.
+    if (reverseWindow && el.clientHeight > 0 && el.clientHeight !== viewportHeight) {
+      scrollCoalescerRef.current?.cancel();
+      setViewportHeight(el.clientHeight);
+      return;
+    }
     // Native scroll events also fire when only scrollLeft changes. At the
     // virtual-height cap, round-tripping an unchanged Y through pixels
     // can lose the exact source row selected by a search or jump.
@@ -2764,14 +2775,14 @@ export function TextViewer({
     if (!el) return;
     needsScrollSyncRef.current = false;
     applyProgramScrollTop(el, currentTopPx);
-  }, [info, viewMode, currentTopPx, recordView, csv.page, applyProgramScrollTop]);
+  }, [info, viewMode, currentTopPx, activeStartRow, activeRowCount, recordView, csv.page, applyProgramScrollTop]);
 
   // LOG-10: wrap/font/viewport-height changes (incl. histogram open/close
   // squeezing the viewport) change the scroll metrics denominator. Rewrite
   // scrollTop from the current start line under the new metrics, or the
   // next scroll event would compute its ratio against a stale offset and
   // jump to the wrong line.
-  const scrollMetricsKey = `${wrap}|${lineHeight}|${viewportHeight}|${timeline.histogramOpen}|${contextOpen}`;
+  const scrollMetricsKey = `${wrap}|${lineHeight}|${viewportHeight}|${timeline.histogramOpen}|${contextOpen}|${reverseWindow}`;
   const prevScrollMetricsKeyRef = useRef<string | null>(null);
   useLayoutEffect(() => {
     const prev = prevScrollMetricsKeyRef.current;
@@ -3271,7 +3282,7 @@ export function TextViewer({
         }
         searchScanning={isMarkdownReaderFind ? false : searchFilter.searchScanning}
         resultsStale={!isMarkdownReaderFind && searchFilter.resultsStale}
-        filterUpdating={searchFilter.filterUpdating}
+        filterUpdating={searchFilter.filterUpdating || searchFilter.windowRefreshing}
         searchPartial={Boolean(incompleteGzip || (!isMarkdownReaderFind && searchFilter.searchOutcome?.partial))}
         searchTruncated={!isMarkdownReaderFind && Boolean(searchFilter.searchOutcome?.truncated)}
         resultsDrawerOpen={searchFilter.resultsDrawerOpen}
@@ -3668,7 +3679,7 @@ export function TextViewer({
                   <button
                     type="button"
                     data-testid="tail-resume-btn"
-                    onClick={tail.handleResumeTail}
+                    onClick={() => { searchFilter.cancelWindowAnchor(); tail.handleResumeTail(); }}
                     className="rounded-full bg-[var(--ov-fg)] px-2 py-0.5 text-[11px] font-medium text-[var(--ov-bg)] hover:opacity-85"
                   >
                     {t('text_viewer.tail_resume')}

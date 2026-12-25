@@ -303,6 +303,10 @@ describe('layout guard: viewers keep over-long real-world content inside the win
 
   it('keeps newest-first controls and long log rows within the viewport', async () => {
     const text = '2026-12-04T10:00:00Z ERROR ' + LONG_ID;
+    vi.spyOn(Element.prototype, 'clientWidth', 'get').mockImplementation(function (this: Element) {
+      return this.getAttribute('data-testid') === 'text-virtual-scroller' ? 960 : 0;
+    });
+    presetTextView(505, { logFixedPrefix: { mode: 'level', field: 'service' } });
     mockTextDocument([text]);
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
     const apply = vi.spyOn(engineClient, 'textFilterApply').mockResolvedValue({
@@ -315,13 +319,22 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       lines: [{ line_number: 0, byte_offset: 0, text, truncated: false, total_line_bytes: text.length }],
     });
     await renderWithI18n(<TextViewer tab={textTab(505, 'server.log', 'log')} />);
-    await screen.findByTestId('log-line-0');
+    const row = await screen.findByTestId('log-line-0');
+    await waitFor(() => expect(row.querySelector('[data-log-fixed-prefix]')).toHaveTextContent('ERROR'));
+    expect(row.querySelector('[data-source-content]')?.textContent).toBe(text);
     fireEvent.click(screen.getByTestId('log-tools-menu-btn'));
     const select = await screen.findByTestId('log-window');
     assertNoLayoutViolations();
     fireEvent.change(select, { target: { value: '4' } });
     await waitFor(() => expect(apply.mock.lastCall?.[1]).toMatchObject({ newest_first: true, recent_lines: 10000 }));
     expect(await screen.findByTestId('log-window-active')).toBeInTheDocument();
+    vi.spyOn(engineClient, 'textReadContextLines').mockResolvedValue([
+      { line_number: 0, byte_offset: 0, text, truncated: false, total_line_bytes: text.length },
+    ]);
+    fireEvent.click(await screen.findByTestId('context-toggle-0'));
+    const context = await screen.findByTestId('context-rows-0');
+    expect(context.querySelector('[data-log-fixed-prefix]')).toHaveTextContent('ERROR');
+    expect(context.querySelector('[data-log-copy-content]')?.textContent).toBe(text);
     assertNoLayoutViolations();
     fireEvent.click(screen.getByTestId('log-tools-menu-btn'));
     fireEvent.click(await screen.findByTestId('log-last_error'));

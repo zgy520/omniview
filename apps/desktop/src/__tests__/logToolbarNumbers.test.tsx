@@ -167,11 +167,40 @@ describe('LOG-37: localized counts are labels, not coordinates', () => {
       expect(numbers.count(count)).toBe(new Intl.NumberFormat(locale,
         count < 10_000 ? {} : { notation: 'compact', maximumFractionDigits: 2 }).format(count));
     }
-    expect(numbers.ratio(MATCHED, TOTAL)).toBe(new Intl.NumberFormat(locale, {
+    const below = (limit: string) => `<${limit}`;
+    expect(numbers.ratio(MATCHED, TOTAL, below)).toBe(new Intl.NumberFormat(locale, {
       style: 'percent', maximumFractionDigits: 2,
     }).format(MATCHED / TOTAL));
-    expect(numbers.ratio(0, 0)).toBeNull();
-    expect(numbers.ratio(TOTAL + 1, TOTAL)).toBeNull();
+    const percent = new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 2 });
+    expect(numbers.ratio(0, 0, below)).toBeNull();
+    expect(numbers.ratio(TOTAL + 1, TOTAL, below)).toBeNull();
+    expect(numbers.ratio(0, TOTAL, below)).toBe(percent.format(0));
+    expect(numbers.ratio(38, TOTAL, below)).toBe(below(percent.format(0.0001)));
+    expect(numbers.ratio(1, 10001, below)).toBe(below(percent.format(0.0001)));
+    expect(numbers.ratio(1, 10000, below)).toBe(percent.format(0.0001));
+  });
+
+  it('LOG-52 distinguishes sparse results from zero in both the compact label and its exact description', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'zh-CN');
+    mockDocs();
+    const apply = mockFilter({ matched_lines: 38, attached_stack_lines: 0 });
+    render(<I18nextProvider i18n={i18n}><TextViewer tab={logTab} /></I18nextProvider>);
+    await screen.findByTestId('log-line-0');
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    fireEvent.click(await screen.findByTestId('level-facet-info'));
+    await screen.findByTestId(`log-line-${SOURCE}`);
+    const matches = screen.getByTestId('filter-match-count');
+    const calls = apply.mock.calls.length;
+    for (const { code } of defaultManifest.locales) {
+      await act(() => i18n.changeLanguage(code));
+      const threshold = new Intl.NumberFormat(code, { style: 'percent', maximumFractionDigits: 2 }).format(0.0001);
+      const label = i18n.t('text_viewer.filter_ratio_below', { threshold });
+      expect(label).toContain(threshold);
+      expect(matches.textContent).toContain(label);
+      expect(matches.getAttribute('title')).toContain(label);
+      expect(matches.getAttribute('aria-label')).toContain(label);
+    }
+    expect(apply).toHaveBeenCalledTimes(calls);
   });
 
   it('shows original row and exact count, switches locale immediately without re-applying the filter', async () => {

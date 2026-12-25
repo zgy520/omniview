@@ -394,8 +394,18 @@ export const LogHistogramPanel = memo(function LogHistogramPanel({
               {t('text_viewer.histogram_scan_started', { time: scanClock.format(scanStartedAt) })}
             </span>
           )}
-          {(loading || error) && <span data-testid="histogram-previous-hint">{t(canJumpSnapshot ? 'text_viewer.histogram_snapshot_prefix' : 'text_viewer.histogram_previous_snapshot')}</span>}
-          <span className="min-w-0 basis-full break-words">{t('text_viewer.histogram_count_explainer')} {t(histogram.filtered ? 'text_viewer.histogram_timestamped_counts' : 'text_viewer.histogram_inherited_counts')} { !dated && t('text_viewer.histogram_clock_counts')} {t('text_viewer.histogram_focus_hint')}</span>
+          {/* Swap the explanation for the refresh hint without moving the paused log. */}
+          <div className="grid min-w-0 basis-full grid-cols-[minmax(0,1fr)] break-words">
+            {(recentPopulation || loading || error) && (
+              <span data-testid={loading || error ? 'histogram-previous-hint' : undefined}
+                className={`col-start-1 row-start-1 ${loading || error ? '' : 'invisible'}`}>
+                {t(canJumpSnapshot ? 'text_viewer.histogram_snapshot_prefix' : 'text_viewer.histogram_previous_snapshot')}
+              </span>
+            )}
+            <span className={`col-start-1 row-start-1 ${loading || error ? 'invisible' : ''}`}>
+              {t('text_viewer.histogram_count_explainer')} {t(histogram.filtered ? 'text_viewer.histogram_timestamped_counts' : 'text_viewer.histogram_inherited_counts')} {!dated && t('text_viewer.histogram_clock_counts')} {t('text_viewer.histogram_focus_hint')}
+            </span>
+          </div>
         </div>
       )}
 

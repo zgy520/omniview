@@ -300,6 +300,12 @@ export function useTextSearchFilter({
   const filterReadyRef = useRef(true);
   const runSearchOrFilterRef = useRef<(opts: RunSearchOrFilterOptions) => Promise<void>>(async () => {});
   const [filterUpdating, setFilterUpdating] = useState(false);
+  // A recent window can be temporarily empty while the engine rebuilds it.
+  // Keep the last committed viewport until we can replace rows and index together.
+  const windowRefresh = useRef<{
+    request: number; index: number; anchor: number | null;
+  } | null>(null);
+  const [evictedRequest, setEvictedRequest] = useState<number | null>(null);
   // LOG-15: snapshot of the conditions that produced the visible results.
   // While the inputs differ (debounce window), counts/highlights are stale
   // and must be labelled as the previous round, not the current query.
@@ -323,6 +329,22 @@ export function useTextSearchFilter({
 
   const isFilterActive = searchMode === 'filter' && Boolean(filterSummary?.active);
   const isFilterScanning = isFilterActive && Boolean(filterSummary?.scanning);
+
+  function beginWindowRefresh(paused: boolean) {
+    if (!filterReadyRef.current || !windowRef.current || !isFilterActive || !filteredLines.length) return false;
+    windowRefresh.current = {
+      request: activeFilterIdRef.current,
+      index: paused ? filterStartIndex : 0,
+      anchor: paused && filteredViewportStart === filterStartIndex ? filteredLines[0].line_number : null,
+    };
+    viewportSeqRef.current++;
+    return true;
+  }
+
+  const cancelWindowAnchor = useCallback(() => {
+    windowRefresh.current = null;
+    setEvictedRequest(null);
+  }, []);
 
   const latestFilteredStateRef = useRef({
     filteredLinesLen: 0,
@@ -407,10 +429,11 @@ export function useTextSearchFilter({
     // Same-size replacements also change the physical epoch. Never retain
     // rendered rows or a pending filter apply from an older source.
     if (previous.slice(0, previous.lastIndexOf('|')) !== contentRevisionRef.current) {
+      cancelWindowAnchor();
       setFilteredLines([]);
       setFilteredViewportStart(-1);
     }
-  }, [docId, drawerCacheEpoch, fileSize, invalidateContexts, pendingRevealRef]);
+  }, [docId, drawerCacheEpoch, fileSize, invalidateContexts, pendingRevealRef, cancelWindowAnchor]);
   const findContentStale = findContentRef.current !== null && findContentRef.current !== contentEpochRef.current;
   const matchedLinesRef = useRef<number>(0);
   matchedLinesRef.current = filterSummary?.matched_lines ?? 0;
@@ -418,6 +441,12 @@ export function useTextSearchFilter({
   const loadFilteredViewport = useCallback(
     (idx: number, col: number) => {
       if (!filterReadyRef.current) return Promise.resolve();
+      const refresh = windowRefresh.current;
+      if (refresh && refresh.request === activeFilterIdRef.current) {
+        if (refresh.index === idx) return Promise.resolve();
+        // A new navigation supersedes a pending re-anchor.
+        cancelWindowAnchor();
+      }
       const targetDocId = docId;
       const rowsToFetch = fetchRowsRef.current;
       const filterRequest = activeFilterIdRef.current;
@@ -501,7 +530,7 @@ export function useTextSearchFilter({
         );
       });
     },
-    [docId, fetchRowsRef, maxCols, setInfo, viewportCoalescer, viewportSeqRef],
+    [docId, fetchRowsRef, maxCols, setInfo, viewportCoalescer, viewportSeqRef, cancelWindowAnchor],
   );
 
 
@@ -528,6 +557,7 @@ export function useTextSearchFilter({
       matchedLines: number,
       anchorLine: number,
       order: 'ascending' | 'descending',
+      stillValid?: () => boolean,
     ): Promise<number | null> => {
       if (matchedLines <= 0) return 0;
       if (anchorLine <= 0 && order === 'ascending') return 0;
@@ -543,7 +573,7 @@ export function useTextSearchFilter({
             return null;
           }
         },
-        () => request === activeFilterIdRef.current,
+        () => request === activeFilterIdRef.current && (stillValid?.() ?? true),
       );
     },
     [docId, maxCols],
@@ -665,6 +695,53 @@ export function useTextSearchFilter({
     };
   }, []);
 
+  // LOG-51: on a pure append the reverse result index moves, but a paused
+  // reader's source row must not. Probe near the old index before binary search.
+  const refreshRecentWindow = useCallback(async (
+    refresh: NonNullable<typeof windowRefresh.current>,
+    next: TextFilterSummary,
+    current: () => boolean,
+  ) => {
+    const { request, anchor } = refresh;
+    if (next.scanning && (anchor !== null || next.matched_lines <= refresh.index)) return;
+    const valid = () => current() && refresh === windowRefresh.current &&
+      latestFilteredStateRef.current.filterStartIndex === refresh.index;
+    let index = Math.min(refresh.index, Math.max(0, next.matched_lines - 1));
+    const count = fetchRowsRef.current;
+    let rows: TextLineSlice[] = [];
+    if (next.matched_lines) {
+      const page = await engineClient.textReadFilteredViewport(docId, index, count + 16, 0, maxCols);
+      if (!valid() || page.total_matched !== next.matched_lines || !page.lines.length ||
+          (anchor !== null && page.scanning)) return;
+      const offset = anchor === null ? 0 : page.lines.findIndex(row => row.line_number === anchor);
+      if (offset >= 0 && (anchor === null || page.lines.length - offset >= count ||
+          index + page.lines.length === next.matched_lines)) {
+        index += offset;
+        rows = page.lines.slice(offset, offset + count);
+      } else if (anchor !== null) {
+        const found = await resolveFilterAnchorIndex(request, next.matched_lines, anchor, 'descending', valid);
+        if (!valid() || found === null) return;
+        index = found;
+        const target = await engineClient.textReadFilteredViewport(docId, index, count, 0, maxCols);
+        if (!valid() || target.scanning || target.total_matched !== next.matched_lines || !target.lines.length) return;
+        rows = target.lines;
+      }
+    }
+    if (!valid()) return;
+    if (anchor !== null && rows[0]?.line_number !== anchor && !next.partial && !next.truncated) {
+      setEvictedRequest(request);
+    }
+    windowRefresh.current = null;
+    if (index !== refresh.index) appliedViewportStartRef.current = index;
+    if (index !== refresh.index || matchedLinesRef.current !== next.matched_lines) {
+      needsScrollSyncRef.current = true;
+    }
+    setFilterStartIndex(index);
+    setFilteredViewportStart(index);
+    setFilteredLines(rows);
+    setFilterSummary(next);
+  }, [docId, fetchRowsRef, maxCols, needsScrollSyncRef, resolveFilterAnchorIndex]);
+
   // Poll progressive background filter scan and pull first screen if Stage 1 had sparse matches
   useEffect(() => {
     if (!isFilterScanning || filterUpdating) return;
@@ -678,8 +755,11 @@ export function useTextSearchFilter({
       void engineClient
         .textFilterStatus(docId)
         .then((next) => {
-          if (cancelled || !filterReadyRef.current || request !== activeFilterIdRef.current ||
-              content !== contentEpochRef.current || !next.active) return;
+          const current = () => !cancelled && filterReadyRef.current && request === activeFilterIdRef.current &&
+            content === contentEpochRef.current;
+          if (!current() || !next.active) return;
+          const refresh = windowRefresh.current;
+          if (refresh?.request === request) return refreshRecentWindow(refresh, next, current);
           matchedLinesRef.current = next.matched_lines;
           setFilterSummary(next);
           // LOG-11: the anchor could not be resolved inside the partial
@@ -723,7 +803,8 @@ export function useTextSearchFilter({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [isFilterScanning, filterUpdating, docId, loadFilteredViewport, needsScrollSyncRef, overscanRows, resolveFilterAnchorIndex, visibleRowsRef]);
+  }, [isFilterScanning, filterUpdating, docId, loadFilteredViewport, needsScrollSyncRef, overscanRows,
+    resolveFilterAnchorIndex, visibleRowsRef, refreshRecentWindow]);
 
   const cancelPendingSearchTimers = useCallback(() => {
     if (searchDebounceRef.current !== null) {
@@ -1098,6 +1179,7 @@ export function useTextSearchFilter({
       };
       activeFilterIdRef.current = nextFilterId;
       appliedViewportStartRef.current = null;
+      windowRefresh.current = null;
       filterReadyRef.current = false;
       setFilterUpdating(true);
       pendingFilterAnchorRef.current = null;
@@ -2936,9 +3018,10 @@ export function useTextSearchFilter({
     includeChips, excludeChips, selectedLevels, includeStackTraces, trace, windowRef.current,
     filterSummary?.matched_lines, filterSummary?.scanned_lines, filterSummary?.scanning, filterUpdating, docId, drawerCacheEpoch, fileSize,
   ]);
+  const windowRefreshing = isFilterActive && windowRefresh.current?.request === activeFilterIdRef.current;
   const resultsStale = Boolean(
     (searchMode === 'find' && findContentStale) ||
-    (searchMode === 'filter' && (!filterReadyRef.current || filterUpdating)) ||
+    (searchMode === 'filter' && (!filterReadyRef.current || filterUpdating || windowRefreshing)) ||
     committedSearch &&
       (committedSearch.mode !== searchMode ||
         committedSearch.query !== searchQuery ||
@@ -2953,6 +3036,9 @@ export function useTextSearchFilter({
 
   return {
     activeFilterIdRef,
+    beginWindowRefresh,
+    windowRefreshing,
+    cancelWindowAnchor,
     exportFilterSnapshot,
     committedSearch,
     resultsStale,
@@ -2976,7 +3062,7 @@ export function useTextSearchFilter({
     setSelectedLevels,
     includeStackTraces,
     searchError,
-    searchNotice,
+    searchNotice: evictedRequest === activeFilterIdRef.current ? t('text_viewer.tail_anchor_evicted') : searchNotice,
     setSearchError,
     reportReaderSearchInvalid,
     searchHits,
