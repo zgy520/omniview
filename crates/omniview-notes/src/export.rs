@@ -608,3 +608,72 @@ pub fn export_markdown_dir(
         bytes_written,
     })
 }
+
+/// Verifies the structural, schema, and BLAKE3 integrity of an `.ovnote` archive buffer.
+pub fn verify_ovnote_bytes(bytes: &[u8]) -> Result<OvnoteManifest, AppError> {
+    use std::io::Read;
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
+        .map_err(|e| AppError::internal(format!("ovnote open zip: {e}")))?;
+
+    let mut manifest_raw = String::new();
+    archive
+        .by_name("manifest.json")
+        .map_err(|e| AppError::internal(format!("ovnote missing manifest: {e}")))?
+        .read_to_string(&mut manifest_raw)
+        .map_err(|e| AppError::internal(format!("ovnote read manifest: {e}")))?;
+
+    let manifest: OvnoteManifest = serde_json::from_str(&manifest_raw)
+        .map_err(|e| AppError::internal(format!("ovnote parse manifest: {e}")))?;
+    if manifest.format != OVNOTE_FORMAT {
+        return Err(AppError::internal("ovnote_invalid_format"));
+    }
+    if manifest.format_version != OVNOTE_FORMAT_VERSION {
+        return Err(AppError::internal("ovnote_unsupported_version"));
+    }
+
+    for page in &manifest.pages {
+        let mut page_raw = String::new();
+        archive
+            .by_name(&page.path)
+            .map_err(|e| AppError::internal(format!("ovnote missing page {}: {e}", page.path)))?
+            .read_to_string(&mut page_raw)
+            .map_err(|e| AppError::internal(format!("ovnote read page {}: {e}", page.path)))?;
+        let snap: NotePageSnapshot = serde_json::from_str(&page_raw)
+            .map_err(|e| AppError::internal(format!("ovnote parse page {}: {e}", page.path)))?;
+        if snap.page.id != page.id {
+            return Err(AppError::internal("ovnote_page_id_mismatch"));
+        }
+    }
+
+    for att in &manifest.attachments {
+        match att.storage_mode {
+            NotesAttachmentMode::Managed => {
+                let archive_path = att
+                    .archive_path
+                    .as_deref()
+                    .ok_or_else(|| AppError::internal("ovnote_managed_missing_path"))?;
+                let mut data = Vec::new();
+                archive
+                    .by_name(archive_path)
+                    .map_err(|e| {
+                        AppError::internal(format!("ovnote missing asset {archive_path}: {e}"))
+                    })?
+                    .read_to_end(&mut data)
+                    .map_err(|e| {
+                        AppError::internal(format!("ovnote read asset {archive_path}: {e}"))
+                    })?;
+                let actual_hash = blake3::hash(&data).to_hex().to_string();
+                if actual_hash != att.blake3_hash {
+                    return Err(AppError::internal("ovnote_asset_hash_mismatch"));
+                }
+            }
+            NotesAttachmentMode::Linked => {
+                if att.archive_path.is_some() {
+                    return Err(AppError::internal("ovnote_linked_must_not_be_embedded"));
+                }
+            }
+        }
+    }
+
+    Ok(manifest)
+}

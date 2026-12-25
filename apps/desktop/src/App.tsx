@@ -463,6 +463,12 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   >({});
   const editingSessionsRef = useRef(editingSessions);
   editingSessionsRef.current = editingSessions;
+  const [editorJumpRequests, setEditorJumpRequests] = useState<
+    Record<number, { line: number; seq: number }>
+  >({});
+  const openUriRef = useRef<(uri: string, fragment?: string | null) => Promise<boolean>>(
+    async () => false,
+  );
   const nextDraftDocIdRef = useRef(-100_000);
   const [dirtyPrompt, setDirtyPrompt] = useState<{
     entries: DirtyViewSummary[];
@@ -610,16 +616,25 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   const handleExitEditMode = useCallback(async (docId: number, saved: boolean) => {
     const session = editingSessionsRef.current[docId];
     if (!session) return;
-    const viewId = useAppStore.getState().viewBindings[docId]?.viewId;
+    const state = useAppStore.getState();
+    const viewId = state.viewBindings[docId]?.viewId;
     if (viewId && hasDirtyViews([viewId])) {
       if (!(await confirmCloseViews([viewId], 'tab'))) return;
     }
+    const existingTab = state.tabs.find((tb) => tb.doc_id === docId);
     await editorClient.closeDraft(session.draft_id).catch(() => {});
     setEditingSessions((prev) => {
       const next = { ...prev };
       delete next[docId];
       return next;
     });
+    if (docId < 0) {
+      useAppStore.getState().closeTab(docId);
+      if (existingTab?.uri.startsWith('file:')) {
+        await openUriRef.current(existingTab.uri);
+      }
+      return;
+    }
     if (saved && docId > 0) {
       await reloadTabRef.current(docId);
     }
@@ -3812,9 +3827,10 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         initialEncoding={editSession.encoding}
         initialLineEnding={editSession.line_ending}
         initialLine={editSession.initial_line}
+        jumpLineRequest={editorJumpRequests[tabItem.doc_id] ?? null}
         initialDirty={editSession.initialDirty}
         onExitToReadOnly={
-          tabItem.doc_id > 0
+          tabItem.doc_id > 0 || tabItem.uri.startsWith('file:')
             ? (saved) => void handleExitEditMode(tabItem.doc_id, saved)
             : undefined
         }
@@ -3838,13 +3854,26 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     setActiveExplorerDirUri(focusedDirectoryTab?.uri ?? null);
   }, [focusedDirectoryTab?.uri]);
 
+  openUriRef.current = handleOpenUri;
+
   const handleOpenUriForEdit = useCallback(
     async (uri: string, line?: number) => {
       await handleOpenUri(uri);
-      const found = useAppStore.getState().tabs.find((tb) => tb.uri === uri);
-      if (found && isLightweightEditableExt(found.metadata.title)) {
-        await handleRequestEdit(found, { line });
+      const lower = uri.toLowerCase();
+      const found = useAppStore
+        .getState()
+        .tabs.find((tb) => tb.uri === uri || (uri.startsWith('file:') && tb.uri.toLowerCase() === lower));
+      if (!found || !isLightweightEditableExt(found.metadata.title)) return;
+      if (editingSessionsRef.current[found.doc_id]) {
+        if (typeof line === 'number' && line >= 1) {
+          setEditorJumpRequests((prev) => ({
+            ...prev,
+            [found.doc_id]: { line, seq: (prev[found.doc_id]?.seq ?? 0) + 1 },
+          }));
+        }
+        return;
       }
+      await handleRequestEdit(found, { line });
     },
     [handleOpenUri, handleRequestEdit],
   );

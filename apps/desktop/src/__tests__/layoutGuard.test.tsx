@@ -1983,6 +1983,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       'Kopieren',
       'Speichern unter...',
       'An den Bildschirm anheften',
+      'An Canvas senden',
       'Beenden',
     ]);
     expect((menu.parentElement as HTMLElement).style.width).toBe('265px');

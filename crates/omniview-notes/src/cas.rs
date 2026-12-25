@@ -168,12 +168,16 @@ pub fn ingest_managed(
     let mime = normalize_mime(mime_raw);
     let hash = blake3::hash(bytes).to_hex().to_string();
     let target_uri = cas_object_uri(ctx.app_data_uri, &hash, &mime)?;
+    let shard_dir = target_uri
+        .parent_directory()
+        .ok_or_else(|| AppError::invalid_uri(target_uri.as_str()))?;
 
     if let Some(mut existing) = ctx
         .storage
         .find_attachment_by_hash(&hash, NotesAttachmentMode::Managed)?
     {
         if !ctx.cas.exists(&target_uri)? {
+            ctx.cas.ensure_dir(&shard_dir)?;
             ctx.cas.write_atomic(&target_uri, bytes)?;
         }
         existing.ref_count = ctx
@@ -186,6 +190,7 @@ pub fn ingest_managed(
         });
     }
 
+    ctx.cas.ensure_dir(&shard_dir)?;
     ctx.cas.write_atomic(&target_uri, bytes)?;
     let att = CanvasAttachmentDto {
         id: Uuid::now_v7().to_string(),

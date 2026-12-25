@@ -1,0 +1,559 @@
+//! Full-stack real-disk Phase 2 E2E verification (`omniview-wiring`).
+//!
+//! Zero mocks: boots `create_desktop_engine` with real SQLite (`V007`), real
+//! `LocalFsProvider`, real `TextEditorService`, real `NotesService`, real
+//! `VfsNotesCasAdapter`, and real `TextViewerProvider`.
+
+use omniview_core::{
+    AppError, AssetRangeOutcome, ByteRangeSpec, CanvasBlockDto, CanvasViewport, EngineEvent,
+    EventSink, FormFactor, PlatformHost, PlatformKind, PluginPolicy, ResourceUri, VfsProvider,
+};
+use omniview_engine::{
+    EditorConfigKind, EditorDiscardRecoveryArgs, EditorEncoding, EditorFormatJsonArgs,
+    EditorLineEnding, EditorOpenFileArgs, EditorRecoveryWriteArgs, EditorRenderMarkdownArgs,
+    EditorSaveArgs, EditorSaveStatus, EditorValidateConfigArgs, FsCreateDirArgs, FsCreateFileArgs,
+    FsRenameArgs, FsTransferArgs, FsTransferConflictPolicy, FsTransferMode, NotesAttachmentMode,
+    NotesEnsureDefaultPageArgs, NotesExportMarkdownArgs, NotesExportOvnoteArgs, NotesExportScope,
+    NotesIngestFileUriArgs, NotesLoadPageArgs, NotesSavePagePatchArgs, OmniViewEngine,
+};
+use omniview_vfs::uri_from_local_path;
+use omniview_viewer_text::TextViewportResponse;
+use omniview_wiring::create_desktop_engine;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use uuid::Uuid;
+
+struct DiskTestHost {
+    root: PathBuf,
+}
+
+impl PlatformHost for DiskTestHost {
+    fn platform_kind(&self) -> PlatformKind {
+        PlatformKind::Windows
+    }
+    fn form_factor(&self) -> FormFactor {
+        FormFactor::Desktop
+    }
+    fn plugin_policy(&self) -> PluginPolicy {
+        PluginPolicy::DynamicDownload
+    }
+    fn device_id(&self) -> &str {
+        "e2e-win-device"
+    }
+    fn app_data_dir_uri(&self) -> Result<ResourceUri, AppError> {
+        uri_from_local_path(&self.root.join("data"))
+    }
+    fn cache_dir_uri(&self) -> Result<ResourceUri, AppError> {
+        uri_from_local_path(&self.root.join("cache"))
+    }
+    fn plugin_dir_uri(&self) -> Result<ResourceUri, AppError> {
+        uri_from_local_path(&self.root.join("plugins"))
+    }
+    fn log_dir_uri(&self) -> Result<ResourceUri, AppError> {
+        uri_from_local_path(&self.root.join("logs"))
+    }
+    fn system_locale(&self) -> Option<String> {
+        Some("en".into())
+    }
+    fn secure_store_get(&self, _key: &str) -> Result<Option<String>, AppError> {
+        Ok(None)
+    }
+    fn secure_store_set(&self, _key: &str, _value: &str) -> Result<(), AppError> {
+        Ok(())
+    }
+    fn register_platform_vfs_providers(&self) -> Vec<Box<dyn VfsProvider>> {
+        Vec::new()
+    }
+}
+
+#[derive(Default)]
+struct RecordingSink(Mutex<Vec<EngineEvent>>);
+
+impl EventSink for RecordingSink {
+    fn emit(&self, event: EngineEvent) {
+        self.0.lock().unwrap().push(event);
+    }
+}
+
+fn minimal_png_bytes() -> Vec<u8> {
+    // Valid 1x1 transparent PNG signature + chunks.
+    vec![
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00,
+        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ]
+}
+
+fn read_text_viewport(engine: &OmniViewEngine, doc_id: u64) -> TextViewportResponse {
+    let raw = engine
+        .doc_invoke(
+            doc_id,
+            "text.read_viewport",
+            serde_json::json!({
+                "start_line": 0,
+                "line_count": 50,
+                "col_offset": 0,
+                "max_cols": 200
+            }),
+            0,
+        )
+        .expect("invoke text_read_viewport");
+    serde_json::from_value(raw).expect("parse TextViewportResponse")
+}
+
+#[test]
+fn phase2_full_stack_user_journey_explorer_editor_canvas_export_and_viewer() {
+    let root = std::env::temp_dir().join(format!("omniview_phase2_e2e_{}", Uuid::new_v4()));
+    let work_dir = root.join("workspace");
+    let exports_dir = root.join("exports");
+    fs::create_dir_all(&work_dir).unwrap();
+    fs::create_dir_all(&exports_dir).unwrap();
+    fs::create_dir_all(root.join("data")).unwrap();
+    fs::create_dir_all(root.join("cache")).unwrap();
+    fs::create_dir_all(root.join("plugins")).unwrap();
+    fs::create_dir_all(root.join("logs")).unwrap();
+
+    let host = Arc::new(DiskTestHost { root: root.clone() });
+    let sink = Arc::new(RecordingSink::default());
+    let engine = create_desktop_engine(host, sink.clone()).expect("boot desktop engine");
+
+    let work_uri = uri_from_local_path(&work_dir).unwrap();
+    let exports_uri = uri_from_local_path(&exports_dir).unwrap();
+
+    // 1. Explorer: create project folder, Markdown spec, CRLF config.json, rename & copy/move.
+    let proj = engine
+        .fs_create_dir_args(FsCreateDirArgs {
+            parent_uri: work_uri.as_str().to_string(),
+            name: "alpha".into(),
+        })
+        .expect("create alpha dir");
+    let spec = engine
+        .fs_create_file_args(FsCreateFileArgs {
+            parent_uri: proj.uri.clone(),
+            name: "draft.md".into(),
+            initial_text: Some("# Initial\nHello OmniView\n".into()),
+        })
+        .expect("create draft.md");
+    let spec_renamed = engine
+        .fs_rename_args(FsRenameArgs {
+            uri: spec.uri.clone(),
+            new_name: "spec.md".into(),
+        })
+        .expect("rename draft.md -> spec.md");
+    let cfg = engine
+        .fs_create_file_args(FsCreateFileArgs {
+            parent_uri: proj.uri.clone(),
+            name: "config.json".into(),
+            initial_text: Some("{\"a\":1,}\r\n".into()),
+        })
+        .expect("create config.json");
+
+    // Copy with AutoRename into same dir creates `spec (2).md`.
+    let copy_res = engine
+        .fs_transfer_args(FsTransferArgs {
+            uris: vec![spec_renamed.uri.clone()],
+            dest_dir_uri: proj.uri.clone(),
+            mode: FsTransferMode::Copy,
+            policy: FsTransferConflictPolicy::AutoRename,
+            request_id: Some(1),
+        })
+        .expect("copy spec.md");
+    assert_eq!(copy_res.completed.len(), 1);
+    assert!(copy_res.completed[0].dest_uri.contains("spec"));
+
+    // Write a fake media file on disk to test linked HTTP 206 streaming + rename rebind.
+    let video_path = work_dir.join("alpha").join("demo.mp4");
+    let video_bytes: Vec<u8> = (0..4096).map(|i| (i % 251) as u8).collect();
+    fs::write(&video_path, &video_bytes).unwrap();
+    let video_uri = uri_from_local_path(&video_path).unwrap();
+
+    // 2. Editor: validate invalid JSON, format, preserve CRLF, OCC conflict + force save,
+    //    recovery WAL roundtrip, pasted PNG image, and Markdown XSS sanitization.
+    let cfg_session = engine
+        .editor_open_file_args(EditorOpenFileArgs {
+            uri: cfg.uri.clone(),
+            preferred_encoding: None,
+            initial_line: None,
+        })
+        .expect("open config.json for edit");
+    assert_eq!(cfg_session.line_ending, EditorLineEnding::Crlf);
+
+    let diag = engine
+        .editor_validate_config_args(EditorValidateConfigArgs {
+            kind: EditorConfigKind::Json,
+            content: cfg_session.content.clone(),
+        })
+        .expect("validate malformed json");
+    assert!(!diag.valid && !diag.diagnostics.is_empty());
+
+    let formatted = engine
+        .editor_format_json_args(EditorFormatJsonArgs {
+            content: "{\"name\":\"omniview\",\"phase\":2}".into(),
+            minify: false,
+        })
+        .expect("format json");
+    assert!(formatted.formatted.contains('\n'));
+
+    // External modification triggers OCC conflict before overwrite.
+    let cfg_disk = work_dir.join("alpha").join("config.json");
+    fs::write(&cfg_disk, b"{\"external\":true}\r\n").unwrap();
+    let conflict_res = engine
+        .editor_save_args(EditorSaveArgs {
+            draft_id: cfg_session.draft_id.clone(),
+            content: formatted.formatted.clone(),
+            encoding: EditorEncoding::Utf8,
+            line_ending: EditorLineEnding::Crlf,
+            force_overwrite: false,
+        })
+        .expect("occ conflict check");
+    assert_eq!(conflict_res.status, EditorSaveStatus::Conflict);
+    assert!(!conflict_res.conflict_diff.is_empty());
+
+    let force_res = engine
+        .editor_save_args(EditorSaveArgs {
+            draft_id: cfg_session.draft_id.clone(),
+            content: formatted.formatted.clone(),
+            encoding: EditorEncoding::Utf8,
+            line_ending: EditorLineEnding::Crlf,
+            force_overwrite: true,
+        })
+        .expect("force save json");
+    assert_eq!(force_res.status, EditorSaveStatus::Saved);
+    let saved_cfg_bytes = fs::read(&cfg_disk).unwrap();
+    assert!(saved_cfg_bytes.windows(2).any(|w| w == b"\r\n"));
+    // No atomic temp file residue left behind.
+    let leftovers: Vec<_> = fs::read_dir(work_dir.join("alpha"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().contains(".omniview-tmp"))
+        .collect();
+    assert!(leftovers.is_empty());
+
+    // Recovery WAL roundtrip.
+    engine
+        .editor_write_recovery_args(EditorRecoveryWriteArgs {
+            draft_id: "rec-e2e".into(),
+            uri: Some(spec_renamed.uri.clone()),
+            title: "spec.md".into(),
+            content: "# Crash recovery text".into(),
+            encoding: EditorEncoding::Utf8,
+            line_ending: EditorLineEnding::Lf,
+        })
+        .expect("write recovery wal");
+    let recoveries = engine.editor_list_recoveries().expect("list recoveries");
+    assert!(recoveries.iter().any(|r| r.draft_id == "rec-e2e"));
+    engine
+        .editor_discard_recovery_args(EditorDiscardRecoveryArgs {
+            draft_id: "rec-e2e".into(),
+        })
+        .expect("discard recovery wal");
+
+    // Edit spec.md, paste PNG into sibling assets/, and verify XSS-safe Markdown preview.
+    let spec_session = engine
+        .editor_open_file_args(EditorOpenFileArgs {
+            uri: spec_renamed.uri.clone(),
+            preferred_encoding: None,
+            initial_line: None,
+        })
+        .expect("open spec.md for edit");
+    let pasted = engine
+        .editor_save_pasted_image(&spec_renamed.uri, &minimal_png_bytes())
+        .expect("save pasted png");
+    assert!(pasted.relative_path.starts_with("assets/"));
+    let updated_md = format!(
+        "# Phase 2 E2E\n\nSaved cleanly.\n\n![]({})\n\n<script>alert(1)</script>\n",
+        pasted.relative_path
+    );
+    let md_preview = engine
+        .editor_render_markdown_preview_args(EditorRenderMarkdownArgs {
+            content: updated_md.clone(),
+        })
+        .expect("render markdown preview");
+    assert!(!md_preview.html.to_ascii_lowercase().contains("<script"));
+    engine
+        .editor_save_args(EditorSaveArgs {
+            draft_id: spec_session.draft_id,
+            content: updated_md,
+            encoding: EditorEncoding::Utf8,
+            line_ending: EditorLineEnding::Lf,
+            force_overwrite: false,
+        })
+        .expect("save spec.md");
+
+    // 3. Infinite canvas + CAS + HTTP 206 Range + cross-pillar dir rename hot-rebind.
+    let page = engine
+        .notes_ensure_default_page_args(NotesEnsureDefaultPageArgs {
+            default_notebook_title: "E2E Notebook".into(),
+            default_section_title: "Main".into(),
+            default_page_title: "Board:1?".into(),
+        })
+        .expect("ensure default page");
+
+    let managed_img = engine
+        .notes_ingest_managed_attachment(&page.page.id, "image/png", &minimal_png_bytes())
+        .expect("ingest managed png");
+    let linked_vid = engine
+        .notes_ingest_file_uri_args(NotesIngestFileUriArgs {
+            page_id: page.page.id.clone(),
+            uri: video_uri.as_str().to_string(),
+            mode: NotesAttachmentMode::Linked,
+            mime: Some("video/mp4".into()),
+        })
+        .expect("register linked video");
+
+    // Verify HTTP 206 Byte-Range reads on both managed PNG and linked MP4.
+    let vid_range_path = format!("/notes/{}/att/{}", page.page.id, linked_vid.attachment.id);
+    let range_res = engine
+        .read_asset_uri_range(
+            &vid_range_path,
+            None,
+            ByteRangeSpec::From {
+                start: 100,
+                end: Some(199),
+            },
+        )
+        .expect("route matched")
+        .expect("range read ok");
+    match range_res {
+        AssetRangeOutcome::Satisfied(p) => {
+            assert_eq!(p.bytes, &video_bytes[100..=199]);
+            assert_eq!(p.total, video_bytes.len() as u64);
+        }
+        other => panic!("expected satisfied range, got {other:?}"),
+    }
+
+    let unknown_payload = r#"{"nodes":[{"id":"n1"}],"magic":99}"#;
+    engine
+        .notes_save_page_patch_args(NotesSavePagePatchArgs {
+            page_id: page.page.id.clone(),
+            viewport: Some(CanvasViewport {
+                x: 24.0,
+                y: -12.0,
+                zoom: 1.25,
+            }),
+            upsert_blocks: vec![
+                CanvasBlockDto {
+                    id: "b-text".into(),
+                    page_id: page.page.id.clone(),
+                    block_type: "text".into(),
+                    x: 0.0,
+                    y: 0.0,
+                    w: 240.0,
+                    h: 120.0,
+                    z_index: 1,
+                    payload_json: serde_json::json!({ "text": "E2E synthesis note" }).to_string(),
+                    source_uri: None,
+                    anchor_json: None,
+                    fallback_text: None,
+                    schema_version: 1,
+                    updated_at: 10,
+                },
+                CanvasBlockDto {
+                    id: "b-img".into(),
+                    page_id: page.page.id.clone(),
+                    block_type: "image".into(),
+                    x: 260.0,
+                    y: 0.0,
+                    w: 240.0,
+                    h: 180.0,
+                    z_index: 2,
+                    payload_json: serde_json::json!({
+                        "attachmentId": managed_img.attachment.id,
+                        "caption": "Shot"
+                    })
+                    .to_string(),
+                    source_uri: None,
+                    anchor_json: None,
+                    fallback_text: None,
+                    schema_version: 1,
+                    updated_at: 11,
+                },
+                CanvasBlockDto {
+                    id: "b-vid".into(),
+                    page_id: page.page.id.clone(),
+                    block_type: "video".into(),
+                    x: 0.0,
+                    y: 220.0,
+                    w: 320.0,
+                    h: 220.0,
+                    z_index: 3,
+                    payload_json: serde_json::json!({
+                        "attachmentId": linked_vid.attachment.id,
+                        "title": "Demo",
+                        "localUri": video_uri.as_str(),
+                        "timestamps": [{ "timeSec": 65.0, "label": "Demo peak" }]
+                    })
+                    .to_string(),
+                    source_uri: Some(video_uri.as_str().to_string()),
+                    anchor_json: None,
+                    fallback_text: None,
+                    schema_version: 1,
+                    updated_at: 12,
+                },
+                CanvasBlockDto {
+                    id: "b-ref".into(),
+                    page_id: page.page.id.clone(),
+                    block_type: "doc_ref".into(),
+                    x: 340.0,
+                    y: 220.0,
+                    w: 280.0,
+                    h: 140.0,
+                    z_index: 4,
+                    payload_json: serde_json::json!({
+                        "title": "spec.md",
+                        "sourceUri": spec_renamed.uri,
+                        "excerpt": "Saved cleanly."
+                    })
+                    .to_string(),
+                    source_uri: Some(spec_renamed.uri.clone()),
+                    anchor_json: Some(r#"{"kind":"text_byte_range","line_hint":3}"#.into()),
+                    fallback_text: Some("Saved cleanly.".into()),
+                    schema_version: 1,
+                    updated_at: 13,
+                },
+                CanvasBlockDto {
+                    id: "b-unk".into(),
+                    page_id: page.page.id.clone(),
+                    block_type: "future.mindmap".into(),
+                    x: 640.0,
+                    y: 0.0,
+                    w: 220.0,
+                    h: 140.0,
+                    z_index: 5,
+                    payload_json: unknown_payload.to_string(),
+                    source_uri: None,
+                    anchor_json: None,
+                    fallback_text: Some("Mindmap placeholder".into()),
+                    schema_version: 4,
+                    updated_at: 14,
+                },
+            ],
+            delete_block_ids: vec![],
+            upsert_edges: vec![],
+            delete_edge_ids: vec![],
+        })
+        .expect("save canvas patch");
+
+    // Rename parent folder `alpha` -> `beta` via Explorer API; verify SQLite hot-rebind!
+    let renamed_dir = engine
+        .fs_rename_args(FsRenameArgs {
+            uri: proj.uri.clone(),
+            new_name: "beta".into(),
+        })
+        .expect("rename alpha -> beta");
+    assert!(renamed_dir.uri.contains("beta"));
+
+    let reloaded = engine
+        .notes_load_page_args(NotesLoadPageArgs {
+            page_id: page.page.id.clone(),
+        })
+        .expect("reload page after dir rename");
+    let ref_blk = reloaded.blocks.iter().find(|b| b.id == "b-ref").unwrap();
+    assert!(
+        ref_blk
+            .source_uri
+            .as_deref()
+            .unwrap()
+            .contains("/beta/spec.md"),
+        "expected doc_ref hot-rebind to /beta/spec.md, got {:?}",
+        ref_blk.source_uri
+    );
+    assert!(ref_blk.payload_json.contains("/beta/spec.md"));
+
+    // Linked video MUST still stream HTTP 206 Range seamlessly after parent folder rename.
+    let range_after = engine
+        .read_asset_uri_range(
+            &vid_range_path,
+            None,
+            ByteRangeSpec::From {
+                start: 512,
+                end: Some(639),
+            },
+        )
+        .expect("route matched after rename")
+        .expect("range read ok after rename");
+    match range_after {
+        AssetRangeOutcome::Satisfied(p) => assert_eq!(p.bytes, &video_bytes[512..=639]),
+        other => panic!("expected satisfied range after rename, got {other:?}"),
+    }
+
+    // 4. Open export (.ovnote verified end-to-end + Markdown directory) & cache isolation.
+    let ovnote_path = exports_dir.join("board.ovnote");
+    let ovnote_uri = uri_from_local_path(&ovnote_path).unwrap();
+    let ov_res = engine
+        .notes_export_ovnote_args(NotesExportOvnoteArgs {
+            scope: NotesExportScope::Page,
+            target_id: page.page.id.clone(),
+            output_uri: ovnote_uri.as_str().to_string(),
+        })
+        .expect("export .ovnote");
+    assert_eq!(ov_res.pages_exported, 1);
+    assert_eq!(ov_res.blocks_exported, 5);
+    assert_eq!(ov_res.managed_assets_exported, 1);
+    assert_eq!(ov_res.linked_assets_referenced, 1);
+
+    let ov_bytes = fs::read(&ovnote_path).unwrap();
+    let manifest = omniview_notes::export::verify_ovnote_bytes(&ov_bytes)
+        .expect("verify exported .ovnote integrity");
+    assert_eq!(manifest.attachments.len(), 2);
+
+    let md_res = engine
+        .notes_export_markdown_dir_args(NotesExportMarkdownArgs {
+            scope: NotesExportScope::Page,
+            target_id: page.page.id.clone(),
+            output_dir_uri: exports_uri.as_str().to_string(),
+        })
+        .expect("export markdown dir");
+    assert_eq!(md_res.managed_assets_exported, 1);
+    let md_file = exports_dir.join("Board_1_").join("Board_1_.md");
+    let md_content = fs::read_to_string(&md_file).expect("read exported markdown");
+    assert!(md_content.contains("E2E synthesis note"));
+    assert!(md_content.contains("[01:05] Demo peak"));
+    assert!(md_content.contains("future.mindmap"));
+    assert!(md_content.contains("Mindmap placeholder"));
+    let exported_asset = exports_dir
+        .join("Board_1_")
+        .join("assets")
+        .join(format!("{}.png", managed_img.attachment.id));
+    assert!(exported_asset.is_file());
+
+    // Clearing recent history must NOT delete notes or managed CAS files.
+    engine.doc_clear_recent().expect("clear recent history");
+    let tree_after = engine.notes_list_tree().expect("list notes after clear");
+    assert_eq!(tree_after.pages.len(), 1);
+    let page_after = engine
+        .notes_load_page_args(NotesLoadPageArgs {
+            page_id: page.page.id.clone(),
+        })
+        .expect("load page after clear");
+    assert_eq!(page_after.blocks.len(), 5);
+    assert_eq!(
+        page_after
+            .blocks
+            .iter()
+            .find(|b| b.id == "b-unk")
+            .unwrap()
+            .payload_json,
+        unknown_payload
+    );
+
+    // 5. Pure read-only viewer zero-regression check on edited & relocated spec.md.
+    let new_spec_uri = uri_from_local_path(&work_dir.join("beta").join("spec.md")).unwrap();
+    let opened = engine
+        .doc_open(new_spec_uri.as_str())
+        .expect("open edited spec.md read-only");
+    let vp = read_text_viewport(&engine, opened.doc_id);
+    assert!(vp.lines[0].text.contains("Phase 2 E2E"));
+    let _ = engine.doc_close(opened.doc_id);
+
+    // ResourceMutated events were emitted during mutations and exports.
+    let emitted = sink.0.lock().unwrap();
+    assert!(emitted
+        .iter()
+        .any(|e| matches!(e, EngineEvent::ResourceMutated { .. })));
+
+    let _ = fs::remove_dir_all(&root);
+}

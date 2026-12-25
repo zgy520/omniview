@@ -45,6 +45,9 @@ import { useAudioRecorder } from './useAudioRecorder';
 export interface CanvasViewportStageProps {
   viewId: string;
   pageSnapshot: NotePageSnapshot;
+  pageTitle?: string;
+  flushRef?: React.MutableRefObject<(() => Promise<boolean>) | null>;
+  externalMergeRef?: React.MutableRefObject<((incoming: NotePageSnapshot) => void) | null>;
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
   onOpenUri?: (uri: string) => void;
@@ -164,6 +167,9 @@ function buildEdgePath(
 export function CanvasViewportStage({
   viewId,
   pageSnapshot,
+  pageTitle,
+  flushRef,
+  externalMergeRef,
   sidebarOpen,
   onToggleSidebar,
   onOpenUri,
@@ -218,8 +224,11 @@ export function CanvasViewportStage({
   });
 
   const pageId = pageSnapshot.page.id;
-  const pageTitleRef = useRef(pageSnapshot.page.title);
-  pageTitleRef.current = pageSnapshot.page.title;
+  const resolvedPageTitle = pageTitle ?? pageSnapshot.page.title;
+  const pageTitleRef = useRef(resolvedPageTitle);
+  pageTitleRef.current = resolvedPageTitle;
+  const latestSnapshotRef = useRef(pageSnapshot);
+  latestSnapshotRef.current = pageSnapshot;
 
   const flushSave = useCallback(async (): Promise<boolean> => {
     if (saveTimerRef.current !== null) {
@@ -515,21 +524,22 @@ export function CanvasViewportStage({
     await ingestRawMediaBlob(bytes, mime, `recording-${stamp}.webm`);
   });
 
-  // Reset state whenever switching to another page snapshot.
+  // Reset state strictly when switching to a DIFFERENT page id (never on title rename or external merge).
   useEffect(() => {
+    const snap = latestSnapshotRef.current;
     historyRef.current.clear();
-    setBlocks(pageSnapshot.blocks);
-    setEdges(pageSnapshot.edges);
-    setViewport(pageSnapshot.viewport);
+    setBlocks(snap.blocks);
+    setEdges(snap.edges);
+    setViewport(snap.viewport);
     setSelectedBlockIds(new Set());
     setSelectedEdgeId(null);
     setEditingBlockId(null);
     setSaveState('saved');
     dirtyRef.current = false;
     lastSavedRef.current = {
-      blocks: new Map(pageSnapshot.blocks.map((b) => [b.id, b])),
-      edges: new Map(pageSnapshot.edges.map((e) => [e.id, e])),
-      viewport: pageSnapshot.viewport,
+      blocks: new Map(snap.blocks.map((b) => [b.id, b])),
+      edges: new Map(snap.edges.map((e) => [e.id, e])),
+      viewport: snap.viewport,
     };
     setHistoryVersion((v) => v + 1);
     return () => {
@@ -540,7 +550,67 @@ export function CanvasViewportStage({
         saveTimerRef.current = null;
       }
     };
-  }, [pageSnapshot, flushSave]);
+  }, [pageId, flushSave]);
+
+  // Expose flushSave to parent workspace so page switches never lose pending debounced edits.
+  useEffect(() => {
+    if (!flushRef) return;
+    flushRef.current = flushSave;
+    return () => {
+      if (flushRef.current === flushSave) flushRef.current = null;
+    };
+  }, [flushRef, flushSave]);
+
+  // Merge external inserts (Editor excerpt / Snapshot Studio) into the active page without
+  // wiping viewport pan/zoom or clearing the local Undo/Redo stack.
+  useEffect(() => {
+    if (!externalMergeRef) return;
+    const merge = (incoming: NotePageSnapshot) => {
+      if (incoming.page.id !== pageId) return;
+      const incomingBlockIds = new Set(incoming.blocks.map((b) => b.id));
+      const incomingEdgeIds = new Set(incoming.edges.map((e) => e.id));
+      setBlocks((prev) => {
+        const localById = new Map(prev.map((b) => [b.id, b]));
+        const next: CanvasBlockDto[] = [];
+        for (const inc of incoming.blocks) {
+          const local = localById.get(inc.id);
+          if (!local || inc.updated_at >= local.updated_at) next.push(inc);
+          else next.push(local);
+        }
+        // Keep any newly added local block not yet reflected in incoming snapshot.
+        for (const local of prev) {
+          if (!incomingBlockIds.has(local.id) && !lastSavedRef.current.blocks.has(local.id)) {
+            next.push(local);
+          }
+        }
+        return next;
+      });
+      setEdges((prev) => {
+        const localById = new Map(prev.map((e) => [e.id, e]));
+        const next: CanvasEdgeDto[] = [];
+        for (const inc of incoming.edges) {
+          const local = localById.get(inc.id);
+          if (!local || inc.updated_at >= local.updated_at) next.push(inc);
+          else next.push(local);
+        }
+        for (const local of prev) {
+          if (!incomingEdgeIds.has(local.id) && !lastSavedRef.current.edges.has(local.id)) {
+            next.push(local);
+          }
+        }
+        return next;
+      });
+      lastSavedRef.current = {
+        blocks: new Map(incoming.blocks.map((b) => [b.id, { ...b }])),
+        edges: new Map(incoming.edges.map((e) => [e.id, { ...e }])),
+        viewport: { ...lastSavedRef.current.viewport },
+      };
+    };
+    externalMergeRef.current = merge;
+    return () => {
+      if (externalMergeRef.current === merge) externalMergeRef.current = null;
+    };
+  }, [externalMergeRef, pageId]);
 
   useEffect(() => {
     return registerDirtyGuard({
@@ -1197,6 +1267,26 @@ export function CanvasViewportStage({
       target?.tagName === 'TEXTAREA' ||
       target?.tagName === 'INPUT' ||
       target?.isContentEditable;
+    if (e.key === 'Escape') {
+      if (lightbox) {
+        e.preventDefault();
+        setLightbox(null);
+      } else if (pendingLargeMedia) {
+        e.preventDefault();
+        setPendingLargeMedia(null);
+      } else if (connectMode) {
+        e.preventDefault();
+        setConnectMode(false);
+      } else if (editingBlockId) {
+        e.preventDefault();
+        setEditingBlockId(null);
+      } else if (selectedBlockIds.size > 0 || selectedEdgeId) {
+        e.preventDefault();
+        setSelectedBlockIds(new Set());
+        setSelectedEdgeId(null);
+      }
+      return;
+    }
     if (e.code === 'Space' && !inEditable) {
       setSpacePressed(true);
       return;
@@ -1213,6 +1303,15 @@ export function CanvasViewportStage({
       } else if (k === 's') {
         e.preventDefault();
         void flushSave();
+      } else if (k === '0' && !inEditable) {
+        e.preventDefault();
+        zoomAt(1);
+      } else if ((k === '=' || k === '+') && !inEditable) {
+        e.preventDefault();
+        zoomAt(viewportRef.current.zoom * 1.2);
+      } else if (k === '-' && !inEditable) {
+        e.preventDefault();
+        zoomAt(viewportRef.current.zoom / 1.2);
       }
       return;
     }
@@ -1287,7 +1386,7 @@ export function CanvasViewportStage({
     try {
       await flushSave();
       const targetUri = await notesClient.pickExportOvnoteUri(
-        `${pageSnapshot.page.title}.ovnote`,
+        `${pageTitleRef.current}.ovnote`,
       );
       if (!targetUri) return;
       const res = await notesClient.exportOvnote({
@@ -1305,7 +1404,7 @@ export function CanvasViewportStage({
     } catch {
       setNoticeError(t('notes.export_failed'));
     }
-  }, [flushSave, pageId, pageSnapshot.page.title, t]);
+  }, [flushSave, pageId, t]);
 
   const handleExportMarkdownDir = useCallback(async () => {
     setNoticeError(null);

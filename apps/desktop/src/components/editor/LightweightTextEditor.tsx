@@ -65,6 +65,7 @@ export interface LightweightEditorProps {
   initialEncoding: EditorEncoding;
   initialLineEnding: EditorLineEnding;
   initialLine?: number | null;
+  jumpLineRequest?: { line: number; seq: number } | null;
   initialDirty?: boolean;
   onExitToReadOnly?: (saved: boolean) => void;
   onSavedUri?: (uri: string, title: string, sizeBytes: number) => void;
@@ -129,6 +130,7 @@ export function LightweightTextEditor({
   initialEncoding,
   initialLineEnding,
   initialLine,
+  jumpLineRequest = null,
   initialDirty = false,
   onExitToReadOnly,
   onSavedUri,
@@ -185,6 +187,7 @@ export function LightweightTextEditor({
   const mdTimerRef = useRef<number | null>(null);
   const mdReqRef = useRef(0);
   const encoder = useMemo(() => new TextEncoder(), []);
+  const byteLengthRef = useRef(encoder.encode(initialContent).byteLength);
 
   const currentContent = useCallback((): string => {
     return cmRef.current?.state.doc.toString() ?? initialContent;
@@ -328,6 +331,7 @@ export function LightweightTextEditor({
         editorTheme,
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
+            byteLengthRef.current = encoder.encode(update.state.doc.toString()).byteLength;
             if (!dirtyRef.current) {
               dirtyRef.current = true;
               setDirty(true);
@@ -343,7 +347,7 @@ export function LightweightTextEditor({
               line: lineInfo.number,
               col: head - lineInfo.from + 1,
               lines: update.state.doc.lines,
-              bytes: encoder.encode(update.state.doc.toString()).byteLength,
+              bytes: byteLengthRef.current,
             });
           }
         }),
@@ -363,7 +367,7 @@ export function LightweightTextEditor({
       line: initialLine ? Math.min(initialLine, state.doc.lines) : 1,
       col: 1,
       lines: state.doc.lines,
-      bytes: encoder.encode(initialContent).byteLength,
+      bytes: byteLengthRef.current,
     });
     view.focus();
     return () => {
@@ -374,6 +378,20 @@ export function LightweightTextEditor({
     // Initial mount only: buffer belongs to this CodeMirror session.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draftId]);
+
+  // Honor external jump-to-line requests on an already-open editor session (P2 E2E UX fix).
+  useEffect(() => {
+    if (!jumpLineRequest) return;
+    const view = cmRef.current;
+    if (!view) return;
+    const clampedLine = Math.max(1, Math.min(jumpLineRequest.line, view.state.doc.lines));
+    const lineObj = view.state.doc.line(clampedLine);
+    view.dispatch({
+      selection: { anchor: lineObj.from },
+      effects: EditorView.scrollIntoView(lineObj.from, { y: 'center' }),
+    });
+    view.focus();
+  }, [jumpLineRequest]);
 
   useEffect(() => {
     return registerDirtyGuard({
