@@ -2835,6 +2835,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "omniview-editor-text"
+version = "0.3.0"
+dependencies = [
+ "blake3",
+ "chardetng",
+ "encoding_rs",
+ "omniview-core",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "omniview-engine"
 version = "0.3.0"
 dependencies = [
@@ -3003,6 +3016,7 @@ name = "omniview-wiring"
 version = "0.3.0"
 dependencies = [
  "omniview-core",
+ "omniview-editor-text",
  "omniview-engine",
  "omniview-ext-text-insights",
  "omniview-plugin-host",

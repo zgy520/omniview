@@ -5,6 +5,7 @@
 //! all provider registration and dependency injection happens exclusively here.
 
 use omniview_core::{AppError, EventSink, PlatformHost};
+use omniview_editor_text::TextEditorService;
 use omniview_engine::{EngineBuilder, OmniViewEngine, ProviderRegistry};
 use omniview_ext_text_insights::TextInsightsExtensionFactory;
 use omniview_viewer_epub::EpubViewerProvider;
@@ -30,6 +31,9 @@ pub fn create_desktop_engine_builder_with_pdf_worker(
     pdf_worker: Option<PdfWorkerConfig>,
 ) -> Result<EngineBuilder, AppError> {
     let builder = OmniViewEngine::builder(host, sink)?;
+    let editor_fs = builder.editor_fs_port();
+    let app_data_uri = builder.app_data_dir_uri()?;
+    let text_editor = Arc::new(TextEditorService::new(editor_fs, app_data_uri));
     let vfs = builder.vfs_accessor();
     let plugin_resolver = builder.plugin_resolver();
     let scheduler = builder.scheduler();
@@ -47,6 +51,7 @@ pub fn create_desktop_engine_builder_with_pdf_worker(
     };
 
     Ok(builder
+        .with_text_editor(text_editor)
         .register_provider(Arc::new(pdf_provider))
         .register_provider(Arc::new(
             ImageViewerProvider::new(Some(Arc::clone(&vfs)))

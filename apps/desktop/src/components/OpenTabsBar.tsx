@@ -49,6 +49,8 @@ interface OpenTabsBarProps {
   wakeErrorDocIds?: number[];
   /** Doc ids of pinned tab instances (kept at the start of the strip, close-protected). */
   pinnedDocIds?: number[];
+  /** Doc ids with unsaved edits (rendered with a subtle dirty dot). */
+  dirtyDocIds?: ReadonlySet<number>;
   /** Directory tabs in the same strip, after document tabs (EXP-02 first cut;
    *  unified open-order rendering lands with EXP-03/05). */
   directoryTabs?: DirectoryTab[];
@@ -228,6 +230,7 @@ export function OpenTabsBar({
   showFilePaths = true,
   wakeErrorDocIds = [],
   pinnedDocIds = [],
+  dirtyDocIds,
   directoryTabs = [],
   activeDirectoryViewId = null,
   onSelectDirectoryTab,
@@ -740,6 +743,14 @@ export function OpenTabsBar({
           <TabFace tab={tab} label={tab.metadata.title} tooltip={tooltip} active={isActive} hint={hints?.get(tab.uri)?.suffix}
             duplicate={duplicateBadge} failed={hasWakeError} focusable={isActive || (!hasRenderedActive && barIndex === 0)}
             selectDoc={onSelectTab} selectDir={onSelectDirectoryTab} />
+          {dirtyDocIds?.has(tab.doc_id) && (
+            <span
+              data-testid={`tab-dirty-dot-${tab.doc_id}`}
+              aria-label={t('editor.unsaved')}
+              title={t('editor.unsaved')}
+              className="me-1 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500"
+            />
+          )}
           {isPinned ? (
             <span
               data-testid={`open-tab-pin-${tab.doc_id}`}

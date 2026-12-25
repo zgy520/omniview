@@ -45,6 +45,15 @@ export default defineConfig({
           if (norm.includes('/node_modules/@tauri-apps/')) {
             return 'vendor-tauri';
           }
+          if (
+            norm.includes('/node_modules/@codemirror/') ||
+            norm.includes('/node_modules/@lezer/') ||
+            norm.includes('/node_modules/style-mod/') ||
+            norm.includes('/node_modules/w3c-keyname/') ||
+            norm.includes('/node_modules/crelt/')
+          ) {
+            return 'vendor-codemirror';
+          }
           return undefined;
         },
       },

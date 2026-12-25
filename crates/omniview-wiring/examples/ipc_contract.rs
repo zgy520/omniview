@@ -17,6 +17,10 @@ use omniview_engine::{
     DocDeleteBookmarkArgs, DocGetIdentityArgs, DocGetResourceStatusArgs, DocIdentity,
     DocInvokeArgs, DocListBookmarksArgs, DocListRecentArgs, DocOpenArgs, DocOpenResponse,
     DocRemoveRecentArgs, DocSaveReadingStateArgs, DocSetActiveArgs, DocUpsertBookmarkArgs,
+    EditorCloseDraftArgs, EditorCreateDraftArgs, EditorDiffRow, EditorDiffRowKind,
+    EditorDiscardRecoveryArgs, EditorEncoding, EditorLineEnding, EditorOpenFileArgs,
+    EditorRecoveryItem, EditorRecoveryWriteArgs, EditorSaveArgs, EditorSaveAsArgs,
+    EditorSaveResult, EditorSaveStatus, EditorSessionSnapshot, EditorStatSnapshot,
     EntitlementApplyTokenArgs, ExplorerFilterKind, ExplorerItem, ExplorerLocateResult,
     ExplorerLocations, ExplorerLookupArgs, ExplorerLookupResult, ExplorerRevalidateResult,
     ExplorerSearchCancelArgs, ExplorerSearchHit, ExplorerSearchStartArgs,
@@ -30,8 +34,9 @@ use omniview_engine::{
     FsTransferItemResult, FsTransferMode, FsTransferResult, FsTransferStatus, HistoryApplyArgs,
     HistoryState, OmniViewEngine, OpenHistory, PluginInstallArgs, PluginStatusArgs, PrefsGetArgs,
     PrefsSetArgs, ProviderInvokeArgs, RequestCancelArgs, WorkspaceSaveArgs, AD_SLOT_CONFIG_COMMAND,
-    DOC_BEGIN_READING_EPOCH_COMMAND, DOC_CLEAR_RECENT_COMMAND, ENTITLEMENT_CLEAR_TOKEN_COMMAND,
-    ENTITLEMENT_STATUS_COMMAND, EXPLORER_LOCATIONS_COMMAND, HISTORY_GET_COMMAND, PDFIUM_PLUGIN_ID,
+    DOC_BEGIN_READING_EPOCH_COMMAND, DOC_CLEAR_RECENT_COMMAND, EDITOR_LIST_RECOVERIES_COMMAND,
+    ENTITLEMENT_CLEAR_TOKEN_COMMAND, ENTITLEMENT_STATUS_COMMAND, EXPLORER_LOCATIONS_COMMAND,
+    HISTORY_GET_COMMAND, PDFIUM_PLUGIN_ID,
 };
 use omniview_ext_text_insights as insights;
 use omniview_viewer_epub::{
@@ -992,6 +997,22 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<FsTransferFailure>(&cfg),
         declaration::<FsTransferStatus>(&cfg),
         declaration::<FsTransferResult>(&cfg),
+        declaration::<EditorEncoding>(&cfg),
+        declaration::<EditorLineEnding>(&cfg),
+        declaration::<EditorStatSnapshot>(&cfg),
+        declaration::<EditorOpenFileArgs>(&cfg),
+        declaration::<EditorCreateDraftArgs>(&cfg),
+        declaration::<EditorSessionSnapshot>(&cfg),
+        declaration::<EditorSaveArgs>(&cfg),
+        declaration::<EditorSaveAsArgs>(&cfg),
+        declaration::<EditorDiffRowKind>(&cfg),
+        declaration::<EditorDiffRow>(&cfg),
+        declaration::<EditorSaveStatus>(&cfg),
+        declaration::<EditorSaveResult>(&cfg),
+        declaration::<EditorRecoveryWriteArgs>(&cfg),
+        declaration::<EditorRecoveryItem>(&cfg),
+        declaration::<EditorDiscardRecoveryArgs>(&cfg),
+        declaration::<EditorCloseDraftArgs>(&cfg),
     ]
     .concat();
     let core_commands = [
@@ -1183,6 +1204,46 @@ fn outputs() -> BTreeMap<&'static str, String> {
             FsTransferArgs::COMMAND,
             OmniViewEngine::fs_transfer_args,
         ),
+        core_command(
+            &cfg,
+            EditorOpenFileArgs::COMMAND,
+            OmniViewEngine::editor_open_file_args,
+        ),
+        core_command(
+            &cfg,
+            EditorCreateDraftArgs::COMMAND,
+            OmniViewEngine::editor_create_draft_args,
+        ),
+        core_command(
+            &cfg,
+            EditorSaveArgs::COMMAND,
+            OmniViewEngine::editor_save_args,
+        ),
+        core_command(
+            &cfg,
+            EditorSaveAsArgs::COMMAND,
+            OmniViewEngine::editor_save_as_args,
+        ),
+        core_command(
+            &cfg,
+            EditorRecoveryWriteArgs::COMMAND,
+            OmniViewEngine::editor_write_recovery_args,
+        ),
+        core_noarg(
+            &cfg,
+            EDITOR_LIST_RECOVERIES_COMMAND,
+            OmniViewEngine::editor_list_recoveries,
+        ),
+        core_command(
+            &cfg,
+            EditorDiscardRecoveryArgs::COMMAND,
+            OmniViewEngine::editor_discard_recovery_args,
+        ),
+        core_command(
+            &cfg,
+            EditorCloseDraftArgs::COMMAND,
+            OmniViewEngine::editor_close_draft_args,
+        ),
     ]
     .concat();
     let command_names = [
@@ -1250,6 +1311,14 @@ fn outputs() -> BTreeMap<&'static str, String> {
         ("fsRename", FsRenameArgs::COMMAND),
         ("fsDelete", FsDeleteArgs::COMMAND),
         ("fsTransfer", FsTransferArgs::COMMAND),
+        ("editorOpenFile", EditorOpenFileArgs::COMMAND),
+        ("editorCreateDraft", EditorCreateDraftArgs::COMMAND),
+        ("editorSave", EditorSaveArgs::COMMAND),
+        ("editorSaveAs", EditorSaveAsArgs::COMMAND),
+        ("editorWriteRecovery", EditorRecoveryWriteArgs::COMMAND),
+        ("editorListRecoveries", EDITOR_LIST_RECOVERIES_COMMAND),
+        ("editorDiscardRecovery", EditorDiscardRecoveryArgs::COMMAND),
+        ("editorCloseDraft", EditorCloseDraftArgs::COMMAND),
     ]
     .map(|(key, command)| format!("  {key}: {command:?},\n"))
     .concat();
@@ -2155,6 +2224,37 @@ fn dispatch(
         .map_err(invalid),
         FsTransferArgs::COMMAND => serde_json::to_value(
             engine.fs_transfer_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        EditorOpenFileArgs::COMMAND => serde_json::to_value(
+            engine.editor_open_file_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        EditorCreateDraftArgs::COMMAND => serde_json::to_value(
+            engine.editor_create_draft_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        EditorSaveArgs::COMMAND => serde_json::to_value(
+            engine.editor_save_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        EditorSaveAsArgs::COMMAND => serde_json::to_value(
+            engine.editor_save_as_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        EditorRecoveryWriteArgs::COMMAND => serde_json::to_value(
+            engine.editor_write_recovery_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        EDITOR_LIST_RECOVERIES_COMMAND => {
+            serde_json::to_value(engine.editor_list_recoveries()?).map_err(invalid)
+        }
+        EditorDiscardRecoveryArgs::COMMAND => serde_json::to_value(
+            engine.editor_discard_recovery_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        EditorCloseDraftArgs::COMMAND => serde_json::to_value(
+            engine.editor_close_draft_args(serde_json::from_value(args).map_err(invalid)?)?,
         )
         .map_err(invalid),
         _ => Err(AppError::unsupported_action("contract", "unknown-command")),

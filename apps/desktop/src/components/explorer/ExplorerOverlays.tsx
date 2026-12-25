@@ -283,6 +283,7 @@ export function ExplorerOverlays({
             isDir: contextItem.kind === 'directory',
             name: contextItem.name,
             writable,
+            editEnabled: writable,
             hasClipboard,
           }).map((action) => (
             <div key={action.id}>

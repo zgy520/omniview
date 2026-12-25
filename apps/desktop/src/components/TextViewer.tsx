@@ -133,6 +133,8 @@ interface TextViewerProps {
   onCloseTab?: (docId: number) => void;
   /** Opens the resource with the OS default application. */
   onOpenWithDefaultApp?: (uri: string) => void;
+  /** Enters lightweight edit mode (only provided for eligible text documents). */
+  onRequestEdit?: (ctx: { line?: number; encoding?: string }) => void;
 }
 
 export function TextViewer({
@@ -142,6 +144,7 @@ export function TextViewer({
   onReloadTab,
   onCloseTab,
   onOpenWithDefaultApp,
+  onRequestEdit,
 }: TextViewerProps) {
   const { t, i18n } = useTranslation('common');
   const tocSide = useAppStore((s) => s.tocSide);
@@ -2163,6 +2166,11 @@ export function TextViewer({
         shellCtrlRef.current.openPrint();
         return true;
       }
+      if (ctx.mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'e' && !ctx.isEditable && !e.isComposing && onRequestEdit) {
+        e.preventDefault();
+        onRequestEdit({ line: startLine + 1, encoding: info?.encoding });
+        return true;
+      }
       if (ctx.mod && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         searchFilter.setSearchOpen(true);
@@ -3177,6 +3185,11 @@ export function TextViewer({
         encodingModified={encodingModified}
         detectedEncoding={detectedEncoding}
         openLogEnd={openLogEnd}
+        onRequestEdit={
+          onRequestEdit
+            ? () => onRequestEdit({ line: startLine + 1, encoding: info?.encoding })
+            : undefined
+        }
         {...controlsHandlers}
       />
 

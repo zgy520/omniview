@@ -1,0 +1,809 @@
+//! Headless lightweight text editor domain (ADR-024 / P2-04).
+//!
+//! Strictly decoupled from `omniview-viewer-text`, `omniview-vfs`, and any
+//! platform/UI framework. All filesystem I/O goes through [`EditorFsPort`].
+
+mod diff;
+mod encoding;
+mod recovery;
+
+pub use diff::compute_line_diff;
+pub use encoding::{
+    decode_text, detect_encoding, detect_line_ending, encode_text, normalize_to_lf,
+};
+
+use omniview_core::{
+    AppError, EditorCreateDraftArgs, EditorEncoding, EditorFsPort, EditorLineEnding,
+    EditorOpenFileArgs, EditorRecoveryItem, EditorRecoveryWriteArgs, EditorSaveArgs,
+    EditorSaveAsArgs, EditorSaveResult, EditorSaveStatus, EditorSessionSnapshot,
+    EditorStatSnapshot, ErrorCode, LiveResourceStat, ResourceMutationKind, ResourceUri,
+    TextEditorPort, MAX_LIGHTWEIGHT_EDIT_BYTES,
+};
+use std::collections::HashMap;
+use std::io::Read;
+use std::sync::{Arc, Mutex};
+
+const MAX_CONFLICT_DIFF_ROWS: usize = 400;
+
+struct LiveEditorDraft {
+    uri: Option<ResourceUri>,
+    title: String,
+    baseline: Option<LiveResourceStat>,
+}
+
+/// Stateful coordinator implementing [`TextEditorPort`].
+pub struct TextEditorService {
+    fs: Arc<dyn EditorFsPort>,
+    app_data_dir_uri: ResourceUri,
+    sessions: Mutex<HashMap<String, LiveEditorDraft>>,
+}
+
+impl TextEditorService {
+    pub fn new(fs: Arc<dyn EditorFsPort>, app_data_dir_uri: ResourceUri) -> Self {
+        Self {
+            fs,
+            app_data_dir_uri,
+            sessions: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn read_file_bytes_bounded(
+        &self,
+        uri: &ResourceUri,
+    ) -> Result<(Vec<u8>, Option<LiveResourceStat>), AppError> {
+        let handle = self.fs.open_read(uri)?;
+        if let Some(size) = handle.size_bytes() {
+            if size > MAX_LIGHTWEIGHT_EDIT_BYTES {
+                return Err(AppError::new(
+                    ErrorCode::InternalError,
+                    serde_json::json!({
+                        "reason": "file_too_large",
+                        "size_bytes": size,
+                        "limit_bytes": MAX_LIGHTWEIGHT_EDIT_BYTES,
+                    }),
+                    true,
+                ));
+            }
+        }
+        let stat = handle.live_stat().ok().flatten();
+        let mut reader = handle.open_reader()?;
+        let mut buf = Vec::new();
+        reader
+            .by_ref()
+            .take(MAX_LIGHTWEIGHT_EDIT_BYTES.saturating_add(1))
+            .read_to_end(&mut buf)
+            .map_err(|e| AppError::internal(format!("editor read error: {}", e.kind())))?;
+        if buf.len() as u64 > MAX_LIGHTWEIGHT_EDIT_BYTES {
+            return Err(AppError::new(
+                ErrorCode::InternalError,
+                serde_json::json!({
+                    "reason": "file_too_large",
+                    "limit_bytes": MAX_LIGHTWEIGHT_EDIT_BYTES,
+                }),
+                true,
+            ));
+        }
+        Ok((buf, stat))
+    }
+
+    fn read_disk_for_conflict(
+        &self,
+        uri: &ResourceUri,
+        preferred_enc: EditorEncoding,
+    ) -> (String, Option<EditorStatSnapshot>) {
+        match self.read_file_bytes_bounded(uri) {
+            Ok((bytes, stat)) => {
+                let text = normalize_to_lf(&decode_text(&bytes, preferred_enc));
+                (text, stat.as_ref().map(EditorStatSnapshot::from))
+            }
+            Err(_) => (String::new(), None),
+        }
+    }
+
+    fn is_conflict_error(err: &AppError) -> bool {
+        err.params.get("reason").and_then(|v| v.as_str()) == Some("write_conflict")
+            || err.code == ErrorCode::FileNotFound
+    }
+}
+
+fn normalize_uri_key(raw: &str) -> String {
+    let base = raw.split(['?', '#']).next().unwrap_or(raw);
+    if let Some(scheme_end) = base.find("://") {
+        let scheme = base[..scheme_end].to_ascii_lowercase();
+        let rest = &base[scheme_end + 3..];
+        if scheme == "file" && rest.len() >= 3 {
+            let b = rest.as_bytes();
+            if b[0] == b'/' && b[2] == b':' {
+                return format!(
+                    "{scheme}:///{}{}",
+                    rest[1..2].to_ascii_lowercase(),
+                    &rest[2..]
+                );
+            }
+        }
+        return format!("{scheme}://{rest}");
+    }
+    base.to_string()
+}
+
+fn relocate_uri(
+    current: &ResourceUri,
+    old_uri: &ResourceUri,
+    new_uri: &ResourceUri,
+    is_dir: bool,
+) -> Option<ResourceUri> {
+    let cur_raw = current.as_str();
+    let old_raw = old_uri.as_str();
+    let new_raw = new_uri.as_str();
+    if is_dir {
+        let cur_norm = normalize_uri_key(cur_raw);
+        let old_prefix = format!("{}/", normalize_uri_key(old_raw).trim_end_matches('/'));
+        if cur_norm.starts_with(&old_prefix) {
+            let cur_base = cur_raw.split(['?', '#']).next().unwrap_or(cur_raw);
+            let suffix = cur_base.get(old_prefix.len()..)?;
+            let new_prefix = format!("{}/", new_raw.trim_end_matches('/'));
+            return ResourceUri::parse(&format!("{new_prefix}{suffix}")).ok();
+        }
+        return None;
+    }
+    (normalize_uri_key(cur_raw) == normalize_uri_key(old_raw)).then(|| new_uri.clone())
+}
+
+impl TextEditorPort for TextEditorService {
+    fn open_file(&self, args: EditorOpenFileArgs) -> Result<EditorSessionSnapshot, AppError> {
+        let uri = ResourceUri::parse(&args.uri)?;
+        let entry = self.fs.stat(&uri)?;
+        if let Some(size) = entry.size_bytes {
+            if size > MAX_LIGHTWEIGHT_EDIT_BYTES {
+                return Err(AppError::new(
+                    ErrorCode::InternalError,
+                    serde_json::json!({
+                        "reason": "file_too_large",
+                        "size_bytes": size,
+                        "limit_bytes": MAX_LIGHTWEIGHT_EDIT_BYTES,
+                    }),
+                    true,
+                ));
+            }
+        }
+        let (bytes, baseline) = self.read_file_bytes_bounded(&uri)?;
+        let encoding = args
+            .preferred_encoding
+            .unwrap_or_else(|| detect_encoding(&bytes));
+        let decoded = decode_text(&bytes, encoding);
+        let line_ending = detect_line_ending(&decoded);
+        let content = normalize_to_lf(&decoded);
+        let draft_id = uuid::Uuid::now_v7().to_string();
+        let title = uri.last_segment().unwrap_or_else(|| entry.name.clone());
+        let size_bytes = bytes.len() as u64;
+
+        self.sessions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(
+                draft_id.clone(),
+                LiveEditorDraft {
+                    uri: Some(uri.clone()),
+                    title: title.clone(),
+                    baseline,
+                },
+            );
+
+        Ok(EditorSessionSnapshot {
+            draft_id,
+            uri: Some(uri.as_str().to_string()),
+            title,
+            content,
+            encoding,
+            line_ending,
+            baseline: baseline.as_ref().map(EditorStatSnapshot::from),
+            initial_line: args.initial_line,
+            size_bytes,
+        })
+    }
+
+    fn create_draft(&self, args: EditorCreateDraftArgs) -> Result<EditorSessionSnapshot, AppError> {
+        let draft_id = uuid::Uuid::now_v7().to_string();
+        let title = args.title.unwrap_or_else(|| "untitled.txt".to_string());
+        let content = args
+            .initial_text
+            .map(|t| normalize_to_lf(&t))
+            .unwrap_or_default();
+        let encoding = args.encoding.unwrap_or(EditorEncoding::Utf8);
+        let line_ending = args.line_ending.unwrap_or(EditorLineEnding::Lf);
+        let size_bytes = content.len() as u64;
+
+        self.sessions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(
+                draft_id.clone(),
+                LiveEditorDraft {
+                    uri: None,
+                    title: title.clone(),
+                    baseline: None,
+                },
+            );
+
+        Ok(EditorSessionSnapshot {
+            draft_id,
+            uri: None,
+            title,
+            content,
+            encoding,
+            line_ending,
+            baseline: None,
+            initial_line: None,
+            size_bytes,
+        })
+    }
+
+    fn save(&self, args: EditorSaveArgs) -> Result<EditorSaveResult, AppError> {
+        let (uri, title, baseline) = {
+            let sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
+            let draft = sessions
+                .get(&args.draft_id)
+                .ok_or_else(|| AppError::internal("editor_draft_not_found"))?;
+            let uri = draft
+                .uri
+                .clone()
+                .ok_or_else(|| AppError::internal("editor_draft_has_no_uri"))?;
+            (uri, draft.title.clone(), draft.baseline)
+        };
+
+        let bytes = encode_text(&args.content, args.encoding, args.line_ending);
+        if bytes.len() as u64 > MAX_LIGHTWEIGHT_EDIT_BYTES {
+            return Err(AppError::new(
+                ErrorCode::InternalError,
+                serde_json::json!({
+                    "reason": "file_too_large",
+                    "size_bytes": bytes.len() as u64,
+                    "limit_bytes": MAX_LIGHTWEIGHT_EDIT_BYTES,
+                }),
+                true,
+            ));
+        }
+
+        let expected = if args.force_overwrite {
+            None
+        } else {
+            baseline.as_ref()
+        };
+        match self.fs.write_atomic(&uri, &bytes, expected) {
+            Ok(new_stat) => {
+                if let Some(draft) = self
+                    .sessions
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .get_mut(&args.draft_id)
+                {
+                    draft.baseline = Some(new_stat);
+                }
+                let _ = recovery::discard_recovery(
+                    self.fs.as_ref(),
+                    &self.app_data_dir_uri,
+                    &args.draft_id,
+                );
+                Ok(EditorSaveResult {
+                    status: EditorSaveStatus::Saved,
+                    uri: uri.as_str().to_string(),
+                    title,
+                    size_bytes: bytes.len() as u64,
+                    baseline: Some(EditorStatSnapshot::from(&new_stat)),
+                    conflict_diff: Vec::new(),
+                    conflict_truncated: false,
+                })
+            }
+            Err(err) if !args.force_overwrite && Self::is_conflict_error(&err) => {
+                let (disk_text, disk_stat) = self.read_disk_for_conflict(&uri, args.encoding);
+                let local_lf = normalize_to_lf(&args.content);
+                let (conflict_diff, conflict_truncated) =
+                    compute_line_diff(&disk_text, &local_lf, MAX_CONFLICT_DIFF_ROWS);
+                Ok(EditorSaveResult {
+                    status: EditorSaveStatus::Conflict,
+                    uri: uri.as_str().to_string(),
+                    title,
+                    size_bytes: bytes.len() as u64,
+                    baseline: disk_stat,
+                    conflict_diff,
+                    conflict_truncated,
+                })
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    fn save_as(&self, args: EditorSaveAsArgs) -> Result<EditorSaveResult, AppError> {
+        let target_uri = ResourceUri::parse(&args.target_uri)?;
+        let title = target_uri
+            .last_segment()
+            .unwrap_or_else(|| "untitled.txt".to_string());
+        let bytes = encode_text(&args.content, args.encoding, args.line_ending);
+        if bytes.len() as u64 > MAX_LIGHTWEIGHT_EDIT_BYTES {
+            return Err(AppError::new(
+                ErrorCode::InternalError,
+                serde_json::json!({
+                    "reason": "file_too_large",
+                    "size_bytes": bytes.len() as u64,
+                    "limit_bytes": MAX_LIGHTWEIGHT_EDIT_BYTES,
+                }),
+                true,
+            ));
+        }
+
+        // Check if caller wants overwrite confirmation when saving onto a different existing file.
+        if !args.force_overwrite {
+            let same_as_current = self
+                .sessions
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(&args.draft_id)
+                .and_then(|d| d.uri.as_ref())
+                .is_some_and(|cur| {
+                    normalize_uri_key(cur.as_str()) == normalize_uri_key(target_uri.as_str())
+                });
+            if !same_as_current && self.fs.stat(&target_uri).is_ok() {
+                let (disk_text, disk_stat) =
+                    self.read_disk_for_conflict(&target_uri, args.encoding);
+                let local_lf = normalize_to_lf(&args.content);
+                let (conflict_diff, conflict_truncated) =
+                    compute_line_diff(&disk_text, &local_lf, MAX_CONFLICT_DIFF_ROWS);
+                return Ok(EditorSaveResult {
+                    status: EditorSaveStatus::Conflict,
+                    uri: target_uri.as_str().to_string(),
+                    title,
+                    size_bytes: bytes.len() as u64,
+                    baseline: disk_stat,
+                    conflict_diff,
+                    conflict_truncated,
+                });
+            }
+        }
+
+        let new_stat = self.fs.write_atomic(&target_uri, &bytes, None)?;
+        {
+            let mut sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
+            let entry = sessions
+                .entry(args.draft_id.clone())
+                .or_insert_with(|| LiveEditorDraft {
+                    uri: None,
+                    title: title.clone(),
+                    baseline: None,
+                });
+            entry.uri = Some(target_uri.clone());
+            entry.title = title.clone();
+            entry.baseline = Some(new_stat);
+        }
+        let _ =
+            recovery::discard_recovery(self.fs.as_ref(), &self.app_data_dir_uri, &args.draft_id);
+        Ok(EditorSaveResult {
+            status: EditorSaveStatus::Saved,
+            uri: target_uri.as_str().to_string(),
+            title,
+            size_bytes: bytes.len() as u64,
+            baseline: Some(EditorStatSnapshot::from(&new_stat)),
+            conflict_diff: Vec::new(),
+            conflict_truncated: false,
+        })
+    }
+
+    fn write_recovery(&self, args: EditorRecoveryWriteArgs) -> Result<(), AppError> {
+        recovery::write_recovery(self.fs.as_ref(), &self.app_data_dir_uri, &args)
+    }
+
+    fn list_recoveries(&self) -> Result<Vec<EditorRecoveryItem>, AppError> {
+        recovery::list_recoveries(self.fs.as_ref(), &self.app_data_dir_uri)
+    }
+
+    fn discard_recovery(&self, draft_id: &str) -> Result<(), AppError> {
+        recovery::discard_recovery(self.fs.as_ref(), &self.app_data_dir_uri, draft_id)
+    }
+
+    fn close_draft(&self, draft_id: &str) -> Result<(), AppError> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(draft_id);
+        Ok(())
+    }
+
+    fn on_resource_mutated(
+        &self,
+        kind: ResourceMutationKind,
+        old_uri: &ResourceUri,
+        target_uri: Option<&ResourceUri>,
+        is_dir: bool,
+    ) {
+        let mut sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
+        match kind {
+            ResourceMutationKind::Renamed | ResourceMutationKind::Moved => {
+                let Some(dest) = target_uri else { return };
+                for draft in sessions.values_mut() {
+                    let Some(cur) = draft.uri.as_ref() else {
+                        continue;
+                    };
+                    if let Some(relocated) = relocate_uri(cur, old_uri, dest, is_dir) {
+                        draft.title = relocated
+                            .last_segment()
+                            .unwrap_or_else(|| draft.title.clone());
+                        draft.uri = Some(relocated);
+                    }
+                }
+            }
+            ResourceMutationKind::Deleted => {
+                for draft in sessions.values_mut() {
+                    let Some(cur) = draft.uri.as_ref() else {
+                        continue;
+                    };
+                    let affected = if is_dir {
+                        let cur_norm = normalize_uri_key(cur.as_str());
+                        let prefix = format!(
+                            "{}/",
+                            normalize_uri_key(old_uri.as_str()).trim_end_matches('/')
+                        );
+                        cur_norm.starts_with(&prefix)
+                    } else {
+                        normalize_uri_key(cur.as_str()) == normalize_uri_key(old_uri.as_str())
+                    };
+                    if affected {
+                        draft.baseline = None;
+                    }
+                }
+            }
+            ResourceMutationKind::Created | ResourceMutationKind::Copied => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use omniview_core::{DirChildAttrs, ReadSeek, ResourceHandle, ResourceKind, VfsEntry};
+    use std::io::Cursor;
+
+    struct MemFile {
+        bytes: Vec<u8>,
+        version: u64,
+    }
+
+    struct MemHandle {
+        uri: ResourceUri,
+        bytes: Vec<u8>,
+        version: u64,
+    }
+
+    impl ResourceHandle for MemHandle {
+        fn uri(&self) -> &ResourceUri {
+            &self.uri
+        }
+        fn try_local_path(&self) -> Option<&std::path::Path> {
+            None
+        }
+        fn size_bytes(&self) -> Option<u64> {
+            Some(self.bytes.len() as u64)
+        }
+        fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+            Ok(Box::new(Cursor::new(self.bytes.clone())))
+        }
+        fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+            Ok(Box::new(Cursor::new(self.bytes.clone())))
+        }
+        fn live_stat(&self) -> Result<Option<LiveResourceStat>, AppError> {
+            Ok(Some(LiveResourceStat {
+                size_bytes: self.bytes.len() as u64,
+                modified_unix_nanos: Some(self.version as u128),
+                created_unix_nanos: Some(1),
+            }))
+        }
+    }
+
+    #[derive(Default)]
+    struct MockEditorFs {
+        files: Mutex<HashMap<String, MemFile>>,
+    }
+
+    impl MockEditorFs {
+        fn put(&self, uri: &str, bytes: Vec<u8>) {
+            let mut map = self.files.lock().unwrap();
+            let next_ver = map.get(uri).map(|f| f.version + 1).unwrap_or(1);
+            map.insert(
+                uri.to_string(),
+                MemFile {
+                    bytes,
+                    version: next_ver,
+                },
+            );
+        }
+        fn get(&self, uri: &str) -> Option<Vec<u8>> {
+            self.files.lock().unwrap().get(uri).map(|f| f.bytes.clone())
+        }
+    }
+
+    impl EditorFsPort for MockEditorFs {
+        fn stat(&self, uri: &ResourceUri) -> Result<VfsEntry, AppError> {
+            let map = self.files.lock().unwrap();
+            let file = map
+                .get(uri.as_str())
+                .ok_or_else(|| AppError::file_not_found(uri.as_str()))?;
+            Ok(VfsEntry {
+                uri: uri.clone(),
+                parent_uri: uri.parent_directory(),
+                name: uri.last_segment().unwrap_or_default(),
+                kind: ResourceKind::File,
+                size_bytes: Some(file.bytes.len() as u64),
+                modified_at: Some(file.version as i64),
+                attrs: DirChildAttrs::default(),
+                is_link: false,
+            })
+        }
+
+        fn open_read(&self, uri: &ResourceUri) -> Result<Box<dyn ResourceHandle>, AppError> {
+            let map = self.files.lock().unwrap();
+            let file = map
+                .get(uri.as_str())
+                .ok_or_else(|| AppError::file_not_found(uri.as_str()))?;
+            Ok(Box::new(MemHandle {
+                uri: uri.clone(),
+                bytes: file.bytes.clone(),
+                version: file.version,
+            }))
+        }
+
+        fn write_atomic(
+            &self,
+            uri: &ResourceUri,
+            bytes: &[u8],
+            expected_stat: Option<&LiveResourceStat>,
+        ) -> Result<LiveResourceStat, AppError> {
+            let mut map = self.files.lock().unwrap();
+            if let Some(exp) = expected_stat {
+                let current = map
+                    .get(uri.as_str())
+                    .ok_or_else(|| AppError::file_not_found(uri.as_str()))?;
+                if current.bytes.len() as u64 != exp.size_bytes
+                    || Some(current.version as u128) != exp.modified_unix_nanos
+                {
+                    return Err(AppError::write_conflict(uri.as_str()));
+                }
+            }
+            let next_ver = map.get(uri.as_str()).map(|f| f.version + 1).unwrap_or(1);
+            map.insert(
+                uri.as_str().to_string(),
+                MemFile {
+                    bytes: bytes.to_vec(),
+                    version: next_ver,
+                },
+            );
+            Ok(LiveResourceStat {
+                size_bytes: bytes.len() as u64,
+                modified_unix_nanos: Some(next_ver as u128),
+                created_unix_nanos: Some(1),
+            })
+        }
+
+        fn list_dir(&self, dir_uri: &ResourceUri) -> Result<Vec<VfsEntry>, AppError> {
+            let prefix = dir_uri.canonical_directory()?.as_str().to_string();
+            let map = self.files.lock().unwrap();
+            Ok(map
+                .iter()
+                .filter_map(|(k, f)| {
+                    let rest = k.strip_prefix(&prefix)?;
+                    if rest.contains('/') {
+                        return None;
+                    }
+                    let uri = ResourceUri::parse(k).ok()?;
+                    Some(VfsEntry {
+                        uri,
+                        parent_uri: Some(dir_uri.clone()),
+                        name: rest.to_string(),
+                        kind: ResourceKind::File,
+                        size_bytes: Some(f.bytes.len() as u64),
+                        modified_at: Some(f.version as i64),
+                        attrs: DirChildAttrs::default(),
+                        is_link: false,
+                    })
+                })
+                .collect())
+        }
+
+        fn ensure_dir(
+            &self,
+            parent_uri: &ResourceUri,
+            name: &str,
+        ) -> Result<ResourceUri, AppError> {
+            let base = parent_uri.canonical_directory()?;
+            ResourceUri::parse(&format!("{}{name}/", base.as_str()))
+        }
+
+        fn delete_file(&self, uri: &ResourceUri) -> Result<(), AppError> {
+            self.files
+                .lock()
+                .unwrap()
+                .remove(uri.as_str())
+                .map(|_| ())
+                .ok_or_else(|| AppError::file_not_found(uri.as_str()))
+        }
+    }
+
+    #[test]
+    fn encoding_and_line_ending_round_trips() {
+        let sample = "你好 OmniView\nline2\nline3";
+        for enc in [
+            EditorEncoding::Utf8,
+            EditorEncoding::Utf8Bom,
+            EditorEncoding::Gb18030,
+            EditorEncoding::Utf16Le,
+            EditorEncoding::Utf16Be,
+        ] {
+            for eol in [
+                EditorLineEnding::Lf,
+                EditorLineEnding::Crlf,
+                EditorLineEnding::Cr,
+            ] {
+                let encoded = encode_text(sample, enc, eol);
+                let detected_enc = detect_encoding(&encoded);
+                assert_eq!(detected_enc, enc, "encoding detection failed for {enc:?}");
+                let decoded = decode_text(&encoded, enc);
+                assert_eq!(detect_line_ending(&decoded), eol);
+                assert_eq!(normalize_to_lf(&decoded), sample);
+            }
+        }
+    }
+
+    #[test]
+    fn open_file_rejects_above_16_mib_limit() {
+        let fs = Arc::new(MockEditorFs::default());
+        let uri = "file:///D:/work/huge.log";
+        fs.put(uri, vec![b'a'; (MAX_LIGHTWEIGHT_EDIT_BYTES + 1) as usize]);
+        let app_data = ResourceUri::parse("file:///D:/appdata/").unwrap();
+        let svc = TextEditorService::new(fs, app_data);
+
+        let err = svc
+            .open_file(EditorOpenFileArgs {
+                uri: uri.to_string(),
+                preferred_encoding: None,
+                initial_line: None,
+            })
+            .unwrap_err();
+        assert_eq!(err.params["reason"], "file_too_large");
+    }
+
+    #[test]
+    fn occ_save_conflict_returns_diff_and_force_overwrite_succeeds() {
+        let fs = Arc::new(MockEditorFs::default());
+        let uri = "file:///D:/work/app.ini";
+        fs.put(uri, b"line1\nline2\nline3".to_vec());
+        let app_data = ResourceUri::parse("file:///D:/appdata/").unwrap();
+        let svc = TextEditorService::new(Arc::clone(&fs) as Arc<dyn EditorFsPort>, app_data);
+
+        let snap = svc
+            .open_file(EditorOpenFileArgs {
+                uri: uri.to_string(),
+                preferred_encoding: None,
+                initial_line: Some(2),
+            })
+            .unwrap();
+        assert_eq!(snap.encoding, EditorEncoding::Utf8);
+        assert_eq!(snap.line_ending, EditorLineEnding::Lf);
+
+        // Simulate external modification after opening.
+        fs.put(uri, b"line1\nexternal\nline3".to_vec());
+
+        let conflict = svc
+            .save(EditorSaveArgs {
+                draft_id: snap.draft_id.clone(),
+                content: "line1\nlocal\nline3".to_string(),
+                encoding: snap.encoding,
+                line_ending: snap.line_ending,
+                force_overwrite: false,
+            })
+            .unwrap();
+        assert_eq!(conflict.status, EditorSaveStatus::Conflict);
+        assert!(!conflict.conflict_diff.is_empty());
+        assert_eq!(fs.get(uri).unwrap(), b"line1\nexternal\nline3");
+
+        let saved = svc
+            .save(EditorSaveArgs {
+                draft_id: snap.draft_id,
+                content: "line1\nlocal\nline3".to_string(),
+                encoding: snap.encoding,
+                line_ending: snap.line_ending,
+                force_overwrite: true,
+            })
+            .unwrap();
+        assert_eq!(saved.status, EditorSaveStatus::Saved);
+        assert_eq!(fs.get(uri).unwrap(), b"line1\nlocal\nline3");
+    }
+
+    #[test]
+    fn recovery_wal_round_trip_ignores_corrupted_entries_and_clears_on_save_as() {
+        let fs = Arc::new(MockEditorFs::default());
+        let app_data = ResourceUri::parse("file:///D:/appdata/").unwrap();
+        let svc = TextEditorService::new(Arc::clone(&fs) as Arc<dyn EditorFsPort>, app_data);
+
+        let draft = svc
+            .create_draft(EditorCreateDraftArgs {
+                title: Some("scratch.md".to_string()),
+                initial_text: Some("# draft".to_string()),
+                encoding: None,
+                line_ending: None,
+            })
+            .unwrap();
+
+        svc.write_recovery(EditorRecoveryWriteArgs {
+            draft_id: draft.draft_id.clone(),
+            uri: None,
+            title: "scratch.md".to_string(),
+            content: "# updated".to_string(),
+            encoding: EditorEncoding::Utf8,
+            line_ending: EditorLineEnding::Crlf,
+        })
+        .unwrap();
+        fs.put(
+            "file:///D:/appdata/recovery/broken.wal",
+            b"{not-json".to_vec(),
+        );
+
+        let list = svc.list_recoveries().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].draft_id, draft.draft_id);
+        assert_eq!(list[0].content, "# updated");
+
+        let saved = svc
+            .save_as(EditorSaveAsArgs {
+                draft_id: draft.draft_id,
+                target_uri: "file:///D:/work/saved.md".to_string(),
+                content: "# updated".to_string(),
+                encoding: EditorEncoding::Utf8,
+                line_ending: EditorLineEnding::Crlf,
+                force_overwrite: false,
+            })
+            .unwrap();
+        assert_eq!(saved.status, EditorSaveStatus::Saved);
+        assert_eq!(fs.get("file:///D:/work/saved.md").unwrap(), b"# updated");
+        assert!(svc.list_recoveries().unwrap().is_empty());
+    }
+
+    #[test]
+    fn resource_mutated_relocates_draft_uri_and_clears_baseline_on_delete() {
+        let fs = Arc::new(MockEditorFs::default());
+        let uri = "file:///D:/work/sub/note.md";
+        fs.put(uri, b"hello".to_vec());
+        let app_data = ResourceUri::parse("file:///D:/appdata/").unwrap();
+        let svc = TextEditorService::new(Arc::clone(&fs) as Arc<dyn EditorFsPort>, app_data);
+
+        let snap = svc
+            .open_file(EditorOpenFileArgs {
+                uri: uri.to_string(),
+                preferred_encoding: None,
+                initial_line: None,
+            })
+            .unwrap();
+
+        svc.on_resource_mutated(
+            ResourceMutationKind::Moved,
+            &ResourceUri::parse("file:///D:/work/sub/").unwrap(),
+            Some(&ResourceUri::parse("file:///D:/archive/sub/").unwrap()),
+            true,
+        );
+        {
+            let sessions = svc.sessions.lock().unwrap();
+            let d = sessions.get(&snap.draft_id).unwrap();
+            assert_eq!(
+                d.uri.as_ref().unwrap().as_str(),
+                "file:///D:/archive/sub/note.md"
+            );
+            assert!(d.baseline.is_some());
+        }
+
+        svc.on_resource_mutated(
+            ResourceMutationKind::Deleted,
+            &ResourceUri::parse("file:///D:/archive/sub/note.md").unwrap(),
+            None,
+            false,
+        );
+        let sessions = svc.sessions.lock().unwrap();
+        let d = sessions.get(&snap.draft_id).unwrap();
+        assert!(d.baseline.is_none());
+    }
+}

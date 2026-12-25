@@ -29,5 +29,12 @@ pub use engine::{
     ProviderInvokeArgs, ProviderRegistry, SessionDemand, EXPLORER_LOCATIONS_COMMAND,
 };
 pub use logger::{LogLevel, SanitizedLogRecord, SanitizedLogger};
+pub use omniview_core::{
+    EditorCloseDraftArgs, EditorCreateDraftArgs, EditorDiffRow, EditorDiffRowKind,
+    EditorDiscardRecoveryArgs, EditorEncoding, EditorLineEnding, EditorOpenFileArgs,
+    EditorRecoveryItem, EditorRecoveryWriteArgs, EditorSaveArgs, EditorSaveAsArgs,
+    EditorSaveResult, EditorSaveStatus, EditorSessionSnapshot, EditorStatSnapshot,
+    EDITOR_LIST_RECOVERIES_COMMAND,
+};
 pub use omniview_plugin_host::{PluginStatus, PDFIUM_PLUGIN_ID};
 pub use sniff::DetectedFormat;

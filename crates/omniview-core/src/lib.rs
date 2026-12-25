@@ -2,6 +2,7 @@ pub mod anchor;
 pub mod collation;
 pub mod document;
 pub mod domain_event;
+pub mod editor;
 pub mod error;
 pub mod event;
 pub mod hlc;
@@ -26,6 +27,13 @@ pub use document::{
     TextChunk, VfsAccessor, VfsEntry, VfsFileOps, VfsProvider, VfsWriter,
 };
 pub use domain_event::{DomainEvent, DomainEventSubscriber, ResourceMutationKind};
+pub use editor::{
+    EditorCloseDraftArgs, EditorCreateDraftArgs, EditorDiffRow, EditorDiffRowKind,
+    EditorDiscardRecoveryArgs, EditorEncoding, EditorFsPort, EditorLineEnding, EditorOpenFileArgs,
+    EditorRecoveryItem, EditorRecoveryWriteArgs, EditorSaveArgs, EditorSaveAsArgs,
+    EditorSaveResult, EditorSaveStatus, EditorSessionSnapshot, EditorStatSnapshot, TextEditorPort,
+    EDITOR_LIST_RECOVERIES_COMMAND, MAX_LIGHTWEIGHT_EDIT_BYTES,
+};
 pub use error::{AppError, ErrorCode};
 pub use event::{CancelHandle, CancelToken, EngineEvent, EventSink};
 pub use hlc::{HlcClock, HlcTimestamp};

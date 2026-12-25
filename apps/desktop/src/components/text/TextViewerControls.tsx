@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import {
   IconBookmark,
   IconFitWidth,
+  IconPencil,
   IconPreview,
   IconReset,
   IconSource,
@@ -140,6 +141,7 @@ export interface TextViewerControlsProps {
   onToggleLogEnd: () => void;
   onLogWindow: (scope: LogWindow) => void;
   onToggleToolsMenu: () => void;
+  onRequestEdit?: () => void;
   onOpenGoTo: () => void;
   onToggleFoldAllStacks: () => void;
   onToggleHistogram: () => void;
@@ -202,6 +204,7 @@ export const TextViewerControls = memo(function TextViewerControls({
   onToggleLogEnd,
   onLogWindow,
   onToggleToolsMenu,
+  onRequestEdit,
   onOpenGoTo,
   onToggleFoldAllStacks,
   onToggleHistogram,
@@ -254,6 +257,18 @@ export const TextViewerControls = memo(function TextViewerControls({
   return (
     <>
       <ViewerDocumentBar docId={docId}>
+        {onRequestEdit && (
+          <button
+            type="button"
+            data-testid="text-edit-btn"
+            aria-label={t('editor.edit')}
+            title={`${t('editor.edit')} (Ctrl+E)`}
+            onClick={onRequestEdit}
+            className="ov-btn-ghost ov-md-tool shrink-0"
+          >
+            <IconPencil size={14} />
+          </button>
+        )}
         {markdown ? (
           <>
             <button

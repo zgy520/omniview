@@ -1,0 +1,221 @@
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { I18nextProvider } from 'react-i18next';
+import { applyLocaleToDocument, defaultManifest, initI18nWithManifest } from '../i18n';
+import { LightweightTextEditor } from '../components/editor/LightweightTextEditor';
+import { DirtyCloseDialog } from '../components/DirtyCloseDialog';
+import { buildExplorerContextActions } from '../components/explorer/contextActions';
+import { editorClient } from '../services/editorClient';
+import { publishResourceMutated } from '../services/resourceMutationBus';
+import {
+  confirmCloseViews,
+  hasDirtyViews,
+  registerDirtyGuard,
+  setDirtyPromptResolver,
+} from '../utils/dirtyGuardRegistry';
+
+vi.mock('../services/editorClient', () => ({
+  editorClient: {
+    openFile: vi.fn(),
+    createDraft: vi.fn(),
+    save: vi.fn(),
+    saveAs: vi.fn(),
+    writeRecovery: vi.fn().mockResolvedValue(undefined),
+    listRecoveries: vi.fn().mockResolvedValue([]),
+    discardRecovery: vi.fn().mockResolvedValue(undefined),
+    closeDraft: vi.fn().mockResolvedValue(undefined),
+    pickSaveUri: vi.fn(),
+  },
+}));
+
+// CodeMirror 6 queries DOM Range client rects during layout measurement.
+if (typeof Range !== 'undefined' && !Range.prototype.getClientRects) {
+  Range.prototype.getClientRects = () =>
+    ({ length: 0, item: () => null, [Symbol.iterator]: function* () {} }) as unknown as DOMRectList;
+}
+if (typeof Range !== 'undefined' && !Range.prototype.getBoundingClientRect) {
+  Range.prototype.getBoundingClientRect = () => new DOMRect(0, 0, 0, 0);
+}
+
+async function renderWithI18n(ui: React.ReactElement, locale = 'en') {
+  const instance = await initI18nWithManifest(undefined, undefined, locale);
+  applyLocaleToDocument(defaultManifest, locale);
+  return render(<I18nextProvider i18n={instance}>{ui}</I18nextProvider>);
+}
+
+describe('P2-04 LightweightTextEditor & dirty close guard', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setDirtyPromptResolver(null);
+  });
+
+  afterEach(() => {
+    setDirtyPromptResolver(null);
+    applyLocaleToDocument(defaultManifest, 'en');
+  });
+
+  it('mounts CodeMirror 6, saves cleanly, and handles OCC conflict modal actions', async () => {
+    vi.mocked(editorClient.save)
+      .mockResolvedValueOnce({
+        status: 'conflict',
+        uri: 'file:///D:/work/note.md',
+        title: 'note.md',
+        size_bytes: 20,
+        baseline: null,
+        conflict_diff: [
+          { kind: 'delete', left_line: 1, right_line: null, text: 'disk line' },
+          { kind: 'insert', left_line: null, right_line: 1, text: 'local line' },
+        ],
+        conflict_truncated: false,
+      })
+      .mockResolvedValueOnce({
+        status: 'saved',
+        uri: 'file:///D:/work/note.md',
+        title: 'note.md',
+        size_bytes: 20,
+        baseline: null,
+        conflict_diff: [],
+        conflict_truncated: false,
+      });
+
+    const onSavedUri = vi.fn();
+    await renderWithI18n(
+      <LightweightTextEditor
+        viewId="v-ed-1"
+        draftId="draft-1"
+        initialUri="file:///D:/work/note.md"
+        initialTitle="note.md"
+        initialContent="hello world"
+        initialEncoding="utf8"
+        initialLineEnding="lf"
+        onSavedUri={onSavedUri}
+      />,
+    );
+
+    expect(screen.getByTestId('lightweight-text-editor')).toBeInTheDocument();
+    expect(screen.getByText('note.md')).toBeInTheDocument();
+
+    // Switching encoding marks the view dirty.
+    fireEvent.change(screen.getByTestId('editor-encoding-select'), {
+      target: { value: 'gb18030' },
+    });
+    expect(hasDirtyViews(['v-ed-1'])).toBe(true);
+
+    // Save triggers OCC conflict dialog showing diff rows.
+    fireEvent.click(screen.getByTestId('editor-save-btn'));
+    const modal = await screen.findByTestId('editor-conflict-modal');
+    expect(modal.textContent).toContain('disk line');
+    expect(modal.textContent).toContain('local line');
+
+    // Force overwrite succeeds and clears dirty state.
+    fireEvent.click(screen.getByTestId('editor-conflict-force-overwrite'));
+    await waitFor(() => {
+      expect(editorClient.save).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          draftId: 'draft-1',
+          encoding: 'gb18030',
+          forceOverwrite: true,
+        }),
+      );
+    });
+    await waitFor(() => {
+      expect(hasDirtyViews(['v-ed-1'])).toBe(false);
+    });
+    expect(onSavedUri).toHaveBeenCalledWith('file:///D:/work/note.md', 'note.md', 20);
+  });
+
+  it('hot-rebinds title on rename and shows rescue banner on delete without closing', async () => {
+    await renderWithI18n(
+      <LightweightTextEditor
+        viewId="v-ed-2"
+        draftId="draft-2"
+        initialUri="file:///D:/work/sub/doc.txt"
+        initialTitle="doc.txt"
+        initialContent="precious edits"
+        initialEncoding="utf8"
+        initialLineEnding="crlf"
+      />,
+    );
+
+    act(() => {
+      publishResourceMutated({
+        event: 'resource_mutated',
+        op_id: 1,
+        kind: 'renamed',
+        uri: 'file:///D:/work/sub/doc.txt',
+        target_uri: 'file:///D:/work/sub/renamed.txt',
+        is_dir: false,
+        trashed: false,
+      });
+    });
+    await waitFor(() => {
+      expect(screen.getByText('renamed.txt')).toBeInTheDocument();
+    });
+
+    act(() => {
+      publishResourceMutated({
+        event: 'resource_mutated',
+        op_id: 2,
+        kind: 'deleted',
+        uri: 'file:///D:/work/sub/renamed.txt',
+        target_uri: null,
+        is_dir: false,
+        trashed: true,
+      });
+    });
+    expect(await screen.findByTestId('editor-missing-banner')).toBeInTheDocument();
+  });
+
+  it('DirtyCloseDialog resolves save / discard / cancel with confirmCloseViews', async () => {
+    const saveMock = vi.fn().mockResolvedValue(true);
+    const discardMock = vi.fn();
+    const unreg = registerDirtyGuard({
+      viewId: 'v-dirty',
+      isDirty: () => true,
+      getTitle: () => 'unsaved.md',
+      save: saveMock,
+      discard: discardMock,
+    });
+
+    const onResolve = vi.fn();
+    await renderWithI18n(
+      <DirtyCloseDialog
+        entries={[{ viewId: 'v-dirty', title: 'unsaved.md' }]}
+        reason="tab"
+        onResolve={onResolve}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('dirty-close-save'));
+    expect(onResolve).toHaveBeenCalledWith('save');
+
+    setDirtyPromptResolver(async () => 'discard');
+    expect(await confirmCloseViews(['v-dirty'], 'tab')).toBe(true);
+    expect(discardMock).toHaveBeenCalledTimes(1);
+
+    setDirtyPromptResolver(async () => 'cancel');
+    expect(await confirmCloseViews(['v-dirty'], 'window')).toBe(false);
+    unreg();
+  });
+
+  it('unlocks Explorer edit action only for lightweight-editable files (excludes Office/PDF)', () => {
+    const mdActions = buildExplorerContextActions({
+      selectedCount: 1,
+      isFile: true,
+      name: 'README.md',
+      writable: true,
+      editEnabled: true,
+    });
+    expect(mdActions.some((a) => a.id === 'edit')).toBe(true);
+
+    for (const nonEditable of ['report.docx', 'sheet.xlsx', 'deck.pptx', 'paper.pdf', 'book.epub']) {
+      const actions = buildExplorerContextActions({
+        selectedCount: 1,
+        isFile: true,
+        name: nonEditable,
+        writable: true,
+        editEnabled: true,
+      });
+      expect(actions.some((a) => a.id === 'edit'), nonEditable).toBe(false);
+    }
+  });
+});

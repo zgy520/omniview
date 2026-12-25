@@ -35,6 +35,32 @@ interface RegisteredGuard {
 const guardsByViewId = new Map<string, RegisteredGuard>();
 let nextToken = 1;
 let promptResolver: DirtyPromptResolver | null = null;
+const listeners = new Set<() => void>();
+let dirtySnapshot: ReadonlySet<string> = new Set();
+
+function refreshDirtySnapshot(): void {
+  const next = new Set<string>();
+  for (const [viewId, entry] of guardsByViewId.entries()) {
+    if (entry.guard.isDirty()) next.add(viewId);
+  }
+  dirtySnapshot = next;
+  for (const listener of listeners) listener();
+}
+
+export function subscribeDirtyGuards(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+export function notifyDirtyGuardChanged(): void {
+  refreshDirtySnapshot();
+}
+
+export function getDirtyViewIdsSnapshot(): ReadonlySet<string> {
+  return dirtySnapshot;
+}
 
 function defaultCancelResolver(): Promise<DirtyCloseAction> {
   return Promise.resolve('cancel');
@@ -45,10 +71,12 @@ export function registerDirtyGuard(guard: DirtyViewGuard): () => void {
   const token = nextToken;
   nextToken += 1;
   guardsByViewId.set(guard.viewId, { token, guard });
+  refreshDirtySnapshot();
   return () => {
     const current = guardsByViewId.get(guard.viewId);
     if (current && current.token === token) {
       guardsByViewId.delete(guard.viewId);
+      refreshDirtySnapshot();
     }
   };
 }

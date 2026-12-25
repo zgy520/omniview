@@ -21,6 +21,8 @@ export interface ViewerHostProps {
   onCloseTab?: (docId: number) => void;
   /** Opens the resource with the OS default application. */
   onOpenWithDefaultApp?: (uri: string) => void;
+  /** Enters lightweight edit mode (only provided for eligible text documents). */
+  onRequestEdit?: (ctx: { line?: number; encoding?: string }) => void;
 }
 
 export type RegisteredViewerComponent =
@@ -61,7 +63,29 @@ function loadOnMount(load: () => Promise<{ default: ComponentType<ViewerHostProp
 }
 
 const TextViewerEntry = loadOnMount(() =>
-  import('../components/TextViewer').then((m) => ({ default: m.TextViewer })),
+  import('../components/TextViewer').then((m) => ({
+    default: function RegisteredTextViewer({
+      tab,
+      onOpenUri,
+      onRevealUri,
+      onReloadTab,
+      onCloseTab,
+      onOpenWithDefaultApp,
+      onRequestEdit,
+    }: ViewerHostProps) {
+      return (
+        <m.TextViewer
+          tab={tab}
+          onOpenUri={onOpenUri}
+          onRevealUri={onRevealUri}
+          onReloadTab={onReloadTab}
+          onCloseTab={onCloseTab}
+          onOpenWithDefaultApp={onOpenWithDefaultApp}
+          onRequestEdit={onRequestEdit}
+        />
+      );
+    },
+  })),
 );
 
 const ImageViewerEntry = loadOnMount(() =>

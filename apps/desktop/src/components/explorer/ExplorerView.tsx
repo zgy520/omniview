@@ -201,6 +201,8 @@ export interface ExplorerViewProps {
     source?: { viewId: string; uri: string },
     promotion?: { previewDocId: number; fingerprint: string },
   ) => Promise<boolean> | boolean | void;
+  /** P2-04: open a lightweight-editable file directly in edit mode. */
+  onEditDocument?: (uri: string, source?: { viewId: string; uri: string }) => Promise<boolean> | boolean | void;
   /** Middle-click background open (EXP-05): never steals focus. */
   onOpenBackground?: (uri: string, kind: 'directory' | 'document') => void;
   /** Open a new directory tab (locked-root escape, EXP-05). */
@@ -231,7 +233,7 @@ export interface ExplorerViewProps {
  * Breadcrumbs + locations only: address text input stays closed per the
  * EXP-01 review until EXP-04 re-examines native input cost.
  */
-export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, onOpenBackground, onOpenDirectory, onOpenInSplit, onOpenWithDefaultApp, onCompareSelected, lockedRootUri, locateKey, locateSeq, isFocusedPane = true, columnsView = false }: ExplorerViewProps) {
+export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, onEditDocument, onOpenBackground, onOpenDirectory, onOpenInSplit, onOpenWithDefaultApp, onCompareSelected, lockedRootUri, locateKey, locateSeq, isFocusedPane = true, columnsView = false }: ExplorerViewProps) {
   const { t } = useTranslation('common');
   const initialScene = useMemo(() => peekTabScene(viewId), [viewId]);
   const [meta, setMeta] = useState<ExplorerSnapshotMeta | null>(null);
@@ -2484,10 +2486,17 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         case 'open':
           await openItem(item);
           break;
-        case 'edit':
-          // Reserved slot for P2-04 lightweight editor integration.
-          await openItem(item);
+        case 'edit': {
+          if (onEditDocument) {
+            const targetUri = item.uri ?? (await resolveItemUri(item, snapshotIdRef.current));
+            if (targetUri) {
+              await onEditDocument(targetUri, { viewId, uri });
+            }
+          } else {
+            await openItem(item);
+          }
           break;
+        }
         case 'open_default':
           return runSystemAction(item, openWithDefaultApp);
         case 'cut':

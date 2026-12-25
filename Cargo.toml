@@ -5,6 +5,7 @@ members = [
     "crates/omniview-vfs",
     "crates/omniview-storage",
     "crates/omniview-viewer-text",
+    "crates/omniview-editor-text",
     "crates/omniview-ext-text-insights",
     "crates/omniview-viewer-image",
     "crates/omniview-viewer-epub",
@@ -30,6 +31,7 @@ omniview-core = { path = "crates/omniview-core" }
 omniview-vfs = { path = "crates/omniview-vfs" }
 omniview-storage = { path = "crates/omniview-storage" }
 omniview-viewer-text = { path = "crates/omniview-viewer-text" }
+omniview-editor-text = { path = "crates/omniview-editor-text" }
 omniview-ext-text-insights = { path = "crates/omniview-ext-text-insights" }
 omniview-viewer-image = { path = "crates/omniview-viewer-image" }
 omniview-viewer-epub = { path = "crates/omniview-viewer-epub" }

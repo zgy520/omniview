@@ -1,5 +1,6 @@
 mod asset;
 mod bookmarks;
+mod editor;
 mod event_bus;
 pub mod explorer;
 mod fs_ops;
@@ -408,6 +409,7 @@ pub struct EngineBuilder {
     plugin_host: Arc<dyn PluginHostPort>,
     entitlement: Arc<EntitlementService>,
     providers: ProviderRegistry,
+    text_editor: Option<Arc<dyn omniview_core::TextEditorPort>>,
     event_bus: Arc<DomainEventBus>,
     scheduler: Arc<WorkScheduler>,
     collation: Arc<CollationService>,
@@ -461,6 +463,7 @@ impl EngineBuilder {
             plugin_host,
             entitlement,
             providers: ProviderRegistry::new(),
+            text_editor: None,
             event_bus: Arc::new(DomainEventBus::new()),
             scheduler: Arc::new(WorkScheduler::new(
                 std::thread::available_parallelism()
@@ -498,6 +501,22 @@ impl EngineBuilder {
     /// Exposes the read-only VFS port so composition roots can inject it into providers (e.g. text/image).
     pub fn vfs_accessor(&self) -> Arc<dyn VfsAccessor> {
         Arc::clone(&self.vfs) as Arc<dyn VfsAccessor>
+    }
+
+    /// Exposes the headless filesystem port for the lightweight text editor crate.
+    pub fn editor_fs_port(&self) -> Arc<dyn omniview_core::EditorFsPort> {
+        Arc::new(editor::VfsEditorFsAdapter::new(Arc::clone(&self.vfs)))
+    }
+
+    /// Exposes the platform app-data directory URI (used for crash-recovery WAL isolation).
+    pub fn app_data_dir_uri(&self) -> Result<ResourceUri, AppError> {
+        self.host.app_data_dir_uri()
+    }
+
+    /// Injects the headless lightweight text editor port (wired in `omniview-wiring`).
+    pub fn with_text_editor(mut self, text_editor: Arc<dyn omniview_core::TextEditorPort>) -> Self {
+        self.text_editor = Some(text_editor);
+        self
     }
 
     /// Exposes the plugin resolver port so composition roots can inject it into plugin-backed providers (e.g. PDF).
@@ -539,6 +558,7 @@ impl EngineBuilder {
             plugin_host: self.plugin_host,
             entitlement: self.entitlement,
             providers: self.providers,
+            text_editor: self.text_editor,
             event_bus: self.event_bus,
             scheduler: self.scheduler,
             next_doc_id: AtomicU64::new(1),
@@ -569,6 +589,7 @@ pub struct OmniViewEngine {
     plugin_host: Arc<dyn PluginHostPort>,
     entitlement: Arc<EntitlementService>,
     providers: ProviderRegistry,
+    text_editor: Option<Arc<dyn omniview_core::TextEditorPort>>,
     pub(super) event_bus: Arc<DomainEventBus>,
     scheduler: Arc<WorkScheduler>,
     next_doc_id: AtomicU64,

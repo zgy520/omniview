@@ -300,6 +300,9 @@ impl OmniViewEngine {
                 self.rebind_open_sessions(&uri, dest, is_dir);
             }
         }
+        if let Some(editor) = self.text_editor.as_ref() {
+            editor.on_resource_mutated(kind, &uri, target_uri.as_ref(), is_dir);
+        }
         self.event_bus.publish(&DomainEvent::ResourceMutated {
             op_id,
             mutation: kind,

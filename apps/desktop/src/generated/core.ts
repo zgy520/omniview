@@ -319,6 +319,38 @@ export type FsTransferStatus = "completed" | "conflicts_detected" | "cancelled";
 
 export type FsTransferResult = { status: FsTransferStatus, completed: Array<FsTransferItemResult>, skipped: Array<string>, conflicts: Array<FsTransferConflict>, failed: Array<FsTransferFailure>, op_ids: Array<number>, };
 
+export type EditorEncoding = "utf8" | "utf8_bom" | "gb18030" | "utf16_le" | "utf16_be";
+
+export type EditorLineEnding = "lf" | "crlf" | "cr";
+
+export type EditorStatSnapshot = { size_bytes: number, modified_unix_nanos?: string | null, created_unix_nanos?: string | null, };
+
+export type EditorOpenFileArgs = { uri: string, preferredEncoding?: EditorEncoding | null, initialLine?: number | null, };
+
+export type EditorCreateDraftArgs = { title?: string | null, initialText?: string | null, encoding?: EditorEncoding | null, lineEnding?: EditorLineEnding | null, };
+
+export type EditorSessionSnapshot = { draft_id: string, uri: string | null, title: string, content: string, encoding: EditorEncoding, line_ending: EditorLineEnding, baseline: EditorStatSnapshot | null, initial_line: number | null, size_bytes: number, };
+
+export type EditorSaveArgs = { draftId: string, content: string, encoding: EditorEncoding, lineEnding: EditorLineEnding, forceOverwrite: boolean, };
+
+export type EditorSaveAsArgs = { draftId: string, targetUri: string, content: string, encoding: EditorEncoding, lineEnding: EditorLineEnding, forceOverwrite: boolean, };
+
+export type EditorDiffRowKind = "equal" | "delete" | "insert";
+
+export type EditorDiffRow = { kind: EditorDiffRowKind, left_line: number | null, right_line: number | null, text: string, };
+
+export type EditorSaveStatus = "saved" | "conflict";
+
+export type EditorSaveResult = { status: EditorSaveStatus, uri: string, title: string, size_bytes: number, baseline: EditorStatSnapshot | null, conflict_diff: Array<EditorDiffRow>, conflict_truncated: boolean, };
+
+export type EditorRecoveryWriteArgs = { draftId: string, uri?: string | null, title: string, content: string, encoding: EditorEncoding, lineEnding: EditorLineEnding, };
+
+export type EditorRecoveryItem = { draft_id: string, uri: string | null, title: string, content: string, encoding: EditorEncoding, line_ending: EditorLineEnding, updated_at_ms: number, size_bytes: number, };
+
+export type EditorDiscardRecoveryArgs = { draftId: string, };
+
+export type EditorCloseDraftArgs = { draftId: string, };
+
 export type CoreCommandMap = {
   "history_get": { request: undefined; response: HistoryState };
   "history_apply": { request: HistoryApplyArgs; response: HistoryState };
@@ -364,6 +396,14 @@ export type CoreCommandMap = {
   "fs_rename": { request: FsRenameArgs; response: FsEntryResult };
   "fs_delete": { request: FsDeleteArgs; response: FsDeleteResult };
   "fs_transfer": { request: FsTransferArgs; response: FsTransferResult };
+  "editor_open_file": { request: EditorOpenFileArgs; response: EditorSessionSnapshot };
+  "editor_create_draft": { request: EditorCreateDraftArgs; response: EditorSessionSnapshot };
+  "editor_save": { request: EditorSaveArgs; response: EditorSaveResult };
+  "editor_save_as": { request: EditorSaveAsArgs; response: EditorSaveResult };
+  "editor_write_recovery": { request: EditorRecoveryWriteArgs; response: null };
+  "editor_list_recoveries": { request: undefined; response: Array<EditorRecoveryItem> };
+  "editor_discard_recovery": { request: EditorDiscardRecoveryArgs; response: null };
+  "editor_close_draft": { request: EditorCloseDraftArgs; response: null };
 };
 export const CORE_COMMANDS = {
   historyGet: "history_get",
@@ -412,4 +452,12 @@ export const CORE_COMMANDS = {
   fsRename: "fs_rename",
   fsDelete: "fs_delete",
   fsTransfer: "fs_transfer",
+  editorOpenFile: "editor_open_file",
+  editorCreateDraft: "editor_create_draft",
+  editorSave: "editor_save",
+  editorSaveAs: "editor_save_as",
+  editorWriteRecovery: "editor_write_recovery",
+  editorListRecoveries: "editor_list_recoveries",
+  editorDiscardRecovery: "editor_discard_recovery",
+  editorCloseDraft: "editor_close_draft",
 } as const;

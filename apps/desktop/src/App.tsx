@@ -62,7 +62,25 @@ import { requestTextDiff, type CompareMode, type CompareTarget } from './compone
 import { SplitPaneChooser } from './components/explorer/SplitPaneChooser';
 import { setActiveKeyMode } from './utils/shortcut';
 import { collectViewCommands } from './utils/commandRegistry';
-import { confirmCloseViews, hasDirtyViews } from './utils/dirtyGuardRegistry';
+import {
+  confirmCloseViews,
+  getDirtyViewIdsSnapshot,
+  hasDirtyViews,
+  setDirtyPromptResolver,
+  subscribeDirtyGuards,
+  type DirtyCloseAction,
+  type DirtyCloseReason,
+  type DirtyViewSummary,
+} from './utils/dirtyGuardRegistry';
+import { DirtyCloseDialog } from './components/DirtyCloseDialog';
+import { isLightweightEditableExt } from './components/explorer/fileOps';
+import { editorClient } from './services/editorClient';
+import { LazyLightweightEditor } from './viewers/lightweightEditorEntry';
+import type {
+  EditorEncoding,
+  EditorRecoveryItem,
+  EditorSessionSnapshot,
+} from './generated/core';
 import { ShellSlotsProvider } from './components/ShellSlots';
 import { useExternalChangeMonitor } from './hooks/useExternalChangeMonitor';
 import { notifySourceChangedBlocked } from './services/externalChangeRegistry';
@@ -438,6 +456,28 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   const pickFilesRef = useRef<() => Promise<void>>(async () => {});
   const pickerPendingRef = useRef(false);
   const closeTabRef = useRef<(docId: number) => Promise<void>>(async () => {});
+  const [editingSessions, setEditingSessions] = useState<
+    Record<number, EditorSessionSnapshot & { initialDirty?: boolean }>
+  >({});
+  const editingSessionsRef = useRef(editingSessions);
+  editingSessionsRef.current = editingSessions;
+  const nextDraftDocIdRef = useRef(-100_000);
+  const [dirtyPrompt, setDirtyPrompt] = useState<{
+    entries: DirtyViewSummary[];
+    reason: DirtyCloseReason;
+    resolve: (action: DirtyCloseAction) => void;
+  } | null>(null);
+  const [recoveries, setRecoveries] = useState<EditorRecoveryItem[]>([]);
+  const dirtyViewIds = useSyncExternalStore(subscribeDirtyGuards, getDirtyViewIdsSnapshot);
+  const viewBindings = useAppStore((s) => s.viewBindings);
+  const dirtyDocIds = useMemo(() => {
+    const out = new Set<number>();
+    if (dirtyViewIds.size === 0) return out;
+    for (const [docIdStr, binding] of Object.entries(viewBindings)) {
+      if (dirtyViewIds.has(binding.viewId)) out.add(Number(docIdStr));
+    }
+    return out;
+  }, [dirtyViewIds, viewBindings]);
   const explorerPreviewRef = useRef<(uri: string) => Promise<void>>(async () => {});
   const explorerPreviewSeqRef = useRef(0);
   const reopenClosedTabRef = useRef<() => Promise<void>>(async () => {});
@@ -494,23 +534,174 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     };
   }, []);
 
+  useEffect(() => {
+    setDirtyPromptResolver(
+      (entries, reason) =>
+        new Promise<DirtyCloseAction>((resolve) => {
+          setDirtyPrompt({ entries, reason, resolve });
+        }),
+    );
+    return () => setDirtyPromptResolver(null);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void editorClient
+        .listRecoveries()
+        .then((items) => {
+          if (!cancelled && items.length > 0) setRecoveries(items);
+        })
+        .catch(() => {});
+    }, 1500);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, []);
+
+  const isDraftTab = (tab: DocOpenResponse | undefined | null): boolean =>
+    Boolean(tab && (tab.viewer_kind === 'editor_draft' || tab.uri.startsWith('draft://')));
+
+  const mapTextEncodingToEditor = (enc?: string): EditorEncoding | null => {
+    if (!enc) return null;
+    const norm = enc.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (norm === 'UTF8BOM') return 'utf8_bom';
+    if (norm === 'GB18030' || norm === 'GBK' || norm === 'GB2312') return 'gb18030';
+    if (norm === 'UTF16LE') return 'utf16_le';
+    if (norm === 'UTF16BE') return 'utf16_be';
+    if (norm === 'UTF8') return 'utf8';
+    return null;
+  };
+
+  const handleRequestEdit = useCallback(
+    async (tab: DocOpenResponse, ctx?: { line?: number; encoding?: string }) => {
+      if (editingSessionsRef.current[tab.doc_id]) return;
+      try {
+        const snap = await editorClient.openFile({
+          uri: tab.uri,
+          preferredEncoding: mapTextEncodingToEditor(ctx?.encoding),
+          initialLine: ctx?.line ?? null,
+        });
+        setEditingSessions((prev) => ({ ...prev, [tab.doc_id]: snap }));
+      } catch (err) {
+        const params =
+          err && typeof err === 'object' ? (err as { params?: Record<string, unknown> }).params : undefined;
+        if (params?.reason === 'file_too_large') {
+          setLastError({
+            code: 'INTERNAL_ERROR',
+            params: { reason: 'file_too_large' },
+            recoverable: true,
+            uri: tab.uri,
+          });
+          return;
+        }
+        setLastError({ ...normalizeAppError(err), uri: tab.uri });
+      }
+    },
+    [],
+  );
+
+  const handleExitEditMode = useCallback(async (docId: number, saved: boolean) => {
+    const session = editingSessionsRef.current[docId];
+    if (!session) return;
+    const viewId = useAppStore.getState().viewBindings[docId]?.viewId;
+    if (viewId && hasDirtyViews([viewId])) {
+      if (!(await confirmCloseViews([viewId], 'tab'))) return;
+    }
+    await editorClient.closeDraft(session.draft_id).catch(() => {});
+    setEditingSessions((prev) => {
+      const next = { ...prev };
+      delete next[docId];
+      return next;
+    });
+    if (saved && docId > 0) {
+      await reloadTabRef.current(docId);
+    }
+  }, []);
+
+  const handleNewDraft = useCallback(
+    async (recovery?: EditorRecoveryItem) => {
+      try {
+        const snap = await editorClient.createDraft({
+          title: recovery?.title ?? t('editor.untitled'),
+          initialText: recovery?.content ?? '',
+          encoding: recovery?.encoding ?? 'utf8',
+          lineEnding: recovery?.line_ending ?? 'lf',
+        });
+        if (recovery) {
+          await editorClient.discardRecovery(recovery.draft_id).catch(() => {});
+          setRecoveries((prev) => prev.filter((item) => item.draft_id !== recovery.draft_id));
+        }
+        const draftDocId = nextDraftDocIdRef.current;
+        nextDraftDocIdRef.current -= 1;
+        const draftTab: DocOpenResponse = {
+          doc_id: draftDocId,
+          file_id: `draft:${snap.draft_id}`,
+          uri: recovery?.uri ?? `draft://${snap.draft_id}`,
+          viewer_kind: 'editor_draft',
+          capabilities: {
+            read: true,
+            search: true,
+            outline: false,
+            text_extract: true,
+            edit: true,
+            export: false,
+          },
+          metadata: {
+            title: snap.title,
+            mime_or_ext: 'txt',
+            size_bytes: snap.size_bytes,
+          },
+          fast_fingerprint: '',
+          canonical_key: null,
+          identity_verified: false,
+          last_anchor: null,
+          zoom_scale: 1,
+          view_state: null,
+          open_ms: 0,
+        };
+        setEditingSessions((prev) => ({
+          ...prev,
+          [draftDocId]: {
+            ...snap,
+            uri: recovery?.uri ?? null,
+            initialDirty: Boolean(recovery),
+          },
+        }));
+        openTab(draftTab, { activate: true, allowDuplicate: true });
+      } catch (err) {
+        setLastError(normalizeAppError(err));
+      }
+    },
+    [openTab, t],
+  );
+
   const persistWorkspaceSession = useCallback(async () => {
     if (!restoreSessionRef.current || !sessionHydratedRef.current) return;
     const state = useAppStore.getState();
     const open_uris = state.tabs
-      .filter((tb) => !isPreviewTab(tb))
+      .filter((tb) => !isPreviewTab(tb) && tb.viewer_kind !== 'editor_draft')
       .map((tb) => tb.uri)
-      .filter((u) => !isEphemeralUri(u));
+      .filter((u) => !isEphemeralUri(u) && !u.startsWith('draft://'));
     const activeTab = state.tabs.find((tb) => tb.doc_id === state.activeDocId);
-    const activeCandidate = activeTab && !isPreviewTab(activeTab) ? activeTab.uri : null;
-    const active_uri = activeCandidate && !isEphemeralUri(activeCandidate) ? activeCandidate : null;
-    // One entry per pinned instance (WS-04); preview/ephemeral instances excluded.
+    const activeCandidate =
+      activeTab && !isPreviewTab(activeTab) && activeTab.viewer_kind !== 'editor_draft'
+        ? activeTab.uri
+        : null;
+    const active_uri =
+      activeCandidate && !isEphemeralUri(activeCandidate) && !activeCandidate.startsWith('draft://')
+        ? activeCandidate
+        : null;
+    // One entry per pinned instance (WS-04); preview/ephemeral/draft instances excluded.
     const pinned_uris = state.tabs
       .filter(
         (tb) =>
           state.pinnedDocIds.includes(tb.doc_id) &&
           !isPreviewTab(tb) &&
-          !isEphemeralUri(tb.uri),
+          tb.viewer_kind !== 'editor_draft' &&
+          !isEphemeralUri(tb.uri) &&
+          !tb.uri.startsWith('draft://'),
       )
       .map((tb) => tb.uri);
     if (open_uris.length > 0) everHadDocumentRef.current = true;
@@ -533,7 +724,8 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     [],
   );
   const visibleTabs = [activeDirectoryTab ? null : activeTab, secondaryTab].filter(
-    (tab): tab is DocOpenResponse => tab !== null,
+    (tab): tab is DocOpenResponse =>
+      tab !== null && tab.doc_id > 0 && !editingSessions[tab.doc_id] && !isDraftTab(tab),
   );
   const {
     notices: externalChangeNotices,
@@ -2203,8 +2395,17 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     const closeGeneration = historyGeneration.current;
     closingDocIdsRef.current.add(docId);
     try {
-      if (!useAppStore.getState().hibernatedDocIds.includes(docId)) {
-        if (!isPreviewTab(target)) await flushViewerState(docId);
+      const editSession = editingSessionsRef.current[docId];
+      if (editSession) {
+        await editorClient.closeDraft(editSession.draft_id).catch(() => {});
+        setEditingSessions((prev) => {
+          const next = { ...prev };
+          delete next[docId];
+          return next;
+        });
+      }
+      if (docId > 0 && !useAppStore.getState().hibernatedDocIds.includes(docId)) {
+        if (!isPreviewTab(target) && !editSession) await flushViewerState(docId);
         try {
           await engineClient.docClose(docId);
         } catch (err) {
@@ -2212,14 +2413,18 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
           return false;
         }
       }
-      if (!sessionHydratedRef.current && !isPreviewTab(target)) {
+      if (!sessionHydratedRef.current && !isPreviewTab(target) && docId > 0) {
         closedBeforeHydrationUrisRef.current.add(target.uri);
       }
-      revokeRemoteImageConsent(docId);
-      clearEpubSpineCache(docId);
-      setWakeError(docId, null);
+      if (docId > 0) {
+        revokeRemoteImageConsent(docId);
+        clearEpubSpineCache(docId);
+        setWakeError(docId, null);
+      }
       if (
+        docId > 0 &&
         !isPreviewTab(target) &&
+        !isDraftTab(target) &&
         !isEphemeralUri(target.uri) &&
         recordRecentRef.current &&
         historyGeneration.current === closeGeneration
@@ -2641,6 +2846,11 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
               return true;
             }
           }
+        }
+        if (ctx.mod && !e.altKey && !e.shiftKey && !e.isComposing && e.key.toLowerCase() === 'n') {
+          e.preventDefault();
+          void handleNewDraft();
+          return true;
         }
         if (matchesActionShortcut(e, 'command_palette', overrides)) {
           e.preventDefault();
@@ -3508,6 +3718,14 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         if (kind === 'directory') openDirectoryTab(uri, { activate: false });
         else void openUriInternal(uri, { activate: false, source: { viewId: tab.viewId, uri: tab.uri } });
       }}
+      onEditDocument={async (uri, source) => {
+        const opened = await handleOpenUri(uri, undefined, source);
+        if (opened) {
+          const tabToEdit = useAppStore.getState().tabs.find((tb) => tb.uri === uri && !tb.preview);
+          if (tabToEdit) void handleRequestEdit(tabToEdit);
+        }
+        return opened;
+      }}
       onOpenDocument={async (uri, source, promotion) => {
         const opened = await handleOpenUri(uri, undefined, source);
         if (opened && promotion) {
@@ -3522,7 +3740,44 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
       }}
     />
   );
+  const renderEditingPane = (tabItem: DocOpenResponse, editSession: EditorSessionSnapshot & { initialDirty?: boolean }) => {
+    const viewId = viewBindings[tabItem.doc_id]?.viewId ?? `doc-${tabItem.doc_id}`;
+    return (
+      <LazyLightweightEditor
+        key={editSession.draft_id}
+        viewId={viewId}
+        draftId={editSession.draft_id}
+        initialUri={editSession.uri}
+        initialTitle={editSession.title}
+        initialContent={editSession.content}
+        initialEncoding={editSession.encoding}
+        initialLineEnding={editSession.line_ending}
+        initialLine={editSession.initial_line}
+        initialDirty={editSession.initialDirty}
+        onExitToReadOnly={
+          tabItem.doc_id > 0
+            ? (saved) => void handleExitEditMode(tabItem.doc_id, saved)
+            : undefined
+        }
+        onSavedUri={(nextUri, nextTitle, sizeBytes) => {
+          useAppStore.setState((st) => ({
+            tabs: st.tabs.map((tb) =>
+              tb.doc_id === tabItem.doc_id
+                ? {
+                    ...tb,
+                    uri: nextUri,
+                    metadata: { ...tb.metadata, title: nextTitle, size_bytes: sizeBytes },
+                  }
+                : tb,
+            ),
+          }));
+        }}
+      />
+    );
+  };
   const renderDocPane = (tab: DocOpenResponse) => {
+    const activeEdit = editingSessions[tab.doc_id];
+    if (activeEdit) return renderEditingPane(tab, activeEdit);
     const ViewerComp = getViewerComponent(tab.viewer_kind);
     if (!ViewerComp || hibernatedDocIds.includes(tab.doc_id)) {
       return (
@@ -3531,6 +3786,10 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         </div>
       );
     }
+    const editCb =
+      tab.viewer_kind === 'text' && !tab.preview && isLightweightEditableExt(tab.metadata.title)
+        ? (ctx: { line?: number; encoding?: string }) => void handleRequestEdit(tab, ctx)
+        : undefined;
     return (
       <ActiveViewerHost
         key={tab.doc_id}
@@ -3542,6 +3801,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         onReloadTab={viewerCallbacks.onReloadTab}
         onCloseTab={viewerCallbacks.onCloseTab}
         onOpenWithDefaultApp={viewerCallbacks.onOpenWithDefaultApp}
+        onRequestEdit={editCb}
       />
     );
   };
@@ -3928,6 +4188,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
             showFilePaths={recordRecentFiles}
             wakeErrorDocIds={Object.keys(wakeErrors).map(Number)}
             pinnedDocIds={pinnedDocIds}
+            dirtyDocIds={dirtyDocIds}
           />
         )}
 
@@ -3959,6 +4220,43 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
               onIgnore={ignoreExternalChange}
             />
           ))}
+
+      {recoveries.length > 0 && (
+        <div
+          role="status"
+          data-testid="editor-recovery-banner"
+          className="flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-fg)]"
+        >
+          <span className="min-w-0 wrap-anywhere">
+            {t('editor.recovery_banner', {
+              count: recoveries.length,
+              name: recoveries[0].title,
+            })}
+          </span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="editor-recovery-discard"
+              onClick={() => {
+                const target = recoveries[0];
+                void editorClient.discardRecovery(target.draft_id).catch(() => {});
+                setRecoveries((prev) => prev.filter((item) => item.draft_id !== target.draft_id));
+              }}
+              className="ov-btn-ghost h-6 px-2"
+            >
+              {t('editor.recovery_discard')}
+            </button>
+            <button
+              type="button"
+              data-testid="editor-recovery-restore"
+              onClick={() => void handleNewDraft(recoveries[0])}
+              className="h-6 rounded bg-[var(--ov-accent)] px-2.5 font-medium text-white"
+            >
+              {t('editor.recovery_restore')}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Main Content Workspace */}
       <main ref={mainWorkspaceRef} className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -4028,6 +4326,10 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
                       onRemove={() => void handleCloseTab(id)} />
                   ) : <div className="p-4">{t('app.loading')}</div>;
                 }
+                const activeEdit = editingSessions[tabItem.doc_id];
+                if (activeEdit) {
+                  return renderEditingPane(tabItem, activeEdit);
+                }
                 const ViewerComp = getViewerComponent(tabItem.viewer_kind);
                 if (!ViewerComp) {
                   return (
@@ -4041,6 +4343,13 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
                     </div>
                   );
                 }
+                const editCb =
+                  tabItem.viewer_kind === 'text' &&
+                  !tabItem.preview &&
+                  isLightweightEditableExt(tabItem.metadata.title)
+                    ? (ctx: { line?: number; encoding?: string }) =>
+                        void handleRequestEdit(tabItem, ctx)
+                    : undefined;
                 return (
                   <ActiveViewerHost
                     key={tabItem.doc_id}
@@ -4052,6 +4361,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
                     onReloadTab={viewerCallbacks.onReloadTab}
                     onCloseTab={viewerCallbacks.onCloseTab}
                     onOpenWithDefaultApp={viewerCallbacks.onOpenWithDefaultApp}
+                    onRequestEdit={editCb}
                   />
                 );
               };
@@ -4536,6 +4846,17 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         onCloseOtherTabs={(docId) => void handleCloseOtherTabs(docId)}
         onCloseAllTabs={() => void handleCloseAllTabs()}
       />
+      {dirtyPrompt && (
+        <DirtyCloseDialog
+          entries={dirtyPrompt.entries}
+          reason={dirtyPrompt.reason}
+          onResolve={(action) => {
+            const resolve = dirtyPrompt.resolve;
+            setDirtyPrompt(null);
+            resolve(action);
+          }}
+        />
+      )}
       </div>
     </ShellSlotsProvider>
   );
