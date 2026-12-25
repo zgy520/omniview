@@ -281,3 +281,9 @@ flowchart TB
 - **契约与架构**：`pnpm ipc:check`（8 + 4 文件）通过；`python tests/scripts/check_architecture.py` 0 违规（7 语种一致）；Python `unittest` 34/34 通过。
 - **前端与构建**：`tsc --noEmit` 0 错误；`vite build` 3.00 s 通过（`index` **9.24 kB** / gzip 3.58 kB、`LightweightTextEditor` **33.93 kB** / gzip 10.12 kB、`NotesCanvasWorkspace` **103.65 kB** / gzip 27.00 kB、`vendor-codemirror` **371.02 kB** / gzip 120.49 kB、`TextViewer` **442.55 kB** / gzip 125.85 kB，首屏与只读零静态泄漏）；Vitest 全量 157 文件 **1,505/1,505** 验证通过（首轮全并发下 `explorerExperience.test.tsx` 1 项 20ms 时序敏感用例波动，单独复跑 63/63 通过；新增 `layoutGuard` 德/法 RTL 编辑器与画布用例全过）。
 - **真浏览器 + Rust 桥 E2E**：新增 `phase2-synergy-and-ux-regressions`（一次覆盖 P0-1/P0-2/P1-1~P1-8 与 P2 跨标签撤销/重做）**通过**（4,907 ms），前 4 项 `phase2-*` 用例同期 **4/4 通过**（待 Windows 真机复核项见 [manual-qa.md](manual-qa.md#phase2-package-ef)）。
+
+### 2026-12-26 · Windows 开发版数据隔离
+
+- Phase 2 桌面壳使用独立 Tauri 标识 `com.omniview.phase2`，主线保留 `com.omniview.desktop`。两者分别使用对应的本地应用数据目录。此标识限开发分支，正式合并前须复核应用身份和数据迁移方案。后续涉及不兼容迁移的开发构建须先隔离标识，单独的构建目录无法隔离数据。
+- 本机一次性恢复已保留原 V007，主线使用升级前 V006 快照。没有修改迁移规则或放宽版本检查。旧版共用标识的 Phase 2 EXE 不应再启动。
+- Windows 自测通过：`pnpm --dir apps/desktop tauri build --no-bundle`、`python tests/scripts/check_architecture.py`、双版本同时启动且窗口响应，独立数据库分别为 V006、V007，完整性与外键检查均通过。人工验收待确认。
