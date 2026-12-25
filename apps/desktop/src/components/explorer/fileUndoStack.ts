@@ -18,7 +18,12 @@ export type FileUndoEntry =
       /** Destination directory URI where the moved items currently reside. */
       destDirUri: string;
       /** Items to move back to their original parent directory. */
-      moves: Array<{ currentUri: string; originalParentUri: string; name: string }>;
+      moves: Array<{
+        currentUri: string;
+        originalParentUri: string;
+        name: string;
+        originalName?: string;
+      }>;
       label: string;
     };
 
@@ -34,6 +39,13 @@ export class FileUndoStack {
       this.entries.splice(0, this.entries.length - MAX_UNDO_ENTRIES);
     }
     this.future = [];
+  }
+
+  pushFromRedo(entry: FileUndoEntry): void {
+    this.entries.push(entry);
+    if (this.entries.length > MAX_UNDO_ENTRIES) {
+      this.entries.splice(0, this.entries.length - MAX_UNDO_ENTRIES);
+    }
   }
 
   pop(): FileUndoEntry | undefined {

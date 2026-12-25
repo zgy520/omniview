@@ -885,7 +885,7 @@ export const explorer = [
       await ui.right(`row('chapter2.txt')`);
       await ui.wait(`!!id('explorer-context-menu')?.contains(active())`);
       await ui.key('ArrowDown'); await ui.key('x');
-      await ui.expect('menu owns navigation and typing', `active()===id('explorer-context-open_default') && row('chapter2.txt')?.ariaSelected==='true' && !id('explorer-filter-input').value`);
+      await ui.expect('menu owns navigation and typing', `active()===id('explorer-context-edit') && row('chapter2.txt')?.ariaSelected==='true' && !id('explorer-filter-input').value`);
       await ui.key('Escape');
       await ui.expect('menu returns focus to list', `active()===id('explorer-list')`);
       await ui.ctrl('a');

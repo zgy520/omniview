@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { handleMenuKeyDown, trapModalFocusKeyDown, useMenuFocus, useModalFocusTrap } from '../../utils/focusTrap';
 import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
@@ -115,7 +115,27 @@ export function ExplorerOverlays({
 }: ExplorerOverlaysProps) {
   const { t } = useTranslation('common');
   const menuRef = useRef<HTMLDivElement>(null);
+  const [menuPos, setMenuPos] = useState<{ left: number; top: number } | null>(null);
   useMenuFocus(contextMenu !== null, menuRef, surfaceRef);
+  useLayoutEffect(() => {
+    if (!contextMenu) {
+      setMenuPos(null);
+      return;
+    }
+    const margin = 8;
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1024;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 768;
+    const rect = menuRef.current?.getBoundingClientRect();
+    const w = rect?.width || 224;
+    const h = rect?.height || 440;
+    const left = Math.max(margin, Math.min(contextMenu.x, vw - w - margin));
+    let top = contextMenu.y;
+    if (top + h + margin > vh) {
+      const flipped = contextMenu.y - h;
+      top = flipped >= margin ? flipped : Math.max(margin, vh - h - margin);
+    }
+    setMenuPos({ left, top });
+  }, [contextMenu, selectedCount, writable, hasClipboard]);
   const contextItem = contextMenu?.item ?? null;
   const [copyStatus, setCopyStatus] = useState<'collection_copied' | 'collection_copy_failed' | null>(null);
   const copyRequest = useRef(0);
@@ -266,10 +286,10 @@ export function ExplorerOverlays({
           onKeyDown={(event) => handleMenuKeyDown(menuRef.current, event)}
           aria-label={contextItem?.name ?? t('explorer.directory')}
           data-testid="explorer-context-menu"
-          className="ov-popover fixed z-50 flex w-56 flex-col rounded-xl p-1.5 text-xs"
+          className="ov-popover fixed z-50 flex max-h-[calc(100vh-16px)] w-56 flex-col overflow-y-auto rounded-xl p-1.5 text-xs"
           style={{
-            left: Math.max(8, Math.min(contextMenu.x, (typeof window !== 'undefined' ? window.innerWidth : 1024) - 236)),
-            top: Math.max(8, Math.min(contextMenu.y, (typeof window !== 'undefined' ? window.innerHeight : 768) - 280)),
+            left: menuPos?.left ?? Math.max(8, Math.min(contextMenu.x, (typeof window !== 'undefined' ? window.innerWidth : 1024) - 236)),
+            top: menuPos?.top ?? Math.max(8, Math.min(contextMenu.y, (typeof window !== 'undefined' ? window.innerHeight : 768) - 460)),
           }}
           onPointerDown={(e) => e.stopPropagation()}
         >

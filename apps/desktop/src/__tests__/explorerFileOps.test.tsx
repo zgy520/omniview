@@ -9,6 +9,8 @@ import {
   validateClientEntryName,
 } from '../components/explorer/fileOps';
 import { buildExplorerContextActions } from '../components/explorer/contextActions';
+import { FileUndoStack } from '../components/explorer/fileUndoStack';
+import { ExplorerOverlays } from '../components/explorer/ExplorerOverlays';
 import { ExplorerView } from '../components/explorer/ExplorerView';
 import { explorerClient } from '../services/explorerClient';
 import { setActiveKeyMode } from '../utils/shortcut';
@@ -287,5 +289,98 @@ describe('P2-02 ExplorerView file management flows', () => {
     await screen.findByText('notes.md');
     fireEvent.click(screen.getByTestId('explorer-new-folder'));
     expect(await screen.findByTestId('explorer-dialog-create_dir')).toBeInTheDocument();
+  });
+
+  it('preserves remaining redo entries when pushFromRedo is called after multiple undos', () => {
+    const stack = new FileUndoStack();
+    const e1 = {
+      kind: 'rename' as const,
+      currentUri: 'file:///D:/work/b.txt',
+      previousName: 'a.txt',
+      label: 'a.txt → b.txt',
+    };
+    const e2 = {
+      kind: 'move' as const,
+      destDirUri: 'file:///D:/work/sub/',
+      moves: [
+        {
+          currentUri: 'file:///D:/work/sub/b (2).txt',
+          originalParentUri: 'file:///D:/work/',
+          name: 'b (2).txt',
+          originalName: 'b.txt',
+        },
+      ],
+      label: 'b (2).txt',
+    };
+    stack.push(e1);
+    stack.push(e2);
+
+    const undone2 = stack.pop()!;
+    stack.pushRedo(undone2);
+    const undone1 = stack.pop()!;
+    stack.pushRedo(undone1);
+    expect(stack.size).toBe(0);
+    expect(stack.redoSize).toBe(2);
+
+    const redone1 = stack.popRedo()!;
+    stack.pushFromRedo(redone1);
+    expect(stack.size).toBe(1);
+    expect(stack.redoSize).toBe(1);
+
+    const redone2 = stack.popRedo()!;
+    expect(redone2).toEqual(e2);
+    expect(redone2.kind === 'move' ? redone2.moves[0].originalName : undefined).toBe('b.txt');
+    stack.pushFromRedo(redone2);
+    expect(stack.size).toBe(2);
+    expect(stack.redoSize).toBe(0);
+  });
+
+  it('clamps ExplorerOverlays context menu within short viewport with scroll overflow protection', async () => {
+    const prevHeight = window.innerHeight;
+    Object.defineProperty(window, 'innerHeight', { value: 520, configurable: true });
+    try {
+      const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+      const surfaceRef = { current: document.createElement('div') };
+      const noopPopover = {
+        panelRef: { current: null },
+        panelId: 'test-popover',
+        close: vi.fn(),
+        toggle: vi.fn(),
+        open: false,
+      } as unknown as Parameters<typeof ExplorerOverlays>[0]['collectionPanel'];
+
+      render(
+        <I18nextProvider i18n={i18n}>
+          <ExplorerOverlays
+            locale="en"
+            collectionOpen={false}
+            collectionPanel={noopPopover}
+            collection={[]}
+            onCloseCollection={vi.fn()}
+            onPreviewCollectionEntry={vi.fn()}
+            onVerifyCollectionEntry={vi.fn()}
+            onOpenCollectionEntry={vi.fn()}
+            contextMenu={{ x: 120, y: 400, item: SAMPLE_ITEMS[0] }}
+            onRunFolderAction={vi.fn()}
+            selectedCount={1}
+            surfaceRef={surfaceRef}
+            onRunContextAction={vi.fn()}
+            propertiesItem={null}
+            onCloseProperties={vi.fn()}
+            writable
+            hasClipboard
+          />
+        </I18nextProvider>,
+      );
+
+      const menu = await screen.findByTestId('explorer-context-menu');
+      expect(menu.className).toContain('max-h-[calc(100vh-16px)]');
+      expect(menu.className).toContain('overflow-y-auto');
+      const top = parseFloat(menu.style.top);
+      expect(top).toBeGreaterThanOrEqual(8);
+      expect(top).toBeLessThan(400);
+    } finally {
+      Object.defineProperty(window, 'innerHeight', { value: prevHeight, configurable: true });
+    }
   });
 });

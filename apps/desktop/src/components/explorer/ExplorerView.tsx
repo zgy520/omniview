@@ -2187,6 +2187,16 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     }
   }, [applySelection, focusSurface, formatFsErr, refreshPreservingScene, t]);
 
+  const uriLeafName = (targetUri: string): string | null => {
+    const seg = targetUri.split(/[?#]/)[0]?.replace(/\/+$/, '').split('/').pop();
+    if (!seg) return null;
+    try {
+      return decodeURIComponent(seg);
+    } catch {
+      return seg;
+    }
+  };
+
   const undoLastFileOp = useCallback(async () => {
     const entry = fileUndoRef.current.pop();
     if (!entry) {
@@ -2219,7 +2229,12 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         setFileOpNotice(t('explorer.undo_done', { name: entry.previousName }));
       } else if (entry.kind === 'move') {
         let hadFailure = false;
-        const redoMoves: Array<{ currentUri: string; originalParentUri: string; name: string }> = [];
+        const redoMoves: Array<{
+          currentUri: string;
+          originalParentUri: string;
+          name: string;
+          originalName?: string;
+        }> = [];
         for (const m of entry.moves) {
           const res = await explorerClient.transferEntries({
             uris: [m.currentUri],
@@ -2231,12 +2246,27 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           if (res.failed.length > 0 || res.status === 'cancelled') {
             hadFailure = true;
           } else if (res.completed[0]?.dest_uri) {
+            const completed = res.completed[0];
+            let restoredUri = completed.dest_uri;
+            let restoredName = completed.name;
+            if (m.originalName && completed.name !== m.originalName) {
+              try {
+                const renamed = await explorerClient.rename(completed.dest_uri, m.originalName);
+                if (renamed.uri) {
+                  restoredUri = renamed.uri;
+                  restoredName = renamed.name;
+                }
+              } catch {
+                // Keep the moved file under its auto-renamed name if originalName is now occupied.
+              }
+            }
             const nextParent = parentDirectoryUri(m.currentUri);
             if (nextParent) {
               redoMoves.push({
-                currentUri: res.completed[0].dest_uri,
+                currentUri: restoredUri,
                 originalParentUri: nextParent,
-                name: res.completed[0].name,
+                name: restoredName,
+                originalName: m.name,
               });
             }
           }
@@ -2278,7 +2308,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
               decodedPrev = prevName;
             }
           }
-          fileUndoRef.current.push({
+          fileUndoRef.current.pushFromRedo({
             kind: 'rename',
             currentUri: res.uri,
             previousName: decodedPrev,
@@ -2291,7 +2321,12 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         setFileOpNotice(t('explorer.undo_done', { name: entry.previousName }));
       } else if (entry.kind === 'move') {
         let hadFailure = false;
-        const undoMoves: Array<{ currentUri: string; originalParentUri: string; name: string }> = [];
+        const undoMoves: Array<{
+          currentUri: string;
+          originalParentUri: string;
+          name: string;
+          originalName?: string;
+        }> = [];
         for (const m of entry.moves) {
           const res = await explorerClient.transferEntries({
             uris: [m.currentUri],
@@ -2309,12 +2344,13 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
                 currentUri: res.completed[0].dest_uri,
                 originalParentUri: nextParent,
                 name: res.completed[0].name,
+                originalName: m.name,
               });
             }
           }
         }
         if (undoMoves.length > 0) {
-          fileUndoRef.current.push({
+          fileUndoRef.current.pushFromRedo({
             kind: 'move',
             destDirUri: entry.destDirUri,
             moves: undoMoves,
@@ -2397,10 +2433,24 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             .map((item) => {
               const originalParentUri = parentDirectoryUri(item.src_uri);
               return originalParentUri && item.dest_uri
-                ? { currentUri: item.dest_uri, originalParentUri, name: item.name }
+                ? {
+                    currentUri: item.dest_uri,
+                    originalParentUri,
+                    name: item.name,
+                    originalName: uriLeafName(item.src_uri) ?? item.name,
+                  }
                 : null;
             })
-            .filter((x): x is { currentUri: string; originalParentUri: string; name: string } => x !== null);
+            .filter(
+              (
+                x,
+              ): x is {
+                currentUri: string;
+                originalParentUri: string;
+                name: string;
+                originalName: string;
+              } => x !== null,
+            );
           if (moves.length > 0) {
             fileUndoRef.current.push({
               kind: 'move',

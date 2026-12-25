@@ -248,7 +248,7 @@ export async function startApp(files, handoffMode) {
       throw Error('Unexpected request outside the QA page');
     } catch (error) {
       if (error instanceof Error) issues.push(error.code ?? 'QA request failed');
-      return respond('application/json', JSON.stringify({ code: error.code ?? 'INTERNAL_ERROR', params: {} }), 409);
+      return respond('application/json', JSON.stringify({ code: error.code ?? 'INTERNAL_ERROR', params: error.params ?? {} }), 409);
     }
   }
   async function pump() {
