@@ -1723,6 +1723,7 @@
     "show_hidden": "顯示隱藏檔案",
     "pin_directory": "固定此目錄",
     "quick_access": "快速存取",
+    "quick_access_save_failed": "快速存取儲存失敗，重新啟動後變更可能遺失。",
     "recent_locations": "最近位置",
     "unpin_directory": "取消固定此目錄",
     "action_switch": "切換",

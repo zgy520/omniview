@@ -89,7 +89,14 @@ export function parseQuickAccess(raw: unknown): QuickAccessState {
 
 let current: QuickAccessState = emptyQuickAccess;
 let loaded = false;
-let writable = true;
+// A failed first read must not brick the store for the whole session (pinned
+// directories vanished until restart): keep `loaded` false, retain queued
+// edits, and retry with bounded backoff. Save failures surface via
+// `saveFailed` instead of being swallowed.
+let saveFailed = false;
+let loadFailures = 0;
+let nextRetryAt = 0;
+let retryTimer: ReturnType<typeof setTimeout> | undefined;
 type QuickAccessChange = (state: QuickAccessState) => QuickAccessState;
 let loading: Promise<QuickAccessState> | undefined;
 let queued: QuickAccessChange[] = [];
@@ -101,6 +108,17 @@ function emit(): void {
 
 export function getQuickAccess(): QuickAccessState {
   return current;
+}
+
+/** True after a preference write failed; cleared by the next successful save. */
+export function getQuickAccessSaveFailed(): boolean {
+  return saveFailed;
+}
+
+function setSaveFailed(next: boolean): void {
+  if (saveFailed === next) return;
+  saveFailed = next;
+  emit();
 }
 
 export function subscribeQuickAccess(listener: () => void): () => void {
@@ -145,9 +163,17 @@ function mergeEdits(saved: QuickAccessState, before: QuickAccessState, after: Qu
   return { pinned: [...pinned], recent };
 }
 
+const LOAD_RETRY_BASE_MS = 1_000;
+const LOAD_RETRY_MAX_MS = 30_000;
+const LOAD_RETRY_MAX_ATTEMPTS = 6;
+
 export function loadQuickAccess(): Promise<QuickAccessState> {
   if (loaded) return Promise.resolve(current);
   if (loading) return loading;
+  // Backoff gate: repeated mounts/updates during an outage must not storm
+  // the preference channel. The scheduled retry (or a later call after the
+  // gate) performs the next attempt.
+  if (Date.now() < nextRetryAt) return Promise.resolve(current);
   const edits = queued;
   const read = async () => {
     const [raw, policy] = await Promise.all([engineClient.prefsGet(QUICK_ACCESS_PREF_KEY), engineClient.historyGet()]);
@@ -158,9 +184,18 @@ export function loadQuickAccess(): Promise<QuickAccessState> {
     current = initial;
     queued = [];
     loaded = true;
+    loadFailures = 0;
+    nextRetryAt = 0;
     emit();
     if (edits.length || saved.recent.length !== initial.recent.length) {
-      await engineClient.prefsSet(QUICK_ACCESS_PREF_KEY, initial);
+      try {
+        await engineClient.prefsSet(QUICK_ACCESS_PREF_KEY, initial);
+        setSaveFailed(false);
+      } catch {
+        // Data was read fine; only the write-back failed. Stay loaded and
+        // writable, but tell the user the change may not persist.
+        setSaveFailed(true);
+      }
     }
   };
   // Hold the same lock through any edits queued during the first read.
@@ -168,11 +203,18 @@ export function loadQuickAccess(): Promise<QuickAccessState> {
   if (!navigator.locks) localWrites = pending.catch(() => {});
   loading = pending.catch(() => {
     if (edits !== queued) return;
-    writable = false;
-    current = edits.reduce((state, change) => change(state), current);
-    queued = [];
-    loaded = true;
+    // Keep queued edits for the retry merge; show them optimistically.
+    current = edits.reduce((state, change) => change(state), emptyQuickAccess);
+    loadFailures += 1;
+    const delay = Math.min(LOAD_RETRY_MAX_MS, LOAD_RETRY_BASE_MS * 2 ** (loadFailures - 1));
+    nextRetryAt = Date.now() + delay;
     emit();
+    if (loadFailures <= LOAD_RETRY_MAX_ATTEMPTS && retryTimer === undefined) {
+      retryTimer = setTimeout(() => {
+        retryTimer = undefined;
+        void loadQuickAccess();
+      }, delay);
+    }
   }).then(() => {
     loading = undefined;
     return current;
@@ -191,7 +233,6 @@ export function updateQuickAccess(change: QuickAccessChange): void {
   if (next === before) return;
   current = next;
   emit();
-  if (!writable) return;
   void exclusive(async () => {
     const [raw, policy] = await Promise.all([engineClient.prefsGet(QUICK_ACCESS_PREF_KEY), engineClient.historyGet()]);
     // In-memory hosts have no saved value to re-read. Their last local state
@@ -199,19 +240,30 @@ export function updateQuickAccess(change: QuickAccessChange): void {
     const saved = raw === null && !isTauriRuntime() ? before : parseQuickAccess(raw);
     const merged = mergeEdits(saved, before, next, policy);
     await engineClient.prefsSet(QUICK_ACCESS_PREF_KEY, merged);
+    setSaveFailed(false);
     // A subsequent optimistic edit owns the UI until its own write finishes.
     if (current !== next) return;
     current = merged;
     emit();
-  }).catch(() => {});
+  }).catch(() => {
+    // Keep the optimistic edit visible, but never pretend it persisted.
+    setSaveFailed(true);
+  });
 }
 
 /** Test hook: reset module state without touching preferences. */
-export function resetQuickAccessForTest(state: QuickAccessState = emptyQuickAccess): void {
+export function resetQuickAccessForTest(
+  state: QuickAccessState = emptyQuickAccess,
+  options: { loaded?: boolean } = {},
+): void {
   loading = undefined;
   queued = [];
-  writable = true;
+  saveFailed = false;
+  loadFailures = 0;
+  nextRetryAt = 0;
+  if (retryTimer !== undefined) clearTimeout(retryTimer);
+  retryTimer = undefined;
   current = state;
-  loaded = true;
+  loaded = options.loaded ?? true;
   emit();
 }

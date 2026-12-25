@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ExplorerLocations } from '../../generated/core';
 import {
@@ -23,7 +23,12 @@ import {
   sameDirectoryUri,
 } from './directoryUri';
 import { formatSize } from './formatters';
-import { togglePinned, updateQuickAccess } from './quickAccess';
+import {
+  getQuickAccessSaveFailed,
+  subscribeQuickAccess,
+  togglePinned,
+  updateQuickAccess,
+} from './quickAccess';
 
 interface QuickAccessState {
   pinned: string[];
@@ -92,6 +97,7 @@ export function ExplorerSidebar({
   renderTreeNode,
 }: ExplorerSidebarProps) {
   const { t } = useTranslation('common');
+  const saveFailed = useSyncExternalStore(subscribeQuickAccess, getQuickAccessSaveFailed);
   const navRef = useRef<HTMLElement>(null);
   const shownFor = useRef<string | null>(null);
   // The tree opens level by level; bring the current folder into view once it exists.
@@ -151,6 +157,15 @@ export function ExplorerSidebar({
       style={{ width }}
       className="ov-explorer-sidebar flex shrink-0 flex-col overflow-y-auto px-2 py-2 text-xs select-none"
     >
+      {saveFailed && (
+        <div
+          role="alert"
+          data-testid="quick-access-save-failed"
+          className="mb-1.5 rounded border border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-2 py-1.5 text-[var(--ov-muted)]"
+        >
+          {t('explorer.quick_access_save_failed')}
+        </div>
+      )}
       {quickAccess.pinned.length > 0 && (
         <div className="flex min-w-0 flex-col gap-0.5 pb-1.5">
           {renderSectionHeader('quick', t('explorer.quick_access'), quickAccess.pinned.length)}

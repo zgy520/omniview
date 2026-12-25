@@ -1723,6 +1723,7 @@
     "show_hidden": "Afficher les masqués",
     "pin_directory": "Épingler ce dossier",
     "quick_access": "Accès rapide",
+    "quick_access_save_failed": "L'accès rapide n'a pas pu être enregistré. Les modifications risquent d'être perdues après le redémarrage.",
     "recent_locations": "Emplacements récents",
     "unpin_directory": "Désépingler ce dossier",
     "action_switch": "Basculer",

@@ -1723,6 +1723,7 @@
     "show_hidden": "Versteckte anzeigen",
     "pin_directory": "Diesen Ordner anheften",
     "quick_access": "Schnellzugriff",
+    "quick_access_save_failed": "Schnellzugriff konnte nicht gespeichert werden. Änderungen gehen beim Neustart möglicherweise verloren.",
     "recent_locations": "Zuletzt besucht",
     "unpin_directory": "Anheftung lösen",
     "action_switch": "Wechseln",
