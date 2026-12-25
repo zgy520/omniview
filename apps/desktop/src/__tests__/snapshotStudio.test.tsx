@@ -1170,7 +1170,7 @@ describe('Snapshot capture UI', () => {
     fireEvent.contextMenu(overlay, { clientX: 650, clientY: 50 });
     expect(menu()).toBeNull();
 
-    // Inside, the menu opens with the corner of its box at the pointer: four entries. The box
+    // Inside, the menu opens with the corner of its box at the pointer: five entries. The box
     // is as wide as its longest entry needs (148 with the short Chinese ones); the white
     // surface is 6 smaller on every side, which leaves room for its shadow.
     fireEvent.contextMenu(selBox, { clientX: 800, clientY: 200 });
@@ -1180,12 +1180,13 @@ describe('Snapshot capture UI', () => {
       'Copy',
       'Save as...',
       'Pin to screen',
+      'Send to Canvas',
       'Exit',
     ]);
     const box = list.parentElement as HTMLElement;
-    expect(box.style.width).toBe('151px');
+    expect(box.style.width).toBe('160px');
     expect(box.style.padding).toBe('6px');
-    for (const id of ['copy', 'save', 'pin', 'exit']) {
+    for (const id of ['copy', 'save', 'pin', 'send_to_canvas', 'exit']) {
       expect(screen.getByTestId(`snapshot-menu-${id}`)).toHaveAttribute('aria-disabled', 'false');
     }
 
@@ -1193,7 +1194,7 @@ describe('Snapshot capture UI', () => {
     fireEvent.contextMenu(selBox, { clientX: 1000, clientY: 300 });
     expect(widgetBox('snapshot-context-menu')).toEqual({ left: 1000, top: 300, scale: '1' });
     fireEvent.contextMenu(selBox, { clientX: 1390, clientY: 590 });
-    expect(widgetBox('snapshot-context-menu')).toEqual({ left: 1249, top: 452, scale: '1' });
+    expect(widgetBox('snapshot-context-menu')).toEqual({ left: 1240, top: 420, scale: '1' });
 
     // A press anywhere else closes the menu and does nothing else: no rectangle is drawn.
     fireEvent.click(screen.getByTestId('snapshot-tool-rect'));
@@ -1310,13 +1311,13 @@ describe('Snapshot capture UI', () => {
 
   it('keeps the menu on the monitor and scales it like every widget', async () => {
     const { overlay } = await renderStudio(dualMonitorFrame());
-    // On the 150 % monitor the box of the menu is one and a half times 151 by 148.
+    // On the 150 % monitor the box of the menu is one and a half times 160 by 180.
     await drag(overlay, [20, 20], [599, 399]);
     const selBox = screen.getByTestId('snapshot-selection-box');
     fireEvent.contextMenu(selBox, { clientX: 100, clientY: 60 });
     expect(widgetBox('snapshot-context-menu')).toEqual({ left: 100, top: 60, scale: '1.5' });
     fireEvent.contextMenu(selBox, { clientX: 590, clientY: 390 });
-    expect(widgetBox('snapshot-context-menu')).toEqual({ left: 373.5, top: 178, scale: '1.5' });
+    expect(widgetBox('snapshot-context-menu')).toEqual({ left: 360, top: 130, scale: '1.5' });
   });
 
   it('enters scrolling capture from the toolbar, waits for the notice, previews growth and keeps a cancelled save', async () => {

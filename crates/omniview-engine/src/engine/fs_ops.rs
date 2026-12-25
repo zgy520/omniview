@@ -303,6 +303,9 @@ impl OmniViewEngine {
         if let Some(editor) = self.text_editor.as_ref() {
             editor.on_resource_mutated(kind, &uri, target_uri.as_ref(), is_dir);
         }
+        if let Some(notes) = self.notes.as_ref() {
+            notes.on_resource_mutated(kind, &uri, target_uri.as_ref(), is_dir);
+        }
         self.event_bus.publish(&DomainEvent::ResourceMutated {
             op_id,
             mutation: kind,
@@ -320,6 +323,30 @@ impl OmniViewEngine {
             trashed,
         });
         Ok(op_id)
+    }
+
+    /// Writes raw binary bytes (e.g. Snapshot Studio PNG) into a directory URI
+    /// atomically via `VfsWriter::write_atomic` and emits `ResourceMutated(Created)`.
+    pub fn save_binary_to_dir_uri(
+        &self,
+        dir_uri_raw: &str,
+        file_name_raw: &str,
+        bytes: &[u8],
+    ) -> Result<ResourceUri, AppError> {
+        let dir_uri = ResourceUri::parse(dir_uri_raw)?;
+        let safe_name = file_name_raw.trim();
+        omniview_core::validate_entry_name(safe_name)?;
+        let target_uri = dir_uri.canonical_directory()?.resolve_relative(safe_name)?;
+        let writer = self.vfs.writer_for(&target_uri)?;
+        writer.write_atomic(&target_uri, None, bytes)?;
+        let _ = self.record_resource_mutation(
+            ResourceMutationKind::Created,
+            target_uri.clone(),
+            None,
+            false,
+            false,
+        );
+        Ok(target_uri)
     }
 
     /// Hot-rebinds live open sessions' `uri` and `baseline.handle` when their

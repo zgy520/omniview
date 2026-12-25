@@ -386,6 +386,30 @@ impl NotesPort for NotesService {
             spec,
         )
     }
+
+    fn on_resource_mutated(
+        &self,
+        kind: omniview_core::ResourceMutationKind,
+        old_uri: &ResourceUri,
+        target_uri: Option<&ResourceUri>,
+        is_dir: bool,
+    ) {
+        if matches!(
+            kind,
+            omniview_core::ResourceMutationKind::Renamed
+                | omniview_core::ResourceMutationKind::Moved
+        ) {
+            if let Some(target) = target_uri {
+                let _ = self.storage.relocate_uris(
+                    old_uri.as_str(),
+                    target.as_str(),
+                    is_dir,
+                    &self.next_hlc(),
+                    now_unix_ms(),
+                );
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -693,6 +717,47 @@ mod tests {
             let entry = st.attachments.get_mut(att_id).unwrap();
             entry.ref_count += 1;
             Ok(entry.ref_count)
+        }
+
+        fn relocate_uris(
+            &self,
+            old_uri: &str,
+            new_uri: &str,
+            is_dir: bool,
+            _hlc_ts: &str,
+            _now_ms: i64,
+        ) -> Result<u64, AppError> {
+            let relocate = |cur: &str| -> Option<String> {
+                if cur == old_uri {
+                    return Some(new_uri.to_string());
+                }
+                if is_dir {
+                    let prefix = format!("{}/", old_uri.trim_end_matches('/'));
+                    if let Some(rest) = cur.strip_prefix(&prefix) {
+                        return Some(format!("{}/{rest}", new_uri.trim_end_matches('/')));
+                    }
+                }
+                None
+            };
+            let mut st = self.0.lock().unwrap();
+            let mut count = 0u64;
+            for att in st.attachments.values_mut() {
+                if let Some(ref cur) = att.local_uri {
+                    if let Some(next) = relocate(cur) {
+                        att.local_uri = Some(next);
+                        count += 1;
+                    }
+                }
+            }
+            for (b, _) in st.blocks.values_mut() {
+                if let Some(ref cur) = b.source_uri {
+                    if let Some(next) = relocate(cur) {
+                        b.source_uri = Some(next);
+                        count += 1;
+                    }
+                }
+            }
+            Ok(count)
         }
     }
 

@@ -1886,7 +1886,9 @@
     "md_preview": "分屏预览",
     "md_preview_empty": "暂无可预览内容。",
     "paste_image_save_first": "请先将文档保存到磁盘后再粘贴图片。",
-    "paste_image_failed": "粘贴图片保存失败，仅支持 10 MiB 以内的 PNG/JPEG/GIF/WebP。"
+    "paste_image_failed": "粘贴图片保存失败，仅支持 10 MiB 以内的 PNG/JPEG/GIF/WebP。",
+    "excerpt_to_canvas": "摘录到画布",
+    "excerpt_sent": "已摘录到画布"
   },
   "notes": {
     "open_canvas": "自由画布",
@@ -1949,6 +1951,13 @@
     "edge_bezier": "曲线",
     "edge_straight": "直线",
     "edge_step": "折线",
-    "edge_label_placeholder": "连线标签…"
+    "edge_label_placeholder": "连线标签…",
+    "docref_jump": "跳转原文",
+    "docref_locate": "定位",
+    "docref_edit": "编辑",
+    "docref_missing": "源文件已移动或删除，已保留摘录快照",
+    "export_to_file": "转存文件",
+    "snapshot_send_to_canvas": "发送到画布",
+    "palette_group": "自由画布"
   }
 }

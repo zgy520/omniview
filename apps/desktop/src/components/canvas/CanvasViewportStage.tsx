@@ -9,6 +9,16 @@ import type {
 } from '../../generated/core';
 import { notesClient } from '../../services/notesClient';
 import { systemClient } from '../../services/systemClient';
+import { editorClient } from '../../services/editorClient';
+import { subscribeResourceMutated } from '../../services/resourceMutationBus';
+import {
+  EXPLORER_DRAG_MIME,
+  getActiveExplorerDrag,
+} from '../explorer/fileClipboard';
+import {
+  relocateUriOnMutation,
+  uriMatchesMutation,
+} from '../explorer/directoryUri';
 import {
   notifyDirtyGuardChanged,
   registerDirtyGuard,
@@ -21,6 +31,7 @@ import {
   type EdgeCurveKind,
 } from './blockSchemas';
 import { AudioBlock } from './blocks/AudioBlock';
+import { DocRefBlock } from './blocks/DocRefBlock';
 import { FileCardBlock } from './blocks/FileCardBlock';
 import { ImageBlock } from './blocks/ImageBlock';
 import { LinkBlock } from './blocks/LinkBlock';
@@ -38,6 +49,9 @@ export interface CanvasViewportStageProps {
   onToggleSidebar: () => void;
   onOpenUri?: (uri: string) => void;
   onOpenWithDefaultApp?: (uri: string) => void;
+  onLocateInExplorer?: (uri: string) => void;
+  onEditUri?: (uri: string, line?: number) => void;
+  onJumpToRef?: (uri: string, anchorJson?: string | null) => void;
 }
 
 const AUTOSAVE_DEBOUNCE_MS = 600;
@@ -154,6 +168,9 @@ export function CanvasViewportStage({
   onToggleSidebar,
   onOpenUri,
   onOpenWithDefaultApp,
+  onLocateInExplorer,
+  onEditUri,
+  onJumpToRef,
 }: CanvasViewportStageProps) {
   const { t } = useTranslation('common');
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -994,11 +1011,166 @@ export function CanvasViewportStage({
     }
   };
 
+  const handleExportTextBlockToFile = useCallback(
+    async (text: string) => {
+      try {
+        const targetUri = await editorClient.pickSaveUri('note.md');
+        if (!targetUri) return;
+        const draft = await editorClient.createDraft({
+          title: 'note.md',
+          initialText: text,
+          encoding: 'utf8',
+          lineEnding: 'lf',
+        });
+        const saved = await editorClient.saveAs({
+          draftId: draft.draft_id,
+          targetUri,
+          content: text,
+          encoding: 'utf8',
+          lineEnding: 'lf',
+          forceOverwrite: false,
+        });
+        await editorClient.closeDraft(draft.draft_id).catch(() => {});
+        onEditUri?.(saved.uri);
+      } catch {
+        setNoticeError(t('notes.save_failed'));
+      }
+    },
+    [onEditUri, t],
+  );
+
+  // Hot-rebind open canvas blocks on Explorer rename/move/delete mutations.
+  useEffect(() => {
+    return subscribeResourceMutated((evt) => {
+      if (evt.kind === 'renamed' || evt.kind === 'moved') {
+        if (!evt.target_uri) return;
+        const rewriteBlock = (b: CanvasBlockDto): CanvasBlockDto => {
+          let changed = false;
+          const nextSource = b.source_uri
+            ? relocateUriOnMutation(b.source_uri, evt.uri, evt.target_uri!, evt.is_dir)
+            : null;
+          let finalSource = b.source_uri;
+          if (nextSource && nextSource !== b.source_uri) {
+            finalSource = nextSource;
+            changed = true;
+          }
+          let finalPayload = b.payload_json;
+          try {
+            const obj = JSON.parse(b.payload_json) as Record<string, unknown>;
+            let pChanged = false;
+            for (const key of ['uri', 'localUri', 'originalUri', 'sourceUri']) {
+              const cur = obj[key];
+              if (typeof cur === 'string') {
+                const next = relocateUriOnMutation(cur, evt.uri, evt.target_uri!, evt.is_dir);
+                if (next && next !== cur) {
+                  obj[key] = next;
+                  pChanged = true;
+                }
+              }
+            }
+            if (pChanged) {
+              finalPayload = JSON.stringify(obj);
+              changed = true;
+            }
+          } catch {
+            // preserve unknown payload verbatim
+          }
+          return changed ? { ...b, source_uri: finalSource, payload_json: finalPayload } : b;
+        };
+        setBlocks((prev) => prev.map(rewriteBlock));
+        const nextSaved = new Map<string, CanvasBlockDto>();
+        for (const [id, b] of lastSavedRef.current.blocks) {
+          nextSaved.set(id, rewriteBlock(b));
+        }
+        lastSavedRef.current.blocks = nextSaved;
+        return;
+      }
+
+      if (evt.kind === 'deleted') {
+        setBlocks((prev) =>
+          prev.map((b) => {
+            if (b.block_type !== 'file' && b.block_type !== 'doc_ref') return b;
+            const matchesSource =
+              b.source_uri && uriMatchesMutation(b.source_uri, evt.uri, evt.is_dir);
+            let matchesPayload = false;
+            try {
+              const obj = JSON.parse(b.payload_json) as Record<string, unknown>;
+              const uriVal = typeof obj.uri === 'string' ? obj.uri : typeof obj.sourceUri === 'string' ? obj.sourceUri : null;
+              if (uriVal && uriMatchesMutation(uriVal, evt.uri, evt.is_dir)) {
+                matchesPayload = true;
+              }
+              if (matchesSource || matchesPayload) {
+                return { ...b, payload_json: JSON.stringify({ ...obj, sourceMissing: true }) };
+              }
+            } catch {
+              // ignore non-object payloads
+            }
+            return b;
+          }),
+        );
+      }
+    });
+  }, []);
+
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    const { wx, wy } = screenToWorld(e.clientX, e.clientY);
+
+    // Priority 1: Explorer internal drag-and-drop URIs (`P2-08`).
+    let explorerUris: string[] = [];
+    const rawExplorer = e.dataTransfer?.getData(EXPLORER_DRAG_MIME);
+    if (rawExplorer) {
+      try {
+        const parsed = JSON.parse(rawExplorer) as { uris?: unknown };
+        if (Array.isArray(parsed.uris)) {
+          explorerUris = parsed.uris.filter((u): u is string => typeof u === 'string' && u.length > 0);
+        }
+      } catch {
+        // ignore malformed drag payload
+      }
+    }
+    if (explorerUris.length === 0) {
+      const active = getActiveExplorerDrag();
+      if (active && active.uris.length > 0) {
+        explorerUris = active.uris;
+      }
+    }
+    if (explorerUris.length > 0) {
+      e.preventDefault();
+      void (async () => {
+        for (let i = 0; i < explorerUris.length; i += 1) {
+          const uri = explorerUris[i]!;
+          try {
+            const probe = await notesClient.probeFileUri(uri);
+            const kind = classifyMediaKind(probe.mime, probe.title);
+            if (kind === 'file') {
+              const dot = probe.title.lastIndexOf('.');
+              const ext = dot > 0 ? probe.title.slice(dot + 1).toLowerCase() : '';
+              insertBlock(
+                'file',
+                { title: probe.title, ext, sizeBytes: probe.size_bytes, uri: probe.uri },
+                { wx: wx + i * 24, wy: wy + i * 24, w: 260, h: 120, sourceUri: probe.uri },
+              );
+            } else if (
+              (kind === 'audio' || kind === 'video') &&
+              probe.size_bytes > LARGE_MEDIA_THRESHOLD_BYTES
+            ) {
+              setPendingLargeMedia(probe);
+              return;
+            } else {
+              await ingestFileUriWithMode(probe, 'managed');
+            }
+          } catch {
+            setNoticeError(t('notes.save_failed'));
+          }
+        }
+      })();
+      return;
+    }
+
+    // Priority 2: OS file drops.
     const files = e.dataTransfer?.files;
     if (!files || files.length === 0) return;
     e.preventDefault();
-    const { wx, wy } = screenToWorld(e.clientX, e.clientY);
     for (let i = 0; i < files.length; i += 1) {
       const file = files[i];
       if (!file) continue;
@@ -1410,7 +1582,7 @@ export function CanvasViewportStage({
           {visibleBlocks.map((block) => {
             const selected = selectedBlockIds.has(block.id);
             const editing = editingBlockId === block.id;
-            const knownTypes = new Set(['text', 'image', 'link', 'audio', 'video', 'file']);
+            const knownTypes = new Set(['text', 'image', 'link', 'audio', 'video', 'file', 'doc_ref']);
             const testId = knownTypes.has(block.block_type)
               ? `canvas-block-${block.block_type}`
               : 'canvas-block-unknown';
@@ -1448,6 +1620,7 @@ export function CanvasViewportStage({
                     editing={editing}
                     onChangePayload={(next) => updateBlockPayload(block.id, next)}
                     onExitEdit={() => setEditingBlockId(null)}
+                    onExportToFile={(text) => void handleExportTextBlockToFile(text)}
                   />
                 ) : block.block_type === 'image' ? (
                   <ImageBlock
@@ -1482,6 +1655,16 @@ export function CanvasViewportStage({
                     payloadJson={block.payload_json}
                     onOpenUri={onOpenUri}
                     onOpenWithDefaultApp={onOpenWithDefaultApp}
+                    onLocateInExplorer={onLocateInExplorer}
+                    onEditUri={(uri) => onEditUri?.(uri)}
+                  />
+                ) : block.block_type === 'doc_ref' ? (
+                  <DocRefBlock
+                    payloadJson={block.payload_json}
+                    anchorJson={block.anchor_json}
+                    onJumpToRef={onJumpToRef}
+                    onLocateInExplorer={onLocateInExplorer}
+                    onEditUri={onEditUri}
                   />
                 ) : (
                   <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-1 overflow-hidden p-2.5 text-xs">

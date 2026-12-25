@@ -1,4 +1,9 @@
 import { engineClient } from '../../services/engineClient';
+import {
+  appendSnapshotToCanvas,
+  saveSnapshotToActiveDir,
+  type NotesDefaultTitles,
+} from '../../services/notesBridge';
 import type { SnapshotPinMenuLabels } from '../../types/snapshot';
 import type { SnapshotElement } from './model/elements';
 import type { PxPoint, PxRect } from './model/geometry';
@@ -110,6 +115,47 @@ export async function saveSnapshot(
     link.download = defaultSnapshotFileName();
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return 'done';
+  } catch {
+    return 'failed';
+  }
+}
+
+/**
+ * Composites the selected capture and sends raw PNG bytes (ZERO JSON Base64)
+ * straight into the Notes Canvas BLAKE3 CAS store as an `image` block.
+ */
+export async function sendSnapshotToCanvas(
+  frame: RasterSource,
+  crop: PxRect,
+  elements: readonly SnapshotElement[],
+  defaults: NotesDefaultTitles,
+): Promise<ExportOutcome> {
+  try {
+    const composited = compositeSnapshot(frame, crop, elements);
+    const pngBytes = await composited.toPngBytes();
+    if (!pngBytes) return 'failed';
+    await appendSnapshotToCanvas({ pngBytes, defaults });
+    return 'done';
+  } catch {
+    return 'failed';
+  }
+}
+
+/**
+ * Saves the composited snapshot PNG directly into an Explorer directory URI (ZERO JSON Base64).
+ */
+export async function saveSnapshotToDir(
+  frame: RasterSource,
+  crop: PxRect,
+  elements: readonly SnapshotElement[],
+  dirUri: string,
+): Promise<ExportOutcome> {
+  try {
+    const composited = compositeSnapshot(frame, crop, elements);
+    const pngBytes = await composited.toPngBytes();
+    if (!pngBytes) return 'failed';
+    await saveSnapshotToActiveDir(dirUri, defaultSnapshotFileName(), pngBytes);
     return 'done';
   } catch {
     return 'failed';

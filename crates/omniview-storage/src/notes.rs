@@ -821,6 +821,122 @@ impl NotesStoragePort for StorageRepo {
         )
         .map_err(|e| db_err("read attachment ref_count", e))
     }
+
+    fn relocate_uris(
+        &self,
+        old_uri: &str,
+        new_uri: &str,
+        is_dir: bool,
+        hlc_ts: &str,
+        now_ms: i64,
+    ) -> Result<u64, AppError> {
+        let mut conn = self.lock_writer();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| db_err("tx relocate_uris", e))?;
+        let mut updated = 0u64;
+
+        let att_rows: Vec<(String, String)> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT id, local_uri FROM canvas_attachments
+                     WHERE deleted_at_hlc IS NULL AND local_uri IS NOT NULL",
+                )
+                .map_err(|e| db_err("prepare relocate attachments", e))?;
+            let rows = stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .map_err(|e| db_err("query relocate attachments", e))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| db_err("read relocate attachments", e))?;
+            rows
+        };
+        for (id, cur_uri) in att_rows {
+            if let Some(next_uri) = relocate_uri_value(&cur_uri, old_uri, new_uri, is_dir) {
+                tx.execute(
+                    "UPDATE canvas_attachments SET local_uri = ?2, hlc_ts = ?3 WHERE id = ?1",
+                    params![id, next_uri, hlc_ts],
+                )
+                .map_err(|e| db_err("update attachment uri", e))?;
+                updated += 1;
+            }
+        }
+
+        let blk_rows: Vec<(String, Option<String>, String)> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT id, source_uri, payload_json FROM canvas_blocks
+                     WHERE deleted_at_hlc IS NULL
+                       AND (source_uri IS NOT NULL OR payload_json LIKE '%://%')",
+                )
+                .map_err(|e| db_err("prepare relocate blocks", e))?;
+            let rows = stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+                .map_err(|e| db_err("query relocate blocks", e))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| db_err("read relocate blocks", e))?;
+            rows
+        };
+        for (id, source_uri, payload_json) in blk_rows {
+            let next_source = source_uri
+                .as_deref()
+                .and_then(|s| relocate_uri_value(s, old_uri, new_uri, is_dir));
+            let next_payload = relocate_payload_uris(&payload_json, old_uri, new_uri, is_dir);
+            if next_source.is_some() || next_payload.is_some() {
+                let final_source = next_source.as_deref().or(source_uri.as_deref());
+                let final_payload = next_payload.as_deref().unwrap_or(&payload_json);
+                tx.execute(
+                    "UPDATE canvas_blocks
+                     SET source_uri = ?2, payload_json = ?3, hlc_ts = ?4, updated_at = ?5
+                     WHERE id = ?1",
+                    params![id, final_source, final_payload, hlc_ts, now_ms],
+                )
+                .map_err(|e| db_err("update block uri", e))?;
+                updated += 1;
+            }
+        }
+
+        tx.commit().map_err(|e| db_err("commit relocate_uris", e))?;
+        Ok(updated)
+    }
+}
+
+fn relocate_uri_value(current: &str, old_uri: &str, new_uri: &str, is_dir: bool) -> Option<String> {
+    if current == old_uri {
+        return Some(new_uri.to_string());
+    }
+    if is_dir {
+        let old_prefix = format!("{}/", old_uri.trim_end_matches('/'));
+        if let Some(rest) = current.strip_prefix(&old_prefix) {
+            return Some(format!("{}/{rest}", new_uri.trim_end_matches('/')));
+        }
+    }
+    None
+}
+
+fn relocate_payload_uris(
+    payload_json: &str,
+    old_uri: &str,
+    new_uri: &str,
+    is_dir: bool,
+) -> Option<String> {
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(payload_json) else {
+        return None;
+    };
+    let obj = value.as_object_mut()?;
+    let mut changed = false;
+    for key in ["uri", "localUri", "originalUri", "sourceUri"] {
+        if let Some(serde_json::Value::String(cur)) = obj.get(key) {
+            if let Some(next) = relocate_uri_value(cur, old_uri, new_uri, is_dir) {
+                obj.insert(key.to_string(), serde_json::Value::String(next));
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        serde_json::to_string(&value).ok()
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -974,6 +1090,159 @@ mod tests {
             )
             .unwrap();
         assert_eq!(raw_count, 2);
+
+        let _ = std::fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn relocate_uris_handles_single_file_and_dir_prefix_with_wildcards() {
+        let db_path = temp_db_path("relocate");
+        let repo = StorageRepo::open(&db_path).expect("open relocate");
+        let nb = repo
+            .create_notebook("nb-r", "NB", "dev-1", "0001:0:dev-1", 10)
+            .unwrap();
+        let sec = repo
+            .create_section("sec-r", &nb.id, "SEC", "dev-1", "0002:0:dev-1", 20)
+            .unwrap();
+        let page = repo
+            .create_page("pg-r", &sec.id, "PG", "dev-1", "0003:0:dev-1", 30)
+            .unwrap();
+
+        let dir_old = "file:///D:/proj%20_100%";
+        let dir_new = "file:///D:/archive/proj%20_100%";
+        let video_old = format!("{dir_old}/clip.mp4");
+        let decoy_uri = "file:///D:/projX_100%/other.mp4";
+        let note_old = "file:///D:/single/a.md";
+        let note_new = "file:///D:/single/b.md";
+
+        repo.insert_attachment(
+            &CanvasAttachmentDto {
+                id: "att-v".into(),
+                blake3_hash: "aaaa".into(),
+                mime: "video/mp4".into(),
+                size_bytes: 100,
+                storage_mode: NotesAttachmentMode::Linked,
+                local_uri: Some(video_old.clone()),
+                ref_count: 1,
+            },
+            "dev-1",
+            "0004:0:dev-1",
+            40,
+        )
+        .unwrap();
+        repo.insert_attachment(
+            &CanvasAttachmentDto {
+                id: "att-d".into(),
+                blake3_hash: "bbbb".into(),
+                mime: "video/mp4".into(),
+                size_bytes: 100,
+                storage_mode: NotesAttachmentMode::Linked,
+                local_uri: Some(decoy_uri.into()),
+                ref_count: 1,
+            },
+            "dev-1",
+            "0004:0:dev-1",
+            40,
+        )
+        .unwrap();
+
+        repo.apply_page_patch(
+            &NotesSavePagePatchArgs {
+                page_id: page.id.clone(),
+                viewport: None,
+                upsert_blocks: vec![
+                    CanvasBlockDto {
+                        id: "blk-vid".into(),
+                        page_id: page.id.clone(),
+                        block_type: "video".into(),
+                        x: 0.0,
+                        y: 0.0,
+                        w: 300.0,
+                        h: 200.0,
+                        z_index: 0,
+                        payload_json: serde_json::json!({
+                            "attachmentId": "att-v",
+                            "localUri": video_old,
+                            "keep": 1
+                        })
+                        .to_string(),
+                        source_uri: Some(video_old.clone()),
+                        anchor_json: None,
+                        fallback_text: None,
+                        schema_version: 1,
+                        updated_at: 40,
+                    },
+                    CanvasBlockDto {
+                        id: "blk-ref".into(),
+                        page_id: page.id.clone(),
+                        block_type: "doc_ref".into(),
+                        x: 320.0,
+                        y: 0.0,
+                        w: 280.0,
+                        h: 140.0,
+                        z_index: 1,
+                        payload_json: serde_json::json!({
+                            "title": "a.md",
+                            "sourceUri": note_old,
+                            "excerpt": "hello"
+                        })
+                        .to_string(),
+                        source_uri: Some(note_old.into()),
+                        anchor_json: None,
+                        fallback_text: None,
+                        schema_version: 1,
+                        updated_at: 40,
+                    },
+                ],
+                delete_block_ids: vec![],
+                upsert_edges: vec![],
+                delete_edge_ids: vec![],
+            },
+            "dev-1",
+            "0005:0:dev-1",
+            50,
+        )
+        .unwrap();
+
+        let dir_hits = repo
+            .relocate_uris(dir_old, dir_new, true, "0006:0:dev-1", 60)
+            .unwrap();
+        assert_eq!(dir_hits, 2);
+        assert_eq!(
+            repo.get_attachment("att-v")
+                .unwrap()
+                .unwrap()
+                .local_uri
+                .as_deref(),
+            Some("file:///D:/archive/proj%20_100%/clip.mp4")
+        );
+        // Wildcard decoy must stay untouched.
+        assert_eq!(
+            repo.get_attachment("att-d")
+                .unwrap()
+                .unwrap()
+                .local_uri
+                .as_deref(),
+            Some(decoy_uri)
+        );
+
+        let file_hits = repo
+            .relocate_uris(note_old, note_new, false, "0007:0:dev-1", 70)
+            .unwrap();
+        assert_eq!(file_hits, 1);
+
+        let loaded = repo.load_page(&page.id).unwrap();
+        let vid = loaded.blocks.iter().find(|b| b.id == "blk-vid").unwrap();
+        assert_eq!(
+            vid.source_uri.as_deref(),
+            Some("file:///D:/archive/proj%20_100%/clip.mp4")
+        );
+        assert!(vid
+            .payload_json
+            .contains("file:///D:/archive/proj%20_100%/clip.mp4"));
+        let doc_ref = loaded.blocks.iter().find(|b| b.id == "blk-ref").unwrap();
+        assert_eq!(doc_ref.source_uri.as_deref(), Some(note_new));
+        assert!(doc_ref.payload_json.contains(note_new));
 
         let _ = std::fs::remove_file(&db_path);
     }

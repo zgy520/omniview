@@ -459,6 +459,7 @@ pub fn run() {
             commands::snapshot::snapshot_set_hotkey,
             commands::snapshot::copy_snapshot_to_clipboard,
             commands::snapshot::save_snapshot_png,
+            commands::snapshot::snapshot_save_to_dir_uri,
             commands::snapshot::pin_snapshot,
             commands::snapshot::snapshot_scroll_start,
             commands::snapshot::snapshot_scroll_notice,

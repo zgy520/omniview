@@ -8,6 +8,10 @@ import type {
   NotesTreeSnapshot,
 } from '../../generated/core';
 import { notesClient } from '../../services/notesClient';
+import {
+  setActiveNotesPageId,
+  subscribeNotesPageChanged,
+} from '../../services/notesBridge';
 import { CanvasViewportStage } from './CanvasViewportStage';
 import { NotesSidebarTree } from './NotesSidebarTree';
 
@@ -16,6 +20,9 @@ export interface NotesCanvasWorkspaceProps {
   initialPageId?: string | null;
   onOpenUri?: (uri: string) => void;
   onOpenWithDefaultApp?: (uri: string) => void;
+  onLocateInExplorer?: (uri: string) => void;
+  onEditUri?: (uri: string, line?: number) => void;
+  onJumpToRef?: (uri: string, anchorJson?: string | null) => void;
   onPageTitleChange?: (pageId: string, title: string) => void;
 }
 
@@ -24,6 +31,9 @@ export function NotesCanvasWorkspace({
   initialPageId,
   onOpenUri,
   onOpenWithDefaultApp,
+  onLocateInExplorer,
+  onEditUri,
+  onJumpToRef,
   onPageTitleChange,
 }: NotesCanvasWorkspaceProps) {
   const { t } = useTranslation('common');
@@ -73,6 +83,25 @@ export function NotesCanvasWorkspace({
   useEffect(() => {
     void ensureAndLoad(initialPageId);
   }, [ensureAndLoad, initialPageId]);
+
+  useEffect(() => {
+    const activeId = activeSnapshot?.page.id ?? null;
+    setActiveNotesPageId(activeId);
+    return () => {
+      setActiveNotesPageId(null);
+    };
+  }, [activeSnapshot?.page.id]);
+
+  useEffect(() => {
+    return subscribeNotesPageChanged((changedPageId) => {
+      if (activeSnapshot?.page.id === changedPageId) {
+        void notesClient
+          .loadPage(changedPageId)
+          .then((snap) => setActiveSnapshot(snap))
+          .catch(() => {});
+      }
+    });
+  }, [activeSnapshot?.page.id]);
 
   const refreshTree = useCallback(async () => {
     const nextTree = await notesClient.listTree();
@@ -228,6 +257,9 @@ export function NotesCanvasWorkspace({
             onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
             onOpenUri={onOpenUri}
             onOpenWithDefaultApp={onOpenWithDefaultApp}
+            onLocateInExplorer={onLocateInExplorer}
+            onEditUri={onEditUri}
+            onJumpToRef={onJumpToRef}
           />
         ) : null}
       </div>

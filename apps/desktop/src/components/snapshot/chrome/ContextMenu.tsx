@@ -6,12 +6,13 @@ import { browserMeasurer, TEXT_FONT_FAMILY } from '../render/text';
 import { BAR, CONTEXT_MENU } from '../tokens';
 import { StageWidget } from './StageWidget';
 
-export type ContextMenuAction = 'copy' | 'save' | 'pin' | 'exit';
+export type ContextMenuAction = 'copy' | 'save' | 'pin' | 'send_to_canvas' | 'exit';
 
 const ITEMS: { id: ContextMenuAction; labelKey: string }[] = [
   { id: 'copy', labelKey: 'snapshot.action_copy' },
   { id: 'save', labelKey: 'snapshot.menu_save_as' },
   { id: 'pin', labelKey: 'snapshot.action_pin' },
+  { id: 'send_to_canvas', labelKey: 'notes.snapshot_send_to_canvas' },
   { id: 'exit', labelKey: 'snapshot.action_exit' },
 ];
 

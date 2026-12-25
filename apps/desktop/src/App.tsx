@@ -75,6 +75,7 @@ import {
 import { DirtyCloseDialog } from './components/DirtyCloseDialog';
 import { isLightweightEditableExt } from './components/explorer/fileOps';
 import { editorClient } from './services/editorClient';
+import { setActiveExplorerDirUri } from './services/notesBridge';
 import { LazyLightweightEditor } from './viewers/lightweightEditorEntry';
 import { LazyNotesCanvas } from './viewers/notesCanvasEntry';
 import type {
@@ -687,6 +688,13 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         .getState()
         .tabs.find((tb) => isCanvasTab(tb));
       if (existing) {
+        if (initialPageId) {
+          useAppStore.setState((st) => ({
+            tabs: st.tabs.map((tb) =>
+              tb.doc_id === existing.doc_id ? { ...tb, uri: `note://${initialPageId}` } : tb,
+            ),
+          }));
+        }
         useAppStore.getState().selectTab(existing.doc_id);
         return;
       }
@@ -3826,6 +3834,45 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
       />
     );
   };
+  useEffect(() => {
+    setActiveExplorerDirUri(focusedDirectoryTab?.uri ?? null);
+  }, [focusedDirectoryTab?.uri]);
+
+  const handleOpenUriForEdit = useCallback(
+    async (uri: string, line?: number) => {
+      await handleOpenUri(uri);
+      const found = useAppStore.getState().tabs.find((tb) => tb.uri === uri);
+      if (found && isLightweightEditableExt(found.metadata.title)) {
+        await handleRequestEdit(found, { line });
+      }
+    },
+    [handleOpenUri, handleRequestEdit],
+  );
+
+  const handleJumpToCanvasRef = useCallback(
+    (uri: string, anchorJson?: string | null) => {
+      let fragment: string | undefined;
+      if (anchorJson) {
+        try {
+          const parsed = JSON.parse(anchorJson) as {
+            kind?: string;
+            line_hint?: number;
+            page_index?: number;
+          };
+          if (parsed.kind === 'text_byte_range' && typeof parsed.line_hint === 'number') {
+            fragment = `L${parsed.line_hint}`;
+          } else if (parsed.kind === 'pdf_page_rect' && typeof parsed.page_index === 'number') {
+            fragment = `page=${parsed.page_index + 1}`;
+          }
+        } catch {
+          // ignore unparsed anchor JSON
+        }
+      }
+      void handleOpenUri(uri, fragment);
+    },
+    [handleOpenUri],
+  );
+
   const renderDocPane = (tab: DocOpenResponse) => {
     if (tab.viewer_kind === 'canvas_page') {
       const viewId = viewBindings[tab.doc_id]?.viewId ?? `canvas-${tab.doc_id}`;
@@ -3838,6 +3885,9 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
           initialPageId={initialPageId}
           onOpenUri={viewerCallbacks.onOpenUri}
           onOpenWithDefaultApp={viewerCallbacks.onOpenWithDefaultApp}
+          onLocateInExplorer={(uri) => locateInExplorer(uri)}
+          onEditUri={(uri, line) => void handleOpenUriForEdit(uri, line)}
+          onJumpToRef={handleJumpToCanvasRef}
           onPageTitleChange={(pageId, nextTitle) => {
             useAppStore.setState((st) => ({
               tabs: st.tabs.map((tb) =>
@@ -4695,6 +4745,8 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         themeIds={THEME_PREFS}
         onPickFile={() => void handlePickFiles()}
         onPickDirectory={() => void handlePickDirectory()}
+        onNewDraft={() => void handleNewDraft()}
+        onOpenNotesCanvas={(pageId) => handleOpenNotesCanvas(pageId)}
         onPreviousLocation={() => goPreviousLocation()}
         onReturnToSource={
           focusedTab && focusedDocSourceAlive

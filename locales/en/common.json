@@ -1886,7 +1886,9 @@
     "md_preview": "Preview",
     "md_preview_empty": "Nothing to preview yet.",
     "paste_image_save_first": "Save this document to disk before pasting images.",
-    "paste_image_failed": "Could not save pasted image (PNG/JPEG/GIF/WebP up to 10 MiB only)."
+    "paste_image_failed": "Could not save pasted image (PNG/JPEG/GIF/WebP up to 10 MiB only).",
+    "excerpt_to_canvas": "Excerpt to Canvas",
+    "excerpt_sent": "Sent to canvas"
   },
   "notes": {
     "open_canvas": "Notes Canvas",
@@ -1949,6 +1951,13 @@
     "edge_bezier": "Curve",
     "edge_straight": "Line",
     "edge_step": "Step",
-    "edge_label_placeholder": "Edge label…"
+    "edge_label_placeholder": "Edge label…",
+    "docref_jump": "Jump to Source",
+    "docref_locate": "Locate",
+    "docref_edit": "Edit",
+    "docref_missing": "Source file missing; excerpt preserved",
+    "export_to_file": "Save to File",
+    "snapshot_send_to_canvas": "Send to Canvas",
+    "palette_group": "Notes Canvas"
   }
 }

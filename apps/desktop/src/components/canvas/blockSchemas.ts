@@ -55,6 +55,16 @@ export interface FileCardPayload {
   ext: string;
   sizeBytes: number;
   uri: string;
+  sourceMissing?: boolean;
+}
+
+export interface DocRefPayload {
+  title: string;
+  sourceUri: string;
+  viewerKind?: string;
+  excerpt: string;
+  lineHint?: number | null;
+  sourceMissing?: boolean;
 }
 
 export type EdgeCurveKind = 'bezier' | 'straight' | 'step';
@@ -159,6 +169,20 @@ export function parseFileCardPayload(raw: string): FileCardPayload | null {
     ext: typeof obj.ext === 'string' ? obj.ext : '',
     sizeBytes: typeof obj.sizeBytes === 'number' ? obj.sizeBytes : 0,
     uri: obj.uri,
+    sourceMissing: Boolean(obj.sourceMissing),
+  };
+}
+
+export function parseDocRefPayload(raw: string): DocRefPayload | null {
+  const obj = safeJsonParse<Partial<DocRefPayload>>(raw, {});
+  if (typeof obj.sourceUri !== 'string' || !obj.sourceUri) return null;
+  return {
+    title: typeof obj.title === 'string' ? obj.title : 'document',
+    sourceUri: obj.sourceUri,
+    viewerKind: typeof obj.viewerKind === 'string' ? obj.viewerKind : 'doc',
+    excerpt: typeof obj.excerpt === 'string' ? obj.excerpt : '',
+    lineHint: typeof obj.lineHint === 'number' && Number.isFinite(obj.lineHint) ? obj.lineHint : null,
+    sourceMissing: Boolean(obj.sourceMissing),
   };
 }
 

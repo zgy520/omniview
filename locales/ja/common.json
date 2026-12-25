@@ -1886,7 +1886,9 @@
     "md_preview": "プレビュー",
     "md_preview_empty": "プレビューできる内容がありません。",
     "paste_image_save_first": "画像を貼り付ける前にドキュメントを保存してください。",
-    "paste_image_failed": "画像の保存に失敗しました（10 MiB 以下の PNG/JPEG/GIF/WebP のみ対応）。"
+    "paste_image_failed": "画像の保存に失敗しました（10 MiB 以下の PNG/JPEG/GIF/WebP のみ対応）。",
+    "excerpt_to_canvas": "キャンバスへ抜粋",
+    "excerpt_sent": "送信しました"
   },
   "notes": {
     "open_canvas": "フリーキャンバス",
@@ -1949,6 +1951,13 @@
     "edge_bezier": "曲線",
     "edge_straight": "直線",
     "edge_step": "折れ線",
-    "edge_label_placeholder": "ラベル…"
+    "edge_label_placeholder": "ラベル…",
+    "docref_jump": "原文へ移動",
+    "docref_locate": "場所を表示",
+    "docref_edit": "編集",
+    "docref_missing": "元ファイルが削除または移動されました（抜粋を保持）",
+    "export_to_file": "ファイルへ保存",
+    "snapshot_send_to_canvas": "キャンバスへ送る",
+    "palette_group": "フリーキャンバス"
   }
 }

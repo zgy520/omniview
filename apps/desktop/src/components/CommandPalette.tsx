@@ -5,6 +5,8 @@ import { useModalFocusTrap } from '../utils/focusTrap';
 import { defaultManifest } from '../i18n';
 import type { ThemePreference } from '../store/appStore';
 import type { DocOpenResponse, RecentFileSummary } from '../types/engine';
+import type { NotesTreeSnapshot } from '../generated/core';
+import { notesClient } from '../services/notesClient';
 import {
   DEFAULT_SNAPSHOT_SHORTCUT,
   DISMISS_PRIORITY,
@@ -97,6 +99,8 @@ interface CommandPaletteProps {
     actualSize: boolean;
   };
   onViewportFit?: (action: ViewportFitAction) => void;
+  onOpenNotesCanvas?: (pageId?: string) => void;
+  onNewDraft?: () => void;
 }
 
 /**
@@ -156,8 +160,24 @@ function CommandPaletteDialog({
   snapshotShortcut = DEFAULT_SNAPSHOT_SHORTCUT,
   fitCapabilities,
   onViewportFit,
+  onOpenNotesCanvas,
+  onNewDraft,
 }: CommandPaletteProps) {
   const { t } = useTranslation('common');
+  const [notesTree, setNotesTree] = useState<NotesTreeSnapshot | null>(null);
+  useEffect(() => {
+    if (!onOpenNotesCanvas) return;
+    let active = true;
+    void notesClient
+      .listTree()
+      .then((tree) => {
+        if (active) setNotesTree(tree);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [onOpenNotesCanvas]);
   const [query, setQuery] = useState('');
   const [selectedIdx, setSelectedIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -189,6 +209,44 @@ function CommandPaletteDialog({
               run: onPickDirectory,
             },
           ]
+        : []),
+      ...(onNewDraft
+        ? [
+            {
+              id: 'action-new-draft',
+              group: t('palette.group_actions'),
+              label: t('editor.new_draft'),
+              shortcut: 'Ctrl+N',
+              keywords: 'new draft editor text note markdown',
+              run: onNewDraft,
+            },
+          ]
+        : []),
+      ...(onOpenNotesCanvas
+        ? [
+            {
+              id: 'action-open-notes-canvas',
+              group: t('palette.group_actions'),
+              label: t('notes.open_canvas'),
+              shortcut: 'Ctrl+Shift+N',
+              keywords: 'notes canvas board onenote infinite',
+              run: () => onOpenNotesCanvas(),
+            },
+          ]
+        : []),
+      ...(onOpenNotesCanvas && notesTree
+        ? notesTree.pages.map((page) => {
+            const sec = notesTree.sections.find((s) => s.id === page.section_id);
+            const nb = sec ? notesTree.notebooks.find((n) => n.id === sec.notebook_id) : undefined;
+            const pathHint = [nb?.title, sec?.title].filter(Boolean).join(' / ');
+            return {
+              id: `notes-page-${page.id}`,
+              group: t('notes.palette_group'),
+              label: pathHint ? `${page.title} — ${pathHint}` : page.title,
+              keywords: `notes canvas ${nb?.title ?? ''} ${sec?.title ?? ''} ${page.title}`,
+              run: () => onOpenNotesCanvas(page.id),
+            };
+          })
         : []),
       ...(onCaptureSnapshot
         ? [
@@ -655,6 +713,9 @@ function CommandPaletteDialog({
     onChangeLocale,
     fitCapabilities,
     onViewportFit,
+    onOpenNotesCanvas,
+    onNewDraft,
+    notesTree,
   ]);
 
   const filtered = useMemo(() => {

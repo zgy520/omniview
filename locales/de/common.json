@@ -1886,7 +1886,9 @@
     "md_preview": "Vorschau",
     "md_preview_empty": "Noch keine Vorschau verfügbar.",
     "paste_image_save_first": "Speichern Sie das Dokument vor dem Einfügen von Bildern.",
-    "paste_image_failed": "Bild konnte nicht gespeichert werden (nur PNG/JPEG/GIF/WebP bis 10 MiB)."
+    "paste_image_failed": "Bild konnte nicht gespeichert werden (nur PNG/JPEG/GIF/WebP bis 10 MiB).",
+    "excerpt_to_canvas": "An Canvas senden",
+    "excerpt_sent": "Gesendet"
   },
   "notes": {
     "open_canvas": "Notiz-Canvas",
@@ -1949,6 +1951,13 @@
     "edge_bezier": "Kurve",
     "edge_straight": "Linie",
     "edge_step": "Stufe",
-    "edge_label_placeholder": "Label…"
+    "edge_label_placeholder": "Label…",
+    "docref_jump": "Zur Quelle",
+    "docref_locate": "Anzeigen",
+    "docref_edit": "Bearbeiten",
+    "docref_missing": "Quelldatei fehlt; Auszug erhalten",
+    "export_to_file": "Als Datei speichern",
+    "snapshot_send_to_canvas": "An Canvas senden",
+    "palette_group": "Notiz-Canvas"
   }
 }

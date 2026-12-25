@@ -8,6 +8,7 @@ export interface RichTextBlockProps {
   editing: boolean;
   onChangePayload: (nextJson: string) => void;
   onExitEdit: () => void;
+  onExportToFile?: (text: string) => void;
 }
 
 const BG_CLASSES: Record<TextCardBg, string> = {
@@ -83,6 +84,7 @@ export function RichTextBlock({
   editing,
   onChangePayload,
   onExitEdit,
+  onExportToFile,
 }: RichTextBlockProps) {
   const { t } = useTranslation('common');
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -166,6 +168,21 @@ export function RichTextBlock({
           >
             {'</>'}
           </button>
+          {onExportToFile && (
+            <button
+              type="button"
+              data-testid="richtext-export-file-btn"
+              title={t('notes.export_to_file')}
+              onMouseDown={(ev) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                onExportToFile(payload.text);
+              }}
+              className="ov-btn-ghost h-5 px-1.5 text-[10px]"
+            >
+              {t('notes.export_to_file')}
+            </button>
+          )}
           <div className="ms-auto flex shrink-0 items-center gap-1">
             {BG_SWATCHES.map((sw) => (
               <button

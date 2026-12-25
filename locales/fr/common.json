@@ -1886,7 +1886,9 @@
     "md_preview": "Aperçu",
     "md_preview_empty": "Rien à prévisualiser pour l’instant.",
     "paste_image_save_first": "Enregistrez ce document sur le disque avant de coller des images.",
-    "paste_image_failed": "Impossible d’enregistrer l’image (PNG/JPEG/GIF/WebP jusqu’à 10 Mio)."
+    "paste_image_failed": "Impossible d’enregistrer l’image (PNG/JPEG/GIF/WebP jusqu’à 10 Mio).",
+    "excerpt_to_canvas": "Extraire vers canevas",
+    "excerpt_sent": "Envoyé"
   },
   "notes": {
     "open_canvas": "Canevas de notes",
@@ -1949,6 +1951,13 @@
     "edge_bezier": "Courbe",
     "edge_straight": "Droite",
     "edge_step": "Coude",
-    "edge_label_placeholder": "Libellé…"
+    "edge_label_placeholder": "Libellé…",
+    "docref_jump": "Aller à la source",
+    "docref_locate": "Localiser",
+    "docref_edit": "Modifier",
+    "docref_missing": "Fichier source introuvable ; extrait conservé",
+    "export_to_file": "Enregistrer en fichier",
+    "snapshot_send_to_canvas": "Envoyer au canevas",
+    "palette_group": "Canevas de notes"
   }
 }

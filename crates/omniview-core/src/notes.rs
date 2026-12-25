@@ -383,6 +383,14 @@ pub trait NotesStoragePort: Send + Sync {
         now_ms: i64,
     ) -> Result<(), AppError>;
     fn increment_attachment_ref(&self, att_id: &str, hlc_ts: &str) -> Result<i64, AppError>;
+    fn relocate_uris(
+        &self,
+        old_uri: &str,
+        new_uri: &str,
+        is_dir: bool,
+        hlc_ts: &str,
+        now_ms: i64,
+    ) -> Result<u64, AppError>;
 }
 
 /// External Content-Addressed Storage (CAS) & local media streaming port injected from the kernel.
@@ -439,4 +447,11 @@ pub trait NotesPort: Send + Sync {
         att_id: &str,
         spec: ByteRangeSpec,
     ) -> Result<AssetRangeOutcome, AppError>;
+    fn on_resource_mutated(
+        &self,
+        kind: crate::ResourceMutationKind,
+        old_uri: &ResourceUri,
+        target_uri: Option<&ResourceUri>,
+        is_dir: bool,
+    );
 }

@@ -15,7 +15,13 @@ import { SecondaryBar, type SettingsMenu } from './chrome/SecondaryBar';
 import { HANDLE_CURSORS } from './chrome/SelectionFrame';
 import { TextEditor } from './chrome/TextEditor';
 import { Toolbar } from './chrome/Toolbar';
-import { copySnapshot, pinMenuLabels, pinSnapshot, saveSnapshot } from './exportActions';
+import {
+  copySnapshot,
+  pinMenuLabels,
+  pinSnapshot,
+  saveSnapshot,
+  sendSnapshotToCanvas,
+} from './exportActions';
 import {
   ARROW_STYLES,
   keepReachable,
@@ -348,7 +354,7 @@ export const Annotator = forwardRef<AnnotatorHandle, AnnotatorProps>(function An
   }, [commit, withTextDraft]);
 
   const exportAs = useCallback(
-    async (kind: 'copy' | 'save' | 'pin') => {
+    async (kind: 'copy' | 'save' | 'pin' | 'send_to_canvas') => {
       if (busyRef.current) return;
       busyRef.current = true;
       setBusy(true);
@@ -359,7 +365,13 @@ export const Annotator = forwardRef<AnnotatorHandle, AnnotatorProps>(function An
           ? await copySnapshot(frame, crop, final)
           : kind === 'save'
             ? await saveSnapshot(frame, crop, final)
-            : await pinSnapshot(frame, crop, final, pinMenuLabels(t));
+            : kind === 'send_to_canvas'
+              ? await sendSnapshotToCanvas(frame, crop, final, {
+                  defaultNotebookTitle: t('notes.default_notebook'),
+                  defaultSectionTitle: t('notes.default_section'),
+                  defaultPageTitle: t('notes.default_page'),
+                })
+              : await pinSnapshot(frame, crop, final, pinMenuLabels(t));
       busyRef.current = false;
       setBusy(false);
       if (outcome === 'done') {
@@ -756,6 +768,7 @@ export const Annotator = forwardRef<AnnotatorHandle, AnnotatorProps>(function An
     if (action === 'copy') void exportAs('copy');
     else if (action === 'save') void exportAs('save');
     else if (action === 'pin') void exportAs('pin');
+    else if (action === 'send_to_canvas') void exportAs('send_to_canvas');
     else if (action === 'exit') onClose();
   };
 

@@ -35,6 +35,7 @@ import type {
   EditorLineEnding,
 } from '../../generated/core';
 import { editorClient } from '../../services/editorClient';
+import { appendDocRefToCanvas } from '../../services/notesBridge';
 import { subscribeResourceMutated } from '../../services/resourceMutationBus';
 import {
   notifyDirtyGuardChanged,
@@ -155,6 +156,7 @@ export function LightweightTextEditor({
   const [mdPreviewOpen, setMdPreviewOpen] = useState(false);
   const [mdHtml, setMdHtml] = useState('');
   const [mdLoading, setMdLoading] = useState(false);
+  const [excerptNotice, setExcerptNotice] = useState(false);
   const [conflict, setConflict] = useState<{
     targetUri: string | null;
     rows: EditorDiffRow[];
@@ -584,6 +586,43 @@ export function LightweightTextEditor({
     [t],
   );
 
+  const handleExcerptToCanvas = useCallback(async () => {
+    const view = cmRef.current;
+    const sourceUri = uriRef.current;
+    if (!view || !sourceUri) return;
+    const sel = view.state.selection.main;
+    const lineObj = view.state.doc.lineAt(sel.from);
+    const snippet =
+      sel.to > sel.from
+        ? view.state.sliceDoc(sel.from, Math.min(sel.to, sel.from + 2000))
+        : lineObj.text;
+    if (!snippet.trim()) return;
+    try {
+      await appendDocRefToCanvas({
+        title: titleRef.current,
+        sourceUri,
+        viewerKind: 'text',
+        excerpt: snippet,
+        lineHint: lineObj.number,
+        anchorJson: JSON.stringify({
+          kind: 'text_byte_range',
+          start_byte: sel.from,
+          end_byte: sel.to > sel.from ? sel.to : lineObj.to,
+          line_hint: lineObj.number,
+        }),
+        defaults: {
+          defaultNotebookTitle: t('notes.default_notebook'),
+          defaultSectionTitle: t('notes.default_section'),
+          defaultPageTitle: t('notes.default_page'),
+        },
+      });
+      setExcerptNotice(true);
+      window.setTimeout(() => setExcerptNotice(false), 1800);
+    } catch {
+      setSaveError(t('notes.save_failed'));
+    }
+  }, [t]);
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.nativeEvent.isComposing) return;
     if ((e.ctrlKey || e.metaKey) && !e.altKey) {
@@ -668,6 +707,16 @@ export function LightweightTextEditor({
         >
           {t('editor.find_replace')}
         </button>
+        {uri && (
+          <button
+            type="button"
+            data-testid="editor-excerpt-to-canvas-btn"
+            onClick={() => void handleExcerptToCanvas()}
+            className="ov-btn-ghost h-6 shrink-0 px-2"
+          >
+            {excerptNotice ? t('editor.excerpt_sent') : t('editor.excerpt_to_canvas')}
+          </button>
+        )}
         {configKind === 'json' && (
           <>
             <span className="ov-divider" aria-hidden="true" />

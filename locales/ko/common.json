@@ -1886,7 +1886,9 @@
     "md_preview": "미리보기",
     "md_preview_empty": "미리볼 내용이 없습니다.",
     "paste_image_save_first": "이미지를 붙여넣기 전에 문서를 디스크에 저장하세요.",
-    "paste_image_failed": "붙여넣은 이미지를 저장하지 못했습니다(10 MiB 이하 PNG/JPEG/GIF/WebP만 지원)."
+    "paste_image_failed": "붙여넣은 이미지를 저장하지 못했습니다(10 MiB 이하 PNG/JPEG/GIF/WebP만 지원).",
+    "excerpt_to_canvas": "캔버스로 발췌",
+    "excerpt_sent": "전송됨"
   },
   "notes": {
     "open_canvas": "자유 캔버스",
@@ -1949,6 +1951,13 @@
     "edge_bezier": "곡선",
     "edge_straight": "직선",
     "edge_step": "꺾은선",
-    "edge_label_placeholder": "연결 라벨…"
+    "edge_label_placeholder": "연결 라벨…",
+    "docref_jump": "원문 이동",
+    "docref_locate": "위치 찾기",
+    "docref_edit": "편집",
+    "docref_missing": "원본 파일이 없거나 이동됨(발췌 보존)",
+    "export_to_file": "파일로 저장",
+    "snapshot_send_to_canvas": "캔버스로 보내기",
+    "palette_group": "자유 캔버스"
   }
 }

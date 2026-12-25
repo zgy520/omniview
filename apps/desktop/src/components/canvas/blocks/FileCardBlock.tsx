@@ -1,16 +1,21 @@
 import { useTranslation } from 'react-i18next';
+import { isLightweightEditableExt } from '../../explorer/fileOps';
 import { formatByteSize, parseFileCardPayload } from '../blockSchemas';
 
 export interface FileCardBlockProps {
   payloadJson: string;
   onOpenUri?: (uri: string) => void;
   onOpenWithDefaultApp?: (uri: string) => void;
+  onLocateInExplorer?: (uri: string) => void;
+  onEditUri?: (uri: string) => void;
 }
 
 export function FileCardBlock({
   payloadJson,
   onOpenUri,
   onOpenWithDefaultApp,
+  onLocateInExplorer,
+  onEditUri,
 }: FileCardBlockProps) {
   const { t } = useTranslation('common');
   const payload = parseFileCardPayload(payloadJson);
@@ -21,6 +26,7 @@ export function FileCardBlock({
       </div>
     );
   }
+  const canEdit = Boolean(onEditUri && isLightweightEditableExt(payload.title));
 
   return (
     <div
@@ -44,6 +50,14 @@ export function FileCardBlock({
           </div>
         </div>
       </div>
+      {payload.sourceMissing && (
+        <div
+          data-testid="canvas-file-missing-badge"
+          className="shrink-0 rounded bg-[var(--ov-log-error-bg)] px-1.5 py-0.5 text-[10px] text-[var(--ov-danger)]"
+        >
+          {t('notes.docref_missing')}
+        </div>
+      )}
       <div className="flex shrink-0 flex-wrap items-center gap-1">
         <button
           type="button"
@@ -54,6 +68,28 @@ export function FileCardBlock({
         >
           {t('notes.file_open')}
         </button>
+        {canEdit && (
+          <button
+            type="button"
+            data-testid="canvas-file-edit-btn"
+            onMouseDown={(ev) => ev.stopPropagation()}
+            onClick={() => onEditUri?.(payload.uri)}
+            className="ov-btn-ghost h-6 px-2 text-[11px]"
+          >
+            {t('notes.docref_edit')}
+          </button>
+        )}
+        {onLocateInExplorer && (
+          <button
+            type="button"
+            data-testid="canvas-file-locate-btn"
+            onMouseDown={(ev) => ev.stopPropagation()}
+            onClick={() => onLocateInExplorer(payload.uri)}
+            className="ov-btn-ghost h-6 px-2 text-[11px]"
+          >
+            {t('notes.docref_locate')}
+          </button>
+        )}
         {onOpenWithDefaultApp && (
           <button
             type="button"

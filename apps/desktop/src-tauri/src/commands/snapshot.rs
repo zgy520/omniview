@@ -488,6 +488,56 @@ pub(crate) async fn save_snapshot_png(
     .map_err(|e| AppError::internal(format!("task join: {e}")))?
 }
 
+fn percent_decode_header(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Saves raw PNG snapshot bytes directly into an Explorer directory URI (ZERO JSON Base64).
+#[tauri::command]
+pub(crate) async fn snapshot_save_to_dir_uri(
+    state: tauri::State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<String, AppError> {
+    let dir_uri = request
+        .headers()
+        .get("x-omniview-dir-uri")
+        .and_then(|v| v.to_str().ok())
+        .map(percent_decode_header)
+        .ok_or_else(|| AppError::internal("missing x-omniview-dir-uri header"))?;
+    let file_name = request
+        .headers()
+        .get("x-omniview-file-name")
+        .and_then(|v| v.to_str().ok())
+        .map(percent_decode_header)
+        .ok_or_else(|| AppError::internal("missing x-omniview-file-name header"))?;
+    let png_bytes = extract_binary_request_body(request.body())?.into_owned();
+    if png_bytes.len() < 8 || &png_bytes[..4] != b"\x89PNG" {
+        return Err(AppError::internal("invalid PNG payload"));
+    }
+    crate::state::spawn_engine(&state, move |engine| {
+        engine
+            .save_binary_to_dir_uri(&dir_uri, &file_name, &png_bytes)
+            .map(|u| u.as_str().to_string())
+    })
+    .await
+}
+
 pub(crate) fn desktop_rect(rect: [i32; 4]) -> DesktopRect {
     DesktopRect {
         left: rect[0],
