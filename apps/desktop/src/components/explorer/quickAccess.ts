@@ -87,25 +87,24 @@ export function parseQuickAccess(raw: unknown): QuickAccessState {
 
 // --- shared in-window store with preference persistence ---
 
+type QuickAccessChange = (state: QuickAccessState) => QuickAccessState;
+type HistoryPolicy = Awaited<ReturnType<typeof engineClient.historyGet>>;
+interface QuickAccessIntent {
+  pins: { uri: string; pinned: boolean }[];
+  visits: RecentLocation[];
+}
+
 let current: QuickAccessState = emptyQuickAccess;
+let acknowledged: QuickAccessState = emptyQuickAccess;
 let loaded = false;
-// A failed first read must not brick the store for the whole session (pinned
-// directories vanished until restart): keep `loaded` false, retain queued
-// edits, and retry with bounded backoff. Save failures surface via
-// `saveFailed` instead of being swallowed.
 let saveFailed = false;
-// Baseline state before the earliest edit that has not persisted yet. While
-// set, every save merges the full intent span (pendingBase -> latest state)
-// onto the stored value, so an edit whose write failed is retried together
-// with later edits instead of being silently dropped when a later save
-// succeeds. Cleared only when a save covering the latest state succeeds.
-let pendingBase: QuickAccessState | null = null;
 let loadFailures = 0;
 let nextRetryAt = 0;
 let retryTimer: ReturnType<typeof setTimeout> | undefined;
-type QuickAccessChange = (state: QuickAccessState) => QuickAccessState;
 let loading: Promise<QuickAccessState> | undefined;
-let queued: QuickAccessChange[] = [];
+// Convert each UI edit to explicit intent against what the user saw, not a
+// toggle or a net difference spanning an already successful write.
+let pending: QuickAccessIntent[] = [];
 const listeners = new Set<() => void>();
 
 function emit(): void {
@@ -116,15 +115,9 @@ export function getQuickAccess(): QuickAccessState {
   return current;
 }
 
-/** True while any edit intent is unpersisted; cleared once a save covering the latest state succeeds. */
+/** A failed save is not cleared until all outstanding intent has persisted. */
 export function getQuickAccessSaveFailed(): boolean {
   return saveFailed;
-}
-
-function setSaveFailed(next: boolean): void {
-  if (saveFailed === next) return;
-  saveFailed = next;
-  emit();
 }
 
 export function subscribeQuickAccess(listener: () => void): () => void {
@@ -145,60 +138,82 @@ async function exclusive(run: () => Promise<void>): Promise<void> {
   return next;
 }
 
-function mergeEdits(saved: QuickAccessState, before: QuickAccessState, after: QuickAccessState,
-  policy: Awaited<ReturnType<typeof engineClient.historyGet>>) {
-  // Apply add/remove intent. Replaying a toggle on fresh data can undo a pin.
-  const pinned = new Set(saved.pinned);
-  for (const uri of before.pinned) if (!after.pinned.includes(uri)) pinned.delete(uri);
-  for (const uri of after.pinned) if (!before.pinned.includes(uri)) pinned.add(uri);
-
-  // Only new visits may enter the saved list. A stale window cannot restore
-  // a cleared history or prune another window's newer history epoch.
-  const visits = after.recent.filter(entry => !before.recent.includes(entry));
-  let recent = saved.recent;
-  if (recent.length || visits.length) {
-    const byUri = new Map<string, RecentLocation>();
-    if (policy.record_recent_files) {
-      for (const entry of [...recent, ...visits]) {
-        if (entry.epoch !== policy.recent_epoch || (byUri.get(entry.uri)?.at ?? -1) > entry.at) continue;
-        byUri.set(entry.uri, entry);
-      }
-    }
-    recent = [...byUri.values()].sort((a, b) => b.at - a.at).slice(0, QUICK_ACCESS_RECENT_MAX);
-  }
-  return { pinned: [...pinned], recent };
+function editIntent(before: QuickAccessState, after: QuickAccessState): QuickAccessIntent {
+  return {
+    pins: [
+      ...before.pinned.filter(uri => !after.pinned.includes(uri)).map(uri => ({ uri, pinned: false })),
+      ...after.pinned.filter(uri => !before.pinned.includes(uri)).map(uri => ({ uri, pinned: true })),
+    ],
+    visits: after.recent.filter(entry => !before.recent.includes(entry)),
+  };
 }
 
-/**
- * Persist the intent span ending at `next`. `before` is the state the edit
- * started from; if an earlier edit is still unpersisted, the span widens to
- * `pendingBase` so all outstanding intent is written together. The failure
- * flag clears only when the successful write covers the latest state — a
- * newer edit made during the write keeps both the flag and the baseline
- * until its own save lands.
- */
-function persistQuickAccess(next: QuickAccessState, before: QuickAccessState): void {
+function applyPins(saved: readonly string[], intents: readonly QuickAccessIntent[]): string[] {
+  const pinned = new Set(saved);
+  for (const intent of intents) {
+    for (const { uri, pinned: add } of intent.pins) {
+      if (add) pinned.add(uri);
+      else pinned.delete(uri);
+    }
+  }
+  return [...pinned];
+}
+
+function mergeIntents(saved: QuickAccessState, intents: readonly QuickAccessIntent[],
+  policy: HistoryPolicy): QuickAccessState {
+  // The active history policy is authoritative. A stale window must not
+  // restore cleared history or prune another window's newer history epoch.
+  const visits = intents.flatMap(intent => intent.visits);
+  const byUri = new Map<string, RecentLocation>();
+  if (policy.record_recent_files) {
+    for (const entry of [...saved.recent, ...visits]) {
+      if (entry.epoch !== policy.recent_epoch || (byUri.get(entry.uri)?.at ?? -1) > entry.at) continue;
+      byUri.set(entry.uri, entry);
+    }
+  }
+  return {
+    pinned: applyPins(saved.pinned, intents),
+    recent: [...byUri.values()].sort((a, b) => b.at - a.at).slice(0, QUICK_ACCESS_RECENT_MAX),
+  };
+}
+
+/** Acknowledge exactly the prefix written, even when newer edits already own
+ * the UI. Rebase their pin operations on the stored result; never restore
+ * older recent rows while a newer history/prune operation is outstanding. */
+function acknowledge(queue: QuickAccessIntent[], count: number, stored: QuickAccessState): void {
+  if (queue !== pending) return;
+  queue.splice(0, count);
+  acknowledged = stored;
+  current = queue.length
+    ? { pinned: applyPins(stored.pinned, queue), recent: current.recent }
+    : stored;
+  if (!queue.length) saveFailed = false;
+  emit();
+}
+
+function reportSaveFailure(queue: QuickAccessIntent[]): void {
+  if (queue !== pending || !queue.length) return;
+  saveFailed = true;
+  emit();
+}
+
+function persistQuickAccess(): void {
+  const queue = pending;
   void exclusive(async () => {
-    const [raw, policy] = await Promise.all([engineClient.prefsGet(QUICK_ACCESS_PREF_KEY), engineClient.historyGet()]);
-    const base = pendingBase ?? before;
-    // In-memory hosts have no saved value to re-read. Their last local state
-    // is the only baseline until a preference store becomes available.
-    const saved = raw === null && !isTauriRuntime() ? base : parseQuickAccess(raw);
-    const merged = mergeEdits(saved, base, next, policy);
-    await engineClient.prefsSet(QUICK_ACCESS_PREF_KEY, merged);
-    // A subsequent optimistic edit owns the UI and is not covered by this
-    // write; its save re-merges from the same baseline.
-    if (current !== next) return;
-    pendingBase = null;
-    setSaveFailed(false);
-    current = merged;
-    emit();
-  }).catch(() => {
-    // Keep the optimistic edit visible and its intent pending for the next
-    // save; never pretend it persisted.
-    pendingBase ??= before;
-    setSaveFailed(true);
-  });
+    if (queue !== pending || !queue.length) return;
+    try {
+      const [raw, policy] = await Promise.all([engineClient.prefsGet(QUICK_ACCESS_PREF_KEY), engineClient.historyGet()]);
+      if (queue !== pending) return;
+      // In-memory hosts have no saved value to re-read.
+      const saved = raw === null && !isTauriRuntime() ? acknowledged : parseQuickAccess(raw);
+      const count = queue.length;
+      const merged = mergeIntents(saved, queue.slice(0, count), policy);
+      await engineClient.prefsSet(QUICK_ACCESS_PREF_KEY, merged);
+      acknowledge(queue, count, merged);
+    } catch {
+      reportSaveFailure(queue);
+    }
+  }).catch(() => reportSaveFailure(queue));
 }
 
 const LOAD_RETRY_BASE_MS = 1_000;
@@ -207,56 +222,47 @@ const LOAD_RETRY_MAX_ATTEMPTS = 6;
 
 export function loadQuickAccess(): Promise<QuickAccessState> {
   if (loaded) {
-    // A later trigger (e.g. reopening the explorer) retries any intent whose
-    // write previously failed, even without a new edit.
-    if (pendingBase) persistQuickAccess(current, pendingBase);
+    if (pending.length) persistQuickAccess();
     return Promise.resolve(current);
   }
   if (loading) return loading;
-  // Backoff gate: repeated mounts/updates during an outage must not storm
-  // the preference channel. The scheduled retry (or a later call after the
-  // gate) performs the next attempt.
+  // Repeated mounts/edits during an outage cannot storm the preference channel.
   if (Date.now() < nextRetryAt) return Promise.resolve(current);
-  const edits = queued;
+  const queue = pending;
   const read = async () => {
     const [raw, policy] = await Promise.all([engineClient.prefsGet(QUICK_ACCESS_PREF_KEY), engineClient.historyGet()]);
-    if (edits !== queued) return;
+    if (queue !== pending) return;
     const saved = parseQuickAccess(raw);
-    const early = edits.reduce((state, change) => change(state), emptyQuickAccess);
-    const initial = mergeEdits(saved, emptyQuickAccess, early, policy);
+    acknowledged = saved;
+    const count = queue.length;
+    const initial = mergeIntents(saved, queue.slice(0, count), policy);
     current = initial;
-    queued = [];
     loaded = true;
     loadFailures = 0;
     nextRetryAt = 0;
     emit();
-    if (edits.length || saved.recent.length !== initial.recent.length) {
+    if (count || saved.recent.length !== initial.recent.length) {
       try {
         await engineClient.prefsSet(QUICK_ACCESS_PREF_KEY, initial);
-        if (current === initial) {
-          pendingBase = null;
-          setSaveFailed(false);
-        }
+        acknowledge(queue, count, initial);
       } catch {
-        // Data was read fine; only the write-back failed. Stay loaded and
-        // writable, keep the merged intent pending so the next save (or a
-        // later load trigger) writes it together with any newer edits.
-        pendingBase ??= saved;
-        setSaveFailed(true);
+        // A failed policy-only write must also be retriable (no pin/visit
+        // intent, but history still needs reconciling on the next save).
+        if (!count) queue.unshift({ pins: [], visits: [] });
+        reportSaveFailure(queue);
       }
     }
   };
-  // Hold the same lock through any edits queued during the first read.
-  const pending = navigator.locks ? exclusive(read) : read();
-  if (!navigator.locks) localWrites = pending.catch(() => {});
-  loading = pending.catch(() => {
-    if (edits !== queued) return;
-    // Keep queued edits for the retry merge; show them optimistically.
-    current = edits.reduce((state, change) => change(state), emptyQuickAccess);
+  // Hold the same lock through first read and write-back. The no-Web-Locks
+  // path starts the lazy read immediately, then serializes later writes.
+  const operation = navigator.locks ? exclusive(read) : read();
+  if (!navigator.locks) localWrites = operation.catch(() => {});
+  loading = operation.catch(() => {
+    if (queue !== pending) return;
+    if (queue.length) reportSaveFailure(queue);
     loadFailures += 1;
     const delay = Math.min(LOAD_RETRY_MAX_MS, LOAD_RETRY_BASE_MS * 2 ** (loadFailures - 1));
     nextRetryAt = Date.now() + delay;
-    emit();
     if (loadFailures <= LOAD_RETRY_MAX_ATTEMPTS && retryTimer === undefined) {
       retryTimer = setTimeout(() => {
         retryTimer = undefined;
@@ -264,27 +270,26 @@ export function loadQuickAccess(): Promise<QuickAccessState> {
       }, delay);
     }
   }).then(() => {
-    loading = undefined;
+    if (queue === pending) loading = undefined;
     return current;
   });
   return loading;
 }
 
 export function updateQuickAccess(change: QuickAccessChange): void {
-  if (!loaded) {
-    queued.push(change);
-    void loadQuickAccess();
-    return;
-  }
   const before = current;
   const next = change(before);
-  if (next === before) {
-    if (pendingBase) persistQuickAccess(current, pendingBase);
-    return;
+  if (next !== before) {
+    pending.push(editIntent(before, next));
+    current = next;
+    if (!loaded && loadFailures) saveFailed = true;
+    emit();
   }
-  current = next;
-  emit();
-  persistQuickAccess(next, before);
+  if (!loaded) {
+    void loadQuickAccess();
+  } else if (pending.length) {
+    persistQuickAccess();
+  }
 }
 
 /** Test hook: reset module state without touching preferences. */
@@ -293,14 +298,13 @@ export function resetQuickAccessForTest(
   options: { loaded?: boolean } = {},
 ): void {
   loading = undefined;
-  queued = [];
-  pendingBase = null;
+  pending = [];
   saveFailed = false;
   loadFailures = 0;
   nextRetryAt = 0;
   if (retryTimer !== undefined) clearTimeout(retryTimer);
   retryTimer = undefined;
-  current = state;
+  current = acknowledged = state;
   loaded = options.loaded ?? true;
   emit();
 }
