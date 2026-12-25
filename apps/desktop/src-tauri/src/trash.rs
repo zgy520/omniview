@@ -180,10 +180,33 @@ pub fn trash_local_paths(paths: &[PathBuf]) -> Result<TrashOutcome, AppError> {
     match res {
         Ok((0, 0)) => Ok(TrashOutcome::Trashed),
         Ok((0, _aborted)) => Ok(TrashOutcome::Unsupported),
+        Ok((0x20, _)) => {
+            if paths.len() > 1 {
+                let trashed = paths.iter().filter(|p| !p.exists()).count();
+                if trashed > 0 {
+                    return Ok(TrashOutcome::PartiallyTrashed {
+                        trashed,
+                        failed: paths.len().saturating_sub(trashed),
+                    });
+                }
+            }
+            Err(AppError::sharing_violation("trash"))
+        }
         Ok((code, _)) if code == 0x78 || code == 0x79 || code == 0x05 => {
             Err(AppError::permission_denied("trash"))
         }
-        Ok((code, _)) => Err(AppError::internal(format!("trash_failed_code_{code}"))),
+        Ok((code, _)) => {
+            if paths.len() > 1 {
+                let trashed = paths.iter().filter(|p| !p.exists()).count();
+                if trashed > 0 {
+                    return Ok(TrashOutcome::PartiallyTrashed {
+                        trashed,
+                        failed: paths.len().saturating_sub(trashed),
+                    });
+                }
+            }
+            Err(AppError::internal(format!("trash_failed_code_{code}")))
+        }
         Err(_) => Err(AppError::internal("trash_panic")),
     }
 }

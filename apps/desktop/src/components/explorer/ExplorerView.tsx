@@ -110,6 +110,7 @@ import {
   isAncestorDirectoryUri,
   isDirectoryUri,
   logicalChildUri,
+  normalizeResourceUriKey,
   parentDirectoryUri,
   parentOfFileUri,
   sameDirectoryUri,
@@ -2017,12 +2018,24 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           setFileOpNotice(null);
         }
         if (res.deleted.length > 0) {
-          setSelection(emptySelection);
+          if (remainingKeys.size > 0 && res.failed.length > 0) {
+            setSelection({
+              ...stateRef.current.selection,
+              keys: remainingKeys,
+            });
+          } else {
+            setSelection(emptySelection);
+          }
           await refreshPreservingScene();
           focusSurface();
         }
       } catch (err) {
-        setFileOpError(formatFsErr(err));
+        const message = formatFsErr(err);
+        if (fileOpDialogRef.current === null) {
+          setFileOpNotice(message);
+        } else {
+          setFileOpError(message);
+        }
       } finally {
         setFileOpBusy(false);
       }
@@ -2187,17 +2200,25 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         await refreshPreservingScene();
         setFileOpNotice(t('explorer.undo_done', { name: entry.previousName }));
       } else if (entry.kind === 'move') {
+        let hadFailure = false;
         for (const m of entry.moves) {
-          await explorerClient.transferEntries({
+          const res = await explorerClient.transferEntries({
             uris: [m.currentUri],
             destDirUri: m.originalParentUri,
             mode: 'move',
             policy: 'auto_rename',
             requestId: nextEngineRequestId(),
           });
+          if (res.failed.length > 0 || res.status === 'cancelled') {
+            hadFailure = true;
+          }
         }
         await refreshPreservingScene();
-        setFileOpNotice(t('explorer.undo_done', { name: entry.label }));
+        setFileOpNotice(
+          hadFailure
+            ? t('explorer.undo_failed')
+            : t('explorer.undo_done', { name: entry.label }),
+        );
       }
       focusSurface();
     } catch {
@@ -2323,8 +2344,12 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           requestId,
         });
         if (res.status === 'conflicts_detected' && res.conflicts.length > 0) {
-          const conflictSrcSet = new Set(res.conflicts.map((c) => c.src_uri));
-          const nonConflictUris = uris.filter((u) => !conflictSrcSet.has(u));
+          const conflictSrcSet = new Set(
+            res.conflicts.map((c) => normalizeResourceUriKey(c.src_uri)),
+          );
+          const nonConflictUris = uris.filter(
+            (u) => !conflictSrcSet.has(normalizeResourceUriKey(u)),
+          );
           pendingConflictRef.current = {
             mode,
             destDirUri,
@@ -2584,8 +2609,23 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   }, []);
 
   useEffect(() => {
+    setInlineRename(null);
+  }, [uri, viewMode]);
+
+  useEffect(() => {
     return subscribeResourceMutated((evt) => {
       if (!uri || sameDirectoryUri(uri, VOLUMES_URI)) return;
+      if (evt.is_dir && sameDirectoryUri(evt.uri, uri)) {
+        if ((evt.kind === 'renamed' || evt.kind === 'moved') && evt.target_uri) {
+          navigateRef.current(evt.target_uri);
+          return;
+        }
+        if (evt.kind === 'deleted') {
+          const parent = parentDirectoryUri(uri);
+          if (parent) navigateRef.current(parent);
+          return;
+        }
+      }
       const srcParent = parentOfFileUri(evt.uri);
       const dstParent = evt.target_uri ? parentOfFileUri(evt.target_uri) : null;
       const affectsHere =
@@ -3009,7 +3049,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         void selectAllInView();
         return true;
       }
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && onSurface && !ctx.isEditable && !e.isComposing) {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && onSurface && !ctx.isEditable && !e.isComposing && !searchingRef.current) {
         const lower = e.key.toLowerCase();
         if (lower === 'x' && canWriteRef.current && fileOpDialogRef.current === null) {
           const item = itemAt(focus);
@@ -3031,7 +3071,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           return true;
         }
       }
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && !ctx.isEditable && !e.isComposing && e.key.toLowerCase() === 'z' && (onSurface || target === document.body) && canWriteRef.current && fileOpDialogRef.current === null && inlineRenameRef.current === null) {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && !ctx.isEditable && !e.isComposing && !searchingRef.current && e.key.toLowerCase() === 'z' && (onSurface || target === document.body) && canWriteRef.current && fileOpDialogRef.current === null && inlineRenameRef.current === null) {
         void undoLastFileOp();
         return true;
       }
@@ -3199,7 +3239,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     return () => {
       unregister();
     };
-  }, [viewId, uri, moveFocus, stepFocus, openItem, itemAt, schedulePreview, selectAllInView, viewportHeight, rowHeight, jumpTo, clearFilter, refresh, goBack, goForward, selectColumnItem, togglePreviewHidden, copyOrCutSelected, pasteInto]);
+  }, [viewId, uri, moveFocus, stepFocus, openItem, itemAt, schedulePreview, selectAllInView, viewportHeight, rowHeight, jumpTo, clearFilter, refresh, goBack, goForward, selectColumnItem, togglePreviewHidden, copyOrCutSelected, pasteInto, openRenameForItem, undoLastFileOp, openPermanentDeleteConfirm, triggerTrashDelete, viewMode]);
 
   useEffect(
     () =>

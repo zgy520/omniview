@@ -435,19 +435,24 @@ fn copy_entry_recursive(
             let child_dest = dest.join(&child_name);
             let child_meta =
                 fs::symlink_metadata(&child_src).map_err(|e| map_write_io_err(ctx.uri_hint, e))?;
-            if child_meta.is_file() && fs::symlink_metadata(&child_dest).is_ok() {
-                match ctx.policy {
-                    ConflictPolicy::Skip => continue,
-                    ConflictPolicy::AutoRename => {
-                        let Some(name_str) = child_name.to_str() else {
+            if let Ok(dest_meta) = fs::symlink_metadata(&child_dest) {
+                if child_meta.is_dir() != dest_meta.is_dir() {
+                    return Err(AppError::already_exists(ctx.uri_hint.as_str()));
+                }
+                if child_meta.is_file() {
+                    match ctx.policy {
+                        ConflictPolicy::Skip => continue,
+                        ConflictPolicy::AutoRename => {
+                            let Some(name_str) = child_name.to_str() else {
+                                continue;
+                            };
+                            let alt = pick_auto_rename_dest(dest, name_str, ctx.uri_hint)?;
+                            let mut dummy = false;
+                            copy_entry_recursive(&child_src, &alt, ctx, &mut dummy)?;
                             continue;
-                        };
-                        let alt = pick_auto_rename_dest(dest, name_str, ctx.uri_hint)?;
-                        let mut dummy = false;
-                        copy_entry_recursive(&child_src, &alt, ctx, &mut dummy)?;
-                        continue;
+                        }
+                        ConflictPolicy::Overwrite => {}
                     }
-                    ConflictPolicy::Overwrite => {}
                 }
             }
             let mut child_created = false;

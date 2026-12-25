@@ -613,7 +613,8 @@ impl NotesStoragePort for StorageRepo {
                     device_id = excluded.device_id,
                     hlc_ts = excluded.hlc_ts,
                     deleted_at_hlc = NULL,
-                    updated_at = excluded.updated_at",
+                    updated_at = excluded.updated_at
+                 WHERE canvas_blocks.page_id = excluded.page_id",
                 params![
                     &b.id,
                     &patch.page_id,
@@ -643,6 +644,14 @@ impl NotesStoragePort for StorageRepo {
                 params![id, &patch.page_id, hlc_ts, now_ms],
             )
             .map_err(|e| db_err("tombstone canvas_block", e))?;
+            // Cascade-tombstone edges connected to the removed block.
+            tx.execute(
+                "UPDATE canvas_edges SET deleted_at_hlc = ?3, hlc_ts = ?3, updated_at = ?4
+                 WHERE page_id = ?2 AND deleted_at_hlc IS NULL
+                   AND (from_block_id = ?1 OR to_block_id = ?1)",
+                params![id, &patch.page_id, hlc_ts, now_ms],
+            )
+            .map_err(|e| db_err("cascade tombstone canvas_edge", e))?;
         }
 
         for e in &patch.upsert_edges {
@@ -661,7 +670,8 @@ impl NotesStoragePort for StorageRepo {
                     device_id = excluded.device_id,
                     hlc_ts = excluded.hlc_ts,
                     deleted_at_hlc = NULL,
-                    updated_at = excluded.updated_at",
+                    updated_at = excluded.updated_at
+                 WHERE canvas_edges.page_id = excluded.page_id",
                 params![
                     &e.id,
                     &patch.page_id,

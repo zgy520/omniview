@@ -2913,6 +2913,15 @@ export function TextViewer({
     const cmds: ViewerPaletteCommand[] = bookmarkSuite.available ? Object.entries(bookmarkCommands).map(([key, cmd]) => ({
       ...cmd, label: t(cmd.label), run: () => key === 'toggle' ? bookmarkSuite.handleToggleBookmark() : bookmarkSuite.handleStepBookmark(key === 'next' ? 1 : -1),
     })) : [];
+    if (onRequestEdit) {
+      cmds.push({
+        id: 'text-edit',
+        label: t('editor.edit'),
+        shortcut: 'Ctrl+E',
+        keywords: 'edit modify write code',
+        run: () => onRequestEdit({ line: startLine + 1, encoding: info?.encoding }),
+      });
+    }
     if (viewMode === 'source') {
       cmds.push({
         id: 'text-wrap',

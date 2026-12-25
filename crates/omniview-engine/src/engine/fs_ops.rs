@@ -709,6 +709,16 @@ impl OmniViewEngine {
         let mut skipped = Vec::new();
         let mut op_ids = Vec::new();
         let mut status = FsTransferStatus::Completed;
+        let total_known_bytes: Option<u64> = prepared.iter().try_fold(0u64, |acc, item| {
+            if item.is_dir {
+                return None;
+            }
+            self.vfs
+                .stat(&item.uri)
+                .ok()
+                .and_then(|e| e.size_bytes)
+                .map(|sz| acc.saturating_add(sz))
+        });
 
         let mutation_kind = match args.mode {
             FsTransferMode::Move => ResourceMutationKind::Moved,
@@ -727,7 +737,7 @@ impl OmniViewEngine {
                     self.sink.emit(EngineEvent::FileOpProgress {
                         request_id: req_id,
                         bytes_copied: cumulative_bytes,
-                        total_bytes: None,
+                        total_bytes: total_known_bytes,
                         items_done,
                         total_items: Some(total_items),
                     });
@@ -776,7 +786,7 @@ impl OmniViewEngine {
                     self.sink.emit(EngineEvent::FileOpProgress {
                         request_id: req_id,
                         bytes_copied: cumulative_bytes + p.bytes_copied,
-                        total_bytes: None,
+                        total_bytes: total_known_bytes,
                         items_done,
                         total_items: Some(total_items),
                     });

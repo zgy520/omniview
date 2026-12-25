@@ -48,6 +48,10 @@ import {
 import { ViewerStatusItems } from '../ShellSlots';
 import { ViewerMoreMenu } from '../ViewerMoreMenu';
 import { registerViewportFitController } from '../../utils/viewportFitRegistry';
+import { contributeViewerCommands } from '../../utils/commandRegistry';
+import { DISMISS_PRIORITY, registerDismissible, registerDocumentKeyHandler } from '../../utils/shortcut';
+import { appErrorI18nKey, normalizeAppError } from '../../utils/appError';
+import { useAppStore } from '../../store/appStore';
 import type {
   EditorDiagnostic,
   EditorDiffRow,
@@ -88,7 +92,7 @@ export interface LightweightEditorProps {
   initialLine?: number | null;
   jumpLineRequest?: { line: number; seq: number } | null;
   initialDirty?: boolean;
-  onExitToReadOnly?: (saved: boolean) => void;
+  onExitToReadOnly?: (saved: boolean, line?: number) => void;
   onSavedUri?: (uri: string, title: string, sizeBytes: number) => void;
 }
 
@@ -163,6 +167,7 @@ export function LightweightTextEditor({
   onSavedUri,
 }: LightweightEditorProps) {
   const { t } = useTranslation('common');
+  const zenMode = useAppStore((s) => s.zenMode);
   const hostRef = useRef<HTMLDivElement | null>(null);
   const cmRef = useRef<EditorView | null>(null);
   const moreMenuWrapRef = useRef<HTMLDivElement | null>(null);
@@ -191,6 +196,8 @@ export function LightweightTextEditor({
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [missing, setMissing] = useState(false);
+  const missingRef = useRef(false);
+  missingRef.current = missing;
   const [cursor, setCursor] = useState({ line: initialLine ?? 1, col: 1, lines: 1, bytes: initialContent.length });
   const [docTick, setDocTick] = useState(0);
   const [diagnostics, setDiagnostics] = useState<EditorDiagnostic[]>([]);
@@ -318,7 +325,8 @@ export function LightweightTextEditor({
         onSavedUri?.(res.uri, res.title, res.size_bytes);
         return true;
       } catch (err) {
-        setSaveError(err instanceof Error ? err.message : t('explorer.fs_err_generic'));
+        const norm = normalizeAppError(err);
+        setSaveError(t(appErrorI18nKey(norm), norm.params));
         return false;
       } finally {
         setSaving(false);
@@ -329,7 +337,7 @@ export function LightweightTextEditor({
 
   const handleSave = useCallback(
     async (forceOverwrite = false): Promise<boolean> => {
-      if (!uriRef.current) {
+      if (!uriRef.current || (missingRef.current && !forceOverwrite)) {
         return handleSaveAs(undefined, forceOverwrite);
       }
       setSaving(true);
@@ -360,7 +368,8 @@ export function LightweightTextEditor({
         onSavedUri?.(res.uri, res.title, res.size_bytes);
         return true;
       } catch (err) {
-        setSaveError(err instanceof Error ? err.message : t('explorer.fs_err_generic'));
+        const norm = normalizeAppError(err);
+        setSaveError(t(appErrorI18nKey(norm), norm.params));
         return false;
       } finally {
         setSaving(false);
@@ -807,7 +816,10 @@ export function LightweightTextEditor({
         else void handleSave(false);
       } else if (key === 'e' && !e.shiftKey && onExitToReadOnly) {
         e.preventDefault();
-        onExitToReadOnly(savedAnyRef.current);
+        const line = cmRef.current
+          ? cmRef.current.state.doc.lineAt(cmRef.current.state.selection.main.head).number
+          : cursor.line;
+        onExitToReadOnly(savedAnyRef.current, line);
       } else if (key === '=' || key === '+') {
         e.preventDefault();
         setFontSize((s) => Math.min(MAX_FONT_SIZE, s + 1));
@@ -821,6 +833,107 @@ export function LightweightTextEditor({
     }
   };
 
+  // Register popover dismiss, global key handler, and Command Palette commands.
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    return registerDismissible(DISMISS_PRIORITY.POPOVER, () => {
+      setMoreMenuOpen(false);
+      return true;
+    });
+  }, [moreMenuOpen]);
+
+  useEffect(() => {
+    if (docId === undefined) return;
+    const unregKey = registerDocumentKeyHandler(docId, (e, ctx) => {
+      if (e.isComposing) return false;
+      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        setWordWrap((prev) => !prev);
+        return true;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+        const key = e.key.toLowerCase();
+        if (key === 's') {
+          e.preventDefault();
+          if (e.shiftKey) void handleSaveAs();
+          else void handleSave(false);
+          return true;
+        }
+        if (key === 'e' && !e.shiftKey && !ctx.isEditable && onExitToReadOnly) {
+          e.preventDefault();
+          const line = cmRef.current
+            ? cmRef.current.state.doc.lineAt(cmRef.current.state.selection.main.head).number
+            : cursor.line;
+          onExitToReadOnly(savedAnyRef.current, line);
+          return true;
+        }
+        if (key === '=' || key === '+') {
+          e.preventDefault();
+          setFontSize((s) => Math.min(MAX_FONT_SIZE, s + 1));
+          return true;
+        }
+        if (key === '-') {
+          e.preventDefault();
+          setFontSize((s) => Math.max(MIN_FONT_SIZE, s - 1));
+          return true;
+        }
+        if (key === '0') {
+          e.preventDefault();
+          setFontSize(DEFAULT_FONT_SIZE);
+          return true;
+        }
+      }
+      return false;
+    });
+    const unregCmd = contributeViewerCommands(docId, () => [
+      {
+        id: 'editor.save',
+        label: t('editor.save'),
+        shortcut: 'Ctrl+S',
+        group: t('shortcuts.group_editor'),
+        run: () => void handleSave(false),
+      },
+      {
+        id: 'editor.save_as',
+        label: t('editor.save_as'),
+        shortcut: 'Ctrl+Shift+S',
+        group: t('shortcuts.group_editor'),
+        run: () => void handleSaveAs(),
+      },
+      {
+        id: 'editor.word_wrap',
+        label: t('editor.word_wrap'),
+        shortcut: 'Alt+Z',
+        group: t('shortcuts.group_editor'),
+        run: () => setWordWrap((prev) => !prev),
+      },
+      ...(language === 'markdown'
+        ? [
+            {
+              id: 'editor.md_preview',
+              label: t('editor.md_preview'),
+              group: t('shortcuts.group_editor'),
+              run: () => setMdPreviewOpen((prev) => !prev),
+            },
+          ]
+        : []),
+      ...(configKind === 'json'
+        ? [
+            {
+              id: 'editor.json_format',
+              label: t('editor.json_format'),
+              group: t('shortcuts.group_editor'),
+              run: () => void handleFormatJson(false),
+            },
+          ]
+        : []),
+    ]);
+    return () => {
+      unregKey();
+      unregCmd();
+    };
+  }, [configKind, docId, handleSave, handleSaveAs, language, onExitToReadOnly, t]);
+
   return (
     <div
       data-testid="lightweight-text-editor"
@@ -829,79 +942,67 @@ export function LightweightTextEditor({
       onPaste={handlePaste}
       className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--ov-bg)] text-[var(--ov-fg)]"
     >
-      <div className="ov-docbar flex min-w-0 shrink-0 items-center justify-between gap-2 px-2 py-1 text-xs">
-        <div className="flex min-w-0 items-center gap-0.5">
-          <span className="flex min-w-0 items-center gap-1.5 pe-1.5 font-medium">
-            <span
-              aria-label={dirty ? t('editor.unsaved') : t('editor.saved')}
-              className={`inline-block h-2 w-2 shrink-0 rounded-full ${
-                dirty ? 'bg-amber-500' : 'bg-emerald-500/70'
-              }`}
-            />
-            <span className="max-w-44 min-w-0 truncate" title={title}>
-              {title}
-            </span>
-          </span>
-          <span className="ov-divider" aria-hidden="true" />
+      {!zenMode && (
+      <div
+        role="toolbar"
+        aria-label={t('shortcuts.group_editor')}
+        className="ov-docbar flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-2 px-2 py-1 text-xs"
+      >
+        <div className="flex min-w-0 flex-wrap items-center gap-0.5">
           <button
             type="button"
             data-testid="editor-save-btn"
-            aria-label={t('editor.save')}
-            title={`${t('editor.save')} (Ctrl+S)`}
+            aria-label={`${t('editor.save')} (Ctrl+S)`}
             disabled={saving}
             onClick={() => void handleSave(false)}
-            className={`ov-btn-ghost ov-md-tool shrink-0 ${dirty ? 'ov-btn-ghost-active' : ''}`}
+            className={`ov-btn-ghost ov-md-tool ov-md-tool-start shrink-0 ${dirty ? 'ov-btn-ghost-active' : ''}`}
           >
-            <IconSave size={16} />
+            <IconSave size={14} />
           </button>
           <button
             type="button"
             data-testid="editor-undo-btn"
-            aria-label={t('editor.undo')}
-            title={`${t('editor.undo')} (Ctrl+Z)`}
+            aria-label={`${t('editor.undo')} (Ctrl+Z)`}
             disabled={historyDepth.undo === 0}
             onClick={() => {
               if (cmRef.current) undo(cmRef.current);
             }}
-            className="ov-btn-ghost ov-md-tool shrink-0 disabled:opacity-40"
+            className="ov-btn-ghost ov-md-tool ov-md-tool-start shrink-0 disabled:opacity-40"
           >
-            <IconUndo size={16} />
+            <IconUndo size={14} />
           </button>
           <button
             type="button"
             data-testid="editor-redo-btn"
-            aria-label={t('editor.redo')}
-            title={`${t('editor.redo')} (Ctrl+Y)`}
+            aria-label={`${t('editor.redo')} (Ctrl+Y)`}
             disabled={historyDepth.redo === 0}
             onClick={() => {
               if (cmRef.current) redo(cmRef.current);
             }}
-            className="ov-btn-ghost ov-md-tool shrink-0 disabled:opacity-40"
+            className="ov-btn-ghost ov-md-tool ov-md-tool-start shrink-0 disabled:opacity-40"
           >
-            <IconRedo size={16} />
+            <IconRedo size={14} />
           </button>
           <button
             type="button"
             data-testid="editor-find-btn"
-            aria-label={t('editor.find_replace')}
-            title={`${t('editor.find_replace')} (Ctrl+F)`}
+            aria-label={`${t('editor.find_replace')} (Ctrl+F)`}
             onClick={() => {
               if (cmRef.current) openSearchPanel(cmRef.current);
             }}
             className="ov-btn-ghost ov-md-tool shrink-0"
           >
-            <IconSearch size={16} />
+            <IconSearch size={14} />
           </button>
           <button
             type="button"
             data-testid="editor-wrap-toggle-btn"
-            aria-label={t('editor.word_wrap')}
+            aria-label={`${t('editor.word_wrap')} (Alt+Z)`}
             aria-pressed={wordWrap}
-            title={`${t('editor.word_wrap')} (Alt+Z)`}
             onClick={() => setWordWrap((prev) => !prev)}
             className={`ov-btn-ghost ov-md-tool shrink-0 ${wordWrap ? 'ov-btn-ghost-active' : ''}`}
           >
-            <IconWrap size={16} />
+            <IconWrap size={14} />
           </button>
           {configKind === 'json' && (
             <>
@@ -910,11 +1011,10 @@ export function LightweightTextEditor({
                 type="button"
                 data-testid="editor-json-format-btn"
                 aria-label={t('editor.json_format')}
-                title={t('editor.json_format')}
                 onClick={() => void handleFormatJson(false)}
                 className="ov-btn-ghost ov-md-tool shrink-0"
               >
-                <IconBraces size={16} />
+                <IconBraces size={14} />
               </button>
             </>
           )}
@@ -925,12 +1025,11 @@ export function LightweightTextEditor({
                 type="button"
                 data-testid="editor-md-preview-toggle"
                 aria-label={t('editor.md_preview')}
-                title={t('editor.md_preview')}
                 aria-pressed={mdPreviewOpen}
                 onClick={() => setMdPreviewOpen((prev) => !prev)}
                 className={`ov-btn-ghost ov-md-tool shrink-0 ${mdPreviewOpen ? 'ov-btn-ghost-active' : ''}`}
               >
-                <IconSplitPreview size={16} />
+                <IconSplitPreview size={14} />
               </button>
             </>
           )}
@@ -1025,7 +1124,12 @@ export function LightweightTextEditor({
                 data-testid="editor-back-readonly-btn"
                 aria-label={t('editor.back_to_read')}
                 title={`${t('editor.back_to_read')} (Ctrl+E)`}
-                onClick={() => onExitToReadOnly(savedAnyRef.current)}
+                onClick={() => {
+                  const line = cmRef.current
+                    ? cmRef.current.state.doc.lineAt(cmRef.current.state.selection.main.head).number
+                    : cursor.line;
+                  onExitToReadOnly(savedAnyRef.current, line);
+                }}
                 className="ov-btn-ghost h-6 shrink-0 gap-1 px-2"
               >
                 <IconEye size={15} />
@@ -1035,6 +1139,7 @@ export function LightweightTextEditor({
           )}
         </div>
       </div>
+      )}
 
       {missing && (
         <div
@@ -1073,7 +1178,7 @@ export function LightweightTextEditor({
       <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
         <div ref={hostRef} className="min-h-0 min-w-0 flex-1 overflow-hidden" />
         {language === 'markdown' && mdPreviewOpen && (
-          <MarkdownSplitPreview html={mdHtml} activeLine={cursor.line} loading={mdLoading} />
+          <MarkdownSplitPreview html={mdHtml} activeLine={cursor.line} docId={docId} loading={mdLoading} />
         )}
       </div>
 
@@ -1158,6 +1263,7 @@ export function LightweightTextEditor({
                 setDirty(true);
                 notifyDirtyGuardChanged();
               }
+              scheduleRecovery();
             }}
             className="h-5 rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] px-1 text-[10px] text-[var(--ov-fg)]"
           >
@@ -1178,6 +1284,7 @@ export function LightweightTextEditor({
                 setDirty(true);
                 notifyDirtyGuardChanged();
               }
+              scheduleRecovery();
             }}
             className="h-5 rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] px-1 text-[10px] text-[var(--ov-fg)]"
           >

@@ -23,7 +23,6 @@ const HOTKEY_PRESETS = [
   DEFAULT_SNAPSHOT_SHORTCUT,
   'Ctrl+Shift+A',
   'Ctrl+Alt+A',
-  'Ctrl+Shift+S',
   'off',
 ] as const;
 const DEFAULT_FIT_OPTIONS: readonly DefaultViewportFitMode[] = [

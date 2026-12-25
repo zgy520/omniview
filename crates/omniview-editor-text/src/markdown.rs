@@ -187,6 +187,7 @@ pub fn render_markdown_preview(content: &str) -> EditorRenderMarkdownResult {
     let mut raw_html = String::with_capacity(expanded.len().saturating_mul(2));
     let mut block_count = 0u32;
     let mut depth = 0usize;
+    let mut wrapped_top_block = false;
     let mut events: Vec<Event<'_>> = Vec::new();
 
     for (ev, range) in Parser::new_ext(&expanded, opts).into_offset_iter() {
@@ -207,6 +208,7 @@ pub fn render_markdown_preview(content: &str) -> EditorRenderMarkdownResult {
                     block_count = block_count.saturating_add(1);
                     html::push_html(&mut raw_html, events.drain(..));
                     raw_html.push_str(&format!("<div data-source-line=\"{line}\">"));
+                    wrapped_top_block = true;
                     depth += 1;
                     events.push(ev);
                     continue;
@@ -216,9 +218,10 @@ pub fn render_markdown_preview(content: &str) -> EditorRenderMarkdownResult {
             Event::End(_) if depth > 0 => {
                 depth -= 1;
                 events.push(ev);
-                if depth == 0 && !raw_html.is_empty() {
+                if depth == 0 && wrapped_top_block {
                     html::push_html(&mut raw_html, events.drain(..));
                     raw_html.push_str("</div>");
+                    wrapped_top_block = false;
                 }
                 continue;
             }

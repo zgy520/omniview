@@ -105,7 +105,8 @@
     "action_select_next": "選取下一處相符項目",
     "action_canvas_pan": "平移畫布",
     "action_canvas_undo": "復原 / 重做",
-    "action_canvas_delete": "刪除選取項目"
+    "action_canvas_delete": "刪除選取項目",
+    "action_switch_pane": "切換分割檢視焦點窗格"
   },
   "home": {
     "title": "準備就緒",

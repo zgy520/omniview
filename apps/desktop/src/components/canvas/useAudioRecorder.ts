@@ -44,8 +44,12 @@ export function useAudioRecorder(
     recorderRef.current = null;
   }, []);
 
+  const unmountedRef = useRef(false);
+
   useEffect(() => {
+    unmountedRef.current = false;
     return () => {
+      unmountedRef.current = true;
       if (recorderRef.current && recorderRef.current.state !== 'inactive') {
         try {
           recorderRef.current.stop();
@@ -86,6 +90,11 @@ export function useAudioRecorder(
         if (ev.data && ev.data.size > 0) chunksRef.current.push(ev.data);
       };
       recorder.onstop = () => {
+        if (unmountedRef.current) {
+          chunksRef.current = [];
+          releaseTracks();
+          return;
+        }
         const finalMime = recorder.mimeType || mimeType || 'audio/webm';
         const blob = new Blob(chunksRef.current, { type: finalMime });
         chunksRef.current = [];
@@ -95,8 +104,14 @@ export function useAudioRecorder(
         if (blob.size > 0) {
           void blob
             .arrayBuffer()
-            .then((buf) => onRecordedRef.current(new Uint8Array(buf), finalMime))
-            .catch(() => setError('failed'));
+            .then((buf) => {
+              if (!unmountedRef.current) {
+                return onRecordedRef.current(new Uint8Array(buf), finalMime);
+              }
+            })
+            .catch(() => {
+              if (!unmountedRef.current) setError('failed');
+            });
         }
       };
       recorder.onerror = () => {

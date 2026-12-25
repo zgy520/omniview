@@ -23,6 +23,7 @@ import { getEffectiveShortcut, type ShortcutOverrides } from '../../utils/custom
 import { formatResourceUriLocation } from '../../utils/resourceUri';
 import { THEME_SWATCHES } from '../../utils/themeSwatches';
 import { emitZoomFeedback, getViewportFitController, type ViewportFitController } from '../../utils/viewportFitRegistry';
+import { collectViewerCommands } from '../../utils/commandRegistry';
 
 export type ShellTopMenuId = 'file' | 'view' | 'help';
 
@@ -273,9 +274,52 @@ export function ShellTopMenubar({
                 className="ov-menu-item justify-between gap-3"
               >
                 <span className="min-w-0 truncate">{t('notes.open_canvas')}</span>
-                <kbd className="ov-kbd shrink-0">Ctrl+Shift+N</kbd>
+                {!directoryActive && <kbd className="ov-kbd shrink-0">Ctrl+Shift+N</kbd>}
               </button>
             )}
+
+            {(() => {
+              if (!activeTab) return null;
+              const cmds = collectViewerCommands(activeTab.doc_id);
+              const saveCmd = cmds.find((c) => c.id === 'editor.save');
+              const saveAsCmd = cmds.find((c) => c.id === 'editor.save_as');
+              if (!saveCmd && !saveAsCmd) return null;
+              return (
+                <>
+                  <div className="ov-menu-separator" />
+                  {saveCmd && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="file-menu-save-btn"
+                      onClick={() => {
+                        setTopMenu(null);
+                        saveCmd.run();
+                      }}
+                      className="ov-menu-item justify-between gap-3"
+                    >
+                      <span className="min-w-0 truncate">{saveCmd.label}</span>
+                      <kbd className="ov-kbd shrink-0">Ctrl+S</kbd>
+                    </button>
+                  )}
+                  {saveAsCmd && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="file-menu-save-as-btn"
+                      onClick={() => {
+                        setTopMenu(null);
+                        saveAsCmd.run();
+                      }}
+                      className="ov-menu-item justify-between gap-3"
+                    >
+                      <span className="min-w-0 truncate">{saveAsCmd.label}</span>
+                      <kbd className="ov-kbd shrink-0">Ctrl+Shift+S</kbd>
+                    </button>
+                  )}
+                </>
+              );
+            })()}
 
             {recordRecentFiles && (
               <div

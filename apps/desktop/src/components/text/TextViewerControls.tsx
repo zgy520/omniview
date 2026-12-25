@@ -261,12 +261,11 @@ export const TextViewerControls = memo(function TextViewerControls({
           <button
             type="button"
             data-testid="text-edit-btn"
-            aria-label={t('editor.edit')}
-            title={`${t('editor.edit')} (Ctrl+E)`}
+            aria-label={`${t('editor.edit')} (Ctrl+E)`}
             onClick={onRequestEdit}
             className="ov-btn-ghost ov-md-tool shrink-0"
           >
-            <IconPencil size={16} />
+            <IconPencil size={14} />
           </button>
         )}
         {markdown ? (

@@ -118,7 +118,14 @@ fn strip_inline_comment<'a>(line: &'a str, comment_chars: &[char]) -> &'a str {
             continue;
         }
         if !in_single && !in_double && comment_chars.contains(&ch) {
-            return &line[..idx];
+            let at_start_or_ws = idx == 0
+                || line[..idx]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|prev| prev.is_whitespace());
+            if ch != '#' || at_start_or_ws {
+                return &line[..idx];
+            }
         }
     }
     line
@@ -356,6 +363,8 @@ fn validate_toml(content: &str) -> Vec<EditorDiagnostic> {
 fn validate_yaml(content: &str) -> Vec<EditorDiagnostic> {
     let mut diags = Vec::new();
     let mut in_block_scalar_indent: Option<usize> = None;
+    let mut flow_brackets = 0i32;
+    let mut flow_braces = 0i32;
 
     for (idx, raw) in content.lines().enumerate() {
         let line_no = (idx + 1) as u32;
@@ -412,8 +421,6 @@ fn validate_yaml(content: &str) -> Vec<EditorDiagnostic> {
                 );
             }
         }
-        let mut brackets = 0i32;
-        let mut braces = 0i32;
         let mut in_s = false;
         let mut in_d = false;
         for ch in body.chars() {
@@ -423,15 +430,15 @@ fn validate_yaml(content: &str) -> Vec<EditorDiagnostic> {
                 in_s = !in_s;
             } else if !in_s && !in_d {
                 match ch {
-                    '[' => brackets += 1,
-                    ']' => brackets -= 1,
-                    '{' => braces += 1,
-                    '}' => braces -= 1,
+                    '[' => flow_brackets += 1,
+                    ']' => flow_brackets -= 1,
+                    '{' => flow_braces += 1,
+                    '}' => flow_braces -= 1,
                     _ => {}
                 }
             }
         }
-        if brackets != 0 || braces != 0 {
+        if flow_brackets < 0 || flow_braces < 0 {
             push_diag(
                 &mut diags,
                 line_no,
@@ -440,7 +447,20 @@ fn validate_yaml(content: &str) -> Vec<EditorDiagnostic> {
                 "yaml_flow_balance",
                 "unbalanced inline flow brackets or braces",
             );
+            flow_brackets = flow_brackets.max(0);
+            flow_braces = flow_braces.max(0);
         }
+    }
+    if flow_brackets != 0 || flow_braces != 0 {
+        let last_line = content.lines().count().max(1) as u32;
+        push_diag(
+            &mut diags,
+            last_line,
+            1,
+            EditorDiagnosticSeverity::Error,
+            "yaml_flow_balance",
+            "unclosed inline flow bracket or brace",
+        );
     }
     diags
 }

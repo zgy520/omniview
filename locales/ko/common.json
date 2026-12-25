@@ -105,7 +105,8 @@
     "action_select_next": "다음 일치 항목 선택",
     "action_canvas_pan": "캔버스 이동",
     "action_canvas_undo": "실행 취소 / 다시 실행",
-    "action_canvas_delete": "선택 항목 삭제"
+    "action_canvas_delete": "선택 항목 삭제",
+    "action_switch_pane": "분할 창 포커스 전환"
   },
   "home": {
     "title": "열람 준비 완료",

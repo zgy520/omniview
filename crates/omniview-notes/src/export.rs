@@ -523,21 +523,51 @@ fn render_page_markdown(
     }
 
     if !snap.edges.is_empty() {
+        let block_labels: BTreeMap<&str, String> = snap
+            .blocks
+            .iter()
+            .map(|b| {
+                let parsed: Value = serde_json::from_str(&b.payload_json).unwrap_or(Value::Null);
+                let raw_label = parsed
+                    .get("title")
+                    .or_else(|| parsed.get("text"))
+                    .or_else(|| parsed.get("caption"))
+                    .or_else(|| parsed.get("url"))
+                    .and_then(Value::as_str)
+                    .or(b.fallback_text.as_deref())
+                    .unwrap_or(&b.block_type);
+                let single_line: String = raw_label
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .chars()
+                    .take(40)
+                    .collect();
+                let label = if single_line.is_empty() {
+                    b.id.clone()
+                } else {
+                    single_line
+                };
+                (b.id.as_str(), label)
+            })
+            .collect();
         out.push_str("## Connections\n\n");
         for edge in &snap.edges {
+            let from_label = block_labels
+                .get(edge.from_block_id.as_str())
+                .map(String::as_str)
+                .unwrap_or(&edge.from_block_id);
+            let to_label = block_labels
+                .get(edge.to_block_id.as_str())
+                .map(String::as_str)
+                .unwrap_or(&edge.to_block_id);
             if let Some(ref label) = edge.label {
                 if !label.is_empty() {
-                    out.push_str(&format!(
-                        "- `{}` --({})--> `{}`\n",
-                        edge.from_block_id, label, edge.to_block_id
-                    ));
+                    out.push_str(&format!("- `{from_label}` --({label})--> `{to_label}`\n"));
                     continue;
                 }
             }
-            out.push_str(&format!(
-                "- `{}` --> `{}`\n",
-                edge.from_block_id, edge.to_block_id
-            ));
+            out.push_str(&format!("- `{from_label}` --> `{to_label}`\n"));
         }
     }
     out

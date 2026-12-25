@@ -232,7 +232,7 @@ function CommandPaletteDialog({
               id: 'action-open-notes-canvas',
               group: t('palette.group_actions'),
               label: t('notes.open_canvas'),
-              shortcut: 'Ctrl+Shift+N',
+              shortcut: activeDirectoryViewId ? undefined : 'Ctrl+Shift+N',
               keywords: 'notes canvas board onenote infinite',
               run: () => onOpenNotesCanvas(),
             },
@@ -313,6 +313,7 @@ function CommandPaletteDialog({
         id: 'action-entitlement',
         group: t('palette.group_actions'),
         label: t('settings.title'),
+        shortcut: getEffectiveShortcut('open_settings', shortcutOverrides),
         run: onOpenEntitlement,
       },
       ...(onPreviousLocation
@@ -354,6 +355,7 @@ function CommandPaletteDialog({
             id: cmd.id,
             group: t('palette.group_actions'),
             label: cmd.label,
+            shortcut: cmd.shortcut,
             keywords: cmd.keywords ?? 'explorer folder directory',
             run: cmd.run,
           }))

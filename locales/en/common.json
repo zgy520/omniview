@@ -105,7 +105,8 @@
     "action_select_next": "Select next occurrence",
     "action_canvas_pan": "Pan canvas",
     "action_canvas_undo": "Undo / Redo",
-    "action_canvas_delete": "Delete selection"
+    "action_canvas_delete": "Delete selection",
+    "action_switch_pane": "Switch focused split pane"
   },
   "home": {
     "title": "Ready to View",

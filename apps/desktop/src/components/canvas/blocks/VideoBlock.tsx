@@ -39,6 +39,7 @@ export function VideoBlock({
 }: VideoBlockProps) {
   const { t } = useTranslation('common');
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const pendingSeekMsRef = useRef<number | null>(null);
   const [playing, setPlaying] = useState(false);
   const [decodeError, setDecodeError] = useState(false);
   const [speed, setSpeed] = useState<number>(1);
@@ -46,7 +47,21 @@ export function VideoBlock({
   const payload = parseVideoPayload(payloadJson);
 
   useEffect(() => {
+    const el = videoRef.current;
+    return () => {
+      if (el) {
+        el.pause();
+        el.removeAttribute('src');
+        el.load();
+      }
+    };
+  }, [playing]);
+
+  useEffect(() => {
     if (!playing) return;
+    if (videoRef.current) {
+      videoRef.current.playbackRate = speed;
+    }
     const onVisibility = () => {
       if (document.hidden) {
         videoRef.current?.pause();
@@ -57,7 +72,7 @@ export function VideoBlock({
     return () => {
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [playing]);
+  }, [playing, speed]);
 
   if (!payload) {
     return (
@@ -82,14 +97,8 @@ export function VideoBlock({
 
   const handleSeek = (timeMs: number) => {
     if (!playing) {
+      pendingSeekMsRef.current = timeMs;
       setPlaying(true);
-      window.setTimeout(() => {
-        if (videoRef.current) {
-          videoRef.current.currentTime = timeMs / 1000;
-          const p = videoRef.current.play?.();
-          if (p && typeof p.catch === 'function') p.catch(() => {});
-        }
-      }, 0);
       return;
     }
     if (videoRef.current) {
@@ -97,6 +106,11 @@ export function VideoBlock({
       const p = videoRef.current.play?.();
       if (p && typeof p.catch === 'function') p.catch(() => {});
     }
+  };
+
+  const handleRemoveTimestamp = (id: string) => {
+    const next = timestamps.filter((item) => item.id !== id);
+    onChangePayload(JSON.stringify({ ...payload, timestamps: next }));
   };
 
   return (
@@ -140,6 +154,16 @@ export function VideoBlock({
             autoPlay
             preload="metadata"
             src={src}
+            onLoadedMetadata={(ev) => {
+              const el = ev.currentTarget;
+              el.playbackRate = speed;
+              if (pendingSeekMsRef.current !== null) {
+                el.currentTime = pendingSeekMsRef.current / 1000;
+                pendingSeekMsRef.current = null;
+                const p = el.play?.();
+                if (p && typeof p.catch === 'function') p.catch(() => {});
+              }
+            }}
             onMouseDown={(ev) => ev.stopPropagation()}
             onError={() => {
               setPlaying(false);
@@ -237,6 +261,15 @@ export function VideoBlock({
                 {formatTimestampMs(item.timeMs)}
               </button>
               <span className="min-w-0 flex-1 truncate">{item.text || '—'}</span>
+              <button
+                type="button"
+                aria-label={t('notes.delete')}
+                onMouseDown={(ev) => ev.stopPropagation()}
+                onClick={() => handleRemoveTimestamp(item.id)}
+                className="shrink-0 text-[var(--ov-muted)] hover:text-[var(--ov-danger)]"
+              >
+                ×
+              </button>
             </li>
           ))}
         </ul>

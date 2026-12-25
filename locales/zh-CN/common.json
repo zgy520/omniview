@@ -105,7 +105,8 @@
     "action_select_next": "选中下一处匹配",
     "action_canvas_pan": "平移画布",
     "action_canvas_undo": "撤销 / 重做",
-    "action_canvas_delete": "删除选中项"
+    "action_canvas_delete": "删除选中项",
+    "action_switch_pane": "切换分屏焦点窗格"
   },
   "home": {
     "title": "准备就绪",

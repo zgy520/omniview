@@ -105,7 +105,8 @@
     "action_select_next": "Nächstes Vorkommen auswählen",
     "action_canvas_pan": "Leinwand verschieben",
     "action_canvas_undo": "Rückgängig / Wiederholen",
-    "action_canvas_delete": "Auswahl löschen"
+    "action_canvas_delete": "Auswahl löschen",
+    "action_switch_pane": "Fokus zwischen geteilten Bereichen wechseln"
   },
   "home": {
     "title": "Bereit zur Ansicht",

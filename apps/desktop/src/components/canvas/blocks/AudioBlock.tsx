@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { buildNotesAssetUrl } from '../../../services/assets';
 import {
@@ -28,6 +28,24 @@ export function AudioBlock({ pageId, payloadJson, onChangePayload }: AudioBlockP
   const [speed, setSpeed] = useState<number>(1);
   const [noteDraft, setNoteDraft] = useState('');
   const payload = parseAudioPayload(payloadJson);
+
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.hidden) {
+        audioRef.current?.pause();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      const el = audioRef.current;
+      if (el) {
+        el.pause();
+        el.removeAttribute('src');
+        el.load();
+      }
+    };
+  }, []);
 
   if (!payload) {
     return (

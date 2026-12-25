@@ -105,7 +105,8 @@
     "action_select_next": "Sélectionner l'occurrence suivante",
     "action_canvas_pan": "Déplacer le canevas",
     "action_canvas_undo": "Annuler / Rétablir",
-    "action_canvas_delete": "Supprimer la sélection"
+    "action_canvas_delete": "Supprimer la sélection",
+    "action_switch_pane": "Changer le volet fractionné actif"
   },
   "home": {
     "title": "Prêt à afficher",

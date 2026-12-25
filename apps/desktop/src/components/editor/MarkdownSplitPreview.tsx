@@ -1,10 +1,27 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
+import { buildMarkdownLocalImageUrl } from '../../services/assets';
 
 export interface MarkdownSplitPreviewProps {
   html: string;
   activeLine: number;
+  docId?: number;
   loading?: boolean;
+}
+
+const EXTERNAL_OR_DATA_SRC = /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i;
+
+function rewriteRelativeImageUrls(html: string, docId?: number): string {
+  if (!html || !docId || docId <= 0 || !html.includes('<img')) return html;
+  return html.replace(
+    /(<img\b[^>]*?\bsrc\s*=\s*)(["'])([^"']+)\2/gi,
+    (full, prefix: string, quote: string, rawSrc: string) => {
+      const trimmed = rawSrc.trim();
+      if (!trimmed || EXTERNAL_OR_DATA_SRC.test(trimmed)) return full;
+      const assetUrl = buildMarkdownLocalImageUrl(docId, trimmed);
+      return `${prefix}${quote}${assetUrl}${quote}`;
+    },
+  );
 }
 
 /**
@@ -15,14 +32,16 @@ export interface MarkdownSplitPreviewProps {
 export function MarkdownSplitPreview({
   html,
   activeLine,
+  docId,
   loading = false,
 }: MarkdownSplitPreviewProps) {
   const { t } = useTranslation('common');
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const resolvedHtml = useMemo(() => rewriteRelativeImageUrls(html, docId), [docId, html]);
 
   useEffect(() => {
     const root = containerRef.current;
-    if (!root || !html) return;
+    if (!root || !resolvedHtml) return;
     const blocks = root.querySelectorAll<HTMLElement>('[data-source-line]');
     if (blocks.length === 0) return;
 
@@ -40,7 +59,7 @@ export function MarkdownSplitPreview({
     if (target && typeof target.scrollIntoView === 'function') {
       target.scrollIntoView({ block: 'nearest' });
     }
-  }, [activeLine, html]);
+  }, [activeLine, resolvedHtml]);
 
   return (
     <div
@@ -55,11 +74,11 @@ export function MarkdownSplitPreview({
         ref={containerRef}
         className="min-h-0 min-w-0 flex-1 overflow-auto px-5 py-4 text-sm"
       >
-        {html.trim().length > 0 ? (
+        {resolvedHtml.trim().length > 0 ? (
           <div
             className="ov-markdown"
             // HTML is strictly sanitized server-side via Rust `ammonia`.
-            dangerouslySetInnerHTML={{ __html: html }}
+            dangerouslySetInnerHTML={{ __html: resolvedHtml }}
           />
         ) : (
           <div className="text-xs text-[var(--ov-muted)]">{t('editor.md_preview_empty')}</div>

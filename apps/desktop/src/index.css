@@ -744,6 +744,7 @@ body,
   }
 }
 .ov-md-tool { position: relative; }
+.ov-md-tool-start:is(:hover, :focus-visible):not([aria-expanded="true"])::after,
 [data-testid="docbar-common-group"] .ov-md-tool:is(:hover, :focus-visible):not([aria-expanded="true"])::after {
   inset-inline-start: 0;
   inset-inline-end: auto;

@@ -74,7 +74,9 @@ export function ShortcutCheatsheetModal({
         { keys: 'F11', labelKey: 'app_shell.zen_mode' },
         { keys: 'Esc', labelKey: 'shortcuts.action_dismiss' },
         { keys: 'Ctrl+N', labelKey: 'shortcuts.action_new_draft' },
-        { keys: 'Ctrl+Shift+N', labelKey: 'shortcuts.action_open_canvas' },
+        ...(!isExplorerActive
+          ? [{ keys: 'Ctrl+Shift+N', labelKey: 'shortcuts.action_open_canvas' }]
+          : []),
         ...(snapshotShortcut
           ? [{ keys: snapshotShortcut, labelKey: 'tray.snapshot' }]
           : []),
@@ -89,6 +91,7 @@ export function ShortcutCheatsheetModal({
         { keys: getEffectiveShortcut('return_to_folder', shortcutOverrides), labelKey: 'key_bindings.action_return_to_folder' },
         { keys: 'Ctrl+Tab / Ctrl+Shift+Tab', labelKey: 'shortcuts.action_recent_tabs' },
         { keys: 'Ctrl+PageUp / Ctrl+PageDown', labelKey: 'shortcuts.action_cycle_tabs' },
+        { keys: 'F6', labelKey: 'shortcuts.action_switch_pane' },
         { keys: 'Ctrl+1..9', labelKey: 'shortcuts.action_jump_tab' },
       ],
     },
@@ -156,7 +159,7 @@ export function ShortcutCheatsheetModal({
       entries: [
         { keys: 'Space + Drag', labelKey: 'shortcuts.action_canvas_pan' },
         { keys: 'Ctrl+0 / + / -', labelKey: 'shortcuts.action_zoom_step' },
-        { keys: 'Ctrl+Z / Ctrl+Y', labelKey: 'shortcuts.action_canvas_undo' },
+        { keys: 'Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y', labelKey: 'shortcuts.action_canvas_undo' },
         { keys: 'Delete / Backspace', labelKey: 'shortcuts.action_canvas_delete' },
         { keys: 'Ctrl+S', labelKey: 'editor.save' },
       ],
@@ -213,6 +216,7 @@ export function ShortcutCheatsheetModal({
       titleKey: 'shortcuts.group_text',
       highlight: true,
       entries: [
+        { keys: 'Ctrl+E', labelKey: 'shortcuts.action_toggle_edit' },
         { keys: 'Ctrl+G', labelKey: 'text_viewer.goto_toggle' },
         { keys: 'Alt+L', labelKey: 'shortcuts.action_text_results_drawer' },
         { keys: 'Alt+Z', labelKey: 'text_viewer.print_wrap' },

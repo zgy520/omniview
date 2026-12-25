@@ -626,7 +626,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     [],
   );
 
-  const handleExitEditMode = useCallback(async (docId: number, saved: boolean) => {
+  const handleExitEditMode = useCallback(async (docId: number, saved: boolean, line?: number) => {
     const session = editingSessionsRef.current[docId];
     if (!session) return;
     const state = useAppStore.getState();
@@ -643,6 +643,9 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
       delete next[docId];
       return next;
     });
+    if (typeof line === 'number' && line > 1 && existingTab?.uri.startsWith('file:')) {
+      publishViewerJump({ kind: 'text_line', uri: existingTab.uri, line });
+    }
     if (docId < 0) {
       useAppStore.getState().closeTab(docId);
       if (existingTab?.uri.startsWith('file:')) {
@@ -2615,9 +2618,19 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   /** Closes the given bar entries, documents and folders alike. Pinned ones and
    *  failures stay open and visible. */
   async function closeViews(refs: ViewRef[]) {
+    const viewIdsToCheck = refs
+      .map((ref) =>
+        ref.kind === 'directory'
+          ? ref.viewId
+          : useAppStore.getState().viewBindings[ref.docId]?.viewId,
+      )
+      .filter((id): id is string => Boolean(id));
+    if (viewIdsToCheck.length > 0 && hasDirtyViews(viewIdsToCheck)) {
+      if (!(await confirmCloseViews(viewIdsToCheck, 'tab'))) return;
+    }
     for (const ref of refs) {
       if (ref.kind === 'directory') handleCloseDirectory(ref.viewId);
-      else await handleCloseTab(ref.docId);
+      else await closeOneTab(ref.docId);
     }
   }
 
@@ -2667,6 +2680,14 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   const handleDetachTab = useCallback(
     async (docId: number) => {
       if (docId <= 0 || useAppStore.getState().hibernatedDocIds.includes(docId)) return;
+      if (editingSessionsRef.current[docId]) {
+        const viewId = useAppStore.getState().viewBindings[docId]?.viewId;
+        if (viewId && hasDirtyViews([viewId])) {
+          const res = await confirmCloseViewsDetailed([viewId], 'tab');
+          if (!res.proceed) return;
+        }
+        await handleExitEditMode(docId, false);
+      }
       await flushViewerState(docId);
       const state = useAppStore.getState();
       const targetTab = state.tabs.find((tb) => tb.doc_id === docId);
@@ -2988,6 +3009,9 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
           }
         }
         if (ctx.mod && !e.altKey && !e.isComposing && e.key.toLowerCase() === 'n') {
+          if (!e.shiftKey && ctx.isEditable) {
+            return false;
+          }
           if (e.shiftKey && target?.kind === 'directory') {
             // Let Explorer handle Ctrl+Shift+N as New Folder (OS muscle memory).
             return false;
@@ -3903,7 +3927,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         initialDirty={editSession.initialDirty}
         onExitToReadOnly={
           tabItem.doc_id > 0 || tabItem.uri.startsWith('file:')
-            ? (saved) => void handleExitEditMode(tabItem.doc_id, saved)
+            ? (saved, line) => void handleExitEditMode(tabItem.doc_id, saved, line)
             : undefined
         }
         onSavedUri={(nextUri, nextTitle, sizeBytes) => {

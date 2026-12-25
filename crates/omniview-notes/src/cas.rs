@@ -176,9 +176,13 @@ pub fn ingest_managed(
         .storage
         .find_attachment_by_hash(&hash, NotesAttachmentMode::Managed)?
     {
-        if !ctx.cas.exists(&target_uri)? {
-            ctx.cas.ensure_dir(&shard_dir)?;
-            ctx.cas.write_atomic(&target_uri, bytes)?;
+        let existing_uri = cas_object_uri(ctx.app_data_uri, &existing.blake3_hash, &existing.mime)?;
+        if !ctx.cas.exists(&existing_uri)? {
+            let existing_shard = existing_uri
+                .parent_directory()
+                .ok_or_else(|| AppError::invalid_uri(existing_uri.as_str()))?;
+            ctx.cas.ensure_dir(&existing_shard)?;
+            ctx.cas.write_atomic(&existing_uri, bytes)?;
         }
         existing.ref_count = ctx
             .storage

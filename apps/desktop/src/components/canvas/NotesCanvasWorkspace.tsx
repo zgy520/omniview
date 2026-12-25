@@ -8,6 +8,7 @@ import type {
   NotesTreeSnapshot,
 } from '../../generated/core';
 import { notesClient } from '../../services/notesClient';
+import { useAppStore } from '../../store/appStore';
 import {
   setActiveNotesPageId,
   subscribeNotesPageChanged,
@@ -39,6 +40,7 @@ export function NotesCanvasWorkspace({
   onPageTitleChange,
 }: NotesCanvasWorkspaceProps) {
   const { t } = useTranslation('common');
+  const zenMode = useAppStore((s) => s.zenMode);
   const [tree, setTree] = useState<NotesTreeSnapshot>({
     notebooks: [],
     sections: [],
@@ -236,7 +238,7 @@ export function NotesCanvasWorkspace({
       data-testid="notes-canvas-workspace"
       className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-[var(--ov-bg)] text-[var(--ov-fg)]"
     >
-      {sidebarOpen && (
+      {sidebarOpen && !zenMode && (
         <NotesSidebarTree
           tree={tree}
           activePageId={activeSnapshot?.page.id ?? null}
