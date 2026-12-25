@@ -1907,6 +1907,20 @@ impl TextViewerSession {
             Err(err) => return Err(err),
         };
 
+        // LOG-54: a writer may have advanced between the address stat and
+        // opening the object. Classify using a single set of live facts.
+        let current = self.handle.observe_status(&CancelToken::new()).ok();
+        let new_stat = current
+            .as_ref()
+            .filter(|obs| omniview_core::observation_is_live(obs))
+            .and_then(|obs| {
+                Some(LiveResourceStat {
+                    size_bytes: obs.size_bytes?,
+                    modified_unix_nanos: obs.modified_unix_nanos,
+                    created_unix_nanos: obs.created_unix_nanos,
+                })
+            })
+            .unwrap_or(new_stat);
         let prev_stat = *self.last_stat.lock().unwrap_or_else(|p| p.into_inner());
         let prev_size = prev_stat.map(|s| s.size_bytes).unwrap_or(0);
         let created_changed = matches!(
@@ -1918,11 +1932,7 @@ impl TextViewerSession {
             (Some(a), Some(b)) if a != b
         );
 
-        let current_identity = self
-            .handle
-            .observe_status(&CancelToken::new())
-            .ok()
-            .and_then(|obs| obs.object_identity);
+        let current_identity = current.and_then(|obs| obs.object_identity);
         let identity_changed = match (
             self.last_identity
                 .lock()
@@ -1964,12 +1974,18 @@ impl TextViewerSession {
         {
             if let Some(large) = self.large_storage() {
                 let scanned_before = large.snapshot_progress().2;
-                if let Ok(adopted_size) = large.adopt_append(new_stat.size_bytes) {
-                    // Writer may have appended past our stat; adopt that size
-                    // as the new baseline so the next poll does not see a
-                    // size regression and misclassify as rotation (LOG-20).
-                    let mut new_stat = new_stat;
-                    new_stat.size_bytes = adopted_size;
+                if let Ok(adopted) = large.adopt_append(new_stat.size_bytes) {
+                    let (new_stat, current_identity) = match adopted {
+                        Some(obs) => (
+                            LiveResourceStat {
+                                size_bytes: large.file_size(),
+                                modified_unix_nanos: obs.modified_unix_nanos,
+                                created_unix_nanos: obs.created_unix_nanos,
+                            },
+                            obs.object_identity,
+                        ),
+                        None => (new_stat, current_identity),
+                    };
                     let budget = new_stat
                         .size_bytes
                         .saturating_sub(scanned_before)
@@ -3836,6 +3852,81 @@ mod tests {
 
         drop(session);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tail_observes_size_and_time_from_the_same_opened_version() {
+        use std::io::Write;
+        struct RacingStat(GuardedFileHandle, std::sync::atomic::AtomicBool);
+        impl ResourceHandle for RacingStat {
+            fn uri(&self) -> &ResourceUri {
+                self.0.uri()
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                self.0.size_bytes()
+            }
+            fn try_local_path(&self) -> Option<&Path> {
+                None
+            }
+            fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+                self.0.open_reader()
+            }
+            fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+                self.0.open_seekable_reader()
+            }
+            fn observe_status(
+                &self,
+                cancel: &CancelToken,
+            ) -> Result<ResourceObservation, AppError> {
+                let observed = self.0.observe_status(cancel)?;
+                // After both initial probes, but before adoption opens its reader.
+                if self.1.swap(false, Ordering::AcqRel) {
+                    let mut f = fs::OpenOptions::new()
+                        .append(true)
+                        .open(&self.0.path)
+                        .unwrap();
+                    writeln!(f, "ERROR second").unwrap();
+                    f.set_modified(
+                        std::time::SystemTime::now() + std::time::Duration::from_secs(2),
+                    )
+                    .unwrap();
+                }
+                Ok(observed)
+            }
+            fn live_stat(&self) -> Result<Option<LiveResourceStat>, AppError> {
+                self.0.live_stat()
+            }
+        }
+        let path = std::env::temp_dir().join(format!("ov-tail-stat-{}.log", std::process::id()));
+        fs::write(
+            &path,
+            b"INFO sample 012345678901234567890123456789\n".repeat(110_000),
+        )
+        .unwrap();
+        let handle = Arc::new(RacingStat(
+            GuardedFileHandle {
+                uri: ResourceUri::parse("file:///tail-stat.log").unwrap(),
+                path: path.clone(),
+            },
+            false.into(),
+        ));
+        let session = TextViewerSession::open(handle.clone(), "log").unwrap();
+        session
+            .complete_background_index(&CancelToken::new())
+            .unwrap();
+        writeln!(
+            fs::OpenOptions::new().append(true).open(&path).unwrap(),
+            "ERROR first"
+        )
+        .unwrap();
+        handle.1.store(true, Ordering::Release);
+        let growth = session.poll_tail().unwrap();
+        let stable = session.poll_tail().unwrap();
+        fs::remove_file(path).unwrap();
+        assert_eq!(growth.kind, TailPollKind::Appended);
+        assert_eq!(growth.added_lines, 2);
+        assert_eq!(stable.kind, TailPollKind::Unchanged);
+        assert_eq!(stable.total_lines, 110_002);
     }
 
     #[test]

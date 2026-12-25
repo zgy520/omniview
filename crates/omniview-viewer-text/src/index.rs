@@ -896,11 +896,12 @@ impl LargeTextStorage {
     /// fails closed; the caller falls back to a full reset. The index is
     /// marked incomplete until background/bounded advancement reaches the
     /// new EOF, so callers keep serving the old snapshot meanwhile.
-    /// Returns the adopted size, which may exceed `new_size` when the writer
-    /// appended again between the caller's stat and this observation (LOG-20):
-    /// that is still pure growth, not a rotation, so adopt the observed size
-    /// instead of failing into the reset path and surfacing source_changed.
-    pub(crate) fn adopt_append(&self, new_size: u64) -> Result<u64, AppError> {
+    /// Return the complete observation used to adopt growth. Its size can
+    /// exceed the earlier stat; mixing their mtimes would invent a rotation.
+    pub(crate) fn adopt_append(
+        &self,
+        new_size: u64,
+    ) -> Result<Option<ResourceObservation>, AppError> {
         let old_size = self.file_size();
         if new_size <= old_size {
             return Err(AppError::resource_status_error("source_changed", true));
@@ -926,7 +927,7 @@ impl LargeTextStorage {
             drop(reader);
             self.capture_source_baseline(new_size);
             self.finish_adopt_append(old_size, new_size, ended_with_newline);
-            return Ok(new_size);
+            return Ok(None);
         };
         let (mut reader, obs) = self
             .handle
@@ -959,14 +960,15 @@ impl LargeTextStorage {
         if samples.is_empty() {
             return Err(AppError::resource_status_error("source_changed", true));
         }
-        *self.baseline.lock().unwrap_or_else(|p| p.into_inner()) = SourceBaseline::Guarded(obs);
+        *self.baseline.lock().unwrap_or_else(|p| p.into_inner()) =
+            SourceBaseline::Guarded(obs.clone());
         *self.tail_snapshot.lock().unwrap_or_else(|p| p.into_inner()) = tail;
         *self
             .prefix_samples
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = samples;
         self.finish_adopt_append(old_size, adopted_size, ended_with_newline);
-        Ok(adopted_size)
+        Ok(Some(obs))
     }
 
     fn old_eof_ended_with_newline(&self, old_size: u64) -> bool {
