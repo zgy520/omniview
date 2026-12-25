@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { useRef } from 'react';
 import { useTranslation } from 'react-i18next';
+import { IconCheckSquare } from '../../Icons';
 import { parseTextPayload, type TextBlockPayload, type TextCardBg } from '../blockSchemas';
 
 export interface RichTextBlockProps {
@@ -119,12 +120,17 @@ export function RichTextBlock({
     return (
       <div className={`flex min-h-0 min-w-0 flex-1 flex-col ${bgClass}`}>
         <div
-          onMouseDown={(ev) => ev.stopPropagation()}
+          onMouseDown={(ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+          }}
           className="flex shrink-0 flex-wrap items-center gap-1 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-chrome)]/80 px-1.5 py-1 text-[10px]"
         >
           <button
             type="button"
             data-testid="richtext-fmt-heading"
+            aria-label={t('notes.fmt_heading')}
+            title={t('notes.fmt_heading')}
             onClick={() => wrapSelection('## ')}
             className="ov-btn-ghost h-5 px-1 font-semibold"
           >
@@ -133,6 +139,8 @@ export function RichTextBlock({
           <button
             type="button"
             data-testid="richtext-fmt-bold"
+            aria-label={t('notes.fmt_bold')}
+            title={`${t('notes.fmt_bold')} (Ctrl+B)`}
             onClick={() => wrapSelection('**', '**')}
             className="ov-btn-ghost h-5 px-1 font-bold"
           >
@@ -140,6 +148,8 @@ export function RichTextBlock({
           </button>
           <button
             type="button"
+            aria-label={t('notes.fmt_italic')}
+            title={`${t('notes.fmt_italic')} (Ctrl+I)`}
             onClick={() => wrapSelection('*', '*')}
             className="ov-btn-ghost h-5 px-1 italic"
           >
@@ -148,6 +158,8 @@ export function RichTextBlock({
           <button
             type="button"
             data-testid="richtext-fmt-highlight"
+            aria-label={t('notes.fmt_highlight')}
+            title={t('notes.fmt_highlight')}
             onClick={() => wrapSelection('==', '==')}
             className="ov-btn-ghost h-5 px-1"
           >
@@ -156,13 +168,17 @@ export function RichTextBlock({
           <button
             type="button"
             data-testid="richtext-fmt-todo"
+            aria-label={t('notes.fmt_todo')}
+            title={t('notes.fmt_todo')}
             onClick={() => wrapSelection('- [ ] ')}
-            className="ov-btn-ghost h-5 px-1"
+            className="ov-btn-ghost inline-flex h-5 w-5 items-center justify-center px-0!"
           >
-            ☑
+            <IconCheckSquare size={12} />
           </button>
           <button
             type="button"
+            aria-label={t('notes.fmt_code')}
+            title={t('notes.fmt_code')}
             onClick={() => wrapSelection('`', '`')}
             className="ov-btn-ghost h-5 px-1 font-mono"
           >
@@ -172,12 +188,9 @@ export function RichTextBlock({
             <button
               type="button"
               data-testid="richtext-export-file-btn"
+              aria-label={t('notes.export_to_file')}
               title={t('notes.export_to_file')}
-              onMouseDown={(ev) => {
-                ev.preventDefault();
-                ev.stopPropagation();
-                onExportToFile(payload.text);
-              }}
+              onClick={() => onExportToFile(payload.text)}
               className="ov-btn-ghost h-5 px-1.5 text-[10px]"
             >
               {t('notes.export_to_file')}
@@ -188,11 +201,14 @@ export function RichTextBlock({
               <button
                 key={sw.id}
                 type="button"
-                aria-label={sw.id}
+                data-testid={`richtext-bg-${sw.id}`}
+                aria-label={t(`notes.color_${sw.id}`)}
+                title={t(`notes.color_${sw.id}`)}
+                aria-pressed={(payload.bg ?? 'default') === sw.id}
                 onClick={() => update({ bg: sw.id })}
                 className={`h-3.5 w-3.5 rounded-full border ${sw.className} ${
                   (payload.bg ?? 'default') === sw.id
-                    ? 'border-[var(--ov-fg)]'
+                    ? 'border-[var(--ov-fg)] ring-1 ring-[var(--ov-fg)]/40'
                     : 'border-[var(--ov-border)]'
                 }`}
               />

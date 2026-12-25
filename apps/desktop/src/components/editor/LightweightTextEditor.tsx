@@ -142,6 +142,10 @@ export function LightweightTextEditor({
   if (!languageCompartmentRef.current) {
     languageCompartmentRef.current = new Compartment();
   }
+  const ariaLabelCompartmentRef = useRef<Compartment | null>(null);
+  if (!ariaLabelCompartmentRef.current) {
+    ariaLabelCompartmentRef.current = new Compartment();
+  }
 
   const [uri, setUri] = useState<string | null>(initialUri);
   const [title, setTitle] = useState(initialTitle);
@@ -319,6 +323,7 @@ export function LightweightTextEditor({
         drawSelection(),
         EditorState.allowMultipleSelections.of(true),
         syntaxHighlighting(omniHighlightStyle),
+        ariaLabelCompartmentRef.current!.of(EditorView.contentAttributes.of({ 'aria-label': title })),
         languageCompartmentRef.current!.of([]),
         keymap.of([
           { key: 'Mod-/', run: toggleComment },
@@ -393,12 +398,14 @@ export function LightweightTextEditor({
     view.focus();
   }, [jumpLineRequest]);
 
+  const handleSaveRef = useRef(handleSave);
+  handleSaveRef.current = handleSave;
   useEffect(() => {
     return registerDirtyGuard({
       viewId,
       isDirty: () => dirtyRef.current,
       getTitle: () => titleRef.current,
-      save: () => handleSave(false),
+      save: () => handleSaveRef.current(false),
       discard: async () => {
         clearRecoveryTimer();
         dirtyRef.current = false;
@@ -407,7 +414,7 @@ export function LightweightTextEditor({
         await editorClient.closeDraft(draftId).catch(() => {});
       },
     });
-  }, [clearRecoveryTimer, draftId, handleSave, viewId]);
+  }, [clearRecoveryTimer, draftId, viewId]);
 
   useEffect(() => {
     return subscribeResourceMutated((evt) => {
@@ -429,7 +436,17 @@ export function LightweightTextEditor({
     });
   }, []);
 
+  useEffect(() => {
+    const view = cmRef.current;
+    const compartment = ariaLabelCompartmentRef.current;
+    if (!view || !compartment) return;
+    view.dispatch({
+      effects: compartment.reconfigure(EditorView.contentAttributes.of({ 'aria-label': title })),
+    });
+  }, [title]);
+
   // Lazy-load the CodeMirror language extension matching the active file name.
+  const [langLoadedId, setLangLoadedId] = useState<string>('plain');
   useEffect(() => {
     let cancelled = false;
     void loadLanguageExtension(language)
@@ -441,6 +458,7 @@ export function LightweightTextEditor({
         view.dispatch({
           effects: compartment.reconfigure(ext ?? []),
         });
+        setLangLoadedId(language);
       })
       .catch(() => {});
     return () => {
@@ -659,6 +677,7 @@ export function LightweightTextEditor({
   return (
     <div
       data-testid="lightweight-text-editor"
+      data-lang-loaded={langLoadedId}
       onKeyDown={handleKeyDown}
       onPaste={handlePaste}
       className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--ov-bg)] text-[var(--ov-fg)]"

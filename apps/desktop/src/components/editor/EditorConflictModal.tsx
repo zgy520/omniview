@@ -1,6 +1,9 @@
+import { useEffect, useId, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type { EditorDiffRow } from '../../generated/core';
+import { useModalFocusTrap } from '../../utils/focusTrap';
+import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 
 interface EditorConflictModalProps {
   title: string;
@@ -22,6 +25,18 @@ export function EditorConflictModal({
   onForceOverwrite,
 }: EditorConflictModalProps) {
   const { t } = useTranslation('common');
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const cancelBtnRef = useRef<HTMLButtonElement>(null);
+  const titleId = useId();
+  useModalFocusTrap(true, dialogRef, cancelBtnRef);
+
+  useEffect(() => {
+    return registerDismissible(DISMISS_PRIORITY.MODAL, () => {
+      if (!busy) onCancel();
+      return true;
+    });
+  }, [busy, onCancel]);
+
   return createPortal(
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4"
@@ -30,19 +45,23 @@ export function EditorConflictModal({
       }}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
         data-testid="editor-conflict-modal"
         onKeyDown={(e) => {
           if (e.key === 'Escape' && !busy) {
             e.preventDefault();
+            e.stopPropagation();
             onCancel();
           }
         }}
         className="ov-popover flex max-h-[80vh] w-full max-w-2xl min-w-0 flex-col gap-3 rounded-xl p-4 text-xs shadow-xl"
       >
         <div className="flex min-w-0 flex-col gap-1">
-          <h2 className="text-sm font-semibold text-[var(--ov-fg)] wrap-anywhere">
+          <h2 id={titleId} className="text-sm font-semibold text-[var(--ov-fg)] wrap-anywhere">
             {t('editor.conflict_title')}
           </h2>
           <p className="text-[var(--ov-muted)] wrap-anywhere">
@@ -100,6 +119,7 @@ export function EditorConflictModal({
 
         <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
           <button
+            ref={cancelBtnRef}
             type="button"
             disabled={busy}
             data-testid="editor-conflict-cancel"
@@ -122,7 +142,7 @@ export function EditorConflictModal({
             disabled={busy}
             data-testid="editor-conflict-force-overwrite"
             onClick={onForceOverwrite}
-            className="min-w-0 rounded-md bg-[var(--ov-danger)] px-3 py-1.5 font-medium text-white disabled:opacity-60"
+            className="min-w-0 rounded-md bg-[var(--ov-danger-solid)] px-3 py-1.5 font-medium text-[var(--ov-danger-solid-fg)] disabled:opacity-60"
           >
             {t('editor.conflict_force_overwrite')}
           </button>

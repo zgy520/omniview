@@ -15,6 +15,8 @@
   --ov-accent: #111827;
   --ov-accent-soft: rgba(17, 24, 39, 0.09);
   --ov-danger: #c81e1e;
+  --ov-danger-solid: #b91c1c;
+  --ov-danger-solid-fg: #ffffff;
   --ov-popover-bg: #ffffff;
   --ov-popover-fg: #111827;
   --ov-popover-hover: #e5e9f0;
@@ -64,6 +66,8 @@
   --ov-accent: #1f1c17;
   --ov-accent-soft: rgba(31, 28, 23, 0.09);
   --ov-danger: #b91c1c;
+  --ov-danger-solid: #b91c1c;
+  --ov-danger-solid-fg: #ffffff;
   --ov-popover-bg: #fffdf8;
   --ov-popover-fg: #1f1c17;
   --ov-popover-hover: #ebe4d6;
@@ -113,6 +117,8 @@
   --ov-accent: #2b2115;
   --ov-accent-soft: rgba(43, 33, 21, 0.10);
   --ov-danger: #b42318;
+  --ov-danger-solid: #b42318;
+  --ov-danger-solid-fg: #ffffff;
   --ov-popover-bg: #fbf4e4;
   --ov-popover-fg: #2b2115;
   --ov-popover-hover: #e7d9bd;
@@ -162,6 +168,8 @@
   --ov-accent: #f8fafc;
   --ov-accent-soft: rgba(255, 255, 255, 0.12);
   --ov-danger: #fb7185;
+  --ov-danger-solid: #dc2626;
+  --ov-danger-solid-fg: #ffffff;
   --ov-popover-bg: #23262e;
   --ov-popover-fg: #f3f4f6;
   --ov-popover-hover: #323744;

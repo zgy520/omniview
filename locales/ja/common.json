@@ -94,7 +94,18 @@
     "action_text_bookmarks": "行ブックマークの切替 / 移動",
     "action_text_results_drawer": "検索結果ドロワーの切替",
     "action_office_nav": "スライド / セルの移動",
-    "action_menubar": "メニューバーにフォーカス"
+    "action_menubar": "メニューバーにフォーカス",
+    "group_editor": "軽量エディタ",
+    "group_canvas": "ノートキャンバス",
+    "action_new_draft": "新規テキスト下書き",
+    "action_open_canvas": "ノートキャンバスを開く",
+    "action_toggle_edit": "読み取り専用 / 編集を切替",
+    "action_save": "保存 / 名前を付けて保存",
+    "action_toggle_comment": "行コメントを切替",
+    "action_select_next": "次の一致を選択",
+    "action_canvas_pan": "キャンバスを移動",
+    "action_canvas_undo": "元に戻す / やり直し",
+    "action_canvas_delete": "選択項目を削除"
   },
   "home": {
     "title": "表示の準備完了",
@@ -1847,7 +1858,16 @@
     "fs_err_cycle": "フォルダーを自身またはサブフォルダーへ移動できません。",
     "fs_err_permission": "アクセス権がありません：{name}",
     "fs_err_not_found": "項目が見つかりません：{name}",
-    "fs_err_generic": "ファイル操作に失敗しました。"
+    "fs_err_generic": "ファイル操作に失敗しました。",
+    "create_and_edit": "作成して編集",
+    "undo_action": "ファイル操作を元に戻す",
+    "undo_nothing": "元に戻せる操作がありません",
+    "undo_done": "元に戻しました: {name}",
+    "undo_failed": "元に戻せませんでした",
+    "inline_rename_hint": "Enter で確定、Esc でキャンセル",
+    "fs_cut": "切り取り",
+    "fs_copy": "コピー",
+    "fs_paste": "貼り付け"
   },
   "editor": {
     "edit": "編集",
@@ -1893,7 +1913,12 @@
     "paste_image_save_first": "画像を貼り付ける前にドキュメントを保存してください。",
     "paste_image_failed": "画像の保存に失敗しました（10 MiB 以下の PNG/JPEG/GIF/WebP のみ対応）。",
     "excerpt_to_canvas": "キャンバスへ抜粋",
-    "excerpt_sent": "送信しました"
+    "excerpt_sent": "送信しました",
+    "word_wrap": "折り返し",
+    "goto_line": "行へ移動",
+    "auto_save": "自動保存",
+    "auto_save_hint": "編集後 1.5 秒で自動保存（競合時は停止）",
+    "more_actions": "その他の編集操作"
   },
   "notes": {
     "open_canvas": "フリーキャンバス",
@@ -1967,6 +1992,32 @@
     "export_ovnote": ".ovnote を書き出し",
     "export_markdown": "Markdown を書き出し",
     "export_success": "{pages, number} ページ、管理添付 {assets, number} 件、リンク参照 {linked, number} 件を書き出しました。",
-    "export_failed": "書き出しに失敗しました。保存先を確認して再試行してください。"
+    "export_failed": "書き出しに失敗しました。保存先を確認して再試行してください。",
+    "fmt_heading": "見出し",
+    "fmt_bold": "太字",
+    "fmt_italic": "斜体",
+    "fmt_highlight": "ハイライト",
+    "fmt_todo": "チェックリスト",
+    "fmt_code": "インラインコード",
+    "color_default": "既定の背景",
+    "color_yellow": "黄色の背景",
+    "color_blue": "青色の背景",
+    "color_green": "緑色の背景",
+    "color_rose": "ピンク色の背景",
+    "delete_confirm_title": "削除の確認",
+    "delete_confirm_desc": "「{name}」を削除しますか？この操作は直接元に戻せません。",
+    "open_in_new_tab": "新しいタブで開く",
+    "link_done": "完了",
+    "file_badge_fallback": "ファイル",
+    "docref_badge_fallback": "文書",
+    "resize_block": "ブロックのサイズ変更",
+    "more_actions": "その他のキャンバス操作",
+    "connect_port": "{port}から接続",
+    "port_top": "上",
+    "port_right": "右",
+    "port_bottom": "下",
+    "port_left": "左",
+    "excerpt_sent": "キャンバスへ抜粋しました",
+    "excerpt_to_canvas": "キャンバスへ抜粋"
   }
 }

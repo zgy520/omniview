@@ -97,4 +97,4 @@ jobs:
         run: python -m unittest discover -s tests/scripts -p "test_*.py"
 
       - name: Run headless E2E core regression
-        run: node tests/e2e/run.mjs a11y-dark-theme-and-chrome directory-privacy shell-navigation split-sheet-tools
+        run: node tests/e2e/run.mjs a11y-dark-theme-and-chrome directory-privacy shell-navigation split-sheet-tools phase2-editor-lifecycle phase2-notes-canvas phase2-a11y-dark-chrome

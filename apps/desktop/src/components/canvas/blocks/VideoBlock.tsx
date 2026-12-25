@@ -102,7 +102,6 @@ export function VideoBlock({
   return (
     <div
       data-testid="canvas-block-video-inner"
-      onMouseDown={(ev) => ev.stopPropagation()}
       className="flex min-h-0 min-w-0 flex-1 flex-col gap-1.5 overflow-hidden p-2 text-xs"
     >
       <div className="flex min-w-0 shrink-0 items-center justify-between gap-2">
@@ -124,6 +123,7 @@ export function VideoBlock({
             <button
               type="button"
               data-testid="canvas-video-open-default-btn"
+              onMouseDown={(ev) => ev.stopPropagation()}
               onClick={() => onOpenWithDefaultApp(payload.localUri!)}
               className="rounded bg-[var(--ov-fg)] px-2.5 py-1 text-[11px] font-medium text-[var(--ov-bg)]"
             >
@@ -140,6 +140,7 @@ export function VideoBlock({
             autoPlay
             preload="metadata"
             src={src}
+            onMouseDown={(ev) => ev.stopPropagation()}
             onError={() => {
               setPlaying(false);
               setDecodeError(true);
@@ -150,6 +151,7 @@ export function VideoBlock({
             <select
               aria-label={t('notes.media_speed')}
               value={speed}
+              onMouseDown={(ev) => ev.stopPropagation()}
               onChange={(ev) => {
                 const val = Number(ev.target.value);
                 setSpeed(val);
@@ -166,6 +168,7 @@ export function VideoBlock({
             <button
               type="button"
               data-testid="canvas-video-unload-btn"
+              onMouseDown={(ev) => ev.stopPropagation()}
               onClick={() => {
                 videoRef.current?.pause();
                 setPlaying(false);
@@ -184,6 +187,7 @@ export function VideoBlock({
           <button
             type="button"
             data-testid="canvas-video-play-btn"
+            onMouseDown={(ev) => ev.stopPropagation()}
             onClick={() => setPlaying(true)}
             className="rounded-full bg-[var(--ov-fg)] px-4 py-1.5 text-xs font-medium text-[var(--ov-bg)] hover:opacity-90"
           >
@@ -202,6 +206,7 @@ export function VideoBlock({
           type="text"
           value={noteDraft}
           placeholder={t('notes.media_timestamp_placeholder')}
+          onMouseDown={(ev) => ev.stopPropagation()}
           onChange={(ev) => setNoteDraft(ev.target.value)}
           onKeyDown={(ev) => {
             if (ev.nativeEvent.isComposing) return;
@@ -211,6 +216,7 @@ export function VideoBlock({
         />
         <button
           type="button"
+          onMouseDown={(ev) => ev.stopPropagation()}
           onClick={handleAddTimestamp}
           className="ov-btn-ghost h-5 shrink-0 px-1.5 text-[10px]"
         >
@@ -224,6 +230,7 @@ export function VideoBlock({
             <li key={item.id} className="flex min-w-0 items-center gap-1">
               <button
                 type="button"
+                onMouseDown={(ev) => ev.stopPropagation()}
                 onClick={() => handleSeek(item.timeMs)}
                 className="ov-num shrink-0 rounded bg-[var(--ov-chrome)] px-1 font-mono text-[var(--ov-log-info)] hover:underline"
               >

@@ -200,6 +200,18 @@ describe('P2-06 Notes & Infinite Canvas engine', () => {
     await act(async () => {
       fireEvent.click(screen.getByTestId('notes-delete-page-pg-1'));
     });
+    expect(await screen.findByTestId('notes-delete-confirm-dialog')).toBeInTheDocument();
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('notes-delete-cancel-btn'));
+    });
+    expect(notesClient.deletePage).not.toHaveBeenCalled();
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('notes-delete-page-pg-1'));
+    });
+    await act(async () => {
+      fireEvent.click(await screen.findByTestId('notes-delete-confirm-btn'));
+    });
     expect(notesClient.deletePage).toHaveBeenCalledWith('pg-1');
   });
 });

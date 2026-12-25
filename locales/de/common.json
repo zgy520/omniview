@@ -94,7 +94,18 @@
     "action_text_bookmarks": "Zeilen-Lesezeichen umschalten / springen",
     "action_text_results_drawer": "Suchergebnisleiste umschalten",
     "action_office_nav": "Folien / Zellen navigieren",
-    "action_menubar": "Menüleiste fokussieren"
+    "action_menubar": "Menüleiste fokussieren",
+    "group_editor": "Leichtgewichtiger Editor",
+    "group_canvas": "Notiz-Leinwand",
+    "action_new_draft": "Neuer Textentwurf",
+    "action_open_canvas": "Notiz-Leinwand öffnen",
+    "action_toggle_edit": "Lesemodus / Bearbeiten umschalten",
+    "action_save": "Speichern / Speichern unter",
+    "action_toggle_comment": "Zeilenkommentar umschalten",
+    "action_select_next": "Nächstes Vorkommen auswählen",
+    "action_canvas_pan": "Leinwand verschieben",
+    "action_canvas_undo": "Rückgängig / Wiederholen",
+    "action_canvas_delete": "Auswahl löschen"
   },
   "home": {
     "title": "Bereit zur Ansicht",
@@ -1847,7 +1858,16 @@
     "fs_err_cycle": "Ordner kann nicht in sich selbst oder einen Unterordner verschoben werden.",
     "fs_err_permission": "Zugriff verweigert: {name}",
     "fs_err_not_found": "Element nicht gefunden: {name}",
-    "fs_err_generic": "Dateivorgang fehlgeschlagen."
+    "fs_err_generic": "Dateivorgang fehlgeschlagen.",
+    "create_and_edit": "Erstellen & bearbeiten",
+    "undo_action": "Dateiaktion rückgängig",
+    "undo_nothing": "Nichts rückgängig zu machen",
+    "undo_done": "Rückgängig: {name}",
+    "undo_failed": "Rückgängig fehlgeschlagen.",
+    "inline_rename_hint": "Enter bestätigen, Esc abbrechen",
+    "fs_cut": "Ausschneiden",
+    "fs_copy": "Kopieren",
+    "fs_paste": "Einfügen"
   },
   "editor": {
     "edit": "Bearbeiten",
@@ -1893,7 +1913,12 @@
     "paste_image_save_first": "Speichern Sie das Dokument vor dem Einfügen von Bildern.",
     "paste_image_failed": "Bild konnte nicht gespeichert werden (nur PNG/JPEG/GIF/WebP bis 10 MiB).",
     "excerpt_to_canvas": "An Canvas senden",
-    "excerpt_sent": "Gesendet"
+    "excerpt_sent": "Gesendet",
+    "word_wrap": "Zeilenumbruch",
+    "goto_line": "Gehe zu Zeile",
+    "auto_save": "Automatisch speichern",
+    "auto_save_hint": "Dateien 1,5 s nach Bearbeitung speichern (pausiert bei Konflikten)",
+    "more_actions": "Weitere Editor-Aktionen"
   },
   "notes": {
     "open_canvas": "Notiz-Canvas",
@@ -1967,6 +1992,32 @@
     "export_ovnote": ".ovnote exportieren",
     "export_markdown": "Markdown exportieren",
     "export_success": "{pages, number} Seite(n), {assets, number} verwaltete Datei(en) und {linked, number} Verknüpfung(en) exportiert.",
-    "export_failed": "Export fehlgeschlagen. Zielpfad prüfen und erneut versuchen."
+    "export_failed": "Export fehlgeschlagen. Zielpfad prüfen und erneut versuchen.",
+    "fmt_heading": "Überschrift",
+    "fmt_bold": "Fett",
+    "fmt_italic": "Kursiv",
+    "fmt_highlight": "Hervorheben",
+    "fmt_todo": "Aufgabenliste",
+    "fmt_code": "Inline-Code",
+    "color_default": "Standardhintergrund",
+    "color_yellow": "Gelber Hintergrund",
+    "color_blue": "Blauer Hintergrund",
+    "color_green": "Grüner Hintergrund",
+    "color_rose": "Rosafarbener Hintergrund",
+    "delete_confirm_title": "Löschen bestätigen",
+    "delete_confirm_desc": "„{name}“ wirklich löschen? Dies kann nicht direkt rückgängig gemacht werden.",
+    "open_in_new_tab": "In neuem Tab öffnen",
+    "link_done": "Fertig",
+    "file_badge_fallback": "DATEI",
+    "docref_badge_fallback": "DOK",
+    "resize_block": "Blockgröße ändern",
+    "more_actions": "Weitere Leinwand-Aktionen",
+    "connect_port": "Von {port} verbinden",
+    "port_top": "oben",
+    "port_right": "rechts",
+    "port_bottom": "unten",
+    "port_left": "links",
+    "excerpt_sent": "Auf Leinwand übernommen",
+    "excerpt_to_canvas": "Auf Leinwand übernehmen"
   }
 }

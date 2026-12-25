@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type { FsTransferConflict } from '../../generated/core';
-import { trapModalFocusKeyDown } from '../../utils/focusTrap';
+import { useModalFocusTrap } from '../../utils/focusTrap';
+import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 import {
   didExtensionChange,
   FILE_TEMPLATES,
@@ -59,6 +60,16 @@ export function ExplorerFileOpDialogs({
   const panelRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const cancelBtnRef = useRef<HTMLButtonElement>(null);
+  const titleId = useId();
+  useModalFocusTrap(Boolean(dialog), panelRef, dialog?.kind === 'delete_confirm' || dialog?.kind === 'transfer_conflict' ? cancelBtnRef : inputRef);
+
+  useEffect(() => {
+    if (!dialog) return;
+    return registerDismissible(DISMISS_PRIORITY.MODAL, () => {
+      if (!busy) onCancel();
+      return true;
+    });
+  }, [busy, dialog, onCancel]);
 
   const [value, setValue] = useState('');
   const [templateId, setTemplateId] = useState<FileTemplate['id']>('blank');
@@ -162,9 +173,10 @@ export function ExplorerFileOpDialogs({
         ref={panelRef}
         role="dialog"
         aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
         data-testid={`explorer-dialog-${dialog.kind}`}
         onKeyDown={(e) => {
-          trapModalFocusKeyDown(panelRef.current, e);
           if (e.key === 'Escape' && !busy) {
             e.preventDefault();
             e.stopPropagation();
@@ -175,7 +187,7 @@ export function ExplorerFileOpDialogs({
       >
         {dialog.kind === 'transfer_conflict' ? (
           <>
-            <h2 className="text-sm font-semibold text-[var(--ov-fg)] wrap-anywhere">
+            <h2 id={titleId} className="text-sm font-semibold text-[var(--ov-fg)] wrap-anywhere">
               {t('explorer.conflict_title')}
             </h2>
             <p className="text-[var(--ov-muted)] wrap-anywhere">
@@ -236,7 +248,7 @@ export function ExplorerFileOpDialogs({
                 disabled={busy}
                 data-testid="explorer-conflict-overwrite"
                 onClick={() => onResolveTransferConflict?.('overwrite', applyToAll)}
-                className="min-w-0 rounded-md bg-[var(--ov-danger)] px-3 py-1.5 font-medium text-white disabled:opacity-60"
+                className="min-w-0 rounded-md bg-[var(--ov-danger-solid)] px-3 py-1.5 font-medium text-[var(--ov-danger-solid-fg)] disabled:opacity-60"
               >
                 {t('explorer.conflict_overwrite')}
               </button>
@@ -244,7 +256,7 @@ export function ExplorerFileOpDialogs({
           </>
         ) : dialog.kind === 'delete_confirm' ? (
           <>
-            <h2 className="text-sm font-semibold text-[var(--ov-fg)] wrap-anywhere">
+            <h2 id={titleId} className="text-sm font-semibold text-[var(--ov-fg)] wrap-anywhere">
               {t(
                 dialog.reason === 'trash_unsupported'
                   ? 'explorer.delete_trash_unsupported_title'
@@ -297,7 +309,7 @@ export function ExplorerFileOpDialogs({
                 disabled={busy}
                 data-testid="explorer-dialog-confirm-delete"
                 onClick={() => onConfirmPermanentDelete(dialog.uris, dialog.names)}
-                className="min-w-0 rounded-md bg-[var(--ov-danger)] px-3 py-1.5 font-medium text-white disabled:opacity-60"
+                className="min-w-0 rounded-md bg-[var(--ov-danger-solid)] px-3 py-1.5 font-medium text-[var(--ov-danger-solid-fg)] disabled:opacity-60"
               >
                 {t('explorer.delete_permanent_confirm')}
               </button>
@@ -305,7 +317,7 @@ export function ExplorerFileOpDialogs({
           </>
         ) : (
           <form onSubmit={handleSubmit} className="flex min-w-0 flex-col gap-3">
-            <h2 className="text-sm font-semibold text-[var(--ov-fg)] wrap-anywhere">
+            <h2 id={titleId} className="text-sm font-semibold text-[var(--ov-fg)] wrap-anywhere">
               {t(
                 dialog.kind === 'create_dir'
                   ? 'explorer.new_folder'
@@ -372,7 +384,7 @@ export function ExplorerFileOpDialogs({
                 type="submit"
                 disabled={busy}
                 data-testid="explorer-dialog-submit"
-                className="min-w-0 rounded-md bg-[var(--ov-accent)] px-3 py-1.5 font-medium text-white disabled:opacity-60"
+                className="min-w-0 rounded-md bg-[var(--ov-fg)] px-3 py-1.5 font-medium text-[var(--ov-bg)] disabled:opacity-60"
               >
                 {t(
                   dialog.kind === 'rename'

@@ -9,7 +9,7 @@ import type { DocOpenResponse } from '../../types/engine';
 import type { ContextMenuContribution } from '../../utils/contextMenuContributions';
 import { handleMenuKeyDown } from '../../utils/focusTrap';
 import { formatResourceUriLocation } from '../../utils/resourceUri';
-import { isEphemeralUri } from '../../utils/clipboardPreview';
+import { isNonFileResourceUri } from '../../utils/clipboardPreview';
 import { isPreviewTab } from '../../utils/explorerPreview';
 import type { ShortcutOverrides } from '../../utils/customShortcuts';
 
@@ -76,10 +76,11 @@ export function ShellFileContextMenu({
   const targetDocId = menu.docId;
   const avail = computeTabCloseAvailability(tabs, targetDocId, pinnedDocIds, { directoryTabs, viewOrder });
   const targetTab = tabs.find((tb) => tb.doc_id === targetDocId) ?? null;
+  const isNonFile = isNonFileResourceUri(menu.uri);
   const canDuplicate =
     targetDocId !== null &&
     targetTab !== null &&
-    !isEphemeralUri(targetTab.uri) &&
+    !isNonFile &&
     !isPreviewTab(targetTab);
 
   return (
@@ -183,7 +184,7 @@ export function ShellFileContextMenu({
           closeTabsToRight: 'ctx-close-right-tabs-btn',
         }}
       />
-      {onDetachTab && targetDocId !== null && (
+      {onDetachTab && targetDocId !== null && !isNonFile && (
         <>
           <div className="ov-menu-separator" />
           <button
@@ -200,7 +201,7 @@ export function ShellFileContextMenu({
           </button>
         </>
       )}
-      {onToggleFavorite && (
+      {onToggleFavorite && !isNonFile && (
         <>
           <div className="ov-menu-separator" />
           <button

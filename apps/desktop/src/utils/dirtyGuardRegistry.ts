@@ -38,11 +38,20 @@ let promptResolver: DirtyPromptResolver | null = null;
 const listeners = new Set<() => void>();
 let dirtySnapshot: ReadonlySet<string> = new Set();
 
+function setsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const v of a) {
+    if (!b.has(v)) return false;
+  }
+  return true;
+}
+
 function refreshDirtySnapshot(): void {
   const next = new Set<string>();
   for (const [viewId, entry] of guardsByViewId.entries()) {
     if (entry.guard.isDirty()) next.add(viewId);
   }
+  if (setsEqual(dirtySnapshot, next)) return;
   dirtySnapshot = next;
   for (const listener of listeners) listener();
 }
@@ -117,17 +126,22 @@ export function getDirtyViews(viewIds: readonly string[] | 'all' = 'all'): Dirty
   }));
 }
 
+export interface DirtyCloseResult {
+  proceed: boolean;
+  savedAny: boolean;
+}
+
 /**
  * Prompts before closing any dirty views matching `viewIds`.
- * Returns `true` when closing may proceed, `false` when cancelled or any save fails.
+ * Returns whether closing may proceed and whether at least one dirty view was saved.
  */
-export async function confirmCloseViews(
+export async function confirmCloseViewsDetailed(
   viewIds: readonly string[] | 'all',
   reason: DirtyCloseReason,
-): Promise<boolean> {
+): Promise<DirtyCloseResult> {
   const dirty = matchingDirtyGuards(viewIds);
   if (dirty.length === 0) {
-    return true;
+    return { proceed: true, savedAny: false };
   }
   const summaries: DirtyViewSummary[] = dirty.map((g) => ({
     viewId: g.viewId,
@@ -136,28 +150,41 @@ export async function confirmCloseViews(
   const resolver = promptResolver ?? defaultCancelResolver;
   const action = await resolver(summaries, reason);
   if (action === 'cancel') {
-    return false;
+    return { proceed: false, savedAny: false };
   }
   if (action === 'discard') {
     for (const guard of dirty) {
       await guard.discard?.();
     }
-    return true;
+    return { proceed: true, savedAny: false };
   }
+  let savedAny = false;
   for (const guard of dirty) {
     if (!guard.save) {
-      return false;
+      return { proceed: false, savedAny };
     }
     try {
       const ok = await guard.save();
       if (!ok) {
-        return false;
+        return { proceed: false, savedAny };
       }
+      savedAny = true;
     } catch {
-      return false;
+      return { proceed: false, savedAny };
     }
   }
-  return true;
+  return { proceed: true, savedAny };
+}
+
+/**
+ * Prompts before closing any dirty views matching `viewIds`.
+ * Returns `true` when closing may proceed, `false` when cancelled or any save fails.
+ */
+export async function confirmCloseViews(
+  viewIds: readonly string[] | 'all',
+  reason: DirtyCloseReason,
+): Promise<boolean> {
+  return (await confirmCloseViewsDetailed(viewIds, reason)).proceed;
 }
 
 /** Clears all guards and the custom prompt resolver (tests only). */

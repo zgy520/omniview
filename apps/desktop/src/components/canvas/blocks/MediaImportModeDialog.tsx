@@ -1,4 +1,8 @@
+import { useEffect, useId, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
+import { useModalFocusTrap } from '../../../utils/focusTrap';
+import { DISMISS_PRIORITY, registerDismissible } from '../../../utils/shortcut';
 import {
   formatByteSize,
   MAX_MANAGED_ATTACHMENT_BYTES,
@@ -17,16 +21,42 @@ export function MediaImportModeDialog({
 }: MediaImportModeDialogProps) {
   const { t } = useTranslation('common');
   const managedAllowed = sizeBytes <= MAX_MANAGED_ATTACHMENT_BYTES;
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const linkedBtnRef = useRef<HTMLButtonElement>(null);
+  const titleId = useId();
+  useModalFocusTrap(true, dialogRef, linkedBtnRef);
 
-  return (
+  useEffect(() => {
+    return registerDismissible(DISMISS_PRIORITY.MODAL, () => {
+      onChoose('cancel');
+      return true;
+    });
+  }, [onChoose]);
+
+  return createPortal(
     <div
-      role="dialog"
-      aria-modal="true"
-      data-testid="media-import-mode-dialog"
+      onPointerDown={(e) => {
+        if (e.target === e.currentTarget) onChoose('cancel');
+      }}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
     >
-      <div className="ov-popover flex w-full max-w-md flex-col gap-3 rounded-lg p-4 text-xs">
-        <h2 className="text-sm font-semibold text-[var(--ov-fg)]">
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        data-testid="media-import-mode-dialog"
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            onChoose('cancel');
+          }
+        }}
+        className="ov-popover flex w-full max-w-md flex-col gap-3 rounded-lg p-4 text-xs"
+      >
+        <h2 id={titleId} className="text-sm font-semibold text-[var(--ov-fg)]">
           {t('notes.large_media_title')}
         </h2>
         <p className="wrap-anywhere text-[var(--ov-muted)]">
@@ -37,6 +67,7 @@ export function MediaImportModeDialog({
         </p>
         <div className="flex flex-col gap-2">
           <button
+            ref={linkedBtnRef}
             type="button"
             data-testid="media-import-linked-btn"
             onClick={() => onChoose('linked')}
@@ -64,6 +95,7 @@ export function MediaImportModeDialog({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

@@ -94,7 +94,18 @@
     "action_text_bookmarks": "开关 / 跳转行书签",
     "action_text_results_drawer": "开关搜索结果抽屉",
     "action_office_nav": "切换幻灯片 / 移动单元格",
-    "action_menubar": "聚焦顶部菜单栏"
+    "action_menubar": "聚焦顶部菜单栏",
+    "group_editor": "轻量编辑",
+    "group_canvas": "自由记事画布",
+    "action_new_draft": "新建文本草稿",
+    "action_open_canvas": "打开自由记事画布",
+    "action_toggle_edit": "切换只读 / 编辑",
+    "action_save": "保存 / 另存为",
+    "action_toggle_comment": "切换行注释",
+    "action_select_next": "选中下一处匹配",
+    "action_canvas_pan": "平移画布",
+    "action_canvas_undo": "撤销 / 重做",
+    "action_canvas_delete": "删除选中项"
   },
   "home": {
     "title": "准备就绪",
@@ -1847,7 +1858,16 @@
     "fs_err_cycle": "不能将文件夹移入自身或子文件夹",
     "fs_err_permission": "没有操作权限：{name}",
     "fs_err_not_found": "找不到目标项目：{name}",
-    "fs_err_generic": "文件操作失败"
+    "fs_err_generic": "文件操作失败",
+    "create_and_edit": "创建并编辑",
+    "undo_action": "撤销文件操作",
+    "undo_nothing": "没有可撤销的文件操作",
+    "undo_done": "已撤销：{name}",
+    "undo_failed": "撤销失败，请检查文件状态",
+    "inline_rename_hint": "Enter 确认，Esc 取消",
+    "fs_cut": "剪切",
+    "fs_copy": "复制",
+    "fs_paste": "粘贴"
   },
   "editor": {
     "edit": "编辑",
@@ -1893,7 +1913,12 @@
     "paste_image_save_first": "请先将文档保存到磁盘后再粘贴图片。",
     "paste_image_failed": "粘贴图片保存失败，仅支持 10 MiB 以内的 PNG/JPEG/GIF/WebP。",
     "excerpt_to_canvas": "摘录到画布",
-    "excerpt_sent": "已摘录到画布"
+    "excerpt_sent": "已摘录到画布",
+    "word_wrap": "软换行",
+    "goto_line": "跳转到行",
+    "auto_save": "自动保存",
+    "auto_save_hint": "编辑磁盘文件时 1.5 秒后自动保存（遇外部冲突自动暂停）",
+    "more_actions": "更多编辑操作"
   },
   "notes": {
     "open_canvas": "自由画布",
@@ -1967,6 +1992,32 @@
     "export_ovnote": "导出 .ovnote",
     "export_markdown": "导出 Markdown",
     "export_success": "已导出 {pages, number} 页、{assets, number} 个受管附件、{linked, number} 个外部引用。",
-    "export_failed": "导出失败，请检查目标路径后重试。"
+    "export_failed": "导出失败，请检查目标路径后重试。",
+    "fmt_heading": "标题",
+    "fmt_bold": "加粗",
+    "fmt_italic": "斜体",
+    "fmt_highlight": "高亮",
+    "fmt_todo": "待办清单",
+    "fmt_code": "行内代码",
+    "color_default": "默认底色",
+    "color_yellow": "黄色底色",
+    "color_blue": "蓝色底色",
+    "color_green": "绿色底色",
+    "color_rose": "玫红底色",
+    "delete_confirm_title": "确认删除",
+    "delete_confirm_desc": "确定要删除“{name}”吗？此操作无法直接撤销。",
+    "open_in_new_tab": "在新标签页打开",
+    "link_done": "完成",
+    "file_badge_fallback": "文件",
+    "docref_badge_fallback": "文档",
+    "resize_block": "调整块大小",
+    "more_actions": "更多画布操作",
+    "connect_port": "从{port}连接",
+    "port_top": "上边",
+    "port_right": "右边",
+    "port_bottom": "下边",
+    "port_left": "左边",
+    "excerpt_sent": "已摘录到画布",
+    "excerpt_to_canvas": "摘录到画布"
   }
 }

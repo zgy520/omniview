@@ -66,6 +66,7 @@ import { setActiveKeyMode } from './utils/shortcut';
 import { collectViewCommands } from './utils/commandRegistry';
 import {
   confirmCloseViews,
+  confirmCloseViewsDetailed,
   getDirtyViewIdsSnapshot,
   hasDirtyViews,
   setDirtyPromptResolver,
@@ -121,6 +122,7 @@ import {
   imageFilenameForMime,
   isEditablePasteTarget,
   isEphemeralUri,
+  isNonFileResourceUri,
   MAX_EPHEMERAL_IMAGE_BYTES,
 } from './utils/clipboardPreview';
 import {
@@ -621,7 +623,9 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     const state = useAppStore.getState();
     const viewId = state.viewBindings[docId]?.viewId;
     if (viewId && hasDirtyViews([viewId])) {
-      if (!(await confirmCloseViews([viewId], 'tab'))) return;
+      const result = await confirmCloseViewsDetailed([viewId], 'tab');
+      if (!result.proceed) return;
+      saved = saved || result.savedAny;
     }
     const existingTab = state.tabs.find((tb) => tb.doc_id === docId);
     await editorClient.closeDraft(session.draft_id).catch(() => {});
@@ -2979,7 +2983,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
           if (!e.repeat && !modalBlockingRef.current) returnToFolderRef.current();
           return true;
         }
-        if (matchesActionShortcut(e, 'shortcuts_help', overrides)) {
+        if (!ctx.isEditable && matchesActionShortcut(e, 'shortcuts_help', overrides)) {
           e.preventDefault();
           setFileMenuOpen(false);
           setRecentSubmenuOpen(false);
@@ -4050,6 +4054,8 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
               themePreference={themePreference}
               onPickFiles={() => void handlePickFiles()}
               onPickDirectory={() => void handlePickDirectory()}
+              onNewDraft={() => void handleNewDraft()}
+              onOpenNotesCanvas={() => handleOpenNotesCanvas()}
               onOpenUri={(uri) => void handleOpenUri(uri)}
               onClearRecentFiles={() =>
                 void handleClearRecentFiles().catch((err) => setLastError(normalizeAppError(err)))
@@ -4062,12 +4068,12 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
               onCopyFilePath={(fullPath) => void handleCopyFilePath(fullPath)}
               onTogglePinTab={togglePinTab}
               onDuplicateTab={
-                focusedTab && !isEphemeralUri(focusedTab.uri) && !isPreviewTab(focusedTab)
+                focusedTab && !isNonFileResourceUri(focusedTab.uri) && !isPreviewTab(focusedTab)
                   ? (docId) => void handleDuplicateTab(docId)
                   : undefined
               }
               onDuplicateInSplit={
-                focusedTab && !isEphemeralUri(focusedTab.uri) && !isPreviewTab(focusedTab)
+                focusedTab && !isNonFileResourceUri(focusedTab.uri) && !isPreviewTab(focusedTab)
                   ? (docId) => void handleDuplicateTab(docId, true)
                   : undefined
               }
@@ -4429,6 +4435,9 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
                       onOpenWithDefaultApp={() => void handleOpenWithDefaultApp(tabItem.uri)}
                       onRemove={() => void handleCloseTab(id)} />
                   ) : <div className="p-4">{t('app.loading')}</div>;
+                }
+                if (tabItem.viewer_kind === 'canvas_page') {
+                  return renderDocPane(tabItem);
                 }
                 const activeEdit = editingSessions[tabItem.doc_id];
                 if (activeEdit) {

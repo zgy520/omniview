@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type {
   NotePageSummary,
@@ -6,12 +7,16 @@ import type {
   NotebookSummary,
   NotesTreeSnapshot,
 } from '../../generated/core';
+import { useModalFocusTrap } from '../../utils/focusTrap';
+import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
+import { IconPencil, IconPlus, IconSplitPane, IconTrash } from '../Icons';
 
 export interface NotesSidebarTreeProps {
   tree: NotesTreeSnapshot;
   activePageId: string | null;
   busy?: boolean;
   onSelectPage: (pageId: string) => void;
+  onOpenPageInNewTab?: (pageId: string) => void;
   onCreateNotebook: (title: string) => void;
   onRenameNotebook: (nb: NotebookSummary, title: string) => void;
   onDeleteNotebook: (nb: NotebookSummary) => void;
@@ -28,11 +33,17 @@ type EditingTarget =
   | { kind: 'section'; id: string; value: string }
   | { kind: 'page'; id: string; value: string };
 
+type PendingDelete =
+  | { kind: 'notebook'; item: NotebookSummary }
+  | { kind: 'section'; item: NoteSectionSummary }
+  | { kind: 'page'; item: NotePageSummary };
+
 export function NotesSidebarTree({
   tree,
   activePageId,
   busy = false,
   onSelectPage,
+  onOpenPageInNewTab,
   onCreateNotebook,
   onRenameNotebook,
   onDeleteNotebook,
@@ -45,6 +56,28 @@ export function NotesSidebarTree({
 }: NotesSidebarTreeProps) {
   const { t } = useTranslation('common');
   const [editing, setEditing] = useState<EditingTarget | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
+  const confirmDialogRef = useRef<HTMLDivElement>(null);
+  const cancelBtnRef = useRef<HTMLButtonElement>(null);
+  const confirmTitleId = useId();
+  useModalFocusTrap(Boolean(pendingDelete), confirmDialogRef, cancelBtnRef);
+
+  useEffect(() => {
+    if (!pendingDelete) return;
+    return registerDismissible(DISMISS_PRIORITY.MODAL, () => {
+      setPendingDelete(null);
+      return true;
+    });
+  }, [pendingDelete]);
+
+  const executeDelete = () => {
+    if (!pendingDelete) return;
+    const target = pendingDelete;
+    setPendingDelete(null);
+    if (target.kind === 'notebook') onDeleteNotebook(target.item);
+    else if (target.kind === 'section') onDeleteSection(target.item);
+    else onDeletePage(target.item);
+  };
 
   const commitRename = () => {
     if (!editing) return;
@@ -79,11 +112,12 @@ export function NotesSidebarTree({
           type="button"
           data-testid="notes-new-notebook-btn"
           disabled={busy}
+          aria-label={t('notes.new_notebook')}
           title={t('notes.new_notebook')}
           onClick={() => onCreateNotebook(t('notes.default_notebook'))}
-          className="ov-btn-ghost h-6 shrink-0 px-1.5 text-[11px]"
+          className="ov-btn-ghost inline-flex h-6 w-6 shrink-0 items-center justify-center px-0!"
         >
-          + {t('notes.new_notebook')}
+          <IconPlus size={14} />
         </button>
       </div>
 
@@ -97,6 +131,7 @@ export function NotesSidebarTree({
                 {isEditingNb ? (
                   <input
                     autoFocus
+                    aria-label={t('notes.rename')}
                     value={editing.value}
                     onChange={(e) => setEditing({ ...editing, value: e.target.value })}
                     onBlur={commitRename}
@@ -116,32 +151,35 @@ export function NotesSidebarTree({
                   </span>
                 )}
                 {!isEditingNb && (
-                  <div className="flex shrink-0 items-center gap-0.5 opacity-80">
+                  <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
                     <button
                       type="button"
                       data-testid={`notes-new-section-${nb.id}`}
+                      aria-label={t('notes.new_section')}
                       title={t('notes.new_section')}
                       onClick={() => onCreateSection(nb.id, t('notes.default_section'))}
-                      className="ov-btn-ghost h-5 px-1 text-[10px]"
+                      className="ov-btn-ghost inline-flex h-6 w-6 items-center justify-center px-0!"
                     >
-                      +
+                      <IconPlus size={13} />
                     </button>
                     <button
                       type="button"
+                      aria-label={t('notes.rename')}
                       title={t('notes.rename')}
                       onClick={() => setEditing({ kind: 'notebook', id: nb.id, value: nb.title })}
-                      className="ov-btn-ghost h-5 px-1 text-[10px]"
+                      className="ov-btn-ghost inline-flex h-6 w-6 items-center justify-center px-0!"
                     >
-                      ✎
+                      <IconPencil size={13} />
                     </button>
                     <button
                       type="button"
                       data-testid={`notes-delete-notebook-${nb.id}`}
+                      aria-label={t('notes.delete')}
                       title={t('notes.delete')}
-                      onClick={() => onDeleteNotebook(nb)}
-                      className="ov-btn-ghost h-5 px-1 text-[10px] text-[var(--ov-danger)]"
+                      onClick={() => setPendingDelete({ kind: 'notebook', item: nb })}
+                      className="ov-btn-ghost inline-flex h-6 w-6 items-center justify-center px-0! text-[var(--ov-danger)]"
                     >
-                      ×
+                      <IconTrash size={13} />
                     </button>
                   </div>
                 )}
@@ -153,10 +191,11 @@ export function NotesSidebarTree({
                   const isEditingSec = editing?.kind === 'section' && editing.id === sec.id;
                   return (
                     <div key={sec.id} className="my-1 min-w-0">
-                      <div className="flex min-w-0 items-center gap-1 rounded px-1.5 py-0.5 text-[var(--ov-muted)] hover:bg-[var(--ov-surface)]">
+                      <div className="group flex min-w-0 items-center gap-1 rounded px-1.5 py-0.5 text-[var(--ov-muted)] hover:bg-[var(--ov-surface)]">
                         {isEditingSec ? (
                           <input
                             autoFocus
+                            aria-label={t('notes.rename')}
                             value={editing.value}
                             onChange={(e) => setEditing({ ...editing, value: e.target.value })}
                             onBlur={commitRename}
@@ -176,34 +215,37 @@ export function NotesSidebarTree({
                           </span>
                         )}
                         {!isEditingSec && (
-                          <div className="flex shrink-0 items-center gap-0.5">
+                          <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
                             <button
                               type="button"
                               data-testid={`notes-new-page-${sec.id}`}
+                              aria-label={t('notes.new_page')}
                               title={t('notes.new_page')}
                               onClick={() => onCreatePage(sec.id, t('notes.default_page'))}
-                              className="ov-btn-ghost h-5 px-1 text-[10px]"
+                              className="ov-btn-ghost inline-flex h-6 w-6 items-center justify-center px-0!"
                             >
-                              +
+                              <IconPlus size={13} />
                             </button>
                             <button
                               type="button"
+                              aria-label={t('notes.rename')}
                               title={t('notes.rename')}
                               onClick={() =>
                                 setEditing({ kind: 'section', id: sec.id, value: sec.title })
                               }
-                              className="ov-btn-ghost h-5 px-1 text-[10px]"
+                              className="ov-btn-ghost inline-flex h-6 w-6 items-center justify-center px-0!"
                             >
-                              ✎
+                              <IconPencil size={13} />
                             </button>
                             <button
                               type="button"
                               data-testid={`notes-delete-section-${sec.id}`}
+                              aria-label={t('notes.delete')}
                               title={t('notes.delete')}
-                              onClick={() => onDeleteSection(sec)}
-                              className="ov-btn-ghost h-5 px-1 text-[10px] text-[var(--ov-danger)]"
+                              onClick={() => setPendingDelete({ kind: 'section', item: sec })}
+                              className="ov-btn-ghost inline-flex h-6 w-6 items-center justify-center px-0! text-[var(--ov-danger)]"
                             >
-                              ×
+                              <IconTrash size={13} />
                             </button>
                           </div>
                         )}
@@ -217,7 +259,7 @@ export function NotesSidebarTree({
                           return (
                             <div
                               key={page.id}
-                              className={`flex min-w-0 items-center gap-1 rounded px-1.5 py-1 ${
+                              className={`group flex min-w-0 items-center gap-1 rounded px-1.5 py-1 ${
                                 active
                                   ? 'bg-[var(--ov-accent-soft)] font-medium text-[var(--ov-fg)]'
                                   : 'text-[var(--ov-fg)] hover:bg-[var(--ov-surface)]'
@@ -226,6 +268,7 @@ export function NotesSidebarTree({
                               {isEditingPage ? (
                                 <input
                                   autoFocus
+                                  aria-label={t('notes.rename')}
                                   value={editing.value}
                                   onChange={(e) =>
                                     setEditing({ ...editing, value: e.target.value })
@@ -250,25 +293,39 @@ export function NotesSidebarTree({
                                 </button>
                               )}
                               {!isEditingPage && (
-                                <div className="flex shrink-0 items-center gap-0.5">
+                                <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+                                  {onOpenPageInNewTab && (
+                                    <button
+                                      type="button"
+                                      data-testid={`notes-open-tab-${page.id}`}
+                                      aria-label={t('notes.open_in_new_tab')}
+                                      title={t('notes.open_in_new_tab')}
+                                      onClick={() => onOpenPageInNewTab(page.id)}
+                                      className="ov-btn-ghost inline-flex h-6 w-6 items-center justify-center px-0!"
+                                    >
+                                      <IconSplitPane size={13} />
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
+                                    aria-label={t('notes.rename')}
                                     title={t('notes.rename')}
                                     onClick={() =>
                                       setEditing({ kind: 'page', id: page.id, value: page.title })
                                     }
-                                    className="ov-btn-ghost h-5 px-1 text-[10px]"
+                                    className="ov-btn-ghost inline-flex h-6 w-6 items-center justify-center px-0!"
                                   >
-                                    ✎
+                                    <IconPencil size={13} />
                                   </button>
                                   <button
                                     type="button"
                                     data-testid={`notes-delete-page-${page.id}`}
+                                    aria-label={t('notes.delete')}
                                     title={t('notes.delete')}
-                                    onClick={() => onDeletePage(page)}
-                                    className="ov-btn-ghost h-5 px-1 text-[10px] text-[var(--ov-danger)]"
+                                    onClick={() => setPendingDelete({ kind: 'page', item: page })}
+                                    className="ov-btn-ghost inline-flex h-6 w-6 items-center justify-center px-0! text-[var(--ov-danger)]"
                                   >
-                                    ×
+                                    <IconTrash size={13} />
                                   </button>
                                 </div>
                               )}
@@ -284,6 +341,60 @@ export function NotesSidebarTree({
           );
         })}
       </div>
+
+      {pendingDelete &&
+        createPortal(
+          <div
+            onPointerDown={(e) => {
+              if (e.target === e.currentTarget) setPendingDelete(null);
+            }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4"
+          >
+            <div
+              ref={confirmDialogRef}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby={confirmTitleId}
+              tabIndex={-1}
+              data-testid="notes-delete-confirm-dialog"
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setPendingDelete(null);
+                }
+              }}
+              className="ov-popover flex w-full max-w-sm min-w-0 flex-col gap-3 rounded-xl p-4 text-xs shadow-xl"
+            >
+              <h2 id={confirmTitleId} className="text-sm font-semibold text-[var(--ov-fg)] wrap-anywhere">
+                {t('notes.delete_confirm_title')}
+              </h2>
+              <p className="text-[var(--ov-muted)] wrap-anywhere">
+                {t('notes.delete_confirm_desc', { name: pendingDelete.item.title })}
+              </p>
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                <button
+                  ref={cancelBtnRef}
+                  type="button"
+                  data-testid="notes-delete-cancel-btn"
+                  onClick={() => setPendingDelete(null)}
+                  className="ov-btn-ghost min-w-0 px-3 py-1.5"
+                >
+                  {t('editor.dirty_cancel')}
+                </button>
+                <button
+                  type="button"
+                  data-testid="notes-delete-confirm-btn"
+                  onClick={executeDelete}
+                  className="min-w-0 rounded-md bg-[var(--ov-danger-solid)] px-3 py-1.5 font-medium text-[var(--ov-danger-solid-fg)]"
+                >
+                  {t('notes.delete')}
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
     </aside>
   );
 }

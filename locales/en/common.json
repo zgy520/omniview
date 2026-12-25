@@ -94,7 +94,18 @@
     "action_text_bookmarks": "Toggle / step line bookmarks",
     "action_text_results_drawer": "Toggle search results drawer",
     "action_office_nav": "Navigate slides / cells",
-    "action_menubar": "Focus menu bar"
+    "action_menubar": "Focus menu bar",
+    "group_editor": "Lightweight Editor",
+    "group_canvas": "Notes Canvas",
+    "action_new_draft": "New text draft",
+    "action_open_canvas": "Open notes canvas",
+    "action_toggle_edit": "Toggle read-only / edit",
+    "action_save": "Save / Save as",
+    "action_toggle_comment": "Toggle line comment",
+    "action_select_next": "Select next occurrence",
+    "action_canvas_pan": "Pan canvas",
+    "action_canvas_undo": "Undo / Redo",
+    "action_canvas_delete": "Delete selection"
   },
   "home": {
     "title": "Ready to View",
@@ -1847,7 +1858,16 @@
     "fs_err_cycle": "Cannot move a folder into itself or a subfolder.",
     "fs_err_permission": "Permission denied: {name}",
     "fs_err_not_found": "Item not found: {name}",
-    "fs_err_generic": "File operation failed."
+    "fs_err_generic": "File operation failed.",
+    "create_and_edit": "Create & Edit",
+    "undo_action": "Undo file action",
+    "undo_nothing": "Nothing to undo",
+    "undo_done": "Undone: {name}",
+    "undo_failed": "Undo failed. Check the item status.",
+    "inline_rename_hint": "Enter to confirm, Esc to cancel",
+    "fs_cut": "Cut",
+    "fs_copy": "Copy",
+    "fs_paste": "Paste"
   },
   "editor": {
     "edit": "Edit",
@@ -1893,7 +1913,12 @@
     "paste_image_save_first": "Save this document to disk before pasting images.",
     "paste_image_failed": "Could not save pasted image (PNG/JPEG/GIF/WebP up to 10 MiB only).",
     "excerpt_to_canvas": "Excerpt to Canvas",
-    "excerpt_sent": "Sent to canvas"
+    "excerpt_sent": "Sent to canvas",
+    "word_wrap": "Word wrap",
+    "goto_line": "Go to line",
+    "auto_save": "Auto-save",
+    "auto_save_hint": "Save disk files 1.5s after edits (pauses on conflicts)",
+    "more_actions": "More editor actions"
   },
   "notes": {
     "open_canvas": "Notes Canvas",
@@ -1967,6 +1992,32 @@
     "export_ovnote": "Export .ovnote",
     "export_markdown": "Export Markdown",
     "export_success": "Exported {pages, number} page(s), {assets, number} managed asset(s), {linked, number} linked ref(s).",
-    "export_failed": "Export failed. Check the destination path and retry."
+    "export_failed": "Export failed. Check the destination path and retry.",
+    "fmt_heading": "Heading",
+    "fmt_bold": "Bold",
+    "fmt_italic": "Italic",
+    "fmt_highlight": "Highlight",
+    "fmt_todo": "Checklist",
+    "fmt_code": "Inline code",
+    "color_default": "Default background",
+    "color_yellow": "Yellow background",
+    "color_blue": "Blue background",
+    "color_green": "Green background",
+    "color_rose": "Rose background",
+    "delete_confirm_title": "Confirm delete",
+    "delete_confirm_desc": "Delete \"{name}\"? This action cannot be undone directly.",
+    "open_in_new_tab": "Open in new tab",
+    "link_done": "Done",
+    "file_badge_fallback": "FILE",
+    "docref_badge_fallback": "DOC",
+    "resize_block": "Resize block",
+    "more_actions": "More canvas actions",
+    "connect_port": "Connect from {port}",
+    "port_top": "top",
+    "port_right": "right",
+    "port_bottom": "bottom",
+    "port_left": "left",
+    "excerpt_sent": "Excerpted to canvas",
+    "excerpt_to_canvas": "Excerpt to canvas"
   }
 }

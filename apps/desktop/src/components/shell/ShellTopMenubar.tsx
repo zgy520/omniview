@@ -64,6 +64,8 @@ export interface ShellTopMenubarProps {
   themePreference: ThemePreference;
   onPickFiles: () => void;
   onPickDirectory?: () => void;
+  onNewDraft?: () => void;
+  onOpenNotesCanvas?: () => void;
   onOpenUri: (uri: string) => void;
   onClearRecentFiles: () => void;
   onReopenClosedTab: () => void;
@@ -128,6 +130,8 @@ export function ShellTopMenubar({
   themePreference,
   onPickFiles,
   onPickDirectory,
+  onNewDraft,
+  onOpenNotesCanvas,
   onOpenUri,
   onClearRecentFiles,
   onReopenClosedTab,
@@ -236,6 +240,40 @@ export function ShellTopMenubar({
                 className="ov-menu-item justify-between"
               >
                 <span>{t('explorer.open_folder')}</span>
+              </button>
+            )}
+
+            {(onNewDraft || onOpenNotesCanvas) && <div className="ov-menu-separator" />}
+
+            {onNewDraft && (
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="file-menu-new-draft-btn"
+                onClick={() => {
+                  setTopMenu(null);
+                  onNewDraft();
+                }}
+                className="ov-menu-item justify-between gap-3"
+              >
+                <span className="min-w-0 truncate">{t('editor.new_draft')}</span>
+                <kbd className="ov-kbd shrink-0">Ctrl+N</kbd>
+              </button>
+            )}
+
+            {onOpenNotesCanvas && (
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="file-menu-open-notes-btn"
+                onClick={() => {
+                  setTopMenu(null);
+                  onOpenNotesCanvas();
+                }}
+                className="ov-menu-item justify-between gap-3"
+              >
+                <span className="min-w-0 truncate">{t('notes.open_canvas')}</span>
+                <kbd className="ov-kbd shrink-0">Ctrl+Shift+N</kbd>
               </button>
             )}
 

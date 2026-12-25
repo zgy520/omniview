@@ -41,6 +41,68 @@ pub fn encode_shfileop_from(paths: &[PathBuf]) -> Option<Vec<u16>> {
     Some(out)
 }
 
+/// Extracts the DOS drive root (e.g. `C:\`) for fixed-volume Recycle Bin checks.
+/// Returns `None` for UNC paths, relative paths, or malformed prefixes.
+pub fn drive_root_for_recycle_check(path: &std::path::Path) -> Option<String> {
+    let raw_text = path.to_string_lossy();
+    let normalized = if let Some(rest) = raw_text.strip_prefix(r"\\?\") {
+        if rest.starts_with(r"UNC\") {
+            return None;
+        }
+        rest
+    } else if raw_text.starts_with(r"\\") {
+        return None;
+    } else {
+        raw_text.as_ref()
+    };
+    let bytes = normalized.as_bytes();
+    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && (bytes[2] == b'\\' || bytes[2] == b'/') {
+        let letter = (bytes[0] as char).to_ascii_uppercase();
+        return Some(format!("{letter}:\\"));
+    }
+    None
+}
+
+#[cfg(windows)]
+fn is_drive_recycle_bin_supported(root: &str) -> bool {
+    #[repr(C)]
+    struct ShQueryRbInfo {
+        cb_size: u32,
+        i64_size: i64,
+        i64_num_items: i64,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetDriveTypeW(lp_root_path_name: *const u16) -> u32;
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHQueryRecycleBinW(psz_root_path: *const u16, p_sh_query_rb_info: *mut ShQueryRbInfo) -> i32;
+    }
+
+    const DRIVE_FIXED: u32 = 3;
+
+    let mut root_w: Vec<u16> = root.encode_utf16().collect();
+    root_w.push(0);
+
+    let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let drive_type = unsafe { GetDriveTypeW(root_w.as_ptr()) };
+        if drive_type != DRIVE_FIXED {
+            return false;
+        }
+        let mut info = ShQueryRbInfo {
+            cb_size: std::mem::size_of::<ShQueryRbInfo>() as u32,
+            i64_size: 0,
+            i64_num_items: 0,
+        };
+        let hr = unsafe { SHQueryRecycleBinW(root_w.as_ptr(), &mut info) };
+        hr == 0
+    }));
+    matches!(ok, Ok(true))
+}
+
 #[cfg(windows)]
 pub fn trash_local_paths(paths: &[PathBuf]) -> Result<TrashOutcome, AppError> {
     if paths.is_empty() {
@@ -49,6 +111,20 @@ pub fn trash_local_paths(paths: &[PathBuf]) -> Result<TrashOutcome, AppError> {
     let Some(mut from_buf) = encode_shfileop_from(paths) else {
         return Ok(TrashOutcome::Unsupported);
     };
+    // Verify every target sits on a fixed volume with an active Recycle Bin so
+    // removable/network/disabled-bin volumes never silently permanently delete.
+    let mut checked_roots: Vec<String> = Vec::new();
+    for path in paths {
+        let Some(root) = drive_root_for_recycle_check(path) else {
+            return Ok(TrashOutcome::Unsupported);
+        };
+        if !checked_roots.iter().any(|r| r == &root) {
+            if !is_drive_recycle_bin_supported(&root) {
+                return Ok(TrashOutcome::Unsupported);
+            }
+            checked_roots.push(root);
+        }
+    }
 
     #[repr(C)]
     struct ShFileOpStructW {
@@ -72,6 +148,8 @@ pub fn trash_local_paths(paths: &[PathBuf]) -> Result<TrashOutcome, AppError> {
     const FOF_NOCONFIRMATION: u16 = 0x0010;
     const FOF_ALLOWUNDO: u16 = 0x0040;
     const FOF_NOERRORUI: u16 = 0x0400;
+    // Overrides FOF_NOCONFIRMATION if Windows would permanently destroy items (e.g. bin full/disabled).
+    const FOF_WANTNUKEWARNING: u16 = 0x4000;
 
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut op = ShFileOpStructW {
@@ -79,7 +157,11 @@ pub fn trash_local_paths(paths: &[PathBuf]) -> Result<TrashOutcome, AppError> {
             w_func: FO_DELETE,
             p_from: from_buf.as_mut_ptr(),
             p_to: std::ptr::null(),
-            f_flags: FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT,
+            f_flags: FOF_ALLOWUNDO
+                | FOF_NOCONFIRMATION
+                | FOF_NOERRORUI
+                | FOF_SILENT
+                | FOF_WANTNUKEWARNING,
             f_any_operations_aborted: 0,
             h_name_mappings: std::ptr::null_mut(),
             lpsz_progress_title: std::ptr::null(),
@@ -138,5 +220,20 @@ mod tests {
     #[test]
     fn empty_slice_is_noop() {
         assert_eq!(trash_local_paths(&[]).unwrap(), TrashOutcome::Trashed);
+    }
+
+    #[test]
+    fn drive_root_for_recycle_check_parses_dos_and_rejects_unc_or_relative() {
+        assert_eq!(
+            drive_root_for_recycle_check(std::path::Path::new(r"\\?\c:\Temp\a.txt")).as_deref(),
+            Some("C:\\")
+        );
+        assert_eq!(
+            drive_root_for_recycle_check(std::path::Path::new(r"D:/Docs/report.md")).as_deref(),
+            Some("D:\\")
+        );
+        assert!(drive_root_for_recycle_check(std::path::Path::new(r"\\server\share\a.txt")).is_none());
+        assert!(drive_root_for_recycle_check(std::path::Path::new(r"\\?\UNC\server\share\a.txt")).is_none());
+        assert!(drive_root_for_recycle_check(std::path::Path::new(r"relative\a.txt")).is_none());
     }
 }

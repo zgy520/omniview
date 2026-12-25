@@ -40,6 +40,9 @@ import { RichTextBlock } from './blocks/RichTextBlock';
 import { VideoBlock } from './blocks/VideoBlock';
 import { CanvasHistoryStack } from './canvasHistory';
 import { SpatialGridIndex } from './spatialIndex';
+import { useModalFocusTrap } from '../../utils/focusTrap';
+import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
+import { IconClose } from '../Icons';
 import { useAudioRecorder } from './useAudioRecorder';
 
 export interface CanvasViewportStageProps {
@@ -201,6 +204,16 @@ export function CanvasViewportStage({
   const [guides, setGuides] = useState<SnapGuide[]>([]);
   const [edgePreview, setEdgePreview] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
   const [lightbox, setLightbox] = useState<{ url: string; caption: string } | null>(null);
+  const lightboxRef = useRef<HTMLDivElement | null>(null);
+  const lightboxCloseBtnRef = useRef<HTMLButtonElement | null>(null);
+  useModalFocusTrap(Boolean(lightbox), lightboxRef, lightboxCloseBtnRef);
+  useEffect(() => {
+    if (!lightbox) return;
+    return registerDismissible(DISMISS_PRIORITY.MODAL, () => {
+      setLightbox(null);
+      return true;
+    });
+  }, [lightbox]);
   const [pendingLargeMedia, setPendingLargeMedia] = useState<NotesProbeFileResult | null>(null);
   const [, setHistoryVersion] = useState(0);
 
@@ -1946,15 +1959,38 @@ export function CanvasViewportStage({
 
       {lightbox && (
         <div
+          ref={lightboxRef}
           role="dialog"
           aria-modal="true"
+          aria-label={lightbox.caption || t('notes.image_open_full')}
+          tabIndex={-1}
           data-testid="canvas-image-lightbox"
           onClick={() => setLightbox(null)}
+          onKeyDown={(ev) => {
+            if (ev.key === 'Escape') {
+              ev.preventDefault();
+              ev.stopPropagation();
+              setLightbox(null);
+            }
+          }}
           className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-black/75 p-6"
         >
+          <button
+            ref={lightboxCloseBtnRef}
+            type="button"
+            data-testid="canvas-lightbox-close-btn"
+            aria-label={t('entitlement.close')}
+            onClick={(ev) => {
+              ev.stopPropagation();
+              setLightbox(null);
+            }}
+            className="fixed end-5 top-5 inline-flex h-8 w-8 items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/80"
+          >
+            <IconClose size={16} />
+          </button>
           <img
             src={lightbox.url}
-            alt={lightbox.caption}
+            alt={lightbox.caption || t('notes.image_open_full')}
             onClick={(ev) => ev.stopPropagation()}
             className="max-h-[80vh] max-w-[90vw] rounded object-contain shadow-xl"
           />

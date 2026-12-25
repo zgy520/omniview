@@ -173,7 +173,7 @@ export async function startApp(files, handoffMode) {
       return null;
     }
     if (command === 'take_launch_file_uris') return launchFiles.splice(0);
-    if (command === 'pick_file_uris' || command === 'pick_file_uri' || command === 'pick_directory_uri') {
+    if (command === 'pick_file_uris' || command === 'pick_file_uri' || command === 'pick_directory_uri' || command === 'editor_pick_save_uri' || command === 'notes_pick_export_ovnote_uri') {
       if (!picker || picker.command !== command) throw Error(`Unexpected picker ${command}`);
       const { answer } = picker;
       picker = undefined;
@@ -194,10 +194,11 @@ export async function startApp(files, handoffMode) {
         release_url: 'https://github.com/zgy520/omniview/releases/tag/v99.0.1', notes_excerpt: 'Local QA sample' };
     }
     if (command === 'doc_open_ephemeral') return bridge.request('contract.paste_text', args);
-    if (!/^(doc_|explorer_|history_|prefs_|notes_|editor_)[a-z_]+$|^(workspace_save|request_cancel|provider_invoke|plugin_status|ad_slot_config|entitlement_status)$/.test(command)) {
+    if (!/^(doc_|explorer_|fs_|history_|prefs_|notes_|editor_)[a-z_]+$|^(workspace_save|request_cancel|provider_invoke|plugin_status|ad_slot_config|entitlement_status)$/.test(command)) {
       throw Error(`Unsupported native action: ${command}`);
     }
-    for (const uri of [args.uri, args.rootUri]) {
+    const checkUris = [args.uri, args.rootUri, args.parentUri, args.targetUri, args.destDirUri, args.outputUri, args.outputDirUri, ...(Array.isArray(args.uris) ? args.uris : [])];
+    for (const uri of checkUris) {
       if (uri && !new URL(uri).href.startsWith(base.href)) {
         // Miller columns can ask for ancestors beyond the test drive. Do not enumerate them.
         if (command === 'explorer_snapshot_open') throw { code: 'PERMISSION_DENIED' };
@@ -284,9 +285,12 @@ export async function startApp(files, handoffMode) {
   }
   async function configurePage(page) {
     const frameId = (await page.send('Page.getFrameTree')).frameTree.frame.id;
-    page.on('Runtime.exceptionThrown', () => issues.push('Uncaught page exception'));
+    page.on('Runtime.exceptionThrown', (ev) => {
+      const desc = ev?.exceptionDetails?.exception?.description || ev?.exceptionDetails?.text || 'Uncaught page exception';
+      issues.push(`Uncaught page exception: ${desc.split('\n')[0]}`);
+    });
     page.on('Runtime.consoleAPICalled', event => {
-      if (event.type === 'error') issues.push('Page console error');
+      if (event.type === 'error') issues.push(`Page console error: ${event.args?.map(a => a.value ?? a.description ?? '').join(' ').slice(0, 180)}`);
     });
     page.on('Fetch.requestPaused', event => {
       void route(page, frameId, event).catch(error => {

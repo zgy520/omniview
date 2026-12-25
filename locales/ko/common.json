@@ -94,7 +94,18 @@
     "action_text_bookmarks": "행 북마크 전환 / 이동",
     "action_text_results_drawer": "검색 결과 패널 전환",
     "action_office_nav": "슬라이드 / 셀 이동",
-    "action_menubar": "메뉴 표시줄로 포커스 이동"
+    "action_menubar": "메뉴 표시줄로 포커스 이동",
+    "group_editor": "경량 편집기",
+    "group_canvas": "노트 캔버스",
+    "action_new_draft": "새 텍스트 초안",
+    "action_open_canvas": "노트 캔버스 열기",
+    "action_toggle_edit": "읽기 전용 / 편집 전환",
+    "action_save": "저장 / 다른 이름으로 저장",
+    "action_toggle_comment": "줄 주석 전환",
+    "action_select_next": "다음 일치 항목 선택",
+    "action_canvas_pan": "캔버스 이동",
+    "action_canvas_undo": "실행 취소 / 다시 실행",
+    "action_canvas_delete": "선택 항목 삭제"
   },
   "home": {
     "title": "열람 준비 완료",
@@ -1847,7 +1858,16 @@
     "fs_err_cycle": "폴더를 자기 자신이나 하위 폴더로 이동할 수 없습니다.",
     "fs_err_permission": "권한이 없습니다: {name}",
     "fs_err_not_found": "항목을 찾을 수 없습니다: {name}",
-    "fs_err_generic": "파일 작업에 실패했습니다."
+    "fs_err_generic": "파일 작업에 실패했습니다.",
+    "create_and_edit": "만들고 편집",
+    "undo_action": "파일 작업 실행 취소",
+    "undo_nothing": "실행 취소할 작업 없음",
+    "undo_done": "실행 취소됨: {name}",
+    "undo_failed": "실행 취소에 실패했습니다",
+    "inline_rename_hint": "Enter 확인, Esc 취소",
+    "fs_cut": "잘라내기",
+    "fs_copy": "복사",
+    "fs_paste": "붙여넣기"
   },
   "editor": {
     "edit": "편집",
@@ -1893,7 +1913,12 @@
     "paste_image_save_first": "이미지를 붙여넣기 전에 문서를 디스크에 저장하세요.",
     "paste_image_failed": "붙여넣은 이미지를 저장하지 못했습니다(10 MiB 이하 PNG/JPEG/GIF/WebP만 지원).",
     "excerpt_to_canvas": "캔버스로 발췌",
-    "excerpt_sent": "전송됨"
+    "excerpt_sent": "전송됨",
+    "word_wrap": "자동 줄 바꿈",
+    "goto_line": "줄 이동",
+    "auto_save": "자동 저장",
+    "auto_save_hint": "편집 1.5초 후 자동 저장 (충돌 시 일시 중지)",
+    "more_actions": "추가 편집 작업"
   },
   "notes": {
     "open_canvas": "자유 캔버스",
@@ -1967,6 +1992,32 @@
     "export_ovnote": ".ovnote 내보내기",
     "export_markdown": "Markdown 내보내기",
     "export_success": "페이지 {pages, number}개, 관리 첨부 {assets, number}개, 연결 참조 {linked, number}개를 내보냈습니다.",
-    "export_failed": "내보내기에 실패했습니다. 대상 경로를 확인하고 다시 시도하세요."
+    "export_failed": "내보내기에 실패했습니다. 대상 경로를 확인하고 다시 시도하세요.",
+    "fmt_heading": "제목",
+    "fmt_bold": "굵게",
+    "fmt_italic": "기울임꼴",
+    "fmt_highlight": "강조",
+    "fmt_todo": "체크리스트",
+    "fmt_code": "인라인 코드",
+    "color_default": "기본 배경",
+    "color_yellow": "노란색 배경",
+    "color_blue": "파란색 배경",
+    "color_green": "초록색 배경",
+    "color_rose": "장미색 배경",
+    "delete_confirm_title": "삭제 확인",
+    "delete_confirm_desc": "\"{name}\"을(를) 삭제하시겠습니까? 바로 되돌릴 수 없습니다.",
+    "open_in_new_tab": "새 탭에서 열기",
+    "link_done": "완료",
+    "file_badge_fallback": "파일",
+    "docref_badge_fallback": "문서",
+    "resize_block": "블록 크기 조정",
+    "more_actions": "추가 캔버스 작업",
+    "connect_port": "{port}에서 연결",
+    "port_top": "위",
+    "port_right": "오른쪽",
+    "port_bottom": "아래",
+    "port_left": "왼쪽",
+    "excerpt_sent": "캔버스로 발췌됨",
+    "excerpt_to_canvas": "캔버스로 발췌"
   }
 }

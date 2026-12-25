@@ -94,7 +94,18 @@
     "action_text_bookmarks": "Basculer / parcourir les signets de ligne",
     "action_text_results_drawer": "Basculer le panneau des résultats",
     "action_office_nav": "Naviguer entre diapositives / cellules",
-    "action_menubar": "Activer la barre de menus"
+    "action_menubar": "Activer la barre de menus",
+    "group_editor": "Éditeur léger",
+    "group_canvas": "Canevas de notes",
+    "action_new_draft": "Nouveau brouillon texte",
+    "action_open_canvas": "Ouvrir le canevas de notes",
+    "action_toggle_edit": "Basculer lecture seule / édition",
+    "action_save": "Enregistrer / Enregistrer sous",
+    "action_toggle_comment": "Basculer le commentaire",
+    "action_select_next": "Sélectionner l'occurrence suivante",
+    "action_canvas_pan": "Déplacer le canevas",
+    "action_canvas_undo": "Annuler / Rétablir",
+    "action_canvas_delete": "Supprimer la sélection"
   },
   "home": {
     "title": "Prêt à afficher",
@@ -1847,7 +1858,16 @@
     "fs_err_cycle": "Impossible de déplacer un dossier dans lui-même ou un sous-dossier.",
     "fs_err_permission": "Autorisation refusée : {name}",
     "fs_err_not_found": "Élément introuvable : {name}",
-    "fs_err_generic": "L’opération sur le fichier a échoué."
+    "fs_err_generic": "L’opération sur le fichier a échoué.",
+    "create_and_edit": "Créer et modifier",
+    "undo_action": "Annuler l'action sur fichier",
+    "undo_nothing": "Rien à annuler",
+    "undo_done": "Annulé : {name}",
+    "undo_failed": "Échec de l'annulation.",
+    "inline_rename_hint": "Entrée pour valider, Échap pour annuler",
+    "fs_cut": "Couper",
+    "fs_copy": "Copier",
+    "fs_paste": "Coller"
   },
   "editor": {
     "edit": "Modifier",
@@ -1893,7 +1913,12 @@
     "paste_image_save_first": "Enregistrez ce document sur le disque avant de coller des images.",
     "paste_image_failed": "Impossible d’enregistrer l’image (PNG/JPEG/GIF/WebP jusqu’à 10 Mio).",
     "excerpt_to_canvas": "Extraire vers canevas",
-    "excerpt_sent": "Envoyé"
+    "excerpt_sent": "Envoyé",
+    "word_wrap": "Retour à la ligne",
+    "goto_line": "Aller à la ligne",
+    "auto_save": "Enregistrement auto",
+    "auto_save_hint": "Enregistre 1,5 s après modification (pause en cas de conflit)",
+    "more_actions": "Plus d'actions d'édition"
   },
   "notes": {
     "open_canvas": "Canevas de notes",
@@ -1967,6 +1992,32 @@
     "export_ovnote": "Exporter .ovnote",
     "export_markdown": "Exporter Markdown",
     "export_success": "{pages, number} page(s), {assets, number} pièce(s) jointe(s) gérée(s) et {linked, number} lien(s) externe(s) exporté(s).",
-    "export_failed": "Échec de l’exportation. Vérifiez le chemin de destination et réessayez."
+    "export_failed": "Échec de l’exportation. Vérifiez le chemin de destination et réessayez.",
+    "fmt_heading": "Titre",
+    "fmt_bold": "Gras",
+    "fmt_italic": "Italique",
+    "fmt_highlight": "Surligner",
+    "fmt_todo": "Liste de tâches",
+    "fmt_code": "Code en ligne",
+    "color_default": "Fond par défaut",
+    "color_yellow": "Fond jaune",
+    "color_blue": "Fond bleu",
+    "color_green": "Fond vert",
+    "color_rose": "Fond rose",
+    "delete_confirm_title": "Confirmer la suppression",
+    "delete_confirm_desc": "Supprimer « {name} » ? Cette action ne peut pas être annulée directement.",
+    "open_in_new_tab": "Ouvrir dans un nouvel onglet",
+    "link_done": "Terminé",
+    "file_badge_fallback": "FICHIER",
+    "docref_badge_fallback": "DOC",
+    "resize_block": "Redimensionner le bloc",
+    "more_actions": "Plus d'actions du canevas",
+    "connect_port": "Relier depuis {port}",
+    "port_top": "haut",
+    "port_right": "droite",
+    "port_bottom": "bas",
+    "port_left": "gauche",
+    "excerpt_sent": "Extrait ajouté au canevas",
+    "excerpt_to_canvas": "Extraire vers le canevas"
   }
 }

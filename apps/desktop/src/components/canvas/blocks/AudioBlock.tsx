@@ -71,7 +71,6 @@ export function AudioBlock({ pageId, payloadJson, onChangePayload }: AudioBlockP
   return (
     <div
       data-testid="canvas-block-audio-inner"
-      onMouseDown={(ev) => ev.stopPropagation()}
       className="flex min-h-0 min-w-0 flex-1 flex-col gap-1.5 overflow-hidden p-2.5 text-xs"
     >
       <div className="flex min-w-0 items-center justify-between gap-2">
@@ -81,6 +80,7 @@ export function AudioBlock({ pageId, payloadJson, onChangePayload }: AudioBlockP
         <select
           aria-label={t('notes.media_speed')}
           value={speed}
+          onMouseDown={(ev) => ev.stopPropagation()}
           onChange={(ev) => {
             const val = Number(ev.target.value);
             setSpeed(val);
@@ -102,6 +102,7 @@ export function AudioBlock({ pageId, payloadJson, onChangePayload }: AudioBlockP
         controls
         preload="metadata"
         src={src}
+        onMouseDown={(ev) => ev.stopPropagation()}
         className="h-8 w-full shrink-0"
       />
 
@@ -111,6 +112,7 @@ export function AudioBlock({ pageId, payloadJson, onChangePayload }: AudioBlockP
           data-testid="canvas-audio-timestamp-input"
           value={noteDraft}
           placeholder={t('notes.media_timestamp_placeholder')}
+          onMouseDown={(ev) => ev.stopPropagation()}
           onChange={(ev) => setNoteDraft(ev.target.value)}
           onKeyDown={(ev) => {
             if (ev.nativeEvent.isComposing) return;
@@ -121,6 +123,7 @@ export function AudioBlock({ pageId, payloadJson, onChangePayload }: AudioBlockP
         <button
           type="button"
           data-testid="canvas-audio-add-timestamp-btn"
+          onMouseDown={(ev) => ev.stopPropagation()}
           onClick={handleAddTimestamp}
           className="ov-btn-ghost h-6 shrink-0 px-2 text-[10px]"
         >
@@ -135,6 +138,7 @@ export function AudioBlock({ pageId, payloadJson, onChangePayload }: AudioBlockP
               <button
                 type="button"
                 data-testid="canvas-media-timestamp-seek"
+                onMouseDown={(ev) => ev.stopPropagation()}
                 onClick={() => handleSeek(item.timeMs)}
                 className="ov-num shrink-0 rounded bg-[var(--ov-chrome)] px-1 py-0.5 font-mono text-[10px] text-[var(--ov-log-info)] hover:underline"
               >
@@ -146,6 +150,7 @@ export function AudioBlock({ pageId, payloadJson, onChangePayload }: AudioBlockP
               <button
                 type="button"
                 aria-label={t('notes.delete')}
+                onMouseDown={(ev) => ev.stopPropagation()}
                 onClick={() => handleDeleteNote(item.id)}
                 className="ov-btn-ghost h-4 shrink-0 px-1 text-[10px] text-[var(--ov-muted)]"
               >
