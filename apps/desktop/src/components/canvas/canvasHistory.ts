@@ -60,6 +60,17 @@ export class CanvasHistoryStack {
     return this.past.length;
   }
 
+  mapBlocks(fn: (block: CanvasBlockDto) => CanvasBlockDto): void {
+    this.past = this.past.map((snap) => ({
+      blocks: snap.blocks.map(fn),
+      edges: snap.edges,
+    }));
+    this.future = this.future.map((snap) => ({
+      blocks: snap.blocks.map(fn),
+      edges: snap.edges,
+    }));
+  }
+
   clear(): void {
     this.past = [];
     this.future = [];

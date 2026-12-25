@@ -1,0 +1,204 @@
+import type { EditorEncoding, EditorLineEnding } from '../generated/core';
+import { editorClient } from './editorClient';
+import { subscribeResourceMutated } from './resourceMutationBus';
+import {
+  notifyDirtyGuardChanged,
+  registerDirtyGuard,
+} from '../utils/dirtyGuardRegistry';
+import {
+  relocateUriOnMutation,
+  uriMatchesMutation,
+} from '../components/explorer/directoryUri';
+
+/**
+ * In-memory cache of active lightweight editor sessions keyed by `draftId`.
+ * Keeps unsaved buffers, dirty state, CodeMirror `EditorState` (undo/redo &
+ * selection), and Compartment instances alive across single-pane tab switches
+ * without pulling `@codemirror/*` into eager shell bundles.
+ */
+export interface CachedEditorSession {
+  viewId: string;
+  docId: number;
+  draftId: string;
+  uri: string | null;
+  title: string;
+  content: string;
+  encoding: EditorEncoding;
+  lineEnding: EditorLineEnding;
+  dirty: boolean;
+  missing: boolean;
+  savedAny: boolean;
+  wordWrap: boolean;
+  fontSize: number;
+  mdPreviewOpen: boolean;
+  autoSave: boolean;
+  /** Opaque CodeMirror `EditorState` saved on unmount to preserve Undo/Redo & selection. */
+  opaqueEditorState?: unknown;
+  /** Exact CodeMirror `Compartment` instances bound inside `opaqueEditorState`. */
+  opaqueCompartments?: unknown;
+  /** Bound while `LightweightTextEditor` is mounted; undefined while backgrounded. */
+  mountedSave?: (forceOverwrite?: boolean) => Promise<boolean>;
+  mountedDiscard?: () => Promise<void>;
+  onSavedUri?: (uri: string, title: string, sizeBytes: number) => void;
+}
+
+const sessions = new Map<string, CachedEditorSession>();
+const guardCleanups = new Map<string, () => void>();
+let mutationUnsub: (() => void) | null = null;
+
+function decodeBasename(uri: string): string | null {
+  const seg = uri.split(/[?#]/)[0]?.split('/').pop();
+  if (!seg) return null;
+  try {
+    return decodeURIComponent(seg);
+  } catch {
+    return seg;
+  }
+}
+
+function ensureMutationSubscription(): void {
+  if (mutationUnsub) return;
+  mutationUnsub = subscribeResourceMutated((evt) => {
+    for (const entry of sessions.values()) {
+      const curUri = entry.uri;
+      if (!curUri) continue;
+      if (evt.kind === 'deleted' && uriMatchesMutation(curUri, evt.uri, evt.is_dir)) {
+        entry.missing = true;
+        continue;
+      }
+      if ((evt.kind === 'renamed' || evt.kind === 'moved') && evt.target_uri) {
+        const nextUri = relocateUriOnMutation(curUri, evt.uri, evt.target_uri, evt.is_dir);
+        if (nextUri && nextUri !== curUri) {
+          entry.uri = nextUri;
+          const seg = decodeBasename(nextUri);
+          if (seg) entry.title = seg;
+          entry.missing = false;
+        }
+      }
+    }
+  });
+}
+
+function bindDirtyGuard(entry: CachedEditorSession): void {
+  guardCleanups.get(entry.draftId)?.();
+  const unreg = registerDirtyGuard({
+    viewId: entry.viewId,
+    isDirty: () => entry.dirty,
+    getTitle: () => entry.title,
+    save: async () => {
+      if (entry.mountedSave) {
+        return entry.mountedSave(false);
+      }
+      if (!entry.uri || entry.missing) {
+        const targetUri = await editorClient.pickSaveUri(entry.title);
+        if (!targetUri) return false;
+        const res = await editorClient.saveAs({
+          draftId: entry.draftId,
+          targetUri,
+          content: entry.content,
+          encoding: entry.encoding,
+          lineEnding: entry.lineEnding,
+          forceOverwrite: false,
+        });
+        if (res.status !== 'saved') return false;
+        entry.uri = res.uri;
+        entry.title = res.title;
+        entry.missing = false;
+        entry.dirty = false;
+        entry.savedAny = true;
+        entry.onSavedUri?.(res.uri, res.title, res.size_bytes);
+        notifyDirtyGuardChanged();
+        return true;
+      }
+      const res = await editorClient.save({
+        draftId: entry.draftId,
+        content: entry.content,
+        encoding: entry.encoding,
+        lineEnding: entry.lineEnding,
+        forceOverwrite: false,
+      });
+      if (res.status !== 'saved') return false;
+      entry.uri = res.uri;
+      entry.title = res.title;
+      entry.missing = false;
+      entry.dirty = false;
+      entry.savedAny = true;
+      entry.onSavedUri?.(res.uri, res.title, res.size_bytes);
+      notifyDirtyGuardChanged();
+      return true;
+    },
+    discard: async () => {
+      if (entry.mountedDiscard) {
+        await entry.mountedDiscard();
+        return;
+      }
+      entry.dirty = false;
+      notifyDirtyGuardChanged();
+      await editorClient.discardRecovery(entry.draftId).catch(() => {});
+      await editorClient.closeDraft(entry.draftId).catch(() => {});
+    },
+  });
+  guardCleanups.set(entry.draftId, unreg);
+}
+
+export function initEditorSessionCache(initial: CachedEditorSession): CachedEditorSession {
+  ensureMutationSubscription();
+  const existing = sessions.get(initial.draftId);
+  if (existing) {
+    const viewChanged = existing.viewId !== initial.viewId;
+    existing.docId = initial.docId;
+    existing.viewId = initial.viewId;
+    if (initial.onSavedUri) existing.onSavedUri = initial.onSavedUri;
+    if (viewChanged) bindDirtyGuard(existing);
+    return existing;
+  }
+  const entry: CachedEditorSession = { ...initial };
+  sessions.set(entry.draftId, entry);
+  bindDirtyGuard(entry);
+  return entry;
+}
+
+export function getEditorSessionCache(draftId: string): CachedEditorSession | undefined {
+  return sessions.get(draftId);
+}
+
+export function updateEditorSessionCache(
+  draftId: string,
+  patch: Partial<Omit<CachedEditorSession, 'draftId'>>,
+): void {
+  const entry = sessions.get(draftId);
+  if (!entry) return;
+  const viewChanged = patch.viewId !== undefined && patch.viewId !== entry.viewId;
+  Object.assign(entry, patch);
+  if (viewChanged) bindDirtyGuard(entry);
+}
+
+export function rebindEditorSessionDoc(
+  draftId: string,
+  nextDocId: number,
+  nextViewId: string,
+): void {
+  const entry = sessions.get(draftId);
+  if (!entry) return;
+  const viewChanged = entry.viewId !== nextViewId;
+  entry.docId = nextDocId;
+  entry.viewId = nextViewId;
+  if (viewChanged) {
+    bindDirtyGuard(entry);
+    notifyDirtyGuardChanged();
+  }
+}
+
+export function removeEditorSessionCache(draftId: string): void {
+  guardCleanups.get(draftId)?.();
+  guardCleanups.delete(draftId);
+  sessions.delete(draftId);
+  notifyDirtyGuardChanged();
+}
+
+export function clearAllEditorSessionCaches(): void {
+  for (const cleanup of guardCleanups.values()) cleanup();
+  guardCleanups.clear();
+  sessions.clear();
+  notifyDirtyGuardChanged();
+}

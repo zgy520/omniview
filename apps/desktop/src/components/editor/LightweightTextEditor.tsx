@@ -60,12 +60,18 @@ import type {
   EditorLineEnding,
 } from '../../generated/core';
 import { editorClient } from '../../services/editorClient';
+import {
+  getEditorSessionCache,
+  initEditorSessionCache,
+  updateEditorSessionCache,
+} from '../../services/editorSessionCache';
 import { appendDocRefToCanvas } from '../../services/notesBridge';
 import { subscribeResourceMutated } from '../../services/resourceMutationBus';
+import { notifyDirtyGuardChanged } from '../../utils/dirtyGuardRegistry';
 import {
-  notifyDirtyGuardChanged,
-  registerDirtyGuard,
-} from '../../utils/dirtyGuardRegistry';
+  consumePendingViewerJump,
+  subscribeViewerJump,
+} from '../../utils/viewerJumpBus';
 import {
   relocateUriOnMutation,
   uriMatchesMutation,
@@ -169,48 +175,66 @@ export function LightweightTextEditor({
 }: LightweightEditorProps) {
   const { t } = useTranslation('common');
   const zenMode = useAppStore((s) => s.zenMode);
+  const cachedSession = useMemo(() => getEditorSessionCache(draftId), [draftId]);
+  const cachedCompartments = cachedSession?.opaqueCompartments as
+    | {
+        language: Compartment;
+        ariaLabel: Compartment;
+        wrap: Compartment;
+        fontSize: Compartment;
+      }
+    | undefined;
   const hostRef = useRef<HTMLDivElement | null>(null);
   const cmRef = useRef<EditorView | null>(null);
   const moreMenuWrapRef = useRef<HTMLDivElement | null>(null);
   const languageCompartmentRef = useRef<Compartment | null>(null);
   if (!languageCompartmentRef.current) {
-    languageCompartmentRef.current = new Compartment();
+    languageCompartmentRef.current = cachedCompartments?.language ?? new Compartment();
   }
   const ariaLabelCompartmentRef = useRef<Compartment | null>(null);
   if (!ariaLabelCompartmentRef.current) {
-    ariaLabelCompartmentRef.current = new Compartment();
+    ariaLabelCompartmentRef.current = cachedCompartments?.ariaLabel ?? new Compartment();
   }
   const wrapCompartmentRef = useRef<Compartment | null>(null);
   if (!wrapCompartmentRef.current) {
-    wrapCompartmentRef.current = new Compartment();
+    wrapCompartmentRef.current = cachedCompartments?.wrap ?? new Compartment();
   }
   const fontSizeCompartmentRef = useRef<Compartment | null>(null);
   if (!fontSizeCompartmentRef.current) {
-    fontSizeCompartmentRef.current = new Compartment();
+    fontSizeCompartmentRef.current = cachedCompartments?.fontSize ?? new Compartment();
   }
 
-  const [uri, setUri] = useState<string | null>(initialUri);
-  const [title, setTitle] = useState(initialTitle);
-  const [encoding, setEncoding] = useState<EditorEncoding>(initialEncoding);
-  const [lineEnding, setLineEnding] = useState<EditorLineEnding>(initialLineEnding);
-  const [dirty, setDirty] = useState(initialDirty);
+  const [uri, setUri] = useState<string | null>(cachedSession ? cachedSession.uri : initialUri);
+  const [title, setTitle] = useState(cachedSession ? cachedSession.title : initialTitle);
+  const [encoding, setEncoding] = useState<EditorEncoding>(
+    cachedSession ? cachedSession.encoding : initialEncoding,
+  );
+  const [lineEnding, setLineEnding] = useState<EditorLineEnding>(
+    cachedSession ? cachedSession.lineEnding : initialLineEnding,
+  );
+  const [dirty, setDirty] = useState(cachedSession ? cachedSession.dirty : initialDirty);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
-  const [missing, setMissing] = useState(false);
-  const missingRef = useRef(false);
+  const [missing, setMissing] = useState(cachedSession ? cachedSession.missing : false);
+  const missingRef = useRef(missing);
   missingRef.current = missing;
-  const [cursor, setCursor] = useState({ line: initialLine ?? 1, col: 1, lines: 1, bytes: initialContent.length });
+  const [cursor, setCursor] = useState({
+    line: initialLine ?? 1,
+    col: 1,
+    lines: 1,
+    bytes: (cachedSession ? cachedSession.content : initialContent).length,
+  });
   const [docTick, setDocTick] = useState(0);
   const [diagnostics, setDiagnostics] = useState<EditorDiagnostic[]>([]);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
-  const [mdPreviewOpen, setMdPreviewOpen] = useState(false);
+  const [mdPreviewOpen, setMdPreviewOpen] = useState(cachedSession?.mdPreviewOpen ?? false);
   const [mdHtml, setMdHtml] = useState('');
   const [mdLoading, setMdLoading] = useState(false);
   const [excerptNotice, setExcerptNotice] = useState(false);
-  const [wordWrap, setWordWrap] = useState(false);
-  const [fontSize, setFontSize] = useState(DEFAULT_FONT_SIZE);
+  const [wordWrap, setWordWrap] = useState(cachedSession?.wordWrap ?? false);
+  const [fontSize, setFontSize] = useState(cachedSession?.fontSize ?? DEFAULT_FONT_SIZE);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
-  const [autoSave, setAutoSave] = useState(false);
+  const [autoSave, setAutoSave] = useState(cachedSession?.autoSave ?? false);
   const [historyDepth, setHistoryDepth] = useState({ undo: 0, redo: 0 });
   const [conflict, setConflict] = useState<{
     targetUri: string | null;
@@ -233,7 +257,13 @@ export function LightweightTextEditor({
   lineEndingRef.current = lineEnding;
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
-  const savedAnyRef = useRef(false);
+  const savedAnyRef = useRef(cachedSession?.savedAny ?? false);
+  const wordWrapRef = useRef(wordWrap);
+  wordWrapRef.current = wordWrap;
+  const fontSizeRef = useRef(fontSize);
+  fontSizeRef.current = fontSize;
+  const mdPreviewOpenRef = useRef(mdPreviewOpen);
+  mdPreviewOpenRef.current = mdPreviewOpen;
   const recoveryTimerRef = useRef<number | null>(null);
   const byteCountTimerRef = useRef<number | null>(null);
   const autoSaveTimerRef = useRef<number | null>(null);
@@ -246,7 +276,9 @@ export function LightweightTextEditor({
   const mdTimerRef = useRef<number | null>(null);
   const mdReqRef = useRef(0);
   const encoder = useMemo(() => new TextEncoder(), []);
-  const byteLengthRef = useRef(encoder.encode(initialContent).byteLength);
+  const byteLengthRef = useRef(
+    encoder.encode(cachedSession ? cachedSession.content : initialContent).byteLength,
+  );
 
   const scheduleByteCount = useCallback(() => {
     if (byteCountTimerRef.current !== null) {
@@ -322,6 +354,14 @@ export function LightweightTextEditor({
         setDirty(false);
         dirtyRef.current = false;
         savedAnyRef.current = true;
+        updateEditorSessionCache(draftId, {
+          uri: res.uri,
+          title: res.title,
+          content: currentContent(),
+          missing: false,
+          dirty: false,
+          savedAny: true,
+        });
         notifyDirtyGuardChanged();
         onSavedUri?.(res.uri, res.title, res.size_bytes);
         return true;
@@ -365,6 +405,14 @@ export function LightweightTextEditor({
         setDirty(false);
         dirtyRef.current = false;
         savedAnyRef.current = true;
+        updateEditorSessionCache(draftId, {
+          uri: res.uri,
+          title: res.title,
+          content: currentContent(),
+          missing: false,
+          dirty: false,
+          savedAny: true,
+        });
         notifyDirtyGuardChanged();
         onSavedUri?.(res.uri, res.title, res.size_bytes);
         return true;
@@ -382,78 +430,105 @@ export function LightweightTextEditor({
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
-    const state = EditorState.create({
-      doc: initialContent,
-      extensions: [
-        lineNumbers(),
-        highlightActiveLineGutter(),
-        highlightActiveLine(),
-        history(),
-        bracketMatching(),
-        foldGutter(),
-        drawSelection(),
-        highlightSelectionMatches(),
-        EditorState.allowMultipleSelections.of(true),
-        syntaxHighlighting(omniHighlightStyle),
-        ariaLabelCompartmentRef.current!.of(EditorView.contentAttributes.of({ 'aria-label': title })),
-        wrapCompartmentRef.current!.of([]),
-        fontSizeCompartmentRef.current!.of(
-          EditorView.theme({ '&': { fontSize: `${DEFAULT_FONT_SIZE}px` } }),
-        ),
-        languageCompartmentRef.current!.of([]),
-        keymap.of([
-          indentWithTab,
-          { key: 'Mod-/', run: toggleComment },
-          { key: 'Mod-d', run: selectNextOccurrence },
-          { key: 'Mod-g', run: gotoLine },
-          ...defaultKeymap,
-          ...historyKeymap,
-          ...searchKeymap,
-          ...foldKeymap,
-        ]),
-        editorTheme,
-        EditorView.updateListener.of((update) => {
-          if (update.docChanged) {
-            if (!dirtyRef.current) {
-              dirtyRef.current = true;
-              setDirty(true);
-              notifyDirtyGuardChanged();
+    const restored = getEditorSessionCache(draftId);
+    const cachedState = restored?.opaqueEditorState as EditorState | undefined;
+    const state =
+      cachedState ??
+      EditorState.create({
+        doc: restored ? restored.content : initialContent,
+        extensions: [
+          lineNumbers(),
+          highlightActiveLineGutter(),
+          highlightActiveLine(),
+          history(),
+          bracketMatching(),
+          foldGutter(),
+          drawSelection(),
+          highlightSelectionMatches(),
+          EditorState.allowMultipleSelections.of(true),
+          syntaxHighlighting(omniHighlightStyle),
+          ariaLabelCompartmentRef.current!.of(
+            EditorView.contentAttributes.of({ 'aria-label': title }),
+          ),
+          wrapCompartmentRef.current!.of([]),
+          fontSizeCompartmentRef.current!.of(
+            EditorView.theme({ '&': { fontSize: `${DEFAULT_FONT_SIZE}px` } }),
+          ),
+          languageCompartmentRef.current!.of([]),
+          keymap.of([
+            indentWithTab,
+            { key: 'Mod-/', run: toggleComment },
+            { key: 'Mod-d', run: selectNextOccurrence },
+            { key: 'Mod-g', run: gotoLine },
+            ...defaultKeymap,
+            ...historyKeymap,
+            ...searchKeymap,
+            ...foldKeymap,
+          ]),
+          editorTheme,
+        ],
+      });
+    const view = new EditorView({
+      state,
+      parent: host,
+      dispatchTransactions(trs, v) {
+        v.update(trs);
+        let docChanged = false;
+        let selectionSet = false;
+        for (const tr of trs) {
+          if (tr.docChanged) docChanged = true;
+          if (tr.selection) selectionSet = true;
+        }
+        if (docChanged) {
+          if (!dirtyRef.current) {
+            dirtyRef.current = true;
+            setDirty(true);
+            updateEditorSessionCache(draftId, { dirty: true });
+            notifyDirtyGuardChanged();
+          }
+          setDocTick((n) => n + 1);
+          scheduleRecovery();
+          scheduleByteCount();
+          if (
+            autoSaveRef.current &&
+            uriRef.current &&
+            !conflictRef.current &&
+            !missingRef.current
+          ) {
+            if (autoSaveTimerRef.current !== null) {
+              window.clearTimeout(autoSaveTimerRef.current);
             }
-            setDocTick((n) => n + 1);
-            scheduleRecovery();
-            scheduleByteCount();
-            if (autoSaveRef.current && uriRef.current && !conflictRef.current) {
-              if (autoSaveTimerRef.current !== null) {
-                window.clearTimeout(autoSaveTimerRef.current);
+            autoSaveTimerRef.current = window.setTimeout(() => {
+              autoSaveTimerRef.current = null;
+              if (
+                dirtyRef.current &&
+                uriRef.current &&
+                !conflictRef.current &&
+                !missingRef.current
+              ) {
+                void handleSaveRef.current(false);
               }
-              autoSaveTimerRef.current = window.setTimeout(() => {
-                autoSaveTimerRef.current = null;
-                if (dirtyRef.current && uriRef.current && !conflictRef.current) {
-                  void handleSaveRef.current(false);
-                }
-              }, AUTO_SAVE_DEBOUNCE_MS);
-            }
+            }, AUTO_SAVE_DEBOUNCE_MS);
           }
-          if (update.docChanged || update.selectionSet) {
-            const head = update.state.selection.main.head;
-            const lineInfo = update.state.doc.lineAt(head);
-            setCursor({
-              line: lineInfo.number,
-              col: head - lineInfo.from + 1,
-              lines: update.state.doc.lines,
-              bytes: byteLengthRef.current,
-            });
-            setHistoryDepth({
-              undo: undoDepth(update.state),
-              redo: redoDepth(update.state),
-            });
-          }
-        }),
-      ],
+        }
+        if (docChanged || selectionSet) {
+          const head = v.state.selection.main.head;
+          const lineInfo = v.state.doc.lineAt(head);
+          setCursor({
+            line: lineInfo.number,
+            col: head - lineInfo.from + 1,
+            lines: v.state.doc.lines,
+            bytes: byteLengthRef.current,
+          });
+          setHistoryDepth({
+            undo: undoDepth(v.state),
+            redo: redoDepth(v.state),
+          });
+        }
+      },
     });
-    const view = new EditorView({ state, parent: host });
     cmRef.current = view;
-    if (initialLine && initialLine > 1) {
+    if (!cachedState && initialLine && initialLine > 1) {
       const clamped = Math.min(initialLine, state.doc.lines);
       const lineObj = state.doc.line(clamped);
       view.dispatch({
@@ -461,11 +536,17 @@ export function LightweightTextEditor({
         effects: EditorView.scrollIntoView(lineObj.from, { y: 'center' }),
       });
     }
+    const curHead = view.state.selection.main.head;
+    const curLineInfo = view.state.doc.lineAt(curHead);
     setCursor({
-      line: initialLine ? Math.min(initialLine, state.doc.lines) : 1,
-      col: 1,
-      lines: state.doc.lines,
+      line: curLineInfo.number,
+      col: curHead - curLineInfo.from + 1,
+      lines: view.state.doc.lines,
       bytes: byteLengthRef.current,
+    });
+    setHistoryDepth({
+      undo: undoDepth(view.state),
+      redo: redoDepth(view.state),
     });
     view.focus();
     return () => {
@@ -478,6 +559,27 @@ export function LightweightTextEditor({
         window.clearTimeout(autoSaveTimerRef.current);
         autoSaveTimerRef.current = null;
       }
+      updateEditorSessionCache(draftId, {
+        uri: uriRef.current,
+        title: titleRef.current,
+        content: view.state.doc.toString(),
+        encoding: encodingRef.current,
+        lineEnding: lineEndingRef.current,
+        dirty: dirtyRef.current,
+        missing: missingRef.current,
+        savedAny: savedAnyRef.current,
+        wordWrap: wordWrapRef.current,
+        fontSize: fontSizeRef.current,
+        mdPreviewOpen: mdPreviewOpenRef.current,
+        autoSave: autoSaveRef.current,
+        opaqueEditorState: view.state,
+        opaqueCompartments: {
+          language: languageCompartmentRef.current!,
+          ariaLabel: ariaLabelCompartmentRef.current!,
+          wrap: wrapCompartmentRef.current!,
+          fontSize: fontSizeCompartmentRef.current!,
+        },
+      });
       view.destroy();
       cmRef.current = null;
     };
@@ -499,23 +601,71 @@ export function LightweightTextEditor({
     view.focus();
   }, [jumpLineRequest]);
 
+  // Register persistent session cache entry (dirty guard survives tab switch/unmount).
   const handleSaveRef = useRef(handleSave);
   handleSaveRef.current = handleSave;
   useEffect(() => {
-    return registerDirtyGuard({
+    initEditorSessionCache({
       viewId,
-      isDirty: () => dirtyRef.current,
-      getTitle: () => titleRef.current,
-      save: () => handleSaveRef.current(false),
-      discard: async () => {
-        clearRecoveryTimer();
-        dirtyRef.current = false;
-        setDirty(false);
-        await editorClient.discardRecovery(draftId).catch(() => {});
-        await editorClient.closeDraft(draftId).catch(() => {});
-      },
+      docId: docId ?? -1,
+      draftId,
+      uri: uriRef.current,
+      title: titleRef.current,
+      content: currentContent(),
+      encoding: encodingRef.current,
+      lineEnding: lineEndingRef.current,
+      dirty: dirtyRef.current,
+      missing: missingRef.current,
+      savedAny: savedAnyRef.current,
+      wordWrap: wordWrapRef.current,
+      fontSize: fontSizeRef.current,
+      mdPreviewOpen: mdPreviewOpenRef.current,
+      autoSave: autoSaveRef.current,
+      onSavedUri,
     });
-  }, [clearRecoveryTimer, draftId, viewId]);
+    const mountedSave = (forceOverwrite = false) => handleSaveRef.current(forceOverwrite);
+    const mountedDiscard = async () => {
+      clearRecoveryTimer();
+      dirtyRef.current = false;
+      setDirty(false);
+      updateEditorSessionCache(draftId, { dirty: false });
+      notifyDirtyGuardChanged();
+      await editorClient.discardRecovery(draftId).catch(() => {});
+      await editorClient.closeDraft(draftId).catch(() => {});
+    };
+    updateEditorSessionCache(draftId, {
+      viewId,
+      docId: docId ?? -1,
+      mountedSave,
+      mountedDiscard,
+      onSavedUri,
+    });
+    return () => {
+      updateEditorSessionCache(draftId, {
+        mountedSave: undefined,
+        mountedDiscard: undefined,
+      });
+    };
+  }, [clearRecoveryTimer, currentContent, docId, draftId, onSavedUri, viewId]);
+
+  // Honor viewerJumpBus anchors (e.g. Canvas `doc_ref` Jump to Source) even in Edit mode.
+  useEffect(() => {
+    if (!uri) return;
+    const applyJump = (target: ReturnType<typeof consumePendingViewerJump>) => {
+      if (!target || target.kind !== 'text_line') return;
+      const view = cmRef.current;
+      if (!view) return;
+      const clampedLine = Math.max(1, Math.min(target.line, view.state.doc.lines));
+      const lineObj = view.state.doc.line(clampedLine);
+      view.dispatch({
+        selection: { anchor: lineObj.from },
+        effects: EditorView.scrollIntoView(lineObj.from, { y: 'center' }),
+      });
+      view.focus();
+    };
+    applyJump(consumePendingViewerJump(uri));
+    return subscribeViewerJump(uri, applyJump);
+  }, [uri]);
 
   useEffect(() => {
     return subscribeResourceMutated((evt) => {
@@ -785,8 +935,10 @@ export function LightweightTextEditor({
         lineHint: lineObj.number,
         anchorJson: JSON.stringify({
           kind: 'text_byte_range',
-          start_byte: sel.from,
-          end_byte: sel.to > sel.from ? sel.to : lineObj.to,
+          start_byte: encoder.encode(view.state.sliceDoc(0, sel.from)).byteLength,
+          end_byte: encoder.encode(
+            view.state.sliceDoc(0, sel.to > sel.from ? sel.to : lineObj.to),
+          ).byteLength,
           line_hint: lineObj.number,
         }),
         defaults: {
@@ -1258,12 +1410,14 @@ export function LightweightTextEditor({
             data-testid="editor-encoding-select"
             value={encoding}
             onChange={(e) => {
-              setEncoding(e.target.value as EditorEncoding);
+              const nextEnc = e.target.value as EditorEncoding;
+              setEncoding(nextEnc);
               if (!dirtyRef.current) {
                 dirtyRef.current = true;
                 setDirty(true);
                 notifyDirtyGuardChanged();
               }
+              updateEditorSessionCache(draftId, { encoding: nextEnc, dirty: true });
               scheduleRecovery();
             }}
             className="h-5 rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] px-1 text-[10px] text-[var(--ov-fg)]"
@@ -1279,12 +1433,14 @@ export function LightweightTextEditor({
             data-testid="editor-eol-select"
             value={lineEnding}
             onChange={(e) => {
-              setLineEnding(e.target.value as EditorLineEnding);
+              const nextEol = e.target.value as EditorLineEnding;
+              setLineEnding(nextEol);
               if (!dirtyRef.current) {
                 dirtyRef.current = true;
                 setDirty(true);
                 notifyDirtyGuardChanged();
               }
+              updateEditorSessionCache(draftId, { lineEnding: nextEol, dirty: true });
               scheduleRecovery();
             }}
             className="h-5 rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] px-1 text-[10px] text-[var(--ov-fg)]"

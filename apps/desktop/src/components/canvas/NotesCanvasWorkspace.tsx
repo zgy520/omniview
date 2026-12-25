@@ -11,6 +11,7 @@ import { notesClient } from '../../services/notesClient';
 import { systemClient } from '../../services/systemClient';
 import { useAppStore } from '../../store/appStore';
 import {
+  getActiveNotesPageId,
   setActiveNotesPageId,
   subscribeNotesPageChanged,
 } from '../../services/notesBridge';
@@ -19,6 +20,7 @@ import { NotesSidebarTree } from './NotesSidebarTree';
 
 export interface NotesCanvasWorkspaceProps {
   viewId: string;
+  docId?: number;
   initialPageId?: string | null;
   onOpenUri?: (uri: string) => void;
   onOpenWithDefaultApp?: (uri: string) => void;
@@ -31,6 +33,7 @@ export interface NotesCanvasWorkspaceProps {
 
 export function NotesCanvasWorkspace({
   viewId,
+  docId,
   initialPageId,
   onOpenUri,
   onOpenWithDefaultApp,
@@ -98,14 +101,16 @@ export function NotesCanvasWorkspace({
 
   useEffect(() => {
     const activeId = activeSnapshot?.page.id ?? null;
-    setActiveNotesPageId(activeId);
-    return () => {
-      setActiveNotesPageId(null);
-    };
+    if (activeId) {
+      // Persist the last-visited canvas page across single-pane tab switches so
+      // cross-viewer excerpts land on the user's chosen page rather than page 1.
+      setActiveNotesPageId(activeId);
+    }
   }, [activeSnapshot?.page.id]);
 
   useEffect(() => {
-    return subscribeNotesPageChanged((changedPageId) => {
+    return subscribeNotesPageChanged((changedPageId, sourceViewId) => {
+      if (sourceViewId && sourceViewId === viewId) return;
       if (loadedPageIdRef.current !== changedPageId) return;
       void (async () => {
         try {
@@ -121,7 +126,7 @@ export function NotesCanvasWorkspace({
         }
       })();
     });
-  }, []);
+  }, [viewId]);
 
   const refreshTree = useCallback(async () => {
     const nextTree = await notesClient.listTree();
@@ -284,6 +289,9 @@ export function NotesCanvasWorkspace({
     async (page: NotePageSummary) => {
       await flushCanvasRef.current?.();
       await notesClient.deletePage(page.id);
+      if (getActiveNotesPageId() === page.id) {
+        setActiveNotesPageId(null);
+      }
       await ensureAndLoad(activeSnapshot?.page.id === page.id ? null : activeSnapshot?.page.id);
     },
     [activeSnapshot?.page.id, ensureAndLoad],
@@ -354,6 +362,7 @@ export function NotesCanvasWorkspace({
         ) : activeSnapshot ? (
           <CanvasViewportStage
             viewId={viewId}
+            docId={docId}
             pageSnapshot={activeSnapshot}
             pageTitle={activeSnapshot.page.title}
             flushRef={flushCanvasRef}

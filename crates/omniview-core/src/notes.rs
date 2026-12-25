@@ -433,6 +433,16 @@ pub trait NotesStoragePort: Send + Sync {
         hlc_ts: &str,
         now_ms: i64,
     ) -> Result<u64, AppError>;
+    fn mark_uri_missing(
+        &self,
+        uri: &str,
+        is_dir: bool,
+        hlc_ts: &str,
+        now_ms: i64,
+    ) -> Result<u64, AppError> {
+        let _ = (uri, is_dir, hlc_ts, now_ms);
+        Ok(0)
+    }
 }
 
 /// External Content-Addressed Storage (CAS) & local media streaming port injected from the kernel.

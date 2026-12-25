@@ -19,7 +19,8 @@ export interface NotesDefaultTitles {
 
 let activeNotesPageId: string | null = null;
 let activeExplorerDirUri: string | null = null;
-const pageChangeListeners = new Set<(pageId: string) => void>();
+type NotesPageChangeListener = (pageId: string, sourceViewId?: string) => void;
+const pageChangeListeners = new Set<NotesPageChangeListener>();
 const toastListeners = new Set<(payload: NotesToastPayload) => void>();
 
 function readSharedKey(key: string): string | null {
@@ -79,15 +80,15 @@ function emitNotesToast(payload: NotesToastPayload): void {
   }
 }
 
-export function publishNotesPageChanged(pageId: string): void {
+export function publishNotesPageChanged(pageId: string, sourceViewId?: string): void {
   for (const listener of pageChangeListeners) {
-    listener(pageId);
+    listener(pageId, sourceViewId);
   }
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
       window.localStorage.setItem(
         NOTES_CHANGED_STORAGE_KEY,
-        JSON.stringify({ pageId, ts: Date.now() }),
+        JSON.stringify({ pageId, sourceViewId: sourceViewId ?? null, ts: Date.now() }),
       );
     }
   } catch {
@@ -95,14 +96,17 @@ export function publishNotesPageChanged(pageId: string): void {
   }
 }
 
-export function subscribeNotesPageChanged(listener: (pageId: string) => void): () => void {
+export function subscribeNotesPageChanged(listener: NotesPageChangeListener): () => void {
   pageChangeListeners.add(listener);
   const onStorage = (ev: StorageEvent) => {
     if (ev.key !== NOTES_CHANGED_STORAGE_KEY || !ev.newValue) return;
     try {
-      const parsed = JSON.parse(ev.newValue) as { pageId?: unknown };
+      const parsed = JSON.parse(ev.newValue) as { pageId?: unknown; sourceViewId?: unknown };
       if (typeof parsed.pageId === 'string' && parsed.pageId) {
-        listener(parsed.pageId);
+        listener(
+          parsed.pageId,
+          typeof parsed.sourceViewId === 'string' ? parsed.sourceViewId : undefined,
+        );
       }
     } catch {
       // ignore malformed event payload
@@ -135,7 +139,14 @@ function nextSlotPosition(existing: readonly CanvasBlockDto[]): { x: number; y: 
 
 export async function resolveTargetPageId(defaults: NotesDefaultTitles): Promise<string> {
   const shared = getActiveNotesPageId();
-  if (shared) return shared;
+  if (shared) {
+    try {
+      await notesClient.loadPage(shared);
+      return shared;
+    } catch {
+      setActiveNotesPageId(null);
+    }
+  }
   const ensured = await notesClient.ensureDefaultPage(defaults);
   setActiveNotesPageId(ensured.page.id);
   return ensured.page.id;

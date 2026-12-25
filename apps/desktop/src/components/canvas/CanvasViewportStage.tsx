@@ -67,6 +67,7 @@ import { useAudioRecorder } from './useAudioRecorder';
 
 export interface CanvasViewportStageProps {
   viewId: string;
+  docId?: number;
   pageSnapshot: NotePageSnapshot;
   pageTitle?: string;
   flushRef?: React.MutableRefObject<(() => Promise<boolean>) | null>;
@@ -248,6 +249,7 @@ function buildEdgePath(
  */
 export function CanvasViewportStage({
   viewId,
+  docId: _docId,
   pageSnapshot,
   pageTitle,
   flushRef,
@@ -1056,16 +1058,16 @@ export function CanvasViewportStage({
           zoom: nextZoom,
         };
       });
-      scheduleSave();
+      scheduleViewportSave();
     },
-    [scheduleSave, stageSize.h, stageSize.w],
+    [scheduleViewportSave, stageSize.h, stageSize.w],
   );
 
   const fitView = useCallback(() => {
     const cur = blocksRef.current;
     if (cur.length === 0) {
       setViewport({ x: 0, y: 0, zoom: 1 });
-      scheduleSave();
+      scheduleViewportSave();
       return;
     }
     let minX = Infinity;
@@ -1086,8 +1088,8 @@ export function CanvasViewportStage({
       y: (stageSize.h - (maxY - minY) * zoom) / 2 - minY * zoom,
       zoom,
     });
-    scheduleSave();
-  }, [scheduleSave, stageSize.h, stageSize.w]);
+    scheduleViewportSave();
+  }, [scheduleViewportSave, stageSize.h, stageSize.w]);
 
   const handleStageMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     if (e.button === 1 || spacePressed) {
@@ -1391,15 +1393,20 @@ export function CanvasViewportStage({
           encoding: 'utf8',
           lineEnding: 'lf',
         });
+        // The OS Save dialog already confirmed overwrite if the target file exists.
         const saved = await editorClient.saveAs({
           draftId: draft.draft_id,
           targetUri,
           content: text,
           encoding: 'utf8',
           lineEnding: 'lf',
-          forceOverwrite: false,
+          forceOverwrite: true,
         });
         await editorClient.closeDraft(draft.draft_id).catch(() => {});
+        if (saved.status !== 'saved') {
+          setNoticeError(t('notes.save_failed'));
+          return;
+        }
         onEditUri?.(saved.uri);
       } catch {
         setNoticeError(t('notes.save_failed'));
@@ -1410,6 +1417,14 @@ export function CanvasViewportStage({
 
   // Hot-rebind open canvas blocks on Explorer rename/move/delete mutations.
   useEffect(() => {
+    const uriBasename = (raw: string): string => {
+      const seg = raw.split(/[?#]/)[0]?.split(/[/\\]/).pop() ?? '';
+      try {
+        return decodeURIComponent(seg);
+      } catch {
+        return seg;
+      }
+    };
     return subscribeResourceMutated((evt) => {
       if (evt.kind === 'renamed' || evt.kind === 'moved') {
         if (!evt.target_uri) return;
@@ -1427,14 +1442,36 @@ export function CanvasViewportStage({
           try {
             const obj = JSON.parse(b.payload_json) as Record<string, unknown>;
             let pChanged = false;
+            let renamedTo: string | null = null;
             for (const key of ['uri', 'localUri', 'originalUri', 'sourceUri']) {
               const cur = obj[key];
               if (typeof cur === 'string') {
                 const next = relocateUriOnMutation(cur, evt.uri, evt.target_uri!, evt.is_dir);
                 if (next && next !== cur) {
+                  const oldName = uriBasename(cur);
+                  const newName = uriBasename(next);
+                  if (!evt.is_dir && newName && newName !== oldName) {
+                    renamedTo = newName;
+                  }
                   obj[key] = next;
                   pChanged = true;
                 }
+              }
+            }
+            if (pChanged && renamedTo) {
+              const oldName = uriBasename(evt.uri);
+              if (
+                typeof obj.title === 'string' &&
+                (obj.title === oldName || b.block_type === 'file' || b.block_type === 'doc_ref')
+              ) {
+                obj.title = renamedTo;
+              }
+              if ('ext' in obj) {
+                const dot = renamedTo.lastIndexOf('.');
+                obj.ext =
+                  dot > 0 && dot < renamedTo.length - 1
+                    ? renamedTo.slice(dot + 1).toLowerCase()
+                    : '';
               }
             }
             if (pChanged) {
@@ -1447,6 +1484,7 @@ export function CanvasViewportStage({
           return changed ? { ...b, source_uri: finalSource, payload_json: finalPayload } : b;
         };
         setBlocks((prev) => prev.map(rewriteBlock));
+        historyRef.current.mapBlocks(rewriteBlock);
         const nextSaved = new Map<string, CanvasBlockDto>();
         for (const [id, b] of lastSavedRef.current.blocks) {
           nextSaved.set(id, rewriteBlock(b));

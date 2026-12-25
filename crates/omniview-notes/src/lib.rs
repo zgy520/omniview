@@ -420,20 +420,28 @@ impl NotesPort for NotesService {
         target_uri: Option<&ResourceUri>,
         is_dir: bool,
     ) {
-        if matches!(
-            kind,
+        match kind {
             omniview_core::ResourceMutationKind::Renamed
-                | omniview_core::ResourceMutationKind::Moved
-        ) {
-            if let Some(target) = target_uri {
-                let _ = self.storage.relocate_uris(
+            | omniview_core::ResourceMutationKind::Moved => {
+                if let Some(target) = target_uri {
+                    let _ = self.storage.relocate_uris(
+                        old_uri.as_str(),
+                        target.as_str(),
+                        is_dir,
+                        &self.next_hlc(),
+                        now_unix_ms(),
+                    );
+                }
+            }
+            omniview_core::ResourceMutationKind::Deleted => {
+                let _ = self.storage.mark_uri_missing(
                     old_uri.as_str(),
-                    target.as_str(),
                     is_dir,
                     &self.next_hlc(),
                     now_unix_ms(),
                 );
             }
+            _ => {}
         }
     }
 

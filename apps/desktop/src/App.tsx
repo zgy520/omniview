@@ -80,6 +80,11 @@ import {
 import { DirtyCloseDialog } from './components/DirtyCloseDialog';
 import { isLightweightEditableExt } from './components/explorer/fileOps';
 import { editorClient } from './services/editorClient';
+import {
+  initEditorSessionCache,
+  removeEditorSessionCache,
+  updateEditorSessionCache,
+} from './services/editorSessionCache';
 import { setActiveExplorerDirUri, subscribeNotesToast } from './services/notesBridge';
 import { parseAnchorJsonToJumpTarget, publishViewerJump } from './utils/viewerJumpBus';
 import { LazyLightweightEditor } from './viewers/lightweightEditorEntry';
@@ -608,6 +613,24 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
           preferredEncoding: mapTextEncodingToEditor(ctx?.encoding),
           initialLine: ctx?.line ?? null,
         });
+        const viewId = useAppStore.getState().viewBindings[tab.doc_id]?.viewId ?? `doc-${tab.doc_id}`;
+        initEditorSessionCache({
+          viewId,
+          docId: tab.doc_id,
+          draftId: snap.draft_id,
+          uri: snap.uri,
+          title: snap.title,
+          content: snap.content,
+          encoding: snap.encoding,
+          lineEnding: snap.line_ending,
+          dirty: false,
+          missing: false,
+          savedAny: false,
+          wordWrap: false,
+          fontSize: 13,
+          mdPreviewOpen: false,
+          autoSave: false,
+        });
         setEditingSessions((prev) => ({ ...prev, [tab.doc_id]: snap }));
       } catch (err) {
         const params =
@@ -638,6 +661,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
       saved = saved || result.savedAny;
     }
     const existingTab = state.tabs.find((tb) => tb.doc_id === docId);
+    removeEditorSessionCache(session.draft_id);
     await editorClient.closeDraft(session.draft_id).catch(() => {});
     setEditingSessions((prev) => {
       const next = { ...prev };
@@ -710,6 +734,25 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
           },
         }));
         openTab(draftTab, { activate: true, allowDuplicate: true });
+        const draftViewId =
+          useAppStore.getState().viewBindings[draftDocId]?.viewId ?? `doc-${draftDocId}`;
+        initEditorSessionCache({
+          viewId: draftViewId,
+          docId: draftDocId,
+          draftId: snap.draft_id,
+          uri: snap.uri,
+          title: snap.title,
+          content: snap.content,
+          encoding: snap.encoding,
+          lineEnding: snap.line_ending,
+          dirty: Boolean(recovery),
+          missing: false,
+          savedAny: false,
+          wordWrap: false,
+          fontSize: 13,
+          mdPreviewOpen: false,
+          autoSave: false,
+        });
       } catch (err) {
         setLastError(normalizeAppError(err));
       }
@@ -2533,6 +2576,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     try {
       const editSession = editingSessionsRef.current[docId];
       if (editSession) {
+        removeEditorSessionCache(editSession.draft_id);
         await editorClient.closeDraft(editSession.draft_id).catch(() => {});
         setEditingSessions((prev) => {
           const next = { ...prev };
@@ -3897,7 +3941,14 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
       onEditDocument={async (uri, source) => {
         const opened = await handleOpenUri(uri, undefined, source);
         if (opened) {
-          const tabToEdit = useAppStore.getState().tabs.find((tb) => tb.uri === uri && !tb.preview);
+          const lower = uri.toLowerCase();
+          const tabToEdit = useAppStore
+            .getState()
+            .tabs.find(
+              (tb) =>
+                !tb.preview &&
+                (tb.uri === uri || (uri.startsWith('file:') && tb.uri.toLowerCase() === lower)),
+            );
           if (tabToEdit) void handleRequestEdit(tabToEdit);
         }
         return opened;
@@ -3938,6 +3989,21 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
             : undefined
         }
         onSavedUri={(nextUri, nextTitle, sizeBytes) => {
+          updateEditorSessionCache(editSession.draft_id, {
+            uri: nextUri,
+            title: nextTitle,
+            missing: false,
+            dirty: false,
+            savedAny: true,
+          });
+          setEditingSessions((prev) => {
+            const cur = prev[tabItem.doc_id];
+            if (!cur) return prev;
+            return {
+              ...prev,
+              [tabItem.doc_id]: { ...cur, uri: nextUri, title: nextTitle, size_bytes: sizeBytes },
+            };
+          });
           useAppStore.setState((st) => ({
             tabs: st.tabs.map((tb) =>
               tb.doc_id === tabItem.doc_id
