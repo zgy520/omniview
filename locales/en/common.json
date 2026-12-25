@@ -423,6 +423,8 @@
     "histogram_sampled": "Sampled",
     "histogram_clear_range": "Clear time filter",
     "histogram_range_active": "Time filter active",
+    "filter_time_intersection": "Time range ∩ current criteria",
+    "filter_time_intersection_query": "Time range ∩ \"{query}\"",
     "histogram_focus_all": "All",
     "histogram_focus_error": "ERROR only",
     "histogram_focus_error_warn": "E + W",

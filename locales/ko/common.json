@@ -423,6 +423,8 @@
     "histogram_sampled": "샘플링",
     "histogram_clear_range": "시간 범위 해제",
     "histogram_range_active": "시간 범위 필터 적용 중",
+    "filter_time_intersection": "시간 범위 ∩ 현재 조건",
+    "filter_time_intersection_query": "시간 범위 ∩ \"{query}\"",
     "histogram_focus_all": "전체",
     "histogram_focus_error": "ERROR만",
     "histogram_focus_error_warn": "E + W",

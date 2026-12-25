@@ -423,6 +423,8 @@
     "histogram_sampled": "サンプリング",
     "histogram_clear_range": "時間範囲を解除",
     "histogram_range_active": "時間範囲フィルタ適用中",
+    "filter_time_intersection": "時間範囲 ∩ 現在の条件",
+    "filter_time_intersection_query": "時間範囲 ∩「{query}」",
     "histogram_focus_all": "すべて",
     "histogram_focus_error": "ERRORのみ",
     "histogram_focus_error_warn": "E + W",

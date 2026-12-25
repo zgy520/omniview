@@ -169,6 +169,23 @@ export function TextSearchFilterBar({
     });
     return filterRatio === null ? label : t('text_viewer.filter_matches_with_ratio', { matches: label, ratio: filterRatio });
   };
+  // A histogram range is intersected with the current query/criteria, never
+  // applied alone. Say so next to the count: the trend peak is counted over
+  // the whole file in find mode, so an unlabelled intersection reads as
+  // missing log lines. The query itself is kept, not auto-cleared.
+  const intersectionQuery = searchQuery.trim();
+  const hasIntersectionCriteria = Boolean(
+    intersectionQuery ||
+      excludeQuery.trim() ||
+      includeChips.some((c) => c.enabled && c.term.trim()) ||
+      excludeChips.some((c) => c.enabled && c.term.trim()) ||
+      selectedLevels.length > 0,
+  );
+  const intersectionLabel = selectedTimeRange && hasIntersectionCriteria
+    ? intersectionQuery
+      ? t('text_viewer.filter_time_intersection_query', { query: intersectionQuery })
+      : t('text_viewer.filter_time_intersection')
+    : null;
   const countStateLabels = [
     resultsStale && t('text_viewer.results_stale'),
     (filterUpdating || (!resultsStale && filterSummary?.scanning))
@@ -177,6 +194,7 @@ export function TextSearchFilterBar({
     !resultsStale && filterSummary?.partial && t('text_viewer.filter_long_line_partial'),
     !resultsStale && (filterSummary?.attached_stack_lines ?? 0) > 0 &&
       t('text_viewer.filter_attached_stacks', { formatted: numbers.exact(filterSummary?.attached_stack_lines ?? 0) }),
+    intersectionLabel,
   ].filter(Boolean);
   const detailLabel = (parts: string[]) => parts.filter(Boolean).reduce((leading, detail) =>
     leading ? t('text_viewer.filter_count_detail', { leading, detail }) : detail, '');
@@ -483,6 +501,11 @@ export function TextSearchFilterBar({
             ) : null}
             {searchNotice && (
               <span data-testid="filter-recovery-notice" className="ms-1 text-[var(--ov-log-warn)]">{searchNotice}</span>
+            )}
+            {intersectionLabel && (
+              <span data-testid="filter-intersection-notice" className="ms-1 text-[var(--ov-log-warn)]">
+                {intersectionLabel}
+              </span>
             )}
             {!resultsStale && filterSummary?.truncated && (
               <span data-testid="filter-truncated-badge" className="ms-1 text-[var(--ov-log-warn)]">

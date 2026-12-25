@@ -701,6 +701,27 @@ describe('LOG-11 position anchor round trips', () => {
     expect(screen.queryByTestId('log-line-0')).not.toBeInTheDocument();
   });
 
+  it('histogram range intersected with the find query is labelled, query kept', async () => {
+    const { filterApplySpy } = await renderAnchorLog();
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    const input = await screen.findByPlaceholderText('Find in document...');
+    fireEvent.change(input, { target: { value: 'trace_id=req-1' } });
+    fireEvent.click(screen.getByTestId('log-tools-menu-btn'));
+    fireEvent.click(await screen.findByTestId('histogram-toggle-btn'));
+    const bar = await screen.findByTestId('histogram-bar-2');
+    fireEvent.click(bar, { shiftKey: true });
+    // The range filter inherits the find query; the count must say so
+    // instead of reading as missing lines, and the query stays put.
+    const notice = await screen.findByTestId('filter-intersection-notice');
+    expect(notice).toHaveTextContent('trace_id=req-1');
+    expect(filterApplySpy.mock.lastCall?.[1]).toMatchObject({
+      include: 'trace_id=req-1',
+      start_ts_ms: expect.any(Number),
+      end_ts_ms: expect.any(Number),
+    });
+    expect(input).toHaveValue('trace_id=req-1');
+  });
+
   it('trace round trip restores expanded contexts and focus (LOG-21 P2-11)', async () => {
     const { filterApplySpy } = await renderAnchorLog();
     fireEvent.keyDown(window, { key: 'f', ctrlKey: true });

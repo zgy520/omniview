@@ -423,6 +423,8 @@
     "histogram_sampled": "Échantillonné",
     "histogram_clear_range": "Effacer la plage",
     "histogram_range_active": "Filtre temporel actif",
+    "filter_time_intersection": "Plage horaire ∩ critères actuels",
+    "filter_time_intersection_query": "Plage horaire ∩ « {query} »",
     "histogram_focus_all": "Tout",
     "histogram_focus_error": "ERROR seul",
     "histogram_focus_error_warn": "E + W",

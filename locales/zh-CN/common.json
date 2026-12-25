@@ -423,6 +423,8 @@
     "histogram_sampled": "抽样统计",
     "histogram_clear_range": "清除时间区间",
     "histogram_range_active": "已启用时间区间过滤",
+    "filter_time_intersection": "时间段 ∩ 当前条件",
+    "filter_time_intersection_query": "时间段 ∩「{query}」",
     "histogram_focus_all": "全部",
     "histogram_focus_error": "仅 ERROR",
     "histogram_focus_error_warn": "E + W",
