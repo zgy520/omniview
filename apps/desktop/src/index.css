@@ -358,6 +358,13 @@ body,
   cursor: not-allowed;
 }
 
+.ov-tab-scroll-btn {
+  inline-size: 1.625rem;
+  padding-inline: 0;
+  touch-action: none;
+  user-select: none;
+}
+
 .ov-btn-ghost-active {
   background-color: var(--ov-accent-soft);
   color: var(--ov-fg);

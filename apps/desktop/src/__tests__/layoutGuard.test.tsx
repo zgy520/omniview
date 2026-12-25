@@ -2030,8 +2030,21 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     expect(screen.getByTestId('open-tab-535')).toHaveTextContent(LONG_FILE);
     assertNoLayoutViolations();
 
-    // Dragging a long-filename tab past threshold shows drop indicator without layout violations
     const tabBar = screen.getByTestId('tab-bar');
+    Object.defineProperties(tabBar, { clientWidth: { value: 800 }, scrollWidth: { value: 960 } });
+    fireEvent.scroll(tabBar);
+    const right = screen.getByTestId('tab-scroll-right-btn');
+    const left = screen.getByTestId('tab-scroll-left-btn');
+    expect(tabBar).not.toContainElement(left);
+    expect(tabBar).not.toContainElement(right);
+    fireEvent.click(right);
+    expect(right).toBeDisabled();
+    expect(left).toBeEnabled();
+    assertNoLayoutViolations();
+    fireEvent.click(left);
+    expect(tabBar.scrollLeft).toBe(0);
+
+    // Dragging a long-filename tab past threshold shows drop indicator without layout violations
     const tab530 = screen.getByTestId('open-tab-530');
     const tab531 = screen.getByTestId('open-tab-531');
     const tab532 = screen.getByTestId('open-tab-532');

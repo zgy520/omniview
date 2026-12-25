@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { createRef, useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
@@ -57,7 +57,7 @@ describe('OpenTabsBar overflow scrolling, wheel support, and searchable All-Tabs
     expect(select).toHaveBeenCalledWith(2);
   });
 
-  it('keeps overflow indicator without arrows, converts vertical wheel to horizontal scroll and shows active tab', async () => {
+  it('pages without selecting, keeps both arrows at the edges and still supports the wheel', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
     const tabs = Array.from({ length: 12 }, (_, idx) =>
       makeTab(idx + 1, `document-${idx + 1}.toml`, idx % 2 === 0 ? 'D:/repo/a' : 'D:/repo/b'),
@@ -93,14 +93,32 @@ describe('OpenTabsBar overflow scrolling, wheel support, and searchable All-Tabs
 
     // Simulate horizontal overflow on the tab strip
     const strip = screen.getByTestId('tab-bar');
+    expect(screen.queryByTestId('tab-scroll-left-btn')).toBeNull();
+    expect(screen.queryByTestId('tab-scroll-right-btn')).toBeNull();
     Object.defineProperty(strip, 'clientWidth', { value: 400, configurable: true });
     Object.defineProperty(strip, 'scrollWidth', { value: 1600, configurable: true });
-    strip.scrollLeft = 100;
     fireEvent.scroll(strip);
 
-    // The strip has a positional cue, but the old shifting arrow hitboxes are gone.
-    expect(screen.queryByTestId('tab-scroll-left-btn')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('tab-scroll-right-btn')).not.toBeInTheDocument();
+    const left = screen.getByRole('button', { name: 'Scroll tabs left' });
+    const right = screen.getByRole('button', { name: 'Scroll tabs right' });
+    expect(left).toAppearBefore(strip);
+    expect(right).toAppearAfter(strip);
+    expect(right).toAppearBefore(screen.getByTestId('tab-list-menu-btn'));
+    expect(left).toBeDisabled();
+    expect(right).toBeEnabled();
+    fireEvent.click(right);
+    expect(strip.scrollLeft).toBeGreaterThan(200);
+    expect(strip.scrollLeft).toBeLessThan(400);
+    expect(left).toBeEnabled();
+    strip.scrollLeft = 1150;
+    fireEvent.click(right);
+    expect(strip.scrollLeft).toBe(1200);
+    expect(right).toBeDisabled();
+    expect(left).toBeVisible();
+    fireEvent.click(left);
+    expect(strip.scrollLeft).toBeLessThan(1200);
+    expect(right).toBeEnabled();
+    expect(onSelectTab).not.toHaveBeenCalled();
     const scrollIndicator = screen.getByTestId('tab-scroll-indicator');
     expect(scrollIndicator).toBeInTheDocument();
     expect(scrollIndicator.className).toContain('top-0');
@@ -120,6 +138,7 @@ describe('OpenTabsBar overflow scrolling, wheel support, and searchable All-Tabs
     expect(activeTabBtn?.getAttribute('title')).toMatch(/D:[\\/]repo[\\/]b/);
 
     // Vertical mouse wheel over tab bar scrolls horizontally
+    strip.scrollLeft = 100;
     fireEvent.wheel(strip, { deltaY: 120, deltaX: 0 });
     expect(strip.scrollLeft).toBe(220);
 
@@ -545,7 +564,89 @@ describe('TAB-01/02 pinned partition and searchable overflow', () => {
     expect(strip.scrollLeft).toBe(2800);
     expect(screen.getByTestId('open-tab-1')).toHaveAttribute('data-active', 'true');
     expect(pin.scrollLeft).toBe(0);
-    expect(screen.queryByTestId('tab-scroll-right-btn')).toBeNull();
+    expect(pin).toAppearBefore(screen.getByTestId('tab-scroll-left-btn'));
+    expect(screen.getByTestId('tab-scroll-left-btn')).toAppearBefore(strip);
+    fireEvent.click(screen.getByTestId('tab-scroll-right-btn'));
+    expect(strip.scrollLeft).toBeGreaterThan(2800);
+    expect(pin.scrollLeft).toBe(0);
+    expect(p.onSelectTab).not.toHaveBeenCalled();
+  });
+
+  it('repeats only while held, with no extra page on release or continued scrolling after blur', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const p = props();
+    const tabs = Array.from({ length: 20 }, (_, i) => makeTab(i + 1, `document-${i}.txt`));
+    render(<I18nextProvider i18n={i18n}><OpenTabsBar {...p} tabs={tabs}
+      activeDocId={1} tabMenuOpen={false} /></I18nextProvider>);
+    const strip = screen.getByTestId('tab-bar');
+    Object.defineProperties(strip, { clientWidth: { value: 400 }, scrollWidth: { value: 2000 } });
+    fireEvent.scroll(strip);
+    const right = screen.getByTestId('tab-scroll-right-btn');
+    vi.useFakeTimers();
+    try {
+      const advance = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
+      dispatchPointer(right, 'pointerdown', 0, 0);
+      advance(400);
+      const first = strip.scrollLeft;
+      expect(first).toBeGreaterThan(0);
+      advance(250);
+      const held = strip.scrollLeft;
+      expect(held).toBeGreaterThan(first);
+      dispatchPointer(right, 'pointerup', 0, 0);
+      fireEvent.click(right, { detail: 1 });
+      advance(500);
+      expect(strip.scrollLeft).toBe(held);
+      dispatchPointer(right, 'pointerdown', 0, 0);
+      fireEvent.blur(window);
+      advance(500);
+      expect(strip.scrollLeft).toBe(held);
+      dispatchPointer(right, 'pointerdown', 0, 0);
+      dispatchPointer(right, 'pointercancel', 0, 0);
+      advance(500);
+      expect(strip.scrollLeft).toBe(held);
+      expect(p.onSelectTab).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('uses physical arrow directions for a mixed RTL strip and reveals the selected folder', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const p = props(), selectDirectory = vi.fn();
+    const tabs = Array.from({ length: 8 }, (_, i) => makeTab(i + 1, `file-${i}.txt`));
+    const node = (folder: boolean) => <I18nextProvider i18n={i18n}><OpenTabsBar {...p} tabs={tabs}
+      directoryTabs={[{ viewId: 'reports', uri: 'file:///D:/reports/' }]} tabMenuOpen={false}
+      activeDocId={folder ? null : 1} activeDirectoryViewId={folder ? 'reports' : null}
+      onSelectDirectoryTab={selectDirectory} /></I18nextProvider>;
+    const previous = document.documentElement.dir;
+    document.documentElement.dir = 'rtl';
+    try {
+      const { rerender } = render(node(false));
+      const strip = screen.getByTestId('tab-bar');
+      Object.defineProperties(strip, { clientWidth: { value: 400 }, scrollWidth: { value: 900 } });
+      fireEvent.scroll(strip);
+      const right = screen.getByTestId('tab-scroll-right-btn');
+      const left = screen.getByTestId('tab-scroll-left-btn');
+      // RTL flex flow puts the first child on the physical right.
+      expect(right).toAppearBefore(strip);
+      expect(left).toAppearAfter(strip);
+      expect(right).toBeDisabled();
+      fireEvent.click(left);
+      expect(strip.scrollLeft).toBeLessThan(0);
+      fireEvent.click(right);
+      expect(strip.scrollLeft).toBe(0);
+      expect(selectDirectory).not.toHaveBeenCalled();
+      expect(p.onSelectTab).not.toHaveBeenCalled();
+      vi.spyOn(strip, 'getBoundingClientRect').mockReturnValue(mockRect(0, 400));
+      vi.spyOn(screen.getByTestId('directory-tab-reports'), 'getBoundingClientRect')
+        .mockImplementation(() => mockRect(-500 - strip.scrollLeft, -400 - strip.scrollLeft));
+      rerender(node(true));
+      expect(strip.scrollLeft).toBe(-500);
+      expect(left).toBeDisabled();
+      expect(right).toBeEnabled();
+    } finally {
+      document.documentElement.dir = previous;
+    }
   });
 
   it('bounded pinned overflow keeps the selected pinned instance and exposes hidden pins', async () => {

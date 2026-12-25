@@ -11,7 +11,7 @@ import {
   type RefObject,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { FileTypeBadgeIcon, IconClose, IconFolderOpen, IconPin, IconSearch } from './Icons';
+import { FileTypeBadgeIcon, IconChevronLeft, IconChevronRight, IconClose, IconFolderOpen, IconPin, IconSearch } from './Icons';
 import { displayViewOrder, normalizedViewOrder, tabViewKey, type DirectoryTab, type ViewRef } from '../store/appStore';
 import { DirectoryTabMenu } from './DirectoryTabMenu';
 import { directoryTabLabel } from './explorer/directoryUri';
@@ -64,10 +64,57 @@ interface OpenTabsBarProps {
 }
 
 interface OverflowMetrics {
-  canLeft: boolean;
-  canRight: boolean;
+  canStart: boolean;
+  canEnd: boolean;
   thumbWidthPct: number;
   thumbStartPct: number;
+}
+
+function TabScrollButton({ direction, disabled, onStep }: {
+  direction: 'left' | 'right';
+  disabled: boolean;
+  onStep: (direction: 'left' | 'right', repeating: boolean) => void;
+}) {
+  const { t } = useTranslation('common');
+  const label = t(direction === 'left' ? 'app_shell.tabs_scroll_left' : 'app_shell.tabs_scroll_right');
+  const Icon = direction === 'left' ? IconChevronLeft : IconChevronRight;
+  const timer = useRef<number | null>(null);
+  const repeated = useRef(false);
+  const stop = useCallback(() => {
+    if (timer.current !== null) window.clearTimeout(timer.current);
+    timer.current = null;
+    window.removeEventListener('blur', stop);
+  }, []);
+
+  // Reaching the edge can disable the button before pointerup is delivered.
+  useLayoutEffect(() => stop, [disabled, stop]);
+
+  const start = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    if (disabled || e.button !== 0 || e.isPrimary === false) return;
+    stop();
+    repeated.current = false;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    window.addEventListener('blur', stop);
+    const repeat = () => {
+      repeated.current = true;
+      onStep(direction, true);
+      timer.current = window.setTimeout(repeat, 80);
+    };
+    timer.current = window.setTimeout(repeat, 350);
+  };
+
+  return (
+    <button type="button" data-testid={`tab-scroll-${direction}-btn`} disabled={disabled}
+      aria-label={label} title={label} className="ov-btn-ghost ov-tab-scroll-btn my-auto shrink-0"
+      onMouseDown={e => e.preventDefault()}
+      onPointerDown={start} onPointerUp={stop} onPointerCancel={stop} onLostPointerCapture={stop}
+      onClick={e => {
+        // A hold also produces a click on release. Keyboard activation has detail 0.
+        if (!repeated.current || e.detail === 0) onStep(direction, false);
+      }}>
+      <Icon size={16} />
+    </button>
+  );
 }
 
 interface TabDragSession {
@@ -125,6 +172,7 @@ export function OpenTabsBar({
   );
   const { t } = useTranslation('common');
   const stripRef = useRef<HTMLDivElement | null>(null);
+  const regularZoneRef = useRef<HTMLDivElement | null>(null);
   const barRef = useRef<HTMLDivElement | null>(null);
   const navRef = useRef<HTMLDivElement | null>(null);
   const pinnedStripRef = useRef<HTMLDivElement | null>(null);
@@ -167,33 +215,37 @@ export function OpenTabsBar({
   const [dragUi, setDragUi] = useState<TabDragUiState | null>(null);
   const [filterText, setFilterText] = useState('');
   const [overflow, setOverflow] = useState<OverflowMetrics>({
-    canLeft: false,
-    canRight: false,
+    canStart: false,
+    canEnd: false,
     thumbWidthPct: 100,
     thumbStartPct: 0,
   });
+  const hasOverflow = overflow.canStart || overflow.canEnd;
+  const rtl = document.documentElement.dir === 'rtl';
 
   const recomputeOverflow = useCallback(() => {
     const el = stripRef.current;
     if (!el) return;
     const { scrollLeft, scrollWidth, clientWidth } = el;
-    const hasH = scrollWidth > clientWidth + 1;
+    // The zone includes both arrows, so they cannot keep themselves visible when tabs fit.
+    const availableWidth = regularZoneRef.current?.clientWidth || clientWidth;
+    const hasH = scrollWidth > availableWidth + 1;
     const logicalScroll = Math.abs(scrollLeft);
-    const canLeft = hasH && logicalScroll > 1;
-    const canRight = hasH && logicalScroll + clientWidth < scrollWidth - 1;
+    const canStart = hasH && logicalScroll > 1;
+    const canEnd = hasH && logicalScroll + clientWidth < scrollWidth - 1;
     const thumbWidthPct = hasH ? Math.max(10, Math.min(100, (clientWidth / scrollWidth) * 100)) : 100;
     const maxScroll = Math.max(1, scrollWidth - clientWidth);
     const thumbStartPct = hasH ? (logicalScroll / maxScroll) * (100 - thumbWidthPct) : 0;
     setOverflow((prev) => {
       if (
-        prev.canLeft === canLeft &&
-        prev.canRight === canRight &&
+        prev.canStart === canStart &&
+        prev.canEnd === canEnd &&
         Math.abs(prev.thumbWidthPct - thumbWidthPct) < 0.5 &&
         Math.abs(prev.thumbStartPct - thumbStartPct) < 0.5
       ) {
         return prev;
       }
-      return { canLeft, canRight, thumbWidthPct, thumbStartPct };
+      return { canStart, canEnd, thumbWidthPct, thumbStartPct };
     });
   }, []);
 
@@ -214,7 +266,19 @@ export function OpenTabsBar({
     ro.observe(bar);
     if (strip) ro.observe(strip);
     return () => ro.disconnect();
-  }, [tabs.length, directoryTabs.length, recomputeOverflow]);
+  }, [tabs.length, directoryTabs.length, normalViews.length, hasOverflow, recomputeOverflow]);
+
+  const scrollTabs = (direction: 'left' | 'right', repeating: boolean) => {
+    const strip = stripRef.current;
+    if (!strip) return;
+    const { clientWidth, scrollWidth, scrollLeft } = strip;
+    // Leave some overlap between pages; use smaller steps for continuous browsing.
+    const step = repeating ? Math.min(56, clientWidth / 3) : Math.round(clientWidth * 0.8);
+    const limit = scrollWidth - clientWidth;
+    const next = scrollLeft + (direction === 'left' ? -step : step);
+    strip.scrollLeft = rtl ? Math.max(-limit, Math.min(0, next)) : Math.min(limit, Math.max(0, next));
+    recomputeOverflow();
+  };
 
   // Convert vertical mouse wheel over tab strip into smooth horizontal scrolling
   useEffect(() => {
@@ -260,7 +324,7 @@ export function OpenTabsBar({
     const rafId = window.requestAnimationFrame(alignActiveTabInStrip);
     return () => window.cancelAnimationFrame(rafId);
   }, [activeKey, activeIsPinned, tabs.length, directoryTabs.length, barWidth,
-    pinnedPlan.visible.length, pinnedPlan.width, alignActiveTabInStrip]);
+    pinnedPlan.visible.length, pinnedPlan.width, hasOverflow, alignActiveTabInStrip]);
 
   useEffect(() => {
     if (!tabMenuOpen) {
@@ -320,7 +384,6 @@ export function OpenTabsBar({
       }
       return;
     }
-    const rtl = document.documentElement.dir === 'rtl';
     let nextIdx = idx;
     if (e.key === 'Home') nextIdx = 0;
     else if (e.key === 'End') nextIdx = renderedViews.length - 1;
@@ -377,7 +440,6 @@ export function OpenTabsBar({
     else if (item.bottom > frame.bottom) list.scrollTop += item.bottom - frame.bottom;
   }, [selectedMenuKey, tabMenuOpen]);
 
-  const hasOverflow = overflow.canLeft || overflow.canRight;
   const menuTab = dirMenu ? directoryTabById.get(dirMenu.viewId) : undefined;
   const menuIndex = barOrder.findIndex((ref) => ref.kind === 'directory' && ref.viewId === dirMenu?.viewId);
   const canClose = (refs: ViewRef[]) => refs.some((ref) => ref.kind === 'document'
@@ -866,50 +928,58 @@ export function OpenTabsBar({
         </div>
       )}
 
-      <div className="relative flex h-full min-w-0 flex-1 items-end overflow-hidden pt-[4px]">
-        {overflow.canLeft && (
-          <div
-            aria-hidden="true"
-            className="ov-tab-fade-start pointer-events-none absolute inset-y-[1px] start-0 z-10 w-3"
-          />
-        )}
-
-        <div
-          ref={stripRef}
-          data-testid="tab-bar"
-          onScroll={recomputeOverflow}
-          onClickCapture={captureTabClick}
-          className={`ov-tab-strip flex h-full min-w-0 flex-1 items-end overflow-x-auto ${
-            dragUi ? 'ov-tab-strip-dragging' : ''
-          }`}
-        >
-          {normalViews.map(renderTab)}
-        </div>
-
-        {!draggingPinned && dropIndicator}
-
-        {overflow.canRight && (
-          <div
-            aria-hidden="true"
-            className="ov-tab-fade-end pointer-events-none absolute inset-y-[1px] end-0 z-10 w-3"
-          />
-        )}
-
-        {/* Top-edge 2px hover scroll position indicator (zero collision with active tab or document edge) */}
+      <div ref={regularZoneRef} className="flex h-full min-w-0 flex-1">
         {hasOverflow && (
-          <div
-            aria-hidden="true"
-            data-testid="tab-scroll-indicator"
-            className="pointer-events-none absolute inset-x-0 top-0 z-20 h-[2px] opacity-0 transition-opacity duration-150 group-hover/tabbar:opacity-100"
-          >
+          <TabScrollButton direction={rtl ? 'right' : 'left'} disabled={!overflow.canStart} onStep={scrollTabs} />
+        )}
+        <div className="relative flex h-full min-w-0 flex-1 items-end overflow-hidden pt-[4px]">
+          {overflow.canStart && (
             <div
-              className="h-full rounded-full bg-[var(--ov-muted)]/45"
-              style={{
-                width: `${overflow.thumbWidthPct}%`,
-                marginInlineStart: `${overflow.thumbStartPct}%`,
-              }}
+              aria-hidden="true"
+              className="ov-tab-fade-start pointer-events-none absolute inset-y-[1px] start-0 z-10 w-3"
             />
+          )}
+
+          <div
+            ref={stripRef}
+            data-testid="tab-bar"
+            onScroll={recomputeOverflow}
+            onClickCapture={captureTabClick}
+            className={`ov-tab-strip flex h-full min-w-0 flex-1 items-end overflow-x-auto ${
+              dragUi ? 'ov-tab-strip-dragging' : ''
+            }`}
+          >
+            {normalViews.map(renderTab)}
           </div>
+
+          {!draggingPinned && dropIndicator}
+
+          {overflow.canEnd && (
+            <div
+              aria-hidden="true"
+              className="ov-tab-fade-end pointer-events-none absolute inset-y-[1px] end-0 z-10 w-3"
+            />
+          )}
+
+          {/* Top-edge 2px hover scroll position indicator (zero collision with active tab or document edge) */}
+          {hasOverflow && (
+            <div
+              aria-hidden="true"
+              data-testid="tab-scroll-indicator"
+              className="pointer-events-none absolute inset-x-0 top-0 z-20 h-[2px] opacity-0 transition-opacity duration-150 group-hover/tabbar:opacity-100"
+            >
+              <div
+                className="h-full rounded-full bg-[var(--ov-muted)]/45"
+                style={{
+                  width: `${overflow.thumbWidthPct}%`,
+                  marginInlineStart: `${overflow.thumbStartPct}%`,
+                }}
+              />
+            </div>
+          )}
+        </div>
+        {hasOverflow && (
+          <TabScrollButton direction={rtl ? 'left' : 'right'} disabled={!overflow.canEnd} onStep={scrollTabs} />
         )}
       </div>
 

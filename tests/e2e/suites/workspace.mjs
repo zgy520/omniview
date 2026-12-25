@@ -3,6 +3,45 @@ import { join } from 'node:path';
 
 export const workspace = [
   {
+    name: 'tab-scroll-arrows', checks: ['UI-05:1', 'UI-05:2'],
+    async run({ open, right, hit, expect, read, point }, app) {
+      const resize = width => app.send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: false });
+      const strip = `id('tab-bar')`, left = `id('tab-scroll-left-btn')`, next = `id('tab-scroll-right-btn')`;
+      await resize(800);
+      await open('unicode');
+      await expect('first file is readable with no overflow controls', `text(id('log-line-1')).includes('中文') && !${left} && !${next}`);
+      await right(`tab('unicode.txt')`); await hit('ctx-toggle-pin-tab-btn');
+      await expect('first file is pinned', `visible(id('pinned-tab-zone'))`);
+      await open(...Array.from({ length: 14 }, (_, i) => `recent-${i}`));
+      await expect('first regular file is active and tabs overflow', `all('[role=tab]').length===15 && tab('recent-0.txt')?.ariaSelected==='true' && text(q('main')).includes('recent fixture 0') && visible(${next})`);
+      const placement = `(() => {
+        const [pin, back, tabs, forward, picker] = [id('pinned-tab-zone'), ${left}, ${strip}, ${next}, id('tab-list-menu-btn')].map(e => e.getBoundingClientRect());
+        return pin.right <= back.left && Math.abs(back.right - tabs.left) < 1 &&
+          Math.abs(tabs.right - forward.left) < 1 && forward.right <= picker.left;
+      })()`;
+      await expect('arrows flank the scrollable strip between pins and picker', `${left}.disabled && !${next}.disabled && ${placement}`);
+      const leftX = await read(`${left}.getBoundingClientRect().left`);
+      const rightX = await read(`${next}.getBoundingClientRect().left`);
+      const pinnedX = await read(`tab('unicode.txt').getBoundingClientRect().left`);
+      await hit('tab-scroll-right-btn');
+      await expect('one click exposes another group without changing the file', `${strip}.scrollLeft > 0 && !${left}.disabled && !${next}.disabled && text(q('main')).includes('recent fixture 0')`);
+      const pos = await point(next);
+      const mouse = type => app.send('Input.dispatchMouseEvent', { type, ...pos, button: 'left', clickCount: 1 });
+      await mouse('mousePressed');
+      try {
+        await expect('holding reaches the end without moving the controls or pin', `${next}.disabled && !${left}.disabled && ${left}.getBoundingClientRect().left===${leftX} && ${next}.getBoundingClientRect().left===${rightX} && tab('unicode.txt').getBoundingClientRect().left===${pinnedX} && tab('recent-0.txt').ariaSelected==='true'`);
+      } finally { await mouse('mouseReleased'); }
+      await hit('tab-scroll-left-btn');
+      await expect('left arrow scrolls back from the end', `!${next}.disabled && ${strip}.scrollLeft > 0`);
+      // Only enough space to fit the tabs if the buttons give their own width back.
+      const fit = await read(`innerWidth + ${strip}.scrollWidth - ${strip}.clientWidth - ${left}.offsetWidth - ${next}.offsetWidth + 5`);
+      await resize(fit);
+      await expect('arrows disappear as soon as tabs fit', `!${left} && !${next} && ${strip}.scrollWidth <= ${strip}.clientWidth + 1`);
+      await resize(800);
+      await expect('arrows return at both ends with the active tab in view', `visible(${left}) && visible(${next}) && ${placement} && tab('recent-0.txt').ariaSelected==='true' && ${strip}.scrollLeft===0`);
+    },
+  },
+  {
     name: 'launch-over-restore', checks: ['BOOT-02:6','WS-05:1','QA-06:2'],
     async run({ open, expect, click, ctrl, restart }) {
       await open('matches');
