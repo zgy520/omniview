@@ -1706,7 +1706,7 @@
     "expand": "펼치기",
     "forward": "앞으로",
     "nav_failed": "해당 폴더를 열 수 없어 원래 위치를 유지했습니다",
-    "siblings": "같은 수준 폴더",
+    "siblings": "같은 수준 폴더로 전환",
     "locate": "OmniView에서 위치 찾기",
     "lock_root": "루트 폴더 잠금",
     "locked": "루트 폴더 잠김",

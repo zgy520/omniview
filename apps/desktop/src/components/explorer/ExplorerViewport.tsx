@@ -2,7 +2,7 @@ import { memo, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type Mo
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import type { ExplorerItem, ExplorerSnapshotMeta } from '../../generated/core';
-import { FileTypeBadgeIcon, IconCollection, IconExternalLink, IconFolderFilled } from '../Icons';
+import { FileTypeBadgeIcon, IconFolderFilled } from '../Icons';
 import { ExplorerGridView } from './ExplorerGridView';
 import { formatModified, formatSize } from './formatters';
 import { EXPLORER_WINDOW_CHUNK, visibleRange, type ExplorerWindowCache } from './windowCache';
@@ -12,7 +12,6 @@ interface RowActions {
   onItemContextMenu: (index: number, item: ExplorerItem, event: MouseEvent) => void;
   onOpenItem: (item: ExplorerItem) => void;
   onOpenBackground: (item: ExplorerItem) => void;
-  onCollect: (item: ExplorerItem) => void;
 }
 
 interface ViewportProps extends RowActions {
@@ -38,7 +37,7 @@ interface ViewportProps extends RowActions {
 export function ExplorerViewport(props: ViewportProps) {
   const { cache, surfaceRef, mode, viewTotal, rowHeight, columns, viewportHeight, ensureRange,
     viewId, focusIndex, selectedKeys, locale, detailed, onListFocus, meta,
-    onRowClick, onItemContextMenu, onOpenItem, onOpenBackground, onCollect } = props;
+    onRowClick, onItemContextMenu, onOpenItem, onOpenBackground } = props;
   const { t } = useTranslation('common');
   useSyncExternalStore(cache.subscribe, cache.version);
   const grid = mode === 'grid';
@@ -107,7 +106,7 @@ export function ExplorerViewport(props: ViewportProps) {
       selected={selectedKeys.has(item.name)} focused={focusIndex === index}
       rowHeight={rowHeight} viewTotal={viewTotal} locale={locale} detailed={detailed}
       onRowClick={onRowClick} onItemContextMenu={onItemContextMenu} onOpenItem={onOpenItem}
-      onOpenBackground={onOpenBackground} onCollect={onCollect} />);
+      onOpenBackground={onOpenBackground} />);
   }
   return (
     <div ref={surfaceRef} data-testid="explorer-list" role="listbox" aria-label={t('explorer.directory')}
@@ -134,7 +133,7 @@ interface RowProps extends RowActions {
 }
 
 const ExplorerRow = memo(function ExplorerRow({ t, item, index, viewId, viewTotal, rowHeight,
-  focused, selected, detailed, locale, onRowClick, onItemContextMenu, onOpenBackground, onOpenItem, onCollect }: RowProps) {
+  focused, selected, detailed, locale, onRowClick, onItemContextMenu, onOpenBackground, onOpenItem }: RowProps) {
   const folder = item.kind === 'directory' || item.kind === 'volume';
   const ext = !folder && item.name.includes('.') ? item.name.split('.').pop()?.toLowerCase() ?? '' : '';
   const kind = folder ? t('explorer.folder_kind') : ext.slice(0, 6).toUpperCase() || t('explorer.file_kind');
@@ -149,7 +148,7 @@ const ExplorerRow = memo(function ExplorerRow({ t, item, index, viewId, viewTota
         }
       }}
       onDoubleClick={() => onOpenItem(item)}
-      className={`ov-explorer-row group absolute inset-x-1.5 flex min-w-0 cursor-default items-center gap-2 px-2 ${item.attrs.hidden ? 'opacity-60' : ''}`}
+      className={`ov-explorer-row absolute inset-x-1.5 flex min-w-0 cursor-default items-center gap-2 px-2 ${item.attrs.hidden ? 'opacity-60' : ''}`}
       style={{ top: index * rowHeight, height: rowHeight - 2 }}>
       <span className="flex min-w-0 flex-1 items-center gap-2">
         {folder ? <IconFolderFilled size={15} className="text-[var(--ov-syn-number)]" /> : <FileTypeBadgeIcon ext={ext} size={15} />}
@@ -161,18 +160,6 @@ const ExplorerRow = memo(function ExplorerRow({ t, item, index, viewId, viewTota
             </span>
           ),
         )}
-      </span>
-      <span className="invisible flex shrink-0 items-center gap-0.5 group-hover:visible focus-within:visible">
-        <button type="button" tabIndex={-1} title={t('explorer.action_open')} aria-label={t('explorer.action_open')}
-          onClick={e => { e.stopPropagation(); onOpenItem(item); }}
-          className="ov-btn-ghost h-5 w-5 px-0 text-[var(--ov-muted)]">
-          <IconExternalLink size={11} />
-        </button>
-        <button type="button" tabIndex={-1} title={t('explorer.collect_add')} aria-label={t('explorer.collect_add')}
-          onClick={e => { e.stopPropagation(); onCollect(item); }}
-          className="ov-btn-ghost h-5 w-5 px-0 text-[var(--ov-muted)]">
-          <IconCollection size={11} />
-        </button>
       </span>
       {detailed && <>
         <span className="ov-num ov-col-modified shrink-0 truncate text-[11px] text-[var(--ov-muted)]">{formatModified(item.modified_at, locale)}</span>

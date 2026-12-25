@@ -1706,7 +1706,7 @@
     "expand": "Expand",
     "forward": "Forward",
     "nav_failed": "Could not open that folder; kept your place",
-    "siblings": "Sibling folders",
+    "siblings": "Switch to a sibling folder",
     "locate": "Locate in OmniView",
     "lock_root": "Lock root folder",
     "locked": "Root folder locked",

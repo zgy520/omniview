@@ -213,6 +213,35 @@ export const explorer = [
     },
   },
   {
+    name: 'directory-path-icons', checks: ['EXP-68:1','EXP-68:2','EXP-68:3'],
+    async run(ui, app) {
+      const dir = join(app.dir, 'library', 'projects-2026', 'customer-documents', 'final-review');
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, 'inside.txt'), 'INSIDE');
+      await ui.folder('library/projects-2026/customer-documents/final-review/');
+      await ui.wait(`!!row('inside.txt')`);
+      for (const [width, deviceScaleFactor] of [[1280, 1], [640, 1.5]]) {
+        await app.send('Emulation.setDeviceMetricsOverride', { width, height: 560, deviceScaleFactor, mobile: false });
+        // Measured, not declared: button padding used to squeeze these icons to a few pixels.
+        await ui.expect(`toolbar icons are painted at full size and named at ${width}`, `innerWidth===${width} &&
+          ['explorer-toggle-sidebar','explorer-pin-current','explorer-refresh-now','explorer-view-list','explorer-view-grid','explorer-toggle-preview']
+            .every(name => id(name).title && q('svg',id(name)).getBoundingClientRect().width>=16) &&
+          all('[data-testid^=explorer-siblings-]').every(e => e.title && e.getBoundingClientRect().width>=24 && q('svg',e).getBoundingClientRect().width>=14)`);
+        await ui.expect(`path segments never overlap and the current folder stays in view at ${width}`, `(() => {
+          const strip=id('explorer-crumbs').getBoundingClientRect(), parts=[...id('explorer-crumbs').children].map(e=>e.getBoundingClientRect());
+          const last=parts.at(-1);
+          return parts.every((r,i)=>!i || r.left>=parts[i-1].right-1) && last.left>=strip.left-1 && last.right<=strip.right+1;
+        })()`);
+      }
+      const at = await ui.read(`(() => { const r=id('explorer-crumbs').getBoundingClientRect(); return {x:r.left+20,y:r.top+r.height/2}; })()`);
+      await app.send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...at, deltaX: 0, deltaY: -5000 });
+      await ui.expect('the wheel brings the first ancestor back', `id('explorer-crumbs').scrollLeft===0`);
+      const pos = await ui.point(`row('inside.txt')`);
+      await app.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...pos });
+      await ui.expect('hovering a row reveals no buttons', `row('inside.txt').matches(':hover') && !q('button',row('inside.txt'))`);
+    },
+  },
+  {
     name: 'replace-pane', checks: ['EXP-12:2','EXP-02:1'],
     async run({ open, hit, click, button, expect },app) {
       await open('unicode','matches'); await hit('shell-split-toggle-btn');
@@ -568,7 +597,7 @@ export const explorer = [
       await ui.double(`row('Shelf')`);
       await ui.wait(`!!row('buried-note.txt')`);
       app.paste(new URL('chapter2.txt', app.fixture('library/')).href);
-      await ui.hit('explorer-paste-path');
+      await ui.right(`id('explorer-list')`); await ui.hit('explorer-folder-paste_path');
       await ui.expect('a pasted file path opens its folder at that file', `row('chapter2.txt')?.ariaSelected==='true' && tab('library')?.ariaSelected==='true'`);
       const width = await ui.read(`q('.ov-explorer-row .ov-col-size').clientWidth`);
       await ui.click(`id('explorer-resize-size')`);

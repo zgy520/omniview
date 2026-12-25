@@ -1706,7 +1706,7 @@
     "expand": "Aufklappen",
     "forward": "Vorwärts",
     "nav_failed": "Ordner konnte nicht geöffnet werden; Position beibehalten",
-    "siblings": "Ordner auf gleicher Ebene",
+    "siblings": "Zu einem Ordner auf gleicher Ebene wechseln",
     "locate": "In OmniView anzeigen",
     "lock_root": "Stammordner sperren",
     "locked": "Stammordner gesperrt",

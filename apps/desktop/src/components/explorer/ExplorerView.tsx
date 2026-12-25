@@ -74,7 +74,6 @@ import {
   IconFolderFilled,
   IconFolderOpen,
   IconInfo,
-  IconRefresh,
   IconSearch,
   IconSplitPane,
   IconStar,
@@ -3181,7 +3180,6 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
                   onItemContextMenu={orderPending ? ignoreRows : onItemContextMenu}
                   onOpenItem={orderPending ? ignoreRows : openItem}
                   onOpenBackground={orderPending ? ignoreRows : openItemBackground}
-                  onCollect={orderPending ? ignoreRows : item => void runContextAction('collect', item)}
                 />
               </>
             )}
@@ -3279,16 +3277,6 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             </div>
           )}
           <div className="flex shrink-0 items-center gap-1">
-            <button
-              type="button"
-              data-testid="explorer-refresh-now"
-              title={`${t('explorer.refresh')} (F5)`}
-              aria-label={t('explorer.refresh')}
-              onClick={() => void refresh()}
-              className="ov-btn-ghost h-5 w-5 px-0 text-[var(--ov-muted)] hover:text-[var(--ov-fg)]"
-            >
-              <IconRefresh size={11} />
-            </button>
             <button
               type="button"
               aria-pressed={autoRefresh}

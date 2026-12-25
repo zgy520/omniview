@@ -1706,7 +1706,7 @@
     "expand": "Développer",
     "forward": "Avancer",
     "nav_failed": "Impossible d'ouvrir ce dossier ; position conservée",
-    "siblings": "Dossiers du même niveau",
+    "siblings": "Passer à un dossier du même niveau",
     "locate": "Localiser dans OmniView",
     "lock_root": "Verrouiller le dossier racine",
     "locked": "Dossier racine verrouillé",

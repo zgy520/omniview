@@ -746,11 +746,15 @@ describe('EXP-36 moving around', () => {
     fireEvent.paste(input, { clipboardData: { getData: () => '"D:\\work\\plan.txt"' } });
     await waitFor(() => expect(onNavigate).toHaveBeenCalledWith('dir-t', 'file:///D:/work/'));
     expect(input).toHaveValue('');
+    const pasteFromMenu = async () => {
+      fireEvent.contextMenu(screen.getByTestId('explorer-list'));
+      fireEvent.click(await screen.findByTestId('explorer-folder-paste_path'));
+    };
     paste.mockResolvedValue('file:///D:/x/c.txt');
-    fireEvent.click(screen.getByTestId('explorer-paste-path'));
+    await pasteFromMenu();
     await waitFor(() => expect(selectedNames()).toEqual(['c.txt']));
     paste.mockResolvedValue(null);
-    fireEvent.click(screen.getByTestId('explorer-paste-path'));
+    await pasteFromMenu();
     expect(await screen.findByRole('alert')).toHaveTextContent('no path');
   });
 
@@ -1103,15 +1107,33 @@ describe('EXP-33 defects found in daily use', () => {
     await waitFor(() => expect(screen.queryAllByTestId('explorer-item')).toHaveLength(0));
   });
 
-  it('the collect button takes the row it sits on, or the selection when that row is part of it', async () => {
+  it('collecting from the menu takes the row it opened on, or the selection when that row is part of it', async () => {
     await mount();
+    const collect = async (name: string) => {
+      fireEvent.contextMenu(row(name));
+      fireEvent.click(await screen.findByTestId('explorer-context-collect'));
+    };
     fireEvent.click(row('a.txt'));
-    const collect = (name: string) => row(name).querySelectorAll('button')[1];
-    fireEvent.click(collect('c.txt'));
+    await collect('c.txt');
     await waitFor(() => expect(getCollection().map((entry) => entry.name)).toEqual(['c.txt']));
+    fireEvent.click(row('a.txt'));
     fireEvent.click(row('b.txt'), { ctrlKey: true });
-    fireEvent.click(collect('b.txt'));
+    await collect('b.txt');
     await waitFor(() => expect(getCollection().map((entry) => entry.name).sort()).toEqual(['a.txt', 'b.txt', 'c.txt']));
+  });
+
+  it('EXP-68 rows carry no icon buttons and every toolbar icon says what it does', async () => {
+    const { container } = await mount();
+    for (const item of screen.getAllByTestId('explorer-item')) expect(item.querySelector('button')).toBeNull();
+    const toolbar = container.querySelector('.ov-explorer-toolbar')!;
+    const unnamed = () => [...toolbar.querySelectorAll('button')]
+      .filter((button) => !button.textContent?.trim() && !button.title);
+    expect(unnamed()).toEqual([]);
+    expect(screen.getByTestId('explorer-siblings-file:///D:/x/')).toHaveAttribute('title', 'Switch to a sibling folder');
+    expect(screen.getAllByRole('button', { name: 'Refresh' })).toHaveLength(1);
+    fireEvent.keyDown(screen.getByTestId('explorer-list'), { key: 'l', ctrlKey: true });
+    await screen.findByTestId('explorer-address-input');
+    expect(unnamed()).toEqual([]);
   });
 
   it('the first arrow press selects the first row, in the list and from the filter', async () => {

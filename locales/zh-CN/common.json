@@ -1706,7 +1706,7 @@
     "expand": "展开",
     "forward": "前进",
     "nav_failed": "无法打开该目录，已保留原位置",
-    "siblings": "同级目录",
+    "siblings": "切换到同级目录",
     "locate": "在 OmniView 中定位",
     "lock_root": "锁定根目录",
     "locked": "根目录已锁定",

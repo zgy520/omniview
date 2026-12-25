@@ -11,7 +11,6 @@ import {
   IconChevronDown,
   IconChevronRight,
   IconClose,
-  IconCopy,
   IconEye,
   IconEyeOff,
   IconFolderFilled,
@@ -91,6 +90,7 @@ export interface ExplorerToolbarProps {
 }
 
 export function ExplorerToolbar({
+  uri,
   parent,
   crumbs,
   canBack,
@@ -153,6 +153,20 @@ export function ExplorerToolbar({
   }, [siblingMenu, siblings.panelRef]);
   // Reset before the new list can receive its first arrow key.
   useLayoutEffect(() => setPicked(-1), [addressSuggestions]);
+  // A deep path keeps the current folder in view; ancestors scroll off the start.
+  const crumbStrip = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const strip = crumbStrip.current;
+    if (!strip) return;
+    const showCurrent = () => {
+      strip.scrollLeft = document.documentElement.dir === 'rtl' ? -strip.scrollWidth : strip.scrollWidth;
+    };
+    showCurrent();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(showCurrent);
+    observer.observe(strip);
+    return () => observer.disconnect();
+  }, [uri, addressOpen]);
 
   return (
     <>
@@ -164,9 +178,9 @@ export function ExplorerToolbar({
           title={t('explorer.locations')}
           data-testid="explorer-toggle-sidebar"
           onClick={onToggleSidebar}
-          className={`ov-btn-ghost h-7 w-7 px-0 ${sidebarOpen ? 'ov-btn-ghost-active' : ''}`}
+          className={`ov-btn-ghost h-7 w-7 px-0! ${sidebarOpen ? 'ov-btn-ghost-active' : ''}`}
         >
-          <IconSidebar size={14} />
+          <IconSidebar size={16} />
         </button>
         <span className="ov-divider" aria-hidden="true" />
         <button
@@ -175,9 +189,9 @@ export function ExplorerToolbar({
           title={t('explorer.back')}
           disabled={!canBack}
           onClick={onGoBack}
-          className="ov-btn-ghost h-7 w-7 px-0"
+          className="ov-btn-ghost h-7 w-7 px-0!"
         >
-          <IconArrowLeft size={13} />
+          <IconArrowLeft size={16} />
         </button>
         <button
           type="button"
@@ -185,9 +199,9 @@ export function ExplorerToolbar({
           title={t('explorer.forward')}
           disabled={!canForward}
           onClick={onGoForward}
-          className="ov-btn-ghost h-7 w-7 px-0"
+          className="ov-btn-ghost h-7 w-7 px-0!"
         >
-          <IconArrowRight size={13} />
+          <IconArrowRight size={16} />
         </button>
         <button
           type="button"
@@ -195,9 +209,9 @@ export function ExplorerToolbar({
           title={t('explorer.up')}
           disabled={!parent}
           onClick={() => parent && onNavigate(parent)}
-          className="ov-btn-ghost h-7 w-7 px-0"
+          className="ov-btn-ghost h-7 w-7 px-0!"
         >
-          <IconArrowUp size={13} />
+          <IconArrowUp size={16} />
         </button>
       </div>
 
@@ -253,15 +267,22 @@ export function ExplorerToolbar({
             <button
               type="button"
               aria-label={t('explorer.split_cancel')}
+              title={t('explorer.split_cancel')}
               onClick={onAddressClose}
-              className="ov-btn-ghost h-5 w-5 px-0 text-[var(--ov-muted)]"
+              className="ov-btn-ghost h-6 w-6 shrink-0 px-0! text-[var(--ov-muted)]"
             >
-              <IconClose size={11} />
+              <IconClose size={14} />
             </button>
           </div>
         ) : (
           <div
-            className="flex min-w-0 flex-1 items-center gap-0.5 overflow-hidden px-0.5"
+            ref={crumbStrip}
+            data-testid="explorer-crumbs"
+            onWheel={(e) => {
+              if (e.deltaX) return;
+              e.currentTarget.scrollLeft += document.documentElement.dir === 'rtl' ? -e.deltaY : e.deltaY;
+            }}
+            className="flex min-w-0 flex-1 items-center overflow-x-auto overflow-y-hidden px-0.5 [scrollbar-width:none]!"
             onClick={(e) => {
               if (e.target === e.currentTarget) {
                 onOpenAddress();
@@ -269,7 +290,7 @@ export function ExplorerToolbar({
             }}
           >
             {crumbs.map((crumb, index) => (
-              <span key={crumb.uri} className={`group/crumb flex min-w-0 items-center gap-0.5 ${index === crumbs.length - 1 ? 'shrink' : 'shrink-[8]'}`}>
+              <span key={crumb.uri} className={`group/crumb flex min-w-0 shrink-0 items-center ${index === crumbs.length - 1 ? 'max-w-full' : 'max-w-40'}`}>
                 {index > 0 && (
                   <IconChevronRight size={10} className="ov-dir-glyph shrink-0 text-[var(--ov-muted)]/70" />
                 )}
@@ -277,7 +298,7 @@ export function ExplorerToolbar({
                   type="button"
                   title={crumb.label}
                   onClick={() => onNavigate(crumb.uri)}
-                  className={`min-w-0 truncate rounded px-1.5 py-0.5 text-xs transition-colors hover:bg-[var(--ov-surface)] ${
+                  className={`min-w-0 truncate rounded px-1 py-0.5 text-xs transition-colors hover:bg-[var(--ov-surface)] ${
                     index === crumbs.length - 1
                       ? 'font-medium text-[var(--ov-fg)]'
                       : 'text-[var(--ov-muted)] hover:text-[var(--ov-fg)]'
@@ -289,6 +310,7 @@ export function ExplorerToolbar({
                   <button
                     type="button"
                     aria-label={t('explorer.siblings')}
+                    title={t('explorer.siblings')}
                     aria-haspopup="menu"
                     aria-expanded={siblingMenu?.crumbUri === crumb.uri}
                     aria-controls={siblingMenu?.crumbUri === crumb.uri ? siblings.panelId : undefined}
@@ -299,13 +321,13 @@ export function ExplorerToolbar({
                       siblings.triggerRef.current = e.currentTarget;
                       onToggleSiblingMenu(crumb.uri);
                     }}
-                    className={`shrink-0 rounded p-0.5 text-[var(--ov-muted)] transition-opacity hover:bg-[var(--ov-surface)] hover:text-[var(--ov-fg)] focus-visible:opacity-100 ${
+                    className={`flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded transition-colors hover:bg-[var(--ov-surface)] hover:text-[var(--ov-fg)] ${
                       siblingMenu?.crumbUri === crumb.uri
-                        ? 'opacity-100 bg-[var(--ov-surface)]'
-                        : 'opacity-40 group-hover/crumb:opacity-100'
+                        ? 'bg-[var(--ov-surface)] text-[var(--ov-fg)]'
+                        : 'text-[var(--ov-muted)]'
                     }`}
                   >
-                    <IconChevronDown size={10} />
+                    <IconChevronDown size={14} />
                   </button>
                 )}
               </span>
@@ -326,30 +348,21 @@ export function ExplorerToolbar({
             aria-label={t(isCurrentPinned ? 'explorer.unpin_directory' : 'explorer.pin_directory')}
             data-testid="explorer-pin-current"
             onClick={onTogglePinCurrent}
-            className={`ov-btn-ghost h-5 w-5 px-0 ${
+            className={`ov-btn-ghost h-6 w-6 px-0! ${
               isCurrentPinned ? 'text-amber-500' : 'text-[var(--ov-muted)]'
             }`}
           >
-            <IconStar size={12} />
+            <IconStar size={16} />
           </button>
           <button
             type="button"
-            data-testid="explorer-paste-path"
-            aria-label={t('explorer.paste_path')}
-            title={t('explorer.paste_path')}
-            onClick={onPastePath}
-            className="ov-btn-ghost h-5 w-5 px-0 text-[var(--ov-muted)]"
-          >
-            <IconCopy size={12} />
-          </button>
-          <button
-            type="button"
+            data-testid="explorer-refresh-now"
             aria-label={t('explorer.refresh')}
-            title={t('explorer.refresh')}
+            title={`${t('explorer.refresh')} (F5)`}
             onClick={onRefresh}
-            className="ov-btn-ghost h-5 w-5 px-0 text-[var(--ov-muted)]"
+            className="ov-btn-ghost h-6 w-6 px-0! text-[var(--ov-muted)]"
           >
-            <IconRefresh size={12} />
+            <IconRefresh size={16} />
           </button>
         </div>
 
@@ -448,7 +461,7 @@ export function ExplorerToolbar({
             onClick={onSelectList}
             className={`ov-seg-item px-2 ${viewMode === 'list' ? 'ov-seg-item-active' : ''}`}
           >
-            <IconViewList size={13} />
+            <IconViewList size={16} />
           </button>
           <button
             type="button"
@@ -459,7 +472,7 @@ export function ExplorerToolbar({
             onClick={onSelectGrid}
             className={`ov-seg-item px-2 ${viewMode === 'grid' ? 'ov-seg-item-active' : ''}`}
           >
-            <IconViewGrid size={13} />
+            <IconViewGrid size={16} />
           </button>
           {onSelectColumns && <button
             type="button"
@@ -470,7 +483,7 @@ export function ExplorerToolbar({
             onClick={onSelectColumns}
             className={`ov-seg-item px-2 ${viewMode === 'columns' ? 'ov-seg-item-active' : ''}`}
           >
-            <IconViewColumns size={13} />
+            <IconViewColumns size={16} />
           </button>}
         </div>
 
@@ -489,8 +502,8 @@ export function ExplorerToolbar({
             onClick={onToggleViewOptions}
             className={`ov-btn-ghost h-7 px-2 ${viewOptionsOpen ? 'ov-btn-ghost-active' : ''}`}
           >
-            <IconSliders size={13} />
-            <IconChevronDown size={10} className="text-[var(--ov-muted)]" />
+            <IconSliders size={16} />
+            <IconChevronDown size={12} className="text-[var(--ov-muted)]" />
           </button>
           {viewOptionsOpen && createPortal(
             <div
@@ -575,9 +588,9 @@ export function ExplorerToolbar({
           title={t('explorer.preview')}
           data-testid="explorer-toggle-preview"
           onClick={onTogglePreview}
-          className={`ov-btn-ghost h-7 w-7 px-0 ${!previewHidden ? 'ov-btn-ghost-active' : ''}`}
+          className={`ov-btn-ghost h-7 w-7 px-0! ${!previewHidden ? 'ov-btn-ghost-active' : ''}`}
         >
-          <IconPreview size={14} />
+          <IconPreview size={16} />
         </button>
       </div>
     </>
