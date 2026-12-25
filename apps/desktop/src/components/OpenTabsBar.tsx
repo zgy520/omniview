@@ -27,7 +27,7 @@ import {
   type TabDropTarget,
   type TabRect,
 } from '../utils/tabReorder';
-import { planPinnedTabs } from '../utils/tabLayout';
+import { planPinnedTabs, tabDirectoryHints, tabNameParts } from '../utils/tabLayout';
 
 interface OpenTabsBarProps {
   tabs: DocOpenResponse[];
@@ -120,25 +120,33 @@ interface TabDragSession {
   dropTarget: TabDropTarget | null;
 }
 
-const TabFace = memo(function TabFace({ tab, directoryId, label, tooltip, active, pinned, locked,
+const TabFace = memo(function TabFace({ tab, directoryId, label, tooltip, active, hint, locked,
   duplicate, failed, focusable, selectDoc, selectDir }: {
   tab?: DocOpenResponse; directoryId?: string; label: string; tooltip: string;
-  active: boolean; pinned: boolean; locked?: boolean; duplicate?: number | null;
+  active: boolean; hint?: string; locked?: boolean; duplicate?: number | null;
   failed?: boolean; focusable: boolean;
   selectDoc: OpenTabsBarProps['onSelectTab']; selectDir: OpenTabsBarProps['onSelectDirectoryTab'];
 }) {
   const { t } = useTranslation('common');
+  const isFile = !!tab;
+  const [prefix, suffix] = useMemo(() => isFile ? tabNameParts(label) : [label, ''], [isFile, label]);
+  const accessibleName = [label, hint, duplicate != null && t('app_shell.duplicate_instance', { index: duplicate }),
+    locked && t('explorer.locked')].filter(Boolean).join(' ');
   return (
     <button type="button" role="tab" aria-selected={active} tabIndex={focusable ? 0 : -1}
       onClick={() => tab ? selectDoc(tab.doc_id) : selectDir?.(directoryId!)}
-      title={tooltip}
+      title={tooltip} aria-label={accessibleName}
       className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 ps-2.5 pe-1.5 text-start">
       {tab ? (
         <span className={`inline-flex shrink-0 transition-opacity ${active ? 'opacity-100' : 'opacity-70 group-hover:opacity-100'}`}>
           <FileTypeBadgeIcon ext={tab.metadata.mime_or_ext} viewerKind={tab.viewer_kind} size={13} />
         </span>
       ) : <IconFolderOpen size={13} className="shrink-0" />}
-      <span className="min-w-0 truncate">{label}</span>
+      <span className="ov-tab-name flex min-w-0 items-center" dir="auto">
+        <span className="min-w-0 truncate">{prefix}</span>
+        {suffix && <span className="ov-tab-suffix min-w-0 whitespace-nowrap">{suffix}</span>}
+      </span>
+      {hint && <span className="ov-tab-hint min-w-0 truncate text-[var(--ov-muted)]">{hint}</span>}
       {duplicate != null && (
         <span data-testid={`open-tab-duplicate-badge-${tab?.doc_id}`}
           aria-label={t('app_shell.duplicate_instance', { index: duplicate })}
@@ -148,7 +156,6 @@ const TabFace = memo(function TabFace({ tab, directoryId, label, tooltip, active
       )}
       {failed && <span aria-hidden="true" className="shrink-0 font-semibold text-[var(--ov-danger)]">!</span>}
       {locked && <span aria-label={t('explorer.locked')} className="shrink-0 text-[10px]">🔒</span>}
-      {pinned && <span className="sr-only">{t('app_shell.pinned_tab_badge')}</span>}
     </button>
   );
 });
@@ -329,6 +336,7 @@ export function OpenTabsBar({
     tabButtons[nextIdx]?.focus({ preventScroll: true });
   };
 
+  const hints = useMemo(() => showFilePaths ? tabDirectoryHints(tabs) : null, [tabs, showFilePaths]);
   const docMetaById = useMemo(() => {
     const seen = new Map<string, { first: number; count: number }>();
     const entries = new Map<number, {
@@ -674,7 +682,7 @@ export function OpenTabsBar({
             isDragging ? 'ov-tab-dragging' : ''
           }`}
         >
-          <TabFace tab={tab} label={tab.metadata.title} tooltip={tooltip} active={isActive} pinned={isPinned}
+          <TabFace tab={tab} label={tab.metadata.title} tooltip={tooltip} active={isActive} hint={hints?.get(tab.uri)}
             duplicate={duplicateBadge} failed={hasWakeError} focusable={isActive || (!hasRenderedActive && barIndex === 0)}
             selectDoc={onSelectTab} selectDir={onSelectDirectoryTab} />
           {isPinned ? (
@@ -695,9 +703,7 @@ export function OpenTabsBar({
                 e.stopPropagation();
                 onCloseTab(tab.doc_id);
               }}
-              className={`me-1.5 shrink-0 cursor-pointer rounded p-1 transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] focus-visible:opacity-100 group-focus-within:opacity-100 ${
-                isActive ? 'opacity-80' : 'opacity-0 group-hover:opacity-75'
-              }`}
+              className="ov-tab-close cursor-pointer rounded p-1 transition-opacity hover:text-[var(--ov-fg)]"
             >
               <IconClose size={10} />
             </button>
@@ -741,7 +747,7 @@ export function OpenTabsBar({
           isDragging ? 'ov-tab-dragging' : ''
         }`}
       >
-        <TabFace directoryId={dirTab.viewId} label={label} tooltip={label} active={isActive} pinned={!!dirTab.pinned}
+        <TabFace directoryId={dirTab.viewId} label={label} tooltip={label} active={isActive}
           locked={!!dirTab.lockedRootUri} focusable={isActive || (!hasRenderedActive && barIndex === 0)}
           selectDoc={onSelectTab} selectDir={onSelectDirectoryTab} />
         {dirTab.pinned ? (
@@ -762,9 +768,7 @@ export function OpenTabsBar({
               e.stopPropagation();
               onCloseDirectoryTab?.(dirTab.viewId);
             }}
-            className={`me-1.5 shrink-0 cursor-pointer rounded p-1 transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] focus-visible:opacity-100 group-focus-within:opacity-100 ${
-              isActive ? 'opacity-80' : 'opacity-0 group-hover:opacity-75'
-            }`}
+            className="ov-tab-close cursor-pointer rounded p-1 transition-opacity hover:text-[var(--ov-fg)]"
           >
             <IconClose size={10} />
           </button>

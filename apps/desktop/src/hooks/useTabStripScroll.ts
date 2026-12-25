@@ -122,7 +122,7 @@ export function useTabStripScroll(activeKey: string | null, count: number, rtl: 
     } else {
       const width = strip.clientWidth;
       const tab = strip.scrollWidth / Math.max(1, strip.childElementCount);
-      const step = Math.max(width / 2, (Math.floor(width / tab) - 1) * tab);
+      const step = Math.round(Math.max(width / 2, (Math.floor(width / tab) - 1) * tab));
       scrollBy(sign * step, 160);
     }
   }, [run, scrollBy, takeOver, releaseWidths]);

@@ -2028,6 +2028,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     expect(screen.getByRole('alert')).not.toHaveTextContent('%E6%8A%80');
     expect(screen.getByTestId('viewer-unavailable-card')).toHaveTextContent(LONG_FILE);
     expect(screen.getByTestId('open-tab-535')).toHaveTextContent(LONG_FILE);
+    expect(screen.getByTestId('open-tab-535').querySelector('.ov-tab-suffix')).toBeInTheDocument();
     assertNoLayoutViolations();
 
     const tabBar = screen.getByTestId('tab-bar');

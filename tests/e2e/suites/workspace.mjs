@@ -3,6 +3,27 @@ import { join } from 'node:path';
 
 export const workspace = [
   {
+    name: 'tab-labels', checks: ['UI-05:4'],
+    async run({ open, read, expect, point }, app) {
+      const names = Array.from({ length: 16 }, (_, i) => `payment-service-2026-12-${10 + i}.log`);
+      await Promise.all(names.map((name, i) => writeFile(join(app.dir, name), `entry ${i}`)));
+      await open(...names);
+      await expect('logs open with full accessible titles', `tab('${names[0]}')?.ariaSelected==='true' && !q('[data-testid^="open-tab--"]')`);
+      for (const [width, scale] of [[800, 1], [1280, 1.5], [1920, 1]]) {
+        await app.send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: scale, mobile: false });
+        await expect(`readable date and extension in ${width}px viewport`, `innerWidth===${width} && all('.ov-tab-name').length===16 && all('.ov-tab-name').every((el,i)=>{
+          const suffix=q('.ov-tab-suffix',el);
+          return el.clientWidth>=68 && el.textContent.endsWith((10+i)+'.log') && suffix && suffix.scrollWidth<=suffix.clientWidth+1 && el.parentElement.parentElement.offsetWidth>=128;
+        })`);
+        const neighbor = `tab('${names[2]}').getBoundingClientRect().left`;
+        const before = await read(neighbor);
+        await app.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...await point(`tab('${names[1]}')`) });
+        await expect('hover exposes close without moving its neighbor', `visible(q('.ov-tab-close',tab('${names[1]}').parentElement)) && ${neighbor}===${before}`);
+        await app.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 400, y: 300 });
+      }
+    },
+  },
+  {
     name: 'tab-scroll-scale', checks: ['UI-05:3'],
     async run({ open, wait, read, expect, point, metrics }, app) {
       const names = Array.from({ length: 200 }, (_, i) => `payment-service-2026-12-${String(i).padStart(3,'0')}.log`);
@@ -47,7 +68,9 @@ export const workspace = [
         opened = count;
       }
       const offset = await read(`${strip}.scrollLeft`);
-      const pos = await point(`all('[data-tab-no-drag]',${strip}).find(el => { const x=el.getBoundingClientRect().left; return x>300 && x<550; })`);
+      const target = `all('[data-tab-no-drag]',${strip}).find(el => { const x=el.getBoundingClientRect().left; return x>300 && x<550; })`;
+      await sendMouse('mouseMoved', await point(`${target}.parentElement`));
+      const pos = await point(target);
       await sendMouse('mouseMoved', pos);
       for (let i = 1; i <= 10; i++) {
         await sendMouse('mousePressed', pos);

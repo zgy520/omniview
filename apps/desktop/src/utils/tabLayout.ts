@@ -1,4 +1,51 @@
 import { tabViewKey, type ViewRef } from '../store/appStore';
+import type { DocOpenResponse } from '../types/engine';
+import { formatResourceUriLocation } from './resourceUri';
+
+/** Only colliding names need directory hints. Count each directory once, even for duplicate views. */
+export function tabDirectoryHints(tabs: readonly DocOpenResponse[]): Map<string, string> {
+  const byTitle = new Map<string, Set<string>>();
+  for (const { uri, metadata } of tabs) {
+    const title = metadata.title;
+    if (!byTitle.has(title)) byTitle.set(title, new Set());
+    byTitle.get(title)!.add(uri);
+  }
+  const hints = new Map<string, string>();
+  for (const uris of byTitle.values()) {
+    if (uris.size < 2) continue;
+    const parts = new Map<string, string[]>();
+    for (const uri of uris) {
+      const { directory } = formatResourceUriLocation(uri);
+      if (directory) parts.set(uri, directory.split(/[\\/]/).filter(Boolean));
+    }
+    // Work from the leaf towards the root until each suffix is unique.
+    let pending = [...parts.keys()];
+    for (let depth = 1; pending.length; depth++) {
+      const counts = new Map<string, number>();
+      for (const uri of pending) {
+        const path = parts.get(uri)!;
+        const suffix = path.slice(-depth).join('/') || '/';
+        hints.set(uri, suffix);
+        counts.set(suffix, (counts.get(suffix) ?? 0) + 1);
+      }
+      pending = pending.filter(uri => depth < parts.get(uri)!.length && counts.get(hints.get(uri)!)! > 1);
+    }
+  }
+  return hints;
+}
+
+/** A CSS ellipsis on the prefix preserves the date/version and extension at the end.
+ * Split at a grapheme boundary; a name that fits still displays in full. */
+let graphemes: Intl.Segmenter | undefined;
+export function tabNameParts(name: string): [string, string] {
+  if (name.length < 10) return [name, ''];
+  const ext = name.lastIndexOf('.');
+  const length = ext > 0 ? Math.min(10, Math.max(6, name.length - ext + 5)) : 7;
+  if (!Intl.Segmenter) return [name, ''];
+  graphemes ??= new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+  const split = graphemes.segment(name).containing(name.length - length)?.index ?? 0;
+  return split > 1 ? [name.slice(0, split), name.slice(split)] : [name, ''];
+}
 
 /** Keep pinned tabs outside the scroller. The reserved budget includes the
  * overflow control, and never consumes the ordinary active tab's space. */

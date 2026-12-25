@@ -133,7 +133,7 @@ body,
   gap: 0;
   height: calc(100% - 1px);
   max-width: 13rem;
-  min-inline-size: min(6rem, 100%);
+  min-inline-size: min(8rem, 100%);
   flex-shrink: 1;
   margin-block-end: 1px;
   padding-inline: 0;
@@ -166,7 +166,41 @@ body,
   max-inline-size: 8rem;
 }
 .ov-tab-strip .ov-tab {
+  flex: 0 1 13rem;
+}
+.ov-tab-name {
   flex: 0 1 auto;
+}
+.ov-tab-suffix {
+  flex: 0 0 auto;
+  max-inline-size: 70%;
+  overflow: hidden;
+  display: flex;
+  justify-content: end;
+}
+.ov-tab-hint {
+  flex: 0 0 auto;
+  max-inline-size: 46%;
+  font-size: 0.6875rem;
+  padding-inline-start: 0.25rem;
+  border-inline-start: 1px solid var(--ov-border);
+}
+.ov-tab-close {
+  position: absolute;
+  inset-inline-end: 0.25rem;
+  opacity: 0;
+  pointer-events: none;
+}
+.ov-tab-strip .ov-tab:is(.ov-tab-active, :hover, :focus-within) > [role="tab"] {
+  padding-inline-end: 1.5rem;
+}
+.ov-tab:is(.ov-tab-active, :hover, :focus-within) .ov-tab-close {
+  opacity: 0.8;
+  pointer-events: auto;
+}
+.ov-tab .ov-tab-close:is(:hover, :focus-visible) {
+  opacity: 1;
+  background-color: var(--ov-accent-soft);
 }
 
 .ov-tab::after {
@@ -359,7 +393,8 @@ body,
 }
 
 .ov-tab-scroll-btn {
-  inline-size: 1.625rem;
+  inline-size: 1.875rem;
+  block-size: 1.875rem;
   padding-inline: 0;
   touch-action: none;
   user-select: none;

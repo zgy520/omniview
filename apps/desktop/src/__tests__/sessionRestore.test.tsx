@@ -399,10 +399,10 @@ describe('Full workspace session & per-file view state restoration', () => {
 
     // Clicking the dormant deleted.log tab surfaces FILE_NOT_FOUND and keeps
     // the placeholder (marked, retryable) instead of dropping the session entry
-    const deletedBtn = within(tabBar).getByText('deleted.log');
+    const deletedBtn = within(tabBar).getByRole('tab', { name: 'deleted.log' });
     fireEvent.click(deletedBtn);
     expect(await screen.findByTestId('wake-error-placeholder')).toBeInTheDocument();
-    expect(within(tabBar).getByText('deleted.log')).toBeInTheDocument();
+    expect(within(tabBar).getByRole('tab', { name: 'deleted.log' })).toBeInTheDocument();
     // Removing it explicitly is what drops it; b.png becomes active again
     fireEvent.click(screen.getByTestId('wake-error-remove-btn'));
     await waitFor(() => {
@@ -546,7 +546,7 @@ describe('Full workspace session & per-file view state restoration', () => {
 
     const strip = await screen.findByTestId('tab-bar');
     const tabAEl = await screen.findByTestId('open-tab-901');
-    const tabBText = await within(strip).findByText('order-b.png');
+    const tabBText = await within(strip).findByRole('tab', { name: 'order-b.png' });
     const tabBEl = tabBText.closest('[data-testid^="open-tab-"]') as HTMLElement;
     expect(tabBEl).not.toBeNull();
     expect(await screen.findByTestId('log-line-0')).toBeInTheDocument();
@@ -683,7 +683,7 @@ describe('Full workspace session & per-file view state restoration', () => {
 
     const tabBar = await screen.findByTestId('tab-bar');
     await waitFor(() => {
-      expect(within(tabBar).getByText('double-clicked.log')).toBeInTheDocument();
+      expect(within(tabBar).getByRole('tab', { name: 'double-clicked.log' })).toBeInTheDocument();
       expect(within(tabBar).getByText('old-1.log')).toBeInTheDocument();
       expect(within(tabBar).getByText('old-2.log')).toBeInTheDocument();
     });
@@ -769,7 +769,7 @@ describe('Full workspace session & per-file view state restoration', () => {
 
     const tabBar = await screen.findByTestId('tab-bar');
     await waitFor(() => {
-      expect(within(tabBar).getByText('valid-next.log')).toBeInTheDocument();
+      expect(within(tabBar).getByRole('tab', { name: 'valid-next.log' })).toBeInTheDocument();
       expect(within(tabBar).getByText('later.log')).toBeInTheDocument();
     });
     expect(within(tabBar).queryByText('gone.log')).not.toBeInTheDocument();

@@ -107,7 +107,7 @@ describe('OpenTabsBar overflow scrolling, wheel support, and searchable All-Tabs
     expect(left).toBeDisabled();
     expect(right).toBeEnabled();
     fireEvent.click(right);
-    await waitFor(() => expect(strip.scrollLeft).toBeCloseTo(1600 / 6, 0));
+    await waitFor(() => expect(strip.scrollLeft).toBe(267));
     expect(strip.scrollLeft).toBeLessThan(400);
     expect(left).toBeEnabled();
     strip.scrollLeft = 1150;
@@ -116,7 +116,7 @@ describe('OpenTabsBar overflow scrolling, wheel support, and searchable All-Tabs
     expect(right).toBeDisabled();
     expect(left).toBeVisible();
     fireEvent.click(left);
-    await waitFor(() => expect(strip.scrollLeft).toBeCloseTo(1200 - 1600 / 6, 0));
+    await waitFor(() => expect(strip.scrollLeft).toBe(933));
     expect(right).toBeEnabled();
     expect(onSelectTab).not.toHaveBeenCalled();
     const scrollIndicator = screen.getByTestId('tab-scroll-indicator');
@@ -570,6 +570,24 @@ describe('TAB-01/02 pinned partition and searchable overflow', () => {
     await waitFor(() => expect(strip.scrollLeft).toBeGreaterThan(2800));
     expect(pin.scrollLeft).toBe(0);
     expect(p.onSelectTab).not.toHaveBeenCalled();
+  });
+  it('keeps the distinguishing suffix, shortest unique parent and duplicate number without leaking private paths', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const title = 'payment-service-2026-12-25.log';
+    const tabs = [makeTab(1, title, 'D:/work/dev/logs'), makeTab(2, title, 'D:/work/prod/logs'),
+      makeTab(3, title, 'D:/work/dev/logs'), makeTab(4, title, 'D:/work/staging')];
+    const node = (showFilePaths: boolean) => <I18nextProvider i18n={i18n}><OpenTabsBar {...props()}
+      tabs={tabs} activeDocId={1} tabMenuOpen={false} showFilePaths={showFilePaths} /></I18nextProvider>;
+    const { rerender } = render(node(true));
+    const first = screen.getByTestId('open-tab-1');
+    expect(first.querySelector('.ov-tab-suffix')).toHaveTextContent('25.log');
+    expect(first.querySelector('.ov-tab-hint')).toHaveTextContent(/^dev\/logs$/);
+    expect(screen.getByTestId('open-tab-2')).toHaveTextContent('prod/logs');
+    expect(screen.getByTestId('open-tab-4').querySelector('.ov-tab-hint')).toHaveTextContent(/^staging$/);
+    expect(screen.getByTestId('open-tab-duplicate-badge-3')).toHaveTextContent('#2');
+    rerender(node(false));
+    expect(screen.getByTestId('tab-bar').innerHTML).not.toMatch(/work|staging|dev\/logs|prod\/logs/);
+    expect(within(first).getByRole('tab')).toHaveAttribute('title', title);
   });
 
   it('repeats only while held, with no extra page on release or continued scrolling after blur', async () => {

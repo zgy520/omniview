@@ -11,7 +11,7 @@ const helpers = `
     find = (s, needle, root) => all(s,root).find(e => text(e).includes(needle)),
     btn = name => all('button').find(e => visible(e) && [e.ariaLabel,e.title,text(e).trim()].includes(name)),
     row = name => find('[data-testid="explorer-item"]',name),
-    tab = name => find('[role=tab]',name),
+    tab = name => all('[role=tab]').find(e => visible(e) && (q('.ov-tab-name',e)?.textContent ?? text(e)).includes(name)),
     painted = e => visible(e) && e.complete && e.naturalWidth > 0 && e.naturalHeight > 0,
     active = () => document.activeElement,
     frameText = () => all('iframe').filter(visible).map(e=>e.contentDocument?.body?.innerText ?? '').join(' '),
