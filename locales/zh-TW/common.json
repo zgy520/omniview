@@ -1482,6 +1482,11 @@
     "default_actual_size": "實際大小 (100%)"
   },
   "entitlement": {
+    "tiers": {
+      "free": "免費版",
+      "pro": "Pro",
+      "pro_ai_addon": "Pro + AI"
+    },
     "badge_btn": "權益 · {tier}",
     "modal_title": "訂閱權益與隱私合規",
     "current_tier": "目前訂閱等級：{tier}",

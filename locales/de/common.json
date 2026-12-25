@@ -1482,6 +1482,11 @@
     "default_actual_size": "Originalgröße (100 %)"
   },
   "entitlement": {
+    "tiers": {
+      "free": "Kostenlos",
+      "pro": "Pro",
+      "pro_ai_addon": "Pro + AI"
+    },
     "badge_btn": "Tarif · {tier}",
     "modal_title": "Abonnement & Datenschutz (GDPR / CCPA)",
     "current_tier": "Aktueller Tarif: {tier}",

@@ -154,7 +154,7 @@
   "status": {
     "ready": "就绪",
     "ms_unit": "{ms} 毫秒",
-    "tier_label": "版本：{tier}",
+    "tier_label": "订阅：{tier}",
     "no_file": "未打开文件",
     "viewer_kind_label": "格式：{kind}",
     "line_pos": "第 {line} 行",
@@ -1482,6 +1482,11 @@
     "default_actual_size": "实际大小 (100%)"
   },
   "entitlement": {
+    "tiers": {
+      "free": "免费版",
+      "pro": "Pro",
+      "pro_ai_addon": "Pro + AI"
+    },
     "badge_btn": "权益 · {tier}",
     "modal_title": "订阅权益与隐私合规",
     "current_tier": "当前订阅等级：{tier}",

@@ -154,7 +154,8 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
     expect(within(statusbar).getByText('Ready')).toBeInTheDocument();
     expect(within(statusbar).getByText('Light')).toBeInTheDocument();
     expect(within(statusbar).getByText('English')).toBeInTheDocument();
-    expect(within(statusbar).getByText('Plan: free')).toBeInTheDocument();
+    expect(within(statusbar).getByText('Plan: Free')).toBeInTheDocument();
+    expect(i18n.t('entitlement.tiers.pro_ai_addon')).toBe('Pro + AI');
   });
 
   it('updates top title/path, Row 2 personalized controls, and bottom status bar when selecting and switching files', async () => {

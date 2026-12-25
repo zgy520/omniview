@@ -75,7 +75,7 @@ export function AboutModal({ open, onClose, tier }: AboutModalProps) {
         <div className="flex items-center justify-between rounded border border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-3 py-2">
           <span className="text-[var(--ov-muted)]">{t('about.edition_label')}</span>
           <span className="font-medium text-[var(--ov-fg)]">
-            {t('status.tier_label', { tier })}
+            {t('status.tier_label', { tier: t(`entitlement.tiers.${tier}`) })}
           </span>
         </div>
       </div>

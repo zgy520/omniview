@@ -1482,6 +1482,11 @@
     "default_actual_size": "Actual Size (100%)"
   },
   "entitlement": {
+    "tiers": {
+      "free": "Free",
+      "pro": "Pro",
+      "pro_ai_addon": "Pro + AI"
+    },
     "badge_btn": "Plan · {tier}",
     "modal_title": "Subscription & Privacy Compliance",
     "current_tier": "Current Plan: {tier}",

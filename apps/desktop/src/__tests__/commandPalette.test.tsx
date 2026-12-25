@@ -129,7 +129,7 @@ describe('CommandPalette and SettingsModal components', () => {
       </I18nextProvider>,
     );
 
-    expect(await screen.findByText('Current Plan: pro')).toBeInTheDocument();
+    expect(await screen.findByText('Current Plan: Pro')).toBeInTheDocument();
     expect(
       screen.getByText('Offline grace window active — paid features remain unlocked'),
     ).toBeInTheDocument();

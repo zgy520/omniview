@@ -1482,6 +1482,11 @@
     "default_actual_size": "実際のサイズ (100%)"
   },
   "entitlement": {
+    "tiers": {
+      "free": "無料版",
+      "pro": "Pro",
+      "pro_ai_addon": "Pro + AI"
+    },
     "badge_btn": "プラン · {tier}",
     "modal_title": "ライセンスとプライバシー設定",
     "current_tier": "現在のプラン: {tier}",
