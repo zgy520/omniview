@@ -4,6 +4,8 @@ import type { DiffInlineSpan, DiffRow } from '../../generated/text';
 import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 import { DIFF_WINDOW_ROWS, useTextDiff } from './useTextDiff';
 
+import { IconClose } from '../Icons';
+
 interface TextDiffViewProps {
   docId: number;
   leftTitle: string;
@@ -427,8 +429,8 @@ export function TextDiffPicker({
     >
       <div className="flex min-w-0 items-center gap-2">
         <span className="min-w-0 flex-1 truncate font-semibold">{t('text_viewer.diff_open')}</span>
-        <button type="button" data-testid="diff-picker-close-btn" aria-label={t('properties.close')} className="ov-btn-ghost" onClick={onClose}>
-          ×
+        <button type="button" data-testid="diff-picker-close-btn" aria-label={t('properties.close')} className="ov-btn-ghost inline-flex items-center justify-center" onClick={onClose}>
+          <IconClose size={12} />
         </button>
       </div>
       <button

@@ -7,6 +7,8 @@ import type { LogLevelKey, TextAdaptiveCapabilities } from './utils/textDocument
 import type { FilterChipItem } from './utils/textViewerHelpers';
 import { createLogNumberFormat } from './utils/logNumbers';
 
+import { IconClose } from '../Icons';
+
 export interface TextSearchFilterBarProps {
   searchOpen: boolean;
   searchMode: 'find' | 'filter';
@@ -262,7 +264,7 @@ export function TextSearchFilterBar({
               onClick={withFocus(onClearSearchQuery)}
               className="absolute end-6 top-1/2 -translate-y-1/2 rounded px-1 text-xs leading-none text-[var(--ov-muted)] hover:bg-[var(--ov-accent-soft)] hover:text-[var(--ov-fg)]"
             >
-              ×
+              <IconClose size={11} />
             </button>
           )}
           <button
@@ -356,7 +358,7 @@ export function TextSearchFilterBar({
               onClick={withFocus(onClearExcludeQuery)}
               className="absolute end-1 top-1/2 -translate-y-1/2 rounded px-1 text-xs leading-none text-[var(--ov-muted)] hover:bg-[var(--ov-accent-soft)] hover:text-[var(--ov-fg)]"
             >
-              ×
+              <IconClose size={11} />
             </button>
           )}
         </div>
@@ -642,7 +644,7 @@ export function TextSearchFilterBar({
                     onClick={() => onRemoveFilterChip('include', chip.id)}
                     className="rounded-full px-1 text-[10px] leading-none text-[var(--ov-muted)] hover:bg-[var(--ov-accent-soft)] hover:text-[var(--ov-fg)]"
                   >
-                    ×
+                    <IconClose size={11} />
                   </button>
                 </div>
               ))}
@@ -678,7 +680,7 @@ export function TextSearchFilterBar({
                     onClick={() => onRemoveFilterChip('exclude', chip.id)}
                     className="rounded-full px-1 text-[10px] leading-none text-[var(--ov-muted)] hover:bg-[var(--ov-accent-soft)] hover:text-[var(--ov-fg)]"
                   >
-                    ×
+                    <IconClose size={11} />
                   </button>
                 </div>
               ))}

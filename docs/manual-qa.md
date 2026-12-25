@@ -1018,3 +1018,13 @@
 - [ ] Snapshot Studio 多窗定向：打开多页画布并激活目标页后，通过 Snapshot Studio 发送截图/摘录，确认写入的是当前激活画布页且主窗弹出发送成功/失败反馈。
 - [ ] Markdown 分屏预览本地/粘贴图片：在编辑 Markdown 文档时引用相对路径本地图片及粘贴图片，确认分屏预览均能正确渲染且无破图。
 - [ ] 画布 Undo/Bold 开关与快捷键：在画布新建文字块并输入文字，连续点击加粗按钮验证“开 → 关 → 开”正常切换；按 `Ctrl+Z` 首次撤销打字并保留块本身，再次按 `Ctrl+Z` 才删除块；验证 `Ctrl+A` 全选、`Ctrl+D` 复制偏移、`Arrow`/`Shift+Arrow` 微调与 `Explorer` 属性弹窗 `Esc`/焦点陷阱。
+
+<a id="phase2-package-d"></a>
+## P2-12 · 2026-12-26 延后项收口（Package D）Windows 真机复核
+
+- [ ] 画布附件引用计数与 CAS GC：两页引用同一张托管图片时删掉一页，确认另一页仍可正常显示图片；再删掉第二页后确认 `notes_assets/` 中该孤儿文件被清理；确认 `Linked` 外部大视频删除块/页后源视频完好无损。
+- [ ] >64 MiB `Linked` 视频 `HEAD` 与拖动：将大于 64 MiB 的本地 MP4 以 `Linked` 模式插入画布，确认首帧可加载、播放器 `HEAD` 返回 `200` + `Accept-Ranges: bytes` + 完整 `Content-Length`、无 `Range` 请求返回首段 `206`、时间轴随意拖动无 404 或内存飙升。
+- [ ] 画布内 `Ctrl+F` 搜索：在包含视口外块与多类型块的画布按 `Ctrl+F` 输入关键词，确认计数正确、回车/`Shift+Enter` 可跨块居中跳转并高亮，`Esc` 关闭后键盘焦回到画布根容器。
+- [ ] 侧栏笔记本导出：在 `NotesSidebarTree` 点击笔记本行导出按钮，确认浮动菜单不被侧栏滚动容器裁剪，分别导出 `.ovnote` 与 Markdown 目录均成功并显示结果提示。
+- [ ] 标签溢出弹层无障碍：打开标签列表弹层，验证 `Tab` / `Shift+Tab` 焦点锁定在弹层内、上下方向键同步更新 `aria-activedescendant` 与 `aria-selected`。
+- [ ] 图标一致性复核：抽查 EPUB/PDF/Office/Text 各类旧弹窗关闭按钮、菜单勾选项及工具栏图标，确认无原始 `×`/`✕`/`✓` 文本符号残缺错位，且 16×16 线条粗细视觉一致。

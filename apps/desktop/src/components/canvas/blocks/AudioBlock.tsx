@@ -7,6 +7,8 @@ import {
   type MediaTimestampNote,
 } from '../blockSchemas';
 
+import { IconClose } from '../../Icons';
+
 export interface AudioBlockProps {
   pageId: string;
   payloadJson: string;
@@ -172,7 +174,7 @@ export function AudioBlock({ pageId, payloadJson, onChangePayload }: AudioBlockP
                 onClick={() => handleDeleteNote(item.id)}
                 className="ov-btn-ghost h-4 shrink-0 px-1 text-[10px] text-[var(--ov-muted)]"
               >
-                ×
+                <IconClose size={11} />
               </button>
             </li>
           ))}

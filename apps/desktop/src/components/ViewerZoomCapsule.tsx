@@ -1,5 +1,5 @@
 import { useRef, type Ref, type RefObject } from 'react';
-import { IconChevronDown } from './Icons';
+import { IconCheck, IconChevronDown } from './Icons';
 import { handleMenuKeyDown, useMenuFocus } from '../utils/focusTrap';
 
 export interface ZoomFitOption {
@@ -137,7 +137,7 @@ export function ViewerZoomCapsule({
               >
                 <span className="flex items-center gap-1.5">
                   <span>{opt.label}</span>
-                  {opt.active && <span aria-hidden="true">✓</span>}
+                  {opt.active && <IconCheck size={12} className="shrink-0" />}
                 </span>
                 {opt.shortcut && <kbd className="ov-kbd">{opt.shortcut}</kbd>}
               </button>

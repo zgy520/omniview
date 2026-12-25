@@ -266,6 +266,26 @@ export const phase2 = [
       await assertContrast(ui, 'notes delete confirm button', `id('notes-delete-confirm-btn')`);
       await ui.click(`id('notes-delete-cancel-btn')`);
       await ui.expect('cancel keeps page', `!visible(id('notes-delete-confirm-dialog')) && !!id('${firstDelBtn}')`);
+
+      // In-canvas Ctrl+F search finds blocks and closes cleanly on Escape
+      await ui.click(`id('canvas-search-btn')`);
+      await ui.expect('canvas search bar opens', `visible(id('canvas-search-bar'))`);
+      await ui.type('Canvas');
+      await ui.expect('canvas search input receives query', `id('canvas-search-input')?.value === 'Canvas'`);
+      await ui.key('Escape');
+      await ui.expect('canvas search bar closes on Escape', `!visible(id('canvas-search-bar'))`);
+
+      // Notebook export menu opens via sidebar export button
+      const firstExpBtn = await ui.read(`q('[data-testid^="notes-export-notebook-"]')?.dataset.testid`);
+      if (!firstExpBtn) throw Error('notebook export button not found');
+      await app.send('Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        ...(await ui.read(`(() => { const r = q('[data-testid="${firstExpBtn}"]').closest('.group').getBoundingClientRect(); return { x: r.left + 20, y: r.top + r.height/2 }; })()`)),
+      });
+      await ui.click(`id('${firstExpBtn}')`);
+      await ui.expect('notebook export menu opens', `!!q('[data-testid^="notes-export-notebook-menu-"]')`);
+      await ui.key('Escape');
+      await ui.expect('notebook export menu closes on Escape', `!q('[data-testid^="notes-export-notebook-menu-"]')`);
     },
   },
   {

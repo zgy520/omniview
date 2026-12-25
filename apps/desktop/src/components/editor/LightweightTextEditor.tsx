@@ -44,6 +44,7 @@ import {
   IconSplitPreview,
   IconUndo,
   IconWrap,
+  IconCheck,
 } from '../Icons';
 import { ViewerStatusItems } from '../ShellSlots';
 import { ViewerMoreMenu } from '../ViewerMoreMenu';
@@ -1112,7 +1113,7 @@ export function LightweightTextEditor({
               className={`ov-menu-item justify-between gap-2 ${autoSave ? 'ov-menu-item-active' : ''}`}
             >
               <span className="truncate">{t('editor.auto_save')}</span>
-              {autoSave && <span aria-hidden="true">✓</span>}
+              {autoSave && <IconCheck size={12} className="shrink-0" />}
             </button>
           </ViewerMoreMenu>
 

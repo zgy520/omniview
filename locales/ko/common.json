@@ -106,7 +106,8 @@
     "action_canvas_pan": "캔버스 이동",
     "action_canvas_undo": "실행 취소 / 다시 실행",
     "action_canvas_delete": "선택 항목 삭제",
-    "action_switch_pane": "분할 창 포커스 전환"
+    "action_switch_pane": "분할 창 포커스 전환",
+    "action_canvas_find": "캔버스에서 찾기"
   },
   "home": {
     "title": "열람 준비 완료",
@@ -2024,6 +2025,12 @@
     "port_left": "왼쪽",
     "excerpt_sent": "캔버스로 발췌됨",
     "excerpt_to_canvas": "캔버스로 발췌",
-    "excerpt_failed": "발췌 내용을 캔버스로 보내지 못했습니다"
+    "excerpt_failed": "발췌 내용을 캔버스로 보내지 못했습니다",
+    "search_canvas": "캔버스에서 찾기",
+    "search_placeholder": "이 페이지의 블록 찾기…",
+    "search_prev": "이전 일치",
+    "search_next": "다음 일치",
+    "search_no_match": "일치 항목 없음",
+    "export_notebook": "노트북 내보내기"
   }
 }

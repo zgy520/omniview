@@ -1,4 +1,6 @@
-use crate::{AppError, AssetPayload, AssetRangeOutcome, ByteRangeSpec, ResourceUri};
+use crate::{
+    AppError, AssetHeadPayload, AssetPayload, AssetRangeOutcome, ByteRangeSpec, ResourceUri,
+};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_NOTE_TITLE_CHARS: usize = 256;
@@ -422,6 +424,7 @@ pub trait NotesStoragePort: Send + Sync {
         now_ms: i64,
     ) -> Result<(), AppError>;
     fn increment_attachment_ref(&self, att_id: &str, hlc_ts: &str) -> Result<i64, AppError>;
+    fn list_orphan_managed_attachments(&self) -> Result<Vec<CanvasAttachmentDto>, AppError>;
     fn relocate_uris(
         &self,
         old_uri: &str,
@@ -444,6 +447,7 @@ pub trait NotesCasPort: Send + Sync {
         uri: &ResourceUri,
         spec: ByteRangeSpec,
     ) -> Result<AssetRangeOutcome, AppError>;
+    fn delete_file(&self, uri: &ResourceUri) -> Result<(), AppError>;
 }
 
 /// Headless domain port implemented by `crates/omniview-notes` and wired in `omniview-wiring`.
@@ -480,6 +484,11 @@ pub trait NotesPort: Send + Sync {
         &self,
         args: NotesIngestFileUriArgs,
     ) -> Result<NotesIngestAttachmentResult, AppError>;
+    fn stat_attachment_asset(
+        &self,
+        page_id: &str,
+        att_id: &str,
+    ) -> Result<AssetHeadPayload, AppError>;
     fn read_attachment_asset(&self, page_id: &str, att_id: &str) -> Result<AssetPayload, AppError>;
     fn read_attachment_range(
         &self,
@@ -487,6 +496,7 @@ pub trait NotesPort: Send + Sync {
         att_id: &str,
         spec: ByteRangeSpec,
     ) -> Result<AssetRangeOutcome, AppError>;
+    fn gc_unreferenced_attachments(&self) -> Result<u64, AppError>;
     fn on_resource_mutated(
         &self,
         kind: crate::ResourceMutationKind,

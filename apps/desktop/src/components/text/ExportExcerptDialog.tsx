@@ -3,6 +3,8 @@ import { useTranslation } from 'react-i18next';
 import type { TextExcerptFormat, TextExcerptSource, TextExportExcerptResponse } from '../../types/engine';
 import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 
+import { IconClose } from '../Icons';
+
 export interface ExcerptExportRequest {
   source: TextExcerptSource;
   sanitize: boolean;
@@ -190,7 +192,7 @@ export function ExportExcerptDialog({
           aria-label={t('text_viewer.search_close')}
           className="ov-btn-ghost px-1.5 text-sm leading-none"
         >
-          ×
+          <IconClose size={12} />
         </button>
       </div>
 

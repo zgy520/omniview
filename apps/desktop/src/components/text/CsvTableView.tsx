@@ -16,6 +16,8 @@ import { resolveCsvColumnCount } from './utils/csv';
 import { csvCellValue, resolveCsvNumberRule, type CsvNumberRule } from './utils/csvNumber';
 import { cutInline, utf8ByteLength } from './utils/jsonValueFormat';
 
+import { IconClose } from '../Icons';
+
 interface CsvTableViewProps {
   bookmarkScroller?: React.RefObject<HTMLDivElement | null>;
   locateBookmark?: (line: number, current: () => boolean) => Promise<number | false>;
@@ -407,7 +409,7 @@ export function CsvTableView({
               aria-label={t('text_viewer.search_close')}
               className="absolute end-1 text-xs leading-none text-[var(--ov-muted)] hover:text-[var(--ov-fg)]"
             >
-              ×
+              <IconClose size={12} />
             </button>
           )}
         </div>

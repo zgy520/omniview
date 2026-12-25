@@ -11,6 +11,7 @@ import {
   IconSource,
   IconWidthCentered,
   IconWrap,
+  IconCheck,
 } from '../Icons';
 import { ViewerStatusItems } from '../ShellSlots';
 import { ViewerDocumentBar } from '../ViewerDocumentBar';
@@ -495,7 +496,7 @@ export const TextViewerControls = memo(function TextViewerControls({
                 <button type="button" role="menuitemcheckbox" aria-checked={openLogEnd}
                   data-testid="open-log-end" className="ov-menu-item justify-between"
                   onClick={() => runMenuAction(onToggleLogEnd)}>
-                  {t('text_viewer.open_log_end')} {openLogEnd && <span aria-hidden="true">✓</span>}
+                  {t('text_viewer.open_log_end')} {openLogEnd && <IconCheck size={12} className="inline-block shrink-0" />}
                 </button>
                 {LOG_WINDOWS.slice(0, 3).map((scope) => (
                   <button key={scope.key} type="button" role="menuitem"
@@ -531,7 +532,7 @@ export const TextViewerControls = memo(function TextViewerControls({
                 {t('text_viewer.bookmarks_toggle')}
                 {bookmarkCount > 0 && ` (${bookmarkCount})`}
               </span>
-              {bookmarksOpen && <span aria-hidden="true" className="text-[11px] font-semibold">✓</span>}
+              {bookmarksOpen && <IconCheck size={12} className="shrink-0" />}
             </button>
             {markdown && adaptiveCaps.showTail && (
               <button
@@ -542,7 +543,7 @@ export const TextViewerControls = memo(function TextViewerControls({
                 onClick={() => runMenuAction(onToggleTail)}
               >
                 <span>{t('text_viewer.tail_toggle')}</span>
-                {tailEnabled && <span aria-hidden="true" className="text-[11px] font-semibold">✓</span>}
+                {tailEnabled && <IconCheck size={12} className="shrink-0" />}
               </button>
             )}
             <div className="ov-menu-separator" />
@@ -566,7 +567,7 @@ export const TextViewerControls = memo(function TextViewerControls({
                 className={`ov-menu-item justify-between gap-3 ${showWhitespace ? 'ov-menu-item-active' : ''}`}
               >
                 <span>{t('text_viewer.whitespace_toggle')}</span>
-                {showWhitespace && <span aria-hidden="true" className="text-[11px] font-semibold">✓</span>}
+                {showWhitespace && <IconCheck size={12} className="shrink-0" />}
               </button>
             )}
             {adaptiveCaps.showFoldStacks && (
@@ -579,7 +580,7 @@ export const TextViewerControls = memo(function TextViewerControls({
                 className={`ov-menu-item justify-between gap-3 ${foldAllStacks ? 'ov-menu-item-active' : ''}`}
               >
                 <span>{t('text_viewer.fold_stacks')}</span>
-                {foldAllStacks && <span aria-hidden="true" className="text-[11px] font-semibold">✓</span>}
+                {foldAllStacks && <IconCheck size={12} className="shrink-0" />}
               </button>
             )}
             {adaptiveCaps.showTimeline && (
@@ -596,7 +597,7 @@ export const TextViewerControls = memo(function TextViewerControls({
                 <span>{t('text_viewer.histogram_toggle')}</span>
                 <span className="flex items-center gap-1.5">
                   {(histogramOpen || hasSelectedTimeRange) && (
-                    <span aria-hidden="true" className="text-[11px] font-semibold">✓</span>
+                    <IconCheck size={12} className="shrink-0" />
                   )}
                   <kbd className="ov-kbd">Alt+H</kbd>
                 </span>
@@ -636,7 +637,7 @@ export const TextViewerControls = memo(function TextViewerControls({
                   className={`ov-menu-item justify-between gap-3 ${forceLogMode ? 'ov-menu-item-active' : ''}`}
                 >
                   <span>{t('text_viewer.log_mode_toggle')}</span>
-                  {forceLogMode && <span aria-hidden="true" className="text-[11px] font-semibold">✓</span>}
+                  {forceLogMode && <IconCheck size={12} className="shrink-0" />}
                 </button>
               </>
             )}

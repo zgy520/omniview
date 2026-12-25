@@ -1,8 +1,9 @@
 use omniview_core::{
-    AppError, AssetPayload, AssetRangeOutcome, ByteRangeSpec, CanvasAttachmentDto,
-    NotesAttachmentMode, NotesCasPort, NotesIngestAttachmentResult, NotesStoragePort, ResourceUri,
-    MAX_CANVAS_MANAGED_ATTACHMENT_BYTES,
+    AppError, AssetHeadPayload, AssetPayload, AssetRangeOutcome, ByteRangeSpec,
+    CanvasAttachmentDto, NotesAttachmentMode, NotesCasPort, NotesIngestAttachmentResult,
+    NotesStoragePort, ResourceUri, MAX_CANVAS_MANAGED_ATTACHMENT_BYTES,
 };
+use std::collections::BTreeSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
@@ -305,6 +306,49 @@ fn static_mime(mime: &str) -> &'static str {
         "video/x-msvideo" => "video/x-msvideo",
         _ => "application/octet-stream",
     }
+}
+
+pub fn stat_asset(
+    storage: &dyn NotesStoragePort,
+    cas: &dyn NotesCasPort,
+    app_data_uri: &ResourceUri,
+    page_id: &str,
+    att_id: &str,
+) -> Result<AssetHeadPayload, AppError> {
+    let (att, uri) = resolve_attachment_uri(storage, app_data_uri, page_id, att_id)?;
+    let total_bytes = cas.stat_size(&uri)?;
+    Ok(AssetHeadPayload {
+        mime: static_mime(&att.mime),
+        total_bytes,
+    })
+}
+
+pub fn gc_unreferenced_managed(
+    storage: &dyn NotesStoragePort,
+    cas: &dyn NotesCasPort,
+    app_data_uri: &ResourceUri,
+) -> Result<u64, AppError> {
+    let orphans = storage.list_orphan_managed_attachments()?;
+    let mut candidate_uris = BTreeSet::new();
+    for att in orphans {
+        if att.storage_mode != NotesAttachmentMode::Managed {
+            continue;
+        }
+        if let Ok(uri) = cas_object_uri(app_data_uri, &att.blake3_hash, &att.mime) {
+            candidate_uris.insert(uri.as_str().to_string());
+        }
+    }
+    let mut removed = 0u64;
+    for raw in candidate_uris {
+        let Ok(uri) = ResourceUri::parse(&raw) else {
+            continue;
+        };
+        if cas.exists(&uri)? {
+            cas.delete_file(&uri)?;
+            removed += 1;
+        }
+    }
+    Ok(removed)
 }
 
 pub fn read_asset(

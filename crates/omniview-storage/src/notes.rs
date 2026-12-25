@@ -4,10 +4,73 @@ use omniview_core::{
     NotePageSummary, NoteSectionSummary, NotebookSummary, NotesAttachmentMode,
     NotesSavePagePatchArgs, NotesStoragePort, NotesTreeSnapshot,
 };
-use rusqlite::{params, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
+use std::collections::HashMap;
 
 fn db_err(label: &str, err: rusqlite::Error) -> AppError {
     AppError::internal(format!("{label}: {err}"))
+}
+
+fn extract_attachment_id(payload_json: &str) -> Option<String> {
+    let val = serde_json::from_str::<serde_json::Value>(payload_json).ok()?;
+    let id = val.get("attachmentId")?.as_str()?.trim();
+    if id.is_empty() {
+        None
+    } else {
+        Some(id.to_string())
+    }
+}
+
+fn adjust_attachment_refs(
+    tx: &Transaction<'_>,
+    deltas: &HashMap<String, i64>,
+    hlc_ts: &str,
+) -> Result<(), AppError> {
+    for (att_id, delta) in deltas {
+        if *delta < 0 {
+            tx.execute(
+                "UPDATE canvas_attachments
+                 SET ref_count = MAX(0, ref_count + ?2),
+                     hlc_ts = ?3,
+                     deleted_at_hlc = CASE WHEN ref_count + ?2 <= 0 THEN ?3 ELSE deleted_at_hlc END
+                 WHERE id = ?1",
+                params![att_id, delta, hlc_ts],
+            )
+            .map_err(|e| db_err("decrement attachment ref", e))?;
+        } else if *delta > 0 {
+            tx.execute(
+                "UPDATE canvas_attachments
+                 SET ref_count = ref_count + ?2,
+                     hlc_ts = ?3,
+                     deleted_at_hlc = NULL
+                 WHERE id = ?1",
+                params![att_id, delta, hlc_ts],
+            )
+            .map_err(|e| db_err("revive/increment attachment ref", e))?;
+        }
+    }
+    Ok(())
+}
+
+fn collect_block_ref_decrements(
+    tx: &Transaction<'_>,
+    sql: &str,
+    scope_id: &str,
+) -> Result<HashMap<String, i64>, AppError> {
+    let mut deltas = HashMap::new();
+    let mut stmt = tx
+        .prepare(sql)
+        .map_err(|e| db_err("prepare block attachment refs", e))?;
+    let payloads = stmt
+        .query_map(params![scope_id], |row| row.get::<_, String>(0))
+        .map_err(|e| db_err("query block attachment refs", e))?;
+    for row in payloads {
+        let payload = row.map_err(|e| db_err("read block attachment payload", e))?;
+        if let Some(att_id) = extract_attachment_id(&payload) {
+            *deltas.entry(att_id).or_insert(0) -= 1;
+        }
+    }
+    Ok(deltas)
 }
 
 impl NotesStoragePort for StorageRepo {
@@ -184,6 +247,16 @@ impl NotesStoragePort for StorageRepo {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| db_err("tx delete notebook", e))?;
+        let ref_deltas = collect_block_ref_decrements(
+            &tx,
+            "SELECT payload_json FROM canvas_blocks
+             WHERE deleted_at_hlc IS NULL AND page_id IN (
+               SELECT p.id FROM note_pages p
+               JOIN note_sections s ON s.id = p.section_id
+               WHERE s.notebook_id = ?1
+             )",
+            notebook_id,
+        )?;
         tx.execute(
             "UPDATE canvas_edges SET deleted_at_hlc = ?2, hlc_ts = ?2, updated_at = ?3
              WHERE deleted_at_hlc IS NULL AND page_id IN (
@@ -204,6 +277,7 @@ impl NotesStoragePort for StorageRepo {
             params![notebook_id, hlc_ts, now_ms],
         )
         .map_err(|e| db_err("tombstone notebook blocks", e))?;
+        adjust_attachment_refs(&tx, &ref_deltas, hlc_ts)?;
         tx.execute(
             "UPDATE note_pages SET deleted_at_hlc = ?2, hlc_ts = ?2, updated_at = ?3
              WHERE deleted_at_hlc IS NULL AND section_id IN (
@@ -314,6 +388,14 @@ impl NotesStoragePort for StorageRepo {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| db_err("tx delete section", e))?;
+        let ref_deltas = collect_block_ref_decrements(
+            &tx,
+            "SELECT payload_json FROM canvas_blocks
+             WHERE deleted_at_hlc IS NULL AND page_id IN (
+               SELECT id FROM note_pages WHERE section_id = ?1
+             )",
+            section_id,
+        )?;
         tx.execute(
             "UPDATE canvas_edges SET deleted_at_hlc = ?2, hlc_ts = ?2, updated_at = ?3
              WHERE deleted_at_hlc IS NULL AND page_id IN (
@@ -330,6 +412,7 @@ impl NotesStoragePort for StorageRepo {
             params![section_id, hlc_ts, now_ms],
         )
         .map_err(|e| db_err("tombstone section blocks", e))?;
+        adjust_attachment_refs(&tx, &ref_deltas, hlc_ts)?;
         tx.execute(
             "UPDATE note_pages SET deleted_at_hlc = ?2, hlc_ts = ?2, updated_at = ?3
              WHERE deleted_at_hlc IS NULL AND section_id = ?1",
@@ -427,6 +510,12 @@ impl NotesStoragePort for StorageRepo {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| db_err("tx delete page", e))?;
+        let ref_deltas = collect_block_ref_decrements(
+            &tx,
+            "SELECT payload_json FROM canvas_blocks
+             WHERE deleted_at_hlc IS NULL AND page_id = ?1",
+            page_id,
+        )?;
         tx.execute(
             "UPDATE canvas_edges SET deleted_at_hlc = ?2, hlc_ts = ?2, updated_at = ?3
              WHERE deleted_at_hlc IS NULL AND page_id = ?1",
@@ -439,6 +528,7 @@ impl NotesStoragePort for StorageRepo {
             params![page_id, hlc_ts, now_ms],
         )
         .map_err(|e| db_err("tombstone page blocks", e))?;
+        adjust_attachment_refs(&tx, &ref_deltas, hlc_ts)?;
         tx.execute(
             "UPDATE note_pages SET deleted_at_hlc = ?2, hlc_ts = ?2, updated_at = ?3
              WHERE deleted_at_hlc IS NULL AND id = ?1",
@@ -591,7 +681,36 @@ impl NotesStoragePort for StorageRepo {
             .map_err(|e| db_err("touch note_page", e))?;
         }
 
+        let mut ref_deltas: HashMap<String, i64> = HashMap::new();
         for b in &patch.upsert_blocks {
+            let existing: Option<(Option<String>, String)> = tx
+                .query_row(
+                    "SELECT deleted_at_hlc, payload_json FROM canvas_blocks
+                     WHERE id = ?1 AND page_id = ?2",
+                    params![&b.id, &patch.page_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()
+                .map_err(|e| db_err("check existing canvas_block", e))?;
+            if let Some((deleted_at, old_payload)) = existing {
+                let new_att = extract_attachment_id(&b.payload_json);
+                if deleted_at.is_some() {
+                    // Undo revived a previously tombstoned block.
+                    if let Some(att_id) = new_att {
+                        *ref_deltas.entry(att_id).or_insert(0) += 1;
+                    }
+                } else {
+                    let old_att = extract_attachment_id(&old_payload);
+                    if old_att != new_att {
+                        if let Some(att_id) = old_att {
+                            *ref_deltas.entry(att_id).or_insert(0) -= 1;
+                        }
+                        if let Some(att_id) = new_att {
+                            *ref_deltas.entry(att_id).or_insert(0) += 1;
+                        }
+                    }
+                }
+            }
             tx.execute(
                 "INSERT INTO canvas_blocks (
                     id, page_id, block_type, x, y, w, h, z_index,
@@ -638,6 +757,20 @@ impl NotesStoragePort for StorageRepo {
         }
 
         for id in &patch.delete_block_ids {
+            let old_payload: Option<String> = tx
+                .query_row(
+                    "SELECT payload_json FROM canvas_blocks
+                     WHERE id = ?1 AND page_id = ?2 AND deleted_at_hlc IS NULL",
+                    params![id, &patch.page_id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|e| db_err("read deleted block payload", e))?;
+            if let Some(payload) = old_payload {
+                if let Some(att_id) = extract_attachment_id(&payload) {
+                    *ref_deltas.entry(att_id).or_insert(0) -= 1;
+                }
+            }
             tx.execute(
                 "UPDATE canvas_blocks SET deleted_at_hlc = ?3, hlc_ts = ?3, updated_at = ?4
                  WHERE id = ?1 AND page_id = ?2 AND deleted_at_hlc IS NULL",
@@ -698,6 +831,7 @@ impl NotesStoragePort for StorageRepo {
             .map_err(|e| db_err("tombstone canvas_edge", e))?;
         }
 
+        adjust_attachment_refs(&tx, &ref_deltas, hlc_ts)?;
         tx.commit().map_err(|e| db_err("commit save_page_patch", e))
     }
 
@@ -830,6 +964,55 @@ impl NotesStoragePort for StorageRepo {
             |row| row.get(0),
         )
         .map_err(|e| db_err("read attachment ref_count", e))
+    }
+
+    fn list_orphan_managed_attachments(&self) -> Result<Vec<CanvasAttachmentDto>, AppError> {
+        let conn = self.lock_reader();
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, blake3_hash, mime, size_bytes, storage_mode, local_uri, ref_count
+                 FROM canvas_attachments
+                 WHERE storage_mode = 'managed'
+                   AND (ref_count <= 0 OR deleted_at_hlc IS NOT NULL)
+                   AND NOT EXISTS (
+                     SELECT 1 FROM canvas_attachments live
+                     WHERE live.storage_mode = 'managed'
+                       AND live.deleted_at_hlc IS NULL
+                       AND live.ref_count > 0
+                       AND live.blake3_hash = canvas_attachments.blake3_hash
+                       AND live.mime = canvas_attachments.mime
+                   )",
+            )
+            .map_err(|e| db_err("prepare orphan managed attachments", e))?;
+        let rows = stmt
+            .query_map([], |row| {
+                let mode_raw: String = row.get(4)?;
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?,
+                    mode_raw,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, i64>(6)?,
+                ))
+            })
+            .map_err(|e| db_err("query orphan managed attachments", e))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, blake3_hash, mime, size_bytes, mode_raw, local_uri, ref_count) =
+                row.map_err(|e| db_err("read orphan managed attachment", e))?;
+            out.push(CanvasAttachmentDto {
+                id,
+                blake3_hash,
+                mime,
+                size_bytes,
+                storage_mode: NotesAttachmentMode::from_db(&mode_raw)?,
+                local_uri,
+                ref_count,
+            });
+        }
+        Ok(out)
     }
 
     fn relocate_uris(
@@ -1326,6 +1509,226 @@ mod tests {
         let loaded = repo.load_page(&page.id).unwrap();
         assert_eq!(loaded.blocks.len(), 1);
         assert!(repo.get_attachment("att-iso").unwrap().is_some());
+
+        let _ = std::fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn attachment_ref_count_decrements_revives_on_undo_and_lists_orphans_safely() {
+        let dir = std::env::temp_dir();
+        let db_path = dir.join(format!("omniview_notes_gc_{}.db", uuid::Uuid::new_v4()));
+        let repo = StorageRepo::open(&db_path).expect("open temp db");
+        let nb = repo
+            .create_notebook("nb-gc", "GC Notes", "dev-1", "0001:0:dev-1", 10)
+            .unwrap();
+        let sec = repo
+            .create_section("sec-gc", &nb.id, "Sec", "dev-1", "0002:0:dev-1", 20)
+            .unwrap();
+        let pg1 = repo
+            .create_page("pg-gc-1", &sec.id, "P1", "dev-1", "0003:0:dev-1", 30)
+            .unwrap();
+        let pg2 = repo
+            .create_page("pg-gc-2", &sec.id, "P2", "dev-1", "0004:0:dev-1", 31)
+            .unwrap();
+
+        repo.insert_attachment(
+            &CanvasAttachmentDto {
+                id: "att-1".into(),
+                blake3_hash: "aaaa1111bbbb2222".into(),
+                mime: "image/png".into(),
+                size_bytes: 100,
+                storage_mode: NotesAttachmentMode::Managed,
+                local_uri: None,
+                ref_count: 1,
+            },
+            "dev-1",
+            "0005:0:dev-1",
+            32,
+        )
+        .unwrap();
+        // Separate row sharing same (hash, mime) protects CAS blob from GC while live.
+        repo.insert_attachment(
+            &CanvasAttachmentDto {
+                id: "att-shared".into(),
+                blake3_hash: "cccc3333dddd4444".into(),
+                mime: "image/png".into(),
+                size_bytes: 200,
+                storage_mode: NotesAttachmentMode::Managed,
+                local_uri: None,
+                ref_count: 1,
+            },
+            "dev-1",
+            "0005:1:dev-1",
+            33,
+        )
+        .unwrap();
+        repo.insert_attachment(
+            &CanvasAttachmentDto {
+                id: "att-shared-live".into(),
+                blake3_hash: "cccc3333dddd4444".into(),
+                mime: "image/png".into(),
+                size_bytes: 200,
+                storage_mode: NotesAttachmentMode::Managed,
+                local_uri: None,
+                ref_count: 1,
+            },
+            "dev-1",
+            "0005:2:dev-1",
+            34,
+        )
+        .unwrap();
+        repo.insert_attachment(
+            &CanvasAttachmentDto {
+                id: "att-linked".into(),
+                blake3_hash: "eeee5555ffff6666".into(),
+                mime: "video/mp4".into(),
+                size_bytes: 9999,
+                storage_mode: NotesAttachmentMode::Linked,
+                local_uri: Some("file:///D:/videos/big.mp4".into()),
+                ref_count: 1,
+            },
+            "dev-1",
+            "0005:3:dev-1",
+            35,
+        )
+        .unwrap();
+
+        let blk1 = CanvasBlockDto {
+            id: "blk-1".into(),
+            page_id: pg1.id.clone(),
+            block_type: "image".into(),
+            x: 0.0,
+            y: 0.0,
+            w: 100.0,
+            h: 100.0,
+            z_index: 1,
+            payload_json: r#"{"attachmentId":"att-1"}"#.into(),
+            source_uri: None,
+            anchor_json: None,
+            fallback_text: None,
+            schema_version: 1,
+            updated_at: 40,
+        };
+        let blk_shared = CanvasBlockDto {
+            id: "blk-shared".into(),
+            page_id: pg1.id.clone(),
+            block_type: "image".into(),
+            x: 120.0,
+            y: 0.0,
+            w: 100.0,
+            h: 100.0,
+            z_index: 2,
+            payload_json: r#"{"attachmentId":"att-shared"}"#.into(),
+            source_uri: None,
+            anchor_json: None,
+            fallback_text: None,
+            schema_version: 1,
+            updated_at: 40,
+        };
+        let blk_linked = CanvasBlockDto {
+            id: "blk-linked".into(),
+            page_id: pg2.id.clone(),
+            block_type: "video".into(),
+            x: 0.0,
+            y: 0.0,
+            w: 200.0,
+            h: 120.0,
+            z_index: 1,
+            payload_json: r#"{"attachmentId":"att-linked"}"#.into(),
+            source_uri: Some("file:///D:/videos/big.mp4".into()),
+            anchor_json: None,
+            fallback_text: None,
+            schema_version: 1,
+            updated_at: 40,
+        };
+
+        // Insert new blocks (must not double-increment initial ref_count = 1).
+        repo.apply_page_patch(
+            &NotesSavePagePatchArgs {
+                page_id: pg1.id.clone(),
+                viewport: None,
+                upsert_blocks: vec![blk1.clone(), blk_shared],
+                delete_block_ids: vec![],
+                upsert_edges: vec![],
+                delete_edge_ids: vec![],
+            },
+            "dev-1",
+            "0006:0:dev-1",
+            40,
+        )
+        .unwrap();
+        assert_eq!(repo.get_attachment("att-1").unwrap().unwrap().ref_count, 1);
+
+        // Delete blk-1 -> att-1 hits ref_count 0 and is tombstoned.
+        repo.apply_page_patch(
+            &NotesSavePagePatchArgs {
+                page_id: pg1.id.clone(),
+                viewport: None,
+                upsert_blocks: vec![],
+                delete_block_ids: vec!["blk-1".into()],
+                upsert_edges: vec![],
+                delete_edge_ids: vec![],
+            },
+            "dev-1",
+            "0007:0:dev-1",
+            50,
+        )
+        .unwrap();
+        assert!(repo.get_attachment("att-1").unwrap().is_none());
+        let orphans = repo.list_orphan_managed_attachments().unwrap();
+        assert_eq!(orphans.len(), 1);
+        assert_eq!(orphans[0].id, "att-1");
+
+        // Undo re-upserts blk-1 -> att-1 revived with ref_count = 1.
+        repo.apply_page_patch(
+            &NotesSavePagePatchArgs {
+                page_id: pg1.id.clone(),
+                viewport: None,
+                upsert_blocks: vec![blk1],
+                delete_block_ids: vec![],
+                upsert_edges: vec![],
+                delete_edge_ids: vec![],
+            },
+            "dev-1",
+            "0008:0:dev-1",
+            60,
+        )
+        .unwrap();
+        assert_eq!(repo.get_attachment("att-1").unwrap().unwrap().ref_count, 1);
+        assert!(repo.list_orphan_managed_attachments().unwrap().is_empty());
+
+        // Soft-delete pg1 -> att-1 orphan; att-shared excluded because att-shared-live is live.
+        repo.soft_delete_page(&pg1.id, "0009:0:dev-1", 70).unwrap();
+        let orphans_after_page = repo.list_orphan_managed_attachments().unwrap();
+        assert_eq!(orphans_after_page.len(), 1);
+        assert_eq!(orphans_after_page[0].id, "att-1");
+
+        // Attach linked block to pg2 and soft-delete notebook -> Linked MUST NOT appear in orphans.
+        repo.apply_page_patch(
+            &NotesSavePagePatchArgs {
+                page_id: pg2.id.clone(),
+                viewport: None,
+                upsert_blocks: vec![blk_linked],
+                delete_block_ids: vec![],
+                upsert_edges: vec![],
+                delete_edge_ids: vec![],
+            },
+            "dev-1",
+            "0010:0:dev-1",
+            80,
+        )
+        .unwrap();
+        repo.soft_delete_notebook(&nb.id, "0011:0:dev-1", 90)
+            .unwrap();
+        let orphan_ids: Vec<String> = repo
+            .list_orphan_managed_attachments()
+            .unwrap()
+            .into_iter()
+            .map(|a| a.id)
+            .collect();
+        assert!(orphan_ids.contains(&"att-1".to_string()));
+        assert!(!orphan_ids.contains(&"att-shared".to_string()));
+        assert!(!orphan_ids.contains(&"att-linked".to_string()));
 
         let _ = std::fs::remove_file(&db_path);
     }

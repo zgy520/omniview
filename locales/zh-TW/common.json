@@ -106,7 +106,8 @@
     "action_canvas_pan": "平移畫布",
     "action_canvas_undo": "復原 / 重做",
     "action_canvas_delete": "刪除選取項目",
-    "action_switch_pane": "切換分割檢視焦點窗格"
+    "action_switch_pane": "切換分割檢視焦點窗格",
+    "action_canvas_find": "畫布內搜尋"
   },
   "home": {
     "title": "準備就緒",
@@ -2024,6 +2025,12 @@
     "port_left": "左邊",
     "excerpt_sent": "已摘錄至畫布",
     "excerpt_to_canvas": "摘錄至畫布",
-    "excerpt_failed": "摘錄傳送到畫布失敗"
+    "excerpt_failed": "摘錄傳送到畫布失敗",
+    "search_canvas": "畫布內搜尋",
+    "search_placeholder": "搜尋目前畫布中的區塊…",
+    "search_prev": "上一個符合項目",
+    "search_next": "下一個符合項目",
+    "search_no_match": "無符合項目",
+    "export_notebook": "匯出筆記本"
   }
 }

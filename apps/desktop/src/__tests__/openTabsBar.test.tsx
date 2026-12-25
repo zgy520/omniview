@@ -842,4 +842,40 @@ describe('TAB-01/02 pinned partition and searchable overflow', () => {
     expect(plan.hidden.length+plan.visible.length).toBe(25);
     expect(planPinnedTabs(refs,220,refs[24]).hidden.length).toBe(25);
   });
+
+  it('tab overflow popover exposes combobox/listbox ARIA and traps Tab focus inside', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const p = props();
+    const tabs = [makeTab(1, 'alpha.txt'), makeTab(2, 'beta.txt'), makeTab(3, 'gamma.txt')];
+    render(
+      <I18nextProvider i18n={i18n}>
+        <OpenTabsBar {...p} tabs={tabs} activeDocId={1} tabMenuOpen />
+      </I18nextProvider>,
+    );
+    const popover = screen.getByTestId('tab-overflow-popover');
+    expect(popover).toHaveAttribute('aria-modal', 'true');
+    const input = screen.getByTestId('tab-list-filter-input');
+    expect(input).toHaveAttribute('role', 'combobox');
+    expect(input).toHaveAttribute('aria-expanded', 'true');
+    expect(input).toHaveAttribute('aria-autocomplete', 'list');
+    const listboxId = input.getAttribute('aria-controls');
+    expect(listboxId).toBeTruthy();
+    const listbox = document.getElementById(listboxId!);
+    expect(listbox).toHaveAttribute('role', 'listbox');
+    const options = within(listbox!).getAllByRole('option');
+    expect(options).toHaveLength(3);
+    expect(input.getAttribute('aria-activedescendant')).toBe(options[0].id);
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    expect(input.getAttribute('aria-activedescendant')).toBe(options[1].id);
+    expect(options[1]).toHaveAttribute('aria-selected', 'true');
+
+    // Shift+Tab from first focusable wraps to last focusable inside popover
+    const buttons = Array.from(popover.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled])'));
+    const last = buttons[buttons.length - 1];
+    input.focus();
+    fireEvent.keyDown(input, { key: 'Tab', shiftKey: true });
+    expect(last).toHaveFocus();
+    fireEvent.keyDown(last, { key: 'Tab' });
+    expect(input).toHaveFocus();
+  });
 });

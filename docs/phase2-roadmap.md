@@ -231,3 +231,26 @@ flowchart TB
 
 - **未在本次整改包内实现（后续按需独立排期）**：`canvas_attachments.ref_count` 软删递减/GC、`protocols.rs` 中 >64 MiB `Linked` 视频 `HEAD`/流式响应、画布内 `Ctrl+F` 搜索条、`NotesSidebarTree` 笔记本导出按钮、`tab-overflow-popover` 焦点陷阱与 combobox ARIA、以及 `Icons.tsx` 全量旧弹窗 `×`/`✓` 替换与描边归一化。
 - **待 Windows 真机人工 QA（不与自动化自测混同）**：真实 USB/网络盘/禁用回收站卷行为、WebView2 中文 IME/麦克风录音/206 大视频拖动、多屏 Snapshot Studio 摘录定向与合并后 Release NSIS 安装包体积/空载 RSS 复测（详见 [manual-qa.md](manual-qa.md#phase2-remediation-abc)）。
+
+---
+
+## 9. 2026-12-26 延后项收口包（Package D）
+
+在 `feat/phase2-lightweight-edit` 分支（worktree `OmniView-phase2-edit`）一次性收口 §8 列出的全部 6 项延后项；全程**零新增 Rust crate、零新增 npm 依赖、零 SQLite schema 迁移（维持 V007）**，主工作区未改动。
+
+1. **`canvas_attachments.ref_count` 软删递减、Undo 恢复与托管 CAS GC**：
+   - `NotesStoragePort` 新增 `list_orphan_managed_attachments`、`NotesCasPort` 新增 `delete_file`、`NotesPort` 新增 `gc_unreferenced_attachments`。
+   - [notes.rs](../crates/omniview-storage/src/notes.rs) 在 `soft_delete_notebook` / `soft_delete_section` / `soft_delete_page` 与 `apply_page_patch`（删除、替换 `attachmentId` 或撤销复活已软删块）中维护 `ref_count` 与 `deleted_at_hlc`；孤儿查询严格限定 `storage_mode = 'managed'` 且无同 `(blake3_hash, mime)` 活跃行。
+   - 页内 `save_page_patch` 不立即删文件以保障 `Ctrl+Z` 撤销安全；确认删除页/分区/笔记本后执行 best-effort `gc_unreferenced_attachments`，绝不删除 `Linked` 外部用户文件。
+2. **`protocols.rs` >64 MiB `Linked` 视频 `HEAD` 与有界流式响应**：
+   - `omniview-core` 新增 `AssetHeadPayload`；`NotesPort` / `OmniViewEngine` 新增 `stat_attachment_asset` / `stat_asset_uri`。
+   - [protocols.rs](../apps/desktop/src-tauri/src/protocols.rs) 对 `HEAD` 请求返回零拷贝元响应（含 `Accept-Ranges: bytes`、`Content-Length`、空响应体）；对无 `Range` 的 `>64 MiB` `Linked` 视频 `GET` 返回有界首段 `206 Partial Content`（8 MiB 上限），避免 404 或整文件加载。
+3. **画布内 `Ctrl+F` 搜索**：
+   - 7 语种补齐 `notes.search_*`、`notes.export_notebook` 与 `shortcuts.action_canvas_find`。
+   - [CanvasViewportStage.tsx](../apps/desktop/src/components/canvas/CanvasViewportStage.tsx) 新增画布内搜索条（跨屏幕裁剪块匹配文本/链接/文件/摘录/音视频时间戳、`Enter`/`Shift+Enter` 跳转并居中选中、琥珀高亮、`Esc` 关闭并还焦根容器），并同步至 `ShortcutCheatsheetModal`。
+4. **`NotesSidebarTree` 笔记本导出按钮**：
+   - [NotesSidebarTree.tsx](../apps/desktop/src/components/canvas/NotesSidebarTree.tsx) 为笔记本行增加导出按钮及 `createPortal` 浮动菜单（避免 `overflow-auto` 裁剪），[NotesCanvasWorkspace.tsx](../apps/desktop/src/components/canvas/NotesCanvasWorkspace.tsx) 接入 `scope: 'notebook'` 的 `.ovnote` / Markdown 目录导出与可关闭结果提示栏。
+5. **`tab-overflow-popover` 焦点陷阱与 combobox ARIA**：
+   - [OpenTabsBar.tsx](../apps/desktop/src/components/OpenTabsBar.tsx) 接入 `useModalFocusTrap` 与 `aria-modal="true"`，输入框升级 `role="combobox"` + `aria-autocomplete="list"` + `aria-controls` + `aria-activedescendant`，列表与条目补齐 `role="listbox"` / `role="option"` + `aria-selected`。
+6. **旧弹窗/菜单 `×`/`✕`/`✓` 全量图标替换与 `Icons.tsx` 描边归一化**：
+   - [Icons.tsx](../apps/desktop/src/components/Icons.tsx) 将 27 处标准 16×16 UI 图标描边统一归一化至 `strokeWidth="1.4"`，为 `IconClose`/`IconCheck` 增加 `data-icon` 属性；全仓 38 个 TSX 组件将操作性关闭/勾选字符替换为 `<IconClose />` / `<IconCheck />`（保留尺寸/倍率 `×` 如 `1600 × 1200`、`1×`、`×2` 与纯字符串命令菜单项）。

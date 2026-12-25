@@ -100,7 +100,8 @@ describe('S3 shared ViewerZoomCapsule, ViewerMoreMenu, and PDF pilot', () => {
 
     const menu = screen.getByTestId('test-zoom-menu');
     expect(menu.className).toContain('ov-popover');
-    expect(within(menu).getByTestId('fit-w')).toHaveTextContent('✓');
+    expect(within(menu).getByTestId('fit-w')).toHaveAttribute('aria-checked', 'true');
+    expect(within(menu).getByTestId('fit-w').querySelector('[data-icon="check"]')).not.toBeNull();
 
     fireEvent.click(within(menu).getByTestId('preset-150'));
     expect(onPreset150).toHaveBeenCalledTimes(1);

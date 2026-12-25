@@ -106,7 +106,8 @@
     "action_canvas_pan": "平移画布",
     "action_canvas_undo": "撤销 / 重做",
     "action_canvas_delete": "删除选中项",
-    "action_switch_pane": "切换分屏焦点窗格"
+    "action_switch_pane": "切换分屏焦点窗格",
+    "action_canvas_find": "画布内查找"
   },
   "home": {
     "title": "准备就绪",
@@ -2024,6 +2025,12 @@
     "port_left": "左边",
     "excerpt_sent": "已摘录到画布",
     "excerpt_to_canvas": "摘录到画布",
-    "excerpt_failed": "摘录发送到画布失败"
+    "excerpt_failed": "摘录发送到画布失败",
+    "search_canvas": "画布内查找",
+    "search_placeholder": "查找当前画布中的块…",
+    "search_prev": "上一个匹配",
+    "search_next": "下一个匹配",
+    "search_no_match": "无匹配",
+    "export_notebook": "导出笔记本"
   }
 }

@@ -1,6 +1,7 @@
 import { useMemo, useState, type Ref } from 'react';
 import { useTranslation } from 'react-i18next';
 import { MAX_OUTLINE_ITEMS, type CodeOutlineItem, type CodeSymbolKind } from './utils/codeOutline';
+import { IconClose } from '../Icons';
 
 export type CodeOutlineStatus = 'loading' | 'empty' | 'too_large' | 'unavailable' | 'ready';
 
@@ -119,9 +120,9 @@ export function CodeOutlinePanel({
           data-testid="code-outline-close-btn"
           onClick={onClose}
           aria-label={t('text_viewer.search_close')}
-          className="ov-btn-ghost px-1.5 text-sm leading-none"
+          className="ov-btn-ghost inline-flex items-center justify-center px-1.5 text-sm leading-none"
         >
-          ×
+          <IconClose size={12} />
         </button>
       </div>
 

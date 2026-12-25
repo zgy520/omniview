@@ -9,7 +9,7 @@ import type {
 } from '../../generated/core';
 import { useModalFocusTrap } from '../../utils/focusTrap';
 import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
-import { IconPencil, IconPlus, IconSplitPane, IconTrash } from '../Icons';
+import { IconExport, IconPencil, IconPlus, IconSplitPane, IconTrash } from '../Icons';
 
 export interface NotesSidebarTreeProps {
   tree: NotesTreeSnapshot;
@@ -20,6 +20,8 @@ export interface NotesSidebarTreeProps {
   onCreateNotebook: (title: string) => void;
   onRenameNotebook: (nb: NotebookSummary, title: string) => void;
   onDeleteNotebook: (nb: NotebookSummary) => void;
+  onExportNotebookOvnote?: (nb: NotebookSummary) => void;
+  onExportNotebookMarkdown?: (nb: NotebookSummary) => void;
   onCreateSection: (notebookId: string, title: string) => void;
   onRenameSection: (sec: NoteSectionSummary, title: string) => void;
   onDeleteSection: (sec: NoteSectionSummary) => void;
@@ -47,6 +49,8 @@ export function NotesSidebarTree({
   onCreateNotebook,
   onRenameNotebook,
   onDeleteNotebook,
+  onExportNotebookOvnote,
+  onExportNotebookMarkdown,
   onCreateSection,
   onRenameSection,
   onDeleteSection,
@@ -57,10 +61,37 @@ export function NotesSidebarTree({
   const { t } = useTranslation('common');
   const [editing, setEditing] = useState<EditingTarget | null>(null);
   const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
+  const [exportMenuState, setExportMenuState] = useState<{
+    notebook: NotebookSummary;
+    top: number;
+    left: number;
+  } | null>(null);
+  const exportMenuRef = useRef<HTMLDivElement>(null);
   const confirmDialogRef = useRef<HTMLDivElement>(null);
   const cancelBtnRef = useRef<HTMLButtonElement>(null);
   const confirmTitleId = useId();
   useModalFocusTrap(Boolean(pendingDelete), confirmDialogRef, cancelBtnRef);
+
+  useEffect(() => {
+    if (!exportMenuState) return;
+    const onPointerDown = (ev: MouseEvent) => {
+      if (!exportMenuRef.current?.contains(ev.target as Node)) {
+        setExportMenuState(null);
+      }
+    };
+    const onScrollOrResize = () => setExportMenuState(null);
+    document.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('resize', onScrollOrResize);
+    const unregister = registerDismissible(DISMISS_PRIORITY.POPOVER, () => {
+      setExportMenuState(null);
+      return true;
+    });
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('resize', onScrollOrResize);
+      unregister();
+    };
+  }, [exportMenuState]);
 
   useEffect(() => {
     if (!pendingDelete) return;
@@ -174,6 +205,31 @@ export function NotesSidebarTree({
                     >
                       <IconPencil size={13} />
                     </button>
+                    {(onExportNotebookOvnote || onExportNotebookMarkdown) && (
+                      <button
+                        type="button"
+                        data-testid={`notes-export-notebook-${nb.id}`}
+                        aria-label={t('notes.export_notebook')}
+                        title={t('notes.export_notebook')}
+                        aria-haspopup="menu"
+                        aria-expanded={exportMenuState?.notebook.id === nb.id}
+                        onClick={(ev) => {
+                          if (exportMenuState?.notebook.id === nb.id) {
+                            setExportMenuState(null);
+                            return;
+                          }
+                          const rect = ev.currentTarget.getBoundingClientRect();
+                          setExportMenuState({
+                            notebook: nb,
+                            top: Math.min(window.innerHeight - 96, rect.bottom + 4),
+                            left: Math.min(window.innerWidth - 196, Math.max(8, rect.left)),
+                          });
+                        }}
+                        className="ov-btn-ghost inline-flex h-6 w-6 items-center justify-center px-0!"
+                      >
+                        <IconExport size={13} />
+                      </button>
+                    )}
                     <button
                       type="button"
                       data-testid={`notes-delete-notebook-${nb.id}`}
@@ -350,6 +406,51 @@ export function NotesSidebarTree({
           );
         })}
       </div>
+
+      {exportMenuState &&
+        createPortal(
+          <div
+            ref={exportMenuRef}
+            role="menu"
+            data-testid={`notes-export-notebook-menu-${exportMenuState.notebook.id}`}
+            style={{ top: exportMenuState.top, left: exportMenuState.left }}
+            className="ov-popover fixed z-50 flex w-48 flex-col gap-0.5 rounded-lg p-1 text-xs shadow-xl"
+          >
+            {onExportNotebookOvnote && (
+              <button
+                type="button"
+                role="menuitem"
+                data-testid={`notes-export-notebook-ovnote-${exportMenuState.notebook.id}`}
+                onClick={() => {
+                  const target = exportMenuState.notebook;
+                  setExportMenuState(null);
+                  onExportNotebookOvnote(target);
+                }}
+                className="ov-menu-item gap-2"
+              >
+                <IconExport size={13} className="shrink-0 text-[var(--ov-muted)]" />
+                <span className="truncate">{t('notes.export_ovnote')}</span>
+              </button>
+            )}
+            {onExportNotebookMarkdown && (
+              <button
+                type="button"
+                role="menuitem"
+                data-testid={`notes-export-notebook-md-${exportMenuState.notebook.id}`}
+                onClick={() => {
+                  const target = exportMenuState.notebook;
+                  setExportMenuState(null);
+                  onExportNotebookMarkdown(target);
+                }}
+                className="ov-menu-item gap-2"
+              >
+                <IconExport size={13} className="shrink-0 text-[var(--ov-muted)]" />
+                <span className="truncate">{t('notes.export_markdown')}</span>
+              </button>
+            )}
+          </div>,
+          document.body,
+        )}
 
       {pendingDelete &&
         createPortal(

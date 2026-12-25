@@ -11,6 +11,7 @@ import {
   IconInfo,
   IconKeyboard,
   IconSettings,
+  IconCheck,
 } from '../Icons';
 import {
   computeTabCloseAvailability,
@@ -651,7 +652,7 @@ export function ShellTopMenubar({
             >
               <span className="min-w-0 truncate">{t('app_shell.zen_mode')}</span>
               <span className="flex shrink-0 items-center gap-1.5">
-                {zenMode && <span aria-hidden="true">✓</span>}
+                {zenMode && <IconCheck size={12} className="shrink-0" />}
                 <kbd className="ov-kbd">F11</kbd>
               </span>
             </button>
@@ -671,9 +672,7 @@ export function ShellTopMenubar({
                 <span className="truncate">{t('app_shell.always_on_top')}</span>
               </span>
               {alwaysOnTop && (
-                <span aria-hidden="true" className="shrink-0 text-[11px] font-semibold">
-                  ✓
-                </span>
+                <IconCheck size={12} className="shrink-0" />
               )}
             </button>
 
@@ -717,7 +716,7 @@ export function ShellTopMenubar({
               }`}
             >
               <span>{t('themes.system')}</span>
-              {themePreference === 'system' && <span aria-hidden="true">✓</span>}
+              {themePreference === 'system' && <IconCheck size={12} className="shrink-0" />}
             </button>
             {THEME_SWATCHES.map((sw) => {
               const active = themePreference === sw.id;
@@ -741,7 +740,7 @@ export function ShellTopMenubar({
                     </span>
                     <span className="truncate">{t(`themes.${sw.id}`)}</span>
                   </span>
-                  {active && <span aria-hidden="true">✓</span>}
+                  {active && <IconCheck size={12} className="shrink-0" />}
                 </button>
               );
             })}

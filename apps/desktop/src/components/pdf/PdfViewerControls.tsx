@@ -14,6 +14,7 @@ import {
   IconRotateCcw,
   IconRotateCw,
   IconSplitPane,
+  IconCheck,
 } from '../Icons';
 import { ViewerStatusItems } from '../ShellSlots';
 import { ViewerDocumentBar } from '../ViewerDocumentBar';
@@ -228,7 +229,7 @@ export function PdfViewerControls({
                     className={`ov-menu-item justify-between ${active ? 'ov-menu-item-active' : ''}`}
                   >
                     <span>{t(btn.key)}</span>
-                    {active && <span aria-hidden="true">✓</span>}
+                    {active && <IconCheck size={12} className="shrink-0" />}
                   </button>
                 );
               })}
@@ -242,7 +243,7 @@ export function PdfViewerControls({
                   className={`ov-menu-item justify-between ${coverPage ? 'ov-menu-item-active' : ''}`}
                 >
                   <span>{t('pdf_viewer.cover_page')}</span>
-                  {coverPage && <span aria-hidden="true">✓</span>}
+                  {coverPage && <IconCheck size={12} className="shrink-0" />}
                 </button>
               )}
 
@@ -291,7 +292,7 @@ export function PdfViewerControls({
                 className={`ov-menu-item justify-between ${trimMargins ? 'ov-menu-item-active' : ''}`}
               >
                 <span>{t('pdf_viewer.trim_margins')}</span>
-                {trimMargins && <span aria-hidden="true">✓</span>}
+                {trimMargins && <IconCheck size={12} className="shrink-0" />}
               </button>
               <button
                 type="button"
@@ -303,7 +304,7 @@ export function PdfViewerControls({
                 className={`ov-menu-item justify-between ${losslessRender ? 'ov-menu-item-active' : ''}`}
               >
                 <span>{t('pdf_viewer.lossless_render')}</span>
-                {losslessRender && <span aria-hidden="true">✓</span>}
+                {losslessRender && <IconCheck size={12} className="shrink-0" />}
               </button>
             </div>
           )}
@@ -406,7 +407,7 @@ export function PdfViewerControls({
                   <IconCursorText size={13} />
                   <span className="truncate">{t('pdf_viewer.tool_select')}</span>
                 </span>
-                {interactionMode === 'select' && <span aria-hidden="true">✓</span>}
+                {interactionMode === 'select' && <IconCheck size={12} className="shrink-0" />}
               </button>
               <button
                 type="button"
@@ -425,7 +426,7 @@ export function PdfViewerControls({
                   <IconHand size={13} />
                   <span className="truncate">{t('pdf_viewer.tool_hand')}</span>
                 </span>
-                {interactionMode === 'hand' && <span aria-hidden="true">✓</span>}
+                {interactionMode === 'hand' && <IconCheck size={12} className="shrink-0" />}
               </button>
               {onToggleRegionCopy && (
                 <button
@@ -445,7 +446,7 @@ export function PdfViewerControls({
                     <IconPixelGrid size={13} />
                     <span className="truncate">{t('pdf_viewer.region_copy_tool')}</span>
                   </span>
-                  {regionCopyMode && <span aria-hidden="true">✓</span>}
+                  {regionCopyMode && <IconCheck size={12} className="shrink-0" />}
                 </button>
               )}
 
@@ -467,7 +468,7 @@ export function PdfViewerControls({
                     <span className="truncate">{t('pdf_viewer.reading_guide_tooltip')}</span>
                   </span>
                   <span className="flex items-center gap-1.5">
-                    {readingGuideOpen && <span aria-hidden="true">✓</span>}
+                    {readingGuideOpen && <IconCheck size={12} className="shrink-0" />}
                     <kbd className="ov-kbd">G</kbd>
                   </span>
                 </button>

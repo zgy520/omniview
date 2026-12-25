@@ -38,6 +38,8 @@ import {
 } from './pdfGeometry';
 import { measureSpanScaleX, resolvePdfPaperVisual } from './pdfReadingHelpers';
 
+import { IconClose } from '../Icons';
+
 export interface PdfSurfaceHighlightRect {
   rect: PdfSearchMatchRect;
   active: boolean;
@@ -1077,7 +1079,7 @@ export const PdfPageSurface = memo(function PdfPageSurface({
                       onClick={() => setActiveAnnotIdx(null)}
                       className="ov-btn-ghost px-1.5 py-0.5 text-[10px]"
                     >
-                      ×
+                      <IconClose size={11} />
                     </button>
                   </div>
                 </div>

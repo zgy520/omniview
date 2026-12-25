@@ -14,7 +14,7 @@ import {
 } from '../utils/commandRegistry';
 import type { DocOpenResponse, EpubSidebarTab, EpubTocItem } from '../types/engine';
 import { printReaderArticle } from '../utils/readerPrint';
-import { IconChevronLeft, IconChevronRight } from './Icons';
+import { IconChevronLeft, IconChevronRight, IconClose } from './Icons';
 import type { ViewerFileContextActions } from './FileContextMenuActions';
 import { ViewerStatusItems } from './ShellSlots';
 import { ViewerStepper } from './ViewerStepper';
@@ -840,7 +840,7 @@ export function EpubViewer({
               onClick={() => loader.setLoadError(null)}
               className="ov-btn-ghost h-5 px-1.5 text-xs"
             >
-              ✕
+              <IconClose size={12} />
             </button>
           </div>
         </div>

@@ -106,7 +106,8 @@
     "action_canvas_pan": "Déplacer le canevas",
     "action_canvas_undo": "Annuler / Rétablir",
     "action_canvas_delete": "Supprimer la sélection",
-    "action_switch_pane": "Changer le volet fractionné actif"
+    "action_switch_pane": "Changer le volet fractionné actif",
+    "action_canvas_find": "Rechercher sur le canevas"
   },
   "home": {
     "title": "Prêt à afficher",
@@ -2024,6 +2025,12 @@
     "port_left": "gauche",
     "excerpt_sent": "Extrait ajouté au canevas",
     "excerpt_to_canvas": "Extraire vers le canevas",
-    "excerpt_failed": "Échec de l’envoi de l’extrait vers le canevas"
+    "excerpt_failed": "Échec de l’envoi de l’extrait vers le canevas",
+    "search_canvas": "Rechercher sur le canevas",
+    "search_placeholder": "Rechercher des blocs sur cette page…",
+    "search_prev": "Occurrence précédente",
+    "search_next": "Occurrence suivante",
+    "search_no_match": "Aucun résultat",
+    "export_notebook": "Exporter le carnet"
   }
 }

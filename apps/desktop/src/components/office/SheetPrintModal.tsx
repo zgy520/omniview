@@ -7,6 +7,8 @@ import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 import { colIndexToLetters } from './officeHelpers';
 import type { NormalizedSelection } from './spreadsheetCache';
 
+import { IconClose } from '../Icons';
+
 export const MAX_SHEET_PRINT_ROWS = 500;
 export const MAX_SHEET_PRINT_COLS = 32;
 const PRINT_ROW_BATCH = 100;
@@ -189,7 +191,7 @@ export function SheetPrintModal({
               onClick={onClose}
               className="ov-btn-ghost px-2 py-1"
             >
-              ×
+              <IconClose size={12} />
             </button>
           </div>
         </div>

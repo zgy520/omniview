@@ -7,6 +7,8 @@ import { advancePastZeroLengthMatch, compileUserRegex } from '../../utils/userRe
 import type { MarkdownWidthMode } from '../../types/text';
 import { smoothScrollBehavior } from '../../utils/motion';
 
+import { IconClose } from '../Icons';
+
 interface ProseReaderViewProps {
   docId?: number;
   rawText: string | null;
@@ -324,7 +326,7 @@ export function ProseReaderView({
                 aria-label={t('text_viewer.search_close')}
                 className="ov-btn-ghost px-1.5 text-sm leading-none"
               >
-                ×
+                <IconClose size={12} />
               </button>
             </div>
             {model.chapters.length >= 4 && (

@@ -4,6 +4,8 @@ import { formatTimeDelta } from './utils/logTime';
 import { bookmarkCommands } from '../../viewers/bookmarkCapability';
 import { BookmarkConfirmButton, BookmarkReviewHeader, type BookmarkReviewActions } from '../../features/bookmarks/BookmarkReview';
 
+import { IconClose } from '../Icons';
+
 export interface LogBookmarkItem {
   id: string;
   lineNumber: number;
@@ -106,7 +108,7 @@ export function LogBookmarksPanel({
             aria-label={t('text_viewer.search_close')}
             className="ov-btn-ghost px-1.5 text-sm leading-none"
           >
-            ×
+            <IconClose size={12} />
           </button>
         </div>
       </div>
@@ -187,9 +189,9 @@ export function LogBookmarksPanel({
                         data-testid={`bookmark-remove-${bm.lineNumber}`}
                         onClick={() => onRemoveBookmark(bm.id)}
                         aria-label={t('pdf_viewer.bookmarks_delete')}
-                        className="ov-btn-ghost px-1 text-xs leading-none"
+                        className="ov-btn-ghost inline-flex items-center justify-center px-1 text-xs leading-none"
                       >
-                        ×
+                        <IconClose size={11} />
                       </button>
                     </div>
                   </div>

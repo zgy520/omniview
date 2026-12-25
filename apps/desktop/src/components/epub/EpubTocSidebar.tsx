@@ -12,6 +12,8 @@ import type {
 import { BookmarkConfirmButton, BookmarkReviewHeader, type BookmarkReviewActions } from '../../features/bookmarks/BookmarkReview';
 import { buildEpubTocTree, type EpubTocTreeNode } from './epubPagination';
 
+import { IconClose } from '../Icons';
+
 const SEARCH_RENDER_BATCH = 200;
 
 function renderHighlightedSnippet(snippet: string, matchText: string): ReactNode {
@@ -595,7 +597,7 @@ export function EpubTocSidebar({
                       onClick={() => onDeleteBookmark(bm.id)}
                       className="ov-btn-ghost h-5 shrink-0 px-1 text-[10px] text-[var(--ov-muted)] hover:text-[var(--ov-danger)]"
                     >
-                      ✕
+                      <IconClose size={11} />
                     </button>
                   </li>
                 ))}

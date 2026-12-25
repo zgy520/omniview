@@ -106,7 +106,8 @@
     "action_canvas_pan": "Pan canvas",
     "action_canvas_undo": "Undo / Redo",
     "action_canvas_delete": "Delete selection",
-    "action_switch_pane": "Switch focused split pane"
+    "action_switch_pane": "Switch focused split pane",
+    "action_canvas_find": "Find on canvas"
   },
   "home": {
     "title": "Ready to View",
@@ -2024,6 +2025,12 @@
     "port_left": "left",
     "excerpt_sent": "Excerpted to canvas",
     "excerpt_to_canvas": "Excerpt to canvas",
-    "excerpt_failed": "Failed to send excerpt to canvas"
+    "excerpt_failed": "Failed to send excerpt to canvas",
+    "search_canvas": "Find on canvas",
+    "search_placeholder": "Find blocks on this page…",
+    "search_prev": "Previous match",
+    "search_next": "Next match",
+    "search_no_match": "No matches",
+    "export_notebook": "Export notebook"
   }
 }

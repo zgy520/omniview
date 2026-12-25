@@ -11,6 +11,8 @@ import {
 import { syntaxTokenStyle, tokenizeSyntaxLine } from './utils/syntaxHighlight';
 import { smoothScrollBehavior } from '../../utils/motion';
 
+import { IconClose } from '../Icons';
+
 type IgnoreFilterKind = 'all' | 'ignore' | 'negate' | 'issues';
 
 interface IgnoreRulesViewProps {
@@ -412,7 +414,7 @@ export function IgnoreRulesView({
               onClick={() => setTestPath('')}
               className="ov-btn-ghost px-2 text-[11px]"
             >
-              ×
+              <IconClose size={12} />
             </button>
           )}
         </div>

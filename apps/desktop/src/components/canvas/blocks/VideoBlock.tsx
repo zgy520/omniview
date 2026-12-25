@@ -8,6 +8,8 @@ import {
   type MediaTimestampNote,
 } from '../blockSchemas';
 
+import { IconClose } from '../../Icons';
+
 export interface VideoBlockProps {
   pageId: string;
   payloadJson: string;
@@ -268,7 +270,7 @@ export function VideoBlock({
                 onClick={() => handleRemoveTimestamp(item.id)}
                 className="shrink-0 text-[var(--ov-muted)] hover:text-[var(--ov-danger)]"
               >
-                ×
+                <IconClose size={11} />
               </button>
             </li>
           ))}

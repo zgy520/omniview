@@ -19,6 +19,8 @@ import {
 } from '../utils/jsonValueFormat';
 import { InlineLimitControl, ValueSizeBadge } from './InlineLimitControl';
 
+import { IconClose } from '../../Icons';
+
 interface LargeJsonTreeViewProps {
   docId: number;
   fileSize: number;
@@ -801,7 +803,7 @@ export function LargeJsonTreeView({
               }}
               className="ov-btn-ghost h-6 px-1.5 text-[11px]"
             >
-              ×
+              <IconClose size={12} />
             </button>
           )}
         </form>

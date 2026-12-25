@@ -11,6 +11,8 @@ import {
   type ParsedLogField,
 } from './utils/logStructured';
 
+import { IconClose } from '../Icons';
+
 interface LogInspectorDrawerProps {
   docId: number;
   line: TextLineSlice;
@@ -156,7 +158,7 @@ export function LogInspectorDrawer({
             onClick={onClose}
             className="ov-btn-ghost px-1.5 text-sm leading-none"
           >
-            ×
+            <IconClose size={12} />
           </button>
         </div>
       </div>

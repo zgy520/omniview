@@ -7,6 +7,8 @@ import { useModalFocusTrap } from '../../utils/focusTrap';
 import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 import { rewriteOfficeMediaHtml } from './officeHelpers';
 
+import { IconClose } from '../Icons';
+
 export const MAX_HANDOUT_PRINT_SLIDES = 60;
 
 type SlidesPerPage = 2 | 4 | 6;
@@ -144,7 +146,7 @@ export function PptxHandoutPrintModal({
               onClick={onClose}
               className="ov-btn-ghost px-2 py-1"
             >
-              ×
+              <IconClose size={12} />
             </button>
           </div>
         </div>

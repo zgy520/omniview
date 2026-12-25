@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next';
-import { IconChevronLeft, IconChevronRight } from '../Icons';
+import { IconChevronLeft, IconChevronRight, IconClose } from '../Icons';
 import type { HighlightRule } from './utils/logHighlight';
 
 export interface TextHighlightBarProps {
@@ -95,7 +95,7 @@ export function TextHighlightBar({
             onClick={() => onRemoveHighlightRule(rule.id)}
             className="ms-0.5 shrink-0 leading-none opacity-75 hover:opacity-100"
           >
-            ×
+            <IconClose size={11} />
           </button>
         </div>
       ))}

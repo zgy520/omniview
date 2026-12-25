@@ -45,6 +45,8 @@ import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 import { useAppStore } from '../../store/appStore';
 import {
   IconAlignLeft,
+  IconCheck,
+  IconChevronDown,
   IconClose,
   IconConnect,
   IconExport,
@@ -53,6 +55,7 @@ import {
   IconLink,
   IconMic,
   IconRedo,
+  IconSearch,
   IconSidebar,
   IconTrash,
   IconUndo,
@@ -123,6 +126,31 @@ function makeId(prefix: string): string {
     return `${prefix}-${crypto.randomUUID()}`;
   }
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+}
+
+function extractBlockSearchText(block: CanvasBlockDto): string {
+  const parts: string[] = [];
+  if (block.fallback_text) parts.push(block.fallback_text);
+  if (block.source_uri) parts.push(block.source_uri);
+  try {
+    const obj = JSON.parse(block.payload_json) as Record<string, unknown>;
+    for (const key of ['text', 'title', 'excerpt', 'url', 'note', 'uri', 'caption']) {
+      const val = obj[key];
+      if (typeof val === 'string' && val.trim()) parts.push(val);
+    }
+    if (Array.isArray(obj.timestamps)) {
+      for (const ts of obj.timestamps) {
+        if (ts && typeof ts === 'object') {
+          const rec = ts as Record<string, unknown>;
+          if (typeof rec.text === 'string' && rec.text.trim()) parts.push(rec.text);
+          if (typeof rec.label === 'string' && rec.label.trim()) parts.push(rec.label);
+        }
+      }
+    }
+  } catch {
+    // preserve non-JSON payloads unparsed
+  }
+  return parts.join('\n').toLowerCase();
 }
 
 function clampZoom(z: number): number {
@@ -234,8 +262,10 @@ export function CanvasViewportStage({
 }: CanvasViewportStageProps) {
   const { t } = useTranslation('common');
   const zenMode = useAppStore((s) => s.zenMode);
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const bgCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const historyRef = useRef(new CanvasHistoryStack());
   const spatialRef = useRef(new SpatialGridIndex());
 
@@ -250,6 +280,9 @@ export function CanvasViewportStage({
   const [connectMode, setConnectMode] = useState(false);
   const [zoomMenuOpen, setZoomMenuOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchIndex, setSearchIndex] = useState(0);
   const zoomWrapRef = useRef<HTMLDivElement | null>(null);
   const moreMenuWrapRef = useRef<HTMLDivElement | null>(null);
   const [spacePressed, setSpacePressed] = useState(false);
@@ -285,8 +318,13 @@ export function CanvasViewportStage({
     });
   }, [moreMenuOpen, zoomMenuOpen]);
   useEffect(() => {
-    if (!connectMode && !editingBlockId && selectedBlockIds.size === 0 && !selectedEdgeId) return;
+    if (!searchOpen && !connectMode && !editingBlockId && selectedBlockIds.size === 0 && !selectedEdgeId) return;
     return registerDismissible(DISMISS_PRIORITY.BAR, () => {
+      if (searchOpen) {
+        setSearchOpen(false);
+        rootRef.current?.focus({ preventScroll: true });
+        return true;
+      }
       if (connectMode) {
         setConnectMode(false);
         return true;
@@ -302,7 +340,7 @@ export function CanvasViewportStage({
       }
       return false;
     });
-  }, [connectMode, editingBlockId, selectedBlockIds, selectedEdgeId]);
+  }, [searchOpen, connectMode, editingBlockId, selectedBlockIds, selectedEdgeId]);
   const [pendingLargeMedia, setPendingLargeMedia] = useState<NotesProbeFileResult | null>(null);
   const [, setHistoryVersion] = useState(0);
 
@@ -821,10 +859,62 @@ export function CanvasViewportStage({
   }, [indexedBlocks, editingBlockId, selectedBlockIds, stageSize.h, stageSize.w, viewport.x, viewport.y, viewport.zoom]);
 
   const blockMap = useMemo(() => new Map(blocks.map((b) => [b.id, b])), [blocks]);
+  const normalizedSearchQuery = searchQuery.trim().toLowerCase();
+  const searchMatches = useMemo(() => {
+    if (!normalizedSearchQuery) return [] as CanvasBlockDto[];
+    return blocks
+      .filter((b) => extractBlockSearchText(b).includes(normalizedSearchQuery))
+      .sort((a, b) => {
+        const ry = Math.round(a.y / 80) - Math.round(b.y / 80);
+        return ry !== 0 ? ry : a.x - b.x;
+      });
+  }, [blocks, normalizedSearchQuery]);
+  const searchMatchIdSet = useMemo(
+    () => new Set(searchMatches.map((b) => b.id)),
+    [searchMatches],
+  );
+  const activeSearchMatch =
+    searchMatches.length > 0 ? searchMatches[searchIndex % searchMatches.length] ?? null : null;
   const selectedEdge = useMemo(
     () => (selectedEdgeId ? edges.find((e) => e.id === selectedEdgeId) ?? null : null),
     [edges, selectedEdgeId],
   );
+
+  const focusSearchMatch = useCallback(
+    (targetIdx: number) => {
+      if (searchMatches.length === 0) return;
+      const wrapped = ((targetIdx % searchMatches.length) + searchMatches.length) % searchMatches.length;
+      const target = searchMatches[wrapped];
+      if (!target) return;
+      setSearchIndex(wrapped);
+      setSelectedBlockIds(new Set([target.id]));
+      setSelectedEdgeId(null);
+      setViewport((vp) => ({
+        ...vp,
+        x: stageSize.w / 2 - (target.x + target.w / 2) * vp.zoom,
+        y: stageSize.h / 2 - (target.y + target.h / 2) * vp.zoom,
+      }));
+      scheduleViewportSave();
+    },
+    [scheduleViewportSave, searchMatches, stageSize.h, stageSize.w],
+  );
+
+  useEffect(() => {
+    if (!searchOpen) return;
+    searchInputRef.current?.focus({ preventScroll: true });
+    searchInputRef.current?.select();
+  }, [searchOpen]);
+
+  useEffect(() => {
+    if (!searchOpen || !normalizedSearchQuery) return;
+    if (searchMatches.length === 0) {
+      setSearchIndex(0);
+      return;
+    }
+    focusSearchMatch(0);
+    // Focus match 0 only when the query changes; manual next/prev controls searchIndex.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchOpen, normalizedSearchQuery]);
 
   // Layer 1: viewport-sized <canvas> dot grid, marquee box, and snap guides.
   useEffect(() => {
@@ -1505,7 +1595,14 @@ export function CanvasViewportStage({
     }
     if ((e.ctrlKey || e.metaKey) && !e.altKey) {
       const k = e.key.toLowerCase();
-      if (k === 'z' && !inEditable) {
+      if (k === 'f') {
+        e.preventDefault();
+        setSearchOpen(true);
+        window.requestAnimationFrame(() => {
+          searchInputRef.current?.focus({ preventScroll: true });
+          searchInputRef.current?.select();
+        });
+      } else if (k === 'z' && !inEditable) {
         e.preventDefault();
         if (e.shiftKey) handleRedo();
         else handleUndo();
@@ -1707,6 +1804,7 @@ export function CanvasViewportStage({
 
   return (
     <div
+      ref={rootRef}
       data-testid="notes-canvas-stage-root"
       tabIndex={0}
       onKeyDown={handleKeyDown}
@@ -1859,6 +1957,22 @@ export function CanvasViewportStage({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            data-testid="canvas-search-btn"
+            aria-label={`${t('notes.search_canvas')} (Ctrl+F)`}
+            aria-pressed={searchOpen}
+            onClick={() => {
+              setSearchOpen((prev) => {
+                const next = !prev;
+                if (!next) rootRef.current?.focus({ preventScroll: true });
+                return next;
+              });
+            }}
+            className={`ov-btn-ghost ov-md-tool shrink-0 ${searchOpen ? 'ov-btn-ghost-active' : ''}`}
+          >
+            <IconSearch size={14} />
+          </button>
           <ViewerZoomCapsule
             wrapRef={zoomWrapRef}
             open={zoomMenuOpen}
@@ -1914,7 +2028,7 @@ export function CanvasViewportStage({
                 <IconGrid size={14} className="shrink-0 text-[var(--ov-muted)]" />
                 <span className="truncate">{t('notes.toggle_grid')}</span>
               </span>
-              {showGrid && <span aria-hidden="true">✓</span>}
+              {showGrid && <IconCheck size={12} className="shrink-0" />}
             </button>
             <div className="ov-menu-separator" />
             <button
@@ -2003,6 +2117,91 @@ export function CanvasViewportStage({
           ref={bgCanvasRef}
           className="pointer-events-none absolute inset-0 h-full w-full"
         />
+
+        {searchOpen && (
+          <div
+            role="search"
+            aria-label={t('notes.search_canvas')}
+            data-testid="canvas-search-bar"
+            onMouseDown={(ev) => ev.stopPropagation()}
+            onDoubleClick={(ev) => ev.stopPropagation()}
+            onWheel={(ev) => ev.stopPropagation()}
+            className="ov-popover absolute end-3 top-3 z-30 flex min-w-0 max-w-[calc(100%-1.5rem)] items-center gap-1 rounded-lg px-2 py-1.5 text-xs shadow-lg"
+          >
+            <IconSearch size={13} className="shrink-0 text-[var(--ov-muted)]" />
+            <input
+              ref={searchInputRef}
+              type="text"
+              data-testid="canvas-search-input"
+              aria-label={t('notes.search_placeholder')}
+              placeholder={t('notes.search_placeholder')}
+              value={searchQuery}
+              onChange={(ev) => {
+                setSearchQuery(ev.target.value);
+                setSearchIndex(0);
+              }}
+              onKeyDown={(ev) => {
+                if (ev.nativeEvent.isComposing) return;
+                if (ev.key === 'Enter') {
+                  ev.preventDefault();
+                  focusSearchMatch(ev.shiftKey ? searchIndex - 1 : searchIndex + 1);
+                } else if (ev.key === 'Escape') {
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  setSearchOpen(false);
+                  rootRef.current?.focus({ preventScroll: true });
+                }
+              }}
+              className="ov-input h-6 w-44 min-w-0 px-1.5 text-xs"
+            />
+            <span
+              data-testid="canvas-search-count"
+              aria-live="polite"
+              className="ov-num shrink-0 px-1 text-[11px] text-[var(--ov-muted)]"
+            >
+              {normalizedSearchQuery && searchMatches.length === 0
+                ? t('notes.search_no_match')
+                : searchMatches.length > 0
+                  ? `${(searchIndex % searchMatches.length) + 1} / ${searchMatches.length}`
+                  : '0 / 0'}
+            </span>
+            <button
+              type="button"
+              data-testid="canvas-search-prev"
+              aria-label={t('notes.search_prev')}
+              title={t('notes.search_prev')}
+              disabled={searchMatches.length === 0}
+              onClick={() => focusSearchMatch(searchIndex - 1)}
+              className="ov-btn-ghost inline-flex h-6 w-6 shrink-0 items-center justify-center px-0! disabled:opacity-40"
+            >
+              <IconChevronDown size={13} className="rotate-180" />
+            </button>
+            <button
+              type="button"
+              data-testid="canvas-search-next"
+              aria-label={t('notes.search_next')}
+              title={t('notes.search_next')}
+              disabled={searchMatches.length === 0}
+              onClick={() => focusSearchMatch(searchIndex + 1)}
+              className="ov-btn-ghost inline-flex h-6 w-6 shrink-0 items-center justify-center px-0! disabled:opacity-40"
+            >
+              <IconChevronDown size={13} />
+            </button>
+            <button
+              type="button"
+              data-testid="canvas-search-close"
+              aria-label={t('entitlement.close')}
+              title={t('entitlement.close')}
+              onClick={() => {
+                setSearchOpen(false);
+                rootRef.current?.focus({ preventScroll: true });
+              }}
+              className="ov-btn-ghost inline-flex h-6 w-6 shrink-0 items-center justify-center px-0!"
+            >
+              <IconClose size={12} />
+            </button>
+          </div>
+        )}
 
         <div
           style={{
@@ -2096,6 +2295,8 @@ export function CanvasViewportStage({
           {visibleBlocks.map((block) => {
             const selected = selectedBlockIds.has(block.id);
             const editing = editingBlockId === block.id;
+            const isSearchMatch = Boolean(searchOpen && normalizedSearchQuery && searchMatchIdSet.has(block.id));
+            const isActiveSearchMatch = isSearchMatch && activeSearchMatch?.id === block.id;
             const knownTypes = new Set(['text', 'image', 'link', 'audio', 'video', 'file', 'doc_ref']);
             const testId = knownTypes.has(block.block_type)
               ? `canvas-block-${block.block_type}`
@@ -2106,6 +2307,7 @@ export function CanvasViewportStage({
                 key={block.id}
                 data-testid={testId}
                 data-block-id={block.id}
+                data-search-match={isActiveSearchMatch ? 'active' : isSearchMatch ? 'match' : undefined}
                 onMouseDown={(ev) => beginBlockDrag(ev, block)}
                 onDoubleClick={(ev) => {
                   ev.stopPropagation();
@@ -2125,7 +2327,9 @@ export function CanvasViewportStage({
                 className={`group pointer-events-auto flex flex-col overflow-hidden rounded-md border bg-[var(--ov-surface)] shadow-sm ${
                   selected
                     ? 'border-[var(--ov-log-info)] ring-1 ring-[var(--ov-log-info)]'
-                    : 'border-[var(--ov-border)]'
+                    : isSearchMatch
+                      ? 'border-amber-400/80 ring-1 ring-amber-400/80'
+                      : 'border-[var(--ov-border)]'
                 }`}
               >
                 {block.block_type === 'text' ? (

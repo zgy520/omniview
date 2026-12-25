@@ -29,6 +29,8 @@ import { JsonArrayTable } from './json/JsonArrayTable';
 import { LargeJsonTreeView } from './json/LargeJsonTreeView';
 import { useInlineLimit } from './structuredViewPrefs';
 
+import { IconClose } from '../Icons';
+
 interface JsonTreeViewProps {
   docId: number;
   fileSize: number;
@@ -870,7 +872,7 @@ export function JsonTreeView({
               onClick={() => setFilterInput('')}
               className="absolute end-1 top-1/2 -translate-y-1/2 px-1 text-xs text-[var(--ov-muted)] hover:text-[var(--ov-fg)]"
             >
-              ×
+              <IconClose size={12} />
             </button>
           )}
         </div>

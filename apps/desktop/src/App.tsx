@@ -39,6 +39,7 @@ import {
   IconWinClose,
   IconWinMax,
   IconWinMin,
+  IconClose,
 } from './components/Icons';
 import { OpenTabsBar } from './components/OpenTabsBar';
 import { RecentTabsSwitcher } from './components/RecentTabsSwitcher';
@@ -4705,7 +4706,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
                       }}
                       className="rounded px-1.5 py-0.5 text-[var(--ov-muted)] hover:bg-[var(--ov-popover-hover)] hover:text-[var(--ov-fg)]"
                     >
-                      ×
+                      <IconClose size={12} />
                     </button>
                   </div>
                 </div>
@@ -4724,7 +4725,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
                     onClick={() => setPasteNotice(null)}
                     className="shrink-0 cursor-pointer rounded px-1.5 py-0.5 hover:bg-black/5 dark:hover:bg-white/10"
                   >
-                    ×
+                    <IconClose size={12} />
                   </button>
                 </div>
               )}

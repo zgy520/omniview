@@ -8,6 +8,7 @@ import type {
   NotesTreeSnapshot,
 } from '../../generated/core';
 import { notesClient } from '../../services/notesClient';
+import { systemClient } from '../../services/systemClient';
 import { useAppStore } from '../../store/appStore';
 import {
   setActiveNotesPageId,
@@ -50,6 +51,7 @@ export function NotesCanvasWorkspace({
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [noticeInfo, setNoticeInfo] = useState<string | null>(null);
   const titleCbRef = useRef(onPageTitleChange);
   titleCbRef.current = onPageTitleChange;
   const loadedPageIdRef = useRef<string | null>(null);
@@ -172,6 +174,60 @@ export function NotesCanvasWorkspace({
     [activeSnapshot?.page.id, ensureAndLoad],
   );
 
+  const handleExportNotebookOvnote = useCallback(
+    async (nb: NotebookSummary) => {
+      setError(null);
+      setNoticeInfo(null);
+      try {
+        await flushCanvasRef.current?.();
+        const targetUri = await notesClient.pickExportOvnoteUri(`${nb.title}.ovnote`);
+        if (!targetUri) return;
+        const res = await notesClient.exportOvnote({
+          scope: 'notebook',
+          targetId: nb.id,
+          outputUri: targetUri,
+        });
+        setNoticeInfo(
+          t('notes.export_success', {
+            pages: res.pages_exported,
+            assets: res.managed_assets_exported,
+            linked: res.linked_assets_referenced,
+          }),
+        );
+      } catch {
+        setError(t('notes.export_failed'));
+      }
+    },
+    [t],
+  );
+
+  const handleExportNotebookMarkdown = useCallback(
+    async (nb: NotebookSummary) => {
+      setError(null);
+      setNoticeInfo(null);
+      try {
+        await flushCanvasRef.current?.();
+        const dirUri = await systemClient.pickDirectoryUri();
+        if (!dirUri) return;
+        const res = await notesClient.exportMarkdownDir({
+          scope: 'notebook',
+          targetId: nb.id,
+          outputDirUri: dirUri,
+        });
+        setNoticeInfo(
+          t('notes.export_success', {
+            pages: res.pages_exported,
+            assets: res.managed_assets_exported,
+            linked: res.linked_assets_referenced,
+          }),
+        );
+      } catch {
+        setError(t('notes.export_failed'));
+      }
+    },
+    [t],
+  );
+
   const handleCreateSection = useCallback(
     async (notebookId: string, title: string) => {
       await flushCanvasRef.current?.();
@@ -248,6 +304,8 @@ export function NotesCanvasWorkspace({
           onCreateNotebook={(title) => void handleCreateNotebook(title)}
           onRenameNotebook={(nb, title) => void handleRenameNotebook(nb, title)}
           onDeleteNotebook={(nb) => void handleDeleteNotebook(nb)}
+          onExportNotebookOvnote={(nb) => void handleExportNotebookOvnote(nb)}
+          onExportNotebookMarkdown={(nb) => void handleExportNotebookMarkdown(nb)}
           onCreateSection={(nbId, title) => void handleCreateSection(nbId, title)}
           onRenameSection={(sec, title) => void handleRenameSection(sec, title)}
           onDeleteSection={(sec) => void handleDeleteSection(sec)}
@@ -258,6 +316,22 @@ export function NotesCanvasWorkspace({
       )}
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        {noticeInfo && !error && (
+          <div
+            role="status"
+            data-testid="notes-workspace-notice"
+            className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-accent-soft)] px-3 py-1.5 text-xs text-[var(--ov-fg)]"
+          >
+            <span className="min-w-0 wrap-anywhere">{noticeInfo}</span>
+            <button
+              type="button"
+              onClick={() => setNoticeInfo(null)}
+              className="ov-btn-ghost h-5 px-1.5"
+            >
+              {t('entitlement.close')}
+            </button>
+          </div>
+        )}
         {error && (
           <div
             role="alert"

@@ -2,8 +2,8 @@ pub mod cas;
 pub mod export;
 
 use omniview_core::{
-    AppError, AssetPayload, AssetRangeOutcome, ByteRangeSpec, CanvasBlockDto, CanvasEdgeDto,
-    CanvasViewport, HlcClock, NotePageSnapshot, NotePageSummary, NoteSectionSummary,
+    AppError, AssetHeadPayload, AssetPayload, AssetRangeOutcome, ByteRangeSpec, CanvasBlockDto,
+    CanvasEdgeDto, CanvasViewport, HlcClock, NotePageSnapshot, NotePageSummary, NoteSectionSummary,
     NotebookSummary, NotesAttachmentMode, NotesCasPort, NotesCreateNotebookArgs,
     NotesCreatePageArgs, NotesCreateSectionArgs, NotesDeleteNotebookArgs, NotesDeletePageArgs,
     NotesDeleteSectionArgs, NotesEnsureDefaultPageArgs, NotesExportMarkdownArgs,
@@ -205,7 +205,9 @@ impl NotesPort for NotesService {
 
     fn delete_notebook(&self, args: NotesDeleteNotebookArgs) -> Result<(), AppError> {
         self.storage
-            .soft_delete_notebook(&args.notebook_id, &self.next_hlc(), now_unix_ms())
+            .soft_delete_notebook(&args.notebook_id, &self.next_hlc(), now_unix_ms())?;
+        let _ = self.gc_unreferenced_attachments();
+        Ok(())
     }
 
     fn create_section(&self, args: NotesCreateSectionArgs) -> Result<NoteSectionSummary, AppError> {
@@ -229,7 +231,9 @@ impl NotesPort for NotesService {
 
     fn delete_section(&self, args: NotesDeleteSectionArgs) -> Result<(), AppError> {
         self.storage
-            .soft_delete_section(&args.section_id, &self.next_hlc(), now_unix_ms())
+            .soft_delete_section(&args.section_id, &self.next_hlc(), now_unix_ms())?;
+        let _ = self.gc_unreferenced_attachments();
+        Ok(())
     }
 
     fn create_page(&self, args: NotesCreatePageArgs) -> Result<NotePageSummary, AppError> {
@@ -253,7 +257,9 @@ impl NotesPort for NotesService {
 
     fn delete_page(&self, args: NotesDeletePageArgs) -> Result<(), AppError> {
         self.storage
-            .soft_delete_page(&args.page_id, &self.next_hlc(), now_unix_ms())
+            .soft_delete_page(&args.page_id, &self.next_hlc(), now_unix_ms())?;
+        let _ = self.gc_unreferenced_attachments();
+        Ok(())
     }
 
     fn load_page(&self, args: NotesLoadPageArgs) -> Result<NotePageSnapshot, AppError> {
@@ -363,6 +369,20 @@ impl NotesPort for NotesService {
         }
     }
 
+    fn stat_attachment_asset(
+        &self,
+        page_id: &str,
+        att_id: &str,
+    ) -> Result<AssetHeadPayload, AppError> {
+        cas::stat_asset(
+            self.storage.as_ref(),
+            self.cas.as_ref(),
+            &self.app_data_uri,
+            page_id,
+            att_id,
+        )
+    }
+
     fn read_attachment_asset(&self, page_id: &str, att_id: &str) -> Result<AssetPayload, AppError> {
         cas::read_asset(
             self.storage.as_ref(),
@@ -387,6 +407,10 @@ impl NotesPort for NotesService {
             att_id,
             spec,
         )
+    }
+
+    fn gc_unreferenced_attachments(&self) -> Result<u64, AppError> {
+        cas::gc_unreferenced_managed(self.storage.as_ref(), self.cas.as_ref(), &self.app_data_uri)
     }
 
     fn on_resource_mutated(
@@ -535,16 +559,19 @@ mod tests {
                 .filter(|(s, _)| s.notebook_id == id)
                 .map(|(s, _)| s.id.clone())
                 .collect();
+            let mut page_ids = Vec::new();
             for sid in sec_ids {
                 if let Some(sec) = st.sections.get_mut(&sid) {
                     sec.1 = Some(hlc.to_string());
                 }
                 for (p, _, del) in st.pages.values_mut() {
-                    if p.section_id == sid {
+                    if p.section_id == sid && del.is_none() {
                         *del = Some(hlc.to_string());
+                        page_ids.push(p.id.clone());
                     }
                 }
             }
+            Self::tombstone_pages_blocks(&mut st, &page_ids, hlc);
             Ok(())
         }
 
@@ -591,11 +618,14 @@ mod tests {
             if let Some(sec) = st.sections.get_mut(id) {
                 sec.1 = Some(hlc.to_string());
             }
+            let mut page_ids = Vec::new();
             for (p, _, del) in st.pages.values_mut() {
-                if p.section_id == id {
+                if p.section_id == id && del.is_none() {
                     *del = Some(hlc.to_string());
+                    page_ids.push(p.id.clone());
                 }
             }
+            Self::tombstone_pages_blocks(&mut st, &page_ids, hlc);
             Ok(())
         }
 
@@ -637,9 +667,11 @@ mod tests {
         }
 
         fn soft_delete_page(&self, id: &str, hlc: &str, _now_ms: i64) -> Result<(), AppError> {
-            if let Some(entry) = self.0.lock().unwrap().pages.get_mut(id) {
+            let mut st = self.0.lock().unwrap();
+            if let Some(entry) = st.pages.get_mut(id) {
                 entry.2 = Some(hlc.to_string());
             }
+            Self::tombstone_pages_blocks(&mut st, &[id.to_string()], hlc);
             Ok(())
         }
 
@@ -684,11 +716,46 @@ mod tests {
                 }
             }
             for b in &patch.upsert_blocks {
+                let existing = st.blocks.get(&b.id).cloned();
+                if let Some((old_b, del)) = existing {
+                    let new_att = Self::extract_att_id(&b.payload_json);
+                    if del.is_some() {
+                        if let Some(att_id) = new_att {
+                            if let Some(att) = st.attachments.get_mut(&att_id) {
+                                att.ref_count += 1;
+                            }
+                        }
+                    } else {
+                        let old_att = Self::extract_att_id(&old_b.payload_json);
+                        if old_att != new_att {
+                            if let Some(att_id) = old_att {
+                                if let Some(att) = st.attachments.get_mut(&att_id) {
+                                    att.ref_count = (att.ref_count - 1).max(0);
+                                }
+                            }
+                            if let Some(att_id) = new_att {
+                                if let Some(att) = st.attachments.get_mut(&att_id) {
+                                    att.ref_count += 1;
+                                }
+                            }
+                        }
+                    }
+                }
                 st.blocks.insert(b.id.clone(), (b.clone(), None));
             }
             for id in &patch.delete_block_ids {
-                if let Some(entry) = st.blocks.get_mut(id) {
-                    entry.1 = Some(hlc_ts.to_string());
+                let att_id = st.blocks.get_mut(id).and_then(|(b, del)| {
+                    if del.is_none() {
+                        *del = Some(hlc_ts.to_string());
+                        Self::extract_att_id(&b.payload_json)
+                    } else {
+                        None
+                    }
+                });
+                if let Some(att_id) = att_id {
+                    if let Some(att) = st.attachments.get_mut(&att_id) {
+                        att.ref_count = (att.ref_count - 1).max(0);
+                    }
                 }
             }
             for e in &patch.upsert_edges {
@@ -741,6 +808,25 @@ mod tests {
             let entry = st.attachments.get_mut(att_id).unwrap();
             entry.ref_count += 1;
             Ok(entry.ref_count)
+        }
+
+        fn list_orphan_managed_attachments(&self) -> Result<Vec<CanvasAttachmentDto>, AppError> {
+            let st = self.0.lock().unwrap();
+            Ok(st
+                .attachments
+                .values()
+                .filter(|a| {
+                    a.storage_mode == NotesAttachmentMode::Managed
+                        && a.ref_count <= 0
+                        && !st.attachments.values().any(|live| {
+                            live.storage_mode == NotesAttachmentMode::Managed
+                                && live.ref_count > 0
+                                && live.blake3_hash == a.blake3_hash
+                                && live.mime == a.mime
+                        })
+                })
+                .cloned()
+                .collect())
         }
 
         fn relocate_uris(
@@ -860,6 +946,37 @@ mod tests {
                 end,
                 total,
             }))
+        }
+
+        fn delete_file(&self, uri: &ResourceUri) -> Result<(), AppError> {
+            self.0.lock().unwrap().cas_files.remove(uri.as_str());
+            Ok(())
+        }
+    }
+
+    impl MemBackend {
+        fn extract_att_id(payload_json: &str) -> Option<String> {
+            serde_json::from_str::<serde_json::Value>(payload_json)
+                .ok()
+                .and_then(|v| v.get("attachmentId")?.as_str().map(str::to_string))
+                .filter(|s| !s.is_empty())
+        }
+
+        fn tombstone_pages_blocks(st: &mut MemState, page_ids: &[String], hlc: &str) {
+            let mut dec = Vec::new();
+            for (b, del) in st.blocks.values_mut() {
+                if del.is_none() && page_ids.contains(&b.page_id) {
+                    *del = Some(hlc.to_string());
+                    if let Some(att_id) = Self::extract_att_id(&b.payload_json) {
+                        dec.push(att_id);
+                    }
+                }
+            }
+            for att_id in dec {
+                if let Some(att) = st.attachments.get_mut(&att_id) {
+                    att.ref_count = (att.ref_count - 1).max(0);
+                }
+            }
         }
     }
 
@@ -1556,5 +1673,156 @@ mod tests {
             .unwrap()
             .cas_files
             .contains_key("file:///D:/exports/StressPage/StressPage.md"));
+    }
+
+    #[test]
+    fn gc_removes_orphan_managed_blob_preserves_shared_and_linked() {
+        let backend = Arc::new(MemBackend::default());
+        let app_data = ResourceUri::parse("file:///D:/app-data/").unwrap();
+        let svc = NotesService::new(
+            backend.clone(),
+            backend.clone(),
+            app_data.clone(),
+            "dev-1".to_string(),
+            Arc::new(HlcClock::new("dev-1")),
+        );
+        let nb = svc
+            .create_notebook(NotesCreateNotebookArgs { title: "GC".into() })
+            .unwrap();
+        let sec = svc
+            .create_section(NotesCreateSectionArgs {
+                notebook_id: nb.id,
+                title: "S".into(),
+            })
+            .unwrap();
+        let pg1 = svc
+            .create_page(NotesCreatePageArgs {
+                section_id: sec.id.clone(),
+                title: "P1".into(),
+            })
+            .unwrap();
+        let pg2 = svc
+            .create_page(NotesCreatePageArgs {
+                section_id: sec.id,
+                title: "P2".into(),
+            })
+            .unwrap();
+
+        let bytes = b"unique-managed-png-bytes";
+        let m1 = svc
+            .ingest_managed_attachment(&pg1.id, "image/png", bytes)
+            .unwrap();
+        let m2 = svc
+            .ingest_managed_attachment(&pg2.id, "image/png", bytes)
+            .unwrap();
+        assert_eq!(m1.attachment.id, m2.attachment.id);
+        assert_eq!(m2.attachment.ref_count, 2);
+
+        let linked_uri = "file:///D:/videos/huge.mp4";
+        backend
+            .0
+            .lock()
+            .unwrap()
+            .cas_files
+            .insert(linked_uri.to_string(), b"video-data".to_vec());
+        let linked = svc
+            .register_linked_attachment(NotesRegisterLinkedAttachmentArgs {
+                page_id: pg1.id.clone(),
+                uri: linked_uri.into(),
+                mime: "video/mp4".into(),
+                size_bytes: 100 * 1024 * 1024,
+            })
+            .unwrap();
+
+        // stat_attachment_asset returns metadata even when registered size > 64 MiB.
+        let head = svc
+            .stat_attachment_asset(&pg1.id, &linked.attachment.id)
+            .unwrap();
+        assert_eq!(head.mime, "video/mp4");
+        assert_eq!(head.total_bytes, 10);
+
+        let cas_uri = cas::cas_object_uri(&app_data, &m1.attachment.blake3_hash, "image/png")
+            .unwrap()
+            .as_str()
+            .to_string();
+
+        svc.save_page_patch(NotesSavePagePatchArgs {
+            page_id: pg1.id.clone(),
+            viewport: None,
+            upsert_blocks: vec![
+                CanvasBlockDto {
+                    id: "b1".into(),
+                    page_id: pg1.id.clone(),
+                    block_type: "image".into(),
+                    x: 0.0,
+                    y: 0.0,
+                    w: 100.0,
+                    h: 100.0,
+                    z_index: 1,
+                    payload_json: format!(r#"{{"attachmentId":"{}"}}"#, m1.attachment.id),
+                    source_uri: None,
+                    anchor_json: None,
+                    fallback_text: None,
+                    schema_version: 1,
+                    updated_at: 1,
+                },
+                CanvasBlockDto {
+                    id: "bv".into(),
+                    page_id: pg1.id.clone(),
+                    block_type: "video".into(),
+                    x: 120.0,
+                    y: 0.0,
+                    w: 100.0,
+                    h: 100.0,
+                    z_index: 2,
+                    payload_json: format!(r#"{{"attachmentId":"{}"}}"#, linked.attachment.id),
+                    source_uri: Some(linked_uri.into()),
+                    anchor_json: None,
+                    fallback_text: None,
+                    schema_version: 1,
+                    updated_at: 1,
+                },
+            ],
+            delete_block_ids: vec![],
+            upsert_edges: vec![],
+            delete_edge_ids: vec![],
+        })
+        .unwrap();
+        svc.save_page_patch(NotesSavePagePatchArgs {
+            page_id: pg2.id.clone(),
+            viewport: None,
+            upsert_blocks: vec![CanvasBlockDto {
+                id: "b2".into(),
+                page_id: pg2.id.clone(),
+                block_type: "image".into(),
+                x: 0.0,
+                y: 0.0,
+                w: 100.0,
+                h: 100.0,
+                z_index: 1,
+                payload_json: format!(r#"{{"attachmentId":"{}"}}"#, m2.attachment.id),
+                source_uri: None,
+                anchor_json: None,
+                fallback_text: None,
+                schema_version: 1,
+                updated_at: 2,
+            }],
+            delete_block_ids: vec![],
+            upsert_edges: vec![],
+            delete_edge_ids: vec![],
+        })
+        .unwrap();
+
+        // Deleting pg1 decrements ref_count 2 -> 1; CAS blob MUST remain and linked file untouched.
+        svc.delete_page(NotesDeletePageArgs { page_id: pg1.id })
+            .unwrap();
+        assert!(backend.0.lock().unwrap().cas_files.contains_key(&cas_uri));
+        assert!(backend.0.lock().unwrap().cas_files.contains_key(linked_uri));
+
+        // Deleting pg2 decrements ref_count 1 -> 0; managed CAS blob GC'd, linked still intact.
+        svc.delete_page(NotesDeletePageArgs { page_id: pg2.id })
+            .unwrap();
+        assert!(!backend.0.lock().unwrap().cas_files.contains_key(&cas_uri));
+        assert!(backend.0.lock().unwrap().cas_files.contains_key(linked_uri));
     }
 }

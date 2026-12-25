@@ -1,14 +1,14 @@
 use super::OmniViewEngine;
 use omniview_core::{
-    AppError, AssetPayload, AssetRangeOutcome, AssetRangePayload, ByteRangeSpec, NotePageSnapshot,
-    NotePageSummary, NoteSectionSummary, NotebookSummary, NotesCasPort, NotesCreateNotebookArgs,
-    NotesCreatePageArgs, NotesCreateSectionArgs, NotesDeleteNotebookArgs, NotesDeletePageArgs,
-    NotesDeleteSectionArgs, NotesEnsureDefaultPageArgs, NotesExportMarkdownArgs,
-    NotesExportOvnoteArgs, NotesExportResult, NotesIngestAttachmentResult, NotesIngestFileUriArgs,
-    NotesLoadPageArgs, NotesPort, NotesProbeFileResult, NotesProbeFileUriArgs,
-    NotesRegisterLinkedAttachmentArgs, NotesRenameNotebookArgs, NotesRenamePageArgs,
-    NotesRenameSectionArgs, NotesSavePagePatchArgs, NotesTreeSnapshot, ResourceMutationKind,
-    ResourceUri,
+    AppError, AssetHeadPayload, AssetPayload, AssetRangeOutcome, AssetRangePayload, ByteRangeSpec,
+    CancelToken, ErrorCode, NotePageSnapshot, NotePageSummary, NoteSectionSummary, NotebookSummary,
+    NotesCasPort, NotesCreateNotebookArgs, NotesCreatePageArgs, NotesCreateSectionArgs,
+    NotesDeleteNotebookArgs, NotesDeletePageArgs, NotesDeleteSectionArgs,
+    NotesEnsureDefaultPageArgs, NotesExportMarkdownArgs, NotesExportOvnoteArgs, NotesExportResult,
+    NotesIngestAttachmentResult, NotesIngestFileUriArgs, NotesLoadPageArgs, NotesPort,
+    NotesProbeFileResult, NotesProbeFileUriArgs, NotesRegisterLinkedAttachmentArgs,
+    NotesRenameNotebookArgs, NotesRenamePageArgs, NotesRenameSectionArgs, NotesSavePagePatchArgs,
+    NotesTreeSnapshot, ResourceMutationKind, ResourceUri,
 };
 use omniview_vfs::VfsRouter;
 use std::io::{Read, Seek, SeekFrom};
@@ -178,6 +178,18 @@ impl NotesCasPort for VfsNotesCasAdapter {
             total,
         }))
     }
+
+    fn delete_file(&self, uri: &ResourceUri) -> Result<(), AppError> {
+        if !self.exists(uri)? {
+            return Ok(());
+        }
+        let ops = self.vfs.file_ops_for(uri)?;
+        match ops.delete_permanent(uri, &CancelToken::new()) {
+            Ok(()) => Ok(()),
+            Err(err) if err.code == ErrorCode::FileNotFound => Ok(()),
+            Err(err) => Err(err),
+        }
+    }
 }
 
 impl OmniViewEngine {
@@ -331,6 +343,14 @@ impl OmniViewEngine {
         Ok(result)
     }
 
+    pub(super) fn stat_notes_asset(
+        &self,
+        page_id: &str,
+        att_id: &str,
+    ) -> Result<AssetHeadPayload, AppError> {
+        self.notes_port()?.stat_attachment_asset(page_id, att_id)
+    }
+
     pub(super) fn read_notes_asset(
         &self,
         page_id: &str,
@@ -347,5 +367,9 @@ impl OmniViewEngine {
     ) -> Result<AssetRangeOutcome, AppError> {
         self.notes_port()?
             .read_attachment_range(page_id, att_id, spec)
+    }
+
+    pub fn notes_gc_unreferenced_attachments(&self) -> Result<u64, AppError> {
+        self.notes_port()?.gc_unreferenced_attachments()
     }
 }

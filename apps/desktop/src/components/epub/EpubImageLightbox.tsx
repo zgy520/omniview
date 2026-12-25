@@ -4,6 +4,8 @@ import { trapModalFocusKeyDown } from '../../utils/focusTrap';
 import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 import { EpubFrame } from './EpubFrame';
 
+import { IconClose } from '../Icons';
+
 export type EpubLightboxMedia =
   | { kind: 'img'; src: string; alt: string }
   | { kind: 'svg'; html: string; alt: string };
@@ -56,7 +58,7 @@ export function EpubImageLightbox({ docId, media, onClose }: EpubImageLightboxPr
         }}
         className="absolute end-4 top-4 rounded-md bg-black/60 px-2.5 py-1 text-xs text-white hover:bg-black/80"
       >
-        ✕
+        <IconClose size={14} />
       </button>
       <div
         onClick={(e) => {

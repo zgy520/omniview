@@ -16,7 +16,7 @@ import {
   nextEngineRequestId,
 } from '../../services/engineClient';
 import { useAppStore } from '../../store/appStore';
-import { IconChevronLeft, IconChevronRight } from '../Icons';
+import { IconChevronLeft, IconChevronRight, IconClose } from '../Icons';
 import { ViewerStatusItems } from '../ShellSlots';
 import type { MarkdownWidthMode, MdDocumentIndexResponse } from '../../types/text';
 import {
@@ -1505,7 +1505,7 @@ export function MarkdownViewerPane({
             onClick={() => setPrintError(false)}
             className="ov-btn-ghost shrink-0 px-2 text-[11px]"
           >
-            ✕
+            <IconClose size={12} />
           </button>
         </div>
       )}
@@ -1777,7 +1777,7 @@ export function MarkdownViewerPane({
             }}
             className="absolute end-4 top-4 rounded-md bg-black/60 px-2.5 py-1 text-xs text-white hover:bg-black/80"
           >
-            ✕
+            <IconClose size={12} />
           </button>
           <img
             src={lightboxImg.src}

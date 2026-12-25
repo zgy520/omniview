@@ -6,6 +6,8 @@ import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 import type { EpubBookInfo } from '../../types/epub';
 import { formatFileSize, formatInteger, formatLanguageName, formatList } from './epubFormat';
 
+import { IconClose } from '../Icons';
+
 interface EpubPropertiesModalProps {
   open: boolean;
   docId: number;
@@ -169,7 +171,7 @@ export function EpubPropertiesModal({
             onClick={onClose}
             className="ov-btn-ghost h-6 shrink-0 px-2"
           >
-            ✕
+            <IconClose size={12} />
           </button>
         </div>
 

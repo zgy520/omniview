@@ -19,13 +19,14 @@ pub use collation::{
     CollationKind, CollationService, FallbackCollator, ResolvedCollator, TextCollator,
 };
 pub use document::{
-    is_plain_child_name, validate_entry_name, AdSlotConfig, AssetPayload, AssetProvider,
-    AssetRangeOutcome, AssetRangePayload, BookmarkPreview, ByteRangeSpec, ConflictPolicy, DirChild,
-    DirChildAttrs, DirScan, DocumentCapabilities, DocumentMetadata, DocumentProvider,
-    DocumentSession, EditableDocument, EntitlementStatus, EntitlementTier, ExportableDocument,
-    FileOpOutcome, FileOpProgress, InvokeContext, LiveResourceStat, MemoryPressure, OpenRequest,
-    OutlineNode, PluginResolver, ProviderInvokeContext, ReadSeek, ResourceHandle, ResourceKind,
-    TextChunk, VfsAccessor, VfsEntry, VfsFileOps, VfsProvider, VfsWriter,
+    is_plain_child_name, validate_entry_name, AdSlotConfig, AssetHeadPayload, AssetPayload,
+    AssetProvider, AssetRangeOutcome, AssetRangePayload, BookmarkPreview, ByteRangeSpec,
+    ConflictPolicy, DirChild, DirChildAttrs, DirScan, DocumentCapabilities, DocumentMetadata,
+    DocumentProvider, DocumentSession, EditableDocument, EntitlementStatus, EntitlementTier,
+    ExportableDocument, FileOpOutcome, FileOpProgress, InvokeContext, LiveResourceStat,
+    MemoryPressure, OpenRequest, OutlineNode, PluginResolver, ProviderInvokeContext, ReadSeek,
+    ResourceHandle, ResourceKind, TextChunk, VfsAccessor, VfsEntry, VfsFileOps, VfsProvider,
+    VfsWriter,
 };
 pub use domain_event::{DomainEvent, DomainEventSubscriber, ResourceMutationKind};
 pub use editor::{

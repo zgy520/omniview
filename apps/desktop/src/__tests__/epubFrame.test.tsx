@@ -323,7 +323,7 @@ describe('EPUB book frames', () => {
     const lightbox = await frameScreen.findByTestId('epub-image-lightbox');
     const mediaFrame = frameScreen.getByTestId('epub-lightbox-frame') as HTMLIFrameElement;
     expect(lightbox.contains(mediaFrame)).toBe(true);
-    expect(lightbox.querySelector('svg')).toBeNull();
+    expect(lightbox.querySelector('svg:not([data-icon="close"])')).toBeNull();
     expect(mediaFrame.contentDocument!.querySelector('svg title')?.textContent).toBe('Drawn diagram');
     expect(mediaFrame.contentDocument!.documentElement.getAttribute('data-ov-frame')).toBe('media');
     fireEvent.keyDown(window, { key: 'Escape' });

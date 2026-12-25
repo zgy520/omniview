@@ -55,7 +55,7 @@ import {
   registerViewerCommandProvider,
   type ViewerPaletteCommand,
 } from '../utils/commandRegistry';
-import { IconChevronLeft, IconChevronRight } from './Icons';
+import { IconChevronLeft, IconChevronRight, IconClose } from './Icons';
 import { CodeOutlinePanel, type CodeOutlineStatus } from './text/CodeOutlinePanel';
 import type { ViewerFileContextActions } from './FileContextMenuActions';
 import { CsvTableView } from './text/CsvTableView';
@@ -3240,7 +3240,7 @@ export function TextViewer({
         <div className="flex min-w-0 flex-wrap items-center gap-2 px-3 py-1 text-xs">
           <button type="button" className="ov-btn-ghost min-w-0 truncate" data-testid="log-window-active"
             onClick={() => handleLogWindow(null)}>
-            {t(logWindowLabel(searchFilter.logWindow).key, logWindowLabel(searchFilter.logWindow).params)} ×
+            <span className="inline-flex items-center gap-1">{t(logWindowLabel(searchFilter.logWindow).key, logWindowLabel(searchFilter.logWindow).params)} <IconClose size={10} /></span>
           </button>
           <span>{t(searchFilter.logWindow.scope === 'file' ? 'text_viewer.recent_scope_file' : 'text_viewer.recent_scope_current')} · {t('text_viewer.reverse_hint')}</span>
           {!searchFilter.resultsStale && searchFilter.filterSummary?.resolved_recent_range && (
@@ -3284,7 +3284,7 @@ export function TextViewer({
               setBookmarkReturnVisible(false);
             }}
           >
-            ×
+            <IconClose size={11} />
           </button>
         </div>
       )}
@@ -3437,7 +3437,7 @@ export function TextViewer({
             onClick={() => tail.setTailNotice(null)}
             className="ov-btn-ghost text-[11px]"
           >
-            ×
+            <IconClose size={11} />
           </button>
         </div>
       )}
@@ -3776,7 +3776,7 @@ export function TextViewer({
             {inspectedLine && !inspectorRow && (
               <aside className="flex w-80 shrink-0 flex-col border-s border-[var(--ov-border)] bg-[var(--ov-chrome)] p-2 text-xs">
                 <button type="button" className="ov-btn-ghost self-end" onClick={() => setInspectedLine(null)}
-                  aria-label={t('text_viewer.inspector_close')}>×</button>
+                  aria-label={t('text_viewer.inspector_close')}><IconClose size={12} /></button>
                 <span role="status">{t('text_viewer.inspector_loading_full')}</span>
               </aside>
             )}

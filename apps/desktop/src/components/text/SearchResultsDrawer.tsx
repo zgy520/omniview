@@ -4,6 +4,8 @@ import { engineClient, nextEngineRequestId } from '../../services/engineClient';
 import type { TextLineSlice } from '../../types/engine';
 import { highlightTextSegmentsMulti, type MultiHighlightSegment } from './utils/logHighlight';
 
+import { IconClose } from '../Icons';
+
 export interface GroupedSearchHitRow {
   lineNumber: number;
   hitCount: number;
@@ -453,7 +455,7 @@ export function SearchResultsDrawer({
             aria-label={t('text_viewer.search_close')}
             className="ov-btn-ghost px-1.5 text-sm leading-none"
           >
-            ×
+            <IconClose size={12} />
           </button>
         </div>
       </div>

@@ -28,6 +28,16 @@ vi.mock('../services/notesClient', () => ({
     probeFileUri: vi.fn(),
     ingestFileUri: vi.fn(),
     ingestAttachment: vi.fn(),
+    pickExportOvnoteUri: vi.fn().mockResolvedValue('file:///D:/exports/notebook.ovnote'),
+    exportOvnote: vi.fn().mockResolvedValue({
+      output_uri: 'file:///D:/exports/notebook.ovnote',
+      pages_exported: 1,
+      blocks_exported: 2,
+      managed_assets_exported: 0,
+      linked_assets_referenced: 0,
+      bytes_written: 1024,
+    }),
+    exportMarkdownDir: vi.fn(),
   },
 }));
 
@@ -223,5 +233,52 @@ describe('P2-06 Notes & Infinite Canvas engine', () => {
       fireEvent.click(await screen.findByTestId('notes-delete-confirm-btn'));
     });
     expect(notesClient.deletePage).toHaveBeenCalledWith('pg-1');
+  });
+
+  it('supports in-canvas Ctrl+F search cycling and sidebar notebook export menu', async () => {
+    const snap: NotePageSnapshot = {
+      page: { id: 'pg-1', section_id: 'sec-1', title: 'Main Canvas', sort_order: 0, updated_at: 10 },
+      viewport: { x: 0, y: 0, zoom: 1 },
+      blocks: [
+        makeBlock('b-alpha', 0, 0, { payload_json: JSON.stringify({ text: 'Alpha needle one' }) }),
+        makeBlock('b-beta', 280, 120, { payload_json: JSON.stringify({ text: 'Beta needle two' }) }),
+        makeBlock('b-gamma', 0, 260, { payload_json: JSON.stringify({ text: 'Unrelated block' }) }),
+      ],
+      edges: [],
+    };
+    vi.mocked(notesClient.listTree).mockResolvedValue({
+      notebooks: [{ id: 'nb-1', title: 'Research', sort_order: 0, updated_at: 10 }],
+      sections: [{ id: 'sec-1', notebook_id: 'nb-1', title: 'Ideas', sort_order: 0, updated_at: 10 }],
+      pages: [snap.page],
+    });
+    vi.mocked(notesClient.loadPage).mockResolvedValue(snap);
+
+    await renderWithI18n(<NotesCanvasWorkspace viewId="notes-search" />);
+    const root = await screen.findByTestId('notes-canvas-stage-root');
+
+    fireEvent.keyDown(root, { key: 'f', ctrlKey: true });
+    const input = await screen.findByTestId('canvas-search-input');
+    fireEvent.change(input, { target: { value: 'needle' } });
+    expect(await screen.findByTestId('canvas-search-count')).toHaveTextContent('1 / 2');
+    expect(document.querySelector('[data-block-id="b-alpha"]')).toHaveAttribute('data-search-match', 'active');
+
+    fireEvent.click(screen.getByTestId('canvas-search-next'));
+    expect(screen.getByTestId('canvas-search-count')).toHaveTextContent('2 / 2');
+    expect(document.querySelector('[data-block-id="b-beta"]')).toHaveAttribute('data-search-match', 'active');
+
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(screen.queryByTestId('canvas-search-bar')).toBeNull();
+
+    // Notebook export menu triggers notebook-scoped exportOvnote
+    fireEvent.click(screen.getByTestId('notes-export-notebook-nb-1'));
+    await act(async () => {
+      fireEvent.click(await screen.findByTestId('notes-export-notebook-ovnote-nb-1'));
+    });
+    expect(notesClient.exportOvnote).toHaveBeenCalledWith({
+      scope: 'notebook',
+      targetId: 'nb-1',
+      outputUri: 'file:///D:/exports/notebook.ovnote',
+    });
+    expect(await screen.findByTestId('notes-workspace-notice')).toBeInTheDocument();
   });
 });

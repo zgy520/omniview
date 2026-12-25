@@ -158,6 +158,7 @@ export function ShortcutCheatsheetModal({
       highlight: true,
       entries: [
         { keys: 'Space + Drag', labelKey: 'shortcuts.action_canvas_pan' },
+        { keys: 'Ctrl+F', labelKey: 'shortcuts.action_canvas_find' },
         { keys: 'Ctrl+0 / + / -', labelKey: 'shortcuts.action_zoom_step' },
         { keys: 'Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y', labelKey: 'shortcuts.action_canvas_undo' },
         { keys: 'Delete / Backspace', labelKey: 'shortcuts.action_canvas_delete' },

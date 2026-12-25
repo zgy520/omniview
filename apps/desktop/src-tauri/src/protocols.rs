@@ -1,6 +1,9 @@
 use crate::remote_image::{ensure_remote_image_doc, fetch_allowed_remote_image};
 use crate::state::AppState;
-use omniview_core::{exposed_asset_error, AppError, AssetRangeOutcome, ByteRangeSpec};
+use omniview_core::{
+    exposed_asset_error, AppError, AssetHeadPayload, AssetRangeOutcome, ByteRangeSpec,
+    MAX_CANVAS_MANAGED_ATTACHMENT_BYTES,
+};
 use std::sync::Arc;
 use tauri::{http::Response, Manager, UriSchemeContext, UriSchemeResponder};
 
@@ -152,6 +155,7 @@ pub(crate) fn handle_asset_protocol<R: tauri::Runtime>(
         return;
     }
     let cache_control = asset_cache_control(&path, query.as_deref());
+    let is_head = request.method() == tauri::http::Method::HEAD;
     let range_header = request
         .headers()
         .get("range")
@@ -159,6 +163,35 @@ pub(crate) fn handle_asset_protocol<R: tauri::Runtime>(
         .map(ToString::to_string);
     let engine = Arc::clone(&ctx.app_handle().state::<AppState>().engine);
     tauri::async_runtime::spawn_blocking(move || {
+        if is_head {
+            if let Some(res) = engine.stat_asset_uri(&path, query.as_deref()) {
+                responder.respond(build_asset_head_response(res, cache_control));
+                return;
+            }
+            let resp = match engine.read_asset_uri(&path, query.as_deref()) {
+                Some(Ok(asset)) => {
+                    let mut builder = Response::builder()
+                        .status(200)
+                        .header("Content-Type", asset.mime)
+                        .header("Accept-Ranges", "bytes")
+                        .header("Content-Length", asset.bytes.len().to_string())
+                        .header("Access-Control-Allow-Origin", "*")
+                        .header("Cache-Control", cache_control);
+                    if let Some(csp) = svg_asset_csp(asset.mime) {
+                        builder = builder
+                            .header("Content-Security-Policy", csp)
+                            .header("X-Content-Type-Options", "nosniff");
+                    }
+                    builder
+                        .body(Vec::new())
+                        .unwrap_or_else(|_| Response::new(Vec::new()))
+                }
+                Some(Err(err)) => asset_error_response(&err),
+                None => empty_404(),
+            };
+            responder.respond(resp);
+            return;
+        }
         let parsed_range = range_header
             .as_deref()
             .map(parse_byte_range_header)
@@ -174,12 +207,30 @@ pub(crate) fn handle_asset_protocol<R: tauri::Runtime>(
                 return;
             }
         }
+        // Unranged GET on a large Linked asset (>64 MiB): stream a bounded initial 206 slice
+        // instead of failing or loading the entire file into memory.
+        if let Some(Ok(head)) = engine.stat_asset_uri(&path, query.as_deref()) {
+            if head.total_bytes > MAX_CANVAS_MANAGED_ATTACHMENT_BYTES as u64 {
+                if let Some(res) = engine.read_asset_uri_range(
+                    &path,
+                    query.as_deref(),
+                    ByteRangeSpec::From {
+                        start: 0,
+                        end: None,
+                    },
+                ) {
+                    responder.respond(build_asset_range_response(res, cache_control));
+                    return;
+                }
+            }
+        }
         let resp = match engine.read_asset_uri(&path, query.as_deref()) {
             Some(Ok(asset)) => {
                 let mut builder = Response::builder()
                     .status(200)
                     .header("Content-Type", asset.mime)
                     .header("Accept-Ranges", "bytes")
+                    .header("Content-Length", asset.bytes.len().to_string())
                     .header("Access-Control-Allow-Origin", "*")
                     .header("Cache-Control", cache_control);
                 if let Some(csp) = svg_asset_csp(asset.mime) {
@@ -196,6 +247,31 @@ pub(crate) fn handle_asset_protocol<R: tauri::Runtime>(
         };
         responder.respond(resp);
     });
+}
+
+fn build_asset_head_response(
+    result: Result<AssetHeadPayload, AppError>,
+    cache_control: &'static str,
+) -> Response<Vec<u8>> {
+    match result {
+        Ok(head) => {
+            let mut builder = Response::builder()
+                .status(200)
+                .header("Content-Type", head.mime)
+                .header("Accept-Ranges", "bytes")
+                .header("Content-Length", head.total_bytes.to_string())
+                .header("Access-Control-Allow-Origin", "*")
+                .header("X-Content-Type-Options", "nosniff")
+                .header("Cache-Control", cache_control);
+            if let Some(csp) = svg_asset_csp(head.mime) {
+                builder = builder.header("Content-Security-Policy", csp);
+            }
+            builder
+                .body(Vec::new())
+                .unwrap_or_else(|_| Response::new(Vec::new()))
+        }
+        Err(err) => asset_error_response(&err),
+    }
 }
 
 fn build_asset_range_response(
@@ -469,11 +545,11 @@ pub(crate) fn handle_epub_protocol<R: tauri::Runtime>(
 #[cfg(test)]
 mod tests {
     use super::{
-        asset_cache_control, asset_error_response, build_asset_range_response, epub_cache_control,
-        is_internal_only_asset_path, parse_byte_range, parse_byte_range_spec,
-        parse_remote_image_query, svg_asset_csp,
+        asset_cache_control, asset_error_response, build_asset_head_response,
+        build_asset_range_response, epub_cache_control, is_internal_only_asset_path,
+        parse_byte_range, parse_byte_range_spec, parse_remote_image_query, svg_asset_csp,
     };
-    use omniview_core::{AppError, AssetRangeOutcome, ByteRangeSpec};
+    use omniview_core::{AppError, AssetHeadPayload, AssetRangeOutcome, ByteRangeSpec};
 
     #[test]
     fn blocks_internal_pdf_print_and_attachment_protocol_routes() {
@@ -705,5 +781,21 @@ mod tests {
         );
         assert_eq!(oob.status(), 416);
         assert_eq!(oob.headers().get("content-range").unwrap(), "bytes */16");
+    }
+
+    #[test]
+    fn builds_head_response_for_large_linked_video() {
+        let resp = build_asset_head_response(
+            Ok(AssetHeadPayload {
+                mime: "video/mp4",
+                total_bytes: 100 * 1024 * 1024,
+            }),
+            "no-store",
+        );
+        assert_eq!(resp.status(), 200);
+        assert_eq!(resp.headers().get("content-type").unwrap(), "video/mp4");
+        assert_eq!(resp.headers().get("accept-ranges").unwrap(), "bytes");
+        assert_eq!(resp.headers().get("content-length").unwrap(), "104857600");
+        assert!(resp.body().is_empty());
     }
 }

@@ -106,7 +106,8 @@
     "action_canvas_pan": "キャンバスを移動",
     "action_canvas_undo": "元に戻す / やり直し",
     "action_canvas_delete": "選択項目を削除",
-    "action_switch_pane": "分割ペインのフォーカスを切り替え"
+    "action_switch_pane": "分割ペインのフォーカスを切り替え",
+    "action_canvas_find": "キャンバス内を検索"
   },
   "home": {
     "title": "表示の準備完了",
@@ -2024,6 +2025,12 @@
     "port_left": "左",
     "excerpt_sent": "キャンバスへ抜粋しました",
     "excerpt_to_canvas": "キャンバスへ抜粋",
-    "excerpt_failed": "抜粋をキャンバスへ送信できませんでした"
+    "excerpt_failed": "抜粋をキャンバスへ送信できませんでした",
+    "search_canvas": "キャンバス内を検索",
+    "search_placeholder": "このページのブロックを検索…",
+    "search_prev": "前の一致",
+    "search_next": "次の一致",
+    "search_no_match": "一致なし",
+    "export_notebook": "ノートブックをエクスポート"
   }
 }

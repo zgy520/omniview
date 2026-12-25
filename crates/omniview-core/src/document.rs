@@ -496,6 +496,13 @@ pub struct AssetPayload {
     pub mime: &'static str,
 }
 
+/// Metadata-only response for HTTP `HEAD` and bounded streaming decisions on large assets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AssetHeadPayload {
+    pub mime: &'static str,
+    pub total_bytes: u64,
+}
+
 impl AssetPayload {
     pub fn from_vec(bytes: Vec<u8>, mime: &'static str) -> Self {
         Self {

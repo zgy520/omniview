@@ -106,7 +106,8 @@
     "action_canvas_pan": "Leinwand verschieben",
     "action_canvas_undo": "Rückgängig / Wiederholen",
     "action_canvas_delete": "Auswahl löschen",
-    "action_switch_pane": "Fokus zwischen geteilten Bereichen wechseln"
+    "action_switch_pane": "Fokus zwischen geteilten Bereichen wechseln",
+    "action_canvas_find": "Auf der Arbeitsfläche suchen"
   },
   "home": {
     "title": "Bereit zur Ansicht",
@@ -2024,6 +2025,12 @@
     "port_left": "links",
     "excerpt_sent": "Auf Leinwand übernommen",
     "excerpt_to_canvas": "Auf Leinwand übernehmen",
-    "excerpt_failed": "Auszug konnte nicht an die Arbeitsfläche gesendet werden"
+    "excerpt_failed": "Auszug konnte nicht an die Arbeitsfläche gesendet werden",
+    "search_canvas": "Auf der Arbeitsfläche suchen",
+    "search_placeholder": "Blöcke auf dieser Seite suchen…",
+    "search_prev": "Vorheriger Treffer",
+    "search_next": "Nächster Treffer",
+    "search_no_match": "Keine Treffer",
+    "export_notebook": "Notizbuch exportieren"
   }
 }
