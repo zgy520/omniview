@@ -571,7 +571,11 @@ export function TextViewer({
   const [bookmarkReturnVisible, setBookmarkReturnVisible] = useState<boolean>(false);
 
   function toggleTail() {
-    searchFilter.cancelWindowAnchor();
+    // LOG-51: never cancel a pending recent-window refresh here. It owns the
+    // atomic summary+rows update; cancelling it let the status poll publish
+    // the new match count over stale rows (and dropped the eviction notice)
+    // when Tail was switched off mid-refresh. Explicit navigation and the
+    // resume button still supersede the anchor.
     if (!tail.tailEnabled && searchFilter.trace && !searchFilter.logWindow) {
       roundTripRef.current = null;
       setBookmarkReturnVisible(false);

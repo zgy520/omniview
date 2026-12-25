@@ -583,6 +583,43 @@ describe('LOG-11 position anchor round trips', () => {
     expect(screen.queryByTestId('filter-recovery-notice')).toBeNull();
   }, 20_000);
 
+  it('LOG-51 closing Tail mid-refresh still lands rows, count and eviction notice together', async () => {
+    const { appendTo } = await renderAnchorLog();
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    fireEvent.click(await screen.findByTestId('level-facet-error'));
+    await screen.findByTestId('log-line-0');
+    fireEvent.click(screen.getByTestId('log-window-custom-toggle'));
+    fireEvent.change(screen.getByTestId('log-window-kind'), { target: { value: 'matches' } });
+    fireEvent.change(screen.getByTestId('log-window-quantity'), { target: { value: '80' } });
+    fireEvent.click(screen.getByTestId('log-window-apply'));
+    await screen.findByTestId('log-line-990');
+    fireEvent.click(screen.getByTestId('tail-toggle-btn'));
+    await scrollDown(5);
+    const first = () => screen.getByTestId('text-viewport-layer').querySelector('[data-testid^="log-line-"]')?.getAttribute('data-testid');
+    await waitFor(() => expect(first()).toBe('log-line-940'));
+    const status = vi.mocked(engineClient.textFilterStatus);
+    const read = status.getMockImplementation()!;
+    let pending = true;
+    status.mockImplementation(async (...args) => {
+      const result = await read(...args);
+      return pending ? { ...result, matched_lines: 0, scanning: true } : result;
+    });
+    vi.mocked(engineClient.textPollTail).mockImplementationOnce(async () => {
+      appendTo(2000);
+      return { kind: 'appended', total_lines: 2000, added_lines: 1000,
+        file_size: 128_000, filtered_total_lines: 0, indexing_complete: true };
+    }).mockResolvedValue({ kind: 'unchanged', total_lines: 2000, added_lines: 0,
+      file_size: 128_000, filtered_total_lines: null, indexing_complete: true });
+    // Refresh is in flight (anchor 940 already evicted from the window);
+    // switching Tail off must not strand the old rows under the new count.
+    await waitFor(() => expect(status).toHaveBeenCalled(), { timeout: 5000 });
+    fireEvent.click(screen.getByTestId('tail-toggle-btn'));
+    pending = false;
+    await waitFor(() => expect(first()).toBe('log-line-1200'), { timeout: 5000 });
+    expect(screen.getByTestId('filter-match-count')).toHaveTextContent('80 / 2,000');
+    expect(screen.getByTestId('filter-recovery-notice')).toHaveTextContent(/outside/i);
+  }, 20_000);
+
   it('commits the live filter once even when an append overtakes its first response', async () => {
     const { filterApplySpy, appendTo } = await renderAnchorLog();
     fireEvent.click(screen.getByTestId('tail-toggle-btn'));
