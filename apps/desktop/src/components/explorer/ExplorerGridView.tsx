@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type RefObject } from 'react';
+import { useEffect, useRef, useState, type DragEvent, type MouseEvent as ReactMouseEvent, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ExplorerItem, ExplorerSnapshotMeta } from '../../generated/core';
 import { buildExplorerThumbUrl } from '../../services/assets';
 import { FileTypeBadgeIcon, IconFolderFilled } from '../Icons';
+import { normalizeResourceUriKey } from './directoryUri';
 import { formatSize } from './formatters';
 
 const THUMB_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'ico', 'pdf']);
@@ -72,6 +73,17 @@ export interface ExplorerGridViewProps {
   onRowClick: (index: number, item: ExplorerItem, e: ReactMouseEvent) => void;
   onItemContextMenu: (index: number, item: ExplorerItem, e: ReactMouseEvent) => void;
   onOpenItem: (item: ExplorerItem) => void;
+  canWrite?: boolean;
+  cutUris?: ReadonlySet<string>;
+  dropTargetUri?: string | null;
+  onItemDragStart?: (item: ExplorerItem, e: DragEvent) => void;
+  onItemDragEnd?: () => void;
+  onFolderDragOver?: (item: ExplorerItem, e: DragEvent) => void;
+  onFolderDragLeave?: () => void;
+  onFolderDrop?: (item: ExplorerItem, e: DragEvent) => void;
+  onSurfaceDragOver?: (e: DragEvent) => void;
+  onSurfaceDragLeave?: () => void;
+  onSurfaceDrop?: (e: DragEvent) => void;
 }
 
 export function ExplorerGridView({
@@ -92,6 +104,17 @@ export function ExplorerGridView({
   onRowClick,
   onItemContextMenu,
   onOpenItem,
+  canWrite = false,
+  cutUris,
+  dropTargetUri,
+  onItemDragStart,
+  onItemDragEnd,
+  onFolderDragOver,
+  onFolderDragLeave,
+  onFolderDrop,
+  onSurfaceDragOver,
+  onSurfaceDragLeave,
+  onSurfaceDrop,
 }: ExplorerGridViewProps) {
   const { t } = useTranslation('common');
   const [thumbFailed, setThumbFailed] = useState<ReadonlySet<string>>(() => new Set());
@@ -107,6 +130,9 @@ export function ExplorerGridView({
       aria-multiselectable="true"
       tabIndex={0}
       onScroll={(e) => onScroll(e.currentTarget.scrollTop)}
+      onDragOver={onSurfaceDragOver}
+      onDragLeave={onSurfaceDragLeave}
+      onDrop={onSurfaceDrop}
       className="ov-explorer-surface relative min-h-0 flex-1 overflow-auto p-2 text-xs"
     >
       <div
@@ -147,6 +173,12 @@ export function ExplorerGridView({
               ? t('explorer.folder_kind')
               : formatSize(item.size_bytes, locale);
 
+          const itemKey = item.uri ? normalizeResourceUriKey(item.uri) : '';
+          const isCut = Boolean(cutUris && itemKey && cutUris.has(itemKey));
+          const isDropTarget = Boolean(
+            dropTargetUri && itemKey && normalizeResourceUriKey(dropTargetUri) === itemKey,
+          );
+          const draggable = Boolean(canWrite && item.kind !== 'volume');
           return (
             <div
               key={thumbKey}
@@ -157,10 +189,20 @@ export function ExplorerGridView({
               aria-setsize={viewTotal}
               data-testid="explorer-grid-item"
               data-focused={index === focusIndex || undefined}
+              data-cut={isCut || undefined}
+              data-drop-target={isDropTarget || undefined}
+              draggable={draggable}
+              onDragStart={draggable ? (e) => onItemDragStart?.(item, e) : undefined}
+              onDragEnd={draggable ? () => onItemDragEnd?.() : undefined}
+              onDragOver={isDir && canWrite ? (e) => onFolderDragOver?.(item, e) : undefined}
+              onDragLeave={isDir && canWrite ? () => onFolderDragLeave?.() : undefined}
+              onDrop={isDir && canWrite ? (e) => onFolderDrop?.(item, e) : undefined}
               onClick={(e) => onRowClick(index, item, e)}
               onContextMenu={(e) => onItemContextMenu(index, item, e)}
               onDoubleClick={() => onOpenItem(item)}
-              className="ov-explorer-card absolute flex min-w-0 cursor-default flex-col items-center gap-1.5 p-2"
+              className={`ov-explorer-card absolute flex min-w-0 cursor-default flex-col items-center gap-1.5 p-2 ${
+                isCut ? 'opacity-45' : ''
+              } ${isDropTarget ? 'ring-1 ring-[var(--ov-accent)] bg-[var(--ov-accent-soft)]' : ''}`}
               style={position}
             >
               <div className="ov-explorer-thumb-frame flex h-20 w-full shrink-0 items-center justify-center overflow-hidden p-1.5">

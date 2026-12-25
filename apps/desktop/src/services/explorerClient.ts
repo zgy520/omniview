@@ -11,6 +11,9 @@ import {
   type ExplorerSearchStepResult,
   type FsDeleteResult,
   type FsEntryResult,
+  type FsTransferConflictPolicy,
+  type FsTransferMode,
+  type FsTransferResult,
 } from '../generated/core';
 import { engineFilterQuery } from '../components/explorer/filterSyntax';
 import { getLocalWindowId } from '../utils/windowHandoff';
@@ -209,6 +212,22 @@ export const explorerClient = {
       uris,
       permanent,
       requestId: requestId ?? nextEngineRequestId(),
+    });
+  },
+
+  async transferEntries(args: {
+    uris: string[];
+    destDirUri: string;
+    mode: FsTransferMode;
+    policy: FsTransferConflictPolicy;
+    requestId?: number;
+  }): Promise<FsTransferResult> {
+    return invokeCoreCommand(CORE_COMMANDS.fsTransfer, {
+      uris: args.uris,
+      destDirUri: args.destDirUri,
+      mode: args.mode,
+      policy: args.policy,
+      requestId: args.requestId ?? nextEngineRequestId(),
     });
   },
 };

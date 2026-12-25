@@ -150,6 +150,14 @@ pub enum EngineEvent {
         is_dir: bool,
         trashed: bool,
     },
+    /// Throttled progress notification for batch/cross-volume file transfers (P2-03).
+    FileOpProgress {
+        request_id: u64,
+        bytes_copied: u64,
+        total_bytes: Option<u64>,
+        items_done: u64,
+        total_items: Option<u64>,
+    },
     /// Generic format/plugin event envelope preventing format-specific variants from leaking into `omniview-core`.
     ViewerEvent {
         doc_id: u64,

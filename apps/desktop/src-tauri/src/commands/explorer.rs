@@ -15,7 +15,8 @@ use omniview_engine::{
     ExplorerSnapshotLocateArgs, ExplorerSnapshotMeta, ExplorerSnapshotOpenArgs,
     ExplorerSnapshotResolveArgs, ExplorerSnapshotRevalidateArgs, ExplorerSnapshotWindow,
     ExplorerSnapshotWindowArgs, ExplorerSortKey, FsCreateDirArgs, FsCreateFileArgs, FsDeleteArgs,
-    FsDeleteResult, FsEntryResult, FsRenameArgs,
+    FsDeleteResult, FsEntryResult, FsRenameArgs, FsTransferArgs, FsTransferConflictPolicy,
+    FsTransferMode, FsTransferResult,
 };
 use tauri::State;
 
@@ -385,6 +386,29 @@ pub(crate) async fn fs_delete(
         engine.fs_delete_args(FsDeleteArgs {
             uris,
             permanent,
+            request_id,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn fs_transfer(
+    window: tauri::Window,
+    state: State<'_, AppState>,
+    uris: Vec<String>,
+    dest_dir_uri: String,
+    mode: FsTransferMode,
+    policy: FsTransferConflictPolicy,
+    request_id: Option<u64>,
+) -> Result<FsTransferResult, AppError> {
+    validate_request_id(window.label(), request_id.unwrap_or(0))?;
+    spawn_engine(&state, move |engine| {
+        engine.fs_transfer_args(FsTransferArgs {
+            uris,
+            dest_dir_uri,
+            mode,
+            policy,
             request_id,
         })
     })

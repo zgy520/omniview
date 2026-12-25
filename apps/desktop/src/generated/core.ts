@@ -66,7 +66,7 @@ export type EngineEvent = { "event": "bookmarks_changed", file_id: string, } | {
  * Previous identity when background hashing merged/split this document
  * into a different `file_id`; the shell must refresh bookmarks/anchor.
  */
-previous_file_id?: string | null, } | { "event": "sync_handoff_received", file_id: string, source_device: string, } | { "event": "plugin_crashed", plugin_id: string, doc_id: number, } | { "event": "document_external_modified", doc_id: number, uri: string, } | { "event": "resource_mutated", op_id: number, kind: ResourceMutationKind, uri: string, target_uri: string | null, is_dir: boolean, trashed: boolean, } | { "event": "viewer_event", doc_id: number, viewer_kind: string, topic: string, request_id: number | null, payload: JsonValue, };
+previous_file_id?: string | null, } | { "event": "sync_handoff_received", file_id: string, source_device: string, } | { "event": "plugin_crashed", plugin_id: string, doc_id: number, } | { "event": "document_external_modified", doc_id: number, uri: string, } | { "event": "resource_mutated", op_id: number, kind: ResourceMutationKind, uri: string, target_uri: string | null, is_dir: boolean, trashed: boolean, } | { "event": "file_op_progress", request_id: number, bytes_copied: number, total_bytes: number | null, items_done: number, total_items: number | null, } | { "event": "viewer_event", doc_id: number, viewer_kind: string, topic: string, request_id: number | null, payload: JsonValue, };
 
 export type RecentFileSummary = { file_id: string, display_name: string, local_uri: string, mime_or_ext: string, file_size: number | null, last_opened_at: number, };
 
@@ -303,6 +303,22 @@ export type FsDeleteStatus = "completed" | "trash_unsupported" | "cancelled";
 
 export type FsDeleteResult = { status: FsDeleteStatus, deleted: Array<string>, failed: Array<FsDeleteFailure>, trashed: boolean, op_ids: Array<number>, };
 
+export type FsTransferMode = "move" | "copy";
+
+export type FsTransferConflictPolicy = "ask" | "skip" | "auto_rename" | "overwrite";
+
+export type FsTransferArgs = { uris: Array<string>, destDirUri: string, mode: FsTransferMode, policy: FsTransferConflictPolicy, requestId?: number | null, };
+
+export type FsTransferItemResult = { src_uri: string, dest_uri: string, name: string, kind: ResourceKind, op_id: number, };
+
+export type FsTransferConflict = { src_uri: string, dest_uri: string, name: string, src_is_dir: boolean, dest_is_dir: boolean, };
+
+export type FsTransferFailure = { uri: string, error: AppError, };
+
+export type FsTransferStatus = "completed" | "conflicts_detected" | "cancelled";
+
+export type FsTransferResult = { status: FsTransferStatus, completed: Array<FsTransferItemResult>, skipped: Array<string>, conflicts: Array<FsTransferConflict>, failed: Array<FsTransferFailure>, op_ids: Array<number>, };
+
 export type CoreCommandMap = {
   "history_get": { request: undefined; response: HistoryState };
   "history_apply": { request: HistoryApplyArgs; response: HistoryState };
@@ -347,6 +363,7 @@ export type CoreCommandMap = {
   "fs_create_dir": { request: FsCreateDirArgs; response: FsEntryResult };
   "fs_rename": { request: FsRenameArgs; response: FsEntryResult };
   "fs_delete": { request: FsDeleteArgs; response: FsDeleteResult };
+  "fs_transfer": { request: FsTransferArgs; response: FsTransferResult };
 };
 export const CORE_COMMANDS = {
   historyGet: "history_get",
@@ -394,4 +411,5 @@ export const CORE_COMMANDS = {
   fsCreateDir: "fs_create_dir",
   fsRename: "fs_rename",
   fsDelete: "fs_delete",
+  fsTransfer: "fs_transfer",
 } as const;

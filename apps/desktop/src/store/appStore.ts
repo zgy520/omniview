@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import type { DocIdentity } from '../generated/core';
+import type { ResourceMutatedEvent } from '../services/resourceMutationBus';
 import type {
   AdSlotConfig,
   AnchorCoordinate,
@@ -28,7 +29,9 @@ import {
 import {
   fileDisplayName,
   parentOfFileUri,
+  relocateUriOnMutation,
   sameDirectoryUri,
+  uriMatchesMutation,
 } from '../components/explorer/directoryUri';
 
 export type ThemeId = 'light' | 'paper' | 'sepia' | 'dark';
@@ -482,6 +485,14 @@ export interface AppState {
     zoomScale?: number,
   ) => void;
   confirmIdentity: (identity: DocIdentity) => void;
+  /** P2-03 / ADR-023: hot-rebind open tabs/directories on rename/move, and
+   *  identify live tabs affected by deletion without closing them. */
+  applyResourceMutation: (evt: ResourceMutatedEvent) => {
+    updatedDocIds: number[];
+    deletedDocIds: number[];
+    updatedDirViewIds: string[];
+    deletedDirViewIds: string[];
+  };
 }
 
 function locationIsValid(state: AppState, ref: LocationRef): boolean {
@@ -1693,6 +1704,154 @@ export const useAppStore = create<AppState>((set, get) => ({
           : state.identityRevisions,
       };
     }),
+
+  applyResourceMutation: (evt) => {
+    const impact = {
+      updatedDocIds: [] as number[],
+      deletedDocIds: [] as number[],
+      updatedDirViewIds: [] as string[],
+      deletedDirViewIds: [] as string[],
+    };
+    const state = get();
+    if (evt.kind === 'deleted') {
+      for (const tab of state.tabs) {
+        if (tab.doc_id > 0 && !tab.preview && uriMatchesMutation(tab.uri, evt.uri, evt.is_dir)) {
+          impact.deletedDocIds.push(tab.doc_id);
+        }
+      }
+      for (const dir of state.directoryTabs) {
+        if (uriMatchesMutation(dir.uri, evt.uri, evt.is_dir)) {
+          impact.deletedDirViewIds.push(dir.viewId);
+        }
+      }
+      return impact;
+    }
+    if ((evt.kind !== 'renamed' && evt.kind !== 'moved') || !evt.target_uri) {
+      return impact;
+    }
+    const targetUri = evt.target_uri;
+    set((prev) => {
+      let tabsChanged = false;
+      const nextTabs = prev.tabs.map((tab) => {
+        const nextUri = relocateUriOnMutation(tab.uri, evt.uri, targetUri, evt.is_dir);
+        if (!nextUri || nextUri === tab.uri) return tab;
+        tabsChanged = true;
+        impact.updatedDocIds.push(tab.doc_id);
+        const oldName = fileDisplayName(tab.uri);
+        const newName = fileDisplayName(nextUri);
+        const dotIdx = newName.lastIndexOf('.');
+        const nextExt = dotIdx >= 0 ? newName.slice(dotIdx + 1).toLowerCase() : '';
+        const shouldUpdateTitle = !evt.is_dir || tab.metadata.title === oldName;
+        return {
+          ...tab,
+          uri: nextUri,
+          metadata: shouldUpdateTitle
+            ? { ...tab.metadata, title: newName || tab.metadata.title, mime_or_ext: nextExt || tab.metadata.mime_or_ext }
+            : tab.metadata,
+        };
+      });
+
+      let dirTabsChanged = false;
+      const nextDirectoryTabs = prev.directoryTabs.map((dir) => {
+        const nextUri = evt.is_dir
+          ? relocateUriOnMutation(dir.uri, evt.uri, targetUri, true)
+          : null;
+        const nextLocked = evt.is_dir && dir.lockedRootUri
+          ? relocateUriOnMutation(dir.lockedRootUri, evt.uri, targetUri, true)
+          : null;
+        if (!nextUri && !nextLocked) return dir;
+        dirTabsChanged = true;
+        impact.updatedDirViewIds.push(dir.viewId);
+        return {
+          ...dir,
+          ...(nextUri ? { uri: nextUri } : {}),
+          ...(nextLocked ? { lockedRootUri: nextLocked } : {}),
+        };
+      });
+
+      let docSourcesChanged = false;
+      const nextDocSources: Record<string, DocSource> = {};
+      for (const [viewId, src] of Object.entries(prev.docSources)) {
+        const nextUri = evt.is_dir
+          ? relocateUriOnMutation(src.uri, evt.uri, targetUri, true)
+          : null;
+        if (nextUri && nextUri !== src.uri) {
+          docSourcesChanged = true;
+          nextDocSources[viewId] = { ...src, uri: nextUri };
+        } else {
+          nextDocSources[viewId] = src;
+        }
+      }
+
+      let closedChanged = false;
+      const nextClosedTabs = prev.closedTabs.map((entry) => {
+        const nextUri = relocateUriOnMutation(entry.uri, evt.uri, targetUri, evt.is_dir);
+        if (!nextUri || nextUri === entry.uri) return entry;
+        closedChanged = true;
+        return { ...entry, uri: nextUri };
+      });
+
+      let closedDirsChanged = false;
+      const nextClosedDirectoryTabs = prev.closedDirectoryTabs.map((entry) => {
+        const nextUri = evt.is_dir
+          ? relocateUriOnMutation(entry.uri, evt.uri, targetUri, true)
+          : null;
+        const nextLocked = evt.is_dir && entry.lockedRootUri
+          ? relocateUriOnMutation(entry.lockedRootUri, evt.uri, targetUri, true)
+          : null;
+        if (!nextUri && !nextLocked) return entry;
+        closedDirsChanged = true;
+        return {
+          ...entry,
+          ...(nextUri ? { uri: nextUri } : {}),
+          ...(nextLocked ? { lockedRootUri: nextLocked } : {}),
+        };
+      });
+
+      let recentChanged = false;
+      const nextRecentFiles = prev.recentFiles.map((item) => {
+        const nextUri = relocateUriOnMutation(item.local_uri, evt.uri, targetUri, evt.is_dir);
+        if (!nextUri || nextUri === item.local_uri) return item;
+        recentChanged = true;
+        const oldName = fileDisplayName(item.local_uri);
+        const newName = fileDisplayName(nextUri);
+        const dotIdx = newName.lastIndexOf('.');
+        const nextExt = dotIdx >= 0 ? newName.slice(dotIdx + 1).toLowerCase() : '';
+        const shouldUpdateName = !evt.is_dir || item.display_name === oldName;
+        return {
+          ...item,
+          local_uri: nextUri,
+          display_name: shouldUpdateName ? (newName || item.display_name) : item.display_name,
+          mime_or_ext: shouldUpdateName ? (nextExt || item.mime_or_ext) : item.mime_or_ext,
+        };
+      });
+
+      if (
+        !tabsChanged &&
+        !dirTabsChanged &&
+        !docSourcesChanged &&
+        !closedChanged &&
+        !closedDirsChanged &&
+        !recentChanged
+      ) {
+        return prev;
+      }
+
+      return {
+        ...(tabsChanged
+          ? { tabs: nextTabs, pinnedUris: derivePinnedUris(nextTabs, prev.pinnedDocIds) }
+          : {}),
+        ...(dirTabsChanged ? { directoryTabs: nextDirectoryTabs } : {}),
+        ...(docSourcesChanged ? { docSources: nextDocSources } : {}),
+        ...(closedChanged
+          ? { closedTabs: nextClosedTabs, closedTabUris: nextClosedTabs.map((e) => e.uri) }
+          : {}),
+        ...(closedDirsChanged ? { closedDirectoryTabs: nextClosedDirectoryTabs } : {}),
+        ...(recentChanged ? { recentFiles: nextRecentFiles } : {}),
+      };
+    });
+    return impact;
+  },
 }));
 
 export function getViewerState<T>(docId: number): T | undefined {

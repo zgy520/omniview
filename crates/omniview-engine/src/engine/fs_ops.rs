@@ -1,15 +1,21 @@
 use super::{OmniViewEngine, TaskCancelRegistry};
 use omniview_core::{
-    AppError, DomainEvent, EngineEvent, ResourceKind, ResourceMutationKind, ResourceUri,
-    TrashOutcome, VfsFileOps, VfsWriter,
+    AppError, ConflictPolicy, DomainEvent, EngineEvent, FileOpOutcome, ResourceHandle,
+    ResourceKind, ResourceMutationKind, ResourceUri, TrashOutcome, VfsFileOps, VfsWriter,
 };
+use omniview_vfs::VfsRouter;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// Maximum initial template payload accepted by `fs_create_file`.
 pub const MAX_INITIAL_FILE_BYTES: usize = 256 * 1024;
 /// Maximum items accepted in a single `fs_delete` batch (mirrors Explorer selection cap).
 pub const MAX_DELETE_BATCH: usize = 10_000;
+/// Maximum items accepted in a single `fs_transfer` batch.
+pub const MAX_TRANSFER_BATCH: usize = 10_000;
+const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(50);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
@@ -100,6 +106,151 @@ pub struct FsDeleteResult {
     pub op_ids: Vec<u64>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum FsTransferMode {
+    Move,
+    Copy,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum FsTransferConflictPolicy {
+    Ask,
+    Skip,
+    AutoRename,
+    Overwrite,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct FsTransferArgs {
+    pub uris: Vec<String>,
+    pub dest_dir_uri: String,
+    pub mode: FsTransferMode,
+    pub policy: FsTransferConflictPolicy,
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub request_id: Option<u64>,
+}
+
+impl FsTransferArgs {
+    pub const COMMAND: &'static str = "fs_transfer";
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct FsTransferItemResult {
+    pub src_uri: String,
+    pub dest_uri: String,
+    pub name: String,
+    pub kind: ResourceKind,
+    pub op_id: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct FsTransferConflict {
+    pub src_uri: String,
+    pub dest_uri: String,
+    pub name: String,
+    pub src_is_dir: bool,
+    pub dest_is_dir: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct FsTransferFailure {
+    pub uri: String,
+    pub error: AppError,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum FsTransferStatus {
+    Completed,
+    ConflictsDetected,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct FsTransferResult {
+    pub status: FsTransferStatus,
+    pub completed: Vec<FsTransferItemResult>,
+    pub skipped: Vec<String>,
+    pub conflicts: Vec<FsTransferConflict>,
+    pub failed: Vec<FsTransferFailure>,
+    pub op_ids: Vec<u64>,
+}
+
+fn normalize_uri_for_compare(raw: &str) -> String {
+    let base = raw.split(['?', '#']).next().unwrap_or(raw);
+    if let Some(scheme_end) = base.find("://") {
+        let scheme = base[..scheme_end].to_ascii_lowercase();
+        let rest = &base[scheme_end + 3..];
+        if scheme == "file" && rest.len() >= 3 {
+            let b = rest.as_bytes();
+            if b[0] == b'/' && b[2] == b':' {
+                return format!(
+                    "{scheme}:///{}{}",
+                    rest[1..2].to_ascii_lowercase(),
+                    &rest[2..]
+                );
+            }
+        }
+        return format!("{scheme}://{rest}");
+    }
+    base.to_string()
+}
+
+fn same_uri(a: &str, b: &str) -> bool {
+    normalize_uri_for_compare(a) == normalize_uri_for_compare(b)
+}
+
+fn same_dir_uri(a: &str, b: &str) -> bool {
+    let na = normalize_uri_for_compare(a);
+    let nb = normalize_uri_for_compare(b);
+    na.trim_end_matches('/') == nb.trim_end_matches('/')
+}
+
+/// Computes the relocated URI for `current` when `old_uri` is renamed or moved
+/// to `new_uri`. Returns `None` when `current` is unaffected.
+pub(super) fn relocate_uri_for_mutation(
+    current: &ResourceUri,
+    old_uri: &ResourceUri,
+    new_uri: &ResourceUri,
+    is_dir: bool,
+) -> Option<ResourceUri> {
+    let cur_raw = current.as_str();
+    let old_raw = old_uri.as_str();
+    let new_raw = new_uri.as_str();
+    if is_dir {
+        if same_dir_uri(cur_raw, old_raw) {
+            return Some(new_uri.clone());
+        }
+        let cur_norm = normalize_uri_for_compare(cur_raw);
+        let old_base = normalize_uri_for_compare(old_raw);
+        let old_prefix = format!("{}/", old_base.trim_end_matches('/'));
+        if cur_norm.starts_with(&old_prefix) {
+            let cur_base = cur_raw.split(['?', '#']).next().unwrap_or(cur_raw);
+            let suffix = cur_base.get(old_prefix.len()..)?;
+            let new_prefix = format!("{}/", new_raw.trim_end_matches('/'));
+            let relocated = format!("{new_prefix}{suffix}");
+            return ResourceUri::parse(&relocated).ok();
+        }
+        return None;
+    }
+    if same_uri(cur_raw, old_raw) {
+        return Some(new_uri.clone());
+    }
+    None
+}
+
 impl OmniViewEngine {
     /// Returns the atomic content writer for `uri`, or `unsupported_operation`
     /// when the backing VFS provider is read-only.
@@ -146,6 +297,7 @@ impl OmniViewEngine {
                     is_dir,
                     &hlc_ts,
                 )?;
+                self.rebind_open_sessions(&uri, dest, is_dir);
             }
         }
         self.event_bus.publish(&DomainEvent::ResourceMutated {
@@ -165,6 +317,47 @@ impl OmniViewEngine {
             trashed,
         });
         Ok(op_id)
+    }
+
+    /// Hot-rebinds live open sessions' `uri` and `baseline.handle` when their
+    /// backing file or an ancestor directory is renamed or moved inside the app.
+    /// Releases `self.sessions` before calling `vfs.open_read` to avoid holding
+    /// the session mutex during filesystem I/O.
+    fn rebind_open_sessions(&self, old_uri: &ResourceUri, new_uri: &ResourceUri, is_dir: bool) {
+        let targets: Vec<(u64, ResourceUri)> = {
+            let mut sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
+            let mut updated = Vec::new();
+            for (doc_id, open) in sessions.iter_mut() {
+                if let Some(relocated) =
+                    relocate_uri_for_mutation(&open.uri, old_uri, new_uri, is_dir)
+                {
+                    open.uri = relocated.clone();
+                    updated.push((*doc_id, relocated));
+                }
+            }
+            updated
+        };
+        if targets.is_empty() {
+            return;
+        }
+        let mut reopened: Vec<(u64, ResourceUri, Arc<dyn ResourceHandle>)> =
+            Vec::with_capacity(targets.len());
+        for (doc_id, new_session_uri) in targets {
+            if let Ok(handle) = self.vfs.open_read(&new_session_uri) {
+                reopened.push((doc_id, new_session_uri, Arc::from(handle)));
+            }
+        }
+        if reopened.is_empty() {
+            return;
+        }
+        let mut sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
+        for (doc_id, new_session_uri, new_handle) in reopened {
+            if let Some(open) = sessions.get_mut(&doc_id) {
+                if open.uri == new_session_uri {
+                    open.baseline.handle = new_handle;
+                }
+            }
+        }
     }
 
     /// Creates a new file inside `parent_uri` without overwriting existing entries (P2-02).
@@ -384,6 +577,250 @@ impl OmniViewEngine {
             deleted,
             failed,
             trashed: false,
+            op_ids,
+        })
+    }
+
+    /// Moves or copies a batch of files/directories into `dest_dir_uri` (P2-03 / ADR-023).
+    /// When `policy == Ask`, pre-scans for destination conflicts and returns
+    /// `ConflictsDetected` without mutating any files.
+    pub fn fs_transfer_args(&self, args: FsTransferArgs) -> Result<FsTransferResult, AppError> {
+        if args.uris.is_empty() {
+            return Err(AppError::internal("empty_transfer_batch"));
+        }
+        if args.uris.len() > MAX_TRANSFER_BATCH {
+            return Err(AppError::internal("transfer_batch_too_large"));
+        }
+        let dest_dir = ResourceUri::parse(&args.dest_dir_uri)?.canonical_directory()?;
+        let dest_stat = self.vfs.stat(&dest_dir)?;
+        if dest_stat.kind != ResourceKind::Directory {
+            return Err(AppError::invalid_uri(dest_dir.as_str()));
+        }
+
+        struct PreparedItem {
+            uri: ResourceUri,
+            name: String,
+            is_dir: bool,
+            same_parent: bool,
+        }
+
+        let mut prepared = Vec::with_capacity(args.uris.len());
+        let mut failed = Vec::new();
+        for raw in &args.uris {
+            let src = match ResourceUri::parse(raw) {
+                Ok(u) => u,
+                Err(error) => {
+                    failed.push(FsTransferFailure {
+                        uri: raw.clone(),
+                        error,
+                    });
+                    continue;
+                }
+            };
+            match self.vfs.stat(&src) {
+                Ok(entry) => {
+                    let is_dir = entry.kind == ResourceKind::Directory;
+                    let same_parent = src
+                        .parent_directory()
+                        .is_some_and(|p| same_dir_uri(p.as_str(), dest_dir.as_str()));
+                    prepared.push(PreparedItem {
+                        uri: src,
+                        name: entry.name,
+                        is_dir,
+                        same_parent,
+                    });
+                }
+                Err(error) => {
+                    failed.push(FsTransferFailure {
+                        uri: src.as_str().to_string(),
+                        error,
+                    });
+                }
+            }
+        }
+
+        if args.policy == FsTransferConflictPolicy::Ask {
+            let mut conflicts = Vec::new();
+            for item in &prepared {
+                if item.same_parent {
+                    // Move into same parent is a no-op; copy into same parent auto-renames.
+                    continue;
+                }
+                if let Ok(Some(existing)) = self.vfs.lookup_child(&dest_dir, &item.name) {
+                    conflicts.push(FsTransferConflict {
+                        src_uri: item.uri.as_str().to_string(),
+                        dest_uri: existing.uri.as_str().to_string(),
+                        name: item.name.clone(),
+                        src_is_dir: item.is_dir,
+                        dest_is_dir: existing.kind == ResourceKind::Directory,
+                    });
+                }
+            }
+            if !conflicts.is_empty() {
+                return Ok(FsTransferResult {
+                    status: FsTransferStatus::ConflictsDetected,
+                    completed: Vec::new(),
+                    skipped: Vec::new(),
+                    conflicts,
+                    failed: Vec::new(),
+                    op_ids: Vec::new(),
+                });
+            }
+        }
+
+        let req_id = args.request_id.unwrap_or(0);
+        let cancel = TaskCancelRegistry::register(&self.tasks, req_id);
+        let total_items = prepared.len() as u64;
+        let mut items_done = 0u64;
+        let mut cumulative_bytes = 0u64;
+        let last_emit = std::cell::Cell::new(Instant::now() - PROGRESS_EMIT_INTERVAL);
+
+        let mut completed = Vec::new();
+        let mut skipped = Vec::new();
+        let mut op_ids = Vec::new();
+        let mut status = FsTransferStatus::Completed;
+
+        let mutation_kind = match args.mode {
+            FsTransferMode::Move => ResourceMutationKind::Moved,
+            FsTransferMode::Copy => ResourceMutationKind::Copied,
+        };
+
+        for item in prepared {
+            if cancel.is_cancelled() {
+                status = FsTransferStatus::Cancelled;
+                break;
+            }
+            if args.mode == FsTransferMode::Move && item.same_parent {
+                skipped.push(item.uri.as_str().to_string());
+                items_done += 1;
+                if req_id > 0 {
+                    self.sink.emit(EngineEvent::FileOpProgress {
+                        request_id: req_id,
+                        bytes_copied: cumulative_bytes,
+                        total_bytes: None,
+                        items_done,
+                        total_items: Some(total_items),
+                    });
+                }
+                continue;
+            }
+            if let Err(error) = VfsRouter::ensure_same_scheme(&item.uri, &dest_dir) {
+                failed.push(FsTransferFailure {
+                    uri: item.uri.as_str().to_string(),
+                    error,
+                });
+                items_done += 1;
+                continue;
+            }
+            let ops = match self.vfs_file_ops(&dest_dir) {
+                Ok(ops) => ops,
+                Err(error) => {
+                    failed.push(FsTransferFailure {
+                        uri: item.uri.as_str().to_string(),
+                        error,
+                    });
+                    items_done += 1;
+                    continue;
+                }
+            };
+            let effective_policy = if args.mode == FsTransferMode::Copy
+                && item.same_parent
+                && args.policy != FsTransferConflictPolicy::Skip
+            {
+                ConflictPolicy::AutoRename
+            } else {
+                match args.policy {
+                    FsTransferConflictPolicy::AutoRename => ConflictPolicy::AutoRename,
+                    FsTransferConflictPolicy::Overwrite => ConflictPolicy::Overwrite,
+                    FsTransferConflictPolicy::Skip | FsTransferConflictPolicy::Ask => {
+                        ConflictPolicy::Skip
+                    }
+                }
+            };
+
+            let item_bytes = std::cell::Cell::new(0u64);
+            let on_progress = |p: omniview_core::FileOpProgress| {
+                item_bytes.set(p.bytes_copied);
+                if req_id > 0 && last_emit.get().elapsed() >= PROGRESS_EMIT_INTERVAL {
+                    last_emit.set(Instant::now());
+                    self.sink.emit(EngineEvent::FileOpProgress {
+                        request_id: req_id,
+                        bytes_copied: cumulative_bytes + p.bytes_copied,
+                        total_bytes: None,
+                        items_done,
+                        total_items: Some(total_items),
+                    });
+                }
+            };
+
+            let outcome = match args.mode {
+                FsTransferMode::Move => ops.move_entry(
+                    &item.uri,
+                    &dest_dir,
+                    effective_policy,
+                    &cancel,
+                    &on_progress,
+                ),
+                FsTransferMode::Copy => ops.copy_entry(
+                    &item.uri,
+                    &dest_dir,
+                    effective_policy,
+                    &cancel,
+                    &on_progress,
+                ),
+            };
+            cumulative_bytes += item_bytes.get();
+            match outcome {
+                Ok(FileOpOutcome::Completed(entry)) => {
+                    let op_id = self.record_resource_mutation(
+                        mutation_kind,
+                        item.uri.clone(),
+                        Some(entry.uri.clone()),
+                        item.is_dir,
+                        false,
+                    )?;
+                    completed.push(FsTransferItemResult {
+                        src_uri: item.uri.as_str().to_string(),
+                        dest_uri: entry.uri.as_str().to_string(),
+                        name: entry.name,
+                        kind: entry.kind,
+                        op_id,
+                    });
+                    op_ids.push(op_id);
+                }
+                Ok(FileOpOutcome::Skipped) => {
+                    skipped.push(item.uri.as_str().to_string());
+                }
+                Err(error) => {
+                    if error.params.get("reason").and_then(|v| v.as_str()) == Some("cancelled") {
+                        status = FsTransferStatus::Cancelled;
+                        break;
+                    }
+                    failed.push(FsTransferFailure {
+                        uri: item.uri.as_str().to_string(),
+                        error,
+                    });
+                }
+            }
+            items_done += 1;
+            if req_id > 0 {
+                last_emit.set(Instant::now());
+                self.sink.emit(EngineEvent::FileOpProgress {
+                    request_id: req_id,
+                    bytes_copied: cumulative_bytes,
+                    total_bytes: None,
+                    items_done,
+                    total_items: Some(total_items),
+                });
+            }
+        }
+
+        Ok(FsTransferResult {
+            status,
+            completed,
+            skipped,
+            conflicts: Vec::new(),
+            failed,
             op_ids,
         })
     }
@@ -725,6 +1162,263 @@ mod tests {
         let mem = ResourceUri::parse("memory://ephemeral/x.txt").unwrap();
         assert!(engine.vfs_writer(&mem).is_err());
         assert!(engine.vfs_file_ops(&mem).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fs_transfer_copy_move_conflicts_cycle_partial_and_cancel() {
+        let dir =
+            std::env::temp_dir().join(format!("omniview_engine_p203_{}", uuid::Uuid::new_v4()));
+        let src_dir = dir.join("src");
+        let dst_dir = dir.join("dst");
+        let nested_dir = src_dir.join("nested");
+        std::fs::create_dir_all(&nested_dir).unwrap();
+        std::fs::create_dir_all(&dst_dir).unwrap();
+        let a = src_dir.join("a.txt");
+        let b = src_dir.join("b.txt");
+        std::fs::write(&a, b"alpha").unwrap();
+        std::fs::write(&b, b"beta").unwrap();
+        std::fs::write(dst_dir.join("a.txt"), b"existing").unwrap();
+
+        let ui_events = Arc::new(Mutex::new(Vec::new()));
+        let storage = Arc::new(crate::engine::kernel_tests_support::InMemoryStorage::new());
+        let engine = OmniViewEngine::builder(
+            Arc::new(TestHost::new(dir.clone())),
+            Arc::new(CapturingSink(Arc::clone(&ui_events))),
+        )
+        .unwrap()
+        .with_storage(storage.clone())
+        .build();
+
+        let src_dir_uri = omniview_vfs::uri_from_local_path(&src_dir).unwrap();
+        let dst_dir_uri = omniview_vfs::uri_from_local_path(&dst_dir).unwrap();
+        let nested_uri = omniview_vfs::uri_from_local_path(&nested_dir).unwrap();
+        let a_uri = omniview_vfs::uri_from_local_path(&a).unwrap();
+        let b_uri = omniview_vfs::uri_from_local_path(&b).unwrap();
+
+        // Same-directory copy auto-renames without overwriting itself.
+        let same_copy = engine
+            .fs_transfer_args(FsTransferArgs {
+                uris: vec![a_uri.as_str().to_string()],
+                dest_dir_uri: src_dir_uri.as_str().to_string(),
+                mode: FsTransferMode::Copy,
+                policy: FsTransferConflictPolicy::Ask,
+                request_id: Some(10),
+            })
+            .unwrap();
+        assert_eq!(same_copy.status, FsTransferStatus::Completed);
+        assert_eq!(same_copy.completed.len(), 1);
+        assert_eq!(same_copy.completed[0].name, "a (2).txt");
+        assert!(src_dir.join("a (2).txt").exists());
+
+        // Same-directory move is a safe no-op (`skipped`).
+        let same_move = engine
+            .fs_transfer_args(FsTransferArgs {
+                uris: vec![a_uri.as_str().to_string()],
+                dest_dir_uri: src_dir_uri.as_str().to_string(),
+                mode: FsTransferMode::Move,
+                policy: FsTransferConflictPolicy::Ask,
+                request_id: None,
+            })
+            .unwrap();
+        assert_eq!(same_move.status, FsTransferStatus::Completed);
+        assert_eq!(same_move.skipped.len(), 1);
+        assert!(same_move.completed.is_empty());
+
+        // `Ask` detects conflict without mutating destination or moving `b.txt`.
+        let ask = engine
+            .fs_transfer_args(FsTransferArgs {
+                uris: vec![a_uri.as_str().to_string(), b_uri.as_str().to_string()],
+                dest_dir_uri: dst_dir_uri.as_str().to_string(),
+                mode: FsTransferMode::Move,
+                policy: FsTransferConflictPolicy::Ask,
+                request_id: None,
+            })
+            .unwrap();
+        assert_eq!(ask.status, FsTransferStatus::ConflictsDetected);
+        assert_eq!(ask.conflicts.len(), 1);
+        assert_eq!(ask.conflicts[0].name, "a.txt");
+        assert!(b.exists());
+        assert_eq!(std::fs::read(dst_dir.join("a.txt")).unwrap(), b"existing");
+
+        // `Skip` leaves existing `a.txt` untouched and copies `b.txt`.
+        let skip_res = engine
+            .fs_transfer_args(FsTransferArgs {
+                uris: vec![a_uri.as_str().to_string(), b_uri.as_str().to_string()],
+                dest_dir_uri: dst_dir_uri.as_str().to_string(),
+                mode: FsTransferMode::Copy,
+                policy: FsTransferConflictPolicy::Skip,
+                request_id: None,
+            })
+            .unwrap();
+        assert_eq!(skip_res.status, FsTransferStatus::Completed);
+        assert_eq!(skip_res.skipped, vec![a_uri.as_str().to_string()]);
+        assert_eq!(skip_res.completed.len(), 1);
+        assert_eq!(std::fs::read(dst_dir.join("a.txt")).unwrap(), b"existing");
+        assert_eq!(std::fs::read(dst_dir.join("b.txt")).unwrap(), b"beta");
+
+        // `AutoRename` creates `a (2).txt` in `dst`.
+        let rename_copy = engine
+            .fs_transfer_args(FsTransferArgs {
+                uris: vec![a_uri.as_str().to_string()],
+                dest_dir_uri: dst_dir_uri.as_str().to_string(),
+                mode: FsTransferMode::Copy,
+                policy: FsTransferConflictPolicy::AutoRename,
+                request_id: None,
+            })
+            .unwrap();
+        assert_eq!(rename_copy.completed[0].name, "a (2).txt");
+
+        // `Overwrite` moves `a.txt` and relocates its device binding.
+        storage.seed_recent("dev-fs-ops", &a_uri, "a.txt");
+        let overwrite_move = engine
+            .fs_transfer_args(FsTransferArgs {
+                uris: vec![a_uri.as_str().to_string()],
+                dest_dir_uri: dst_dir_uri.as_str().to_string(),
+                mode: FsTransferMode::Move,
+                policy: FsTransferConflictPolicy::Overwrite,
+                request_id: Some(11),
+            })
+            .unwrap();
+        assert_eq!(overwrite_move.status, FsTransferStatus::Completed);
+        assert!(!a.exists());
+        assert_eq!(std::fs::read(dst_dir.join("a.txt")).unwrap(), b"alpha");
+        assert_eq!(
+            storage.recent_uris(),
+            vec![overwrite_move.completed[0].dest_uri.clone()]
+        );
+
+        // Moving a directory into its own descendant fails with `cycle_detected`.
+        let cycle = engine
+            .fs_transfer_args(FsTransferArgs {
+                uris: vec![src_dir_uri.as_str().to_string()],
+                dest_dir_uri: nested_uri.as_str().to_string(),
+                mode: FsTransferMode::Move,
+                policy: FsTransferConflictPolicy::Skip,
+                request_id: None,
+            })
+            .unwrap();
+        assert_eq!(cycle.status, FsTransferStatus::Completed);
+        assert!(cycle.completed.is_empty());
+        assert_eq!(cycle.failed.len(), 1);
+        assert_eq!(cycle.failed[0].error.params["reason"], "cycle_detected");
+
+        // Partial failure reports missing item while transferring valid item.
+        let missing_uri = format!("{}does-not-exist.txt", src_dir_uri.as_str());
+        let partial = engine
+            .fs_transfer_args(FsTransferArgs {
+                uris: vec![b_uri.as_str().to_string(), missing_uri],
+                dest_dir_uri: dst_dir_uri.as_str().to_string(),
+                mode: FsTransferMode::Copy,
+                policy: FsTransferConflictPolicy::AutoRename,
+                request_id: None,
+            })
+            .unwrap();
+        assert_eq!(partial.status, FsTransferStatus::Completed);
+        assert_eq!(partial.completed.len(), 1);
+        assert_eq!(partial.failed.len(), 1);
+
+        // Pre-cancelled transfer does nothing.
+        engine.request_cancel(88);
+        let cancelled = engine
+            .fs_transfer_args(FsTransferArgs {
+                uris: vec![b_uri.as_str().to_string()],
+                dest_dir_uri: nested_uri.as_str().to_string(),
+                mode: FsTransferMode::Move,
+                policy: FsTransferConflictPolicy::Skip,
+                request_id: Some(88),
+            })
+            .unwrap();
+        assert_eq!(cancelled.status, FsTransferStatus::Cancelled);
+        assert!(b.exists());
+
+        // Progress events were emitted for request_id 11.
+        let ui = ui_events.lock().unwrap();
+        assert!(ui.iter().any(|e| matches!(
+            e,
+            EngineEvent::FileOpProgress {
+                request_id: 11,
+                items_done: 1,
+                total_items: Some(1),
+                ..
+            }
+        )));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn live_session_uri_and_baseline_rebind_on_rename_and_ancestor_dir_move() {
+        let dir =
+            std::env::temp_dir().join(format!("omniview_engine_rebind_{}", uuid::Uuid::new_v4()));
+        let folder = dir.join("folder");
+        let dest = dir.join("dest");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        let file = folder.join("note.mock");
+        std::fs::write(&file, b"hello world").unwrap();
+
+        let storage = Arc::new(crate::engine::kernel_tests_support::InMemoryStorage::new());
+        let engine =
+            OmniViewEngine::builder(Arc::new(TestHost::new(dir.clone())), Arc::new(NullSink))
+                .unwrap()
+                .with_storage(storage)
+                .register_provider(Arc::new(MockProvider))
+                .build();
+
+        let file_uri = omniview_vfs::uri_from_local_path(&file).unwrap();
+        let opened = engine.doc_open(file_uri.as_str()).unwrap();
+
+        // Direct rename updates session URI and baseline handle.
+        let renamed = engine
+            .fs_rename_args(FsRenameArgs {
+                uri: file_uri.as_str().to_string(),
+                new_name: "renamed.mock".to_string(),
+            })
+            .unwrap();
+        {
+            let sessions = engine.sessions.lock().unwrap();
+            let s = sessions.get(&opened.doc_id).unwrap();
+            assert_eq!(s.uri.as_str(), renamed.uri);
+            assert_eq!(s.baseline.handle.uri().as_str(), renamed.uri);
+        }
+
+        // Moving the ancestor directory updates the descendant session URI and handle.
+        let folder_uri = omniview_vfs::uri_from_local_path(&folder).unwrap();
+        let dest_uri = omniview_vfs::uri_from_local_path(&dest).unwrap();
+        let moved = engine
+            .fs_transfer_args(FsTransferArgs {
+                uris: vec![folder_uri.as_str().to_string()],
+                dest_dir_uri: dest_uri.as_str().to_string(),
+                mode: FsTransferMode::Move,
+                policy: FsTransferConflictPolicy::Skip,
+                request_id: None,
+            })
+            .unwrap();
+        assert_eq!(moved.completed.len(), 1);
+        let expected_uri =
+            omniview_vfs::uri_from_local_path(&dest.join("folder").join("renamed.mock")).unwrap();
+        {
+            let sessions = engine.sessions.lock().unwrap();
+            let s = sessions.get(&opened.doc_id).unwrap();
+            assert_eq!(s.uri.as_str(), expected_uri.as_str());
+            assert_eq!(s.baseline.handle.uri().as_str(), expected_uri.as_str());
+        }
+
+        let status = engine
+            .doc_get_resource_status_args(crate::engine::ipc::DocGetResourceStatusArgs {
+                doc_id: opened.doc_id,
+                request_id: 99,
+            })
+            .unwrap();
+        assert_eq!(
+            status.availability,
+            omniview_core::ResourceAvailability::Available
+        );
+        assert_eq!(
+            status.change,
+            omniview_core::ResourceChange::NoChangeObserved
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

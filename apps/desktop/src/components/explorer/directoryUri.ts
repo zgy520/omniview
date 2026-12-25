@@ -168,3 +168,55 @@ export function directoryTabLabel(uri: string, allUris: readonly string[], volum
   const parentName = parent ? directoryDisplayName(parent) : '';
   return parentName ? `${parentName} / ${name}` : name;
 }
+
+/**
+ * Canonical comparison key for both files and directories: strips query/hash,
+ * lowercases scheme and Windows drive letter, and preserves whether a trailing
+ * slash is present so file URIs stay distinct from directory prefixes.
+ */
+export function normalizeResourceUriKey(uri: string): string {
+  const path = uri.split(/[?#]/)[0];
+  if (!path) return '';
+  const schemeEnd = path.indexOf('://');
+  if (schemeEnd < 0) return path;
+  const scheme = path.slice(0, schemeEnd).toLowerCase();
+  const rest = path.slice(schemeEnd + 3);
+  const normalizedRest = rest.replace(/^\/([A-Za-z]:\/)/, (_, drive: string) => `/${drive.toLowerCase()}`);
+  return `${scheme}://${normalizedRest}`;
+}
+
+/** True when `candidateUri` equals `targetUri` or (when `isDir`) lies beneath it. */
+export function uriMatchesMutation(candidateUri: string, targetUri: string, isDir: boolean): boolean {
+  if (!candidateUri || !targetUri) return false;
+  if (isDir) {
+    return sameDirectoryUri(candidateUri, targetUri) || isAncestorDirectoryUri(targetUri, candidateUri);
+  }
+  return normalizeResourceUriKey(candidateUri) === normalizeResourceUriKey(targetUri);
+}
+
+/**
+ * Computes the relocated URI for `candidateUri` after `oldUri` is renamed or
+ * moved to `newUri`. Returns `null` when unaffected.
+ */
+export function relocateUriOnMutation(
+  candidateUri: string,
+  oldUri: string,
+  newUri: string,
+  isDir: boolean,
+): string | null {
+  if (!candidateUri || !oldUri || !newUri) return null;
+  if (!isDir) {
+    return normalizeResourceUriKey(candidateUri) === normalizeResourceUriKey(oldUri) ? newUri : null;
+  }
+  if (sameDirectoryUri(candidateUri, oldUri)) {
+    const newBase = newUri.split(/[?#]/)[0];
+    return newBase.endsWith('/') ? newBase : `${newBase}/`;
+  }
+  const candBase = candidateUri.split(/[?#]/)[0];
+  const candNorm = normalizeResourceUriKey(candBase);
+  const oldPrefix = normalizeDirectoryKey(oldUri);
+  if (!oldPrefix || !candNorm.startsWith(oldPrefix)) return null;
+  const newPrefix = newUri.split(/[?#]/)[0].replace(/\/+$/, '') + '/';
+  const suffix = candBase.slice(oldPrefix.length);
+  return `${newPrefix}${suffix}`;
+}

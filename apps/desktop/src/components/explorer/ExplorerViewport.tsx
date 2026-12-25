@@ -1,8 +1,9 @@
-import { memo, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type MouseEvent, type RefObject } from 'react';
+import { memo, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type DragEvent, type MouseEvent, type RefObject } from 'react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import type { ExplorerItem, ExplorerSnapshotMeta } from '../../generated/core';
 import { FileTypeBadgeIcon, IconFolderFilled } from '../Icons';
+import { normalizeResourceUriKey } from './directoryUri';
 import { ExplorerGridView } from './ExplorerGridView';
 import { formatModified, formatSize } from './formatters';
 import { EXPLORER_WINDOW_CHUNK, visibleRange, type ExplorerWindowCache } from './windowCache';
@@ -12,6 +13,12 @@ interface RowActions {
   onItemContextMenu: (index: number, item: ExplorerItem, event: MouseEvent) => void;
   onOpenItem: (item: ExplorerItem) => void;
   onOpenBackground: (item: ExplorerItem) => void;
+  canWrite?: boolean;
+  onItemDragStart?: (item: ExplorerItem, event: DragEvent) => void;
+  onItemDragEnd?: () => void;
+  onFolderDragOver?: (item: ExplorerItem, event: DragEvent) => void;
+  onFolderDragLeave?: () => void;
+  onFolderDrop?: (item: ExplorerItem, event: DragEvent) => void;
 }
 
 interface ViewportProps extends RowActions {
@@ -30,6 +37,11 @@ interface ViewportProps extends RowActions {
   cache: ExplorerWindowCache;
   ensureRange: (start: number, end: number, prefetch?: boolean) => void;
   onListFocus: () => void;
+  cutUris?: ReadonlySet<string>;
+  dropTargetUri?: string | null;
+  onSurfaceDragOver?: (event: DragEvent) => void;
+  onSurfaceDragLeave?: () => void;
+  onSurfaceDrop?: (event: DragEvent) => void;
 }
 
 /** The scroll position and arriving windows are local to this subtree. Scrolling
@@ -37,7 +49,10 @@ interface ViewportProps extends RowActions {
 export function ExplorerViewport(props: ViewportProps) {
   const { cache, surfaceRef, mode, viewTotal, rowHeight, columns, viewportHeight, ensureRange,
     viewId, focusIndex, selectedKeys, locale, detailed, onListFocus, meta,
-    onRowClick, onItemContextMenu, onOpenItem, onOpenBackground } = props;
+    onRowClick, onItemContextMenu, onOpenItem, onOpenBackground,
+    canWrite = false, cutUris, dropTargetUri,
+    onItemDragStart, onItemDragEnd, onFolderDragOver, onFolderDragLeave, onFolderDrop,
+    onSurfaceDragOver, onSurfaceDragLeave, onSurfaceDrop } = props;
   const { t } = useTranslation('common');
   useSyncExternalStore(cache.subscribe, cache.version);
   const grid = mode === 'grid';
@@ -88,6 +103,10 @@ export function ExplorerViewport(props: ViewportProps) {
       gridCols={columns} gridRowHeight={rowHeight} gridVisibleStart={start} gridVisibleEnd={end}
       selectedKeys={selectedKeys} itemAt={cache.itemAt} onScroll={onScroll} onFocus={onListFocus}
       onRowClick={onRowClick} onItemContextMenu={onItemContextMenu} onOpenItem={onOpenItem}
+      canWrite={canWrite} cutUris={cutUris} dropTargetUri={dropTargetUri}
+      onItemDragStart={onItemDragStart} onItemDragEnd={onItemDragEnd}
+      onFolderDragOver={onFolderDragOver} onFolderDragLeave={onFolderDragLeave} onFolderDrop={onFolderDrop}
+      onSurfaceDragOver={onSurfaceDragOver} onSurfaceDragLeave={onSurfaceDragLeave} onSurfaceDrop={onSurfaceDrop}
     />;
   }
 
@@ -102,17 +121,28 @@ export function ExplorerViewport(props: ViewportProps) {
       </div>);
       continue;
     }
+    const itemKey = item.uri ? normalizeResourceUriKey(item.uri) : '';
+    const isCut = Boolean(cutUris && itemKey && cutUris.has(itemKey));
+    const isDropTarget = Boolean(
+      dropTargetUri && itemKey && normalizeResourceUriKey(dropTargetUri) === itemKey,
+    );
     rows.push(<ExplorerRow key={item.name} t={t} item={item} index={index} viewId={viewId}
       selected={selectedKeys.has(item.name)} focused={focusIndex === index}
       rowHeight={rowHeight} viewTotal={viewTotal} locale={locale} detailed={detailed}
       onRowClick={onRowClick} onItemContextMenu={onItemContextMenu} onOpenItem={onOpenItem}
-      onOpenBackground={onOpenBackground} />);
+      onOpenBackground={onOpenBackground}
+      canWrite={canWrite} isCut={isCut} isDropTarget={isDropTarget}
+      onItemDragStart={onItemDragStart} onItemDragEnd={onItemDragEnd}
+      onFolderDragOver={onFolderDragOver} onFolderDragLeave={onFolderDragLeave} onFolderDrop={onFolderDrop} />);
   }
   return (
     <div ref={surfaceRef} data-testid="explorer-list" role="listbox" aria-label={t('explorer.directory')}
       aria-activedescendant={active ? `${viewId}-row-${focusIndex}` : undefined}
       aria-multiselectable="true" tabIndex={0} onFocus={onListFocus}
       onScroll={event => onScroll(event.currentTarget.scrollTop)}
+      onDragOver={onSurfaceDragOver}
+      onDragLeave={onSurfaceDragLeave}
+      onDrop={onSurfaceDrop}
       className="ov-explorer-surface relative min-h-0 flex-1 overflow-auto py-1 text-xs">
       <div className="relative min-w-0" style={{ height: viewTotal * rowHeight }}>{rows}</div>
     </div>
@@ -130,16 +160,29 @@ interface RowProps extends RowActions {
   selected: boolean;
   detailed: boolean;
   locale: string;
+  isCut?: boolean;
+  isDropTarget?: boolean;
 }
 
 const ExplorerRow = memo(function ExplorerRow({ t, item, index, viewId, viewTotal, rowHeight,
-  focused, selected, detailed, locale, onRowClick, onItemContextMenu, onOpenBackground, onOpenItem }: RowProps) {
+  focused, selected, detailed, locale, onRowClick, onItemContextMenu, onOpenBackground, onOpenItem,
+  canWrite, isCut, isDropTarget,
+  onItemDragStart, onItemDragEnd, onFolderDragOver, onFolderDragLeave, onFolderDrop }: RowProps) {
   const folder = item.kind === 'directory' || item.kind === 'volume';
   const ext = !folder && item.name.includes('.') ? item.name.split('.').pop()?.toLowerCase() ?? '' : '';
   const kind = folder ? t('explorer.folder_kind') : ext.slice(0, 6).toUpperCase() || t('explorer.file_kind');
+  const draggable = Boolean(canWrite && item.kind !== 'volume');
   return (
     <div id={`${viewId}-row-${index}`} role="option" aria-selected={selected}
       aria-posinset={index + 1} aria-setsize={viewTotal} data-testid="explorer-item" data-focused={focused || undefined}
+      data-cut={isCut || undefined}
+      data-drop-target={isDropTarget || undefined}
+      draggable={draggable}
+      onDragStart={draggable ? (e) => onItemDragStart?.(item, e) : undefined}
+      onDragEnd={draggable ? () => onItemDragEnd?.() : undefined}
+      onDragOver={folder && canWrite ? (e) => onFolderDragOver?.(item, e) : undefined}
+      onDragLeave={folder && canWrite ? () => onFolderDragLeave?.() : undefined}
+      onDrop={folder && canWrite ? (e) => onFolderDrop?.(item, e) : undefined}
       onClick={e => onRowClick(index, item, e)} onContextMenu={e => onItemContextMenu(index, item, e)}
       onMouseDown={e => {
         if (e.button === 1) {
@@ -148,7 +191,9 @@ const ExplorerRow = memo(function ExplorerRow({ t, item, index, viewId, viewTota
         }
       }}
       onDoubleClick={() => onOpenItem(item)}
-      className={`ov-explorer-row absolute inset-x-1.5 flex min-w-0 cursor-default items-center gap-2 px-2 ${item.attrs.hidden ? 'opacity-60' : ''}`}
+      className={`ov-explorer-row absolute inset-x-1.5 flex min-w-0 cursor-default items-center gap-2 px-2 ${
+        isCut ? 'opacity-45' : item.attrs.hidden ? 'opacity-60' : ''
+      } ${isDropTarget ? 'ring-1 ring-[var(--ov-accent)] bg-[var(--ov-accent-soft)]' : ''}`}
       style={{ top: index * rowHeight, height: rowHeight - 2 }}>
       <span className="flex min-w-0 flex-1 items-center gap-2">
         {folder ? <IconFolderFilled size={15} className="text-[var(--ov-syn-number)]" /> : <FileTypeBadgeIcon ext={ext} size={15} />}

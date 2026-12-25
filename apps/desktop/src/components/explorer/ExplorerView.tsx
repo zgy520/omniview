@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent as ReactDragEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type {
@@ -7,8 +7,15 @@ import type {
   ExplorerFilterKind,
   ExplorerSnapshotMeta,
   ExplorerSortKey,
+  FsTransferConflict,
+  FsTransferFailure,
+  FsTransferItemResult,
 } from '../../generated/core';
 import { docClient } from '../../services/docClient';
+import {
+  subscribeFileOpProgress,
+  subscribeResourceMutated,
+} from '../../services/resourceMutationBus';
 import { isAppError } from '../../utils/appError';
 import { TypeJump } from './typeJump';
 import { useDirectoryAutoRefresh } from './useDirectoryAutoRefresh';
@@ -48,6 +55,19 @@ import {
   type ExplorerFolderActionId,
 } from './contextActions';
 import { formatFileOpErrorKey } from './fileOps';
+import {
+  canDropExplorerItems,
+  clearFileClipboard,
+  cutUriKeySet,
+  EXPLORER_DRAG_MIME,
+  getActiveExplorerDrag,
+  getFileClipboard,
+  isWritableDirUri,
+  setActiveExplorerDrag,
+  setFileClipboard,
+  subscribeFileClipboard,
+  type ExplorerDragPayload,
+} from './fileClipboard';
 import { ExplorerFileOpDialogs, type ExplorerFileOpDialogState } from './ExplorerFileOpDialogs';
 import { formatClock, formatSize } from './formatters';
 import { ExplorerColumnsView } from './ExplorerColumnsView';
@@ -309,6 +329,29 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const [fileOpBusy, setFileOpBusy] = useState(false);
   const [fileOpError, setFileOpError] = useState<string | null>(null);
   const [fileOpNotice, setFileOpNotice] = useState<string | null>(null);
+  const [dropTargetUri, setDropTargetUri] = useState<string | null>(null);
+  const [activeTransfer, setActiveTransfer] = useState<{
+    requestId: number;
+    mode: 'move' | 'copy';
+    itemsDone: number;
+    totalItems: number;
+    bytesCopied: number;
+  } | null>(null);
+  const fileClipboard = useSyncExternalStore(subscribeFileClipboard, getFileClipboard);
+  const cutUris = useMemo(() => cutUriKeySet(fileClipboard), [fileClipboard]);
+  const pendingConflictRef = useRef<{
+    mode: 'move' | 'copy';
+    destDirUri: string;
+    conflicts: FsTransferConflict[];
+    conflictIndex: number;
+    nonConflictUris: string[];
+    nonConflictDone: boolean;
+    clearCutOnDone: boolean;
+    completed: FsTransferItemResult[];
+    skipped: string[];
+    failed: FsTransferFailure[];
+    cancelled: boolean;
+  } | null>(null);
   const [filterQuery, setFilterQuery] = useState('');
   const [filterKind, setFilterKind] = useState<ExplorerFilterKind>('all');
   const [showHidden, setShowHidden] = useState(true);
@@ -2077,6 +2120,354 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     [resolveItemUri],
   );
 
+  const finalizeTransferSummary = useCallback(
+    async (summary: {
+      mode: 'move' | 'copy';
+      destDirUri: string;
+      completed: FsTransferItemResult[];
+      skipped: string[];
+      failed: FsTransferFailure[];
+      cancelled: boolean;
+      clearCutOnDone: boolean;
+    }) => {
+      if (summary.clearCutOnDone && !summary.cancelled && summary.completed.length + summary.skipped.length > 0) {
+        clearFileClipboard();
+      }
+      if (summary.cancelled) {
+        setFileOpNotice(
+          t('explorer.transfer_cancelled_notice', {
+            completed: summary.completed.length,
+          }),
+        );
+      } else if (summary.failed.length > 0) {
+        const firstErr = formatFsErr(summary.failed[0].error);
+        setFileOpNotice(
+          t('explorer.transfer_partial_notice', {
+            completed: summary.completed.length,
+            failed: summary.failed.length,
+            reason: firstErr,
+          }),
+        );
+      } else if (summary.completed.length > 0 || summary.skipped.length > 0) {
+        setFileOpNotice(null);
+      }
+      if (summary.completed.length > 0) {
+        if (sameDirectoryUri(summary.destDirUri, uri) && summary.completed.length === 1) {
+          focusKeyRef.current = summary.completed[0].name;
+          applySelection(selectSingle(emptySelection, summary.completed[0].name), new Map());
+        } else if (summary.mode === 'move') {
+          setSelection(emptySelection);
+        }
+        await refreshPreservingScene();
+        focusSurface();
+      }
+    },
+    [applySelection, focusSurface, formatFsErr, refreshPreservingScene, t, uri],
+  );
+
+  const runTransfer = useCallback(
+    async (
+      uris: string[],
+      destDirUri: string,
+      mode: 'move' | 'copy',
+      policy: 'ask' | 'skip' | 'auto_rename' | 'overwrite',
+      options?: { clearCutOnDone?: boolean },
+    ) => {
+      if (uris.length === 0 || !isWritableDirUri(destDirUri)) return;
+      const clearCutOnDone = Boolean(options?.clearCutOnDone);
+      const requestId = nextEngineRequestId();
+      setFileOpBusy(true);
+      setFileOpError(null);
+      setActiveTransfer({
+        requestId,
+        mode,
+        itemsDone: 0,
+        totalItems: uris.length,
+        bytesCopied: 0,
+      });
+      try {
+        const res = await explorerClient.transferEntries({
+          uris,
+          destDirUri,
+          mode,
+          policy,
+          requestId,
+        });
+        if (res.status === 'conflicts_detected' && res.conflicts.length > 0) {
+          const conflictSrcSet = new Set(res.conflicts.map((c) => c.src_uri));
+          const nonConflictUris = uris.filter((u) => !conflictSrcSet.has(u));
+          pendingConflictRef.current = {
+            mode,
+            destDirUri,
+            conflicts: res.conflicts,
+            conflictIndex: 0,
+            nonConflictUris,
+            nonConflictDone: false,
+            clearCutOnDone,
+            completed: [],
+            skipped: [],
+            failed: [],
+            cancelled: false,
+          };
+          setFileOpDialog({
+            kind: 'transfer_conflict',
+            mode,
+            destDirUri,
+            conflict: res.conflicts[0],
+            remainingCount: res.conflicts.length,
+          });
+          return;
+        }
+        await finalizeTransferSummary({
+          mode,
+          destDirUri,
+          completed: res.completed,
+          skipped: res.skipped,
+          failed: res.failed,
+          cancelled: res.status === 'cancelled',
+          clearCutOnDone,
+        });
+      } catch (err) {
+        setFileOpError(formatFsErr(err));
+        setFileOpNotice(formatFsErr(err));
+      } finally {
+        setActiveTransfer(null);
+        setFileOpBusy(false);
+      }
+    },
+    [finalizeTransferSummary, formatFsErr],
+  );
+
+  const resolveTransferConflict = useCallback(
+    async (chosenPolicy: 'skip' | 'auto_rename' | 'overwrite', applyToAll: boolean) => {
+      const pending = pendingConflictRef.current;
+      if (!pending) {
+        setFileOpDialog(null);
+        return;
+      }
+      const remainingConflicts = pending.conflicts.slice(pending.conflictIndex);
+      const batchUris: string[] = [];
+      if (!pending.nonConflictDone && pending.nonConflictUris.length > 0) {
+        batchUris.push(...pending.nonConflictUris);
+      }
+      if (applyToAll || remainingConflicts.length <= 1) {
+        batchUris.push(...remainingConflicts.map((c) => c.src_uri));
+      } else {
+        batchUris.push(remainingConflicts[0].src_uri);
+      }
+
+      const requestId = nextEngineRequestId();
+      setFileOpBusy(true);
+      setFileOpError(null);
+      setActiveTransfer({
+        requestId,
+        mode: pending.mode,
+        itemsDone: 0,
+        totalItems: batchUris.length,
+        bytesCopied: 0,
+      });
+      try {
+        const res = await explorerClient.transferEntries({
+          uris: batchUris,
+          destDirUri: pending.destDirUri,
+          mode: pending.mode,
+          policy: chosenPolicy,
+          requestId,
+        });
+        pending.nonConflictDone = true;
+        pending.completed.push(...res.completed);
+        pending.skipped.push(...res.skipped);
+        pending.failed.push(...res.failed);
+        if (res.status === 'cancelled') {
+          pending.cancelled = true;
+        }
+        if (pending.cancelled || applyToAll || remainingConflicts.length <= 1) {
+          pendingConflictRef.current = null;
+          setFileOpDialog(null);
+          await finalizeTransferSummary(pending);
+          return;
+        }
+        pending.conflictIndex += 1;
+        setFileOpDialog({
+          kind: 'transfer_conflict',
+          mode: pending.mode,
+          destDirUri: pending.destDirUri,
+          conflict: pending.conflicts[pending.conflictIndex],
+          remainingCount: pending.conflicts.length - pending.conflictIndex,
+        });
+      } catch (err) {
+        setFileOpError(formatFsErr(err));
+      } finally {
+        setActiveTransfer(null);
+        setFileOpBusy(false);
+      }
+    },
+    [finalizeTransferSummary, formatFsErr],
+  );
+
+  const copyOrCutSelected = useCallback(
+    async (mode: 'cut' | 'copy', primary?: ExplorerItem) => {
+      const targets = await resolveDeleteTargets(primary);
+      if (!targets) return;
+      setFileClipboard({
+        mode,
+        uris: targets.uris,
+        names: targets.names,
+        sourceDirUri: uri,
+      });
+    },
+    [resolveDeleteTargets, uri],
+  );
+
+  const pasteInto = useCallback(
+    async (destDirUri: string) => {
+      const clip = getFileClipboard();
+      if (!clip || clip.uris.length === 0) return;
+      if (!canDropExplorerItems(clip, destDirUri, clip.mode === 'cut' ? 'move' : 'copy')) return;
+      await runTransfer(clip.uris, destDirUri, clip.mode === 'cut' ? 'move' : 'copy', 'ask', {
+        clearCutOnDone: clip.mode === 'cut',
+      });
+    },
+    [runTransfer],
+  );
+
+  const buildDragPayload = useCallback(
+    (item: ExplorerItem): ExplorerDragPayload | null => {
+      if (item.kind === 'volume') return null;
+      const selected = stateRef.current.selection.keys;
+      const names =
+        !searchingRef.current && selected.has(item.name) ? [...selected] : [item.name];
+      const uris: string[] = [];
+      const finalNames: string[] = [];
+      for (const name of names) {
+        const known = name === item.name ? item : cache.findByName(name);
+        if (known?.kind === 'volume') continue;
+        const isDir = known?.kind === 'directory';
+        const resolved = known?.uri ?? logicalChildUri(uri, name, Boolean(isDir));
+        uris.push(resolved);
+        finalNames.push(name);
+      }
+      if (uris.length === 0) return null;
+      return { uris, names: finalNames, sourceDirUri: uri };
+    },
+    [cache, uri],
+  );
+
+  const handleItemDragStart = useCallback(
+    (item: ExplorerItem, e: ReactDragEvent) => {
+      if (!canWriteRef.current) return;
+      const payload = buildDragPayload(item);
+      if (!payload) {
+        e.preventDefault();
+        return;
+      }
+      setActiveExplorerDrag(payload);
+      e.dataTransfer.effectAllowed = 'copyMove';
+      e.dataTransfer.setData(EXPLORER_DRAG_MIME, JSON.stringify(payload));
+    },
+    [buildDragPayload],
+  );
+
+  const handleItemDragEnd = useCallback(() => {
+    setActiveExplorerDrag(null);
+    setDropTargetUri(null);
+  }, []);
+
+  const readDragPayload = (e: ReactDragEvent): ExplorerDragPayload | null => {
+    const active = getActiveExplorerDrag();
+    if (active) return active;
+    try {
+      const raw = e.dataTransfer?.getData?.(EXPLORER_DRAG_MIME);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as ExplorerDragPayload;
+      if (parsed && Array.isArray(parsed.uris) && parsed.uris.length > 0) return parsed;
+    } catch {
+      return null;
+    }
+    return null;
+  };
+
+  const handleTargetDragOver = useCallback((targetDirUri: string, e: ReactDragEvent) => {
+    if (!isWritableDirUri(targetDirUri)) return;
+    const types = e.dataTransfer?.types;
+    const hasInternal =
+      getActiveExplorerDrag() !== null ||
+      (types ? Array.from(types).includes(EXPLORER_DRAG_MIME) : false);
+    if (!hasInternal) return;
+    const payload = getActiveExplorerDrag();
+    const mode = e.ctrlKey ? 'copy' : 'move';
+    if (payload && !canDropExplorerItems(payload, targetDirUri, mode)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = mode;
+    setDropTargetUri(targetDirUri);
+  }, []);
+
+  const handleTargetDragLeave = useCallback(() => {
+    setDropTargetUri(null);
+  }, []);
+
+  const handleTargetDrop = useCallback(
+    (targetDirUri: string, e: ReactDragEvent) => {
+      const payload = readDragPayload(e);
+      setActiveExplorerDrag(null);
+      setDropTargetUri(null);
+      if (!payload) return;
+      const mode = e.ctrlKey ? 'copy' : 'move';
+      if (!canDropExplorerItems(payload, targetDirUri, mode)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      void runTransfer(payload.uris, targetDirUri, mode, 'ask');
+    },
+    [runTransfer],
+  );
+
+  const handleFolderItemDragOver = useCallback(
+    (item: ExplorerItem, e: ReactDragEvent) => {
+      if (item.kind !== 'directory') return;
+      const targetUri = item.uri ?? logicalChildUri(uri, item.name, true);
+      handleTargetDragOver(targetUri, e);
+    },
+    [handleTargetDragOver, uri],
+  );
+
+  const handleFolderItemDrop = useCallback(
+    (item: ExplorerItem, e: ReactDragEvent) => {
+      if (item.kind !== 'directory') return;
+      const targetUri = item.uri ?? logicalChildUri(uri, item.name, true);
+      handleTargetDrop(targetUri, e);
+    },
+    [handleTargetDrop, uri],
+  );
+
+  useEffect(() => {
+    return subscribeFileOpProgress((evt) => {
+      setActiveTransfer((prev) => {
+        if (!prev || prev.requestId !== evt.request_id) return prev;
+        return {
+          ...prev,
+          itemsDone: evt.items_done,
+          totalItems: evt.total_items ?? prev.totalItems,
+          bytesCopied: evt.bytes_copied,
+        };
+      });
+    });
+  }, []);
+
+  useEffect(() => {
+    return subscribeResourceMutated((evt) => {
+      if (!uri || sameDirectoryUri(uri, VOLUMES_URI)) return;
+      const srcParent = parentOfFileUri(evt.uri);
+      const dstParent = evt.target_uri ? parentOfFileUri(evt.target_uri) : null;
+      const affectsHere =
+        (srcParent && sameDirectoryUri(srcParent, uri)) ||
+        (dstParent && sameDirectoryUri(dstParent, uri)) ||
+        (evt.is_dir && (sameDirectoryUri(evt.uri, uri) || isAncestorDirectoryUri(evt.uri, uri)));
+      if (!affectsHere) return;
+      void refreshCoalescerRef.current.run(refreshPreservingScene, 80).catch(() => {});
+    });
+  }, [refreshPreservingScene, uri]);
+
   const runContextAction = useCallback(
     async (action: ExplorerContextActionId, item: ExplorerItem) => {
       setContextMenu(null);
@@ -2099,6 +2490,17 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           break;
         case 'open_default':
           return runSystemAction(item, openWithDefaultApp);
+        case 'cut':
+          await copyOrCutSelected('cut', item);
+          break;
+        case 'copy':
+          await copyOrCutSelected('copy', item);
+          break;
+        case 'paste_into': {
+          const targetUri = item.uri ?? (await resolveItemUri(item, snapshotIdRef.current));
+          if (targetUri) await pasteInto(targetUri);
+          break;
+        }
         case 'rename':
           await openRenameForItem(item);
           break;
@@ -2134,10 +2536,12 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     },
     [
       collect,
+      copyOrCutSelected,
       openItem,
       openPermanentDeleteConfirm,
       openRenameForItem,
       openWithDefaultApp,
+      pasteInto,
       resolveItemUri,
       runSystemAction,
       triggerTrashDelete,
@@ -2156,6 +2560,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         setFileOpError(null);
         setFileOpDialog({ kind: 'create_file' });
         break;
+      case 'paste': void pasteInto(uri); break;
       case 'refresh': void refresh(); break;
       case 'paste_path': void pasteLocation(); break;
       case 'reveal': void runSystemAction(uri, systemClient.revealInFileManager); break;
@@ -2468,6 +2873,28 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         void selectAllInView();
         return true;
       }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && onSurface && !ctx.isEditable && !e.isComposing) {
+        const lower = e.key.toLowerCase();
+        if (lower === 'x' && canWriteRef.current && fileOpDialogRef.current === null) {
+          const item = itemAt(focus);
+          if (item || stateRef.current.selection.keys.size > 0) {
+            void copyOrCutSelected('cut', item ?? undefined);
+            return true;
+          }
+        } else if (lower === 'c' && canWriteRef.current && fileOpDialogRef.current === null) {
+          const selText = typeof window !== 'undefined' ? window.getSelection?.()?.toString() ?? '' : '';
+          if (!selText) {
+            const item = itemAt(focus);
+            if (item || stateRef.current.selection.keys.size > 0) {
+              void copyOrCutSelected('copy', item ?? undefined);
+              return true;
+            }
+          }
+        } else if (lower === 'v' && canWriteRef.current && fileOpDialogRef.current === null && getFileClipboard()) {
+          void pasteInto(uri);
+          return true;
+        }
+      }
       if (e.key === 'F5' && !ctx.mod && !e.altKey && !e.shiftKey) {
         void refresh();
         return true;
@@ -2627,7 +3054,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     return () => {
       unregister();
     };
-  }, [viewId, uri, moveFocus, stepFocus, openItem, itemAt, schedulePreview, selectAllInView, viewportHeight, rowHeight, jumpTo, clearFilter, refresh, goBack, goForward, selectColumnItem, togglePreviewHidden]);
+  }, [viewId, uri, moveFocus, stepFocus, openItem, itemAt, schedulePreview, selectAllInView, viewportHeight, rowHeight, jumpTo, clearFilter, refresh, goBack, goForward, selectColumnItem, togglePreviewHidden, copyOrCutSelected, pasteInto]);
 
   useEffect(
     () =>
@@ -2800,12 +3227,19 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     const isPinned = quickAccess.pinned.some((p) => sameDirectoryUri(p, nodeUri));
     const canPin = nodeUri !== VOLUMES_URI;
     const tooltip = options?.tooltip ?? label;
+    const isDropTarget = Boolean(dropTargetUri && sameDirectoryUri(dropTargetUri, nodeUri));
     return (
       <div key={nodeUri} data-explorer-node className="min-w-0">
         <div
           data-active={active || undefined}
           data-ancestor={ancestor || undefined}
-          className="ov-explorer-nav-item group/node flex min-w-0 items-center gap-0.5"
+          data-drop-target={isDropTarget || undefined}
+          onDragOver={(e) => handleTargetDragOver(nodeUri, e)}
+          onDragLeave={handleTargetDragLeave}
+          onDrop={(e) => handleTargetDrop(nodeUri, e)}
+          className={`ov-explorer-nav-item group/node flex min-w-0 items-center gap-0.5 ${
+            isDropTarget ? 'ring-1 ring-[var(--ov-accent)] bg-[var(--ov-accent-soft)]' : ''
+          }`}
         >
           {expandable ? (
             <button
@@ -3046,6 +3480,10 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             locations={locations}
             onNavigate={navigate}
             renderTreeNode={renderTreeNode}
+            dropTargetUri={dropTargetUri}
+            onFolderDragOver={handleTargetDragOver}
+            onFolderDragLeave={handleTargetDragLeave}
+            onFolderDrop={handleTargetDrop}
           />
           <div
             role="separator"
@@ -3157,6 +3595,10 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           canWrite={canWrite}
           onNewFolder={() => { setFileOpError(null); setFileOpDialog({ kind: 'create_dir' }); }}
           onNewFile={() => { setFileOpError(null); setFileOpDialog({ kind: 'create_file' }); }}
+          dropTargetUri={dropTargetUri}
+          onCrumbDragOver={handleTargetDragOver}
+          onCrumbDragLeave={handleTargetDragLeave}
+          onCrumbDrop={handleTargetDrop}
         />
         <ExplorerFilterBar
           allowRecursive={uri !== VOLUMES_URI}
@@ -3224,6 +3666,31 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         />
         </div>
 
+        {activeTransfer && (
+          <div
+            role="status"
+            data-testid="explorer-transfer-progress"
+            className="flex min-w-0 shrink-0 items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-fg)]"
+          >
+            <span className="min-w-0 truncate">
+              {t(activeTransfer.mode === 'move' ? 'explorer.transfer_moving' : 'explorer.transfer_copying')}
+              {' · '}
+              {t('explorer.transfer_progress', {
+                done: activeTransfer.itemsDone,
+                total: activeTransfer.totalItems,
+                size: formatSize(activeTransfer.bytesCopied, locale),
+              })}
+            </span>
+            <button
+              type="button"
+              data-testid="explorer-transfer-cancel"
+              onClick={() => void explorerClient.cancel(activeTransfer.requestId)}
+              className="ov-btn-ghost h-6 shrink-0 px-2"
+            >
+              {t('explorer.transfer_cancel')}
+            </button>
+          </div>
+        )}
         {fileOpNotice && (
           <div
             role="status"
@@ -3453,6 +3920,17 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
                   onItemContextMenu={orderPending ? ignoreRows : onItemContextMenu}
                   onOpenItem={orderPending ? ignoreRows : openItem}
                   onOpenBackground={orderPending ? ignoreRows : openItemBackground}
+                  canWrite={canWrite}
+                  cutUris={cutUris}
+                  dropTargetUri={dropTargetUri}
+                  onItemDragStart={handleItemDragStart}
+                  onItemDragEnd={handleItemDragEnd}
+                  onFolderDragOver={handleFolderItemDragOver}
+                  onFolderDragLeave={handleTargetDragLeave}
+                  onFolderDrop={handleFolderItemDrop}
+                  onSurfaceDragOver={(e) => handleTargetDragOver(uri, e)}
+                  onSurfaceDragLeave={handleTargetDragLeave}
+                  onSurfaceDrop={(e) => handleTargetDrop(uri, e)}
                 />
               </>
             )}
@@ -3618,6 +4096,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         propertiesItem={propertiesItem}
         onCloseProperties={() => setPropertiesItem(null)}
         writable={canWrite}
+        hasClipboard={Boolean(fileClipboard && fileClipboard.uris.length > 0)}
       />
       <ExplorerFileOpDialogs
         dialog={fileOpDialog}
@@ -3626,6 +4105,15 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         onClearError={() => setFileOpError(null)}
         onCancel={() => {
           if (fileOpBusy) return;
+          if (fileOpDialog?.kind === 'transfer_conflict' && pendingConflictRef.current) {
+            const pending = pendingConflictRef.current;
+            pendingConflictRef.current = null;
+            setFileOpDialog(null);
+            if (pending.completed.length > 0 || pending.failed.length > 0) {
+              void finalizeTransferSummary(pending);
+            }
+            return;
+          }
           setFileOpDialog(null);
           setFileOpError(null);
           focusSurface();
@@ -3640,6 +4128,9 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             true,
             fileOpDialog?.kind === 'delete_confirm' ? fileOpDialog.hasLinks : false,
           )
+        }
+        onResolveTransferConflict={(policy, applyToAll) =>
+          void resolveTransferConflict(policy, applyToAll)
         }
       />
     </div>

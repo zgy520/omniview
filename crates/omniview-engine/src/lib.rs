@@ -24,8 +24,9 @@ pub use engine::{
     ExplorerSnapshotRevalidateArgs, ExplorerSnapshotStatus, ExplorerSnapshotWindow,
     ExplorerSnapshotWindowArgs, ExplorerSortKey, ExplorerSortState, FsCreateDirArgs,
     FsCreateFileArgs, FsDeleteArgs, FsDeleteFailure, FsDeleteResult, FsDeleteStatus, FsEntryResult,
-    FsRenameArgs, OmniViewEngine, ProviderInvokeArgs, ProviderRegistry, SessionDemand,
-    EXPLORER_LOCATIONS_COMMAND,
+    FsRenameArgs, FsTransferArgs, FsTransferConflict, FsTransferConflictPolicy, FsTransferFailure,
+    FsTransferItemResult, FsTransferMode, FsTransferResult, FsTransferStatus, OmniViewEngine,
+    ProviderInvokeArgs, ProviderRegistry, SessionDemand, EXPLORER_LOCATIONS_COMMAND,
 };
 pub use logger::{LogLevel, SanitizedLogRecord, SanitizedLogger};
 pub use omniview_plugin_host::{PluginStatus, PDFIUM_PLUGIN_ID};

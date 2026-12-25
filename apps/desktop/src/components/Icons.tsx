@@ -790,6 +790,25 @@ export function IconTrash({ size = 14, className = '' }: IconProps) {
   );
 }
 
+export function IconScissors({ size = 14, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <circle cx="4" cy="4.2" r="1.8" />
+      <circle cx="4" cy="11.8" r="1.8" />
+      <path d="M5.4 5.4 13 12.2M5.4 10.6 13 3.8" />
+    </svg>
+  );
+}
+
+export function IconClipboardPaste({ size = 14, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d="M5.8 2.5h4.4a.8.8 0 0 1 .8.8v1H5v-1a.8.8 0 0 1 .8-.8Z" />
+      <path d="M5 3.5H3.8A1.2 1.2 0 0 0 2.6 4.7v8.1A1.2 1.2 0 0 0 3.8 14h8.4a1.2 1.2 0 0 0 1.2-1.2V4.7a1.2 1.2 0 0 0-1.2-1.2H11" />
+    </svg>
+  );
+}
+
 export function IconEye({ size = 13, className = '' }: IconProps) {
   return (
     <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">

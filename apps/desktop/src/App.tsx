@@ -65,6 +65,8 @@ import { collectViewCommands } from './utils/commandRegistry';
 import { confirmCloseViews, hasDirtyViews } from './utils/dirtyGuardRegistry';
 import { ShellSlotsProvider } from './components/ShellSlots';
 import { useExternalChangeMonitor } from './hooks/useExternalChangeMonitor';
+import { notifySourceChangedBlocked } from './services/externalChangeRegistry';
+import { publishFileOpProgress, publishResourceMutated } from './services/resourceMutationBus';
 import { applyLocaleToDocument, defaultManifest } from './i18n';
 import { shouldShowAdSlot } from './policy/adSlot';
 import { engineClient } from './services/engineClient';
@@ -637,8 +639,17 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
       await Promise.all([
         register(
           engineClient.onEngineEvent((evt) => {
-            if (!cancelled && evt.event === 'hash_computed') {
+            if (cancelled) return;
+            if (evt.event === 'hash_computed') {
               useAppStore.getState().confirmIdentity(evt);
+            } else if (evt.event === 'resource_mutated') {
+              const impact = useAppStore.getState().applyResourceMutation(evt);
+              for (const docId of impact.deletedDocIds) {
+                notifySourceChangedBlocked(docId, 'missing');
+              }
+              publishResourceMutated(evt);
+            } else if (evt.event === 'file_op_progress') {
+              publishFileOpProgress(evt);
             }
           }),
         ),

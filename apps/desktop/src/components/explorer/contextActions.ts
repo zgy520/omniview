@@ -10,6 +10,9 @@ export type ExplorerContextActionId =
   | 'open'
   | 'edit'
   | 'open_default'
+  | 'cut'
+  | 'copy'
+  | 'paste_into'
   | 'rename'
   | 'delete_trash'
   | 'delete_permanent'
@@ -19,10 +22,11 @@ export type ExplorerContextActionId =
   | 'properties'
   | 'collect';
 
-/** Actions of the folder itself, offered on the empty area of the list (EXP-36 / P2-02). */
+/** Actions of the folder itself, offered on the empty area of the list (EXP-36 / P2-02 / P2-03). */
 export type ExplorerFolderActionId =
   | 'new_folder'
   | 'new_file'
+  | 'paste'
   | 'refresh'
   | 'paste_path'
   | 'reveal'
@@ -31,6 +35,7 @@ export type ExplorerFolderActionId =
 export const EXPLORER_FOLDER_ACTIONS: { id: ExplorerFolderActionId; labelKey: string; writeOnly?: boolean }[] = [
   { id: 'new_folder', labelKey: 'explorer.new_folder', writeOnly: true },
   { id: 'new_file', labelKey: 'explorer.new_file', writeOnly: true },
+  { id: 'paste', labelKey: 'explorer.paste', writeOnly: true },
   { id: 'refresh', labelKey: 'explorer.refresh' },
   { id: 'paste_path', labelKey: 'explorer.paste_path' },
   { id: 'reveal', labelKey: 'explorer.reveal_in_system' },
@@ -46,9 +51,11 @@ export interface ExplorerContextAction {
 export function buildExplorerContextActions(input: {
   selectedCount: number;
   isFile?: boolean;
+  isDir?: boolean;
   name?: string;
   writable?: boolean;
   editEnabled?: boolean;
+  hasClipboard?: boolean;
 }): ExplorerContextAction[] {
   const single = input.selectedCount === 1;
   const any = input.selectedCount > 0;
@@ -69,6 +76,11 @@ export function buildExplorerContextActions(input: {
     { id: 'copy_path', labelKey: 'explorer.copy_system_path', enabled: single },
     ...(writable
       ? [
+          { id: 'cut' as const, labelKey: 'explorer.cut', enabled: any },
+          { id: 'copy' as const, labelKey: 'explorer.copy', enabled: any },
+          ...(input.isDir
+            ? [{ id: 'paste_into' as const, labelKey: 'explorer.paste_into', enabled: single && Boolean(input.hasClipboard) }]
+            : []),
           { id: 'rename' as const, labelKey: 'explorer.rename', enabled: single },
           { id: 'delete_trash' as const, labelKey: 'explorer.delete_trash', enabled: any },
           { id: 'delete_permanent' as const, labelKey: 'explorer.delete_permanent', enabled: any },

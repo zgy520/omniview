@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
+import type { FsTransferConflict } from '../../generated/core';
 import { trapModalFocusKeyDown } from '../../utils/focusTrap';
 import {
   didExtensionChange,
@@ -20,6 +21,13 @@ export type ExplorerFileOpDialogState =
       uris: string[];
       names: string[];
       hasLinks: boolean;
+    }
+  | {
+      kind: 'transfer_conflict';
+      mode: 'move' | 'copy';
+      destDirUri: string;
+      conflict: FsTransferConflict;
+      remainingCount: number;
     };
 
 export interface ExplorerFileOpDialogsProps {
@@ -32,6 +40,7 @@ export interface ExplorerFileOpDialogsProps {
   onSubmitCreateFile: (name: string, initialText: string) => void;
   onSubmitRename: (uri: string, newName: string) => void;
   onConfirmPermanentDelete: (uris: string[], names: string[]) => void;
+  onResolveTransferConflict?: (policy: 'skip' | 'auto_rename' | 'overwrite', applyToAll: boolean) => void;
 }
 
 export function ExplorerFileOpDialogs({
@@ -44,6 +53,7 @@ export function ExplorerFileOpDialogs({
   onSubmitCreateFile,
   onSubmitRename,
   onConfirmPermanentDelete,
+  onResolveTransferConflict,
 }: ExplorerFileOpDialogsProps) {
   const { t } = useTranslation('common');
   const panelRef = useRef<HTMLDivElement>(null);
@@ -53,6 +63,7 @@ export function ExplorerFileOpDialogs({
   const [value, setValue] = useState('');
   const [templateId, setTemplateId] = useState<FileTemplate['id']>('blank');
   const [localError, setLocalError] = useState<string | null>(null);
+  const [applyToAll, setApplyToAll] = useState(false);
 
   useEffect(() => {
     setLocalError(null);
@@ -80,7 +91,10 @@ export function ExplorerFileOpDialogs({
         const [start, end] = stemSelectionRange(dialog.name, dialog.isDir);
         inputRef.current?.setSelectionRange(start, end);
       });
-    } else if (dialog.kind === 'delete_confirm') {
+    } else if (dialog.kind === 'delete_confirm' || dialog.kind === 'transfer_conflict') {
+      if (dialog.kind === 'transfer_conflict' && dialog.remainingCount <= 1) {
+        setApplyToAll(false);
+      }
       requestAnimationFrame(() => {
         cancelBtnRef.current?.focus();
       });
@@ -105,7 +119,7 @@ export function ExplorerFileOpDialogs({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (busy || dialog.kind === 'delete_confirm') return;
+    if (busy || dialog.kind === 'delete_confirm' || dialog.kind === 'transfer_conflict') return;
     const trimmed = value;
     const validation = validateClientEntryName(trimmed);
     if (validation === 'empty') {
@@ -159,7 +173,76 @@ export function ExplorerFileOpDialogs({
         }}
         className="ov-popover flex w-full max-w-md min-w-0 flex-col gap-3 rounded-xl p-4 text-xs shadow-xl"
       >
-        {dialog.kind === 'delete_confirm' ? (
+        {dialog.kind === 'transfer_conflict' ? (
+          <>
+            <h2 className="text-sm font-semibold text-[var(--ov-fg)] wrap-anywhere">
+              {t('explorer.conflict_title')}
+            </h2>
+            <p className="text-[var(--ov-muted)] wrap-anywhere">
+              {dialog.remainingCount > 1
+                ? t('explorer.conflict_desc_multi', {
+                    name: dialog.conflict.name,
+                    count: dialog.remainingCount,
+                  })
+                : t('explorer.conflict_desc', { name: dialog.conflict.name })}
+            </p>
+            {dialog.remainingCount > 1 && (
+              <label className="flex cursor-pointer items-center gap-2 text-[11px] text-[var(--ov-fg)]">
+                <input
+                  type="checkbox"
+                  checked={applyToAll}
+                  data-testid="explorer-conflict-apply-all"
+                  onChange={(e) => setApplyToAll(e.target.checked)}
+                />
+                <span className="min-w-0 wrap-anywhere">{t('explorer.conflict_apply_all')}</span>
+              </label>
+            )}
+            {activeError && (
+              <p role="alert" className="text-[11px] text-[var(--ov-danger)] wrap-anywhere">
+                {activeError}
+              </p>
+            )}
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+              <button
+                ref={cancelBtnRef}
+                type="button"
+                disabled={busy}
+                data-testid="explorer-dialog-cancel"
+                onClick={onCancel}
+                className="ov-btn-ghost min-w-0 px-3 py-1.5"
+              >
+                {t('explorer.dialog_cancel')}
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                data-testid="explorer-conflict-skip"
+                onClick={() => onResolveTransferConflict?.('skip', applyToAll)}
+                className="ov-btn-ghost min-w-0 px-3 py-1.5"
+              >
+                {t('explorer.conflict_skip')}
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                data-testid="explorer-conflict-auto-rename"
+                onClick={() => onResolveTransferConflict?.('auto_rename', applyToAll)}
+                className="ov-btn-ghost min-w-0 px-3 py-1.5"
+              >
+                {t('explorer.conflict_auto_rename')}
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                data-testid="explorer-conflict-overwrite"
+                onClick={() => onResolveTransferConflict?.('overwrite', applyToAll)}
+                className="min-w-0 rounded-md bg-[var(--ov-danger)] px-3 py-1.5 font-medium text-white disabled:opacity-60"
+              >
+                {t('explorer.conflict_overwrite')}
+              </button>
+            </div>
+          </>
+        ) : dialog.kind === 'delete_confirm' ? (
           <>
             <h2 className="text-sm font-semibold text-[var(--ov-fg)] wrap-anywhere">
               {t(

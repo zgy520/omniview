@@ -377,6 +377,7 @@ pub fn run() {
             commands::explorer::fs_create_dir,
             commands::explorer::fs_rename,
             commands::explorer::fs_delete,
+            commands::explorer::fs_transfer,
             commands::text::text_save_excerpt_file,
             commands::pdf::pdf_save_attachment,
             commands::pdf::pdf_open_attachment,

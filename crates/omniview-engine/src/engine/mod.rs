@@ -29,7 +29,9 @@ pub use explorer::{
 };
 pub use fs_ops::{
     FsCreateDirArgs, FsCreateFileArgs, FsDeleteArgs, FsDeleteFailure, FsDeleteResult,
-    FsDeleteStatus, FsEntryResult, FsRenameArgs,
+    FsDeleteStatus, FsEntryResult, FsRenameArgs, FsTransferArgs, FsTransferConflict,
+    FsTransferConflictPolicy, FsTransferFailure, FsTransferItemResult, FsTransferMode,
+    FsTransferResult, FsTransferStatus,
 };
 pub use registry::ProviderRegistry;
 

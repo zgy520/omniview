@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next';
 import type { ExplorerItem } from '../../generated/core';
 import {
   FileTypeBadgeIcon,
+  IconClipboardPaste,
   IconClose,
   IconCollection,
   IconCopy,
@@ -18,6 +19,7 @@ import {
   IconInfo,
   IconPencil,
   IconRefresh,
+  IconScissors,
   IconTrash,
 } from '../Icons';
 import { clearCollection, removeFromCollection, type CollectionEntry } from './collection';
@@ -37,6 +39,12 @@ function contextActionIcon(id: ExplorerContextActionId): ReactNode {
     case 'edit':
     case 'rename':
       return <IconPencil size={13} className="shrink-0 text-[var(--ov-muted)]" />;
+    case 'cut':
+      return <IconScissors size={13} className="shrink-0 text-[var(--ov-muted)]" />;
+    case 'copy':
+      return <IconCopy size={13} className="shrink-0 text-[var(--ov-muted)]" />;
+    case 'paste_into':
+      return <IconClipboardPaste size={13} className="shrink-0 text-[var(--ov-muted)]" />;
     case 'delete_trash':
       return <IconTrash size={13} className="shrink-0 text-[var(--ov-muted)]" />;
     case 'delete_permanent':
@@ -59,6 +67,7 @@ function folderActionIcon(id: ExplorerFolderActionId): ReactNode {
   const className = 'shrink-0 text-[var(--ov-muted)]';
   if (id === 'new_folder') return <IconFolderPlus size={13} className={className} />;
   if (id === 'new_file') return <IconFilePlus size={13} className={className} />;
+  if (id === 'paste') return <IconClipboardPaste size={13} className={className} />;
   if (id === 'refresh') return <IconRefresh size={13} className={className} />;
   if (id === 'copy_path') return <IconCopy size={13} className={className} />;
   return <IconFolderOpen size={13} className={className} />;
@@ -81,6 +90,7 @@ export interface ExplorerOverlaysProps {
   propertiesItem: ExplorerItem | null;
   onCloseProperties: () => void;
   writable?: boolean;
+  hasClipboard?: boolean;
 }
 
 export function ExplorerOverlays({
@@ -100,6 +110,7 @@ export function ExplorerOverlays({
   propertiesItem,
   onCloseProperties,
   writable = false,
+  hasClipboard = false,
 }: ExplorerOverlaysProps) {
   const { t } = useTranslation('common');
   const menuRef = useRef<HTMLDivElement>(null);
@@ -258,6 +269,7 @@ export function ExplorerOverlays({
               type="button"
               role="menuitem"
               data-testid={`explorer-folder-${action.id}`}
+              disabled={action.id === 'paste' && !hasClipboard}
               onClick={() => onRunFolderAction(action.id)}
               className="ov-menu-item min-w-0"
             >
@@ -268,11 +280,13 @@ export function ExplorerOverlays({
           {contextItem && buildExplorerContextActions({
             selectedCount,
             isFile: contextItem.kind === 'file',
+            isDir: contextItem.kind === 'directory',
             name: contextItem.name,
             writable,
+            hasClipboard,
           }).map((action) => (
             <div key={action.id}>
-              {(action.id === 'properties' || action.id === 'rename') && <div className="ov-menu-separator" />}
+              {(action.id === 'properties' || action.id === 'cut') && <div className="ov-menu-separator" />}
               <button
                 type="button"
                 role="menuitem"

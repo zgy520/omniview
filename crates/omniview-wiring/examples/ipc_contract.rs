@@ -26,11 +26,12 @@ use omniview_engine::{
     ExplorerSnapshotRevalidateArgs, ExplorerSnapshotStatus, ExplorerSnapshotWindow,
     ExplorerSnapshotWindowArgs, ExplorerSortKey, ExplorerSortState, FsCreateDirArgs,
     FsCreateFileArgs, FsDeleteArgs, FsDeleteFailure, FsDeleteResult, FsDeleteStatus, FsEntryResult,
-    FsRenameArgs, HistoryApplyArgs, HistoryState, OmniViewEngine, OpenHistory, PluginInstallArgs,
-    PluginStatusArgs, PrefsGetArgs, PrefsSetArgs, ProviderInvokeArgs, RequestCancelArgs,
-    WorkspaceSaveArgs, AD_SLOT_CONFIG_COMMAND, DOC_BEGIN_READING_EPOCH_COMMAND,
-    DOC_CLEAR_RECENT_COMMAND, ENTITLEMENT_CLEAR_TOKEN_COMMAND, ENTITLEMENT_STATUS_COMMAND,
-    EXPLORER_LOCATIONS_COMMAND, HISTORY_GET_COMMAND, PDFIUM_PLUGIN_ID,
+    FsRenameArgs, FsTransferArgs, FsTransferConflict, FsTransferConflictPolicy, FsTransferFailure,
+    FsTransferItemResult, FsTransferMode, FsTransferResult, FsTransferStatus, HistoryApplyArgs,
+    HistoryState, OmniViewEngine, OpenHistory, PluginInstallArgs, PluginStatusArgs, PrefsGetArgs,
+    PrefsSetArgs, ProviderInvokeArgs, RequestCancelArgs, WorkspaceSaveArgs, AD_SLOT_CONFIG_COMMAND,
+    DOC_BEGIN_READING_EPOCH_COMMAND, DOC_CLEAR_RECENT_COMMAND, ENTITLEMENT_CLEAR_TOKEN_COMMAND,
+    ENTITLEMENT_STATUS_COMMAND, EXPLORER_LOCATIONS_COMMAND, HISTORY_GET_COMMAND, PDFIUM_PLUGIN_ID,
 };
 use omniview_ext_text_insights as insights;
 use omniview_viewer_epub::{
@@ -983,6 +984,14 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<FsDeleteFailure>(&cfg),
         declaration::<FsDeleteStatus>(&cfg),
         declaration::<FsDeleteResult>(&cfg),
+        declaration::<FsTransferMode>(&cfg),
+        declaration::<FsTransferConflictPolicy>(&cfg),
+        declaration::<FsTransferArgs>(&cfg),
+        declaration::<FsTransferItemResult>(&cfg),
+        declaration::<FsTransferConflict>(&cfg),
+        declaration::<FsTransferFailure>(&cfg),
+        declaration::<FsTransferStatus>(&cfg),
+        declaration::<FsTransferResult>(&cfg),
     ]
     .concat();
     let core_commands = [
@@ -1169,6 +1178,11 @@ fn outputs() -> BTreeMap<&'static str, String> {
         ),
         core_command(&cfg, FsRenameArgs::COMMAND, OmniViewEngine::fs_rename_args),
         core_command(&cfg, FsDeleteArgs::COMMAND, OmniViewEngine::fs_delete_args),
+        core_command(
+            &cfg,
+            FsTransferArgs::COMMAND,
+            OmniViewEngine::fs_transfer_args,
+        ),
     ]
     .concat();
     let command_names = [
@@ -1235,6 +1249,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
         ("fsCreateDir", FsCreateDirArgs::COMMAND),
         ("fsRename", FsRenameArgs::COMMAND),
         ("fsDelete", FsDeleteArgs::COMMAND),
+        ("fsTransfer", FsTransferArgs::COMMAND),
     ]
     .map(|(key, command)| format!("  {key}: {command:?},\n"))
     .concat();
@@ -2136,6 +2151,10 @@ fn dispatch(
         .map_err(invalid),
         FsDeleteArgs::COMMAND => serde_json::to_value(
             engine.fs_delete_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        FsTransferArgs::COMMAND => serde_json::to_value(
+            engine.fs_transfer_args(serde_json::from_value(args).map_err(invalid)?)?,
         )
         .map_err(invalid),
         _ => Err(AppError::unsupported_action("contract", "unknown-command")),
