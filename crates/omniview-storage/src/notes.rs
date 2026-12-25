@@ -1246,4 +1246,77 @@ mod tests {
 
         let _ = std::fs::remove_file(&db_path);
     }
+
+    #[test]
+    fn clearing_history_does_not_delete_notes_or_attachments() {
+        let dir = std::env::temp_dir();
+        let db_path = dir.join(format!("omniview_notes_iso_{}.db", uuid::Uuid::new_v4()));
+        let repo = StorageRepo::open(&db_path).expect("open temp db");
+        let nb = repo
+            .create_notebook("nb-iso", "My Notes", "dev-1", "0001:0:dev-1", 10)
+            .unwrap();
+        let sec = repo
+            .create_section("sec-iso", &nb.id, "Ideas", "dev-1", "0002:0:dev-1", 20)
+            .unwrap();
+        let page = repo
+            .create_page("pg-iso", &sec.id, "Canvas", "dev-1", "0003:0:dev-1", 30)
+            .unwrap();
+        repo.insert_attachment(
+            &CanvasAttachmentDto {
+                id: "att-iso".into(),
+                blake3_hash: "deadbeefdeadbeef".into(),
+                mime: "image/png".into(),
+                size_bytes: 128,
+                storage_mode: NotesAttachmentMode::Managed,
+                local_uri: None,
+                ref_count: 1,
+            },
+            "dev-1",
+            "0004:0:dev-1",
+            40,
+        )
+        .unwrap();
+        repo.apply_page_patch(
+            &NotesSavePagePatchArgs {
+                page_id: page.id.clone(),
+                viewport: None,
+                upsert_blocks: vec![CanvasBlockDto {
+                    id: "blk-iso".into(),
+                    page_id: page.id.clone(),
+                    block_type: "text".into(),
+                    x: 0.0,
+                    y: 0.0,
+                    w: 200.0,
+                    h: 100.0,
+                    z_index: 1,
+                    payload_json: r#"{"text":"Keep me forever"}"#.into(),
+                    source_uri: None,
+                    anchor_json: None,
+                    fallback_text: None,
+                    schema_version: 1,
+                    updated_at: 45,
+                }],
+                delete_block_ids: vec![],
+                upsert_edges: vec![],
+                delete_edge_ids: vec![],
+            },
+            "dev-1",
+            "0005:0:dev-1",
+            45,
+        )
+        .unwrap();
+
+        // Clear device recent history (ADR-010 #11: cache/history purge MUST NOT touch user notes).
+        repo.clear_recent_files("dev-1").unwrap();
+
+        let tree = repo.list_tree().unwrap();
+        assert_eq!(tree.notebooks.len(), 1);
+        assert_eq!(tree.sections.len(), 1);
+        assert_eq!(tree.pages.len(), 1);
+        let loaded = repo.load_page(&page.id).unwrap();
+        assert_eq!(loaded.blocks.len(), 1);
+        assert!(repo.get_attachment("att-iso").unwrap().is_some());
+
+        let _ = std::fs::remove_file(&db_path);
+    }
 }

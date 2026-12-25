@@ -1958,6 +1958,10 @@
     "docref_missing": "來源檔案已移動或刪除，已保留摘錄快照",
     "export_to_file": "轉存檔案",
     "snapshot_send_to_canvas": "傳送到畫布",
-    "palette_group": "自由畫布"
+    "palette_group": "自由畫布",
+    "export_ovnote": "匯出 .ovnote",
+    "export_markdown": "匯出 Markdown",
+    "export_success": "已匯出 {pages, number} 頁、{assets, number} 個受管附件、{linked, number} 個外部引用。",
+    "export_failed": "匯出失敗，請檢查目標路徑後重試。"
   }
 }

@@ -1958,6 +1958,10 @@
     "docref_missing": "Fichier source introuvable ; extrait conservé",
     "export_to_file": "Enregistrer en fichier",
     "snapshot_send_to_canvas": "Envoyer au canevas",
-    "palette_group": "Canevas de notes"
+    "palette_group": "Canevas de notes",
+    "export_ovnote": "Exporter .ovnote",
+    "export_markdown": "Exporter Markdown",
+    "export_success": "{pages, number} page(s), {assets, number} pièce(s) jointe(s) gérée(s) et {linked, number} lien(s) externe(s) exporté(s).",
+    "export_failed": "Échec de l’exportation. Vérifiez le chemin de destination et réessayez."
   }
 }

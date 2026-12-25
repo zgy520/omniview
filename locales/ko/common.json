@@ -1958,6 +1958,10 @@
     "docref_missing": "원본 파일이 없거나 이동됨(발췌 보존)",
     "export_to_file": "파일로 저장",
     "snapshot_send_to_canvas": "캔버스로 보내기",
-    "palette_group": "자유 캔버스"
+    "palette_group": "자유 캔버스",
+    "export_ovnote": ".ovnote 내보내기",
+    "export_markdown": "Markdown 내보내기",
+    "export_success": "페이지 {pages, number}개, 관리 첨부 {assets, number}개, 연결 참조 {linked, number}개를 내보냈습니다.",
+    "export_failed": "내보내기에 실패했습니다. 대상 경로를 확인하고 다시 시도하세요."
   }
 }

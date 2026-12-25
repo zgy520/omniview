@@ -1958,6 +1958,10 @@
     "docref_missing": "Source file missing; excerpt preserved",
     "export_to_file": "Save to File",
     "snapshot_send_to_canvas": "Send to Canvas",
-    "palette_group": "Notes Canvas"
+    "palette_group": "Notes Canvas",
+    "export_ovnote": "Export .ovnote",
+    "export_markdown": "Export Markdown",
+    "export_success": "Exported {pages, number} page(s), {assets, number} managed asset(s), {linked, number} linked ref(s).",
+    "export_failed": "Export failed. Check the destination path and retry."
   }
 }

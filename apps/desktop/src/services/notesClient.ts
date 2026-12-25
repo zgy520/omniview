@@ -9,11 +9,16 @@ import {
   type NoteSectionSummary,
   type NotebookSummary,
   type NotesAttachmentMode,
+  type NotesExportResult,
+  type NotesExportScope,
   type NotesIngestAttachmentResult,
   type NotesProbeFileResult,
   type NotesTreeSnapshot,
 } from '../generated/core';
+import { DESKTOP_SYSTEM_COMMANDS } from '../generated/desktop/system';
+import { invokeDesktopCommand } from './contractClient';
 import { invokeCoreCommand } from './coreContractClient';
+import { isTauriRuntime } from './transport';
 
 export const notesClient = {
   async listTree(): Promise<NotesTreeSnapshot> {
@@ -127,5 +132,28 @@ export const notesClient = {
         'x-omniview-mime': encodeURIComponent(mime),
       },
     });
+  },
+
+  async pickExportOvnoteUri(defaultName: string): Promise<string | null> {
+    if (!isTauriRuntime()) return null;
+    return invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.notesPickExportOvnoteUri, {
+      defaultName,
+    });
+  },
+
+  async exportOvnote(args: {
+    scope: NotesExportScope;
+    targetId: string;
+    outputUri: string;
+  }): Promise<NotesExportResult> {
+    return invokeCoreCommand(CORE_COMMANDS.notesExportOvnote, args);
+  },
+
+  async exportMarkdownDir(args: {
+    scope: NotesExportScope;
+    targetId: string;
+    outputDirUri: string;
+  }): Promise<NotesExportResult> {
+    return invokeCoreCommand(CORE_COMMANDS.notesExportMarkdownDir, args);
   },
 };

@@ -1958,6 +1958,10 @@
     "docref_missing": "元ファイルが削除または移動されました（抜粋を保持）",
     "export_to_file": "ファイルへ保存",
     "snapshot_send_to_canvas": "キャンバスへ送る",
-    "palette_group": "フリーキャンバス"
+    "palette_group": "フリーキャンバス",
+    "export_ovnote": ".ovnote を書き出し",
+    "export_markdown": "Markdown を書き出し",
+    "export_success": "{pages, number} ページ、管理添付 {assets, number} 件、リンク参照 {linked, number} 件を書き出しました。",
+    "export_failed": "書き出しに失敗しました。保存先を確認して再試行してください。"
   }
 }

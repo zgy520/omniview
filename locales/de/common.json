@@ -1958,6 +1958,10 @@
     "docref_missing": "Quelldatei fehlt; Auszug erhalten",
     "export_to_file": "Als Datei speichern",
     "snapshot_send_to_canvas": "An Canvas senden",
-    "palette_group": "Notiz-Canvas"
+    "palette_group": "Notiz-Canvas",
+    "export_ovnote": ".ovnote exportieren",
+    "export_markdown": "Markdown exportieren",
+    "export_success": "{pages, number} Seite(n), {assets, number} verwaltete Datei(en) und {linked, number} Verknüpfung(en) exportiert.",
+    "export_failed": "Export fehlgeschlagen. Zielpfad prüfen und erneut versuchen."
   }
 }

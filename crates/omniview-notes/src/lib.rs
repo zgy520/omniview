@@ -1,15 +1,17 @@
 pub mod cas;
+pub mod export;
 
 use omniview_core::{
     AppError, AssetPayload, AssetRangeOutcome, ByteRangeSpec, CanvasBlockDto, CanvasEdgeDto,
     CanvasViewport, HlcClock, NotePageSnapshot, NotePageSummary, NoteSectionSummary,
     NotebookSummary, NotesAttachmentMode, NotesCasPort, NotesCreateNotebookArgs,
     NotesCreatePageArgs, NotesCreateSectionArgs, NotesDeleteNotebookArgs, NotesDeletePageArgs,
-    NotesDeleteSectionArgs, NotesEnsureDefaultPageArgs, NotesIngestAttachmentResult,
-    NotesIngestFileUriArgs, NotesLoadPageArgs, NotesPort, NotesProbeFileResult,
-    NotesProbeFileUriArgs, NotesRegisterLinkedAttachmentArgs, NotesRenameNotebookArgs,
-    NotesRenamePageArgs, NotesRenameSectionArgs, NotesSavePagePatchArgs, NotesStoragePort,
-    NotesTreeSnapshot, ResourceUri, MAX_CANVAS_MANAGED_ATTACHMENT_BYTES, MAX_CANVAS_PAYLOAD_BYTES,
+    NotesDeleteSectionArgs, NotesEnsureDefaultPageArgs, NotesExportMarkdownArgs,
+    NotesExportOvnoteArgs, NotesExportResult, NotesIngestAttachmentResult, NotesIngestFileUriArgs,
+    NotesLoadPageArgs, NotesPort, NotesProbeFileResult, NotesProbeFileUriArgs,
+    NotesRegisterLinkedAttachmentArgs, NotesRenameNotebookArgs, NotesRenamePageArgs,
+    NotesRenameSectionArgs, NotesSavePagePatchArgs, NotesStoragePort, NotesTreeSnapshot,
+    ResourceUri, MAX_CANVAS_MANAGED_ATTACHMENT_BYTES, MAX_CANVAS_PAYLOAD_BYTES,
     MAX_NOTE_TITLE_CHARS,
 };
 use std::sync::Arc;
@@ -410,6 +412,27 @@ impl NotesPort for NotesService {
             }
         }
     }
+
+    fn export_ovnote(&self, args: NotesExportOvnoteArgs) -> Result<NotesExportResult, AppError> {
+        let ctx = export::ExportContext {
+            storage: self.storage.as_ref(),
+            cas: self.cas.as_ref(),
+            app_data_uri: &self.app_data_uri,
+        };
+        export::export_ovnote(&ctx, &args)
+    }
+
+    fn export_markdown_dir(
+        &self,
+        args: NotesExportMarkdownArgs,
+    ) -> Result<NotesExportResult, AppError> {
+        let ctx = export::ExportContext {
+            storage: self.storage.as_ref(),
+            cas: self.cas.as_ref(),
+            app_data_uri: &self.app_data_uri,
+        };
+        export::export_markdown_dir(&ctx, &args)
+    }
 }
 
 #[cfg(test)]
@@ -428,6 +451,7 @@ mod tests {
         edges: HashMap<String, (CanvasEdgeDto, Option<String>)>,
         attachments: HashMap<String, CanvasAttachmentDto>,
         cas_files: HashMap<String, Vec<u8>>,
+        cas_dirs: std::collections::HashSet<String>,
         cas_writes: usize,
     }
 
@@ -767,6 +791,15 @@ mod tests {
             st.cas_writes += 1;
             st.cas_files
                 .insert(uri.as_str().to_string(), bytes.to_vec());
+            Ok(())
+        }
+
+        fn ensure_dir(&self, uri: &ResourceUri) -> Result<(), AppError> {
+            self.0
+                .lock()
+                .unwrap()
+                .cas_dirs
+                .insert(uri.as_str().to_string());
             Ok(())
         }
 
@@ -1155,5 +1188,369 @@ mod tests {
                 mime: None,
             })
             .is_err());
+    }
+
+    #[test]
+    fn export_ovnote_preserves_unknown_blocks_managed_assets_and_linked_refs() {
+        use std::io::Read;
+        let (svc, backend) = make_service();
+        let page = svc
+            .ensure_default_page(NotesEnsureDefaultPageArgs {
+                default_notebook_title: "NB".into(),
+                default_section_title: "SEC".into(),
+                default_page_title: "Research".into(),
+            })
+            .unwrap();
+        let img_bytes = b"\x89PNG\r\n\x1a\nfake-png-body";
+        let managed = svc
+            .ingest_managed_attachment(&page.page.id, "image/png", img_bytes)
+            .unwrap();
+        let linked = svc
+            .register_linked_attachment(NotesRegisterLinkedAttachmentArgs {
+                page_id: page.page.id.clone(),
+                uri: "file:///D:/videos/big.mp4".into(),
+                mime: "video/mp4".into(),
+                size_bytes: 200 * 1024 * 1024,
+            })
+            .unwrap();
+        let unknown_payload = r#"{"nodes":[{"id":"n1","label":"root"}],"extra":42}"#;
+        svc.save_page_patch(NotesSavePagePatchArgs {
+            page_id: page.page.id.clone(),
+            viewport: Some(CanvasViewport {
+                x: 10.0,
+                y: 20.0,
+                zoom: 1.25,
+            }),
+            upsert_blocks: vec![
+                CanvasBlockDto {
+                    id: "blk-img".into(),
+                    page_id: page.page.id.clone(),
+                    block_type: "image".into(),
+                    x: 0.0,
+                    y: 0.0,
+                    w: 320.0,
+                    h: 240.0,
+                    z_index: 1,
+                    payload_json: serde_json::json!({
+                        "attachmentId": managed.attachment.id,
+                        "caption": "Diagram"
+                    })
+                    .to_string(),
+                    source_uri: None,
+                    anchor_json: None,
+                    fallback_text: None,
+                    schema_version: 1,
+                    updated_at: 1,
+                },
+                CanvasBlockDto {
+                    id: "blk-vid".into(),
+                    page_id: page.page.id.clone(),
+                    block_type: "video".into(),
+                    x: 0.0,
+                    y: 300.0,
+                    w: 400.0,
+                    h: 240.0,
+                    z_index: 2,
+                    payload_json: serde_json::json!({
+                        "attachmentId": linked.attachment.id,
+                        "title": "Big Demo"
+                    })
+                    .to_string(),
+                    source_uri: Some("file:///D:/videos/big.mp4".into()),
+                    anchor_json: None,
+                    fallback_text: None,
+                    schema_version: 1,
+                    updated_at: 2,
+                },
+                CanvasBlockDto {
+                    id: "blk-unk".into(),
+                    page_id: page.page.id.clone(),
+                    block_type: "future.mindmap".into(),
+                    x: 400.0,
+                    y: 0.0,
+                    w: 240.0,
+                    h: 160.0,
+                    z_index: 3,
+                    payload_json: unknown_payload.to_string(),
+                    source_uri: None,
+                    anchor_json: None,
+                    fallback_text: Some("Mindmap fallback".into()),
+                    schema_version: 7,
+                    updated_at: 3,
+                },
+            ],
+            delete_block_ids: vec![],
+            upsert_edges: vec![],
+            delete_edge_ids: vec![],
+        })
+        .unwrap();
+
+        let out_uri = "file:///D:/exports/research.ovnote";
+        let res = svc
+            .export_ovnote(NotesExportOvnoteArgs {
+                scope: omniview_core::NotesExportScope::Page,
+                target_id: page.page.id.clone(),
+                output_uri: out_uri.into(),
+            })
+            .unwrap();
+        assert_eq!(res.pages_exported, 1);
+        assert_eq!(res.blocks_exported, 3);
+        assert_eq!(res.managed_assets_exported, 1);
+        assert_eq!(res.linked_assets_referenced, 1);
+
+        let zip_bytes = backend
+            .0
+            .lock()
+            .unwrap()
+            .cas_files
+            .get(out_uri)
+            .unwrap()
+            .clone();
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(zip_bytes)).unwrap();
+        let mut manifest_str = String::new();
+        archive
+            .by_name("manifest.json")
+            .unwrap()
+            .read_to_string(&mut manifest_str)
+            .unwrap();
+        let manifest: export::OvnoteManifest = serde_json::from_str(&manifest_str).unwrap();
+        assert_eq!(manifest.format, export::OVNOTE_FORMAT);
+        assert_eq!(manifest.attachments.len(), 2);
+
+        let managed_entry = manifest
+            .attachments
+            .iter()
+            .find(|a| a.id == managed.attachment.id)
+            .unwrap();
+        let mut asset_bytes = Vec::new();
+        archive
+            .by_name(managed_entry.archive_path.as_deref().unwrap())
+            .unwrap()
+            .read_to_end(&mut asset_bytes)
+            .unwrap();
+        assert_eq!(
+            blake3::hash(&asset_bytes).to_hex().as_str(),
+            managed.attachment.blake3_hash
+        );
+
+        let linked_entry = manifest
+            .attachments
+            .iter()
+            .find(|a| a.id == linked.attachment.id)
+            .unwrap();
+        assert!(linked_entry.archive_path.is_none());
+        assert_eq!(
+            linked_entry.local_uri.as_deref(),
+            Some("file:///D:/videos/big.mp4")
+        );
+
+        let mut page_json = String::new();
+        archive
+            .by_name(&manifest.pages[0].path)
+            .unwrap()
+            .read_to_string(&mut page_json)
+            .unwrap();
+        let loaded: NotePageSnapshot = serde_json::from_str(&page_json).unwrap();
+        let unk = loaded.blocks.iter().find(|b| b.id == "blk-unk").unwrap();
+        assert_eq!(unk.block_type, "future.mindmap");
+        assert_eq!(unk.schema_version, 7);
+        assert_eq!(unk.payload_json, unknown_payload);
+        assert_eq!(unk.fallback_text.as_deref(), Some("Mindmap fallback"));
+    }
+
+    #[test]
+    fn export_markdown_dir_renders_all_blocks_timestamps_edges_and_sanitizes_titles() {
+        assert_eq!(export::sanitize_export_name("CON"), "CON_");
+        assert_eq!(export::sanitize_export_name("a/b:c*?"), "a_b_c_");
+        assert_eq!(export::sanitize_export_name("..."), "note");
+
+        let (svc, backend) = make_service();
+        let page = svc
+            .ensure_default_page(NotesEnsureDefaultPageArgs {
+                default_notebook_title: "NB".into(),
+                default_section_title: "SEC".into(),
+                default_page_title: "a/b:c*?".into(),
+            })
+            .unwrap();
+        let audio = svc
+            .ingest_managed_attachment(&page.page.id, "audio/mpeg", b"ID3fake-mp3")
+            .unwrap();
+
+        svc.save_page_patch(NotesSavePagePatchArgs {
+            page_id: page.page.id.clone(),
+            viewport: None,
+            upsert_blocks: vec![
+                CanvasBlockDto {
+                    id: "b1".into(),
+                    page_id: page.page.id.clone(),
+                    block_type: "text".into(),
+                    x: 0.0,
+                    y: 0.0,
+                    w: 200.0,
+                    h: 100.0,
+                    z_index: 1,
+                    payload_json: serde_json::json!({ "text": "Hello **World**" }).to_string(),
+                    source_uri: None,
+                    anchor_json: None,
+                    fallback_text: None,
+                    schema_version: 1,
+                    updated_at: 1,
+                },
+                CanvasBlockDto {
+                    id: "b2".into(),
+                    page_id: page.page.id.clone(),
+                    block_type: "audio".into(),
+                    x: 0.0,
+                    y: 120.0,
+                    w: 280.0,
+                    h: 120.0,
+                    z_index: 2,
+                    payload_json: serde_json::json!({
+                        "attachmentId": audio.attachment.id,
+                        "title": "Interview",
+                        "timestamps": [{ "timeSec": 125.0, "label": "Key point" }]
+                    })
+                    .to_string(),
+                    source_uri: None,
+                    anchor_json: None,
+                    fallback_text: None,
+                    schema_version: 1,
+                    updated_at: 2,
+                },
+                CanvasBlockDto {
+                    id: "b3".into(),
+                    page_id: page.page.id.clone(),
+                    block_type: "future.flow".into(),
+                    x: 0.0,
+                    y: 260.0,
+                    w: 240.0,
+                    h: 120.0,
+                    z_index: 3,
+                    payload_json: r#"{"steps":[1,2]}"#.to_string(),
+                    source_uri: None,
+                    anchor_json: None,
+                    fallback_text: Some("Flow fallback".into()),
+                    schema_version: 3,
+                    updated_at: 3,
+                },
+            ],
+            delete_block_ids: vec![],
+            upsert_edges: vec![CanvasEdgeDto {
+                id: "e1".into(),
+                page_id: page.page.id.clone(),
+                from_block_id: "b1".into(),
+                to_block_id: "b2".into(),
+                from_port: "right".into(),
+                to_port: "left".into(),
+                style_json: "{}".into(),
+                label: Some("mentions".into()),
+                updated_at: 1,
+            }],
+            delete_edge_ids: vec![],
+        })
+        .unwrap();
+
+        let res = svc
+            .export_markdown_dir(NotesExportMarkdownArgs {
+                scope: omniview_core::NotesExportScope::Page,
+                target_id: page.page.id.clone(),
+                output_dir_uri: "file:///D:/exports/".into(),
+            })
+            .unwrap();
+        assert_eq!(res.output_uri, "file:///D:/exports/a_b_c_/");
+        assert_eq!(res.managed_assets_exported, 1);
+
+        let st = backend.0.lock().unwrap();
+        let md_bytes = st
+            .cas_files
+            .get("file:///D:/exports/a_b_c_/a_b_c_.md")
+            .unwrap();
+        let md = std::str::from_utf8(md_bytes).unwrap();
+        assert!(md.contains("Hello **World**"));
+        assert!(md.contains("[02:05] Key point"));
+        assert!(md.contains("Flow fallback"));
+        assert!(md.contains("future.flow"));
+        assert!(md.contains("## Connections"));
+        assert!(md.contains("mentions"));
+        let asset_key = format!(
+            "file:///D:/exports/a_b_c_/assets/{}.mp3",
+            audio.attachment.id
+        );
+        assert!(st.cas_files.contains_key(&asset_key));
+    }
+
+    #[test]
+    fn export_1000_blocks_stress_roundtrip() {
+        let (svc, backend) = make_service();
+        let page = svc
+            .ensure_default_page(NotesEnsureDefaultPageArgs {
+                default_notebook_title: "StressNB".into(),
+                default_section_title: "StressSec".into(),
+                default_page_title: "StressPage".into(),
+            })
+            .unwrap();
+        let blocks: Vec<CanvasBlockDto> = (0..1000)
+            .map(|i| CanvasBlockDto {
+                id: format!("blk-{i:04}"),
+                page_id: page.page.id.clone(),
+                block_type: if i % 10 == 0 { "future.custom" } else { "text" }.into(),
+                x: ((i % 25) * 320) as f64,
+                y: ((i / 25) * 200) as f64,
+                w: 280.0,
+                h: 160.0,
+                z_index: i as i64,
+                payload_json: serde_json::json!({ "text": format!("Block {i}") }).to_string(),
+                source_uri: None,
+                anchor_json: None,
+                fallback_text: (i % 10 == 0).then(|| format!("Custom {i}")),
+                schema_version: 1,
+                updated_at: i as i64,
+            })
+            .collect();
+        let edges: Vec<CanvasEdgeDto> = (0..200)
+            .map(|i| CanvasEdgeDto {
+                id: format!("edg-{i:03}"),
+                page_id: page.page.id.clone(),
+                from_block_id: format!("blk-{i:04}"),
+                to_block_id: format!("blk-{:04}", i + 1),
+                from_port: "right".into(),
+                to_port: "left".into(),
+                style_json: "{}".into(),
+                label: None,
+                updated_at: i as i64,
+            })
+            .collect();
+        svc.save_page_patch(NotesSavePagePatchArgs {
+            page_id: page.page.id.clone(),
+            viewport: None,
+            upsert_blocks: blocks,
+            delete_block_ids: vec![],
+            upsert_edges: edges,
+            delete_edge_ids: vec![],
+        })
+        .unwrap();
+
+        let ov = svc
+            .export_ovnote(NotesExportOvnoteArgs {
+                scope: omniview_core::NotesExportScope::Page,
+                target_id: page.page.id.clone(),
+                output_uri: "file:///D:/exports/stress.ovnote".into(),
+            })
+            .unwrap();
+        assert_eq!(ov.blocks_exported, 1000);
+        let md = svc
+            .export_markdown_dir(NotesExportMarkdownArgs {
+                scope: omniview_core::NotesExportScope::Page,
+                target_id: page.page.id,
+                output_dir_uri: "file:///D:/exports/".into(),
+            })
+            .unwrap();
+        assert_eq!(md.blocks_exported, 1000);
+        assert!(backend
+            .0
+            .lock()
+            .unwrap()
+            .cas_files
+            .contains_key("file:///D:/exports/StressPage/StressPage.md"));
     }
 }

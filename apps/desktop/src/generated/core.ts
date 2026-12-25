@@ -425,6 +425,14 @@ export type NotesProbeFileResult = { uri: string, title: string, mime: string, s
 
 export type NotesIngestFileUriArgs = { pageId: string, uri: string, mode: NotesAttachmentMode, mime: string | null, };
 
+export type NotesExportScope = "page" | "notebook";
+
+export type NotesExportOvnoteArgs = { scope: NotesExportScope, targetId: string, outputUri: string, };
+
+export type NotesExportMarkdownArgs = { scope: NotesExportScope, targetId: string, outputDirUri: string, };
+
+export type NotesExportResult = { output_uri: string, pages_exported: number, blocks_exported: number, managed_assets_exported: number, linked_assets_referenced: number, bytes_written: number, };
+
 export type CoreCommandMap = {
   "history_get": { request: undefined; response: HistoryState };
   "history_apply": { request: HistoryApplyArgs; response: HistoryState };
@@ -497,6 +505,8 @@ export type CoreCommandMap = {
   "notes_register_linked_attachment": { request: NotesRegisterLinkedAttachmentArgs; response: NotesIngestAttachmentResult };
   "notes_probe_file_uri": { request: NotesProbeFileUriArgs; response: NotesProbeFileResult };
   "notes_ingest_file_uri": { request: NotesIngestFileUriArgs; response: NotesIngestAttachmentResult };
+  "notes_export_ovnote": { request: NotesExportOvnoteArgs; response: NotesExportResult };
+  "notes_export_markdown_dir": { request: NotesExportMarkdownArgs; response: NotesExportResult };
 };
 export const CORE_COMMANDS = {
   historyGet: "history_get",
@@ -572,4 +582,6 @@ export const CORE_COMMANDS = {
   notesRegisterLinkedAttachment: "notes_register_linked_attachment",
   notesProbeFileUri: "notes_probe_file_uri",
   notesIngestFileUri: "notes_ingest_file_uri",
+  notesExportOvnote: "notes_export_ovnote",
+  notesExportMarkdownDir: "notes_export_markdown_dir",
 } as const;

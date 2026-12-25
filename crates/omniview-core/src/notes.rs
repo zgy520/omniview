@@ -20,6 +20,45 @@ pub const NOTES_SAVE_PAGE_PATCH_COMMAND: &str = "notes_save_page_patch";
 pub const NOTES_REGISTER_LINKED_ATTACHMENT_COMMAND: &str = "notes_register_linked_attachment";
 pub const NOTES_PROBE_FILE_URI_COMMAND: &str = "notes_probe_file_uri";
 pub const NOTES_INGEST_FILE_URI_COMMAND: &str = "notes_ingest_file_uri";
+pub const NOTES_EXPORT_OVNOTE_COMMAND: &str = "notes_export_ovnote";
+pub const NOTES_EXPORT_MARKDOWN_DIR_COMMAND: &str = "notes_export_markdown_dir";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum NotesExportScope {
+    Page,
+    Notebook,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct NotesExportOvnoteArgs {
+    pub scope: NotesExportScope,
+    pub target_id: String,
+    pub output_uri: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct NotesExportMarkdownArgs {
+    pub scope: NotesExportScope,
+    pub target_id: String,
+    pub output_dir_uri: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct NotesExportResult {
+    pub output_uri: String,
+    pub pages_exported: u32,
+    pub blocks_exported: u32,
+    pub managed_assets_exported: u32,
+    pub linked_assets_referenced: u32,
+    pub bytes_written: u64,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
@@ -396,6 +435,7 @@ pub trait NotesStoragePort: Send + Sync {
 /// External Content-Addressed Storage (CAS) & local media streaming port injected from the kernel.
 pub trait NotesCasPort: Send + Sync {
     fn write_atomic(&self, uri: &ResourceUri, bytes: &[u8]) -> Result<(), AppError>;
+    fn ensure_dir(&self, uri: &ResourceUri) -> Result<(), AppError>;
     fn exists(&self, uri: &ResourceUri) -> Result<bool, AppError>;
     fn stat_size(&self, uri: &ResourceUri) -> Result<u64, AppError>;
     fn read_full(&self, uri: &ResourceUri, max_bytes: usize) -> Result<Vec<u8>, AppError>;
@@ -454,4 +494,9 @@ pub trait NotesPort: Send + Sync {
         target_uri: Option<&ResourceUri>,
         is_dir: bool,
     );
+    fn export_ovnote(&self, args: NotesExportOvnoteArgs) -> Result<NotesExportResult, AppError>;
+    fn export_markdown_dir(
+        &self,
+        args: NotesExportMarkdownArgs,
+    ) -> Result<NotesExportResult, AppError>;
 }

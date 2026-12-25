@@ -50,6 +50,7 @@ pub use notes::{
     NotePageSummary, NoteSectionSummary, NotebookSummary, NotesAttachmentMode, NotesCasPort,
     NotesCreateNotebookArgs, NotesCreatePageArgs, NotesCreateSectionArgs, NotesDeleteNotebookArgs,
     NotesDeletePageArgs, NotesDeleteSectionArgs, NotesEnsureDefaultPageArgs,
+    NotesExportMarkdownArgs, NotesExportOvnoteArgs, NotesExportResult, NotesExportScope,
     NotesIngestAttachmentResult, NotesIngestFileUriArgs, NotesLoadPageArgs, NotesPort,
     NotesProbeFileResult, NotesProbeFileUriArgs, NotesRegisterLinkedAttachmentArgs,
     NotesRenameNotebookArgs, NotesRenamePageArgs, NotesRenameSectionArgs, NotesSavePagePatchArgs,
@@ -57,10 +58,10 @@ pub use notes::{
     MAX_CANVAS_PAYLOAD_BYTES, MAX_NOTE_TITLE_CHARS, NOTES_CREATE_NOTEBOOK_COMMAND,
     NOTES_CREATE_PAGE_COMMAND, NOTES_CREATE_SECTION_COMMAND, NOTES_DELETE_NOTEBOOK_COMMAND,
     NOTES_DELETE_PAGE_COMMAND, NOTES_DELETE_SECTION_COMMAND, NOTES_ENSURE_DEFAULT_PAGE_COMMAND,
-    NOTES_INGEST_FILE_URI_COMMAND, NOTES_LIST_TREE_COMMAND, NOTES_LOAD_PAGE_COMMAND,
-    NOTES_PROBE_FILE_URI_COMMAND, NOTES_REGISTER_LINKED_ATTACHMENT_COMMAND,
-    NOTES_RENAME_NOTEBOOK_COMMAND, NOTES_RENAME_PAGE_COMMAND, NOTES_RENAME_SECTION_COMMAND,
-    NOTES_SAVE_PAGE_PATCH_COMMAND,
+    NOTES_EXPORT_MARKDOWN_DIR_COMMAND, NOTES_EXPORT_OVNOTE_COMMAND, NOTES_INGEST_FILE_URI_COMMAND,
+    NOTES_LIST_TREE_COMMAND, NOTES_LOAD_PAGE_COMMAND, NOTES_PROBE_FILE_URI_COMMAND,
+    NOTES_REGISTER_LINKED_ATTACHMENT_COMMAND, NOTES_RENAME_NOTEBOOK_COMMAND,
+    NOTES_RENAME_PAGE_COMMAND, NOTES_RENAME_SECTION_COMMAND, NOTES_SAVE_PAGE_PATCH_COMMAND,
 };
 pub use plugin_port::{IsolationMode, PluginHostPort, PluginStatus};
 pub use resource_status::{

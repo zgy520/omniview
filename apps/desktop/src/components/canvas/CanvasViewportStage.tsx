@@ -190,6 +190,7 @@ export function CanvasViewportStage({
   const [spacePressed, setSpacePressed] = useState(false);
   const [saveState, setSaveState] = useState<SaveState>('saved');
   const [noticeError, setNoticeError] = useState<string | null>(null);
+  const [noticeInfo, setNoticeInfo] = useState<string | null>(null);
   const [marquee, setMarquee] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   const [guides, setGuides] = useState<SnapGuide[]>([]);
   const [edgePreview, setEdgePreview] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
@@ -1280,6 +1281,56 @@ export function CanvasViewportStage({
     scheduleSave();
   };
 
+  const handleExportOvnote = useCallback(async () => {
+    setNoticeError(null);
+    setNoticeInfo(null);
+    try {
+      await flushSave();
+      const targetUri = await notesClient.pickExportOvnoteUri(
+        `${pageSnapshot.page.title}.ovnote`,
+      );
+      if (!targetUri) return;
+      const res = await notesClient.exportOvnote({
+        scope: 'page',
+        targetId: pageId,
+        outputUri: targetUri,
+      });
+      setNoticeInfo(
+        t('notes.export_success', {
+          pages: res.pages_exported,
+          assets: res.managed_assets_exported,
+          linked: res.linked_assets_referenced,
+        }),
+      );
+    } catch {
+      setNoticeError(t('notes.export_failed'));
+    }
+  }, [flushSave, pageId, pageSnapshot.page.title, t]);
+
+  const handleExportMarkdownDir = useCallback(async () => {
+    setNoticeError(null);
+    setNoticeInfo(null);
+    try {
+      await flushSave();
+      const dirUri = await systemClient.pickDirectoryUri();
+      if (!dirUri) return;
+      const res = await notesClient.exportMarkdownDir({
+        scope: 'page',
+        targetId: pageId,
+        outputDirUri: dirUri,
+      });
+      setNoticeInfo(
+        t('notes.export_success', {
+          pages: res.pages_exported,
+          assets: res.managed_assets_exported,
+          linked: res.linked_assets_referenced,
+        }),
+      );
+    } catch {
+      setNoticeError(t('notes.export_failed'));
+    }
+  }, [flushSave, pageId, t]);
+
   const activeError =
     noticeError ??
     (recorder.error === 'unsupported'
@@ -1460,8 +1511,42 @@ export function CanvasViewportStage({
           >
             {t('notes.toggle_grid')}
           </button>
+          <span className="ov-divider" aria-hidden="true" />
+          <button
+            type="button"
+            data-testid="canvas-export-ovnote-btn"
+            onClick={() => void handleExportOvnote()}
+            className="ov-btn-ghost h-6 px-2 text-[11px]"
+          >
+            {t('notes.export_ovnote')}
+          </button>
+          <button
+            type="button"
+            data-testid="canvas-export-markdown-btn"
+            onClick={() => void handleExportMarkdownDir()}
+            className="ov-btn-ghost h-6 px-2 text-[11px]"
+          >
+            {t('notes.export_markdown')}
+          </button>
         </div>
       </div>
+
+      {noticeInfo && !activeError && (
+        <div
+          role="status"
+          data-testid="canvas-notice-info"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-accent-soft)] px-3 py-1 text-xs text-[var(--ov-fg)]"
+        >
+          <span className="min-w-0 wrap-anywhere">{noticeInfo}</span>
+          <button
+            type="button"
+            onClick={() => setNoticeInfo(null)}
+            className="ov-btn-ghost h-5 px-1.5"
+          >
+            {t('entitlement.close')}
+          </button>
+        </div>
+      )}
 
       {activeError && (
         <div

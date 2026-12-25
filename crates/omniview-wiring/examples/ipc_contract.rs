@@ -38,18 +38,19 @@ use omniview_engine::{
     HistoryState, NotePageSnapshot, NotePageSummary, NoteSectionSummary, NotebookSummary,
     NotesAttachmentMode, NotesCreateNotebookArgs, NotesCreatePageArgs, NotesCreateSectionArgs,
     NotesDeleteNotebookArgs, NotesDeletePageArgs, NotesDeleteSectionArgs,
-    NotesEnsureDefaultPageArgs, NotesIngestAttachmentResult, NotesIngestFileUriArgs,
-    NotesLoadPageArgs, NotesProbeFileResult, NotesProbeFileUriArgs,
-    NotesRegisterLinkedAttachmentArgs, NotesRenameNotebookArgs, NotesRenamePageArgs,
-    NotesRenameSectionArgs, NotesSavePagePatchArgs, NotesTreeSnapshot, OmniViewEngine, OpenHistory,
-    PluginInstallArgs, PluginStatusArgs, PrefsGetArgs, PrefsSetArgs, ProviderInvokeArgs,
-    RequestCancelArgs, WorkspaceSaveArgs, AD_SLOT_CONFIG_COMMAND, DOC_BEGIN_READING_EPOCH_COMMAND,
-    DOC_CLEAR_RECENT_COMMAND, EDITOR_LIST_RECOVERIES_COMMAND, ENTITLEMENT_CLEAR_TOKEN_COMMAND,
-    ENTITLEMENT_STATUS_COMMAND, EXPLORER_LOCATIONS_COMMAND, HISTORY_GET_COMMAND,
-    NOTES_CREATE_NOTEBOOK_COMMAND, NOTES_CREATE_PAGE_COMMAND, NOTES_CREATE_SECTION_COMMAND,
-    NOTES_DELETE_NOTEBOOK_COMMAND, NOTES_DELETE_PAGE_COMMAND, NOTES_DELETE_SECTION_COMMAND,
-    NOTES_ENSURE_DEFAULT_PAGE_COMMAND, NOTES_INGEST_FILE_URI_COMMAND, NOTES_LIST_TREE_COMMAND,
-    NOTES_LOAD_PAGE_COMMAND, NOTES_PROBE_FILE_URI_COMMAND,
+    NotesEnsureDefaultPageArgs, NotesExportMarkdownArgs, NotesExportOvnoteArgs, NotesExportResult,
+    NotesExportScope, NotesIngestAttachmentResult, NotesIngestFileUriArgs, NotesLoadPageArgs,
+    NotesProbeFileResult, NotesProbeFileUriArgs, NotesRegisterLinkedAttachmentArgs,
+    NotesRenameNotebookArgs, NotesRenamePageArgs, NotesRenameSectionArgs, NotesSavePagePatchArgs,
+    NotesTreeSnapshot, OmniViewEngine, OpenHistory, PluginInstallArgs, PluginStatusArgs,
+    PrefsGetArgs, PrefsSetArgs, ProviderInvokeArgs, RequestCancelArgs, WorkspaceSaveArgs,
+    AD_SLOT_CONFIG_COMMAND, DOC_BEGIN_READING_EPOCH_COMMAND, DOC_CLEAR_RECENT_COMMAND,
+    EDITOR_LIST_RECOVERIES_COMMAND, ENTITLEMENT_CLEAR_TOKEN_COMMAND, ENTITLEMENT_STATUS_COMMAND,
+    EXPLORER_LOCATIONS_COMMAND, HISTORY_GET_COMMAND, NOTES_CREATE_NOTEBOOK_COMMAND,
+    NOTES_CREATE_PAGE_COMMAND, NOTES_CREATE_SECTION_COMMAND, NOTES_DELETE_NOTEBOOK_COMMAND,
+    NOTES_DELETE_PAGE_COMMAND, NOTES_DELETE_SECTION_COMMAND, NOTES_ENSURE_DEFAULT_PAGE_COMMAND,
+    NOTES_EXPORT_MARKDOWN_DIR_COMMAND, NOTES_EXPORT_OVNOTE_COMMAND, NOTES_INGEST_FILE_URI_COMMAND,
+    NOTES_LIST_TREE_COMMAND, NOTES_LOAD_PAGE_COMMAND, NOTES_PROBE_FILE_URI_COMMAND,
     NOTES_REGISTER_LINKED_ATTACHMENT_COMMAND, NOTES_RENAME_NOTEBOOK_COMMAND,
     NOTES_RENAME_PAGE_COMMAND, NOTES_RENAME_SECTION_COMMAND, NOTES_SAVE_PAGE_PATCH_COMMAND,
     PDFIUM_PLUGIN_ID,
@@ -1066,6 +1067,10 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<NotesProbeFileUriArgs>(&cfg),
         declaration::<NotesProbeFileResult>(&cfg),
         declaration::<NotesIngestFileUriArgs>(&cfg),
+        declaration::<NotesExportScope>(&cfg),
+        declaration::<NotesExportOvnoteArgs>(&cfg),
+        declaration::<NotesExportMarkdownArgs>(&cfg),
+        declaration::<NotesExportResult>(&cfg),
     ]
     .concat();
     let core_commands = [
@@ -1392,6 +1397,16 @@ fn outputs() -> BTreeMap<&'static str, String> {
             NOTES_INGEST_FILE_URI_COMMAND,
             OmniViewEngine::notes_ingest_file_uri_args,
         ),
+        core_command(
+            &cfg,
+            NOTES_EXPORT_OVNOTE_COMMAND,
+            OmniViewEngine::notes_export_ovnote_args,
+        ),
+        core_command(
+            &cfg,
+            NOTES_EXPORT_MARKDOWN_DIR_COMMAND,
+            OmniViewEngine::notes_export_markdown_dir_args,
+        ),
     ]
     .concat();
     let command_names = [
@@ -1492,6 +1507,8 @@ fn outputs() -> BTreeMap<&'static str, String> {
         ),
         ("notesProbeFileUri", NOTES_PROBE_FILE_URI_COMMAND),
         ("notesIngestFileUri", NOTES_INGEST_FILE_URI_COMMAND),
+        ("notesExportOvnote", NOTES_EXPORT_OVNOTE_COMMAND),
+        ("notesExportMarkdownDir", NOTES_EXPORT_MARKDOWN_DIR_COMMAND),
     ]
     .map(|(key, command)| format!("  {key}: {command:?},\n"))
     .concat();
@@ -2506,6 +2523,15 @@ fn dispatch(
         .map_err(invalid),
         NOTES_INGEST_FILE_URI_COMMAND => serde_json::to_value(
             engine.notes_ingest_file_uri_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        NOTES_EXPORT_OVNOTE_COMMAND => serde_json::to_value(
+            engine.notes_export_ovnote_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        NOTES_EXPORT_MARKDOWN_DIR_COMMAND => serde_json::to_value(
+            engine
+                .notes_export_markdown_dir_args(serde_json::from_value(args).map_err(invalid)?)?,
         )
         .map_err(invalid),
         _ => Err(AppError::unsupported_action("contract", "unknown-command")),

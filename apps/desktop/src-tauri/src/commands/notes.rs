@@ -4,11 +4,24 @@ use omniview_engine::{
     NotePageSnapshot, NotePageSummary, NoteSectionSummary, NotebookSummary,
     NotesCreateNotebookArgs, NotesCreatePageArgs, NotesCreateSectionArgs, NotesDeleteNotebookArgs,
     NotesDeletePageArgs, NotesDeleteSectionArgs, NotesEnsureDefaultPageArgs,
+    NotesExportMarkdownArgs, NotesExportOvnoteArgs, NotesExportResult, NotesExportScope,
     NotesIngestAttachmentResult, NotesIngestFileUriArgs, NotesLoadPageArgs, NotesProbeFileResult,
     NotesProbeFileUriArgs, NotesRegisterLinkedAttachmentArgs, NotesRenameNotebookArgs,
     NotesRenamePageArgs, NotesRenameSectionArgs, NotesSavePagePatchArgs, NotesTreeSnapshot,
 };
+use omniview_vfs::uri_from_local_path;
 use tauri::State;
+use tauri_plugin_dialog::DialogExt;
+
+#[cfg(feature = "ipc-contract")]
+pub(crate) const NOTES_PICK_EXPORT_OVNOTE_URI_COMMAND: &str = "notes_pick_export_ovnote_uri";
+
+#[cfg(feature = "ipc-contract")]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct NotesPickExportOvnoteUriArgs {
+    pub default_name: Option<String>,
+}
 
 fn percent_decode_header(input: &str) -> String {
     let bytes = input.as_bytes();
@@ -263,6 +276,71 @@ pub(crate) async fn notes_ingest_attachment(
         crate::commands::snapshot::extract_binary_request_body(request.body())?.into_owned();
     spawn_engine(&state, move |engine| {
         engine.notes_ingest_managed_attachment(&page_id, &mime, &bytes)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn notes_pick_export_ovnote_uri(
+    app: tauri::AppHandle,
+    default_name: Option<String>,
+) -> Result<Option<String>, AppError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut file_name = default_name
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "canvas.ovnote".to_string());
+        if !file_name.to_ascii_lowercase().ends_with(".ovnote") {
+            file_name.push_str(".ovnote");
+        }
+        let picked = app
+            .dialog()
+            .file()
+            .add_filter("OmniView Note", &["ovnote"])
+            .set_file_name(&file_name)
+            .blocking_save_file();
+        let Some(file_path) = picked else {
+            return Ok(None);
+        };
+        let path = file_path
+            .into_path()
+            .map_err(|e| AppError::internal(format!("notes export path: {e}")))?;
+        Ok(Some(uri_from_local_path(&path)?.as_str().to_string()))
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("task join: {e}")))?
+}
+
+#[tauri::command]
+pub(crate) async fn notes_export_ovnote(
+    state: State<'_, AppState>,
+    scope: NotesExportScope,
+    target_id: String,
+    output_uri: String,
+) -> Result<NotesExportResult, AppError> {
+    spawn_engine(&state, move |engine| {
+        engine.notes_export_ovnote_args(NotesExportOvnoteArgs {
+            scope,
+            target_id,
+            output_uri,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn notes_export_markdown_dir(
+    state: State<'_, AppState>,
+    scope: NotesExportScope,
+    target_id: String,
+    output_dir_uri: String,
+) -> Result<NotesExportResult, AppError> {
+    spawn_engine(&state, move |engine| {
+        engine.notes_export_markdown_dir_args(NotesExportMarkdownArgs {
+            scope,
+            target_id,
+            output_dir_uri,
+        })
     })
     .await
 }

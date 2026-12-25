@@ -3,10 +3,11 @@ use omniview_core::{
     AppError, AssetPayload, AssetRangeOutcome, AssetRangePayload, ByteRangeSpec, NotePageSnapshot,
     NotePageSummary, NoteSectionSummary, NotebookSummary, NotesCasPort, NotesCreateNotebookArgs,
     NotesCreatePageArgs, NotesCreateSectionArgs, NotesDeleteNotebookArgs, NotesDeletePageArgs,
-    NotesDeleteSectionArgs, NotesEnsureDefaultPageArgs, NotesIngestAttachmentResult,
-    NotesIngestFileUriArgs, NotesLoadPageArgs, NotesPort, NotesProbeFileResult,
-    NotesProbeFileUriArgs, NotesRegisterLinkedAttachmentArgs, NotesRenameNotebookArgs,
-    NotesRenamePageArgs, NotesRenameSectionArgs, NotesSavePagePatchArgs, NotesTreeSnapshot,
+    NotesDeleteSectionArgs, NotesEnsureDefaultPageArgs, NotesExportMarkdownArgs,
+    NotesExportOvnoteArgs, NotesExportResult, NotesIngestAttachmentResult, NotesIngestFileUriArgs,
+    NotesLoadPageArgs, NotesPort, NotesProbeFileResult, NotesProbeFileUriArgs,
+    NotesRegisterLinkedAttachmentArgs, NotesRenameNotebookArgs, NotesRenamePageArgs,
+    NotesRenameSectionArgs, NotesSavePagePatchArgs, NotesTreeSnapshot, ResourceMutationKind,
     ResourceUri,
 };
 use omniview_vfs::VfsRouter;
@@ -49,6 +50,39 @@ impl NotesCasPort for VfsNotesCasAdapter {
     fn write_atomic(&self, uri: &ResourceUri, bytes: &[u8]) -> Result<(), AppError> {
         let writer = self.vfs.writer_for(uri)?;
         writer.write_atomic(uri, None, bytes)?;
+        Ok(())
+    }
+
+    fn ensure_dir(&self, uri: &ResourceUri) -> Result<(), AppError> {
+        let dir_uri = uri.canonical_directory()?;
+        if self.vfs.stat(&dir_uri).is_ok() {
+            return Ok(());
+        }
+        let mut missing = Vec::new();
+        let mut cursor = dir_uri;
+        while self.vfs.stat(&cursor).is_err() {
+            let Some(name) = cursor.last_segment() else {
+                break;
+            };
+            let Some(parent) = cursor.parent_directory() else {
+                break;
+            };
+            if parent.as_str() == cursor.as_str() {
+                break;
+            }
+            missing.push((parent.clone(), name));
+            cursor = parent;
+        }
+        for (parent, name) in missing.into_iter().rev() {
+            let ops = self.vfs.file_ops_for(&parent)?;
+            match ops.create_dir(&parent, &name) {
+                Ok(_) => {}
+                Err(err)
+                    if err.params.get("reason").and_then(|v| v.as_str())
+                        == Some("already_exists") => {}
+                Err(err) => return Err(err),
+            }
+        }
         Ok(())
     }
 
@@ -261,6 +295,40 @@ impl OmniViewEngine {
         args: NotesIngestFileUriArgs,
     ) -> Result<NotesIngestAttachmentResult, AppError> {
         self.notes_port()?.ingest_file_uri(args)
+    }
+
+    pub fn notes_export_ovnote_args(
+        &self,
+        args: NotesExportOvnoteArgs,
+    ) -> Result<NotesExportResult, AppError> {
+        let result = self.notes_port()?.export_ovnote(args)?;
+        if let Ok(out_uri) = ResourceUri::parse(&result.output_uri) {
+            let _ = self.record_resource_mutation(
+                ResourceMutationKind::Created,
+                out_uri,
+                None,
+                false,
+                false,
+            );
+        }
+        Ok(result)
+    }
+
+    pub fn notes_export_markdown_dir_args(
+        &self,
+        args: NotesExportMarkdownArgs,
+    ) -> Result<NotesExportResult, AppError> {
+        let result = self.notes_port()?.export_markdown_dir(args)?;
+        if let Ok(out_uri) = ResourceUri::parse(&result.output_uri) {
+            let _ = self.record_resource_mutation(
+                ResourceMutationKind::Created,
+                out_uri,
+                None,
+                true,
+                false,
+            );
+        }
+        Ok(result)
     }
 
     pub(super) fn read_notes_asset(
