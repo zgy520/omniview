@@ -441,8 +441,10 @@ export const workspace = [
     async run({ hit, ctrl, expect, restart, key }, app) {
       await ctrl(','); await hit('settings-theme-dark');
       await expect('dark appearance reaches document', `document.documentElement.dataset.theme==='dark' && getComputedStyle(document.body).colorScheme.includes('dark')`);
+      await hit('settings-category-shortcuts');
       await hit('shortcut-record-open_file'); await key('o',10);
       await expect('new chord shown', `text(id('shortcut-row-open_file')).includes('Ctrl+Shift+O')`);
+      await hit('settings-category-appearance');
       await hit('settings-language-select'); await key('End'); await key('Enter');
       await expect('French labels applied, settings fits viewport', `document.documentElement.lang==='fr' && id('settings-modal').scrollWidth<=id('settings-modal').clientWidth`);
       await key('Escape'); await restart();

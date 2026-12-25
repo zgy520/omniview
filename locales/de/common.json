@@ -1516,6 +1516,15 @@
     "INTERNAL_ERROR": "Interner Fehler aufgetreten ({detail})"
   },
   "settings": {
+    "category_label": "Einstellungskategorie",
+    "categories": {
+      "appearance": "Darstellung & Lesen",
+      "desktop": "Desktop-Integration",
+      "shortcuts": "Tastenkürzel",
+      "privacy": "Verlauf & Datenschutz",
+      "subscription": "Abonnement",
+      "about": "Info & Updates"
+    },
     "title": "Einstellungen",
     "history_privacy_title": "Verlauf & Datenschutz",
     "record_recent_toggle": "Zuletzt geöffnete Dateien aufzeichnen",

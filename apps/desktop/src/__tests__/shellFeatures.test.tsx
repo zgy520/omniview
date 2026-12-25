@@ -99,6 +99,7 @@ it('bounds closed history, skips already-open URIs, and clears it on history rem
   expect(state().popClosedTab()?.uri).toBe('file:///old-23.txt');
   await mount();
   fireEvent.click(screen.getByLabelText('Settings'));
+  fireEvent.click(await screen.findByTestId('settings-category-privacy'));
   fireEvent.click(await screen.findByTestId('settings-clear-recent-btn'));
   expect(state().closedTabUris).toEqual([]);
   act(() => state().pushClosedTab({ uri: 'file:///previous.txt', viewState: null, anchor: null, zoomScale: 1, wasDuplicate: false }));

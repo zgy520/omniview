@@ -1516,6 +1516,15 @@
     "INTERNAL_ERROR": "Une erreur interne est survenue ({detail})"
   },
   "settings": {
+    "category_label": "Catégorie de réglages",
+    "categories": {
+      "appearance": "Apparence et lecture",
+      "desktop": "Intégration au bureau",
+      "shortcuts": "Raccourcis",
+      "privacy": "Historique et confidentialité",
+      "subscription": "Abonnement",
+      "about": "À propos et mises à jour"
+    },
     "title": "Paramètres",
     "history_privacy_title": "Historique et confidentialité",
     "record_recent_toggle": "Enregistrer les fichiers récents",

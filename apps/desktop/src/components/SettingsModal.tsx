@@ -13,6 +13,7 @@ import {
 import { THEME_SWATCHES } from '../utils/themeSwatches';
 import type { ShortcutOverrides } from '../utils/customShortcuts';
 import { ShortcutBindingsSection } from './ShortcutBindingsSection';
+import { SettingsCategories, type SettingsPage } from './SettingsCategories';
 import { AboutSection, type AboutUpdateProps } from './AboutSection';
 import { engineClient } from '../services/engineClient';
 
@@ -35,6 +36,7 @@ const DEFAULT_FIT_OPTIONS: readonly DefaultViewportFitMode[] = [
 
 interface SettingsModalProps {
   open: boolean;
+  initialPage?: 'appearance' | 'subscription';
   onClose: () => void;
   entitlement: EntitlementStatus;
   adPrivacyConsent: boolean;
@@ -66,6 +68,7 @@ interface SettingsModalProps {
 
 export function SettingsModal({
   open,
+  initialPage = 'appearance',
   onClose,
   entitlement,
   adPrivacyConsent,
@@ -193,46 +196,9 @@ export function SettingsModal({
     }
   }
 
-  return (
-    <div
-      data-testid="settings-modal-backdrop"
-      onClick={onClose}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs"
-    >
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="settings-modal-title"
-        tabIndex={-1}
-        data-testid="settings-modal"
-        onClick={(e) => e.stopPropagation()}
-        className="ov-popover flex max-h-full w-full max-w-lg flex-col gap-4 overflow-y-auto rounded-xl p-5"
-      >
-        <div className="flex items-center justify-between gap-2">
-          <h2
-            id="settings-modal-title"
-            className="text-base font-semibold text-[var(--ov-fg)]"
-          >
-            {t('settings.title')}
-          </h2>
-          <button
-            ref={closeBtnRef}
-            type="button"
-            onClick={onClose}
-            className="rounded border border-[var(--ov-border)] px-2.5 py-1 text-xs hover:bg-[var(--ov-popover-hover)]"
-          >
-            {t('entitlement.close')}
-          </button>
-        </div>
-
-        {errorMessage && (
-          <div role="alert" data-testid="settings-error" className="text-xs text-[var(--ov-danger)]">
-            {errorMessage}
-          </div>
-        )}
-        {statusMessage && <div className="text-xs text-green-600">{statusMessage}</div>}
-
+  function appearanceSettings() {
+    return (
+      <>
         {(onChangeTheme || onChangeLocale) && (
           <div
             data-testid="settings-appearance-section"
@@ -359,7 +325,70 @@ export function SettingsModal({
             )}
           </div>
         )}
+      </>
+    );
+  }
 
+  function desktopSettings() {
+    return (
+      <>
+        {onToggleCloseToTray && (
+          <div
+            data-testid="close-to-tray-section"
+            className="flex flex-col gap-2 rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] p-3"
+          >
+            <label className="flex items-start gap-2 text-xs font-semibold text-[var(--ov-fg)]">
+              <input
+                type="checkbox"
+                data-testid="close-to-tray-toggle"
+                checked={closeToTray}
+                onChange={(e) => void runSetting(() => onToggleCloseToTray(e.target.checked))}
+                className="mt-0.5 shrink-0"
+              />
+              <span className="min-w-0">{t('tray.close_to_tray_title')}</span>
+            </label>
+            <p className="text-xs text-[var(--ov-muted)]">{t('tray.close_to_tray_desc')}</p>
+          </div>
+        )}
+
+        <div
+          data-testid="explorer-preview-section"
+          className="flex flex-col gap-2 rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] p-3"
+        >
+          <label className="flex items-start gap-2 text-xs font-semibold text-[var(--ov-fg)]">
+            <input
+              type="checkbox"
+              data-testid="explorer-preview-toggle"
+              checked={explorerPreviewEnabled}
+              disabled={!isWindowsPlatform}
+              onChange={(e) => {
+                const prev = explorerPreviewEnabled;
+                const next = e.target.checked;
+                setExplorerPreviewEnabled(next);
+                void runSetting(() =>
+                  engineClient.prefsSet('explorer_space_preview_enabled', next),
+                ).then((ok) => {
+                  if (!ok) setExplorerPreviewEnabled(prev);
+                });
+              }}
+              className="mt-0.5 shrink-0"
+            />
+            <span className="min-w-0">{t('settings.explorer_preview_title')}</span>
+          </label>
+          <p className="text-xs text-[var(--ov-muted)]">{t('settings.explorer_preview_desc')}</p>
+          {!isWindowsPlatform && (
+            <p className="text-xs text-[var(--ov-muted)]">
+              {t('settings.explorer_preview_windows_only')}
+            </p>
+          )}
+        </div>
+      </>
+    );
+  }
+
+  function shortcutSettings() {
+    return (
+      <>
         {snapshotHotkey && onChangeSnapshotHotkey && (
           <div
             data-testid="snapshot-hotkey-section"
@@ -450,64 +479,19 @@ export function SettingsModal({
           </div>
         )}
 
-        {onToggleCloseToTray && (
-          <div
-            data-testid="close-to-tray-section"
-            className="flex flex-col gap-2 rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] p-3"
-          >
-            <label className="flex items-start gap-2 text-xs font-semibold text-[var(--ov-fg)]">
-              <input
-                type="checkbox"
-                data-testid="close-to-tray-toggle"
-                checked={closeToTray}
-                onChange={(e) => void runSetting(() => onToggleCloseToTray(e.target.checked))}
-                className="mt-0.5 shrink-0"
-              />
-              <span className="min-w-0">{t('tray.close_to_tray_title')}</span>
-            </label>
-            <p className="text-xs text-[var(--ov-muted)]">{t('tray.close_to_tray_desc')}</p>
-          </div>
-        )}
-
-        <div
-          data-testid="explorer-preview-section"
-          className="flex flex-col gap-2 rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] p-3"
-        >
-          <label className="flex items-start gap-2 text-xs font-semibold text-[var(--ov-fg)]">
-            <input
-              type="checkbox"
-              data-testid="explorer-preview-toggle"
-              checked={explorerPreviewEnabled}
-              disabled={!isWindowsPlatform}
-              onChange={(e) => {
-                const prev = explorerPreviewEnabled;
-                const next = e.target.checked;
-                setExplorerPreviewEnabled(next);
-                void runSetting(() =>
-                  engineClient.prefsSet('explorer_space_preview_enabled', next),
-                ).then((ok) => {
-                  if (!ok) setExplorerPreviewEnabled(prev);
-                });
-              }}
-              className="mt-0.5 shrink-0"
-            />
-            <span className="min-w-0">{t('settings.explorer_preview_title')}</span>
-          </label>
-          <p className="text-xs text-[var(--ov-muted)]">{t('settings.explorer_preview_desc')}</p>
-          {!isWindowsPlatform && (
-            <p className="text-xs text-[var(--ov-muted)]">
-              {t('settings.explorer_preview_windows_only')}
-            </p>
-          )}
-        </div>
-
         {shortcutOverrides && onChangeShortcutOverrides && (
           <ShortcutBindingsSection
             overrides={shortcutOverrides}
             onChangeOverrides={onChangeShortcutOverrides}
           />
         )}
+      </>
+    );
+  }
 
+  function privacySettings() {
+    return (
+      <>
         {(onToggleRecordRecentFiles || onToggleRestoreSession || onClearRecentFiles) && (
           <div
             data-testid="history-privacy-section"
@@ -555,15 +539,6 @@ export function SettingsModal({
           </div>
         )}
 
-        <div className="rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] p-3 text-sm">
-          <div className="font-medium text-[var(--ov-fg)]">
-            {t('entitlement.current_tier', { tier: t(`entitlement.tiers.${entitlement.tier}`) })}
-          </div>
-          {entitlement.offline_grace_active && (
-            <div className="mt-1 text-xs text-amber-600">{t('entitlement.grace_active')}</div>
-          )}
-        </div>
-
         <div className="flex flex-col gap-2 rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] p-3">
           <div className="text-xs font-semibold text-[var(--ov-fg)]">
             {t('entitlement.privacy_title')}
@@ -577,6 +552,22 @@ export function SettingsModal({
             />
             <span>{t('entitlement.privacy_toggle')}</span>
           </label>
+        </div>
+      </>
+    );
+  }
+
+  function subscriptionSettings() {
+    return (
+      <>
+        {statusMessage && <div role="status" className="text-xs text-[var(--ov-syn-string)]">{statusMessage}</div>}
+        <div className="rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] p-3 text-sm">
+          <div className="font-medium text-[var(--ov-fg)]">
+            {t('entitlement.current_tier', { tier: t(`entitlement.tiers.${entitlement.tier}`) })}
+          </div>
+          {entitlement.offline_grace_active && (
+            <div className="mt-1 text-xs text-amber-600">{t('entitlement.grace_active')}</div>
+          )}
         </div>
 
         {(allowOfflineToken || entitlement.tier !== 'free') && (
@@ -619,8 +610,67 @@ export function SettingsModal({
             </div>
           </div>
         )}
+      </>
+    );
+  }
 
-        <AboutSection update={updateProps} />
+  const pages: SettingsPage[] = [
+    {
+      id: 'appearance',
+      available: Boolean(onChangeTheme || onChangeLocale || onChangeDefaultFitMode),
+      render: appearanceSettings,
+    },
+    { id: 'desktop', render: desktopSettings },
+    {
+      id: 'shortcuts',
+      available: Boolean((snapshotHotkey && onChangeSnapshotHotkey) || (shortcutOverrides && onChangeShortcutOverrides)),
+      render: shortcutSettings,
+    },
+    { id: 'privacy', render: privacySettings },
+    { id: 'subscription', render: subscriptionSettings },
+    { id: 'about', render: () => <AboutSection update={updateProps} /> },
+  ];
+
+  return (
+    <div
+      data-testid="settings-modal-backdrop"
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs"
+    >
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="settings-modal-title"
+        tabIndex={-1}
+        data-testid="settings-modal"
+        onClick={(e) => e.stopPropagation()}
+        className="ov-popover flex h-[34rem] max-h-full min-w-0 w-full max-w-3xl flex-col overflow-hidden rounded-xl"
+      >
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--ov-border)] px-4 py-3">
+          <h2
+            id="settings-modal-title"
+            className="text-base font-semibold text-[var(--ov-fg)]"
+          >
+            {t('settings.title')}
+          </h2>
+          <button
+            ref={closeBtnRef}
+            type="button"
+            onClick={onClose}
+            className="rounded border border-[var(--ov-border)] px-2.5 py-1 text-xs hover:bg-[var(--ov-popover-hover)]"
+          >
+            {t('entitlement.close')}
+          </button>
+        </div>
+
+        {errorMessage && (
+          <div role="alert" data-testid="settings-error" className="max-h-24 overflow-y-auto px-4 py-2 text-xs text-[var(--ov-danger)] wrap-anywhere">
+            {errorMessage}
+          </div>
+        )}
+
+        <SettingsCategories initialPage={initialPage} pages={pages} />
       </div>
     </div>
   );

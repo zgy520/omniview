@@ -28,7 +28,7 @@ async function mount() {
   const i18n = await initI18nWithManifest(undefined, undefined, 'en');
   render(<I18nextProvider i18n={i18n}><App /></I18nextProvider>);
   fireEvent.click(await screen.findByLabelText('Settings'));
-  await screen.findByTestId('settings-modal');
+  fireEvent.click(await screen.findByTestId('settings-category-privacy'));
 }
 
 beforeEach(() => {

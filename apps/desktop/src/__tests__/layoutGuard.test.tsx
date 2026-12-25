@@ -1774,7 +1774,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     expect(load).toHaveBeenCalledOnce();
   });
 
-  it('settings modal: every section with long German labels scrolls inside the window', async () => {
+  it('settings modal keeps navigation outside the scrolling category with long German content', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'de');
     render(
       <I18nextProvider i18n={i18n}>
@@ -1794,6 +1794,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
             supported: true,
           }}
           onChangeSnapshotHotkey={async () => {}}
+          allowOfflineToken
           closeToTray
           onToggleCloseToTray={async () => {}}
           recordRecentFiles
@@ -1810,15 +1811,32 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     );
 
     const modal = await screen.findByTestId('settings-modal');
+    expect(within(modal).getByTestId('default-fit-section')).toBeInTheDocument();
+    expect(within(modal).queryByTestId('about-section')).toBeNull();
+    fireEvent.click(within(modal).getByTestId('settings-category-desktop'));
     const traySection = within(modal).getByTestId('close-to-tray-section');
     expect(traySection).toHaveTextContent('Beim Schließen des Fensters im Infobereich weiterlaufen');
     expect(traySection).toHaveTextContent('„Beenden“');
+    assertNoLayoutViolations();
+    fireEvent.click(within(modal).getByTestId('settings-category-shortcuts'));
+    expect(within(modal).queryByTestId('close-to-tray-section')).toBeNull();
     expect(within(modal).getByTestId('snapshot-hotkey-status')).toHaveTextContent(
       'Ctrl+Shift+A wird bereits von einer anderen App verwendet',
     );
-    // With all sections the modal is taller than a small window: it must scroll, not get clipped.
-    expect(modal).toHaveClass('max-h-full', 'overflow-y-auto');
     assertNoLayoutViolations();
+    fireEvent.click(within(modal).getByTestId('settings-category-subscription'));
+    fireEvent.change(within(modal).getByRole('textbox'), { target: { value: LONG_VALUE } });
+    assertNoLayoutViolations();
+    fireEvent.change(within(modal).getByTestId('settings-category-select'), { target: { value: 'about' } });
+    expect(within(modal).getByTestId('about-section')).toBeInTheDocument();
+    expect(within(modal).getByTestId('settings-category-about')).toHaveAttribute('aria-current', 'page');
+    expect(modal).toHaveClass('max-h-full', 'overflow-hidden');
+    const content = within(modal).getByTestId('settings-content');
+    expect(content).toHaveClass('overflow-y-auto');
+    expect(content).not.toContainElement(within(modal).getByRole('navigation'));
+    assertNoLayoutViolations();
+    fireEvent.click(within(modal).getByTestId('settings-category-subscription'));
+    expect(within(modal).getByRole('textbox')).toHaveValue(LONG_VALUE);
   });
 
   it('snapshot capture UI: magnifier, size label and toolbar with German labels', async () => {
@@ -2279,7 +2297,10 @@ describe('layout guard: viewers keep over-long real-world content inside the win
         />
       </I18nextProvider>,
     );
+    fireEvent.click(await screen.findByTestId('settings-category-privacy'));
     expect(await screen.findByTestId('history-privacy-section')).toBeInTheDocument();
+    assertNoLayoutViolations();
+    fireEvent.click(screen.getByTestId('settings-category-shortcuts'));
     expect(screen.getByTestId('snapshot-hotkey-enable-btn')).toBeInTheDocument();
     assertNoLayoutViolations();
   });

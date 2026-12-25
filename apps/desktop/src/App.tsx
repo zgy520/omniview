@@ -350,7 +350,8 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   // EXP-12 explicit split target chooser (directory URI awaiting a pane).
   const [splitChooserUri, setSplitChooserUri] = useState<string | null>(null);
   const closeSplitChooser = useCallback(() => setSplitChooserUri(null), []);
-  const [entitlementOpen, setEntitlementOpen] = useState<boolean>(false);
+  const [settingsEntry, setSettingsEntry] = useState<'appearance' | 'subscription' | null>(null);
+  const entitlementOpen = settingsEntry !== null;
   const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(false);
   const [aboutOpen, setAboutOpen] = useState<boolean>(false);
   const [fileMenuOpen, setFileMenuOpen] = useState<boolean>(false);
@@ -2645,7 +2646,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
           setViewMenuOpen(false);
           setHelpMenuOpen(false);
           setTabMenuOpen(false);
-          setEntitlementOpen((prev) => !prev);
+          setSettingsEntry(prev => prev ? null : 'appearance');
           return true;
         }
         if (matchesActionShortcut(e, 'open_file', overrides)) {
@@ -3635,7 +3636,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
               onCloseTabsToRight={(docId) => void handleCloseTabsToRight(docId)}
               onCloseOtherTabs={(docId) => void handleCloseOtherTabs(docId)}
               onCloseAllTabs={() => void handleCloseAllTabs()}
-              onOpenSettings={() => setEntitlementOpen(true)}
+              onOpenSettings={() => setSettingsEntry('appearance')}
               onQuit={() => void handleAppQuit()}
               onToggleZenMode={() => setZenMode(!zenMode)}
               onToggleAlwaysOnTop={() => void handleToggleAlwaysOnTop()}
@@ -3759,7 +3760,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
               }}
               onSettings={() => {
                 setTopMenu(null);
-                setEntitlementOpen(true);
+                setSettingsEntry('appearance');
               }}
             />
             <div className="ov-divider mx-1.5" />
@@ -4181,7 +4182,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         theme={theme}
         entitlementTier={entitlement.tier}
         setStatusSlotEl={setStatusSlotEl}
-        onOpenEntitlement={() => setEntitlementOpen(true)}
+        onOpenEntitlement={() => setSettingsEntry('subscription')}
         onExitZenMode={() => setZenMode(false)}
       />
 
@@ -4295,7 +4296,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         onOpenRecent={(uri) => void handleOpenUri(uri)}
         onSetTheme={handleThemeChange}
         onChangeLocale={(loc) => void handleLocaleChange(loc)}
-        onOpenEntitlement={() => setEntitlementOpen(true)}
+        onOpenEntitlement={() => setSettingsEntry('appearance')}
         onCaptureSnapshot={() => void triggerWindowSnapshot()}
         snapshotShortcut={snapshotShortcut}
         shortcutOverrides={shortcutOverrides}
@@ -4329,7 +4330,8 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
 
       <SettingsModal
         open={entitlementOpen}
-        onClose={() => setEntitlementOpen(false)}
+        initialPage={settingsEntry ?? 'appearance'}
+        onClose={() => setSettingsEntry(null)}
         entitlement={entitlement}
         adPrivacyConsent={adPrivacyConsent}
         onToggleAdPrivacy={async (granted) => {

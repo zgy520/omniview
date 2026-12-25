@@ -1516,6 +1516,15 @@
     "INTERNAL_ERROR": "Internal error occurred ({detail})"
   },
   "settings": {
+    "category_label": "Settings category",
+    "categories": {
+      "appearance": "Appearance & reading",
+      "desktop": "Desktop integration",
+      "shortcuts": "Shortcuts",
+      "privacy": "History & privacy",
+      "subscription": "Subscription",
+      "about": "About & updates"
+    },
     "title": "Settings",
     "history_privacy_title": "History & Privacy",
     "record_recent_toggle": "Record recently opened files",

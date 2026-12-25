@@ -1516,6 +1516,15 @@
     "INTERNAL_ERROR": "内部エラーが発生しました ({detail})"
   },
   "settings": {
+    "category_label": "設定カテゴリ",
+    "categories": {
+      "appearance": "外観と閲覧",
+      "desktop": "デスクトップ連携",
+      "shortcuts": "ショートカット",
+      "privacy": "履歴とプライバシー",
+      "subscription": "サブスクリプション",
+      "about": "バージョン情報と更新"
+    },
     "title": "設定",
     "history_privacy_title": "履歴とプライバシー",
     "record_recent_toggle": "最近使ったファイルを記録する",

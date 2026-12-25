@@ -116,34 +116,6 @@ export function AboutSection({ version, update }: AboutSectionProps) {
           {t('about.version_label')} {resolvedVersion}
         </span>
       </div>
-      <p data-testid="about-pdfium-status" aria-live="polite" className="text-[var(--ov-fg)]">
-        {pdfiumText}
-      </p>
-      <p className="text-[11px] text-[var(--ov-muted)]">{t('about.licenses_note')}</p>
-      <p className="text-[11px] text-[var(--ov-muted)]">{t('about.diagnostics_note')}</p>
-      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-        <button
-          type="button"
-          data-testid="about-default-apps-btn"
-          onClick={handleOpenDefaultApps}
-          className="rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-2.5 py-1 text-[11px] font-medium text-[var(--ov-fg)] hover:bg-[var(--ov-popover-hover)]"
-        >
-          {t('about.default_apps_btn')}
-        </button>
-        <span className="min-w-0 text-[11px] text-[var(--ov-muted)]">
-          {t('about.default_apps_note')}
-        </span>
-      </div>
-      {note === 'windows-hint' && (
-        <span data-testid="about-default-apps-hint" className="font-mono text-[10px] text-[var(--ov-muted)]">
-          ms-settings:defaultapps
-        </span>
-      )}
-      {note === 'unsupported' && (
-        <span data-testid="about-default-apps-unsupported" className="text-[11px] text-[var(--ov-muted)]">
-          {t('about.default_apps_unsupported')}
-        </span>
-      )}
       {update && (
         <div
           data-testid="about-update-section"
@@ -265,6 +237,34 @@ export function AboutSection({ version, update }: AboutSectionProps) {
             </div>
           )}
         </div>
+      )}
+      <p data-testid="about-pdfium-status" aria-live="polite" className="text-[var(--ov-fg)]">
+        {pdfiumText}
+      </p>
+      <p className="text-[11px] text-[var(--ov-muted)]">{t('about.licenses_note')}</p>
+      <p className="text-[11px] text-[var(--ov-muted)]">{t('about.diagnostics_note')}</p>
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+        <button
+          type="button"
+          data-testid="about-default-apps-btn"
+          onClick={handleOpenDefaultApps}
+          className="rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-2.5 py-1 text-[11px] font-medium text-[var(--ov-fg)] hover:bg-[var(--ov-popover-hover)]"
+        >
+          {t('about.default_apps_btn')}
+        </button>
+        <span className="min-w-0 text-[11px] text-[var(--ov-muted)]">
+          {t('about.default_apps_note')}
+        </span>
+      </div>
+      {note === 'windows-hint' && (
+        <span data-testid="about-default-apps-hint" className="font-mono text-[10px] text-[var(--ov-muted)]">
+          ms-settings:defaultapps
+        </span>
+      )}
+      {note === 'unsupported' && (
+        <span data-testid="about-default-apps-unsupported" className="text-[11px] text-[var(--ov-muted)]">
+          {t('about.default_apps_unsupported')}
+        </span>
       )}
     </div>
   );
