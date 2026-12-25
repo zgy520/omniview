@@ -1875,6 +1875,17 @@
     "missing_banner": "原文件已被删除或移走，当前编辑内容仍保留在内存中，请点击另存为抢救。",
     "recovery_banner": "发现 {count, number} 份未保存的恢复草稿（最新：{name}）。",
     "recovery_restore": "恢复草稿",
-    "recovery_discard": "丢弃"
+    "recovery_discard": "丢弃",
+    "lang_plain": "纯文本",
+    "diag_ok": "语法正常",
+    "diag_issues": "{count, number} 处问题",
+    "diag_panel_title": "结构诊断",
+    "json_format": "格式化",
+    "json_minify": "压缩",
+    "json_invalid": "JSON 语法无效，无法格式化。",
+    "md_preview": "分屏预览",
+    "md_preview_empty": "暂无可预览内容。",
+    "paste_image_save_first": "请先将文档保存到磁盘后再粘贴图片。",
+    "paste_image_failed": "粘贴图片保存失败，仅支持 10 MiB 以内的 PNG/JPEG/GIF/WebP。"
   }
 }

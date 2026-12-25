@@ -28,10 +28,13 @@ pub use document::{
 };
 pub use domain_event::{DomainEvent, DomainEventSubscriber, ResourceMutationKind};
 pub use editor::{
-    EditorCloseDraftArgs, EditorCreateDraftArgs, EditorDiffRow, EditorDiffRowKind,
-    EditorDiscardRecoveryArgs, EditorEncoding, EditorFsPort, EditorLineEnding, EditorOpenFileArgs,
-    EditorRecoveryItem, EditorRecoveryWriteArgs, EditorSaveArgs, EditorSaveAsArgs,
-    EditorSaveResult, EditorSaveStatus, EditorSessionSnapshot, EditorStatSnapshot, TextEditorPort,
+    EditorCloseDraftArgs, EditorConfigKind, EditorCreateDraftArgs, EditorDiagnostic,
+    EditorDiagnosticSeverity, EditorDiffRow, EditorDiffRowKind, EditorDiscardRecoveryArgs,
+    EditorEncoding, EditorFormatJsonArgs, EditorFormatJsonResult, EditorFsPort, EditorLineEnding,
+    EditorOpenFileArgs, EditorRecoveryItem, EditorRecoveryWriteArgs, EditorRenderMarkdownArgs,
+    EditorRenderMarkdownResult, EditorSaveArgs, EditorSaveAsArgs, EditorSavePastedImageResult,
+    EditorSaveResult, EditorSaveStatus, EditorSessionSnapshot, EditorStatSnapshot,
+    EditorValidateConfigArgs, EditorValidateConfigResult, TextEditorPort,
     EDITOR_LIST_RECOVERIES_COMMAND, MAX_LIGHTWEIGHT_EDIT_BYTES,
 };
 pub use error::{AppError, ErrorCode};

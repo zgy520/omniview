@@ -3,20 +3,28 @@
 //! Strictly decoupled from `omniview-viewer-text`, `omniview-vfs`, and any
 //! platform/UI framework. All filesystem I/O goes through [`EditorFsPort`].
 
+mod diagnostics;
 mod diff;
 mod encoding;
+mod markdown;
+mod pasted_image;
 mod recovery;
 
+pub use diagnostics::{format_json, validate_config};
 pub use diff::compute_line_diff;
 pub use encoding::{
     decode_text, detect_encoding, detect_line_ending, encode_text, normalize_to_lf,
 };
+pub use markdown::render_markdown_preview;
+pub use pasted_image::{save_pasted_image, MAX_PASTED_IMAGE_BYTES};
 
 use omniview_core::{
-    AppError, EditorCreateDraftArgs, EditorEncoding, EditorFsPort, EditorLineEnding,
-    EditorOpenFileArgs, EditorRecoveryItem, EditorRecoveryWriteArgs, EditorSaveArgs,
-    EditorSaveAsArgs, EditorSaveResult, EditorSaveStatus, EditorSessionSnapshot,
-    EditorStatSnapshot, ErrorCode, LiveResourceStat, ResourceMutationKind, ResourceUri,
+    AppError, EditorCreateDraftArgs, EditorEncoding, EditorFormatJsonArgs, EditorFormatJsonResult,
+    EditorFsPort, EditorLineEnding, EditorOpenFileArgs, EditorRecoveryItem,
+    EditorRecoveryWriteArgs, EditorRenderMarkdownArgs, EditorRenderMarkdownResult, EditorSaveArgs,
+    EditorSaveAsArgs, EditorSavePastedImageResult, EditorSaveResult, EditorSaveStatus,
+    EditorSessionSnapshot, EditorStatSnapshot, EditorValidateConfigArgs,
+    EditorValidateConfigResult, ErrorCode, LiveResourceStat, ResourceMutationKind, ResourceUri,
     TextEditorPort, MAX_LIGHTWEIGHT_EDIT_BYTES,
 };
 use std::collections::HashMap;
@@ -453,6 +461,32 @@ impl TextEditorPort for TextEditorService {
             ResourceMutationKind::Created | ResourceMutationKind::Copied => {}
         }
     }
+
+    fn validate_config(
+        &self,
+        args: EditorValidateConfigArgs,
+    ) -> Result<EditorValidateConfigResult, AppError> {
+        Ok(diagnostics::validate_config(args.kind, &args.content))
+    }
+
+    fn format_json(&self, args: EditorFormatJsonArgs) -> Result<EditorFormatJsonResult, AppError> {
+        diagnostics::format_json(&args.content, args.minify)
+    }
+
+    fn render_markdown_preview(
+        &self,
+        args: EditorRenderMarkdownArgs,
+    ) -> Result<EditorRenderMarkdownResult, AppError> {
+        Ok(markdown::render_markdown_preview(&args.content))
+    }
+
+    fn save_pasted_image(
+        &self,
+        doc_uri: &str,
+        bytes: &[u8],
+    ) -> Result<EditorSavePastedImageResult, AppError> {
+        pasted_image::save_pasted_image(self.fs.as_ref(), doc_uri, bytes)
+    }
 }
 
 #[cfg(test)]
@@ -805,5 +839,96 @@ mod tests {
         let sessions = svc.sessions.lock().unwrap();
         let d = sessions.get(&snap.draft_id).unwrap();
         assert!(d.baseline.is_none());
+    }
+
+    #[test]
+    fn config_diagnostics_and_json_format_cover_all_five_formats() {
+        use omniview_core::{EditorConfigKind, EditorDiagnosticSeverity};
+        assert!(diagnostics::validate_config(EditorConfigKind::Json, r#"{"a":1}"#).valid);
+        let bad_json = diagnostics::validate_config(EditorConfigKind::Json, "{\n  \"a\": \n}");
+        assert!(!bad_json.valid);
+        assert_eq!(bad_json.diagnostics[0].line, 3);
+
+        let pretty = diagnostics::format_json(r#"{"a":1,"b":[2,3]}"#, false).unwrap();
+        assert!(pretty.formatted.contains("\n  \"a\": 1"));
+        let mini = diagnostics::format_json("{\n  \"a\": 1\n}", true).unwrap();
+        assert_eq!(mini.formatted, r#"{"a":1}"#);
+        assert_eq!(
+            diagnostics::format_json("{bad", false).unwrap_err().params["reason"],
+            "invalid_json"
+        );
+
+        assert!(diagnostics::validate_config(EditorConfigKind::Xml, "<root><a/></root>").valid);
+        assert!(!diagnostics::validate_config(EditorConfigKind::Xml, "<root><a></root>").valid);
+
+        assert!(diagnostics::validate_config(EditorConfigKind::Ini, "[sec]\nk = v").valid);
+        let bad_ini = diagnostics::validate_config(EditorConfigKind::Ini, "[sec\nnoequals");
+        assert!(!bad_ini.valid);
+        assert!(bad_ini.diagnostics.len() >= 2);
+
+        assert!(
+            diagnostics::validate_config(EditorConfigKind::Toml, "[pkg]\narr = [\n  1,\n  2\n]")
+                .valid
+        );
+        assert!(!diagnostics::validate_config(EditorConfigKind::Toml, "[pkg\narr = [1, 2").valid);
+
+        assert!(diagnostics::validate_config(EditorConfigKind::Yaml, "a: 1\n  b: 2").valid);
+        let tab_yaml = diagnostics::validate_config(EditorConfigKind::Yaml, "a:\n\tb: 1");
+        assert!(!tab_yaml.valid);
+        assert_eq!(
+            tab_yaml.diagnostics[0].severity,
+            EditorDiagnosticSeverity::Error
+        );
+        assert_eq!(tab_yaml.diagnostics[0].code, "yaml_tab_indent");
+    }
+
+    #[test]
+    fn markdown_preview_renders_blocks_math_and_strips_xss() {
+        let md = "# Title\n\n- [x] task\n\nInline $x^2$ math\n\n<script>alert(1)</script>\n\n<img src=x onerror=alert(1)>\n\n[bad](javascript:alert(1))\n";
+        let res = markdown::render_markdown_preview(md);
+        assert!(res.block_count >= 4);
+        assert!(res.html.contains("data-source-line=\"1\""));
+        assert!(res.html.contains("<math"));
+        assert!(
+            !res.html.to_ascii_lowercase().contains("<script"),
+            "html: {}",
+            res.html
+        );
+        assert!(
+            !res.html.to_ascii_lowercase().contains("onerror"),
+            "html: {}",
+            res.html
+        );
+        assert!(
+            !res.html.to_ascii_lowercase().contains("javascript:"),
+            "html: {}",
+            res.html
+        );
+    }
+
+    #[test]
+    fn pasted_image_validates_magic_size_and_writes_relative_asset() {
+        let fs = Arc::new(MockEditorFs::default());
+        let png = b"\x89PNG\r\n\x1a\nfake-png-body";
+        let res =
+            pasted_image::save_pasted_image(fs.as_ref(), "file:///D:/notes/guide.md", png).unwrap();
+        assert!(res.relative_path.starts_with("assets/guide-"));
+        assert!(res.relative_path.ends_with(".png"));
+        assert_eq!(fs.get(&res.uri).unwrap(), png);
+
+        assert!(pasted_image::save_pasted_image(
+            fs.as_ref(),
+            "file:///D:/notes/guide.md",
+            b"not-an-image",
+        )
+        .is_err());
+
+        let too_big = vec![0u8; MAX_PASTED_IMAGE_BYTES + 1];
+        assert_eq!(
+            pasted_image::save_pasted_image(fs.as_ref(), "file:///D:/notes/guide.md", &too_big)
+                .unwrap_err()
+                .params["reason"],
+            "image_too_large"
+        );
     }
 }

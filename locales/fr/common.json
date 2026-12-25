@@ -1875,6 +1875,17 @@
     "missing_banner": "Le fichier source a été supprimé ou déplacé. Vos modifications sont toujours en mémoire : utilisez « Enregistrer sous » pour les récupérer.",
     "recovery_banner": "{count, number} brouillon(s) de récupération trouvé(s) (plus récent : {name}).",
     "recovery_restore": "Restaurer",
-    "recovery_discard": "Ignorer"
+    "recovery_discard": "Ignorer",
+    "lang_plain": "Texte brut",
+    "diag_ok": "Valide",
+    "diag_issues": "{count, number} problème(s)",
+    "diag_panel_title": "Diagnostics",
+    "json_format": "Formater",
+    "json_minify": "Minifier",
+    "json_invalid": "Syntaxe JSON invalide ; formatage impossible.",
+    "md_preview": "Aperçu",
+    "md_preview_empty": "Rien à prévisualiser pour l’instant.",
+    "paste_image_save_first": "Enregistrez ce document sur le disque avant de coller des images.",
+    "paste_image_failed": "Impossible d’enregistrer l’image (PNG/JPEG/GIF/WebP jusqu’à 10 Mio)."
   }
 }

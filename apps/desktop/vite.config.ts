@@ -45,6 +45,36 @@ export default defineConfig({
           if (norm.includes('/node_modules/@tauri-apps/')) {
             return 'vendor-tauri';
           }
+          if (norm.includes('/node_modules/@codemirror/lang-markdown/') || norm.includes('/node_modules/@lezer/markdown/')) {
+            return 'cm-lang-markdown';
+          }
+          if (norm.includes('/node_modules/@codemirror/lang-json/') || norm.includes('/node_modules/@lezer/json/')) {
+            return 'cm-lang-json';
+          }
+          if (norm.includes('/node_modules/@codemirror/lang-yaml/') || norm.includes('/node_modules/@lezer/yaml/')) {
+            return 'cm-lang-yaml';
+          }
+          if (norm.includes('/node_modules/@codemirror/lang-xml/') || norm.includes('/node_modules/@lezer/xml/')) {
+            return 'cm-lang-xml';
+          }
+          if (norm.includes('/node_modules/@codemirror/lang-javascript/') || norm.includes('/node_modules/@lezer/javascript/')) {
+            return 'cm-lang-javascript';
+          }
+          if (norm.includes('/node_modules/@codemirror/lang-html/') || norm.includes('/node_modules/@lezer/html/')) {
+            return 'cm-lang-html';
+          }
+          if (norm.includes('/node_modules/@codemirror/lang-css/') || norm.includes('/node_modules/@lezer/css/')) {
+            return 'cm-lang-css';
+          }
+          if (norm.includes('/node_modules/@codemirror/lang-rust/') || norm.includes('/node_modules/@lezer/rust/')) {
+            return 'cm-lang-rust';
+          }
+          if (norm.includes('/node_modules/@codemirror/lang-python/') || norm.includes('/node_modules/@lezer/python/')) {
+            return 'cm-lang-python';
+          }
+          if (norm.includes('/node_modules/@codemirror/lang-sql/')) {
+            return 'cm-lang-sql';
+          }
           if (
             norm.includes('/node_modules/@codemirror/') ||
             norm.includes('/node_modules/@lezer/') ||

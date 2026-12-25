@@ -351,6 +351,26 @@ export type EditorDiscardRecoveryArgs = { draftId: string, };
 
 export type EditorCloseDraftArgs = { draftId: string, };
 
+export type EditorConfigKind = "json" | "xml" | "toml" | "ini" | "yaml";
+
+export type EditorDiagnosticSeverity = "error" | "warning";
+
+export type EditorDiagnostic = { line: number, column: number, severity: EditorDiagnosticSeverity, code: string, message: string, };
+
+export type EditorValidateConfigArgs = { kind: EditorConfigKind, content: string, };
+
+export type EditorValidateConfigResult = { valid: boolean, diagnostics: Array<EditorDiagnostic>, };
+
+export type EditorFormatJsonArgs = { content: string, minify: boolean, };
+
+export type EditorFormatJsonResult = { formatted: string, };
+
+export type EditorRenderMarkdownArgs = { content: string, };
+
+export type EditorRenderMarkdownResult = { html: string, block_count: number, };
+
+export type EditorSavePastedImageResult = { uri: string, relative_path: string, size_bytes: number, };
+
 export type CoreCommandMap = {
   "history_get": { request: undefined; response: HistoryState };
   "history_apply": { request: HistoryApplyArgs; response: HistoryState };
@@ -404,6 +424,9 @@ export type CoreCommandMap = {
   "editor_list_recoveries": { request: undefined; response: Array<EditorRecoveryItem> };
   "editor_discard_recovery": { request: EditorDiscardRecoveryArgs; response: null };
   "editor_close_draft": { request: EditorCloseDraftArgs; response: null };
+  "editor_validate_config": { request: EditorValidateConfigArgs; response: EditorValidateConfigResult };
+  "editor_format_json": { request: EditorFormatJsonArgs; response: EditorFormatJsonResult };
+  "editor_render_markdown_preview": { request: EditorRenderMarkdownArgs; response: EditorRenderMarkdownResult };
 };
 export const CORE_COMMANDS = {
   historyGet: "history_get",
@@ -460,4 +483,7 @@ export const CORE_COMMANDS = {
   editorListRecoveries: "editor_list_recoveries",
   editorDiscardRecovery: "editor_discard_recovery",
   editorCloseDraft: "editor_close_draft",
+  editorValidateConfig: "editor_validate_config",
+  editorFormatJson: "editor_format_json",
+  editorRenderMarkdownPreview: "editor_render_markdown_preview",
 } as const;

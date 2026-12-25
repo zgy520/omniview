@@ -1875,6 +1875,17 @@
     "missing_banner": "Die Quelldatei wurde gelöscht oder verschoben. Ihre Änderungen liegen noch im Speicher – sichern Sie sie über „Speichern unter“.",
     "recovery_banner": "{count, number} ungespeicherte(r) Wiederherstellungsentwurf/-entwürfe gefunden (neuester: {name}).",
     "recovery_restore": "Wiederherstellen",
-    "recovery_discard": "Verwerfen"
+    "recovery_discard": "Verwerfen",
+    "lang_plain": "Klartext",
+    "diag_ok": "Gültig",
+    "diag_issues": "{count, number} Problem(e)",
+    "diag_panel_title": "Diagnose",
+    "json_format": "Formatieren",
+    "json_minify": "Komprimieren",
+    "json_invalid": "Ungültige JSON-Syntax; Formatierung nicht möglich.",
+    "md_preview": "Vorschau",
+    "md_preview_empty": "Noch keine Vorschau verfügbar.",
+    "paste_image_save_first": "Speichern Sie das Dokument vor dem Einfügen von Bildern.",
+    "paste_image_failed": "Bild konnte nicht gespeichert werden (nur PNG/JPEG/GIF/WebP bis 10 MiB)."
   }
 }

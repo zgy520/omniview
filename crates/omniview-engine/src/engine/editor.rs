@@ -1,9 +1,12 @@
 use super::OmniViewEngine;
 use omniview_core::{
-    AppError, EditorCloseDraftArgs, EditorCreateDraftArgs, EditorDiscardRecoveryArgs, EditorFsPort,
-    EditorOpenFileArgs, EditorRecoveryItem, EditorRecoveryWriteArgs, EditorSaveArgs,
-    EditorSaveAsArgs, EditorSaveResult, EditorSaveStatus, EditorSessionSnapshot, LiveResourceStat,
-    ResourceHandle, ResourceMutationKind, ResourceUri, VfsEntry,
+    AppError, EditorCloseDraftArgs, EditorCreateDraftArgs, EditorDiscardRecoveryArgs,
+    EditorFormatJsonArgs, EditorFormatJsonResult, EditorFsPort, EditorOpenFileArgs,
+    EditorRecoveryItem, EditorRecoveryWriteArgs, EditorRenderMarkdownArgs,
+    EditorRenderMarkdownResult, EditorSaveArgs, EditorSaveAsArgs, EditorSavePastedImageResult,
+    EditorSaveResult, EditorSaveStatus, EditorSessionSnapshot, EditorValidateConfigArgs,
+    EditorValidateConfigResult, LiveResourceStat, ResourceHandle, ResourceMutationKind,
+    ResourceUri, VfsEntry,
 };
 use omniview_vfs::VfsRouter;
 use std::sync::Arc;
@@ -129,6 +132,47 @@ impl OmniViewEngine {
     pub fn editor_close_draft_args(&self, args: EditorCloseDraftArgs) -> Result<(), AppError> {
         self.require_text_editor()?.close_draft(&args.draft_id)
     }
+
+    pub fn editor_validate_config_args(
+        &self,
+        args: EditorValidateConfigArgs,
+    ) -> Result<EditorValidateConfigResult, AppError> {
+        self.require_text_editor()?.validate_config(args)
+    }
+
+    pub fn editor_format_json_args(
+        &self,
+        args: EditorFormatJsonArgs,
+    ) -> Result<EditorFormatJsonResult, AppError> {
+        self.require_text_editor()?.format_json(args)
+    }
+
+    pub fn editor_render_markdown_preview_args(
+        &self,
+        args: EditorRenderMarkdownArgs,
+    ) -> Result<EditorRenderMarkdownResult, AppError> {
+        self.require_text_editor()?.render_markdown_preview(args)
+    }
+
+    pub fn editor_save_pasted_image(
+        &self,
+        doc_uri: &str,
+        bytes: &[u8],
+    ) -> Result<EditorSavePastedImageResult, AppError> {
+        let res = self
+            .require_text_editor()?
+            .save_pasted_image(doc_uri, bytes)?;
+        if let Ok(saved_uri) = ResourceUri::parse(&res.uri) {
+            let _ = self.record_resource_mutation(
+                ResourceMutationKind::Created,
+                saved_uri,
+                None,
+                false,
+                false,
+            );
+        }
+        Ok(res)
+    }
 }
 
 #[cfg(test)]
@@ -238,6 +282,37 @@ mod tests {
                 old_uri.as_str().to_string(),
                 target_uri.map(|u| u.as_str().to_string()),
             ));
+        }
+        fn validate_config(
+            &self,
+            _args: EditorValidateConfigArgs,
+        ) -> Result<EditorValidateConfigResult, AppError> {
+            Ok(EditorValidateConfigResult {
+                valid: true,
+                diagnostics: Vec::new(),
+            })
+        }
+        fn format_json(
+            &self,
+            _args: EditorFormatJsonArgs,
+        ) -> Result<EditorFormatJsonResult, AppError> {
+            Err(AppError::internal("unused"))
+        }
+        fn render_markdown_preview(
+            &self,
+            _args: EditorRenderMarkdownArgs,
+        ) -> Result<EditorRenderMarkdownResult, AppError> {
+            Ok(EditorRenderMarkdownResult {
+                html: String::new(),
+                block_count: 0,
+            })
+        }
+        fn save_pasted_image(
+            &self,
+            _doc_uri: &str,
+            _bytes: &[u8],
+        ) -> Result<EditorSavePastedImageResult, AppError> {
+            Err(AppError::internal("unused"))
         }
     }
 

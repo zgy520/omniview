@@ -1875,6 +1875,17 @@
     "missing_banner": "元のファイルが削除または移動されました。編集内容はメモリ内に残っているため、「名前を付けて保存」で退避してください。",
     "recovery_banner": "未保存の復元下書きが {count, number} 件見つかりました（最新：{name}）。",
     "recovery_restore": "復元",
-    "recovery_discard": "破棄"
+    "recovery_discard": "破棄",
+    "lang_plain": "プレーンテキスト",
+    "diag_ok": "構文正常",
+    "diag_issues": "{count, number} 件の問題",
+    "diag_panel_title": "構造診断",
+    "json_format": "整形",
+    "json_minify": "圧縮",
+    "json_invalid": "JSON 構文が無効なため整形できません。",
+    "md_preview": "プレビュー",
+    "md_preview_empty": "プレビューできる内容がありません。",
+    "paste_image_save_first": "画像を貼り付ける前にドキュメントを保存してください。",
+    "paste_image_failed": "画像の保存に失敗しました（10 MiB 以下の PNG/JPEG/GIF/WebP のみ対応）。"
   }
 }

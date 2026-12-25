@@ -30,11 +30,13 @@ pub use engine::{
 };
 pub use logger::{LogLevel, SanitizedLogRecord, SanitizedLogger};
 pub use omniview_core::{
-    EditorCloseDraftArgs, EditorCreateDraftArgs, EditorDiffRow, EditorDiffRowKind,
-    EditorDiscardRecoveryArgs, EditorEncoding, EditorLineEnding, EditorOpenFileArgs,
-    EditorRecoveryItem, EditorRecoveryWriteArgs, EditorSaveArgs, EditorSaveAsArgs,
+    EditorCloseDraftArgs, EditorConfigKind, EditorCreateDraftArgs, EditorDiagnostic,
+    EditorDiagnosticSeverity, EditorDiffRow, EditorDiffRowKind, EditorDiscardRecoveryArgs,
+    EditorEncoding, EditorFormatJsonArgs, EditorFormatJsonResult, EditorLineEnding,
+    EditorOpenFileArgs, EditorRecoveryItem, EditorRecoveryWriteArgs, EditorRenderMarkdownArgs,
+    EditorRenderMarkdownResult, EditorSaveArgs, EditorSaveAsArgs, EditorSavePastedImageResult,
     EditorSaveResult, EditorSaveStatus, EditorSessionSnapshot, EditorStatSnapshot,
-    EDITOR_LIST_RECOVERIES_COMMAND,
+    EditorValidateConfigArgs, EditorValidateConfigResult, EDITOR_LIST_RECOVERIES_COMMAND,
 };
 pub use omniview_plugin_host::{PluginStatus, PDFIUM_PLUGIN_ID};
 pub use sniff::DetectedFormat;

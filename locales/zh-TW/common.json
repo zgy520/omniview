@@ -1875,6 +1875,17 @@
     "missing_banner": "原檔案已被刪除或移走，目前編輯內容仍保留在記憶體中，請按一下另存新檔搶救。",
     "recovery_banner": "發現 {count, number} 份未儲存的復原草稿（最新：{name}）。",
     "recovery_restore": "復原草稿",
-    "recovery_discard": "捨棄"
+    "recovery_discard": "捨棄",
+    "lang_plain": "純文字",
+    "diag_ok": "語法正常",
+    "diag_issues": "{count, number} 處問題",
+    "diag_panel_title": "結構診斷",
+    "json_format": "格式化",
+    "json_minify": "壓縮",
+    "json_invalid": "JSON 語法無效，無法格式化。",
+    "md_preview": "分割預覽",
+    "md_preview_empty": "尚無可預覽內容。",
+    "paste_image_save_first": "請先將文件儲存到磁碟後再貼上圖片。",
+    "paste_image_failed": "貼上圖片儲存失敗，僅支援 10 MiB 以內的 PNG/JPEG/GIF/WebP。"
   }
 }

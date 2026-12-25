@@ -1875,6 +1875,17 @@
     "missing_banner": "The backing file was deleted or moved. Your edits are still in memory—use Save As to rescue them.",
     "recovery_banner": "Found {count, number} unsaved recovery draft(s) (latest: {name}).",
     "recovery_restore": "Restore",
-    "recovery_discard": "Discard"
+    "recovery_discard": "Discard",
+    "lang_plain": "Plain Text",
+    "diag_ok": "Valid",
+    "diag_issues": "{count, number} issue(s)",
+    "diag_panel_title": "Diagnostics",
+    "json_format": "Format",
+    "json_minify": "Minify",
+    "json_invalid": "Invalid JSON syntax; cannot format.",
+    "md_preview": "Preview",
+    "md_preview_empty": "Nothing to preview yet.",
+    "paste_image_save_first": "Save this document to disk before pasting images.",
+    "paste_image_failed": "Could not save pasted image (PNG/JPEG/GIF/WebP up to 10 MiB only)."
   }
 }

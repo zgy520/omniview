@@ -1875,6 +1875,17 @@
     "missing_banner": "원본 파일이 삭제되었거나 이동되었습니다. 편집 내용은 메모리에 남아 있으므로 다른 이름으로 저장하여 복구하세요.",
     "recovery_banner": "저장되지 않은 복구 초안 {count, number}개를 발견했습니다(최신: {name}).",
     "recovery_restore": "복구",
-    "recovery_discard": "삭제"
+    "recovery_discard": "삭제",
+    "lang_plain": "일반 텍스트",
+    "diag_ok": "유효함",
+    "diag_issues": "문제 {count, number}건",
+    "diag_panel_title": "구조 진단",
+    "json_format": "정렬",
+    "json_minify": "압축",
+    "json_invalid": "JSON 구문이 올바르지 않아 정렬할 수 없습니다.",
+    "md_preview": "미리보기",
+    "md_preview_empty": "미리볼 내용이 없습니다.",
+    "paste_image_save_first": "이미지를 붙여넣기 전에 문서를 디스크에 저장하세요.",
+    "paste_image_failed": "붙여넣은 이미지를 저장하지 못했습니다(10 MiB 이하 PNG/JPEG/GIF/WebP만 지원)."
   }
 }

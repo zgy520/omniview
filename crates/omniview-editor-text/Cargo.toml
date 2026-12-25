@@ -6,9 +6,13 @@ license.workspace = true
 
 [dependencies]
 omniview-core.workspace = true
-serde.workspace = true
-serde_json.workspace = true
+ammonia.workspace = true
+blake3.workspace = true
 chardetng.workspace = true
 encoding_rs.workspace = true
+math-core.workspace = true
+pulldown-cmark.workspace = true
+roxmltree.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 uuid.workspace = true
-blake3.workspace = true

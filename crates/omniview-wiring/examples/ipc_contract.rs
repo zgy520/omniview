@@ -17,23 +17,26 @@ use omniview_engine::{
     DocDeleteBookmarkArgs, DocGetIdentityArgs, DocGetResourceStatusArgs, DocIdentity,
     DocInvokeArgs, DocListBookmarksArgs, DocListRecentArgs, DocOpenArgs, DocOpenResponse,
     DocRemoveRecentArgs, DocSaveReadingStateArgs, DocSetActiveArgs, DocUpsertBookmarkArgs,
-    EditorCloseDraftArgs, EditorCreateDraftArgs, EditorDiffRow, EditorDiffRowKind,
-    EditorDiscardRecoveryArgs, EditorEncoding, EditorLineEnding, EditorOpenFileArgs,
-    EditorRecoveryItem, EditorRecoveryWriteArgs, EditorSaveArgs, EditorSaveAsArgs,
+    EditorCloseDraftArgs, EditorConfigKind, EditorCreateDraftArgs, EditorDiagnostic,
+    EditorDiagnosticSeverity, EditorDiffRow, EditorDiffRowKind, EditorDiscardRecoveryArgs,
+    EditorEncoding, EditorFormatJsonArgs, EditorFormatJsonResult, EditorLineEnding,
+    EditorOpenFileArgs, EditorRecoveryItem, EditorRecoveryWriteArgs, EditorRenderMarkdownArgs,
+    EditorRenderMarkdownResult, EditorSaveArgs, EditorSaveAsArgs, EditorSavePastedImageResult,
     EditorSaveResult, EditorSaveStatus, EditorSessionSnapshot, EditorStatSnapshot,
-    EntitlementApplyTokenArgs, ExplorerFilterKind, ExplorerItem, ExplorerLocateResult,
-    ExplorerLocations, ExplorerLookupArgs, ExplorerLookupResult, ExplorerRevalidateResult,
-    ExplorerSearchCancelArgs, ExplorerSearchHit, ExplorerSearchStartArgs,
-    ExplorerSearchStartResult, ExplorerSearchStepArgs, ExplorerSearchStepResult,
-    ExplorerSnapshotCloseArgs, ExplorerSnapshotContinueArgs, ExplorerSnapshotLocateArgs,
-    ExplorerSnapshotMeta, ExplorerSnapshotOpenArgs, ExplorerSnapshotResolveArgs,
-    ExplorerSnapshotRevalidateArgs, ExplorerSnapshotStatus, ExplorerSnapshotWindow,
-    ExplorerSnapshotWindowArgs, ExplorerSortKey, ExplorerSortState, FsCreateDirArgs,
-    FsCreateFileArgs, FsDeleteArgs, FsDeleteFailure, FsDeleteResult, FsDeleteStatus, FsEntryResult,
-    FsRenameArgs, FsTransferArgs, FsTransferConflict, FsTransferConflictPolicy, FsTransferFailure,
-    FsTransferItemResult, FsTransferMode, FsTransferResult, FsTransferStatus, HistoryApplyArgs,
-    HistoryState, OmniViewEngine, OpenHistory, PluginInstallArgs, PluginStatusArgs, PrefsGetArgs,
-    PrefsSetArgs, ProviderInvokeArgs, RequestCancelArgs, WorkspaceSaveArgs, AD_SLOT_CONFIG_COMMAND,
+    EditorValidateConfigArgs, EditorValidateConfigResult, EntitlementApplyTokenArgs,
+    ExplorerFilterKind, ExplorerItem, ExplorerLocateResult, ExplorerLocations, ExplorerLookupArgs,
+    ExplorerLookupResult, ExplorerRevalidateResult, ExplorerSearchCancelArgs, ExplorerSearchHit,
+    ExplorerSearchStartArgs, ExplorerSearchStartResult, ExplorerSearchStepArgs,
+    ExplorerSearchStepResult, ExplorerSnapshotCloseArgs, ExplorerSnapshotContinueArgs,
+    ExplorerSnapshotLocateArgs, ExplorerSnapshotMeta, ExplorerSnapshotOpenArgs,
+    ExplorerSnapshotResolveArgs, ExplorerSnapshotRevalidateArgs, ExplorerSnapshotStatus,
+    ExplorerSnapshotWindow, ExplorerSnapshotWindowArgs, ExplorerSortKey, ExplorerSortState,
+    FsCreateDirArgs, FsCreateFileArgs, FsDeleteArgs, FsDeleteFailure, FsDeleteResult,
+    FsDeleteStatus, FsEntryResult, FsRenameArgs, FsTransferArgs, FsTransferConflict,
+    FsTransferConflictPolicy, FsTransferFailure, FsTransferItemResult, FsTransferMode,
+    FsTransferResult, FsTransferStatus, HistoryApplyArgs, HistoryState, OmniViewEngine,
+    OpenHistory, PluginInstallArgs, PluginStatusArgs, PrefsGetArgs, PrefsSetArgs,
+    ProviderInvokeArgs, RequestCancelArgs, WorkspaceSaveArgs, AD_SLOT_CONFIG_COMMAND,
     DOC_BEGIN_READING_EPOCH_COMMAND, DOC_CLEAR_RECENT_COMMAND, EDITOR_LIST_RECOVERIES_COMMAND,
     ENTITLEMENT_CLEAR_TOKEN_COMMAND, ENTITLEMENT_STATUS_COMMAND, EXPLORER_LOCATIONS_COMMAND,
     HISTORY_GET_COMMAND, PDFIUM_PLUGIN_ID,
@@ -1013,6 +1016,16 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<EditorRecoveryItem>(&cfg),
         declaration::<EditorDiscardRecoveryArgs>(&cfg),
         declaration::<EditorCloseDraftArgs>(&cfg),
+        declaration::<EditorConfigKind>(&cfg),
+        declaration::<EditorDiagnosticSeverity>(&cfg),
+        declaration::<EditorDiagnostic>(&cfg),
+        declaration::<EditorValidateConfigArgs>(&cfg),
+        declaration::<EditorValidateConfigResult>(&cfg),
+        declaration::<EditorFormatJsonArgs>(&cfg),
+        declaration::<EditorFormatJsonResult>(&cfg),
+        declaration::<EditorRenderMarkdownArgs>(&cfg),
+        declaration::<EditorRenderMarkdownResult>(&cfg),
+        declaration::<EditorSavePastedImageResult>(&cfg),
     ]
     .concat();
     let core_commands = [
@@ -1244,6 +1257,21 @@ fn outputs() -> BTreeMap<&'static str, String> {
             EditorCloseDraftArgs::COMMAND,
             OmniViewEngine::editor_close_draft_args,
         ),
+        core_command(
+            &cfg,
+            EditorValidateConfigArgs::COMMAND,
+            OmniViewEngine::editor_validate_config_args,
+        ),
+        core_command(
+            &cfg,
+            EditorFormatJsonArgs::COMMAND,
+            OmniViewEngine::editor_format_json_args,
+        ),
+        core_command(
+            &cfg,
+            EditorRenderMarkdownArgs::COMMAND,
+            OmniViewEngine::editor_render_markdown_preview_args,
+        ),
     ]
     .concat();
     let command_names = [
@@ -1319,6 +1347,12 @@ fn outputs() -> BTreeMap<&'static str, String> {
         ("editorListRecoveries", EDITOR_LIST_RECOVERIES_COMMAND),
         ("editorDiscardRecovery", EditorDiscardRecoveryArgs::COMMAND),
         ("editorCloseDraft", EditorCloseDraftArgs::COMMAND),
+        ("editorValidateConfig", EditorValidateConfigArgs::COMMAND),
+        ("editorFormatJson", EditorFormatJsonArgs::COMMAND),
+        (
+            "editorRenderMarkdownPreview",
+            EditorRenderMarkdownArgs::COMMAND,
+        ),
     ]
     .map(|(key, command)| format!("  {key}: {command:?},\n"))
     .concat();
@@ -2257,6 +2291,20 @@ fn dispatch(
             engine.editor_close_draft_args(serde_json::from_value(args).map_err(invalid)?)?,
         )
         .map_err(invalid),
+        EditorValidateConfigArgs::COMMAND => serde_json::to_value(
+            engine.editor_validate_config_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        EditorFormatJsonArgs::COMMAND => serde_json::to_value(
+            engine.editor_format_json_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        EditorRenderMarkdownArgs::COMMAND => {
+            serde_json::to_value(engine.editor_render_markdown_preview_args(
+                serde_json::from_value(args).map_err(invalid)?,
+            )?)
+            .map_err(invalid)
+        }
         _ => Err(AppError::unsupported_action("contract", "unknown-command")),
     }
 }

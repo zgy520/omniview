@@ -7,9 +7,11 @@
 use crate::state::{spawn_engine, AppState};
 use omniview_core::AppError;
 use omniview_engine::{
-    EditorCloseDraftArgs, EditorCreateDraftArgs, EditorDiscardRecoveryArgs, EditorEncoding,
-    EditorLineEnding, EditorOpenFileArgs, EditorRecoveryItem, EditorRecoveryWriteArgs,
-    EditorSaveArgs, EditorSaveAsArgs, EditorSaveResult, EditorSessionSnapshot,
+    EditorCloseDraftArgs, EditorConfigKind, EditorCreateDraftArgs, EditorDiscardRecoveryArgs,
+    EditorEncoding, EditorFormatJsonArgs, EditorFormatJsonResult, EditorLineEnding,
+    EditorOpenFileArgs, EditorRecoveryItem, EditorRecoveryWriteArgs, EditorRenderMarkdownArgs,
+    EditorRenderMarkdownResult, EditorSaveArgs, EditorSaveAsArgs, EditorSavePastedImageResult,
+    EditorSaveResult, EditorSessionSnapshot, EditorValidateConfigArgs, EditorValidateConfigResult,
 };
 use omniview_vfs::uri_from_local_path;
 use tauri::State;
@@ -191,4 +193,83 @@ pub(crate) async fn editor_pick_save_uri(
     })
     .await
     .map_err(|e| AppError::internal(format!("task join: {e}")))?
+}
+
+#[tauri::command]
+pub(crate) async fn editor_validate_config(
+    state: State<'_, AppState>,
+    kind: EditorConfigKind,
+    content: String,
+) -> Result<EditorValidateConfigResult, AppError> {
+    spawn_engine(&state, move |engine| {
+        engine.editor_validate_config_args(EditorValidateConfigArgs { kind, content })
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn editor_format_json(
+    state: State<'_, AppState>,
+    content: String,
+    minify: Option<bool>,
+) -> Result<EditorFormatJsonResult, AppError> {
+    spawn_engine(&state, move |engine| {
+        engine.editor_format_json_args(EditorFormatJsonArgs {
+            content,
+            minify: minify.unwrap_or(false),
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn editor_render_markdown_preview(
+    state: State<'_, AppState>,
+    content: String,
+) -> Result<EditorRenderMarkdownResult, AppError> {
+    spawn_engine(&state, move |engine| {
+        engine.editor_render_markdown_preview_args(EditorRenderMarkdownArgs { content })
+    })
+    .await
+}
+
+fn percent_decode_header(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Saves a pasted clipboard image as raw binary bytes (ZERO JSON Base64)
+/// into the Markdown document's sibling `assets/` directory.
+#[tauri::command]
+pub(crate) async fn editor_save_pasted_image(
+    state: State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<EditorSavePastedImageResult, AppError> {
+    let header_val = request
+        .headers()
+        .get("x-omniview-doc-uri")
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| AppError::internal("missing x-omniview-doc-uri header"))?;
+    let doc_uri = percent_decode_header(header_val);
+    let bytes =
+        crate::commands::snapshot::extract_binary_request_body(request.body())?.into_owned();
+    spawn_engine(&state, move |engine| {
+        engine.editor_save_pasted_image(&doc_uri, &bytes)
+    })
+    .await
 }

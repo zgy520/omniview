@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { EditorState } from '@codemirror/state';
+import { Compartment, EditorState } from '@codemirror/state';
 import {
   drawSelection,
   EditorView,
@@ -14,11 +14,22 @@ import {
   history,
   historyKeymap,
   redo,
+  toggleComment,
   undo,
 } from '@codemirror/commands';
-import { bracketMatching, foldGutter, foldKeymap } from '@codemirror/language';
-import { openSearchPanel, searchKeymap } from '@codemirror/search';
+import {
+  bracketMatching,
+  foldGutter,
+  foldKeymap,
+  syntaxHighlighting,
+} from '@codemirror/language';
+import {
+  openSearchPanel,
+  searchKeymap,
+  selectNextOccurrence,
+} from '@codemirror/search';
 import type {
+  EditorDiagnostic,
   EditorDiffRow,
   EditorEncoding,
   EditorLineEnding,
@@ -34,6 +45,15 @@ import {
   uriMatchesMutation,
 } from '../explorer/directoryUri';
 import { EditorConflictModal } from './EditorConflictModal';
+import {
+  type EditorLanguageId,
+  loadLanguageExtension,
+  omniHighlightStyle,
+  resolveConfigKind,
+  resolveEditorLanguage,
+  resolveLanguageLabel,
+} from './languageLoader';
+import { MarkdownSplitPreview } from './MarkdownSplitPreview';
 
 export interface LightweightEditorProps {
   viewId: string;
@@ -50,6 +70,8 @@ export interface LightweightEditorProps {
 }
 
 const RECOVERY_DEBOUNCE_MS = 2500;
+const DIAGNOSTICS_DEBOUNCE_MS = 350;
+const MARKDOWN_PREVIEW_DEBOUNCE_MS = 200;
 
 const editorTheme = EditorView.theme({
   '&': {
@@ -113,6 +135,10 @@ export function LightweightTextEditor({
   const { t } = useTranslation('common');
   const hostRef = useRef<HTMLDivElement | null>(null);
   const cmRef = useRef<EditorView | null>(null);
+  const languageCompartmentRef = useRef<Compartment | null>(null);
+  if (!languageCompartmentRef.current) {
+    languageCompartmentRef.current = new Compartment();
+  }
 
   const [uri, setUri] = useState<string | null>(initialUri);
   const [title, setTitle] = useState(initialTitle);
@@ -123,16 +149,27 @@ export function LightweightTextEditor({
   const [saveError, setSaveError] = useState<string | null>(null);
   const [missing, setMissing] = useState(false);
   const [cursor, setCursor] = useState({ line: initialLine ?? 1, col: 1, lines: 1, bytes: initialContent.length });
+  const [docTick, setDocTick] = useState(0);
+  const [diagnostics, setDiagnostics] = useState<EditorDiagnostic[]>([]);
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const [mdPreviewOpen, setMdPreviewOpen] = useState(false);
+  const [mdHtml, setMdHtml] = useState('');
+  const [mdLoading, setMdLoading] = useState(false);
   const [conflict, setConflict] = useState<{
     targetUri: string | null;
     rows: EditorDiffRow[];
     truncated: boolean;
   } | null>(null);
 
+  const language: EditorLanguageId = useMemo(() => resolveEditorLanguage(title), [title]);
+  const configKind = useMemo(() => resolveConfigKind(title), [title]);
+
   const uriRef = useRef(uri);
   uriRef.current = uri;
   const titleRef = useRef(title);
   titleRef.current = title;
+  const languageRef = useRef(language);
+  languageRef.current = language;
   const encodingRef = useRef(encoding);
   encodingRef.current = encoding;
   const lineEndingRef = useRef(lineEnding);
@@ -141,6 +178,10 @@ export function LightweightTextEditor({
   dirtyRef.current = dirty;
   const savedAnyRef = useRef(false);
   const recoveryTimerRef = useRef<number | null>(null);
+  const diagTimerRef = useRef<number | null>(null);
+  const diagReqRef = useRef(0);
+  const mdTimerRef = useRef<number | null>(null);
+  const mdReqRef = useRef(0);
   const encoder = useMemo(() => new TextEncoder(), []);
 
   const currentContent = useCallback((): string => {
@@ -271,7 +312,17 @@ export function LightweightTextEditor({
         bracketMatching(),
         foldGutter(),
         drawSelection(),
-        keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, ...foldKeymap]),
+        EditorState.allowMultipleSelections.of(true),
+        syntaxHighlighting(omniHighlightStyle),
+        languageCompartmentRef.current!.of([]),
+        keymap.of([
+          { key: 'Mod-/', run: toggleComment },
+          { key: 'Mod-d', run: selectNextOccurrence },
+          ...defaultKeymap,
+          ...historyKeymap,
+          ...searchKeymap,
+          ...foldKeymap,
+        ]),
         editorTheme,
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
@@ -280,6 +331,7 @@ export function LightweightTextEditor({
               setDirty(true);
               notifyDirtyGuardChanged();
             }
+            setDocTick((n) => n + 1);
             scheduleRecovery();
           }
           if (update.docChanged || update.selectionSet) {
@@ -357,6 +409,181 @@ export function LightweightTextEditor({
     });
   }, []);
 
+  // Lazy-load the CodeMirror language extension matching the active file name.
+  useEffect(() => {
+    let cancelled = false;
+    void loadLanguageExtension(language)
+      .then((ext) => {
+        if (cancelled) return;
+        const view = cmRef.current;
+        const compartment = languageCompartmentRef.current;
+        if (!view || !compartment) return;
+        view.dispatch({
+          effects: compartment.reconfigure(ext ?? []),
+        });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [language, draftId]);
+
+  // Debounced structural diagnostics for config formats (JSON/YAML/XML/TOML/INI).
+  useEffect(() => {
+    if (diagTimerRef.current !== null) {
+      window.clearTimeout(diagTimerRef.current);
+      diagTimerRef.current = null;
+    }
+    if (!configKind) {
+      setDiagnostics([]);
+      setDiagnosticsOpen(false);
+      return;
+    }
+    const reqId = ++diagReqRef.current;
+    diagTimerRef.current = window.setTimeout(() => {
+      diagTimerRef.current = null;
+      void editorClient
+        .validateConfig({ kind: configKind, content: currentContent() })
+        .then((res) => {
+          if (reqId !== diagReqRef.current) return;
+          setDiagnostics(res.diagnostics);
+        })
+        .catch(() => {});
+    }, DIAGNOSTICS_DEBOUNCE_MS);
+    return () => {
+      if (diagTimerRef.current !== null) {
+        window.clearTimeout(diagTimerRef.current);
+        diagTimerRef.current = null;
+      }
+    };
+  }, [configKind, currentContent, docTick, draftId]);
+
+  // Debounced server-sanitized Markdown split preview.
+  useEffect(() => {
+    if (mdTimerRef.current !== null) {
+      window.clearTimeout(mdTimerRef.current);
+      mdTimerRef.current = null;
+    }
+    if (language !== 'markdown' || !mdPreviewOpen) {
+      setMdLoading(false);
+      return;
+    }
+    const reqId = ++mdReqRef.current;
+    setMdLoading(true);
+    mdTimerRef.current = window.setTimeout(() => {
+      mdTimerRef.current = null;
+      void editorClient
+        .renderMarkdownPreview(currentContent())
+        .then((res) => {
+          if (reqId !== mdReqRef.current) return;
+          setMdHtml(res.html);
+          setMdLoading(false);
+        })
+        .catch(() => {
+          if (reqId !== mdReqRef.current) return;
+          setMdLoading(false);
+        });
+    }, MARKDOWN_PREVIEW_DEBOUNCE_MS);
+    return () => {
+      if (mdTimerRef.current !== null) {
+        window.clearTimeout(mdTimerRef.current);
+        mdTimerRef.current = null;
+      }
+    };
+  }, [currentContent, docTick, draftId, language, mdPreviewOpen]);
+
+  const jumpToDiagnostic = useCallback((diag: EditorDiagnostic) => {
+    const view = cmRef.current;
+    if (!view) return;
+    const clampedLine = Math.max(1, Math.min(diag.line, view.state.doc.lines));
+    const lineInfo = view.state.doc.line(clampedLine);
+    const colOffset = Math.max(0, diag.column - 1);
+    const pos = Math.min(lineInfo.from + colOffset, lineInfo.to);
+    view.dispatch({
+      selection: { anchor: pos },
+      effects: EditorView.scrollIntoView(pos, { y: 'center' }),
+    });
+    view.focus();
+  }, []);
+
+  const handleFormatJson = useCallback(
+    async (minify: boolean) => {
+      const view = cmRef.current;
+      if (!view) return;
+      setSaveError(null);
+      try {
+        const res = await editorClient.formatJson({
+          content: view.state.doc.toString(),
+          minify,
+        });
+        const prev = view.state.doc.toString();
+        if (res.formatted !== prev) {
+          view.dispatch({
+            changes: { from: 0, to: view.state.doc.length, insert: res.formatted },
+          });
+        }
+        view.focus();
+      } catch {
+        setSaveError(t('editor.json_invalid'));
+      }
+    },
+    [t],
+  );
+
+  const handlePaste = useCallback(
+    (e: React.ClipboardEvent<HTMLDivElement>) => {
+      if (languageRef.current !== 'markdown') return;
+      const items = e.clipboardData?.items;
+      let imageBlob: Blob | null = null;
+      if (items) {
+        for (let i = 0; i < items.length; i += 1) {
+          const item = items[i];
+          if (item && item.type.startsWith('image/')) {
+            imageBlob = item.getAsFile();
+            if (imageBlob) break;
+          }
+        }
+      }
+      if (!imageBlob && e.clipboardData?.files) {
+        for (let i = 0; i < e.clipboardData.files.length; i += 1) {
+          const file = e.clipboardData.files[i];
+          if (file && file.type.startsWith('image/')) {
+            imageBlob = file;
+            break;
+          }
+        }
+      }
+      if (!imageBlob) return;
+
+      e.preventDefault();
+      const docUri = uriRef.current;
+      if (!docUri) {
+        setSaveError(t('editor.paste_image_save_first'));
+        return;
+      }
+
+      setSaveError(null);
+      void imageBlob
+        .arrayBuffer()
+        .then((buf) => editorClient.savePastedImage(docUri, new Uint8Array(buf)))
+        .then((res) => {
+          const view = cmRef.current;
+          if (!view) return;
+          const markdownRef = `![](${res.relative_path})`;
+          const sel = view.state.selection.main;
+          view.dispatch({
+            changes: { from: sel.from, to: sel.to, insert: markdownRef },
+            selection: { anchor: sel.from + markdownRef.length },
+          });
+          view.focus();
+        })
+        .catch(() => {
+          setSaveError(t('editor.paste_image_failed'));
+        });
+    },
+    [t],
+  );
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.nativeEvent.isComposing) return;
     if ((e.ctrlKey || e.metaKey) && !e.altKey) {
@@ -376,6 +603,7 @@ export function LightweightTextEditor({
     <div
       data-testid="lightweight-text-editor"
       onKeyDown={handleKeyDown}
+      onPaste={handlePaste}
       className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--ov-bg)] text-[var(--ov-fg)]"
     >
       <div className="ov-docbar flex min-w-0 shrink-0 flex-wrap items-center gap-1.5 px-2 py-1 text-xs">
@@ -440,6 +668,43 @@ export function LightweightTextEditor({
         >
           {t('editor.find_replace')}
         </button>
+        {configKind === 'json' && (
+          <>
+            <span className="ov-divider" aria-hidden="true" />
+            <button
+              type="button"
+              data-testid="editor-json-format-btn"
+              onClick={() => void handleFormatJson(false)}
+              className="ov-btn-ghost h-6 shrink-0 px-2"
+            >
+              {t('editor.json_format')}
+            </button>
+            <button
+              type="button"
+              data-testid="editor-json-minify-btn"
+              onClick={() => void handleFormatJson(true)}
+              className="ov-btn-ghost h-6 shrink-0 px-2"
+            >
+              {t('editor.json_minify')}
+            </button>
+          </>
+        )}
+        {language === 'markdown' && (
+          <>
+            <span className="ov-divider" aria-hidden="true" />
+            <button
+              type="button"
+              data-testid="editor-md-preview-toggle"
+              aria-pressed={mdPreviewOpen}
+              onClick={() => setMdPreviewOpen((prev) => !prev)}
+              className={`ov-btn-ghost h-6 shrink-0 px-2 ${
+                mdPreviewOpen ? 'bg-[var(--ov-accent-soft)] font-medium' : ''
+              }`}
+            >
+              {t('editor.md_preview')}
+            </button>
+          </>
+        )}
         <div className="ms-auto flex shrink-0 items-center gap-1.5">
           <select
             aria-label={t('editor.encoding')}
@@ -528,18 +793,88 @@ export function LightweightTextEditor({
         </div>
       )}
 
-      <div ref={hostRef} className="min-h-0 min-w-0 flex-1 overflow-hidden" />
+      <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+        <div ref={hostRef} className="min-h-0 min-w-0 flex-1 overflow-hidden" />
+        {language === 'markdown' && mdPreviewOpen && (
+          <MarkdownSplitPreview html={mdHtml} activeLine={cursor.line} loading={mdLoading} />
+        )}
+      </div>
+
+      {configKind && diagnosticsOpen && diagnostics.length > 0 && (
+        <div
+          data-testid="editor-diagnostics-panel"
+          className="flex max-h-36 min-w-0 shrink-0 flex-col overflow-hidden border-t border-[var(--ov-border-subtle)] bg-[var(--ov-chrome)]"
+        >
+          <div className="flex shrink-0 items-center justify-between border-b border-[var(--ov-border-subtle)] px-3 py-1 text-[11px] font-medium text-[var(--ov-muted)]">
+            <span>{t('editor.diag_panel_title')}</span>
+            <button
+              type="button"
+              onClick={() => setDiagnosticsOpen(false)}
+              className="ov-btn-ghost h-5 px-1.5 text-[11px]"
+            >
+              {t('entitlement.close')}
+            </button>
+          </div>
+          <ul className="min-h-0 min-w-0 flex-1 overflow-auto divide-y divide-[var(--ov-border-subtle)]">
+            {diagnostics.map((d, idx) => (
+              <li key={`${d.code}-${d.line}-${d.column}-${idx}`} className="min-w-0">
+                <button
+                  type="button"
+                  data-testid="editor-diagnostic-item"
+                  onClick={() => jumpToDiagnostic(d)}
+                  className="flex w-full min-w-0 items-start gap-2 px-3 py-1 text-start text-[11px] hover:bg-[var(--ov-surface)]"
+                >
+                  <span
+                    className={`ov-num shrink-0 font-mono ${
+                      d.severity === 'error' ? 'text-[var(--ov-danger)]' : 'text-[var(--ov-log-warn)]'
+                    }`}
+                  >
+                    {d.line}:{d.column}
+                  </span>
+                  <span className="min-w-0 flex-1 wrap-anywhere text-[var(--ov-fg)]">
+                    {d.message}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       <div className="flex min-w-0 shrink-0 items-center justify-between gap-3 border-t border-[var(--ov-border-subtle)] bg-[var(--ov-chrome)] px-3 py-1 text-[11px] text-[var(--ov-muted)]">
-        <span className="ov-num truncate">
-          {t('editor.cursor_pos', {
-            line: cursor.line,
-            col: cursor.col,
-            lines: cursor.lines,
-            bytes: cursor.bytes,
-          })}
-        </span>
-        <span className="shrink-0">{dirty ? t('editor.unsaved') : t('editor.saved')}</span>
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="ov-num truncate">
+            {t('editor.cursor_pos', {
+              line: cursor.line,
+              col: cursor.col,
+              lines: cursor.lines,
+              bytes: cursor.bytes,
+            })}
+          </span>
+          {configKind && (
+            <button
+              type="button"
+              data-testid="editor-diagnostics-pill"
+              disabled={diagnostics.length === 0}
+              onClick={() => setDiagnosticsOpen((prev) => !prev)}
+              className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] ${
+                diagnostics.length > 0
+                  ? 'cursor-pointer bg-[var(--ov-log-error-bg)] text-[var(--ov-danger)]'
+                  : 'cursor-default text-[var(--ov-muted)]'
+              }`}
+            >
+              {diagnostics.length > 0
+                ? t('editor.diag_issues', { count: diagnostics.length })
+                : t('editor.diag_ok')}
+            </button>
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-3">
+          <span data-testid="editor-language-badge" className="shrink-0">
+            {resolveLanguageLabel(language, t('editor.lang_plain'))}
+          </span>
+          <span className="shrink-0">{dirty ? t('editor.unsaved') : t('editor.saved')}</span>
+        </div>
       </div>
 
       {conflict && (

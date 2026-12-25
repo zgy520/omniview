@@ -249,6 +249,99 @@ impl EditorCloseDraftArgs {
     pub const COMMAND: &'static str = "editor_close_draft";
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum EditorConfigKind {
+    Json,
+    Xml,
+    Toml,
+    Ini,
+    Yaml,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum EditorDiagnosticSeverity {
+    Error,
+    Warning,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct EditorDiagnostic {
+    pub line: u32,
+    pub column: u32,
+    pub severity: EditorDiagnosticSeverity,
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct EditorValidateConfigArgs {
+    pub kind: EditorConfigKind,
+    pub content: String,
+}
+
+impl EditorValidateConfigArgs {
+    pub const COMMAND: &'static str = "editor_validate_config";
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct EditorValidateConfigResult {
+    pub valid: bool,
+    pub diagnostics: Vec<EditorDiagnostic>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct EditorFormatJsonArgs {
+    pub content: String,
+    #[serde(default)]
+    pub minify: bool,
+}
+
+impl EditorFormatJsonArgs {
+    pub const COMMAND: &'static str = "editor_format_json";
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct EditorFormatJsonResult {
+    pub formatted: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct EditorRenderMarkdownArgs {
+    pub content: String,
+}
+
+impl EditorRenderMarkdownArgs {
+    pub const COMMAND: &'static str = "editor_render_markdown_preview";
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct EditorRenderMarkdownResult {
+    pub html: String,
+    pub block_count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct EditorSavePastedImageResult {
+    pub uri: String,
+    pub relative_path: String,
+    pub size_bytes: u64,
+}
+
 /// Minimal headless filesystem port injected into `omniview-editor-text` so the
 /// editor crate stays strictly decoupled from `omniview-vfs` and platform I/O.
 pub trait EditorFsPort: Send + Sync {
@@ -283,4 +376,18 @@ pub trait TextEditorPort: Send + Sync {
         target_uri: Option<&ResourceUri>,
         is_dir: bool,
     );
+    fn validate_config(
+        &self,
+        args: EditorValidateConfigArgs,
+    ) -> Result<EditorValidateConfigResult, AppError>;
+    fn format_json(&self, args: EditorFormatJsonArgs) -> Result<EditorFormatJsonResult, AppError>;
+    fn render_markdown_preview(
+        &self,
+        args: EditorRenderMarkdownArgs,
+    ) -> Result<EditorRenderMarkdownResult, AppError>;
+    fn save_pasted_image(
+        &self,
+        doc_uri: &str,
+        bytes: &[u8],
+    ) -> Result<EditorSavePastedImageResult, AppError>;
 }

@@ -2838,10 +2838,14 @@ dependencies = [
 name = "omniview-editor-text"
 version = "0.3.0"
 dependencies = [
+ "ammonia",
  "blake3",
  "chardetng",
  "encoding_rs",
+ "math-core",
  "omniview-core",
+ "pulldown-cmark",
+ "roxmltree",
  "serde",
  "serde_json",
  "uuid",

@@ -1,10 +1,16 @@
+import { invoke } from '@tauri-apps/api/core';
 import {
   CORE_COMMANDS,
+  type EditorConfigKind,
   type EditorEncoding,
+  type EditorFormatJsonResult,
   type EditorLineEnding,
   type EditorRecoveryItem,
+  type EditorRenderMarkdownResult,
+  type EditorSavePastedImageResult,
   type EditorSaveResult,
   type EditorSessionSnapshot,
+  type EditorValidateConfigResult,
 } from '../generated/core';
 import { DESKTOP_SYSTEM_COMMANDS } from '../generated/desktop/system';
 import { invokeDesktopCommand } from './contractClient';
@@ -107,6 +113,46 @@ export const editorClient = {
     if (!isTauriRuntime()) return null;
     return invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.editorPickSaveUri, {
       defaultName,
+    });
+  },
+
+  async validateConfig(args: {
+    kind: EditorConfigKind;
+    content: string;
+  }): Promise<EditorValidateConfigResult> {
+    return invokeCoreCommand(CORE_COMMANDS.editorValidateConfig, {
+      kind: args.kind,
+      content: args.content,
+    });
+  },
+
+  async formatJson(args: {
+    content: string;
+    minify?: boolean;
+  }): Promise<EditorFormatJsonResult> {
+    return invokeCoreCommand(CORE_COMMANDS.editorFormatJson, {
+      content: args.content,
+      minify: Boolean(args.minify),
+    });
+  },
+
+  async renderMarkdownPreview(content: string): Promise<EditorRenderMarkdownResult> {
+    return invokeCoreCommand(CORE_COMMANDS.editorRenderMarkdownPreview, {
+      content,
+    });
+  },
+
+  /**
+   * Sends raw image bytes over Tauri IPC (`InvokeBody::Raw`) with zero JSON Base64.
+   */
+  async savePastedImage(
+    docUri: string,
+    bytes: Uint8Array,
+  ): Promise<EditorSavePastedImageResult> {
+    return invoke<EditorSavePastedImageResult>('editor_save_pasted_image', bytes, {
+      headers: {
+        'x-omniview-doc-uri': encodeURIComponent(docUri),
+      },
     });
   },
 };

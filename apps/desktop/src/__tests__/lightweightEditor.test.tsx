@@ -25,6 +25,10 @@ vi.mock('../services/editorClient', () => ({
     discardRecovery: vi.fn().mockResolvedValue(undefined),
     closeDraft: vi.fn().mockResolvedValue(undefined),
     pickSaveUri: vi.fn(),
+    validateConfig: vi.fn().mockResolvedValue({ valid: true, diagnostics: [] }),
+    formatJson: vi.fn(),
+    renderMarkdownPreview: vi.fn().mockResolvedValue({ html: '', block_count: 0 }),
+    savePastedImage: vi.fn(),
   },
 }));
 
