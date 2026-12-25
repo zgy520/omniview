@@ -694,6 +694,7 @@ export const explorer = [
       await expect('F6 moves keyboard focus to the document pane', `id('split-pane-primary')?.contains(active()) && text(id('split-pane-primary')).includes('Blue cedar')`);
       await hit('split-swap-btn');
       await expect('swap moves the document and directory together', `text(id('split-pane-secondary')).includes('Blue cedar') && id('split-pane-primary')?.contains(row('Shelf'))`);
+      await expect('the fixed split action reflects mixed panes', `id('shell-split-toggle-btn')?.ariaPressed==='true'`);
       await click(`tab('chapter2.txt')`); await ui.ctrl('w');
       await expect('closing the document retains the directory', `visible(row('Shelf')) && !id('split-pane-container') && !tab('chapter2.txt')`);
     },

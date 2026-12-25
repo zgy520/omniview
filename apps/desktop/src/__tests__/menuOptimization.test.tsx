@@ -187,6 +187,30 @@ describe('Menu optimization (M1–M5)', () => {
     expect(change).not.toHaveBeenCalled();
   });
 
+  it('uses the same customized shortcuts in the title bar and application menus', async () => {
+    const tab = makeTextTab(1, 'file:///D:/docs/report.txt', 'report.txt');
+    useAppStore.setState({ tabs: [tab], activeDocId: 1 });
+    await renderApp();
+    const previous = useAppStore.getState().shortcutOverrides;
+    try {
+      act(() => useAppStore.setState({
+        shortcutOverrides: { open_file: 'Alt+O', command_palette: 'Alt+K', open_settings: 'Alt+S', return_to_folder: 'Alt+E' },
+      }));
+      expect(screen.getByTestId('shell-open-file-btn').title).toContain('Alt+O');
+      expect(screen.getByTestId('shell-command-palette-btn').title).toContain('Alt+K');
+      expect(screen.getByTestId('shell-settings-btn').title).toContain('Alt+S');
+      expect(screen.getByTestId('shell-locate-btn').title).toContain('Alt+E');
+      const menu = within(screen.getByTestId('app-menubar'));
+      fireEvent.click(menu.getByRole('menuitem', { name: 'File' }));
+      expect(screen.getByTestId('file-menu-popover')).toHaveTextContent('Alt+O');
+      fireEvent.click(menu.getByRole('menuitem', { name: 'Help' }));
+      expect(screen.getByTestId('help-menu-palette-btn')).toHaveTextContent('Alt+K');
+      expect(screen.getByTestId('help-menu-palette-btn')).not.toHaveTextContent('Ctrl+K');
+    } finally {
+      act(() => useAppStore.setState({ shortcutOverrides: previous }));
+    }
+  });
+
   it('M1 + M4: merges menubar into titlebar, separates menubar and toolbar ARIA roles, supports hover/arrow switch, F10 and solo Alt', async () => {
     const tab = makeTextTab(1, 'file:///D:/very/long/nested/folder/path/report.txt', 'report.txt');
     useAppStore.setState({ tabs: [tab], activeDocId: 1 });

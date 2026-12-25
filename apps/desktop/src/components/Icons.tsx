@@ -180,6 +180,15 @@ export function IconMore({ size = 15, className = '' }: IconProps) {
   );
 }
 
+export function IconFileOpen({ size = 16, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d="M6 9V4a2 2 0 0 1 2-2h6l6 6v12a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2v-1M14 2v6h6" />
+      <path d="M2 14h11m-4-4 4 4-4 4" />
+    </svg>
+  );
+}
+
 export function IconFolderOpen({ size = 14, className = '' }: IconProps) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">

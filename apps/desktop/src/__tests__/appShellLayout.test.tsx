@@ -361,6 +361,12 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
 
     // 2. Switch to Image tab -> top menu & quick toolbar stay stable, document bar and status swap cleanly
     const quickToolbar = screen.getByTestId('shell-quick-toolbar');
+    expect(within(quickToolbar).getAllByRole('button').map(btn => btn.dataset.testid)).toEqual([
+      'shell-snapshot-btn', 'shell-command-palette-btn', 'shell-settings-btn',
+    ]);
+    expect(within(screen.getByTestId('shell-navigation')).getAllByRole('button').map(btn => btn.dataset.testid)).toEqual([
+      'shell-previous-location-btn', 'shell-home-btn', 'shell-open-file-btn',
+    ]);
     const topButtonCountBefore = within(quickToolbar).getAllByRole('button').length;
     const topMenuCountBefore = within(commonMenu).getAllByRole('menuitem').length;
     const imageTabBtn = screen.getByRole('tab', { name: 'hero shot.png' });

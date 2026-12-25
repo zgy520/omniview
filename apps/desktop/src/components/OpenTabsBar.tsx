@@ -12,7 +12,7 @@ import {
   type RefObject,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { FileTypeBadgeIcon, IconChevronLeft, IconChevronRight, IconClose, IconFolderOpen, IconPin, IconSearch } from './Icons';
+import { FileTypeBadgeIcon, IconChevronLeft, IconChevronRight, IconClose, IconFolderOpen, IconPin, IconSearch, IconSplitPane } from './Icons';
 import { displayViewOrder, normalizedViewOrder, tabViewKey, type DirectoryTab, type ViewRef } from '../store/appStore';
 import { DirectoryTabMenu } from './DirectoryTabMenu';
 import { directoryDisplayName, directoryTabLabel } from './explorer/directoryUri';
@@ -33,6 +33,8 @@ interface OpenTabsBarProps {
   tabs: DocOpenResponse[];
   activeDocId: number | null;
   tabMenuOpen: boolean;
+  splitActive?: boolean;
+  onToggleSplit?: () => void;
   recentViews?: readonly ViewRef[];
   tabMenuWrapRef: RefObject<HTMLDivElement | null>;
   onSelectTab: (docId: number) => void;
@@ -215,6 +217,8 @@ export function OpenTabsBar({
   tabs,
   activeDocId,
   tabMenuOpen,
+  splitActive,
+  onToggleSplit,
   recentViews = [],
   tabMenuWrapRef,
   onSelectTab,
@@ -934,6 +938,19 @@ export function OpenTabsBar({
 
       </div>
 
+      {onToggleSplit && (
+        <button
+          type="button"
+          data-testid="shell-split-toggle-btn"
+          title={t(splitActive ? 'split.exit' : 'split.toggle')}
+          aria-label={t(splitActive ? 'split.exit' : 'split.toggle')}
+          aria-pressed={!!splitActive}
+          onClick={onToggleSplit}
+          className={`ov-btn-ghost ov-shell-tool my-auto ${splitActive ? 'ov-btn-ghost-active' : ''}`}
+        >
+          <IconSplitPane size={16} />
+        </button>
+      )}
       {tabs.length + directoryTabs.length > 0 && (
         <div ref={tabMenuWrapRef} className="relative my-auto shrink-0">
           <button
@@ -946,11 +963,11 @@ export function OpenTabsBar({
             data-overflow={hasOverflow ? 'true' : undefined}
             ref={menuButtonRef}
             onClick={() => toggleMenu('all')}
-            className={`ov-btn-ghost h-6 gap-1 px-1.5 font-mono text-[11px] ${
+            className={`ov-btn-ghost ov-shell-tool gap-1 px-1.5 font-mono text-[11px] ${
               hasOverflow ? 'text-[var(--ov-accent)]' : tabMenuOpen ? 'text-[var(--ov-fg)]' : ''
             }`}
           >
-            <IconSearch size={12} className="shrink-0" />
+            <IconSearch size={16} className="shrink-0" />
             <span className="ov-num">{tabs.length + directoryTabs.length}</span>
             {hasOverflow && <span className="sr-only">{t('app_shell.tabs_overflow')}</span>}
             <span className="text-[10px] opacity-75">▾</span>

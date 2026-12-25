@@ -21,18 +21,19 @@ import { SplitPaneContainer } from './components/SplitPaneContainer';
 import { UpdateToast } from './components/UpdateToast';
 import { ImageCompareBar } from './components/image/ImageCompareBar';
 import { ShellTopMenubar } from './components/shell/ShellTopMenubar';
+import { ShellQuickTools } from './components/shell/ShellQuickTools';
 import { ShellStatusBar } from './components/shell/ShellStatusBar';
 import { ShellFileContextMenu } from './components/shell/ShellFileContextMenu';
 import {
   FileTypeBadgeIcon,
+  IconArrowLeft,
   IconBrand,
   IconCommand,
+  IconFileOpen,
   IconFolderOpen,
   IconHome,
   IconPin,
   IconPlus,
-  IconSettings,
-  IconSnapshot,
   IconUpload,
   IconWinClose,
   IconWinMax,
@@ -3525,8 +3526,11 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   const explorerSplit =
     secondaryDirectoryTab !== null ||
     (activeDirectoryTab !== null && secondaryTab !== null);
+  const splitActive = explorerSplit || secondaryTab !== null;
+  const canSplitDocuments = !activeDirectoryTab && activeTab && tabs.length >= 2;
   const focusedDocSourceAlive = useAppStore(s =>
     !!focusedTab && !!s.docSources[s.viewBindings[focusedTab.doc_id]?.viewId]);
+  const folderLabel = t(focusedDocSourceAlive ? 'explorer.return_to_source' : 'explorer.locate');
   useEffect(() => {
     if (!focusedDirectoryViewId) {
       setActiveKeyMode(null);
@@ -3548,18 +3552,19 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         {/* Merged Single-Row Title Bar: Brand + Menubar + Active Path/Drag + Quick Toolbar + Window Controls (36px; hidden in Zen Mode) */}
         <header
           data-testid="app-titlebar"
-          className={`relative z-30 flex h-9 shrink-0 items-center gap-1.5 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-chrome)] px-2 ${
+          className={`relative z-30 flex h-9 shrink-0 items-center gap-0.5 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-chrome)] px-2 md:gap-1.5 ${
             zenMode ? 'hidden' : ''
           }`}
         >
           <div data-testid="common-menu-group" className="flex shrink-0 items-center gap-1">
             <span className="inline-flex shrink-0 items-center gap-1.5 pe-0.5 text-xs font-semibold tracking-tight text-[var(--ov-fg)]">
               <IconBrand size={16} className="shrink-0" />
-              {!activeTab && <span>{t('app.name')}</span>}
+              {!tabs.length && !directoryTabs.length && <span>{t('app.name')}</span>}
             </span>
 
             {/* Top-Level Application Menubar (File / View / Help) */}
             <ShellTopMenubar
+              shortcutOverrides={shortcutOverrides}
               fileMenuOpen={fileMenuOpen}
               viewMenuOpen={viewMenuOpen}
               helpMenuOpen={helpMenuOpen}
@@ -3633,6 +3638,45 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
             />
           </div>
 
+          <div className="ov-divider" />
+          <div data-testid="shell-navigation" className="flex shrink-0 items-center gap-0.5">
+            <button
+              type="button"
+              data-testid="shell-previous-location-btn"
+              title={t('explorer.previous_location')}
+              aria-label={t('explorer.previous_location')}
+              disabled={!hasPreviousLocation}
+              onClick={() => goPreviousLocation()}
+              className="ov-btn-ghost ov-shell-tool disabled:opacity-40"
+            >
+              <IconArrowLeft size={16} className="rtl:rotate-180" />
+            </button>
+            {(tabs.length > 0 || directoryTabs.length > 0) && (
+              <button
+                type="button"
+                data-testid="shell-home-btn"
+                title={t('app_shell.home_tooltip')}
+                aria-label={t('app_shell.home_tooltip')}
+                aria-current={foreground === null ? 'page' : undefined}
+                onClick={() => selectTab(null)}
+                className={`ov-btn-ghost ov-shell-tool ${foreground === null ? 'ov-btn-ghost-active' : ''}`}
+              >
+                <IconHome size={16} />
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid="shell-open-file-btn"
+              title={`${t('toolbar.open_file')} (${getEffectiveShortcut('open_file', shortcutOverrides)})`}
+              aria-label={t('toolbar.open_file')}
+              onClick={() => void handlePickFiles()}
+              className="ov-btn-ghost ov-shell-tool"
+            >
+              <IconFileOpen size={16} />
+              <span className="hidden lg:inline">{t('toolbar.open_file')}</span>
+            </button>
+          </div>
+
           {/* Center: Active File Path (shrinks gracefully) + Window Drag Region */}
           <div className="flex h-full min-w-0 flex-1 items-center gap-1.5">
             {focusedDirectoryTab && (
@@ -3645,27 +3689,40 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
                 onContextMenu={(e) => openFileContextMenu(e, focusedTab.uri, focusedTab.doc_id)}
                 className="flex min-w-0 items-center gap-1.5 overflow-hidden text-xs"
               >
-                <span className="shrink-0 text-[var(--ov-muted)]/60" aria-hidden="true">
-                  /
-                </span>
-                <FileTypeBadgeIcon
-                  ext={focusedTab.metadata.mime_or_ext}
-                  viewerKind={focusedTab.viewer_kind}
-                  size={13}
-                />
+                <div className="hidden shrink-0 items-center gap-1.5 md:flex">
+                  <div className="ov-divider" />
+                  <FileTypeBadgeIcon
+                    ext={focusedTab.metadata.mime_or_ext}
+                    viewerKind={focusedTab.viewer_kind}
+                    size={13}
+                  />
+                </div>
                 <span
                   data-testid="titlebar-filename"
-                  title={activeLocation.fileName}
+                  title={recordRecentFiles ? activeLocation.fullPath : activeLocation.fileName}
                   className="min-w-0 truncate font-medium text-[var(--ov-fg)]"
                 >
                   {activeLocation.fileName}
                 </span>
-                {/* Directory collapses first (large integer shrink factor); filename only truncates after. */}
+                {focusedTab.uri.startsWith('file:') && (
+                  <button
+                    type="button"
+                    data-testid={focusedDocSourceAlive ? 'shell-return-to-source-btn' : 'shell-locate-btn'}
+                    aria-label={folderLabel}
+                    title={`${folderLabel} (${getEffectiveShortcut('return_to_folder', shortcutOverrides)})`}
+                    onClick={() => handleReturnToFolder()}
+                    className="ov-btn-ghost ov-shell-tool"
+                  >
+                    <IconFolderOpen size={16} />
+                    <span className="hidden xl:inline">{focusedDocSourceAlive ? t('explorer.back_to_folder') : folderLabel}</span>
+                  </button>
+                )}
+                {/* Only use leftover space for the path, so subpixel shrinking cannot elide the filename. */}
                 {recordRecentFiles && activeLocation.directory && (
                   <span
                     data-testid="titlebar-filepath"
                     title={activeLocation.fullPath}
-                    className="min-w-0 shrink-[999] truncate text-[11px] text-[var(--ov-muted)]"
+                    className="hidden min-w-0 grow basis-0 shrink-[999] truncate text-[11px] text-[var(--ov-muted)] lg:block"
                   >
                     {activeLocation.directory}
                   </span>
@@ -3677,147 +3734,27 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
             <div
               data-tauri-drag-region
               onDoubleClick={() => void engineClient.windowToggleMaximize()}
-              className="h-full min-w-6 flex-1"
+              className="h-full min-w-12 flex-1"
             />
           </div>
 
           {/* Right: Quick Action Toolbar (separate ARIA role from menubar) + Native Window Controls */}
           <div className="flex shrink-0 items-center gap-0.5">
-            <div
-              data-testid="shell-quick-toolbar"
-              role="toolbar"
-              aria-label={t('menu.quick_tools')}
-              className="flex shrink-0 items-center gap-0.5"
-            >
-              {(tabs.length > 0 || directoryTabs.length > 0) && (
-                <button
-                  type="button"
-                  title={t('app_shell.home_tooltip')}
-                  aria-label={t('app_shell.home_tooltip')}
-                  onClick={() => selectTab(null)}
-                  className={`ov-btn-ghost ${foreground === null ? 'ov-btn-ghost-active' : ''}`}
-                >
-                  <IconHome size={13} />
-                </button>
-              )}
-
-              <button
-                type="button"
-                title={`${t('toolbar.open_file')} (Ctrl+O)`}
-                aria-label={t('toolbar.open_file')}
-                onClick={() => void handlePickFiles()}
-                className="ov-btn-ghost"
-              >
-                <IconPlus size={13} />
-              </button>
-
-              <button
-                type="button"
-                data-testid="shell-snapshot-btn"
-                title={
-                  snapshotShortcut
-                    ? t('snapshot.trigger_tooltip', { shortcut: snapshotShortcut })
-                    : t('tray.snapshot')
-                }
-                aria-label={
-                  snapshotShortcut
-                    ? t('snapshot.trigger_tooltip', { shortcut: snapshotShortcut })
-                    : t('tray.snapshot')
-                }
-                onClick={() => void triggerWindowSnapshot()}
-                className="ov-btn-ghost"
-              >
-                <IconSnapshot size={13} />
-              </button>
-
-              {tabs.length >= 2 && activeTab && (
-                <button
-                  type="button"
-                  data-testid="shell-split-toggle-btn"
-                  title={t(secondaryTab ? 'split.exit' : 'split.toggle')}
-                  aria-label={t(secondaryTab ? 'split.exit' : 'split.toggle')}
-                  aria-pressed={Boolean(secondaryTab)}
-                  onClick={toggleSplit}
-                  className={`ov-btn-ghost ${secondaryTab ? 'ov-btn-ghost-active' : ''}`}
-                >
-                  <span aria-hidden="true" className="font-mono text-[11px] leading-none">
-                    ◫
-                  </span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                data-testid="shell-previous-location-btn"
-                title={t('explorer.previous_location')}
-                aria-label={t('explorer.previous_location')}
-                disabled={!hasPreviousLocation}
-                onClick={() => goPreviousLocation()}
-                className="ov-btn-ghost disabled:opacity-40"
-              >
-                <span aria-hidden="true" className="font-mono text-[11px] leading-none">
-                  ⇤
-                </span>
-              </button>
-
-              {focusedTab && !focusedDirectoryTab && focusedTab.uri.startsWith('file:') && (
-                <button
-                  type="button"
-                  data-testid={focusedDocSourceAlive ? 'shell-return-to-source-btn' : 'shell-locate-btn'}
-                  title={`${t(focusedDocSourceAlive ? 'explorer.return_to_source' : 'explorer.locate')} (${getEffectiveShortcut('return_to_folder', shortcutOverrides)})`}
-                  onClick={() => handleReturnToFolder()}
-                  className="ov-btn-ghost gap-1 px-2 text-[11px]"
-                >
-                  <IconFolderOpen size={13} className="shrink-0" />
-                  <span className="whitespace-nowrap">{t('explorer.back_to_folder')}</span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                data-testid="shell-command-palette-btn"
-                title={t('palette.button_label')}
-                aria-label={t('palette.button_label')}
-                onClick={() => {
-                  setTopMenu(null);
-                  setPaletteOpen(true);
-                }}
-                className="ov-btn-ghost"
-              >
-                <IconCommand size={13} />
-              </button>
-
-              <button
-                type="button"
-                data-testid="shell-settings-btn"
-                title={
-                  availableUpdate
-                    ? `${t('settings.title')} (Ctrl+,) — ${t('update.available_tooltip', { version: availableUpdate.version })}`
-                    : `${t('settings.title')} (Ctrl+,)`
-                }
-                aria-label={
-                  availableUpdate
-                    ? `${t('settings.title')} — ${t('update.available_tooltip', { version: availableUpdate.version })}`
-                    : t('settings.title')
-                }
-                onClick={() => {
-                  setTopMenu(null);
-                  setEntitlementOpen(true);
-                }}
-                className="ov-btn-ghost relative"
-              >
-                <IconSettings size={13} />
-                {availableUpdate && (
-                  <span
-                    data-testid="settings-update-dot"
-                    aria-hidden="true"
-                    className="pointer-events-none absolute top-1 end-1 h-1.5 w-1.5 rounded-full bg-amber-500"
-                  />
-                )}
-              </button>
-            </div>
-
-            <div className="ov-divider" />
+            <ShellQuickTools
+              snapshotShortcut={snapshotShortcut}
+              shortcutOverrides={shortcutOverrides}
+              updateVersion={availableUpdate?.version}
+              onSnapshot={() => void triggerWindowSnapshot()}
+              onPalette={() => {
+                setTopMenu(null);
+                setPaletteOpen(true);
+              }}
+              onSettings={() => {
+                setTopMenu(null);
+                setEntitlementOpen(true);
+              }}
+            />
+            <div className="ov-divider mx-1.5" />
 
             {/* Frameless Native Window Controls */}
             <button
@@ -3827,20 +3764,20 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
               aria-label={t(alwaysOnTop ? 'app_shell.always_on_top_disable' : 'app_shell.always_on_top')}
               aria-pressed={alwaysOnTop}
               onClick={() => void handleToggleAlwaysOnTop()}
-              className={`inline-flex h-7 w-7 items-center justify-center rounded transition-colors ${
+              className={`inline-flex h-8 w-8 items-center justify-center rounded transition-colors ${
                 alwaysOnTop
                   ? 'bg-[var(--ov-accent-soft)] text-[var(--ov-fg)]'
                   : 'text-[var(--ov-muted)] hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)]'
               }`}
             >
-              <IconPin size={12} />
+              <IconPin size={16} />
             </button>
             <button
               type="button"
               title={t('app_shell.window_minimize')}
               aria-label={t('app_shell.window_minimize')}
               onClick={() => void engineClient.windowMinimize()}
-              className="inline-flex h-7 w-7 items-center justify-center rounded text-[var(--ov-muted)] transition-colors hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)]"
+              className="inline-flex h-8 w-8 items-center justify-center rounded text-[var(--ov-muted)] transition-colors hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)]"
             >
               <IconWinMin />
             </button>
@@ -3849,7 +3786,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
               title={t('app_shell.window_maximize')}
               aria-label={t('app_shell.window_maximize')}
               onClick={() => void engineClient.windowToggleMaximize()}
-              className="inline-flex h-7 w-7 items-center justify-center rounded text-[var(--ov-muted)] transition-colors hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)]"
+              className="inline-flex h-8 w-8 items-center justify-center rounded text-[var(--ov-muted)] transition-colors hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)]"
             >
               <IconWinMax />
             </button>
@@ -3858,7 +3795,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
               title={t('app_shell.window_close')}
               aria-label={t('app_shell.window_close')}
               onClick={() => void handleWindowClose()}
-              className="inline-flex h-7 w-7 items-center justify-center rounded text-[var(--ov-muted)] transition-colors hover:bg-rose-500/90 hover:text-white"
+              className="inline-flex h-8 w-8 items-center justify-center rounded text-[var(--ov-muted)] transition-colors hover:bg-rose-500/90 hover:text-white"
             >
               <IconWinClose />
             </button>
@@ -3868,6 +3805,8 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         {/* Compact Open-Files Tab Strip with Overflow Scroll & Searchable All-Tabs Switcher */}
         {(tabs.length > 0 || directoryTabs.length > 0) && !zenMode && (
           <OpenTabsBar
+            splitActive={splitActive}
+            onToggleSplit={splitActive ? exitSplit : canSplitDocuments ? toggleSplit : undefined}
             tabs={tabs}
             activeDocId={focusedDocId}
             directoryTabs={directoryTabs}

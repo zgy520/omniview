@@ -3,6 +3,49 @@ import { join } from 'node:path';
 
 export const workspace = [
   {
+    name: 'shell-navigation', checks: ['UI-08:1','UI-08:2','UI-08:3'],
+    async run({ open, wait, hit, key, expect }, app) {
+      const names = Array.from({ length: 34 }, (_, i) => 'report-'+i+'-monthly-review-'+'x'.repeat(56)+'.md');
+      await Promise.all(names.map((name, i) => writeFile(join(app.dir, name), '# Report '+i)));
+      await open(...names);
+      await wait(`all('[role=tab]').length===34 && !q('[data-testid^="open-tab--"]') && visible(id('md-article'))`, '34 documents', 30000);
+      const resize = width => app.send('Emulation.setDeviceMetricsOverride', { width, height: 600, deviceScaleFactor: 1, mobile: false });
+      const reachable = names => `[${names.map(name=>JSON.stringify(name)).join(',')}].every(name=>{
+        const el=id(name); if (!visible(el)) return false;
+        const r=el.getBoundingClientRect();
+        return r.width>=32 && r.height>=32 && el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+      })`;
+      for (const width of [1440,1024,760]) {
+        await resize(width);
+        await expect('title, drag region and actions remain reachable at '+width,
+          `id('titlebar-filename').clientWidth>48 && q('[data-tauri-drag-region]',id('app-titlebar')).clientWidth>=48 && `+
+          reachable(['shell-home-btn','shell-open-file-btn','shell-locate-btn','shell-split-toggle-btn','tab-list-menu-btn','titlebar-pin-window-btn',
+            ...(width===760 ? ['shell-more-btn'] : ['shell-snapshot-btn','shell-settings-btn','shell-command-palette-btn'])]));
+      }
+      await hit('shell-more-btn');
+      await expect('focus enters more menu', "active()===id('shell-snapshot-btn')");
+      await key('ArrowDown');
+      await expect('keyboard reaches commands', "active()===id('shell-command-palette-btn')");
+      await key('Escape');
+      await expect('Escape restores the trigger', "!id('shell-more-menu') && active()===id('shell-more-btn')");
+      await hit('shell-more-btn'); await hit('shell-command-palette-btn');
+      await expect('commands open from compact toolbar', "id('command-palette')?.contains(active()) && !id('shell-more-menu')");
+      await key('Escape');
+      await hit('shell-more-btn'); await hit('shell-settings-btn');
+      await expect('settings open from compact toolbar', "visible(id('settings-language-select')) && !id('shell-more-menu')");
+      await key('Escape');
+      await hit('shell-more-btn'); await hit('tab-list-menu-btn');
+      await expect('outside click opens only the tab picker', "!id('shell-more-menu') && visible(id('tab-list-filter-input'))");
+      await key('Escape');
+      await hit('shell-split-toggle-btn');
+      await expect('split action stays at the end of the tab strip', "visible(id('split-pane-secondary')) && id('shell-split-toggle-btn').ariaPressed==='true'");
+      await hit('shell-split-toggle-btn');
+      await expect('exit split', "!id('split-pane-secondary') && id('shell-split-toggle-btn').ariaPressed==='false'");
+      await hit('shell-more-btn'); await resize(1200);
+      await expect('wide tools replace the open menu', "!id('shell-more-menu') && !id('shell-more-btn') && visible(id('shell-snapshot-btn'))");
+    },
+  },
+  {
     name: 'split-sheet-tools', checks: ['QA-08:2'],
     async run({ open, wait, hit, key, expect }, app) {
       await open('officeXlsx', 'pdfRich');

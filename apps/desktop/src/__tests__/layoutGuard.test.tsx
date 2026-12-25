@@ -2029,6 +2029,10 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     expect(screen.getByTestId('titlebar-filename')).toHaveClass('min-w-0', 'truncate');
     expect(screen.getByTestId('titlebar-filename')).not.toHaveClass('shrink-0');
     expect(screen.getByTestId('titlebar-filepath')).toHaveClass('min-w-0', 'shrink-[999]', 'truncate');
+    expect(screen.getByTestId('titlebar-filename').nextElementSibling).toBe(screen.getByTestId('shell-locate-btn'));
+    expect(screen.getByTestId('shell-navigation')).toContainElement(screen.getByTestId('shell-open-file-btn'));
+    expect(screen.getByTestId('open-tabs-container')).toContainElement(screen.getByTestId('shell-split-toggle-btn'));
+    expect(screen.getByTestId('tab-bar')).not.toContainElement(screen.getByTestId('shell-split-toggle-btn'));
     // The error shows only the leaf name, never the percent-encoded directory path.
     expect(screen.getByRole('alert')).toHaveTextContent('rollout-2026');
     expect(screen.getByRole('alert')).not.toHaveTextContent('%E6%8A%80');
