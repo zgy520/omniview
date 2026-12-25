@@ -6,6 +6,35 @@
 
 ---
 
+<a id="workflow"></a>
+## 8. 个人 + AI 防返工协同工作流（优先执行）
+
+**用户担任 PM + 架构师 + QA；AI 负责调研、提案、实施、自测。门禁单位是批准的工作包，而非单个切片。** 本节优先阅读，编号保留以兼容已有 ADR 和链接。
+
+- **方向层须明确批准**：新功能范围、阶段、关键架构/职责边界、接口/协议/Schema/迁移、用户数据格式变更或删除、身份/同步语义、费用、新增依赖、安全/隐私边界、不可逆删除、合并主线及对外发布。已有明确批准且仍处于其边界内的决定，无须再次确认。
+- **细节层 AI 自决**：已批准包内可独立回滚、无契约变更的局部实现、模块内拆分/提取、缺陷修复、测试、切片顺序和提交粒度。不是无条件授权：不可借可回滚之名改变产品承诺或越过未批准的阶段。关键自决细节在包级报告说明。
+
+### Gate 1 — 实施前：按包确认
+
+- 确认单明确目标、范围/不做事项、关键方案和验收标准。复杂模块查既有 ADR、`digital-knowledge` O'Reilly 知识底座与权威依据；知识底座不可访问时说明并采用可核查的官方资料。
+- 对照 [ADR-010](docs/adr/010-long-term-architecture.md#review) 说明适用原则、职责与数据归属、内置/扩展取舍、纯查看路径和依赖预算；关键接口或 Schema 变更先提出契约/ADR 草案，**获批后**更新权威文档。新增依赖按第 2 节五项审批。复杂包可补组织与替代方案，局部修复不需要列所有文件。
+- 用户明确批准包后直接执行；明确的实施指令若已指向清楚的方案与范围即是批准，不重复索要同意。尚未批准的高影响节点或范围变化仍回 Gate 1。
+
+### Gate 2 — 实施中：自主收口、守住边界
+
+- 按包推进，自己划分与排序切片；每个逻辑切片独立自测、可回滚、按需提交。在重要阶段短报已完成、剩余工作和真实阻塞，不逐片请示。
+- 若发现与 ADR-010 冲突、假设失效、需要超范围依赖/数据/费用、需要未经批准的模块间职责或契约变更，暂停该片并提请确认；已获批且不依赖该片的工作继续。模块内可逆组织调整无需回 Gate 1。
+
+### Gate 3 — 实施后：按包交付、集中人工验收
+
+- 逐片复核差异并运行受影响的契约、回归及架构检查。真实记录命令、结果、未运行/忽略项及原因；不得隐瞒失败、放松断言或以缺少样本的提前返回冒充真实验证。
+- **交付一份包级报告**：用户可见行为、自决细节、分层与 ADR-010 自检结论（例外须说明依据）、可核查提交链接、实测结果、体积/性能影响和剩余风险。默认不复述文件清单，确有影响的契约、关键风险或边界可定位至具体证据。
+- **同步更新仓库**：[总表](docs/phase1-roadmap.md#order) 登记变更及实际自测状态，[人工 QA](docs/manual-qa.md) 追加操作路径、边界与预期（保留用户勾选）。交付前核对两者；自测通过、待 Windows 人工 QA、最终验收严格分开。未完成检查如实保留，不替用户签收。无明确批准不合并主线、不发布。
+- 独立 QA 构建只清理已核对的本次可再生成中间产物，保留验收入口与证据；禁止整删共享 target、跨工作区清理或跟随链接。按 [详细清理规则](docs/engineering-reference.md#cleanup) 执行。
+- 按影响范围运行 [标准验证命令](docs/engineering-reference.md#validation)。CI 仅手动运行，推送版本标签会触发 Release；未经授权不启动发布。Windows 真机及 Release 性能按用户约定集中验收，不把 Linux 自测等同于原生 QA。
+
+---
+
 ## 1. 项目定位与当前阶段门禁 (Scope & Phase Gates)
 
 - **长期定位**：**OmniView** 是极小、极快、本地优先、跨平台、以万能文件查看为入口的可扩展个人信息工作台。查看、轻量编辑、自由记事、阅读增强、个人知识库和 AI 独立维护，统一扩展平台服务各领域。查看体验优先。
@@ -19,7 +48,7 @@
 
 - 开始任何功能或优化前，先读 [Phase 1 总表](docs/phase1-roadmap.md#order)，按模块编号核实范围、优先级与前置条件。新需求、缺陷、调整、验收结论和基准只在总表更新；不得另建并行规划、从旧文档恢复失效排期或沿用历史批次授权。
 - **长期架构必审**：新增需求、设计、实施、优化、修复、重构和交付均须对照 [ADR-010 · 十八条长期架构原则](docs/adr/010-long-term-architecture.md#principles)，按[变更审阅规则](docs/adr/010-long-term-architecture.md#review)核对相关边界。方向已确认不等于获准实施；禁止以预留扩展为由提前建设后续系统。
-- 仅规划 Phase 1。Office 只读增强已恢复正常排期。当前阶段经用户验收完成前，后续阶段不拆任务、不排期、不提前实现。技术文档中的历史预留仅为契约约束。第 8 节的确认、审批与验收门禁继续有效。
+- 仅规划 Phase 1。Office 只读增强已恢复正常排期。当前阶段经用户验收完成前，后续阶段不拆任务、不排期、不提前实现。技术文档中的历史预留仅为契约约束。上文第 8 节的确认、审批与验收门禁继续有效。
 
 ### ⛔ Phase 1 严禁事项 (No-Go List)
 
@@ -34,24 +63,11 @@
 
 ---
 
-## 2. 锁定技术栈与依赖策略 (Locked Tech Stack)
+## 2. 锁定技术栈与依赖策略
 
-- **核心引擎**：Rust（Edition 2021，Cargo Workspace；工具链由根 `rust-toolchain.toml` 固定为 1.100.1，含 rustfmt / clippy，本地、CI 与发布共用；`crates/*` 的三方依赖版本统一登记在根 `Cargo.toml` 的 `[workspace.dependencies]`）；序列化统一用 `serde` + `serde_json`
-- **资源寻址与 VFS**：`url` crate（RFC 3986 / 8089 `ResourceUri` 规范化，统一抽象 `file://`、`disk://`、`https://`、`archive://`）
-- **桌面外壳**：Tauri v2（复用 Windows 系统 WebView2；启用 `tray-icon` feature，插件为 `tauri-plugin-dialog` 与 `tauri-plugin-single-instance`）
-- **前端界面**：TypeScript（`strict: true`）、React 19、Vite、Tailwind CSS v4（仅使用逻辑属性）、Zustand；前端测试为 Vitest + jsdom + Testing Library
-- **包管理器**：前端 `pnpm`，Rust `cargo`
-- **IPC 类型生成（ADR-005）**：Rust DTO 为唯一来源；`ts-rs = 12.0.1` 仅在默认关闭的 `ipc-contract` 开发 feature 下启用（`default-features = false`，仅 `serde-compat` + `serde-json-impl`），不进入桌面默认发布依赖。已实现 M1–M12 全量收口：`CoreCommandMap` 覆盖 26 个通用命令（含 WS-06 有序阅读状态保存、WS-07 历史控制、WS-08 的 `doc_get_identity` 及 FILE-01 的 `doc_get_resource_status`），`doc_invoke` 和 `provider_invoke` 按格式生成动作映射。桌面契约由壳独立导出到 `generated/desktop/`，统一 pnpm 命令组合两端检查。命令与事件清单、`ErrorCode`/`AppError` 归一化、动态插件出口审计、资产路由和契约测试说明见 [`docs/ipc-contracts.md`](docs/ipc-contracts.md)。
-- **国际化引擎**：数据驱动多语种架构——`locales/manifest.json` + 单一词典源 `locales/{bcp47}/common.json`（ICU MessageFormat）；前端 `i18next` + `react-i18next` + `i18next-icu`；常规运行期由前端按当前语言渲染后经命令下发原生文字（`tray_set_labels`、`pin_snapshot`，见 ADR-002）；**例外（主窗口初始标题）**：桌面壳在创建 WebView2 前读取同源 `locales/` 词典解析主窗口/副窗口初始标题（无硬编码自然语言兜底），进入 React 后由前端接管；新增语种零代码改动
-- **本地存储**：SQLite（`rusqlite`，features 为 `bundled` + `modern_sqlite`；FTS5 随内置 SQLite 编入，由存储层测试断言；WAL 模式），严格顺序递增 SQL 迁移
-- **身份、校验与权益**：`blake3`（内容指纹）、`uuid`（v7 文件 ID、v4 设备 ID）、`sha2` + `flate2`（插件包校验与解包）、`ed25519-dalek`（离线权益凭证）
-- **QA 测试数据构造**：Python 3（仅用于开发/QA 测试脚本，**零运行时打包进安装包**；优先使用 Python 标准库确定性构造多编码/大文本、合法与畸形 PDF/EPUB/Office/图片样本，如需三方 Python 库仍须经依赖审批并隔离在开发依赖清单中）
-- **Phase 1 格式引擎路线（现行实现）**：
-  - **Text / Code / MD / CSV**：`chardetng` + `encoding_rs`（编码探测与转码）+ `memchr` + `regex`（行扫描与搜索）+ `pulldown-cmark` + `ammonia` + `math-core`（Markdown 渲染、白名单清洗与 MathML 公式）+ 虚拟滚动（Rust 管分层读取、编码、行索引与搜索，前端仅渲染可视区域）。大文件读取为自研实现：`open_seekable_reader()` + 64 KB 分块 LRU 缓存 + 每 4,096 行一个检查点的稀疏行索引；**未采用** `memmap2` 与 `ropey`
-  - **Image**：`image`（JPEG 解码经其传递依赖 `zune-jpeg`）+ `kamadak-exif`（EXIF 解析）+ `roxmltree`（SVG 清洗后以 `image/svg+xml` 交 WebView 原生矢量渲染）；前端以 `<img>` + CSS `transform` 合成层平移缩放；超大图采用瓦片金字塔。**未采用** `resvg` 与 WebGL
-  - **PDF**：`libloading` FFI 动态加载随桌面安装包默认内置的 `pdfium.dll`（BSD-3-Clause，开箱即用零下载；高保真 Office / OFD / 音视频 / 本地 AI 等重型扩展采用按需插件）；页面位图用 `image` 编码为 PNG/JPEG
-  - **EPUB**：`zip` + `roxmltree` + `ammonia`（HTML 清洗）+ `chardetng` + `encoding_rs`（XML/XHTML/CSS 文本解码）+ `memchr` + `regex`（搜索）+ 自定义协议 `omniview-epub://` + CSS 分页与 CJK 竖排
-  - **Office (DOCX/XLSX/PPTX)**：`calamine`（XLSX/XLS/ODS 虚拟表格）+ `zip` + `roxmltree` 轻量 OOXML 解析转语义 HTML，经 `ammonia` 清洗；复杂排版/旧版二进制格式归入后续可选高保真插件
+- Rust Edition 2021/Cargo Workspace，根 `rust-toolchain.toml` 为唯一固定工具链；依赖统一登记。`serde` + `serde_json`，`url` / ResourceUri，SQLite WAL（bundled/modern_sqlite，FTS5，顺序递增迁移）。
+- 桌面 Tauri v2 + 系统 WebView2；React 19 + strict TypeScript + Vite + Tailwind v4 逻辑属性 + Zustand；pnpm、Vitest/jsdom/Testing Library。Python 仅开发/QA，禁止打包运行时。
+- Rust DTO 是唯一 IPC 类型来源；`ts-rs` 仅 ipc-contract 开发 feature，不入默认发布依赖。查看器路线、平台能力例外、各格式已批准库及实现细节：变更对应引擎/国际化/依赖前必读 [技术栈详细参考](docs/engineering-reference.md#stack) 与 [IPC 契约](docs/ipc-contracts.md)。锁定现有技术选择，不因精简本文而新增依赖。
 
 ### ⛔ 依赖引入硬性审批门禁（严控安装包体积）
 
@@ -62,57 +78,13 @@
   3. **体积与内存增量评估**：对 Windows Release 安装包（`< 15 MB` 红线）与空载 RSS 内存的预估影响。
   4. **替代方案对比**：说明是否已评估过更轻量的库或自研最小实现。
   5. **最小化裁剪方案**：Rust 默认优先 `default-features = false` 按需开启最小 `feature`；前端禁止全量引入重型 UI/工具库，严禁引入传递依赖臃肿的包。
-- **已采用清单声明**：本节上方所列为现行依赖的主体，完整清单以根 `Cargo.toml` 的 `[workspace.dependencies]`、`apps/desktop/src-tauri/Cargo.toml` 与 `apps/desktop/package.json` 为准；早期候选中的 `memmap2`、`ropey`、`resvg` 未采用。**清单之外的任何库首次写入 `Cargo.toml` 或 `package.json` 前，仍须向用户提交清单并获同意后方可执行。**
+- **已采用清单声明**：工程参考中所列为现行依赖的主体，完整清单以根 `Cargo.toml` 的 `[workspace.dependencies]`、`apps/desktop/src-tauri/Cargo.toml` 与 `apps/desktop/package.json` 为准；早期候选中的 `memmap2`、`ropey`、`resvg` 未采用。**清单之外的任何库首次写入 `Cargo.toml` 或 `package.json` 前，仍须向用户提交清单并获同意后方可执行。**
 
 ---
 
-## 3. 目录结构与分层边界 (Directory Layout & Boundaries)
+## 3. 目录结构与分层边界
 
-标注「预留，尚未创建」的条目当前不在仓库中。
-
-```text
-OmniView/
-├── AGENTS.md                        # 本工程契约
-├── Cargo.toml                       # Workspace 成员与 [workspace.dependencies] 统一版本表
-├── rust-toolchain.toml              # 精确工具链版本与最小组件集，升级时显式更新并验证
-├── .github/workflows/               # ci.yml（Windows：格式、Clippy、测试、前端构建、架构校验）、release.yml（打 tag 时构建并发布 NSIS 安装包）
-├── docs/
-│   ├── architecture.md              # 权威接口、Schema、IPC/FFI、插件与权益契约
-│   ├── phase1-roadmap.md            # 唯一开发与优化总表：模块、优先级、依赖、验收与实测
-│   ├── core-operations.md           # 已实现的操作入口与快捷键
-│   ├── snapshot-studio.md           # Snapshot Studio 交互规格与验收
-│   ├── markdown-reader.md           # Markdown 阅读器的渲染输出、安全清洗、数学公式与性能约定
-│   ├── ipc-contracts.md             # Rust 同源 IPC 类型、生成一致性与真实客户端边界回归
-│   └── adr/                         # 架构决策记录 (NNN-short-title.md)，长期方向见 ADR-010
-├── locales/                         # 数据驱动 i18n 清单 (manifest.json) 与各语种词典 ({bcp47}/common.json)
-├── scripts/
-│   └── fetch_pdfium.py              # 下载并按固定 SHA-256 校验 pdfium.dll，放入 src-tauri/resources/（不入库）
-├── tests/
-│   ├── generators/                  # Python 测试数据构造脚本（按需生成大文本与各格式样本）
-│   ├── scripts/                     # check_architecture.py（依赖/i18n/PDFium 固定值/SQLite 迁移登记一致性，CI 执行）、test_artifact_pins.py 与 test_migration_registry.py（守卫自身的回归测试）、check_fitness.py（发布构建后检查安装包体积）
-│   ├── bench/                       # 开发用基准脚本（不进 CI）
-│   ├── fixtures/                    # [预留，尚未创建] 少量轻量脱敏静态样本（纳入版本管理）
-│   └── .generated/                  # 脚本产出的大文件/基准样本（强制 .gitignore，严禁入库或打包）
-├── apps/
-│   ├── desktop/                     # 桌面壳（Windows 首发 Tauri v2 + React，兼顾 macOS/Linux）
-│   │   ├── src/                     # React UI（外壳、查看器组件、IPC 客户端、状态、i18n、Vitest 测试）
-│   │   └── src-tauri/               # 极薄适配层（窗口、托盘、单实例、PlatformHost、Command 转发、自定义协议）+ 桌面平台能力（Snapshot Studio 与全局热键见 ADR-002；另有 Win32 原生打印、DPAPI 安全存储）
-│   ├── apple/                       # [预留，尚未创建] macOS / iPadOS / iOS SwiftUI 原生壳
-│   └── android/                     # [预留，尚未创建] Android Kotlin / Jetpack Compose 原生壳
-└── crates/
-    ├── omniview-core/               # 契约层：PlatformHost、EventSink、CancelToken、ResourceUri、VfsProvider、DocumentProvider、DocumentSession、AssetProvider、AnchorCoordinate、AppError、StoragePort、PluginHostPort、DomainEvent、WorkScheduler、HlcClock
-    ├── omniview-engine/             # 无头微内核门面（会话、Provider 注册表与四级探测、任务取消、领域事件总线、脱敏日志；编排 VFS、存储、插件与权益），零具体查看器依赖、零 UI/壳依赖
-    ├── omniview-wiring/             # 组装根：把内置查看器与扩展注册进 EngineBuilder（ADR-001）
-    ├── omniview-ffi/                # C ABI 桥接层（11 个导出函数，头文件 include/omniview_ffi.h）；尚无原生壳接入，接入移动端/原生壳仍须审批
-    ├── omniview-vfs/                # 统一 URI 路由与本地 file:// 适配器；disk://、content://、https://、archive:// 为预留 scheme
-    ├── omniview-storage/            # SQLite WAL（1 写连接 + 只读连接池）、顺序迁移（现有 V001～V004，已发布迁移只增不改）、HLC 墓碑列；FTS5/向量表为后续演进
-    ├── omniview-sync/               # [预留，尚未创建] 跨设备同步引擎：HLC/OpLog 状态同步 + 内容寻址分块 + LAN/WAN 传输
-    ├── omniview-plugin-host/        # 插件描述符与清单、SHA-256 校验、in_process_ffi / worker_process 隔离
-    ├── omniview-entitlement/        # Ed25519 离线权益凭证与订阅等级（广告可见性判定在前端 policy/adSlot.ts，配置由引擎 ad_slot_config 提供）
-    ├── omniview-snapshot/           # 截图的无头字节处理（位图载荷、缩放、贴图、滚动拼接、PNG 与剪贴板位图编码），仅由桌面壳依赖（ADR-002）
-    ├── omniview-viewer-{text,image,pdf,epub,office}/  # 相互独立的无头格式垂直切片
-    └── omniview-ext-text-insights/  # 文本洞察扩展（日志过滤、时间直方图、Minimap、JSON 惰性树、摘录），经 omniview-wiring 挂载到文本查看器
-```
+结构以工作区 manifest 和 [架构总览](docs/architecture.md) 为准；[工程目录导航](docs/engineering-reference.md#directory) 为参考，预留目录不提前创建。新增或调整模块间职责前核对 ADR-010 与下列依赖方向。
 
 ### 强制依赖方向规则
 
@@ -129,7 +101,7 @@ OmniView/
 - **何时提取**：新增功能或重构存量功能时，若至少两个真实使用方（格式或视图）有相同的用户意图和行为规则，就把共同规则放入独立的能力模块。仅有相似按钮或快捷键不足以合并。查找、打印、缩放等各自定义所需的最小接口；复用的是[书签样板的接入方式](docs/adr/021-viewer-capabilities-bookmark-pilot.md#6-对下一项能力的约束)，不是书签接口本身。
 - **职责与状态归属**：工作区按 `viewId`、当前模式和阅读栏路由命令；能力模块负责共同行为，格式适配器只提供所需内容、解释原文位置或执行格式专属动作。例如书签记录归文件，查找会话、缩放和回退栈归视图，打印范围归本次任务。同文件双开不得因此互相改变阅读位置。
 - **入口同源**：工具栏、菜单、快捷键、命令面板和快捷键速查从同一能力声明取得命令与当前可用性，不按后缀猜测支持情况。未声明能力的视图没有可执行入口，也不为该能力启动读取、索引或后台任务。
-- **接入验收**：新格式沿用已有能力语义时，应只需复用或注册适配器并通过公共契约测试，不修改共享模块或其他查看器。若仍要复制工作流、给公共层加格式分支，或逐个修改入口，须重新审视边界。存量迁移仍按第 8 节逐切片确认。
+- **接入验收**：新格式沿用已有能力语义时，应只需复用或注册适配器并通过公共契约测试，不修改共享模块或其他查看器。若仍要复制工作流、给公共层加格式分支，或逐个修改入口，须重新审视边界。存量迁移仍按第 8 节按包确认。
 
 ---
 
@@ -151,16 +123,9 @@ OmniView/
 4. **跨端插件合规约束**：桌面端（Windows/macOS/Linux）支持按需动态下载原生插件库；iPadOS/iOS 等禁止运行时下发可执行二进制的平台须通过 `PlatformHost::plugin_policy()` 自动切换为静态编入或宿主原生能力桥接。
 5. **任务取消与事件推送**：长耗时操作（PDF 光栅化、搜索、后台哈希、索引）必须支持轻量 `CancelToken` 随时取消；引擎通过无头 `EventSink` 单向推送异步进度与通知；非必要不向核心包引入重型异步运行时。
 
-### 前端布局溢出红线 (Layout Overflow Invariants)
+### 前端布局溢出红线
 
-用户文档内容（超长行、长 JSON 键值、长文件名/URI、宽表格、长目录标题）**绝不允许撑破窗口、挤出侧栏或令滚动条消失**。jsdom 不做真实布局，以下规则由零依赖布局守卫 `apps/desktop/src/__tests__/support/layoutInvariants.ts` 在**每个前端测试结束时自动审计**（`testSetup.ts` 全局 `afterEach`），违规即测试失败；守卫同时识别 Tailwind 工具类、内联样式，以及从 `src/index.css` 自动解析出的手写 `.ov-*` 类布局语义：
-
-1. **横向 flex 子项**（父容器为 `flex` 且非 `flex-col`）若内部含不换行宽内容（`whitespace-pre/nowrap`、`truncate`、`<pre>`、`w-max`、长不可断单词）或滚动区，自身又不是滚动容器，必须带 `min-w-0`（或 `overflow-hidden`）；需要整块铺满的阅读/视图舞台优先用 `flex-col` 容器包裹（交叉轴拉伸不受内容撑宽）。含宽内容的子项**禁止使用 `0 < flex-shrink < 1`**（如 `shrink-[0.25]`）：小数收缩系数只能吸收部分溢出，`min-w-0 truncate` 也无法生效。
-2. **纵向 `flex-1` 子项**内含纵向滚动区时必须带 `min-h-0`。
-3. **`1fr` 网格轨道**含宽内容时子项必须 `min-w-0` 或改用 `minmax(0,1fr)`。
-4. **滚动容器禁止沿滚动轴普通居中**（`items-center` / `justify-center` + `overflow-auto`），一律改用 `items-center-safe` / `justify-center-safe` 或子元素 `m-auto`，防止溢出部分进入不可滚动区域。
-5. **表格单元格**上的 `max-w-*` / `truncate` 在自动表格布局中无效，须放到单元格内层 `<div>` 或使用 `table-fixed`；长路径/键名/URI 等不可断文本使用 `break-all`（代码/路径）或 `wrap-anywhere`（自然语言）。
-6. 新增或改动任何查看器/面板时，须在 `layoutGuard.test.tsx` 中以**超长真实数据**覆盖其交互状态；禁止为通过守卫而放宽规则或删减断言。
+超长行、键值、文件名、URI 和宽表格不得撑破窗口或挤走控件。横向 flex 含宽内容的非滚动子项须 `min-w-0` 或 `overflow-hidden`，禁止小数 flex-shrink；纵向含滚动区须 `min-h-0`；网格用 `minmax(0,1fr)` 等有界轨道；滚动轴安全居中；表格截断放内层，长路径与键名可断行。改动查看器/面板前必读 [详细布局红线](docs/engineering-reference.md#layout)，用 layoutGuard 的超长真实数据覆盖交互状态，禁止放宽守卫。
 
 ---
 
@@ -206,64 +171,3 @@ OmniView/
   - `Pro` 基础订阅与 `ProAiAddon`（官方托管 AI 额度）严格解耦，防止重度 AI 调用击穿固定订阅毛利。
 
 ---
-
-## 8. 个人 + AI 防返工协同工作流（PM + 架构师 + QA 强制三段门禁）
-
-- **角色分工**：
-  - **用户 = 产品经理 (PM) + 架构师 + 测试人员 (QA)**：负责功能取舍、关键方案拍板、依赖审批、代码组织审阅与最终验收。
-  - **AI = 调研 / 提案 / 受控实现 / 自测协作者**：负责检索知识底座、给出对比方案、按已批方案编写代码并自测，**绝不越权做未确认的架构或功能决定**。
-- **决策分层**：凡是可回滚、不影响对外承诺的细节，默认由 AI 自己拍板并记录在交付报告中，不逐条请示用户；只有改架构、动数据、花钱的节点才拉用户确认。
-  - "可回滚"指：改动在分支内、单个提交可 revert，不涉及数据格式/迁移兼容，不改变已发布行为契约。
-  - "动数据"含：Schema/迁移、用户数据删除或格式变更、身份与同步语义。
-  - 以下仍须用户确认，不因本条放宽：功能范围与阶段门禁、依赖新增、合并与对外发布、不可逆删除、安全/隐私边界。
-
-### 强制三段式门禁 (Strict 3-Gate Protocol)
-
-门禁单位是**包**，不是切片：一个包可以含多个切片、多个缺陷或同主题优化。包是方向层，由用户确认；包内切片划分、顺序与提交粒度是细节层，由 AI 自定（见上「决策分层」），用户不逐片审核实现。
-
-1. **Gate 1 — 实施前：按包确认（严禁未经批准直接编码）**
-   - 启动任何新功能、跨阶段任务、接口/Schema/协议变更或依赖新增前，AI 必须先向用户提交**「方案确认单」**并等待明确批准。确认单以包为单位，只写包的目标、范围边界与验收方式，不逐片呈报：
-     1. **PM 视角（范围与目标）**：本包做什么、明确不做什么、交互与异常边界。
-     2. **架构师视角（关键技术方案）**：核心技术选型与替代方案对比（复杂模块须先检索 `digital-knowledge` O'Reilly 知识底座并附核心依据）；涉及契约变更时先更新 [`docs/architecture.md`](docs/architecture.md) 或拟定 `docs/adr/NNN-*.md`。
-        - **长期兼容性**：列出适用的 ADR-010 原则编号，说明职责与数据归属、内置或扩展取舍及对纯查看路径的影响。按变更范围简述，纳入现有方案确认单。
-     3. **代码组织与依赖预算**：拟新增/修改的 crate、目录、核心文件职责划分，以及新增依赖的 5 项体积评估（遵循第 2 节审批门禁）。
-     4. **QA 视角（预期验收标准）**：对应的自动化测试项与可复现人工测试点。
-   - **分档**：可回滚的包（缺陷修复、优化、同主题小功能）整包批准后一口气做完，中间不逐片请示；包内涉及架构、数据、花钱、依赖或阶段范围的节点，仍单独拉用户确认，不因整包批准而放宽。
-2. **Gate 2 — 实施中：包内自管切片、零擅改边界**
-   - 仅在用户明确回复确认后，按已批准的包推进。包内切片由 AI 自行划分与排序，每片一个可 revert 的提交，在阶段边界向用户短报进度（做到哪、还剩什么、是否阻塞），不沉默长跑。
-   - 若实施中发现与 ADR-010 冲突、方案假设不成立、需要新增未审批依赖、或需调整目录/模块组织，**暂停该片**并回退至 Gate 1 说明情况、重新获取确认，严禁“顺手改架构”；包内不依赖该片的其余工作继续，不整包停摆。
-3. **Gate 3 — 实施后：按包交付，集中人工验收**
-   - 逐片复核差异、运行相关测试并解决本片问题，通过后按片提交。交付以包为单位：一份包级报告 + 一份合并的人工 QA 清单，不逐片交报告。包级报告按以下内容记录：
-     1. **行为变更与自决细节**：本包改变了什么用户可见行为、AI 按「决策分层」自定了哪些细节；分层依赖与 ADR-010 自检只报结论（通过/例外），不列改动文件清单——文件级差异以提交记录为准，用户需要时自行查看，交付报告不复述。
-     2. **自动化验证实测**：标准命令的真实运行结果（无跳过、无放松断言）。
-     3. **QA 人工验收清单**：分步骤操作路径、边界用例与预期现象，供用户作为 QA 实际测试。
-     4. **体积/性能基线与遗留风险**：安装包体积与内存/耗时变化。
-   - 人工操作与预期单独追加至 [人工 QA 清单](docs/manual-qa.md)，保留用户勾选；自测结果与最终验收结论只记在总表。自测通过不等于人工通过。遇到真实阻塞记录原因，继续已获批且不依赖该项的任务。Gate 1、阶段与依赖审批仍有效。
-
-### 独立 QA 构建产物清理（Gate 3 必做）
-
-- **默认复用**工作区的 Cargo `target/`。仅在版本对比、并行验证等确需隔离的场景使用独立构建目录，记录本次实际使用的目录。
-- **每次独立 QA 构建完成后**，AI 须在相关自测、打包及体积检查结束后主动清理本次可再生成的中间产物（如 `build/`、`deps/`、`incremental/` 和临时调试符号），无需等待人工验收或另行提醒。先核对并保留验收所需的程序、运行库、资源、安装包、对比基线、说明及验证记录，确保原验收入口仍可用。
-- **只清理本次独立构建目录内已确认的中间产物**。清理前确认无任务占用并核对删除清单；禁止整删共享 `target/`、跨工作区清理或跟随目录链接。清理后复核验收文件；如仍被占用、需保留现场排错或归属不明，跳过相关项并在交付时说明路径和原因。
-
-### 标准验证命令（Windows PowerShell）
-
-**云端 CI 触发策略**：CI 仅手动运行：在 GitHub Actions → CI → Run workflow 选择分支并启动。每次交付仍须按改动范围完成本地验证。唯一自动触发的是 Release：推送 `v*.*.*` 版本标签时，构建并发布 Windows 安装包。
-
-CI（`.github/workflows/ci.yml`）执行下列除 `tauri build` 与 `check_fitness.py` 之外的各项。发布工作流在 `tauri build` 后、上传安装包前运行 `check_fitness.py`，超出体积红线即阻断发布。两个工作流均以 `rustup toolchain install --no-self-update` 读取根 `rust-toolchain.toml`，不跟随浮动 stable。前两条是前置准备：缺少 `pdfium.dll` 或生成样本时，依赖它们的部分 Rust 测试会提前返回并计为通过。
-
-- `python scripts/fetch_pdfium.py`（下载并校验 `pdfium.dll`；`tauri build` 打包也需要它）
-- `python tests/generators/generate_all.py --out tests/.generated --profile smoke`（完整性能压测改用 `--profile bench`）
-- `cargo fmt --check`
-- `cargo clippy --workspace --all-targets -- -D warnings`
-- `cargo test --workspace`
-- `cargo clippy -p omniview-wiring --all-targets --features ipc-contract -- -D warnings`
-- `cargo test -p omniview-wiring --features ipc-contract --example ipc_contract`
-- `cargo clippy -p omniview-desktop --all-targets --features ipc-contract -- -D warnings`
-- `cargo test -p omniview-desktop --features ipc-contract`
-- `pnpm --dir apps/desktop typecheck`
-- `pnpm --dir apps/desktop test`（先只读检查 IPC 生成产物；更新产物用 `pnpm --dir apps/desktop ipc:generate`）
-- `python tests/scripts/check_architecture.py`
-- `python -m unittest discover -s tests/scripts -p "test_*.py"`
-- `pnpm --dir apps/desktop tauri build`
-- `python tests/scripts/check_fitness.py`（须在 `tauri build` 之后运行，核对安装包 `< 15 MB`）
