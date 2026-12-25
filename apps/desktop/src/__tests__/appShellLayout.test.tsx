@@ -154,7 +154,8 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
     expect(within(statusbar).getByText('Ready')).toBeInTheDocument();
     expect(within(statusbar).getByText('Light')).toBeInTheDocument();
     expect(within(statusbar).getByText('English')).toBeInTheDocument();
-    expect(within(statusbar).getByText('Plan: free')).toBeInTheDocument();
+    expect(within(statusbar).getByText('Plan: Free')).toBeInTheDocument();
+    expect(i18n.t('entitlement.tiers.pro_ai_addon')).toBe('Pro + AI');
   });
 
   it('updates top title/path, Row 2 personalized controls, and bottom status bar when selecting and switching files', async () => {
@@ -270,7 +271,7 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
     const docSpecific = within(docBar).getByTestId('docbar-specific-group');
     const source = await within(docSpecific).findByRole('button', { name: 'Switch to source view' });
     const iconTools = docSpecific.querySelectorAll('.ov-md-tool');
-    expect(iconTools).toHaveLength(3);
+    expect(iconTools).toHaveLength(4);
     for (const button of iconTools) {
       expect(button.querySelector('svg')).not.toBeNull();
       expect(button.textContent).toBe('');
@@ -288,22 +289,22 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
     fireEvent.click(within(docCommon).getByTestId('docbar-zoom-reset'));
     expect(within(docCommon).getByTestId('docbar-zoom-trigger')).toHaveTextContent('100%');
 
-    // Top View menu is strictly global (Zen Mode, Theme, Language) — no document zoom controls
+    // Top View menu exposes global controls plus consistent document zoom commands
     fireEvent.click(within(commonMenu).getByRole('menuitem', { name: 'View' }));
     const viewPopover = await screen.findByTestId('view-menu-popover');
-    expect(within(viewPopover).queryByTestId('view-menu-zoom-label')).not.toBeInTheDocument();
+    expect(within(viewPopover).getByTestId('view-menu-zoom-in-btn')).toBeInTheDocument();
     expect(within(viewPopover).getByTestId('view-menu-zen-btn')).toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'Escape' });
 
     fireEvent.keyDown(window, { key: '=', ctrlKey: true });
     expect(await screen.findByTestId('shell-zoom-toast')).toHaveTextContent('107%');
 
-    // Top File menu holds cross-format file actions (including Reload) and excludes document Print/Properties
+    // Top File menu holds cross-format file actions (including Reload) plus consistent Print & Properties
     fireEvent.click(within(commonMenu).getByRole('menuitem', { name: 'File' }));
     const filePopover = await screen.findByTestId('file-menu-popover');
     expect(within(filePopover).getByTestId('file-menu-reload-btn')).toBeInTheDocument();
-    expect(within(filePopover).queryByTestId('file-menu-print-btn')).not.toBeInTheDocument();
-    expect(within(filePopover).queryByTestId('file-menu-properties-btn')).not.toBeInTheDocument();
+    expect(within(filePopover).getByTestId('file-menu-print-btn')).toBeInTheDocument();
+    expect(within(filePopover).getByTestId('file-menu-properties-btn')).toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'Escape' });
 
     // Restore the global side preference, then change it with this outline open.
@@ -360,6 +361,12 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
 
     // 2. Switch to Image tab -> top menu & quick toolbar stay stable, document bar and status swap cleanly
     const quickToolbar = screen.getByTestId('shell-quick-toolbar');
+    expect(within(quickToolbar).getAllByRole('button').map(btn => btn.dataset.testid)).toEqual([
+      'shell-snapshot-btn', 'shell-command-palette-btn', 'shell-settings-btn',
+    ]);
+    expect(within(screen.getByTestId('shell-navigation')).getAllByRole('button').map(btn => btn.dataset.testid)).toEqual([
+      'shell-previous-location-btn', 'shell-home-btn', 'shell-open-file-btn',
+    ]);
     const topButtonCountBefore = within(quickToolbar).getAllByRole('button').length;
     const topMenuCountBefore = within(commonMenu).getAllByRole('menuitem').length;
     const imageTabBtn = screen.getByRole('tab', { name: 'hero shot.png' });

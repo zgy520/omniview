@@ -302,4 +302,29 @@ describe('Theme contrast, surface separation, and dropdown menu adaptation', () 
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByTestId('file-context-menu')).not.toBeInTheDocument();
   });
+
+  it('binds Tailwind dark: variant to [data-theme="dark"] and keeps ShellErrorBanner on semantic tokens', () => {
+    const css = readIndexCssSource();
+    expect(css).toContain('@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));');
+
+    const proc = (
+      globalThis as unknown as {
+        process?: {
+          cwd: () => string;
+          getBuiltinModule?: (id: string) => unknown;
+        };
+      }
+    ).process;
+    const fsMod = proc?.getBuiltinModule?.('node:fs') as { readFileSync: (p: string, e: string) => string };
+    const pathMod = proc?.getBuiltinModule?.('node:path') as { resolve: (...s: string[]) => string };
+    const bannerSrc = fsMod.readFileSync(
+      pathMod.resolve(proc!.cwd(), 'src', 'components', 'ShellErrorBanner.tsx'),
+      'utf8',
+    );
+    expect(bannerSrc).not.toContain('bg-red-50');
+    expect(bannerSrc).not.toContain('text-red-800');
+    expect(bannerSrc).not.toContain('border-red-300');
+    expect(bannerSrc).toContain('var(--ov-danger)');
+    expect(bannerSrc).toContain('var(--ov-log-error-bg)');
+  });
 });

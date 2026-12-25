@@ -102,6 +102,7 @@ let loadFailures = 0;
 let nextRetryAt = 0;
 let retryTimer: ReturnType<typeof setTimeout> | undefined;
 let loading: Promise<QuickAccessState> | undefined;
+let saving: Promise<void> | undefined;
 // Convert each UI edit to explicit intent against what the user saw, not a
 // toggle or a net difference spanning an already successful write.
 let pending: QuickAccessIntent[] = [];
@@ -197,9 +198,9 @@ function reportSaveFailure(queue: QuickAccessIntent[]): void {
   emit();
 }
 
-function persistQuickAccess(): void {
+function persistQuickAccess(): Promise<void> {
   const queue = pending;
-  void exclusive(async () => {
+  const run = exclusive(async () => {
     if (queue !== pending || !queue.length) return;
     try {
       const [raw, policy] = await Promise.all([engineClient.prefsGet(QUICK_ACCESS_PREF_KEY), engineClient.historyGet()]);
@@ -214,6 +215,22 @@ function persistQuickAccess(): void {
       reportSaveFailure(queue);
     }
   }).catch(() => reportSaveFailure(queue));
+  saving = run.finally(() => {
+    if (saving === run) saving = undefined;
+  });
+  return saving;
+}
+
+/**
+ * Wait for any in-flight or queued quick-access read/write to finish before the
+ * window closes or restarts so recent/pinned intents are not dropped mid-flight.
+ */
+export async function flushQuickAccess(): Promise<void> {
+  if (loading) await loading;
+  if (saving) await saving;
+  if (pending.length && loaded) {
+    await persistQuickAccess();
+  }
 }
 
 const LOAD_RETRY_BASE_MS = 1_000;
@@ -288,7 +305,7 @@ export function updateQuickAccess(change: QuickAccessChange): void {
   if (!loaded) {
     void loadQuickAccess();
   } else if (pending.length) {
-    persistQuickAccess();
+    void persistQuickAccess();
   }
 }
 
@@ -298,6 +315,7 @@ export function resetQuickAccessForTest(
   options: { loaded?: boolean } = {},
 ): void {
   loading = undefined;
+  saving = undefined;
   pending = [];
   saveFailed = false;
   loadFailures = 0;

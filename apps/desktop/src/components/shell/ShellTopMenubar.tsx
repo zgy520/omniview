@@ -5,11 +5,11 @@ import type {
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  IconAlwaysOnTop,
   IconChevronRight,
   IconCommand,
   IconInfo,
   IconKeyboard,
-  IconPin,
   IconSettings,
 } from '../Icons';
 import {
@@ -19,6 +19,7 @@ import {
 import type { DirectoryTab, ThemePreference, ViewRef } from '../../store/appStore';
 import type { DocOpenResponse, RecentFileSummary } from '../../types/engine';
 import { handleMenuKeyDown } from '../../utils/focusTrap';
+import { getEffectiveShortcut, type ShortcutOverrides } from '../../utils/customShortcuts';
 import { formatResourceUriLocation } from '../../utils/resourceUri';
 import { THEME_SWATCHES } from '../../utils/themeSwatches';
 import { emitZoomFeedback, getViewportFitController, type ViewportFitController } from '../../utils/viewportFitRegistry';
@@ -85,6 +86,7 @@ export interface ShellTopMenubarProps {
   onThemeChange: (theme: ThemePreference) => void;
   onOpenShortcuts: () => void;
   onOpenPalette: () => void;
+  shortcutOverrides?: ShortcutOverrides;
   onOpenAbout: () => void;
 }
 
@@ -148,6 +150,7 @@ export function ShellTopMenubar({
   onThemeChange,
   onOpenShortcuts,
   onOpenPalette,
+  shortcutOverrides = {},
   onOpenAbout,
 }: ShellTopMenubarProps) {
   const { t } = useTranslation('common');
@@ -156,7 +159,7 @@ export function ShellTopMenubar({
     // Resolve again on invocation: a pane may have changed its presentation
     // policy or unmounted since the menu opened.
     const controller = getViewportFitController(activeTab?.doc_id ?? null);
-    if (!controller?.documentActionsInMenu || !controller[action]) return;
+    if (!controller?.[action]) return;
     if (action === 'print' && controller.isPrinting?.()) return;
     setTopMenu(null);
     controller[action]();
@@ -219,7 +222,7 @@ export function ShellTopMenubar({
               className="ov-menu-item justify-between"
             >
               <span>{t('toolbar.open_file')}</span>
-              <kbd className="ov-kbd">Ctrl+O</kbd>
+              <kbd className="ov-kbd">{getEffectiveShortcut('open_file', shortcutOverrides)}</kbd>
             </button>
 
             {onPickDirectory && (
@@ -357,7 +360,7 @@ export function ShellTopMenubar({
                 className="ov-menu-item justify-between gap-3"
               >
                 <span className="min-w-0 truncate">{t('app_shell.reopen_closed_tab')}</span>
-                <kbd className="ov-kbd shrink-0">Ctrl+Shift+T</kbd>
+                <kbd className="ov-kbd shrink-0">{getEffectiveShortcut('reopen_closed_tab', shortcutOverrides)}</kbd>
               </button>
             )}
 
@@ -405,6 +408,7 @@ export function ShellTopMenubar({
                   return (
                     <FileContextMenuActions
                       resourceUri={activeTab.uri}
+                      shortcutOverrides={shortcutOverrides}
                       onReload={() => {
                         setTopMenu(null);
                         onReloadTab(activeTab.doc_id);
@@ -498,7 +502,7 @@ export function ShellTopMenubar({
                 <IconSettings size={13} className="shrink-0 text-[var(--ov-muted)]" />
                 <span className="truncate">{t('menu.settings')}</span>
               </span>
-              <kbd className="ov-kbd shrink-0">Ctrl+,</kbd>
+              <kbd className="ov-kbd shrink-0">{getEffectiveShortcut('open_settings', shortcutOverrides)}</kbd>
             </button>
             <button
               type="button"
@@ -581,7 +585,7 @@ export function ShellTopMenubar({
               className={`ov-menu-item justify-between gap-3 ${alwaysOnTop ? 'ov-menu-item-active' : ''}`}
             >
               <span className="flex min-w-0 items-center gap-2">
-                <IconPin size={13} className="shrink-0 text-[var(--ov-muted)]" />
+                <IconAlwaysOnTop size={13} className="shrink-0 text-[var(--ov-muted)]" />
                 <span className="truncate">{t('app_shell.always_on_top')}</span>
               </span>
               {alwaysOnTop && (
@@ -713,7 +717,7 @@ export function ShellTopMenubar({
                 <IconKeyboard size={13} className="shrink-0 text-[var(--ov-muted)]" />
                 <span className="truncate">{t('shortcuts.title')}</span>
               </span>
-              <kbd className="ov-kbd shrink-0">Ctrl+/</kbd>
+              <kbd className="ov-kbd shrink-0">{getEffectiveShortcut('shortcuts_help', shortcutOverrides)}</kbd>
             </button>
             <button
               type="button"
@@ -727,9 +731,9 @@ export function ShellTopMenubar({
             >
               <span className="flex min-w-0 items-center gap-2">
                 <IconCommand size={13} className="shrink-0 text-[var(--ov-muted)]" />
-                <span className="truncate">{t('palette.button_label')}</span>
+                <span className="truncate">{t('key_bindings.action_palette')}</span>
               </span>
-              <kbd className="ov-kbd shrink-0">Ctrl+K</kbd>
+              <kbd className="ov-kbd shrink-0">{getEffectiveShortcut('command_palette', shortcutOverrides)}</kbd>
             </button>
             <div className="ov-menu-separator" />
             <button

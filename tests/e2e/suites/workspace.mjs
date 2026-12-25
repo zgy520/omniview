@@ -3,6 +3,104 @@ import { join } from 'node:path';
 
 export const workspace = [
   {
+    name: 'shell-navigation', checks: ['UI-08:1','UI-08:2','UI-08:3'],
+    async run({ open, wait, hit, key, expect, read }, app) {
+      const names = Array.from({ length: 34 }, (_, i) => 'report-'+i+'-monthly-review-'+'x'.repeat(56)+'.md');
+      await Promise.all(names.map((name, i) => writeFile(join(app.dir, name), '# Report '+i)));
+      await open(...names);
+      await wait(`all('[role=tab]').length===34 && !q('[data-testid^="open-tab--"]') && visible(id('md-article'))`, '34 documents', 30000);
+      const resize = width => app.send('Emulation.setDeviceMetricsOverride', { width, height: 600, deviceScaleFactor: 1, mobile: false });
+      const reachable = names => `[${names.map(name=>JSON.stringify(name)).join(',')}].every(name=>{
+        const el=id(name); if (!visible(el)) return false;
+        const r=el.getBoundingClientRect();
+        return r.width>=32 && r.height>=32 && el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+      })`;
+      for (const width of [1440,1024,760]) {
+        await resize(width);
+        await expect('title, drag region and actions remain reachable at '+width,
+          `id('titlebar-filename').clientWidth>48 && q('[data-tauri-drag-region]',id('app-titlebar')).clientWidth>=48 && `+
+          reachable(['shell-home-btn','shell-open-file-btn','shell-locate-btn','shell-split-toggle-btn','tab-list-menu-btn','titlebar-pin-window-btn',
+            ...(width===760 ? ['shell-more-btn'] : ['shell-snapshot-btn','shell-settings-btn','shell-command-palette-btn'])]));
+      }
+      await hit('shell-more-btn');
+      await expect('focus enters more menu', "active()===id('shell-snapshot-btn')");
+      await key('ArrowDown');
+      await expect('keyboard reaches commands', "active()===id('shell-command-palette-btn')");
+      await key('Escape');
+      await expect('Escape restores the trigger', "!id('shell-more-menu') && active()===id('shell-more-btn')");
+      await hit('shell-more-btn'); await hit('shell-command-palette-btn');
+      await expect('commands open from compact toolbar', "id('command-palette')?.contains(active()) && !id('shell-more-menu')");
+      await key('Escape');
+      await hit('shell-more-btn'); await hit('shell-settings-btn');
+      await expect('settings open from compact toolbar', "visible(id('settings-language-select')) && !id('shell-more-menu')");
+      await key('Escape');
+      await hit('shell-more-btn'); await hit('tab-list-menu-btn');
+      await expect('outside click opens only the tab picker', "!id('shell-more-menu') && visible(id('tab-list-filter-input'))");
+      await key('Escape');
+      await hit('shell-split-toggle-btn');
+      await expect('split action stays at the end of the tab strip', "visible(id('split-pane-secondary')) && id('shell-split-toggle-btn').ariaPressed==='true'");
+      await hit('shell-split-toggle-btn');
+      await expect('exit split', "!id('split-pane-secondary') && id('shell-split-toggle-btn').ariaPressed==='false'");
+      await hit('shell-more-btn'); await resize(1200);
+      await expect('wide tools replace the open menu', "!id('shell-more-menu') && !id('shell-more-btn') && visible(id('shell-snapshot-btn'))");
+      const selected = await read("text(id('titlebar-filename'))");
+      await hit('shell-locate-btn');
+      await expect('folder and return target are ready', "visible(id('explorer-view')) && !id('shell-previous-location-btn').disabled");
+      await hit('shell-previous-location-btn');
+      await expect('previous location restores the active batch document', `text(id('titlebar-filename'))===${JSON.stringify(selected)}`);
+    },
+  },
+  {
+    name: 'split-sheet-tools', checks: ['QA-08:2'],
+    async run({ open, wait, hit, key, expect }, app) {
+      await open('officeXlsx', 'pdfRich');
+      await wait("visible(id('office-cell-ref'))");
+      await hit('shell-split-toggle-btn');
+      await wait("visible(id('split-pane-secondary'))");
+      const reachable = `(() => {
+        const pane=id('split-pane-primary').getBoundingClientRect();
+        return ['office-cell-ref','office-filter-input','office-sort-asc-btn','docbar-print-btn','xlsx-copy-cell-btn']
+          .every(name => {
+            const e=id(name); if (!visible(e)) return false;
+            const r=e.getBoundingClientRect();
+            return r.left>=pane.left && r.right<=pane.right && e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+          });
+      })()`;
+      for (const width of [1280,1200,1080,760]) {
+        await app.send('Emulation.setDeviceMetricsOverride', {width,height:520,deviceScaleFactor:1,mobile:false});
+        await expect('sheet actions fit their pane at '+width, reachable);
+        await hit('office-cell-ref');
+        await expect('address is editable without sorting', "active()===id('office-name-box-input') && active().value==='A1' && !id('office-sort-reset-btn')");
+        await key('Escape');
+      }
+      await hit('office-sort-asc-btn');
+      await expect('sorting keeps all sheet actions reachable', reachable);
+      await hit('office-sort-reset-btn');
+      await hit('docbar-print-btn');
+      await expect('print dialog opens from narrow pane', "visible(id('sheet-print-modal'))");
+    },
+  },
+  {
+    name: 'split-status-owner', checks: ['QA-08:3','WS-02:1'],
+    async run({ open, wait, hit, click, expect }) {
+      await open('officeXlsx','pdfRich');
+      await wait("visible(id('office-cell-ref'))");
+      await hit('shell-split-toggle-btn');
+      await wait("painted(id('pdf-page-hi-0'))");
+      const sheet = "text(id('contextual-status-slot')).includes('3 rows') && !id('pdf-next-page-btn')";
+      const pdf = "visible(id('pdf-next-page-btn')) && !text(id('contextual-status-slot')).includes('3 rows')";
+      await expect('only the focused sheet contributes status', sheet);
+      await click("id('docbar-zoom-in',id('split-pane-secondary'))");
+      await expect('PDF focus replaces sheet dimensions', pdf);
+      await hit('split-swap-btn');
+      await expect('status follows the focused document after swap',
+        `id('split-pane-primary').dataset.focused==='true' ? (${pdf}) : (${sheet})`);
+      await click("id('docbar-zoom-in',id('split-pane-primary'))");
+      await hit('split-exit-btn');
+      await expect('single pane still owns its status', pdf);
+    },
+  },
+  {
     name: 'tab-picker-paths', checks: ['UI-05:7', 'UI-05:8'],
     async run({ open, wait, hit, type, key, expect }, app) {
       const folders = Array.from({length: 31}, (_, i) =>
@@ -355,6 +453,73 @@ export const workspace = [
       await expect('shortcut dialog owns the keyboard', `id('shortcuts-modal')?.contains(active())`);
       await key('Escape');
       await expect('Escape removes only the overlay', `!id('shortcuts-modal') && text(id('log-line-1')).includes('中文🙂')`);
+    },
+  },
+  {
+    name: 'a11y-dark-theme-and-chrome', checks: ['QA-05:1','UI-08:1'],
+    async run({ open, folder, hit, click, wait, ctrl, key, expect }, app) {
+      await app.send('Emulation.setEmulatedMedia', {
+        features: [{ name: 'prefers-color-scheme', value: 'light' }],
+      });
+      await ctrl(',');
+      await hit('settings-theme-dark');
+      await key('Escape');
+      await expect('app dark theme active despite light OS preference', `document.documentElement.dataset.theme==='dark'`);
+
+      // Helper: check visible interactive buttons/inputs have accessible names via CDP Accessibility tree.
+      await app.send('Accessibility.enable');
+      const assertNamedControls = async (label) => {
+        const tree = await app.send('Accessibility.getFullAXTree');
+        const bad = tree.nodes.filter(n =>
+          !n.ignored &&
+          ['button', 'textbox', 'combobox', 'searchbox'].includes(n.role?.value) &&
+          !(n.name?.value ?? '').trim()
+        );
+        if (bad.length) {
+          throw Error(`${label}: ${bad.length} unnamed interactive AX node(s): ${bad.slice(0, 5).map(n => n.role?.value).join(', ')}`);
+        }
+      };
+
+      await assertNamedControls('Home');
+
+      // Open Explorer and assert single unified bottom status bar + Explorer shortcuts in cheatsheet
+      const a11yDir = join(app.dir, 'a11y-dir');
+      await mkdir(a11yDir, { recursive: true });
+      await writeFile(join(a11yDir, 'note.txt'), 'a11y check');
+      await folder('a11y-dir/');
+      await expect('Explorer uses a single bottom statusbar', `all('.ov-statusbar').filter(visible).length===1 && visible(id('explorer-collection-toggle'))`);
+      await assertNamedControls('Explorer');
+      await ctrl('/');
+      await expect('cheatsheet includes Explorer mode group', `visible(id('shortcuts-group-mode-explorer'))`);
+      await key('Escape');
+
+      // Verify Image Command Palette advertises real shortcut bindings (R / Shift+R / F5)
+      // and dark split-pane header stays dark despite OS light mode.
+      await open('unicode', 'imagePng');
+      await wait(`visible(tab('alpha.png')) && visible(tab('unicode.txt'))`);
+      await click(`tab('alpha.png')`);
+      await expect('image tab is active', `visible(id('image-stage'))`);
+      await hit('shell-split-toggle-btn');
+      await expect('dark split header and Tailwind dark: variant stay dark under OS light mode', `(() => {
+        const hdr = id('split-header-secondary');
+        if (!hdr) return false;
+        const m = getComputedStyle(hdr).backgroundColor.match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)/);
+        const darkHeader = m && (Number(m[1]) + Number(m[2]) + Number(m[3])) / 3 < 100;
+        const hasDarkVariant = [...document.styleSheets].some(s => {
+          try {
+            return [...s.cssRules].some(r => r.cssText.includes('[data-theme="dark"]') && r.cssText.includes('.dark\\\\:'));
+          } catch { return false; }
+        });
+        return Boolean(darkHeader && hasDarkVariant);
+      })()`);
+      await click(`id('split-pane-primary')`);
+      await assertNamedControls('Image');
+      await ctrl('k');
+      await expect('image palette shortcuts match bindings', `(() => {
+        const p = text(id('command-palette'));
+        return p.includes('Shift+R') && p.includes('F5');
+      })()`);
+      await key('Escape');
     },
   },
 ];

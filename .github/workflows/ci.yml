@@ -36,7 +36,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: pnpm
           cache-dependency-path: apps/desktop/pnpm-lock.yaml
 
@@ -95,3 +95,6 @@ jobs:
 
       - name: Test artifact pin guard
         run: python -m unittest discover -s tests/scripts -p "test_*.py"
+
+      - name: Run headless E2E core regression
+        run: node tests/e2e/run.mjs a11y-dark-theme-and-chrome directory-privacy shell-navigation split-sheet-tools

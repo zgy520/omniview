@@ -430,7 +430,8 @@ describe('UI-01 consistency & accessibility', () => {
     const focus = /\.ov-md-toc-handle:focus-visible\s*\{([^}]*)\}/.exec(css);
     expect(focus?.[1]).toMatch(/outline:\s*2px solid/);
 
-    const coarse = /@media \(pointer: coarse\)\s*\{\s*\.ov-md-toc-handle\s*\{([^}]*)\}/.exec(css);
+    const coarseRules = /@media \(pointer: coarse\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/.exec(css);
+    const coarse = /(?:^|\})\s*\.ov-md-toc-handle\s*\{([^}]*)\}/.exec(coarseRules?.[1] ?? '');
     expect(coarse?.[1]).toMatch(/inline-size:\s*2\.25rem/);
     expect(coarse?.[1]).toMatch(/block-size:\s*2\.25rem/);
 

@@ -8,6 +8,7 @@ import {
 } from '../../store/imageCompareStore';
 import { useAppStore } from '../../store/appStore';
 import { formatResourceUriLocation } from '../../utils/resourceUri';
+import { IconChevronLeft, IconChevronRight } from '../Icons';
 
 interface ImageCompareBarProps {
   primaryTitle: string;
@@ -182,7 +183,7 @@ export function ImageCompareBar({
             onClick={() => comparePane?.onStep(-1)}
             className="ov-btn-ghost px-1.5 disabled:opacity-35"
           >
-            <span className="ov-dir-glyph" aria-hidden="true">‹</span>
+            <IconChevronLeft size={12} />
           </button>
           <button
             type="button"
@@ -193,7 +194,7 @@ export function ImageCompareBar({
             onClick={() => comparePane?.onStep(1)}
             className="ov-btn-ghost px-1.5 disabled:opacity-35"
           >
-            <span className="ov-dir-glyph" aria-hidden="true">›</span>
+            <IconChevronRight size={12} />
           </button>
         </div>
         <button

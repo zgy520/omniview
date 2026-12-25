@@ -1489,6 +1489,11 @@
     "default_actual_size": "Taille réelle (100 %)"
   },
   "entitlement": {
+    "tiers": {
+      "free": "Gratuit",
+      "pro": "Pro",
+      "pro_ai_addon": "Pro + AI"
+    },
     "badge_btn": "Offre · {tier}",
     "modal_title": "Abonnement et confidentialité",
     "current_tier": "Offre actuelle : {tier}",

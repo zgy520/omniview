@@ -923,7 +923,7 @@ export function EpubViewer({
           {!zenMode && chapter && book && (
             <div
               data-testid="epub-running-header"
-              className="flex h-6 shrink-0 items-center justify-between gap-3 border-b border-[var(--ov-border-subtle)]/50 px-4 text-[11px] text-[var(--ov-muted)]"
+              className="ov-epub-header flex h-6 shrink-0 items-center justify-between gap-3 border-b border-[var(--ov-border-subtle)]/50 px-4 text-[11px] text-[var(--ov-muted)]"
             >
               <div className="flex min-w-0 items-center gap-2">
                 <span className="truncate font-medium text-[var(--ov-fg)]/80">

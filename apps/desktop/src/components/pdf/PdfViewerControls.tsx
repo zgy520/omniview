@@ -312,7 +312,7 @@ export function PdfViewerControls({
         {/* 2. Split View & Presentation Mode promoted to layer 1 */}
         {onToggleOverview && (
           <button type="button" data-testid="pdf-overview-btn" aria-pressed={overviewOpen}
-            title={`${t('pdf_viewer.overview')} (O)`} aria-label={t('pdf_viewer.overview')}
+            aria-label={`${t('pdf_viewer.overview')} (O)`}
             className={`ov-btn-ghost ov-md-tool shrink-0 ${overviewOpen ? 'ov-btn-ghost-active' : ''}`}
             onClick={() => { setOpenToolbarMenu('none'); onToggleOverview(); }}>
             <IconPixelGrid size={14} />
@@ -442,7 +442,7 @@ export function PdfViewerControls({
                   }`}
                 >
                   <span className="flex min-w-0 items-center gap-2">
-                    <span aria-hidden="true" className="inline-block w-3 text-center text-[11px]">⊞</span>
+                    <IconPixelGrid size={13} />
                     <span className="truncate">{t('pdf_viewer.region_copy_tool')}</span>
                   </span>
                   {regionCopyMode && <span aria-hidden="true">✓</span>}

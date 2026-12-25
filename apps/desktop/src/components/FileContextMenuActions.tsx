@@ -1,6 +1,7 @@
 import { isEphemeralUri } from '../utils/clipboardPreview';
 import { useTranslation } from 'react-i18next';
 import { displayViewOrder, type DirectoryTab, type ViewRef } from '../store/appStore';
+import { getEffectiveShortcut, type ShortcutOverrides } from '../utils/customShortcuts';
 import {
   IconCopy,
   IconExternalLink,
@@ -63,6 +64,7 @@ export interface FileContextMenuActionsProps extends ViewerFileContextActions {
   isPinned?: boolean;
   pathCopied?: boolean;
   showCloseShortcut?: boolean;
+  shortcutOverrides?: ShortcutOverrides;
   onTogglePin?: () => void;
   /** WS-04 same-file dual open; omitted for ephemeral/preview tabs. */
   onDuplicateTab?: () => void;
@@ -100,6 +102,7 @@ export function FileContextMenuActions({
   isPinned = false,
   pathCopied = false,
   showCloseShortcut = false,
+  shortcutOverrides = {},
   onTogglePin,
   onDuplicateTab,
   onDuplicateInSplit,
@@ -142,7 +145,7 @@ export function FileContextMenuActions({
             <IconRotateCw size={13} className="shrink-0 text-[var(--ov-accent)]" />
             <span className="truncate">{t('app_shell.reload_file')}</span>
           </span>
-          <kbd className="ov-kbd shrink-0">Ctrl+R</kbd>
+          <kbd className="ov-kbd shrink-0">{getEffectiveShortcut('reload_tab', shortcutOverrides)}</kbd>
         </button>
       )}
       {!ephemeral && (
@@ -232,7 +235,7 @@ export function FileContextMenuActions({
               className={`ov-menu-item ${showCloseShortcut ? 'justify-between gap-3' : ''}`}
             >
               <span className="truncate">{t('toolbar.close_tab')}</span>
-              {showCloseShortcut && <kbd className="ov-kbd shrink-0">Ctrl+W</kbd>}
+              {showCloseShortcut && <kbd className="ov-kbd shrink-0">{getEffectiveShortcut('close_tab', shortcutOverrides)}</kbd>}
             </button>
           )}
           {onCloseTabsToRight && (

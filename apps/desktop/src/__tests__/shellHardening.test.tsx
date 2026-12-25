@@ -942,6 +942,9 @@ describe('shell hardening (review item 9)', () => {
     const midState = useAppStore.getState();
     expect(midState.tabs.map((tb) => tb.uri)).toEqual(uris);
     expect(midState.activeDocId).toBe(500);
+    expect(midState.previousLocation.current).toEqual({
+      kind: 'document', viewId: midState.viewBindings[500].viewId,
+    });
     expect(maxInFlight).toBeLessThanOrEqual(4);
     expect(recentSpy).not.toHaveBeenCalled();
 
@@ -959,6 +962,13 @@ describe('shell hardening (review item 9)', () => {
     // Bootstrap covers the entire batch and restore in a single refresh.
     expect(recentSpy).toHaveBeenCalledTimes(1);
     expect(recentSpy).toHaveBeenCalledWith(100);
+    act(() => {
+      const store = useAppStore.getState();
+      expect(store.locateInExplorer(uris[0])).toBe(true);
+      expect(store.goPreviousLocation()).toBe(true);
+    });
+    expect(useAppStore.getState().activeDirectoryViewId).toBeNull();
+    expect(useAppStore.getState().activeDocId).toBe(500);
   });
 
   it('S6: slow first file and failing middle/last files never stall remaining files or steal user focus', async () => {

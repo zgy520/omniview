@@ -1489,6 +1489,11 @@
     "default_actual_size": "실제 크기 (100%)"
   },
   "entitlement": {
+    "tiers": {
+      "free": "무료",
+      "pro": "Pro",
+      "pro_ai_addon": "Pro + AI"
+    },
     "badge_btn": "플랜 · {tier}",
     "modal_title": "구독 권한 및 개인정보 규정 준수",
     "current_tier": "현재 플랜: {tier}",

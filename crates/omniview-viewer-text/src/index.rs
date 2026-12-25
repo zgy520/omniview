@@ -1501,8 +1501,8 @@ impl LargeTextStorage {
     /// across the whole file (not just the indexed prefix, whose density
     /// may not represent the tail). `None` when indexing is complete
     /// (the exact total is authoritative) or the file is too small to
-    /// sample. Sampling reads at most 4 x 1 MiB through the chunk cache
-    /// and is cached per (generation, epoch, file size).
+    /// sample. One observed reader samples all four quarters without
+    /// evicting the visible lines from the chunk cache.
     pub fn estimated_total_lines(&self) -> Option<LineEstimate> {
         let (total_lines, complete, encoding) = self.snapshot_stats();
         if complete {
@@ -1524,37 +1524,46 @@ impl LargeTextStorage {
             }
         }
         let mode = NewlineMode::from_encoding(&encoding);
-        let window = (1024 * 1024u64).min(file_size / 4);
-        let mut densities: Vec<f64> = Vec::new();
+        let window = (1024 * 1024u64).min(file_size / 4) as usize;
+        let mut reader = self.open_observed_reader().ok()?;
+        let mut bytes = vec![0; window];
+        let mut densities = [0.0; 4];
         for quarter in 0..4u64 {
             let start = (file_size / 4).saturating_mul(quarter);
             let start = if mode.is_utf16() { start & !1 } else { start };
-            let Ok(bytes) = self.read_range(start, window as usize) else {
-                return None;
+            reader.seek(SeekFrom::Start(start)).ok()?;
+            reader.read_exact(&mut bytes).ok()?;
+            let newlines = if mode.is_utf16() {
+                let mut count = 0;
+                for_each_newline_in_block(&bytes, start, mode, |_| count += 1);
+                count
+            } else {
+                memchr::memchr_iter(b'\n', &bytes).count()
             };
-            if bytes.len() < 1024 {
-                continue;
-            }
-            let mut newlines = 0u64;
-            for_each_newline_in_block(&bytes, start, mode, |_| newlines += 1);
             if newlines == 0 {
-                // CR-only or huge-line region: density sampling cannot
-                // speak for this file; locating-only is the honest state.
-                let estimate = LineEstimate {
-                    estimated_total_lines: total_lines,
-                    confident: false,
-                };
-                *self
-                    .estimate_cache
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner()) =
-                    Some((generation, epoch, file_size, estimate));
-                return Some(estimate);
+                break;
             }
-            densities.push(newlines as f64 / bytes.len() as f64);
+            densities[quarter as usize] = newlines as f64 / window as f64;
         }
-        if densities.len() < 3 {
+        self.verify_current_baseline().ok()?;
+        if self.content_epoch.load(Ordering::Acquire) != epoch
+            || self.index_generation() != generation
+            || self.file_size() != file_size
+        {
             return None;
+        }
+        if densities.contains(&0.0) {
+            // CR-only or huge-line region: fall back to locating without a preview.
+            let estimate = LineEstimate {
+                estimated_total_lines: total_lines,
+                confident: false,
+            };
+            *self
+                .estimate_cache
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) =
+                Some((generation, epoch, file_size, estimate));
+            return Some(estimate);
         }
         let mean = densities.iter().sum::<f64>() / densities.len() as f64;
         if mean <= 0.0 {
@@ -3698,6 +3707,16 @@ mod tests {
         };
         let err = storage.sync_appended_bounded(grown, 1024).unwrap_err();
         assert_eq!(err.params["reason"], "source_changed");
+    }
+
+    #[test]
+    fn density_sampling_preserves_visible_chunk_cache() {
+        let storage = large_storage(b"sample row\n".repeat(600_000));
+        let before = storage.cache.lock().unwrap().map.len();
+        let estimate = storage.estimated_total_lines().unwrap();
+        assert!(estimate.confident);
+        assert!(estimate.estimated_total_lines.abs_diff(600_000) <= 10);
+        assert_eq!(storage.cache.lock().unwrap().map.len(), before);
     }
 
     #[test]

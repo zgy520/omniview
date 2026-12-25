@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent as ReactDragEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { useTranslation } from 'react-i18next';
+import { ViewerStatusItems } from '../ShellSlots';
 import type {
   ExplorerItem,
   ExplorerLocations,
@@ -3071,31 +3072,37 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         {
           id: 'explorer.refresh',
           label: t('explorer.refresh'),
+          shortcut: 'F5 / Ctrl+R',
           run: () => void refresh(),
         },
         {
           id: 'explorer.filter',
           label: t('explorer.filter'),
+          shortcut: 'Ctrl+F',
           run: () => filterInputRef.current?.focus(),
         },
         {
           id: 'explorer.filter_clear',
           label: t('explorer.filter_clear'),
+          shortcut: 'Esc',
           run: () => clearFilter(),
         },
         {
           id: 'explorer.nav_back',
           label: t('explorer.back'),
+          shortcut: 'Alt+←',
           run: () => goBack(),
         },
         {
           id: 'explorer.nav_forward',
           label: t('explorer.forward'),
+          shortcut: 'Alt+→',
           run: () => goForward(),
         },
         {
           id: 'explorer.address',
           label: t('explorer.address'),
+          shortcut: 'Ctrl+L',
           run: openAddress,
         },
         {
@@ -3106,6 +3113,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         {
           id: 'explorer.up',
           label: t('explorer.up'),
+          shortcut: 'Alt+↑',
           run: () => {
             const parent = parentDirectoryUri(uri);
             if (parent) navigateRef.current(parent);
@@ -4013,7 +4021,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           )}
         </div>
 
-        <div role="status" className="ov-statusbar flex-nowrap gap-2 text-[11px]">
+        <ViewerStatusItems>
+        <div role="status" className="flex min-w-0 flex-1 flex-nowrap items-center justify-between gap-2 text-[11px]">
           {searching ? (
             <div ref={setSearchStatusTarget} className="flex min-w-0 items-center gap-2 overflow-hidden" />
           ) : (
@@ -4023,7 +4032,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
                   {t('explorer.showing', { shown: viewTotal, total: meta.total_known })}
                 </span>
               )}
-              <span className="ov-num truncate">
+              <span className="ov-num min-w-0 truncate">
                 {t('explorer.selected_count', { count: selectionSummary.count })}
                 {selectionSummary.count > 0 &&
                   ` · ${t('explorer.selected_known_size', {
@@ -4084,6 +4093,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             </button>
           </div>
         </div>
+        </ViewerStatusItems>
       </section>
       <ExplorerOverlays
         locale={locale}

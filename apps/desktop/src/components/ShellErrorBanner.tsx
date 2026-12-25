@@ -37,7 +37,7 @@ export function ShellErrorBanner({
             key={error.id}
             role="alert"
             data-testid="shell-error-banner"
-            className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-red-300 bg-red-50 px-4 py-2 text-xs text-red-800"
+            className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-[var(--ov-danger)]/35 bg-[var(--ov-log-error-bg)] px-4 py-2 text-xs text-[var(--ov-danger)]"
           >
             <span className="min-w-0 flex-1 wrap-anywhere">
               {error.uri && (
@@ -53,7 +53,7 @@ export function ShellErrorBanner({
                 type="button"
                 data-testid="shell-error-retry-btn"
                 onClick={() => onRetry(error)}
-                className="shrink-0 rounded border border-red-300 px-2 py-0.5 font-medium hover:bg-red-100"
+                className="shrink-0 rounded border border-[var(--ov-danger)]/40 px-2 py-0.5 font-medium hover:bg-[var(--ov-accent-soft)]"
               >
                 {t('app_shell.reload_file')}
               </button>
@@ -64,7 +64,7 @@ export function ShellErrorBanner({
                   type="button"
                   data-testid="shell-error-reveal-btn"
                   onClick={() => onReveal(error.uri as string)}
-                  className="shrink-0 rounded border border-red-300 px-2 py-0.5 hover:bg-red-100"
+                  className="shrink-0 rounded border border-[var(--ov-danger)]/40 px-2 py-0.5 hover:bg-[var(--ov-accent-soft)]"
                 >
                   {t('app_shell.reveal_in_folder')}
                 </button>
@@ -72,7 +72,7 @@ export function ShellErrorBanner({
                   type="button"
                   data-testid="shell-error-open-default-btn"
                   onClick={() => onOpenWithDefaultApp(error.uri as string)}
-                  className="shrink-0 rounded border border-red-300 px-2 py-0.5 hover:bg-red-100"
+                  className="shrink-0 rounded border border-[var(--ov-danger)]/40 px-2 py-0.5 hover:bg-[var(--ov-accent-soft)]"
                 >
                   {t('app_shell.open_with_default_app')}
                 </button>
@@ -83,7 +83,7 @@ export function ShellErrorBanner({
               aria-label={t('entitlement.close')}
               title={t('entitlement.close')}
               onClick={() => onDismiss(error.id)}
-              className="shrink-0 rounded p-1 hover:bg-red-100"
+              className="shrink-0 rounded p-1 hover:bg-[var(--ov-accent-soft)]"
             >
               <IconClose size={12} />
             </button>

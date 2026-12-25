@@ -554,7 +554,8 @@ describe('EXP-14 multi-select and context actions', () => {
     });
     const single = buildExplorerContextActions({ selectedCount: 1 });
     expect(single.map((a) => a.id)).toEqual([
-      'open', 'reveal', 'copy_name', 'copy_path', 'properties', 'collect',
+      'open', 'reveal', 'copy_name', 'copy_path', 'cut', 'copy', 'rename',
+      'delete_trash', 'delete_permanent', 'properties', 'collect',
     ]);
     expect(single.every((a) => a.enabled)).toBe(true);
     const multi = buildExplorerContextActions({ selectedCount: 3 });

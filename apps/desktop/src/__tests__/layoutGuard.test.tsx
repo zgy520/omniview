@@ -1163,6 +1163,10 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       expect(screen.getByTestId('office-cell-value')).toHaveTextContent(LONG_VALUE);
     });
     expect(await screen.findByTestId('office-cell-formula')).toHaveTextContent(LONG_KEY);
+    fireEvent.click(screen.getByTestId('office-cell-ref'));
+    expect(screen.getByTestId('office-name-box-input')).toBeInTheDocument();
+    assertNoLayoutViolations();
+    fireEvent.keyDown(screen.getByTestId('office-name-box-input'), { key: 'Escape' });
     fireEvent.keyDown(window, { key: 'ArrowRight' });
     await flushViewerState(officeTab.doc_id);
     expect(saveProgress.mock.lastCall?.[1]).toMatchObject({ kind: 'spreadsheet_cell', sheet: LONG_KEY, col: 1 });
@@ -1287,6 +1291,8 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     const epub = await renderWithI18n(<EpubViewer tab={epubTab} />);
     expect(await screen.findByTestId('epub-current-chapter')).toHaveAttribute('title', `${LONG_KEY}${LONG_ID}`);
     expect(screen.getByTestId('epub-current-chapter')).toHaveClass('truncate');
+    expect(screen.getByTestId('epub-running-header')).toHaveTextContent(LONG_KEY);
+    assertNoLayoutViolations();
     fireEvent.click(await screen.findByTestId('epub-continuous-toggle'));
     expect(await screen.findByTestId('epub-continuous-frame-0')).toBeInTheDocument();
     expect(await frameScreen.findByText('Body')).toBeInTheDocument();
@@ -2024,6 +2030,10 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     expect(screen.getByTestId('titlebar-filename')).toHaveClass('min-w-0', 'truncate');
     expect(screen.getByTestId('titlebar-filename')).not.toHaveClass('shrink-0');
     expect(screen.getByTestId('titlebar-filepath')).toHaveClass('min-w-0', 'shrink-[999]', 'truncate');
+    expect(screen.getByTestId('titlebar-filename').nextElementSibling).toBe(screen.getByTestId('shell-locate-btn'));
+    expect(screen.getByTestId('shell-navigation')).toContainElement(screen.getByTestId('shell-open-file-btn'));
+    expect(screen.getByTestId('open-tabs-container')).toContainElement(screen.getByTestId('shell-split-toggle-btn'));
+    expect(screen.getByTestId('tab-bar')).not.toContainElement(screen.getByTestId('shell-split-toggle-btn'));
     // The error shows only the leaf name, never the percent-encoded directory path.
     expect(screen.getByRole('alert')).toHaveTextContent('rollout-2026');
     expect(screen.getByRole('alert')).not.toHaveTextContent('%E6%8A%80');

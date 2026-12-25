@@ -45,7 +45,7 @@ async function start() {
   }
   // Load the selected shell and its locale in parallel, without loading
   // viewer chunks or the screenshot overlay on a normal viewer launch.
-  const [i18n, RootComponent] = await Promise.all([
+  const [i18n, RootComponent, store] = await Promise.all([
     initI18nWithManifest(defaultManifest, undefined, initialLocale).then((instance) => {
       markBootStage('i18n_ready');
       return instance;
@@ -57,10 +57,10 @@ async function start() {
       markBootStage('app_module_ready');
       return component;
     }),
+    isSnapshotOverlay ? null : import('./store/appStore'),
   ]);
-  if (!isSnapshotOverlay) {
-    const { useAppStore } = await import('./store/appStore');
-    const state = useAppStore.getState();
+  if (store) {
+    const state = store.useAppStore.getState();
     state.setLocale(i18n.language);
     if (initialThemePref) state.setThemePreference(initialThemePref);
   }

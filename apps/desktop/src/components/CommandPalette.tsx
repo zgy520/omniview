@@ -12,6 +12,7 @@ import {
   DISMISS_PRIORITY,
   registerDismissible,
 } from '../utils/shortcut';
+import { getEffectiveShortcut, type ShortcutOverrides } from '../utils/customShortcuts';
 import { collectViewCommands, collectViewerCommands } from '../utils/commandRegistry';
 import { directoryDisplayName, directoryTabLabel, parentOfFileUri } from './explorer/directoryUri';
 import {
@@ -93,6 +94,7 @@ interface CommandPaletteProps {
   onCaptureSnapshot?: () => void;
   /** Shortcut shown next to the snapshot command. */
   snapshotShortcut?: string;
+  shortcutOverrides?: ShortcutOverrides;
   fitCapabilities?: {
     fitWidth: boolean;
     fitPage: boolean;
@@ -158,6 +160,7 @@ function CommandPaletteDialog({
   onOpenEntitlement,
   onCaptureSnapshot,
   snapshotShortcut = DEFAULT_SNAPSHOT_SHORTCUT,
+  shortcutOverrides = {},
   fitCapabilities,
   onViewportFit,
   onOpenNotesCanvas,
@@ -198,6 +201,7 @@ function CommandPaletteDialog({
         id: 'action-open',
         group: t('palette.group_actions'),
         label: t('palette.action_open_file'),
+        shortcut: getEffectiveShortcut('open_file', shortcutOverrides),
         run: onPickFile,
       },
       ...(onPickDirectory
@@ -277,6 +281,7 @@ function CommandPaletteDialog({
               id: 'action-reopen-closed-tab',
               group: t('palette.group_actions'),
               label: t('app_shell.reopen_closed_tab'),
+              shortcut: getEffectiveShortcut('reopen_closed_tab', shortcutOverrides),
               run: onReopenClosedTab,
             },
           ]
@@ -299,6 +304,7 @@ function CommandPaletteDialog({
               id: 'action-shortcuts',
               group: t('palette.group_actions'),
               label: t('shortcuts.title'),
+              shortcut: getEffectiveShortcut('shortcuts_help', shortcutOverrides),
               run: onOpenShortcuts,
             },
           ]
@@ -326,6 +332,7 @@ function CommandPaletteDialog({
               id: 'explorer.return_to_source',
               group: t('palette.group_actions'),
               label: t('explorer.return_to_source'),
+              shortcut: getEffectiveShortcut('return_to_folder', shortcutOverrides),
               keywords: 'return source folder directory explorer',
               run: onReturnToSource,
             },
@@ -499,7 +506,7 @@ function CommandPaletteDialog({
         id: 'action-close-tab',
         group: t('palette.group_actions'),
         label: t(activeDirectoryViewId ? 'explorer.close_tab' : 'palette.action_close_tab'),
-        shortcut: 'Ctrl+W',
+        shortcut: getEffectiveShortcut('close_tab', shortcutOverrides),
         run: onCloseActiveTab,
       });
     }
@@ -688,6 +695,7 @@ function CommandPaletteDialog({
     onLocateLoadedFile,
     onCaptureSnapshot,
     snapshotShortcut,
+    shortcutOverrides,
     onOpenEntitlement,
     onCloseActiveTab,
     isActiveTabPinned,

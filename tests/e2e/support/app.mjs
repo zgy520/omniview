@@ -194,7 +194,7 @@ export async function startApp(files, handoffMode) {
         release_url: 'https://github.com/zgy520/omniview/releases/tag/v99.0.1', notes_excerpt: 'Local QA sample' };
     }
     if (command === 'doc_open_ephemeral') return bridge.request('contract.paste_text', args);
-    if (!/^(doc_|explorer_|history_|prefs_)[a-z_]+$|^(workspace_save|request_cancel|provider_invoke|plugin_status|ad_slot_config|entitlement_status)$/.test(command)) {
+    if (!/^(doc_|explorer_|history_|prefs_|notes_|editor_)[a-z_]+$|^(workspace_save|request_cancel|provider_invoke|plugin_status|ad_slot_config|entitlement_status)$/.test(command)) {
       throw Error(`Unsupported native action: ${command}`);
     }
     for (const uri of [args.uri, args.rootUri]) {

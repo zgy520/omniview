@@ -160,6 +160,8 @@ export async function initI18nWithManifest(
       .use(ICU)
       .use(initReactI18next)
       .init({
+        // Start the async dictionary import alongside the shell, without a timer turn.
+        initAsync: false,
         lng: startLang,
         fallbackLng,
         load: 'currentOnly',

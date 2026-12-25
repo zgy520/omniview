@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useModalFocusTrap } from '../utils/focusTrap';
+import { getEffectiveShortcut, type ShortcutOverrides } from '../utils/customShortcuts';
 import { DISMISS_PRIORITY, registerDismissible } from '../utils/shortcut';
 import type { ViewportFitController } from '../utils/viewportFitRegistry';
 import { bookmarkCapability, commandsForBookmarkCapability } from '../viewers/bookmarkCapability';
@@ -21,10 +22,12 @@ interface ShortcutCheatsheetModalProps {
   open: boolean;
   onClose: () => void;
   activeViewerKind?: string | null;
+  isExplorerActive?: boolean;
   viewId?: string;
   format?: string;
   controller?: ViewportFitController | null;
   snapshotShortcut: string;
+  shortcutOverrides?: ShortcutOverrides;
 }
 
 /**
@@ -35,10 +38,12 @@ export function ShortcutCheatsheetModal({
   open,
   onClose,
   activeViewerKind,
+  isExplorerActive = false,
   viewId,
   format,
   controller,
   snapshotShortcut,
+  shortcutOverrides = {},
 }: ShortcutCheatsheetModalProps) {
   const { t } = useTranslation('common');
   const dialogRef = useRef<HTMLDivElement | null>(null);
@@ -60,11 +65,11 @@ export function ShortcutCheatsheetModal({
       id: 'global',
       titleKey: 'shortcuts.group_global',
       entries: [
-        { keys: 'Ctrl+O', labelKey: 'toolbar.open_file' },
-        { keys: 'Ctrl+R', labelKey: 'app_shell.reload_file' },
-        { keys: 'Ctrl+K', labelKey: 'palette.button_label' },
-        { keys: 'Ctrl+,', labelKey: 'settings.title' },
-        { keys: 'Ctrl+/ · ?', labelKey: 'shortcuts.title' },
+        { keys: getEffectiveShortcut('open_file', shortcutOverrides), labelKey: 'toolbar.open_file' },
+        { keys: getEffectiveShortcut('reload_tab', shortcutOverrides), labelKey: 'app_shell.reload_file' },
+        { keys: getEffectiveShortcut('command_palette', shortcutOverrides), labelKey: 'palette.button_label' },
+        { keys: getEffectiveShortcut('open_settings', shortcutOverrides), labelKey: 'settings.title' },
+        { keys: `${getEffectiveShortcut('shortcuts_help', shortcutOverrides)} · ?`, labelKey: 'shortcuts.title' },
         { keys: 'F10', labelKey: 'shortcuts.action_menubar' },
         { keys: 'F11', labelKey: 'app_shell.zen_mode' },
         { keys: 'Esc', labelKey: 'shortcuts.action_dismiss' },
@@ -77,8 +82,9 @@ export function ShortcutCheatsheetModal({
       id: 'tabs',
       titleKey: 'shortcuts.group_tabs',
       entries: [
-        { keys: 'Ctrl+W', labelKey: 'toolbar.close_tab' },
-        { keys: 'Ctrl+Shift+T', labelKey: 'app_shell.reopen_closed_tab' },
+        { keys: getEffectiveShortcut('close_tab', shortcutOverrides), labelKey: 'toolbar.close_tab' },
+        { keys: getEffectiveShortcut('reopen_closed_tab', shortcutOverrides), labelKey: 'app_shell.reopen_closed_tab' },
+        { keys: getEffectiveShortcut('return_to_folder', shortcutOverrides), labelKey: 'key_bindings.action_return_to_folder' },
         { keys: 'Ctrl+Tab / Ctrl+Shift+Tab', labelKey: 'shortcuts.action_recent_tabs' },
         { keys: 'Ctrl+PageUp / Ctrl+PageDown', labelKey: 'shortcuts.action_cycle_tabs' },
         { keys: 'Ctrl+1..9', labelKey: 'shortcuts.action_jump_tab' },
@@ -103,7 +109,23 @@ export function ShortcutCheatsheetModal({
     });
   }
 
-  if (activeViewerKind === 'pdf') {
+  if (isExplorerActive) {
+    groups.push({
+      id: 'mode-explorer',
+      titleKey: 'explorer.directory',
+      highlight: true,
+      entries: [
+        { keys: 'Alt+← / Alt+→', labelKey: 'shortcuts.action_history_nav' },
+        { keys: 'Alt+↑', labelKey: 'explorer.up' },
+        { keys: 'Ctrl+L', labelKey: 'explorer.address' },
+        { keys: 'Ctrl+F', labelKey: 'explorer.filter' },
+        { keys: 'Space', labelKey: 'explorer.preview_zoom' },
+        { keys: 'Alt+P', labelKey: 'explorer.preview' },
+        { keys: 'Enter', labelKey: 'explorer.action_open' },
+        { keys: 'F5 / Ctrl+R', labelKey: 'explorer.refresh' },
+      ],
+    });
+  } else if (activeViewerKind === 'pdf') {
     groups.push({
       id: 'viewer-pdf',
       titleKey: 'shortcuts.group_pdf',
@@ -114,6 +136,7 @@ export function ShortcutCheatsheetModal({
         { keys: 'Alt+← / Alt+→', labelKey: 'shortcuts.action_history_nav' },
         { keys: '[ / ]', labelKey: 'shortcuts.action_rotate' },
         { keys: 'V / H', labelKey: 'shortcuts.action_pdf_tools' },
+        { keys: 'O', labelKey: 'pdf_viewer.overview' },
         { keys: 'G', labelKey: 'pdf_viewer.reading_guide_tooltip' },
         { keys: 'F5', labelKey: 'pdf_viewer.presentation_mode' },
       ],
@@ -130,6 +153,8 @@ export function ShortcutCheatsheetModal({
         { keys: 'H / V', labelKey: 'shortcuts.action_image_flip' },
         { keys: 'G', labelKey: 'image_viewer.filmstrip_toggle' },
         { keys: 'I', labelKey: 'image_viewer.info_toggle' },
+        { keys: 'F5', labelKey: 'image_viewer.fullscreen' },
+        { keys: 'Ctrl+C', labelKey: 'image_viewer.copy_image' },
         { keys: 'E / Alt', labelKey: 'shortcuts.action_eyedropper' },
         { keys: 'K / , / .', labelKey: 'shortcuts.action_image_anim' },
       ],
@@ -154,6 +179,8 @@ export function ShortcutCheatsheetModal({
       entries: [
         { keys: 'Ctrl+G', labelKey: 'text_viewer.goto_toggle' },
         { keys: 'Alt+L', labelKey: 'shortcuts.action_text_results_drawer' },
+        { keys: 'Alt+Z', labelKey: 'text_viewer.print_wrap' },
+        { keys: 'Alt+H', labelKey: 'text_viewer.histogram_toggle' },
         ...(controller?.print ? [{ keys: 'Alt+← / Alt+→', labelKey: 'shortcuts.action_history_nav' }] : []),
       ],
     });

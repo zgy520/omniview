@@ -122,7 +122,11 @@ windows.push({name:'epub-bookmark-two-windows', handoffMode:'success', checks:['
     samples(app, 'book');
     await main.open('standard.epub'); await main.wait(`frameText().includes('multi-chapter EPUB fixture')`);
     await main.right(`tab('standard.epub')`); await main.hit('ctx-duplicate-split-btn');
-    await main.wait(`all('[data-testid=epub-current-chapter]').length===2`);
+    await main.expect('both panes render chapter one with a single focused chapter status',
+      `['split-pane-primary','split-pane-secondary'].every(pane =>
+        all('iframe',id(pane)).some(frame => visible(frame) &&
+          frame.contentDocument?.body?.innerText.includes('multi-chapter EPUB fixture'))
+      ) && all('[data-testid=epub-current-chapter]').length===1`);
     await main.right(`all('[role=tab]').at(-1)`); await main.hit('ctx-detach-tab-btn');
     for (let i=0; !app.handoff.includes('host:delivered'); i++) {
       if (i>400 || app.issues.length) throw Error('EPUB handoff failed'); await sleep(50);

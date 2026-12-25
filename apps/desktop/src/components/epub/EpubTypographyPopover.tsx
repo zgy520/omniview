@@ -149,7 +149,7 @@ export function EpubTypographyPopover({
       data-testid="epub-typography-popover"
       role="dialog"
       aria-label={t('epub_viewer.typography_toggle')}
-      className="ov-popover absolute end-0 top-full z-40 mt-1.5 flex w-72 flex-col gap-2.5 rounded-xl p-3 text-xs text-[var(--ov-popover-fg)]"
+      className="ov-popover absolute end-0 top-full z-40 mt-1.5 flex max-h-[calc(100vh-6rem)] w-72 flex-col gap-2.5 overflow-y-auto rounded-xl p-3 text-xs text-[var(--ov-popover-fg)]"
     >
       <div className="flex items-center justify-between gap-2">
         <span className="text-[var(--ov-muted)]">{t('epub_viewer.section_layout')}</span>

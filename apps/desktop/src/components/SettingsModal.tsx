@@ -557,7 +557,7 @@ export function SettingsModal({
 
         <div className="rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] p-3 text-sm">
           <div className="font-medium text-[var(--ov-fg)]">
-            {t('entitlement.current_tier', { tier: entitlement.tier })}
+            {t('entitlement.current_tier', { tier: t(`entitlement.tiers.${entitlement.tier}`) })}
           </div>
           {entitlement.offline_grace_active && (
             <div className="mt-1 text-xs text-amber-600">{t('entitlement.grace_active')}</div>

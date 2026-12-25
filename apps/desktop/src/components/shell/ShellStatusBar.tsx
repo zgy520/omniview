@@ -23,6 +23,7 @@ function formatHumanFileSize(bytes: number | null, locale: string): string {
 export interface ShellStatusBarProps {
   zenMode: boolean;
   activeTab: DocOpenResponse | null;
+  hasActiveDirectory?: boolean;
   recentCount: number;
   locale: string;
   activeLocaleNativeName: string;
@@ -37,6 +38,7 @@ export interface ShellStatusBarProps {
 export function ShellStatusBar({
   zenMode,
   activeTab,
+  hasActiveDirectory = false,
   recentCount,
   locale,
   activeLocaleNativeName,
@@ -56,7 +58,7 @@ export function ShellStatusBar({
         aria-label={t('status.bar_label')}
         className={`ov-statusbar ${zenMode ? 'hidden' : ''}`}
       >
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <div className={`flex min-w-0 items-center gap-2 ${hasActiveDirectory && !activeTab ? 'flex-1 flex-nowrap' : 'flex-wrap'}`}>
           {activeTab ? (
             <>
               <span className="shrink-0 rounded bg-[var(--ov-accent-soft)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--ov-fg)]">
@@ -77,6 +79,12 @@ export function ShellStatusBar({
                 className="flex min-w-0 flex-wrap items-center gap-2"
               />
             </>
+          ) : hasActiveDirectory ? (
+            <div
+              ref={setStatusSlotEl}
+              data-testid="contextual-status-slot"
+              className="flex min-w-0 flex-1 flex-nowrap items-center justify-between gap-2"
+            />
           ) : (
             <>
               <span>{t('status.ready')}</span>
@@ -105,7 +113,7 @@ export function ShellStatusBar({
             onClick={onOpenEntitlement}
             className="rounded px-1.5 py-0.5 text-[11px] font-medium text-[var(--ov-fg)] transition-colors hover:bg-[var(--ov-accent-soft)]"
           >
-            {t('status.tier_label', { tier: entitlementTier })}
+            {t('status.tier_label', { tier: t(`entitlement.tiers.${entitlementTier}`) })}
           </button>
         </div>
       </footer>

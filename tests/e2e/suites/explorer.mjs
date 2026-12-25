@@ -139,7 +139,7 @@ export const explorer = [
       await ui.hit('explorer-recursive-toggle');
       await ui.expect('glob and size match both levels', `all('[data-testid=explorer-search-hit]').length===3 && text(id('explorer-search-results')).includes('buried-note.txt')`);
       await ui.expect('results have the room of the list', `!id('explorer-list') && id('explorer-search-results').clientHeight > innerHeight * .6`);
-      const status = `text(q('.ov-statusbar',id('explorer-view')))`;
+      const status = `text(id('app-statusbar'))`;
       await ui.expect('status uses all three hits including the nested file', `${status}.includes('Showing 3 of 3') && ${status}.includes('0 selected')`);
       await ui.hit('explorer-filter-input');
       await ui.key('ArrowDown'); await ui.key('ArrowDown');
@@ -471,7 +471,7 @@ export const explorer = [
       await expect('grid selection survives list switch', `row('tile.png')?.ariaSelected==='true'`);
       await item('chapter2.txt');
       await click(`row('chapter10.txt')`, { modifiers: 2 });
-      await expect('Ctrl+click selects both with a summary', `all('[data-testid=explorer-item][aria-selected=true]').length===2 && text(id('explorer-view')).includes('2 selected')`);
+      await expect('Ctrl+click selects both with a summary', `all('[data-testid=explorer-item][aria-selected=true]').length===2 && text(id('app-statusbar')).includes('2 selected')`);
       await item('chapter2.txt'); await right(`row('chapter2.txt')`);
       await hit('explorer-context-properties');
       await expect('properties show correct file without a document tab', `text(id('explorer-properties')).includes('chapter2.txt') && !tab('chapter2.txt')`);
@@ -694,6 +694,7 @@ export const explorer = [
       await expect('F6 moves keyboard focus to the document pane', `id('split-pane-primary')?.contains(active()) && text(id('split-pane-primary')).includes('Blue cedar')`);
       await hit('split-swap-btn');
       await expect('swap moves the document and directory together', `text(id('split-pane-secondary')).includes('Blue cedar') && id('split-pane-primary')?.contains(row('Shelf'))`);
+      await expect('the fixed split action reflects mixed panes', `id('shell-split-toggle-btn')?.ariaPressed==='true'`);
       await click(`tab('chapter2.txt')`); await ui.ctrl('w');
       await expect('closing the document retains the directory', `visible(row('Shelf')) && !id('split-pane-container') && !tab('chapter2.txt')`);
     },
@@ -788,6 +789,10 @@ export const explorer = [
       const pane = side => `id('split-pane-${side}')`;
       const rowIn = (side, name) => `find('[data-testid=explorer-item]','${name}',${pane(side)})`;
       await expect('the only folder fills both panes', `visible(${rowIn('primary', 'Shelf')}) && visible(${rowIn('secondary', 'Shelf')})`);
+      // Visible rows ignore clicks until each pane finishes its initial sort.
+      await expect('both lists accept input', ['primary', 'secondary'].map(side =>
+        `!!${rowIn(side, 'Shelf')}?.closest('.ov-explorer-results:not([aria-busy="true"])')`
+      ).join(' && '));
       await ui.double(rowIn('secondary', 'Shelf'));
       await expect('the right pane moves on by itself', `visible(${rowIn('secondary', 'buried-note.txt')}) && visible(${rowIn('primary', 'Shelf')})`);
       await click(rowIn('primary', 'chapter2.txt'));

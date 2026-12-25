@@ -9,7 +9,7 @@ export async function checklist(root) {
   const count = new Map();
   let group;
   for (const [index, line] of source.split(/\r?\n/).entries()) {
-    if (/^#{2,3} /.test(line)) group = line.split(' · ')[0].match(/[A-Z]+-\d+[ab]?/g)?.join('+');
+    if (/^#{2,3} /.test(line)) group = line.split(' · ')[0].match(/[A-Z][A-Z0-9]*-\d+[ab]?/g)?.join('+');
     if (!/^- \[[ xX]\]/.test(line)) continue;
     if (!group) throw Error(`Missing QA heading at ${index + 1}`);
     count.set(group, (count.get(group) ?? 0) + 1);
