@@ -4,7 +4,7 @@ import { join } from 'node:path';
 export const workspace = [
   {
     name: 'shell-navigation', checks: ['UI-08:1','UI-08:2','UI-08:3'],
-    async run({ open, wait, hit, key, expect }, app) {
+    async run({ open, wait, hit, key, expect, read }, app) {
       const names = Array.from({ length: 34 }, (_, i) => 'report-'+i+'-monthly-review-'+'x'.repeat(56)+'.md');
       await Promise.all(names.map((name, i) => writeFile(join(app.dir, name), '# Report '+i)));
       await open(...names);
@@ -43,6 +43,11 @@ export const workspace = [
       await expect('exit split', "!id('split-pane-secondary') && id('shell-split-toggle-btn').ariaPressed==='false'");
       await hit('shell-more-btn'); await resize(1200);
       await expect('wide tools replace the open menu', "!id('shell-more-menu') && !id('shell-more-btn') && visible(id('shell-snapshot-btn'))");
+      const selected = await read("text(id('titlebar-filename'))");
+      await hit('shell-locate-btn');
+      await expect('folder and return target are ready', "visible(id('explorer-view')) && !id('shell-previous-location-btn').disabled");
+      await hit('shell-previous-location-btn');
+      await expect('previous location restores the active batch document', `text(id('titlebar-filename'))===${JSON.stringify(selected)}`);
     },
   },
   {

@@ -1836,6 +1836,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         newPlaceholders,
         firstTargetId !== null ? { activateDocId: firstTargetId } : undefined,
       );
+      if (firstIsAlreadyLive && firstTargetId !== null) selectTab(firstTargetId);
     } else if (firstTargetId !== null) {
       selectTab(firstTargetId);
     }
@@ -1920,6 +1921,12 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
           anyOpened = true;
 
           if (task.placeholderId === batchPendingActiveId) {
+            // Replacing the first placeholder keeps its view but does not record
+            // navigation. Only commit a successful open that is still in front.
+            const front = focusedView(useAppStore.getState());
+            if (front?.kind === 'document' && front.docId === opened.doc_id) {
+              selectTab(opened.doc_id);
+            }
             batchPendingActiveId = null;
           } else if (wasPendingAnchor) {
             selectTab(opened.doc_id);
