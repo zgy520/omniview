@@ -90,4 +90,54 @@ describe('quick access recovery', () => {
     expect(prefsSet).toHaveBeenCalledTimes(2);
     await waitFor(() => expect(screen.queryByTestId('quick-access-save-failed')).toBeNull());
   });
+
+  it('a failed pin is not lost when a later pin saves successfully', async () => {
+    const a = 'file:///a/';
+    const b = 'file:///b/';
+    vi.spyOn(engineClient, 'historyGet').mockResolvedValue(
+      { recent_epoch: 1, record_recent_files: true } as never,
+    );
+    // prefsGet reflects only what prefsSet actually persisted.
+    let stored: unknown = { pinned: [], recent: [] };
+    vi.spyOn(engineClient, 'prefsGet').mockImplementation(async () => stored as never);
+    const prefsSet = vi.spyOn(engineClient, 'prefsSet')
+      .mockRejectedValueOnce(new Error('disk full'))
+      .mockImplementation(async (_key: string, value: unknown) => { stored = value; });
+    resetQuickAccessForTest();
+
+    updateQuickAccess((s) => togglePinned(s, a));
+    await waitFor(() => expect(getQuickAccessSaveFailed()).toBe(true));
+    expect(stored).toEqual({ pinned: [], recent: [] });
+
+    updateQuickAccess((s) => togglePinned(s, b));
+    await waitFor(() => expect(getQuickAccessSaveFailed()).toBe(false));
+    // Both intents persisted together; A must not silently vanish.
+    expect(prefsSet).toHaveBeenLastCalledWith(
+      'explorer.quick_access',
+      expect.objectContaining({ pinned: [a, b] }),
+    );
+    expect(stored).toEqual(expect.objectContaining({ pinned: [a, b] }));
+    expect(getQuickAccess().pinned).toEqual([a, b]);
+  });
+
+  it('pending intent retries on a later load trigger without a new edit', async () => {
+    const a = 'file:///a/';
+    vi.spyOn(engineClient, 'historyGet').mockResolvedValue(
+      { recent_epoch: 1, record_recent_files: true } as never,
+    );
+    let stored: unknown = { pinned: [], recent: [] };
+    vi.spyOn(engineClient, 'prefsGet').mockImplementation(async () => stored as never);
+    vi.spyOn(engineClient, 'prefsSet')
+      .mockRejectedValueOnce(new Error('disk full'))
+      .mockImplementation(async (_key: string, value: unknown) => { stored = value; });
+    resetQuickAccessForTest();
+
+    updateQuickAccess((s) => togglePinned(s, a));
+    await waitFor(() => expect(getQuickAccessSaveFailed()).toBe(true));
+
+    // Reopening the explorer re-triggers load; that must flush the pending pin.
+    await loadQuickAccess();
+    await waitFor(() => expect(getQuickAccessSaveFailed()).toBe(false));
+    expect(stored).toEqual(expect.objectContaining({ pinned: [a] }));
+  });
 });

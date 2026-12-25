@@ -94,6 +94,12 @@ let loaded = false;
 // edits, and retry with bounded backoff. Save failures surface via
 // `saveFailed` instead of being swallowed.
 let saveFailed = false;
+// Baseline state before the earliest edit that has not persisted yet. While
+// set, every save merges the full intent span (pendingBase -> latest state)
+// onto the stored value, so an edit whose write failed is retried together
+// with later edits instead of being silently dropped when a later save
+// succeeds. Cleared only when a save covering the latest state succeeds.
+let pendingBase: QuickAccessState | null = null;
 let loadFailures = 0;
 let nextRetryAt = 0;
 let retryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -110,7 +116,7 @@ export function getQuickAccess(): QuickAccessState {
   return current;
 }
 
-/** True after a preference write failed; cleared by the next successful save. */
+/** True while any edit intent is unpersisted; cleared once a save covering the latest state succeeds. */
 export function getQuickAccessSaveFailed(): boolean {
   return saveFailed;
 }
@@ -163,12 +169,49 @@ function mergeEdits(saved: QuickAccessState, before: QuickAccessState, after: Qu
   return { pinned: [...pinned], recent };
 }
 
+/**
+ * Persist the intent span ending at `next`. `before` is the state the edit
+ * started from; if an earlier edit is still unpersisted, the span widens to
+ * `pendingBase` so all outstanding intent is written together. The failure
+ * flag clears only when the successful write covers the latest state — a
+ * newer edit made during the write keeps both the flag and the baseline
+ * until its own save lands.
+ */
+function persistQuickAccess(next: QuickAccessState, before: QuickAccessState): void {
+  void exclusive(async () => {
+    const [raw, policy] = await Promise.all([engineClient.prefsGet(QUICK_ACCESS_PREF_KEY), engineClient.historyGet()]);
+    const base = pendingBase ?? before;
+    // In-memory hosts have no saved value to re-read. Their last local state
+    // is the only baseline until a preference store becomes available.
+    const saved = raw === null && !isTauriRuntime() ? base : parseQuickAccess(raw);
+    const merged = mergeEdits(saved, base, next, policy);
+    await engineClient.prefsSet(QUICK_ACCESS_PREF_KEY, merged);
+    // A subsequent optimistic edit owns the UI and is not covered by this
+    // write; its save re-merges from the same baseline.
+    if (current !== next) return;
+    pendingBase = null;
+    setSaveFailed(false);
+    current = merged;
+    emit();
+  }).catch(() => {
+    // Keep the optimistic edit visible and its intent pending for the next
+    // save; never pretend it persisted.
+    pendingBase ??= before;
+    setSaveFailed(true);
+  });
+}
+
 const LOAD_RETRY_BASE_MS = 1_000;
 const LOAD_RETRY_MAX_MS = 30_000;
 const LOAD_RETRY_MAX_ATTEMPTS = 6;
 
 export function loadQuickAccess(): Promise<QuickAccessState> {
-  if (loaded) return Promise.resolve(current);
+  if (loaded) {
+    // A later trigger (e.g. reopening the explorer) retries any intent whose
+    // write previously failed, even without a new edit.
+    if (pendingBase) persistQuickAccess(current, pendingBase);
+    return Promise.resolve(current);
+  }
   if (loading) return loading;
   // Backoff gate: repeated mounts/updates during an outage must not storm
   // the preference channel. The scheduled retry (or a later call after the
@@ -190,10 +233,15 @@ export function loadQuickAccess(): Promise<QuickAccessState> {
     if (edits.length || saved.recent.length !== initial.recent.length) {
       try {
         await engineClient.prefsSet(QUICK_ACCESS_PREF_KEY, initial);
-        setSaveFailed(false);
+        if (current === initial) {
+          pendingBase = null;
+          setSaveFailed(false);
+        }
       } catch {
         // Data was read fine; only the write-back failed. Stay loaded and
-        // writable, but tell the user the change may not persist.
+        // writable, keep the merged intent pending so the next save (or a
+        // later load trigger) writes it together with any newer edits.
+        pendingBase ??= saved;
         setSaveFailed(true);
       }
     }
@@ -230,25 +278,13 @@ export function updateQuickAccess(change: QuickAccessChange): void {
   }
   const before = current;
   const next = change(before);
-  if (next === before) return;
+  if (next === before) {
+    if (pendingBase) persistQuickAccess(current, pendingBase);
+    return;
+  }
   current = next;
   emit();
-  void exclusive(async () => {
-    const [raw, policy] = await Promise.all([engineClient.prefsGet(QUICK_ACCESS_PREF_KEY), engineClient.historyGet()]);
-    // In-memory hosts have no saved value to re-read. Their last local state
-    // is the only baseline until a preference store becomes available.
-    const saved = raw === null && !isTauriRuntime() ? before : parseQuickAccess(raw);
-    const merged = mergeEdits(saved, before, next, policy);
-    await engineClient.prefsSet(QUICK_ACCESS_PREF_KEY, merged);
-    setSaveFailed(false);
-    // A subsequent optimistic edit owns the UI until its own write finishes.
-    if (current !== next) return;
-    current = merged;
-    emit();
-  }).catch(() => {
-    // Keep the optimistic edit visible, but never pretend it persisted.
-    setSaveFailed(true);
-  });
+  persistQuickAccess(next, before);
 }
 
 /** Test hook: reset module state without touching preferences. */
@@ -258,6 +294,7 @@ export function resetQuickAccessForTest(
 ): void {
   loading = undefined;
   queued = [];
+  pendingBase = null;
   saveFailed = false;
   loadFailures = 0;
   nextRetryAt = 0;
