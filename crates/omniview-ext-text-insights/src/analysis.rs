@@ -335,16 +335,25 @@ fn parse_unix_epoch_token(token: &str) -> Option<i64> {
 /// filter scans can use [`extract_line_timestamp_ms`] without building the
 /// matched substring for every line (LOG-01).
 fn extract_timestamp_core(line: &str) -> Option<(i64, bool, usize, usize)> {
-    let prefix_len = line
-        .char_indices()
-        .nth(180)
-        .map(|(idx, _)| idx)
-        .unwrap_or(line.len());
-    let head = &line[..prefix_len];
+    // A leading ISO timestamp is ASCII. Parse it before walking 180 Unicode
+    // scalars on every record. Bound even unusually long fractional seconds.
+    const PREFIX_CHARS: usize = 180;
+    let prefix = &line.as_bytes()[..line.len().min(PREFIX_CHARS)];
+    if let Some((ts_ms, end)) = parse_iso_datetime_at(prefix, 0, false) {
+        return Some((ts_ms, true, 0, end));
+    }
+    let head = if line.len() <= PREFIX_CHARS {
+        line
+    } else {
+        &line[..line
+            .char_indices()
+            .nth(PREFIX_CHARS)
+            .map_or(line.len(), |(idx, _)| idx)]
+    };
     let bytes = head.as_bytes();
 
-    // Fast path: scan first 160 bytes for ISO-like date+time (`YYYY-MM-DD[T ]HH:MM:SS`).
-    for i in 0..bytes.len().saturating_sub(18) {
+    // Scan the bounded prefix for an embedded ISO-like date and time.
+    for i in 1..bytes.len().saturating_sub(18) {
         if let Some((ts_ms, end)) = parse_iso_datetime_at(bytes, i, false) {
             return Some((ts_ms, true, i, end));
         }

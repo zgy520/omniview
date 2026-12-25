@@ -1072,10 +1072,31 @@ fn unquote(value: &str) -> std::borrow::Cow<'_, str> {
     value.into()
 }
 
+const LEVEL_KEYS: [&str; 5] = ["level", "severity", "loglevel", "log_level", "lvl"];
+
 fn level_key(key: &str) -> bool {
-    ["level", "severity", "loglevel", "log_level", "lvl"]
-        .iter()
-        .any(|k| key.eq_ignore_ascii_case(k))
+    LEVEL_KEYS.iter().any(|k| key.eq_ignore_ascii_case(k))
+}
+
+// Only a negative prefilter: the real logfmt parser still handles quoting,
+// Unicode whitespace and field precedence. Avoid parsing every key/value on
+// ordinary lines containing e.g. city= or channel= (same two-byte suffixes).
+fn may_have_level_field(head: &[u8], has_tail: bool) -> bool {
+    memchr::memchr_iter(b'=', head).any(|i| {
+        let suffix = &head[i.saturating_sub(2)..i];
+        if !suffix.eq_ignore_ascii_case(b"el")
+            && !suffix.eq_ignore_ascii_case(b"ty")
+            && !suffix.eq_ignore_ascii_case(b"vl")
+        {
+            return false;
+        }
+        // A suffix in the head historically enabled parsing beyond 512 bytes.
+        // Keep that behavior when the head cannot rule out a later field.
+        has_tail
+            || LEVEL_KEYS.iter().any(|key| {
+                i >= key.len() && head[i - key.len()..i].eq_ignore_ascii_case(key.as_bytes())
+            })
+    })
 }
 
 /// Fast bounded-token log level detector for common structured/unstructured log lines.
@@ -1101,12 +1122,7 @@ pub(crate) fn detect_log_level_ctx(ctx: &LineContext<'_>) -> LogLevel {
             }
         }
     }
-    if memchr::memchr_iter(b'=', head).any(|i| {
-        let suffix = &head[i.saturating_sub(2)..i];
-        suffix.eq_ignore_ascii_case(b"el")
-            || suffix.eq_ignore_ascii_case(b"ty")
-            || suffix.eq_ignore_ascii_case(b"vl")
-    }) {
+    if may_have_level_field(head, bytes.len() > head.len()) {
         for (key, value) in ctx.logfmt() {
             if level_key(key) {
                 if let Some(level) = match_level_token(unquote(value).as_bytes()) {
@@ -2582,6 +2598,26 @@ mod tests {
         .unwrap();
         assert!(!out.reached_eof);
         assert!(out.matched_lines.is_empty());
+    }
+
+    #[test]
+    fn level_prefilter_skips_unrelated_fields_but_preserves_explicit_levels() {
+        let prefix = "2026-11-11 20:02:02.452 INFO city=武汉 channel=wallet";
+        LOGFMT_PARSE_COUNT.with(|c| c.set(0));
+        assert_eq!(detect_log_level(prefix), LogLevel::Info);
+        assert_eq!(LOGFMT_PARSE_COUNT.with(|c| c.get()), 0);
+        for name in ["Level", "SEVERITY", "LogLevel", "log_LEVEL", "LvL"] {
+            let entry = format!("{prefix}\u{2003}{name}=\"ERROR\"");
+            assert_eq!(detect_log_level(&entry), LogLevel::Error);
+        }
+        assert_eq!(
+            detect_log_level(&format!("{prefix} msg=\"x level=ERROR\"")),
+            LogLevel::Info
+        );
+        assert_eq!(
+            detect_log_level(&format!("{prefix} {} lvl=WARN", "x".repeat(512))),
+            LogLevel::Warn
+        );
     }
 
     #[test]

@@ -537,6 +537,71 @@ fn finds_matches_across_256kb_chunk_boundary_and_filters_with_context() {
 }
 
 #[test]
+#[ignore = "manual Release benchmark using the local 1C commerce log"]
+fn bench_commerce_timeline() {
+    use omniview_ext_text_insights::analysis::{
+        compute_time_histogram_large, extract_line_timestamp_ms,
+    };
+    use omniview_ext_text_insights::filter::detect_log_level;
+    use omniview_viewer_text::encoding::stream_byte_lines;
+    use std::hint::black_box;
+    use std::ops::ControlFlow;
+    use std::time::Instant;
+
+    let handle = DynamicFileHandle {
+        uri: ResourceUri::parse("file:///benchmark.log").unwrap(),
+        path: Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/.generated/commerce-1111/all-services.log"),
+    };
+    let size = fs::metadata(&handle.path).unwrap().len();
+    let cancel = CancelToken::new();
+    for pass in ["decode", "timestamp", "level"] {
+        let start = Instant::now();
+        let mut reader = handle.open_seekable_reader().unwrap();
+        let mut rows = 0;
+        stream_byte_lines(
+            reader.as_mut(),
+            "UTF-8",
+            0,
+            Some(size),
+            true,
+            65536,
+            32768,
+            &cancel,
+            |seg| {
+                let line = black_box(seg.text.as_ref());
+                match pass {
+                    "timestamp" => {
+                        black_box(extract_line_timestamp_ms(line));
+                    }
+                    "level" => {
+                        black_box(detect_log_level(line));
+                    }
+                    _ => {}
+                }
+                rows += u64::from(seg.is_last);
+                Ok(ControlFlow::Continue(()))
+            },
+        )
+        .unwrap();
+        assert_eq!(rows, 6_478_737);
+        eprintln!("{pass} (including read/decode): {:?}", start.elapsed());
+    }
+    for _ in 0..3 {
+        let start = Instant::now();
+        let hist =
+            compute_time_histogram_large(&handle, "UTF-8", size, 6_478_737, 48, &cancel).unwrap();
+        eprintln!("uncached histogram: {:?}", start.elapsed());
+        assert!(!hist.partial && !hist.sampled);
+        assert_eq!(hist.total_matched, 6_478_737);
+        assert_eq!((hist.total_errors, hist.total_warns), (2991, 27501));
+        let peak = &hist.buckets[hist.peak_error_bucket_idx.unwrap()];
+        assert_eq!((peak.total_count, peak.error_count), (1_830_745, 1994));
+        assert_eq!(peak.first_error_line, Some(2_863_365));
+    }
+}
+
+#[test]
 #[ignore = "manual Release benchmark using the generated 1 GB log"]
 fn bench_latest_and_trace() {
     use std::time::Instant;
