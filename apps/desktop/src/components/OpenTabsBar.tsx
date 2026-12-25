@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -14,10 +15,10 @@ import { useTranslation } from 'react-i18next';
 import { FileTypeBadgeIcon, IconChevronLeft, IconChevronRight, IconClose, IconFolderOpen, IconPin, IconSearch } from './Icons';
 import { displayViewOrder, normalizedViewOrder, tabViewKey, type DirectoryTab, type ViewRef } from '../store/appStore';
 import { DirectoryTabMenu } from './DirectoryTabMenu';
-import { directoryTabLabel } from './explorer/directoryUri';
+import { directoryDisplayName, directoryTabLabel } from './explorer/directoryUri';
 import type { DocOpenResponse } from '../types/engine';
 import { formatResourceUriLocation } from '../utils/resourceUri';
-import { duplicateInstanceIndex } from '../store/appStore';
+import { useTabStripScroll } from '../hooks/useTabStripScroll';
 import { DISMISS_PRIORITY, registerDismissible } from '../utils/shortcut';
 import {
   computeEdgeScrollDelta,
@@ -63,17 +64,11 @@ interface OpenTabsBarProps {
   onCloseOtherViews?: (viewId: string) => void;
 }
 
-interface OverflowMetrics {
-  canStart: boolean;
-  canEnd: boolean;
-  thumbWidthPct: number;
-  thumbStartPct: number;
-}
-
-function TabScrollButton({ direction, disabled, onStep }: {
+function TabScrollButton({ direction, disabled, onStep, onRelease }: {
   direction: 'left' | 'right';
   disabled: boolean;
   onStep: (direction: 'left' | 'right', repeating: boolean) => void;
+  onRelease: () => void;
 }) {
   const { t } = useTranslation('common');
   const label = t(direction === 'left' ? 'app_shell.tabs_scroll_left' : 'app_shell.tabs_scroll_right');
@@ -83,8 +78,9 @@ function TabScrollButton({ direction, disabled, onStep }: {
   const stop = useCallback(() => {
     if (timer.current !== null) window.clearTimeout(timer.current);
     timer.current = null;
+    if (repeated.current) onRelease();
     window.removeEventListener('blur', stop);
-  }, []);
+  }, [onRelease]);
 
   // Reaching the edge can disable the button before pointerup is delivered.
   useLayoutEffect(() => stop, [disabled, stop]);
@@ -95,12 +91,10 @@ function TabScrollButton({ direction, disabled, onStep }: {
     repeated.current = false;
     e.currentTarget.setPointerCapture?.(e.pointerId);
     window.addEventListener('blur', stop);
-    const repeat = () => {
+    timer.current = window.setTimeout(() => {
       repeated.current = true;
       onStep(direction, true);
-      timer.current = window.setTimeout(repeat, 80);
-    };
-    timer.current = window.setTimeout(repeat, 350);
+    }, 250);
   };
 
   return (
@@ -125,6 +119,39 @@ interface TabDragSession {
   active: boolean;
   dropTarget: TabDropTarget | null;
 }
+
+const TabFace = memo(function TabFace({ tab, directoryId, label, tooltip, active, pinned, locked,
+  duplicate, failed, focusable, selectDoc, selectDir }: {
+  tab?: DocOpenResponse; directoryId?: string; label: string; tooltip: string;
+  active: boolean; pinned: boolean; locked?: boolean; duplicate?: number | null;
+  failed?: boolean; focusable: boolean;
+  selectDoc: OpenTabsBarProps['onSelectTab']; selectDir: OpenTabsBarProps['onSelectDirectoryTab'];
+}) {
+  const { t } = useTranslation('common');
+  return (
+    <button type="button" role="tab" aria-selected={active} tabIndex={focusable ? 0 : -1}
+      onClick={() => tab ? selectDoc(tab.doc_id) : selectDir?.(directoryId!)}
+      title={tooltip}
+      className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 ps-2.5 pe-1.5 text-start">
+      {tab ? (
+        <span className={`inline-flex shrink-0 transition-opacity ${active ? 'opacity-100' : 'opacity-70 group-hover:opacity-100'}`}>
+          <FileTypeBadgeIcon ext={tab.metadata.mime_or_ext} viewerKind={tab.viewer_kind} size={13} />
+        </span>
+      ) : <IconFolderOpen size={13} className="shrink-0" />}
+      <span className="min-w-0 truncate">{label}</span>
+      {duplicate != null && (
+        <span data-testid={`open-tab-duplicate-badge-${tab?.doc_id}`}
+          aria-label={t('app_shell.duplicate_instance', { index: duplicate })}
+          className="shrink-0 rounded bg-[var(--ov-accent-soft)] px-1 font-mono text-[10px] font-semibold text-[var(--ov-accent)]">
+          {`#${duplicate}`}
+        </span>
+      )}
+      {failed && <span aria-hidden="true" className="shrink-0 font-semibold text-[var(--ov-danger)]">!</span>}
+      {locked && <span aria-label={t('explorer.locked')} className="shrink-0 text-[10px]">🔒</span>}
+      {pinned && <span className="sr-only">{t('app_shell.pinned_tab_badge')}</span>}
+    </button>
+  );
+});
 
 interface TabDragUiState {
   dragging: ViewRef;
@@ -171,14 +198,11 @@ export function OpenTabsBar({
     [directoryTabs],
   );
   const { t } = useTranslation('common');
-  const stripRef = useRef<HTMLDivElement | null>(null);
-  const regularZoneRef = useRef<HTMLDivElement | null>(null);
   const barRef = useRef<HTMLDivElement | null>(null);
   const navRef = useRef<HTMLDivElement | null>(null);
   const pinnedStripRef = useRef<HTMLDivElement | null>(null);
   const menuButtonRef = useRef<HTMLButtonElement | null>(null);
   const pinnedButtonRef = useRef<HTMLButtonElement | null>(null);
-  const containerWidth = useRef(0);
   const [barWidth, setBarWidth] = useState(0);
   const [menuScope, setMenuScope] = useState<'all' | 'pinned'>('all');
   const [menuIndexSelected, setMenuIndexSelected] = useState(0);
@@ -214,117 +238,24 @@ export function OpenTabsBar({
   const dragListenersCleanupRef = useRef<(() => void) | null>(null);
   const [dragUi, setDragUi] = useState<TabDragUiState | null>(null);
   const [filterText, setFilterText] = useState('');
-  const [overflow, setOverflow] = useState<OverflowMetrics>({
-    canStart: false,
-    canEnd: false,
-    thumbWidthPct: 100,
-    thumbStartPct: 0,
-  });
-  const hasOverflow = overflow.canStart || overflow.canEnd;
   const rtl = document.documentElement.dir === 'rtl';
-
-  const recomputeOverflow = useCallback(() => {
-    const el = stripRef.current;
-    if (!el) return;
-    const { scrollLeft, scrollWidth, clientWidth } = el;
-    // The zone includes both arrows, so they cannot keep themselves visible when tabs fit.
-    const availableWidth = regularZoneRef.current?.clientWidth || clientWidth;
-    const hasH = scrollWidth > availableWidth + 1;
-    const logicalScroll = Math.abs(scrollLeft);
-    const canStart = hasH && logicalScroll > 1;
-    const canEnd = hasH && logicalScroll + clientWidth < scrollWidth - 1;
-    const thumbWidthPct = hasH ? Math.max(10, Math.min(100, (clientWidth / scrollWidth) * 100)) : 100;
-    const maxScroll = Math.max(1, scrollWidth - clientWidth);
-    const thumbStartPct = hasH ? (logicalScroll / maxScroll) * (100 - thumbWidthPct) : 0;
-    setOverflow((prev) => {
-      if (
-        prev.canStart === canStart &&
-        prev.canEnd === canEnd &&
-        Math.abs(prev.thumbWidthPct - thumbWidthPct) < 0.5 &&
-        Math.abs(prev.thumbStartPct - thumbStartPct) < 0.5
-      ) {
-        return prev;
-      }
-      return { canStart, canEnd, thumbWidthPct, thumbStartPct };
-    });
-  }, []);
+  const { stripRef, regularZoneRef, thumbRef, overflow, hasOverflow, recomputeOverflow,
+    scrollTabs, releaseHold, takeOver, prepareClose, finishClose } = useTabStripScroll(
+      activeRef && !isPinnedView(activeRef) ? activeKey : null, normalViews.length, rtl,
+    );
 
   useLayoutEffect(() => {
     const bar = barRef.current;
-    const strip = stripRef.current;
     const measure = () => {
       const width = bar?.clientWidth ?? 0;
-      if (width > 0 && containerWidth.current !== width) {
-        containerWidth.current = width;
-        setBarWidth(width);
-      }
-      recomputeOverflow();
+      if (width > 0) setBarWidth(width);
     };
     measure();
     if (!bar || typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(measure);
     ro.observe(bar);
-    if (strip) ro.observe(strip);
     return () => ro.disconnect();
-  }, [tabs.length, directoryTabs.length, normalViews.length, hasOverflow, recomputeOverflow]);
-
-  const scrollTabs = (direction: 'left' | 'right', repeating: boolean) => {
-    const strip = stripRef.current;
-    if (!strip) return;
-    const { clientWidth, scrollWidth, scrollLeft } = strip;
-    // Leave some overlap between pages; use smaller steps for continuous browsing.
-    const step = repeating ? Math.min(56, clientWidth / 3) : Math.round(clientWidth * 0.8);
-    const limit = scrollWidth - clientWidth;
-    const next = scrollLeft + (direction === 'left' ? -step : step);
-    strip.scrollLeft = rtl ? Math.max(-limit, Math.min(0, next)) : Math.min(limit, Math.max(0, next));
-    recomputeOverflow();
-  };
-
-  // Convert vertical mouse wheel over tab strip into smooth horizontal scrolling
-  useEffect(() => {
-    const el = stripRef.current;
-    if (!el) return;
-    const onWheel = (e: WheelEvent) => {
-      if (el.scrollWidth <= el.clientWidth + 1) return;
-      if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && e.deltaY !== 0) {
-        e.preventDefault();
-        const rtl = window.getComputedStyle(el).direction === 'rtl';
-        const pixels = e.deltaY * (e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? el.clientWidth : 1);
-        el.scrollLeft += rtl ? -pixels : pixels;
-        recomputeOverflow();
-      }
-    };
-    el.addEventListener('wheel', onWheel, { passive: false });
-    return () => el.removeEventListener('wheel', onWheel);
-  }, [recomputeOverflow]);
-
-  const activeIsPinned = activeRef ? isPinnedView(activeRef) : false;
-  const alignActiveTabInStrip = useCallback(() => {
-    const el = stripRef.current;
-    const target = activeDocId !== null
-      ? tabElsRef.current.get(activeDocId)
-      : activeDirectoryViewId !== null ? dirElsRef.current.get(activeDirectoryViewId) : undefined;
-    if (!el || !target || !el.contains(target)) return;
-    const elRect = el.getBoundingClientRect();
-    const targetRect = target.getBoundingClientRect();
-    if (el.clientWidth > 0 && targetRect.width > 0 && elRect.width > 0) {
-      if (targetRect.right > elRect.right + 0.5) {
-        el.scrollLeft += Math.ceil(targetRect.right - elRect.right);
-      } else if (targetRect.left < elRect.left - 0.5) {
-        el.scrollLeft -= Math.ceil(elRect.left - targetRect.left);
-      }
-    }
-    recomputeOverflow();
-  }, [activeDocId, activeDirectoryViewId, recomputeOverflow]);
-
-  // Selecting a pinned view absolutely must not scroll the regular strip.
-  useLayoutEffect(() => {
-    if (activeIsPinned || !activeKey) return;
-    alignActiveTabInStrip();
-    const rafId = window.requestAnimationFrame(alignActiveTabInStrip);
-    return () => window.cancelAnimationFrame(rafId);
-  }, [activeKey, activeIsPinned, tabs.length, directoryTabs.length, barWidth,
-    pinnedPlan.visible.length, pinnedPlan.width, hasOverflow, alignActiveTabInStrip]);
+  }, []);
 
   useEffect(() => {
     if (!tabMenuOpen) {
@@ -398,24 +329,40 @@ export function OpenTabsBar({
     tabButtons[nextIdx]?.focus({ preventScroll: true });
   };
 
-  const tabMetaList = useMemo(
-    () =>
-      tabs.map((tab) => ({
-        tab,
-        loc: formatResourceUriLocation(tab.uri, tab.metadata.title),
-      })),
-    [tabs],
-  );
+  const docMetaById = useMemo(() => {
+    const seen = new Map<string, { first: number; count: number }>();
+    const entries = new Map<number, {
+      tab: DocOpenResponse; loc: ReturnType<typeof formatResourceUriLocation>; duplicate: number | null;
+    }>();
+    for (const tab of tabs) {
+      const group = seen.get(tab.uri);
+      if (!group) seen.set(tab.uri, { first: tab.doc_id, count: 1 });
+      else if (group.count === 1) entries.get(group.first)!.duplicate = 1;
+      entries.set(tab.doc_id, { tab, loc: formatResourceUriLocation(tab.uri, tab.metadata.title),
+        duplicate: group ? ++group.count : null });
+    }
+    return entries;
+  }, [tabs]);
 
-  const docMetaById = useMemo(
-    () => new Map(tabMetaList.map((entry) => [entry.tab.doc_id, entry])),
-    [tabMetaList],
-  );
-
-  const directoryLabel = (tab: DirectoryTab) => directoryTabLabel(
-    tab.uri, showFilePaths ? directoryTabs.map(d => d.uri) : [tab.uri], t('explorer.location_this_pc'),
-  ) || t('explorer.directory');
-  const filteredViews = barOrder.filter(ref => {
+  const directoryLabels = useMemo(() => {
+    const volumes = t('explorer.location_this_pc');
+    const groups = new Map<string, string[]>();
+    for (const { uri } of directoryTabs) {
+      const name = directoryDisplayName(uri, volumes);
+      if (!groups.has(name)) groups.set(name, []);
+      groups.get(name)!.push(uri);
+    }
+    const labels = new Map<string, string>();
+    for (const [name, uris] of groups) {
+      for (const uri of uris) {
+        const label = showFilePaths && uris.length > 1 ? directoryTabLabel(uri, uris, volumes) : name;
+        labels.set(uri, label || t('explorer.directory'));
+      }
+    }
+    return labels;
+  }, [directoryTabs, showFilePaths, t]);
+  const directoryLabel = (tab: DirectoryTab) => directoryLabels.get(tab.uri)!;
+  const filteredViews = !tabMenuOpen ? [] : barOrder.filter(ref => {
     if (menuScope === 'pinned' && !isPinnedView(ref)) return false;
     const q = filterText.trim().toLowerCase();
     if (!q) return true;
@@ -549,7 +496,10 @@ export function OpenTabsBar({
 
   const startAutoScrollLoop = useCallback(() => {
     if (autoScrollRafRef.current !== null) return;
+    takeOver();
+    let last = performance.now();
     const step = () => {
+      const now = performance.now();
       autoScrollRafRef.current = null;
       const session = dragSessionRef.current;
       const strip = stripRef.current;
@@ -560,17 +510,17 @@ export function OpenTabsBar({
       const delta = computeEdgeScrollDelta(session.lastX, stripRect.left, stripRect.right);
       if (delta === 0) return;
       const prevScrollLeft = strip.scrollLeft;
-      strip.scrollLeft += delta;
-      if (strip.scrollLeft !== prevScrollLeft) {
-        recomputeOverflow();
-      }
+      strip.scrollLeft += Math.sign(delta) * Math.max(1, Math.abs(delta) * Math.min(40, now - last) * 0.06);
+      last = now;
+      if (strip.scrollLeft === prevScrollLeft) return;
+      recomputeOverflow();
       const nextDrop = computeDropTargetAt(session.view, session.lastX);
       session.dropTarget = nextDrop;
       syncDragUi(session.view, nextDrop);
       autoScrollRafRef.current = window.requestAnimationFrame(step);
     };
     autoScrollRafRef.current = window.requestAnimationFrame(step);
-  }, [computeDropTargetAt, recomputeOverflow, syncDragUi]);
+  }, [computeDropTargetAt, recomputeOverflow, syncDragUi, takeOver]);
 
   useEffect(() => {
     if (!dragUi) return;
@@ -687,8 +637,8 @@ export function OpenTabsBar({
       if (!entry) return null;
       const { tab, loc } = entry;
       const isActive = tab.doc_id === activeDocId;
-      const isPinned = pinnedDocIds.includes(tab.doc_id);
-      const duplicateBadge = duplicateInstanceIndex(tabs, tab.doc_id);
+      const isPinned = pinnedDocSet.has(tab.doc_id);
+      const duplicateBadge = entry.duplicate;
       const tooltip =
         showFilePaths && loc.directory
           ? `${tab.metadata.title}\n${loc.directory}`
@@ -724,47 +674,9 @@ export function OpenTabsBar({
             isDragging ? 'ov-tab-dragging' : ''
           }`}
         >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={isActive}
-            tabIndex={
-              isActive ||
-              (!hasRenderedActive && barIndex === 0)
-                ? 0
-                : -1
-            }
-            onClick={() => onSelectTab(tab.doc_id)}
-            title={tooltip}
-            className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 ps-2.5 pe-1.5 text-start"
-          >
-            <span
-              className={`inline-flex shrink-0 transition-opacity ${
-                isActive ? 'opacity-100' : 'opacity-70 group-hover:opacity-100'
-              }`}
-            >
-              <FileTypeBadgeIcon
-                ext={tab.metadata.mime_or_ext}
-                viewerKind={tab.viewer_kind}
-                size={13}
-              />
-            </span>
-            <span className="truncate">{tab.metadata.title}</span>
-            {duplicateBadge !== null && (
-              <span
-                data-testid={`open-tab-duplicate-badge-${tab.doc_id}`}
-                aria-label={t('app_shell.duplicate_instance', { index: duplicateBadge })}
-                className="shrink-0 rounded bg-[var(--ov-accent-soft)] px-1 font-mono text-[10px] font-semibold text-[var(--ov-accent)]"
-              >
-                {`#${duplicateBadge}`}
-              </span>
-            )}
-            {hasWakeError && (
-              <span aria-hidden="true" className="shrink-0 font-semibold text-[var(--ov-danger)]">
-                !
-              </span>
-            )}
-          </button>
+          <TabFace tab={tab} label={tab.metadata.title} tooltip={tooltip} active={isActive} pinned={isPinned}
+            duplicate={duplicateBadge} failed={hasWakeError} focusable={isActive || (!hasRenderedActive && barIndex === 0)}
+            selectDoc={onSelectTab} selectDir={onSelectDirectoryTab} />
           {isPinned ? (
             <span
               data-testid={`open-tab-pin-${tab.doc_id}`}
@@ -829,28 +741,9 @@ export function OpenTabsBar({
           isDragging ? 'ov-tab-dragging' : ''
         }`}
       >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={isActive}
-          tabIndex={
-            isActive ||
-            (!hasRenderedActive && barIndex === 0)
-              ? 0
-              : -1
-          }
-          onClick={() => onSelectDirectoryTab?.(dirTab.viewId)}
-          title={label}
-          className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 ps-2.5 pe-1.5 text-start"
-        >
-          <IconFolderOpen size={13} className="shrink-0" />
-          <span className="min-w-0 truncate">{label}</span>
-          {dirTab.lockedRootUri && (
-            <span aria-label={t('explorer.locked')} className="shrink-0 text-[10px]">
-              🔒
-            </span>
-          )}
-        </button>
+        <TabFace directoryId={dirTab.viewId} label={label} tooltip={label} active={isActive} pinned={!!dirTab.pinned}
+          locked={!!dirTab.lockedRootUri} focusable={isActive || (!hasRenderedActive && barIndex === 0)}
+          selectDoc={onSelectTab} selectDir={onSelectDirectoryTab} />
         {dirTab.pinned ? (
           <span
             data-testid={`directory-tab-pin-${dirTab.viewId}`}
@@ -930,7 +823,7 @@ export function OpenTabsBar({
 
       <div ref={regularZoneRef} className="flex h-full min-w-0 flex-1">
         {hasOverflow && (
-          <TabScrollButton direction={rtl ? 'right' : 'left'} disabled={!overflow.canStart} onStep={scrollTabs} />
+          <TabScrollButton direction={rtl ? 'right' : 'left'} disabled={!overflow.canStart} onStep={scrollTabs} onRelease={releaseHold} />
         )}
         <div className="relative flex h-full min-w-0 flex-1 items-end overflow-hidden pt-[4px]">
           {overflow.canStart && (
@@ -943,6 +836,8 @@ export function OpenTabsBar({
           <div
             ref={stripRef}
             data-testid="tab-bar"
+            onMouseDownCapture={prepareClose}
+            onMouseLeave={finishClose}
             onScroll={recomputeOverflow}
             onClickCapture={captureTabClick}
             className={`ov-tab-strip flex h-full min-w-0 flex-1 items-end overflow-x-auto ${
@@ -968,18 +863,12 @@ export function OpenTabsBar({
               data-testid="tab-scroll-indicator"
               className="pointer-events-none absolute inset-x-0 top-0 z-20 h-[2px] opacity-0 transition-opacity duration-150 group-hover/tabbar:opacity-100"
             >
-              <div
-                className="h-full rounded-full bg-[var(--ov-muted)]/45"
-                style={{
-                  width: `${overflow.thumbWidthPct}%`,
-                  marginInlineStart: `${overflow.thumbStartPct}%`,
-                }}
-              />
+              <div ref={thumbRef} className="h-full rounded-full bg-[var(--ov-muted)]/45" />
             </div>
           )}
         </div>
         {hasOverflow && (
-          <TabScrollButton direction={rtl ? 'left' : 'right'} disabled={!overflow.canEnd} onStep={scrollTabs} />
+          <TabScrollButton direction={rtl ? 'left' : 'right'} disabled={!overflow.canEnd} onStep={scrollTabs} onRelease={releaseHold} />
         )}
       </div>
 
@@ -1043,7 +932,7 @@ export function OpenTabsBar({
                   const dir = ref.kind === 'directory' ? directoryTabById.get(ref.viewId) : undefined;
                   const title = entry?.tab.metadata.title ?? (dir && directoryLabel(dir)) ?? '';
                   const location = showFilePaths ? (entry?.loc.directory ?? (dir && formatResourceUriLocation(dir.uri).directory)) : null;
-                  const duplicateBadge = entry ? duplicateInstanceIndex(tabs, entry.tab.doc_id) : null;
+                  const duplicateBadge = entry?.duplicate ?? null;
                   const selected = index === selectedMenuIndex;
                   const active = key === activeKey;
                   const firstInGroup = index === 0 || pinned !== isPinnedView(filteredViews[index - 1]);

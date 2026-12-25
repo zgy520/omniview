@@ -1,7 +1,63 @@
-import { rename } from 'node:fs/promises';
+import { rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 export const workspace = [
+  {
+    name: 'tab-scroll-scale', checks: ['UI-05:3'],
+    async run({ open, wait, read, expect, point, metrics }, app) {
+      const names = Array.from({ length: 200 }, (_, i) => `payment-service-2026-12-${String(i).padStart(3,'0')}.log`);
+      await Promise.all(names.map((name, i) => writeFile(join(app.dir, name), `fixture ${i}\n`)));
+      const strip = `id('tab-bar')`;
+      const sendMouse = (type, pos) => app.send('Input.dispatchMouseEvent', { type, ...pos, button: 'left', clickCount: 1 });
+      await app.send('Emulation.setDeviceMetricsOverride', { width: 800, height: 800, deviceScaleFactor: 1, mobile: false });
+      await app.send('Performance.enable');
+      const taskTime = async () => (await app.send('Performance.getMetrics')).metrics.find(m => m.name === 'TaskDuration').value * 1000;
+      let opened = 0;
+      for (const count of [10, 30, 50, 100, 200]) {
+        await open(...names.slice(opened, count));
+        // Batch placeholders appear before the bounded doc_open queue finishes.
+        await wait(`all('[role=tab]').length===${count} && !q('[data-testid^="open-tab--"]') && tab('${names[opened]}')?.ariaSelected==='true' && text(q('main')).includes('fixture ${opened}')`, `open ${count} files`, 60000);
+        await read(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))`);
+        const pos = await point(`id('tab-scroll-right-btn')`);
+        const opens = app.calls.get('doc_open');
+        const before = await taskTime();
+        await sendMouse('mousePressed', pos);
+        const sample = await read(`new Promise(resolve => {
+          const strip = ${strip}, start = performance.now(), intervals = [];
+          let last = 0, prev = strip.scrollLeft;
+          function tick(now) {
+            if (strip.scrollLeft !== prev) {
+              if (last) intervals.push(now - last);
+              prev = strip.scrollLeft; last = now;
+            }
+            if (now - start < 850) requestAnimationFrame(tick);
+            else resolve(intervals);
+          }
+          requestAnimationFrame(tick);
+        })`);
+        await sendMouse('mouseReleased', pos);
+        metrics[`tabs.${count}.task`] = (await taskTime()) - before;
+        if (sample.length < 2) throw Error(`No continuous hold at ${count} tabs`);
+        sample.sort((a,b) => a-b);
+        metrics[`tabs.${count}.frameP50`] = sample[Math.floor(sample.length/2)];
+        metrics[`tabs.${count}.frameMax`] = sample.at(-1);
+        metrics[`tabs.${count}.over33msCount`] = sample.filter(ms => ms > 33.4).length;
+        if (app.calls.get('doc_open') !== opens) throw Error('Scrolling opened a document');
+        await expect(`hold scrolls ${count} tabs without activating a peer`, `${strip}.scrollLeft > 0 && tab('${names[opened]}').ariaSelected==='true'`);
+        opened = count;
+      }
+      const offset = await read(`${strip}.scrollLeft`);
+      const pos = await point(`all('[data-tab-no-drag]',${strip}).find(el => { const x=el.getBoundingClientRect().left; return x>300 && x<550; })`);
+      await sendMouse('mouseMoved', pos);
+      for (let i = 1; i <= 10; i++) {
+        await sendMouse('mousePressed', pos);
+        await sendMouse('mouseReleased', pos);
+        await wait(`all('[role=tab]').length===${200-i}`, `close ${i} at the same pointer coordinates`);
+      }
+      await sendMouse('mouseMoved', { x: 450, y: 250 });
+      await expect('ten background closes retain the scrolled viewport and active body', `${strip}.scrollLeft===${offset} && text(q('main')).includes('fixture 100')`);
+    },
+  },
   {
     name: 'tab-scroll-arrows', checks: ['UI-05:1', 'UI-05:2'],
     async run({ open, right, hit, expect, read, point }, app) {

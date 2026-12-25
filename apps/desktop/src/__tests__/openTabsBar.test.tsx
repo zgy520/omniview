@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { createRef, useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
@@ -107,16 +107,16 @@ describe('OpenTabsBar overflow scrolling, wheel support, and searchable All-Tabs
     expect(left).toBeDisabled();
     expect(right).toBeEnabled();
     fireEvent.click(right);
-    expect(strip.scrollLeft).toBeGreaterThan(200);
+    await waitFor(() => expect(strip.scrollLeft).toBeCloseTo(1600 / 6, 0));
     expect(strip.scrollLeft).toBeLessThan(400);
     expect(left).toBeEnabled();
     strip.scrollLeft = 1150;
     fireEvent.click(right);
-    expect(strip.scrollLeft).toBe(1200);
+    await waitFor(() => expect(strip.scrollLeft).toBe(1200));
     expect(right).toBeDisabled();
     expect(left).toBeVisible();
     fireEvent.click(left);
-    expect(strip.scrollLeft).toBeLessThan(1200);
+    await waitFor(() => expect(strip.scrollLeft).toBeCloseTo(1200 - 1600 / 6, 0));
     expect(right).toBeEnabled();
     expect(onSelectTab).not.toHaveBeenCalled();
     const scrollIndicator = screen.getByTestId('tab-scroll-indicator');
@@ -140,7 +140,7 @@ describe('OpenTabsBar overflow scrolling, wheel support, and searchable All-Tabs
     // Vertical mouse wheel over tab bar scrolls horizontally
     strip.scrollLeft = 100;
     fireEvent.wheel(strip, { deltaY: 120, deltaX: 0 });
-    expect(strip.scrollLeft).toBe(220);
+    await waitFor(() => expect(strip.scrollLeft).toBe(220));
 
     // Count trigger shows total open tabs count
     expect(screen.getByTestId('tab-list-menu-btn')).toHaveTextContent('12');
@@ -559,7 +559,7 @@ describe('TAB-01/02 pinned partition and searchable overflow', () => {
     Object.defineProperty(strip, 'scrollWidth', { value: 5000, configurable: true });
     strip.scrollLeft = 2700;
     fireEvent.wheel(strip, { deltaY: 100 });
-    expect(strip.scrollLeft).toBe(2800);
+    await waitFor(() => expect(strip.scrollLeft).toBe(2800));
     rerender(node(1));
     expect(strip.scrollLeft).toBe(2800);
     expect(screen.getByTestId('open-tab-1')).toHaveAttribute('data-active', 'true');
@@ -567,7 +567,7 @@ describe('TAB-01/02 pinned partition and searchable overflow', () => {
     expect(pin).toAppearBefore(screen.getByTestId('tab-scroll-left-btn'));
     expect(screen.getByTestId('tab-scroll-left-btn')).toAppearBefore(strip);
     fireEvent.click(screen.getByTestId('tab-scroll-right-btn'));
-    expect(strip.scrollLeft).toBeGreaterThan(2800);
+    await waitFor(() => expect(strip.scrollLeft).toBeGreaterThan(2800));
     expect(pin.scrollLeft).toBe(0);
     expect(p.onSelectTab).not.toHaveBeenCalled();
   });
@@ -632,9 +632,9 @@ describe('TAB-01/02 pinned partition and searchable overflow', () => {
       expect(left).toAppearAfter(strip);
       expect(right).toBeDisabled();
       fireEvent.click(left);
-      expect(strip.scrollLeft).toBeLessThan(0);
+      await waitFor(() => expect(strip.scrollLeft).toBe(-300));
       fireEvent.click(right);
-      expect(strip.scrollLeft).toBe(0);
+      await waitFor(() => expect(strip.scrollLeft).toBe(0));
       expect(selectDirectory).not.toHaveBeenCalled();
       expect(p.onSelectTab).not.toHaveBeenCalled();
       vi.spyOn(strip, 'getBoundingClientRect').mockReturnValue(mockRect(0, 400));
@@ -646,6 +646,44 @@ describe('TAB-01/02 pinned partition and searchable overflow', () => {
       expect(right).toBeEnabled();
     } finally {
       document.documentElement.dir = previous;
+    }
+  });
+
+  it('accumulates clicks, reverses from the visible position and yields to native trackpad input', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const tabs = Array.from({ length: 20 }, (_, i) => makeTab(i + 1, `document-${i}.txt`));
+    render(<I18nextProvider i18n={i18n}><OpenTabsBar {...props()} tabs={tabs}
+      activeDocId={1} tabMenuOpen={false} /></I18nextProvider>);
+    const strip = screen.getByTestId('tab-bar');
+    Object.defineProperties(strip, { clientWidth: { value: 400 }, scrollWidth: { value: 2000 } });
+    fireEvent.scroll(strip);
+    const right = screen.getByTestId('tab-scroll-right-btn');
+    vi.useFakeTimers();
+    try {
+      const advance = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
+      fireEvent.click(right);
+      advance(48);
+      expect(strip.scrollLeft).toBeGreaterThan(0);
+      expect(strip.scrollLeft).toBeLessThan(300);
+      fireEvent.click(right);
+      advance(200);
+      expect(strip.scrollLeft).toBe(600);
+      fireEvent.wheel(strip, { deltaY: 120 });
+      advance(32);
+      const atTurn = strip.scrollLeft;
+      fireEvent.wheel(strip, { deltaY: -120 });
+      advance(32);
+      expect(strip.scrollLeft).toBeLessThan(atTurn);
+      expect(fireEvent.wheel(strip, { deltaX: 10, deltaY: 1 })).toBe(true);
+      const stopped = strip.scrollLeft;
+      advance(250);
+      expect(strip.scrollLeft).toBe(stopped);
+      vi.stubGlobal('matchMedia', () => ({ matches: true }));
+      fireEvent.click(right);
+      expect(strip.scrollLeft).toBeCloseTo(stopped + 300);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
     }
   });
 

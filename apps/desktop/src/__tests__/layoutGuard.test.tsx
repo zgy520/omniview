@@ -2038,11 +2038,11 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     expect(tabBar).not.toContainElement(left);
     expect(tabBar).not.toContainElement(right);
     fireEvent.click(right);
-    expect(right).toBeDisabled();
+    await waitFor(() => expect(right).toBeDisabled());
     expect(left).toBeEnabled();
     assertNoLayoutViolations();
     fireEvent.click(left);
-    expect(tabBar.scrollLeft).toBe(0);
+    await waitFor(() => expect(tabBar.scrollLeft).toBe(0));
 
     // Dragging a long-filename tab past threshold shows drop indicator without layout violations
     const tab530 = screen.getByTestId('open-tab-530');
@@ -2632,7 +2632,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
           viewId="loading" viewTotal={4} focusIndex={1} selectedKeys={new Set()} locale="de"
           detailed rowHeight={mode === 'grid' ? 164 : 32} columns={mode === 'grid' ? 2 : 1}
           viewportHeight={320} ensureRange={vi.fn()} onListFocus={vi.fn()} onRowClick={vi.fn()}
-          onItemContextMenu={vi.fn()} onOpenItem={vi.fn()} onOpenBackground={vi.fn()} onCollect={vi.fn()} />
+          onItemContextMenu={vi.fn()} onOpenItem={vi.fn()} onOpenBackground={vi.fn()} />
       </div>, 'de');
     expect(screen.getByRole('option')).toHaveTextContent(LONG_FILE);
     expect(screen.getByRole('listbox')).not.toHaveAttribute('aria-activedescendant');

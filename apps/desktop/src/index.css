@@ -426,6 +426,11 @@ body,
 
 .ov-tab-strip {
   scrollbar-width: none;
+  overflow-anchor: none;
+}
+.ov-tab-strip::after {
+  content: "";
+  flex: 0 0 var(--ov-tab-close-space, 0px);
 }
 .ov-tab-strip::-webkit-scrollbar {
   display: none;
