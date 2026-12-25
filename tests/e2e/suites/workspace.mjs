@@ -3,6 +3,33 @@ import { join } from 'node:path';
 
 export const workspace = [
   {
+    name: 'tab-picker-layer', checks: ['UI-05:6'],
+    async run({ open, wait, hit, expect, key, click, type }, app) {
+      const names = Array.from({ length: 30 }, (_, i) => `report-${i}.md`);
+      await Promise.all(names.map((name, i) => writeFile(join(app.dir, name), `# Report ${i}\n`)));
+      await open(...names);
+      await wait(`all('[role=tab]').length===30 && !q('[data-testid^="open-tab--"]') && visible(id('bookmarks-toggle-btn'))`, '30 Markdown files and their toolbar', 30000);
+      await hit('tab-list-menu-btn');
+      const picker = `id('tab-overflow-popover')`;
+      await expect('picker title and top of search field win hit testing above Markdown tools', `(() => {
+        const panel = ${picker}, input = id('tab-list-filter-input');
+        if (!panel || !input) return false;
+        const title = panel.firstElementChild.getBoundingClientRect(), box = input.getBoundingClientRect();
+        return panel.contains(document.elementFromPoint(title.right - 12, title.top + title.height / 2)) &&
+          document.elementFromPoint(box.right - 12, box.top + 2) === input;
+      })()`);
+      await click(`${picker}.firstElementChild`);
+      await hit('tab-list-filter-input');
+      await type('report-29');
+      await expect('search remains usable over the toolbar', `text(${picker}).includes('report-29.md') && !text(${picker}).includes('report-28.md')`);
+      await key('Escape');
+      await expect('dismissal returns pointer access to the toolbar', `(() => {
+        const tool = id('bookmarks-toggle-btn'), box = tool.getBoundingClientRect();
+        return !${picker} && tool.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+      })()`);
+    },
+  },
+  {
     name: 'tab-picker-recent', checks: ['UI-05:5'],
     async run({ open, wait, click, hit, key, type, expect, ctrl }) {
       await open('unicode','matches','recent-0','recent-1','recent-2','long');

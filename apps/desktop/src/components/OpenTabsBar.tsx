@@ -808,6 +808,7 @@ export function OpenTabsBar({
     <div
       ref={barRef}
       data-testid="open-tabs-container"
+      data-picker-open={tabMenuOpen || undefined}
       className="group/tabbar ov-tabbar"
     >
       <div ref={navRef} role="tablist"
