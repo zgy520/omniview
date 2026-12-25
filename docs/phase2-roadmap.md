@@ -1,0 +1,178 @@
+# OmniView · Phase 2 规划总表：文件管理、轻量级编辑与无限画布
+
+- **状态**：Proposed（2026-12-25 · `P2-00` 草案 · 独立分支 `feat/phase2-lightweight-edit`）
+- **范围隔离**：本文独立于 [phase1-roadmap.md](phase1-roadmap.md)（Phase 1 只读查看器排期与验收仍以 Phase 1 总表为准）。**在各工作包通过 [工程契约 §8](../AGENTS.md#workflow) 的 Gate 1 审批前，不启动对应实现代码、不新增依赖、不执行数据库迁移。**
+- **配套 ADR 草案**：
+  - [ADR-023 · 文件管理写操作与资源变更事件](adr/023-file-management-write-ops-and-mutation-events.md)
+  - [ADR-024 · 轻量级编辑领域、原子写回与冲突恢复](adr/024-lightweight-editing-domain-and-atomic-save.md)
+  - [ADR-025 · 自由记事无限画布、双层存储与工作台深度集成](adr/025-infinite-canvas-notes-and-workspace-integration.md)
+
+---
+
+## 1. 总体定位、范围与不做事项
+
+Phase 2 将 OmniView 从「极速多格式只读查看器」演进为「**本地优先的一体化个人信息工作台**」，围绕**三个独立成器、组合倍增的业务支柱**推进：
+
+1. **文件管理系统**（在既有 Explorer 只读能力与 [resource-explorer.md §4.4](resource-explorer.md#reserve) 预留约束上升级写能力）：
+   - 文件/模板新建、文件夹创建、内联重命名、同/跨目录及跨卷移动与复制、回收站安全删除、永久删除二次确认、链接防误删、直接触发编辑。
+2. **轻量级编辑**（`crates/omniview-editor-text`）：
+   - 纯文本（`.txt`/`.log`）、代码文件、配置文件与结构化文本（`.json`/`.yaml`/`.yml`/`.toml`/`.ini`/`.xml`/`.env`/`.csv`/`.tsv`）、Markdown（`.md`/`.markdown`）。
+3. **特有编辑器 —— 无限画布 / 自由记事**（`crates/omniview-notes`，类 OneNote 体验 + 深度工作台集成）：
+   - **笔记本（Notebook）→ 分区（Section）→ 无限画布页面（Page）**，支持文字容器、图片、外部链接、文档锚点引用卡片、块间连线（Edge）、音频（播放/时间戳/可选录音）、视频（流式播放/时间戳/大文件双模式）与本地文件挂件。
+
+### 明确不做事项（Non-Goals）
+
+- **不包含 Office 系列编辑**：DOCX / XLSX / XLSM / XLSB / XLS / ODS / PPTX 继续维持只读查看，修改交给外部专业软件。
+- **不做完整 IDE**：不做 LSP、语言服务器、编译器、调试器、Git 客户端或跨项目语义重构。
+- **不改写 PDF 正文或重打包 EPUB**：PDF 与 EPUB 继续维持只读阅读与摘录引用来源角色。
+- **不打包 FFmpeg / mpv / LibreOffice / 本地 LLM 权重**：严格守住 Windows 核心安装包 `< 15 MB` 硬红线；不受 WebView2 原生解码支持的视频格式诚实降级为外部打开卡片，为未来按需插件预留接口。
+- **不提前实现 Phase 3/4 网络同步与 AI RAG**：仅在新 SQLite 表中按规则预留 `UUID v7`、`device_id`、`hlc_ts`、`deleted_at_hlc`、`schema_version` 列，不编写同步传输、FTS5 全库索引或向量检索代码。
+- **不做专业自动布局图引擎**：思维导图/流程图/UML 等专业规则与布局留给未来画布插件（[ADR-010](adr/010-long-term-architecture.md) 原则 13），但 Phase 2 须预留未知块保护（原则 14）。
+
+### 三支柱独立与协同关系
+
+```mermaid
+flowchart TB
+    WS["统一工作区 & 领域事件总线 (ADR-008 / ADR-011)\n统一标签 · 双栏分屏 · 多窗口 · 命令面板 · 跨组件拖拽 · ResourceMutated"]
+
+    FM["支柱 1：文件管理系统\n(Explorer 写能力 · VfsFileOps)\n新建文件/文件夹 · 重命名 · 移动/复制\n回收站安全删除 · 批量操作 · 编辑入口"]
+    ED["支柱 2：轻量级编辑\n(crates/omniview-editor-text)\n文本/代码/配置/Markdown (不含 Office)\n只读↔编辑 · 原子写回 · OCC Diff · 崩溃恢复"]
+    CV["支柱 3：自由记事 · 无限画布\n(crates/omniview-notes)\n类 OneNote 笔记本/分区/无限画布\n文字 · 图片 · 链接/连线 · 音频 · 视频"]
+    VW["既有只读底座 + 平台能力\n五大查看器 (PDF/EPUB/图/文/Office) + Snapshot Studio"]
+
+    WS --- FM
+    WS --- ED
+    WS --- CV
+    WS --- VW
+
+    FM <-->|"新建直编 · 改名/移动热重绑 URI · 同目录切换"| ED
+    FM <-->|"拖入成块(托管/引用) · 改名/移动不断链 · 反定位目录"| CV
+    ED <-->|"选区摘录双向回跳 · 画布块转存本地文件"| CV
+    VW -->|"五大查看器锚点引用卡片 · 截图直插画布/直存目录"| CV
+```
+
+**独立可用承诺**：三大支柱在编译期彼此零直接依赖，用户仅使用任意单一模块均可完成完整工作流；仅在组装根 [omniview-wiring/src/lib.rs](../crates/omniview-wiring/src/lib.rs)、统一工作区视图路由与 `DomainEvent::ResourceMutated` 事件契约处完成低耦合协同。
+
+---
+
+## 2. 核心方向取舍（P2-00 草案基准）
+
+| 序号 | 决策项 | 采用方向（草案） | 关键约束 |
+| :--- | :--- | :--- | :--- |
+| 1 | 文件删除策略 | `Delete` 默认移入**系统回收站**；`Shift+Delete` 或不支持回收站的卷经二次确认才永久删除 | 经 `PlatformHost::trash_delete` 调用原生能力；符号链接/Junction 只删链接本身，严禁递归删目标 |
+| 2 | 三支柱推进顺序 | `P2-01 共同基建` → **`P2-02/03 文件管理`** → **`P2-04/05 轻量编辑`** → **`P2-06/07 无限画布`** → **`P2-08/09 深度集成与验收`** | 由文件入口到内容编辑再到画布整合，每一步都能直接联动前一步 |
+| 3 | 轻量编辑默认打开方式 | **默认只读秒开 + `Ctrl+E`/按钮一键切入编辑**；新建文件或右键「以编辑模式打开」直接进入编辑 | 守住纯查看路径零退化与防误改；后续可提供偏好开关 |
+| 4 | 编辑器前端依赖策略 | 按需懒加载 **CodeMirror 6 最小模块化裁剪**（语法包二次按扩展名懒加载）；**绝不引入 Monaco** | 新增依赖须在 `P2-04` Gate 1 提交 5 项依赖审批报告与实测体积 |
+| 5 | 无限画布存储形态 | **类 OneNote 托管库**（SQLite `V007` 存结构元数据 + 外部 `blake3` CAS 目录存受管附件）+ 大音视频「托管/仅引用」双模式 | 附件绝不写入 SQLite BLOB；提供 `.ovnote` 与 Markdown+附件开放导出防锁定 |
+| 6 | 画布文字块编辑形态 | **轻量富文本 / 所见即所得 Markdown 块**（双击即写，支持标题、列表、待办、粗斜体、高亮、代码块） | 非聚焦态极简静态渲染，按需激活编辑态 |
+| 7 | 音频块录音能力 | 先完成本地音视频导入/拖拽 + HTTP 206 Range 流式播放 + `MediaTimestamp` 时间戳笔记；同阶段基于 WebView2 原生 `MediaRecorder` 提供**零依赖一键录音** | 首次点击需显式请求麦克风权限；不打包外部音频编码库 |
+
+---
+
+## 3. 分批工作包总表（`P2-00` ~ `P2-09`）
+
+| 批次 | 编号 | 优先级 / 规模 | 状态 | 目标与交付物 | 对应 ADR | 前置 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| 0 · 规划与契约 | `P2-00` | P0 / 小 | 已完成（2026-12-25，用户确认进入 P2-01） | 落盘本规划总表与三份 ADR 草案（`ADR-023`、`ADR-024`、`ADR-025`），锁定职责边界、依赖预算与验收口径 | ADR-023 / 024 / 025 | — |
+| 0 · 共同地基 | `P2-01` | P0 / 中 | Gate 1 设计中（待确认） | 落地 `VfsWriter::write_atomic`、`VfsFileOps`、`PlatformHost::trash_delete`、`DomainEvent::ResourceMutated`；扩展工作区非文件视图类型（`editor_draft` / `canvas_page`）与脏状态关闭/退出拦截；补强 `check_architecture.py` 依赖护栏 | ADR-023 / 024 / 025 | `P2-00` |
+| 1 · 文件管理 | `P2-02` | P0 / 中 | 待设计（待 Gate 1 审批） | **Explorer 基础文件管理**：新建文件/常用模板、新建文件夹、内联重命名、回收站安全删除、永久删除二次确认、链接防误删、右键「以编辑模式打开」（不含 Office）与操作后精确局部刷新定位 | ADR-023 | `P2-01` |
+| 1 · 文件管理 | `P2-03` | P1 / 大 | 待设计（待 Gate 1 审批） | **移动、复制、冲突处理与工作区热重绑**：同目录/跨目录/双栏拖拽移复、应用内剪切板（`Ctrl+X/C/V`）、跨卷流式复制+核验后删源、循环移动拦截、同名冲突三选一（跳过/自动重命名/覆盖）、批量进度与取消及部分失败明细；联动已打开查看/编辑标签 URI 热重绑与 `Missing` 态保护 | ADR-023 | `P2-02` |
+| 2 · 轻量编辑 | `P2-04` | P0 / 大 | 待设计（待 Gate 1 审批） | **轻量编辑内核与基础闭环**：`crates/omniview-editor-text`；`Ctrl+N` 新建、`Ctrl+E` 只读↔编辑无缝切换（继承编码/行尾/行号/基线）、Undo/Redo、原子保存/另存为、16 MiB 保护阈值、编码/行尾保真、崩溃恢复 WAL（独立于缓存）、保存前 OCC 外部冲突检测与复用 `TXT-04` Diff、联动 [ADR-022](adr/022-carry-bookmarks-across-content-changes.md) 书签沿用；提交 CodeMirror 6 五项依赖审批 | ADR-024 | `P2-01` |
+| 2 · 轻量编辑 | `P2-05` | P1 / 中 | 待设计（待 Gate 1 审批） | **代码、配置与 Markdown 增强**：懒加载语言语法包（高亮/折叠/括号匹配/多光标/行注释/查找替换）；JSON/YAML/TOML/XML/INI 轻量语法诊断与 JSON 格式化/压缩；Markdown 源码与实时分屏预览（复用既有 `pulldown-cmark` + `ammonia` + `math-core` 与同步滚动）及粘贴图片落盘为相对路径 | ADR-024 | `P2-04` |
+| 3 · 无限画布 | `P2-06` | P0 / 大 | 待设计（待 Gate 1 审批） | **自由记事内核与无限画布引擎**：`crates/omniview-notes`、`V007__notes_canvas.sql`、外部 `blake3` CAS 受管附件库 + `omniview-asset://notes/...`（复用 HTTP 206 Range）、笔记本/分区/页面树管理；自研混合渲染画布引擎（视口 `<canvas>` 网格/选框/吸附 + SVG 连线层 + 空间网格索引裁剪 DOM 世界容器 + 画布级 Undo/Redo + 防抖自动保存） | ADR-025 | `P2-01` |
+| 3 · 无限画布 | `P2-07` | P0 / 大 | 待设计（待 Gate 1 审批） | **画布全媒体基础记录块**：双击即写文字容器块、图片块（缩放/旋转/题注/看大图）、外部网页链接卡片（零静默外联抓取）+ 块间连线（Edge）、音频块（播放/倍速/`MediaTimestamp` 笔记 + 可选原生 `MediaRecorder` 录音）、视频块（封面惰性加载 `<video>`、离屏卸载、大文件托管/引用双模式、不支持编码降级卡片）、本地文件挂件及未知块保留 | ADR-025 | `P2-06` |
+| 4 · 深度融合 | `P2-08` | P0 / 大 | 待设计（待 Gate 1 审批） | **三驾马车深度集成闭环**：Explorer 拖入画布（托管/引用）、**应用内改名/移动自动更新画布外链不断链**、画布反向在 Explorer 定位/查看/直接轻编辑、五大查看器与编辑器选区一键生成 `AnchorCoordinate` 双向引用卡片并精准回跳、画布文字/代码块转存本地文件、Snapshot Studio 截图直插画布/直存当前目录、`Ctrl+K` 聚合页面/目录/文档/新建命令 | ADR-023 / 024 / 025 | `P2-03`, `P2-05`, `P2-07` |
+| 4 · 验收收口 | `P2-09` | P0 / 中 | 待设计（待 Gate 1 审批） | **开放导出、性能/内存压测与红线验收**：画布导出（`.ovnote` 归档与 Markdown+附件目录）、千级块平移缩放与多音视频切换压测、纯查看路径零退化回归、Windows Release 安装包 `< 15 MB` 与空载 RSS `< 70 MB` 实机验收 | ADR-023 / 024 / 025 | `P2-08` |
+
+---
+
+## 4. ADR-010 架构护栏与 CI 适应度函数计划
+
+### 适用原则映射
+
+| 编号 | 原则 | Phase 2 落实要点 |
+| :--- | :--- | :--- |
+| 01 | 查看优先 | 只读查看快路径零改动；编辑器与画布 100% 懒加载，写 I/O 与目录操作走独立有界舱壁，不占满渲染线程池 |
+| 02 | 本地优先 | 全部文件操作、编辑、画布存储与音视频回放离线可用，零强依赖云端账户 |
+| 03 | 无头核心 | `omniview-editor-text`、`omniview-notes`、`VfsFileOps` 全为纯 Rust 无头模块，回收站等原生能力经 `PlatformHost` 注入 |
+| 04 | 领域独立 | `viewer-*`、`editor-text`、`notes`、`engine::explorer` 编译期互不依赖，跨域仅经稳定契约与 `omniview-wiring` 组装 |
+| 05 | 读写分离 | 编辑器工作副本、撤销栈与恢复日志归 `omniview-editor-text`，不塞入 `omniview-viewer-text` |
+| 07 | 统一工作区 | `document` / `directory` / `editor_draft` / `canvas_page` 统一按 `view_id` 接入标签栏、双栏、多窗口与 [ADR-011](adr/011-shortcuts-and-command-scope.md) 命令作用域 |
+| 08 | 身份分离 | 严格区分 `ResourceUri`、`file_id`、`canonical_key`、`doc_id`、`view_id`、`note_page_id`、`draft_id` 与运行时版本基线 |
+| 09 | 统一定位 | 画布跨格式引用卡片复用 `AnchorCoordinate`（含 `MediaTimestamp`），回跳不依赖 DOM 或可见行号 |
+| 10 | 数据唯一归属 | 外部文件权威在磁盘；恢复草稿在 `recovery/`；画布结构在 SQLite，受管媒体在 CAS 目录 |
+| 11 | 源数据与索引分离 | 缩略图、语法缓存、空间索引可重建；用户笔记、受管附件、未保存草稿绝不按缓存回收 |
+| 12 | 核心精简 | 严控依赖预算与 Release 包体 `< 15 MB`（`12 MB` 黄线告警） |
+| 13 | 插件优先扩展 | 思维导图/流程图、专业音视频解码（`mpv`）、高保真 Office 等不内置，留给按需扩展 |
+| 14 | 宿主掌握数据 | 画布提供开放导出（`.ovnote` / Markdown+附件）；未知块保留 `block_type`、`schema_version` 与原始 `payload_json` |
+| 15 | 按需加载 | 未进入编辑或画布不初始化对应内存、线程、语言语法包或解码器 |
+| 16 | 统一资源预算 | 离屏/切标签即卸载 `<video>` 解码器，接入 `MemoryPressure` 分级回收 |
+| 17 | 隐私与授权 | 外部链接卡片零静默外联抓取；录音须用户显式点击授权；日志不记录正文/裸路径 |
+| 18 | 渐进演进 | 不提前实现 Phase 3/4 同步传输、向量检索或空协议 |
+
+### `tests/scripts/check_architecture.py` 扩展计划（随 `P2-01` 起逐步启用）
+
+1. **crate 边界护栏**：禁止 `omniview-engine` 依赖 `omniview-editor-*` / `omniview-notes`；禁止 `viewer-*`、`editor-*`、`notes` 彼此横向依赖或直接依赖 `omniview-vfs` 具体实现；禁止 `omniview-desktop` 直接绕过 `omniview-wiring` 依赖业务 crate。
+2. **前端首屏懒加载护栏**：禁止 `App.tsx`、`main.tsx`、`components/TextViewer.tsx` 静态导入 CodeMirror、语言语法包或无限画布视图模块。
+3. **IPC 与国际化护栏**：继续沿用双端 `ts-rs` 漂移检查与 7 语种 ICU key 完整性检查。
+4. **Release 安装包体积门禁**：`12 MB` 黄线告警、`15 MB` 红线阻断（随 Release 构建脚本执行）。
+
+---
+
+## 5. 量化体积、性能与依赖预算基线
+
+### 当前实测基线（来自本机 `target/release` 与 [phase1-roadmap.md](phase1-roadmap.md)）
+
+| 指标 | 当前实测基线 | 红线 | 当前余量 |
+| :--- | :--- | :--- | :--- |
+| Windows NSIS 安装包（0.1.0 → 0.2.0 → 0.3.0） | 8.06 MB → 9.25 MB → **9.42 MB**（9,415,592 B） | `< 15 MB` | **5.58 MB**（压缩后） |
+| 0.3.0 原始组成参考 | `omniview-desktop.exe` 19.86 MB + `pdfium.dll` 7.87 MB + `omniview-picker-worker.exe` 0.19 MB + `dist/` ~2.65 MB（综合压缩率 ~30.8%） | — | — |
+| 空载主进程工作集（无文档首页静置 6 s） | **65.23 ~ 69.79 MiB**（`native-idle-81fce59.json`） | `< 70 MB` | **紧贴红线，零常驻税要求** |
+| 历史冷启动可交互基线（L1） | 620 ~ 1,198 ms（其中 Engine 创建 P50 18.62 ms） | `< 300 ms` | 未达标，严禁 Phase 2 进一步恶化 |
+
+### Phase 2 体积增量预算（Windows NSIS 压缩后预估）
+
+| 模块 | 未压缩原始增量估算 | 压缩后安装包增量 | 控制策略 |
+| :--- | :--- | :--- | :--- |
+| 支柱 1：文件管理写能力（`VfsFileOps` + 回收站 + UI） | Rust ~80–150 KB + 前端 ~60–100 KB | **+0.05 ~ +0.10 MB** | 零新第三方依赖；壳层轻量原生回收站 API |
+| 支柱 2：轻量编辑内核 + CodeMirror 6 裁剪 | Rust ~200–400 KB + CM6 核心 ~500 KB + 高频语种 ~450 KB | **+0.33 ~ +0.55 MB** | 复用 `serde_json` / `roxmltree` / `pulldown-cmark`；按需语言分包，禁用 Monaco |
+| 支柱 3：无限画布内核 + 自研混合画布 | Rust ~250–450 KB + 前端画布与 6 类块 ~300–450 KB（可选块内编辑器另计 ~400 KB） | **+0.18 ~ +0.51 MB** | Rust 零新依赖；原生 WebView2 音视频与 `MediaRecorder`；不引入 tldraw / Konva / FFmpeg |
+| 三方集成 + IPC 契约 + 7 语种增量词典 | 前端胶水 ~80 KB + 7 语种 ~200 KB | **+0.04 ~ +0.08 MB** | 仅增量词条，按语种分 chunk |
+| **Phase 2 合计** | **~1.9 ~ 3.1 MB** | **+0.60 ~ +1.25 MB**（保守上限 **+1.50 MB**） | **预计总包体 10.0 ~ 10.9 MB**（距红线仍余 `> 4 MB`） |
+
+### 响应时间与运行时内存预算
+
+| 指标 | Phase 2 预算上限 | 硬性保障措施 |
+| :--- | :--- | :--- |
+| 冷启动耗时增量 | `<= +5 ms` | 100% 懒加载分块；首屏 JS 增量 `< 15 KB`；SQLite 仅做 `MAX(version)`；恢复草稿延后首帧后检查 |
+| 空载常驻 RSS 增量 | `<= +1.5 MiB`（不突破 70 MB） | 零新增常驻后台线程；模块全部惰性初始化；未打开编辑/画布时 WebView2 增量 0 MB |
+| 纯只读查看路径 | **0 退化**（100 MB 文本 `< 200 ms`） | `omniview-viewer-text` 零改造；写 I/O 与大复制独立舱壁且支持 `CancelToken` |
+| 首次切入编辑 / 打字帧耗 | 首次 30–80 ms（后续 `< 10 ms`）；打字 `< 4 ms/帧` | CM6 虚拟滚动 + 16 MiB 编辑阈值 + 异步原子写回 + 防抖恢复 WAL |
+| 无限画布千级块交互 | 平移缩放 `< 6 ms/帧`（60/120 fps） | 视口尺寸 `<canvas>` + 空间网格索引裁剪 DOM + 视频静态封面惰性挂载 + 离屏卸载 + `MemoryPressure` 回收 |
+
+### 依赖审批排期
+
+- **Rust 侧**：Phase 2 规划**零新增重型第三方 crate**，复用既有 `serde`、`rusqlite`、`blake3`、`uuid`、`zip`、`roxmltree`、`pulldown-cmark`、`ammonia`、`math-core`、`image`；如在 `P2-05` 需 YAML/TOML 解析器，届时单独提交 5 项依赖审批（优先评估零依赖最小诊断或极轻量 crate）。
+- **前端侧**：CodeMirror 6 最小模块集（以及可选的画布块内轻编辑库）**不在此处预批**，将在 `P2-04` / `P2-07` Gate 1 提交完整的 5 项依赖审批（归属、原因、体积/内存增量、替代方案对比、最小裁剪方案）。
+
+---
+
+## 6. O'Reilly 知识底座依据表
+
+本规划与三份 ADR 草案均已对照 `digital-knowledge`（`library_full`）以下可核查切片（注：当前 MCP 环境未配置自动可回答性评估 API，下列切片作为架构原则依据，具体行为仍以本项目契约与实测为准）：
+
+| 专著与章节 | 切片标识 | 应用位置 |
+| :--- | :--- | :--- |
+| *Balancing Coupling in Software Design* Ch.8 / Ch.10 | `9780137353514_ch025_sec011`、`9780137353514_ch028_sec010` | 低集成强度稳定契约（`ResourceUri`、`AnchorCoordinate`、`ResourceMutated`），避免仅靠事件总线造成隐性耦合 |
+| *Architecture Modernization* Ch.1 | `9781633438156_ch008_sec006` | 三支柱有界上下文划分，最小化变更耦合（Change Coupling） |
+| *Architecture for Flow* Ch.3 | `9780137392759_ch017_sec022` | 独立演进域边界与向稳定契约耦合 |
+| *Designing Data-Intensive Applications* 2nd Ed. Ch.8 | `9781098119058_ch015_sec048` | 本地文件编辑采用乐观并发控制（OCC）替代悲观排他锁 |
+| *Operating Systems: Concurrent and Distributed Software Design* §21.5.2 | `0321117891_ch219_sec003` | 崩溃恢复预写日志（Write-Ahead Log）先落盘后更新语义 |
+| *Microsoft Windows Internals*（Careful Write File Systems） | `0735619174_ch108_sec003` | 原子写回顺序化保障，避免断电/崩溃造成半写入损坏 |
+| *Mastering Embedded Linux Programming*（Atomic file updates） | `9781787283282_ch273_sec001` | 临时文件写入 → 刷盘 → 原子切换的通用模式 |
+| *Designing and Implementing Microsoft DevOps Solutions*（Large File Storage） | `9781803240664_ch010_sec009` | 大二进制与元数据指针分离（SQLite 存指针 + 外部 `blake3` CAS 存媒体） |
+| *HTML5 Game Development Insights* Ch.16 | `9781430266976_ch024_sec007_p07` | 避免 `> 2048px` 巨型 `<canvas>` 触发 CPU 退化与显存膨胀，采用视口尺寸画布 |
+| *Building a 3D Game with LibGDX*（Frustum culling） | `9781785288418_ch042_sec001` | 无限画布视口空间剔除（Viewport Culling） |
+| *React Key Concepts*（Code Splitting） | `9781836202271_ch014_sec014_p01` | `React.lazy()` 与 `<Suspense>` 按需分块加载 |
+| *React Design Patterns and Best Practices* Ch.16 | `9781806108251_ch020_sec009` | 对 `100 KB+` 且非首屏必需的重型编辑器与画布执行手动代码分割 |
+| *Building Evolutionary Architectures* Ch.4 | `9781492097532_ch011_sec003_p02` | 将架构边界、懒加载与包体预算固化为 CI 自动化适应度函数 |
