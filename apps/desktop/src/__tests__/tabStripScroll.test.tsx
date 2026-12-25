@@ -20,6 +20,8 @@ function Harness() {
   const [active, setActive] = useState(4);
   const { stripRef, prepareClose, finishClose } = useTabStripScroll(String(active), tabs.length, false);
   return (
+    <>
+    <button data-testid="shortcut-switch" onClick={() => setActive(1)} />
     <div
       ref={stripRef}
       data-testid="strip"
@@ -39,6 +41,7 @@ function Harness() {
         </div>
       ))}
     </div>
+    </>
   );
 }
 
@@ -76,6 +79,30 @@ describe('UI-05 tab strip continuous close', () => {
     layout(strip);
     fireEvent.mouseLeave(strip);
     expect(strip.scrollLeft).toBe(600);
+  });
+
+  it('shortcut switch during a close run ends the run and reveals the target', () => {
+    render(<Harness />);
+    const strip = screen.getByTestId('strip');
+    layout(strip);
+    strip.scrollLeft = 400;
+
+    // Passive switch from closing the active tab: position protected.
+    fireEvent.mouseDown(screen.getByTestId('close-4'), { button: 0 });
+    fireEvent.click(screen.getByTestId('close-4'));
+    expect(strip.scrollLeft).toBe(400);
+
+    // Mouse still over the strip, but the user actively switches (shortcut)
+    // to off-screen tab 1: the strip must follow immediately.
+    layout(strip);
+    fireEvent.click(screen.getByTestId('shortcut-switch'));
+    expect(screen.getByTestId('tab-1')).toHaveAttribute('data-active', 'true');
+    expect(strip.scrollLeft).toBe(0);
+
+    // Close run is over: leaving the strip does not jump back.
+    layout(strip);
+    fireEvent.mouseLeave(strip);
+    expect(strip.scrollLeft).toBe(0);
   });
 
   it('normal active-tab switch still reveals the new tab', () => {

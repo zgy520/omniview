@@ -242,13 +242,25 @@ export function useTabStripScroll(activeKey: string | null, count: number, rtl: 
 
   // A new selection owns the viewport. Background changes never reclaim it from the user.
   // Exception: closing the active tab mid-run must not reclaim it either —
-  // the next close target stays under the cursor until finishClose.
+  // the next close target stays under the cursor until finishClose. That
+  // passive switch arrives in the same commit as the tab count dropping;
+  // an active switch (shortcut, Ctrl+Tab, search pick, click) during a close
+  // run changes the selection without shrinking the strip, and must end the
+  // run and reveal its target immediately.
+  const prevCommit = useRef({ activeKey, count });
   useLayoutEffect(() => {
+    // Count-only change (background close/open): selection did not move.
+    if (activeKey === prevCommit.current.activeKey) {
+      if (closeWidths.current) browsing.current = true;
+      return;
+    }
     stop();
-    if (closeWidths.current) {
+    const passiveCloseSwitch = count < prevCommit.current.count;
+    if (closeWidths.current && passiveCloseSwitch) {
       browsing.current = true;
       return;
     }
+    if (closeWidths.current) releaseWidths();
     browsing.current = !activeKey;
     if (!activeKey) return;
     reveal();
@@ -256,7 +268,13 @@ export function useTabStripScroll(activeKey: string | null, count: number, rtl: 
     return () => {
       if (revealFrame.current !== null) cancelAnimationFrame(revealFrame.current);
     };
-  }, [activeKey, reveal, stop]);
+  }, [activeKey, count, reveal, stop, releaseWidths]);
+
+  // Recorded after the selection effect so it always compares against the
+  // previous commit, including count-only changes (background closes).
+  useLayoutEffect(() => {
+    prevCommit.current = { activeKey, count };
+  });
 
   useLayoutEffect(() => {
     const strip = stripRef.current;
