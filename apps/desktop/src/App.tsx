@@ -32,7 +32,7 @@ import {
   IconFileOpen,
   IconFolderOpen,
   IconHome,
-  IconPin,
+  IconAlwaysOnTop,
   IconPlus,
   IconUpload,
   IconWinClose,
@@ -50,6 +50,7 @@ import {
 import { shouldSubmitWorkspaceSnapshot } from './components/explorer/workspaceSnapshot';
 import { clearExplorerSessions } from './components/explorer/sessionCache';
 import {
+  flushQuickAccess,
   getQuickAccess,
   loadQuickAccess,
   pruneRecent,
@@ -2298,7 +2299,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   // errors: leaving must never wait on persistence.
   const saveStateBeforeLeaving = useCallback(async () => {
     await Promise.race([
-      Promise.all([flushAllViewerStates(), persistWorkspaceSession().catch(() => {})]),
+      Promise.all([flushAllViewerStates(), persistWorkspaceSession().catch(() => {}), flushQuickAccess().catch(() => {})]),
       new Promise<void>((resolve) => window.setTimeout(resolve, 600)),
     ]);
   }, [persistWorkspaceSession]);
@@ -3600,7 +3601,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
               viewOrder={viewOrder}
               activeTab={focusedTab}
               directoryActive={focusedDirectoryTab !== null}
-              documentMenuController={activeFitCtrl?.documentActionsInMenu ? activeFitCtrl : undefined}
+              documentMenuController={activeFitCtrl ?? undefined}
               activeLocationFullPath={activeLocation?.fullPath ?? null}
               pinnedDocIds={pinnedDocIds}
               pathCopied={pathCopied}
@@ -3777,7 +3778,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
                   : 'text-[var(--ov-muted)] hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)]'
               }`}
             >
-              <IconPin size={16} />
+              <IconAlwaysOnTop size={16} />
             </button>
             <button
               type="button"
@@ -4039,7 +4040,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
                   >
                     <IconPlus size={13} />
                     <span>{t('app_shell.open_multi_cta')}</span>
-                    <kbd className="ov-kbd">Ctrl+O</kbd>
+                    <kbd className="ov-kbd">{getEffectiveShortcut('open_file', shortcutOverrides)}</kbd>
                   </button>
                   <button
                     type="button"
@@ -4055,7 +4056,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
                     className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-md px-2.5 text-xs text-[var(--ov-muted)] transition-colors hover:bg-[var(--ov-surface)] hover:text-[var(--ov-fg)]"
                   >
                     <IconCommand size={13} />
-                    <kbd className="ov-kbd">Ctrl+K</kbd>
+                    <kbd className="ov-kbd">{getEffectiveShortcut('command_palette', shortcutOverrides)}</kbd>
                   </button>
                 </div>
               </div>
@@ -4172,6 +4173,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
       <ShellStatusBar
         zenMode={zenMode}
         activeTab={focusedTab}
+        hasActiveDirectory={focusedDirectoryTab !== null}
         recentCount={recentFiles.length}
         locale={locale}
         activeLocaleNativeName={activeLocaleEntry.native_name}
@@ -4296,6 +4298,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         onOpenEntitlement={() => setEntitlementOpen(true)}
         onCaptureSnapshot={() => void triggerWindowSnapshot()}
         snapshotShortcut={snapshotShortcut}
+        shortcutOverrides={shortcutOverrides}
         fitCapabilities={{
           fitWidth: Boolean(activeFitCtrl?.fitWidth),
           fitPage: Boolean(activeFitCtrl?.fitPage),
@@ -4422,10 +4425,12 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         open={shortcutsOpen}
         onClose={() => setShortcutsOpen(false)}
         activeViewerKind={focusedTab?.viewer_kind ?? null}
+        isExplorerActive={focusedDirectoryTab !== null}
         viewId={shortcutsOpen && focusedDocId != null ? useAppStore.getState().viewBindings[focusedDocId]?.viewId : undefined}
         format={focusedTab?.metadata.mime_or_ext.toLowerCase()}
         controller={shortcutsOpen ? getViewportFitController(focusedDocId) : null}
         snapshotShortcut={snapshotShortcut}
+        shortcutOverrides={shortcutOverrides}
       />
 
       <ShellFileContextMenu
@@ -4436,6 +4441,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         viewOrder={viewOrder}
         pinnedDocIds={pinnedDocIds}
         favoriteUris={favoriteUriSet}
+        shortcutOverrides={shortcutOverrides}
         onCloseMenu={() => setFileContextMenu(null)}
         onReloadTab={(docId) => void handleReloadTab(docId)}
         onRevealInFolder={(uri) => void handleRevealInFolder(uri)}

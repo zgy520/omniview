@@ -22,6 +22,7 @@ import {
   IconChevronRight,
   IconClose,
   IconNotes,
+  IconPixelGrid,
   IconPresentation,
   IconSearch,
 } from '../Icons';
@@ -315,6 +316,7 @@ export function PptxStageView({
       },
       getZoomLabel: () => `${Math.round(zoomFactorRef.current * 100)}%`,
       toggleFind: () => shellCtrlRef.current.toggleFind(),
+      print: () => setHandoutPrintOpen(true),
       ...(onOpenProperties
         ? {
             openProperties: onOpenProperties,
@@ -600,19 +602,9 @@ export function PptxStageView({
           data-testid="pptx-overview-btn"
           aria-label={t('office_viewer.pptx_overview_title')}
           onClick={() => setOverviewOpen(true)}
-          className="ov-btn-ghost ov-md-tool px-1.5 text-[11px]"
+          className="ov-btn-ghost ov-md-tool"
         >
-          ⊞
-        </button>
-
-        <button
-          type="button"
-          data-testid="pptx-handout-print-btn"
-          aria-label={t('office_viewer.pptx_handout_title')}
-          onClick={() => setHandoutPrintOpen(true)}
-          className="ov-btn-ghost ov-md-tool px-1.5 text-[11px]"
-        >
-          ⎙
+          <IconPixelGrid size={14} />
         </button>
 
         <button
@@ -629,7 +621,7 @@ export function PptxStageView({
       {searchOpen && (
         <div
           data-testid="office-search-bar"
-          className="flex shrink-0 items-center gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-chrome)] px-3 py-1.5 text-xs"
+          className="ov-searchbar shrink-0 gap-2 text-xs"
         >
           <IconSearch size={13} className="shrink-0 text-[var(--ov-muted)]" />
           <input

@@ -489,7 +489,7 @@ describe('S3 shared ViewerZoomCapsule, ViewerMoreMenu, and PDF pilot', () => {
       </I18nextProvider>,
     );
     await waitFor(() => {
-      expect(frameScreen.getByTestId('epub-more-tools-btn')).toBeInTheDocument();
+      expect(frameScreen.getByTestId('epub-split-toggle-btn')).toBeInTheDocument();
     });
     const epubBar = screen.getByTestId('viewer-document-bar');
     const epubSpecific = within(epubBar).getByTestId('docbar-specific-group');

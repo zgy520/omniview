@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next';
+import { IconChevronLeft, IconChevronRight } from '../Icons';
 import type { HighlightRule } from './utils/logHighlight';
 
 export interface TextHighlightBarProps {
@@ -77,7 +78,7 @@ export function TextHighlightBar({
             onClick={() => onJumpHighlightRule(rule, true)}
             className="shrink-0 leading-none opacity-75 hover:opacity-100"
           >
-            ‹
+            <IconChevronLeft size={11} />
           </button>
           <button
             type="button"
@@ -86,7 +87,7 @@ export function TextHighlightBar({
             onClick={() => onJumpHighlightRule(rule, false)}
             className="shrink-0 leading-none opacity-75 hover:opacity-100"
           >
-            ›
+            <IconChevronRight size={11} />
           </button>
           <button
             type="button"

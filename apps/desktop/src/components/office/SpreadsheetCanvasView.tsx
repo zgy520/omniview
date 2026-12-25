@@ -990,6 +990,7 @@ export function SpreadsheetCanvasView({
       resetZoom: () => applySheetZoom(1, false),
       getZoomLabel: () => `${Math.round(zoomRef.current * 100)}%`,
       toggleFind: () => shellCtrlRef.current.toggleFind(),
+      print: () => setSheetPrintOpen(true),
       ...(onOpenProperties
         ? {
             openProperties: onOpenProperties,
@@ -2280,15 +2281,6 @@ export function SpreadsheetCanvasView({
         )}
         <button
           type="button"
-          data-testid="xlsx-print-sheet-btn"
-          aria-label={t('office_viewer.sheet_print_title')}
-          onClick={() => setSheetPrintOpen(true)}
-          className="ov-btn-ghost ov-md-tool px-1.5 text-[11px]"
-        >
-          ⎙
-        </button>
-        <button
-          type="button"
           data-testid="xlsx-copy-cell-btn"
           aria-label={copyNotice === 'copied' ? t('office_viewer.copied') : t('office_viewer.copy_cell')}
           onClick={copySelection}
@@ -2299,7 +2291,7 @@ export function SpreadsheetCanvasView({
       </ViewerDocumentBar>
 
       {searchOpen && (
-        <div className="flex min-w-0 shrink-0 flex-col border-b border-[var(--ov-border-subtle)] bg-[var(--ov-chrome)] text-xs">
+        <div className="ov-searchbar flex-col items-stretch gap-0 p-0 text-xs">
           <div
             data-testid="office-search-bar"
             className="flex min-w-0 flex-wrap items-center gap-1.5 px-3 py-1.5"

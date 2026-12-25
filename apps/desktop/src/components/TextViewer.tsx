@@ -2921,14 +2921,6 @@ export function TextViewer({
         keywords: 'diff compare contrast',
         run: () => setDiffPickerOpen(true),
       });
-      cmds.push({
-        id: 'text-print',
-        label: t('text_viewer.print_button'),
-        keywords: 'print hardcopy export pdf',
-        run: () => {
-          openTextPrintModal();
-        },
-      });
     }
     if (viewMode !== 'markdown' && adaptiveCaps.showTimeline) {
       cmds.push({

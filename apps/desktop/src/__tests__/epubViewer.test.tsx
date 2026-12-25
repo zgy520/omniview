@@ -197,11 +197,9 @@ describe('EpubViewer component', () => {
     // The chapter may have been prefetched; only a foreground read carries a request ID.
     expect(readSpy.mock.calls.map(([docId, spineIndex]) => [docId, spineIndex])).toContainEqual([20, 1]);
 
-    // Back / Forward history restores Chapter 1 and Chapter 2 (inside More menu)
-    fireEvent.click(frameScreen.getByTestId('epub-more-tools-btn'));
+    // Back / Forward history restores Chapter 1 and Chapter 2
     fireEvent.click(frameScreen.getByTestId('epub-nav-back'));
     expect(await frameScreen.findByText('Chapter 1 Body')).toBeInTheDocument();
-    fireEvent.click(frameScreen.getByTestId('epub-more-tools-btn'));
     fireEvent.click(frameScreen.getByTestId('epub-nav-forward'));
     expect(await frameScreen.findByText('Chapter 2 Body')).toBeInTheDocument();
 
@@ -379,10 +377,8 @@ describe('EpubViewer component', () => {
 
     // The single committed scrub pushed one history entry: Back returns to chapter 1,
     // Forward re-applies chapter 2.
-    fireEvent.click(frameScreen.getByTestId('epub-more-tools-btn'));
     fireEvent.click(frameScreen.getByTestId('epub-nav-back'));
     expect(await frameScreen.findByText('Scrub Chapter One')).toBeInTheDocument();
-    fireEvent.click(frameScreen.getByTestId('epub-more-tools-btn'));
     fireEvent.click(frameScreen.getByTestId('epub-nav-forward'));
     expect(await frameScreen.findByText('Scrub Chapter Two')).toBeInTheDocument();
 
@@ -4211,7 +4207,6 @@ describe('EpubViewer component', () => {
     expect(noteBody.style.fontSize).toBe('18px');
 
     // Open Split View -> inherits hyphens, measureWidth, and showRuby
-    fireEvent.click(frameScreen.getByTestId('epub-more-tools-btn'));
     fireEvent.click(frameScreen.getByTestId('epub-split-toggle-btn'));
     const splitArticle = await frameScreen.findByTestId('epub-split-article');
     expect(splitArticle).toHaveAttribute('data-ov-hyphens', 'auto');

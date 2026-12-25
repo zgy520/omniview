@@ -3,6 +3,7 @@ import { I18nextProvider } from 'react-i18next';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ExplorerSidebar } from '../components/explorer/ExplorerSidebar';
 import {
+  flushQuickAccess,
   getQuickAccess,
   getQuickAccessSaveFailed,
   loadQuickAccess,
@@ -275,6 +276,30 @@ describe('quick access recovery', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('flushQuickAccess waits for an in-flight prefsSet before resolving', async () => {
+    const a = 'file:///a/';
+    let release!: () => void;
+    let settled = false;
+    vi.spyOn(engineClient, 'historyGet').mockResolvedValue(
+      { recent_epoch: 1, record_recent_files: true } as never,
+    );
+    vi.spyOn(engineClient, 'prefsGet').mockResolvedValue({ pinned: [], recent: [] });
+    vi.spyOn(engineClient, 'prefsSet').mockImplementation(
+      () => new Promise<void>((resolve) => { release = resolve; }),
+    );
+    resetQuickAccessForTest();
+
+    updateQuickAccess((s) => togglePinned(s, a));
+    await waitFor(() => expect(release).toBeDefined());
+    const flushing = flushQuickAccess().then(() => { settled = true; });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    release();
+    await flushing;
+    expect(settled).toBe(true);
+    expect(getQuickAccessSaveFailed()).toBe(false);
   });
 
 });

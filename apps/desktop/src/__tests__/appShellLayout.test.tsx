@@ -289,22 +289,22 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
     fireEvent.click(within(docCommon).getByTestId('docbar-zoom-reset'));
     expect(within(docCommon).getByTestId('docbar-zoom-trigger')).toHaveTextContent('100%');
 
-    // Top View menu is strictly global (Zen Mode, Theme, Language) — no document zoom controls
+    // Top View menu exposes global controls plus consistent document zoom commands
     fireEvent.click(within(commonMenu).getByRole('menuitem', { name: 'View' }));
     const viewPopover = await screen.findByTestId('view-menu-popover');
-    expect(within(viewPopover).queryByTestId('view-menu-zoom-label')).not.toBeInTheDocument();
+    expect(within(viewPopover).getByTestId('view-menu-zoom-in-btn')).toBeInTheDocument();
     expect(within(viewPopover).getByTestId('view-menu-zen-btn')).toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'Escape' });
 
     fireEvent.keyDown(window, { key: '=', ctrlKey: true });
     expect(await screen.findByTestId('shell-zoom-toast')).toHaveTextContent('107%');
 
-    // Top File menu holds cross-format file actions (including Reload) and excludes document Print/Properties
+    // Top File menu holds cross-format file actions (including Reload) plus consistent Print & Properties
     fireEvent.click(within(commonMenu).getByRole('menuitem', { name: 'File' }));
     const filePopover = await screen.findByTestId('file-menu-popover');
     expect(within(filePopover).getByTestId('file-menu-reload-btn')).toBeInTheDocument();
-    expect(within(filePopover).queryByTestId('file-menu-print-btn')).not.toBeInTheDocument();
-    expect(within(filePopover).queryByTestId('file-menu-properties-btn')).not.toBeInTheDocument();
+    expect(within(filePopover).getByTestId('file-menu-print-btn')).toBeInTheDocument();
+    expect(within(filePopover).getByTestId('file-menu-properties-btn')).toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'Escape' });
 
     // Restore the global side preference, then change it with this outline open.

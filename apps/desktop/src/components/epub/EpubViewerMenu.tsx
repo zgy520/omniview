@@ -5,11 +5,12 @@ import type { EpubBookInfo, EpubChapterContent } from '../../types/engine';
 import {
   IconChevronLeft,
   IconChevronRight,
+  IconChevronsLeft,
+  IconChevronsRight,
   IconSplitPane,
   IconTypography,
 } from '../Icons';
 import { ViewerDocumentBar } from '../ViewerDocumentBar';
-import { ViewerMoreMenu } from '../ViewerMoreMenu';
 import { clampLineHeight, clampMarginPx, LINE_HEIGHT_STEP, MARGIN_STEP_PX } from './epubPagination';
 import { EpubTypographyPopover } from './EpubTypographyPopover';
 import type { EpubLoadChapter } from './useEpubChapterLoader';
@@ -41,9 +42,8 @@ export function EpubViewerMenu({
   loadChapter,
 }: EpubViewerMenuProps) {
   const { t } = useTranslation('common');
-  const [openToolbarMenu, setOpenToolbarMenu] = useState<'none' | 'typography' | 'more'>('none');
+  const [openToolbarMenu, setOpenToolbarMenu] = useState<'none' | 'typography'>('none');
   const typographyWrapRef = useRef<HTMLDivElement | null>(null);
-  const moreWrapRef = useRef<HTMLDivElement | null>(null);
   const {
     layout,
     writingMode,
@@ -107,8 +107,7 @@ export function EpubViewerMenu({
       const target = e.target as Node | null;
       if (!target) return;
       const inTypo = typographyWrapRef.current?.contains(target) ?? false;
-      const inMore = moreWrapRef.current?.contains(target) ?? false;
-      if (!inTypo && !inMore) {
+      if (!inTypo) {
         setOpenToolbarMenu('none');
       }
     };
@@ -125,7 +124,6 @@ export function EpubViewerMenu({
 
   const showPageStepper = isPaginated || writingMode === 'vertical';
   const showSplitOption = !isFixedLayout && Boolean(book && book.spine_count > 0);
-  const showMoreMenu = showSplitOption;
 
   return (
     <ViewerDocumentBar docId={docId}>
@@ -172,20 +170,7 @@ export function EpubViewerMenu({
               aria-label={t('epub_viewer.prev_chapter')}
               className="ov-btn-ghost ov-md-tool disabled:opacity-35"
             >
-              <svg
-                width="14"
-                height="14"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M18 17l-5-5 5-5" />
-                <path d="M11 17l-5-5 5-5" />
-              </svg>
+              <IconChevronsLeft size={14} />
             </button>
             <button
               type="button"
@@ -199,20 +184,7 @@ export function EpubViewerMenu({
               aria-label={t('epub_viewer.next_chapter')}
               className="ov-btn-ghost ov-md-tool disabled:opacity-35"
             >
-              <svg
-                width="14"
-                height="14"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M6 17l5-5-5-5" />
-                <path d="M13 17l5-5-5-5" />
-              </svg>
+              <IconChevronsRight size={14} />
             </button>
           </div>
         </>
@@ -290,46 +262,27 @@ export function EpubViewerMenu({
         )}
       </div>
 
-        {/* 2. Shared More Tools Menu */}
-        {showMoreMenu && (
-          <ViewerMoreMenu
-            wrapRef={moreWrapRef}
-            open={openToolbarMenu === 'more'}
-            active={splitOpen}
-            label={t('epub_viewer.more_tools')}
-            onToggle={() =>
-              setOpenToolbarMenu((cur) => (cur === 'more' ? 'none' : 'more'))
-            }
-            buttonTestId="epub-more-tools-btn"
-            menuTestId="epub-more-tools-menu"
-            menuClassName="w-60"
+        {/* 2. Split View promoted to layer 1 (matches PDF toolbar) */}
+        {showSplitOption && (
+          <button
+            type="button"
+            data-testid="epub-split-toggle-btn"
+            aria-pressed={splitOpen}
+            aria-label={t('epub_viewer.split_toggle')}
+            onClick={() => {
+              setSplitOpen((prev) => {
+                if (!prev) {
+                  setSplitSpineIndex(spineIndex);
+                  setSplitFragment(null);
+                }
+                return !prev;
+              });
+              setOpenToolbarMenu('none');
+            }}
+            className={`ov-btn-ghost ov-md-tool shrink-0 ${splitOpen ? 'ov-btn-ghost-active' : ''}`}
           >
-            {showSplitOption && (
-              <button
-                type="button"
-                role="menuitemcheckbox"
-                aria-checked={splitOpen}
-                data-testid="epub-split-toggle-btn"
-                onClick={() => {
-                  setSplitOpen((prev) => {
-                    if (!prev) {
-                      setSplitSpineIndex(spineIndex);
-                      setSplitFragment(null);
-                    }
-                    return !prev;
-                  });
-                  setOpenToolbarMenu('none');
-                }}
-                className={`ov-menu-item justify-between ${splitOpen ? 'ov-menu-item-active' : ''}`}
-              >
-                <span className="flex items-center gap-2">
-                  <IconSplitPane size={13} />
-                  <span>{t('epub_viewer.split_toggle')}</span>
-                </span>
-                {splitOpen && <span aria-hidden="true">✓</span>}
-              </button>
-            )}
-          </ViewerMoreMenu>
+            <IconSplitPane size={14} />
+          </button>
         )}
     </ViewerDocumentBar>
   );

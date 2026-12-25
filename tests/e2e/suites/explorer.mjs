@@ -139,7 +139,7 @@ export const explorer = [
       await ui.hit('explorer-recursive-toggle');
       await ui.expect('glob and size match both levels', `all('[data-testid=explorer-search-hit]').length===3 && text(id('explorer-search-results')).includes('buried-note.txt')`);
       await ui.expect('results have the room of the list', `!id('explorer-list') && id('explorer-search-results').clientHeight > innerHeight * .6`);
-      const status = `text(q('.ov-statusbar',id('explorer-view')))`;
+      const status = `text(id('app-statusbar'))`;
       await ui.expect('status uses all three hits including the nested file', `${status}.includes('Showing 3 of 3') && ${status}.includes('0 selected')`);
       await ui.hit('explorer-filter-input');
       await ui.key('ArrowDown'); await ui.key('ArrowDown');
@@ -471,7 +471,7 @@ export const explorer = [
       await expect('grid selection survives list switch', `row('tile.png')?.ariaSelected==='true'`);
       await item('chapter2.txt');
       await click(`row('chapter10.txt')`, { modifiers: 2 });
-      await expect('Ctrl+click selects both with a summary', `all('[data-testid=explorer-item][aria-selected=true]').length===2 && text(id('explorer-view')).includes('2 selected')`);
+      await expect('Ctrl+click selects both with a summary', `all('[data-testid=explorer-item][aria-selected=true]').length===2 && text(id('app-statusbar')).includes('2 selected')`);
       await item('chapter2.txt'); await right(`row('chapter2.txt')`);
       await hit('explorer-context-properties');
       await expect('properties show correct file without a document tab', `text(id('explorer-properties')).includes('chapter2.txt') && !tab('chapter2.txt')`);

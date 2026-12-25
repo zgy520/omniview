@@ -59,7 +59,7 @@ export const workspace = [
       await wait("visible(id('split-pane-secondary'))");
       const reachable = `(() => {
         const pane=id('split-pane-primary').getBoundingClientRect();
-        return ['office-cell-ref','office-filter-input','office-sort-asc-btn','xlsx-print-sheet-btn','xlsx-copy-cell-btn']
+        return ['office-cell-ref','office-filter-input','office-sort-asc-btn','docbar-print-btn','xlsx-copy-cell-btn']
           .every(name => {
             const e=id(name); if (!visible(e)) return false;
             const r=e.getBoundingClientRect();
@@ -76,7 +76,7 @@ export const workspace = [
       await hit('office-sort-asc-btn');
       await expect('sorting keeps all sheet actions reachable', reachable);
       await hit('office-sort-reset-btn');
-      await hit('xlsx-print-sheet-btn');
+      await hit('docbar-print-btn');
       await expect('print dialog opens from narrow pane', "visible(id('sheet-print-modal'))");
     },
   },
@@ -453,6 +453,73 @@ export const workspace = [
       await expect('shortcut dialog owns the keyboard', `id('shortcuts-modal')?.contains(active())`);
       await key('Escape');
       await expect('Escape removes only the overlay', `!id('shortcuts-modal') && text(id('log-line-1')).includes('中文🙂')`);
+    },
+  },
+  {
+    name: 'a11y-dark-theme-and-chrome', checks: ['QA-05:1','UI-08:1'],
+    async run({ open, folder, hit, click, wait, ctrl, key, expect }, app) {
+      await app.send('Emulation.setEmulatedMedia', {
+        features: [{ name: 'prefers-color-scheme', value: 'light' }],
+      });
+      await ctrl(',');
+      await hit('settings-theme-dark');
+      await key('Escape');
+      await expect('app dark theme active despite light OS preference', `document.documentElement.dataset.theme==='dark'`);
+
+      // Helper: check visible interactive buttons/inputs have accessible names via CDP Accessibility tree.
+      await app.send('Accessibility.enable');
+      const assertNamedControls = async (label) => {
+        const tree = await app.send('Accessibility.getFullAXTree');
+        const bad = tree.nodes.filter(n =>
+          !n.ignored &&
+          ['button', 'textbox', 'combobox', 'searchbox'].includes(n.role?.value) &&
+          !(n.name?.value ?? '').trim()
+        );
+        if (bad.length) {
+          throw Error(`${label}: ${bad.length} unnamed interactive AX node(s): ${bad.slice(0, 5).map(n => n.role?.value).join(', ')}`);
+        }
+      };
+
+      await assertNamedControls('Home');
+
+      // Open Explorer and assert single unified bottom status bar + Explorer shortcuts in cheatsheet
+      const a11yDir = join(app.dir, 'a11y-dir');
+      await mkdir(a11yDir, { recursive: true });
+      await writeFile(join(a11yDir, 'note.txt'), 'a11y check');
+      await folder('a11y-dir/');
+      await expect('Explorer uses a single bottom statusbar', `all('.ov-statusbar').filter(visible).length===1 && visible(id('explorer-collection-toggle'))`);
+      await assertNamedControls('Explorer');
+      await ctrl('/');
+      await expect('cheatsheet includes Explorer mode group', `visible(id('shortcuts-group-mode-explorer'))`);
+      await key('Escape');
+
+      // Verify Image Command Palette advertises real shortcut bindings (R / Shift+R / F5)
+      // and dark split-pane header stays dark despite OS light mode.
+      await open('unicode', 'imagePng');
+      await wait(`visible(tab('alpha.png')) && visible(tab('unicode.txt'))`);
+      await click(`tab('alpha.png')`);
+      await expect('image tab is active', `visible(id('image-stage'))`);
+      await hit('shell-split-toggle-btn');
+      await expect('dark split header and Tailwind dark: variant stay dark under OS light mode', `(() => {
+        const hdr = id('split-header-secondary');
+        if (!hdr) return false;
+        const m = getComputedStyle(hdr).backgroundColor.match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)/);
+        const darkHeader = m && (Number(m[1]) + Number(m[2]) + Number(m[3])) / 3 < 100;
+        const hasDarkVariant = [...document.styleSheets].some(s => {
+          try {
+            return [...s.cssRules].some(r => r.cssText.includes('[data-theme="dark"]') && r.cssText.includes('.dark\\\\:'));
+          } catch { return false; }
+        });
+        return Boolean(darkHeader && hasDarkVariant);
+      })()`);
+      await click(`id('split-pane-primary')`);
+      await assertNamedControls('Image');
+      await ctrl('k');
+      await expect('image palette shortcuts match bindings', `(() => {
+        const p = text(id('command-palette'));
+        return p.includes('Shift+R') && p.includes('F5');
+      })()`);
+      await key('Escape');
     },
   },
 ];

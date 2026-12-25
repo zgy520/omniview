@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 /* Theme palettes, shared with the EPUB book frames (see styles/epubReader.css). */
 @import "./styles/theme.css";
 
@@ -716,6 +717,10 @@ body,
   }
 }
 .ov-md-tool { position: relative; }
+[data-testid="docbar-common-group"] .ov-md-tool:is(:hover, :focus-visible):not([aria-expanded="true"])::after {
+  inset-inline-start: 0;
+  inset-inline-end: auto;
+}
 .ov-md-tool:is(:hover, :focus-visible):not([aria-expanded="true"])::after {
   content: attr(aria-label);
   position: absolute;
@@ -1223,6 +1228,7 @@ body,
 @media print {
   .ov-titlebar,
   .ov-menubar,
+  .ov-tabbar,
   .ov-docbar,
   .ov-statusbar,
   .ov-searchbar,

@@ -11,6 +11,7 @@ import { handleMenuKeyDown } from '../../utils/focusTrap';
 import { formatResourceUriLocation } from '../../utils/resourceUri';
 import { isEphemeralUri } from '../../utils/clipboardPreview';
 import { isPreviewTab } from '../../utils/explorerPreview';
+import type { ShortcutOverrides } from '../../utils/customShortcuts';
 
 export interface FileContextMenuState {
   x: number;
@@ -28,6 +29,7 @@ export interface ShellFileContextMenuProps {
   viewOrder?: ViewRef[];
   pinnedDocIds: number[];
   favoriteUris?: ReadonlySet<string>;
+  shortcutOverrides?: ShortcutOverrides;
   onCloseMenu: () => void;
   onReloadTab: (docId: number) => void;
   onRevealInFolder: (uri: string) => void;
@@ -52,6 +54,7 @@ export function ShellFileContextMenu({
   viewOrder,
   pinnedDocIds,
   favoriteUris,
+  shortcutOverrides,
   onCloseMenu,
   onReloadTab,
   onRevealInFolder,
@@ -114,6 +117,7 @@ export function ShellFileContextMenu({
       )}
       <FileContextMenuActions
         resourceUri={menu.uri}
+        shortcutOverrides={shortcutOverrides}
         onReload={targetDocId !== null ? () => onReloadTab(targetDocId) : undefined}
         onRevealInFolder={() => onRevealInFolder(menu.uri)}
         onOpenWithDefaultApp={() => onOpenWithDefaultApp(menu.uri)}

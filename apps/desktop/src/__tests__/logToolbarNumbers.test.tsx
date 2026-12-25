@@ -144,12 +144,16 @@ describe('LOG-32: menu placement and wheel zoom', () => {
     expect(await screen.findByTestId('text-print-modal')).toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'Escape' });
 
-    // Split focus changes the menu target and leaves the other viewer intact.
+    // Split focus retargets unified View menu zoom actions to the focused pane without touching the other viewer.
     act(() => useAppStore.setState({ focusedPane: 'secondary' }));
     clickTopMenu('View');
-    expect(screen.queryByTestId('view-menu-zoom-reset-btn')).toBeNull();
-    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent.click(await screen.findByTestId('view-menu-zoom-in-btn'));
+    expect(plainZoom()).toBe('107%');
+    expect(logZoom()).toBe('107%');
+    clickTopMenu('View');
+    fireEvent.click(await screen.findByTestId('view-menu-zoom-reset-btn'));
     expect(plainZoom()).toBe('100%');
+    expect(logZoom()).toBe('107%');
   });
 });
 

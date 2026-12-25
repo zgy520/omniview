@@ -5,11 +5,11 @@ import type {
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  IconAlwaysOnTop,
   IconChevronRight,
   IconCommand,
   IconInfo,
   IconKeyboard,
-  IconPin,
   IconSettings,
 } from '../Icons';
 import {
@@ -159,7 +159,7 @@ export function ShellTopMenubar({
     // Resolve again on invocation: a pane may have changed its presentation
     // policy or unmounted since the menu opened.
     const controller = getViewportFitController(activeTab?.doc_id ?? null);
-    if (!controller?.documentActionsInMenu || !controller[action]) return;
+    if (!controller?.[action]) return;
     if (action === 'print' && controller.isPrinting?.()) return;
     setTopMenu(null);
     controller[action]();
@@ -408,6 +408,7 @@ export function ShellTopMenubar({
                   return (
                     <FileContextMenuActions
                       resourceUri={activeTab.uri}
+                      shortcutOverrides={shortcutOverrides}
                       onReload={() => {
                         setTopMenu(null);
                         onReloadTab(activeTab.doc_id);
@@ -584,7 +585,7 @@ export function ShellTopMenubar({
               className={`ov-menu-item justify-between gap-3 ${alwaysOnTop ? 'ov-menu-item-active' : ''}`}
             >
               <span className="flex min-w-0 items-center gap-2">
-                <IconPin size={13} className="shrink-0 text-[var(--ov-muted)]" />
+                <IconAlwaysOnTop size={13} className="shrink-0 text-[var(--ov-muted)]" />
                 <span className="truncate">{t('app_shell.always_on_top')}</span>
               </span>
               {alwaysOnTop && (

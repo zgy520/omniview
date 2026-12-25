@@ -12,7 +12,7 @@ import {
   type RefObject,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { FileTypeBadgeIcon, IconChevronLeft, IconChevronRight, IconClose, IconFolderOpen, IconPin, IconSearch, IconSplitPane } from './Icons';
+import { FileTypeBadgeIcon, IconChevronDown, IconChevronLeft, IconChevronRight, IconClose, IconFolderOpen, IconLock, IconPin, IconSearch, IconSplitPane } from './Icons';
 import { displayViewOrder, normalizedViewOrder, tabViewKey, type DirectoryTab, type ViewRef } from '../store/appStore';
 import { DirectoryTabMenu } from './DirectoryTabMenu';
 import { directoryDisplayName, directoryTabLabel } from './explorer/directoryUri';
@@ -199,7 +199,7 @@ const TabFace = memo(function TabFace({ tab, directoryId, label, tooltip, active
         </span>
       )}
       {failed && <span aria-hidden="true" className="shrink-0 font-semibold text-[var(--ov-danger)]">!</span>}
-      {locked && <span aria-label={t('explorer.locked')} className="shrink-0 text-[10px]">🔒</span>}
+      {locked && <span aria-label={t('explorer.locked')} className="inline-flex shrink-0 items-center text-[var(--ov-muted)]"><IconLock size={11} /></span>}
     </button>
   );
 });
@@ -970,7 +970,7 @@ export function OpenTabsBar({
             <IconSearch size={16} className="shrink-0" />
             <span className="ov-num">{tabs.length + directoryTabs.length}</span>
             {hasOverflow && <span className="sr-only">{t('app_shell.tabs_overflow')}</span>}
-            <span className="text-[10px] opacity-75">▾</span>
+            <IconChevronDown size={11} className="shrink-0 opacity-75" />
           </button>
 
           {tabMenuOpen && (

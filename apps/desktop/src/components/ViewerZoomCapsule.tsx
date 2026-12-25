@@ -1,4 +1,5 @@
 import { useRef, type Ref, type RefObject } from 'react';
+import { IconChevronDown } from './Icons';
 import { handleMenuKeyDown, useMenuFocus } from '../utils/focusTrap';
 
 export interface ZoomFitOption {
@@ -97,9 +98,7 @@ export function ViewerZoomCapsule({
           className="ov-seg-item ov-num min-w-14 justify-center gap-0.5 font-mono text-[11px]"
         >
           <span ref={zoomLabelRef}>{zoomLabel}</span>
-          <span aria-hidden="true" className="text-[9px] text-[var(--ov-fg)] opacity-70">
-            ▾
-          </span>
+          <IconChevronDown size={10} className="shrink-0 text-[var(--ov-fg)] opacity-70" />
         </button>
         <button
           type="button"

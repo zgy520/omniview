@@ -1552,21 +1552,21 @@ export function ImageViewer({
       {
         id: 'image-rotate-cw',
         label: t('image_viewer.rotate_cw'),
-        shortcut: ']',
+        shortcut: 'R',
         keywords: 'rotate clockwise',
         run: () => rotateBy(90),
       },
       {
         id: 'image-rotate-ccw',
         label: t('image_viewer.rotate_ccw'),
-        shortcut: '[',
+        shortcut: 'Shift+R',
         keywords: 'rotate counterclockwise',
         run: () => rotateBy(-90),
       },
       {
         id: 'image-fullscreen',
         label: isFullscreen ? t('image_viewer.exit_fullscreen') : t('image_viewer.fullscreen'),
-        shortcut: 'F',
+        shortcut: 'F5',
         keywords: 'fullscreen',
         run: () => toggleFullscreen(),
       },
@@ -2841,7 +2841,7 @@ export function ImageViewer({
               onClick={() => stepTiffPage(tiffPage - 1)}
               className="ov-btn-ghost h-5 w-5 justify-center px-0 disabled:opacity-35"
             >
-              ‹
+              <IconChevronLeft size={12} />
             </button>
             <span
               data-testid="image-tiff-page-indicator"
@@ -2858,7 +2858,7 @@ export function ImageViewer({
               onClick={() => stepTiffPage(tiffPage + 1)}
               className="ov-btn-ghost h-5 w-5 justify-center px-0 disabled:opacity-35"
             >
-              ›
+              <IconChevronRight size={12} />
             </button>
           </div>
         )}
