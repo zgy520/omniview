@@ -746,6 +746,37 @@ describe('TAB-01/02 pinned partition and searchable overflow', () => {
     expect(p.onSelectTab).not.toHaveBeenCalled();
   });
 
+  it('groups each open view once, ranks direct matches ahead of initials and excludes private directories', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const p = props();
+    const tabs = [makeTab(1, 'config.json', 'D:/secret'), makeTab(2, 'payment-service.log'),
+      makeTab(3, 'psl'), makeTab(4, 'notes.md')];
+    const node = (showFilePaths: boolean) => <I18nextProvider i18n={i18n}><OpenTabsBar {...p}
+      tabs={tabs} pinnedDocIds={[1]} activeDocId={2} tabMenuOpen showFilePaths={showFilePaths}
+      recentViews={[{kind:'document',docId:2},{kind:'document',docId:1},{kind:'directory',viewId:'d'}]}
+      directoryTabs={[{viewId:'d',uri:'file:///D:/secret/reports/'}]} /></I18nextProvider>;
+    const { rerender } = render(node(true));
+    const input = screen.getByTestId('tab-list-filter-input');
+    expect(input).toHaveFocus();
+    expect(screen.getByTestId('tab-list-item-1')).toAppearBefore(screen.getByText('Recently used tabs'));
+    expect(screen.queryByTestId('tab-list-close-1')).toBeNull();
+    expect(screen.getByTestId('tab-list-item-2')).toHaveAttribute('data-highlighted','true');
+    expect(screen.getByTestId('tab-list-directory-d')).toAppearBefore(screen.getByTestId('tab-list-item-3'));
+    fireEvent.change(input, {target:{value:'PSL'}});
+    expect(screen.getByTestId('tab-list-item-3')).toAppearBefore(screen.getByTestId('tab-list-item-2'));
+    fireEvent.keyDown(input, {key:'Enter',isComposing:true});
+    expect(p.onSelectTab).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, {key:'ArrowDown'});
+    fireEvent.keyDown(input, {key:'Enter'});
+    expect(p.onSelectTab).toHaveBeenCalledWith(2);
+    fireEvent.change(input, {target:{value:'secret cfg'}});
+    expect(screen.getByTestId('tab-list-item-1')).toBeInTheDocument();
+    rerender(node(false));
+    fireEvent.change(input, {target:{value:'secret'}});
+    expect(screen.queryByTestId('tab-list-item-1')).toBeNull();
+    expect(screen.queryByTestId('tab-list-directory-d')).toBeNull();
+  });
+
   it('pin budget is bounded in a narrow viewport and active pin is preferentially reachable', () => {
     const refs=Array.from({length:25},(_,i)=>({kind:'document' as const,docId:i+1}));
     const plan=planPinnedTabs(refs,800,refs[24]);

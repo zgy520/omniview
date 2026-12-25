@@ -2088,6 +2088,9 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     // All-tabs switcher lists every long title + directory
     fireEvent.click(screen.getByTestId('tab-list-menu-btn'));
     expect(await screen.findByTestId('tab-overflow-popover')).toHaveTextContent(LONG_FILE);
+    const tabFilter = screen.getByTestId('tab-list-filter-input');
+    fireEvent.change(tabFilter, { target: { value: `535 ${LONG_FILE}` } });
+    expect(screen.getByTestId('tab-list-item-535')).toHaveAttribute('data-highlighted', 'true');
     assertNoLayoutViolations();
     fireEvent.keyDown(window, { key: 'Escape' });
     fireEvent.contextMenu(tab531);

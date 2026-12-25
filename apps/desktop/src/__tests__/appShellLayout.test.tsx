@@ -362,9 +362,10 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
     const quickToolbar = screen.getByTestId('shell-quick-toolbar');
     const topButtonCountBefore = within(quickToolbar).getAllByRole('button').length;
     const topMenuCountBefore = within(commonMenu).getAllByRole('menuitem').length;
-    const imageTabBtn = screen.getByText('hero shot.png').closest('button');
+    const imageTabBtn = screen.getByRole('tab', { name: 'hero shot.png' });
+    expect(imageTabBtn).toHaveTextContent('hero shot.png');
     expect(imageTabBtn).toHaveClass('cursor-pointer');
-    fireEvent.click(screen.getByText('hero shot.png'));
+    fireEvent.click(imageTabBtn);
 
     expect(await screen.findByTestId('titlebar-filename')).toHaveTextContent('hero shot.png');
     expect(screen.getByTestId('titlebar-filepath')).toHaveTextContent('E:\\photos\\2026');

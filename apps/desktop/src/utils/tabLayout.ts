@@ -2,6 +2,34 @@ import { tabViewKey, type ViewRef } from '../store/appStore';
 import type { DocOpenResponse } from '../types/engine';
 import { formatResourceUriLocation } from './resourceUri';
 
+/** Match literal names before ordered abbreviations; every term must match.
+ * The caller omits the directory entirely in privacy mode. */
+export function tabMatchScore(terms: readonly string[], title: string, directory?: string): number {
+  const name = title.normalize('NFC').toLowerCase();
+  const path = directory?.normalize('NFC').toLowerCase().replaceAll('\\', '/');
+  let score = 0;
+  for (const term of terms) {
+    if (name === term) continue;
+    if (name.startsWith(term)) score += 1;
+    else if (name.includes(term)) score += 2;
+    else if (path?.includes(term)) score += 3;
+    else if (subsequence(name, term)) score += 4;
+    else if (path && subsequence(path, term)) score += 5;
+    else return Infinity;
+  }
+  return score;
+}
+
+function subsequence(value: string, term: string): boolean {
+  let start = 0;
+  for (const char of term) {
+    const index = value.indexOf(char, start);
+    if (index < 0) return false;
+    start = index + char.length;
+  }
+  return true;
+}
+
 /** Only colliding names need directory hints. Count each directory once, even for duplicate views. */
 export function tabDirectoryHints(tabs: readonly DocOpenResponse[]): Map<string, string> {
   const byTitle = new Map<string, Set<string>>();

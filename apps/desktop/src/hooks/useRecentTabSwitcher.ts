@@ -53,6 +53,14 @@ export function useRecentTabSwitcher() {
     else if (target?.kind === 'directory') state.selectDirectoryTab(target.viewId);
   }, [publish]);
 
+  // Resolve the window's one history against current bindings only on demand.
+  // Never treat the unopened Ctrl+Tab fallback entries as recently used.
+  const recentViews = useCallback(() => {
+    const state = useAppStore.getState();
+    const open = new Map(displayViewOrder(state).map(ref => [recentViewKey(state, ref), ref]));
+    return recent.current.map(key => open.get(key)).filter((ref): ref is ViewRef => !!ref);
+  }, []);
+
   // Only the highlight changes while Ctrl is held. Engine/session selection
   // occurs once, on release (or explicit Enter/click).
   const step = useCallback((delta: number): boolean => {
@@ -66,8 +74,9 @@ export function useRecentTabSwitcher() {
     if (order.length < 2) return false;
     const view = focusedView(state);
     const currentKey = view && recentViewKey(state, view);
+    const open = new Set(order);
     const keys = [...new Set([...(currentKey ? [currentKey] : []), ...recent.current, ...order])]
-      .filter(k => order.includes(k));
+      .filter(k => open.has(k));
     publish({ keys, index: delta > 0 ? (currentKey ? 1 : 0) : keys.length - 1 });
     return true;
   }, [publish]);
@@ -112,5 +121,5 @@ export function useRecentTabSwitcher() {
     return false;
   }, [step, cancel, commit]);
 
-  return { snapshot, handleKey, commit, cancel };
+  return { snapshot, handleKey, commit, cancel, recentViews };
 }

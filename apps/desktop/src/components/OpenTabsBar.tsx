@@ -27,12 +27,13 @@ import {
   type TabDropTarget,
   type TabRect,
 } from '../utils/tabReorder';
-import { planPinnedTabs, tabDirectoryHints, tabNameParts } from '../utils/tabLayout';
+import { planPinnedTabs, tabDirectoryHints, tabMatchScore, tabNameParts } from '../utils/tabLayout';
 
 interface OpenTabsBarProps {
   tabs: DocOpenResponse[];
   activeDocId: number | null;
   tabMenuOpen: boolean;
+  recentViews?: readonly ViewRef[];
   tabMenuWrapRef: RefObject<HTMLDivElement | null>;
   onSelectTab: (docId: number) => void;
   onCloseTab: (docId: number) => void;
@@ -173,6 +174,7 @@ export function OpenTabsBar({
   tabs,
   activeDocId,
   tabMenuOpen,
+  recentViews = [],
   tabMenuWrapRef,
   onSelectTab,
   onCloseTab,
@@ -212,7 +214,7 @@ export function OpenTabsBar({
   const pinnedButtonRef = useRef<HTMLButtonElement | null>(null);
   const [barWidth, setBarWidth] = useState(0);
   const [menuScope, setMenuScope] = useState<'all' | 'pinned'>('all');
-  const [menuIndexSelected, setMenuIndexSelected] = useState(0);
+  const [menuIndexSelected, setMenuIndexSelected] = useState<number | null>(null);
   const pinnedDocSet = new Set(pinnedDocIds);
   const isPinnedView = (ref: ViewRef) => ref.kind === 'document'
     ? pinnedDocSet.has(ref.docId) : Boolean(directoryTabById.get(ref.viewId)?.pinned);
@@ -247,7 +249,7 @@ export function OpenTabsBar({
   const [filterText, setFilterText] = useState('');
   const rtl = document.documentElement.dir === 'rtl';
   const { stripRef, regularZoneRef, thumbRef, overflow, hasOverflow, recomputeOverflow,
-    scrollTabs, releaseHold, takeOver, prepareClose, finishClose } = useTabStripScroll(
+    scrollTabs, releaseHold, takeOver, prepareClose, finishClose, revealSelection } = useTabStripScroll(
       activeRef && !isPinnedView(activeRef) ? activeKey : null, normalViews.length, rtl,
     );
 
@@ -264,17 +266,17 @@ export function OpenTabsBar({
     return () => ro.disconnect();
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!tabMenuOpen) {
       setFilterText('');
-      setMenuIndexSelected(0);
+      setMenuIndexSelected(null);
       return;
     }
-    const timer = window.setTimeout(() => filterInputRef.current?.focus(), 0);
-    return () => window.clearTimeout(timer);
+    filterInputRef.current?.focus({ preventScroll: true });
   }, [tabMenuOpen, menuScope]);
 
   const selectView = (ref: ViewRef) => {
+    if (tabViewKey(ref) === activeKey && !isPinnedView(ref)) revealSelection();
     if (ref.kind === 'document') onSelectTab(ref.docId);
     else onSelectDirectoryTab?.(ref.viewId);
   };
@@ -282,7 +284,7 @@ export function OpenTabsBar({
   const toggleMenu = (scope: 'all' | 'pinned') => {
     setMenuScope(scope);
     setFilterText('');
-    setMenuIndexSelected(0);
+    setMenuIndexSelected(null);
     if (!tabMenuOpen || scope === menuScope) onToggleTabMenu();
   };
   const dismissPicker = () => {
@@ -370,21 +372,31 @@ export function OpenTabsBar({
     return labels;
   }, [directoryTabs, showFilePaths, t]);
   const directoryLabel = (tab: DirectoryTab) => directoryLabels.get(tab.uri)!;
-  const filteredViews = !tabMenuOpen ? [] : barOrder.filter(ref => {
-    if (menuScope === 'pinned' && !isPinnedView(ref)) return false;
-    const q = filterText.trim().toLowerCase();
-    if (!q) return true;
-    if (ref.kind === 'document') {
-      const entry = docMetaById.get(ref.docId);
-      return Boolean(entry && (entry.tab.metadata.title.toLowerCase().includes(q) ||
-        (showFilePaths && entry.loc.directory.toLowerCase().includes(q))));
+  const terms = filterText.trim().normalize('NFC').toLowerCase().replaceAll('\\', '/').split(/\s+/).filter(Boolean);
+  const recent = new Map<string, number>();
+  if (tabMenuOpen && menuScope === 'all') {
+    for (const ref of recentViews) {
+      if (!isPinnedView(ref)) recent.set(tabViewKey(ref), recent.size);
+      if (recent.size === 5) break;
     }
-    const tab = directoryTabById.get(ref.viewId);
-    return Boolean(tab && (directoryLabel(tab).toLowerCase().includes(q) ||
-      (showFilePaths && formatResourceUriLocation(tab.uri).directory.toLowerCase().includes(q))));
-  });
-  const selectedMenuIndex = Math.min(menuIndexSelected, Math.max(0, filteredViews.length - 1));
-  const selectedMenuKey = filteredViews[selectedMenuIndex] && tabViewKey(filteredViews[selectedMenuIndex]);
+  }
+  const rows = !tabMenuOpen ? [] : barOrder.flatMap(ref => {
+    const pinned = isPinnedView(ref);
+    if (menuScope === 'pinned' && !pinned) return [];
+    const key = tabViewKey(ref);
+    const entry = ref.kind === 'document' ? docMetaById.get(ref.docId) : undefined;
+    const dir = ref.kind === 'directory' ? directoryTabById.get(ref.viewId) : undefined;
+    const title = entry?.tab.metadata.title ?? (dir && directoryLabel(dir)) ?? '';
+    const location = showFilePaths ? entry?.loc.directory ?? (dir && formatResourceUriLocation(dir.uri).directory) : undefined;
+    const score = terms.length ? tabMatchScore(terms, title, location) : 0;
+    if (!Number.isFinite(score)) return [];
+    const rank = pinned ? -1 : recent.get(key) ?? recent.size;
+    const group = pinned ? 'app_shell.tabs_pinned_group' : recent.has(key) ? 'app_shell.tabs_recent' : 'app_shell.tabs_regular_group';
+    return [{ ref, pinned, key, entry, title, location, group, rank, score }];
+  }).sort((a, b) => a.score - b.score || a.rank - b.rank);
+  const defaultIndex = terms.length ? 0 : Math.max(0, rows.findIndex(row => row.key === activeKey));
+  const selectedMenuIndex = Math.min(menuIndexSelected ?? defaultIndex, Math.max(0, rows.length - 1));
+  const selectedMenuKey = rows[selectedMenuIndex]?.key;
   useEffect(() => {
     if (!tabMenuOpen || !selectedMenuKey) return;
     const row = document.getElementById(`tab-picker-${selectedMenuKey}`);
@@ -393,7 +405,7 @@ export function OpenTabsBar({
     const item = row.getBoundingClientRect(), frame = list.getBoundingClientRect();
     if (item.top < frame.top) list.scrollTop += item.top - frame.top;
     else if (item.bottom > frame.bottom) list.scrollTop += item.bottom - frame.bottom;
-  }, [selectedMenuKey, tabMenuOpen]);
+  }, [selectedMenuKey, tabMenuOpen, filterText]);
 
   const menuTab = dirMenu ? directoryTabById.get(dirMenu.viewId) : undefined;
   const menuIndex = barOrder.findIndex((ref) => ref.kind === 'directory' && ref.viewId === dirMenu?.viewId);
@@ -905,7 +917,7 @@ export function OpenTabsBar({
               role="dialog"
               aria-label={t(menuScope === 'pinned' ? 'app_shell.tabs_pinned_group' : 'app_shell.tabs_all_open', { count: tabs.length + directoryTabs.length })}
               data-testid="tab-overflow-popover"
-              className="ov-popover absolute end-0 top-full z-40 mt-1 flex w-80 max-w-[calc(100vw-1rem)] flex-col rounded-lg p-1.5 text-xs"
+              className="ov-popover absolute end-0 top-full z-40 mt-1 flex max-h-[calc(100vh-5rem)] w-80 max-w-[calc(100vw-1rem)] flex-col rounded-lg p-1.5 text-xs"
             >
               <div className="flex items-center justify-between px-2 pb-1 text-[11px] font-semibold text-[var(--ov-muted)]">
                 <span>{t(menuScope === 'pinned' ? 'app_shell.tabs_pinned_group' : 'app_shell.tabs_all_open', { count: tabs.length + directoryTabs.length })}</span>
@@ -914,35 +926,34 @@ export function OpenTabsBar({
               <div className="px-1 pb-1.5">
                 <input ref={filterInputRef} type="text" data-testid="tab-list-filter-input"
                   aria-label={t('app_shell.tabs_filter_placeholder')}
-                  value={filterText} onChange={e => { setFilterText(e.target.value); setMenuIndexSelected(0); }}
+                  value={filterText} onChange={e => {
+                    setFilterText(e.target.value);
+                    setMenuIndexSelected(null);
+                    if (menuListRef.current) menuListRef.current.scrollTop = 0;
+                  }}
                   onKeyDown={e => {
+                    if (e.nativeEvent.isComposing) return;
                     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
                       e.preventDefault();
-                      if (filteredViews.length) setMenuIndexSelected(
-                        (selectedMenuIndex + (e.key === 'ArrowDown' ? 1 : -1) + filteredViews.length) % filteredViews.length);
-                    } else if (e.key === 'Enter' && filteredViews[selectedMenuIndex]) {
-                      e.preventDefault(); selectView(filteredViews[selectedMenuIndex]); onCloseTabMenu();
+                      if (rows.length) setMenuIndexSelected(
+                        (selectedMenuIndex + (e.key === 'ArrowDown' ? 1 : -1) + rows.length) % rows.length);
+                    } else if (e.key === 'Enter' && rows[selectedMenuIndex]) {
+                      e.preventDefault(); selectView(rows[selectedMenuIndex].ref); onCloseTabMenu();
                     } else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); dismissPicker(); }
                   }}
                   placeholder={t('app_shell.tabs_filter_placeholder')} className="ov-input h-7 w-full text-xs" />
               </div>
 
-              <div ref={menuListRef} className="flex max-h-72 min-w-0 flex-col gap-0.5 overflow-y-auto">
-                {filteredViews.length === 0 && <div className="px-2 py-3 text-center text-[11px] text-[var(--ov-muted)]">{t('app_shell.tabs_no_match')}</div>}
-                {filteredViews.map((ref, index) => {
-                  const pinned = isPinnedView(ref);
-                  const key = tabViewKey(ref);
-                  const entry = ref.kind === 'document' ? docMetaById.get(ref.docId) : undefined;
-                  const dir = ref.kind === 'directory' ? directoryTabById.get(ref.viewId) : undefined;
-                  const title = entry?.tab.metadata.title ?? (dir && directoryLabel(dir)) ?? '';
-                  const location = showFilePaths ? (entry?.loc.directory ?? (dir && formatResourceUriLocation(dir.uri).directory)) : null;
+              <div ref={menuListRef} className="flex max-h-72 min-h-0 min-w-0 flex-col gap-0.5 overflow-y-auto">
+                {rows.length === 0 && <div className="px-2 py-3 text-center text-[11px] text-[var(--ov-muted)]">{t('app_shell.tabs_no_match')}</div>}
+                {rows.map(({ ref, pinned, key, entry, title, location, group }, index) => {
                   const duplicateBadge = entry?.duplicate ?? null;
                   const selected = index === selectedMenuIndex;
                   const active = key === activeKey;
-                  const firstInGroup = index === 0 || pinned !== isPinnedView(filteredViews[index - 1]);
+                  const firstInGroup = !terms.length && group !== rows[index - 1]?.group;
                   return (
-                    <div key={key} className="flex min-w-0 flex-col">
-                      {firstInGroup && <div className="px-2 pt-1 text-[11px] font-semibold text-[var(--ov-muted)]">{t(pinned ? 'app_shell.tabs_pinned_group' : 'app_shell.tabs_regular_group')}</div>}
+                    <div key={key} className="flex min-w-0 shrink-0 flex-col">
+                      {firstInGroup && <div className="px-2 pt-1 text-[11px] font-semibold text-[var(--ov-muted)]">{t(group)}</div>}
                       <div id={`tab-picker-${key}`} data-testid={ref.kind === 'document' ? `tab-list-item-${ref.docId}` : `tab-list-directory-${ref.viewId}`}
                         data-highlighted={selected ? 'true' : undefined}
                         className={`group flex min-w-0 items-center rounded ${selected ? 'bg-[var(--ov-surface-hover)]' : 'hover:bg-[var(--ov-popover-hover)]'}`}>
@@ -958,19 +969,23 @@ export function OpenTabsBar({
                           {pinned && <IconPin size={10} className="shrink-0 text-[var(--ov-accent)]" />}
                           {active && <span className="shrink-0 text-[11px] font-semibold opacity-80">✓</span>}
                         </button>
-                        {!pinned && <button type="button" data-testid={ref.kind === 'document' ? `tab-list-close-${ref.docId}` : undefined}
+                        {!pinned && <button type="button" data-testid={`tab-list-close-${ref.kind === 'document' ? ref.docId : ref.viewId}`}
                           aria-label={t(ref.kind === 'document' ? 'toolbar.close_tab' : 'explorer.close_tab')}
-                          onClick={e => { e.stopPropagation(); if (ref.kind === 'document') onCloseTab(ref.docId); else onCloseDirectoryTab?.(ref.viewId); }}
+                          onMouseDown={e => e.preventDefault()}
+                          onClick={e => {
+                            e.stopPropagation();
+                            setMenuIndexSelected(index);
+                            filterInputRef.current?.focus({ preventScroll: true });
+                            if (ref.kind === 'document') onCloseTab(ref.docId);
+                            else onCloseDirectoryTab?.(ref.viewId);
+                          }}
                           className="me-1.5 shrink-0 cursor-pointer rounded p-1 text-[var(--ov-muted)] opacity-0 hover:bg-[var(--ov-surface-hover)] focus-visible:opacity-100 group-hover:opacity-100"><IconClose size={10} /></button>}
                       </div>
                     </div>
                   );
                 })}
                 <span className="sr-only" aria-live="polite">
-                  {selectedMenuKey && (() => {
-                    const ref = filteredViews[selectedMenuIndex];
-                    return ref.kind === 'document' ? docMetaById.get(ref.docId)?.tab.metadata.title : directoryLabel(directoryTabById.get(ref.viewId)!);
-                  })()}
+                  {rows[selectedMenuIndex]?.title}
                 </span>
               </div>
 

@@ -356,6 +356,9 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   const [helpMenuOpen, setHelpMenuOpen] = useState<boolean>(false);
   const [recentSubmenuOpen, setRecentSubmenuOpen] = useState<boolean>(false);
   const [tabMenuOpen, setTabMenuOpen] = useState<boolean>(false);
+  useEffect(() => {
+    if (tabMenuOpen && !tabs.length && !directoryTabs.length) setTabMenuOpen(false);
+  }, [tabMenuOpen, tabs.length, directoryTabs.length]);
   const [pathCopied, setPathCopied] = useState<boolean>(false);
   const pathCopiedTimerRef = useRef<number | null>(null);
   const [pasteNotice, setPasteNotice] = useState<'too_large' | 'unsupported' | 'failed' | null>(
@@ -3886,6 +3889,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
             onSelectDirectoryTab={selectDirectoryTab}
             onCloseDirectoryTab={handleCloseDirectory}
             tabMenuOpen={tabMenuOpen}
+            recentViews={tabMenuOpen ? recentTabsSwitcher.recentViews() : undefined}
             tabMenuWrapRef={tabMenuWrapRef}
             onSelectTab={selectTab}
             onCloseTab={(docId) => void handleCloseTab(docId)}

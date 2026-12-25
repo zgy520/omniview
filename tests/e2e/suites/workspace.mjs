@@ -3,6 +3,34 @@ import { join } from 'node:path';
 
 export const workspace = [
   {
+    name: 'tab-picker-recent', checks: ['UI-05:5'],
+    async run({ open, wait, click, hit, key, type, expect, ctrl }) {
+      await open('unicode','matches','recent-0','recent-1','recent-2','long');
+      await wait(`tab('unicode.txt')?.ariaSelected==='true' && !q('[data-testid^="open-tab--"]')`);
+      await click(`tab('matches.txt')`);
+      await expect('second document readable', `text(q('main')).includes('MATCH again')`);
+      await click(`tab('unicode.txt')`);
+      await hit('tab-list-menu-btn');
+      const picker = `id('tab-overflow-popover')`;
+      const items = `all('[data-testid^=tab-list-item-]',${picker})`;
+      await expect('picker opens at the current and previous views', `active()===id('tab-list-filter-input') && ${items}.length===6 && text(${items}[0]).includes('unicode.txt') && text(${items}[1]).includes('matches.txt')`);
+      await type('rcnt');
+      await expect('abbreviation finds three open files', `${items}.length===3`);
+      for (const remaining of [2,1]) {
+        await click(`q('[data-testid^=tab-list-close-]',${items}[0])`);
+        await expect('closing a result retains the query and focus', `${items}.length===${remaining} && active()===id('tab-list-filter-input') && active().value==='rcnt' && tab('unicode.txt').ariaSelected==='true'`);
+      }
+      await key('Enter');
+      await expect('Enter selects the survivor and closes only the picker', `!${picker} && text(q('main')).includes('recent fixture 2')`);
+      await ctrl('Tab');
+      await key('Control');
+      await expect('Ctrl+Tab returns to the previous open document', `tab('unicode.txt').ariaSelected==='true' && text(id('log-line-1')).includes('中文')`);
+      await hit('tab-list-menu-btn');
+      await key('Escape');
+      await expect('Escape restores picker button focus', `!${picker} && active()===id('tab-list-menu-btn')`);
+    },
+  },
+  {
     name: 'tab-labels', checks: ['UI-05:4'],
     async run({ open, read, expect, point }, app) {
       const names = Array.from({ length: 16 }, (_, i) => `payment-service-2026-12-${10 + i}.log`);

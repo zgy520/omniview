@@ -220,6 +220,12 @@ export function useTabStripScroll(activeKey: string | null, count: number, rtl: 
     reveal();
   }, [releaseWidths, recomputeOverflow, reveal]);
 
+  const revealSelection = useCallback(() => {
+    stop();
+    browsing.current = false;
+    reveal();
+  }, [stop, reveal]);
+
   useLayoutEffect(() => {
     window.addEventListener('blur', finishClose);
     window.addEventListener('resize', finishClose);
@@ -254,5 +260,5 @@ export function useTabStripScroll(activeKey: string | null, count: number, rtl: 
   }, [count, hasOverflow, recomputeOverflow, reveal]);
 
   return { stripRef, regularZoneRef, thumbRef, overflow, hasOverflow, recomputeOverflow,
-    scrollTabs, releaseHold, takeOver, prepareClose, finishClose };
+    scrollTabs, releaseHold, takeOver, prepareClose, finishClose, revealSelection };
 }
