@@ -10,13 +10,19 @@ const second = { width: 240, height: 360, rgb: [224, 96, 48] };
 export const readers = [
   {
     name: 'epub-header-clearance', checks: ['QA-08:4'],
-    async run({ open, hit, expect }, app) {
+    async run({ open, hit, expect, ctrl, click, key }, app) {
       await open('epubRich');
-      for (const width of [1280,760]) {
+      for (const [width, side] of [[1280,'left'], [760,'left'], [760,'right'], [1280,'right']]) {
         await app.send('Emulation.setDeviceMetricsOverride',{width,height:520,deviceScaleFactor:1,mobile:false});
-        await expect('collapsed handle clears book title and progress at '+width,`(() => {
+        if (width===760 && side==='right') {
+          await ctrl(',');
+          await click(`q('select:has(option[value="right"]):has(option[value="left"])')`);
+          await key('End'); await key('Enter'); await key('Escape');
+        }
+        await expect('collapsed '+side+' handle clears book title and progress at '+width,`(() => {
           const header=id('epub-running-header'), handle=id('epub-toc-toggle-btn');
           if (!visible(header) || handle?.ariaExpanded!=='false') return false;
+          if (handle.parentElement.dataset.side!=='${side}') return false;
           const a=handle.getBoundingClientRect();
           return [...header.children].every(el=>{
             const b=el.getBoundingClientRect();
