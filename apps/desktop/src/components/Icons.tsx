@@ -756,6 +756,40 @@ export function IconFolderFilled({ size = 14, className = '' }: IconProps) {
   );
 }
 
+export function IconFolderPlus({ size = 14, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d="M2 4.1A1.1 1.1 0 0 1 3.1 3h2.8l1.25 1.45h5.75A1.1 1.1 0 0 1 14 5.55v6.35A1.1 1.1 0 0 1 12.9 13H3.1A1.1 1.1 0 0 1 2 11.9V4.1Z" />
+      <path d="M8 6.8v4M6 8.8h4" />
+    </svg>
+  );
+}
+
+export function IconFilePlus({ size = 14, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d="M9.5 2H4.2A1.2 1.2 0 0 0 3 3.2v9.6A1.2 1.2 0 0 0 4.2 14h7.6a1.2 1.2 0 0 0 1.2-1.2V5.5L9.5 2Z" />
+      <path d="M9.5 2v3.5H13M8 7.5v4M6 9.5h4" />
+    </svg>
+  );
+}
+
+export function IconPencil({ size = 14, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d="M11.3 2.7a1.4 1.4 0 0 1 2 2L5.5 12.5 2.5 13.5l1-3 7.8-7.8Z" />
+    </svg>
+  );
+}
+
+export function IconTrash({ size = 14, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d="M2.5 4h11M6 4V2.5h4V4M4.5 4l.7 9a1 1 0 0 0 1 .9h3.6a1 1 0 0 0 1-.9l.7-9" />
+    </svg>
+  );
+}
+
 export function IconEye({ size = 13, className = '' }: IconProps) {
   return (
     <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">

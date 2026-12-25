@@ -47,6 +47,8 @@ import {
   type ExplorerContextActionId,
   type ExplorerFolderActionId,
 } from './contextActions';
+import { formatFileOpErrorKey } from './fileOps';
+import { ExplorerFileOpDialogs, type ExplorerFileOpDialogState } from './ExplorerFileOpDialogs';
 import { formatClock, formatSize } from './formatters';
 import { ExplorerColumnsView } from './ExplorerColumnsView';
 import { ExplorerFilterBar } from './ExplorerFilterBar';
@@ -301,6 +303,12 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const [selection, setSelection] = useState<SelectionModel>(emptySelection);
   const [budgetNotice, setBudgetNotice] = useState(false);
   const [collectionFull, setCollectionFull] = useState(false);
+  const [fileOpDialog, setFileOpDialog] = useState<ExplorerFileOpDialogState | null>(null);
+  const fileOpDialogRef = useRef<ExplorerFileOpDialogState | null>(null);
+  fileOpDialogRef.current = fileOpDialog;
+  const [fileOpBusy, setFileOpBusy] = useState(false);
+  const [fileOpError, setFileOpError] = useState<string | null>(null);
+  const [fileOpNotice, setFileOpNotice] = useState<string | null>(null);
   const [filterQuery, setFilterQuery] = useState('');
   const [filterKind, setFilterKind] = useState<ExplorerFilterKind>('all');
   const [showHidden, setShowHidden] = useState(true);
@@ -1871,6 +1879,204 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     setCollectionFull(!collectionHasAll(items));
   }, []);
 
+  const canWrite = uri !== VOLUMES_URI && uri.startsWith('file://') && !searching;
+  const canWriteRef = useRef(canWrite);
+  canWriteRef.current = canWrite;
+
+  useEffect(() => {
+    if (!fileOpDialog) return;
+    return registerDismissible(DISMISS_PRIORITY.MODAL, () => {
+      if (fileOpBusy) return true;
+      setFileOpDialog(null);
+      setFileOpError(null);
+      focusSurface();
+      return true;
+    });
+  }, [fileOpDialog, fileOpBusy, focusSurface]);
+
+  const formatFsErr = useCallback((err: unknown): string => {
+    const mapped = formatFileOpErrorKey(err);
+    return t(mapped.key, mapped.params);
+  }, [t]);
+
+  const resolveDeleteTargets = useCallback(
+    async (primary?: ExplorerItem): Promise<{ uris: string[]; names: string[]; hasLinks: boolean } | null> => {
+      const snapshotId = snapshotIdRef.current;
+      const selected = stateRef.current.selection.keys;
+      const targetNames = primary
+        ? (!searchingRef.current && selected.has(primary.name) ? [...selected] : [primary.name])
+        : [...selected];
+      if (targetNames.length === 0) {
+        const focused = itemAt(stateRef.current.focusIndex);
+        if (!focused) return null;
+        targetNames.push(focused.name);
+      }
+      const uris: string[] = [];
+      const names: string[] = [];
+      let hasLinks = false;
+      for (const name of targetNames) {
+        const known = primary && primary.name === name ? primary : cache.findByName(name);
+        if (known?.is_link || known?.attrs?.reparse) hasLinks = true;
+        const resolved = known?.uri ?? (await resolveItemUri(known ?? { name }, snapshotId));
+        if (resolved) {
+          uris.push(resolved);
+          names.push(name);
+        }
+      }
+      if (uris.length === 0) return null;
+      return { uris, names, hasLinks };
+    },
+    [cache, itemAt, resolveItemUri],
+  );
+
+  const executeDelete = useCallback(
+    async (uris: string[], names: string[], permanent: boolean, hasLinks: boolean) => {
+      setFileOpBusy(true);
+      setFileOpError(null);
+      try {
+        const res = await explorerClient.deleteEntries(uris, permanent, nextEngineRequestId());
+        if (res.status === 'trash_unsupported') {
+          setFileOpDialog({
+            kind: 'delete_confirm',
+            reason: 'trash_unsupported',
+            uris,
+            names,
+            hasLinks,
+          });
+          return;
+        }
+        setFileOpDialog(null);
+        const deletedSet = new Set(res.deleted);
+        const remainingKeys = new Set(stateRef.current.selection.keys);
+        for (let i = 0; i < uris.length; i += 1) {
+          if (deletedSet.has(uris[i])) remainingKeys.delete(names[i]);
+        }
+        if (res.failed.length > 0) {
+          const firstErr = formatFsErr(res.failed[0].error);
+          setFileOpNotice(
+            t('explorer.delete_partial_notice', {
+              deleted: res.deleted.length,
+              failed: res.failed.length,
+              reason: firstErr,
+            }),
+          );
+        } else if (res.deleted.length > 0) {
+          setFileOpNotice(null);
+        }
+        if (res.deleted.length > 0) {
+          setSelection(emptySelection);
+          await refreshPreservingScene();
+          focusSurface();
+        }
+      } catch (err) {
+        setFileOpError(formatFsErr(err));
+      } finally {
+        setFileOpBusy(false);
+      }
+    },
+    [focusSurface, formatFsErr, refreshPreservingScene, t],
+  );
+
+  const openPermanentDeleteConfirm = useCallback(
+    async (primary?: ExplorerItem) => {
+      const targets = await resolveDeleteTargets(primary);
+      if (!targets) return;
+      setFileOpError(null);
+      setFileOpDialog({
+        kind: 'delete_confirm',
+        reason: 'permanent',
+        uris: targets.uris,
+        names: targets.names,
+        hasLinks: targets.hasLinks,
+      });
+    },
+    [resolveDeleteTargets],
+  );
+
+  const triggerTrashDelete = useCallback(
+    async (primary?: ExplorerItem) => {
+      const targets = await resolveDeleteTargets(primary);
+      if (!targets) return;
+      await executeDelete(targets.uris, targets.names, false, targets.hasLinks);
+    },
+    [executeDelete, resolveDeleteTargets],
+  );
+
+  const submitCreateDir = useCallback(
+    async (name: string) => {
+      setFileOpBusy(true);
+      setFileOpError(null);
+      try {
+        const res = await explorerClient.createDir(uri, name);
+        setFileOpDialog(null);
+        focusKeyRef.current = res.name;
+        applySelection(selectSingle(emptySelection, res.name), new Map());
+        await refreshPreservingScene();
+        focusSurface();
+      } catch (err) {
+        setFileOpError(formatFsErr(err));
+      } finally {
+        setFileOpBusy(false);
+      }
+    },
+    [applySelection, focusSurface, formatFsErr, refreshPreservingScene, uri],
+  );
+
+  const submitCreateFile = useCallback(
+    async (name: string, initialText: string) => {
+      setFileOpBusy(true);
+      setFileOpError(null);
+      try {
+        const res = await explorerClient.createFile(uri, name, initialText);
+        setFileOpDialog(null);
+        focusKeyRef.current = res.name;
+        applySelection(selectSingle(emptySelection, res.name), new Map());
+        await refreshPreservingScene();
+        focusSurface();
+      } catch (err) {
+        setFileOpError(formatFsErr(err));
+      } finally {
+        setFileOpBusy(false);
+      }
+    },
+    [applySelection, focusSurface, formatFsErr, refreshPreservingScene, uri],
+  );
+
+  const submitRename = useCallback(
+    async (targetUri: string, newName: string) => {
+      setFileOpBusy(true);
+      setFileOpError(null);
+      try {
+        const res = await explorerClient.rename(targetUri, newName);
+        setFileOpDialog(null);
+        focusKeyRef.current = res.name;
+        applySelection(selectSingle(emptySelection, res.name), new Map());
+        await refreshPreservingScene();
+        focusSurface();
+      } catch (err) {
+        setFileOpError(formatFsErr(err));
+      } finally {
+        setFileOpBusy(false);
+      }
+    },
+    [applySelection, focusSurface, formatFsErr, refreshPreservingScene],
+  );
+
+  const openRenameForItem = useCallback(
+    async (item: ExplorerItem) => {
+      const targetUri = item.uri ?? (await resolveItemUri(item, snapshotIdRef.current));
+      if (!targetUri) return;
+      setFileOpError(null);
+      setFileOpDialog({
+        kind: 'rename',
+        uri: targetUri,
+        name: item.name,
+        isDir: item.kind === 'directory' || item.kind === 'volume',
+      });
+    },
+    [resolveItemUri],
+  );
+
   const runContextAction = useCallback(
     async (action: ExplorerContextActionId, item: ExplorerItem) => {
       setContextMenu(null);
@@ -1887,8 +2093,21 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         case 'open':
           await openItem(item);
           break;
+        case 'edit':
+          // Reserved slot for P2-04 lightweight editor integration.
+          await openItem(item);
+          break;
         case 'open_default':
           return runSystemAction(item, openWithDefaultApp);
+        case 'rename':
+          await openRenameForItem(item);
+          break;
+        case 'delete_trash':
+          await triggerTrashDelete(item);
+          break;
+        case 'delete_permanent':
+          await openPermanentDeleteConfirm(item);
+          break;
         case 'reveal':
           return runSystemAction(item, systemClient.revealInFileManager);
         case 'copy_name':
@@ -1913,12 +2132,30 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           break;
       }
     },
-    [collect, openItem, openWithDefaultApp, resolveItemUri, runSystemAction, uri],
+    [
+      collect,
+      openItem,
+      openPermanentDeleteConfirm,
+      openRenameForItem,
+      openWithDefaultApp,
+      resolveItemUri,
+      runSystemAction,
+      triggerTrashDelete,
+      uri,
+    ],
   );
 
   const runFolderAction = (action: ExplorerFolderActionId) => {
     setContextMenu(null);
     switch (action) {
+      case 'new_folder':
+        setFileOpError(null);
+        setFileOpDialog({ kind: 'create_dir' });
+        break;
+      case 'new_file':
+        setFileOpError(null);
+        setFileOpDialog({ kind: 'create_file' });
+        break;
       case 'refresh': void refresh(); break;
       case 'paste_path': void pasteLocation(); break;
       case 'reveal': void runSystemAction(uri, systemClient.revealInFileManager); break;
@@ -2359,6 +2596,23 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         case 'Enter': {
           const item = itemAt(focus);
           if (item) void openItem(item);
+          return true;
+        }
+        case 'F2': {
+          if (ctx.isEditable || e.isComposing || !canWriteRef.current || fileOpDialogRef.current !== null || e.shiftKey) {
+            return false;
+          }
+          const item = itemAt(focus);
+          if (item) void openRenameForItem(item);
+          return true;
+        }
+        case 'Delete': {
+          if (ctx.isEditable || e.isComposing || !canWriteRef.current || fileOpDialogRef.current !== null) {
+            return false;
+          }
+          const item = itemAt(focus);
+          if (e.shiftKey) void openPermanentDeleteConfirm(item ?? undefined);
+          else void triggerTrashDelete(item ?? undefined);
           return true;
         }
         case 'Backspace': {
@@ -2900,6 +3154,9 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           onAddressSubmit={submitAddress}
           onAddressClose={() => { setAddressOpen(false); focusSurface(); }}
           onPastePath={() => void pasteLocation()}
+          canWrite={canWrite}
+          onNewFolder={() => { setFileOpError(null); setFileOpDialog({ kind: 'create_dir' }); }}
+          onNewFile={() => { setFileOpError(null); setFileOpDialog({ kind: 'create_file' }); }}
         />
         <ExplorerFilterBar
           allowRecursive={uri !== VOLUMES_URI}
@@ -2967,6 +3224,22 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         />
         </div>
 
+        {fileOpNotice && (
+          <div
+            role="status"
+            data-testid="explorer-file-op-notice"
+            className="flex min-w-0 shrink-0 items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-log-error-bg)] px-3 py-1.5 text-xs text-[var(--ov-danger)]"
+          >
+            <span className="min-w-0 wrap-anywhere">{fileOpNotice}</span>
+            <button
+              type="button"
+              onClick={() => setFileOpNotice(null)}
+              className="ov-btn-ghost h-6 shrink-0 px-2"
+            >
+              {t('entitlement.close')}
+            </button>
+          </div>
+        )}
         {navFailed && (
           <div role="alert" className="flex items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-log-error-bg)] px-3 py-1.5 text-xs text-[var(--ov-fg)]">
             <span>{t('explorer.nav_failed')}</span>
@@ -3344,6 +3617,30 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         onRunContextAction={(actionId, item) => void runContextAction(actionId, item)}
         propertiesItem={propertiesItem}
         onCloseProperties={() => setPropertiesItem(null)}
+        writable={canWrite}
+      />
+      <ExplorerFileOpDialogs
+        dialog={fileOpDialog}
+        busy={fileOpBusy}
+        errorText={fileOpError}
+        onClearError={() => setFileOpError(null)}
+        onCancel={() => {
+          if (fileOpBusy) return;
+          setFileOpDialog(null);
+          setFileOpError(null);
+          focusSurface();
+        }}
+        onSubmitCreateDir={(name) => void submitCreateDir(name)}
+        onSubmitCreateFile={(name, initialText) => void submitCreateFile(name, initialText)}
+        onSubmitRename={(targetUri, newName) => void submitRename(targetUri, newName)}
+        onConfirmPermanentDelete={(uris, names) =>
+          void executeDelete(
+            uris,
+            names,
+            true,
+            fileOpDialog?.kind === 'delete_confirm' ? fileOpDialog.hasLinks : false,
+          )
+        }
       />
     </div>
   );

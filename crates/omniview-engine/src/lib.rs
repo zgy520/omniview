@@ -22,8 +22,10 @@ pub use engine::{
     ExplorerSnapshotCloseArgs, ExplorerSnapshotContinueArgs, ExplorerSnapshotLocateArgs,
     ExplorerSnapshotMeta, ExplorerSnapshotOpenArgs, ExplorerSnapshotResolveArgs,
     ExplorerSnapshotRevalidateArgs, ExplorerSnapshotStatus, ExplorerSnapshotWindow,
-    ExplorerSnapshotWindowArgs, ExplorerSortKey, ExplorerSortState, OmniViewEngine,
-    ProviderInvokeArgs, ProviderRegistry, SessionDemand, EXPLORER_LOCATIONS_COMMAND,
+    ExplorerSnapshotWindowArgs, ExplorerSortKey, ExplorerSortState, FsCreateDirArgs,
+    FsCreateFileArgs, FsDeleteArgs, FsDeleteFailure, FsDeleteResult, FsDeleteStatus, FsEntryResult,
+    FsRenameArgs, OmniViewEngine, ProviderInvokeArgs, ProviderRegistry, SessionDemand,
+    EXPLORER_LOCATIONS_COMMAND,
 };
 pub use logger::{LogLevel, SanitizedLogRecord, SanitizedLogger};
 pub use omniview_plugin_host::{PluginStatus, PDFIUM_PLUGIN_ID};

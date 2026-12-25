@@ -11,10 +11,14 @@ import {
   IconCollection,
   IconCopy,
   IconExternalLink,
+  IconFilePlus,
   IconFolderFilled,
   IconFolderOpen,
+  IconFolderPlus,
   IconInfo,
+  IconPencil,
   IconRefresh,
+  IconTrash,
 } from '../Icons';
 import { clearCollection, removeFromCollection, type CollectionEntry } from './collection';
 import {
@@ -30,6 +34,13 @@ function contextActionIcon(id: ExplorerContextActionId): ReactNode {
     case 'open':
     case 'open_default':
       return <IconExternalLink size={13} className="shrink-0 text-[var(--ov-muted)]" />;
+    case 'edit':
+    case 'rename':
+      return <IconPencil size={13} className="shrink-0 text-[var(--ov-muted)]" />;
+    case 'delete_trash':
+      return <IconTrash size={13} className="shrink-0 text-[var(--ov-muted)]" />;
+    case 'delete_permanent':
+      return <IconTrash size={13} className="shrink-0 text-[var(--ov-danger)]" />;
     case 'collect':
       return <IconCollection size={13} className="shrink-0 text-[var(--ov-muted)]" />;
     case 'reveal':
@@ -46,6 +57,8 @@ function contextActionIcon(id: ExplorerContextActionId): ReactNode {
 
 function folderActionIcon(id: ExplorerFolderActionId): ReactNode {
   const className = 'shrink-0 text-[var(--ov-muted)]';
+  if (id === 'new_folder') return <IconFolderPlus size={13} className={className} />;
+  if (id === 'new_file') return <IconFilePlus size={13} className={className} />;
   if (id === 'refresh') return <IconRefresh size={13} className={className} />;
   if (id === 'copy_path') return <IconCopy size={13} className={className} />;
   return <IconFolderOpen size={13} className={className} />;
@@ -67,6 +80,7 @@ export interface ExplorerOverlaysProps {
   onRunContextAction: (actionId: ExplorerContextActionId, item: ExplorerItem) => void;
   propertiesItem: ExplorerItem | null;
   onCloseProperties: () => void;
+  writable?: boolean;
 }
 
 export function ExplorerOverlays({
@@ -85,6 +99,7 @@ export function ExplorerOverlays({
   onRunContextAction,
   propertiesItem,
   onCloseProperties,
+  writable = false,
 }: ExplorerOverlaysProps) {
   const { t } = useTranslation('common');
   const menuRef = useRef<HTMLDivElement>(null);
@@ -235,7 +250,9 @@ export function ExplorerOverlays({
           }}
           onPointerDown={(e) => e.stopPropagation()}
         >
-          {contextMenu.item === null && EXPLORER_FOLDER_ACTIONS.map((action) => (
+          {contextMenu.item === null && EXPLORER_FOLDER_ACTIONS
+            .filter((action) => writable || !action.writeOnly)
+            .map((action) => (
             <button
               key={action.id}
               type="button"
@@ -249,17 +266,20 @@ export function ExplorerOverlays({
             </button>
           ))}
           {contextItem && buildExplorerContextActions({
-            selectedCount, isFile: contextItem.kind === 'file',
+            selectedCount,
+            isFile: contextItem.kind === 'file',
+            name: contextItem.name,
+            writable,
           }).map((action) => (
             <div key={action.id}>
-              {action.id === 'properties' && <div className="ov-menu-separator" />}
+              {(action.id === 'properties' || action.id === 'rename') && <div className="ov-menu-separator" />}
               <button
                 type="button"
                 role="menuitem"
                 data-testid={`explorer-context-${action.id}`}
                 disabled={!action.enabled}
                 onClick={() => onRunContextAction(action.id, contextItem)}
-                className="ov-menu-item min-w-0"
+                className={`ov-menu-item min-w-0 ${action.id === 'delete_permanent' ? 'text-[var(--ov-danger)]' : ''}`}
               >
                 {contextActionIcon(action.id)}
                 <span className="min-w-0 truncate">{t(action.labelKey)}</span>

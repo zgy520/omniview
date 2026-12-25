@@ -1,0 +1,291 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { I18nextProvider } from 'react-i18next';
+import { applyLocaleToDocument, defaultManifest, initI18nWithManifest } from '../i18n';
+import {
+  didExtensionChange,
+  isLightweightEditableExt,
+  stemSelectionRange,
+  validateClientEntryName,
+} from '../components/explorer/fileOps';
+import { buildExplorerContextActions } from '../components/explorer/contextActions';
+import { ExplorerView } from '../components/explorer/ExplorerView';
+import { explorerClient } from '../services/explorerClient';
+import { setActiveKeyMode } from '../utils/shortcut';
+import type { ExplorerItem } from '../generated/core';
+
+vi.mock('../services/explorerClient', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../services/explorerClient')>();
+  return {
+    explorerClient: {
+      ...actual.explorerClient,
+      locations: vi.fn(),
+      snapshotOpen: vi.fn(),
+      snapshotWindow: vi.fn(),
+      snapshotResolve: vi.fn(),
+      snapshotLocate: vi.fn(),
+      snapshotClose: vi.fn(),
+      snapshotContinue: vi.fn(),
+      snapshotRevalidate: vi.fn(),
+      lookup: vi.fn(),
+      cancel: vi.fn(),
+      searchStart: vi.fn(),
+      searchStep: vi.fn(),
+      searchCancel: vi.fn(),
+      createFile: vi.fn(),
+      createDir: vi.fn(),
+      rename: vi.fn(),
+      deleteEntries: vi.fn(),
+    },
+  };
+});
+
+const DIR_URI = 'file:///D:/work/';
+const SAMPLE_ITEMS: ExplorerItem[] = [
+  {
+    name: 'notes.md',
+    uri: 'file:///D:/work/notes.md',
+    kind: 'file',
+    is_link: false,
+    size_bytes: 120,
+    modified_at: 1700000000,
+    attrs: { hidden: false, system: false, reparse: false, cloud_placeholder: false, offline: false, unknown: false },
+    item_index: 0,
+  },
+  {
+    name: 'linked-dir',
+    uri: 'file:///D:/work/linked-dir/',
+    kind: 'directory',
+    is_link: true,
+    size_bytes: null,
+    modified_at: 1700000000,
+    attrs: { hidden: false, system: false, reparse: true, cloud_placeholder: false, offline: false, unknown: false },
+    item_index: 1,
+  },
+];
+
+function setupMocks() {
+  vi.mocked(explorerClient.locations).mockResolvedValue({
+    locations: [],
+    volumes: [],
+    volume_generation: 1,
+  });
+  vi.mocked(explorerClient.snapshotOpen).mockResolvedValue({
+    requestId: 1,
+    meta: {
+      snapshot_id: 42,
+      uri: DIR_URI,
+      status: 'complete',
+      total_known: SAMPLE_ITEMS.length,
+      examined: SAMPLE_ITEMS.length,
+      skipped: 0,
+      can_continue: false,
+      bytes_estimate: 512,
+      view_total: SAMPLE_ITEMS.length,
+      sort_state: 'stable',
+      sort_key: 'name',
+      sort_desc: false,
+    },
+  });
+  vi.mocked(explorerClient.snapshotWindow).mockResolvedValue({
+    snapshot_id: 42,
+    offset: 0,
+    total_known: SAMPLE_ITEMS.length,
+    view_total: SAMPLE_ITEMS.length,
+    status: 'complete',
+    sort_state: 'stable',
+    items: SAMPLE_ITEMS,
+  });
+  vi.mocked(explorerClient.snapshotClose).mockResolvedValue(undefined);
+  vi.mocked(explorerClient.snapshotRevalidate).mockResolvedValue({
+    valid: true,
+    volume_generation: 1,
+    changed: false,
+  });
+  vi.mocked(explorerClient.snapshotLocate).mockResolvedValue({
+    index: 0,
+    view_total: SAMPLE_ITEMS.length,
+    sort_state: 'stable',
+  });
+}
+
+async function renderExplorer(locale = 'en') {
+  const instance = await initI18nWithManifest(undefined, undefined, locale);
+  applyLocaleToDocument(defaultManifest, locale);
+  return render(
+    <I18nextProvider i18n={instance}>
+      <ExplorerView
+        viewId="exp-p202"
+        uri={DIR_URI}
+        locale={locale}
+        isFocusedPane={true}
+        onNavigate={vi.fn()}
+        onOpenDocument={vi.fn()}
+      />
+    </I18nextProvider>,
+  );
+}
+
+describe('P2-02 fileOps pure helpers', () => {
+  it('allows lightweight editable extensions and rejects Office/PDF/EPUB/images/binaries', () => {
+    for (const ok of ['txt', 'md', 'markdown', 'json', 'yaml', 'yml', 'toml', 'ini', 'xml', 'rs', 'ts', 'tsx', 'py', 'go', 'csv', '.gitignore', 'Dockerfile', 'script.sh']) {
+      expect(isLightweightEditableExt(ok), ok).toBe(true);
+    }
+    for (const bad of ['docx', 'xlsx', 'xlsm', 'xlsb', 'xls', 'ods', 'pptx', 'doc', 'ppt', 'pdf', 'epub', 'png', 'jpg', 'exe', 'dll', 'msi']) {
+      expect(isLightweightEditableExt(bad), bad).toBe(false);
+    }
+  });
+
+  it('selects stem properly and detects extension changes', () => {
+    expect(stemSelectionRange('report.md', false)).toEqual([0, 6]);
+    expect(stemSelectionRange('.gitignore', false)).toEqual([0, 10]);
+    expect(stemSelectionRange('folder.v1', true)).toEqual([0, 9]);
+    expect(didExtensionChange('a.txt', 'a.md', false)).toBe(true);
+    expect(didExtensionChange('a.txt', 'b.txt', false)).toBe(false);
+    expect(didExtensionChange('dir.a', 'dir.b', true)).toBe(false);
+  });
+
+  it('validates entry names against illegal and Windows reserved names', () => {
+    expect(validateClientEntryName('')).toBe('empty');
+    for (const bad of ['.', '..', 'a/b', 'a\\b', 'a:b', 'bad ', 'bad.', 'CON', 'nul.txt', 'COM1']) {
+      expect(validateClientEntryName(bad), bad).toBe('invalid');
+    }
+    expect(validateClientEntryName('notes.md')).toBeNull();
+  });
+
+  it('gates edit slot behind editEnabled and write actions behind writable', () => {
+    const readOnly = buildExplorerContextActions({ selectedCount: 1, isFile: true, name: 'notes.md', writable: false });
+    expect(readOnly.some((a) => a.id === 'rename')).toBe(false);
+    expect(readOnly.some((a) => a.id === 'edit')).toBe(false);
+
+    const p202 = buildExplorerContextActions({ selectedCount: 1, isFile: true, name: 'notes.md', writable: true });
+    expect(p202.some((a) => a.id === 'rename')).toBe(true);
+    expect(p202.some((a) => a.id === 'delete_trash')).toBe(true);
+    expect(p202.some((a) => a.id === 'edit')).toBe(false);
+
+    const futureEditMd = buildExplorerContextActions({ selectedCount: 1, isFile: true, name: 'notes.md', writable: true, editEnabled: true });
+    expect(futureEditMd.some((a) => a.id === 'edit')).toBe(true);
+    const futureEditDocx = buildExplorerContextActions({ selectedCount: 1, isFile: true, name: 'spec.docx', writable: true, editEnabled: true });
+    expect(futureEditDocx.some((a) => a.id === 'edit')).toBe(false);
+  });
+});
+
+describe('P2-02 ExplorerView file management flows', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    applyLocaleToDocument(defaultManifest, 'en');
+    setupMocks();
+    setActiveKeyMode('mode:explorer');
+  });
+
+  afterEach(() => {
+    applyLocaleToDocument(defaultManifest, 'en');
+  });
+
+  it('creates a file from template and keeps dialog open on conflict error', async () => {
+    vi.mocked(explorerClient.createFile)
+      .mockRejectedValueOnce({ code: 'INTERNAL_ERROR', params: { reason: 'already_exists', name: 'note.md' }, recoverable: true })
+      .mockResolvedValueOnce({ uri: 'file:///D:/work/new.md', name: 'new.md', kind: 'file', op_id: 1 });
+
+    await renderExplorer('en');
+    await screen.findByText('notes.md');
+
+    fireEvent.click(screen.getByTestId('explorer-new-file'));
+    await screen.findByTestId('explorer-dialog-create_file');
+    fireEvent.click(screen.getByTestId('explorer-template-markdown'));
+
+    const input = screen.getByTestId('explorer-dialog-input') as HTMLInputElement;
+    expect(input.value).toBe('note.md');
+    fireEvent.click(screen.getByTestId('explorer-dialog-submit'));
+    await screen.findByTestId('explorer-dialog-error');
+    expect(screen.getByTestId('explorer-dialog-create_file')).toBeInTheDocument();
+
+    fireEvent.change(input, { target: { value: 'new.md' } });
+    fireEvent.click(screen.getByTestId('explorer-dialog-submit'));
+
+    await waitFor(() => {
+      expect(explorerClient.createFile).toHaveBeenLastCalledWith(DIR_URI, 'new.md', '# \n');
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId('explorer-dialog-create_file')).not.toBeInTheDocument();
+    });
+  });
+
+  it('renames via context menu with extension-change hint and ignores F2 in filter input / IME', async () => {
+    vi.mocked(explorerClient.rename).mockResolvedValue({
+      uri: 'file:///D:/work/notes.txt',
+      name: 'notes.txt',
+      kind: 'file',
+      op_id: 2,
+    });
+
+    await renderExplorer('en');
+    const row = await screen.findByText('notes.md');
+    const option = row.closest('[role="option"]')!;
+    fireEvent.click(option);
+
+    // Filter input must never trigger F2 rename.
+    const filterInput = screen.getByTestId('explorer-filter-input');
+    filterInput.focus();
+    fireEvent.keyDown(filterInput, { key: 'F2' });
+    expect(screen.queryByTestId('explorer-dialog-rename')).not.toBeInTheDocument();
+
+    // Open rename via context menu.
+    fireEvent.contextMenu(option);
+    fireEvent.click(await screen.findByTestId('explorer-context-rename'));
+    const input = (await screen.findByTestId('explorer-dialog-input')) as HTMLInputElement;
+    expect(input.value).toBe('notes.md');
+
+    fireEvent.change(input, { target: { value: 'notes.txt' } });
+    expect(screen.getByTestId('explorer-rename-ext-hint')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('explorer-dialog-submit'));
+
+    await waitFor(() => {
+      expect(explorerClient.rename).toHaveBeenCalledWith('file:///D:/work/notes.md', 'notes.txt');
+    });
+  });
+
+  it('never silently permanently deletes when Recycle Bin is unsupported, and shows partial failure', async () => {
+    vi.mocked(explorerClient.deleteEntries)
+      .mockResolvedValueOnce({
+        status: 'trash_unsupported',
+        deleted: [],
+        failed: [],
+        trashed: false,
+        op_ids: [],
+      })
+      .mockResolvedValueOnce({
+        status: 'completed',
+        deleted: ['file:///D:/work/notes.md'],
+        failed: [{ uri: 'file:///D:/work/linked-dir/', error: { code: 'PERMISSION_DENIED', params: { uri: 'linked-dir' }, recoverable: true } }],
+        trashed: false,
+        op_ids: [3],
+      });
+
+    await renderExplorer('en');
+    const linkRow = (await screen.findByText('linked-dir')).closest('[role="option"]')!;
+    fireEvent.contextMenu(linkRow);
+    fireEvent.click(await screen.findByTestId('explorer-context-delete_trash'));
+
+    await waitFor(() => {
+      expect(explorerClient.deleteEntries).toHaveBeenCalledWith(['file:///D:/work/linked-dir/'], false, expect.any(Number));
+    });
+    const confirmDialog = await screen.findByTestId('explorer-dialog-delete_confirm');
+    expect(confirmDialog.textContent).toContain('Recycle Bin unavailable');
+    expect(confirmDialog.textContent).toContain('links');
+
+    fireEvent.click(screen.getByTestId('explorer-dialog-confirm-delete'));
+    await waitFor(() => {
+      expect(explorerClient.deleteEntries).toHaveBeenLastCalledWith(['file:///D:/work/linked-dir/'], true, expect.any(Number));
+    });
+    await screen.findByTestId('explorer-file-op-notice');
+  });
+
+  it('renders dialogs cleanly under German long strings and RTL direction', async () => {
+    await renderExplorer('de');
+    document.documentElement.dir = 'rtl';
+    await screen.findByText('notes.md');
+    fireEvent.click(screen.getByTestId('explorer-new-folder'));
+    expect(await screen.findByTestId('explorer-dialog-create_dir')).toBeInTheDocument();
+  });
+});

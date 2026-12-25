@@ -14,7 +14,8 @@ use omniview_engine::{
     ExplorerSearchStepResult, ExplorerSnapshotCloseArgs, ExplorerSnapshotContinueArgs,
     ExplorerSnapshotLocateArgs, ExplorerSnapshotMeta, ExplorerSnapshotOpenArgs,
     ExplorerSnapshotResolveArgs, ExplorerSnapshotRevalidateArgs, ExplorerSnapshotWindow,
-    ExplorerSnapshotWindowArgs, ExplorerSortKey,
+    ExplorerSnapshotWindowArgs, ExplorerSortKey, FsCreateDirArgs, FsCreateFileArgs, FsDeleteArgs,
+    FsDeleteResult, FsEntryResult, FsRenameArgs,
 };
 use tauri::State;
 
@@ -328,4 +329,64 @@ pub(crate) async fn explorer_search_cancel(
     search_id: u64,
 ) -> Result<(), AppError> {
     close(&state, window.label(), Search(search_id)).await
+}
+
+#[tauri::command]
+pub(crate) async fn fs_create_file(
+    state: State<'_, AppState>,
+    parent_uri: String,
+    name: String,
+    initial_text: Option<String>,
+) -> Result<FsEntryResult, AppError> {
+    spawn_engine(&state, move |engine| {
+        engine.fs_create_file_args(FsCreateFileArgs {
+            parent_uri,
+            name,
+            initial_text,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn fs_create_dir(
+    state: State<'_, AppState>,
+    parent_uri: String,
+    name: String,
+) -> Result<FsEntryResult, AppError> {
+    spawn_engine(&state, move |engine| {
+        engine.fs_create_dir_args(FsCreateDirArgs { parent_uri, name })
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn fs_rename(
+    state: State<'_, AppState>,
+    uri: String,
+    new_name: String,
+) -> Result<FsEntryResult, AppError> {
+    spawn_engine(&state, move |engine| {
+        engine.fs_rename_args(FsRenameArgs { uri, new_name })
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn fs_delete(
+    window: tauri::Window,
+    state: State<'_, AppState>,
+    uris: Vec<String>,
+    permanent: bool,
+    request_id: Option<u64>,
+) -> Result<FsDeleteResult, AppError> {
+    validate_request_id(window.label(), request_id.unwrap_or(0))?;
+    spawn_engine(&state, move |engine| {
+        engine.fs_delete_args(FsDeleteArgs {
+            uris,
+            permanent,
+            request_id,
+        })
+    })
+    .await
 }

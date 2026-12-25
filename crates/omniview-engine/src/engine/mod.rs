@@ -27,6 +27,10 @@ pub use explorer::{
     ExplorerSnapshotWindow, ExplorerSnapshotWindowArgs, ExplorerSortKey, ExplorerSortState,
     EXPLORER_LOCATIONS_COMMAND,
 };
+pub use fs_ops::{
+    FsCreateDirArgs, FsCreateFileArgs, FsDeleteArgs, FsDeleteFailure, FsDeleteResult,
+    FsDeleteStatus, FsEntryResult, FsRenameArgs,
+};
 pub use registry::ProviderRegistry;
 
 use crate::fingerprint::{

@@ -9,6 +9,8 @@ import {
   type ExplorerSortKey,
   type ExplorerSearchStartResult,
   type ExplorerSearchStepResult,
+  type FsDeleteResult,
+  type FsEntryResult,
 } from '../generated/core';
 import { engineFilterQuery } from '../components/explorer/filterSyntax';
 import { getLocalWindowId } from '../utils/windowHandoff';
@@ -184,5 +186,29 @@ export const explorerClient = {
   async searchCancel(searchId: number): Promise<void> {
     if (!isTauriRuntime() || searchId === 0) return;
     await invokeCoreCommand(CORE_COMMANDS.explorerSearchCancel, { searchId });
+  },
+
+  async createFile(parentUri: string, name: string, initialText?: string): Promise<FsEntryResult> {
+    return invokeCoreCommand(CORE_COMMANDS.fsCreateFile, {
+      parentUri,
+      name,
+      initialText: initialText ?? null,
+    });
+  },
+
+  async createDir(parentUri: string, name: string): Promise<FsEntryResult> {
+    return invokeCoreCommand(CORE_COMMANDS.fsCreateDir, { parentUri, name });
+  },
+
+  async rename(uri: string, newName: string): Promise<FsEntryResult> {
+    return invokeCoreCommand(CORE_COMMANDS.fsRename, { uri, newName });
+  },
+
+  async deleteEntries(uris: string[], permanent: boolean, requestId?: number): Promise<FsDeleteResult> {
+    return invokeCoreCommand(CORE_COMMANDS.fsDelete, {
+      uris,
+      permanent,
+      requestId: requestId ?? nextEngineRequestId(),
+    });
   },
 };

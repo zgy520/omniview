@@ -1,24 +1,36 @@
 /**
- * Context-action skeleton (EXP-14, design §4.4): an extensible action
- * list where read-only actions ship now and later file operations
- * (create/rename/move/delete) mount on the same skeleton without
- * redoing the menu layer. This phase implements no file writing, no
- * tags and no placeholder identity.
+ * Context-action skeleton (EXP-14, design §4.4; P2-02 write actions):
+ * extensible action list hosting read-only and file-management actions on
+ * the same menu layer. The reserved `edit` slot activates in P2-04.
  */
+
+import { isLightweightEditableExt } from './fileOps';
 
 export type ExplorerContextActionId =
   | 'open'
+  | 'edit'
   | 'open_default'
+  | 'rename'
+  | 'delete_trash'
+  | 'delete_permanent'
   | 'reveal'
   | 'copy_name'
   | 'copy_path'
   | 'properties'
   | 'collect';
 
-/** Actions of the folder itself, offered on the empty area of the list (EXP-36). */
-export type ExplorerFolderActionId = 'refresh' | 'paste_path' | 'reveal' | 'copy_path';
+/** Actions of the folder itself, offered on the empty area of the list (EXP-36 / P2-02). */
+export type ExplorerFolderActionId =
+  | 'new_folder'
+  | 'new_file'
+  | 'refresh'
+  | 'paste_path'
+  | 'reveal'
+  | 'copy_path';
 
-export const EXPLORER_FOLDER_ACTIONS: { id: ExplorerFolderActionId; labelKey: string }[] = [
+export const EXPLORER_FOLDER_ACTIONS: { id: ExplorerFolderActionId; labelKey: string; writeOnly?: boolean }[] = [
+  { id: 'new_folder', labelKey: 'explorer.new_folder', writeOnly: true },
+  { id: 'new_file', labelKey: 'explorer.new_file', writeOnly: true },
   { id: 'refresh', labelKey: 'explorer.refresh' },
   { id: 'paste_path', labelKey: 'explorer.paste_path' },
   { id: 'reveal', labelKey: 'explorer.reveal_in_system' },
@@ -34,11 +46,19 @@ export interface ExplorerContextAction {
 export function buildExplorerContextActions(input: {
   selectedCount: number;
   isFile?: boolean;
+  name?: string;
+  writable?: boolean;
+  editEnabled?: boolean;
 }): ExplorerContextAction[] {
   const single = input.selectedCount === 1;
   const any = input.selectedCount > 0;
+  const writable = input.writable !== false;
+  const canEdit = Boolean(input.editEnabled && input.isFile && isLightweightEditableExt(input.name ?? ''));
   return [
     { id: 'open', labelKey: 'explorer.action_open', enabled: single },
+    ...(canEdit
+      ? [{ id: 'edit' as const, labelKey: 'explorer.action_edit', enabled: single }]
+      : []),
     ...(input.isFile
       ? [{ id: 'open_default' as const, labelKey: 'app_shell.open_with_default_app', enabled: single }]
       : []),
@@ -47,6 +67,13 @@ export function buildExplorerContextActions(input: {
     // Copy system path goes through the host boundary (single target);
     // the bare path never enters frontend state.
     { id: 'copy_path', labelKey: 'explorer.copy_system_path', enabled: single },
+    ...(writable
+      ? [
+          { id: 'rename' as const, labelKey: 'explorer.rename', enabled: single },
+          { id: 'delete_trash' as const, labelKey: 'explorer.delete_trash', enabled: any },
+          { id: 'delete_permanent' as const, labelKey: 'explorer.delete_permanent', enabled: any },
+        ]
+      : []),
     { id: 'properties', labelKey: 'explorer.properties', enabled: single },
     { id: 'collect', labelKey: 'explorer.collect_add', enabled: any },
   ];

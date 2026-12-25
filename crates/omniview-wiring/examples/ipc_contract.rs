@@ -24,11 +24,13 @@ use omniview_engine::{
     ExplorerSnapshotCloseArgs, ExplorerSnapshotContinueArgs, ExplorerSnapshotLocateArgs,
     ExplorerSnapshotMeta, ExplorerSnapshotOpenArgs, ExplorerSnapshotResolveArgs,
     ExplorerSnapshotRevalidateArgs, ExplorerSnapshotStatus, ExplorerSnapshotWindow,
-    ExplorerSnapshotWindowArgs, ExplorerSortKey, ExplorerSortState, HistoryApplyArgs, HistoryState,
-    OmniViewEngine, OpenHistory, PluginInstallArgs, PluginStatusArgs, PrefsGetArgs, PrefsSetArgs,
-    ProviderInvokeArgs, RequestCancelArgs, WorkspaceSaveArgs, AD_SLOT_CONFIG_COMMAND,
-    DOC_BEGIN_READING_EPOCH_COMMAND, DOC_CLEAR_RECENT_COMMAND, ENTITLEMENT_CLEAR_TOKEN_COMMAND,
-    ENTITLEMENT_STATUS_COMMAND, EXPLORER_LOCATIONS_COMMAND, HISTORY_GET_COMMAND, PDFIUM_PLUGIN_ID,
+    ExplorerSnapshotWindowArgs, ExplorerSortKey, ExplorerSortState, FsCreateDirArgs,
+    FsCreateFileArgs, FsDeleteArgs, FsDeleteFailure, FsDeleteResult, FsDeleteStatus, FsEntryResult,
+    FsRenameArgs, HistoryApplyArgs, HistoryState, OmniViewEngine, OpenHistory, PluginInstallArgs,
+    PluginStatusArgs, PrefsGetArgs, PrefsSetArgs, ProviderInvokeArgs, RequestCancelArgs,
+    WorkspaceSaveArgs, AD_SLOT_CONFIG_COMMAND, DOC_BEGIN_READING_EPOCH_COMMAND,
+    DOC_CLEAR_RECENT_COMMAND, ENTITLEMENT_CLEAR_TOKEN_COMMAND, ENTITLEMENT_STATUS_COMMAND,
+    EXPLORER_LOCATIONS_COMMAND, HISTORY_GET_COMMAND, PDFIUM_PLUGIN_ID,
 };
 use omniview_ext_text_insights as insights;
 use omniview_viewer_epub::{
@@ -973,6 +975,14 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<ExplorerSearchCancelArgs>(&cfg),
         declaration::<ExplorerSearchHit>(&cfg),
         declaration::<ExplorerSearchStepResult>(&cfg),
+        declaration::<FsCreateFileArgs>(&cfg),
+        declaration::<FsCreateDirArgs>(&cfg),
+        declaration::<FsRenameArgs>(&cfg),
+        declaration::<FsDeleteArgs>(&cfg),
+        declaration::<FsEntryResult>(&cfg),
+        declaration::<FsDeleteFailure>(&cfg),
+        declaration::<FsDeleteStatus>(&cfg),
+        declaration::<FsDeleteResult>(&cfg),
     ]
     .concat();
     let core_commands = [
@@ -1147,6 +1157,18 @@ fn outputs() -> BTreeMap<&'static str, String> {
             ExplorerSearchCancelArgs::COMMAND,
             OmniViewEngine::explorer_search_cancel_args,
         ),
+        core_command(
+            &cfg,
+            FsCreateFileArgs::COMMAND,
+            OmniViewEngine::fs_create_file_args,
+        ),
+        core_command(
+            &cfg,
+            FsCreateDirArgs::COMMAND,
+            OmniViewEngine::fs_create_dir_args,
+        ),
+        core_command(&cfg, FsRenameArgs::COMMAND, OmniViewEngine::fs_rename_args),
+        core_command(&cfg, FsDeleteArgs::COMMAND, OmniViewEngine::fs_delete_args),
     ]
     .concat();
     let command_names = [
@@ -1209,6 +1231,10 @@ fn outputs() -> BTreeMap<&'static str, String> {
         ("explorerSearchStart", ExplorerSearchStartArgs::COMMAND),
         ("explorerSearchStep", ExplorerSearchStepArgs::COMMAND),
         ("explorerSearchCancel", ExplorerSearchCancelArgs::COMMAND),
+        ("fsCreateFile", FsCreateFileArgs::COMMAND),
+        ("fsCreateDir", FsCreateDirArgs::COMMAND),
+        ("fsRename", FsRenameArgs::COMMAND),
+        ("fsDelete", FsDeleteArgs::COMMAND),
     ]
     .map(|(key, command)| format!("  {key}: {command:?},\n"))
     .concat();
@@ -2096,6 +2122,22 @@ fn dispatch(
             engine.explorer_search_cancel_args(serde_json::from_value(args).map_err(invalid)?)?;
             Ok(Value::Null)
         }
+        FsCreateFileArgs::COMMAND => serde_json::to_value(
+            engine.fs_create_file_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        FsCreateDirArgs::COMMAND => serde_json::to_value(
+            engine.fs_create_dir_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        FsRenameArgs::COMMAND => serde_json::to_value(
+            engine.fs_rename_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        FsDeleteArgs::COMMAND => serde_json::to_value(
+            engine.fs_delete_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
         _ => Err(AppError::unsupported_action("contract", "unknown-command")),
     }
 }

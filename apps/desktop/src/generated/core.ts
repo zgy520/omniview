@@ -287,6 +287,22 @@ skipped: number, done: boolean,
  */
 complete: boolean, cancelled: boolean, };
 
+export type FsCreateFileArgs = { parentUri: string, name: string, initialText?: string | null, };
+
+export type FsCreateDirArgs = { parentUri: string, name: string, };
+
+export type FsRenameArgs = { uri: string, newName: string, };
+
+export type FsDeleteArgs = { uris: Array<string>, permanent: boolean, requestId?: number | null, };
+
+export type FsEntryResult = { uri: string, name: string, kind: ResourceKind, op_id: number, };
+
+export type FsDeleteFailure = { uri: string, error: AppError, };
+
+export type FsDeleteStatus = "completed" | "trash_unsupported" | "cancelled";
+
+export type FsDeleteResult = { status: FsDeleteStatus, deleted: Array<string>, failed: Array<FsDeleteFailure>, trashed: boolean, op_ids: Array<number>, };
+
 export type CoreCommandMap = {
   "history_get": { request: undefined; response: HistoryState };
   "history_apply": { request: HistoryApplyArgs; response: HistoryState };
@@ -327,6 +343,10 @@ export type CoreCommandMap = {
   "explorer_search_start": { request: ExplorerSearchStartArgs; response: ExplorerSearchStartResult };
   "explorer_search_step": { request: ExplorerSearchStepArgs; response: ExplorerSearchStepResult };
   "explorer_search_cancel": { request: ExplorerSearchCancelArgs; response: null };
+  "fs_create_file": { request: FsCreateFileArgs; response: FsEntryResult };
+  "fs_create_dir": { request: FsCreateDirArgs; response: FsEntryResult };
+  "fs_rename": { request: FsRenameArgs; response: FsEntryResult };
+  "fs_delete": { request: FsDeleteArgs; response: FsDeleteResult };
 };
 export const CORE_COMMANDS = {
   historyGet: "history_get",
@@ -370,4 +390,8 @@ export const CORE_COMMANDS = {
   explorerSearchStart: "explorer_search_start",
   explorerSearchStep: "explorer_search_step",
   explorerSearchCancel: "explorer_search_cancel",
+  fsCreateFile: "fs_create_file",
+  fsCreateDir: "fs_create_dir",
+  fsRename: "fs_rename",
+  fsDelete: "fs_delete",
 } as const;
