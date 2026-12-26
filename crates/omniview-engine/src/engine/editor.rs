@@ -32,6 +32,10 @@ impl EditorFsPort for VfsEditorFsAdapter {
         self.vfs.open_read(uri)
     }
 
+    fn create_atomic(&self, uri: &ResourceUri, bytes: &[u8]) -> Result<LiveResourceStat, AppError> {
+        self.vfs.writer_for(uri)?.create_atomic(uri, bytes)
+    }
+
     fn write_atomic(
         &self,
         uri: &ResourceUri,

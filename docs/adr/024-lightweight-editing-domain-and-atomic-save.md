@@ -41,6 +41,8 @@ Phase 1 的 `omniview-viewer-text` 面向极速只读查看（100 MB 日志 `< 2
 5. 保存成功后更新编辑会话基线与内容代次；若文件同时有关联只读状态/书签，联动 ADR-022 沿用规则。
 ```
 
+**独立分支 P2-30**。无基线且未明确覆盖的保存、另存为改走 `EditorFsPort::create_atomic` → `VfsWriter::create_atomic`。同目录写完并刷盘后，Windows 使用 [MoveFileExW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexw)（flags 为 0），其他平台使用 [hard_link](https://doc.rust-lang.org/std/fs/fn.hard_link.html) 后移除临时名。目标已存在时保留原件并进入差异处理。不支持独占发布时返回错误，禁止退回普通替换。对有基线文件的更新仍为上面的乐观校验，不承诺与其他进程的替换原子比较。
+
 Windows 下妥善区分权限不足、只读属性与共享占锁错误，返回可本地化的 `ErrorCode`，**严禁出现半写入截断文件或静默吞错**。
 
 ### 2.3 崩溃恢复 WAL 与工作区脏状态拦截

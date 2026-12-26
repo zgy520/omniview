@@ -111,19 +111,25 @@ impl TextEditorService {
         }
     }
 
-    // A newly named draft may outlive another writer creating the same resource.
-    // Only a confirmed absence permits an unversioned write without user consent.
-    fn target_exists(&self, uri: &ResourceUri) -> Result<bool, AppError> {
-        match self.fs.stat(uri) {
-            Ok(_) => Ok(true),
-            Err(err) if err.code == ErrorCode::FileNotFound => Ok(false),
-            Err(err) => Err(err),
+    fn write_target(
+        &self,
+        uri: &ResourceUri,
+        bytes: &[u8],
+        baseline: Option<&LiveResourceStat>,
+        force_overwrite: bool,
+    ) -> Result<LiveResourceStat, AppError> {
+        if force_overwrite {
+            self.fs.write_atomic(uri, bytes, None)
+        } else if let Some(stat) = baseline {
+            self.fs.write_atomic(uri, bytes, Some(stat))
+        } else {
+            self.fs.create_atomic(uri, bytes)
         }
     }
 
-    fn is_conflict_error(err: &AppError) -> bool {
+    fn is_conflict_error(err: &AppError, had_baseline: bool) -> bool {
         err.params.get("reason").and_then(|v| v.as_str()) == Some("write_conflict")
-            || err.code == ErrorCode::FileNotFound
+            || (had_baseline && err.code == ErrorCode::FileNotFound)
     }
 }
 
@@ -298,17 +304,7 @@ impl TextEditorPort for TextEditorService {
             ));
         }
 
-        let expected = if args.force_overwrite {
-            None
-        } else {
-            baseline.as_ref()
-        };
-        let result = if !args.force_overwrite && baseline.is_none() && self.target_exists(&uri)? {
-            Err(AppError::write_conflict(uri.as_str()))
-        } else {
-            self.fs.write_atomic(&uri, &bytes, expected)
-        };
-        match result {
+        match self.write_target(&uri, &bytes, baseline.as_ref(), args.force_overwrite) {
             Ok(new_stat) => {
                 let linked_recovery = {
                     let mut sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
@@ -344,7 +340,9 @@ impl TextEditorPort for TextEditorService {
                     conflict_truncated: false,
                 })
             }
-            Err(err) if !args.force_overwrite && Self::is_conflict_error(&err) => {
+            Err(err)
+                if !args.force_overwrite && Self::is_conflict_error(&err, baseline.is_some()) =>
+            {
                 let (disk_text, disk_stat) = self.read_disk_for_conflict(&uri, args.encoding);
                 let local_lf = normalize_to_lf(&args.content);
                 let (conflict_diff, conflict_truncated) =
@@ -398,35 +396,16 @@ impl TextEditorPort for TextEditorService {
             (same, draft.and_then(|d| d.baseline))
         };
 
-        // Check if caller wants overwrite confirmation when saving onto a different existing file.
-        if !args.force_overwrite
-            && (!same_as_current || current_baseline.is_none())
-            && self.target_exists(&target_uri)?
-        {
-            let (disk_text, disk_stat) = self.read_disk_for_conflict(&target_uri, args.encoding);
-            let local_lf = normalize_to_lf(&args.content);
-            let (conflict_diff, conflict_truncated) =
-                compute_line_diff(&disk_text, &local_lf, MAX_CONFLICT_DIFF_ROWS);
-            return Ok(EditorSaveResult {
-                status: EditorSaveStatus::Conflict,
-                uri: target_uri.as_str().to_string(),
-                title,
-                size_bytes: bytes.len() as u64,
-                baseline: disk_stat,
-                conflict_diff,
-                conflict_truncated,
-            });
-        }
-
-        let expected = if !args.force_overwrite && same_as_current {
+        let expected = if same_as_current {
             current_baseline.as_ref()
         } else {
             None
         };
-        let new_stat = match self.fs.write_atomic(&target_uri, &bytes, expected) {
+        let new_stat = match self.write_target(&target_uri, &bytes, expected, args.force_overwrite)
+        {
             Ok(stat) => stat,
             Err(err)
-                if !args.force_overwrite && same_as_current && Self::is_conflict_error(&err) =>
+                if !args.force_overwrite && Self::is_conflict_error(&err, expected.is_some()) =>
             {
                 let (disk_text, disk_stat) =
                     self.read_disk_for_conflict(&target_uri, args.encoding);
@@ -755,6 +734,29 @@ mod tests {
             }))
         }
 
+        fn create_atomic(
+            &self,
+            uri: &ResourceUri,
+            bytes: &[u8],
+        ) -> Result<LiveResourceStat, AppError> {
+            let mut files = self.files.lock().unwrap();
+            if files.contains_key(uri.as_str()) {
+                return Err(AppError::write_conflict(uri.as_str()));
+            }
+            files.insert(
+                uri.as_str().into(),
+                MemFile {
+                    bytes: bytes.to_vec(),
+                    version: 1,
+                },
+            );
+            Ok(LiveResourceStat {
+                size_bytes: bytes.len() as u64,
+                modified_unix_nanos: Some(1),
+                created_unix_nanos: Some(1),
+            })
+        }
+
         fn write_atomic(
             &self,
             uri: &ResourceUri,
@@ -971,7 +973,7 @@ mod tests {
         assert_eq!(res.status, EditorSaveStatus::Conflict);
         let res = svc
             .save_as(EditorSaveAsArgs {
-                draft_id: snap.draft_id,
+                draft_id: snap.draft_id.clone(),
                 target_uri: uri.into(),
                 content: "local".into(),
                 encoding: EditorEncoding::Utf8,
@@ -980,6 +982,29 @@ mod tests {
             })
             .unwrap();
         assert_eq!(res.status, EditorSaveStatus::Conflict);
+        assert_eq!(fs.get(uri).unwrap(), b"external");
+
+        let alternate = "file:///D:/work/alternate.md";
+        fs.put(alternate, b"other".to_vec());
+        let mut save_as = EditorSaveAsArgs {
+            draft_id: snap.draft_id,
+            target_uri: alternate.into(),
+            content: "new".into(),
+            encoding: EditorEncoding::Utf8,
+            line_ending: EditorLineEnding::Lf,
+            force_overwrite: false,
+        };
+        assert_eq!(
+            svc.save_as(save_as.clone()).unwrap().status,
+            EditorSaveStatus::Conflict
+        );
+        assert_eq!(fs.get(alternate).unwrap(), b"other");
+        save_as.force_overwrite = true;
+        assert_eq!(
+            svc.save_as(save_as).unwrap().status,
+            EditorSaveStatus::Saved
+        );
+        assert_eq!(fs.get(alternate).unwrap(), b"new");
         assert_eq!(fs.get(uri).unwrap(), b"external");
     }
 

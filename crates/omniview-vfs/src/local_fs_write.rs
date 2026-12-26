@@ -529,7 +529,77 @@ pub(crate) fn move_entry_via_copy_fallback(
     build_entry(dest_path, src_uri)
 }
 
+// Publish within the same directory. Never fall back to a replacing rename.
+#[cfg(windows)]
+fn publish_new(temp: &Path, target: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MoveFileExW(existing: *const u16, new_name: *const u16, flags: u32) -> i32;
+    }
+    let wide = |path: &Path| -> io::Result<Vec<u16>> {
+        let mut name: Vec<_> = path.as_os_str().encode_wide().collect();
+        if name.contains(&0) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        name.push(0);
+        Ok(name)
+    };
+    let from = wide(temp)?;
+    let to = wide(target)?;
+    // SAFETY: both owned strings are NUL terminated and live for the call.
+    // Zero flags prohibit replacement as well as copy-and-delete across volumes.
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn publish_new(temp: &Path, target: &Path) -> io::Result<()> {
+    fs::hard_link(temp, target)?;
+    // The target is committed. Failure to unlink the staging name cannot undo it.
+    let _ = fs::remove_file(temp);
+    Ok(())
+}
+
+fn stage_and_publish(
+    uri: &ResourceUri,
+    parent: &Path,
+    bytes: &[u8],
+    publish: impl FnOnce(&Path) -> Result<(), AppError>,
+) -> Result<(), AppError> {
+    let (temp, mut file) = create_unique_temp_file(parent).map_err(|e| map_write_io_err(uri, e))?;
+    let staged = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    let result = staged
+        .map_err(|e| map_write_io_err(uri, e))
+        .and_then(|()| publish(&temp));
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
+}
+
 impl VfsWriter for LocalFsProvider {
+    fn create_atomic(&self, uri: &ResourceUri, bytes: &[u8]) -> Result<LiveResourceStat, AppError> {
+        let target = uri_to_local_path(uri)?;
+        let parent = target
+            .parent()
+            .ok_or_else(|| AppError::invalid_uri(uri.as_str()))?;
+        stage_and_publish(uri, parent, bytes, |temp| {
+            restore_attrs_before_rename_on_windows(temp, None);
+            publish_new(temp, &target).map_err(|err| {
+                if err.kind() == io::ErrorKind::AlreadyExists {
+                    AppError::write_conflict(uri.as_str())
+                } else {
+                    map_write_io_err(uri, err)
+                }
+            })
+        })?;
+        live_stat_from_path(&target).map_err(|e| map_write_io_err(uri, e))
+    }
+
     fn write_atomic(
         &self,
         uri: &ResourceUri,
@@ -557,14 +627,7 @@ impl VfsWriter for LocalFsProvider {
             }
         }
 
-        let (tmp_path, mut tmp_file) =
-            create_unique_temp_file(parent).map_err(|e| map_write_io_err(uri, e))?;
-        let write_res = (|| -> Result<(), AppError> {
-            tmp_file
-                .write_all(bytes)
-                .map_err(|e| map_write_io_err(uri, e))?;
-            tmp_file.sync_all().map_err(|e| map_write_io_err(uri, e))?;
-            drop(tmp_file);
+        stage_and_publish(uri, parent, bytes, |tmp_path| {
             if let Some(expected) = expected_stat {
                 let current = live_stat_from_path(&target_path).map_err(|e| {
                     if e.kind() == io::ErrorKind::NotFound {
@@ -578,14 +641,9 @@ impl VfsWriter for LocalFsProvider {
                 }
             }
             let inherit_from = target_path.exists().then_some(target_path.as_path());
-            restore_attrs_before_rename_on_windows(&tmp_path, inherit_from);
-            fs::rename(&tmp_path, &target_path).map_err(|e| map_write_io_err(uri, e))?;
-            Ok(())
-        })();
-        if let Err(err) = write_res {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(err);
-        }
+            restore_attrs_before_rename_on_windows(tmp_path, inherit_from);
+            fs::rename(tmp_path, &target_path).map_err(|e| map_write_io_err(uri, e))
+        })?;
         live_stat_from_path(&target_path).map_err(|e| map_write_io_err(uri, e))
     }
 }
@@ -812,6 +870,45 @@ mod tests {
                 "expected accept: {good:?}"
             );
         }
+    }
+
+    #[test]
+    fn competing_atomic_creates_publish_one_whole_file_without_temp_leaks() {
+        let dir = temp_dir("exclusive");
+        let file = dir.join("并发 文件.txt");
+        let uri = uri_from_local_path(&file).unwrap();
+        let gate = std::sync::Barrier::new(8);
+        let results = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..8u8)
+                .map(|id| {
+                    let gate = &gate;
+                    let uri = &uri;
+                    scope.spawn(move || {
+                        let bytes = vec![id; 65537];
+                        gate.wait();
+                        (id, LocalFsProvider::new().create_atomic(uri, &bytes))
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .map(|w| w.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        let mut winner = None;
+        for (id, result) in results {
+            match result {
+                Ok(stat) => {
+                    assert!(winner.replace(id).is_none());
+                    assert_eq!(stat.size_bytes, 65537);
+                }
+                Err(err) => assert_eq!(err.params["reason"], "write_conflict"),
+            }
+        }
+        assert_eq!(fs::read(&file).unwrap(), vec![winner.unwrap(); 65537]);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_file(file).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
 
     #[test]

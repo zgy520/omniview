@@ -183,6 +183,9 @@ pub trait VfsAccessor: Send + Sync {
 
 /// Phase 2+ 原子写回端口：要求临时文件 + fsync + 原子替换，支持基于 LiveResourceStat 的外部冲突校验
 pub trait VfsWriter: Send + Sync {
+    /// 仅当目标不存在才一次性发布完整内容。重名返回 write_conflict。
+    fn create_atomic(&self, uri: &ResourceUri, bytes: &[u8]) -> Result<LiveResourceStat, AppError>;
+
     fn write_atomic(
         &self,
         uri: &ResourceUri,

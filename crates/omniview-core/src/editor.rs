@@ -379,6 +379,9 @@ pub struct EditorSavePastedImageResult {
 /// Minimal headless filesystem port injected into `omniview-editor-text` so the
 /// editor crate stays strictly decoupled from `omniview-vfs` and platform I/O.
 pub trait EditorFsPort: Send + Sync {
+    /// Publish complete contents only if the destination is absent, or return write_conflict.
+    fn create_atomic(&self, uri: &ResourceUri, bytes: &[u8]) -> Result<LiveResourceStat, AppError>;
+
     fn stat(&self, uri: &ResourceUri) -> Result<VfsEntry, AppError>;
     fn open_read(&self, uri: &ResourceUri) -> Result<Box<dyn ResourceHandle>, AppError>;
     fn write_atomic(

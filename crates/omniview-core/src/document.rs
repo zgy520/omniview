@@ -382,6 +382,9 @@ pub trait VfsFileOps: Send + Sync {
 
 /// Phase 2+ atomic write-back port enforcing temp-write + fsync + replace with optional conflict check.
 pub trait VfsWriter: Send + Sync {
+    /// Publish complete contents only if the destination is absent, or return write_conflict.
+    fn create_atomic(&self, uri: &ResourceUri, bytes: &[u8]) -> Result<LiveResourceStat, AppError>;
+
     fn write_atomic(
         &self,
         uri: &ResourceUri,
