@@ -5,10 +5,39 @@ const UTF8_BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
 const UTF16_LE_BOM: &[u8] = &[0xFF, 0xFE];
 const UTF16_BE_BOM: &[u8] = &[0xFE, 0xFF];
 
-/// Detects the most likely encoding of `bytes` using BOM precedence, strict
-/// UTF-8 validation, and `chardetng` fallback. Refuses unsupported legacy
-/// encodings (e.g. Shift_JIS, EUC-KR, Big5, Windows-1252) rather than silently
-/// misdecoding and corrupting them as GB18030.
+/// Detects BOM-less UTF-16LE / UTF-16BE by checking for regular NUL byte cadence
+/// in ASCII-heavy text before trusting `std::str::from_utf8` (since UTF-8 allows `\0`).
+fn detect_bomless_utf16(bytes: &[u8]) -> Option<EditorEncoding> {
+    if bytes.len() < 4 || !bytes.contains(&0) {
+        return None;
+    }
+    let sample = &bytes[..bytes.len().min(4096)];
+    let pair_count = sample.len() / 2;
+    if pair_count < 2 {
+        return None;
+    }
+    let mut even_nuls = 0usize;
+    let mut odd_nuls = 0usize;
+    for pair in sample.as_chunks::<2>().0 {
+        if pair[0] == 0 && pair[1] != 0 {
+            even_nuls += 1;
+        } else if pair[1] == 0 && pair[0] != 0 {
+            odd_nuls += 1;
+        }
+    }
+    if odd_nuls >= 2 && odd_nuls * 4 >= pair_count && even_nuls == 0 {
+        Some(EditorEncoding::Utf16Le)
+    } else if even_nuls >= 2 && even_nuls * 4 >= pair_count && odd_nuls == 0 {
+        Some(EditorEncoding::Utf16Be)
+    } else {
+        None
+    }
+}
+
+/// Detects the most likely encoding of `bytes` using BOM precedence, BOM-less
+/// UTF-16 NUL-cadence detection, strict UTF-8 validation, and `chardetng` fallback.
+/// Refuses unsupported legacy encodings (e.g. Shift_JIS, EUC-KR, Big5, Windows-1252)
+/// rather than silently misdecoding and corrupting them as GB18030.
 pub fn detect_encoding(bytes: &[u8]) -> Result<EditorEncoding, AppError> {
     if bytes.starts_with(UTF8_BOM) {
         return Ok(EditorEncoding::Utf8Bom);
@@ -19,7 +48,13 @@ pub fn detect_encoding(bytes: &[u8]) -> Result<EditorEncoding, AppError> {
     if bytes.starts_with(UTF16_BE_BOM) {
         return Ok(EditorEncoding::Utf16Be);
     }
-    if bytes.is_empty() || std::str::from_utf8(bytes).is_ok() {
+    if bytes.is_empty() {
+        return Ok(EditorEncoding::Utf8);
+    }
+    if let Some(utf16) = detect_bomless_utf16(bytes) {
+        return Ok(utf16);
+    }
+    if std::str::from_utf8(bytes).is_ok() {
         return Ok(EditorEncoding::Utf8);
     }
     let mut detector = chardetng::EncodingDetector::new();

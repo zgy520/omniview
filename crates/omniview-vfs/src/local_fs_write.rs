@@ -75,7 +75,7 @@ fn hide_temp_file_on_windows(path: &Path) {
 /// Clears the temp-file `FILE_ATTRIBUTE_HIDDEN` bit before atomic rename on Windows.
 /// When `inherit_from` exists (overwrite/copy), preserves its non-reparse attributes;
 /// otherwise restores `FILE_ATTRIBUTE_NORMAL` so newly saved/copied files stay visible.
-fn restore_attrs_before_rename_on_windows(tmp_path: &Path, inherit_from: Option<&Path>) {
+pub(crate) fn restore_attrs_before_rename_on_windows(tmp_path: &Path, inherit_from: Option<&Path>) {
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;
@@ -122,7 +122,7 @@ fn restore_attrs_before_rename_on_windows(tmp_path: &Path, inherit_from: Option<
     }
 }
 
-fn create_unique_temp_file(parent: &Path) -> io::Result<(PathBuf, File)> {
+pub(crate) fn create_unique_temp_file(parent: &Path) -> io::Result<(PathBuf, File)> {
     let pid = std::process::id();
     for _ in 0..64 {
         let seq = NEXT_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -199,6 +199,20 @@ fn is_cross_device_error(err: &io::Error) -> bool {
         let _ = err;
         false
     }
+}
+
+fn same_path_platform(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    if cfg!(windows) {
+        let ca = canonicalize_existing(a).unwrap_or_else(|_| a.to_path_buf());
+        let cb = canonicalize_existing(b).unwrap_or_else(|_| b.to_path_buf());
+        return ca
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&cb.to_string_lossy());
+    }
+    false
 }
 
 fn path_is_same_or_descendant(dir: &Path, candidate: &Path) -> bool {
@@ -503,6 +517,9 @@ pub(crate) fn move_entry_via_copy_fallback(
         return Err(err);
     }
     if ctx.skipped_links > 0 {
+        if created_root {
+            let _ = delete_path_permanent(dest_path, src_uri, &CancelToken::new());
+        }
         return Err(AppError::cross_volume_contains_links(
             src_uri.as_str(),
             ctx.skipped_links,
@@ -672,7 +689,7 @@ impl VfsFileOps for LocalFsProvider {
         else {
             return Ok(FileOpOutcome::Skipped);
         };
-        if dest_path == src_path {
+        if same_path_platform(&dest_path, &src_path) {
             return build_entry(&src_path, src_uri).map(FileOpOutcome::Completed);
         }
         match fs::rename(&src_path, &dest_path) {
@@ -725,6 +742,9 @@ impl VfsFileOps for LocalFsProvider {
         else {
             return Ok(FileOpOutcome::Skipped);
         };
+        if same_path_platform(&dest_path, &src_path) {
+            return build_entry(&src_path, src_uri).map(FileOpOutcome::Completed);
+        }
         let mut ctx = CopyContext {
             uri_hint: src_uri,
             policy,

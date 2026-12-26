@@ -2111,6 +2111,9 @@
     "default_video": "비디오",
     "default_file": "파일",
     "default_document": "문서",
-    "snapshot_sent": "스크린샷을 캔버스로 보냈습니다"
+    "snapshot_sent": "스크린샷을 캔버스로 보냈습니다",
+    "import_ovnote": ".ovnote 가져오기",
+    "import_success": "{pages}페이지 및 첨부파일 {assets}개를 가져왔습니다",
+    "import_failed": ".ovnote 가져오기에 실패했습니다"
   }
 }

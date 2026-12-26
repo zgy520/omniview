@@ -5,23 +5,57 @@
 
 use crate::cas;
 use omniview_core::{
-    AppError, CanvasAttachmentDto, CanvasBlockDto, NotePageSnapshot, NotePageSummary,
-    NoteSectionSummary, NotebookSummary, NotesAttachmentMode, NotesCasPort,
+    AppError, CanvasAttachmentDto, CanvasBlockDto, CanvasEdgeDto, NotePageSnapshot,
+    NotePageSummary, NoteSectionSummary, NotebookSummary, NotesAttachmentMode, NotesCasPort,
     NotesExportMarkdownArgs, NotesExportOvnoteArgs, NotesExportResult, NotesExportScope,
-    NotesStoragePort, NotesTreeSnapshot, ResourceUri, MAX_CANVAS_MANAGED_ATTACHMENT_BYTES,
+    NotesImportOvnoteArgs, NotesImportResult, NotesSavePagePatchArgs, NotesStoragePort,
+    NotesTreeSnapshot, ResourceUri, MAX_CANVAS_MANAGED_ATTACHMENT_BYTES,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
-use std::io::{Cursor, Write};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io::{Cursor, Read, Write};
 use std::time::{SystemTime, UNIX_EPOCH};
+use uuid::Uuid;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 pub const OVNOTE_FORMAT: &str = "omniview.ovnote";
 pub const OVNOTE_FORMAT_VERSION: u32 = 1;
 const MAX_OVNOTE_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_OVNOTE_ENTRIES: usize = 4096;
 const MAX_EXPORT_NAME_CHARS: usize = 64;
+
+struct TempFileGuard(std::path::PathBuf);
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn is_safe_archive_path(path: &str) -> bool {
+    if path.is_empty() || path.starts_with('/') || path.starts_with('\\') || path.contains('\\') {
+        return false;
+    }
+    if path.contains(':') || path.contains('\0') {
+        return false;
+    }
+    !path
+        .split('/')
+        .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+}
+
+fn escape_md_label(raw: &str) -> String {
+    raw.replace('\\', "\\\\")
+        .replace(']', "\\]")
+        .replace('\n', " ")
+}
+
+fn escape_md_url(raw: &str) -> String {
+    raw.replace(' ', "%20")
+        .replace('(', "%28")
+        .replace(')', "%29")
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OvnoteAttachmentEntry {
@@ -227,7 +261,14 @@ pub fn export_ovnote(
     let attachments_map = collect_attachments(ctx.storage, &snapshots)?;
 
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-    let mut writer = ZipWriter::new(Cursor::new(Vec::<u8>::new()));
+    // Stream ZIP output directly to a scoped temp file so large exports avoid
+    // repeated heap reallocation and buffer doubling in memory.
+    let tmp_path =
+        std::env::temp_dir().join(format!("omniview-export-{}.ovnote.tmp", Uuid::now_v7()));
+    let _tmp_guard = TempFileGuard(tmp_path.clone());
+    let tmp_file = std::fs::File::create(&tmp_path)
+        .map_err(|e| AppError::internal(format!("export temp file: {e}")))?;
+    let mut writer = ZipWriter::new(std::io::BufWriter::new(tmp_file));
     let mut total_uncompressed: u64 = 0;
 
     let mut page_index = Vec::with_capacity(snapshots.len());
@@ -324,10 +365,21 @@ pub fn export_ovnote(
         .write_all(&manifest_bytes)
         .map_err(|e| AppError::internal(format!("zip write manifest: {e}")))?;
 
-    let cursor = writer
+    let mut buf_writer = writer
         .finish()
         .map_err(|e| AppError::internal(format!("zip finish: {e}")))?;
-    let zip_bytes = cursor.into_inner();
+    buf_writer
+        .flush()
+        .map_err(|e| AppError::internal(format!("zip flush: {e}")))?;
+    drop(buf_writer);
+
+    let file_len = std::fs::metadata(&tmp_path)
+        .map_err(|e| AppError::internal(format!("export temp stat: {e}")))?
+        .len();
+    let mut zip_bytes = Vec::with_capacity(file_len as usize);
+    std::fs::File::open(&tmp_path)
+        .and_then(|mut f| f.read_to_end(&mut zip_bytes))
+        .map_err(|e| AppError::internal(format!("export temp read: {e}")))?;
     ctx.cas.write_atomic(&output_uri, &zip_bytes)?;
 
     Ok(NotesExportResult {
@@ -336,7 +388,7 @@ pub fn export_ovnote(
         blocks_exported,
         managed_assets_exported,
         linked_assets_referenced,
-        bytes_written: zip_bytes.len() as u64,
+        bytes_written: file_len,
     })
 }
 
@@ -398,7 +450,7 @@ fn render_block_markdown(
                 .and_then(Value::as_str)
                 .unwrap_or("");
             let src = resolve_att_ref(&payload);
-            format!("![{caption}]({src})")
+            format!("![{}]({})", escape_md_label(caption), escape_md_url(&src))
         }
         "link" => {
             let url = payload.get("url").and_then(Value::as_str).unwrap_or("");
@@ -409,9 +461,13 @@ fn render_block_markdown(
                 .unwrap_or(url);
             let note = payload.get("note").and_then(Value::as_str).unwrap_or("");
             if note.is_empty() {
-                format!("- [{title}]({url})")
+                format!("- [{}]({})", escape_md_label(title), escape_md_url(url))
             } else {
-                format!("- [{title}]({url})\n  {note}")
+                format!(
+                    "- [{}]({})\n  {note}",
+                    escape_md_label(title),
+                    escape_md_url(url)
+                )
             }
         }
         "doc_ref" => {
@@ -433,7 +489,11 @@ fn render_block_markdown(
                     out.push('\n');
                 }
             }
-            out.push_str(&format!("- Source: [{title}]({src})"));
+            out.push_str(&format!(
+                "- Source: [{}]({})",
+                escape_md_label(title),
+                escape_md_url(src)
+            ));
             if let Some(ref anchor) = block.anchor_json {
                 out.push_str(&format!(" (`{anchor}`)"));
             }
@@ -450,7 +510,7 @@ fn render_block_markdown(
                     "Video"
                 });
             let src = resolve_att_ref(&payload);
-            let mut out = format!("- [{title}]({src})");
+            let mut out = format!("- [{}]({})", escape_md_label(title), escape_md_url(&src));
             if let Some(items) = payload.get("timestamps").and_then(Value::as_array) {
                 for item in items {
                     let sec = item
@@ -492,7 +552,7 @@ fn render_block_markdown(
                         .map(str::to_string)
                 })
                 .unwrap_or_else(|| "File".to_string());
-            format!("- [{title}]({uri})")
+            format!("- [{}]({})", escape_md_label(&title), escape_md_url(uri))
         }
         other => {
             let mut out = String::new();
@@ -641,11 +701,11 @@ pub fn export_markdown_dir(
         let base_stem = sanitize_export_name(&snap.page.title);
         let mut stem = base_stem.clone();
         let mut counter = 2usize;
-        while used_stems.contains(&stem) {
+        while used_stems.contains(&stem.to_ascii_lowercase()) {
             stem = format!("{base_stem}-{counter}");
             counter += 1;
         }
-        used_stems.insert(stem.clone());
+        used_stems.insert(stem.to_ascii_lowercase());
 
         let md = render_page_markdown(snap, &att_rel_paths, &attachments_map);
         let md_bytes = md.as_bytes();
@@ -732,4 +792,309 @@ pub fn verify_ovnote_bytes(bytes: &[u8]) -> Result<OvnoteManifest, AppError> {
     }
 
     Ok(manifest)
+}
+
+fn read_zip_entry_bounded(
+    archive: &mut zip::ZipArchive<Cursor<&[u8]>>,
+    name: &str,
+    max_bytes: u64,
+    total_read: &mut u64,
+) -> Result<Vec<u8>, AppError> {
+    if !is_safe_archive_path(name) {
+        return Err(AppError::internal("ovnote_unsafe_archive_path"));
+    }
+    let entry = archive
+        .by_name(name)
+        .map_err(|e| AppError::internal(format!("ovnote missing entry {name}: {e}")))?;
+    let mut buf = Vec::new();
+    let mut limited = entry.take(max_bytes.saturating_add(1));
+    limited
+        .read_to_end(&mut buf)
+        .map_err(|e| AppError::internal(format!("ovnote read entry {name}: {e}")))?;
+    if buf.len() as u64 > max_bytes {
+        return Err(AppError::internal("ovnote_entry_too_large"));
+    }
+    *total_read = total_read.saturating_add(buf.len() as u64);
+    if *total_read > MAX_OVNOTE_TOTAL_BYTES {
+        return Err(AppError::internal("ovnote_exceeds_size_limit"));
+    }
+    Ok(buf)
+}
+
+/// Imports an `.ovnote` archive into a brand-new Notebook with fresh UUID v7 keys,
+/// remapping sections, pages, blocks, edges, and managed/linked attachments while
+/// preserving unknown block types losslessly.
+pub fn import_ovnote(
+    ctx: &ExportContext<'_>,
+    hlc_fn: &dyn Fn() -> String,
+    args: &NotesImportOvnoteArgs,
+) -> Result<NotesImportResult, AppError> {
+    let input_uri = ResourceUri::parse(&args.input_uri)?;
+    let archive_bytes = ctx
+        .cas
+        .read_full(&input_uri, MAX_OVNOTE_TOTAL_BYTES as usize)?;
+    let mut archive = zip::ZipArchive::new(Cursor::new(archive_bytes.as_slice()))
+        .map_err(|e| AppError::internal(format!("ovnote open zip: {e}")))?;
+    if archive.len() > MAX_OVNOTE_ENTRIES {
+        return Err(AppError::internal("ovnote_too_many_entries"));
+    }
+    for idx in 0..archive.len() {
+        let entry = archive
+            .by_index(idx)
+            .map_err(|e| AppError::internal(format!("ovnote index {idx}: {e}")))?;
+        if !is_safe_archive_path(entry.name()) {
+            return Err(AppError::internal("ovnote_unsafe_archive_path"));
+        }
+    }
+
+    let mut total_read = 0u64;
+    let manifest_bytes = read_zip_entry_bounded(
+        &mut archive,
+        "manifest.json",
+        4 * 1024 * 1024,
+        &mut total_read,
+    )?;
+    let manifest: OvnoteManifest = serde_json::from_slice(&manifest_bytes)
+        .map_err(|e| AppError::internal(format!("ovnote parse manifest: {e}")))?;
+    if manifest.format != OVNOTE_FORMAT {
+        return Err(AppError::internal("ovnote_invalid_format"));
+    }
+    if manifest.format_version != OVNOTE_FORMAT_VERSION {
+        return Err(AppError::internal("ovnote_unsupported_version"));
+    }
+
+    let now = now_unix_ms();
+    let nb_title = manifest
+        .tree
+        .notebooks
+        .first()
+        .map(|n| n.title.clone())
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or_else(|| "Imported".to_string());
+    let new_nb_id = Uuid::now_v7().to_string();
+    ctx.storage
+        .create_notebook(&new_nb_id, &nb_title, ctx.device_id, &hlc_fn(), now)?;
+
+    let mut sec_map: HashMap<String, String> = HashMap::new();
+    for sec in &manifest.tree.sections {
+        let new_sec_id = Uuid::now_v7().to_string();
+        ctx.storage.create_section(
+            &new_sec_id,
+            &new_nb_id,
+            &sec.title,
+            ctx.device_id,
+            &hlc_fn(),
+            now,
+        )?;
+        sec_map.insert(sec.id.clone(), new_sec_id);
+    }
+
+    let mut default_sec_id: Option<String> = None;
+    let mut page_map: HashMap<String, String> = HashMap::new();
+    let mut first_page_id: Option<String> = None;
+    let mut loaded_pages: Vec<(String, NotePageSnapshot)> =
+        Vec::with_capacity(manifest.pages.len());
+    for page_entry in &manifest.pages {
+        let page_bytes = read_zip_entry_bounded(
+            &mut archive,
+            &page_entry.path,
+            32 * 1024 * 1024,
+            &mut total_read,
+        )?;
+        let snap: NotePageSnapshot = serde_json::from_slice(&page_bytes)
+            .map_err(|e| AppError::internal(format!("ovnote parse page: {e}")))?;
+        if snap.page.id != page_entry.id {
+            return Err(AppError::internal("ovnote_page_id_mismatch"));
+        }
+        let target_sec = match sec_map.get(&page_entry.section_id) {
+            Some(id) => id.clone(),
+            None => match default_sec_id {
+                Some(ref id) => id.clone(),
+                None => {
+                    let sid = Uuid::now_v7().to_string();
+                    ctx.storage.create_section(
+                        &sid,
+                        &new_nb_id,
+                        &nb_title,
+                        ctx.device_id,
+                        &hlc_fn(),
+                        now,
+                    )?;
+                    default_sec_id = Some(sid.clone());
+                    sid
+                }
+            },
+        };
+        let new_page_id = Uuid::now_v7().to_string();
+        ctx.storage.create_page(
+            &new_page_id,
+            &target_sec,
+            &snap.page.title,
+            ctx.device_id,
+            &hlc_fn(),
+            now,
+        )?;
+        if first_page_id.is_none() {
+            first_page_id = Some(new_page_id.clone());
+        }
+        page_map.insert(snap.page.id.clone(), new_page_id.clone());
+        loaded_pages.push((new_page_id, snap));
+    }
+
+    // Ingest managed & linked attachments using the first imported page as anchor.
+    let mut att_map: HashMap<String, String> = HashMap::new();
+    let mut managed_assets_imported: u32 = 0;
+    let anchor_page = first_page_id.clone();
+    for att in &manifest.attachments {
+        let Some(ref page_id) = anchor_page else {
+            break;
+        };
+        match att.storage_mode {
+            NotesAttachmentMode::Managed => {
+                let archive_path = att
+                    .archive_path
+                    .as_deref()
+                    .ok_or_else(|| AppError::internal("ovnote_managed_missing_path"))?;
+                let data = read_zip_entry_bounded(
+                    &mut archive,
+                    archive_path,
+                    MAX_CANVAS_MANAGED_ATTACHMENT_BYTES as u64,
+                    &mut total_read,
+                )?;
+                let actual_hash = blake3::hash(&data).to_hex().to_string();
+                if actual_hash != att.blake3_hash {
+                    return Err(AppError::internal("ovnote_asset_hash_mismatch"));
+                }
+                let hlc_ts = hlc_fn();
+                let cas_ctx = cas::CasContext {
+                    storage: ctx.storage,
+                    cas: ctx.cas,
+                    app_data_uri: ctx.app_data_uri,
+                    device_id: ctx.device_id,
+                    hlc_ts: &hlc_ts,
+                };
+                let ingested = cas::ingest_managed(&cas_ctx, page_id, &att.mime, &data)?;
+                att_map.insert(att.id.clone(), ingested.attachment.id);
+                managed_assets_imported = managed_assets_imported.saturating_add(1);
+            }
+            NotesAttachmentMode::Linked => {
+                if let Some(ref local_uri) = att.local_uri {
+                    if let Ok(ingested) = cas::register_linked(
+                        ctx.storage,
+                        ctx.device_id,
+                        &hlc_fn(),
+                        page_id,
+                        local_uri,
+                        &att.mime,
+                        att.size_bytes,
+                    ) {
+                        att_map.insert(att.id.clone(), ingested.attachment.id);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut pages_imported: u32 = 0;
+    let mut blocks_imported: u32 = 0;
+    for (new_page_id, snap) in loaded_pages {
+        let mut block_id_map: HashMap<String, String> = HashMap::new();
+        let mut upsert_blocks: Vec<CanvasBlockDto> = Vec::with_capacity(snap.blocks.len());
+        for blk in &snap.blocks {
+            let new_blk_id = Uuid::now_v7().to_string();
+            block_id_map.insert(blk.id.clone(), new_blk_id.clone());
+            let new_atts: Vec<String> = blk
+                .attachment_ids
+                .iter()
+                .filter_map(|old| att_map.get(old).cloned())
+                .collect();
+            let payload_json = match serde_json::from_str::<Value>(&blk.payload_json) {
+                Ok(mut val) => {
+                    if let Some(old_att) = val
+                        .get("attachmentId")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                    {
+                        if let Some(new_att) = att_map.get(&old_att) {
+                            if let Some(obj) = val.as_object_mut() {
+                                obj.insert(
+                                    "attachmentId".to_string(),
+                                    Value::String(new_att.clone()),
+                                );
+                            }
+                        }
+                    }
+                    serde_json::to_string(&val).unwrap_or_else(|_| blk.payload_json.clone())
+                }
+                Err(_) => blk.payload_json.clone(),
+            };
+            upsert_blocks.push(CanvasBlockDto {
+                id: new_blk_id,
+                page_id: new_page_id.clone(),
+                block_type: blk.block_type.clone(),
+                x: blk.x,
+                y: blk.y,
+                w: blk.w,
+                h: blk.h,
+                z_index: blk.z_index,
+                payload_json,
+                attachment_ids: new_atts,
+                file_id: blk.file_id.clone(),
+                canonical_key: blk.canonical_key.clone(),
+                source_uri: blk.source_uri.clone(),
+                anchor_json: blk.anchor_json.clone(),
+                source_missing: false,
+                fallback_text: blk.fallback_text.clone(),
+                schema_version: blk.schema_version,
+                updated_at: now,
+            });
+        }
+        let mut upsert_edges: Vec<CanvasEdgeDto> = Vec::with_capacity(snap.edges.len());
+        for edge in &snap.edges {
+            let Some(new_from) = block_id_map.get(&edge.from_block_id) else {
+                continue;
+            };
+            let Some(new_to) = block_id_map.get(&edge.to_block_id) else {
+                continue;
+            };
+            if new_from == new_to {
+                continue;
+            }
+            upsert_edges.push(CanvasEdgeDto {
+                id: Uuid::now_v7().to_string(),
+                page_id: new_page_id.clone(),
+                from_block_id: new_from.clone(),
+                to_block_id: new_to.clone(),
+                from_port: edge.from_port.clone(),
+                to_port: edge.to_port.clone(),
+                style_json: edge.style_json.clone(),
+                label: edge.label.clone(),
+                updated_at: now,
+            });
+        }
+        blocks_imported = blocks_imported.saturating_add(upsert_blocks.len() as u32);
+        ctx.storage.apply_page_patch(
+            &NotesSavePagePatchArgs {
+                page_id: new_page_id,
+                viewport: Some(snap.viewport),
+                upsert_blocks,
+                delete_block_ids: Vec::new(),
+                upsert_edges,
+                delete_edge_ids: Vec::new(),
+                source_view_id: None,
+            },
+            ctx.device_id,
+            &hlc_fn(),
+            now,
+        )?;
+        pages_imported = pages_imported.saturating_add(1);
+    }
+
+    Ok(NotesImportResult {
+        notebook_id: new_nb_id,
+        first_page_id,
+        pages_imported,
+        blocks_imported,
+        managed_assets_imported,
+    })
 }

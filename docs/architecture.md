@@ -24,7 +24,7 @@ flowchart TD
     end
 
     Wiring["crates/omniview-wiring (极薄组装根 · 按平台注册 Providers / Extensions / Adapters)"]
-    FFI["crates/omniview-ffi (C ABI 桥接 · 11 个导出函数 · 尚无原生壳接入)"]
+    FFI["crates/omniview-ffi (C ABI 桥接 · 14 个导出函数 · 尚无原生壳接入)"]
     Engine["crates/omniview-engine (纯微内核 · 零具体 Viewer 依赖 · 会话/路由/事件总线/有界调度)"]
     Core["crates/omniview-core (PlatformHost · EventSink · CancelToken · ResourceUri · VfsPorts · DocumentProvider · Capability Facets · AnchorCoordinate · AppError)"]
     Vfs["crates/omniview-vfs (URI 路由: 现有 file:// · 预留 disk:// · content:// · https:// · archive://)"]
@@ -642,7 +642,8 @@ pub struct AppError {
     - VFS 与网页（Phase 3 / 长期插件）：`vfs_list_dir(uri)` / `vfs_stat(uri)` / `vfs_list_volumes()` / `web_fetch_preview(uri)`
     - 跨设备同步（Phase 3/4）：`sync_status()` / `sync_pair_device(...)` / `sync_trigger()` / `sync_pull_blob(file_id)`
   - **轨道 B（高易变格式与扩展动作统一分发）**：
-    - `doc_invoke(doc_id, action, payload, request_id)`：透传至 `DocumentSession::invoke`（及挂载在会话上的独立扩展如 `omniview-ext-text-insights`，其动作沿用 `text.*` 前缀），覆盖 `text.*`、`pdf.*`、`image.*`、`epub.*`、`office.*` 以及未来动态/隔离进程插件动作，**外壳层与 `omniview-ffi` 零样板扩张**。
+    - `doc_invoke(doc_id, action, payload, request_id)`：透传至 `DocumentSession::invoke`（及挂载在会话上的独立扩展如 `omniview-ext-text-insights`，其动作沿用 `text.*` 前缀），覆盖 `text.*`、`pdf.*`、`image.*`、`epub.*`、`office.*` 以及未来动态/隔离进程插件动作，**外壳层与 `omniview-ffi` 零样板扩张**；非文档领域（`fs` / `editor` / `notes` 及扩展 `DomainService`）统一经 `domain_invoke` 派发。
+    - **Phase 2 无头领域与契约（ADR-023 / 024 / 025）**：`VfsFileOps`（创建/重命名/移动/复制/永久删除/回收站）、`omniview-editor-text`（轻量级编辑、原子写回、OCC Diff、`recovery/*.wal` 崩溃恢复）、`omniview-notes`（自由记事与无限画布、BLAKE3 CAS 外部附件、`.ovnote` 流式导出与有界无损导入、Markdown+附件导出）；SQLite 迁移演进至 `V007__notes_canvas.sql` 与只增不改 `V008__notes_sync_hygiene.sql`（`canvas_block_attachments` 软删除列、`canvas_block_refs.device_id`、`canvas_edges` 端点索引、`canvas_local_uri_bindings` 设备本地 URI 绑定表）。新增引擎事件：`ResourceMutated`、`FileOpProgress`、`DocumentContentSaved`、`NotesPageChanged`、`NotesTreeChanged`。
     - `office.project_sheet` 接受工作表序号、冻结行数、排序列与方向、各列包含条件，基于完整只读工作表快照返回可见行到物理行的映射及跨行合并阻断标记。映射只属于当前视图，不持久化。搜索、公式和保存位置使用物理行。
     - `office.projected_range` 接受 `{ window, physical_rows }`，窗口起始行为视图坐标，物理行列表不超过 500 行。返回与普通窗口相同的结构，单元格、行高、公式与合并信息按视图顺序排列。
     - `office.search_sheet` 为单表搜索原语：接受 `{ sheet_index, query, case_sensitive?, max_hits? }`，按物理行列顺序返回 `{ hits: [{ row, col, value }], total_hits, truncated }`。匹配对象是显示值（公式缓存值、日期/布尔/错误值的显示文本，错误值如 `#DIV/0!`），子串匹配、无整词模式；`value` 预览截断至 512 字符（匹配仍用完整显示值）。`max_hits` 省略默认 500、钳制到 1..=2000；`total_hits` 为该表完整计数，`truncated` 表示命中数超过返回条数。整簿跨表查找由前端逐表串行复用本原语渐进呈现（总上限 500，逐表传剩余配额；达上限且仍有未扫表时总数只是下界，界面按“至少”呈现）。搜索前先经观察句柄核对已接管来源版本，外部替换/删除/锁/权限以 `source_changed` / `missing` / `sharing_violation` / `access_denied` 透传，不把旧代次命中当当前结果。取消经 `request_id`：XLSX/XLSM/XLSB 流式扫描每 1024 格检查，冷表元数据加载与 XLS/ODS 密集解析（calamine 单次调用）无中途检查点，取消只能在调用返回后生效；搜索持有工作簿锁期间同文档其他操作排队。隐藏表判定以 calamine `sheets_metadata` 可见性为准（OOXML 元数据为回退），覆盖 XLSX/XLSM/XLSB/XLS/ODS。

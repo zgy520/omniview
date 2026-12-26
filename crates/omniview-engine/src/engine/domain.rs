@@ -6,7 +6,7 @@ use omniview_core::{
     NotesAppendDocRefArgs, NotesCreateNotebookArgs, NotesCreatePageArgs, NotesCreateSectionArgs,
     NotesDeleteNotebookArgs, NotesDeletePageArgs, NotesDeleteSectionArgs,
     NotesEnsureDefaultPageArgs, NotesExportMarkdownArgs, NotesExportOvnoteArgs,
-    NotesIngestFileUriArgs, NotesLoadPageArgs, NotesProbeFileUriArgs,
+    NotesImportOvnoteArgs, NotesIngestFileUriArgs, NotesLoadPageArgs, NotesProbeFileUriArgs,
     NotesRegisterLinkedAttachmentArgs, NotesRenameNotebookArgs, NotesRenamePageArgs,
     NotesRenameSectionArgs, NotesSavePagePatchArgs,
 };
@@ -98,7 +98,7 @@ impl OmniViewEngine {
         }
 
         match domain {
-            "fs" => self.dispatch_fs_domain(action, payload),
+            "fs" => self.dispatch_fs_domain(action, payload, &ctx),
             "editor" => self.dispatch_editor_domain(action, payload),
             "notes" => self.dispatch_notes_domain(action, payload),
             _ => Err(AppError::unsupported_operation(&format!(
@@ -130,61 +130,66 @@ impl OmniViewEngine {
             return service.invoke_binary(action, header, bytes, &ctx);
         }
 
+        let header_str = |camel: &str, snake: &str| -> Option<String> {
+            header
+                .get(camel)
+                .or_else(|| header.get(snake))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+
         match (domain, action) {
             ("editor", "save_pasted_image") => {
-                let doc_uri = header
-                    .get("doc_uri")
-                    .and_then(Value::as_str)
+                let doc_uri = header_str("docUri", "doc_uri")
                     .ok_or_else(|| AppError::internal("missing doc_uri in header"))?;
                 encode_result(
                     domain,
                     action,
-                    self.editor_save_pasted_image(doc_uri, bytes)?,
+                    self.editor_save_pasted_image(&doc_uri, bytes)?,
                 )
             }
             ("notes", "ingest_attachment") => {
-                let page_id = header
-                    .get("page_id")
-                    .and_then(Value::as_str)
+                let page_id = header_str("pageId", "page_id")
                     .ok_or_else(|| AppError::internal("missing page_id in header"))?;
-                let mime = header
-                    .get("mime")
-                    .and_then(Value::as_str)
+                let mime = header_str("mime", "mime")
                     .ok_or_else(|| AppError::internal("missing mime in header"))?;
                 encode_result(
                     domain,
                     action,
-                    self.notes_ingest_managed_attachment(page_id, mime, bytes)?,
+                    self.notes_ingest_managed_attachment(&page_id, &mime, bytes)?,
                 )
             }
             ("notes", "append_image_block") => {
-                let page_id = header.get("page_id").and_then(Value::as_str);
-                let mime = header
-                    .get("mime")
-                    .and_then(Value::as_str)
+                let page_id = header_str("pageId", "page_id");
+                let mime = header_str("mime", "mime")
                     .ok_or_else(|| AppError::internal("missing mime in header"))?;
-                let caption = header.get("caption").and_then(Value::as_str);
+                let caption = header_str("caption", "caption");
                 let defaults = NotesEnsureDefaultPageArgs {
-                    default_notebook_title: header
-                        .get("default_notebook_title")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string(),
-                    default_section_title: header
-                        .get("default_section_title")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string(),
-                    default_page_title: header
-                        .get("default_page_title")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string(),
+                    default_notebook_title: header_str(
+                        "defaultNotebookTitle",
+                        "default_notebook_title",
+                    )
+                    .unwrap_or_default(),
+                    default_section_title: header_str(
+                        "defaultSectionTitle",
+                        "default_section_title",
+                    )
+                    .unwrap_or_default(),
+                    default_page_title: header_str("defaultPageTitle", "default_page_title")
+                        .unwrap_or_default(),
                 };
                 encode_result(
                     domain,
                     action,
-                    self.notes_append_image_bytes(page_id, defaults, mime, bytes, caption)?,
+                    self.notes_append_image_bytes(
+                        page_id.as_deref(),
+                        defaults,
+                        &mime,
+                        bytes,
+                        caption.as_deref(),
+                    )?,
                 )
             }
             _ => Err(AppError::unsupported_operation(&format!(
@@ -193,7 +198,12 @@ impl OmniViewEngine {
         }
     }
 
-    fn dispatch_fs_domain(&self, action: &str, payload: Value) -> Result<Value, AppError> {
+    fn dispatch_fs_domain(
+        &self,
+        action: &str,
+        payload: Value,
+        ctx: &DomainInvokeContext<'_>,
+    ) -> Result<Value, AppError> {
         match action {
             "create_file" => encode_result(
                 "fs",
@@ -213,12 +223,12 @@ impl OmniViewEngine {
             "delete" => encode_result(
                 "fs",
                 action,
-                self.fs_delete_args(decode_args("fs", action, payload)?)?,
+                self.fs_delete_with_cancel(decode_args("fs", action, payload)?, ctx.cancel)?,
             ),
             "transfer" => encode_result(
                 "fs",
                 action,
-                self.fs_transfer_args(decode_args("fs", action, payload)?)?,
+                self.fs_transfer_with_cancel(decode_args("fs", action, payload)?, ctx.cancel)?,
             ),
             _ => Err(AppError::unsupported_operation(&format!("fs.{action}"))),
         }
@@ -413,6 +423,13 @@ impl OmniViewEngine {
                 "notes",
                 action,
                 self.notes_export_ovnote_args(decode_args::<NotesExportOvnoteArgs>(
+                    "notes", action, payload,
+                )?)?,
+            ),
+            "import_ovnote" => encode_result(
+                "notes",
+                action,
+                self.notes_import_ovnote_args(decode_args::<NotesImportOvnoteArgs>(
                     "notes", action, payload,
                 )?)?,
             ),

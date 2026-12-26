@@ -434,6 +434,7 @@ pub fn run() {
             commands::notes::notes_ingest_attachment,
             commands::notes::notes_pick_export_ovnote_uri,
             commands::notes::notes_export_ovnote,
+            commands::notes::notes_import_ovnote,
             commands::notes::notes_export_markdown_dir,
             commands::text::text_save_excerpt_file,
             commands::pdf::pdf_save_attachment,

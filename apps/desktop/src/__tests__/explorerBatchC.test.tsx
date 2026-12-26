@@ -583,7 +583,9 @@ describe('EXP-14 multi-select and context actions', () => {
       el.textContent?.includes('a.txt'),
     )!;
     fireEvent.contextMenu(row, { clientX: 10, clientY: 10 });
-    expect(await screen.findByTestId('explorer-context-menu')).toBeTruthy();
+    const menu = await screen.findByTestId('explorer-context-menu');
+    const moreTrigger = menu.querySelector('button[aria-haspopup="menu"]');
+    if (moreTrigger) fireEvent.click(moreTrigger);
     fireEvent.click(screen.getByTestId('explorer-context-copy_path'));
     await vi.waitFor(() => expect(copyPath).toHaveBeenCalled());
     // Only the canonical URI crosses; no bare OS path argument.

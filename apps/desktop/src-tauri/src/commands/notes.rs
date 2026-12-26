@@ -5,10 +5,10 @@ use omniview_engine::{
     NotesAppendDocRefArgs, NotesCreateNotebookArgs, NotesCreatePageArgs, NotesCreateSectionArgs,
     NotesDeleteNotebookArgs, NotesDeletePageArgs, NotesDeleteSectionArgs,
     NotesEnsureDefaultPageArgs, NotesExportMarkdownArgs, NotesExportOvnoteArgs, NotesExportResult,
-    NotesExportScope, NotesIngestAttachmentResult, NotesIngestFileUriArgs, NotesLoadPageArgs,
-    NotesProbeFileResult, NotesProbeFileUriArgs, NotesRegisterLinkedAttachmentArgs,
-    NotesRenameNotebookArgs, NotesRenamePageArgs, NotesRenameSectionArgs, NotesSavePagePatchArgs,
-    NotesTreeSnapshot,
+    NotesExportScope, NotesImportOvnoteArgs, NotesImportResult, NotesIngestAttachmentResult,
+    NotesIngestFileUriArgs, NotesLoadPageArgs, NotesProbeFileResult, NotesProbeFileUriArgs,
+    NotesRegisterLinkedAttachmentArgs, NotesRenameNotebookArgs, NotesRenamePageArgs,
+    NotesRenameSectionArgs, NotesSavePagePatchArgs, NotesTreeSnapshot,
 };
 use omniview_vfs::uri_from_local_path;
 use tauri::State;
@@ -405,6 +405,17 @@ pub(crate) async fn notes_export_ovnote(
             target_id,
             output_uri,
         })
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn notes_import_ovnote(
+    state: State<'_, AppState>,
+    input_uri: String,
+) -> Result<NotesImportResult, AppError> {
+    spawn_engine(&state, move |engine| {
+        engine.notes_import_ovnote_args(NotesImportOvnoteArgs { input_uri })
     })
     .await
 }

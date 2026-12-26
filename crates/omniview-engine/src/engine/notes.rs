@@ -5,11 +5,11 @@ use omniview_core::{
     NotebookSummary, NotesAppendBlockResult, NotesAppendDocRefArgs, NotesCasPort,
     NotesCreateNotebookArgs, NotesCreatePageArgs, NotesCreateSectionArgs, NotesDeleteNotebookArgs,
     NotesDeletePageArgs, NotesDeleteSectionArgs, NotesEnsureDefaultPageArgs,
-    NotesExportMarkdownArgs, NotesExportOvnoteArgs, NotesExportResult, NotesIngestAttachmentResult,
-    NotesIngestFileUriArgs, NotesLoadPageArgs, NotesPort, NotesProbeFileResult,
-    NotesProbeFileUriArgs, NotesRegisterLinkedAttachmentArgs, NotesRenameNotebookArgs,
-    NotesRenamePageArgs, NotesRenameSectionArgs, NotesSavePagePatchArgs, NotesTreeSnapshot,
-    ResourceMutationKind, ResourceUri,
+    NotesExportMarkdownArgs, NotesExportOvnoteArgs, NotesExportResult, NotesImportOvnoteArgs,
+    NotesImportResult, NotesIngestAttachmentResult, NotesIngestFileUriArgs, NotesLoadPageArgs,
+    NotesPort, NotesProbeFileResult, NotesProbeFileUriArgs, NotesRegisterLinkedAttachmentArgs,
+    NotesRenameNotebookArgs, NotesRenamePageArgs, NotesRenameSectionArgs, NotesSavePagePatchArgs,
+    NotesTreeSnapshot, ResourceMutationKind, ResourceUri,
 };
 use omniview_vfs::VfsRouter;
 use std::io::{Read, Seek, SeekFrom};
@@ -397,6 +397,17 @@ impl OmniViewEngine {
                 false,
             );
         }
+        Ok(result)
+    }
+
+    pub fn notes_import_ovnote_args(
+        &self,
+        args: NotesImportOvnoteArgs,
+    ) -> Result<NotesImportResult, AppError> {
+        let result = self.notes_port()?.import_ovnote(args)?;
+        self.sink.emit(EngineEvent::NotesTreeChanged {
+            reason: "ovnote_imported".to_string(),
+        });
         Ok(result)
     }
 

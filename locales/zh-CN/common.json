@@ -2111,6 +2111,9 @@
     "default_video": "视频",
     "default_file": "文件",
     "default_document": "文档",
-    "snapshot_sent": "截图已发送到画布"
+    "snapshot_sent": "截图已发送到画布",
+    "import_ovnote": "导入 .ovnote",
+    "import_success": "已导入 {pages} 页和 {assets} 个附件",
+    "import_failed": "导入 .ovnote 失败"
   }
 }

@@ -110,6 +110,16 @@ impl VfsRouter {
         match policy {
             ConflictPolicy::Skip => Ok(None),
             ConflictPolicy::Overwrite => {
+                if let Some(ex) = existing {
+                    if ex.kind == ResourceKind::Directory {
+                        return Err(AppError::already_exists(
+                            dest_dir
+                                .canonical_directory()?
+                                .resolve_relative(file_name)?
+                                .as_str(),
+                        ));
+                    }
+                }
                 let dest_uri = dest_dir
                     .canonical_directory()?
                     .resolve_relative(file_name)?;
@@ -117,7 +127,7 @@ impl VfsRouter {
             }
             ConflictPolicy::AutoRename => {
                 let (stem, ext) = split_name_ext(file_name);
-                for n in 1..=MAX_AUTO_RENAME_ATTEMPTS {
+                for n in 2..=MAX_AUTO_RENAME_ATTEMPTS + 1 {
                     let candidate = if ext.is_empty() {
                         format!("{stem} ({n})")
                     } else {
@@ -139,6 +149,7 @@ impl VfsRouter {
 
     /// Streams a single file across distinct VFS schemes (e.g. `memory://` -> `file://`)
     /// with cancellation, conflict handling, progress callbacks, and atomic destination write.
+    /// Streams directly to a temp file when the destination is `file://` (zero 128 MiB buffer).
     pub fn copy_entry_cross_scheme(
         &self,
         src_uri: &ResourceUri,
@@ -147,17 +158,13 @@ impl VfsRouter {
         cancel: &CancelToken,
         on_progress: &dyn Fn(FileOpProgress),
     ) -> Result<FileOpOutcome, AppError> {
+        use std::io::Write;
         if cancel.is_cancelled() {
             return Err(AppError::operation_cancelled());
         }
         let src_entry = self.stat(src_uri)?;
         if src_entry.kind != ResourceKind::File {
             return Err(AppError::unsupported_operation("cross_scheme_dir_transfer"));
-        }
-        if let Some(sz) = src_entry.size_bytes {
-            if sz > MAX_CROSS_SCHEME_FILE_BYTES {
-                return Err(AppError::internal("cross_scheme_file_too_large"));
-            }
         }
 
         let Some((dest_uri, dest_name)) =
@@ -166,44 +173,106 @@ impl VfsRouter {
             return Ok(FileOpOutcome::Skipped);
         };
 
-        let writer = self.writer_for(&dest_uri)?;
         let handle = self.open_read(src_uri)?;
         let mut reader = handle.open_reader()?;
         let total = handle.size_bytes().or(src_entry.size_bytes);
-        let mut buffer =
-            Vec::with_capacity(total.unwrap_or(0).min(CROSS_SCHEME_CHUNK_BYTES as u64) as usize);
         let mut chunk = [0u8; CROSS_SCHEME_CHUNK_BYTES];
-        loop {
+        let mut bytes_written = 0u64;
+
+        if dest_uri.scheme().eq_ignore_ascii_case("file") {
+            let target_path = crate::local_fs::uri_to_local_path(&dest_uri)?;
+            let parent = target_path
+                .parent()
+                .ok_or_else(|| AppError::invalid_uri(dest_uri.as_str()))?;
+            let (tmp_path, mut writer) = crate::local_fs_write::create_unique_temp_file(parent)
+                .map_err(|e| AppError::internal(format!("cross-scheme temp file: {}", e.kind())))?;
+            let stream_res = (|| -> Result<(), AppError> {
+                loop {
+                    if cancel.is_cancelled() {
+                        return Err(AppError::operation_cancelled());
+                    }
+                    let n = reader.read(&mut chunk).map_err(|e| {
+                        AppError::internal(format!("cross-scheme read error: {}", e.kind()))
+                    })?;
+                    if n == 0 {
+                        break;
+                    }
+                    writer.write_all(&chunk[..n]).map_err(|e| {
+                        AppError::internal(format!("cross-scheme write error: {}", e.kind()))
+                    })?;
+                    bytes_written = bytes_written.saturating_add(n as u64);
+                    on_progress(FileOpProgress {
+                        bytes_copied: bytes_written,
+                        total_bytes: total,
+                        items_done: 0,
+                        total_items: Some(1),
+                    });
+                }
+                if cancel.is_cancelled() {
+                    return Err(AppError::operation_cancelled());
+                }
+                writer.sync_all().map_err(|e| {
+                    AppError::internal(format!("cross-scheme sync error: {}", e.kind()))
+                })?;
+                drop(writer);
+                let inherit_from = target_path.exists().then_some(target_path.as_path());
+                crate::local_fs_write::restore_attrs_before_rename_on_windows(
+                    &tmp_path,
+                    inherit_from,
+                );
+                std::fs::rename(&tmp_path, &target_path).map_err(|e| {
+                    AppError::internal(format!("cross-scheme rename error: {}", e.kind()))
+                })?;
+                Ok(())
+            })();
+            if let Err(err) = stream_res {
+                let _ = std::fs::remove_file(&tmp_path);
+                return Err(err);
+            }
+        } else {
+            if let Some(sz) = src_entry.size_bytes {
+                if sz > MAX_CROSS_SCHEME_FILE_BYTES {
+                    return Err(AppError::internal("cross_scheme_file_too_large"));
+                }
+            }
+            let writer = self.writer_for(&dest_uri)?;
+            let mut buffer = Vec::with_capacity(
+                total.unwrap_or(0).min(CROSS_SCHEME_CHUNK_BYTES as u64) as usize,
+            );
+            loop {
+                if cancel.is_cancelled() {
+                    return Err(AppError::operation_cancelled());
+                }
+                let n = reader.read(&mut chunk).map_err(|e| {
+                    AppError::internal(format!("cross-scheme read error: {}", e.kind()))
+                })?;
+                if n == 0 {
+                    break;
+                }
+                if buffer.len().saturating_add(n) as u64 > MAX_CROSS_SCHEME_FILE_BYTES {
+                    return Err(AppError::internal("cross_scheme_file_too_large"));
+                }
+                buffer.extend_from_slice(&chunk[..n]);
+                bytes_written = buffer.len() as u64;
+                on_progress(FileOpProgress {
+                    bytes_copied: bytes_written,
+                    total_bytes: total,
+                    items_done: 0,
+                    total_items: Some(1),
+                });
+            }
             if cancel.is_cancelled() {
                 return Err(AppError::operation_cancelled());
             }
-            let n = reader.read(&mut chunk).map_err(|e| {
-                AppError::internal(format!("cross-scheme read error: {}", e.kind()))
-            })?;
-            if n == 0 {
-                break;
-            }
-            if buffer.len().saturating_add(n) as u64 > MAX_CROSS_SCHEME_FILE_BYTES {
-                return Err(AppError::internal("cross_scheme_file_too_large"));
-            }
-            buffer.extend_from_slice(&chunk[..n]);
-            on_progress(FileOpProgress {
-                bytes_copied: buffer.len() as u64,
-                total_bytes: total,
-                items_done: 0,
-                total_items: Some(1),
-            });
+            writer.write_atomic(&dest_uri, None, &buffer)?;
         }
-        if cancel.is_cancelled() {
-            return Err(AppError::operation_cancelled());
-        }
-        writer.write_atomic(&dest_uri, None, &buffer)?;
+
         let entry = self.stat(&dest_uri).unwrap_or(VfsEntry {
             uri: dest_uri,
             parent_uri: Some(dest_dir_uri.canonical_directory()?),
             name: dest_name,
             kind: ResourceKind::File,
-            size_bytes: Some(buffer.len() as u64),
+            size_bytes: Some(bytes_written),
             modified_at: src_entry.modified_at,
             attrs: Default::default(),
             is_link: false,
@@ -346,7 +415,7 @@ mod tests {
             .unwrap();
         assert!(matches!(skipped, FileOpOutcome::Skipped));
 
-        // AutoRename produces `sample (1).txt`.
+        // AutoRename produces `sample (2).txt`.
         let renamed = router
             .copy_entry_cross_scheme(
                 &src_uri,
@@ -357,7 +426,7 @@ mod tests {
             )
             .unwrap();
         match renamed {
-            FileOpOutcome::Completed(e) => assert_eq!(e.name, "sample (1).txt"),
+            FileOpOutcome::Completed(e) => assert_eq!(e.name, "sample (2).txt"),
             FileOpOutcome::Skipped => panic!("expected auto-renamed file"),
         }
 

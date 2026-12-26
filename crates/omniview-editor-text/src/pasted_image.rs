@@ -67,7 +67,8 @@ pub fn save_pasted_image(
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    let file_name = format!("{stem}-{ts_ms}.{ext}");
+    let short_id = &uuid::Uuid::now_v7().simple().to_string()[28..];
+    let file_name = format!("{stem}-{ts_ms}-{short_id}.{ext}");
     let target_uri = ResourceUri::parse(&format!("{}{file_name}", assets_dir.as_str()))?;
     fs.write_atomic(&target_uri, bytes, None)?;
     Ok(EditorSavePastedImageResult {

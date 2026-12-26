@@ -150,6 +150,114 @@ pub struct CasContext<'a> {
     pub hlc_ts: &'a str,
 }
 
+/// Verifies binary magic bytes match the claimed media MIME type and rejects
+/// active-content SVG payloads (`<script>`, `<foreignObject>`, `on*=`, `javascript:`).
+pub fn verify_attachment_payload(mime: &str, bytes: &[u8]) -> Result<(), AppError> {
+    let base = mime
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let ok = match base.as_str() {
+        "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "image/jpeg" | "image/jpg" => bytes.starts_with(&[0xFF, 0xD8, 0xFF]),
+        "image/gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
+        "image/webp" => bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
+        "image/bmp" => bytes.starts_with(b"BM"),
+        "image/avif" => bytes.len() >= 12 && &bytes[4..8] == b"ftyp",
+        "image/svg+xml" => return validate_safe_svg(bytes),
+        "audio/mpeg" | "audio/mp3" => {
+            bytes.starts_with(b"ID3")
+                || (bytes.len() >= 2 && bytes[0] == 0xFF && (bytes[1] & 0xE0) == 0xE0)
+        }
+        "audio/wav" | "audio/x-wav" => {
+            bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WAVE"
+        }
+        "audio/ogg" | "audio/opus" => bytes.starts_with(b"OggS"),
+        "audio/flac" => bytes.starts_with(b"fLaC"),
+        "audio/aac" => bytes.len() >= 2 && bytes[0] == 0xFF && (bytes[1] & 0xF0) == 0xF0,
+        "audio/webm" | "video/webm" | "video/x-matroska" => {
+            bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3])
+        }
+        "video/mp4" | "video/quicktime" | "audio/mp4" | "audio/x-m4a" | "audio/m4a" => {
+            bytes.len() >= 12 && &bytes[4..8] == b"ftyp"
+        }
+        "video/x-msvideo" => {
+            bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"AVI "
+        }
+        "application/pdf" => bytes.starts_with(b"%PDF-"),
+        _ => true,
+    };
+    if !ok {
+        return Err(AppError::internal("attachment_mime_mismatch"));
+    }
+    Ok(())
+}
+
+/// Fail-closed SVG validator blocking active script/HTML embedding vectors
+/// while leaving benign vector drawings intact.
+fn validate_safe_svg(bytes: &[u8]) -> Result<(), AppError> {
+    let text =
+        std::str::from_utf8(bytes).map_err(|_| AppError::internal("invalid_svg_encoding"))?;
+    let trimmed = text.trim_start_matches('\u{feff}').trim_start();
+    let lower = trimmed.to_ascii_lowercase();
+    if !(lower.starts_with("<svg") || lower.starts_with("<?xml")) || !lower.contains("<svg") {
+        return Err(AppError::internal("attachment_mime_mismatch"));
+    }
+    // Reject HTML entity smuggling in script/URI attributes and dangerous elements/schemes.
+    for forbidden in [
+        "<script",
+        "</script",
+        "<foreignobject",
+        "<iframe",
+        "<object",
+        "<embed",
+        "<applet",
+        "javascript:",
+        "vbscript:",
+        "data:text/html",
+        "data:image/svg+xml",
+    ] {
+        if lower.contains(forbidden) {
+            return Err(AppError::internal("unsafe_svg_content"));
+        }
+    }
+    // Scan for inline `on*=` event handler attributes inside tags (e.g. `onload=`, `onclick=`).
+    let bytes_lc = lower.as_bytes();
+    let mut in_tag = false;
+    let mut i = 0;
+    while i < bytes_lc.len() {
+        match bytes_lc[i] {
+            b'<' => in_tag = true,
+            b'>' => in_tag = false,
+            b'o' if in_tag
+                && bytes_lc.get(i + 1) == Some(&b'n')
+                && i > 0
+                && matches!(
+                    bytes_lc[i - 1],
+                    b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'"' | b'\''
+                ) =>
+            {
+                let mut j = i + 2;
+                while j < bytes_lc.len() && bytes_lc[j].is_ascii_alphabetic() {
+                    j += 1;
+                }
+                let has_name = j > i + 2;
+                while j < bytes_lc.len() && matches!(bytes_lc[j], b' ' | b'\t' | b'\r' | b'\n') {
+                    j += 1;
+                }
+                if has_name && bytes_lc.get(j) == Some(&b'=') {
+                    return Err(AppError::internal("unsafe_svg_content"));
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
 pub fn ingest_managed(
     ctx: &CasContext<'_>,
     page_id: &str,
@@ -167,6 +275,7 @@ pub fn ingest_managed(
     }
 
     let mime = normalize_mime(mime_raw);
+    verify_attachment_payload(&mime, bytes)?;
     let hash = blake3::hash(bytes).to_hex().to_string();
     let target_uri = cas_object_uri(ctx.app_data_uri, &hash, &mime)?;
     let shard_dir = target_uri
@@ -256,9 +365,14 @@ fn resolve_attachment_uri(
     app_data_uri: &ResourceUri,
     page_id: &str,
     att_id: &str,
+    origin_allowed: bool,
 ) -> Result<(CanvasAttachmentDto, ResourceUri), AppError> {
     if !storage.page_exists(page_id)? {
         return Err(AppError::internal("note_page_not_found"));
+    }
+    let allowed = origin_allowed || storage.page_references_attachment(page_id, att_id)?;
+    if !allowed {
+        return Err(AppError::internal("note_attachment_not_found"));
     }
     let att = storage
         .get_attachment(att_id)?
@@ -315,7 +429,19 @@ pub fn stat_asset(
     page_id: &str,
     att_id: &str,
 ) -> Result<AssetHeadPayload, AppError> {
-    let (att, uri) = resolve_attachment_uri(storage, app_data_uri, page_id, att_id)?;
+    stat_asset_with_origin(storage, cas, app_data_uri, page_id, att_id, false)
+}
+
+pub fn stat_asset_with_origin(
+    storage: &dyn NotesStoragePort,
+    cas: &dyn NotesCasPort,
+    app_data_uri: &ResourceUri,
+    page_id: &str,
+    att_id: &str,
+    origin_allowed: bool,
+) -> Result<AssetHeadPayload, AppError> {
+    let (att, uri) =
+        resolve_attachment_uri(storage, app_data_uri, page_id, att_id, origin_allowed)?;
     let total_bytes = cas.stat_size(&uri)?;
     Ok(AssetHeadPayload {
         mime: static_mime(&att.mime),
@@ -390,7 +516,19 @@ pub fn read_asset(
     page_id: &str,
     att_id: &str,
 ) -> Result<AssetPayload, AppError> {
-    let (att, uri) = resolve_attachment_uri(storage, app_data_uri, page_id, att_id)?;
+    read_asset_with_origin(storage, cas, app_data_uri, page_id, att_id, false)
+}
+
+pub fn read_asset_with_origin(
+    storage: &dyn NotesStoragePort,
+    cas: &dyn NotesCasPort,
+    app_data_uri: &ResourceUri,
+    page_id: &str,
+    att_id: &str,
+    origin_allowed: bool,
+) -> Result<AssetPayload, AppError> {
+    let (att, uri) =
+        resolve_attachment_uri(storage, app_data_uri, page_id, att_id, origin_allowed)?;
     let bytes = cas.read_full(&uri, MAX_CANVAS_MANAGED_ATTACHMENT_BYTES)?;
     Ok(AssetPayload {
         mime: static_mime(&att.mime),
@@ -406,7 +544,20 @@ pub fn read_asset_range(
     att_id: &str,
     spec: ByteRangeSpec,
 ) -> Result<AssetRangeOutcome, AppError> {
-    let (att, uri) = resolve_attachment_uri(storage, app_data_uri, page_id, att_id)?;
+    read_asset_range_with_origin(storage, cas, app_data_uri, page_id, att_id, spec, false)
+}
+
+pub fn read_asset_range_with_origin(
+    storage: &dyn NotesStoragePort,
+    cas: &dyn NotesCasPort,
+    app_data_uri: &ResourceUri,
+    page_id: &str,
+    att_id: &str,
+    spec: ByteRangeSpec,
+    origin_allowed: bool,
+) -> Result<AssetRangeOutcome, AppError> {
+    let (att, uri) =
+        resolve_attachment_uri(storage, app_data_uri, page_id, att_id, origin_allowed)?;
     match cas.read_range(&uri, spec)? {
         AssetRangeOutcome::Satisfied(mut payload) => {
             payload.mime = static_mime(&att.mime);

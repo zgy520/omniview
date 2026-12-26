@@ -8,13 +8,14 @@ use omniview_core::{
     NotesCasPort, NotesCreateNotebookArgs, NotesCreatePageArgs, NotesCreateSectionArgs,
     NotesDeleteNotebookArgs, NotesDeletePageArgs, NotesDeleteSectionArgs,
     NotesEnsureDefaultPageArgs, NotesExportMarkdownArgs, NotesExportOvnoteArgs, NotesExportResult,
-    NotesIngestAttachmentResult, NotesIngestFileUriArgs, NotesLoadPageArgs, NotesPort,
-    NotesProbeFileResult, NotesProbeFileUriArgs, NotesRegisterLinkedAttachmentArgs,
-    NotesRenameNotebookArgs, NotesRenamePageArgs, NotesRenameSectionArgs, NotesSavePagePatchArgs,
-    NotesStoragePort, NotesTreeSnapshot, ResourceUri, MAX_CANVAS_MANAGED_ATTACHMENT_BYTES,
-    MAX_CANVAS_PAYLOAD_BYTES, MAX_NOTE_TITLE_CHARS,
+    NotesImportOvnoteArgs, NotesImportResult, NotesIngestAttachmentResult, NotesIngestFileUriArgs,
+    NotesLoadPageArgs, NotesPort, NotesProbeFileResult, NotesProbeFileUriArgs,
+    NotesRegisterLinkedAttachmentArgs, NotesRenameNotebookArgs, NotesRenamePageArgs,
+    NotesRenameSectionArgs, NotesSavePagePatchArgs, NotesStoragePort, NotesTreeSnapshot,
+    ResourceUri, MAX_CANVAS_MANAGED_ATTACHMENT_BYTES, MAX_CANVAS_PAYLOAD_BYTES,
+    MAX_NOTE_TITLE_CHARS,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
@@ -117,6 +118,9 @@ pub struct NotesService {
     clock: Arc<HlcClock>,
     /// Serializes CAS ingest and GC so a concurrent ingest cannot race with unlink.
     cas_gc_lock: Mutex<()>,
+    /// Tracks originating pages for newly ingested attachments so pre-save drafts load immediately
+    /// (even when two pages ingest identical deduplicated bytes) while blocking cross-page IDOR.
+    origin_pages_by_att: Mutex<HashMap<String, HashSet<String>>>,
 }
 
 impl NotesService {
@@ -134,7 +138,29 @@ impl NotesService {
             device_id,
             clock,
             cas_gc_lock: Mutex::new(()),
+            origin_pages_by_att: Mutex::new(HashMap::new()),
         }
+    }
+
+    fn record_att_origin(&self, att_id: &str, page_id: &str) {
+        let mut map = self
+            .origin_pages_by_att
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if map.len() > 2048 {
+            map.clear();
+        }
+        map.entry(att_id.to_string())
+            .or_default()
+            .insert(page_id.to_string());
+    }
+
+    fn has_origin_page(&self, att_id: &str, page_id: &str) -> bool {
+        self.origin_pages_by_att
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(att_id)
+            .is_some_and(|pages| pages.contains(page_id))
     }
 
     fn next_hlc(&self) -> String {
@@ -488,14 +514,16 @@ impl NotesPort for NotesService {
             device_id: &self.device_id,
             hlc_ts: &hlc_ts,
         };
-        cas::ingest_managed(&ctx, page_id, mime, bytes)
+        let res = cas::ingest_managed(&ctx, page_id, mime, bytes)?;
+        self.record_att_origin(&res.attachment.id, page_id);
+        Ok(res)
     }
 
     fn register_linked_attachment(
         &self,
         args: NotesRegisterLinkedAttachmentArgs,
     ) -> Result<NotesIngestAttachmentResult, AppError> {
-        cas::register_linked(
+        let res = cas::register_linked(
             self.storage.as_ref(),
             &self.device_id,
             &self.next_hlc(),
@@ -503,7 +531,9 @@ impl NotesPort for NotesService {
             &args.uri,
             &args.mime,
             args.size_bytes,
-        )
+        )?;
+        self.record_att_origin(&res.attachment.id, &args.page_id);
+        Ok(res)
     }
 
     fn probe_file_uri(
@@ -536,7 +566,7 @@ impl NotesPort for NotesService {
         match args.mode {
             NotesAttachmentMode::Linked => {
                 let size_bytes = self.cas.stat_size(&uri)?.min(i64::MAX as u64) as i64;
-                cas::register_linked(
+                let res = cas::register_linked(
                     self.storage.as_ref(),
                     &self.device_id,
                     &self.next_hlc(),
@@ -544,7 +574,9 @@ impl NotesPort for NotesService {
                     uri.as_str(),
                     &mime,
                     size_bytes,
-                )
+                )?;
+                self.record_att_origin(&res.attachment.id, &args.page_id);
+                Ok(res)
             }
             NotesAttachmentMode::Managed => {
                 let _guard = self.cas_gc_lock.lock().unwrap_or_else(|p| p.into_inner());
@@ -559,7 +591,9 @@ impl NotesPort for NotesService {
                     device_id: &self.device_id,
                     hlc_ts: &hlc_ts,
                 };
-                cas::ingest_managed(&ctx, &args.page_id, &mime, &bytes)
+                let res = cas::ingest_managed(&ctx, &args.page_id, &mime, &bytes)?;
+                self.record_att_origin(&res.attachment.id, &args.page_id);
+                Ok(res)
             }
         }
     }
@@ -569,22 +603,26 @@ impl NotesPort for NotesService {
         page_id: &str,
         att_id: &str,
     ) -> Result<AssetHeadPayload, AppError> {
-        cas::stat_asset(
+        let origin_allowed = self.has_origin_page(att_id, page_id);
+        cas::stat_asset_with_origin(
             self.storage.as_ref(),
             self.cas.as_ref(),
             &self.app_data_uri,
             page_id,
             att_id,
+            origin_allowed,
         )
     }
 
     fn read_attachment_asset(&self, page_id: &str, att_id: &str) -> Result<AssetPayload, AppError> {
-        cas::read_asset(
+        let origin_allowed = self.has_origin_page(att_id, page_id);
+        cas::read_asset_with_origin(
             self.storage.as_ref(),
             self.cas.as_ref(),
             &self.app_data_uri,
             page_id,
             att_id,
+            origin_allowed,
         )
     }
 
@@ -594,13 +632,15 @@ impl NotesPort for NotesService {
         att_id: &str,
         spec: ByteRangeSpec,
     ) -> Result<AssetRangeOutcome, AppError> {
-        cas::read_asset_range(
+        let origin_allowed = self.has_origin_page(att_id, page_id);
+        cas::read_asset_range_with_origin(
             self.storage.as_ref(),
             self.cas.as_ref(),
             &self.app_data_uri,
             page_id,
             att_id,
             spec,
+            origin_allowed,
         )
     }
 
@@ -656,6 +696,17 @@ impl NotesPort for NotesService {
             device_id: &self.device_id,
         };
         export::export_ovnote(&ctx, &args)
+    }
+
+    fn import_ovnote(&self, args: NotesImportOvnoteArgs) -> Result<NotesImportResult, AppError> {
+        let _guard = self.cas_gc_lock.lock().unwrap_or_else(|p| p.into_inner());
+        let ctx = export::ExportContext {
+            storage: self.storage.as_ref(),
+            cas: self.cas.as_ref(),
+            app_data_uri: &self.app_data_uri,
+            device_id: &self.device_id,
+        };
+        export::import_ovnote(&ctx, &|| self.next_hlc(), &args)
     }
 
     fn export_markdown_dir(
@@ -1255,7 +1306,7 @@ mod tests {
             })
             .unwrap();
 
-        let payload = b"0123456789abcdef";
+        let payload = b"\x00\x00\x00\x18ftypmp42cdef";
         let first = svc
             .ingest_managed_attachment(&page.page.id, "video/mp4", payload)
             .unwrap();
@@ -1292,7 +1343,7 @@ mod tests {
         match head {
             AssetRangeOutcome::Satisfied(r) => {
                 assert_eq!(r.mime, "video/mp4");
-                assert_eq!(r.bytes, b"0123");
+                assert_eq!(r.bytes, b"\x00\x00\x00\x18");
                 assert_eq!((r.start, r.end, r.total), (0, 3, 16));
             }
             _ => panic!("expected satisfied"),
@@ -1509,12 +1560,10 @@ mod tests {
             .unwrap();
 
         let src_uri = "file:///D:/clips/Demo%20Video.mp4";
-        backend
-            .0
-            .lock()
-            .unwrap()
-            .cas_files
-            .insert(src_uri.to_string(), b"MP4PAYLOAD123456".to_vec());
+        backend.0.lock().unwrap().cas_files.insert(
+            src_uri.to_string(),
+            b"\x00\x00\x00\x18ftypmp423456".to_vec(),
+        );
 
         let probed = svc
             .probe_file_uri(NotesProbeFileUriArgs {
@@ -2005,7 +2054,7 @@ mod tests {
             })
             .unwrap();
 
-        let bytes = b"unique-managed-png-bytes";
+        let bytes = b"\x89PNG\r\n\x1a\nunique-managed-png";
         let m1 = svc
             .ingest_managed_attachment(&pg1.id, "image/png", bytes)
             .unwrap();
@@ -2286,7 +2335,7 @@ mod tests {
             .unwrap();
 
         let img_a = svc
-            .ingest_managed_attachment(&page_a.id, "image/png", b"page-a-unique-bytes")
+            .ingest_managed_attachment(&page_a.id, "image/png", b"\x89PNG\r\n\x1a\npage-a-unique")
             .unwrap();
         let uri_a = cas::cas_object_uri(
             &app_data,
@@ -2340,5 +2389,372 @@ mod tests {
         svc.delete_page(NotesDeletePageArgs { page_id: page_b.id })
             .unwrap();
         assert!(backend.exists(&uri_a).unwrap());
+    }
+
+    #[test]
+    fn rejects_mime_mismatch_and_unsafe_svg_and_blocks_cross_page_idor() {
+        let backend = Arc::new(MemBackend::default());
+        let svc = NotesService::new(
+            Arc::clone(&backend) as Arc<dyn NotesStoragePort>,
+            Arc::clone(&backend) as Arc<dyn NotesCasPort>,
+            ResourceUri::parse("file:///D:/appdata").unwrap(),
+            "dev-sec".to_string(),
+            Arc::new(HlcClock::new("dev-sec")),
+        );
+        let nb = svc
+            .create_notebook(NotesCreateNotebookArgs {
+                title: "Sec".into(),
+            })
+            .unwrap();
+        let sec = svc
+            .create_section(NotesCreateSectionArgs {
+                notebook_id: nb.id,
+                title: "Main".into(),
+            })
+            .unwrap();
+        let page_a = svc
+            .create_page(NotesCreatePageArgs {
+                section_id: sec.id.clone(),
+                title: "A".into(),
+            })
+            .unwrap();
+        let page_b = svc
+            .create_page(NotesCreatePageArgs {
+                section_id: sec.id,
+                title: "B".into(),
+            })
+            .unwrap();
+
+        // 1. Magic-byte MIME mismatch rejected.
+        assert!(svc
+            .ingest_managed_attachment(&page_a.id, "image/png", b"not-a-real-png")
+            .is_err());
+
+        // 2. Unsafe SVG rejected; benign SVG accepted.
+        assert!(svc
+            .ingest_managed_attachment(
+                &page_a.id,
+                "image/svg+xml",
+                br#"<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>"#,
+            )
+            .is_err());
+        assert!(svc
+            .ingest_managed_attachment(
+                &page_a.id,
+                "image/svg+xml",
+                br#"<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><rect width="10" height="10"/></svg>"#,
+            )
+            .is_err());
+        let svg_ok = svc
+            .ingest_managed_attachment(
+                &page_a.id,
+                "image/svg+xml",
+                br#"<svg xmlns="http://www.w3.org/2000/svg"><circle cx="5" cy="5" r="4"/></svg>"#,
+            )
+            .unwrap();
+
+        // 3. Pre-save access works for originating page_a, rejected for unrelated page_b.
+        assert!(svc
+            .read_attachment_asset(&page_a.id, &svg_ok.attachment.id)
+            .is_ok());
+        // Simulate real DB ownership check (MemBackend's default returns true; test cas directly).
+        struct StrictOwnership<'a>(&'a MemBackend, &'a str, &'a str);
+        impl NotesStoragePort for StrictOwnership<'_> {
+            fn list_tree(&self) -> Result<NotesTreeSnapshot, AppError> {
+                self.0.list_tree()
+            }
+            fn page_exists(&self, p: &str) -> Result<bool, AppError> {
+                self.0.page_exists(p)
+            }
+            fn page_references_attachment(&self, p: &str, a: &str) -> Result<bool, AppError> {
+                Ok(p == self.1 && a == self.2)
+            }
+            fn create_notebook(
+                &self,
+                id: &str,
+                t: &str,
+                d: &str,
+                h: &str,
+                n: i64,
+            ) -> Result<NotebookSummary, AppError> {
+                self.0.create_notebook(id, t, d, h, n)
+            }
+            fn rename_notebook(
+                &self,
+                id: &str,
+                t: &str,
+                h: &str,
+                n: i64,
+            ) -> Result<NotebookSummary, AppError> {
+                self.0.rename_notebook(id, t, h, n)
+            }
+            fn soft_delete_notebook(&self, id: &str, h: &str, n: i64) -> Result<(), AppError> {
+                self.0.soft_delete_notebook(id, h, n)
+            }
+            fn create_section(
+                &self,
+                id: &str,
+                nb: &str,
+                t: &str,
+                d: &str,
+                h: &str,
+                n: i64,
+            ) -> Result<NoteSectionSummary, AppError> {
+                self.0.create_section(id, nb, t, d, h, n)
+            }
+            fn rename_section(
+                &self,
+                id: &str,
+                t: &str,
+                h: &str,
+                n: i64,
+            ) -> Result<NoteSectionSummary, AppError> {
+                self.0.rename_section(id, t, h, n)
+            }
+            fn soft_delete_section(&self, id: &str, h: &str, n: i64) -> Result<(), AppError> {
+                self.0.soft_delete_section(id, h, n)
+            }
+            fn create_page(
+                &self,
+                id: &str,
+                s: &str,
+                t: &str,
+                d: &str,
+                h: &str,
+                n: i64,
+            ) -> Result<NotePageSummary, AppError> {
+                self.0.create_page(id, s, t, d, h, n)
+            }
+            fn rename_page(
+                &self,
+                id: &str,
+                t: &str,
+                h: &str,
+                n: i64,
+            ) -> Result<NotePageSummary, AppError> {
+                self.0.rename_page(id, t, h, n)
+            }
+            fn soft_delete_page(&self, id: &str, h: &str, n: i64) -> Result<(), AppError> {
+                self.0.soft_delete_page(id, h, n)
+            }
+            fn load_page(&self, p: &str, d: &str) -> Result<NotePageSnapshot, AppError> {
+                self.0.load_page(p, d)
+            }
+            fn apply_page_patch(
+                &self,
+                p: &NotesSavePagePatchArgs,
+                d: &str,
+                h: &str,
+                n: i64,
+            ) -> Result<(), AppError> {
+                self.0.apply_page_patch(p, d, h, n)
+            }
+            fn get_attachment(&self, a: &str) -> Result<Option<CanvasAttachmentDto>, AppError> {
+                self.0.get_attachment(a)
+            }
+            fn find_attachment_by_hash(
+                &self,
+                h: &str,
+                m: NotesAttachmentMode,
+            ) -> Result<Option<CanvasAttachmentDto>, AppError> {
+                self.0.find_attachment_by_hash(h, m)
+            }
+            fn insert_attachment(
+                &self,
+                a: &CanvasAttachmentDto,
+                d: &str,
+                h: &str,
+                n: i64,
+            ) -> Result<(), AppError> {
+                self.0.insert_attachment(a, d, h, n)
+            }
+            fn increment_attachment_ref(&self, a: &str, h: &str) -> Result<i64, AppError> {
+                self.0.increment_attachment_ref(a, h)
+            }
+            fn list_orphan_managed_attachments(
+                &self,
+            ) -> Result<Vec<CanvasAttachmentDto>, AppError> {
+                self.0.list_orphan_managed_attachments()
+            }
+            fn relocate_uris(
+                &self,
+                d: &str,
+                o: &str,
+                n: &str,
+                is_dir: bool,
+                h: &str,
+                now: i64,
+            ) -> Result<Vec<String>, AppError> {
+                self.0.relocate_uris(d, o, n, is_dir, h, now)
+            }
+            fn mark_uri_missing(
+                &self,
+                d: &str,
+                u: &str,
+                is_dir: bool,
+                h: &str,
+                now: i64,
+            ) -> Result<Vec<String>, AppError> {
+                self.0.mark_uri_missing(d, u, is_dir, h, now)
+            }
+        }
+        let strict = StrictOwnership(&backend, &page_a.id, &svg_ok.attachment.id);
+        let root_uri = ResourceUri::parse("file:///D:/appdata").unwrap();
+        assert!(cas::read_asset(
+            &strict,
+            backend.as_ref(),
+            &root_uri,
+            &page_a.id,
+            &svg_ok.attachment.id
+        )
+        .is_ok());
+        assert!(cas::read_asset(
+            &strict,
+            backend.as_ref(),
+            &root_uri,
+            &page_b.id,
+            &svg_ok.attachment.id
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn export_and_import_ovnote_round_trips_blocks_edges_assets_and_unknown_blocks() {
+        let backend = Arc::new(MemBackend::default());
+        let app_data = ResourceUri::parse("file:///D:/appdata").unwrap();
+        let svc = NotesService::new(
+            Arc::clone(&backend) as Arc<dyn NotesStoragePort>,
+            Arc::clone(&backend) as Arc<dyn NotesCasPort>,
+            app_data.clone(),
+            "dev-rt".to_string(),
+            Arc::new(HlcClock::new("dev-rt")),
+        );
+        let nb = svc
+            .create_notebook(NotesCreateNotebookArgs {
+                title: "RoundTrip NB".into(),
+            })
+            .unwrap();
+        let sec = svc
+            .create_section(NotesCreateSectionArgs {
+                notebook_id: nb.id.clone(),
+                title: "Sec 1".into(),
+            })
+            .unwrap();
+        let page = svc
+            .create_page(NotesCreatePageArgs {
+                section_id: sec.id,
+                title: "Page Alpha".into(),
+            })
+            .unwrap();
+        let img = svc
+            .ingest_managed_attachment(&page.id, "image/png", b"\x89PNG\r\n\x1a\nroundtrip-png")
+            .unwrap();
+        let b1 = CanvasBlockDto {
+            id: "b1".into(),
+            page_id: page.id.clone(),
+            block_type: "image".into(),
+            x: 10.0,
+            y: 20.0,
+            w: 200.0,
+            h: 150.0,
+            z_index: 1,
+            payload_json: serde_json::json!({
+                "attachmentId": img.attachment.id,
+                "caption": "pic"
+            })
+            .to_string(),
+            attachment_ids: vec![img.attachment.id.clone()],
+            file_id: None,
+            canonical_key: None,
+            source_uri: None,
+            anchor_json: None,
+            source_missing: false,
+            fallback_text: None,
+            schema_version: 1,
+            updated_at: 1,
+        };
+        let b2 = CanvasBlockDto {
+            id: "b2".into(),
+            page_id: page.id.clone(),
+            block_type: "future.widget".into(),
+            x: 300.0,
+            y: 20.0,
+            w: 180.0,
+            h: 100.0,
+            z_index: 2,
+            payload_json: r#"{"custom":[1,2,3]}"#.into(),
+            attachment_ids: vec![],
+            file_id: None,
+            canonical_key: None,
+            source_uri: None,
+            anchor_json: None,
+            source_missing: false,
+            fallback_text: Some("Widget fallback".into()),
+            schema_version: 4,
+            updated_at: 2,
+        };
+        svc.save_page_patch(NotesSavePagePatchArgs {
+            page_id: page.id.clone(),
+            viewport: Some(CanvasViewport {
+                x: 5.0,
+                y: 10.0,
+                zoom: 1.25,
+            }),
+            upsert_blocks: vec![b1, b2],
+            delete_block_ids: vec![],
+            upsert_edges: vec![CanvasEdgeDto {
+                id: "e1".into(),
+                page_id: page.id.clone(),
+                from_block_id: "b1".into(),
+                to_block_id: "b2".into(),
+                from_port: "right".into(),
+                to_port: "left".into(),
+                style_json: "{}".into(),
+                label: Some("links".into()),
+                updated_at: 3,
+            }],
+            delete_edge_ids: vec![],
+            source_view_id: None,
+        })
+        .unwrap();
+
+        let archive_uri = "file:///D:/exports/roundtrip.ovnote";
+        let exp = svc
+            .export_ovnote(NotesExportOvnoteArgs {
+                scope: omniview_core::NotesExportScope::Notebook,
+                target_id: nb.id.clone(),
+                output_uri: archive_uri.into(),
+            })
+            .unwrap();
+        assert_eq!(exp.pages_exported, 1);
+        assert_eq!(exp.managed_assets_exported, 1);
+
+        let imp = svc
+            .import_ovnote(NotesImportOvnoteArgs {
+                input_uri: archive_uri.into(),
+            })
+            .unwrap();
+        assert_ne!(imp.notebook_id, nb.id);
+        assert_eq!(imp.pages_imported, 1);
+        assert_eq!(imp.blocks_imported, 2);
+        assert_eq!(imp.managed_assets_imported, 1);
+
+        let imported_page_id = imp.first_page_id.expect("first imported page");
+        let snap = svc
+            .load_page(NotesLoadPageArgs {
+                page_id: imported_page_id,
+            })
+            .unwrap();
+        assert_eq!(snap.blocks.len(), 2);
+        assert_eq!(snap.edges.len(), 1);
+        assert_eq!(snap.edges[0].label.as_deref(), Some("links"));
+        let unknown = snap
+            .blocks
+            .iter()
+            .find(|b| b.block_type == "future.widget")
+            .expect("unknown block preserved");
+        assert_eq!(unknown.schema_version, 4);
+        assert_eq!(unknown.fallback_text.as_deref(), Some("Widget fallback"));
+        assert_eq!(unknown.payload_json, r#"{"custom":[1,2,3]}"#);
     }
 }

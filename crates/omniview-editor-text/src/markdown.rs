@@ -11,34 +11,45 @@ fn math_converter() -> &'static LatexToMathML {
     })
 }
 
-fn expand_math_segments(source: &str) -> String {
-    let mut out = String::with_capacity(source.len());
-    let mut in_fence = false;
-    let mut pending_block: Option<String> = None;
+fn push_mapped_lines(out: &mut String, line_map: &mut Vec<u32>, text: &str, orig_line: u32) {
+    let added_newlines = text.bytes().filter(|&b| b == b'\n').count();
+    out.push_str(text);
+    for _ in 0..added_newlines {
+        line_map.push(orig_line);
+    }
+}
 
-    for raw_line in source.split_inclusive('\n') {
+fn expand_math_segments(source: &str) -> (String, Vec<u32>) {
+    let mut out = String::with_capacity(source.len());
+    // Maps 0-based expanded line index -> 1-based original source line number.
+    let mut line_map: Vec<u32> = vec![1];
+    let mut in_fence = false;
+    let mut pending_block: Option<(u32, String)> = None;
+
+    for (idx, raw_line) in source.split_inclusive('\n').enumerate() {
+        let orig_line = (idx + 1) as u32;
         let trimmed = raw_line.trim();
         if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
             if pending_block.is_none() {
                 in_fence = !in_fence;
             }
-            out.push_str(raw_line);
+            push_mapped_lines(&mut out, &mut line_map, raw_line, orig_line);
             continue;
         }
         if in_fence {
-            out.push_str(raw_line);
+            push_mapped_lines(&mut out, &mut line_map, raw_line, orig_line);
             continue;
         }
-        if let Some(ref mut buf) = pending_block {
+        if let Some((start_line, ref mut buf)) = pending_block {
             if trimmed == "$$" {
                 let latex = buf.trim();
                 let rendered = math_converter()
                     .convert_with_local_state(latex, MathDisplay::Block)
                     .map(|r| r.mathml)
                     .unwrap_or_else(|_| format!("<code>{}</code>", escape_html_basic(latex)));
-                out.push_str("\n\n");
-                out.push_str(&rendered);
-                out.push_str("\n\n");
+                push_mapped_lines(&mut out, &mut line_map, "\n\n", start_line);
+                push_mapped_lines(&mut out, &mut line_map, &rendered, start_line);
+                push_mapped_lines(&mut out, &mut line_map, "\n\n", orig_line);
                 pending_block = None;
             } else {
                 buf.push_str(raw_line);
@@ -46,7 +57,7 @@ fn expand_math_segments(source: &str) -> String {
             continue;
         }
         if trimmed == "$$" {
-            pending_block = Some(String::new());
+            pending_block = Some((orig_line, String::new()));
             continue;
         }
         if trimmed.starts_with("$$") && trimmed.ends_with("$$") && trimmed.len() > 4 {
@@ -55,17 +66,18 @@ fn expand_math_segments(source: &str) -> String {
                 .convert_with_local_state(latex, MathDisplay::Block)
                 .map(|r| r.mathml)
                 .unwrap_or_else(|_| format!("<code>{}</code>", escape_html_basic(latex)));
-            out.push_str(&rendered);
-            out.push('\n');
+            push_mapped_lines(&mut out, &mut line_map, &rendered, orig_line);
+            push_mapped_lines(&mut out, &mut line_map, "\n", orig_line);
             continue;
         }
-        out.push_str(&expand_inline_math(raw_line));
+        let expanded_line = expand_inline_math(raw_line);
+        push_mapped_lines(&mut out, &mut line_map, &expanded_line, orig_line);
     }
-    if let Some(unclosed) = pending_block {
-        out.push_str("$$\n");
-        out.push_str(&unclosed);
+    if let Some((start_line, unclosed)) = pending_block {
+        push_mapped_lines(&mut out, &mut line_map, "$$\n", start_line);
+        push_mapped_lines(&mut out, &mut line_map, &unclosed, start_line);
     }
-    out
+    (out, line_map)
 }
 
 fn expand_inline_math(line: &str) -> String {
@@ -154,10 +166,13 @@ fn build_sanitizer() -> &'static ammonia::Builder<'static> {
         builder.add_tags(math_tags);
         builder.add_generic_attributes(["data-source-line", "class"]);
         let mut tag_attrs: HashMap<&'static str, HashSet<&'static str>> = HashMap::new();
-        tag_attrs.insert(
-            "input",
-            ["type", "checked", "disabled"].into_iter().collect(),
-        );
+        builder.add_tag_attributes("input", ["type", "checked", "disabled"]);
+        builder.attribute_filter(|element, attribute, value| {
+            if element == "input" && attribute == "type" {
+                return (value.eq_ignore_ascii_case("checkbox")).then_some("checkbox".into());
+            }
+            Some(value.into())
+        });
         tag_attrs.insert("math", ["xmlns", "display"].into_iter().collect());
         tag_attrs.insert("annotation", ["encoding"].into_iter().collect());
         for (tag, attrs) in tag_attrs {
@@ -171,7 +186,7 @@ fn build_sanitizer() -> &'static ammonia::Builder<'static> {
 /// Renders Markdown into sanitized HTML with `data-source-line` markers on
 /// top-level block elements for editor ↔ preview synchronized scrolling.
 pub fn render_markdown_preview(content: &str) -> EditorRenderMarkdownResult {
-    let expanded = expand_math_segments(content);
+    let (expanded, line_map) = expand_math_segments(content);
     let mut line_starts = vec![0usize];
     for (idx, b) in expanded.bytes().enumerate() {
         if b == b'\n' {
@@ -204,7 +219,11 @@ pub fn render_markdown_preview(content: &str) -> EditorRenderMarkdownResult {
                             | Tag::Table(_)
                     );
                 if is_top_block {
-                    let line = line_number_at_offset(&line_starts, range.start);
+                    let expanded_line = line_number_at_offset(&line_starts, range.start);
+                    let line = line_map
+                        .get((expanded_line.saturating_sub(1)) as usize)
+                        .copied()
+                        .unwrap_or(expanded_line);
                     block_count = block_count.saturating_add(1);
                     html::push_html(&mut raw_html, events.drain(..));
                     raw_html.push_str(&format!("<div data-source-line=\"{line}\">"));

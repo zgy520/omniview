@@ -786,6 +786,9 @@ describe('EXP-36 moving around', () => {
     const { go } = await mount();
     const reveal = vi.spyOn(systemClient, 'revealInFileManager').mockRejectedValue(new Error('sensitive detail'));
     fireEvent.contextMenu(row('b.txt'));
+    const menu = await screen.findByTestId('explorer-context-menu');
+    const moreTrigger = menu.querySelector('button[aria-haspopup="menu"]');
+    if (moreTrigger) fireEvent.click(moreTrigger);
     fireEvent.click(await screen.findByTestId('explorer-context-reveal'));
     const notice = await screen.findByTestId('explorer-system-error');
     expect(reveal).toHaveBeenCalledWith('file:///D:/x/b.txt');

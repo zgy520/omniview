@@ -2111,6 +2111,9 @@
     "default_video": "Video",
     "default_file": "File",
     "default_document": "Document",
-    "snapshot_sent": "Snapshot sent to canvas"
+    "snapshot_sent": "Snapshot sent to canvas",
+    "import_ovnote": "Import .ovnote",
+    "import_success": "Imported {pages} pages and {assets} assets",
+    "import_failed": "Failed to import .ovnote"
   }
 }

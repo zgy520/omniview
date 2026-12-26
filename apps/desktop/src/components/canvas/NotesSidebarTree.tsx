@@ -23,6 +23,7 @@ export interface NotesSidebarTreeProps {
   onDeleteNotebook: (nb: NotebookSummary) => void;
   onExportNotebookOvnote?: (nb: NotebookSummary) => void;
   onExportNotebookMarkdown?: (nb: NotebookSummary) => void;
+  onImportOvnote?: () => void;
   onCreateSection: (notebookId: string, title: string) => void;
   onRenameSection: (sec: NoteSectionSummary, title: string) => void;
   onDeleteSection: (sec: NoteSectionSummary) => void;
@@ -52,6 +53,7 @@ export function NotesSidebarTree({
   onDeleteNotebook,
   onExportNotebookOvnote,
   onExportNotebookMarkdown,
+  onImportOvnote,
   onCreateSection,
   onRenameSection,
   onDeleteSection,
@@ -147,6 +149,19 @@ export function NotesSidebarTree({
         <span className="min-w-0 truncate font-semibold text-[var(--ov-fg)]">
           {t('notes.open_canvas')}
         </span>
+        {onImportOvnote && (
+          <button
+            type="button"
+            data-testid="notes-import-ovnote-btn"
+            disabled={busy}
+            aria-label={t('notes.import_ovnote')}
+            title={t('notes.import_ovnote')}
+            onClick={onImportOvnote}
+            className="ov-btn-ghost inline-flex h-6 w-6 shrink-0 items-center justify-center px-0!"
+          >
+            <IconExport size={13} className="rotate-180" />
+          </button>
+        )}
         <button
           type="button"
           data-testid="notes-new-notebook-btn"

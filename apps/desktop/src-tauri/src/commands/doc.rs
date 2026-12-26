@@ -309,6 +309,13 @@ pub(crate) async fn domain_invoke(
     request_id: Option<u64>,
 ) -> Result<serde_json::Value, AppError> {
     validate_request_id(window.label(), request_id)?;
+    if let Some(obj) = payload.as_ref().and_then(|v| v.as_object()) {
+        for key in ["requestId", "request_id"] {
+            if let Some(inner_id) = obj.get(key).and_then(|v| v.as_u64()) {
+                validate_request_id(window.label(), Some(inner_id))?;
+            }
+        }
+    }
     spawn_engine(&state, move |engine| {
         engine.domain_invoke_args(DomainInvokeArgs {
             domain,

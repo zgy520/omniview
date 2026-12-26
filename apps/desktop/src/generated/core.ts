@@ -435,9 +435,13 @@ export type NotesExportScope = "page" | "notebook";
 
 export type NotesExportOvnoteArgs = { scope: NotesExportScope, targetId: string, outputUri: string, };
 
+export type NotesImportOvnoteArgs = { inputUri: string, };
+
 export type NotesExportMarkdownArgs = { scope: NotesExportScope, targetId: string, outputDirUri: string, };
 
 export type NotesExportResult = { output_uri: string, pages_exported: number, blocks_exported: number, managed_assets_exported: number, linked_assets_referenced: number, bytes_written: number, };
+
+export type NotesImportResult = { notebook_id: string, first_page_id: string | null, pages_imported: number, blocks_imported: number, managed_assets_imported: number, };
 
 export type CoreCommandMap = {
   "history_get": { request: undefined; response: HistoryState };
@@ -514,6 +518,7 @@ export type CoreCommandMap = {
   "notes_probe_file_uri": { request: NotesProbeFileUriArgs; response: NotesProbeFileResult };
   "notes_ingest_file_uri": { request: NotesIngestFileUriArgs; response: NotesIngestAttachmentResult };
   "notes_export_ovnote": { request: NotesExportOvnoteArgs; response: NotesExportResult };
+  "notes_import_ovnote": { request: NotesImportOvnoteArgs; response: NotesImportResult };
   "notes_export_markdown_dir": { request: NotesExportMarkdownArgs; response: NotesExportResult };
 };
 export const CORE_COMMANDS = {
@@ -593,5 +598,6 @@ export const CORE_COMMANDS = {
   notesProbeFileUri: "notes_probe_file_uri",
   notesIngestFileUri: "notes_ingest_file_uri",
   notesExportOvnote: "notes_export_ovnote",
+  notesImportOvnote: "notes_import_ovnote",
   notesExportMarkdownDir: "notes_export_markdown_dir",
 } as const;

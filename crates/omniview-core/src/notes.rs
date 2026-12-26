@@ -24,7 +24,25 @@ pub const NOTES_REGISTER_LINKED_ATTACHMENT_COMMAND: &str = "notes_register_linke
 pub const NOTES_PROBE_FILE_URI_COMMAND: &str = "notes_probe_file_uri";
 pub const NOTES_INGEST_FILE_URI_COMMAND: &str = "notes_ingest_file_uri";
 pub const NOTES_EXPORT_OVNOTE_COMMAND: &str = "notes_export_ovnote";
+pub const NOTES_IMPORT_OVNOTE_COMMAND: &str = "notes_import_ovnote";
 pub const NOTES_EXPORT_MARKDOWN_DIR_COMMAND: &str = "notes_export_markdown_dir";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct NotesImportOvnoteArgs {
+    pub input_uri: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct NotesImportResult {
+    pub notebook_id: String,
+    pub first_page_id: Option<String>,
+    pub pages_imported: u32,
+    pub blocks_imported: u32,
+    pub managed_assets_imported: u32,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
@@ -462,6 +480,9 @@ pub trait NotesStoragePort: Send + Sync {
         now_ms: i64,
     ) -> Result<(), AppError>;
     fn get_attachment(&self, att_id: &str) -> Result<Option<CanvasAttachmentDto>, AppError>;
+    fn page_references_attachment(&self, _page_id: &str, _att_id: &str) -> Result<bool, AppError> {
+        Ok(true)
+    }
     fn find_attachment_by_hash(
         &self,
         blake3_hash: &str,
@@ -580,6 +601,9 @@ pub trait NotesPort: Send + Sync {
         is_dir: bool,
     ) -> Vec<String>;
     fn export_ovnote(&self, args: NotesExportOvnoteArgs) -> Result<NotesExportResult, AppError>;
+    fn import_ovnote(&self, _args: NotesImportOvnoteArgs) -> Result<NotesImportResult, AppError> {
+        Err(AppError::unsupported_operation("notes_import_ovnote"))
+    }
     fn export_markdown_dir(
         &self,
         args: NotesExportMarkdownArgs,

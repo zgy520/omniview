@@ -1390,13 +1390,12 @@ impl StorageRepo {
                 }
                 collected
             };
-            // Filter in Rust with exact strip_prefix to avoid SQL LIKE wildcard bugs (`%`, `_`).
+            // Filter in Rust with `relocate_uri_str` (case-insensitive on file: URIs, no LIKE bugs).
             let matches: Vec<(String, String)> = rows
                 .into_iter()
                 .filter_map(|(file_id, local_uri)| {
-                    local_uri
-                        .strip_prefix(&from_prefix)
-                        .map(|rest| (file_id, format!("{to_prefix}{rest}")))
+                    omniview_core::relocate_uri_str(&local_uri, &from_prefix, &to_prefix, true)
+                        .map(|new_uri| (file_id, new_uri))
                 })
                 .collect();
             let count = matches.len();

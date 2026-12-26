@@ -12,6 +12,7 @@ import {
   type NotesAttachmentMode,
   type NotesExportResult,
   type NotesExportScope,
+  type NotesImportResult,
   type NotesIngestAttachmentResult,
   type NotesProbeFileResult,
   type NotesTreeSnapshot,
@@ -201,6 +202,10 @@ export const notesClient = {
     outputUri: string;
   }): Promise<NotesExportResult> {
     return invokeCoreCommand(CORE_COMMANDS.notesExportOvnote, args);
+  },
+
+  async importOvnote(inputUri: string): Promise<NotesImportResult> {
+    return invokeCoreCommand(CORE_COMMANDS.notesImportOvnote, { inputUri });
   },
 
   async exportMarkdownDir(args: {

@@ -2111,6 +2111,9 @@
     "default_video": "Video",
     "default_file": "Datei",
     "default_document": "Dokument",
-    "snapshot_sent": "Bildschirmfoto an Leinwand gesendet"
+    "snapshot_sent": "Bildschirmfoto an Leinwand gesendet",
+    "import_ovnote": ".ovnote importieren",
+    "import_success": "{pages} Seiten und {assets} Anhänge importiert",
+    "import_failed": ".ovnote-Import fehlgeschlagen"
   }
 }

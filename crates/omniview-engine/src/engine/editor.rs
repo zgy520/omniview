@@ -55,7 +55,12 @@ impl EditorFsPort for VfsEditorFsAdapter {
             Err(err)
                 if err.params.get("reason").and_then(|v| v.as_str()) == Some("already_exists") =>
             {
-                ResourceUri::parse(&format!("{}{name}/", base.as_str()))
+                let existing = base.resolve_relative(name)?.canonical_directory()?;
+                let stat = self.vfs.stat(&existing)?;
+                if stat.kind != omniview_core::ResourceKind::Directory {
+                    return Err(AppError::already_exists(existing.as_str()));
+                }
+                Ok(existing)
             }
             Err(err) => Err(err),
         }

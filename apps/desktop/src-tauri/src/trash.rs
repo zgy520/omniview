@@ -79,6 +79,24 @@ fn is_drive_recycle_bin_supported(root: &str) -> bool {
     #[link(name = "kernel32")]
     extern "system" {
         fn GetDriveTypeW(lp_root_path_name: *const u16) -> u32;
+        fn GetVolumeNameForVolumeMountPointW(
+            lpsz_volume_mount_point: *const u16,
+            lpsz_volume_name: *mut u16,
+            cch_buffer_length: u32,
+        ) -> i32;
+    }
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegGetValueW(
+            hkey: *mut std::ffi::c_void,
+            lp_sub_key: *const u16,
+            lp_value: *const u16,
+            dw_flags: u32,
+            pdw_type: *mut u32,
+            pv_data: *mut u8,
+            pcb_data: *mut u32,
+        ) -> i32;
     }
 
     #[link(name = "shell32")]
@@ -90,6 +108,9 @@ fn is_drive_recycle_bin_supported(root: &str) -> bool {
     }
 
     const DRIVE_FIXED: u32 = 3;
+    const HKEY_CURRENT_USER: *mut std::ffi::c_void =
+        0x80000001u32 as usize as *mut std::ffi::c_void;
+    const RRF_RT_REG_DWORD: u32 = 0x0000_0010;
 
     let mut root_w: Vec<u16> = root.encode_utf16().collect();
     root_w.push(0);
@@ -98,6 +119,54 @@ fn is_drive_recycle_bin_supported(root: &str) -> bool {
         let drive_type = unsafe { GetDriveTypeW(root_w.as_ptr()) };
         if drive_type != DRIVE_FIXED {
             return false;
+        }
+        // Pre-check NukeOnDelete so FOF_WANTNUKEWARNING never opens a blocking dialog
+        // on a headless background thread when the user disabled Recycle Bin for this volume.
+        let mut vol_buf = [0u16; 64];
+        if unsafe {
+            GetVolumeNameForVolumeMountPointW(
+                root_w.as_ptr(),
+                vol_buf.as_mut_ptr(),
+                vol_buf.len() as u32,
+            )
+        } != 0
+        {
+            let vol_len = vol_buf
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(vol_buf.len());
+            let vol_name = String::from_utf16_lossy(&vol_buf[..vol_len]);
+            if let (Some(start), Some(end)) = (vol_name.find('{'), vol_name.find('}')) {
+                if start < end {
+                    let guid = &vol_name[start..=end];
+                    let sub_key: Vec<u16> = format!(
+                        r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{guid}"
+                    )
+                    .encode_utf16()
+                    .chain(std::iter::once(0))
+                    .collect();
+                    let val_name: Vec<u16> = "NukeOnDelete"
+                        .encode_utf16()
+                        .chain(std::iter::once(0))
+                        .collect();
+                    let mut nuke: u32 = 0;
+                    let mut size: u32 = std::mem::size_of::<u32>() as u32;
+                    let status = unsafe {
+                        RegGetValueW(
+                            HKEY_CURRENT_USER,
+                            sub_key.as_ptr(),
+                            val_name.as_ptr(),
+                            RRF_RT_REG_DWORD,
+                            std::ptr::null_mut(),
+                            (&mut nuke as *mut u32).cast::<u8>(),
+                            &mut size,
+                        )
+                    };
+                    if status == 0 && nuke != 0 {
+                        return false;
+                    }
+                }
+            }
         }
         let mut info = ShQueryRbInfo {
             cb_size: std::mem::size_of::<ShQueryRbInfo>() as u32,
@@ -179,10 +248,13 @@ pub fn trash_local_paths(paths: &[PathBuf]) -> Result<TrashOutcome, AppError> {
 
     match res {
         Ok((0, 0)) => Ok(TrashOutcome::Trashed),
-        Ok((0, _aborted)) => Ok(TrashOutcome::Unsupported),
+        Ok((0, _aborted)) => Err(AppError::operation_cancelled()),
         Ok((0x20, _)) => {
             if paths.len() > 1 {
-                let trashed = paths.iter().filter(|p| !p.exists()).count();
+                let trashed = paths
+                    .iter()
+                    .filter(|p| std::fs::symlink_metadata(p).is_err())
+                    .count();
                 if trashed > 0 {
                     return Ok(TrashOutcome::PartiallyTrashed {
                         trashed,
@@ -197,7 +269,10 @@ pub fn trash_local_paths(paths: &[PathBuf]) -> Result<TrashOutcome, AppError> {
         }
         Ok((code, _)) => {
             if paths.len() > 1 {
-                let trashed = paths.iter().filter(|p| !p.exists()).count();
+                let trashed = paths
+                    .iter()
+                    .filter(|p| std::fs::symlink_metadata(p).is_err())
+                    .count();
                 if trashed > 0 {
                     return Ok(TrashOutcome::PartiallyTrashed {
                         trashed,

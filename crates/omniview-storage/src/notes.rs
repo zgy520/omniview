@@ -28,6 +28,7 @@ fn reconcile_attachment_refs(
                  FROM canvas_block_attachments cba
                  JOIN canvas_blocks cb ON cb.id = cba.block_id
                  WHERE cba.attachment_id = ?1
+                   AND cba.deleted_at_hlc IS NULL
                    AND cb.deleted_at_hlc IS NULL",
                 params![att_id],
                 |row| row.get(0),
@@ -275,7 +276,7 @@ impl NotesStoragePort for StorageRepo {
              JOIN canvas_blocks cb ON cb.id = cba.block_id
              JOIN note_pages p ON p.id = cb.page_id
              JOIN note_sections s ON s.id = p.section_id
-             WHERE cb.deleted_at_hlc IS NULL AND s.notebook_id = ?1",
+             WHERE cba.deleted_at_hlc IS NULL AND cb.deleted_at_hlc IS NULL AND s.notebook_id = ?1",
             notebook_id,
         )?;
         tx.execute(
@@ -426,7 +427,7 @@ impl NotesStoragePort for StorageRepo {
              FROM canvas_block_attachments cba
              JOIN canvas_blocks cb ON cb.id = cba.block_id
              JOIN note_pages p ON p.id = cb.page_id
-             WHERE cb.deleted_at_hlc IS NULL AND p.section_id = ?1",
+             WHERE cba.deleted_at_hlc IS NULL AND cb.deleted_at_hlc IS NULL AND p.section_id = ?1",
             section_id,
         )?;
         tx.execute(
@@ -558,7 +559,7 @@ impl NotesStoragePort for StorageRepo {
             "SELECT DISTINCT cba.attachment_id
              FROM canvas_block_attachments cba
              JOIN canvas_blocks cb ON cb.id = cba.block_id
-             WHERE cb.deleted_at_hlc IS NULL AND cb.page_id = ?1",
+             WHERE cba.deleted_at_hlc IS NULL AND cb.deleted_at_hlc IS NULL AND cb.page_id = ?1",
             page_id,
         )?;
         tx.execute(
@@ -637,7 +638,9 @@ impl NotesStoragePort for StorageRepo {
                     "SELECT cba.block_id, cba.attachment_id
                      FROM canvas_block_attachments cba
                      JOIN canvas_blocks cb ON cb.id = cba.block_id
-                     WHERE cb.page_id = ?1 AND cb.deleted_at_hlc IS NULL
+                     WHERE cb.page_id = ?1
+                       AND cb.deleted_at_hlc IS NULL
+                       AND cba.deleted_at_hlc IS NULL
                      ORDER BY cba.attachment_id ASC",
                 )
                 .map_err(|e| db_err("prepare page block attachments", e))?;
@@ -862,15 +865,17 @@ impl NotesStoragePort for StorageRepo {
 
             let prev_atts = collect_block_attachment_ids(
                 &tx,
-                "SELECT attachment_id FROM canvas_block_attachments WHERE block_id = ?1",
+                "SELECT attachment_id FROM canvas_block_attachments WHERE block_id = ?1 AND deleted_at_hlc IS NULL",
                 &b.id,
             )?;
             touched_att_ids.extend(prev_atts);
             tx.execute(
-                "DELETE FROM canvas_block_attachments WHERE block_id = ?1",
-                params![&b.id],
+                "UPDATE canvas_block_attachments
+                 SET deleted_at_hlc = ?2, hlc_ts = ?2
+                 WHERE block_id = ?1 AND deleted_at_hlc IS NULL",
+                params![&b.id, hlc_ts],
             )
-            .map_err(|e| db_err("clear canvas_block_attachments", e))?;
+            .map_err(|e| db_err("tombstone canvas_block_attachments", e))?;
             for att_id in &b.attachment_ids {
                 let trimmed = att_id.trim();
                 if trimmed.is_empty() {
@@ -878,11 +883,14 @@ impl NotesStoragePort for StorageRepo {
                 }
                 let inserted = tx
                     .execute(
-                        "INSERT OR IGNORE INTO canvas_block_attachments (block_id, attachment_id)
-                         SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM canvas_attachments WHERE id = ?2)",
-                        params![&b.id, trimmed],
+                        "INSERT INTO canvas_block_attachments (block_id, attachment_id, hlc_ts, deleted_at_hlc)
+                         SELECT ?1, ?2, ?3, NULL WHERE EXISTS (SELECT 1 FROM canvas_attachments WHERE id = ?2)
+                         ON CONFLICT(block_id, attachment_id) DO UPDATE SET
+                            hlc_ts = excluded.hlc_ts,
+                            deleted_at_hlc = NULL",
+                        params![&b.id, trimmed, hlc_ts],
                     )
-                    .map_err(|e| db_err("insert canvas_block_attachment", e))?;
+                    .map_err(|e| db_err("upsert canvas_block_attachment", e))?;
                 if inserted > 0 {
                     touched_att_ids.insert(trimmed.to_string());
                 }
@@ -893,31 +901,47 @@ impl NotesStoragePort for StorageRepo {
                 || b.source_uri.is_some()
                 || b.anchor_json.is_some();
             if has_ref {
+                let ref_id = primary_ref_id(&b.id);
                 tx.execute(
                     "INSERT INTO canvas_block_refs (
                         id, block_id, file_id, canonical_key, source_uri, anchor_json,
-                        hlc_ts, deleted_at_hlc, updated_at
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, ?8)
+                        device_id, hlc_ts, deleted_at_hlc, updated_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, ?9)
                      ON CONFLICT(id) DO UPDATE SET
                         file_id = excluded.file_id,
                         canonical_key = excluded.canonical_key,
                         source_uri = excluded.source_uri,
                         anchor_json = excluded.anchor_json,
+                        device_id = excluded.device_id,
                         hlc_ts = excluded.hlc_ts,
                         deleted_at_hlc = NULL,
                         updated_at = excluded.updated_at",
                     params![
-                        primary_ref_id(&b.id),
+                        &ref_id,
                         &b.id,
                         &b.file_id,
                         &b.canonical_key,
                         &b.source_uri,
                         &b.anchor_json,
+                        device_id,
                         hlc_ts,
                         now_ms,
                     ],
                 )
                 .map_err(|e| db_err("upsert canvas_block_ref", e))?;
+                if let Some(ref src_uri) = b.source_uri {
+                    if !src_uri.is_empty() {
+                        tx.execute(
+                            "INSERT INTO canvas_local_uri_bindings (owner_kind, owner_id, device_id, local_uri, updated_at)
+                             VALUES ('block_ref', ?1, ?2, ?3, ?4)
+                             ON CONFLICT(owner_kind, owner_id, device_id) DO UPDATE SET
+                                local_uri = excluded.local_uri,
+                                updated_at = excluded.updated_at",
+                            params![&ref_id, device_id, src_uri, now_ms],
+                        )
+                        .map_err(|e| db_err("upsert block_ref uri binding", e))?;
+                    }
+                }
             } else {
                 tx.execute(
                     "UPDATE canvas_block_refs
@@ -963,7 +987,7 @@ impl NotesStoragePort for StorageRepo {
             }
             let block_atts = collect_block_attachment_ids(
                 &tx,
-                "SELECT attachment_id FROM canvas_block_attachments WHERE block_id = ?1",
+                "SELECT attachment_id FROM canvas_block_attachments WHERE block_id = ?1 AND deleted_at_hlc IS NULL",
                 id,
             )?;
             let changed = tx
@@ -1078,6 +1102,26 @@ impl NotesStoragePort for StorageRepo {
         .transpose()
     }
 
+    fn page_references_attachment(&self, page_id: &str, att_id: &str) -> Result<bool, AppError> {
+        let conn = self.lock_reader();
+        let found: Option<i64> = conn
+            .query_row(
+                "SELECT 1
+                 FROM canvas_block_attachments cba
+                 JOIN canvas_blocks cb ON cb.id = cba.block_id
+                 WHERE cb.page_id = ?1
+                   AND cba.attachment_id = ?2
+                   AND cb.deleted_at_hlc IS NULL
+                   AND cba.deleted_at_hlc IS NULL
+                 LIMIT 1",
+                params![page_id, att_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| db_err("check page attachment ownership", e))?;
+        Ok(found.is_some())
+    }
+
     fn find_attachment_by_hash(
         &self,
         blake3_hash: &str,
@@ -1148,6 +1192,19 @@ impl NotesStoragePort for StorageRepo {
             ],
         )
         .map_err(|e| db_err("insert canvas_attachment", e))?;
+        if let Some(ref local_uri) = att.local_uri {
+            if !local_uri.is_empty() {
+                conn.execute(
+                    "INSERT INTO canvas_local_uri_bindings (owner_kind, owner_id, device_id, local_uri, updated_at)
+                     VALUES ('attachment', ?1, ?2, ?3, ?4)
+                     ON CONFLICT(owner_kind, owner_id, device_id) DO UPDATE SET
+                        local_uri = excluded.local_uri,
+                        updated_at = excluded.updated_at",
+                    params![&att.id, device_id, local_uri, now_ms],
+                )
+                .map_err(|e| db_err("insert attachment uri binding", e))?;
+            }
+        }
         Ok(())
     }
 
@@ -1288,15 +1345,26 @@ impl NotesStoragePort for StorageRepo {
             if let Some(next_uri) = relocate_uri_str(&cur_uri, old_uri, new_uri, is_dir) {
                 tx.execute(
                     "UPDATE canvas_attachments SET local_uri = ?2, hlc_ts = ?3 WHERE id = ?1",
-                    params![&att_id, next_uri, hlc_ts],
+                    params![&att_id, &next_uri, hlc_ts],
                 )
                 .map_err(|e| db_err("update attachment uri", e))?;
+                tx.execute(
+                    "INSERT INTO canvas_local_uri_bindings (owner_kind, owner_id, device_id, local_uri, updated_at)
+                     VALUES ('attachment', ?1, ?2, ?3, ?4)
+                     ON CONFLICT(owner_kind, owner_id, device_id) DO UPDATE SET
+                        local_uri = excluded.local_uri,
+                        updated_at = excluded.updated_at",
+                    params![&att_id, device_id, &next_uri, now_ms],
+                )
+                .map_err(|e| db_err("update attachment uri binding", e))?;
                 let mut stmt = tx
                     .prepare(
                         "SELECT cb.id, cb.page_id
                          FROM canvas_block_attachments cba
                          JOIN canvas_blocks cb ON cb.id = cba.block_id
-                         WHERE cba.attachment_id = ?1 AND cb.deleted_at_hlc IS NULL",
+                         WHERE cba.attachment_id = ?1
+                           AND cba.deleted_at_hlc IS NULL
+                           AND cb.deleted_at_hlc IS NULL",
                     )
                     .map_err(|e| db_err("prepare affected blocks by attachment", e))?;
                 let blocks = stmt
@@ -1336,11 +1404,20 @@ impl NotesStoragePort for StorageRepo {
             if let Some(next_uri) = relocate_uri_str(&cur_uri, old_uri, new_uri, is_dir) {
                 tx.execute(
                     "UPDATE canvas_block_refs
-                     SET source_uri = ?2, hlc_ts = ?3, updated_at = ?4
+                     SET source_uri = ?2, device_id = ?3, hlc_ts = ?4, updated_at = ?5
                      WHERE id = ?1",
-                    params![ref_id, next_uri, hlc_ts, now_ms],
+                    params![&ref_id, &next_uri, device_id, hlc_ts, now_ms],
                 )
                 .map_err(|e| db_err("update canvas_block_ref uri", e))?;
+                tx.execute(
+                    "INSERT INTO canvas_local_uri_bindings (owner_kind, owner_id, device_id, local_uri, updated_at)
+                     VALUES ('block_ref', ?1, ?2, ?3, ?4)
+                     ON CONFLICT(owner_kind, owner_id, device_id) DO UPDATE SET
+                        local_uri = excluded.local_uri,
+                        updated_at = excluded.updated_at",
+                    params![&ref_id, device_id, &next_uri, now_ms],
+                )
+                .map_err(|e| db_err("update block_ref uri binding", e))?;
                 affected_blocks.insert(block_id);
                 affected_pages.insert(page_id);
             }
@@ -1404,6 +1481,7 @@ impl NotesStoragePort for StorageRepo {
                      JOIN canvas_attachments a ON a.id = cba.attachment_id
                      JOIN canvas_blocks cb ON cb.id = cba.block_id
                      WHERE a.deleted_at_hlc IS NULL
+                       AND cba.deleted_at_hlc IS NULL
                        AND cb.deleted_at_hlc IS NULL
                        AND a.local_uri IS NOT NULL",
                 )
@@ -1487,7 +1565,7 @@ mod tests {
     fn v007_isolates_device_viewports_and_preserves_unknown_blocks_and_tombstones() {
         let db_path = temp_db_path("v007_vp");
         let repo = StorageRepo::open(&db_path).expect("open v007");
-        assert_eq!(LATEST_SCHEMA_VERSION, 7);
+        assert_eq!(LATEST_SCHEMA_VERSION, 8);
 
         let nb = repo
             .create_notebook("nb-1", "Main", "dev-a", "0001:0:dev-a", 10)
@@ -1963,6 +2041,153 @@ mod tests {
             snap_a.blocks[0].source_uri.as_deref(),
             Some("file:///D:/a.md")
         );
+
+        drop(repo);
+        let _ = std::fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn v006_to_v007_to_v008_upgrade_preserves_phase1_data_and_passes_integrity_checks() {
+        let db_path = temp_db_path("v006_to_v008");
+        {
+            let conn = rusqlite::Connection::open(&db_path).expect("create v006 db");
+            conn.execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 PRAGMA foreign_keys = ON;",
+            )
+            .unwrap();
+            let v001_v006: &[(i64, &str)] = &[
+                (1, include_str!("../migrations/V001__init.sql")),
+                (
+                    2,
+                    include_str!("../migrations/V002__reading_view_state.sql"),
+                ),
+                (
+                    3,
+                    include_str!("../migrations/V003__identity_hardening.sql"),
+                ),
+                (4, include_str!("../migrations/V004__reading_order.sql")),
+                (5, include_str!("../migrations/V005__bookmark_carry.sql")),
+                (
+                    6,
+                    include_str!("../migrations/V006__bookmark_review_basis.sql"),
+                ),
+            ];
+            for (ver, sql) in v001_v006 {
+                conn.execute_batch(sql).unwrap();
+                conn.execute(
+                    "INSERT OR REPLACE INTO schema_migrations (version, applied_at) VALUES (?1, 1000)",
+                    params![ver],
+                )
+                .unwrap();
+            }
+            conn.execute(
+                "INSERT INTO files (id, fast_fingerprint, canonical_key, blake3_hash, file_size, mime_or_ext, display_name, hlc_ts, deleted_at_hlc, created_at, updated_at)
+                 VALUES ('f-phase1', 'fp1', 'fast:fp1', NULL, 42, 'txt', 'keep.txt', '0001:0:dev-p1', NULL, 100, 100)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO device_file_bindings (device_id, file_id, uri_scheme, local_uri, last_seen_at)
+                 VALUES ('dev-p1', 'f-phase1', 'file', 'file:///D:/keep.txt', 100)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO bookmarks (id, file_id, device_id, title, anchor_json, hlc_ts, deleted_at_hlc, created_at)
+                 VALUES ('bm-1', 'f-phase1', 'dev-p1', 'Keep Bookmark', '{}', '0002:0:dev-p1', NULL, 100)",
+                [],
+            )
+            .unwrap();
+        }
+
+        let repo = StorageRepo::open(&db_path).expect("upgrade v006 -> v007 -> v008");
+        {
+            let conn = repo.lock_reader();
+            let version: i64 = conn
+                .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(version, 8);
+            let file_name: String = conn
+                .query_row(
+                    "SELECT display_name FROM files WHERE id = 'f-phase1'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(file_name, "keep.txt");
+            let bm_title: String = conn
+                .query_row("SELECT title FROM bookmarks WHERE id = 'bm-1'", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(bm_title, "Keep Bookmark");
+            let integrity: String = conn
+                .query_row("PRAGMA integrity_check;", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(integrity, "ok");
+            let mut fk_stmt = conn.prepare("PRAGMA foreign_key_check;").unwrap();
+            let fk_errors = fk_stmt
+                .query_map([], |r| r.get::<_, String>(0))
+                .unwrap()
+                .count();
+            assert_eq!(fk_errors, 0);
+        }
+
+        // Verify V008 canvas tables, soft-deleted join rows, and URI bindings work.
+        let nb = repo
+            .create_notebook("nb-u", "Upgraded", "dev-p1", "0010:0:dev-p1", 200)
+            .unwrap();
+        let sec = repo
+            .create_section("sec-u", &nb.id, "Sec", "dev-p1", "0011:0:dev-p1", 201)
+            .unwrap();
+        let page = repo
+            .create_page("pg-u", &sec.id, "Pg", "dev-p1", "0012:0:dev-p1", 202)
+            .unwrap();
+        repo.insert_attachment(
+            &CanvasAttachmentDto {
+                id: "att-u".to_string(),
+                blake3_hash: "abcd1234".to_string(),
+                mime: "image/png".to_string(),
+                size_bytes: 12,
+                storage_mode: NotesAttachmentMode::Linked,
+                local_uri: Some("file:///D:/pic.png".to_string()),
+                ref_count: 1,
+            },
+            "dev-p1",
+            "0013:0:dev-p1",
+            203,
+        )
+        .unwrap();
+        let mut blk = make_block("blk-u", &page.id, "image", "{}");
+        blk.attachment_ids = vec!["att-u".to_string()];
+        blk.source_uri = Some("file:///D:/src.md".to_string());
+        repo.apply_page_patch(
+            &NotesSavePagePatchArgs {
+                page_id: page.id.clone(),
+                viewport: None,
+                upsert_blocks: vec![blk],
+                delete_block_ids: vec![],
+                upsert_edges: vec![],
+                delete_edge_ids: vec![],
+                source_view_id: None,
+            },
+            "dev-p1",
+            "0014:0:dev-p1",
+            204,
+        )
+        .unwrap();
+        assert!(repo.page_references_attachment(&page.id, "att-u").unwrap());
+        let conn = repo.lock_reader();
+        let binding_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM canvas_local_uri_bindings", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(binding_count, 2);
+        drop(conn);
 
         drop(repo);
         let _ = std::fs::remove_file(&db_path);

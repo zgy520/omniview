@@ -42,7 +42,6 @@ import {
 } from './blockRegistry';
 import {
   blockEqual,
-  buildEdgePath,
   clampZoom,
   edgeEqual,
   makeId,
@@ -53,6 +52,8 @@ import {
   SNAP_THRESHOLD,
   type PortSide,
 } from './canvasGeometry';
+import { CanvasEdgeLayer } from './CanvasEdgeLayer';
+import { CanvasToolbar } from './CanvasToolbar';
 import { MediaImportModeDialog } from './blocks/MediaImportModeDialog';
 import { CanvasHistoryStack } from './canvasHistory';
 import { SpatialGridIndex } from './spatialIndex';
@@ -67,25 +68,11 @@ import { contributeContextMenuItems } from '../../utils/contextMenuContributions
 import { registerViewportFitController } from '../../utils/viewportFitRegistry';
 import { useAppStore } from '../../store/appStore';
 import {
-  IconAlignLeft,
-  IconCheck,
   IconChevronDown,
   IconClose,
-  IconConnect,
-  IconExport,
-  IconGrid,
-  IconImage,
-  IconLink,
-  IconMic,
-  IconRedo,
   IconSearch,
-  IconSidebar,
-  IconTrash,
-  IconUndo,
 } from '../Icons';
 import { ViewerStatusItems } from '../ShellSlots';
-import { ViewerMoreMenu } from '../ViewerMoreMenu';
-import { ViewerZoomCapsule } from '../ViewerZoomCapsule';
 import { useAudioRecorder } from './useAudioRecorder';
 
 export interface CanvasViewportStageProps {
@@ -2124,255 +2111,57 @@ export function CanvasViewportStage({
       className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--ov-bg)] text-[var(--ov-fg)] outline-none"
     >
       {!zenMode && (
-      <div
-        role="toolbar"
-        aria-label={t('shortcuts.group_canvas')}
-        className="ov-docbar flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-2 px-2 py-1 text-xs"
-      >
-        <div className="flex min-w-0 flex-wrap items-center gap-0.5">
-          <button
-            type="button"
-            onClick={onToggleSidebar}
-            aria-label={t('notes.sidebar_toggle')}
-            aria-pressed={sidebarOpen}
-            className={`ov-btn-ghost ov-md-tool ov-md-tool-start shrink-0 ${sidebarOpen ? 'ov-btn-ghost-active' : ''}`}
-          >
-            <IconSidebar size={14} />
-          </button>
-          <span className="ov-divider" aria-hidden="true" />
-          <button
-            type="button"
-            data-testid="canvas-add-text-btn"
-            aria-label={t('notes.new_text_block')}
-            onClick={() => {
-              const { wx, wy } = centerWorldCoords();
-              createTextBlockAt(wx - 120, wy - 60);
-            }}
-            className="ov-btn-ghost ov-md-tool ov-md-tool-start shrink-0"
-          >
-            <IconAlignLeft size={14} />
-          </button>
-          <button
-            type="button"
-            data-testid="canvas-add-media-btn"
-            aria-label={t('notes.insert_media')}
-            onClick={() => void handleImportPickedFiles()}
-            className="ov-btn-ghost ov-md-tool ov-md-tool-start shrink-0"
-          >
-            <IconImage size={14} />
-          </button>
-          <button
-            type="button"
-            data-testid="canvas-add-link-btn"
-            aria-label={t('notes.insert_link')}
-            onClick={() =>
-              insertBlock('link', { url: '', title: '', note: '' }, { w: 280, h: 148, edit: true })
-            }
-            className="ov-btn-ghost ov-md-tool ov-md-tool-start shrink-0"
-          >
-            <IconLink size={14} />
-          </button>
-          <button
-            type="button"
-            data-testid="canvas-record-audio-btn"
-            aria-label={
-              recorder.recording
-                ? t('notes.record_stop', { sec: recorder.elapsedSec })
-                : t('notes.record_start')
-            }
-            onClick={() => {
-              if (recorder.recording) recorder.stop();
-              else void recorder.start();
-            }}
-            className={`ov-btn-ghost h-[26px] shrink-0 gap-1 ${
-              recorder.recording
-                ? 'bg-[var(--ov-log-error-bg)] px-2 text-[var(--ov-danger)] font-medium'
-                : 'ov-md-tool ov-md-tool-start'
-            }`}
-          >
-            <IconMic size={14} />
-            {recorder.recording && (
-              <span className="ov-num text-[11px]">
-                {t('notes.recording_elapsed', { seconds: recorder.elapsedSec })}
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            data-testid="canvas-connect-toggle"
-            aria-label={t('notes.connect_blocks')}
-            aria-pressed={connectMode}
-            onClick={() => setConnectMode((prev) => !prev)}
-            className={`ov-btn-ghost ov-md-tool ov-md-tool-start shrink-0 ${connectMode ? 'ov-btn-ghost-active' : ''}`}
-          >
-            <IconConnect size={14} />
-          </button>
-          <span className="ov-divider" aria-hidden="true" />
-          <button
-            type="button"
-            data-testid="canvas-undo-btn"
-            aria-label={`${t('notes.undo')} (Ctrl+Z)`}
-            disabled={!historyRef.current.canUndo}
-            onClick={handleUndo}
-            className="ov-btn-ghost ov-md-tool shrink-0 disabled:opacity-40"
-          >
-            <IconUndo size={14} />
-          </button>
-          <button
-            type="button"
-            data-testid="canvas-redo-btn"
-            aria-label={`${t('notes.redo')} (Ctrl+Y)`}
-            disabled={!historyRef.current.canRedo}
-            onClick={handleRedo}
-            className="ov-btn-ghost ov-md-tool shrink-0 disabled:opacity-40"
-          >
-            <IconRedo size={14} />
-          </button>
-          <button
-            type="button"
-            data-testid="canvas-delete-btn"
-            aria-label={`${t('notes.delete_selected')} (Del)`}
-            disabled={selectedBlockIds.size === 0 && !selectedEdgeId}
-            onClick={deleteSelection}
-            className="ov-btn-ghost ov-md-tool shrink-0 text-[var(--ov-danger)] disabled:opacity-40"
-          >
-            <IconTrash size={14} />
-          </button>
-          {selectedEdge && (
-            <div className="ms-1 flex shrink-0 items-center gap-1 rounded border border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-1.5 py-0.5">
-              {(['bezier', 'straight', 'step'] as EdgeCurveKind[]).map((curve) => {
-                const active = (parseEdgeStyle(selectedEdge.style_json).curve ?? 'bezier') === curve;
-                return (
-                  <button
-                    key={curve}
-                    type="button"
-                    data-testid={`canvas-edge-curve-${curve}`}
-                    onClick={() => updateSelectedEdge({ curve })}
-                    className={`h-5 rounded px-1.5 text-[10px] ${
-                      active ? 'bg-[var(--ov-accent-soft)] font-medium' : 'text-[var(--ov-muted)]'
-                    }`}
-                  >
-                    {t(`notes.edge_${curve}`)}
-                  </button>
-                );
-              })}
-              <input
-                type="text"
-                aria-label={t('notes.edge_label_placeholder')}
-                data-testid="canvas-edge-label-input"
-                value={selectedEdge.label ?? ''}
-                placeholder={t('notes.edge_label_placeholder')}
-                onChange={(ev) => updateSelectedEdge({ label: ev.target.value })}
-                className="h-5 w-24 rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-1 text-[10px] outline-none"
-              />
-            </div>
-          )}
-        </div>
-
-        <div className="flex shrink-0 items-center gap-1">
-          <button
-            type="button"
-            data-testid="canvas-search-btn"
-            aria-label={`${t('notes.search_canvas')} (Ctrl+F)`}
-            aria-pressed={searchOpen}
-            onClick={() => {
-              setSearchOpen((prev) => {
-                const next = !prev;
-                if (!next) rootRef.current?.focus({ preventScroll: true });
-                return next;
-              });
-            }}
-            className={`ov-btn-ghost ov-md-tool shrink-0 ${searchOpen ? 'ov-btn-ghost-active' : ''}`}
-          >
-            <IconSearch size={14} />
-          </button>
-          <ViewerZoomCapsule
-            wrapRef={zoomWrapRef}
-            open={zoomMenuOpen}
-            onToggle={() => setZoomMenuOpen((o) => !o)}
-            onClose={() => setZoomMenuOpen(false)}
-            zoomLabel={`${Math.round(viewport.zoom * 100)}%`}
-            zoomInLabel={t('notes.zoom_in')}
-            zoomOutLabel={t('notes.zoom_out')}
-            zoomPresetsLabel={t('notes.zoom_reset')}
-            onZoomIn={() => zoomAt(viewportRef.current.zoom * 1.2)}
-            onZoomOut={() => zoomAt(viewportRef.current.zoom / 1.2)}
-            triggerTestId="canvas-zoom-reset-btn"
-            fitOptions={[
-              {
-                id: 'fit',
-                label: t('notes.fit_view'),
-                onSelect: fitView,
-              },
-              {
-                id: 'reset',
-                label: t('notes.zoom_reset'),
-                shortcut: 'Ctrl+0',
-                onSelect: () => zoomAt(1),
-              },
-            ]}
-            presets={[0.5, 0.75, 1, 1.25, 1.5, 2].map((p) => ({
-              key: p,
-              label: `${Math.round(p * 100)}%`,
-              active: Math.abs(viewport.zoom - p) < 0.01,
-              onSelect: () => zoomAt(p),
-            }))}
-          />
-          <ViewerMoreMenu
-            wrapRef={moreMenuWrapRef}
-            open={moreMenuOpen}
-            label={t('notes.more_actions')}
-            onToggle={() => setMoreMenuOpen((prev) => !prev)}
-            buttonTestId="canvas-more-menu-btn"
-            menuTestId="canvas-more-menu"
-            menuClassName="w-56"
-          >
-            <button
-              type="button"
-              role="menuitemcheckbox"
-              aria-checked={showGrid}
-              onClick={() => {
-                setShowGrid((g) => !g);
-                setMoreMenuOpen(false);
-              }}
-              className={`ov-menu-item justify-between gap-2 ${showGrid ? 'ov-menu-item-active' : ''}`}
-            >
-              <span className="flex min-w-0 items-center gap-2">
-                <IconGrid size={14} className="shrink-0 text-[var(--ov-muted)]" />
-                <span className="truncate">{t('notes.toggle_grid')}</span>
-              </span>
-              {showGrid && <IconCheck size={12} className="shrink-0" />}
-            </button>
-            <div className="ov-menu-separator" />
-            <button
-              type="button"
-              role="menuitem"
-              data-testid="canvas-export-ovnote-btn"
-              onClick={() => {
-                setMoreMenuOpen(false);
-                void handleExportOvnote();
-              }}
-              className="ov-menu-item gap-2"
-            >
-              <IconExport size={14} className="shrink-0 text-[var(--ov-muted)]" />
-              <span className="truncate">{t('notes.export_ovnote')}</span>
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              data-testid="canvas-export-markdown-btn"
-              onClick={() => {
-                setMoreMenuOpen(false);
-                void handleExportMarkdownDir();
-              }}
-              className="ov-menu-item gap-2"
-            >
-              <IconExport size={14} className="shrink-0 text-[var(--ov-muted)]" />
-              <span className="truncate">{t('notes.export_markdown')}</span>
-            </button>
-          </ViewerMoreMenu>
-        </div>
-      </div>
+        <CanvasToolbar
+          sidebarOpen={sidebarOpen}
+          onToggleSidebar={onToggleSidebar}
+          onAddText={() => {
+            const { wx, wy } = centerWorldCoords();
+            createTextBlockAt(wx - 120, wy - 60);
+          }}
+          onAddMedia={() => void handleImportPickedFiles()}
+          onAddLink={() =>
+            insertBlock('link', { url: '', title: '', note: '' }, { w: 280, h: 148, edit: true })
+          }
+          recording={recorder.recording}
+          recordingElapsedSec={recorder.elapsedSec}
+          onToggleRecording={() => {
+            if (recorder.recording) recorder.stop();
+            else void recorder.start();
+          }}
+          connectMode={connectMode}
+          onToggleConnectMode={() => setConnectMode((prev) => !prev)}
+          canUndo={historyRef.current.canUndo}
+          canRedo={historyRef.current.canRedo}
+          onUndo={handleUndo}
+          onRedo={handleRedo}
+          canDelete={selectedBlockIds.size > 0 || Boolean(selectedEdgeId)}
+          onDeleteSelection={deleteSelection}
+          selectedEdge={selectedEdge}
+          onUpdateSelectedEdge={updateSelectedEdge}
+          searchOpen={searchOpen}
+          onToggleSearch={() => {
+            setSearchOpen((prev) => {
+              const next = !prev;
+              if (!next) rootRef.current?.focus({ preventScroll: true });
+              return next;
+            });
+          }}
+          viewport={viewport}
+          zoomWrapRef={zoomWrapRef}
+          zoomMenuOpen={zoomMenuOpen}
+          onToggleZoomMenu={() => setZoomMenuOpen((o) => !o)}
+          onCloseZoomMenu={() => setZoomMenuOpen(false)}
+          onZoomTo={(z) => zoomAt(z)}
+          onFitView={fitView}
+          moreMenuWrapRef={moreMenuWrapRef}
+          moreMenuOpen={moreMenuOpen}
+          onToggleMoreMenu={() => setMoreMenuOpen((prev) => !prev)}
+          onCloseMoreMenu={() => setMoreMenuOpen(false)}
+          showGrid={showGrid}
+          onToggleGrid={() => setShowGrid((g) => !g)}
+          onExportOvnote={() => void handleExportOvnote()}
+          onExportMarkdownDir={() => void handleExportMarkdownDir()}
+        />
       )}
 
       {noticeInfo && !activeError && (
@@ -2524,87 +2313,17 @@ export function CanvasViewportStage({
           }}
           className="pointer-events-none absolute inset-0"
         >
-          <svg
-            width="1"
-            height="1"
-            style={{ overflow: 'visible' }}
-            className="pointer-events-none absolute inset-0"
-          >
-            <defs>
-              <marker
-                id={`ov-arrow-${pageId}`}
-                markerWidth="10"
-                markerHeight="7"
-                refX="9"
-                refY="3.5"
-                orient="auto"
-              >
-                <polygon points="0 0, 10 3.5, 0 7" fill="var(--ov-muted)" />
-              </marker>
-            </defs>
-            {edges.map((edge) => {
-              const from = blockMap.get(edge.from_block_id);
-              const to = blockMap.get(edge.to_block_id);
-              if (!from || !to) return null;
-              const p1 = portPoint(from, edge.from_port);
-              const p2 = portPoint(to, edge.to_port);
-              const curve = parseEdgeStyle(edge.style_json).curve ?? 'bezier';
-              const { d, midX, midY } = buildEdgePath(p1, p2, curve, edge.from_port, edge.to_port);
-              const selected = selectedEdgeId === edge.id;
-              return (
-                <g key={edge.id} data-edge-id={edge.id}>
-                  <path
-                    d={d}
-                    fill="none"
-                    stroke="transparent"
-                    strokeWidth={12}
-                    style={{ pointerEvents: 'stroke', cursor: 'pointer' }}
-                    onClick={(ev) => {
-                      ev.stopPropagation();
-                      setSelectedEdgeId(edge.id);
-                      setSelectedBlockIds(new Set());
-                    }}
-                  />
-                  <path
-                    data-testid="canvas-edge-path"
-                    d={d}
-                    fill="none"
-                    stroke={selected ? 'var(--ov-log-info)' : 'var(--ov-muted)'}
-                    strokeWidth={selected ? 2.5 : 1.5}
-                    markerEnd={`url(#ov-arrow-${pageId})`}
-                    style={{ pointerEvents: 'stroke', cursor: 'pointer' }}
-                    onClick={(ev) => {
-                      ev.stopPropagation();
-                      setSelectedEdgeId(edge.id);
-                      setSelectedBlockIds(new Set());
-                    }}
-                  />
-                  {edge.label && (
-                    <text
-                      x={midX}
-                      y={midY - 6}
-                      textAnchor="middle"
-                      fontSize="11"
-                      fill="var(--ov-fg)"
-                    >
-                      {edge.label}
-                    </text>
-                  )}
-                </g>
-              );
-            })}
-            {edgePreview && (
-              <line
-                x1={edgePreview.x1}
-                y1={edgePreview.y1}
-                x2={edgePreview.x2}
-                y2={edgePreview.y2}
-                stroke="var(--ov-log-info)"
-                strokeWidth="1.5"
-                strokeDasharray="5 4"
-              />
-            )}
-          </svg>
+          <CanvasEdgeLayer
+            pageId={pageId}
+            edges={edges}
+            blockMap={blockMap}
+            selectedEdgeId={selectedEdgeId}
+            edgePreview={edgePreview}
+            onSelectEdge={(edgeId) => {
+              setSelectedEdgeId(edgeId);
+              setSelectedBlockIds(new Set());
+            }}
+          />
 
           {visibleBlocks.map((block) => {
             const selected = selectedBlockIds.has(block.id);

@@ -2111,6 +2111,9 @@
     "default_video": "動画",
     "default_file": "ファイル",
     "default_document": "ドキュメント",
-    "snapshot_sent": "スクリーンショットをキャンバスに送信しました"
+    "snapshot_sent": "スクリーンショットをキャンバスに送信しました",
+    "import_ovnote": ".ovnote をインポート",
+    "import_success": "{pages} ページと {assets} 件の添付をインポートしました",
+    "import_failed": ".ovnote のインポートに失敗しました"
   }
 }

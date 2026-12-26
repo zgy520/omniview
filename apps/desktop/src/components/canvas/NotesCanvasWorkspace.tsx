@@ -224,6 +224,29 @@ export function NotesCanvasWorkspace({
     [t],
   );
 
+  const handleImportOvnote = useCallback(async () => {
+    setError(null);
+    setNoticeInfo(null);
+    try {
+      await flushCanvasRef.current?.();
+      const inputUri = await systemClient.pickFileUri();
+      if (!inputUri) return;
+      const res = await notesClient.importOvnote(inputUri);
+      await refreshTree();
+      if (res.first_page_id) {
+        await handleSelectPage(res.first_page_id);
+      }
+      setNoticeInfo(
+        t('notes.import_success', {
+          pages: res.pages_imported,
+          assets: res.managed_assets_imported,
+        }),
+      );
+    } catch {
+      setError(t('notes.import_failed'));
+    }
+  }, [handleSelectPage, refreshTree, t]);
+
   const handleExportNotebookMarkdown = useCallback(
     async (nb: NotebookSummary) => {
       setError(null);
@@ -332,6 +355,7 @@ export function NotesCanvasWorkspace({
           onDeleteNotebook={(nb) => void handleDeleteNotebook(nb)}
           onExportNotebookOvnote={(nb) => void handleExportNotebookOvnote(nb)}
           onExportNotebookMarkdown={(nb) => void handleExportNotebookMarkdown(nb)}
+          onImportOvnote={() => void handleImportOvnote()}
           onCreateSection={(nbId, title) => void handleCreateSection(nbId, title)}
           onRenameSection={(sec, title) => void handleRenameSection(sec, title)}
           onDeleteSection={(sec) => void handleDeleteSection(sec)}

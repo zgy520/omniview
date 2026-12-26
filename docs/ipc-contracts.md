@@ -92,7 +92,7 @@
 | `explorer_search_start` / `explorer_search_step` / `explorer_search_cancel`（EXP-17、27） | `start` 的 `rootUri`、`query` 为必填，`filterKind`、`showHidden` 可选（默认 `all`、`true`）；筛选语法同目录快照。步进只交付本批命中并附累计统计，取消和超限均不能标记完整。 |
 | 错误消费、动态出口与资产边界收口（M12） | `AppError` / `ErrorCode` 同源收敛 `AppErrorPayload`；`utils/appError.ts` 统一区分 Rust `AppError` 与 JS/传输异常；仅 `docClient.{docInvoke,providerInvoke}` 保留插件动态 JSON 出口；`ipcMigrationClosure.test.ts` 补齐 Markdown／图片／PDF／Office／EPUB 资产协议边界回归 |
 
-`CoreCommandMap` 现含 39 个通用命令，包括阅读状态、书签写意图、文件身份、资源状态和资源管理器命令；`doc_invoke` 和 `provider_invoke` 分别由动作映射约束。具体动作及返回值以 Rust 生成的 [`core.ts`](../apps/desktop/src/generated/core.ts) 和各查看器映射为准。文本摘录、PDF 附件与打印、系统平台和 Snapshot Studio 的壳命令由桌面侧导出。CSV 记录窗口、Diff 窗口、Markdown HTML、图片预览／缩略图／瓦片、Office 嵌入媒体与 EPUB 章节正文／CSS／资源保持二进制资产通道；`TabViewState`、布局模式与组合阅读模型保持纯 UI 类型，不交给生成器。
+`CoreCommandMap` 现含 78 个通用命令，包括阅读状态、书签写意图、文件身份、资源状态、资源管理器、轻量级编辑、自由记事/无限画布（含 `notes_import_ovnote`）和统一领域分发命令（`domain_invoke`）；`doc_invoke` 和 `provider_invoke` 分别由动作映射约束。具体动作及返回值以 Rust 生成的 [`core.ts`](../apps/desktop/src/generated/core.ts) 和各查看器映射为准。文本摘录、PDF 附件与打印、系统平台和 Snapshot Studio 的壳命令由桌面侧导出。CSV 记录窗口、Diff 窗口、Markdown HTML、图片预览／缩略图／瓦片、Office 嵌入媒体与 EPUB 章节正文／CSS／资源保持二进制资产通道；`TabViewState`、布局模式与组合阅读模型保持纯 UI 类型，不交给生成器。
 
 ## 更新方式
 

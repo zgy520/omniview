@@ -72,6 +72,7 @@ describe('Super Mega-Batch (IMG-04, WS-03, OPEN-03, PPT-02/05, XLS-04)', () => {
       />,
     );
 
+    fireEvent.click(await screen.findByTestId('settings-category-desktop'));
     const toggle = (await screen.findByTestId('explorer-preview-toggle')) as HTMLInputElement;
     expect(toggle.checked).toBe(false);
     fireEvent.click(toggle);

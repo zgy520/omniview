@@ -362,6 +362,9 @@ impl OmniViewEngine {
         if bytes.len() > MAX_INITIAL_FILE_BYTES {
             return Err(AppError::internal("initial_text_too_large"));
         }
+        let is_remote = self.host.is_remote_location(&parent);
+        let cancel = omniview_core::CancelToken::new();
+        let _permit = explorer::ExplorerIoGate::acquire(&self.fs_io, is_remote, &cancel)?;
         let entry = self
             .vfs_file_ops(&parent)?
             .create_file(&parent, &args.name, bytes)?;
@@ -383,6 +386,9 @@ impl OmniViewEngine {
     /// Creates a new directory inside `parent_uri` (P2-02).
     pub fn fs_create_dir_args(&self, args: FsCreateDirArgs) -> Result<FsEntryResult, AppError> {
         let parent = ResourceUri::parse(&args.parent_uri)?;
+        let is_remote = self.host.is_remote_location(&parent);
+        let cancel = omniview_core::CancelToken::new();
+        let _permit = explorer::ExplorerIoGate::acquire(&self.fs_io, is_remote, &cancel)?;
         let entry = self
             .vfs_file_ops(&parent)?
             .create_dir(&parent, &args.name)?;
@@ -404,6 +410,9 @@ impl OmniViewEngine {
     /// Renames a file or directory within its parent folder and relocates bindings (P2-02).
     pub fn fs_rename_args(&self, args: FsRenameArgs) -> Result<FsEntryResult, AppError> {
         let src = ResourceUri::parse(&args.uri)?;
+        let is_remote = self.host.is_remote_location(&src);
+        let cancel = omniview_core::CancelToken::new();
+        let _permit = explorer::ExplorerIoGate::acquire(&self.fs_io, is_remote, &cancel)?;
         let is_dir = self
             .vfs
             .stat(&src)
@@ -429,6 +438,15 @@ impl OmniViewEngine {
     /// permanently (`permanent = true`). Never silently downgrades unsupported
     /// Recycle Bin requests into permanent deletion (P2-02 / ADR-023).
     pub fn fs_delete_args(&self, args: FsDeleteArgs) -> Result<FsDeleteResult, AppError> {
+        let cancel = TaskCancelRegistry::register(&self.tasks, args.request_id.unwrap_or(0));
+        self.fs_delete_with_cancel(args, &cancel)
+    }
+
+    pub(crate) fn fs_delete_with_cancel(
+        &self,
+        args: FsDeleteArgs,
+        cancel: &omniview_core::CancelToken,
+    ) -> Result<FsDeleteResult, AppError> {
         if args.uris.is_empty() {
             return Err(AppError::internal("empty_delete_batch"));
         }
@@ -448,7 +466,29 @@ impl OmniViewEngine {
             dir_flags.push(is_dir);
         }
 
-        let cancel = TaskCancelRegistry::register(&self.tasks, args.request_id.unwrap_or(0));
+        let is_remote = parsed.iter().any(|u| self.host.is_remote_location(u));
+        if cancel.is_cancelled() {
+            return Ok(FsDeleteResult {
+                status: FsDeleteStatus::Cancelled,
+                deleted: Vec::new(),
+                failed: Vec::new(),
+                trashed: false,
+                op_ids: Vec::new(),
+            });
+        }
+        let _permit = match explorer::ExplorerIoGate::acquire(&self.fs_io, is_remote, cancel) {
+            Ok(p) => p,
+            Err(_) if cancel.is_cancelled() => {
+                return Ok(FsDeleteResult {
+                    status: FsDeleteStatus::Cancelled,
+                    deleted: Vec::new(),
+                    failed: Vec::new(),
+                    trashed: false,
+                    op_ids: Vec::new(),
+                });
+            }
+            Err(e) => return Err(e),
+        };
         if !args.permanent {
             if cancel.is_cancelled() {
                 return Ok(FsDeleteResult {
@@ -533,20 +573,6 @@ impl OmniViewEngine {
                 op_ids: Vec::new(),
             });
         }
-        let is_remote = parsed.iter().any(|u| self.host.is_remote_location(u));
-        let _permit = match explorer::ExplorerIoGate::acquire(&self.fs_io, is_remote, &cancel) {
-            Ok(p) => p,
-            Err(_) if cancel.is_cancelled() => {
-                return Ok(FsDeleteResult {
-                    status: FsDeleteStatus::Cancelled,
-                    deleted: Vec::new(),
-                    failed: Vec::new(),
-                    trashed: false,
-                    op_ids: Vec::new(),
-                });
-            }
-            Err(e) => return Err(e),
-        };
         let mut deleted = Vec::new();
         let mut failed = Vec::new();
         let mut op_ids = Vec::new();
@@ -566,7 +592,7 @@ impl OmniViewEngine {
                     continue;
                 }
             };
-            match ops.delete_permanent(&uri, &cancel) {
+            match ops.delete_permanent(&uri, cancel) {
                 Ok(()) => {
                     let op_id = self.record_resource_mutation(
                         ResourceMutationKind::Deleted,
@@ -603,6 +629,15 @@ impl OmniViewEngine {
     /// When `policy == Ask`, pre-scans for destination conflicts and returns
     /// `ConflictsDetected` without mutating any files.
     pub fn fs_transfer_args(&self, args: FsTransferArgs) -> Result<FsTransferResult, AppError> {
+        let cancel = TaskCancelRegistry::register(&self.tasks, args.request_id.unwrap_or(0));
+        self.fs_transfer_with_cancel(args, &cancel)
+    }
+
+    pub(crate) fn fs_transfer_with_cancel(
+        &self,
+        args: FsTransferArgs,
+        cancel: &omniview_core::CancelToken,
+    ) -> Result<FsTransferResult, AppError> {
         if args.uris.is_empty() {
             return Err(AppError::internal("empty_transfer_batch"));
         }
@@ -680,14 +715,13 @@ impl OmniViewEngine {
                     completed: Vec::new(),
                     skipped: Vec::new(),
                     conflicts,
-                    failed: Vec::new(),
+                    failed,
                     op_ids: Vec::new(),
                 });
             }
         }
 
         let req_id = args.request_id.unwrap_or(0);
-        let cancel = TaskCancelRegistry::register(&self.tasks, req_id);
         if cancel.is_cancelled() {
             return Ok(FsTransferResult {
                 status: FsTransferStatus::Cancelled,
@@ -702,7 +736,7 @@ impl OmniViewEngine {
             || prepared
                 .iter()
                 .any(|item| self.host.is_remote_location(&item.uri));
-        let _permit = match explorer::ExplorerIoGate::acquire(&self.fs_io, is_remote, &cancel) {
+        let _permit = match explorer::ExplorerIoGate::acquire(&self.fs_io, is_remote, cancel) {
             Ok(p) => p,
             Err(_) if cancel.is_cancelled() => {
                 return Ok(FsTransferResult {
@@ -804,20 +838,12 @@ impl OmniViewEngine {
                     }
                 };
                 match args.mode {
-                    FsTransferMode::Move => ops.move_entry(
-                        &item.uri,
-                        &dest_dir,
-                        effective_policy,
-                        &cancel,
-                        &on_progress,
-                    ),
-                    FsTransferMode::Copy => ops.copy_entry(
-                        &item.uri,
-                        &dest_dir,
-                        effective_policy,
-                        &cancel,
-                        &on_progress,
-                    ),
+                    FsTransferMode::Move => {
+                        ops.move_entry(&item.uri, &dest_dir, effective_policy, cancel, &on_progress)
+                    }
+                    FsTransferMode::Copy => {
+                        ops.copy_entry(&item.uri, &dest_dir, effective_policy, cancel, &on_progress)
+                    }
                 }
             } else {
                 match args.mode {
@@ -825,14 +851,14 @@ impl OmniViewEngine {
                         &item.uri,
                         &dest_dir,
                         effective_policy,
-                        &cancel,
+                        cancel,
                         &on_progress,
                     ),
                     FsTransferMode::Copy => self.vfs.copy_entry_cross_scheme(
                         &item.uri,
                         &dest_dir,
                         effective_policy,
-                        &cancel,
+                        cancel,
                         &on_progress,
                     ),
                 }
@@ -876,7 +902,7 @@ impl OmniViewEngine {
                 self.sink.emit(EngineEvent::FileOpProgress {
                     request_id: req_id,
                     bytes_copied: cumulative_bytes,
-                    total_bytes: None,
+                    total_bytes: total_known_bytes,
                     items_done,
                     total_items: Some(total_items),
                 });
