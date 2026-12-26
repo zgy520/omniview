@@ -1,13 +1,11 @@
-import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
+import { useCallback, useRef, type MutableRefObject } from 'react';
 import type { HistoryState } from '../generated/core';
 import { requestTextDiff, type CompareMode, type CompareTarget } from '../components/explorer/compare';
-import { isDirectoryUri, partitionDirectoryUris } from '../components/explorer/directoryUri';
+import { isDirectoryUri } from '../components/explorer/directoryUri';
 import { noteFormalOpen } from '../components/explorer/previewLimiter';
 import { clearEpubSpineCache } from '../services/epubClient';
 import { engineClient } from '../services/engineClient';
 import {
-  allocateDormantDocId,
-  createDormantTabPlaceholder,
   focusedView,
   useAppStore,
   type ClosedTabEntry,
@@ -16,27 +14,20 @@ import {
   type ViewRef,
 } from '../store/appStore';
 import type { AppErrorPayload, DocOpenResponse } from '../types/engine';
-import {
-  appErrorI18nKey,
-  normalizeAppError,
-  sanitizeErrorParamsForDisplay,
-} from '../utils/appError';
-import { isEphemeralUri } from '../utils/clipboardPreview';
+import { normalizeAppError } from '../utils/appError';
 import { isPreviewTab } from '../utils/explorerPreview';
 import { setPendingFragment } from '../utils/pendingFragments';
-import { recordDocOpenReady } from '../utils/perfTrace';
-import { carryReadingProgress } from '../utils/readingProgress';
-import { formatResourceUriLocation } from '../utils/resourceUri';
-import { runBoundedConcurrency } from '../utils/startup';
-import { flushViewerState } from '../utils/viewerFlush';
-import { transferRemoteImageConsent } from '../components/text/utils/remoteImages';
+import { openManyDocuments } from './documentOpen/docBatchOpen';
+import { markDocOpenReady } from './documentOpen/docOpenReady';
+import {
+  duplicateDocumentTab,
+  openDuplicateDocumentInstance,
+  reloadTabDocument,
+  replaceDocumentTabUri,
+} from './documentOpen/docTabMutations';
+import { useDocumentWake } from './documentOpen/useDocumentWake';
 
-const BATCH_OPEN_CONCURRENCY = 4;
-
-export function markDocOpenReady(doc: DocOpenResponse, startPerf: number): void {
-  useAppStore.getState().setDocStartPerf(doc.doc_id, startPerf);
-  recordDocOpenReady(doc.doc_id, doc.viewer_kind, startPerf, doc.open_ms);
-}
+export { markDocOpenReady };
 
 export interface UseDocumentOpenActionsOptions {
   trayHibernated: boolean;
@@ -109,89 +100,44 @@ export function useDocumentOpenActions({
   clearShellErrorsForUri,
   setLastError,
 }: UseDocumentOpenActionsOptions) {
-  const [wakingDocIds, setWakingDocIds] = useState<number[]>([]);
-  const wakingDocIdsRef = useRef<Set<number>>(new Set());
   const pickerPendingRef = useRef(false);
   const explorerPreviewSeqRef = useRef(0);
   const reloadingDocIdsRef = useRef<Set<number>>(new Set());
   const replaceTabSeqRef = useRef<Map<number, number>>(new Map());
 
-  const wakeTabIfHibernated = useCallback(
-    async (docId: number, policy = history.capture()) => {
-      const state = useAppStore.getState();
-      if (!state.hibernatedDocIds.includes(docId) || wakingDocIdsRef.current.has(docId)) {
-        return;
-      }
-      const target = state.tabs.find((tb) => tb.doc_id === docId);
-      if (!target) return;
-      wakingDocIdsRef.current.add(docId);
-      setWakingDocIds((ids) => [...ids, docId]);
-      try {
-        const startPerf = performance.now();
-        const reopened = await engineClient.docOpen(target.uri, {
-          recentEpoch: (await policy).recent_epoch,
-        });
-        if (useAppStore.getState().trayHibernated) {
-          void engineClient.docClose(reopened.doc_id).catch(() => {});
-          return;
-        }
-        const replaced = replaceTab(docId, reopened, { allowDuplicate: true });
-        if (!replaced) {
-          void engineClient.docClose(reopened.doc_id).catch(() => {});
-          return;
-        }
-        clearEpubSpineCache(docId);
-        markDocOpenReady(reopened, startPerf);
-        transferRemoteImageConsent(docId, reopened.doc_id);
-        setWakeError(docId, null);
-        clearShellErrorsForUri(target.uri);
-        clearShellErrorsForUri(reopened.uri);
-      } catch (err) {
-        if (!useAppStore.getState().tabs.some((tb) => tb.doc_id === docId)) {
-          return;
-        }
-        // Keep the placeholder: dropping the tab would silently lose the
-        // session entry. It stays marked with the error and can be retried,
-        // revealed in the folder, opened externally, or removed.
-        const normalized = normalizeAppError(err);
-        setWakeError(docId, normalized);
-        setLastError({ ...normalized, uri: target.uri, docId, retryKind: 'wake' });
-      } finally {
-        wakingDocIdsRef.current.delete(docId);
-        setWakingDocIds((ids) => ids.filter((id) => id !== docId));
-      }
-    },
-    [replaceTab, setLastError, setWakeError, clearShellErrorsForUri, history],
-  );
+  const { wakingDocIds, wakingDocIdsRef, setWakingDocIds, wakeTabIfHibernated } = useDocumentWake({
+    trayHibernated,
+    primaryDocId,
+    secondaryDocId,
+    hibernatedDocIds,
+    wakeErrors,
+    history,
+    replaceTab,
+    setTrayHibernated,
+    setWakeError,
+    clearShellErrorsForUri,
+    setLastError,
+  });
 
-  const wakeFromTray = useCallback(() => {
-    if (!useAppStore.getState().trayHibernated) return;
-    setTrayHibernated(false);
-  }, [setTrayHibernated]);
-
-  useEffect(() => {
-    const onFocus = () => wakeFromTray();
-    const onVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
-        wakeFromTray();
-      }
-    };
-    window.addEventListener('focus', onFocus);
-    document.addEventListener('visibilitychange', onVisibilityChange);
-    return () => {
-      window.removeEventListener('focus', onFocus);
-      document.removeEventListener('visibilitychange', onVisibilityChange);
-    };
-  }, [wakeFromTray]);
-
-  useEffect(() => {
-    if (trayHibernated) return;
-    for (const id of [primaryDocId, secondaryDocId]) {
-      if (id !== null && hibernatedDocIds.includes(id) && !wakeErrors[id]) {
-        void wakeTabIfHibernated(id);
-      }
-    }
-  }, [trayHibernated, primaryDocId, secondaryDocId, hibernatedDocIds, wakeErrors, wakeTabIfHibernated]);
+  const mutationsCtx = {
+    reloadingDocIdsRef,
+    replaceTabSeqRef,
+    history,
+    suppressLateEdit,
+    refreshRecentFiles,
+    wakeTabIfHibernated,
+    showShellToast,
+    closeContextMenu,
+    t,
+    openTab,
+    replaceTab,
+    selectTab,
+    swapSplitPanes,
+    exitSplit,
+    setTrayHibernated,
+    clearShellErrorsForUri,
+    setLastError,
+  };
 
   /**
    * Opens one URI without touching the recent list. Returns true when a tab
@@ -341,8 +287,6 @@ export function useDocumentOpenActions({
       return;
     }
     noteFormalOpen();
-    // Both load behind the folder and are shown in one step: activating either
-    // on its own would depend on which pane happens to have focus.
     const viewOf = (uri: string): ViewRef | null => {
       const { tabs: docs, directoryTabs: folders } = useAppStore.getState();
       const folder = folders.find((tab) => tab.uri === uri);
@@ -411,216 +355,33 @@ export function useDocumentOpenActions({
     }
   }
 
-  /**
-   * Opens several files: inserts ordered placeholders immediately so tabs
-   * appear in requested order, opens up to `BATCH_OPEN_CONCURRENCY` files in
-   * parallel, promotes each tab as soon as it finishes without waiting for
-   * slower files, and refreshes the recent list once at the end.
-   */
   async function handleOpenMany(
     uris: string[],
     batchHistory = history.capture(),
     source: 'startup' | 'interactive' = 'interactive',
   ): Promise<boolean> {
-    // Three-entry routing (CLI / drag-drop / picker): directories open as
-    // directory tabs, documents keep the existing batch path.
-    const partitioned = partitionDirectoryUris(uris);
-    for (const dirUri of partitioned.directories) openDirectoryTab(dirUri);
-    const unique = [...new Set(partitioned.documents.filter((uri) => uri.length > 0))];
-    if (unique.length === 0) return partitioned.directories.length > 0;
-    if (unique.length === 1) {
-      const opened = await openUriInternal(unique[0], { activate: true }, batchHistory);
-      if (opened && mountedRef.current && source === 'interactive') await refreshRecentFiles();
-      return opened;
-    }
-
-    if (useAppStore.getState().trayHibernated) {
-      setTrayHibernated(false);
-    }
-
-    const initialState = useAppStore.getState();
-    const newPlaceholders: DocOpenResponse[] = [];
-    const tasks: Array<{ uri: string; placeholderId: number; isNewPlaceholder: boolean }> = [];
-    let firstTargetId: number | null = null;
-    let firstIsAlreadyLive = false;
-    let anyOpened = false;
-
-    for (const uri of unique) {
-      const existing = initialState.tabs.find((tb) => tb.uri === uri);
-      if (existing) {
-        if (firstTargetId === null) firstTargetId = existing.doc_id;
-        if (initialState.hibernatedDocIds.includes(existing.doc_id)) {
-          tasks.push({ uri, placeholderId: existing.doc_id, isNewPlaceholder: false });
-        } else {
-          if (firstTargetId === existing.doc_id) firstIsAlreadyLive = true;
-          anyOpened = true;
-        }
-      } else {
-        const placeholderId = allocateDormantDocId();
-        newPlaceholders.push(createDormantTabPlaceholder(uri, placeholderId));
-        tasks.push({ uri, placeholderId, isNewPlaceholder: true });
-        if (firstTargetId === null) firstTargetId = placeholderId;
-      }
-    }
-
-    let preMarkedFirstId: number | null = null;
-    if (
-      firstTargetId !== null &&
-      !firstIsAlreadyLive &&
-      !wakingDocIdsRef.current.has(firstTargetId)
-    ) {
-      wakingDocIdsRef.current.add(firstTargetId);
-      preMarkedFirstId = firstTargetId;
-    }
-
-    if (newPlaceholders.length > 0) {
-      appendDormantTabs(
-        newPlaceholders,
-        firstTargetId !== null ? { activateDocId: firstTargetId } : undefined,
-      );
-      if (firstIsAlreadyLive && firstTargetId !== null) selectTab(firstTargetId);
-    } else if (firstTargetId !== null) {
-      selectTab(firstTargetId);
-    }
-
-    suppressLateEdit(batchHistory);
-    let batchPendingActiveId: number | null = !firstIsAlreadyLive ? firstTargetId : null;
-
-    try {
-      await runBoundedConcurrency(tasks, BATCH_OPEN_CONCURRENCY, async (task) => {
-        if (!mountedRef.current) return;
-        const stillInTabs = useAppStore
-          .getState()
-          .tabs.some((tb) => tb.doc_id === task.placeholderId);
-        if (!stillInTabs) {
-          if (preMarkedFirstId === task.placeholderId) {
-            wakingDocIdsRef.current.delete(task.placeholderId);
-            preMarkedFirstId = null;
-          }
-          return;
-        }
-        if (
-          wakingDocIdsRef.current.has(task.placeholderId) &&
-          task.placeholderId !== preMarkedFirstId
-        ) {
-          return;
-        }
-
-        if (preMarkedFirstId === task.placeholderId) {
-          preMarkedFirstId = null;
-        }
-        wakingDocIdsRef.current.add(task.placeholderId);
-        setWakingDocIds((ids) =>
-          ids.includes(task.placeholderId) ? ids : [...ids, task.placeholderId],
-        );
-
-        try {
-          const startPerf = performance.now();
-          const opened = await engineClient.docOpen(task.uri, {
-            recentEpoch: (await batchHistory).recent_epoch,
-          });
-          if (!mountedRef.current || useAppStore.getState().trayHibernated) {
-            void engineClient.docClose(opened.doc_id).catch(() => {});
-            return;
-          }
-
-          clearShellErrorsForUri(task.uri);
-          clearShellErrorsForUri(opened.uri);
-
-          const curState = useAppStore.getState();
-          if (!curState.tabs.some((tb) => tb.doc_id === task.placeholderId)) {
-            void engineClient.docClose(opened.doc_id).catch(() => {});
-            return;
-          }
-
-          const duplicate = curState.tabs.find(
-            (tb) => tb.doc_id !== task.placeholderId && tb.uri === opened.uri,
-          );
-          if (duplicate) {
-            void engineClient.docClose(opened.doc_id).catch(() => {});
-            if (task.isNewPlaceholder) {
-              closeTab(task.placeholderId);
-            }
-            if (
-              batchPendingActiveId !== null &&
-              curState.activeDocId === batchPendingActiveId &&
-              batchPendingActiveId === task.placeholderId
-            ) {
-              selectTab(duplicate.doc_id);
-              batchPendingActiveId = null;
-            }
-            anyOpened = true;
-            return;
-          }
-
-          const wasPendingAnchor =
-            batchPendingActiveId !== null && curState.activeDocId === batchPendingActiveId;
-          const replaced = replaceTab(task.placeholderId, opened);
-          if (!replaced) {
-            void engineClient.docClose(opened.doc_id).catch(() => {});
-            return;
-          }
-
-          markDocOpenReady(opened, startPerf);
-          anyOpened = true;
-
-          if (task.placeholderId === batchPendingActiveId) {
-            // Replacing the first placeholder keeps its view but does not record
-            // navigation. Only commit a successful open that is still in front.
-            const front = focusedView(useAppStore.getState());
-            if (front?.kind === 'document' && front.docId === opened.doc_id) {
-              selectTab(opened.doc_id);
-            }
-            batchPendingActiveId = null;
-          } else if (wasPendingAnchor) {
-            selectTab(opened.doc_id);
-            batchPendingActiveId = null;
-          }
-        } catch (err) {
-          if (!mountedRef.current) return;
-          setLastError({ ...normalizeAppError(err), uri: task.uri, retryKind: 'open' as const });
-          const curState = useAppStore.getState();
-          if (task.isNewPlaceholder && curState.tabs.some((tb) => tb.doc_id === task.placeholderId)) {
-            const wasPendingActive = batchPendingActiveId === task.placeholderId;
-            const wasActive = curState.activeDocId === task.placeholderId;
-            closeTab(task.placeholderId);
-            if (wasPendingActive || wasActive) {
-              const afterState = useAppStore.getState();
-              const liveTab = afterState.tabs.find(
-                (tb) => !afterState.hibernatedDocIds.includes(tb.doc_id),
-              );
-              if (liveTab) {
-                selectTab(liveTab.doc_id);
-                batchPendingActiveId = null;
-              } else {
-                const nextTask = tasks.find((tk) =>
-                  afterState.tabs.some((tb) => tb.doc_id === tk.placeholderId),
-                );
-                if (nextTask) {
-                  selectTab(nextTask.placeholderId);
-                  if (wasPendingActive) batchPendingActiveId = nextTask.placeholderId;
-                } else {
-                  batchPendingActiveId = null;
-                }
-              }
-            }
-          } else if (!task.isNewPlaceholder) {
-            setWakeError(task.placeholderId, normalizeAppError(err));
-          }
-        } finally {
-          suppressLateEdit(batchHistory);
-          wakingDocIdsRef.current.delete(task.placeholderId);
-          setWakingDocIds((ids) => ids.filter((id) => id !== task.placeholderId));
-        }
-      });
-    } finally {
-      if (preMarkedFirstId !== null) {
-        wakingDocIdsRef.current.delete(preMarkedFirstId);
-      }
-    }
-
-    if (anyOpened && mountedRef.current && source === 'interactive') await refreshRecentFiles();
-    return anyOpened;
+    return openManyDocuments(
+      {
+        mountedRef,
+        wakingDocIdsRef,
+        setWakingDocIds,
+        suppressLateEdit,
+        refreshRecentFiles,
+        openUriInternal,
+        openDirectoryTab,
+        setTrayHibernated,
+        appendDormantTabs,
+        selectTab,
+        closeTab,
+        replaceTab,
+        clearShellErrorsForUri,
+        setWakeError,
+        setLastError,
+      },
+      uris,
+      batchHistory,
+      source,
+    );
   }
 
   async function handlePickFiles() {
@@ -653,103 +414,10 @@ export function useDocumentOpenActions({
     if (uri) openDirectoryTab(uri);
   }
 
-  async function handleReloadTab(docId: number): Promise<boolean> {
-    closeContextMenu();
-    const target = useAppStore.getState().tabs.find((tb) => tb.doc_id === docId);
-    if (!target || isEphemeralUri(target.uri) || reloadingDocIdsRef.current.has(docId)) return false;
-    if (useAppStore.getState().hibernatedDocIds.includes(docId)) {
-      await wakeTabIfHibernated(docId);
-      return false;
-    }
-    reloadingDocIdsRef.current.add(docId);
-    try {
-      const { recent_epoch } = await history.capture();
-      await flushViewerState(docId);
-      const stateAfterFlush = useAppStore.getState();
-      const flushedTab = stateAfterFlush.tabs.find((tb) => tb.doc_id === docId);
-      if (!flushedTab) {
-        return false;
-      }
-      const flushedViewerState =
-        stateAfterFlush.viewerStates[docId] ??
-        (flushedTab.view_state && typeof flushedTab.view_state === 'object'
-          ? flushedTab.view_state
-          : null);
-      const flushedAnchor = flushedTab.last_anchor ?? null;
-      const flushedZoom = flushedTab.zoom_scale;
+  const handleReloadTab = (docId: number): Promise<boolean> =>
+    reloadTabDocument(mutationsCtx, docId);
 
-      const startPerf = performance.now();
-      const reopenedRaw = await engineClient.docOpen(flushedTab.uri, {
-        recentEpoch: recent_epoch,
-        ...(isPreviewTab(flushedTab) ? { preview: true } : {}),
-      });
-      const reopened = isPreviewTab(flushedTab)
-        ? { ...reopenedRaw, preview: true }
-        : reopenedRaw;
-      // When the file was edited on disk (new file_id) or recent history is disabled,
-      // `docOpen` returns an empty reading state. Carry over the flushed position and
-      // view settings for an explicit in-tab reload whenever the viewer kind matches.
-      const sameViewerKind = reopened.viewer_kind === flushedTab.viewer_kind;
-      const shouldCarryOver =
-        sameViewerKind && (flushedViewerState !== null || flushedAnchor !== null);
-      const carriedTab: DocOpenResponse = shouldCarryOver
-        ? {
-            ...reopened,
-            last_anchor: flushedAnchor ?? reopened.last_anchor,
-            zoom_scale:
-              typeof flushedZoom === 'number' && Number.isFinite(flushedZoom) && flushedZoom > 0
-                ? flushedZoom
-                : reopened.zoom_scale,
-            view_state: flushedViewerState ?? reopened.view_state,
-          }
-        : reopened;
-      const replaced = replaceTab(
-        docId,
-        carriedTab,
-        sameViewerKind && flushedViewerState
-          ? { viewerState: flushedViewerState, allowDuplicate: true }
-          : { allowDuplicate: true },
-      );
-      if (!replaced) {
-        void engineClient.docClose(reopened.doc_id).catch(() => {});
-        return false;
-      }
-      clearEpubSpineCache(docId);
-      markDocOpenReady(reopened, startPerf);
-      // Still the same opening of the file: choices made for it carry over.
-      transferRemoteImageConsent(docId, reopened.doc_id);
-      clearShellErrorsForUri(flushedTab.uri);
-      clearShellErrorsForUri(reopened.uri);
-      if (
-        !isPreviewTab(flushedTab) &&
-        shouldCarryOver &&
-        flushedViewerState &&
-        reopened.file_id !== flushedTab.file_id
-      ) {
-        void carryReadingProgress(reopened.doc_id, flushedViewerState).catch(() => {});
-      }
-      // Closing the superseded session is best-effort: the tab already shows
-      // the fresh document either way.
-      await engineClient.docClose(docId).catch(() => {});
-      if (!isPreviewTab(flushedTab)) await refreshRecentFiles();
-      return true;
-    } catch (err) {
-      if (!useAppStore.getState().tabs.some((tb) => tb.doc_id === docId)) {
-        return false;
-      }
-      setLastError({ ...normalizeAppError(err), uri: target.uri, docId, retryKind: 'reload' });
-      return false;
-    } finally {
-      reloadingDocIdsRef.current.delete(docId);
-    }
-  }
-
-  /**
-   * WS-04 same-file dual open: a fresh engine session (independent doc_id and
-   * viewId) for a URI that may already be open. The new instance starts from
-   * the carried view state but evolves independently afterwards.
-   */
-  async function openDuplicateInstance(
+  const openDuplicateInstance = (
     uri: string,
     options: {
       inSplit?: boolean;
@@ -757,188 +425,16 @@ export function useDocumentOpenActions({
       allowDuplicate?: boolean;
       carry?: Pick<ClosedTabEntry, 'viewState' | 'anchor' | 'zoomScale'> | null;
     } = {},
-  ): Promise<boolean> {
-    if (isEphemeralUri(uri)) return false;
-    if (useAppStore.getState().trayHibernated) {
-      setTrayHibernated(false);
-    }
-    try {
-      const startPerf = performance.now();
-      const { recent_epoch } = await history.capture();
-      const openedRaw = await engineClient.docOpen(uri, { recentEpoch: recent_epoch });
-      const carry = options.carry ?? null;
-      const carriedViewState = carry?.viewState
-        ? (JSON.parse(JSON.stringify(carry.viewState)) as Record<string, unknown>)
-        : null;
-      const opened: DocOpenResponse = carry
-        ? {
-            ...openedRaw,
-            last_anchor: carry.anchor ?? openedRaw.last_anchor,
-            zoom_scale:
-              Number.isFinite(carry.zoomScale) && carry.zoomScale > 0
-                ? carry.zoomScale
-                : openedRaw.zoom_scale,
-            view_state: carriedViewState ?? openedRaw.view_state,
-          }
-        : openedRaw;
-      const inserted = openTab(opened, {
-        activate: true,
-        allowDuplicate: options.allowDuplicate ?? true,
-        openInSecondary: options.inSplit === true,
-        source: options.source,
-      });
-      if (!inserted) {
-        void engineClient.docClose(opened.doc_id).catch(() => {});
-        return false;
-      }
-      if (carriedViewState) {
-        useAppStore.getState().setViewerState(opened.doc_id, carriedViewState);
-      }
-      clearShellErrorsForUri(uri);
-      clearShellErrorsForUri(opened.uri);
-      markDocOpenReady(opened, startPerf);
-      await refreshRecentFiles();
-      return true;
-    } catch (err) {
-      setLastError({ ...normalizeAppError(err), uri, retryKind: 'open' });
-      return false;
-    }
-  }
+  ): Promise<boolean> => openDuplicateDocumentInstance(mutationsCtx, uri, options);
 
-  async function handleDuplicateTab(docId: number, inSplit = false): Promise<boolean> {
-    const state = useAppStore.getState();
-    const target = state.tabs.find((tb) => tb.doc_id === docId);
-    if (!target || isEphemeralUri(target.uri) || isPreviewTab(target)) return false;
-    if (inSplit) {
-      // The source instance becomes the primary pane; the copy opens beside it.
-      if (state.secondaryDocId === docId) {
-        swapSplitPanes();
-      } else if (state.activeDocId !== docId) {
-        exitSplit();
-        selectTab(docId);
-      }
-    }
-    if (!useAppStore.getState().hibernatedDocIds.includes(docId)) {
-      await flushViewerState(docId);
-    }
-    const current = useAppStore.getState();
-    const flushed = current.tabs.find((tb) => tb.doc_id === docId);
-    if (!flushed) return false;
-    return openDuplicateInstance(flushed.uri, {
-      inSplit,
-      source: current.docSources[current.viewBindings[docId]?.viewId],
-      carry: {
-        viewState: current.viewerStates[docId] ?? flushed.view_state,
-        anchor: flushed.last_anchor,
-        zoomScale: flushed.zoom_scale,
-      },
-    });
-  }
+  const handleDuplicateTab = (docId: number, inSplit = false): Promise<boolean> =>
+    duplicateDocumentTab(mutationsCtx, docId, inSplit);
 
-  async function handleReplaceTabUri(
+  const handleReplaceTabUri = (
     oldDocId: number,
     primaryUri: string,
     fallbackUris: string[] = [],
-  ) {
-    const candidates = [primaryUri, ...fallbackUris];
-    const replaceHistory = history.capture();
-    const seq = (replaceTabSeqRef.current.get(oldDocId) ?? 0) + 1;
-    replaceTabSeqRef.current.set(oldDocId, seq);
-    let skippedErr: AppErrorPayload | null = null;
-    let skippedUri: string | null = null;
-
-    try {
-      for (const nextUri of candidates) {
-        if (
-          replaceTabSeqRef.current.get(oldDocId) !== seq ||
-          !useAppStore.getState().tabs.some((tb) => tb.doc_id === oldDocId)
-        ) {
-          return;
-        }
-        const existing = useAppStore.getState().tabs.find((tb) => tb.uri === nextUri);
-        if (existing) {
-          clearShellErrorsForUri(nextUri);
-          if (existing.doc_id !== oldDocId) {
-            selectTab(existing.doc_id);
-          }
-          return;
-        }
-        try {
-          const startPerf = performance.now();
-          const opened = await engineClient.docOpen(nextUri, {
-            recentEpoch: (await replaceHistory).recent_epoch,
-          });
-          const curState = useAppStore.getState();
-          const stillPresent = curState.tabs.some((tb) => tb.doc_id === oldDocId);
-          if (replaceTabSeqRef.current.get(oldDocId) !== seq || !stillPresent) {
-            void engineClient.docClose(opened.doc_id).catch(() => {});
-            return;
-          }
-          const collision = curState.tabs.find(
-            (tb) => tb.doc_id !== oldDocId && tb.uri === opened.uri,
-          );
-          if (collision) {
-            if (curState.hibernatedDocIds.includes(collision.doc_id)) {
-              const replacedCollision = replaceTab(collision.doc_id, opened);
-              if (replacedCollision) {
-                clearEpubSpineCache(collision.doc_id);
-                markDocOpenReady(opened, startPerf);
-                if (curState.activeDocId === oldDocId) selectTab(opened.doc_id);
-              } else {
-                void engineClient.docClose(opened.doc_id).catch(() => {});
-              }
-            } else {
-              void engineClient.docClose(opened.doc_id).catch(() => {});
-              if (curState.activeDocId === oldDocId) selectTab(collision.doc_id);
-            }
-            return;
-          }
-          const replaced = replaceTab(oldDocId, opened);
-          if (!replaced) {
-            void engineClient.docClose(opened.doc_id).catch(() => {});
-            return;
-          }
-          suppressLateEdit(replaceHistory);
-          clearEpubSpineCache(oldDocId);
-          markDocOpenReady(opened, startPerf);
-          clearShellErrorsForUri(nextUri);
-          clearShellErrorsForUri(opened.uri);
-          if (skippedUri) clearShellErrorsForUri(skippedUri);
-          if (skippedErr && skippedUri) {
-            const skippedName = formatResourceUriLocation(skippedUri).fileName;
-            showShellToast(
-              `${skippedName}: ${t(
-                appErrorI18nKey(skippedErr),
-                sanitizeErrorParamsForDisplay(skippedErr.params),
-              )}`,
-            );
-          }
-          void (async () => {
-            await flushViewerState(oldDocId);
-            await engineClient.docClose(oldDocId).catch(() => {});
-            await refreshRecentFiles();
-          })().catch(() => {});
-          return;
-        } catch (err) {
-          skippedUri = nextUri;
-          skippedErr = normalizeAppError(err);
-        }
-      }
-
-      if (
-        skippedErr &&
-        skippedUri &&
-        replaceTabSeqRef.current.get(oldDocId) === seq &&
-        useAppStore.getState().tabs.some((tb) => tb.doc_id === oldDocId)
-      ) {
-        setLastError({ ...skippedErr, uri: skippedUri, docId: oldDocId, retryKind: 'open' });
-      }
-    } finally {
-      if (replaceTabSeqRef.current.get(oldDocId) === seq) {
-        replaceTabSeqRef.current.delete(oldDocId);
-      }
-    }
-  }
+  ): Promise<void> => replaceDocumentTabUri(mutationsCtx, oldDocId, primaryUri, fallbackUris);
 
   async function handleCopyFilePath(fullPath: string) {
     closeFileMenu();
