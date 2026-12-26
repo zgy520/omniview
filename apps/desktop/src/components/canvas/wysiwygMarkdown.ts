@@ -253,7 +253,7 @@ export function markdownToSafeDom(
       const ul = doc.createElement('ul');
       while (i < lines.length && /^\s*[-*]\s+/.test(lines[i]!) && !/^\s*[-*]\s+\[[ xX]\]/.test(lines[i]!)) {
         const li = doc.createElement('li');
-        appendInlineNodes(li, lines[i]!.replace(/^\s*[-*]\s+/, ''), doc);
+        appendInlineNodes(li, lines[i]!.replace(/^\s*[-*] /, ''), doc);
         if (!li.hasChildNodes()) li.appendChild(doc.createElement('br'));
         ul.appendChild(li);
         i += 1;
@@ -267,7 +267,7 @@ export function markdownToSafeDom(
       const ol = doc.createElement('ol');
       while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i]!)) {
         const li = doc.createElement('li');
-        appendInlineNodes(li, lines[i]!.replace(/^\s*\d+\.\s+/, ''), doc);
+        appendInlineNodes(li, lines[i]!.replace(/^\s*\d+\. /, ''), doc);
         if (!li.hasChildNodes()) li.appendChild(doc.createElement('br'));
         ol.appendChild(li);
         i += 1;

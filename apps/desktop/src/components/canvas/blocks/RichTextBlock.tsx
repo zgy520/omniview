@@ -11,9 +11,11 @@ import {
   parseTextPayload,
   TEXT_COLOR_KEYS,
   TEXT_FONT_STACKS,
+  type TextAlignKind,
   type TextBlockPayload,
   type TextCardBg,
   type TextFontFamily,
+  type TextVerticalAlignKind,
 } from '../blockSchemas';
 import { resolveTextColorCss } from '../ColorSpectrumPicker';
 import {
@@ -34,12 +36,15 @@ export interface RichTextEditorHandle {
   toggleTodo: () => void;
   toggleQuote: () => void;
   toggleBullet: () => void;
+  toggleOrderedList: () => void;
   toggleCode: () => void;
   insertDivider: () => void;
   setBg: (bg: TextCardBg) => void;
   setTextColor: (color: string, commit?: boolean) => void;
   setFontFamily: (family: TextFontFamily) => void;
   setFontSize: (size: number) => void;
+  setTextAlign: (align: TextAlignKind) => void;
+  setVerticalAlign: (vAlign: TextVerticalAlignKind) => void;
   exportToFile: () => void;
 }
 
@@ -52,6 +57,8 @@ export interface ActiveTextFormats {
   strike?: boolean;
   highlight?: boolean;
   todo?: boolean;
+  ul?: boolean;
+  ol?: boolean;
   code?: boolean;
   quote?: boolean;
   textColor?: string;
@@ -379,6 +386,8 @@ function queryActiveFormats(root: HTMLElement): ActiveTextFormats {
       else if (tag === 'mark') out.highlight = true;
       else if (tag === 'code') out.code = true;
       else if (tag === 'blockquote') out.quote = true;
+      else if (tag === 'ul') out.ul = true;
+      else if (tag === 'ol') out.ol = true;
       if (el.getAttribute('data-ov-todo') === 'true') out.todo = true;
       const ovColor = el.getAttribute('data-ov-color');
       if (ovColor && (VALID_TEXT_COLORS.has(ovColor) || HEX_COLOR_RE.test(ovColor)) && !out.textColor) {
@@ -411,6 +420,28 @@ function resolveBlockAtSelection(
     }
   }
   return null;
+}
+
+function mergeAdjacentLists(list: HTMLElement): HTMLElement {
+  const tag = list.tagName;
+  if (tag !== 'UL' && tag !== 'OL') return list;
+  let result = list;
+  const prev = result.previousElementSibling;
+  if (prev && prev.tagName === tag) {
+    while (result.firstChild) {
+      prev.appendChild(result.firstChild);
+    }
+    result.remove();
+    result = prev as HTMLElement;
+  }
+  const next = result.nextElementSibling;
+  if (next && next.tagName === tag) {
+    while (next.firstChild) {
+      result.appendChild(next.firstChild);
+    }
+    next.remove();
+  }
+  return result;
 }
 
 function getInlineTargetForBlock(block: HTMLElement): HTMLElement | null {
@@ -891,6 +922,109 @@ export function RichTextBlock({
       const el = editorRef.current;
       if (!el) return;
       const sel = window.getSelection();
+
+      // Multi-block list conversion (select multiple lines -> single merged list or toggle all OFF).
+      if (
+        !stripPrefix &&
+        sel &&
+        !sel.isCollapsed &&
+        sel.rangeCount > 0 &&
+        (kind === 'ul' || kind === 'ol' || kind === 'todo')
+      ) {
+        const range = sel.getRangeAt(0);
+        const multiTargets = collectTextTargetsInRange(el, range);
+        if (multiTargets.length > 1) {
+          const allMatch = multiTargets.every((tgt) => {
+            if (kind === 'todo') {
+              return (
+                tgt.classList.contains('ov-todo-text') &&
+                tgt.closest('[data-ov-todo="true"]') !== null
+              );
+            }
+            return tgt.tagName === 'LI' && tgt.parentElement?.tagName.toLowerCase() === kind;
+          });
+          const replaceLeafBlock = (tgt: HTMLElement, replacement: Node): HTMLElement => {
+            const todoRow = tgt.classList.contains('ov-todo-text')
+              ? (tgt.closest('[data-ov-todo="true"]') as HTMLElement | null)
+              : null;
+            if (todoRow) {
+              todoRow.replaceWith(replacement);
+              return replacement as HTMLElement;
+            }
+            const parentList = tgt.tagName === 'LI' ? tgt.parentElement : null;
+            if (parentList && (parentList.tagName === 'UL' || parentList.tagName === 'OL')) {
+              const listTag = parentList.tagName.toLowerCase();
+              const prevItems: Element[] = [];
+              const nextItems: Element[] = [];
+              let seen = false;
+              for (let idx = 0; idx < parentList.children.length; idx += 1) {
+                const child = parentList.children[idx]!;
+                if (child === tgt) {
+                  seen = true;
+                  continue;
+                }
+                if (!seen) prevItems.push(child);
+                else nextItems.push(child);
+              }
+              const outNodes: Node[] = [];
+              if (prevItems.length > 0) {
+                const beforeList = document.createElement(listTag);
+                for (const item of prevItems) beforeList.appendChild(item);
+                outNodes.push(beforeList);
+              }
+              outNodes.push(replacement);
+              if (nextItems.length > 0) {
+                const afterList = document.createElement(listTag);
+                for (const item of nextItems) afterList.appendChild(item);
+                outNodes.push(afterList);
+              }
+              parentList.replaceWith(...outNodes);
+              return replacement as HTMLElement;
+            }
+            tgt.replaceWith(replacement);
+            return replacement as HTMLElement;
+          };
+
+          let lastCaretEl: HTMLElement | null = null;
+          for (const tgt of multiTargets) {
+            if (allMatch) {
+              const nextP = document.createElement('p');
+              moveInlineChildren(tgt, nextP);
+              lastCaretEl = replaceLeafBlock(tgt, nextP);
+            } else if (kind === 'todo') {
+              if (tgt.classList.contains('ov-todo-text') && tgt.closest('[data-ov-todo="true"]')) {
+                lastCaretEl = tgt;
+                continue;
+              }
+              const row = createTodoRow(document, false, '');
+              const span = row.querySelector('.ov-todo-text') as HTMLElement | null;
+              if (span) {
+                span.replaceChildren();
+                moveInlineChildren(tgt, span);
+              }
+              replaceLeafBlock(tgt, row);
+              lastCaretEl = span ?? row;
+            } else {
+              if (tgt.tagName === 'LI' && tgt.parentElement?.tagName.toLowerCase() === kind) {
+                lastCaretEl = tgt;
+                continue;
+              }
+              const list = document.createElement(kind);
+              const li = document.createElement('li');
+              moveInlineChildren(tgt, li);
+              list.appendChild(li);
+              replaceLeafBlock(tgt, list);
+              mergeAdjacentLists(list);
+              lastCaretEl = li;
+            }
+          }
+          if (lastCaretEl) placeCaretAtEnd(lastCaretEl);
+          syncDomToPayload(true);
+          syncActiveFormats();
+          return;
+        }
+      }
+
       const existing = resolveBlockAtSelection(el, sel?.anchorNode ?? null, sel?.anchorOffset ?? 0);
       const directNode = existing ?? findDirectChild(el, sel?.anchorNode ?? null);
       const isTodo = existing?.getAttribute('data-ov-todo') === 'true';
@@ -999,6 +1133,7 @@ export function RichTextBlock({
         else li.appendChild(document.createElement('br'));
         list.appendChild(li);
         replaceTarget(list);
+        mergeAdjacentLists(list);
         placeCaretAtEnd(li);
         syncDomToPayload(true);
         syncActiveFormats();
@@ -1276,6 +1411,16 @@ export function RichTextBlock({
         clearSlashToken();
         setSlashOpen(false);
         convertActiveBlock('ul', false);
+      },
+    },
+    {
+      id: 'ordered',
+      labelKey: 'notes.fmt_numbered',
+      glyph: <span className="ov-num text-[10px] font-semibold">1.</span>,
+      run: () => {
+        clearSlashToken();
+        setSlashOpen(false);
+        convertActiveBlock('ol', false);
       },
     },
     {
@@ -1621,12 +1766,15 @@ export function RichTextBlock({
     toggleTodo: () => {},
     toggleQuote: () => {},
     toggleBullet: () => {},
+    toggleOrderedList: () => {},
     toggleCode: () => {},
     insertDivider: () => {},
     setBg: () => {},
     setTextColor: () => {},
     setFontFamily: () => {},
     setFontSize: () => {},
+    setTextAlign: () => {},
+    setVerticalAlign: () => {},
     exportToFile: () => {},
   });
   actionsRef.current = {
@@ -1674,6 +1822,10 @@ export function RichTextBlock({
       convertActiveBlock('ul');
       syncActiveFormats();
     },
+    toggleOrderedList: () => {
+      convertActiveBlock('ol');
+      syncActiveFormats();
+    },
     toggleCode: () => {
       toggleInlineElement('code');
       syncActiveFormats();
@@ -1689,6 +1841,8 @@ export function RichTextBlock({
       update({ fontSize });
       window.requestAnimationFrame(() => measureHeight());
     },
+    setTextAlign: (textAlign) => update({ textAlign }),
+    setVerticalAlign: (verticalAlign) => update({ verticalAlign }),
     exportToFile: () => onExportToFile?.(lastSyncedTextRef.current || payload.text),
   };
 
@@ -1705,12 +1859,15 @@ export function RichTextBlock({
       toggleTodo: () => actionsRef.current.toggleTodo(),
       toggleQuote: () => actionsRef.current.toggleQuote(),
       toggleBullet: () => actionsRef.current.toggleBullet(),
+      toggleOrderedList: () => actionsRef.current.toggleOrderedList(),
       toggleCode: () => actionsRef.current.toggleCode(),
       insertDivider: () => actionsRef.current.insertDivider(),
       setBg: (bg) => actionsRef.current.setBg(bg),
       setTextColor: (color, commit) => actionsRef.current.setTextColor(color, commit),
       setFontFamily: (family) => actionsRef.current.setFontFamily(family),
       setFontSize: (size) => actionsRef.current.setFontSize(size),
+      setTextAlign: (align) => actionsRef.current.setTextAlign(align),
+      setVerticalAlign: (vAlign) => actionsRef.current.setVerticalAlign(vAlign),
       exportToFile: () => actionsRef.current.exportToFile(),
     };
     editorHandleRef.current = proxy;
@@ -1748,13 +1905,20 @@ export function RichTextBlock({
   const typographyStyle = {
     fontFamily: TEXT_FONT_STACKS[payload.fontFamily ?? 'sans'],
     fontSize: `${payload.fontSize ?? 14}px`,
+    textAlign: payload.textAlign ?? 'left',
   };
+  const vAlignClass =
+    payload.verticalAlign === 'middle'
+      ? 'justify-center'
+      : payload.verticalAlign === 'bottom'
+        ? 'justify-end'
+        : 'justify-start';
 
   if (editing) {
     return (
       <div
         ref={containerRef}
-        className={`relative flex min-h-[32px] min-w-0 flex-1 flex-col rounded-xl ${bgClass}`}
+        className={`relative flex min-h-[32px] min-w-0 flex-1 flex-col rounded-xl ${vAlignClass} ${bgClass}`}
       >
         {bubblePos && (
           <div
@@ -2448,6 +2612,44 @@ export function RichTextBlock({
               if (k === 'h' && ev.shiftKey) {
                 ev.preventDefault();
                 actionsRef.current.toggleHighlight();
+                return;
+              }
+              if (ev.shiftKey) {
+                if (ev.code === 'Digit7') {
+                  ev.preventDefault();
+                  actionsRef.current.toggleOrderedList();
+                  return;
+                }
+                if (ev.code === 'Digit8') {
+                  ev.preventDefault();
+                  actionsRef.current.toggleBullet();
+                  return;
+                }
+                if (ev.code === 'Digit9') {
+                  ev.preventDefault();
+                  actionsRef.current.toggleTodo();
+                  return;
+                }
+                if (k === 'l') {
+                  ev.preventDefault();
+                  actionsRef.current.setTextAlign('left');
+                  return;
+                }
+                if (k === 'e') {
+                  ev.preventDefault();
+                  actionsRef.current.setTextAlign('center');
+                  return;
+                }
+                if (k === 'r') {
+                  ev.preventDefault();
+                  actionsRef.current.setTextAlign('right');
+                  return;
+                }
+                if (k === 'j') {
+                  ev.preventDefault();
+                  actionsRef.current.setTextAlign('justify');
+                  return;
+                }
               }
             }
           }}
@@ -2497,7 +2699,7 @@ export function RichTextBlock({
       <div
         ref={containerRef}
         style={typographyStyle}
-        className={`min-h-[32px] min-w-0 flex-1 rounded-xl px-2.5 py-1.5 leading-[1.65] text-[var(--ov-muted)]/60 ${bgClass}`}
+        className={`flex min-h-[32px] min-w-0 flex-1 flex-col rounded-xl px-2.5 py-1.5 leading-[1.65] text-[var(--ov-muted)]/60 ${vAlignClass} ${bgClass}`}
       >
         {t('notes.text_placeholder')}
       </div>
@@ -2559,7 +2761,7 @@ export function RichTextBlock({
       continue;
     }
 
-    const todoMatch = /^(\s*[-*]\s+)\[([ xX])\]\s*(.*)$/.exec(line);
+    const todoMatch = /^(\s*[-*]\s+)\[([ xX])\] ?(.*)$/.exec(line);
     if (todoMatch) {
       const lineIdx = i;
       const checked = todoMatch[2]!.toLowerCase() === 'x';
@@ -2577,7 +2779,7 @@ export function RichTextBlock({
             className="mt-1 shrink-0 accent-[var(--ov-log-info)]"
           />
           <span
-            className={`min-w-0 flex-1 wrap-anywhere ${checked ? 'line-through text-[var(--ov-muted)]' : ''}`}
+            className={`min-w-0 flex-1 wrap-anywhere whitespace-pre-wrap ${checked ? 'line-through text-[var(--ov-muted)]' : ''}`}
           >
             {renderInline(todoMatch[3]!, `td-${lineIdx}`)}
           </span>
@@ -2591,7 +2793,7 @@ export function RichTextBlock({
       nodes.push(
         <h3
           key={`h3-${i}`}
-          className="mt-0.5 text-[1.08em] font-semibold leading-snug wrap-anywhere text-[var(--ov-fg)]"
+          className="mt-0.5 text-[1.08em] font-semibold leading-snug wrap-anywhere whitespace-pre-wrap text-[var(--ov-fg)]"
         >
           {renderInline(line.slice(4), `h3-${i}`)}
         </h3>,
@@ -2600,7 +2802,7 @@ export function RichTextBlock({
       nodes.push(
         <h2
           key={`h2-${i}`}
-          className="mt-1 mb-0.5 text-[1.22em] font-semibold tracking-tight leading-snug wrap-anywhere text-[var(--ov-fg)]"
+          className="mt-1 mb-0.5 text-[1.22em] font-semibold tracking-tight leading-snug wrap-anywhere whitespace-pre-wrap text-[var(--ov-fg)]"
         >
           {renderInline(line.slice(3), `h2-${i}`)}
         </h2>,
@@ -2609,7 +2811,7 @@ export function RichTextBlock({
       nodes.push(
         <h1
           key={`h1-${i}`}
-          className="mb-1 text-[1.55em] font-bold tracking-tight leading-snug wrap-anywhere text-[var(--ov-fg)]"
+          className="mb-1 text-[1.55em] font-bold tracking-tight leading-snug wrap-anywhere whitespace-pre-wrap text-[var(--ov-fg)]"
         >
           {renderInline(line.slice(2), `h1-${i}`)}
         </h1>,
@@ -2624,11 +2826,11 @@ export function RichTextBlock({
         </blockquote>,
       );
     } else if (/^\s*\d+\.\s+/.test(line)) {
-      const numMatch = /^(\s*\d+\.)\s+(.*)$/.exec(line)!;
+      const numMatch = /^(\s*\d+\.) (.*)$/.exec(line) ?? /^(\s*\d+\.)\s+(.*)$/.exec(line)!;
       nodes.push(
         <div key={`ol-${i}`} className="flex items-start gap-1.5 ps-1 leading-[1.65]">
           <span className="ov-num shrink-0 text-[var(--ov-muted)]">{numMatch[1]}</span>
-          <span className="min-w-0 flex-1 wrap-anywhere">
+          <span className="min-w-0 flex-1 wrap-anywhere whitespace-pre-wrap">
             {renderInline(numMatch[2]!, `ol-${i}`)}
           </span>
         </div>,
@@ -2637,8 +2839,8 @@ export function RichTextBlock({
       nodes.push(
         <div key={`li-${i}`} className="flex items-start gap-1.5 ps-1 leading-[1.65]">
           <span className="shrink-0 text-[var(--ov-muted)]">•</span>
-          <span className="min-w-0 flex-1 wrap-anywhere">
-            {renderInline(line.replace(/^\s*[-*]\s+/, ''), `li-${i}`)}
+          <span className="min-w-0 flex-1 wrap-anywhere whitespace-pre-wrap">
+            {renderInline(line.replace(/^\s*[-*] /, ''), `li-${i}`)}
           </span>
         </div>,
       );
@@ -2659,7 +2861,7 @@ export function RichTextBlock({
       ref={containerRef}
       data-testid="canvas-richtext-rendered"
       style={typographyStyle}
-      className={`min-h-[32px] min-w-0 flex-1 rounded-xl px-2.5 py-1.5 leading-[1.65] text-[var(--ov-fg)] [tab-size:4] ${bgClass}`}
+      className={`flex min-h-[32px] min-w-0 flex-1 flex-col rounded-xl px-2.5 py-1.5 leading-[1.65] text-[var(--ov-fg)] [tab-size:4] ${vAlignClass} ${bgClass}`}
     >
       {nodes}
     </div>

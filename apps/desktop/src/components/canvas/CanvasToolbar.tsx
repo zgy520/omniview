@@ -16,12 +16,16 @@ import {
 import { ViewerMoreMenu } from '../ViewerMoreMenu';
 import {
   parseEdgeStyle,
+  TEXT_ALIGN_KINDS,
   TEXT_FONT_FAMILIES,
   TEXT_FONT_SIZES,
   TEXT_FONT_STACKS,
+  TEXT_VERTICAL_ALIGN_KINDS,
   type EdgeCurveKind,
+  type TextAlignKind,
   type TextCardBg,
   type TextFontFamily,
+  type TextVerticalAlignKind,
 } from './blockSchemas';
 import type { ActiveTextFormats } from './blocks/RichTextBlock';
 import { ColorSpectrumPicker, resolveTextColorCss } from './ColorSpectrumPicker';
@@ -32,6 +36,8 @@ export interface CanvasTextFormatActions {
   bg: TextCardBg;
   fontFamily: TextFontFamily;
   fontSize: number;
+  textAlign: TextAlignKind;
+  verticalAlign: TextVerticalAlignKind;
   activeFormats?: ActiveTextFormats;
   onHeading: () => void;
   onBold: () => void;
@@ -40,12 +46,72 @@ export interface CanvasTextFormatActions {
   onStrike?: () => void;
   onHighlight: () => void;
   onTodo: () => void;
+  onBullet: () => void;
+  onOrderedList: () => void;
+  onQuote: () => void;
+  onDivider: () => void;
   onCode: () => void;
   onSetBg: (bg: TextCardBg) => void;
   onSetTextColor: (color: string, commit?: boolean) => void;
   onSetFontFamily: (family: TextFontFamily) => void;
   onSetFontSize: (size: number) => void;
+  onSetTextAlign: (align: TextAlignKind) => void;
+  onSetVerticalAlign: (vAlign: TextVerticalAlignKind) => void;
   onExportToFile: () => void;
+}
+
+function renderHAlignIcon(align: TextAlignKind) {
+  if (align === 'center') {
+    return (
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" aria-hidden="true">
+        <path d="M2.5 3.5h11M4.5 6.8h7M2.5 10h11M4.5 13.2h7" />
+      </svg>
+    );
+  }
+  if (align === 'right') {
+    return (
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" aria-hidden="true">
+        <path d="M2.5 3.5h11M6 6.8h7.5M2.5 10h11M6 13.2h7.5" />
+      </svg>
+    );
+  }
+  if (align === 'justify') {
+    return (
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" aria-hidden="true">
+        <path d="M2.5 3.5h11M2.5 6.8h11M2.5 10h11M2.5 13.2h11" />
+      </svg>
+    );
+  }
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" aria-hidden="true">
+      <path d="M2.5 3.5h11M2.5 6.8h7.5M2.5 10h11M2.5 13.2h7.5" />
+    </svg>
+  );
+}
+
+function renderVAlignIcon(vAlign: TextVerticalAlignKind) {
+  if (vAlign === 'middle') {
+    return (
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" aria-hidden="true">
+        <path d="M2.5 8h11" />
+        <path d="M5.5 4.2h5M6.5 11.8h3" />
+      </svg>
+    );
+  }
+  if (vAlign === 'bottom') {
+    return (
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" aria-hidden="true">
+        <path d="M2.5 13h11" />
+        <path d="M5 6h6M6.5 9.5h3" />
+      </svg>
+    );
+  }
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" aria-hidden="true">
+      <path d="M2.5 3h11" />
+      <path d="M5 6.5h6M6.5 10h3" />
+    </svg>
+  );
 }
 
 const BG_SWATCHES: { id: TextCardBg; className: string }[] = [
@@ -110,7 +176,7 @@ export function CanvasToolbar({
   onExportMarkdownDir,
 }: CanvasToolbarProps) {
   const { t } = useTranslation('common');
-  const [openFmtPopover, setOpenFmtPopover] = useState<'font' | 'size' | 'color' | null>(null);
+  const [openFmtPopover, setOpenFmtPopover] = useState<'font' | 'size' | 'color' | 'align' | null>(null);
   const fmtPopWrapRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -328,6 +394,95 @@ export function CanvasToolbar({
               )}
             </div>
 
+            <div className="relative shrink-0">
+              <button
+                type="button"
+                data-testid="richtext-align-btn"
+                aria-label={t('notes.fmt_align')}
+                aria-haspopup="menu"
+                aria-expanded={openFmtPopover === 'align'}
+                onClick={() => setOpenFmtPopover((p) => (p === 'align' ? null : 'align'))}
+                className={`ov-btn-ghost ov-md-tool shrink-0 ${
+                  openFmtPopover === 'align' ? 'ov-btn-ghost-active' : ''
+                }`}
+              >
+                {renderHAlignIcon(textFormat.textAlign)}
+              </button>
+              {openFmtPopover === 'align' && (
+                <div
+                  role="menu"
+                  data-testid="richtext-align-menu"
+                  className="ov-popover absolute start-0 top-full z-40 mt-1 flex w-44 flex-col gap-1.5 rounded-xl p-2 shadow-xl"
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    {TEXT_ALIGN_KINDS.map((align) => {
+                      const active = textFormat.textAlign === align;
+                      const labelKey =
+                        align === 'left'
+                          ? 'notes.align_left'
+                          : align === 'center'
+                            ? 'notes.align_center'
+                            : align === 'right'
+                              ? 'notes.align_right'
+                              : 'notes.align_justify';
+                      return (
+                        <button
+                          key={align}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={active}
+                          aria-label={t(labelKey)}
+                          title={t(labelKey)}
+                          data-testid={`richtext-align-${align}`}
+                          onClick={() => {
+                            textFormat.onSetTextAlign(align);
+                            setOpenFmtPopover(null);
+                          }}
+                          className={`ov-btn-ghost h-7 w-8 shrink-0 px-0! ${
+                            active ? 'ov-btn-ghost-active' : ''
+                          }`}
+                        >
+                          {renderHAlignIcon(align)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="h-px w-full bg-[var(--ov-border-subtle)]" aria-hidden="true" />
+                  <div className="flex items-center justify-between gap-1">
+                    {TEXT_VERTICAL_ALIGN_KINDS.map((vAlign) => {
+                      const active = textFormat.verticalAlign === vAlign;
+                      const labelKey =
+                        vAlign === 'top'
+                          ? 'notes.align_top'
+                          : vAlign === 'middle'
+                            ? 'notes.align_middle'
+                            : 'notes.align_bottom';
+                      return (
+                        <button
+                          key={vAlign}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={active}
+                          aria-label={t(labelKey)}
+                          title={t(labelKey)}
+                          data-testid={`richtext-valign-${vAlign}`}
+                          onClick={() => {
+                            textFormat.onSetVerticalAlign(vAlign);
+                            setOpenFmtPopover(null);
+                          }}
+                          className={`ov-btn-ghost h-7 flex-1 px-0! ${
+                            active ? 'ov-btn-ghost-active' : ''
+                          }`}
+                        >
+                          {renderVAlignIcon(vAlign)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+
             <span className="ov-divider" aria-hidden="true" />
             <button
               type="button"
@@ -418,6 +573,66 @@ export function CanvasToolbar({
               }`}
             >
               <IconCheckSquare size={14} />
+            </button>
+            <button
+              type="button"
+              data-testid="richtext-fmt-bullet"
+              aria-label={t('notes.fmt_bullet')}
+              aria-pressed={Boolean(textFormat.activeFormats?.ul)}
+              onClick={textFormat.onBullet}
+              className={`ov-btn-ghost ov-md-tool shrink-0 ${
+                textFormat.activeFormats?.ul ? 'ov-btn-ghost-active' : ''
+              }`}
+            >
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" aria-hidden="true">
+                <circle cx="3" cy="4" r="1" fill="currentColor" stroke="none" />
+                <circle cx="3" cy="8" r="1" fill="currentColor" stroke="none" />
+                <circle cx="3" cy="12" r="1" fill="currentColor" stroke="none" />
+                <path d="M6 4h7.5M6 8h7.5M6 12h7.5" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              data-testid="richtext-fmt-ordered"
+              aria-label={t('notes.fmt_numbered')}
+              aria-pressed={Boolean(textFormat.activeFormats?.ol)}
+              onClick={textFormat.onOrderedList}
+              className={`ov-btn-ghost ov-md-tool shrink-0 ${
+                textFormat.activeFormats?.ol ? 'ov-btn-ghost-active' : ''
+              }`}
+            >
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M2.2 3.2 3.2 2.4v3.2" strokeWidth="1.2" />
+                <path d="M2.1 8.1c0-.6.5-1 1.1-1 .5 0 1 .4 1 .9 0 .4-.3.7-.7 1l-1.4 1h2.2" strokeWidth="1.15" />
+                <path d="M2.1 12.2c.2-.3.6-.5 1-.5.6 0 1 .3 1 .8s-.4.7-.8.7c.4 0 .9.3.9.8s-.4.9-1.1.9c-.4 0-.8-.2-1-.5" strokeWidth="1.1" />
+                <path d="M6.5 4h7M6.5 8h7M6.5 12h7" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              data-testid="richtext-fmt-quote"
+              aria-label={t('notes.fmt_quote')}
+              aria-pressed={Boolean(textFormat.activeFormats?.quote)}
+              onClick={textFormat.onQuote}
+              className={`ov-btn-ghost ov-md-tool shrink-0 ${
+                textFormat.activeFormats?.quote ? 'ov-btn-ghost-active' : ''
+              }`}
+            >
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M3 4v8" />
+                <path d="M6.5 5.5h6.5M6.5 8.5h5M6.5 11.5h3.5" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              data-testid="richtext-fmt-divider"
+              aria-label={t('notes.fmt_divider')}
+              onClick={textFormat.onDivider}
+              className="ov-btn-ghost ov-md-tool shrink-0"
+            >
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+                <path d="M2.5 8h11" />
+              </svg>
             </button>
             <button
               type="button"

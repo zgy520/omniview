@@ -52,11 +52,19 @@ export const TEXT_FONT_STACKS: Record<TextFontFamily, string> = {
   mono: 'ui-monospace, SFMono-Regular, Menlo, Consolas, "Microsoft YaHei UI", monospace',
 };
 
+export type TextAlignKind = 'left' | 'center' | 'right' | 'justify';
+export type TextVerticalAlignKind = 'top' | 'middle' | 'bottom';
+
+export const TEXT_ALIGN_KINDS: readonly TextAlignKind[] = ['left', 'center', 'right', 'justify'];
+export const TEXT_VERTICAL_ALIGN_KINDS: readonly TextVerticalAlignKind[] = ['top', 'middle', 'bottom'];
+
 export interface TextBlockPayload {
   text: string;
   bg?: TextCardBg;
   fontFamily?: TextFontFamily;
   fontSize?: number;
+  textAlign?: TextAlignKind;
+  verticalAlign?: TextVerticalAlignKind;
 }
 
 export interface ImageBlockPayload {
@@ -153,7 +161,15 @@ export function parseTextPayload(raw: string): TextBlockPayload {
     typeof obj.fontSize === 'number' && Number.isFinite(obj.fontSize)
       ? Math.max(12, Math.min(28, Math.round(obj.fontSize)))
       : 14;
-  return { text, bg, fontFamily, fontSize };
+  const textAlign: TextAlignKind =
+    obj.textAlign === 'center' || obj.textAlign === 'right' || obj.textAlign === 'justify'
+      ? obj.textAlign
+      : 'left';
+  const verticalAlign: TextVerticalAlignKind =
+    obj.verticalAlign === 'middle' || obj.verticalAlign === 'bottom'
+      ? obj.verticalAlign
+      : 'top';
+  return { text, bg, fontFamily, fontSize, textAlign, verticalAlign };
 }
 
 export function parseImagePayload(raw: string): ImageBlockPayload | null {

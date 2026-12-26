@@ -2158,6 +2158,12 @@
     "text_color_green": "綠色",
     "text_color_blue": "藍色",
     "text_color_purple": "紫色",
-    "text_color_gray": "灰色"
+    "text_color_gray": "灰色",
+    "fmt_align": "對齊方式",
+    "align_right": "靠右對齊",
+    "align_justify": "左右對齊",
+    "align_middle": "垂直置中",
+    "align_bottom": "靠下對齊",
+    "fmt_numbered": "編號清單"
   }
 }

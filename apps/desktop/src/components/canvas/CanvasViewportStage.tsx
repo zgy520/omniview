@@ -1165,6 +1165,8 @@ export function CanvasViewportStage({
       bg,
       fontFamily: parsed.fontFamily ?? 'sans',
       fontSize: parsed.fontSize ?? 14,
+      textAlign: parsed.textAlign ?? 'left',
+      verticalAlign: parsed.verticalAlign ?? 'top',
       activeFormats: activeTextFormats,
       onHeading: () => activeTextEditorRef.current?.toggleHeading(),
       onBold: () => activeTextEditorRef.current?.toggleBold(),
@@ -1173,11 +1175,17 @@ export function CanvasViewportStage({
       onStrike: () => activeTextEditorRef.current?.toggleStrike(),
       onHighlight: () => activeTextEditorRef.current?.toggleHighlight(),
       onTodo: () => activeTextEditorRef.current?.toggleTodo(),
+      onBullet: () => activeTextEditorRef.current?.toggleBullet(),
+      onOrderedList: () => activeTextEditorRef.current?.toggleOrderedList(),
+      onQuote: () => activeTextEditorRef.current?.toggleQuote(),
+      onDivider: () => activeTextEditorRef.current?.insertDivider(),
       onCode: () => activeTextEditorRef.current?.toggleCode(),
       onSetBg: (nextBg) => activeTextEditorRef.current?.setBg(nextBg),
       onSetTextColor: (color, commit) => activeTextEditorRef.current?.setTextColor(color, commit),
       onSetFontFamily: (family) => activeTextEditorRef.current?.setFontFamily(family),
       onSetFontSize: (size) => activeTextEditorRef.current?.setFontSize(size),
+      onSetTextAlign: (align) => activeTextEditorRef.current?.setTextAlign(align),
+      onSetVerticalAlign: (vAlign) => activeTextEditorRef.current?.setVerticalAlign(vAlign),
       onExportToFile: () => activeTextEditorRef.current?.exportToFile(),
     };
   }, [activeEditingTextBlock, activeTextFormats]);
@@ -1462,7 +1470,7 @@ export function CanvasViewportStage({
   }, [scheduleViewportSave, stageSize.h, stageSize.w]);
 
   const alignSelectedBlocks = useCallback(
-    (mode: 'left' | 'center' | 'top' | 'dist_h' | 'dist_v') => {
+    (mode: 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom' | 'dist_h' | 'dist_v') => {
       if (selectedBlockIds.size < 2) return;
       const sel = blocksRef.current.filter((b) => selectedBlockIds.has(b.id));
       if (sel.length < 2) return;
@@ -1475,9 +1483,18 @@ export function CanvasViewportStage({
       } else if (mode === 'center') {
         const avgCx = sel.reduce((sum, b) => sum + b.x + b.w / 2, 0) / sel.length;
         for (const b of sel) nextPos.set(b.id, { x: Math.round((avgCx - b.w / 2) / SNAP_GRID) * SNAP_GRID, y: b.y });
+      } else if (mode === 'right') {
+        const maxRight = Math.max(...sel.map((b) => b.x + b.w));
+        for (const b of sel) nextPos.set(b.id, { x: maxRight - b.w, y: b.y });
       } else if (mode === 'top') {
         const minY = Math.min(...sel.map((b) => b.y));
         for (const b of sel) nextPos.set(b.id, { x: b.x, y: minY });
+      } else if (mode === 'middle') {
+        const avgCy = sel.reduce((sum, b) => sum + b.y + b.h / 2, 0) / sel.length;
+        for (const b of sel) nextPos.set(b.id, { x: b.x, y: Math.round((avgCy - b.h / 2) / SNAP_GRID) * SNAP_GRID });
+      } else if (mode === 'bottom') {
+        const maxBottom = Math.max(...sel.map((b) => b.y + b.h));
+        for (const b of sel) nextPos.set(b.id, { x: b.x, y: maxBottom - b.h });
       } else if (mode === 'dist_h' && sel.length >= 3) {
         const sorted = [...sel].sort((a, b) => a.x - b.x);
         const first = sorted[0]!;
@@ -3117,7 +3134,10 @@ export function CanvasViewportStage({
                         left: block.x,
                         top: block.y,
                         width: block.w,
-                        minHeight: 36,
+                        minHeight:
+                          textPayload?.verticalAlign && textPayload.verticalAlign !== 'top'
+                            ? Math.max(36, block.h)
+                            : 36,
                         height: 'auto',
                         zIndex: editing ? Math.max(block.z_index, 999) : block.z_index,
                       }
@@ -3358,13 +3378,13 @@ export function CanvasViewportStage({
             data-canvas-ui-overlay="true"
             onMouseDown={(ev) => ev.stopPropagation()}
             onDoubleClick={(ev) => ev.stopPropagation()}
-            className="pointer-events-auto absolute top-3 start-1/2 z-20 flex -translate-x-1/2 items-center gap-0.5 rounded-xl border border-[var(--ov-border)]/80 bg-[var(--ov-popover-bg)]/95 px-1.5 py-1 text-[11px] shadow-lg backdrop-blur-md"
+            className="pointer-events-auto absolute top-3 start-1/2 z-20 flex max-w-[calc(100%-1.5rem)] -translate-x-1/2 items-center gap-0.5 overflow-x-auto rounded-xl border border-[var(--ov-border)]/80 bg-[var(--ov-popover-bg)]/95 px-1.5 py-1 text-[11px] shadow-lg backdrop-blur-md"
           >
             <button
               type="button"
               data-testid="canvas-align-left-btn"
               onClick={() => alignSelectedBlocks('left')}
-              className="ov-btn-ghost h-6 px-2 text-[11px]"
+              className="ov-btn-ghost h-6 shrink-0 px-2 text-[11px]"
             >
               {t('notes.align_left')}
             </button>
@@ -3372,26 +3392,51 @@ export function CanvasViewportStage({
               type="button"
               data-testid="canvas-align-center-btn"
               onClick={() => alignSelectedBlocks('center')}
-              className="ov-btn-ghost h-6 px-2 text-[11px]"
+              className="ov-btn-ghost h-6 shrink-0 px-2 text-[11px]"
             >
               {t('notes.align_center')}
             </button>
             <button
               type="button"
+              data-testid="canvas-align-right-btn"
+              onClick={() => alignSelectedBlocks('right')}
+              className="ov-btn-ghost h-6 shrink-0 px-2 text-[11px]"
+            >
+              {t('notes.align_right')}
+            </button>
+            <span className="mx-0.5 h-4 w-px shrink-0 bg-[var(--ov-border-subtle)]" aria-hidden="true" />
+            <button
+              type="button"
               data-testid="canvas-align-top-btn"
               onClick={() => alignSelectedBlocks('top')}
-              className="ov-btn-ghost h-6 px-2 text-[11px]"
+              className="ov-btn-ghost h-6 shrink-0 px-2 text-[11px]"
             >
               {t('notes.align_top')}
             </button>
+            <button
+              type="button"
+              data-testid="canvas-align-middle-btn"
+              onClick={() => alignSelectedBlocks('middle')}
+              className="ov-btn-ghost h-6 shrink-0 px-2 text-[11px]"
+            >
+              {t('notes.align_middle')}
+            </button>
+            <button
+              type="button"
+              data-testid="canvas-align-bottom-btn"
+              onClick={() => alignSelectedBlocks('bottom')}
+              className="ov-btn-ghost h-6 shrink-0 px-2 text-[11px]"
+            >
+              {t('notes.align_bottom')}
+            </button>
             {selectedBlockIds.size >= 3 && (
               <>
-                <span className="mx-0.5 h-4 w-px bg-[var(--ov-border-subtle)]" aria-hidden="true" />
+                <span className="mx-0.5 h-4 w-px shrink-0 bg-[var(--ov-border-subtle)]" aria-hidden="true" />
                 <button
                   type="button"
                   data-testid="canvas-dist-h-btn"
                   onClick={() => alignSelectedBlocks('dist_h')}
-                  className="ov-btn-ghost h-6 px-2 text-[11px]"
+                  className="ov-btn-ghost h-6 shrink-0 px-2 text-[11px]"
                 >
                   {t('notes.distribute_h')}
                 </button>
@@ -3399,7 +3444,7 @@ export function CanvasViewportStage({
                   type="button"
                   data-testid="canvas-dist-v-btn"
                   onClick={() => alignSelectedBlocks('dist_v')}
-                  className="ov-btn-ghost h-6 px-2 text-[11px]"
+                  className="ov-btn-ghost h-6 shrink-0 px-2 text-[11px]"
                 >
                   {t('notes.distribute_v')}
                 </button>

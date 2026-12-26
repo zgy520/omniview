@@ -2158,6 +2158,12 @@
     "text_color_green": "Vert",
     "text_color_blue": "Bleu",
     "text_color_purple": "Violet",
-    "text_color_gray": "Gris"
+    "text_color_gray": "Gris",
+    "fmt_align": "Alignement",
+    "align_right": "Aligner à droite",
+    "align_justify": "Justifier",
+    "align_middle": "Centrer verticalement",
+    "align_bottom": "Aligner en bas",
+    "fmt_numbered": "Liste numérotée"
   }
 }

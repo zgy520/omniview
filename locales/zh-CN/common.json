@@ -2158,6 +2158,12 @@
     "text_color_green": "绿色",
     "text_color_blue": "蓝色",
     "text_color_purple": "紫色",
-    "text_color_gray": "灰色"
+    "text_color_gray": "灰色",
+    "fmt_align": "对齐方式",
+    "align_right": "右对齐",
+    "align_justify": "两端对齐",
+    "align_middle": "垂直居中",
+    "align_bottom": "底对齐",
+    "fmt_numbered": "有序编号"
   }
 }

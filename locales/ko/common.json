@@ -2158,6 +2158,12 @@
     "text_color_green": "초록",
     "text_color_blue": "파랑",
     "text_color_purple": "보라",
-    "text_color_gray": "회색"
+    "text_color_gray": "회색",
+    "fmt_align": "정렬",
+    "align_right": "오른쪽 맞춤",
+    "align_justify": "양쪽 맞춤",
+    "align_middle": "세로 가운데",
+    "align_bottom": "아래쪽 맞춤",
+    "fmt_numbered": "번호 매기기"
   }
 }

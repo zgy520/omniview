@@ -1002,4 +1002,249 @@ describe('OneNote-style infinite canvas UX', () => {
     expect(editor.querySelector('h1')).not.toBeNull();
     expect(editor.textContent).toBe('');
   });
+
+  it('preserves leading spaces in headings, todos, and list items across blur and re-edit', async () => {
+    const md = [
+      '#   H1 indented',
+      '##    Indented H2',
+      '###  H3 indented',
+      '- [ ]   Indented todo',
+      '-    Indented bullet',
+    ].join('\n');
+    const snap: NotePageSnapshot = {
+      page: { id: 'pg-onenote', section_id: 'sec-1', title: 'Heading Indent', sort_order: 0, updated_at: 100 },
+      viewport: { x: 0, y: 0, zoom: 1 },
+      blocks: [makeTextBlock('b-hindent', 80, 80, md)],
+      edges: [],
+    };
+    setupTreeAndPage(snap);
+    await renderWithI18n(<NotesCanvasWorkspace viewId="v-onenote-hindent" />);
+
+    const rendered = await screen.findByTestId('canvas-richtext-rendered');
+    const h1 = rendered.querySelector('h1')!;
+    const h2 = rendered.querySelector('h2')!;
+    const h3 = rendered.querySelector('h3')!;
+    const todoSpan = rendered.querySelector('label span')!;
+    const bulletText = Array.from(rendered.querySelectorAll('div span')).find((s) =>
+      s.textContent?.includes('Indented bullet'),
+    )!;
+
+    expect(h1.textContent).toBe('  H1 indented');
+    expect(h1.className).toContain('whitespace-pre-wrap');
+    expect(h2.textContent).toBe('   Indented H2');
+    expect(h2.className).toContain('whitespace-pre-wrap');
+    expect(h3.textContent).toBe(' H3 indented');
+    expect(h3.className).toContain('whitespace-pre-wrap');
+    expect(todoSpan.textContent).toBe('  Indented todo');
+    expect(todoSpan.className).toContain('whitespace-pre-wrap');
+    expect(bulletText.textContent).toBe('   Indented bullet');
+    expect(bulletText.className).toContain('whitespace-pre-wrap');
+
+    // Re-enter edit mode and verify leading spaces stay intact, then blur back.
+    const textBlock = screen.getByTestId('canvas-block-text');
+    fireEvent.mouseDown(textBlock, { button: 0, clientX: 90, clientY: 96 });
+    fireEvent.mouseUp(textBlock, { button: 0, clientX: 90, clientY: 96 });
+    const editor = await screen.findByTestId('canvas-block-textarea');
+    expect(editor.querySelector('h2')?.textContent).toBe('   Indented H2');
+    expect(editor.querySelector('ul li')?.textContent).toBe('   Indented bullet');
+
+    fireEvent.blur(editor);
+    const renderedAfter = await screen.findByTestId('canvas-richtext-rendered');
+    expect(renderedAfter.querySelector('h2')?.textContent).toBe('   Indented H2');
+    expect(renderedAfter.querySelector('label span')?.textContent).toBe('  Indented todo');
+  });
+
+  it('supports horizontal & vertical text alignment, shortcuts, and multi-block right/middle/bottom alignment', async () => {
+    const snap: NotePageSnapshot = {
+      page: { id: 'pg-onenote', section_id: 'sec-1', title: 'Align', sort_order: 0, updated_at: 100 },
+      viewport: { x: 0, y: 0, zoom: 1 },
+      blocks: [
+        makeTextBlock('b-a', 100, 100, 'Block A', { w: 200, h: 120 }),
+        makeTextBlock('b-b', 400, 200, 'Block B', { w: 120, h: 80 }),
+      ],
+      edges: [],
+    };
+    setupTreeAndPage(snap);
+    await renderWithI18n(<NotesCanvasWorkspace viewId="v-onenote-align-full" />);
+
+    await screen.findAllByTestId('canvas-block-text');
+    const bA = document.querySelector('[data-block-id="b-a"]') as HTMLElement;
+    const bB = document.querySelector('[data-block-id="b-b"]') as HTMLElement;
+
+    // Single text block horizontal + vertical alignment via toolbar popover.
+    fireEvent.mouseDown(bA, { button: 0, clientX: 120, clientY: 120 });
+    fireEvent.mouseUp(bA, { button: 0, clientX: 120, clientY: 120 });
+    const editor = await screen.findByTestId('canvas-block-textarea');
+
+    const alignBtn = screen.getByTestId('richtext-align-btn');
+    fireEvent.mouseDown(alignBtn);
+    fireEvent.click(alignBtn);
+    const centerBtn = await screen.findByTestId('richtext-align-center');
+    fireEvent.mouseDown(centerBtn);
+    fireEvent.click(centerBtn);
+    expect(editor.style.textAlign).toBe('center');
+
+    fireEvent.mouseDown(alignBtn);
+    fireEvent.click(alignBtn);
+    fireEvent.click(await screen.findByTestId('richtext-align-right'));
+    expect(editor.style.textAlign).toBe('right');
+
+    fireEvent.mouseDown(alignBtn);
+    fireEvent.click(alignBtn);
+    fireEvent.click(await screen.findByTestId('richtext-align-justify'));
+    expect(editor.style.textAlign).toBe('justify');
+
+    // Ctrl+Shift+L resets horizontal alignment to left without blurring.
+    fireEvent.keyDown(editor, { key: 'l', ctrlKey: true, shiftKey: true });
+    expect(editor.style.textAlign).toBe('left');
+    fireEvent.keyDown(editor, { key: 'e', ctrlKey: true, shiftKey: true });
+    expect(editor.style.textAlign).toBe('center');
+
+    // Vertical alignment: middle & bottom.
+    fireEvent.mouseDown(alignBtn);
+    fireEvent.click(alignBtn);
+    fireEvent.click(await screen.findByTestId('richtext-valign-middle'));
+    fireEvent.blur(editor);
+
+    const rendered = bA.querySelector('[data-testid="canvas-richtext-rendered"]') as HTMLElement;
+    expect(rendered.style.textAlign).toBe('center');
+    expect(rendered.className).toContain('justify-center');
+    expect(bA.style.minHeight).toBe('120px');
+
+    // Re-enter to set bottom vertical alignment and verify justify-end.
+    fireEvent.mouseDown(bA, { button: 0, clientX: 120, clientY: 120 });
+    fireEvent.mouseUp(bA, { button: 0, clientX: 120, clientY: 120 });
+    const ed2 = await screen.findByTestId('canvas-block-textarea');
+    fireEvent.mouseDown(screen.getByTestId('richtext-align-btn'));
+    fireEvent.click(screen.getByTestId('richtext-align-btn'));
+    fireEvent.click(await screen.findByTestId('richtext-valign-bottom'));
+    fireEvent.blur(ed2);
+    expect(bA.querySelector('[data-testid="canvas-richtext-rendered"]')?.className).toContain(
+      'justify-end',
+    );
+
+    // Multi-block alignment bar: right, middle, bottom.
+    fireEvent.keyDown(screen.getByTestId('notes-canvas-stage-root'), { key: 'a', ctrlKey: true });
+    expect(await screen.findByTestId('canvas-multi-align-bar')).toBeInTheDocument();
+
+    // Right align: maxRight = max(100+200, 400+120) = 520 -> bA.x = 320, bB.x = 400.
+    fireEvent.click(screen.getByTestId('canvas-align-right-btn'));
+    expect(bA.style.left).toBe('320px');
+    expect(bB.style.left).toBe('400px');
+
+    // Bottom align: maxBottom = max(100+120, 200+80) = 280 -> bA.y = 160, bB.y = 200.
+    fireEvent.click(screen.getByTestId('canvas-align-bottom-btn'));
+    expect(bA.style.top).toBe('160px');
+    expect(bB.style.top).toBe('200px');
+
+    // Middle align: avgCy = ((160+60) + (200+40)) / 2 = 230 -> bA.y = 170->168, bB.y = 190->192 (8px grid).
+    fireEvent.click(screen.getByTestId('canvas-align-middle-btn'));
+    expect(bA.style.top).toBe('168px');
+    expect(bB.style.top).toBe('192px');
+  });
+
+  it('supports bullet/ordered lists, quote, divider buttons, multi-line conversion, adjacent merge, shortcuts, and slash item', async () => {
+    const snap: NotePageSnapshot = {
+      page: { id: 'pg-onenote', section_id: 'sec-1', title: 'Lists', sort_order: 0, updated_at: 100 },
+      viewport: { x: 0, y: 0, zoom: 1 },
+      blocks: [makeTextBlock('b-list', 100, 100, 'Alpha\nBeta\nGamma')],
+      edges: [],
+    };
+    setupTreeAndPage(snap);
+    await renderWithI18n(<NotesCanvasWorkspace viewId="v-onenote-lists" />);
+
+    const block = await screen.findByTestId('canvas-block-text');
+    fireEvent.mouseDown(block, { button: 0, clientX: 120, clientY: 120 });
+    fireEvent.mouseUp(block, { button: 0, clientX: 120, clientY: 120 });
+    const editor = await screen.findByTestId('canvas-block-textarea');
+
+    const selectAllInEditor = () => {
+      const sel = window.getSelection()!;
+      const range = document.createRange();
+      range.selectNodeContents(editor);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      document.dispatchEvent(new Event('selectionchange'));
+    };
+
+    const bulletBtn = screen.getByTestId('richtext-fmt-bullet');
+    const orderedBtn = screen.getByTestId('richtext-fmt-ordered');
+    const quoteBtn = screen.getByTestId('richtext-fmt-quote');
+    const dividerBtn = screen.getByTestId('richtext-fmt-divider');
+
+    // Multi-line selection (3 <p>s) -> 1 <ol> with 3 <li>s, then toggle back to 3 <p>s.
+    selectAllInEditor();
+    fireEvent.mouseDown(orderedBtn);
+    fireEvent.click(orderedBtn);
+    expect(editor.querySelectorAll('ol').length).toBe(1);
+    expect(editor.querySelectorAll('ol > li').length).toBe(3);
+    expect(orderedBtn.getAttribute('aria-pressed')).toBe('true');
+
+    selectAllInEditor();
+    fireEvent.mouseDown(orderedBtn);
+    fireEvent.click(orderedBtn);
+    expect(editor.querySelectorAll('ol').length).toBe(0);
+    expect(editor.querySelectorAll('p').length).toBe(3);
+
+    // Consecutive Line 1 <ol> + Line 2 <ol> merge automatically into 1 <ol>.
+    const setCaretInNode = (node: Node) => {
+      const sel = window.getSelection()!;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      range.collapse(false);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      document.dispatchEvent(new Event('selectionchange'));
+    };
+    const ps = editor.querySelectorAll('p');
+    setCaretInNode(ps[0]!);
+    fireEvent.mouseDown(orderedBtn);
+    fireEvent.click(orderedBtn);
+    expect(editor.querySelectorAll('ol').length).toBe(1);
+
+    setCaretInNode(editor.querySelectorAll('p')[0]!);
+    fireEvent.mouseDown(orderedBtn);
+    fireEvent.click(orderedBtn);
+    expect(editor.querySelectorAll('ol').length).toBe(1);
+    expect(editor.querySelectorAll('ol > li').length).toBe(2);
+
+    // Ctrl+Shift+8 converts to bullet list, Ctrl+Shift+9 to todo, Ctrl+Shift+7 back to ordered.
+    setCaretInNode(editor.querySelectorAll('p')[0]!);
+    fireEvent.keyDown(editor, { key: '*', code: 'Digit8', ctrlKey: true, shiftKey: true });
+    expect(editor.querySelectorAll('ul > li').length).toBe(1);
+    expect(bulletBtn.getAttribute('aria-pressed')).toBe('true');
+
+    fireEvent.keyDown(editor, { key: '(', code: 'Digit9', ctrlKey: true, shiftKey: true });
+    expect(editor.querySelectorAll('[data-ov-todo="true"]').length).toBe(1);
+
+    fireEvent.keyDown(editor, { key: '&', code: 'Digit7', ctrlKey: true, shiftKey: true });
+    expect(editor.querySelectorAll('ol > li').length).toBe(3);
+    expect(editor.querySelectorAll('ol').length).toBe(1);
+
+    // Toolbar bullet, quote, and divider buttons.
+    setCaretInNode(editor.querySelectorAll('ol > li')[2]!);
+    fireEvent.mouseDown(bulletBtn);
+    fireEvent.click(bulletBtn);
+    expect(editor.querySelectorAll('ul > li').length).toBe(1);
+    expect(bulletBtn.getAttribute('aria-pressed')).toBe('true');
+
+    fireEvent.mouseDown(quoteBtn);
+    fireEvent.click(quoteBtn);
+    expect(editor.querySelectorAll('blockquote').length).toBe(1);
+    expect(quoteBtn.getAttribute('aria-pressed')).toBe('true');
+
+    fireEvent.mouseDown(dividerBtn);
+    fireEvent.click(dividerBtn);
+    expect(editor.querySelectorAll('hr').length).toBe(1);
+
+    // Slash menu includes `ordered` item (`canvas-slash-item-ordered`).
+    const trailingP = editor.querySelector('p:last-child')!;
+    trailingP.textContent = '/';
+    setCaretInNode(trailingP);
+    fireEvent.input(editor);
+    const slashOrdered = await screen.findByTestId('canvas-slash-item-ordered');
+    fireEvent.mouseDown(slashOrdered);
+    fireEvent.click(slashOrdered);
+    expect(editor.querySelectorAll('ol').length).toBe(2);
+  });
 });
