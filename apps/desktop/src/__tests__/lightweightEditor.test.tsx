@@ -59,6 +59,33 @@ describe('P2-04 LightweightTextEditor & dirty close guard', () => {
     applyLocaleToDocument(defaultManifest, 'en');
   });
 
+  it('rejects a stale background close acknowledgement after the file is detached', async () => {
+    const app = await renderWithI18n(
+      <LightweightTextEditor viewId="hidden-close" draftId="hidden-close" initialDirty
+        initialUri="file:///D:/tmp.txt" initialTitle="tmp.txt" initialContent="sent"
+        initialEncoding="utf8" initialLineEnding="lf" />
+    );
+    app.unmount();
+    setDirtyPromptResolver(async () => 'save');
+    vi.mocked(editorClient.save).mockImplementationOnce(async () => {
+      publishResourceMutated({
+        event: 'resource_mutated', kind: 'deleted', op_id: 3, uri: 'file:///D:/tmp.txt',
+        target_uri: null, is_dir: false, trashed: true,
+      });
+      return {
+        status: 'saved', uri: 'file:///D:/tmp.txt', title: 'tmp.txt', size_bytes: 4,
+        baseline: null, conflict_diff: [], conflict_truncated: false,
+      };
+    });
+    try {
+      expect(await confirmCloseViews(['hidden-close'], 'window')).toBe(false);
+      expect(editorClient.save).toHaveBeenCalledOnce();
+      expect(getEditorSessionCache('hidden-close')).toMatchObject({ dirty: true, missing: true });
+    } finally {
+      removeEditorSessionCache('hidden-close');
+    }
+  });
+
   it('persists the latest hidden draft without requiring another input', async () => {
     const app = await renderWithI18n(
       <LightweightTextEditor viewId="wal-hidden" draftId="wal-hidden"

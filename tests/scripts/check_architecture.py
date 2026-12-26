@@ -438,7 +438,11 @@ def check_i18n_key_usage() -> list[str]:
 
 IMPORT_RE = re.compile(r"""(?:from\s+|import\s*\(\s*)['"](\.[^'"]+)['"]""")
 STATIC_IMPORT_RE = re.compile(r"""^\s*import\s+(?:[^'"]+\s+from\s+)?['"]([^'"]+)['"]""", re.M)
-EAGER_ENTRY_FILES = frozenset({"App.tsx", "main.tsx", "components/TextViewer.tsx"})
+EAGER_ENTRY_FILES = frozenset({
+    "App.tsx", "main.tsx", "components/explorer/ExplorerView.tsx",
+    "components/TextViewer.tsx", "components/PdfViewer.tsx", "components/EpubViewer.tsx",
+    "components/ImageViewer.tsx", "components/OfficeViewer.tsx",
+})
 LAZY_ONLY_PREFIXES = (
     "@codemirror/",
     "@lezer/",
@@ -483,8 +487,40 @@ def resolve_relative_ts_import(src_file: Path, specifier: str, src_root: Path) -
     return None
 
 
+def check_static_boundaries(graph: dict[str, set[str]]) -> list[str]:
+    """Follow runtime imports and re-exports, allowing dynamic imports and type-only edges."""
+    errors = []
+    pending = list(EAGER_ENTRY_FILES)
+    visited = set()
+    while pending:
+        src = pending.pop()
+        if src in visited:
+            continue
+        visited.add(src)
+        for dest in graph.get(src, ()):
+            if dest.startswith(("@codemirror/", "@lezer/", "components/editor/", "components/canvas/", "components/notes/")):
+                errors.append(f"Read-only path statically loads a Phase 2 module: {src} -> {dest}")
+            elif dest in graph:
+                pending.append(dest)
+    for src, imports in graph.items():
+        if src.startswith(("components/editor/", "components/canvas/")):
+            for dest in imports:
+                if dest.startswith("components/explorer/") or (
+                    src.startswith("components/canvas/") and dest == "services/editorClient.ts"
+                ):
+                    errors.append(f"Cross-domain UI import: {src} -> {dest}")
+    return errors
+
+
+RUNTIME_IMPORT_RE = re.compile(
+    r"""^\s*(?:import\s+(?!type\b)(?:[^;'"()]+?\s+from\s+)?|"""
+    r"""export\s+(?:\*|\{[^}]*\})\s+from\s+)['"]([^'"]+)['"]""", re.M
+)
+
+
 def check_frontend_antipatterns() -> list[str]:
     errors: list[str] = []
+    graph: dict[str, set[str]] = {}
     src_dir = (ROOT / "apps" / "desktop" / "src").resolve()
     for file in src_dir.rglob("*"):
         if file.suffix not in {".ts", ".tsx"} or "__tests__" in file.parts:
@@ -497,6 +533,10 @@ def check_frontend_antipatterns() -> list[str]:
         if re.search(r"""(?:locale|lang|language)\s*===\s*['"](?:zh-CN|zh-TW|en|ja|ko|de|fr)['"]""", content):
             errors.append(f"Forbidden hardcoded locale branch in {rel_from_root}")
 
+        graph[rel_posix] = {
+            (resolve_relative_ts_import(file, spec, src_dir) or spec) if spec.startswith(".") else spec
+            for spec in RUNTIME_IMPORT_RE.findall(content)
+        }
         src_slice = classify_frontend_viewer(rel_posix)
         if src_slice is not None:
             for match in IMPORT_RE.finditer(content):
@@ -557,6 +597,7 @@ def check_frontend_antipatterns() -> list[str]:
                     errors.append(
                         f"Eager entry {rel_posix} must lazy-load heavy Phase 2 module instead of statically importing {spec}"
                     )
+    errors.extend(check_static_boundaries(graph))
     return errors
 
 

@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { displayViewOrder, duplicateInstanceIndex, useAppStore } from '../store/appStore';
 import { recentViewKey } from '../hooks/useRecentTabSwitcher';
-import { directoryTabLabel } from './explorer/directoryUri';
+import { directoryTabLabel } from '../utils/directoryUri';
 import { formatResourceUriLocation } from '../utils/resourceUri';
 import { FileTypeBadgeIcon, IconFolderOpen, IconPin } from './Icons';
 

@@ -1,4 +1,4 @@
-import { normalizeResourceUriKey } from '../components/explorer/directoryUri';
+import { normalizeResourceUriKey } from './directoryUri';
 
 /**
  * Typed cross-viewer anchor jump target dispatched when a user clicks a

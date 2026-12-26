@@ -32,7 +32,7 @@ import {
   relocateUriOnMutation,
   sameDirectoryUri,
   uriMatchesMutation,
-} from '../components/explorer/directoryUri';
+} from '../utils/directoryUri';
 
 export type ThemeId = 'light' | 'paper' | 'sepia' | 'dark';
 export type ThemePreference = 'system' | ThemeId;

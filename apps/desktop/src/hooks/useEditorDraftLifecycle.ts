@@ -29,7 +29,7 @@ import {
   hasDirtyViews,
 } from '../utils/dirtyGuardRegistry';
 import { publishViewerJump } from '../utils/viewerJumpBus';
-import { isLightweightEditableExt } from '../components/explorer/fileOps';
+import { isLightweightEditableExt } from '../utils/lightweightEditing';
 import { createEditorDraftTab } from '../viewers/viewRegistry';
 
 export type EditingSessionState = EditorSessionSnapshot & { initialDirty?: boolean };

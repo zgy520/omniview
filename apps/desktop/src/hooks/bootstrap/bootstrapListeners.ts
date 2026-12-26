@@ -3,7 +3,6 @@ import type { HistoryState } from '../../generated/core';
 import { engineClient } from '../../services/engineClient';
 import { notifySourceChangedBlocked } from '../../services/externalChangeRegistry';
 import {
-  notifyExternalNotesAppend,
   publishNotesPageChanged,
   publishNotesTreeChanged,
   tryDispatchCanvasOsDrop,
@@ -102,9 +101,6 @@ export async function registerBootstrapListeners(ctx: BootstrapListenersContext)
           }
         } else if (evt.event === 'notes_page_changed') {
           publishNotesPageChanged(evt.page_id, evt.source_view_id ?? undefined);
-          if (!evt.source_view_id) {
-            notifyExternalNotesAppend();
-          }
         } else if (evt.event === 'notes_tree_changed') {
           publishNotesTreeChanged(evt.reason);
         }

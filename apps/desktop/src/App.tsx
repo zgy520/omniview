@@ -23,7 +23,7 @@ import { ShellStatusBar } from './components/shell/ShellStatusBar';
 import { ShellTitleBar } from './components/shell/ShellTitleBar';
 import { WorkspacePaneRenderer } from './components/shell/WorkspacePaneRenderer';
 import { UpdateToast } from './components/UpdateToast';
-import { directoryDisplayName } from './components/explorer/directoryUri';
+import { directoryDisplayName } from './utils/directoryUri';
 import {
   getQuickAccess,
   loadQuickAccess,

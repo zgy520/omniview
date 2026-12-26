@@ -14,16 +14,16 @@ import {
 } from '../../services/notesBridge';
 import { isTauriRuntime } from '../../services/transport';
 import { systemClient } from '../../services/systemClient';
-import { editorClient } from '../../services/editorClient';
+import { exportTextFile } from '../../services/exportTextFile';
 import { subscribeResourceMutated } from '../../services/resourceMutationBus';
 import {
   EXPLORER_DRAG_MIME,
   getActiveExplorerDrag,
-} from '../explorer/fileClipboard';
+} from '../../services/fileClipboard';
 import {
   relocateUriOnMutation,
   uriMatchesMutation,
-} from '../explorer/directoryUri';
+} from '../../utils/directoryUri';
 import {
   notifyDirtyGuardChanged,
   registerDirtyGuard,
@@ -2429,27 +2429,11 @@ export function CanvasViewportStage({
   const handleExportTextBlockToFile = useCallback(
     async (text: string) => {
       try {
-        const targetUri = await editorClient.pickSaveUri('note.md');
-        if (!targetUri) return;
-        const lowerTarget = targetUri.split(/[?#]/)[0]?.toLowerCase() ?? '';
-        const isMd = lowerTarget.endsWith('.md') || lowerTarget.endsWith('.markdown');
-        const cleanedText = cleanWysiwygForFileExport(text, isMd);
-        const draft = await editorClient.createDraft({
-          title: 'note.md',
-          initialText: cleanedText,
-          encoding: 'utf8',
-          lineEnding: 'lf',
+        const saved = await exportTextFile('note.md', (targetUri) => {
+          const lower = targetUri.split(/[?#]/)[0]?.toLowerCase() ?? '';
+          return cleanWysiwygForFileExport(text, lower.endsWith('.md') || lower.endsWith('.markdown'));
         });
-        // The OS Save dialog already confirmed overwrite if the target file exists.
-        const saved = await editorClient.saveAs({
-          draftId: draft.draft_id,
-          targetUri,
-          content: cleanedText,
-          encoding: 'utf8',
-          lineEnding: 'lf',
-          forceOverwrite: true,
-        });
-        await editorClient.closeDraft(draft.draft_id).catch(() => {});
+        if (!saved) return;
         if (saved.status !== 'saved') {
           setNoticeError(t('notes.save_failed'));
           return;

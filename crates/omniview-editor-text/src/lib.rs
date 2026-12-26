@@ -111,6 +111,16 @@ impl TextEditorService {
         }
     }
 
+    // A newly named draft may outlive another writer creating the same resource.
+    // Only a confirmed absence permits an unversioned write without user consent.
+    fn target_exists(&self, uri: &ResourceUri) -> Result<bool, AppError> {
+        match self.fs.stat(uri) {
+            Ok(_) => Ok(true),
+            Err(err) if err.code == ErrorCode::FileNotFound => Ok(false),
+            Err(err) => Err(err),
+        }
+    }
+
     fn is_conflict_error(err: &AppError) -> bool {
         err.params.get("reason").and_then(|v| v.as_str()) == Some("write_conflict")
             || err.code == ErrorCode::FileNotFound
@@ -293,7 +303,12 @@ impl TextEditorPort for TextEditorService {
         } else {
             baseline.as_ref()
         };
-        match self.fs.write_atomic(&uri, &bytes, expected) {
+        let result = if !args.force_overwrite && baseline.is_none() && self.target_exists(&uri)? {
+            Err(AppError::write_conflict(uri.as_str()))
+        } else {
+            self.fs.write_atomic(&uri, &bytes, expected)
+        };
+        match result {
             Ok(new_stat) => {
                 let linked_recovery = {
                     let mut sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
@@ -384,7 +399,10 @@ impl TextEditorPort for TextEditorService {
         };
 
         // Check if caller wants overwrite confirmation when saving onto a different existing file.
-        if !args.force_overwrite && !same_as_current && self.fs.stat(&target_uri).is_ok() {
+        if !args.force_overwrite
+            && (!same_as_current || current_baseline.is_none())
+            && self.target_exists(&target_uri)?
+        {
             let (disk_text, disk_stat) = self.read_disk_for_conflict(&target_uri, args.encoding);
             let local_lf = normalize_to_lf(&args.content);
             let (conflict_diff, conflict_truncated) =
@@ -919,6 +937,50 @@ mod tests {
         assert_eq!(saved.status, EditorSaveStatus::Saved);
         assert_eq!(fs.get(uri).unwrap(), b"recovered content updated");
         assert!(svc.list_recoveries().unwrap().is_empty());
+    }
+
+    #[test]
+    fn named_draft_without_baseline_cannot_overwrite_a_later_file() {
+        let fs = Arc::new(MockEditorFs::default());
+        let uri = "file:///D:/work/created_later.md";
+        let svc = TextEditorService::new(
+            fs.clone(),
+            ResourceUri::parse("file:///D:/appdata/").unwrap(),
+        );
+        let snap = svc
+            .create_draft(EditorCreateDraftArgs {
+                title: None,
+                initial_text: None,
+                encoding: None,
+                line_ending: None,
+                uri: Some(uri.into()),
+                recovery_draft_id: None,
+            })
+            .unwrap();
+        assert!(snap.baseline.is_none());
+        fs.put(uri, b"external".to_vec());
+        let res = svc
+            .save(EditorSaveArgs {
+                draft_id: snap.draft_id.clone(),
+                content: "local".into(),
+                encoding: EditorEncoding::Utf8,
+                line_ending: EditorLineEnding::Lf,
+                force_overwrite: false,
+            })
+            .unwrap();
+        assert_eq!(res.status, EditorSaveStatus::Conflict);
+        let res = svc
+            .save_as(EditorSaveAsArgs {
+                draft_id: snap.draft_id,
+                target_uri: uri.into(),
+                content: "local".into(),
+                encoding: EditorEncoding::Utf8,
+                line_ending: EditorLineEnding::Lf,
+                force_overwrite: false,
+            })
+            .unwrap();
+        assert_eq!(res.status, EditorSaveStatus::Conflict);
+        assert_eq!(fs.get(uri).unwrap(), b"external");
     }
 
     #[test]

@@ -14,7 +14,7 @@ import {
 } from '../utils/shortcut';
 import { getEffectiveShortcut, matchesActionShortcut, type ShortcutOverrides } from '../utils/customShortcuts';
 import { collectViewCommands, collectViewerCommands } from '../utils/commandRegistry';
-import { directoryDisplayName, directoryTabLabel, parentOfFileUri } from './explorer/directoryUri';
+import { directoryDisplayName, directoryTabLabel, parentOfFileUri } from '../utils/directoryUri';
 import {
   getLoadedFiles,
   subscribeLoadedFiles,

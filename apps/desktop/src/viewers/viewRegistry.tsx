@@ -3,7 +3,7 @@ import type { EditorSessionSnapshot } from '../generated/core';
 import type { DocOpenResponse } from '../types/core';
 import { isEphemeralUri } from '../utils/clipboardPreview';
 import { isPreviewTab } from '../utils/explorerPreview';
-import { isLightweightEditableExt } from '../components/explorer/fileOps';
+import { isLightweightEditableExt } from '../utils/lightweightEditing';
 import { ActiveViewerHost } from './ActiveViewerHost';
 import { LazyLightweightEditor } from './lightweightEditorEntry';
 import { LazyNotesCanvas } from './notesCanvasEntry';

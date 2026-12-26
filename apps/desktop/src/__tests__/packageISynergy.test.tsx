@@ -8,7 +8,7 @@ import {
   subscribeFileClipboard,
 } from '../components/explorer/fileClipboard';
 import {
-  notifyExternalNotesAppend,
+  publishNotesPageChanged,
   publishNotesTreeChanged,
   subscribeNotesToast,
   subscribeNotesTreeChanged,
@@ -147,7 +147,7 @@ describe('Package I synergy & lifecycle regressions', () => {
     expect(useAppStore.getState().secondaryDocId).toBeNull();
   });
 
-  it('dispatches notes tree changes and external snapshot toast notifications', () => {
+  it('dispatches tree changes without inferring a screenshot from an untagged page event', () => {
     const reasons: string[] = [];
     const unsubTree = subscribeNotesTreeChanged((reason) => reasons.push(reason));
     publishNotesTreeChanged('page_created');
@@ -156,8 +156,8 @@ describe('Package I synergy & lifecycle regressions', () => {
 
     const toasts: string[] = [];
     const unsubToast = subscribeNotesToast((p) => toasts.push(p.messageKey));
-    notifyExternalNotesAppend();
-    expect(toasts).toEqual(['notes.snapshot_sent']);
+    publishNotesPageChanged('pg-after-rename');
+    expect(toasts).toEqual([]);
     unsubToast();
   });
 });

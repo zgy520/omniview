@@ -104,6 +104,24 @@ const row = (name: string) => screen.getAllByTestId('explorer-item')
 const selectedNames = () => screen.queryAllByRole('option', { selected: true })
   .map((el) => el.querySelector('[title]')?.getAttribute('title'));
 
+it('keeps a manual refresh requested before the initial snapshot is bound', async () => {
+  const scan = vi.mocked(explorerClient.snapshotOpen).getMockImplementation()!;
+  let release!: () => void;
+  vi.mocked(explorerClient.snapshotOpen).mockImplementationOnce(async (args) => {
+    const result = await scan(args);
+    await new Promise<void>((resolve) => { release = resolve; });
+    return result;
+  });
+  const mounted = mount();
+  await waitFor(() => expect(release).toBeTypeOf('function'));
+  disk['file:///D:/x/'] = [file('replacement.txt')];
+  fireEvent.click(screen.getByTestId('explorer-refresh-now'));
+  await act(async () => release());
+  await mounted;
+  await waitFor(() => expect(row('replacement.txt')).toBeDefined());
+  expect(explorerClient.snapshotOpen).toHaveBeenCalledTimes(2);
+});
+
 it('EXP-42 ignores a late continuation after navigation and closes its unused result', async () => {
   const scan = vi.mocked(explorerClient.snapshotOpen).getMockImplementation()!;
   vi.mocked(explorerClient.snapshotOpen).mockImplementationOnce(async (args) => {

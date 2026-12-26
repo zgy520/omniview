@@ -18,7 +18,6 @@ export interface NotesDefaultTitles {
 
 let activeNotesPageId: string | null = null;
 let activeExplorerDirUri: string | null = null;
-let lastLocalDocRefAt = 0;
 type NotesPageChangeListener = (pageId: string, sourceViewId?: string) => void;
 type NotesTreeChangeListener = (reason: string) => void;
 const pageChangeListeners = new Set<NotesPageChangeListener>();
@@ -113,16 +112,6 @@ export function subscribeNotesTreeChanged(listener: NotesTreeChangeListener): ()
 }
 
 /**
- * Emits a toast when a cross-window Snapshot Studio `send_to_canvas` lands in
- * this window's engine (`source_view_id == null`). Calls made locally by
- * `appendDocRefToCanvas` suppress this duplicate notification for 1.5 s.
- */
-export function notifyExternalNotesAppend(): void {
-  if (Date.now() - lastLocalDocRefAt < 1500) return;
-  emitNotesToast({ kind: 'success', messageKey: 'notes.snapshot_sent' });
-}
-
-/**
  * Thin shell bridge delegating `doc_ref` creation & placement to headless `omniview-notes`.
  */
 export async function appendDocRefToCanvas(args: {
@@ -136,7 +125,6 @@ export async function appendDocRefToCanvas(args: {
   anchorJson?: string | null;
   defaults: NotesDefaultTitles;
 }): Promise<string> {
-  lastLocalDocRefAt = Date.now();
   try {
     const res = await notesClient.appendDocRef({
       pageId: getActiveNotesPageId(),
@@ -180,6 +168,8 @@ export async function appendSnapshotToCanvas(args: {
     bytes: args.pngBytes,
   });
   setActiveNotesPageId(res.page_id);
+  // Page changes also follow a rename, deletion or excerpt. Only the writer knows the origin.
+  emitNotesToast({ kind: 'success', messageKey: 'notes.snapshot_sent' });
   if (!isTauriRuntime()) {
     publishNotesPageChanged(res.page_id);
   }

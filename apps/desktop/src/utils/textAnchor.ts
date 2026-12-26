@@ -36,7 +36,10 @@ export function lineByteRange(
 }
 
 export function editorLineStart(prefix: string, encoding: string, ending: string, bom: number) {
-  const extra = ending === 'crlf' ? (prefix.match(/\n/g)?.length ?? 0) : 0;
+  let extra = 0;
+  if (ending === 'crlf') {
+    for (let i = prefix.indexOf('\n'); i >= 0; i = prefix.indexOf('\n', i + 1)) extra++;
+  }
   return bom + (encoding.startsWith('utf16')
     ? (prefix.length + extra) * 2
     : utf8.encode(prefix).length + extra);

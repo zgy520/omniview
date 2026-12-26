@@ -1,7 +1,7 @@
 import { useCallback, useRef, type MutableRefObject } from 'react';
 import type { EditorSessionSnapshot, HistoryState } from '../generated/core';
 import { requestTextDiff, type CompareMode, type CompareTarget } from '../components/explorer/compare';
-import { isDirectoryUri } from '../components/explorer/directoryUri';
+import { isDirectoryUri } from '../utils/directoryUri';
 import { noteFormalOpen } from '../components/explorer/previewLimiter';
 import { clearEpubSpineCache } from '../services/epubClient';
 import { engineClient } from '../services/engineClient';

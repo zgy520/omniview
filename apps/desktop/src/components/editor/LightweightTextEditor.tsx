@@ -87,7 +87,7 @@ import {
 import {
   relocateUriOnMutation,
   uriMatchesMutation,
-} from '../explorer/directoryUri';
+} from '../../utils/directoryUri';
 import { EditorConflictModal } from './EditorConflictModal';
 import {
   type EditorLanguageId,
@@ -141,7 +141,6 @@ const DIAG_CODE_TO_I18N_KEY: Record<string, string> = {
   yaml_flow_balance: 'editor.diag_yaml_flow_balance',
 };
 
-const RECOVERY_DEBOUNCE_MS = 2500;
 const DIAGNOSTICS_DEBOUNCE_MS = 350;
 const MARKDOWN_PREVIEW_DEBOUNCE_MS = 200;
 const BYTE_COUNT_DEBOUNCE_MS = 250;
@@ -460,7 +459,7 @@ export function LightweightTextEditor({
   const scheduleRecovery = useCallback(() => {
     const entry = getEditorSessionCache(draftId);
     if (entry) entry.revision = (entry.revision ?? 0) + 1;
-    scheduleDraftRecovery(draftId, RECOVERY_DEBOUNCE_MS);
+    scheduleDraftRecovery(draftId);
   }, [draftId]);
 
   const persist = useCallback(
@@ -498,7 +497,7 @@ export function LightweightTextEditor({
         // Acknowledging an older snapshot must not dismiss a newer dirty guard.
         const clean = revision === entry.revision;
         if (clean) clearRecoveryTimer();
-        else scheduleDraftRecovery(draftId, RECOVERY_DEBOUNCE_MS);
+        else scheduleDraftRecovery(draftId);
         setConflict(null);
         setUri(res.uri);
         setTitle(res.title);

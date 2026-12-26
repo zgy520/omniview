@@ -542,7 +542,13 @@ export const explorer = [
     name: 'directory-palette', checks: ['EXP-09:1','EXP-10a:1','EXP-10:1','EXP-10:2','EXP-26:1'],
     async run(ui, app) {
       const { hit, ctrl, expect, type, click, restart } = ui;
+      // Isolate the palette from watcher refreshes and wait for sidebar scans.
+      // The directory watcher has a separate live-update scenario below.
+      await mkdir(join(app.dir, '00-peer'));
       await library(ui, app);
+      await hit('explorer-auto-refresh');
+      await expect('background refresh off', "id('explorer-auto-refresh')?.ariaPressed==='false'");
+      await expect('initial peer listing complete', "!!find('button','00-peer',id('explorer-focus'))");
       await hit('explorer-pin-current');
       await expect('current directory pinned', `id('explorer-pin-current')?.ariaPressed==='true'`);
       const scans = app.calls.get('explorer_snapshot_open');

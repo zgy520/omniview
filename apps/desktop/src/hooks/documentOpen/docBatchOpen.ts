@@ -1,6 +1,6 @@
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 import type { HistoryState } from '../../generated/core';
-import { partitionDirectoryUris } from '../../components/explorer/directoryUri';
+import { partitionDirectoryUris } from '../../utils/directoryUri';
 import { engineClient } from '../../services/engineClient';
 import {
   allocateDormantDocId,

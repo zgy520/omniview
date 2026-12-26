@@ -16,7 +16,7 @@ import { useTranslation } from 'react-i18next';
 import { FileTypeBadgeIcon, IconCheck, IconChevronDown, IconChevronLeft, IconChevronRight, IconClose, IconFolderOpen, IconLock, IconPin, IconSearch, IconSplitPane } from './Icons';
 import { displayViewOrder, normalizedViewOrder, tabViewKey, type DirectoryTab, type ViewRef } from '../store/appStore';
 import { DirectoryTabMenu } from './DirectoryTabMenu';
-import { directoryDisplayName, directoryTabLabel } from './explorer/directoryUri';
+import { directoryDisplayName, directoryTabLabel } from '../utils/directoryUri';
 import type { DocOpenResponse } from '../types/engine';
 import { formatResourceUriLocation } from '../utils/resourceUri';
 import { useTabStripScroll } from '../hooks/useTabStripScroll';

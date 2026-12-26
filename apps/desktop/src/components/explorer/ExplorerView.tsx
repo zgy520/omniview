@@ -495,13 +495,15 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     }
     columnRequestIdsRef.current.clear();
   }, [uri]);
-  useEffect(() => {
+  // Collapsing the sidebar can cross the fixed preview breakpoint. Measure that
+  // layout before paint so a late ResizeObserver cannot move a row mid-click.
+  useLayoutEffect(() => {
     const el = contentRef.current;
     if (!el) return;
     const measure = () => {
       const width = el.clientWidth || 960;
       setContentWidth(width);
-      if (!sidebarUserToggledRef.current && width < 560) {
+      if (!sidebarUserToggledRef.current && width < FIXED_PREVIEW_MIN_WIDTH) {
         setSidebarOpen(false);
       }
     };
@@ -510,12 +512,13 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
-  }, []);
+  }, [sidebarOpen]);
 
   const navigateRef = useRef(navigate);
   navigateRef.current = navigate;
 
   const generationRef = useRef(0);
+  const initialLoad = useRef<Promise<void> | null>(null);
   const snapshotIdRef = useRef(0);
   const requestIdRef = useRef(0);
   const [cache] = useState(() => new ExplorerWindowCache());
@@ -1398,6 +1401,9 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const refresh = useCallback(async () => {
     const generation = generationRef.current;
     try {
+      // A restored directory can show the toolbar before its cached snapshot is bound.
+      if (!snapshotIdRef.current && initialLoad.current) await initialLoad.current;
+      if (generation !== generationRef.current) return;
       await refreshCoalescerRef.current.run(async () => {
         if (generation !== generationRef.current || !snapshotIdRef.current) return;
         loadLocations(true);
@@ -1414,8 +1420,9 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
 
   useEffect(() => {
     const visit = visitRef.current;
-    void load();
+    initialLoad.current = load();
     return () => {
+      initialLoad.current = null;
       generationRef.current += 1;
       const pin = pinnedPreviewRef.current;
       resetPreview();

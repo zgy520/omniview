@@ -7,7 +7,8 @@ import { CommandPalette } from '../components/CommandPalette';
 import { NotesCanvasWorkspace } from '../components/canvas/NotesCanvasWorkspace';
 import { LightweightTextEditor } from '../components/editor/LightweightTextEditor';
 import { EXPLORER_DRAG_MIME } from '../components/explorer/fileClipboard';
-import { appendSnapshotToCanvas, setActiveNotesPageId } from '../services/notesBridge';
+import { exportTextFile } from '../services/exportTextFile';
+import { appendSnapshotToCanvas, setActiveNotesPageId, subscribeNotesToast } from '../services/notesBridge';
 import { editorClient } from '../services/editorClient';
 import { notesClient } from '../services/notesClient';
 import { publishResourceMutated } from '../services/resourceMutationBus';
@@ -222,6 +223,7 @@ describe('P2-08 cross-pillar integration', () => {
 
     // Explorer drag payload dropped onto canvas creates a `file` block.
     const dropEv = createEvent.drop(screen.getByTestId('notes-canvas-stage'));
+    Object.defineProperties(dropEv, { clientX: { value: 200 }, clientY: { value: 120 } });
     Object.defineProperty(dropEv, 'dataTransfer', {
       value: {
         getData: (mime: string) =>
@@ -355,6 +357,8 @@ describe('P2-08 cross-pillar integration', () => {
 
     // Snapshot Studio bridge sends raw Uint8Array directly to headless `appendImageBlock`.
     const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const toast = vi.fn();
+    const unsubscribe = subscribeNotesToast(toast);
     await appendSnapshotToCanvas({
       pngBytes,
       defaults: {
@@ -363,6 +367,8 @@ describe('P2-08 cross-pillar integration', () => {
         defaultPageTitle: 'PG',
       },
     });
+    unsubscribe();
+    expect(toast).toHaveBeenCalledWith({ kind: 'success', messageKey: 'notes.snapshot_sent' });
     expect(notesClient.appendImageBlock).toHaveBeenCalledWith(
       expect.objectContaining({
         pageId: 'pg-int',
@@ -396,5 +402,20 @@ describe('P2-08 cross-pillar integration', () => {
     const pageEntry = await screen.findByText(/Integration Board — Engineering \/ Phase 2/);
     fireEvent.click(pageEntry);
     expect(onOpenNotesCanvas).toHaveBeenCalledWith('pg-int');
+  });
+
+  it('closes a temporary export draft even on an I/O failure and sends the body only once', async () => {
+    vi.mocked(editorClient.pickSaveUri).mockResolvedValueOnce('file:///D:/out.md');
+    vi.mocked(editorClient.createDraft).mockResolvedValueOnce({
+      draft_id: 'temp', title: 'note.md', content: '', uri: null, encoding: 'utf8',
+      line_ending: 'lf', size_bytes: 0, baseline: null, initial_line: null,
+    });
+    vi.mocked(editorClient.saveAs).mockRejectedValueOnce(new Error('write'));
+    await expect(exportTextFile('note.md', () => 'only copy')).rejects.toThrow('write');
+    expect(editorClient.createDraft).toHaveBeenLastCalledWith({
+      title: 'note.md', encoding: 'utf8', lineEnding: 'lf',
+    });
+    expect(editorClient.saveAs).toHaveBeenLastCalledWith(expect.objectContaining({ content: 'only copy' }));
+    expect(editorClient.closeDraft).toHaveBeenCalledWith('temp');
   });
 });

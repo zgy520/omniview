@@ -62,6 +62,192 @@ async function dragBy(app, fromX, fromY, toX, toY, stepsCount = 8) {
 
 export const phase2 = [
   {
+    name: 'phase2-save-ack-and-hidden-recovery',
+    checks: ['P2-26:2', 'P2-27:2'],
+    async run(ui, app) {
+      const uri = new URL(app.fixture('late.txt'));
+      await writeFile(uri, 'initial', { flag: 'wx' });
+      await ui.open('late.txt');
+      await ui.wait("visible(id('log-line-0'))");
+      await ui.ctrl('e');
+      await ui.wait("visible(q('.cm-content'))");
+      await ui.read(`(() => {
+        const shell = window.__TAURI_INTERNALS__;
+        const invoke = shell.invoke.bind(shell);
+        shell.invoke = async (command, args, options) => {
+          const result = await invoke(command, args, options);
+          if (command === 'editor_save') await new Promise(resolve => { window.releaseSave = resolve; });
+          if (command === 'editor_write_recovery') window.recoveryBody = args.content;
+          return result;
+        };
+        return true;
+      })()`);
+      await ui.click("q('.cm-line')");
+      await ui.ctrl('a');
+      await ui.type('sent');
+      await ui.ctrl('s');
+      await ui.wait("!!window.releaseSave");
+      await ui.type('-late');
+      await ui.wait("q('.cm-content').textContent === 'sent-late'");
+      await ui.read('window.releaseSave()');
+      await ui.wait("!id('editor-save-btn').disabled");
+      if (await readFile(uri, 'utf8') !== 'sent') throw Error('Unexpected disk contents');
+      await ui.expect('newer edit stays dirty', "text(id('app-statusbar')).includes('Unsaved')");
+      await ui.ctrl('n');
+      await ui.wait("visible(q('.cm-content')) && !q('.cm-content').textContent.includes('sent')");
+      await ui.expect('hidden editor persisted the latest revision', "window.recoveryBody === 'sent-late'", 6500);
+      await ui.click("tab('late.txt')");
+      await ui.expect('buffer survives switch', "q('.cm-content')?.textContent === 'sent-late'");
+      await ui.click("id('editor-back-readonly-btn')");
+      await ui.expect('exit still requires confirmation', "visible(id('dirty-close-dialog'))");
+    },
+  },
+  {
+    name: 'phase2-detached-draft-recreated-file',
+    checks: ['P2-26:1'],
+    async run(ui, app) {
+      const folder = new URL(app.fixture('replace/'));
+      await mkdir(folder);
+      const original = new URL('first.txt', folder);
+      await writeFile(original, 'original', { flag: 'wx' });
+      await ui.folder('replace/');
+      await ui.wait("!!row('first.txt')");
+      await ui.click("id('shell-home-btn')");
+      await ui.open('replace/first.txt');
+      await ui.wait("visible(id('log-line-0'))");
+      await ui.ctrl('e');
+      await ui.wait("visible(q('.cm-content'))");
+      await ui.click("q('.cm-line')");
+      await ui.ctrl('a');
+      await ui.type('old draft');
+      await ui.click("all('[role=tab]')[0]");
+      await ui.click("row('first.txt')");
+      await ui.key('Delete', 8);
+      await ui.click("id('explorer-dialog-confirm-delete')");
+      await ui.wait("!row('first.txt')");
+      await ui.click("tab('first.txt')");
+      await ui.expect('deleted draft is detached', "visible(id('editor-missing-banner'))");
+      await writeFile(original, 'replacement', { flag: 'wx' });
+      await ui.click("all('[role=tab]')[0]");
+      await ui.wait("visible(id('explorer-view'))");
+      await ui.click("id('explorer-refresh-now')");
+      await ui.wait("!!row('first.txt')");
+      await ui.click("row('first.txt')");
+      await ui.key('F2');
+      await ui.wait("visible(id('explorer-inline-rename-input'))");
+      await ui.ctrl('a');
+      await ui.type('second.txt');
+      await ui.key('Enter');
+      await ui.wait("!!row('second.txt')");
+      await ui.click("all('[role=tab]')[1]");
+      await ui.expect('replacement cannot adopt detached buffer',
+        "visible(id('editor-missing-banner')) && q('.cm-content')?.textContent === 'old draft'");
+      app.pick('editor_pick_save_uri', null);
+      await ui.ctrl('s');
+      await ui.wait("!id('editor-save-btn').disabled");
+      if (!app.calls.get('editor_pick_save_uri')) throw Error('Missing Save As prompt');
+      if (await readFile(new URL('second.txt', folder), 'utf8') !== 'replacement') {
+        throw Error('Recreated file was overwritten');
+      }
+    },
+  },
+  {
+    name: 'phase2-excerpt-byte-roundtrip',
+    checks: ['P2-28:2'],
+    async run(ui, app) {
+      await writeFile(new URL(app.fixture('range.txt')), 'abc中文Z\r\nabc中文Z', { flag: 'wx' });
+      await ui.open('range.txt');
+      await ui.wait("visible(id('log-line-1'))");
+      await ui.read(`(() => {
+        const shell = window.__TAURI_INTERNALS__;
+        const invoke = shell.invoke.bind(shell);
+        shell.invoke = async (command, args, options) => {
+          const result = await invoke(command, args, options);
+          if (command === 'notes_append_doc_ref') window.lastRef = { ...args, range: JSON.parse(args.anchorJson) };
+          return result;
+        };
+        return true;
+      })()`);
+      const point = await ui.read(`(() => {
+        const range = document.createRange();
+        const node = q('[data-source-content]', id('log-line-0')).firstChild;
+        range.setStart(node, 3);
+        range.setEnd(node, 5);
+        getSelection().removeAllRanges();
+        getSelection().addRange(range);
+        const rect = range.getBoundingClientRect();
+        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+      })()`);
+      for (const type of ['mousePressed', 'mouseReleased']) {
+        await app.send('Input.dispatchMouseEvent', { type, ...point, button: 'right', clickCount: 1 });
+      }
+      await ui.click("id('ctx-excerpt-canvas')");
+      await ui.expect('viewer selection preserves exact UTF-8 source bytes',
+        "window.lastRef?.fileId && lastRef.excerpt === '中文' && lastRef.range.start_byte === 3 && lastRef.range.end_byte === 9");
+      await ui.read('window.firstRef = window.lastRef');
+      await ui.ctrl('e');
+      await ui.wait("visible(q('.cm-content'))");
+      await ui.click("all('.cm-line')[1]");
+      await ui.key('Home');
+      for (let i = 0; i < 3; i++) await ui.key('ArrowRight');
+      await ui.key('ArrowRight', 8);
+      await ui.key('ArrowRight', 8);
+      await ui.click("id('editor-more-menu-btn')");
+      await ui.click("id('editor-excerpt-to-canvas-btn')");
+      await ui.expect('CRLF selection retains file identity and source byte offsets',
+        "window.lastRef?.fileId === firstRef.fileId && lastRef.excerpt === '中文' && lastRef.range.start_byte === 15 && lastRef.range.end_byte === 21");
+      await ui.click("id('shell-home-btn')");
+      await ui.click("id('home-open-notes-btn')");
+      await ui.wait("all('[data-testid=canvas-docref-jump-btn]').length === 2");
+      await ui.click("all('[data-testid=canvas-docref-jump-btn]')[1]");
+      await ui.expect('card returns to original column', "text(id('app-statusbar')).includes('Ln 2, Col 4')");
+    },
+  },
+  {
+    name: 'phase2-canvas-failed-switch-retry',
+    checks: ['P2-26:3'],
+    async run(ui, app) {
+      await ui.click("id('home-open-notes-btn')");
+      await ui.wait("visible(id('notes-canvas-stage'))");
+      const add = "q('[data-testid^=notes-new-page-]')";
+      const pages = "all('[data-testid^=notes-page-item-]')";
+      const point = await ui.read(`(() => {
+        const rect = q('[data-testid^=notes-new-page-]').closest('.group').getBoundingClientRect();
+        return { x: rect.left + 10, y: rect.top + rect.height / 2 };
+      })()`);
+      await app.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+      await ui.click(add);
+      await ui.wait(pages + '.length === 2');
+      await ui.read(`(() => {
+        const shell = window.__TAURI_INTERNALS__;
+        const invoke = shell.invoke.bind(shell);
+        window.blockedWrites = 0;
+        window.failWrites = true;
+        shell.invoke = async (command, args, options) => {
+          if (window.failWrites && command === 'notes_save_page_patch') {
+            window.blockedWrites++;
+            throw { code: 'INTERNAL_ERROR' };
+          }
+          return invoke(command, args, options);
+        };
+        return true;
+      })()`);
+      await ui.click("id('canvas-add-text-btn')");
+      await ui.wait("visible(id('canvas-block-textarea'))");
+      await ui.type('only-in-buffer');
+      await ui.key('Escape');
+      const copy = "text(id('canvas-richtext-rendered')).includes('only-in-buffer')";
+      await ui.expect('save failure shown', "window.blockedWrites > 0 && text(id('canvas-save-status')).includes('Save failed')");
+      await ui.click(pages + '[0]');
+      await ui.expect('failed switch preserves working copy', "window.blockedWrites > 1 && " + copy);
+      await ui.read('window.failWrites = false');
+      await ui.click(pages + '[0]');
+      await ui.expect('switch after retry', "visible(id('notes-canvas-stage')) && !id('canvas-richtext-rendered')");
+      await ui.click(pages + '[1]');
+      await ui.expect('saved copy survives a round trip', copy + " && text(id('canvas-save-status')).includes('Saved')");
+    },
+  },
+  {
     name: 'phase2-explorer-write-ops',
     checks: ['P2-10:1', 'P2-10:4'],
     async run(ui, app) {
@@ -444,7 +630,7 @@ export const phase2 = [
       await ui.expect('cursor moved to line 40', `q('[data-testid="app-statusbar"]')?.textContent?.includes('Ln 40,')`);
       await ui.click(`id('editor-more-menu-btn')`);
       await ui.click(`id('editor-excerpt-to-canvas-btn')`);
-      await ui.expect('excerpt toast shown', `true`);
+      await ui.expect('excerpt toast shown', "text(id('lightweight-text-editor')).includes('Sent to canvas')");
       await ui.click(`q('.cm-content')`);
       await ui.type('KEEP_ME_ACROSS_TABS ');
 
@@ -706,19 +892,21 @@ export const phase2 = [
       // Insert image block -> Lock position -> Rotate -> verify lock badge is preserved!
       app.pick('pick_file_uris', [app.fixture('p2-deep/dot.png')]);
       await ui.click(`id('canvas-add-media-btn')`);
-      await ui.expect('image block inserted', `visible(id('canvas-block-image'))`, 6000);
-      const imgBox = await ui.read(`(() => { const r = id('canvas-block-image').getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
-      await app.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...imgBox });
-      await app.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...imgBox, button: 'right', clickCount: 1 });
-      await app.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...imgBox, button: 'right', clickCount: 1 });
-      await ui.expect('image context menu open', `!!q('[role="menu"]')`, 3000);
-      await ui.read(`all('[role="menuitem"]').find(el => el.textContent.trim() === 'Lock position')?.click()`);
+      // The square fixture replaces a wider placeholder after the image decodes.
+      // A pointer at the old center would right-click the text block underneath.
+      await ui.expect('image painted and fitted to its square aspect ratio', `(() => {
+        const block = id('canvas-block-image');
+        return painted(block?.querySelector('img')) && block.offsetWidth === block.offsetHeight;
+      })()`, 6000);
+      await ui.right(`id('canvas-block-image')`);
+      await ui.expect('image context menu open',
+        `visible(id('ctx-viewer-canvas-block-lock')) && !id('ctx-viewer-canvas-block-export')`, 3000);
+      await ui.click(`find('[role="menuitem"]', 'Lock position')`);
       await ui.expect('image lock badge visible', `!!q('[data-testid="canvas-block-image"] [data-testid="canvas-block-lock-badge"]')`, 3000);
-      await ui.read(`q('[data-testid="canvas-block-image"] button')?.click()`);
-      await new Promise((r) => setTimeout(r, 150));
-      if (!(await ui.read(`!!q('[data-testid="canvas-block-image"] [data-testid="canvas-block-lock-badge"]')`))) {
-        throw Error('Locked image block lost its lock badge after rotate');
-      }
+      await ui.hit('canvas-image-rotate-btn');
+      await ui.expect('image rotated with its lock preserved',
+        `id('canvas-block-image').querySelector('img')?.style.transform === 'rotate(90deg)' &&
+          !!q('[data-testid="canvas-block-image"] [data-testid="canvas-block-lock-badge"]')`);
 
       // Flush canvas save & verify Notebook Search strips internal <div data-ov-align> / <span data-ov-color> tags!
       await ui.ctrl('s');

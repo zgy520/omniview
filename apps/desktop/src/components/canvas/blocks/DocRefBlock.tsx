@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next';
-import { isLightweightEditableExt } from '../../explorer/fileOps';
+import { isLightweightEditableExt } from '../../../utils/lightweightEditing';
 import { parseDocRefPayload } from '../blockSchemas';
 
 export interface DocRefBlockProps {

@@ -8,7 +8,7 @@ import {
 import {
   relocateUriOnMutation,
   uriMatchesMutation,
-} from '../components/explorer/directoryUri';
+} from '../utils/directoryUri';
 
 /**
  * In-memory cache of active lightweight editor sessions keyed by `draftId`.
@@ -113,7 +113,7 @@ export function cancelRecovery(draftId: string): void {
 
 // The timer belongs to the draft, not the DOM surface. Hidden drafts read the
 // cached buffer, while visible drafts only materialize text at the deadline.
-export function scheduleDraftRecovery(draftId: string, delay: number): void {
+export function scheduleDraftRecovery(draftId: string, delay = 2500): void {
   const entry = sessions.get(draftId);
   if (!entry) return;
   cancelRecovery(draftId);
@@ -148,81 +148,40 @@ function bindDirtyGuard(entry: CachedEditorSession): void {
       if (entry.mountedSave) {
         return entry.mountedSave(false);
       }
-      if (entry.recoveryWrite) await entry.recoveryWrite;
-      if (!entry.uri || entry.missing) {
-        try {
-          const targetUri = await editorClient.pickSaveUri(entry.title);
-          if (!targetUri) return false;
-          const res = await editorClient.saveAs({
-            draftId: entry.draftId,
-            targetUri,
-            content: entry.content,
-            encoding: entry.encoding,
-            lineEnding: entry.lineEnding,
-            forceOverwrite: false,
-          });
-          if (res.status !== 'saved') {
-            bgSaveFailureHandler?.({
-              docId: entry.docId,
-              draftId: entry.draftId,
-              uri: entry.uri,
-              reason: 'conflict',
-            });
-            return false;
-          }
-          entry.uri = res.uri;
-          entry.title = res.title;
-          entry.missing = false;
-          entry.dirty = false;
-          entry.savedAny = true;
-          entry.onSavedUri?.(res.uri, res.title, res.size_bytes);
-          notifyDirtyGuardChanged();
-          return true;
-        } catch (err) {
-          bgSaveFailureHandler?.({
-            docId: entry.docId,
-            draftId: entry.draftId,
-            uri: entry.uri,
-            reason: 'error',
-            error: err,
-          });
-          return false;
-        }
-      }
+      const { draftId, uri, missing, revision, content, encoding, lineEnding } = entry;
+      const stillCurrent = () =>
+        sessions.get(draftId) === entry && entry.uri === uri && entry.missing === missing;
+      entry.saving = true;
       try {
-        const res = await editorClient.save({
-          draftId: entry.draftId,
-          content: entry.content,
-          encoding: entry.encoding,
-          lineEnding: entry.lineEnding,
-          forceOverwrite: false,
-        });
+        await entry.recoveryWrite;
+        const saveAs = !uri || missing;
+        const targetUri = saveAs ? await editorClient.pickSaveUri(entry.title) : null;
+        if ((saveAs && !targetUri) || !stillCurrent() || entry.revision !== revision) return false;
+        const request = { draftId, content, encoding, lineEnding, forceOverwrite: false };
+        const res = targetUri
+          ? await editorClient.saveAs({ ...request, targetUri })
+          : await editorClient.save(request);
+        if (!stillCurrent()) return false;
         if (res.status !== 'saved') {
-          bgSaveFailureHandler?.({
-            docId: entry.docId,
-            draftId: entry.draftId,
-            uri: entry.uri,
-            reason: 'conflict',
-          });
+          bgSaveFailureHandler?.({ docId: entry.docId, draftId, uri, reason: 'conflict' });
           return false;
         }
+        const clean = entry.revision === revision;
         entry.uri = res.uri;
         entry.title = res.title;
         entry.missing = false;
-        entry.dirty = false;
+        entry.dirty = !clean;
         entry.savedAny = true;
+        if (clean) cancelRecovery(draftId);
+        else scheduleDraftRecovery(draftId);
         entry.onSavedUri?.(res.uri, res.title, res.size_bytes);
         notifyDirtyGuardChanged();
-        return true;
-      } catch (err) {
-        bgSaveFailureHandler?.({
-          docId: entry.docId,
-          draftId: entry.draftId,
-          uri: entry.uri,
-          reason: 'error',
-          error: err,
-        });
+        return clean;
+      } catch (error) {
+        bgSaveFailureHandler?.({ docId: entry.docId, draftId, uri, reason: 'error', error });
         return false;
+      } finally {
+        entry.saving = false;
       }
     },
     discard: async () => {
