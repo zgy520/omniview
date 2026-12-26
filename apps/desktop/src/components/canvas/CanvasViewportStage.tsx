@@ -37,7 +37,7 @@ import {
   type EdgeCurveKind,
 } from './blockSchemas';
 import { fitImageInitialBox, probeImageDimensions } from './imageSizing';
-import { getLargeMediaThresholdBytes } from '../../services/phase2Prefs';
+import { getLargeMediaThresholdBytes, usePhase2Prefs } from '../../services/phase2Prefs';
 import {
   blockSupportsInlineEdit,
   extractBlockSearchText,
@@ -59,7 +59,7 @@ import { CanvasEdgeLayer } from './CanvasEdgeLayer';
 import { CanvasFloatingDock, type CanvasToolMode } from './CanvasFloatingDock';
 import { CanvasMinimapHud } from './CanvasMinimapHud';
 import { CanvasToolbar, type CanvasTextFormatActions, type PaperStyle } from './CanvasToolbar';
-import type { RichTextEditorHandle } from './blocks/RichTextBlock';
+import type { ActiveTextFormats, RichTextEditorHandle } from './blocks/RichTextBlock';
 import { extractInlineAttachmentIds } from './wysiwygMarkdown';
 import { MediaImportModeDialog } from './blocks/MediaImportModeDialog';
 import { CanvasHistoryStack } from './canvasHistory';
@@ -173,7 +173,13 @@ export function CanvasViewportStage({
   const [titleEditing, setTitleEditing] = useState(false);
   const skipTitleBlurCommitRef = useRef(false);
   const titleInputRef = useRef<HTMLInputElement | null>(null);
-  const [paperStyle, setPaperStyle] = useState<PaperStyle>('dots');
+  const { notesPrefs, updateNotesPrefs } = usePhase2Prefs();
+  const [paperStyle, setPaperStyle] = useState<PaperStyle>(notesPrefs.paperStyle);
+  useEffect(() => {
+    setPaperStyle(notesPrefs.paperStyle);
+  }, [notesPrefs.paperStyle]);
+  const [activeTextFormats, setActiveTextFormats] = useState<ActiveTextFormats>({});
+  const editClickPointRef = useRef<{ blockId: string; x: number; y: number } | null>(null);
   const [toolMode, setToolMode] = useState<CanvasToolMode>('select');
   const connectMode = toolMode === 'connect';
   const [minimapOpen, setMinimapOpen] = useState(false);
@@ -420,6 +426,8 @@ export function CanvasViewportStage({
   useEffect(() => {
     if (editingBlockId === null) {
       editSnapshotBlockRef.current = null;
+      editClickPointRef.current = null;
+      setActiveTextFormats({});
     }
   }, [editingBlockId]);
 
@@ -515,7 +523,7 @@ export function CanvasViewportStage({
         block_type: 'text',
         x: Math.round(wx - 10),
         y: Math.round(wy - 8),
-        w: 360,
+        w: 460,
         h: 36,
         z_index: maxZ + 1,
         payload_json: JSON.stringify({ text: '', bg: 'default' }),
@@ -1154,6 +1162,7 @@ export function CanvasViewportStage({
     const bg = parseTextPayload(activeEditingTextBlock.payload_json).bg ?? 'default';
     return {
       bg,
+      activeFormats: activeTextFormats,
       onHeading: () => activeTextEditorRef.current?.toggleHeading(),
       onBold: () => activeTextEditorRef.current?.toggleBold(),
       onItalic: () => activeTextEditorRef.current?.toggleItalic(),
@@ -1165,7 +1174,7 @@ export function CanvasViewportStage({
       onSetBg: (nextBg) => activeTextEditorRef.current?.setBg(nextBg),
       onExportToFile: () => activeTextEditorRef.current?.exportToFile(),
     };
-  }, [activeEditingTextBlock]);
+  }, [activeEditingTextBlock, activeTextFormats]);
 
   const pageDateLabel = useMemo(() => {
     const ts = pageSnapshot.page.updated_at;
@@ -1374,7 +1383,7 @@ export function CanvasViewportStage({
 
   const createTextBlockAt = useCallback(
     (wx: number, wy: number) => {
-      insertBlock('text', { text: '', bg: 'default' }, { wx, wy, w: 320, h: 48, edit: true });
+      insertBlock('text', { text: '', bg: 'default' }, { wx, wy, w: 460, h: 44, edit: true });
     },
     [insertBlock],
   );
@@ -1730,6 +1739,11 @@ export function CanvasViewportStage({
     if (drag.kind === 'move' || drag.kind === 'resize') {
       setGuides([]);
       if (drag.kind === 'move' && !drag.moved && drag.clickToEditBlockId) {
+        editClickPointRef.current = {
+          blockId: drag.clickToEditBlockId,
+          x: e.clientX,
+          y: e.clientY,
+        };
         setEditingBlockId(drag.clickToEditBlockId);
       } else if (drag.snapshotTaken) {
         scheduleSave();
@@ -2042,24 +2056,42 @@ export function CanvasViewportStage({
     ]);
   };
 
-  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    if (e.ctrlKey || e.metaKey) {
-      e.preventDefault();
-      const rect = stageRef.current?.getBoundingClientRect();
-      const sx = e.clientX - (rect?.left ?? 0);
-      const sy = e.clientY - (rect?.top ?? 0);
-      const clampedDelta = Math.max(-240, Math.min(240, e.deltaY));
-      const factor = Math.exp(-clampedDelta * 0.005);
-      zoomAt(viewportRef.current.zoom * factor, sx, sy);
-    } else {
-      setViewport((vp) => ({
-        ...vp,
-        x: vp.x - e.deltaX,
-        y: vp.y - e.deltaY,
-      }));
-      scheduleViewportSave();
-    }
-  };
+  // Native non-passive wheel listener so Ctrl+Wheel reliably blocks WebView2 page zoom
+  // and Shift+Wheel pans horizontally.
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if ((e.target as HTMLElement | null)?.closest?.('[data-canvas-ui-overlay="true"]')) {
+        return;
+      }
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        const rect = el.getBoundingClientRect();
+        const sx = e.clientX - rect.left;
+        const sy = e.clientY - rect.top;
+        const clampedDelta = Math.max(-240, Math.min(240, e.deltaY));
+        const factor = Math.exp(-clampedDelta * 0.005);
+        zoomAt(viewportRef.current.zoom * factor, sx, sy);
+      } else if (e.shiftKey && Math.abs(e.deltaX) < 0.5 && e.deltaY !== 0) {
+        e.preventDefault();
+        setViewport((vp) => ({
+          ...vp,
+          x: vp.x - e.deltaY,
+        }));
+        scheduleViewportSave();
+      } else {
+        setViewport((vp) => ({
+          ...vp,
+          x: vp.x - e.deltaX,
+          y: vp.y - e.deltaY,
+        }));
+        scheduleViewportSave();
+      }
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [scheduleViewportSave, zoomAt]);
 
   const handlePaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement | null;
@@ -2802,7 +2834,10 @@ export function CanvasViewportStage({
           onToggleMoreMenu={() => setMoreMenuOpen((prev) => !prev)}
           onCloseMoreMenu={() => setMoreMenuOpen(false)}
           paperStyle={paperStyle}
-          onChangePaperStyle={(s) => setPaperStyle(s)}
+          onChangePaperStyle={(s) => {
+            setPaperStyle(s);
+            void updateNotesPrefs({ paperStyle: s }).catch(() => {});
+          }}
           onExportOvnote={() => void handleExportOvnote()}
           onExportMarkdownDir={() => void handleExportMarkdownDir()}
         />
@@ -2874,7 +2909,17 @@ export function CanvasViewportStage({
                 skipTitleBlurCommitRef.current = true;
                 commitTitleRename();
                 ev.currentTarget.blur();
-                rootRef.current?.focus({ preventScroll: true });
+                const topText = blocksRef.current
+                  .filter((b) => b.block_type === 'text')
+                  .sort((a, b) => (a.y !== b.y ? a.y - b.y : a.x - b.x))[0];
+                if (topText) {
+                  editClickPointRef.current = null;
+                  setSelectedBlockIds(new Set([topText.id]));
+                  setSelectedEdgeId(null);
+                  setEditingBlockId(topText.id);
+                } else {
+                  spawnEphemeralTextBlockAt(40, 24);
+                }
               } else if (ev.key === 'Escape') {
                 ev.preventDefault();
                 ev.stopPropagation();
@@ -2905,7 +2950,6 @@ export function CanvasViewportStage({
         }}
         onDoubleClick={handleStageDoubleClick}
         onContextMenu={handleStageContextMenu}
-        onWheel={handleWheel}
         onDragOver={(ev) => ev.preventDefault()}
         onDrop={handleDrop}
         className={`relative min-h-0 min-w-0 flex-1 overflow-hidden bg-[var(--ov-bg)] ${
@@ -2928,6 +2972,7 @@ export function CanvasViewportStage({
             role="search"
             aria-label={t('notes.search_canvas')}
             data-testid="canvas-search-bar"
+            data-canvas-ui-overlay="true"
             onMouseDown={(ev) => ev.stopPropagation()}
             onDoubleClick={(ev) => ev.stopPropagation()}
             onWheel={(ev) => ev.stopPropagation()}
@@ -3066,7 +3111,7 @@ export function CanvasViewportStage({
                         left: block.x,
                         top: block.y,
                         width: block.w,
-                        minHeight: block.h,
+                        minHeight: 36,
                         height: 'auto',
                         zIndex: editing ? Math.max(block.z_index, 999) : block.z_index,
                       }
@@ -3138,6 +3183,11 @@ export function CanvasViewportStage({
                         textPayload.text.trim() === '',
                     ),
                     editorHandleRef: editing ? activeTextEditorRef : undefined,
+                    initialClickPoint:
+                      editing && editClickPointRef.current?.blockId === block.id
+                        ? editClickPointRef.current
+                        : null,
+                    onActiveFormatsChange: editing ? setActiveTextFormats : undefined,
                     onChangePayload: (next, coalesceKey) =>
                       updateBlockPayload(block.id, next, coalesceKey),
                     onExitEdit: () => {
@@ -3234,8 +3284,15 @@ export function CanvasViewportStage({
                         resizeAxis: 'width',
                       };
                     }}
-                    className="absolute top-1 bottom-1 -end-1 w-2 cursor-ew-resize"
-                  />
+                    className="group/resize-w absolute top-1 bottom-1 -end-1.5 flex w-3 cursor-ew-resize items-center justify-center"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`h-6 w-[3px] rounded-full bg-[var(--ov-border)] transition-opacity group-hover/resize-w:bg-[var(--ov-log-info)] ${
+                        editing || selected ? 'opacity-70' : 'opacity-0 group-hover:opacity-60'
+                      }`}
+                    />
+                  </div>
                 )}
 
                 {(!isTextBlock || !editing) && (
@@ -3292,6 +3349,7 @@ export function CanvasViewportStage({
         {selectedBlockIds.size >= 2 && !editingBlockId && (
           <div
             data-testid="canvas-multi-align-bar"
+            data-canvas-ui-overlay="true"
             onMouseDown={(ev) => ev.stopPropagation()}
             onDoubleClick={(ev) => ev.stopPropagation()}
             className="pointer-events-auto absolute top-3 start-1/2 z-20 flex -translate-x-1/2 items-center gap-0.5 rounded-xl border border-[var(--ov-border)]/80 bg-[var(--ov-popover-bg)]/95 px-1.5 py-1 text-[11px] shadow-lg backdrop-blur-md"
@@ -3353,7 +3411,7 @@ export function CanvasViewportStage({
                 setSpaceGuide(null);
               }}
               onAddText={() => {
-                const pos = resolveInsertPosition(360, 36);
+                const pos = resolveInsertPosition(460, 44);
                 createTextBlockAt(pos.wx, pos.wy);
               }}
               onAddMedia={() => void handleImportPickedFiles()}

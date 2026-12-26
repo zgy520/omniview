@@ -38,6 +38,7 @@ export function CanvasFloatingDock({
       role="toolbar"
       aria-label={t('shortcuts.group_canvas')}
       data-testid="canvas-floating-dock"
+      data-canvas-ui-overlay="true"
       onMouseDown={(ev) => ev.stopPropagation()}
       onDoubleClick={(ev) => ev.stopPropagation()}
       onWheel={(ev) => ev.stopPropagation()}

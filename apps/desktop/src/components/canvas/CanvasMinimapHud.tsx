@@ -147,6 +147,7 @@ export function CanvasMinimapHud({
 
   return (
     <div
+      data-canvas-ui-overlay="true"
       onMouseDown={(ev) => ev.stopPropagation()}
       onDoubleClick={(ev) => ev.stopPropagation()}
       onWheel={(ev) => ev.stopPropagation()}

@@ -480,6 +480,19 @@ export function NotesSidebarTree({
           <span className="min-w-0 truncate text-[10px] font-semibold uppercase tracking-wider text-[var(--ov-muted)]">
             {t('notes.pages_label')}
           </span>
+          {activeSection && (
+            <button
+              type="button"
+              data-testid="notes-pages-add-btn"
+              disabled={busy}
+              aria-label={t('notes.new_page')}
+              title={t('notes.new_page')}
+              onClick={() => onCreatePage(activeSection.id, t('notes.default_page'))}
+              className="ov-btn-ghost inline-flex h-5 w-5 shrink-0 items-center justify-center px-0!"
+            >
+              <IconPlus size={12} />
+            </button>
+          )}
         </div>
         <div className="min-h-0 flex-1 overflow-auto px-2 pb-2">
           <div className="flex flex-col gap-1">

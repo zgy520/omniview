@@ -9,6 +9,7 @@ import {
 } from '../components/canvas/imageSizing';
 import { NotesCanvasWorkspace } from '../components/canvas/NotesCanvasWorkspace';
 import { notesClient } from '../services/notesClient';
+import { systemClient } from '../services/systemClient';
 import { setDirtyPromptResolver } from '../utils/dirtyGuardRegistry';
 
 vi.mock('../services/notesClient', () => ({
@@ -495,5 +496,122 @@ describe('OneNote-style infinite canvas UX', () => {
     const indentedP = renderedParagraphs.find((el) => el.textContent === '\tIndented');
     expect(indentedP).toBeDefined();
     expect(indentedP?.className).toContain('whitespace-pre-wrap');
+  });
+
+  it('preserves multi-line plain text paste, handles structured todo/heading Enter & Backspace, and renders clickable safe links', async () => {
+    const openExternalSpy = vi.spyOn(systemClient, 'openExternalUrl').mockResolvedValue(undefined);
+    const snap: NotePageSnapshot = {
+      page: { id: 'pg-onenote', section_id: 'sec-1', title: 'Details', sort_order: 0, updated_at: 100 },
+      viewport: { x: 0, y: 0, zoom: 1 },
+      blocks: [makeTextBlock('b-detail', 80, 80, 'Visit [Omni](https://example.com)')],
+      edges: [],
+    };
+    setupTreeAndPage(snap);
+    await renderWithI18n(<NotesCanvasWorkspace viewId="v-onenote-details" />);
+
+    // Read mode renders clickable safe link invoking openExternalUrl.
+    const link = await screen.findByRole('link', { name: 'Omni' });
+    fireEvent.click(link);
+    expect(openExternalSpy).toHaveBeenCalledWith('https://example.com');
+    openExternalSpy.mockRestore();
+
+    // Enter edit mode on the text block (default width should be preserved; new blocks use 460px).
+    const textBlock = screen.getByTestId('canvas-block-text');
+    fireEvent.mouseDown(textBlock, { button: 0, clientX: 90, clientY: 90 });
+    fireEvent.mouseUp(textBlock, { button: 0, clientX: 90, clientY: 90 });
+    const editor = await screen.findByTestId('canvas-block-textarea');
+
+    // Multi-line plain text paste preserves all lines without merging.
+    const pasteEv = createEvent.paste(editor);
+    Object.defineProperty(pasteEv, 'clipboardData', {
+      value: {
+        files: [],
+        items: [],
+        getData: (type: string) => (type === 'text/plain' ? 'Line A\nLine B\nLine C' : ''),
+      },
+    });
+    fireEvent(editor, pasteEv);
+    expect(editor.textContent).toContain('Line A');
+    expect(editor.textContent).toContain('Line B');
+    expect(editor.textContent).toContain('Line C');
+    expect(editor.querySelectorAll('p').length).toBeGreaterThanOrEqual(3);
+
+    // Structured todo: Enter splits/adds next row, Enter on empty exits to <p>, Backspace at start unwraps.
+    const firstP = editor.querySelector('p')!;
+    firstP.textContent = '[] ';
+    const sel = window.getSelection()!;
+    const r0 = document.createRange();
+    r0.setStart(firstP.firstChild!, 3);
+    r0.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(r0);
+    fireEvent.input(editor);
+
+    const todoRow = editor.querySelector('[data-ov-todo="true"]') as HTMLElement;
+    expect(todoRow).toBeTruthy();
+    const todoSpan = todoRow.querySelector('.ov-todo-text') as HTMLElement;
+    todoSpan.textContent = 'Task 1';
+    const r1 = document.createRange();
+    r1.setStart(todoSpan.firstChild!, 6);
+    r1.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(r1);
+    fireEvent.keyDown(editor, { key: 'Enter' });
+    expect(editor.querySelectorAll('[data-ov-todo="true"]')).toHaveLength(2);
+
+    // Enter on the newly created empty todo exits back to <p>.
+    fireEvent.keyDown(editor, { key: 'Enter' });
+    expect(editor.querySelectorAll('[data-ov-todo="true"]')).toHaveLength(1);
+
+    // Backspace at start of first todo unwraps it back to <p>.
+    const r2 = document.createRange();
+    r2.setStart(todoSpan.firstChild!, 0);
+    r2.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(r2);
+    fireEvent.keyDown(editor, { key: 'Backspace' });
+    expect(editor.querySelectorAll('[data-ov-todo="true"]')).toHaveLength(0);
+  });
+
+  it('supports title Enter jumping to body, non-passive Ctrl+Wheel zoom, Shift+Wheel pan, and sidebar add-page button', async () => {
+    vi.mocked(notesClient.createPage).mockResolvedValue({
+      id: 'pg-added',
+      section_id: 'sec-1',
+      title: 'Untitled Canvas',
+      sort_order: 1,
+      updated_at: 300,
+    });
+    const snap: NotePageSnapshot = {
+      page: { id: 'pg-onenote', section_id: 'sec-1', title: 'Empty Page', sort_order: 0, updated_at: 100 },
+      viewport: { x: 0, y: 0, zoom: 1 },
+      blocks: [],
+      edges: [],
+    };
+    setupTreeAndPage(snap);
+    await renderWithI18n(<NotesCanvasWorkspace viewId="v-onenote-stage-polish" />);
+    const stage = await screen.findByTestId('notes-canvas-stage');
+
+    // Ctrl+Wheel zooms and cancels native WebView2 zoom (defaultPrevented === true).
+    const ctrlWheel = createEvent.wheel(stage, { ctrlKey: true, deltaY: -120, clientX: 200, clientY: 160 });
+    fireEvent(stage, ctrlWheel);
+    expect(ctrlWheel.defaultPrevented).toBe(true);
+
+    // Shift+Wheel pans horizontally and cancels default vertical scroll.
+    const shiftWheel = createEvent.wheel(stage, { shiftKey: true, deltaX: 0, deltaY: 100 });
+    fireEvent(stage, shiftWheel);
+    expect(shiftWheel.defaultPrevented).toBe(true);
+
+    // Page title Enter on empty page immediately spawns a 460px focused editor in the body.
+    const titleInput = screen.getByTestId('canvas-page-title-input');
+    fireEvent.focus(titleInput);
+    fireEvent.keyDown(titleInput, { key: 'Enter' });
+    expect(await screen.findByTestId('canvas-block-textarea')).toBeInTheDocument();
+    expect(screen.getByTestId('canvas-block-text').style.width).toBe('460px');
+
+    // Persistent + button in Pages header creates a page in the active section.
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('notes-pages-add-btn'));
+    });
+    expect(notesClient.createPage).toHaveBeenCalledWith('sec-1', 'Untitled Canvas');
   });
 });

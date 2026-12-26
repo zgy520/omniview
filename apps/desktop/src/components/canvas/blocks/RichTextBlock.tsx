@@ -2,8 +2,14 @@ import type { MutableRefObject, ReactNode } from 'react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { buildNotesAssetUrl } from '../../../services/assets';
+import { systemClient } from '../../../services/systemClient';
 import { IconCheckSquare, IconImage, IconLink } from '../../Icons';
-import { parseTextPayload, type TextBlockPayload, type TextCardBg } from '../blockSchemas';
+import {
+  isSafeExternalHttpUrl,
+  parseTextPayload,
+  type TextBlockPayload,
+  type TextCardBg,
+} from '../blockSchemas';
 import {
   createInlineImageFigure,
   createTodoRow,
@@ -28,11 +34,26 @@ export interface RichTextEditorHandle {
   exportToFile: () => void;
 }
 
+export interface ActiveTextFormats {
+  h1?: boolean;
+  h2?: boolean;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  strike?: boolean;
+  highlight?: boolean;
+  todo?: boolean;
+  code?: boolean;
+  quote?: boolean;
+}
+
 export interface RichTextBlockProps {
   pageId: string;
   payloadJson: string;
   editing: boolean;
   isEphemeralEmpty?: boolean;
+  initialClickPoint?: { x: number; y: number } | null;
+  onActiveFormatsChange?: (formats: ActiveTextFormats) => void;
   editorHandleRef?: MutableRefObject<RichTextEditorHandle | null>;
   onChangePayload: (nextJson: string) => void;
   onExitEdit: () => void;
@@ -57,12 +78,65 @@ const BG_CLASSES: Record<TextCardBg, string> = {
 };
 
 const INLINE_TOKEN_RE =
-  /(\*\*[^*]+\*\*|~~[^~]+~~|==[^=]+==|`[^`]+`|<u>(?:(?!<\/u>)[\s\S])+?<\/u>|\*[^*]+\*)/g;
+  /(\[[^\]\n]+\]\(https?:\/\/[^\s)\n]+\)|https?:\/\/[^\s<>()]+|\*\*[^*]+\*\*|~~[^~]+~~|==[^=]+==|`[^`]+`|<u>(?:(?!<\/u>)[\s\S])+?<\/u>|\*[^*]+\*)/g;
+
+function splitBareUrlTrailing(raw: string): { url: string; trailing: string } {
+  let url = raw;
+  let trailing = '';
+  while (url.length > 0 && /[.,;:!?'"]$/.test(url)) {
+    trailing = url.slice(-1) + trailing;
+    url = url.slice(0, -1);
+  }
+  return { url, trailing };
+}
 
 function renderInline(text: string, keyPrefix: string): ReactNode[] {
   const parts = text.split(INLINE_TOKEN_RE);
   return parts.map((part, idx) => {
     const key = `${keyPrefix}-${idx}`;
+    const mdLinkMatch = /^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/.exec(part);
+    if (mdLinkMatch && isSafeExternalHttpUrl(mdLinkMatch[2]!)) {
+      const url = mdLinkMatch[2]!;
+      return (
+        <a
+          key={key}
+          href={url}
+          rel="noopener noreferrer"
+          onMouseDown={(ev) => ev.stopPropagation()}
+          onClick={(ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            void systemClient.openExternalUrl(url);
+          }}
+          className="text-[var(--ov-log-info)] underline decoration-[var(--ov-log-info)]/50 underline-offset-2 hover:decoration-[var(--ov-log-info)]"
+        >
+          {mdLinkMatch[1]!}
+        </a>
+      );
+    }
+    if (/^https?:\/\//i.test(part)) {
+      const { url, trailing } = splitBareUrlTrailing(part);
+      if (isSafeExternalHttpUrl(url)) {
+        return (
+          <span key={key}>
+            <a
+              href={url}
+              rel="noopener noreferrer"
+              onMouseDown={(ev) => ev.stopPropagation()}
+              onClick={(ev) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                void systemClient.openExternalUrl(url);
+              }}
+              className="text-[var(--ov-log-info)] underline decoration-[var(--ov-log-info)]/50 underline-offset-2 hover:decoration-[var(--ov-log-info)]"
+            >
+              {url}
+            </a>
+            {trailing}
+          </span>
+        );
+      }
+    }
     if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
       return <strong key={key}>{part.slice(2, -2)}</strong>;
     }
@@ -204,6 +278,201 @@ function outdentActiveLine(root: HTMLElement): boolean {
   return true;
 }
 
+function findDirectChild(root: HTMLElement, node: Node | null): ChildNode | null {
+  let cur: Node | null = node;
+  while (cur && cur !== root) {
+    if (cur.parentNode === root) {
+      return cur as ChildNode;
+    }
+    cur = cur.parentNode;
+  }
+  return null;
+}
+
+function placeCaretAtPoint(root: HTMLElement, x: number, y: number): boolean {
+  const sel = window.getSelection();
+  if (!sel) return false;
+  const docAny = document as Document & {
+    caretRangeFromPoint?: (px: number, py: number) => Range | null;
+    caretPositionFromPoint?: (
+      px: number,
+      py: number,
+    ) => { offsetNode: Node; offset: number } | null;
+  };
+  let range: Range | null = null;
+  if (typeof docAny.caretRangeFromPoint === 'function') {
+    range = docAny.caretRangeFromPoint(x, y);
+  } else if (typeof docAny.caretPositionFromPoint === 'function') {
+    const pos = docAny.caretPositionFromPoint(x, y);
+    if (pos) {
+      range = document.createRange();
+      range.setStart(pos.offsetNode, pos.offset);
+      range.collapse(true);
+    }
+  }
+  if (!range || !root.contains(range.startContainer)) return false;
+  range.collapse(true);
+  sel.removeAllRanges();
+  sel.addRange(range);
+  return true;
+}
+
+function isCaretAtStartOfElement(target: HTMLElement, sel: Selection): boolean {
+  if (!sel.anchorNode || !target.contains(sel.anchorNode)) return false;
+  const r = document.createRange();
+  r.setStart(target, 0);
+  r.setEnd(sel.anchorNode, sel.anchorOffset);
+  return r.toString().length === 0;
+}
+
+function queryActiveFormats(root: HTMLElement): ActiveTextFormats {
+  const out: ActiveTextFormats = {};
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0 || !sel.anchorNode || !root.contains(sel.anchorNode)) {
+    return out;
+  }
+  let cur: Node | null = sel.anchorNode;
+  while (cur && cur !== root) {
+    if (cur.nodeType === 1) {
+      const el = cur as HTMLElement;
+      const tag = el.tagName.toLowerCase();
+      if (tag === 'h1') out.h1 = true;
+      else if (tag === 'h2') out.h2 = true;
+      else if (tag === 'strong' || tag === 'b') out.bold = true;
+      else if (tag === 'em' || tag === 'i') out.italic = true;
+      else if (tag === 'u') out.underline = true;
+      else if (tag === 's' || tag === 'del' || tag === 'strike') out.strike = true;
+      else if (tag === 'mark') out.highlight = true;
+      else if (tag === 'code') out.code = true;
+      else if (tag === 'blockquote') out.quote = true;
+      if (el.getAttribute('data-ov-todo') === 'true') out.todo = true;
+      const fw = el.style?.fontWeight ?? '';
+      if (fw === 'bold' || fw === '700' || fw === '600') out.bold = true;
+      if (el.style?.fontStyle === 'italic') out.italic = true;
+      const td = el.style?.textDecoration ?? '';
+      if (td.includes('underline')) out.underline = true;
+      if (td.includes('line-through')) out.strike = true;
+    }
+    cur = cur.parentNode;
+  }
+  return out;
+}
+
+function insertPlainTextAtCaret(root: HTMLElement, plain: string): void {
+  const normalized = plain.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const lines = normalized.split('\n');
+
+  let sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0 || !root.contains(sel.anchorNode)) {
+    placeCaretAtEnd(root);
+    sel = window.getSelection();
+  }
+  if (!sel || sel.rangeCount === 0) return;
+
+  const range = sel.getRangeAt(0);
+  if (!range.collapsed) {
+    range.deleteContents();
+  }
+
+  if (lines.length === 1) {
+    const text = lines[0]!;
+    const nextRange = document.createRange();
+    if (range.startContainer.nodeType === 3) {
+      const tn = range.startContainer as Text;
+      const offset = range.startOffset;
+      tn.insertData(offset, text);
+      nextRange.setStart(tn, offset + text.length);
+    } else {
+      const tn = document.createTextNode(text);
+      range.insertNode(tn);
+      nextRange.setStart(tn, tn.length);
+    }
+    nextRange.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(nextRange);
+    return;
+  }
+
+  // Multi-line paste: split into clean sibling <p> blocks while preserving trailing text.
+  let activeBlock = findDirectBlock(root, range.startContainer);
+  if (!activeBlock) {
+    const directChild = findDirectChild(root, range.startContainer);
+    const wrappedP = document.createElement('p');
+    if (directChild && directChild.nodeType === 3) {
+      const startOff = range.startContainer === directChild ? range.startOffset : 0;
+      const raw = directChild.textContent ?? '';
+      const before = raw.slice(0, startOff) + lines[0]!;
+      const after = raw.slice(startOff);
+      directChild.replaceWith(wrappedP);
+      wrappedP.appendChild(document.createTextNode(before));
+      let anchor: Element = wrappedP;
+      for (let i = 1; i < lines.length; i += 1) {
+        const p = document.createElement('p');
+        const lineText = i === lines.length - 1 ? lines[i]! + after : lines[i]!;
+        if (lineText) p.appendChild(document.createTextNode(lineText));
+        else p.appendChild(document.createElement('br'));
+        anchor.after(p);
+        anchor = p;
+      }
+      const nextRange = document.createRange();
+      const targetNode = anchor.firstChild;
+      if (targetNode && targetNode.nodeType === 3) {
+        nextRange.setStart(targetNode, lines[lines.length - 1]!.length);
+      } else {
+        nextRange.setStart(anchor, 0);
+      }
+      nextRange.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(nextRange);
+      return;
+    }
+    root.appendChild(wrappedP);
+    activeBlock = wrappedP;
+    const initRange = document.createRange();
+    initRange.setStart(wrappedP, 0);
+    initRange.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(initRange);
+  }
+
+  const curRange = sel.getRangeAt(0);
+  const tailRange = document.createRange();
+  tailRange.setStart(curRange.startContainer, curRange.startOffset);
+  tailRange.setEnd(activeBlock, activeBlock.childNodes.length);
+  const tailText = tailRange.toString();
+  tailRange.deleteContents();
+
+  if (lines[0]!.length > 0) {
+    const firstNode = document.createTextNode(lines[0]!);
+    curRange.insertNode(firstNode);
+  }
+  if (!activeBlock.textContent && !activeBlock.querySelector('br')) {
+    activeBlock.appendChild(document.createElement('br'));
+  }
+
+  let anchor: Element = activeBlock;
+  for (let i = 1; i < lines.length; i += 1) {
+    const p = document.createElement('p');
+    const isLast = i === lines.length - 1;
+    const content = isLast ? lines[i]! + tailText : lines[i]!;
+    if (content) p.appendChild(document.createTextNode(content));
+    else p.appendChild(document.createElement('br'));
+    anchor.after(p);
+    anchor = p;
+  }
+
+  const endRange = document.createRange();
+  const lastTextNode = anchor.firstChild;
+  if (lastTextNode && lastTextNode.nodeType === 3) {
+    endRange.setStart(lastTextNode, lines[lines.length - 1]!.length);
+  } else {
+    endRange.setStart(anchor, 0);
+  }
+  endRange.collapse(true);
+  sel.removeAllRanges();
+  sel.addRange(endRange);
+}
+
 function safeExecCommand(cmd: string, value?: string): void {
   try {
     if (typeof document.execCommand === 'function') {
@@ -231,6 +500,8 @@ export function RichTextBlock({
   payloadJson,
   editing,
   isEphemeralEmpty,
+  initialClickPoint,
+  onActiveFormatsChange,
   editorHandleRef,
   onChangePayload,
   onExitEdit,
@@ -255,20 +526,43 @@ export function RichTextBlock({
   const bgClass = BG_CLASSES[payload.bg ?? 'default'];
 
   const [bubblePos, setBubblePos] = useState<{ left: number; top: number } | null>(null);
+  const [activeFormats, setActiveFormats] = useState<ActiveTextFormats>({});
   const [slashOpen, setSlashOpen] = useState(false);
   const [slashIndex, setSlashIndex] = useState(0);
 
   const onAutoHeightRef = useRef(onAutoHeight);
   onAutoHeightRef.current = onAutoHeight;
+  const onActiveFormatsChangeRef = useRef(onActiveFormatsChange);
+  onActiveFormatsChangeRef.current = onActiveFormatsChange;
+  const initialClickPointRef = useRef(initialClickPoint);
+  initialClickPointRef.current = initialClickPoint;
+
+  const syncActiveFormats = useCallback(() => {
+    const el = editorRef.current;
+    const next = el ? queryActiveFormats(el) : {};
+    setActiveFormats(next);
+    onActiveFormatsChangeRef.current?.(next);
+  }, []);
 
   const measureHeight = useCallback(() => {
-    const el = editorRef.current;
+    const el = editorRef.current ?? containerRef.current;
     if (!el) return;
-    const sh = el.scrollHeight;
-    if (sh > 0) {
-      onAutoHeightRef.current?.(Math.max(36, Math.ceil(sh) + 4));
+    const h = el.offsetHeight || el.scrollHeight;
+    if (h > 0) {
+      onAutoHeightRef.current?.(Math.max(36, Math.ceil(h)));
     }
   }, []);
+
+  // Bidirectional auto-height sync (grows AND shrinks on line edit, delete, or width resize).
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      measureHeight();
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [editing, measureHeight]);
 
   const recordLocalSnapshot = useCallback((prevText: string, force = false) => {
     const now = Date.now();
@@ -312,6 +606,8 @@ export function RichTextBlock({
     if (!editing) {
       localHistoryRef.current = { past: [], future: [], lastPushAt: 0 };
       setBubblePos(null);
+      setActiveFormats({});
+      onActiveFormatsChangeRef.current?.({});
       setSlashOpen(false);
       return;
     }
@@ -322,29 +618,34 @@ export function RichTextBlock({
       el.setAttribute('data-ov-hydrated', 'true');
       lastSyncedTextRef.current = payload.text;
       el.focus({ preventScroll: true });
-      if (payload.text.length > 0) {
+      const pt = initialClickPointRef.current;
+      const placed = pt ? placeCaretAtPoint(el, pt.x, pt.y) : false;
+      if (!placed && payload.text.length > 0) {
         placeCaretAtEnd(el);
       }
+      syncActiveFormats();
       measureHeight();
     } else if (payload.text !== lastSyncedTextRef.current && !composingRef.current) {
       el.replaceChildren(markdownToSafeDom(payload.text, document, resolveImageUrl));
       lastSyncedTextRef.current = payload.text;
+      syncActiveFormats();
       measureHeight();
     }
-  }, [editing, measureHeight, payload.text, resolveImageUrl]);
+  }, [editing, measureHeight, payload.text, resolveImageUrl, syncActiveFormats]);
 
-  // Selection Mini Bubble Bar (appears ONLY on non-collapsed text selection inside editor).
+  // Selection Mini Bubble Bar + active format sync.
   useEffect(() => {
     if (!editing) return;
     const onSelectionChange = () => {
       const el = editorRef.current;
       const wrap = containerRef.current;
       const sel = window.getSelection();
-      if (!el || !wrap || !sel || sel.rangeCount === 0 || sel.isCollapsed) {
+      if (!el || !wrap || !sel || sel.rangeCount === 0 || !el.contains(sel.anchorNode)) {
         setBubblePos(null);
         return;
       }
-      if (!el.contains(sel.anchorNode) || !el.contains(sel.focusNode)) {
+      syncActiveFormats();
+      if (sel.isCollapsed || !el.contains(sel.focusNode)) {
         setBubblePos(null);
         return;
       }
@@ -356,12 +657,13 @@ export function RichTextBlock({
         return;
       }
       const left = Math.max(0, Math.min(Math.max(0, wrapRect.width - 120), rect.left - wrapRect.left));
-      const top = rect.top - wrapRect.top - 42;
+      // Flip below selection when too close to the top edge/toolbar.
+      const top = rect.top < 140 ? rect.bottom - wrapRect.top + 8 : rect.top - wrapRect.top - 42;
       setBubblePos({ left, top });
     };
     document.addEventListener('selectionchange', onSelectionChange);
     return () => document.removeEventListener('selectionchange', onSelectionChange);
-  }, [editing]);
+  }, [editing, syncActiveFormats]);
 
   const convertActiveBlock = useCallback(
     (kind: 'h1' | 'h2' | 'h3' | 'p' | 'blockquote' | 'todo' | 'ul' | 'ol' | 'code' | 'hr', stripPrefix = false) => {
@@ -625,11 +927,11 @@ export function RichTextBlock({
       convertActiveBlock('ul', true);
       return true;
     }
-    if (trimmed === '1. ') {
+    if (trimmed === '1. ' || trimmed === '1、' || trimmed === '1、 ') {
       convertActiveBlock('ol', true);
       return true;
     }
-    if (trimmed === '[] ' || trimmed === '[ ] ') {
+    if (trimmed === '[] ' || trimmed === '[ ] ' || trimmed === '- [ ] ' || trimmed === '【】 ' || trimmed === '【 】 ') {
       convertActiveBlock('todo', true);
       return true;
     }
@@ -657,29 +959,54 @@ export function RichTextBlock({
     exportToFile: () => {},
   });
   actionsRef.current = {
-    toggleHeading: () => convertActiveBlock('h2'),
-    setHeadingLevel: (lvl) => convertActiveBlock(lvl === 1 ? 'h1' : lvl === 2 ? 'h2' : 'p'),
+    toggleHeading: () => {
+      convertActiveBlock('h2');
+      syncActiveFormats();
+    },
+    setHeadingLevel: (lvl) => {
+      convertActiveBlock(lvl === 1 ? 'h1' : lvl === 2 ? 'h2' : 'p');
+      syncActiveFormats();
+    },
     toggleBold: () => {
       safeExecCommand('bold');
       syncDomToPayload(true);
+      syncActiveFormats();
     },
     toggleItalic: () => {
       safeExecCommand('italic');
       syncDomToPayload(true);
+      syncActiveFormats();
     },
     toggleUnderline: () => {
       safeExecCommand('underline');
       syncDomToPayload(true);
+      syncActiveFormats();
     },
     toggleStrike: () => {
       safeExecCommand('strikeThrough');
       syncDomToPayload(true);
+      syncActiveFormats();
     },
-    toggleHighlight: () => toggleInlineElement('mark'),
-    toggleTodo: () => convertActiveBlock('todo'),
-    toggleQuote: () => convertActiveBlock('blockquote'),
-    toggleBullet: () => convertActiveBlock('ul'),
-    toggleCode: () => toggleInlineElement('code'),
+    toggleHighlight: () => {
+      toggleInlineElement('mark');
+      syncActiveFormats();
+    },
+    toggleTodo: () => {
+      convertActiveBlock('todo');
+      syncActiveFormats();
+    },
+    toggleQuote: () => {
+      convertActiveBlock('blockquote');
+      syncActiveFormats();
+    },
+    toggleBullet: () => {
+      convertActiveBlock('ul');
+      syncActiveFormats();
+    },
+    toggleCode: () => {
+      toggleInlineElement('code');
+      syncActiveFormats();
+    },
     insertDivider: () => convertActiveBlock('hr', true),
     setBg: (bg) => update({ bg }),
     exportToFile: () => onExportToFile?.(lastSyncedTextRef.current || payload.text),
@@ -755,8 +1082,9 @@ export function RichTextBlock({
               type="button"
               aria-label={t('notes.fmt_h1')}
               title={t('notes.fmt_h1')}
+              aria-pressed={Boolean(activeFormats.h1)}
               onClick={() => actionsRef.current.setHeadingLevel(1)}
-              className="ov-btn-ghost h-6 px-1.5 font-bold"
+              className={`ov-btn-ghost h-6 px-1.5 font-bold ${activeFormats.h1 ? 'bg-[var(--ov-accent-soft)] text-[var(--ov-fg)]' : ''}`}
             >
               H1
             </button>
@@ -764,8 +1092,9 @@ export function RichTextBlock({
               type="button"
               aria-label={t('notes.fmt_h2')}
               title={t('notes.fmt_h2')}
+              aria-pressed={Boolean(activeFormats.h2)}
               onClick={() => actionsRef.current.setHeadingLevel(2)}
-              className="ov-btn-ghost h-6 px-1.5 font-semibold"
+              className={`ov-btn-ghost h-6 px-1.5 font-semibold ${activeFormats.h2 ? 'bg-[var(--ov-accent-soft)] text-[var(--ov-fg)]' : ''}`}
             >
               H2
             </button>
@@ -773,8 +1102,9 @@ export function RichTextBlock({
               type="button"
               aria-label={t('notes.fmt_bold')}
               title={`${t('notes.fmt_bold')} (Ctrl+B)`}
+              aria-pressed={Boolean(activeFormats.bold)}
               onClick={() => actionsRef.current.toggleBold()}
-              className="ov-btn-ghost h-6 px-1.5 font-bold"
+              className={`ov-btn-ghost h-6 px-1.5 font-bold ${activeFormats.bold ? 'bg-[var(--ov-accent-soft)] text-[var(--ov-fg)]' : ''}`}
             >
               B
             </button>
@@ -782,8 +1112,9 @@ export function RichTextBlock({
               type="button"
               aria-label={t('notes.fmt_italic')}
               title={`${t('notes.fmt_italic')} (Ctrl+I)`}
+              aria-pressed={Boolean(activeFormats.italic)}
               onClick={() => actionsRef.current.toggleItalic()}
-              className="ov-btn-ghost h-6 px-1.5 italic"
+              className={`ov-btn-ghost h-6 px-1.5 italic ${activeFormats.italic ? 'bg-[var(--ov-accent-soft)] text-[var(--ov-fg)]' : ''}`}
             >
               I
             </button>
@@ -791,8 +1122,9 @@ export function RichTextBlock({
               type="button"
               aria-label={t('notes.fmt_underline')}
               title={`${t('notes.fmt_underline')} (Ctrl+U)`}
+              aria-pressed={Boolean(activeFormats.underline)}
               onClick={() => actionsRef.current.toggleUnderline()}
-              className="ov-btn-ghost h-6 px-1.5 underline"
+              className={`ov-btn-ghost h-6 px-1.5 underline ${activeFormats.underline ? 'bg-[var(--ov-accent-soft)] text-[var(--ov-fg)]' : ''}`}
             >
               U
             </button>
@@ -800,8 +1132,9 @@ export function RichTextBlock({
               type="button"
               aria-label={t('notes.fmt_strike')}
               title={t('notes.fmt_strike')}
+              aria-pressed={Boolean(activeFormats.strike)}
               onClick={() => actionsRef.current.toggleStrike()}
-              className="ov-btn-ghost h-6 px-1.5 line-through"
+              className={`ov-btn-ghost h-6 px-1.5 line-through ${activeFormats.strike ? 'bg-[var(--ov-accent-soft)] text-[var(--ov-fg)]' : ''}`}
             >
               S
             </button>
@@ -809,8 +1142,9 @@ export function RichTextBlock({
               type="button"
               aria-label={t('notes.fmt_highlight')}
               title={t('notes.fmt_highlight')}
+              aria-pressed={Boolean(activeFormats.highlight)}
               onClick={() => actionsRef.current.toggleHighlight()}
-              className="ov-btn-ghost h-6 px-1.5"
+              className={`ov-btn-ghost h-6 px-1.5 ${activeFormats.highlight ? 'bg-[var(--ov-accent-soft)] text-[var(--ov-fg)]' : ''}`}
             >
               <mark className="rounded-sm bg-[var(--ov-hl-0-bg)] px-0.5 text-[var(--ov-hl-0-fg)]">A</mark>
             </button>
@@ -818,8 +1152,9 @@ export function RichTextBlock({
               type="button"
               aria-label={t('notes.fmt_code')}
               title={t('notes.fmt_code')}
+              aria-pressed={Boolean(activeFormats.code)}
               onClick={() => actionsRef.current.toggleCode()}
-              className="ov-btn-ghost h-6 px-1.5 font-mono text-[10px]"
+              className={`ov-btn-ghost h-6 px-1.5 font-mono text-[10px] ${activeFormats.code ? 'bg-[var(--ov-accent-soft)] text-[var(--ov-fg)]' : ''}`}
             >
               {'</>'}
             </button>
@@ -854,7 +1189,20 @@ export function RichTextBlock({
                   row.setAttribute('data-checked', (target as HTMLInputElement).checked ? 'true' : 'false');
                 }
                 syncDomToPayload(true);
+                editorRef.current?.focus({ preventScroll: true });
+                const span = row?.querySelector('.ov-todo-text');
+                if (span) placeCaretAtEnd(span);
               }, 0);
+            }
+          }}
+          onClick={(ev) => {
+            if (!(ev.ctrlKey || ev.metaKey)) return;
+            const anchor = (ev.target as HTMLElement | null)?.closest?.('a[data-ov-link="true"]') as HTMLAnchorElement | null;
+            const href = anchor?.getAttribute('href') ?? '';
+            if (href && isSafeExternalHttpUrl(href)) {
+              ev.preventDefault();
+              ev.stopPropagation();
+              void systemClient.openExternalUrl(href);
             }
           }}
           onDoubleClick={(ev) => {
@@ -917,7 +1265,7 @@ export function RichTextBlock({
                 ev.stopPropagation();
                 const el = editorRef.current;
                 const sel = window.getSelection();
-                const anchorBlock = el && sel ? findDirectBlock(el, sel.anchorNode) : null;
+                const anchorDirect = el && sel ? findDirectChild(el, sel.anchorNode) : null;
                 const capturedFile = imageFile;
                 const mime = capturedFile.type || 'image/png';
                 const name = capturedFile.name || 'image.png';
@@ -936,8 +1284,8 @@ export function RichTextBlock({
                   );
                   const nextP = document.createElement('p');
                   nextP.appendChild(document.createElement('br'));
-                  if (anchorBlock && targetRoot.contains(anchorBlock)) {
-                    anchorBlock.after(fig, nextP);
+                  if (anchorDirect && targetRoot.contains(anchorDirect)) {
+                    anchorDirect.after(fig, nextP);
                   } else {
                     targetRoot.appendChild(fig);
                     targetRoot.appendChild(nextP);
@@ -954,8 +1302,8 @@ export function RichTextBlock({
               return; // Let CanvasViewportStage convert pure URL on empty ephemeral block into LinkCard.
             }
             ev.preventDefault();
-            if (plain) {
-              safeExecCommand('insertText', plain);
+            if (plain && editorRef.current) {
+              insertPlainTextAtCaret(editorRef.current, plain);
               syncDomToPayload(true);
             }
           }}
@@ -1007,6 +1355,104 @@ export function RichTextBlock({
                 ev.stopPropagation();
                 setSlashOpen(false);
                 return;
+              }
+            }
+            if (ev.key === 'Enter' && !ev.shiftKey && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+              const el = editorRef.current;
+              const sel = window.getSelection();
+              const block = el && sel && sel.rangeCount > 0 ? findDirectBlock(el, sel.anchorNode) : null;
+              if (el && sel && block) {
+                if (block.getAttribute('data-ov-todo') === 'true') {
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  const span = block.querySelector('.ov-todo-text') as HTMLElement | null;
+                  if ((span?.textContent ?? '').trim() === '') {
+                    const nextP = document.createElement('p');
+                    nextP.appendChild(document.createElement('br'));
+                    block.replaceWith(nextP);
+                    placeCaretAtStart(nextP);
+                  } else {
+                    let tailText = '';
+                    if (span && sel.anchorNode && span.contains(sel.anchorNode)) {
+                      const tailRange = document.createRange();
+                      tailRange.setStart(sel.anchorNode, sel.anchorOffset);
+                      tailRange.setEnd(span, span.childNodes.length);
+                      tailText = tailRange.toString();
+                      tailRange.deleteContents();
+                      if (!span.hasChildNodes()) span.appendChild(document.createElement('br'));
+                    }
+                    const nextRow = createTodoRow(document, false, tailText);
+                    block.after(nextRow);
+                    const nextSpan = nextRow.querySelector('.ov-todo-text');
+                    if (nextSpan) placeCaretAtStart(nextSpan);
+                  }
+                  syncDomToPayload(true);
+                  syncActiveFormats();
+                  return;
+                }
+                if (block.tagName === 'H1' || block.tagName === 'H2' || block.tagName === 'H3') {
+                  const endRange = document.createRange();
+                  if (sel.anchorNode && block.contains(sel.anchorNode)) {
+                    endRange.setStart(sel.anchorNode, sel.anchorOffset);
+                    endRange.setEnd(block, block.childNodes.length);
+                    if (endRange.toString().length === 0) {
+                      ev.preventDefault();
+                      ev.stopPropagation();
+                      const nextP = document.createElement('p');
+                      nextP.appendChild(document.createElement('br'));
+                      block.after(nextP);
+                      placeCaretAtStart(nextP);
+                      syncDomToPayload(true);
+                      syncActiveFormats();
+                      return;
+                    }
+                  }
+                }
+                if (block.tagName === 'BLOCKQUOTE' && (block.textContent ?? '').trim() === '') {
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  const nextP = document.createElement('p');
+                  nextP.appendChild(document.createElement('br'));
+                  block.replaceWith(nextP);
+                  placeCaretAtStart(nextP);
+                  syncDomToPayload(true);
+                  syncActiveFormats();
+                  return;
+                }
+              }
+            }
+            if (ev.key === 'Backspace' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+              const el = editorRef.current;
+              const sel = window.getSelection();
+              const block =
+                el && sel && sel.rangeCount > 0 && sel.isCollapsed
+                  ? findDirectBlock(el, sel.anchorNode)
+                  : null;
+              if (el && sel && block) {
+                const isTodo = block.getAttribute('data-ov-todo') === 'true';
+                const isUnwrappable =
+                  isTodo ||
+                  block.tagName === 'H1' ||
+                  block.tagName === 'H2' ||
+                  block.tagName === 'H3' ||
+                  block.tagName === 'BLOCKQUOTE';
+                if (isUnwrappable) {
+                  const textContainer = (isTodo ? block.querySelector('.ov-todo-text') : block) as HTMLElement | null;
+                  if (textContainer && isCaretAtStartOfElement(textContainer, sel)) {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    const nextP = document.createElement('p');
+                    while (textContainer.firstChild) {
+                      nextP.appendChild(textContainer.firstChild);
+                    }
+                    if (!nextP.hasChildNodes()) nextP.appendChild(document.createElement('br'));
+                    block.replaceWith(nextP);
+                    placeCaretAtStart(nextP);
+                    syncDomToPayload(true);
+                    syncActiveFormats();
+                    return;
+                  }
+                }
               }
             }
             if (ev.key === 'Escape') {
@@ -1094,6 +1540,7 @@ export function RichTextBlock({
   if (!payload.text.trim()) {
     return (
       <div
+        ref={containerRef}
         className={`min-h-[32px] min-w-0 flex-1 rounded-xl px-2.5 py-1.5 text-[14px] leading-[1.65] text-[var(--ov-muted)]/60 ${bgClass}`}
       >
         {t('notes.text_placeholder')}
@@ -1253,6 +1700,7 @@ export function RichTextBlock({
 
   return (
     <div
+      ref={containerRef}
       data-testid="canvas-richtext-rendered"
       className={`min-h-[32px] min-w-0 flex-1 rounded-xl px-2.5 py-1.5 text-[14px] leading-[1.65] text-[var(--ov-fg)] [tab-size:4] ${bgClass}`}
     >

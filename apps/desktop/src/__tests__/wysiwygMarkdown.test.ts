@@ -63,4 +63,40 @@ describe('wysiwygMarkdown safe DOM <-> Markdown serializer', () => {
 
     expect(domToMarkdown(host)).toBe('**Bold** *Italic* ~~Gone~~');
   });
+
+  it('preserves internal <br> line breaks while ignoring a single trailing sentinel <br>', () => {
+    const internal = document.createElement('div');
+    const p1 = document.createElement('p');
+    p1.append(
+      document.createTextNode('Hello'),
+      document.createElement('br'),
+      document.createTextNode('World'),
+    );
+    internal.appendChild(p1);
+    expect(domToMarkdown(internal)).toBe('Hello\nWorld');
+
+    const sentinel = document.createElement('div');
+    const p2 = document.createElement('p');
+    p2.append(document.createTextNode('Single'), document.createElement('br'));
+    sentinel.appendChild(p2);
+    expect(domToMarkdown(sentinel)).toBe('Single');
+  });
+
+  it('roundtrips safe http/https inline links and never turns unsafe schemes into anchors', () => {
+    const md = 'See [Docs](https://example.com/docs) and https://omni.dev/guide.';
+    const host = document.createElement('div');
+    host.appendChild(markdownToSafeDom(md, document));
+    const anchors = Array.from(host.querySelectorAll('a'));
+    expect(anchors).toHaveLength(2);
+    expect(anchors[0]?.getAttribute('href')).toBe('https://example.com/docs');
+    expect(anchors[0]?.textContent).toBe('Docs');
+    expect(anchors[1]?.getAttribute('href')).toBe('https://omni.dev/guide');
+    expect(domToMarkdown(host)).toBe(md);
+
+    const unsafe = '[bad](javascript:alert(1))';
+    const unsafeHost = document.createElement('div');
+    unsafeHost.appendChild(markdownToSafeDom(unsafe, document));
+    expect(unsafeHost.querySelector('a')).toBeNull();
+    expect(domToMarkdown(unsafeHost)).toBe(unsafe);
+  });
 });

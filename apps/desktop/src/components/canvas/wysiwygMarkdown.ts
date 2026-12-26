@@ -7,7 +7,26 @@
  */
 
 const INLINE_RE_SOURCE =
-  '(\\*{2}[^*\\n]+\\*{2}|~~[^~\\n]+~~|==[^=\\n]+==|`[^`\\n]+`|<u>(?:(?!<\\/u>)[\\s\\S])+?<\\/u>|\\*[^*\\n]+\\*)';
+  '(\\[[^\\]\\n]+\\]\\(https?:\\/\\/[^\\s)\\n]+\\)|https?:\\/\\/[^\\s<>()]+|\\*{2}[^*\\n]+\\*{2}|~~[^~\\n]+~~|==[^=\\n]+==|`[^`\\n]+`|<u>(?:(?!<\\/u>)[\\s\\S])+?<\\/u>|\\*[^*\\n]+\\*)';
+
+function isSafeHttpUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function splitBareUrlTrailing(raw: string): { url: string; trailing: string } {
+  let url = raw;
+  let trailing = '';
+  while (url.length > 0 && /[.,;:!?'"]$/.test(url)) {
+    trailing = url.slice(-1) + trailing;
+    url = url.slice(0, -1);
+  }
+  return { url, trailing };
+}
 
 function appendInlineNodes(parent: Node, text: string, doc: Document): void {
   if (!text) return;
@@ -19,7 +38,28 @@ function appendInlineNodes(parent: Node, text: string, doc: Document): void {
       parent.appendChild(doc.createTextNode(text.slice(lastIdx, match.index)));
     }
     const token = match[0];
-    if (token.startsWith('**') && token.endsWith('**') && token.length > 4) {
+    const mdLinkMatch = /^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/.exec(token);
+    if (mdLinkMatch && isSafeHttpUrl(mdLinkMatch[2]!)) {
+      const a = doc.createElement('a');
+      a.setAttribute('href', mdLinkMatch[2]!);
+      a.setAttribute('data-ov-link', 'true');
+      a.setAttribute('rel', 'noopener noreferrer');
+      a.appendChild(doc.createTextNode(mdLinkMatch[1]!));
+      parent.appendChild(a);
+    } else if (/^https?:\/\//i.test(token)) {
+      const { url, trailing } = splitBareUrlTrailing(token);
+      if (isSafeHttpUrl(url)) {
+        const a = doc.createElement('a');
+        a.setAttribute('href', url);
+        a.setAttribute('data-ov-link', 'true');
+        a.setAttribute('rel', 'noopener noreferrer');
+        a.appendChild(doc.createTextNode(url));
+        parent.appendChild(a);
+        if (trailing) parent.appendChild(doc.createTextNode(trailing));
+      } else {
+        parent.appendChild(doc.createTextNode(token));
+      }
+    } else if (token.startsWith('**') && token.endsWith('**') && token.length > 4) {
       const el = doc.createElement('strong');
       appendInlineNodes(el, token.slice(2, -2), doc);
       parent.appendChild(el);
@@ -275,7 +315,7 @@ function serializeInlineNode(node: Node): string {
   }
   const el = node as HTMLElement;
   const tag = el.tagName.toLowerCase();
-  if (tag === 'br') return '';
+  if (tag === 'br') return '\n';
   if (tag === 'input') return '';
 
   let inner = '';
@@ -284,6 +324,11 @@ function serializeInlineNode(node: Node): string {
   }
   if (!inner) return '';
 
+  if (tag === 'a') {
+    const href = el.getAttribute('href') ?? '';
+    if (!href || !isSafeHttpUrl(href)) return inner;
+    return inner === href ? href : `[${inner}](${href})`;
+  }
   if (tag === 'strong' || tag === 'b') return `**${inner}**`;
   if (tag === 'em' || tag === 'i') return `*${inner}*`;
   if (tag === 'u') return `<u>${inner}</u>`;
@@ -307,8 +352,18 @@ function serializeInlineNode(node: Node): string {
 }
 
 function serializeBlockChildren(el: HTMLElement): string {
+  const count = el.childNodes.length;
+  // Find the last non-empty node so a single trailing browser sentinel `<br>`
+  // is ignored while internal `<br>` line breaks (e.g. Shift+Enter) emit `\n`.
+  let endIdx = count;
+  if (count > 0) {
+    const last = el.childNodes[count - 1]!;
+    if (last.nodeType === 1 && (last as HTMLElement).tagName.toLowerCase() === 'br') {
+      endIdx = count - 1;
+    }
+  }
   let out = '';
-  for (let i = 0; i < el.childNodes.length; i += 1) {
+  for (let i = 0; i < endIdx; i += 1) {
     out += serializeInlineNode(el.childNodes[i]!);
   }
   return out;

@@ -1609,6 +1609,12 @@ body,
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12px;
 }
+.ov-wysiwyg-editor a[data-ov-link="true"] {
+  color: var(--ov-log-info);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
 .ov-wysiwyg-editor pre {
   border-radius: 0.5rem;
   background-color: var(--ov-chrome);

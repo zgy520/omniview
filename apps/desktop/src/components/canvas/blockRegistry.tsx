@@ -5,7 +5,11 @@ import { DocRefBlock } from './blocks/DocRefBlock';
 import { FileCardBlock } from './blocks/FileCardBlock';
 import { ImageBlock } from './blocks/ImageBlock';
 import { LinkBlock } from './blocks/LinkBlock';
-import { RichTextBlock, type RichTextEditorHandle } from './blocks/RichTextBlock';
+import {
+  RichTextBlock,
+  type ActiveTextFormats,
+  type RichTextEditorHandle,
+} from './blocks/RichTextBlock';
 import { VideoBlock } from './blocks/VideoBlock';
 
 export interface CanvasBlockRenderContext {
@@ -15,6 +19,8 @@ export interface CanvasBlockRenderContext {
   editing: boolean;
   editorHandleRef?: MutableRefObject<RichTextEditorHandle | null>;
   isEphemeralEmpty?: boolean;
+  initialClickPoint?: { x: number; y: number } | null;
+  onActiveFormatsChange?: (formats: ActiveTextFormats) => void;
   onChangePayload: (nextJson: string, coalesceKey?: string) => void;
   onExitEdit: () => void;
   onExportTextToFile: (text: string) => void;
@@ -152,6 +158,8 @@ registerCanvasBlock({
       editing={ctx.editing}
       isEphemeralEmpty={ctx.isEphemeralEmpty}
       editorHandleRef={ctx.editorHandleRef}
+      initialClickPoint={ctx.initialClickPoint}
+      onActiveFormatsChange={ctx.onActiveFormatsChange}
       onChangePayload={(next) => ctx.onChangePayload(next)}
       onExitEdit={ctx.onExitEdit}
       onExportToFile={ctx.onExportTextToFile}

@@ -7,8 +7,11 @@ export interface EditorPrefs {
   fontSize: number;
 }
 
+export type CanvasPaperStylePref = 'blank' | 'dots' | 'lines' | 'grid';
+
 export interface NotesPrefs {
   largeMediaThresholdMb: number;
+  paperStyle: CanvasPaperStylePref;
 }
 
 export const EDITOR_PREFS_KEY = 'editor.prefs';
@@ -22,9 +25,11 @@ export const DEFAULT_EDITOR_PREFS: EditorPrefs = {
 
 export const DEFAULT_NOTES_PREFS: NotesPrefs = {
   largeMediaThresholdMb: 25,
+  paperStyle: 'dots',
 };
 
 const VALID_THRESHOLD_MB = new Set([5, 10, 25, 50, 100]);
+const VALID_PAPER_STYLES = new Set<CanvasPaperStylePref>(['blank', 'dots', 'lines', 'grid']);
 
 let cachedEditorPrefs: EditorPrefs = { ...DEFAULT_EDITOR_PREFS };
 let cachedNotesPrefs: NotesPrefs = { ...DEFAULT_NOTES_PREFS };
@@ -56,7 +61,11 @@ function sanitizeNotesPrefs(raw: unknown): NotesPrefs {
     typeof obj.largeMediaThresholdMb === 'number' && VALID_THRESHOLD_MB.has(obj.largeMediaThresholdMb)
       ? obj.largeMediaThresholdMb
       : DEFAULT_NOTES_PREFS.largeMediaThresholdMb;
-  return { largeMediaThresholdMb: mb };
+  const ps =
+    typeof obj.paperStyle === 'string' && VALID_PAPER_STYLES.has(obj.paperStyle as CanvasPaperStylePref)
+      ? (obj.paperStyle as CanvasPaperStylePref)
+      : DEFAULT_NOTES_PREFS.paperStyle;
+  return { largeMediaThresholdMb: mb, paperStyle: ps };
 }
 
 export function getEditorPrefs(): EditorPrefs {
