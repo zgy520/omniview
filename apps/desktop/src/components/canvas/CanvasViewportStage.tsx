@@ -32,14 +32,25 @@ import {
   parseEdgeStyle,
   type EdgeCurveKind,
 } from './blockSchemas';
-import { AudioBlock } from './blocks/AudioBlock';
-import { DocRefBlock } from './blocks/DocRefBlock';
-import { FileCardBlock } from './blocks/FileCardBlock';
-import { ImageBlock } from './blocks/ImageBlock';
-import { LinkBlock } from './blocks/LinkBlock';
+import {
+  blockSupportsInlineEdit,
+  extractBlockSearchText,
+  renderCanvasBlockContent,
+} from './blockRegistry';
+import {
+  blockEqual,
+  buildEdgePath,
+  clampZoom,
+  edgeEqual,
+  makeId,
+  nearestPortSide,
+  PORT_SIDES,
+  portPoint,
+  SNAP_GRID,
+  SNAP_THRESHOLD,
+  type PortSide,
+} from './canvasGeometry';
 import { MediaImportModeDialog } from './blocks/MediaImportModeDialog';
-import { RichTextBlock } from './blocks/RichTextBlock';
-import { VideoBlock } from './blocks/VideoBlock';
 import { CanvasHistoryStack } from './canvasHistory';
 import { SpatialGridIndex } from './spatialIndex';
 import { useModalFocusTrap } from '../../utils/focusTrap';
@@ -90,10 +101,6 @@ export interface CanvasViewportStageProps {
 }
 
 const AUTOSAVE_DEBOUNCE_MS = 600;
-const MIN_ZOOM = 0.2;
-const MAX_ZOOM = 3.0;
-const SNAP_GRID = 8;
-const SNAP_THRESHOLD = 6;
 
 type SaveState = 'saved' | 'saving' | 'error';
 
@@ -115,152 +122,6 @@ interface DragState {
   curWorldY?: number;
   snapshotTaken?: boolean;
   additive?: boolean;
-}
-
-type PortSide = 'top' | 'right' | 'bottom' | 'left';
-const PORT_SIDES: readonly PortSide[] = ['top', 'right', 'bottom', 'left'];
-
-function nearestPortSide(from: { x: number; y: number }, target: CanvasBlockDto): PortSide {
-  const cx = target.x + target.w / 2;
-  const cy = target.y + target.h / 2;
-  const dx = from.x - cx;
-  const dy = from.y - cy;
-  if (Math.abs(dx / Math.max(1, target.w)) > Math.abs(dy / Math.max(1, target.h))) {
-    return dx >= 0 ? 'right' : 'left';
-  }
-  return dy >= 0 ? 'bottom' : 'top';
-}
-
-function makeId(prefix: string): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return `${prefix}-${crypto.randomUUID()}`;
-  }
-  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
-}
-
-function extractBlockSearchText(block: CanvasBlockDto): string {
-  const parts: string[] = [];
-  if (block.fallback_text) parts.push(block.fallback_text);
-  if (block.source_uri) parts.push(block.source_uri);
-  try {
-    const obj = JSON.parse(block.payload_json) as Record<string, unknown>;
-    for (const key of ['text', 'title', 'excerpt', 'url', 'note', 'uri', 'caption']) {
-      const val = obj[key];
-      if (typeof val === 'string' && val.trim()) parts.push(val);
-    }
-    if (Array.isArray(obj.timestamps)) {
-      for (const ts of obj.timestamps) {
-        if (ts && typeof ts === 'object') {
-          const rec = ts as Record<string, unknown>;
-          if (typeof rec.text === 'string' && rec.text.trim()) parts.push(rec.text);
-          if (typeof rec.label === 'string' && rec.label.trim()) parts.push(rec.label);
-        }
-      }
-    }
-  } catch {
-    // preserve non-JSON payloads unparsed
-  }
-  return parts.join('\n').toLowerCase();
-}
-
-function clampZoom(z: number): number {
-  return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(z * 100) / 100));
-}
-
-function stringArrayEqual(a: readonly string[], b: readonly string[]): boolean {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i += 1) {
-    if (a[i] !== b[i]) return false;
-  }
-  return true;
-}
-
-function blockEqual(a: CanvasBlockDto, b: CanvasBlockDto): boolean {
-  return (
-    a.x === b.x &&
-    a.y === b.y &&
-    a.w === b.w &&
-    a.h === b.h &&
-    a.z_index === b.z_index &&
-    a.payload_json === b.payload_json &&
-    stringArrayEqual(a.attachment_ids, b.attachment_ids) &&
-    (a.file_id ?? null) === (b.file_id ?? null) &&
-    (a.canonical_key ?? null) === (b.canonical_key ?? null) &&
-    a.source_uri === b.source_uri &&
-    a.anchor_json === b.anchor_json &&
-    Boolean(a.source_missing) === Boolean(b.source_missing) &&
-    a.fallback_text === b.fallback_text &&
-    a.schema_version === b.schema_version &&
-    a.block_type === b.block_type
-  );
-}
-
-function edgeEqual(a: CanvasEdgeDto, b: CanvasEdgeDto): boolean {
-  return (
-    a.from_block_id === b.from_block_id &&
-    a.to_block_id === b.to_block_id &&
-    a.from_port === b.from_port &&
-    a.to_port === b.to_port &&
-    a.style_json === b.style_json &&
-    a.label === b.label
-  );
-}
-
-function portPoint(block: CanvasBlockDto, port: string): { x: number; y: number } {
-  switch (port) {
-    case 'left':
-      return { x: block.x, y: block.y + block.h / 2 };
-    case 'top':
-      return { x: block.x + block.w / 2, y: block.y };
-    case 'bottom':
-      return { x: block.x + block.w / 2, y: block.y + block.h };
-    case 'right':
-    default:
-      return { x: block.x + block.w, y: block.y + block.h / 2 };
-  }
-}
-
-function portNormal(port: string): { dx: number; dy: number } {
-  switch (port) {
-    case 'left':
-      return { dx: -1, dy: 0 };
-    case 'top':
-      return { dx: 0, dy: -1 };
-    case 'bottom':
-      return { dx: 0, dy: 1 };
-    case 'right':
-    default:
-      return { dx: 1, dy: 0 };
-  }
-}
-
-function buildEdgePath(
-  p1: { x: number; y: number },
-  p2: { x: number; y: number },
-  curve: EdgeCurveKind,
-  fromPort: string = 'right',
-  toPort: string = 'left',
-): { d: string; midX: number; midY: number } {
-  const midX = (p1.x + p2.x) / 2;
-  const midY = (p1.y + p2.y) / 2;
-  if (curve === 'straight') {
-    return { d: `M ${p1.x} ${p1.y} L ${p2.x} ${p2.y}`, midX, midY };
-  }
-  if (curve === 'step') {
-    return {
-      d: `M ${p1.x} ${p1.y} L ${midX} ${p1.y} L ${midX} ${p2.y} L ${p2.x} ${p2.y}`,
-      midX,
-      midY,
-    };
-  }
-  const dist = Math.max(40, Math.min(180, Math.hypot(p2.x - p1.x, p2.y - p1.y) * 0.4));
-  const n1 = portNormal(fromPort);
-  const n2 = portNormal(toPort);
-  return {
-    d: `M ${p1.x} ${p1.y} C ${p1.x + n1.dx * dist} ${p1.y + n1.dy * dist}, ${p2.x + n2.dx * dist} ${p2.y + n2.dy * dist}, ${p2.x} ${p2.y}`,
-    midX,
-    midY,
-  };
 }
 
 /**
@@ -2545,7 +2406,7 @@ export function CanvasViewportStage({
                 onMouseDown={(ev) => beginBlockDrag(ev, block)}
                 onDoubleClick={(ev) => {
                   ev.stopPropagation();
-                  if (block.block_type === 'text' || block.block_type === 'link') {
+                  if (blockSupportsInlineEdit(block.block_type)) {
                     setEditingBlockId(block.id);
                     setSelectedBlockIds(new Set([block.id]));
                   }
@@ -2567,83 +2428,37 @@ export function CanvasViewportStage({
                 }`}
               >
                 <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-md">
-                {block.block_type === 'text' ? (
-                  <RichTextBlock
-                    payloadJson={block.payload_json}
-                    editing={editing}
-                    onChangePayload={(next) => updateBlockPayload(block.id, next)}
-                    onExitEdit={() => setEditingBlockId(null)}
-                    onExportToFile={(text) => void handleExportTextBlockToFile(text)}
-                  />
-                ) : block.block_type === 'image' ? (
-                  <ImageBlock
-                    pageId={pageId}
-                    payloadJson={block.payload_json}
-                    selected={selected}
-                    onChangePayload={(next, coalesceKey) =>
-                      updateBlockPayload(block.id, next, coalesceKey)
-                    }
-                    onOpenLightbox={(url, caption, rotation) =>
-                      setLightbox({ url, caption, rotation })
-                    }
-                  />
-                ) : block.block_type === 'link' ? (
-                  <LinkBlock
-                    payloadJson={block.payload_json}
-                    editing={editing}
-                    onChangePayload={(next) => updateBlockPayload(block.id, next)}
-                    onExitEdit={() => setEditingBlockId(null)}
-                  />
-                ) : block.block_type === 'audio' ? (
-                  <AudioBlock
-                    pageId={pageId}
-                    payloadJson={block.payload_json}
-                    sourceUri={block.source_uri}
-                    sourceMissing={block.source_missing}
-                    onChangePayload={(next) => updateBlockPayload(block.id, next)}
-                    onOpenWithDefaultApp={onOpenWithDefaultApp}
-                  />
-                ) : block.block_type === 'video' ? (
-                  <VideoBlock
-                    pageId={pageId}
-                    payloadJson={block.payload_json}
-                    sourceUri={block.source_uri}
-                    sourceMissing={block.source_missing}
-                    onChangePayload={(next) => updateBlockPayload(block.id, next)}
-                    onOpenWithDefaultApp={onOpenWithDefaultApp}
-                  />
-                ) : block.block_type === 'file' ? (
-                  <FileCardBlock
-                    payloadJson={block.payload_json}
-                    sourceUri={block.source_uri}
-                    sourceMissing={block.source_missing}
-                    onOpenUri={onOpenUri}
-                    onOpenWithDefaultApp={onOpenWithDefaultApp}
-                    onLocateInExplorer={onLocateInExplorer}
-                    onEditUri={(uri) => onEditUri?.(uri)}
-                  />
-                ) : block.block_type === 'doc_ref' ? (
-                  <DocRefBlock
-                    payloadJson={block.payload_json}
-                    sourceUri={block.source_uri}
-                    sourceMissing={block.source_missing}
-                    anchorJson={block.anchor_json}
-                    onJumpToRef={onJumpToRef}
-                    onLocateInExplorer={onLocateInExplorer}
-                    onEditUri={onEditUri}
-                  />
-                ) : (
-                  <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-1 overflow-hidden p-2.5 text-xs">
-                    <div className="truncate font-semibold text-[var(--ov-fg)]">
-                      {t('notes.unknown_block_title', {
-                        type: block.block_type,
-                        version: block.schema_version,
-                      })}
+                {renderCanvasBlockContent(
+                  {
+                    pageId,
+                    block,
+                    selected,
+                    editing,
+                    onChangePayload: (next, coalesceKey) =>
+                      updateBlockPayload(block.id, next, coalesceKey),
+                    onExitEdit: () => setEditingBlockId(null),
+                    onExportTextToFile: (text) => void handleExportTextBlockToFile(text),
+                    onOpenLightbox: (url, caption, rotation) =>
+                      setLightbox({ url, caption, rotation }),
+                    onOpenUri,
+                    onOpenWithDefaultApp,
+                    onLocateInExplorer,
+                    onEditUri,
+                    onJumpToRef,
+                  },
+                  (unknown) => (
+                    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-1 overflow-hidden p-2.5 text-xs">
+                      <div className="truncate font-semibold text-[var(--ov-fg)]">
+                        {t('notes.unknown_block_title', {
+                          type: unknown.block_type,
+                          version: unknown.schema_version,
+                        })}
+                      </div>
+                      <div className="min-h-0 flex-1 overflow-auto text-[11px] wrap-anywhere text-[var(--ov-muted)]">
+                        {unknown.fallback_text || t('notes.unknown_block_desc')}
+                      </div>
                     </div>
-                    <div className="min-h-0 flex-1 overflow-auto text-[11px] wrap-anywhere text-[var(--ov-muted)]">
-                      {block.fallback_text || t('notes.unknown_block_desc')}
-                    </div>
-                  </div>
+                  ),
                 )}
                 </div>
 
