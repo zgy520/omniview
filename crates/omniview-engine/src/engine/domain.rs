@@ -1,7 +1,8 @@
 use super::OmniViewEngine;
 use omniview_core::{
     AppError, CancelToken, DomainInvokeContext, EditorCloseDraftArgs, EditorCreateDraftArgs,
-    EditorDiscardRecoveryArgs, EditorFormatJsonArgs, EditorOpenFileArgs, EditorRecoveryWriteArgs,
+    EditorDiffWithDiskArgs, EditorDiscardRecoveryArgs, EditorFormatJsonArgs, EditorOpenFileArgs,
+    EditorRecoveryWriteArgs,
     EditorRenderMarkdownArgs, EditorSaveArgs, EditorSaveAsArgs, EditorValidateConfigArgs,
     NotesAppendDocRefArgs, NotesCreateNotebookArgs, NotesCreatePageArgs, NotesCreateSectionArgs,
     NotesDeleteNotebookArgs, NotesDeletePageArgs, NotesDeleteSectionArgs, NotesDuplicatePageArgs,
@@ -261,6 +262,13 @@ impl OmniViewEngine {
                 "editor",
                 action,
                 self.editor_save_as_args(decode_args::<EditorSaveAsArgs>(
+                    "editor", action, payload,
+                )?)?,
+            ),
+            "diff_with_disk" => encode_result(
+                "editor",
+                action,
+                self.editor_diff_with_disk_args(decode_args::<EditorDiffWithDiskArgs>(
                     "editor", action, payload,
                 )?)?,
             ),

@@ -1579,7 +1579,9 @@
     "editor_wrap_default": "기본적으로 자동 줄 바꿈 사용",
     "editor_font_size_default": "기본 글꼴 크기",
     "notes_section_title": "무한 캔버스 및 미디어",
-    "notes_large_media_mb": "대용량 미디어 확인 임계값(MiB)"
+    "notes_large_media_mb": "대용량 미디어 확인 임계값(MiB)",
+    "editor_indent_kind_default": "기본 들여쓰기 방식",
+    "editor_tab_size_default": "기본 들여쓰기 너비"
   },
   "about": {
     "version": "버전 {version}",
@@ -2002,7 +2004,19 @@
     "ctx_copy": "복사",
     "ctx_paste": "붙여넣기",
     "ctx_select_all": "모두 선택",
-    "ctx_copy_link": "링크 복사"
+    "ctx_copy_link": "링크 복사",
+    "view_diff": "저장되지 않은 변경 보기",
+    "diff_review_title": "디스크와 비교",
+    "diff_review_desc": "디스크 파일과 현재 버퍼의 차이: {name}",
+    "diff_disk_missing": "디스크 파일을 찾을 수 없습니다: {name}",
+    "diff_no_changes": "저장되지 않은 변경 사항이 없습니다.",
+    "md_outline": "개요",
+    "md_outline_empty": "제목 없음",
+    "indent_spaces": "공백",
+    "indent_tabs": "탭",
+    "indent_spaces_count": "공백: {count}",
+    "indent_tabs_count": "탭: {count}",
+    "indent_toggle": "들여쓰기 방식 및 너비 전환"
   },
   "notes": {
     "open_canvas": "자유 캔버스",

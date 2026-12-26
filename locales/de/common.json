@@ -1579,7 +1579,9 @@
     "editor_wrap_default": "Zeilenumbruch standardmäßig aktivieren",
     "editor_font_size_default": "Standardschriftgröße",
     "notes_section_title": "Unendliche Canvas & Medien",
-    "notes_large_media_mb": "Schwellenwert für große Medien (MiB)"
+    "notes_large_media_mb": "Schwellenwert für große Medien (MiB)",
+    "editor_indent_kind_default": "Standard-Einrückungsstil",
+    "editor_tab_size_default": "Standard-Einrückungsbreite"
   },
   "about": {
     "version": "Version {version}",
@@ -2002,7 +2004,19 @@
     "ctx_copy": "Kopieren",
     "ctx_paste": "Einfügen",
     "ctx_select_all": "Alles auswählen",
-    "ctx_copy_link": "Link kopieren"
+    "ctx_copy_link": "Link kopieren",
+    "view_diff": "Ungespeicherte Änderungen anzeigen",
+    "diff_review_title": "Vergleich mit Datenträger",
+    "diff_review_desc": "Unterschiede zwischen Datenträger und aktuellem Puffer für {name}",
+    "diff_disk_missing": "Datei auf dem Datenträger fehlt oder wurde verschoben: {name}",
+    "diff_no_changes": "Keine ungespeicherten Änderungen.",
+    "md_outline": "Gliederung",
+    "md_outline_empty": "Keine Überschriften",
+    "indent_spaces": "Leerzeichen",
+    "indent_tabs": "Tabulatoren",
+    "indent_spaces_count": "Leerzeichen: {count}",
+    "indent_tabs_count": "Tabs: {count}",
+    "indent_toggle": "Einrückungsstil und -breite wechseln"
   },
   "notes": {
     "open_canvas": "Notiz-Canvas",

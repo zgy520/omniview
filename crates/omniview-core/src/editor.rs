@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 pub const MAX_LIGHTWEIGHT_EDIT_BYTES: u64 = 16 * 1024 * 1024;
 /// Command name for listing pending crash-recovery drafts.
 pub const EDITOR_LIST_RECOVERIES_COMMAND: &str = "editor_list_recoveries";
+/// Command name for diffing an active editor buffer against its disk file.
+pub const EDITOR_DIFF_WITH_DISK_COMMAND: &str = "editor_diff_with_disk";
 
 /// Supported text encodings for round-trip fidelity in lightweight editing (ADR-024).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -205,6 +207,29 @@ pub struct EditorSaveResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
+pub struct EditorDiffWithDiskArgs {
+    pub draft_id: String,
+    pub content: String,
+    pub encoding: EditorEncoding,
+    pub line_ending: EditorLineEnding,
+}
+
+impl EditorDiffWithDiskArgs {
+    pub const COMMAND: &'static str = EDITOR_DIFF_WITH_DISK_COMMAND;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct EditorDiffWithDiskResult {
+    pub has_changes: bool,
+    pub disk_missing: bool,
+    pub rows: Vec<EditorDiffRow>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
 pub struct EditorRecoveryWriteArgs {
     pub draft_id: String,
     #[serde(default)]
@@ -374,6 +399,12 @@ pub trait TextEditorPort: Send + Sync {
     fn create_draft(&self, args: EditorCreateDraftArgs) -> Result<EditorSessionSnapshot, AppError>;
     fn save(&self, args: EditorSaveArgs) -> Result<EditorSaveResult, AppError>;
     fn save_as(&self, args: EditorSaveAsArgs) -> Result<EditorSaveResult, AppError>;
+    fn diff_with_disk(
+        &self,
+        _args: EditorDiffWithDiskArgs,
+    ) -> Result<EditorDiffWithDiskResult, AppError> {
+        Err(AppError::unsupported_operation(EDITOR_DIFF_WITH_DISK_COMMAND))
+    }
     fn write_recovery(&self, args: EditorRecoveryWriteArgs) -> Result<(), AppError>;
     fn list_recoveries(&self) -> Result<Vec<EditorRecoveryItem>, AppError>;
     fn discard_recovery(&self, draft_id: &str) -> Result<(), AppError>;

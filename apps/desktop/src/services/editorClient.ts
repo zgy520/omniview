@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import {
   CORE_COMMANDS,
   type EditorConfigKind,
+  type EditorDiffWithDiskResult,
   type EditorEncoding,
   type EditorFormatJsonResult,
   type EditorLineEnding,
@@ -80,6 +81,15 @@ export const editorClient = {
       lineEnding: args.lineEnding,
       forceOverwrite: Boolean(args.forceOverwrite),
     });
+  },
+
+  async diffWithDisk(args: {
+    draftId: string;
+    content: string;
+    encoding: EditorEncoding;
+    lineEnding: EditorLineEnding;
+  }): Promise<EditorDiffWithDiskResult> {
+    return invokeCoreCommand(CORE_COMMANDS.editorDiffWithDisk, args);
   },
 
   async writeRecovery(args: {

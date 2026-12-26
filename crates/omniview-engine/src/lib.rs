@@ -33,7 +33,8 @@ pub use logger::{LogLevel, SanitizedLogRecord, SanitizedLogger};
 pub use omniview_core::{
     CanvasAttachmentDto, CanvasBlockDto, CanvasEdgeDto, CanvasViewport, EditorCloseDraftArgs,
     EditorConfigKind, EditorCreateDraftArgs, EditorDiagnostic, EditorDiagnosticSeverity,
-    EditorDiffRow, EditorDiffRowKind, EditorDiscardRecoveryArgs, EditorEncoding,
+    EditorDiffRow, EditorDiffRowKind, EditorDiffWithDiskArgs, EditorDiffWithDiskResult,
+    EditorDiscardRecoveryArgs, EditorEncoding,
     EditorFormatJsonArgs, EditorFormatJsonResult, EditorLineEnding, EditorOpenFileArgs,
     EditorRecoveryItem, EditorRecoveryWriteArgs, EditorRenderMarkdownArgs,
     EditorRenderMarkdownResult, EditorSaveArgs, EditorSaveAsArgs, EditorSavePastedImageResult,
@@ -50,7 +51,7 @@ pub use omniview_core::{
     NotesReorderSectionsArgs, NotesRestoreNotebookArgs, NotesRestorePageArgs,
     NotesRestoreSectionArgs, NotesSavePagePatchArgs, NotesSearchHit, NotesSearchNotebookArgs,
     NotesTrashItem, NotesTrashItemKind, NotesTrashSnapshot, NotesTreeSnapshot,
-    EDITOR_LIST_RECOVERIES_COMMAND, NOTES_APPEND_DOC_REF_COMMAND, NOTES_CREATE_NOTEBOOK_COMMAND,
+    EDITOR_DIFF_WITH_DISK_COMMAND, EDITOR_LIST_RECOVERIES_COMMAND, NOTES_APPEND_DOC_REF_COMMAND, NOTES_CREATE_NOTEBOOK_COMMAND,
     NOTES_CREATE_PAGE_COMMAND, NOTES_CREATE_SECTION_COMMAND, NOTES_DELETE_NOTEBOOK_COMMAND,
     NOTES_DELETE_PAGE_COMMAND, NOTES_DELETE_SECTION_COMMAND, NOTES_DUPLICATE_PAGE_COMMAND,
     NOTES_ENSURE_DEFAULT_PAGE_COMMAND, NOTES_EXPORT_MARKDOWN_DIR_COMMAND,

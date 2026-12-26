@@ -19,7 +19,8 @@ use omniview_engine::{
     DocListRecentArgs, DocOpenArgs, DocOpenResponse, DocRemoveRecentArgs, DocSaveReadingStateArgs,
     DocSetActiveArgs, DocUpsertBookmarkArgs, DomainInvokeArgs, EditorCloseDraftArgs,
     EditorConfigKind, EditorCreateDraftArgs, EditorDiagnostic, EditorDiagnosticSeverity,
-    EditorDiffRow, EditorDiffRowKind, EditorDiscardRecoveryArgs, EditorEncoding,
+    EditorDiffRow, EditorDiffRowKind, EditorDiffWithDiskArgs, EditorDiffWithDiskResult,
+    EditorDiscardRecoveryArgs, EditorEncoding,
     EditorFormatJsonArgs, EditorFormatJsonResult, EditorLineEnding, EditorOpenFileArgs,
     EditorRecoveryItem, EditorRecoveryWriteArgs, EditorRenderMarkdownArgs,
     EditorRenderMarkdownResult, EditorSaveArgs, EditorSaveAsArgs, EditorSavePastedImageResult,
@@ -1034,6 +1035,8 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<EditorSessionSnapshot>(&cfg),
         declaration::<EditorSaveArgs>(&cfg),
         declaration::<EditorSaveAsArgs>(&cfg),
+        declaration::<EditorDiffWithDiskArgs>(&cfg),
+        declaration::<EditorDiffWithDiskResult>(&cfg),
         declaration::<EditorDiffRowKind>(&cfg),
         declaration::<EditorDiffRow>(&cfg),
         declaration::<EditorSaveStatus>(&cfg),
@@ -1318,6 +1321,11 @@ fn outputs() -> BTreeMap<&'static str, String> {
         ),
         core_command(
             &cfg,
+            EditorDiffWithDiskArgs::COMMAND,
+            OmniViewEngine::editor_diff_with_disk_args,
+        ),
+        core_command(
+            &cfg,
             EditorRecoveryWriteArgs::COMMAND,
             OmniViewEngine::editor_write_recovery_args,
         ),
@@ -1569,6 +1577,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
         ("editorCreateDraft", EditorCreateDraftArgs::COMMAND),
         ("editorSave", EditorSaveArgs::COMMAND),
         ("editorSaveAs", EditorSaveAsArgs::COMMAND),
+        ("editorDiffWithDisk", EditorDiffWithDiskArgs::COMMAND),
         ("editorWriteRecovery", EditorRecoveryWriteArgs::COMMAND),
         ("editorListRecoveries", EDITOR_LIST_RECOVERIES_COMMAND),
         ("editorDiscardRecovery", EditorDiscardRecoveryArgs::COMMAND),
@@ -2536,6 +2545,10 @@ fn dispatch(
         .map_err(invalid),
         EditorSaveAsArgs::COMMAND => serde_json::to_value(
             engine.editor_save_as_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        EditorDiffWithDiskArgs::COMMAND => serde_json::to_value(
+            engine.editor_diff_with_disk_args(serde_json::from_value(args).map_err(invalid)?)?,
         )
         .map_err(invalid),
         EditorRecoveryWriteArgs::COMMAND => serde_json::to_value(

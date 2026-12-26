@@ -1,10 +1,15 @@
 import { useEffect, useState } from 'react';
 import { engineClient } from './engineClient';
 
+export type EditorIndentKind = 'spaces' | 'tabs';
+export type EditorTabSize = 2 | 4;
+
 export interface EditorPrefs {
   autoSave: boolean;
   wordWrap: boolean;
   fontSize: number;
+  indentKind: EditorIndentKind;
+  tabSize: EditorTabSize;
 }
 
 export type CanvasPaperStylePref = 'blank' | 'dots' | 'lines' | 'grid';
@@ -21,6 +26,8 @@ export const DEFAULT_EDITOR_PREFS: EditorPrefs = {
   autoSave: false,
   wordWrap: false,
   fontSize: 13,
+  indentKind: 'spaces',
+  tabSize: 2,
 };
 
 export const DEFAULT_NOTES_PREFS: NotesPrefs = {
@@ -51,6 +58,8 @@ function sanitizeEditorPrefs(raw: unknown): EditorPrefs {
     autoSave: typeof obj.autoSave === 'boolean' ? obj.autoSave : DEFAULT_EDITOR_PREFS.autoSave,
     wordWrap: typeof obj.wordWrap === 'boolean' ? obj.wordWrap : DEFAULT_EDITOR_PREFS.wordWrap,
     fontSize,
+    indentKind: obj.indentKind === 'tabs' ? 'tabs' : 'spaces',
+    tabSize: obj.tabSize === 4 ? 4 : 2,
   };
 }
 

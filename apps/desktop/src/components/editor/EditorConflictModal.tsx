@@ -6,22 +6,30 @@ import { useModalFocusTrap } from '../../utils/focusTrap';
 import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 
 interface EditorConflictModalProps {
+  mode?: 'conflict' | 'review';
   title: string;
   rows: EditorDiffRow[];
   truncated: boolean;
+  noChanges?: boolean;
+  diskMissing?: boolean;
   busy: boolean;
   onCancel: () => void;
+  onSaveNow?: () => void;
   onReloadFromDisk?: () => void;
   onSaveAs: () => void;
   onForceOverwrite: () => void;
 }
 
 export function EditorConflictModal({
+  mode = 'conflict',
   title,
   rows,
   truncated,
+  noChanges = false,
+  diskMissing = false,
   busy,
   onCancel,
+  onSaveNow,
   onReloadFromDisk,
   onSaveAs,
   onForceOverwrite,
@@ -64,10 +72,14 @@ export function EditorConflictModal({
       >
         <div className="flex min-w-0 flex-col gap-1">
           <h2 id={titleId} className="text-sm font-semibold text-[var(--ov-fg)] wrap-anywhere">
-            {t('editor.conflict_title')}
+            {mode === 'review' ? t('editor.diff_review_title') : t('editor.conflict_title')}
           </h2>
           <p className="text-[var(--ov-muted)] wrap-anywhere">
-            {t('editor.conflict_desc', { name: title })}
+            {mode === 'review'
+              ? diskMissing
+                ? t('editor.diff_disk_missing', { name: title })
+                : t('editor.diff_review_desc', { name: title })
+              : t('editor.conflict_desc', { name: title })}
           </p>
         </div>
 
@@ -81,7 +93,11 @@ export function EditorConflictModal({
         </div>
 
         <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-[var(--ov-border-subtle)] bg-[var(--ov-bg)] font-mono text-[11px]">
-          {rows.length === 0 ? (
+          {mode === 'review' && noChanges ? (
+            <div data-testid="editor-diff-no-changes" className="px-3 py-6 text-center text-[var(--ov-muted)]">
+              {t('editor.diff_no_changes')}
+            </div>
+          ) : rows.length === 0 ? (
             <div className="px-3 py-4 text-center text-[var(--ov-muted)]">—</div>
           ) : (
             rows.map((row, idx) => (
@@ -128,9 +144,9 @@ export function EditorConflictModal({
             onClick={onCancel}
             className="ov-btn-ghost min-w-0 px-3 py-1.5"
           >
-            {t('editor.dirty_cancel')}
+            {mode === 'review' ? t('entitlement.close') : t('editor.dirty_cancel')}
           </button>
-          {onReloadFromDisk && (
+          {mode === 'conflict' && onReloadFromDisk && (
             <button
               type="button"
               disabled={busy}
@@ -141,24 +157,40 @@ export function EditorConflictModal({
               {t('editor.conflict_reload_disk')}
             </button>
           )}
-          <button
-            type="button"
-            disabled={busy}
-            data-testid="editor-conflict-save-as"
-            onClick={onSaveAs}
-            className="ov-btn-ghost min-w-0 px-3 py-1.5"
-          >
-            {t('editor.conflict_save_as')}
-          </button>
-          <button
-            type="button"
-            disabled={busy}
-            data-testid="editor-conflict-force-overwrite"
-            onClick={onForceOverwrite}
-            className="min-w-0 rounded-md bg-[var(--ov-danger-solid)] px-3 py-1.5 font-medium text-[var(--ov-danger-solid-fg)] disabled:opacity-60"
-          >
-            {t('editor.conflict_force_overwrite')}
-          </button>
+          {mode === 'conflict' && (
+            <button
+              type="button"
+              disabled={busy}
+              data-testid="editor-conflict-save-as"
+              onClick={onSaveAs}
+              className="ov-btn-ghost min-w-0 px-3 py-1.5"
+            >
+              {t('editor.conflict_save_as')}
+            </button>
+          )}
+          {mode === 'review' ? (
+            !noChanges && onSaveNow ? (
+              <button
+                type="button"
+                disabled={busy}
+                data-testid="editor-diff-save-btn"
+                onClick={onSaveNow}
+                className="min-w-0 rounded-md bg-[var(--ov-fg)] px-3 py-1.5 font-medium text-[var(--ov-bg)] disabled:opacity-60"
+              >
+                {t('editor.save')}
+              </button>
+            ) : null
+          ) : (
+            <button
+              type="button"
+              disabled={busy}
+              data-testid="editor-conflict-force-overwrite"
+              onClick={onForceOverwrite}
+              className="min-w-0 rounded-md bg-[var(--ov-danger-solid)] px-3 py-1.5 font-medium text-[var(--ov-danger-solid-fg)] disabled:opacity-60"
+            >
+              {t('editor.conflict_force_overwrite')}
+            </button>
+          )}
         </div>
       </div>
     </div>,

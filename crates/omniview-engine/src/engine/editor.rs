@@ -1,6 +1,7 @@
 use super::OmniViewEngine;
 use omniview_core::{
-    AppError, DomainEvent, EditorCloseDraftArgs, EditorCreateDraftArgs, EditorDiscardRecoveryArgs,
+    AppError, DomainEvent, EditorCloseDraftArgs, EditorCreateDraftArgs, EditorDiffWithDiskArgs,
+    EditorDiffWithDiskResult, EditorDiscardRecoveryArgs,
     EditorFormatJsonArgs, EditorFormatJsonResult, EditorFsPort, EditorOpenFileArgs,
     EditorRecoveryItem, EditorRecoveryWriteArgs, EditorRenderMarkdownArgs,
     EditorRenderMarkdownResult, EditorSaveArgs, EditorSaveAsArgs, EditorSavePastedImageResult,
@@ -141,6 +142,13 @@ impl OmniViewEngine {
             });
         }
         Ok(result)
+    }
+
+    pub fn editor_diff_with_disk_args(
+        &self,
+        args: EditorDiffWithDiskArgs,
+    ) -> Result<EditorDiffWithDiskResult, AppError> {
+        self.require_text_editor()?.diff_with_disk(args)
     }
 
     pub fn editor_write_recovery_args(

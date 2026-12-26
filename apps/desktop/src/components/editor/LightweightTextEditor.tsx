@@ -25,6 +25,7 @@ import {
   bracketMatching,
   foldGutter,
   foldKeymap,
+  indentUnit,
   syntaxHighlighting,
 } from '@codemirror/language';
 import {
@@ -38,16 +39,17 @@ import {
 } from '@codemirror/search';
 import {
   IconBraces,
+  IconCheck,
   IconEye,
   IconQuote,
   IconRedo,
   IconSave,
   IconSaveAs,
   IconSearch,
+  IconSidebar,
   IconSplitPreview,
   IconUndo,
   IconWrap,
-  IconCheck,
 } from '../Icons';
 import { ContextMenu } from '../ContextMenu';
 import { ViewerStatusItems } from '../ShellSlots';
@@ -92,6 +94,12 @@ import {
   resolveLanguageLabel,
 } from './languageLoader';
 import { MarkdownSplitPreview } from './MarkdownSplitPreview';
+import {
+  extractMarkdownHeadings,
+  insertMarkdownLink,
+  toggleMarkdownWrap,
+  type MarkdownHeadingItem,
+} from './markdownHelpers';
 
 export interface LightweightEditorProps {
   viewId: string;
@@ -260,6 +268,8 @@ export function LightweightTextEditor({
         wrap: Compartment;
         fontSize: Compartment;
         phrases?: Compartment;
+        indent?: Compartment;
+        mdKeymap?: Compartment;
       }
     | undefined;
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -287,6 +297,14 @@ export function LightweightTextEditor({
   const phrasesCompartmentRef = useRef<Compartment | null>(null);
   if (!phrasesCompartmentRef.current) {
     phrasesCompartmentRef.current = cachedCompartments?.phrases ?? new Compartment();
+  }
+  const indentCompartmentRef = useRef<Compartment | null>(null);
+  if (!indentCompartmentRef.current) {
+    indentCompartmentRef.current = cachedCompartments?.indent ?? new Compartment();
+  }
+  const mdKeymapCompartmentRef = useRef<Compartment | null>(null);
+  if (!mdKeymapCompartmentRef.current) {
+    mdKeymapCompartmentRef.current = cachedCompartments?.mdKeymap ?? new Compartment();
   }
   const [editorCtxMenu, setEditorCtxMenu] = useState<{
     x: number;
@@ -318,14 +336,26 @@ export function LightweightTextEditor({
   const [diagnostics, setDiagnostics] = useState<EditorDiagnostic[]>([]);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [mdPreviewOpen, setMdPreviewOpen] = useState(cachedSession?.mdPreviewOpen ?? false);
+  const [mdOutlineOpen, setMdOutlineOpen] = useState(cachedSession?.mdOutlineOpen ?? false);
+  const [mdHeadings, setMdHeadings] = useState<MarkdownHeadingItem[]>([]);
   const [mdHtml, setMdHtml] = useState('');
   const [mdLoading, setMdLoading] = useState(false);
   const [excerptNotice, setExcerptNotice] = useState(false);
   const [wordWrap, setWordWrap] = useState(cachedSession?.wordWrap ?? defaultPrefs.wordWrap);
   const [fontSize, setFontSize] = useState(cachedSession?.fontSize ?? defaultPrefs.fontSize);
+  const [indentKind, setIndentKind] = useState<'spaces' | 'tabs'>(
+    cachedSession?.indentKind ?? defaultPrefs.indentKind,
+  );
+  const [tabSize, setTabSize] = useState<2 | 4>(cachedSession?.tabSize ?? defaultPrefs.tabSize);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [autoSave, setAutoSave] = useState(cachedSession?.autoSave ?? defaultPrefs.autoSave);
   const [historyDepth, setHistoryDepth] = useState({ undo: 0, redo: 0 });
+  const [reviewDiff, setReviewDiff] = useState<{
+    hasChanges: boolean;
+    diskMissing: boolean;
+    rows: EditorDiffRow[];
+    truncated: boolean;
+  } | null>(null);
   const [conflict, setConflict] = useState<{
     targetUri: string | null;
     rows: EditorDiffRow[];
@@ -354,6 +384,12 @@ export function LightweightTextEditor({
   fontSizeRef.current = fontSize;
   const mdPreviewOpenRef = useRef(mdPreviewOpen);
   mdPreviewOpenRef.current = mdPreviewOpen;
+  const mdOutlineOpenRef = useRef(mdOutlineOpen);
+  mdOutlineOpenRef.current = mdOutlineOpen;
+  const indentKindRef = useRef(indentKind);
+  indentKindRef.current = indentKind;
+  const tabSizeRef = useRef(tabSize);
+  tabSizeRef.current = tabSize;
   const recoveryTimerRef = useRef<number | null>(null);
   const byteCountTimerRef = useRef<number | null>(null);
   const autoSaveTimerRef = useRef<number | null>(null);
@@ -566,6 +602,11 @@ export function LightweightTextEditor({
             }),
           ),
           languageCompartmentRef.current!.of([]),
+          indentCompartmentRef.current!.of([
+            EditorState.tabSize.of(tabSizeRef.current),
+            indentUnit.of(indentKindRef.current === 'tabs' ? '\t' : ' '.repeat(tabSizeRef.current)),
+          ]),
+          mdKeymapCompartmentRef.current!.of([]),
           keymap.of([
             indentWithTab,
             { key: 'Mod-/', run: toggleComment },
@@ -682,6 +723,9 @@ export function LightweightTextEditor({
         wordWrap: wordWrapRef.current,
         fontSize: fontSizeRef.current,
         mdPreviewOpen: mdPreviewOpenRef.current,
+        mdOutlineOpen: mdOutlineOpenRef.current,
+        indentKind: indentKindRef.current,
+        tabSize: tabSizeRef.current,
         autoSave: autoSaveRef.current,
         opaqueEditorState: view.state,
         opaqueCompartments: {
@@ -690,6 +734,8 @@ export function LightweightTextEditor({
           wrap: wrapCompartmentRef.current!,
           fontSize: fontSizeCompartmentRef.current!,
           phrases: phrasesCompartmentRef.current!,
+          indent: indentCompartmentRef.current!,
+          mdKeymap: mdKeymapCompartmentRef.current!,
         },
       });
       view.destroy();
@@ -1107,6 +1153,83 @@ export function LightweightTextEditor({
     }
   }, [t]);
 
+  const handleViewDiff = useCallback(async () => {
+    const view = cmRef.current;
+    if (!view || !uriRef.current) return;
+    try {
+      const res = await editorClient.diffWithDisk({
+        draftId,
+        content: view.state.doc.toString(),
+        encoding: encodingRef.current,
+        lineEnding: lineEndingRef.current,
+      });
+      setReviewDiff({
+        hasChanges: res.has_changes,
+        diskMissing: res.disk_missing,
+        rows: res.rows,
+        truncated: res.truncated,
+      });
+    } catch (err) {
+      const norm = normalizeAppError(err);
+      setSaveError(t(appErrorI18nKey(norm), norm.params));
+    }
+  }, [draftId, t]);
+
+  const cycleIndent = useCallback(() => {
+    const order: Array<{ kind: 'spaces' | 'tabs'; size: 2 | 4 }> = [
+      { kind: 'spaces', size: 2 },
+      { kind: 'spaces', size: 4 },
+      { kind: 'tabs', size: 4 },
+      { kind: 'tabs', size: 2 },
+    ];
+    const idx = order.findIndex((o) => o.kind === indentKindRef.current && o.size === tabSizeRef.current);
+    const next = order[(idx + 1) % order.length]!;
+    setIndentKind(next.kind);
+    setTabSize(next.size);
+    updateEditorSessionCache(draftId, { indentKind: next.kind, tabSize: next.size });
+  }, [draftId]);
+
+  useEffect(() => {
+    const view = cmRef.current;
+    const comp = indentCompartmentRef.current;
+    if (!view || !comp) return;
+    view.dispatch({
+      effects: comp.reconfigure([
+        EditorState.tabSize.of(tabSize),
+        indentUnit.of(indentKind === 'tabs' ? '\t' : ' '.repeat(tabSize)),
+      ]),
+    });
+  }, [indentKind, tabSize]);
+
+  useEffect(() => {
+    const view = cmRef.current;
+    const comp = mdKeymapCompartmentRef.current;
+    if (!view || !comp) return;
+    const ext =
+      language === 'markdown'
+        ? keymap.of([
+            { key: 'Mod-b', run: (v) => toggleMarkdownWrap(v, '**') },
+            { key: 'Mod-i', run: (v) => toggleMarkdownWrap(v, '*') },
+            { key: 'Mod-k', run: (v) => insertMarkdownLink(v) },
+            { key: 'Mod-Shift-k', run: (v) => toggleMarkdownWrap(v, '`') },
+          ])
+        : [];
+    view.dispatch({ effects: comp.reconfigure(ext) });
+  }, [language]);
+
+  useEffect(() => {
+    if (language !== 'markdown' || !mdOutlineOpen) {
+      setMdHeadings([]);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      const view = cmRef.current;
+      if (!view) return;
+      setMdHeadings(extractMarkdownHeadings(view.state.doc.toString()));
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [docTick, language, mdOutlineOpen]);
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.nativeEvent.isComposing) return;
     if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'z') {
@@ -1116,6 +1239,10 @@ export function LightweightTextEditor({
     }
     if ((e.ctrlKey || e.metaKey) && !e.altKey) {
       const key = e.key.toLowerCase();
+      if (languageRef.current === 'markdown' && key === 'k' && !e.shiftKey) {
+        e.stopPropagation();
+        return;
+      }
       if (key === 's') {
         e.preventDefault();
         if (e.shiftKey) void handleSaveAs();
@@ -1220,6 +1347,22 @@ export function LightweightTextEditor({
               label: t('editor.md_preview'),
               group: t('shortcuts.group_editor'),
               run: () => setMdPreviewOpen((prev) => !prev),
+            },
+            {
+              id: 'editor.md_outline',
+              label: t('editor.md_outline'),
+              group: t('shortcuts.group_editor'),
+              run: () => setMdOutlineOpen((prev) => !prev),
+            },
+          ]
+        : []),
+      ...(uri
+        ? [
+            {
+              id: 'editor.view_diff',
+              label: t('editor.view_diff'),
+              group: t('shortcuts.group_editor'),
+              run: () => void handleViewDiff(),
             },
           ]
         : []),
@@ -1350,6 +1493,17 @@ export function LightweightTextEditor({
               <span className="ov-divider" aria-hidden="true" />
               <button
                 type="button"
+                data-testid="editor-md-outline-toggle"
+                aria-label={t('editor.md_outline')}
+                title={t('editor.md_outline')}
+                aria-pressed={mdOutlineOpen}
+                onClick={() => setMdOutlineOpen((prev) => !prev)}
+                className={`ov-btn-ghost ov-md-tool shrink-0 ${mdOutlineOpen ? 'ov-btn-ghost-active' : ''}`}
+              >
+                <IconSidebar size={14} />
+              </button>
+              <button
+                type="button"
                 data-testid="editor-md-preview-toggle"
                 aria-label={t('editor.md_preview')}
                 aria-pressed={mdPreviewOpen}
@@ -1408,6 +1562,21 @@ export function LightweightTextEditor({
               >
                 <IconBraces size={14} className="shrink-0 text-[var(--ov-muted)]" />
                 <span className="truncate">{t('editor.json_minify')}</span>
+              </button>
+            )}
+            {uri && (
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="editor-view-diff-btn"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  void handleViewDiff();
+                }}
+                className="ov-menu-item gap-2"
+              >
+                <IconSearch size={14} className="shrink-0 text-[var(--ov-muted)]" />
+                <span className="truncate">{t('editor.view_diff')}</span>
               </button>
             )}
             {uri && (
@@ -1503,6 +1672,54 @@ export function LightweightTextEditor({
       )}
 
       <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+        {language === 'markdown' && mdOutlineOpen && !zenMode && (
+          <aside
+            data-testid="editor-md-outline-pane"
+            aria-label={t('editor.md_outline')}
+            className="flex min-h-0 w-52 shrink-0 flex-col overflow-auto border-e border-[var(--ov-border-subtle)] bg-[var(--ov-chrome)]/60 p-2 text-xs"
+          >
+            <div className="mb-1.5 px-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--ov-muted)]">
+              {t('editor.md_outline')}
+            </div>
+            {mdHeadings.length === 0 ? (
+              <div className="px-1.5 py-2 text-[11px] text-[var(--ov-muted)]">
+                {t('editor.md_outline_empty')}
+              </div>
+            ) : (
+              mdHeadings.map((h, idx) => {
+                const nextLine = mdHeadings[idx + 1]?.line ?? Infinity;
+                const active = cursor.line >= h.line && cursor.line < nextLine;
+                return (
+                  <button
+                    key={`${h.line}-${idx}`}
+                    type="button"
+                    data-testid="editor-md-outline-item"
+                    onClick={() => {
+                      const view = cmRef.current;
+                      if (!view) return;
+                      const clamped = Math.max(1, Math.min(h.line, view.state.doc.lines));
+                      const lineObj = view.state.doc.line(clamped);
+                      view.dispatch({
+                        selection: { anchor: lineObj.from },
+                        scrollIntoView: true,
+                      });
+                      view.focus();
+                    }}
+                    style={{ paddingInlineStart: `${8 + (h.level - 1) * 10}px` }}
+                    className={`my-0.5 min-w-0 truncate rounded px-2 py-1 text-start text-[11px] transition-colors ${
+                      active
+                        ? 'bg-[var(--ov-accent-soft)] font-medium text-[var(--ov-fg)]'
+                        : 'text-[var(--ov-muted)] hover:bg-[var(--ov-surface)] hover:text-[var(--ov-fg)]'
+                    }`}
+                    title={h.text}
+                  >
+                    {h.text}
+                  </button>
+                );
+              })
+            )}
+          </aside>
+        )}
         <div
           ref={hostRef}
           onContextMenu={(e) => {
@@ -1855,12 +2072,42 @@ export function LightweightTextEditor({
               </option>
             ))}
           </select>
+          <button
+            type="button"
+            data-testid="editor-indent-btn"
+            aria-label={t('editor.indent_toggle')}
+            onClick={cycleIndent}
+            className="ov-num shrink-0 rounded px-1 py-0.5 text-[10px] text-[var(--ov-muted)] hover:bg-[var(--ov-surface)] hover:text-[var(--ov-fg)]"
+          >
+            {indentKind === 'tabs'
+              ? t('editor.indent_tabs_count', { count: tabSize })
+              : t('editor.indent_spaces_count', { count: tabSize })}
+          </button>
           <span data-testid="editor-language-badge" className="shrink-0">
             {resolveLanguageLabel(language, t('editor.lang_plain'))}
           </span>
           <span className="shrink-0">{dirty ? t('editor.unsaved') : t('editor.saved')}</span>
         </div>
       </ViewerStatusItems>
+
+      {reviewDiff && !conflict && (
+        <EditorConflictModal
+          mode="review"
+          title={title}
+          rows={reviewDiff.rows}
+          truncated={reviewDiff.truncated}
+          noChanges={!reviewDiff.hasChanges}
+          diskMissing={reviewDiff.diskMissing}
+          busy={saving}
+          onCancel={() => setReviewDiff(null)}
+          onSaveNow={() => {
+            setReviewDiff(null);
+            void handleSave(false);
+          }}
+          onSaveAs={() => {}}
+          onForceOverwrite={() => {}}
+        />
+      )}
 
       {conflict && (
         <EditorConflictModal

@@ -1579,7 +1579,9 @@
     "editor_wrap_default": "Activer le retour à la ligne par défaut",
     "editor_font_size_default": "Taille de police par défaut",
     "notes_section_title": "Canevas infini et médias",
-    "notes_large_media_mb": "Seuil de confirmation pour médias volumineux (Mio)"
+    "notes_large_media_mb": "Seuil de confirmation pour médias volumineux (Mio)",
+    "editor_indent_kind_default": "Style d’indentation par défaut",
+    "editor_tab_size_default": "Largeur d’indentation par défaut"
   },
   "about": {
     "version": "Version {version}",
@@ -2002,7 +2004,19 @@
     "ctx_copy": "Copier",
     "ctx_paste": "Coller",
     "ctx_select_all": "Tout sélectionner",
-    "ctx_copy_link": "Copier le lien"
+    "ctx_copy_link": "Copier le lien",
+    "view_diff": "Afficher les modifications non enregistrées",
+    "diff_review_title": "Différences avec le disque",
+    "diff_review_desc": "Différences entre le disque et le tampon actuel pour {name}",
+    "diff_disk_missing": "Le fichier sur le disque est introuvable ou a été déplacé : {name}",
+    "diff_no_changes": "Aucune modification non enregistrée.",
+    "md_outline": "Plan",
+    "md_outline_empty": "Aucun titre",
+    "indent_spaces": "Espaces",
+    "indent_tabs": "Tabulations",
+    "indent_spaces_count": "Espaces : {count}",
+    "indent_tabs_count": "Tabs : {count}",
+    "indent_toggle": "Changer le style et la largeur d’indentation"
   },
   "notes": {
     "open_canvas": "Canevas de notes",

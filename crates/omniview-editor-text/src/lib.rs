@@ -20,7 +20,7 @@ pub use pasted_image::{save_pasted_image, MAX_PASTED_IMAGE_BYTES};
 
 use omniview_core::{
     normalize_uri_for_compare, relocate_uri, uri_matches_target, AppError, EditorCreateDraftArgs,
-    EditorEncoding, EditorFormatJsonArgs, EditorFormatJsonResult, EditorFsPort, EditorLineEnding,
+    EditorDiffWithDiskArgs, EditorDiffWithDiskResult, EditorEncoding, EditorFormatJsonArgs, EditorFormatJsonResult, EditorFsPort, EditorLineEnding,
     EditorOpenFileArgs, EditorRecoveryItem, EditorRecoveryWriteArgs, EditorRenderMarkdownArgs,
     EditorRenderMarkdownResult, EditorSaveArgs, EditorSaveAsArgs, EditorSavePastedImageResult,
     EditorSaveResult, EditorSaveStatus, EditorSessionSnapshot, EditorStatSnapshot,
@@ -423,6 +423,56 @@ impl TextEditorPort for TextEditorService {
         })
     }
 
+    fn diff_with_disk(
+        &self,
+        args: EditorDiffWithDiskArgs,
+    ) -> Result<EditorDiffWithDiskResult, AppError> {
+        let uri = {
+            let sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
+            let draft = sessions
+                .get(&args.draft_id)
+                .ok_or_else(|| AppError::internal("editor_draft_not_found"))?;
+            draft
+                .uri
+                .clone()
+                .ok_or_else(|| AppError::unsupported_operation("editor_diff_no_disk_file"))?
+        };
+        let local_lf = normalize_to_lf(&args.content);
+        let local_bytes = encode_text(&local_lf, args.encoding, args.line_ending);
+        match self.read_file_bytes_bounded(&uri) {
+            Ok((disk_bytes, _)) => {
+                let disk_text = normalize_to_lf(&decode_text(&disk_bytes, args.encoding));
+                let has_changes = disk_bytes != local_bytes || disk_text != local_lf;
+                if !has_changes {
+                    return Ok(EditorDiffWithDiskResult {
+                        has_changes: false,
+                        disk_missing: false,
+                        rows: Vec::new(),
+                        truncated: false,
+                    });
+                }
+                let (rows, truncated) =
+                    compute_line_diff(&disk_text, &local_lf, MAX_CONFLICT_DIFF_ROWS);
+                Ok(EditorDiffWithDiskResult {
+                    has_changes: true,
+                    disk_missing: false,
+                    rows,
+                    truncated,
+                })
+            }
+            Err(err) if err.code == ErrorCode::FileNotFound => {
+                let (rows, truncated) = compute_line_diff("", &local_lf, MAX_CONFLICT_DIFF_ROWS);
+                Ok(EditorDiffWithDiskResult {
+                    has_changes: true,
+                    disk_missing: true,
+                    rows,
+                    truncated,
+                })
+            }
+            Err(err) => Err(err),
+        }
+    }
+
     fn write_recovery(&self, args: EditorRecoveryWriteArgs) -> Result<(), AppError> {
         let baseline = self
             .sessions
@@ -546,7 +596,9 @@ impl TextEditorPort for TextEditorService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use omniview_core::{DirChildAttrs, ReadSeek, ResourceHandle, ResourceKind, VfsEntry};
+    use omniview_core::{
+        DirChildAttrs, EditorDiffRowKind, ReadSeek, ResourceHandle, ResourceKind, VfsEntry,
+    };
     use std::io::Cursor;
 
     struct MemFile {
@@ -1115,5 +1167,65 @@ mod tests {
                 .params["reason"],
             "image_too_large"
         );
+    }
+
+    #[test]
+    fn diff_with_disk_reports_clean_modified_and_missing_states() {
+        let fs = Arc::new(MockEditorFs::default());
+        let app_data = ResourceUri::parse("file:///D:/app-data/").unwrap();
+        let file_uri = "file:///D:/notes/sample.txt";
+        fs.put(file_uri, b"alpha\nbeta\n".to_vec());
+        let svc = TextEditorService::new(fs.clone(), app_data);
+        let snap = svc
+            .open_file(EditorOpenFileArgs {
+                uri: file_uri.into(),
+                preferred_encoding: None,
+                initial_line: None,
+            })
+            .unwrap();
+
+        let clean = svc
+            .diff_with_disk(EditorDiffWithDiskArgs {
+                draft_id: snap.draft_id.clone(),
+                content: "alpha\nbeta\n".into(),
+                encoding: EditorEncoding::Utf8,
+                line_ending: EditorLineEnding::Lf,
+            })
+            .unwrap();
+        assert!(!clean.has_changes);
+        assert!(!clean.disk_missing);
+        assert!(clean.rows.is_empty());
+
+        let modified = svc
+            .diff_with_disk(EditorDiffWithDiskArgs {
+                draft_id: snap.draft_id.clone(),
+                content: "alpha\ngamma\n".into(),
+                encoding: EditorEncoding::Utf8,
+                line_ending: EditorLineEnding::Lf,
+            })
+            .unwrap();
+        assert!(modified.has_changes);
+        assert!(!modified.disk_missing);
+        assert!(modified
+            .rows
+            .iter()
+            .any(|r| r.kind == EditorDiffRowKind::Delete));
+        assert!(modified
+            .rows
+            .iter()
+            .any(|r| r.kind == EditorDiffRowKind::Insert));
+
+        fs.files.lock().unwrap().remove(file_uri);
+        let missing = svc
+            .diff_with_disk(EditorDiffWithDiskArgs {
+                draft_id: snap.draft_id,
+                content: "alpha\ngamma\n".into(),
+                encoding: EditorEncoding::Utf8,
+                line_ending: EditorLineEnding::Lf,
+            })
+            .unwrap();
+        assert!(missing.has_changes);
+        assert!(missing.disk_missing);
+        assert!(!missing.rows.is_empty());
     }
 }

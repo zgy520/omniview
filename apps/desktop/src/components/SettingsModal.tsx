@@ -665,6 +665,40 @@ export function SettingsModal({
               className="w-20 rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-2 py-1 text-end text-xs text-[var(--ov-fg)] outline-none focus:border-[var(--ov-accent)]"
             />
           </label>
+          <label className="flex items-center justify-between gap-3">
+            <span className="min-w-0 text-[var(--ov-fg)]">
+              {t('settings.editor_indent_kind_default')}
+            </span>
+            <select
+              data-testid="settings-editor-indent-kind"
+              value={editorPrefs.indentKind}
+              onChange={(e) => {
+                const indentKind = e.target.value === 'tabs' ? 'tabs' : 'spaces';
+                void runSetting(() => updateEditorPrefs({ indentKind }).then(() => undefined));
+              }}
+              className="rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-2 py-1 text-xs text-[var(--ov-fg)] outline-none focus:border-[var(--ov-accent)]"
+            >
+              <option value="spaces">{t('editor.indent_spaces')}</option>
+              <option value="tabs">{t('editor.indent_tabs')}</option>
+            </select>
+          </label>
+          <label className="flex items-center justify-between gap-3">
+            <span className="min-w-0 text-[var(--ov-fg)]">
+              {t('settings.editor_tab_size_default')}
+            </span>
+            <select
+              data-testid="settings-editor-tab-size"
+              value={editorPrefs.tabSize}
+              onChange={(e) => {
+                const tabSize = Number.parseInt(e.target.value, 10) === 4 ? 4 : 2;
+                void runSetting(() => updateEditorPrefs({ tabSize }).then(() => undefined));
+              }}
+              className="rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-2 py-1 text-xs text-[var(--ov-fg)] outline-none focus:border-[var(--ov-accent)]"
+            >
+              <option value={2}>2</option>
+              <option value={4}>4</option>
+            </select>
+          </label>
         </div>
 
         <div

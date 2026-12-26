@@ -1579,7 +1579,9 @@
     "editor_wrap_default": "Enable word wrap by default",
     "editor_font_size_default": "Default font size",
     "notes_section_title": "Infinite Canvas & Media",
-    "notes_large_media_mb": "Large media managed/linked prompt threshold (MiB)"
+    "notes_large_media_mb": "Large media managed/linked prompt threshold (MiB)",
+    "editor_indent_kind_default": "Default indentation style",
+    "editor_tab_size_default": "Default indentation width"
   },
   "about": {
     "version": "Version {version}",
@@ -2002,7 +2004,19 @@
     "ctx_copy": "Copy",
     "ctx_paste": "Paste",
     "ctx_select_all": "Select all",
-    "ctx_copy_link": "Copy link"
+    "ctx_copy_link": "Copy link",
+    "view_diff": "View unsaved changes",
+    "diff_review_title": "Diff vs disk",
+    "diff_review_desc": "Differences between disk and current buffer for {name}",
+    "diff_disk_missing": "Disk file no longer exists or was moved: {name}",
+    "diff_no_changes": "No unsaved changes — buffer matches disk.",
+    "md_outline": "Outline",
+    "md_outline_empty": "No headings found",
+    "indent_spaces": "Spaces",
+    "indent_tabs": "Tabs",
+    "indent_spaces_count": "Spaces: {count}",
+    "indent_tabs_count": "Tabs: {count}",
+    "indent_toggle": "Switch indentation style and width"
   },
   "notes": {
     "open_canvas": "Notes Canvas",

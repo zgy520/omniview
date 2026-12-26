@@ -404,6 +404,7 @@ pub fn run() {
             commands::editor::editor_create_draft,
             commands::editor::editor_save,
             commands::editor::editor_save_as,
+            commands::editor::editor_diff_with_disk,
             commands::editor::editor_write_recovery,
             commands::editor::editor_list_recoveries,
             commands::editor::editor_discard_recovery,

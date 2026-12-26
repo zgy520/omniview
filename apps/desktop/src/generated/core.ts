@@ -337,6 +337,10 @@ export type EditorSaveArgs = { draftId: string, content: string, encoding: Edito
 
 export type EditorSaveAsArgs = { draftId: string, targetUri: string, content: string, encoding: EditorEncoding, lineEnding: EditorLineEnding, forceOverwrite: boolean, };
 
+export type EditorDiffWithDiskArgs = { draftId: string, content: string, encoding: EditorEncoding, lineEnding: EditorLineEnding, };
+
+export type EditorDiffWithDiskResult = { has_changes: boolean, disk_missing: boolean, rows: Array<EditorDiffRow>, truncated: boolean, };
+
 export type EditorDiffRowKind = "equal" | "delete" | "insert";
 
 export type EditorDiffRow = { kind: EditorDiffRowKind, left_line: number | null, right_line: number | null, text: string, };
@@ -519,6 +523,7 @@ export type CoreCommandMap = {
   "editor_create_draft": { request: EditorCreateDraftArgs; response: EditorSessionSnapshot };
   "editor_save": { request: EditorSaveArgs; response: EditorSaveResult };
   "editor_save_as": { request: EditorSaveAsArgs; response: EditorSaveResult };
+  "editor_diff_with_disk": { request: EditorDiffWithDiskArgs; response: EditorDiffWithDiskResult };
   "editor_write_recovery": { request: EditorRecoveryWriteArgs; response: null };
   "editor_list_recoveries": { request: undefined; response: Array<EditorRecoveryItem> };
   "editor_discard_recovery": { request: EditorDiscardRecoveryArgs; response: null };
@@ -609,6 +614,7 @@ export const CORE_COMMANDS = {
   editorCreateDraft: "editor_create_draft",
   editorSave: "editor_save",
   editorSaveAs: "editor_save_as",
+  editorDiffWithDisk: "editor_diff_with_disk",
   editorWriteRecovery: "editor_write_recovery",
   editorListRecoveries: "editor_list_recoveries",
   editorDiscardRecovery: "editor_discard_recovery",

@@ -7,8 +7,8 @@
 use crate::state::{spawn_engine, AppState};
 use omniview_core::AppError;
 use omniview_engine::{
-    EditorCloseDraftArgs, EditorConfigKind, EditorCreateDraftArgs, EditorDiscardRecoveryArgs,
-    EditorEncoding, EditorFormatJsonArgs, EditorFormatJsonResult, EditorLineEnding,
+    EditorCloseDraftArgs, EditorConfigKind, EditorCreateDraftArgs, EditorDiffWithDiskArgs,
+    EditorDiffWithDiskResult, EditorDiscardRecoveryArgs, EditorEncoding, EditorFormatJsonArgs, EditorFormatJsonResult, EditorLineEnding,
     EditorOpenFileArgs, EditorRecoveryItem, EditorRecoveryWriteArgs, EditorRenderMarkdownArgs,
     EditorRenderMarkdownResult, EditorSaveArgs, EditorSaveAsArgs, EditorSavePastedImageResult,
     EditorSaveResult, EditorSessionSnapshot, EditorValidateConfigArgs, EditorValidateConfigResult,
@@ -112,6 +112,25 @@ pub(crate) async fn editor_save_as(
             encoding,
             line_ending,
             force_overwrite: force_overwrite.unwrap_or(false),
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn editor_diff_with_disk(
+    state: State<'_, AppState>,
+    draft_id: String,
+    content: String,
+    encoding: EditorEncoding,
+    line_ending: EditorLineEnding,
+) -> Result<EditorDiffWithDiskResult, AppError> {
+    spawn_engine(&state, move |engine| {
+        engine.editor_diff_with_disk_args(EditorDiffWithDiskArgs {
+            draft_id,
+            content,
+            encoding,
+            line_ending,
         })
     })
     .await

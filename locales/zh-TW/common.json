@@ -1579,7 +1579,9 @@
     "editor_wrap_default": "預設開啟自動換行",
     "editor_font_size_default": "預設字級",
     "notes_section_title": "無限畫布與媒體",
-    "notes_large_media_mb": "大型影音託管/參照提示閾值（MiB）"
+    "notes_large_media_mb": "大型影音託管/參照提示閾值（MiB）",
+    "editor_indent_kind_default": "預設縮排方式",
+    "editor_tab_size_default": "預設縮排寬度"
   },
   "about": {
     "version": "版本 {version}",
@@ -2002,7 +2004,19 @@
     "ctx_copy": "複製",
     "ctx_paste": "貼上",
     "ctx_select_all": "全選",
-    "ctx_copy_link": "複製連結"
+    "ctx_copy_link": "複製連結",
+    "view_diff": "檢視未儲存變更",
+    "diff_review_title": "與磁碟檔案對比",
+    "diff_review_desc": "以下為磁碟版本與目前編輯緩衝區的差異：{name}",
+    "diff_disk_missing": "磁碟檔案已不存在或已被移動：{name}",
+    "diff_no_changes": "目前內容與磁碟檔案一致，沒有未儲存變更。",
+    "md_outline": "大綱",
+    "md_outline_empty": "尚無標題",
+    "indent_spaces": "空格",
+    "indent_tabs": "定位字元",
+    "indent_spaces_count": "空格: {count}",
+    "indent_tabs_count": "定位字元: {count}",
+    "indent_toggle": "切換縮排方式與寬度"
   },
   "notes": {
     "open_canvas": "自由畫布",

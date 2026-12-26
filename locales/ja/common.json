@@ -1579,7 +1579,9 @@
     "editor_wrap_default": "行の折り返しを既定で有効にする",
     "editor_font_size_default": "既定のフォントサイズ",
     "notes_section_title": "無限キャンバスとメディア",
-    "notes_large_media_mb": "大容量メディア確認しきい値（MiB）"
+    "notes_large_media_mb": "大容量メディア確認しきい値（MiB）",
+    "editor_indent_kind_default": "既定のインデント方式",
+    "editor_tab_size_default": "既定のインデント幅"
   },
   "about": {
     "version": "バージョン {version}",
@@ -2002,7 +2004,19 @@
     "ctx_copy": "コピー",
     "ctx_paste": "貼り付け",
     "ctx_select_all": "すべて選択",
-    "ctx_copy_link": "リンクをコピー"
+    "ctx_copy_link": "リンクをコピー",
+    "view_diff": "未保存の変更を表示",
+    "diff_review_title": "ディスクとの差分",
+    "diff_review_desc": "ディスク版と現在のバッファの差分: {name}",
+    "diff_disk_missing": "ディスク上のファイルが見つかりません: {name}",
+    "diff_no_changes": "未保存の変更はありません。",
+    "md_outline": "アウトライン",
+    "md_outline_empty": "見出しがありません",
+    "indent_spaces": "スペース",
+    "indent_tabs": "タブ",
+    "indent_spaces_count": "スペース: {count}",
+    "indent_tabs_count": "タブ: {count}",
+    "indent_toggle": "インデント方式と幅を切り替え"
   },
   "notes": {
     "open_canvas": "フリーキャンバス",

@@ -33,13 +33,14 @@ pub use domain_event::{DomainEvent, DomainEventSubscriber, ResourceMutationKind}
 pub use domain_service::{DomainInvokeContext, DomainService};
 pub use editor::{
     EditorCloseDraftArgs, EditorConfigKind, EditorCreateDraftArgs, EditorDiagnostic,
-    EditorDiagnosticSeverity, EditorDiffRow, EditorDiffRowKind, EditorDiscardRecoveryArgs,
-    EditorEncoding, EditorFormatJsonArgs, EditorFormatJsonResult, EditorFsPort, EditorLineEnding,
-    EditorOpenFileArgs, EditorRecoveryItem, EditorRecoveryWriteArgs, EditorRenderMarkdownArgs,
+    EditorDiagnosticSeverity, EditorDiffRow, EditorDiffRowKind, EditorDiffWithDiskArgs,
+    EditorDiffWithDiskResult, EditorDiscardRecoveryArgs, EditorEncoding, EditorFormatJsonArgs,
+    EditorFormatJsonResult, EditorFsPort, EditorLineEnding, EditorOpenFileArgs,
+    EditorRecoveryItem, EditorRecoveryWriteArgs, EditorRenderMarkdownArgs,
     EditorRenderMarkdownResult, EditorSaveArgs, EditorSaveAsArgs, EditorSavePastedImageResult,
     EditorSaveResult, EditorSaveStatus, EditorSessionSnapshot, EditorStatSnapshot,
     EditorValidateConfigArgs, EditorValidateConfigResult, TextEditorPort,
-    EDITOR_LIST_RECOVERIES_COMMAND, MAX_LIGHTWEIGHT_EDIT_BYTES,
+    EDITOR_DIFF_WITH_DISK_COMMAND, EDITOR_LIST_RECOVERIES_COMMAND, MAX_LIGHTWEIGHT_EDIT_BYTES,
 };
 pub use error::{AppError, ErrorCode};
 pub use event::{CancelHandle, CancelToken, EngineEvent, EventSink};

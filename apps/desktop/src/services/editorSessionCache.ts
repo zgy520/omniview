@@ -31,6 +31,9 @@ export interface CachedEditorSession {
   wordWrap: boolean;
   fontSize: number;
   mdPreviewOpen: boolean;
+  mdOutlineOpen?: boolean;
+  indentKind?: 'spaces' | 'tabs';
+  tabSize?: 2 | 4;
   autoSave: boolean;
   /** Opaque CodeMirror `EditorState` saved on unmount to preserve Undo/Redo & selection. */
   opaqueEditorState?: unknown;
