@@ -118,6 +118,7 @@ describe('JSON Power Suite (P0 Repair/Lossless/Folding/Copy + P1 JSONPath/Embedd
     // Right-click node context menu: Copy Pointer & Jump to Source Line
     fireEvent.contextMenu(screen.getByTestId('json-row-$.users'));
     expect(screen.getByTestId('json-node-context-menu')).toBeInTheDocument();
+    fireEvent.click(await screen.findByTestId('ctx-node-path'));
     fireEvent.click(screen.getByTestId('json-ctx-copy-pointer'));
     expect(writeText).toHaveBeenCalledWith('/users');
 

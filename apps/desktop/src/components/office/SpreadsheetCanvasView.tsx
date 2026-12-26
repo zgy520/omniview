@@ -1,3 +1,4 @@
+import { contributeContextMenuItems } from '../../utils/contextMenuContributions';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { engineClient, nextEngineRequestId } from '../../services/engineClient';
@@ -715,7 +716,10 @@ export function SpreadsheetCanvasView({
     [selectionLoaded, normSel, lookupCell, paintTick],
   );
 
-  const copySelection = useCallback(() => {
+  // Whole-axis commands must never silently copy a partial row or column.
+  const maxCopyRows = 2001;
+  const maxCopyCols = 201;
+  const copySelection = useCallback((range: NormalizedSelection = normSel) => {
     const showNotice = (notice: 'copied' | 'failed' | 'truncated') => {
       setCopyNotice(notice);
       if (copyNoticeTimerRef.current !== null) {
@@ -732,12 +736,12 @@ export function SpreadsheetCanvasView({
     }
 
     if (projectedRows && totalRows === 0) return;
-    const rowCap = Math.min(normSel.r1, normSel.r0 + 2000);
-    const colCap = Math.min(normSel.c1, normSel.c0 + 200);
-    const truncated = normSel.r1 - normSel.r0 > 2000 || normSel.c1 - normSel.c0 > 200;
+    const rowCap = Math.min(range.r1, range.r0 + maxCopyRows - 1);
+    const colCap = Math.min(range.c1, range.c0 + maxCopyCols - 1);
+    const truncated = range.r1 > rowCap || range.c1 > colCap;
     const boundedSel: NormalizedSelection = {
-      r0: normSel.r0,
-      c0: normSel.c0,
+      r0: range.r0,
+      c0: range.c0,
       r1: rowCap,
       c1: colCap,
     };
@@ -1927,7 +1931,44 @@ export function SpreadsheetCanvasView({
     setColWidths((prev) => ({ ...prev, [colIdx]: targetW }));
   }
 
+  function sortColumn(col: number, direction: SortDirection) {
+    setSortCol(col);
+    setSortDir(direction);
+  }
+
+  function openCellMenu(e: React.MouseEvent<HTMLDivElement>) {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    const keyboard = !e.clientX && !e.clientY;
+    if (!keyboard && (x <= rowGutter || y <= headerH)) return;
+    const hit = keyboard ? { row: selectedRow, col: selectedCol } : hitTestGrid(x, y);
+    if (!hit || hit.row >= totalRows || hit.col >= totalCols) return;
+    const { row, col } = hit;
+    const inside = row >= normSel.r0 && row <= normSel.r1 && col >= normSel.c0 && col <= normSel.c1;
+    const range = inside ? normSel : { r0: row, r1: row, c0: col, c1: col };
+    if (!inside) {
+      setSelection({ startRow: row, startCol: col, endRow: row, endCol: col });
+      onStateChange({ selectedRow: physicalRow(row), selectedCol: col });
+    }
+    const cell = lookupCell(row, col);
+    const copyGroup = { id: 'copy-range', label: t('menu.copy_axis') };
+    const multiple = range.r0 !== range.r1 || range.c0 !== range.c1;
+    contributeContextMenuItems([
+      { id: 'cell-copy', label: t(multiple ? 'text_viewer.md_ctx_copy' : 'office_viewer.copy_cell'), run: () => copySelection(range) },
+      ...(totalCols <= maxCopyCols ? [{ id: 'row-copy', group: copyGroup, label: t('menu.copy_row'),
+        run: () => copySelection({ r0: row, r1: row, c0: 0, c1: totalCols - 1 }) }] : []),
+      ...(totalRows <= maxCopyRows ? [{ id: 'column-copy', group: copyGroup, label: t('menu.copy_column'),
+        run: () => copySelection({ r0: 0, r1: totalRows - 1, c0: col, c1: col }) }] : []),
+      { id: 'sort-asc', label: t('office_viewer.sort_asc'), run: () => sortColumn(col, 'asc') },
+      { id: 'sort-desc', label: t('office_viewer.sort_desc'), run: () => sortColumn(col, 'desc') },
+      ...(cell.loaded && cell.text.trim() ? [{ id: 'filter-value', label: t('menu.filter_value'),
+        run: () => setColFilterTexts(prev => ({ ...prev, [col]: cell.text })) }] : []),
+    ]);
+  }
+
   function handleGridMouseDown(e: React.MouseEvent<HTMLDivElement>) {
+    if (e.button !== 0) return;
     const el = scrollerRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
@@ -2202,10 +2243,7 @@ export function SpreadsheetCanvasView({
           type="button"
           data-testid="office-sort-asc-btn"
           aria-pressed={sortCol === selectedCol && sortDir === 'asc'}
-          onClick={() => {
-            setSortCol(selectedCol);
-            setSortDir('asc');
-          }}
+          onClick={() => sortColumn(selectedCol, 'asc')}
           className={`ov-btn-ghost shrink-0 ${sortCol === selectedCol && sortDir === 'asc' ? 'ov-btn-ghost-active' : ''}`}
         >
           {t('office_viewer.sort_asc')}
@@ -2214,10 +2252,7 @@ export function SpreadsheetCanvasView({
           type="button"
           data-testid="office-sort-desc-btn"
           aria-pressed={sortCol === selectedCol && sortDir === 'desc'}
-          onClick={() => {
-            setSortCol(selectedCol);
-            setSortDir('desc');
-          }}
+          onClick={() => sortColumn(selectedCol, 'desc')}
           className={`ov-btn-ghost shrink-0 ${sortCol === selectedCol && sortDir === 'desc' ? 'ov-btn-ghost-active' : ''}`}
         >
           {t('office_viewer.sort_desc')}
@@ -2283,7 +2318,7 @@ export function SpreadsheetCanvasView({
           type="button"
           data-testid="xlsx-copy-cell-btn"
           aria-label={copyNotice === 'copied' ? t('office_viewer.copied') : t('office_viewer.copy_cell')}
-          onClick={copySelection}
+          onClick={() => copySelection()}
           className="ov-btn-ghost ov-md-tool"
         >
           <IconCopy size={13} />
@@ -2568,6 +2603,7 @@ export function SpreadsheetCanvasView({
           ref={scrollerRef}
           onScroll={handleScroll}
           onWheel={handleGridWheel}
+          onContextMenu={openCellMenu}
           onMouseDown={handleGridMouseDown}
           data-testid="office-sheet-scroller"
           className="absolute inset-0 cursor-cell overflow-auto bg-transparent"

@@ -361,6 +361,7 @@ describe('P2-02 ExplorerView file management flows', () => {
             onVerifyCollectionEntry={vi.fn()}
             onOpenCollectionEntry={vi.fn()}
             contextMenu={{ x: 120, y: 400, item: SAMPLE_ITEMS[0] }}
+            onCloseContextMenu={vi.fn()}
             onRunFolderAction={vi.fn()}
             selectedCount={1}
             surfaceRef={surfaceRef}
@@ -374,7 +375,7 @@ describe('P2-02 ExplorerView file management flows', () => {
       );
 
       const menu = await screen.findByTestId('explorer-context-menu');
-      expect(menu.className).toContain('max-h-[calc(100vh-16px)]');
+      expect(menu.className).toContain('ov-context-menu');
       expect(menu.className).toContain('overflow-y-auto');
       const top = parseFloat(menu.style.top);
       expect(top).toBeGreaterThanOrEqual(8);

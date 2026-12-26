@@ -22,7 +22,7 @@ import {
 } from './epubPagination';
 import { formatDecimal, formatInteger } from './epubFormat';
 
-const LAYOUT_OPTIONS: { id: EpubLayoutMode; key: string }[] = [
+export const LAYOUT_OPTIONS: { id: EpubLayoutMode; key: string }[] = [
   { id: 'scroll', key: 'epub_viewer.layout_scroll' },
   { id: 'single', key: 'epub_viewer.layout_single' },
   { id: 'spread', key: 'epub_viewer.layout_spread' },

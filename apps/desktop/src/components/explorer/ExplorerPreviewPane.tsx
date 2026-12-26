@@ -117,6 +117,10 @@ export function ExplorerPreviewPane({
         // The shell shows one menu for files everywhere; add what only a preview needs.
         if (e.defaultPrevented || !previewDoc) return;
         const fromViewer = takeContextMenuContributions();
+        if (fromViewer.some(action => action.objectOnly)) {
+          contributeContextMenuItems(fromViewer);
+          return;
+        }
         contributeContextMenuItems([
           { id: 'preview-open', label: t('explorer.preview_open'), run: () => onOpenItem(previewItem) },
           { id: 'preview-reload', label: t('app_shell.reload_file'), run: onReload },

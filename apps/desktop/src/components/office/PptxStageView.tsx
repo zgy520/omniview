@@ -1,3 +1,4 @@
+import { contributeContextMenuItems } from '../../utils/contextMenuContributions';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { engineClient } from '../../services/engineClient';
@@ -324,6 +325,7 @@ export function PptxStageView({
   const paletteCommandsRef = useRef<() => ViewerPaletteCommand[]>(() => []);
   paletteCommandsRef.current = () => [
     {
+      inContextMenu: true,
       id: 'pptx-presentation',
       label: t('office_viewer.present_mode'),
       shortcut: 'F5',
@@ -761,6 +763,10 @@ export function PptxStageView({
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           <div
             ref={stageViewportRef}
+            onContextMenu={() => contributeContextMenuItems([
+              ...(slideIndex > 0 ? [{ id: 'slide-prev', label: t('office_viewer.prev_slide'), run: onPrevSlide }] : []),
+              ...(slideIndex < info.slide_count - 1 ? [{ id: 'slide-next', label: t('office_viewer.next_slide'), run: onNextSlide }] : []),
+            ])}
             className="flex min-h-0 flex-1 items-center-safe justify-center-safe overflow-auto bg-[var(--ov-surface)] p-6"
           >
             <div

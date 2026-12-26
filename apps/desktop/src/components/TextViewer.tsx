@@ -144,7 +144,6 @@ export function TextViewer({
   onOpenUri,
   onRevealUri,
   onReloadTab,
-  onCloseTab,
   onOpenWithDefaultApp,
   onRequestEdit,
 }: TextViewerProps) {
@@ -271,6 +270,7 @@ export function TextViewer({
   const smallWrapOverflowRef = useRef<boolean>(false);
   // LOG-23: scrollbar-drag target line hint, cleared shortly after settling.
   const [dragTargetLine, setDragTargetLine] = useState<number | null>(null);
+  const [showLineNumbers, setShowLineNumbers] = useState(true);
   const [wrap, setWrap] = useState<boolean>(savedView?.wrap ?? false);
   const [logFixedPrefix, setLogFixedPrefix] = useState<LogFixedPrefix>(() => parseLogFixedPrefix(savedView?.logFixedPrefix));
   const [showWhitespace, setShowWhitespace] = useState<boolean>(savedView?.showWhitespace ?? false);
@@ -1691,6 +1691,11 @@ export function TextViewer({
   );
 
   const logToolbar = adaptiveCaps.isLogProfile && viewMode === 'source';
+  const openLineMenu = useCallback((payload: NonNullable<typeof contextMenu>) => {
+    const original = logToolbar && logFixedPrefix.mode !== 'off' && scrollRef.current
+      ? readFixedLogCopy(scrollRef.current) : null;
+    setContextMenu(original && payload.selectedText ? { ...payload, selectedText: original } : payload);
+  }, [logToolbar, logFixedPrefix.mode]);
   const handleLogWheelZoom = useCallback((step: -1 | 1) => {
     const next = adjustFontSize(step);
     emitZoomFeedback(`${Math.round((next / DEFAULT_FONT_SIZE) * 100)}%`);
@@ -2139,9 +2144,9 @@ export function TextViewer({
           void navigator.clipboard.writeText(fullPath).catch(() => {});
         }
       },
-      onCloseTab: onCloseTab ? () => onCloseTab(tab.doc_id) : undefined,
+      docId: tab.doc_id,
     }),
-    [onCloseTab, onOpenWithDefaultApp, onReloadTab, onRevealUri, tab.doc_id, tab.metadata.title, tab.uri],
+    [onOpenWithDefaultApp, onReloadTab, onRevealUri, tab.doc_id, tab.metadata.title, tab.uri],
   );
 
   // Layered Escape dismissibles for TextViewer overlays & bars
@@ -3549,6 +3554,17 @@ export function TextViewer({
               ref={scrollRef}
               tabIndex={-1}
               onScroll={handleScroll}
+              onKeyDown={event => {
+                if (event.target !== event.currentTarget || viewMode !== 'source' ||
+                    !(event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) return;
+                const row = event.currentTarget.querySelector<HTMLElement>(`[data-testid="log-line-${focusedLine?.line_number}"]`)
+                  ?? event.currentTarget.querySelector<HTMLElement>('[data-testid^="log-line-"]');
+                if (!row) return;
+                event.preventDefault();
+                const rect = row.getBoundingClientRect();
+                row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true,
+                  clientX: rect.x + 16, clientY: rect.y + rect.height / 2 }));
+              }}
               onCopy={(event) => {
                 if (viewMode !== 'source' || !adaptiveCaps.isLogProfile ||
                     sourceLocating || logFixedPrefix.mode === 'off') return;
@@ -3570,6 +3586,7 @@ export function TextViewer({
                 }
               }}
               data-testid="text-virtual-scroller"
+              data-hide-numbers={!showLineNumbers || undefined}
               className="ov-text-mono relative min-h-0 flex-1 overflow-auto outline-none"
               style={{ fontSize: `${fontSize}px`, lineHeight: `${lineHeight}px` }}
             >
@@ -3681,7 +3698,7 @@ export function TextViewer({
                       onFocusLine={setFocusedLine}
                       onInspectLine={openInspector}
                       onLoadMoreLine={stableLoadMoreLine}
-                      onOpenContextMenu={setContextMenu}
+                      onOpenContextMenu={openLineMenu}
                       onToggleBookmark={bookmarkSuite.available ? bookmarkSuite.handleToggleBookmark : undefined}
                       onToggleStackHead={handleToggleStackHead}
                       onToggleContext={stableToggleContext}
@@ -3880,8 +3897,28 @@ export function TextViewer({
 
       {/* Selection / Line Right-Click Quick Context Menu */}
       <TextContextMenu
+        key={contextMenu?.line.line_number}
         menu={contextMenu}
         menuRef={contextMenuRef}
+        log={logToolbar}
+        wrap={wrap}
+        showNumbers={showLineNumbers}
+        onToggleNumbers={searchFilter.isFilterActive ? undefined : () => setShowLineNumbers(v => !v)}
+        onToggleWrap={() => { progress.accept(); setWrap(w => !w); }}
+        onFind={handleFindText}
+        onBookmark={bookmarkSuite.available ? bookmarkSuite.handleToggleBookmark : undefined}
+        onSelectAll={contextMenu && info?.indexing_complete && !searchFilter.isFilterActive &&
+          totalLines > 0 && lines.length === totalLines && scrollRef.current?.querySelectorAll('[data-source-content]').length === totalLines &&
+          !scrollRef.current.querySelector('[data-truncated],[data-clipped-start],[data-gap-after]') ? () => {
+            const rows = scrollRef.current?.querySelectorAll('[data-source-content]');
+            if (!rows?.length) return;
+            const range = document.createRange();
+            range.setStartBefore(rows[0]);
+            range.setEndAfter(rows[rows.length - 1]);
+            const selection = document.getSelection();
+            selection?.removeAllRanges();
+            selection?.addRange(range);
+          } : undefined}
         onHighlightSelection={searchFilter.handleAddHighlightRule}
         onQuickFilter={searchFilter.handleQuickFilter}
         onInspectLine={openInspector}

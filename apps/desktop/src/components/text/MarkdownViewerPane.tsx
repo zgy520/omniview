@@ -1313,7 +1313,10 @@ export function MarkdownViewerPane({
   const handleReaderContextMenu = (e: ReactMouseEvent<HTMLElement>) => {
     const target = e.target as Element | null;
     const article = articleRef.current;
-    const selectedText = window.getSelection()?.toString() ?? '';
+    const range = window.getSelection();
+    const selectedText = range?.anchorNode && range.focusNode && article?.contains(range.anchorNode) &&
+      article.contains(range.focusNode) && target && range.rangeCount && range.getRangeAt(0).intersectsNode(target)
+      ? range.toString() : '';
     const selection = selectedText.trim();
     const link = target?.closest?.('a[href]');
     const linkHref = link && article?.contains(link) ? link.getAttribute('href') : null;
@@ -1366,7 +1369,14 @@ export function MarkdownViewerPane({
         run: () => writeClipboard(formulaTex),
       });
     }
-    contributeContextMenuItems(items);
+    const code = target?.closest('pre')?.querySelector('code');
+    if (code && !selection && !formulaTex) {
+      items.push({ id: 'md-copy-code', label: t('menu.copy_code'), run: () => writeClipboard(code.textContent ?? '') });
+    }
+    const objectActions = items.filter(item => item.id !== 'md-select-all');
+    contributeContextMenuItems(objectActions.length
+      ? objectActions.map(item => ({ ...item, objectOnly: true }))
+      : items);
   };
 
   const openLocalImage = (relPath: string) => {

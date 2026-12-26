@@ -238,7 +238,10 @@ export function useShellMenus({
         setFileContextMenu(null);
       }
     };
-    const dismissContextMenu = () => setFileContextMenu(null);
+    const dismissContextMenu = (e: Event) => {
+      if (e.target instanceof Node && contextMenuRef.current?.contains(e.target)) return;
+      setFileContextMenu(null);
+    };
     window.addEventListener('mousedown', onPointerDown);
     if (fileContextMenu) {
       window.addEventListener('blur', dismissContextMenu);
@@ -282,21 +285,16 @@ export function useShellMenus({
       uri: string,
       docId: number | null,
       viewerItems: ContextMenuContribution[] = [],
+      origin: FileContextMenuState['origin'] = 'file',
     ) => {
       e.preventDefault();
       e.stopPropagation();
-      const menuWidth = 224;
-      const menuHeight = (docId !== null ? 288 : 96) + viewerItems.length * 30;
-      const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
-      const vh = typeof window !== 'undefined' ? window.innerHeight : 720;
       // A right click inside a document frame (EPUB books) reports frame coordinates.
       const point = toTopClientPoint(e.target as Node, e.clientX, e.clientY);
-      const x = Math.max(8, Math.min(point.x, vw - menuWidth));
-      const y = Math.max(8, Math.min(point.y, vh - menuHeight));
       setFileMenuOpen(false);
       setViewMenuOpen(false);
       setTabMenuOpen(false);
-      setFileContextMenu({ x, y, uri, docId, viewerItems });
+      setFileContextMenu({ ...point, uri, docId, viewerItems, origin });
     },
     [],
   );
@@ -334,7 +332,7 @@ export function useShellMenus({
         // Content of a document frame belongs to the workspace that shows the frame.
         mainWorkspaceRef.current?.contains(topLevelHost(target))
       ) {
-        openFileContextMenu(e, focusedTab.uri, focusedTab.doc_id, viewerItems);
+        openFileContextMenu(e, focusedTab.uri, focusedTab.doc_id, viewerItems, 'body');
       } else {
         setFileContextMenu(null);
       }

@@ -2,11 +2,9 @@ import { useEffect, useRef, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type { DirectoryTab } from '../store/appStore';
-import { handleMenuKeyDown, useMenuFocus } from '../utils/focusTrap';
+import { ContextMenu } from './ContextMenu';
+import { useMenuFocus } from '../utils/focusTrap';
 import { DISMISS_PRIORITY, registerDismissible } from '../utils/shortcut';
-
-const MENU_WIDTH = 224;
-const MENU_HEIGHT = 200;
 
 export interface DirectoryTabMenuProps {
   tab: DirectoryTab;
@@ -65,25 +63,12 @@ export function DirectoryTabMenu({
     { id: 'pin', label: t(tab.pinned ? 'explorer.unpin_tab' : 'explorer.pin_tab'), run: onTogglePin },
     { id: 'lock', label: t(tab.lockedRootUri ? 'explorer.unlock_root' : 'explorer.lock_root'), run: onToggleLock },
     { id: 'close', label: t('explorer.close_tab'), run: tab.pinned ? undefined : onCloseTab, separated: true },
-    { id: 'close-right', label: t('app_shell.close_tabs_to_right'), run: onCloseToRight },
     { id: 'close-others', label: t('app_shell.close_other_tabs'), run: onCloseOthers },
+    { id: 'close-right', label: t('app_shell.close_tabs_to_right'), run: onCloseToRight },
   ];
 
   return createPortal(
-    <div
-      ref={menuRef}
-      role="menu"
-      aria-label={t('menu.context_menu')}
-      data-testid={`directory-tab-menu-${tab.viewId}`}
-      onKeyDown={(event) => handleMenuKeyDown(menuRef.current, event)}
-      onContextMenu={(event) => event.preventDefault()}
-      style={{
-        left: Math.max(8, Math.min(x, window.innerWidth - MENU_WIDTH - 8)),
-        top: Math.max(8, Math.min(y, window.innerHeight - MENU_HEIGHT - 8)),
-        width: MENU_WIDTH,
-      }}
-      className="ov-popover fixed z-50 flex flex-col rounded-lg p-1 text-xs"
-    >
+    <ContextMenu menuRef={menuRef} x={x} y={y} testId={`directory-tab-menu-${tab.viewId}`} onClose={onClose}>
       {items.map((item) => item.run && (
         <div key={item.id} className="min-w-0">
           {item.separated && <div className="ov-menu-separator" />}
@@ -101,7 +86,7 @@ export function DirectoryTabMenu({
           </button>
         </div>
       ))}
-    </div>,
+    </ContextMenu>,
     document.body,
   );
 }

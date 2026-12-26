@@ -70,10 +70,10 @@ export function buildExplorerContextActions(input: {
       ? [{ id: 'open_default' as const, labelKey: 'app_shell.open_with_default_app', enabled: single }]
       : []),
     { id: 'reveal', labelKey: 'explorer.reveal_in_system', enabled: single },
-    { id: 'copy_name', labelKey: 'explorer.copy_name', enabled: any },
+    { id: 'copy_name', labelKey: input.isFile && single ? 'menu.copy_name' : 'explorer.copy_name', enabled: any },
     // Copy system path goes through the host boundary (single target);
     // the bare path never enters frontend state.
-    { id: 'copy_path', labelKey: 'explorer.copy_system_path', enabled: single },
+    { id: 'copy_path', labelKey: input.isFile ? 'menu.copy_path' : 'explorer.copy_system_path', enabled: single },
     ...(writable
       ? [
           { id: 'cut' as const, labelKey: 'explorer.cut', enabled: any },

@@ -1,3 +1,4 @@
+import { contributeContextMenuItems } from '../../utils/contextMenuContributions';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { engineClient, nextEngineRequestId } from '../../services/engineClient';
@@ -837,6 +838,21 @@ export function DocxReaderView({
         <div
           ref={scrollRef}
           onScroll={handleArticleScroll}
+          onContextMenu={event => {
+            const selection = event.currentTarget.ownerDocument.getSelection();
+            if (!selection?.rangeCount || selection.isCollapsed || !event.currentTarget.contains(selection.anchorNode) ||
+                !event.currentTarget.contains(selection.focusNode) || !selection.getRangeAt(0).intersectsNode(event.target as Node)) return;
+            const text = selection.toString();
+            contributeContextMenuItems([
+              { id: 'docx-copy', objectOnly: true, label: t('text_viewer.md_ctx_copy'),
+                run: () => void navigator.clipboard?.writeText(text).catch(() => {}) },
+              { id: 'docx-find', objectOnly: true, label: t('text_viewer.md_ctx_find_selection'), run: () => {
+                setSearchQuery(text.trim());
+                setSearchOpen(true);
+                window.setTimeout(() => searchInputRef.current?.focus(), 0);
+              } },
+            ]);
+          }}
           className={'min-h-0 min-w-0 flex-1 bg-[var(--ov-surface)] p-6 ' + (docxBlocks ? 'flex flex-col overflow-hidden' : 'overflow-auto')}
         >
           {loadFailed ? (

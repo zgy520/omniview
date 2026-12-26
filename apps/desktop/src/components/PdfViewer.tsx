@@ -1,5 +1,6 @@
 import { appendDocRefToCanvas } from '../services/notesBridge';
 import { consumePendingViewerJump, subscribeViewerJump } from '../utils/viewerJumpBus';
+import { contributeContextMenuItems } from '../utils/contextMenuContributions';
 import {
   useCallback,
   useEffect,
@@ -33,7 +34,7 @@ import { PdfSplitPane } from './pdf/PdfSplitPane';
 import { usePdfBookmarks } from './pdf/usePdfBookmarks';
 import { addBookmarkCommand, isAddBookmarkShortcut } from '../viewers/bookmarkCapability';
 import { subscribeViewerEvents } from '../services/viewerEvents';
-import { PdfViewerControls } from './pdf/PdfViewerControls';
+import { PdfViewerControls, LAYOUT_BUTTONS } from './pdf/PdfViewerControls';
 import {
   PDF_CSS_PT_SCALE,
   canCopyPdfDocument,
@@ -89,7 +90,6 @@ import {
 } from '../utils/shortcut';
 import { registerViewerFlusher } from '../utils/viewerFlush';
 import { useReadingProgress } from '../utils/readingProgress';
-import { formatResourceUriLocation } from '../utils/resourceUri';
 import { emitZoomFeedback, registerViewportFitController } from '../utils/viewportFitRegistry';
 import {
   registerViewerCommandProvider,
@@ -239,9 +239,6 @@ function parsePersistedPdfState(
 export function PdfViewer({
   tab,
   onOpenUri,
-  onRevealUri,
-  onReloadTab,
-  onOpenWithDefaultApp,
 }: PdfViewerProps) {
   const { t } = useTranslation('common');
   const theme = useAppStore((s) => s.theme);
@@ -2365,6 +2362,7 @@ export function PdfViewer({
         run: () => setSplitOpen((v) => !v),
       },
       {
+        inContextMenu: true,
         id: 'pdf-presentation',
         label: t('pdf_viewer.presentation_mode'),
         shortcut: 'F5',
@@ -2752,6 +2750,13 @@ export function PdfViewer({
           <div
             ref={stageRef}
             data-testid="pdf-viewport-stage"
+            onContextMenu={e => {
+              if (!e.defaultPrevented) contributeContextMenuItems(LAYOUT_BUTTONS.map(option => ({
+                id: 'layout-' + option.id, group: { id: 'layout', label: t('pdf_viewer.section_layout') },
+                label: t(option.key) + (layout === option.id ? ' ✓' : ''),
+                run: () => { progress.accept(); setLayout(option.id); },
+              })));
+            }}
             data-pdf-reading-surface="main"
             onPointerDownCapture={() => setLastReadingSurface('main')}
             onClickCapture={() => setLastReadingSurface('main')}
@@ -3094,27 +3099,6 @@ export function PdfViewer({
               defaultPageTitle: t('notes.default_page'),
             },
           });
-        }}
-        fileActions={{
-          onReload: onReloadTab ? () => onReloadTab(tab.doc_id) : undefined,
-          onRevealInFolder: () => {
-            if (onRevealUri) {
-              onRevealUri(tab.uri);
-            } else {
-              void engineClient.revealInFileManager(tab.uri);
-            }
-          },
-          onOpenWithDefaultApp: () => {
-            if (onOpenWithDefaultApp) {
-              onOpenWithDefaultApp(tab.uri);
-            } else {
-              void engineClient.openWithDefaultApp(tab.uri);
-            }
-          },
-          onCopyPath: () => {
-            const fullPath = formatResourceUriLocation(tab.uri, tab.metadata.title).fullPath;
-            void writeClipboard(fullPath, 'menu.path_copied');
-          },
         }}
         onClose={() => setSelectionMenu(null)}
       />

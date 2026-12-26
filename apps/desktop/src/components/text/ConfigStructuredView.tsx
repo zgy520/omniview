@@ -1,3 +1,4 @@
+import { contributeContextMenuItems } from '../../utils/contextMenuContributions';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useTransientHint } from '../../hooks/useTransientHint';
@@ -281,6 +282,12 @@ export function ConfigStructuredView({
                           <div
                             key={entry.id}
                             data-testid={`cfg-entry-${entry.lineNumber}`}
+                            onContextMenu={() => contributeContextMenuItems([
+                              { id: 'config-path', label: t('text_viewer.cfg_copy_path'), run: () => copyText(`p-${entry.id}`, entry.fullPath) },
+                              ...(!isMasked && entry.value ? [{ id: 'config-value', label: t('text_viewer.json_copy_value'),
+                                run: () => copyText(`v-${entry.id}`, entry.value) }] : []),
+                              { id: 'config-source', label: t('text_viewer.mode_source'), run: () => onJumpToSourceLine(entry.lineNumber) },
+                            ])}
                             data-bm-line={entry.lineNumber}
                             className="group flex flex-col gap-1 border-b border-[var(--ov-border-subtle)] px-3 py-1.5 last:border-b-0 hover:bg-[var(--ov-surface)]"
                             style={{ fontSize: `${Math.max(12, Math.min(17, fontSize))}px` }}

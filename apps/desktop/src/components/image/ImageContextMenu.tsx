@@ -1,6 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { clampContextMenuPosition } from '../../utils/contextMenuPosition';
+import { ContextMenu } from '../ContextMenu';
 import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 import { FileContextMenuActions } from '../FileContextMenuActions';
 import {
@@ -28,7 +28,7 @@ interface ImageContextMenuProps {
   onOpenWithDefaultApp?: () => void;
   onCopyPath: () => void;
   onRevealInFolder: () => void;
-  onCloseTab?: () => void;
+  docId?: number;
 }
 
 export function ImageContextMenu({
@@ -47,21 +47,10 @@ export function ImageContextMenu({
   onOpenWithDefaultApp,
   onCopyPath,
   onRevealInFolder,
-  onCloseTab,
+  docId,
 }: ImageContextMenuProps) {
   const { t } = useTranslation('common');
   const menuRef = useRef<HTMLDivElement | null>(null);
-  const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
-
-  useLayoutEffect(() => {
-    const estW = 224;
-    const estH = 380;
-    const el = menuRef.current;
-    const rect = el ? el.getBoundingClientRect() : null;
-    const w = rect && rect.width > 0 ? rect.width : estW;
-    const h = rect && rect.height > 0 ? rect.height : estH;
-    setPos(clampContextMenuPosition(x, y, w, h));
-  }, [x, y]);
 
   useEffect(() => {
     const onPointerDown = (e: globalThis.PointerEvent) => {
@@ -88,18 +77,8 @@ export function ImageContextMenu({
     fn();
   };
 
-  const fallbackPos = clampContextMenuPosition(x, y, 224, 380);
-  const effectivePos = pos ?? fallbackPos;
-
   return (
-    <div
-      ref={menuRef}
-      role="menu"
-      data-testid="image-context-menu"
-      style={{ insetInlineStart: `${effectivePos.x}px`, top: `${effectivePos.y}px` }}
-      onPointerDown={(e) => e.stopPropagation()}
-      className="ov-popover fixed z-50 flex min-w-52 flex-col rounded-lg p-1 text-xs"
-    >
+    <ContextMenu menuRef={menuRef} x={x} y={y} testId="image-context-menu" onClose={onClose}>
       <button
         type="button"
         role="menuitem"
@@ -125,19 +104,6 @@ export function ImageContextMenu({
           <span>{t('notes.excerpt_to_canvas')}</span>
         </button>
       )}
-      <button
-        type="button"
-        role="menuitem"
-        data-testid="image-ctx-print"
-        onClick={() => run(onPrint)}
-        className="ov-menu-item justify-between gap-3"
-      >
-        <span className="flex items-center gap-2">
-          <IconPrint size={13} className="shrink-0 text-[var(--ov-muted)]" />
-          <span>{t('image_viewer.print_image')}</span>
-        </span>
-        <kbd className="ov-kbd">Ctrl+P</kbd>
-      </button>
 
       <div className="my-1 border-t border-[var(--ov-border-subtle)]" />
 
@@ -165,7 +131,7 @@ export function ImageContextMenu({
           <span className="inline-flex w-[13px] justify-center font-mono text-[10px] text-[var(--ov-muted)]">
             1:1
           </span>
-          <span>{t('image_viewer.actual_size')}</span>
+          <span>{t('menu.image_actual_size')}</span>
         </span>
         <kbd className="ov-kbd">1</kbd>
       </button>
@@ -201,22 +167,34 @@ export function ImageContextMenu({
 
       <div className="my-1 border-t border-[var(--ov-border-subtle)]" />
 
+      <button
+        type="button"
+        role="menuitem"
+        data-testid="image-ctx-print"
+        onClick={() => run(onPrint)}
+        className="ov-menu-item justify-between gap-3"
+      >
+        <span className="flex items-center gap-2">
+          <IconPrint size={13} className="shrink-0 text-[var(--ov-muted)]" />
+          <span>{t('image_viewer.print_image')}</span>
+        </span>
+        <kbd className="ov-kbd">Ctrl+P</kbd>
+      </button>
       <FileContextMenuActions
         resourceUri={resourceUri}
         onReload={onReload}
         onRevealInFolder={onRevealInFolder}
         onOpenWithDefaultApp={onOpenWithDefaultApp}
         onCopyPath={onCopyPath}
-        onCloseTab={onCloseTab}
+        docId={docId}
         onAfterAction={onClose}
         testIds={{
           reload: 'image-ctx-reload',
           reveal: 'image-ctx-reveal-folder',
           openDefault: 'image-ctx-open-default-app',
           copyPath: 'image-ctx-copy-path',
-          closeTab: 'image-ctx-close-tab',
         }}
       />
-    </div>
+    </ContextMenu>
   );
 }

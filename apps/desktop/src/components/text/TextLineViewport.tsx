@@ -821,15 +821,16 @@ const TextLineRow = memo(
           onContextMenu={(e) => {
             e.preventDefault();
             onFocusLine(line);
-            const sel =
-              typeof window !== 'undefined'
-                ? (window.getSelection()?.toString().trim() ?? '')
-                : '';
+            const selection = window.getSelection();
+            const viewport = e.currentTarget.closest('[data-testid="text-virtual-scroller"]');
+            const inRow = !selection?.rangeCount || (selection.getRangeAt(0).intersectsNode(e.currentTarget) &&
+              (!viewport || (viewport.contains(selection.anchorNode) && viewport.contains(selection.focusNode))));
+            const sel = inRow ? selection?.toString() ?? '' : '';
             onOpenContextMenu({
               x: e.clientX,
               y: e.clientY,
               selectedText: sel,
-              line,
+              line: { ...line, text: effectiveText, truncated: effectiveTruncated, clipped_start: clippedStart },
             });
           }}
           className={`group flex items-stretch ${fixedGutter ? '' : gutterAccent} ${rowBg} ${focusRing}`}
@@ -932,7 +933,7 @@ const TextLineRow = memo(
                   {row.collapsed ? `+${row.hiddenStackLines}` : '▾'}
                 </button>
               )}
-              <span className="ov-num text-end text-xs text-[var(--ov-muted)]/60">
+              <span data-source-number className="ov-num text-end text-xs text-[var(--ov-muted)]/60">
                 {line.line_number + 1}
               </span>
             </div>

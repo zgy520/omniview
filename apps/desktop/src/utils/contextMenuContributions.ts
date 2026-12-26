@@ -2,6 +2,9 @@
 export interface ContextMenuContribution {
   id: string;
   label: string;
+  /** A link, formula or selection owns the menu, without document or tab actions. */
+  objectOnly?: boolean;
+  group?: { id: string; label: string };
   run: () => void;
 }
 

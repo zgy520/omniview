@@ -85,7 +85,7 @@ describe('WS-03 window handoff & detach UI', () => {
     const onCloseMenu = vi.fn();
     render(
       <ShellFileContextMenu
-        menu={{ x: 10, y: 10, uri: sampleTab.uri, docId: 77, viewerItems: [] }}
+        menu={{ origin: 'tab', x: 10, y: 10, uri: sampleTab.uri, docId: 77, viewerItems: [] }}
         menuRef={createRef<HTMLDivElement>()}
         tabs={[sampleTab]}
         pinnedDocIds={[]}

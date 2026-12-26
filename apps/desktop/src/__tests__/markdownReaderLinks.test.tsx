@@ -303,8 +303,8 @@ describe('Markdown reader links, history, shortcuts and context menu', () => {
 
     fireEvent.contextMenu(screen.getByRole('link', { name: 'other' }));
     let items = takeContextMenuContributions();
-    expect(items.map((i) => i.id)).toEqual(['md-select-all', 'md-open-link', 'md-copy-link']);
-    expect(items.map((i) => i.label)).toEqual(['Select All', 'Open Link', 'Copy Link Address']);
+    expect(items.map((i) => i.id)).toEqual(['md-open-link', 'md-copy-link']);
+    expect(items.map((i) => i.label)).toEqual(['Open Link', 'Copy Link Address']);
     items.find((i) => i.id === 'md-copy-link')!.run();
     expect(writeText).toHaveBeenCalledWith('file:///D:/repo/docs/other.md#setup');
     items.find((i) => i.id === 'md-open-link')!.run();
@@ -312,8 +312,8 @@ describe('Markdown reader links, history, shortcuts and context menu', () => {
 
     fireEvent.contextMenu(screen.getByAltText('arch'));
     items = takeContextMenuContributions();
-    expect(items.map((i) => i.id)).toEqual(['md-select-all', 'md-open-image']);
-    items[1].run();
+    expect(items.map((i) => i.id)).toEqual(['md-open-image']);
+    items[0].run();
     expect(onOpenUri).toHaveBeenLastCalledWith('file:///D:/repo/docs/img/arch.png');
 
     const range = document.createRange();
@@ -322,10 +322,10 @@ describe('Markdown reader links, history, shortcuts and context menu', () => {
     window.getSelection()!.addRange(range);
     fireEvent.contextMenu(screen.getByText('Block 2'));
     items = takeContextMenuContributions();
-    expect(items.map((i) => i.id)).toEqual(['md-copy', 'md-select-all', 'md-find-selection']);
+    expect(items.map((i) => i.id)).toEqual(['md-copy', 'md-find-selection']);
     items[0].run();
     expect(writeText).toHaveBeenLastCalledWith('Block 2');
-    items[2].run();
+    items[1].run();
     expect(onFindText).toHaveBeenCalledWith('Block 2');
     window.getSelection()!.removeAllRanges();
   });
@@ -339,8 +339,8 @@ describe('Markdown reader links, history, shortcuts and context menu', () => {
 
     fireEvent.contextMenu(img);
     const items = takeContextMenuContributions();
-    expect(items.map((i) => i.id)).toEqual(['md-select-all', 'md-open-image']);
-    items[1].run();
+    expect(items.map((i) => i.id)).toEqual(['md-open-image']);
+    items[0].run();
     expect(onOpenUri).toHaveBeenLastCalledWith('file:///D:/shared/logo%20one.png');
   });
 });

@@ -183,7 +183,8 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     mockTextDocument([LONG_WORDS]);
     await renderWithI18n(<TextViewer tab={tab} onReloadTab={vi.fn()} onCloseTab={vi.fn()} />);
     fireEvent.contextMenu(await screen.findByTestId('log-line-0'));
-    expect(await screen.findByTestId('text-ctx-close-tab')).toBeVisible();
+    expect(await screen.findByTestId('ctx-find')).toBeVisible();
+    expect(screen.queryByTestId('ctx-file-actions')).not.toBeInTheDocument();
     for (const action of ['reload', 'reveal-folder', 'copy-path', 'open-default-app']) {
       expect(screen.queryByTestId(`text-ctx-${action}`)).not.toBeInTheDocument();
     }
@@ -837,7 +838,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     fireEvent.contextMenu(link, { clientX: 40, clientY: 60 });
     const menu = await screen.findByTestId('file-context-menu');
     expect(within(menu).getByTestId('ctx-viewer-md-copy-link')).toBeInTheDocument();
-    expect(within(menu).getByTestId('ctx-reload-file-btn')).toBeInTheDocument();
+    expect(within(menu).queryByTestId('ctx-file-actions')).not.toBeInTheDocument();
     assertNoLayoutViolations();
   });
 
@@ -1659,6 +1660,15 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     assertNoLayoutViolations();
 
     vi.spyOn(window, 'getSelection').mockReturnValue({ toString: () => LONG_KEY } as Selection);
+    fireEvent.contextMenu(row);
+    expect(screen.getByTestId('ctx-copy-selection')).toHaveFocus();
+    expect(screen.queryByTestId('ctx-inspect-line')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('ctx-filter')).not.toBeInTheDocument();
+    assertNoLayoutViolations();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent.click(screen.getByTestId('log-tools-menu-btn'));
+    fireEvent.click(screen.getByTestId('log-mode-toggle-btn'));
+    fireEvent.keyDown(window, { key: 'Escape' });
     fireEvent.contextMenu(row, { clientX: 100, clientY: 100 });
     fireEvent.click(
       within(await screen.findByTestId('log-context-menu')).getByTestId('ctx-highlight-selection'),
@@ -1667,6 +1677,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     assertNoLayoutViolations();
 
     fireEvent.contextMenu(screen.getByTestId('log-line-0'), { clientX: 100, clientY: 100 });
+    fireEvent.click(await screen.findByTestId('ctx-filter'));
     fireEvent.click(
       within(await screen.findByTestId('log-context-menu')).getByTestId('ctx-filter-include'),
     );

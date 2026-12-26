@@ -220,7 +220,7 @@ describe('EXP-32 folder tab menu', () => {
     const calls = await mount();
     const menu = screen.getByTestId('directory-tab-menu-dir-1');
     expect(screen.getByTestId('open-tabs-container').contains(menu)).toBe(false);
-    expect(menu.style.left).toBe('40px');
+    expect(menu.style.insetInlineStart).toBe('40px');
     fireEvent.click(screen.getByTestId('directory-tab-menu-pin'));
     expect(calls.pin).toHaveBeenCalledWith('dir-1');
     expect(screen.queryByTestId('directory-tab-menu-dir-1')).toBeNull();

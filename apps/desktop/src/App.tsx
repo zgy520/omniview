@@ -13,6 +13,7 @@ import { DirtyCloseDialog } from './components/DirtyCloseDialog';
 import { ExternalChangeBanner } from './components/ExternalChangeBanner';
 import { HomeLaunchpad } from './components/home/HomeLaunchpad';
 import { IconUpload } from './components/Icons';
+import { FileFavorites } from './components/FileContextMenuActions';
 import { OpenTabsBar } from './components/OpenTabsBar';
 import { RecentTabsSwitcher } from './components/RecentTabsSwitcher';
 import { ShellErrorBanner } from './components/ShellErrorBanner';
@@ -54,7 +55,7 @@ import {
 import { sameShellTabs, useAppStoreEq } from './store/useAppStoreEq';
 import type { DocOpenResponse, GlobalHotkeyStatus } from './types/engine';
 import { normalizeAppError } from './utils/appError';
-import { isEphemeralUri } from './utils/clipboardPreview';
+import { isPreviewTab } from './utils/explorerPreview';
 import { CUSTOM_SHORTCUTS_PREF_KEY, type ShortcutOverrides } from './utils/customShortcuts';
 import {
   getDirtyViewIdsSnapshot,
@@ -762,6 +763,16 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     config: adConfig,
   });
 
+  const contextFavorites = useMemo(
+    () => ({
+      uris: favoriteUriSet,
+      toggle: historyAndPrefs.handleToggleFavoriteByUri,
+      shortcuts: shortcutOverrides,
+      previewUris: new Set(tabs.filter(isPreviewTab).map((tab) => tab.uri)),
+    }),
+    [favoriteUriSet, historyAndPrefs.handleToggleFavoriteByUri, shortcutOverrides, tabs],
+  );
+
   useEffect(() => {
     setActiveExplorerDirUri(focusedDirectoryTab?.uri ?? null);
   }, [focusedDirectoryTab?.uri]);
@@ -790,6 +801,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     : (secondaryTab?.metadata.title ?? '');
 
   return (
+    <FileFavorites.Provider value={contextFavorites}>
     <ShellSlotsProvider statusSlot={statusSlotEl}>
       <div
         onContextMenu={menus.handleAppContextMenu}
@@ -907,7 +919,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
               menus.setTabMenuOpen((o) => !o);
             }}
             onCloseTabMenu={closeTabMenu}
-            onOpenContextMenu={menus.openFileContextMenu}
+            onOpenContextMenu={(e, uri, id) => menus.openFileContextMenu(e, uri, id, [], 'tab')}
             showFilePaths={historyAndPrefs.recordRecentFiles}
             wakeErrorDocIds={Object.keys(wakeErrors).map(Number)}
             pinnedDocIds={pinnedDocIds}
@@ -1334,7 +1346,6 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
           directoryTabs={directoryTabs}
           viewOrder={viewOrder}
           pinnedDocIds={pinnedDocIds}
-          favoriteUris={favoriteUriSet}
           shortcutOverrides={shortcutOverrides}
           onCloseMenu={closeContextMenu}
           onReloadTab={(docId) => void openActions.handleReloadTab(docId)}
@@ -1344,11 +1355,6 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
           onTogglePinTab={togglePinTab}
           onDuplicateTab={(docId) => void openActions.handleDuplicateTab(docId)}
           onDuplicateInSplit={(docId) => void openActions.handleDuplicateTab(docId, true)}
-          onToggleFavorite={
-            menus.fileContextMenu && !isEphemeralUri(menus.fileContextMenu.uri)
-              ? historyAndPrefs.handleToggleFavoriteByUri
-              : undefined
-          }
           onDetachTab={
             menus.fileContextMenu && menus.fileContextMenu.docId !== null
               ? (docId) => void closeActions.handleDetachTab(docId)
@@ -1373,5 +1379,6 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         )}
       </div>
     </ShellSlotsProvider>
+    </FileFavorites.Provider>
   );
 }

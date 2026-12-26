@@ -1,11 +1,12 @@
 import { appendDocRefToCanvas } from '../services/notesBridge';
 import { consumePendingViewerJump, subscribeViewerJump } from '../utils/viewerJumpBus';
+import { contributeContextMenuItems } from '../utils/contextMenuContributions';
+import { LAYOUT_OPTIONS } from './epub/EpubTypographyPopover';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { engineClient, rewriteEpubResourceUrls } from '../services/engineClient';
+import { rewriteEpubResourceUrls } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
 import { addBookmarkCommand } from '../viewers/bookmarkCapability';
-import { formatResourceUriLocation } from '../utils/resourceUri';
 import { DISMISS_PRIORITY, registerDismissible } from '../utils/shortcut';
 import { registerViewportFitController } from '../utils/viewportFitRegistry';
 import {
@@ -15,7 +16,6 @@ import {
 import type { DocOpenResponse, EpubSidebarTab, EpubTocItem } from '../types/engine';
 import { printReaderArticle } from '../utils/readerPrint';
 import { IconChevronLeft, IconChevronRight, IconClose } from './Icons';
-import type { ViewerFileContextActions } from './FileContextMenuActions';
 import { ViewerStatusItems } from './ShellSlots';
 import { ViewerStepper } from './ViewerStepper';
 import { EpubChapterStage } from './epub/EpubChapterStage';
@@ -79,9 +79,6 @@ interface EpubViewerProps {
  */
 export function EpubViewer({
   tab,
-  onRevealUri,
-  onReloadTab,
-  onOpenWithDefaultApp,
 }: EpubViewerProps) {
   const { t, i18n } = useTranslation('common');
   const tocSide = useAppStore((s) => s.tocSide);
@@ -112,33 +109,6 @@ export function EpubViewer({
   }, [tab.doc_id, chapter]);
   const { layout, writingMode, verticalStepMode, styleMode, tocOpen, setTocOpen } = view;
   const { spineIndex, blockIndex, pageIndex, totalPages } = pos;
-
-  const epubFileContextActions = useMemo<ViewerFileContextActions>(
-    () => ({
-      onReload: onReloadTab ? () => onReloadTab(tab.doc_id) : undefined,
-      onRevealInFolder: () => {
-        if (onRevealUri) {
-          onRevealUri(tab.uri);
-        } else {
-          void engineClient.revealInFileManager(tab.uri);
-        }
-      },
-      onOpenWithDefaultApp: () => {
-        if (onOpenWithDefaultApp) {
-          onOpenWithDefaultApp(tab.uri);
-        } else {
-          void engineClient.openWithDefaultApp(tab.uri);
-        }
-      },
-      onCopyPath: () => {
-        const fullPath = formatResourceUriLocation(tab.uri, tab.metadata.title).fullPath;
-        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-          void navigator.clipboard.writeText(fullPath).catch(() => {});
-        }
-      },
-    }),
-    [onOpenWithDefaultApp, onReloadTab, onRevealUri, tab.doc_id, tab.metadata.title, tab.uri],
-  );
 
   const isPaginated = !isFixedLayout && (layout === 'single' || layout === 'spread');
   const hidePaginatedScrollbar =
@@ -737,6 +707,13 @@ export function EpubViewer({
     <div
       ref={viewerRootRef}
       data-testid="epub-viewer-root"
+      onContextMenu={e => {
+        if (!e.defaultPrevented && !isFixedLayout && chapter) contributeContextMenuItems(LAYOUT_OPTIONS.map(option => ({
+          id: 'layout-' + option.id, group: { id: 'layout', label: t('epub_viewer.section_layout') },
+          label: t(option.key) + (layout === option.id ? ' ✓' : ''),
+          run: () => nav.handleLayoutChange(option.id),
+        })));
+      }}
       className="relative flex min-h-0 flex-1 flex-col"
     >
       <EpubViewerMenu
@@ -1371,7 +1348,6 @@ export function EpubViewer({
             },
           });
         }}
-        fileActions={epubFileContextActions}
         onClose={() => content.setSelectionMenu(null)}
       />
 
