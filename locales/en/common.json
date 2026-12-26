@@ -107,7 +107,8 @@
     "action_canvas_undo": "Undo / Redo",
     "action_canvas_delete": "Delete selection",
     "action_switch_pane": "Switch focused split pane",
-    "action_canvas_find": "Find on canvas"
+    "action_canvas_find": "Find on canvas",
+    "action_explorer_clipboard": "Cut / Copy / Paste"
   },
   "home": {
     "title": "Ready to View",
@@ -1559,7 +1560,8 @@
       "shortcuts": "Shortcuts",
       "privacy": "History & privacy",
       "subscription": "Subscription",
-      "about": "About & updates"
+      "about": "About & updates",
+      "editor_canvas": "Editor & Canvas"
     },
     "title": "Settings",
     "history_privacy_title": "History & Privacy",
@@ -1568,7 +1570,13 @@
     "appearance_title": "Appearance & Language",
     "explorer_preview_title": "Explorer spacebar quick preview (opt-in)",
     "explorer_preview_desc": "Off by default. When enabled, pressing Space on a single supported file in Windows Explorer opens a lightweight read-only preview without affecting renaming or text input.",
-    "explorer_preview_windows_only": "Windows only: space preview works in Windows Explorer; it has no effect on this system."
+    "explorer_preview_windows_only": "Windows only: space preview works in Windows Explorer; it has no effect on this system.",
+    "editor_section_title": "Lightweight Editor Defaults",
+    "editor_autosave_default": "Enable auto-save by default (1.5s debounce)",
+    "editor_wrap_default": "Enable word wrap by default",
+    "editor_font_size_default": "Default font size",
+    "notes_section_title": "Infinite Canvas & Media",
+    "notes_large_media_mb": "Large media managed/linked prompt threshold (MiB)"
   },
   "about": {
     "version": "Version {version}",
@@ -1894,7 +1902,8 @@
     "inline_rename_hint": "Enter to confirm, Esc to cancel",
     "fs_cut": "Cut",
     "fs_copy": "Copy",
-    "fs_paste": "Paste"
+    "fs_paste": "Paste",
+    "more_actions": "Location & Copy"
   },
   "editor": {
     "edit": "Edit",
@@ -1960,7 +1969,28 @@
     "diag_yaml_tab_indent": "Tabs are not allowed for YAML indentation",
     "diag_yaml_quote": "Unclosed quote in YAML value",
     "diag_yaml_seq_space": "Expected space after '-'",
-    "diag_yaml_flow_balance": "Unbalanced inline flow brackets or braces"
+    "diag_yaml_flow_balance": "Unbalanced inline flow brackets or braces",
+    "cm_find": "Find",
+    "cm_replace": "Replace",
+    "cm_next": "next",
+    "cm_previous": "previous",
+    "cm_all": "all",
+    "cm_match_case": "match case",
+    "cm_by_word": "by word",
+    "cm_regexp": "regexp",
+    "cm_replace_all": "replace all",
+    "cm_close": "close",
+    "cm_current_match": "current match",
+    "cm_on_line": "on line",
+    "cm_goto_line": "Go to line",
+    "cm_go": "go",
+    "cm_replaced_matches": "replaced $ matches",
+    "cm_replaced_on_line": "replaced match on line $",
+    "ctx_cut": "Cut",
+    "ctx_copy": "Copy",
+    "ctx_paste": "Paste",
+    "ctx_select_all": "Select all",
+    "ctx_copy_link": "Copy link"
   },
   "notes": {
     "open_canvas": "Notes Canvas",
@@ -2069,6 +2099,16 @@
     "search_no_match": "No matches",
     "export_notebook": "Export notebook",
     "drop_folder_unsupported": "Folders cannot be dropped directly onto the canvas.",
-    "audio_unsupported": "This audio file cannot be played here. It may be missing or use an unsupported codec."
+    "audio_unsupported": "This audio file cannot be played here. It may be missing or use an unsupported codec.",
+    "recording_elapsed": "{seconds}s",
+    "ctx_bring_front": "Bring to front",
+    "ctx_send_back": "Send to back",
+    "ctx_edge_curve": "Connector style",
+    "ctx_edge_delete": "Delete connector",
+    "ctx_duplicate": "Duplicate block",
+    "default_audio": "Audio",
+    "default_video": "Video",
+    "default_file": "File",
+    "default_document": "Document"
   }
 }

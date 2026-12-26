@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { ContextMenu } from '../ContextMenu';
+import { ContextMenu, MenuGroup } from '../ContextMenu';
 import { trapModalFocusKeyDown, useMenuFocus, useModalFocusTrap } from '../../utils/focusTrap';
 import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 import { formatResourceUriLocation } from '../../utils/resourceUri';
@@ -70,6 +70,7 @@ function folderActionIcon(id: ExplorerFolderActionId): ReactNode {
   if (id === 'new_folder') return <IconFolderPlus size={13} className={className} />;
   if (id === 'new_file') return <IconFilePlus size={13} className={className} />;
   if (id === 'paste') return <IconClipboardPaste size={13} className={className} />;
+  if (id === 'paste_path') return <IconClipboardPaste size={13} className={className} />;
   if (id === 'refresh') return <IconRefresh size={13} className={className} />;
   if (id === 'copy_path') return <IconCopy size={13} className={className} />;
   return <IconFolderOpen size={13} className={className} />;
@@ -267,63 +268,106 @@ export function ExplorerOverlays({
           testId="explorer-context-menu" label={contextItem?.name ?? t('explorer.directory')}>
           {contextMenu.item === null && EXPLORER_FOLDER_ACTIONS
             .filter((action) => writable || !action.writeOnly)
-            .map((action) => (
-            <button
-              key={action.id}
-              type="button"
-              role="menuitem"
-              data-testid={`explorer-folder-${action.id}`}
-              disabled={action.id === 'paste' && !hasClipboard}
-              onClick={() => onRunFolderAction(action.id)}
-              className="ov-menu-item min-w-0"
-            >
-              {folderActionIcon(action.id)}
-              <span className="min-w-0 truncate">{t(action.labelKey)}</span>
-            </button>
-          ))}
-          {contextItem && buildExplorerContextActions({
-            selectedCount,
-            isFile: contextItem.kind === 'file',
-            isDir: contextItem.kind === 'directory',
-            name: contextItem.name,
-            writable,
-            editEnabled: writable,
-            hasClipboard,
-          }).map((action) => (
-            <div key={action.id}>
-              {(action.id === 'properties' || action.id === 'cut' || action.id === 'copy_name') && <div className="ov-menu-separator" />}
-              <button
-                type="button"
-                role="menuitem"
-                data-testid={`explorer-context-${action.id}`}
-                disabled={!action.enabled}
-                onClick={() => onRunContextAction(action.id, contextItem)}
-                className={`ov-menu-item min-w-0 justify-between gap-3 ${action.id === 'delete_permanent' ? 'text-[var(--ov-danger)]' : ''}`}
-              >
-                <span className="flex min-w-0 items-center gap-2">
-                  {contextActionIcon(action.id)}
-                  <span className="min-w-0 truncate">{t(action.labelKey)}</span>
-                </span>
-                {(() => {
-                  const kbd =
-                    action.id === 'rename'
-                      ? 'F2'
-                      : action.id === 'delete_trash'
-                        ? 'Del'
-                        : action.id === 'delete_permanent'
-                          ? 'Shift+Del'
-                          : action.id === 'cut'
-                            ? 'Ctrl+X'
-                            : action.id === 'copy'
-                              ? 'Ctrl+C'
-                              : action.id === 'paste_into'
-                                ? 'Ctrl+V'
-                                : null;
-                  return kbd ? <kbd className="ov-kbd shrink-0">{kbd}</kbd> : null;
-                })()}
-              </button>
-            </div>
-          ))}
+            .flatMap((action) => {
+              const kbd =
+                action.id === 'new_folder'
+                  ? 'Ctrl+Shift+N'
+                  : action.id === 'paste'
+                    ? 'Ctrl+V'
+                    : action.id === 'refresh'
+                      ? 'F5'
+                      : null;
+              const nodes: ReactNode[] = [];
+              if (action.id === 'refresh' || action.id === 'paste_path') {
+                nodes.push(<div key={`sep-folder-${action.id}`} className="ov-menu-separator" />);
+              }
+              nodes.push(
+                <button
+                  key={action.id}
+                  type="button"
+                  role="menuitem"
+                  data-testid={`explorer-folder-${action.id}`}
+                  disabled={action.id === 'paste' && !hasClipboard}
+                  onClick={() => onRunFolderAction(action.id)}
+                  className="ov-menu-item min-w-0 justify-between gap-3"
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    {folderActionIcon(action.id)}
+                    <span className="min-w-0 truncate">{t(action.labelKey)}</span>
+                  </span>
+                  {kbd && <kbd className="ov-kbd shrink-0">{kbd}</kbd>}
+                </button>,
+              );
+              return nodes;
+            })}
+          {contextItem && (() => {
+            const allActions = buildExplorerContextActions({
+              selectedCount,
+              isFile: contextItem.kind === 'file',
+              isDir: contextItem.kind === 'directory',
+              name: contextItem.name,
+              writable,
+              editEnabled: writable,
+              hasClipboard,
+            });
+            const kbdFor = (id: ExplorerContextActionId) =>
+              id === 'rename'
+                ? 'F2'
+                : id === 'delete_trash'
+                  ? 'Del'
+                  : id === 'delete_permanent'
+                    ? 'Shift+Del'
+                    : id === 'cut'
+                      ? 'Ctrl+X'
+                      : id === 'copy'
+                        ? 'Ctrl+C'
+                        : id === 'paste_into'
+                          ? 'Ctrl+V'
+                          : id === 'properties'
+                            ? 'Alt+Enter'
+                            : null;
+            const renderItem = (action: (typeof allActions)[number]) => {
+              const kbd = kbdFor(action.id);
+              return (
+                <button
+                  key={action.id}
+                  type="button"
+                  role="menuitem"
+                  data-testid={`explorer-context-${action.id}`}
+                  disabled={!action.enabled}
+                  onClick={() => onRunContextAction(action.id, contextItem)}
+                  className={`ov-menu-item min-w-0 justify-between gap-3 ${action.id === 'delete_permanent' ? 'ov-menu-item-danger' : ''}`}
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    {contextActionIcon(action.id)}
+                    <span className="min-w-0 truncate">{t(action.labelKey)}</span>
+                  </span>
+                  {kbd && <kbd className="ov-kbd shrink-0">{kbd}</kbd>}
+                </button>
+              );
+            };
+            const openGroup = allActions.filter((a) => a.id === 'open' || a.id === 'edit' || a.id === 'open_default');
+            const editGroup = allActions.filter((a) => a.id === 'cut' || a.id === 'copy' || a.id === 'paste_into' || a.id === 'rename');
+            const deleteGroup = allActions.filter((a) => a.id === 'delete_trash' || a.id === 'delete_permanent');
+            const pathGroup = allActions.filter((a) => a.id === 'copy_name' || a.id === 'copy_path' || a.id === 'reveal');
+            const metaGroup = allActions.filter((a) => a.id === 'properties' || a.id === 'collect');
+            return (
+              <>
+                {openGroup.map(renderItem)}
+                {editGroup.length > 0 && <div className="ov-menu-separator" />}
+                {editGroup.map(renderItem)}
+                {deleteGroup.length > 0 && <div className="ov-menu-separator" />}
+                {deleteGroup.map(renderItem)}
+                <div className="ov-menu-separator" />
+                {pathGroup.length > 0 && (
+                  <MenuGroup id="ctx-explorer-path-group" label={t('explorer.more_actions')}>
+                    {pathGroup.map(renderItem)}
+                  </MenuGroup>
+                )}
+                {metaGroup.map(renderItem)}
+              </>
+            );
+          })()}
         </ContextMenu>
       )}
 

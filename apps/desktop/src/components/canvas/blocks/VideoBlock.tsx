@@ -8,7 +8,7 @@ import {
   type MediaTimestampNote,
 } from '../blockSchemas';
 
-import { IconClose } from '../../Icons';
+import { IconClose, IconPlay } from '../../Icons';
 
 export interface VideoBlockProps {
   pageId: string;
@@ -230,9 +230,10 @@ export function VideoBlock({
             data-testid="canvas-video-play-btn"
             onMouseDown={(ev) => ev.stopPropagation()}
             onClick={() => setPlaying(true)}
-            className="rounded-full bg-[var(--ov-fg)] px-4 py-1.5 text-xs font-medium text-[var(--ov-bg)] hover:opacity-90"
+            className="inline-flex items-center gap-1.5 rounded-full bg-[var(--ov-fg)] px-4 py-1.5 text-xs font-medium text-[var(--ov-bg)] hover:opacity-90"
           >
-            ▶ {t('notes.video_play')}
+            <IconPlay size={12} />
+            <span>{t('notes.video_play')}</span>
           </button>
           {typeof payload.sizeBytes === 'number' && (
             <span className="ov-num text-[10px] text-[var(--ov-muted)]">

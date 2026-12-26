@@ -9,6 +9,7 @@ import type {
 } from '../../generated/core';
 import { useModalFocusTrap } from '../../utils/focusTrap';
 import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
+import { ContextMenu, MenuGroup } from '../ContextMenu';
 import { IconExport, IconPencil, IconPlus, IconSplitPane, IconTrash } from '../Icons';
 
 export interface NotesSidebarTreeProps {
@@ -66,6 +67,13 @@ export function NotesSidebarTree({
     top: number;
     left: number;
   } | null>(null);
+  const [treeCtxMenu, setTreeCtxMenu] = useState<
+    | { kind: 'notebook'; item: NotebookSummary; x: number; y: number }
+    | { kind: 'section'; item: NoteSectionSummary; x: number; y: number }
+    | { kind: 'page'; item: NotePageSummary; x: number; y: number }
+    | null
+  >(null);
+  const treeCtxMenuRef = useRef<HTMLDivElement>(null);
   const exportMenuRef = useRef<HTMLDivElement>(null);
   const confirmDialogRef = useRef<HTMLDivElement>(null);
   const cancelBtnRef = useRef<HTMLButtonElement>(null);
@@ -158,7 +166,14 @@ export function NotesSidebarTree({
           const isEditingNb = editing?.kind === 'notebook' && editing.id === nb.id;
           return (
             <div key={nb.id} className="mb-2 min-w-0">
-              <div className="group flex min-w-0 items-center gap-1 rounded px-1.5 py-1 hover:bg-[var(--ov-surface)]">
+              <div
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setTreeCtxMenu({ kind: 'notebook', item: nb, x: e.clientX, y: e.clientY });
+                }}
+                className="group flex min-w-0 items-center gap-1 rounded px-1.5 py-1 hover:bg-[var(--ov-surface)]"
+              >
                 {isEditingNb ? (
                   <input
                     autoFocus
@@ -250,7 +265,14 @@ export function NotesSidebarTree({
                   const isEditingSec = editing?.kind === 'section' && editing.id === sec.id;
                   return (
                     <div key={sec.id} className="my-1 min-w-0">
-                      <div className="group flex min-w-0 items-center gap-1 rounded px-1.5 py-0.5 text-[var(--ov-muted)] hover:bg-[var(--ov-surface)]">
+                      <div
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setTreeCtxMenu({ kind: 'section', item: sec, x: e.clientX, y: e.clientY });
+                        }}
+                        className="group flex min-w-0 items-center gap-1 rounded px-1.5 py-0.5 text-[var(--ov-muted)] hover:bg-[var(--ov-surface)]"
+                      >
                         {isEditingSec ? (
                           <input
                             autoFocus
@@ -321,6 +343,11 @@ export function NotesSidebarTree({
                           return (
                             <div
                               key={page.id}
+                              onContextMenu={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                setTreeCtxMenu({ kind: 'page', item: page, x: e.clientX, y: e.clientY });
+                              }}
                               className={`group flex min-w-0 items-center gap-1 rounded px-1.5 py-1 ${
                                 active
                                   ? 'bg-[var(--ov-accent-soft)] font-medium text-[var(--ov-fg)]'
@@ -409,12 +436,12 @@ export function NotesSidebarTree({
 
       {exportMenuState &&
         createPortal(
-          <div
-            ref={exportMenuRef}
-            role="menu"
-            data-testid={`notes-export-notebook-menu-${exportMenuState.notebook.id}`}
-            style={{ top: exportMenuState.top, left: exportMenuState.left }}
-            className="ov-popover fixed z-50 flex w-48 flex-col gap-0.5 rounded-lg p-1 text-xs shadow-xl"
+          <ContextMenu
+            menuRef={exportMenuRef}
+            x={exportMenuState.left}
+            y={exportMenuState.top}
+            testId={`notes-export-notebook-menu-${exportMenuState.notebook.id}`}
+            onClose={() => setExportMenuState(null)}
           >
             {onExportNotebookOvnote && (
               <button
@@ -448,7 +475,186 @@ export function NotesSidebarTree({
                 <span className="truncate">{t('notes.export_markdown')}</span>
               </button>
             )}
-          </div>,
+          </ContextMenu>,
+          document.body,
+        )}
+
+      {treeCtxMenu &&
+        createPortal(
+          <ContextMenu
+            menuRef={treeCtxMenuRef}
+            x={treeCtxMenu.x}
+            y={treeCtxMenu.y}
+            testId={`notes-tree-context-menu-${treeCtxMenu.kind}`}
+            onClose={() => setTreeCtxMenu(null)}
+          >
+            {treeCtxMenu.kind === 'notebook' && (
+              <>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    const nb = treeCtxMenu.item;
+                    setTreeCtxMenu(null);
+                    onCreateSection(nb.id, t('notes.default_section'));
+                  }}
+                  className="ov-menu-item gap-2"
+                >
+                  <IconPlus size={13} className="shrink-0 text-[var(--ov-muted)]" />
+                  <span>{t('notes.new_section')}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    const nb = treeCtxMenu.item;
+                    setTreeCtxMenu(null);
+                    setEditing({ kind: 'notebook', id: nb.id, value: nb.title });
+                  }}
+                  className="ov-menu-item gap-2"
+                >
+                  <IconPencil size={13} className="shrink-0 text-[var(--ov-muted)]" />
+                  <span>{t('notes.rename')}</span>
+                </button>
+                {(onExportNotebookOvnote || onExportNotebookMarkdown) && (
+                  <MenuGroup id="notes-tree-export" label={t('notes.export_notebook')}>
+                    {onExportNotebookOvnote && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          const nb = treeCtxMenu.item;
+                          setTreeCtxMenu(null);
+                          onExportNotebookOvnote(nb);
+                        }}
+                        className="ov-menu-item"
+                      >
+                        {t('notes.export_ovnote')}
+                      </button>
+                    )}
+                    {onExportNotebookMarkdown && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          const nb = treeCtxMenu.item;
+                          setTreeCtxMenu(null);
+                          onExportNotebookMarkdown(nb);
+                        }}
+                        className="ov-menu-item"
+                      >
+                        {t('notes.export_markdown')}
+                      </button>
+                    )}
+                  </MenuGroup>
+                )}
+                <div className="ov-menu-separator" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    const nb = treeCtxMenu.item;
+                    setTreeCtxMenu(null);
+                    setPendingDelete({ kind: 'notebook', item: nb });
+                  }}
+                  className="ov-menu-item ov-menu-item-danger gap-2"
+                >
+                  <IconTrash size={13} className="shrink-0" />
+                  <span>{t('notes.delete')}</span>
+                </button>
+              </>
+            )}
+            {treeCtxMenu.kind === 'section' && (
+              <>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    const sec = treeCtxMenu.item;
+                    setTreeCtxMenu(null);
+                    onCreatePage(sec.id, t('notes.default_page'));
+                  }}
+                  className="ov-menu-item gap-2"
+                >
+                  <IconPlus size={13} className="shrink-0 text-[var(--ov-muted)]" />
+                  <span>{t('notes.new_page')}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    const sec = treeCtxMenu.item;
+                    setTreeCtxMenu(null);
+                    setEditing({ kind: 'section', id: sec.id, value: sec.title });
+                  }}
+                  className="ov-menu-item gap-2"
+                >
+                  <IconPencil size={13} className="shrink-0 text-[var(--ov-muted)]" />
+                  <span>{t('notes.rename')}</span>
+                </button>
+                <div className="ov-menu-separator" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    const sec = treeCtxMenu.item;
+                    setTreeCtxMenu(null);
+                    setPendingDelete({ kind: 'section', item: sec });
+                  }}
+                  className="ov-menu-item ov-menu-item-danger gap-2"
+                >
+                  <IconTrash size={13} className="shrink-0" />
+                  <span>{t('notes.delete')}</span>
+                </button>
+              </>
+            )}
+            {treeCtxMenu.kind === 'page' && (
+              <>
+                {onOpenPageInNewTab && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      const pg = treeCtxMenu.item;
+                      setTreeCtxMenu(null);
+                      onOpenPageInNewTab(pg.id);
+                    }}
+                    className="ov-menu-item gap-2"
+                  >
+                    <IconSplitPane size={13} className="shrink-0 text-[var(--ov-muted)]" />
+                    <span>{t('notes.open_in_new_tab')}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    const pg = treeCtxMenu.item;
+                    setTreeCtxMenu(null);
+                    setEditing({ kind: 'page', id: pg.id, value: pg.title });
+                  }}
+                  className="ov-menu-item gap-2"
+                >
+                  <IconPencil size={13} className="shrink-0 text-[var(--ov-muted)]" />
+                  <span>{t('notes.rename')}</span>
+                </button>
+                <div className="ov-menu-separator" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    const pg = treeCtxMenu.item;
+                    setTreeCtxMenu(null);
+                    setPendingDelete({ kind: 'page', item: pg });
+                  }}
+                  className="ov-menu-item ov-menu-item-danger gap-2"
+                >
+                  <IconTrash size={13} className="shrink-0" />
+                  <span>{t('notes.delete')}</span>
+                </button>
+              </>
+            )}
+          </ContextMenu>,
           document.body,
         )}
 

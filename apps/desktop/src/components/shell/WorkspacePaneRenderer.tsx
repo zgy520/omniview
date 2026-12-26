@@ -37,6 +37,7 @@ export interface WorkspacePaneRendererProps {
   wakingDocIds: number[];
   wakeErrors: Record<number, AppErrorPayload>;
   viewBindings: Record<number, ViewBinding>;
+  dirtyDocIds?: ReadonlySet<number>;
   editingSessions: Record<number, EditingSessionState>;
   editorJumpRequests: Record<number, { line: number; seq: number }>;
   viewerCallbacks: {
@@ -102,6 +103,7 @@ export function WorkspacePaneRenderer({
   wakingDocIds,
   wakeErrors,
   viewBindings,
+  dirtyDocIds,
   editingSessions,
   editorJumpRequests,
   viewerCallbacks,
@@ -292,6 +294,8 @@ export function WorkspacePaneRenderer({
                   secondaryTitle={secondaryTab.metadata.title}
                   primaryBadge={duplicateInstanceIndex(tabs, activeTab.doc_id)}
                   secondaryBadge={duplicateInstanceIndex(tabs, secondaryTab.doc_id)}
+                  primaryDirty={Boolean(dirtyDocIds?.has(activeTab.doc_id))}
+                  secondaryDirty={Boolean(dirtyDocIds?.has(secondaryTab.doc_id))}
                   splitRatio={splitRatio}
                   focusedPane={focusedPane}
                   onFocusPane={onFocusPane}

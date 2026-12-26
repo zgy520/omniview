@@ -140,7 +140,7 @@ export function parseAudioPayload(raw: string): AudioBlockPayload | null {
   if (typeof obj.attachmentId !== 'string' || !obj.attachmentId) return null;
   return {
     attachmentId: obj.attachmentId,
-    title: typeof obj.title === 'string' ? obj.title : 'audio',
+    title: typeof obj.title === 'string' ? obj.title : '',
     mime: typeof obj.mime === 'string' ? obj.mime : 'audio/webm',
     storageMode: obj.storageMode === 'linked' ? 'linked' : 'managed',
     localUri: typeof obj.localUri === 'string' ? obj.localUri : null,
@@ -155,7 +155,7 @@ export function parseVideoPayload(raw: string): VideoBlockPayload | null {
   if (typeof obj.attachmentId !== 'string' || !obj.attachmentId) return null;
   return {
     attachmentId: obj.attachmentId,
-    title: typeof obj.title === 'string' ? obj.title : 'video',
+    title: typeof obj.title === 'string' ? obj.title : '',
     mime: typeof obj.mime === 'string' ? obj.mime : 'video/mp4',
     storageMode: obj.storageMode === 'linked' ? 'linked' : 'managed',
     localUri: typeof obj.localUri === 'string' ? obj.localUri : null,
@@ -170,7 +170,7 @@ export function parseFileCardPayload(raw: string, fallbackUri?: string | null): 
   const uri = fallbackUri || (typeof obj.uri === 'string' ? obj.uri : '');
   if (!uri) return null;
   return {
-    title: typeof obj.title === 'string' ? obj.title : 'file',
+    title: typeof obj.title === 'string' ? obj.title : '',
     ext: typeof obj.ext === 'string' ? obj.ext : '',
     sizeBytes: typeof obj.sizeBytes === 'number' ? obj.sizeBytes : 0,
     uri,
@@ -183,7 +183,7 @@ export function parseDocRefPayload(raw: string, fallbackUri?: string | null): Do
   const sourceUri = fallbackUri || (typeof obj.sourceUri === 'string' ? obj.sourceUri : '');
   if (!sourceUri) return null;
   return {
-    title: typeof obj.title === 'string' ? obj.title : 'document',
+    title: typeof obj.title === 'string' ? obj.title : '',
     sourceUri,
     viewerKind: typeof obj.viewerKind === 'string' ? obj.viewerKind : 'doc',
     excerpt: typeof obj.excerpt === 'string' ? obj.excerpt : '',
@@ -237,10 +237,15 @@ export function formatTimestampMs(ms: number): string {
   return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
 }
 
-export function formatByteSize(bytes: number): string {
+export function formatByteSize(bytes: number, locale?: string): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  const fmt = (n: number, digits: number) =>
+    new Intl.NumberFormat(locale, {
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
+    }).format(n);
+  if (bytes < 1024) return `${fmt(bytes, 0)} B`;
+  if (bytes < 1024 * 1024) return `${fmt(bytes / 1024, 1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${fmt(bytes / (1024 * 1024), 1)} MB`;
+  return `${fmt(bytes / (1024 * 1024 * 1024), 2)} GB`;
 }

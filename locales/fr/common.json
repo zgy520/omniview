@@ -107,7 +107,8 @@
     "action_canvas_undo": "Annuler / Rétablir",
     "action_canvas_delete": "Supprimer la sélection",
     "action_switch_pane": "Changer le volet fractionné actif",
-    "action_canvas_find": "Rechercher sur le canevas"
+    "action_canvas_find": "Rechercher sur le canevas",
+    "action_explorer_clipboard": "Couper / Copier / Coller"
   },
   "home": {
     "title": "Prêt à afficher",
@@ -1559,7 +1560,8 @@
       "shortcuts": "Raccourcis",
       "privacy": "Historique et confidentialité",
       "subscription": "Abonnement",
-      "about": "À propos et mises à jour"
+      "about": "À propos et mises à jour",
+      "editor_canvas": "Éditeur et canevas"
     },
     "title": "Paramètres",
     "history_privacy_title": "Historique et confidentialité",
@@ -1568,7 +1570,13 @@
     "appearance_title": "Apparence et langue",
     "explorer_preview_title": "Aperçu rapide Espace dans l’Explorateur (désactivé par défaut)",
     "explorer_preview_desc": "Désactivé par défaut. Une fois activé, Espace sur un fichier pris en charge dans l’Explorateur Windows ouvre un aperçu léger en lecture seule sans gêner le renommage ni la saisie.",
-    "explorer_preview_windows_only": "Windows uniquement : l'aperçu par Espace fonctionne dans l'Explorateur Windows ; il est sans effet sur ce système."
+    "explorer_preview_windows_only": "Windows uniquement : l'aperçu par Espace fonctionne dans l'Explorateur Windows ; il est sans effet sur ce système.",
+    "editor_section_title": "Valeurs par défaut de l'éditeur",
+    "editor_autosave_default": "Activer l'enregistrement auto par défaut (1,5 s)",
+    "editor_wrap_default": "Activer le retour à la ligne par défaut",
+    "editor_font_size_default": "Taille de police par défaut",
+    "notes_section_title": "Canevas infini et médias",
+    "notes_large_media_mb": "Seuil de confirmation pour médias volumineux (Mio)"
   },
   "about": {
     "version": "Version {version}",
@@ -1894,7 +1902,8 @@
     "inline_rename_hint": "Entrée pour valider, Échap pour annuler",
     "fs_cut": "Couper",
     "fs_copy": "Copier",
-    "fs_paste": "Coller"
+    "fs_paste": "Coller",
+    "more_actions": "Emplacement et copie"
   },
   "editor": {
     "edit": "Modifier",
@@ -1960,7 +1969,28 @@
     "diag_yaml_tab_indent": "Les tabulations ne sont pas autorisées pour l'indentation YAML",
     "diag_yaml_quote": "Guillemet non fermé dans la valeur YAML",
     "diag_yaml_seq_space": "Espace attendu après '-'",
-    "diag_yaml_flow_balance": "Crochets ou accolades en ligne déséquilibrés"
+    "diag_yaml_flow_balance": "Crochets ou accolades en ligne déséquilibrés",
+    "cm_find": "Rechercher",
+    "cm_replace": "Remplacer",
+    "cm_next": "suivant",
+    "cm_previous": "précédent",
+    "cm_all": "tout",
+    "cm_match_case": "respecter la casse",
+    "cm_by_word": "mot entier",
+    "cm_regexp": "regex",
+    "cm_replace_all": "tout remplacer",
+    "cm_close": "fermer",
+    "cm_current_match": "correspondance actuelle",
+    "cm_on_line": "ligne",
+    "cm_goto_line": "Aller à la ligne",
+    "cm_go": "aller",
+    "cm_replaced_matches": "$ occurrences remplacées",
+    "cm_replaced_on_line": "occurrence remplacée à la ligne $",
+    "ctx_cut": "Couper",
+    "ctx_copy": "Copier",
+    "ctx_paste": "Coller",
+    "ctx_select_all": "Tout sélectionner",
+    "ctx_copy_link": "Copier le lien"
   },
   "notes": {
     "open_canvas": "Canevas de notes",
@@ -2069,6 +2099,16 @@
     "search_no_match": "Aucun résultat",
     "export_notebook": "Exporter le carnet",
     "drop_folder_unsupported": "Les dossiers ne peuvent pas être déposés directement sur le canevas.",
-    "audio_unsupported": "Ce fichier audio ne peut pas être lu ici (introuvable ou codec non pris en charge)."
+    "audio_unsupported": "Ce fichier audio ne peut pas être lu ici (introuvable ou codec non pris en charge).",
+    "recording_elapsed": "{seconds} s",
+    "ctx_bring_front": "Mettre au premier plan",
+    "ctx_send_back": "Mettre à l'arrière-plan",
+    "ctx_edge_curve": "Style de connecteur",
+    "ctx_edge_delete": "Supprimer le connecteur",
+    "ctx_duplicate": "Dupliquer le bloc",
+    "default_audio": "Audio",
+    "default_video": "Vidéo",
+    "default_file": "Fichier",
+    "default_document": "Document"
   }
 }

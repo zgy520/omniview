@@ -107,7 +107,8 @@
     "action_canvas_undo": "Rückgängig / Wiederholen",
     "action_canvas_delete": "Auswahl löschen",
     "action_switch_pane": "Fokus zwischen geteilten Bereichen wechseln",
-    "action_canvas_find": "Auf der Arbeitsfläche suchen"
+    "action_canvas_find": "Auf der Arbeitsfläche suchen",
+    "action_explorer_clipboard": "Ausschneiden / Kopieren / Einfügen"
   },
   "home": {
     "title": "Bereit zur Ansicht",
@@ -1559,7 +1560,8 @@
       "shortcuts": "Tastenkürzel",
       "privacy": "Verlauf & Datenschutz",
       "subscription": "Abonnement",
-      "about": "Info & Updates"
+      "about": "Info & Updates",
+      "editor_canvas": "Editor & Canvas"
     },
     "title": "Einstellungen",
     "history_privacy_title": "Verlauf & Datenschutz",
@@ -1568,7 +1570,13 @@
     "appearance_title": "Darstellung & Sprache",
     "explorer_preview_title": "Explorer-Leertasten-Schnellvorschau (opt-in)",
     "explorer_preview_desc": "Standardmäßig deaktiviert. Öffnet bei aktiviertem Zustand mit der Leertaste im Windows-Explorer eine schreibgeschützte Vorschau, ohne Umbenennen oder Texteingabe zu stören.",
-    "explorer_preview_windows_only": "Nur Windows: Die Leertasten-Vorschau funktioniert im Windows Explorer; auf diesem System hat sie keine Wirkung."
+    "explorer_preview_windows_only": "Nur Windows: Die Leertasten-Vorschau funktioniert im Windows Explorer; auf diesem System hat sie keine Wirkung.",
+    "editor_section_title": "Standardwerte für den Editor",
+    "editor_autosave_default": "Automatisches Speichern standardmäßig aktivieren (1,5 s)",
+    "editor_wrap_default": "Zeilenumbruch standardmäßig aktivieren",
+    "editor_font_size_default": "Standardschriftgröße",
+    "notes_section_title": "Unendliche Canvas & Medien",
+    "notes_large_media_mb": "Schwellenwert für große Medien (MiB)"
   },
   "about": {
     "version": "Version {version}",
@@ -1894,7 +1902,8 @@
     "inline_rename_hint": "Enter bestätigen, Esc abbrechen",
     "fs_cut": "Ausschneiden",
     "fs_copy": "Kopieren",
-    "fs_paste": "Einfügen"
+    "fs_paste": "Einfügen",
+    "more_actions": "Ort & Kopieren"
   },
   "editor": {
     "edit": "Bearbeiten",
@@ -1960,7 +1969,28 @@
     "diag_yaml_tab_indent": "Tabulatoren sind für YAML-Einrückung nicht erlaubt",
     "diag_yaml_quote": "Nicht geschlossenes Anführungszeichen im YAML-Wert",
     "diag_yaml_seq_space": "Leerzeichen nach '-' erwartet",
-    "diag_yaml_flow_balance": "Unpaarige Inline-Klammern"
+    "diag_yaml_flow_balance": "Unpaarige Inline-Klammern",
+    "cm_find": "Suchen",
+    "cm_replace": "Ersetzen",
+    "cm_next": "weiter",
+    "cm_previous": "zurück",
+    "cm_all": "alle",
+    "cm_match_case": "Groß-/Kleinschreibung",
+    "cm_by_word": "ganzes Wort",
+    "cm_regexp": "RegEx",
+    "cm_replace_all": "alle ersetzen",
+    "cm_close": "schließen",
+    "cm_current_match": "aktueller Treffer",
+    "cm_on_line": "in Zeile",
+    "cm_goto_line": "Gehe zu Zeile",
+    "cm_go": "los",
+    "cm_replaced_matches": "$ Treffer ersetzt",
+    "cm_replaced_on_line": "Treffer in Zeile $ ersetzt",
+    "ctx_cut": "Ausschneiden",
+    "ctx_copy": "Kopieren",
+    "ctx_paste": "Einfügen",
+    "ctx_select_all": "Alles auswählen",
+    "ctx_copy_link": "Link kopieren"
   },
   "notes": {
     "open_canvas": "Notiz-Canvas",
@@ -2069,6 +2099,16 @@
     "search_no_match": "Keine Treffer",
     "export_notebook": "Notizbuch exportieren",
     "drop_folder_unsupported": "Ordner können nicht direkt auf die Leinwand gezogen werden.",
-    "audio_unsupported": "Diese Audiodatei kann hier nicht wiedergegeben werden (fehlt oder nicht unterstützter Codec)."
+    "audio_unsupported": "Diese Audiodatei kann hier nicht wiedergegeben werden (fehlt oder nicht unterstützter Codec).",
+    "recording_elapsed": "{seconds} s",
+    "ctx_bring_front": "In den Vordergrund",
+    "ctx_send_back": "In den Hintergrund",
+    "ctx_edge_curve": "Verbindungsstil",
+    "ctx_edge_delete": "Verbindung löschen",
+    "ctx_duplicate": "Block duplizieren",
+    "default_audio": "Audio",
+    "default_video": "Video",
+    "default_file": "Datei",
+    "default_document": "Dokument"
   }
 }

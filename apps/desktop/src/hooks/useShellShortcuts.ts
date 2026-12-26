@@ -230,7 +230,7 @@ export function useShellShortcuts(options: UseShellShortcutsOptions) {
       },
       fallback: (e, ctx) => {
         const h = handlersRef.current;
-        if (e.key === 'F5' && !ctx.mod && !e.altKey) {
+        if (!ctx.isEditable && e.key === 'F5' && !ctx.mod && !e.altKey) {
           e.preventDefault();
           const state = useAppStore.getState();
           if (focusedView(state)?.kind === 'document') {

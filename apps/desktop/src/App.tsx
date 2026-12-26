@@ -839,6 +839,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
           focusedPane={focusedPane}
           primaryPaneTitle={primaryPaneTitle}
           secondaryPaneTitle={secondaryPaneTitle}
+          focusedDirty={focusedTab ? dirtyDocIds.has(focusedTab.doc_id) : false}
           activeLocation={activeLocation}
           focusedDocSourceAlive={focusedDocSourceAlive}
           folderLabel={folderLabel}
@@ -1018,6 +1019,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
             wakingDocIds={openActions.wakingDocIds}
             wakeErrors={wakeErrors}
             viewBindings={viewBindings}
+            dirtyDocIds={dirtyDocIds}
             editingSessions={editingSessions}
             editorJumpRequests={editorJumpRequests}
             viewerCallbacks={viewerCallbacks}

@@ -55,6 +55,7 @@ export interface ShellTitleBarProps {
   focusedPane: 'primary' | 'secondary';
   primaryPaneTitle: string;
   secondaryPaneTitle: string;
+  focusedDirty?: boolean;
   activeLocation: { fullPath: string; fileName: string; directory: string } | null;
   focusedDocSourceAlive: boolean;
   folderLabel: string;
@@ -122,6 +123,7 @@ export function ShellTitleBar({
   focusedPane,
   primaryPaneTitle,
   secondaryPaneTitle,
+  focusedDirty = false,
   activeLocation,
   focusedDocSourceAlive,
   folderLabel,
@@ -288,6 +290,13 @@ export function ShellTitleBar({
             >
               {activeLocation.fileName}
             </span>
+            {focusedDirty && (
+              <span
+                data-testid="titlebar-dirty-dot"
+                aria-hidden="true"
+                className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ov-log-warn)]"
+              />
+            )}
             {focusedTab.uri.startsWith('file:') && (
               <button
                 type="button"

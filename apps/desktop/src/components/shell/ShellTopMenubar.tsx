@@ -257,7 +257,9 @@ export function ShellTopMenubar({
               const cmds = collectViewerCommands(activeTab.doc_id);
               const saveCmd = cmds.find((c) => c.id === 'editor.save');
               const saveAsCmd = cmds.find((c) => c.id === 'editor.save_as');
-              if (!saveCmd && !saveAsCmd) return null;
+              const exportOvnoteCmd = cmds.find((c) => c.id === 'canvas.export_ovnote');
+              const exportMdCmd = cmds.find((c) => c.id === 'canvas.export_markdown');
+              if (!saveCmd && !saveAsCmd && !exportOvnoteCmd && !exportMdCmd) return null;
               return (
                 <>
                   <div className="ov-menu-separator" />
@@ -289,6 +291,34 @@ export function ShellTopMenubar({
                     >
                       <span className="min-w-0 truncate">{saveAsCmd.label}</span>
                       <kbd className="ov-kbd shrink-0">Ctrl+Shift+S</kbd>
+                    </button>
+                  )}
+                  {exportOvnoteCmd && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="file-menu-export-ovnote-btn"
+                      onClick={() => {
+                        setTopMenu(null);
+                        exportOvnoteCmd.run();
+                      }}
+                      className="ov-menu-item justify-between gap-3"
+                    >
+                      <span className="min-w-0 truncate">{exportOvnoteCmd.label}</span>
+                    </button>
+                  )}
+                  {exportMdCmd && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="file-menu-export-markdown-btn"
+                      onClick={() => {
+                        setTopMenu(null);
+                        exportMdCmd.run();
+                      }}
+                      className="ov-menu-item justify-between gap-3"
+                    >
+                      <span className="min-w-0 truncate">{exportMdCmd.label}</span>
                     </button>
                   )}
                 </>

@@ -16,6 +16,7 @@ import {
   indentWithTab,
   redo,
   redoDepth,
+  selectAll,
   toggleComment,
   undo,
   undoDepth,
@@ -27,10 +28,12 @@ import {
   syntaxHighlighting,
 } from '@codemirror/language';
 import {
+  closeSearchPanel,
   gotoLine,
   highlightSelectionMatches,
   openSearchPanel,
   searchKeymap,
+  searchPanelOpen,
   selectNextOccurrence,
 } from '@codemirror/search';
 import {
@@ -46,8 +49,10 @@ import {
   IconWrap,
   IconCheck,
 } from '../Icons';
+import { ContextMenu } from '../ContextMenu';
 import { ViewerStatusItems } from '../ShellSlots';
 import { ViewerMoreMenu } from '../ViewerMoreMenu';
+import { getEditorPrefs } from '../../services/phase2Prefs';
 import { registerViewportFitController } from '../../utils/viewportFitRegistry';
 import { contributeViewerCommands } from '../../utils/commandRegistry';
 import { DISMISS_PRIORITY, registerDismissible, registerDocumentKeyHandler } from '../../utils/shortcut';
@@ -146,7 +151,7 @@ const editorTheme = EditorView.theme({
   '.cm-gutters': {
     backgroundColor: 'var(--ov-chrome)',
     color: 'var(--ov-muted)',
-    borderRight: '1px solid var(--ov-border-subtle)',
+    borderInlineEnd: '1px solid var(--ov-border-subtle)',
   },
   '.cm-activeLine': {
     backgroundColor: 'var(--ov-surface)',
@@ -160,6 +165,56 @@ const editorTheme = EditorView.theme({
   },
   '&.cm-focused .cm-selectionBackground, ::selection': {
     backgroundColor: 'var(--ov-accent-soft)',
+  },
+  '.cm-panels': {
+    backgroundColor: 'var(--ov-chrome)',
+    color: 'var(--ov-fg)',
+    borderColor: 'var(--ov-border)',
+  },
+  '.cm-panels.cm-panels-top': {
+    borderBottom: '1px solid var(--ov-border)',
+  },
+  '.cm-panels.cm-panels-bottom': {
+    borderTop: '1px solid var(--ov-border)',
+  },
+  '.cm-search': {
+    fontSize: '12px',
+    color: 'var(--ov-fg)',
+  },
+  '.cm-textfield': {
+    backgroundColor: 'var(--ov-bg)',
+    color: 'var(--ov-fg)',
+    border: '1px solid var(--ov-border)',
+    borderRadius: '4px',
+  },
+  '.cm-button': {
+    backgroundImage: 'none',
+    backgroundColor: 'var(--ov-surface)',
+    color: 'var(--ov-fg)',
+    border: '1px solid var(--ov-border)',
+    borderRadius: '4px',
+  },
+  '.cm-button:hover': {
+    backgroundColor: 'var(--ov-surface-hover)',
+  },
+  '.cm-searchMatch': {
+    backgroundColor: 'var(--ov-accent-soft)',
+  },
+  '.cm-searchMatch.cm-searchMatch-selected': {
+    backgroundColor: 'var(--ov-log-warn)',
+    color: 'var(--ov-bg)',
+  },
+  '.cm-selectionMatch': {
+    backgroundColor: 'var(--ov-accent-soft)',
+  },
+  '.cm-matchingBracket': {
+    backgroundColor: 'var(--ov-surface-hover)',
+    outline: '1px solid var(--ov-accent)',
+  },
+  '.cm-foldPlaceholder': {
+    backgroundColor: 'var(--ov-surface)',
+    color: 'var(--ov-muted)',
+    border: '1px solid var(--ov-border)',
   },
 });
 
@@ -194,7 +249,8 @@ export function LightweightTextEditor({
   onSavedUri,
   onReloadedSession,
 }: LightweightEditorProps) {
-  const { t } = useTranslation('common');
+  const { t, i18n } = useTranslation('common');
+  const defaultPrefs = useMemo(() => getEditorPrefs(), []);
   const zenMode = useAppStore((s) => s.zenMode);
   const cachedSession = useMemo(() => getEditorSessionCache(draftId), [draftId]);
   const cachedCompartments = cachedSession?.opaqueCompartments as
@@ -203,10 +259,12 @@ export function LightweightTextEditor({
         ariaLabel: Compartment;
         wrap: Compartment;
         fontSize: Compartment;
+        phrases?: Compartment;
       }
     | undefined;
   const hostRef = useRef<HTMLDivElement | null>(null);
   const cmRef = useRef<EditorView | null>(null);
+  const editorCtxMenuRef = useRef<HTMLDivElement | null>(null);
   const autoFocusRef = useRef(autoFocus);
   autoFocusRef.current = autoFocus;
   const moreMenuWrapRef = useRef<HTMLDivElement | null>(null);
@@ -226,6 +284,15 @@ export function LightweightTextEditor({
   if (!fontSizeCompartmentRef.current) {
     fontSizeCompartmentRef.current = cachedCompartments?.fontSize ?? new Compartment();
   }
+  const phrasesCompartmentRef = useRef<Compartment | null>(null);
+  if (!phrasesCompartmentRef.current) {
+    phrasesCompartmentRef.current = cachedCompartments?.phrases ?? new Compartment();
+  }
+  const [editorCtxMenu, setEditorCtxMenu] = useState<{
+    x: number;
+    y: number;
+    hasSelection: boolean;
+  } | null>(null);
 
   const [uri, setUri] = useState<string | null>(cachedSession ? cachedSession.uri : initialUri);
   const [title, setTitle] = useState(cachedSession ? cachedSession.title : initialTitle);
@@ -254,10 +321,10 @@ export function LightweightTextEditor({
   const [mdHtml, setMdHtml] = useState('');
   const [mdLoading, setMdLoading] = useState(false);
   const [excerptNotice, setExcerptNotice] = useState(false);
-  const [wordWrap, setWordWrap] = useState(cachedSession?.wordWrap ?? false);
-  const [fontSize, setFontSize] = useState(cachedSession?.fontSize ?? DEFAULT_FONT_SIZE);
+  const [wordWrap, setWordWrap] = useState(cachedSession?.wordWrap ?? defaultPrefs.wordWrap);
+  const [fontSize, setFontSize] = useState(cachedSession?.fontSize ?? defaultPrefs.fontSize);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
-  const [autoSave, setAutoSave] = useState(cachedSession?.autoSave ?? false);
+  const [autoSave, setAutoSave] = useState(cachedSession?.autoSave ?? defaultPrefs.autoSave);
   const [historyDepth, setHistoryDepth] = useState({ undo: 0, redo: 0 });
   const [conflict, setConflict] = useState<{
     targetUri: string | null;
@@ -475,7 +542,28 @@ export function LightweightTextEditor({
           ),
           wrapCompartmentRef.current!.of([]),
           fontSizeCompartmentRef.current!.of(
-            EditorView.theme({ '&': { fontSize: `${DEFAULT_FONT_SIZE}px` } }),
+            EditorView.theme({ '&': { fontSize: `${defaultPrefs.fontSize}px` } }),
+          ),
+          phrasesCompartmentRef.current!.of(
+            EditorState.phrases.of({
+              Find: t('editor.cm_find'),
+              Replace: t('editor.cm_replace'),
+              next: t('editor.cm_next'),
+              previous: t('editor.cm_previous'),
+              all: t('editor.cm_all'),
+              'match case': t('editor.cm_match_case'),
+              'by word': t('editor.cm_by_word'),
+              regexp: t('editor.cm_regexp'),
+              replace: t('editor.cm_replace'),
+              'replace all': t('editor.cm_replace_all'),
+              close: t('editor.cm_close'),
+              'current match': t('editor.cm_current_match'),
+              'on line': t('editor.cm_on_line'),
+              'replaced $ matches': t('editor.cm_replaced_matches'),
+              'replaced match on line $': t('editor.cm_replaced_on_line'),
+              'Go to line': t('editor.cm_goto_line'),
+              go: t('editor.cm_go'),
+            }),
           ),
           languageCompartmentRef.current!.of([]),
           keymap.of([
@@ -601,6 +689,7 @@ export function LightweightTextEditor({
           ariaLabel: ariaLabelCompartmentRef.current!,
           wrap: wrapCompartmentRef.current!,
           fontSize: fontSizeCompartmentRef.current!,
+          phrases: phrasesCompartmentRef.current!,
         },
       });
       view.destroy();
@@ -718,6 +807,47 @@ export function LightweightTextEditor({
       effects: compartment.reconfigure(EditorView.contentAttributes.of({ 'aria-label': title })),
     });
   }, [title]);
+
+  useEffect(() => {
+    const view = cmRef.current;
+    const compartment = phrasesCompartmentRef.current;
+    if (!view || !compartment) return;
+    try {
+      view.dispatch({
+        effects: compartment.reconfigure(
+          EditorState.phrases.of({
+            Find: t('editor.cm_find'),
+            Replace: t('editor.cm_replace'),
+            next: t('editor.cm_next'),
+            previous: t('editor.cm_previous'),
+            all: t('editor.cm_all'),
+            'match case': t('editor.cm_match_case'),
+            'by word': t('editor.cm_by_word'),
+            regexp: t('editor.cm_regexp'),
+            replace: t('editor.cm_replace'),
+            'replace all': t('editor.cm_replace_all'),
+            close: t('editor.cm_close'),
+            'current match': t('editor.cm_current_match'),
+            'on line': t('editor.cm_on_line'),
+            'replaced $ matches': t('editor.cm_replaced_matches'),
+            'replaced match on line $': t('editor.cm_replaced_on_line'),
+            'Go to line': t('editor.cm_goto_line'),
+            go: t('editor.cm_go'),
+          }),
+        ),
+      });
+    } catch {
+      // Restored state may predate phrasesCompartment; ignore safely.
+    }
+  }, [i18n.language, t]);
+
+  useEffect(() => {
+    return registerDismissible(DISMISS_PRIORITY.BAR, () => {
+      const view = cmRef.current;
+      if (!view || !searchPanelOpen(view.state)) return false;
+      return closeSearchPanel(view);
+    });
+  }, []);
 
   useEffect(() => {
     const view = cmRef.current;
@@ -1166,7 +1296,7 @@ export function LightweightTextEditor({
             onClick={() => {
               if (cmRef.current) openSearchPanel(cmRef.current);
             }}
-            className="ov-btn-ghost ov-md-tool shrink-0"
+            className="ov-btn-ghost ov-md-tool ov-md-tool-start shrink-0"
           >
             <IconSearch size={14} />
           </button>
@@ -1176,7 +1306,7 @@ export function LightweightTextEditor({
             aria-label={`${t('editor.word_wrap')} (Alt+Z)`}
             aria-pressed={wordWrap}
             onClick={() => setWordWrap((prev) => !prev)}
-            className={`ov-btn-ghost ov-md-tool shrink-0 ${wordWrap ? 'ov-btn-ghost-active' : ''}`}
+            className={`ov-btn-ghost ov-md-tool ov-md-tool-start shrink-0 ${wordWrap ? 'ov-btn-ghost-active' : ''}`}
           >
             <IconWrap size={14} />
           </button>
@@ -1352,11 +1482,241 @@ export function LightweightTextEditor({
       )}
 
       <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-        <div ref={hostRef} className="min-h-0 min-w-0 flex-1 overflow-hidden" />
+        <div
+          ref={hostRef}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const view = cmRef.current;
+            const hasSelection = view ? !view.state.selection.main.empty : false;
+            setEditorCtxMenu({ x: e.clientX, y: e.clientY, hasSelection });
+          }}
+          className="min-h-0 min-w-0 flex-1 overflow-hidden"
+        />
         {language === 'markdown' && mdPreviewOpen && (
           <MarkdownSplitPreview html={mdHtml} activeLine={cursor.line} docId={docId} loading={mdLoading} />
         )}
       </div>
+
+      {editorCtxMenu && (
+        <ContextMenu
+          menuRef={editorCtxMenuRef}
+          x={editorCtxMenu.x}
+          y={editorCtxMenu.y}
+          testId="editor-context-menu"
+          onClose={() => setEditorCtxMenu(null)}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="editor-ctx-undo"
+            disabled={historyDepth.undo === 0}
+            onClick={() => {
+              setEditorCtxMenu(null);
+              if (cmRef.current) undo(cmRef.current);
+            }}
+            className="ov-menu-item justify-between gap-3"
+          >
+            <span>{t('editor.undo')}</span>
+            <kbd className="ov-kbd shrink-0">Ctrl+Z</kbd>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="editor-ctx-redo"
+            disabled={historyDepth.redo === 0}
+            onClick={() => {
+              setEditorCtxMenu(null);
+              if (cmRef.current) redo(cmRef.current);
+            }}
+            className="ov-menu-item justify-between gap-3"
+          >
+            <span>{t('editor.redo')}</span>
+            <kbd className="ov-kbd shrink-0">Ctrl+Y</kbd>
+          </button>
+          <div className="ov-menu-separator" />
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="editor-ctx-cut"
+            disabled={!editorCtxMenu.hasSelection}
+            onClick={() => {
+              setEditorCtxMenu(null);
+              const view = cmRef.current;
+              if (!view) return;
+              const sel = view.state.selection.main;
+              if (sel.empty) return;
+              const txt = view.state.sliceDoc(sel.from, sel.to);
+              void navigator.clipboard?.writeText(txt).catch(() => {});
+              view.dispatch({ changes: { from: sel.from, to: sel.to, insert: '' } });
+              view.focus();
+            }}
+            className="ov-menu-item justify-between gap-3"
+          >
+            <span>{t('editor.ctx_cut')}</span>
+            <kbd className="ov-kbd shrink-0">Ctrl+X</kbd>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="editor-ctx-copy"
+            disabled={!editorCtxMenu.hasSelection}
+            onClick={() => {
+              setEditorCtxMenu(null);
+              const view = cmRef.current;
+              if (!view) return;
+              const sel = view.state.selection.main;
+              if (sel.empty) return;
+              const txt = view.state.sliceDoc(sel.from, sel.to);
+              void navigator.clipboard?.writeText(txt).catch(() => {});
+              view.focus();
+            }}
+            className="ov-menu-item justify-between gap-3"
+          >
+            <span>{t('editor.ctx_copy')}</span>
+            <kbd className="ov-kbd shrink-0">Ctrl+C</kbd>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="editor-ctx-paste"
+            onClick={() => {
+              setEditorCtxMenu(null);
+              const view = cmRef.current;
+              if (!view) return;
+              void navigator.clipboard
+                ?.readText()
+                .then((txt) => {
+                  if (!txt) return;
+                  const sel = view.state.selection.main;
+                  view.dispatch({
+                    changes: { from: sel.from, to: sel.to, insert: txt },
+                    selection: { anchor: sel.from + txt.length },
+                  });
+                  view.focus();
+                })
+                .catch(() => {});
+            }}
+            className="ov-menu-item justify-between gap-3"
+          >
+            <span>{t('editor.ctx_paste')}</span>
+            <kbd className="ov-kbd shrink-0">Ctrl+V</kbd>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="editor-ctx-select-all"
+            onClick={() => {
+              setEditorCtxMenu(null);
+              if (cmRef.current) {
+                selectAll(cmRef.current);
+                cmRef.current.focus();
+              }
+            }}
+            className="ov-menu-item justify-between gap-3"
+          >
+            <span>{t('editor.ctx_select_all')}</span>
+            <kbd className="ov-kbd shrink-0">Ctrl+A</kbd>
+          </button>
+          <div className="ov-menu-separator" />
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="editor-ctx-find"
+            onClick={() => {
+              setEditorCtxMenu(null);
+              if (cmRef.current) openSearchPanel(cmRef.current);
+            }}
+            className="ov-menu-item justify-between gap-3"
+          >
+            <span>{t('editor.find_replace')}</span>
+            <kbd className="ov-kbd shrink-0">Ctrl+F</kbd>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="editor-ctx-goto"
+            onClick={() => {
+              setEditorCtxMenu(null);
+              if (cmRef.current) gotoLine(cmRef.current);
+            }}
+            className="ov-menu-item justify-between gap-3"
+          >
+            <span>{t('editor.goto_line')}</span>
+            <kbd className="ov-kbd shrink-0">Ctrl+G</kbd>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="editor-ctx-wrap"
+            onClick={() => {
+              setEditorCtxMenu(null);
+              setWordWrap((prev) => !prev);
+            }}
+            className="ov-menu-item justify-between gap-3"
+          >
+            <span>{t('editor.word_wrap')}</span>
+            <kbd className="ov-kbd shrink-0">Alt+Z</kbd>
+          </button>
+          {configKind === 'json' && (
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="editor-ctx-format-json"
+              onClick={() => {
+                setEditorCtxMenu(null);
+                void handleFormatJson(false);
+              }}
+              className="ov-menu-item"
+            >
+              {t('editor.json_format')}
+            </button>
+          )}
+          {editorCtxMenu.hasSelection && (
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="editor-ctx-excerpt"
+              onClick={() => {
+                setEditorCtxMenu(null);
+                void handleExcerptToCanvas();
+              }}
+              className="ov-menu-item"
+            >
+              {t('editor.excerpt_to_canvas')}
+            </button>
+          )}
+          <div className="ov-menu-separator" />
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="editor-ctx-save"
+            onClick={() => {
+              setEditorCtxMenu(null);
+              void handleSave(false);
+            }}
+            className="ov-menu-item justify-between gap-3"
+          >
+            <span>{t('editor.save')}</span>
+            <kbd className="ov-kbd shrink-0">Ctrl+S</kbd>
+          </button>
+          {onExitToReadOnly && (
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="editor-ctx-exit"
+              onClick={() => {
+                setEditorCtxMenu(null);
+                onExitToReadOnly(savedAnyRef.current, cursor.line);
+              }}
+              className="ov-menu-item justify-between gap-3"
+            >
+              <span>{t('editor.back_to_read')}</span>
+              <kbd className="ov-kbd shrink-0">Ctrl+E</kbd>
+            </button>
+          )}
+        </ContextMenu>
+      )}
 
       {configKind && diagnosticsOpen && diagnostics.length > 0 && (
         <div

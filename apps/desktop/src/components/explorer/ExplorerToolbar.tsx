@@ -8,6 +8,7 @@ import {
   IconArrowLeft,
   IconArrowRight,
   IconArrowUp,
+  IconCheck,
   IconChevronDown,
   IconChevronRight,
   IconClose,
@@ -601,7 +602,7 @@ export function ExplorerToolbar({
                   {showHidden ? <IconEye size={13} /> : <IconEyeOff size={13} />}
                   <span>{t('explorer.show_hidden')}</span>
                 </span>
-                <span className="text-[10px] text-[var(--ov-muted)]">{showHidden ? '●' : '○'}</span>
+                {showHidden && <IconCheck size={12} className="shrink-0 text-[var(--ov-accent)]" />}
               </button>
               <div className="ov-menu-separator my-0" />
               <label className="flex flex-col gap-1 px-1">

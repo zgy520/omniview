@@ -1767,9 +1767,11 @@ fn preference_scope_for_key(key: &str) -> Result<PreferenceScope, AppError> {
         | "epub_typography_defaults"
         | "epub_search_prefs"
         | "epub_autoscroll_prefs"
-        | "structured_view_prefs" => PreferenceScope::GlobalSync,
+        | "structured_view_prefs"
+        | "editor.prefs" => PreferenceScope::GlobalSync,
         // Device-bound state: paths/session, consent, hotkeys, tool settings.
         "workspace_session"
+        | "notes.prefs"
         | "home.favorites"
         | "shortcuts.overrides"
         | "ad_privacy_consent"
@@ -1914,6 +1916,14 @@ mod registry_tests {
         );
         assert_eq!(
             preference_scope_for_key("home.favorites").unwrap(),
+            PreferenceScope::DeviceLocal
+        );
+        assert_eq!(
+            preference_scope_for_key("editor.prefs").unwrap(),
+            PreferenceScope::GlobalSync
+        );
+        assert_eq!(
+            preference_scope_for_key("notes.prefs").unwrap(),
             PreferenceScope::DeviceLocal
         );
         assert!(preference_scope_for_key("home.unknown").is_err());

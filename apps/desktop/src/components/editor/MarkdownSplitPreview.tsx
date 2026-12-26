@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, type MouseEvent as ReactMouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { buildMarkdownLocalImageUrl } from '../../services/assets';
+import { contributeContextMenuItems } from '../../utils/contextMenuContributions';
 
 export interface MarkdownSplitPreviewProps {
   html: string;
@@ -61,9 +62,53 @@ export function MarkdownSplitPreview({
     }
   }, [activeLine, resolvedHtml]);
 
+  const handlePreviewContextMenu = (e: ReactMouseEvent<HTMLDivElement>) => {
+    const selectionText = window.getSelection?.()?.toString() ?? '';
+    const anchor = (e.target as HTMLElement | null)?.closest?.('a[href]');
+    const href = anchor?.getAttribute('href')?.trim() ?? '';
+    const items = [
+      ...(selectionText.length > 0
+        ? [
+            {
+              id: 'md-preview-copy',
+              label: t('editor.ctx_copy'),
+              objectOnly: true,
+              run: () => void navigator.clipboard?.writeText(selectionText).catch(() => {}),
+            },
+          ]
+        : []),
+      ...(href.length > 0
+        ? [
+            {
+              id: 'md-preview-copy-link',
+              label: t('editor.ctx_copy_link'),
+              objectOnly: true,
+              run: () => void navigator.clipboard?.writeText(href).catch(() => {}),
+            },
+          ]
+        : []),
+      {
+        id: 'md-preview-select-all',
+        label: t('editor.ctx_select_all'),
+        run: () => {
+          const el = containerRef.current;
+          if (!el) return;
+          const sel = window.getSelection?.();
+          if (!sel) return;
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          sel.removeAllRanges();
+          sel.addRange(range);
+        },
+      },
+    ];
+    contributeContextMenuItems(items);
+  };
+
   return (
     <div
       data-testid="editor-md-preview"
+      onContextMenu={handlePreviewContextMenu}
       className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-s border-[var(--ov-border-subtle)] bg-[var(--ov-bg)]"
     >
       <div className="flex shrink-0 items-center justify-between border-b border-[var(--ov-border-subtle)] bg-[var(--ov-chrome)] px-3 py-1 text-[11px] text-[var(--ov-muted)]">

@@ -31,10 +31,10 @@ import {
 import {
   classifyMediaKind,
   isSafeExternalHttpUrl,
-  LARGE_MEDIA_THRESHOLD_BYTES,
   parseEdgeStyle,
   type EdgeCurveKind,
 } from './blockSchemas';
+import { getLargeMediaThresholdBytes } from '../../services/phase2Prefs';
 import {
   blockSupportsInlineEdit,
   extractBlockSearchText,
@@ -611,12 +611,14 @@ export function CanvasViewportStage({
     [insertBlock, pageId, t],
   );
 
-  const handleImportPickedFiles = useCallback(async () => {
+  const handleImportPickedFiles = useCallback(async (dropPos?: { wx: number; wy: number }) => {
     const uris = await systemClient.pickFileUris();
     if (uris.length === 0) return;
     setNoticeError(null);
     const largeQueue: Array<{ probe: NotesProbeFileResult; pos?: { wx: number; wy: number } }> = [];
-    for (const uri of uris) {
+    for (let i = 0; i < uris.length; i += 1) {
+      const uri = uris[i]!;
+      const pos = dropPos ? { wx: dropPos.wx + i * 24, wy: dropPos.wy + i * 24 } : undefined;
       if (uri.split(/[?#]/)[0]?.endsWith('/')) {
         setNoticeError(t('notes.drop_folder_unsupported'));
         continue;
@@ -634,15 +636,15 @@ export function CanvasViewportStage({
               ext,
               sizeBytes: probe.size_bytes,
             },
-            { w: 260, h: 112, sourceUri: probe.uri },
+            { wx: pos?.wx, wy: pos?.wy, w: 260, h: 112, sourceUri: probe.uri },
           );
           continue;
         }
-        if ((kind === 'audio' || kind === 'video') && probe.size_bytes > LARGE_MEDIA_THRESHOLD_BYTES) {
-          largeQueue.push({ probe });
+        if ((kind === 'audio' || kind === 'video') && probe.size_bytes > getLargeMediaThresholdBytes()) {
+          largeQueue.push({ probe, pos });
           continue;
         }
-        await ingestFileUriWithMode(probe, 'managed');
+        await ingestFileUriWithMode(probe, 'managed', pos);
       } catch {
         setNoticeError(t('notes.save_failed'));
       }
@@ -1287,6 +1289,148 @@ export function CanvasViewportStage({
       return;
     }
     const { wx, wy } = screenToWorld(e.clientX, e.clientY);
+
+    // Target 1: Right-click on a canvas block.
+    const blockEl = target?.closest?.('[data-block-id]') as HTMLElement | null;
+    const blockId = blockEl?.dataset.blockId;
+    if (blockId) {
+      const block = blocksRef.current.find((b) => b.id === blockId);
+      if (block) {
+        if (!selectedBlockIds.has(block.id)) {
+          setSelectedBlockIds(new Set([block.id]));
+          setSelectedEdgeId(null);
+        }
+        const items: Parameters<typeof contributeContextMenuItems>[0] = [];
+        if (blockSupportsInlineEdit(block.block_type)) {
+          items.push({
+            id: 'canvas-block-edit',
+            label: t('explorer.action_edit'),
+            objectOnly: true,
+            run: () => {
+              setSelectedBlockIds(new Set([block.id]));
+              setEditingBlockId(block.id);
+            },
+          });
+        }
+        items.push({
+          id: 'canvas-block-duplicate',
+          label: t('notes.ctx_duplicate'),
+          objectOnly: true,
+          run: () => {
+            const maxZ = blocksRef.current.reduce((m, b) => Math.max(m, b.z_index), 0);
+            const dupe: CanvasBlockDto = {
+              ...block,
+              id: makeId('blk'),
+              x: block.x + 24,
+              y: block.y + 24,
+              z_index: maxZ + 1,
+              updated_at: Date.now(),
+            };
+            pushHistory();
+            setBlocks((prev) => [...prev, dupe]);
+            setSelectedBlockIds(new Set([dupe.id]));
+            scheduleSave();
+          },
+        });
+        items.push({
+          id: 'canvas-block-front',
+          label: t('notes.ctx_bring_front'),
+          objectOnly: true,
+          run: () => {
+            const maxZ = blocksRef.current.reduce((m, b) => Math.max(m, b.z_index), 0);
+            pushHistory();
+            setBlocks((prev) =>
+              prev.map((b) => (b.id === block.id ? { ...b, z_index: maxZ + 1 } : b)),
+            );
+            scheduleSave();
+          },
+        });
+        items.push({
+          id: 'canvas-block-back',
+          label: t('notes.ctx_send_back'),
+          objectOnly: true,
+          run: () => {
+            const minZ = blocksRef.current.reduce((m, b) => Math.min(m, b.z_index), 0);
+            pushHistory();
+            setBlocks((prev) =>
+              prev.map((b) => (b.id === block.id ? { ...b, z_index: minZ - 1 } : b)),
+            );
+            scheduleSave();
+          },
+        });
+        if (block.block_type === 'text') {
+          items.push({
+            id: 'canvas-block-export',
+            label: t('notes.export_to_file'),
+            objectOnly: true,
+            run: () => {
+              try {
+                const parsed = JSON.parse(block.payload_json) as { text?: string };
+                void handleExportTextBlockToFile(parsed.text ?? '');
+              } catch {
+                void handleExportTextBlockToFile('');
+              }
+            },
+          });
+        }
+        items.push({
+          id: 'canvas-block-delete',
+          label: t('notes.delete'),
+          objectOnly: true,
+          run: () => {
+            pushHistory();
+            setBlocks((prev) => prev.filter((b) => b.id !== block.id));
+            setEdges((prev) =>
+              prev.filter((ed) => ed.from_block_id !== block.id && ed.to_block_id !== block.id),
+            );
+            setSelectedBlockIds(new Set());
+            scheduleSave();
+          },
+        });
+        contributeContextMenuItems(items);
+        return;
+      }
+    }
+
+    // Target 2: Right-click on a connector edge.
+    const edgeEl = target?.closest?.('[data-edge-id]') as HTMLElement | null;
+    const edgeId = edgeEl?.dataset.edgeId;
+    if (edgeId) {
+      const edge = edgesRef.current.find((ed) => ed.id === edgeId);
+      if (edge) {
+        setSelectedEdgeId(edge.id);
+        setSelectedBlockIds(new Set());
+        const curveGroup = { id: 'edge-curve', label: t('notes.ctx_edge_curve') };
+        const setCurve = (curve: EdgeCurveKind) => {
+          pushHistory();
+          setEdges((prev) =>
+            prev.map((ed) =>
+              ed.id === edge.id ? { ...ed, style_json: JSON.stringify({ curve }) } : ed,
+            ),
+          );
+          scheduleSave();
+        };
+        contributeContextMenuItems([
+          { id: 'edge-curve-bezier', label: t('notes.edge_bezier'), group: curveGroup, objectOnly: true, run: () => setCurve('bezier') },
+          { id: 'edge-curve-straight', label: t('notes.edge_straight'), group: curveGroup, objectOnly: true, run: () => setCurve('straight') },
+          { id: 'edge-curve-step', label: t('notes.edge_step'), group: curveGroup, objectOnly: true, run: () => setCurve('step') },
+          {
+            id: 'edge-delete',
+            label: t('notes.ctx_edge_delete'),
+            objectOnly: true,
+            run: () => {
+              pushHistory();
+              setEdges((prev) => prev.filter((ed) => ed.id !== edge.id));
+              setSelectedEdgeId(null);
+              scheduleSave();
+            },
+          },
+        ]);
+        return;
+      }
+    }
+
+    // Target 3: Empty canvas stage — spawn new items right at the right-click coordinates.
     contributeContextMenuItems([
       {
         id: 'canvas-add-text',
@@ -1297,12 +1441,16 @@ export function CanvasViewportStage({
         id: 'canvas-add-link',
         label: t('notes.insert_link'),
         run: () =>
-          insertBlock('link', { url: '', title: '', note: '' }, { w: 280, h: 148, edit: true }),
+          insertBlock(
+            'link',
+            { url: '', title: '', note: '' },
+            { wx, wy, w: 280, h: 148, edit: true },
+          ),
       },
       {
         id: 'canvas-add-media',
         label: t('notes.insert_media'),
-        run: () => void handleImportPickedFiles(),
+        run: () => void handleImportPickedFiles({ wx, wy }),
       },
     ]);
   };
@@ -1467,7 +1615,7 @@ export function CanvasViewportStage({
             );
           } else if (
             (kind === 'audio' || kind === 'video') &&
-            probe.size_bytes > LARGE_MEDIA_THRESHOLD_BYTES
+            probe.size_bytes > getLargeMediaThresholdBytes()
           ) {
             largeQueue.push({ probe, pos });
             continue;
@@ -1808,6 +1956,7 @@ export function CanvasViewportStage({
     };
     const unregFit = registerViewportFitController(docId, {
       fitPage: fitView,
+      fitLabelKeys: { fit_page: 'notes.fit_view' },
       zoomIn: () => zoomAt(viewportRef.current.zoom * 1.2),
       zoomOut: () => zoomAt(viewportRef.current.zoom / 1.2),
       resetZoom: () => zoomAt(1),
@@ -1816,6 +1965,11 @@ export function CanvasViewportStage({
     });
     const unregKey = registerDocumentKeyHandler(docId, (e, ctx) => {
       if (e.defaultPrevented || e.isComposing) return false;
+      if (e.key === 'F3' && !e.ctrlKey && !e.metaKey && !e.altKey && searchMatches.length > 0) {
+        e.preventDefault();
+        focusSearchMatch(searchIndex + (e.shiftKey ? -1 : 1));
+        return true;
+      }
       if ((e.ctrlKey || e.metaKey) && !e.altKey) {
         const k = e.key.toLowerCase();
         if (k === 'f') {
@@ -2003,7 +2157,7 @@ export function CanvasViewportStage({
             data-testid="canvas-add-media-btn"
             aria-label={t('notes.insert_media')}
             onClick={() => void handleImportPickedFiles()}
-            className="ov-btn-ghost ov-md-tool shrink-0"
+            className="ov-btn-ghost ov-md-tool ov-md-tool-start shrink-0"
           >
             <IconImage size={14} />
           </button>
@@ -2014,7 +2168,7 @@ export function CanvasViewportStage({
             onClick={() =>
               insertBlock('link', { url: '', title: '', note: '' }, { w: 280, h: 148, edit: true })
             }
-            className="ov-btn-ghost ov-md-tool shrink-0"
+            className="ov-btn-ghost ov-md-tool ov-md-tool-start shrink-0"
           >
             <IconLink size={14} />
           </button>
@@ -2030,15 +2184,17 @@ export function CanvasViewportStage({
               if (recorder.recording) recorder.stop();
               else void recorder.start();
             }}
-            className={`ov-btn-ghost h-7 shrink-0 gap-1 ${
+            className={`ov-btn-ghost h-[26px] shrink-0 gap-1 ${
               recorder.recording
                 ? 'bg-[var(--ov-log-error-bg)] px-2 text-[var(--ov-danger)] font-medium'
-                : 'ov-md-tool'
+                : 'ov-md-tool ov-md-tool-start'
             }`}
           >
             <IconMic size={14} />
             {recorder.recording && (
-              <span className="ov-num text-[11px]">{recorder.elapsedSec}s</span>
+              <span className="ov-num text-[11px]">
+                {t('notes.recording_elapsed', { seconds: recorder.elapsedSec })}
+              </span>
             )}
           </button>
           <button
@@ -2047,7 +2203,7 @@ export function CanvasViewportStage({
             aria-label={t('notes.connect_blocks')}
             aria-pressed={connectMode}
             onClick={() => setConnectMode((prev) => !prev)}
-            className={`ov-btn-ghost ov-md-tool shrink-0 ${connectMode ? 'ov-btn-ghost-active' : ''}`}
+            className={`ov-btn-ghost ov-md-tool ov-md-tool-start shrink-0 ${connectMode ? 'ov-btn-ghost-active' : ''}`}
           >
             <IconConnect size={14} />
           </button>
@@ -2396,7 +2552,7 @@ export function CanvasViewportStage({
               const { d, midX, midY } = buildEdgePath(p1, p2, curve, edge.from_port, edge.to_port);
               const selected = selectedEdgeId === edge.id;
               return (
-                <g key={edge.id}>
+                <g key={edge.id} data-edge-id={edge.id}>
                   <path
                     d={d}
                     fill="none"
@@ -2486,7 +2642,7 @@ export function CanvasViewportStage({
                   selected
                     ? 'border-[var(--ov-log-info)] ring-1 ring-[var(--ov-log-info)]'
                     : isSearchMatch
-                      ? 'border-amber-400/80 ring-1 ring-amber-400/80'
+                      ? 'border-[var(--ov-log-warn)] ring-1 ring-[var(--ov-log-warn)]'
                       : 'border-[var(--ov-border)]'
                 }`}
               >
@@ -2532,8 +2688,8 @@ export function CanvasViewportStage({
                       : side === 'bottom'
                         ? 'left-1/2 -bottom-1.5 -translate-x-1/2'
                         : side === 'left'
-                          ? '-start-1.5 top-1/2 -translate-y-1/2'
-                          : '-end-1.5 top-1/2 -translate-y-1/2';
+                          ? '-left-1.5 top-1/2 -translate-y-1/2'
+                          : '-right-1.5 top-1/2 -translate-y-1/2';
                   return (
                     <button
                       key={side}
