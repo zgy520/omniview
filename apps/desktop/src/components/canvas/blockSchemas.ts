@@ -288,6 +288,33 @@ export function parseEdgeStyle(raw: string): EdgeStylePayload {
   return { curve };
 }
 
+/**
+ * Lossless block position lock helper (`payload_json.locked`).
+ * Preserves all other fields verbatim so unknown plugin block schemas stay intact.
+ */
+export function isBlockLocked(payloadJson: string): boolean {
+  const obj = safeJsonParse<Record<string, unknown>>(payloadJson, {});
+  return obj.locked === true;
+}
+
+export function withBlockLocked(payloadJson: string, locked: boolean): string {
+  try {
+    const parsed = JSON.parse(payloadJson) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const obj = { ...(parsed as Record<string, unknown>) };
+      if (locked) {
+        obj.locked = true;
+      } else {
+        delete obj.locked;
+      }
+      return JSON.stringify(obj);
+    }
+  } catch {
+    // ignore malformed JSON
+  }
+  return locked ? JSON.stringify({ locked: true }) : payloadJson;
+}
+
 export function isSafeExternalHttpUrl(raw: string): boolean {
   const trimmed = raw.trim();
   if (!trimmed) return false;

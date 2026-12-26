@@ -413,6 +413,32 @@ export type NotesRenamePageArgs = { pageId: string, title: string, };
 
 export type NotesDeletePageArgs = { pageId: string, };
 
+export type NotesReorderSectionsArgs = { notebookId: string, orderedIds: Array<string>, };
+
+export type NotesMoveSectionArgs = { sectionId: string, targetNotebookId: string, };
+
+export type NotesReorderPagesArgs = { sectionId: string, orderedIds: Array<string>, };
+
+export type NotesMovePageArgs = { pageId: string, targetSectionId: string, };
+
+export type NotesDuplicatePageArgs = { pageId: string, newTitle: string, };
+
+export type NotesRestoreNotebookArgs = { notebookId: string, };
+
+export type NotesRestoreSectionArgs = { sectionId: string, };
+
+export type NotesRestorePageArgs = { pageId: string, };
+
+export type NotesTrashItemKind = "notebook" | "section" | "page";
+
+export type NotesTrashItem = { kind: NotesTrashItemKind, id: string, title: string, parent_title: string | null, deleted_at_hlc: string, updated_at: number, };
+
+export type NotesTrashSnapshot = { items: Array<NotesTrashItem>, };
+
+export type NotesSearchNotebookArgs = { notebookId: string, query: string, limit?: number | null, };
+
+export type NotesSearchHit = { page_id: string, section_id: string, section_title: string, page_title: string, block_id: string | null, snippet: string, };
+
 export type NotesLoadPageArgs = { pageId: string, };
 
 export type NotesSavePagePatchArgs = { pageId: string, viewport: CanvasViewport | null, upsertBlocks: Array<CanvasBlockDto>, deleteBlockIds: Array<string>, upsertEdges: Array<CanvasEdgeDto>, deleteEdgeIds: Array<string>, sourceViewId?: string | null, };
@@ -511,6 +537,16 @@ export type CoreCommandMap = {
   "notes_create_page": { request: NotesCreatePageArgs; response: NotePageSummary };
   "notes_rename_page": { request: NotesRenamePageArgs; response: NotePageSummary };
   "notes_delete_page": { request: NotesDeletePageArgs; response: null };
+  "notes_reorder_sections": { request: NotesReorderSectionsArgs; response: null };
+  "notes_move_section": { request: NotesMoveSectionArgs; response: NoteSectionSummary };
+  "notes_reorder_pages": { request: NotesReorderPagesArgs; response: null };
+  "notes_move_page": { request: NotesMovePageArgs; response: NotePageSummary };
+  "notes_duplicate_page": { request: NotesDuplicatePageArgs; response: NotePageSnapshot };
+  "notes_list_trash": { request: undefined; response: NotesTrashSnapshot };
+  "notes_restore_notebook": { request: NotesRestoreNotebookArgs; response: null };
+  "notes_restore_section": { request: NotesRestoreSectionArgs; response: null };
+  "notes_restore_page": { request: NotesRestorePageArgs; response: null };
+  "notes_search_notebook": { request: NotesSearchNotebookArgs; response: Array<NotesSearchHit> };
   "notes_load_page": { request: NotesLoadPageArgs; response: NotePageSnapshot };
   "notes_save_page_patch": { request: NotesSavePagePatchArgs; response: null };
   "notes_append_doc_ref": { request: NotesAppendDocRefArgs; response: NotesAppendBlockResult };
@@ -591,6 +627,16 @@ export const CORE_COMMANDS = {
   notesCreatePage: "notes_create_page",
   notesRenamePage: "notes_rename_page",
   notesDeletePage: "notes_delete_page",
+  notesReorderSections: "notes_reorder_sections",
+  notesMoveSection: "notes_move_section",
+  notesReorderPages: "notes_reorder_pages",
+  notesMovePage: "notes_move_page",
+  notesDuplicatePage: "notes_duplicate_page",
+  notesListTrash: "notes_list_trash",
+  notesRestoreNotebook: "notes_restore_notebook",
+  notesRestoreSection: "notes_restore_section",
+  notesRestorePage: "notes_restore_page",
+  notesSearchNotebook: "notes_search_notebook",
   notesLoadPage: "notes_load_page",
   notesSavePagePatch: "notes_save_page_patch",
   notesAppendDocRef: "notes_append_doc_ref",

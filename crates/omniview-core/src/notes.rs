@@ -14,9 +14,19 @@ pub const NOTES_DELETE_NOTEBOOK_COMMAND: &str = "notes_delete_notebook";
 pub const NOTES_CREATE_SECTION_COMMAND: &str = "notes_create_section";
 pub const NOTES_RENAME_SECTION_COMMAND: &str = "notes_rename_section";
 pub const NOTES_DELETE_SECTION_COMMAND: &str = "notes_delete_section";
+pub const NOTES_REORDER_SECTIONS_COMMAND: &str = "notes_reorder_sections";
+pub const NOTES_MOVE_SECTION_COMMAND: &str = "notes_move_section";
 pub const NOTES_CREATE_PAGE_COMMAND: &str = "notes_create_page";
 pub const NOTES_RENAME_PAGE_COMMAND: &str = "notes_rename_page";
 pub const NOTES_DELETE_PAGE_COMMAND: &str = "notes_delete_page";
+pub const NOTES_REORDER_PAGES_COMMAND: &str = "notes_reorder_pages";
+pub const NOTES_MOVE_PAGE_COMMAND: &str = "notes_move_page";
+pub const NOTES_DUPLICATE_PAGE_COMMAND: &str = "notes_duplicate_page";
+pub const NOTES_LIST_TRASH_COMMAND: &str = "notes_list_trash";
+pub const NOTES_RESTORE_NOTEBOOK_COMMAND: &str = "notes_restore_notebook";
+pub const NOTES_RESTORE_SECTION_COMMAND: &str = "notes_restore_section";
+pub const NOTES_RESTORE_PAGE_COMMAND: &str = "notes_restore_page";
+pub const NOTES_SEARCH_NOTEBOOK_COMMAND: &str = "notes_search_notebook";
 pub const NOTES_LOAD_PAGE_COMMAND: &str = "notes_load_page";
 pub const NOTES_SAVE_PAGE_PATCH_COMMAND: &str = "notes_save_page_patch";
 pub const NOTES_APPEND_DOC_REF_COMMAND: &str = "notes_append_doc_ref";
@@ -307,6 +317,115 @@ pub struct NotesDeletePageArgs {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
+pub struct NotesReorderSectionsArgs {
+    pub notebook_id: String,
+    pub ordered_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct NotesMoveSectionArgs {
+    pub section_id: String,
+    pub target_notebook_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct NotesReorderPagesArgs {
+    pub section_id: String,
+    pub ordered_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct NotesMovePageArgs {
+    pub page_id: String,
+    pub target_section_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct NotesDuplicatePageArgs {
+    pub page_id: String,
+    pub new_title: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct NotesRestoreNotebookArgs {
+    pub notebook_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct NotesRestoreSectionArgs {
+    pub section_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct NotesRestorePageArgs {
+    pub page_id: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum NotesTrashItemKind {
+    Notebook,
+    Section,
+    Page,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct NotesTrashItem {
+    pub kind: NotesTrashItemKind,
+    pub id: String,
+    pub title: String,
+    pub parent_title: Option<String>,
+    pub deleted_at_hlc: String,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct NotesTrashSnapshot {
+    pub items: Vec<NotesTrashItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct NotesSearchNotebookArgs {
+    pub notebook_id: String,
+    pub query: String,
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct NotesSearchHit {
+    pub page_id: String,
+    pub section_id: String,
+    pub section_title: String,
+    pub page_title: String,
+    pub block_id: Option<String>,
+    pub snippet: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
 pub struct NotesLoadPageArgs {
     pub page_id: String,
 }
@@ -471,6 +590,97 @@ pub trait NotesStoragePort: Send + Sync {
         now_ms: i64,
     ) -> Result<NotePageSummary, AppError>;
     fn soft_delete_page(&self, page_id: &str, hlc_ts: &str, now_ms: i64) -> Result<(), AppError>;
+    fn reorder_sections(
+        &self,
+        _notebook_id: &str,
+        _ordered_ids: &[String],
+        _hlc_ts: &str,
+        _now_ms: i64,
+    ) -> Result<(), AppError> {
+        Err(AppError::unsupported_operation("notes_reorder_sections"))
+    }
+    fn move_section(
+        &self,
+        _section_id: &str,
+        _target_notebook_id: &str,
+        _hlc_ts: &str,
+        _now_ms: i64,
+    ) -> Result<NoteSectionSummary, AppError> {
+        Err(AppError::unsupported_operation("notes_move_section"))
+    }
+    fn reorder_pages(
+        &self,
+        _section_id: &str,
+        _ordered_ids: &[String],
+        _hlc_ts: &str,
+        _now_ms: i64,
+    ) -> Result<(), AppError> {
+        Err(AppError::unsupported_operation("notes_reorder_pages"))
+    }
+    fn move_page(
+        &self,
+        _page_id: &str,
+        _target_section_id: &str,
+        _hlc_ts: &str,
+        _now_ms: i64,
+    ) -> Result<NotePageSummary, AppError> {
+        Err(AppError::unsupported_operation("notes_move_page"))
+    }
+    fn duplicate_page(
+        &self,
+        _source_page_id: &str,
+        _new_page_id: &str,
+        _new_title: &str,
+        _device_id: &str,
+        _hlc_ts: &str,
+        _now_ms: i64,
+    ) -> Result<NotePageSnapshot, AppError> {
+        Err(AppError::unsupported_operation("notes_duplicate_page"))
+    }
+    fn list_trash(&self) -> Result<NotesTrashSnapshot, AppError> {
+        Ok(NotesTrashSnapshot { items: Vec::new() })
+    }
+    fn restore_notebook(
+        &self,
+        _notebook_id: &str,
+        _hlc_ts: &str,
+        _now_ms: i64,
+    ) -> Result<Vec<(String, String)>, AppError> {
+        Err(AppError::unsupported_operation("notes_restore_notebook"))
+    }
+    fn restore_section(
+        &self,
+        _section_id: &str,
+        _hlc_ts: &str,
+        _now_ms: i64,
+    ) -> Result<Vec<(String, String)>, AppError> {
+        Err(AppError::unsupported_operation("notes_restore_section"))
+    }
+    fn restore_page(
+        &self,
+        _page_id: &str,
+        _hlc_ts: &str,
+        _now_ms: i64,
+    ) -> Result<Vec<(String, String)>, AppError> {
+        Err(AppError::unsupported_operation("notes_restore_page"))
+    }
+    fn set_block_source_missing(
+        &self,
+        _block_id: &str,
+        _device_id: &str,
+        _missing: bool,
+        _now_ms: i64,
+    ) -> Result<(), AppError> {
+        Ok(())
+    }
+    fn search_notebook(
+        &self,
+        _notebook_id: &str,
+        _query: &str,
+        _limit: usize,
+    ) -> Result<Vec<NotesSearchHit>, AppError> {
+        Ok(Vec::new())
+    }
     fn load_page(&self, page_id: &str, device_id: &str) -> Result<NotePageSnapshot, AppError>;
     fn apply_page_patch(
         &self,
@@ -550,6 +760,39 @@ pub trait NotesPort: Send + Sync {
     fn create_page(&self, args: NotesCreatePageArgs) -> Result<NotePageSummary, AppError>;
     fn rename_page(&self, args: NotesRenamePageArgs) -> Result<NotePageSummary, AppError>;
     fn delete_page(&self, args: NotesDeletePageArgs) -> Result<(), AppError>;
+    fn reorder_sections(&self, _args: NotesReorderSectionsArgs) -> Result<(), AppError> {
+        Err(AppError::unsupported_operation("notes_reorder_sections"))
+    }
+    fn move_section(&self, _args: NotesMoveSectionArgs) -> Result<NoteSectionSummary, AppError> {
+        Err(AppError::unsupported_operation("notes_move_section"))
+    }
+    fn reorder_pages(&self, _args: NotesReorderPagesArgs) -> Result<(), AppError> {
+        Err(AppError::unsupported_operation("notes_reorder_pages"))
+    }
+    fn move_page(&self, _args: NotesMovePageArgs) -> Result<NotePageSummary, AppError> {
+        Err(AppError::unsupported_operation("notes_move_page"))
+    }
+    fn duplicate_page(&self, _args: NotesDuplicatePageArgs) -> Result<NotePageSnapshot, AppError> {
+        Err(AppError::unsupported_operation("notes_duplicate_page"))
+    }
+    fn list_trash(&self) -> Result<NotesTrashSnapshot, AppError> {
+        Ok(NotesTrashSnapshot { items: Vec::new() })
+    }
+    fn restore_notebook(&self, _args: NotesRestoreNotebookArgs) -> Result<(), AppError> {
+        Err(AppError::unsupported_operation("notes_restore_notebook"))
+    }
+    fn restore_section(&self, _args: NotesRestoreSectionArgs) -> Result<(), AppError> {
+        Err(AppError::unsupported_operation("notes_restore_section"))
+    }
+    fn restore_page(&self, _args: NotesRestorePageArgs) -> Result<(), AppError> {
+        Err(AppError::unsupported_operation("notes_restore_page"))
+    }
+    fn search_notebook(
+        &self,
+        _args: NotesSearchNotebookArgs,
+    ) -> Result<Vec<NotesSearchHit>, AppError> {
+        Ok(Vec::new())
+    }
     fn load_page(&self, args: NotesLoadPageArgs) -> Result<NotePageSnapshot, AppError>;
     fn save_page_patch(&self, args: NotesSavePagePatchArgs) -> Result<(), AppError>;
     fn append_doc_ref(

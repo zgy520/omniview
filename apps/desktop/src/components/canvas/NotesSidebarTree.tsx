@@ -5,16 +5,22 @@ import type {
   NotePageSummary,
   NoteSectionSummary,
   NotebookSummary,
+  NotesSearchHit,
+  NotesTrashItem,
   NotesTreeSnapshot,
 } from '../../generated/core';
 import { useModalFocusTrap } from '../../utils/focusTrap';
 import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 import { ContextMenu, MenuGroup } from '../ContextMenu';
 import {
+  IconClose,
+  IconCopy,
   IconExport,
   IconNotebook,
   IconPencil,
   IconPlus,
+  IconRotateCcw,
+  IconSearch,
   IconSplitPane,
   IconTrash,
 } from '../Icons';
@@ -34,9 +40,18 @@ export interface NotesSidebarTreeProps {
   onCreateSection: (notebookId: string, title: string) => void;
   onRenameSection: (sec: NoteSectionSummary, title: string) => void;
   onDeleteSection: (sec: NoteSectionSummary) => void;
+  onReorderSections?: (notebookId: string, orderedIds: string[]) => void;
+  onMoveSection?: (sectionId: string, targetNotebookId: string) => void;
   onCreatePage: (sectionId: string, title: string) => void;
   onRenamePage: (page: NotePageSummary, title: string) => void;
   onDeletePage: (page: NotePageSummary) => void;
+  onReorderPages?: (sectionId: string, orderedIds: string[]) => void;
+  onMovePage?: (pageId: string, targetSectionId: string) => void;
+  onDuplicatePage?: (page: NotePageSummary) => void;
+  onSearchNotebook?: (notebookId: string, query: string) => Promise<NotesSearchHit[]>;
+  onSelectSearchHit?: (hit: NotesSearchHit) => void;
+  onLoadTrash?: () => Promise<NotesTrashItem[]>;
+  onRestoreTrashItem?: (item: NotesTrashItem) => Promise<void>;
 }
 
 type EditingTarget =
@@ -89,15 +104,35 @@ export function NotesSidebarTree({
   onCreateSection,
   onRenameSection,
   onDeleteSection,
+  onReorderSections,
+  onMoveSection,
   onCreatePage,
   onRenamePage,
   onDeletePage,
+  onReorderPages,
+  onMovePage,
+  onDuplicatePage,
+  onSearchNotebook,
+  onSelectSearchHit,
+  onLoadTrash,
+  onRestoreTrashItem,
 }: NotesSidebarTreeProps) {
   const { t, i18n } = useTranslation('common');
   const [selectedNotebookId, setSelectedNotebookId] = useState<string | null>(null);
   const [selectedSectionId, setSelectedSectionId] = useState<string | null>(null);
   const [editing, setEditing] = useState<EditingTarget | null>(null);
   const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchHits, setSearchHits] = useState<NotesSearchHit[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [trashOpen, setTrashOpen] = useState(false);
+  const [trashItems, setTrashItems] = useState<NotesTrashItem[]>([]);
+  const [trashLoading, setTrashLoading] = useState(false);
+  const [dragState, setDragState] = useState<{ kind: 'section' | 'page'; id: string } | null>(null);
+  const trashDialogRef = useRef<HTMLDivElement>(null);
+  const trashCloseBtnRef = useRef<HTMLButtonElement>(null);
+  const trashTitleId = useId();
+  useModalFocusTrap(trashOpen, trashDialogRef, trashCloseBtnRef);
   const [exportMenuState, setExportMenuState] = useState<{
     notebook: NotebookSummary;
     top: number;
@@ -182,6 +217,66 @@ export function NotesSidebarTree({
       return true;
     });
   }, [pendingDelete]);
+
+  useEffect(() => {
+    if (!trashOpen) return;
+    return registerDismissible(DISMISS_PRIORITY.MODAL, () => {
+      setTrashOpen(false);
+      return true;
+    });
+  }, [trashOpen]);
+
+  useEffect(() => {
+    const q = searchQuery.trim();
+    if (!q || !activeNotebook || !onSearchNotebook) {
+      setSearchHits([]);
+      setSearching(false);
+      return;
+    }
+    let cancelled = false;
+    setSearching(true);
+    const timer = window.setTimeout(() => {
+      void onSearchNotebook(activeNotebook.id, q)
+        .then((hits) => {
+          if (!cancelled) setSearchHits(hits);
+        })
+        .catch(() => {
+          if (!cancelled) setSearchHits([]);
+        })
+        .finally(() => {
+          if (!cancelled) setSearching(false);
+        });
+    }, 200);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [activeNotebook, onSearchNotebook, searchQuery]);
+
+  const openTrashModal = () => {
+    if (!onLoadTrash) return;
+    setTrashOpen(true);
+    setTrashLoading(true);
+    void onLoadTrash()
+      .then((items) => setTrashItems(items))
+      .catch(() => setTrashItems([]))
+      .finally(() => setTrashLoading(false));
+  };
+
+  const handleReorder = (
+    ids: string[],
+    movingId: string,
+    targetId: string,
+    apply: (ordered: string[]) => void,
+  ) => {
+    const fromIdx = ids.indexOf(movingId);
+    const toIdx = ids.indexOf(targetId);
+    if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return;
+    const next = [...ids];
+    const [moved] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, moved!);
+    apply(next);
+  };
 
   const executeDelete = () => {
     if (!pendingDelete) return;
@@ -357,10 +452,87 @@ export function NotesSidebarTree({
             </button>
           </div>
         )}
+        {activeNotebook && onSearchNotebook && (
+          <div className="relative flex items-center">
+            <IconSearch
+              size={12}
+              className="pointer-events-none absolute start-2 text-[var(--ov-muted)]"
+            />
+            <input
+              type="search"
+              data-testid="notes-notebook-search-input"
+              aria-label={t('notes.search_notebook_placeholder')}
+              placeholder={t('notes.search_notebook_placeholder')}
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && searchQuery) {
+                  e.stopPropagation();
+                  setSearchQuery('');
+                }
+              }}
+              className="min-w-0 flex-1 rounded-lg border border-[var(--ov-border-subtle)] bg-[var(--ov-bg)] py-1 ps-6 pe-6 text-[11px] text-[var(--ov-fg)] outline-none focus:border-[var(--ov-log-info)]"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                aria-label={t('entitlement.close')}
+                onClick={() => setSearchQuery('')}
+                className="absolute end-1 inline-flex h-4 w-4 items-center justify-center rounded text-[var(--ov-muted)] hover:text-[var(--ov-fg)]"
+              >
+                <IconClose size={10} />
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
+      {searchQuery.trim() && onSearchNotebook && (
+        <div
+          data-testid="notes-notebook-search-results"
+          className="flex min-h-0 flex-1 flex-col overflow-auto px-2 py-2"
+        >
+          {searching ? (
+            <div className="px-2 py-4 text-center text-[11px] text-[var(--ov-muted)]">
+              {t('app.loading')}
+            </div>
+          ) : searchHits.length === 0 ? (
+            <div className="px-2 py-4 text-center text-[11px] text-[var(--ov-muted)]">
+              {t('notes.search_no_match')}
+            </div>
+          ) : (
+            <div className="flex flex-col gap-1">
+              {searchHits.map((hit, idx) => (
+                <button
+                  key={`${hit.page_id}-${hit.block_id ?? 'title'}-${idx}`}
+                  type="button"
+                  data-testid="notes-notebook-search-hit"
+                  onClick={() => {
+                    if (onSelectSearchHit) onSelectSearchHit(hit);
+                    else onSelectPage(hit.page_id);
+                  }}
+                  className="flex min-w-0 flex-col items-start gap-0.5 rounded-lg border border-transparent px-2 py-1.5 text-start hover:border-[var(--ov-border-subtle)] hover:bg-[var(--ov-surface)]"
+                >
+                  <span className="w-full truncate text-xs font-medium text-[var(--ov-fg)]">
+                    {hit.page_title}
+                  </span>
+                  <span className="w-full truncate text-[10px] text-[var(--ov-muted)]">
+                    {hit.section_title}
+                  </span>
+                  {hit.block_id && (
+                    <span className="w-full truncate text-[11px] text-[var(--ov-fg)]/75">
+                      {hit.snippet}
+                    </span>
+                  )}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Sections list with OneNote-style colored vertical accent bars */}
-      {activeNotebook && (
+      {!searchQuery.trim() && activeNotebook && (
         <div className="flex max-h-[42%] min-h-0 shrink-0 flex-col border-b border-[var(--ov-border-subtle)]">
           <div className="flex shrink-0 items-center justify-between gap-2 px-3 pt-2 pb-1">
             <span className="min-w-0 truncate text-[10px] font-semibold uppercase tracking-wider text-[var(--ov-muted)]">
@@ -385,6 +557,38 @@ export function NotesSidebarTree({
               return (
                 <div
                   key={sec.id}
+                  draggable={Boolean(onReorderSections) && !isEditingSec}
+                  onDragStart={(e) => {
+                    setDragState({ kind: 'section', id: sec.id });
+                    e.dataTransfer.effectAllowed = 'move';
+                    e.dataTransfer.setData('text/plain', `section:${sec.id}`);
+                  }}
+                  onDragEnd={() => setDragState(null)}
+                  onDragOver={(e) => {
+                    if (
+                      (dragState?.kind === 'section' && dragState.id !== sec.id && onReorderSections) ||
+                      (dragState?.kind === 'page' && onMovePage)
+                    ) {
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                    }
+                  }}
+                  onDrop={(e) => {
+                    if (dragState?.kind === 'section' && dragState.id !== sec.id && onReorderSections && activeNotebook) {
+                      e.preventDefault();
+                      handleReorder(
+                        visibleSections.map((s) => s.id),
+                        dragState.id,
+                        sec.id,
+                        (ordered) => onReorderSections(activeNotebook.id, ordered),
+                      );
+                      setDragState(null);
+                    } else if (dragState?.kind === 'page' && onMovePage) {
+                      e.preventDefault();
+                      onMovePage(dragState.id, sec.id);
+                      setDragState(null);
+                    }
+                  }}
                   onContextMenu={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
@@ -475,6 +679,7 @@ export function NotesSidebarTree({
       )}
 
       {/* Pages card list */}
+      {!searchQuery.trim() && (
       <div className="flex min-h-0 flex-1 flex-col">
         <div className="flex shrink-0 items-center justify-between gap-2 px-3 pt-2 pb-1">
           <span className="min-w-0 truncate text-[10px] font-semibold uppercase tracking-wider text-[var(--ov-muted)]">
@@ -503,6 +708,31 @@ export function NotesSidebarTree({
               return (
                 <div
                   key={page.id}
+                  draggable={Boolean(onReorderPages || onMovePage) && !isEditingPage}
+                  onDragStart={(e) => {
+                    setDragState({ kind: 'page', id: page.id });
+                    e.dataTransfer.effectAllowed = 'move';
+                    e.dataTransfer.setData('text/plain', `page:${page.id}`);
+                  }}
+                  onDragEnd={() => setDragState(null)}
+                  onDragOver={(e) => {
+                    if (dragState?.kind === 'page' && dragState.id !== page.id && onReorderPages) {
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                    }
+                  }}
+                  onDrop={(e) => {
+                    if (dragState?.kind === 'page' && dragState.id !== page.id && onReorderPages && activeSection) {
+                      e.preventDefault();
+                      handleReorder(
+                        visiblePages.map((p) => p.id),
+                        dragState.id,
+                        page.id,
+                        (ordered) => onReorderPages(activeSection.id, ordered),
+                      );
+                      setDragState(null);
+                    }
+                  }}
                   onContextMenu={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
@@ -602,19 +832,32 @@ export function NotesSidebarTree({
           </div>
         </div>
         {activeSection && (
-          <div className="shrink-0 border-t border-[var(--ov-border-subtle)] p-2">
+          <div className="flex shrink-0 items-center gap-1.5 border-t border-[var(--ov-border-subtle)] p-2">
             <button
               type="button"
               disabled={busy}
               onClick={() => onCreatePage(activeSection.id, t('notes.default_page'))}
-              className="flex w-full min-w-0 items-center justify-center gap-1.5 rounded-xl border border-dashed border-[var(--ov-border)] px-2.5 py-1.5 text-xs font-medium text-[var(--ov-muted)] transition-colors hover:border-[var(--ov-fg)]/40 hover:bg-[var(--ov-surface)] hover:text-[var(--ov-fg)] disabled:opacity-40"
+              className="flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-xl border border-dashed border-[var(--ov-border)] px-2 py-1.5 text-xs font-medium text-[var(--ov-muted)] transition-colors hover:border-[var(--ov-fg)]/40 hover:bg-[var(--ov-surface)] hover:text-[var(--ov-fg)] disabled:opacity-40"
             >
               <IconPlus size={13} className="shrink-0" />
               <span className="truncate">{t('notes.new_page')}</span>
             </button>
+            {onLoadTrash && (
+              <button
+                type="button"
+                data-testid="notes-trash-open-btn"
+                aria-label={t('notes.trash_title')}
+                title={t('notes.trash_title')}
+                onClick={openTrashModal}
+                className="ov-btn-ghost inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[var(--ov-border-subtle)] px-0! text-[var(--ov-muted)] hover:text-[var(--ov-fg)]"
+              >
+                <IconTrash size={13} />
+              </button>
+            )}
           </div>
         )}
       </div>
+      )}
 
       {exportMenuState &&
         createPortal(
@@ -774,6 +1017,67 @@ export function NotesSidebarTree({
                   <IconPencil size={13} className="shrink-0 text-[var(--ov-muted)]" />
                   <span>{t('notes.rename')}</span>
                 </button>
+                {onReorderSections && activeNotebook && (() => {
+                  const ids = visibleSections.map((s) => s.id);
+                  const idx = ids.indexOf(treeCtxMenu.item.id);
+                  return (
+                    <>
+                      {idx > 0 && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            const sec = treeCtxMenu.item;
+                            setTreeCtxMenu(null);
+                            handleReorder(ids, sec.id, ids[idx - 1]!, (ordered) =>
+                              onReorderSections(activeNotebook.id, ordered),
+                            );
+                          }}
+                          className="ov-menu-item"
+                        >
+                          {t('notes.move_up')}
+                        </button>
+                      )}
+                      {idx >= 0 && idx < ids.length - 1 && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            const sec = treeCtxMenu.item;
+                            setTreeCtxMenu(null);
+                            handleReorder(ids, sec.id, ids[idx + 1]!, (ordered) =>
+                              onReorderSections(activeNotebook.id, ordered),
+                            );
+                          }}
+                          className="ov-menu-item"
+                        >
+                          {t('notes.move_down')}
+                        </button>
+                      )}
+                    </>
+                  );
+                })()}
+                {onMoveSection && tree.notebooks.length > 1 && (
+                  <MenuGroup id="notes-sec-move" label={t('notes.move_to_notebook')}>
+                    {tree.notebooks
+                      .filter((nb) => nb.id !== treeCtxMenu.item.notebook_id)
+                      .map((nb) => (
+                        <button
+                          key={nb.id}
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            const sec = treeCtxMenu.item;
+                            setTreeCtxMenu(null);
+                            onMoveSection(sec.id, nb.id);
+                          }}
+                          className="ov-menu-item"
+                        >
+                          {nb.title}
+                        </button>
+                      ))}
+                  </MenuGroup>
+                )}
                 <div className="ov-menu-separator" />
                 <button
                   type="button"
@@ -820,6 +1124,88 @@ export function NotesSidebarTree({
                   <IconPencil size={13} className="shrink-0 text-[var(--ov-muted)]" />
                   <span>{t('notes.rename')}</span>
                 </button>
+                {onDuplicatePage && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="notes-ctx-duplicate-page"
+                    onClick={() => {
+                      const pg = treeCtxMenu.item;
+                      setTreeCtxMenu(null);
+                      onDuplicatePage(pg);
+                    }}
+                    className="ov-menu-item gap-2"
+                  >
+                    <IconCopy size={13} className="shrink-0 text-[var(--ov-muted)]" />
+                    <span>{t('notes.duplicate_page')}</span>
+                  </button>
+                )}
+                {onReorderPages && activeSection && (() => {
+                  const ids = visiblePages.map((p) => p.id);
+                  const idx = ids.indexOf(treeCtxMenu.item.id);
+                  return (
+                    <>
+                      {idx > 0 && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            const pg = treeCtxMenu.item;
+                            setTreeCtxMenu(null);
+                            handleReorder(ids, pg.id, ids[idx - 1]!, (ordered) =>
+                              onReorderPages(activeSection.id, ordered),
+                            );
+                          }}
+                          className="ov-menu-item"
+                        >
+                          {t('notes.move_up')}
+                        </button>
+                      )}
+                      {idx >= 0 && idx < ids.length - 1 && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            const pg = treeCtxMenu.item;
+                            setTreeCtxMenu(null);
+                            handleReorder(ids, pg.id, ids[idx + 1]!, (ordered) =>
+                              onReorderPages(activeSection.id, ordered),
+                            );
+                          }}
+                          className="ov-menu-item"
+                        >
+                          {t('notes.move_down')}
+                        </button>
+                      )}
+                    </>
+                  );
+                })()}
+                {onMovePage && tree.sections.length > 1 && (
+                  <MenuGroup id="notes-page-move" label={t('notes.move_to_section')}>
+                    {tree.sections
+                      .filter((s) => s.id !== treeCtxMenu.item.section_id)
+                      .map((s) => {
+                        const nb = tree.notebooks.find((n) => n.id === s.notebook_id);
+                        const label =
+                          tree.notebooks.length > 1 && nb ? `${nb.title} / ${s.title}` : s.title;
+                        return (
+                          <button
+                            key={s.id}
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              const pg = treeCtxMenu.item;
+                              setTreeCtxMenu(null);
+                              onMovePage(pg.id, s.id);
+                            }}
+                            className="ov-menu-item"
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
+                  </MenuGroup>
+                )}
                 <div className="ov-menu-separator" />
                 <button
                   type="button"
@@ -837,6 +1223,103 @@ export function NotesSidebarTree({
               </>
             )}
           </ContextMenu>,
+          document.body,
+        )}
+
+      {trashOpen &&
+        createPortal(
+          <div
+            onPointerDown={(e) => {
+              if (e.target === e.currentTarget) setTrashOpen(false);
+            }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4"
+          >
+            <div
+              ref={trashDialogRef}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby={trashTitleId}
+              tabIndex={-1}
+              data-testid="notes-trash-modal"
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setTrashOpen(false);
+                }
+              }}
+              className="ov-popover flex max-h-[75vh] w-full max-w-md min-w-0 flex-col gap-3 rounded-xl p-4 text-xs shadow-xl"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h2 id={trashTitleId} className="text-sm font-semibold text-[var(--ov-fg)]">
+                  {t('notes.trash_title')}
+                </h2>
+                <button
+                  ref={trashCloseBtnRef}
+                  type="button"
+                  aria-label={t('entitlement.close')}
+                  onClick={() => setTrashOpen(false)}
+                  className="ov-btn-ghost inline-flex h-6 w-6 items-center justify-center px-0!"
+                >
+                  <IconClose size={13} />
+                </button>
+              </div>
+              <div className="min-h-0 flex-1 overflow-auto">
+                {trashLoading ? (
+                  <div className="py-6 text-center text-[var(--ov-muted)]">{t('app.loading')}</div>
+                ) : trashItems.length === 0 ? (
+                  <div className="py-6 text-center text-[var(--ov-muted)]">
+                    {t('notes.trash_empty')}
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-1.5">
+                    {trashItems.map((item) => (
+                      <div
+                        key={`${item.kind}-${item.id}`}
+                        data-testid={`notes-trash-item-${item.id}`}
+                        className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-[var(--ov-border-subtle)] bg-[var(--ov-bg)] px-2.5 py-2"
+                      >
+                        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <span className="shrink-0 rounded bg-[var(--ov-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ov-muted)]">
+                              {t(`notes.trash_kind_${item.kind}`)}
+                            </span>
+                            <span className="min-w-0 truncate font-medium text-[var(--ov-fg)]">
+                              {item.title}
+                            </span>
+                          </div>
+                          {item.parent_title && (
+                            <span className="truncate text-[10px] text-[var(--ov-muted)]">
+                              {item.parent_title}
+                            </span>
+                          )}
+                        </div>
+                        {onRestoreTrashItem && (
+                          <button
+                            type="button"
+                            data-testid={`notes-trash-restore-${item.id}`}
+                            onClick={() => {
+                              void onRestoreTrashItem(item).then(() => {
+                                setTrashItems((prev) =>
+                                  prev.filter(
+                                    (x) => !(x.kind === item.kind && x.id === item.id),
+                                  ),
+                                );
+                              });
+                            }}
+                            className="ov-btn-ghost inline-flex h-7 shrink-0 items-center gap-1 px-2 text-[11px] font-medium text-[var(--ov-log-info)]"
+                          >
+                            <IconRotateCcw size={12} />
+                            <span>{t('notes.trash_restore')}</span>
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>,
           document.body,
         )}
 

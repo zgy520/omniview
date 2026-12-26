@@ -2,11 +2,12 @@ use crate::repo::StorageRepo;
 use omniview_core::{
     relocate_uri_str, uri_matches_target, AppError, CanvasAttachmentDto, CanvasBlockDto,
     CanvasEdgeDto, CanvasViewport, NotePageSnapshot, NotePageSummary, NoteSectionSummary,
-    NotebookSummary, NotesAttachmentMode, NotesSavePagePatchArgs, NotesStoragePort,
-    NotesTreeSnapshot,
+    NotebookSummary, NotesAttachmentMode, NotesSavePagePatchArgs, NotesSearchHit,
+    NotesStoragePort, NotesTrashItem, NotesTrashItemKind, NotesTrashSnapshot, NotesTreeSnapshot,
 };
 use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 use std::collections::{BTreeSet, HashMap};
+use uuid::Uuid;
 
 fn db_err(label: &str, err: rusqlite::Error) -> AppError {
     AppError::internal(format!("{label}: {err}"))
@@ -14,6 +15,63 @@ fn db_err(label: &str, err: rusqlite::Error) -> AppError {
 
 fn primary_ref_id(block_id: &str) -> String {
     format!("ref:{block_id}")
+}
+
+fn extract_searchable_block_text(payload_json: &str, fallback_text: Option<&str>) -> Vec<String> {
+    let mut parts = Vec::new();
+    if let Some(fb) = fallback_text.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(fb.to_string());
+    }
+    if let Ok(val) = serde_json::from_str::<serde_json::Value>(payload_json) {
+        if let Some(obj) = val.as_object() {
+            for key in ["text", "title", "url", "note", "caption", "excerpt"] {
+                if let Some(s) = obj.get(key).and_then(|v| v.as_str()) {
+                    let trimmed = s.trim();
+                    if !trimmed.is_empty() {
+                        parts.push(trimmed.to_string());
+                    }
+                }
+            }
+            if let Some(ts_arr) = obj.get("timestamps").and_then(|v| v.as_array()) {
+                for item in ts_arr {
+                    if let Some(s) = item.get("text").and_then(|v| v.as_str()) {
+                        let trimmed = s.trim();
+                        if !trimmed.is_empty() {
+                            parts.push(trimmed.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    parts
+}
+
+fn build_search_snippet(text: &str, query_lower: &str) -> Option<String> {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let lower = collapsed.to_lowercase();
+    let match_pos = lower.find(query_lower)?;
+    let chars: Vec<(usize, char)> = collapsed.char_indices().collect();
+    let match_char_idx = chars
+        .iter()
+        .position(|(byte_idx, _)| *byte_idx >= match_pos)
+        .unwrap_or(0);
+    let start_idx = match_char_idx.saturating_sub(32);
+    let end_idx = (match_char_idx + 68).min(chars.len());
+    let byte_start = chars.get(start_idx).map(|(i, _)| *i).unwrap_or(0);
+    let byte_end = chars
+        .get(end_idx)
+        .map(|(i, _)| *i)
+        .unwrap_or(collapsed.len());
+    let mut snippet = String::new();
+    if start_idx > 0 {
+        snippet.push('…');
+    }
+    snippet.push_str(&collapsed[byte_start..byte_end]);
+    if end_idx < chars.len() {
+        snippet.push('…');
+    }
+    Some(snippet)
 }
 
 fn reconcile_attachment_refs(
@@ -590,6 +648,1113 @@ impl NotesStoragePort for StorageRepo {
         )
         .map_err(|e| db_err("tombstone page", e))?;
         tx.commit().map_err(|e| db_err("commit delete page", e))
+    }
+
+    fn reorder_sections(
+        &self,
+        notebook_id: &str,
+        ordered_ids: &[String],
+        hlc_ts: &str,
+        now_ms: i64,
+    ) -> Result<(), AppError> {
+        let mut conn = self.lock_writer();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| db_err("tx reorder sections", e))?;
+        let mut seen = BTreeSet::new();
+        let mut next_order: i64 = 0;
+        for id in ordered_ids {
+            if !seen.insert(id.as_str()) {
+                continue;
+            }
+            let updated = tx
+                .execute(
+                    "UPDATE note_sections
+                     SET sort_order = ?3, hlc_ts = ?4, updated_at = ?5
+                     WHERE id = ?1 AND notebook_id = ?2 AND deleted_at_hlc IS NULL",
+                    params![id, notebook_id, next_order, hlc_ts, now_ms],
+                )
+                .map_err(|e| db_err("reorder section", e))?;
+            if updated > 0 {
+                next_order += 1;
+            }
+        }
+        // Keep any remaining live sections in their relative order after the explicit list.
+        let rest: Vec<String> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT id FROM note_sections
+                     WHERE notebook_id = ?1 AND deleted_at_hlc IS NULL
+                     ORDER BY sort_order ASC, created_at ASC",
+                )
+                .map_err(|e| db_err("query remaining sections", e))?;
+            let rows = stmt
+                .query_map(params![notebook_id], |row| row.get::<_, String>(0))
+                .map_err(|e| db_err("read remaining sections", e))?;
+            let mut out = Vec::new();
+            for row in rows {
+                let id = row.map_err(|e| db_err("row remaining section", e))?;
+                if !seen.contains(id.as_str()) {
+                    out.push(id);
+                }
+            }
+            out
+        };
+        for id in rest {
+            tx.execute(
+                "UPDATE note_sections
+                 SET sort_order = ?2, hlc_ts = ?3, updated_at = ?4
+                 WHERE id = ?1",
+                params![id, next_order, hlc_ts, now_ms],
+            )
+            .map_err(|e| db_err("reorder trailing section", e))?;
+            next_order += 1;
+        }
+        tx.commit().map_err(|e| db_err("commit reorder sections", e))
+    }
+
+    fn move_section(
+        &self,
+        section_id: &str,
+        target_notebook_id: &str,
+        hlc_ts: &str,
+        now_ms: i64,
+    ) -> Result<NoteSectionSummary, AppError> {
+        let mut conn = self.lock_writer();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| db_err("tx move section", e))?;
+        let nb_ok: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM notebooks WHERE id = ?1 AND deleted_at_hlc IS NULL",
+                params![target_notebook_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| db_err("check target notebook", e))?;
+        if nb_ok.is_none() {
+            return Err(AppError::internal("notebook_not_found"));
+        }
+        let sort_order: i64 = tx
+            .query_row(
+                "SELECT COALESCE(MAX(sort_order) + 1, 0)
+                 FROM note_sections
+                 WHERE notebook_id = ?1 AND deleted_at_hlc IS NULL",
+                params![target_notebook_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| db_err("target section sort_order", e))?;
+        let changed = tx
+            .execute(
+                "UPDATE note_sections
+                 SET notebook_id = ?2, sort_order = ?3, hlc_ts = ?4, updated_at = ?5
+                 WHERE id = ?1 AND deleted_at_hlc IS NULL",
+                params![section_id, target_notebook_id, sort_order, hlc_ts, now_ms],
+            )
+            .map_err(|e| db_err("move section", e))?;
+        if changed == 0 {
+            return Err(AppError::internal("note_section_not_found"));
+        }
+        let title: String = tx
+            .query_row(
+                "SELECT title FROM note_sections WHERE id = ?1",
+                params![section_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| db_err("read moved section title", e))?;
+        tx.commit().map_err(|e| db_err("commit move section", e))?;
+        Ok(NoteSectionSummary {
+            id: section_id.to_string(),
+            notebook_id: target_notebook_id.to_string(),
+            title,
+            sort_order,
+            updated_at: now_ms,
+        })
+    }
+
+    fn reorder_pages(
+        &self,
+        section_id: &str,
+        ordered_ids: &[String],
+        hlc_ts: &str,
+        now_ms: i64,
+    ) -> Result<(), AppError> {
+        let mut conn = self.lock_writer();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| db_err("tx reorder pages", e))?;
+        let mut seen = BTreeSet::new();
+        let mut next_order: i64 = 0;
+        for id in ordered_ids {
+            if !seen.insert(id.as_str()) {
+                continue;
+            }
+            let updated = tx
+                .execute(
+                    "UPDATE note_pages
+                     SET sort_order = ?3, hlc_ts = ?4, updated_at = ?5
+                     WHERE id = ?1 AND section_id = ?2 AND deleted_at_hlc IS NULL",
+                    params![id, section_id, next_order, hlc_ts, now_ms],
+                )
+                .map_err(|e| db_err("reorder page", e))?;
+            if updated > 0 {
+                next_order += 1;
+            }
+        }
+        let rest: Vec<String> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT id FROM note_pages
+                     WHERE section_id = ?1 AND deleted_at_hlc IS NULL
+                     ORDER BY sort_order ASC, created_at ASC",
+                )
+                .map_err(|e| db_err("query remaining pages", e))?;
+            let rows = stmt
+                .query_map(params![section_id], |row| row.get::<_, String>(0))
+                .map_err(|e| db_err("read remaining pages", e))?;
+            let mut out = Vec::new();
+            for row in rows {
+                let id = row.map_err(|e| db_err("row remaining page", e))?;
+                if !seen.contains(id.as_str()) {
+                    out.push(id);
+                }
+            }
+            out
+        };
+        for id in rest {
+            tx.execute(
+                "UPDATE note_pages
+                 SET sort_order = ?2, hlc_ts = ?3, updated_at = ?4
+                 WHERE id = ?1",
+                params![id, next_order, hlc_ts, now_ms],
+            )
+            .map_err(|e| db_err("reorder trailing page", e))?;
+            next_order += 1;
+        }
+        tx.commit().map_err(|e| db_err("commit reorder pages", e))
+    }
+
+    fn move_page(
+        &self,
+        page_id: &str,
+        target_section_id: &str,
+        hlc_ts: &str,
+        now_ms: i64,
+    ) -> Result<NotePageSummary, AppError> {
+        let mut conn = self.lock_writer();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| db_err("tx move page", e))?;
+        let sec_ok: Option<i64> = tx
+            .query_row(
+                "SELECT 1
+                 FROM note_sections s
+                 JOIN notebooks n ON n.id = s.notebook_id
+                 WHERE s.id = ?1 AND s.deleted_at_hlc IS NULL AND n.deleted_at_hlc IS NULL",
+                params![target_section_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| db_err("check target section", e))?;
+        if sec_ok.is_none() {
+            return Err(AppError::internal("note_section_not_found"));
+        }
+        let sort_order: i64 = tx
+            .query_row(
+                "SELECT COALESCE(MAX(sort_order) + 1, 0)
+                 FROM note_pages
+                 WHERE section_id = ?1 AND deleted_at_hlc IS NULL",
+                params![target_section_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| db_err("target page sort_order", e))?;
+        let changed = tx
+            .execute(
+                "UPDATE note_pages
+                 SET section_id = ?2, sort_order = ?3, hlc_ts = ?4, updated_at = ?5
+                 WHERE id = ?1 AND deleted_at_hlc IS NULL",
+                params![page_id, target_section_id, sort_order, hlc_ts, now_ms],
+            )
+            .map_err(|e| db_err("move page", e))?;
+        if changed == 0 {
+            return Err(AppError::internal("note_page_not_found"));
+        }
+        let title: String = tx
+            .query_row(
+                "SELECT title FROM note_pages WHERE id = ?1",
+                params![page_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| db_err("read moved page title", e))?;
+        tx.commit().map_err(|e| db_err("commit move page", e))?;
+        Ok(NotePageSummary {
+            id: page_id.to_string(),
+            section_id: target_section_id.to_string(),
+            title,
+            sort_order,
+            updated_at: now_ms,
+        })
+    }
+
+    fn duplicate_page(
+        &self,
+        source_page_id: &str,
+        new_page_id: &str,
+        new_title: &str,
+        device_id: &str,
+        hlc_ts: &str,
+        now_ms: i64,
+    ) -> Result<NotePageSnapshot, AppError> {
+        let mut conn = self.lock_writer();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| db_err("tx duplicate page", e))?;
+
+        let (section_id, src_sort, viewport) = tx
+            .query_row(
+                "SELECT p.section_id, p.sort_order,
+                        COALESCE(v.viewport_x, 0.0),
+                        COALESCE(v.viewport_y, 0.0),
+                        COALESCE(v.viewport_zoom, 1.0)
+                 FROM note_pages p
+                 JOIN note_sections s ON s.id = p.section_id
+                 JOIN notebooks n ON n.id = s.notebook_id
+                 LEFT JOIN note_page_viewports v
+                   ON v.page_id = p.id AND v.device_id = ?2
+                 WHERE p.id = ?1
+                   AND p.deleted_at_hlc IS NULL
+                   AND s.deleted_at_hlc IS NULL
+                   AND n.deleted_at_hlc IS NULL",
+                params![source_page_id, device_id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, i64>(1)?,
+                        CanvasViewport {
+                            x: row.get(2)?,
+                            y: row.get(3)?,
+                            zoom: row.get(4)?,
+                        },
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|e| db_err("load source page for duplicate", e))?
+            .ok_or_else(|| AppError::internal("note_page_not_found"))?;
+
+        let new_sort = src_sort + 1;
+        tx.execute(
+            "UPDATE note_pages
+             SET sort_order = sort_order + 1, hlc_ts = ?3, updated_at = ?4
+             WHERE section_id = ?1 AND sort_order >= ?2 AND deleted_at_hlc IS NULL",
+            params![&section_id, new_sort, hlc_ts, now_ms],
+        )
+        .map_err(|e| db_err("shift sibling pages for duplicate", e))?;
+
+        tx.execute(
+            "INSERT INTO note_pages (id, section_id, title, sort_order, device_id, hlc_ts, deleted_at_hlc, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?7)",
+            params![new_page_id, &section_id, new_title, new_sort, device_id, hlc_ts, now_ms],
+        )
+        .map_err(|e| db_err("insert duplicated page", e))?;
+
+        tx.execute(
+            "INSERT INTO note_page_viewports (page_id, device_id, viewport_x, viewport_y, viewport_zoom, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![new_page_id, device_id, viewport.x, viewport.y, viewport.zoom, now_ms],
+        )
+        .map_err(|e| db_err("insert duplicated page viewport", e))?;
+
+        let mut att_map: HashMap<String, Vec<String>> = HashMap::new();
+        {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT cba.block_id, cba.attachment_id
+                     FROM canvas_block_attachments cba
+                     JOIN canvas_blocks cb ON cb.id = cba.block_id
+                     WHERE cb.page_id = ?1 AND cb.deleted_at_hlc IS NULL AND cba.deleted_at_hlc IS NULL",
+                )
+                .map_err(|e| db_err("prepare source block atts", e))?;
+            let rows = stmt
+                .query_map(params![source_page_id], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(|e| db_err("query source block atts", e))?;
+            for row in rows {
+                let (bid, aid) = row.map_err(|e| db_err("read source block att", e))?;
+                att_map.entry(bid).or_default().push(aid);
+            }
+        }
+
+        type RefRow = (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        );
+        let mut ref_map: HashMap<String, RefRow> = HashMap::new();
+        {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT r.block_id, r.file_id, r.canonical_key, r.source_uri, r.anchor_json
+                     FROM canvas_block_refs r
+                     JOIN canvas_blocks cb ON cb.id = r.block_id
+                     WHERE cb.page_id = ?1 AND cb.deleted_at_hlc IS NULL AND r.deleted_at_hlc IS NULL",
+                )
+                .map_err(|e| db_err("prepare source block refs", e))?;
+            let rows = stmt
+                .query_map(params![source_page_id], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        (row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?),
+                    ))
+                })
+                .map_err(|e| db_err("query source block refs", e))?;
+            for row in rows {
+                let (bid, tup) = row.map_err(|e| db_err("read source block ref", e))?;
+                ref_map.insert(bid, tup);
+            }
+        }
+
+        struct SrcBlock {
+            id: String,
+            block_type: String,
+            x: f64,
+            y: f64,
+            w: f64,
+            h: f64,
+            z_index: i64,
+            payload_json: String,
+            fallback_text: Option<String>,
+            schema_version: i64,
+            source_missing: bool,
+        }
+        let src_blocks: Vec<SrcBlock> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT b.id, b.block_type, b.x, b.y, b.w, b.h, b.z_index,
+                            b.payload_json, b.fallback_text, b.schema_version,
+                            COALESCE(ls.source_missing, 0)
+                     FROM canvas_blocks b
+                     LEFT JOIN canvas_block_local_state ls
+                       ON ls.block_id = b.id AND ls.device_id = ?2
+                     WHERE b.page_id = ?1 AND b.deleted_at_hlc IS NULL
+                     ORDER BY b.z_index ASC, b.id ASC",
+                )
+                .map_err(|e| db_err("prepare source blocks", e))?;
+            let rows = stmt
+                .query_map(params![source_page_id, device_id], |row| {
+                    let missing_int: i64 = row.get(10)?;
+                    Ok(SrcBlock {
+                        id: row.get(0)?,
+                        block_type: row.get(1)?,
+                        x: row.get(2)?,
+                        y: row.get(3)?,
+                        w: row.get(4)?,
+                        h: row.get(5)?,
+                        z_index: row.get(6)?,
+                        payload_json: row.get(7)?,
+                        fallback_text: row.get(8)?,
+                        schema_version: row.get(9)?,
+                        source_missing: missing_int != 0,
+                    })
+                })
+                .map_err(|e| db_err("query source blocks", e))?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|e| db_err("read source blocks", e))?
+        };
+
+        let mut id_map: HashMap<String, String> = HashMap::new();
+        let mut touched_att_ids: BTreeSet<String> = BTreeSet::new();
+        let mut new_blocks: Vec<CanvasBlockDto> = Vec::with_capacity(src_blocks.len());
+
+        for sb in src_blocks {
+            let new_bid = Uuid::now_v7().to_string();
+            id_map.insert(sb.id.clone(), new_bid.clone());
+            tx.execute(
+                "INSERT INTO canvas_blocks (
+                    id, page_id, block_type, x, y, w, h, z_index,
+                    payload_json, fallback_text, schema_version, device_id, hlc_ts, deleted_at_hlc, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, NULL, ?14)",
+                params![
+                    &new_bid,
+                    new_page_id,
+                    &sb.block_type,
+                    sb.x,
+                    sb.y,
+                    sb.w,
+                    sb.h,
+                    sb.z_index,
+                    &sb.payload_json,
+                    &sb.fallback_text,
+                    sb.schema_version,
+                    device_id,
+                    hlc_ts,
+                    now_ms,
+                ],
+            )
+            .map_err(|e| db_err("insert duplicated block", e))?;
+
+            let atts = att_map.remove(&sb.id).unwrap_or_default();
+            for aid in &atts {
+                tx.execute(
+                    "INSERT INTO canvas_block_attachments (block_id, attachment_id, hlc_ts, deleted_at_hlc)
+                     VALUES (?1, ?2, ?3, NULL)",
+                    params![&new_bid, aid, hlc_ts],
+                )
+                .map_err(|e| db_err("insert duplicated block att", e))?;
+                touched_att_ids.insert(aid.clone());
+            }
+
+            let (file_id, canonical_key, source_uri, anchor_json) =
+                ref_map.remove(&sb.id).unwrap_or((None, None, None, None));
+            if file_id.is_some()
+                || canonical_key.is_some()
+                || source_uri.is_some()
+                || anchor_json.is_some()
+            {
+                let ref_id = primary_ref_id(&new_bid);
+                tx.execute(
+                    "INSERT INTO canvas_block_refs (
+                        id, block_id, file_id, canonical_key, source_uri, anchor_json,
+                        device_id, hlc_ts, deleted_at_hlc, updated_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, ?9)",
+                    params![
+                        &ref_id,
+                        &new_bid,
+                        &file_id,
+                        &canonical_key,
+                        &source_uri,
+                        &anchor_json,
+                        device_id,
+                        hlc_ts,
+                        now_ms,
+                    ],
+                )
+                .map_err(|e| db_err("insert duplicated block ref", e))?;
+                if let Some(ref src_uri) = source_uri {
+                    if !src_uri.is_empty() {
+                        tx.execute(
+                            "INSERT INTO canvas_local_uri_bindings (owner_kind, owner_id, device_id, local_uri, updated_at)
+                             VALUES ('block_ref', ?1, ?2, ?3, ?4)
+                             ON CONFLICT(owner_kind, owner_id, device_id) DO UPDATE SET
+                                local_uri = excluded.local_uri,
+                                updated_at = excluded.updated_at",
+                            params![&ref_id, device_id, src_uri, now_ms],
+                        )
+                        .map_err(|e| db_err("insert duplicated block ref binding", e))?;
+                    }
+                }
+            }
+
+            if sb.source_missing {
+                tx.execute(
+                    "INSERT INTO canvas_block_local_state (block_id, device_id, source_missing, updated_at)
+                     VALUES (?1, ?2, 1, ?3)",
+                    params![&new_bid, device_id, now_ms],
+                )
+                .map_err(|e| db_err("insert duplicated block local state", e))?;
+            }
+
+            new_blocks.push(CanvasBlockDto {
+                id: new_bid,
+                page_id: new_page_id.to_string(),
+                block_type: sb.block_type,
+                x: sb.x,
+                y: sb.y,
+                w: sb.w,
+                h: sb.h,
+                z_index: sb.z_index,
+                payload_json: sb.payload_json,
+                attachment_ids: atts,
+                file_id,
+                canonical_key,
+                source_uri,
+                anchor_json,
+                source_missing: sb.source_missing,
+                fallback_text: sb.fallback_text,
+                schema_version: sb.schema_version,
+                updated_at: now_ms,
+            });
+        }
+
+        reconcile_attachment_refs(&tx, &touched_att_ids, hlc_ts)?;
+
+        struct SrcEdge {
+            from_block_id: String,
+            to_block_id: String,
+            from_port: String,
+            to_port: String,
+            style_json: String,
+            label: Option<String>,
+        }
+        let src_edges: Vec<SrcEdge> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT from_block_id, to_block_id, from_port, to_port, style_json, label
+                     FROM canvas_edges
+                     WHERE page_id = ?1 AND deleted_at_hlc IS NULL",
+                )
+                .map_err(|e| db_err("prepare source edges", e))?;
+            let rows = stmt
+                .query_map(params![source_page_id], |row| {
+                    Ok(SrcEdge {
+                        from_block_id: row.get(0)?,
+                        to_block_id: row.get(1)?,
+                        from_port: row.get(2)?,
+                        to_port: row.get(3)?,
+                        style_json: row.get(4)?,
+                        label: row.get(5)?,
+                    })
+                })
+                .map_err(|e| db_err("query source edges", e))?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|e| db_err("read source edges", e))?
+        };
+
+        let mut new_edges: Vec<CanvasEdgeDto> = Vec::with_capacity(src_edges.len());
+        for se in src_edges {
+            let (Some(new_from), Some(new_to)) =
+                (id_map.get(&se.from_block_id), id_map.get(&se.to_block_id))
+            else {
+                continue;
+            };
+            let new_eid = Uuid::now_v7().to_string();
+            tx.execute(
+                "INSERT INTO canvas_edges (
+                    id, page_id, from_block_id, to_block_id, from_port, to_port,
+                    style_json, label, device_id, hlc_ts, deleted_at_hlc, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, ?11)",
+                params![
+                    &new_eid,
+                    new_page_id,
+                    new_from,
+                    new_to,
+                    &se.from_port,
+                    &se.to_port,
+                    &se.style_json,
+                    &se.label,
+                    device_id,
+                    hlc_ts,
+                    now_ms,
+                ],
+            )
+            .map_err(|e| db_err("insert duplicated edge", e))?;
+            new_edges.push(CanvasEdgeDto {
+                id: new_eid,
+                page_id: new_page_id.to_string(),
+                from_block_id: new_from.clone(),
+                to_block_id: new_to.clone(),
+                from_port: se.from_port,
+                to_port: se.to_port,
+                style_json: se.style_json,
+                label: se.label,
+                updated_at: now_ms,
+            });
+        }
+
+        tx.commit().map_err(|e| db_err("commit duplicate page", e))?;
+        Ok(NotePageSnapshot {
+            page: NotePageSummary {
+                id: new_page_id.to_string(),
+                section_id,
+                title: new_title.to_string(),
+                sort_order: new_sort,
+                updated_at: now_ms,
+            },
+            viewport,
+            blocks: new_blocks,
+            edges: new_edges,
+        })
+    }
+
+    fn list_trash(&self) -> Result<NotesTrashSnapshot, AppError> {
+        let conn = self.lock_reader();
+        let mut items: Vec<NotesTrashItem> = Vec::new();
+        {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, title, deleted_at_hlc, updated_at
+                     FROM notebooks
+                     WHERE deleted_at_hlc IS NOT NULL",
+                )
+                .map_err(|e| db_err("prepare trashed notebooks", e))?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok(NotesTrashItem {
+                        kind: NotesTrashItemKind::Notebook,
+                        id: row.get(0)?,
+                        title: row.get(1)?,
+                        parent_title: None,
+                        deleted_at_hlc: row.get(2)?,
+                        updated_at: row.get(3)?,
+                    })
+                })
+                .map_err(|e| db_err("query trashed notebooks", e))?;
+            for row in rows {
+                items.push(row.map_err(|e| db_err("read trashed notebook", e))?);
+            }
+        }
+        {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT s.id, s.title, n.title, s.deleted_at_hlc, s.updated_at
+                     FROM note_sections s
+                     JOIN notebooks n ON n.id = s.notebook_id
+                     WHERE s.deleted_at_hlc IS NOT NULL AND n.deleted_at_hlc IS NULL",
+                )
+                .map_err(|e| db_err("prepare trashed sections", e))?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok(NotesTrashItem {
+                        kind: NotesTrashItemKind::Section,
+                        id: row.get(0)?,
+                        title: row.get(1)?,
+                        parent_title: Some(row.get(2)?),
+                        deleted_at_hlc: row.get(3)?,
+                        updated_at: row.get(4)?,
+                    })
+                })
+                .map_err(|e| db_err("query trashed sections", e))?;
+            for row in rows {
+                items.push(row.map_err(|e| db_err("read trashed section", e))?);
+            }
+        }
+        {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT p.id, p.title, s.title, p.deleted_at_hlc, p.updated_at
+                     FROM note_pages p
+                     JOIN note_sections s ON s.id = p.section_id
+                     JOIN notebooks n ON n.id = s.notebook_id
+                     WHERE p.deleted_at_hlc IS NOT NULL
+                       AND s.deleted_at_hlc IS NULL
+                       AND n.deleted_at_hlc IS NULL",
+                )
+                .map_err(|e| db_err("prepare trashed pages", e))?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok(NotesTrashItem {
+                        kind: NotesTrashItemKind::Page,
+                        id: row.get(0)?,
+                        title: row.get(1)?,
+                        parent_title: Some(row.get(2)?),
+                        deleted_at_hlc: row.get(3)?,
+                        updated_at: row.get(4)?,
+                    })
+                })
+                .map_err(|e| db_err("query trashed pages", e))?;
+            for row in rows {
+                items.push(row.map_err(|e| db_err("read trashed page", e))?);
+            }
+        }
+        items.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| b.deleted_at_hlc.cmp(&a.deleted_at_hlc)));
+        items.truncate(200);
+        Ok(NotesTrashSnapshot { items })
+    }
+
+    fn restore_notebook(
+        &self,
+        notebook_id: &str,
+        hlc_ts: &str,
+        now_ms: i64,
+    ) -> Result<Vec<(String, String)>, AppError> {
+        let mut conn = self.lock_writer();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| db_err("tx restore notebook", e))?;
+        let tombstone: String = tx
+            .query_row(
+                "SELECT deleted_at_hlc FROM notebooks WHERE id = ?1 AND deleted_at_hlc IS NOT NULL",
+                params![notebook_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| db_err("find trashed notebook", e))?
+            .ok_or_else(|| AppError::internal("notebook_not_found"))?;
+        tx.execute(
+            "UPDATE notebooks SET deleted_at_hlc = NULL, hlc_ts = ?2, updated_at = ?3
+             WHERE id = ?1 AND deleted_at_hlc = ?4",
+            params![notebook_id, hlc_ts, now_ms, &tombstone],
+        )
+        .map_err(|e| db_err("restore notebook", e))?;
+        tx.execute(
+            "UPDATE note_sections SET deleted_at_hlc = NULL, hlc_ts = ?2, updated_at = ?3
+             WHERE notebook_id = ?1 AND deleted_at_hlc = ?4",
+            params![notebook_id, hlc_ts, now_ms, &tombstone],
+        )
+        .map_err(|e| db_err("restore notebook sections", e))?;
+        tx.execute(
+            "UPDATE note_pages SET deleted_at_hlc = NULL, hlc_ts = ?2, updated_at = ?3
+             WHERE deleted_at_hlc = ?4 AND section_id IN (
+               SELECT id FROM note_sections WHERE notebook_id = ?1
+             )",
+            params![notebook_id, hlc_ts, now_ms, &tombstone],
+        )
+        .map_err(|e| db_err("restore notebook pages", e))?;
+        tx.execute(
+            "UPDATE canvas_blocks SET deleted_at_hlc = NULL, hlc_ts = ?2, updated_at = ?3
+             WHERE deleted_at_hlc = ?4 AND page_id IN (
+               SELECT p.id FROM note_pages p
+               JOIN note_sections s ON s.id = p.section_id
+               WHERE s.notebook_id = ?1
+             )",
+            params![notebook_id, hlc_ts, now_ms, &tombstone],
+        )
+        .map_err(|e| db_err("restore notebook blocks", e))?;
+        tx.execute(
+            "UPDATE canvas_edges SET deleted_at_hlc = NULL, hlc_ts = ?2, updated_at = ?3
+             WHERE deleted_at_hlc = ?4 AND page_id IN (
+               SELECT p.id FROM note_pages p
+               JOIN note_sections s ON s.id = p.section_id
+               WHERE s.notebook_id = ?1
+             )",
+            params![notebook_id, hlc_ts, now_ms, &tombstone],
+        )
+        .map_err(|e| db_err("restore notebook edges", e))?;
+        tx.execute(
+            "UPDATE canvas_block_refs SET deleted_at_hlc = NULL, hlc_ts = ?2, updated_at = ?3
+             WHERE deleted_at_hlc = ?4 AND block_id IN (
+               SELECT cb.id FROM canvas_blocks cb
+               JOIN note_pages p ON p.id = cb.page_id
+               JOIN note_sections s ON s.id = p.section_id
+               WHERE s.notebook_id = ?1
+             )",
+            params![notebook_id, hlc_ts, now_ms, &tombstone],
+        )
+        .map_err(|e| db_err("restore notebook refs", e))?;
+        let revived: Vec<(String, String)> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT cba.block_id, cba.attachment_id
+                     FROM canvas_block_attachments cba
+                     JOIN canvas_blocks cb ON cb.id = cba.block_id
+                     JOIN note_pages p ON p.id = cb.page_id
+                     JOIN note_sections s ON s.id = p.section_id
+                     WHERE s.notebook_id = ?1
+                       AND cb.deleted_at_hlc IS NULL
+                       AND cba.deleted_at_hlc IS NULL",
+                )
+                .map_err(|e| db_err("query revived notebook atts", e))?;
+            let rows = stmt
+                .query_map(params![notebook_id], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(|e| db_err("read revived notebook atts", e))?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|e| db_err("collect revived notebook atts", e))?
+        };
+        let touched_att_ids: BTreeSet<String> = revived.iter().map(|(_, a)| a.clone()).collect();
+        reconcile_attachment_refs(&tx, &touched_att_ids, hlc_ts)?;
+        tx.commit().map_err(|e| db_err("commit restore notebook", e))?;
+        Ok(revived)
+    }
+
+    fn restore_section(
+        &self,
+        section_id: &str,
+        hlc_ts: &str,
+        now_ms: i64,
+    ) -> Result<Vec<(String, String)>, AppError> {
+        let mut conn = self.lock_writer();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| db_err("tx restore section", e))?;
+        let (notebook_id, tombstone): (String, String) = tx
+            .query_row(
+                "SELECT notebook_id, deleted_at_hlc FROM note_sections WHERE id = ?1 AND deleted_at_hlc IS NOT NULL",
+                params![section_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| db_err("find trashed section", e))?
+            .ok_or_else(|| AppError::internal("note_section_not_found"))?;
+        tx.execute(
+            "UPDATE notebooks SET deleted_at_hlc = NULL, hlc_ts = ?2, updated_at = ?3
+             WHERE id = ?1 AND deleted_at_hlc IS NOT NULL",
+            params![&notebook_id, hlc_ts, now_ms],
+        )
+        .map_err(|e| db_err("ensure parent notebook live", e))?;
+        tx.execute(
+            "UPDATE note_sections SET deleted_at_hlc = NULL, hlc_ts = ?2, updated_at = ?3
+             WHERE id = ?1 AND deleted_at_hlc = ?4",
+            params![section_id, hlc_ts, now_ms, &tombstone],
+        )
+        .map_err(|e| db_err("restore section", e))?;
+        tx.execute(
+            "UPDATE note_pages SET deleted_at_hlc = NULL, hlc_ts = ?2, updated_at = ?3
+             WHERE section_id = ?1 AND deleted_at_hlc = ?4",
+            params![section_id, hlc_ts, now_ms, &tombstone],
+        )
+        .map_err(|e| db_err("restore section pages", e))?;
+        tx.execute(
+            "UPDATE canvas_blocks SET deleted_at_hlc = NULL, hlc_ts = ?2, updated_at = ?3
+             WHERE deleted_at_hlc = ?4 AND page_id IN (
+               SELECT id FROM note_pages WHERE section_id = ?1
+             )",
+            params![section_id, hlc_ts, now_ms, &tombstone],
+        )
+        .map_err(|e| db_err("restore section blocks", e))?;
+        tx.execute(
+            "UPDATE canvas_edges SET deleted_at_hlc = NULL, hlc_ts = ?2, updated_at = ?3
+             WHERE deleted_at_hlc = ?4 AND page_id IN (
+               SELECT id FROM note_pages WHERE section_id = ?1
+             )",
+            params![section_id, hlc_ts, now_ms, &tombstone],
+        )
+        .map_err(|e| db_err("restore section edges", e))?;
+        tx.execute(
+            "UPDATE canvas_block_refs SET deleted_at_hlc = NULL, hlc_ts = ?2, updated_at = ?3
+             WHERE deleted_at_hlc = ?4 AND block_id IN (
+               SELECT cb.id FROM canvas_blocks cb
+               JOIN note_pages p ON p.id = cb.page_id
+               WHERE p.section_id = ?1
+             )",
+            params![section_id, hlc_ts, now_ms, &tombstone],
+        )
+        .map_err(|e| db_err("restore section refs", e))?;
+        let revived: Vec<(String, String)> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT cba.block_id, cba.attachment_id
+                     FROM canvas_block_attachments cba
+                     JOIN canvas_blocks cb ON cb.id = cba.block_id
+                     JOIN note_pages p ON p.id = cb.page_id
+                     WHERE p.section_id = ?1
+                       AND cb.deleted_at_hlc IS NULL
+                       AND cba.deleted_at_hlc IS NULL",
+                )
+                .map_err(|e| db_err("query revived section atts", e))?;
+            let rows = stmt
+                .query_map(params![section_id], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(|e| db_err("read revived section atts", e))?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|e| db_err("collect revived section atts", e))?
+        };
+        let touched_att_ids: BTreeSet<String> = revived.iter().map(|(_, a)| a.clone()).collect();
+        reconcile_attachment_refs(&tx, &touched_att_ids, hlc_ts)?;
+        tx.commit().map_err(|e| db_err("commit restore section", e))?;
+        Ok(revived)
+    }
+
+    fn restore_page(
+        &self,
+        page_id: &str,
+        hlc_ts: &str,
+        now_ms: i64,
+    ) -> Result<Vec<(String, String)>, AppError> {
+        let mut conn = self.lock_writer();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| db_err("tx restore page", e))?;
+        let (section_id, tombstone): (String, String) = tx
+            .query_row(
+                "SELECT section_id, deleted_at_hlc FROM note_pages WHERE id = ?1 AND deleted_at_hlc IS NOT NULL",
+                params![page_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| db_err("find trashed page", e))?
+            .ok_or_else(|| AppError::internal("note_page_not_found"))?;
+        let notebook_id: String = tx
+            .query_row(
+                "SELECT notebook_id FROM note_sections WHERE id = ?1",
+                params![&section_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| db_err("find parent section notebook", e))?;
+        tx.execute(
+            "UPDATE notebooks SET deleted_at_hlc = NULL, hlc_ts = ?2, updated_at = ?3
+             WHERE id = ?1 AND deleted_at_hlc IS NOT NULL",
+            params![&notebook_id, hlc_ts, now_ms],
+        )
+        .map_err(|e| db_err("ensure parent notebook live", e))?;
+        tx.execute(
+            "UPDATE note_sections SET deleted_at_hlc = NULL, hlc_ts = ?2, updated_at = ?3
+             WHERE id = ?1 AND deleted_at_hlc IS NOT NULL",
+            params![&section_id, hlc_ts, now_ms],
+        )
+        .map_err(|e| db_err("ensure parent section live", e))?;
+        tx.execute(
+            "UPDATE note_pages SET deleted_at_hlc = NULL, hlc_ts = ?2, updated_at = ?3
+             WHERE id = ?1 AND deleted_at_hlc = ?4",
+            params![page_id, hlc_ts, now_ms, &tombstone],
+        )
+        .map_err(|e| db_err("restore page", e))?;
+        tx.execute(
+            "UPDATE canvas_blocks SET deleted_at_hlc = NULL, hlc_ts = ?2, updated_at = ?3
+             WHERE page_id = ?1 AND deleted_at_hlc = ?4",
+            params![page_id, hlc_ts, now_ms, &tombstone],
+        )
+        .map_err(|e| db_err("restore page blocks", e))?;
+        tx.execute(
+            "UPDATE canvas_edges SET deleted_at_hlc = NULL, hlc_ts = ?2, updated_at = ?3
+             WHERE page_id = ?1 AND deleted_at_hlc = ?4",
+            params![page_id, hlc_ts, now_ms, &tombstone],
+        )
+        .map_err(|e| db_err("restore page edges", e))?;
+        tx.execute(
+            "UPDATE canvas_block_refs SET deleted_at_hlc = NULL, hlc_ts = ?2, updated_at = ?3
+             WHERE deleted_at_hlc = ?4 AND block_id IN (
+               SELECT id FROM canvas_blocks WHERE page_id = ?1
+             )",
+            params![page_id, hlc_ts, now_ms, &tombstone],
+        )
+        .map_err(|e| db_err("restore page refs", e))?;
+        let revived: Vec<(String, String)> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT cba.block_id, cba.attachment_id
+                     FROM canvas_block_attachments cba
+                     JOIN canvas_blocks cb ON cb.id = cba.block_id
+                     WHERE cb.page_id = ?1
+                       AND cb.deleted_at_hlc IS NULL
+                       AND cba.deleted_at_hlc IS NULL",
+                )
+                .map_err(|e| db_err("query revived page atts", e))?;
+            let rows = stmt
+                .query_map(params![page_id], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(|e| db_err("read revived page atts", e))?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|e| db_err("collect revived page atts", e))?
+        };
+        let touched_att_ids: BTreeSet<String> = revived.iter().map(|(_, a)| a.clone()).collect();
+        reconcile_attachment_refs(&tx, &touched_att_ids, hlc_ts)?;
+        tx.commit().map_err(|e| db_err("commit restore page", e))?;
+        Ok(revived)
+    }
+
+    fn set_block_source_missing(
+        &self,
+        block_id: &str,
+        device_id: &str,
+        missing: bool,
+        now_ms: i64,
+    ) -> Result<(), AppError> {
+        let conn = self.lock_writer();
+        conn.execute(
+            "INSERT INTO canvas_block_local_state (block_id, device_id, source_missing, updated_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(block_id, device_id) DO UPDATE SET
+                source_missing = excluded.source_missing,
+                updated_at = excluded.updated_at",
+            params![block_id, device_id, if missing { 1i64 } else { 0i64 }, now_ms],
+        )
+        .map_err(|e| db_err("set block source_missing", e))?;
+        Ok(())
+    }
+
+    fn search_notebook(
+        &self,
+        notebook_id: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<NotesSearchHit>, AppError> {
+        let query_lower = query.trim().to_lowercase();
+        if query_lower.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let conn = self.lock_reader();
+        let mut hits: Vec<NotesSearchHit> = Vec::new();
+        {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT p.id, p.section_id, s.title, p.title
+                     FROM note_pages p
+                     JOIN note_sections s ON s.id = p.section_id
+                     JOIN notebooks n ON n.id = s.notebook_id
+                     WHERE n.id = ?1
+                       AND n.deleted_at_hlc IS NULL
+                       AND s.deleted_at_hlc IS NULL
+                       AND p.deleted_at_hlc IS NULL
+                     ORDER BY s.sort_order ASC, p.sort_order ASC, p.updated_at DESC",
+                )
+                .map_err(|e| db_err("prepare search notebook pages", e))?;
+            let rows = stmt
+                .query_map(params![notebook_id], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                })
+                .map_err(|e| db_err("query search notebook pages", e))?;
+            for row in rows {
+                if hits.len() >= limit {
+                    break;
+                }
+                let (page_id, section_id, section_title, page_title) =
+                    row.map_err(|e| db_err("read search page row", e))?;
+                if page_title.to_lowercase().contains(&query_lower) {
+                    hits.push(NotesSearchHit {
+                        page_id,
+                        section_id,
+                        section_title,
+                        page_title: page_title.clone(),
+                        block_id: None,
+                        snippet: page_title,
+                    });
+                }
+            }
+        }
+
+        if hits.len() < limit {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT p.id, p.section_id, s.title, p.title, b.id, b.payload_json, b.fallback_text
+                     FROM canvas_blocks b
+                     JOIN note_pages p ON p.id = b.page_id
+                     JOIN note_sections s ON s.id = p.section_id
+                     JOIN notebooks n ON n.id = s.notebook_id
+                     WHERE n.id = ?1
+                       AND n.deleted_at_hlc IS NULL
+                       AND s.deleted_at_hlc IS NULL
+                       AND p.deleted_at_hlc IS NULL
+                       AND b.deleted_at_hlc IS NULL
+                     ORDER BY p.updated_at DESC, b.y ASC, b.x ASC",
+                )
+                .map_err(|e| db_err("prepare search notebook blocks", e))?;
+            let rows = stmt
+                .query_map(params![notebook_id], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, String>(5)?,
+                        row.get::<_, Option<String>>(6)?,
+                    ))
+                })
+                .map_err(|e| db_err("query search notebook blocks", e))?;
+            for row in rows {
+                if hits.len() >= limit {
+                    break;
+                }
+                let (page_id, section_id, section_title, page_title, block_id, payload_json, fallback_text) =
+                    row.map_err(|e| db_err("read search block row", e))?;
+                let fields = extract_searchable_block_text(&payload_json, fallback_text.as_deref());
+                for field in fields {
+                    if let Some(snippet) = build_search_snippet(&field, &query_lower) {
+                        hits.push(NotesSearchHit {
+                            page_id,
+                            section_id,
+                            section_title,
+                            page_title,
+                            block_id: Some(block_id),
+                            snippet,
+                        });
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(hits)
     }
 
     fn load_page(&self, page_id: &str, device_id: &str) -> Result<NotePageSnapshot, AppError> {
@@ -2188,6 +3353,163 @@ mod tests {
             .unwrap();
         assert_eq!(binding_count, 2);
         drop(conn);
+
+        drop(repo);
+        let _ = std::fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn p2_22_reorder_move_duplicate_trash_restore_and_search() {
+        let db_path = temp_db_path("p2_22_org");
+        let repo = StorageRepo::open(&db_path).unwrap();
+        let nb1 = repo
+            .create_notebook("nb-1", "Work", "dev-1", "0001:0:dev-1", 10)
+            .unwrap();
+        let nb2 = repo
+            .create_notebook("nb-2", "Personal", "dev-1", "0002:0:dev-1", 11)
+            .unwrap();
+        let s1 = repo
+            .create_section("sec-1", &nb1.id, "Alpha", "dev-1", "0003:0:dev-1", 12)
+            .unwrap();
+        let s2 = repo
+            .create_section("sec-2", &nb1.id, "Beta", "dev-1", "0004:0:dev-1", 13)
+            .unwrap();
+        let p1 = repo
+            .create_page("pg-1", &s1.id, "Roadmap", "dev-1", "0005:0:dev-1", 14)
+            .unwrap();
+        let p2 = repo
+            .create_page("pg-2", &s1.id, "Retrospective", "dev-1", "0006:0:dev-1", 15)
+            .unwrap();
+
+        // Reorder sections & pages
+        repo.reorder_sections(&nb1.id, &[s2.id.clone(), s1.id.clone()], "0007:0:dev-1", 16)
+            .unwrap();
+        repo.reorder_pages(&s1.id, &[p2.id.clone(), p1.id.clone()], "0008:0:dev-1", 17)
+            .unwrap();
+        let tree = repo.list_tree().unwrap();
+        let nb1_secs: Vec<_> = tree
+            .sections
+            .iter()
+            .filter(|s| s.notebook_id == nb1.id)
+            .map(|s| s.id.as_str())
+            .collect();
+        assert_eq!(nb1_secs, vec!["sec-2", "sec-1"]);
+        let s1_pages: Vec<_> = tree
+            .pages
+            .iter()
+            .filter(|p| p.section_id == s1.id)
+            .map(|p| p.id.as_str())
+            .collect();
+        assert_eq!(s1_pages, vec!["pg-2", "pg-1"]);
+
+        // Add attachment + 3 blocks (1 individually deleted later) + edge
+        repo.insert_attachment(
+            &CanvasAttachmentDto {
+                id: "att-1".to_string(),
+                blake3_hash: "deadbeef".to_string(),
+                mime: "image/png".to_string(),
+                size_bytes: 100,
+                storage_mode: NotesAttachmentMode::Managed,
+                local_uri: None,
+                ref_count: 1,
+            },
+            "dev-1",
+            "0009:0:dev-1",
+            18,
+        )
+        .unwrap();
+        let mut b1 = make_block("b-1", &p1.id, "text", r#"{"text":"Launch alpha milestone"}"#);
+        b1.attachment_ids = vec!["att-1".to_string()];
+        let b2 = make_block("b-2", &p1.id, "text", r#"{"text":"Second connected note"}"#);
+        let b_old_del = make_block("b-del", &p1.id, "text", r#"{"text":"Already deleted"}"#);
+        let edge = CanvasEdgeDto {
+            id: "e-1".to_string(),
+            page_id: p1.id.clone(),
+            from_block_id: b1.id.clone(),
+            to_block_id: b2.id.clone(),
+            from_port: "right".to_string(),
+            to_port: "left".to_string(),
+            style_json: "{}".to_string(),
+            label: Some("next".to_string()),
+            updated_at: 19,
+        };
+        repo.apply_page_patch(
+            &NotesSavePagePatchArgs {
+                page_id: p1.id.clone(),
+                viewport: None,
+                upsert_blocks: vec![b1, b2, b_old_del],
+                delete_block_ids: vec![],
+                upsert_edges: vec![edge],
+                delete_edge_ids: vec![],
+                source_view_id: None,
+            },
+            "dev-1",
+            "0010:0:dev-1",
+            19,
+        )
+        .unwrap();
+        // Individually delete b-del before deleting the page
+        repo.apply_page_patch(
+            &NotesSavePagePatchArgs {
+                page_id: p1.id.clone(),
+                viewport: None,
+                upsert_blocks: vec![],
+                delete_block_ids: vec!["b-del".to_string()],
+                upsert_edges: vec![],
+                delete_edge_ids: vec![],
+                source_view_id: None,
+            },
+            "dev-1",
+            "0011:0:dev-1",
+            20,
+        )
+        .unwrap();
+
+        // Duplicate page & verify remapped blocks/edges and ref_count = 2
+        let dup = repo
+            .duplicate_page(&p1.id, "pg-dup", "Roadmap Copy", "dev-1", "0012:0:dev-1", 21)
+            .unwrap();
+        assert_eq!(dup.blocks.len(), 2);
+        assert_eq!(dup.edges.len(), 1);
+        assert_ne!(dup.edges[0].from_block_id, "b-1");
+        assert!(dup.blocks.iter().any(|b| b.id == dup.edges[0].from_block_id));
+        assert!(dup.blocks.iter().any(|b| b.id == dup.edges[0].to_block_id));
+        let att_after_dup = repo.get_attachment("att-1").unwrap().unwrap();
+        assert_eq!(att_after_dup.ref_count, 2);
+
+        // Search notebook
+        let hits = repo.search_notebook(&nb1.id, "milestone", 20).unwrap();
+        assert_eq!(hits.len(), 2);
+        assert!(hits.iter().all(|h| h.snippet.contains("milestone")));
+
+        // Move page & section
+        repo.move_page("pg-dup", &s2.id, "0013:0:dev-1", 22).unwrap();
+        repo.move_section(&s2.id, &nb2.id, "0014:0:dev-1", 23).unwrap();
+        let moved_tree = repo.list_tree().unwrap();
+        assert_eq!(
+            moved_tree.pages.iter().find(|p| p.id == "pg-dup").unwrap().section_id,
+            s2.id
+        );
+        assert_eq!(
+            moved_tree.sections.iter().find(|s| s.id == s2.id).unwrap().notebook_id,
+            nb2.id
+        );
+
+        // Soft-delete p1 -> appears in trash -> restore preserves tombstone of b-del!
+        repo.soft_delete_page(&p1.id, "0015:0:dev-1", 24).unwrap();
+        let trash = repo.list_trash().unwrap();
+        assert_eq!(trash.items.len(), 1);
+        assert_eq!(trash.items[0].kind, NotesTrashItemKind::Page);
+        assert_eq!(trash.items[0].id, p1.id);
+
+        let revived = repo.restore_page(&p1.id, "0016:0:dev-1", 25).unwrap();
+        assert_eq!(revived.len(), 1);
+        let reloaded = repo.load_page(&p1.id, "dev-1").unwrap();
+        assert_eq!(reloaded.blocks.len(), 2);
+        assert!(!reloaded.blocks.iter().any(|b| b.id == "b-del"));
+        assert_eq!(reloaded.edges.len(), 1);
+        assert!(repo.list_trash().unwrap().items.is_empty());
+        assert_eq!(repo.get_attachment("att-1").unwrap().unwrap().ref_count, 2);
 
         drop(repo);
         let _ = std::fs::remove_file(&db_path);

@@ -5,6 +5,8 @@ import type {
   NotePageSummary,
   NoteSectionSummary,
   NotebookSummary,
+  NotesSearchHit,
+  NotesTrashItem,
   NotesTreeSnapshot,
 } from '../../generated/core';
 import { notesClient } from '../../services/notesClient';
@@ -56,6 +58,12 @@ export function NotesCanvasWorkspace({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [noticeInfo, setNoticeInfo] = useState<string | null>(null);
+  const [focusBlockRequest, setFocusBlockRequest] = useState<{
+    pageId: string;
+    blockId: string;
+    seq: number;
+  } | null>(null);
+  const focusSeqRef = useRef(0);
   const titleCbRef = useRef(onPageTitleChange);
   titleCbRef.current = onPageTitleChange;
   const loadedPageIdRef = useRef<string | null>(null);
@@ -338,6 +346,95 @@ export function NotesCanvasWorkspace({
     [activeSnapshot?.page.id, ensureAndLoad],
   );
 
+  const handleReorderSections = useCallback(
+    async (notebookId: string, orderedIds: string[]) => {
+      await notesClient.reorderSections(notebookId, orderedIds);
+      await refreshTree();
+    },
+    [refreshTree],
+  );
+
+  const handleMoveSection = useCallback(
+    async (sectionId: string, targetNotebookId: string) => {
+      await notesClient.moveSection(sectionId, targetNotebookId);
+      await refreshTree();
+    },
+    [refreshTree],
+  );
+
+  const handleReorderPages = useCallback(
+    async (sectionId: string, orderedIds: string[]) => {
+      await notesClient.reorderPages(sectionId, orderedIds);
+      await refreshTree();
+    },
+    [refreshTree],
+  );
+
+  const handleMovePage = useCallback(
+    async (pageId: string, targetSectionId: string) => {
+      await notesClient.movePage(pageId, targetSectionId);
+      await refreshTree();
+    },
+    [refreshTree],
+  );
+
+  const handleDuplicatePage = useCallback(
+    async (page: NotePageSummary) => {
+      await flushCanvasRef.current?.();
+      const copyTitle = t('notes.duplicate_page_title', { title: page.title });
+      const snap = await notesClient.duplicatePage(page.id, copyTitle);
+      await refreshTree();
+      loadedPageIdRef.current = snap.page.id;
+      setActiveSnapshot(snap);
+      titleCbRef.current?.(snap.page.id, snap.page.title);
+    },
+    [refreshTree, t],
+  );
+
+  const handleSearchNotebook = useCallback(
+    async (notebookId: string, query: string): Promise<NotesSearchHit[]> => {
+      return notesClient.searchNotebook(notebookId, query, 50);
+    },
+    [],
+  );
+
+  const handleSelectSearchHit = useCallback(
+    async (hit: NotesSearchHit) => {
+      await handleSelectPage(hit.page_id);
+      if (hit.block_id) {
+        focusSeqRef.current += 1;
+        setFocusBlockRequest({
+          pageId: hit.page_id,
+          blockId: hit.block_id,
+          seq: focusSeqRef.current,
+        });
+      }
+    },
+    [handleSelectPage],
+  );
+
+  const handleLoadTrash = useCallback(async (): Promise<NotesTrashItem[]> => {
+    const snap = await notesClient.listTrash();
+    return snap.items;
+  }, []);
+
+  const handleRestoreTrashItem = useCallback(
+    async (item: NotesTrashItem) => {
+      if (item.kind === 'notebook') {
+        await notesClient.restoreNotebook(item.id);
+      } else if (item.kind === 'section') {
+        await notesClient.restoreSection(item.id);
+      } else {
+        await notesClient.restorePage(item.id);
+      }
+      await refreshTree();
+      if (item.kind === 'page') {
+        await handleSelectPage(item.id);
+      }
+    },
+    [handleSelectPage, refreshTree],
+  );
+
   return (
     <div
       data-testid="notes-canvas-workspace"
@@ -359,9 +456,18 @@ export function NotesCanvasWorkspace({
           onCreateSection={(nbId, title) => void handleCreateSection(nbId, title)}
           onRenameSection={(sec, title) => void handleRenameSection(sec, title)}
           onDeleteSection={(sec) => void handleDeleteSection(sec)}
+          onReorderSections={(nbId, ordered) => void handleReorderSections(nbId, ordered)}
+          onMoveSection={(secId, targetNbId) => void handleMoveSection(secId, targetNbId)}
           onCreatePage={(secId, title) => void handleCreatePage(secId, title)}
           onRenamePage={(page, title) => void handleRenamePage(page, title)}
           onDeletePage={(page) => void handleDeletePage(page)}
+          onReorderPages={(secId, ordered) => void handleReorderPages(secId, ordered)}
+          onMovePage={(pgId, targetSecId) => void handleMovePage(pgId, targetSecId)}
+          onDuplicatePage={(pg) => void handleDuplicatePage(pg)}
+          onSearchNotebook={handleSearchNotebook}
+          onSelectSearchHit={(hit) => void handleSelectSearchHit(hit)}
+          onLoadTrash={handleLoadTrash}
+          onRestoreTrashItem={handleRestoreTrashItem}
         />
       )}
 
@@ -418,6 +524,7 @@ export function NotesCanvasWorkspace({
               tree.sections.find((s) => s.id === activeSnapshot.page.section_id)?.title
             }
             onRenamePage={(title) => void handleRenamePage(activeSnapshot.page, title)}
+            focusBlockRequest={focusBlockRequest}
             flushRef={flushCanvasRef}
             externalMergeRef={externalMergeRef}
             sidebarOpen={sidebarOpen}

@@ -39,23 +39,30 @@ use omniview_engine::{
     NotePageSummary, NoteSectionSummary, NotebookSummary, NotesAppendBlockResult,
     NotesAppendDocRefArgs, NotesAttachmentMode, NotesCreateNotebookArgs, NotesCreatePageArgs,
     NotesCreateSectionArgs, NotesDeleteNotebookArgs, NotesDeletePageArgs, NotesDeleteSectionArgs,
-    NotesEnsureDefaultPageArgs, NotesExportMarkdownArgs, NotesExportOvnoteArgs, NotesExportResult,
-    NotesExportScope, NotesImportOvnoteArgs, NotesImportResult, NotesIngestAttachmentResult,
-    NotesIngestFileUriArgs, NotesLoadPageArgs, NotesProbeFileResult, NotesProbeFileUriArgs,
+    NotesDuplicatePageArgs, NotesEnsureDefaultPageArgs, NotesExportMarkdownArgs,
+    NotesExportOvnoteArgs, NotesExportResult, NotesExportScope, NotesImportOvnoteArgs,
+    NotesImportResult, NotesIngestAttachmentResult, NotesIngestFileUriArgs, NotesLoadPageArgs,
+    NotesMovePageArgs, NotesMoveSectionArgs, NotesProbeFileResult, NotesProbeFileUriArgs,
     NotesRegisterLinkedAttachmentArgs, NotesRenameNotebookArgs, NotesRenamePageArgs,
-    NotesRenameSectionArgs, NotesSavePagePatchArgs, NotesTreeSnapshot, OmniViewEngine, OpenHistory,
+    NotesRenameSectionArgs, NotesReorderPagesArgs, NotesReorderSectionsArgs,
+    NotesRestoreNotebookArgs, NotesRestorePageArgs, NotesRestoreSectionArgs,
+    NotesSavePagePatchArgs, NotesSearchHit, NotesSearchNotebookArgs, NotesTrashItem,
+    NotesTrashItemKind, NotesTrashSnapshot, NotesTreeSnapshot, OmniViewEngine, OpenHistory,
     PluginInstallArgs, PluginStatusArgs, PrefsGetArgs, PrefsSetArgs, ProviderInvokeArgs,
     RequestCancelArgs, WorkspaceSaveArgs, AD_SLOT_CONFIG_COMMAND, DOC_BEGIN_READING_EPOCH_COMMAND,
     DOC_CLEAR_RECENT_COMMAND, EDITOR_LIST_RECOVERIES_COMMAND, ENTITLEMENT_CLEAR_TOKEN_COMMAND,
     ENTITLEMENT_STATUS_COMMAND, EXPLORER_LOCATIONS_COMMAND, HISTORY_GET_COMMAND,
     NOTES_APPEND_DOC_REF_COMMAND, NOTES_CREATE_NOTEBOOK_COMMAND, NOTES_CREATE_PAGE_COMMAND,
     NOTES_CREATE_SECTION_COMMAND, NOTES_DELETE_NOTEBOOK_COMMAND, NOTES_DELETE_PAGE_COMMAND,
-    NOTES_DELETE_SECTION_COMMAND, NOTES_ENSURE_DEFAULT_PAGE_COMMAND,
+    NOTES_DELETE_SECTION_COMMAND, NOTES_DUPLICATE_PAGE_COMMAND, NOTES_ENSURE_DEFAULT_PAGE_COMMAND,
     NOTES_EXPORT_MARKDOWN_DIR_COMMAND, NOTES_EXPORT_OVNOTE_COMMAND, NOTES_IMPORT_OVNOTE_COMMAND,
-    NOTES_INGEST_FILE_URI_COMMAND, NOTES_LIST_TREE_COMMAND, NOTES_LOAD_PAGE_COMMAND,
+    NOTES_INGEST_FILE_URI_COMMAND, NOTES_LIST_TRASH_COMMAND, NOTES_LIST_TREE_COMMAND,
+    NOTES_LOAD_PAGE_COMMAND, NOTES_MOVE_PAGE_COMMAND, NOTES_MOVE_SECTION_COMMAND,
     NOTES_PROBE_FILE_URI_COMMAND, NOTES_REGISTER_LINKED_ATTACHMENT_COMMAND,
     NOTES_RENAME_NOTEBOOK_COMMAND, NOTES_RENAME_PAGE_COMMAND, NOTES_RENAME_SECTION_COMMAND,
-    NOTES_SAVE_PAGE_PATCH_COMMAND, PDFIUM_PLUGIN_ID,
+    NOTES_REORDER_PAGES_COMMAND, NOTES_REORDER_SECTIONS_COMMAND, NOTES_RESTORE_NOTEBOOK_COMMAND,
+    NOTES_RESTORE_PAGE_COMMAND, NOTES_RESTORE_SECTION_COMMAND, NOTES_SAVE_PAGE_PATCH_COMMAND,
+    NOTES_SEARCH_NOTEBOOK_COMMAND, PDFIUM_PLUGIN_ID,
 };
 use omniview_ext_text_insights as insights;
 use omniview_viewer_epub::{
@@ -1065,6 +1072,19 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<NotesCreatePageArgs>(&cfg),
         declaration::<NotesRenamePageArgs>(&cfg),
         declaration::<NotesDeletePageArgs>(&cfg),
+        declaration::<NotesReorderSectionsArgs>(&cfg),
+        declaration::<NotesMoveSectionArgs>(&cfg),
+        declaration::<NotesReorderPagesArgs>(&cfg),
+        declaration::<NotesMovePageArgs>(&cfg),
+        declaration::<NotesDuplicatePageArgs>(&cfg),
+        declaration::<NotesRestoreNotebookArgs>(&cfg),
+        declaration::<NotesRestoreSectionArgs>(&cfg),
+        declaration::<NotesRestorePageArgs>(&cfg),
+        declaration::<NotesTrashItemKind>(&cfg),
+        declaration::<NotesTrashItem>(&cfg),
+        declaration::<NotesTrashSnapshot>(&cfg),
+        declaration::<NotesSearchNotebookArgs>(&cfg),
+        declaration::<NotesSearchHit>(&cfg),
         declaration::<NotesLoadPageArgs>(&cfg),
         declaration::<NotesSavePagePatchArgs>(&cfg),
         declaration::<NotesAppendDocRefArgs>(&cfg),
@@ -1388,6 +1408,52 @@ fn outputs() -> BTreeMap<&'static str, String> {
         ),
         core_command(
             &cfg,
+            NOTES_REORDER_SECTIONS_COMMAND,
+            OmniViewEngine::notes_reorder_sections_args,
+        ),
+        core_command(
+            &cfg,
+            NOTES_MOVE_SECTION_COMMAND,
+            OmniViewEngine::notes_move_section_args,
+        ),
+        core_command(
+            &cfg,
+            NOTES_REORDER_PAGES_COMMAND,
+            OmniViewEngine::notes_reorder_pages_args,
+        ),
+        core_command(
+            &cfg,
+            NOTES_MOVE_PAGE_COMMAND,
+            OmniViewEngine::notes_move_page_args,
+        ),
+        core_command(
+            &cfg,
+            NOTES_DUPLICATE_PAGE_COMMAND,
+            OmniViewEngine::notes_duplicate_page_args,
+        ),
+        core_noarg(&cfg, NOTES_LIST_TRASH_COMMAND, OmniViewEngine::notes_list_trash),
+        core_command(
+            &cfg,
+            NOTES_RESTORE_NOTEBOOK_COMMAND,
+            OmniViewEngine::notes_restore_notebook_args,
+        ),
+        core_command(
+            &cfg,
+            NOTES_RESTORE_SECTION_COMMAND,
+            OmniViewEngine::notes_restore_section_args,
+        ),
+        core_command(
+            &cfg,
+            NOTES_RESTORE_PAGE_COMMAND,
+            OmniViewEngine::notes_restore_page_args,
+        ),
+        core_command(
+            &cfg,
+            NOTES_SEARCH_NOTEBOOK_COMMAND,
+            OmniViewEngine::notes_search_notebook_args,
+        ),
+        core_command(
+            &cfg,
             NOTES_LOAD_PAGE_COMMAND,
             OmniViewEngine::notes_load_page_args,
         ),
@@ -1524,6 +1590,16 @@ fn outputs() -> BTreeMap<&'static str, String> {
         ("notesCreatePage", NOTES_CREATE_PAGE_COMMAND),
         ("notesRenamePage", NOTES_RENAME_PAGE_COMMAND),
         ("notesDeletePage", NOTES_DELETE_PAGE_COMMAND),
+        ("notesReorderSections", NOTES_REORDER_SECTIONS_COMMAND),
+        ("notesMoveSection", NOTES_MOVE_SECTION_COMMAND),
+        ("notesReorderPages", NOTES_REORDER_PAGES_COMMAND),
+        ("notesMovePage", NOTES_MOVE_PAGE_COMMAND),
+        ("notesDuplicatePage", NOTES_DUPLICATE_PAGE_COMMAND),
+        ("notesListTrash", NOTES_LIST_TRASH_COMMAND),
+        ("notesRestoreNotebook", NOTES_RESTORE_NOTEBOOK_COMMAND),
+        ("notesRestoreSection", NOTES_RESTORE_SECTION_COMMAND),
+        ("notesRestorePage", NOTES_RESTORE_PAGE_COMMAND),
+        ("notesSearchNotebook", NOTES_SEARCH_NOTEBOOK_COMMAND),
         ("notesLoadPage", NOTES_LOAD_PAGE_COMMAND),
         ("notesSavePagePatch", NOTES_SAVE_PAGE_PATCH_COMMAND),
         ("notesAppendDocRef", NOTES_APPEND_DOC_REF_COMMAND),
@@ -2533,6 +2609,45 @@ fn dispatch(
             engine.notes_delete_page_args(serde_json::from_value(args).map_err(invalid)?)?;
             Ok(Value::Null)
         }
+        NOTES_REORDER_SECTIONS_COMMAND => {
+            engine.notes_reorder_sections_args(serde_json::from_value(args).map_err(invalid)?)?;
+            Ok(Value::Null)
+        }
+        NOTES_MOVE_SECTION_COMMAND => serde_json::to_value(
+            engine.notes_move_section_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        NOTES_REORDER_PAGES_COMMAND => {
+            engine.notes_reorder_pages_args(serde_json::from_value(args).map_err(invalid)?)?;
+            Ok(Value::Null)
+        }
+        NOTES_MOVE_PAGE_COMMAND => serde_json::to_value(
+            engine.notes_move_page_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        NOTES_DUPLICATE_PAGE_COMMAND => serde_json::to_value(
+            engine.notes_duplicate_page_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        NOTES_LIST_TRASH_COMMAND => {
+            serde_json::to_value(engine.notes_list_trash()?).map_err(invalid)
+        }
+        NOTES_RESTORE_NOTEBOOK_COMMAND => {
+            engine.notes_restore_notebook_args(serde_json::from_value(args).map_err(invalid)?)?;
+            Ok(Value::Null)
+        }
+        NOTES_RESTORE_SECTION_COMMAND => {
+            engine.notes_restore_section_args(serde_json::from_value(args).map_err(invalid)?)?;
+            Ok(Value::Null)
+        }
+        NOTES_RESTORE_PAGE_COMMAND => {
+            engine.notes_restore_page_args(serde_json::from_value(args).map_err(invalid)?)?;
+            Ok(Value::Null)
+        }
+        NOTES_SEARCH_NOTEBOOK_COMMAND => serde_json::to_value(
+            engine.notes_search_notebook_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
         NOTES_LOAD_PAGE_COMMAND => serde_json::to_value(
             engine.notes_load_page_args(serde_json::from_value(args).map_err(invalid)?)?,
         )

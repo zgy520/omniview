@@ -6,14 +6,16 @@ use omniview_core::{
     CanvasEdgeDto, CanvasViewport, HlcClock, NotePageSnapshot, NotePageSummary, NoteSectionSummary,
     NotebookSummary, NotesAppendBlockResult, NotesAppendDocRefArgs, NotesAttachmentMode,
     NotesCasPort, NotesCreateNotebookArgs, NotesCreatePageArgs, NotesCreateSectionArgs,
-    NotesDeleteNotebookArgs, NotesDeletePageArgs, NotesDeleteSectionArgs,
+    NotesDeleteNotebookArgs, NotesDeletePageArgs, NotesDeleteSectionArgs, NotesDuplicatePageArgs,
     NotesEnsureDefaultPageArgs, NotesExportMarkdownArgs, NotesExportOvnoteArgs, NotesExportResult,
     NotesImportOvnoteArgs, NotesImportResult, NotesIngestAttachmentResult, NotesIngestFileUriArgs,
-    NotesLoadPageArgs, NotesPort, NotesProbeFileResult, NotesProbeFileUriArgs,
-    NotesRegisterLinkedAttachmentArgs, NotesRenameNotebookArgs, NotesRenamePageArgs,
-    NotesRenameSectionArgs, NotesSavePagePatchArgs, NotesStoragePort, NotesTreeSnapshot,
-    ResourceUri, MAX_CANVAS_MANAGED_ATTACHMENT_BYTES, MAX_CANVAS_PAYLOAD_BYTES,
-    MAX_NOTE_TITLE_CHARS,
+    NotesLoadPageArgs, NotesMovePageArgs, NotesMoveSectionArgs, NotesPort, NotesProbeFileResult,
+    NotesProbeFileUriArgs, NotesRegisterLinkedAttachmentArgs, NotesRenameNotebookArgs,
+    NotesRenamePageArgs, NotesRenameSectionArgs, NotesReorderPagesArgs, NotesReorderSectionsArgs,
+    NotesRestoreNotebookArgs, NotesRestorePageArgs, NotesRestoreSectionArgs,
+    NotesSavePagePatchArgs, NotesSearchHit, NotesSearchNotebookArgs, NotesStoragePort,
+    NotesTrashSnapshot, NotesTreeSnapshot, ResourceUri, MAX_CANVAS_MANAGED_ATTACHMENT_BYTES,
+    MAX_CANVAS_PAYLOAD_BYTES, MAX_NOTE_TITLE_CHARS,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -193,6 +195,36 @@ impl NotesService {
             Some(att_ids),
         );
     }
+
+    fn mark_missing_revived_attachments(&self, revived: &[(String, String)], now_ms: i64) {
+        for (block_id, att_id) in revived {
+            if let Ok(Some(att)) = self.storage.get_attachment(att_id) {
+                let exists = match att.storage_mode {
+                    NotesAttachmentMode::Managed => cas::cas_object_uri(
+                        &self.app_data_uri,
+                        &att.blake3_hash,
+                        &att.mime,
+                    )
+                    .and_then(|u| self.cas.exists(&u))
+                    .unwrap_or(false),
+                    NotesAttachmentMode::Linked => att
+                        .local_uri
+                        .as_deref()
+                        .and_then(|s| ResourceUri::parse(s).ok())
+                        .and_then(|u| self.cas.exists(&u).ok())
+                        .unwrap_or(false),
+                };
+                if !exists {
+                    let _ = self.storage.set_block_source_missing(
+                        block_id,
+                        &self.device_id,
+                        true,
+                        now_ms,
+                    );
+                }
+            }
+        }
+    }
 }
 
 impl NotesPort for NotesService {
@@ -360,6 +392,104 @@ impl NotesPort for NotesService {
             .soft_delete_page(&args.page_id, &self.next_hlc(), now_unix_ms())?;
         self.gc_for_att_ids(&att_ids);
         Ok(())
+    }
+
+    fn reorder_sections(&self, args: NotesReorderSectionsArgs) -> Result<(), AppError> {
+        if args.ordered_ids.is_empty() {
+            return Ok(());
+        }
+        self.storage.reorder_sections(
+            &args.notebook_id,
+            &args.ordered_ids,
+            &self.next_hlc(),
+            now_unix_ms(),
+        )
+    }
+
+    fn move_section(&self, args: NotesMoveSectionArgs) -> Result<NoteSectionSummary, AppError> {
+        self.storage.move_section(
+            &args.section_id,
+            &args.target_notebook_id,
+            &self.next_hlc(),
+            now_unix_ms(),
+        )
+    }
+
+    fn reorder_pages(&self, args: NotesReorderPagesArgs) -> Result<(), AppError> {
+        if args.ordered_ids.is_empty() {
+            return Ok(());
+        }
+        self.storage.reorder_pages(
+            &args.section_id,
+            &args.ordered_ids,
+            &self.next_hlc(),
+            now_unix_ms(),
+        )
+    }
+
+    fn move_page(&self, args: NotesMovePageArgs) -> Result<NotePageSummary, AppError> {
+        self.storage.move_page(
+            &args.page_id,
+            &args.target_section_id,
+            &self.next_hlc(),
+            now_unix_ms(),
+        )
+    }
+
+    fn duplicate_page(&self, args: NotesDuplicatePageArgs) -> Result<NotePageSnapshot, AppError> {
+        let title = validate_title(&args.new_title)?;
+        let new_page_id = Uuid::now_v7().to_string();
+        self.storage.duplicate_page(
+            &args.page_id,
+            &new_page_id,
+            &title,
+            &self.device_id,
+            &self.next_hlc(),
+            now_unix_ms(),
+        )
+    }
+
+    fn list_trash(&self) -> Result<NotesTrashSnapshot, AppError> {
+        self.storage.list_trash()
+    }
+
+    fn restore_notebook(&self, args: NotesRestoreNotebookArgs) -> Result<(), AppError> {
+        let now_ms = now_unix_ms();
+        let revived =
+            self.storage
+                .restore_notebook(&args.notebook_id, &self.next_hlc(), now_ms)?;
+        self.mark_missing_revived_attachments(&revived, now_ms);
+        Ok(())
+    }
+
+    fn restore_section(&self, args: NotesRestoreSectionArgs) -> Result<(), AppError> {
+        let now_ms = now_unix_ms();
+        let revived = self
+            .storage
+            .restore_section(&args.section_id, &self.next_hlc(), now_ms)?;
+        self.mark_missing_revived_attachments(&revived, now_ms);
+        Ok(())
+    }
+
+    fn restore_page(&self, args: NotesRestorePageArgs) -> Result<(), AppError> {
+        let now_ms = now_unix_ms();
+        let revived = self
+            .storage
+            .restore_page(&args.page_id, &self.next_hlc(), now_ms)?;
+        self.mark_missing_revived_attachments(&revived, now_ms);
+        Ok(())
+    }
+
+    fn search_notebook(
+        &self,
+        args: NotesSearchNotebookArgs,
+    ) -> Result<Vec<NotesSearchHit>, AppError> {
+        let query = args.query.trim();
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+        let limit = args.limit.unwrap_or(50).clamp(1, 100) as usize;
+        self.storage.search_notebook(&args.notebook_id, query, limit)
     }
 
     fn load_page(&self, args: NotesLoadPageArgs) -> Result<NotePageSnapshot, AppError> {

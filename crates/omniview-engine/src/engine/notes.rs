@@ -4,11 +4,14 @@ use omniview_core::{
     CancelToken, EngineEvent, ErrorCode, NotePageSnapshot, NotePageSummary, NoteSectionSummary,
     NotebookSummary, NotesAppendBlockResult, NotesAppendDocRefArgs, NotesCasPort,
     NotesCreateNotebookArgs, NotesCreatePageArgs, NotesCreateSectionArgs, NotesDeleteNotebookArgs,
-    NotesDeletePageArgs, NotesDeleteSectionArgs, NotesEnsureDefaultPageArgs,
-    NotesExportMarkdownArgs, NotesExportOvnoteArgs, NotesExportResult, NotesImportOvnoteArgs,
-    NotesImportResult, NotesIngestAttachmentResult, NotesIngestFileUriArgs, NotesLoadPageArgs,
-    NotesPort, NotesProbeFileResult, NotesProbeFileUriArgs, NotesRegisterLinkedAttachmentArgs,
-    NotesRenameNotebookArgs, NotesRenamePageArgs, NotesRenameSectionArgs, NotesSavePagePatchArgs,
+    NotesDeletePageArgs, NotesDeleteSectionArgs, NotesDuplicatePageArgs,
+    NotesEnsureDefaultPageArgs, NotesExportMarkdownArgs, NotesExportOvnoteArgs, NotesExportResult,
+    NotesImportOvnoteArgs, NotesImportResult, NotesIngestAttachmentResult, NotesIngestFileUriArgs,
+    NotesLoadPageArgs, NotesMovePageArgs, NotesMoveSectionArgs, NotesPort, NotesProbeFileResult,
+    NotesProbeFileUriArgs, NotesRegisterLinkedAttachmentArgs, NotesRenameNotebookArgs,
+    NotesRenamePageArgs, NotesRenameSectionArgs, NotesReorderPagesArgs, NotesReorderSectionsArgs,
+    NotesRestoreNotebookArgs, NotesRestorePageArgs, NotesRestoreSectionArgs,
+    NotesSavePagePatchArgs, NotesSearchHit, NotesSearchNotebookArgs, NotesTrashSnapshot,
     NotesTreeSnapshot, ResourceMutationKind, ResourceUri,
 };
 use omniview_vfs::VfsRouter;
@@ -302,6 +305,99 @@ impl OmniViewEngine {
             reason: "page_deleted".to_string(),
         });
         Ok(())
+    }
+
+    pub fn notes_reorder_sections_args(
+        &self,
+        args: NotesReorderSectionsArgs,
+    ) -> Result<(), AppError> {
+        self.notes_port()?.reorder_sections(args)?;
+        self.sink.emit(EngineEvent::NotesTreeChanged {
+            reason: "sections_reordered".to_string(),
+        });
+        Ok(())
+    }
+
+    pub fn notes_move_section_args(
+        &self,
+        args: NotesMoveSectionArgs,
+    ) -> Result<NoteSectionSummary, AppError> {
+        let res = self.notes_port()?.move_section(args)?;
+        self.sink.emit(EngineEvent::NotesTreeChanged {
+            reason: "section_moved".to_string(),
+        });
+        Ok(res)
+    }
+
+    pub fn notes_reorder_pages_args(&self, args: NotesReorderPagesArgs) -> Result<(), AppError> {
+        self.notes_port()?.reorder_pages(args)?;
+        self.sink.emit(EngineEvent::NotesTreeChanged {
+            reason: "pages_reordered".to_string(),
+        });
+        Ok(())
+    }
+
+    pub fn notes_move_page_args(
+        &self,
+        args: NotesMovePageArgs,
+    ) -> Result<NotePageSummary, AppError> {
+        let res = self.notes_port()?.move_page(args)?;
+        self.sink.emit(EngineEvent::NotesTreeChanged {
+            reason: "page_moved".to_string(),
+        });
+        Ok(res)
+    }
+
+    pub fn notes_duplicate_page_args(
+        &self,
+        args: NotesDuplicatePageArgs,
+    ) -> Result<NotePageSnapshot, AppError> {
+        let res = self.notes_port()?.duplicate_page(args)?;
+        self.sink.emit(EngineEvent::NotesTreeChanged {
+            reason: "page_duplicated".to_string(),
+        });
+        Ok(res)
+    }
+
+    pub fn notes_list_trash(&self) -> Result<NotesTrashSnapshot, AppError> {
+        self.notes_port()?.list_trash()
+    }
+
+    pub fn notes_restore_notebook_args(
+        &self,
+        args: NotesRestoreNotebookArgs,
+    ) -> Result<(), AppError> {
+        self.notes_port()?.restore_notebook(args)?;
+        self.sink.emit(EngineEvent::NotesTreeChanged {
+            reason: "notebook_restored".to_string(),
+        });
+        Ok(())
+    }
+
+    pub fn notes_restore_section_args(
+        &self,
+        args: NotesRestoreSectionArgs,
+    ) -> Result<(), AppError> {
+        self.notes_port()?.restore_section(args)?;
+        self.sink.emit(EngineEvent::NotesTreeChanged {
+            reason: "section_restored".to_string(),
+        });
+        Ok(())
+    }
+
+    pub fn notes_restore_page_args(&self, args: NotesRestorePageArgs) -> Result<(), AppError> {
+        self.notes_port()?.restore_page(args)?;
+        self.sink.emit(EngineEvent::NotesTreeChanged {
+            reason: "page_restored".to_string(),
+        });
+        Ok(())
+    }
+
+    pub fn notes_search_notebook_args(
+        &self,
+        args: NotesSearchNotebookArgs,
+    ) -> Result<Vec<NotesSearchHit>, AppError> {
+        self.notes_port()?.search_notebook(args)
     }
 
     pub fn notes_load_page_args(

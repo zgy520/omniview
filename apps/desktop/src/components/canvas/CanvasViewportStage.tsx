@@ -30,10 +30,12 @@ import {
 } from '../../utils/dirtyGuardRegistry';
 import {
   classifyMediaKind,
+  isBlockLocked,
   isSafeExternalHttpUrl,
   parseEdgeStyle,
   parseImagePayload,
   parseTextPayload,
+  withBlockLocked,
   type EdgeCurveKind,
 } from './blockSchemas';
 import { fitImageInitialBox, probeImageDimensions } from './imageSizing';
@@ -77,6 +79,7 @@ import { useAppStore } from '../../store/appStore';
 import {
   IconChevronDown,
   IconClose,
+  IconLock,
   IconSearch,
 } from '../Icons';
 import { ViewerStatusItems } from '../ShellSlots';
@@ -90,6 +93,7 @@ export interface CanvasViewportStageProps {
   notebookTitle?: string;
   sectionTitle?: string;
   onRenamePage?: (title: string) => void;
+  focusBlockRequest?: { pageId: string; blockId: string; seq: number } | null;
   flushRef?: React.MutableRefObject<(() => Promise<boolean>) | null>;
   externalMergeRef?: React.MutableRefObject<((incoming: NotePageSnapshot) => void) | null>;
   sidebarOpen: boolean;
@@ -143,6 +147,7 @@ export function CanvasViewportStage({
   notebookTitle,
   sectionTitle,
   onRenamePage,
+  focusBlockRequest,
   flushRef,
   externalMergeRef,
   sidebarOpen,
@@ -178,6 +183,21 @@ export function CanvasViewportStage({
   useEffect(() => {
     setPaperStyle(notesPrefs.paperStyle);
   }, [notesPrefs.paperStyle]);
+  const lastFocusSeqRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!focusBlockRequest || focusBlockRequest.pageId !== pageSnapshot.page.id) return;
+    if (lastFocusSeqRef.current === focusBlockRequest.seq) return;
+    const target = blocksRef.current.find((b) => b.id === focusBlockRequest.blockId);
+    if (!target) return;
+    lastFocusSeqRef.current = focusBlockRequest.seq;
+    setSelectedBlockIds(new Set([target.id]));
+    setSelectedEdgeId(null);
+    setViewport((vp) => ({
+      ...vp,
+      x: stageSize.w / 2 - (target.x + target.w / 2) * vp.zoom,
+      y: stageSize.h / 2 - (target.y + target.h / 2) * vp.zoom,
+    }));
+  }, [focusBlockRequest, pageSnapshot.page.id, stageSize.h, stageSize.w, blocks]);
   const [activeTextFormats, setActiveTextFormats] = useState<ActiveTextFormats>({});
   const [localEditHistory, setLocalEditHistory] = useState({ canUndo: false, canRedo: false });
   const editClickPointRef = useRef<{ blockId: string; x: number; y: number } | null>(null);
@@ -1485,16 +1505,25 @@ export function CanvasViewportStage({
       return;
     }
     if (selectedBlockIds.size === 0) return;
-    pushHistory();
-    const doomed = selectedBlockIds;
-    setBlocks((prev) => prev.filter((b) => !doomed.has(b.id)));
-    setEdges((prev) =>
-      prev.filter((e) => !doomed.has(e.from_block_id) && !doomed.has(e.to_block_id)),
+    const unlockedIds = new Set(
+      blocksRef.current
+        .filter((b) => selectedBlockIds.has(b.id) && !isBlockLocked(b.payload_json))
+        .map((b) => b.id),
     );
-    setSelectedBlockIds(new Set());
-    setEditingBlockId(null);
+    if (unlockedIds.size === 0) return;
+    pushHistory();
+    setBlocks((prev) => prev.filter((b) => !unlockedIds.has(b.id)));
+    setEdges((prev) =>
+      prev.filter((e) => !unlockedIds.has(e.from_block_id) && !unlockedIds.has(e.to_block_id)),
+    );
+    setSelectedBlockIds((prev) => {
+      const next = new Set(prev);
+      for (const id of unlockedIds) next.delete(id);
+      return next;
+    });
+    if (editingBlockId && unlockedIds.has(editingBlockId)) setEditingBlockId(null);
     scheduleSave();
-  }, [pushHistory, scheduleSave, selectedBlockIds, selectedEdgeId]);
+  }, [editingBlockId, pushHistory, scheduleSave, selectedBlockIds, selectedEdgeId]);
 
   const zoomAt = useCallback(
     (nextZoomRaw: number, anchorSx?: number, anchorSy?: number) => {
@@ -1546,7 +1575,9 @@ export function CanvasViewportStage({
   const alignSelectedBlocks = useCallback(
     (mode: 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom' | 'dist_h' | 'dist_v') => {
       if (selectedBlockIds.size < 2) return;
-      const sel = blocksRef.current.filter((b) => selectedBlockIds.has(b.id));
+      const sel = blocksRef.current.filter(
+        (b) => selectedBlockIds.has(b.id) && !isBlockLocked(b.payload_json),
+      );
       if (sel.length < 2) return;
       const now = Date.now();
       const nextPos = new Map<string, { x: number; y: number }>();
@@ -1709,6 +1740,9 @@ export function CanvasViewportStage({
     }
 
     if (drag.kind === 'move' && drag.blockIds && drag.origPositions) {
+      if (drag.blockIds.length === 0 || drag.origPositions.size === 0) {
+        return;
+      }
       if (!drag.moved && Math.hypot(dxScreen, dyScreen) <= 4) {
         return;
       }
@@ -2014,6 +2048,27 @@ export function CanvasViewportStage({
             scheduleSave();
           },
         });
+        const currentlyLocked = isBlockLocked(block.payload_json);
+        items.push({
+          id: 'canvas-block-lock',
+          label: t(currentlyLocked ? 'notes.ctx_unlock' : 'notes.ctx_lock'),
+          objectOnly: true,
+          run: () => {
+            pushHistory();
+            setBlocks((prev) =>
+              prev.map((b) =>
+                b.id === block.id
+                  ? {
+                      ...b,
+                      payload_json: withBlockLocked(b.payload_json, !currentlyLocked),
+                      updated_at: Date.now(),
+                    }
+                  : b,
+              ),
+            );
+            scheduleSave();
+          },
+        });
         if (block.block_type === 'text') {
           items.push({
             id: 'canvas-block-export',
@@ -2029,20 +2084,23 @@ export function CanvasViewportStage({
             },
           });
         }
-        items.push({
-          id: 'canvas-block-delete',
-          label: t('notes.delete'),
-          objectOnly: true,
-          run: () => {
-            pushHistory();
-            setBlocks((prev) => prev.filter((b) => b.id !== block.id));
-            setEdges((prev) =>
-              prev.filter((ed) => ed.from_block_id !== block.id && ed.to_block_id !== block.id),
-            );
-            setSelectedBlockIds(new Set());
-            scheduleSave();
-          },
-        });
+        if (!currentlyLocked) {
+          items.push({
+            id: 'canvas-block-delete',
+            label: t('notes.delete'),
+            objectOnly: true,
+            run: () => {
+              if (isBlockLocked(block.payload_json)) return;
+              pushHistory();
+              setBlocks((prev) => prev.filter((b) => b.id !== block.id));
+              setEdges((prev) =>
+                prev.filter((ed) => ed.from_block_id !== block.id && ed.to_block_id !== block.id),
+              );
+              setSelectedBlockIds(new Set());
+              scheduleSave();
+            },
+          });
+        }
         contributeContextMenuItems(items);
         return;
       }
@@ -2581,10 +2639,14 @@ export function CanvasViewportStage({
       const step = e.shiftKey ? 24 : 8;
       const dx = e.key === 'ArrowRight' ? step : e.key === 'ArrowLeft' ? -step : 0;
       const dy = e.key === 'ArrowDown' ? step : e.key === 'ArrowUp' ? -step : 0;
+      const hasMovable = blocksRef.current.some(
+        (b) => selectedBlockIds.has(b.id) && !isBlockLocked(b.payload_json),
+      );
+      if (!hasMovable) return;
       pushHistory();
       setBlocks((prev) =>
         prev.map((b) =>
-          selectedBlockIds.has(b.id)
+          selectedBlockIds.has(b.id) && !isBlockLocked(b.payload_json)
             ? { ...b, x: b.x + dx, y: b.y + dy, updated_at: Date.now() }
             : b,
         ),
@@ -2637,14 +2699,16 @@ export function CanvasViewportStage({
     const origPositions = new Map<string, { x: number; y: number; w: number; h: number }>();
     for (const id of nextSel) {
       const b = blockMap.get(id);
-      if (b) origPositions.set(id, { x: b.x, y: b.y, w: b.w, h: b.h });
+      if (b && !isBlockLocked(b.payload_json)) {
+        origPositions.set(id, { x: b.x, y: b.y, w: b.w, h: b.h });
+      }
     }
     dragRef.current = {
       kind: 'move',
       startClientX: e.clientX,
       startClientY: e.clientY,
       startViewport: viewportRef.current,
-      blockIds: Array.from(nextSel),
+      blockIds: Array.from(origPositions.keys()),
       origPositions,
       snapshotTaken: false,
       moved: false,
@@ -3172,6 +3236,7 @@ export function CanvasViewportStage({
           {visibleBlocks.map((block) => {
             const selected = selectedBlockIds.has(block.id);
             const editing = editingBlockId === block.id;
+            const locked = isBlockLocked(block.payload_json);
             const isTextBlock = block.block_type === 'text';
             const isImageBlock = block.block_type === 'image';
             const textPayload = isTextBlock ? parseTextPayload(block.payload_json) : null;
@@ -3244,7 +3309,19 @@ export function CanvasViewportStage({
                             : 'rounded-xl border-[var(--ov-border)]/80 bg-[var(--ov-surface)] shadow-xs'
                 }`}
               >
-                {isTextBlock && !isEmptyBlankNote && (
+                {locked && (
+                  <span
+                    data-testid="canvas-block-lock-badge"
+                    aria-label={t('notes.locked_badge')}
+                    title={t('notes.locked_badge')}
+                    className={`pointer-events-none absolute -top-2.5 end-1.5 z-10 inline-flex h-5 w-5 items-center justify-center rounded-full border border-[var(--ov-border)] bg-[var(--ov-bg)] text-[var(--ov-muted)] shadow-xs transition-opacity ${
+                      selected ? 'opacity-100' : 'opacity-70 group-hover:opacity-100'
+                    }`}
+                  >
+                    <IconLock size={11} />
+                  </span>
+                )}
+                {isTextBlock && !isEmptyBlankNote && !locked && (
                   <button
                     type="button"
                     data-testid="canvas-block-drag-handle"
@@ -3366,7 +3443,7 @@ export function CanvasViewportStage({
                   );
                 })}
 
-                {isTextBlock && !isEmptyBlankNote && (
+                {isTextBlock && !isEmptyBlankNote && !locked && (
                   <div
                     role="presentation"
                     aria-label={t('notes.resize_width')}
@@ -3398,7 +3475,7 @@ export function CanvasViewportStage({
                   </div>
                 )}
 
-                {(!isTextBlock || !editing) && (
+                {(!isTextBlock || !editing) && !locked && (
                   <div
                     role="presentation"
                     aria-label={t('notes.resize_block')}

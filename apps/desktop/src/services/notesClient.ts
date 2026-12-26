@@ -15,6 +15,8 @@ import {
   type NotesImportResult,
   type NotesIngestAttachmentResult,
   type NotesProbeFileResult,
+  type NotesSearchHit,
+  type NotesTrashSnapshot,
   type NotesTreeSnapshot,
 } from '../generated/core';
 import { DESKTOP_SYSTEM_COMMANDS } from '../generated/desktop/system';
@@ -69,6 +71,50 @@ export const notesClient = {
 
   async deletePage(pageId: string): Promise<void> {
     await invokeCoreCommand(CORE_COMMANDS.notesDeletePage, { pageId });
+  },
+
+  async reorderSections(notebookId: string, orderedIds: string[]): Promise<void> {
+    await invokeCoreCommand(CORE_COMMANDS.notesReorderSections, { notebookId, orderedIds });
+  },
+
+  async moveSection(sectionId: string, targetNotebookId: string): Promise<NoteSectionSummary> {
+    return invokeCoreCommand(CORE_COMMANDS.notesMoveSection, { sectionId, targetNotebookId });
+  },
+
+  async reorderPages(sectionId: string, orderedIds: string[]): Promise<void> {
+    await invokeCoreCommand(CORE_COMMANDS.notesReorderPages, { sectionId, orderedIds });
+  },
+
+  async movePage(pageId: string, targetSectionId: string): Promise<NotePageSummary> {
+    return invokeCoreCommand(CORE_COMMANDS.notesMovePage, { pageId, targetSectionId });
+  },
+
+  async duplicatePage(pageId: string, newTitle: string): Promise<NotePageSnapshot> {
+    return invokeCoreCommand(CORE_COMMANDS.notesDuplicatePage, { pageId, newTitle });
+  },
+
+  async listTrash(): Promise<NotesTrashSnapshot> {
+    return invokeCoreCommand(CORE_COMMANDS.notesListTrash, undefined);
+  },
+
+  async restoreNotebook(notebookId: string): Promise<void> {
+    await invokeCoreCommand(CORE_COMMANDS.notesRestoreNotebook, { notebookId });
+  },
+
+  async restoreSection(sectionId: string): Promise<void> {
+    await invokeCoreCommand(CORE_COMMANDS.notesRestoreSection, { sectionId });
+  },
+
+  async restorePage(pageId: string): Promise<void> {
+    await invokeCoreCommand(CORE_COMMANDS.notesRestorePage, { pageId });
+  },
+
+  async searchNotebook(notebookId: string, query: string, limit?: number): Promise<NotesSearchHit[]> {
+    return invokeCoreCommand(CORE_COMMANDS.notesSearchNotebook, {
+      notebookId,
+      query,
+      limit: limit ?? null,
+    });
   },
 
   async loadPage(pageId: string): Promise<NotePageSnapshot> {

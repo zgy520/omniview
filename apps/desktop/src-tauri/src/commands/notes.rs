@@ -3,12 +3,15 @@ use omniview_core::AppError;
 use omniview_engine::{
     NotePageSnapshot, NotePageSummary, NoteSectionSummary, NotebookSummary, NotesAppendBlockResult,
     NotesAppendDocRefArgs, NotesCreateNotebookArgs, NotesCreatePageArgs, NotesCreateSectionArgs,
-    NotesDeleteNotebookArgs, NotesDeletePageArgs, NotesDeleteSectionArgs,
+    NotesDeleteNotebookArgs, NotesDeletePageArgs, NotesDeleteSectionArgs, NotesDuplicatePageArgs,
     NotesEnsureDefaultPageArgs, NotesExportMarkdownArgs, NotesExportOvnoteArgs, NotesExportResult,
     NotesExportScope, NotesImportOvnoteArgs, NotesImportResult, NotesIngestAttachmentResult,
-    NotesIngestFileUriArgs, NotesLoadPageArgs, NotesProbeFileResult, NotesProbeFileUriArgs,
-    NotesRegisterLinkedAttachmentArgs, NotesRenameNotebookArgs, NotesRenamePageArgs,
-    NotesRenameSectionArgs, NotesSavePagePatchArgs, NotesTreeSnapshot,
+    NotesIngestFileUriArgs, NotesLoadPageArgs, NotesMovePageArgs, NotesMoveSectionArgs,
+    NotesProbeFileResult, NotesProbeFileUriArgs, NotesRegisterLinkedAttachmentArgs,
+    NotesRenameNotebookArgs, NotesRenamePageArgs, NotesRenameSectionArgs, NotesReorderPagesArgs,
+    NotesReorderSectionsArgs, NotesRestoreNotebookArgs, NotesRestorePageArgs,
+    NotesRestoreSectionArgs, NotesSavePagePatchArgs, NotesSearchHit, NotesSearchNotebookArgs,
+    NotesTrashSnapshot, NotesTreeSnapshot,
 };
 use omniview_vfs::uri_from_local_path;
 use tauri::State;
@@ -168,6 +171,135 @@ pub(crate) async fn notes_delete_page(
 ) -> Result<(), AppError> {
     spawn_engine(&state, move |engine| {
         engine.notes_delete_page_args(NotesDeletePageArgs { page_id })
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn notes_reorder_sections(
+    state: State<'_, AppState>,
+    notebook_id: String,
+    ordered_ids: Vec<String>,
+) -> Result<(), AppError> {
+    spawn_engine(&state, move |engine| {
+        engine.notes_reorder_sections_args(NotesReorderSectionsArgs {
+            notebook_id,
+            ordered_ids,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn notes_move_section(
+    state: State<'_, AppState>,
+    section_id: String,
+    target_notebook_id: String,
+) -> Result<NoteSectionSummary, AppError> {
+    spawn_engine(&state, move |engine| {
+        engine.notes_move_section_args(NotesMoveSectionArgs {
+            section_id,
+            target_notebook_id,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn notes_reorder_pages(
+    state: State<'_, AppState>,
+    section_id: String,
+    ordered_ids: Vec<String>,
+) -> Result<(), AppError> {
+    spawn_engine(&state, move |engine| {
+        engine.notes_reorder_pages_args(NotesReorderPagesArgs {
+            section_id,
+            ordered_ids,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn notes_move_page(
+    state: State<'_, AppState>,
+    page_id: String,
+    target_section_id: String,
+) -> Result<NotePageSummary, AppError> {
+    spawn_engine(&state, move |engine| {
+        engine.notes_move_page_args(NotesMovePageArgs {
+            page_id,
+            target_section_id,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn notes_duplicate_page(
+    state: State<'_, AppState>,
+    page_id: String,
+    new_title: String,
+) -> Result<NotePageSnapshot, AppError> {
+    spawn_engine(&state, move |engine| {
+        engine.notes_duplicate_page_args(NotesDuplicatePageArgs { page_id, new_title })
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn notes_list_trash(
+    state: State<'_, AppState>,
+) -> Result<NotesTrashSnapshot, AppError> {
+    spawn_engine(&state, |engine| engine.notes_list_trash()).await
+}
+
+#[tauri::command]
+pub(crate) async fn notes_restore_notebook(
+    state: State<'_, AppState>,
+    notebook_id: String,
+) -> Result<(), AppError> {
+    spawn_engine(&state, move |engine| {
+        engine.notes_restore_notebook_args(NotesRestoreNotebookArgs { notebook_id })
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn notes_restore_section(
+    state: State<'_, AppState>,
+    section_id: String,
+) -> Result<(), AppError> {
+    spawn_engine(&state, move |engine| {
+        engine.notes_restore_section_args(NotesRestoreSectionArgs { section_id })
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn notes_restore_page(
+    state: State<'_, AppState>,
+    page_id: String,
+) -> Result<(), AppError> {
+    spawn_engine(&state, move |engine| {
+        engine.notes_restore_page_args(NotesRestorePageArgs { page_id })
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn notes_search_notebook(
+    state: State<'_, AppState>,
+    notebook_id: String,
+    query: String,
+    limit: Option<u32>,
+) -> Result<Vec<NotesSearchHit>, AppError> {
+    spawn_engine(&state, move |engine| {
+        engine.notes_search_notebook_args(NotesSearchNotebookArgs {
+            notebook_id,
+            query,
+            limit,
+        })
     })
     .await
 }

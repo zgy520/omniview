@@ -279,6 +279,16 @@ function placeCaretAtEnd(el: Node): void {
   sel.addRange(range);
 }
 
+function placeCaretAfterNode(node: Node): void {
+  const sel = window.getSelection();
+  if (!sel || !node.parentNode) return;
+  const range = document.createRange();
+  range.setStartAfter(node);
+  range.collapse(true);
+  sel.removeAllRanges();
+  sel.addRange(range);
+}
+
 function insertTabAtCaret(root: HTMLElement): void {
   let sel = window.getSelection();
   if (!sel || sel.rangeCount === 0 || !root.contains(sel.anchorNode)) {
@@ -868,6 +878,42 @@ export function RichTextBlock({
   const [activeFormats, setActiveFormats] = useState<ActiveTextFormats>({});
   const [slashOpen, setSlashOpen] = useState(false);
   const [slashIndex, setSlashIndex] = useState(0);
+  const [linkPopover, setLinkPopover] = useState<{
+    url: string;
+    label: string;
+    error: string | null;
+    editingAnchor: HTMLAnchorElement | null;
+    savedRange: Range | null;
+  } | null>(null);
+  const linkUrlInputRef = useRef<HTMLInputElement | null>(null);
+
+  const openInlineLinkPopover = useCallback(() => {
+    const el = editorRef.current;
+    if (!el) return;
+    const sel = window.getSelection();
+    let savedRange: Range | null = null;
+    let editingAnchor: HTMLAnchorElement | null = null;
+    let initialLabel = '';
+    let initialUrl = '';
+    if (sel && sel.rangeCount > 0 && el.contains(sel.anchorNode)) {
+      savedRange = sel.getRangeAt(0).cloneRange();
+      const anchorEl =
+        sel.anchorNode?.nodeType === 1
+          ? (sel.anchorNode as HTMLElement).closest('a[data-ov-link="true"]')
+          : sel.anchorNode?.parentElement?.closest('a[data-ov-link="true"]');
+      if (anchorEl && el.contains(anchorEl)) {
+        editingAnchor = anchorEl as HTMLAnchorElement;
+        initialUrl = editingAnchor.getAttribute('href') ?? '';
+        initialLabel = editingAnchor.textContent ?? '';
+      } else {
+        initialLabel = savedRange.toString();
+      }
+    }
+    setBubblePos(null);
+    setSlashOpen(false);
+    setLinkPopover({ url: initialUrl, label: initialLabel, error: null, editingAnchor, savedRange });
+    window.requestAnimationFrame(() => linkUrlInputRef.current?.focus());
+  }, []);
 
   const onAutoHeightRef = useRef(onAutoHeight);
   onAutoHeightRef.current = onAutoHeight;
@@ -2315,6 +2361,16 @@ export function RichTextBlock({
             >
               {'</>'}
             </button>
+            <button
+              type="button"
+              data-testid="bubble-link-btn"
+              aria-label={t('notes.fmt_link')}
+              title={`${t('notes.fmt_link')} (Ctrl+K)`}
+              onClick={() => openInlineLinkPopover()}
+              className="ov-btn-ghost inline-flex h-6 items-center justify-center px-1.5"
+            >
+              <IconLink size={12} />
+            </button>
             </div>
             {bubbleColorOpen && (
               <div
@@ -2898,6 +2954,12 @@ export function RichTextBlock({
                 actionsRef.current.toggleHighlight();
                 return;
               }
+              if (k === 'k' && !ev.shiftKey) {
+                ev.preventDefault();
+                ev.stopPropagation();
+                openInlineLinkPopover();
+                return;
+              }
               if (ev.shiftKey) {
                 if (ev.code === 'Digit7') {
                   ev.preventDefault();
@@ -2940,6 +3002,191 @@ export function RichTextBlock({
           style={typographyStyle}
           className="ov-canvas-bare-input ov-wysiwyg-editor min-h-[32px] w-full bg-transparent px-2.5 py-1.5 leading-[1.65] text-[var(--ov-fg)] outline-none"
         />
+
+        {linkPopover && (
+          <div
+            role="dialog"
+            aria-label={t('notes.link_popover_title')}
+            data-testid="canvas-inline-link-popover"
+            onMouseDown={(ev) => ev.stopPropagation()}
+            onKeyDown={(ev) => {
+              if (ev.key === 'Escape') {
+                ev.preventDefault();
+                ev.stopPropagation();
+                setLinkPopover(null);
+                editorRef.current?.focus();
+              } else if (ev.key === 'Enter' && !ev.nativeEvent.isComposing) {
+                ev.preventDefault();
+                ev.stopPropagation();
+                const rawUrl = linkPopover.url.trim();
+                const normalized = /^[a-z][a-z0-9+.-]*:/i.test(rawUrl)
+                  ? rawUrl
+                  : rawUrl.includes('.')
+                    ? `https://${rawUrl}`
+                    : rawUrl;
+                let safe = false;
+                try {
+                  const parsed = new URL(normalized);
+                  safe = parsed.protocol === 'http:' || parsed.protocol === 'https:';
+                } catch {
+                  safe = false;
+                }
+                if (!safe) {
+                  setLinkPopover((prev) =>
+                    prev ? { ...prev, error: t('notes.link_invalid_url') } : null,
+                  );
+                  return;
+                }
+                const el = editorRef.current;
+                if (!el) return;
+                const displayText = linkPopover.label.trim() || normalized;
+                if (linkPopover.editingAnchor && el.contains(linkPopover.editingAnchor)) {
+                  linkPopover.editingAnchor.setAttribute('href', normalized);
+                  linkPopover.editingAnchor.textContent = displayText;
+                  placeCaretAfterNode(linkPopover.editingAnchor);
+                } else {
+                  const a = document.createElement('a');
+                  a.setAttribute('data-ov-link', 'true');
+                  a.setAttribute('href', normalized);
+                  a.setAttribute('rel', 'noopener noreferrer');
+                  a.textContent = displayText;
+                  const sel = window.getSelection();
+                  if (linkPopover.savedRange && el.contains(linkPopover.savedRange.commonAncestorContainer)) {
+                    sel?.removeAllRanges();
+                    sel?.addRange(linkPopover.savedRange);
+                    linkPopover.savedRange.deleteContents();
+                    linkPopover.savedRange.insertNode(a);
+                  } else {
+                    el.appendChild(a);
+                  }
+                  placeCaretAfterNode(a);
+                }
+                setLinkPopover(null);
+                syncDomToPayload(true);
+                el.focus();
+              }
+            }}
+            className="ov-popover absolute start-2 top-full z-40 mt-1 flex w-64 max-w-[calc(100vw-2rem)] flex-col gap-2 rounded-xl p-2.5 text-xs shadow-xl"
+          >
+            <input
+              ref={linkUrlInputRef}
+              type="text"
+              data-testid="canvas-inline-link-url"
+              aria-label={t('notes.link_url_label')}
+              placeholder={t('notes.link_url_placeholder')}
+              value={linkPopover.url}
+              onChange={(ev) =>
+                setLinkPopover((prev) =>
+                  prev ? { ...prev, url: ev.target.value, error: null } : null,
+                )
+              }
+              className="min-w-0 rounded-md border border-[var(--ov-border)] bg-[var(--ov-bg)] px-2 py-1 text-xs text-[var(--ov-fg)] outline-none focus:border-[var(--ov-log-info)]"
+            />
+            <input
+              type="text"
+              data-testid="canvas-inline-link-label"
+              aria-label={t('notes.link_text_label')}
+              placeholder={t('notes.link_text_placeholder')}
+              value={linkPopover.label}
+              onChange={(ev) =>
+                setLinkPopover((prev) => (prev ? { ...prev, label: ev.target.value } : null))
+              }
+              className="min-w-0 rounded-md border border-[var(--ov-border)] bg-[var(--ov-bg)] px-2 py-1 text-xs text-[var(--ov-fg)] outline-none focus:border-[var(--ov-log-info)]"
+            />
+            {linkPopover.error && (
+              <p role="alert" className="text-[11px] text-[var(--ov-danger)]">
+                {linkPopover.error}
+              </p>
+            )}
+            <div className="flex flex-wrap items-center justify-end gap-1.5">
+              {linkPopover.editingAnchor && (
+                <button
+                  type="button"
+                  data-testid="canvas-inline-link-remove"
+                  onClick={() => {
+                    const el = editorRef.current;
+                    if (linkPopover.editingAnchor && el?.contains(linkPopover.editingAnchor)) {
+                      const txt = document.createTextNode(linkPopover.editingAnchor.textContent ?? '');
+                      linkPopover.editingAnchor.replaceWith(txt);
+                      placeCaretAfterNode(txt);
+                      syncDomToPayload(true);
+                    }
+                    setLinkPopover(null);
+                    el?.focus();
+                  }}
+                  className="ov-btn-ghost me-auto h-6 px-2 text-[11px] text-[var(--ov-danger)]"
+                >
+                  {t('notes.link_remove')}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setLinkPopover(null);
+                  editorRef.current?.focus();
+                }}
+                className="ov-btn-ghost h-6 px-2 text-[11px]"
+              >
+                {t('editor.dirty_cancel')}
+              </button>
+              <button
+                type="button"
+                data-testid="canvas-inline-link-apply"
+                onClick={() => {
+                  const rawUrl = linkPopover.url.trim();
+                  const normalized = /^[a-z][a-z0-9+.-]*:/i.test(rawUrl)
+                    ? rawUrl
+                    : rawUrl.includes('.')
+                      ? `https://${rawUrl}`
+                      : rawUrl;
+                  let safe = false;
+                  try {
+                    const parsed = new URL(normalized);
+                    safe = parsed.protocol === 'http:' || parsed.protocol === 'https:';
+                  } catch {
+                    safe = false;
+                  }
+                  if (!safe) {
+                    setLinkPopover((prev) =>
+                      prev ? { ...prev, error: t('notes.link_invalid_url') } : null,
+                    );
+                    return;
+                  }
+                  const el = editorRef.current;
+                  if (!el) return;
+                  const displayText = linkPopover.label.trim() || normalized;
+                  if (linkPopover.editingAnchor && el.contains(linkPopover.editingAnchor)) {
+                    linkPopover.editingAnchor.setAttribute('href', normalized);
+                    linkPopover.editingAnchor.textContent = displayText;
+                    placeCaretAfterNode(linkPopover.editingAnchor);
+                  } else {
+                    const a = document.createElement('a');
+                    a.setAttribute('data-ov-link', 'true');
+                    a.setAttribute('href', normalized);
+                    a.setAttribute('rel', 'noopener noreferrer');
+                    a.textContent = displayText;
+                    const sel = window.getSelection();
+                    if (linkPopover.savedRange && el.contains(linkPopover.savedRange.commonAncestorContainer)) {
+                      sel?.removeAllRanges();
+                      sel?.addRange(linkPopover.savedRange);
+                      linkPopover.savedRange.deleteContents();
+                      linkPopover.savedRange.insertNode(a);
+                    } else {
+                      el.appendChild(a);
+                    }
+                    placeCaretAfterNode(a);
+                  }
+                  setLinkPopover(null);
+                  syncDomToPayload(true);
+                  el.focus();
+                }}
+                className="h-6 rounded-md bg-[var(--ov-fg)] px-2.5 text-[11px] font-medium text-[var(--ov-bg)]"
+              >
+                {t('notes.link_apply')}
+              </button>
+            </div>
+          </div>
+        )}
 
         {slashOpen && (
           <div

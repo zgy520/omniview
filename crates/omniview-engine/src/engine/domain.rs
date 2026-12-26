@@ -4,11 +4,13 @@ use omniview_core::{
     EditorDiscardRecoveryArgs, EditorFormatJsonArgs, EditorOpenFileArgs, EditorRecoveryWriteArgs,
     EditorRenderMarkdownArgs, EditorSaveArgs, EditorSaveAsArgs, EditorValidateConfigArgs,
     NotesAppendDocRefArgs, NotesCreateNotebookArgs, NotesCreatePageArgs, NotesCreateSectionArgs,
-    NotesDeleteNotebookArgs, NotesDeletePageArgs, NotesDeleteSectionArgs,
+    NotesDeleteNotebookArgs, NotesDeletePageArgs, NotesDeleteSectionArgs, NotesDuplicatePageArgs,
     NotesEnsureDefaultPageArgs, NotesExportMarkdownArgs, NotesExportOvnoteArgs,
-    NotesImportOvnoteArgs, NotesIngestFileUriArgs, NotesLoadPageArgs, NotesProbeFileUriArgs,
-    NotesRegisterLinkedAttachmentArgs, NotesRenameNotebookArgs, NotesRenamePageArgs,
-    NotesRenameSectionArgs, NotesSavePagePatchArgs,
+    NotesImportOvnoteArgs, NotesIngestFileUriArgs, NotesLoadPageArgs, NotesMovePageArgs,
+    NotesMoveSectionArgs, NotesProbeFileUriArgs, NotesRegisterLinkedAttachmentArgs,
+    NotesRenameNotebookArgs, NotesRenamePageArgs, NotesRenameSectionArgs, NotesReorderPagesArgs,
+    NotesReorderSectionsArgs, NotesRestoreNotebookArgs, NotesRestorePageArgs,
+    NotesRestoreSectionArgs, NotesSavePagePatchArgs, NotesSearchNotebookArgs,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -376,6 +378,65 @@ impl OmniViewEngine {
                 )?)?;
                 Ok(Value::Null)
             }
+            "reorder_sections" => {
+                self.notes_reorder_sections_args(decode_args::<NotesReorderSectionsArgs>(
+                    "notes", action, payload,
+                )?)?;
+                Ok(Value::Null)
+            }
+            "move_section" => encode_result(
+                "notes",
+                action,
+                self.notes_move_section_args(decode_args::<NotesMoveSectionArgs>(
+                    "notes", action, payload,
+                )?)?,
+            ),
+            "reorder_pages" => {
+                self.notes_reorder_pages_args(decode_args::<NotesReorderPagesArgs>(
+                    "notes", action, payload,
+                )?)?;
+                Ok(Value::Null)
+            }
+            "move_page" => encode_result(
+                "notes",
+                action,
+                self.notes_move_page_args(decode_args::<NotesMovePageArgs>(
+                    "notes", action, payload,
+                )?)?,
+            ),
+            "duplicate_page" => encode_result(
+                "notes",
+                action,
+                self.notes_duplicate_page_args(decode_args::<NotesDuplicatePageArgs>(
+                    "notes", action, payload,
+                )?)?,
+            ),
+            "list_trash" => encode_result("notes", action, self.notes_list_trash()?),
+            "restore_notebook" => {
+                self.notes_restore_notebook_args(decode_args::<NotesRestoreNotebookArgs>(
+                    "notes", action, payload,
+                )?)?;
+                Ok(Value::Null)
+            }
+            "restore_section" => {
+                self.notes_restore_section_args(decode_args::<NotesRestoreSectionArgs>(
+                    "notes", action, payload,
+                )?)?;
+                Ok(Value::Null)
+            }
+            "restore_page" => {
+                self.notes_restore_page_args(decode_args::<NotesRestorePageArgs>(
+                    "notes", action, payload,
+                )?)?;
+                Ok(Value::Null)
+            }
+            "search_notebook" => encode_result(
+                "notes",
+                action,
+                self.notes_search_notebook_args(decode_args::<NotesSearchNotebookArgs>(
+                    "notes", action, payload,
+                )?)?,
+            ),
             "load_page" => encode_result(
                 "notes",
                 action,
