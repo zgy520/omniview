@@ -21,6 +21,9 @@ export interface CanvasBlockRenderContext {
   isEphemeralEmpty?: boolean;
   initialClickPoint?: { x: number; y: number } | null;
   onActiveFormatsChange?: (formats: ActiveTextFormats) => void;
+  onCanvasUndo?: () => void;
+  onCanvasRedo?: () => void;
+  onLocalHistoryChange?: (state: { canUndo: boolean; canRedo: boolean }) => void;
   onChangePayload: (nextJson: string, coalesceKey?: string) => void;
   onExitEdit: () => void;
   onExportTextToFile: (text: string) => void;
@@ -160,6 +163,9 @@ registerCanvasBlock({
       editorHandleRef={ctx.editorHandleRef}
       initialClickPoint={ctx.initialClickPoint}
       onActiveFormatsChange={ctx.onActiveFormatsChange}
+      onCanvasUndo={ctx.onCanvasUndo}
+      onCanvasRedo={ctx.onCanvasRedo}
+      onLocalHistoryChange={ctx.onLocalHistoryChange}
       onChangePayload={(next) => ctx.onChangePayload(next)}
       onExitEdit={ctx.onExitEdit}
       onExportToFile={ctx.onExportTextToFile}

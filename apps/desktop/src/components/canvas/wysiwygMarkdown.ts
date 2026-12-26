@@ -10,6 +10,107 @@ const VALID_TEXT_COLORS = new Set(['red', 'orange', 'amber', 'green', 'blue', 'p
 const HEX_COLOR_RE = /^#[0-9a-f]{6}$/i;
 const COLOR_SPAN_TOKEN_RE =
   /^<span data-ov-color="(red|orange|amber|green|blue|purple|gray|#[0-9a-fA-F]{6})">([\s\S]+)<\/span>$/;
+export type LineAlignKind = 'left' | 'center' | 'right' | 'justify';
+const VALID_LINE_ALIGNS = new Set<LineAlignKind>(['left', 'center', 'right', 'justify']);
+const LINE_ALIGN_RE = /^<div data-ov-align="(left|center|right|justify)">([\s\S]*)<\/div>$/;
+const OPEN_ALIGN_LINE_RE = /^<div data-ov-align="(left|center|right|justify)">(.*)$/;
+
+export function parseAlignedLine(line: string): { align: LineAlignKind | null; inner: string } {
+  const m = LINE_ALIGN_RE.exec(line);
+  if (m && VALID_LINE_ALIGNS.has(m[1] as LineAlignKind)) {
+    return { align: m[1] as LineAlignKind, inner: m[2]! };
+  }
+  return { align: null, inner: line };
+}
+
+/**
+ * Heals legacy or browser-emitted multi-line `<div data-ov-align="...">...\n...</div>`
+ * blocks (strict allowlist, outside fenced code blocks) into one aligned line per segment.
+ */
+export function normalizeMultilineAlignBlocks(md: string): string {
+  const normalized = md.replace(/\r\n/g, '\n');
+  if (!normalized.includes('<div data-ov-align="')) return normalized;
+  const lines = normalized.split('\n');
+  const out: string[] = [];
+  let inFence = false;
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i]!;
+    if (line.startsWith('```')) {
+      inFence = !inFence;
+      out.push(line);
+      i += 1;
+      continue;
+    }
+    if (inFence || LINE_ALIGN_RE.test(line)) {
+      out.push(line);
+      i += 1;
+      continue;
+    }
+    const openMatch = OPEN_ALIGN_LINE_RE.exec(line);
+    if (!openMatch) {
+      out.push(line);
+      i += 1;
+      continue;
+    }
+    const align = openMatch[1] as LineAlignKind;
+    const segments: string[] = [openMatch[2]!];
+    let j = i + 1;
+    let closedAt = -1;
+    while (j < lines.length) {
+      const cur = lines[j]!;
+      if (cur.startsWith('```')) break;
+      if (cur.endsWith('</div>')) {
+        segments.push(cur.slice(0, -'</div>'.length));
+        closedAt = j;
+        break;
+      }
+      segments.push(cur);
+      j += 1;
+    }
+    if (closedAt >= 0) {
+      for (const seg of segments) {
+        out.push(seg.length > 0 ? `<div data-ov-align="${align}">${seg}</div>` : '');
+      }
+      i = closedAt + 1;
+    } else {
+      out.push(line);
+      i += 1;
+    }
+  }
+
+  return out.join('\n');
+}
+
+function applyDomAlign(el: HTMLElement, align: LineAlignKind | null): void {
+  if (!align) return;
+  el.setAttribute('data-ov-align', align);
+  el.style.textAlign = align;
+}
+
+function wrapAlignedLine(el: HTMLElement, mdLine: string): string {
+  if (!mdLine) return mdLine;
+  const raw = el.getAttribute('data-ov-align');
+  if (raw && VALID_LINE_ALIGNS.has(raw as LineAlignKind)) {
+    if (!mdLine.includes('\n')) {
+      return `<div data-ov-align="${raw}">${mdLine}</div>`;
+    }
+    return mdLine
+      .split('\n')
+      .map((part) => (part.length > 0 ? `<div data-ov-align="${raw}">${part}</div>` : ''))
+      .join('\n');
+  }
+  return mdLine;
+}
+
+function wrapInlinePerLine(inner: string, open: string, close: string): string {
+  if (!inner.includes('\n')) return `${open}${inner}${close}`;
+  return inner
+    .split('\n')
+    .map((part) => (part.length > 0 ? `${open}${part}${close}` : ''))
+    .join('\n');
+}
 
 const INLINE_RE_SOURCE =
   '(<span data-ov-color="(?:red|orange|amber|green|blue|purple|gray|#[0-9a-fA-F]{6})">(?:(?!<\\/span>)[\\s\\S])+?<\\/span>|\\[[^\\]\\n]+\\]\\(https?:\\/\\/[^\\s)\\n]+\\)|https?:\\/\\/[^\\s<>()]+|\\*{2}[^*\\n]+\\*{2}|~~[^~\\n]+~~|==[^=\\n]+==|`[^`\\n]+`|<u>(?:(?!<\\/u>)[\\s\\S])+?<\\/u>|\\*[^*\\n]+\\*)';
@@ -198,22 +299,11 @@ export function markdownToSafeDom(
   const frag = doc.createDocumentFragment();
   if (!md) return frag;
 
-  const lines = md.replace(/\r\n/g, '\n').split('\n');
+  const lines = normalizeMultilineAlignBlocks(md).split('\n');
   let i = 0;
 
   while (i < lines.length) {
     const line = lines[i]!;
-
-    // Inline image figure inside text note container
-    const imgMatch = INLINE_IMAGE_LINE_RE.exec(line);
-    if (imgMatch) {
-      const alt = imgMatch[1] ?? '';
-      const attId = imgMatch[2]!;
-      const url = imageUrlResolver ? imageUrlResolver(attId) : '';
-      frag.appendChild(createInlineImageFigure(doc, attId, alt, url));
-      i += 1;
-      continue;
-    }
 
     // Fenced code block
     if (line.startsWith('```')) {
@@ -232,29 +322,51 @@ export function markdownToSafeDom(
       continue;
     }
 
+    const { align, inner } = parseAlignedLine(line);
+
+    // Inline image figure inside text note container
+    const imgMatch = INLINE_IMAGE_LINE_RE.exec(inner);
+    if (imgMatch) {
+      const alt = imgMatch[1] ?? '';
+      const attId = imgMatch[2]!;
+      const url = imageUrlResolver ? imageUrlResolver(attId) : '';
+      const fig = createInlineImageFigure(doc, attId, alt, url);
+      applyDomAlign(fig, align);
+      frag.appendChild(fig);
+      i += 1;
+      continue;
+    }
+
     // Horizontal rule
-    if (/^\s*---+\s*$/.test(line)) {
+    if (/^\s*---+\s*$/.test(inner)) {
       frag.appendChild(doc.createElement('hr'));
       i += 1;
       continue;
     }
 
     // Checklist item
-    const todoMatch = /^(\s*[-*]\s+)\[([ xX])\]\s?(.*)$/.exec(line);
+    const todoMatch = /^(\s*[-*]\s+)\[([ xX])\]\s?(.*)$/.exec(inner);
     if (todoMatch) {
       const checked = todoMatch[2]!.toLowerCase() === 'x';
-      frag.appendChild(createTodoRow(doc, checked, todoMatch[3]!));
+      const row = createTodoRow(doc, checked, todoMatch[3]!);
+      applyDomAlign(row, align);
+      frag.appendChild(row);
       i += 1;
       continue;
     }
 
     // Bullet list run
-    if (/^\s*[-*]\s+/.test(line)) {
+    if (/^\s*[-*]\s+/.test(inner)) {
       const ul = doc.createElement('ul');
-      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i]!) && !/^\s*[-*]\s+\[[ xX]\]/.test(lines[i]!)) {
+      while (i < lines.length) {
+        const peek = parseAlignedLine(lines[i]!);
+        if (!/^\s*[-*]\s+/.test(peek.inner) || /^\s*[-*]\s+\[[ xX]\]/.test(peek.inner)) {
+          break;
+        }
         const li = doc.createElement('li');
-        appendInlineNodes(li, lines[i]!.replace(/^\s*[-*] /, ''), doc);
+        appendInlineNodes(li, peek.inner.replace(/^\s*[-*] /, ''), doc);
         if (!li.hasChildNodes()) li.appendChild(doc.createElement('br'));
+        applyDomAlign(li, peek.align);
         ul.appendChild(li);
         i += 1;
       }
@@ -263,12 +375,17 @@ export function markdownToSafeDom(
     }
 
     // Ordered list run
-    if (/^\s*\d+\.\s+/.test(line)) {
+    if (/^\s*\d+\.\s+/.test(inner)) {
       const ol = doc.createElement('ol');
-      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i]!)) {
+      while (i < lines.length) {
+        const peek = parseAlignedLine(lines[i]!);
+        if (!/^\s*\d+\.\s+/.test(peek.inner)) {
+          break;
+        }
         const li = doc.createElement('li');
-        appendInlineNodes(li, lines[i]!.replace(/^\s*\d+\. /, ''), doc);
+        appendInlineNodes(li, peek.inner.replace(/^\s*\d+\. /, ''), doc);
         if (!li.hasChildNodes()) li.appendChild(doc.createElement('br'));
+        applyDomAlign(li, peek.align);
         ol.appendChild(li);
         i += 1;
       }
@@ -277,36 +394,40 @@ export function markdownToSafeDom(
     }
 
     // Headings
-    if (line.startsWith('### ')) {
+    if (inner.startsWith('### ')) {
       const h3 = doc.createElement('h3');
-      appendInlineNodes(h3, line.slice(4), doc);
+      appendInlineNodes(h3, inner.slice(4), doc);
       if (!h3.hasChildNodes()) h3.appendChild(doc.createElement('br'));
+      applyDomAlign(h3, align);
       frag.appendChild(h3);
       i += 1;
       continue;
     }
-    if (line.startsWith('## ')) {
+    if (inner.startsWith('## ')) {
       const h2 = doc.createElement('h2');
-      appendInlineNodes(h2, line.slice(3), doc);
+      appendInlineNodes(h2, inner.slice(3), doc);
       if (!h2.hasChildNodes()) h2.appendChild(doc.createElement('br'));
+      applyDomAlign(h2, align);
       frag.appendChild(h2);
       i += 1;
       continue;
     }
-    if (line.startsWith('# ')) {
+    if (inner.startsWith('# ')) {
       const h1 = doc.createElement('h1');
-      appendInlineNodes(h1, line.slice(2), doc);
+      appendInlineNodes(h1, inner.slice(2), doc);
       if (!h1.hasChildNodes()) h1.appendChild(doc.createElement('br'));
+      applyDomAlign(h1, align);
       frag.appendChild(h1);
       i += 1;
       continue;
     }
 
     // Blockquote
-    if (line.startsWith('> ')) {
+    if (inner.startsWith('> ')) {
       const bq = doc.createElement('blockquote');
-      appendInlineNodes(bq, line.slice(2), doc);
+      appendInlineNodes(bq, inner.slice(2), doc);
       if (!bq.hasChildNodes()) bq.appendChild(doc.createElement('br'));
+      applyDomAlign(bq, align);
       frag.appendChild(bq);
       i += 1;
       continue;
@@ -314,11 +435,12 @@ export function markdownToSafeDom(
 
     // Paragraph / empty line
     const p = doc.createElement('p');
-    if (line.length > 0) {
-      appendInlineNodes(p, line, doc);
+    if (inner.length > 0) {
+      appendInlineNodes(p, inner, doc);
     } else {
       p.appendChild(doc.createElement('br'));
     }
+    applyDomAlign(p, align);
     frag.appendChild(p);
     i += 1;
   }
@@ -367,26 +489,26 @@ function serializeInlineNode(node: Node): string {
     if (!href || !isSafeHttpUrl(href)) return inner;
     return inner === href ? href : `[${inner}](${href})`;
   }
-  if (tag === 'strong' || tag === 'b') return `**${inner}**`;
-  if (tag === 'em' || tag === 'i') return `*${inner}*`;
-  if (tag === 'u') return `<u>${inner}</u>`;
-  if (tag === 's' || tag === 'strike' || tag === 'del') return `~~${inner}~~`;
-  if (tag === 'mark') return `==${inner}==`;
-  if (tag === 'code') return `\`${inner}\``;
+  if (tag === 'strong' || tag === 'b') return wrapInlinePerLine(inner, '**', '**');
+  if (tag === 'em' || tag === 'i') return wrapInlinePerLine(inner, '*', '*');
+  if (tag === 'u') return wrapInlinePerLine(inner, '<u>', '</u>');
+  if (tag === 's' || tag === 'strike' || tag === 'del') return wrapInlinePerLine(inner, '~~', '~~');
+  if (tag === 'mark') return wrapInlinePerLine(inner, '==', '==');
+  if (tag === 'code') return wrapInlinePerLine(inner, '`', '`');
 
   // Handle named inline text color and inline style hints emitted by Chromium/WebView2 execCommand
   if (tag === 'span') {
     let wrapped = inner;
     const fw = el.style?.fontWeight ?? '';
-    if (fw === 'bold' || fw === '700' || fw === '600') wrapped = `**${wrapped}**`;
-    if (el.style?.fontStyle === 'italic') wrapped = `*${wrapped}*`;
+    if (fw === 'bold' || fw === '700' || fw === '600') wrapped = wrapInlinePerLine(wrapped, '**', '**');
+    if (el.style?.fontStyle === 'italic') wrapped = wrapInlinePerLine(wrapped, '*', '*');
     const td = `${el.style?.textDecoration ?? ''} ${el.style?.textDecorationLine ?? ''}`;
-    if (td.includes('underline')) wrapped = `<u>${wrapped}</u>`;
-    if (td.includes('line-through')) wrapped = `~~${wrapped}~~`;
+    if (td.includes('underline')) wrapped = wrapInlinePerLine(wrapped, '<u>', '</u>');
+    if (td.includes('line-through')) wrapped = wrapInlinePerLine(wrapped, '~~', '~~');
     const ovColor = el.getAttribute('data-ov-color');
     if (ovColor && (VALID_TEXT_COLORS.has(ovColor) || HEX_COLOR_RE.test(ovColor))) {
       const normalized = HEX_COLOR_RE.test(ovColor) ? ovColor.toLowerCase() : ovColor;
-      wrapped = `<span data-ov-color="${normalized}">${wrapped}</span>`;
+      wrapped = wrapInlinePerLine(wrapped, `<span data-ov-color="${normalized}">`, '</span>');
     }
     return wrapped;
   }
@@ -435,7 +557,7 @@ export function domToMarkdown(root: HTMLElement): string {
       const attId = el.getAttribute('data-att-id');
       if (attId) {
         const alt = el.getAttribute('data-alt') ?? '';
-        lines.push(`![${alt}](ov-att://${attId})`);
+        lines.push(wrapAlignedLine(el, `![${alt}](ov-att://${attId})`));
         continue;
       }
     }
@@ -445,19 +567,19 @@ export function domToMarkdown(root: HTMLElement): string {
       continue;
     }
     if (tag === 'h1') {
-      lines.push(`# ${serializeBlockChildren(el)}`);
+      lines.push(wrapAlignedLine(el, `# ${serializeBlockChildren(el)}`));
       continue;
     }
     if (tag === 'h2') {
-      lines.push(`## ${serializeBlockChildren(el)}`);
+      lines.push(wrapAlignedLine(el, `## ${serializeBlockChildren(el)}`));
       continue;
     }
     if (tag === 'h3') {
-      lines.push(`### ${serializeBlockChildren(el)}`);
+      lines.push(wrapAlignedLine(el, `### ${serializeBlockChildren(el)}`));
       continue;
     }
     if (tag === 'blockquote') {
-      lines.push(`> ${serializeBlockChildren(el)}`);
+      lines.push(wrapAlignedLine(el, `> ${serializeBlockChildren(el)}`));
       continue;
     }
     if (el.getAttribute('data-ov-todo') === 'true') {
@@ -465,13 +587,13 @@ export function domToMarkdown(root: HTMLElement): string {
       const checked = cb ? cb.checked : el.getAttribute('data-checked') === 'true';
       const span = el.querySelector('.ov-todo-text') as HTMLElement | null;
       const text = span ? serializeBlockChildren(span) : serializeBlockChildren(el);
-      lines.push(`- [${checked ? 'x' : ' '}] ${text}`);
+      lines.push(wrapAlignedLine(el, `- [${checked ? 'x' : ' '}] ${text}`));
       continue;
     }
     if (tag === 'ul') {
       for (let j = 0; j < el.children.length; j += 1) {
         const li = el.children[j] as HTMLElement;
-        lines.push(`- ${serializeBlockChildren(li)}`);
+        lines.push(wrapAlignedLine(li, `- ${serializeBlockChildren(li)}`));
       }
       continue;
     }
@@ -479,13 +601,13 @@ export function domToMarkdown(root: HTMLElement): string {
       let num = 1;
       for (let j = 0; j < el.children.length; j += 1) {
         const li = el.children[j] as HTMLElement;
-        lines.push(`${num}. ${serializeBlockChildren(li)}`);
+        lines.push(wrapAlignedLine(li, `${num}. ${serializeBlockChildren(li)}`));
         num += 1;
       }
       continue;
     }
     if (tag === 'p' || tag === 'div') {
-      lines.push(serializeBlockChildren(el));
+      lines.push(wrapAlignedLine(el, serializeBlockChildren(el)));
       continue;
     }
     if (tag === 'br') {

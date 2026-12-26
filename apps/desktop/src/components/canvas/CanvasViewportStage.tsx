@@ -179,6 +179,7 @@ export function CanvasViewportStage({
     setPaperStyle(notesPrefs.paperStyle);
   }, [notesPrefs.paperStyle]);
   const [activeTextFormats, setActiveTextFormats] = useState<ActiveTextFormats>({});
+  const [localEditHistory, setLocalEditHistory] = useState({ canUndo: false, canRedo: false });
   const editClickPointRef = useRef<{ blockId: string; x: number; y: number } | null>(null);
   const [toolMode, setToolMode] = useState<CanvasToolMode>('select');
   const connectMode = toolMode === 'connect';
@@ -428,6 +429,7 @@ export function CanvasViewportStage({
       editSnapshotBlockRef.current = null;
       editClickPointRef.current = null;
       setActiveTextFormats({});
+      setLocalEditHistory({ canUndo: false, canRedo: false });
     }
   }, [editingBlockId]);
 
@@ -1165,7 +1167,7 @@ export function CanvasViewportStage({
       bg,
       fontFamily: parsed.fontFamily ?? 'sans',
       fontSize: parsed.fontSize ?? 14,
-      textAlign: parsed.textAlign ?? 'left',
+      textAlign: activeTextFormats.textAlign ?? parsed.textAlign ?? 'left',
       verticalAlign: parsed.verticalAlign ?? 'top',
       activeFormats: activeTextFormats,
       onHeading: () => activeTextEditorRef.current?.toggleHeading(),
@@ -1371,9 +1373,63 @@ export function CanvasViewportStage({
     [],
   );
 
-  const handleUndo = useCallback(() => {
-    const prev = historyRef.current.undo({ blocks: blocksRef.current, edges: edgesRef.current });
-    if (!prev) return;
+  const canvasSnapshotsEqual = useCallback(
+    (
+      a: { blocks: CanvasBlockDto[]; edges: CanvasEdgeDto[] },
+      b: { blocks: CanvasBlockDto[]; edges: CanvasEdgeDto[] },
+    ): boolean => {
+      if (a.blocks.length !== b.blocks.length || a.edges.length !== b.edges.length) {
+        return false;
+      }
+      for (let i = 0; i < a.blocks.length; i += 1) {
+        const ba = a.blocks[i]!;
+        const bb = b.blocks[i]!;
+        if (blockEqual(ba, bb)) continue;
+        if (
+          ba.block_type === 'text' &&
+          bb.block_type === 'text' &&
+          blockEqual({ ...ba, payload_json: bb.payload_json }, bb) &&
+          JSON.stringify(parseTextPayload(ba.payload_json)) ===
+            JSON.stringify(parseTextPayload(bb.payload_json))
+        ) {
+          continue;
+        }
+        return false;
+      }
+      return a.edges.every((ed, i) => edgeEqual(ed, b.edges[i]!));
+    },
+    [],
+  );
+
+  const runCanvasUndo = useCallback(() => {
+    const ephemId = ephemeralTextBlockIdRef.current;
+    let effectiveBlocks = blocksRef.current;
+    let discardedEphem = false;
+    if (ephemId) {
+      const ephemBlock = blocksRef.current.find((b) => b.id === ephemId);
+      if (ephemBlock && ephemBlock.block_type === 'text') {
+        const p = parseTextPayload(ephemBlock.payload_json);
+        if (p.text.trim() === '' && (p.bg ?? 'default') === 'default') {
+          effectiveBlocks = blocksRef.current.filter((b) => b.id !== ephemId);
+          ephemeralTextBlockIdRef.current = null;
+          discardedEphem = true;
+        }
+      }
+    }
+    const current = { blocks: effectiveBlocks, edges: edgesRef.current };
+    let prev = historyRef.current.undo(current);
+    if (prev && canvasSnapshotsEqual(prev, current)) {
+      prev = historyRef.current.undo(prev);
+    }
+    if (!prev) {
+      if (discardedEphem) {
+        setEditingBlockId(null);
+        setBlocks(effectiveBlocks);
+        setSelectedBlockIds(new Set());
+        setSelectedEdgeId(null);
+      }
+      return;
+    }
     setEditingBlockId(null);
     setBlocks(prev.blocks);
     setEdges(prev.edges);
@@ -1381,10 +1437,14 @@ export function CanvasViewportStage({
     setSelectedEdgeId(null);
     setHistoryVersion((v) => v + 1);
     scheduleSave();
-  }, [scheduleSave]);
+  }, [canvasSnapshotsEqual, scheduleSave]);
 
-  const handleRedo = useCallback(() => {
-    const next = historyRef.current.redo({ blocks: blocksRef.current, edges: edgesRef.current });
+  const runCanvasRedo = useCallback(() => {
+    const current = { blocks: blocksRef.current, edges: edgesRef.current };
+    let next = historyRef.current.redo(current);
+    if (next && canvasSnapshotsEqual(next, current)) {
+      next = historyRef.current.redo(next);
+    }
     if (!next) return;
     setEditingBlockId(null);
     setBlocks(next.blocks);
@@ -1393,7 +1453,21 @@ export function CanvasViewportStage({
     setSelectedEdgeId(null);
     setHistoryVersion((v) => v + 1);
     scheduleSave();
-  }, [scheduleSave]);
+  }, [canvasSnapshotsEqual, scheduleSave]);
+
+  const handleUndo = useCallback(() => {
+    if (editingBlockId && activeTextEditorRef.current?.undo()) {
+      return;
+    }
+    runCanvasUndo();
+  }, [editingBlockId, runCanvasUndo]);
+
+  const handleRedo = useCallback(() => {
+    if (editingBlockId && activeTextEditorRef.current?.redo()) {
+      return;
+    }
+    runCanvasRedo();
+  }, [editingBlockId, runCanvasRedo]);
 
   const createTextBlockAt = useCallback(
     (wx: number, wy: number) => {
@@ -2469,11 +2543,11 @@ export function CanvasViewportStage({
           searchInputRef.current?.focus({ preventScroll: true });
           searchInputRef.current?.select();
         });
-      } else if (k === 'z' && !inEditable) {
+      } else if ((k === 'z' || e.code === 'KeyZ') && !inEditable) {
         e.preventDefault();
         if (e.shiftKey) handleRedo();
         else handleUndo();
-      } else if (k === 'y' && !inEditable) {
+      } else if ((k === 'y' || e.code === 'KeyY') && !inEditable) {
         e.preventDefault();
         handleRedo();
       } else if (k === 's') {
@@ -2689,13 +2763,13 @@ export function CanvasViewportStage({
           return true;
         }
         if (!ctx.isEditable) {
-          if (k === 'z') {
+          if (k === 'z' || e.code === 'KeyZ') {
             e.preventDefault();
             if (e.shiftKey) handleRedo();
             else handleUndo();
             return true;
           }
-          if (k === 'y') {
+          if (k === 'y' || e.code === 'KeyY') {
             e.preventDefault();
             handleRedo();
             return true;
@@ -2835,8 +2909,8 @@ export function CanvasViewportStage({
           onToggleSidebar={onToggleSidebar}
           notebookTitle={notebookTitle}
           sectionTitle={sectionTitle}
-          canUndo={historyRef.current.canUndo}
-          canRedo={historyRef.current.canRedo}
+          canUndo={historyRef.current.canUndo || localEditHistory.canUndo}
+          canRedo={historyRef.current.canRedo || localEditHistory.canRedo}
           onUndo={handleUndo}
           onRedo={handleRedo}
           canDelete={selectedBlockIds.size > 0 || Boolean(selectedEdgeId)}
@@ -3214,6 +3288,9 @@ export function CanvasViewportStage({
                         ? editClickPointRef.current
                         : null,
                     onActiveFormatsChange: editing ? setActiveTextFormats : undefined,
+                    onCanvasUndo: runCanvasUndo,
+                    onCanvasRedo: runCanvasRedo,
+                    onLocalHistoryChange: editing ? setLocalEditHistory : undefined,
                     onChangePayload: (next, coalesceKey) =>
                       updateBlockPayload(block.id, next, coalesceKey),
                     onExitEdit: () => {

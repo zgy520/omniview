@@ -1676,6 +1676,13 @@ body,
   max-width: 100%;
   border-radius: 0.5rem;
 }
+.ov-wysiwyg-editor [data-ov-img="true"][data-ov-align="center"] {
+  margin-inline: auto;
+}
+.ov-wysiwyg-editor [data-ov-img="true"][data-ov-align="right"] {
+  margin-inline-start: auto;
+  margin-inline-end: 0;
+}
 .ov-wysiwyg-editor [data-ov-img="true"] img {
   display: block;
   max-width: 100%;

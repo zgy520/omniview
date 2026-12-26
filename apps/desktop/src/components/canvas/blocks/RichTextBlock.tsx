@@ -23,6 +23,8 @@ import {
   createTodoRow,
   domToMarkdown,
   markdownToSafeDom,
+  normalizeMultilineAlignBlocks,
+  parseAlignedLine,
 } from '../wysiwygMarkdown';
 
 export interface RichTextEditorHandle {
@@ -45,6 +47,8 @@ export interface RichTextEditorHandle {
   setFontSize: (size: number) => void;
   setTextAlign: (align: TextAlignKind) => void;
   setVerticalAlign: (vAlign: TextVerticalAlignKind) => void;
+  undo: () => boolean;
+  redo: () => boolean;
   exportToFile: () => void;
 }
 
@@ -62,6 +66,7 @@ export interface ActiveTextFormats {
   code?: boolean;
   quote?: boolean;
   textColor?: string;
+  textAlign?: TextAlignKind;
 }
 
 export interface RichTextBlockProps {
@@ -72,6 +77,9 @@ export interface RichTextBlockProps {
   initialClickPoint?: { x: number; y: number } | null;
   onActiveFormatsChange?: (formats: ActiveTextFormats) => void;
   editorHandleRef?: MutableRefObject<RichTextEditorHandle | null>;
+  onCanvasUndo?: () => void;
+  onCanvasRedo?: () => void;
+  onLocalHistoryChange?: (state: { canUndo: boolean; canRedo: boolean }) => void;
   onChangePayload: (nextJson: string) => void;
   onExitEdit: () => void;
   onExportToFile?: (text: string) => void;
@@ -215,14 +223,27 @@ function renderInline(text: string, keyPrefix: string, depth = 0): ReactNode[] {
   });
 }
 
+function serializeTextPayload(p: TextBlockPayload): string {
+  return JSON.stringify({
+    text: p.text,
+    bg: p.bg ?? 'default',
+    fontFamily: p.fontFamily ?? 'sans',
+    fontSize: p.fontSize ?? 14,
+    textAlign: p.textAlign ?? 'left',
+    verticalAlign: p.verticalAlign ?? 'top',
+  });
+}
+
 function toggleChecklistLine(source: string, lineIndex: number): string {
   const lines = source.split('\n');
   const target = lines[lineIndex];
   if (typeof target !== 'string') return source;
-  if (/^(\s*[-*]\s+)\[ \]/.test(target)) {
-    lines[lineIndex] = target.replace(/^(\s*[-*]\s+)\[ \]/, '$1[x]');
-  } else if (/^(\s*[-*]\s+)\[[xX]\]/.test(target)) {
-    lines[lineIndex] = target.replace(/^(\s*[-*]\s+)\[[xX]\]/, '$1[ ]');
+  const openRe = /^((?:<div data-ov-align="(?:left|center|right|justify)">)?\s*[-*]\s+)\[ \]/;
+  const doneRe = /^((?:<div data-ov-align="(?:left|center|right|justify)">)?\s*[-*]\s+)\[[xX]\]/;
+  if (openRe.test(target)) {
+    lines[lineIndex] = target.replace(openRe, '$1[x]');
+  } else if (doneRe.test(target)) {
+    lines[lineIndex] = target.replace(doneRe, '$1[ ]');
   }
   return lines.join('\n');
 }
@@ -389,6 +410,13 @@ function queryActiveFormats(root: HTMLElement): ActiveTextFormats {
       else if (tag === 'ul') out.ul = true;
       else if (tag === 'ol') out.ol = true;
       if (el.getAttribute('data-ov-todo') === 'true') out.todo = true;
+      const ovAlign = el.getAttribute('data-ov-align');
+      if (
+        (ovAlign === 'left' || ovAlign === 'center' || ovAlign === 'right' || ovAlign === 'justify') &&
+        !out.textAlign
+      ) {
+        out.textAlign = ovAlign;
+      }
       const ovColor = el.getAttribute('data-ov-color');
       if (ovColor && (VALID_TEXT_COLORS.has(ovColor) || HEX_COLOR_RE.test(ovColor)) && !out.textColor) {
         out.textColor = HEX_COLOR_RE.test(ovColor) ? ovColor.toLowerCase() : ovColor;
@@ -442,6 +470,60 @@ function mergeAdjacentLists(list: HTMLElement): HTMLElement {
     next.remove();
   }
   return result;
+}
+
+function copyAlignAttr(align: string | null | undefined, dest: HTMLElement): void {
+  if (align === 'left' || align === 'center' || align === 'right' || align === 'justify') {
+    dest.setAttribute('data-ov-align', align);
+    dest.style.textAlign = align;
+  }
+}
+
+function applyElementAlign(
+  target: HTMLElement,
+  align: TextAlignKind,
+  containerDefaultAlign: TextAlignKind,
+): void {
+  if (align === 'left' && containerDefaultAlign === 'left') {
+    target.removeAttribute('data-ov-align');
+    target.style.removeProperty('text-align');
+  } else {
+    target.setAttribute('data-ov-align', align);
+    target.style.textAlign = align;
+  }
+}
+
+function collectAlignTargetsInRange(root: HTMLElement, range: Range): HTMLElement[] {
+  const candidates = root.querySelectorAll(
+    'p, div:not([data-ov-todo]), h1, h2, h3, blockquote, li, [data-ov-todo="true"], figure[data-ov-img="true"]',
+  );
+  const targets: HTMLElement[] = [];
+  for (let i = 0; i < candidates.length; i += 1) {
+    const cand = candidates[i] as HTMLElement;
+    if (
+      cand.tagName === 'DIV' &&
+      cand.querySelector('p, div, h1, h2, h3, blockquote, ul, ol, pre, figure')
+    ) {
+      continue;
+    }
+    if (!range.intersectsNode(cand)) continue;
+    // Skip Chromium's triple-click / full-line drag ghost tail at (nextBlock, 0).
+    if (
+      range.endOffset === 0 &&
+      (range.endContainer === cand ||
+        (cand.contains(range.endContainer) &&
+          (() => {
+            const r = document.createRange();
+            r.setStart(cand, 0);
+            r.setEnd(range.endContainer, 0);
+            return r.toString().length === 0;
+          })()))
+    ) {
+      continue;
+    }
+    targets.push(cand);
+  }
+  return targets;
 }
 
 function getInlineTargetForBlock(block: HTMLElement): HTMLElement | null {
@@ -753,6 +835,9 @@ export function RichTextBlock({
   initialClickPoint,
   onActiveFormatsChange,
   editorHandleRef,
+  onCanvasUndo,
+  onCanvasRedo,
+  onLocalHistoryChange,
   onChangePayload,
   onExitEdit,
   onExportToFile,
@@ -766,13 +851,16 @@ export function RichTextBlock({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const editorRef = useRef<HTMLDivElement | null>(null);
   const composingRef = useRef(false);
-  const lastSyncedTextRef = useRef<string>('');
+  const payload = parseTextPayload(payloadJson);
+  const latestPayloadRef = useRef<TextBlockPayload>(payload);
+  latestPayloadRef.current = payload;
+  const lastSyncedTextRef = useRef<string>(payload.text);
+  const lastSyncedPayloadRef = useRef<string>(serializeTextPayload(payload));
   const localHistoryRef = useRef<{
     past: string[];
     future: string[];
     lastPushAt: number;
   }>({ past: [], future: [], lastPushAt: 0 });
-  const payload = parseTextPayload(payloadJson);
   const bgClass = BG_CLASSES[payload.bg ?? 'default'];
 
   const [bubblePos, setBubblePos] = useState<{ left: number; top: number } | null>(null);
@@ -785,8 +873,22 @@ export function RichTextBlock({
   onAutoHeightRef.current = onAutoHeight;
   const onActiveFormatsChangeRef = useRef(onActiveFormatsChange);
   onActiveFormatsChangeRef.current = onActiveFormatsChange;
+  const onCanvasUndoRef = useRef(onCanvasUndo);
+  onCanvasUndoRef.current = onCanvasUndo;
+  const onCanvasRedoRef = useRef(onCanvasRedo);
+  onCanvasRedoRef.current = onCanvasRedo;
+  const onLocalHistoryChangeRef = useRef(onLocalHistoryChange);
+  onLocalHistoryChangeRef.current = onLocalHistoryChange;
   const initialClickPointRef = useRef(initialClickPoint);
   initialClickPointRef.current = initialClickPoint;
+
+  const notifyLocalHistory = useCallback(() => {
+    const hist = localHistoryRef.current;
+    onLocalHistoryChangeRef.current?.({
+      canUndo: hist.past.length > 0,
+      canRedo: hist.future.length > 0,
+    });
+  }, []);
 
   const syncActiveFormats = useCallback(() => {
     const el = editorRef.current;
@@ -815,11 +917,16 @@ export function RichTextBlock({
     return () => ro.disconnect();
   }, [editing, measureHeight]);
 
-  const recordLocalSnapshot = useCallback((prevText: string, force = false) => {
+  const recordLocalSnapshot = useCallback((prevPayloadJson: string, force = false) => {
     const now = Date.now();
     const hist = localHistoryRef.current;
     if (!force && hist.past.length > 0 && now - hist.lastPushAt < 400) return;
-    hist.past.push(prevText);
+    if (hist.past[hist.past.length - 1] === prevPayloadJson) {
+      hist.future = [];
+      hist.lastPushAt = now;
+      return;
+    }
+    hist.past.push(prevPayloadJson);
     if (hist.past.length > 100) hist.past.shift();
     hist.future = [];
     hist.lastPushAt = now;
@@ -831,20 +938,38 @@ export function RichTextBlock({
       if (!el) return;
       const nextMd = domToMarkdown(el);
       if (nextMd !== lastSyncedTextRef.current) {
-        recordLocalSnapshot(lastSyncedTextRef.current, forceSnapshot);
+        recordLocalSnapshot(lastSyncedPayloadRef.current, forceSnapshot);
+        const nextPayload: TextBlockPayload = { ...latestPayloadRef.current, text: nextMd };
+        const nextJson = serializeTextPayload(nextPayload);
+        latestPayloadRef.current = nextPayload;
         lastSyncedTextRef.current = nextMd;
-        onChangePayload(JSON.stringify({ ...payload, text: nextMd }));
+        lastSyncedPayloadRef.current = nextJson;
+        onChangePayload(nextJson);
+        notifyLocalHistory();
       }
       measureHeight();
     },
-    [measureHeight, onChangePayload, payload, recordLocalSnapshot],
+    [measureHeight, notifyLocalHistory, onChangePayload, recordLocalSnapshot],
   );
 
   const update = useCallback(
     (patch: Partial<TextBlockPayload>) => {
-      onChangePayload(JSON.stringify({ ...payload, ...patch }));
+      const nextPayload: TextBlockPayload = {
+        ...latestPayloadRef.current,
+        text: editing ? lastSyncedTextRef.current : latestPayloadRef.current.text,
+        ...patch,
+      };
+      const nextJson = serializeTextPayload(nextPayload);
+      if (editing) {
+        if (nextJson === lastSyncedPayloadRef.current) return;
+        recordLocalSnapshot(lastSyncedPayloadRef.current, true);
+        latestPayloadRef.current = nextPayload;
+        lastSyncedPayloadRef.current = nextJson;
+        notifyLocalHistory();
+      }
+      onChangePayload(nextJson);
     },
-    [onChangePayload, payload],
+    [editing, notifyLocalHistory, onChangePayload, recordLocalSnapshot],
   );
 
   const resolveImageUrl = useCallback(
@@ -854,35 +979,46 @@ export function RichTextBlock({
 
   // Hydrate contentEditable DOM cleanly when entering edit mode or on external undo/redo.
   useLayoutEffect(() => {
+    const cur = latestPayloadRef.current;
+    const canonical = serializeTextPayload(cur);
     if (!editing) {
       localHistoryRef.current = { past: [], future: [], lastPushAt: 0 };
+      lastSyncedTextRef.current = cur.text;
+      lastSyncedPayloadRef.current = canonical;
       setBubblePos(null);
-      setActiveFormats({});
+      setActiveFormats((prev) => (Object.keys(prev).length === 0 ? prev : {}));
       onActiveFormatsChangeRef.current?.({});
       setSlashOpen(false);
+      notifyLocalHistory();
       return;
     }
     const el = editorRef.current;
     if (!el) return;
     if (el.getAttribute('data-ov-hydrated') !== 'true') {
-      el.replaceChildren(markdownToSafeDom(payload.text, document, resolveImageUrl));
+      el.replaceChildren(markdownToSafeDom(cur.text, document, resolveImageUrl));
       el.setAttribute('data-ov-hydrated', 'true');
-      lastSyncedTextRef.current = payload.text;
+      lastSyncedTextRef.current = cur.text;
+      lastSyncedPayloadRef.current = canonical;
       el.focus({ preventScroll: true });
       const pt = initialClickPointRef.current;
       const placed = pt ? placeCaretAtPoint(el, pt.x, pt.y) : false;
-      if (!placed && payload.text.length > 0) {
+      if (!placed && cur.text.length > 0) {
         placeCaretAtEnd(el);
       }
       syncActiveFormats();
       measureHeight();
-    } else if (payload.text !== lastSyncedTextRef.current && !composingRef.current) {
-      el.replaceChildren(markdownToSafeDom(payload.text, document, resolveImageUrl));
-      lastSyncedTextRef.current = payload.text;
+      notifyLocalHistory();
+    } else if (canonical !== lastSyncedPayloadRef.current && !composingRef.current) {
+      const textChanged = cur.text !== lastSyncedTextRef.current;
+      lastSyncedPayloadRef.current = canonical;
+      if (textChanged) {
+        el.replaceChildren(markdownToSafeDom(cur.text, document, resolveImageUrl));
+        lastSyncedTextRef.current = cur.text;
+      }
       syncActiveFormats();
       measureHeight();
     }
-  }, [editing, measureHeight, payload.text, resolveImageUrl, syncActiveFormats]);
+  }, [editing, measureHeight, notifyLocalHistory, payloadJson, resolveImageUrl, syncActiveFormats]);
 
   // Selection Mini Bubble Bar + active format sync.
   useEffect(() => {
@@ -987,9 +1123,15 @@ export function RichTextBlock({
 
           let lastCaretEl: HTMLElement | null = null;
           for (const tgt of multiTargets) {
+            const srcAlign =
+              (tgt.classList.contains('ov-todo-text')
+                ? tgt.closest('[data-ov-todo="true"]')
+                : tgt
+              )?.getAttribute('data-ov-align') ?? null;
             if (allMatch) {
               const nextP = document.createElement('p');
               moveInlineChildren(tgt, nextP);
+              copyAlignAttr(srcAlign, nextP);
               lastCaretEl = replaceLeafBlock(tgt, nextP);
             } else if (kind === 'todo') {
               if (tgt.classList.contains('ov-todo-text') && tgt.closest('[data-ov-todo="true"]')) {
@@ -1002,6 +1144,7 @@ export function RichTextBlock({
                 span.replaceChildren();
                 moveInlineChildren(tgt, span);
               }
+              copyAlignAttr(srcAlign, row);
               replaceLeafBlock(tgt, row);
               lastCaretEl = span ?? row;
             } else {
@@ -1012,6 +1155,7 @@ export function RichTextBlock({
               const list = document.createElement(kind);
               const li = document.createElement('li');
               moveInlineChildren(tgt, li);
+              copyAlignAttr(srcAlign, li);
               list.appendChild(li);
               replaceLeafBlock(tgt, list);
               mergeAdjacentLists(list);
@@ -1080,6 +1224,8 @@ export function RichTextBlock({
       const contentSource: Node | null = isTodo
         ? (existing!.querySelector('.ov-todo-text') as HTMLElement | null)
         : activeLi ?? directNode;
+      const sourceAlign =
+        (activeLi ?? existing)?.getAttribute('data-ov-align') ?? null;
 
       if (kind === 'hr') {
         const hr = document.createElement('hr');
@@ -1097,6 +1243,7 @@ export function RichTextBlock({
           const nextP = document.createElement('p');
           if (contentSource) moveInlineChildren(contentSource, nextP);
           else nextP.appendChild(document.createElement('br'));
+          copyAlignAttr(sourceAlign, nextP);
           replaceTarget(nextP);
           placeCaretAtEnd(nextP);
           syncDomToPayload(true);
@@ -1110,6 +1257,7 @@ export function RichTextBlock({
           if (!stripPrefix && contentSource) moveInlineChildren(contentSource, span);
           else span.appendChild(document.createElement('br'));
         }
+        copyAlignAttr(sourceAlign, row);
         replaceTarget(row);
         if (span) placeCaretAtEnd(span);
         syncDomToPayload(true);
@@ -1121,6 +1269,7 @@ export function RichTextBlock({
         if (!stripPrefix && activeListTag === kind && activeLi) {
           const nextP = document.createElement('p');
           moveInlineChildren(activeLi, nextP);
+          copyAlignAttr(sourceAlign, nextP);
           replaceTarget(nextP);
           placeCaretAtEnd(nextP);
           syncDomToPayload(true);
@@ -1131,6 +1280,7 @@ export function RichTextBlock({
         const li = document.createElement('li');
         if (!stripPrefix && contentSource) moveInlineChildren(contentSource, li);
         else li.appendChild(document.createElement('br'));
+        copyAlignAttr(sourceAlign, li);
         list.appendChild(li);
         replaceTarget(list);
         mergeAdjacentLists(list);
@@ -1159,6 +1309,7 @@ export function RichTextBlock({
       const next = document.createElement(targetTag);
       if (!stripPrefix && contentSource) moveInlineChildren(contentSource, next);
       else next.appendChild(document.createElement('br'));
+      copyAlignAttr(sourceAlign, next);
       replaceTarget(next);
       placeCaretAtEnd(next);
       syncDomToPayload(true);
@@ -1755,6 +1906,159 @@ export function RichTextBlock({
     [syncActiveFormats, syncDomToPayload],
   );
 
+  const applyTextAlign = useCallback(
+    (align: TextAlignKind) => {
+      const el = editorRef.current;
+      if (!el) return;
+      const containerDefaultAlign = latestPayloadRef.current.textAlign ?? 'left';
+      const sel = window.getSelection();
+
+      if (sel && !sel.isCollapsed && sel.rangeCount > 0 && el.contains(sel.anchorNode)) {
+        const range = sel.getRangeAt(0);
+        // Wrap any bare direct #text children intersecting the range into <p> blocks.
+        const bareTexts: Text[] = [];
+        for (let i = 0; i < el.childNodes.length; i += 1) {
+          const child = el.childNodes[i]!;
+          if (child.nodeType === 3 && range.intersectsNode(child)) {
+            bareTexts.push(child as Text);
+          }
+        }
+        if (bareTexts.length > 0) {
+          for (const tn of bareTexts) {
+            const p = document.createElement('p');
+            tn.replaceWith(p);
+            p.appendChild(tn);
+          }
+        }
+        const targets = collectAlignTargetsInRange(el, sel.getRangeAt(0));
+        for (const tgt of targets) {
+          applyElementAlign(tgt, align, containerDefaultAlign);
+        }
+        syncDomToPayload(true);
+        syncActiveFormats();
+        return;
+      }
+
+      let target: HTMLElement | null = null;
+      if (sel && sel.rangeCount > 0 && el.contains(sel.anchorNode)) {
+        const anchorEl =
+          sel.anchorNode?.nodeType === 1
+            ? (sel.anchorNode as HTMLElement)
+            : sel.anchorNode?.parentElement;
+        const li = anchorEl?.closest('li') as HTMLElement | null;
+        if (li && el.contains(li)) {
+          target = li;
+        } else {
+          const todoRow = anchorEl?.closest('[data-ov-todo="true"]') as HTMLElement | null;
+          if (todoRow && el.contains(todoRow)) {
+            target = todoRow;
+          } else {
+            const block = resolveBlockAtSelection(el, sel.anchorNode, sel.anchorOffset);
+            if (block) {
+              target = block;
+            } else {
+              const direct = findDirectChild(el, sel.anchorNode);
+              if (direct && direct.nodeType === 3) {
+                const caretOff = sel.anchorNode === direct ? sel.anchorOffset : 0;
+                const p = document.createElement('p');
+                direct.replaceWith(p);
+                p.appendChild(direct);
+                const r = document.createRange();
+                r.setStart(direct, Math.min(caretOff, (direct.textContent ?? '').length));
+                r.collapse(true);
+                sel.removeAllRanges();
+                sel.addRange(r);
+                target = p;
+              }
+            }
+          }
+        }
+      }
+
+      if (!target) {
+        if (el.childNodes.length === 0) {
+          const p = document.createElement('p');
+          p.appendChild(document.createElement('br'));
+          el.appendChild(p);
+          placeCaretAtStart(p);
+          target = p;
+        } else {
+          const firstEl = Array.from(el.childNodes).find((n) => n.nodeType === 1) as
+            | HTMLElement
+            | undefined;
+          if (firstEl) {
+            target = firstEl;
+          } else if (el.firstChild && el.firstChild.nodeType === 3) {
+            const p = document.createElement('p');
+            const tn = el.firstChild;
+            tn.replaceWith(p);
+            p.appendChild(tn);
+            placeCaretAtEnd(tn);
+            target = p;
+          }
+        }
+      }
+
+      if (!target || target.tagName === 'HR' || target.tagName === 'PRE') return;
+      applyElementAlign(target, align, containerDefaultAlign);
+      syncDomToPayload(true);
+      syncActiveFormats();
+    },
+    [syncActiveFormats, syncDomToPayload],
+  );
+
+  const runLocalUndo = useCallback(
+    (allowCanvasFallback = true): boolean => {
+      const prevJson = localHistoryRef.current.past.pop();
+      if (prevJson === undefined) {
+        if (allowCanvasFallback) onCanvasUndoRef.current?.();
+        return false;
+      }
+      localHistoryRef.current.future.push(lastSyncedPayloadRef.current);
+      const prevPayload = parseTextPayload(prevJson);
+      const textChanged = prevPayload.text !== lastSyncedTextRef.current;
+      latestPayloadRef.current = prevPayload;
+      lastSyncedPayloadRef.current = prevJson;
+      lastSyncedTextRef.current = prevPayload.text;
+      if (textChanged && editorRef.current) {
+        editorRef.current.replaceChildren(markdownToSafeDom(prevPayload.text, document, resolveImageUrl));
+        placeCaretAtEnd(editorRef.current);
+      }
+      onChangePayload(prevJson);
+      syncActiveFormats();
+      measureHeight();
+      notifyLocalHistory();
+      return true;
+    },
+    [measureHeight, notifyLocalHistory, onChangePayload, resolveImageUrl, syncActiveFormats],
+  );
+
+  const runLocalRedo = useCallback(
+    (allowCanvasFallback = true): boolean => {
+      const nextJson = localHistoryRef.current.future.pop();
+      if (nextJson === undefined) {
+        if (allowCanvasFallback) onCanvasRedoRef.current?.();
+        return false;
+      }
+      localHistoryRef.current.past.push(lastSyncedPayloadRef.current);
+      const nextPayload = parseTextPayload(nextJson);
+      const textChanged = nextPayload.text !== lastSyncedTextRef.current;
+      latestPayloadRef.current = nextPayload;
+      lastSyncedPayloadRef.current = nextJson;
+      lastSyncedTextRef.current = nextPayload.text;
+      if (textChanged && editorRef.current) {
+        editorRef.current.replaceChildren(markdownToSafeDom(nextPayload.text, document, resolveImageUrl));
+        placeCaretAtEnd(editorRef.current);
+      }
+      onChangePayload(nextJson);
+      syncActiveFormats();
+      measureHeight();
+      notifyLocalHistory();
+      return true;
+    },
+    [measureHeight, notifyLocalHistory, onChangePayload, resolveImageUrl, syncActiveFormats],
+  );
+
   const actionsRef = useRef<RichTextEditorHandle>({
     toggleHeading: () => {},
     setHeadingLevel: () => {},
@@ -1775,6 +2079,8 @@ export function RichTextBlock({
     setFontSize: () => {},
     setTextAlign: () => {},
     setVerticalAlign: () => {},
+    undo: () => false,
+    redo: () => false,
     exportToFile: () => {},
   });
   actionsRef.current = {
@@ -1841,8 +2147,10 @@ export function RichTextBlock({
       update({ fontSize });
       window.requestAnimationFrame(() => measureHeight());
     },
-    setTextAlign: (textAlign) => update({ textAlign }),
+    setTextAlign: (align) => applyTextAlign(align),
     setVerticalAlign: (verticalAlign) => update({ verticalAlign }),
+    undo: () => runLocalUndo(false),
+    redo: () => runLocalRedo(false),
     exportToFile: () => onExportToFile?.(lastSyncedTextRef.current || payload.text),
   };
 
@@ -1868,6 +2176,8 @@ export function RichTextBlock({
       setFontSize: (size) => actionsRef.current.setFontSize(size),
       setTextAlign: (align) => actionsRef.current.setTextAlign(align),
       setVerticalAlign: (vAlign) => actionsRef.current.setVerticalAlign(vAlign),
+      undo: () => actionsRef.current.undo(),
+      redo: () => actionsRef.current.redo(),
       exportToFile: () => actionsRef.current.exportToFile(),
     };
     editorHandleRef.current = proxy;
@@ -1875,32 +2185,6 @@ export function RichTextBlock({
       if (editorHandleRef.current === proxy) editorHandleRef.current = null;
     };
   }, [editing, editorHandleRef]);
-
-  const runLocalUndo = () => {
-    const prev = localHistoryRef.current.past.pop();
-    if (prev === undefined) return;
-    localHistoryRef.current.future.push(lastSyncedTextRef.current);
-    lastSyncedTextRef.current = prev;
-    if (editorRef.current) {
-      editorRef.current.replaceChildren(markdownToSafeDom(prev, document, resolveImageUrl));
-      placeCaretAtEnd(editorRef.current);
-    }
-    onChangePayload(JSON.stringify({ ...payload, text: prev }));
-    measureHeight();
-  };
-
-  const runLocalRedo = () => {
-    const next = localHistoryRef.current.future.pop();
-    if (next === undefined) return;
-    localHistoryRef.current.past.push(lastSyncedTextRef.current);
-    lastSyncedTextRef.current = next;
-    if (editorRef.current) {
-      editorRef.current.replaceChildren(markdownToSafeDom(next, document, resolveImageUrl));
-      placeCaretAtEnd(editorRef.current);
-    }
-    onChangePayload(JSON.stringify({ ...payload, text: next }));
-    measureHeight();
-  };
 
   const typographyStyle = {
     fontFamily: TEXT_FONT_STACKS[payload.fontFamily ?? 'sans'],
@@ -2581,17 +2865,17 @@ export function RichTextBlock({
             }
             if ((ev.ctrlKey || ev.metaKey) && !ev.altKey) {
               const k = ev.key.toLowerCase();
-              if (k === 'z') {
+              if (k === 'z' || ev.code === 'KeyZ') {
                 ev.preventDefault();
                 ev.stopPropagation();
-                if (ev.shiftKey) runLocalRedo();
-                else runLocalUndo();
+                if (ev.shiftKey) runLocalRedo(true);
+                else runLocalUndo(true);
                 return;
               }
-              if (k === 'y') {
+              if (k === 'y' || ev.code === 'KeyY') {
                 ev.preventDefault();
                 ev.stopPropagation();
-                runLocalRedo();
+                runLocalRedo(true);
                 return;
               }
               if (k === 'b' && !ev.shiftKey) {
@@ -2706,7 +2990,7 @@ export function RichTextBlock({
     );
   }
 
-  const lines = payload.text.split('\n');
+  const lines = normalizeMultilineAlignBlocks(payload.text).split('\n');
   const nodes: ReactNode[] = [];
   let i = 0;
   while (i < lines.length) {
@@ -2730,19 +3014,24 @@ export function RichTextBlock({
       continue;
     }
 
-    if (/^\s*---+\s*$/.test(line)) {
+    const { align: lineAlign, inner: lineContent } = parseAlignedLine(line);
+    const lineAlignStyle = lineAlign ? { textAlign: lineAlign } : undefined;
+
+    if (/^\s*---+\s*$/.test(lineContent)) {
       nodes.push(<hr key={`hr-${i}`} className="my-2 border-[var(--ov-border-subtle)]" />);
       i += 1;
       continue;
     }
 
-    const inlineImgMatch = /^!\[([^\]]*)\]\(ov-att:\/\/([A-Za-z0-9_-]+)\)\s*$/.exec(line);
+    const inlineImgMatch = /^!\[([^\]]*)\]\(ov-att:\/\/([A-Za-z0-9_-]+)\)\s*$/.exec(lineContent);
     if (inlineImgMatch) {
       const alt = inlineImgMatch[1] ?? '';
       const attId = inlineImgMatch[2]!;
       const src = resolveImageUrl(attId);
+      const figAlignClass =
+        lineAlign === 'center' ? 'mx-auto' : lineAlign === 'right' ? 'ms-auto' : '';
       nodes.push(
-        <figure key={`img-${i}`} className="my-2 overflow-hidden rounded-lg">
+        <figure key={`img-${i}`} className={`my-2 w-fit max-w-full overflow-hidden rounded-lg ${figAlignClass}`}>
           <img
             data-testid="canvas-inline-image"
             src={src}
@@ -2761,13 +3050,15 @@ export function RichTextBlock({
       continue;
     }
 
-    const todoMatch = /^(\s*[-*]\s+)\[([ xX])\] ?(.*)$/.exec(line);
+    const todoMatch = /^(\s*[-*]\s+)\[([ xX])\] ?(.*)$/.exec(lineContent);
     if (todoMatch) {
       const lineIdx = i;
       const checked = todoMatch[2]!.toLowerCase() === 'x';
       nodes.push(
         <label
           key={`todo-${lineIdx}`}
+          data-ov-align={lineAlign ?? undefined}
+          style={lineAlignStyle}
           onMouseDown={(ev) => ev.stopPropagation()}
           onClick={(ev) => ev.stopPropagation()}
           className="flex items-start gap-2 py-0.5 leading-[1.65]"
@@ -2789,67 +3080,98 @@ export function RichTextBlock({
       continue;
     }
 
-    if (line.startsWith('### ')) {
+    if (lineContent.startsWith('### ')) {
       nodes.push(
         <h3
           key={`h3-${i}`}
+          data-ov-align={lineAlign ?? undefined}
+          style={lineAlignStyle}
           className="mt-0.5 text-[1.08em] font-semibold leading-snug wrap-anywhere whitespace-pre-wrap text-[var(--ov-fg)]"
         >
-          {renderInline(line.slice(4), `h3-${i}`)}
+          {renderInline(lineContent.slice(4), `h3-${i}`)}
         </h3>,
       );
-    } else if (line.startsWith('## ')) {
+    } else if (lineContent.startsWith('## ')) {
       nodes.push(
         <h2
           key={`h2-${i}`}
+          data-ov-align={lineAlign ?? undefined}
+          style={lineAlignStyle}
           className="mt-1 mb-0.5 text-[1.22em] font-semibold tracking-tight leading-snug wrap-anywhere whitespace-pre-wrap text-[var(--ov-fg)]"
         >
-          {renderInline(line.slice(3), `h2-${i}`)}
+          {renderInline(lineContent.slice(3), `h2-${i}`)}
         </h2>,
       );
-    } else if (line.startsWith('# ')) {
+    } else if (lineContent.startsWith('# ')) {
       nodes.push(
         <h1
           key={`h1-${i}`}
+          data-ov-align={lineAlign ?? undefined}
+          style={lineAlignStyle}
           className="mb-1 text-[1.55em] font-bold tracking-tight leading-snug wrap-anywhere whitespace-pre-wrap text-[var(--ov-fg)]"
         >
-          {renderInline(line.slice(2), `h1-${i}`)}
+          {renderInline(lineContent.slice(2), `h1-${i}`)}
         </h1>,
       );
-    } else if (line.startsWith('> ')) {
+    } else if (lineContent.startsWith('> ')) {
       nodes.push(
         <blockquote
           key={`bq-${i}`}
+          data-ov-align={lineAlign ?? undefined}
+          style={lineAlignStyle}
           className="border-s-2 border-[var(--ov-border)] ps-2.5 italic leading-[1.65] text-[var(--ov-muted)] wrap-anywhere whitespace-pre-wrap"
         >
-          {renderInline(line.slice(2), `bq-${i}`)}
+          {renderInline(lineContent.slice(2), `bq-${i}`)}
         </blockquote>,
       );
-    } else if (/^\s*\d+\.\s+/.test(line)) {
-      const numMatch = /^(\s*\d+\.) (.*)$/.exec(line) ?? /^(\s*\d+\.)\s+(.*)$/.exec(line)!;
+    } else if (/^\s*\d+\.\s+/.test(lineContent)) {
+      const numMatch = /^(\s*\d+\.) (.*)$/.exec(lineContent) ?? /^(\s*\d+\.)\s+(.*)$/.exec(lineContent)!;
       nodes.push(
-        <div key={`ol-${i}`} className="flex items-start gap-1.5 ps-1 leading-[1.65]">
+        <div
+          key={`ol-${i}`}
+          data-ov-align={lineAlign ?? undefined}
+          style={lineAlignStyle}
+          className="flex items-start gap-1.5 ps-1 leading-[1.65]"
+        >
           <span className="ov-num shrink-0 text-[var(--ov-muted)]">{numMatch[1]}</span>
           <span className="min-w-0 flex-1 wrap-anywhere whitespace-pre-wrap">
             {renderInline(numMatch[2]!, `ol-${i}`)}
           </span>
         </div>,
       );
-    } else if (/^\s*[-*]\s+/.test(line)) {
+    } else if (/^\s*[-*]\s+/.test(lineContent)) {
       nodes.push(
-        <div key={`li-${i}`} className="flex items-start gap-1.5 ps-1 leading-[1.65]">
+        <div
+          key={`li-${i}`}
+          data-ov-align={lineAlign ?? undefined}
+          style={lineAlignStyle}
+          className="flex items-start gap-1.5 ps-1 leading-[1.65]"
+        >
           <span className="shrink-0 text-[var(--ov-muted)]">•</span>
           <span className="min-w-0 flex-1 wrap-anywhere whitespace-pre-wrap">
-            {renderInline(line.replace(/^\s*[-*] /, ''), `li-${i}`)}
+            {renderInline(lineContent.replace(/^\s*[-*] /, ''), `li-${i}`)}
           </span>
         </div>,
       );
-    } else if (line.trim() === '') {
-      nodes.push(<div key={`sp-${i}`} className="min-h-[1.65em]" aria-hidden="true" />);
+    } else if (lineContent.trim() === '') {
+      nodes.push(
+        <div
+          key={`sp-${i}`}
+          data-ov-align={lineAlign ?? undefined}
+          style={lineAlignStyle}
+          className="min-h-[1.65em]"
+          aria-hidden="true"
+        />,
+      );
     } else {
       nodes.push(
-        <p key={`p-${i}`} className="wrap-anywhere whitespace-pre-wrap">
-          {renderInline(line, `p-${i}`)}
+        <p
+          key={`p-${i}`}
+          data-ov-align={lineAlign ?? undefined}
+          style={lineAlignStyle}
+          className="wrap-anywhere whitespace-pre-wrap"
+        >
+          {renderInline(lineContent, `p-${i}`)}
         </p>,
       );
     }

@@ -1054,12 +1054,12 @@ describe('OneNote-style infinite canvas UX', () => {
     expect(renderedAfter.querySelector('label span')?.textContent).toBe('  Indented todo');
   });
 
-  it('supports horizontal & vertical text alignment, shortcuts, and multi-block right/middle/bottom alignment', async () => {
+  it('supports per-line & multi-line horizontal alignment, vertical alignment, shortcuts, and multi-block right/middle/bottom alignment', async () => {
     const snap: NotePageSnapshot = {
       page: { id: 'pg-onenote', section_id: 'sec-1', title: 'Align', sort_order: 0, updated_at: 100 },
       viewport: { x: 0, y: 0, zoom: 1 },
       blocks: [
-        makeTextBlock('b-a', 100, 100, 'Block A', { w: 200, h: 120 }),
+        makeTextBlock('b-a', 100, 100, 'Line 1\nLine 2\nLine 3', { w: 200, h: 120 }),
         makeTextBlock('b-b', 400, 200, 'Block B', { w: 120, h: 80 }),
       ],
       edges: [],
@@ -1071,10 +1071,22 @@ describe('OneNote-style infinite canvas UX', () => {
     const bA = document.querySelector('[data-block-id="b-a"]') as HTMLElement;
     const bB = document.querySelector('[data-block-id="b-b"]') as HTMLElement;
 
-    // Single text block horizontal + vertical alignment via toolbar popover.
+    const placeCaret = (node: Node) => {
+      const sel = window.getSelection()!;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      range.collapse(false);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      document.dispatchEvent(new Event('selectionchange'));
+    };
+
+    // Single line alignment must affect ONLY the active line, never the whole box.
     fireEvent.mouseDown(bA, { button: 0, clientX: 120, clientY: 120 });
     fireEvent.mouseUp(bA, { button: 0, clientX: 120, clientY: 120 });
     const editor = await screen.findByTestId('canvas-block-textarea');
+    const pLines = editor.querySelectorAll('p');
+    placeCaret(pLines[1]!);
 
     const alignBtn = screen.getByTestId('richtext-align-btn');
     fireEvent.mouseDown(alignBtn);
@@ -1082,32 +1094,47 @@ describe('OneNote-style infinite canvas UX', () => {
     const centerBtn = await screen.findByTestId('richtext-align-center');
     fireEvent.mouseDown(centerBtn);
     fireEvent.click(centerBtn);
-    expect(editor.style.textAlign).toBe('center');
+    expect(pLines[0]!.style.textAlign).toBe('');
+    expect(pLines[1]!.style.textAlign).toBe('center');
+    expect(pLines[2]!.style.textAlign).toBe('');
 
+    // Ctrl+Shift+R / Ctrl+Shift+J / Ctrl+Shift+L align ONLY the active line without blurring.
+    fireEvent.keyDown(editor, { key: 'r', ctrlKey: true, shiftKey: true });
+    expect(pLines[1]!.style.textAlign).toBe('right');
+    expect(pLines[0]!.style.textAlign).toBe('');
+    fireEvent.keyDown(editor, { key: 'j', ctrlKey: true, shiftKey: true });
+    expect(pLines[1]!.style.textAlign).toBe('justify');
+    fireEvent.keyDown(editor, { key: 'l', ctrlKey: true, shiftKey: true });
+    expect(pLines[1]!.style.textAlign).toBe('');
+    fireEvent.keyDown(editor, { key: 'e', ctrlKey: true, shiftKey: true });
+    expect(pLines[1]!.style.textAlign).toBe('center');
+
+    // Multi-line selection spanning Line 2 & Line 3 aligns ONLY those two lines.
+    const sel = window.getSelection()!;
+    const range = document.createRange();
+    range.setStart(pLines[1]!.firstChild!, 0);
+    range.setEnd(pLines[2]!.firstChild!, pLines[2]!.textContent!.length);
+    sel.removeAllRanges();
+    sel.addRange(range);
+    document.dispatchEvent(new Event('selectionchange'));
     fireEvent.mouseDown(alignBtn);
     fireEvent.click(alignBtn);
     fireEvent.click(await screen.findByTestId('richtext-align-right'));
-    expect(editor.style.textAlign).toBe('right');
+    expect(pLines[0]!.style.textAlign).toBe('');
+    expect(pLines[1]!.style.textAlign).toBe('right');
+    expect(pLines[2]!.style.textAlign).toBe('right');
 
-    fireEvent.mouseDown(alignBtn);
-    fireEvent.click(alignBtn);
-    fireEvent.click(await screen.findByTestId('richtext-align-justify'));
-    expect(editor.style.textAlign).toBe('justify');
-
-    // Ctrl+Shift+L resets horizontal alignment to left without blurring.
-    fireEvent.keyDown(editor, { key: 'l', ctrlKey: true, shiftKey: true });
-    expect(editor.style.textAlign).toBe('left');
-    fireEvent.keyDown(editor, { key: 'e', ctrlKey: true, shiftKey: true });
-    expect(editor.style.textAlign).toBe('center');
-
-    // Vertical alignment: middle & bottom.
+    // Vertical alignment stays container-level.
     fireEvent.mouseDown(alignBtn);
     fireEvent.click(alignBtn);
     fireEvent.click(await screen.findByTestId('richtext-valign-middle'));
     fireEvent.blur(editor);
 
     const rendered = bA.querySelector('[data-testid="canvas-richtext-rendered"]') as HTMLElement;
-    expect(rendered.style.textAlign).toBe('center');
+    const renderedPs = rendered.querySelectorAll('p');
+    expect(renderedPs[0]!.style.textAlign).toBe('');
+    expect(renderedPs[1]!.style.textAlign).toBe('right');
+    expect(renderedPs[2]!.style.textAlign).toBe('right');
     expect(rendered.className).toContain('justify-center');
     expect(bA.style.minHeight).toBe('120px');
 
@@ -1141,6 +1168,118 @@ describe('OneNote-style infinite canvas UX', () => {
     fireEvent.click(screen.getByTestId('canvas-align-middle-btn'));
     expect(bA.style.top).toBe('168px');
     expect(bB.style.top).toBe('192px');
+  });
+
+  it('undoes alignment, font/size/bg/verticalAlign, falls back to canvas history, discards empty ephemeral spot, and keeps edit focus on toolbar undo', async () => {
+    const snap: NotePageSnapshot = {
+      page: { id: 'pg-onenote', section_id: 'sec-1', title: 'Undo', sort_order: 0, updated_at: 100 },
+      viewport: { x: 0, y: 0, zoom: 1 },
+      blocks: [makeTextBlock('b-u', 100, 100, 'First\nSecond', { w: 260, h: 120 })],
+      edges: [],
+    };
+    setupTreeAndPage(snap);
+    await renderWithI18n(<NotesCanvasWorkspace viewId="v-onenote-undo-full" />);
+
+    await screen.findByTestId('canvas-block-text');
+    const stage = screen.getByTestId('notes-canvas-stage');
+    const bU = document.querySelector('[data-block-id="b-u"]') as HTMLElement;
+
+    // 0. Record a canvas-level move so fallback undo has something to revert.
+    fireEvent.mouseDown(bU, { button: 0, clientX: 120, clientY: 120 });
+    fireEvent.mouseMove(stage, { clientX: 200, clientY: 120 });
+    fireEvent.mouseUp(stage, { clientX: 200, clientY: 120 });
+    const movedLeft = bU.style.left;
+    expect(movedLeft).not.toBe('100px');
+
+    // Enter edit mode on b-u.
+    fireEvent.mouseDown(bU, { button: 0, clientX: 220, clientY: 120 });
+    fireEvent.mouseUp(bU, { button: 0, clientX: 220, clientY: 120 });
+    const editor = await screen.findByTestId('canvas-block-textarea');
+
+    const placeCaret = (node: Node) => {
+      const sel = window.getSelection()!;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      range.collapse(false);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      document.dispatchEvent(new Event('selectionchange'));
+    };
+
+    // 1. Align line 2 center -> Ctrl+Z reverts immediately, Ctrl+Y / Ctrl+Shift+Z redoes.
+    placeCaret(editor.querySelectorAll('p')[1]!);
+    fireEvent.keyDown(editor, { key: 'e', code: 'KeyE', ctrlKey: true, shiftKey: true });
+    expect(editor.querySelectorAll('p')[1]!.style.textAlign).toBe('center');
+
+    fireEvent.keyDown(editor, { key: 'z', code: 'KeyZ', ctrlKey: true });
+    expect(editor.querySelectorAll('p')[1]!.style.textAlign).toBe('');
+
+    fireEvent.keyDown(editor, { key: 'y', code: 'KeyY', ctrlKey: true });
+    expect(editor.querySelectorAll('p')[1]!.style.textAlign).toBe('center');
+
+    fireEvent.keyDown(editor, { key: 'z', code: 'KeyZ', ctrlKey: true });
+    expect(editor.querySelectorAll('p')[1]!.style.textAlign).toBe('');
+
+    fireEvent.keyDown(editor, { key: 'Z', code: 'KeyZ', ctrlKey: true, shiftKey: true });
+    expect(editor.querySelectorAll('p')[1]!.style.textAlign).toBe('center');
+
+    // 2. Change fontSize, fontFamily, bg, verticalAlign inside edit mode and undo each step.
+    fireEvent.mouseDown(screen.getByTestId('richtext-font-size-btn'));
+    fireEvent.click(screen.getByTestId('richtext-font-size-btn'));
+    fireEvent.click(await screen.findByTestId('richtext-font-size-20'));
+    expect(editor.style.fontSize).toBe('20px');
+
+    fireEvent.mouseDown(screen.getByTestId('richtext-font-family-btn'));
+    fireEvent.click(screen.getByTestId('richtext-font-family-btn'));
+    fireEvent.click(await screen.findByTestId('richtext-font-family-mono'));
+    expect(editor.style.fontFamily).toContain('monospace');
+
+    fireEvent.mouseDown(screen.getByTestId('richtext-bg-yellow'));
+    fireEvent.click(screen.getByTestId('richtext-bg-yellow'));
+    expect(editor.parentElement?.className).toContain('ov-hl-0-bg');
+
+    fireEvent.mouseDown(screen.getByTestId('richtext-align-btn'));
+    fireEvent.click(screen.getByTestId('richtext-align-btn'));
+    fireEvent.click(await screen.findByTestId('richtext-valign-middle'));
+    expect(editor.parentElement?.className).toContain('justify-center');
+
+    // 5. Toolbar Undo button while editing reverts verticalAlign WITHOUT exiting edit mode.
+    const undoBtn = screen.getByTestId('canvas-undo-btn');
+    fireEvent.mouseDown(undoBtn);
+    fireEvent.click(undoBtn);
+    expect(screen.getByTestId('canvas-block-textarea')).toBeInTheDocument();
+    expect(editor.parentElement?.className).toContain('justify-start');
+
+    fireEvent.keyDown(editor, { key: 'z', code: 'KeyZ', ctrlKey: true });
+    expect(editor.parentElement?.className).toContain('bg-transparent');
+
+    fireEvent.keyDown(editor, { key: 'z', code: 'KeyZ', ctrlKey: true });
+    expect(editor.style.fontFamily).not.toContain('monospace');
+
+    fireEvent.keyDown(editor, { key: 'z', code: 'KeyZ', ctrlKey: true });
+    expect(editor.style.fontSize).toBe('14px');
+
+    fireEvent.keyDown(editor, { key: 'z', code: 'KeyZ', ctrlKey: true });
+    expect(editor.querySelectorAll('p')[1]!.style.textAlign).toBe('');
+
+    // 3. One more Ctrl+Z past local edit start falls directly through to canvas move undo (no wasted press).
+    fireEvent.keyDown(editor, { key: 'z', code: 'KeyZ', ctrlKey: true });
+    expect(screen.queryByTestId('canvas-block-textarea')).toBeNull();
+    expect(bU.style.left).toBe('100px');
+
+    // Redo move, then click empty canvas (spawn ephemeral block), and Ctrl+Z discards it & undoes move.
+    fireEvent.keyDown(screen.getByTestId('notes-canvas-stage-root'), { key: 'y', code: 'KeyY', ctrlKey: true });
+    expect(bU.style.left).toBe(movedLeft);
+
+    fireEvent.mouseDown(stage, { button: 0, clientX: 600, clientY: 400 });
+    fireEvent.mouseUp(stage, { button: 0, clientX: 600, clientY: 400 });
+    const ephemEditor = await screen.findByTestId('canvas-block-textarea');
+    expect(screen.getAllByTestId('canvas-block-text').length).toBe(2);
+
+    fireEvent.keyDown(ephemEditor, { key: 'z', code: 'KeyZ', ctrlKey: true });
+    expect(screen.queryByTestId('canvas-block-textarea')).toBeNull();
+    expect(screen.getAllByTestId('canvas-block-text').length).toBe(1);
+    expect(bU.style.left).toBe('100px');
   });
 
   it('supports bullet/ordered lists, quote, divider buttons, multi-line conversion, adjacent merge, shortcuts, and slash item', async () => {

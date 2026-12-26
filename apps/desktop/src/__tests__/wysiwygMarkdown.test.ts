@@ -3,6 +3,7 @@ import {
   domToMarkdown,
   extractInlineAttachmentIds,
   markdownToSafeDom,
+  normalizeMultilineAlignBlocks,
 } from '../components/canvas/wysiwygMarkdown';
 
 function roundtrip(md: string): string {
@@ -145,5 +146,84 @@ describe('wysiwygMarkdown safe DOM <-> Markdown serializer', () => {
     p.appendChild(span);
     host.appendChild(p);
     expect(domToMarkdown(host)).toBe('~~<u>both</u>~~');
+  });
+
+  it('roundtrips per-line horizontal alignment on p, h2, li, todo, and inline image and rejects invalid aligns', () => {
+    const aligned = [
+      '<div data-ov-align="center">Centered line</div>',
+      '<div data-ov-align="right">## Right Heading</div>',
+      '<div data-ov-align="justify">1. Justified item</div>',
+      '<div data-ov-align="center">- [ ] Centered todo</div>',
+      '<div data-ov-align="right">![pic](ov-att://att-align-1)</div>',
+      'Plain left line',
+    ].join('\n');
+
+    expect(roundtrip(aligned)).toBe(aligned);
+
+    const host = document.createElement('div');
+    host.appendChild(markdownToSafeDom(aligned, document));
+    expect((host.querySelector('p') as HTMLElement)?.style.textAlign).toBe('center');
+    expect((host.querySelector('h2') as HTMLElement)?.style.textAlign).toBe('right');
+    expect((host.querySelector('ol > li') as HTMLElement)?.style.textAlign).toBe('justify');
+    expect((host.querySelector('[data-ov-todo="true"]') as HTMLElement)?.style.textAlign).toBe(
+      'center',
+    );
+    expect((host.querySelector('figure[data-ov-img="true"]') as HTMLElement)?.style.textAlign).toBe(
+      'right',
+    );
+
+    const invalid = '<div data-ov-align="diagonal" onclick="alert(1)">nope</div>';
+    const invalidHost = document.createElement('div');
+    invalidHost.appendChild(markdownToSafeDom(invalid, document));
+    expect(invalidHost.querySelector('[data-ov-align]')).toBeNull();
+    expect(domToMarkdown(invalidHost)).toBe(invalid);
+  });
+
+  it('splits internal <br> inside aligned blocks and inline color spans cleanly and heals legacy multiline align blocks', () => {
+    const host = document.createElement('div');
+    const p = document.createElement('p');
+    p.setAttribute('data-ov-align', 'right');
+    p.append(
+      document.createTextNode('    我是什么布局'),
+      document.createElement('br'),
+      document.createElement('br'),
+      document.createElement('br'),
+      document.createElement('br'),
+    );
+    host.appendChild(p);
+    const md = domToMarkdown(host);
+    expect(md).toBe('<div data-ov-align="right">    我是什么布局</div>\n\n\n');
+    expect(roundtrip(md)).toBe(md);
+
+    const legacy = '<div data-ov-align="right">    我是什么布局\n\n\n\n</div>';
+    const healed = normalizeMultilineAlignBlocks(legacy);
+    expect(healed).toBe('<div data-ov-align="right">    我是什么布局</div>\n\n\n\n');
+    const healedHost = document.createElement('div');
+    healedHost.appendChild(markdownToSafeDom(legacy, document));
+    expect(healedHost.textContent).not.toContain('data-ov-align');
+    expect((healedHost.querySelector('p') as HTMLElement)?.style.textAlign).toBe('right');
+    expect(healedHost.querySelector('p')?.textContent).toBe('    我是什么布局');
+
+    const evilMultiline = '<div data-ov-align="evil" onclick="alert(1)">a\nb</div>';
+    expect(normalizeMultilineAlignBlocks(evilMultiline)).toBe(evilMultiline);
+
+    // Inline color span containing internal <br> emits per-line spans cleanly.
+    const colorHost = document.createElement('div');
+    const cp = document.createElement('p');
+    const span = document.createElement('span');
+    span.setAttribute('data-ov-color', 'red');
+    span.append(
+      document.createTextNode('line1'),
+      document.createElement('br'),
+      document.createTextNode('line2'),
+    );
+    cp.appendChild(span);
+    colorHost.appendChild(cp);
+    const colorMd = domToMarkdown(colorHost);
+    expect(colorMd).toBe('<span data-ov-color="red">line1</span>\n<span data-ov-color="red">line2</span>');
+    const colorParsed = document.createElement('div');
+    colorParsed.appendChild(markdownToSafeDom(colorMd, document));
+    expect(colorParsed.querySelectorAll('span[data-ov-color="red"]')).toHaveLength(2);
+    expect(colorParsed.textContent).not.toContain('<span');
   });
 });

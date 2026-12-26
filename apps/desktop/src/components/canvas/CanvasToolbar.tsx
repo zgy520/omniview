@@ -232,6 +232,7 @@ export function CanvasToolbar({
           data-testid="canvas-undo-btn"
           aria-label={`${t('notes.undo')} (Ctrl+Z)`}
           disabled={!canUndo}
+          onMouseDown={(ev) => ev.preventDefault()}
           onClick={onUndo}
           className="ov-btn-ghost ov-md-tool shrink-0 disabled:opacity-40"
         >
@@ -242,6 +243,7 @@ export function CanvasToolbar({
           data-testid="canvas-redo-btn"
           aria-label={`${t('notes.redo')} (Ctrl+Y)`}
           disabled={!canRedo}
+          onMouseDown={(ev) => ev.preventDefault()}
           onClick={onRedo}
           className="ov-btn-ghost ov-md-tool shrink-0 disabled:opacity-40"
         >
