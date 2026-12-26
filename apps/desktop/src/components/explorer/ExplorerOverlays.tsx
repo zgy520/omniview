@@ -352,7 +352,8 @@ export function ExplorerOverlays({
               );
             };
             const openGroup = allActions.filter((a) => a.id === 'open' || a.id === 'edit' || a.id === 'open_default');
-            const editGroup = allActions.filter((a) => a.id === 'cut' || a.id === 'copy' || a.id === 'paste_into' || a.id === 'rename');
+            const editGroup = allActions.filter((a) => a.id === 'cut' || a.id === 'copy' || a.id === 'paste_into' || a.id === 'rename' || a.id === 'batch_rename');
+            const archiveGroup = allActions.filter((a) => a.id === 'compress_zip' || a.id === 'extract_here' || a.id === 'extract_to_folder');
             const deleteGroup = allActions.filter((a) => a.id === 'delete_trash' || a.id === 'delete_permanent');
             const pathGroup = allActions.filter((a) => a.id === 'copy_name' || a.id === 'copy_path' || a.id === 'reveal');
             const metaGroup = allActions.filter((a) => a.id === 'properties' || a.id === 'collect');
@@ -361,6 +362,8 @@ export function ExplorerOverlays({
                 {openGroup.map(renderItem)}
                 {editGroup.length > 0 && <div className="ov-menu-separator" />}
                 {editGroup.map(renderItem)}
+                {archiveGroup.length > 0 && <div className="ov-menu-separator" />}
+                {archiveGroup.map(renderItem)}
                 {deleteGroup.length > 0 && <div className="ov-menu-separator" />}
                 {deleteGroup.map(renderItem)}
                 <div className="ov-menu-separator" />

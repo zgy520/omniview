@@ -2686,6 +2686,7 @@ export function CanvasViewportStage({
     e.stopPropagation();
     const clickToEdit =
       block.block_type === 'text' &&
+      !isBlockLocked(block.payload_json) &&
       !opts?.forceMove &&
       !e.shiftKey &&
       editingBlockId !== block.id;
@@ -3261,7 +3262,7 @@ export function CanvasViewportStage({
                 onMouseDown={(ev) => beginBlockDrag(ev, block)}
                 onDoubleClick={(ev) => {
                   ev.stopPropagation();
-                  if (blockSupportsInlineEdit(block.block_type)) {
+                  if (!locked && blockSupportsInlineEdit(block.block_type)) {
                     setEditingBlockId(block.id);
                     setSelectedBlockIds(new Set([block.id]));
                   }

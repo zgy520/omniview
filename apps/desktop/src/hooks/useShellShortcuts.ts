@@ -157,6 +157,16 @@ export function useShellShortcuts(options: UseShellShortcutsOptions) {
           return true;
         }
         if (matchesActionShortcut(e, 'command_palette', overrides)) {
+          if (ctx.mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
+            const el = e.target as HTMLElement | null;
+            if (
+              el?.closest?.('[data-testid="canvas-block-textarea"]') ||
+              el?.closest?.('[data-testid="lightweight-text-editor"][data-lang-loaded="markdown"]')
+            ) {
+              // Let canvas RichTextBlock and Markdown editor handle Ctrl+K for inline links.
+              return false;
+            }
+          }
           e.preventDefault();
           h.closeAllMenus();
           h.togglePalette();

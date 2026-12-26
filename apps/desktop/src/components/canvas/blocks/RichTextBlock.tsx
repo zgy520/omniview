@@ -223,8 +223,20 @@ function renderInline(text: string, keyPrefix: string, depth = 0): ReactNode[] {
   });
 }
 
-function serializeTextPayload(p: TextBlockPayload): string {
+function serializeTextPayload(p: TextBlockPayload, basePayloadJson?: string): string {
+  let extras: Record<string, unknown> = {};
+  if (basePayloadJson) {
+    try {
+      const parsed = JSON.parse(basePayloadJson) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        extras = { ...(parsed as Record<string, unknown>) };
+      }
+    } catch {
+      // ignore malformed base JSON
+    }
+  }
   return JSON.stringify({
+    ...extras,
     text: p.text,
     bg: p.bg ?? 'default',
     fontFamily: p.fontFamily ?? 'sans',
@@ -862,10 +874,12 @@ export function RichTextBlock({
   const editorRef = useRef<HTMLDivElement | null>(null);
   const composingRef = useRef(false);
   const payload = parseTextPayload(payloadJson);
+  const rawPayloadJsonRef = useRef<string>(payloadJson);
+  rawPayloadJsonRef.current = payloadJson;
   const latestPayloadRef = useRef<TextBlockPayload>(payload);
   latestPayloadRef.current = payload;
   const lastSyncedTextRef = useRef<string>(payload.text);
-  const lastSyncedPayloadRef = useRef<string>(serializeTextPayload(payload));
+  const lastSyncedPayloadRef = useRef<string>(serializeTextPayload(payload, payloadJson));
   const localHistoryRef = useRef<{
     past: string[];
     future: string[];
@@ -986,7 +1000,8 @@ export function RichTextBlock({
       if (nextMd !== lastSyncedTextRef.current) {
         recordLocalSnapshot(lastSyncedPayloadRef.current, forceSnapshot);
         const nextPayload: TextBlockPayload = { ...latestPayloadRef.current, text: nextMd };
-        const nextJson = serializeTextPayload(nextPayload);
+        const nextJson = serializeTextPayload(nextPayload, rawPayloadJsonRef.current);
+        rawPayloadJsonRef.current = nextJson;
         latestPayloadRef.current = nextPayload;
         lastSyncedTextRef.current = nextMd;
         lastSyncedPayloadRef.current = nextJson;
@@ -1005,10 +1020,11 @@ export function RichTextBlock({
         text: editing ? lastSyncedTextRef.current : latestPayloadRef.current.text,
         ...patch,
       };
-      const nextJson = serializeTextPayload(nextPayload);
+      const nextJson = serializeTextPayload(nextPayload, rawPayloadJsonRef.current);
       if (editing) {
         if (nextJson === lastSyncedPayloadRef.current) return;
         recordLocalSnapshot(lastSyncedPayloadRef.current, true);
+        rawPayloadJsonRef.current = nextJson;
         latestPayloadRef.current = nextPayload;
         lastSyncedPayloadRef.current = nextJson;
         notifyLocalHistory();
@@ -1026,7 +1042,7 @@ export function RichTextBlock({
   // Hydrate contentEditable DOM cleanly when entering edit mode or on external undo/redo.
   useLayoutEffect(() => {
     const cur = latestPayloadRef.current;
-    const canonical = serializeTextPayload(cur);
+    const canonical = serializeTextPayload(cur, rawPayloadJsonRef.current);
     if (!editing) {
       localHistoryRef.current = { past: [], future: [], lastPushAt: 0 };
       lastSyncedTextRef.current = cur.text;
