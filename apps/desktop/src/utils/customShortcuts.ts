@@ -1,8 +1,18 @@
+export const FILE_SHORTCUTS = [
+  { id: 'open_default', defaultCombo: 'Ctrl+Shift+O', labelKey: 'app_shell.open_with_default_app' },
+  { id: 'reveal_file', defaultCombo: 'Ctrl+Shift+R', labelKey: 'explorer.reveal_in_system' },
+  { id: 'copy_path', defaultCombo: 'Ctrl+Shift+P', labelKey: 'menu.copy_path' },
+  { id: 'copy_name', defaultCombo: 'Ctrl+Shift+N', labelKey: 'menu.copy_name' },
+  { id: 'toggle_favorite', defaultCombo: 'Ctrl+Shift+D', labelKey: 'home.favorite_add' },
+] as const;
+
 export const CUSTOM_SHORTCUTS_PREF_KEY = 'shortcuts.overrides';
 
 export type CustomShortcutActionId =
   | 'command_palette'
   | 'open_file'
+  | typeof FILE_SHORTCUTS[number]['id']
+  | 'properties'
   | 'reload_tab'
   | 'close_tab'
   | 'reopen_closed_tab'
@@ -19,6 +29,8 @@ export interface CustomShortcutDef {
 export const CUSTOM_SHORTCUT_DEFS: CustomShortcutDef[] = [
   { id: 'command_palette', defaultCombo: 'Ctrl+K', labelKey: 'key_bindings.action_palette' },
   { id: 'open_file', defaultCombo: 'Ctrl+O', labelKey: 'key_bindings.action_open_file' },
+  ...FILE_SHORTCUTS,
+  { id: 'properties', defaultCombo: 'Alt+Enter', labelKey: 'menu.document_properties' },
   { id: 'reload_tab', defaultCombo: 'Ctrl+R', labelKey: 'key_bindings.action_reload_tab' },
   { id: 'close_tab', defaultCombo: 'Ctrl+W', labelKey: 'key_bindings.action_close_tab' },
   {
@@ -66,7 +78,6 @@ const FIXED_APP_SHORTCUTS = new Set<string>([
   'Ctrl+0',
   'Ctrl+=',
   'Ctrl+-',
-  'Alt+Enter',
   'Alt+L',
   'Alt+Shift+S',
   'F2',
@@ -144,7 +155,12 @@ export function getEffectiveShortcut(
   overrides: ShortcutOverrides,
 ): string {
   const def = CUSTOM_SHORTCUT_DEFS.find((d) => d.id === actionId);
-  return overrides[actionId] ?? def?.defaultCombo ?? '';
+  if (overrides[actionId]) return overrides[actionId];
+  const combo = def?.defaultCombo ?? '';
+  // A binding saved before a new default was introduced keeps priority.
+  if (FILE_SHORTCUTS.some(item => item.id === actionId) &&
+      Object.values(overrides).some(value => value.toLowerCase() === combo.toLowerCase())) return '';
+  return combo;
 }
 
 export type ShortcutConflict =

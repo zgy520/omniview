@@ -136,13 +136,12 @@ export function ShellFileContextMenu({
         {canDuplicate && onDuplicateInSplit && item('ctx-duplicate-split-btn', t('app_shell.duplicate_in_split'), () => onDuplicateInSplit(tabId))}
         {onDetachTab && item('ctx-detach-tab-btn', t('app_shell.detach_tab_to_window'), () => onDetachTab(tabId))}
         {separator}
-        {!isEphemeralUri(menu.uri) && item('ctx-reload-file-btn', t('app_shell.reload_file'), () => onReloadTab(tabId), shortcut('reload_tab'))}
       </>}
       {!focusedObject && <>
         {body && separator}
         <FileContextMenuActions resourceUri={menu.uri} docId={targetDocId ?? undefined}
-          inline={menu.origin === 'file'} shortcutOverrides={shortcutOverrides}
-          onReload={tabId === null && targetDocId !== null ? () => onReloadTab(targetDocId) : undefined}
+          shortcutOverrides={shortcutOverrides}
+          onReload={targetDocId !== null ? () => onReloadTab(targetDocId) : undefined}
           onRevealInFolder={() => onRevealInFolder(menu.uri)}
           onOpenWithDefaultApp={() => onOpenWithDefaultApp(menu.uri)}
           onCopyPath={() => onCopyFilePath(formatResourceUriLocation(menu.uri, targetTab?.metadata.title).fullPath)}

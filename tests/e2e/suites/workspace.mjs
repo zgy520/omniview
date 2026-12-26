@@ -43,6 +43,13 @@ export const workspace = [
       await right("id('pdf-text-layer-0')");
       await expect('page offers layout and search without destructive actions',
         "!!id('ctx-layout') && !!id('ctx-find') && !id('ctx-close-all')");
+      await hit('ctx-layout');
+      await expect('layout flyout fits viewport', `(() => {
+        const sub=id('ctx-layout-submenu'), r=sub?.getBoundingClientRect();
+        return visible(sub) && r.left>=0 && r.right<=innerWidth && r.top>=0 && r.bottom<=innerHeight;
+      })()`);
+      await key('Escape');
+      await expect('escape returns to layout trigger', "!id('ctx-layout-submenu') && active()===id('ctx-layout')");
       await key('Escape');
       await app.send('Emulation.setDeviceMetricsOverride', {width:760,height:250,deviceScaleFactor:1,mobile:false});
       await right("tab('plain.txt')");
@@ -52,18 +59,10 @@ export const workspace = [
       })()`);
       await key('End');
       await expect('last command scrolls into view', "active()===id('ctx-close-all') && active().getBoundingClientRect().bottom<=innerHeight");
-      await hit('ctx-file-actions');
-      await expect('flyout submenu opens beside parent menu within viewport', `(() => {
-        const sub=id('ctx-file-actions-submenu'), r=sub?.getBoundingClientRect();
-        return visible(sub) && r.left>=0 && r.right<=innerWidth && r.top>=0 && r.bottom<=innerHeight
-          && sub.contains(id('ctx-copy-path-btn')) && !sub.contains(id('ctx-close-all'))
-          && !id('ctx-back') && visible(id('ctx-close-all'));
-      })()`);
+      await expect('file commands share the tab menu', `id('ctx-copy-path-btn').parentElement===id('file-context-menu')
+        && text(id('ctx-copy-path-btn')).includes('Ctrl+Shift+P') && !id('ctx-file-actions')`);
       await key('Escape');
-      await expect('escape closes flyout and returns to trigger',
-        "!id('ctx-file-actions-submenu') && !!id('ctx-file-actions') && active()===id('ctx-file-actions')");
-      await key('Escape');
-      await expect('second escape dismisses menu', "!id('file-context-menu')");
+      await expect('escape dismisses menu', "!id('file-context-menu')");
     },
   },
   {
@@ -77,7 +76,7 @@ export const workspace = [
         getSelection().removeAllRanges(); getSelection().addRange(range); return true;
       })()`);
       await right("find('td','Cell 1',id('docx-content-article'))");
-      await expect('Word selection commands', "!!id('ctx-viewer-docx-copy') && !!id('ctx-viewer-docx-find') && !id('ctx-file-actions')");
+      await expect('Word selection commands', "!!id('ctx-viewer-docx-copy') && !!id('ctx-viewer-docx-find') && !id('ctx-copy-path-btn')");
       await hit('ctx-viewer-docx-copy');
       await expect('Word selection copied', "window.qaCopies.at(-1)?.text.includes('Cell 1')");
       await open('officePptx');
@@ -272,11 +271,15 @@ export const workspace = [
       const sheet = "text(id('contextual-status-slot')).includes('3 rows') && !id('pdf-next-page-btn')";
       const pdf = "visible(id('pdf-next-page-btn')) && !text(id('contextual-status-slot')).includes('3 rows')";
       await expect('only the focused sheet contributes status', sheet);
+      await key('n',10);
+      await expect('file shortcut targets the focused xlsx', "window.qaCopies.at(-1)?.text.endsWith('.xlsx')");
       await click("find('[role=menuitem]','View',id('app-menubar'))");
       await expect('sheet menu has zoom without PDF fit modes', "visible(id('view-menu-zoom-in-btn')) && !id('view-menu-fit_page')");
       await key('Escape');
       await click("id('docbar-zoom-in',id('split-pane-secondary'))");
       await expect('PDF focus replaces sheet dimensions', pdf);
+      await key('n',10);
+      await expect('file shortcut targets the focused pdf', "window.qaCopies.at(-1)?.text.endsWith('.pdf')");
       await click("find('[role=menuitem]','View',id('app-menubar'))");
       await hit('view-menu-fit_page');
       await expect('the focused PDF receives Fit Page', `!id('view-menu-popover') && ${pdf}`);
@@ -551,7 +554,7 @@ export const workspace = [
       await expect('first file readable', `text(id('log-line-1')).includes('中文')`);
       await ctrl('w'); await hit('recent-favorite-btn');
       await expect('star adds the file to favorites', `text(id('home-favorite-row')).includes('unicode.txt')`);
-      await open('matches'); await right(`tab('matches.txt')`); await hit('ctx-file-actions'); await hit('ctx-toggle-favorite');
+      await open('matches'); await right(`tab('matches.txt')`); await hit('ctx-toggle-favorite');
       await ctrl('w');
       await expect('tab context menu adds another favorite', `all('[data-testid=home-favorite-row]').length===2`);
       await click(`id('home-favorite-pin-btn',find('[data-testid=home-favorite-row]','unicode.txt'))`);
@@ -630,17 +633,22 @@ export const workspace = [
       await ctrl(','); await hit('settings-theme-dark');
       await expect('dark appearance reaches document', `document.documentElement.dataset.theme==='dark' && getComputedStyle(document.body).colorScheme.includes('dark')`);
       await hit('settings-category-shortcuts');
-      await hit('shortcut-record-open_file'); await key('o',10);
-      await expect('new chord shown', `text(id('shortcut-row-open_file')).includes('Ctrl+Shift+O')`);
+      await hit('shortcut-record-open_file'); await key('j',10);
+      await expect('new chord shown', `text(id('shortcut-row-open_file')).includes('Ctrl+Shift+J')`);
+      await hit('shortcut-record-copy_name'); await key('u',10);
+      await expect('file shortcut updated', "text(id('shortcut-row-copy_name')).includes('Ctrl+Shift+U')");
       await hit('settings-category-appearance');
       await hit('settings-language-select'); await key('End'); await key('Enter');
       await expect('French labels applied, settings fits viewport', `document.documentElement.lang==='fr' && id('settings-modal').scrollWidth<=id('settings-modal').clientWidth`);
       await key('Escape'); await restart();
       await expect('language and theme read back from actual storage', `document.documentElement.lang==='fr' && document.documentElement.dataset.theme==='dark'`);
-      app.pick('pick_file_uris', [app.fixture('unicode')]); await key('o',10);
+      app.pick('pick_file_uris', [app.fixture('unicode')]); await key('j',10);
       await expect('rebound shortcut opens the expected text', `text(id('log-line-1')).includes('中文🙂')`);
+      await key('u',10);
+      await expect('file name binding survived restart', "window.qaCopies.at(-1)?.text==='unicode.txt'");
       await ctrl('/');
       await expect('shortcut dialog owns the keyboard', `id('shortcuts-modal')?.contains(active())`);
+      await expect('cheatsheet uses saved file key', "text(id('shortcuts-modal')).includes('Ctrl+Shift+U')");
       await key('Escape');
       await expect('Escape removes only the overlay', `!id('shortcuts-modal') && text(id('log-line-1')).includes('中文🙂')`);
     },

@@ -1,16 +1,17 @@
 import { createContext, useContext } from 'react';
-import { MenuGroup } from './ContextMenu';
 import { formatResourceUriLocation } from '../utils/resourceUri';
 import { getViewportFitController } from '../utils/viewportFitRegistry';
 import { isEphemeralUri } from '../utils/clipboardPreview';
 import { useTranslation } from 'react-i18next';
 import { displayViewOrder, type DirectoryTab, type ViewRef } from '../store/appStore';
-import { getEffectiveShortcut, type ShortcutOverrides } from '../utils/customShortcuts';
+import { getEffectiveShortcut, type CustomShortcutActionId, type ShortcutOverrides } from '../utils/customShortcuts';
 import {
   IconCopy,
   IconExternalLink,
   IconFolderOpen,
   IconRotateCw,
+  IconInfo,
+  IconStar,
 } from './Icons';
 
 export interface TabCloseAvailability {
@@ -72,7 +73,6 @@ export const FileFavorites = createContext<{
 
 interface FileContextMenuActionsProps extends ViewerFileContextActions {
   shortcutOverrides?: ShortcutOverrides;
-  inline?: boolean;
   onAfterAction?: () => void;
   testIds?: {
     reload?: string;
@@ -82,15 +82,11 @@ interface FileContextMenuActionsProps extends ViewerFileContextActions {
   };
 }
 
-export function FileContextMenuActions(props: FileContextMenuActionsProps) {
-  const { t } = useTranslation('common');
-  if (props.resourceUri && isEphemeralUri(props.resourceUri)) return null;
-  const items = <FileActionItems {...props} />;
-  return props.inline ? items : <MenuGroup id="ctx-file-actions" label={t('menu.file_actions')}>{items}</MenuGroup>;
+export function copyFileName(uri: string) {
+  void navigator.clipboard?.writeText(formatResourceUriLocation(uri).fileName).catch(() => {});
 }
 
-// The favorite may change in another window while this submenu is open.
-function FileActionItems({
+export function FileContextMenuActions({
   resourceUri,
   docId,
   onReload,
@@ -103,94 +99,40 @@ function FileActionItems({
 }: FileContextMenuActionsProps) {
   const { t } = useTranslation('common');
 
-  const invoke = (fn: () => void) => {
-    onAfterAction?.();
-    fn();
-  };
-
   const favorites = useContext(FileFavorites);
+  if (resourceUri && isEphemeralUri(resourceUri)) return null;
   const ctrl = getViewportFitController(docId ?? null);
+  const overrides = shortcutOverrides ?? favorites?.shortcuts ?? {};
+
+  function item(id: CustomShortcutActionId, testId: string | undefined, label: string,
+    Icon: typeof IconCopy, run: () => void) {
+    const shortcut = getEffectiveShortcut(id, overrides);
+    return (
+      <button type="button" role="menuitem" data-testid={testId} className="ov-menu-item"
+        onClick={() => { onAfterAction?.(); run(); }}>
+        <Icon size={14} className="shrink-0 text-[var(--ov-accent)]" />
+        <span className="min-w-0 flex-1 truncate">{label}</span>
+        {shortcut && <kbd className="ov-kbd shrink-0">{shortcut}</kbd>}
+      </button>
+    );
+  }
+
   return (
     <>
-      {onReload && (
-        <button
-          type="button"
-          role="menuitem"
-          data-testid={testIds?.reload}
-          onClick={() => invoke(onReload)}
-          className="ov-menu-item justify-between gap-3"
-        >
-          <span className="flex min-w-0 items-center gap-2">
-            <IconRotateCw size={13} className="shrink-0 text-[var(--ov-accent)]" />
-            <span className="truncate">{t('app_shell.reload_file')}</span>
-          </span>
-          <kbd className="ov-kbd shrink-0">{getEffectiveShortcut('reload_tab', shortcutOverrides ?? favorites?.shortcuts ?? {})}</kbd>
-        </button>
-      )}
-      <button
-        type="button"
-        role="menuitem"
-        data-testid={testIds?.reveal}
-        onClick={() => invoke(onRevealInFolder)}
-        className="ov-menu-item"
-      >
-        <IconFolderOpen size={14} className="shrink-0 text-[var(--ov-accent)]" />
-        <span className="truncate">{t('explorer.reveal_in_system')}</span>
-      </button>
-      {onOpenWithDefaultApp && (
-        <button
-          type="button"
-          role="menuitem"
-          data-testid={testIds?.openDefault}
-          onClick={() => invoke(onOpenWithDefaultApp)}
-          className="ov-menu-item"
-        >
-          <IconExternalLink size={14} className="shrink-0 text-[var(--ov-accent)]" />
-          <span className="truncate">{t('app_shell.open_with_default_app')}</span>
-        </button>
-      )}
-      {resourceUri && onCopyPath && (
-        <>
-          <div className="ov-menu-separator" />
-          <button type="button" role="menuitem" className="ov-menu-item" data-testid="ctx-copy-name"
-            onClick={() => invoke(() => {
-              const name = formatResourceUriLocation(resourceUri).fileName;
-              void navigator.clipboard?.writeText(name).catch(() => {});
-            })}>
-            <IconCopy size={13} />{t('menu.copy_name')}
-          </button>
-        </>
-      )}
-      {onCopyPath && (
-        <button
-          type="button"
-          role="menuitem"
-          data-testid={testIds?.copyPath}
-          onClick={() => invoke(onCopyPath)}
-          className="ov-menu-item"
-        >
-          <IconCopy size={13} className="shrink-0 text-[var(--ov-muted)]" />
-          <span className="truncate">
-            {t('menu.copy_path')}
-          </span>
-        </button>
-      )}
-
-      {resourceUri && favorites && !favorites.previewUris.has(resourceUri) && (
-        <button type="button" role="menuitem" className="ov-menu-item" data-testid="ctx-toggle-favorite"
-          onClick={() => invoke(() => favorites.toggle(resourceUri))}>
-          {t(favorites.uris.has(resourceUri) ? 'home.favorite_remove' : 'home.favorite_add')}
-        </button>
-      )}
-      {ctrl?.openProperties && (
-        <>
-          <div className="ov-menu-separator" />
-          <button type="button" role="menuitem" className="ov-menu-item" data-testid="ctx-properties"
-            onClick={() => invoke(ctrl.openProperties!)}>
-            {t(ctrl.propertiesLabelKey ?? 'menu.document_properties')}
-          </button>
-        </>
-      )}
+      {onOpenWithDefaultApp && item('open_default', testIds?.openDefault,
+        t('app_shell.open_with_default_app'), IconExternalLink, onOpenWithDefaultApp)}
+      {item('reveal_file', testIds?.reveal, t('explorer.reveal_in_system'), IconFolderOpen, onRevealInFolder)}
+      {onCopyPath && item('copy_path', testIds?.copyPath, t('menu.copy_path'), IconCopy, onCopyPath)}
+      {resourceUri && onCopyPath && item('copy_name', 'ctx-copy-name',
+        t('menu.copy_name'), IconCopy, () => copyFileName(resourceUri))}
+      <div className="ov-menu-separator" />
+      {onReload && item('reload_tab', testIds?.reload, t('app_shell.reload_file'), IconRotateCw, onReload)}
+      {resourceUri && favorites && !favorites.previewUris.has(resourceUri) &&
+        item('toggle_favorite', 'ctx-toggle-favorite',
+          t(favorites.uris.has(resourceUri) ? 'home.favorite_remove' : 'home.favorite_add'),
+          IconStar, () => favorites.toggle(resourceUri))}
+      {ctrl?.openProperties && item('properties', 'ctx-properties',
+        t(ctrl.propertiesLabelKey ?? 'menu.document_properties'), IconInfo, ctrl.openProperties)}
     </>
   );
 }

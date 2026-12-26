@@ -23,7 +23,7 @@ import { ImageCompareBar } from './components/image/ImageCompareBar';
 import { ShellTopMenubar } from './components/shell/ShellTopMenubar';
 import { ShellQuickTools } from './components/shell/ShellQuickTools';
 import { ShellStatusBar } from './components/shell/ShellStatusBar';
-import { FileFavorites } from './components/FileContextMenuActions';
+import { copyFileName, FileFavorites } from './components/FileContextMenuActions';
 import { ShellFileContextMenu, type FileContextMenuState } from './components/shell/ShellFileContextMenu';
 import {
   FileTypeBadgeIcon,
@@ -103,6 +103,8 @@ import {
 } from './utils/clipboardPreview';
 import {
   CUSTOM_SHORTCUTS_PREF_KEY,
+  FILE_SHORTCUTS,
+  formatShortcutFromEvent,
   getEffectiveShortcut,
   matchesActionShortcut,
   parseShortcutOverrides,
@@ -1628,6 +1630,9 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     previewUris: new Set(tabs.filter(isPreviewTab).map(tab => tab.uri)),
   }), [favoriteUriSet, handleToggleFavoriteByUri, shortcutOverrides, tabs]);
 
+  const fileActionsRef = useRef(contextFavorites);
+  fileActionsRef.current = contextFavorites;
+
   const handleToggleFavoritePin = useCallback(
     (uri: string) => {
       if (!isTauriRuntime()) {
@@ -2613,6 +2618,26 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
               else void promotePreviewTab(focused.doc_id);
               return true;
             }
+          }
+        }
+        if (!ctx.isEditable && target?.kind === 'document') {
+          const pressed = (ctx.mod || e.altKey || e.key.startsWith('F')) && formatShortcutFromEvent(e)?.toLowerCase();
+          const action = pressed && FILE_SHORTCUTS.find(({ id }) =>
+            getEffectiveShortcut(id, overrides).toLowerCase() === pressed);
+          if (action) {
+            const tab = state.tabs.find(tb => tb.doc_id === target.docId);
+            if (!tab || isEphemeralUri(tab.uri) ||
+                (action.id === 'toggle_favorite' && isPreviewTab(tab))) return false;
+            e.preventDefault();
+            if (e.repeat) return true;
+            switch (action.id) {
+              case 'open_default': void handleOpenWithDefaultApp(tab.uri); break;
+              case 'reveal_file': void handleRevealInFolder(tab.uri); break;
+              case 'copy_path': void handleCopyFilePath(formatResourceUriLocation(tab.uri, tab.metadata.title).fullPath); break;
+              case 'copy_name': copyFileName(tab.uri); break;
+              case 'toggle_favorite': fileActionsRef.current.toggle(tab.uri); break;
+            }
+            return true;
           }
         }
         if (matchesActionShortcut(e, 'command_palette', overrides)) {
@@ -4366,6 +4391,9 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         isExplorerActive={focusedDirectoryTab !== null}
         viewId={shortcutsOpen && focusedDocId != null ? useAppStore.getState().viewBindings[focusedDocId]?.viewId : undefined}
         format={focusedTab?.metadata.mime_or_ext.toLowerCase()}
+        fileActions={focusedTab && !isEphemeralUri(focusedTab.uri)
+          ? isPreviewTab(focusedTab) ? 'preview' : 'document'
+          : undefined}
         controller={shortcutsOpen ? getViewportFitController(focusedDocId) : null}
         snapshotShortcut={snapshotShortcut}
         shortcutOverrides={shortcutOverrides}

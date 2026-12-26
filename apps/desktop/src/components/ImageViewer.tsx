@@ -92,6 +92,7 @@ import {
   isZoomOutShortcut,
   isZoomResetShortcut,
   registerDismissible,
+  isPropertiesShortcut,
   registerDocumentKeyHandler,
 } from '../utils/shortcut';
 import { registerViewerFlusher } from '../utils/viewerFlush';
@@ -1697,7 +1698,7 @@ export function ImageViewer({
     };
     const onBlur = () => setAltHeld(false);
     const unregisterKeys = registerDocumentKeyHandler(tab.doc_id, (e, ctx) => {
-      if (e.altKey && !ctx.mod && !e.shiftKey && e.key === 'Enter' && !ctx.isEditable) {
+      if (isPropertiesShortcut(e, ctx)) {
         e.preventDefault();
         setAltHeld(false);
         setShowInfo(!showInfo);

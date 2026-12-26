@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ShortcutBindingsSection } from '../components/ShortcutBindingsSection';
 import { PptxStageView } from '../components/office/PptxStageView';
 import {
+  getEffectiveShortcut,
   detectShortcutConflict,
   formatShortcutFromEvent,
   parseShortcutOverrides,
@@ -48,8 +49,13 @@ describe('B2 features (KEY-02, PPT-03)', () => {
       kind: 'duplicate',
       actionId: 'command_palette',
     });
-    expect(detectShortcutConflict('open_file', 'Ctrl+Shift+O', {})).toBeNull();
+    expect(detectShortcutConflict('open_file', 'Ctrl+Shift+J', {})).toBeNull();
 
+    expect(detectShortcutConflict('open_file', 'Ctrl+Shift+O', {})).toEqual({
+      kind: 'duplicate', actionId: 'open_default',
+    });
+    expect(getEffectiveShortcut('open_default', { open_file: 'Ctrl+Shift+O' })).toBe('');
+    expect(getEffectiveShortcut('open_file', { open_file: 'Ctrl+Shift+O' })).toBe('Ctrl+Shift+O');
     const onChange = vi.fn();
     const { rerender } = render(
       <div className="flex min-h-0 flex-1 flex-col">
@@ -64,14 +70,14 @@ describe('B2 features (KEY-02, PPT-03)', () => {
     expect(onChange).not.toHaveBeenCalled();
 
     // Record valid unique combo -> emitted.
-    fireEvent.keyDown(window, { key: 'O', code: 'KeyO', ctrlKey: true, shiftKey: true });
-    expect(onChange).toHaveBeenCalledWith({ open_file: 'Ctrl+Shift+O' });
+    fireEvent.keyDown(window, { key: 'J', code: 'KeyJ', ctrlKey: true, shiftKey: true });
+    expect(onChange).toHaveBeenCalledWith({ open_file: 'Ctrl+Shift+J' });
 
     // Reset single action.
     rerender(
       <div className="flex min-h-0 flex-1 flex-col">
         <ShortcutBindingsSection
-          overrides={{ open_file: 'Ctrl+Shift+O' }}
+          overrides={{ open_file: 'Ctrl+Shift+J' }}
           onChangeOverrides={onChange}
         />
       </div>,
@@ -84,7 +90,7 @@ describe('B2 features (KEY-02, PPT-03)', () => {
     const onChange = vi.fn();
     render(
       <ShortcutBindingsSection
-        overrides={{ open_file: 'Ctrl+Shift+O', reload_tab: 'Ctrl+O' }}
+        overrides={{ open_file: 'Ctrl+Shift+J', reload_tab: 'Ctrl+O' }}
         onChangeOverrides={onChange}
       />,
     );

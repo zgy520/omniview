@@ -84,6 +84,7 @@ import {
   isZoomOutShortcut,
   isZoomResetShortcut,
   registerDismissible,
+  isPropertiesShortcut,
   registerDocumentKeyHandler,
 } from '../utils/shortcut';
 import { registerViewerFlusher } from '../utils/viewerFlush';
@@ -1808,7 +1809,7 @@ export function PdfViewer({
         return true;
       }
 
-      if (e.altKey && !ctx.mod && !e.shiftKey && e.key === 'Enter') {
+      if (isPropertiesShortcut(e, ctx)) {
         if (!latestRef.current.ready) return false;
         e.preventDefault();
         setPropertiesOpen((v) => !v);

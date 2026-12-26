@@ -39,7 +39,7 @@ describe('QA-05 desktop compatibility', () => {
       expect(detectShortcutConflict('open_file', combo, {})).toEqual({ kind: 'reserved' });
       expect(parseShortcutOverrides({ open_file: combo })).toEqual({});
     }
-    expect(detectShortcutConflict('open_file', 'Ctrl+Shift+O', {})).toBeNull();
+    expect(detectShortcutConflict('open_file', 'Ctrl+Shift+J', {})).toBeNull();
   });
 
   it('smooth scrolling is gated by prefers-reduced-motion', () => {

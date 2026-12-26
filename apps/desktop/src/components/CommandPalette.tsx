@@ -392,7 +392,7 @@ function CommandPaletteDialog({
           id: 'viewer-properties',
           group: viewerGroup,
           label: t(ctrl.propertiesLabelKey ?? 'menu.document_properties'),
-          shortcut: 'Alt+Enter',
+          shortcut: getEffectiveShortcut('properties', shortcutOverrides),
           keywords: 'properties info metadata',
           run: ctrl.openProperties,
         });
@@ -439,6 +439,7 @@ function CommandPaletteDialog({
           id: 'action-open-default-app',
           group: t('palette.group_actions'),
           label: t('palette.action_open_default_app'),
+          shortcut: getEffectiveShortcut('open_default', shortcutOverrides),
           run: onOpenWithDefaultApp,
         });
       }

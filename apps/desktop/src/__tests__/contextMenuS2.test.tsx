@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { I18nextProvider } from 'react-i18next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ViewerFileContextActions } from '../components/FileContextMenuActions';
+import { ContextMenu, MenuGroup } from '../components/ContextMenu';
 import { TextViewer } from '../components/TextViewer';
 import { EpubSelectionMenu } from '../components/epub/EpubSelectionMenu';
 import { ImageContextMenu } from '../components/image/ImageContextMenu';
@@ -112,13 +113,12 @@ describe('UI-11 context menu scope and navigation', () => {
 
     const line = await screen.findByTestId('log-line-0');
 
-    // File commands are reached through the group, never mixed with tab commands.
+    // File commands are reached directly, never mixed with tab commands.
     vi.spyOn(window, 'getSelection').mockReturnValue({ toString: () => '' } as Selection);
     fireEvent.contextMenu(line, { clientX: 120, clientY: 120 });
 
     const menuEmpty = await screen.findByTestId('log-context-menu');
     expect(within(menuEmpty).getByTestId('ctx-inspect-line')).toBeInTheDocument();
-    fireEvent.click(within(menuEmpty).getByTestId('ctx-file-actions'));
     expect(within(menuEmpty).getByTestId('text-ctx-reload')).toBeInTheDocument();
     expect(within(menuEmpty).getByTestId('text-ctx-reveal-folder')).toBeInTheDocument();
     expect(within(menuEmpty).getByTestId('text-ctx-open-default-app')).toBeInTheDocument();
@@ -129,14 +129,12 @@ describe('UI-11 context menu scope and navigation', () => {
     expect(onReloadTab).toHaveBeenCalledWith(s2LogTab.doc_id);
 
     fireEvent.contextMenu(line, { clientX: 120, clientY: 120 });
-    fireEvent.click(screen.getByTestId('ctx-file-actions'));
     fireEvent.click(screen.getByTestId('text-ctx-copy-path'));
     await waitFor(() => {
       expect(writeText).toHaveBeenCalledWith('D:\\logs\\service.log');
     });
 
     fireEvent.contextMenu(line, { clientX: 120, clientY: 120 });
-    fireEvent.click(screen.getByTestId('ctx-file-actions'));
     fireEvent.click(screen.getByTestId('text-ctx-reveal-folder'));
     expect(onRevealUri).toHaveBeenCalledWith(s2LogTab.uri);
     expect(onCloseTab).not.toHaveBeenCalled();
@@ -146,7 +144,7 @@ describe('UI-11 context menu scope and navigation', () => {
 
     const menuSelected = await screen.findByTestId('log-context-menu');
     expect(within(menuSelected).getByTestId('ctx-highlight-selection')).toBeInTheDocument();
-    expect(within(menuSelected).queryByTestId('ctx-file-actions')).not.toBeInTheDocument();
+    expect(within(menuSelected).queryByTestId('ctx-copy-name')).not.toBeInTheDocument();
     const filter = within(menuSelected).getByTestId('ctx-filter');
     fireEvent.keyDown(filter, { key: 'ArrowRight' });
     const filterSubmenu = screen.getByTestId('ctx-filter-submenu');
@@ -188,13 +186,12 @@ describe('UI-11 context menu scope and navigation', () => {
     const pathSubmenu = within(menu).getByTestId('ctx-node-path-submenu');
     expect(within(pathSubmenu).getByTestId('json-ctx-copy-path')).toBeInTheDocument();
     expect(within(menu).queryByTestId('ctx-back')).not.toBeInTheDocument();
-    fireEvent.click(within(menu).getByTestId('ctx-file-actions'));
+    fireEvent.pointerOver(within(menu).getByTestId('json-ctx-reload'), { pointerType: 'mouse' });
     expect(within(menu).queryByTestId('json-ctx-copy-path')).not.toBeInTheDocument();
-    const fileSubmenu = within(menu).getByTestId('ctx-file-actions-submenu');
-    expect(within(fileSubmenu).getByTestId('json-ctx-reload')).toBeInTheDocument();
-    expect(within(fileSubmenu).getByTestId('json-ctx-reveal-folder')).toBeInTheDocument();
-    expect(within(fileSubmenu).getByTestId('json-ctx-open-default-app')).toBeInTheDocument();
-    expect(within(fileSubmenu).getByTestId('json-ctx-copy-file-path')).toBeInTheDocument();
+    expect(within(menu).getByTestId('json-ctx-reload')).toBeInTheDocument();
+    expect(within(menu).getByTestId('json-ctx-reveal-folder')).toBeInTheDocument();
+    expect(within(menu).getByTestId('json-ctx-open-default-app')).toBeInTheDocument();
+    expect(within(menu).getByTestId('json-ctx-copy-file-path')).toBeInTheDocument();
     expect(within(menu).queryByText('Close Tab')).not.toBeInTheDocument();
 
     fireEvent.click(within(menu).getByTestId('json-ctx-open-default-app'));
@@ -223,7 +220,7 @@ describe('UI-11 context menu scope and navigation', () => {
     const menu = screen.getByTestId('pdf-selection-context-menu');
     expect(within(menu).getByTestId('pdf-ctx-copy-raw')).toBeInTheDocument();
     expect(within(menu).getByTestId('pdf-ctx-bookmark')).toBeInTheDocument();
-    expect(within(menu).queryByTestId('ctx-file-actions')).not.toBeInTheDocument();
+    expect(within(menu).queryByTestId('ctx-copy-name')).not.toBeInTheDocument();
     expect(within(menu).getAllByRole('menuitem')).toHaveLength(4);
     expect(within(menu).queryByText('Close Tab')).not.toBeInTheDocument();
 
@@ -257,7 +254,7 @@ describe('UI-11 context menu scope and navigation', () => {
     const menu = screen.getByTestId('epub-selection-menu');
     expect(within(menu).getByTestId('epub-ctx-copy')).toBeInTheDocument();
     expect(within(menu).getByTestId('epub-ctx-bookmark')).toBeInTheDocument();
-    expect(within(menu).queryByTestId('ctx-file-actions')).not.toBeInTheDocument();
+    expect(within(menu).queryByTestId('ctx-copy-name')).not.toBeInTheDocument();
     expect(within(menu).getAllByRole('menuitem')).toHaveLength(4);
     expect(within(menu).queryByText('Close Tab')).not.toBeInTheDocument();
 
@@ -269,7 +266,7 @@ describe('UI-11 context menu scope and navigation', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('ImageContextMenu clamps near bottom-right viewport edge with a file submenu', async () => {
+  it('ImageContextMenu clamps near bottom-right viewport edge with inline file actions', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
     const actions = makeSafeActions();
 
@@ -294,7 +291,6 @@ describe('UI-11 context menu scope and navigation', () => {
     );
 
     const menu = screen.getByTestId('image-context-menu');
-    fireEvent.click(screen.getByTestId('ctx-file-actions'));
     expect(within(menu).getByTestId('image-ctx-reload')).toBeInTheDocument();
     expect(within(menu).getByTestId('image-ctx-reveal-folder')).toBeInTheDocument();
     expect(within(menu).getByTestId('image-ctx-open-default-app')).toBeInTheDocument();
@@ -306,57 +302,46 @@ describe('UI-11 context menu scope and navigation', () => {
 
   it('opens flyout on hover, keeps open on click, closes on sibling hover, and supports Escape stack & RTL arrows', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
-    const actions = makeSafeActions();
     const onClose = vi.fn();
-
     render(
       <I18nextProvider i18n={i18n}>
-        <ImageContextMenu
-          x={120}
-          y={120}
-          onClose={onClose}
-          onCopyImage={vi.fn()}
-          onPrint={vi.fn()}
-          onFitWindow={vi.fn()}
-          onActualSize={vi.fn()}
-          onRotateCcw={vi.fn()}
-          onRotateCw={vi.fn()}
-          onReload={actions.onReload}
-          onRevealInFolder={actions.onRevealInFolder}
-          onOpenWithDefaultApp={actions.onOpenWithDefaultApp}
-          onCopyPath={actions.onCopyPath!}
-        />
+        <ContextMenu menuRef={{ current: null }} x={120} y={120} testId="menu" onClose={onClose}>
+          <button role="menuitem" className="ov-menu-item" data-testid="copy">Copy</button>
+          <MenuGroup id="zoom" label="Zoom">
+            <button role="menuitem" className="ov-menu-item" data-testid="fit">Fit</button>
+          </MenuGroup>
+        </ContextMenu>
       </I18nextProvider>,
     );
 
-    const trigger = screen.getByTestId('ctx-file-actions');
+    const trigger = screen.getByTestId('zoom');
     const group = trigger.parentElement!;
 
     // Hover opens the flyout while keeping parent items visible.
     fireEvent.pointerEnter(group, { pointerType: 'mouse' });
-    const submenu = await screen.findByTestId('ctx-file-actions-submenu');
-    expect(screen.getByTestId('image-ctx-copy-image')).toBeVisible();
-    expect(within(submenu).getByTestId('image-ctx-reload')).toBeInTheDocument();
+    const submenu = await screen.findByTestId('zoom-submenu');
+    expect(screen.getByTestId('copy')).toBeVisible();
+    expect(within(submenu).getByTestId('fit')).toBeInTheDocument();
     expect(screen.queryByTestId('ctx-back')).not.toBeInTheDocument();
 
     // Clicking an already-hovered trigger keeps the flyout open and focuses its first item.
     fireEvent.click(trigger);
-    expect(screen.getByTestId('ctx-file-actions-submenu')).toBeInTheDocument();
-    expect(screen.getByTestId('image-ctx-reload')).toHaveFocus();
+    expect(screen.getByTestId('zoom-submenu')).toBeInTheDocument();
+    expect(screen.getByTestId('fit')).toHaveFocus();
 
     // Hovering a sibling non-group item immediately closes the flyout.
-    fireEvent.pointerOver(screen.getByTestId('image-ctx-copy-image'), { pointerType: 'mouse' });
-    expect(screen.queryByTestId('ctx-file-actions-submenu')).not.toBeInTheDocument();
+    fireEvent.pointerOver(screen.getByTestId('copy'), { pointerType: 'mouse' });
+    expect(screen.queryByTestId('zoom-submenu')).not.toBeInTheDocument();
 
     // Parent Up/Down never enters a closed submenu; reopen and test Escape layering.
     fireEvent.click(trigger);
-    expect(screen.getByTestId('ctx-file-actions-submenu')).toBeInTheDocument();
+    expect(screen.getByTestId('zoom-submenu')).toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'Escape' });
-    expect(screen.queryByTestId('ctx-file-actions-submenu')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('zoom-submenu')).not.toBeInTheDocument();
     expect(trigger).toHaveFocus();
     expect(onClose).not.toHaveBeenCalled();
 
-    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent.keyDown(trigger, { key: 'Escape' });
     expect(onClose).toHaveBeenCalledTimes(1);
 
     // RTL arrows: ArrowLeft opens the flyout, ArrowRight closes it and returns focus to trigger.
@@ -364,10 +349,10 @@ describe('UI-11 context menu scope and navigation', () => {
     document.documentElement.dir = 'rtl';
     try {
       fireEvent.keyDown(trigger, { key: 'ArrowLeft' });
-      expect(screen.getByTestId('ctx-file-actions-submenu')).toBeInTheDocument();
-      expect(screen.getByTestId('image-ctx-reload')).toHaveFocus();
-      fireEvent.keyDown(screen.getByTestId('image-ctx-reload'), { key: 'ArrowRight' });
-      expect(screen.queryByTestId('ctx-file-actions-submenu')).not.toBeInTheDocument();
+      expect(screen.getByTestId('zoom-submenu')).toBeInTheDocument();
+      expect(screen.getByTestId('fit')).toHaveFocus();
+      fireEvent.keyDown(screen.getByTestId('fit'), { key: 'ArrowRight' });
+      expect(screen.queryByTestId('zoom-submenu')).not.toBeInTheDocument();
       expect(trigger).toHaveFocus();
     } finally {
       document.documentElement.dir = prevDir;

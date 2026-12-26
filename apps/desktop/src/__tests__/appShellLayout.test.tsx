@@ -475,7 +475,6 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
     expect(within(ctxMenu).getByTestId('ctx-viewer-md-select-all')).toHaveTextContent('Select All');
     // Remote images were allowed for this opening; reloading keeps that choice.
     grantRemoteImageConsent(textTab.doc_id);
-    fireEvent.click(await screen.findByTestId('ctx-file-actions'));
     fireEvent.click(within(ctxMenu).getByTestId('ctx-reload-file-btn'));
 
     await waitFor(() => {

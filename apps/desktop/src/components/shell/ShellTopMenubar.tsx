@@ -327,7 +327,7 @@ export function ShellTopMenubar({
               <button type="button" role="menuitem" data-testid="file-menu-properties-btn"
                 className="ov-menu-item justify-between gap-3" onClick={() => invokeDocumentAction('openProperties')}>
                 <span className="min-w-0">{t(documentMenuController.propertiesLabelKey ?? 'menu.document_properties')}</span>
-                <kbd className="ov-kbd">Alt+Enter</kbd>
+                <kbd className="ov-kbd">{getEffectiveShortcut('properties', shortcutOverrides)}</kbd>
               </button>
             )}
 
