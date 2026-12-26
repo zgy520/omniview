@@ -1,9 +1,8 @@
-use super::{OmniViewEngine, TaskCancelRegistry};
+use super::{explorer, OmniViewEngine, TaskCancelRegistry};
 use omniview_core::{
     AppError, ConflictPolicy, DomainEvent, EngineEvent, FileOpOutcome, ResourceHandle,
     ResourceKind, ResourceMutationKind, ResourceUri, TrashOutcome, VfsFileOps, VfsWriter,
 };
-use omniview_vfs::VfsRouter;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -505,6 +504,29 @@ impl OmniViewEngine {
             }
         }
 
+        if cancel.is_cancelled() {
+            return Ok(FsDeleteResult {
+                status: FsDeleteStatus::Cancelled,
+                deleted: Vec::new(),
+                failed: Vec::new(),
+                trashed: false,
+                op_ids: Vec::new(),
+            });
+        }
+        let is_remote = parsed.iter().any(|u| self.host.is_remote_location(u));
+        let _permit = match explorer::ExplorerIoGate::acquire(&self.fs_io, is_remote, &cancel) {
+            Ok(p) => p,
+            Err(_) if cancel.is_cancelled() => {
+                return Ok(FsDeleteResult {
+                    status: FsDeleteStatus::Cancelled,
+                    deleted: Vec::new(),
+                    failed: Vec::new(),
+                    trashed: false,
+                    op_ids: Vec::new(),
+                });
+            }
+            Err(e) => return Err(e),
+        };
         let mut deleted = Vec::new();
         let mut failed = Vec::new();
         let mut op_ids = Vec::new();
@@ -646,6 +668,34 @@ impl OmniViewEngine {
 
         let req_id = args.request_id.unwrap_or(0);
         let cancel = TaskCancelRegistry::register(&self.tasks, req_id);
+        if cancel.is_cancelled() {
+            return Ok(FsTransferResult {
+                status: FsTransferStatus::Cancelled,
+                completed: Vec::new(),
+                skipped: Vec::new(),
+                conflicts: Vec::new(),
+                failed: Vec::new(),
+                op_ids: Vec::new(),
+            });
+        }
+        let is_remote = self.host.is_remote_location(&dest_dir)
+            || prepared
+                .iter()
+                .any(|item| self.host.is_remote_location(&item.uri));
+        let _permit = match explorer::ExplorerIoGate::acquire(&self.fs_io, is_remote, &cancel) {
+            Ok(p) => p,
+            Err(_) if cancel.is_cancelled() => {
+                return Ok(FsTransferResult {
+                    status: FsTransferStatus::Cancelled,
+                    completed: Vec::new(),
+                    skipped: Vec::new(),
+                    conflicts: Vec::new(),
+                    failed: Vec::new(),
+                    op_ids: Vec::new(),
+                });
+            }
+            Err(e) => return Err(e),
+        };
         let total_items = prepared.len() as u64;
         let mut items_done = 0u64;
         let mut cumulative_bytes = 0u64;
@@ -690,25 +740,6 @@ impl OmniViewEngine {
                 }
                 continue;
             }
-            if let Err(error) = VfsRouter::ensure_same_scheme(&item.uri, &dest_dir) {
-                failed.push(FsTransferFailure {
-                    uri: item.uri.as_str().to_string(),
-                    error,
-                });
-                items_done += 1;
-                continue;
-            }
-            let ops = match self.vfs_file_ops(&dest_dir) {
-                Ok(ops) => ops,
-                Err(error) => {
-                    failed.push(FsTransferFailure {
-                        uri: item.uri.as_str().to_string(),
-                        error,
-                    });
-                    items_done += 1;
-                    continue;
-                }
-            };
             let effective_policy = if args.mode == FsTransferMode::Copy
                 && item.same_parent
                 && args.policy != FsTransferConflictPolicy::Skip
@@ -739,21 +770,52 @@ impl OmniViewEngine {
                 }
             };
 
-            let outcome = match args.mode {
-                FsTransferMode::Move => ops.move_entry(
-                    &item.uri,
-                    &dest_dir,
-                    effective_policy,
-                    &cancel,
-                    &on_progress,
-                ),
-                FsTransferMode::Copy => ops.copy_entry(
-                    &item.uri,
-                    &dest_dir,
-                    effective_policy,
-                    &cancel,
-                    &on_progress,
-                ),
+            let same_scheme = item.uri.scheme().eq_ignore_ascii_case(dest_dir.scheme());
+            let outcome = if same_scheme {
+                let ops = match self.vfs_file_ops(&dest_dir) {
+                    Ok(ops) => ops,
+                    Err(error) => {
+                        failed.push(FsTransferFailure {
+                            uri: item.uri.as_str().to_string(),
+                            error,
+                        });
+                        items_done += 1;
+                        continue;
+                    }
+                };
+                match args.mode {
+                    FsTransferMode::Move => ops.move_entry(
+                        &item.uri,
+                        &dest_dir,
+                        effective_policy,
+                        &cancel,
+                        &on_progress,
+                    ),
+                    FsTransferMode::Copy => ops.copy_entry(
+                        &item.uri,
+                        &dest_dir,
+                        effective_policy,
+                        &cancel,
+                        &on_progress,
+                    ),
+                }
+            } else {
+                match args.mode {
+                    FsTransferMode::Move => self.vfs.move_entry_cross_scheme(
+                        &item.uri,
+                        &dest_dir,
+                        effective_policy,
+                        &cancel,
+                        &on_progress,
+                    ),
+                    FsTransferMode::Copy => self.vfs.copy_entry_cross_scheme(
+                        &item.uri,
+                        &dest_dir,
+                        effective_policy,
+                        &cancel,
+                        &on_progress,
+                    ),
+                }
             };
             cumulative_bytes += item_bytes.get();
             match outcome {
@@ -1404,6 +1466,52 @@ mod tests {
             status.change,
             omniview_core::ResourceChange::NoChangeObserved
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fs_transfer_copies_across_memory_and_file_schemes_and_releases_bulkhead() {
+        let dir =
+            std::env::temp_dir().join(format!("omniview_fs_cross_scheme_{}", uuid::Uuid::new_v4()));
+        let dest = dir.join("dest");
+        std::fs::create_dir_all(&dest).unwrap();
+
+        let ui_events = Arc::new(Mutex::new(Vec::<EngineEvent>::new()));
+        let host: Arc<dyn omniview_core::PlatformHost> = Arc::new(TestHost::new(dir.clone()));
+        let engine = OmniViewEngine::builder(host, Arc::new(CapturingSink(Arc::clone(&ui_events))))
+            .unwrap()
+            .build();
+
+        let mem_uri = engine
+            .memory_vfs
+            .insert("cs2", "memo.txt", b"hello cross scheme".to_vec(), false)
+            .unwrap();
+        let dest_uri = omniview_vfs::uri_from_local_path(&dest).unwrap();
+
+        let res = engine
+            .fs_transfer_args(FsTransferArgs {
+                uris: vec![mem_uri.as_str().to_string()],
+                dest_dir_uri: dest_uri.as_str().to_string(),
+                mode: FsTransferMode::Copy,
+                policy: FsTransferConflictPolicy::Skip,
+                request_id: None,
+            })
+            .unwrap();
+        assert_eq!(res.status, FsTransferStatus::Completed);
+        assert_eq!(res.completed.len(), 1);
+        assert_eq!(
+            std::fs::read(dest.join("memo.txt")).unwrap(),
+            b"hello cross scheme"
+        );
+        assert_eq!(engine.fs_io.counts(), (0, 0));
+        assert!(ui_events.lock().unwrap().iter().any(|e| matches!(
+            e,
+            EngineEvent::ResourceMutated {
+                kind: ResourceMutationKind::Copied,
+                ..
+            }
+        )));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

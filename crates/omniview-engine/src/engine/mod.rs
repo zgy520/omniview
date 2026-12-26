@@ -666,6 +666,7 @@ impl EngineBuilder {
             explorer_io: explorer::ExplorerIoGate::new(),
             explorer_thumb_io: explorer::ExplorerIoGate::with_capacity(2, 32),
             explorer_search_io: explorer::ExplorerIoGate::with_capacity(1, 2),
+            fs_io: explorer::ExplorerIoGate::with_capacity(2, 8),
         }
     }
 }
@@ -701,6 +702,9 @@ pub struct OmniViewEngine {
     /// EXP-17: recursive search has its own bulkhead (1 running) so it
     /// can never occupy directory-scan or document capacity.
     explorer_search_io: Arc<explorer::ExplorerIoGate>,
+    /// ADR-023: dedicated bounded bulkhead for structural file-management writes/transfers
+    /// so heavy copies or deletes never starve document rendering or directory browsing.
+    fs_io: Arc<explorer::ExplorerIoGate>,
 }
 
 impl Drop for OmniViewEngine {

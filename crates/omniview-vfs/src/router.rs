@@ -1,8 +1,22 @@
 use omniview_core::{
-    AppError, CancelToken, DirChild, DirScan, ResourceHandle, ResourceUri, VfsAccessor, VfsEntry,
-    VfsFileOps, VfsProvider, VfsWriter,
+    validate_entry_name, AppError, CancelToken, ConflictPolicy, DirChild, DirScan, FileOpOutcome,
+    FileOpProgress, ResourceHandle, ResourceKind, ResourceUri, VfsAccessor, VfsEntry, VfsFileOps,
+    VfsProvider, VfsWriter,
 };
 use std::collections::HashMap;
+use std::io::Read;
+
+/// Hard safety cap for cross-scheme file transfer through in-memory `VfsWriter::write_atomic` (128 MiB).
+pub const MAX_CROSS_SCHEME_FILE_BYTES: u64 = 128 * 1024 * 1024;
+const CROSS_SCHEME_CHUNK_BYTES: usize = 64 * 1024;
+const MAX_AUTO_RENAME_ATTEMPTS: usize = 9_999;
+
+fn split_name_ext(name: &str) -> (&str, &str) {
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() => (stem, ext),
+        _ => (name, ""),
+    }
+}
 
 /// Scheme-whitelisted VFS router dispatching `ResourceUri` to registered providers.
 pub struct VfsRouter {
@@ -78,6 +92,147 @@ impl VfsRouter {
             .as_file_ops()
             .ok_or_else(|| AppError::unsupported_operation("vfs_file_ops"))
     }
+
+    fn resolve_cross_scheme_dest(
+        &self,
+        dest_dir: &ResourceUri,
+        file_name: &str,
+        policy: ConflictPolicy,
+    ) -> Result<Option<(ResourceUri, String)>, AppError> {
+        validate_entry_name(file_name)?;
+        let existing = self.lookup_child(dest_dir, file_name)?;
+        if existing.is_none() {
+            let dest_uri = dest_dir
+                .canonical_directory()?
+                .resolve_relative(file_name)?;
+            return Ok(Some((dest_uri, file_name.to_string())));
+        }
+        match policy {
+            ConflictPolicy::Skip => Ok(None),
+            ConflictPolicy::Overwrite => {
+                let dest_uri = dest_dir
+                    .canonical_directory()?
+                    .resolve_relative(file_name)?;
+                Ok(Some((dest_uri, file_name.to_string())))
+            }
+            ConflictPolicy::AutoRename => {
+                let (stem, ext) = split_name_ext(file_name);
+                for n in 1..=MAX_AUTO_RENAME_ATTEMPTS {
+                    let candidate = if ext.is_empty() {
+                        format!("{stem} ({n})")
+                    } else {
+                        format!("{stem} ({n}).{ext}")
+                    };
+                    if validate_entry_name(&candidate).is_ok()
+                        && self.lookup_child(dest_dir, &candidate)?.is_none()
+                    {
+                        let dest_uri = dest_dir
+                            .canonical_directory()?
+                            .resolve_relative(&candidate)?;
+                        return Ok(Some((dest_uri, candidate)));
+                    }
+                }
+                Err(AppError::internal("auto_rename_exhausted"))
+            }
+        }
+    }
+
+    /// Streams a single file across distinct VFS schemes (e.g. `memory://` -> `file://`)
+    /// with cancellation, conflict handling, progress callbacks, and atomic destination write.
+    pub fn copy_entry_cross_scheme(
+        &self,
+        src_uri: &ResourceUri,
+        dest_dir_uri: &ResourceUri,
+        policy: ConflictPolicy,
+        cancel: &CancelToken,
+        on_progress: &dyn Fn(FileOpProgress),
+    ) -> Result<FileOpOutcome, AppError> {
+        if cancel.is_cancelled() {
+            return Err(AppError::operation_cancelled());
+        }
+        let src_entry = self.stat(src_uri)?;
+        if src_entry.kind != ResourceKind::File {
+            return Err(AppError::unsupported_operation("cross_scheme_dir_transfer"));
+        }
+        if let Some(sz) = src_entry.size_bytes {
+            if sz > MAX_CROSS_SCHEME_FILE_BYTES {
+                return Err(AppError::internal("cross_scheme_file_too_large"));
+            }
+        }
+
+        let Some((dest_uri, dest_name)) =
+            self.resolve_cross_scheme_dest(dest_dir_uri, &src_entry.name, policy)?
+        else {
+            return Ok(FileOpOutcome::Skipped);
+        };
+
+        let writer = self.writer_for(&dest_uri)?;
+        let handle = self.open_read(src_uri)?;
+        let mut reader = handle.open_reader()?;
+        let total = handle.size_bytes().or(src_entry.size_bytes);
+        let mut buffer =
+            Vec::with_capacity(total.unwrap_or(0).min(CROSS_SCHEME_CHUNK_BYTES as u64) as usize);
+        let mut chunk = [0u8; CROSS_SCHEME_CHUNK_BYTES];
+        loop {
+            if cancel.is_cancelled() {
+                return Err(AppError::operation_cancelled());
+            }
+            let n = reader.read(&mut chunk).map_err(|e| {
+                AppError::internal(format!("cross-scheme read error: {}", e.kind()))
+            })?;
+            if n == 0 {
+                break;
+            }
+            if buffer.len().saturating_add(n) as u64 > MAX_CROSS_SCHEME_FILE_BYTES {
+                return Err(AppError::internal("cross_scheme_file_too_large"));
+            }
+            buffer.extend_from_slice(&chunk[..n]);
+            on_progress(FileOpProgress {
+                bytes_copied: buffer.len() as u64,
+                total_bytes: total,
+                items_done: 0,
+                total_items: Some(1),
+            });
+        }
+        if cancel.is_cancelled() {
+            return Err(AppError::operation_cancelled());
+        }
+        writer.write_atomic(&dest_uri, None, &buffer)?;
+        let entry = self.stat(&dest_uri).unwrap_or(VfsEntry {
+            uri: dest_uri,
+            parent_uri: Some(dest_dir_uri.canonical_directory()?),
+            name: dest_name,
+            kind: ResourceKind::File,
+            size_bytes: Some(buffer.len() as u64),
+            modified_at: src_entry.modified_at,
+            attrs: Default::default(),
+            is_link: false,
+        });
+        Ok(FileOpOutcome::Completed(entry))
+    }
+
+    /// Moves a single file across distinct VFS schemes: verifies source supports deletion
+    /// before writing the destination, copies atomically, then deletes source only after write succeeds.
+    pub fn move_entry_cross_scheme(
+        &self,
+        src_uri: &ResourceUri,
+        dest_dir_uri: &ResourceUri,
+        policy: ConflictPolicy,
+        cancel: &CancelToken,
+        on_progress: &dyn Fn(FileOpProgress),
+    ) -> Result<FileOpOutcome, AppError> {
+        let src_ops = self
+            .provider_for(src_uri)?
+            .as_file_ops()
+            .ok_or_else(|| AppError::unsupported_operation("source_not_removable"))?;
+        match self.copy_entry_cross_scheme(src_uri, dest_dir_uri, policy, cancel, on_progress)? {
+            FileOpOutcome::Skipped => Ok(FileOpOutcome::Skipped),
+            FileOpOutcome::Completed(entry) => {
+                src_ops.delete_permanent(src_uri, cancel)?;
+                Ok(FileOpOutcome::Completed(entry))
+            }
+        }
+    }
 }
 
 impl Default for VfsRouter {
@@ -151,5 +306,87 @@ mod tests {
             .stat(&unknown)
             .expect_err("unsupported scheme must fail");
         assert_eq!(err.code, ErrorCode::UnsupportedUriScheme);
+    }
+
+    #[test]
+    fn cross_scheme_copy_handles_conflicts_and_move_rejects_readonly_source() {
+        use crate::{uri_from_local_path, MemoryVfsProvider};
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("omniview_cross_scheme_{stamp}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mem = MemoryVfsProvider::new();
+        let src_uri = mem
+            .insert("cs1", "sample.txt", b"cross-scheme payload".to_vec(), false)
+            .unwrap();
+        let mut router = VfsRouter::new();
+        router.register(Box::new(LocalFsProvider::default()));
+        router.register(Box::new(mem));
+        let dest_dir = uri_from_local_path(&dir)
+            .unwrap()
+            .canonical_directory()
+            .unwrap();
+        let cancel = CancelToken::new();
+
+        // First copy succeeds.
+        let first = router
+            .copy_entry_cross_scheme(&src_uri, &dest_dir, ConflictPolicy::Skip, &cancel, &|_| {})
+            .unwrap();
+        let copied_entry = match first {
+            FileOpOutcome::Completed(e) => e,
+            FileOpOutcome::Skipped => panic!("expected Completed"),
+        };
+        assert_eq!(copied_entry.name, "sample.txt");
+
+        // Skip policy skips duplicate.
+        let skipped = router
+            .copy_entry_cross_scheme(&src_uri, &dest_dir, ConflictPolicy::Skip, &cancel, &|_| {})
+            .unwrap();
+        assert!(matches!(skipped, FileOpOutcome::Skipped));
+
+        // AutoRename produces `sample (1).txt`.
+        let renamed = router
+            .copy_entry_cross_scheme(
+                &src_uri,
+                &dest_dir,
+                ConflictPolicy::AutoRename,
+                &cancel,
+                &|_| {},
+            )
+            .unwrap();
+        match renamed {
+            FileOpOutcome::Completed(e) => assert_eq!(e.name, "sample (1).txt"),
+            FileOpOutcome::Skipped => panic!("expected auto-renamed file"),
+        }
+
+        // Move from read-only memory:// fails BEFORE mutating destination.
+        let err = router
+            .move_entry_cross_scheme(
+                &src_uri,
+                &dest_dir,
+                ConflictPolicy::Overwrite,
+                &cancel,
+                &|_| {},
+            )
+            .expect_err("read-only source must reject cross-scheme move");
+        assert_eq!(err.params["op"], "source_not_removable");
+
+        // Cancelled token aborts cleanly.
+        let cancelled = CancelToken::new();
+        cancelled.cancel();
+        let err = router
+            .copy_entry_cross_scheme(
+                &src_uri,
+                &dest_dir,
+                ConflictPolicy::Overwrite,
+                &cancelled,
+                &|_| {},
+            )
+            .expect_err("cancelled copy must fail");
+        assert_eq!(err.params["reason"], "cancelled");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
