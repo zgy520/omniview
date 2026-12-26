@@ -25,6 +25,9 @@ export interface CachedEditorSession {
   content: string;
   encoding: EditorEncoding;
   lineEnding: EditorLineEnding;
+  recoveryTimer?: number;
+  recoveryWrite?: Promise<void>;
+  readContent?: () => string;
   revision?: number;
   saving?: boolean;
   dirty: boolean;
@@ -101,6 +104,39 @@ function ensureMutationSubscription(): void {
   });
 }
 
+export function cancelRecovery(draftId: string): void {
+  const entry = sessions.get(draftId);
+  if (!entry) return;
+  window.clearTimeout(entry.recoveryTimer);
+  entry.recoveryTimer = undefined;
+}
+
+// The timer belongs to the draft, not the DOM surface. Hidden drafts read the
+// cached buffer, while visible drafts only materialize text at the deadline.
+export function scheduleDraftRecovery(draftId: string, delay: number): void {
+  const entry = sessions.get(draftId);
+  if (!entry) return;
+  cancelRecovery(draftId);
+  entry.recoveryTimer = window.setTimeout(() => {
+    entry.recoveryTimer = undefined;
+    if (!entry.dirty || sessions.get(draftId) !== entry) return;
+    if (entry.saving) {
+      scheduleDraftRecovery(draftId, delay);
+      return;
+    }
+    entry.recoveryWrite = (entry.recoveryWrite ?? Promise.resolve()).then(async () => {
+      if (!entry.dirty || sessions.get(draftId) !== entry) return;
+      await editorClient.writeRecovery({
+        draftId, uri: entry.missing ? null : entry.uri, title: entry.title,
+        content: entry.readContent?.() ?? entry.content,
+        encoding: entry.encoding, lineEnding: entry.lineEnding,
+      });
+    }).catch((error) => {
+      bgSaveFailureHandler?.({ docId: entry.docId, draftId, uri: entry.uri, reason: 'error', error });
+    });
+  }, delay);
+}
+
 function bindDirtyGuard(entry: CachedEditorSession): void {
   guardCleanups.get(entry.draftId)?.();
   const unreg = registerDirtyGuard({
@@ -112,6 +148,7 @@ function bindDirtyGuard(entry: CachedEditorSession): void {
       if (entry.mountedSave) {
         return entry.mountedSave(false);
       }
+      if (entry.recoveryWrite) await entry.recoveryWrite;
       if (!entry.uri || entry.missing) {
         try {
           const targetUri = await editorClient.pickSaveUri(entry.title);
@@ -195,6 +232,8 @@ function bindDirtyGuard(entry: CachedEditorSession): void {
       }
       entry.dirty = false;
       notifyDirtyGuardChanged();
+      cancelRecovery(entry.draftId);
+      await entry.recoveryWrite;
       await editorClient.discardRecovery(entry.draftId).catch(() => {});
       await editorClient.closeDraft(entry.draftId).catch(() => {});
     },
@@ -251,6 +290,7 @@ export function rebindEditorSessionDoc(
 }
 
 export function removeEditorSessionCache(draftId: string): void {
+  cancelRecovery(draftId);
   guardCleanups.get(draftId)?.();
   guardCleanups.delete(draftId);
   sessions.delete(draftId);
@@ -260,6 +300,7 @@ export function removeEditorSessionCache(draftId: string): void {
 export function clearAllEditorSessionCaches(): void {
   for (const cleanup of guardCleanups.values()) cleanup();
   guardCleanups.clear();
+  for (const id of sessions.keys()) cancelRecovery(id);
   sessions.clear();
   notifyDirtyGuardChanged();
 }

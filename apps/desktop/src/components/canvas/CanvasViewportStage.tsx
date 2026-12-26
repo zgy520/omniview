@@ -114,6 +114,29 @@ interface CanvasBaseline {
   viewport: CanvasViewport;
 }
 
+// Only touched objects participate in conflict detection. Unrelated inserts can coexist.
+function checkedVersions<T extends { id: string; updated_at: number }>(
+  baseline: ReadonlyMap<string, T>,
+  current: T[],
+  changes: T[],
+  deleted: string[],
+  equal: (a: T, b: T) => boolean,
+): T[] {
+  const stored = new Map(current.map((item) => [item.id, item]));
+  const check = (id: string) => {
+    const before = baseline.get(id);
+    const latest = stored.get(id);
+    if (before ? !latest || !equal(before, latest) : latest) throw new Error('canvas_conflict');
+    return latest;
+  };
+  deleted.forEach(check);
+  return changes.map((item) => ({
+    ...item,
+    // An explicit undo of a deletion starts a new edit after the tombstone.
+    updated_at: check(item.id)?.updated_at ?? Date.now(),
+  }));
+}
+
 // A hidden tab must retain its working copy and close guard if persistence fails.
 export const pendingCanvasSaves = new Map<string, {
   pageId: string;
@@ -409,15 +432,28 @@ export function CanvasViewportStage({
 
     setSaveState('saving');
     try {
-      await notesClient.savePagePatch({
-        pageId,
-        viewport: vpChanged ? curVp : null,
-        upsertBlocks,
-        deleteBlockIds,
-        upsertEdges,
-        deleteEdgeIds,
-        sourceViewId: viewId,
-      });
+      const write = async () => {
+        const changingContent = upsertBlocks.some((b) => prev.blocks.has(b.id)) ||
+          upsertEdges.some((e) => prev.edges.has(e.id)) ||
+          deleteBlockIds.length || deleteEdgeIds.length;
+        const current = changingContent ? await notesClient.loadPage(pageId) : null;
+        await notesClient.savePagePatch({
+          pageId,
+          viewport: vpChanged ? curVp : null,
+          upsertBlocks: current
+            ? checkedVersions(prev.blocks, current.blocks, upsertBlocks, deleteBlockIds, blockEqual)
+            : upsertBlocks.map((item) => ({ ...item, updated_at: Date.now() })),
+          deleteBlockIds,
+          upsertEdges: current
+            ? checkedVersions(prev.edges, current.edges, upsertEdges, deleteEdgeIds, edgeEqual)
+            : upsertEdges.map((item) => ({ ...item, updated_at: Date.now() })),
+          deleteEdgeIds,
+          sourceViewId: viewId,
+        });
+      };
+      // Deletes only carry IDs. Serialize their read/check/write across same-origin windows.
+      if (navigator.locks) await navigator.locks.request('omniview:notes:' + pageId, write);
+      else await write();
       lastSavedRef.current = {
         blocks: new Map(curBlocks.map((b) => [b.id, { ...b }])),
         edges: new Map(curEdges.map((e) => [e.id, { ...e }])),
@@ -2453,13 +2489,14 @@ export function CanvasViewportStage({
       }
 
       if (evt.kind === 'deleted') {
-        setBlocks((prev) =>
-          prev.map((b) =>
-            b.source_uri && uriMatchesMutation(b.source_uri, evt.uri, evt.is_dir)
-              ? { ...b, source_missing: true }
-              : b,
-          ),
-        );
+        const markMissing = (b: CanvasBlockDto) =>
+          b.source_uri && uriMatchesMutation(b.source_uri, evt.uri, evt.is_dir)
+            ? { ...b, source_missing: true }
+            : b;
+        setBlocks((prev) => prev.map(markMissing));
+        historyRef.current.mapBlocks(markMissing);
+        const baseline = lastSavedRef.current.blocks;
+        for (const [id, block] of baseline) baseline.set(id, markMissing(block));
       }
     });
   }, []);

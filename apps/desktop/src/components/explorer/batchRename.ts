@@ -265,3 +265,30 @@ export function buildCollisionSafeRenameSteps(pairs: readonly RenamePair[]): Ren
 
   return [...phase1, ...phase2];
 }
+
+/** Execute the same reversible sequence for apply, undo and redo. */
+export async function runBatchRename(
+  pairs: readonly RenamePair[],
+  rename: (uri: string, name: string) => Promise<{ uri: string }>,
+): Promise<string[]> {
+  const live = pairs.map((pair) => pair.uri);
+  const executed: RenameStep[] = [];
+  try {
+    for (const step of buildCollisionSafeRenameSteps(pairs)) {
+      live[step.pairIndex] = (await rename(live[step.pairIndex]!, step.toName)).uri;
+      executed.push(step);
+    }
+    return live;
+  } catch (cause) {
+    const failures: unknown[] = [];
+    for (const step of executed.reverse()) {
+      try {
+        live[step.pairIndex] = (await rename(live[step.pairIndex]!, step.fromName)).uri;
+      } catch (err) {
+        failures.push(err);
+      }
+    }
+    if (failures.length) throw new AggregateError([cause, ...failures]);
+    throw cause;
+  }
+}

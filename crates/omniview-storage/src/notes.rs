@@ -189,6 +189,21 @@ fn collect_block_attachment_ids(
     Ok(ids)
 }
 
+fn invalidate_block_snapshots(
+    tx: &rusqlite::Transaction<'_>,
+    ids: &BTreeSet<String>,
+    now_ms: i64,
+) -> Result<(), AppError> {
+    for id in ids {
+        tx.execute(
+            "UPDATE canvas_blocks SET updated_at = MAX(updated_at + 1, ?2) WHERE id = ?1",
+            params![id, now_ms],
+        )
+        .map_err(|e| db_err("invalidate block snapshot", e))?;
+    }
+    Ok(())
+}
+
 fn clear_source_missing_for_blocks(
     tx: &Transaction<'_>,
     device_id: &str,
@@ -1832,7 +1847,11 @@ impl NotesStoragePort for StorageRepo {
     }
 
     fn load_page(&self, page_id: &str, device_id: &str) -> Result<NotePageSnapshot, AppError> {
-        let conn = self.lock_reader();
+        let mut reader = self.lock_reader();
+        // Keep the block, its references and the edges on the same SQLite snapshot.
+        let conn = reader
+            .transaction()
+            .map_err(|e| db_err("read canvas snapshot", e))?;
         let (page, viewport) = conn
             .query_row(
                 "SELECT p.id, p.section_id, p.title, p.sort_order, p.updated_at,
@@ -2078,8 +2097,11 @@ impl NotesStoragePort for StorageRepo {
                         device_id = excluded.device_id,
                         hlc_ts = excluded.hlc_ts,
                         deleted_at_hlc = NULL,
-                        updated_at = excluded.updated_at
-                     WHERE canvas_blocks.page_id = excluded.page_id",
+                        updated_at = MAX(excluded.updated_at, canvas_blocks.updated_at + 1)
+                 WHERE canvas_blocks.page_id = excluded.page_id
+                   AND (?15 IS NULL OR
+                        (canvas_blocks.deleted_at_hlc IS NULL AND canvas_blocks.updated_at = ?15) OR
+                        (canvas_blocks.deleted_at_hlc IS NOT NULL AND canvas_blocks.updated_at < ?15))",
                     params![
                         &b.id,
                         &patch.page_id,
@@ -2095,11 +2117,12 @@ impl NotesStoragePort for StorageRepo {
                         device_id,
                         hlc_ts,
                         now_ms,
+                        patch.source_view_id.as_ref().map(|_| b.updated_at),
                     ],
                 )
                 .map_err(|e| db_err("upsert canvas_block", e))?;
             if affected == 0 {
-                return Err(AppError::internal("note_block_page_mismatch"));
+                return Err(AppError::internal("note_block_conflict"));
             }
 
             let prev_atts = collect_block_attachment_ids(
@@ -2231,7 +2254,7 @@ impl NotesStoragePort for StorageRepo {
             )?;
             let changed = tx
                 .execute(
-                    "UPDATE canvas_blocks SET deleted_at_hlc = ?3, hlc_ts = ?3, updated_at = ?4
+                    "UPDATE canvas_blocks SET deleted_at_hlc = ?3, hlc_ts = ?3, updated_at = MAX(updated_at + 1, ?4)
                      WHERE id = ?1 AND page_id = ?2 AND deleted_at_hlc IS NULL",
                     params![id, &patch.page_id, hlc_ts, now_ms],
                 )
@@ -2247,7 +2270,7 @@ impl NotesStoragePort for StorageRepo {
             )
             .map_err(|e| db_err("cascade tombstone canvas_block_ref", e))?;
             tx.execute(
-                "UPDATE canvas_edges SET deleted_at_hlc = ?3, hlc_ts = ?3, updated_at = ?4
+                "UPDATE canvas_edges SET deleted_at_hlc = ?3, hlc_ts = ?3, updated_at = MAX(updated_at + 1, ?4)
                  WHERE page_id = ?2 AND deleted_at_hlc IS NULL
                    AND (from_block_id = ?1 OR to_block_id = ?1)",
                 params![id, &patch.page_id, hlc_ts, now_ms],
@@ -2256,7 +2279,7 @@ impl NotesStoragePort for StorageRepo {
         }
 
         for e in &patch.upsert_edges {
-            tx.execute(
+            let affected = tx.execute(
                 "INSERT INTO canvas_edges (
                     id, page_id, from_block_id, to_block_id, from_port, to_port,
                     style_json, label, device_id, hlc_ts, deleted_at_hlc, updated_at
@@ -2271,8 +2294,11 @@ impl NotesStoragePort for StorageRepo {
                     device_id = excluded.device_id,
                     hlc_ts = excluded.hlc_ts,
                     deleted_at_hlc = NULL,
-                    updated_at = excluded.updated_at
-                 WHERE canvas_edges.page_id = excluded.page_id",
+                    updated_at = MAX(excluded.updated_at, canvas_edges.updated_at + 1)
+                 WHERE canvas_edges.page_id = excluded.page_id
+                   AND (?12 IS NULL OR
+                        (canvas_edges.deleted_at_hlc IS NULL AND canvas_edges.updated_at = ?12) OR
+                        (canvas_edges.deleted_at_hlc IS NOT NULL AND canvas_edges.updated_at < ?12))",
                 params![
                     &e.id,
                     &patch.page_id,
@@ -2285,14 +2311,18 @@ impl NotesStoragePort for StorageRepo {
                     device_id,
                     hlc_ts,
                     now_ms,
+                    patch.source_view_id.as_ref().map(|_| e.updated_at),
                 ],
             )
             .map_err(|e| db_err("upsert canvas_edge", e))?;
+            if affected == 0 {
+                return Err(AppError::internal("note_edge_conflict"));
+            }
         }
 
         for id in &patch.delete_edge_ids {
             tx.execute(
-                "UPDATE canvas_edges SET deleted_at_hlc = ?3, hlc_ts = ?3, updated_at = ?4
+                "UPDATE canvas_edges SET deleted_at_hlc = ?3, hlc_ts = ?3, updated_at = MAX(updated_at + 1, ?4)
                  WHERE id = ?1 AND page_id = ?2 AND deleted_at_hlc IS NULL",
                 params![id, &patch.page_id, hlc_ts, now_ms],
             )
@@ -2662,6 +2692,7 @@ impl NotesStoragePort for StorageRepo {
             }
         }
 
+        invalidate_block_snapshots(&tx, &affected_blocks, now_ms)?;
         clear_source_missing_for_blocks(&tx, device_id, &affected_blocks, now_ms)?;
         tx.commit().map_err(|e| db_err("commit relocate_uris", e))?;
         Ok(affected_pages.into_iter().collect())
@@ -2744,6 +2775,7 @@ impl NotesStoragePort for StorageRepo {
             }
         }
 
+        invalidate_block_snapshots(&tx, &affected_blocks, now_ms)?;
         for block_id in &affected_blocks {
             tx.execute(
                 "INSERT INTO canvas_block_local_state (block_id, device_id, source_missing, updated_at)
@@ -2798,6 +2830,54 @@ mod tests {
             schema_version: 1,
             updated_at: 100,
         }
+    }
+
+    #[test]
+    fn stale_view_cannot_overwrite_or_revive_a_block_even_within_one_millisecond() {
+        let db_path = temp_db_path("stale");
+        let repo = StorageRepo::open(&db_path).expect("open v007");
+        assert_eq!(LATEST_SCHEMA_VERSION, 8);
+
+        let nb = repo
+            .create_notebook("nb-1", "Main", "dev-a", "0001:0:dev-a", 10)
+            .unwrap();
+        let sec = repo
+            .create_section("sec-1", &nb.id, "Ideas", "dev-a", "0002:0:dev-a", 20)
+            .unwrap();
+        let page = repo
+            .create_page("pg-1", &sec.id, "Board", "dev-a", "0003:0:dev-a", 30)
+            .unwrap();
+
+        let mut patch = NotesSavePagePatchArgs {
+            page_id: page.id.clone(),
+            viewport: None,
+            upsert_blocks: vec![make_block("b", &page.id, "text", "{}")],
+            delete_block_ids: vec![],
+            upsert_edges: vec![],
+            delete_edge_ids: vec![],
+            source_view_id: Some("view".into()),
+        };
+        let write = |args: &NotesSavePagePatchArgs| {
+            repo.apply_page_patch(args, "dev-a", "0004:0:dev-a", 100)
+        };
+        write(&patch).unwrap();
+        patch.upsert_blocks[0].x = 50.0;
+        write(&patch).unwrap();
+        patch.upsert_blocks[0].x = 60.0;
+        assert!(write(&patch).is_err());
+        let snap = repo.load_page(&page.id, "dev-a").unwrap();
+        assert_eq!(snap.blocks[0].x, 50.0);
+        patch.upsert_blocks.clear();
+        patch.delete_block_ids.push("b".into());
+        write(&patch).unwrap();
+        patch.delete_block_ids.clear();
+        patch.upsert_blocks = snap.blocks;
+        assert!(write(&patch).is_err());
+        assert!(repo.load_page(&page.id, "dev-a").unwrap().blocks.is_empty());
+        patch.upsert_blocks[0].updated_at = 200;
+        write(&patch).unwrap();
+        drop(repo);
+        let _ = std::fs::remove_file(db_path);
     }
 
     #[test]

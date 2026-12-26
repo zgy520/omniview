@@ -5,6 +5,7 @@ import { applyLocaleToDocument, defaultManifest, initI18nWithManifest } from '..
 import { LightweightTextEditor } from '../components/editor/LightweightTextEditor';
 import { DirtyCloseDialog } from '../components/DirtyCloseDialog';
 import { buildExplorerContextActions } from '../components/explorer/contextActions';
+import { getEditorSessionCache, removeEditorSessionCache } from '../services/editorSessionCache';
 import { editorClient } from '../services/editorClient';
 import { publishResourceMutated } from '../services/resourceMutationBus';
 import {
@@ -56,6 +57,27 @@ describe('P2-04 LightweightTextEditor & dirty close guard', () => {
   afterEach(() => {
     setDirtyPromptResolver(null);
     applyLocaleToDocument(defaultManifest, 'en');
+  });
+
+  it('persists the latest hidden draft without requiring another input', async () => {
+    const app = await renderWithI18n(
+      <LightweightTextEditor viewId="wal-hidden" draftId="wal-hidden"
+        initialUri="file:///D:/a.txt" initialTitle="a.txt" initialContent="buffer"
+        initialEncoding="utf8" initialLineEnding="lf" />
+    );
+    vi.useFakeTimers();
+    try {
+      fireEvent.change(screen.getByTestId('editor-eol-select'), { target: { value: 'crlf' } });
+      app.unmount();
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(getEditorSessionCache('wal-hidden')?.dirty).toBe(true);
+      expect(editorClient.writeRecovery).toHaveBeenCalledWith(expect.objectContaining({
+        draftId: 'wal-hidden', content: 'buffer', lineEnding: 'crlf',
+      }));
+    } finally {
+      vi.useRealTimers();
+      removeEditorSessionCache('wal-hidden');
+    }
   });
 
   it('keeps edits made while the save response is in flight dirty', async () => {

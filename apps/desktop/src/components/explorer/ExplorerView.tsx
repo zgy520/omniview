@@ -72,7 +72,7 @@ import {
 import { ExplorerFileOpDialogs, type ExplorerFileOpDialogState } from './ExplorerFileOpDialogs';
 import { BatchRenameModal } from './BatchRenameModal';
 import {
-  buildCollisionSafeRenameSteps,
+  runBatchRename,
   type BatchRenameItemInput,
   type BatchRenamePlanEntry,
 } from './batchRename';
@@ -2224,7 +2224,9 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     }
   };
 
+  const batchBusyRef = useRef(false);
   const undoLastFileOp = useCallback(async () => {
+    if (batchBusyRef.current) return;
     const entry = fileUndoRef.current.pop();
     if (!entry) {
       setFileOpNotice(t('explorer.undo_nothing'));
@@ -2318,13 +2320,17 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           oldName: p.newName,
           newName: p.previousName,
         }));
-        const steps = buildCollisionSafeRenameSteps(reversePairs);
-        const liveUris = entry.pairs.map((p) => p.currentUri);
-        for (const step of steps) {
-          const curUri = liveUris[step.pairIndex];
-          if (!curUri) continue;
-          const res = await explorerClient.rename(curUri, step.toName);
-          liveUris[step.pairIndex] = res.uri;
+        batchBusyRef.current = true;
+        let liveUris: string[];
+        try {
+          liveUris = await runBatchRename(reversePairs, (from, to) => explorerClient.rename(from, to));
+        } catch (error) {
+          // Only retry when rollback restored the entire original batch.
+          if (!(error instanceof AggregateError)) fileUndoRef.current.pushFromRedo(entry);
+          await runSerializedRefresh().catch(() => {});
+          throw error;
+        } finally {
+          batchBusyRef.current = false;
         }
         fileUndoRef.current.pushRedo({
           kind: 'batch_rename',
@@ -2345,6 +2351,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   }, [applySelection, focusSurface, runSerializedRefresh, t]);
 
   const redoLastFileOp = useCallback(async () => {
+    if (batchBusyRef.current) return;
     const entry = fileUndoRef.current.popRedo();
     if (!entry) return;
     try {
@@ -2421,13 +2428,17 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           oldName: p.previousName,
           newName: p.newName,
         }));
-        const steps = buildCollisionSafeRenameSteps(forwardPairs);
-        const liveUris = entry.pairs.map((p) => p.currentUri);
-        for (const step of steps) {
-          const curUri = liveUris[step.pairIndex];
-          if (!curUri) continue;
-          const res = await explorerClient.rename(curUri, step.toName);
-          liveUris[step.pairIndex] = res.uri;
+        batchBusyRef.current = true;
+        let liveUris: string[];
+        try {
+          liveUris = await runBatchRename(forwardPairs, (from, to) => explorerClient.rename(from, to));
+        } catch (error) {
+          // Only retry when rollback restored the entire original batch.
+          if (!(error instanceof AggregateError)) fileUndoRef.current.pushRedo(entry);
+          await runSerializedRefresh().catch(() => {});
+          throw error;
+        } finally {
+          batchBusyRef.current = false;
         }
         fileUndoRef.current.pushFromRedo({
           kind: 'batch_rename',
@@ -2914,20 +2925,12 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
 
   const applyBatchRename = useCallback(
     async (entries: BatchRenamePlanEntry[]) => {
-      if (entries.length === 0) return;
+      if (entries.length === 0 || batchBusyRef.current) return;
       setFileOpBusy(true);
       const pairs = entries.map((e) => ({ uri: e.uri, oldName: e.oldName, newName: e.newName }));
-      const steps = buildCollisionSafeRenameSteps(pairs);
-      const liveUris = pairs.map((p) => p.uri);
-      const executed: Array<{ pairIndex: number; revertToName: string }> = [];
+      batchBusyRef.current = true;
       try {
-        for (const step of steps) {
-          const curUri = liveUris[step.pairIndex];
-          if (!curUri) continue;
-          const res = await explorerClient.rename(curUri, step.toName);
-          liveUris[step.pairIndex] = res.uri;
-          executed.push({ pairIndex: step.pairIndex, revertToName: step.fromName });
-        }
+        const liveUris = await runBatchRename(pairs, (from, to) => explorerClient.rename(from, to));
         fileUndoRef.current.push({
           kind: 'batch_rename',
           pairs: pairs.map((p, idx) => ({
@@ -2942,22 +2945,10 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         setFileOpNotice(t('explorer.batch_rename_done', { count: pairs.length }));
         focusSurface();
       } catch (err) {
-        // Roll back completed intermediate/temp renames in reverse order so no
-        // `*.__ov_ren_*__` temp filenames remain stranded on disk on partial failure.
-        for (let i = executed.length - 1; i >= 0; i -= 1) {
-          const done = executed[i]!;
-          const curUri = liveUris[done.pairIndex];
-          if (!curUri) continue;
-          try {
-            const rev = await explorerClient.rename(curUri, done.revertToName);
-            liveUris[done.pairIndex] = rev.uri;
-          } catch {
-            // best-effort rollback
-          }
-        }
         await runSerializedRefresh().catch(() => {});
         setFileOpNotice(formatFsErr(err));
       } finally {
+        batchBusyRef.current = false;
         setFileOpBusy(false);
       }
     },
@@ -4381,7 +4372,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           <div
             role="status"
             data-testid="explorer-transfer-progress"
-            className="flex min-w-0 shrink-0 items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-fg)]"
+            className="order-last flex min-w-0 shrink-0 items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-fg)]"
           >
             <span className="min-w-0 truncate">
               {t(activeTransfer.mode === 'move' ? 'explorer.transfer_moving' : 'explorer.transfer_copying')}
@@ -4406,7 +4397,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           <div
             role="status"
             data-testid="explorer-file-op-notice"
-            className="flex min-w-0 shrink-0 items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-log-error-bg)] px-3 py-1.5 text-xs text-[var(--ov-danger)]"
+            className="order-last flex min-w-0 shrink-0 items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-log-error-bg)] px-3 py-1.5 text-xs text-[var(--ov-danger)]"
           >
             <span className="min-w-0 wrap-anywhere">{fileOpNotice}</span>
             <button

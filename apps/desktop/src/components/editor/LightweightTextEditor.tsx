@@ -70,6 +70,8 @@ import type {
 import { editorClient } from '../../services/editorClient';
 import {
   getEditorSessionCache,
+  cancelRecovery,
+  scheduleDraftRecovery,
   initEditorSessionCache,
   updateEditorSessionCache,
 } from '../../services/editorSessionCache';
@@ -418,7 +420,6 @@ export function LightweightTextEditor({
   indentKindRef.current = indentKind;
   const tabSizeRef = useRef(tabSize);
   tabSizeRef.current = tabSize;
-  const recoveryTimerRef = useRef<number | null>(null);
   const byteCountTimerRef = useRef<number | null>(null);
   const autoSaveTimerRef = useRef<number | null>(null);
   const autoSaveRef = useRef(autoSave);
@@ -452,32 +453,13 @@ export function LightweightTextEditor({
     return cmRef.current?.state.doc.toString() ?? initialContent;
   }, [initialContent]);
 
-  const clearRecoveryTimer = useCallback(() => {
-    if (recoveryTimerRef.current !== null) {
-      window.clearTimeout(recoveryTimerRef.current);
-      recoveryTimerRef.current = null;
-    }
-  }, []);
+  const clearRecoveryTimer = useCallback(() => cancelRecovery(draftId), [draftId]);
 
   const scheduleRecovery = useCallback(() => {
     const entry = getEditorSessionCache(draftId);
     if (entry) entry.revision = (entry.revision ?? 0) + 1;
-    clearRecoveryTimer();
-    recoveryTimerRef.current = window.setTimeout(() => {
-      recoveryTimerRef.current = null;
-      if (!dirtyRef.current) return;
-      void editorClient
-        .writeRecovery({
-          draftId,
-          uri: uriRef.current,
-          title: titleRef.current,
-          content: currentContent(),
-          encoding: encodingRef.current,
-          lineEnding: lineEndingRef.current,
-        })
-        .catch(() => {});
-    }, RECOVERY_DEBOUNCE_MS);
-  }, [clearRecoveryTimer, currentContent, draftId]);
+    scheduleDraftRecovery(draftId, RECOVERY_DEBOUNCE_MS);
+  }, [draftId]);
 
   const persist = useCallback(
     async (targetUri: string | null, forceOverwrite: boolean): Promise<boolean> => {
@@ -497,6 +479,7 @@ export function LightweightTextEditor({
           lineEnding: lineEndingRef.current,
           forceOverwrite,
         };
+        if (entry.recoveryWrite) await entry.recoveryWrite;
         const res = targetUri
           ? await editorClient.saveAs({ ...request, targetUri })
           : await editorClient.save(request);
@@ -513,6 +496,7 @@ export function LightweightTextEditor({
         // Acknowledging an older snapshot must not dismiss a newer dirty guard.
         const clean = revision === entry.revision;
         if (clean) clearRecoveryTimer();
+        else scheduleDraftRecovery(draftId, RECOVERY_DEBOUNCE_MS);
         setConflict(null);
         setUri(res.uri);
         setTitle(res.title);
@@ -706,7 +690,6 @@ export function LightweightTextEditor({
     });
     if (autoFocusRef.current) view.focus();
     return () => {
-      clearRecoveryTimer();
       if (byteCountTimerRef.current !== null) {
         window.clearTimeout(byteCountTimerRef.current);
         byteCountTimerRef.current = null;
@@ -792,18 +775,21 @@ export function LightweightTextEditor({
       setDirty(false);
       updateEditorSessionCache(draftId, { dirty: false });
       notifyDirtyGuardChanged();
+      await getEditorSessionCache(draftId)?.recoveryWrite;
       await editorClient.discardRecovery(draftId).catch(() => {});
       await editorClient.closeDraft(draftId).catch(() => {});
     };
     updateEditorSessionCache(draftId, {
       viewId,
       docId: docId ?? -1,
+      readContent: currentContent,
       mountedSave,
       mountedDiscard,
       onSavedUri,
     });
     return () => {
       updateEditorSessionCache(draftId, {
+        readContent: undefined,
         mountedSave: undefined,
         mountedDiscard: undefined,
       });

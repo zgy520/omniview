@@ -4,6 +4,7 @@ import { I18nextProvider } from 'react-i18next';
 import { applyLocaleToDocument, defaultManifest, initI18nWithManifest } from '../i18n';
 import {
   buildCollisionSafeRenameSteps,
+  runBatchRename,
   computeBatchRenamePlan,
   DEFAULT_BATCH_RENAME_RULE,
 } from '../components/explorer/batchRename';
@@ -22,6 +23,24 @@ describe('P2-24 batchRename planner', () => {
     { uri: 'file:///D:/work/photo_a.jpg', name: 'photo_a.jpg', isDir: false },
     { uri: 'file:///D:/work/photo_b.jpg', name: 'photo_b.jpg', isDir: false },
   ];
+
+  it('rolls back successful steps on a conflict and permits a retry', async () => {
+    const names = new Set(['a-01', 'b-02', 'b']);
+    const rename = async (from: string, to: string) => {
+      if (names.has(to)) throw new Error('occupied');
+      expect(names.delete(from)).toBe(true);
+      names.add(to);
+      return { uri: to };
+    };
+    const pairs = [
+      { uri: 'a-01', oldName: 'a-01', newName: 'a' },
+      { uri: 'b-02', oldName: 'b-02', newName: 'b' },
+    ];
+    await expect(runBatchRename(pairs, rename)).rejects.toThrow('occupied');
+    expect(names).toEqual(new Set(['a-01', 'b-02', 'b']));
+    names.delete('b');
+    expect(await runBatchRename(pairs, rename)).toEqual(['a', 'b']);
+  });
 
   it('applies prefix, suffix, and numbering while preserving file extension', () => {
     const plan = computeBatchRenamePlan(
