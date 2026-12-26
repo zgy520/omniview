@@ -1,5 +1,5 @@
 import { useCallback, useRef, type MutableRefObject } from 'react';
-import type { HistoryState } from '../generated/core';
+import type { EditorSessionSnapshot, HistoryState } from '../generated/core';
 import { requestTextDiff, type CompareMode, type CompareTarget } from '../components/explorer/compare';
 import { isDirectoryUri } from '../components/explorer/directoryUri';
 import { noteFormalOpen } from '../components/explorer/previewLimiter';
@@ -41,6 +41,8 @@ export interface UseDocumentOpenActionsOptions {
   suppressLateEdit: (policy: Promise<HistoryState>) => void;
   refreshRecentFiles: () => Promise<void>;
   handleRequestEdit: (tab: DocOpenResponse, ctx?: { line?: number; encoding?: string }) => Promise<void>;
+  editingSessionsRef?: MutableRefObject<Record<number, EditorSessionSnapshot & { initialDirty?: boolean }>>;
+  onReloadedEditSession?: (docId: number, oldDraftId: string, fresh: EditorSessionSnapshot) => void;
   showShellToast: (message: string) => void;
   closeContextMenu: () => void;
   closeFileMenu: () => void;
@@ -77,6 +79,8 @@ export function useDocumentOpenActions({
   suppressLateEdit,
   refreshRecentFiles,
   handleRequestEdit,
+  editingSessionsRef,
+  onReloadedEditSession,
   showShellToast,
   closeContextMenu,
   closeFileMenu,
@@ -122,6 +126,8 @@ export function useDocumentOpenActions({
   const mutationsCtx = {
     reloadingDocIdsRef,
     replaceTabSeqRef,
+    editingSessionsRef,
+    onReloadedEditSession,
     history,
     suppressLateEdit,
     refreshRecentFiles,

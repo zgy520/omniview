@@ -262,6 +262,17 @@ export const systemClient = {
     });
   },
 
+  async onOsFileDrop(
+    handler: (payload: { uris: string[]; x: number; y: number }) => void,
+  ): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) {
+      return () => {};
+    }
+    return listenDesktopEvent(DESKTOP_EVENTS.osFileDrop, (payload) => {
+      handler(payload);
+    });
+  },
+
   async onExplorerPreviewUri(handler: (uri: string) => void): Promise<UnlistenFn> {
     if (!isTauriRuntime()) {
       return () => {};

@@ -8,7 +8,10 @@ import type {
   NotesProbeFileResult,
 } from '../../generated/core';
 import { notesClient } from '../../services/notesClient';
-import { publishNotesPageChanged } from '../../services/notesBridge';
+import {
+  publishNotesPageChanged,
+  registerCanvasOsDropHandler,
+} from '../../services/notesBridge';
 import { isTauriRuntime } from '../../services/transport';
 import { systemClient } from '../../services/systemClient';
 import { editorClient } from '../../services/editorClient';
@@ -1441,6 +1444,68 @@ export function CanvasViewportStage({
     });
   }, []);
 
+  const importFileUrisAt = useCallback(
+    async (uris: string[], wx: number, wy: number) => {
+      const largeQueue: Array<{ probe: NotesProbeFileResult; pos?: { wx: number; wy: number } }> = [];
+      for (let i = 0; i < uris.length; i += 1) {
+        const uri = uris[i]!;
+        const pos = { wx: wx + i * 24, wy: wy + i * 24 };
+        if (uri.split(/[?#]/)[0]?.endsWith('/')) {
+          setNoticeError(t('notes.drop_folder_unsupported'));
+          continue;
+        }
+        try {
+          const probe = await notesClient.probeFileUri(uri);
+          const kind = classifyMediaKind(probe.mime, probe.title);
+          if (kind === 'file') {
+            const dot = probe.title.lastIndexOf('.');
+            const ext = dot > 0 ? probe.title.slice(dot + 1).toLowerCase() : '';
+            insertBlock(
+              'file',
+              { title: probe.title, ext, sizeBytes: probe.size_bytes, uri: probe.uri },
+              { wx: pos.wx, wy: pos.wy, w: 260, h: 120, sourceUri: probe.uri },
+            );
+          } else if (
+            (kind === 'audio' || kind === 'video') &&
+            probe.size_bytes > LARGE_MEDIA_THRESHOLD_BYTES
+          ) {
+            largeQueue.push({ probe, pos });
+            continue;
+          } else {
+            await ingestFileUriWithMode(probe, 'managed', pos);
+          }
+        } catch {
+          setNoticeError(t('notes.save_failed'));
+        }
+      }
+      if (largeQueue.length > 0) {
+        setPendingLargeMediaQueue((prev) => [...prev, ...largeQueue]);
+      }
+    },
+    [ingestFileUriWithMode, insertBlock, t],
+  );
+
+  useEffect(() => {
+    return registerCanvasOsDropHandler({
+      containsPoint: (clientX, clientY) => {
+        const el = stageRef.current;
+        if (!el) return false;
+        const rect = el.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return false;
+        return (
+          clientX >= rect.left &&
+          clientX <= rect.right &&
+          clientY >= rect.top &&
+          clientY <= rect.bottom
+        );
+      },
+      handleDrop: (uris, clientX, clientY) => {
+        const { wx, wy } = screenToWorld(clientX, clientY);
+        void importFileUrisAt(uris, wx, wy);
+      },
+    });
+  }, [importFileUrisAt, screenToWorld]);
+
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
     const { wx, wy } = screenToWorld(e.clientX, e.clientY);
 
@@ -1465,43 +1530,7 @@ export function CanvasViewportStage({
     }
     if (explorerUris.length > 0) {
       e.preventDefault();
-      void (async () => {
-        const largeQueue: Array<{ probe: NotesProbeFileResult; pos?: { wx: number; wy: number } }> = [];
-        for (let i = 0; i < explorerUris.length; i += 1) {
-          const uri = explorerUris[i]!;
-          const pos = { wx: wx + i * 24, wy: wy + i * 24 };
-          if (uri.split(/[?#]/)[0]?.endsWith('/')) {
-            setNoticeError(t('notes.drop_folder_unsupported'));
-            continue;
-          }
-          try {
-            const probe = await notesClient.probeFileUri(uri);
-            const kind = classifyMediaKind(probe.mime, probe.title);
-            if (kind === 'file') {
-              const dot = probe.title.lastIndexOf('.');
-              const ext = dot > 0 ? probe.title.slice(dot + 1).toLowerCase() : '';
-              insertBlock(
-                'file',
-                { title: probe.title, ext, sizeBytes: probe.size_bytes, uri: probe.uri },
-                { wx: pos.wx, wy: pos.wy, w: 260, h: 120, sourceUri: probe.uri },
-              );
-            } else if (
-              (kind === 'audio' || kind === 'video') &&
-              probe.size_bytes > LARGE_MEDIA_THRESHOLD_BYTES
-            ) {
-              largeQueue.push({ probe, pos });
-              continue;
-            } else {
-              await ingestFileUriWithMode(probe, 'managed', pos);
-            }
-          } catch {
-            setNoticeError(t('notes.save_failed'));
-          }
-        }
-        if (largeQueue.length > 0) {
-          setPendingLargeMediaQueue((prev) => [...prev, ...largeQueue]);
-        }
-      })();
+      void importFileUrisAt(explorerUris, wx, wy);
       return;
     }
 

@@ -231,6 +231,9 @@ pub struct EditorRecoveryItem {
     pub line_ending: EditorLineEnding,
     pub updated_at_ms: u64,
     pub size_bytes: u64,
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub baseline: Option<EditorStatSnapshot>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -32,8 +32,9 @@ use shell::{
     normalize_arg_to_uri, queue_external_uri, resolve_launch_uris,
 };
 use state::{
-    AppState, EVENT_CLOSE_REQUESTED, EVENT_DRAG_STATE, EVENT_EXPLORER_PREVIEW_URI,
-    EVENT_OPEN_EXTERNAL_URI, MAIN_WINDOW_LABEL, SNAPSHOT_HOTKEY_PREF_KEY, SNAPSHOT_OVERLAY_LABEL,
+    AppState, OsFileDropPayload, EVENT_CLOSE_REQUESTED, EVENT_DRAG_STATE,
+    EVENT_EXPLORER_PREVIEW_URI, EVENT_OPEN_EXTERNAL_URI, EVENT_OS_FILE_DROP, MAIN_WINDOW_LABEL,
+    SNAPSHOT_HOTKEY_PREF_KEY, SNAPSHOT_OVERLAY_LABEL,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -148,24 +149,30 @@ pub fn run() {
                 } else {
                     let state = window.state::<AppState>();
                     state.directory_watches.release_window(window.label());
-                    let (demand, docs, explorer, workspace) = {
+                    let (demand, docs, drafts, explorer, workspace) = {
                         let mut reg = state
                             .window_registry
                             .lock()
                             .unwrap_or_else(|p| p.into_inner());
                         let docs = reg.docs_for_window(window.label());
+                        let drafts = reg.take_drafts_for_window(window.label());
                         let explorer = reg.take_explorer(window.label());
                         let demand = reg.unregister_window(window.label());
                         state.handoff_payloads.lock().unwrap_or_else(|p| p.into_inner())
                             .retain(|token, _| reg.pending(token).is_some());
                         let workspace = if state.allow_close.load(Ordering::SeqCst) { None } else { reg.merged_workspace().ok().flatten() };
-                        (demand, docs, explorer, workspace)
+                        (demand, docs, drafts, explorer, workspace)
                     };
                     let app = window.app_handle().clone();
                     tauri::async_runtime::spawn_blocking(move || {
                         let state = app.state::<AppState>();
                         for resource in explorer {
                             let _ = commands::explorer::release(&state.engine, resource);
+                        }
+                        for draft_id in drafts {
+                            let _ = state.engine.editor_close_draft_args(
+                                omniview_engine::EditorCloseDraftArgs { draft_id },
+                            );
                         }
                         for id in docs {
                             state::cleanup_attachment_temp_dirs(&state, Some(id));
@@ -206,14 +213,27 @@ pub fn run() {
                 tauri::DragDropEvent::Leave => {
                     let _ = window.emit_to(window.label(), EVENT_DRAG_STATE, false);
                 }
-                tauri::DragDropEvent::Drop { paths, .. } => {
+                tauri::DragDropEvent::Drop { paths, position } => {
                     let _ = window.emit_to(window.label(), EVENT_DRAG_STATE, false);
+                    let scale = window.scale_factor().unwrap_or(1.0);
+                    let logical_x = position.x / scale;
+                    let logical_y = position.y / scale;
                     let (window, paths) = (window.clone(), paths.clone());
                     tauri::async_runtime::spawn_blocking(move || {
-                        for uri in paths.iter().filter_map(|path| existing_path_to_uri(path)) {
-                            if queue_external_uri(uri.clone()) {
-                                let _ = window.emit_to(window.label(), EVENT_OPEN_EXTERNAL_URI, uri);
-                            }
+                        let uris: Vec<String> = paths
+                            .iter()
+                            .filter_map(|path| existing_path_to_uri(path))
+                            .collect();
+                        if !uris.is_empty() {
+                            let _ = window.emit_to(
+                                window.label(),
+                                EVENT_OS_FILE_DROP,
+                                OsFileDropPayload {
+                                    uris,
+                                    x: logical_x,
+                                    y: logical_y,
+                                },
+                            );
                         }
                     });
                 }

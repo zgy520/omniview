@@ -475,6 +475,9 @@ pub trait NotesStoragePort: Send + Sync {
         now_ms: i64,
     ) -> Result<(), AppError>;
     fn increment_attachment_ref(&self, att_id: &str, hlc_ts: &str) -> Result<i64, AppError>;
+    fn list_live_managed_attachments(&self) -> Result<Vec<CanvasAttachmentDto>, AppError> {
+        Ok(Vec::new())
+    }
     fn list_orphan_managed_attachments(&self) -> Result<Vec<CanvasAttachmentDto>, AppError>;
     fn relocate_uris(
         &self,

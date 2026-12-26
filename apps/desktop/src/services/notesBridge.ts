@@ -174,3 +174,36 @@ export async function saveSnapshotToActiveDir(
     },
   });
 }
+
+export interface CanvasOsDropHandler {
+  containsPoint: (clientX: number, clientY: number) => boolean;
+  handleDrop: (uris: string[], clientX: number, clientY: number) => void;
+}
+
+const canvasOsDropHandlers = new Set<CanvasOsDropHandler>();
+
+/**
+ * Registers an active Infinite Canvas viewport so OS-level Tauri `DragDrop`
+ * events dropped over it import media/files as blocks instead of opening tabs.
+ */
+export function registerCanvasOsDropHandler(handler: CanvasOsDropHandler): () => void {
+  canvasOsDropHandlers.add(handler);
+  return () => {
+    canvasOsDropHandlers.delete(handler);
+  };
+}
+
+export function tryDispatchCanvasOsDrop(
+  uris: string[],
+  clientX: number,
+  clientY: number,
+): boolean {
+  if (uris.length === 0) return false;
+  for (const handler of canvasOsDropHandlers) {
+    if (handler.containsPoint(clientX, clientY)) {
+      handler.handleDrop(uris, clientX, clientY);
+      return true;
+    }
+  }
+  return false;
+}

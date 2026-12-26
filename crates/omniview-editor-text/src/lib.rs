@@ -177,14 +177,22 @@ impl TextEditorPort for TextEditorService {
             .filter(|s| !s.is_empty())
             .map(ResourceUri::parse)
             .transpose()?;
-        let baseline = parsed_uri
-            .as_ref()
-            .and_then(|u| self.fs.open_read(u).ok())
-            .and_then(|h| h.live_stat().ok().flatten());
-        let draft_id = args
-            .recovery_draft_id
+        let recovery_id = args.recovery_draft_id.clone().filter(|s| !s.is_empty());
+        // Preserve the pre-crash OCC baseline stored in the WAL so external edits
+        // made while OmniView was closed are caught instead of silently overwritten.
+        let baseline = recovery_id
+            .as_deref()
+            .and_then(|rid| {
+                recovery::read_recovery_baseline(self.fs.as_ref(), &self.app_data_dir_uri, rid)
+            })
+            .or_else(|| {
+                parsed_uri
+                    .as_ref()
+                    .and_then(|u| self.fs.open_read(u).ok())
+                    .and_then(|h| h.live_stat().ok().flatten())
+            });
+        let draft_id = recovery_id
             .clone()
-            .filter(|s| !s.is_empty())
             .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
         let title = args
             .title
@@ -207,7 +215,7 @@ impl TextEditorPort for TextEditorService {
                     uri: parsed_uri.clone(),
                     title: title.clone(),
                     baseline,
-                    recovery_draft_id: args.recovery_draft_id.filter(|s| !s.is_empty()),
+                    recovery_draft_id: recovery_id,
                 },
             );
 
@@ -327,19 +335,43 @@ impl TextEditorPort for TextEditorService {
             ));
         }
 
+        let (same_as_current, current_baseline) = {
+            let sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
+            let draft = sessions.get(&args.draft_id);
+            let same = draft.and_then(|d| d.uri.as_ref()).is_some_and(|cur| {
+                normalize_uri_for_compare(cur.as_str())
+                    == normalize_uri_for_compare(target_uri.as_str())
+            });
+            (same, draft.and_then(|d| d.baseline))
+        };
+
         // Check if caller wants overwrite confirmation when saving onto a different existing file.
-        if !args.force_overwrite {
-            let same_as_current = self
-                .sessions
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .get(&args.draft_id)
-                .and_then(|d| d.uri.as_ref())
-                .is_some_and(|cur| {
-                    normalize_uri_for_compare(cur.as_str())
-                        == normalize_uri_for_compare(target_uri.as_str())
-                });
-            if !same_as_current && self.fs.stat(&target_uri).is_ok() {
+        if !args.force_overwrite && !same_as_current && self.fs.stat(&target_uri).is_ok() {
+            let (disk_text, disk_stat) = self.read_disk_for_conflict(&target_uri, args.encoding);
+            let local_lf = normalize_to_lf(&args.content);
+            let (conflict_diff, conflict_truncated) =
+                compute_line_diff(&disk_text, &local_lf, MAX_CONFLICT_DIFF_ROWS);
+            return Ok(EditorSaveResult {
+                status: EditorSaveStatus::Conflict,
+                uri: target_uri.as_str().to_string(),
+                title,
+                size_bytes: bytes.len() as u64,
+                baseline: disk_stat,
+                conflict_diff,
+                conflict_truncated,
+            });
+        }
+
+        let expected = if !args.force_overwrite && same_as_current {
+            current_baseline.as_ref()
+        } else {
+            None
+        };
+        let new_stat = match self.fs.write_atomic(&target_uri, &bytes, expected) {
+            Ok(stat) => stat,
+            Err(err)
+                if !args.force_overwrite && same_as_current && Self::is_conflict_error(&err) =>
+            {
                 let (disk_text, disk_stat) =
                     self.read_disk_for_conflict(&target_uri, args.encoding);
                 let local_lf = normalize_to_lf(&args.content);
@@ -355,9 +387,8 @@ impl TextEditorPort for TextEditorService {
                     conflict_truncated,
                 });
             }
-        }
-
-        let new_stat = self.fs.write_atomic(&target_uri, &bytes, None)?;
+            Err(err) => return Err(err),
+        };
         let linked_recovery = {
             let mut sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
             let entry = sessions
@@ -393,11 +424,28 @@ impl TextEditorPort for TextEditorService {
     }
 
     fn write_recovery(&self, args: EditorRecoveryWriteArgs) -> Result<(), AppError> {
-        recovery::write_recovery(self.fs.as_ref(), &self.app_data_dir_uri, &args)
+        let baseline = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&args.draft_id)
+            .and_then(|d| d.baseline.as_ref().map(EditorStatSnapshot::from));
+        recovery::write_recovery(self.fs.as_ref(), &self.app_data_dir_uri, &args, baseline)
     }
 
     fn list_recoveries(&self) -> Result<Vec<EditorRecoveryItem>, AppError> {
-        recovery::list_recoveries(self.fs.as_ref(), &self.app_data_dir_uri)
+        let exclude: std::collections::BTreeSet<String> = {
+            let sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
+            let mut ids = std::collections::BTreeSet::new();
+            for (draft_id, draft) in sessions.iter() {
+                ids.insert(draft_id.clone());
+                if let Some(ref rec_id) = draft.recovery_draft_id {
+                    ids.insert(rec_id.clone());
+                }
+            }
+            ids
+        };
+        recovery::list_recoveries(self.fs.as_ref(), &self.app_data_dir_uri, &exclude)
     }
 
     fn discard_recovery(&self, draft_id: &str) -> Result<(), AppError> {
@@ -419,34 +467,52 @@ impl TextEditorPort for TextEditorService {
         target_uri: Option<&ResourceUri>,
         is_dir: bool,
     ) {
-        let mut sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
-        match kind {
-            ResourceMutationKind::Renamed | ResourceMutationKind::Moved => {
-                let Some(dest) = target_uri else { return };
-                for draft in sessions.values_mut() {
-                    let Some(cur) = draft.uri.as_ref() else {
-                        continue;
-                    };
-                    if let Some(relocated) = relocate_uri(cur, old_uri, dest, is_dir) {
-                        draft.title = relocated
-                            .last_segment()
-                            .unwrap_or_else(|| draft.title.clone());
-                        draft.uri = Some(relocated);
+        let mut relocated_wals: Vec<(String, String, String)> = Vec::new();
+        {
+            let mut sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
+            match kind {
+                ResourceMutationKind::Renamed | ResourceMutationKind::Moved => {
+                    let Some(dest) = target_uri else { return };
+                    for (draft_id, draft) in sessions.iter_mut() {
+                        let Some(cur) = draft.uri.as_ref() else {
+                            continue;
+                        };
+                        if let Some(relocated) = relocate_uri(cur, old_uri, dest, is_dir) {
+                            let next_title = relocated
+                                .last_segment()
+                                .unwrap_or_else(|| draft.title.clone());
+                            draft.title = next_title.clone();
+                            draft.uri = Some(relocated.clone());
+                            relocated_wals.push((
+                                draft_id.clone(),
+                                relocated.as_str().to_string(),
+                                next_title,
+                            ));
+                        }
                     }
                 }
-            }
-            ResourceMutationKind::Deleted => {
-                for draft in sessions.values_mut() {
-                    let Some(cur) = draft.uri.as_ref() else {
-                        continue;
-                    };
-                    let affected = uri_matches_target(cur.as_str(), old_uri.as_str(), is_dir);
-                    if affected {
-                        draft.baseline = None;
+                ResourceMutationKind::Deleted => {
+                    for draft in sessions.values_mut() {
+                        let Some(cur) = draft.uri.as_ref() else {
+                            continue;
+                        };
+                        let affected = uri_matches_target(cur.as_str(), old_uri.as_str(), is_dir);
+                        if affected {
+                            draft.baseline = None;
+                        }
                     }
                 }
+                ResourceMutationKind::Created | ResourceMutationKind::Copied => {}
             }
-            ResourceMutationKind::Created | ResourceMutationKind::Copied => {}
+        }
+        for (draft_id, next_uri, next_title) in relocated_wals {
+            recovery::update_recovery_uri(
+                self.fs.as_ref(),
+                &self.app_data_dir_uri,
+                &draft_id,
+                &next_uri,
+                &next_title,
+            );
         }
     }
 
@@ -710,7 +776,8 @@ mod tests {
             .unwrap();
         assert_eq!(snap.uri.as_deref(), Some(uri));
         assert_eq!(snap.draft_id, "rec-123");
-        assert_eq!(svc.list_recoveries().unwrap().len(), 1);
+        // Live session in memory must NOT reappear in list_recoveries (prevents cross-window WAL collision).
+        assert!(svc.list_recoveries().unwrap().is_empty());
 
         let saved = svc
             .save(EditorSaveArgs {
@@ -724,6 +791,76 @@ mod tests {
         assert_eq!(saved.status, EditorSaveStatus::Saved);
         assert_eq!(fs.get(uri).unwrap(), b"recovered content updated");
         assert!(svc.list_recoveries().unwrap().is_empty());
+    }
+
+    #[test]
+    fn wal_restore_preserves_pre_crash_occ_baseline_and_save_as_checks_occ() {
+        let fs = Arc::new(MockEditorFs::default());
+        let uri = "file:///D:/work/post_crash.md";
+        fs.put(uri, b"v1".to_vec());
+        let app_data = ResourceUri::parse("file:///D:/appdata/").unwrap();
+        let svc = TextEditorService::new(Arc::clone(&fs) as Arc<dyn EditorFsPort>, app_data);
+
+        let opened = svc
+            .open_file(EditorOpenFileArgs {
+                uri: uri.to_string(),
+                preferred_encoding: None,
+                initial_line: None,
+            })
+            .unwrap();
+        svc.write_recovery(EditorRecoveryWriteArgs {
+            draft_id: opened.draft_id.clone(),
+            uri: Some(uri.to_string()),
+            title: "post_crash.md".to_string(),
+            content: "unsaved local edit".to_string(),
+            encoding: EditorEncoding::Utf8,
+            line_ending: EditorLineEnding::Lf,
+        })
+        .unwrap();
+        // Simulate process restart + external edit while app was closed.
+        svc.close_draft(&opened.draft_id).unwrap();
+        fs.put(uri, b"external v2 edit".to_vec());
+
+        let recs = svc.list_recoveries().unwrap();
+        assert_eq!(recs.len(), 1);
+        assert!(recs[0].baseline.is_some());
+
+        let restored = svc
+            .create_draft(EditorCreateDraftArgs {
+                title: Some(recs[0].title.clone()),
+                initial_text: Some(recs[0].content.clone()),
+                encoding: Some(recs[0].encoding),
+                line_ending: Some(recs[0].line_ending),
+                uri: recs[0].uri.clone(),
+                recovery_draft_id: Some(recs[0].draft_id.clone()),
+            })
+            .unwrap();
+
+        let save_res = svc
+            .save(EditorSaveArgs {
+                draft_id: restored.draft_id.clone(),
+                content: "unsaved local edit".to_string(),
+                encoding: EditorEncoding::Utf8,
+                line_ending: EditorLineEnding::Lf,
+                force_overwrite: false,
+            })
+            .unwrap();
+        assert_eq!(save_res.status, EditorSaveStatus::Conflict);
+        assert_eq!(fs.get(uri).unwrap(), b"external v2 edit");
+
+        // save_as onto the same URI without force_overwrite must also detect OCC conflict.
+        let save_as_res = svc
+            .save_as(EditorSaveAsArgs {
+                draft_id: restored.draft_id,
+                target_uri: uri.to_string(),
+                content: "unsaved local edit".to_string(),
+                encoding: EditorEncoding::Utf8,
+                line_ending: EditorLineEnding::Lf,
+                force_overwrite: false,
+            })
+            .unwrap();
+        assert_eq!(save_as_res.status, EditorSaveStatus::Conflict);
+        assert_eq!(fs.get(uri).unwrap(), b"external v2 edit");
     }
 
     #[test]
@@ -821,6 +958,10 @@ mod tests {
             "file:///D:/appdata/recovery/broken.wal",
             b"{not-json".to_vec(),
         );
+
+        // Live draft in memory is excluded from list_recoveries; after restart (close_draft) it appears.
+        assert!(svc.list_recoveries().unwrap().is_empty());
+        svc.close_draft(&draft.draft_id).unwrap();
 
         let list = svc.list_recoveries().unwrap();
         assert_eq!(list.len(), 1);

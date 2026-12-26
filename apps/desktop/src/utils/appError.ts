@@ -152,5 +152,8 @@ export function appErrorI18nKey(err: AppErrorPayload): string {
   if (err.params.reason === 'file_too_large') {
     return 'editor.file_too_large';
   }
+  if (err.params.reason === 'editor_save_conflict') {
+    return 'editor.conflict_desc';
+  }
   return `errors.${err.code}`;
 }

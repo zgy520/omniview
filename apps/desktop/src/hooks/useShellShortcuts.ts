@@ -171,7 +171,7 @@ export function useShellShortcuts(options: UseShellShortcutsOptions) {
           return false;
         }
         if (
-          matchesActionShortcut(e, 'reload_tab', overrides) ||
+          (!ctx.isEditable && matchesActionShortcut(e, 'reload_tab', overrides)) ||
           (target?.kind === 'directory' && e.key === 'F5' && !ctx.mod && !e.altKey && !e.shiftKey)
         ) {
           e.preventDefault();

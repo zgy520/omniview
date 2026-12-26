@@ -15,6 +15,7 @@ import {
   initEditorSessionCache,
   rebindEditorSessionDoc,
   removeEditorSessionCache,
+  setEditorBackgroundSaveFailureHandler,
   updateEditorSessionCache,
 } from '../services/editorSessionCache';
 import { engineClient } from '../services/engineClient';
@@ -76,6 +77,30 @@ export function useEditorDraftLifecycle({
     Record<number, { line: number; seq: number }>
   >({});
   const [recoveries, setRecoveries] = useState<EditorRecoveryItem[]>([]);
+
+  useEffect(() => {
+    setEditorBackgroundSaveFailureHandler((info) => {
+      useAppStore.getState().selectTab(info.docId);
+      if (info.reason === 'conflict') {
+        setLastError({
+          code: 'INTERNAL_ERROR',
+          params: { reason: 'editor_save_conflict' },
+          recoverable: true,
+          uri: info.uri ?? undefined,
+          docId: info.docId,
+        });
+      } else {
+        setLastError({
+          ...normalizeAppError(info.error),
+          uri: info.uri ?? undefined,
+          docId: info.docId,
+        });
+      }
+    });
+    return () => {
+      setEditorBackgroundSaveFailureHandler(null);
+    };
+  }, [setLastError]);
 
   useEffect(() => {
     let cancelled = false;
@@ -158,6 +183,9 @@ export function useEditorDraftLifecycle({
       const existingTab = state.tabs.find((tb) => tb.doc_id === docId);
       removeEditorSessionCache(session.draft_id);
       await editorClient.closeDraft(session.draft_id).catch(() => {});
+      const nextSessions = { ...editingSessionsRef.current };
+      delete nextSessions[docId];
+      editingSessionsRef.current = nextSessions;
       setEditingSessions((prev) => {
         const next = { ...prev };
         delete next[docId];
@@ -194,6 +222,46 @@ export function useEditorDraftLifecycle({
         if (recovery) {
           // Keep the on-disk .wal until the user saves or explicitly discards it.
           setRecoveries((prev) => prev.filter((item) => item.draft_id !== recovery.draft_id));
+        }
+        // Crash-recovery dedup: if session restore already opened this file URI,
+        // upgrade that existing tab in place instead of spawning a duplicate draft tab.
+        const existingTab = recovery?.uri
+          ? useAppStore.getState().tabs.find((tb) => {
+              const target = recovery.uri!;
+              if (tb.uri === target) return true;
+              return target.startsWith('file:') && tb.uri.toLowerCase() === target.toLowerCase();
+            })
+          : undefined;
+        if (existingTab) {
+          const existingViewId =
+            useAppStore.getState().viewBindings[existingTab.doc_id]?.viewId ??
+            `doc-${existingTab.doc_id}`;
+          initEditorSessionCache({
+            viewId: existingViewId,
+            docId: existingTab.doc_id,
+            draftId: snap.draft_id,
+            uri: snap.uri,
+            title: snap.title,
+            content: snap.content,
+            encoding: snap.encoding,
+            lineEnding: snap.line_ending,
+            dirty: true,
+            missing: false,
+            savedAny: false,
+            wordWrap: false,
+            fontSize: 13,
+            mdPreviewOpen: false,
+            autoSave: false,
+          });
+          setEditingSessions((prev) => ({
+            ...prev,
+            [existingTab.doc_id]: {
+              ...snap,
+              initialDirty: true,
+            },
+          }));
+          useAppStore.getState().selectTab(existingTab.doc_id);
+          return;
         }
         const draftTab = createEditorDraftTab(snap);
         const draftDocId = draftTab.doc_id;
@@ -371,6 +439,9 @@ export function useEditorDraftLifecycle({
     if (!editSession) return false;
     removeEditorSessionCache(editSession.draft_id);
     await editorClient.closeDraft(editSession.draft_id).catch(() => {});
+    const nextSessions = { ...editingSessionsRef.current };
+    delete nextSessions[docId];
+    editingSessionsRef.current = nextSessions;
     setEditingSessions((prev) => {
       const next = { ...prev };
       delete next[docId];

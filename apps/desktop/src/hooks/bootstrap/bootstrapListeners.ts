@@ -2,7 +2,7 @@ import type { MutableRefObject } from 'react';
 import type { HistoryState } from '../../generated/core';
 import { engineClient } from '../../services/engineClient';
 import { notifySourceChangedBlocked } from '../../services/externalChangeRegistry';
-import { publishNotesPageChanged } from '../../services/notesBridge';
+import { publishNotesPageChanged, tryDispatchCanvasOsDrop } from '../../services/notesBridge';
 import { publishFileOpProgress, publishResourceMutated } from '../../services/resourceMutationBus';
 import { useAppStore } from '../../store/appStore';
 import { sameShellTabs } from '../../store/useAppStoreEq';
@@ -93,6 +93,16 @@ export async function registerBootstrapListeners(ctx: BootstrapListenersContext)
         if (externalUriTimer === null) {
           externalUriTimer = window.setTimeout(flushExternalUriBatch, EXTERNAL_URI_BATCH_MS);
         }
+      }),
+    ),
+    register(
+      engineClient.onOsFileDrop((payload) => {
+        if (ctx.isCancelled() || !payload?.uris?.length) return;
+        if (tryDispatchCanvasOsDrop(payload.uris, payload.x, payload.y)) {
+          return;
+        }
+        const policy = ctx.history.capture();
+        void ctx.openManyRef.current(payload.uris, policy);
       }),
     ),
     register(

@@ -816,45 +816,49 @@ impl NotesStoragePort for StorageRepo {
 
         let mut touched_att_ids: BTreeSet<String> = BTreeSet::new();
         for b in &patch.upsert_blocks {
-            tx.execute(
-                "INSERT INTO canvas_blocks (
-                    id, page_id, block_type, x, y, w, h, z_index,
-                    payload_json, fallback_text, schema_version,
-                    device_id, hlc_ts, deleted_at_hlc, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, NULL, ?14)
-                 ON CONFLICT(id) DO UPDATE SET
-                    block_type = excluded.block_type,
-                    x = excluded.x,
-                    y = excluded.y,
-                    w = excluded.w,
-                    h = excluded.h,
-                    z_index = excluded.z_index,
-                    payload_json = excluded.payload_json,
-                    fallback_text = excluded.fallback_text,
-                    schema_version = excluded.schema_version,
-                    device_id = excluded.device_id,
-                    hlc_ts = excluded.hlc_ts,
-                    deleted_at_hlc = NULL,
-                    updated_at = excluded.updated_at
-                 WHERE canvas_blocks.page_id = excluded.page_id",
-                params![
-                    &b.id,
-                    &patch.page_id,
-                    &b.block_type,
-                    b.x,
-                    b.y,
-                    b.w,
-                    b.h,
-                    b.z_index,
-                    &b.payload_json,
-                    &b.fallback_text,
-                    b.schema_version,
-                    device_id,
-                    hlc_ts,
-                    now_ms,
-                ],
-            )
-            .map_err(|e| db_err("upsert canvas_block", e))?;
+            let affected = tx
+                .execute(
+                    "INSERT INTO canvas_blocks (
+                        id, page_id, block_type, x, y, w, h, z_index,
+                        payload_json, fallback_text, schema_version,
+                        device_id, hlc_ts, deleted_at_hlc, updated_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, NULL, ?14)
+                     ON CONFLICT(id) DO UPDATE SET
+                        block_type = excluded.block_type,
+                        x = excluded.x,
+                        y = excluded.y,
+                        w = excluded.w,
+                        h = excluded.h,
+                        z_index = excluded.z_index,
+                        payload_json = excluded.payload_json,
+                        fallback_text = excluded.fallback_text,
+                        schema_version = excluded.schema_version,
+                        device_id = excluded.device_id,
+                        hlc_ts = excluded.hlc_ts,
+                        deleted_at_hlc = NULL,
+                        updated_at = excluded.updated_at
+                     WHERE canvas_blocks.page_id = excluded.page_id",
+                    params![
+                        &b.id,
+                        &patch.page_id,
+                        &b.block_type,
+                        b.x,
+                        b.y,
+                        b.w,
+                        b.h,
+                        b.z_index,
+                        &b.payload_json,
+                        &b.fallback_text,
+                        b.schema_version,
+                        device_id,
+                        hlc_ts,
+                        now_ms,
+                    ],
+                )
+                .map_err(|e| db_err("upsert canvas_block", e))?;
+            if affected == 0 {
+                return Err(AppError::internal("note_block_page_mismatch"));
+            }
 
             let prev_atts = collect_block_attachment_ids(
                 &tx,
@@ -946,22 +950,37 @@ impl NotesStoragePort for StorageRepo {
         }
 
         for id in &patch.delete_block_ids {
+            let owned: Option<i64> = tx
+                .query_row(
+                    "SELECT 1 FROM canvas_blocks WHERE id = ?1 AND page_id = ?2",
+                    params![id, &patch.page_id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|e| db_err("check canvas_block ownership", e))?;
+            if owned.is_none() {
+                continue;
+            }
             let block_atts = collect_block_attachment_ids(
                 &tx,
                 "SELECT attachment_id FROM canvas_block_attachments WHERE block_id = ?1",
                 id,
             )?;
-            touched_att_ids.extend(block_atts);
-            tx.execute(
-                "UPDATE canvas_blocks SET deleted_at_hlc = ?3, hlc_ts = ?3, updated_at = ?4
-                 WHERE id = ?1 AND page_id = ?2 AND deleted_at_hlc IS NULL",
-                params![id, &patch.page_id, hlc_ts, now_ms],
-            )
-            .map_err(|e| db_err("tombstone canvas_block", e))?;
+            let changed = tx
+                .execute(
+                    "UPDATE canvas_blocks SET deleted_at_hlc = ?3, hlc_ts = ?3, updated_at = ?4
+                     WHERE id = ?1 AND page_id = ?2 AND deleted_at_hlc IS NULL",
+                    params![id, &patch.page_id, hlc_ts, now_ms],
+                )
+                .map_err(|e| db_err("tombstone canvas_block", e))?;
+            if changed > 0 {
+                touched_att_ids.extend(block_atts);
+            }
             tx.execute(
                 "UPDATE canvas_block_refs SET deleted_at_hlc = ?2, hlc_ts = ?2, updated_at = ?3
-                 WHERE block_id = ?1 AND deleted_at_hlc IS NULL",
-                params![id, hlc_ts, now_ms],
+                 WHERE block_id = ?1 AND deleted_at_hlc IS NULL
+                   AND EXISTS (SELECT 1 FROM canvas_blocks WHERE id = ?1 AND page_id = ?4)",
+                params![id, hlc_ts, now_ms, &patch.page_id],
             )
             .map_err(|e| db_err("cascade tombstone canvas_block_ref", e))?;
             tx.execute(
@@ -1152,6 +1171,48 @@ impl NotesStoragePort for StorageRepo {
         .map_err(|e| db_err("read attachment ref_count", e))
     }
 
+    fn list_live_managed_attachments(&self) -> Result<Vec<CanvasAttachmentDto>, AppError> {
+        let conn = self.lock_reader();
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, blake3_hash, mime, size_bytes, storage_mode, local_uri, ref_count
+                 FROM canvas_attachments
+                 WHERE storage_mode = 'managed'
+                   AND deleted_at_hlc IS NULL
+                   AND ref_count > 0",
+            )
+            .map_err(|e| db_err("prepare live managed attachments", e))?;
+        let rows = stmt
+            .query_map([], |row| {
+                let mode_raw: String = row.get(4)?;
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?,
+                    mode_raw,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, i64>(6)?,
+                ))
+            })
+            .map_err(|e| db_err("query live managed attachments", e))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, blake3_hash, mime, size_bytes, mode_raw, local_uri, ref_count) =
+                row.map_err(|e| db_err("read live managed attachment", e))?;
+            out.push(CanvasAttachmentDto {
+                id,
+                blake3_hash,
+                mime,
+                size_bytes,
+                storage_mode: NotesAttachmentMode::from_db(&mode_raw)?,
+                local_uri,
+                ref_count,
+            });
+        }
+        Ok(out)
+    }
+
     fn list_orphan_managed_attachments(&self) -> Result<Vec<CanvasAttachmentDto>, AppError> {
         let conn = self.lock_reader();
         let mut stmt = conn
@@ -1159,15 +1220,7 @@ impl NotesStoragePort for StorageRepo {
                 "SELECT id, blake3_hash, mime, size_bytes, storage_mode, local_uri, ref_count
                  FROM canvas_attachments
                  WHERE storage_mode = 'managed'
-                   AND (ref_count <= 0 OR deleted_at_hlc IS NOT NULL)
-                   AND NOT EXISTS (
-                     SELECT 1 FROM canvas_attachments live
-                     WHERE live.storage_mode = 'managed'
-                       AND live.deleted_at_hlc IS NULL
-                       AND live.ref_count > 0
-                       AND live.blake3_hash = canvas_attachments.blake3_hash
-                       AND live.mime = canvas_attachments.mime
-                   )",
+                   AND (ref_count <= 0 OR deleted_at_hlc IS NOT NULL)",
             )
             .map_err(|e| db_err("prepare orphan managed attachments", e))?;
         let rows = stmt
@@ -1809,6 +1862,107 @@ mod tests {
         repo.clear_recent_files("dev-1").unwrap();
         assert_eq!(repo.list_tree().unwrap().pages.len(), 1);
         assert!(repo.get_attachment("att-keep").unwrap().is_some());
+
+        drop(repo);
+        let _ = std::fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn cross_page_block_upsert_and_delete_are_rejected_without_corrupting_relations() {
+        let db_path = temp_db_path("cross_page_guard");
+        let repo = StorageRepo::open(&db_path).unwrap();
+        let nb = repo
+            .create_notebook("nb-1", "NB", "dev-1", "0001:0:dev-1", 1)
+            .unwrap();
+        let sec = repo
+            .create_section("sec-1", &nb.id, "Sec", "dev-1", "0002:0:dev-1", 2)
+            .unwrap();
+        let page_a = repo
+            .create_page("pg-a", &sec.id, "A", "dev-1", "0003:0:dev-1", 3)
+            .unwrap();
+        let page_b = repo
+            .create_page("pg-b", &sec.id, "B", "dev-1", "0004:0:dev-1", 4)
+            .unwrap();
+        repo.insert_attachment(
+            &CanvasAttachmentDto {
+                id: "att-a".to_string(),
+                blake3_hash: "aabbccdd".to_string(),
+                mime: "image/png".to_string(),
+                size_bytes: 32,
+                storage_mode: NotesAttachmentMode::Managed,
+                local_uri: None,
+                ref_count: 1,
+            },
+            "dev-1",
+            "0005:0:dev-1",
+            5,
+        )
+        .unwrap();
+
+        let mut blk_a = make_block("blk-a", &page_a.id, "doc_ref", r#"{"title":"Doc"}"#);
+        blk_a.attachment_ids = vec!["att-a".to_string()];
+        blk_a.source_uri = Some("file:///D:/a.md".to_string());
+        repo.apply_page_patch(
+            &NotesSavePagePatchArgs {
+                page_id: page_a.id.clone(),
+                viewport: None,
+                upsert_blocks: vec![blk_a.clone()],
+                delete_block_ids: vec![],
+                upsert_edges: vec![],
+                delete_edge_ids: vec![],
+                source_view_id: None,
+            },
+            "dev-1",
+            "0006:0:dev-1",
+            6,
+        )
+        .unwrap();
+
+        // Attempt to overwrite Page A's block via Page B patch: must error and roll back.
+        let mut spoof = blk_a.clone();
+        spoof.page_id = page_b.id.clone();
+        spoof.attachment_ids = vec![];
+        spoof.source_uri = None;
+        let err = repo.apply_page_patch(
+            &NotesSavePagePatchArgs {
+                page_id: page_b.id.clone(),
+                viewport: None,
+                upsert_blocks: vec![spoof],
+                delete_block_ids: vec![],
+                upsert_edges: vec![],
+                delete_edge_ids: vec![],
+                source_view_id: None,
+            },
+            "dev-1",
+            "0007:0:dev-1",
+            7,
+        );
+        assert!(err.is_err(), "cross-page upsert must be rejected");
+
+        // Attempt to delete Page A's block via Page B patch: must leave Page A intact.
+        repo.apply_page_patch(
+            &NotesSavePagePatchArgs {
+                page_id: page_b.id.clone(),
+                viewport: None,
+                upsert_blocks: vec![],
+                delete_block_ids: vec!["blk-a".to_string()],
+                upsert_edges: vec![],
+                delete_edge_ids: vec![],
+                source_view_id: None,
+            },
+            "dev-1",
+            "0008:0:dev-1",
+            8,
+        )
+        .unwrap();
+
+        let snap_a = repo.load_page(&page_a.id, "dev-1").unwrap();
+        assert_eq!(snap_a.blocks.len(), 1);
+        assert_eq!(snap_a.blocks[0].attachment_ids, vec!["att-a".to_string()]);
+        assert_eq!(
+            snap_a.blocks[0].source_uri.as_deref(),
+            Some("file:///D:/a.md")
+        );
 
         drop(repo);
         let _ = std::fs::remove_file(&db_path);

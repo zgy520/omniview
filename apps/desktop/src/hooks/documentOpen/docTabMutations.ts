@@ -1,6 +1,7 @@
 import type { MutableRefObject } from 'react';
-import type { HistoryState } from '../../generated/core';
+import type { EditorSessionSnapshot, HistoryState } from '../../generated/core';
 import { transferRemoteImageConsent } from '../../components/text/utils/remoteImages';
+import { editorClient } from '../../services/editorClient';
 import { engineClient } from '../../services/engineClient';
 import { clearEpubSpineCache } from '../../services/epubClient';
 import {
@@ -16,15 +17,19 @@ import {
   sanitizeErrorParamsForDisplay,
 } from '../../utils/appError';
 import { isEphemeralUri } from '../../utils/clipboardPreview';
+import { confirmCloseViewsDetailed, hasDirtyViews } from '../../utils/dirtyGuardRegistry';
 import { isPreviewTab } from '../../utils/explorerPreview';
 import { carryReadingProgress } from '../../utils/readingProgress';
 import { formatResourceUriLocation } from '../../utils/resourceUri';
 import { flushViewerState } from '../../utils/viewerFlush';
+import { resolveViewCapabilities } from '../../viewers/viewRegistry';
 import { markDocOpenReady } from './docOpenReady';
 
 export interface DocTabMutationsContext {
   reloadingDocIdsRef: MutableRefObject<Set<number>>;
   replaceTabSeqRef: MutableRefObject<Map<number, number>>;
+  editingSessionsRef?: MutableRefObject<Record<number, EditorSessionSnapshot & { initialDirty?: boolean }>>;
+  onReloadedEditSession?: (docId: number, oldDraftId: string, fresh: EditorSessionSnapshot) => void;
   history: { capture: () => Promise<HistoryState> };
   suppressLateEdit: (policy: Promise<HistoryState>) => void;
   refreshRecentFiles: () => Promise<void>;
@@ -48,8 +53,37 @@ export async function reloadTabDocument(
 ): Promise<boolean> {
   ctx.closeContextMenu();
   const target = useAppStore.getState().tabs.find((tb) => tb.doc_id === docId);
-  if (!target || isEphemeralUri(target.uri) || ctx.reloadingDocIdsRef.current.has(docId)) {
+  if (
+    !target ||
+    !resolveViewCapabilities(target).hasDiskFile ||
+    isEphemeralUri(target.uri) ||
+    ctx.reloadingDocIdsRef.current.has(docId)
+  ) {
     return false;
+  }
+  const activeEdit = ctx.editingSessionsRef?.current[docId];
+  if (activeEdit) {
+    const viewId = useAppStore.getState().viewBindings[docId]?.viewId;
+    if (viewId && hasDirtyViews([viewId])) {
+      const decision = await confirmCloseViewsDetailed([viewId], 'tab');
+      if (!decision.proceed) return false;
+    }
+    ctx.reloadingDocIdsRef.current.add(docId);
+    try {
+      const fresh = await editorClient.openFile({
+        uri: activeEdit.uri ?? target.uri,
+        preferredEncoding: activeEdit.encoding,
+        initialLine: activeEdit.initial_line ?? null,
+      });
+      ctx.onReloadedEditSession?.(docId, activeEdit.draft_id, fresh);
+      ctx.clearShellErrorsForUri(target.uri);
+      return true;
+    } catch (err) {
+      ctx.setLastError({ ...normalizeAppError(err), uri: target.uri, docId, retryKind: 'reload' });
+      return false;
+    } finally {
+      ctx.reloadingDocIdsRef.current.delete(docId);
+    }
   }
   if (useAppStore.getState().hibernatedDocIds.includes(docId)) {
     await ctx.wakeTabIfHibernated(docId);

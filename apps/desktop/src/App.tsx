@@ -447,6 +447,8 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     suppressLateEdit: historyAndPrefs.suppressLateEdit,
     refreshRecentFiles: historyAndPrefs.refreshRecentFiles,
     handleRequestEdit,
+    editingSessionsRef,
+    onReloadedEditSession: handleReloadedEditSession,
     showShellToast,
     closeContextMenu,
     closeFileMenu,

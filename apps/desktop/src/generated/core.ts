@@ -347,7 +347,7 @@ export type EditorSaveResult = { status: EditorSaveStatus, uri: string, title: s
 
 export type EditorRecoveryWriteArgs = { draftId: string, uri?: string | null, title: string, content: string, encoding: EditorEncoding, lineEnding: EditorLineEnding, };
 
-export type EditorRecoveryItem = { draft_id: string, uri: string | null, title: string, content: string, encoding: EditorEncoding, line_ending: EditorLineEnding, updated_at_ms: number, size_bytes: number, };
+export type EditorRecoveryItem = { draft_id: string, uri: string | null, title: string, content: string, encoding: EditorEncoding, line_ending: EditorLineEnding, updated_at_ms: number, size_bytes: number, baseline?: EditorStatSnapshot | null, };
 
 export type EditorDiscardRecoveryArgs = { draftId: string, };
 

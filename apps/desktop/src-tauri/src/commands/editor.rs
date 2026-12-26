@@ -19,23 +19,32 @@ use tauri_plugin_dialog::DialogExt;
 
 #[tauri::command]
 pub(crate) async fn editor_open_file(
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     uri: String,
     preferred_encoding: Option<EditorEncoding>,
     initial_line: Option<u64>,
 ) -> Result<EditorSessionSnapshot, AppError> {
-    spawn_engine(&state, move |engine| {
+    let snap = spawn_engine(&state, move |engine| {
         engine.editor_open_file_args(EditorOpenFileArgs {
             uri,
             preferred_encoding,
             initial_line,
         })
     })
-    .await
+    .await?;
+    state
+        .window_registry
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .track_draft(window.label(), &snap.draft_id);
+    Ok(snap)
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn editor_create_draft(
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     title: Option<String>,
     initial_text: Option<String>,
@@ -44,7 +53,7 @@ pub(crate) async fn editor_create_draft(
     uri: Option<String>,
     recovery_draft_id: Option<String>,
 ) -> Result<EditorSessionSnapshot, AppError> {
-    spawn_engine(&state, move |engine| {
+    let snap = spawn_engine(&state, move |engine| {
         engine.editor_create_draft_args(EditorCreateDraftArgs {
             title,
             initial_text,
@@ -54,7 +63,13 @@ pub(crate) async fn editor_create_draft(
             recovery_draft_id,
         })
     })
-    .await
+    .await?;
+    state
+        .window_registry
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .track_draft(window.label(), &snap.draft_id);
+    Ok(snap)
 }
 
 #[tauri::command]
@@ -145,9 +160,15 @@ pub(crate) async fn editor_discard_recovery(
 
 #[tauri::command]
 pub(crate) async fn editor_close_draft(
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     draft_id: String,
 ) -> Result<(), AppError> {
+    state
+        .window_registry
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .release_draft(window.label(), &draft_id);
     spawn_engine(&state, move |engine| {
         engine.editor_close_draft_args(EditorCloseDraftArgs { draft_id })
     })

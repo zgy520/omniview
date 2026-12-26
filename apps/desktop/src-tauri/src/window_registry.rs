@@ -88,6 +88,7 @@ pub struct WindowRegistry {
     tab_epochs: HashMap<String, u64>,
     pending_handoffs: HashMap<String, PendingHandoff>,
     docs: HashMap<u64, String>,
+    drafts: HashMap<String, String>,
     explorer: HashMap<ExplorerResource, String>,
     workspace_seq: u64,
     restore_epoch: u64,
@@ -111,6 +112,7 @@ impl WindowRegistry {
             tab_epochs: HashMap::new(),
             pending_handoffs: HashMap::new(),
             docs: HashMap::new(),
+            drafts: HashMap::new(),
             explorer: HashMap::new(),
             workspace_seq: 0,
             restore_epoch: 0,
@@ -241,6 +243,44 @@ impl WindowRegistry {
             .iter()
             .filter_map(|(&doc, owner)| (owner == id).then_some(doc))
             .collect()
+    }
+
+    pub fn track_draft(&mut self, window_id: &str, draft_id: &str) -> bool {
+        if !self.windows.contains_key(window_id) {
+            return false;
+        }
+        self.drafts
+            .insert(draft_id.to_owned(), window_id.to_owned());
+        true
+    }
+
+    pub fn release_draft(&mut self, window_id: &str, draft_id: &str) -> bool {
+        if self
+            .drafts
+            .get(draft_id)
+            .is_some_and(|owner| owner == window_id)
+        {
+            self.drafts.remove(draft_id);
+            return true;
+        }
+        false
+    }
+
+    pub fn take_drafts_for_window(&mut self, window_id: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        self.drafts.retain(|draft_id, owner| {
+            if owner == window_id {
+                out.push(draft_id.clone());
+                return false;
+            }
+            true
+        });
+        out
+    }
+
+    #[allow(dead_code)]
+    pub fn is_registered(&self, window_id: &str) -> bool {
+        self.windows.contains_key(window_id)
     }
 
     pub fn pending(&self, token: &str) -> Option<&PendingHandoff> {

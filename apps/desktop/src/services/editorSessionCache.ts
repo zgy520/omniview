@@ -42,6 +42,23 @@ export interface CachedEditorSession {
   onSavedUri?: (uri: string, title: string, sizeBytes: number) => void;
 }
 
+export interface BackgroundSaveFailureInfo {
+  docId: number;
+  draftId: string;
+  uri: string | null;
+  reason: 'conflict' | 'error';
+  error?: unknown;
+}
+
+type BackgroundSaveFailureHandler = (info: BackgroundSaveFailureInfo) => void;
+let bgSaveFailureHandler: BackgroundSaveFailureHandler | null = null;
+
+export function setEditorBackgroundSaveFailureHandler(
+  handler: BackgroundSaveFailureHandler | null,
+): void {
+  bgSaveFailureHandler = handler;
+}
+
 const sessions = new Map<string, CachedEditorSession>();
 const guardCleanups = new Map<string, () => void>();
 let mutationUnsub: (() => void) | null = null;
@@ -90,17 +107,62 @@ function bindDirtyGuard(entry: CachedEditorSession): void {
         return entry.mountedSave(false);
       }
       if (!entry.uri || entry.missing) {
-        const targetUri = await editorClient.pickSaveUri(entry.title);
-        if (!targetUri) return false;
-        const res = await editorClient.saveAs({
+        try {
+          const targetUri = await editorClient.pickSaveUri(entry.title);
+          if (!targetUri) return false;
+          const res = await editorClient.saveAs({
+            draftId: entry.draftId,
+            targetUri,
+            content: entry.content,
+            encoding: entry.encoding,
+            lineEnding: entry.lineEnding,
+            forceOverwrite: false,
+          });
+          if (res.status !== 'saved') {
+            bgSaveFailureHandler?.({
+              docId: entry.docId,
+              draftId: entry.draftId,
+              uri: entry.uri,
+              reason: 'conflict',
+            });
+            return false;
+          }
+          entry.uri = res.uri;
+          entry.title = res.title;
+          entry.missing = false;
+          entry.dirty = false;
+          entry.savedAny = true;
+          entry.onSavedUri?.(res.uri, res.title, res.size_bytes);
+          notifyDirtyGuardChanged();
+          return true;
+        } catch (err) {
+          bgSaveFailureHandler?.({
+            docId: entry.docId,
+            draftId: entry.draftId,
+            uri: entry.uri,
+            reason: 'error',
+            error: err,
+          });
+          return false;
+        }
+      }
+      try {
+        const res = await editorClient.save({
           draftId: entry.draftId,
-          targetUri,
           content: entry.content,
           encoding: entry.encoding,
           lineEnding: entry.lineEnding,
           forceOverwrite: false,
         });
-        if (res.status !== 'saved') return false;
+        if (res.status !== 'saved') {
+          bgSaveFailureHandler?.({
+            docId: entry.docId,
+            draftId: entry.draftId,
+            uri: entry.uri,
+            reason: 'conflict',
+          });
+          return false;
+        }
         entry.uri = res.uri;
         entry.title = res.title;
         entry.missing = false;
@@ -109,23 +171,16 @@ function bindDirtyGuard(entry: CachedEditorSession): void {
         entry.onSavedUri?.(res.uri, res.title, res.size_bytes);
         notifyDirtyGuardChanged();
         return true;
+      } catch (err) {
+        bgSaveFailureHandler?.({
+          docId: entry.docId,
+          draftId: entry.draftId,
+          uri: entry.uri,
+          reason: 'error',
+          error: err,
+        });
+        return false;
       }
-      const res = await editorClient.save({
-        draftId: entry.draftId,
-        content: entry.content,
-        encoding: entry.encoding,
-        lineEnding: entry.lineEnding,
-        forceOverwrite: false,
-      });
-      if (res.status !== 'saved') return false;
-      entry.uri = res.uri;
-      entry.title = res.title;
-      entry.missing = false;
-      entry.dirty = false;
-      entry.savedAny = true;
-      entry.onSavedUri?.(res.uri, res.title, res.size_bytes);
-      notifyDirtyGuardChanged();
-      return true;
     },
     discard: async () => {
       if (entry.mountedDiscard) {

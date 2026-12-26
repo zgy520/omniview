@@ -2,6 +2,8 @@
 
 import type { EngineEvent } from '../core';
 
+export type OsFileDropPayload = { uris: Array<string>, x: number, y: number, };
+
 export type TrayLabels = { tooltip: string, open: string, snapshot: string, quit: string, };
 
 export type OpenExternalUrlArgs = { url: string, };
@@ -124,6 +126,7 @@ export const DESKTOP_SYSTEM_COMMANDS = {
 export const DESKTOP_EVENTS = {
   engineEvent: "omniview://engine-event",
   openExternalUri: "omniview://open-external-uri",
+  osFileDrop: "omniview://os-file-drop",
   explorerPreviewUri: "omniview://explorer-preview-uri",
   directoryChanged: "omniview://directory-changed",
   dragState: "omniview://drag-state",
@@ -135,6 +138,7 @@ export const DESKTOP_EVENTS = {
 export type DesktopEventPayloadMap = {
   "omniview://engine-event": EngineEvent;
   "omniview://open-external-uri": string;
+  "omniview://os-file-drop": OsFileDropPayload;
   "omniview://explorer-preview-uri": string;
   "omniview://directory-changed": string;
   "omniview://drag-state": boolean;
