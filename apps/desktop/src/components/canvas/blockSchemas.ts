@@ -165,24 +165,26 @@ export function parseVideoPayload(raw: string): VideoBlockPayload | null {
   };
 }
 
-export function parseFileCardPayload(raw: string): FileCardPayload | null {
+export function parseFileCardPayload(raw: string, fallbackUri?: string | null): FileCardPayload | null {
   const obj = safeJsonParse<Partial<FileCardPayload>>(raw, {});
-  if (typeof obj.uri !== 'string' || !obj.uri) return null;
+  const uri = fallbackUri || (typeof obj.uri === 'string' ? obj.uri : '');
+  if (!uri) return null;
   return {
     title: typeof obj.title === 'string' ? obj.title : 'file',
     ext: typeof obj.ext === 'string' ? obj.ext : '',
     sizeBytes: typeof obj.sizeBytes === 'number' ? obj.sizeBytes : 0,
-    uri: obj.uri,
+    uri,
     sourceMissing: Boolean(obj.sourceMissing),
   };
 }
 
-export function parseDocRefPayload(raw: string): DocRefPayload | null {
+export function parseDocRefPayload(raw: string, fallbackUri?: string | null): DocRefPayload | null {
   const obj = safeJsonParse<Partial<DocRefPayload>>(raw, {});
-  if (typeof obj.sourceUri !== 'string' || !obj.sourceUri) return null;
+  const sourceUri = fallbackUri || (typeof obj.sourceUri === 'string' ? obj.sourceUri : '');
+  if (!sourceUri) return null;
   return {
     title: typeof obj.title === 'string' ? obj.title : 'document',
-    sourceUri: obj.sourceUri,
+    sourceUri,
     viewerKind: typeof obj.viewerKind === 'string' ? obj.viewerKind : 'doc',
     excerpt: typeof obj.excerpt === 'string' ? obj.excerpt : '',
     lineHint: typeof obj.lineHint === 'number' && Number.isFinite(obj.lineHint) ? obj.lineHint : null,

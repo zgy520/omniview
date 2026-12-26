@@ -44,8 +44,10 @@ const memStore = {
               h: 120,
               z_index: 1,
               payload_json: JSON.stringify({ text: 'Original P1 text', bg: 'default' }),
+              attachment_ids: [],
               source_uri: null,
               anchor_json: null,
+              source_missing: false,
               fallback_text: null,
               schema_version: 1,
               updated_at: 10,
@@ -123,6 +125,48 @@ vi.mock('../services/notesClient', () => ({
     probeFileUri: vi.fn(),
     ingestFileUri: vi.fn(),
     ingestAttachment: vi.fn(),
+    appendDocRef: vi.fn(async (args: {
+      pageId?: string | null;
+      title: string;
+      sourceUri: string;
+      viewerKind?: string | null;
+      excerpt: string;
+      lineHint?: number | null;
+      fileId?: string | null;
+      canonicalKey?: string | null;
+      anchorJson?: string | null;
+    }) => {
+      const targetPageId = args.pageId ?? 'pg-1';
+      const snap = memStore.pagesById.get(targetPageId)!;
+      const block: CanvasBlockDto = {
+        id: `ref-${Date.now()}`,
+        page_id: targetPageId,
+        block_type: 'doc_ref',
+        x: 80,
+        y: 200,
+        w: 300,
+        h: 156,
+        z_index: snap.blocks.length + 1,
+        payload_json: JSON.stringify({
+          title: args.title,
+          viewerKind: args.viewerKind ?? 'text',
+          excerpt: args.excerpt,
+          lineHint: args.lineHint ?? null,
+        }),
+        attachment_ids: [],
+        file_id: args.fileId ?? null,
+        canonical_key: args.canonicalKey ?? null,
+        source_uri: args.sourceUri,
+        anchor_json: args.anchorJson ?? null,
+        source_missing: false,
+        fallback_text: args.excerpt,
+        schema_version: 1,
+        updated_at: Date.now(),
+      };
+      snap.blocks.push(block);
+      return { page_id: targetPageId, block };
+    }),
+    appendImageBlock: vi.fn(),
     pickExportOvnoteUri: vi.fn(),
     exportOvnote: vi.fn(),
     exportMarkdownDir: vi.fn(),

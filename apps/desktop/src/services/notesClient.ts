@@ -8,6 +8,7 @@ import {
   type NotePageSummary,
   type NoteSectionSummary,
   type NotebookSummary,
+  type NotesAppendBlockResult,
   type NotesAttachmentMode,
   type NotesExportResult,
   type NotesExportScope,
@@ -80,6 +81,7 @@ export const notesClient = {
     deleteBlockIds: string[];
     upsertEdges: CanvasEdgeDto[];
     deleteEdgeIds: string[];
+    sourceViewId?: string | null;
   }): Promise<void> {
     await invokeCoreCommand(CORE_COMMANDS.notesSavePagePatch, {
       pageId: args.pageId,
@@ -88,6 +90,58 @@ export const notesClient = {
       deleteBlockIds: args.deleteBlockIds,
       upsertEdges: args.upsertEdges,
       deleteEdgeIds: args.deleteEdgeIds,
+      sourceViewId: args.sourceViewId ?? null,
+    });
+  },
+
+  async appendDocRef(args: {
+    pageId?: string | null;
+    defaultNotebookTitle: string;
+    defaultSectionTitle: string;
+    defaultPageTitle: string;
+    title: string;
+    sourceUri: string;
+    viewerKind?: string | null;
+    excerpt: string;
+    lineHint?: number | null;
+    fileId?: string | null;
+    canonicalKey?: string | null;
+    anchorJson?: string | null;
+  }): Promise<NotesAppendBlockResult> {
+    return invokeCoreCommand(CORE_COMMANDS.notesAppendDocRef, {
+      pageId: args.pageId ?? null,
+      defaultNotebookTitle: args.defaultNotebookTitle,
+      defaultSectionTitle: args.defaultSectionTitle,
+      defaultPageTitle: args.defaultPageTitle,
+      title: args.title,
+      sourceUri: args.sourceUri,
+      viewerKind: args.viewerKind ?? null,
+      excerpt: args.excerpt,
+      lineHint: args.lineHint ?? null,
+      fileId: args.fileId ?? null,
+      canonicalKey: args.canonicalKey ?? null,
+      anchorJson: args.anchorJson ?? null,
+    });
+  },
+
+  async appendImageBlock(args: {
+    pageId?: string | null;
+    defaultNotebookTitle: string;
+    defaultSectionTitle: string;
+    defaultPageTitle: string;
+    mime: string;
+    bytes: Uint8Array;
+    caption?: string | null;
+  }): Promise<NotesAppendBlockResult> {
+    return invoke<NotesAppendBlockResult>('notes_append_image_block', args.bytes, {
+      headers: {
+        'x-omniview-page-id': encodeURIComponent(args.pageId ?? ''),
+        'x-omniview-mime': encodeURIComponent(args.mime),
+        'x-omniview-default-notebook': encodeURIComponent(args.defaultNotebookTitle),
+        'x-omniview-default-section': encodeURIComponent(args.defaultSectionTitle),
+        'x-omniview-default-page': encodeURIComponent(args.defaultPageTitle),
+        'x-omniview-caption': encodeURIComponent(args.caption ?? ''),
+      },
     });
   },
 

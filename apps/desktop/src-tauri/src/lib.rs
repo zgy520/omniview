@@ -404,6 +404,8 @@ pub fn run() {
             commands::notes::notes_delete_page,
             commands::notes::notes_load_page,
             commands::notes::notes_save_page_patch,
+            commands::notes::notes_append_doc_ref,
+            commands::notes::notes_append_image_block,
             commands::notes::notes_register_linked_attachment,
             commands::notes::notes_probe_file_uri,
             commands::notes::notes_ingest_file_uri,

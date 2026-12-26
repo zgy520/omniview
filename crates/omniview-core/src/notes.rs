@@ -19,6 +19,7 @@ pub const NOTES_RENAME_PAGE_COMMAND: &str = "notes_rename_page";
 pub const NOTES_DELETE_PAGE_COMMAND: &str = "notes_delete_page";
 pub const NOTES_LOAD_PAGE_COMMAND: &str = "notes_load_page";
 pub const NOTES_SAVE_PAGE_PATCH_COMMAND: &str = "notes_save_page_patch";
+pub const NOTES_APPEND_DOC_REF_COMMAND: &str = "notes_append_doc_ref";
 pub const NOTES_REGISTER_LINKED_ATTACHMENT_COMMAND: &str = "notes_register_linked_attachment";
 pub const NOTES_PROBE_FILE_URI_COMMAND: &str = "notes_probe_file_uri";
 pub const NOTES_INGEST_FILE_URI_COMMAND: &str = "notes_ingest_file_uri";
@@ -156,8 +157,18 @@ pub struct CanvasBlockDto {
     pub h: f64,
     pub z_index: i64,
     pub payload_json: String,
+    #[serde(default)]
+    pub attachment_ids: Vec<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub file_id: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub canonical_key: Option<String>,
     pub source_uri: Option<String>,
     pub anchor_json: Option<String>,
+    #[serde(default)]
+    pub source_missing: bool,
     pub fallback_text: Option<String>,
     pub schema_version: i64,
     pub updated_at: i64,
@@ -292,6 +303,46 @@ pub struct NotesSavePagePatchArgs {
     pub delete_block_ids: Vec<String>,
     pub upsert_edges: Vec<CanvasEdgeDto>,
     pub delete_edge_ids: Vec<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub source_view_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct NotesAppendDocRefArgs {
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub page_id: Option<String>,
+    pub default_notebook_title: String,
+    pub default_section_title: String,
+    pub default_page_title: String,
+    pub title: String,
+    pub source_uri: String,
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub viewer_kind: Option<String>,
+    pub excerpt: String,
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub line_hint: Option<u64>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub file_id: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub canonical_key: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub anchor_json: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct NotesAppendBlockResult {
+    pub page_id: String,
+    pub block: CanvasBlockDto,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -402,7 +453,7 @@ pub trait NotesStoragePort: Send + Sync {
         now_ms: i64,
     ) -> Result<NotePageSummary, AppError>;
     fn soft_delete_page(&self, page_id: &str, hlc_ts: &str, now_ms: i64) -> Result<(), AppError>;
-    fn load_page(&self, page_id: &str) -> Result<NotePageSnapshot, AppError>;
+    fn load_page(&self, page_id: &str, device_id: &str) -> Result<NotePageSnapshot, AppError>;
     fn apply_page_patch(
         &self,
         patch: &NotesSavePagePatchArgs,
@@ -427,22 +478,21 @@ pub trait NotesStoragePort: Send + Sync {
     fn list_orphan_managed_attachments(&self) -> Result<Vec<CanvasAttachmentDto>, AppError>;
     fn relocate_uris(
         &self,
+        device_id: &str,
         old_uri: &str,
         new_uri: &str,
         is_dir: bool,
         hlc_ts: &str,
         now_ms: i64,
-    ) -> Result<u64, AppError>;
+    ) -> Result<Vec<String>, AppError>;
     fn mark_uri_missing(
         &self,
+        device_id: &str,
         uri: &str,
         is_dir: bool,
         hlc_ts: &str,
         now_ms: i64,
-    ) -> Result<u64, AppError> {
-        let _ = (uri, is_dir, hlc_ts, now_ms);
-        Ok(0)
-    }
+    ) -> Result<Vec<String>, AppError>;
 }
 
 /// External Content-Addressed Storage (CAS) & local media streaming port injected from the kernel.
@@ -478,6 +528,18 @@ pub trait NotesPort: Send + Sync {
     fn delete_page(&self, args: NotesDeletePageArgs) -> Result<(), AppError>;
     fn load_page(&self, args: NotesLoadPageArgs) -> Result<NotePageSnapshot, AppError>;
     fn save_page_patch(&self, args: NotesSavePagePatchArgs) -> Result<(), AppError>;
+    fn append_doc_ref(
+        &self,
+        args: NotesAppendDocRefArgs,
+    ) -> Result<NotesAppendBlockResult, AppError>;
+    fn append_image_bytes(
+        &self,
+        page_id: Option<&str>,
+        defaults: NotesEnsureDefaultPageArgs,
+        mime: &str,
+        bytes: &[u8],
+        caption: Option<&str>,
+    ) -> Result<NotesAppendBlockResult, AppError>;
     fn ingest_managed_attachment(
         &self,
         page_id: &str,
@@ -513,7 +575,7 @@ pub trait NotesPort: Send + Sync {
         old_uri: &ResourceUri,
         target_uri: Option<&ResourceUri>,
         is_dir: bool,
-    );
+    ) -> Vec<String>;
     fn export_ovnote(&self, args: NotesExportOvnoteArgs) -> Result<NotesExportResult, AppError>;
     fn export_markdown_dir(
         &self,

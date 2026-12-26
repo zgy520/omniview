@@ -13,6 +13,8 @@ import { IconClose } from '../../Icons';
 export interface VideoBlockProps {
   pageId: string;
   payloadJson: string;
+  sourceUri?: string | null;
+  sourceMissing?: boolean;
   onChangePayload: (nextJson: string) => void;
   onOpenWithDefaultApp?: (uri: string) => void;
 }
@@ -36,6 +38,8 @@ function makeNoteId(): string {
 export function VideoBlock({
   pageId,
   payloadJson,
+  sourceUri,
+  sourceMissing,
   onChangePayload,
   onOpenWithDefaultApp,
 }: VideoBlockProps) {
@@ -86,6 +90,8 @@ export function VideoBlock({
 
   const src = buildNotesAssetUrl(pageId, payload.attachmentId);
   const timestamps = payload.timestamps ?? [];
+  const effectiveLocalUri = sourceUri ?? payload.localUri ?? null;
+  const missing = Boolean(sourceMissing);
 
   const handleAddTimestamp = () => {
     const timeMs = Math.round((videoRef.current?.currentTime ?? 0) * 1000);
@@ -129,7 +135,7 @@ export function VideoBlock({
         </span>
       </div>
 
-      {payload.sourceMissing && (
+      {missing && (
         <div
           data-testid="canvas-video-missing-badge"
           className="shrink-0 rounded bg-[var(--ov-log-error-bg)] px-1.5 py-0.5 text-[10px] text-[var(--ov-danger)]"
@@ -144,12 +150,12 @@ export function VideoBlock({
           className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 rounded bg-[var(--ov-chrome)] p-3 text-center text-[11px] text-[var(--ov-muted)]"
         >
           <span className="wrap-anywhere">{t('notes.video_unsupported')}</span>
-          {payload.localUri && onOpenWithDefaultApp && (
+          {effectiveLocalUri && onOpenWithDefaultApp && (
             <button
               type="button"
               data-testid="canvas-video-open-default-btn"
               onMouseDown={(ev) => ev.stopPropagation()}
-              onClick={() => onOpenWithDefaultApp(payload.localUri!)}
+              onClick={() => onOpenWithDefaultApp(effectiveLocalUri)}
               className="rounded bg-[var(--ov-fg)] px-2.5 py-1 text-[11px] font-medium text-[var(--ov-bg)]"
             >
               {t('notes.open_default_app')}

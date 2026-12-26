@@ -89,7 +89,10 @@ impl DomainEventSubscriber for TextEditorDomainSubscriber {
     }
 }
 
-struct NotesDomainSubscriber(Arc<dyn omniview_core::NotesPort>);
+struct NotesDomainSubscriber {
+    notes: Arc<dyn omniview_core::NotesPort>,
+    sink: Arc<dyn EventSink>,
+}
 
 impl DomainEventSubscriber for NotesDomainSubscriber {
     fn on_event(&self, event: &DomainEvent) {
@@ -101,8 +104,15 @@ impl DomainEventSubscriber for NotesDomainSubscriber {
             ..
         } = event
         {
-            self.0
-                .on_resource_mutated(*mutation, uri, target_uri.as_ref(), *is_dir);
+            for page_id in
+                self.notes
+                    .on_resource_mutated(*mutation, uri, target_uri.as_ref(), *is_dir)
+            {
+                self.sink.emit(EngineEvent::NotesPageChanged {
+                    page_id,
+                    source_view_id: None,
+                });
+            }
         }
     }
 }
@@ -623,8 +633,10 @@ impl EngineBuilder {
                 .subscribe(Arc::new(TextEditorDomainSubscriber(Arc::clone(editor))));
         }
         if let Some(notes) = self.notes.as_ref() {
-            self.event_bus
-                .subscribe(Arc::new(NotesDomainSubscriber(Arc::clone(notes))));
+            self.event_bus.subscribe(Arc::new(NotesDomainSubscriber {
+                notes: Arc::clone(notes),
+                sink: Arc::clone(&self.sink),
+            }));
         }
         OmniViewEngine {
             host: self.host,

@@ -12,6 +12,8 @@ import { IconClose } from '../../Icons';
 export interface AudioBlockProps {
   pageId: string;
   payloadJson: string;
+  sourceUri?: string | null;
+  sourceMissing?: boolean;
   onChangePayload: (nextJson: string) => void;
   onOpenWithDefaultApp?: (uri: string) => void;
 }
@@ -25,7 +27,14 @@ function makeNoteId(): string {
   return `ts-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
-export function AudioBlock({ pageId, payloadJson, onChangePayload, onOpenWithDefaultApp }: AudioBlockProps) {
+export function AudioBlock({
+  pageId,
+  payloadJson,
+  sourceUri,
+  sourceMissing,
+  onChangePayload,
+  onOpenWithDefaultApp,
+}: AudioBlockProps) {
   const { t } = useTranslation('common');
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [speed, setSpeed] = useState<number>(1);
@@ -61,6 +70,8 @@ export function AudioBlock({ pageId, payloadJson, onChangePayload, onOpenWithDef
 
   const src = buildNotesAssetUrl(pageId, payload.attachmentId);
   const timestamps = payload.timestamps ?? [];
+  const effectiveLocalUri = sourceUri ?? payload.localUri ?? null;
+  const missing = Boolean(sourceMissing);
 
   const handleAddTimestamp = () => {
     const el = audioRef.current;
@@ -118,7 +129,7 @@ export function AudioBlock({ pageId, payloadJson, onChangePayload, onOpenWithDef
         </select>
       </div>
 
-      {payload.sourceMissing && (
+      {missing && (
         <div
           data-testid="canvas-audio-missing-badge"
           className="shrink-0 rounded bg-[var(--ov-log-error-bg)] px-1.5 py-0.5 text-[10px] text-[var(--ov-danger)]"
@@ -133,11 +144,11 @@ export function AudioBlock({ pageId, payloadJson, onChangePayload, onOpenWithDef
           className="flex shrink-0 flex-col items-center justify-center gap-1.5 rounded bg-[var(--ov-chrome)] p-2 text-center text-[11px] text-[var(--ov-muted)]"
         >
           <span className="wrap-anywhere">{t('notes.audio_unsupported')}</span>
-          {payload.localUri && onOpenWithDefaultApp && (
+          {effectiveLocalUri && onOpenWithDefaultApp && (
             <button
               type="button"
               onMouseDown={(ev) => ev.stopPropagation()}
-              onClick={() => onOpenWithDefaultApp(payload.localUri!)}
+              onClick={() => onOpenWithDefaultApp(effectiveLocalUri)}
               className="rounded bg-[var(--ov-fg)] px-2 py-0.5 text-[10px] font-medium text-[var(--ov-bg)]"
             >
               {t('notes.open_default_app')}

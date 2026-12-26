@@ -66,7 +66,7 @@ export type EngineEvent = { "event": "bookmarks_changed", file_id: string, } | {
  * Previous identity when background hashing merged/split this document
  * into a different `file_id`; the shell must refresh bookmarks/anchor.
  */
-previous_file_id?: string | null, } | { "event": "sync_handoff_received", file_id: string, source_device: string, } | { "event": "plugin_crashed", plugin_id: string, doc_id: number, } | { "event": "document_external_modified", doc_id: number, uri: string, } | { "event": "resource_mutated", op_id: number, kind: ResourceMutationKind, uri: string, target_uri: string | null, is_dir: boolean, trashed: boolean, } | { "event": "file_op_progress", request_id: number, bytes_copied: number, total_bytes: number | null, items_done: number, total_items: number | null, } | { "event": "viewer_event", doc_id: number, viewer_kind: string, topic: string, request_id: number | null, payload: JsonValue, };
+previous_file_id?: string | null, } | { "event": "sync_handoff_received", file_id: string, source_device: string, } | { "event": "plugin_crashed", plugin_id: string, doc_id: number, } | { "event": "document_external_modified", doc_id: number, uri: string, } | { "event": "resource_mutated", op_id: number, kind: ResourceMutationKind, uri: string, target_uri: string | null, is_dir: boolean, trashed: boolean, } | { "event": "file_op_progress", request_id: number, bytes_copied: number, total_bytes: number | null, items_done: number, total_items: number | null, } | { "event": "notes_page_changed", page_id: string, source_view_id?: string | null, } | { "event": "viewer_event", doc_id: number, viewer_kind: string, topic: string, request_id: number | null, payload: JsonValue, };
 
 export type RecentFileSummary = { file_id: string, display_name: string, local_uri: string, mime_or_ext: string, file_size: number | null, last_opened_at: number, };
 
@@ -383,7 +383,7 @@ export type NotePageSummary = { id: string, section_id: string, title: string, s
 
 export type NotesTreeSnapshot = { notebooks: Array<NotebookSummary>, sections: Array<NoteSectionSummary>, pages: Array<NotePageSummary>, };
 
-export type CanvasBlockDto = { id: string, page_id: string, block_type: string, x: number, y: number, w: number, h: number, z_index: number, payload_json: string, source_uri: string | null, anchor_json: string | null, fallback_text: string | null, schema_version: number, updated_at: number, };
+export type CanvasBlockDto = { id: string, page_id: string, block_type: string, x: number, y: number, w: number, h: number, z_index: number, payload_json: string, attachment_ids: Array<string>, file_id?: string | null, canonical_key?: string | null, source_uri: string | null, anchor_json: string | null, source_missing: boolean, fallback_text: string | null, schema_version: number, updated_at: number, };
 
 export type CanvasEdgeDto = { id: string, page_id: string, from_block_id: string, to_block_id: string, from_port: string, to_port: string, style_json: string, label: string | null, updated_at: number, };
 
@@ -413,7 +413,11 @@ export type NotesDeletePageArgs = { pageId: string, };
 
 export type NotesLoadPageArgs = { pageId: string, };
 
-export type NotesSavePagePatchArgs = { pageId: string, viewport: CanvasViewport | null, upsertBlocks: Array<CanvasBlockDto>, deleteBlockIds: Array<string>, upsertEdges: Array<CanvasEdgeDto>, deleteEdgeIds: Array<string>, };
+export type NotesSavePagePatchArgs = { pageId: string, viewport: CanvasViewport | null, upsertBlocks: Array<CanvasBlockDto>, deleteBlockIds: Array<string>, upsertEdges: Array<CanvasEdgeDto>, deleteEdgeIds: Array<string>, sourceViewId?: string | null, };
+
+export type NotesAppendDocRefArgs = { pageId?: string | null, defaultNotebookTitle: string, defaultSectionTitle: string, defaultPageTitle: string, title: string, sourceUri: string, viewerKind?: string | null, excerpt: string, lineHint?: number | null, fileId?: string | null, canonicalKey?: string | null, anchorJson?: string | null, };
+
+export type NotesAppendBlockResult = { page_id: string, block: CanvasBlockDto, };
 
 export type NotesRegisterLinkedAttachmentArgs = { pageId: string, uri: string, mime: string, sizeBytes: number, };
 
@@ -502,6 +506,7 @@ export type CoreCommandMap = {
   "notes_delete_page": { request: NotesDeletePageArgs; response: null };
   "notes_load_page": { request: NotesLoadPageArgs; response: NotePageSnapshot };
   "notes_save_page_patch": { request: NotesSavePagePatchArgs; response: null };
+  "notes_append_doc_ref": { request: NotesAppendDocRefArgs; response: NotesAppendBlockResult };
   "notes_register_linked_attachment": { request: NotesRegisterLinkedAttachmentArgs; response: NotesIngestAttachmentResult };
   "notes_probe_file_uri": { request: NotesProbeFileUriArgs; response: NotesProbeFileResult };
   "notes_ingest_file_uri": { request: NotesIngestFileUriArgs; response: NotesIngestAttachmentResult };
@@ -579,6 +584,7 @@ export const CORE_COMMANDS = {
   notesDeletePage: "notes_delete_page",
   notesLoadPage: "notes_load_page",
   notesSavePagePatch: "notes_save_page_patch",
+  notesAppendDocRef: "notes_append_doc_ref",
   notesRegisterLinkedAttachment: "notes_register_linked_attachment",
   notesProbeFileUri: "notes_probe_file_uri",
   notesIngestFileUri: "notes_ingest_file_uri",

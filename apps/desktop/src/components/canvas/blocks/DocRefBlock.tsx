@@ -4,10 +4,22 @@ import { parseDocRefPayload } from '../blockSchemas';
 
 export interface DocRefBlockProps {
   payloadJson: string;
+  sourceUri?: string | null;
+  sourceMissing?: boolean;
   anchorJson?: string | null;
   onJumpToRef?: (uri: string, anchorJson?: string | null) => void;
   onLocateInExplorer?: (uri: string) => void;
   onEditUri?: (uri: string, line?: number) => void;
+}
+
+function refBasenameFromUri(uri: string): string | null {
+  const seg = uri.split(/[?#]/)[0]?.split(/[/\\]/).pop() ?? '';
+  if (!seg) return null;
+  try {
+    return decodeURIComponent(seg);
+  } catch {
+    return seg;
+  }
 }
 
 /**
@@ -16,13 +28,15 @@ export interface DocRefBlockProps {
  */
 export function DocRefBlock({
   payloadJson,
+  sourceUri,
+  sourceMissing,
   anchorJson,
   onJumpToRef,
   onLocateInExplorer,
   onEditUri,
 }: DocRefBlockProps) {
   const { t } = useTranslation('common');
-  const payload = parseDocRefPayload(payloadJson);
+  const payload = parseDocRefPayload(payloadJson, sourceUri);
   if (!payload) {
     return (
       <div className="flex flex-1 items-center justify-center p-2 text-xs text-[var(--ov-muted)]">
@@ -31,7 +45,10 @@ export function DocRefBlock({
     );
   }
 
-  const canEdit = Boolean(onEditUri && isLightweightEditableExt(payload.title));
+  const effectiveUri = sourceUri ?? payload.sourceUri;
+  const effectiveTitle = (sourceUri && refBasenameFromUri(sourceUri)) || payload.title;
+  const missing = Boolean(sourceMissing);
+  const canEdit = Boolean(onEditUri && isLightweightEditableExt(effectiveTitle));
 
   return (
     <div
@@ -42,8 +59,8 @@ export function DocRefBlock({
         <span className="shrink-0 rounded bg-[var(--ov-chrome)] px-1.5 py-0.5 font-mono text-[10px] uppercase text-[var(--ov-muted)]">
           {payload.viewerKind || t('notes.docref_badge_fallback')}
         </span>
-        <span className="min-w-0 flex-1 truncate font-semibold text-[var(--ov-fg)]" title={payload.title}>
-          {payload.title}
+        <span className="min-w-0 flex-1 truncate font-semibold text-[var(--ov-fg)]" title={effectiveTitle}>
+          {effectiveTitle}
         </span>
         {typeof payload.lineHint === 'number' && payload.lineHint > 0 && (
           <span className="ov-num shrink-0 font-mono text-[10px] text-[var(--ov-muted)]">
@@ -58,7 +75,7 @@ export function DocRefBlock({
         )}
       </div>
 
-      {payload.sourceMissing && (
+      {missing && (
         <div
           data-testid="canvas-docref-missing-badge"
           className="shrink-0 rounded bg-[var(--ov-log-error-bg)] px-1.5 py-0.5 text-[10px] text-[var(--ov-danger)]"
@@ -75,10 +92,10 @@ export function DocRefBlock({
         {onJumpToRef && (
           <button
             type="button"
-            disabled={Boolean(payload.sourceMissing)}
+            disabled={missing}
             data-testid="canvas-docref-jump-btn"
             onMouseDown={(ev) => ev.stopPropagation()}
-            onClick={() => onJumpToRef(payload.sourceUri, anchorJson ?? null)}
+            onClick={() => onJumpToRef(effectiveUri, anchorJson ?? null)}
             className="ov-btn-ghost h-5 px-1.5 text-[10px] disabled:opacity-40"
           >
             {t('notes.docref_jump')}
@@ -87,10 +104,10 @@ export function DocRefBlock({
         {onLocateInExplorer && (
           <button
             type="button"
-            disabled={Boolean(payload.sourceMissing)}
+            disabled={missing}
             data-testid="canvas-docref-locate-btn"
             onMouseDown={(ev) => ev.stopPropagation()}
-            onClick={() => onLocateInExplorer(payload.sourceUri)}
+            onClick={() => onLocateInExplorer(effectiveUri)}
             className="ov-btn-ghost h-5 px-1.5 text-[10px] disabled:opacity-40"
           >
             {t('notes.docref_locate')}
@@ -99,10 +116,10 @@ export function DocRefBlock({
         {canEdit && (
           <button
             type="button"
-            disabled={Boolean(payload.sourceMissing)}
+            disabled={missing}
             data-testid="canvas-docref-edit-btn"
             onMouseDown={(ev) => ev.stopPropagation()}
-            onClick={() => onEditUri?.(payload.sourceUri, payload.lineHint ?? undefined)}
+            onClick={() => onEditUri?.(effectiveUri, payload.lineHint ?? undefined)}
             className="ov-btn-ghost h-5 px-1.5 text-[10px] disabled:opacity-40"
           >
             {t('notes.docref_edit')}

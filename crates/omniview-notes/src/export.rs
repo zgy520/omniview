@@ -67,6 +67,7 @@ pub struct ExportContext<'a> {
     pub storage: &'a dyn NotesStoragePort,
     pub cas: &'a dyn NotesCasPort,
     pub app_data_uri: &'a ResourceUri,
+    pub device_id: &'a str,
 }
 
 fn now_unix_ms() -> i64 {
@@ -128,13 +129,14 @@ pub fn sanitize_export_name(raw: &str) -> String {
 
 fn resolve_scope(
     storage: &dyn NotesStoragePort,
+    device_id: &str,
     scope: NotesExportScope,
     target_id: &str,
 ) -> Result<(String, OvnoteTreeSubset, Vec<NotePageSnapshot>), AppError> {
     let tree: NotesTreeSnapshot = storage.list_tree()?;
     match scope {
         NotesExportScope::Page => {
-            let snap = storage.load_page(target_id)?;
+            let snap = storage.load_page(target_id, device_id)?;
             let sec = tree
                 .sections
                 .iter()
@@ -174,7 +176,7 @@ fn resolve_scope(
                 .collect();
             let mut snapshots = Vec::with_capacity(pages_meta.len());
             for pm in &pages_meta {
-                snapshots.push(storage.load_page(&pm.id)?);
+                snapshots.push(storage.load_page(&pm.id, device_id)?);
             }
             let root_name = sanitize_export_name(&nb.title);
             let subset = OvnoteTreeSubset {
@@ -194,12 +196,10 @@ fn collect_attachments(
     let mut map = BTreeMap::new();
     for snap in snapshots {
         for block in &snap.blocks {
-            if let Ok(val) = serde_json::from_str::<Value>(&block.payload_json) {
-                if let Some(att_id) = val.get("attachmentId").and_then(Value::as_str) {
-                    if !att_id.is_empty() && !map.contains_key(att_id) {
-                        if let Some(att) = storage.get_attachment(att_id)? {
-                            map.insert(att_id.to_string(), att);
-                        }
+            for att_id in &block.attachment_ids {
+                if !att_id.is_empty() && !map.contains_key(att_id) {
+                    if let Some(att) = storage.get_attachment(att_id)? {
+                        map.insert(att_id.to_string(), att);
                     }
                 }
             }
@@ -223,7 +223,7 @@ pub fn export_ovnote(
 ) -> Result<NotesExportResult, AppError> {
     let output_uri = ResourceUri::parse(&args.output_uri)?;
     let (_root_name, tree_subset, snapshots) =
-        resolve_scope(ctx.storage, args.scope, &args.target_id)?;
+        resolve_scope(ctx.storage, ctx.device_id, args.scope, &args.target_id)?;
     let attachments_map = collect_attachments(ctx.storage, &snapshots)?;
 
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
@@ -358,7 +358,12 @@ fn render_block_markdown(
 ) -> String {
     let payload: Value = serde_json::from_str(&block.payload_json).unwrap_or(Value::Null);
     let resolve_att_ref = |val: &Value| -> String {
-        if let Some(att_id) = val.get("attachmentId").and_then(Value::as_str) {
+        if let Some(att_id) = block
+            .attachment_ids
+            .first()
+            .map(String::as_str)
+            .or_else(|| val.get("attachmentId").and_then(Value::as_str))
+        {
             if let Some(rel) = att_paths.get(att_id) {
                 return rel.clone();
             }
@@ -368,10 +373,14 @@ fn render_block_markdown(
                 }
             }
         }
-        val.get("uri")
-            .or_else(|| val.get("localUri"))
-            .and_then(Value::as_str)
-            .or(block.source_uri.as_deref())
+        block
+            .source_uri
+            .as_deref()
+            .or_else(|| {
+                val.get("uri")
+                    .or_else(|| val.get("localUri"))
+                    .and_then(Value::as_str)
+            })
             .unwrap_or("")
             .to_string()
     };
@@ -411,10 +420,10 @@ fn render_block_markdown(
                 .and_then(Value::as_str)
                 .unwrap_or("Reference");
             let excerpt = payload.get("excerpt").and_then(Value::as_str).unwrap_or("");
-            let src = payload
-                .get("sourceUri")
-                .and_then(Value::as_str)
-                .or(block.source_uri.as_deref())
+            let src = block
+                .source_uri
+                .as_deref()
+                .or_else(|| payload.get("sourceUri").and_then(Value::as_str))
                 .unwrap_or("");
             let mut out = String::new();
             if !excerpt.is_empty() {
@@ -465,16 +474,24 @@ fn render_block_markdown(
             out
         }
         "file" => {
-            let title = payload
-                .get("title")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("File");
-            let uri = payload
-                .get("uri")
-                .and_then(Value::as_str)
-                .or(block.source_uri.as_deref())
+            let uri = block
+                .source_uri
+                .as_deref()
+                .or_else(|| payload.get("uri").and_then(Value::as_str))
                 .unwrap_or("");
+            let title = block
+                .source_uri
+                .as_deref()
+                .and_then(|u| ResourceUri::parse(u).ok())
+                .and_then(|u| u.last_segment())
+                .or_else(|| {
+                    payload
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                })
+                .unwrap_or_else(|| "File".to_string());
             format!("- [{title}]({uri})")
         }
         other => {
@@ -579,7 +596,7 @@ pub fn export_markdown_dir(
 ) -> Result<NotesExportResult, AppError> {
     let parent_uri = ResourceUri::parse(&args.output_dir_uri)?.canonical_directory()?;
     let (root_name, _tree_subset, snapshots) =
-        resolve_scope(ctx.storage, args.scope, &args.target_id)?;
+        resolve_scope(ctx.storage, ctx.device_id, args.scope, &args.target_id)?;
     let attachments_map = collect_attachments(ctx.storage, &snapshots)?;
 
     let export_root_uri = join_dir_child_uri(&parent_uri, &root_name)?.canonical_directory()?;

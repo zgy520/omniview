@@ -1,14 +1,15 @@
 use super::OmniViewEngine;
 use omniview_core::{
     AppError, AssetHeadPayload, AssetPayload, AssetRangeOutcome, AssetRangePayload, ByteRangeSpec,
-    CancelToken, ErrorCode, NotePageSnapshot, NotePageSummary, NoteSectionSummary, NotebookSummary,
-    NotesCasPort, NotesCreateNotebookArgs, NotesCreatePageArgs, NotesCreateSectionArgs,
-    NotesDeleteNotebookArgs, NotesDeletePageArgs, NotesDeleteSectionArgs,
-    NotesEnsureDefaultPageArgs, NotesExportMarkdownArgs, NotesExportOvnoteArgs, NotesExportResult,
-    NotesIngestAttachmentResult, NotesIngestFileUriArgs, NotesLoadPageArgs, NotesPort,
-    NotesProbeFileResult, NotesProbeFileUriArgs, NotesRegisterLinkedAttachmentArgs,
-    NotesRenameNotebookArgs, NotesRenamePageArgs, NotesRenameSectionArgs, NotesSavePagePatchArgs,
-    NotesTreeSnapshot, ResourceMutationKind, ResourceUri,
+    CancelToken, EngineEvent, ErrorCode, NotePageSnapshot, NotePageSummary, NoteSectionSummary,
+    NotebookSummary, NotesAppendBlockResult, NotesAppendDocRefArgs, NotesCasPort,
+    NotesCreateNotebookArgs, NotesCreatePageArgs, NotesCreateSectionArgs, NotesDeleteNotebookArgs,
+    NotesDeletePageArgs, NotesDeleteSectionArgs, NotesEnsureDefaultPageArgs,
+    NotesExportMarkdownArgs, NotesExportOvnoteArgs, NotesExportResult, NotesIngestAttachmentResult,
+    NotesIngestFileUriArgs, NotesLoadPageArgs, NotesPort, NotesProbeFileResult,
+    NotesProbeFileUriArgs, NotesRegisterLinkedAttachmentArgs, NotesRenameNotebookArgs,
+    NotesRenamePageArgs, NotesRenameSectionArgs, NotesSavePagePatchArgs, NotesTreeSnapshot,
+    ResourceMutationKind, ResourceUri,
 };
 use omniview_vfs::VfsRouter;
 use std::io::{Read, Seek, SeekFrom};
@@ -275,7 +276,44 @@ impl OmniViewEngine {
     }
 
     pub fn notes_save_page_patch_args(&self, args: NotesSavePagePatchArgs) -> Result<(), AppError> {
-        self.notes_port()?.save_page_patch(args)
+        let page_id = args.page_id.clone();
+        let source_view_id = args.source_view_id.clone();
+        self.notes_port()?.save_page_patch(args)?;
+        self.sink.emit(EngineEvent::NotesPageChanged {
+            page_id,
+            source_view_id,
+        });
+        Ok(())
+    }
+
+    pub fn notes_append_doc_ref_args(
+        &self,
+        args: NotesAppendDocRefArgs,
+    ) -> Result<NotesAppendBlockResult, AppError> {
+        let res = self.notes_port()?.append_doc_ref(args)?;
+        self.sink.emit(EngineEvent::NotesPageChanged {
+            page_id: res.page_id.clone(),
+            source_view_id: None,
+        });
+        Ok(res)
+    }
+
+    pub fn notes_append_image_bytes(
+        &self,
+        page_id: Option<&str>,
+        defaults: NotesEnsureDefaultPageArgs,
+        mime: &str,
+        bytes: &[u8],
+        caption: Option<&str>,
+    ) -> Result<NotesAppendBlockResult, AppError> {
+        let res = self
+            .notes_port()?
+            .append_image_bytes(page_id, defaults, mime, bytes, caption)?;
+        self.sink.emit(EngineEvent::NotesPageChanged {
+            page_id: res.page_id.clone(),
+            source_view_id: None,
+        });
+        Ok(res)
     }
 
     pub fn notes_ingest_managed_attachment(

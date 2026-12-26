@@ -9,6 +9,7 @@ import type {
 } from '../../generated/core';
 import { notesClient } from '../../services/notesClient';
 import { publishNotesPageChanged } from '../../services/notesBridge';
+import { isTauriRuntime } from '../../services/transport';
 import { systemClient } from '../../services/systemClient';
 import { editorClient } from '../../services/editorClient';
 import { subscribeResourceMutated } from '../../services/resourceMutationBus';
@@ -166,6 +167,14 @@ function clampZoom(z: number): number {
   return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(z * 100) / 100));
 }
 
+function stringArrayEqual(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 function blockEqual(a: CanvasBlockDto, b: CanvasBlockDto): boolean {
   return (
     a.x === b.x &&
@@ -174,8 +183,12 @@ function blockEqual(a: CanvasBlockDto, b: CanvasBlockDto): boolean {
     a.h === b.h &&
     a.z_index === b.z_index &&
     a.payload_json === b.payload_json &&
+    stringArrayEqual(a.attachment_ids, b.attachment_ids) &&
+    (a.file_id ?? null) === (b.file_id ?? null) &&
+    (a.canonical_key ?? null) === (b.canonical_key ?? null) &&
     a.source_uri === b.source_uri &&
     a.anchor_json === b.anchor_json &&
+    Boolean(a.source_missing) === Boolean(b.source_missing) &&
     a.fallback_text === b.fallback_text &&
     a.schema_version === b.schema_version &&
     a.block_type === b.block_type
@@ -452,6 +465,7 @@ export function CanvasViewportStage({
         deleteBlockIds,
         upsertEdges,
         deleteEdgeIds,
+        sourceViewId: viewId,
       });
       lastSavedRef.current = {
         blocks: new Map(curBlocks.map((b) => [b.id, { ...b }])),
@@ -461,7 +475,9 @@ export function CanvasViewportStage({
       dirtyRef.current = false;
       setSaveState('saved');
       notifyDirtyGuardChanged();
-      publishNotesPageChanged(pageId, viewId);
+      if (!isTauriRuntime()) {
+        publishNotesPageChanged(pageId, viewId);
+      }
       return true;
     } catch {
       setSaveState('error');
@@ -518,7 +534,17 @@ export function CanvasViewportStage({
     (
       blockType: string,
       payload: unknown,
-      opts?: { wx?: number; wy?: number; w?: number; h?: number; sourceUri?: string | null; edit?: boolean },
+      opts?: {
+        wx?: number;
+        wy?: number;
+        w?: number;
+        h?: number;
+        attachmentIds?: string[];
+        fileId?: string | null;
+        canonicalKey?: string | null;
+        sourceUri?: string | null;
+        edit?: boolean;
+      },
     ) => {
       pushHistory();
       const center = centerWorldCoords();
@@ -538,8 +564,12 @@ export function CanvasViewportStage({
         h,
         z_index: maxZ + 1,
         payload_json: JSON.stringify(payload),
+        attachment_ids: opts?.attachmentIds ?? [],
+        file_id: opts?.fileId ?? null,
+        canonical_key: opts?.canonicalKey ?? null,
         source_uri: opts?.sourceUri ?? null,
         anchor_json: null,
+        source_missing: false,
         fallback_text: null,
         schema_version: 1,
         updated_at: Date.now(),
@@ -600,7 +630,7 @@ export function CanvasViewportStage({
           insertBlock(
             'image',
             { attachmentId: res.attachment.id, mime: res.attachment.mime, caption: '', rotation: 0 },
-            { wx: pos?.wx, wy: pos?.wy, w: 300, h: 240 },
+            { wx: pos?.wx, wy: pos?.wy, w: 300, h: 240, attachmentIds: [res.attachment.id] },
           );
         } else if (kind === 'audio') {
           insertBlock(
@@ -613,7 +643,7 @@ export function CanvasViewportStage({
               sizeBytes: res.attachment.size_bytes,
               timestamps: [],
             },
-            { wx: pos?.wx, wy: pos?.wy, w: 300, h: 170 },
+            { wx: pos?.wx, wy: pos?.wy, w: 300, h: 170, attachmentIds: [res.attachment.id] },
           );
         } else if (kind === 'video') {
           insertBlock(
@@ -626,7 +656,7 @@ export function CanvasViewportStage({
               sizeBytes: res.attachment.size_bytes,
               timestamps: [],
             },
-            { wx: pos?.wx, wy: pos?.wy, w: 340, h: 260 },
+            { wx: pos?.wx, wy: pos?.wy, w: 340, h: 260, attachmentIds: [res.attachment.id] },
           );
         }
       } catch {
@@ -658,9 +688,15 @@ export function CanvasViewportStage({
               mime: res.attachment.mime,
               caption: '',
               rotation: 0,
-              originalUri: probe.uri,
             },
-            { wx: pos?.wx, wy: pos?.wy, w: 300, h: 240, sourceUri: probe.uri },
+            {
+              wx: pos?.wx,
+              wy: pos?.wy,
+              w: 300,
+              h: 240,
+              attachmentIds: [res.attachment.id],
+              sourceUri: probe.uri,
+            },
           );
         } else if (kind === 'audio') {
           insertBlock(
@@ -670,11 +706,17 @@ export function CanvasViewportStage({
               title: probe.title,
               mime: res.attachment.mime,
               storageMode: res.attachment.storage_mode,
-              localUri: probe.uri,
               sizeBytes: probe.size_bytes,
               timestamps: [],
             },
-            { wx: pos?.wx, wy: pos?.wy, w: 300, h: 180, sourceUri: probe.uri },
+            {
+              wx: pos?.wx,
+              wy: pos?.wy,
+              w: 300,
+              h: 180,
+              attachmentIds: [res.attachment.id],
+              sourceUri: probe.uri,
+            },
           );
         } else if (kind === 'video') {
           insertBlock(
@@ -684,11 +726,17 @@ export function CanvasViewportStage({
               title: probe.title,
               mime: res.attachment.mime,
               storageMode: res.attachment.storage_mode,
-              localUri: probe.uri,
-              sizeBytes: probe.size_bytes,
+              sizeBytes: res.attachment.size_bytes,
               timestamps: [],
             },
-            { wx: pos?.wx, wy: pos?.wy, w: 340, h: 260, sourceUri: probe.uri },
+            {
+              wx: pos?.wx,
+              wy: pos?.wy,
+              w: 340,
+              h: 260,
+              attachmentIds: [res.attachment.id],
+              sourceUri: probe.uri,
+            },
           );
         }
       } catch {
@@ -720,7 +768,6 @@ export function CanvasViewportStage({
               title: probe.title,
               ext,
               sizeBytes: probe.size_bytes,
-              uri: probe.uri,
             },
             { w: 260, h: 112, sourceUri: probe.uri },
           );
@@ -1462,73 +1509,21 @@ export function CanvasViewportStage({
     [onEditUri, t],
   );
 
-  // Hot-rebind open canvas blocks on Explorer rename/move/delete mutations.
+  // Hot-rebind open canvas blocks via envelope fields only (payload_json stays opaque & untouched).
   useEffect(() => {
-    const uriBasename = (raw: string): string => {
-      const seg = raw.split(/[?#]/)[0]?.split(/[/\\]/).pop() ?? '';
-      try {
-        return decodeURIComponent(seg);
-      } catch {
-        return seg;
-      }
-    };
     return subscribeResourceMutated((evt) => {
       if (evt.kind === 'renamed' || evt.kind === 'moved') {
         if (!evt.target_uri) return;
         const rewriteBlock = (b: CanvasBlockDto): CanvasBlockDto => {
-          let changed = false;
-          const nextSource = b.source_uri
-            ? relocateUriOnMutation(b.source_uri, evt.uri, evt.target_uri!, evt.is_dir)
-            : null;
-          let finalSource = b.source_uri;
-          if (nextSource && nextSource !== b.source_uri) {
-            finalSource = nextSource;
-            changed = true;
-          }
-          let finalPayload = b.payload_json;
-          try {
-            const obj = JSON.parse(b.payload_json) as Record<string, unknown>;
-            let pChanged = false;
-            let renamedTo: string | null = null;
-            for (const key of ['uri', 'localUri', 'originalUri', 'sourceUri']) {
-              const cur = obj[key];
-              if (typeof cur === 'string') {
-                const next = relocateUriOnMutation(cur, evt.uri, evt.target_uri!, evt.is_dir);
-                if (next && next !== cur) {
-                  const oldName = uriBasename(cur);
-                  const newName = uriBasename(next);
-                  if (!evt.is_dir && newName && newName !== oldName) {
-                    renamedTo = newName;
-                  }
-                  obj[key] = next;
-                  pChanged = true;
-                }
-              }
-            }
-            if (pChanged && renamedTo) {
-              const oldName = uriBasename(evt.uri);
-              if (
-                typeof obj.title === 'string' &&
-                (obj.title === oldName || b.block_type === 'file' || b.block_type === 'doc_ref')
-              ) {
-                obj.title = renamedTo;
-              }
-              if ('ext' in obj) {
-                const dot = renamedTo.lastIndexOf('.');
-                obj.ext =
-                  dot > 0 && dot < renamedTo.length - 1
-                    ? renamedTo.slice(dot + 1).toLowerCase()
-                    : '';
-              }
-            }
-            if (pChanged) {
-              finalPayload = JSON.stringify(obj);
-              changed = true;
-            }
-          } catch {
-            // preserve unknown payload verbatim
-          }
-          return changed ? { ...b, source_uri: finalSource, payload_json: finalPayload } : b;
+          if (!b.source_uri) return b;
+          const nextSource = relocateUriOnMutation(
+            b.source_uri,
+            evt.uri,
+            evt.target_uri!,
+            evt.is_dir,
+          );
+          if (!nextSource || nextSource === b.source_uri) return b;
+          return { ...b, source_uri: nextSource, source_missing: false };
         };
         setBlocks((prev) => prev.map(rewriteBlock));
         historyRef.current.mapBlocks(rewriteBlock);
@@ -1542,39 +1537,11 @@ export function CanvasViewportStage({
 
       if (evt.kind === 'deleted') {
         setBlocks((prev) =>
-          prev.map((b) => {
-            if (
-              b.block_type !== 'file' &&
-              b.block_type !== 'doc_ref' &&
-              b.block_type !== 'video' &&
-              b.block_type !== 'audio'
-            ) {
-              return b;
-            }
-            const matchesSource =
-              b.source_uri && uriMatchesMutation(b.source_uri, evt.uri, evt.is_dir);
-            let matchesPayload = false;
-            try {
-              const obj = JSON.parse(b.payload_json) as Record<string, unknown>;
-              const uriVal =
-                typeof obj.uri === 'string'
-                  ? obj.uri
-                  : typeof obj.sourceUri === 'string'
-                    ? obj.sourceUri
-                    : typeof obj.localUri === 'string'
-                      ? obj.localUri
-                      : null;
-              if (uriVal && uriMatchesMutation(uriVal, evt.uri, evt.is_dir)) {
-                matchesPayload = true;
-              }
-              if (matchesSource || matchesPayload) {
-                return { ...b, payload_json: JSON.stringify({ ...obj, sourceMissing: true }) };
-              }
-            } catch {
-              // ignore non-object payloads
-            }
-            return b;
-          }),
+          prev.map((b) =>
+            b.source_uri && uriMatchesMutation(b.source_uri, evt.uri, evt.is_dir)
+              ? { ...b, source_missing: true }
+              : b,
+          ),
         );
       }
     });
@@ -2631,6 +2598,8 @@ export function CanvasViewportStage({
                   <AudioBlock
                     pageId={pageId}
                     payloadJson={block.payload_json}
+                    sourceUri={block.source_uri}
+                    sourceMissing={block.source_missing}
                     onChangePayload={(next) => updateBlockPayload(block.id, next)}
                     onOpenWithDefaultApp={onOpenWithDefaultApp}
                   />
@@ -2638,12 +2607,16 @@ export function CanvasViewportStage({
                   <VideoBlock
                     pageId={pageId}
                     payloadJson={block.payload_json}
+                    sourceUri={block.source_uri}
+                    sourceMissing={block.source_missing}
                     onChangePayload={(next) => updateBlockPayload(block.id, next)}
                     onOpenWithDefaultApp={onOpenWithDefaultApp}
                   />
                 ) : block.block_type === 'file' ? (
                   <FileCardBlock
                     payloadJson={block.payload_json}
+                    sourceUri={block.source_uri}
+                    sourceMissing={block.source_missing}
                     onOpenUri={onOpenUri}
                     onOpenWithDefaultApp={onOpenWithDefaultApp}
                     onLocateInExplorer={onLocateInExplorer}
@@ -2652,6 +2625,8 @@ export function CanvasViewportStage({
                 ) : block.block_type === 'doc_ref' ? (
                   <DocRefBlock
                     payloadJson={block.payload_json}
+                    sourceUri={block.source_uri}
+                    sourceMissing={block.source_missing}
                     anchorJson={block.anchor_json}
                     onJumpToRef={onJumpToRef}
                     onLocateInExplorer={onLocateInExplorer}

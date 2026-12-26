@@ -99,6 +99,7 @@ import { ShellSlotsProvider } from './components/ShellSlots';
 import { useExternalChangeMonitor } from './hooks/useExternalChangeMonitor';
 import { notifySourceChangedBlocked } from './services/externalChangeRegistry';
 import { publishFileOpProgress, publishResourceMutated } from './services/resourceMutationBus';
+import { publishNotesPageChanged } from './services/notesBridge';
 import { applyLocaleToDocument, defaultManifest } from './i18n';
 import { shouldShowAdSlot } from './policy/adSlot';
 import { engineClient } from './services/engineClient';
@@ -975,6 +976,8 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
               publishResourceMutated(evt);
             } else if (evt.event === 'file_op_progress') {
               publishFileOpProgress(evt);
+            } else if (evt.event === 'notes_page_changed') {
+              publishNotesPageChanged(evt.page_id, evt.source_view_id ?? undefined);
             }
           }),
         ),

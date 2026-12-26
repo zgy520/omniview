@@ -32,6 +32,8 @@ vi.mock('../services/notesClient', () => ({
     probeFileUri: vi.fn(),
     ingestFileUri: vi.fn(),
     ingestAttachment: vi.fn(),
+    appendDocRef: vi.fn(),
+    appendImageBlock: vi.fn(),
   },
 }));
 
@@ -84,13 +86,14 @@ function makeBasePage(): NotePageSnapshot {
         z_index: 1,
         payload_json: JSON.stringify({
           title: 'notes.md',
-          sourceUri: 'file:///D:/work/notes.md',
           viewerKind: 'text',
           excerpt: 'Important quoted architecture invariant',
           lineHint: 42,
         }),
+        attachment_ids: [],
         source_uri: 'file:///D:/work/notes.md',
         anchor_json: JSON.stringify({ kind: 'text_byte_range', start_byte: 10, end_byte: 49, line_hint: 42 }),
+        source_missing: false,
         fallback_text: 'Important quoted architecture invariant',
         schema_version: 1,
         updated_at: 100,
@@ -108,10 +111,11 @@ function makeBasePage(): NotePageSnapshot {
           title: 'Spec.docx',
           ext: 'docx',
           sizeBytes: 12000,
-          uri: 'file:///D:/work/Spec.docx',
         }),
+        attachment_ids: [],
         source_uri: 'file:///D:/work/Spec.docx',
         anchor_json: null,
+        source_missing: false,
         fallback_text: null,
         schema_version: 1,
         updated_at: 100,
@@ -126,8 +130,10 @@ function makeBasePage(): NotePageSnapshot {
         h: 140,
         z_index: 1,
         payload_json: JSON.stringify({ text: 'Export me to disk', bg: 'default' }),
+        attachment_ids: [],
         source_uri: null,
         anchor_json: null,
+        source_missing: false,
         fallback_text: null,
         schema_version: 1,
         updated_at: 100,
@@ -277,20 +283,50 @@ describe('P2-08 cross-pillar integration', () => {
 
   it('sends editor excerpt and raw PNG snapshot to canvas, and aggregates canvas pages in CommandPalette', async () => {
     setActiveNotesPageId('pg-int');
-    vi.mocked(notesClient.ingestAttachment).mockResolvedValue({
-      attachment: {
-        id: 'att-snap',
-        blake3_hash: 'cafebabe',
-        mime: 'image/png',
-        size_bytes: 8,
-        storage_mode: 'managed',
-        local_uri: null,
-        ref_count: 1,
+    vi.mocked(notesClient.appendDocRef).mockResolvedValue({
+      page_id: 'pg-int',
+      block: {
+        id: 'ref-snap',
+        page_id: 'pg-int',
+        block_type: 'doc_ref',
+        x: 80,
+        y: 80,
+        w: 300,
+        h: 156,
+        z_index: 1,
+        payload_json: JSON.stringify({ title: 'guide.md', excerpt: 'Line one architecture quote' }),
+        attachment_ids: [],
+        source_uri: 'file:///D:/work/guide.md',
+        anchor_json: null,
+        source_missing: false,
+        fallback_text: 'Line one architecture quote',
+        schema_version: 1,
+        updated_at: 100,
       },
-      asset_url: 'omniview-asset://notes/pg-int/att/att-snap',
+    });
+    vi.mocked(notesClient.appendImageBlock).mockResolvedValue({
+      page_id: 'pg-int',
+      block: {
+        id: 'img-snap',
+        page_id: 'pg-int',
+        block_type: 'image',
+        x: 80,
+        y: 268,
+        w: 340,
+        h: 260,
+        z_index: 2,
+        payload_json: JSON.stringify({ attachmentId: 'att-snap', mime: 'image/png', caption: '', rotation: 0 }),
+        attachment_ids: ['att-snap'],
+        source_uri: null,
+        anchor_json: null,
+        source_missing: false,
+        fallback_text: null,
+        schema_version: 1,
+        updated_at: 101,
+      },
     });
 
-    // Editor excerpt button writes a `doc_ref` block to the active canvas page.
+    // Editor excerpt button delegates to headless `notesClient.appendDocRef`.
     await renderWithI18n(
       <LightweightTextEditor
         viewId="v-ed-int"
@@ -305,15 +341,15 @@ describe('P2-08 cross-pillar integration', () => {
     fireEvent.click(screen.getByTestId('editor-more-menu-btn'));
     fireEvent.click(await screen.findByTestId('editor-excerpt-to-canvas-btn'));
     await waitFor(() => {
-      expect(notesClient.savePagePatch).toHaveBeenCalledWith(
+      expect(notesClient.appendDocRef).toHaveBeenCalledWith(
         expect.objectContaining({
           pageId: 'pg-int',
-          upsertBlocks: [expect.objectContaining({ block_type: 'doc_ref', source_uri: 'file:///D:/work/guide.md' })],
+          sourceUri: 'file:///D:/work/guide.md',
         }),
       );
     });
 
-    // Snapshot Studio bridge sends raw Uint8Array to CAS and appends an `image` block.
+    // Snapshot Studio bridge sends raw Uint8Array directly to headless `appendImageBlock`.
     const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
     await appendSnapshotToCanvas({
       pngBytes,
@@ -323,7 +359,13 @@ describe('P2-08 cross-pillar integration', () => {
         defaultPageTitle: 'PG',
       },
     });
-    expect(notesClient.ingestAttachment).toHaveBeenCalledWith('pg-int', 'image/png', pngBytes);
+    expect(notesClient.appendImageBlock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pageId: 'pg-int',
+        mime: 'image/png',
+        bytes: pngBytes,
+      }),
+    );
 
     // CommandPalette aggregates canvas pages and quick-create actions.
     const onOpenNotesCanvas = vi.fn();

@@ -4,15 +4,15 @@ pub mod export;
 use omniview_core::{
     AppError, AssetHeadPayload, AssetPayload, AssetRangeOutcome, ByteRangeSpec, CanvasBlockDto,
     CanvasEdgeDto, CanvasViewport, HlcClock, NotePageSnapshot, NotePageSummary, NoteSectionSummary,
-    NotebookSummary, NotesAttachmentMode, NotesCasPort, NotesCreateNotebookArgs,
-    NotesCreatePageArgs, NotesCreateSectionArgs, NotesDeleteNotebookArgs, NotesDeletePageArgs,
-    NotesDeleteSectionArgs, NotesEnsureDefaultPageArgs, NotesExportMarkdownArgs,
-    NotesExportOvnoteArgs, NotesExportResult, NotesIngestAttachmentResult, NotesIngestFileUriArgs,
-    NotesLoadPageArgs, NotesPort, NotesProbeFileResult, NotesProbeFileUriArgs,
-    NotesRegisterLinkedAttachmentArgs, NotesRenameNotebookArgs, NotesRenamePageArgs,
-    NotesRenameSectionArgs, NotesSavePagePatchArgs, NotesStoragePort, NotesTreeSnapshot,
-    ResourceUri, MAX_CANVAS_MANAGED_ATTACHMENT_BYTES, MAX_CANVAS_PAYLOAD_BYTES,
-    MAX_NOTE_TITLE_CHARS,
+    NotebookSummary, NotesAppendBlockResult, NotesAppendDocRefArgs, NotesAttachmentMode,
+    NotesCasPort, NotesCreateNotebookArgs, NotesCreatePageArgs, NotesCreateSectionArgs,
+    NotesDeleteNotebookArgs, NotesDeletePageArgs, NotesDeleteSectionArgs,
+    NotesEnsureDefaultPageArgs, NotesExportMarkdownArgs, NotesExportOvnoteArgs, NotesExportResult,
+    NotesIngestAttachmentResult, NotesIngestFileUriArgs, NotesLoadPageArgs, NotesPort,
+    NotesProbeFileResult, NotesProbeFileUriArgs, NotesRegisterLinkedAttachmentArgs,
+    NotesRenameNotebookArgs, NotesRenamePageArgs, NotesRenameSectionArgs, NotesSavePagePatchArgs,
+    NotesStoragePort, NotesTreeSnapshot, ResourceUri, MAX_CANVAS_MANAGED_ATTACHMENT_BYTES,
+    MAX_CANVAS_PAYLOAD_BYTES, MAX_NOTE_TITLE_CHARS,
 };
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -96,6 +96,16 @@ fn validate_edge(edge: &CanvasEdgeDto, expected_page_id: &str) -> Result<(), App
     Ok(())
 }
 
+fn next_slot_position(existing: &[CanvasBlockDto]) -> (f64, f64, i64) {
+    let max_z = existing.iter().map(|b| b.z_index).max().unwrap_or(0);
+    if existing.is_empty() {
+        return (80.0, 80.0, max_z + 1);
+    }
+    let max_y = existing.iter().map(|b| b.y + b.h).fold(0.0_f64, f64::max);
+    let y = ((max_y + 32.0) / 8.0).round() * 8.0;
+    (80.0, y, max_z + 1)
+}
+
 /// Pure headless free-form notes & infinite canvas service (ADR-025).
 /// Zero dependency on SQLite, VFS concrete implementations, viewers, or platform APIs.
 pub struct NotesService {
@@ -139,7 +149,7 @@ impl NotesPort for NotesService {
     ) -> Result<NotePageSnapshot, AppError> {
         let tree = self.storage.list_tree()?;
         if let Some(first_page) = tree.pages.first() {
-            return self.storage.load_page(&first_page.id);
+            return self.storage.load_page(&first_page.id, &self.device_id);
         }
         let nb_id = if let Some(nb) = tree.notebooks.first() {
             nb.id.clone()
@@ -182,7 +192,7 @@ impl NotesPort for NotesService {
             &self.next_hlc(),
             now_unix_ms(),
         )?;
-        self.storage.load_page(&page_id)
+        self.storage.load_page(&page_id, &self.device_id)
     }
 
     fn create_notebook(&self, args: NotesCreateNotebookArgs) -> Result<NotebookSummary, AppError> {
@@ -263,7 +273,7 @@ impl NotesPort for NotesService {
     }
 
     fn load_page(&self, args: NotesLoadPageArgs) -> Result<NotePageSnapshot, AppError> {
-        self.storage.load_page(&args.page_id)
+        self.storage.load_page(&args.page_id, &self.device_id)
     }
 
     fn save_page_patch(&self, args: NotesSavePagePatchArgs) -> Result<(), AppError> {
@@ -278,6 +288,125 @@ impl NotesPort for NotesService {
         }
         self.storage
             .apply_page_patch(&args, &self.device_id, &self.next_hlc(), now_unix_ms())
+    }
+
+    fn append_doc_ref(
+        &self,
+        args: NotesAppendDocRefArgs,
+    ) -> Result<NotesAppendBlockResult, AppError> {
+        let parsed_uri = ResourceUri::parse(&args.source_uri)?;
+        if let Some(ref anchor) = args.anchor_json {
+            if anchor.len() > MAX_CANVAS_PAYLOAD_BYTES {
+                return Err(AppError::internal("canvas_block_anchor_too_large"));
+            }
+            serde_json::from_str::<serde_json::Value>(anchor)
+                .map_err(|_| AppError::internal("invalid_canvas_block_anchor_json"))?;
+        }
+        let target_snap = match args.page_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            Some(pid) if self.storage.page_exists(pid)? => {
+                self.storage.load_page(pid, &self.device_id)?
+            }
+            _ => self.ensure_default_page(NotesEnsureDefaultPageArgs {
+                default_notebook_title: args.default_notebook_title,
+                default_section_title: args.default_section_title,
+                default_page_title: args.default_page_title,
+            })?,
+        };
+        let (x, y, z_index) = next_slot_position(&target_snap.blocks);
+        let page_id = target_snap.page.id;
+        let now = now_unix_ms();
+        let payload = serde_json::json!({
+            "title": args.title,
+            "viewerKind": args.viewer_kind.unwrap_or_else(|| "text".to_string()),
+            "excerpt": args.excerpt,
+            "lineHint": args.line_hint,
+        });
+        let block = CanvasBlockDto {
+            id: format!("ref-{}", Uuid::now_v7()),
+            page_id: page_id.clone(),
+            block_type: "doc_ref".to_string(),
+            x,
+            y,
+            w: 300.0,
+            h: 156.0,
+            z_index,
+            payload_json: payload.to_string(),
+            attachment_ids: Vec::new(),
+            file_id: args.file_id.filter(|s| !s.trim().is_empty()),
+            canonical_key: args.canonical_key.filter(|s| !s.trim().is_empty()),
+            source_uri: Some(parsed_uri.as_str().to_string()),
+            anchor_json: args.anchor_json,
+            source_missing: false,
+            fallback_text: Some(args.excerpt),
+            schema_version: 1,
+            updated_at: now,
+        };
+        self.save_page_patch(NotesSavePagePatchArgs {
+            page_id: page_id.clone(),
+            viewport: None,
+            upsert_blocks: vec![block.clone()],
+            delete_block_ids: Vec::new(),
+            upsert_edges: Vec::new(),
+            delete_edge_ids: Vec::new(),
+            source_view_id: None,
+        })?;
+        Ok(NotesAppendBlockResult { page_id, block })
+    }
+
+    fn append_image_bytes(
+        &self,
+        page_id_opt: Option<&str>,
+        defaults: NotesEnsureDefaultPageArgs,
+        mime: &str,
+        bytes: &[u8],
+        caption: Option<&str>,
+    ) -> Result<NotesAppendBlockResult, AppError> {
+        let target_snap = match page_id_opt.filter(|s| !s.trim().is_empty()) {
+            Some(pid) if self.storage.page_exists(pid)? => {
+                self.storage.load_page(pid, &self.device_id)?
+            }
+            _ => self.ensure_default_page(defaults)?,
+        };
+        let page_id = target_snap.page.id;
+        let ingested = self.ingest_managed_attachment(&page_id, mime, bytes)?;
+        let (x, y, z_index) = next_slot_position(&target_snap.blocks);
+        let now = now_unix_ms();
+        let payload = serde_json::json!({
+            "attachmentId": ingested.attachment.id,
+            "mime": ingested.attachment.mime,
+            "caption": caption.unwrap_or(""),
+            "rotation": 0,
+        });
+        let block = CanvasBlockDto {
+            id: format!("img-{}", Uuid::now_v7()),
+            page_id: page_id.clone(),
+            block_type: "image".to_string(),
+            x,
+            y,
+            w: 340.0,
+            h: 260.0,
+            z_index,
+            payload_json: payload.to_string(),
+            attachment_ids: vec![ingested.attachment.id],
+            file_id: None,
+            canonical_key: None,
+            source_uri: None,
+            anchor_json: None,
+            source_missing: false,
+            fallback_text: None,
+            schema_version: 1,
+            updated_at: now,
+        };
+        self.save_page_patch(NotesSavePagePatchArgs {
+            page_id: page_id.clone(),
+            viewport: None,
+            upsert_blocks: vec![block.clone()],
+            delete_block_ids: Vec::new(),
+            upsert_edges: Vec::new(),
+            delete_edge_ids: Vec::new(),
+            source_view_id: None,
+        })?;
+        Ok(NotesAppendBlockResult { page_id, block })
     }
 
     fn ingest_managed_attachment(
@@ -419,29 +548,36 @@ impl NotesPort for NotesService {
         old_uri: &ResourceUri,
         target_uri: Option<&ResourceUri>,
         is_dir: bool,
-    ) {
+    ) -> Vec<String> {
         match kind {
             omniview_core::ResourceMutationKind::Renamed
             | omniview_core::ResourceMutationKind::Moved => {
                 if let Some(target) = target_uri {
-                    let _ = self.storage.relocate_uris(
-                        old_uri.as_str(),
-                        target.as_str(),
-                        is_dir,
-                        &self.next_hlc(),
-                        now_unix_ms(),
-                    );
+                    return self
+                        .storage
+                        .relocate_uris(
+                            &self.device_id,
+                            old_uri.as_str(),
+                            target.as_str(),
+                            is_dir,
+                            &self.next_hlc(),
+                            now_unix_ms(),
+                        )
+                        .unwrap_or_default();
                 }
+                Vec::new()
             }
-            omniview_core::ResourceMutationKind::Deleted => {
-                let _ = self.storage.mark_uri_missing(
+            omniview_core::ResourceMutationKind::Deleted => self
+                .storage
+                .mark_uri_missing(
+                    &self.device_id,
                     old_uri.as_str(),
                     is_dir,
                     &self.next_hlc(),
                     now_unix_ms(),
-                );
-            }
-            _ => {}
+                )
+                .unwrap_or_default(),
+            _ => Vec::new(),
         }
     }
 
@@ -450,6 +586,7 @@ impl NotesPort for NotesService {
             storage: self.storage.as_ref(),
             cas: self.cas.as_ref(),
             app_data_uri: &self.app_data_uri,
+            device_id: &self.device_id,
         };
         export::export_ovnote(&ctx, &args)
     }
@@ -462,6 +599,7 @@ impl NotesPort for NotesService {
             storage: self.storage.as_ref(),
             cas: self.cas.as_ref(),
             app_data_uri: &self.app_data_uri,
+            device_id: &self.device_id,
         };
         export::export_markdown_dir(&ctx, &args)
     }
@@ -683,7 +821,7 @@ mod tests {
             Ok(())
         }
 
-        fn load_page(&self, page_id: &str) -> Result<NotePageSnapshot, AppError> {
+        fn load_page(&self, page_id: &str, _device_id: &str) -> Result<NotePageSnapshot, AppError> {
             let st = self.0.lock().unwrap();
             let (page, viewport, del) = st
                 .pages
@@ -839,43 +977,81 @@ mod tests {
 
         fn relocate_uris(
             &self,
+            _device_id: &str,
             old_uri: &str,
             new_uri: &str,
             is_dir: bool,
             _hlc_ts: &str,
             _now_ms: i64,
-        ) -> Result<u64, AppError> {
+        ) -> Result<Vec<String>, AppError> {
             let relocate = |cur: &str| -> Option<String> {
-                if cur == old_uri {
-                    return Some(new_uri.to_string());
-                }
-                if is_dir {
-                    let prefix = format!("{}/", old_uri.trim_end_matches('/'));
-                    if let Some(rest) = cur.strip_prefix(&prefix) {
-                        return Some(format!("{}/{rest}", new_uri.trim_end_matches('/')));
-                    }
-                }
-                None
+                omniview_core::relocate_uri_str(cur, old_uri, new_uri, is_dir)
             };
             let mut st = self.0.lock().unwrap();
-            let mut count = 0u64;
+            let mut pages = std::collections::BTreeSet::new();
+            let mut touched_atts = std::collections::BTreeSet::new();
             for att in st.attachments.values_mut() {
                 if let Some(ref cur) = att.local_uri {
                     if let Some(next) = relocate(cur) {
                         att.local_uri = Some(next);
-                        count += 1;
+                        touched_atts.insert(att.id.clone());
                     }
                 }
             }
-            for (b, _) in st.blocks.values_mut() {
+            for (b, del) in st.blocks.values_mut() {
+                if del.is_some() {
+                    continue;
+                }
+                if b.attachment_ids.iter().any(|id| touched_atts.contains(id)) {
+                    b.source_missing = false;
+                    pages.insert(b.page_id.clone());
+                }
                 if let Some(ref cur) = b.source_uri {
                     if let Some(next) = relocate(cur) {
                         b.source_uri = Some(next);
-                        count += 1;
+                        b.source_missing = false;
+                        pages.insert(b.page_id.clone());
                     }
                 }
             }
-            Ok(count)
+            Ok(pages.into_iter().collect())
+        }
+
+        fn mark_uri_missing(
+            &self,
+            _device_id: &str,
+            uri: &str,
+            is_dir: bool,
+            _hlc_ts: &str,
+            _now_ms: i64,
+        ) -> Result<Vec<String>, AppError> {
+            let mut st = self.0.lock().unwrap();
+            let missing_atts: std::collections::BTreeSet<String> = st
+                .attachments
+                .values()
+                .filter(|a| {
+                    a.local_uri
+                        .as_deref()
+                        .is_some_and(|u| omniview_core::uri_matches_target(u, uri, is_dir))
+                })
+                .map(|a| a.id.clone())
+                .collect();
+            let mut pages = std::collections::BTreeSet::new();
+            for (b, del) in st.blocks.values_mut() {
+                if del.is_some() {
+                    continue;
+                }
+                let hit_ref = b
+                    .source_uri
+                    .as_deref()
+                    .is_some_and(|u| omniview_core::uri_matches_target(u, uri, is_dir));
+                let hit_att = b.attachment_ids.iter().any(|id| missing_atts.contains(id));
+                if hit_ref || hit_att {
+                    b.source_missing = true;
+                    pages.insert(b.page_id.clone());
+                }
+            }
+            Ok(pages.into_iter().collect())
         }
     }
 
@@ -1136,8 +1312,12 @@ mod tests {
                     h: 220.0,
                     z_index: 1,
                     payload_json: raw_future_payload.into(),
+                    attachment_ids: Vec::new(),
+                    file_id: None,
+                    canonical_key: None,
                     source_uri: None,
                     anchor_json: None,
+                    source_missing: false,
                     fallback_text: Some("Mindmap fallback".into()),
                     schema_version: 3,
                     updated_at: 100,
@@ -1152,8 +1332,12 @@ mod tests {
                     h: 100.0,
                     z_index: 0,
                     payload_json: r#"{"text":"v1"}"#.into(),
+                    attachment_ids: Vec::new(),
+                    file_id: None,
+                    canonical_key: None,
                     source_uri: None,
                     anchor_json: None,
+                    source_missing: false,
                     fallback_text: None,
                     schema_version: 1,
                     updated_at: 100,
@@ -1162,6 +1346,7 @@ mod tests {
             delete_block_ids: vec![],
             upsert_edges: vec![],
             delete_edge_ids: vec![],
+            source_view_id: None,
         })
         .unwrap();
 
@@ -1179,8 +1364,12 @@ mod tests {
                 h: 100.0,
                 z_index: 0,
                 payload_json: r#"{"text":"v2"}"#.into(),
+                attachment_ids: Vec::new(),
+                file_id: None,
+                canonical_key: None,
                 source_uri: None,
                 anchor_json: None,
+                source_missing: false,
                 fallback_text: None,
                 schema_version: 1,
                 updated_at: 200,
@@ -1188,6 +1377,7 @@ mod tests {
             delete_block_ids: vec![],
             upsert_edges: vec![],
             delete_edge_ids: vec![],
+            source_view_id: None,
         })
         .unwrap();
 
@@ -1361,8 +1551,12 @@ mod tests {
                         "caption": "Diagram"
                     })
                     .to_string(),
+                    attachment_ids: vec![managed.attachment.id.clone()],
+                    file_id: None,
+                    canonical_key: None,
                     source_uri: None,
                     anchor_json: None,
+                    source_missing: false,
                     fallback_text: None,
                     schema_version: 1,
                     updated_at: 1,
@@ -1381,8 +1575,12 @@ mod tests {
                         "title": "Big Demo"
                     })
                     .to_string(),
+                    attachment_ids: vec![linked.attachment.id.clone()],
+                    file_id: None,
+                    canonical_key: None,
                     source_uri: Some("file:///D:/videos/big.mp4".into()),
                     anchor_json: None,
+                    source_missing: false,
                     fallback_text: None,
                     schema_version: 1,
                     updated_at: 2,
@@ -1397,8 +1595,12 @@ mod tests {
                     h: 160.0,
                     z_index: 3,
                     payload_json: unknown_payload.to_string(),
+                    attachment_ids: Vec::new(),
+                    file_id: None,
+                    canonical_key: None,
                     source_uri: None,
                     anchor_json: None,
+                    source_missing: false,
                     fallback_text: Some("Mindmap fallback".into()),
                     schema_version: 7,
                     updated_at: 3,
@@ -1407,6 +1609,7 @@ mod tests {
             delete_block_ids: vec![],
             upsert_edges: vec![],
             delete_edge_ids: vec![],
+            source_view_id: None,
         })
         .unwrap();
 
@@ -1515,8 +1718,12 @@ mod tests {
                     h: 100.0,
                     z_index: 1,
                     payload_json: serde_json::json!({ "text": "Hello **World**" }).to_string(),
+                    attachment_ids: Vec::new(),
+                    file_id: None,
+                    canonical_key: None,
                     source_uri: None,
                     anchor_json: None,
+                    source_missing: false,
                     fallback_text: None,
                     schema_version: 1,
                     updated_at: 1,
@@ -1539,8 +1746,12 @@ mod tests {
                         ]
                     })
                     .to_string(),
+                    attachment_ids: vec![audio.attachment.id.clone()],
+                    file_id: None,
+                    canonical_key: None,
                     source_uri: None,
                     anchor_json: None,
+                    source_missing: false,
                     fallback_text: None,
                     schema_version: 1,
                     updated_at: 2,
@@ -1555,8 +1766,12 @@ mod tests {
                     h: 120.0,
                     z_index: 3,
                     payload_json: r#"{"steps":[1,2]}"#.to_string(),
+                    attachment_ids: Vec::new(),
+                    file_id: None,
+                    canonical_key: None,
                     source_uri: None,
                     anchor_json: None,
+                    source_missing: false,
                     fallback_text: Some("Flow fallback".into()),
                     schema_version: 3,
                     updated_at: 3,
@@ -1575,6 +1790,7 @@ mod tests {
                 updated_at: 1,
             }],
             delete_edge_ids: vec![],
+            source_view_id: None,
         })
         .unwrap();
 
@@ -1629,8 +1845,12 @@ mod tests {
                 h: 160.0,
                 z_index: i as i64,
                 payload_json: serde_json::json!({ "text": format!("Block {i}") }).to_string(),
+                attachment_ids: Vec::new(),
+                file_id: None,
+                canonical_key: None,
                 source_uri: None,
                 anchor_json: None,
+                source_missing: false,
                 fallback_text: (i % 10 == 0).then(|| format!("Custom {i}")),
                 schema_version: 1,
                 updated_at: i as i64,
@@ -1656,6 +1876,7 @@ mod tests {
             delete_block_ids: vec![],
             upsert_edges: edges,
             delete_edge_ids: vec![],
+            source_view_id: None,
         })
         .unwrap();
 
@@ -1768,8 +1989,12 @@ mod tests {
                     h: 100.0,
                     z_index: 1,
                     payload_json: format!(r#"{{"attachmentId":"{}"}}"#, m1.attachment.id),
+                    attachment_ids: Vec::new(),
+                    file_id: None,
+                    canonical_key: None,
                     source_uri: None,
                     anchor_json: None,
+                    source_missing: false,
                     fallback_text: None,
                     schema_version: 1,
                     updated_at: 1,
@@ -1784,8 +2009,12 @@ mod tests {
                     h: 100.0,
                     z_index: 2,
                     payload_json: format!(r#"{{"attachmentId":"{}"}}"#, linked.attachment.id),
+                    attachment_ids: Vec::new(),
+                    file_id: None,
+                    canonical_key: None,
                     source_uri: Some(linked_uri.into()),
                     anchor_json: None,
+                    source_missing: false,
                     fallback_text: None,
                     schema_version: 1,
                     updated_at: 1,
@@ -1794,6 +2023,7 @@ mod tests {
             delete_block_ids: vec![],
             upsert_edges: vec![],
             delete_edge_ids: vec![],
+            source_view_id: None,
         })
         .unwrap();
         svc.save_page_patch(NotesSavePagePatchArgs {
@@ -1809,8 +2039,12 @@ mod tests {
                 h: 100.0,
                 z_index: 1,
                 payload_json: format!(r#"{{"attachmentId":"{}"}}"#, m2.attachment.id),
+                attachment_ids: Vec::new(),
+                file_id: None,
+                canonical_key: None,
                 source_uri: None,
                 anchor_json: None,
+                source_missing: false,
                 fallback_text: None,
                 schema_version: 1,
                 updated_at: 2,
@@ -1818,6 +2052,7 @@ mod tests {
             delete_block_ids: vec![],
             upsert_edges: vec![],
             delete_edge_ids: vec![],
+            source_view_id: None,
         })
         .unwrap();
 
@@ -1832,5 +2067,63 @@ mod tests {
             .unwrap();
         assert!(!backend.0.lock().unwrap().cas_files.contains_key(&cas_uri));
         assert!(backend.0.lock().unwrap().cas_files.contains_key(linked_uri));
+    }
+
+    #[test]
+    fn append_doc_ref_and_image_bytes_create_clean_envelope_blocks() {
+        let backend = Arc::new(MemBackend::default());
+        let app_data = ResourceUri::parse("file:///D:/appdata/").unwrap();
+        let svc = NotesService::new(
+            Arc::clone(&backend) as Arc<dyn NotesStoragePort>,
+            Arc::clone(&backend) as Arc<dyn NotesCasPort>,
+            app_data,
+            "dev-1".to_string(),
+            Arc::new(HlcClock::new("dev-1".to_string())),
+        );
+
+        let ref_res = svc
+            .append_doc_ref(NotesAppendDocRefArgs {
+                page_id: None,
+                default_notebook_title: "Notes".into(),
+                default_section_title: "General".into(),
+                default_page_title: "Page 1".into(),
+                title: "guide.md".into(),
+                source_uri: "file:///D:/docs/guide.md".into(),
+                viewer_kind: Some("text".into()),
+                excerpt: "Key sentence".into(),
+                line_hint: Some(42),
+                file_id: Some("f-1".into()),
+                canonical_key: Some("blake3:feed".into()),
+                anchor_json: Some(
+                    r#"{"kind":"text_byte_range","start_byte":10,"end_byte":22}"#.into(),
+                ),
+            })
+            .unwrap();
+        assert_eq!(ref_res.block.block_type, "doc_ref");
+        assert_eq!(
+            ref_res.block.source_uri.as_deref(),
+            Some("file:///D:/docs/guide.md")
+        );
+        assert_eq!(ref_res.block.file_id.as_deref(), Some("f-1"));
+        assert_eq!(ref_res.block.canonical_key.as_deref(), Some("blake3:feed"));
+        assert!(!ref_res.block.payload_json.contains("sourceUri"));
+
+        let img_res = svc
+            .append_image_bytes(
+                Some(&ref_res.page_id),
+                NotesEnsureDefaultPageArgs {
+                    default_notebook_title: "Notes".into(),
+                    default_section_title: "General".into(),
+                    default_page_title: "Page 1".into(),
+                },
+                "image/png",
+                b"\x89PNG\r\n\x1a\nfake",
+                Some("Cap"),
+            )
+            .unwrap();
+        assert_eq!(img_res.page_id, ref_res.page_id);
+        assert_eq!(img_res.block.block_type, "image");
+        assert_eq!(img_res.block.attachment_ids.len(), 1);
+        assert!(img_res.block.y > ref_res.block.y);
     }
 }

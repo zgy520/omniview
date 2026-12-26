@@ -1,13 +1,14 @@
 use crate::state::{spawn_engine, AppState};
 use omniview_core::AppError;
 use omniview_engine::{
-    NotePageSnapshot, NotePageSummary, NoteSectionSummary, NotebookSummary,
-    NotesCreateNotebookArgs, NotesCreatePageArgs, NotesCreateSectionArgs, NotesDeleteNotebookArgs,
-    NotesDeletePageArgs, NotesDeleteSectionArgs, NotesEnsureDefaultPageArgs,
-    NotesExportMarkdownArgs, NotesExportOvnoteArgs, NotesExportResult, NotesExportScope,
-    NotesIngestAttachmentResult, NotesIngestFileUriArgs, NotesLoadPageArgs, NotesProbeFileResult,
-    NotesProbeFileUriArgs, NotesRegisterLinkedAttachmentArgs, NotesRenameNotebookArgs,
-    NotesRenamePageArgs, NotesRenameSectionArgs, NotesSavePagePatchArgs, NotesTreeSnapshot,
+    NotePageSnapshot, NotePageSummary, NoteSectionSummary, NotebookSummary, NotesAppendBlockResult,
+    NotesAppendDocRefArgs, NotesCreateNotebookArgs, NotesCreatePageArgs, NotesCreateSectionArgs,
+    NotesDeleteNotebookArgs, NotesDeletePageArgs, NotesDeleteSectionArgs,
+    NotesEnsureDefaultPageArgs, NotesExportMarkdownArgs, NotesExportOvnoteArgs, NotesExportResult,
+    NotesExportScope, NotesIngestAttachmentResult, NotesIngestFileUriArgs, NotesLoadPageArgs,
+    NotesProbeFileResult, NotesProbeFileUriArgs, NotesRegisterLinkedAttachmentArgs,
+    NotesRenameNotebookArgs, NotesRenamePageArgs, NotesRenameSectionArgs, NotesSavePagePatchArgs,
+    NotesTreeSnapshot,
 };
 use omniview_vfs::uri_from_local_path;
 use tauri::State;
@@ -183,6 +184,7 @@ pub(crate) async fn notes_load_page(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn notes_save_page_patch(
     state: State<'_, AppState>,
     page_id: String,
@@ -191,6 +193,7 @@ pub(crate) async fn notes_save_page_patch(
     delete_block_ids: Vec<String>,
     upsert_edges: Vec<omniview_engine::CanvasEdgeDto>,
     delete_edge_ids: Vec<String>,
+    source_view_id: Option<String>,
 ) -> Result<(), AppError> {
     spawn_engine(&state, move |engine| {
         engine.notes_save_page_patch_args(NotesSavePagePatchArgs {
@@ -200,7 +203,85 @@ pub(crate) async fn notes_save_page_patch(
             delete_block_ids,
             upsert_edges,
             delete_edge_ids,
+            source_view_id,
         })
+    })
+    .await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn notes_append_doc_ref(
+    state: State<'_, AppState>,
+    page_id: Option<String>,
+    default_notebook_title: String,
+    default_section_title: String,
+    default_page_title: String,
+    title: String,
+    source_uri: String,
+    viewer_kind: Option<String>,
+    excerpt: String,
+    line_hint: Option<u64>,
+    file_id: Option<String>,
+    canonical_key: Option<String>,
+    anchor_json: Option<String>,
+) -> Result<NotesAppendBlockResult, AppError> {
+    spawn_engine(&state, move |engine| {
+        engine.notes_append_doc_ref_args(NotesAppendDocRefArgs {
+            page_id,
+            default_notebook_title,
+            default_section_title,
+            default_page_title,
+            title,
+            source_uri,
+            viewer_kind,
+            excerpt,
+            line_hint,
+            file_id,
+            canonical_key,
+            anchor_json,
+        })
+    })
+    .await
+}
+
+/// Appends an image block from raw binary bytes (ZERO JSON Base64) into CAS + target canvas page.
+#[tauri::command]
+pub(crate) async fn notes_append_image_block(
+    state: State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<NotesAppendBlockResult, AppError> {
+    let header = |name: &str| {
+        request
+            .headers()
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(percent_decode_header)
+    };
+    let page_id = header("x-omniview-page-id").filter(|s| !s.is_empty());
+    let mime = header("x-omniview-mime").unwrap_or_else(|| "image/png".to_string());
+    let defaults = NotesEnsureDefaultPageArgs {
+        default_notebook_title: header("x-omniview-default-notebook")
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Notes".to_string()),
+        default_section_title: header("x-omniview-default-section")
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "General".to_string()),
+        default_page_title: header("x-omniview-default-page")
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Page 1".to_string()),
+    };
+    let caption = header("x-omniview-caption");
+    let bytes =
+        crate::commands::snapshot::extract_binary_request_body(request.body())?.into_owned();
+    spawn_engine(&state, move |engine| {
+        engine.notes_append_image_bytes(
+            page_id.as_deref(),
+            defaults,
+            &mime,
+            &bytes,
+            caption.as_deref(),
+        )
     })
     .await
 }

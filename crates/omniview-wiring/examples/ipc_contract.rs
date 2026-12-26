@@ -36,19 +36,20 @@ use omniview_engine::{
     FsRenameArgs, FsTransferArgs, FsTransferConflict, FsTransferConflictPolicy, FsTransferFailure,
     FsTransferItemResult, FsTransferMode, FsTransferResult, FsTransferStatus, HistoryApplyArgs,
     HistoryState, NotePageSnapshot, NotePageSummary, NoteSectionSummary, NotebookSummary,
-    NotesAttachmentMode, NotesCreateNotebookArgs, NotesCreatePageArgs, NotesCreateSectionArgs,
-    NotesDeleteNotebookArgs, NotesDeletePageArgs, NotesDeleteSectionArgs,
-    NotesEnsureDefaultPageArgs, NotesExportMarkdownArgs, NotesExportOvnoteArgs, NotesExportResult,
-    NotesExportScope, NotesIngestAttachmentResult, NotesIngestFileUriArgs, NotesLoadPageArgs,
-    NotesProbeFileResult, NotesProbeFileUriArgs, NotesRegisterLinkedAttachmentArgs,
-    NotesRenameNotebookArgs, NotesRenamePageArgs, NotesRenameSectionArgs, NotesSavePagePatchArgs,
-    NotesTreeSnapshot, OmniViewEngine, OpenHistory, PluginInstallArgs, PluginStatusArgs,
-    PrefsGetArgs, PrefsSetArgs, ProviderInvokeArgs, RequestCancelArgs, WorkspaceSaveArgs,
-    AD_SLOT_CONFIG_COMMAND, DOC_BEGIN_READING_EPOCH_COMMAND, DOC_CLEAR_RECENT_COMMAND,
-    EDITOR_LIST_RECOVERIES_COMMAND, ENTITLEMENT_CLEAR_TOKEN_COMMAND, ENTITLEMENT_STATUS_COMMAND,
-    EXPLORER_LOCATIONS_COMMAND, HISTORY_GET_COMMAND, NOTES_CREATE_NOTEBOOK_COMMAND,
-    NOTES_CREATE_PAGE_COMMAND, NOTES_CREATE_SECTION_COMMAND, NOTES_DELETE_NOTEBOOK_COMMAND,
-    NOTES_DELETE_PAGE_COMMAND, NOTES_DELETE_SECTION_COMMAND, NOTES_ENSURE_DEFAULT_PAGE_COMMAND,
+    NotesAppendBlockResult, NotesAppendDocRefArgs, NotesAttachmentMode, NotesCreateNotebookArgs,
+    NotesCreatePageArgs, NotesCreateSectionArgs, NotesDeleteNotebookArgs, NotesDeletePageArgs,
+    NotesDeleteSectionArgs, NotesEnsureDefaultPageArgs, NotesExportMarkdownArgs,
+    NotesExportOvnoteArgs, NotesExportResult, NotesExportScope, NotesIngestAttachmentResult,
+    NotesIngestFileUriArgs, NotesLoadPageArgs, NotesProbeFileResult, NotesProbeFileUriArgs,
+    NotesRegisterLinkedAttachmentArgs, NotesRenameNotebookArgs, NotesRenamePageArgs,
+    NotesRenameSectionArgs, NotesSavePagePatchArgs, NotesTreeSnapshot, OmniViewEngine, OpenHistory,
+    PluginInstallArgs, PluginStatusArgs, PrefsGetArgs, PrefsSetArgs, ProviderInvokeArgs,
+    RequestCancelArgs, WorkspaceSaveArgs, AD_SLOT_CONFIG_COMMAND, DOC_BEGIN_READING_EPOCH_COMMAND,
+    DOC_CLEAR_RECENT_COMMAND, EDITOR_LIST_RECOVERIES_COMMAND, ENTITLEMENT_CLEAR_TOKEN_COMMAND,
+    ENTITLEMENT_STATUS_COMMAND, EXPLORER_LOCATIONS_COMMAND, HISTORY_GET_COMMAND,
+    NOTES_APPEND_DOC_REF_COMMAND, NOTES_CREATE_NOTEBOOK_COMMAND, NOTES_CREATE_PAGE_COMMAND,
+    NOTES_CREATE_SECTION_COMMAND, NOTES_DELETE_NOTEBOOK_COMMAND, NOTES_DELETE_PAGE_COMMAND,
+    NOTES_DELETE_SECTION_COMMAND, NOTES_ENSURE_DEFAULT_PAGE_COMMAND,
     NOTES_EXPORT_MARKDOWN_DIR_COMMAND, NOTES_EXPORT_OVNOTE_COMMAND, NOTES_INGEST_FILE_URI_COMMAND,
     NOTES_LIST_TREE_COMMAND, NOTES_LOAD_PAGE_COMMAND, NOTES_PROBE_FILE_URI_COMMAND,
     NOTES_REGISTER_LINKED_ATTACHMENT_COMMAND, NOTES_RENAME_NOTEBOOK_COMMAND,
@@ -1062,6 +1063,8 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<NotesDeletePageArgs>(&cfg),
         declaration::<NotesLoadPageArgs>(&cfg),
         declaration::<NotesSavePagePatchArgs>(&cfg),
+        declaration::<NotesAppendDocRefArgs>(&cfg),
+        declaration::<NotesAppendBlockResult>(&cfg),
         declaration::<NotesRegisterLinkedAttachmentArgs>(&cfg),
         declaration::<NotesIngestAttachmentResult>(&cfg),
         declaration::<NotesProbeFileUriArgs>(&cfg),
@@ -1384,6 +1387,11 @@ fn outputs() -> BTreeMap<&'static str, String> {
         ),
         core_command(
             &cfg,
+            NOTES_APPEND_DOC_REF_COMMAND,
+            OmniViewEngine::notes_append_doc_ref_args,
+        ),
+        core_command(
+            &cfg,
             NOTES_REGISTER_LINKED_ATTACHMENT_COMMAND,
             OmniViewEngine::notes_register_linked_attachment_args,
         ),
@@ -1501,6 +1509,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
         ("notesDeletePage", NOTES_DELETE_PAGE_COMMAND),
         ("notesLoadPage", NOTES_LOAD_PAGE_COMMAND),
         ("notesSavePagePatch", NOTES_SAVE_PAGE_PATCH_COMMAND),
+        ("notesAppendDocRef", NOTES_APPEND_DOC_REF_COMMAND),
         (
             "notesRegisterLinkedAttachment",
             NOTES_REGISTER_LINKED_ATTACHMENT_COMMAND,
@@ -2511,6 +2520,10 @@ fn dispatch(
             engine.notes_save_page_patch_args(serde_json::from_value(args).map_err(invalid)?)?;
             Ok(Value::Null)
         }
+        NOTES_APPEND_DOC_REF_COMMAND => serde_json::to_value(
+            engine.notes_append_doc_ref_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
         NOTES_REGISTER_LINKED_ATTACHMENT_COMMAND => {
             serde_json::to_value(engine.notes_register_linked_attachment_args(
                 serde_json::from_value(args).map_err(invalid)?,

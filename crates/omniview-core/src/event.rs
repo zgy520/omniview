@@ -158,6 +158,13 @@ pub enum EngineEvent {
         items_done: u64,
         total_items: Option<u64>,
     },
+    /// Emitted whenever a notes canvas page mutates so all windows/views refresh cleanly.
+    NotesPageChanged {
+        page_id: String,
+        #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+        #[serde(default)]
+        source_view_id: Option<String>,
+    },
     /// Generic format/plugin event envelope preventing format-specific variants from leaking into `omniview-core`.
     ViewerEvent {
         doc_id: u64,

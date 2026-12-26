@@ -345,8 +345,12 @@ fn phase2_full_stack_user_journey_explorer_editor_canvas_export_and_viewer() {
                     h: 120.0,
                     z_index: 1,
                     payload_json: serde_json::json!({ "text": "E2E synthesis note" }).to_string(),
+                    attachment_ids: vec![],
+                    file_id: None,
+                    canonical_key: None,
                     source_uri: None,
                     anchor_json: None,
+                    source_missing: false,
                     fallback_text: None,
                     schema_version: 1,
                     updated_at: 10,
@@ -365,8 +369,12 @@ fn phase2_full_stack_user_journey_explorer_editor_canvas_export_and_viewer() {
                         "caption": "Shot"
                     })
                     .to_string(),
+                    attachment_ids: vec![managed_img.attachment.id.clone()],
+                    file_id: None,
+                    canonical_key: None,
                     source_uri: None,
                     anchor_json: None,
+                    source_missing: false,
                     fallback_text: None,
                     schema_version: 1,
                     updated_at: 11,
@@ -383,12 +391,15 @@ fn phase2_full_stack_user_journey_explorer_editor_canvas_export_and_viewer() {
                     payload_json: serde_json::json!({
                         "attachmentId": linked_vid.attachment.id,
                         "title": "Demo",
-                        "localUri": video_uri.as_str(),
                         "timestamps": [{ "timeSec": 65.0, "label": "Demo peak" }]
                     })
                     .to_string(),
+                    attachment_ids: vec![linked_vid.attachment.id.clone()],
+                    file_id: None,
+                    canonical_key: None,
                     source_uri: Some(video_uri.as_str().to_string()),
                     anchor_json: None,
+                    source_missing: false,
                     fallback_text: None,
                     schema_version: 1,
                     updated_at: 12,
@@ -404,12 +415,15 @@ fn phase2_full_stack_user_journey_explorer_editor_canvas_export_and_viewer() {
                     z_index: 4,
                     payload_json: serde_json::json!({
                         "title": "spec.md",
-                        "sourceUri": spec_renamed.uri,
                         "excerpt": "Saved cleanly."
                     })
                     .to_string(),
+                    attachment_ids: vec![],
+                    file_id: None,
+                    canonical_key: None,
                     source_uri: Some(spec_renamed.uri.clone()),
                     anchor_json: Some(r#"{"kind":"text_byte_range","line_hint":3}"#.into()),
+                    source_missing: false,
                     fallback_text: Some("Saved cleanly.".into()),
                     schema_version: 1,
                     updated_at: 13,
@@ -424,8 +438,12 @@ fn phase2_full_stack_user_journey_explorer_editor_canvas_export_and_viewer() {
                     h: 140.0,
                     z_index: 5,
                     payload_json: unknown_payload.to_string(),
+                    attachment_ids: vec![],
+                    file_id: None,
+                    canonical_key: None,
                     source_uri: None,
                     anchor_json: None,
+                    source_missing: false,
                     fallback_text: Some("Mindmap placeholder".into()),
                     schema_version: 4,
                     updated_at: 14,
@@ -434,6 +452,7 @@ fn phase2_full_stack_user_journey_explorer_editor_canvas_export_and_viewer() {
             delete_block_ids: vec![],
             upsert_edges: vec![],
             delete_edge_ids: vec![],
+            source_view_id: None,
         })
         .expect("save canvas patch");
 
@@ -461,7 +480,8 @@ fn phase2_full_stack_user_journey_explorer_editor_canvas_export_and_viewer() {
         "expected doc_ref hot-rebind to /beta/spec.md, got {:?}",
         ref_blk.source_uri
     );
-    assert!(ref_blk.payload_json.contains("/beta/spec.md"));
+    // Pure payload_json MUST remain untouched by URI relocation.
+    assert!(!ref_blk.payload_json.contains("/beta/spec.md"));
 
     // Linked video MUST still stream HTTP 206 Range seamlessly after parent folder rename.
     let range_after = engine
