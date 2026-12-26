@@ -70,6 +70,12 @@ import {
   type ExplorerDragPayload,
 } from './fileClipboard';
 import { ExplorerFileOpDialogs, type ExplorerFileOpDialogState } from './ExplorerFileOpDialogs';
+import { BatchRenameModal } from './BatchRenameModal';
+import {
+  buildCollisionSafeRenameSteps,
+  type BatchRenameItemInput,
+  type BatchRenamePlanEntry,
+} from './batchRename';
 import { formatClock, formatSize } from './formatters';
 import { ExplorerColumnsView } from './ExplorerColumnsView';
 import { ExplorerFilterBar } from './ExplorerFilterBar';
@@ -342,6 +348,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const [fileOpBusy, setFileOpBusy] = useState(false);
   const [fileOpError, setFileOpError] = useState<string | null>(null);
   const [fileOpNotice, setFileOpNotice] = useState<string | null>(null);
+  const [batchRenameItems, setBatchRenameItems] = useState<BatchRenameItemInput[] | null>(null);
+  const [osClipboardReady, setOsClipboardReady] = useState(false);
   const [dropTargetUri, setDropTargetUri] = useState<string | null>(null);
   const [activeTransfer, setActiveTransfer] = useState<{
     requestId: number;
@@ -2299,6 +2307,31 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             ? t('explorer.undo_failed')
             : t('explorer.undo_done', { name: entry.label }),
         );
+      } else if (entry.kind === 'batch_rename') {
+        const reversePairs = entry.pairs.map((p) => ({
+          uri: p.currentUri,
+          oldName: p.newName,
+          newName: p.previousName,
+        }));
+        const steps = buildCollisionSafeRenameSteps(reversePairs);
+        const liveUris = entry.pairs.map((p) => p.currentUri);
+        for (const step of steps) {
+          const curUri = liveUris[step.pairIndex];
+          if (!curUri) continue;
+          const res = await explorerClient.rename(curUri, step.toName);
+          liveUris[step.pairIndex] = res.uri;
+        }
+        fileUndoRef.current.pushRedo({
+          kind: 'batch_rename',
+          pairs: entry.pairs.map((p, idx) => ({
+            currentUri: liveUris[idx] ?? p.currentUri,
+            previousName: p.previousName,
+            newName: p.newName,
+          })),
+          label: entry.label,
+        });
+        await refreshPreservingScene();
+        setFileOpNotice(t('explorer.undo_done', { name: entry.label }));
       }
       focusSurface();
     } catch {
@@ -2377,6 +2410,31 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             ? t('explorer.undo_failed')
             : t('explorer.undo_done', { name: entry.label }),
         );
+      } else if (entry.kind === 'batch_rename') {
+        const forwardPairs = entry.pairs.map((p) => ({
+          uri: p.currentUri,
+          oldName: p.previousName,
+          newName: p.newName,
+        }));
+        const steps = buildCollisionSafeRenameSteps(forwardPairs);
+        const liveUris = entry.pairs.map((p) => p.currentUri);
+        for (const step of steps) {
+          const curUri = liveUris[step.pairIndex];
+          if (!curUri) continue;
+          const res = await explorerClient.rename(curUri, step.toName);
+          liveUris[step.pairIndex] = res.uri;
+        }
+        fileUndoRef.current.pushFromRedo({
+          kind: 'batch_rename',
+          pairs: entry.pairs.map((p, idx) => ({
+            currentUri: liveUris[idx] ?? p.currentUri,
+            previousName: p.previousName,
+            newName: p.newName,
+          })),
+          label: entry.label,
+        });
+        await refreshPreservingScene();
+        setFileOpNotice(t('explorer.undo_done', { name: entry.label }));
       }
       focusSurface();
     } catch {
@@ -2666,6 +2724,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           names: syncNames,
           sourceDirUri: uri,
         });
+        void systemClient.writeOsFileClipboard(syncUris, mode === 'cut').catch(() => {});
         return Promise.resolve();
       }
       const op = (async () => {
@@ -2677,6 +2736,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           names: targets.names,
           sourceDirUri: uri,
         });
+        void systemClient.writeOsFileClipboard(targets.uris, mode === 'cut').catch(() => {});
       })().finally(() => {
         if (pendingClipboardOpRef.current === op) {
           pendingClipboardOpRef.current = null;
@@ -2693,7 +2753,24 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       if (pendingClipboardOpRef.current) {
         await pendingClipboardOpRef.current;
       }
-      const clip = getFileClipboard();
+      const osClip = await systemClient.readOsFileClipboard().catch(() => null);
+      const inApp = getFileClipboard();
+      const clip =
+        osClip && osClip.uris.length > 0
+          ? {
+              mode: (osClip.mode === 'cut' ? 'cut' : 'copy') as 'cut' | 'copy',
+              uris: osClip.uris,
+              names: osClip.uris.map((u) => {
+                const raw = u.split(/[?#]/)[0]?.split('/').filter(Boolean).pop() ?? '';
+                try {
+                  return decodeURIComponent(raw);
+                } catch {
+                  return raw;
+                }
+              }),
+              sourceDirUri: parentDirectoryUri(osClip.uris[0]!) ?? '',
+            }
+          : inApp;
       if (!clip || clip.uris.length === 0) return;
       if (!canDropExplorerItems(clip, destDirUri, clip.mode === 'cut' ? 'move' : 'copy')) return;
       await runTransfer(clip.uris, destDirUri, clip.mode === 'cut' ? 'move' : 'copy', 'ask', {
@@ -2701,6 +2778,149 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       });
     },
     [runTransfer],
+  );
+
+  const uniqueSiblingName = useCallback(
+    (baseStem: string, ext: string): string => {
+      const existing = new Set<string>();
+      for (const name of cache.allLoadedNames()) existing.add(name.toLowerCase());
+      const first = `${baseStem}${ext}`;
+      if (!existing.has(first.toLowerCase())) return first;
+      for (let i = 2; i < 10_000; i += 1) {
+        const candidate = `${baseStem} (${i})${ext}`;
+        if (!existing.has(candidate.toLowerCase())) return candidate;
+      }
+      return `${baseStem} (${Date.now()})${ext}`;
+    },
+    [cache],
+  );
+
+  const compressSelectedToZip = useCallback(
+    async (primary: ExplorerItem) => {
+      const targets = await resolveDeleteTargets(primary);
+      if (!targets || targets.uris.length === 0) return;
+      const firstName = targets.names[0] ?? 'archive';
+      const dirTail = uri.split(/[?#]/)[0]?.split('/').filter(Boolean).pop() ?? 'archive';
+      let baseStem = firstName;
+      if (targets.names.length > 1) {
+        try {
+          baseStem = decodeURIComponent(dirTail);
+        } catch {
+          baseStem = dirTail;
+        }
+      } else {
+        const dot = firstName.lastIndexOf('.');
+        if (dot > 0) baseStem = firstName.slice(0, dot);
+      }
+      const zipName = uniqueSiblingName(baseStem || 'archive', '.zip');
+      const destZipUri = logicalChildUri(uri, zipName, false);
+      const reqId = nextEngineRequestId();
+      setFileOpBusy(true);
+      setActiveTransfer({ requestId: reqId, mode: 'copy', itemsDone: 0, totalItems: targets.uris.length, bytesCopied: 0 });
+      try {
+        const res = await explorerClient.compressZip({ uris: targets.uris, destZipUri, requestId: reqId });
+        if (res.status === 'cancelled') {
+          setFileOpNotice(t('explorer.archive_cancelled'));
+        } else {
+          await refreshPreservingScene();
+          setFileOpNotice(t('explorer.compress_done', { name: zipName, count: res.files_added }));
+        }
+      } catch {
+        setFileOpNotice(t('explorer.archive_failed'));
+      } finally {
+        setActiveTransfer(null);
+        setFileOpBusy(false);
+      }
+    },
+    [refreshPreservingScene, resolveDeleteTargets, t, uniqueSiblingName, uri],
+  );
+
+  const extractZipEntry = useCallback(
+    async (item: ExplorerItem, intoSubfolder: boolean) => {
+      const zipUri = item.uri ?? (await resolveItemUri(item, snapshotIdRef.current));
+      if (!zipUri) return;
+      let destDirUri = uri;
+      let label = item.name;
+      if (intoSubfolder) {
+        const dot = item.name.lastIndexOf('.');
+        const stem = dot > 0 ? item.name.slice(0, dot) : `${item.name}_extracted`;
+        const folderName = uniqueSiblingName(stem, '');
+        destDirUri = logicalChildUri(uri, folderName, true);
+        label = folderName;
+      }
+      const reqId = nextEngineRequestId();
+      setFileOpBusy(true);
+      setActiveTransfer({ requestId: reqId, mode: 'copy', itemsDone: 0, totalItems: 1, bytesCopied: 0 });
+      try {
+        const res = await explorerClient.extractZip({ zipUri, destDirUri, requestId: reqId });
+        if (res.status === 'cancelled') {
+          setFileOpNotice(t('explorer.archive_cancelled'));
+        } else {
+          await refreshPreservingScene();
+          setFileOpNotice(
+            res.skipped > 0
+              ? t('explorer.extract_done_skipped', { name: label, count: res.files_extracted, skipped: res.skipped })
+              : t('explorer.extract_done', { name: label, count: res.files_extracted }),
+          );
+        }
+      } catch {
+        setFileOpNotice(t('explorer.archive_failed'));
+      } finally {
+        setActiveTransfer(null);
+        setFileOpBusy(false);
+      }
+    },
+    [refreshPreservingScene, resolveItemUri, t, uniqueSiblingName, uri],
+  );
+
+  const openBatchRename = useCallback(
+    async (primary?: ExplorerItem) => {
+      const targets = await resolveDeleteTargets(primary);
+      if (!targets || targets.uris.length < 2) return;
+      const items: BatchRenameItemInput[] = targets.uris.map((u, idx) => ({
+        uri: u,
+        name: targets.names[idx] ?? '',
+        isDir: u.split(/[?#]/)[0]?.endsWith('/') ?? false,
+      }));
+      setBatchRenameItems(items);
+    },
+    [resolveDeleteTargets],
+  );
+
+  const applyBatchRename = useCallback(
+    async (entries: BatchRenamePlanEntry[]) => {
+      if (entries.length === 0) return;
+      setFileOpBusy(true);
+      try {
+        const pairs = entries.map((e) => ({ uri: e.uri, oldName: e.oldName, newName: e.newName }));
+        const steps = buildCollisionSafeRenameSteps(pairs);
+        const liveUris = pairs.map((p) => p.uri);
+        for (const step of steps) {
+          const curUri = liveUris[step.pairIndex];
+          if (!curUri) continue;
+          const res = await explorerClient.rename(curUri, step.toName);
+          liveUris[step.pairIndex] = res.uri;
+        }
+        fileUndoRef.current.push({
+          kind: 'batch_rename',
+          pairs: pairs.map((p, idx) => ({
+            currentUri: liveUris[idx] ?? p.uri,
+            previousName: p.oldName,
+            newName: p.newName,
+          })),
+          label: t('explorer.batch_rename_undo_label', { count: pairs.length }),
+        });
+        setBatchRenameItems(null);
+        await refreshPreservingScene();
+        setFileOpNotice(t('explorer.batch_rename_done', { count: pairs.length }));
+        focusSurface();
+      } catch {
+        setFileOpNotice(t('explorer.fs_err_generic'));
+      } finally {
+        setFileOpBusy(false);
+      }
+    },
+    [focusSurface, refreshPreservingScene, t],
   );
 
   const buildDragPayload = useCallback(
@@ -2898,6 +3118,18 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         case 'rename':
           await openRenameForItem(item);
           break;
+        case 'batch_rename':
+          await openBatchRename(item);
+          break;
+        case 'compress_zip':
+          await compressSelectedToZip(item);
+          break;
+        case 'extract_here':
+          await extractZipEntry(item, false);
+          break;
+        case 'extract_to_folder':
+          await extractZipEntry(item, true);
+          break;
         case 'delete_trash':
           await triggerTrashDelete(item);
           break;
@@ -2996,6 +3228,9 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       if (!pinnedPreviewRef.current) schedulePreview(null);
     }
     setContextMenu({ x: e.clientX, y: e.clientY, item });
+    void systemClient.readOsFileClipboard().then((res) => {
+      setOsClipboardReady(Boolean(res && res.uris.length > 0));
+    }).catch(() => setOsClipboardReady(false));
   };
 
   const compareSelected = useCallback(async () => {
@@ -3284,7 +3519,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
               return true;
             }
           }
-        } else if (lower === 'v' && canWriteRef.current && fileOpDialogRef.current === null && (getFileClipboard() || pendingClipboardOpRef.current)) {
+        } else if (lower === 'v' && canWriteRef.current && fileOpDialogRef.current === null) {
           void pasteInto(uri);
           return true;
         }
@@ -3437,6 +3672,10 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         case 'F2': {
           if (ctx.isEditable || e.isComposing || !canWriteRef.current || fileOpDialogRef.current !== null || e.shiftKey) {
             return false;
+          }
+          if (!searchingRef.current && stateRef.current.selection.keys.size >= 2) {
+            void openBatchRename();
+            return true;
           }
           const item = itemAt(focus);
           if (item) void openRenameForItem(item);
@@ -4212,6 +4451,9 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
                 return;
               }
               setContextMenu({ x: e.clientX, y: e.clientY, item: null });
+              void systemClient.readOsFileClipboard().then((res) => {
+                setOsClipboardReady(Boolean(res && res.uris.length > 0));
+              }).catch(() => setOsClipboardReady(false));
             }}
             className={`ov-explorer-results flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden ${
               loading && !slowLoad ? 'pointer-events-none' : ''
@@ -4534,8 +4776,19 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         propertiesItem={propertiesItem}
         onCloseProperties={() => setPropertiesItem(null)}
         writable={canWrite}
-        hasClipboard={Boolean(fileClipboard && fileClipboard.uris.length > 0)}
+        hasClipboard={Boolean((fileClipboard && fileClipboard.uris.length > 0) || osClipboardReady)}
       />
+      {batchRenameItems && (
+        <BatchRenameModal
+          items={batchRenameItems}
+          existingSiblingNames={new Set(cache.allLoadedNames())}
+          busy={fileOpBusy}
+          onCancel={() => {
+            if (!fileOpBusy) setBatchRenameItems(null);
+          }}
+          onApply={(entries) => void applyBatchRename(entries)}
+        />
+      )}
       <ExplorerFileOpDialogs
         dialog={fileOpDialog}
         busy={fileOpBusy}

@@ -14,6 +14,16 @@ export type FileUndoEntry =
       label: string;
     }
   | {
+      kind: 'batch_rename';
+      /** Pairs after batch rename (currentUri + original/new names for collision-safe revert/redo). */
+      pairs: Array<{
+        currentUri: string;
+        previousName: string;
+        newName: string;
+      }>;
+      label: string;
+    }
+  | {
       kind: 'move';
       /** Destination directory URI where the moved items currently reside. */
       destDirUri: string;

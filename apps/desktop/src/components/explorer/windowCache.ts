@@ -69,6 +69,16 @@ export class ExplorerWindowCache {
     return null;
   };
 
+  allLoadedNames = (): string[] => {
+    const names: string[] = [];
+    for (const items of this.chunks.values()) {
+      for (const item of items) {
+        names.push(item.name);
+      }
+    }
+    return names;
+  };
+
   // Touch at viewport boundaries only. Reads during render never mutate LRU order.
   protect(start: number, end: number) {
     const first = chunkAt(start);

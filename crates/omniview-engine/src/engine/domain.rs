@@ -2,16 +2,16 @@ use super::OmniViewEngine;
 use omniview_core::{
     AppError, CancelToken, DomainInvokeContext, EditorCloseDraftArgs, EditorCreateDraftArgs,
     EditorDiffWithDiskArgs, EditorDiscardRecoveryArgs, EditorFormatJsonArgs, EditorOpenFileArgs,
-    EditorRecoveryWriteArgs,
-    EditorRenderMarkdownArgs, EditorSaveArgs, EditorSaveAsArgs, EditorValidateConfigArgs,
-    NotesAppendDocRefArgs, NotesCreateNotebookArgs, NotesCreatePageArgs, NotesCreateSectionArgs,
-    NotesDeleteNotebookArgs, NotesDeletePageArgs, NotesDeleteSectionArgs, NotesDuplicatePageArgs,
-    NotesEnsureDefaultPageArgs, NotesExportMarkdownArgs, NotesExportOvnoteArgs,
-    NotesImportOvnoteArgs, NotesIngestFileUriArgs, NotesLoadPageArgs, NotesMovePageArgs,
-    NotesMoveSectionArgs, NotesProbeFileUriArgs, NotesRegisterLinkedAttachmentArgs,
-    NotesRenameNotebookArgs, NotesRenamePageArgs, NotesRenameSectionArgs, NotesReorderPagesArgs,
-    NotesReorderSectionsArgs, NotesRestoreNotebookArgs, NotesRestorePageArgs,
-    NotesRestoreSectionArgs, NotesSavePagePatchArgs, NotesSearchNotebookArgs,
+    EditorRecoveryWriteArgs, EditorRenderMarkdownArgs, EditorSaveArgs, EditorSaveAsArgs,
+    EditorValidateConfigArgs, NotesAppendDocRefArgs, NotesCreateNotebookArgs, NotesCreatePageArgs,
+    NotesCreateSectionArgs, NotesDeleteNotebookArgs, NotesDeletePageArgs, NotesDeleteSectionArgs,
+    NotesDuplicatePageArgs, NotesEnsureDefaultPageArgs, NotesExportMarkdownArgs,
+    NotesExportOvnoteArgs, NotesImportOvnoteArgs, NotesIngestFileUriArgs, NotesLoadPageArgs,
+    NotesMovePageArgs, NotesMoveSectionArgs, NotesProbeFileUriArgs,
+    NotesRegisterLinkedAttachmentArgs, NotesRenameNotebookArgs, NotesRenamePageArgs,
+    NotesRenameSectionArgs, NotesReorderPagesArgs, NotesReorderSectionsArgs,
+    NotesRestoreNotebookArgs, NotesRestorePageArgs, NotesRestoreSectionArgs,
+    NotesSavePagePatchArgs, NotesSearchNotebookArgs,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -232,6 +232,16 @@ impl OmniViewEngine {
                 "fs",
                 action,
                 self.fs_transfer_with_cancel(decode_args("fs", action, payload)?, ctx.cancel)?,
+            ),
+            "compress_zip" => encode_result(
+                "fs",
+                action,
+                self.fs_compress_zip_with_cancel(decode_args("fs", action, payload)?, ctx.cancel)?,
+            ),
+            "extract_zip" => encode_result(
+                "fs",
+                action,
+                self.fs_extract_zip_with_cancel(decode_args("fs", action, payload)?, ctx.cancel)?,
             ),
             _ => Err(AppError::unsupported_operation(&format!("fs.{action}"))),
         }

@@ -32,10 +32,10 @@ pub use explorer::{
     EXPLORER_LOCATIONS_COMMAND,
 };
 pub use fs_ops::{
-    FsCreateDirArgs, FsCreateFileArgs, FsDeleteArgs, FsDeleteFailure, FsDeleteResult,
-    FsDeleteStatus, FsEntryResult, FsRenameArgs, FsTransferArgs, FsTransferConflict,
-    FsTransferConflictPolicy, FsTransferFailure, FsTransferItemResult, FsTransferMode,
-    FsTransferResult, FsTransferStatus,
+    FsArchiveStatus, FsCompressZipArgs, FsCompressZipResult, FsCreateDirArgs, FsCreateFileArgs,
+    FsDeleteArgs, FsDeleteFailure, FsDeleteResult, FsDeleteStatus, FsEntryResult, FsExtractZipArgs,
+    FsExtractZipResult, FsRenameArgs, FsTransferArgs, FsTransferConflict, FsTransferConflictPolicy,
+    FsTransferFailure, FsTransferItemResult, FsTransferMode, FsTransferResult, FsTransferStatus,
 };
 pub use notes::parse_notes_asset_route;
 pub use registry::ProviderRegistry;

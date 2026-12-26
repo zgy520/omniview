@@ -4,6 +4,10 @@ import type { EngineEvent } from '../core';
 
 export type OsFileDropPayload = { uris: Array<string>, x: number, y: number, };
 
+export type OsFileClipboardPayload = { mode: string, uris: Array<string>, };
+
+export type ExplorerWriteOsFileClipboardArgs = { uris: Array<string>, isCut: boolean, };
+
 export type TrayLabels = { tooltip: string, open: string, snapshot: string, quit: string, };
 
 export type OpenExternalUrlArgs = { url: string, };
@@ -66,6 +70,8 @@ export type DesktopSystemCommandMap = {
   "explorer_watch_directory": { request: ExplorerWatchDirectoryArgs; response: boolean };
   "explorer_unwatch_directory": { request: ExplorerUnwatchDirectoryArgs; response: null };
   "explorer_pasted_location": { request: undefined; response: string | null };
+  "explorer_write_os_file_clipboard": { request: ExplorerWriteOsFileClipboardArgs; response: null };
+  "explorer_read_os_file_clipboard": { request: undefined; response: OsFileClipboardPayload | null };
   "open_with_default_app": { request: OpenWithDefaultAppArgs; response: null };
   "window_minimize": { request: undefined; response: null };
   "window_toggle_maximize": { request: undefined; response: boolean };
@@ -103,6 +109,8 @@ export const DESKTOP_SYSTEM_COMMANDS = {
   explorerWatchDirectory: "explorer_watch_directory",
   explorerUnwatchDirectory: "explorer_unwatch_directory",
   explorerPastedLocation: "explorer_pasted_location",
+  explorerWriteOsFileClipboard: "explorer_write_os_file_clipboard",
+  explorerReadOsFileClipboard: "explorer_read_os_file_clipboard",
   openWithDefaultApp: "open_with_default_app",
   windowMinimize: "window_minimize",
   windowToggleMaximize: "window_toggle_maximize",

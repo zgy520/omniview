@@ -9,8 +9,10 @@ import {
   type ExplorerSortKey,
   type ExplorerSearchStartResult,
   type ExplorerSearchStepResult,
+  type FsCompressZipResult,
   type FsDeleteResult,
   type FsEntryResult,
+  type FsExtractZipResult,
   type FsTransferConflictPolicy,
   type FsTransferMode,
   type FsTransferResult,
@@ -229,6 +231,30 @@ export const explorerClient = {
       destDirUri: args.destDirUri,
       mode: args.mode,
       policy: args.policy,
+      requestId: args.requestId ?? nextEngineRequestId(),
+    });
+  },
+
+  async compressZip(args: {
+    uris: string[];
+    destZipUri: string;
+    requestId?: number;
+  }): Promise<FsCompressZipResult> {
+    return invokeCoreCommand(CORE_COMMANDS.fsCompressZip, {
+      uris: args.uris,
+      destZipUri: args.destZipUri,
+      requestId: args.requestId ?? nextEngineRequestId(),
+    });
+  },
+
+  async extractZip(args: {
+    zipUri: string;
+    destDirUri: string;
+    requestId?: number;
+  }): Promise<FsExtractZipResult> {
+    return invokeCoreCommand(CORE_COMMANDS.fsExtractZip, {
+      zipUri: args.zipUri,
+      destDirUri: args.destDirUri,
       requestId: args.requestId ?? nextEngineRequestId(),
     });
   },

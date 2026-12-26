@@ -311,6 +311,16 @@ export type FsTransferConflictPolicy = "ask" | "skip" | "auto_rename" | "overwri
 
 export type FsTransferArgs = { uris: Array<string>, destDirUri: string, mode: FsTransferMode, policy: FsTransferConflictPolicy, requestId?: number | null, };
 
+export type FsArchiveStatus = "completed" | "cancelled";
+
+export type FsCompressZipArgs = { uris: Array<string>, destZipUri: string, requestId?: number | null, };
+
+export type FsCompressZipResult = { status: FsArchiveStatus, zip_uri: string, files_added: number, bytes_written: number, op_id: number | null, };
+
+export type FsExtractZipArgs = { zipUri: string, destDirUri: string, requestId?: number | null, };
+
+export type FsExtractZipResult = { status: FsArchiveStatus, dest_dir_uri: string, files_extracted: number, bytes_written: number, skipped: number, op_id: number | null, };
+
 export type FsTransferItemResult = { src_uri: string, dest_uri: string, name: string, kind: ResourceKind, op_id: number, };
 
 export type FsTransferConflict = { src_uri: string, dest_uri: string, name: string, src_is_dir: boolean, dest_is_dir: boolean, };
@@ -519,6 +529,8 @@ export type CoreCommandMap = {
   "fs_rename": { request: FsRenameArgs; response: FsEntryResult };
   "fs_delete": { request: FsDeleteArgs; response: FsDeleteResult };
   "fs_transfer": { request: FsTransferArgs; response: FsTransferResult };
+  "fs_compress_zip": { request: FsCompressZipArgs; response: FsCompressZipResult };
+  "fs_extract_zip": { request: FsExtractZipArgs; response: FsExtractZipResult };
   "editor_open_file": { request: EditorOpenFileArgs; response: EditorSessionSnapshot };
   "editor_create_draft": { request: EditorCreateDraftArgs; response: EditorSessionSnapshot };
   "editor_save": { request: EditorSaveArgs; response: EditorSaveResult };
@@ -610,6 +622,8 @@ export const CORE_COMMANDS = {
   fsRename: "fs_rename",
   fsDelete: "fs_delete",
   fsTransfer: "fs_transfer",
+  fsCompressZip: "fs_compress_zip",
+  fsExtractZip: "fs_extract_zip",
   editorOpenFile: "editor_open_file",
   editorCreateDraft: "editor_create_draft",
   editorSave: "editor_save",

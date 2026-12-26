@@ -14,8 +14,9 @@ use omniview_engine::{
     ExplorerSearchStepResult, ExplorerSnapshotCloseArgs, ExplorerSnapshotContinueArgs,
     ExplorerSnapshotLocateArgs, ExplorerSnapshotMeta, ExplorerSnapshotOpenArgs,
     ExplorerSnapshotResolveArgs, ExplorerSnapshotRevalidateArgs, ExplorerSnapshotWindow,
-    ExplorerSnapshotWindowArgs, ExplorerSortKey, FsCreateDirArgs, FsCreateFileArgs, FsDeleteArgs,
-    FsDeleteResult, FsEntryResult, FsRenameArgs, FsTransferArgs, FsTransferConflictPolicy,
+    ExplorerSnapshotWindowArgs, ExplorerSortKey, FsCompressZipArgs, FsCompressZipResult,
+    FsCreateDirArgs, FsCreateFileArgs, FsDeleteArgs, FsDeleteResult, FsEntryResult,
+    FsExtractZipArgs, FsExtractZipResult, FsRenameArgs, FsTransferArgs, FsTransferConflictPolicy,
     FsTransferMode, FsTransferResult,
 };
 use tauri::State;
@@ -409,6 +410,44 @@ pub(crate) async fn fs_transfer(
             dest_dir_uri,
             mode,
             policy,
+            request_id,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn fs_compress_zip(
+    window: tauri::Window,
+    state: State<'_, AppState>,
+    uris: Vec<String>,
+    dest_zip_uri: String,
+    request_id: Option<u64>,
+) -> Result<FsCompressZipResult, AppError> {
+    validate_request_id(window.label(), request_id.unwrap_or(0))?;
+    spawn_engine(&state, move |engine| {
+        engine.fs_compress_zip_args(FsCompressZipArgs {
+            uris,
+            dest_zip_uri,
+            request_id,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn fs_extract_zip(
+    window: tauri::Window,
+    state: State<'_, AppState>,
+    zip_uri: String,
+    dest_dir_uri: String,
+    request_id: Option<u64>,
+) -> Result<FsExtractZipResult, AppError> {
+    validate_request_id(window.label(), request_id.unwrap_or(0))?;
+    spawn_engine(&state, move |engine| {
+        engine.fs_extract_zip_args(FsExtractZipArgs {
+            zip_uri,
+            dest_dir_uri,
             request_id,
         })
     })

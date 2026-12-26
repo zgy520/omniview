@@ -40,7 +40,12 @@ function contextActionIcon(id: ExplorerContextActionId): ReactNode {
       return <IconExternalLink size={13} className="shrink-0 text-[var(--ov-muted)]" />;
     case 'edit':
     case 'rename':
+    case 'batch_rename':
       return <IconPencil size={13} className="shrink-0 text-[var(--ov-muted)]" />;
+    case 'compress_zip':
+    case 'extract_here':
+    case 'extract_to_folder':
+      return <IconFolderOpen size={13} className="shrink-0 text-[var(--ov-muted)]" />;
     case 'cut':
       return <IconScissors size={13} className="shrink-0 text-[var(--ov-muted)]" />;
     case 'copy':

@@ -4,6 +4,7 @@ import {
   DESKTOP_EVENTS,
   DESKTOP_SYSTEM_COMMANDS,
   type AggregatedDemand,
+  type OsFileClipboardPayload,
   type PendingHandoff,
   type UpdateCheckResult,
 } from '../generated/desktop/system';
@@ -80,6 +81,19 @@ export const systemClient = {
   async pastedLocation(): Promise<string | null> {
     if (!isTauriRuntime()) return null;
     return invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.explorerPastedLocation);
+  },
+
+  async writeOsFileClipboard(uris: string[], isCut: boolean): Promise<void> {
+    if (!isTauriRuntime() || uris.length === 0) return;
+    await invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.explorerWriteOsFileClipboard, {
+      uris,
+      isCut,
+    });
+  },
+
+  async readOsFileClipboard(): Promise<OsFileClipboardPayload | null> {
+    if (!isTauriRuntime()) return null;
+    return invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.explorerReadOsFileClipboard);
   },
 
   async openWithDefaultApp(uri: string): Promise<void> {

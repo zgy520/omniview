@@ -244,6 +244,297 @@ pub(crate) fn launch_reveal_in_file_manager(uri_raw: &str) -> Result<(), AppErro
 /// the bare OS path is materialized here in the shell and written
 /// straight to the clipboard. It never enters React state, IPC
 /// responses, SQLite or logs.
+/// Canonical URI payload read from the OS file clipboard (`CF_HDROP`).
+/// Bare OS paths are converted to `ResourceUri` at the shell boundary and never
+/// cross into frontend state or logs.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub(crate) struct OsFileClipboardPayload {
+    pub mode: String,
+    pub uris: Vec<String>,
+}
+
+const MAX_OS_CLIPBOARD_FILES: usize = 10_000;
+const DROPFILES_HEADER_BYTES: usize = 20;
+
+/// Encodes local paths into a Windows `DROPFILES` struct (20-byte header with
+/// `fWide = 1`) followed by double-NUL-terminated UTF-16 path strings.
+pub(crate) fn encode_dropfiles_wide(paths: &[PathBuf]) -> Option<Vec<u8>> {
+    if paths.is_empty() || paths.len() > MAX_OS_CLIPBOARD_FILES {
+        return None;
+    }
+    let mut wide: Vec<u16> = Vec::new();
+    for path in paths {
+        let raw = path.to_string_lossy();
+        let normalized = if let Some(rest) = raw.strip_prefix(r"\\?\") {
+            if let Some(unc) = rest.strip_prefix(r"UNC\") {
+                format!(r"\\{unc}")
+            } else {
+                rest.to_string()
+            }
+        } else {
+            raw.into_owned()
+        };
+        if normalized.is_empty() || normalized.contains('\0') {
+            continue;
+        }
+        wide.extend(normalized.encode_utf16());
+        wide.push(0);
+    }
+    if wide.is_empty() {
+        return None;
+    }
+    wide.push(0);
+
+    let mut buf = Vec::with_capacity(DROPFILES_HEADER_BYTES + wide.len() * 2);
+    buf.extend_from_slice(&(DROPFILES_HEADER_BYTES as u32).to_le_bytes()); // pFiles
+    buf.extend_from_slice(&0i32.to_le_bytes()); // pt.x
+    buf.extend_from_slice(&0i32.to_le_bytes()); // pt.y
+    buf.extend_from_slice(&0i32.to_le_bytes()); // fNC
+    buf.extend_from_slice(&1u32.to_le_bytes()); // fWide = TRUE
+    for unit in wide {
+        buf.extend_from_slice(&unit.to_le_bytes());
+    }
+    Some(buf)
+}
+
+#[cfg(test)]
+pub(crate) fn parse_dropfiles_wide(buf: &[u8]) -> Option<Vec<String>> {
+    if buf.len() < DROPFILES_HEADER_BYTES {
+        return None;
+    }
+    let offset = u32::from_le_bytes(buf[0..4].try_into().ok()?) as usize;
+    let f_wide = u32::from_le_bytes(buf[16..20].try_into().ok()?);
+    if f_wide == 0 || offset > buf.len() {
+        return None;
+    }
+    let body = &buf[offset..];
+    let mut units = Vec::with_capacity(body.len() / 2);
+    for &chunk in body.as_chunks::<2>().0 {
+        units.push(u16::from_le_bytes(chunk));
+    }
+    let mut out = Vec::new();
+    let mut start = 0;
+    while start < units.len() {
+        let Some(rel_end) = units[start..].iter().position(|&u| u == 0) else {
+            break;
+        };
+        if rel_end == 0 {
+            break;
+        }
+        out.push(String::from_utf16_lossy(&units[start..start + rel_end]));
+        start += rel_end + 1;
+    }
+    Some(out)
+}
+
+pub(crate) fn write_os_file_clipboard(uris: &[String], is_cut: bool) -> Result<(), AppError> {
+    if uris.is_empty() {
+        return Ok(());
+    }
+    let mut paths = Vec::with_capacity(uris.len().min(MAX_OS_CLIPBOARD_FILES));
+    for raw in uris.iter().take(MAX_OS_CLIPBOARD_FILES) {
+        let uri = ResourceUri::parse(raw)?;
+        paths.push(uri_to_local_path(&uri)?);
+    }
+    let Some(drop_bytes) = encode_dropfiles_wide(&paths) else {
+        return Ok(());
+    };
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::c_void;
+        const CF_HDROP: u32 = 15;
+        const GMEM_MOVEABLE: u32 = 0x0002;
+        const GMEM_ZEROINIT: u32 = 0x0040;
+        const DROPEFFECT_COPY: u32 = 1;
+        const DROPEFFECT_MOVE: u32 = 2;
+
+        #[link(name = "user32")]
+        extern "system" {
+            fn OpenClipboard(hwnd: *mut c_void) -> i32;
+            fn CloseClipboard() -> i32;
+            fn EmptyClipboard() -> i32;
+            fn SetClipboardData(format: u32, hmem: *mut c_void) -> *mut c_void;
+            fn RegisterClipboardFormatW(lpsz_format: *const u16) -> u32;
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GlobalAlloc(flags: u32, bytes: usize) -> *mut c_void;
+            fn GlobalFree(hmem: *mut c_void) -> *mut c_void;
+            fn GlobalLock(hmem: *mut c_void) -> *mut c_void;
+            fn GlobalUnlock(hmem: *mut c_void) -> i32;
+        }
+
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            let hdrop = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, drop_bytes.len());
+            if hdrop.is_null() {
+                return Err(AppError::internal("GlobalAlloc CF_HDROP failed"));
+            }
+            let dst = GlobalLock(hdrop) as *mut u8;
+            if dst.is_null() {
+                GlobalFree(hdrop);
+                return Err(AppError::internal("GlobalLock CF_HDROP failed"));
+            }
+            std::ptr::copy_nonoverlapping(drop_bytes.as_ptr(), dst, drop_bytes.len());
+            GlobalUnlock(hdrop);
+
+            if OpenClipboard(std::ptr::null_mut()) == 0 {
+                GlobalFree(hdrop);
+                return Err(AppError::internal("OpenClipboard failed"));
+            }
+            EmptyClipboard();
+            let hdrop_ok = !SetClipboardData(CF_HDROP, hdrop).is_null();
+            if !hdrop_ok {
+                GlobalFree(hdrop);
+            }
+
+            let fmt_name: Vec<u16> = "Preferred DropEffect"
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            let effect_fmt = RegisterClipboardFormatW(fmt_name.as_ptr());
+            if hdrop_ok && effect_fmt != 0 {
+                let heffect = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, 4);
+                if !heffect.is_null() {
+                    let eff_dst = GlobalLock(heffect) as *mut u32;
+                    if !eff_dst.is_null() {
+                        *eff_dst = if is_cut {
+                            DROPEFFECT_MOVE
+                        } else {
+                            DROPEFFECT_COPY
+                        };
+                        GlobalUnlock(heffect);
+                        if SetClipboardData(effect_fmt, heffect).is_null() {
+                            GlobalFree(heffect);
+                        }
+                    } else {
+                        GlobalFree(heffect);
+                    }
+                }
+            }
+            CloseClipboard();
+            if !hdrop_ok {
+                return Err(AppError::internal("SetClipboardData CF_HDROP failed"));
+            }
+            Ok(())
+        }));
+        match res {
+            Ok(inner) => inner,
+            Err(_) => Err(AppError::internal("os file clipboard write panicked")),
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (drop_bytes, is_cut);
+        Ok(())
+    }
+}
+
+pub(crate) fn read_os_file_clipboard() -> Result<Option<OsFileClipboardPayload>, AppError> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::c_void;
+        use std::os::windows::ffi::OsStringExt;
+        const CF_HDROP: u32 = 15;
+        const DROPEFFECT_MOVE: u32 = 2;
+
+        #[link(name = "user32")]
+        extern "system" {
+            fn OpenClipboard(hwnd: *mut c_void) -> i32;
+            fn CloseClipboard() -> i32;
+            fn IsClipboardFormatAvailable(format: u32) -> i32;
+            fn GetClipboardData(format: u32) -> *mut c_void;
+            fn RegisterClipboardFormatW(lpsz_format: *const u16) -> u32;
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GlobalLock(hmem: *mut c_void) -> *mut c_void;
+            fn GlobalUnlock(hmem: *mut c_void) -> i32;
+            fn GlobalSize(hmem: *mut c_void) -> usize;
+        }
+        #[link(name = "shell32")]
+        extern "system" {
+            fn DragQueryFileW(
+                hdrop: *mut c_void,
+                i_file: u32,
+                lpsz_file: *mut u16,
+                cch: u32,
+            ) -> u32;
+        }
+
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            if OpenClipboard(std::ptr::null_mut()) == 0 {
+                return Ok(None);
+            }
+            if IsClipboardFormatAvailable(CF_HDROP) == 0 {
+                CloseClipboard();
+                return Ok(None);
+            }
+            let hdrop = GetClipboardData(CF_HDROP);
+            if hdrop.is_null() {
+                CloseClipboard();
+                return Ok(None);
+            }
+            let count = DragQueryFileW(hdrop, 0xFFFF_FFFF, std::ptr::null_mut(), 0)
+                .min(MAX_OS_CLIPBOARD_FILES as u32);
+            let mut uris = Vec::with_capacity(count as usize);
+            for i in 0..count {
+                let len = DragQueryFileW(hdrop, i, std::ptr::null_mut(), 0);
+                if len == 0 || len > 32_768 {
+                    continue;
+                }
+                let mut buf = vec![0u16; (len + 1) as usize];
+                let copied = DragQueryFileW(hdrop, i, buf.as_mut_ptr(), buf.len() as u32);
+                if copied == 0 {
+                    continue;
+                }
+                let os_path = std::ffi::OsString::from_wide(&buf[..copied as usize]);
+                let path = PathBuf::from(os_path);
+                if let Ok(uri) = uri_from_local_path(&path) {
+                    let s = if path.is_dir() && !uri.as_str().ends_with('/') {
+                        format!("{}/", uri.as_str())
+                    } else {
+                        uri.as_str().to_string()
+                    };
+                    uris.push(s);
+                }
+            }
+            let mut is_cut = false;
+            let fmt_name: Vec<u16> = "Preferred DropEffect"
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            let effect_fmt = RegisterClipboardFormatW(fmt_name.as_ptr());
+            if effect_fmt != 0 && IsClipboardFormatAvailable(effect_fmt) != 0 {
+                let heffect = GetClipboardData(effect_fmt);
+                if !heffect.is_null() && GlobalSize(heffect) >= 4 {
+                    let ptr = GlobalLock(heffect) as *const u32;
+                    if !ptr.is_null() {
+                        is_cut = (*ptr & DROPEFFECT_MOVE) != 0;
+                        GlobalUnlock(heffect);
+                    }
+                }
+            }
+            CloseClipboard();
+            if uris.is_empty() {
+                return Ok(None);
+            }
+            Ok(Some(OsFileClipboardPayload {
+                mode: if is_cut { "cut" } else { "copy" }.to_string(),
+                uris,
+            }))
+        }));
+        match res {
+            Ok(inner) => inner,
+            Err(_) => Ok(None),
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Ok(None)
+    }
+}
+
 pub(crate) fn copy_system_path_to_clipboard(uri_raw: &str) -> Result<(), AppError> {
     let uri = ResourceUri::parse(uri_raw)?;
     let path = uri_to_local_path(&uri)?;
@@ -719,11 +1010,13 @@ mod tests {
     }
 
     use super::{
-        is_allowed_webview_url, resolve_default_open_target, resolve_reveal_target,
-        validate_external_url, ExternalUriQueue, RevealTarget,
+        encode_dropfiles_wide, is_allowed_webview_url, parse_dropfiles_wide,
+        resolve_default_open_target, resolve_reveal_target, validate_external_url,
+        ExternalUriQueue, RevealTarget,
     };
     use omniview_core::ErrorCode;
     use omniview_vfs::uri_from_local_path;
+    use std::path::PathBuf;
 
     #[test]
     fn allows_only_app_internal_webview_origins() {
@@ -928,5 +1221,26 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn encodes_and_parses_dropfiles_wide_buffer_roundtrip() {
+        let paths = vec![
+            PathBuf::from(r"\\?\D:\Folder A\note.txt"),
+            PathBuf::from(r"D:\Folder B\中文.md"),
+        ];
+        let buf = encode_dropfiles_wide(&paths).expect("encode dropfiles");
+        // DROPFILES header is 20 bytes with pFiles = 20 and fWide = 1.
+        assert_eq!(u32::from_le_bytes(buf[0..4].try_into().unwrap()), 20);
+        assert_eq!(u32::from_le_bytes(buf[16..20].try_into().unwrap()), 1);
+        let parsed = parse_dropfiles_wide(&buf).expect("parse dropfiles");
+        assert_eq!(
+            parsed,
+            vec![
+                r"D:\Folder A\note.txt".to_string(),
+                r"D:\Folder B\中文.md".to_string(),
+            ]
+        );
+        assert!(encode_dropfiles_wide(&[]).is_none());
     }
 }

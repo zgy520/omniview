@@ -14,7 +14,175 @@ pub const MAX_INITIAL_FILE_BYTES: usize = 256 * 1024;
 pub const MAX_DELETE_BATCH: usize = 10_000;
 /// Maximum items accepted in a single `fs_transfer` batch.
 pub const MAX_TRANSFER_BATCH: usize = 10_000;
+/// Maximum archive entries allowed during ZIP compress/extract (zip-bomb protection).
+pub const MAX_ARCHIVE_ENTRIES: usize = 50_000;
+/// Maximum total uncompressed bytes allowed during ZIP compress/extract (2 GiB).
+pub const MAX_ARCHIVE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(50);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum FsArchiveStatus {
+    Completed,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct FsCompressZipArgs {
+    pub uris: Vec<String>,
+    pub dest_zip_uri: String,
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub request_id: Option<u64>,
+}
+
+impl FsCompressZipArgs {
+    pub const COMMAND: &'static str = "fs_compress_zip";
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct FsCompressZipResult {
+    pub status: FsArchiveStatus,
+    pub zip_uri: String,
+    pub files_added: u32,
+    pub bytes_written: u64,
+    pub op_id: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct FsExtractZipArgs {
+    pub zip_uri: String,
+    pub dest_dir_uri: String,
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub request_id: Option<u64>,
+}
+
+impl FsExtractZipArgs {
+    pub const COMMAND: &'static str = "fs_extract_zip";
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct FsExtractZipResult {
+    pub status: FsArchiveStatus,
+    pub dest_dir_uri: String,
+    pub files_extracted: u32,
+    pub bytes_written: u64,
+    pub skipped: u32,
+    pub op_id: Option<u64>,
+}
+
+fn validate_safe_zip_rel_path(raw: &str) -> Option<std::path::PathBuf> {
+    let normalized = raw.replace('\\', "/");
+    if normalized.is_empty() || normalized.starts_with('/') || normalized.contains('\0') {
+        return None;
+    }
+    let trimmed = normalized.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut out = std::path::PathBuf::new();
+    for seg in trimmed.split('/') {
+        if omniview_core::validate_entry_name(seg).is_err() {
+            return None;
+        }
+        out.push(seg);
+    }
+    Some(out)
+}
+
+fn copy_reader_to_writer_cancellable<R: std::io::Read, W: std::io::Write>(
+    reader: &mut R,
+    writer: &mut W,
+    cancel: &omniview_core::CancelToken,
+    max_total_bytes: u64,
+    cumulative_bytes: &mut u64,
+    on_chunk: &mut dyn FnMut(u64),
+) -> Result<bool, AppError> {
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        if cancel.is_cancelled() {
+            return Ok(false);
+        }
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| AppError::internal(format!("archive read: {}", e.kind())))?;
+        if n == 0 {
+            return Ok(true);
+        }
+        let next = cumulative_bytes.saturating_add(n as u64);
+        if next > max_total_bytes {
+            return Err(AppError::internal("archive_size_limit_exceeded"));
+        }
+        writer
+            .write_all(&buf[..n])
+            .map_err(|e| AppError::internal(format!("archive write: {}", e.kind())))?;
+        *cumulative_bytes = next;
+        on_chunk(*cumulative_bytes);
+    }
+}
+
+fn collect_zip_sources(
+    base_path: &std::path::Path,
+    archive_rel: &str,
+    out: &mut Vec<(std::path::PathBuf, String, bool)>,
+    cancel: &omniview_core::CancelToken,
+) -> Result<bool, AppError> {
+    if cancel.is_cancelled() {
+        return Ok(false);
+    }
+    let meta = std::fs::symlink_metadata(base_path)
+        .map_err(|e| AppError::internal(format!("archive stat: {}", e.kind())))?;
+    // Never follow symlinks or directory junctions (cycle/escape protection).
+    if meta.file_type().is_symlink() {
+        return Ok(true);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return Ok(true);
+        }
+    }
+    if out.len() >= MAX_ARCHIVE_ENTRIES {
+        return Err(AppError::internal("archive_entry_limit_exceeded"));
+    }
+    if meta.is_file() {
+        out.push((base_path.to_path_buf(), archive_rel.to_string(), false));
+        return Ok(true);
+    }
+    if meta.is_dir() {
+        let dir_rel = if archive_rel.ends_with('/') {
+            archive_rel.to_string()
+        } else {
+            format!("{archive_rel}/")
+        };
+        out.push((base_path.to_path_buf(), dir_rel.clone(), true));
+        let entries = std::fs::read_dir(base_path)
+            .map_err(|e| AppError::internal(format!("archive read_dir: {}", e.kind())))?;
+        for entry in entries {
+            if cancel.is_cancelled() {
+                return Ok(false);
+            }
+            let entry = entry
+                .map_err(|e| AppError::internal(format!("archive dir entry: {}", e.kind())))?;
+            let child_name = entry.file_name().to_string_lossy().into_owned();
+            let child_rel = format!("{dir_rel}{child_name}");
+            if !collect_zip_sources(&entry.path(), &child_rel, out, cancel)? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
@@ -918,6 +1086,362 @@ impl OmniViewEngine {
             op_ids,
         })
     }
+
+    pub fn fs_compress_zip_args(
+        &self,
+        args: FsCompressZipArgs,
+    ) -> Result<FsCompressZipResult, AppError> {
+        let cancel = TaskCancelRegistry::register(&self.tasks, args.request_id.unwrap_or(0));
+        self.fs_compress_zip_with_cancel(args, &cancel)
+    }
+
+    pub(crate) fn fs_compress_zip_with_cancel(
+        &self,
+        args: FsCompressZipArgs,
+        cancel: &omniview_core::CancelToken,
+    ) -> Result<FsCompressZipResult, AppError> {
+        if args.uris.is_empty() {
+            return Err(AppError::internal("empty_archive_sources"));
+        }
+        let dest_uri = ResourceUri::parse(&args.dest_zip_uri)?;
+        let dest_path = omniview_vfs::uri_to_local_path(&dest_uri)?;
+        if dest_path.exists() {
+            return Err(AppError::already_exists(dest_uri.as_str()));
+        }
+        let parent_dir = dest_path
+            .parent()
+            .ok_or_else(|| AppError::invalid_uri(dest_uri.as_str()))?;
+        if !parent_dir.is_dir() {
+            return Err(AppError::file_not_found(dest_uri.as_str()));
+        }
+
+        let mut src_items = Vec::with_capacity(args.uris.len());
+        for raw in &args.uris {
+            let src_uri = ResourceUri::parse(raw)?;
+            let src_path = omniview_vfs::uri_to_local_path(&src_uri)?;
+            let name = src_path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .ok_or_else(|| AppError::invalid_uri(raw))?;
+            src_items.push((src_uri, src_path, name));
+        }
+
+        let is_remote = self.host.is_remote_location(&dest_uri)
+            || src_items
+                .iter()
+                .any(|(u, _, _)| self.host.is_remote_location(u));
+        let _permit = match explorer::ExplorerIoGate::acquire(&self.fs_io, is_remote, cancel) {
+            Ok(p) => p,
+            Err(_) if cancel.is_cancelled() => {
+                return Ok(FsCompressZipResult {
+                    status: FsArchiveStatus::Cancelled,
+                    zip_uri: dest_uri.as_str().to_string(),
+                    files_added: 0,
+                    bytes_written: 0,
+                    op_id: None,
+                });
+            }
+            Err(e) => return Err(e),
+        };
+
+        let mut walked: Vec<(std::path::PathBuf, String, bool)> = Vec::new();
+        for (_u, path, name) in &src_items {
+            if !collect_zip_sources(path, name, &mut walked, cancel)? {
+                return Ok(FsCompressZipResult {
+                    status: FsArchiveStatus::Cancelled,
+                    zip_uri: dest_uri.as_str().to_string(),
+                    files_added: 0,
+                    bytes_written: 0,
+                    op_id: None,
+                });
+            }
+        }
+
+        let tmp_name = format!(".omniview-zip-tmp-{}", uuid::Uuid::new_v4());
+        let tmp_path = parent_dir.join(tmp_name);
+        let req_id = args.request_id.unwrap_or(0);
+        let total_items = walked.len() as u64;
+        let last_emit = std::cell::Cell::new(Instant::now() - PROGRESS_EMIT_INTERVAL);
+
+        let write_result: Result<(FsArchiveStatus, u32, u64), AppError> = (|| {
+            let file = std::fs::File::create(&tmp_path)
+                .map_err(|e| AppError::internal(format!("zip create tmp: {}", e.kind())))?;
+            let mut writer = zip::ZipWriter::new(file);
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            let mut files_added = 0u32;
+            let mut cumulative_bytes = 0u64;
+
+            for (idx, (path, rel_name, is_dir)) in walked.iter().enumerate() {
+                let items_done = idx as u64;
+                if cancel.is_cancelled() {
+                    return Ok((FsArchiveStatus::Cancelled, files_added, cumulative_bytes));
+                }
+                if *is_dir {
+                    writer
+                        .add_directory(rel_name, options)
+                        .map_err(|e| AppError::internal(format!("zip add_dir: {e}")))?;
+                } else {
+                    writer
+                        .start_file(rel_name, options)
+                        .map_err(|e| AppError::internal(format!("zip start_file: {e}")))?;
+                    let mut src = std::fs::File::open(path)
+                        .map_err(|e| AppError::internal(format!("zip open src: {}", e.kind())))?;
+                    let finished = copy_reader_to_writer_cancellable(
+                        &mut src,
+                        &mut writer,
+                        cancel,
+                        MAX_ARCHIVE_BYTES,
+                        &mut cumulative_bytes,
+                        &mut |bytes_copied| {
+                            if req_id > 0 && last_emit.get().elapsed() >= PROGRESS_EMIT_INTERVAL {
+                                last_emit.set(Instant::now());
+                                self.sink.emit(EngineEvent::FileOpProgress {
+                                    request_id: req_id,
+                                    bytes_copied,
+                                    total_bytes: None,
+                                    items_done,
+                                    total_items: Some(total_items),
+                                });
+                            }
+                        },
+                    )?;
+                    if !finished {
+                        return Ok((FsArchiveStatus::Cancelled, files_added, cumulative_bytes));
+                    }
+                    files_added += 1;
+                }
+                let items_done = items_done + 1;
+                if req_id > 0 && last_emit.get().elapsed() >= PROGRESS_EMIT_INTERVAL {
+                    last_emit.set(Instant::now());
+                    self.sink.emit(EngineEvent::FileOpProgress {
+                        request_id: req_id,
+                        bytes_copied: cumulative_bytes,
+                        total_bytes: None,
+                        items_done,
+                        total_items: Some(total_items),
+                    });
+                }
+            }
+
+            let finished_file = writer
+                .finish()
+                .map_err(|e| AppError::internal(format!("zip finish: {e}")))?;
+            let final_size = finished_file
+                .metadata()
+                .map(|m| m.len())
+                .unwrap_or(cumulative_bytes);
+            drop(finished_file);
+            Ok((FsArchiveStatus::Completed, files_added, final_size))
+        })();
+
+        match write_result {
+            Ok((FsArchiveStatus::Completed, files_added, bytes_written)) => {
+                if dest_path.exists() {
+                    let _ = std::fs::remove_file(&tmp_path);
+                    return Err(AppError::already_exists(dest_uri.as_str()));
+                }
+                if let Err(e) = std::fs::rename(&tmp_path, &dest_path) {
+                    let _ = std::fs::remove_file(&tmp_path);
+                    return Err(AppError::internal(format!("zip rename: {}", e.kind())));
+                }
+                let op_id = self.record_resource_mutation(
+                    ResourceMutationKind::Created,
+                    dest_uri.clone(),
+                    None,
+                    false,
+                    false,
+                )?;
+                Ok(FsCompressZipResult {
+                    status: FsArchiveStatus::Completed,
+                    zip_uri: dest_uri.as_str().to_string(),
+                    files_added,
+                    bytes_written,
+                    op_id: Some(op_id),
+                })
+            }
+            Ok((FsArchiveStatus::Cancelled, files_added, bytes_written)) => {
+                let _ = std::fs::remove_file(&tmp_path);
+                Ok(FsCompressZipResult {
+                    status: FsArchiveStatus::Cancelled,
+                    zip_uri: dest_uri.as_str().to_string(),
+                    files_added,
+                    bytes_written,
+                    op_id: None,
+                })
+            }
+            Err(err) => {
+                let _ = std::fs::remove_file(&tmp_path);
+                Err(err)
+            }
+        }
+    }
+
+    pub fn fs_extract_zip_args(
+        &self,
+        args: FsExtractZipArgs,
+    ) -> Result<FsExtractZipResult, AppError> {
+        let cancel = TaskCancelRegistry::register(&self.tasks, args.request_id.unwrap_or(0));
+        self.fs_extract_zip_with_cancel(args, &cancel)
+    }
+
+    pub(crate) fn fs_extract_zip_with_cancel(
+        &self,
+        args: FsExtractZipArgs,
+        cancel: &omniview_core::CancelToken,
+    ) -> Result<FsExtractZipResult, AppError> {
+        let zip_uri = ResourceUri::parse(&args.zip_uri)?;
+        let zip_path = omniview_vfs::uri_to_local_path(&zip_uri)?;
+        if !zip_path.is_file() {
+            return Err(AppError::file_not_found(zip_uri.as_str()));
+        }
+        let dest_dir_uri = ResourceUri::parse(&args.dest_dir_uri)?.canonical_directory()?;
+        let dest_dir_path = omniview_vfs::uri_to_local_path(&dest_dir_uri)?;
+
+        let is_remote =
+            self.host.is_remote_location(&zip_uri) || self.host.is_remote_location(&dest_dir_uri);
+        let _permit = match explorer::ExplorerIoGate::acquire(&self.fs_io, is_remote, cancel) {
+            Ok(p) => p,
+            Err(_) if cancel.is_cancelled() => {
+                return Ok(FsExtractZipResult {
+                    status: FsArchiveStatus::Cancelled,
+                    dest_dir_uri: dest_dir_uri.as_str().to_string(),
+                    files_extracted: 0,
+                    bytes_written: 0,
+                    skipped: 0,
+                    op_id: None,
+                });
+            }
+            Err(e) => return Err(e),
+        };
+
+        std::fs::create_dir_all(&dest_dir_path)
+            .map_err(|e| AppError::internal(format!("extract create_dir_all: {}", e.kind())))?;
+        let canon_dest = std::fs::canonicalize(&dest_dir_path)
+            .map_err(|e| AppError::internal(format!("extract canonicalize: {}", e.kind())))?;
+
+        let file = std::fs::File::open(&zip_path)
+            .map_err(|e| AppError::internal(format!("extract open zip: {}", e.kind())))?;
+        let mut archive = zip::ZipArchive::new(file)
+            .map_err(|e| AppError::internal(format!("invalid_zip_archive: {e}")))?;
+
+        if archive.len() > MAX_ARCHIVE_ENTRIES {
+            return Err(AppError::internal("archive_entry_limit_exceeded"));
+        }
+
+        let req_id = args.request_id.unwrap_or(0);
+        let total_items = archive.len() as u64;
+        let last_emit = std::cell::Cell::new(Instant::now() - PROGRESS_EMIT_INTERVAL);
+        let mut files_extracted = 0u32;
+        let mut skipped = 0u32;
+        let mut cumulative_bytes = 0u64;
+        let mut status = FsArchiveStatus::Completed;
+
+        for idx in 0..archive.len() {
+            if cancel.is_cancelled() {
+                status = FsArchiveStatus::Cancelled;
+                break;
+            }
+            let mut entry = archive
+                .by_index(idx)
+                .map_err(|e| AppError::internal(format!("zip entry error: {e}")))?;
+
+            // Skip Unix symlink entries to prevent symlink escape attacks.
+            if let Some(mode) = entry.unix_mode() {
+                if (mode & 0o170000) == 0o120000 {
+                    skipped += 1;
+                    continue;
+                }
+            }
+
+            let raw_name = entry.name().to_string();
+            let Some(safe_rel) = validate_safe_zip_rel_path(&raw_name) else {
+                skipped += 1;
+                continue;
+            };
+            let out_path = canon_dest.join(&safe_rel);
+            if !out_path.starts_with(&canon_dest) {
+                skipped += 1;
+                continue;
+            }
+
+            if entry.is_dir() || raw_name.ends_with('/') {
+                std::fs::create_dir_all(&out_path)
+                    .map_err(|e| AppError::internal(format!("extract mkdir: {}", e.kind())))?;
+            } else {
+                if let Some(parent) = out_path.parent() {
+                    if !parent.starts_with(&canon_dest) {
+                        skipped += 1;
+                        continue;
+                    }
+                    std::fs::create_dir_all(parent).map_err(|e| {
+                        AppError::internal(format!("extract parent mkdir: {}", e.kind()))
+                    })?;
+                }
+                let mut out_file = std::fs::File::create(&out_path).map_err(|e| {
+                    AppError::internal(format!("extract create file: {}", e.kind()))
+                })?;
+                let finished = copy_reader_to_writer_cancellable(
+                    &mut entry,
+                    &mut out_file,
+                    cancel,
+                    MAX_ARCHIVE_BYTES,
+                    &mut cumulative_bytes,
+                    &mut |bytes_copied| {
+                        if req_id > 0 && last_emit.get().elapsed() >= PROGRESS_EMIT_INTERVAL {
+                            last_emit.set(Instant::now());
+                            self.sink.emit(EngineEvent::FileOpProgress {
+                                request_id: req_id,
+                                bytes_copied,
+                                total_bytes: None,
+                                items_done: idx as u64,
+                                total_items: Some(total_items),
+                            });
+                        }
+                    },
+                )?;
+                if !finished {
+                    drop(out_file);
+                    let _ = std::fs::remove_file(&out_path);
+                    status = FsArchiveStatus::Cancelled;
+                    break;
+                }
+                files_extracted += 1;
+            }
+
+            if req_id > 0 && last_emit.get().elapsed() >= PROGRESS_EMIT_INTERVAL {
+                last_emit.set(Instant::now());
+                self.sink.emit(EngineEvent::FileOpProgress {
+                    request_id: req_id,
+                    bytes_copied: cumulative_bytes,
+                    total_bytes: None,
+                    items_done: (idx + 1) as u64,
+                    total_items: Some(total_items),
+                });
+            }
+        }
+
+        let op_id = if status == FsArchiveStatus::Completed {
+            Some(self.record_resource_mutation(
+                ResourceMutationKind::Created,
+                dest_dir_uri.clone(),
+                None,
+                true,
+                false,
+            )?)
+        } else {
+            None
+        };
+
+        Ok(FsExtractZipResult {
+            status,
+            dest_dir_uri: dest_dir_uri.as_str().to_string(),
+            files_extracted,
+            bytes_written: cumulative_bytes,
+            skipped,
+            op_id,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -1590,6 +2114,118 @@ mod tests {
         assert_eq!(std::fs::read(dir.join("snap.png")).unwrap(), b"png-1");
         assert_eq!(std::fs::read(dir.join("snap (2).png")).unwrap(), b"png-2");
         assert_eq!(std::fs::read(dir.join("snap (3).png")).unwrap(), b"png-3");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fs_compress_and_extract_zip_roundtrip_and_zip_slip_guard() {
+        use std::io::Write;
+
+        let dir = std::env::temp_dir().join(format!("omniview_zip_p224_{}", uuid::Uuid::new_v4()));
+        let src_dir = dir.join("src");
+        let nested = src_dir.join("sub");
+        let out_dir = dir.join("out");
+        std::fs::create_dir_all(&nested).unwrap();
+        let file_a = src_dir.join("hello.txt");
+        let file_b = nested.join("deep.md");
+        std::fs::write(&file_a, b"hello archive").unwrap();
+        std::fs::write(&file_b, b"# Nested").unwrap();
+
+        let host: Arc<dyn omniview_core::PlatformHost> = Arc::new(TestHost::new(dir.clone()));
+        let ui_events = Arc::new(Mutex::new(Vec::<EngineEvent>::new()));
+        let engine = OmniViewEngine::builder(host, Arc::new(CapturingSink(Arc::clone(&ui_events))))
+            .unwrap()
+            .build();
+
+        let src_uri = omniview_vfs::uri_from_local_path(&src_dir).unwrap();
+        let zip_path = dir.join("bundle.zip");
+        let zip_uri = omniview_vfs::uri_from_local_path(&zip_path).unwrap();
+
+        let comp = engine
+            .fs_compress_zip_args(FsCompressZipArgs {
+                uris: vec![src_uri.as_str().to_string()],
+                dest_zip_uri: zip_uri.as_str().to_string(),
+                request_id: None,
+            })
+            .unwrap();
+        assert_eq!(comp.status, FsArchiveStatus::Completed);
+        assert_eq!(comp.files_added, 2);
+        assert!(zip_path.is_file());
+
+        let out_uri = omniview_vfs::uri_from_local_path(&out_dir).unwrap();
+        let ext = engine
+            .fs_extract_zip_args(FsExtractZipArgs {
+                zip_uri: zip_uri.as_str().to_string(),
+                dest_dir_uri: out_uri.as_str().to_string(),
+                request_id: None,
+            })
+            .unwrap();
+        assert_eq!(ext.status, FsArchiveStatus::Completed);
+        assert_eq!(ext.files_extracted, 2);
+        assert_eq!(ext.skipped, 0);
+        assert_eq!(
+            std::fs::read(out_dir.join("src").join("hello.txt")).unwrap(),
+            b"hello archive"
+        );
+        assert_eq!(
+            std::fs::read(out_dir.join("src").join("sub").join("deep.md")).unwrap(),
+            b"# Nested"
+        );
+
+        // Craft a malicious archive containing Zip-Slip & absolute entries.
+        let evil_zip = dir.join("evil.zip");
+        {
+            let f = std::fs::File::create(&evil_zip).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("../escape.txt", opts).unwrap();
+            zw.write_all(b"escaped").unwrap();
+            zw.start_file("/abs/evil.txt", opts).unwrap();
+            zw.write_all(b"abs").unwrap();
+            zw.start_file("safe.txt", opts).unwrap();
+            zw.write_all(b"ok").unwrap();
+            zw.finish().unwrap();
+        }
+        let evil_out = dir.join("evil_out");
+        let evil_res = engine
+            .fs_extract_zip_args(FsExtractZipArgs {
+                zip_uri: omniview_vfs::uri_from_local_path(&evil_zip)
+                    .unwrap()
+                    .as_str()
+                    .to_string(),
+                dest_dir_uri: omniview_vfs::uri_from_local_path(&evil_out)
+                    .unwrap()
+                    .as_str()
+                    .to_string(),
+                request_id: None,
+            })
+            .unwrap();
+        assert_eq!(evil_res.status, FsArchiveStatus::Completed);
+        assert_eq!(evil_res.files_extracted, 1);
+        assert_eq!(evil_res.skipped, 2);
+        assert!(!dir.join("escape.txt").exists());
+        assert_eq!(std::fs::read(evil_out.join("safe.txt")).unwrap(), b"ok");
+
+        // Pre-cancelled compress leaves no temp/target file behind.
+        let cancel_zip = dir.join("cancelled.zip");
+        let cancelled = omniview_core::CancelToken::new();
+        cancelled.cancel();
+        let cancel_res = engine
+            .fs_compress_zip_with_cancel(
+                FsCompressZipArgs {
+                    uris: vec![src_uri.as_str().to_string()],
+                    dest_zip_uri: omniview_vfs::uri_from_local_path(&cancel_zip)
+                        .unwrap()
+                        .as_str()
+                        .to_string(),
+                    request_id: None,
+                },
+                &cancelled,
+            )
+            .unwrap();
+        assert_eq!(cancel_res.status, FsArchiveStatus::Cancelled);
+        assert!(!cancel_zip.exists());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

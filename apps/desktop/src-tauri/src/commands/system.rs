@@ -61,6 +61,21 @@ impl WindowReportQuitReadyArgs {
 #[cfg(feature = "ipc-contract")]
 pub(crate) const EXPLORER_PREVIEW_RESTORE_FOCUS_COMMAND: &str = "explorer_preview_restore_focus";
 #[cfg(feature = "ipc-contract")]
+pub(crate) const EXPLORER_READ_OS_FILE_CLIPBOARD_COMMAND: &str = "explorer_read_os_file_clipboard";
+
+#[cfg(feature = "ipc-contract")]
+#[derive(Debug, Clone, serde::Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ExplorerWriteOsFileClipboardArgs {
+    pub uris: Vec<String>,
+    pub is_cut: bool,
+}
+
+#[cfg(feature = "ipc-contract")]
+impl ExplorerWriteOsFileClipboardArgs {
+    pub const COMMAND: &'static str = "explorer_write_os_file_clipboard";
+}
+#[cfg(feature = "ipc-contract")]
 pub(crate) const APP_CHECK_UPDATE_COMMAND: &str = "app_check_update";
 
 #[cfg(feature = "ipc-contract")]
@@ -562,6 +577,28 @@ pub(crate) fn explorer_unwatch_directory(
 #[tauri::command]
 pub(crate) async fn explorer_pasted_location() -> Result<Option<String>, AppError> {
     tauri::async_runtime::spawn_blocking(pasted_location)
+        .await
+        .map_err(|e| AppError::internal(format!("task join: {e}")))?
+}
+
+/// Writes canonical `file://` URIs to the OS file clipboard (`CF_HDROP`).
+#[tauri::command]
+pub(crate) async fn explorer_write_os_file_clipboard(
+    uris: Vec<String>,
+    is_cut: bool,
+) -> Result<(), AppError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::shell::write_os_file_clipboard(&uris, is_cut)
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("task join: {e}")))?
+}
+
+/// Reads canonical `file://` URIs from the OS file clipboard (`CF_HDROP`).
+#[tauri::command]
+pub(crate) async fn explorer_read_os_file_clipboard(
+) -> Result<Option<crate::shell::OsFileClipboardPayload>, AppError> {
+    tauri::async_runtime::spawn_blocking(crate::shell::read_os_file_clipboard)
         .await
         .map_err(|e| AppError::internal(format!("task join: {e}")))?
 }

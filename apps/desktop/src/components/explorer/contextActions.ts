@@ -14,6 +14,10 @@ export type ExplorerContextActionId =
   | 'copy'
   | 'paste_into'
   | 'rename'
+  | 'batch_rename'
+  | 'compress_zip'
+  | 'extract_here'
+  | 'extract_to_folder'
   | 'delete_trash'
   | 'delete_permanent'
   | 'reveal'
@@ -61,6 +65,8 @@ export function buildExplorerContextActions(input: {
   const any = input.selectedCount > 0;
   const writable = input.writable !== false;
   const canEdit = Boolean(input.editEnabled && input.isFile && isLightweightEditableExt(input.name ?? ''));
+  const isZip = Boolean(single && input.isFile && (input.name ?? '').toLowerCase().endsWith('.zip'));
+  const multi = input.selectedCount >= 2;
   return [
     { id: 'open', labelKey: 'explorer.action_open', enabled: single },
     ...(canEdit
@@ -82,6 +88,16 @@ export function buildExplorerContextActions(input: {
             ? [{ id: 'paste_into' as const, labelKey: 'explorer.paste_into', enabled: single && Boolean(input.hasClipboard) }]
             : []),
           { id: 'rename' as const, labelKey: 'explorer.rename', enabled: single },
+          ...(multi
+            ? [{ id: 'batch_rename' as const, labelKey: 'explorer.ctx_batch_rename', enabled: true }]
+            : []),
+          { id: 'compress_zip' as const, labelKey: 'explorer.ctx_compress_zip', enabled: any },
+          ...(isZip
+            ? [
+                { id: 'extract_here' as const, labelKey: 'explorer.ctx_extract_here', enabled: true },
+                { id: 'extract_to_folder' as const, labelKey: 'explorer.ctx_extract_to_folder', enabled: true },
+              ]
+            : []),
           { id: 'delete_trash' as const, labelKey: 'explorer.delete_trash', enabled: any },
           { id: 'delete_permanent' as const, labelKey: 'explorer.delete_permanent', enabled: any },
         ]
