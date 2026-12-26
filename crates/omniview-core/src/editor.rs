@@ -403,7 +403,9 @@ pub trait TextEditorPort: Send + Sync {
         &self,
         _args: EditorDiffWithDiskArgs,
     ) -> Result<EditorDiffWithDiskResult, AppError> {
-        Err(AppError::unsupported_operation(EDITOR_DIFF_WITH_DISK_COMMAND))
+        Err(AppError::unsupported_operation(
+            EDITOR_DIFF_WITH_DISK_COMMAND,
+        ))
     }
     fn write_recovery(&self, args: EditorRecoveryWriteArgs) -> Result<(), AppError>;
     fn list_recoveries(&self) -> Result<Vec<EditorRecoveryItem>, AppError>;

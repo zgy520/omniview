@@ -2025,7 +2025,7 @@ export function LightweightTextEditor({
             </button>
           )}
         </div>
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <select
             aria-label={t('editor.encoding')}
             data-testid="editor-encoding-select"

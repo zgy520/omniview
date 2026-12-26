@@ -2,8 +2,8 @@ use crate::repo::StorageRepo;
 use omniview_core::{
     relocate_uri_str, uri_matches_target, AppError, CanvasAttachmentDto, CanvasBlockDto,
     CanvasEdgeDto, CanvasViewport, NotePageSnapshot, NotePageSummary, NoteSectionSummary,
-    NotebookSummary, NotesAttachmentMode, NotesSavePagePatchArgs, NotesSearchHit,
-    NotesStoragePort, NotesTrashItem, NotesTrashItemKind, NotesTrashSnapshot, NotesTreeSnapshot,
+    NotebookSummary, NotesAttachmentMode, NotesSavePagePatchArgs, NotesSearchHit, NotesStoragePort,
+    NotesTrashItem, NotesTrashItemKind, NotesTrashSnapshot, NotesTreeSnapshot,
 };
 use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 use std::collections::{BTreeSet, HashMap};
@@ -710,7 +710,8 @@ impl NotesStoragePort for StorageRepo {
             .map_err(|e| db_err("reorder trailing section", e))?;
             next_order += 1;
         }
-        tx.commit().map_err(|e| db_err("commit reorder sections", e))
+        tx.commit()
+            .map_err(|e| db_err("commit reorder sections", e))
     }
 
     fn move_section(
@@ -1253,7 +1254,8 @@ impl NotesStoragePort for StorageRepo {
             });
         }
 
-        tx.commit().map_err(|e| db_err("commit duplicate page", e))?;
+        tx.commit()
+            .map_err(|e| db_err("commit duplicate page", e))?;
         Ok(NotePageSnapshot {
             page: NotePageSummary {
                 id: new_page_id.to_string(),
@@ -1348,7 +1350,11 @@ impl NotesStoragePort for StorageRepo {
                 items.push(row.map_err(|e| db_err("read trashed page", e))?);
             }
         }
-        items.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| b.deleted_at_hlc.cmp(&a.deleted_at_hlc)));
+        items.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| b.deleted_at_hlc.cmp(&a.deleted_at_hlc))
+        });
         items.truncate(200);
         Ok(NotesTrashSnapshot { items })
     }
@@ -1446,7 +1452,8 @@ impl NotesStoragePort for StorageRepo {
         };
         let touched_att_ids: BTreeSet<String> = revived.iter().map(|(_, a)| a.clone()).collect();
         reconcile_attachment_refs(&tx, &touched_att_ids, hlc_ts)?;
-        tx.commit().map_err(|e| db_err("commit restore notebook", e))?;
+        tx.commit()
+            .map_err(|e| db_err("commit restore notebook", e))?;
         Ok(revived)
     }
 
@@ -1535,7 +1542,8 @@ impl NotesStoragePort for StorageRepo {
         };
         let touched_att_ids: BTreeSet<String> = revived.iter().map(|(_, a)| a.clone()).collect();
         reconcile_attachment_refs(&tx, &touched_att_ids, hlc_ts)?;
-        tx.commit().map_err(|e| db_err("commit restore section", e))?;
+        tx.commit()
+            .map_err(|e| db_err("commit restore section", e))?;
         Ok(revived)
     }
 
@@ -1642,7 +1650,12 @@ impl NotesStoragePort for StorageRepo {
              ON CONFLICT(block_id, device_id) DO UPDATE SET
                 source_missing = excluded.source_missing,
                 updated_at = excluded.updated_at",
-            params![block_id, device_id, if missing { 1i64 } else { 0i64 }, now_ms],
+            params![
+                block_id,
+                device_id,
+                if missing { 1i64 } else { 0i64 },
+                now_ms
+            ],
         )
         .map_err(|e| db_err("set block source_missing", e))?;
         Ok(())
@@ -1736,8 +1749,15 @@ impl NotesStoragePort for StorageRepo {
                 if hits.len() >= limit {
                     break;
                 }
-                let (page_id, section_id, section_title, page_title, block_id, payload_json, fallback_text) =
-                    row.map_err(|e| db_err("read search block row", e))?;
+                let (
+                    page_id,
+                    section_id,
+                    section_title,
+                    page_title,
+                    block_id,
+                    payload_json,
+                    fallback_text,
+                ) = row.map_err(|e| db_err("read search block row", e))?;
                 let fields = extract_searchable_block_text(&payload_json, fallback_text.as_deref());
                 for field in fields {
                     if let Some(snippet) = build_search_snippet(&field, &query_lower) {
@@ -3418,7 +3438,12 @@ mod tests {
             18,
         )
         .unwrap();
-        let mut b1 = make_block("b-1", &p1.id, "text", r#"{"text":"Launch alpha milestone"}"#);
+        let mut b1 = make_block(
+            "b-1",
+            &p1.id,
+            "text",
+            r#"{"text":"Launch alpha milestone"}"#,
+        );
         b1.attachment_ids = vec!["att-1".to_string()];
         let b2 = make_block("b-2", &p1.id, "text", r#"{"text":"Second connected note"}"#);
         let b_old_del = make_block("b-del", &p1.id, "text", r#"{"text":"Already deleted"}"#);
@@ -3467,12 +3492,22 @@ mod tests {
 
         // Duplicate page & verify remapped blocks/edges and ref_count = 2
         let dup = repo
-            .duplicate_page(&p1.id, "pg-dup", "Roadmap Copy", "dev-1", "0012:0:dev-1", 21)
+            .duplicate_page(
+                &p1.id,
+                "pg-dup",
+                "Roadmap Copy",
+                "dev-1",
+                "0012:0:dev-1",
+                21,
+            )
             .unwrap();
         assert_eq!(dup.blocks.len(), 2);
         assert_eq!(dup.edges.len(), 1);
         assert_ne!(dup.edges[0].from_block_id, "b-1");
-        assert!(dup.blocks.iter().any(|b| b.id == dup.edges[0].from_block_id));
+        assert!(dup
+            .blocks
+            .iter()
+            .any(|b| b.id == dup.edges[0].from_block_id));
         assert!(dup.blocks.iter().any(|b| b.id == dup.edges[0].to_block_id));
         let att_after_dup = repo.get_attachment("att-1").unwrap().unwrap();
         assert_eq!(att_after_dup.ref_count, 2);
@@ -3483,15 +3518,27 @@ mod tests {
         assert!(hits.iter().all(|h| h.snippet.contains("milestone")));
 
         // Move page & section
-        repo.move_page("pg-dup", &s2.id, "0013:0:dev-1", 22).unwrap();
-        repo.move_section(&s2.id, &nb2.id, "0014:0:dev-1", 23).unwrap();
+        repo.move_page("pg-dup", &s2.id, "0013:0:dev-1", 22)
+            .unwrap();
+        repo.move_section(&s2.id, &nb2.id, "0014:0:dev-1", 23)
+            .unwrap();
         let moved_tree = repo.list_tree().unwrap();
         assert_eq!(
-            moved_tree.pages.iter().find(|p| p.id == "pg-dup").unwrap().section_id,
+            moved_tree
+                .pages
+                .iter()
+                .find(|p| p.id == "pg-dup")
+                .unwrap()
+                .section_id,
             s2.id
         );
         assert_eq!(
-            moved_tree.sections.iter().find(|s| s.id == s2.id).unwrap().notebook_id,
+            moved_tree
+                .sections
+                .iter()
+                .find(|s| s.id == s2.id)
+                .unwrap()
+                .notebook_id,
             nb2.id
         );
 

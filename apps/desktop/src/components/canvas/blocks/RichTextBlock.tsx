@@ -2139,21 +2139,25 @@ export function RichTextBlock({
       syncActiveFormats();
     },
     toggleBold: () => {
+      recordLocalSnapshot(lastSyncedPayloadRef.current, true);
       safeExecCommand('bold');
       syncDomToPayload(true);
       syncActiveFormats();
     },
     toggleItalic: () => {
+      recordLocalSnapshot(lastSyncedPayloadRef.current, true);
       safeExecCommand('italic');
       syncDomToPayload(true);
       syncActiveFormats();
     },
     toggleUnderline: () => {
+      recordLocalSnapshot(lastSyncedPayloadRef.current, true);
       safeExecCommand('underline');
       syncDomToPayload(true);
       syncActiveFormats();
     },
     toggleStrike: () => {
+      recordLocalSnapshot(lastSyncedPayloadRef.current, true);
       safeExecCommand('strikeThrough');
       syncDomToPayload(true);
       syncActiveFormats();

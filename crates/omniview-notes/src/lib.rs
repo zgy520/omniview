@@ -200,13 +200,11 @@ impl NotesService {
         for (block_id, att_id) in revived {
             if let Ok(Some(att)) = self.storage.get_attachment(att_id) {
                 let exists = match att.storage_mode {
-                    NotesAttachmentMode::Managed => cas::cas_object_uri(
-                        &self.app_data_uri,
-                        &att.blake3_hash,
-                        &att.mime,
-                    )
-                    .and_then(|u| self.cas.exists(&u))
-                    .unwrap_or(false),
+                    NotesAttachmentMode::Managed => {
+                        cas::cas_object_uri(&self.app_data_uri, &att.blake3_hash, &att.mime)
+                            .and_then(|u| self.cas.exists(&u))
+                            .unwrap_or(false)
+                    }
                     NotesAttachmentMode::Linked => att
                         .local_uri
                         .as_deref()
@@ -455,9 +453,9 @@ impl NotesPort for NotesService {
 
     fn restore_notebook(&self, args: NotesRestoreNotebookArgs) -> Result<(), AppError> {
         let now_ms = now_unix_ms();
-        let revived =
-            self.storage
-                .restore_notebook(&args.notebook_id, &self.next_hlc(), now_ms)?;
+        let revived = self
+            .storage
+            .restore_notebook(&args.notebook_id, &self.next_hlc(), now_ms)?;
         self.mark_missing_revived_attachments(&revived, now_ms);
         Ok(())
     }
@@ -489,7 +487,8 @@ impl NotesPort for NotesService {
             return Ok(Vec::new());
         }
         let limit = args.limit.unwrap_or(50).clamp(1, 100) as usize;
-        self.storage.search_notebook(&args.notebook_id, query, limit)
+        self.storage
+            .search_notebook(&args.notebook_id, query, limit)
     }
 
     fn load_page(&self, args: NotesLoadPageArgs) -> Result<NotePageSnapshot, AppError> {

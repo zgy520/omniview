@@ -20,12 +20,13 @@ pub use pasted_image::{save_pasted_image, MAX_PASTED_IMAGE_BYTES};
 
 use omniview_core::{
     normalize_uri_for_compare, relocate_uri, uri_matches_target, AppError, EditorCreateDraftArgs,
-    EditorDiffWithDiskArgs, EditorDiffWithDiskResult, EditorEncoding, EditorFormatJsonArgs, EditorFormatJsonResult, EditorFsPort, EditorLineEnding,
-    EditorOpenFileArgs, EditorRecoveryItem, EditorRecoveryWriteArgs, EditorRenderMarkdownArgs,
-    EditorRenderMarkdownResult, EditorSaveArgs, EditorSaveAsArgs, EditorSavePastedImageResult,
-    EditorSaveResult, EditorSaveStatus, EditorSessionSnapshot, EditorStatSnapshot,
-    EditorValidateConfigArgs, EditorValidateConfigResult, ErrorCode, LiveResourceStat,
-    ResourceMutationKind, ResourceUri, TextEditorPort, MAX_LIGHTWEIGHT_EDIT_BYTES,
+    EditorDiffWithDiskArgs, EditorDiffWithDiskResult, EditorEncoding, EditorFormatJsonArgs,
+    EditorFormatJsonResult, EditorFsPort, EditorLineEnding, EditorOpenFileArgs, EditorRecoveryItem,
+    EditorRecoveryWriteArgs, EditorRenderMarkdownArgs, EditorRenderMarkdownResult, EditorSaveArgs,
+    EditorSaveAsArgs, EditorSavePastedImageResult, EditorSaveResult, EditorSaveStatus,
+    EditorSessionSnapshot, EditorStatSnapshot, EditorValidateConfigArgs,
+    EditorValidateConfigResult, ErrorCode, LiveResourceStat, ResourceMutationKind, ResourceUri,
+    TextEditorPort, MAX_LIGHTWEIGHT_EDIT_BYTES,
 };
 use std::collections::HashMap;
 use std::io::Read;

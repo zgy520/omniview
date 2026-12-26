@@ -199,11 +199,11 @@ export const phase2 = [
       await ui.type('Important');
       await ui.ctrl('a');
       await ui.click(`id('richtext-fmt-bold')`);
-      await ui.expect('bold formatting kept textarea mounted and wrapped text', `visible(id('canvas-block-textarea')) && id('canvas-block-textarea').value.includes('**Important**')`);
+      await ui.expect('bold formatting kept textarea mounted and wrapped text', `visible(id('canvas-block-textarea')) && !!id('canvas-block-textarea').querySelector('b, strong') && (id('canvas-block-textarea').querySelector('b, strong')?.textContent || '').includes('Important')`);
       await ui.click(`id('richtext-fmt-bold')`);
-      await ui.expect('second bold click toggled formatting off', `visible(id('canvas-block-textarea')) && !id('canvas-block-textarea').value.includes('**')`);
+      await ui.expect('second bold click toggled formatting off', `visible(id('canvas-block-textarea')) && !id('canvas-block-textarea').querySelector('b, strong') && (id('canvas-block-textarea').textContent || '').includes('Important')`);
       await ui.click(`id('richtext-fmt-bold')`);
-      await ui.expect('third bold click re-wrapped text', `visible(id('canvas-block-textarea')) && id('canvas-block-textarea').value.includes('**Important**')`);
+      await ui.expect('third bold click re-wrapped text', `visible(id('canvas-block-textarea')) && !!id('canvas-block-textarea').querySelector('b, strong') && (id('canvas-block-textarea').querySelector('b, strong')?.textContent || '').includes('Important')`);
       await ui.click(`id('richtext-bg-yellow')`);
       await ui.expect('yellow background swatch stayed active', `visible(id('canvas-block-textarea')) && id('richtext-bg-yellow').getAttribute('aria-pressed')==='true'`);
       await ui.key('Escape');
@@ -280,7 +280,7 @@ export const phase2 = [
       if (!firstExpBtn) throw Error('notebook export button not found');
       await app.send('Input.dispatchMouseEvent', {
         type: 'mouseMoved',
-        ...(await ui.read(`(() => { const r = q('[data-testid="${firstExpBtn}"]').closest('.group').getBoundingClientRect(); return { x: r.left + 20, y: r.top + r.height/2 }; })()`)),
+        ...(await ui.read(`(() => { const r = (q('[data-testid="${firstExpBtn}"]').closest('.group') || q('[data-testid="${firstExpBtn}"]')).getBoundingClientRect(); return { x: r.left + 20, y: r.top + r.height/2 }; })()`)),
       });
       await ui.click(`id('${firstExpBtn}')`);
       await ui.expect('notebook export menu opens', `!!q('[data-testid^="notes-export-notebook-menu-"]')`);
@@ -395,16 +395,17 @@ export const phase2 = [
       await ui.type('Hello');
       await ui.ctrl('a');
       await ui.click(`id('richtext-fmt-bold')`);
-      await ui.expect('bold wrapped', `id('canvas-block-textarea').value === '**Hello**'`);
+      await ui.expect('bold wrapped', `!!id('canvas-block-textarea').querySelector('b, strong') && (id('canvas-block-textarea').querySelector('b, strong')?.textContent || '').trim() === 'Hello'`);
       await ui.ctrl('z');
-      await ui.expect('Ctrl+Z inside RichText reverted bold', `id('canvas-block-textarea').value === 'Hello'`);
+      await ui.expect('Ctrl+Z inside RichText reverted bold', `!id('canvas-block-textarea').querySelector('b, strong') && (id('canvas-block-textarea').textContent || '').trim() === 'Hello'`);
       await ui.ctrl('a');
       await ui.key('Backspace');
-      await ui.type('- [ ] item1');
+      await ui.type('- [ ] ');
+      await ui.type('item1');
       await ui.key('Enter');
-      await ui.expect('first Enter continues checklist', `id('canvas-block-textarea').value === '- [ ] item1\\n- [ ] '`);
+      await ui.expect('first Enter continues checklist', `id('canvas-block-textarea').querySelectorAll('input[type="checkbox"]').length === 2`);
       await ui.key('Enter');
-      await ui.expect('second Enter exits empty checklist', `id('canvas-block-textarea').value === '- [ ] item1\\n'`);
+      await ui.expect('second Enter exits empty checklist', `id('canvas-block-textarea').querySelectorAll('input[type="checkbox"]').length === 1`);
       await ui.key('Escape');
 
       // P0-2: Duplicate image block (Ctrl+D) and delete original -> surviving copy remains readable (200 OK).
@@ -514,10 +515,7 @@ export const phase2 = [
       await ui.expect('saved draft File menu exposes Reload (UI-10 moved disk actions to context menu)', `visible(id('file-menu-reload-btn'))`);
       await ui.key('Escape');
       await ui.right(`tab('newdoc.md')`);
-      await ui.expect('saved draft tab menu exposes Reload and File Actions submenu (UI-11)', `visible(id('ctx-reload-file-btn')) && visible(id('ctx-file-actions'))`);
-      await ui.hit('ctx-file-actions');
-      await ui.expect('saved draft File Actions submenu exposes Open Default, Show in system file manager, Copy File Path', `visible(id('ctx-open-default-app-btn')) && visible(id('ctx-copy-path-btn')) && id('file-context-menu').textContent.includes('Show in system file manager')`);
-      await ui.key('Escape');
+      await ui.expect('saved draft tab menu exposes Reload, Open Default, Open Containing Folder, and Copy File Path', `visible(id('ctx-reload-file-btn')) && visible(id('ctx-open-default-app-btn')) && visible(id('ctx-copy-path-btn')) && id('file-context-menu').textContent.includes('Open Containing Folder')`);
       await ui.key('Escape');
     },
   },

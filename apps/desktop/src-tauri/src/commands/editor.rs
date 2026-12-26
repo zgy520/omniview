@@ -8,10 +8,11 @@ use crate::state::{spawn_engine, AppState};
 use omniview_core::AppError;
 use omniview_engine::{
     EditorCloseDraftArgs, EditorConfigKind, EditorCreateDraftArgs, EditorDiffWithDiskArgs,
-    EditorDiffWithDiskResult, EditorDiscardRecoveryArgs, EditorEncoding, EditorFormatJsonArgs, EditorFormatJsonResult, EditorLineEnding,
-    EditorOpenFileArgs, EditorRecoveryItem, EditorRecoveryWriteArgs, EditorRenderMarkdownArgs,
-    EditorRenderMarkdownResult, EditorSaveArgs, EditorSaveAsArgs, EditorSavePastedImageResult,
-    EditorSaveResult, EditorSessionSnapshot, EditorValidateConfigArgs, EditorValidateConfigResult,
+    EditorDiffWithDiskResult, EditorDiscardRecoveryArgs, EditorEncoding, EditorFormatJsonArgs,
+    EditorFormatJsonResult, EditorLineEnding, EditorOpenFileArgs, EditorRecoveryItem,
+    EditorRecoveryWriteArgs, EditorRenderMarkdownArgs, EditorRenderMarkdownResult, EditorSaveArgs,
+    EditorSaveAsArgs, EditorSavePastedImageResult, EditorSaveResult, EditorSessionSnapshot,
+    EditorValidateConfigArgs, EditorValidateConfigResult,
 };
 use omniview_vfs::uri_from_local_path;
 use tauri::State;
