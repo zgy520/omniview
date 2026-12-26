@@ -329,4 +329,28 @@ describe('P2-07 Notes all-media canvas blocks', () => {
       'Microphone permission denied.',
     );
   });
+
+  it('rejects unsafe javascript: URL immediately on Enter in LinkBlock edit mode', async () => {
+    setupPage({
+      page: { id: 'pg-link', section_id: 'sec-1', title: 'Links', sort_order: 0, updated_at: 100 },
+      viewport: { x: 0, y: 0, zoom: 1 },
+      blocks: [],
+      edges: [],
+    });
+    await renderWithI18n(<NotesCanvasWorkspace viewId="v-link-1" />);
+    await screen.findByTestId('canvas-add-link-btn');
+    fireEvent.click(screen.getByTestId('canvas-add-link-btn'));
+    const input = await screen.findByTestId('canvas-link-url-input');
+    fireEvent.change(input, { target: { value: 'javascript:alert(1)' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(await screen.findByTestId('canvas-link-url-error')).toBeInTheDocument();
+    expect(screen.getByTestId('canvas-link-url-input')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByTestId('canvas-link-url-input'), {
+      target: { value: 'https://example.com' },
+    });
+    fireEvent.keyDown(screen.getByTestId('canvas-link-url-input'), { key: 'Enter' });
+    expect(await screen.findByTestId('canvas-block-link-inner')).toBeInTheDocument();
+    expect(screen.queryByTestId('canvas-link-url-input')).not.toBeInTheDocument();
+  });
 });

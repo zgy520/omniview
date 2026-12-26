@@ -43,6 +43,16 @@ export function LinkBlock({
     void systemClient.openExternalUrl(payload.url.trim());
   };
 
+  const handleCommitEdit = () => {
+    const trimmed = payload.url.trim();
+    if (trimmed && !isSafeExternalHttpUrl(trimmed)) {
+      setUrlError(true);
+      return;
+    }
+    setUrlError(false);
+    onExitEdit();
+  };
+
   if (editing) {
     return (
       <div
@@ -64,7 +74,7 @@ export function LinkBlock({
             if (ev.nativeEvent.isComposing) return;
             if (ev.key === 'Enter') {
               ev.preventDefault();
-              onExitEdit();
+              handleCommitEdit();
             }
           }}
           className="w-full rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-2 py-1 text-xs text-[var(--ov-fg)] outline-none"
@@ -82,7 +92,7 @@ export function LinkBlock({
             if (ev.nativeEvent.isComposing) return;
             if (ev.key === 'Enter') {
               ev.preventDefault();
-              onExitEdit();
+              handleCommitEdit();
             }
           }}
           className="w-full rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-2 py-1 text-xs text-[var(--ov-fg)] outline-none"
@@ -98,13 +108,16 @@ export function LinkBlock({
         />
         <div className="flex shrink-0 items-center justify-between gap-2">
           {urlError && (
-            <span className="truncate text-[10px] text-[var(--ov-danger)]">
+            <span
+              data-testid="canvas-link-url-error"
+              className="truncate text-[10px] text-[var(--ov-danger)]"
+            >
               {t('notes.link_invalid_url')}
             </span>
           )}
           <button
             type="button"
-            onClick={onExitEdit}
+            onClick={handleCommitEdit}
             className="ov-btn-ghost ms-auto h-5 px-2 text-[11px]"
           >
             {t('notes.link_done')}

@@ -60,6 +60,7 @@ import {
   registerDocumentKeyHandler,
 } from '../../utils/shortcut';
 import { contributeViewerCommands } from '../../utils/commandRegistry';
+import { contributeContextMenuItems } from '../../utils/contextMenuContributions';
 import { registerViewportFitController } from '../../utils/viewportFitRegistry';
 import { useAppStore } from '../../store/appStore';
 import {
@@ -1271,6 +1272,38 @@ export function CanvasViewportStage({
     createTextBlockAt(wx, wy);
   };
 
+  const handleStageContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null;
+    if (
+      target &&
+      (target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT' ||
+        target.isContentEditable)
+    ) {
+      return;
+    }
+    const { wx, wy } = screenToWorld(e.clientX, e.clientY);
+    contributeContextMenuItems([
+      {
+        id: 'canvas-add-text',
+        label: t('notes.new_text_block'),
+        run: () => createTextBlockAt(wx, wy),
+      },
+      {
+        id: 'canvas-add-link',
+        label: t('notes.insert_link'),
+        run: () =>
+          insertBlock('link', { url: '', title: '', note: '' }, { w: 280, h: 148, edit: true }),
+      },
+      {
+        id: 'canvas-add-media',
+        label: t('notes.insert_media'),
+        run: () => void handleImportPickedFiles(),
+      },
+    ]);
+  };
+
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
     if (e.ctrlKey || e.metaKey) {
       e.preventDefault();
@@ -2201,6 +2234,7 @@ export function CanvasViewportStage({
         onMouseMove={handleStageMouseMove}
         onMouseUp={handleStageMouseUp}
         onDoubleClick={handleStageDoubleClick}
+        onContextMenu={handleStageContextMenu}
         onWheel={handleWheel}
         onDragOver={(ev) => ev.preventDefault()}
         onDrop={handleDrop}

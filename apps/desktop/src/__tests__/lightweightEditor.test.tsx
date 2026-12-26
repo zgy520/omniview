@@ -223,4 +223,31 @@ describe('P2-04 LightweightTextEditor & dirty close guard', () => {
       expect(actions.some((a) => a.id === 'edit'), nonEditable).toBe(false);
     }
   });
+
+  it('does not steal focus on mount when autoFocus is false', async () => {
+    const externalBtn = document.createElement('button');
+    externalBtn.textContent = 'External Focus';
+    document.body.appendChild(externalBtn);
+    externalBtn.focus();
+    expect(document.activeElement).toBe(externalBtn);
+    try {
+      await renderWithI18n(
+        <LightweightTextEditor
+          viewId="v-no-autofocus"
+          docId={42}
+          draftId="draft-no-autofocus"
+          initialUri="file:///D:/work/sample.txt"
+          initialTitle="sample.txt"
+          initialContent="hello world"
+          initialEncoding="utf8"
+          initialLineEnding="lf"
+          autoFocus={false}
+        />,
+      );
+      expect(await screen.findByTestId('lightweight-text-editor')).toBeInTheDocument();
+      expect(document.activeElement).toBe(externalBtn);
+    } finally {
+      externalBtn.remove();
+    }
+  });
 });

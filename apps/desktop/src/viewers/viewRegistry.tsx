@@ -24,6 +24,7 @@ export interface ViewCapabilities {
 export interface WorkspaceViewRenderContext {
   tab: DocOpenResponse;
   viewId: string;
+  autoFocus?: boolean;
   editingSession?: (EditorSessionSnapshot & { initialDirty?: boolean }) | null;
   editorJumpRequest?: { line: number; seq: number } | null;
   viewerCallbacks: {
@@ -302,6 +303,7 @@ export function renderWorkspaceView(
         viewId={viewId}
         docId={tab.doc_id}
         draftId={editingSession.draft_id}
+        autoFocus={ctx.autoFocus}
         initialUri={editingSession.uri}
         initialTitle={editingSession.title}
         initialContent={editingSession.content}

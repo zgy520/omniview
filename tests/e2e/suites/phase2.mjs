@@ -511,7 +511,13 @@ export const phase2 = [
       await ui.click(`id('editor-md-preview-toggle')`);
       await ui.expect('md split preview image rewritten to asset protocol', `(() => { const s = q('[data-testid="editor-md-preview"] img')?.getAttribute('src') || ''; return s.includes('omniview-asset'); })()`, 5000);
       await ui.click(`q('#root [role=menubar] [role=menuitem]')`);
-      await ui.expect('saved draft File menu exposes disk actions (Reload, Open Default, Open Containing Folder, Copy File Path)', `visible(id('file-menu-reload-btn')) && visible(id('file-menu-open-default-btn')) && id('file-menu-popover').textContent.includes('Open Containing Folder') && id('file-menu-popover').textContent.includes('Copy File Path')`);
+      await ui.expect('saved draft File menu exposes Reload (UI-10 moved disk actions to context menu)', `visible(id('file-menu-reload-btn'))`);
+      await ui.key('Escape');
+      await ui.right(`tab('newdoc.md')`);
+      await ui.expect('saved draft tab menu exposes Reload and File Actions submenu (UI-11)', `visible(id('ctx-reload-file-btn')) && visible(id('ctx-file-actions'))`);
+      await ui.hit('ctx-file-actions');
+      await ui.expect('saved draft File Actions submenu exposes Open Default, Show in system file manager, Copy File Path', `visible(id('ctx-open-default-app-btn')) && visible(id('ctx-copy-path-btn')) && id('file-context-menu').textContent.includes('Show in system file manager')`);
+      await ui.key('Escape');
       await ui.key('Escape');
     },
   },

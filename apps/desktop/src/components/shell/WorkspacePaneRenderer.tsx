@@ -158,7 +158,7 @@ export function WorkspacePaneRenderer({
     />
   );
 
-  const renderTabViewer = (tabItem: DocOpenResponse, showUnavailableCard: boolean) => {
+  const renderTabViewer = (tabItem: DocOpenResponse, showUnavailableCard: boolean, autoFocus = true) => {
     if (hibernatedDocIds.includes(tabItem.doc_id)) {
       const id = tabItem.doc_id;
       const error = wakeErrors[id];
@@ -203,6 +203,7 @@ export function WorkspacePaneRenderer({
       {
         tab: tabItem,
         viewId,
+        autoFocus,
         editingSession: editingSessions[tabItem.doc_id] ?? null,
         editorJumpRequest: editorJumpRequests[tabItem.doc_id] ?? null,
         viewerCallbacks,
@@ -245,14 +246,14 @@ export function WorkspacePaneRenderer({
             activeDirectoryTab
               ? renderExplorerPane(activeDirectoryTab, 'primary')
               : activeTab
-                ? renderTabViewer(activeTab, false)
+                ? renderTabViewer(activeTab, false, focusedPane === 'primary')
                 : null
           }
           secondaryContent={
             secondaryDirectoryTab
               ? renderExplorerPane(secondaryDirectoryTab, 'secondary')
               : secondaryTab
-                ? renderTabViewer(secondaryTab, false)
+                ? renderTabViewer(secondaryTab, false, focusedPane === 'secondary')
                 : null
           }
         />
@@ -297,8 +298,8 @@ export function WorkspacePaneRenderer({
                   onChangeRatio={onChangeSplitRatio}
                   onSwap={onSwapSplitPanes}
                   onExit={onExitSplit}
-                  primaryContent={renderTabViewer(activeTab, true)}
-                  secondaryContent={renderTabViewer(secondaryTab, true)}
+                  primaryContent={renderTabViewer(activeTab, true, focusedPane === 'primary')}
+                  secondaryContent={renderTabViewer(secondaryTab, true, focusedPane === 'secondary')}
                 />
               );
               // IMG-03: compare/cull bar only under a two-image split.

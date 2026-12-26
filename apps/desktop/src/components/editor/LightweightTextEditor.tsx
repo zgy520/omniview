@@ -98,6 +98,7 @@ export interface LightweightEditorProps {
   initialEncoding: EditorEncoding;
   initialLineEnding: EditorLineEnding;
   initialLine?: number | null;
+  autoFocus?: boolean;
   jumpLineRequest?: { line: number; seq: number } | null;
   initialDirty?: boolean;
   onExitToReadOnly?: (saved: boolean, line?: number) => void;
@@ -186,6 +187,7 @@ export function LightweightTextEditor({
   initialEncoding,
   initialLineEnding,
   initialLine,
+  autoFocus = true,
   jumpLineRequest = null,
   initialDirty = false,
   onExitToReadOnly,
@@ -205,6 +207,8 @@ export function LightweightTextEditor({
     | undefined;
   const hostRef = useRef<HTMLDivElement | null>(null);
   const cmRef = useRef<EditorView | null>(null);
+  const autoFocusRef = useRef(autoFocus);
+  autoFocusRef.current = autoFocus;
   const moreMenuWrapRef = useRef<HTMLDivElement | null>(null);
   const languageCompartmentRef = useRef<Compartment | null>(null);
   if (!languageCompartmentRef.current) {
@@ -567,7 +571,7 @@ export function LightweightTextEditor({
       undo: undoDepth(view.state),
       redo: redoDepth(view.state),
     });
-    view.focus();
+    if (autoFocusRef.current) view.focus();
     return () => {
       clearRecoveryTimer();
       if (byteCountTimerRef.current !== null) {

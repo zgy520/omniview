@@ -2617,22 +2617,68 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     [finalizeTransferSummary, formatFsErr],
   );
 
+  const pendingClipboardOpRef = useRef<Promise<void> | null>(null);
+
   const copyOrCutSelected = useCallback(
-    async (mode: 'cut' | 'copy', primary?: ExplorerItem) => {
-      const targets = await resolveDeleteTargets(primary);
-      if (!targets) return;
-      setFileClipboard({
-        mode,
-        uris: targets.uris,
-        names: targets.names,
-        sourceDirUri: uri,
+    (mode: 'cut' | 'copy', primary?: ExplorerItem): Promise<void> => {
+      // Fast synchronous path: when every selected item's URI is already cached,
+      // populate the clipboard immediately so a rapid Ctrl+C -> Ctrl+V never races.
+      const selected = stateRef.current.selection.keys;
+      const targetNames = primary
+        ? (!searchingRef.current && selected.has(primary.name) ? [...selected] : [primary.name])
+        : [...selected];
+      if (targetNames.length === 0) {
+        const focused = itemAt(stateRef.current.focusIndex);
+        if (!focused) return Promise.resolve();
+        targetNames.push(focused.name);
+      }
+      const syncUris: string[] = [];
+      const syncNames: string[] = [];
+      let allCached = true;
+      for (const name of targetNames) {
+        const known = primary && primary.name === name ? primary : cache.findByName(name);
+        if (!known?.uri) {
+          allCached = false;
+          break;
+        }
+        syncUris.push(known.uri);
+        syncNames.push(name);
+      }
+      if (allCached && syncUris.length > 0) {
+        pendingClipboardOpRef.current = null;
+        setFileClipboard({
+          mode,
+          uris: syncUris,
+          names: syncNames,
+          sourceDirUri: uri,
+        });
+        return Promise.resolve();
+      }
+      const op = (async () => {
+        const targets = await resolveDeleteTargets(primary);
+        if (!targets) return;
+        setFileClipboard({
+          mode,
+          uris: targets.uris,
+          names: targets.names,
+          sourceDirUri: uri,
+        });
+      })().finally(() => {
+        if (pendingClipboardOpRef.current === op) {
+          pendingClipboardOpRef.current = null;
+        }
       });
+      pendingClipboardOpRef.current = op;
+      return op;
     },
-    [resolveDeleteTargets, uri],
+    [cache, itemAt, resolveDeleteTargets, uri],
   );
 
   const pasteInto = useCallback(
     async (destDirUri: string) => {
+      if (pendingClipboardOpRef.current) {
+        await pendingClipboardOpRef.current;
+      }
       const clip = getFileClipboard();
       if (!clip || clip.uris.length === 0) return;
       if (!canDropExplorerItems(clip, destDirUri, clip.mode === 'cut' ? 'move' : 'copy')) return;
@@ -3224,7 +3270,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
               return true;
             }
           }
-        } else if (lower === 'v' && canWriteRef.current && fileOpDialogRef.current === null && getFileClipboard()) {
+        } else if (lower === 'v' && canWriteRef.current && fileOpDialogRef.current === null && (getFileClipboard() || pendingClipboardOpRef.current)) {
           void pasteInto(uri);
           return true;
         }

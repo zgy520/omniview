@@ -38,6 +38,7 @@ vi.mock('../services/explorerClient', async (importOriginal) => {
       createDir: vi.fn(),
       rename: vi.fn(),
       deleteEntries: vi.fn(),
+      transferEntries: vi.fn(),
     },
   };
 });
@@ -383,5 +384,52 @@ describe('P2-02 ExplorerView file management flows', () => {
     } finally {
       Object.defineProperty(window, 'innerHeight', { value: prevHeight, configurable: true });
     }
+  });
+
+  it('handles zero-delay Ctrl+C followed immediately by Ctrl+V without dropping paste', async () => {
+    vi.mocked(explorerClient.transferEntries).mockResolvedValue({
+      status: 'completed',
+      completed: [
+        {
+          src_uri: 'file:///D:/work/notes.md',
+          dest_uri: 'file:///D:/work/notes (2).md',
+          name: 'notes (2).md',
+          kind: 'file',
+          op_id: 7,
+        },
+      ],
+      conflicts: [],
+      skipped: [],
+      failed: [],
+      op_ids: [7],
+    });
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ExplorerView
+          viewId="v-exp-copy-paste"
+          uri="file:///D:/work/"
+          locale="en"
+          onNavigate={vi.fn()}
+          onOpenDocument={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+    const row = await screen.findByText('notes.md');
+    const option = row.closest('[role="option"]')!;
+    fireEvent.click(option);
+    const listbox = screen.getByRole('listbox');
+    fireEvent.keyDown(listbox, { key: 'c', ctrlKey: true });
+    fireEvent.keyDown(listbox, { key: 'v', ctrlKey: true });
+    await waitFor(() => {
+      expect(explorerClient.transferEntries).toHaveBeenCalledWith(
+        expect.objectContaining({
+          uris: ['file:///D:/work/notes.md'],
+          destDirUri: 'file:///D:/work/',
+          mode: 'copy',
+          policy: 'ask',
+        }),
+      );
+    });
   });
 });
