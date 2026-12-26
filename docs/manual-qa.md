@@ -305,6 +305,8 @@
 
 ## QA-06 · 跨格式回归与发布体积
 
+- [ ] v0.4.0 发布后，从 [GitHub Release](https://github.com/zgy520/omniview/releases/tag/v0.4.0) 下载安装包，用 PowerShell `Get-FileHash .\OmniView_0.4.0_x64-setup.exe` 核对 SHA256SUMS.txt。校验一致后从 v0.3.0 升级，确认关于页显示 0.4.0、原偏好保留，资源管理器可双栏浏览并打开日志。
+
 - [ ] Windows 发布构建（`tauri build` 后跑 `check_fitness.py`）：记录 NSIS 安装包字节数（红线 <15 MB）、随包 `pdfium.dll` 是否在安装目录 `resources` 下且断网打开 PDF 正常（关于页 PDFium 状态为随包可用）；双击 `.psd`、RAW（如 `.cr2`/`.nef`）、`.jsonl` 文件应能以 OmniView 打开或出现在“打开方式”列表，默认应用设置页能看到 OmniView 的关联项。
 - [ ] 五类文档各开一份大样本（100 MB 文本/日志、500 页 PDF、大 EPUB、十万行 XLSX、大图）：首屏、搜索、取消搜索/关标签、关后重开恢复位置、任务管理器峰值内存逐项记录，与 QA-01/QA-02 历史数字对照；托盘常驻、关窗到托盘、托盘退出正常；断网状态下打开/搜索/权益状态不报错，首页无赞助位占位（折叠无空白块）。
 ## TXT-06 · 关闭标签时的未捕获 Promise（开发模式复验）
