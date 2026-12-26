@@ -84,7 +84,7 @@ export const systemClient = {
   },
 
   async writeOsFileClipboard(uris: string[], isCut: boolean): Promise<void> {
-    if (!isTauriRuntime() || uris.length === 0) return;
+    if (!isTauriRuntime()) return;
     await invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.explorerWriteOsFileClipboard, {
       uris,
       isCut,

@@ -2021,6 +2021,8 @@
     "diag_yaml_quote": "YAML 值中存在未閉合的引號",
     "diag_yaml_seq_space": "'-' 後應有空格",
     "diag_yaml_flow_balance": "行內流式方括號或花括號不匹配",
+    "diag_json_syntax": "JSON 語法無效",
+    "diag_xml_syntax": "XML 語法無效",
     "cm_find": "尋找",
     "cm_replace": "取代",
     "cm_next": "下一個",

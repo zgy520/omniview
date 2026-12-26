@@ -2021,6 +2021,8 @@
     "diag_yaml_quote": "YAML 값에 닫히지 않은 따옴표가 있습니다",
     "diag_yaml_seq_space": "'-' 뒤에 공백이 필요합니다",
     "diag_yaml_flow_balance": "인라인 플로우 대괄호 또는 중괄호 짝이 맞지 않습니다",
+    "diag_json_syntax": "잘못된 JSON 구문입니다",
+    "diag_xml_syntax": "잘못된 XML 구문입니다",
     "cm_find": "찾기",
     "cm_replace": "바꾸기",
     "cm_next": "다음",

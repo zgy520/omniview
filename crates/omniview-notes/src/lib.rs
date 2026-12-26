@@ -1068,6 +1068,51 @@ mod tests {
             Ok(())
         }
 
+        fn restore_page(
+            &self,
+            id: &str,
+            _hlc: &str,
+            _now_ms: i64,
+        ) -> Result<Vec<(String, String)>, AppError> {
+            let mut st = self.0.lock().unwrap();
+            let page_del = st
+                .pages
+                .get_mut(id)
+                .and_then(|entry| entry.2.take())
+                .ok_or_else(|| AppError::internal("not_found"))?;
+            let mut revived = Vec::new();
+            let mut inc_atts = Vec::new();
+            for (b, del) in st.blocks.values_mut() {
+                if b.page_id == id && del.as_deref() == Some(page_del.as_str()) {
+                    *del = None;
+                    for aid in &b.attachment_ids {
+                        revived.push((b.id.clone(), aid.clone()));
+                        inc_atts.push(aid.clone());
+                    }
+                }
+            }
+            for aid in inc_atts {
+                if let Some(att) = st.attachments.get_mut(&aid) {
+                    att.ref_count += 1;
+                }
+            }
+            Ok(revived)
+        }
+
+        fn set_block_source_missing(
+            &self,
+            block_id: &str,
+            _device_id: &str,
+            missing: bool,
+            _now_ms: i64,
+        ) -> Result<(), AppError> {
+            let mut st = self.0.lock().unwrap();
+            if let Some((b, _)) = st.blocks.get_mut(block_id) {
+                b.source_missing = missing;
+            }
+            Ok(())
+        }
+
         fn load_page(&self, page_id: &str, _device_id: &str) -> Result<NotePageSnapshot, AppError> {
             let st = self.0.lock().unwrap();
             let (page, viewport, del) = st
@@ -3004,5 +3049,226 @@ mod tests {
         assert!(imported_txt
             .payload_json
             .contains(&format!("ov-att://{new_att_id}")));
+    }
+
+    #[test]
+    fn corrupt_ovnote_leaves_zero_partial_notebooks_and_markdown_export_strips_ov_wrappers() {
+        let backend = Arc::new(MemBackend::default());
+        let app_data = ResourceUri::parse("file:///D:/appdata").unwrap();
+        let svc = NotesService::new(
+            Arc::clone(&backend) as Arc<dyn NotesStoragePort>,
+            Arc::clone(&backend) as Arc<dyn NotesCasPort>,
+            app_data.clone(),
+            "dev-corner".to_string(),
+            Arc::new(HlcClock::new("dev-corner")),
+        );
+
+        // 1. Corrupt .ovnote archive leaves 0 notebooks/sections/pages.
+        let bad_uri = "file:///D:/exports/bad.ovnote";
+        backend
+            .write_atomic(&ResourceUri::parse(bad_uri).unwrap(), b"NOT_A_ZIP_AT_ALL")
+            .unwrap();
+        assert!(svc
+            .import_ovnote(NotesImportOvnoteArgs {
+                input_uri: bad_uri.into(),
+            })
+            .is_err());
+        let empty_tree = svc.list_tree().unwrap();
+        assert!(empty_tree.notebooks.is_empty());
+        assert!(empty_tree.sections.is_empty());
+        assert!(empty_tree.pages.is_empty());
+
+        // 2. Build a notebook with aligned/colored text (plus fenced code block) & an image,
+        //    delete + restore the page so its CAS blob is GC'd, and verify both Markdown and
+        //    .ovnote exports succeed cleanly and strip `data-ov-*` outside code fences.
+        let nb = svc
+            .create_notebook(NotesCreateNotebookArgs {
+                title: "Clean Export".into(),
+            })
+            .unwrap();
+        let sec = svc
+            .create_section(NotesCreateSectionArgs {
+                notebook_id: nb.id.clone(),
+                title: "Sec".into(),
+            })
+            .unwrap();
+        let page = svc
+            .create_page(NotesCreatePageArgs {
+                section_id: sec.id.clone(),
+                title: "Page A".into(),
+            })
+            .unwrap();
+        let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
+        let att = svc
+            .ingest_managed_attachment(&page.id, "image/png", png)
+            .unwrap();
+        svc.save_page_patch(NotesSavePagePatchArgs {
+            page_id: page.id.clone(),
+            viewport: None,
+            upsert_blocks: vec![
+                CanvasBlockDto {
+                    id: "txt-1".into(),
+                    page_id: page.id.clone(),
+                    block_type: "text".into(),
+                    x: 10.0,
+                    y: 10.0,
+                    w: 300.0,
+                    h: 120.0,
+                    z_index: 1,
+                    payload_json: serde_json::json!({
+                        "text": "<div data-ov-align=\"center\"># <span data-ov-color=\"red\">Heading</span></div>\n```html\n<span data-ov-color=\"blue\">KeepInFence</span>\n```",
+                    })
+                    .to_string(),
+                    attachment_ids: vec![],
+                    file_id: None,
+                    canonical_key: None,
+                    source_uri: None,
+                    anchor_json: None,
+                    source_missing: false,
+                    fallback_text: None,
+                    schema_version: 1,
+                    updated_at: 1,
+                },
+                CanvasBlockDto {
+                    id: "img-1".into(),
+                    page_id: page.id.clone(),
+                    block_type: "image".into(),
+                    x: 10.0,
+                    y: 160.0,
+                    w: 200.0,
+                    h: 160.0,
+                    z_index: 2,
+                    payload_json: serde_json::json!({
+                        "attachmentId": att.attachment.id,
+                        "mime": "image/png",
+                    })
+                    .to_string(),
+                    attachment_ids: vec![att.attachment.id.clone()],
+                    file_id: None,
+                    canonical_key: None,
+                    source_uri: None,
+                    anchor_json: None,
+                    source_missing: false,
+                    fallback_text: None,
+                    schema_version: 1,
+                    updated_at: 2,
+                },
+            ],
+            delete_block_ids: vec![],
+            upsert_edges: vec![],
+            delete_edge_ids: vec![],
+            source_view_id: None,
+        })
+        .unwrap();
+
+        // Tamper an exported .ovnote's managed asset bytes so BLAKE3 check fails mid-import,
+        // and verify zero notebooks are added to `list_tree()`!
+        let valid_ovnote_uri = "file:///D:/exports/valid_before_gc.ovnote";
+        svc.export_ovnote(NotesExportOvnoteArgs {
+            scope: omniview_core::NotesExportScope::Notebook,
+            target_id: nb.id.clone(),
+            output_uri: valid_ovnote_uri.into(),
+        })
+        .unwrap();
+        let valid_zip_bytes = backend
+            .read_full(&ResourceUri::parse(valid_ovnote_uri).unwrap(), 1024 * 1024)
+            .unwrap();
+        // Build a tampered .ovnote whose manifest has a wrong blake3_hash for the managed asset.
+        let tampered_uri = "file:///D:/exports/tampered.ovnote";
+        {
+            use std::io::{Cursor, Read, Write};
+            let mut zin = zip::ZipArchive::new(Cursor::new(valid_zip_bytes)).unwrap();
+            let mut out_buf = Cursor::new(Vec::new());
+            {
+                let mut zout = zip::ZipWriter::new(&mut out_buf);
+                let opts = zip::write::SimpleFileOptions::default();
+                for idx in 0..zin.len() {
+                    let mut entry = zin.by_index(idx).unwrap();
+                    let name = entry.name().to_string();
+                    let mut data = Vec::new();
+                    entry.read_to_end(&mut data).unwrap();
+                    if name == "manifest.json" {
+                        let s = String::from_utf8(data)
+                            .unwrap()
+                            .replace(&att.attachment.blake3_hash, &"0".repeat(64));
+                        data = s.into_bytes();
+                    }
+                    zout.start_file(name, opts).unwrap();
+                    zout.write_all(&data).unwrap();
+                }
+                zout.finish().unwrap();
+            }
+            backend
+                .write_atomic(
+                    &ResourceUri::parse(tampered_uri).unwrap(),
+                    &out_buf.into_inner(),
+                )
+                .unwrap();
+        }
+        assert!(svc
+            .import_ovnote(NotesImportOvnoteArgs {
+                input_uri: tampered_uri.into(),
+            })
+            .is_err());
+        assert_eq!(svc.list_tree().unwrap().notebooks.len(), 1);
+
+        // Delete & restore `page` -> CAS blob is GC'd, `source_missing` becomes true.
+        svc.delete_page(NotesDeletePageArgs {
+            page_id: page.id.clone(),
+        })
+        .unwrap();
+        svc.restore_page(NotesRestorePageArgs {
+            page_id: page.id.clone(),
+        })
+        .unwrap();
+
+        let md_dir = "file:///D:/exports/after_restore_md/";
+        let md_res = svc
+            .export_markdown_dir(NotesExportMarkdownArgs {
+                scope: omniview_core::NotesExportScope::Notebook,
+                target_id: nb.id.clone(),
+                output_dir_uri: md_dir.into(),
+            })
+            .unwrap();
+        assert_eq!(md_res.pages_exported, 1);
+        assert_eq!(md_res.managed_assets_exported, 0);
+        let md_bytes = backend
+            .0
+            .lock()
+            .unwrap()
+            .cas_files
+            .iter()
+            .find(|(k, _)| k.starts_with(md_dir) && k.ends_with(".md"))
+            .map(|(_, v)| v.clone())
+            .expect("markdown written");
+        let md_str = String::from_utf8(md_bytes).unwrap();
+        assert!(md_str.contains("# Heading"));
+        assert!(!md_str.contains("data-ov-align"));
+        assert!(!md_str.contains("color=\"red\""));
+        assert!(md_str.contains("<span data-ov-color=\"blue\">KeepInFence</span>"));
+
+        let post_restore_ovnote = "file:///D:/exports/after_restore.ovnote";
+        svc.export_ovnote(NotesExportOvnoteArgs {
+            scope: omniview_core::NotesExportScope::Notebook,
+            target_id: nb.id.clone(),
+            output_uri: post_restore_ovnote.into(),
+        })
+        .unwrap();
+        let imp = svc
+            .import_ovnote(NotesImportOvnoteArgs {
+                input_uri: post_restore_ovnote.into(),
+            })
+            .unwrap();
+        let imp_snap = svc
+            .load_page(NotesLoadPageArgs {
+                page_id: imp.first_page_id.unwrap(),
+            })
+            .unwrap();
+        let imp_img = imp_snap
+            .blocks
+            .iter()
+            .find(|b| b.block_type == "image")
+            .unwrap();
+        assert!(imp_img.source_missing);
     }
 }

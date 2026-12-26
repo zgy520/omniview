@@ -2021,6 +2021,8 @@
     "diag_yaml_quote": "Guillemet non fermé dans la valeur YAML",
     "diag_yaml_seq_space": "Espace attendu après '-'",
     "diag_yaml_flow_balance": "Crochets ou accolades en ligne déséquilibrés",
+    "diag_json_syntax": "Syntaxe JSON invalide",
+    "diag_xml_syntax": "Syntaxe XML invalide",
     "cm_find": "Rechercher",
     "cm_replace": "Remplacer",
     "cm_next": "suivant",

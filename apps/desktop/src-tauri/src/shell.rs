@@ -330,6 +330,26 @@ pub(crate) fn parse_dropfiles_wide(buf: &[u8]) -> Option<Vec<String>> {
 
 pub(crate) fn write_os_file_clipboard(uris: &[String], is_cut: bool) -> Result<(), AppError> {
     if uris.is_empty() {
+        #[cfg(target_os = "windows")]
+        {
+            use std::ffi::c_void;
+            const CF_HDROP: u32 = 15;
+            #[link(name = "user32")]
+            extern "system" {
+                fn OpenClipboard(hwnd: *mut c_void) -> i32;
+                fn CloseClipboard() -> i32;
+                fn EmptyClipboard() -> i32;
+                fn IsClipboardFormatAvailable(format: u32) -> i32;
+            }
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+                if IsClipboardFormatAvailable(CF_HDROP) != 0
+                    && OpenClipboard(std::ptr::null_mut()) != 0
+                {
+                    EmptyClipboard();
+                    CloseClipboard();
+                }
+            }));
+        }
         return Ok(());
     }
     let mut paths = Vec::with_capacity(uris.len().min(MAX_OS_CLIPBOARD_FILES));
@@ -490,6 +510,9 @@ pub(crate) fn read_os_file_clipboard() -> Result<Option<OsFileClipboardPayload>,
                 }
                 let os_path = std::ffi::OsString::from_wide(&buf[..copied as usize]);
                 let path = PathBuf::from(os_path);
+                if !path.exists() {
+                    continue;
+                }
                 if let Ok(uri) = uri_from_local_path(&path) {
                     let s = if path.is_dir() && !uri.as_str().ends_with('/') {
                         format!("{}/", uri.as_str())

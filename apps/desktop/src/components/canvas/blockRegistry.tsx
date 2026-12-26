@@ -11,6 +11,7 @@ import {
   type RichTextEditorHandle,
 } from './blocks/RichTextBlock';
 import { VideoBlock } from './blocks/VideoBlock';
+import { stripWysiwygInternalMarkup } from './wysiwygMarkdown';
 
 export interface CanvasBlockRenderContext {
   pageId: string;
@@ -118,7 +119,9 @@ function genericFallbackSearchText(block: CanvasBlockDto): string {
     const parts: string[] = [];
     for (const key of ['text', 'title', 'excerpt', 'url', 'note', 'uri', 'caption']) {
       const val = obj[key];
-      if (typeof val === 'string' && val.trim()) parts.push(val);
+      if (typeof val === 'string' && val.trim()) {
+        parts.push(key === 'text' ? stripWysiwygInternalMarkup(val) : val);
+      }
     }
     return parts.join('\n');
   } catch {
@@ -153,7 +156,7 @@ export function renderCanvasBlockContent(
 registerCanvasBlock({
   type: 'text',
   supportsInlineEdit: true,
-  extractSearchText: (block) => readJsonFields(block, ['text']),
+  extractSearchText: (block) => stripWysiwygInternalMarkup(readJsonFields(block, ['text'])),
   render: (ctx) => (
     <RichTextBlock
       pageId={ctx.pageId}
@@ -186,6 +189,7 @@ registerCanvasBlock({
       pageId={ctx.pageId}
       payloadJson={ctx.block.payload_json}
       selected={ctx.selected}
+      sourceMissing={ctx.block.source_missing}
       onChangePayload={ctx.onChangePayload}
       onOpenLightbox={ctx.onOpenLightbox}
       onNaturalSize={ctx.onNaturalImageSize}

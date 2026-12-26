@@ -2021,6 +2021,8 @@
     "diag_yaml_quote": "YAML の値に閉じられていない引用符があります",
     "diag_yaml_seq_space": "'-' の後にスペースが必要です",
     "diag_yaml_flow_balance": "インラインの角括弧または波括弧の対応が不正です",
+    "diag_json_syntax": "JSON の構文が正しくありません",
+    "diag_xml_syntax": "XML の構文が正しくありません",
     "cm_find": "検索",
     "cm_replace": "置換",
     "cm_next": "次へ",

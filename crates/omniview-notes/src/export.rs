@@ -306,6 +306,9 @@ pub fn export_ovnote(
         match att.storage_mode {
             NotesAttachmentMode::Managed => {
                 let cas_uri = cas::cas_object_uri(ctx.app_data_uri, &att.blake3_hash, &att.mime)?;
+                if !ctx.cas.exists(&cas_uri)? {
+                    continue;
+                }
                 let bytes = ctx
                     .cas
                     .read_full(&cas_uri, MAX_CANVAS_MANAGED_ATTACHMENT_BYTES)?;
@@ -463,6 +466,80 @@ fn rewrite_inline_att_ids(raw: &str, att_map: &HashMap<String, String>) -> Strin
     out
 }
 
+fn is_valid_ov_color_attr(val: &str) -> bool {
+    matches!(
+        val,
+        "red" | "orange" | "amber" | "green" | "blue" | "purple" | "gray"
+    ) || (val.len() == 7 && val.starts_with('#') && val[1..].bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+fn strip_ov_color_spans_in_line(line: &str) -> String {
+    const OPEN_PREFIX: &str = "<span data-ov-color=\"";
+    const CLOSE_TAG: &str = "</span>";
+    if !line.contains(OPEN_PREFIX) {
+        return line.to_string();
+    }
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(pos) = rest.find(OPEN_PREFIX) {
+        out.push_str(&rest[..pos]);
+        let after_prefix = &rest[pos + OPEN_PREFIX.len()..];
+        if let Some(quote_end) = after_prefix.find("\">") {
+            let color_val = &after_prefix[..quote_end];
+            let after_open = &after_prefix[quote_end + 2..];
+            if is_valid_ov_color_attr(color_val) {
+                if let Some(close_pos) = after_open.find(CLOSE_TAG) {
+                    out.push_str(&after_open[..close_pos]);
+                    rest = &after_open[close_pos + CLOSE_TAG.len()..];
+                    continue;
+                }
+            }
+        }
+        out.push_str(OPEN_PREFIX);
+        rest = after_prefix;
+    }
+    out.push_str(rest);
+    out
+}
+
+fn strip_ov_wysiwyg_wrappers(raw: &str) -> String {
+    if !raw.contains("data-ov-align=\"") && !raw.contains("data-ov-color=\"") {
+        return raw.to_string();
+    }
+    let normalized = raw.replace("\r\n", "\n");
+    let lines: Vec<&str> = normalized.split('\n').collect();
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    let mut in_fence = false;
+    for line in lines {
+        if line.trim_start().starts_with("```") {
+            in_fence = !in_fence;
+            out.push(line.to_string());
+            continue;
+        }
+        if in_fence {
+            out.push(line.to_string());
+            continue;
+        }
+        let mut inner = line;
+        for align_prefix in [
+            "<div data-ov-align=\"left\">",
+            "<div data-ov-align=\"center\">",
+            "<div data-ov-align=\"right\">",
+            "<div data-ov-align=\"justify\">",
+        ] {
+            if let Some(stripped) = inner
+                .strip_prefix(align_prefix)
+                .and_then(|s| s.strip_suffix("</div>"))
+            {
+                inner = stripped;
+                break;
+            }
+        }
+        out.push(strip_ov_color_spans_in_line(inner));
+    }
+    out.join("\n")
+}
+
 fn render_block_markdown(
     block: &CanvasBlockDto,
     att_paths: &BTreeMap<String, String>,
@@ -500,7 +577,8 @@ fn render_block_markdown(
     match block.block_type.as_str() {
         "text" => {
             let raw = payload.get("text").and_then(Value::as_str).unwrap_or("");
-            rewrite_inline_att_links(raw, att_paths, attachments)
+            let cleaned = strip_ov_wysiwyg_wrappers(raw);
+            rewrite_inline_att_links(&cleaned, att_paths, attachments)
         }
         "image" => {
             let caption = payload
@@ -672,7 +750,8 @@ fn render_page_markdown(
                     .and_then(Value::as_str)
                     .or(b.fallback_text.as_deref())
                     .unwrap_or(&b.block_type);
-                let single_line: String = raw_label
+                let cleaned_label = strip_ov_wysiwyg_wrappers(raw_label);
+                let single_line: String = cleaned_label
                     .split_whitespace()
                     .collect::<Vec<_>>()
                     .join(" ")
@@ -730,13 +809,16 @@ pub fn export_markdown_dir(
     for att in attachments_map.values() {
         match att.storage_mode {
             NotesAttachmentMode::Managed => {
+                let cas_uri = cas::cas_object_uri(ctx.app_data_uri, &att.blake3_hash, &att.mime)?;
+                if !ctx.cas.exists(&cas_uri)? {
+                    continue;
+                }
                 if !assets_dir_created {
                     let assets_dir_uri =
                         join_dir_child_uri(&export_root_uri, "assets")?.canonical_directory()?;
                     ctx.cas.ensure_dir(&assets_dir_uri)?;
                     assets_dir_created = true;
                 }
-                let cas_uri = cas::cas_object_uri(ctx.app_data_uri, &att.blake3_hash, &att.mime)?;
                 let bytes = ctx
                     .cas
                     .read_full(&cas_uri, MAX_CANVAS_MANAGED_ATTACHMENT_BYTES)?;
@@ -922,6 +1004,81 @@ pub fn import_ovnote(
         return Err(AppError::internal("ovnote_unsupported_version"));
     }
 
+    // Phase 1 (Pre-flight validation): decode & verify every page snapshot and
+    // every managed attachment's BLAKE3 hash + MIME magic BEFORE writing any rows
+    // to SQLite, so corrupt or tampered `.ovnote` archives leave zero partial data.
+    let mut validated_pages: Vec<(String, NotePageSnapshot)> =
+        Vec::with_capacity(manifest.pages.len());
+    for page_entry in &manifest.pages {
+        let page_bytes = read_zip_entry_bounded(
+            &mut archive,
+            &page_entry.path,
+            32 * 1024 * 1024,
+            &mut total_read,
+        )?;
+        let snap: NotePageSnapshot = serde_json::from_slice(&page_bytes)
+            .map_err(|e| AppError::internal(format!("ovnote parse page: {e}")))?;
+        if snap.page.id != page_entry.id {
+            return Err(AppError::internal("ovnote_page_id_mismatch"));
+        }
+        validated_pages.push((page_entry.section_id.clone(), snap));
+    }
+
+    enum ValidatedAtt<'a> {
+        Managed {
+            old_id: &'a str,
+            mime: &'a str,
+            data: Vec<u8>,
+        },
+        Linked {
+            old_id: &'a str,
+            mime: &'a str,
+            size_bytes: i64,
+            local_uri: &'a str,
+        },
+    }
+    let mut validated_atts: Vec<ValidatedAtt<'_>> = Vec::with_capacity(manifest.attachments.len());
+    for att in &manifest.attachments {
+        match att.storage_mode {
+            NotesAttachmentMode::Managed => {
+                let archive_path = att
+                    .archive_path
+                    .as_deref()
+                    .ok_or_else(|| AppError::internal("ovnote_managed_missing_path"))?;
+                let data = read_zip_entry_bounded(
+                    &mut archive,
+                    archive_path,
+                    MAX_CANVAS_MANAGED_ATTACHMENT_BYTES as u64,
+                    &mut total_read,
+                )?;
+                let actual_hash = blake3::hash(&data).to_hex().to_string();
+                if actual_hash != att.blake3_hash {
+                    return Err(AppError::internal("ovnote_asset_hash_mismatch"));
+                }
+                cas::verify_attachment_payload(&att.mime, &data)?;
+                validated_atts.push(ValidatedAtt::Managed {
+                    old_id: &att.id,
+                    mime: &att.mime,
+                    data,
+                });
+            }
+            NotesAttachmentMode::Linked => {
+                if att.archive_path.is_some() {
+                    return Err(AppError::internal("ovnote_linked_must_not_be_embedded"));
+                }
+                if let Some(ref local_uri) = att.local_uri {
+                    validated_atts.push(ValidatedAtt::Linked {
+                        old_id: &att.id,
+                        mime: &att.mime,
+                        size_bytes: att.size_bytes,
+                        local_uri,
+                    });
+                }
+            }
+        }
+    }
+
+    // Phase 2 (Commit): all entries are verified valid — materialize notebook, sections, pages & CAS.
     let now = now_unix_ms();
     let nb_title = manifest
         .tree
@@ -949,23 +1106,11 @@ pub fn import_ovnote(
     }
 
     let mut default_sec_id: Option<String> = None;
-    let mut page_map: HashMap<String, String> = HashMap::new();
     let mut first_page_id: Option<String> = None;
     let mut loaded_pages: Vec<(String, NotePageSnapshot)> =
-        Vec::with_capacity(manifest.pages.len());
-    for page_entry in &manifest.pages {
-        let page_bytes = read_zip_entry_bounded(
-            &mut archive,
-            &page_entry.path,
-            32 * 1024 * 1024,
-            &mut total_read,
-        )?;
-        let snap: NotePageSnapshot = serde_json::from_slice(&page_bytes)
-            .map_err(|e| AppError::internal(format!("ovnote parse page: {e}")))?;
-        if snap.page.id != page_entry.id {
-            return Err(AppError::internal("ovnote_page_id_mismatch"));
-        }
-        let target_sec = match sec_map.get(&page_entry.section_id) {
+        Vec::with_capacity(validated_pages.len());
+    for (orig_sec_id, snap) in validated_pages {
+        let target_sec = match sec_map.get(&orig_sec_id) {
             Some(id) => id.clone(),
             None => match default_sec_id {
                 Some(ref id) => id.clone(),
@@ -996,34 +1141,19 @@ pub fn import_ovnote(
         if first_page_id.is_none() {
             first_page_id = Some(new_page_id.clone());
         }
-        page_map.insert(snap.page.id.clone(), new_page_id.clone());
         loaded_pages.push((new_page_id, snap));
     }
 
-    // Ingest managed & linked attachments using the first imported page as anchor.
+    // Ingest pre-validated managed & linked attachments using the first imported page as anchor.
     let mut att_map: HashMap<String, String> = HashMap::new();
     let mut managed_assets_imported: u32 = 0;
     let anchor_page = first_page_id.clone();
-    for att in &manifest.attachments {
+    for vatt in validated_atts {
         let Some(ref page_id) = anchor_page else {
             break;
         };
-        match att.storage_mode {
-            NotesAttachmentMode::Managed => {
-                let archive_path = att
-                    .archive_path
-                    .as_deref()
-                    .ok_or_else(|| AppError::internal("ovnote_managed_missing_path"))?;
-                let data = read_zip_entry_bounded(
-                    &mut archive,
-                    archive_path,
-                    MAX_CANVAS_MANAGED_ATTACHMENT_BYTES as u64,
-                    &mut total_read,
-                )?;
-                let actual_hash = blake3::hash(&data).to_hex().to_string();
-                if actual_hash != att.blake3_hash {
-                    return Err(AppError::internal("ovnote_asset_hash_mismatch"));
-                }
+        match vatt {
+            ValidatedAtt::Managed { old_id, mime, data } => {
                 let hlc_ts = hlc_fn();
                 let cas_ctx = cas::CasContext {
                     storage: ctx.storage,
@@ -1032,23 +1162,26 @@ pub fn import_ovnote(
                     device_id: ctx.device_id,
                     hlc_ts: &hlc_ts,
                 };
-                let ingested = cas::ingest_managed(&cas_ctx, page_id, &att.mime, &data)?;
-                att_map.insert(att.id.clone(), ingested.attachment.id);
+                let ingested = cas::ingest_managed(&cas_ctx, page_id, mime, &data)?;
+                att_map.insert(old_id.to_string(), ingested.attachment.id);
                 managed_assets_imported = managed_assets_imported.saturating_add(1);
             }
-            NotesAttachmentMode::Linked => {
-                if let Some(ref local_uri) = att.local_uri {
-                    if let Ok(ingested) = cas::register_linked(
-                        ctx.storage,
-                        ctx.device_id,
-                        &hlc_fn(),
-                        page_id,
-                        local_uri,
-                        &att.mime,
-                        att.size_bytes,
-                    ) {
-                        att_map.insert(att.id.clone(), ingested.attachment.id);
-                    }
+            ValidatedAtt::Linked {
+                old_id,
+                mime,
+                size_bytes,
+                local_uri,
+            } => {
+                if let Ok(ingested) = cas::register_linked(
+                    ctx.storage,
+                    ctx.device_id,
+                    &hlc_fn(),
+                    page_id,
+                    local_uri,
+                    mime,
+                    size_bytes,
+                ) {
+                    att_map.insert(old_id.to_string(), ingested.attachment.id);
                 }
             }
         }
@@ -1095,6 +1228,8 @@ pub fn import_ovnote(
                 }
                 Err(_) => blk.payload_json.clone(),
             };
+            let missing_att = (!blk.attachment_ids.is_empty() && new_atts.is_empty())
+                || (blk.source_missing && new_atts.is_empty() && blk.source_uri.is_none());
             upsert_blocks.push(CanvasBlockDto {
                 id: new_blk_id,
                 page_id: new_page_id.clone(),
@@ -1110,7 +1245,7 @@ pub fn import_ovnote(
                 canonical_key: blk.canonical_key.clone(),
                 source_uri: blk.source_uri.clone(),
                 anchor_json: blk.anchor_json.clone(),
-                source_missing: false,
+                source_missing: missing_att,
                 fallback_text: blk.fallback_text.clone(),
                 schema_version: blk.schema_version,
                 updated_at: now,

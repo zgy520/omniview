@@ -79,6 +79,33 @@ pub struct FsExtractZipResult {
     pub op_id: Option<u64>,
 }
 
+fn set_zip_temp_hidden_on_windows(path: &std::path::Path, hidden: bool) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn SetFileAttributesW(lp_file_name: *const u16, dw_file_attributes: u32) -> i32;
+        }
+        const FILE_ATTRIBUTE_HIDDEN: u32 = 0x0000_0002;
+        const FILE_ATTRIBUTE_NORMAL: u32 = 0x0000_0080;
+        let attrs = if hidden {
+            FILE_ATTRIBUTE_HIDDEN
+        } else {
+            FILE_ATTRIBUTE_NORMAL
+        };
+        let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+        wide.push(0);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            SetFileAttributesW(wide.as_ptr(), attrs)
+        }));
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (path, hidden);
+    }
+}
+
 fn validate_safe_zip_rel_path(raw: &str) -> Option<std::path::PathBuf> {
     let normalized = raw.replace('\\', "/");
     if normalized.is_empty() || normalized.starts_with('/') || normalized.contains('\0') {
@@ -1166,6 +1193,7 @@ impl OmniViewEngine {
         let write_result: Result<(FsArchiveStatus, u32, u64), AppError> = (|| {
             let file = std::fs::File::create(&tmp_path)
                 .map_err(|e| AppError::internal(format!("zip create tmp: {}", e.kind())))?;
+            set_zip_temp_hidden_on_windows(&tmp_path, true);
             let mut writer = zip::ZipWriter::new(file);
             let options = zip::write::SimpleFileOptions::default()
                 .compression_method(zip::CompressionMethod::Deflated);
@@ -1241,6 +1269,7 @@ impl OmniViewEngine {
                     let _ = std::fs::remove_file(&tmp_path);
                     return Err(AppError::already_exists(dest_uri.as_str()));
                 }
+                set_zip_temp_hidden_on_windows(&tmp_path, false);
                 if let Err(e) = std::fs::rename(&tmp_path, &dest_path) {
                     let _ = std::fs::remove_file(&tmp_path);
                     return Err(AppError::internal(format!("zip rename: {}", e.kind())));

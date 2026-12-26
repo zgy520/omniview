@@ -13,23 +13,24 @@ export interface DirectoryChangeEvent {
 
 export class RefreshCoalescer {
   private running: Promise<void> | null = null;
-  private queued = false;
+  private nextTask: (() => Promise<void>) | null = null;
 
   /**
    * Runs `task`, merging calls that arrive while one is in flight into
-   * at most one follow-up run. Failures retry up to `retries` times
-   * with a short delay; the final failure propagates.
+   * at most one follow-up run (always executing the most recently requested
+   * `task`). Failures retry up to `retries` times with a short delay; the
+   * final failure propagates.
    */
   async run(task: () => Promise<void>, retries = 2, delayMs = 300): Promise<void> {
     if (this.running) {
-      this.queued = true;
+      this.nextTask = task;
       return this.running;
     }
-    const execute = async (): Promise<void> => {
+    const execute = async (fn: () => Promise<void>): Promise<void> => {
       let attempt = 0;
       for (;;) {
         try {
-          await task();
+          await fn();
           break;
         } catch (error) {
           attempt += 1;
@@ -37,14 +38,15 @@ export class RefreshCoalescer {
           await new Promise((resolve) => setTimeout(resolve, delayMs * attempt));
         }
       }
-      if (this.queued) {
-        this.queued = false;
-        await execute();
+      const followUp = this.nextTask;
+      if (followUp) {
+        this.nextTask = null;
+        await execute(followUp);
       }
     };
-    this.running = execute().finally(() => {
+    this.running = execute(task).finally(() => {
       this.running = null;
-      this.queued = false;
+      this.nextTask = null;
     });
     return this.running;
   }

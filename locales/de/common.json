@@ -2021,6 +2021,8 @@
     "diag_yaml_quote": "Nicht geschlossenes Anführungszeichen im YAML-Wert",
     "diag_yaml_seq_space": "Leerzeichen nach '-' erwartet",
     "diag_yaml_flow_balance": "Unpaarige Inline-Klammern",
+    "diag_json_syntax": "Ungültige JSON-Syntax",
+    "diag_xml_syntax": "Ungültige XML-Syntax",
     "cm_find": "Suchen",
     "cm_replace": "Ersetzen",
     "cm_next": "weiter",

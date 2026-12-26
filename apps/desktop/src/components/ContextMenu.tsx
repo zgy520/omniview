@@ -49,7 +49,7 @@ function SubmenuPanel({
   onCloseMenu,
   children,
 }: SubmenuPanelProps) {
-  useEffect(() => {
+  useLayoutEffect(() => {
     return registerDismissible(DISMISS_PRIORITY.CONTEXT_MENU, () => {
       onCloseGroup(true);
       return true;

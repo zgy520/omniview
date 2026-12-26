@@ -831,17 +831,19 @@ export function NotesSidebarTree({
             })}
           </div>
         </div>
-        {activeSection && (
-          <div className="flex shrink-0 items-center gap-1.5 border-t border-[var(--ov-border-subtle)] p-2">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => onCreatePage(activeSection.id, t('notes.default_page'))}
-              className="flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-xl border border-dashed border-[var(--ov-border)] px-2 py-1.5 text-xs font-medium text-[var(--ov-muted)] transition-colors hover:border-[var(--ov-fg)]/40 hover:bg-[var(--ov-surface)] hover:text-[var(--ov-fg)] disabled:opacity-40"
-            >
-              <IconPlus size={13} className="shrink-0" />
-              <span className="truncate">{t('notes.new_page')}</span>
-            </button>
+        {(activeSection || onLoadTrash) && (
+          <div className="flex shrink-0 items-center justify-end gap-1.5 border-t border-[var(--ov-border-subtle)] p-2">
+            {activeSection && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => onCreatePage(activeSection.id, t('notes.default_page'))}
+                className="flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-xl border border-dashed border-[var(--ov-border)] px-2 py-1.5 text-xs font-medium text-[var(--ov-muted)] transition-colors hover:border-[var(--ov-fg)]/40 hover:bg-[var(--ov-surface)] hover:text-[var(--ov-fg)] disabled:opacity-40"
+              >
+                <IconPlus size={13} className="shrink-0" />
+                <span className="truncate">{t('notes.new_page')}</span>
+              </button>
+            )}
             {onLoadTrash && (
               <button
                 type="button"
@@ -1305,6 +1307,7 @@ export function NotesSidebarTree({
                                     (x) => !(x.kind === item.kind && x.id === item.id),
                                   ),
                                 );
+                                trashCloseBtnRef.current?.focus();
                               });
                             }}
                             className="ov-btn-ghost inline-flex h-7 shrink-0 items-center gap-1 px-2 text-[11px] font-medium text-[var(--ov-log-info)]"

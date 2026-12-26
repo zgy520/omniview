@@ -257,12 +257,47 @@ export function extractInlineAttachmentIds(md: string): string[] {
   return out;
 }
 
+/**
+ * Strips internal OmniView WYSIWYG allowlist tags (`<div data-ov-align>`,
+ * `<span data-ov-color>`, `<u>`, and `ov-att://` URIs) for full-text search
+ * indexing/snippets so HTML attribute names never trigger false matches or leak
+ * raw tags into search previews.
+ */
+export function stripWysiwygInternalMarkup(md: string): string {
+  if (!md) return '';
+  return md
+    .replace(/<div data-ov-align="(?:left|center|right|justify)">/g, '')
+    .replace(/<\/div>/g, '')
+    .replace(/<span data-ov-color="(?:red|orange|amber|green|blue|purple|gray|#[0-9a-fA-F]{6})">/g, '')
+    .replace(/<\/span>/g, '')
+    .replace(/<\/?u>/g, '')
+    .replace(/!\[([^\]]*)\]\(ov-att:\/\/[A-Za-z0-9_-]+\)/g, '$1');
+}
+
+/**
+ * Cleans a canvas rich-text payload before exporting a single block to a standalone
+ * `.md` or `.txt` disk file so internal `data-ov-*` tags and unresolvable
+ * `ov-att://` attachment URIs are not leaked.
+ */
+export function cleanWysiwygForFileExport(md: string, isMarkdown: boolean): string {
+  if (!md) return '';
+  const withoutTags = stripWysiwygInternalMarkup(md);
+  if (isMarkdown) return withoutTags;
+  return withoutTags
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/~~([^~]+)~~/g, '$1')
+    .replace(/==([^=]+)==/g, '$1')
+    .replace(/\*([^*]+)\*/g, '$1');
+}
+
 export function createInlineImageFigure(
   doc: Document,
   attachmentId: string,
   alt: string,
   imageUrl: string,
   onLoad?: () => void,
+  removeLabel?: string,
 ): HTMLElement {
   const fig = doc.createElement('figure');
   fig.setAttribute('data-ov-img', 'true');
@@ -284,7 +319,7 @@ export function createInlineImageFigure(
   removeBtn.setAttribute('data-ov-img-remove', 'true');
   removeBtn.setAttribute('data-testid', 'canvas-inline-image-remove');
   removeBtn.setAttribute('contenteditable', 'false');
-  removeBtn.setAttribute('aria-label', '×');
+  removeBtn.setAttribute('aria-label', removeLabel || '×');
   removeBtn.textContent = '×';
   fig.appendChild(removeBtn);
 
@@ -295,6 +330,7 @@ export function markdownToSafeDom(
   md: string,
   doc: Document,
   imageUrlResolver?: (attachmentId: string) => string,
+  removeImageLabel?: string,
 ): DocumentFragment {
   const frag = doc.createDocumentFragment();
   if (!md) return frag;
@@ -307,6 +343,7 @@ export function markdownToSafeDom(
 
     // Fenced code block
     if (line.startsWith('```')) {
+      const fenceLang = line.slice(3).trim();
       const codeLines: string[] = [];
       i += 1;
       while (i < lines.length && !lines[i]!.startsWith('```')) {
@@ -314,6 +351,7 @@ export function markdownToSafeDom(
         i += 1;
       }
       const pre = doc.createElement('pre');
+      if (fenceLang) pre.setAttribute('data-lang', fenceLang);
       const code = doc.createElement('code');
       code.appendChild(doc.createTextNode(codeLines.join('\n')));
       pre.appendChild(code);
@@ -330,7 +368,7 @@ export function markdownToSafeDom(
       const alt = imgMatch[1] ?? '';
       const attId = imgMatch[2]!;
       const url = imageUrlResolver ? imageUrlResolver(attId) : '';
-      const fig = createInlineImageFigure(doc, attId, alt, url);
+      const fig = createInlineImageFigure(doc, attId, alt, url, undefined, removeImageLabel);
       applyDomAlign(fig, align);
       frag.appendChild(fig);
       i += 1;
@@ -375,8 +413,13 @@ export function markdownToSafeDom(
     }
 
     // Ordered list run
-    if (/^\s*\d+\.\s+/.test(inner)) {
+    const firstOlMatch = /^\s*(\d+)\.\s+/.exec(inner);
+    if (firstOlMatch) {
       const ol = doc.createElement('ol');
+      const startNum = Number.parseInt(firstOlMatch[1]!, 10);
+      if (Number.isFinite(startNum) && startNum > 1) {
+        ol.setAttribute('start', String(startNum));
+      }
       while (i < lines.length) {
         const peek = parseAlignedLine(lines[i]!);
         if (!/^\s*\d+\.\s+/.test(peek.inner)) {
@@ -563,7 +606,8 @@ export function domToMarkdown(root: HTMLElement): string {
     }
     if (tag === 'pre') {
       const raw = (el.textContent ?? '').replace(/\r\n/g, '\n');
-      lines.push(`\`\`\`\n${raw}\n\`\`\``);
+      const fenceLang = (el.getAttribute('data-lang') ?? '').trim();
+      lines.push(`\`\`\`${fenceLang}\n${raw}\n\`\`\``);
       continue;
     }
     if (tag === 'h1') {
@@ -598,7 +642,8 @@ export function domToMarkdown(root: HTMLElement): string {
       continue;
     }
     if (tag === 'ol') {
-      let num = 1;
+      const rawStart = Number.parseInt(el.getAttribute('start') ?? '1', 10);
+      let num = Number.isFinite(rawStart) && rawStart > 0 ? rawStart : 1;
       for (let j = 0; j < el.children.length; j += 1) {
         const li = el.children[j] as HTMLElement;
         lines.push(wrapAlignedLine(li, `${num}. ${serializeBlockChildren(li)}`));

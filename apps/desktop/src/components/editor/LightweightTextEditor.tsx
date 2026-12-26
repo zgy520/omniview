@@ -54,7 +54,7 @@ import {
 import { ContextMenu } from '../ContextMenu';
 import { ViewerStatusItems } from '../ShellSlots';
 import { ViewerMoreMenu } from '../ViewerMoreMenu';
-import { getEditorPrefs } from '../../services/phase2Prefs';
+import { getEditorPrefs, usePhase2Prefs } from '../../services/phase2Prefs';
 import { registerViewportFitController } from '../../utils/viewportFitRegistry';
 import { contributeViewerCommands } from '../../utils/commandRegistry';
 import { DISMISS_PRIORITY, registerDismissible, registerDocumentKeyHandler } from '../../utils/shortcut';
@@ -120,6 +120,8 @@ export interface LightweightEditorProps {
 }
 
 const DIAG_CODE_TO_I18N_KEY: Record<string, string> = {
+  json_syntax: 'editor.diag_json_syntax',
+  xml_syntax: 'editor.diag_xml_syntax',
   ini_section: 'editor.diag_ini_section',
   ini_kv: 'editor.diag_ini_kv',
   ini_quote: 'editor.diag_ini_quote',
@@ -258,6 +260,7 @@ export function LightweightTextEditor({
   onReloadedSession,
 }: LightweightEditorProps) {
   const { t, i18n } = useTranslation('common');
+  const { editorPrefs } = usePhase2Prefs();
   const defaultPrefs = useMemo(() => getEditorPrefs(), []);
   const zenMode = useAppStore((s) => s.zenMode);
   const cachedSession = useMemo(() => getEditorSessionCache(draftId), [draftId]);
@@ -349,6 +352,31 @@ export function LightweightTextEditor({
   const [tabSize, setTabSize] = useState<2 | 4>(cachedSession?.tabSize ?? defaultPrefs.tabSize);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [autoSave, setAutoSave] = useState(cachedSession?.autoSave ?? defaultPrefs.autoSave);
+  const prevGlobalPrefsRef = useRef(editorPrefs);
+  useEffect(() => {
+    const prev = prevGlobalPrefsRef.current;
+    prevGlobalPrefsRef.current = editorPrefs;
+    if (prev.wordWrap !== editorPrefs.wordWrap) {
+      setWordWrap(editorPrefs.wordWrap);
+      updateEditorSessionCache(draftId, { wordWrap: editorPrefs.wordWrap });
+    }
+    if (prev.fontSize !== editorPrefs.fontSize) {
+      setFontSize(editorPrefs.fontSize);
+      updateEditorSessionCache(draftId, { fontSize: editorPrefs.fontSize });
+    }
+    if (prev.indentKind !== editorPrefs.indentKind) {
+      setIndentKind(editorPrefs.indentKind);
+      updateEditorSessionCache(draftId, { indentKind: editorPrefs.indentKind });
+    }
+    if (prev.tabSize !== editorPrefs.tabSize) {
+      setTabSize(editorPrefs.tabSize);
+      updateEditorSessionCache(draftId, { tabSize: editorPrefs.tabSize });
+    }
+    if (prev.autoSave !== editorPrefs.autoSave) {
+      setAutoSave(editorPrefs.autoSave);
+      updateEditorSessionCache(draftId, { autoSave: editorPrefs.autoSave });
+    }
+  }, [draftId, editorPrefs]);
   const [historyDepth, setHistoryDepth] = useState({ undo: 0, redo: 0 });
   const [reviewDiff, setReviewDiff] = useState<{
     hasChanges: boolean;

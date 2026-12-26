@@ -67,6 +67,16 @@ export function BatchRenameModal({
             e.preventDefault();
             e.stopPropagation();
             onCancel();
+          } else if (
+            e.key === 'Enter' &&
+            !e.nativeEvent.isComposing &&
+            canApply &&
+            (e.target as HTMLElement | null)?.tagName === 'INPUT' &&
+            ((e.target as HTMLInputElement).type === 'text' ||
+              (e.target as HTMLInputElement).type === 'number')
+          ) {
+            e.preventDefault();
+            onApply(plan.entries.filter((entry) => entry.changed && !entry.error));
           }
         }}
         className="ov-popover flex max-h-[85vh] w-full max-w-2xl min-w-0 flex-col gap-3 rounded-xl p-4 text-xs shadow-xl"
@@ -189,6 +199,7 @@ export function BatchRenameModal({
               <span className="text-[var(--ov-muted)]">{t('explorer.batch_num_start')}</span>
               <input
                 type="number"
+                data-testid="batch-rename-num-start"
                 value={rule.numbering.start}
                 onChange={(e) =>
                   setRule((r) => ({
@@ -206,6 +217,7 @@ export function BatchRenameModal({
               <span className="text-[var(--ov-muted)]">{t('explorer.batch_num_step')}</span>
               <input
                 type="number"
+                data-testid="batch-rename-num-step"
                 value={rule.numbering.step}
                 onChange={(e) =>
                   setRule((r) => ({
@@ -223,6 +235,7 @@ export function BatchRenameModal({
               <span className="text-[var(--ov-muted)]">{t('explorer.batch_num_pad')}</span>
               <input
                 type="number"
+                data-testid="batch-rename-num-pad"
                 min={0}
                 max={8}
                 value={rule.numbering.pad}
@@ -255,6 +268,23 @@ export function BatchRenameModal({
               <option value="suffix">{t('explorer.batch_suffix')}</option>
               <option value="prefix">{t('explorer.batch_prefix')}</option>
             </select>
+            <input
+              type="text"
+              data-testid="batch-rename-num-sep"
+              aria-label={t('explorer.batch_numbering')}
+              maxLength={8}
+              value={rule.numbering.separator}
+              onChange={(e) =>
+                setRule((r) => ({
+                  ...r,
+                  numbering: {
+                    ...r.numbering,
+                    separator: e.target.value,
+                  },
+                }))
+              }
+              className="w-10 rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-1.5 py-0.5 text-center"
+            />
           </div>
         )}
 

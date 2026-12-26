@@ -1056,8 +1056,8 @@ export function RichTextBlock({
     }
     const el = editorRef.current;
     if (!el) return;
-    if (el.getAttribute('data-ov-hydrated') !== 'true') {
-      el.replaceChildren(markdownToSafeDom(cur.text, document, resolveImageUrl));
+      if (el.getAttribute('data-ov-hydrated') !== 'true') {
+      el.replaceChildren(markdownToSafeDom(cur.text, document, resolveImageUrl, t('notes.delete')));
       el.setAttribute('data-ov-hydrated', 'true');
       lastSyncedTextRef.current = cur.text;
       lastSyncedPayloadRef.current = canonical;
@@ -1074,7 +1074,7 @@ export function RichTextBlock({
       const textChanged = cur.text !== lastSyncedTextRef.current;
       lastSyncedPayloadRef.current = canonical;
       if (textChanged) {
-        el.replaceChildren(markdownToSafeDom(cur.text, document, resolveImageUrl));
+        el.replaceChildren(markdownToSafeDom(cur.text, document, resolveImageUrl, t('notes.delete')));
         lastSyncedTextRef.current = cur.text;
       }
       syncActiveFormats();
@@ -1744,16 +1744,82 @@ export function RichTextBlock({
     (rawColor: string, commit = true) => {
       const color = normalizeTextColorValue(rawColor);
       if (!color) return;
-      const isHex = HEX_COLOR_RE.test(color);
       const el = editorRef.current;
       const sel = window.getSelection();
       if (!el || !sel || sel.rangeCount === 0 || !el.contains(sel.anchorNode)) return;
-      const range = sel.getRangeAt(0);
+      let range = sel.getRangeAt(0);
+
+      // Promote any bare top-level `#text` or inline nodes directly under `el`
+      // (e.g. fresh first-line typing before pressing Enter) into `<p>` while
+      // preserving exact selection endpoints so color operations always find a block.
+      const isTopLevelBlockEl = (node: ChildNode): boolean => {
+        if (node.nodeType !== 1) return false;
+        const tag = (node as HTMLElement).tagName;
+        return (
+          tag === 'P' ||
+          tag === 'DIV' ||
+          tag === 'H1' ||
+          tag === 'H2' ||
+          tag === 'H3' ||
+          tag === 'BLOCKQUOTE' ||
+          tag === 'UL' ||
+          tag === 'OL' ||
+          tag === 'PRE' ||
+          tag === 'HR' ||
+          tag === 'FIGURE'
+        );
+      };
+      const hasBareTopInline = Array.from(el.childNodes).some((n) => !isTopLevelBlockEl(n));
+      if (!range.collapsed && hasBareTopInline) {
+        const resolveEndpoint = (container: Node, offset: number): { node: Node; offset: number } => {
+          if (container !== el || el.childNodes.length === 0) return { node: container, offset };
+          if (offset <= 0) return { node: el.childNodes[0]!, offset: 0 };
+          const prev = el.childNodes[Math.min(offset - 1, el.childNodes.length - 1)]!;
+          const endLen = prev.nodeType === 3 ? (prev.textContent ?? '').length : prev.childNodes.length;
+          return { node: prev, offset: endLen };
+        };
+        const savedStart = resolveEndpoint(range.startContainer, range.startOffset);
+        const savedEnd = resolveEndpoint(range.endContainer, range.endOffset);
+        let cur: ChildNode | null = el.firstChild;
+        while (cur) {
+          if (isTopLevelBlockEl(cur)) {
+            cur = cur.nextSibling;
+            continue;
+          }
+          if (cur.nodeType === 1 && (cur as HTMLElement).tagName === 'BR') {
+            const nextAfterBr = cur.nextSibling;
+            const p = document.createElement('p');
+            cur.replaceWith(p);
+            p.appendChild(cur);
+            cur = nextAfterBr;
+            continue;
+          }
+          const p = document.createElement('p');
+          el.insertBefore(p, cur);
+          while (cur && !isTopLevelBlockEl(cur)) {
+            const nextSiblingNode: ChildNode | null = cur.nextSibling;
+            const isBr = cur.nodeType === 1 && (cur as HTMLElement).tagName === 'BR';
+            p.appendChild(cur);
+            cur = nextSiblingNode;
+            if (isBr) break;
+          }
+        }
+        const restored = document.createRange();
+        restored.setStart(savedStart.node, savedStart.offset);
+        restored.setEnd(savedEnd.node, savedEnd.offset);
+        sel.removeAllRanges();
+        sel.addRange(restored);
+        range = restored;
+      }
+
+      const applyColorAttr = (span: HTMLElement, c: string) => {
+        span.setAttribute('data-ov-color', c);
+        if (HEX_COLOR_RE.test(c)) span.style.color = c;
+        else span.style.removeProperty('color');
+      };
 
       const applySpanStyle = (span: HTMLElement) => {
-        span.setAttribute('data-ov-color', color);
-        if (isHex) span.style.color = color;
-        else span.style.removeProperty('color');
+        applyColorAttr(span, color);
       };
 
       const applyInlineRange = (subRange: Range): HTMLElement | null => {
@@ -1766,19 +1832,100 @@ export function RichTextBlock({
             ? (subRange.endContainer as HTMLElement).closest('[data-ov-color]')
             : subRange.endContainer.parentElement?.closest('[data-ov-color]');
 
-        if (
-          color !== 'default' &&
-          startSpan &&
-          startSpan === endSpan &&
-          el.contains(startSpan) &&
-          subRange.toString() === (startSpan.textContent ?? '')
-        ) {
-          applySpanStyle(startSpan as HTMLElement);
-          return startSpan as HTMLElement;
+        // When the selection lies strictly inside a single existing `[data-ov-color]`
+        // span, split that outer span into flat `[before][middle][after]` siblings so
+        // nested `<span data-ov-color>` tags can NEVER be produced.
+        if (startSpan && startSpan === endSpan && el.contains(startSpan)) {
+          const outer = startSpan as HTMLElement;
+          const outerColor = outer.getAttribute('data-ov-color') ?? 'default';
+          if (color === outerColor) return outer;
+          if (color !== 'default' && subRange.toString() === (outer.textContent ?? '')) {
+            applySpanStyle(outer);
+            return outer;
+          }
+          const outerParent = outer.parentNode;
+          if (outerParent) {
+            const beforeR = document.createRange();
+            beforeR.setStart(outer, 0);
+            beforeR.setEnd(subRange.startContainer, subRange.startOffset);
+            const beforeFrag = beforeR.extractContents();
+            unwrapColorSpans(beforeFrag);
+
+            const midFrag = subRange.extractContents();
+            unwrapColorSpans(midFrag);
+            let trailingBr: ChildNode | null = null;
+            if (
+              midFrag.lastChild &&
+              midFrag.lastChild.nodeType === 1 &&
+              (midFrag.lastChild as HTMLElement).tagName.toLowerCase() === 'br'
+            ) {
+              trailingBr = midFrag.lastChild;
+              midFrag.removeChild(trailingBr);
+            }
+
+            const afterR = document.createRange();
+            afterR.selectNodeContents(outer);
+            const afterFrag = afterR.extractContents();
+            unwrapColorSpans(afterFrag);
+
+            if ((beforeFrag.textContent ?? '').length > 0 || beforeFrag.querySelector('img')) {
+              const bSpan = document.createElement('span');
+              applyColorAttr(bSpan, outerColor);
+              bSpan.appendChild(beforeFrag);
+              outerParent.insertBefore(bSpan, outer);
+            }
+
+            let resultSpan: HTMLElement | null = null;
+            let selFirst: ChildNode | null = null;
+            let selLast: ChildNode | null = null;
+            if (color === 'default') {
+              selFirst = midFrag.firstChild;
+              selLast = midFrag.lastChild;
+              outerParent.insertBefore(midFrag, outer);
+            } else {
+              const mSpan = document.createElement('span');
+              applySpanStyle(mSpan);
+              mSpan.appendChild(midFrag);
+              outerParent.insertBefore(mSpan, outer);
+              resultSpan = mSpan;
+            }
+
+            if ((afterFrag.textContent ?? '').length > 0 || afterFrag.querySelector('img')) {
+              const aSpan = document.createElement('span');
+              applyColorAttr(aSpan, outerColor);
+              aSpan.appendChild(afterFrag);
+              outerParent.insertBefore(aSpan, outer);
+            }
+            if (trailingBr) {
+              outerParent.insertBefore(trailingBr, outer);
+            }
+            outerParent.removeChild(outer);
+
+            if (resultSpan) {
+              const nextRange = document.createRange();
+              nextRange.selectNodeContents(resultSpan);
+              sel.removeAllRanges();
+              sel.addRange(nextRange);
+            } else if (selFirst && selLast) {
+              const nextRange = document.createRange();
+              nextRange.setStartBefore(selFirst);
+              nextRange.setEndAfter(selLast);
+              sel.removeAllRanges();
+              sel.addRange(nextRange);
+            }
+            outerParent.normalize();
+            return resultSpan;
+          }
         }
 
         const frag = subRange.extractContents();
         unwrapColorSpans(frag);
+        if (startSpan && el.contains(startSpan) && (startSpan.textContent ?? '').length === 0 && !startSpan.querySelector('img,br')) {
+          startSpan.remove();
+        }
+        if (endSpan && endSpan !== startSpan && el.contains(endSpan) && (endSpan.textContent ?? '').length === 0 && !endSpan.querySelector('img,br')) {
+          endSpan.remove();
+        }
         // Never trap a trailing `<br>` sentinel inside an inline color span.
         let trailingBr: ChildNode | null = null;
         if (
@@ -2083,7 +2230,7 @@ export function RichTextBlock({
       lastSyncedPayloadRef.current = prevJson;
       lastSyncedTextRef.current = prevPayload.text;
       if (textChanged && editorRef.current) {
-        editorRef.current.replaceChildren(markdownToSafeDom(prevPayload.text, document, resolveImageUrl));
+        editorRef.current.replaceChildren(markdownToSafeDom(prevPayload.text, document, resolveImageUrl, t('notes.delete')));
         placeCaretAtEnd(editorRef.current);
       }
       onChangePayload(prevJson);
@@ -2109,7 +2256,7 @@ export function RichTextBlock({
       lastSyncedPayloadRef.current = nextJson;
       lastSyncedTextRef.current = nextPayload.text;
       if (textChanged && editorRef.current) {
-        editorRef.current.replaceChildren(markdownToSafeDom(nextPayload.text, document, resolveImageUrl));
+        editorRef.current.replaceChildren(markdownToSafeDom(nextPayload.text, document, resolveImageUrl, t('notes.delete')));
         placeCaretAtEnd(editorRef.current);
       }
       onChangePayload(nextJson);

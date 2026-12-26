@@ -2021,6 +2021,8 @@
     "diag_yaml_quote": "Unclosed quote in YAML value",
     "diag_yaml_seq_space": "Expected space after '-'",
     "diag_yaml_flow_balance": "Unbalanced inline flow brackets or braces",
+    "diag_json_syntax": "Invalid JSON syntax",
+    "diag_xml_syntax": "Invalid XML syntax",
     "cm_find": "Find",
     "cm_replace": "Replace",
     "cm_next": "next",

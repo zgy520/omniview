@@ -1,4 +1,4 @@
-import { watch } from 'node:fs';
+import { existsSync, watch } from 'node:fs';
 import { readFile, unlink } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
@@ -96,6 +96,7 @@ export async function startApp(files, handoffMode) {
   const issues = [], calls = new Map(), watches = new Map();
   let eventDrains = 0;
   let pasted = null;
+  let osFileClipboard = null;
   let picker, tab, poll, stopping = false, generation = 0, launchFiles = [];
   let desktop, child, childId;
   const handoff = [];
@@ -106,7 +107,7 @@ export async function startApp(files, handoffMode) {
     if (response.exceptionDetails) throw Error('Page event listener failed');
   }
   let updateStatus = 'unsupported';
-  const native = new Set(['tray_set_labels', 'tray_destroy', 'remote_image_revoke_doc', 'window_close']);
+  const native = new Set(['tray_set_labels', 'tray_destroy', 'tray_defer_quit', 'remote_image_revoke_doc', 'window_close']);
   async function invoke(command, args, page) {
     calls.set(command, (calls.get(command) ?? 0) + 1);
     const windowId = page === tab ? 'main' : childId;
@@ -150,6 +151,22 @@ export async function startApp(files, handoffMode) {
       return reply;
     }
     if (native.has(command)) return null;
+    if (command === 'window_request_quit' || command === 'window_report_quit_ready') return false;
+    if (command === 'explorer_write_os_file_clipboard') {
+      const uris = Array.isArray(args.uris) ? args.uris : [];
+      for (const uri of uris) {
+        if (!new URL(uri).href.startsWith(base.href)) throw Error('Outside QA fixture root');
+      }
+      osFileClipboard = uris.length ? { mode: args.isCut ? 'cut' : 'copy', uris: [...uris] } : null;
+      return null;
+    }
+    if (command === 'explorer_read_os_file_clipboard') {
+      if (!osFileClipboard) return null;
+      const live = osFileClipboard.uris.filter((u) => {
+        try { return existsSync(fileURLToPath(u)); } catch { return false; }
+      });
+      return live.length ? { mode: osFileClipboard.mode, uris: live } : null;
+    }
     if (command === 'explorer_pasted_location') return pasted;
     // The shell's folder watch, on the same real files (its Win32 side has its own tests).
     if (command === 'explorer_watch_directory') {

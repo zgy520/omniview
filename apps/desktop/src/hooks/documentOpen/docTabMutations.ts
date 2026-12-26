@@ -131,6 +131,13 @@ export async function reloadTabDocument(
           view_state: flushedViewerState ?? reopened.view_state,
         }
       : reopened;
+    // If the tab transitioned into lightweight edit mode while this read-only
+    // reload was in flight, keep the active editor session intact instead of
+    // replacing its doc_id out from under `editingSessions`.
+    if (ctx.editingSessionsRef?.current[docId]) {
+      void engineClient.docClose(reopened.doc_id).catch(() => {});
+      return true;
+    }
     const replaced = ctx.replaceTab(
       docId,
       carriedTab,

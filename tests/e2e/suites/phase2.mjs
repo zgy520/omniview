@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 // Shared WCAG 2.x relative luminance & contrast helper run inside the browser page.
@@ -517,6 +517,439 @@ export const phase2 = [
       await ui.right(`tab('newdoc.md')`);
       await ui.expect('saved draft tab menu exposes Reload, Open Default, Open Containing Folder, and Copy File Path', `visible(id('ctx-reload-file-btn')) && visible(id('ctx-open-default-app-btn')) && visible(id('ctx-copy-path-btn')) && id('file-context-menu').textContent.includes('Open Containing Folder')`);
       await ui.key('Escape');
+    },
+  },
+  {
+    name: 'phase2-deep-details-regression',
+    checks: ['P2-10:1', 'P2-10:2', 'P2-10:3', 'P2-10:4'],
+    async run(ui, app) {
+      await enableDarkTheme(ui, app);
+      const workDir = join(app.dir, 'p2-deep');
+      await rm(workDir, { recursive: true, force: true });
+      await mkdir(join(workDir, 'dest'), { recursive: true });
+      await writeFile(join(workDir, 'a.txt'), 'CONTENT_A');
+      await writeFile(join(workDir, 'b.txt'), 'CONTENT_B');
+      await writeFile(join(workDir, 'cutme.txt'), 'CUT_BODY');
+      await writeFile(join(workDir, 'doc.md'), '# Heading\r\nBody\r\n', 'utf8');
+      await writeFile(join(workDir, 'bad.json'), '{ "broken": }\n', 'utf8');
+      const png = Buffer.from([
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+        0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+        0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00,
+        0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+        0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+      ]);
+      await writeFile(join(workDir, 'dot.png'), png);
+
+      // 1. Settings -> Editor defaults (wordWrap & autoSave) propagate to newly opened editors
+      await ui.ctrl(',');
+      await ui.click(`id('settings-category-editor_canvas')`);
+      await ui.expect('editor settings visible', `visible(id('settings-editor-section'))`);
+      await ui.click(`id('settings-editor-wrap-toggle')`);
+      await ui.click(`id('settings-editor-autosave-toggle')`);
+      await ui.expect('defaults toggled on', `id('settings-editor-wrap-toggle').checked && id('settings-editor-autosave-toggle').checked`);
+      await ui.key('Escape');
+
+      // 2. Explorer P2-24: right-click batch_rename (separator + Enter submit + Ctrl+Z undo), compress_zip & extract menu, and Cut+Paste OS clipboard cleanup
+      await ui.folder('p2-deep/');
+      await ui.expect('a.txt listed', `!!row('a.txt')`);
+      await ui.click(`row('a.txt')`);
+      await ui.click(`row('b.txt')`, { modifiers: 2 });
+      await ui.right(`row('a.txt')`);
+      await ui.expect('batch_rename & compress_zip visible', `visible(id('explorer-context-batch_rename')) && visible(id('explorer-context-compress_zip'))`);
+      await ui.click(`id('explorer-context-batch_rename')`);
+      await ui.expect('batch rename modal open', `visible(id('explorer-batch-rename-modal'))`);
+      await ui.click(`id('batch-rename-numbering-toggle')`);
+      await ui.click(`id('batch-rename-num-sep')`);
+      await ui.ctrl('a');
+      await ui.type('-');
+      await ui.key('Enter');
+      await ui.expect('batch rename applied via Enter with custom separator', `!visible(id('explorer-batch-rename-modal')) && !!row('a-01.txt') && !!row('b-02.txt')`);
+      await ui.ctrl('z');
+      await ui.expect('Ctrl+Z undid batch rename', `!!row('a.txt') && !!row('b.txt')`);
+
+      // Compress to ZIP and verify right-click extract options
+      await ui.click(`row('a.txt')`);
+      await ui.right(`row('a.txt')`);
+      await ui.click(`id('explorer-context-compress_zip')`);
+      await ui.expect('a.zip created', `!!row('a.zip')`, 5000);
+      await ui.right(`row('a.zip')`);
+      await ui.expect('extract options visible', `visible(id('explorer-context-extract_here')) && visible(id('explorer-context-extract_to_folder'))`);
+      await ui.key('Escape');
+
+      // Cut + Paste into dest/ clears OS CF_HDROP clipboard
+      await ui.click(`row('cutme.txt')`);
+      await ui.ctrl('x');
+      await ui.right(`row('dest')`);
+      await ui.click(`id('explorer-context-paste_into')`);
+      await ui.expect('cutme.txt moved out', `!row('cutme.txt')`, 4000);
+
+      // 3. Editor: Settings wrap honored, Ctrl+K Markdown link, JSON localized diagnostic, and Reload from Disk .wal cleanup + wrap preservation
+      await ui.click(`id('shell-home-btn')`);
+      await ui.open('p2-deep/bad.json');
+      await ui.expect('bad.json opened', `text(document.body).includes('broken')`, 6000);
+      await ui.ctrl('e');
+      await ui.expect('editor mounted with saved wrap preference', `visible(id('lightweight-text-editor')) && id('editor-wrap-toggle-btn').getAttribute('aria-pressed') === 'true'`, 6000);
+      await ui.expect('JSON diagnostic pill active', `visible(id('editor-diagnostics-pill')) && !id('editor-diagnostics-pill').disabled`, 4000);
+      await ui.click(`id('editor-diagnostics-pill')`);
+      await ui.expect('localized JSON diagnostic shown', `text(id('editor-diagnostics-panel')).includes('Invalid JSON syntax')`, 3000);
+
+      // Turn auto-save off before testing manual OCC conflict Reload from Disk
+      await ui.ctrl(',');
+      await ui.click(`id('settings-category-editor_canvas')`);
+      await ui.click(`id('settings-editor-autosave-toggle')`);
+      await ui.key('Escape');
+
+      await ui.click(`id('shell-home-btn')`);
+      await ui.open('p2-deep/doc.md');
+      await ui.expect('doc.md opened', `text(document.body).includes('Heading')`, 6000);
+      await ui.ctrl('e');
+      await ui.expect('markdown editor loaded', `id('lightweight-text-editor')?.dataset.langLoaded === 'markdown'`, 8000);
+      await ui.click(`q('.cm-content')`);
+      await ui.key('End');
+      await ui.ctrl('k');
+      await ui.expect('Ctrl+K inserted Markdown link without opening CommandPalette', `!visible(id('command-palette')) && q('.cm-content').textContent.includes('[](url)')`, 3000);
+      await new Promise((r) => setTimeout(r, 2700)); // flush recovery .wal
+      await writeFile(join(workDir, 'doc.md'), '# Heading\r\nEXTERNAL_DISK\r\n', 'utf8');
+      await ui.ctrl('s');
+      await ui.expect('OCC conflict modal opened', `visible(id('editor-conflict-modal'))`, 4000);
+      await ui.click(`id('editor-conflict-reload-disk')`);
+      await ui.expect('reloaded external disk text & preserved wordWrap', `q('.cm-content').textContent.includes('EXTERNAL_DISK') && id('editor-wrap-toggle-btn').getAttribute('aria-pressed') === 'true'`, 4000);
+      const allSandboxFiles = await readdir(app.dir, { recursive: true });
+      const leftoverWal = allSandboxFiles.filter((f) => f.endsWith('.wal'));
+      if (leftoverWal.length > 0) {
+        throw Error(`Expected 0 zombie .wal files after Reload from Disk, got: ${JSON.stringify(leftoverWal)}`);
+      }
+
+      // 4. Canvas: bare first-line text coloring, partial sub-selection re-coloring (zero raw HTML leak), Ctrl+K inline link, locked text/image blocks, and tag-free search
+      await ui.key('n', 2 | 8); // Ctrl+Shift+N -> open notes canvas
+      await ui.expect('canvas mounted', `visible(id('notes-canvas-workspace'))`, 8000);
+      await ui.click(`id('canvas-add-text-btn')`);
+      await ui.expect('text editor open', `visible(id('canvas-block-textarea'))`);
+      await ui.type('Hello World ');
+
+      // Select bare first-line "Hello World" and color Red
+      await ui.read(`(() => {
+        const root = id('canvas-block-textarea');
+        const tn = document.createTreeWalker(root, NodeFilter.SHOW_TEXT).nextNode();
+        const r = document.createRange();
+        r.setStart(tn, 0);
+        r.setEnd(tn, 11);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(r);
+      })()`);
+      await ui.click(`id('richtext-text-color-btn')`);
+      await ui.expect('color menu open', `visible(id('richtext-text-color-menu'))`, 2000);
+      await ui.read(`all('[data-testid="richtext-text-color-menu"] button')[1]?.click()`);
+      await ui.expect('bare first-line wrapped in red color span', `!!q('#root [data-testid="canvas-block-textarea"] span[data-ov-color="red"]')`, 2000);
+
+      // Select ONLY "World" inside Red span and re-color Blue -> must split flat, NEVER leak raw <span data-ov-color> tags!
+      await ui.read(`(() => {
+        const root = id('canvas-block-textarea');
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        let tn;
+        while ((tn = walker.nextNode())) {
+          const idx = tn.data.indexOf('World');
+          if (idx >= 0) {
+            const r = document.createRange();
+            r.setStart(tn, idx);
+            r.setEnd(tn, idx + 5);
+            const sel = window.getSelection();
+            sel.removeAllRanges();
+            sel.addRange(r);
+            return true;
+          }
+        }
+      })()`);
+      await ui.click(`id('richtext-text-color-btn')`);
+      await ui.expect('color menu open 2', `visible(id('richtext-text-color-menu'))`, 2000);
+      await ui.read(`all('[data-testid="richtext-text-color-menu"] button')[5]?.click()`);
+
+      // Place caret at end, Ctrl+K inline link, center-align line
+      await ui.read(`(() => {
+        const root = id('canvas-block-textarea');
+        const sel = window.getSelection();
+        const r = document.createRange();
+        r.selectNodeContents(root);
+        r.collapse(false);
+        sel.removeAllRanges();
+        sel.addRange(r);
+      })()`);
+      await ui.ctrl('k');
+      await ui.expect('inline link popover opened without palette', `visible(id('canvas-inline-link-popover')) && !visible(id('command-palette'))`, 3000);
+      await ui.expect('url input focused', `active() === id('canvas-inline-link-url')`, 2000);
+      await ui.type('example.com');
+      await ui.key('Enter');
+      await ui.click(`id('richtext-align-btn')`);
+      await ui.click(`id('richtext-align-center')`);
+      await ui.key('Escape');
+      await ui.expect('rendered rich text clean with zero raw HTML tags', `visible(id('canvas-richtext-rendered')) && !text(id('canvas-richtext-rendered')).includes('<span') && !text(id('canvas-richtext-rendered')).includes('<div')`, 3000);
+      await ui.expect('rendered inline link has https://example.com', `q('[data-testid="canvas-richtext-rendered"] a')?.getAttribute('href') === 'https://example.com'`, 2000);
+
+      // Lock text block -> verify click & double-click do NOT enter edit mode
+      const txtBox = await ui.read(`(() => { const r = q('[data-testid="canvas-block-text"]').getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
+      await app.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...txtBox });
+      await app.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...txtBox, button: 'right', clickCount: 1 });
+      await app.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...txtBox, button: 'right', clickCount: 1 });
+      await ui.expect('block context menu open', `!!q('[role="menu"]')`, 3000);
+      await ui.read(`all('[role="menuitem"]').find(el => el.textContent.trim() === 'Lock position')?.click()`);
+      await ui.expect('text lock badge visible', `!!q('[data-testid="canvas-block-text"] [data-testid="canvas-block-lock-badge"]')`, 3000);
+      await app.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...txtBox, button: 'left', clickCount: 1 });
+      await app.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...txtBox, button: 'left', clickCount: 1 });
+      await new Promise((r) => setTimeout(r, 120));
+      if (await ui.read(`visible(id('canvas-block-textarea'))`)) {
+        throw Error('Locked text block unexpectedly entered edit mode');
+      }
+
+      // Insert image block -> Lock position -> Rotate -> verify lock badge is preserved!
+      app.pick('pick_file_uris', [app.fixture('p2-deep/dot.png')]);
+      await ui.click(`id('canvas-add-media-btn')`);
+      await ui.expect('image block inserted', `visible(id('canvas-block-image'))`, 6000);
+      const imgBox = await ui.read(`(() => { const r = id('canvas-block-image').getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
+      await app.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...imgBox });
+      await app.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...imgBox, button: 'right', clickCount: 1 });
+      await app.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...imgBox, button: 'right', clickCount: 1 });
+      await ui.expect('image context menu open', `!!q('[role="menu"]')`, 3000);
+      await ui.read(`all('[role="menuitem"]').find(el => el.textContent.trim() === 'Lock position')?.click()`);
+      await ui.expect('image lock badge visible', `!!q('[data-testid="canvas-block-image"] [data-testid="canvas-block-lock-badge"]')`, 3000);
+      await ui.read(`q('[data-testid="canvas-block-image"] button')?.click()`);
+      await new Promise((r) => setTimeout(r, 150));
+      if (!(await ui.read(`!!q('[data-testid="canvas-block-image"] [data-testid="canvas-block-lock-badge"]')`))) {
+        throw Error('Locked image block lost its lock badge after rotate');
+      }
+
+      // Flush canvas save & verify Notebook Search strips internal <div data-ov-align> / <span data-ov-color> tags!
+      await ui.ctrl('s');
+      await new Promise((r) => setTimeout(r, 350));
+      await ui.click(`id('notes-notebook-search-input')`);
+      await ui.type('data-ov-align');
+      await new Promise((r) => setTimeout(r, 350));
+      if ((await ui.read(`all('[data-testid="notes-notebook-search-hit"]').length`)) !== 0) {
+        throw Error('Notebook search falsely matched internal data-ov-align attribute');
+      }
+      await ui.ctrl('a');
+      await ui.type('Hello World');
+      await ui.expect('clean search hit found', `all('[data-testid="notes-notebook-search-hit"]').length === 1`, 4000);
+      const hitText = await ui.read(`text(q('[data-testid="notes-notebook-search-hit"]'))`);
+      if (hitText.includes('<div') || hitText.includes('<span')) {
+        throw Error(`Search snippet leaked internal HTML tags: ${JSON.stringify(hitText)}`);
+      }
+    },
+  },
+  {
+    name: 'phase2-roundtrips-i18n-and-corner-cases',
+    checks: ['P2-10:1', 'P2-10:2', 'P2-10:3', 'P2-10:4'],
+    async run(ui, app) {
+      await enableDarkTheme(ui, app);
+      const workDir = join(app.dir, 'p2-corner');
+      await rm(workDir, { recursive: true, force: true });
+      await mkdir(workDir, { recursive: true });
+      await writeFile(join(workDir, 'item_1.txt'), 'BODY_ONE', 'utf8');
+      await writeFile(join(workDir, 'item_2.txt'), 'BODY_TWO', 'utf8');
+      await writeFile(join(workDir, 'raw.json'), '{"b":1,"a":2}', 'utf8');
+      await writeFile(join(workDir, 'corrupt.ovnote'), 'NOT_A_VALID_ZIP_ARCHIVE', 'utf8');
+      const png = Buffer.from([
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+        0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+        0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00,
+        0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+        0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+      ]);
+      await writeFile(join(workDir, 'dot.png'), png);
+
+      // 1. Explorer: 2-phase collision-safe chain batch rename (item_1.txt -> item_2.txt, item_2.txt -> item_3.txt) + Undo + Redo + ZIP extract_to_folder byte check
+      await ui.folder('p2-corner/');
+      await ui.expect('item_1.txt & item_2.txt listed', `!!row('item_1.txt') && !!row('item_2.txt')`);
+      await ui.click(`row('item_1.txt')`);
+      await ui.click(`row('item_2.txt')`, { modifiers: 2 });
+      await ui.right(`row('item_1.txt')`);
+      await ui.click(`id('explorer-context-batch_rename')`);
+      await ui.expect('batch rename modal open', `visible(id('explorer-batch-rename-modal'))`);
+      await ui.click(`q('[data-testid="explorer-batch-rename-modal"] input[type="checkbox"]')`); // Regex ON
+      await ui.click(`id('batch-rename-find')`);
+      await ui.type('_\\d+');
+      await ui.click(`id('batch-rename-numbering-toggle')`);
+      await ui.expect('numbering inputs mounted', `visible(id('batch-rename-num-start')) && visible(id('batch-rename-num-pad'))`);
+      // Set start=2, pad=1 -> item_1.txt -> item_2.txt, item_2.txt -> item_3.txt (direct sibling collision chain!)
+      await ui.read(`(() => {
+        const setNum = (el, val) => {
+          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+          setter.call(el, String(val));
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+        };
+        setNum(id('batch-rename-num-start'), 2);
+        setNum(id('batch-rename-num-pad'), 1);
+      })()`);
+      await ui.expect(
+        'batch rename preview shows exact item_2.txt & item_3.txt chain',
+        `id('batch-rename-num-start').value === '2' && id('batch-rename-num-pad').value === '1' && text(id('explorer-batch-rename-modal')).includes('item_2.txt') && text(id('explorer-batch-rename-modal')).includes('item_3.txt')`,
+        3000,
+      );
+      await ui.click(`id('batch-rename-apply-btn')`);
+      await ui.expect(
+        '2-phase chain rename completed',
+        `!visible(id('explorer-batch-rename-modal')) && visible(id('explorer-file-op-notice')) && !row('item_1.txt') && !!row('item_2.txt') && !!row('item_3.txt')`,
+        5000,
+      );
+      if ((await readFile(join(workDir, 'item_2.txt'), 'utf8')) !== 'BODY_ONE') throw Error('2-phase rename clobbered item_2.txt');
+      if ((await readFile(join(workDir, 'item_3.txt'), 'utf8')) !== 'BODY_TWO') throw Error('2-phase rename clobbered item_3.txt');
+
+      // Undo & Redo 2-phase chain rename without collision
+      await ui.ctrl('z');
+      await ui.expect('undo restored item_1 & item_2', `!!row('item_1.txt') && !!row('item_2.txt') && !row('item_3.txt')`, 5000);
+      if ((await readFile(join(workDir, 'item_1.txt'), 'utf8')) !== 'BODY_ONE') throw Error('undo corrupted item_1.txt');
+      if ((await readFile(join(workDir, 'item_2.txt'), 'utf8')) !== 'BODY_TWO') throw Error('undo corrupted item_2.txt');
+      await ui.ctrl('y');
+      await ui.expect('redo re-applied item_2 & item_3', `!row('item_1.txt') && !!row('item_2.txt') && !!row('item_3.txt')`, 5000);
+
+      // Compress item_2.txt -> item_2.zip, then Extract to folder -> item_2/item_2.txt
+      await ui.click(`row('item_2.txt')`);
+      await ui.right(`row('item_2.txt')`);
+      await ui.click(`id('explorer-context-compress_zip')`);
+      await ui.expect(
+        'item_2.zip created',
+        `all('[data-testid="explorer-item"]').length === 6 && !!row('item_2.zip') && (text(id('explorer-file-op-notice')) || '').includes('item_2.zip')`,
+        5000,
+      );
+      await ui.right(`row('item_2.zip')`);
+      await ui.click(`id('explorer-context-extract_to_folder')`);
+      await ui.expect(
+        'extracted folder item_2 created',
+        `all('[data-testid="explorer-item"]').length === 7 && (text(id('explorer-file-op-notice')) || '').includes('item_2')`,
+        5000,
+      );
+      if ((await readFile(join(workDir, 'item_2', 'item_2.txt'), 'utf8')) !== 'BODY_ONE') {
+        throw Error('Extracted ZIP content mismatch');
+      }
+
+      // 2. Editor: JSON Format + UTF-8 BOM encoding write verification
+      await ui.click(`id('shell-home-btn')`);
+      await ui.open('p2-corner/raw.json');
+      await ui.expect('raw.json loaded', `text(document.body).includes('"b"')`, 6000);
+      await ui.ctrl('e');
+      await ui.expect('json editor mounted', `id('lightweight-text-editor')?.dataset.langLoaded === 'json'`, 8000);
+      await ui.right(`q('.cm-content')`);
+      await ui.click(`id('editor-ctx-format-json')`);
+      await ui.expect('JSON pretty-formatted across multiple lines', `q('.cm-content').textContent.includes('  "b": 1') || q('.cm-content').textContent.includes('  "a": 2')`, 3000);
+      await ui.read(`(() => {
+        const sel = id('editor-encoding-select');
+        const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
+        setter.call(sel, 'utf8_bom');
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+      await ui.ctrl('s');
+      await ui.expect('saved JSON with UTF-8 BOM', `q('[data-testid="app-statusbar"]').textContent.includes('Saved')`, 4000);
+      const rawBuf = await readFile(join(workDir, 'raw.json'));
+      if (rawBuf[0] !== 0xef || rawBuf[1] !== 0xbb || rawBuf[2] !== 0xbf) {
+        throw Error(`Expected UTF-8 BOM bytes EF BB BF, got: ${rawBuf.subarray(0, 3).toString('hex')}`);
+      }
+
+      // 3. Canvas: Save-to-File (.txt) tag cleanliness, Page Trash & Restore, Corrupt .ovnote rejection, and Full .ovnote Export/Import round-trip
+      await ui.key('n', 2 | 8);
+      await ui.expect('canvas mounted', `visible(id('notes-canvas-workspace'))`, 8000);
+      await ui.click(`id('canvas-add-text-btn')`);
+      await ui.expect('text editor open', `visible(id('canvas-block-textarea'))`);
+      await ui.type('ExportCleanSentence');
+      await ui.ctrl('a');
+      await ui.click(`id('richtext-text-color-btn')`);
+      await ui.read(`all('[data-testid="richtext-text-color-menu"] button')[1]?.click()`);
+      await ui.click(`id('richtext-align-btn')`);
+      await ui.click(`id('richtext-align-center')`);
+      await ui.key('Escape');
+      await ui.expect('formatted text block rendered', `visible(id('canvas-richtext-rendered'))`);
+
+      // Save text block to .txt -> must NOT contain <div data-ov-align> or <span data-ov-color>!
+      app.pick('editor_pick_save_uri', app.fixture('p2-corner/exported_note.txt'));
+      await ui.right(`id('canvas-block-text')`);
+      await ui.click(`find('[role="menuitem"]', 'Save to File')`);
+      await ui.expect('exported_note.txt opened in editor', `visible(id('lightweight-text-editor'))`, 6000);
+      const exportedTxt = await readFile(join(workDir, 'exported_note.txt'), 'utf8');
+      if (exportedTxt.includes('<div') || exportedTxt.includes('<span') || !exportedTxt.includes('ExportCleanSentence')) {
+        throw Error(`Save to File (.txt) leaked internal markup: ${JSON.stringify(exportedTxt)}`);
+      }
+
+      // Return to canvas tab, insert locked image, flush save
+      await ui.click(`tab('Untitled Canvas')`);
+      await ui.expect('back on canvas', `visible(id('notes-canvas-workspace'))`, 4000);
+      app.pick('pick_file_uris', [app.fixture('p2-corner/dot.png')]);
+      await ui.click(`id('canvas-add-media-btn')`);
+      await ui.expect('image block inserted & painted', `painted(q('#root [data-testid="canvas-block-image"] img'))`, 6000);
+      await ui.right(`id('canvas-block-image')`);
+      await ui.click(`find('[role="menuitem"]', 'Lock position')`);
+      await ui.expect('image block locked', `!!id('canvas-block-lock-badge')`, 3000);
+      await ui.ctrl('s');
+      await new Promise((r) => setTimeout(r, 350));
+
+      // Create Page 2, delete Page 1 -> restore Page 1 from Trash modal
+      const origPageId = await ui.read(`q('[data-testid^="notes-page-item-"]').dataset.testid.replace('notes-page-item-', '')`);
+      await ui.click(`id('notes-pages-add-btn')`);
+      await ui.expect('2 pages exist', `all('[data-testid^="notes-page-item-"]').length === 2`, 4000);
+      await app.send('Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        ...(await ui.read(`(() => { const r = id('notes-page-item-${origPageId}').closest('.group').getBoundingClientRect(); return { x: r.left + 16, y: r.top + r.height / 2 }; })()`)),
+      });
+      await ui.click(`id('notes-delete-page-${origPageId}')`);
+      await ui.expect('delete confirm open', `visible(id('notes-delete-confirm-dialog'))`);
+      await ui.click(`id('notes-delete-confirm-btn')`);
+      await ui.expect('page 1 moved to trash', `all('[data-testid^="notes-page-item-"]').length === 1`, 4000);
+      await ui.click(`id('notes-trash-open-btn')`);
+      await ui.expect('restore button visible in trash', `visible(id('notes-trash-restore-${origPageId}'))`, 4000);
+      await ui.click(`id('notes-trash-restore-${origPageId}')`);
+      await ui.expect('restored item removed from trash modal', `!visible(id('notes-trash-restore-${origPageId}'))`, 4000);
+      await ui.key('Escape');
+      await ui.expect('trash modal closed & page 1 restored with locked image', `!visible(id('notes-trash-modal')) && all('[data-testid^="notes-page-item-"]').length === 2 && visible(id('canvas-block-image')) && !!id('canvas-block-lock-badge')`, 5000);
+
+      // Export notebook to Markdown dir -> exported .md must contain clean Markdown without internal data-ov-* wrappers!
+      const mdOutDir = join(workDir, 'md-export');
+      await mkdir(mdOutDir, { recursive: true });
+      const expBtn = await ui.read(`q('[data-testid^="notes-export-notebook-"]')?.dataset.testid`);
+      await ui.click(`id('${expBtn}')`);
+      app.pick('pick_directory_uri', app.fixture('p2-corner/md-export/'));
+      await ui.click(`q('[data-testid^="notes-export-notebook-md-"]')`);
+      await ui.expect('markdown export succeeded', `visible(id('notes-workspace-notice'))`, 6000);
+      const mdSubDirs = await readdir(mdOutDir);
+      const mdFiles = (await readdir(join(mdOutDir, mdSubDirs[0]), { withFileTypes: true }))
+        .filter((d) => d.isFile() && d.name.endsWith('.md'));
+      const mdCombined = (
+        await Promise.all(mdFiles.map((f) => readFile(join(mdOutDir, mdSubDirs[0], f.name), 'utf8')))
+      ).join('\n');
+      if (!mdCombined.includes('ExportCleanSentence') || mdCombined.includes('data-ov-')) {
+        throw Error(`Markdown export leaked internal data-ov-* markup: ${JSON.stringify(mdCombined)}`);
+      }
+
+      // Export notebook to .ovnote, reject corrupt .ovnote without creating partial notebook, then import valid .ovnote
+      await ui.click(`id('${expBtn}')`);
+      app.pick('notes_pick_export_ovnote_uri', app.fixture('p2-corner/roundtrip.ovnote'));
+      await ui.click(`q('[data-testid^="notes-export-notebook-ovnote-"]')`);
+      await ui.expect('ovnote export succeeded', `visible(id('notes-workspace-notice'))`, 6000);
+
+      app.pick('pick_file_uri', app.fixture('p2-corner/corrupt.ovnote'));
+      await ui.click(`id('notes-import-ovnote-btn')`);
+      await ui.expect('corrupt ovnote shows error alert without partial notebook', `!!q('#root [data-testid="notes-canvas-workspace"] [role="alert"]') && !q('[data-testid="notes-sidebar-tree"] select')`, 4000);
+
+      app.pick('pick_file_uri', app.fixture('p2-corner/roundtrip.ovnote'));
+      await ui.click(`id('notes-import-ovnote-btn')`);
+      await ui.expect('valid ovnote imported as 2nd notebook', `visible(id('notes-workspace-notice')) && !!q('[data-testid="notes-sidebar-tree"] select')`, 6000);
+
+      // 4. Switch to German (de) at narrow 760x600 viewport -> assert zero horizontal window overflow
+      await ui.ctrl(',');
+      await ui.click(`id('settings-category-appearance')`);
+      await ui.read(`(() => {
+        const sel = id('settings-language-select');
+        const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
+        setter.call(sel, 'de');
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+      await ui.expect('German locale active', `document.documentElement.lang === 'de'`, 3000);
+      await ui.key('Escape');
+      await app.send('Emulation.setDeviceMetricsOverride', { width: 760, height: 600, deviceScaleFactor: 1, mobile: false });
+      await new Promise((r) => setTimeout(r, 150));
+      await ui.expect('no horizontal overflow on Canvas in German at 760px', `document.documentElement.scrollWidth <= innerWidth`, 2000);
+      await app.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
     },
   },
 ];

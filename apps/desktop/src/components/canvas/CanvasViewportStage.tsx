@@ -62,7 +62,10 @@ import { CanvasFloatingDock, type CanvasToolMode } from './CanvasFloatingDock';
 import { CanvasMinimapHud } from './CanvasMinimapHud';
 import { CanvasToolbar, type CanvasTextFormatActions, type PaperStyle } from './CanvasToolbar';
 import type { ActiveTextFormats, RichTextEditorHandle } from './blocks/RichTextBlock';
-import { extractInlineAttachmentIds } from './wysiwygMarkdown';
+import {
+  cleanWysiwygForFileExport,
+  extractInlineAttachmentIds,
+} from './wysiwygMarkdown';
 import { MediaImportModeDialog } from './blocks/MediaImportModeDialog';
 import { CanvasHistoryStack } from './canvasHistory';
 import { SpatialGridIndex } from './spatialIndex';
@@ -642,9 +645,13 @@ export function CanvasViewportStage({
   );
 
   const updateBlockPayload = useCallback(
-    (blockId: string, nextJson: string, coalesceKey?: string) => {
+    (blockId: string, nextJsonRaw: string, coalesceKey?: string) => {
       const current = blocksRef.current.find((item) => item.id === blockId);
-      if (!current || current.payload_json === nextJson) return;
+      if (!current) return;
+      const nextJson = isBlockLocked(current.payload_json)
+        ? withBlockLocked(nextJsonRaw, true)
+        : nextJsonRaw;
+      if (current.payload_json === nextJson) return;
       if (ephemeralTextBlockIdRef.current === blockId) {
         // Promote ephemeral click-to-type container on first real edit, recording
         // the pre-creation state so Undo removes it cleanly.
@@ -759,7 +766,7 @@ export function CanvasViewportStage({
           ...cur,
           w: box.w,
           h: box.h,
-          payload_json: JSON.stringify(nextPayload),
+          payload_json: withBlockLocked(JSON.stringify(nextPayload), isBlockLocked(cur.payload_json)),
           ...(needsSnap ? { updated_at: Date.now() } : {}),
         };
         return next;
@@ -2333,9 +2340,12 @@ export function CanvasViewportStage({
       try {
         const targetUri = await editorClient.pickSaveUri('note.md');
         if (!targetUri) return;
+        const lowerTarget = targetUri.split(/[?#]/)[0]?.toLowerCase() ?? '';
+        const isMd = lowerTarget.endsWith('.md') || lowerTarget.endsWith('.markdown');
+        const cleanedText = cleanWysiwygForFileExport(text, isMd);
         const draft = await editorClient.createDraft({
           title: 'note.md',
-          initialText: text,
+          initialText: cleanedText,
           encoding: 'utf8',
           lineEnding: 'lf',
         });
@@ -2343,7 +2353,7 @@ export function CanvasViewportStage({
         const saved = await editorClient.saveAs({
           draftId: draft.draft_id,
           targetUri,
-          content: text,
+          content: cleanedText,
           encoding: 'utf8',
           lineEnding: 'lf',
           forceOverwrite: true,

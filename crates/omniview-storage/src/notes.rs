@@ -17,6 +17,55 @@ fn primary_ref_id(block_id: &str) -> String {
     format!("ref:{block_id}")
 }
 
+fn strip_wysiwyg_internal_markup(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix("<div data-ov-align=\"") {
+            if let Some(end) = after.find("\">") {
+                rest = &after[end + 2..];
+                continue;
+            }
+        }
+        if let Some(after) = rest.strip_prefix("</div>") {
+            rest = after;
+            continue;
+        }
+        if let Some(after) = rest.strip_prefix("<span data-ov-color=\"") {
+            if let Some(end) = after.find("\">") {
+                rest = &after[end + 2..];
+                continue;
+            }
+        }
+        if let Some(after) = rest.strip_prefix("</span>") {
+            rest = after;
+            continue;
+        }
+        if let Some(after) = rest.strip_prefix("<u>") {
+            rest = after;
+            continue;
+        }
+        if let Some(after) = rest.strip_prefix("</u>") {
+            rest = after;
+            continue;
+        }
+        if let Some(after) = rest.strip_prefix("![") {
+            if let Some(alt_end) = after.find("](ov-att://") {
+                let after_marker = &after[alt_end + "](ov-att://".len()..];
+                if let Some(close_paren) = after_marker.find(')') {
+                    out.push_str(&after[..alt_end]);
+                    rest = &after_marker[close_paren + 1..];
+                    continue;
+                }
+            }
+        }
+        let ch = rest.chars().next().unwrap();
+        out.push(ch);
+        rest = &rest[ch.len_utf8()..];
+    }
+    out
+}
+
 fn extract_searchable_block_text(payload_json: &str, fallback_text: Option<&str>) -> Vec<String> {
     let mut parts = Vec::new();
     if let Some(fb) = fallback_text.map(str::trim).filter(|s| !s.is_empty()) {
@@ -26,7 +75,12 @@ fn extract_searchable_block_text(payload_json: &str, fallback_text: Option<&str>
         if let Some(obj) = val.as_object() {
             for key in ["text", "title", "url", "note", "caption", "excerpt"] {
                 if let Some(s) = obj.get(key).and_then(|v| v.as_str()) {
-                    let trimmed = s.trim();
+                    let cleaned = if key == "text" {
+                        strip_wysiwyg_internal_markup(s)
+                    } else {
+                        s.to_string()
+                    };
+                    let trimmed = cleaned.trim();
                     if !trimmed.is_empty() {
                         parts.push(trimmed.to_string());
                     }
@@ -3516,6 +3570,60 @@ mod tests {
         let hits = repo.search_notebook(&nb1.id, "milestone", 20).unwrap();
         assert_eq!(hits.len(), 2);
         assert!(hits.iter().all(|h| h.snippet.contains("milestone")));
+
+        // Rich-text internal `<div data-ov-align>` / `<span data-ov-color>` tags must not cause
+        // false-positive search matches or leak raw HTML into search snippets.
+        let b_styled = make_block(
+            "b-styled",
+            &p1.id,
+            "text",
+            r#"{"text":"<div data-ov-align=\"center\"><span data-ov-color=\"red\">CleanSearchTarget</span></div>"}"#,
+        );
+        repo.apply_page_patch(
+            &NotesSavePagePatchArgs {
+                page_id: p1.id.clone(),
+                viewport: None,
+                upsert_blocks: vec![b_styled],
+                delete_block_ids: vec![],
+                upsert_edges: vec![],
+                delete_edge_ids: vec![],
+                source_view_id: None,
+            },
+            "dev-1",
+            "0012b:0:dev-1",
+            21,
+        )
+        .unwrap();
+        assert!(repo
+            .search_notebook(&nb1.id, "data-ov-align", 20)
+            .unwrap()
+            .is_empty());
+        assert!(repo
+            .search_notebook(&nb1.id, "data-ov-color", 20)
+            .unwrap()
+            .is_empty());
+        let styled_hits = repo
+            .search_notebook(&nb1.id, "CleanSearchTarget", 20)
+            .unwrap();
+        assert_eq!(styled_hits.len(), 1);
+        assert!(!styled_hits[0].snippet.contains('<'));
+        assert!(styled_hits[0].snippet.contains("CleanSearchTarget"));
+        // Remove b-styled before subsequent page-restore assertions expecting 2 blocks on p1.
+        repo.apply_page_patch(
+            &NotesSavePagePatchArgs {
+                page_id: p1.id.clone(),
+                viewport: None,
+                upsert_blocks: vec![],
+                delete_block_ids: vec!["b-styled".to_string()],
+                upsert_edges: vec![],
+                delete_edge_ids: vec![],
+                source_view_id: None,
+            },
+            "dev-1",
+            "0012c:0:dev-1",
+            21,
+        )
+        .unwrap();
 
         // Move page & section
         repo.move_page("pg-dup", &s2.id, "0013:0:dev-1", 22)

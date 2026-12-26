@@ -12,12 +12,14 @@ import type {
 } from '../generated/core';
 import { editorClient } from '../services/editorClient';
 import {
+  getEditorSessionCache,
   initEditorSessionCache,
   rebindEditorSessionDoc,
   removeEditorSessionCache,
   setEditorBackgroundSaveFailureHandler,
   updateEditorSessionCache,
 } from '../services/editorSessionCache';
+import { getEditorPrefs, hydratePhase2Prefs } from '../services/phase2Prefs';
 import { engineClient } from '../services/engineClient';
 import { useAppStore, type ShellErrorInput } from '../store/appStore';
 import type { DocOpenResponse } from '../types/engine';
@@ -111,6 +113,7 @@ export function useEditorDraftLifecycle({
   }, [setLastError]);
 
   useEffect(() => {
+    void hydratePhase2Prefs();
     let cancelled = false;
     const timer = window.setTimeout(() => {
       void editorClient
@@ -157,10 +160,26 @@ export function useEditorDraftLifecycle({
           preferredEncoding: mapTextEncodingToEditor(ctx?.encoding),
           initialLine: ctx?.line ?? null,
         });
-        const viewId = useAppStore.getState().viewBindings[tab.doc_id]?.viewId ?? `doc-${tab.doc_id}`;
+        const curState = useAppStore.getState();
+        const liveTab =
+          curState.tabs.find((tb) => tb.doc_id === tab.doc_id) ??
+          curState.tabs.find(
+            (tb) => !tb.preview && sameNormalizedDocUri(tb.uri, tab.uri),
+          );
+        if (!liveTab) {
+          void editorClient.closeDraft(snap.draft_id).catch(() => {});
+          return;
+        }
+        const targetDocId = liveTab.doc_id;
+        if (editingSessionsRef.current[targetDocId]) {
+          void editorClient.closeDraft(snap.draft_id).catch(() => {});
+          return;
+        }
+        const prefs = getEditorPrefs();
+        const viewId = curState.viewBindings[targetDocId]?.viewId ?? `doc-${targetDocId}`;
         initEditorSessionCache({
           viewId,
-          docId: tab.doc_id,
+          docId: targetDocId,
           draftId: snap.draft_id,
           uri: snap.uri,
           title: snap.title,
@@ -170,12 +189,16 @@ export function useEditorDraftLifecycle({
           dirty: false,
           missing: false,
           savedAny: false,
-          wordWrap: false,
-          fontSize: 13,
+          wordWrap: prefs.wordWrap,
+          fontSize: prefs.fontSize,
+          indentKind: prefs.indentKind,
+          tabSize: prefs.tabSize,
           mdPreviewOpen: false,
-          autoSave: false,
+          autoSave: prefs.autoSave,
         });
-        setEditingSessions((prev) => ({ ...prev, [tab.doc_id]: snap }));
+        const nextSession = { ...snap };
+        editingSessionsRef.current = { ...editingSessionsRef.current, [targetDocId]: nextSession };
+        setEditingSessions((prev) => ({ ...prev, [targetDocId]: nextSession }));
       } catch (err) {
         const params =
           err && typeof err === 'object' ? (err as { params?: Record<string, unknown> }).params : undefined;
@@ -257,6 +280,7 @@ export function useEditorDraftLifecycle({
               return target.startsWith('file:') && tb.uri.toLowerCase() === target.toLowerCase();
             })
           : undefined;
+        const prefs = getEditorPrefs();
         if (existingTab) {
           const existingViewId =
             useAppStore.getState().viewBindings[existingTab.doc_id]?.viewId ??
@@ -273,10 +297,12 @@ export function useEditorDraftLifecycle({
             dirty: true,
             missing: false,
             savedAny: false,
-            wordWrap: false,
-            fontSize: 13,
+            wordWrap: prefs.wordWrap,
+            fontSize: prefs.fontSize,
+            indentKind: prefs.indentKind,
+            tabSize: prefs.tabSize,
             mdPreviewOpen: false,
-            autoSave: false,
+            autoSave: prefs.autoSave,
           });
           setEditingSessions((prev) => ({
             ...prev,
@@ -312,10 +338,12 @@ export function useEditorDraftLifecycle({
           dirty: Boolean(recovery),
           missing: false,
           savedAny: false,
-          wordWrap: false,
-          fontSize: 13,
+          wordWrap: prefs.wordWrap,
+          fontSize: prefs.fontSize,
+          indentKind: prefs.indentKind,
+          tabSize: prefs.tabSize,
           mdPreviewOpen: false,
-          autoSave: false,
+          autoSave: prefs.autoSave,
         });
       } catch (err) {
         setLastError(normalizeAppError(err));
@@ -329,7 +357,7 @@ export function useEditorDraftLifecycle({
       await handleOpenUri(uri);
       const found = useAppStore
         .getState()
-        .tabs.find((tb) => sameNormalizedDocUri(tb.uri, uri));
+        .tabs.find((tb) => !tb.preview && sameNormalizedDocUri(tb.uri, uri));
       if (!found || !isLightweightEditableExt(found.metadata.title)) return;
       if (editingSessionsRef.current[found.doc_id]) {
         if (opts?.forceReload) {
@@ -350,7 +378,10 @@ export function useEditorDraftLifecycle({
 
   const handleReloadedEditSession = useCallback(
     (docId: number, oldDraftId: string, fresh: EditorSessionSnapshot) => {
+      const prevCache = getEditorSessionCache(oldDraftId);
+      const prefs = getEditorPrefs();
       removeEditorSessionCache(oldDraftId);
+      void editorClient.discardRecovery(oldDraftId).catch(() => {});
       void editorClient.closeDraft(oldDraftId).catch(() => {});
       const curViewId = useAppStore.getState().viewBindings[docId]?.viewId ?? `doc-${docId}`;
       initEditorSessionCache({
@@ -365,14 +396,19 @@ export function useEditorDraftLifecycle({
         dirty: false,
         missing: false,
         savedAny: false,
-        wordWrap: false,
-        fontSize: 13,
-        mdPreviewOpen: false,
-        autoSave: false,
+        wordWrap: prevCache?.wordWrap ?? prefs.wordWrap,
+        fontSize: prevCache?.fontSize ?? prefs.fontSize,
+        mdPreviewOpen: prevCache?.mdPreviewOpen ?? false,
+        mdOutlineOpen: prevCache?.mdOutlineOpen ?? false,
+        indentKind: prevCache?.indentKind ?? prefs.indentKind,
+        tabSize: prevCache?.tabSize ?? prefs.tabSize,
+        autoSave: prevCache?.autoSave ?? prefs.autoSave,
       });
+      const nextReloaded = { ...fresh, initialDirty: false };
+      editingSessionsRef.current = { ...editingSessionsRef.current, [docId]: nextReloaded };
       setEditingSessions((prev) => ({
         ...prev,
-        [docId]: { ...fresh, initialDirty: false },
+        [docId]: nextReloaded,
       }));
     },
     [],
