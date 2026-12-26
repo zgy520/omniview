@@ -1,0 +1,432 @@
+import { useCallback, useRef, type MutableRefObject } from 'react';
+import { clearExplorerSessions } from '../components/explorer/sessionCache';
+import { clearLoadedFiles } from '../components/explorer/loadedFiles';
+import { flushQuickAccess } from '../components/explorer/quickAccess';
+import { clearImageDirectoryCache } from '../components/image/imageDirectoryCache';
+import { revokeRemoteImageConsent } from '../components/text/utils/remoteImages';
+import { engineClient } from '../services/engineClient';
+import { clearEpubSpineCache } from '../services/epubClient';
+import { explorerClient } from '../services/explorerClient';
+import {
+  displayViewOrder,
+  focusedView,
+  useAppStore,
+  type ClosedTabEntry,
+  type DocSource,
+  type ShellErrorInput,
+  type ViewRef,
+} from '../store/appStore';
+import { normalizeAppError } from '../utils/appError';
+import {
+  confirmCloseViews,
+  confirmCloseViewsDetailed,
+  hasDirtyViews,
+} from '../utils/dirtyGuardRegistry';
+import { isPreviewTab } from '../utils/explorerPreview';
+import { withDeadline } from '../utils/startup';
+import { flushAllViewerStates, flushViewerState } from '../utils/viewerFlush';
+import { defaultWindowHandoffGuard } from '../utils/windowHandoff';
+import { resolveViewCapabilities } from '../viewers/viewRegistry';
+
+export interface UseTabCloseAndWindowLifecycleOptions {
+  windowId: string;
+  isSecondaryWindow: boolean;
+  sessionHydratedRef: MutableRefObject<boolean>;
+  closedBeforeHydrationUrisRef: MutableRefObject<Set<string>>;
+  historyGeneration: MutableRefObject<number>;
+  recordRecentRef: MutableRefObject<boolean>;
+  closeToTrayRef: MutableRefObject<boolean>;
+  trayReadyRef: MutableRefObject<boolean>;
+  closePrefReadyRef: MutableRefObject<{ promise: Promise<void>; resolve: () => void } | null>;
+  sendTrayLabelsRef: MutableRefObject<() => Promise<void>>;
+  closingWindowRef: MutableRefObject<boolean>;
+  pinWindowRequest: MutableRefObject<Promise<void> | null>;
+  editingSessionsRef: MutableRefObject<Record<number, unknown>>;
+  closeOneTabRef: MutableRefObject<(docId: number) => Promise<boolean>>;
+  handleAppQuitRef: MutableRefObject<() => Promise<void>>;
+  handleWindowCloseRef: MutableRefObject<() => Promise<void>>;
+  cleanupEditSessionOnClose: (docId: number) => Promise<boolean>;
+  handleExitEditMode: (docId: number, saved: boolean, line?: number) => Promise<void>;
+  persistWorkspaceSession: () => Promise<void>;
+  openDuplicateInstance: (
+    uri: string,
+    options?: {
+      inSplit?: boolean;
+      source?: DocSource;
+      allowDuplicate?: boolean;
+      carry?: Pick<ClosedTabEntry, 'viewState' | 'anchor' | 'zoomScale'> | null;
+    },
+  ) => Promise<boolean>;
+  closeFileMenu: () => void;
+  closeTabMenu: () => void;
+  closeContextMenu: () => void;
+  closeTab: (docId: number) => void;
+  closeDirectoryTab: (viewId: string) => void;
+  pushClosedTab: (entry: ClosedTabEntry) => void;
+  popClosedTab: () => ClosedTabEntry | null;
+  setWakeError: (docId: number, err: ReturnType<typeof normalizeAppError> | null) => void;
+  setTrayHibernated: (hibernated: boolean) => void;
+  markDocHibernated: (docId: number) => void;
+  setAlwaysOnTop: (onTop: boolean) => void;
+  setLastError: (err: ShellErrorInput | null) => void;
+}
+
+export function useTabCloseAndWindowLifecycle({
+  windowId,
+  isSecondaryWindow,
+  sessionHydratedRef,
+  closedBeforeHydrationUrisRef,
+  historyGeneration,
+  recordRecentRef,
+  closeToTrayRef,
+  trayReadyRef,
+  closePrefReadyRef,
+  sendTrayLabelsRef,
+  closingWindowRef,
+  pinWindowRequest,
+  editingSessionsRef,
+  closeOneTabRef,
+  handleAppQuitRef,
+  handleWindowCloseRef,
+  cleanupEditSessionOnClose,
+  handleExitEditMode,
+  persistWorkspaceSession,
+  openDuplicateInstance,
+  closeFileMenu,
+  closeTabMenu,
+  closeContextMenu,
+  closeTab,
+  closeDirectoryTab,
+  pushClosedTab,
+  popClosedTab,
+  setWakeError,
+  setTrayHibernated,
+  markDocHibernated,
+  setAlwaysOnTop,
+  setLastError,
+}: UseTabCloseAndWindowLifecycleOptions) {
+  const closingDocIdsRef = useRef<Set<number>>(new Set());
+
+  const handleCloseDirectory = useCallback(
+    (viewId: string) => {
+      const tab = useAppStore.getState().directoryTabs.find((d) => d.viewId === viewId);
+      if (!tab || tab.pinned) return;
+      closeDirectoryTab(viewId);
+      clearExplorerSessions(viewId, ({ snapshotId }) => {
+        void explorerClient.snapshotClose(snapshotId).catch(() => {});
+      });
+      clearLoadedFiles(viewId);
+    },
+    [closeDirectoryTab],
+  );
+
+  /**
+   * Closes one tab. Returns false (and keeps the tab) when the backend
+   * session could not be closed, so UI and backend never disagree about
+   * what is open; the failure is visible and retryable.
+   */
+  async function closeOneTab(docId: number): Promise<boolean> {
+    if (closingDocIdsRef.current.has(docId)) return false;
+    const target = useAppStore.getState().tabs.find((tb) => tb.doc_id === docId);
+    if (!target) return true;
+    const closeGeneration = historyGeneration.current;
+    closingDocIdsRef.current.add(docId);
+    try {
+      const hadEditSession = await cleanupEditSessionOnClose(docId);
+      if (docId > 0 && !useAppStore.getState().hibernatedDocIds.includes(docId)) {
+        if (!isPreviewTab(target) && !hadEditSession) await flushViewerState(docId);
+        try {
+          await engineClient.docClose(docId);
+        } catch (err) {
+          setLastError({ ...normalizeAppError(err), uri: target.uri, docId, retryKind: 'close' });
+          return false;
+        }
+      }
+      if (!sessionHydratedRef.current && !isPreviewTab(target) && docId > 0) {
+        closedBeforeHydrationUrisRef.current.add(target.uri);
+      }
+      if (docId > 0) {
+        revokeRemoteImageConsent(docId);
+        clearEpubSpineCache(docId);
+        setWakeError(docId, null);
+      }
+      if (
+        resolveViewCapabilities(target).recordInClosedHistory &&
+        recordRecentRef.current &&
+        historyGeneration.current === closeGeneration
+      ) {
+        const stateBeforeClose = useAppStore.getState();
+        const latest = stateBeforeClose.tabs.find((tb) => tb.doc_id === docId) ?? target;
+        pushClosedTab({
+          uri: latest.uri,
+          viewState: stateBeforeClose.viewerStates[docId] ?? latest.view_state,
+          anchor: latest.last_anchor,
+          zoomScale: latest.zoom_scale,
+          wasDuplicate: stateBeforeClose.tabs.some(
+            (tb) => tb.doc_id !== docId && tb.uri === latest.uri,
+          ),
+        });
+      }
+      closeTab(docId);
+      if (useAppStore.getState().tabs.length === 0) {
+        clearImageDirectoryCache();
+        clearEpubSpineCache();
+      }
+      return true;
+    } finally {
+      closingDocIdsRef.current.delete(docId);
+    }
+  }
+  closeOneTabRef.current = closeOneTab;
+
+  async function handleCloseTab(docId: number) {
+    const state = useAppStore.getState();
+    if (state.pinnedDocIds.includes(docId)) return;
+    const viewId = state.viewBindings[docId]?.viewId;
+    if (viewId && hasDirtyViews([viewId])) {
+      if (!(await confirmCloseViews([viewId], 'tab'))) return;
+    }
+    await closeOneTab(docId);
+  }
+
+  async function handleReopenClosedTab() {
+    closeFileMenu();
+    if (!recordRecentRef.current) return;
+    const entry = popClosedTab();
+    if (!entry) return;
+    // Restores the closed instance's own position; a wasDuplicate entry
+    // reopens beside the surviving instance instead of focusing it.
+    await openDuplicateInstance(entry.uri, { carry: entry, allowDuplicate: entry.wasDuplicate });
+  }
+
+  /** Closes the given bar entries, documents and folders alike. Pinned ones and
+   *  failures stay open and visible. */
+  async function closeViews(refs: ViewRef[]) {
+    const state = useAppStore.getState();
+    const closable = refs.filter((ref) =>
+      ref.kind === 'directory'
+        ? !state.directoryTabs.find((d) => d.viewId === ref.viewId)?.pinned
+        : !state.pinnedDocIds.includes(ref.docId),
+    );
+    const viewIdsToCheck = closable
+      .map((ref) =>
+        ref.kind === 'directory' ? ref.viewId : state.viewBindings[ref.docId]?.viewId,
+      )
+      .filter((id): id is string => Boolean(id));
+    if (viewIdsToCheck.length > 0 && hasDirtyViews(viewIdsToCheck)) {
+      if (!(await confirmCloseViews(viewIdsToCheck, 'tab'))) return;
+    }
+    for (const ref of closable) {
+      if (ref.kind === 'directory') handleCloseDirectory(ref.viewId);
+      else await closeOneTab(ref.docId);
+    }
+  }
+
+  async function handleCloseTabsToRight(docId: number) {
+    closeTabMenu();
+    closeContextMenu();
+    const order = displayViewOrder(useAppStore.getState());
+    const at = order.findIndex((ref) => ref.kind === 'document' && ref.docId === docId);
+    if (at >= 0) await closeViews(order.slice(at + 1));
+  }
+
+  /** Without a document, keeps whatever is in front: a document or a folder. */
+  async function handleCloseOtherTabs(docId?: number) {
+    closeTabMenu();
+    closeContextMenu();
+    const state = useAppStore.getState();
+    const keep: ViewRef | null =
+      docId === undefined ? focusedView(state) : { kind: 'document', docId };
+    await closeViews(
+      displayViewOrder(state).filter((ref) =>
+        ref.kind === 'document'
+          ? keep?.kind !== 'document' || ref.docId !== keep.docId
+          : keep?.kind !== 'directory' || ref.viewId !== keep.viewId,
+      ),
+    );
+  }
+
+  async function handleCloseAllTabs() {
+    closeTabMenu();
+    closeContextMenu();
+    await closeViews(displayViewOrder(useAppStore.getState()));
+  }
+
+  // Saves what the next start restores (viewer positions, open tabs). Bounded and tolerant of
+  // errors: leaving must never wait on persistence.
+  const saveStateBeforeLeaving = useCallback(async () => {
+    await Promise.race([
+      Promise.all([
+        flushAllViewerStates(),
+        persistWorkspaceSession().catch(() => {}),
+        flushQuickAccess().catch(() => {}),
+      ]),
+      new Promise<void>((resolve) => window.setTimeout(resolve, 600)),
+    ]);
+  }, [persistWorkspaceSession]);
+
+  /** Ends the app: tray "Quit", or the close button when it does not hide to the tray. */
+  const handleAppQuit = useCallback(async () => {
+    if (closingWindowRef.current) return;
+    if (hasDirtyViews('all')) {
+      // Disarm the native tray quit watchdog and surface the window so the user can decide.
+      void engineClient.trayDeferQuit().catch(() => {});
+      if (!(await confirmCloseViews('all', 'quit'))) return;
+    }
+    closingWindowRef.current = true;
+    await saveStateBeforeLeaving();
+    await engineClient.windowClose().catch(() => {
+      closingWindowRef.current = false;
+    });
+  }, [closingWindowRef, saveStateBeforeLeaving]);
+  handleAppQuitRef.current = handleAppQuit;
+
+  const handleDetachTab = useCallback(
+    async (docId: number) => {
+      if (docId <= 0 || useAppStore.getState().hibernatedDocIds.includes(docId)) return;
+      if (editingSessionsRef.current[docId]) {
+        const viewId = useAppStore.getState().viewBindings[docId]?.viewId;
+        if (viewId && hasDirtyViews([viewId])) {
+          const res = await confirmCloseViewsDetailed([viewId], 'tab');
+          if (!res.proceed) return;
+        }
+        await handleExitEditMode(docId, false);
+      }
+      await flushViewerState(docId);
+      const state = useAppStore.getState();
+      const targetTab = state.tabs.find((tb) => tb.doc_id === docId);
+      if (!targetTab || state.hibernatedDocIds.includes(docId)) return;
+      const tabKey = state.viewBindings[docId]?.viewId ?? `tab-${docId}`;
+      try {
+        const epoch = await engineClient.windowClaimTab(windowId, tabKey);
+        if (!epoch) return;
+        defaultWindowHandoffGuard.claim(tabKey, windowId, epoch);
+        const pending = await engineClient.windowDetachTab(
+          windowId,
+          tabKey,
+          docId,
+          null,
+          null,
+          JSON.stringify({
+            tab: { ...targetTab, view_state: state.viewerStates[docId] ?? targetTab.view_state },
+            viewId: tabKey,
+            pinned: state.pinnedDocIds.includes(targetTab.doc_id),
+          }),
+        );
+        window.setTimeout(() => {
+          void engineClient.windowRollbackHandoff(pending.token).catch(() => {});
+        }, 15000);
+      } catch (err) {
+        // The source tab stays open and intact; say why nothing moved.
+        setLastError({ ...normalizeAppError(err), uri: targetTab.uri, docId });
+      }
+    },
+    [editingSessionsRef, handleExitEditMode, setLastError, windowId],
+  );
+
+  /** The close button, Alt+F4 and the taskbar: hide to the tray, or quit when that is off. */
+  const handleWindowClose = useCallback(async () => {
+    if (closingWindowRef.current) return;
+    if (isSecondaryWindow) {
+      if (hasDirtyViews('all') && !(await confirmCloseViews('all', 'window'))) return;
+      closingWindowRef.current = true;
+      await saveStateBeforeLeaving();
+      await engineClient.windowClose().catch(() => {
+        closingWindowRef.current = false;
+      });
+      return;
+    }
+    // Bootstrap may not have read the preference yet; quitting now would
+    // violate a saved close-to-tray setting. Wait (bounded) for it.
+    await withDeadline(closePrefReadyRef.current?.promise ?? Promise.resolve(), 3000);
+    if (closingWindowRef.current) return;
+    if (!closeToTrayRef.current) {
+      await handleAppQuit();
+      return;
+    }
+    closingWindowRef.current = true;
+    // Saved now because a hidden app can be ended without another chance, e.g. at sign-out.
+    await saveStateBeforeLeaving();
+    if (!trayReadyRef.current) {
+      // The tray icon is normally created during bootstrap; if the user beat
+      // it here, create it now rather than quitting against the preference.
+      await sendTrayLabelsRef.current().catch(() => {});
+    }
+    // Unmount viewers, close non-protected backend sessions, and drop shell caches
+    // BEFORE hiding so Rust's `window_hide_to_tray` trims memory on an idle session set.
+    setTrayHibernated(true);
+    const {
+      tabs: openTabs,
+      hibernatedDocIds: alreadyHibernated,
+      protectedDocIds,
+    } = useAppStore.getState();
+    const toCloseDocIds: number[] = [];
+    for (const tb of openTabs) {
+      // Never hibernate ephemeral, draft, canvas, or actively edited tabs: closing
+      // them would destroy unsaved buffers or trap draft tabs on wake.
+      if (
+        !resolveViewCapabilities(tb, {
+          isEditing: Boolean(editingSessionsRef.current[tb.doc_id]),
+        }).allowTrayHibernation
+      ) {
+        continue;
+      }
+      if (!alreadyHibernated.includes(tb.doc_id) && !protectedDocIds.includes(tb.doc_id)) {
+        markDocHibernated(tb.doc_id);
+        toCloseDocIds.push(tb.doc_id);
+      }
+    }
+    clearImageDirectoryCache();
+    clearEpubSpineCache();
+    if (toCloseDocIds.length > 0) {
+      await Promise.all(toCloseDocIds.map((docId) => engineClient.docClose(docId).catch(() => {})));
+    }
+    // The native hide command clears topmost; a prior toggle must finish before that reset.
+    await pinWindowRequest.current;
+    const hidden = await engineClient.windowHideToTray().catch(() => false);
+    if (hidden) {
+      setAlwaysOnTop(false);
+      closingWindowRef.current = false;
+      return;
+    }
+    if (hasDirtyViews('all') && !(await confirmCloseViews('all', 'window'))) {
+      setTrayHibernated(false);
+      closingWindowRef.current = false;
+      return;
+    }
+    setTrayHibernated(false);
+    // No tray icon to come back from: close for real.
+    await engineClient.windowClose().catch(() => {
+      closingWindowRef.current = false;
+    });
+  }, [
+    closePrefReadyRef,
+    closeToTrayRef,
+    closingWindowRef,
+    editingSessionsRef,
+    handleAppQuit,
+    isSecondaryWindow,
+    markDocHibernated,
+    pinWindowRequest,
+    saveStateBeforeLeaving,
+    sendTrayLabelsRef,
+    setAlwaysOnTop,
+    setTrayHibernated,
+    trayReadyRef,
+  ]);
+  handleWindowCloseRef.current = handleWindowClose;
+
+  return {
+    closeOneTab,
+    handleCloseTab,
+    handleReopenClosedTab,
+    closeViews,
+    handleCloseTabsToRight,
+    handleCloseOtherTabs,
+    handleCloseAllTabs,
+    handleCloseDirectory,
+    handleDetachTab,
+    handleAppQuit,
+    handleWindowClose,
+  };
+}
