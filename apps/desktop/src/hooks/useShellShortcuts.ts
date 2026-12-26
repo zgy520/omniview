@@ -1,11 +1,19 @@
 import { useEffect, useRef, type MutableRefObject } from 'react';
+import { copyFileName } from '../components/FileContextMenuActions';
 import { engineClient } from '../services/engineClient';
 import { displayViewOrder, focusedView, useAppStore, type ViewRef } from '../store/appStore';
 import { collectViewCommands } from '../utils/commandRegistry';
-import { matchesActionShortcut } from '../utils/customShortcuts';
+import {
+  FILE_SHORTCUTS,
+  formatShortcutFromEvent,
+  getEffectiveShortcut,
+  matchesActionShortcut,
+} from '../utils/customShortcuts';
 import { isPreviewTab, previewKeyAction } from '../utils/explorerPreview';
 import { markBootStage, markInteractiveAfterNextFrame } from '../utils/perfTrace';
+import { formatResourceUriLocation } from '../utils/resourceUri';
 import { matchesShortcut, registerShellKeyHandlers, type ParsedShortcut } from '../utils/shortcut';
+import { isNonFileViewUri } from '../viewers/viewRegistry';
 
 export interface UseShellShortcutsOptions {
   snapshotKeysRef: MutableRefObject<ParsedShortcut | null>;
@@ -31,6 +39,10 @@ export interface UseShellShortcutsOptions {
   togglePalette: () => void;
   toggleSettings: () => void;
   toggleShortcuts: () => void;
+  openWithDefaultApp?: (uri: string) => void;
+  revealInFolder?: (uri: string) => void;
+  copyFilePath?: (fullPath: string) => void;
+  toggleFavorite?: (uri: string) => void;
 }
 
 /**
@@ -87,6 +99,46 @@ export function useShellShortcuts(options: UseShellShortcutsOptions) {
               else void h.promotePreviewTab(focused.doc_id);
               return true;
             }
+          }
+        }
+        if (!ctx.isEditable && target?.kind === 'document') {
+          const pressed =
+            (ctx.mod || e.altKey || e.key.startsWith('F')) &&
+            formatShortcutFromEvent(e)?.toLowerCase();
+          const action =
+            pressed &&
+            FILE_SHORTCUTS.find(
+              ({ id }) => getEffectiveShortcut(id, overrides).toLowerCase() === pressed,
+            );
+          if (action) {
+            const tab = state.tabs.find((tb) => tb.doc_id === target.docId);
+            if (
+              !tab ||
+              isNonFileViewUri(tab.uri) ||
+              (action.id === 'toggle_favorite' && isPreviewTab(tab))
+            ) {
+              return false;
+            }
+            e.preventDefault();
+            if (e.repeat) return true;
+            switch (action.id) {
+              case 'open_default':
+                h.openWithDefaultApp?.(tab.uri);
+                break;
+              case 'reveal_file':
+                h.revealInFolder?.(tab.uri);
+                break;
+              case 'copy_path':
+                h.copyFilePath?.(formatResourceUriLocation(tab.uri, tab.metadata.title).fullPath);
+                break;
+              case 'copy_name':
+                copyFileName(tab.uri);
+                break;
+              case 'toggle_favorite':
+                h.toggleFavorite?.(tab.uri);
+                break;
+            }
+            return true;
           }
         }
         if (ctx.mod && !e.altKey && !e.isComposing && e.key.toLowerCase() === 'n') {

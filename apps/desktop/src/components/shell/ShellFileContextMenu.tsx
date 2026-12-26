@@ -97,9 +97,10 @@ export function ShellFileContextMenu({
   ] as const;
   const item = (id: string, label: string, run?: () => void, shortcut?: string) => run && (
     <button key={id} type="button" role="menuitem" data-testid={id}
+      aria-keyshortcuts={shortcut?.replace(/^Ctrl\+/, 'Control+')}
       className={`ov-menu-item justify-between ${id === 'ctx-close-all' ? 'ov-menu-item-danger' : ''}`}
       onClick={() => { onCloseMenu(); run(); }}>
-      {label}{shortcut && <kbd className="ov-kbd shrink-0">{shortcut}</kbd>}
+      {label}
     </button>
   );
   const separator = <div className="ov-menu-separator" />;
@@ -134,14 +135,11 @@ export function ShellFileContextMenu({
         {separator}
         {canDuplicate && onDuplicateInSplit && item('ctx-duplicate-split-btn', t('app_shell.duplicate_in_split'), () => onDuplicateInSplit(tabId))}
         {canDetach && onDetachTab && item('ctx-detach-tab-btn', t('app_shell.detach_tab_to_window'), () => onDetachTab(tabId))}
-        {separator}
-        {!isNonFile && item('ctx-reload-file-btn', t('app_shell.reload_file'), () => onReloadTab(tabId), shortcut('reload_tab'))}
       </>}
       {!focusedObject && <>
-        {body && separator}
         <FileContextMenuActions resourceUri={menu.uri} docId={targetDocId ?? undefined}
-          inline={menu.origin === 'file'} shortcutOverrides={shortcutOverrides}
-          onReload={tabId === null && targetDocId !== null && !isNonFile ? () => onReloadTab(targetDocId) : undefined}
+          shortcutOverrides={shortcutOverrides}
+          onReload={targetDocId !== null && !isNonFile ? () => onReloadTab(targetDocId) : undefined}
           onRevealInFolder={() => onRevealInFolder(menu.uri)}
           onOpenWithDefaultApp={() => onOpenWithDefaultApp(menu.uri)}
           onCopyPath={() => onCopyFilePath(formatResourceUriLocation(menu.uri, targetTab?.metadata.title).fullPath)}

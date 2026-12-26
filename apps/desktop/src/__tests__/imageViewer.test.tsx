@@ -577,14 +577,12 @@ describe('ImageViewer component', () => {
     const stage = screen.getByTestId('image-stage');
     fireEvent.contextMenu(stage, { clientX: 200, clientY: 180 });
     expect(await screen.findByTestId('image-context-menu')).toBeInTheDocument();
-    fireEvent.click(await screen.findByTestId('ctx-file-actions'));
     expect(screen.getByTestId('image-ctx-copy-path')).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('image-ctx-open-default-app'));
     expect(openDefaultSpy).toHaveBeenCalledWith(manySiblings[5].uri);
 
     fireEvent.contextMenu(stage, { clientX: 200, clientY: 180 });
     expect(await screen.findByTestId('image-context-menu')).toBeInTheDocument();
-    fireEvent.click(await screen.findByTestId('ctx-file-actions'));
     fireEvent.click(screen.getByTestId('image-ctx-reveal-folder'));
     expect(revealSpy).toHaveBeenCalledWith(manySiblings[5].uri);
 

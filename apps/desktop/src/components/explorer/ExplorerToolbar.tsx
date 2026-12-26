@@ -26,7 +26,7 @@ import {
   IconViewGrid,
   IconViewList,
 } from '../Icons';
-import { parentDirectoryUri } from './directoryUri';
+import { parentDirectoryUri, sameDirectoryUri } from './directoryUri';
 import type { ExplorerDensity } from './ExplorerView';
 
 export interface BreadcrumbItem {
@@ -49,6 +49,7 @@ export interface SiblingMenuState {
 export interface ExplorerToolbarProps {
   uri: string;
   parent: string | null;
+  workRoot?: string | null;
   crumbs: BreadcrumbItem[];
   canBack: boolean;
   canForward: boolean;
@@ -102,6 +103,7 @@ export interface ExplorerToolbarProps {
 export function ExplorerToolbar({
   uri,
   parent,
+  workRoot,
   crumbs,
   canBack,
   canForward,
@@ -335,7 +337,7 @@ export function ExplorerToolbar({
                 >
                   {crumb.label}
                 </button>
-                {parentDirectoryUri(crumb.uri) && (
+                {(!workRoot || !sameDirectoryUri(workRoot, crumb.uri)) && parentDirectoryUri(crumb.uri) && (
                   <button
                     type="button"
                     aria-label={t('explorer.siblings')}

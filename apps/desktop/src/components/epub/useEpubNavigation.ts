@@ -20,6 +20,7 @@ import {
   isZoomInShortcut,
   isZoomOutShortcut,
   isZoomResetShortcut,
+  isPropertiesShortcut,
   registerDocumentKeyHandler,
 } from '../../utils/shortcut';
 import { emitZoomFeedback } from '../../utils/viewportFitRegistry';
@@ -494,7 +495,7 @@ export function useEpubNavigation({
         actionsRef.current.onPrint?.();
         return true;
       }
-      if (e.altKey && !ctx.mod && !e.shiftKey && e.key === 'Enter') {
+      if (isPropertiesShortcut(e, ctx)) {
         e.preventDefault();
         actionsRef.current.onToggleProperties?.();
         return true;

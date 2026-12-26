@@ -79,6 +79,7 @@ import { getViewportFitController } from './utils/viewportFitRegistry';
 import { parseWindowLaunchContext, setLocalWindowId } from './utils/windowHandoff';
 import {
   createCanvasViewTab,
+  isNonFileViewUri,
   resolveViewCapabilities,
   resolveViewDescriptor,
 } from './viewers/viewRegistry';
@@ -727,6 +728,10 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     togglePalette: () => setPaletteOpen((prev) => !prev),
     toggleSettings: () => setSettingsEntry((prev) => (prev ? null : 'appearance')),
     toggleShortcuts: () => setShortcutsOpen((prev) => !prev),
+    openWithDefaultApp: (uri: string) => void openActions.handleOpenWithDefaultApp(uri),
+    revealInFolder: (uri: string) => void openActions.handleRevealInFolder(uri),
+    copyFilePath: (fullPath: string) => void openActions.handleCopyFilePath(fullPath),
+    toggleFavorite: (uri: string) => historyAndPrefs.handleToggleFavoriteByUri(uri),
   });
 
   function retryShellError(error: (typeof shellErrors)[number]) {
@@ -1340,6 +1345,13 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
               : undefined
           }
           format={focusedTab?.metadata.mime_or_ext.toLowerCase()}
+          fileActions={
+            focusedTab && !isNonFileViewUri(focusedTab.uri)
+              ? isPreviewTab(focusedTab)
+                ? 'preview'
+                : 'document'
+              : undefined
+          }
           controller={shortcutsOpen ? getViewportFitController(focusedDocId) : null}
           snapshotShortcut={snapshotShortcut}
           shortcutOverrides={shortcutOverrides}

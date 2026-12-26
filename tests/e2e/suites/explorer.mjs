@@ -34,6 +34,42 @@ async function library(ui, app) {
 
 export const explorer = [
   {
+    name: 'directory-focus', checks: ['EXP-70:1','EXP-70:2','EXP-70:3'],
+    async run(ui, app) {
+      const base = join(app.dir, 'projects');
+      const deep = join(base, 'spring', 'src', 'main', 'java', 'service');
+      await mkdir(deep, { recursive: true });
+      await mkdir(join(base, 'tools'), { recursive: true });
+      await writeFile(join(deep, 'handler.txt'), 'SERVICE');
+      await writeFile(join(base, 'tools', 'build.txt'), 'TOOLS');
+      await ui.folder('projects/');
+      await ui.expect('focus is default', "visible(id('explorer-focus-find')) && visible(row('spring'))");
+      await ui.hit('explorer-set-root');
+      await ui.expect('working folder bounds breadcrumbs', "text(id('explorer-crumbs'))==='projects' && btn('Up one level').disabled");
+      await ui.double("row('spring')");
+      await ui.wait("visible(row('src')) && text(id('explorer-direct')).includes('service')");
+      await ui.click("find('button','service',id('explorer-direct'))");
+      await ui.expect('one jump enters the last folder', "visible(row('handler.txt'))");
+      await ui.button('Back');
+      await ui.expect('back skips intermediate folders', "visible(row('src'))");
+      await ui.click("find('button','tools',id('explorer-focus'))");
+      await ui.expect('sibling switch', "visible(row('build.txt'))");
+      await ui.hit('explorer-mode-tree');
+      await ui.expect('tree is scoped', "visible(id('explorer-work-root')) && !id('explorer-focus')");
+      await ui.open('unicode'); await ui.wait("!id('explorer-view')");
+      await ui.click("tab('tools')");
+      await ui.expect('switch back restores working root and mode', "visible(id('explorer-work-root')) && id('explorer-mode-tree').ariaPressed==='true'");
+      await ui.hit('explorer-mode-focus');
+      await ui.hit('explorer-focus-find'); await ui.type('service');
+      await ui.hit('explorer-focus-recursive');
+      await ui.wait("text(id('explorer-focus-deep')).includes('service')");
+      await ui.click("find('button','service',id('explorer-focus-deep'))");
+      await ui.expect('search result opens in the same view', "visible(row('handler.txt'))");
+      await ui.hit('explorer-unset-root');
+      await ui.expect('full ancestry returns', "all('button',id('explorer-crumbs')).length>12 && !id('explorer-work-root')");
+    },
+  },
+  {
     name: 'directory-narrow-keyboard', checks: ['EXP-53:1','EXP-53:2','EXP-54:1','EXP-56:1'],
     async run(ui, app) {
       const dir = join(app.dir, 'narrow');

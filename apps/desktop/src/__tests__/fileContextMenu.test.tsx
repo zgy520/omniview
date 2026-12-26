@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
@@ -73,6 +73,7 @@ describe('File tab and recent card right-click context menu', () => {
     useAppStore.setState({
       tabs: [tabReport, tabNotes],
       activeDocId: null,
+      shortcutOverrides: {},
       recentFiles: [recentEpub],
       lastError: null,
       shellErrors: [],
@@ -107,10 +108,9 @@ describe('File tab and recent card right-click context menu', () => {
     expect(screen.getByText('Close Other Tabs')).toBeInTheDocument();
     expect(screen.getByText('Close All Tabs')).toBeInTheDocument();
 
-    fireEvent.click(within(menu).getByTestId('ctx-file-actions'));
-    expect(screen.getByText('Show in system file manager')).toBeInTheDocument();
+    expect(screen.getByText('Open Containing Folder')).toBeInTheDocument();
     expect(screen.getByText('Open with Default App')).toBeInTheDocument();
-    expect(within(menu).getByTestId('ctx-copy-path-btn')).toHaveTextContent('Copy File Path');
+    expect(within(menu).getByTestId('ctx-copy-path-btn')).toHaveTextContent('Copy path');
     const writeTextMock = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
@@ -125,8 +125,7 @@ describe('File tab and recent card right-click context menu', () => {
     fireEvent.contextMenu(notesTabBtn);
     await screen.findByTestId('file-context-menu');
 
-    fireEvent.click(screen.getByTestId('ctx-file-actions'));
-    fireEvent.click(screen.getByText('Show in system file manager'));
+    fireEvent.click(screen.getByText('Open Containing Folder'));
     await waitFor(() => {
       expect(revealSpy).toHaveBeenCalledWith('file:///D:/docs/notes.md');
     });
@@ -142,13 +141,12 @@ describe('File tab and recent card right-click context menu', () => {
     const recentCard = await screen.findByText('recent.epub');
     fireEvent.contextMenu(recentCard);
     expect(await screen.findByTestId('file-context-menu')).toBeInTheDocument();
-    fireEvent.click(screen.getByText('Show in system file manager'));
+    fireEvent.click(screen.getByText('Open Containing Folder'));
     await waitFor(() => {
       expect(revealSpy).toHaveBeenCalledWith('file:///D:/docs/recent.epub');
     });
 
     fireEvent.contextMenu(screen.getByText('report.pdf'));
-    fireEvent.click(await screen.findByTestId('ctx-file-actions'));
     fireEvent.click(await screen.findByTestId('ctx-open-default-app-btn'));
     await waitFor(() => {
       expect(openDefaultSpy).toHaveBeenCalledWith('file:///D:/docs/report.pdf');
@@ -425,10 +423,42 @@ describe('File tab and recent card right-click context menu', () => {
     // 5. Switch back to image tab (now index 1 -> Ctrl+2): image context menu groups file actions and leaves close on the tab
     fireEvent.keyDown(window, { key: '2', ctrlKey: true });
     const stage = await screen.findByTestId('image-stage');
+    const chord = (key: string) => fireEvent.keyDown(window, { key, ctrlKey: true, shiftKey: true });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    chord('n');
+    expect(writeText).toHaveBeenLastCalledWith('photo.png');
+    chord('p');
+    expect(writeText).toHaveBeenLastCalledWith('D:\\docs\\photo.png');
+    chord('r');
+    expect(revealSpy).toHaveBeenCalledExactlyOnceWith(imageTab.uri);
+    chord('o');
+    expect(openDefaultSpy).toHaveBeenCalledExactlyOnceWith(imageTab.uri);
+    act(() => useAppStore.getState().setShortcutOverrides({
+      open_default: 'Ctrl+Shift+J', properties: 'Ctrl+Shift+I',
+    }));
+    chord('o');
+    expect(openDefaultSpy).toHaveBeenCalledTimes(1);
+    chord('j');
+    expect(openDefaultSpy).toHaveBeenCalledTimes(2);
+    fireEvent.keyDown(window, { key: 'Enter', altKey: true });
+    expect(screen.queryByTestId('image-exif-sidebar')).toBeNull();
+    chord('i');
+    expect(await screen.findByTestId('image-exif-sidebar')).toBeVisible();
+    chord('i');
+    chord('d');
     fireEvent.contextMenu(stage, { clientX: 160, clientY: 160 });
     const imgMenu = await screen.findByTestId('image-context-menu');
-    fireEvent.click(screen.getByTestId('ctx-file-actions'));
-    expect(within(imgMenu).getByTestId('image-ctx-reload')).toBeInTheDocument();
+    expect(within(imgMenu).getByTestId('ctx-toggle-favorite')).toHaveTextContent('Remove from Favorites');
+    expect(imgMenu.querySelector('kbd')).toBeNull();
+    expect(imgMenu).not.toHaveTextContent(/Ctrl\+|Shift\+/);
+    expect(within(imgMenu).getByTestId('ctx-properties')).toHaveAttribute('aria-keyshortcuts', 'Control+Shift+I');
+    expect(within(imgMenu).getByTestId('image-ctx-open-default-app')).toHaveAttribute('aria-keyshortcuts', 'Control+Shift+J');
+    expect(within(imgMenu).getByTestId('image-ctx-reload')).toHaveAttribute('aria-keyshortcuts', 'Control+R');
+    chord('j');
+    expect(openDefaultSpy).toHaveBeenCalledTimes(2);
+    openDefaultSpy.mockClear();
+    revealSpy.mockClear();
     expect(within(imgMenu).getByTestId('image-ctx-open-default-app')).toBeInTheDocument();
     expect(within(imgMenu).getByTestId('image-ctx-copy-path')).toBeInTheDocument();
     expect(within(imgMenu).getByTestId('image-ctx-reveal-folder')).toBeInTheDocument();
@@ -438,12 +468,10 @@ describe('File tab and recent card right-click context menu', () => {
     expect(openDefaultSpy).toHaveBeenCalledWith('file:///D:/docs/photo.png');
 
     fireEvent.contextMenu(stage, { clientX: 160, clientY: 160 });
-    fireEvent.click(await screen.findByTestId('ctx-file-actions'));
     fireEvent.click(within(await screen.findByTestId('image-context-menu')).getByTestId('image-ctx-reveal-folder'));
     expect(revealSpy).toHaveBeenCalledWith('file:///D:/docs/photo.png');
 
     fireEvent.contextMenu(stage, { clientX: 160, clientY: 160 });
-    fireEvent.click(await screen.findByTestId('ctx-file-actions'));
     fireEvent.click(within(await screen.findByTestId('image-context-menu')).getByTestId('image-ctx-reload'));
     await waitFor(() => {
       expect(docOpenSpy).toHaveBeenCalledWith('file:///D:/docs/photo.png', { recentEpoch: 1 });

@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useModalFocusTrap } from '../utils/focusTrap';
-import { getEffectiveShortcut, type ShortcutOverrides } from '../utils/customShortcuts';
+import { FILE_SHORTCUTS, getEffectiveShortcut, type ShortcutOverrides } from '../utils/customShortcuts';
 import { DISMISS_PRIORITY, registerDismissible } from '../utils/shortcut';
 import type { ViewportFitController } from '../utils/viewportFitRegistry';
 import { bookmarkCapability, commandsForBookmarkCapability } from '../viewers/bookmarkCapability';
@@ -24,6 +24,7 @@ interface ShortcutCheatsheetModalProps {
   activeViewerKind?: string | null;
   isExplorerActive?: boolean;
   viewId?: string;
+  fileActions?: 'preview' | 'document';
   format?: string;
   controller?: ViewportFitController | null;
   snapshotShortcut: string;
@@ -40,6 +41,7 @@ export function ShortcutCheatsheetModal({
   activeViewerKind,
   isExplorerActive = false,
   viewId,
+  fileActions,
   format,
   controller,
   snapshotShortcut,
@@ -74,7 +76,8 @@ export function ShortcutCheatsheetModal({
         { keys: 'F11', labelKey: 'app_shell.zen_mode' },
         { keys: 'Esc', labelKey: 'shortcuts.action_dismiss' },
         { keys: 'Ctrl+N', labelKey: 'shortcuts.action_new_draft' },
-        ...(!isExplorerActive
+        ...(!isExplorerActive &&
+        !(fileActions && getEffectiveShortcut('copy_name', shortcutOverrides).toLowerCase() === 'ctrl+shift+n')
           ? [{ keys: 'Ctrl+Shift+N', labelKey: 'shortcuts.action_open_canvas' }]
           : []),
         ...(snapshotShortcut
@@ -101,6 +104,13 @@ export function ShortcutCheatsheetModal({
     const isCanvasKind = activeViewerKind === 'canvas_page';
     const entries: ShortcutEntry[] = commandsForBookmarkCapability(viewId ? bookmarkCapability(viewId) : undefined)
       .map(cmd => ({ keys: cmd.shortcut, labelKey: cmd.label }));
+    if (fileActions) {
+      for (const { id, labelKey } of FILE_SHORTCUTS) {
+        if (id === 'toggle_favorite' && fileActions === 'preview') continue;
+        const keys = getEffectiveShortcut(id, shortcutOverrides);
+        if (keys) entries.push({ keys, labelKey });
+      }
+    }
     if (controller?.toggleFind && !isEditorKind && !isCanvasKind) entries.push(
       { keys: 'Ctrl+F', labelKey: 'menu.find' },
       { keys: 'F3 / Shift+F3', labelKey: 'shortcuts.action_find_step' },
@@ -108,7 +118,7 @@ export function ShortcutCheatsheetModal({
     if (controller?.zoomIn && controller.zoomOut && !isCanvasKind) entries.push({ keys: 'Ctrl++ / Ctrl+-', labelKey: 'shortcuts.action_zoom_step' });
     if (controller?.resetZoom && !isCanvasKind) entries.push({ keys: 'Ctrl+0', labelKey: 'menu.zoom_reset' });
     if (controller?.print && format !== 'docx') entries.push({ keys: 'Ctrl+P', labelKey: 'menu.print' });
-    if (controller?.openProperties) entries.push({ keys: 'Alt+Enter', labelKey: controller.propertiesLabelKey ?? 'menu.document_properties' });
+    if (controller?.openProperties) entries.push({ keys: getEffectiveShortcut('properties', shortcutOverrides), labelKey: controller.propertiesLabelKey ?? 'menu.document_properties' });
     if (entries.length) groups.push({
       id: 'document',
       titleKey: 'shortcuts.group_document',

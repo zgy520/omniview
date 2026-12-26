@@ -1,3 +1,4 @@
+import { matchesActionShortcut } from './customShortcuts';
 import { focusedView, useAppStore } from '../store/appStore';
 import { isPreviewBodyFocused, isPreviewDocId } from '../viewers/ViewerHostModeContext';
 
@@ -147,6 +148,11 @@ export interface ShortcutDispatchContext {
   readonly mod: boolean;
   readonly originTarget: EventTarget | null;
   readonly isEditable: boolean;
+}
+
+export function isPropertiesShortcut(e: KeyboardEvent, ctx: ShortcutDispatchContext): boolean {
+  return !ctx.isEditable && !e.repeat &&
+    matchesActionShortcut(e, 'properties', useAppStore.getState().shortcutOverrides);
 }
 
 export type KeyHandler = (e: KeyboardEvent, ctx: ShortcutDispatchContext) => boolean;

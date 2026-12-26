@@ -141,7 +141,7 @@ export function ShortcutBindingsSection({
                       : 'border-[var(--ov-border)] bg-[var(--ov-bg)] text-[var(--ov-fg)] hover:border-[var(--ov-accent)]'
                   }`}
                 >
-                  {isRecording ? t('key_bindings.recording') : effective}
+                  {isRecording ? t('key_bindings.recording') : effective || '—'}
                 </button>
                 {isModified && (
                   <button

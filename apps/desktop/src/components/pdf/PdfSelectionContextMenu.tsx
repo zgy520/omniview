@@ -55,6 +55,7 @@ export function PdfSelectionContextMenu({
     <ContextMenu menuRef={menuRef} x={menu.x} y={menu.y} testId="pdf-selection-context-menu" onClose={onClose}>
       <button
         type="button"
+        aria-keyshortcuts="Control+C"
         role="menuitem"
         data-testid="pdf-ctx-copy-raw"
         onClick={() => {
@@ -64,7 +65,6 @@ export function PdfSelectionContextMenu({
         className="ov-menu-item justify-between"
       >
         <span>{t('pdf_viewer.ctx_copy_raw')}</span>
-        <kbd className="ov-kbd">Ctrl+C</kbd>
       </button>
 
       <button

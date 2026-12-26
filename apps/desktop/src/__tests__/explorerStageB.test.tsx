@@ -204,6 +204,7 @@ describe('EXP-04 ExplorerView navigation', () => {
     );
     await waitFor(() => expect(screen.getAllByTestId('explorer-item')).toHaveLength(3));
 
+    fireEvent.click(screen.getByTestId('explorer-mode-tree'));
     // Tree arrow expands without navigating.
     fireEvent.click(screen.getByTestId('explorer-tree-toggle-file:///root/'));
     await waitFor(() => expect(screen.getByTestId('explorer-tree-toggle-file:///root/alpha/')).toBeTruthy());
@@ -792,6 +793,7 @@ describe('EXP-09 quick access', () => {
       </I18nextProvider>,
     );
 
+    fireEvent.click(screen.getByTestId('explorer-mode-tree'));
     const nav = await screen.findByRole('navigation', { name: 'Locations' });
     await waitFor(() => {
       const activeNode = nav.querySelector('[data-active="true"]');

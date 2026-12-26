@@ -178,13 +178,24 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     expect(screen.getByTestId('log-line-270000')).toHaveTextContent(LONG_ID);
   });
 
+  it('fits first-level file shortcuts with a long local file name', async () => {
+    const tab = textTab(530, LONG_FILE, 'log');
+    mockTextDocument([LONG_WORDS]);
+    await renderWithI18n(<TextViewer tab={tab} onReloadTab={vi.fn()} />);
+    fireEvent.contextMenu(await screen.findByTestId('log-line-0'));
+    expect(screen.getByTestId('log-context-menu')).not.toHaveTextContent('Ctrl+');
+    expect(screen.getByTestId('text-ctx-copy-path')).toHaveAttribute('aria-keyshortcuts', 'Control+Shift+P');
+    expect(screen.getByTestId('ctx-copy-name')).toHaveAttribute('aria-keyshortcuts', 'Control+Shift+N');
+    assertNoLayoutViolations();
+  });
+
   it('keeps clipboard text actions local even with long names and content', async () => {
     const tab = { ...textTab(529, LONG_FILE, 'log'), uri: 'memory://ephemeral/qa/clipboard.log' };
     mockTextDocument([LONG_WORDS]);
     await renderWithI18n(<TextViewer tab={tab} onReloadTab={vi.fn()} onCloseTab={vi.fn()} />);
     fireEvent.contextMenu(await screen.findByTestId('log-line-0'));
     expect(await screen.findByTestId('ctx-find')).toBeVisible();
-    expect(screen.queryByTestId('ctx-file-actions')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('ctx-copy-name')).not.toBeInTheDocument();
     for (const action of ['reload', 'reveal-folder', 'copy-path', 'open-default-app']) {
       expect(screen.queryByTestId(`text-ctx-${action}`)).not.toBeInTheDocument();
     }
@@ -838,7 +849,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     fireEvent.contextMenu(link, { clientX: 40, clientY: 60 });
     const menu = await screen.findByTestId('file-context-menu');
     expect(within(menu).getByTestId('ctx-viewer-md-copy-link')).toBeInTheDocument();
-    expect(within(menu).queryByTestId('ctx-file-actions')).not.toBeInTheDocument();
+    expect(within(menu).queryByTestId('ctx-copy-name')).not.toBeInTheDocument();
     assertNoLayoutViolations();
   });
 
@@ -2687,6 +2698,10 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     expect((await screen.findAllByText(LONG_FILE)).length).toBeGreaterThan(0);
     assertNoLayoutViolations();
     vi.mocked(explorerClient.snapshotOpen).mockRejectedValueOnce(new Error('offline'));
+    expect(screen.getByTestId('explorer-focus')).toHaveTextContent(longDir);
+    fireEvent.change(screen.getByTestId('explorer-focus-find'), { target: { value: longDir } });
+    assertNoLayoutViolations();
+    fireEvent.click(screen.getByTestId('explorer-mode-tree'));
     fireEvent.click(await screen.findByTestId('explorer-tree-toggle-file:///D:/docs/'));
     await screen.findByTestId('explorer-tree-retry');
     assertNoLayoutViolations();
@@ -2780,6 +2795,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       assertNoLayoutViolations();
       fireEvent.pointerDown(document.body);
       expect(options).not.toBeInTheDocument();
+      fireEvent.click(screen.getByTestId('explorer-mode-tree'));
       const expand = screen.getByTestId('explorer-tree-toggle-file:///D:/docs/');
       fireEvent.click(expand);
       await waitFor(() => expect(screen.getByRole('navigation')).toHaveTextContent(LONG_FILE));

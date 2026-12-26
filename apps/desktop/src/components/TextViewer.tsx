@@ -47,6 +47,7 @@ import {
   isZoomOutShortcut,
   isZoomResetShortcut,
   registerDismissible,
+  isPropertiesShortcut,
   registerDocumentKeyHandler,
 } from '../utils/shortcut';
 import { emitZoomFeedback, registerViewportFitController } from '../utils/viewportFitRegistry';
@@ -2202,7 +2203,7 @@ export function TextViewer({
   // Keyboard shortcuts: Ctrl+F, Ctrl+G, F2 / Shift+F2 bookmarks, Alt+Z/T/H, font zoom, source scrolling
   useEffect(() => {
     return registerDocumentKeyHandler(tab.doc_id, (e, ctx) => {
-      if (e.altKey && !ctx.mod && !e.shiftKey && e.key === 'Enter' && !ctx.isEditable) {
+      if (isPropertiesShortcut(e, ctx)) {
         e.preventDefault();
         setPropertiesOpen((v) => !v);
         return true;
