@@ -79,7 +79,10 @@ const MENU_ITEM_SELECTOR =
   '[role="menuitem"]:not([disabled]), [role="menuitemcheckbox"]:not([disabled]), [role="menuitemradio"]:not([disabled])';
 
 export function getMenuItems(container: HTMLElement): HTMLElement[] {
-  return Array.from(container.querySelectorAll<HTMLElement>(MENU_ITEM_SELECTOR));
+  return Array.from(container.querySelectorAll<HTMLElement>(MENU_ITEM_SELECTOR)).filter((el) => {
+    const ownerMenu = el.closest('[role="menu"]');
+    return !ownerMenu || ownerMenu === container;
+  });
 }
 
 export function focusFirstMenuItem(container: HTMLElement | null): void {

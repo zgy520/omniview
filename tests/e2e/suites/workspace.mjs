@@ -53,9 +53,15 @@ export const workspace = [
       await key('End');
       await expect('last command scrolls into view', "active()===id('ctx-close-all') && active().getBoundingClientRect().bottom<=innerHeight");
       await hit('ctx-file-actions');
-      await expect('submenu scopes file operations', "!!id('ctx-copy-path-btn') && !id('ctx-close-all')");
+      await expect('flyout submenu opens beside parent menu within viewport', `(() => {
+        const sub=id('ctx-file-actions-submenu'), r=sub?.getBoundingClientRect();
+        return visible(sub) && r.left>=0 && r.right<=innerWidth && r.top>=0 && r.bottom<=innerHeight
+          && sub.contains(id('ctx-copy-path-btn')) && !sub.contains(id('ctx-close-all'))
+          && !id('ctx-back') && visible(id('ctx-close-all'));
+      })()`);
       await key('Escape');
-      await expect('escape returns to trigger', "!!id('ctx-file-actions') && active()===id('ctx-file-actions')");
+      await expect('escape closes flyout and returns to trigger',
+        "!id('ctx-file-actions-submenu') && !!id('ctx-file-actions') && active()===id('ctx-file-actions')");
       await key('Escape');
       await expect('second escape dismisses menu', "!id('file-context-menu')");
     },

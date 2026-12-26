@@ -149,8 +149,12 @@ describe('UI-11 context menu scope and navigation', () => {
     expect(within(menuSelected).queryByTestId('ctx-file-actions')).not.toBeInTheDocument();
     const filter = within(menuSelected).getByTestId('ctx-filter');
     fireEvent.keyDown(filter, { key: 'ArrowRight' });
-    expect(screen.getByTestId('ctx-filter-include')).toBeInTheDocument();
-    fireEvent.keyDown(screen.getByTestId('ctx-back'), { key: 'ArrowLeft' });
+    const filterSubmenu = screen.getByTestId('ctx-filter-submenu');
+    expect(within(menuSelected).queryByTestId('ctx-back')).not.toBeInTheDocument();
+    expect(within(menuSelected).getByTestId('ctx-copy-selection')).toBeVisible();
+    expect(within(filterSubmenu).getByTestId('ctx-filter-include')).toHaveFocus();
+    fireEvent.keyDown(screen.getByTestId('ctx-filter-include'), { key: 'ArrowLeft' });
+    expect(screen.queryByTestId('ctx-filter-submenu')).not.toBeInTheDocument();
     expect(screen.getByTestId('ctx-filter')).toHaveFocus();
     fireEvent.click(screen.getByTestId('ctx-copy-selection'));
     expect(writeText).toHaveBeenCalledWith('ERROR');
@@ -181,13 +185,16 @@ describe('UI-11 context menu scope and navigation', () => {
     const menu = await screen.findByTestId('json-node-context-menu');
     expect(within(menu).getByTestId('json-ctx-copy-value')).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('ctx-node-path'));
-    expect(within(menu).getByTestId('json-ctx-copy-path')).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId('ctx-back'));
-    fireEvent.click(screen.getByTestId('ctx-file-actions'));
-    expect(within(menu).getByTestId('json-ctx-reload')).toBeInTheDocument();
-    expect(within(menu).getByTestId('json-ctx-reveal-folder')).toBeInTheDocument();
-    expect(within(menu).getByTestId('json-ctx-open-default-app')).toBeInTheDocument();
-    expect(within(menu).getByTestId('json-ctx-copy-file-path')).toBeInTheDocument();
+    const pathSubmenu = within(menu).getByTestId('ctx-node-path-submenu');
+    expect(within(pathSubmenu).getByTestId('json-ctx-copy-path')).toBeInTheDocument();
+    expect(within(menu).queryByTestId('ctx-back')).not.toBeInTheDocument();
+    fireEvent.click(within(menu).getByTestId('ctx-file-actions'));
+    expect(within(menu).queryByTestId('json-ctx-copy-path')).not.toBeInTheDocument();
+    const fileSubmenu = within(menu).getByTestId('ctx-file-actions-submenu');
+    expect(within(fileSubmenu).getByTestId('json-ctx-reload')).toBeInTheDocument();
+    expect(within(fileSubmenu).getByTestId('json-ctx-reveal-folder')).toBeInTheDocument();
+    expect(within(fileSubmenu).getByTestId('json-ctx-open-default-app')).toBeInTheDocument();
+    expect(within(fileSubmenu).getByTestId('json-ctx-copy-file-path')).toBeInTheDocument();
     expect(within(menu).queryByText('Close Tab')).not.toBeInTheDocument();
 
     fireEvent.click(within(menu).getByTestId('json-ctx-open-default-app'));
@@ -295,5 +302,75 @@ describe('UI-11 context menu scope and navigation', () => {
     expect(within(menu).queryByTestId('image-ctx-close-tab')).not.toBeInTheDocument();
     expect(parseInt(menu.style.insetInlineStart, 10)).toBeLessThan(1200);
     expect(parseInt(menu.style.top, 10)).toBeLessThan(720);
+  });
+
+  it('opens flyout on hover, keeps open on click, closes on sibling hover, and supports Escape stack & RTL arrows', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const actions = makeSafeActions();
+    const onClose = vi.fn();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ImageContextMenu
+          x={120}
+          y={120}
+          onClose={onClose}
+          onCopyImage={vi.fn()}
+          onPrint={vi.fn()}
+          onFitWindow={vi.fn()}
+          onActualSize={vi.fn()}
+          onRotateCcw={vi.fn()}
+          onRotateCw={vi.fn()}
+          onReload={actions.onReload}
+          onRevealInFolder={actions.onRevealInFolder}
+          onOpenWithDefaultApp={actions.onOpenWithDefaultApp}
+          onCopyPath={actions.onCopyPath!}
+        />
+      </I18nextProvider>,
+    );
+
+    const trigger = screen.getByTestId('ctx-file-actions');
+    const group = trigger.parentElement!;
+
+    // Hover opens the flyout while keeping parent items visible.
+    fireEvent.pointerEnter(group, { pointerType: 'mouse' });
+    const submenu = await screen.findByTestId('ctx-file-actions-submenu');
+    expect(screen.getByTestId('image-ctx-copy-image')).toBeVisible();
+    expect(within(submenu).getByTestId('image-ctx-reload')).toBeInTheDocument();
+    expect(screen.queryByTestId('ctx-back')).not.toBeInTheDocument();
+
+    // Clicking an already-hovered trigger keeps the flyout open and focuses its first item.
+    fireEvent.click(trigger);
+    expect(screen.getByTestId('ctx-file-actions-submenu')).toBeInTheDocument();
+    expect(screen.getByTestId('image-ctx-reload')).toHaveFocus();
+
+    // Hovering a sibling non-group item immediately closes the flyout.
+    fireEvent.pointerOver(screen.getByTestId('image-ctx-copy-image'), { pointerType: 'mouse' });
+    expect(screen.queryByTestId('ctx-file-actions-submenu')).not.toBeInTheDocument();
+
+    // Parent Up/Down never enters a closed submenu; reopen and test Escape layering.
+    fireEvent.click(trigger);
+    expect(screen.getByTestId('ctx-file-actions-submenu')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByTestId('ctx-file-actions-submenu')).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // RTL arrows: ArrowLeft opens the flyout, ArrowRight closes it and returns focus to trigger.
+    const prevDir = document.documentElement.dir;
+    document.documentElement.dir = 'rtl';
+    try {
+      fireEvent.keyDown(trigger, { key: 'ArrowLeft' });
+      expect(screen.getByTestId('ctx-file-actions-submenu')).toBeInTheDocument();
+      expect(screen.getByTestId('image-ctx-reload')).toHaveFocus();
+      fireEvent.keyDown(screen.getByTestId('image-ctx-reload'), { key: 'ArrowRight' });
+      expect(screen.queryByTestId('ctx-file-actions-submenu')).not.toBeInTheDocument();
+      expect(trigger).toHaveFocus();
+    } finally {
+      document.documentElement.dir = prevDir;
+    }
   });
 });
