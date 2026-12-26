@@ -506,6 +506,72 @@ describe('EXP-36 moving around', () => {
     expect(screen.getByTestId('explorer-list').scrollTop).toBeGreaterThan(0);
   });
 
+  it('EXP-70 follows a single safe chain and stops before a link or ambiguous result', async () => {
+    disk['file:///D:/'] = [folder('x'), folder('other')];
+    disk['file:///D:/x/'] = [folder('src'), file('README')];
+    disk['file:///D:/x/src/'] = [folder('main')];
+    disk['file:///D:/x/src/main/'] = [{ ...folder('junction'), is_link: true }];
+    const onNavigate = vi.fn();
+    await mount({ onNavigate });
+    expect(screen.getByTestId('explorer-mode-focus')).toHaveAttribute('aria-pressed', 'true');
+    const trail = await screen.findByTestId('explorer-direct');
+    expect(trail).toHaveTextContent('main');
+    expect(trail).not.toHaveTextContent('junction');
+    expect(vi.mocked(explorerClient.snapshotOpen).mock.calls.some(([args]) => args.uri.endsWith('junction/'))).toBe(false);
+    fireEvent.click(trail.querySelectorAll('button')[1]);
+    expect(onNavigate).toHaveBeenCalledWith('dir-t', 'file:///D:/x/src/main/');
+    expect(row('README')).toBeVisible();
+  });
+
+  it('EXP-70 cancels delayed sibling reads and ignores obsolete results after switching modes', async () => {
+    disk['file:///D:/'] = [folder('x'), folder('obsolete')];
+    const cancel = vi.spyOn(explorerClient, 'cancel').mockResolvedValue(undefined);
+    const scan = vi.mocked(explorerClient.snapshotOpen).getMockImplementation()!;
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    vi.mocked(explorerClient.snapshotOpen).mockImplementation(async args => {
+      const result = await scan(args);
+      if (args.foldersOnly) await pending;
+      return result;
+    });
+    await mount();
+    await waitFor(() => expect(explorerClient.snapshotOpen).toHaveBeenCalledWith(
+      expect.objectContaining({ uri: 'file:///D:/', foldersOnly: true })));
+    fireEvent.click(screen.getByTestId('explorer-mode-tree'));
+    expect(cancel).toHaveBeenCalledTimes(1);
+    disk['file:///D:/'] = [folder('x'), folder('fresh')];
+    fireEvent.click(screen.getByTestId('explorer-mode-focus'));
+    await act(async () => finish());
+    await waitFor(() => expect(screen.getByTestId('explorer-focus')).toHaveTextContent('fresh'));
+    expect(screen.getByTestId('explorer-focus')).not.toHaveTextContent('obsolete');
+  });
+
+  it('EXP-70 keeps quick location separate from filtering and cancels an explicit recursive search', async () => {
+    disk['file:///D:/x/'] = [folder('reports'), folder('projects'), file('notes.txt')];
+    const search = vi.spyOn(explorerClient, 'searchStart').mockResolvedValue({ search_id: 62, root_uri: 'file:///D:/x/' });
+    const cancel = vi.spyOn(explorerClient, 'searchCancel').mockResolvedValue(undefined);
+    vi.spyOn(explorerClient, 'searchStep').mockImplementation(() => new Promise(() => {}));
+    const onNavigate = vi.fn();
+    await mount({ onNavigate });
+    fireEvent.click(screen.getByTestId('explorer-set-root'));
+    expect(screen.getByLabelText('Up one level')).toBeDisabled();
+    const input = screen.getByTestId('explorer-focus-find');
+    fireEvent.change(input, { target: { value: 'proj' } });
+    await waitFor(() => expect(explorerClient.snapshotWindow).toHaveBeenCalledWith(
+      expect.any(Number), 0, 2000, expect.objectContaining({ applySort: false, filterKind: 'folders', filterQuery: 'proj' })));
+    expect(search).not.toHaveBeenCalled();
+    expect(row('notes.txt')).toBeVisible();
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+    expect(onNavigate).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onNavigate).toHaveBeenCalledWith('dir-t', 'file:///D:/x/projects/');
+    fireEvent.click(screen.getByTestId('explorer-focus-recursive'));
+    await waitFor(() => expect(search).toHaveBeenCalledWith('file:///D:/x/', 'proj', 'folders', true));
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(cancel).toHaveBeenCalledWith(62);
+    expect(input).toHaveValue('');
+  });
+
   it('opens the tree down to the current folder and keeps it on return', async () => {
     disk['file:///D:/'] = [folder('x'), folder('other')];
     disk['file:///D:/x/'] = [folder('deep'), file('a.txt')];
@@ -514,6 +580,7 @@ describe('EXP-36 moving around', () => {
       locations: [], volumes: [{ uri: 'file:///D:/', label: 'Data', total_bytes: null, free_bytes: null }], volume_generation: 0,
     });
     const { go } = await mount();
+    fireEvent.click(screen.getByTestId('explorer-mode-tree'));
     await go('file:///D:/x/deep/');
     const tree = screen.getByRole('navigation');
     await waitFor(() => expect(tree.querySelector('.ov-explorer-tree-branch [data-active="true"]')).toHaveTextContent('deep'));
@@ -528,6 +595,7 @@ describe('EXP-36 moving around', () => {
     });
     const onNavigate = vi.fn();
     await mount({ onNavigate });
+    fireEvent.click(screen.getByTestId('explorer-mode-tree'));
     roots.forEach((uri, i) => { disk[uri] = [folder(`child-${i}`)]; });
     const open = vi.mocked(explorerClient.snapshotOpen);
     const scan = open.getMockImplementation()!;
@@ -561,6 +629,7 @@ describe('EXP-36 moving around', () => {
     });
     await mount();
     const tree = screen.getByRole('navigation');
+    fireEvent.click(screen.getByTestId('explorer-mode-tree'));
     const toggle = screen.getByTestId(`explorer-tree-toggle-${uri}`);
     vi.mocked(explorerClient.snapshotOpen).mockRejectedValueOnce(new Error('offline'));
     fireEvent.click(toggle);
@@ -588,6 +657,7 @@ describe('EXP-36 moving around', () => {
     });
     const cancel = vi.spyOn(explorerClient, 'cancel').mockResolvedValue(undefined);
     await mount();
+    fireEvent.click(screen.getByTestId('explorer-mode-tree'));
     const toggle = screen.getByTestId(`explorer-tree-toggle-${uri}`);
     let release!: () => void;
     const pending = new Promise<void>((resolve) => { release = resolve; });

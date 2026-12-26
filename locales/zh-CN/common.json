@@ -1659,6 +1659,15 @@
     "action_open_settings": "设置"
   },
   "explorer": {
+    "focus_mode": "聚焦",
+    "tree_mode": "目录树",
+    "set_work_root": "设为工作目录",
+    "leave_work_root": "退出工作目录",
+    "focus_find": "快速定位文件夹",
+    "focus_deep": "搜索“{dir}”下的子目录",
+    "direct_path": "直达",
+    "peer_folders": "同级目录",
+    "current_folder": "当前目录",
     "back_to_folder": "返回文件夹",
     "preview_back": "返回上一个预览",
     "preview_empty": "选中文件即可在此预览",

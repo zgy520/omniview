@@ -77,6 +77,7 @@ describe('quick access recovery', () => {
           uri="file:///root/"
           locale="en"
           width={200}
+          mode="tree" onMode={vi.fn()} workRoot={null} onWorkRoot={vi.fn()} canSetRoot focusPanel={null}
           quickAccess={getQuickAccess()}
           locations={{ locations: [], volumes: [], volume_generation: 0 } as never}
           collapsed={new Set()}

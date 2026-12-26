@@ -1659,6 +1659,15 @@
     "action_open_settings": "Paramètres"
   },
   "explorer": {
+    "focus_mode": "Focus",
+    "tree_mode": "Arbre",
+    "set_work_root": "Définir comme dossier de travail",
+    "leave_work_root": "Quitter le dossier de travail",
+    "focus_find": "Trouver un dossier",
+    "focus_deep": "Chercher sous {dir}",
+    "direct_path": "Accès direct",
+    "peer_folders": "Dossiers du même niveau",
+    "current_folder": "Dossier actuel",
     "back_to_folder": "Retour au dossier",
     "preview_back": "Revenir à l'aperçu précédent",
     "preview_empty": "Sélectionnez un fichier pour l'afficher ici",

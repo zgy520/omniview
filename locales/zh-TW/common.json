@@ -1659,6 +1659,15 @@
     "action_open_settings": "設定"
   },
   "explorer": {
+    "focus_mode": "聚焦",
+    "tree_mode": "目錄樹",
+    "set_work_root": "設為工作目錄",
+    "leave_work_root": "離開工作目錄",
+    "focus_find": "快速定位資料夾",
+    "focus_deep": "搜尋「{dir}」下的子目錄",
+    "direct_path": "直達",
+    "peer_folders": "同層目錄",
+    "current_folder": "目前目錄",
     "back_to_folder": "返回資料夾",
     "preview_back": "返回上一個預覽",
     "preview_empty": "選取檔案即可在此預覽",

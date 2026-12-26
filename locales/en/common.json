@@ -1659,6 +1659,15 @@
     "action_open_settings": "Settings"
   },
   "explorer": {
+    "focus_mode": "Focus",
+    "tree_mode": "Tree",
+    "set_work_root": "Set as working folder",
+    "leave_work_root": "Leave working folder",
+    "focus_find": "Find a folder",
+    "focus_deep": "Search under {dir}",
+    "direct_path": "Jump to",
+    "peer_folders": "Sibling folders",
+    "current_folder": "Current folder",
     "back_to_folder": "Back to Folder",
     "preview_back": "Back to previous preview",
     "preview_empty": "Select a file to preview it here",

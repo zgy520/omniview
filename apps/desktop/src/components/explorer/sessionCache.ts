@@ -113,6 +113,8 @@ const sessions = new Map<string, CachedExplorerSession>();
 export interface ExplorerTabScene {
   history: NavHistory;
   sidebarOpen: boolean;
+  sidebarMode?: 'focus' | 'tree';
+  workRoot?: string | null;
   sidebarWidth: number;
   sidebarUserToggled: boolean;
   previewHidden: boolean;

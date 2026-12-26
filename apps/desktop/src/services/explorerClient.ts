@@ -44,6 +44,7 @@ export const explorerClient = {
     requestId?: number;
     locale?: string;
     foldersOnly?: boolean;
+    maxExamined?: number;
     sortKey?: ExplorerSortKey;
     sortDesc?: boolean;
     filterQuery?: string;
@@ -76,6 +77,7 @@ export const explorerClient = {
       generation: args.generation,
       requestId,
       locale: args.locale ?? null,
+      ...(args.maxExamined !== undefined ? { maxExamined: args.maxExamined } : {}),
       ...(args.foldersOnly !== undefined ? { foldersOnly: args.foldersOnly } : {}),
       ...(args.sortKey !== undefined ? { sortKey: args.sortKey } : {}),
       ...(args.sortDesc !== undefined ? { sortDesc: args.sortDesc } : {}),

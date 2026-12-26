@@ -13,6 +13,9 @@ import {
   IconImage,
   IconMonitor,
   IconMusic,
+  IconPin,
+  IconSidebar,
+  IconFitPage,
   IconStar,
   IconVideo,
 } from '../Icons';
@@ -47,6 +50,12 @@ export interface ExplorerSidebarProps {
   uri: string;
   locale: string;
   width: number;
+  mode: 'focus' | 'tree';
+  onMode: (mode: 'focus' | 'tree') => void;
+  workRoot: string | null;
+  onWorkRoot: (root: string | null) => void;
+  canSetRoot: boolean;
+  focusPanel: ReactNode;
   quickAccess: QuickAccessState;
   locations: ExplorerLocations;
   collapsed: ReadonlySet<string>;
@@ -88,7 +97,7 @@ function locationIcon(kind: string): ReactNode {
 export function ExplorerSidebar({
   uri,
   locale,
-  width,
+  width, mode, onMode, workRoot, onWorkRoot, canSetRoot, focusPanel,
   quickAccess,
   locations,
   collapsed,
@@ -98,10 +107,15 @@ export function ExplorerSidebar({
 }: ExplorerSidebarProps) {
   const { t } = useTranslation('common');
   const saveFailed = useSyncExternalStore(subscribeQuickAccess, getQuickAccessSaveFailed);
-  const navRef = useRef<HTMLElement>(null);
+  const navRef = useRef<HTMLDivElement>(null);
   const shownFor = useRef<string | null>(null);
+  useEffect(() => {
+    shownFor.current = null;
+    if (navRef.current) navRef.current.scrollTop = 0;
+  }, [mode, uri, workRoot]);
   // The tree opens level by level; bring the current folder into view once it exists.
   useEffect(() => {
+    if (mode === 'focus') return;
     if (shownFor.current === uri) return;
     const current = navRef.current?.querySelector('.ov-explorer-tree-branch [data-active="true"]');
     if (!current) return;
@@ -152,11 +166,41 @@ export function ExplorerSidebar({
 
   return (
     <nav
-      ref={navRef}
       aria-label={t('explorer.locations')}
       style={{ width }}
-      className="ov-explorer-sidebar flex shrink-0 flex-col overflow-y-auto px-2 py-2 text-xs select-none"
+      className="ov-explorer-sidebar flex min-h-0 shrink-0 flex-col overflow-hidden px-2 py-2 text-xs select-none"
     >
+      <div className="mb-2 flex min-w-0 shrink-0 rounded-lg bg-[var(--ov-surface-hover)] p-0.5">
+        {(['focus', 'tree'] as const).map(value => {
+          const Icon = value === 'focus' ? IconFitPage : IconSidebar;
+          const label = t(value === 'focus' ? 'explorer.focus_mode' : 'explorer.tree_mode');
+          return (
+            <button key={value} type="button" aria-pressed={value === mode} title={label}
+              data-testid={`explorer-mode-${value}`} onClick={() => onMode(value)}
+              className="flex min-w-0 flex-1 items-center justify-center gap-1 rounded-md px-1 py-1.5 text-[var(--ov-muted)] hover:text-[var(--ov-fg)] aria-pressed:bg-[var(--ov-surface)] aria-pressed:font-medium aria-pressed:text-[var(--ov-log-info)] aria-pressed:shadow-sm">
+              <Icon size={13} className="shrink-0" /><span className="truncate">{label}</span>
+            </button>
+          );
+        })}
+      </div>
+      <div ref={navRef} className="min-h-0 min-w-0 flex-1 overflow-y-auto">
+      {workRoot ? (
+        <div className="mb-2 flex min-w-0 items-center rounded-md bg-[var(--ov-surface)]">
+          <button type="button" className="ov-btn-ghost min-w-0 flex-1" onClick={() => onNavigate(workRoot)}
+            title={directoryDisplayName(workRoot)} data-testid="explorer-work-root">
+            <IconPin className="shrink-0" /><span className="truncate">{directoryDisplayName(workRoot)}</span>
+          </button>
+          <button type="button" className="ov-btn-ghost shrink-0" onClick={() => onWorkRoot(null)}
+            title={t('explorer.leave_work_root')} aria-label={t('explorer.leave_work_root')} data-testid="explorer-unset-root">
+            <IconClose size={12} />
+          </button>
+        </div>
+      ) : mode === 'focus' && canSetRoot && (
+        <button type="button" data-testid="explorer-set-root" onClick={() => onWorkRoot(uri)}
+          className="ov-explorer-nav-item mb-1 flex w-full min-w-0 items-center gap-2 px-2 py-1.5 text-start text-[var(--ov-muted)]">
+          <IconPin className="shrink-0" /><span className="min-w-0 wrap-anywhere">{t('explorer.set_work_root')}</span>
+        </button>
+      )}
       {saveFailed && (
         <div
           role="alert"
@@ -166,6 +210,7 @@ export function ExplorerSidebar({
           {t('explorer.quick_access_save_failed')}
         </div>
       )}
+      {mode === 'focus' ? focusPanel : workRoot ? renderTreeNode(workRoot, directoryDisplayName(workRoot), 0) : <>
       {quickAccess.pinned.length > 0 && (
         <div className="flex min-w-0 flex-col gap-0.5 pb-1.5">
           {renderSectionHeader('quick', t('explorer.quick_access'), quickAccess.pinned.length)}
@@ -311,6 +356,8 @@ export function ExplorerSidebar({
             })}
         </div>
       )}
+      </>}
+      </div>
     </nav>
   );
 }

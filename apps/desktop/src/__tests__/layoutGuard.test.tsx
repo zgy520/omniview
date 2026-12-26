@@ -2692,6 +2692,10 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     expect((await screen.findAllByText(LONG_FILE)).length).toBeGreaterThan(0);
     assertNoLayoutViolations();
     vi.mocked(explorerClient.snapshotOpen).mockRejectedValueOnce(new Error('offline'));
+    expect(screen.getByTestId('explorer-focus')).toHaveTextContent(longDir);
+    fireEvent.change(screen.getByTestId('explorer-focus-find'), { target: { value: longDir } });
+    assertNoLayoutViolations();
+    fireEvent.click(screen.getByTestId('explorer-mode-tree'));
     fireEvent.click(await screen.findByTestId('explorer-tree-toggle-file:///D:/docs/'));
     await screen.findByTestId('explorer-tree-retry');
     assertNoLayoutViolations();
@@ -2785,6 +2789,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       assertNoLayoutViolations();
       fireEvent.pointerDown(document.body);
       expect(options).not.toBeInTheDocument();
+      fireEvent.click(screen.getByTestId('explorer-mode-tree'));
       const expand = screen.getByTestId('explorer-tree-toggle-file:///D:/docs/');
       fireEvent.click(expand);
       await waitFor(() => expect(screen.getByRole('navigation')).toHaveTextContent(LONG_FILE));

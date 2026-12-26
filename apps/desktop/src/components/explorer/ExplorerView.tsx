@@ -58,6 +58,7 @@ import { columnWidthStyle, ExplorerListHeader } from './ExplorerListHeader';
 import { ExplorerOverlays } from './ExplorerOverlays';
 import { ExplorerSearchResults, type ExplorerSearchHandle } from './ExplorerSearchResults';
 import { ExplorerPreviewPane } from './ExplorerPreviewPane';
+import { FocusFolders } from './FocusFolders';
 import { ExplorerSidebar, type TreeNodeOptions } from './ExplorerSidebar';
 import { ExplorerToolbar } from './ExplorerToolbar';
 import { registerViewCommandProvider } from '../../utils/commandRegistry';
@@ -113,7 +114,7 @@ import {
   updateQuickAccess,
 } from './quickAccess';
 import { parseFilterQuery } from './filterSyntax';
-import { cancelPending, canGoBack, canGoForward } from './navHistory';
+import { cancelPending, canGoBack, canGoForward, currentUri } from './navHistory';
 import { useExplorerNavigation } from './useExplorerNavigation';
 import { clearLoadedFiles, registerLoadedFiles } from './loadedFiles';
 import {
@@ -309,6 +310,10 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const [previewZoomed, setPreviewZoomed] = useState(false);
   const [previewHidden, setPreviewHidden] = useState(initialScene?.previewHidden ?? false);
   const [sidebarOpen, setSidebarOpen] = useState(initialScene?.sidebarOpen ?? true);
+  const [sidebarMode, setSidebarMode] = useState(initialScene?.sidebarMode ?? 'focus');
+  const [workRoot, setWorkRoot] = useState(initialScene?.workRoot ?? null);
+  const atRoot = !!workRoot && sameDirectoryUri(workRoot, uri);
+  const parent = atRoot ? null : parentDirectoryUri(uri);
   const [sidebarWidth, setSidebarWidth] = useState(initialScene?.sidebarWidth ?? 208);
   const [collapsedSections, setCollapsedSections] = useState<ReadonlySet<string>>(
     () => initialScene?.collapsedSections ?? new Set(),
@@ -339,20 +344,29 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   useLayoutEffect(() => {
     visitRef.current = beginExplorerVisit(viewId);
   }, [viewId, uri]);
-  const treeRoots = useMemo(() => [
+  // A work folder limits visible navigation, not access. Only a successful
+  // jump outside it exits the scope; failed loads keep the previous scene.
+  const committed = currentUri(navHistory);
+  useEffect(() => {
+    if (workRoot && !sameDirectoryUri(workRoot, committed) && !isAncestorDirectoryUri(workRoot, committed)) {
+      setWorkRoot(null);
+    }
+  }, [workRoot, committed]);
+  const treeRoots = useMemo(() => workRoot ? [workRoot] : [
     ...locations.locations.filter((location) => location.kind !== 'this_pc').map((location) => location.uri),
     ...locations.volumes.map((volume) => volume.uri),
-  ], [locations]);
+  ], [locations, workRoot]);
   const { expanded: treeExpanded, children: treeChildren, fetchChildDirs, toggleTreeNode, refreshTreeNode, clearTree } = useExplorerTree({
-    viewId, locale, uri, roots: treeRoots, ready: sidebarOpen && !loading && !error, initial: initialScene?.tree,
+    viewId, locale, uri, roots: treeRoots, scope: workRoot, initial: initialScene?.tree,
+    visible: sidebarMode === 'tree' && sidebarOpen, ready: !loading && !error,
   });
   useLayoutEffect(() => {
     visitRef.current?.remember({
-      history: cancelPending(navHistory), sidebarOpen, sidebarWidth, collapsedSections,
+      history: cancelPending(navHistory), sidebarOpen, sidebarMode, workRoot, sidebarWidth, collapsedSections,
       sidebarUserToggled: sidebarUserToggledRef.current, previewHidden, previewWidthPct, zoom,
       tree: { expanded: treeExpanded },
     });
-  }, [viewId, uri, navHistory, sidebarOpen, sidebarWidth, collapsedSections, previewHidden, previewWidthPct, zoom, treeExpanded]);
+  }, [viewId, uri, navHistory, sidebarOpen, sidebarMode, workRoot, sidebarWidth, collapsedSections, previewHidden, previewWidthPct, zoom, treeExpanded]);
   const quickAccess = useSyncExternalStore(subscribeQuickAccess, getQuickAccess);
   useEffect(() => {
     void loadQuickAccess();
@@ -2246,7 +2260,6 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         if (e.key === 'ArrowLeft') { goBack(); return true; }
         if (e.key === 'ArrowRight') { goForward(); return true; }
         if (e.key === 'ArrowUp') {
-          const parent = parentDirectoryUri(uri);
           if (parent) navigateRef.current(parent);
           return true;
         }
@@ -2363,7 +2376,6 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           return true;
         }
         case 'Backspace': {
-          const parent = parentDirectoryUri(uri);
           if (parent) navigateRef.current(parent);
           return true;
         }
@@ -2374,7 +2386,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     return () => {
       unregister();
     };
-  }, [viewId, uri, moveFocus, stepFocus, openItem, itemAt, schedulePreview, selectAllInView, viewportHeight, rowHeight, jumpTo, clearFilter, refresh, goBack, goForward, selectColumnItem, togglePreviewHidden]);
+  }, [viewId, uri, parent, moveFocus, stepFocus, openItem, itemAt, schedulePreview, selectAllInView, viewportHeight, rowHeight, jumpTo, clearFilter, refresh, goBack, goForward, selectColumnItem, togglePreviewHidden]);
 
   useEffect(
     () =>
@@ -2425,12 +2437,11 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           label: t('explorer.up'),
           shortcut: 'Alt+↑',
           run: () => {
-            const parent = parentDirectoryUri(uri);
             if (parent) navigateRef.current(parent);
           },
         },
       ]),
-    [viewId, uri, t, clearFilter, goBack, goForward, refresh, pasteLocation, openAddress],
+    [viewId, uri, parent, t, clearFilter, goBack, goForward, refresh, pasteLocation, openAddress],
   );
 
   const continuing = useRef(0);
@@ -2506,7 +2517,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     }
   };
 
-  const crumbs = uri === VOLUMES_URI ? [{ uri, label: t('explorer.location_this_pc') }] : breadcrumbSegments(uri);
+  const crumbs = uri === VOLUMES_URI ? [{ uri, label: t('explorer.location_this_pc') }] : breadcrumbSegments(uri)
+    .filter(crumb => !workRoot || sameDirectoryUri(workRoot, crumb.uri) || isAncestorDirectoryUri(workRoot, crumb.uri));
   const chain = columnChain(branchUri);
   const showPreview = !previewHidden && !skeleton && !error &&
     (fixedPreview || previewItem?.kind === 'file');
@@ -2514,7 +2526,6 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     chain,
     Math.max(COLUMN_WIDTH_PX, contentWidth - (showPreview ? contentWidth * (previewWidthPct / 100) : 0)),
   );
-  const parent = parentDirectoryUri(uri);
 
   const startResizerDrag = (kind: 'sidebar' | 'preview', startX: number) => {
     setDraggingResizer(kind);
@@ -2790,6 +2801,17 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             uri={uri}
             locale={locale}
             width={sidebarWidth}
+            mode={sidebarMode}
+            onMode={setSidebarMode}
+            workRoot={workRoot}
+            onWorkRoot={next => { setSiblingMenu(null); setWorkRoot(next); }}
+            canSetRoot={!loading && !error && uri !== VOLUMES_URI && committed === uri}
+            focusPanel={sidebarMode === 'focus' && (
+              <FocusFolders key={JSON.stringify([uri, workRoot])} uri={uri} locale={locale} root={workRoot} parent={parent}
+                locations={locations} quickAccess={quickAccess} onNavigate={navigate}
+                showHidden={showHidden} cache={cache} fetchFolders={fetchChildDirs}
+                meta={!loading && !error && meta?.uri === uri ? meta : null} />
+            )}
             collapsed={collapsedSections}
             onToggleSection={(key) => setCollapsedSections(prev => {
               const next = new Set(prev);
@@ -2827,6 +2849,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           uri={uri}
           parent={parent}
           crumbs={crumbs}
+          workRoot={workRoot}
           canBack={canGoBack(navHistory)}
           canForward={canGoForward(navHistory)}
           onGoBack={goBack}

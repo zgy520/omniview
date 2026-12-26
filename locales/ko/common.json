@@ -1659,6 +1659,15 @@
     "action_open_settings": "설정"
   },
   "explorer": {
+    "focus_mode": "집중",
+    "tree_mode": "트리",
+    "set_work_root": "작업 폴더로 설정",
+    "leave_work_root": "작업 폴더 해제",
+    "focus_find": "폴더 찾기",
+    "focus_deep": "{dir} 아래에서 검색",
+    "direct_path": "바로 가기",
+    "peer_folders": "같은 수준의 폴더",
+    "current_folder": "현재 폴더",
     "back_to_folder": "폴더로 돌아가기",
     "preview_back": "이전 미리보기로 돌아가기",
     "preview_empty": "파일을 선택하면 여기에 미리보기가 표시됩니다",

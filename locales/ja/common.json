@@ -1659,6 +1659,15 @@
     "action_open_settings": "設定"
   },
   "explorer": {
+    "focus_mode": "フォーカス",
+    "tree_mode": "ツリー",
+    "set_work_root": "作業フォルダーに設定",
+    "leave_work_root": "作業フォルダーを解除",
+    "focus_find": "フォルダーを検索",
+    "focus_deep": "「{dir}」内を検索",
+    "direct_path": "直接移動",
+    "peer_folders": "同じ階層のフォルダー",
+    "current_folder": "現在のフォルダー",
     "back_to_folder": "フォルダーに戻る",
     "preview_back": "前のプレビューに戻る",
     "preview_empty": "ファイルを選択するとここに表示されます",

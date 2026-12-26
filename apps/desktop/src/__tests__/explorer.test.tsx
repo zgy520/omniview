@@ -342,7 +342,10 @@ describe('EXP-03 virtual list window pull', () => {
       skipped: 0, can_continue: false, bytes_estimate: 10_000_000, view_total: total,
       sort_state: 'stable' as const, sort_key: 'name' as const, sort_desc: false,
     };
-    vi.spyOn(explorerClient, 'snapshotOpen').mockResolvedValue({ requestId: 1, meta });
+    const parentMeta = { ...meta, snapshot_id: 20, uri: 'file:///D:/', total_known: 0, view_total: 0, examined: 0 };
+    vi.spyOn(explorerClient, 'snapshotOpen').mockImplementation(async args => ({
+      requestId: args.requestId ?? 1, meta: args.uri === parentMeta.uri ? parentMeta : meta,
+    }));
     vi.spyOn(explorerClient, 'locations').mockResolvedValue({ locations: [], volumes: [], volume_generation: 0 });
     vi.spyOn(docClient, 'historyGet').mockResolvedValue({
       record_recent_files: true, restore_session: true, recent_epoch: 1, restore_epoch: 1, workspace_seq: 0,
@@ -350,7 +353,8 @@ describe('EXP-03 virtual list window pull', () => {
     vi.spyOn(explorerClient, 'snapshotLocate').mockResolvedValue({ index: null, view_total: 1, sort_state: 'stable' });
     let release!: () => void;
     const delayed = new Promise<void>(resolve => { release = resolve; });
-    const windows = vi.spyOn(explorerClient, 'snapshotWindow').mockImplementation(async (_, offset, limit, options) => {
+    const windows = vi.spyOn(explorerClient, 'snapshotWindow').mockImplementation(async (id, offset, limit, options) => {
+      if (id === parentMeta.snapshot_id) return { ...parentMeta, offset, items: [] };
       if (offset === 6000 && !options?.filterQuery) await delayed;
       const filtered = Boolean(options?.filterQuery);
       return { ...meta, offset, view_total: filtered ? 1 : total,
@@ -379,7 +383,7 @@ describe('EXP-03 virtual list window pull', () => {
     expect(screen.getByText(/2 selected/)).toHaveTextContent(/known size 16/);
     expect(getLoadedFiles()).toHaveLength(2_000);
     expect(getLoadedFiles().some(entry => entry.name === 'item-2420.txt')).toBe(true);
-    const reads = (start: number) => windows.mock.calls.filter(([, offset]) => offset === start).length;
+    const reads = (start: number) => windows.mock.calls.filter(([id, offset]) => id === meta.snapshot_id && offset === start).length;
     await jump(220);
     expect(reads(200)).toBe(1); // Focus survives eviction.
     await jump(0);
