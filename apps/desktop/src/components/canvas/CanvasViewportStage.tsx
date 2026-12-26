@@ -32,8 +32,11 @@ import {
   classifyMediaKind,
   isSafeExternalHttpUrl,
   parseEdgeStyle,
+  parseImagePayload,
+  parseTextPayload,
   type EdgeCurveKind,
 } from './blockSchemas';
+import { fitImageInitialBox, probeImageDimensions } from './imageSizing';
 import { getLargeMediaThresholdBytes } from '../../services/phase2Prefs';
 import {
   blockSupportsInlineEdit,
@@ -53,7 +56,11 @@ import {
   type PortSide,
 } from './canvasGeometry';
 import { CanvasEdgeLayer } from './CanvasEdgeLayer';
-import { CanvasToolbar } from './CanvasToolbar';
+import { CanvasFloatingDock, type CanvasToolMode } from './CanvasFloatingDock';
+import { CanvasMinimapHud } from './CanvasMinimapHud';
+import { CanvasToolbar, type CanvasTextFormatActions, type PaperStyle } from './CanvasToolbar';
+import type { RichTextEditorHandle } from './blocks/RichTextBlock';
+import { extractInlineAttachmentIds } from './wysiwygMarkdown';
 import { MediaImportModeDialog } from './blocks/MediaImportModeDialog';
 import { CanvasHistoryStack } from './canvasHistory';
 import { SpatialGridIndex } from './spatialIndex';
@@ -80,6 +87,9 @@ export interface CanvasViewportStageProps {
   docId?: number;
   pageSnapshot: NotePageSnapshot;
   pageTitle?: string;
+  notebookTitle?: string;
+  sectionTitle?: string;
+  onRenamePage?: (title: string) => void;
   flushRef?: React.MutableRefObject<(() => Promise<boolean>) | null>;
   externalMergeRef?: React.MutableRefObject<((incoming: NotePageSnapshot) => void) | null>;
   sidebarOpen: boolean;
@@ -101,7 +111,7 @@ interface SnapGuide {
 }
 
 interface DragState {
-  kind: 'pan' | 'move' | 'resize' | 'marquee' | 'edge';
+  kind: 'pan' | 'move' | 'resize' | 'marquee' | 'edge' | 'insert_space';
   startClientX: number;
   startClientY: number;
   startViewport: CanvasViewport;
@@ -111,8 +121,13 @@ interface DragState {
   fromPort?: PortSide;
   curWorldX?: number;
   curWorldY?: number;
+  startWorldY?: number;
   snapshotTaken?: boolean;
   additive?: boolean;
+  moved?: boolean;
+  clickToEditBlockId?: string;
+  resizeAxis?: 'both' | 'width';
+  aspectRatio?: number | null;
 }
 
 /**
@@ -125,6 +140,9 @@ export function CanvasViewportStage({
   docId,
   pageSnapshot,
   pageTitle,
+  notebookTitle,
+  sectionTitle,
+  onRenamePage,
   flushRef,
   externalMergeRef,
   sidebarOpen,
@@ -135,7 +153,7 @@ export function CanvasViewportStage({
   onEditUri,
   onJumpToRef,
 }: CanvasViewportStageProps) {
-  const { t } = useTranslation('common');
+  const { t, i18n } = useTranslation('common');
   const zenMode = useAppStore((s) => s.zenMode);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -151,8 +169,15 @@ export function CanvasViewportStage({
   const [selectedBlockIds, setSelectedBlockIds] = useState<Set<string>>(() => new Set());
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [editingBlockId, setEditingBlockId] = useState<string | null>(null);
-  const [showGrid, setShowGrid] = useState(true);
-  const [connectMode, setConnectMode] = useState(false);
+  const [draftTitle, setDraftTitle] = useState(pageTitle ?? pageSnapshot.page.title);
+  const [titleEditing, setTitleEditing] = useState(false);
+  const skipTitleBlurCommitRef = useRef(false);
+  const titleInputRef = useRef<HTMLInputElement | null>(null);
+  const [paperStyle, setPaperStyle] = useState<PaperStyle>('dots');
+  const [toolMode, setToolMode] = useState<CanvasToolMode>('select');
+  const connectMode = toolMode === 'connect';
+  const [minimapOpen, setMinimapOpen] = useState(false);
+  const [spaceGuide, setSpaceGuide] = useState<{ y: number; dy: number } | null>(null);
   const [zoomMenuOpen, setZoomMenuOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -197,18 +222,20 @@ export function CanvasViewportStage({
     });
   }, [moreMenuOpen, zoomMenuOpen]);
   useEffect(() => {
-    if (!searchOpen && !connectMode && !editingBlockId && selectedBlockIds.size === 0 && !selectedEdgeId) return;
+    if (!searchOpen && toolMode === 'select' && !editingBlockId && selectedBlockIds.size === 0 && !selectedEdgeId) return;
     return registerDismissible(DISMISS_PRIORITY.BAR, () => {
       if (searchOpen) {
         setSearchOpen(false);
         rootRef.current?.focus({ preventScroll: true });
         return true;
       }
-      if (connectMode) {
-        setConnectMode(false);
+      if (toolMode !== 'select') {
+        setToolMode('select');
+        setSpaceGuide(null);
         return true;
       }
       if (editingBlockId) {
+        discardEphemeralBlockIfEmptyRef.current(editingBlockId);
         setEditingBlockId(null);
         return true;
       }
@@ -219,7 +246,7 @@ export function CanvasViewportStage({
       }
       return false;
     });
-  }, [searchOpen, connectMode, editingBlockId, selectedBlockIds, selectedEdgeId]);
+  }, [searchOpen, toolMode, editingBlockId, selectedBlockIds, selectedEdgeId]);
   const [pendingLargeMediaQueue, setPendingLargeMediaQueue] = useState<
     Array<{ probe: NotesProbeFileResult; pos?: { wx: number; wy: number } }>
   >([]);
@@ -232,7 +259,12 @@ export function CanvasViewportStage({
   const editSnapshotBlockRef = useRef<string | null>(null);
   const coalesceSnapshotRef = useRef<{ blockId: string; key: string; at: number } | null>(null);
   const edgeLabelSnapshotIdRef = useRef<string | null>(null);
-  const handleStageMouseMoveRef = useRef<(e: { clientX: number; clientY: number }) => void>(() => {});
+  const activeAnchorRef = useRef<{ wx: number; wy: number; seq: number } | null>(null);
+  const lastPointerWorldRef = useRef<{ wx: number; wy: number } | null>(null);
+  const ephemeralTextBlockIdRef = useRef<string | null>(null);
+  const activeTextEditorRef = useRef<RichTextEditorHandle | null>(null);
+  const discardEphemeralBlockIfEmptyRef = useRef<(blockId?: string | null) => { wx: number; wy: number } | null>(() => null);
+  const handleStageMouseMoveRef = useRef<(e: { clientX: number; clientY: number; shiftKey?: boolean }) => void>(() => {});
   const handleStageMouseUpRef = useRef<(e: { clientX: number; clientY: number }) => void>(() => {});
   const blocksRef = useRef(blocks);
   blocksRef.current = blocks;
@@ -257,13 +289,33 @@ export function CanvasViewportStage({
   const latestSnapshotRef = useRef(pageSnapshot);
   latestSnapshotRef.current = pageSnapshot;
 
+  useEffect(() => {
+    setDraftTitle(resolvedPageTitle);
+  }, [pageId, resolvedPageTitle]);
+
+  const commitTitleRename = useCallback(() => {
+    const trimmed = draftTitle.trim();
+    if (!trimmed) {
+      setDraftTitle(resolvedPageTitle);
+      return;
+    }
+    if (trimmed !== resolvedPageTitle) {
+      onRenamePage?.(trimmed);
+    }
+  }, [draftTitle, onRenamePage, resolvedPageTitle]);
+
   const flushSave = useCallback(async (): Promise<boolean> => {
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
     }
     const prev = lastSavedRef.current;
-    const curBlocks = blocksRef.current;
+    const ephemId = ephemeralTextBlockIdRef.current;
+    const curBlocks = blocksRef.current.filter((b) => {
+      if (b.id !== ephemId || b.block_type !== 'text') return true;
+      const p = parseTextPayload(b.payload_json);
+      return p.text.trim() !== '' || (p.bg ?? 'default') !== 'default';
+    });
     const curEdges = edgesRef.current;
     const curVp = viewportRef.current;
 
@@ -382,6 +434,127 @@ export function CanvasViewportStage({
     };
   }, [stageSize.h, stageSize.w]);
 
+  const isWorldPointVisible = useCallback(
+    (wx: number, wy: number): boolean => {
+      const vp = viewportRef.current;
+      const sx = wx * vp.zoom + vp.x;
+      const sy = wy * vp.zoom + vp.y;
+      return sx >= 0 && sx <= stageSize.w && sy >= 0 && sy <= stageSize.h;
+    },
+    [stageSize.h, stageSize.w],
+  );
+
+  const resolveInsertPosition = useCallback(
+    (w: number, h: number, opts?: { preferCursor?: boolean }): { wx: number; wy: number } => {
+      const anchor = activeAnchorRef.current;
+      if (anchor && isWorldPointVisible(anchor.wx, anchor.wy)) {
+        const offset = anchor.seq * 20;
+        anchor.seq += 1;
+        return { wx: anchor.wx + offset, wy: anchor.wy + offset };
+      }
+      if (opts?.preferCursor && lastPointerWorldRef.current) {
+        return { wx: lastPointerWorldRef.current.wx, wy: lastPointerWorldRef.current.wy };
+      }
+      const center = centerWorldCoords();
+      let wx = center.wx - w / 2;
+      let wy = center.wy - h / 2;
+      let guard = 0;
+      while (
+        guard < 10 &&
+        blocksRef.current.some(
+          (b) => Math.abs(b.x - Math.round(wx / SNAP_GRID) * SNAP_GRID) < 8 &&
+            Math.abs(b.y - Math.round(wy / SNAP_GRID) * SNAP_GRID) < 8,
+        )
+      ) {
+        wx += 24;
+        wy += 24;
+        guard += 1;
+      }
+      return { wx, wy };
+    },
+    [centerWorldCoords, isWorldPointVisible],
+  );
+
+  const discardEphemeralBlockIfEmpty = useCallback(
+    (blockId?: string | null): { wx: number; wy: number } | null => {
+      const id = blockId ?? ephemeralTextBlockIdRef.current;
+      if (!id || id !== ephemeralTextBlockIdRef.current) return null;
+      const block = blocksRef.current.find((b) => b.id === id);
+      if (!block) {
+        ephemeralTextBlockIdRef.current = null;
+        return null;
+      }
+      const payload = parseTextPayload(block.payload_json);
+      if (payload.text.trim() === '' && (payload.bg ?? 'default') === 'default') {
+        const pos = { wx: block.x, wy: block.y };
+        ephemeralTextBlockIdRef.current = null;
+        setBlocks((prev) => prev.filter((b) => b.id !== id));
+        setSelectedBlockIds((prev) => {
+          if (!prev.has(id)) return prev;
+          const next = new Set(prev);
+          next.delete(id);
+          return next;
+        });
+        return pos;
+      }
+      return null;
+    },
+    [],
+  );
+  discardEphemeralBlockIfEmptyRef.current = discardEphemeralBlockIfEmpty;
+
+  const spawnEphemeralTextBlockAt = useCallback(
+    (wx: number, wy: number) => {
+      discardEphemeralBlockIfEmpty();
+      activeAnchorRef.current = { wx, wy, seq: 0 };
+      const maxZ = blocksRef.current.reduce((m, b) => Math.max(m, b.z_index), 0);
+      const id = makeId('blk');
+      const block: CanvasBlockDto = {
+        id,
+        page_id: pageId,
+        block_type: 'text',
+        x: Math.round(wx - 10),
+        y: Math.round(wy - 8),
+        w: 360,
+        h: 36,
+        z_index: maxZ + 1,
+        payload_json: JSON.stringify({ text: '', bg: 'default' }),
+        attachment_ids: [],
+        file_id: null,
+        canonical_key: null,
+        source_uri: null,
+        anchor_json: null,
+        source_missing: false,
+        fallback_text: null,
+        schema_version: 1,
+        updated_at: Date.now(),
+      };
+      ephemeralTextBlockIdRef.current = id;
+      setBlocks((prev) => [...prev, block]);
+      setSelectedBlockIds(new Set([id]));
+      setSelectedEdgeId(null);
+      setEditingBlockId(id);
+    },
+    [discardEphemeralBlockIfEmpty, pageId],
+  );
+
+  const capturePastePositionForMedia = useCallback((): { wx: number; wy: number } => {
+    const ephemId = ephemeralTextBlockIdRef.current;
+    if (ephemId) {
+      const ephemPos = discardEphemeralBlockIfEmpty(ephemId);
+      setEditingBlockId(null);
+      if (ephemPos) return ephemPos;
+    }
+    if (editingBlockId) {
+      const activeBlock = blocksRef.current.find((b) => b.id === editingBlockId);
+      setEditingBlockId(null);
+      if (activeBlock) {
+        return { wx: activeBlock.x, wy: activeBlock.y + activeBlock.h + 12 };
+      }
+    }
+    return resolveInsertPosition(360, 240, { preferCursor: true });
+  }, [discardEphemeralBlockIfEmpty, editingBlockId, resolveInsertPosition]);
+
   const insertBlock = useCallback(
     (
       blockType: string,
@@ -399,11 +572,14 @@ export function CanvasViewportStage({
       },
     ) => {
       pushHistory();
-      const center = centerWorldCoords();
       const w = opts?.w ?? 260;
       const h = opts?.h ?? 140;
-      const wx = opts?.wx ?? center.wx - w / 2;
-      const wy = opts?.wy ?? center.wy - h / 2;
+      const fallbackPos =
+        opts?.wx === undefined || opts?.wy === undefined
+          ? resolveInsertPosition(w, h)
+          : null;
+      const wx = opts?.wx ?? fallbackPos!.wx;
+      const wy = opts?.wy ?? fallbackPos!.wy;
       const maxZ = blocksRef.current.reduce((m, b) => Math.max(m, b.z_index), 0);
       const id = makeId('blk');
       const block: CanvasBlockDto = {
@@ -432,14 +608,24 @@ export function CanvasViewportStage({
       if (opts?.edit) setEditingBlockId(id);
       scheduleSave();
     },
-    [centerWorldCoords, pageId, pushHistory, scheduleSave],
+    [pageId, pushHistory, resolveInsertPosition, scheduleSave],
   );
 
   const updateBlockPayload = useCallback(
     (blockId: string, nextJson: string, coalesceKey?: string) => {
       const current = blocksRef.current.find((item) => item.id === blockId);
       if (!current || current.payload_json === nextJson) return;
-      if (editingBlockId === blockId) {
+      if (ephemeralTextBlockIdRef.current === blockId) {
+        // Promote ephemeral click-to-type container on first real edit, recording
+        // the pre-creation state so Undo removes it cleanly.
+        historyRef.current.push({
+          blocks: blocksRef.current.filter((item) => item.id !== blockId),
+          edges: edgesRef.current,
+        });
+        setHistoryVersion((v) => v + 1);
+        ephemeralTextBlockIdRef.current = null;
+        editSnapshotBlockRef.current = blockId;
+      } else if (editingBlockId === blockId) {
         // Record a single undo snapshot per active block edit session so Ctrl+Z
         // reverts typing/formatting instead of deleting the entire block.
         if (editSnapshotBlockRef.current !== blockId) {
@@ -462,9 +648,20 @@ export function CanvasViewportStage({
         coalesceSnapshotRef.current = null;
         pushHistory();
       }
+      const nextAttachmentIds =
+        current.block_type === 'text'
+          ? extractInlineAttachmentIds(parseTextPayload(nextJson).text)
+          : current.attachment_ids;
       setBlocks((prev) =>
         prev.map((item) =>
-          item.id === blockId ? { ...item, payload_json: nextJson, updated_at: Date.now() } : item,
+          item.id === blockId
+            ? {
+                ...item,
+                payload_json: nextJson,
+                attachment_ids: nextAttachmentIds,
+                updated_at: Date.now(),
+              }
+            : item,
         ),
       );
       scheduleSave();
@@ -472,17 +669,122 @@ export function CanvasViewportStage({
     [editingBlockId, pushHistory, scheduleSave],
   );
 
+  const ingestInlineImage = useCallback(
+    async (
+      bytes: Uint8Array,
+      mime: string,
+      _title: string,
+    ): Promise<{ attachmentId: string } | null> => {
+      try {
+        const res = await notesClient.ingestAttachment(pageId, mime, bytes);
+        return { attachmentId: res.attachment.id };
+      } catch {
+        setNoticeError(t('notes.save_failed'));
+        return null;
+      }
+    },
+    [pageId, t],
+  );
+
+  const handleAutoHeight = useCallback((blockId: string, neededH: number) => {
+    setBlocks((prev) => {
+      const idx = prev.findIndex((b) => b.id === blockId);
+      if (idx < 0) return prev;
+      const cur = prev[idx]!;
+      const rounded = Math.max(44, Math.ceil(neededH));
+      if (Math.abs(rounded - cur.h) < 4) return prev;
+      const next = prev.slice();
+      next[idx] = { ...cur, h: rounded };
+      return next;
+    });
+  }, []);
+
+  const handleNaturalImageSize = useCallback(
+    (blockId: string, naturalW: number, naturalH: number) => {
+      let shouldSave = false;
+      setBlocks((prev) => {
+        const idx = prev.findIndex((b) => b.id === blockId);
+        if (idx < 0) return prev;
+        const cur = prev[idx]!;
+        const parsed = parseImagePayload(cur.payload_json);
+        if (!parsed) return prev;
+        const needsSnap = Boolean(parsed.autoSizePending);
+        if (
+          !needsSnap &&
+          parsed.naturalWidth === naturalW &&
+          parsed.naturalHeight === naturalH
+        ) {
+          return prev;
+        }
+        const nextPayload = {
+          ...parsed,
+          naturalWidth: naturalW,
+          naturalHeight: naturalH,
+          autoSizePending: false,
+        };
+        const box = needsSnap ? fitImageInitialBox(naturalW, naturalH) : { w: cur.w, h: cur.h };
+        if (needsSnap) shouldSave = true;
+        const next = prev.slice();
+        next[idx] = {
+          ...cur,
+          w: box.w,
+          h: box.h,
+          payload_json: JSON.stringify(nextPayload),
+          ...(needsSnap ? { updated_at: Date.now() } : {}),
+        };
+        return next;
+      });
+      if (shouldSave) scheduleSave();
+    },
+    [scheduleSave],
+  );
+
   const ingestRawMediaBlob = useCallback(
-    async (bytes: Uint8Array, mime: string, title: string, pos?: { wx: number; wy: number }) => {
+    async (
+      bytes: Uint8Array,
+      mime: string,
+      title: string,
+      pos?: { wx: number; wy: number },
+      dims?: { w?: number; h?: number; naturalWidth?: number; naturalHeight?: number },
+    ) => {
       const kind = classifyMediaKind(mime, title);
       if (kind === 'file') return;
       try {
+        let imageBox: { w: number; h: number } | null = null;
+        let natW = dims?.naturalWidth;
+        let natH = dims?.naturalHeight;
+        if (kind === 'image') {
+          if (dims?.w && dims?.h) {
+            imageBox = { w: dims.w, h: dims.h };
+          } else {
+            const probed = await probeImageDimensions(bytes, mime);
+            if (probed) {
+              natW = probed.w;
+              natH = probed.h;
+              imageBox = fitImageInitialBox(probed.w, probed.h);
+            } else {
+              imageBox = { w: 360, h: 240 };
+            }
+          }
+        }
         const res = await notesClient.ingestAttachment(pageId, mime, bytes);
         if (kind === 'image') {
           insertBlock(
             'image',
-            { attachmentId: res.attachment.id, mime: res.attachment.mime, caption: '', rotation: 0 },
-            { wx: pos?.wx, wy: pos?.wy, w: 300, h: 240, attachmentIds: [res.attachment.id] },
+            {
+              attachmentId: res.attachment.id,
+              mime: res.attachment.mime,
+              caption: '',
+              rotation: 0,
+              ...(natW && natH ? { naturalWidth: natW, naturalHeight: natH } : {}),
+            },
+            {
+              wx: pos?.wx,
+              wy: pos?.wy,
+              w: imageBox?.w ?? 360,
+              h: imageBox?.h ?? 240,
+              attachmentIds: [res.attachment.id],
+            },
           );
         } else if (kind === 'audio') {
           insertBlock(
@@ -540,11 +842,12 @@ export function CanvasViewportStage({
               mime: res.attachment.mime,
               caption: '',
               rotation: 0,
+              autoSizePending: true,
             },
             {
               wx: pos?.wx,
               wy: pos?.wy,
-              w: 300,
+              w: 360,
               h: 240,
               attachmentIds: [res.attachment.id],
               sourceUri: probe.uri,
@@ -602,10 +905,11 @@ export function CanvasViewportStage({
     const uris = await systemClient.pickFileUris();
     if (uris.length === 0) return;
     setNoticeError(null);
+    const basePos = dropPos ?? resolveInsertPosition(320, 200);
     const largeQueue: Array<{ probe: NotesProbeFileResult; pos?: { wx: number; wy: number } }> = [];
     for (let i = 0; i < uris.length; i += 1) {
       const uri = uris[i]!;
-      const pos = dropPos ? { wx: dropPos.wx + i * 24, wy: dropPos.wy + i * 24 } : undefined;
+      const pos = { wx: basePos.wx + i * 24, wy: basePos.wy + i * 24 };
       if (uri.split(/[?#]/)[0]?.endsWith('/')) {
         setNoticeError(t('notes.drop_folder_unsupported'));
         continue;
@@ -639,17 +943,20 @@ export function CanvasViewportStage({
     if (largeQueue.length > 0) {
       setPendingLargeMediaQueue((prev) => [...prev, ...largeQueue]);
     }
-  }, [ingestFileUriWithMode, insertBlock, t]);
+  }, [ingestFileUriWithMode, insertBlock, resolveInsertPosition, t]);
 
   const recorder = useAudioRecorder(async (bytes, mime) => {
     const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-    await ingestRawMediaBlob(bytes, mime, `recording-${stamp}.webm`);
+    const pos = resolveInsertPosition(300, 170);
+    await ingestRawMediaBlob(bytes, mime, `recording-${stamp}.webm`, pos);
   });
 
   // Reset state strictly when switching to a DIFFERENT page id (never on title rename or external merge).
   useEffect(() => {
     const snap = latestSnapshotRef.current;
     historyRef.current.clear();
+    ephemeralTextBlockIdRef.current = null;
+    activeAnchorRef.current = null;
     setBlocks(snap.blocks);
     setEdges(snap.edges);
     setViewport(snap.viewport);
@@ -752,6 +1059,17 @@ export function CanvasViewportStage({
   }, [flushSave, viewId]);
 
   useEffect(() => {
+    if (!titleEditing) return;
+    return registerDismissible(DISMISS_PRIORITY.POPOVER, () => {
+      skipTitleBlurCommitRef.current = true;
+      setDraftTitle(pageTitleRef.current);
+      titleInputRef.current?.blur();
+      rootRef.current?.focus({ preventScroll: true });
+      return true;
+    });
+  }, [titleEditing]);
+
+  useEffect(() => {
     if (!moreMenuOpen && !zoomMenuOpen) return;
     const onPointerDown = (ev: MouseEvent) => {
       const target = ev.target as Node;
@@ -824,6 +1142,44 @@ export function CanvasViewportStage({
     () => (selectedEdgeId ? edges.find((e) => e.id === selectedEdgeId) ?? null : null),
     [edges, selectedEdgeId],
   );
+  const activeEditingTextBlock = useMemo(
+    () =>
+      editingBlockId
+        ? blocks.find((b) => b.id === editingBlockId && b.block_type === 'text') ?? null
+        : null,
+    [blocks, editingBlockId],
+  );
+  const textFormatActions = useMemo<CanvasTextFormatActions | null>(() => {
+    if (!activeEditingTextBlock) return null;
+    const bg = parseTextPayload(activeEditingTextBlock.payload_json).bg ?? 'default';
+    return {
+      bg,
+      onHeading: () => activeTextEditorRef.current?.toggleHeading(),
+      onBold: () => activeTextEditorRef.current?.toggleBold(),
+      onItalic: () => activeTextEditorRef.current?.toggleItalic(),
+      onUnderline: () => activeTextEditorRef.current?.toggleUnderline(),
+      onStrike: () => activeTextEditorRef.current?.toggleStrike(),
+      onHighlight: () => activeTextEditorRef.current?.toggleHighlight(),
+      onTodo: () => activeTextEditorRef.current?.toggleTodo(),
+      onCode: () => activeTextEditorRef.current?.toggleCode(),
+      onSetBg: (nextBg) => activeTextEditorRef.current?.setBg(nextBg),
+      onExportToFile: () => activeTextEditorRef.current?.exportToFile(),
+    };
+  }, [activeEditingTextBlock]);
+
+  const pageDateLabel = useMemo(() => {
+    const ts = pageSnapshot.page.updated_at;
+    if (!Number.isFinite(ts) || ts <= 0) return '';
+    try {
+      return new Intl.DateTimeFormat(i18n.language || 'en', {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric',
+      }).format(new Date(ts));
+    } catch {
+      return '';
+    }
+  }, [i18n.language, pageSnapshot.page.updated_at]);
 
   const focusSearchMatch = useCallback(
     (targetIdx: number) => {
@@ -875,19 +1231,75 @@ export function CanvasViewportStage({
     ctx.clearRect(0, 0, stageSize.w, stageSize.h);
 
     const style = getComputedStyle(canvas);
-    if (showGrid) {
-      const step = 32 * viewport.zoom;
-      if (step >= 8) {
-        const dotColor = style.getPropertyValue('--ov-border').trim() || 'rgba(128,128,128,0.25)';
-        ctx.fillStyle = dotColor;
+    const gridColor = style.getPropertyValue('--ov-border').trim() || 'rgba(128,128,128,0.25)';
+    if (paperStyle === 'dots') {
+      const step = 24 * viewport.zoom;
+      if (step >= 10) {
+        ctx.fillStyle = gridColor;
+        ctx.globalAlpha = 0.55;
         const offsetX = ((viewport.x % step) + step) % step;
         const offsetY = ((viewport.y % step) + step) % step;
         for (let y = offsetY; y < stageSize.h; y += step) {
           for (let x = offsetX; x < stageSize.w; x += step) {
-            ctx.fillRect(x - 0.75, y - 0.75, 1.5, 1.5);
+            ctx.beginPath();
+            ctx.arc(x, y, 0.9, 0, Math.PI * 2);
+            ctx.fill();
           }
         }
+        ctx.globalAlpha = 1;
       }
+    } else if (paperStyle === 'lines') {
+      const step = 28 * viewport.zoom;
+      if (step >= 10) {
+        ctx.strokeStyle = gridColor;
+        ctx.globalAlpha = 0.4;
+        ctx.lineWidth = 1;
+        const offsetY = ((viewport.y % step) + step) % step;
+        ctx.beginPath();
+        for (let y = offsetY; y < stageSize.h; y += step) {
+          ctx.moveTo(0, Math.round(y) + 0.5);
+          ctx.lineTo(stageSize.w, Math.round(y) + 0.5);
+        }
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
+    } else if (paperStyle === 'grid') {
+      const step = 28 * viewport.zoom;
+      if (step >= 10) {
+        ctx.strokeStyle = gridColor;
+        ctx.globalAlpha = 0.35;
+        ctx.lineWidth = 1;
+        const offsetX = ((viewport.x % step) + step) % step;
+        const offsetY = ((viewport.y % step) + step) % step;
+        ctx.beginPath();
+        for (let x = offsetX; x < stageSize.w; x += step) {
+          ctx.moveTo(Math.round(x) + 0.5, 0);
+          ctx.lineTo(Math.round(x) + 0.5, stageSize.h);
+        }
+        for (let y = offsetY; y < stageSize.h; y += step) {
+          ctx.moveTo(0, Math.round(y) + 0.5);
+          ctx.lineTo(stageSize.w, Math.round(y) + 0.5);
+        }
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
+    }
+
+    if (spaceGuide) {
+      const sy = spaceGuide.y * viewport.zoom + viewport.y;
+      const sh = spaceGuide.dy * viewport.zoom;
+      if (Math.abs(sh) > 1) {
+        ctx.fillStyle = 'rgba(59, 130, 246, 0.1)';
+        ctx.fillRect(0, Math.min(sy, sy + sh), stageSize.w, Math.abs(sh));
+      }
+      ctx.strokeStyle = style.getPropertyValue('--ov-log-info').trim() || '#3b82f6';
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.moveTo(0, sy);
+      ctx.lineTo(stageSize.w, sy);
+      ctx.stroke();
+      ctx.setLineDash([]);
     }
 
     if (guides.length > 0) {
@@ -919,7 +1331,7 @@ export function CanvasViewportStage({
       ctx.fillRect(marquee.x, marquee.y, marquee.w, marquee.h);
       ctx.strokeRect(marquee.x, marquee.y, marquee.w, marquee.h);
     }
-  }, [guides, marquee, showGrid, stageSize.h, stageSize.w, viewport.x, viewport.y, viewport.zoom]);
+  }, [guides, marquee, paperStyle, spaceGuide, stageSize.h, stageSize.w, viewport.x, viewport.y, viewport.zoom]);
 
   const screenToWorld = useCallback(
     (clientX: number, clientY: number) => {
@@ -962,7 +1374,7 @@ export function CanvasViewportStage({
 
   const createTextBlockAt = useCallback(
     (wx: number, wy: number) => {
-      insertBlock('text', { text: '', bg: 'default' }, { wx, wy, w: 240, h: 120, edit: true });
+      insertBlock('text', { text: '', bg: 'default' }, { wx, wy, w: 320, h: 48, edit: true });
     },
     [insertBlock],
   );
@@ -1034,8 +1446,64 @@ export function CanvasViewportStage({
     scheduleViewportSave();
   }, [scheduleViewportSave, stageSize.h, stageSize.w]);
 
+  const alignSelectedBlocks = useCallback(
+    (mode: 'left' | 'center' | 'top' | 'dist_h' | 'dist_v') => {
+      if (selectedBlockIds.size < 2) return;
+      const sel = blocksRef.current.filter((b) => selectedBlockIds.has(b.id));
+      if (sel.length < 2) return;
+      const now = Date.now();
+      const nextPos = new Map<string, { x: number; y: number }>();
+
+      if (mode === 'left') {
+        const minX = Math.min(...sel.map((b) => b.x));
+        for (const b of sel) nextPos.set(b.id, { x: minX, y: b.y });
+      } else if (mode === 'center') {
+        const avgCx = sel.reduce((sum, b) => sum + b.x + b.w / 2, 0) / sel.length;
+        for (const b of sel) nextPos.set(b.id, { x: Math.round((avgCx - b.w / 2) / SNAP_GRID) * SNAP_GRID, y: b.y });
+      } else if (mode === 'top') {
+        const minY = Math.min(...sel.map((b) => b.y));
+        for (const b of sel) nextPos.set(b.id, { x: b.x, y: minY });
+      } else if (mode === 'dist_h' && sel.length >= 3) {
+        const sorted = [...sel].sort((a, b) => a.x - b.x);
+        const first = sorted[0]!;
+        const last = sorted[sorted.length - 1]!;
+        const span = last.x + last.w - first.x;
+        const totalW = sorted.reduce((s, b) => s + b.w, 0);
+        const gap = (span - totalW) / (sorted.length - 1);
+        let cursor = first.x;
+        for (const b of sorted) {
+          nextPos.set(b.id, { x: Math.round(cursor / SNAP_GRID) * SNAP_GRID, y: b.y });
+          cursor += b.w + gap;
+        }
+      } else if (mode === 'dist_v' && sel.length >= 3) {
+        const sorted = [...sel].sort((a, b) => a.y - b.y);
+        const first = sorted[0]!;
+        const last = sorted[sorted.length - 1]!;
+        const span = last.y + last.h - first.y;
+        const totalH = sorted.reduce((s, b) => s + b.h, 0);
+        const gap = (span - totalH) / (sorted.length - 1);
+        let cursor = first.y;
+        for (const b of sorted) {
+          nextPos.set(b.id, { x: b.x, y: Math.round(cursor / SNAP_GRID) * SNAP_GRID });
+          cursor += b.h + gap;
+        }
+      }
+
+      if (nextPos.size === 0) return;
+      pushHistory();
+      setBlocks((prev) =>
+        prev.map((b) => {
+          const p = nextPos.get(b.id);
+          return p ? { ...b, x: p.x, y: p.y, updated_at: now } : b;
+        }),
+      );
+      scheduleSave();
+    },
+    [pushHistory, scheduleSave, selectedBlockIds],
+  );
+
   const handleStageMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (e.button === 1 || spacePressed) {
+    if (e.button === 1 || spacePressed || toolMode === 'pan') {
       e.preventDefault();
       dragRef.current = {
         kind: 'pan',
@@ -1046,7 +1514,26 @@ export function CanvasViewportStage({
       return;
     }
     if (e.button !== 0) return;
+    if (toolMode === 'insert_space') {
+      e.preventDefault();
+      const { wy } = screenToWorld(e.clientX, e.clientY);
+      const affected = blocksRef.current.filter((b) => b.y >= wy);
+      const origPositions = new Map(affected.map((b) => [b.id, { x: b.x, y: b.y, w: b.w, h: b.h }]));
+      dragRef.current = {
+        kind: 'insert_space',
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startViewport: viewportRef.current,
+        startWorldY: wy,
+        blockIds: affected.map((b) => b.id),
+        origPositions,
+        snapshotTaken: false,
+      };
+      setSpaceGuide({ y: wy, dy: 0 });
+      return;
+    }
     if (e.target !== stageRef.current && e.target !== bgCanvasRef.current) return;
+    discardEphemeralBlockIfEmpty();
     setEditingBlockId(null);
     setSelectedEdgeId(null);
     if (!e.shiftKey) setSelectedBlockIds(new Set());
@@ -1056,12 +1543,20 @@ export function CanvasViewportStage({
       startClientY: e.clientY,
       startViewport: viewportRef.current,
       additive: e.shiftKey,
+      moved: false,
     };
   };
 
-  const handleStageMouseMove = (e: { clientX: number; clientY: number }) => {
+  const handleStageMouseMove = (e: { clientX: number; clientY: number; shiftKey?: boolean }) => {
     const drag = dragRef.current;
-    if (!drag) return;
+    if (!drag) {
+      const { wx, wy } = screenToWorld(e.clientX, e.clientY);
+      lastPointerWorldRef.current = { wx, wy };
+      if (toolMode === 'insert_space') {
+        setSpaceGuide({ y: wy, dy: 0 });
+      }
+      return;
+    }
     const dxScreen = e.clientX - drag.startClientX;
     const dyScreen = e.clientY - drag.startClientY;
 
@@ -1074,7 +1569,28 @@ export function CanvasViewportStage({
       return;
     }
 
+    if (drag.kind === 'insert_space' && drag.origPositions && drag.startWorldY !== undefined) {
+      const dyWorld = Math.round((dyScreen / viewportRef.current.zoom) / SNAP_GRID) * SNAP_GRID;
+      if (!drag.snapshotTaken && Math.abs(dyWorld) > 0) {
+        pushHistory();
+        drag.snapshotTaken = true;
+      }
+      setSpaceGuide({ y: drag.startWorldY, dy: dyWorld });
+      const now = Date.now();
+      setBlocks((prev) =>
+        prev.map((b) => {
+          const orig = drag.origPositions?.get(b.id);
+          return orig ? { ...b, y: orig.y + dyWorld, updated_at: now } : b;
+        }),
+      );
+      return;
+    }
+
     if (drag.kind === 'marquee') {
+      if (!drag.moved && Math.hypot(dxScreen, dyScreen) < 6) {
+        return;
+      }
+      drag.moved = true;
       const start = screenToWorld(drag.startClientX, drag.startClientY);
       const cur = screenToWorld(e.clientX, e.clientY);
       setMarquee({
@@ -1087,7 +1603,11 @@ export function CanvasViewportStage({
     }
 
     if (drag.kind === 'move' && drag.blockIds && drag.origPositions) {
-      if (!drag.snapshotTaken && (Math.abs(dxScreen) > 2 || Math.abs(dyScreen) > 2)) {
+      if (!drag.moved && Math.hypot(dxScreen, dyScreen) <= 4) {
+        return;
+      }
+      drag.moved = true;
+      if (!drag.snapshotTaken) {
         pushHistory();
         drag.snapshotTaken = true;
       }
@@ -1132,8 +1652,25 @@ export function CanvasViewportStage({
       if (!orig) return;
       const dxWorld = dxScreen / viewportRef.current.zoom;
       const dyWorld = dyScreen / viewportRef.current.zoom;
+      const targetBlock = blocksRef.current.find((b) => b.id === targetId);
+      if (drag.resizeAxis === 'width') {
+        const nw = Math.max(160, Math.round((orig.w + dxWorld) / SNAP_GRID) * SNAP_GRID);
+        setBlocks((prev) =>
+          prev.map((b) => (b.id === targetId ? { ...b, w: nw, updated_at: Date.now() } : b)),
+        );
+        return;
+      }
+      if (drag.aspectRatio && !e.shiftKey) {
+        const nw = Math.max(120, Math.round(orig.w + dxWorld));
+        const nh = Math.max(80, Math.round(nw / drag.aspectRatio));
+        setBlocks((prev) =>
+          prev.map((b) => (b.id === targetId ? { ...b, w: nw, h: nh, updated_at: Date.now() } : b)),
+        );
+        return;
+      }
+      const minH = targetBlock?.block_type === 'text' ? 44 : 96;
       const nw = Math.max(160, Math.round((orig.w + dxWorld) / SNAP_GRID) * SNAP_GRID);
-      const nh = Math.max(96, Math.round((orig.h + dyWorld) / SNAP_GRID) * SNAP_GRID);
+      const nh = Math.max(minH, Math.round((orig.h + dyWorld) / SNAP_GRID) * SNAP_GRID);
       setBlocks((prev) =>
         prev.map((b) => (b.id === targetId ? { ...b, w: nw, h: nh, updated_at: Date.now() } : b)),
       );
@@ -1161,8 +1698,14 @@ export function CanvasViewportStage({
       return;
     }
 
+    if (drag.kind === 'insert_space') {
+      setSpaceGuide(null);
+      if (drag.snapshotTaken) scheduleSave();
+      return;
+    }
+
     if (drag.kind === 'marquee') {
-      if (marquee && (marquee.w > 6 || marquee.h > 6)) {
+      if (drag.moved && marquee && (marquee.w > 6 || marquee.h > 6)) {
         const start = screenToWorld(drag.startClientX, drag.startClientY);
         const end = screenToWorld(e.clientX, e.clientY);
         const hits = spatialRef.current.queryRect({
@@ -1176,6 +1719,9 @@ export function CanvasViewportStage({
         } else {
           setSelectedBlockIds(new Set(hits));
         }
+      } else if (!drag.additive && !connectMode) {
+        const { wx, wy } = screenToWorld(e.clientX, e.clientY);
+        spawnEphemeralTextBlockAt(wx, wy);
       }
       setMarquee(null);
       return;
@@ -1183,7 +1729,11 @@ export function CanvasViewportStage({
 
     if (drag.kind === 'move' || drag.kind === 'resize') {
       setGuides([]);
-      if (drag.snapshotTaken) scheduleSave();
+      if (drag.kind === 'move' && !drag.moved && drag.clickToEditBlockId) {
+        setEditingBlockId(drag.clickToEditBlockId);
+      } else if (drag.snapshotTaken) {
+        scheduleSave();
+      }
       return;
     }
 
@@ -1261,6 +1811,14 @@ export function CanvasViewportStage({
   const handleStageDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (e.target !== stageRef.current && e.target !== bgCanvasRef.current) return;
     const { wx, wy } = screenToWorld(e.clientX, e.clientY);
+    const ephemId = ephemeralTextBlockIdRef.current;
+    if (ephemId) {
+      const ephem = blocksRef.current.find((b) => b.id === ephemId);
+      if (ephem && Math.hypot(ephem.x + 10 - wx, ephem.y + 10 - wy) < 40) {
+        setEditingBlockId(ephemId);
+        return;
+      }
+    }
     createTextBlockAt(wx, wy);
   };
 
@@ -1418,7 +1976,49 @@ export function CanvasViewportStage({
     }
 
     // Target 3: Empty canvas stage — spawn new items right at the right-click coordinates.
+    activeAnchorRef.current = { wx, wy, seq: 0 };
     contributeContextMenuItems([
+      {
+        id: 'canvas-paste-here',
+        label: t('notes.ctx_paste_here'),
+        run: () => {
+          void (async () => {
+            try {
+              if (typeof navigator.clipboard?.read === 'function') {
+                const items = await navigator.clipboard.read();
+                for (const item of items) {
+                  const imgType = item.types.find((tp) => tp.startsWith('image/'));
+                  if (imgType) {
+                    const blob = await item.getType(imgType);
+                    const buf = await blob.arrayBuffer();
+                    const bytes = new Uint8Array(buf);
+                    const dims = await probeImageDimensions(bytes, imgType);
+                    const box = dims ? fitImageInitialBox(dims.w, dims.h) : { w: 360, h: 240 };
+                    await ingestRawMediaBlob(bytes, imgType, 'image.png', { wx, wy }, {
+                      w: box.w,
+                      h: box.h,
+                      naturalWidth: dims?.w,
+                      naturalHeight: dims?.h,
+                    });
+                    return;
+                  }
+                }
+              }
+              if (typeof navigator.clipboard?.readText === 'function') {
+                const text = (await navigator.clipboard.readText()).trim();
+                if (isSafeExternalHttpUrl(text)) {
+                  insertBlock('link', { url: text, title: '', note: '' }, { wx, wy, w: 280, h: 120 });
+                } else if (text.length > 0) {
+                  const estH = Math.max(48, Math.min(360, text.split('\n').length * 22 + 24));
+                  insertBlock('text', { text, bg: 'default' }, { wx, wy, w: 320, h: estH });
+                }
+              }
+            } catch {
+              // ignore denied or empty clipboard reads silently
+            }
+          })();
+        },
+      },
       {
         id: 'canvas-add-text',
         label: t('notes.new_text_block'),
@@ -1472,9 +2072,18 @@ export function CanvasViewportStage({
       const file = files[0];
       if (file && file.type.startsWith('image/')) {
         e.preventDefault();
-        void file
-          .arrayBuffer()
-          .then((buf) => ingestRawMediaBlob(new Uint8Array(buf), file.type, file.name || 'image.png'));
+        const capturedPos = capturePastePositionForMedia();
+        void file.arrayBuffer().then(async (buf) => {
+          const bytes = new Uint8Array(buf);
+          const dims = await probeImageDimensions(bytes, file.type);
+          const box = dims ? fitImageInitialBox(dims.w, dims.h) : { w: 360, h: 240 };
+          await ingestRawMediaBlob(bytes, file.type, file.name || 'image.png', capturedPos, {
+            w: box.w,
+            h: box.h,
+            naturalWidth: dims?.w,
+            naturalHeight: dims?.h,
+          });
+        });
         return;
       }
     }
@@ -1486,24 +2095,48 @@ export function CanvasViewportStage({
           const blob = item.getAsFile();
           if (blob) {
             e.preventDefault();
-            void blob
-              .arrayBuffer()
-              .then((buf) =>
-                ingestRawMediaBlob(new Uint8Array(buf), item.type, blob.name || 'image.png'),
-              );
+            const capturedPos = capturePastePositionForMedia();
+            void blob.arrayBuffer().then(async (buf) => {
+              const bytes = new Uint8Array(buf);
+              const dims = await probeImageDimensions(bytes, item.type);
+              const box = dims ? fitImageInitialBox(dims.w, dims.h) : { w: 360, h: 240 };
+              await ingestRawMediaBlob(bytes, item.type, blob.name || 'image.png', capturedPos, {
+                w: box.w,
+                h: box.h,
+                naturalWidth: dims?.w,
+                naturalHeight: dims?.h,
+              });
+            });
             return;
           }
         }
+      }
+    }
+    if (
+      inEditable &&
+      ephemeralTextBlockIdRef.current &&
+      editingBlockId === ephemeralTextBlockIdRef.current
+    ) {
+      const text = e.clipboardData?.getData('text/plain')?.trim() ?? '';
+      if (isSafeExternalHttpUrl(text) && !text.includes('\n')) {
+        e.preventDefault();
+        const pos = discardEphemeralBlockIfEmpty() ?? resolveInsertPosition(280, 120, { preferCursor: true });
+        setEditingBlockId(null);
+        insertBlock('link', { url: text, title: '', note: '' }, { wx: pos.wx, wy: pos.wy, w: 280, h: 120 });
+        return;
       }
     }
     if (!inEditable) {
       const text = e.clipboardData?.getData('text/plain')?.trim() ?? '';
       if (isSafeExternalHttpUrl(text)) {
         e.preventDefault();
-        insertBlock('link', { url: text, title: '', note: '' }, { w: 280, h: 120 });
+        const pos = resolveInsertPosition(280, 120, { preferCursor: true });
+        insertBlock('link', { url: text, title: '', note: '' }, { wx: pos.wx, wy: pos.wy, w: 280, h: 120 });
       } else if (text.length > 0) {
         e.preventDefault();
-        insertBlock('text', { text, bg: 'default' }, { w: 260, h: 120 });
+        const estH = Math.max(48, Math.min(360, text.split('\n').length * 22 + 24));
+        const pos = resolveInsertPosition(320, estH, { preferCursor: true });
+        insertBlock('text', { text, bg: 'default' }, { wx: pos.wx, wy: pos.wy, w: 320, h: estH });
       }
     }
   };
@@ -1731,11 +2364,13 @@ export function CanvasViewportStage({
       } else if (pendingLargeMedia) {
         e.preventDefault();
         setPendingLargeMediaQueue((prev) => prev.slice(1));
-      } else if (connectMode) {
+      } else if (toolMode !== 'select') {
         e.preventDefault();
-        setConnectMode(false);
+        setToolMode('select');
+        setSpaceGuide(null);
       } else if (editingBlockId) {
         e.preventDefault();
+        discardEphemeralBlockIfEmpty(editingBlockId);
         setEditingBlockId(null);
       } else if (selectedBlockIds.size > 0 || selectedEdgeId) {
         e.preventDefault();
@@ -1751,6 +2386,24 @@ export function CanvasViewportStage({
       }
       setSpacePressed(true);
       return;
+    }
+    if (!inEditable && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const k = e.key.toLowerCase();
+      if (k === 'v') {
+        setToolMode('select');
+        setSpaceGuide(null);
+        return;
+      }
+      if (k === 'h') {
+        setToolMode('pan');
+        setSpaceGuide(null);
+        return;
+      }
+      if (k === 'c') {
+        setToolMode('connect');
+        setSpaceGuide(null);
+        return;
+      }
     }
     if ((e.ctrlKey || e.metaKey) && !e.altKey) {
       const k = e.key.toLowerCase();
@@ -1820,7 +2473,11 @@ export function CanvasViewportStage({
     if (e.code === 'Space') setSpacePressed(false);
   };
 
-  const beginBlockDrag = (e: React.MouseEvent, block: CanvasBlockDto) => {
+  const beginBlockDrag = (
+    e: React.MouseEvent,
+    block: CanvasBlockDto,
+    opts?: { forceMove?: boolean },
+  ) => {
     if (e.button !== 0 || spacePressed) return;
     if (connectMode) {
       e.stopPropagation();
@@ -1836,6 +2493,11 @@ export function CanvasViewportStage({
       return;
     }
     e.stopPropagation();
+    const clickToEdit =
+      block.block_type === 'text' &&
+      !opts?.forceMove &&
+      !e.shiftKey &&
+      editingBlockId !== block.id;
     const nextSel = e.shiftKey
       ? new Set([...selectedBlockIds, block.id])
       : selectedBlockIds.has(block.id)
@@ -1856,6 +2518,8 @@ export function CanvasViewportStage({
       blockIds: Array.from(nextSel),
       origPositions,
       snapshotTaken: false,
+      moved: false,
+      ...(clickToEdit ? { clickToEditBlockId: block.id } : {}),
     };
   };
 
@@ -2050,9 +2714,9 @@ export function CanvasViewportStage({
       },
       {
         id: 'canvas.toggle_grid',
-        label: t('notes.toggle_grid'),
+        label: t('notes.paper_dots'),
         group: t('shortcuts.group_canvas'),
-        run: () => setShowGrid((g) => !g),
+        run: () => setPaperStyle((s) => (s === 'blank' ? 'dots' : 'blank')),
       },
       {
         id: 'canvas.export_ovnote',
@@ -2108,28 +2772,14 @@ export function CanvasViewportStage({
       onKeyDown={handleKeyDown}
       onKeyUp={handleKeyUp}
       onPaste={handlePaste}
-      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--ov-bg)] text-[var(--ov-fg)] outline-none"
+      className="ov-canvas-stage-root flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--ov-bg)] text-[var(--ov-fg)] outline-none"
     >
       {!zenMode && (
         <CanvasToolbar
           sidebarOpen={sidebarOpen}
           onToggleSidebar={onToggleSidebar}
-          onAddText={() => {
-            const { wx, wy } = centerWorldCoords();
-            createTextBlockAt(wx - 120, wy - 60);
-          }}
-          onAddMedia={() => void handleImportPickedFiles()}
-          onAddLink={() =>
-            insertBlock('link', { url: '', title: '', note: '' }, { w: 280, h: 148, edit: true })
-          }
-          recording={recorder.recording}
-          recordingElapsedSec={recorder.elapsedSec}
-          onToggleRecording={() => {
-            if (recorder.recording) recorder.stop();
-            else void recorder.start();
-          }}
-          connectMode={connectMode}
-          onToggleConnectMode={() => setConnectMode((prev) => !prev)}
+          notebookTitle={notebookTitle}
+          sectionTitle={sectionTitle}
           canUndo={historyRef.current.canUndo}
           canRedo={historyRef.current.canRedo}
           onUndo={handleUndo}
@@ -2138,6 +2788,7 @@ export function CanvasViewportStage({
           onDeleteSelection={deleteSelection}
           selectedEdge={selectedEdge}
           onUpdateSelectedEdge={updateSelectedEdge}
+          textFormat={textFormatActions}
           searchOpen={searchOpen}
           onToggleSearch={() => {
             setSearchOpen((prev) => {
@@ -2146,19 +2797,12 @@ export function CanvasViewportStage({
               return next;
             });
           }}
-          viewport={viewport}
-          zoomWrapRef={zoomWrapRef}
-          zoomMenuOpen={zoomMenuOpen}
-          onToggleZoomMenu={() => setZoomMenuOpen((o) => !o)}
-          onCloseZoomMenu={() => setZoomMenuOpen(false)}
-          onZoomTo={(z) => zoomAt(z)}
-          onFitView={fitView}
           moreMenuWrapRef={moreMenuWrapRef}
           moreMenuOpen={moreMenuOpen}
           onToggleMoreMenu={() => setMoreMenuOpen((prev) => !prev)}
           onCloseMoreMenu={() => setMoreMenuOpen(false)}
-          showGrid={showGrid}
-          onToggleGrid={() => setShowGrid((g) => !g)}
+          paperStyle={paperStyle}
+          onChangePaperStyle={(s) => setPaperStyle(s)}
           onExportOvnote={() => void handleExportOvnote()}
           onExportMarkdownDir={() => void handleExportMarkdownDir()}
         />
@@ -2201,19 +2845,77 @@ export function CanvasViewportStage({
         </div>
       )}
 
+      {!zenMode && (
+        <div
+          data-testid="canvas-page-header"
+          className="flex min-w-0 shrink-0 flex-col gap-0.5 bg-[var(--ov-bg)] px-8 pt-4 pb-2"
+        >
+          <input
+            ref={titleInputRef}
+            type="text"
+            data-testid="canvas-page-title-input"
+            aria-label={t('notes.page_title_placeholder')}
+            placeholder={t('notes.page_title_placeholder')}
+            value={draftTitle}
+            onFocus={() => setTitleEditing(true)}
+            onChange={(ev) => setDraftTitle(ev.target.value)}
+            onBlur={() => {
+              setTitleEditing(false);
+              if (skipTitleBlurCommitRef.current) {
+                skipTitleBlurCommitRef.current = false;
+                return;
+              }
+              commitTitleRename();
+            }}
+            onKeyDown={(ev) => {
+              if (ev.nativeEvent.isComposing) return;
+              if (ev.key === 'Enter') {
+                ev.preventDefault();
+                skipTitleBlurCommitRef.current = true;
+                commitTitleRename();
+                ev.currentTarget.blur();
+                rootRef.current?.focus({ preventScroll: true });
+              } else if (ev.key === 'Escape') {
+                ev.preventDefault();
+                ev.stopPropagation();
+                skipTitleBlurCommitRef.current = true;
+                setDraftTitle(resolvedPageTitle);
+                ev.currentTarget.blur();
+                rootRef.current?.focus({ preventScroll: true });
+              }
+            }}
+            className="ov-canvas-bare-input min-w-0 w-full max-w-xl bg-transparent text-[24px] font-bold tracking-tight text-[var(--ov-fg)] outline-none placeholder:text-[var(--ov-muted)]/50"
+          />
+          {pageDateLabel && (
+            <span className="text-[11px] text-[var(--ov-muted)]">{pageDateLabel}</span>
+          )}
+          <div className="mt-1 h-px w-64 max-w-full bg-[var(--ov-border)]/70" aria-hidden="true" />
+        </div>
+      )}
+
       <div
         ref={stageRef}
         data-testid="notes-canvas-stage"
         onMouseDown={handleStageMouseDown}
         onMouseMove={handleStageMouseMove}
         onMouseUp={handleStageMouseUp}
+        onMouseLeave={() => {
+          lastPointerWorldRef.current = null;
+          if (toolMode === 'insert_space' && !dragRef.current) setSpaceGuide(null);
+        }}
         onDoubleClick={handleStageDoubleClick}
         onContextMenu={handleStageContextMenu}
         onWheel={handleWheel}
         onDragOver={(ev) => ev.preventDefault()}
         onDrop={handleDrop}
         className={`relative min-h-0 min-w-0 flex-1 overflow-hidden bg-[var(--ov-bg)] ${
-          spacePressed ? 'cursor-grab' : connectMode ? 'cursor-crosshair' : 'cursor-default'
+          spacePressed || toolMode === 'pan'
+            ? 'cursor-grab'
+            : toolMode === 'insert_space'
+              ? 'cursor-ns-resize'
+              : connectMode
+                ? 'cursor-crosshair'
+                : 'cursor-text'
         }`}
       >
         <canvas
@@ -2328,6 +3030,14 @@ export function CanvasViewportStage({
           {visibleBlocks.map((block) => {
             const selected = selectedBlockIds.has(block.id);
             const editing = editingBlockId === block.id;
+            const isTextBlock = block.block_type === 'text';
+            const isImageBlock = block.block_type === 'image';
+            const textPayload = isTextBlock ? parseTextPayload(block.payload_json) : null;
+            const textBg = textPayload?.bg ?? 'default';
+            const isEmptyBlankNote = Boolean(
+              isTextBlock && editing && textBg === 'default' && textPayload && textPayload.text === '',
+            );
+            const borderlessRest = (isTextBlock && textBg === 'default') || isImageBlock;
             const isSearchMatch = Boolean(searchOpen && normalizedSearchQuery && searchMatchIdSet.has(block.id));
             const isActiveSearchMatch = isSearchMatch && activeSearchMatch?.id === block.id;
             const knownTypes = new Set(['text', 'image', 'link', 'audio', 'video', 'file', 'doc_ref']);
@@ -2349,35 +3059,101 @@ export function CanvasViewportStage({
                     setSelectedBlockIds(new Set([block.id]));
                   }
                 }}
-                style={{
-                  position: 'absolute',
-                  left: block.x,
-                  top: block.y,
-                  width: block.w,
-                  height: block.h,
-                  zIndex: block.z_index,
-                }}
-                className={`group pointer-events-auto flex flex-col rounded-md border bg-[var(--ov-surface)] shadow-sm ${
-                  selected
-                    ? 'border-[var(--ov-log-info)] ring-1 ring-[var(--ov-log-info)]'
-                    : isSearchMatch
-                      ? 'border-[var(--ov-log-warn)] ring-1 ring-[var(--ov-log-warn)]'
-                      : 'border-[var(--ov-border)]'
+                style={
+                  isTextBlock
+                    ? {
+                        position: 'absolute',
+                        left: block.x,
+                        top: block.y,
+                        width: block.w,
+                        minHeight: block.h,
+                        height: 'auto',
+                        zIndex: editing ? Math.max(block.z_index, 999) : block.z_index,
+                      }
+                    : {
+                        position: 'absolute',
+                        left: block.x,
+                        top: block.y,
+                        width: block.w,
+                        height: block.h,
+                        zIndex: block.z_index,
+                      }
+                }
+                className={`group pointer-events-auto flex flex-col border ${
+                  isEmptyBlankNote
+                    ? 'rounded-lg border-transparent bg-transparent shadow-none'
+                    : isTextBlock && editing
+                      ? textBg === 'default'
+                        ? 'rounded-lg border-[var(--ov-border-subtle)] bg-transparent shadow-none'
+                        : 'rounded-xl border-[var(--ov-border)]/60 bg-[var(--ov-surface)]/40 shadow-xs'
+                      : selected
+                        ? isImageBlock
+                          ? 'rounded-lg border-[var(--ov-log-info)]/70 bg-transparent shadow-none'
+                          : 'rounded-xl border-[var(--ov-log-info)]/70 bg-[var(--ov-surface)]/95 shadow-sm'
+                        : isSearchMatch
+                          ? 'rounded-xl border-[var(--ov-log-warn)] bg-[var(--ov-surface)] shadow-sm ring-1 ring-[var(--ov-log-warn)]'
+                          : borderlessRest
+                            ? isTextBlock
+                              ? 'rounded-lg border-transparent bg-transparent shadow-none hover:border-[var(--ov-border-subtle)]'
+                              : 'rounded-lg border-transparent bg-transparent shadow-none hover:border-[var(--ov-border)]/60'
+                            : 'rounded-xl border-[var(--ov-border)]/80 bg-[var(--ov-surface)] shadow-xs'
                 }`}
               >
-                <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-md">
+                {isTextBlock && !isEmptyBlankNote && (
+                  <button
+                    type="button"
+                    data-testid="canvas-block-drag-handle"
+                    aria-label={t('notes.drag_container')}
+                    title={t('notes.drag_container')}
+                    onMouseDown={(ev) => {
+                      ev.preventDefault();
+                      ev.stopPropagation();
+                      beginBlockDrag(ev, block, { forceMove: true });
+                    }}
+                    className={`absolute -top-2.5 start-1/2 flex h-2.5 w-10 -translate-x-1/2 cursor-grab items-center justify-center rounded-full transition-opacity active:cursor-grabbing ${
+                      editing || selected
+                        ? 'opacity-100'
+                        : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
+                    }`}
+                  >
+                    <span className="h-1 w-6 rounded-full bg-[var(--ov-border)] transition-colors group-hover:bg-[var(--ov-muted)]/60" />
+                  </button>
+                )}
+                <div
+                  className={
+                    isTextBlock
+                      ? 'flex min-h-[32px] min-w-0 flex-1 flex-col rounded-xl'
+                      : 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl'
+                  }
+                >
                 {renderCanvasBlockContent(
                   {
                     pageId,
                     block,
                     selected,
                     editing,
+                    isEphemeralEmpty: Boolean(
+                      ephemeralTextBlockIdRef.current === block.id &&
+                        textPayload &&
+                        textPayload.text.trim() === '',
+                    ),
+                    editorHandleRef: editing ? activeTextEditorRef : undefined,
                     onChangePayload: (next, coalesceKey) =>
                       updateBlockPayload(block.id, next, coalesceKey),
-                    onExitEdit: () => setEditingBlockId(null),
+                    onExitEdit: () => {
+                      discardEphemeralBlockIfEmpty(block.id);
+                      setEditingBlockId(null);
+                    },
                     onExportTextToFile: (text) => void handleExportTextBlockToFile(text),
                     onOpenLightbox: (url, caption, rotation) =>
                       setLightbox({ url, caption, rotation }),
+                    onAutoHeight: (neededH) => handleAutoHeight(block.id, neededH),
+                    onNaturalImageSize: (natW, natH) =>
+                      handleNaturalImageSize(block.id, natW, natH),
+                    onPasteInlineImage: ingestInlineImage,
+                    onRequestInsertMedia: () => void handleImportPickedFiles(),
+                    onRequestInsertLink: () =>
+                      insertBlock('link', { url: '', title: '', note: '' }, { w: 280, h: 148, edit: true }),
                     onOpenUri,
                     onOpenWithDefaultApp,
                     onLocateInExplorer,
@@ -2429,39 +3205,79 @@ export function CanvasViewportStage({
                         setEdgePreview({ x1: p1.x, y1: p1.y, x2: p1.x, y2: p1.y });
                       }}
                       className={`absolute ${posClass} h-3 w-3 cursor-crosshair rounded-full border border-[var(--ov-border)] bg-[var(--ov-bg)] transition-opacity hover:bg-[var(--ov-log-info)] ${
-                        selected || connectMode ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
+                        (selected && !editing) || connectMode
+                          ? 'opacity-100'
+                          : 'pointer-events-none opacity-0 focus-visible:pointer-events-auto focus-visible:opacity-100'
                       }`}
                     />
                   );
                 })}
 
-                <div
-                  role="presentation"
-                  aria-label={t('notes.resize_block')}
-                  data-testid="canvas-block-resize"
-                  onMouseDown={(ev) => {
-                    ev.stopPropagation();
-                    const origPositions = new Map([
-                      [block.id, { x: block.x, y: block.y, w: block.w, h: block.h }],
-                    ]);
-                    dragRef.current = {
-                      kind: 'resize',
-                      startClientX: ev.clientX,
-                      startClientY: ev.clientY,
-                      startViewport: viewportRef.current,
-                      blockIds: [block.id],
-                      origPositions,
-                      snapshotTaken: false,
-                    };
-                  }}
-                  className={`absolute bottom-0 end-0 flex h-4 w-4 cursor-nwse-resize items-end justify-end p-0.5 text-[var(--ov-muted)] transition-opacity hover:text-[var(--ov-fg)] ${
-                    selected ? 'opacity-90' : 'opacity-0 group-hover:opacity-60'
-                  }`}
-                >
-                  <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" aria-hidden="true">
-                    <path d="M9 3 3 9M9 6.5 6.5 9" />
-                  </svg>
-                </div>
+                {isTextBlock && !isEmptyBlankNote && (
+                  <div
+                    role="presentation"
+                    aria-label={t('notes.resize_width')}
+                    title={t('notes.resize_width')}
+                    onMouseDown={(ev) => {
+                      ev.stopPropagation();
+                      const origPositions = new Map([
+                        [block.id, { x: block.x, y: block.y, w: block.w, h: block.h }],
+                      ]);
+                      dragRef.current = {
+                        kind: 'resize',
+                        startClientX: ev.clientX,
+                        startClientY: ev.clientY,
+                        startViewport: viewportRef.current,
+                        blockIds: [block.id],
+                        origPositions,
+                        snapshotTaken: false,
+                        resizeAxis: 'width',
+                      };
+                    }}
+                    className="absolute top-1 bottom-1 -end-1 w-2 cursor-ew-resize"
+                  />
+                )}
+
+                {(!isTextBlock || !editing) && (
+                  <div
+                    role="presentation"
+                    aria-label={t('notes.resize_block')}
+                    data-testid="canvas-block-resize"
+                    onMouseDown={(ev) => {
+                      ev.stopPropagation();
+                      const origPositions = new Map([
+                        [block.id, { x: block.x, y: block.y, w: block.w, h: block.h }],
+                      ]);
+                      let aspectRatio: number | null = null;
+                      if (isImageBlock) {
+                        const imgPayload = parseImagePayload(block.payload_json);
+                        if (imgPayload?.naturalWidth && imgPayload?.naturalHeight) {
+                          aspectRatio = imgPayload.naturalWidth / imgPayload.naturalHeight;
+                        } else {
+                          aspectRatio = block.w / Math.max(1, block.h);
+                        }
+                      }
+                      dragRef.current = {
+                        kind: 'resize',
+                        startClientX: ev.clientX,
+                        startClientY: ev.clientY,
+                        startViewport: viewportRef.current,
+                        blockIds: [block.id],
+                        origPositions,
+                        snapshotTaken: false,
+                        resizeAxis: 'both',
+                        aspectRatio,
+                      };
+                    }}
+                    className={`absolute bottom-0 end-0 flex h-4 w-4 cursor-nwse-resize items-end justify-end p-0.5 text-[var(--ov-muted)] transition-opacity hover:text-[var(--ov-fg)] ${
+                      selected ? 'opacity-90' : 'opacity-0 group-hover:opacity-60'
+                    }`}
+                  >
+                    <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" aria-hidden="true">
+                      <path d="M9 3 3 9M9 6.5 6.5 9" />
+                    </svg>
+                  </div>
+                )}
               </div>
             );
           })}
@@ -2471,6 +3287,109 @@ export function CanvasViewportStage({
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-6 text-xs text-[var(--ov-muted)]">
             {t('notes.empty_page_hint')}
           </div>
+        )}
+
+        {selectedBlockIds.size >= 2 && !editingBlockId && (
+          <div
+            data-testid="canvas-multi-align-bar"
+            onMouseDown={(ev) => ev.stopPropagation()}
+            onDoubleClick={(ev) => ev.stopPropagation()}
+            className="pointer-events-auto absolute top-3 start-1/2 z-20 flex -translate-x-1/2 items-center gap-0.5 rounded-xl border border-[var(--ov-border)]/80 bg-[var(--ov-popover-bg)]/95 px-1.5 py-1 text-[11px] shadow-lg backdrop-blur-md"
+          >
+            <button
+              type="button"
+              data-testid="canvas-align-left-btn"
+              onClick={() => alignSelectedBlocks('left')}
+              className="ov-btn-ghost h-6 px-2 text-[11px]"
+            >
+              {t('notes.align_left')}
+            </button>
+            <button
+              type="button"
+              data-testid="canvas-align-center-btn"
+              onClick={() => alignSelectedBlocks('center')}
+              className="ov-btn-ghost h-6 px-2 text-[11px]"
+            >
+              {t('notes.align_center')}
+            </button>
+            <button
+              type="button"
+              data-testid="canvas-align-top-btn"
+              onClick={() => alignSelectedBlocks('top')}
+              className="ov-btn-ghost h-6 px-2 text-[11px]"
+            >
+              {t('notes.align_top')}
+            </button>
+            {selectedBlockIds.size >= 3 && (
+              <>
+                <span className="mx-0.5 h-4 w-px bg-[var(--ov-border-subtle)]" aria-hidden="true" />
+                <button
+                  type="button"
+                  data-testid="canvas-dist-h-btn"
+                  onClick={() => alignSelectedBlocks('dist_h')}
+                  className="ov-btn-ghost h-6 px-2 text-[11px]"
+                >
+                  {t('notes.distribute_h')}
+                </button>
+                <button
+                  type="button"
+                  data-testid="canvas-dist-v-btn"
+                  onClick={() => alignSelectedBlocks('dist_v')}
+                  className="ov-btn-ghost h-6 px-2 text-[11px]"
+                >
+                  {t('notes.distribute_v')}
+                </button>
+              </>
+            )}
+          </div>
+        )}
+
+        {!zenMode && (
+          <>
+            <CanvasFloatingDock
+              toolMode={toolMode}
+              onChangeToolMode={(next) => {
+                setToolMode(next);
+                setSpaceGuide(null);
+              }}
+              onAddText={() => {
+                const pos = resolveInsertPosition(360, 36);
+                createTextBlockAt(pos.wx, pos.wy);
+              }}
+              onAddMedia={() => void handleImportPickedFiles()}
+              onAddLink={() =>
+                insertBlock('link', { url: '', title: '', note: '' }, { w: 280, h: 148, edit: true })
+              }
+              recording={recorder.recording}
+              recordingElapsedSec={recorder.elapsedSec}
+              onToggleRecording={() => {
+                if (recorder.recording) recorder.stop();
+                else void recorder.start();
+              }}
+            />
+
+            <CanvasMinimapHud
+              blocks={blocks}
+              viewport={viewport}
+              stageSize={stageSize}
+              minimapOpen={minimapOpen}
+              onToggleMinimap={() => setMinimapOpen((v) => !v)}
+              onPanToWorld={(wx, wy) => {
+                setViewport((vp) => ({
+                  ...vp,
+                  x: stageSize.w / 2 - wx * vp.zoom,
+                  y: stageSize.h / 2 - wy * vp.zoom,
+                }));
+                scheduleViewportSave();
+              }}
+              zoomWrapRef={zoomWrapRef}
+              zoomMenuOpen={zoomMenuOpen}
+              onToggleZoomMenu={() => setZoomMenuOpen((o) => !o)}
+              onCloseZoomMenu={() => setZoomMenuOpen(false)}
+              onZoomTo={(z) => zoomAt(z)}
+              onFitView={fitView}
+            />
+          </>
         )}
       </div>
 

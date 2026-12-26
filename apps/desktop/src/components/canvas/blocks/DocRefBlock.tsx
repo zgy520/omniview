@@ -49,12 +49,25 @@ export function DocRefBlock({
   const effectiveTitle = (sourceUri && refBasenameFromUri(sourceUri)) || payload.title;
   const missing = Boolean(sourceMissing);
   const canEdit = Boolean(onEditUri && isLightweightEditableExt(effectiveTitle));
+  const accentColor =
+    payload.viewerKind === 'pdf'
+      ? '#ef4444'
+      : payload.viewerKind === 'epub'
+        ? '#8b5cf6'
+        : payload.viewerKind === 'office'
+          ? '#10b981'
+          : '#3b82f6';
 
   return (
     <div
       data-testid="canvas-block-docref-inner"
-      className="flex min-h-0 min-w-0 flex-1 flex-col gap-1.5 overflow-hidden p-2.5 text-xs"
+      className="relative flex min-h-0 min-w-0 flex-1 flex-col gap-1.5 overflow-hidden p-3 ps-3.5 text-xs"
     >
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-y-2.5 start-0 w-[3px] rounded-full"
+        style={{ backgroundColor: accentColor }}
+      />
       <div className="flex min-w-0 shrink-0 items-center gap-1.5">
         <span className="shrink-0 rounded bg-[var(--ov-chrome)] px-1.5 py-0.5 font-mono text-[10px] uppercase text-[var(--ov-muted)]">
           {payload.viewerKind || t('notes.docref_badge_fallback')}

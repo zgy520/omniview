@@ -1,11 +1,11 @@
-import type { ReactNode } from 'react';
+import type { MutableRefObject, ReactNode } from 'react';
 import type { CanvasBlockDto } from '../../generated/core';
 import { AudioBlock } from './blocks/AudioBlock';
 import { DocRefBlock } from './blocks/DocRefBlock';
 import { FileCardBlock } from './blocks/FileCardBlock';
 import { ImageBlock } from './blocks/ImageBlock';
 import { LinkBlock } from './blocks/LinkBlock';
-import { RichTextBlock } from './blocks/RichTextBlock';
+import { RichTextBlock, type RichTextEditorHandle } from './blocks/RichTextBlock';
 import { VideoBlock } from './blocks/VideoBlock';
 
 export interface CanvasBlockRenderContext {
@@ -13,10 +13,21 @@ export interface CanvasBlockRenderContext {
   block: CanvasBlockDto;
   selected: boolean;
   editing: boolean;
+  editorHandleRef?: MutableRefObject<RichTextEditorHandle | null>;
+  isEphemeralEmpty?: boolean;
   onChangePayload: (nextJson: string, coalesceKey?: string) => void;
   onExitEdit: () => void;
   onExportTextToFile: (text: string) => void;
   onOpenLightbox: (url: string, caption: string, rotation?: number) => void;
+  onAutoHeight?: (neededHeight: number) => void;
+  onNaturalImageSize?: (naturalW: number, naturalH: number) => void;
+  onPasteInlineImage?: (
+    bytes: Uint8Array,
+    mime: string,
+    title: string,
+  ) => Promise<{ attachmentId: string } | null>;
+  onRequestInsertMedia?: () => void;
+  onRequestInsertLink?: () => void;
   onOpenUri?: (uri: string) => void;
   onOpenWithDefaultApp?: (uri: string) => void;
   onLocateInExplorer?: (uri: string) => void;
@@ -136,11 +147,19 @@ registerCanvasBlock({
   extractSearchText: (block) => readJsonFields(block, ['text']),
   render: (ctx) => (
     <RichTextBlock
+      pageId={ctx.pageId}
       payloadJson={ctx.block.payload_json}
       editing={ctx.editing}
+      isEphemeralEmpty={ctx.isEphemeralEmpty}
+      editorHandleRef={ctx.editorHandleRef}
       onChangePayload={(next) => ctx.onChangePayload(next)}
       onExitEdit={ctx.onExitEdit}
       onExportToFile={ctx.onExportTextToFile}
+      onAutoHeight={ctx.onAutoHeight}
+      onPasteInlineImage={ctx.onPasteInlineImage}
+      onOpenLightbox={(url, caption) => ctx.onOpenLightbox(url, caption, 0)}
+      onRequestInsertMedia={ctx.onRequestInsertMedia}
+      onRequestInsertLink={ctx.onRequestInsertLink}
     />
   ),
 });
@@ -155,6 +174,7 @@ registerCanvasBlock({
       selected={ctx.selected}
       onChangePayload={ctx.onChangePayload}
       onOpenLightbox={ctx.onOpenLightbox}
+      onNaturalSize={ctx.onNaturalImageSize}
     />
   ),
 });

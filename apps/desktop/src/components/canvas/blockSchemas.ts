@@ -16,6 +16,9 @@ export interface ImageBlockPayload {
   caption?: string;
   rotation?: 0 | 90 | 180 | 270;
   originalUri?: string | null;
+  naturalWidth?: number;
+  naturalHeight?: number;
+  autoSizePending?: boolean;
 }
 
 export interface LinkBlockPayload {
@@ -102,12 +105,25 @@ export function parseImagePayload(raw: string): ImageBlockPayload | null {
   const rot = obj.rotation;
   const rotation: 0 | 90 | 180 | 270 =
     rot === 90 || rot === 180 || rot === 270 ? rot : 0;
+  const naturalWidth =
+    typeof obj.naturalWidth === 'number' && Number.isFinite(obj.naturalWidth) && obj.naturalWidth > 0
+      ? obj.naturalWidth
+      : undefined;
+  const naturalHeight =
+    typeof obj.naturalHeight === 'number' && Number.isFinite(obj.naturalHeight) && obj.naturalHeight > 0
+      ? obj.naturalHeight
+      : undefined;
+  const autoSizePending =
+    typeof obj.autoSizePending === 'boolean' ? obj.autoSizePending : undefined;
   return {
     attachmentId: obj.attachmentId,
     mime: typeof obj.mime === 'string' ? obj.mime : 'image/png',
     caption: typeof obj.caption === 'string' ? obj.caption : '',
     rotation,
     originalUri: typeof obj.originalUri === 'string' ? obj.originalUri : null,
+    ...(naturalWidth !== undefined ? { naturalWidth } : {}),
+    ...(naturalHeight !== undefined ? { naturalHeight } : {}),
+    ...(autoSizePending !== undefined ? { autoSizePending } : {}),
   };
 }
 

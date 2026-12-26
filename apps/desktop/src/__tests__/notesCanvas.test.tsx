@@ -176,9 +176,10 @@ describe('P2-06 Notes & Infinite Canvas engine', () => {
 
     // Add a new text block, type into it, and wait for debounced savePagePatch.
     fireEvent.click(screen.getByTestId('canvas-add-text-btn'));
-    const textarea = await screen.findByTestId('canvas-block-textarea');
-    fireEvent.change(textarea, { target: { value: 'Hello infinite canvas!' } });
-    fireEvent.blur(textarea);
+    const editor = await screen.findByTestId('canvas-block-textarea');
+    editor.textContent = 'Hello infinite canvas!';
+    fireEvent.input(editor);
+    fireEvent.blur(editor);
 
     await waitFor(
       () => {

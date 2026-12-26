@@ -130,7 +130,7 @@ export function LinkBlock({
   return (
     <div
       data-testid="canvas-block-link-inner"
-      className="flex min-h-0 min-w-0 flex-1 flex-col gap-1 overflow-hidden p-2.5 text-xs"
+      className="flex min-h-0 min-w-0 flex-1 flex-col gap-1 overflow-hidden p-3 text-xs"
     >
       <div className="flex min-w-0 items-center justify-between gap-2">
         <span className="min-w-0 truncate rounded bg-[var(--ov-chrome)] px-1.5 py-0.5 text-[10px] text-[var(--ov-muted)]">

@@ -1,0 +1,403 @@
+/**
+ * Zero-dependency, XSS-safe Markdown <-> DOM serializer for the infinite canvas
+ * true-WYSIWYG rich-text editor.
+ *
+ * Security invariant: NEVER assigns `innerHTML` or parses arbitrary HTML strings.
+ * All DOM nodes are constructed via `doc.createElement` and `doc.createTextNode`.
+ */
+
+const INLINE_RE_SOURCE =
+  '(\\*{2}[^*\\n]+\\*{2}|~~[^~\\n]+~~|==[^=\\n]+==|`[^`\\n]+`|<u>(?:(?!<\\/u>)[\\s\\S])+?<\\/u>|\\*[^*\\n]+\\*)';
+
+function appendInlineNodes(parent: Node, text: string, doc: Document): void {
+  if (!text) return;
+  let lastIdx = 0;
+  const re = new RegExp(INLINE_RE_SOURCE, 'g');
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text)) !== null) {
+    if (match.index > lastIdx) {
+      parent.appendChild(doc.createTextNode(text.slice(lastIdx, match.index)));
+    }
+    const token = match[0];
+    if (token.startsWith('**') && token.endsWith('**') && token.length > 4) {
+      const el = doc.createElement('strong');
+      appendInlineNodes(el, token.slice(2, -2), doc);
+      parent.appendChild(el);
+    } else if (token.startsWith('~~') && token.endsWith('~~') && token.length > 4) {
+      const el = doc.createElement('s');
+      appendInlineNodes(el, token.slice(2, -2), doc);
+      parent.appendChild(el);
+    } else if (token.startsWith('==') && token.endsWith('==') && token.length > 4) {
+      const el = doc.createElement('mark');
+      appendInlineNodes(el, token.slice(2, -2), doc);
+      parent.appendChild(el);
+    } else if (token.startsWith('`') && token.endsWith('`') && token.length > 2) {
+      const el = doc.createElement('code');
+      el.appendChild(doc.createTextNode(token.slice(1, -1)));
+      parent.appendChild(el);
+    } else if (token.startsWith('<u>') && token.endsWith('</u>') && token.length > 7) {
+      const el = doc.createElement('u');
+      appendInlineNodes(el, token.slice(3, -4), doc);
+      parent.appendChild(el);
+    } else if (token.startsWith('*') && token.endsWith('*') && token.length > 2) {
+      const el = doc.createElement('em');
+      appendInlineNodes(el, token.slice(1, -1), doc);
+      parent.appendChild(el);
+    } else {
+      parent.appendChild(doc.createTextNode(token));
+    }
+    lastIdx = match.index + token.length;
+  }
+  if (lastIdx < text.length) {
+    parent.appendChild(doc.createTextNode(text.slice(lastIdx)));
+  }
+}
+
+export function createTodoRow(doc: Document, checked: boolean, text = ''): HTMLDivElement {
+  const row = doc.createElement('div');
+  row.setAttribute('data-ov-todo', 'true');
+  row.setAttribute('data-checked', checked ? 'true' : 'false');
+  const cb = doc.createElement('input');
+  cb.type = 'checkbox';
+  cb.checked = checked;
+  cb.setAttribute('contenteditable', 'false');
+  const span = doc.createElement('span');
+  span.className = 'ov-todo-text';
+  if (text) {
+    appendInlineNodes(span, text, doc);
+  } else {
+    span.appendChild(doc.createElement('br'));
+  }
+  row.appendChild(cb);
+  row.appendChild(span);
+  return row;
+}
+
+const INLINE_IMAGE_LINE_RE = /^!\[([^\]]*)\]\(ov-att:\/\/([A-Za-z0-9_-]+)\)\s*$/;
+const INLINE_IMAGE_GLOBAL_RE = /!\[[^\]]*\]\(ov-att:\/\/([A-Za-z0-9_-]+)\)/g;
+
+/**
+ * Extracts unique attachment IDs referenced by inline `![alt](ov-att://<id>)`
+ * image markers inside a text note container, preserving order of appearance.
+ */
+export function extractInlineAttachmentIds(md: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  if (!md) return out;
+  INLINE_IMAGE_GLOBAL_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = INLINE_IMAGE_GLOBAL_RE.exec(md)) !== null) {
+    const id = match[1];
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+    }
+  }
+  return out;
+}
+
+export function createInlineImageFigure(
+  doc: Document,
+  attachmentId: string,
+  alt: string,
+  imageUrl: string,
+  onLoad?: () => void,
+): HTMLElement {
+  const fig = doc.createElement('figure');
+  fig.setAttribute('data-ov-img', 'true');
+  fig.setAttribute('data-att-id', attachmentId);
+  fig.setAttribute('data-alt', alt);
+  fig.setAttribute('contenteditable', 'false');
+  fig.className = 'ov-inline-img-figure';
+
+  const img = doc.createElement('img');
+  img.setAttribute('data-testid', 'canvas-inline-image');
+  img.setAttribute('src', imageUrl);
+  img.setAttribute('alt', alt);
+  img.setAttribute('draggable', 'false');
+  if (onLoad) img.onload = onLoad;
+  fig.appendChild(img);
+
+  const removeBtn = doc.createElement('button');
+  removeBtn.type = 'button';
+  removeBtn.setAttribute('data-ov-img-remove', 'true');
+  removeBtn.setAttribute('data-testid', 'canvas-inline-image-remove');
+  removeBtn.setAttribute('contenteditable', 'false');
+  removeBtn.setAttribute('aria-label', '×');
+  removeBtn.textContent = '×';
+  fig.appendChild(removeBtn);
+
+  return fig;
+}
+
+export function markdownToSafeDom(
+  md: string,
+  doc: Document,
+  imageUrlResolver?: (attachmentId: string) => string,
+): DocumentFragment {
+  const frag = doc.createDocumentFragment();
+  if (!md) return frag;
+
+  const lines = md.replace(/\r\n/g, '\n').split('\n');
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i]!;
+
+    // Inline image figure inside text note container
+    const imgMatch = INLINE_IMAGE_LINE_RE.exec(line);
+    if (imgMatch) {
+      const alt = imgMatch[1] ?? '';
+      const attId = imgMatch[2]!;
+      const url = imageUrlResolver ? imageUrlResolver(attId) : '';
+      frag.appendChild(createInlineImageFigure(doc, attId, alt, url));
+      i += 1;
+      continue;
+    }
+
+    // Fenced code block
+    if (line.startsWith('```')) {
+      const codeLines: string[] = [];
+      i += 1;
+      while (i < lines.length && !lines[i]!.startsWith('```')) {
+        codeLines.push(lines[i]!);
+        i += 1;
+      }
+      const pre = doc.createElement('pre');
+      const code = doc.createElement('code');
+      code.appendChild(doc.createTextNode(codeLines.join('\n')));
+      pre.appendChild(code);
+      frag.appendChild(pre);
+      i += 1;
+      continue;
+    }
+
+    // Horizontal rule
+    if (/^\s*---+\s*$/.test(line)) {
+      frag.appendChild(doc.createElement('hr'));
+      i += 1;
+      continue;
+    }
+
+    // Checklist item
+    const todoMatch = /^(\s*[-*]\s+)\[([ xX])\]\s?(.*)$/.exec(line);
+    if (todoMatch) {
+      const checked = todoMatch[2]!.toLowerCase() === 'x';
+      frag.appendChild(createTodoRow(doc, checked, todoMatch[3]!));
+      i += 1;
+      continue;
+    }
+
+    // Bullet list run
+    if (/^\s*[-*]\s+/.test(line)) {
+      const ul = doc.createElement('ul');
+      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i]!) && !/^\s*[-*]\s+\[[ xX]\]/.test(lines[i]!)) {
+        const li = doc.createElement('li');
+        appendInlineNodes(li, lines[i]!.replace(/^\s*[-*]\s+/, ''), doc);
+        if (!li.hasChildNodes()) li.appendChild(doc.createElement('br'));
+        ul.appendChild(li);
+        i += 1;
+      }
+      frag.appendChild(ul);
+      continue;
+    }
+
+    // Ordered list run
+    if (/^\s*\d+\.\s+/.test(line)) {
+      const ol = doc.createElement('ol');
+      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i]!)) {
+        const li = doc.createElement('li');
+        appendInlineNodes(li, lines[i]!.replace(/^\s*\d+\.\s+/, ''), doc);
+        if (!li.hasChildNodes()) li.appendChild(doc.createElement('br'));
+        ol.appendChild(li);
+        i += 1;
+      }
+      frag.appendChild(ol);
+      continue;
+    }
+
+    // Headings
+    if (line.startsWith('### ')) {
+      const h3 = doc.createElement('h3');
+      appendInlineNodes(h3, line.slice(4), doc);
+      if (!h3.hasChildNodes()) h3.appendChild(doc.createElement('br'));
+      frag.appendChild(h3);
+      i += 1;
+      continue;
+    }
+    if (line.startsWith('## ')) {
+      const h2 = doc.createElement('h2');
+      appendInlineNodes(h2, line.slice(3), doc);
+      if (!h2.hasChildNodes()) h2.appendChild(doc.createElement('br'));
+      frag.appendChild(h2);
+      i += 1;
+      continue;
+    }
+    if (line.startsWith('# ')) {
+      const h1 = doc.createElement('h1');
+      appendInlineNodes(h1, line.slice(2), doc);
+      if (!h1.hasChildNodes()) h1.appendChild(doc.createElement('br'));
+      frag.appendChild(h1);
+      i += 1;
+      continue;
+    }
+
+    // Blockquote
+    if (line.startsWith('> ')) {
+      const bq = doc.createElement('blockquote');
+      appendInlineNodes(bq, line.slice(2), doc);
+      if (!bq.hasChildNodes()) bq.appendChild(doc.createElement('br'));
+      frag.appendChild(bq);
+      i += 1;
+      continue;
+    }
+
+    // Paragraph / empty line
+    const p = doc.createElement('p');
+    if (line.length > 0) {
+      appendInlineNodes(p, line, doc);
+    } else {
+      p.appendChild(doc.createElement('br'));
+    }
+    frag.appendChild(p);
+    i += 1;
+  }
+
+  return frag;
+}
+
+function serializeInlineNode(node: Node): string {
+  if (node.nodeType === 3 /* TEXT_NODE */) {
+    return (node.textContent ?? '').replace(/\u00a0/g, ' ');
+  }
+  if (node.nodeType !== 1 /* ELEMENT_NODE */) {
+    return '';
+  }
+  const el = node as HTMLElement;
+  const tag = el.tagName.toLowerCase();
+  if (tag === 'br') return '';
+  if (tag === 'input') return '';
+
+  let inner = '';
+  for (let i = 0; i < el.childNodes.length; i += 1) {
+    inner += serializeInlineNode(el.childNodes[i]!);
+  }
+  if (!inner) return '';
+
+  if (tag === 'strong' || tag === 'b') return `**${inner}**`;
+  if (tag === 'em' || tag === 'i') return `*${inner}*`;
+  if (tag === 'u') return `<u>${inner}</u>`;
+  if (tag === 's' || tag === 'strike' || tag === 'del') return `~~${inner}~~`;
+  if (tag === 'mark') return `==${inner}==`;
+  if (tag === 'code') return `\`${inner}\``;
+
+  // Handle inline style hints emitted by Chromium/WebView2 execCommand
+  if (tag === 'span') {
+    let wrapped = inner;
+    const fw = el.style?.fontWeight ?? '';
+    if (fw === 'bold' || fw === '700' || fw === '600') wrapped = `**${wrapped}**`;
+    if (el.style?.fontStyle === 'italic') wrapped = `*${wrapped}*`;
+    const td = el.style?.textDecoration ?? '';
+    if (td.includes('underline')) wrapped = `<u>${wrapped}</u>`;
+    if (td.includes('line-through')) wrapped = `~~${wrapped}~~`;
+    return wrapped;
+  }
+
+  return inner;
+}
+
+function serializeBlockChildren(el: HTMLElement): string {
+  let out = '';
+  for (let i = 0; i < el.childNodes.length; i += 1) {
+    out += serializeInlineNode(el.childNodes[i]!);
+  }
+  return out;
+}
+
+export function domToMarkdown(root: HTMLElement): string {
+  const lines: string[] = [];
+
+  for (let i = 0; i < root.childNodes.length; i += 1) {
+    const child = root.childNodes[i]!;
+    if (child.nodeType === 3 /* TEXT_NODE */) {
+      const txt = (child.textContent ?? '').replace(/\u00a0/g, ' ');
+      if (txt.length > 0) lines.push(txt);
+      continue;
+    }
+    if (child.nodeType !== 1 /* ELEMENT_NODE */) continue;
+
+    const el = child as HTMLElement;
+    const tag = el.tagName.toLowerCase();
+
+    if (tag === 'hr') {
+      lines.push('---');
+      continue;
+    }
+    if (tag === 'figure' || el.getAttribute('data-ov-img') === 'true') {
+      const attId = el.getAttribute('data-att-id');
+      if (attId) {
+        const alt = el.getAttribute('data-alt') ?? '';
+        lines.push(`![${alt}](ov-att://${attId})`);
+        continue;
+      }
+    }
+    if (tag === 'pre') {
+      const raw = (el.textContent ?? '').replace(/\r\n/g, '\n');
+      lines.push(`\`\`\`\n${raw}\n\`\`\``);
+      continue;
+    }
+    if (tag === 'h1') {
+      lines.push(`# ${serializeBlockChildren(el)}`);
+      continue;
+    }
+    if (tag === 'h2') {
+      lines.push(`## ${serializeBlockChildren(el)}`);
+      continue;
+    }
+    if (tag === 'h3') {
+      lines.push(`### ${serializeBlockChildren(el)}`);
+      continue;
+    }
+    if (tag === 'blockquote') {
+      lines.push(`> ${serializeBlockChildren(el)}`);
+      continue;
+    }
+    if (el.getAttribute('data-ov-todo') === 'true') {
+      const cb = el.querySelector('input[type="checkbox"]') as HTMLInputElement | null;
+      const checked = cb ? cb.checked : el.getAttribute('data-checked') === 'true';
+      const span = el.querySelector('.ov-todo-text') as HTMLElement | null;
+      const text = span ? serializeBlockChildren(span) : serializeBlockChildren(el);
+      lines.push(`- [${checked ? 'x' : ' '}] ${text}`);
+      continue;
+    }
+    if (tag === 'ul') {
+      for (let j = 0; j < el.children.length; j += 1) {
+        const li = el.children[j] as HTMLElement;
+        lines.push(`- ${serializeBlockChildren(li)}`);
+      }
+      continue;
+    }
+    if (tag === 'ol') {
+      let num = 1;
+      for (let j = 0; j < el.children.length; j += 1) {
+        const li = el.children[j] as HTMLElement;
+        lines.push(`${num}. ${serializeBlockChildren(li)}`);
+        num += 1;
+      }
+      continue;
+    }
+    if (tag === 'p' || tag === 'div') {
+      lines.push(serializeBlockChildren(el));
+      continue;
+    }
+    if (tag === 'br') {
+      lines.push('');
+      continue;
+    }
+    lines.push(serializeInlineNode(el));
+  }
+
+  // Collapse a single trailing empty line emitted by browser `<p><br></p>` placeholder.
+  const joined = lines.join('\n');
+  return joined.trim() === '' ? '' : joined;
+}

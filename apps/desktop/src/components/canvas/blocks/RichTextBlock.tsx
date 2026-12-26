@@ -1,34 +1,63 @@
-import type { ReactNode } from 'react';
-import { useEffect, useRef } from 'react';
+import type { MutableRefObject, ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { IconCheckSquare } from '../../Icons';
+import { buildNotesAssetUrl } from '../../../services/assets';
+import { IconCheckSquare, IconImage, IconLink } from '../../Icons';
 import { parseTextPayload, type TextBlockPayload, type TextCardBg } from '../blockSchemas';
+import {
+  createInlineImageFigure,
+  createTodoRow,
+  domToMarkdown,
+  markdownToSafeDom,
+} from '../wysiwygMarkdown';
+
+export interface RichTextEditorHandle {
+  toggleHeading: () => void;
+  setHeadingLevel: (level: 0 | 1 | 2) => void;
+  toggleBold: () => void;
+  toggleItalic: () => void;
+  toggleUnderline: () => void;
+  toggleStrike: () => void;
+  toggleHighlight: () => void;
+  toggleTodo: () => void;
+  toggleQuote: () => void;
+  toggleBullet: () => void;
+  toggleCode: () => void;
+  insertDivider: () => void;
+  setBg: (bg: TextCardBg) => void;
+  exportToFile: () => void;
+}
 
 export interface RichTextBlockProps {
+  pageId: string;
   payloadJson: string;
   editing: boolean;
+  isEphemeralEmpty?: boolean;
+  editorHandleRef?: MutableRefObject<RichTextEditorHandle | null>;
   onChangePayload: (nextJson: string) => void;
   onExitEdit: () => void;
   onExportToFile?: (text: string) => void;
+  onAutoHeight?: (neededHeight: number) => void;
+  onPasteInlineImage?: (
+    bytes: Uint8Array,
+    mime: string,
+    title: string,
+  ) => Promise<{ attachmentId: string } | null>;
+  onOpenLightbox?: (url: string, caption: string) => void;
+  onRequestInsertMedia?: () => void;
+  onRequestInsertLink?: () => void;
 }
 
 const BG_CLASSES: Record<TextCardBg, string> = {
   default: 'bg-transparent',
-  yellow: 'bg-[var(--ov-hl-0-bg)]/35',
-  blue: 'bg-[var(--ov-hl-1-bg)]/35',
-  green: 'bg-[var(--ov-hl-3-bg)]/35',
-  rose: 'bg-[var(--ov-hl-2-bg)]/35',
+  yellow: 'bg-[var(--ov-hl-0-bg)]/40',
+  blue: 'bg-[var(--ov-hl-1-bg)]/40',
+  green: 'bg-[var(--ov-hl-3-bg)]/40',
+  rose: 'bg-[var(--ov-hl-2-bg)]/40',
 };
 
-const BG_SWATCHES: { id: TextCardBg; className: string }[] = [
-  { id: 'default', className: 'bg-[var(--ov-surface)]' },
-  { id: 'yellow', className: 'bg-[var(--ov-hl-0-bg)]' },
-  { id: 'blue', className: 'bg-[var(--ov-hl-1-bg)]' },
-  { id: 'green', className: 'bg-[var(--ov-hl-3-bg)]' },
-  { id: 'rose', className: 'bg-[var(--ov-hl-2-bg)]' },
-];
-
-const INLINE_TOKEN_RE = /(\*\*[^*]+\*\*|~~[^~]+~~|\*[^*]+\*|==[^=]+==|`[^`]+`)/g;
+const INLINE_TOKEN_RE =
+  /(\*\*[^*]+\*\*|~~[^~]+~~|==[^=]+==|`[^`]+`|<u>(?:(?!<\/u>)[\s\S])+?<\/u>|\*[^*]+\*)/g;
 
 function renderInline(text: string, keyPrefix: string): ReactNode[] {
   const parts = text.split(INLINE_TOKEN_RE);
@@ -38,7 +67,14 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
       return <strong key={key}>{part.slice(2, -2)}</strong>;
     }
     if (part.startsWith('~~') && part.endsWith('~~') && part.length > 4) {
-      return <del key={key} className="text-[var(--ov-muted)]">{part.slice(2, -2)}</del>;
+      return (
+        <del key={key} className="text-[var(--ov-muted)]">
+          {part.slice(2, -2)}
+        </del>
+      );
+    }
+    if (part.startsWith('<u>') && part.endsWith('</u>') && part.length > 7) {
+      return <u key={key}>{part.slice(3, -4)}</u>;
     }
     if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
       return <em key={key}>{part.slice(1, -1)}</em>;
@@ -55,10 +91,7 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
     }
     if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
       return (
-        <code
-          key={key}
-          className="rounded bg-[var(--ov-chrome)] px-1 font-mono text-[11px]"
-        >
+        <code key={key} className="rounded bg-[var(--ov-chrome)] px-1 font-mono text-[12px]">
           {part.slice(1, -1)}
         </code>
       );
@@ -79,287 +112,906 @@ function toggleChecklistLine(source: string, lineIndex: number): string {
   return lines.join('\n');
 }
 
+function findDirectBlock(root: HTMLElement, node: Node | null): HTMLElement | null {
+  let cur: Node | null = node;
+  while (cur && cur !== root) {
+    if (cur.parentNode === root && cur.nodeType === 1) {
+      return cur as HTMLElement;
+    }
+    cur = cur.parentNode;
+  }
+  return null;
+}
+
+function placeCaretAtStart(el: Node): void {
+  const sel = window.getSelection();
+  if (!sel) return;
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  range.collapse(true);
+  sel.removeAllRanges();
+  sel.addRange(range);
+}
+
+function placeCaretAtEnd(el: Node): void {
+  const sel = window.getSelection();
+  if (!sel) return;
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  range.collapse(false);
+  sel.removeAllRanges();
+  sel.addRange(range);
+}
+
+function insertTabAtCaret(root: HTMLElement): void {
+  let sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0 || !root.contains(sel.anchorNode)) {
+    placeCaretAtEnd(root);
+    sel = window.getSelection();
+  }
+  if (!sel || sel.rangeCount === 0) return;
+
+  const range = sel.getRangeAt(0);
+  if (!range.collapsed) {
+    range.deleteContents();
+  }
+
+  const nextRange = document.createRange();
+  if (range.startContainer.nodeType === 3) {
+    const textNode = range.startContainer as Text;
+    const offset = range.startOffset;
+    textNode.insertData(offset, '\t');
+    nextRange.setStart(textNode, offset + 1);
+  } else {
+    const tn = document.createTextNode('\t');
+    range.insertNode(tn);
+    nextRange.setStart(tn, 1);
+  }
+  nextRange.collapse(true);
+  sel.removeAllRanges();
+  sel.addRange(nextRange);
+}
+
+function outdentActiveLine(root: HTMLElement): boolean {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0 || !root.contains(sel.anchorNode)) return false;
+
+  const block = findDirectBlock(root, sel.anchorNode);
+  let firstText: Text | null = null;
+  if (block) {
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+    firstText = walker.nextNode() as Text | null;
+  } else if (sel.anchorNode?.nodeType === 3) {
+    firstText = sel.anchorNode as Text;
+  }
+  if (!firstText) return false;
+
+  const removeLen = firstText.data.startsWith('\t')
+    ? 1
+    : (/^[ \u00a0]{1,4}/.exec(firstText.data)?.[0].length ?? 0);
+  if (removeLen <= 0) return false;
+
+  const caretInFirst = sel.anchorNode === firstText;
+  const prevOffset = sel.anchorOffset;
+  firstText.deleteData(0, removeLen);
+  if (caretInFirst) {
+    const nextRange = document.createRange();
+    nextRange.setStart(firstText, Math.max(0, prevOffset - removeLen));
+    nextRange.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(nextRange);
+  }
+  return true;
+}
+
+function safeExecCommand(cmd: string, value?: string): void {
+  try {
+    if (typeof document.execCommand === 'function') {
+      document.execCommand(cmd, false, value);
+    }
+  } catch {
+    // ignore unsupported environments (e.g. jsdom)
+  }
+}
+
+interface SlashItem {
+  id: string;
+  labelKey: string;
+  glyph: ReactNode;
+  run: () => void;
+}
+
 /**
- * Lightweight rich-text / WYSIWYG-ish Markdown block.
- * Non-editing mode renders safe React elements (ZERO `dangerouslySetInnerHTML`).
+ * True-WYSIWYG rich-text container for the infinite canvas (OneNote / Notion style).
+ * Zero `dangerouslySetInnerHTML`, zero `innerHTML`, full CJK IME safety, live
+ * Markdown triggers, Selection Mini Bubble Bar, and `/` Slash Quick-Insert Menu.
  */
 export function RichTextBlock({
+  pageId,
   payloadJson,
   editing,
+  isEphemeralEmpty,
+  editorHandleRef,
   onChangePayload,
   onExitEdit,
   onExportToFile,
+  onAutoHeight,
+  onPasteInlineImage,
+  onOpenLightbox,
+  onRequestInsertMedia,
+  onRequestInsertLink,
 }: RichTextBlockProps) {
   const { t } = useTranslation('common');
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const editorRef = useRef<HTMLDivElement | null>(null);
+  const composingRef = useRef(false);
+  const lastSyncedTextRef = useRef<string>('');
   const localHistoryRef = useRef<{
-    past: Array<{ text: string; start: number; end: number }>;
-    future: Array<{ text: string; start: number; end: number }>;
+    past: string[];
+    future: string[];
     lastPushAt: number;
   }>({ past: [], future: [], lastPushAt: 0 });
   const payload = parseTextPayload(payloadJson);
   const bgClass = BG_CLASSES[payload.bg ?? 'default'];
 
-  useEffect(() => {
-    if (!editing) {
-      localHistoryRef.current = { past: [], future: [], lastPushAt: 0 };
-    }
-  }, [editing]);
+  const [bubblePos, setBubblePos] = useState<{ left: number; top: number } | null>(null);
+  const [slashOpen, setSlashOpen] = useState(false);
+  const [slashIndex, setSlashIndex] = useState(0);
 
-  const recordLocalSnapshot = (force = false) => {
+  const onAutoHeightRef = useRef(onAutoHeight);
+  onAutoHeightRef.current = onAutoHeight;
+
+  const measureHeight = useCallback(() => {
+    const el = editorRef.current;
+    if (!el) return;
+    const sh = el.scrollHeight;
+    if (sh > 0) {
+      onAutoHeightRef.current?.(Math.max(36, Math.ceil(sh) + 4));
+    }
+  }, []);
+
+  const recordLocalSnapshot = useCallback((prevText: string, force = false) => {
     const now = Date.now();
     const hist = localHistoryRef.current;
-    if (!force && hist.past.length > 0 && now - hist.lastPushAt < 400) {
-      return;
-    }
-    const el = textareaRef.current;
-    hist.past.push({
-      text: payload.text,
-      start: el?.selectionStart ?? payload.text.length,
-      end: el?.selectionEnd ?? payload.text.length,
-    });
+    if (!force && hist.past.length > 0 && now - hist.lastPushAt < 400) return;
+    hist.past.push(prevText);
     if (hist.past.length > 100) hist.past.shift();
     hist.future = [];
     hist.lastPushAt = now;
-  };
+  }, []);
 
-  const applyTextUpdate = (nextText: string, forceSnapshot = false) => {
-    if (nextText === payload.text) return;
-    recordLocalSnapshot(forceSnapshot);
-    onChangePayload(JSON.stringify({ ...payload, text: nextText }));
-  };
+  const syncDomToPayload = useCallback(
+    (forceSnapshot = false) => {
+      const el = editorRef.current;
+      if (!el) return;
+      const nextMd = domToMarkdown(el);
+      if (nextMd !== lastSyncedTextRef.current) {
+        recordLocalSnapshot(lastSyncedTextRef.current, forceSnapshot);
+        lastSyncedTextRef.current = nextMd;
+        onChangePayload(JSON.stringify({ ...payload, text: nextMd }));
+      }
+      measureHeight();
+    },
+    [measureHeight, onChangePayload, payload, recordLocalSnapshot],
+  );
 
-  const update = (patch: Partial<TextBlockPayload>) => {
-    if (patch.text !== undefined) {
-      applyTextUpdate(patch.text, false);
+  const update = useCallback(
+    (patch: Partial<TextBlockPayload>) => {
+      onChangePayload(JSON.stringify({ ...payload, ...patch }));
+    },
+    [onChangePayload, payload],
+  );
+
+  const resolveImageUrl = useCallback(
+    (attId: string) => buildNotesAssetUrl(pageId, attId),
+    [pageId],
+  );
+
+  // Hydrate contentEditable DOM cleanly when entering edit mode or on external undo/redo.
+  useLayoutEffect(() => {
+    if (!editing) {
+      localHistoryRef.current = { past: [], future: [], lastPushAt: 0 };
+      setBubblePos(null);
+      setSlashOpen(false);
       return;
     }
-    onChangePayload(JSON.stringify({ ...payload, ...patch }));
+    const el = editorRef.current;
+    if (!el) return;
+    if (el.getAttribute('data-ov-hydrated') !== 'true') {
+      el.replaceChildren(markdownToSafeDom(payload.text, document, resolveImageUrl));
+      el.setAttribute('data-ov-hydrated', 'true');
+      lastSyncedTextRef.current = payload.text;
+      el.focus({ preventScroll: true });
+      if (payload.text.length > 0) {
+        placeCaretAtEnd(el);
+      }
+      measureHeight();
+    } else if (payload.text !== lastSyncedTextRef.current && !composingRef.current) {
+      el.replaceChildren(markdownToSafeDom(payload.text, document, resolveImageUrl));
+      lastSyncedTextRef.current = payload.text;
+      measureHeight();
+    }
+  }, [editing, measureHeight, payload.text, resolveImageUrl]);
+
+  // Selection Mini Bubble Bar (appears ONLY on non-collapsed text selection inside editor).
+  useEffect(() => {
+    if (!editing) return;
+    const onSelectionChange = () => {
+      const el = editorRef.current;
+      const wrap = containerRef.current;
+      const sel = window.getSelection();
+      if (!el || !wrap || !sel || sel.rangeCount === 0 || sel.isCollapsed) {
+        setBubblePos(null);
+        return;
+      }
+      if (!el.contains(sel.anchorNode) || !el.contains(sel.focusNode)) {
+        setBubblePos(null);
+        return;
+      }
+      const range = sel.getRangeAt(0);
+      const rect = range.getBoundingClientRect();
+      const wrapRect = wrap.getBoundingClientRect();
+      if (rect.width <= 0 && rect.height <= 0) {
+        setBubblePos(null);
+        return;
+      }
+      const left = Math.max(0, Math.min(Math.max(0, wrapRect.width - 120), rect.left - wrapRect.left));
+      const top = rect.top - wrapRect.top - 42;
+      setBubblePos({ left, top });
+    };
+    document.addEventListener('selectionchange', onSelectionChange);
+    return () => document.removeEventListener('selectionchange', onSelectionChange);
+  }, [editing]);
+
+  const convertActiveBlock = useCallback(
+    (kind: 'h1' | 'h2' | 'h3' | 'p' | 'blockquote' | 'todo' | 'ul' | 'ol' | 'code' | 'hr', stripPrefix = false) => {
+      const el = editorRef.current;
+      if (!el) return;
+      const sel = window.getSelection();
+      const existing = findDirectBlock(el, sel?.anchorNode ?? null);
+      const rawText = existing ? (stripPrefix ? '' : existing.textContent ?? '') : '';
+
+      if (kind === 'hr') {
+        const hr = document.createElement('hr');
+        const nextP = document.createElement('p');
+        nextP.appendChild(document.createElement('br'));
+        if (existing) {
+          existing.replaceWith(hr, nextP);
+        } else {
+          el.appendChild(hr);
+          el.appendChild(nextP);
+        }
+        placeCaretAtStart(nextP);
+        syncDomToPayload(true);
+        return;
+      }
+
+      if (kind === 'todo') {
+        const row = createTodoRow(document, false, rawText);
+        if (existing) existing.replaceWith(row);
+        else el.appendChild(row);
+        const span = row.querySelector('.ov-todo-text');
+        if (span) placeCaretAtEnd(span);
+        syncDomToPayload(true);
+        return;
+      }
+
+      if (kind === 'ul' || kind === 'ol') {
+        const list = document.createElement(kind);
+        const li = document.createElement('li');
+        if (rawText) li.appendChild(document.createTextNode(rawText));
+        else li.appendChild(document.createElement('br'));
+        list.appendChild(li);
+        if (existing) existing.replaceWith(list);
+        else el.appendChild(list);
+        placeCaretAtEnd(li);
+        syncDomToPayload(true);
+        return;
+      }
+
+      if (kind === 'code') {
+        const pre = document.createElement('pre');
+        const code = document.createElement('code');
+        if (rawText) code.appendChild(document.createTextNode(rawText));
+        else code.appendChild(document.createElement('br'));
+        pre.appendChild(code);
+        if (existing) existing.replaceWith(pre);
+        else el.appendChild(pre);
+        placeCaretAtEnd(code);
+        syncDomToPayload(true);
+        return;
+      }
+
+      const tag = existing?.tagName.toLowerCase();
+      const targetTag = tag === kind && !stripPrefix ? 'p' : kind;
+      const next = document.createElement(targetTag);
+      if (rawText) next.appendChild(document.createTextNode(rawText));
+      else next.appendChild(document.createElement('br'));
+      if (existing) existing.replaceWith(next);
+      else el.appendChild(next);
+      placeCaretAtEnd(next);
+      syncDomToPayload(true);
+    },
+    [syncDomToPayload],
+  );
+
+  const toggleInlineElement = useCallback(
+    (tag: 'mark' | 'code') => {
+      const el = editorRef.current;
+      const sel = window.getSelection();
+      if (!el || !sel || sel.rangeCount === 0 || !el.contains(sel.anchorNode)) return;
+      const range = sel.getRangeAt(0);
+      const ancestor =
+        sel.anchorNode?.nodeType === 1
+          ? (sel.anchorNode as HTMLElement).closest(tag)
+          : sel.anchorNode?.parentElement?.closest(tag);
+      if (ancestor && el.contains(ancestor)) {
+        const parent = ancestor.parentNode;
+        if (parent) {
+          const textNode = document.createTextNode(ancestor.textContent ?? '');
+          parent.replaceChild(textNode, ancestor);
+          const nextRange = document.createRange();
+          nextRange.selectNodeContents(textNode);
+          sel.removeAllRanges();
+          sel.addRange(nextRange);
+        }
+      } else if (!range.collapsed) {
+        const wrapper = document.createElement(tag);
+        try {
+          wrapper.appendChild(range.extractContents());
+          range.insertNode(wrapper);
+          const nextRange = document.createRange();
+          nextRange.selectNodeContents(wrapper);
+          sel.removeAllRanges();
+          sel.addRange(nextRange);
+        } catch {
+          // ignore complex cross-block selections safely
+        }
+      }
+      syncDomToPayload(true);
+    },
+    [syncDomToPayload],
+  );
+
+  const clearSlashToken = useCallback(() => {
+    const el = editorRef.current;
+    const sel = window.getSelection();
+    if (!el || !sel) return;
+    const block = findDirectBlock(el, sel.anchorNode);
+    if (block && block.textContent?.trim() === '/') {
+      block.replaceChildren(document.createElement('br'));
+      placeCaretAtStart(block);
+    } else if (sel.anchorNode?.nodeType === 3) {
+      const txt = sel.anchorNode.textContent ?? '';
+      const offset = sel.anchorOffset;
+      if (offset > 0 && txt[offset - 1] === '/') {
+        sel.anchorNode.textContent = txt.slice(0, offset - 1) + txt.slice(offset);
+        const r = document.createRange();
+        r.setStart(sel.anchorNode, offset - 1);
+        r.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(r);
+      }
+    }
+  }, []);
+
+  const slashItems: SlashItem[] = [
+    {
+      id: 'h1',
+      labelKey: 'notes.fmt_h1',
+      glyph: <span className="font-bold">H1</span>,
+      run: () => {
+        clearSlashToken();
+        setSlashOpen(false);
+        convertActiveBlock('h1', true);
+      },
+    },
+    {
+      id: 'h2',
+      labelKey: 'notes.fmt_h2',
+      glyph: <span className="font-semibold">H2</span>,
+      run: () => {
+        clearSlashToken();
+        setSlashOpen(false);
+        convertActiveBlock('h2', true);
+      },
+    },
+    {
+      id: 'todo',
+      labelKey: 'notes.fmt_todo',
+      glyph: <IconCheckSquare size={13} />,
+      run: () => {
+        clearSlashToken();
+        setSlashOpen(false);
+        convertActiveBlock('todo', true);
+      },
+    },
+    {
+      id: 'bullet',
+      labelKey: 'notes.fmt_bullet',
+      glyph: <span>•</span>,
+      run: () => {
+        clearSlashToken();
+        setSlashOpen(false);
+        convertActiveBlock('ul', true);
+      },
+    },
+    {
+      id: 'quote',
+      labelKey: 'notes.fmt_quote',
+      glyph: <span>❝</span>,
+      run: () => {
+        clearSlashToken();
+        setSlashOpen(false);
+        convertActiveBlock('blockquote', true);
+      },
+    },
+    {
+      id: 'code',
+      labelKey: 'notes.fmt_code',
+      glyph: <span className="font-mono text-[10px]">{'</>'}</span>,
+      run: () => {
+        clearSlashToken();
+        setSlashOpen(false);
+        convertActiveBlock('code', true);
+      },
+    },
+    {
+      id: 'divider',
+      labelKey: 'notes.fmt_divider',
+      glyph: <span>—</span>,
+      run: () => {
+        clearSlashToken();
+        setSlashOpen(false);
+        convertActiveBlock('hr', true);
+      },
+    },
+    ...(onRequestInsertMedia
+      ? [
+          {
+            id: 'media',
+            labelKey: 'notes.insert_media',
+            glyph: <IconImage size={13} />,
+            run: () => {
+              clearSlashToken();
+              setSlashOpen(false);
+              syncDomToPayload(true);
+              onRequestInsertMedia();
+            },
+          },
+        ]
+      : []),
+    ...(onRequestInsertLink
+      ? [
+          {
+            id: 'link',
+            labelKey: 'notes.insert_link',
+            glyph: <IconLink size={13} />,
+            run: () => {
+              clearSlashToken();
+              setSlashOpen(false);
+              syncDomToPayload(true);
+              onRequestInsertLink();
+            },
+          },
+        ]
+      : []),
+  ];
+
+  const runLiveMarkdownTrigger = useCallback((): boolean => {
+    const el = editorRef.current;
+    const sel = window.getSelection();
+    if (!el || !sel || !sel.anchorNode) return false;
+    const block = findDirectBlock(el, sel.anchorNode);
+    const text = (block ? block.textContent : el.textContent) ?? '';
+    const trimmed = text.replace(/\u00a0/g, ' ');
+    if (trimmed === '# ') {
+      convertActiveBlock('h1', true);
+      return true;
+    }
+    if (trimmed === '## ') {
+      convertActiveBlock('h2', true);
+      return true;
+    }
+    if (trimmed === '### ') {
+      convertActiveBlock('h3', true);
+      return true;
+    }
+    if (trimmed === '> ') {
+      convertActiveBlock('blockquote', true);
+      return true;
+    }
+    if (trimmed === '- ' || trimmed === '* ') {
+      convertActiveBlock('ul', true);
+      return true;
+    }
+    if (trimmed === '1. ') {
+      convertActiveBlock('ol', true);
+      return true;
+    }
+    if (trimmed === '[] ' || trimmed === '[ ] ') {
+      convertActiveBlock('todo', true);
+      return true;
+    }
+    if (trimmed === '---') {
+      convertActiveBlock('hr', true);
+      return true;
+    }
+    return false;
+  }, [convertActiveBlock]);
+
+  const actionsRef = useRef<RichTextEditorHandle>({
+    toggleHeading: () => {},
+    setHeadingLevel: () => {},
+    toggleBold: () => {},
+    toggleItalic: () => {},
+    toggleUnderline: () => {},
+    toggleStrike: () => {},
+    toggleHighlight: () => {},
+    toggleTodo: () => {},
+    toggleQuote: () => {},
+    toggleBullet: () => {},
+    toggleCode: () => {},
+    insertDivider: () => {},
+    setBg: () => {},
+    exportToFile: () => {},
+  });
+  actionsRef.current = {
+    toggleHeading: () => convertActiveBlock('h2'),
+    setHeadingLevel: (lvl) => convertActiveBlock(lvl === 1 ? 'h1' : lvl === 2 ? 'h2' : 'p'),
+    toggleBold: () => {
+      safeExecCommand('bold');
+      syncDomToPayload(true);
+    },
+    toggleItalic: () => {
+      safeExecCommand('italic');
+      syncDomToPayload(true);
+    },
+    toggleUnderline: () => {
+      safeExecCommand('underline');
+      syncDomToPayload(true);
+    },
+    toggleStrike: () => {
+      safeExecCommand('strikeThrough');
+      syncDomToPayload(true);
+    },
+    toggleHighlight: () => toggleInlineElement('mark'),
+    toggleTodo: () => convertActiveBlock('todo'),
+    toggleQuote: () => convertActiveBlock('blockquote'),
+    toggleBullet: () => convertActiveBlock('ul'),
+    toggleCode: () => toggleInlineElement('code'),
+    insertDivider: () => convertActiveBlock('hr', true),
+    setBg: (bg) => update({ bg }),
+    exportToFile: () => onExportToFile?.(lastSyncedTextRef.current || payload.text),
   };
 
+  useEffect(() => {
+    if (!editing || !editorHandleRef) return;
+    const proxy: RichTextEditorHandle = {
+      toggleHeading: () => actionsRef.current.toggleHeading(),
+      setHeadingLevel: (lvl) => actionsRef.current.setHeadingLevel(lvl),
+      toggleBold: () => actionsRef.current.toggleBold(),
+      toggleItalic: () => actionsRef.current.toggleItalic(),
+      toggleUnderline: () => actionsRef.current.toggleUnderline(),
+      toggleStrike: () => actionsRef.current.toggleStrike(),
+      toggleHighlight: () => actionsRef.current.toggleHighlight(),
+      toggleTodo: () => actionsRef.current.toggleTodo(),
+      toggleQuote: () => actionsRef.current.toggleQuote(),
+      toggleBullet: () => actionsRef.current.toggleBullet(),
+      toggleCode: () => actionsRef.current.toggleCode(),
+      insertDivider: () => actionsRef.current.insertDivider(),
+      setBg: (bg) => actionsRef.current.setBg(bg),
+      exportToFile: () => actionsRef.current.exportToFile(),
+    };
+    editorHandleRef.current = proxy;
+    return () => {
+      if (editorHandleRef.current === proxy) editorHandleRef.current = null;
+    };
+  }, [editing, editorHandleRef]);
+
   const runLocalUndo = () => {
-    const hist = localHistoryRef.current;
-    const prev = hist.past.pop();
-    if (!prev) return;
-    const el = textareaRef.current;
-    hist.future.push({
-      text: payload.text,
-      start: el?.selectionStart ?? payload.text.length,
-      end: el?.selectionEnd ?? payload.text.length,
-    });
-    onChangePayload(JSON.stringify({ ...payload, text: prev.text }));
-    window.requestAnimationFrame(() => {
-      if (textareaRef.current) {
-        textareaRef.current.focus();
-        textareaRef.current.setSelectionRange(prev.start, prev.end);
-      }
-    });
+    const prev = localHistoryRef.current.past.pop();
+    if (prev === undefined) return;
+    localHistoryRef.current.future.push(lastSyncedTextRef.current);
+    lastSyncedTextRef.current = prev;
+    if (editorRef.current) {
+      editorRef.current.replaceChildren(markdownToSafeDom(prev, document, resolveImageUrl));
+      placeCaretAtEnd(editorRef.current);
+    }
+    onChangePayload(JSON.stringify({ ...payload, text: prev }));
+    measureHeight();
   };
 
   const runLocalRedo = () => {
-    const hist = localHistoryRef.current;
-    const next = hist.future.pop();
-    if (!next) return;
-    const el = textareaRef.current;
-    hist.past.push({
-      text: payload.text,
-      start: el?.selectionStart ?? payload.text.length,
-      end: el?.selectionEnd ?? payload.text.length,
-    });
-    onChangePayload(JSON.stringify({ ...payload, text: next.text }));
-    window.requestAnimationFrame(() => {
-      if (textareaRef.current) {
-        textareaRef.current.focus();
-        textareaRef.current.setSelectionRange(next.start, next.end);
-      }
-    });
-  };
-
-  const wrapSelection = (before: string, after = '') => {
-    const el = textareaRef.current;
-    if (!el) return;
-    const start = el.selectionStart ?? payload.text.length;
-    const end = el.selectionEnd ?? payload.text.length;
-    const selected = payload.text.slice(start, end);
-    // Toggle off when selection is already wrapped with identical markers.
-    if (after && selected.startsWith(before) && selected.endsWith(after) && selected.length >= before.length + after.length) {
-      const unwrapped = selected.slice(before.length, selected.length - after.length);
-      const next = payload.text.slice(0, start) + unwrapped + payload.text.slice(end);
-      applyTextUpdate(next, true);
-      window.requestAnimationFrame(() => {
-        el.focus();
-        el.setSelectionRange(start, start + unwrapped.length);
-      });
-      return;
+    const next = localHistoryRef.current.future.pop();
+    if (next === undefined) return;
+    localHistoryRef.current.past.push(lastSyncedTextRef.current);
+    lastSyncedTextRef.current = next;
+    if (editorRef.current) {
+      editorRef.current.replaceChildren(markdownToSafeDom(next, document, resolveImageUrl));
+      placeCaretAtEnd(editorRef.current);
     }
-    if (
-      after &&
-      start >= before.length &&
-      payload.text.slice(start - before.length, start) === before &&
-      payload.text.slice(end, end + after.length) === after
-    ) {
-      const next =
-        payload.text.slice(0, start - before.length) +
-        selected +
-        payload.text.slice(end + after.length);
-      applyTextUpdate(next, true);
-      window.requestAnimationFrame(() => {
-        el.focus();
-        el.setSelectionRange(start - before.length, end - before.length);
-      });
-      return;
-    }
-    const next =
-      payload.text.slice(0, start) +
-      before +
-      selected +
-      after +
-      payload.text.slice(end);
-    applyTextUpdate(next, true);
-    window.requestAnimationFrame(() => {
-      el.focus();
-      if (after && selected.length > 0) {
-        // Keep the inner text selected so a second click immediately toggles formatting off.
-        el.setSelectionRange(start + before.length, start + before.length + selected.length);
-      } else {
-        const cursor = start + before.length + selected.length + after.length;
-        el.setSelectionRange(cursor, cursor);
-      }
-    });
-  };
-
-  const toggleLinePrefix = (prefix: string) => {
-    const el = textareaRef.current;
-    if (!el) return;
-    const start = el.selectionStart ?? 0;
-    const lineStart = payload.text.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
-    const lineEndIdx = payload.text.indexOf('\n', start);
-    const lineEnd = lineEndIdx < 0 ? payload.text.length : lineEndIdx;
-    const line = payload.text.slice(lineStart, lineEnd);
-    const nextLine = line.startsWith(prefix) ? line.slice(prefix.length) : `${prefix}${line}`;
-    const delta = nextLine.length - line.length;
-    const next = payload.text.slice(0, lineStart) + nextLine + payload.text.slice(lineEnd);
-    applyTextUpdate(next, true);
-    window.requestAnimationFrame(() => {
-      el.focus();
-      const pos = Math.max(lineStart, start + delta);
-      el.setSelectionRange(pos, pos);
-    });
+    onChangePayload(JSON.stringify({ ...payload, text: next }));
+    measureHeight();
   };
 
   if (editing) {
     return (
-      <div className={`flex min-h-0 min-w-0 flex-1 flex-col ${bgClass}`}>
-        <div
-          onMouseDown={(ev) => {
-            ev.preventDefault();
-            ev.stopPropagation();
-          }}
-          className="flex shrink-0 flex-wrap items-center gap-1 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-chrome)]/80 px-1.5 py-1 text-[10px]"
-        >
-          <button
-            type="button"
-            data-testid="richtext-fmt-heading"
-            aria-label={t('notes.fmt_heading')}
-            title={t('notes.fmt_heading')}
-            onClick={() => toggleLinePrefix('## ')}
-            className="ov-btn-ghost h-5 px-1 font-semibold"
+      <div
+        ref={containerRef}
+        className={`relative flex min-h-[32px] min-w-0 flex-1 flex-col rounded-xl ${bgClass}`}
+      >
+        {bubblePos && (
+          <div
+            data-testid="canvas-selection-bubble"
+            style={{ left: bubblePos.left, top: bubblePos.top }}
+            onMouseDown={(ev) => {
+              ev.preventDefault();
+              ev.stopPropagation();
+            }}
+            className="absolute z-30 flex items-center gap-0.5 rounded-xl border border-[var(--ov-border)] bg-[var(--ov-popover-bg)]/95 px-1 py-0.5 text-[11px] shadow-lg backdrop-blur-md"
           >
-            H
-          </button>
-          <button
-            type="button"
-            data-testid="richtext-fmt-bold"
-            aria-label={t('notes.fmt_bold')}
-            title={`${t('notes.fmt_bold')} (Ctrl+B)`}
-            onClick={() => wrapSelection('**', '**')}
-            className="ov-btn-ghost h-5 px-1 font-bold"
-          >
-            B
-          </button>
-          <button
-            type="button"
-            aria-label={t('notes.fmt_italic')}
-            title={`${t('notes.fmt_italic')} (Ctrl+I)`}
-            onClick={() => wrapSelection('*', '*')}
-            className="ov-btn-ghost h-5 px-1 italic"
-          >
-            I
-          </button>
-          <button
-            type="button"
-            data-testid="richtext-fmt-highlight"
-            aria-label={t('notes.fmt_highlight')}
-            title={t('notes.fmt_highlight')}
-            onClick={() => wrapSelection('==', '==')}
-            className="ov-btn-ghost h-5 px-1"
-          >
-            ==
-          </button>
-          <button
-            type="button"
-            data-testid="richtext-fmt-todo"
-            aria-label={t('notes.fmt_todo')}
-            title={t('notes.fmt_todo')}
-            onClick={() => toggleLinePrefix('- [ ] ')}
-            className="ov-btn-ghost inline-flex h-5 w-5 items-center justify-center px-0!"
-          >
-            <IconCheckSquare size={12} />
-          </button>
-          <button
-            type="button"
-            aria-label={t('notes.fmt_code')}
-            title={t('notes.fmt_code')}
-            onClick={() => wrapSelection('`', '`')}
-            className="ov-btn-ghost h-5 px-1 font-mono"
-          >
-            {'</>'}
-          </button>
-          {onExportToFile && (
             <button
               type="button"
-              data-testid="richtext-export-file-btn"
-              aria-label={t('notes.export_to_file')}
-              title={t('notes.export_to_file')}
-              onClick={() => onExportToFile(payload.text)}
-              className="ov-btn-ghost h-5 px-1.5 text-[10px]"
+              aria-label={t('notes.fmt_h1')}
+              title={t('notes.fmt_h1')}
+              onClick={() => actionsRef.current.setHeadingLevel(1)}
+              className="ov-btn-ghost h-6 px-1.5 font-bold"
             >
-              {t('notes.export_to_file')}
+              H1
             </button>
-          )}
-          <div className="ms-auto flex shrink-0 items-center gap-1">
-            {BG_SWATCHES.map((sw) => (
-              <button
-                key={sw.id}
-                type="button"
-                data-testid={`richtext-bg-${sw.id}`}
-                aria-label={t(`notes.color_${sw.id}`)}
-                title={t(`notes.color_${sw.id}`)}
-                aria-pressed={(payload.bg ?? 'default') === sw.id}
-                onClick={() => update({ bg: sw.id })}
-                className={`h-3.5 w-3.5 rounded-full border ${sw.className} ${
-                  (payload.bg ?? 'default') === sw.id
-                    ? 'border-[var(--ov-fg)] ring-1 ring-[var(--ov-fg)]/40'
-                    : 'border-[var(--ov-border)]'
-                }`}
-              />
-            ))}
+            <button
+              type="button"
+              aria-label={t('notes.fmt_h2')}
+              title={t('notes.fmt_h2')}
+              onClick={() => actionsRef.current.setHeadingLevel(2)}
+              className="ov-btn-ghost h-6 px-1.5 font-semibold"
+            >
+              H2
+            </button>
+            <button
+              type="button"
+              aria-label={t('notes.fmt_bold')}
+              title={`${t('notes.fmt_bold')} (Ctrl+B)`}
+              onClick={() => actionsRef.current.toggleBold()}
+              className="ov-btn-ghost h-6 px-1.5 font-bold"
+            >
+              B
+            </button>
+            <button
+              type="button"
+              aria-label={t('notes.fmt_italic')}
+              title={`${t('notes.fmt_italic')} (Ctrl+I)`}
+              onClick={() => actionsRef.current.toggleItalic()}
+              className="ov-btn-ghost h-6 px-1.5 italic"
+            >
+              I
+            </button>
+            <button
+              type="button"
+              aria-label={t('notes.fmt_underline')}
+              title={`${t('notes.fmt_underline')} (Ctrl+U)`}
+              onClick={() => actionsRef.current.toggleUnderline()}
+              className="ov-btn-ghost h-6 px-1.5 underline"
+            >
+              U
+            </button>
+            <button
+              type="button"
+              aria-label={t('notes.fmt_strike')}
+              title={t('notes.fmt_strike')}
+              onClick={() => actionsRef.current.toggleStrike()}
+              className="ov-btn-ghost h-6 px-1.5 line-through"
+            >
+              S
+            </button>
+            <button
+              type="button"
+              aria-label={t('notes.fmt_highlight')}
+              title={t('notes.fmt_highlight')}
+              onClick={() => actionsRef.current.toggleHighlight()}
+              className="ov-btn-ghost h-6 px-1.5"
+            >
+              <mark className="rounded-sm bg-[var(--ov-hl-0-bg)] px-0.5 text-[var(--ov-hl-0-fg)]">A</mark>
+            </button>
+            <button
+              type="button"
+              aria-label={t('notes.fmt_code')}
+              title={t('notes.fmt_code')}
+              onClick={() => actionsRef.current.toggleCode()}
+              className="ov-btn-ghost h-6 px-1.5 font-mono text-[10px]"
+            >
+              {'</>'}
+            </button>
           </div>
-        </div>
-        <textarea
-          ref={textareaRef}
-          autoFocus
+        )}
+
+        <div
+          ref={editorRef}
+          contentEditable
+          suppressContentEditableWarning
+          role="textbox"
+          aria-multiline="true"
           aria-label={t('notes.text_placeholder')}
           data-testid="canvas-block-textarea"
-          value={payload.text}
-          placeholder={t('notes.text_placeholder')}
-          onMouseDown={(ev) => ev.stopPropagation()}
-          onChange={(ev) => applyTextUpdate(ev.target.value, false)}
-          onBlur={onExitEdit}
+          data-placeholder={t('notes.text_placeholder')}
+          onMouseDown={(ev) => {
+            ev.stopPropagation();
+            const target = ev.target as HTMLElement | null;
+            if (target?.closest?.('[data-ov-img-remove="true"]')) {
+              ev.preventDefault();
+              const fig = target.closest('[data-ov-img="true"]');
+              if (fig) {
+                fig.remove();
+                syncDomToPayload(true);
+              }
+              return;
+            }
+            if (target?.tagName === 'INPUT' && (target as HTMLInputElement).type === 'checkbox') {
+              const row = target.closest('[data-ov-todo="true"]') as HTMLElement | null;
+              window.setTimeout(() => {
+                if (row) {
+                  row.setAttribute('data-checked', (target as HTMLInputElement).checked ? 'true' : 'false');
+                }
+                syncDomToPayload(true);
+              }, 0);
+            }
+          }}
+          onDoubleClick={(ev) => {
+            const target = ev.target as HTMLElement | null;
+            if (target?.tagName === 'IMG') {
+              const fig = target.closest('[data-ov-img="true"]');
+              const attId = fig?.getAttribute('data-att-id');
+              if (attId && onOpenLightbox) {
+                ev.stopPropagation();
+                onOpenLightbox(resolveImageUrl(attId), fig?.getAttribute('data-alt') ?? '');
+              }
+            }
+          }}
+          onCompositionStart={() => {
+            composingRef.current = true;
+          }}
+          onCompositionEnd={() => {
+            composingRef.current = false;
+            syncDomToPayload(false);
+          }}
+          onInput={() => {
+            if (composingRef.current) return;
+            if (runLiveMarkdownTrigger()) return;
+
+            const el = editorRef.current;
+            const sel = window.getSelection();
+            const block = el && sel ? findDirectBlock(el, sel.anchorNode) : null;
+            const text = (block ? block.textContent : el?.textContent) ?? '';
+            if (text.trim() === '/' || text.endsWith(' /')) {
+              setSlashOpen(true);
+              setSlashIndex(0);
+            } else if (slashOpen) {
+              setSlashOpen(false);
+            }
+
+            syncDomToPayload(false);
+          }}
+          onPaste={(ev) => {
+            let imageFile: File | null = null;
+            const files = ev.clipboardData?.files;
+            if (files && files.length > 0 && files[0]?.type.startsWith('image/')) {
+              imageFile = files[0];
+            }
+            if (!imageFile) {
+              const items = ev.clipboardData?.items;
+              if (items) {
+                for (let i = 0; i < items.length; i += 1) {
+                  const item = items[i];
+                  if (item && item.type.startsWith('image/')) {
+                    imageFile = item.getAsFile();
+                    if (imageFile) break;
+                  }
+                }
+              }
+            }
+            if (imageFile) {
+              const hasText = lastSyncedTextRef.current.trim().length > 0 || (editorRef.current?.textContent ?? '').trim().length > 0;
+              if ((!isEphemeralEmpty || hasText) && onPasteInlineImage) {
+                ev.preventDefault();
+                ev.stopPropagation();
+                const el = editorRef.current;
+                const sel = window.getSelection();
+                const anchorBlock = el && sel ? findDirectBlock(el, sel.anchorNode) : null;
+                const capturedFile = imageFile;
+                const mime = capturedFile.type || 'image/png';
+                const name = capturedFile.name || 'image.png';
+                void capturedFile.arrayBuffer().then(async (buf) => {
+                  const bytes = new Uint8Array(buf);
+                  const res = await onPasteInlineImage(bytes, mime, name);
+                  if (!res) return;
+                  const targetRoot = editorRef.current;
+                  if (!targetRoot) return;
+                  const fig = createInlineImageFigure(
+                    document,
+                    res.attachmentId,
+                    '',
+                    resolveImageUrl(res.attachmentId),
+                    () => measureHeight(),
+                  );
+                  const nextP = document.createElement('p');
+                  nextP.appendChild(document.createElement('br'));
+                  if (anchorBlock && targetRoot.contains(anchorBlock)) {
+                    anchorBlock.after(fig, nextP);
+                  } else {
+                    targetRoot.appendChild(fig);
+                    targetRoot.appendChild(nextP);
+                  }
+                  placeCaretAtStart(nextP);
+                  syncDomToPayload(true);
+                });
+                return;
+              }
+              return; // Empty ephemeral spot: let CanvasViewportStage create a standalone image block.
+            }
+            const plain = ev.clipboardData?.getData('text/plain') ?? '';
+            if (!lastSyncedTextRef.current.trim() && /^https?:\/\/\S+$/i.test(plain.trim())) {
+              return; // Let CanvasViewportStage convert pure URL on empty ephemeral block into LinkCard.
+            }
+            ev.preventDefault();
+            if (plain) {
+              safeExecCommand('insertText', plain);
+              syncDomToPayload(true);
+            }
+          }}
+          onBlur={(ev) => {
+            const next = ev.relatedTarget as Node | null;
+            if (next && containerRef.current?.contains(next)) return;
+            setSlashOpen(false);
+            setBubblePos(null);
+            syncDomToPayload(false);
+            onExitEdit();
+          }}
           onKeyDown={(ev) => {
-            if (ev.nativeEvent.isComposing) return;
+            if (ev.nativeEvent.isComposing || composingRef.current) return;
+            if (ev.key === 'Tab' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+              ev.preventDefault();
+              ev.stopPropagation();
+              if (slashOpen) setSlashOpen(false);
+              if (editorRef.current) {
+                if (ev.shiftKey) {
+                  if (outdentActiveLine(editorRef.current)) syncDomToPayload(true);
+                } else {
+                  insertTabAtCaret(editorRef.current);
+                  syncDomToPayload(true);
+                }
+              }
+              return;
+            }
+            if (slashOpen) {
+              if (ev.key === 'ArrowDown') {
+                ev.preventDefault();
+                ev.stopPropagation();
+                setSlashIndex((idx) => (idx + 1) % slashItems.length);
+                return;
+              }
+              if (ev.key === 'ArrowUp') {
+                ev.preventDefault();
+                ev.stopPropagation();
+                setSlashIndex((idx) => (idx - 1 + slashItems.length) % slashItems.length);
+                return;
+              }
+              if (ev.key === 'Enter') {
+                ev.preventDefault();
+                ev.stopPropagation();
+                slashItems[slashIndex]?.run();
+                return;
+              }
+              if (ev.key === 'Escape') {
+                ev.preventDefault();
+                ev.stopPropagation();
+                setSlashOpen(false);
+                return;
+              }
+            }
             if (ev.key === 'Escape') {
               ev.stopPropagation();
+              syncDomToPayload(false);
               onExitEdit();
               return;
             }
@@ -378,64 +1030,72 @@ export function RichTextBlock({
                 runLocalRedo();
                 return;
               }
-            }
-            if (ev.key === 'Enter' && !ev.shiftKey) {
-              const el = textareaRef.current;
-              if (el) {
-                const pos = el.selectionStart ?? 0;
-                const lineStart = payload.text.lastIndexOf('\n', Math.max(0, pos - 1)) + 1;
-                const curLine = payload.text.slice(lineStart, pos);
-                const emptyListMatch = /^(\s*(?:[-*]\s+\[[ xX]\]|[-*]|\d+\.)\s*)$/.exec(curLine);
-                if (emptyListMatch) {
-                  ev.preventDefault();
-                  const next = `${payload.text.slice(0, lineStart)}${payload.text.slice(el.selectionEnd ?? pos)}`;
-                  applyTextUpdate(next, true);
-                  window.requestAnimationFrame(() => {
-                    el.focus();
-                    el.setSelectionRange(lineStart, lineStart);
-                  });
-                  return;
-                }
-                const listMatch = /^(\s*(?:[-*]\s+\[[ xX]\]\s+|[-*]\s+|\d+\.\s+))/.exec(curLine);
-                if (listMatch) {
-                  ev.preventDefault();
-                  const prefix = listMatch[1]!.replace(/\[[xX]\]/, '[ ]');
-                  const numMatch = /^(\s*)(\d+)\.\s+$/.exec(prefix);
-                  const nextPrefix = numMatch ? `${numMatch[1]}${Number(numMatch[2]) + 1}. ` : prefix;
-                  const next = `${payload.text.slice(0, pos)}\n${nextPrefix}${payload.text.slice(el.selectionEnd ?? pos)}`;
-                  applyTextUpdate(next, true);
-                  window.requestAnimationFrame(() => {
-                    el.focus();
-                    const caret = pos + 1 + nextPrefix.length;
-                    el.setSelectionRange(caret, caret);
-                  });
-                  return;
-                }
-              }
-            }
-            if ((ev.ctrlKey || ev.metaKey) && !ev.altKey) {
-              const k = ev.key.toLowerCase();
               if (k === 'b' && !ev.shiftKey) {
                 ev.preventDefault();
-                wrapSelection('**', '**');
-              } else if (k === 'i' && !ev.shiftKey) {
+                actionsRef.current.toggleBold();
+                return;
+              }
+              if (k === 'i' && !ev.shiftKey) {
                 ev.preventDefault();
-                wrapSelection('*', '*');
-              } else if (k === 'h' && ev.shiftKey) {
+                actionsRef.current.toggleItalic();
+                return;
+              }
+              if (k === 'u' && !ev.shiftKey) {
                 ev.preventDefault();
-                wrapSelection('==', '==');
+                actionsRef.current.toggleUnderline();
+                return;
+              }
+              if (k === 'h' && ev.shiftKey) {
+                ev.preventDefault();
+                actionsRef.current.toggleHighlight();
               }
             }
           }}
-          className="min-h-0 min-w-0 flex-1 resize-none bg-transparent p-2.5 text-xs leading-relaxed text-[var(--ov-fg)] outline-none"
+          className="ov-canvas-bare-input ov-wysiwyg-editor min-h-[32px] w-full bg-transparent px-2.5 py-1.5 text-[14px] leading-[1.65] text-[var(--ov-fg)] outline-none"
         />
+
+        {slashOpen && (
+          <div
+            role="menu"
+            aria-label={t('notes.slash_placeholder')}
+            data-testid="canvas-slash-menu"
+            onMouseDown={(ev) => {
+              ev.preventDefault();
+              ev.stopPropagation();
+            }}
+            className="ov-popover absolute start-2 top-full z-30 mt-1 flex w-48 flex-col rounded-xl p-1 text-xs shadow-xl"
+          >
+            <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--ov-muted)]">
+              {t('notes.slash_placeholder')}
+            </div>
+            {slashItems.map((item, idx) => (
+              <button
+                key={item.id}
+                type="button"
+                role="menuitem"
+                data-testid={`canvas-slash-item-${item.id}`}
+                onClick={item.run}
+                className={`ov-menu-item gap-2.5 rounded-lg py-1.5 ${
+                  idx === slashIndex ? 'bg-[var(--ov-popover-hover)]' : ''
+                }`}
+              >
+                <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded bg-[var(--ov-surface)] text-[11px] text-[var(--ov-muted)]">
+                  {item.glyph}
+                </span>
+                <span className="min-w-0 truncate">{t(item.labelKey)}</span>
+              </button>
+            ))}
+          </div>
+        )}
       </div>
     );
   }
 
   if (!payload.text.trim()) {
     return (
-      <div className={`min-h-0 min-w-0 flex-1 overflow-auto p-2.5 text-xs text-[var(--ov-muted)] ${bgClass}`}>
+      <div
+        className={`min-h-[32px] min-w-0 flex-1 rounded-xl px-2.5 py-1.5 text-[14px] leading-[1.65] text-[var(--ov-muted)]/60 ${bgClass}`}
+      >
         {t('notes.text_placeholder')}
       </div>
     );
@@ -456,10 +1116,41 @@ export function RichTextBlock({
       nodes.push(
         <pre
           key={`code-${i}`}
-          className="my-1 overflow-x-auto rounded bg-[var(--ov-chrome)] p-2 font-mono text-[11px] leading-snug text-[var(--ov-fg)]"
+          className="my-1 overflow-x-auto rounded-lg bg-[var(--ov-chrome)] p-2.5 font-mono text-[12px] leading-snug text-[var(--ov-fg)]"
         >
           <code>{codeLines.join('\n')}</code>
         </pre>,
+      );
+      i += 1;
+      continue;
+    }
+
+    if (/^\s*---+\s*$/.test(line)) {
+      nodes.push(<hr key={`hr-${i}`} className="my-2 border-[var(--ov-border-subtle)]" />);
+      i += 1;
+      continue;
+    }
+
+    const inlineImgMatch = /^!\[([^\]]*)\]\(ov-att:\/\/([A-Za-z0-9_-]+)\)\s*$/.exec(line);
+    if (inlineImgMatch) {
+      const alt = inlineImgMatch[1] ?? '';
+      const attId = inlineImgMatch[2]!;
+      const src = resolveImageUrl(attId);
+      nodes.push(
+        <figure key={`img-${i}`} className="my-2 overflow-hidden rounded-lg">
+          <img
+            data-testid="canvas-inline-image"
+            src={src}
+            alt={alt}
+            loading="lazy"
+            draggable={false}
+            onDoubleClick={(ev) => {
+              ev.stopPropagation();
+              onOpenLightbox?.(src, alt);
+            }}
+            className="block max-h-[420px] max-w-full rounded-lg object-contain"
+          />
+        </figure>,
       );
       i += 1;
       continue;
@@ -474,15 +1165,17 @@ export function RichTextBlock({
           key={`todo-${lineIdx}`}
           onMouseDown={(ev) => ev.stopPropagation()}
           onClick={(ev) => ev.stopPropagation()}
-          className="flex items-start gap-1.5 py-0.5 text-xs"
+          className="flex items-start gap-2 py-0.5 text-[14px] leading-[1.65]"
         >
           <input
             type="checkbox"
             checked={checked}
             onChange={() => update({ text: toggleChecklistLine(payload.text, lineIdx) })}
-            className="mt-0.5 shrink-0 accent-[var(--ov-log-info)]"
+            className="mt-1 shrink-0 accent-[var(--ov-log-info)]"
           />
-          <span className={`min-w-0 flex-1 wrap-anywhere ${checked ? 'line-through text-[var(--ov-muted)]' : ''}`}>
+          <span
+            className={`min-w-0 flex-1 wrap-anywhere ${checked ? 'line-through text-[var(--ov-muted)]' : ''}`}
+          >
             {renderInline(todoMatch[3]!, `td-${lineIdx}`)}
           </span>
         </label>,
@@ -493,32 +1186,44 @@ export function RichTextBlock({
 
     if (line.startsWith('### ')) {
       nodes.push(
-        <h3 key={`h3-${i}`} className="text-xs font-semibold wrap-anywhere text-[var(--ov-fg)]">
+        <h3
+          key={`h3-${i}`}
+          className="mt-0.5 text-[15px] font-semibold leading-snug wrap-anywhere text-[var(--ov-fg)]"
+        >
           {renderInline(line.slice(4), `h3-${i}`)}
         </h3>,
       );
     } else if (line.startsWith('## ')) {
       nodes.push(
-        <h2 key={`h2-${i}`} className="text-sm font-semibold wrap-anywhere text-[var(--ov-fg)]">
+        <h2
+          key={`h2-${i}`}
+          className="mt-1 mb-0.5 text-[17px] font-semibold tracking-tight leading-snug wrap-anywhere text-[var(--ov-fg)]"
+        >
           {renderInline(line.slice(3), `h2-${i}`)}
         </h2>,
       );
     } else if (line.startsWith('# ')) {
       nodes.push(
-        <h1 key={`h1-${i}`} className="text-base font-bold wrap-anywhere text-[var(--ov-fg)]">
+        <h1
+          key={`h1-${i}`}
+          className="mb-1 text-[22px] font-bold tracking-tight leading-snug wrap-anywhere text-[var(--ov-fg)]"
+        >
           {renderInline(line.slice(2), `h1-${i}`)}
         </h1>,
       );
     } else if (line.startsWith('> ')) {
       nodes.push(
-        <blockquote key={`bq-${i}`} className="border-s-2 border-[var(--ov-border)] ps-2 text-xs italic text-[var(--ov-muted)] wrap-anywhere">
+        <blockquote
+          key={`bq-${i}`}
+          className="border-s-2 border-[var(--ov-border)] ps-2.5 text-[14px] italic leading-[1.65] text-[var(--ov-muted)] wrap-anywhere whitespace-pre-wrap"
+        >
           {renderInline(line.slice(2), `bq-${i}`)}
         </blockquote>,
       );
     } else if (/^\s*\d+\.\s+/.test(line)) {
       const numMatch = /^(\s*\d+\.)\s+(.*)$/.exec(line)!;
       nodes.push(
-        <div key={`ol-${i}`} className="flex items-start gap-1.5 ps-1 text-xs">
+        <div key={`ol-${i}`} className="flex items-start gap-1.5 ps-1 text-[14px] leading-[1.65]">
           <span className="ov-num shrink-0 text-[var(--ov-muted)]">{numMatch[1]}</span>
           <span className="min-w-0 flex-1 wrap-anywhere">
             {renderInline(numMatch[2]!, `ol-${i}`)}
@@ -527,7 +1232,7 @@ export function RichTextBlock({
       );
     } else if (/^\s*[-*]\s+/.test(line)) {
       nodes.push(
-        <div key={`li-${i}`} className="flex items-start gap-1.5 ps-1 text-xs">
+        <div key={`li-${i}`} className="flex items-start gap-1.5 ps-1 text-[14px] leading-[1.65]">
           <span className="shrink-0 text-[var(--ov-muted)]">•</span>
           <span className="min-w-0 flex-1 wrap-anywhere">
             {renderInline(line.replace(/^\s*[-*]\s+/, ''), `li-${i}`)}
@@ -535,10 +1240,10 @@ export function RichTextBlock({
         </div>,
       );
     } else if (line.trim() === '') {
-      nodes.push(<div key={`sp-${i}`} className="h-1.5" />);
+      nodes.push(<div key={`sp-${i}`} className="h-2" />);
     } else {
       nodes.push(
-        <p key={`p-${i}`} className="wrap-anywhere">
+        <p key={`p-${i}`} className="wrap-anywhere whitespace-pre-wrap">
           {renderInline(line, `p-${i}`)}
         </p>,
       );
@@ -549,7 +1254,7 @@ export function RichTextBlock({
   return (
     <div
       data-testid="canvas-richtext-rendered"
-      className={`min-h-0 min-w-0 flex-1 overflow-auto p-2.5 text-xs leading-relaxed text-[var(--ov-fg)] ${bgClass}`}
+      className={`min-h-[32px] min-w-0 flex-1 rounded-xl px-2.5 py-1.5 text-[14px] leading-[1.65] text-[var(--ov-fg)] [tab-size:4] ${bgClass}`}
     >
       {nodes}
     </div>

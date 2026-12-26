@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nextProvider } from 'react-i18next';
 import type { CanvasBlockDto, NotePageSnapshot, NotesTreeSnapshot } from '../generated/core';
@@ -243,9 +243,10 @@ describe('P2 full E2E user journeys & UX defect regressions', () => {
 
     // Edit block text and immediately switch to Page Two (< 600ms debounce).
     fireEvent.doubleClick(screen.getByTestId('canvas-block-text'));
-    const textarea = await screen.findByRole('textbox');
-    fireEvent.change(textarea, { target: { value: 'Edited P1 before switch' } });
-    fireEvent.blur(textarea);
+    const editor = await screen.findByTestId('canvas-block-textarea');
+    editor.textContent = 'Edited P1 before switch';
+    fireEvent.input(editor);
+    fireEvent.blur(editor);
 
     fireEvent.click(screen.getByTestId('notes-page-item-pg-2'));
     await waitFor(() => {
@@ -279,7 +280,7 @@ describe('P2 full E2E user journeys & UX defect regressions', () => {
     const pageRow = pageItem.parentElement as HTMLElement;
     const renameBtn = pageRow.querySelector('button[title="Rename"]') as HTMLButtonElement;
     fireEvent.click(renameBtn);
-    const renameInput = screen.getByDisplayValue('Page One');
+    const renameInput = within(pageRow).getByDisplayValue('Page One');
     fireEvent.change(renameInput, { target: { value: 'Renamed P1' } });
     fireEvent.keyDown(renameInput, { key: 'Enter' });
 

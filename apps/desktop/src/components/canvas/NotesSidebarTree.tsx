@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type {
@@ -10,7 +10,14 @@ import type {
 import { useModalFocusTrap } from '../../utils/focusTrap';
 import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 import { ContextMenu, MenuGroup } from '../ContextMenu';
-import { IconExport, IconPencil, IconPlus, IconSplitPane, IconTrash } from '../Icons';
+import {
+  IconExport,
+  IconNotebook,
+  IconPencil,
+  IconPlus,
+  IconSplitPane,
+  IconTrash,
+} from '../Icons';
 
 export interface NotesSidebarTreeProps {
   tree: NotesTreeSnapshot;
@@ -42,6 +49,31 @@ type PendingDelete =
   | { kind: 'section'; item: NoteSectionSummary }
   | { kind: 'page'; item: NotePageSummary };
 
+const SECTION_ACCENTS = [
+  '#3b82f6',
+  '#10b981',
+  '#f59e0b',
+  '#ec4899',
+  '#8b5cf6',
+  '#06b6d4',
+] as const;
+
+function sectionAccentColor(index: number): string {
+  return SECTION_ACCENTS[index % SECTION_ACCENTS.length]!;
+}
+
+function formatPageTimestamp(updatedAt: number, locale: string): string {
+  if (!Number.isFinite(updatedAt) || updatedAt <= 0) return '';
+  try {
+    return new Intl.DateTimeFormat(locale, {
+      month: 'short',
+      day: 'numeric',
+    }).format(new Date(updatedAt));
+  } catch {
+    return '';
+  }
+}
+
 export function NotesSidebarTree({
   tree,
   activePageId,
@@ -61,7 +93,9 @@ export function NotesSidebarTree({
   onRenamePage,
   onDeletePage,
 }: NotesSidebarTreeProps) {
-  const { t } = useTranslation('common');
+  const { t, i18n } = useTranslation('common');
+  const [selectedNotebookId, setSelectedNotebookId] = useState<string | null>(null);
+  const [selectedSectionId, setSelectedSectionId] = useState<string | null>(null);
   const [editing, setEditing] = useState<EditingTarget | null>(null);
   const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
   const [exportMenuState, setExportMenuState] = useState<{
@@ -81,6 +115,44 @@ export function NotesSidebarTree({
   const cancelBtnRef = useRef<HTMLButtonElement>(null);
   const confirmTitleId = useId();
   useModalFocusTrap(Boolean(pendingDelete), confirmDialogRef, cancelBtnRef);
+
+  // Sync active notebook/section whenever the active page changes.
+  useEffect(() => {
+    if (!activePageId) return;
+    const activePage = tree.pages.find((p) => p.id === activePageId);
+    if (!activePage) return;
+    const sec = tree.sections.find((s) => s.id === activePage.section_id);
+    if (sec) {
+      setSelectedSectionId(sec.id);
+      setSelectedNotebookId(sec.notebook_id);
+    }
+  }, [activePageId, tree.pages, tree.sections]);
+
+  const activeNotebook = useMemo(() => {
+    if (selectedNotebookId) {
+      const found = tree.notebooks.find((n) => n.id === selectedNotebookId);
+      if (found) return found;
+    }
+    return tree.notebooks[0] ?? null;
+  }, [selectedNotebookId, tree.notebooks]);
+
+  const visibleSections = useMemo(() => {
+    if (!activeNotebook) return [] as NoteSectionSummary[];
+    return tree.sections.filter((s) => s.notebook_id === activeNotebook.id);
+  }, [activeNotebook, tree.sections]);
+
+  const activeSection = useMemo(() => {
+    if (selectedSectionId) {
+      const found = visibleSections.find((s) => s.id === selectedSectionId);
+      if (found) return found;
+    }
+    return visibleSections[0] ?? null;
+  }, [selectedSectionId, visibleSections]);
+
+  const visiblePages = useMemo(() => {
+    if (!activeSection) return [] as NotePageSummary[];
+    return tree.pages.filter((p) => p.section_id === activeSection.id);
+  }, [activeSection, tree.pages]);
 
   useEffect(() => {
     if (!exportMenuState) return;
@@ -140,313 +212,395 @@ export function NotesSidebarTree({
     setEditing(null);
   };
 
+  const isEditingActiveNb =
+    Boolean(activeNotebook) && editing?.kind === 'notebook' && editing.id === activeNotebook!.id;
+
   return (
     <aside
       data-testid="notes-sidebar-tree"
-      className="flex min-h-0 w-56 shrink-0 flex-col overflow-hidden border-e border-[var(--ov-border-subtle)] bg-[var(--ov-chrome)] text-xs"
+      className="flex min-h-0 w-60 shrink-0 flex-col overflow-hidden border-e border-[var(--ov-border-subtle)] bg-[var(--ov-chrome)]/85 text-xs"
     >
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] px-2.5 py-2">
-        <span className="min-w-0 truncate font-semibold text-[var(--ov-fg)]">
-          {t('notes.open_canvas')}
-        </span>
-        {onImportOvnote && (
-          <button
-            type="button"
-            data-testid="notes-import-ovnote-btn"
-            disabled={busy}
-            aria-label={t('notes.import_ovnote')}
-            title={t('notes.import_ovnote')}
-            onClick={onImportOvnote}
-            className="ov-btn-ghost inline-flex h-6 w-6 shrink-0 items-center justify-center px-0!"
-          >
-            <IconExport size={13} className="rotate-180" />
-          </button>
-        )}
-        <button
-          type="button"
-          data-testid="notes-new-notebook-btn"
-          disabled={busy}
-          aria-label={t('notes.new_notebook')}
-          title={t('notes.new_notebook')}
-          onClick={() => onCreateNotebook(t('notes.default_notebook'))}
-          className="ov-btn-ghost inline-flex h-6 w-6 shrink-0 items-center justify-center px-0!"
+      {/* OneNote-style Notebook switcher & actions */}
+      <div className="flex shrink-0 flex-col gap-1.5 border-b border-[var(--ov-border-subtle)] px-2.5 py-2.5">
+        <div
+          onContextMenu={(e) => {
+            if (!activeNotebook) return;
+            e.preventDefault();
+            e.stopPropagation();
+            setTreeCtxMenu({ kind: 'notebook', item: activeNotebook, x: e.clientX, y: e.clientY });
+          }}
+          className="group flex min-w-0 items-center gap-1.5"
         >
-          <IconPlus size={14} />
-        </button>
+          <IconNotebook size={15} className="shrink-0 text-[var(--ov-muted)]" />
+          {isEditingActiveNb ? (
+            <input
+              autoFocus
+              aria-label={t('notes.rename')}
+              value={editing!.value}
+              onChange={(e) => setEditing({ ...editing!, value: e.target.value })}
+              onBlur={commitRename}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing) return;
+                if (e.key === 'Enter') commitRename();
+                if (e.key === 'Escape') {
+                  e.stopPropagation();
+                  setEditing(null);
+                }
+              }}
+              className="min-w-0 flex-1 rounded-md border border-[var(--ov-border)] bg-[var(--ov-bg)] px-1.5 py-0.5 text-xs font-semibold text-[var(--ov-fg)]"
+            />
+          ) : tree.notebooks.length > 1 && activeNotebook ? (
+            <select
+              aria-label={t('notes.open_canvas')}
+              value={activeNotebook.id}
+              onChange={(e) => {
+                const nbId = e.target.value;
+                setSelectedNotebookId(nbId);
+                const firstSec = tree.sections.find((s) => s.notebook_id === nbId);
+                setSelectedSectionId(firstSec?.id ?? null);
+                const firstPage = firstSec
+                  ? tree.pages.find((p) => p.section_id === firstSec.id)
+                  : undefined;
+                if (firstPage) onSelectPage(firstPage.id);
+              }}
+              className="min-w-0 flex-1 cursor-pointer truncate rounded-md border border-transparent bg-transparent py-0.5 text-[13px] font-semibold text-[var(--ov-fg)] outline-none hover:bg-[var(--ov-surface)]"
+            >
+              {tree.notebooks.map((nb) => (
+                <option key={nb.id} value={nb.id}>
+                  {nb.title}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <span
+              className="min-w-0 flex-1 truncate text-[13px] font-semibold text-[var(--ov-fg)]"
+              title={activeNotebook?.title ?? t('notes.open_canvas')}
+            >
+              {activeNotebook?.title ?? t('notes.open_canvas')}
+            </span>
+          )}
+          <div className="flex shrink-0 items-center gap-0.5">
+            {onImportOvnote && (
+              <button
+                type="button"
+                data-testid="notes-import-ovnote-btn"
+                disabled={busy}
+                aria-label={t('notes.import_ovnote')}
+                title={t('notes.import_ovnote')}
+                onClick={onImportOvnote}
+                className="ov-btn-ghost inline-flex h-6 w-6 shrink-0 items-center justify-center px-0!"
+              >
+                <IconExport size={13} className="rotate-180" />
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid="notes-new-notebook-btn"
+              disabled={busy}
+              aria-label={t('notes.new_notebook')}
+              title={t('notes.new_notebook')}
+              onClick={() => onCreateNotebook(t('notes.default_notebook'))}
+              className="ov-btn-ghost inline-flex h-6 w-6 shrink-0 items-center justify-center px-0!"
+            >
+              <IconPlus size={14} />
+            </button>
+          </div>
+        </div>
+
+        {activeNotebook && !isEditingActiveNb && (
+          <div className="flex min-w-0 items-center gap-0.5">
+            <button
+              type="button"
+              aria-label={t('notes.rename')}
+              title={t('notes.rename')}
+              onClick={() =>
+                setEditing({ kind: 'notebook', id: activeNotebook.id, value: activeNotebook.title })
+              }
+              className="ov-btn-ghost h-6 shrink-0 gap-1 px-1.5 text-[11px] text-[var(--ov-muted)] hover:text-[var(--ov-fg)]"
+            >
+              <IconPencil size={12} />
+            </button>
+            {(onExportNotebookOvnote || onExportNotebookMarkdown) && (
+              <button
+                type="button"
+                data-testid={`notes-export-notebook-${activeNotebook.id}`}
+                aria-label={t('notes.export_notebook')}
+                title={t('notes.export_notebook')}
+                aria-haspopup="menu"
+                aria-expanded={exportMenuState?.notebook.id === activeNotebook.id}
+                onClick={(ev) => {
+                  if (exportMenuState?.notebook.id === activeNotebook.id) {
+                    setExportMenuState(null);
+                    return;
+                  }
+                  const rect = ev.currentTarget.getBoundingClientRect();
+                  setExportMenuState({
+                    notebook: activeNotebook,
+                    top: Math.min(window.innerHeight - 96, rect.bottom + 4),
+                    left: Math.min(window.innerWidth - 196, Math.max(8, rect.left)),
+                  });
+                }}
+                className="ov-btn-ghost h-6 shrink-0 px-1.5 text-[11px] text-[var(--ov-muted)] hover:text-[var(--ov-fg)]"
+              >
+                <IconExport size={12} />
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid={`notes-delete-notebook-${activeNotebook.id}`}
+              aria-label={t('notes.delete')}
+              title={t('notes.delete')}
+              onClick={() => setPendingDelete({ kind: 'notebook', item: activeNotebook })}
+              className="ov-btn-ghost ms-auto h-6 shrink-0 px-1.5 text-[11px] text-[var(--ov-danger)]"
+            >
+              <IconTrash size={12} />
+            </button>
+          </div>
+        )}
       </div>
 
-      <div className="min-h-0 min-w-0 flex-1 overflow-auto p-1.5">
-        {tree.notebooks.map((nb) => {
-          const sections = tree.sections.filter((s) => s.notebook_id === nb.id);
-          const isEditingNb = editing?.kind === 'notebook' && editing.id === nb.id;
-          return (
-            <div key={nb.id} className="mb-2 min-w-0">
-              <div
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setTreeCtxMenu({ kind: 'notebook', item: nb, x: e.clientX, y: e.clientY });
-                }}
-                className="group flex min-w-0 items-center gap-1 rounded px-1.5 py-1 hover:bg-[var(--ov-surface)]"
-              >
-                {isEditingNb ? (
-                  <input
-                    autoFocus
-                    aria-label={t('notes.rename')}
-                    value={editing.value}
-                    onChange={(e) => setEditing({ ...editing, value: e.target.value })}
-                    onBlur={commitRename}
-                    onKeyDown={(e) => {
-                      if (e.nativeEvent.isComposing) return;
-                      if (e.key === 'Enter') commitRename();
-                      if (e.key === 'Escape') {
-                        e.stopPropagation();
-                        setEditing(null);
-                      }
-                    }}
-                    className="min-w-0 flex-1 rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-1 py-0.5 text-xs text-[var(--ov-fg)]"
-                  />
-                ) : (
+      {/* Sections list with OneNote-style colored vertical accent bars */}
+      {activeNotebook && (
+        <div className="flex max-h-[42%] min-h-0 shrink-0 flex-col border-b border-[var(--ov-border-subtle)]">
+          <div className="flex shrink-0 items-center justify-between gap-2 px-3 pt-2 pb-1">
+            <span className="min-w-0 truncate text-[10px] font-semibold uppercase tracking-wider text-[var(--ov-muted)]">
+              {t('notes.sections_label')}
+            </span>
+            <button
+              type="button"
+              data-testid={`notes-new-section-${activeNotebook.id}`}
+              aria-label={t('notes.new_section')}
+              title={t('notes.new_section')}
+              onClick={() => onCreateSection(activeNotebook.id, t('notes.default_section'))}
+              className="ov-btn-ghost inline-flex h-5 w-5 shrink-0 items-center justify-center px-0!"
+            >
+              <IconPlus size={12} />
+            </button>
+          </div>
+          <div className="min-h-0 flex-1 overflow-auto px-2 pb-2">
+            {visibleSections.map((sec, idx) => {
+              const isSelected = activeSection?.id === sec.id;
+              const isEditingSec = editing?.kind === 'section' && editing.id === sec.id;
+              const accent = sectionAccentColor(idx);
+              return (
+                <div
+                  key={sec.id}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setTreeCtxMenu({ kind: 'section', item: sec, x: e.clientX, y: e.clientY });
+                  }}
+                  className={`group my-0.5 flex min-w-0 items-center gap-1.5 rounded-lg px-1.5 py-1 transition-colors ${
+                    isSelected
+                      ? 'bg-[var(--ov-surface)] font-medium text-[var(--ov-fg)]'
+                      : 'text-[var(--ov-muted)] hover:bg-[var(--ov-surface)]/65 hover:text-[var(--ov-fg)]'
+                  }`}
+                >
                   <span
-                    className="min-w-0 flex-1 truncate font-semibold text-[var(--ov-fg)]"
-                    title={nb.title}
-                  >
-                    {nb.title}
-                  </span>
-                )}
-                {!isEditingNb && (
-                  <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
-                    <button
-                      type="button"
-                      data-testid={`notes-new-section-${nb.id}`}
-                      aria-label={t('notes.new_section')}
-                      title={t('notes.new_section')}
-                      onClick={() => onCreateSection(nb.id, t('notes.default_section'))}
-                      className="ov-btn-ghost inline-flex h-6 w-6 items-center justify-center px-0!"
-                    >
-                      <IconPlus size={13} />
-                    </button>
-                    <button
-                      type="button"
+                    className="h-4 w-[3px] shrink-0 rounded-full"
+                    style={{ backgroundColor: accent }}
+                    aria-hidden="true"
+                  />
+                  {isEditingSec ? (
+                    <input
+                      autoFocus
                       aria-label={t('notes.rename')}
-                      title={t('notes.rename')}
-                      onClick={() => setEditing({ kind: 'notebook', id: nb.id, value: nb.title })}
-                      className="ov-btn-ghost inline-flex h-6 w-6 items-center justify-center px-0!"
+                      value={editing.value}
+                      onChange={(e) => setEditing({ ...editing, value: e.target.value })}
+                      onBlur={commitRename}
+                      onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing) return;
+                        if (e.key === 'Enter') commitRename();
+                        if (e.key === 'Escape') {
+                          e.stopPropagation();
+                          setEditing(null);
+                        }
+                      }}
+                      className="min-w-0 flex-1 rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-1 py-0.5 text-xs text-[var(--ov-fg)]"
+                    />
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedSectionId(sec.id);
+                        const first = tree.pages.find((p) => p.section_id === sec.id);
+                        if (first) onSelectPage(first.id);
+                      }}
+                      className="min-w-0 flex-1 truncate text-start"
+                      title={sec.title}
                     >
-                      <IconPencil size={13} />
+                      {sec.title}
                     </button>
-                    {(onExportNotebookOvnote || onExportNotebookMarkdown) && (
+                  )}
+                  {!isEditingSec && (
+                    <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
                       <button
                         type="button"
-                        data-testid={`notes-export-notebook-${nb.id}`}
-                        aria-label={t('notes.export_notebook')}
-                        title={t('notes.export_notebook')}
-                        aria-haspopup="menu"
-                        aria-expanded={exportMenuState?.notebook.id === nb.id}
-                        onClick={(ev) => {
-                          if (exportMenuState?.notebook.id === nb.id) {
-                            setExportMenuState(null);
-                            return;
-                          }
-                          const rect = ev.currentTarget.getBoundingClientRect();
-                          setExportMenuState({
-                            notebook: nb,
-                            top: Math.min(window.innerHeight - 96, rect.bottom + 4),
-                            left: Math.min(window.innerWidth - 196, Math.max(8, rect.left)),
-                          });
-                        }}
-                        className="ov-btn-ghost inline-flex h-6 w-6 items-center justify-center px-0!"
+                        data-testid={`notes-new-page-${sec.id}`}
+                        aria-label={t('notes.new_page')}
+                        title={t('notes.new_page')}
+                        onClick={() => onCreatePage(sec.id, t('notes.default_page'))}
+                        className="ov-btn-ghost inline-flex h-5 w-5 items-center justify-center px-0!"
                       >
-                        <IconExport size={13} />
+                        <IconPlus size={12} />
                       </button>
-                    )}
+                      <button
+                        type="button"
+                        aria-label={t('notes.rename')}
+                        title={t('notes.rename')}
+                        onClick={() =>
+                          setEditing({ kind: 'section', id: sec.id, value: sec.title })
+                        }
+                        className="ov-btn-ghost inline-flex h-5 w-5 items-center justify-center px-0!"
+                      >
+                        <IconPencil size={11} />
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`notes-delete-section-${sec.id}`}
+                        aria-label={t('notes.delete')}
+                        title={t('notes.delete')}
+                        onClick={() => setPendingDelete({ kind: 'section', item: sec })}
+                        className="ov-btn-ghost inline-flex h-5 w-5 items-center justify-center px-0! text-[var(--ov-danger)]"
+                      >
+                        <IconTrash size={11} />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Pages card list */}
+      <div className="flex min-h-0 flex-1 flex-col">
+        <div className="flex shrink-0 items-center justify-between gap-2 px-3 pt-2 pb-1">
+          <span className="min-w-0 truncate text-[10px] font-semibold uppercase tracking-wider text-[var(--ov-muted)]">
+            {t('notes.pages_label')}
+          </span>
+        </div>
+        <div className="min-h-0 flex-1 overflow-auto px-2 pb-2">
+          <div className="flex flex-col gap-1">
+            {visiblePages.map((page) => {
+              const active = page.id === activePageId;
+              const isEditingPage = editing?.kind === 'page' && editing.id === page.id;
+              const dateLabel = formatPageTimestamp(page.updated_at, i18n.language || 'en');
+              return (
+                <div
+                  key={page.id}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setTreeCtxMenu({ kind: 'page', item: page, x: e.clientX, y: e.clientY });
+                  }}
+                  className={`group flex min-w-0 items-center gap-1 rounded-xl border px-2 py-2 transition-colors ${
+                    active
+                      ? 'border-[var(--ov-border)]/80 bg-[var(--ov-bg)] shadow-xs'
+                      : 'border-transparent hover:bg-[var(--ov-surface)]/70'
+                  }`}
+                >
+                  <span
+                    className={`h-5 w-[3px] shrink-0 rounded-full transition-colors ${
+                      active ? 'bg-[var(--ov-log-info)]' : 'bg-transparent'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  {isEditingPage ? (
+                    <input
+                      autoFocus
+                      aria-label={t('notes.rename')}
+                      value={editing.value}
+                      onChange={(e) => setEditing({ ...editing, value: e.target.value })}
+                      onBlur={commitRename}
+                      onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing) return;
+                        if (e.key === 'Enter') commitRename();
+                        if (e.key === 'Escape') {
+                          e.stopPropagation();
+                          setEditing(null);
+                        }
+                      }}
+                      className="min-w-0 flex-1 rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-1.5 py-0.5 text-xs text-[var(--ov-fg)]"
+                    />
+                  ) : (
                     <button
                       type="button"
-                      data-testid={`notes-delete-notebook-${nb.id}`}
-                      aria-label={t('notes.delete')}
-                      title={t('notes.delete')}
-                      onClick={() => setPendingDelete({ kind: 'notebook', item: nb })}
-                      className="ov-btn-ghost inline-flex h-6 w-6 items-center justify-center px-0! text-[var(--ov-danger)]"
+                      data-testid={`notes-page-item-${page.id}`}
+                      onClick={() => onSelectPage(page.id)}
+                      className="flex min-w-0 flex-1 flex-col items-start gap-0.5 text-start"
+                      title={page.title}
                     >
-                      <IconTrash size={13} />
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              <div className="ms-2 border-s border-[var(--ov-border-subtle)] ps-1.5">
-                {sections.map((sec) => {
-                  const pages = tree.pages.filter((p) => p.section_id === sec.id);
-                  const isEditingSec = editing?.kind === 'section' && editing.id === sec.id;
-                  return (
-                    <div key={sec.id} className="my-1 min-w-0">
-                      <div
-                        onContextMenu={(e) => {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          setTreeCtxMenu({ kind: 'section', item: sec, x: e.clientX, y: e.clientY });
-                        }}
-                        className="group flex min-w-0 items-center gap-1 rounded px-1.5 py-0.5 text-[var(--ov-muted)] hover:bg-[var(--ov-surface)]"
+                      <span
+                        className={`w-full truncate text-xs ${
+                          active ? 'font-semibold text-[var(--ov-fg)]' : 'font-medium text-[var(--ov-fg)]/90'
+                        }`}
                       >
-                        {isEditingSec ? (
-                          <input
-                            autoFocus
-                            aria-label={t('notes.rename')}
-                            value={editing.value}
-                            onChange={(e) => setEditing({ ...editing, value: e.target.value })}
-                            onBlur={commitRename}
-                            onKeyDown={(e) => {
-                              if (e.nativeEvent.isComposing) return;
-                              if (e.key === 'Enter') commitRename();
-                              if (e.key === 'Escape') {
-                                e.stopPropagation();
-                                setEditing(null);
-                              }
-                            }}
-                            className="min-w-0 flex-1 rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-1 py-0.5 text-xs text-[var(--ov-fg)]"
-                          />
-                        ) : (
-                          <span
-                            className="min-w-0 flex-1 truncate font-medium"
-                            title={sec.title}
-                          >
-                            {sec.title}
-                          </span>
-                        )}
-                        {!isEditingSec && (
-                          <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
-                            <button
-                              type="button"
-                              data-testid={`notes-new-page-${sec.id}`}
-                              aria-label={t('notes.new_page')}
-                              title={t('notes.new_page')}
-                              onClick={() => onCreatePage(sec.id, t('notes.default_page'))}
-                              className="ov-btn-ghost inline-flex h-6 w-6 items-center justify-center px-0!"
-                            >
-                              <IconPlus size={13} />
-                            </button>
-                            <button
-                              type="button"
-                              aria-label={t('notes.rename')}
-                              title={t('notes.rename')}
-                              onClick={() =>
-                                setEditing({ kind: 'section', id: sec.id, value: sec.title })
-                              }
-                              className="ov-btn-ghost inline-flex h-6 w-6 items-center justify-center px-0!"
-                            >
-                              <IconPencil size={13} />
-                            </button>
-                            <button
-                              type="button"
-                              data-testid={`notes-delete-section-${sec.id}`}
-                              aria-label={t('notes.delete')}
-                              title={t('notes.delete')}
-                              onClick={() => setPendingDelete({ kind: 'section', item: sec })}
-                              className="ov-btn-ghost inline-flex h-6 w-6 items-center justify-center px-0! text-[var(--ov-danger)]"
-                            >
-                              <IconTrash size={13} />
-                            </button>
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="ms-2 flex flex-col gap-0.5">
-                        {pages.map((page) => {
-                          const active = page.id === activePageId;
-                          const isEditingPage =
-                            editing?.kind === 'page' && editing.id === page.id;
-                          return (
-                            <div
-                              key={page.id}
-                              onContextMenu={(e) => {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                setTreeCtxMenu({ kind: 'page', item: page, x: e.clientX, y: e.clientY });
-                              }}
-                              className={`group flex min-w-0 items-center gap-1 rounded px-1.5 py-1 ${
-                                active
-                                  ? 'bg-[var(--ov-accent-soft)] font-medium text-[var(--ov-fg)]'
-                                  : 'text-[var(--ov-fg)] hover:bg-[var(--ov-surface)]'
-                              }`}
-                            >
-                              {isEditingPage ? (
-                                <input
-                                  autoFocus
-                                  aria-label={t('notes.rename')}
-                                  value={editing.value}
-                                  onChange={(e) =>
-                                    setEditing({ ...editing, value: e.target.value })
-                                  }
-                                  onBlur={commitRename}
-                                  onKeyDown={(e) => {
-                                    if (e.nativeEvent.isComposing) return;
-                                    if (e.key === 'Enter') commitRename();
-                                    if (e.key === 'Escape') {
-                                      e.stopPropagation();
-                                      setEditing(null);
-                                    }
-                                  }}
-                                  className="min-w-0 flex-1 rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-1 py-0.5 text-xs text-[var(--ov-fg)]"
-                                />
-                              ) : (
-                                <button
-                                  type="button"
-                                  data-testid={`notes-page-item-${page.id}`}
-                                  onClick={() => onSelectPage(page.id)}
-                                  className="min-w-0 flex-1 truncate text-start"
-                                  title={page.title}
-                                >
-                                  {page.title}
-                                </button>
-                              )}
-                              {!isEditingPage && (
-                                <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
-                                  {onOpenPageInNewTab && (
-                                    <button
-                                      type="button"
-                                      data-testid={`notes-open-tab-${page.id}`}
-                                      aria-label={t('notes.open_in_new_tab')}
-                                      title={t('notes.open_in_new_tab')}
-                                      onClick={() => onOpenPageInNewTab(page.id)}
-                                      className="ov-btn-ghost inline-flex h-6 w-6 items-center justify-center px-0!"
-                                    >
-                                      <IconSplitPane size={13} />
-                                    </button>
-                                  )}
-                                  <button
-                                    type="button"
-                                    aria-label={t('notes.rename')}
-                                    title={t('notes.rename')}
-                                    onClick={() =>
-                                      setEditing({ kind: 'page', id: page.id, value: page.title })
-                                    }
-                                    className="ov-btn-ghost inline-flex h-6 w-6 items-center justify-center px-0!"
-                                  >
-                                    <IconPencil size={13} />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    data-testid={`notes-delete-page-${page.id}`}
-                                    aria-label={t('notes.delete')}
-                                    title={t('notes.delete')}
-                                    onClick={() => setPendingDelete({ kind: 'page', item: page })}
-                                    className="ov-btn-ghost inline-flex h-6 w-6 items-center justify-center px-0! text-[var(--ov-danger)]"
-                                  >
-                                    <IconTrash size={13} />
-                                  </button>
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
+                        {page.title}
+                      </span>
+                      {dateLabel && (
+                        <span className="truncate text-[10px] text-[var(--ov-muted)]">
+                          {dateLabel}
+                        </span>
+                      )}
+                    </button>
+                  )}
+                  {!isEditingPage && (
+                    <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+                      {onOpenPageInNewTab && (
+                        <button
+                          type="button"
+                          data-testid={`notes-open-tab-${page.id}`}
+                          aria-label={t('notes.open_in_new_tab')}
+                          title={t('notes.open_in_new_tab')}
+                          onClick={() => onOpenPageInNewTab(page.id)}
+                          className="ov-btn-ghost inline-flex h-5 w-5 items-center justify-center px-0!"
+                        >
+                          <IconSplitPane size={12} />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        aria-label={t('notes.rename')}
+                        title={t('notes.rename')}
+                        onClick={() =>
+                          setEditing({ kind: 'page', id: page.id, value: page.title })
+                        }
+                        className="ov-btn-ghost inline-flex h-5 w-5 items-center justify-center px-0!"
+                      >
+                        <IconPencil size={11} />
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`notes-delete-page-${page.id}`}
+                        aria-label={t('notes.delete')}
+                        title={t('notes.delete')}
+                        onClick={() => setPendingDelete({ kind: 'page', item: page })}
+                        className="ov-btn-ghost inline-flex h-5 w-5 items-center justify-center px-0! text-[var(--ov-danger)]"
+                      >
+                        <IconTrash size={11} />
+                      </button>
                     </div>
-                  );
-                })}
-              </div>
-            </div>
-          );
-        })}
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+        {activeSection && (
+          <div className="shrink-0 border-t border-[var(--ov-border-subtle)] p-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onCreatePage(activeSection.id, t('notes.default_page'))}
+              className="flex w-full min-w-0 items-center justify-center gap-1.5 rounded-xl border border-dashed border-[var(--ov-border)] px-2.5 py-1.5 text-xs font-medium text-[var(--ov-muted)] transition-colors hover:border-[var(--ov-fg)]/40 hover:bg-[var(--ov-surface)] hover:text-[var(--ov-fg)] disabled:opacity-40"
+            >
+              <IconPlus size={13} className="shrink-0" />
+              <span className="truncate">{t('notes.new_page')}</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {exportMenuState &&

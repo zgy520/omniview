@@ -403,6 +403,66 @@ fn format_timestamp_mm_ss(sec: f64) -> String {
     format!("{mins:02}:{rem:02}")
 }
 
+fn rewrite_inline_att_links(
+    raw: &str,
+    att_paths: &BTreeMap<String, String>,
+    attachments: &BTreeMap<String, CanvasAttachmentDto>,
+) -> String {
+    let marker = "](ov-att://";
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(pos) = rest.find(marker) {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos + marker.len()..];
+        if let Some(end) = after.find(')') {
+            let att_id = &after[..end];
+            if let Some(rel) = att_paths.get(att_id) {
+                out.push_str("](");
+                out.push_str(&escape_md_url(rel));
+                out.push(')');
+            } else if let Some(uri) = attachments.get(att_id).and_then(|a| a.local_uri.as_deref()) {
+                out.push_str("](");
+                out.push_str(&escape_md_url(uri));
+                out.push(')');
+            } else {
+                out.push_str(marker);
+                out.push_str(att_id);
+                out.push(')');
+            }
+            rest = &after[end + 1..];
+        } else {
+            out.push_str(marker);
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn rewrite_inline_att_ids(raw: &str, att_map: &HashMap<String, String>) -> String {
+    let marker = "](ov-att://";
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(pos) = rest.find(marker) {
+        out.push_str(&rest[..pos + marker.len()]);
+        let after = &rest[pos + marker.len()..];
+        if let Some(end) = after.find(')') {
+            let old_id = &after[..end];
+            if let Some(new_id) = att_map.get(old_id) {
+                out.push_str(new_id);
+            } else {
+                out.push_str(old_id);
+            }
+            out.push(')');
+            rest = &after[end + 1..];
+        } else {
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 fn render_block_markdown(
     block: &CanvasBlockDto,
     att_paths: &BTreeMap<String, String>,
@@ -438,11 +498,10 @@ fn render_block_markdown(
     };
 
     match block.block_type.as_str() {
-        "text" => payload
-            .get("text")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string(),
+        "text" => {
+            let raw = payload.get("text").and_then(Value::as_str).unwrap_or("");
+            rewrite_inline_att_links(raw, att_paths, attachments)
+        }
         "image" => {
             let caption = payload
                 .get("caption")
@@ -1010,17 +1069,25 @@ pub fn import_ovnote(
                 .collect();
             let payload_json = match serde_json::from_str::<Value>(&blk.payload_json) {
                 Ok(mut val) => {
-                    if let Some(old_att) = val
-                        .get("attachmentId")
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                    {
-                        if let Some(new_att) = att_map.get(&old_att) {
-                            if let Some(obj) = val.as_object_mut() {
+                    if let Some(obj) = val.as_object_mut() {
+                        if let Some(old_att) = obj
+                            .get("attachmentId")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                        {
+                            if let Some(new_att) = att_map.get(&old_att) {
                                 obj.insert(
                                     "attachmentId".to_string(),
                                     Value::String(new_att.clone()),
                                 );
+                            }
+                        }
+                        if blk.block_type == "text" {
+                            if let Some(txt) = obj.get("text").and_then(Value::as_str) {
+                                if txt.contains("](ov-att://") {
+                                    let rewritten = rewrite_inline_att_ids(txt, &att_map);
+                                    obj.insert("text".to_string(), Value::String(rewritten));
+                                }
                             }
                         }
                     }

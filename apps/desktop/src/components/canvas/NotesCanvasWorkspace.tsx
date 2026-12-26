@@ -407,6 +407,17 @@ export function NotesCanvasWorkspace({
             docId={docId}
             pageSnapshot={activeSnapshot}
             pageTitle={activeSnapshot.page.title}
+            notebookTitle={
+              tree.notebooks.find(
+                (n) =>
+                  n.id ===
+                  tree.sections.find((s) => s.id === activeSnapshot.page.section_id)?.notebook_id,
+              )?.title
+            }
+            sectionTitle={
+              tree.sections.find((s) => s.id === activeSnapshot.page.section_id)?.title
+            }
+            onRenamePage={(title) => void handleRenamePage(activeSnapshot.page, title)}
             flushRef={flushCanvasRef}
             externalMergeRef={externalMergeRef}
             sidebarOpen={sidebarOpen}

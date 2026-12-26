@@ -1,36 +1,50 @@
 import type { RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { CanvasEdgeDto, CanvasViewport } from '../../generated/core';
+import type { CanvasEdgeDto } from '../../generated/core';
 import {
-  IconAlignLeft,
+  IconBraces,
   IconCheck,
-  IconConnect,
+  IconCheckSquare,
   IconExport,
-  IconGrid,
-  IconImage,
-  IconLink,
-  IconMic,
   IconRedo,
+  IconSaveAs,
   IconSearch,
   IconSidebar,
   IconTrash,
   IconUndo,
 } from '../Icons';
 import { ViewerMoreMenu } from '../ViewerMoreMenu';
-import { ViewerZoomCapsule } from '../ViewerZoomCapsule';
-import { parseEdgeStyle, type EdgeCurveKind } from './blockSchemas';
+import { parseEdgeStyle, type EdgeCurveKind, type TextCardBg } from './blockSchemas';
+
+export type PaperStyle = 'blank' | 'dots' | 'lines' | 'grid';
+
+export interface CanvasTextFormatActions {
+  bg: TextCardBg;
+  onHeading: () => void;
+  onBold: () => void;
+  onItalic: () => void;
+  onUnderline?: () => void;
+  onStrike?: () => void;
+  onHighlight: () => void;
+  onTodo: () => void;
+  onCode: () => void;
+  onSetBg: (bg: TextCardBg) => void;
+  onExportToFile: () => void;
+}
+
+const BG_SWATCHES: { id: TextCardBg; className: string }[] = [
+  { id: 'default', className: 'bg-[var(--ov-surface)]' },
+  { id: 'yellow', className: 'bg-[var(--ov-hl-0-bg)]' },
+  { id: 'blue', className: 'bg-[var(--ov-hl-1-bg)]' },
+  { id: 'green', className: 'bg-[var(--ov-hl-3-bg)]' },
+  { id: 'rose', className: 'bg-[var(--ov-hl-2-bg)]' },
+];
 
 export interface CanvasToolbarProps {
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
-  onAddText: () => void;
-  onAddMedia: () => void;
-  onAddLink: () => void;
-  recording: boolean;
-  recordingElapsedSec: number;
-  onToggleRecording: () => void;
-  connectMode: boolean;
-  onToggleConnectMode: () => void;
+  notebookTitle?: string;
+  sectionTitle?: string;
   canUndo: boolean;
   canRedo: boolean;
   onUndo: () => void;
@@ -39,36 +53,26 @@ export interface CanvasToolbarProps {
   onDeleteSelection: () => void;
   selectedEdge: CanvasEdgeDto | null;
   onUpdateSelectedEdge: (patch: { curve?: EdgeCurveKind; label?: string }) => void;
+  textFormat?: CanvasTextFormatActions | null;
   searchOpen: boolean;
   onToggleSearch: () => void;
-  viewport: CanvasViewport;
-  zoomWrapRef: RefObject<HTMLDivElement | null>;
-  zoomMenuOpen: boolean;
-  onToggleZoomMenu: () => void;
-  onCloseZoomMenu: () => void;
-  onZoomTo: (zoom: number) => void;
-  onFitView: () => void;
   moreMenuWrapRef: RefObject<HTMLDivElement | null>;
   moreMenuOpen: boolean;
   onToggleMoreMenu: () => void;
   onCloseMoreMenu: () => void;
-  showGrid: boolean;
-  onToggleGrid: () => void;
+  paperStyle: PaperStyle;
+  onChangePaperStyle: (style: PaperStyle) => void;
   onExportOvnote: () => void;
   onExportMarkdownDir: () => void;
 }
 
+const PAPER_STYLES: readonly PaperStyle[] = ['blank', 'dots', 'lines', 'grid'];
+
 export function CanvasToolbar({
   sidebarOpen,
   onToggleSidebar,
-  onAddText,
-  onAddMedia,
-  onAddLink,
-  recording,
-  recordingElapsedSec,
-  onToggleRecording,
-  connectMode,
-  onToggleConnectMode,
+  notebookTitle,
+  sectionTitle,
   canUndo,
   canRedo,
   onUndo,
@@ -77,21 +81,15 @@ export function CanvasToolbar({
   onDeleteSelection,
   selectedEdge,
   onUpdateSelectedEdge,
+  textFormat,
   searchOpen,
   onToggleSearch,
-  viewport,
-  zoomWrapRef,
-  zoomMenuOpen,
-  onToggleZoomMenu,
-  onCloseZoomMenu,
-  onZoomTo,
-  onFitView,
   moreMenuWrapRef,
   moreMenuOpen,
   onToggleMoreMenu,
   onCloseMoreMenu,
-  showGrid,
-  onToggleGrid,
+  paperStyle,
+  onChangePaperStyle,
   onExportOvnote,
   onExportMarkdownDir,
 }: CanvasToolbarProps) {
@@ -101,7 +99,7 @@ export function CanvasToolbar({
     <div
       role="toolbar"
       aria-label={t('shortcuts.group_canvas')}
-      className="ov-docbar flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-2 px-2 py-1 text-xs"
+      className="ov-docbar flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-2 bg-[var(--ov-bg)]/95 px-2.5 py-1 text-xs"
     >
       <div className="flex min-w-0 flex-wrap items-center gap-0.5">
         <button
@@ -113,66 +111,15 @@ export function CanvasToolbar({
         >
           <IconSidebar size={14} />
         </button>
-        <span className="ov-divider" aria-hidden="true" />
-        <button
-          type="button"
-          data-testid="canvas-add-text-btn"
-          aria-label={t('notes.new_text_block')}
-          onClick={onAddText}
-          className="ov-btn-ghost ov-md-tool ov-md-tool-start shrink-0"
-        >
-          <IconAlignLeft size={14} />
-        </button>
-        <button
-          type="button"
-          data-testid="canvas-add-media-btn"
-          aria-label={t('notes.insert_media')}
-          onClick={onAddMedia}
-          className="ov-btn-ghost ov-md-tool ov-md-tool-start shrink-0"
-        >
-          <IconImage size={14} />
-        </button>
-        <button
-          type="button"
-          data-testid="canvas-add-link-btn"
-          aria-label={t('notes.insert_link')}
-          onClick={onAddLink}
-          className="ov-btn-ghost ov-md-tool ov-md-tool-start shrink-0"
-        >
-          <IconLink size={14} />
-        </button>
-        <button
-          type="button"
-          data-testid="canvas-record-audio-btn"
-          aria-label={
-            recording
-              ? t('notes.record_stop', { sec: recordingElapsedSec })
-              : t('notes.record_start')
-          }
-          onClick={onToggleRecording}
-          className={`ov-btn-ghost h-[26px] shrink-0 gap-1 ${
-            recording
-              ? 'bg-[var(--ov-log-error-bg)] px-2 text-[var(--ov-danger)] font-medium'
-              : 'ov-md-tool ov-md-tool-start'
-          }`}
-        >
-          <IconMic size={14} />
-          {recording && (
-            <span className="ov-num text-[11px]">
-              {t('notes.recording_elapsed', { seconds: recordingElapsedSec })}
-            </span>
-          )}
-        </button>
-        <button
-          type="button"
-          data-testid="canvas-connect-toggle"
-          aria-label={t('notes.connect_blocks')}
-          aria-pressed={connectMode}
-          onClick={onToggleConnectMode}
-          className={`ov-btn-ghost ov-md-tool ov-md-tool-start shrink-0 ${connectMode ? 'ov-btn-ghost-active' : ''}`}
-        >
-          <IconConnect size={14} />
-        </button>
+
+        {(notebookTitle || sectionTitle) && (
+          <div className="ms-1 hidden min-w-0 max-w-[220px] items-center gap-1 text-[11px] text-[var(--ov-muted)] sm:flex">
+            {notebookTitle && <span className="min-w-0 truncate">{notebookTitle}</span>}
+            {notebookTitle && sectionTitle && <span aria-hidden="true">›</span>}
+            {sectionTitle && <span className="min-w-0 truncate font-medium text-[var(--ov-fg)]/80">{sectionTitle}</span>}
+          </div>
+        )}
+
         <span className="ov-divider" aria-hidden="true" />
         <button
           type="button"
@@ -204,8 +151,130 @@ export function CanvasToolbar({
         >
           <IconTrash size={14} />
         </button>
+
+        {textFormat && (
+          <div
+            data-testid="canvas-text-format-bar"
+            onMouseDown={(ev) => ev.preventDefault()}
+            className="flex shrink-0 flex-wrap items-center gap-0.5"
+          >
+            <span className="ov-divider" aria-hidden="true" />
+            <button
+              type="button"
+              data-testid="richtext-fmt-heading"
+              aria-label={t('notes.fmt_heading')}
+              title={t('notes.fmt_heading')}
+              onClick={textFormat.onHeading}
+              className="ov-btn-ghost ov-md-tool shrink-0 text-[12px] font-semibold"
+            >
+              H
+            </button>
+            <button
+              type="button"
+              data-testid="richtext-fmt-bold"
+              aria-label={t('notes.fmt_bold')}
+              title={`${t('notes.fmt_bold')} (Ctrl+B)`}
+              onClick={textFormat.onBold}
+              className="ov-btn-ghost ov-md-tool shrink-0 text-[12px] font-bold"
+            >
+              B
+            </button>
+            <button
+              type="button"
+              aria-label={t('notes.fmt_italic')}
+              title={`${t('notes.fmt_italic')} (Ctrl+I)`}
+              onClick={textFormat.onItalic}
+              className="ov-btn-ghost ov-md-tool shrink-0 text-[12px] italic"
+            >
+              I
+            </button>
+            {textFormat.onUnderline && (
+              <button
+                type="button"
+                aria-label={t('notes.fmt_underline')}
+                title={`${t('notes.fmt_underline')} (Ctrl+U)`}
+                onClick={textFormat.onUnderline}
+                className="ov-btn-ghost ov-md-tool shrink-0 text-[12px] underline"
+              >
+                U
+              </button>
+            )}
+            {textFormat.onStrike && (
+              <button
+                type="button"
+                aria-label={t('notes.fmt_strike')}
+                title={t('notes.fmt_strike')}
+                onClick={textFormat.onStrike}
+                className="ov-btn-ghost ov-md-tool shrink-0 text-[12px] line-through"
+              >
+                S
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid="richtext-fmt-highlight"
+              aria-label={t('notes.fmt_highlight')}
+              title={t('notes.fmt_highlight')}
+              onClick={textFormat.onHighlight}
+              className="ov-btn-ghost ov-md-tool shrink-0"
+            >
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="m9.5 3.5 3 3-6.2 6.2H3.3v-3L9.5 3.5Z" />
+                <path d="M2.5 14h11" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              data-testid="richtext-fmt-todo"
+              aria-label={t('notes.fmt_todo')}
+              title={t('notes.fmt_todo')}
+              onClick={textFormat.onTodo}
+              className="ov-btn-ghost ov-md-tool shrink-0"
+            >
+              <IconCheckSquare size={14} />
+            </button>
+            <button
+              type="button"
+              aria-label={t('notes.fmt_code')}
+              title={t('notes.fmt_code')}
+              onClick={textFormat.onCode}
+              className="ov-btn-ghost ov-md-tool shrink-0"
+            >
+              <IconBraces size={14} />
+            </button>
+            <button
+              type="button"
+              data-testid="richtext-export-file-btn"
+              aria-label={t('notes.export_to_file')}
+              title={t('notes.export_to_file')}
+              onClick={textFormat.onExportToFile}
+              className="ov-btn-ghost ov-md-tool shrink-0"
+            >
+              <IconSaveAs size={14} />
+            </button>
+            <div className="ms-1 flex shrink-0 items-center gap-1 border-s border-[var(--ov-border-subtle)] ps-1.5">
+              {BG_SWATCHES.map((sw) => (
+                <button
+                  key={sw.id}
+                  type="button"
+                  data-testid={`richtext-bg-${sw.id}`}
+                  aria-label={t(`notes.color_${sw.id}`)}
+                  title={t(`notes.color_${sw.id}`)}
+                  aria-pressed={textFormat.bg === sw.id}
+                  onClick={() => textFormat.onSetBg(sw.id)}
+                  className={`h-3.5 w-3.5 rounded-full border ${sw.className} ${
+                    textFormat.bg === sw.id
+                      ? 'border-[var(--ov-fg)] ring-1 ring-[var(--ov-fg)]/40'
+                      : 'border-[var(--ov-border)]'
+                  }`}
+                />
+              ))}
+            </div>
+          </div>
+        )}
+
         {selectedEdge && (
-          <div className="ms-1 flex shrink-0 items-center gap-1 rounded border border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-1.5 py-0.5">
+          <div className="ms-1 flex shrink-0 items-center gap-1 rounded-lg border border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-1.5 py-0.5">
             {(['bezier', 'straight', 'step'] as EdgeCurveKind[]).map((curve) => {
               const active = (parseEdgeStyle(selectedEdge.style_json).curve ?? 'bezier') === curve;
               return (
@@ -246,38 +315,7 @@ export function CanvasToolbar({
         >
           <IconSearch size={14} />
         </button>
-        <ViewerZoomCapsule
-          wrapRef={zoomWrapRef}
-          open={zoomMenuOpen}
-          onToggle={onToggleZoomMenu}
-          onClose={onCloseZoomMenu}
-          zoomLabel={`${Math.round(viewport.zoom * 100)}%`}
-          zoomInLabel={t('notes.zoom_in')}
-          zoomOutLabel={t('notes.zoom_out')}
-          zoomPresetsLabel={t('notes.zoom_reset')}
-          onZoomIn={() => onZoomTo(viewport.zoom * 1.2)}
-          onZoomOut={() => onZoomTo(viewport.zoom / 1.2)}
-          triggerTestId="canvas-zoom-reset-btn"
-          fitOptions={[
-            {
-              id: 'fit',
-              label: t('notes.fit_view'),
-              onSelect: onFitView,
-            },
-            {
-              id: 'reset',
-              label: t('notes.zoom_reset'),
-              shortcut: 'Ctrl+0',
-              onSelect: () => onZoomTo(1),
-            },
-          ]}
-          presets={[0.5, 0.75, 1, 1.25, 1.5, 2].map((p) => ({
-            key: p,
-            label: `${Math.round(p * 100)}%`,
-            active: Math.abs(viewport.zoom - p) < 0.01,
-            onSelect: () => onZoomTo(p),
-          }))}
-        />
+
         <ViewerMoreMenu
           wrapRef={moreMenuWrapRef}
           open={moreMenuOpen}
@@ -287,22 +325,26 @@ export function CanvasToolbar({
           menuTestId="canvas-more-menu"
           menuClassName="w-56"
         >
-          <button
-            type="button"
-            role="menuitemcheckbox"
-            aria-checked={showGrid}
-            onClick={() => {
-              onToggleGrid();
-              onCloseMoreMenu();
-            }}
-            className={`ov-menu-item justify-between gap-2 ${showGrid ? 'ov-menu-item-active' : ''}`}
-          >
-            <span className="flex min-w-0 items-center gap-2">
-              <IconGrid size={14} className="shrink-0 text-[var(--ov-muted)]" />
-              <span className="truncate">{t('notes.toggle_grid')}</span>
-            </span>
-            {showGrid && <IconCheck size={12} className="shrink-0" />}
-          </button>
+          <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--ov-muted)]">
+            {t('notes.paper_style')}
+          </div>
+          {PAPER_STYLES.map((style) => (
+            <button
+              key={style}
+              type="button"
+              role="menuitemradio"
+              aria-checked={paperStyle === style}
+              data-testid={`canvas-paper-${style}`}
+              onClick={() => {
+                onChangePaperStyle(style);
+                onCloseMoreMenu();
+              }}
+              className={`ov-menu-item justify-between gap-2 ${paperStyle === style ? 'ov-menu-item-active' : ''}`}
+            >
+              <span className="truncate">{t(`notes.paper_${style}`)}</span>
+              {paperStyle === style && <IconCheck size={12} className="shrink-0" />}
+            </button>
+          ))}
           <div className="ov-menu-separator" />
           <button
             type="button"

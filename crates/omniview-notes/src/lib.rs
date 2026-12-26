@@ -2757,4 +2757,123 @@ mod tests {
         assert_eq!(unknown.fallback_text.as_deref(), Some("Widget fallback"));
         assert_eq!(unknown.payload_json, r#"{"custom":[1,2,3]}"#);
     }
+
+    #[test]
+    fn inline_image_in_text_block_exports_markdown_and_roundtrips_ovnote() {
+        let backend = Arc::new(MemBackend::default());
+        let app_data = ResourceUri::parse("file:///D:/appdata").unwrap();
+        let svc = NotesService::new(
+            Arc::clone(&backend) as Arc<dyn NotesStoragePort>,
+            Arc::clone(&backend) as Arc<dyn NotesCasPort>,
+            app_data,
+            "dev-inline".to_string(),
+            Arc::new(HlcClock::new("dev-inline")),
+        );
+        let nb = svc
+            .create_notebook(NotesCreateNotebookArgs {
+                title: "Inline NB".into(),
+            })
+            .unwrap();
+        let sec = svc
+            .create_section(NotesCreateSectionArgs {
+                notebook_id: nb.id.clone(),
+                title: "Sec".into(),
+            })
+            .unwrap();
+        let page = svc
+            .create_page(NotesCreatePageArgs {
+                section_id: sec.id.clone(),
+                title: "Inline Page".into(),
+            })
+            .unwrap();
+        let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
+        let att = svc
+            .ingest_managed_attachment(&page.id, "image/png", png)
+            .unwrap();
+        let old_att_id = att.attachment.id.clone();
+
+        svc.save_page_patch(NotesSavePagePatchArgs {
+            page_id: page.id.clone(),
+            viewport: None,
+            upsert_blocks: vec![CanvasBlockDto {
+                id: "blk-inline-txt".into(),
+                page_id: page.id.clone(),
+                block_type: "text".into(),
+                x: 20.0,
+                y: 20.0,
+                w: 360.0,
+                h: 120.0,
+                z_index: 1,
+                payload_json: serde_json::json!({
+                    "text": format!("Before\n![shot](ov-att://{old_att_id})\nAfter"),
+                    "bg": "default"
+                })
+                .to_string(),
+                attachment_ids: vec![old_att_id.clone()],
+                file_id: None,
+                canonical_key: None,
+                source_uri: None,
+                anchor_json: None,
+                source_missing: false,
+                fallback_text: None,
+                schema_version: 1,
+                updated_at: 1,
+            }],
+            delete_block_ids: vec![],
+            upsert_edges: vec![],
+            delete_edge_ids: vec![],
+            source_view_id: None,
+        })
+        .unwrap();
+
+        // Markdown export rewrites `ov-att://<id>` to `assets/...`.
+        let md_dir = "file:///D:/exports/inline_md/";
+        let md_res = svc
+            .export_markdown_dir(NotesExportMarkdownArgs {
+                scope: omniview_core::NotesExportScope::Page,
+                target_id: page.id.clone(),
+                output_dir_uri: md_dir.into(),
+            })
+            .unwrap();
+        assert_eq!(md_res.managed_assets_exported, 1);
+        let md_bytes = backend
+            .0
+            .lock()
+            .unwrap()
+            .cas_files
+            .iter()
+            .find(|(k, _)| k.starts_with(md_dir) && k.ends_with(".md"))
+            .map(|(_, v)| v.clone())
+            .expect("markdown file written");
+        let md_text = String::from_utf8(md_bytes).unwrap();
+        assert!(!md_text.contains("ov-att://"));
+        assert!(md_text.contains("![shot](assets/"));
+
+        // `.ovnote` roundtrip remaps inline `ov-att://<old>` to new attachment id.
+        let ovnote_uri = "file:///D:/exports/inline_rt.ovnote";
+        svc.export_ovnote(NotesExportOvnoteArgs {
+            scope: omniview_core::NotesExportScope::Notebook,
+            target_id: nb.id.clone(),
+            output_uri: ovnote_uri.into(),
+        })
+        .unwrap();
+        let imp = svc
+            .import_ovnote(NotesImportOvnoteArgs {
+                input_uri: ovnote_uri.into(),
+            })
+            .unwrap();
+        let snap = svc
+            .load_page(NotesLoadPageArgs {
+                page_id: imp.first_page_id.unwrap(),
+            })
+            .unwrap();
+        let imported_txt = &snap.blocks[0];
+        assert_eq!(imported_txt.attachment_ids.len(), 1);
+        let new_att_id = &imported_txt.attachment_ids[0];
+        // Identical managed PNG bytes are deduplicated by BLAKE3 hash inside CAS.
+        assert_eq!(new_att_id, &old_att_id);
+        assert!(imported_txt
+            .payload_json
+            .contains(&format!("ov-att://{new_att_id}")));
+    }
 }

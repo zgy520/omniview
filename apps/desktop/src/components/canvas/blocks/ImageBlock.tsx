@@ -9,6 +9,7 @@ export interface ImageBlockProps {
   selected: boolean;
   onChangePayload: (nextJson: string, coalesceKey?: string) => void;
   onOpenLightbox: (url: string, caption: string, rotation?: number) => void;
+  onNaturalSize?: (naturalW: number, naturalH: number) => void;
 }
 
 export function ImageBlock({
@@ -17,6 +18,7 @@ export function ImageBlock({
   selected,
   onChangePayload,
   onOpenLightbox,
+  onNaturalSize,
 }: ImageBlockProps) {
   const { t } = useTranslation('common');
   const payload = parseImagePayload(payloadJson);
@@ -29,6 +31,8 @@ export function ImageBlock({
   }
   const src = buildNotesAssetUrl(pageId, payload.attachmentId);
   const rotation = payload.rotation ?? 0;
+  const quarterTurn = rotation === 90 || rotation === 270;
+  const showCaption = selected || Boolean(payload.caption && payload.caption.length > 0);
 
   const rotate90 = () => {
     const next = (((rotation + 90) % 360) as 0 | 90 | 180 | 270);
@@ -45,20 +49,32 @@ export function ImageBlock({
           ev.stopPropagation();
           onOpenLightbox(src, payload.caption ?? '', rotation);
         }}
-        className="relative flex min-h-0 min-w-0 flex-1 items-center justify-center overflow-hidden bg-[var(--ov-img-stage-bg)]"
+        className="relative flex min-h-0 min-w-0 flex-1 items-center justify-center overflow-hidden rounded-xl bg-transparent"
       >
         <img
           src={src}
           alt={payload.caption || ''}
           loading="lazy"
           draggable={false}
+          onLoad={(ev) => {
+            const { naturalWidth, naturalHeight } = ev.currentTarget;
+            if (
+              naturalWidth > 0 &&
+              naturalHeight > 0 &&
+              (payload.autoSizePending || !payload.naturalWidth || !payload.naturalHeight)
+            ) {
+              onNaturalSize?.(naturalWidth, naturalHeight);
+            }
+          }}
           style={{ transform: `rotate(${rotation}deg)` }}
-          className="max-h-full max-w-full object-contain transition-transform"
+          className={`${
+            quarterTurn ? 'max-h-full max-w-full' : 'h-full w-full'
+          } rounded-xl object-contain transition-transform`}
         />
         {selected && (
           <div
             onMouseDown={(ev) => ev.stopPropagation()}
-            className="absolute end-1.5 top-1.5 flex items-center gap-1 rounded bg-[var(--ov-popover-bg)]/90 px-1 py-0.5 shadow-sm"
+            className="absolute end-2 top-2 flex items-center gap-0.5 rounded-lg border border-[var(--ov-border)]/70 bg-[var(--ov-popover-bg)]/90 px-1 py-0.5 shadow-md backdrop-blur-md"
           >
             <button
               type="button"
@@ -83,21 +99,23 @@ export function ImageBlock({
           </div>
         )}
       </div>
-      <input
-        type="text"
-        aria-label={t('notes.image_caption_placeholder')}
-        data-testid="canvas-image-caption-input"
-        value={payload.caption ?? ''}
-        placeholder={t('notes.image_caption_placeholder')}
-        onMouseDown={(ev) => ev.stopPropagation()}
-        onChange={(ev) =>
-          onChangePayload(
-            JSON.stringify({ ...payload, caption: ev.target.value }),
-            'caption',
-          )
-        }
-        className="w-full shrink-0 border-t border-[var(--ov-border-subtle)] bg-[var(--ov-chrome)]/60 px-2 py-1 text-[11px] text-[var(--ov-fg)] outline-none placeholder:text-[var(--ov-muted)]"
-      />
+      {showCaption && (
+        <input
+          type="text"
+          aria-label={t('notes.image_caption_placeholder')}
+          data-testid="canvas-image-caption-input"
+          value={payload.caption ?? ''}
+          placeholder={t('notes.image_caption_placeholder')}
+          onMouseDown={(ev) => ev.stopPropagation()}
+          onChange={(ev) =>
+            onChangePayload(
+              JSON.stringify({ ...payload, caption: ev.target.value }),
+              'caption',
+            )
+          }
+          className="w-full shrink-0 border-t border-[var(--ov-border-subtle)] bg-[var(--ov-chrome)]/60 px-2 py-1 text-[11px] text-[var(--ov-fg)] outline-none placeholder:text-[var(--ov-muted)]"
+        />
+      )}
     </div>
   );
 }

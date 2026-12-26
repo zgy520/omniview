@@ -57,7 +57,7 @@ export function FileCardBlock({
         ev.stopPropagation();
         if (!missing) onOpenUri?.(effectiveUri);
       }}
-      className="flex min-h-0 min-w-0 flex-1 flex-col justify-between gap-1.5 overflow-hidden p-2.5 text-xs"
+      className="flex min-h-0 min-w-0 flex-1 flex-col justify-between gap-1.5 overflow-hidden p-3 text-xs"
     >
       <div className="flex min-w-0 items-center gap-2">
         <span className="shrink-0 rounded bg-[var(--ov-chrome)] px-1.5 py-1 font-mono text-[10px] font-semibold uppercase text-[var(--ov-fg)]">
