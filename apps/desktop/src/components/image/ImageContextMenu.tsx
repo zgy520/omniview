@@ -78,39 +78,40 @@ export function ImageContextMenu({
     <ContextMenu menuRef={menuRef} x={x} y={y} testId="image-context-menu" onClose={onClose}>
       <button
         type="button"
+        aria-keyshortcuts="Control+C"
         role="menuitem"
         data-testid="image-ctx-copy-image"
         onClick={() => run(onCopyImage)}
-        className="ov-menu-item justify-between gap-3"
+        className="ov-menu-item ov-menu-item-icon"
       >
         <span className="flex items-center gap-2">
-          <IconCopy size={13} className="shrink-0 text-[var(--ov-accent)]" />
+          <IconCopy size={13} className="shrink-0 text-[var(--ov-muted)]" />
           <span>{t('image_viewer.copy_image')}</span>
         </span>
-        <kbd className="ov-kbd">Ctrl+C</kbd>
       </button>
 
-      <div className="my-1 border-t border-[var(--ov-border-subtle)]" />
+      <div className="ov-menu-separator" />
 
       <button
         type="button"
+        aria-keyshortcuts="F"
         role="menuitem"
         data-testid="image-ctx-fit-window"
         onClick={() => run(onFitWindow)}
-        className="ov-menu-item justify-between gap-3"
+        className="ov-menu-item ov-menu-item-icon"
       >
         <span className="flex items-center gap-2">
           <IconFitPage size={13} className="shrink-0 text-[var(--ov-muted)]" />
           <span>{t('image_viewer.fit_window')}</span>
         </span>
-        <kbd className="ov-kbd">F</kbd>
       </button>
       <button
         type="button"
+        aria-keyshortcuts="1"
         role="menuitem"
         data-testid="image-ctx-actual-size"
         onClick={() => run(onActualSize)}
-        className="ov-menu-item justify-between gap-3"
+        className="ov-menu-item ov-menu-item-icon"
       >
         <span className="flex items-center gap-2">
           <span className="inline-flex w-[13px] justify-center font-mono text-[10px] text-[var(--ov-muted)]">
@@ -118,52 +119,51 @@ export function ImageContextMenu({
           </span>
           <span>{t('menu.image_actual_size')}</span>
         </span>
-        <kbd className="ov-kbd">1</kbd>
       </button>
 
-      <div className="my-1 border-t border-[var(--ov-border-subtle)]" />
+      <div className="ov-menu-separator" />
 
       <button
         type="button"
+        aria-keyshortcuts="Shift+R"
         role="menuitem"
         data-testid="image-ctx-rotate-ccw"
         onClick={() => run(onRotateCcw)}
-        className="ov-menu-item justify-between gap-3"
+        className="ov-menu-item ov-menu-item-icon"
       >
         <span className="flex items-center gap-2">
           <IconRotateCcw size={13} className="shrink-0 text-[var(--ov-muted)]" />
           <span>{t('image_viewer.rotate_ccw')}</span>
         </span>
-        <kbd className="ov-kbd">Shift+R</kbd>
       </button>
       <button
         type="button"
+        aria-keyshortcuts="R"
         role="menuitem"
         data-testid="image-ctx-rotate-cw"
         onClick={() => run(onRotateCw)}
-        className="ov-menu-item justify-between gap-3"
+        className="ov-menu-item ov-menu-item-icon"
       >
         <span className="flex items-center gap-2">
           <IconRotateCw size={13} className="shrink-0 text-[var(--ov-muted)]" />
           <span>{t('image_viewer.rotate_cw')}</span>
         </span>
-        <kbd className="ov-kbd">R</kbd>
       </button>
 
-      <div className="my-1 border-t border-[var(--ov-border-subtle)]" />
+      <div className="ov-menu-separator" />
 
       <button
         type="button"
+        aria-keyshortcuts="Control+P"
         role="menuitem"
         data-testid="image-ctx-print"
         onClick={() => run(onPrint)}
-        className="ov-menu-item justify-between gap-3"
+        className="ov-menu-item ov-menu-item-icon"
       >
         <span className="flex items-center gap-2">
           <IconPrint size={13} className="shrink-0 text-[var(--ov-muted)]" />
           <span>{t('image_viewer.print_image')}</span>
         </span>
-        <kbd className="ov-kbd">Ctrl+P</kbd>
       </button>
       <FileContextMenuActions
         resourceUri={resourceUri}

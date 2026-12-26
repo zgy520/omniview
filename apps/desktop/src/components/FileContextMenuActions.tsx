@@ -108,21 +108,23 @@ export function FileContextMenuActions({
     Icon: typeof IconCopy, run: () => void) {
     const shortcut = getEffectiveShortcut(id, overrides);
     return (
-      <button type="button" role="menuitem" data-testid={testId} className="ov-menu-item"
+      <button type="button" role="menuitem" data-testid={testId} className="ov-menu-item ov-menu-item-icon"
+        aria-keyshortcuts={shortcut?.replace(/^Ctrl\+/, 'Control+') || undefined}
         onClick={() => { onAfterAction?.(); run(); }}>
-        <Icon size={14} className="shrink-0 text-[var(--ov-accent)]" />
+        <Icon size={13} className="shrink-0 text-[var(--ov-muted)]" />
         <span className="min-w-0 flex-1 truncate">{label}</span>
-        {shortcut && <kbd className="ov-kbd shrink-0">{shortcut}</kbd>}
       </button>
     );
   }
 
   return (
     <>
+      <div className="ov-menu-separator" />
       {onOpenWithDefaultApp && item('open_default', testIds?.openDefault,
         t('app_shell.open_with_default_app'), IconExternalLink, onOpenWithDefaultApp)}
-      {item('reveal_file', testIds?.reveal, t('explorer.reveal_in_system'), IconFolderOpen, onRevealInFolder)}
-      {onCopyPath && item('copy_path', testIds?.copyPath, t('menu.copy_path'), IconCopy, onCopyPath)}
+      {item('reveal_file', testIds?.reveal, t('menu.reveal_folder_short'), IconFolderOpen, onRevealInFolder)}
+      {onCopyPath && <div className="ov-menu-separator" />}
+      {onCopyPath && item('copy_path', testIds?.copyPath, t('menu.copy_path_short'), IconCopy, onCopyPath)}
       {resourceUri && onCopyPath && item('copy_name', 'ctx-copy-name',
         t('menu.copy_name'), IconCopy, () => copyFileName(resourceUri))}
       <div className="ov-menu-separator" />

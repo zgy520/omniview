@@ -178,8 +178,9 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     mockTextDocument([LONG_WORDS]);
     await renderWithI18n(<TextViewer tab={tab} onReloadTab={vi.fn()} />);
     fireEvent.contextMenu(await screen.findByTestId('log-line-0'));
-    expect(screen.getByTestId('text-ctx-copy-path')).toHaveTextContent('Ctrl+Shift+P');
-    expect(screen.getByTestId('ctx-copy-name')).toHaveTextContent('Ctrl+Shift+N');
+    expect(screen.getByTestId('log-context-menu')).not.toHaveTextContent('Ctrl+');
+    expect(screen.getByTestId('text-ctx-copy-path')).toHaveAttribute('aria-keyshortcuts', 'Control+Shift+P');
+    expect(screen.getByTestId('ctx-copy-name')).toHaveAttribute('aria-keyshortcuts', 'Control+Shift+N');
     assertNoLayoutViolations();
   });
 

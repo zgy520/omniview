@@ -108,9 +108,9 @@ describe('File tab and recent card right-click context menu', () => {
     expect(screen.getByText('Close Other Tabs')).toBeInTheDocument();
     expect(screen.getByText('Close All Tabs')).toBeInTheDocument();
 
-    expect(screen.getByText('Show in system file manager')).toBeInTheDocument();
+    expect(screen.getByText('Open Containing Folder')).toBeInTheDocument();
     expect(screen.getByText('Open with Default App')).toBeInTheDocument();
-    expect(within(menu).getByTestId('ctx-copy-path-btn')).toHaveTextContent('Copy File Path');
+    expect(within(menu).getByTestId('ctx-copy-path-btn')).toHaveTextContent('Copy path');
     const writeTextMock = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
@@ -125,7 +125,7 @@ describe('File tab and recent card right-click context menu', () => {
     fireEvent.contextMenu(notesTabBtn);
     await screen.findByTestId('file-context-menu');
 
-    fireEvent.click(screen.getByText('Show in system file manager'));
+    fireEvent.click(screen.getByText('Open Containing Folder'));
     await waitFor(() => {
       expect(revealSpy).toHaveBeenCalledWith('file:///D:/docs/notes.md');
     });
@@ -141,7 +141,7 @@ describe('File tab and recent card right-click context menu', () => {
     const recentCard = await screen.findByText('recent.epub');
     fireEvent.contextMenu(recentCard);
     expect(await screen.findByTestId('file-context-menu')).toBeInTheDocument();
-    fireEvent.click(screen.getByText('Show in system file manager'));
+    fireEvent.click(screen.getByText('Open Containing Folder'));
     await waitFor(() => {
       expect(revealSpy).toHaveBeenCalledWith('file:///D:/docs/recent.epub');
     });
@@ -450,9 +450,11 @@ describe('File tab and recent card right-click context menu', () => {
     fireEvent.contextMenu(stage, { clientX: 160, clientY: 160 });
     const imgMenu = await screen.findByTestId('image-context-menu');
     expect(within(imgMenu).getByTestId('ctx-toggle-favorite')).toHaveTextContent('Remove from Favorites');
-    expect(within(imgMenu).getByTestId('ctx-properties')).toHaveTextContent('Ctrl+Shift+I');
-    expect(within(imgMenu).getByTestId('image-ctx-open-default-app')).toHaveTextContent('Ctrl+Shift+J');
-    expect(within(imgMenu).getByTestId('image-ctx-reload')).toHaveTextContent('Ctrl+R');
+    expect(imgMenu.querySelector('kbd')).toBeNull();
+    expect(imgMenu).not.toHaveTextContent(/Ctrl\+|Shift\+/);
+    expect(within(imgMenu).getByTestId('ctx-properties')).toHaveAttribute('aria-keyshortcuts', 'Control+Shift+I');
+    expect(within(imgMenu).getByTestId('image-ctx-open-default-app')).toHaveAttribute('aria-keyshortcuts', 'Control+Shift+J');
+    expect(within(imgMenu).getByTestId('image-ctx-reload')).toHaveAttribute('aria-keyshortcuts', 'Control+R');
     chord('j');
     expect(openDefaultSpy).toHaveBeenCalledTimes(2);
     openDefaultSpy.mockClear();

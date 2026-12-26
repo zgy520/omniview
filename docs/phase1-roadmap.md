@@ -86,6 +86,9 @@
 
 2026-12-26 用户确认。基线 `a1e93e4` 的普通文本选区缺复制，默认显示日志分析；PDF 和表格正文误用标签页菜单。文档正文、标签和独立文件入口现在显式区分，关闭、固定、拆窗只出现在标签上。公共菜单按实际尺寸避让窗口边界，方向键与 Enter 操作，Esc 逐层返回。文件操作直接列在一级菜单，缩放、布局、筛选、节点路径最多一层子菜单。
 
+- **UI-11 右键菜单精简（自测通过，待 Windows 人工 QA）**。右键隐藏快捷键列，保留按键、改键、无障碍属性、顶部菜单与速查提示。七语区分文件路径和节点路径。统一灰色图标、文字起点及细分隔线，仅鼠标模式收紧行距。中文 TXT 菜单实测宽 168 CSS 像素。按 ADR-010 01/07/12 限于桌面展示，无新增依赖、后台任务或契约变动，未测 Release 体积和性能。
+  - 类型检查、架构与国际化检查通过。首次并行 IPC 检查遇 Windows 1455，串行重试 `pnpm --dir apps/desktop test --maxWorkers=3 --minWorkers=1` 双端 IPC 与 1,459 项通过。对齐调整后 5 文件 125 项复测通过，`node tests/e2e/run.mjs context-menu-targets context-menu-formats top-menu-navigation settings-shortcuts directory-narrow-keyboard` 5/5 通过。
+
 - **UI-11 / KEY-02 文件操作与改键（自测通过，待 Windows 人工 QA）**。默认软件打开、定位、复制路径、复制文件名和切换收藏依次为 `Ctrl+Shift+O/R/P/N/D`，刷新为 `Ctrl+R`，属性为 `Alt+Enter`。七项均可在设置改键，沿用 `shortcuts.overrides`。旧绑定占用新增默认键时保留旧绑定，新命令显示「—」，可重新录入。外壳按焦点栏分发，属性由各查看器处理，无新依赖或后台任务。
   - `pnpm --dir apps/desktop typecheck`、`pnpm --dir apps/desktop test --maxWorkers=4 --minWorkers=1`（IPC 8 + 4 文件，Vitest 147 文件 1,459 项）、Vite 构建及 `python tests/scripts/check_architecture.py` 通过。
   - `node tests/e2e/run.mjs context-menu-targets context-menu-formats settings-shortcuts split-status-owner favorites-roundtrip detach-success` 6/6 通过，覆盖小窗、重启改键、速查和双栏。无头浏览器与 Rust 引擎验证，未测 Windows Release 包体、RSS 或启动性能。

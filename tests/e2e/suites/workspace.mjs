@@ -60,7 +60,9 @@ export const workspace = [
       await key('End');
       await expect('last command scrolls into view', "active()===id('ctx-close-all') && active().getBoundingClientRect().bottom<=innerHeight");
       await expect('file commands share the tab menu', `id('ctx-copy-path-btn').parentElement===id('file-context-menu')
-        && text(id('ctx-copy-path-btn')).includes('Ctrl+Shift+P') && !id('ctx-file-actions')`);
+        && id('ctx-copy-path-btn').getAttribute('aria-keyshortcuts')==='Control+Shift+P'
+        && !id('file-context-menu').querySelector('kbd') && !text(id('file-context-menu')).includes('Ctrl+')
+        && !id('ctx-file-actions')`);
       await key('Escape');
       await expect('escape dismisses menu', "!id('file-context-menu')");
     },

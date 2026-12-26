@@ -1498,7 +1498,7 @@ export function JsonTreeView({
           </MenuGroup>
           {nodeMenu.row.isContainer && (
             <>
-              <div className="my-0.5 border-t border-[var(--ov-border-subtle)]" />
+              <div className="ov-menu-separator" />
               <button
                 type="button"
                 role="menuitem"
@@ -1551,7 +1551,7 @@ export function JsonTreeView({
           )}
           {onJumpToSourceLine && (
             <>
-              <div className="my-0.5 border-t border-[var(--ov-border-subtle)]" />
+              <div className="ov-menu-separator" />
               <button
                 type="button"
                 role="menuitem"
@@ -1567,24 +1567,16 @@ export function JsonTreeView({
             </>
           )}
           {fileActions && (
-            <>
-              <div className="my-1 border-t border-[var(--ov-border-subtle)]" />
-              <FileContextMenuActions
-                resourceUri={fileActions.resourceUri}
-                onReload={fileActions.onReload}
-                onRevealInFolder={fileActions.onRevealInFolder}
-                onOpenWithDefaultApp={fileActions.onOpenWithDefaultApp}
-                onCopyPath={fileActions.onCopyPath}
-                docId={fileActions.docId}
-                onAfterAction={() => setNodeMenu(null)}
-                testIds={{
-                  reload: 'json-ctx-reload',
-                  reveal: 'json-ctx-reveal-folder',
-                  openDefault: 'json-ctx-open-default-app',
-                  copyPath: 'json-ctx-copy-file-path',
-                }}
-              />
-            </>
+            <FileContextMenuActions
+              {...fileActions}
+              onAfterAction={() => setNodeMenu(null)}
+              testIds={{
+                reload: 'json-ctx-reload',
+                reveal: 'json-ctx-reveal-folder',
+                openDefault: 'json-ctx-open-default-app',
+                copyPath: 'json-ctx-copy-file-path',
+              }}
+            />
           )}
         </ContextMenu>
       )}

@@ -98,9 +98,10 @@ export function ShellFileContextMenu({
   ] as const;
   const item = (id: string, label: string, run?: () => void, shortcut?: string) => run && (
     <button key={id} type="button" role="menuitem" data-testid={id}
+      aria-keyshortcuts={shortcut?.replace(/^Ctrl\+/, 'Control+')}
       className={`ov-menu-item justify-between ${id === 'ctx-close-all' ? 'ov-menu-item-danger' : ''}`}
       onClick={() => { onCloseMenu(); run(); }}>
-      {label}{shortcut && <kbd className="ov-kbd shrink-0">{shortcut}</kbd>}
+      {label}
     </button>
   );
   const separator = <div className="ov-menu-separator" />;
@@ -135,10 +136,8 @@ export function ShellFileContextMenu({
         {separator}
         {canDuplicate && onDuplicateInSplit && item('ctx-duplicate-split-btn', t('app_shell.duplicate_in_split'), () => onDuplicateInSplit(tabId))}
         {onDetachTab && item('ctx-detach-tab-btn', t('app_shell.detach_tab_to_window'), () => onDetachTab(tabId))}
-        {separator}
       </>}
       {!focusedObject && <>
-        {body && separator}
         <FileContextMenuActions resourceUri={menu.uri} docId={targetDocId ?? undefined}
           shortcutOverrides={shortcutOverrides}
           onReload={targetDocId !== null ? () => onReloadTab(targetDocId) : undefined}
