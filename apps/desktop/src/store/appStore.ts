@@ -1754,6 +1754,11 @@ export const useAppStore = create<AppState>((set, get) => ({
           impact.deletedDocIds.push(tab.doc_id);
         }
       }
+      if (impact.deletedDocIds.length) {
+        const detached = new Set(impact.deletedDocIds);
+        set({ tabs: state.tabs.map((tab) => detached.has(tab.doc_id)
+          ? { ...tab, detachedSource: true } : tab) });
+      }
       for (const dir of state.directoryTabs) {
         if (uriMatchesMutation(dir.uri, evt.uri, evt.is_dir)) {
           impact.deletedDirViewIds.push(dir.viewId);
@@ -1768,6 +1773,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((prev) => {
       let tabsChanged = false;
       const nextTabs = prev.tabs.map((tab) => {
+        if (tab.detachedSource) return tab;
         const nextUri = relocateUriOnMutation(tab.uri, evt.uri, targetUri, evt.is_dir);
         if (!nextUri || nextUri === tab.uri) return tab;
         tabsChanged = true;

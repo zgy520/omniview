@@ -474,13 +474,15 @@ impl TextEditorPort for TextEditorService {
         }
     }
 
-    fn write_recovery(&self, args: EditorRecoveryWriteArgs) -> Result<(), AppError> {
-        let baseline = self
-            .sessions
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get(&args.draft_id)
-            .and_then(|d| d.baseline.as_ref().map(EditorStatSnapshot::from));
+    fn write_recovery(&self, mut args: EditorRecoveryWriteArgs) -> Result<(), AppError> {
+        let baseline = {
+            let sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
+            sessions.get(&args.draft_id).and_then(|draft| {
+                args.uri = draft.uri.as_ref().map(|uri| uri.as_str().to_owned());
+                args.title.clone_from(&draft.title);
+                draft.baseline.as_ref().map(EditorStatSnapshot::from)
+            })
+        };
         recovery::write_recovery(self.fs.as_ref(), &self.app_data_dir_uri, &args, baseline)
     }
 
@@ -518,7 +520,7 @@ impl TextEditorPort for TextEditorService {
         target_uri: Option<&ResourceUri>,
         is_dir: bool,
     ) {
-        let mut relocated_wals: Vec<(String, String, String)> = Vec::new();
+        let mut relocated_wals: Vec<(String, Option<String>, String)> = Vec::new();
         {
             let mut sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
             match kind {
@@ -536,20 +538,23 @@ impl TextEditorPort for TextEditorService {
                             draft.uri = Some(relocated.clone());
                             relocated_wals.push((
                                 draft_id.clone(),
-                                relocated.as_str().to_string(),
+                                Some(relocated.as_str().to_string()),
                                 next_title,
                             ));
                         }
                     }
                 }
                 ResourceMutationKind::Deleted => {
-                    for draft in sessions.values_mut() {
+                    for (id, draft) in sessions.iter_mut() {
                         let Some(cur) = draft.uri.as_ref() else {
                             continue;
                         };
                         let affected = uri_matches_target(cur.as_str(), old_uri.as_str(), is_dir);
                         if affected {
+                            // A later rename at this address may belong to a different file.
+                            draft.uri = None;
                             draft.baseline = None;
+                            relocated_wals.push((id.clone(), None, draft.title.clone()));
                         }
                     }
                 }
@@ -561,7 +566,7 @@ impl TextEditorPort for TextEditorService {
                 self.fs.as_ref(),
                 &self.app_data_dir_uri,
                 &draft_id,
-                &next_uri,
+                next_uri.as_deref(),
                 &next_title,
             );
         }
@@ -1077,6 +1082,26 @@ mod tests {
         let sessions = svc.sessions.lock().unwrap();
         let d = sessions.get(&snap.draft_id).unwrap();
         assert!(d.baseline.is_none());
+        drop(sessions);
+        let replaced = ResourceUri::parse("file:///D:/archive/sub/note.md").unwrap();
+        let other = ResourceUri::parse("file:///D:/archive/sub/other.md").unwrap();
+        fs.put(other.as_str(), b"unrelated".to_vec());
+        svc.on_resource_mutated(
+            ResourceMutationKind::Renamed,
+            &replaced,
+            Some(&other),
+            false,
+        );
+        assert!(svc
+            .save(EditorSaveArgs {
+                draft_id: snap.draft_id,
+                content: "orphan".into(),
+                encoding: EditorEncoding::Utf8,
+                line_ending: EditorLineEnding::Lf,
+                force_overwrite: false,
+            })
+            .is_err());
+        assert_eq!(fs.get(other.as_str()).unwrap(), b"unrelated");
     }
 
     #[test]

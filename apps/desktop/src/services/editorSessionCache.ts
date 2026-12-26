@@ -25,6 +25,8 @@ export interface CachedEditorSession {
   content: string;
   encoding: EditorEncoding;
   lineEnding: EditorLineEnding;
+  revision?: number;
+  saving?: boolean;
   dirty: boolean;
   missing: boolean;
   savedAny: boolean;
@@ -81,7 +83,7 @@ function ensureMutationSubscription(): void {
   mutationUnsub = subscribeResourceMutated((evt) => {
     for (const entry of sessions.values()) {
       const curUri = entry.uri;
-      if (!curUri) continue;
+      if (!curUri || entry.missing) continue;
       if (evt.kind === 'deleted' && uriMatchesMutation(curUri, evt.uri, evt.is_dir)) {
         entry.missing = true;
         continue;
@@ -106,6 +108,7 @@ function bindDirtyGuard(entry: CachedEditorSession): void {
     isDirty: () => entry.dirty,
     getTitle: () => entry.title,
     save: async () => {
+      if (entry.saving) return false;
       if (entry.mountedSave) {
         return entry.mountedSave(false);
       }

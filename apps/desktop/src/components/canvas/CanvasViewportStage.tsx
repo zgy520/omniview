@@ -108,6 +108,22 @@ export interface CanvasViewportStageProps {
   onJumpToRef?: (uri: string, anchorJson?: string | null) => void;
 }
 
+interface CanvasBaseline {
+  blocks: Map<string, CanvasBlockDto>;
+  edges: Map<string, CanvasEdgeDto>;
+  viewport: CanvasViewport;
+}
+
+// A hidden tab must retain its working copy and close guard if persistence fails.
+export const pendingCanvasSaves = new Map<string, {
+  pageId: string;
+  settled: Promise<boolean>;
+  baseline: () => CanvasBaseline;
+  blocks: CanvasBlockDto[];
+  edges: CanvasEdgeDto[];
+  viewport: CanvasViewport;
+}>();
+
 const AUTOSAVE_DEBOUNCE_MS = 600;
 
 type SaveState = 'saved' | 'saving' | 'error';
@@ -302,11 +318,7 @@ export function CanvasViewportStage({
   edgesRef.current = edges;
   const viewportRef = useRef(viewport);
   viewportRef.current = viewport;
-  const lastSavedRef = useRef<{
-    blocks: Map<string, CanvasBlockDto>;
-    edges: Map<string, CanvasEdgeDto>;
-    viewport: CanvasViewport;
-  }>({
+  const lastSavedRef = useRef<CanvasBaseline>({
     blocks: new Map(pageSnapshot.blocks.map((b) => [b.id, b])),
     edges: new Map(pageSnapshot.edges.map((e) => [e.id, e])),
     viewport: pageSnapshot.viewport,
@@ -334,7 +346,12 @@ export function CanvasViewportStage({
     }
   }, [draftTitle, onRenamePage, resolvedPageTitle]);
 
-  const flushSave = useCallback(async (): Promise<boolean> => {
+  const revision = useRef(0);
+  const lastSubmitted = useRef(0);
+  const inFlight = useRef<Promise<boolean> | null>(null);
+  const saveSnapshot = useCallback(async (): Promise<boolean> => {
+    const submitted = revision.current;
+    lastSubmitted.current = submitted;
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
@@ -406,20 +423,36 @@ export function CanvasViewportStage({
         edges: new Map(curEdges.map((e) => [e.id, { ...e }])),
         viewport: { ...curVp },
       };
-      dirtyRef.current = false;
-      setSaveState('saved');
+      const clean = submitted === revision.current;
+      dirtyRef.current = !clean;
+      if (clean) setSaveState('saved');
       notifyDirtyGuardChanged();
       if (!isTauriRuntime()) {
         publishNotesPageChanged(pageId, viewId);
       }
-      return true;
+      return clean;
     } catch {
       setSaveState('error');
       return false;
     }
   }, [pageId, viewId]);
 
+  const flushSave = useCallback(async (): Promise<boolean> => {
+    if (inFlight.current) return inFlight.current;
+    const pending = saveSnapshot();
+    inFlight.current = pending;
+    try {
+      return await pending;
+    } finally {
+      inFlight.current = null;
+      if (dirtyRef.current && revision.current !== lastSubmitted.current && !saveTimerRef.current) {
+        saveTimerRef.current = window.setTimeout(() => void flushSave(), AUTOSAVE_DEBOUNCE_MS);
+      }
+    }
+  }, [saveSnapshot]);
+
   const scheduleSave = useCallback(() => {
+    revision.current++;
     dirtyRef.current = true;
     notifyDirtyGuardChanged();
     if (saveTimerRef.current !== null) {
@@ -994,15 +1027,18 @@ export function CanvasViewportStage({
     historyRef.current.clear();
     ephemeralTextBlockIdRef.current = null;
     activeAnchorRef.current = null;
-    setBlocks(snap.blocks);
-    setEdges(snap.edges);
-    setViewport(snap.viewport);
+    const pending = pendingCanvasSaves.get(viewId);
+    const restored = pending?.pageId === pageId ? pending : undefined;
+    if (restored) pendingCanvasSaves.delete(viewId);
+    setBlocks(restored?.blocks ?? snap.blocks);
+    setEdges(restored?.edges ?? snap.edges);
+    setViewport(restored?.viewport ?? snap.viewport);
     setSelectedBlockIds(new Set());
     setSelectedEdgeId(null);
     setEditingBlockId(null);
-    setSaveState('saved');
-    dirtyRef.current = false;
-    lastSavedRef.current = {
+    setSaveState(restored ? 'error' : 'saved');
+    dirtyRef.current = Boolean(restored);
+    lastSavedRef.current = restored?.baseline() ?? {
       blocks: new Map(snap.blocks.map((b) => [b.id, b])),
       edges: new Map(snap.edges.map((e) => [e.id, e])),
       viewport: snap.viewport,
@@ -1010,13 +1046,32 @@ export function CanvasViewportStage({
     setHistoryVersion((v) => v + 1);
     return () => {
       if (dirtyRef.current) {
-        void flushSave();
+        const settled = flushSave();
+        const copy = {
+          pageId, settled, baseline: () => lastSavedRef.current,
+          blocks: blocksRef.current, edges: edgesRef.current, viewport: viewportRef.current,
+        };
+        pendingCanvasSaves.set(viewId, copy);
+        const release = () => {
+          if (pendingCanvasSaves.get(viewId) === copy) pendingCanvasSaves.delete(viewId);
+          unregister();
+        };
+        const unregister = registerDirtyGuard({
+          viewId, isDirty: () => true, getTitle: () => pageTitleRef.current,
+          save: async () => {
+            if (!(await flushSave())) return false;
+            release();
+            return true;
+          },
+          discard: release,
+        });
+        void settled.then((ok) => { if (ok) release(); });
       } else if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
       }
     };
-  }, [pageId, flushSave]);
+  }, [pageId, flushSave, viewId]);
 
   // Expose flushSave to parent workspace so page switches never lose pending debounced edits.
   useEffect(() => {
@@ -1032,7 +1087,7 @@ export function CanvasViewportStage({
   useEffect(() => {
     if (!externalMergeRef) return;
     const merge = (incoming: NotePageSnapshot) => {
-      if (incoming.page.id !== pageId) return;
+      if (incoming.page.id !== pageId || dirtyRef.current) return;
       const incomingBlockIds = new Set(incoming.blocks.map((b) => b.id));
       const incomingEdgeIds = new Set(incoming.edges.map((e) => e.id));
       setBlocks((prev) => {
@@ -2752,7 +2807,7 @@ export function CanvasViewportStage({
     setNoticeError(null);
     setNoticeInfo(null);
     try {
-      await flushSave();
+      if (!(await flushSave())) return;
       const targetUri = await notesClient.pickExportOvnoteUri(
         `${pageTitleRef.current}.ovnote`,
       );
@@ -2778,7 +2833,7 @@ export function CanvasViewportStage({
     setNoticeError(null);
     setNoticeInfo(null);
     try {
-      await flushSave();
+      if (!(await flushSave())) return;
       const dirUri = await systemClient.pickDirectoryUri();
       if (!dirUri) return;
       const res = await notesClient.exportMarkdownDir({

@@ -140,7 +140,7 @@ pub fn update_recovery_uri(
     fs: &dyn EditorFsPort,
     app_data_dir_uri: &ResourceUri,
     draft_id: &str,
-    next_uri: &str,
+    next_uri: Option<&str>,
     next_title: &str,
 ) {
     let Ok(dir_uri) = recovery_dir_uri(app_data_dir_uri) else {
@@ -152,7 +152,7 @@ pub fn update_recovery_uri(
     let Some(mut env) = read_envelope_bounded(fs, &wal_uri) else {
         return;
     };
-    env.uri = Some(next_uri.to_string());
+    env.uri = next_uri.map(str::to_owned);
     env.title = next_title.to_string();
     if let Ok(bytes) = serde_json::to_vec(&env) {
         let _ = fs.write_atomic(&wal_uri, &bytes, None);

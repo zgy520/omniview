@@ -12,6 +12,7 @@ export type {
 
 /** UI model after docClient explicitly narrows the wire's arbitrary JSON reading state. */
 export type DocOpenResponse = Omit<DocOpenWireResponse, 'view_state'> & {
+  detachedSource?: boolean;
   view_state: Record<string, unknown> | null;
   /** Explorer spacebar preview tab (OPEN-03): isolated, never persisted. */
   preview?: boolean;

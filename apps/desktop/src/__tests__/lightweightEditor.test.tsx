@@ -58,6 +58,27 @@ describe('P2-04 LightweightTextEditor & dirty close guard', () => {
     applyLocaleToDocument(defaultManifest, 'en');
   });
 
+  it('keeps edits made while the save response is in flight dirty', async () => {
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    vi.mocked(editorClient.save).mockImplementationOnce(async () => {
+      await pending;
+      return {
+        status: 'saved', uri: 'file:///D:/a.txt', title: 'a.txt', size_bytes: 1,
+        baseline: null, conflict_diff: [], conflict_truncated: false,
+      };
+    });
+    await renderWithI18n(
+      <LightweightTextEditor viewId="save-race" draftId="save-race"
+        initialUri="file:///D:/a.txt" initialTitle="a.txt" initialContent="a"
+        initialEncoding="utf8" initialLineEnding="lf" initialDirty />
+    );
+    fireEvent.click(screen.getByTestId('editor-save-btn'));
+    fireEvent.change(screen.getByTestId('editor-eol-select'), { target: { value: 'crlf' } });
+    await act(async () => { finish(); await pending; });
+    expect(hasDirtyViews(['save-race'])).toBe(true);
+  });
+
   it('mounts CodeMirror 6, saves cleanly, and handles OCC conflict modal actions', async () => {
     vi.mocked(editorClient.save)
       .mockResolvedValueOnce({

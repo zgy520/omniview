@@ -18,7 +18,7 @@ import {
   subscribeNotesPageChanged,
   subscribeNotesTreeChanged,
 } from '../../services/notesBridge';
-import { CanvasViewportStage } from './CanvasViewportStage';
+import { CanvasViewportStage, pendingCanvasSaves } from './CanvasViewportStage';
 import { NotesSidebarTree } from './NotesSidebarTree';
 
 export interface NotesCanvasWorkspaceProps {
@@ -72,10 +72,15 @@ export function NotesCanvasWorkspace({
 
   const ensureAndLoad = useCallback(
     async (preferredPageId?: string | null) => {
-      await flushCanvasRef.current?.();
+      if (await flushCanvasRef.current?.() === false) return;
       setLoading(true);
       setError(null);
       try {
+        const pending = pendingCanvasSaves.get(viewId);
+        if (pending) {
+          await pending.settled;
+          preferredPageId = pending.pageId;
+        }
         let nextTree = await notesClient.listTree();
         let snap: NotePageSnapshot | null = null;
         if (preferredPageId && nextTree.pages.some((p) => p.id === preferredPageId)) {
@@ -100,7 +105,7 @@ export function NotesCanvasWorkspace({
         setLoading(false);
       }
     },
-    [t],
+    [t, viewId],
   );
 
   useEffect(() => {
@@ -123,8 +128,9 @@ export function NotesCanvasWorkspace({
       if (loadedPageIdRef.current !== changedPageId) return;
       void (async () => {
         try {
-          await flushCanvasRef.current?.();
+          if (await flushCanvasRef.current?.() === false) return;
           const snap = await notesClient.loadPage(changedPageId);
+          if (loadedPageIdRef.current !== changedPageId) return;
           if (externalMergeRef.current) {
             externalMergeRef.current(snap);
           } else {
@@ -164,8 +170,10 @@ export function NotesCanvasWorkspace({
     async (pageId: string) => {
       if (loadedPageIdRef.current === pageId) return;
       try {
-        await flushCanvasRef.current?.();
+        if (await flushCanvasRef.current?.() === false) return;
+        const previous = loadedPageIdRef.current;
         const snap = await notesClient.loadPage(pageId);
+        if (previous !== loadedPageIdRef.current || await flushCanvasRef.current?.() === false) return;
         loadedPageIdRef.current = snap.page.id;
         setActiveSnapshot(snap);
         titleCbRef.current?.(snap.page.id, snap.page.title);
@@ -191,7 +199,7 @@ export function NotesCanvasWorkspace({
   const handleCreateNotebook = useCallback(
     async (title: string) => {
       await runSafe(async () => {
-        await flushCanvasRef.current?.();
+        if (await flushCanvasRef.current?.() === false) return;
         const nb = await notesClient.createNotebook(title);
         const sec = await notesClient.createSection(nb.id, t('notes.default_section'));
         const page = await notesClient.createPage(sec.id, t('notes.default_page'));
@@ -215,7 +223,7 @@ export function NotesCanvasWorkspace({
   const handleDeleteNotebook = useCallback(
     async (nb: NotebookSummary) => {
       await runSafe(async () => {
-        await flushCanvasRef.current?.();
+        if (await flushCanvasRef.current?.() === false) return;
         await notesClient.deleteNotebook(nb.id);
         await ensureAndLoad(activeSnapshot?.page.id);
       });
@@ -228,7 +236,7 @@ export function NotesCanvasWorkspace({
       setError(null);
       setNoticeInfo(null);
       try {
-        await flushCanvasRef.current?.();
+        if (await flushCanvasRef.current?.() === false) return;
         const targetUri = await notesClient.pickExportOvnoteUri(`${nb.title}.ovnote`);
         if (!targetUri) return;
         const res = await notesClient.exportOvnote({
@@ -254,7 +262,7 @@ export function NotesCanvasWorkspace({
     setError(null);
     setNoticeInfo(null);
     try {
-      await flushCanvasRef.current?.();
+      if (await flushCanvasRef.current?.() === false) return;
       const inputUri = await systemClient.pickFileUri();
       if (!inputUri) return;
       const res = await notesClient.importOvnote(inputUri);
@@ -278,7 +286,7 @@ export function NotesCanvasWorkspace({
       setError(null);
       setNoticeInfo(null);
       try {
-        await flushCanvasRef.current?.();
+        if (await flushCanvasRef.current?.() === false) return;
         const dirUri = await systemClient.pickDirectoryUri();
         if (!dirUri) return;
         const res = await notesClient.exportMarkdownDir({
@@ -303,7 +311,7 @@ export function NotesCanvasWorkspace({
   const handleCreateSection = useCallback(
     async (notebookId: string, title: string) => {
       await runSafe(async () => {
-        await flushCanvasRef.current?.();
+        if (await flushCanvasRef.current?.() === false) return;
         const sec = await notesClient.createSection(notebookId, title);
         const page = await notesClient.createPage(sec.id, t('notes.default_page'));
         await refreshTree();
@@ -326,7 +334,7 @@ export function NotesCanvasWorkspace({
   const handleDeleteSection = useCallback(
     async (sec: NoteSectionSummary) => {
       await runSafe(async () => {
-        await flushCanvasRef.current?.();
+        if (await flushCanvasRef.current?.() === false) return;
         await notesClient.deleteSection(sec.id);
         await ensureAndLoad(activeSnapshot?.page.id);
       });
@@ -337,7 +345,7 @@ export function NotesCanvasWorkspace({
   const handleCreatePage = useCallback(
     async (sectionId: string, title: string) => {
       await runSafe(async () => {
-        await flushCanvasRef.current?.();
+        if (await flushCanvasRef.current?.() === false) return;
         const page = await notesClient.createPage(sectionId, title);
         await refreshTree();
         await handleSelectPage(page.id);
@@ -365,7 +373,7 @@ export function NotesCanvasWorkspace({
   const handleDeletePage = useCallback(
     async (page: NotePageSummary) => {
       await runSafe(async () => {
-        await flushCanvasRef.current?.();
+        if (await flushCanvasRef.current?.() === false) return;
         await notesClient.deletePage(page.id);
         if (getActiveNotesPageId() === page.id) {
           setActiveNotesPageId(null);
@@ -419,7 +427,7 @@ export function NotesCanvasWorkspace({
   const handleDuplicatePage = useCallback(
     async (page: NotePageSummary) => {
       await runSafe(async () => {
-        await flushCanvasRef.current?.();
+        if (await flushCanvasRef.current?.() === false) return;
         const copyTitle = t('notes.duplicate_page_title', { title: page.title });
         const snap = await notesClient.duplicatePage(page.id, copyTitle);
         await refreshTree();
@@ -551,6 +559,7 @@ export function NotesCanvasWorkspace({
           </div>
         ) : activeSnapshot ? (
           <CanvasViewportStage
+            key={activeSnapshot.page.id}
             viewId={viewId}
             docId={docId}
             pageSnapshot={activeSnapshot}

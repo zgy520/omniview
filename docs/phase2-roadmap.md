@@ -327,3 +327,7 @@ flowchart TB
 ### 待 Windows 真机人工 QA
 
 与 Windows 资源管理器真实互通的 `CF_HDROP` 复制/剪切/粘贴、真实大体积与深层嵌套 ZIP、中文 IME、高 DPI、Release NSIS 安装包体积与空载 RSS 复测（详见 [manual-qa.md](manual-qa.md#phase2-p1-enhancements)）。
+
+## 12. 四模块协同复测整改（2026-12-26，独立分支，待人工 QA）
+
+- P2-26 A：删除解除草稿写入目标，保存按修订号确认；画布失败保留副本并阻止切页与导出。编辑内核 12 项、前端定向 17 项及类型检查通过。P2-25 为上一轮人工清单补齐可解析的标题编号。

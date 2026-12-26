@@ -426,7 +426,6 @@ export function useEditorDraftLifecycle({
         uri: nextUri,
         title: nextTitle,
         missing: false,
-        dirty: false,
         savedAny: true,
       });
       setEditingSessions((prev) => {
@@ -444,6 +443,7 @@ export function useEditorDraftLifecycle({
           tb.doc_id === tabItem.doc_id
             ? {
                 ...tb,
+                detachedSource: false,
                 uri: nextUri,
                 metadata: {
                   ...tb.metadata,

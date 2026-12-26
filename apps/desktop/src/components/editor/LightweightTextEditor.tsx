@@ -460,6 +460,8 @@ export function LightweightTextEditor({
   }, []);
 
   const scheduleRecovery = useCallback(() => {
+    const entry = getEditorSessionCache(draftId);
+    if (entry) entry.revision = (entry.revision ?? 0) + 1;
     clearRecoveryTimer();
     recoveryTimerRef.current = window.setTimeout(() => {
       recoveryTimerRef.current = null;
@@ -477,108 +479,82 @@ export function LightweightTextEditor({
     }, RECOVERY_DEBOUNCE_MS);
   }, [clearRecoveryTimer, currentContent, draftId]);
 
-  const handleSaveAs = useCallback(
-    async (presetUri?: string, forceOverwrite = false): Promise<boolean> => {
-      const targetUri = presetUri ?? (await editorClient.pickSaveUri(titleRef.current));
-      if (!targetUri) return false;
+  const persist = useCallback(
+    async (targetUri: string | null, forceOverwrite: boolean): Promise<boolean> => {
+      const entry = getEditorSessionCache(draftId);
+      if (!entry || entry.saving) return false;
+      const revision = entry.revision;
+      const originalUri = entry.uri;
+      const originalMissing = entry.missing;
+      entry.saving = true;
       setSaving(true);
       setSaveError(null);
       try {
-        const res = await editorClient.saveAs({
+        const request = {
           draftId,
-          targetUri,
           content: currentContent(),
           encoding: encodingRef.current,
           lineEnding: lineEndingRef.current,
           forceOverwrite,
-        });
+        };
+        const res = targetUri
+          ? await editorClient.saveAs({ ...request, targetUri })
+          : await editorClient.save(request);
+        if (entry !== getEditorSessionCache(draftId) || originalUri !== entry.uri ||
+            originalMissing !== entry.missing) return false;
         if (res.status === 'conflict') {
           setConflict({
-            targetUri: res.uri,
+            targetUri: targetUri ? res.uri : null,
             rows: res.conflict_diff,
             truncated: res.conflict_truncated,
           });
           return false;
         }
-        clearRecoveryTimer();
+        // Acknowledging an older snapshot must not dismiss a newer dirty guard.
+        const clean = revision === entry.revision;
+        if (clean) clearRecoveryTimer();
         setConflict(null);
         setUri(res.uri);
         setTitle(res.title);
         setMissing(false);
-        setDirty(false);
-        dirtyRef.current = false;
+        setDirty(!clean);
+        dirtyRef.current = !clean;
         savedAnyRef.current = true;
         updateEditorSessionCache(draftId, {
           uri: res.uri,
           title: res.title,
-          content: currentContent(),
+          ...(clean ? { content: request.content } : {}),
           missing: false,
-          dirty: false,
+          dirty: !clean,
           savedAny: true,
         });
         notifyDirtyGuardChanged();
-        onSavedUri?.(res.uri, res.title, res.size_bytes);
-        return true;
+        entry.onSavedUri?.(res.uri, res.title, res.size_bytes);
+        return clean;
       } catch (err) {
         const norm = normalizeAppError(err);
         setSaveError(t(appErrorI18nKey(norm), norm.params));
         return false;
       } finally {
+        entry.saving = false;
         setSaving(false);
       }
     },
-    [clearRecoveryTimer, currentContent, draftId, onSavedUri, t],
+    [clearRecoveryTimer, currentContent, draftId, t],
+  );
+
+  const handleSaveAs = useCallback(
+    async (presetUri?: string, forceOverwrite = false): Promise<boolean> => {
+      const targetUri = presetUri ?? (await editorClient.pickSaveUri(titleRef.current));
+      return targetUri ? persist(targetUri, forceOverwrite) : false;
+    },
+    [persist],
   );
 
   const handleSave = useCallback(
-    async (forceOverwrite = false): Promise<boolean> => {
-      if (!uriRef.current || (missingRef.current && !forceOverwrite)) {
-        return handleSaveAs(undefined, forceOverwrite);
-      }
-      setSaving(true);
-      setSaveError(null);
-      try {
-        const res = await editorClient.save({
-          draftId,
-          content: currentContent(),
-          encoding: encodingRef.current,
-          lineEnding: lineEndingRef.current,
-          forceOverwrite,
-        });
-        if (res.status === 'conflict') {
-          setConflict({
-            targetUri: null,
-            rows: res.conflict_diff,
-            truncated: res.conflict_truncated,
-          });
-          return false;
-        }
-        clearRecoveryTimer();
-        setConflict(null);
-        setMissing(false);
-        setDirty(false);
-        dirtyRef.current = false;
-        savedAnyRef.current = true;
-        updateEditorSessionCache(draftId, {
-          uri: res.uri,
-          title: res.title,
-          content: currentContent(),
-          missing: false,
-          dirty: false,
-          savedAny: true,
-        });
-        notifyDirtyGuardChanged();
-        onSavedUri?.(res.uri, res.title, res.size_bytes);
-        return true;
-      } catch (err) {
-        const norm = normalizeAppError(err);
-        setSaveError(t(appErrorI18nKey(norm), norm.params));
-        return false;
-      } finally {
-        setSaving(false);
-      }
-    },
-    [clearRecoveryTimer, currentContent, draftId, handleSaveAs, onSavedUri, t],
+    (forceOverwrite = false): Promise<boolean> =>
+      !uriRef.current || missingRef.current ? handleSaveAs() : persist(null, forceOverwrite),
+    [handleSaveAs, persist],
   );
 
   useEffect(() => {
@@ -856,8 +832,9 @@ export function LightweightTextEditor({
   useEffect(() => {
     return subscribeResourceMutated((evt) => {
       const curUri = uriRef.current;
-      if (!curUri) return;
+      if (!curUri || missingRef.current) return;
       if (evt.kind === 'deleted' && uriMatchesMutation(curUri, evt.uri, evt.is_dir)) {
+        missingRef.current = true;
         setMissing(true);
         return;
       }

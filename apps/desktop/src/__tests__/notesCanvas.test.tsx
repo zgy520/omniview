@@ -124,6 +124,31 @@ describe('P2-06 Notes & Infinite Canvas engine', () => {
     expect(history.canRedo).toBe(false);
   });
 
+  it('keeps the current working copy when save fails before a page switch', async () => {
+    const page = { id: 'pg-1', section_id: 's', title: 'A', sort_order: 0, updated_at: 1 };
+    vi.mocked(notesClient.listTree).mockResolvedValue({
+      notebooks: [{ id: 'n', title: 'N', sort_order: 0, updated_at: 1 }],
+      sections: [{ id: 's', notebook_id: 'n', title: 'S', sort_order: 0, updated_at: 1 }],
+      pages: [page, { ...page, id: 'pg-2', title: 'B' }],
+    });
+    vi.mocked(notesClient.loadPage).mockResolvedValue({
+      page, viewport: { x: 0, y: 0, zoom: 1 }, blocks: [], edges: [],
+    });
+    vi.mocked(notesClient.savePagePatch).mockRejectedValueOnce(new Error('write'));
+    await renderWithI18n(<NotesCanvasWorkspace viewId="failed-save" />);
+    fireEvent.click(await screen.findByTestId('canvas-add-text-btn'));
+    const editor = await screen.findByTestId('canvas-block-textarea');
+    editor.textContent = 'only copy';
+    fireEvent.input(editor);
+    fireEvent.blur(editor);
+    fireEvent.click(screen.getByTestId('notes-page-item-pg-2'));
+    await waitFor(() => expect(screen.getByTestId('canvas-save-status')).toHaveTextContent(/failed/i));
+    expect(notesClient.loadPage).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('canvas-richtext-rendered')).toHaveTextContent('only copy');
+    fireEvent.click(screen.getByTestId('notes-page-item-pg-2'));
+    await waitFor(() => expect(notesClient.loadPage).toHaveBeenCalledWith('pg-2'));
+  });
+
   it('creates text blocks, auto-saves patches, preserves unknown blocks losslessly, and handles tree CRUD', async () => {
     const unknownPayload = '{"nodes":[{"id":"n1","nested":{"flag":true}}]}';
     const initialSnap: NotePageSnapshot = {
