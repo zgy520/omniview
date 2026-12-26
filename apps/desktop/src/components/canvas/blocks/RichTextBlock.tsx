@@ -5,11 +5,17 @@ import { buildNotesAssetUrl } from '../../../services/assets';
 import { systemClient } from '../../../services/systemClient';
 import { IconCheckSquare, IconImage, IconLink } from '../../Icons';
 import {
+  HEX_COLOR_RE,
   isSafeExternalHttpUrl,
+  normalizeTextColorValue,
   parseTextPayload,
+  TEXT_COLOR_KEYS,
+  TEXT_FONT_STACKS,
   type TextBlockPayload,
   type TextCardBg,
+  type TextFontFamily,
 } from '../blockSchemas';
+import { resolveTextColorCss } from '../ColorSpectrumPicker';
 import {
   createInlineImageFigure,
   createTodoRow,
@@ -31,6 +37,9 @@ export interface RichTextEditorHandle {
   toggleCode: () => void;
   insertDivider: () => void;
   setBg: (bg: TextCardBg) => void;
+  setTextColor: (color: string, commit?: boolean) => void;
+  setFontFamily: (family: TextFontFamily) => void;
+  setFontSize: (size: number) => void;
   exportToFile: () => void;
 }
 
@@ -45,6 +54,7 @@ export interface ActiveTextFormats {
   todo?: boolean;
   code?: boolean;
   quote?: boolean;
+  textColor?: string;
 }
 
 export interface RichTextBlockProps {
@@ -77,8 +87,13 @@ const BG_CLASSES: Record<TextCardBg, string> = {
   rose: 'bg-[var(--ov-hl-2-bg)]/40',
 };
 
-const INLINE_TOKEN_RE =
-  /(\[[^\]\n]+\]\(https?:\/\/[^\s)\n]+\)|https?:\/\/[^\s<>()]+|\*\*[^*]+\*\*|~~[^~]+~~|==[^=]+==|`[^`]+`|<u>(?:(?!<\/u>)[\s\S])+?<\/u>|\*[^*]+\*)/g;
+const VALID_TEXT_COLORS = new Set<string>(['red', 'orange', 'amber', 'green', 'blue', 'purple', 'gray']);
+
+const INLINE_TOKEN_RE_SRC =
+  '(<span data-ov-color="(?:red|orange|amber|green|blue|purple|gray|#[0-9a-fA-F]{6})">(?:(?!<\\/span>)[\\s\\S])+?<\\/span>|\\[[^\\]\\n]+\\]\\(https?:\\/\\/[^\\s)\\n]+\\)|https?:\\/\\/[^\\s<>()]+|\\*{2}[^*\\n]+\\*{2}|~~[^~\\n]+~~|==[^=\\n]+==|`[^`\\n]+`|<u>(?:(?!<\\/u>)[\\s\\S])+?<\\/u>|\\*[^*\\n]+\\*)';
+
+const COLOR_SPAN_RE =
+  /^<span data-ov-color="(red|orange|amber|green|blue|purple|gray|#[0-9a-fA-F]{6})">([\s\S]+)<\/span>$/;
 
 function splitBareUrlTrailing(raw: string): { url: string; trailing: string } {
   let url = raw;
@@ -90,10 +105,29 @@ function splitBareUrlTrailing(raw: string): { url: string; trailing: string } {
   return { url, trailing };
 }
 
-function renderInline(text: string, keyPrefix: string): ReactNode[] {
-  const parts = text.split(INLINE_TOKEN_RE);
+function renderInline(text: string, keyPrefix: string, depth = 0): ReactNode[] {
+  if (!text || depth > 4) return [<span key={`${keyPrefix}-0`}>{text}</span>];
+  const re = new RegExp(INLINE_TOKEN_RE_SRC, 'g');
+  const parts = text.split(re);
   return parts.map((part, idx) => {
     const key = `${keyPrefix}-${idx}`;
+    const colorMatch = COLOR_SPAN_RE.exec(part);
+    if (colorMatch) {
+      const rawColor = colorMatch[1]!;
+      const isHex = HEX_COLOR_RE.test(rawColor);
+      if (VALID_TEXT_COLORS.has(rawColor) || isHex) {
+        const normalized = isHex ? rawColor.toLowerCase() : rawColor;
+        return (
+          <span
+            key={key}
+            data-ov-color={normalized}
+            style={isHex ? { color: normalized } : undefined}
+          >
+            {renderInline(colorMatch[2]!, key, depth + 1)}
+          </span>
+        );
+      }
+    }
     const mdLinkMatch = /^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/.exec(part);
     if (mdLinkMatch && isSafeExternalHttpUrl(mdLinkMatch[2]!)) {
       const url = mdLinkMatch[2]!;
@@ -138,20 +172,20 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
       }
     }
     if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
-      return <strong key={key}>{part.slice(2, -2)}</strong>;
+      return <strong key={key}>{renderInline(part.slice(2, -2), key, depth + 1)}</strong>;
     }
     if (part.startsWith('~~') && part.endsWith('~~') && part.length > 4) {
       return (
         <del key={key} className="text-[var(--ov-muted)]">
-          {part.slice(2, -2)}
+          {renderInline(part.slice(2, -2), key, depth + 1)}
         </del>
       );
     }
     if (part.startsWith('<u>') && part.endsWith('</u>') && part.length > 7) {
-      return <u key={key}>{part.slice(3, -4)}</u>;
+      return <u key={key}>{renderInline(part.slice(3, -4), key, depth + 1)}</u>;
     }
     if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
-      return <em key={key}>{part.slice(1, -1)}</em>;
+      return <em key={key}>{renderInline(part.slice(1, -1), key, depth + 1)}</em>;
     }
     if (part.startsWith('==') && part.endsWith('==') && part.length > 4) {
       return (
@@ -159,13 +193,13 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
           key={key}
           className="rounded-sm bg-[var(--ov-hl-0-bg)] px-0.5 text-[var(--ov-hl-0-fg)]"
         >
-          {part.slice(2, -2)}
+          {renderInline(part.slice(2, -2), key, depth + 1)}
         </mark>
       );
     }
     if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
       return (
-        <code key={key} className="rounded bg-[var(--ov-chrome)] px-1 font-mono text-[12px]">
+        <code key={key} className="rounded bg-[var(--ov-chrome)] px-1 font-mono text-[0.88em]">
           {part.slice(1, -1)}
         </code>
       );
@@ -346,6 +380,10 @@ function queryActiveFormats(root: HTMLElement): ActiveTextFormats {
       else if (tag === 'code') out.code = true;
       else if (tag === 'blockquote') out.quote = true;
       if (el.getAttribute('data-ov-todo') === 'true') out.todo = true;
+      const ovColor = el.getAttribute('data-ov-color');
+      if (ovColor && (VALID_TEXT_COLORS.has(ovColor) || HEX_COLOR_RE.test(ovColor)) && !out.textColor) {
+        out.textColor = HEX_COLOR_RE.test(ovColor) ? ovColor.toLowerCase() : ovColor;
+      }
       const fw = el.style?.fontWeight ?? '';
       if (fw === 'bold' || fw === '700' || fw === '600') out.bold = true;
       if (el.style?.fontStyle === 'italic') out.italic = true;
@@ -356,6 +394,123 @@ function queryActiveFormats(root: HTMLElement): ActiveTextFormats {
     cur = cur.parentNode;
   }
   return out;
+}
+
+function resolveBlockAtSelection(
+  root: HTMLElement,
+  node: Node | null,
+  offset: number,
+): HTMLElement | null {
+  const direct = findDirectBlock(root, node);
+  if (direct) return direct;
+  if (node === root && root.childNodes.length > 0) {
+    const idx = Math.max(0, Math.min(offset > 0 ? offset - 1 : 0, root.childNodes.length - 1));
+    const candidate = root.childNodes[idx];
+    if (candidate && candidate.nodeType === 1) {
+      return candidate as HTMLElement;
+    }
+  }
+  return null;
+}
+
+function getInlineTargetForBlock(block: HTMLElement): HTMLElement | null {
+  if (block.tagName === 'HR' || block.tagName === 'FIGURE' || block.tagName === 'PRE') {
+    return null;
+  }
+  if (block.getAttribute('data-ov-todo') === 'true') {
+    return block.querySelector('.ov-todo-text') as HTMLElement | null;
+  }
+  return block;
+}
+
+function collectTextTargetsInRange(root: HTMLElement, range: Range): HTMLElement[] {
+  const candidates = root.querySelectorAll(
+    'p, div:not([data-ov-todo]), h1, h2, h3, blockquote, li, [data-ov-todo="true"] > .ov-todo-text',
+  );
+  const targets: HTMLElement[] = [];
+  for (let i = 0; i < candidates.length; i += 1) {
+    const cand = candidates[i] as HTMLElement;
+    // Skip container divs that merely wrap child block elements.
+    if (
+      cand.tagName === 'DIV' &&
+      cand.querySelector('p, div, h1, h2, h3, blockquote, ul, ol, pre')
+    ) {
+      continue;
+    }
+    if (!range.intersectsNode(cand)) continue;
+    // Chromium triple-click & full-line drag place range.end at (nextBlock, 0) — skip that empty tail block.
+    if (
+      range.endOffset === 0 &&
+      (range.endContainer === cand ||
+        (cand.contains(range.endContainer) &&
+          (() => {
+            const r = document.createRange();
+            r.setStart(cand, 0);
+            r.setEnd(range.endContainer, 0);
+            return r.toString().length === 0;
+          })()))
+    ) {
+      continue;
+    }
+    if ((cand.textContent ?? '').length === 0) continue;
+    targets.push(cand);
+  }
+  return targets;
+}
+
+function colorBlockInlineContents(
+  target: HTMLElement,
+  color: string,
+  applySpanStyle: (span: HTMLElement) => void,
+): HTMLElement | null {
+  unwrapColorSpans(target);
+  if (color === 'default') {
+    target.normalize();
+    return null;
+  }
+  const nodes = Array.from(target.childNodes);
+  // Keep Chromium's trailing sentinel `<br>` OUTSIDE the inline `<span>` so it never emits `\n`.
+  let trailingBr: ChildNode | null = null;
+  if (
+    nodes.length > 0 &&
+    nodes[nodes.length - 1]!.nodeType === 1 &&
+    (nodes[nodes.length - 1] as HTMLElement).tagName.toLowerCase() === 'br'
+  ) {
+    trailingBr = nodes.pop()!;
+  }
+  if (nodes.length === 0 || nodes.every((n) => (n.textContent ?? '').length === 0 && n.nodeType === 3)) {
+    target.normalize();
+    return null;
+  }
+  const span = document.createElement('span');
+  applySpanStyle(span);
+  for (const n of nodes) {
+    span.appendChild(n);
+  }
+  if (trailingBr) {
+    target.insertBefore(span, trailingBr);
+  } else {
+    target.appendChild(span);
+  }
+  target.normalize();
+  return span;
+}
+
+function unwrapColorSpans(root: Node): void {
+  const spans: HTMLElement[] = [];
+  if (root.nodeType === 1) {
+    (root as HTMLElement).querySelectorAll('[data-ov-color]').forEach((n) => spans.push(n as HTMLElement));
+  } else if (root.nodeType === 11 /* DOCUMENT_FRAGMENT_NODE */) {
+    (root as DocumentFragment).querySelectorAll('[data-ov-color]').forEach((n) => spans.push(n as HTMLElement));
+  }
+  for (const sp of spans) {
+    const parent = sp.parentNode;
+    if (!parent) continue;
+    while (sp.firstChild) {
+      parent.insertBefore(sp.firstChild, sp);
+    }
+    parent.removeChild(sp);
+  }
 }
 
 function insertPlainTextAtCaret(root: HTMLElement, plain: string): void {
@@ -526,6 +681,7 @@ export function RichTextBlock({
   const bgClass = BG_CLASSES[payload.bg ?? 'default'];
 
   const [bubblePos, setBubblePos] = useState<{ left: number; top: number } | null>(null);
+  const [bubbleColorOpen, setBubbleColorOpen] = useState(false);
   const [activeFormats, setActiveFormats] = useState<ActiveTextFormats>({});
   const [slashOpen, setSlashOpen] = useState(false);
   const [slashIndex, setSlashIndex] = useState(0);
@@ -647,6 +803,7 @@ export function RichTextBlock({
       syncActiveFormats();
       if (sel.isCollapsed || !el.contains(sel.focusNode)) {
         setBubblePos(null);
+        setBubbleColorOpen(false);
         return;
       }
       const range = sel.getRangeAt(0);
@@ -942,6 +1099,234 @@ export function RichTextBlock({
     return false;
   }, [convertActiveBlock]);
 
+  const applyTextColor = useCallback(
+    (rawColor: string, commit = true) => {
+      const color = normalizeTextColorValue(rawColor);
+      if (!color) return;
+      const isHex = HEX_COLOR_RE.test(color);
+      const el = editorRef.current;
+      const sel = window.getSelection();
+      if (!el || !sel || sel.rangeCount === 0 || !el.contains(sel.anchorNode)) return;
+      const range = sel.getRangeAt(0);
+
+      const applySpanStyle = (span: HTMLElement) => {
+        span.setAttribute('data-ov-color', color);
+        if (isHex) span.style.color = color;
+        else span.style.removeProperty('color');
+      };
+
+      const applyInlineRange = (subRange: Range): HTMLElement | null => {
+        const startSpan =
+          subRange.startContainer.nodeType === 1
+            ? (subRange.startContainer as HTMLElement).closest('[data-ov-color]')
+            : subRange.startContainer.parentElement?.closest('[data-ov-color]');
+        const endSpan =
+          subRange.endContainer.nodeType === 1
+            ? (subRange.endContainer as HTMLElement).closest('[data-ov-color]')
+            : subRange.endContainer.parentElement?.closest('[data-ov-color]');
+
+        if (
+          color !== 'default' &&
+          startSpan &&
+          startSpan === endSpan &&
+          el.contains(startSpan) &&
+          subRange.toString() === (startSpan.textContent ?? '')
+        ) {
+          applySpanStyle(startSpan as HTMLElement);
+          return startSpan as HTMLElement;
+        }
+
+        const frag = subRange.extractContents();
+        unwrapColorSpans(frag);
+        // Never trap a trailing `<br>` sentinel inside an inline color span.
+        let trailingBr: ChildNode | null = null;
+        if (
+          frag.lastChild &&
+          frag.lastChild.nodeType === 1 &&
+          (frag.lastChild as HTMLElement).tagName.toLowerCase() === 'br'
+        ) {
+          trailingBr = frag.lastChild;
+          frag.removeChild(trailingBr);
+        }
+        const parentToNormalize =
+          subRange.startContainer.nodeType === 1
+            ? subRange.startContainer
+            : subRange.startContainer.parentNode;
+
+        if (color === 'default') {
+          const first = frag.firstChild;
+          const last = frag.lastChild;
+          if (trailingBr) frag.appendChild(trailingBr);
+          if (startSpan && el.contains(startSpan) && (startSpan.textContent ?? '').length === 0) {
+            startSpan.replaceWith(frag);
+          } else {
+            subRange.insertNode(frag);
+          }
+          if (first && last) {
+            const nextRange = document.createRange();
+            nextRange.setStartBefore(first);
+            nextRange.setEndAfter(last);
+            sel.removeAllRanges();
+            sel.addRange(nextRange);
+          }
+          parentToNormalize?.normalize();
+          return null;
+        }
+
+        const span = document.createElement('span');
+        applySpanStyle(span);
+        span.appendChild(frag);
+        if (trailingBr) subRange.insertNode(trailingBr);
+        subRange.insertNode(span);
+        const nextRange = document.createRange();
+        nextRange.selectNodeContents(span);
+        sel.removeAllRanges();
+        sel.addRange(nextRange);
+        parentToNormalize?.normalize();
+        return span;
+      };
+
+      if (!range.collapsed) {
+        const startBlock = resolveBlockAtSelection(el, range.startContainer, range.startOffset);
+        const endBlock = resolveBlockAtSelection(el, range.endContainer, range.endOffset);
+        const singleTextBlock =
+          startBlock &&
+          startBlock === endBlock &&
+          startBlock.tagName !== 'UL' &&
+          startBlock.tagName !== 'OL' &&
+          range.commonAncestorContainer !== el;
+
+        if (singleTextBlock) {
+          const target = getInlineTargetForBlock(startBlock);
+          if (!target) return;
+          if (range.toString() === (target.textContent ?? '')) {
+            const colored = colorBlockInlineContents(target, color, applySpanStyle);
+            const nextRange = document.createRange();
+            nextRange.selectNodeContents(colored ?? target);
+            sel.removeAllRanges();
+            sel.addRange(nextRange);
+          } else {
+            applyInlineRange(range);
+          }
+          syncDomToPayload(commit);
+          syncActiveFormats();
+          return;
+        }
+
+        // Multi-block, Ctrl+A, or Chromium triple-click selection ending at (nextBlock, 0):
+        // color each leaf block's inline contents independently so NO block element is
+        // ever wrapped in a <span> and NO ghost empty <p> is ever created.
+        const targets = collectTextTargetsInRange(el, range);
+        if (targets.length === 0) {
+          const fallbackBlock = startBlock ? getInlineTargetForBlock(startBlock) : null;
+          if (fallbackBlock) {
+            colorBlockInlineContents(fallbackBlock, color, applySpanStyle);
+            syncDomToPayload(commit);
+            syncActiveFormats();
+          }
+          return;
+        }
+        const coloredSpans: HTMLElement[] = [];
+        for (let i = 0; i < targets.length; i += 1) {
+          const target = targets[i]!;
+          const isFirst = i === 0;
+          const isLast = i === targets.length - 1;
+          const startsInside = isFirst && target.contains(range.startContainer);
+          const endsInside = isLast && target.contains(range.endContainer);
+
+          if (startsInside || endsInside) {
+            const sub = document.createRange();
+            if (startsInside) sub.setStart(range.startContainer, range.startOffset);
+            else sub.setStart(target, 0);
+            if (endsInside) sub.setEnd(range.endContainer, range.endOffset);
+            else sub.setEnd(target, target.childNodes.length);
+
+            if (sub.toString() === (target.textContent ?? '') || sub.toString().length === 0) {
+              if ((target.textContent ?? '').length > 0) {
+                const sp = colorBlockInlineContents(target, color, applySpanStyle);
+                if (sp) coloredSpans.push(sp);
+              }
+            } else {
+              const sp = applyInlineRange(sub);
+              if (sp) coloredSpans.push(sp);
+            }
+          } else {
+            const sp = colorBlockInlineContents(target, color, applySpanStyle);
+            if (sp) coloredSpans.push(sp);
+          }
+        }
+        if (targets.length === 1 && coloredSpans[0]) {
+          const nr = document.createRange();
+          nr.selectNodeContents(coloredSpans[0]);
+          sel.removeAllRanges();
+          sel.addRange(nr);
+        } else if (targets.length > 0) {
+          const nr = document.createRange();
+          nr.setStart(targets[0]!, 0);
+          const lastT = targets[targets.length - 1]!;
+          nr.setEnd(lastT, lastT.childNodes.length);
+          sel.removeAllRanges();
+          sel.addRange(nr);
+        }
+        syncDomToPayload(commit);
+        syncActiveFormats();
+        return;
+      }
+
+      // Collapsed caret: update enclosing color span if present, else color the active line/paragraph.
+      const ancestor =
+        sel.anchorNode?.nodeType === 1
+          ? (sel.anchorNode as HTMLElement).closest('[data-ov-color]')
+          : sel.anchorNode?.parentElement?.closest('[data-ov-color]');
+      if (ancestor && el.contains(ancestor)) {
+        if (color === 'default') {
+          const parent = ancestor.parentNode;
+          if (parent) {
+            let lastMoved: Node | null = null;
+            while (ancestor.firstChild) {
+              lastMoved = ancestor.firstChild;
+              parent.insertBefore(lastMoved, ancestor);
+            }
+            parent.removeChild(ancestor);
+            if (lastMoved) {
+              const r = document.createRange();
+              r.setStartAfter(lastMoved);
+              r.collapse(true);
+              sel.removeAllRanges();
+              sel.addRange(r);
+            }
+            parent.normalize();
+          }
+        } else {
+          applySpanStyle(ancestor as HTMLElement);
+        }
+        syncDomToPayload(commit);
+        syncActiveFormats();
+        return;
+      }
+
+      const block = resolveBlockAtSelection(el, sel.anchorNode, sel.anchorOffset);
+      let target: HTMLElement | null = null;
+      if (block) {
+        target = getInlineTargetForBlock(block);
+      } else {
+        const direct = findDirectChild(el, sel.anchorNode);
+        if (direct && direct.nodeType === 3) {
+          const p = document.createElement('p');
+          direct.replaceWith(p);
+          p.appendChild(direct);
+          target = p;
+        }
+      }
+      if (!target) return;
+      const colored = colorBlockInlineContents(target, color, applySpanStyle);
+      if (colored) placeCaretAtEnd(colored);
+      syncDomToPayload(commit);
+      syncActiveFormats();
+    },
+    [syncActiveFormats, syncDomToPayload],
+  );
+
   const actionsRef = useRef<RichTextEditorHandle>({
     toggleHeading: () => {},
     setHeadingLevel: () => {},
@@ -956,6 +1341,9 @@ export function RichTextBlock({
     toggleCode: () => {},
     insertDivider: () => {},
     setBg: () => {},
+    setTextColor: () => {},
+    setFontFamily: () => {},
+    setFontSize: () => {},
     exportToFile: () => {},
   });
   actionsRef.current = {
@@ -1009,6 +1397,15 @@ export function RichTextBlock({
     },
     insertDivider: () => convertActiveBlock('hr', true),
     setBg: (bg) => update({ bg }),
+    setTextColor: (color, commit) => applyTextColor(color, commit),
+    setFontFamily: (fontFamily) => {
+      update({ fontFamily });
+      window.requestAnimationFrame(() => measureHeight());
+    },
+    setFontSize: (fontSize) => {
+      update({ fontSize });
+      window.requestAnimationFrame(() => measureHeight());
+    },
     exportToFile: () => onExportToFile?.(lastSyncedTextRef.current || payload.text),
   };
 
@@ -1028,6 +1425,9 @@ export function RichTextBlock({
       toggleCode: () => actionsRef.current.toggleCode(),
       insertDivider: () => actionsRef.current.insertDivider(),
       setBg: (bg) => actionsRef.current.setBg(bg),
+      setTextColor: (color, commit) => actionsRef.current.setTextColor(color, commit),
+      setFontFamily: (family) => actionsRef.current.setFontFamily(family),
+      setFontSize: (size) => actionsRef.current.setFontSize(size),
       exportToFile: () => actionsRef.current.exportToFile(),
     };
     editorHandleRef.current = proxy;
@@ -1060,6 +1460,11 @@ export function RichTextBlock({
     }
     onChangePayload(JSON.stringify({ ...payload, text: next }));
     measureHeight();
+  };
+
+  const typographyStyle = {
+    fontFamily: TEXT_FONT_STACKS[payload.fontFamily ?? 'sans'],
+    fontSize: `${payload.fontSize ?? 14}px`,
   };
 
   if (editing) {
@@ -1150,6 +1555,26 @@ export function RichTextBlock({
             </button>
             <button
               type="button"
+              data-testid="bubble-text-color-btn"
+              aria-label={t('notes.fmt_text_color')}
+              title={t('notes.fmt_text_color')}
+              aria-expanded={bubbleColorOpen}
+              onClick={() => setBubbleColorOpen((v) => !v)}
+              className="ov-btn-ghost h-6 px-1.5"
+            >
+              <span className="flex flex-col items-center justify-center leading-none">
+                <span className="text-[11px] font-semibold">A</span>
+                <span
+                  aria-hidden="true"
+                  className="mt-[1px] h-[2px] w-3 rounded-full"
+                  style={{
+                    backgroundColor: resolveTextColorCss(activeFormats.textColor),
+                  }}
+                />
+              </span>
+            </button>
+            <button
+              type="button"
               aria-label={t('notes.fmt_code')}
               title={t('notes.fmt_code')}
               aria-pressed={Boolean(activeFormats.code)}
@@ -1158,6 +1583,32 @@ export function RichTextBlock({
             >
               {'</>'}
             </button>
+            {bubbleColorOpen && (
+              <div
+                data-testid="bubble-text-color-swatches"
+                className="ms-1 flex items-center gap-1 border-s border-[var(--ov-border-subtle)] ps-1.5"
+              >
+                {TEXT_COLOR_KEYS.map((colorKey) => (
+                  <button
+                    key={colorKey}
+                    type="button"
+                    aria-label={t(`notes.text_color_${colorKey}`)}
+                    title={t(`notes.text_color_${colorKey}`)}
+                    aria-pressed={(activeFormats.textColor ?? 'default') === colorKey}
+                    onClick={() => {
+                      actionsRef.current.setTextColor(colorKey, true);
+                      setBubbleColorOpen(false);
+                    }}
+                    className={`h-3.5 w-3.5 shrink-0 rounded-full border ${
+                      (activeFormats.textColor ?? 'default') === colorKey
+                        ? 'border-[var(--ov-fg)] ring-1 ring-[var(--ov-fg)]/40'
+                        : 'border-[var(--ov-border)]'
+                    }`}
+                    style={{ backgroundColor: resolveTextColorCss(colorKey) }}
+                  />
+                ))}
+              </div>
+            )}
           </div>
         )}
 
@@ -1391,21 +1842,38 @@ export function RichTextBlock({
                   return;
                 }
                 if (block.tagName === 'H1' || block.tagName === 'H2' || block.tagName === 'H3') {
-                  const endRange = document.createRange();
                   if (sel.anchorNode && block.contains(sel.anchorNode)) {
-                    endRange.setStart(sel.anchorNode, sel.anchorOffset);
-                    endRange.setEnd(block, block.childNodes.length);
-                    if (endRange.toString().length === 0) {
-                      ev.preventDefault();
-                      ev.stopPropagation();
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    const curRange = sel.getRangeAt(0);
+                    if (!curRange.collapsed) curRange.deleteContents();
+                    const beforeRange = document.createRange();
+                    beforeRange.setStart(block, 0);
+                    beforeRange.setEnd(curRange.startContainer, curRange.startOffset);
+                    const atStart = beforeRange.toString().length === 0;
+                    const hasContent = (block.textContent ?? '').length > 0;
+                    if (atStart && hasContent) {
+                      const emptyP = document.createElement('p');
+                      emptyP.appendChild(document.createElement('br'));
+                      block.before(emptyP);
+                      placeCaretAtStart(block);
+                    } else {
+                      const tailRange = document.createRange();
+                      tailRange.setStart(curRange.startContainer, curRange.startOffset);
+                      tailRange.setEnd(block, block.childNodes.length);
+                      const tailFrag = tailRange.extractContents();
+                      if (!block.hasChildNodes()) block.appendChild(document.createElement('br'));
                       const nextP = document.createElement('p');
-                      nextP.appendChild(document.createElement('br'));
+                      nextP.appendChild(tailFrag);
+                      if (!nextP.hasChildNodes() || (nextP.textContent ?? '').length === 0 && !nextP.querySelector('br')) {
+                        nextP.appendChild(document.createElement('br'));
+                      }
                       block.after(nextP);
                       placeCaretAtStart(nextP);
-                      syncDomToPayload(true);
-                      syncActiveFormats();
-                      return;
                     }
+                    syncDomToPayload(true);
+                    syncActiveFormats();
+                    return;
                   }
                 }
                 if (block.tagName === 'BLOCKQUOTE' && (block.textContent ?? '').trim() === '') {
@@ -1418,6 +1886,164 @@ export function RichTextBlock({
                   syncDomToPayload(true);
                   syncActiveFormats();
                   return;
+                }
+                if (block.tagName === 'UL' || block.tagName === 'OL') {
+                  const anchorEl =
+                    sel.anchorNode?.nodeType === 1
+                      ? (sel.anchorNode as HTMLElement)
+                      : sel.anchorNode?.parentElement;
+                  const li = anchorEl?.closest('li') as HTMLElement | null;
+                  if (li && block.contains(li) && (li.textContent ?? '').trim() === '') {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    const following: Element[] = [];
+                    let cur = li.nextElementSibling;
+                    while (cur) {
+                      following.push(cur);
+                      cur = cur.nextElementSibling;
+                    }
+                    li.remove();
+                    const nextP = document.createElement('p');
+                    nextP.appendChild(document.createElement('br'));
+                    if (block.children.length === 0) {
+                      block.replaceWith(nextP);
+                    } else if (following.length > 0) {
+                      const tailList = document.createElement(block.tagName.toLowerCase());
+                      for (const item of following) tailList.appendChild(item);
+                      block.after(nextP, tailList);
+                    } else {
+                      block.after(nextP);
+                    }
+                    placeCaretAtStart(nextP);
+                    syncDomToPayload(true);
+                    syncActiveFormats();
+                    return;
+                  }
+                }
+                if (block.tagName === 'PRE') {
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  const codeEl = (block.querySelector('code') as HTMLElement | null) ?? block;
+                  const curRange = sel.getRangeAt(0);
+                  if (!curRange.collapsed) curRange.deleteContents();
+                  const beforeRange = document.createRange();
+                  beforeRange.setStart(codeEl, 0);
+                  beforeRange.setEnd(curRange.startContainer, curRange.startOffset);
+                  const afterRange = document.createRange();
+                  afterRange.setStart(curRange.startContainer, curRange.startOffset);
+                  afterRange.setEnd(codeEl, codeEl.childNodes.length);
+                  const beforeCode = beforeRange.toString();
+                  const afterCode = afterRange.toString();
+                  if (afterCode.length === 0 && beforeCode.endsWith('\n')) {
+                    const trimmed = beforeCode.slice(0, -1);
+                    codeEl.textContent = trimmed;
+                    if (!trimmed) codeEl.appendChild(document.createElement('br'));
+                    const nextP = document.createElement('p');
+                    nextP.appendChild(document.createElement('br'));
+                    block.after(nextP);
+                    placeCaretAtStart(nextP);
+                  } else {
+                    const lastNl = beforeCode.lastIndexOf('\n');
+                    const curLineBefore = beforeCode.slice(lastNl + 1);
+                    const codeIndent = /^[\t ]+/.exec(curLineBefore)?.[0] ?? '';
+                    const insertStr = `\n${codeIndent}`;
+                    const nextRange = document.createRange();
+                    if (curRange.startContainer.nodeType === 3) {
+                      const tn = curRange.startContainer as Text;
+                      const off = curRange.startOffset;
+                      tn.insertData(off, insertStr);
+                      nextRange.setStart(tn, off + insertStr.length);
+                    } else {
+                      const tn = document.createTextNode(insertStr);
+                      curRange.insertNode(tn);
+                      nextRange.setStart(tn, tn.length);
+                    }
+                    nextRange.collapse(true);
+                    sel.removeAllRanges();
+                    sel.addRange(nextRange);
+                  }
+                  syncDomToPayload(true);
+                  syncActiveFormats();
+                  return;
+                }
+                if (
+                  (block.tagName === 'P' || block.tagName === 'DIV') &&
+                  block.getAttribute('data-ov-todo') !== 'true'
+                ) {
+                  const fullText = (block.textContent ?? '').replace(/\u00a0/g, ' ');
+                  const fullIndent = /^[\t ]+/.exec(fullText)?.[0] ?? '';
+                  if (fullIndent.length > 0) {
+                    if (fullText.trim() === '') {
+                      // Second Enter on whitespace-only indented line exits back to column 0.
+                      ev.preventDefault();
+                      ev.stopPropagation();
+                      block.replaceChildren(document.createElement('br'));
+                      placeCaretAtStart(block);
+                      syncDomToPayload(true);
+                      syncActiveFormats();
+                      return;
+                    }
+                    const curRange = sel.getRangeAt(0);
+                    const beforeRange = document.createRange();
+                    beforeRange.setStart(block, 0);
+                    beforeRange.setEnd(curRange.startContainer, curRange.startOffset);
+                    const beforeText = beforeRange.toString().replace(/\u00a0/g, ' ');
+                    const beforeIndent = /^[\t ]+/.exec(beforeText)?.[0] ?? '';
+                    if (beforeText.trim().length > 0 && beforeIndent.length > 0) {
+                      ev.preventDefault();
+                      ev.stopPropagation();
+                      if (!curRange.collapsed) curRange.deleteContents();
+                      const tailRange = document.createRange();
+                      tailRange.setStart(curRange.startContainer, curRange.startOffset);
+                      tailRange.setEnd(block, block.childNodes.length);
+                      const tailFrag = tailRange.extractContents();
+                      if (!block.hasChildNodes()) block.appendChild(document.createElement('br'));
+                      const nextP = document.createElement('p');
+                      const indentNode = document.createTextNode(beforeIndent);
+                      nextP.appendChild(indentNode);
+                      nextP.appendChild(tailFrag);
+                      if ((nextP.textContent ?? '') === beforeIndent) {
+                        nextP.appendChild(document.createElement('br'));
+                      }
+                      block.after(nextP);
+                      const nextRange = document.createRange();
+                      nextRange.setStart(indentNode, beforeIndent.length);
+                      nextRange.collapse(true);
+                      sel.removeAllRanges();
+                      sel.addRange(nextRange);
+                      syncDomToPayload(true);
+                      syncActiveFormats();
+                      return;
+                    }
+                  }
+                }
+              } else if (el && sel && sel.rangeCount > 0 && !block) {
+                const directNode = findDirectChild(el, sel.anchorNode);
+                if (directNode && directNode.nodeType === 3) {
+                  const raw = directNode.textContent ?? '';
+                  const beforeText = raw.slice(0, sel.anchorOffset).replace(/\u00a0/g, ' ');
+                  const afterText = raw.slice(sel.anchorOffset);
+                  const beforeIndent = /^[\t ]+/.exec(beforeText)?.[0] ?? '';
+                  if (beforeText.trim().length > 0 && beforeIndent.length > 0) {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    const firstP = document.createElement('p');
+                    firstP.appendChild(document.createTextNode(beforeText));
+                    const nextP = document.createElement('p');
+                    const indentNode = document.createTextNode(beforeIndent);
+                    nextP.appendChild(indentNode);
+                    if (afterText) nextP.appendChild(document.createTextNode(afterText));
+                    else nextP.appendChild(document.createElement('br'));
+                    directNode.replaceWith(firstP, nextP);
+                    const nextRange = document.createRange();
+                    nextRange.setStart(indentNode, beforeIndent.length);
+                    nextRange.collapse(true);
+                    sel.removeAllRanges();
+                    sel.addRange(nextRange);
+                    syncDomToPayload(true);
+                    syncActiveFormats();
+                    return;
+                  }
                 }
               }
             }
@@ -1452,6 +2078,49 @@ export function RichTextBlock({
                     syncActiveFormats();
                     return;
                   }
+                } else if (block.tagName === 'UL' || block.tagName === 'OL') {
+                  const anchorEl =
+                    sel.anchorNode?.nodeType === 1
+                      ? (sel.anchorNode as HTMLElement)
+                      : sel.anchorNode?.parentElement;
+                  const li = anchorEl?.closest('li') as HTMLElement | null;
+                  if (li && block.contains(li) && isCaretAtStartOfElement(li, sel)) {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    const following: Element[] = [];
+                    let cur = li.nextElementSibling;
+                    while (cur) {
+                      following.push(cur);
+                      cur = cur.nextElementSibling;
+                    }
+                    const nextP = document.createElement('p');
+                    while (li.firstChild) nextP.appendChild(li.firstChild);
+                    if (!nextP.hasChildNodes()) nextP.appendChild(document.createElement('br'));
+                    li.remove();
+                    if (block.children.length === 0) {
+                      block.replaceWith(nextP);
+                    } else if (following.length > 0) {
+                      const tailList = document.createElement(block.tagName.toLowerCase());
+                      for (const item of following) tailList.appendChild(item);
+                      block.after(nextP, tailList);
+                    } else {
+                      block.after(nextP);
+                    }
+                    placeCaretAtStart(nextP);
+                    syncDomToPayload(true);
+                    syncActiveFormats();
+                    return;
+                  }
+                } else if (block.tagName === 'PRE' && (block.textContent ?? '').trim() === '') {
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  const nextP = document.createElement('p');
+                  nextP.appendChild(document.createElement('br'));
+                  block.replaceWith(nextP);
+                  placeCaretAtStart(nextP);
+                  syncDomToPayload(true);
+                  syncActiveFormats();
+                  return;
                 }
               }
             }
@@ -1497,7 +2166,8 @@ export function RichTextBlock({
               }
             }
           }}
-          className="ov-canvas-bare-input ov-wysiwyg-editor min-h-[32px] w-full bg-transparent px-2.5 py-1.5 text-[14px] leading-[1.65] text-[var(--ov-fg)] outline-none"
+          style={typographyStyle}
+          className="ov-canvas-bare-input ov-wysiwyg-editor min-h-[32px] w-full bg-transparent px-2.5 py-1.5 leading-[1.65] text-[var(--ov-fg)] outline-none"
         />
 
         {slashOpen && (
@@ -1541,7 +2211,8 @@ export function RichTextBlock({
     return (
       <div
         ref={containerRef}
-        className={`min-h-[32px] min-w-0 flex-1 rounded-xl px-2.5 py-1.5 text-[14px] leading-[1.65] text-[var(--ov-muted)]/60 ${bgClass}`}
+        style={typographyStyle}
+        className={`min-h-[32px] min-w-0 flex-1 rounded-xl px-2.5 py-1.5 leading-[1.65] text-[var(--ov-muted)]/60 ${bgClass}`}
       >
         {t('notes.text_placeholder')}
       </div>
@@ -1612,7 +2283,7 @@ export function RichTextBlock({
           key={`todo-${lineIdx}`}
           onMouseDown={(ev) => ev.stopPropagation()}
           onClick={(ev) => ev.stopPropagation()}
-          className="flex items-start gap-2 py-0.5 text-[14px] leading-[1.65]"
+          className="flex items-start gap-2 py-0.5 leading-[1.65]"
         >
           <input
             type="checkbox"
@@ -1635,7 +2306,7 @@ export function RichTextBlock({
       nodes.push(
         <h3
           key={`h3-${i}`}
-          className="mt-0.5 text-[15px] font-semibold leading-snug wrap-anywhere text-[var(--ov-fg)]"
+          className="mt-0.5 text-[1.08em] font-semibold leading-snug wrap-anywhere text-[var(--ov-fg)]"
         >
           {renderInline(line.slice(4), `h3-${i}`)}
         </h3>,
@@ -1644,7 +2315,7 @@ export function RichTextBlock({
       nodes.push(
         <h2
           key={`h2-${i}`}
-          className="mt-1 mb-0.5 text-[17px] font-semibold tracking-tight leading-snug wrap-anywhere text-[var(--ov-fg)]"
+          className="mt-1 mb-0.5 text-[1.22em] font-semibold tracking-tight leading-snug wrap-anywhere text-[var(--ov-fg)]"
         >
           {renderInline(line.slice(3), `h2-${i}`)}
         </h2>,
@@ -1653,7 +2324,7 @@ export function RichTextBlock({
       nodes.push(
         <h1
           key={`h1-${i}`}
-          className="mb-1 text-[22px] font-bold tracking-tight leading-snug wrap-anywhere text-[var(--ov-fg)]"
+          className="mb-1 text-[1.55em] font-bold tracking-tight leading-snug wrap-anywhere text-[var(--ov-fg)]"
         >
           {renderInline(line.slice(2), `h1-${i}`)}
         </h1>,
@@ -1662,7 +2333,7 @@ export function RichTextBlock({
       nodes.push(
         <blockquote
           key={`bq-${i}`}
-          className="border-s-2 border-[var(--ov-border)] ps-2.5 text-[14px] italic leading-[1.65] text-[var(--ov-muted)] wrap-anywhere whitespace-pre-wrap"
+          className="border-s-2 border-[var(--ov-border)] ps-2.5 italic leading-[1.65] text-[var(--ov-muted)] wrap-anywhere whitespace-pre-wrap"
         >
           {renderInline(line.slice(2), `bq-${i}`)}
         </blockquote>,
@@ -1670,7 +2341,7 @@ export function RichTextBlock({
     } else if (/^\s*\d+\.\s+/.test(line)) {
       const numMatch = /^(\s*\d+\.)\s+(.*)$/.exec(line)!;
       nodes.push(
-        <div key={`ol-${i}`} className="flex items-start gap-1.5 ps-1 text-[14px] leading-[1.65]">
+        <div key={`ol-${i}`} className="flex items-start gap-1.5 ps-1 leading-[1.65]">
           <span className="ov-num shrink-0 text-[var(--ov-muted)]">{numMatch[1]}</span>
           <span className="min-w-0 flex-1 wrap-anywhere">
             {renderInline(numMatch[2]!, `ol-${i}`)}
@@ -1679,7 +2350,7 @@ export function RichTextBlock({
       );
     } else if (/^\s*[-*]\s+/.test(line)) {
       nodes.push(
-        <div key={`li-${i}`} className="flex items-start gap-1.5 ps-1 text-[14px] leading-[1.65]">
+        <div key={`li-${i}`} className="flex items-start gap-1.5 ps-1 leading-[1.65]">
           <span className="shrink-0 text-[var(--ov-muted)]">•</span>
           <span className="min-w-0 flex-1 wrap-anywhere">
             {renderInline(line.replace(/^\s*[-*]\s+/, ''), `li-${i}`)}
@@ -1687,7 +2358,7 @@ export function RichTextBlock({
         </div>,
       );
     } else if (line.trim() === '') {
-      nodes.push(<div key={`sp-${i}`} className="h-2" />);
+      nodes.push(<div key={`sp-${i}`} className="min-h-[1.65em]" aria-hidden="true" />);
     } else {
       nodes.push(
         <p key={`p-${i}`} className="wrap-anywhere whitespace-pre-wrap">
@@ -1702,7 +2373,8 @@ export function RichTextBlock({
     <div
       ref={containerRef}
       data-testid="canvas-richtext-rendered"
-      className={`min-h-[32px] min-w-0 flex-1 rounded-xl px-2.5 py-1.5 text-[14px] leading-[1.65] text-[var(--ov-fg)] [tab-size:4] ${bgClass}`}
+      style={typographyStyle}
+      className={`min-h-[32px] min-w-0 flex-1 rounded-xl px-2.5 py-1.5 leading-[1.65] text-[var(--ov-fg)] [tab-size:4] ${bgClass}`}
     >
       {nodes}
     </div>

@@ -1159,9 +1159,12 @@ export function CanvasViewportStage({
   );
   const textFormatActions = useMemo<CanvasTextFormatActions | null>(() => {
     if (!activeEditingTextBlock) return null;
-    const bg = parseTextPayload(activeEditingTextBlock.payload_json).bg ?? 'default';
+    const parsed = parseTextPayload(activeEditingTextBlock.payload_json);
+    const bg = parsed.bg ?? 'default';
     return {
       bg,
+      fontFamily: parsed.fontFamily ?? 'sans',
+      fontSize: parsed.fontSize ?? 14,
       activeFormats: activeTextFormats,
       onHeading: () => activeTextEditorRef.current?.toggleHeading(),
       onBold: () => activeTextEditorRef.current?.toggleBold(),
@@ -1172,6 +1175,9 @@ export function CanvasViewportStage({
       onTodo: () => activeTextEditorRef.current?.toggleTodo(),
       onCode: () => activeTextEditorRef.current?.toggleCode(),
       onSetBg: (nextBg) => activeTextEditorRef.current?.setBg(nextBg),
+      onSetTextColor: (color, commit) => activeTextEditorRef.current?.setTextColor(color, commit),
+      onSetFontFamily: (family) => activeTextEditorRef.current?.setFontFamily(family),
+      onSetFontSize: (size) => activeTextEditorRef.current?.setFontSize(size),
       onExportToFile: () => activeTextEditorRef.current?.exportToFile(),
     };
   }, [activeEditingTextBlock, activeTextFormats]);

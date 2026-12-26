@@ -2143,6 +2143,21 @@
     "distribute_h": "Horizontal verteilen",
     "distribute_v": "Vertikal verteilen",
     "sections_label": "Abschnitte",
-    "pages_label": "Seiten"
+    "pages_label": "Seiten",
+    "fmt_text_color": "Textfarbe",
+    "fmt_font_family": "Schriftart",
+    "fmt_font_size": "Schriftgröße",
+    "font_sans": "Sans",
+    "font_serif": "Serif",
+    "font_kai": "Kai",
+    "font_mono": "Mono",
+    "text_color_default": "Standardfarbe",
+    "text_color_red": "Rot",
+    "text_color_orange": "Orange",
+    "text_color_amber": "Bernstein",
+    "text_color_green": "Grün",
+    "text_color_blue": "Blau",
+    "text_color_purple": "Lila",
+    "text_color_gray": "Grau"
   }
 }

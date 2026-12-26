@@ -4,10 +4,59 @@ export const LARGE_MEDIA_THRESHOLD_BYTES = 25 * 1024 * 1024;
 export const MAX_MANAGED_ATTACHMENT_BYTES = 64 * 1024 * 1024;
 
 export type TextCardBg = 'default' | 'yellow' | 'blue' | 'green' | 'rose';
+export type TextFontFamily = 'sans' | 'serif' | 'kai' | 'mono';
+export type TextColorKey =
+  | 'default'
+  | 'red'
+  | 'orange'
+  | 'amber'
+  | 'green'
+  | 'blue'
+  | 'purple'
+  | 'gray';
+
+export const TEXT_FONT_FAMILIES: readonly TextFontFamily[] = ['sans', 'serif', 'kai', 'mono'];
+export const TEXT_FONT_SIZES = [12, 14, 16, 18, 20, 24, 28] as const;
+export const TEXT_COLOR_KEYS: readonly TextColorKey[] = [
+  'default',
+  'red',
+  'orange',
+  'amber',
+  'green',
+  'blue',
+  'purple',
+  'gray',
+];
+
+export type TextColorValue = TextColorKey | `#${string}`;
+
+export const HEX_COLOR_RE = /^#[0-9a-f]{6}$/i;
+
+const NAMED_TEXT_COLOR_SET = new Set<string>(['red', 'orange', 'amber', 'green', 'blue', 'purple', 'gray']);
+
+export function isValidTextColorValue(value: string): boolean {
+  return value === 'default' || NAMED_TEXT_COLOR_SET.has(value) || HEX_COLOR_RE.test(value);
+}
+
+export function normalizeTextColorValue(value: string): string | null {
+  const trimmed = value.trim();
+  if (trimmed === 'default' || NAMED_TEXT_COLOR_SET.has(trimmed)) return trimmed;
+  if (HEX_COLOR_RE.test(trimmed)) return trimmed.toLowerCase();
+  return null;
+}
+
+export const TEXT_FONT_STACKS: Record<TextFontFamily, string> = {
+  sans: 'system-ui, -apple-system, "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif',
+  serif: 'Georgia, "Noto Serif SC", "Source Han Serif SC", "Songti SC", "SimSun", serif',
+  kai: '"Kaiti SC", "STKaiti", "KaiTi", "FangSong", "BiauKai", serif',
+  mono: 'ui-monospace, SFMono-Regular, Menlo, Consolas, "Microsoft YaHei UI", monospace',
+};
 
 export interface TextBlockPayload {
   text: string;
   bg?: TextCardBg;
+  fontFamily?: TextFontFamily;
+  fontSize?: number;
 }
 
 export interface ImageBlockPayload {
@@ -96,7 +145,15 @@ export function parseTextPayload(raw: string): TextBlockPayload {
     obj.bg === 'yellow' || obj.bg === 'blue' || obj.bg === 'green' || obj.bg === 'rose'
       ? obj.bg
       : 'default';
-  return { text, bg };
+  const fontFamily: TextFontFamily =
+    obj.fontFamily === 'serif' || obj.fontFamily === 'kai' || obj.fontFamily === 'mono'
+      ? obj.fontFamily
+      : 'sans';
+  const fontSize =
+    typeof obj.fontSize === 'number' && Number.isFinite(obj.fontSize)
+      ? Math.max(12, Math.min(28, Math.round(obj.fontSize)))
+      : 14;
+  return { text, bg, fontFamily, fontSize };
 }
 
 export function parseImagePayload(raw: string): ImageBlockPayload | null {

@@ -6,8 +6,13 @@
  * All DOM nodes are constructed via `doc.createElement` and `doc.createTextNode`.
  */
 
+const VALID_TEXT_COLORS = new Set(['red', 'orange', 'amber', 'green', 'blue', 'purple', 'gray']);
+const HEX_COLOR_RE = /^#[0-9a-f]{6}$/i;
+const COLOR_SPAN_TOKEN_RE =
+  /^<span data-ov-color="(red|orange|amber|green|blue|purple|gray|#[0-9a-fA-F]{6})">([\s\S]+)<\/span>$/;
+
 const INLINE_RE_SOURCE =
-  '(\\[[^\\]\\n]+\\]\\(https?:\\/\\/[^\\s)\\n]+\\)|https?:\\/\\/[^\\s<>()]+|\\*{2}[^*\\n]+\\*{2}|~~[^~\\n]+~~|==[^=\\n]+==|`[^`\\n]+`|<u>(?:(?!<\\/u>)[\\s\\S])+?<\\/u>|\\*[^*\\n]+\\*)';
+  '(<span data-ov-color="(?:red|orange|amber|green|blue|purple|gray|#[0-9a-fA-F]{6})">(?:(?!<\\/span>)[\\s\\S])+?<\\/span>|\\[[^\\]\\n]+\\]\\(https?:\\/\\/[^\\s)\\n]+\\)|https?:\\/\\/[^\\s<>()]+|\\*{2}[^*\\n]+\\*{2}|~~[^~\\n]+~~|==[^=\\n]+==|`[^`\\n]+`|<u>(?:(?!<\\/u>)[\\s\\S])+?<\\/u>|\\*[^*\\n]+\\*)';
 
 function isSafeHttpUrl(url: string): boolean {
   try {
@@ -38,6 +43,21 @@ function appendInlineNodes(parent: Node, text: string, doc: Document): void {
       parent.appendChild(doc.createTextNode(text.slice(lastIdx, match.index)));
     }
     const token = match[0];
+    const colorSpanMatch = COLOR_SPAN_TOKEN_RE.exec(token);
+    if (colorSpanMatch) {
+      const rawColor = colorSpanMatch[1]!;
+      const isHex = HEX_COLOR_RE.test(rawColor);
+      if (VALID_TEXT_COLORS.has(rawColor) || isHex) {
+        const normalized = isHex ? rawColor.toLowerCase() : rawColor;
+        const span = doc.createElement('span');
+        span.setAttribute('data-ov-color', normalized);
+        if (isHex) span.style.color = normalized;
+        appendInlineNodes(span, colorSpanMatch[2]!, doc);
+        parent.appendChild(span);
+        lastIdx = match.index + token.length;
+        continue;
+      }
+    }
     const mdLinkMatch = /^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/.exec(token);
     if (mdLinkMatch && isSafeHttpUrl(mdLinkMatch[2]!)) {
       const a = doc.createElement('a');
@@ -318,8 +338,26 @@ function serializeInlineNode(node: Node): string {
   if (tag === 'br') return '\n';
   if (tag === 'input') return '';
 
+  const isInlineWrapper =
+    tag === 'span' ||
+    tag === 'strong' ||
+    tag === 'b' ||
+    tag === 'em' ||
+    tag === 'i' ||
+    tag === 'u' ||
+    tag === 's' ||
+    tag === 'strike' ||
+    tag === 'del' ||
+    tag === 'mark';
+  let endIdx = el.childNodes.length;
+  if (isInlineWrapper && endIdx > 0) {
+    const last = el.childNodes[endIdx - 1]!;
+    if (last.nodeType === 1 && (last as HTMLElement).tagName.toLowerCase() === 'br') {
+      endIdx -= 1;
+    }
+  }
   let inner = '';
-  for (let i = 0; i < el.childNodes.length; i += 1) {
+  for (let i = 0; i < endIdx; i += 1) {
     inner += serializeInlineNode(el.childNodes[i]!);
   }
   if (!inner) return '';
@@ -336,7 +374,7 @@ function serializeInlineNode(node: Node): string {
   if (tag === 'mark') return `==${inner}==`;
   if (tag === 'code') return `\`${inner}\``;
 
-  // Handle inline style hints emitted by Chromium/WebView2 execCommand
+  // Handle named inline text color and inline style hints emitted by Chromium/WebView2 execCommand
   if (tag === 'span') {
     let wrapped = inner;
     const fw = el.style?.fontWeight ?? '';
@@ -345,6 +383,11 @@ function serializeInlineNode(node: Node): string {
     const td = el.style?.textDecoration ?? '';
     if (td.includes('underline')) wrapped = `<u>${wrapped}</u>`;
     if (td.includes('line-through')) wrapped = `~~${wrapped}~~`;
+    const ovColor = el.getAttribute('data-ov-color');
+    if (ovColor && (VALID_TEXT_COLORS.has(ovColor) || HEX_COLOR_RE.test(ovColor))) {
+      const normalized = HEX_COLOR_RE.test(ovColor) ? ovColor.toLowerCase() : ovColor;
+      wrapped = `<span data-ov-color="${normalized}">${wrapped}</span>`;
+    }
     return wrapped;
   }
 

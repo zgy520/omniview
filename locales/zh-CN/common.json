@@ -2143,6 +2143,21 @@
     "distribute_h": "水平等距",
     "distribute_v": "垂直等距",
     "sections_label": "分区",
-    "pages_label": "页面"
+    "pages_label": "页面",
+    "fmt_text_color": "文字颜色",
+    "fmt_font_family": "字体",
+    "fmt_font_size": "字号",
+    "font_sans": "黑体",
+    "font_serif": "宋体",
+    "font_kai": "楷体",
+    "font_mono": "等宽",
+    "text_color_default": "默认颜色",
+    "text_color_red": "红色",
+    "text_color_orange": "橙色",
+    "text_color_amber": "琥珀",
+    "text_color_green": "绿色",
+    "text_color_blue": "蓝色",
+    "text_color_purple": "紫色",
+    "text_color_gray": "灰色"
   }
 }

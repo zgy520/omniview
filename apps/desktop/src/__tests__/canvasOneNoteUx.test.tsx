@@ -8,6 +8,7 @@ import {
   probeImageDimensionsFromBytes,
 } from '../components/canvas/imageSizing';
 import { NotesCanvasWorkspace } from '../components/canvas/NotesCanvasWorkspace';
+import { hexToHsv, hsvToHex } from '../components/canvas/ColorSpectrumPicker';
 import { notesClient } from '../services/notesClient';
 import { systemClient } from '../services/systemClient';
 import { setDirtyPromptResolver } from '../utils/dirtyGuardRegistry';
@@ -613,5 +614,303 @@ describe('OneNote-style infinite canvas UX', () => {
       fireEvent.click(screen.getByTestId('notes-pages-add-btn'));
     });
     expect(notesClient.createPage).toHaveBeenCalledWith('sec-1', 'Untitled Canvas');
+  });
+
+  it('auto-inherits paragraph indent on Enter, exits indent on double-Enter, and handles heading/list/code Enter & Backspace', async () => {
+    const snap: NotePageSnapshot = {
+      page: { id: 'pg-onenote', section_id: 'sec-1', title: 'Auto Indent', sort_order: 0, updated_at: 100 },
+      viewport: { x: 0, y: 0, zoom: 1 },
+      blocks: [makeTextBlock('b-auto', 80, 80, '# Title\n\tSecond line')],
+      edges: [],
+    };
+    setupTreeAndPage(snap);
+    await renderWithI18n(<NotesCanvasWorkspace viewId="v-onenote-auto-indent" />);
+    const textBlock = await screen.findByTestId('canvas-block-text');
+
+    fireEvent.mouseDown(textBlock, { button: 0, clientX: 90, clientY: 96 });
+    fireEvent.mouseUp(textBlock, { button: 0, clientX: 90, clientY: 96 });
+    const editor = await screen.findByTestId('canvas-block-textarea');
+
+    const sel = window.getSelection()!;
+    const setCaret = (node: Node, offset: number) => {
+      const r = document.createRange();
+      r.setStart(node, offset);
+      r.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(r);
+    };
+
+    // 1. Tab-indented line Enter -> inherits '\t' with caret right after '\t'; second Enter clears indent.
+    const line2 = editor.querySelector('p')!;
+    const line2Text = line2.firstChild as Text;
+    setCaret(line2Text, line2Text.length);
+    fireEvent.keyDown(editor, { key: 'Enter' });
+    const line3 = line2.nextElementSibling as HTMLParagraphElement;
+    expect(line3.tagName).toBe('P');
+    expect(line3.textContent).toBe('\t');
+    expect(sel.anchorOffset).toBe(1);
+
+    fireEvent.keyDown(editor, { key: 'Enter' });
+    expect(line3.textContent).toBe('');
+
+    // 2. Space-indented line Enter -> inherits 4 leading spaces.
+    line3.replaceChildren(document.createTextNode('    Four spaces'));
+    setCaret(line3.firstChild as Text, (line3.firstChild as Text).length);
+    fireEvent.keyDown(editor, { key: 'Enter' });
+    const line4 = line3.nextElementSibling as HTMLParagraphElement;
+    expect(line4.textContent).toBe('    ');
+    expect(sel.anchorOffset).toBe(4);
+
+    // 3. Mid-line split keeps indent on both lines.
+    line2.replaceChildren(document.createTextNode('\tFirstSecond'));
+    setCaret(line2.firstChild as Text, 6); // after '\tFirst'
+    fireEvent.keyDown(editor, { key: 'Enter' });
+    expect(line2.textContent).toBe('\tFirst');
+    expect(line2.nextElementSibling?.textContent).toBe('\tSecond');
+
+    // 4. Mid-heading split keeps <h1> and moves trailing text to <p>.
+    const h1 = editor.querySelector('h1')!;
+    h1.replaceChildren(document.createTextNode('HeadBody'));
+    setCaret(h1.firstChild as Text, 4);
+    fireEvent.keyDown(editor, { key: 'Enter' });
+    expect(h1.textContent).toBe('Head');
+    expect(h1.nextElementSibling?.tagName).toBe('P');
+    expect(h1.nextElementSibling?.textContent).toBe('Body');
+
+    // 5. Empty <li> Enter exits <ul> cleanly, and Backspace at start of <li> unwraps to <p>.
+    const ul = document.createElement('ul');
+    const li1 = document.createElement('li');
+    li1.textContent = 'Item';
+    const li2 = document.createElement('li');
+    li2.appendChild(document.createElement('br'));
+    ul.append(li1, li2);
+    editor.appendChild(ul);
+    setCaret(li2, 0);
+    fireEvent.keyDown(editor, { key: 'Enter' });
+    expect(ul.querySelectorAll('li')).toHaveLength(1);
+    expect(ul.nextElementSibling?.tagName).toBe('P');
+
+    setCaret(li1.firstChild as Text, 0);
+    fireEvent.keyDown(editor, { key: 'Backspace' });
+    expect(editor.querySelector('ul')).toBeNull();
+    expect(Array.from(editor.querySelectorAll('p')).some((p) => p.textContent === 'Item')).toBe(true);
+
+    // 6. Code block <pre><code>: Enter inserts '\n' + indent, double-Enter at end exits to <p>.
+    const pre = document.createElement('pre');
+    const code = document.createElement('code');
+    code.textContent = '  const x = 1;';
+    pre.appendChild(code);
+    editor.appendChild(pre);
+    setCaret(code.firstChild as Text, code.textContent.length);
+    fireEvent.keyDown(editor, { key: 'Enter' });
+    expect(code.textContent).toBe('  const x = 1;\n  ');
+    // Move to trailing '\n' edge (clear spaces) and press Enter to exit <pre>.
+    code.textContent = '  const x = 1;\n';
+    setCaret(code.firstChild as Text, code.textContent.length);
+    fireEvent.keyDown(editor, { key: 'Enter' });
+    expect(code.textContent).toBe('  const x = 1;');
+    expect(pre.nextElementSibling?.tagName).toBe('P');
+  });
+
+  it('applies inline/line text color, resets to default, and switches font family & font size without losing focus', async () => {
+    const snap: NotePageSnapshot = {
+      page: { id: 'pg-onenote', section_id: 'sec-1', title: 'Typography', sort_order: 0, updated_at: 100 },
+      viewport: { x: 0, y: 0, zoom: 1 },
+      blocks: [makeTextBlock('b-typo', 80, 80, 'Color me and style me')],
+      edges: [],
+    };
+    setupTreeAndPage(snap);
+    await renderWithI18n(<NotesCanvasWorkspace viewId="v-onenote-typo" />);
+    const textBlock = await screen.findByTestId('canvas-block-text');
+
+    fireEvent.mouseDown(textBlock, { button: 0, clientX: 90, clientY: 96 });
+    fireEvent.mouseUp(textBlock, { button: 0, clientX: 90, clientY: 96 });
+    const editor = await screen.findByTestId('canvas-block-textarea');
+
+    // Select "Color me" (chars 0..8) and apply red via top toolbar popover without blurring editor.
+    const textNode = editor.querySelector('p')!.firstChild as Text;
+    const sel = window.getSelection()!;
+    const range = document.createRange();
+    range.setStart(textNode, 0);
+    range.setEnd(textNode, 8);
+    sel.removeAllRanges();
+    sel.addRange(range);
+
+    const colorBtn = screen.getByTestId('richtext-text-color-btn');
+    fireEvent.mouseDown(colorBtn);
+    fireEvent.click(colorBtn);
+    const redSwatch = await screen.findByTestId('richtext-text-color-red');
+    fireEvent.mouseDown(redSwatch);
+    fireEvent.click(redSwatch);
+    expect(screen.getByTestId('canvas-block-textarea')).toBeInTheDocument();
+    expect(editor.querySelector('span[data-ov-color="red"]')?.textContent).toBe('Color me');
+
+    // Collapse caret inside red span and reset to default color.
+    const redSpan = editor.querySelector('span[data-ov-color="red"]')!;
+    const rReset = document.createRange();
+    rReset.setStart(redSpan.firstChild!, 2);
+    rReset.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(rReset);
+    fireEvent.mouseDown(colorBtn);
+    fireEvent.click(colorBtn);
+    const defaultSwatch = await screen.findByTestId('richtext-text-color-default');
+    fireEvent.mouseDown(defaultSwatch);
+    fireEvent.click(defaultSwatch);
+    expect(editor.querySelector('span[data-ov-color]')).toBeNull();
+
+    // Collapsed caret on whole line applies purple color.
+    const pText = editor.querySelector('p')!.firstChild as Text;
+    const rLine = document.createRange();
+    rLine.setStart(pText, 3);
+    rLine.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(rLine);
+    fireEvent.mouseDown(colorBtn);
+    fireEvent.click(colorBtn);
+    const purpleSwatch = await screen.findByTestId('richtext-text-color-purple');
+    fireEvent.mouseDown(purpleSwatch);
+    fireEvent.click(purpleSwatch);
+    expect(editor.querySelector('span[data-ov-color="purple"]')?.textContent).toBe('Color me and style me');
+
+    // Switch font family to Kai and font size to 20px via toolbar popovers.
+    const fontBtn = screen.getByTestId('richtext-font-family-btn');
+    fireEvent.mouseDown(fontBtn);
+    fireEvent.click(fontBtn);
+    const kaiItem = await screen.findByTestId('richtext-font-family-kai');
+    fireEvent.mouseDown(kaiItem);
+    fireEvent.click(kaiItem);
+
+    const sizeBtn = screen.getByTestId('richtext-font-size-btn');
+    fireEvent.mouseDown(sizeBtn);
+    fireEvent.click(sizeBtn);
+    const size20 = await screen.findByTestId('richtext-font-size-20');
+    fireEvent.mouseDown(size20);
+    fireEvent.click(size20);
+
+    // Exit edit mode and confirm rendered view preserves color, fontFamily, and fontSize.
+    fireEvent.blur(editor);
+    const rendered = await screen.findByTestId('canvas-richtext-rendered');
+    expect(rendered.style.fontSize).toBe('20px');
+    expect(rendered.style.fontFamily.toLowerCase()).toContain('kaiti');
+    expect(rendered.querySelector('span[data-ov-color="purple"]')?.textContent).toBe(
+      'Color me and style me',
+    );
+  });
+
+  it('supports HSV/Hex conversion and custom spectrum color picking without losing editor focus', async () => {
+    expect(hsvToHex(0, 1, 1)).toBe('#ff0000');
+    expect(hsvToHex(120, 1, 1)).toBe('#00ff00');
+    expect(hsvToHex(240, 1, 1)).toBe('#0000ff');
+    const roundHsv = hexToHsv('#ff4d8d');
+    expect(hsvToHex(roundHsv.h, roundHsv.s, roundHsv.v)).toBe('#ff4d8d');
+
+    const snap: NotePageSnapshot = {
+      page: { id: 'pg-onenote', section_id: 'sec-1', title: 'Spectrum', sort_order: 0, updated_at: 100 },
+      viewport: { x: 0, y: 0, zoom: 1 },
+      blocks: [makeTextBlock('b-spec', 80, 80, 'Pick custom color')],
+      edges: [],
+    };
+    setupTreeAndPage(snap);
+    await renderWithI18n(<NotesCanvasWorkspace viewId="v-onenote-spectrum" />);
+    const textBlock = await screen.findByTestId('canvas-block-text');
+
+    fireEvent.mouseDown(textBlock, { button: 0, clientX: 90, clientY: 96 });
+    fireEvent.mouseUp(textBlock, { button: 0, clientX: 90, clientY: 96 });
+    const editor = await screen.findByTestId('canvas-block-textarea');
+
+    const colorBtn = screen.getByTestId('richtext-text-color-btn');
+    fireEvent.mouseDown(colorBtn);
+    fireEvent.click(colorBtn);
+
+    const menu = await screen.findByTestId('richtext-text-color-menu');
+    expect(menu.className).toContain('w-56');
+
+    const svPad = screen.getByTestId('richtext-color-sv-pad');
+    const hueSlider = screen.getByTestId('richtext-color-hue-slider');
+    vi.spyOn(svPad, 'getBoundingClientRect').mockReturnValue({
+      left: 0, top: 0, right: 200, bottom: 100, width: 200, height: 100, x: 0, y: 0, toJSON: () => ({}),
+    });
+    vi.spyOn(hueSlider, 'getBoundingClientRect').mockReturnValue({
+      left: 0, top: 0, right: 200, bottom: 12, width: 200, height: 12, x: 0, y: 0, toJSON: () => ({}),
+    });
+
+    // Pick red hue (x=0) and pure saturated color (x=200, y=0 -> #ff0000).
+    // jsdom lacks a native PointerEvent constructor with clientX/clientY, so define them explicitly.
+    const firePointer = (el: Element, type: 'pointerDown' | 'pointerUp', clientX: number, clientY: number) => {
+      const ev = createEvent[type](el);
+      Object.defineProperty(ev, 'clientX', { value: clientX });
+      Object.defineProperty(ev, 'clientY', { value: clientY });
+      fireEvent(el, ev);
+    };
+    firePointer(hueSlider, 'pointerDown', 0, 6);
+    firePointer(hueSlider, 'pointerUp', 0, 6);
+    firePointer(svPad, 'pointerDown', 200, 0);
+    firePointer(svPad, 'pointerUp', 200, 0);
+
+    expect(screen.getByTestId('canvas-block-textarea')).toBeInTheDocument();
+    expect(screen.getByTestId('richtext-color-hex-value').textContent).toBe('#FF0000');
+    const span = editor.querySelector('span[data-ov-color="#ff0000"]') as HTMLElement;
+    expect(span?.textContent).toBe('Pick custom color');
+
+    fireEvent.blur(editor);
+    const rendered = await screen.findByTestId('canvas-richtext-rendered');
+    const renderedSpan = rendered.querySelector('span[data-ov-color="#ff0000"]') as HTMLElement;
+    expect(renderedSpan?.textContent).toBe('Pick custom color');
+    expect(renderedSpan?.style.color).toBeTruthy();
+  });
+
+  it('never pushes text down a line when coloring a paragraph with trailing <br> or triple-click (p1,0)->(p2,0) selection', async () => {
+    const snap: NotePageSnapshot = {
+      page: { id: 'pg-onenote', section_id: 'sec-1', title: 'No Shift', sort_order: 0, updated_at: 100 },
+      viewport: { x: 0, y: 0, zoom: 1 },
+      blocks: [makeTextBlock('b-noshift', 80, 80, 'Line one\nLine two')],
+      edges: [],
+    };
+    setupTreeAndPage(snap);
+    await renderWithI18n(<NotesCanvasWorkspace viewId="v-onenote-noshift" />);
+    const textBlock = await screen.findByTestId('canvas-block-text');
+
+    fireEvent.mouseDown(textBlock, { button: 0, clientX: 90, clientY: 96 });
+    fireEvent.mouseUp(textBlock, { button: 0, clientX: 90, clientY: 96 });
+    const editor = await screen.findByTestId('canvas-block-textarea');
+
+    // Simulate Chromium triple-click on Line one: selection ends at (Line two, 0).
+    const paragraphs = Array.from(editor.querySelectorAll('p'));
+    expect(paragraphs).toHaveLength(2);
+    const p1 = paragraphs[0]!;
+    const p2 = paragraphs[1]!;
+    p1.appendChild(document.createElement('br'));
+
+    const sel = window.getSelection()!;
+    const r = document.createRange();
+    r.setStart(p1, 0);
+    r.setEnd(p2, 0);
+    sel.removeAllRanges();
+    sel.addRange(r);
+
+    const colorBtn = screen.getByTestId('richtext-text-color-btn');
+    fireEvent.mouseDown(colorBtn);
+    fireEvent.click(colorBtn);
+    const redSwatch = await screen.findByTestId('richtext-text-color-red');
+    fireEvent.mouseDown(redSwatch);
+    fireEvent.click(redSwatch);
+
+    // Must keep exact 2 <p> elements, NO ghost empty <p>, NO <p> wrapped in <span>,
+    // trailing <br> stays OUTSIDE the color span, and Line two remains untouched.
+    const afterPs = Array.from(editor.querySelectorAll('p'));
+    expect(afterPs).toHaveLength(2);
+    expect(editor.querySelector('span p')).toBeNull();
+    const redSpan = afterPs[0]!.querySelector('span[data-ov-color="red"]');
+    expect(redSpan?.textContent).toBe('Line one');
+    expect(redSpan?.querySelector('br')).toBeNull();
+    expect(afterPs[1]!.querySelector('span[data-ov-color]')).toBeNull();
+    expect(afterPs[1]!.textContent).toBe('Line two');
+
+    // Blur and verify read mode keeps exact 2 lines (no blank extra line).
+    fireEvent.blur(editor);
+    const rendered = await screen.findByTestId('canvas-richtext-rendered');
+    expect(rendered.querySelectorAll('p')).toHaveLength(2);
+    expect(rendered.querySelector('span[data-ov-color="red"]')?.textContent).toBe('Line one');
   });
 });

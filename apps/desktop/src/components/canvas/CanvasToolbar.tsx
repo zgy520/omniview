@@ -1,4 +1,4 @@
-import type { RefObject } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { CanvasEdgeDto } from '../../generated/core';
 import {
@@ -14,13 +14,24 @@ import {
   IconUndo,
 } from '../Icons';
 import { ViewerMoreMenu } from '../ViewerMoreMenu';
-import { parseEdgeStyle, type EdgeCurveKind, type TextCardBg } from './blockSchemas';
+import {
+  parseEdgeStyle,
+  TEXT_FONT_FAMILIES,
+  TEXT_FONT_SIZES,
+  TEXT_FONT_STACKS,
+  type EdgeCurveKind,
+  type TextCardBg,
+  type TextFontFamily,
+} from './blockSchemas';
 import type { ActiveTextFormats } from './blocks/RichTextBlock';
+import { ColorSpectrumPicker, resolveTextColorCss } from './ColorSpectrumPicker';
 
 export type PaperStyle = 'blank' | 'dots' | 'lines' | 'grid';
 
 export interface CanvasTextFormatActions {
   bg: TextCardBg;
+  fontFamily: TextFontFamily;
+  fontSize: number;
   activeFormats?: ActiveTextFormats;
   onHeading: () => void;
   onBold: () => void;
@@ -31,6 +42,9 @@ export interface CanvasTextFormatActions {
   onTodo: () => void;
   onCode: () => void;
   onSetBg: (bg: TextCardBg) => void;
+  onSetTextColor: (color: string, commit?: boolean) => void;
+  onSetFontFamily: (family: TextFontFamily) => void;
+  onSetFontSize: (size: number) => void;
   onExportToFile: () => void;
 }
 
@@ -96,6 +110,30 @@ export function CanvasToolbar({
   onExportMarkdownDir,
 }: CanvasToolbarProps) {
   const { t } = useTranslation('common');
+  const [openFmtPopover, setOpenFmtPopover] = useState<'font' | 'size' | 'color' | null>(null);
+  const fmtPopWrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!textFormat) setOpenFmtPopover(null);
+  }, [textFormat]);
+
+  useEffect(() => {
+    if (!openFmtPopover) return;
+    const onPointerDown = (ev: PointerEvent) => {
+      if (!fmtPopWrapRef.current?.contains(ev.target as Node)) {
+        setOpenFmtPopover(null);
+      }
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setOpenFmtPopover(null);
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [openFmtPopover]);
 
   return (
     <div
@@ -156,10 +194,143 @@ export function CanvasToolbar({
 
         {textFormat && (
           <div
+            ref={fmtPopWrapRef}
             data-testid="canvas-text-format-bar"
             onMouseDown={(ev) => ev.preventDefault()}
             className="flex shrink-0 flex-wrap items-center gap-0.5"
           >
+            <span className="ov-divider" aria-hidden="true" />
+            <div className="relative shrink-0">
+              <button
+                type="button"
+                data-testid="richtext-font-family-btn"
+                aria-label={t('notes.fmt_font_family')}
+                title={t('notes.fmt_font_family')}
+                aria-haspopup="menu"
+                aria-expanded={openFmtPopover === 'font'}
+                onClick={() => setOpenFmtPopover((p) => (p === 'font' ? null : 'font'))}
+                className={`ov-btn-ghost ov-md-tool shrink-0 px-1.5 text-[11px] ${
+                  openFmtPopover === 'font' ? 'ov-btn-ghost-active' : ''
+                }`}
+              >
+                <span style={{ fontFamily: TEXT_FONT_STACKS[textFormat.fontFamily] }}>
+                  {t(`notes.font_${textFormat.fontFamily}`)}
+                </span>
+              </button>
+              {openFmtPopover === 'font' && (
+                <div
+                  role="menu"
+                  data-testid="richtext-font-family-menu"
+                  className="ov-popover absolute start-0 top-full z-40 mt-1 flex w-32 flex-col rounded-xl p-1 text-xs shadow-xl"
+                >
+                  {TEXT_FONT_FAMILIES.map((family) => (
+                    <button
+                      key={family}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={textFormat.fontFamily === family}
+                      data-testid={`richtext-font-family-${family}`}
+                      onClick={() => {
+                        textFormat.onSetFontFamily(family);
+                        setOpenFmtPopover(null);
+                      }}
+                      className={`ov-menu-item justify-between gap-2 rounded-lg py-1 ${
+                        textFormat.fontFamily === family ? 'ov-menu-item-active' : ''
+                      }`}
+                    >
+                      <span style={{ fontFamily: TEXT_FONT_STACKS[family] }}>
+                        {t(`notes.font_${family}`)}
+                      </span>
+                      {textFormat.fontFamily === family && <IconCheck size={12} className="shrink-0" />}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="relative shrink-0">
+              <button
+                type="button"
+                data-testid="richtext-font-size-btn"
+                aria-label={t('notes.fmt_font_size')}
+                title={t('notes.fmt_font_size')}
+                aria-haspopup="menu"
+                aria-expanded={openFmtPopover === 'size'}
+                onClick={() => setOpenFmtPopover((p) => (p === 'size' ? null : 'size'))}
+                className={`ov-btn-ghost ov-md-tool ov-num shrink-0 px-1.5 text-[11px] ${
+                  openFmtPopover === 'size' ? 'ov-btn-ghost-active' : ''
+                }`}
+              >
+                {textFormat.fontSize}
+              </button>
+              {openFmtPopover === 'size' && (
+                <div
+                  role="menu"
+                  data-testid="richtext-font-size-menu"
+                  className="ov-popover absolute start-0 top-full z-40 mt-1 flex w-20 flex-col rounded-xl p-1 text-xs shadow-xl"
+                >
+                  {TEXT_FONT_SIZES.map((sz) => (
+                    <button
+                      key={sz}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={textFormat.fontSize === sz}
+                      data-testid={`richtext-font-size-${sz}`}
+                      onClick={() => {
+                        textFormat.onSetFontSize(sz);
+                        setOpenFmtPopover(null);
+                      }}
+                      className={`ov-menu-item ov-num justify-between gap-1 rounded-lg py-1 ${
+                        textFormat.fontSize === sz ? 'ov-menu-item-active' : ''
+                      }`}
+                    >
+                      <span>{sz}</span>
+                      {textFormat.fontSize === sz && <IconCheck size={12} className="shrink-0" />}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="relative shrink-0">
+              <button
+                type="button"
+                data-testid="richtext-text-color-btn"
+                aria-label={t('notes.fmt_text_color')}
+                title={t('notes.fmt_text_color')}
+                aria-haspopup="menu"
+                aria-expanded={openFmtPopover === 'color'}
+                onClick={() => setOpenFmtPopover((p) => (p === 'color' ? null : 'color'))}
+                className={`ov-btn-ghost ov-md-tool shrink-0 ${
+                  openFmtPopover === 'color' ? 'ov-btn-ghost-active' : ''
+                }`}
+              >
+                <span className="flex flex-col items-center justify-center leading-none">
+                  <span className="text-[11px] font-semibold">A</span>
+                  <span
+                    aria-hidden="true"
+                    className="mt-[1px] h-[2px] w-3 rounded-full"
+                    style={{
+                      backgroundColor: resolveTextColorCss(textFormat.activeFormats?.textColor),
+                    }}
+                  />
+                </span>
+              </button>
+              {openFmtPopover === 'color' && (
+                <div
+                  role="menu"
+                  data-testid="richtext-text-color-menu"
+                  className="ov-popover absolute start-0 top-full z-40 mt-1 w-56 rounded-xl shadow-xl"
+                >
+                  <ColorSpectrumPicker
+                    value={textFormat.activeFormats?.textColor}
+                    onChange={(color, commit) => textFormat.onSetTextColor(color, commit)}
+                    onClose={() => setOpenFmtPopover(null)}
+                  />
+                </div>
+              )}
+            </div>
+
             <span className="ov-divider" aria-hidden="true" />
             <button
               type="button"

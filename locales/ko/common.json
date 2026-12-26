@@ -2143,6 +2143,21 @@
     "distribute_h": "가로 균등 배분",
     "distribute_v": "세로 균등 배분",
     "sections_label": "섹션",
-    "pages_label": "페이지"
+    "pages_label": "페이지",
+    "fmt_text_color": "글자색",
+    "fmt_font_family": "글꼴",
+    "fmt_font_size": "글자 크기",
+    "font_sans": "고딕",
+    "font_serif": "명조",
+    "font_kai": "해서",
+    "font_mono": "고정폭",
+    "text_color_default": "기본 색상",
+    "text_color_red": "빨강",
+    "text_color_orange": "주황",
+    "text_color_amber": "호박색",
+    "text_color_green": "초록",
+    "text_color_blue": "파랑",
+    "text_color_purple": "보라",
+    "text_color_gray": "회색"
   }
 }

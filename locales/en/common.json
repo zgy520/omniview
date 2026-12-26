@@ -2143,6 +2143,21 @@
     "distribute_h": "Distribute horizontally",
     "distribute_v": "Distribute vertically",
     "sections_label": "Sections",
-    "pages_label": "Pages"
+    "pages_label": "Pages",
+    "fmt_text_color": "Text color",
+    "fmt_font_family": "Font",
+    "fmt_font_size": "Font size",
+    "font_sans": "Sans",
+    "font_serif": "Serif",
+    "font_kai": "Kai",
+    "font_mono": "Mono",
+    "text_color_default": "Default color",
+    "text_color_red": "Red",
+    "text_color_orange": "Orange",
+    "text_color_amber": "Amber",
+    "text_color_green": "Green",
+    "text_color_blue": "Blue",
+    "text_color_purple": "Purple",
+    "text_color_gray": "Gray"
   }
 }

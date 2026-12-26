@@ -2143,6 +2143,21 @@
     "distribute_h": "水平方向に整列",
     "distribute_v": "垂直方向に整列",
     "sections_label": "セクション",
-    "pages_label": "ページ"
+    "pages_label": "ページ",
+    "fmt_text_color": "文字色",
+    "fmt_font_family": "フォント",
+    "fmt_font_size": "文字サイズ",
+    "font_sans": "ゴシック",
+    "font_serif": "明朝",
+    "font_kai": "楷書",
+    "font_mono": "等幅",
+    "text_color_default": "既定の色",
+    "text_color_red": "赤",
+    "text_color_orange": "オレンジ",
+    "text_color_amber": "琥珀",
+    "text_color_green": "緑",
+    "text_color_blue": "青",
+    "text_color_purple": "紫",
+    "text_color_gray": "グレー"
   }
 }

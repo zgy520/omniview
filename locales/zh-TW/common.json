@@ -2143,6 +2143,21 @@
     "distribute_h": "水平均分",
     "distribute_v": "垂直均分",
     "sections_label": "分區",
-    "pages_label": "頁面"
+    "pages_label": "頁面",
+    "fmt_text_color": "文字顏色",
+    "fmt_font_family": "字型",
+    "fmt_font_size": "字級",
+    "font_sans": "黑體",
+    "font_serif": "宋體",
+    "font_kai": "楷體",
+    "font_mono": "等寬",
+    "text_color_default": "預設顏色",
+    "text_color_red": "紅色",
+    "text_color_orange": "橙色",
+    "text_color_amber": "琥珀",
+    "text_color_green": "綠色",
+    "text_color_blue": "藍色",
+    "text_color_purple": "紫色",
+    "text_color_gray": "灰色"
   }
 }

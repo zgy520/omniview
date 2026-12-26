@@ -99,4 +99,40 @@ describe('wysiwygMarkdown safe DOM <-> Markdown serializer', () => {
     expect(unsafeHost.querySelector('a')).toBeNull();
     expect(domToMarkdown(unsafeHost)).toBe(unsafe);
   });
+
+  it('roundtrips allowlisted inline text colors, nested bold+color, and rejects untrusted colors/attrs', () => {
+    const colored = 'Normal <span data-ov-color="red">Red</span> and **<span data-ov-color="blue">Bold Blue</span>**';
+    expect(roundtrip(colored)).toBe(colored);
+
+    const host = document.createElement('div');
+    host.appendChild(markdownToSafeDom(colored, document));
+    const spans = Array.from(host.querySelectorAll('span[data-ov-color]'));
+    expect(spans).toHaveLength(2);
+    expect(spans[0]?.getAttribute('data-ov-color')).toBe('red');
+    expect(spans[1]?.getAttribute('data-ov-color')).toBe('blue');
+
+    const untrusted = '<span data-ov-color="evil" onclick="alert(1)">nope</span>';
+    const untrustedHost = document.createElement('div');
+    untrustedHost.appendChild(markdownToSafeDom(untrusted, document));
+    expect(untrustedHost.querySelector('span[data-ov-color]')).toBeNull();
+    expect(domToMarkdown(untrustedHost)).toBe(untrusted);
+
+    // Custom 6-digit hex color roundtrips cleanly and sets inline style.color.
+    const hexColored = '<span data-ov-color="#ff4d8d">Custom Pink</span>';
+    expect(roundtrip(hexColored)).toBe(hexColored);
+    const hexHost = document.createElement('div');
+    hexHost.appendChild(markdownToSafeDom('<span data-ov-color="#FF4D8D">Upper</span>', document));
+    const hexSpan = hexHost.querySelector('span[data-ov-color]') as HTMLElement;
+    expect(hexSpan?.getAttribute('data-ov-color')).toBe('#ff4d8d');
+    expect(hexSpan?.style.color).toBeTruthy();
+
+    // Malformed hex / non-hex CSS values are rejected.
+    for (const bad of ['#12345', '#zzzzzz', 'rgb(1,2,3)']) {
+      const badStr = `<span data-ov-color="${bad}">no</span>`;
+      const badHost = document.createElement('div');
+      badHost.appendChild(markdownToSafeDom(badStr, document));
+      expect(badHost.querySelector('span[data-ov-color]')).toBeNull();
+      expect(domToMarkdown(badHost)).toBe(badStr);
+    }
+  });
 });
