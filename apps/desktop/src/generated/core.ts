@@ -33,6 +33,8 @@ export type DocInvokeArgs = { docId: number, action: string, payload: JsonValue 
 
 export type ProviderInvokeArgs = { viewerKind: string, action: string, payload?: JsonValue | null, requestId?: number | null, };
 
+export type DomainInvokeArgs = { domain: string, action: string, payload?: JsonValue | null, requestId?: number | null, };
+
 export type DocOpenResponse = { doc_id: number, file_id: string, uri: string, viewer_kind: string, capabilities: DocumentCapabilities, metadata: DocumentMetadata, fast_fingerprint: string, canonical_key: string | null, identity_verified: boolean, last_anchor: AnchorCoordinate | null, zoom_scale: number, view_state: JsonValue | null, open_ms: number, };
 
 export type DocGetIdentityArgs = { docId: number, };
@@ -457,6 +459,7 @@ export type CoreCommandMap = {
   "doc_delete_bookmark": { request: DocDeleteBookmarkArgs; response: boolean };
   "doc_clear_bookmarks": { request: DocClearBookmarksArgs; response: number };
   "request_cancel": { request: RequestCancelArgs; response: null };
+  "domain_invoke": { request: DomainInvokeArgs; response: JsonValue };
   "prefs_get": { request: PrefsGetArgs; response: JsonValue | null };
   "prefs_set": { request: PrefsSetArgs; response: null };
   "entitlement_status": { request: undefined; response: EntitlementStatus };
@@ -522,6 +525,7 @@ export const CORE_COMMANDS = {
   docGetResourceStatus: "doc_get_resource_status",
   docInvoke: "doc_invoke",
   providerInvoke: "provider_invoke",
+  domainInvoke: "domain_invoke",
   docSetActive: "doc_set_active",
   docClose: "doc_close",
   docBeginReadingEpoch: "doc_begin_reading_epoch",

@@ -361,6 +361,7 @@ pub fn run() {
             commands::doc::doc_delete_bookmark,
             commands::doc::doc_clear_bookmarks,
             commands::doc::request_cancel,
+            commands::doc::domain_invoke,
             commands::explorer::explorer_locations,
             commands::explorer::explorer_snapshot_open,
             commands::explorer::explorer_snapshot_window,

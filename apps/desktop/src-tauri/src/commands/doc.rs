@@ -4,8 +4,8 @@ use omniview_engine::{
     DocBookmarkItem, DocClearBookmarksArgs, DocCloseArgs, DocDeleteBookmarkArgs,
     DocGetIdentityArgs, DocGetResourceStatusArgs, DocIdentity, DocInvokeArgs, DocListBookmarksArgs,
     DocListRecentArgs, DocOpenArgs, DocOpenResponse, DocRemoveRecentArgs, DocSaveReadingStateArgs,
-    DocSetActiveArgs, DocUpsertBookmarkArgs, HistoryApplyArgs, HistoryState, OpenHistory,
-    ProviderInvokeArgs, RequestCancelArgs, WorkspaceSaveArgs,
+    DocSetActiveArgs, DocUpsertBookmarkArgs, DomainInvokeArgs, HistoryApplyArgs, HistoryState,
+    OpenHistory, ProviderInvokeArgs, RequestCancelArgs, WorkspaceSaveArgs,
 };
 use tauri::{Manager, State};
 
@@ -286,6 +286,27 @@ pub(crate) async fn provider_invoke(
     spawn_engine(&state, move |engine| {
         engine.provider_invoke_args(ProviderInvokeArgs {
             viewer_kind,
+            action,
+            payload,
+            request_id,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn domain_invoke(
+    window: tauri::Window,
+    state: State<'_, AppState>,
+    domain: String,
+    action: String,
+    payload: Option<serde_json::Value>,
+    request_id: Option<u64>,
+) -> Result<serde_json::Value, AppError> {
+    validate_request_id(window.label(), request_id)?;
+    spawn_engine(&state, move |engine| {
+        engine.domain_invoke_args(DomainInvokeArgs {
+            domain,
             action,
             payload,
             request_id,

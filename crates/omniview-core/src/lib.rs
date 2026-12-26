@@ -2,6 +2,7 @@ pub mod anchor;
 pub mod collation;
 pub mod document;
 pub mod domain_event;
+pub mod domain_service;
 pub mod editor;
 pub mod error;
 pub mod event;
@@ -29,6 +30,7 @@ pub use document::{
     VfsWriter,
 };
 pub use domain_event::{DomainEvent, DomainEventSubscriber, ResourceMutationKind};
+pub use domain_service::{DomainInvokeContext, DomainService};
 pub use editor::{
     EditorCloseDraftArgs, EditorConfigKind, EditorCreateDraftArgs, EditorDiagnostic,
     EditorDiagnosticSeverity, EditorDiffRow, EditorDiffRowKind, EditorDiscardRecoveryArgs,

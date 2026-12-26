@@ -551,6 +551,138 @@ pub unsafe extern "C" fn omniview_request_cancel(
     }));
 }
 
+/// Unified polymorphic domain command dispatch (`fs`, `editor`, `notes`, and registered extensions).
+///
+/// # Safety
+/// `handle` must be valid; `domain_utf8` and `action_utf8` must be NUL-terminated UTF-8;
+/// `payload_json_utf8` may be null (treated as JSON `null`) or NUL-terminated UTF-8 JSON.
+#[no_mangle]
+pub unsafe extern "C" fn omniview_domain_invoke(
+    handle: *mut OmniViewEngineHandle,
+    domain_utf8: *const c_char,
+    action_utf8: *const c_char,
+    payload_json_utf8: *const c_char,
+    request_id: u64,
+) -> OvResult {
+    catch_unwind(AssertUnwindSafe(|| {
+        if handle.is_null() {
+            return OvResult::err(AppError::internal("null engine handle"));
+        }
+        let domain = match read_required_cstr(domain_utf8, "domain_utf8") {
+            Ok(s) => s,
+            Err(e) => return OvResult::err(e),
+        };
+        let action = match read_required_cstr(action_utf8, "action_utf8") {
+            Ok(s) => s,
+            Err(e) => return OvResult::err(e),
+        };
+        let payload = match read_optional_cstr(payload_json_utf8, "payload_json_utf8") {
+            Ok(Some(raw)) if !raw.trim().is_empty() => match serde_json::from_str(raw) {
+                Ok(v) => v,
+                Err(e) => {
+                    return OvResult::err(AppError::internal(format!("invalid json payload: {e}")))
+                }
+            },
+            Ok(_) => serde_json::Value::Null,
+            Err(e) => return OvResult::err(e),
+        };
+        match (&*handle)
+            .engine
+            .domain_invoke(domain, action, payload, request_id)
+        {
+            Ok(val) => OvResult::ok_json_bytes(serde_json::to_vec(&val)),
+            Err(e) => OvResult::err(e),
+        }
+    }))
+    .unwrap_or_else(|_| OvResult::err(AppError::internal("panic in omniview_domain_invoke")))
+}
+
+/// Zero-Base64 unified binary domain command dispatch (e.g. `notes.append_image_block`).
+///
+/// # Safety
+/// `handle` must be valid; `domain_utf8` and `action_utf8` must be NUL-terminated UTF-8;
+/// `header_json_utf8` may be null or NUL-terminated UTF-8 JSON; if `bytes_len > 0`, `bytes_ptr`
+/// must point to `bytes_len` readable bytes for the duration of the call.
+#[no_mangle]
+pub unsafe extern "C" fn omniview_domain_invoke_binary(
+    handle: *mut OmniViewEngineHandle,
+    domain_utf8: *const c_char,
+    action_utf8: *const c_char,
+    header_json_utf8: *const c_char,
+    bytes_ptr: *const u8,
+    bytes_len: usize,
+    request_id: u64,
+) -> OvResult {
+    catch_unwind(AssertUnwindSafe(|| {
+        if handle.is_null() {
+            return OvResult::err(AppError::internal("null engine handle"));
+        }
+        let domain = match read_required_cstr(domain_utf8, "domain_utf8") {
+            Ok(s) => s,
+            Err(e) => return OvResult::err(e),
+        };
+        let action = match read_required_cstr(action_utf8, "action_utf8") {
+            Ok(s) => s,
+            Err(e) => return OvResult::err(e),
+        };
+        let header = match read_optional_cstr(header_json_utf8, "header_json_utf8") {
+            Ok(Some(raw)) if !raw.trim().is_empty() => match serde_json::from_str(raw) {
+                Ok(v) => v,
+                Err(e) => {
+                    return OvResult::err(AppError::internal(format!("invalid json header: {e}")))
+                }
+            },
+            Ok(_) => serde_json::Value::Null,
+            Err(e) => return OvResult::err(e),
+        };
+        let bytes: &[u8] = if bytes_len == 0 {
+            &[]
+        } else if bytes_ptr.is_null() {
+            return OvResult::err(AppError::internal("null bytes_ptr with non-zero bytes_len"));
+        } else {
+            std::slice::from_raw_parts(bytes_ptr, bytes_len)
+        };
+        match (&*handle)
+            .engine
+            .domain_invoke_binary(domain, action, header, bytes, request_id)
+        {
+            Ok(val) => OvResult::ok_json_bytes(serde_json::to_vec(&val)),
+            Err(e) => OvResult::err(e),
+        }
+    }))
+    .unwrap_or_else(|_| OvResult::err(AppError::internal("panic in omniview_domain_invoke_binary")))
+}
+
+/// Reads a raw binary notes/canvas attachment (zero Base64) from CAS.
+///
+/// # Safety
+/// `handle` must be valid; `page_id_utf8` and `att_id_utf8` must be NUL-terminated UTF-8 strings.
+#[no_mangle]
+pub unsafe extern "C" fn omniview_read_notes_asset(
+    handle: *mut OmniViewEngineHandle,
+    page_id_utf8: *const c_char,
+    att_id_utf8: *const c_char,
+) -> OvResult {
+    catch_unwind(AssertUnwindSafe(|| {
+        if handle.is_null() {
+            return OvResult::err(AppError::internal("null engine handle"));
+        }
+        let page_id = match read_required_cstr(page_id_utf8, "page_id_utf8") {
+            Ok(s) => s,
+            Err(e) => return OvResult::err(e),
+        };
+        let att_id = match read_required_cstr(att_id_utf8, "att_id_utf8") {
+            Ok(s) => s,
+            Err(e) => return OvResult::err(e),
+        };
+        match (&*handle).engine.read_notes_asset(page_id, att_id) {
+            Ok(asset) => OvResult::ok_bytes(&asset.bytes, asset.mime),
+            Err(e) => OvResult::err(e),
+        }
+    }))
+    .unwrap_or_else(|_| OvResult::err(AppError::internal("panic in omniview_read_notes_asset")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -723,5 +855,190 @@ mod tests {
         // Destroying null handle must be a safe no-op
         unsafe { omniview_engine_destroy(ptr::null_mut()) };
         unsafe { omniview_request_cancel(ptr::null_mut(), 1) };
+
+        let dom = CString::new("notes").unwrap();
+        let act = CString::new("append_image_block").unwrap();
+        let bad_bin = unsafe {
+            omniview_domain_invoke_binary(
+                ptr::null_mut(),
+                dom.as_ptr(),
+                act.as_ptr(),
+                ptr::null(),
+                ptr::null(),
+                10,
+                0,
+            )
+        };
+        assert!(!bad_bin.ok);
+        unsafe { omniview_result_free(bad_bin) };
+    }
+
+    #[test]
+    fn ffi_domain_invoke_covers_fs_editor_notes_and_binary_assets() {
+        let root = std::env::temp_dir().join(format!("omniview_ffi_p2_{}", Uuid::new_v4()));
+        let work_dir = root.join("work");
+        fs::create_dir_all(&work_dir).expect("mkdir work");
+
+        let device_id = CString::new("ffi-p2-dev").unwrap();
+        let data_uri =
+            CString::new(uri_from_local_path(&root.join("data")).unwrap().as_str()).unwrap();
+        let cache_uri =
+            CString::new(uri_from_local_path(&root.join("cache")).unwrap().as_str()).unwrap();
+        let plugin_uri =
+            CString::new(uri_from_local_path(&root.join("plugins")).unwrap().as_str()).unwrap();
+        let log_uri =
+            CString::new(uri_from_local_path(&root.join("logs")).unwrap().as_str()).unwrap();
+        let locale = CString::new("en").unwrap();
+        let event_count = AtomicUsize::new(0);
+
+        let cfg = OvHostConfig {
+            platform_kind: 0,
+            form_factor: 0,
+            plugin_policy: 1,
+            device_id: device_id.as_ptr(),
+            app_data_dir_uri: data_uri.as_ptr(),
+            cache_dir_uri: cache_uri.as_ptr(),
+            plugin_dir_uri: plugin_uri.as_ptr(),
+            log_dir_uri: log_uri.as_ptr(),
+            system_locale: locale.as_ptr(),
+            event_cb: Some(count_events),
+            event_user_data: (&event_count as *const AtomicUsize) as *mut c_void,
+        };
+
+        let mut err_buf = OvBytes::empty();
+        let handle = unsafe { omniview_engine_create(&cfg, &mut err_buf) };
+        assert!(!handle.is_null(), "{}", bytes_to_str(&err_buf));
+        unsafe { omniview_bytes_free(err_buf) };
+
+        let call_domain = |domain: &str,
+                           action: &str,
+                           payload: serde_json::Value|
+         -> serde_json::Value {
+            let d = CString::new(domain).unwrap();
+            let a = CString::new(action).unwrap();
+            let p = CString::new(serde_json::to_string(&payload).unwrap()).unwrap();
+            let res =
+                unsafe { omniview_domain_invoke(handle, d.as_ptr(), a.as_ptr(), p.as_ptr(), 1) };
+            assert!(
+                res.ok,
+                "{domain}.{action} failed: {}",
+                bytes_to_str(&res.error_json)
+            );
+            let val: serde_json::Value = serde_json::from_str(&bytes_to_str(&res.data)).unwrap();
+            unsafe { omniview_result_free(res) };
+            val
+        };
+
+        // 1. fs.create_file
+        let parent_uri = uri_from_local_path(&work_dir).unwrap().as_str().to_string();
+        let created = call_domain(
+            "fs",
+            "create_file",
+            serde_json::json!({
+                "parentUri": parent_uri,
+                "name": "doc.md",
+                "initialText": "# Hello",
+                "opId": 1,
+            }),
+        );
+        let file_uri = created["uri"].as_str().unwrap().to_string();
+
+        // 2. editor lifecycle: open_file -> save -> create_draft -> save_as -> close_draft
+        let opened = call_domain(
+            "editor",
+            "open_file",
+            serde_json::json!({ "uri": file_uri }),
+        );
+        let draft_id = opened["draft_id"].as_str().unwrap().to_string();
+        let saved = call_domain(
+            "editor",
+            "save",
+            serde_json::json!({
+                "draftId": draft_id,
+                "content": "# Updated from FFI",
+                "encoding": "utf8",
+                "lineEnding": "lf",
+            }),
+        );
+        assert_eq!(saved["status"], "saved");
+        call_domain(
+            "editor",
+            "close_draft",
+            serde_json::json!({ "draftId": draft_id }),
+        );
+
+        // 3. notes lifecycle: ensure_default_page -> append_doc_ref
+        let page_snap = call_domain(
+            "notes",
+            "ensure_default_page",
+            serde_json::json!({
+                "defaultNotebookTitle": "Notebook",
+                "defaultSectionTitle": "Section",
+                "defaultPageTitle": "Board",
+            }),
+        );
+        let page_id = page_snap["page"]["id"].as_str().unwrap().to_string();
+        let doc_ref = call_domain(
+            "notes",
+            "append_doc_ref",
+            serde_json::json!({
+                "pageId": page_id,
+                "defaultNotebookTitle": "Notebook",
+                "defaultSectionTitle": "Section",
+                "defaultPageTitle": "Board",
+                "title": "doc.md",
+                "sourceUri": file_uri,
+                "viewerKind": "text",
+                "excerpt": "Updated from FFI",
+            }),
+        );
+        assert_eq!(doc_ref["block"]["block_type"], "doc_ref");
+
+        // 4. Binary domain invoke: notes.append_image_block + omniview_read_notes_asset
+        let png_bytes: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        let dom = CString::new("notes").unwrap();
+        let act = CString::new("append_image_block").unwrap();
+        let hdr = CString::new(
+            serde_json::to_string(&serde_json::json!({
+                "page_id": page_id,
+                "mime": "image/png",
+                "caption": "ffi-img",
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let bin_res = unsafe {
+            omniview_domain_invoke_binary(
+                handle,
+                dom.as_ptr(),
+                act.as_ptr(),
+                hdr.as_ptr(),
+                png_bytes.as_ptr(),
+                png_bytes.len(),
+                2,
+            )
+        };
+        assert!(bin_res.ok, "{}", bytes_to_str(&bin_res.error_json));
+        let bin_json: serde_json::Value =
+            serde_json::from_str(&bytes_to_str(&bin_res.data)).unwrap();
+        let att_id = bin_json["block"]["attachment_ids"][0]
+            .as_str()
+            .expect("attachment id")
+            .to_string();
+        unsafe { omniview_result_free(bin_res) };
+
+        let p_id_c = CString::new(page_id.as_str()).unwrap();
+        let a_id_c = CString::new(att_id.as_str()).unwrap();
+        let asset_res =
+            unsafe { omniview_read_notes_asset(handle, p_id_c.as_ptr(), a_id_c.as_ptr()) };
+        assert!(asset_res.ok, "{}", bytes_to_str(&asset_res.error_json));
+        assert_eq!(bytes_to_str(&asset_res.mime), "image/png");
+        let got_bytes =
+            unsafe { std::slice::from_raw_parts(asset_res.data.ptr, asset_res.data.len) };
+        assert_eq!(got_bytes, &png_bytes);
+        unsafe { omniview_result_free(asset_res) };
+
+        unsafe { omniview_engine_destroy(handle) };
+        let _ = fs::remove_dir_all(&root);
     }
 }

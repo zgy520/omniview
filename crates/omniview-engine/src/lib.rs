@@ -15,8 +15,8 @@ pub use engine::ipc::{
 };
 pub use engine::{
     parse_asset_uri_path, parse_epub_resource_route, parse_notes_asset_route, DocBookmarkItem,
-    DocInvokeArgs, DocOpenArgs, DocOpenResponse, DomainEventBus, EngineBuilder, ExplorerFilterKind,
-    ExplorerItem, ExplorerLocateResult, ExplorerLocations, ExplorerLookupArgs,
+    DocInvokeArgs, DocOpenArgs, DocOpenResponse, DomainEventBus, DomainInvokeArgs, EngineBuilder,
+    ExplorerFilterKind, ExplorerItem, ExplorerLocateResult, ExplorerLocations, ExplorerLookupArgs,
     ExplorerLookupResult, ExplorerRevalidateResult, ExplorerSearchCancelArgs, ExplorerSearchHit,
     ExplorerSearchStartArgs, ExplorerSearchStartResult, ExplorerSearchStepArgs,
     ExplorerSearchStepResult, ExplorerSnapshotCloseArgs, ExplorerSnapshotContinueArgs,

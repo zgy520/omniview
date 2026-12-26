@@ -389,11 +389,7 @@ impl OmniViewEngine {
         self.notes_port()?.stat_attachment_asset(page_id, att_id)
     }
 
-    pub(super) fn read_notes_asset(
-        &self,
-        page_id: &str,
-        att_id: &str,
-    ) -> Result<AssetPayload, AppError> {
+    pub fn read_notes_asset(&self, page_id: &str, att_id: &str) -> Result<AssetPayload, AppError> {
         self.notes_port()?.read_attachment_asset(page_id, att_id)
     }
 

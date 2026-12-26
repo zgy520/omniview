@@ -1,5 +1,6 @@
 mod asset;
 mod bookmarks;
+mod domain;
 mod editor;
 mod event_bus;
 pub mod explorer;
@@ -18,6 +19,7 @@ mod registry;
 mod resource_status;
 
 pub use asset::{parse_asset_uri_path, parse_epub_resource_route};
+pub use domain::DomainInvokeArgs;
 pub use event_bus::DomainEventBus;
 pub use explorer::{
     ExplorerFilterKind, ExplorerItem, ExplorerLocateResult, ExplorerLocations, ExplorerLookupArgs,
@@ -458,6 +460,7 @@ pub struct EngineBuilder {
     plugin_host: Arc<dyn PluginHostPort>,
     entitlement: Arc<EntitlementService>,
     providers: ProviderRegistry,
+    domain_services: HashMap<String, Arc<dyn omniview_core::DomainService>>,
     text_editor: Option<Arc<dyn omniview_core::TextEditorPort>>,
     notes: Option<Arc<dyn omniview_core::NotesPort>>,
     event_bus: Arc<DomainEventBus>,
@@ -517,6 +520,7 @@ impl EngineBuilder {
             plugin_host,
             entitlement,
             providers: ProviderRegistry::new(),
+            domain_services: HashMap::new(),
             text_editor: None,
             notes: None,
             event_bus: Arc::new(DomainEventBus::new()),
@@ -627,6 +631,16 @@ impl EngineBuilder {
         self
     }
 
+    /// Registers a pluggable [`omniview_core::DomainService`] handled via `domain_invoke`.
+    pub fn register_domain_service(
+        mut self,
+        service: Arc<dyn omniview_core::DomainService>,
+    ) -> Self {
+        self.domain_services
+            .insert(service.domain_id().to_string(), service);
+        self
+    }
+
     pub fn build(self) -> OmniViewEngine {
         if let Some(editor) = self.text_editor.as_ref() {
             self.event_bus
@@ -649,6 +663,7 @@ impl EngineBuilder {
             plugin_host: self.plugin_host,
             entitlement: self.entitlement,
             providers: self.providers,
+            domain_services: self.domain_services,
             text_editor: self.text_editor,
             notes: self.notes,
             event_bus: self.event_bus,
@@ -682,6 +697,7 @@ pub struct OmniViewEngine {
     plugin_host: Arc<dyn PluginHostPort>,
     entitlement: Arc<EntitlementService>,
     providers: ProviderRegistry,
+    domain_services: HashMap<String, Arc<dyn omniview_core::DomainService>>,
     text_editor: Option<Arc<dyn omniview_core::TextEditorPort>>,
     notes: Option<Arc<dyn omniview_core::NotesPort>>,
     pub(super) event_bus: Arc<DomainEventBus>,

@@ -137,6 +137,23 @@ export const docClient = {
     });
   },
 
+  /**
+   * Unified polymorphic domain command outlet (`fs`, `editor`, `notes`, and registered extensions).
+   */
+  async domainInvoke<T = unknown>(
+    domain: string,
+    action: string,
+    payload: unknown = null,
+    requestId = 0,
+  ): Promise<T> {
+    return invoke<T>(CORE_COMMANDS.domainInvoke, {
+      domain,
+      action,
+      payload,
+      requestId,
+    });
+  },
+
   async docBeginReadingEpoch(): Promise<number> {
     if (!isTauriRuntime()) return 1;
     return invokeCoreCommand(CORE_COMMANDS.docBeginReadingEpoch);
