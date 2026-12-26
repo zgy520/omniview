@@ -119,6 +119,22 @@ body,
   transition: background-color 100ms ease, color 100ms ease;
 }
 
+[data-hide-numbers] [data-source-number] { display: none; }
+
+.ov-context-menu {
+  inline-size: max-content;
+  min-inline-size: min(13rem, calc(100vw - 1rem));
+  max-inline-size: min(26rem, calc(100vw - 1rem));
+  max-block-size: calc(100vh - 1rem);
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
+
+.ov-context-menu > * { flex-shrink: 0; }
+.ov-context-menu > .ov-menu-separator:first-child,
+.ov-context-menu > .ov-menu-separator:last-child,
+.ov-context-menu > .ov-menu-separator + .ov-menu-separator { display: none; }
+
 .ov-menu-item:hover:not(:disabled),
 .ov-menu-item:focus-visible {
   background-color: var(--ov-popover-hover);

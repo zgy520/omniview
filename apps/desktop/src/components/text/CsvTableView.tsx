@@ -1,3 +1,4 @@
+import { contributeContextMenuItems } from '../../utils/contextMenuContributions';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useStructuredSurface } from './structuredBookmarks';
@@ -333,6 +334,11 @@ export function CsvTableView({
     };
   }, [selectedColStatsIdx, selectedCell, colCount, displayedRows, colLabels, externalColStats, columnRules]);
 
+  const applySort = (next: SortState | null) => {
+    if (onSortChange) onSortChange(next);
+    else setLocalSortState(next);
+  };
+
   const handleHeaderClick = (cIdx: number) => {
     setSelectedColStatsIdx(cIdx);
     onSelectStatsCol?.(cIdx);
@@ -341,11 +347,7 @@ export function CsvTableView({
       if (prev.dir === 'asc') return { colIndex: cIdx, dir: 'desc' };
       return null;
     };
-    if (onSortChange) {
-      onSortChange(computeNext(sortState));
-    } else {
-      setLocalSortState(computeNext);
-    }
+    applySort(computeNext(sortState));
   };
 
   const handleCopyCell = () => {
@@ -710,6 +712,15 @@ export function CsvTableView({
                       key={cIdx}
                       data-testid={`csv-cell-${row.lineNumber}-${cIdx}`}
                       title={cell}
+                      onContextMenu={() => {
+                        setSelectedCell({ rowLineNumber: row.lineNumber, colIndex: cIdx, colLabel: colLabels[cIdx] ?? '' });
+                        contributeContextMenuItems([
+                          { id: 'cell-copy', label: t('text_viewer.csv_copy_cell'), run: () => void navigator.clipboard?.writeText(cell).catch(() => {}) },
+                          { id: 'sort-asc', label: t('office_viewer.sort_asc'), run: () => applySort({ colIndex: cIdx, dir: 'asc' }) },
+                          { id: 'sort-desc', label: t('office_viewer.sort_desc'), run: () => applySort({ colIndex: cIdx, dir: 'desc' }) },
+                          ...(cell.trim() ? [{ id: 'filter-value', label: t('menu.filter_value'), run: () => handleFilterChange(cell) }] : []),
+                        ]);
+                      }}
                       onClick={() => {
                         setSelectedCell({
                           rowLineNumber: row.lineNumber,

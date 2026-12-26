@@ -1,3 +1,4 @@
+import { contributeContextMenuItems } from '../../../utils/contextMenuContributions';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useTransientHint } from '../../../hooks/useTransientHint';
@@ -467,6 +468,17 @@ export function LargeJsonTreeView({
             <div key={`${childPath}-${child.start_byte}`}>
               <div
                 data-testid={`lazy-json-node-${childPath}`}
+                onContextMenu={() => {
+                  setSelectedPath(childSegments);
+                  const group = { id: 'node-path', label: t('menu.copy_node_path') };
+                  const copy = (text: string) => void navigator.clipboard?.writeText(text).then(() => flashCopied(text)).catch(() => {});
+                  contributeContextMenuItems([
+                    { id: 'json-value', label: t('text_viewer.json_copy_value'), run: () => void handleCopyLazyNode(child, true) },
+                    { id: 'json-path', group, label: t('text_viewer.json_copy_path'), run: () => copy(childPath) },
+                    { id: 'json-pointer', group, label: t('text_viewer.json_copy_pointer'), run: () => copy(childPointer) },
+                    ...(isContainer ? [{ id: 'json-toggle', label: t(isOpen ? 'explorer.collapse' : 'explorer.expand'), run: () => toggleNode(childKey, child) }] : []),
+                  ]);
+                }}
                 data-start-byte={child.start_byte}
                 data-bm-byte={child.start_byte}
                 onClick={() => {

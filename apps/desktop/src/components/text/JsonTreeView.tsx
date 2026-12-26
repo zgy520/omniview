@@ -13,7 +13,7 @@ import {
   type JsonAstNode,
   type JsonPathSegment,
 } from './utils/jsonAst';
-import { clampContextMenuPosition } from '../../utils/contextMenuPosition';
+import { ContextMenu, MenuGroup } from '../ContextMenu';
 import { useTransientHint } from '../../hooks/useTransientHint';
 import { evaluateJsonPath } from './utils/jsonPath';
 import {
@@ -741,6 +741,12 @@ export function JsonTreeView({
 
   const handleTreeKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (visibleRows.length === 0) return;
+    if (selectedRow && (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10'))) {
+      e.preventDefault();
+      const rect = e.currentTarget.getBoundingClientRect();
+      setNodeMenu({ x: rect.x + 24, y: rect.y + 24, row: selectedRow });
+      return;
+    }
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       let nextIdx = selectedRowIdx + 1;
@@ -1417,22 +1423,9 @@ export function JsonTreeView({
       </div>
 
       {/* Node Right-Click Context Menu */}
-      {nodeMenu &&
-        (() => {
-          const clamped = clampContextMenuPosition(
-            nodeMenu.x,
-            nodeMenu.y,
-            fileActions ? 224 : 212,
-            fileActions ? 420 : 260,
-          );
-          return (
-            <div
-              ref={nodeMenuRef}
-              data-testid="json-node-context-menu"
-              role="menu"
-              style={{ left: `${clamped.x}px`, top: `${clamped.y}px` }}
-              className="ov-popover fixed z-50 flex max-h-[calc(100vh-16px)] min-w-52 flex-col gap-0.5 overflow-y-auto rounded-lg p-1 text-xs"
-            >
+      {nodeMenu && (
+        <ContextMenu key={nodeMenu.row.path} menuRef={nodeMenuRef} x={nodeMenu.x} y={nodeMenu.y}
+          testId="json-node-context-menu" onClose={() => setNodeMenu(null)}>
           <button
             type="button"
             role="menuitem"
@@ -1477,30 +1470,32 @@ export function JsonTreeView({
               </button>
             </>
           )}
-          <button
-            type="button"
-            role="menuitem"
-            data-testid="json-ctx-copy-path"
-            onClick={() => {
-              handleCopy(nodeMenu.row.path, 'path');
-              setNodeMenu(null);
-            }}
-            className="ov-menu-item text-start"
-          >
-            {t('text_viewer.json_copy_path')} ({nodeMenu.row.path})
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            data-testid="json-ctx-copy-pointer"
-            onClick={() => {
-              handleCopy(nodeMenu.row.pointer || '/', 'ptr');
-              setNodeMenu(null);
-            }}
-            className="ov-menu-item text-start"
-          >
-            {t('text_viewer.json_copy_pointer')}
-          </button>
+          <MenuGroup id="ctx-node-path" label={t('menu.copy_node_path')}>
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="json-ctx-copy-path"
+              onClick={() => {
+                handleCopy(nodeMenu.row.path, 'path');
+                setNodeMenu(null);
+              }}
+              className="ov-menu-item text-start"
+            >
+              {t('text_viewer.json_copy_path')} ({nodeMenu.row.path})
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="json-ctx-copy-pointer"
+              onClick={() => {
+                handleCopy(nodeMenu.row.pointer || '/', 'ptr');
+                setNodeMenu(null);
+              }}
+              className="ov-menu-item text-start"
+            >
+              {t('text_viewer.json_copy_pointer')}
+            </button>
+          </MenuGroup>
           {nodeMenu.row.isContainer && (
             <>
               <div className="my-0.5 border-t border-[var(--ov-border-subtle)]" />
@@ -1580,7 +1575,7 @@ export function JsonTreeView({
                 onRevealInFolder={fileActions.onRevealInFolder}
                 onOpenWithDefaultApp={fileActions.onOpenWithDefaultApp}
                 onCopyPath={fileActions.onCopyPath}
-                onCloseTab={undefined}
+                docId={fileActions.docId}
                 onAfterAction={() => setNodeMenu(null)}
                 testIds={{
                   reload: 'json-ctx-reload',
@@ -1591,9 +1586,8 @@ export function JsonTreeView({
               />
             </>
           )}
-            </div>
-          );
-        })()}
+        </ContextMenu>
+      )}
     </div>
   );
 }

@@ -174,7 +174,6 @@ export function ImageViewer({
   tab,
   onNavigateUri,
   onReloadTab,
-  onCloseTab,
   onOpenWithDefaultApp,
 }: ImageViewerProps) {
   const { t, i18n } = useTranslation('common');
@@ -2476,13 +2475,7 @@ export function ImageViewer({
   function handleStageContextMenu(e: ReactMouseEvent<HTMLDivElement>) {
     e.preventDefault();
     e.stopPropagation();
-    const menuWidth = 224;
-    const menuHeight = 380;
-    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
-    const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
-    const x = Math.max(8, Math.min(e.clientX, vw - menuWidth - 8));
-    const y = Math.max(8, Math.min(e.clientY, vh - menuHeight - 8));
-    setContextMenuPos({ x, y });
+    setContextMenuPos({ x: e.clientX, y: e.clientY });
   }
 
   const panCaps = canImagePan(info, scale, rotation, stageSize.w, stageSize.h);
@@ -3537,7 +3530,7 @@ export function ImageViewer({
           onOpenWithDefaultApp={handleOpenWithDefaultApp}
           onCopyPath={() => void handleCopyPath()}
           onRevealInFolder={handleRevealInFolder}
-          onCloseTab={onCloseTab ? () => onCloseTab(tab.doc_id) : undefined}
+          docId={tab.doc_id}
         />
       )}
 

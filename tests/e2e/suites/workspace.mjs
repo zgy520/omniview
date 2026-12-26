@@ -3,6 +3,108 @@ import { join } from 'node:path';
 
 export const workspace = [
   {
+    name: 'context-menu-targets', checks: ['UI-11:1', 'UI-11:2', 'UI-11:3', 'UI-11:4'],
+    async run({ open, right, wait, key, read, hit, expect }, app) {
+      await writeFile(join(app.dir, 'plain.txt'), '  example  text');
+      await open('plain.txt');
+      await wait("visible(id('log-line-0'))");
+      await read(`(() => {
+        const range = document.createRange();
+        range.selectNodeContents(q('[data-source-content]',id('log-line-0')));
+        getSelection().removeAllRanges(); getSelection().addRange(range);
+        return true;
+      })()`);
+      await right("id('log-line-0')");
+      await expect('plain selection focuses copy and excludes log and tab commands',
+        "active()===id('ctx-copy-selection') && !id('ctx-filter') && !id('ctx-inspect-line') && !id('ctx-close-tab')");
+      await key('Enter');
+      await expect('selection whitespace survives copy', "window.qaCopies.at(-1)?.text==='  example  text'");
+      await open('officeXlsx');
+      await wait("visible(id('office-sheet-scroller')) && visible(id('office-cell-ref'))");
+      const pos = await read(`(() => {
+        const r = id('office-sheet-scroller').getBoundingClientRect();
+        return { x:r.x+68, y:r.y+34 };
+      })()`);
+      for (const type of ['mousePressed','mouseReleased']) {
+        await app.send('Input.dispatchMouseEvent', { type, ...pos, button:'right', clickCount:1 });
+      }
+      await expect('sheet cell, not tab, owns menu',
+        "active()===id('ctx-viewer-cell-copy') && !!id('ctx-viewer-sort-desc') && !id('ctx-close-all') && !id('ctx-toggle-pin-tab-btn')");
+      await hit('ctx-viewer-cell-copy');
+      await expect('copy uses data from sheet', "window.qaCopies.length===2 && !!window.qaCopies[1].text");
+      for (const type of ['mousePressed','mouseReleased']) {
+        await app.send('Input.dispatchMouseEvent', { type, ...pos, button:'right', clickCount:1 });
+      }
+      await hit('ctx-copy-range');
+      await hit('ctx-viewer-row-copy');
+      await expect('row copy includes multiple cells', "window.qaCopies[2]?.text.includes('\\t')");
+      await open('pdfRich');
+      await wait("visible(id('pdf-text-layer-0'))");
+      await right("id('pdf-text-layer-0')");
+      await expect('page offers layout and search without destructive actions',
+        "!!id('ctx-layout') && !!id('ctx-find') && !id('ctx-close-all')");
+      await key('Escape');
+      await app.send('Emulation.setDeviceMetricsOverride', {width:760,height:250,deviceScaleFactor:1,mobile:false});
+      await right("tab('plain.txt')");
+      await expect('tab has close actions and bounded height', `(() => {
+        const menu=id('file-context-menu'), r=menu?.getBoundingClientRect();
+        return !!id('ctx-close-all') && r.top>=0 && r.bottom<=innerHeight && menu.scrollHeight>menu.clientHeight;
+      })()`);
+      await key('End');
+      await expect('last command scrolls into view', "active()===id('ctx-close-all') && active().getBoundingClientRect().bottom<=innerHeight");
+      await hit('ctx-file-actions');
+      await expect('submenu scopes file operations', "!!id('ctx-copy-path-btn') && !id('ctx-close-all')");
+      await key('Escape');
+      await expect('escape returns to trigger', "!!id('ctx-file-actions') && active()===id('ctx-file-actions')");
+      await key('Escape');
+      await expect('second escape dismisses menu', "!id('file-context-menu')");
+    },
+  },
+  {
+    name: 'context-menu-formats', checks: ['UI-11:1', 'UI-11:2', 'UI-11:3'],
+    async run({ open, right, wait, key, read, hit, click, expect }, app) {
+      await open('officeDocx');
+      await wait("text(id('docx-content-article')).includes('Cell 1')");
+      await read(`(() => {
+        const range = document.createRange();
+        range.selectNodeContents(find('td','Cell 1',id('docx-content-article')));
+        getSelection().removeAllRanges(); getSelection().addRange(range); return true;
+      })()`);
+      await right("find('td','Cell 1',id('docx-content-article'))");
+      await expect('Word selection commands', "!!id('ctx-viewer-docx-copy') && !!id('ctx-viewer-docx-find') && !id('ctx-file-actions')");
+      await hit('ctx-viewer-docx-copy');
+      await expect('Word selection copied', "window.qaCopies.at(-1)?.text.includes('Cell 1')");
+      await open('officePptx');
+      await wait("text(id('pptx-slide-stage')).includes('Architecture Deck')");
+      await right("id('pptx-slide-stage')");
+      await hit('ctx-viewer-slide-next');
+      await expect('PPT navigation', "text(id('pptx-slide-stage')).includes('Second slide body')");
+      for (const [file, body, toggle, node, action, expected] of [
+        ['audit.csv','id,value\n1,first\n2,second\n',null,'csv-cell-1-1','ctx-viewer-cell-copy','first'],
+        ['audit.xml','<root>\n<item>one</item>\n</root>','xml-tree-toggle-btn','xml-node-item','ctx-viewer-xml-path','item'],
+        ['audit.ini','[demo]\nalpha=one','config-view-toggle-btn','cfg-entry-1','ctx-viewer-config-value','one'],
+      ]) {
+        await writeFile(join(app.dir,file),body);
+        await open(file);
+        await wait(`tab('${file}')?.ariaSelected==='true' && visible(id('text-mode-source-btn')) && ${toggle ? `visible(id('${toggle}'))` : 'true'}`);
+        if (await read("id('text-mode-source-btn').ariaPressed==='true'")) {
+          if (toggle) await hit(toggle);
+          else await click("id('text-mode-source-btn').nextElementSibling");
+        }
+        await right(`id('${node}')`);
+        const before = await read('window.qaCopies.length');
+        await hit(action);
+        await expect(file+' copies actual content', `window.qaCopies.length>${before} && window.qaCopies.at(-1).text.includes('${expected}')`);
+      }
+      await open('imagePng');
+      await right("id('image-stage')");
+      await expect('image menu uses keyboard focus and no close action', "active()===id('image-ctx-copy-image') && !id('image-ctx-close-tab')");
+      await key('ArrowDown');
+      await expect('image down arrow', "active()===id('image-ctx-fit-window')");
+      await key('Escape');
+    },
+  },
+  {
     name: 'top-menu-navigation', checks: ['UI-10:1','UI-10:2','UI-10:3'],
     async run({ open, folder, wait, hit, key, click, expect, ctrl, type }, app) {
       const resize = height => app.send('Emulation.setDeviceMetricsOverride', {
@@ -436,7 +538,7 @@ export const workspace = [
       await expect('first file readable', `text(id('log-line-1')).includes('中文')`);
       await ctrl('w'); await hit('recent-favorite-btn');
       await expect('star adds the file to favorites', `text(id('home-favorite-row')).includes('unicode.txt')`);
-      await open('matches'); await right(`tab('matches.txt')`); await hit('ctx-toggle-favorite');
+      await open('matches'); await right(`tab('matches.txt')`); await hit('ctx-file-actions'); await hit('ctx-toggle-favorite');
       await ctrl('w');
       await expect('tab context menu adds another favorite', `all('[data-testid=home-favorite-row]').length===2`);
       await click(`id('home-favorite-pin-btn',find('[data-testid=home-favorite-row]','unicode.txt'))`);

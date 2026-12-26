@@ -624,6 +624,9 @@ export const explorer = [
       await ui.item('guide.md');
       await ui.expect('markdown preview has its link', `!!find('a','to chapter',id('explorer-preview')) || text(id('explorer-preview')).includes('to chapter')`);
       await ui.right(`find('a','to chapter')`);
+      await ui.expect('preview link has its own actions', `visible(id('ctx-viewer-md-open-link')) && visible(id('ctx-viewer-md-copy-link')) && !id('ctx-viewer-preview-reload') && !id('ctx-close-all')`);
+      await ui.key('Escape');
+      await ui.right(`find('h1','Guide',id('explorer-preview'))`);
       await ui.expect('preview has the document menu', `visible(id('file-context-menu')) && visible(id('ctx-viewer-preview-open')) && visible(id('ctx-open-default-app-btn'))`);
       await ui.key('Escape');
       await ui.click(`find('a','to chapter')`);

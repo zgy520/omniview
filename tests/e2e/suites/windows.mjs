@@ -36,9 +36,12 @@ export const windows = ['success', 'build-failure', 'missing-payload', 'accept-r
       await child.key('Escape');
       for (const [ui, name] of [[child,'unicode.txt'], [main,'matches.txt']]) {
         await ui.right(`tab('${name}')`);
+        await ui.hit('ctx-file-actions');
         await ui.hit('ctx-toggle-favorite');
         await ui.right(`tab('${name}')`);
+        await ui.hit('ctx-file-actions');
         await ui.expect(`${name} marked as a favorite`, `text(id('ctx-toggle-favorite')).includes('Remove from Favorites')`);
+        await ui.key('Escape');
         await ui.key('Escape');
       }
       const shared = join(app.dir, 'two-windows');

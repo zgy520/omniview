@@ -249,7 +249,7 @@ describe('WS-04 badges and entries', () => {
       render(
         <I18nextProvider i18n={i18n}>
           <ShellFileContextMenu
-            menu={{ x: 0, y: 0, uri: tab.uri, docId: tab.doc_id, viewerItems: [] }}
+            menu={{ origin: 'tab', x: 0, y: 0, uri: tab.uri, docId: tab.doc_id, viewerItems: [] }}
             menuRef={createRef<HTMLDivElement>()}
             tabs={[tab]}
             pinnedDocIds={[]}

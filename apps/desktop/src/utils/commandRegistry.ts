@@ -5,6 +5,8 @@ export interface ViewerPaletteCommand {
   label: string;
   shortcut?: string;
   keywords?: string;
+  /** Also offer this command on the document surface, outside a selection. */
+  inContextMenu?: boolean;
   run: () => void;
 }
 

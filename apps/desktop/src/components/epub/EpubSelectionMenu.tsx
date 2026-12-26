@@ -1,8 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { clampContextMenuPosition } from '../../utils/contextMenuPosition';
+import { ContextMenu } from '../ContextMenu';
 import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
-import { FileContextMenuActions, type ViewerFileContextActions } from '../FileContextMenuActions';
 import type { BookmarkPosition } from '../../viewers/bookmarkCapability';
 
 export interface EpubSelectionMenuState {
@@ -21,7 +20,6 @@ interface EpubSelectionMenuProps {
   onCopyCitation: (menu: EpubSelectionMenuState) => void;
   onSearchSelection: (text: string) => void;
   onAddBookmark?: (menu: EpubSelectionMenuState) => void;
-  fileActions?: ViewerFileContextActions;
   onClose: () => void;
 }
 
@@ -31,7 +29,6 @@ export function EpubSelectionMenu({
   onCopyCitation,
   onSearchSelection,
   onAddBookmark,
-  fileActions,
   onClose,
 }: EpubSelectionMenuProps) {
   const { t } = useTranslation('common');
@@ -39,10 +36,6 @@ export function EpubSelectionMenu({
 
   useEffect(() => {
     if (!menu) return;
-    const firstItem = menuRef.current?.querySelector<HTMLElement>(
-      '[role="menuitem"]:not([disabled])',
-    );
-    firstItem?.focus({ preventScroll: true });
     const onMouseDown = (e: MouseEvent) => {
       if (e.target instanceof Node && menuRef.current?.contains(e.target)) return;
       onClose();
@@ -60,41 +53,8 @@ export function EpubSelectionMenu({
 
   if (!menu) return null;
 
-  const clamped = clampContextMenuPosition(menu.x, menu.y, 224, fileActions ? 320 : 190);
-
   return (
-    <div
-      ref={menuRef}
-      data-testid="epub-selection-menu"
-      role="menu"
-      onKeyDown={(e) => {
-        const items = Array.from(
-          menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])') ?? [],
-        );
-        if (items.length === 0) return;
-        const active = document.activeElement as HTMLElement | null;
-        const curIdx = active ? items.indexOf(active) : -1;
-        if (e.key === 'ArrowDown') {
-          e.preventDefault();
-          const next = items[(curIdx + 1) % items.length];
-          next.focus({ preventScroll: true });
-        } else if (e.key === 'ArrowUp') {
-          e.preventDefault();
-          const prev = items[(curIdx - 1 + items.length) % items.length];
-          prev.focus({ preventScroll: true });
-        } else if (e.key === 'Home') {
-          e.preventDefault();
-          items[0].focus({ preventScroll: true });
-        } else if (e.key === 'End') {
-          e.preventDefault();
-          items[items.length - 1].focus({ preventScroll: true });
-        } else if (e.key === 'Tab') {
-          onClose();
-        }
-      }}
-      style={{ left: `${clamped.x}px`, top: `${clamped.y}px` }}
-      className="ov-popover fixed z-50 flex min-w-52 flex-col gap-0.5 rounded-lg p-1.5 text-xs"
-    >
+    <ContextMenu menuRef={menuRef} x={menu.x} y={menu.y} testId="epub-selection-menu" onClose={onClose}>
       <button
         type="button"
         role="menuitem"
@@ -103,7 +63,7 @@ export function EpubSelectionMenu({
           onCopy(menu.text);
           onClose();
         }}
-        className="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-start text-[var(--ov-popover-fg)] hover:bg-[var(--ov-popover-hover)]"
+        className="ov-menu-item justify-between"
       >
         <span>{t('epub_viewer.ctx_copy')}</span>
       </button>
@@ -116,9 +76,9 @@ export function EpubSelectionMenu({
           onCopyCitation(menu);
           onClose();
         }}
-        className="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-start text-[var(--ov-popover-fg)] hover:bg-[var(--ov-popover-hover)]"
+        className="ov-menu-item justify-between"
       >
-        <span>{t('epub_viewer.ctx_copy_citation')}</span>
+        <span>{t('menu.copy_citation')}</span>
       </button>
 
       <div className="my-0.5 h-px bg-[var(--ov-border-subtle)]" />
@@ -131,7 +91,7 @@ export function EpubSelectionMenu({
           onSearchSelection(menu.text);
           onClose();
         }}
-        className="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-start text-[var(--ov-popover-fg)] hover:bg-[var(--ov-popover-hover)]"
+        className="ov-menu-item justify-between"
       >
         <span>{t('epub_viewer.ctx_search_selection')}</span>
       </button>
@@ -145,30 +105,10 @@ export function EpubSelectionMenu({
           onAddBookmark?.(menu);
           onClose();
         }}
-        className="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-start text-[var(--ov-popover-fg)] hover:bg-[var(--ov-popover-hover)]"
+        className="ov-menu-item justify-between"
       >
         <span>{t('epub_viewer.ctx_add_bookmark')}</span>
       </button>
-
-      {fileActions && (
-        <>
-          <div className="my-1 border-t border-[var(--ov-border-subtle)]" />
-          <FileContextMenuActions
-            onReload={fileActions.onReload}
-            onRevealInFolder={fileActions.onRevealInFolder}
-            onOpenWithDefaultApp={fileActions.onOpenWithDefaultApp}
-            onCopyPath={fileActions.onCopyPath}
-            onCloseTab={undefined}
-            onAfterAction={onClose}
-            testIds={{
-              reload: 'epub-ctx-reload',
-              reveal: 'epub-ctx-reveal-folder',
-              openDefault: 'epub-ctx-open-default-app',
-              copyPath: 'epub-ctx-copy-path',
-            }}
-          />
-        </>
-      )}
-    </div>
+    </ContextMenu>
   );
 }

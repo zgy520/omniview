@@ -41,12 +41,11 @@ function makeSafeActions(overrides?: Partial<ViewerFileContextActions>): ViewerF
     onRevealInFolder: vi.fn(),
     onOpenWithDefaultApp: vi.fn(),
     onCopyPath: vi.fn(),
-    onCloseTab: vi.fn(),
     ...overrides,
   };
 }
 
-describe('S2 unified context menu file actions (Scheme A)', () => {
+describe('UI-11 context menu scope and navigation', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     useAppStore.setState({
@@ -57,7 +56,7 @@ describe('S2 unified context menu file actions (Scheme A)', () => {
     });
   });
 
-  it('TextViewer renders 5 file actions on empty-selection line right-click and omits Close Tab when text is selected', async () => {
+  it('Log rows separate file actions, selection and filters from tab management', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
     vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
@@ -113,49 +112,51 @@ describe('S2 unified context menu file actions (Scheme A)', () => {
 
     const line = await screen.findByTestId('log-line-0');
 
-    // Case 1: Empty selection -> all 5 file actions present
+    // File commands are reached through the group, never mixed with tab commands.
     vi.spyOn(window, 'getSelection').mockReturnValue({ toString: () => '' } as Selection);
     fireEvent.contextMenu(line, { clientX: 120, clientY: 120 });
 
     const menuEmpty = await screen.findByTestId('log-context-menu');
     expect(within(menuEmpty).getByTestId('ctx-inspect-line')).toBeInTheDocument();
+    fireEvent.click(within(menuEmpty).getByTestId('ctx-file-actions'));
     expect(within(menuEmpty).getByTestId('text-ctx-reload')).toBeInTheDocument();
     expect(within(menuEmpty).getByTestId('text-ctx-reveal-folder')).toBeInTheDocument();
     expect(within(menuEmpty).getByTestId('text-ctx-open-default-app')).toBeInTheDocument();
     expect(within(menuEmpty).getByTestId('text-ctx-copy-path')).toBeInTheDocument();
-    expect(within(menuEmpty).getByTestId('text-ctx-close-tab')).toBeInTheDocument();
+    expect(within(menuEmpty).queryByTestId('text-ctx-close-tab')).not.toBeInTheDocument();
 
     fireEvent.click(within(menuEmpty).getByTestId('text-ctx-reload'));
     expect(onReloadTab).toHaveBeenCalledWith(s2LogTab.doc_id);
 
     fireEvent.contextMenu(line, { clientX: 120, clientY: 120 });
-    fireEvent.click(within(await screen.findByTestId('log-context-menu')).getByTestId('text-ctx-copy-path'));
+    fireEvent.click(screen.getByTestId('ctx-file-actions'));
+    fireEvent.click(screen.getByTestId('text-ctx-copy-path'));
     await waitFor(() => {
       expect(writeText).toHaveBeenCalledWith('D:\\logs\\service.log');
     });
 
     fireEvent.contextMenu(line, { clientX: 120, clientY: 120 });
-    fireEvent.click(within(await screen.findByTestId('log-context-menu')).getByTestId('text-ctx-close-tab'));
-    expect(onCloseTab).toHaveBeenCalledWith(s2LogTab.doc_id);
+    fireEvent.click(screen.getByTestId('ctx-file-actions'));
+    fireEvent.click(screen.getByTestId('text-ctx-reveal-folder'));
+    expect(onRevealUri).toHaveBeenCalledWith(s2LogTab.uri);
+    expect(onCloseTab).not.toHaveBeenCalled();
 
-    // Case 2: Non-empty selection -> selection items stay on top + 4 safe file actions, NO Close Tab
     vi.spyOn(window, 'getSelection').mockReturnValue({ toString: () => 'ERROR' } as Selection);
     fireEvent.contextMenu(line, { clientX: 140, clientY: 140 });
 
     const menuSelected = await screen.findByTestId('log-context-menu');
     expect(within(menuSelected).getByTestId('ctx-highlight-selection')).toBeInTheDocument();
-    expect(within(menuSelected).getByTestId('ctx-filter-include')).toBeInTheDocument();
-    expect(within(menuSelected).getByTestId('text-ctx-reload')).toBeInTheDocument();
-    expect(within(menuSelected).getByTestId('text-ctx-reveal-folder')).toBeInTheDocument();
-    expect(within(menuSelected).getByTestId('text-ctx-open-default-app')).toBeInTheDocument();
-    expect(within(menuSelected).getByTestId('text-ctx-copy-path')).toBeInTheDocument();
-    expect(within(menuSelected).queryByTestId('text-ctx-close-tab')).not.toBeInTheDocument();
-
-    fireEvent.click(within(menuSelected).getByTestId('text-ctx-reveal-folder'));
-    expect(onRevealUri).toHaveBeenCalledWith(s2LogTab.uri);
+    expect(within(menuSelected).queryByTestId('ctx-file-actions')).not.toBeInTheDocument();
+    const filter = within(menuSelected).getByTestId('ctx-filter');
+    fireEvent.keyDown(filter, { key: 'ArrowRight' });
+    expect(screen.getByTestId('ctx-filter-include')).toBeInTheDocument();
+    fireEvent.keyDown(screen.getByTestId('ctx-back'), { key: 'ArrowLeft' });
+    expect(screen.getByTestId('ctx-filter')).toHaveFocus();
+    fireEvent.click(screen.getByTestId('ctx-copy-selection'));
+    expect(writeText).toHaveBeenCalledWith('ERROR');
   });
 
-  it('JsonTreeView node menu renders top copy actions + 4 safe file actions and omits Close Tab', async () => {
+  it('JsonTreeView node menu separates node paths from file actions and omits Close Tab', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
     const actions = makeSafeActions();
 
@@ -179,7 +180,10 @@ describe('S2 unified context menu file actions (Scheme A)', () => {
 
     const menu = await screen.findByTestId('json-node-context-menu');
     expect(within(menu).getByTestId('json-ctx-copy-value')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('ctx-node-path'));
     expect(within(menu).getByTestId('json-ctx-copy-path')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('ctx-back'));
+    fireEvent.click(screen.getByTestId('ctx-file-actions'));
     expect(within(menu).getByTestId('json-ctx-reload')).toBeInTheDocument();
     expect(within(menu).getByTestId('json-ctx-reveal-folder')).toBeInTheDocument();
     expect(within(menu).getByTestId('json-ctx-open-default-app')).toBeInTheDocument();
@@ -191,20 +195,19 @@ describe('S2 unified context menu file actions (Scheme A)', () => {
     expect(screen.queryByTestId('json-node-context-menu')).not.toBeInTheDocument();
   });
 
-  it('PdfSelectionContextMenu keeps top selection actions, adds 4 safe file actions without Close Tab, and clamps near viewport edge', async () => {
+  it('PdfSelectionContextMenu keeps top selection actions, omits unrelated file actions, and clamps near viewport edge', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
-    const actions = makeSafeActions();
+    const copy = vi.fn();
     const onClose = vi.fn();
 
     render(
       <I18nextProvider i18n={i18n}>
         <PdfSelectionContextMenu
           menu={{ x: 1180, y: 740, text: 'hello pdf', pageIndex: 0 }}
-          onCopyRaw={vi.fn()}
+          onCopyRaw={copy}
           onCopySmart={vi.fn()}
           onSearchSelection={vi.fn()}
           onAddBookmark={vi.fn()}
-          fileActions={actions}
           onClose={onClose}
         />
       </I18nextProvider>,
@@ -213,35 +216,32 @@ describe('S2 unified context menu file actions (Scheme A)', () => {
     const menu = screen.getByTestId('pdf-selection-context-menu');
     expect(within(menu).getByTestId('pdf-ctx-copy-raw')).toBeInTheDocument();
     expect(within(menu).getByTestId('pdf-ctx-bookmark')).toBeInTheDocument();
-    expect(within(menu).getByTestId('pdf-ctx-reload')).toBeInTheDocument();
-    expect(within(menu).getByTestId('pdf-ctx-reveal-folder')).toBeInTheDocument();
-    expect(within(menu).getByTestId('pdf-ctx-open-default-app')).toBeInTheDocument();
-    expect(within(menu).getByTestId('pdf-ctx-copy-path')).toBeInTheDocument();
+    expect(within(menu).queryByTestId('ctx-file-actions')).not.toBeInTheDocument();
+    expect(within(menu).getAllByRole('menuitem')).toHaveLength(4);
     expect(within(menu).queryByText('Close Tab')).not.toBeInTheDocument();
 
-    // Clamped inside default 1280x720 jsdom viewport (1180+224 > 1280, 740+320 > 720)
-    expect(parseInt(menu.style.left, 10)).toBeLessThan(1180);
+    // Clamp to the viewport even when jsdom has no measured popover size.
+    expect(parseInt(menu.style.insetInlineStart, 10)).toBeLessThan(1180);
     expect(parseInt(menu.style.top, 10)).toBeLessThan(720);
 
-    fireEvent.click(within(menu).getByTestId('pdf-ctx-copy-path'));
-    expect(actions.onCopyPath).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(menu).getByTestId('pdf-ctx-copy-raw'));
+    expect(copy).toHaveBeenCalledWith('hello pdf');
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('EpubSelectionMenu keeps top selection actions, adds 4 safe file actions without Close Tab, and clamps near viewport edge', async () => {
+  it('EpubSelectionMenu keeps top selection actions, omits unrelated file actions, and clamps near viewport edge', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
-    const actions = makeSafeActions();
+    const copy = vi.fn();
     const onClose = vi.fn();
 
     render(
       <I18nextProvider i18n={i18n}>
         <EpubSelectionMenu
           menu={{ x: 1180, y: 740, text: 'hello epub', blockIndex: 1, charOffset: 0 }}
-          onCopy={vi.fn()}
+          onCopy={copy}
           onCopyCitation={vi.fn()}
           onSearchSelection={vi.fn()}
           onAddBookmark={vi.fn()}
-          fileActions={actions}
           onClose={onClose}
         />
       </I18nextProvider>,
@@ -250,21 +250,19 @@ describe('S2 unified context menu file actions (Scheme A)', () => {
     const menu = screen.getByTestId('epub-selection-menu');
     expect(within(menu).getByTestId('epub-ctx-copy')).toBeInTheDocument();
     expect(within(menu).getByTestId('epub-ctx-bookmark')).toBeInTheDocument();
-    expect(within(menu).getByTestId('epub-ctx-reload')).toBeInTheDocument();
-    expect(within(menu).getByTestId('epub-ctx-reveal-folder')).toBeInTheDocument();
-    expect(within(menu).getByTestId('epub-ctx-open-default-app')).toBeInTheDocument();
-    expect(within(menu).getByTestId('epub-ctx-copy-path')).toBeInTheDocument();
+    expect(within(menu).queryByTestId('ctx-file-actions')).not.toBeInTheDocument();
+    expect(within(menu).getAllByRole('menuitem')).toHaveLength(4);
     expect(within(menu).queryByText('Close Tab')).not.toBeInTheDocument();
 
-    expect(parseInt(menu.style.left, 10)).toBeLessThan(1180);
+    expect(parseInt(menu.style.insetInlineStart, 10)).toBeLessThan(1180);
     expect(parseInt(menu.style.top, 10)).toBeLessThan(720);
 
-    fireEvent.click(within(menu).getByTestId('epub-ctx-reload'));
-    expect(actions.onReload).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(menu).getByTestId('epub-ctx-copy'));
+    expect(copy).toHaveBeenCalledWith('hello epub');
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('ImageContextMenu clamps near bottom-right viewport edge while keeping all 5 file actions', async () => {
+  it('ImageContextMenu clamps near bottom-right viewport edge with a file submenu', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
     const actions = makeSafeActions();
 
@@ -284,17 +282,17 @@ describe('S2 unified context menu file actions (Scheme A)', () => {
           onRevealInFolder={actions.onRevealInFolder}
           onOpenWithDefaultApp={actions.onOpenWithDefaultApp}
           onCopyPath={actions.onCopyPath!}
-          onCloseTab={actions.onCloseTab}
         />
       </I18nextProvider>,
     );
 
     const menu = screen.getByTestId('image-context-menu');
+    fireEvent.click(screen.getByTestId('ctx-file-actions'));
     expect(within(menu).getByTestId('image-ctx-reload')).toBeInTheDocument();
     expect(within(menu).getByTestId('image-ctx-reveal-folder')).toBeInTheDocument();
     expect(within(menu).getByTestId('image-ctx-open-default-app')).toBeInTheDocument();
     expect(within(menu).getByTestId('image-ctx-copy-path')).toBeInTheDocument();
-    expect(within(menu).getByTestId('image-ctx-close-tab')).toBeInTheDocument();
+    expect(within(menu).queryByTestId('image-ctx-close-tab')).not.toBeInTheDocument();
     expect(parseInt(menu.style.insetInlineStart, 10)).toBeLessThan(1200);
     expect(parseInt(menu.style.top, 10)).toBeLessThan(720);
   });

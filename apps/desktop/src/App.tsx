@@ -23,7 +23,8 @@ import { ImageCompareBar } from './components/image/ImageCompareBar';
 import { ShellTopMenubar } from './components/shell/ShellTopMenubar';
 import { ShellQuickTools } from './components/shell/ShellQuickTools';
 import { ShellStatusBar } from './components/shell/ShellStatusBar';
-import { ShellFileContextMenu } from './components/shell/ShellFileContextMenu';
+import { FileFavorites } from './components/FileContextMenuActions';
+import { ShellFileContextMenu, type FileContextMenuState } from './components/shell/ShellFileContextMenu';
 import {
   FileTypeBadgeIcon,
   IconArrowLeft,
@@ -363,14 +364,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     null,
   );
   const [statusSlotEl, setStatusSlotEl] = useState<HTMLDivElement | null>(null);
-  const [fileContextMenu, setFileContextMenu] = useState<{
-    x: number;
-    y: number;
-    uri: string;
-    docId: number | null;
-    /** Entries the active viewer added for the right-clicked spot, shown first. */
-    viewerItems: ContextMenuContribution[];
-  } | null>(null);
+  const [fileContextMenu, setFileContextMenu] = useState<FileContextMenuState | null>(null);
   const [draggingOver, setDraggingOver] = useState<boolean>(false);
   const [adPrivacyConsent, setAdPrivacyConsent] = useState<boolean>(false);
   const [snapshotHotkey, setSnapshotHotkey] = useState<GlobalHotkeyStatus | null>(null);
@@ -1211,7 +1205,10 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         setFileContextMenu(null);
       }
     };
-    const dismissContextMenu = () => setFileContextMenu(null);
+    const dismissContextMenu = (e: Event) => {
+      if (e.target instanceof Node && contextMenuRef.current?.contains(e.target)) return;
+      setFileContextMenu(null);
+    };
     window.addEventListener('mousedown', onPointerDown);
     if (fileContextMenu) {
       window.addEventListener('blur', dismissContextMenu);
@@ -1625,6 +1622,11 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     },
     [handleToggleFavoriteByInput],
   );
+
+  const contextFavorites = useMemo(() => ({
+    uris: favoriteUriSet, toggle: handleToggleFavoriteByUri, shortcuts: shortcutOverrides,
+    previewUris: new Set(tabs.filter(isPreviewTab).map(tab => tab.uri)),
+  }), [favoriteUriSet, handleToggleFavoriteByUri, shortcutOverrides, tabs]);
 
   const handleToggleFavoritePin = useCallback(
     (uri: string) => {
@@ -2420,21 +2422,16 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     uri: string,
     docId: number | null,
     viewerItems: ContextMenuContribution[] = [],
+    origin: FileContextMenuState['origin'] = 'file',
   ) {
     e.preventDefault();
     e.stopPropagation();
-    const menuWidth = 224;
-    const menuHeight = (docId !== null ? 288 : 96) + viewerItems.length * 30;
-    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
-    const vh = typeof window !== 'undefined' ? window.innerHeight : 720;
     // A right click inside a document frame (EPUB books) reports frame coordinates.
     const point = toTopClientPoint(e.target as Node, e.clientX, e.clientY);
-    const x = Math.max(8, Math.min(point.x, vw - menuWidth));
-    const y = Math.max(8, Math.min(point.y, vh - menuHeight));
     setFileMenuOpen(false);
     setViewMenuOpen(false);
     setTabMenuOpen(false);
-    setFileContextMenu({ x, y, uri, docId, viewerItems });
+    setFileContextMenu({ ...point, uri, docId, viewerItems, origin });
   }
 
   function handleAppContextMenu(e: ReactMouseEvent<HTMLDivElement>) {
@@ -2469,7 +2466,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
       // Content of a document frame belongs to the workspace that shows the frame.
       mainWorkspaceRef.current?.contains(topLevelHost(target))
     ) {
-      openFileContextMenu(e, focusedTab.uri, focusedTab.doc_id, viewerItems);
+      openFileContextMenu(e, focusedTab.uri, focusedTab.doc_id, viewerItems, 'body');
     } else {
       setFileContextMenu(null);
     }
@@ -3528,6 +3525,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     : (secondaryTab?.metadata.title ?? '');
 
   return (
+    <FileFavorites.Provider value={contextFavorites}>
     <ShellSlotsProvider statusSlot={statusSlotEl}>
       <div
         onContextMenu={handleAppContextMenu}
@@ -3796,7 +3794,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
               setTabMenuOpen((o) => !o);
             }}
             onCloseTabMenu={() => setTabMenuOpen(false)}
-            onOpenContextMenu={openFileContextMenu}
+            onOpenContextMenu={(e, uri, id) => openFileContextMenu(e, uri, id, [], 'tab')}
             showFilePaths={recordRecentFiles}
             wakeErrorDocIds={Object.keys(wakeErrors).map(Number)}
             pinnedDocIds={pinnedDocIds}
@@ -4380,7 +4378,6 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         directoryTabs={directoryTabs}
         viewOrder={viewOrder}
         pinnedDocIds={pinnedDocIds}
-        favoriteUris={favoriteUriSet}
         shortcutOverrides={shortcutOverrides}
         onCloseMenu={() => setFileContextMenu(null)}
         onReloadTab={(docId) => void handleReloadTab(docId)}
@@ -4390,11 +4387,6 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         onTogglePinTab={togglePinTab}
         onDuplicateTab={(docId) => void handleDuplicateTab(docId)}
         onDuplicateInSplit={(docId) => void handleDuplicateTab(docId, true)}
-        onToggleFavorite={
-          fileContextMenu && !isEphemeralUri(fileContextMenu.uri)
-            ? handleToggleFavoriteByUri
-            : undefined
-        }
         onDetachTab={
           fileContextMenu && fileContextMenu.docId !== null
             ? (docId) => void handleDetachTab(docId)
@@ -4407,5 +4399,6 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
       />
       </div>
     </ShellSlotsProvider>
+    </FileFavorites.Provider>
   );
 }

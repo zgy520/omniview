@@ -1,13 +1,21 @@
-import { useLayoutEffect, useState, type RefObject } from 'react';
+import type { RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TextLineSlice } from '../../types/engine';
-import { clampContextMenuPosition } from '../../utils/contextMenuPosition';
+import { ContextMenu, MenuGroup } from '../ContextMenu';
 import { FileContextMenuActions, type ViewerFileContextActions } from '../FileContextMenuActions';
 import type { TextLineContextMenuPayload } from './TextLineViewport';
 
 export interface TextContextMenuProps {
   menu: TextLineContextMenuPayload | null;
   menuRef: RefObject<HTMLDivElement | null>;
+  log: boolean;
+  wrap: boolean;
+  showNumbers: boolean;
+  onToggleNumbers?: () => void;
+  onToggleWrap: () => void;
+  onFind: (text: string) => void;
+  onBookmark?: (line: TextLineSlice) => void;
+  onSelectAll?: () => void;
   onHighlightSelection: (text: string) => void;
   onQuickFilter: (kind: 'include' | 'exclude', token: string) => void;
   onInspectLine: (line: TextLineSlice) => void;
@@ -18,6 +26,7 @@ export interface TextContextMenuProps {
 export function TextContextMenu({
   menu,
   menuRef,
+  log, wrap, showNumbers, onToggleNumbers, onToggleWrap, onFind, onBookmark, onSelectAll,
   onHighlightSelection,
   onQuickFilter,
   onInspectLine,
@@ -25,117 +34,39 @@ export function TextContextMenu({
   onClose,
 }: TextContextMenuProps) {
   const { t } = useTranslation('common');
-  const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
-
-  useLayoutEffect(() => {
-    if (!menu) {
-      setPos(null);
-      return;
-    }
-    const estW = fileActions ? 224 : 200;
-    const estH = fileActions
-      ? (menu.selectedText ? 310 : 224)
-      : (menu.selectedText ? 156 : 44);
-    const el = menuRef.current;
-    const rect = el ? el.getBoundingClientRect() : null;
-    const w = rect && rect.width > 0 ? rect.width : estW;
-    const h = rect && rect.height > 0 ? rect.height : estH;
-    setPos(clampContextMenuPosition(menu.x, menu.y, w, h));
-  }, [fileActions, menu, menuRef]);
-
   if (!menu) return null;
-
-  const fallbackPos = clampContextMenuPosition(
-    menu.x,
-    menu.y,
-    fileActions ? 224 : 200,
-    fileActions ? (menu.selectedText ? 310 : 224) : (menu.selectedText ? 156 : 44),
+  const { line, selectedText } = menu;
+  const token = selectedText.trim();
+  const item = (id: string, label: string, action: () => void) => (
+    <button type="button" role="menuitem" data-testid={id} className="ov-menu-item"
+      onClick={() => { onClose(); action(); }}>{label}</button>
   );
-  const effectivePos = pos ?? fallbackPos;
-
+  const copy = (value: string) => void navigator.clipboard?.writeText(value).catch(() => {});
   return (
-    <div
-      ref={menuRef}
-      data-testid="log-context-menu"
-      role="menu"
-      style={{ left: `${effectivePos.x}px`, top: `${effectivePos.y}px` }}
-      onClick={(e) => e.stopPropagation()}
-      className="ov-popover fixed z-50 flex min-w-52 flex-col gap-0.5 rounded-lg p-1 text-xs"
-    >
-      {menu.selectedText && (
-        <>
-          <button
-            type="button"
-            role="menuitem"
-            data-testid="ctx-highlight-selection"
-            onClick={() => {
-              onHighlightSelection(menu.selectedText);
-              onClose();
-            }}
-            className="ov-menu-item text-start"
-          >
-            {t('text_viewer.ctx_highlight')}
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            data-testid="ctx-filter-include"
-            onClick={() => {
-              onQuickFilter('include', menu.selectedText);
-              onClose();
-            }}
-            className="ov-menu-item text-start"
-          >
-            {t('text_viewer.ctx_filter_include')}
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            data-testid="ctx-filter-exclude"
-            onClick={() => {
-              onQuickFilter('exclude', menu.selectedText);
-              onClose();
-            }}
-            className="ov-menu-item text-start"
-          >
-            {t('text_viewer.ctx_filter_exclude')}
-          </button>
-          <div className="my-0.5 border-t border-[var(--ov-border-subtle)]" />
-        </>
-      )}
-      <button
-        type="button"
-        role="menuitem"
-        data-testid="ctx-inspect-line"
-        onClick={() => {
-          onInspectLine(menu.line);
-          onClose();
-        }}
-        className="ov-menu-item text-start"
-      >
-        {t('text_viewer.ctx_inspect_line')}
-      </button>
-      {fileActions && (
-        <>
-          <div className="my-1 border-t border-[var(--ov-border-subtle)]" />
-          <FileContextMenuActions
-            resourceUri={fileActions.resourceUri}
-            onReload={fileActions.onReload}
-            onRevealInFolder={fileActions.onRevealInFolder}
-            onOpenWithDefaultApp={fileActions.onOpenWithDefaultApp}
-            onCopyPath={fileActions.onCopyPath}
-            onCloseTab={menu.selectedText ? undefined : fileActions.onCloseTab}
-            onAfterAction={onClose}
-            testIds={{
-              reload: 'text-ctx-reload',
-              reveal: 'text-ctx-reveal-folder',
-              openDefault: 'text-ctx-open-default-app',
-              copyPath: 'text-ctx-copy-path',
-              closeTab: 'text-ctx-close-tab',
-            }}
-          />
-        </>
-      )}
-    </div>
+    <ContextMenu menuRef={menuRef} x={menu.x} y={menu.y} testId="log-context-menu" onClose={onClose}>
+      {selectedText && item('ctx-copy-selection', t('text_viewer.md_ctx_copy'), () => copy(selectedText))}
+      {!line.truncated && !line.clipped_start && (!selectedText || log) &&
+        item('ctx-copy-line', t('menu.copy_line'), () => copy(line.text))}
+      {onSelectAll && item('ctx-select-all', t('text_viewer.md_ctx_select_all'), onSelectAll)}
+      <div className="ov-menu-separator" />
+      {item('ctx-find', t(token ? 'text_viewer.md_ctx_find_selection' : 'menu.find'), () => onFind(token))}
+      {log && token && <>
+        {item('ctx-highlight-selection', t('text_viewer.ctx_highlight'), () => onHighlightSelection(token))}
+        <MenuGroup id="ctx-filter" label={t('explorer.filter')}>
+          {item('ctx-filter-include', t('text_viewer.ctx_filter_include'), () => onQuickFilter('include', token))}
+          {item('ctx-filter-exclude', t('text_viewer.ctx_filter_exclude'), () => onQuickFilter('exclude', token))}
+        </MenuGroup>
+      </>}
+      {log && item('ctx-inspect-line', t('text_viewer.ctx_inspect_line'), () => onInspectLine(line))}
+      {onBookmark && item('ctx-bookmark', t('text_viewer.bookmark_toggle_line'), () => onBookmark(line))}
+      {!selectedText && <>
+        <div className="ov-menu-separator" />
+        {item('ctx-wrap', t(wrap ? 'text_viewer.wrap_off' : 'text_viewer.wrap_on'), onToggleWrap)}
+        {onToggleNumbers && item('ctx-lines', t(showNumbers ? 'menu.hide_numbers' : 'menu.show_numbers'), onToggleNumbers)}
+        {fileActions && <FileContextMenuActions {...fileActions} onAfterAction={onClose}
+          testIds={{ reload: 'text-ctx-reload', reveal: 'text-ctx-reveal-folder',
+            openDefault: 'text-ctx-open-default-app', copyPath: 'text-ctx-copy-path' }} />}
+      </>}
+    </ContextMenu>
   );
 }

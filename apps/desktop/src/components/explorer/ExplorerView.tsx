@@ -3348,6 +3348,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         onVerifyCollectionEntry={(entry) => void verifyCollectionEntry(entry)}
         onOpenCollectionEntry={entry => void activateCollectionEntry(entry, 'open')}
         contextMenu={contextMenu}
+        onCloseContextMenu={() => setContextMenu(null)}
         onRunFolderAction={runFolderAction}
         selectedCount={searching ? 1 : selection.keys.size}
         surfaceRef={searching ? searchSurfaceRef : scrollRef}

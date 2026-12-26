@@ -1,3 +1,4 @@
+import { contributeContextMenuItems } from '../../utils/contextMenuContributions';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useTransientHint } from '../../hooks/useTransientHint';
@@ -156,6 +157,12 @@ export function XmlTreeView({
     const hasChildren = node.children.length > 0;
     const isCollapsed = !query.trim() && collapsed.has(node.id);
     const isSelected = activeNode?.id === node.id;
+    const toggle = () => setCollapsed(prev => {
+      const next = new Set(prev);
+      if (next.has(node.id)) next.delete(node.id);
+      else next.add(node.id);
+      return next;
+    });
 
     return (
       <div key={node.id}>
@@ -165,6 +172,14 @@ export function XmlTreeView({
           data-bm-column={node.source?.column}
           data-bm-blocked={node.source ? undefined : true}
           onClick={() => setSelectedNode(node)}
+          onContextMenu={() => {
+            setSelectedNode(node);
+            contributeContextMenuItems([
+              { id: 'xml-path', label: t('text_viewer.xml_copy_xpath'), run: () => copyText('xpath', node.xpath) },
+              ...(hasChildren && !query.trim() ? [{ id: 'xml-toggle', label: t(isCollapsed ? 'explorer.expand' : 'explorer.collapse'), run: toggle }] : []),
+              { id: 'xml-source', label: t('text_viewer.mode_source'), run: () => node.source ? onJumpToSourceLine(node.source.line) : onSwitchToSource() },
+            ]);
+          }}
           style={{
             paddingInlineStart: `${depth * 18 + 8}px`,
             fontSize: `${Math.max(12, Math.min(18, fontSize))}px`,
@@ -178,12 +193,7 @@ export function XmlTreeView({
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                setCollapsed((prev) => {
-                  const next = new Set(prev);
-                  if (next.has(node.id)) next.delete(node.id);
-                  else next.add(node.id);
-                  return next;
-                });
+                toggle();
               }}
               aria-expanded={!isCollapsed}
               aria-label={node.name ?? node.text}

@@ -103,13 +103,14 @@ describe('File tab and recent card right-click context menu', () => {
 
     const menu = await screen.findByTestId('file-context-menu');
     expect(menu).toBeInTheDocument();
-    expect(screen.getByText('Open Containing Folder')).toBeInTheDocument();
-    expect(screen.getByText('Open with Default App')).toBeInTheDocument();
-    expect(within(menu).getByTestId('ctx-copy-path-btn')).toHaveTextContent('Copy File Path');
     expect(screen.getByText('Close Tab')).toBeInTheDocument();
     expect(screen.getByText('Close Other Tabs')).toBeInTheDocument();
     expect(screen.getByText('Close All Tabs')).toBeInTheDocument();
 
+    fireEvent.click(within(menu).getByTestId('ctx-file-actions'));
+    expect(screen.getByText('Show in system file manager')).toBeInTheDocument();
+    expect(screen.getByText('Open with Default App')).toBeInTheDocument();
+    expect(within(menu).getByTestId('ctx-copy-path-btn')).toHaveTextContent('Copy File Path');
     const writeTextMock = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
@@ -124,7 +125,8 @@ describe('File tab and recent card right-click context menu', () => {
     fireEvent.contextMenu(notesTabBtn);
     await screen.findByTestId('file-context-menu');
 
-    fireEvent.click(screen.getByText('Open Containing Folder'));
+    fireEvent.click(screen.getByTestId('ctx-file-actions'));
+    fireEvent.click(screen.getByText('Show in system file manager'));
     await waitFor(() => {
       expect(revealSpy).toHaveBeenCalledWith('file:///D:/docs/notes.md');
     });
@@ -140,12 +142,13 @@ describe('File tab and recent card right-click context menu', () => {
     const recentCard = await screen.findByText('recent.epub');
     fireEvent.contextMenu(recentCard);
     expect(await screen.findByTestId('file-context-menu')).toBeInTheDocument();
-    fireEvent.click(screen.getByText('Open Containing Folder'));
+    fireEvent.click(screen.getByText('Show in system file manager'));
     await waitFor(() => {
       expect(revealSpy).toHaveBeenCalledWith('file:///D:/docs/recent.epub');
     });
 
     fireEvent.contextMenu(screen.getByText('report.pdf'));
+    fireEvent.click(await screen.findByTestId('ctx-file-actions'));
     fireEvent.click(await screen.findByTestId('ctx-open-default-app-btn'));
     await waitFor(() => {
       expect(openDefaultSpy).toHaveBeenCalledWith('file:///D:/docs/report.pdf');
@@ -419,25 +422,28 @@ describe('File tab and recent card right-click context menu', () => {
       expect(docOpenSpy).toHaveBeenCalledWith('file:///D:/docs/spec.docx', { recentEpoch: 1 });
     });
 
-    // 5. Switch back to image tab (now index 1 -> Ctrl+2): image context menu exposes reload, open default, copy path, reveal, and close tab
+    // 5. Switch back to image tab (now index 1 -> Ctrl+2): image context menu groups file actions and leaves close on the tab
     fireEvent.keyDown(window, { key: '2', ctrlKey: true });
     const stage = await screen.findByTestId('image-stage');
     fireEvent.contextMenu(stage, { clientX: 160, clientY: 160 });
     const imgMenu = await screen.findByTestId('image-context-menu');
+    fireEvent.click(screen.getByTestId('ctx-file-actions'));
     expect(within(imgMenu).getByTestId('image-ctx-reload')).toBeInTheDocument();
     expect(within(imgMenu).getByTestId('image-ctx-open-default-app')).toBeInTheDocument();
     expect(within(imgMenu).getByTestId('image-ctx-copy-path')).toBeInTheDocument();
     expect(within(imgMenu).getByTestId('image-ctx-reveal-folder')).toBeInTheDocument();
-    expect(within(imgMenu).getByTestId('image-ctx-close-tab')).toBeInTheDocument();
+    expect(within(imgMenu).queryByTestId('image-ctx-close-tab')).not.toBeInTheDocument();
 
     fireEvent.click(within(imgMenu).getByTestId('image-ctx-open-default-app'));
     expect(openDefaultSpy).toHaveBeenCalledWith('file:///D:/docs/photo.png');
 
     fireEvent.contextMenu(stage, { clientX: 160, clientY: 160 });
+    fireEvent.click(await screen.findByTestId('ctx-file-actions'));
     fireEvent.click(within(await screen.findByTestId('image-context-menu')).getByTestId('image-ctx-reveal-folder'));
     expect(revealSpy).toHaveBeenCalledWith('file:///D:/docs/photo.png');
 
     fireEvent.contextMenu(stage, { clientX: 160, clientY: 160 });
+    fireEvent.click(await screen.findByTestId('ctx-file-actions'));
     fireEvent.click(within(await screen.findByTestId('image-context-menu')).getByTestId('image-ctx-reload'));
     await waitFor(() => {
       expect(docOpenSpy).toHaveBeenCalledWith('file:///D:/docs/photo.png', { recentEpoch: 1 });
@@ -445,7 +451,10 @@ describe('File tab and recent card right-click context menu', () => {
 
     const reopenedStage = await screen.findByTestId('image-stage');
     fireEvent.contextMenu(reopenedStage, { clientX: 160, clientY: 160 });
-    fireEvent.click(within(await screen.findByTestId('image-context-menu')).getByTestId('image-ctx-close-tab'));
+    expect(screen.queryByTestId('image-ctx-close-tab')).not.toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent.contextMenu(screen.getByTestId('open-tab-103'));
+    fireEvent.click(await screen.findByTestId('ctx-close-tab'));
     await waitFor(() => {
       expect(docCloseSpy).toHaveBeenCalledWith(103);
     });

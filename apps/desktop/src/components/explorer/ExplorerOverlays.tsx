@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { handleMenuKeyDown, trapModalFocusKeyDown, useMenuFocus } from '../../utils/focusTrap';
+import { ContextMenu } from '../ContextMenu';
+import { trapModalFocusKeyDown, useMenuFocus } from '../../utils/focusTrap';
 import { formatResourceUriLocation } from '../../utils/resourceUri';
 import type { useExplorerPopover } from './useExplorerPopover';
 import { useTranslation } from 'react-i18next';
@@ -60,6 +61,7 @@ export interface ExplorerOverlaysProps {
   onPreviewCollectionEntry: (entry: CollectionEntry) => void;
   onVerifyCollectionEntry: (entry: CollectionEntry) => void;
   onOpenCollectionEntry: (entry: CollectionEntry) => void;
+  onCloseContextMenu: () => void;
   contextMenu: { x: number; y: number; item: ExplorerItem | null } | null;
   onRunFolderAction: (actionId: ExplorerFolderActionId) => void;
   selectedCount: number;
@@ -79,6 +81,7 @@ export function ExplorerOverlays({
   onVerifyCollectionEntry,
   onOpenCollectionEntry,
   contextMenu,
+  onCloseContextMenu,
   onRunFolderAction,
   surfaceRef,
   selectedCount,
@@ -222,19 +225,8 @@ export function ExplorerOverlays({
       )}
 
       {contextMenu && (
-        <div
-          role="menu"
-          ref={menuRef}
-          onKeyDown={(event) => handleMenuKeyDown(menuRef.current, event)}
-          aria-label={contextItem?.name ?? t('explorer.directory')}
-          data-testid="explorer-context-menu"
-          className="ov-popover fixed z-50 flex w-56 flex-col rounded-xl p-1.5 text-xs"
-          style={{
-            left: Math.max(8, Math.min(contextMenu.x, (typeof window !== 'undefined' ? window.innerWidth : 1024) - 236)),
-            top: Math.max(8, Math.min(contextMenu.y, (typeof window !== 'undefined' ? window.innerHeight : 768) - 280)),
-          }}
-          onPointerDown={(e) => e.stopPropagation()}
-        >
+        <ContextMenu menuRef={menuRef} x={contextMenu.x} y={contextMenu.y} onClose={onCloseContextMenu}
+          testId="explorer-context-menu" label={contextItem?.name ?? t('explorer.directory')}>
           {contextMenu.item === null && EXPLORER_FOLDER_ACTIONS.map((action) => (
             <button
               key={action.id}
@@ -252,7 +244,7 @@ export function ExplorerOverlays({
             selectedCount, isFile: contextItem.kind === 'file',
           }).map((action) => (
             <div key={action.id}>
-              {action.id === 'properties' && <div className="ov-menu-separator" />}
+              {(action.id === 'properties' || action.id === 'copy_name') && <div className="ov-menu-separator" />}
               <button
                 type="button"
                 role="menuitem"
@@ -266,7 +258,7 @@ export function ExplorerOverlays({
               </button>
             </div>
           ))}
-        </div>
+        </ContextMenu>
       )}
 
       {propertiesItem && (

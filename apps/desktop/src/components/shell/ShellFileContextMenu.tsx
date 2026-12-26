@@ -7,17 +7,20 @@ import {
 import type { DirectoryTab, ViewRef } from '../../store/appStore';
 import type { DocOpenResponse } from '../../types/engine';
 import type { ContextMenuContribution } from '../../utils/contextMenuContributions';
-import { handleMenuKeyDown } from '../../utils/focusTrap';
+import { ContextMenu, MenuGroup } from '../ContextMenu';
+import { collectViewerCommands } from '../../utils/commandRegistry';
+import { getViewportFitController } from '../../utils/viewportFitRegistry';
+import { getEffectiveShortcut, type ShortcutOverrides } from '../../utils/customShortcuts';
 import { formatResourceUriLocation } from '../../utils/resourceUri';
 import { isEphemeralUri } from '../../utils/clipboardPreview';
 import { isPreviewTab } from '../../utils/explorerPreview';
-import type { ShortcutOverrides } from '../../utils/customShortcuts';
 
 export interface FileContextMenuState {
   x: number;
   y: number;
   uri: string;
   docId: number | null;
+  origin: 'body' | 'file' | 'tab';
   viewerItems: ContextMenuContribution[];
 }
 
@@ -28,7 +31,6 @@ export interface ShellFileContextMenuProps {
   directoryTabs?: DirectoryTab[];
   viewOrder?: ViewRef[];
   pinnedDocIds: number[];
-  favoriteUris?: ReadonlySet<string>;
   shortcutOverrides?: ShortcutOverrides;
   onCloseMenu: () => void;
   onReloadTab: (docId: number) => void;
@@ -38,7 +40,6 @@ export interface ShellFileContextMenuProps {
   onTogglePinTab: (docId: number) => void;
   onDuplicateTab?: (docId: number) => void;
   onDuplicateInSplit?: (docId: number) => void;
-  onToggleFavorite?: (uri: string) => void;
   onDetachTab?: (docId: number) => void;
   onCloseTab: (docId: number) => void;
   onCloseTabsToRight: (docId: number) => void;
@@ -53,7 +54,6 @@ export function ShellFileContextMenu({
   directoryTabs,
   viewOrder,
   pinnedDocIds,
-  favoriteUris,
   shortcutOverrides,
   onCloseMenu,
   onReloadTab,
@@ -63,7 +63,6 @@ export function ShellFileContextMenu({
   onTogglePinTab,
   onDuplicateTab,
   onDuplicateInSplit,
-  onToggleFavorite,
   onDetachTab,
   onCloseTab,
   onCloseTabsToRight,
@@ -82,145 +81,82 @@ export function ShellFileContextMenu({
     !isEphemeralUri(targetTab.uri) &&
     !isPreviewTab(targetTab);
 
+  const body = menu.origin === 'body';
+  const tabId = menu.origin === 'tab' ? targetDocId : null;
+  if (targetDocId !== null && (!targetTab || targetTab.uri !== menu.uri)) return null;
+  if (menu.origin === 'file' && isEphemeralUri(menu.uri) && !menu.viewerItems.length) return null;
+  const ctrl = body ? getViewportFitController(targetDocId) : null;
+  const focusedObject = menu.viewerItems.some(action => action.objectOnly);
+  const commands = body && !focusedObject ? collectViewerCommands(targetDocId) : [];
+  const zoom = [
+    [t('menu.zoom_in'), ctrl?.zoomIn],
+    [t('menu.zoom_out'), ctrl?.zoomOut],
+    [t('menu.zoom_reset'), ctrl?.resetZoom],
+    [t(ctrl?.fitLabelKeys?.fit_width ?? 'viewport_fit.fit_width'), ctrl?.fitWidth],
+    [t(ctrl?.fitLabelKeys?.fit_page ?? 'viewport_fit.fit_page'), ctrl?.fitPage],
+    [t(ctrl?.fitLabelKeys?.actual_size ?? 'viewport_fit.actual_size'), ctrl?.actualSize],
+  ] as const;
+  const item = (id: string, label: string, run?: () => void, shortcut?: string) => run && (
+    <button key={id} type="button" role="menuitem" data-testid={id}
+      className={`ov-menu-item justify-between ${id === 'ctx-close-all' ? 'ov-menu-item-danger' : ''}`}
+      onClick={() => { onCloseMenu(); run(); }}>
+      {label}{shortcut && <kbd className="ov-kbd shrink-0">{shortcut}</kbd>}
+    </button>
+  );
+  const separator = <div className="ov-menu-separator" />;
+  const groups = new Map<string, string>();
+  for (const { group } of menu.viewerItems) {
+    if (group) groups.set(group.id, group.label);
+  }
+  const shortcut = (name: 'reload_tab' | 'close_tab') => getEffectiveShortcut(name, shortcutOverrides ?? {});
   return (
-    <div
-      ref={menuRef}
-      role="menu"
-      aria-label={t('menu.context_menu')}
-      onKeyDown={(e) => handleMenuKeyDown(menuRef.current, e)}
-      data-testid="file-context-menu"
-      style={{
-        insetInlineStart: `${menu.x}px`,
-        top: `${menu.y}px`,
-      }}
-      className="ov-popover fixed z-50 flex max-h-[calc(100%-1rem)] min-w-52 flex-col overflow-y-auto rounded-lg p-1 text-xs"
-    >
-      {menu.viewerItems.length > 0 && (
-        <>
-          {menu.viewerItems.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              role="menuitem"
-              data-testid={`ctx-viewer-${item.id}`}
-              onClick={() => {
-                onCloseMenu();
-                item.run();
-              }}
-              className="ov-menu-item min-w-0 wrap-anywhere"
-            >
-              {item.label}
-            </button>
-          ))}
-          <div className="ov-menu-separator" />
-        </>
-      )}
-      <FileContextMenuActions
-        resourceUri={menu.uri}
-        shortcutOverrides={shortcutOverrides}
-        onReload={targetDocId !== null ? () => onReloadTab(targetDocId) : undefined}
-        onRevealInFolder={() => onRevealInFolder(menu.uri)}
-        onOpenWithDefaultApp={() => onOpenWithDefaultApp(menu.uri)}
-        onCopyPath={() => {
-          const targetTab = tabs.find((tb) => tb.doc_id === targetDocId);
-          const fullPath = formatResourceUriLocation(
-            menu.uri,
-            targetTab?.metadata.title,
-          ).fullPath;
-          onCopyFilePath(fullPath);
-        }}
-        isPinned={avail.isPinned}
-        onTogglePin={
-          targetDocId !== null
-            ? () => {
-                onCloseMenu();
-                onTogglePinTab(targetDocId);
-              }
-            : undefined
-        }
-        onDuplicateTab={
-          canDuplicate && onDuplicateTab
-            ? () => {
-                onCloseMenu();
-                onDuplicateTab(targetDocId);
-              }
-            : undefined
-        }
-        onDuplicateInSplit={
-          canDuplicate && onDuplicateInSplit
-            ? () => {
-                onCloseMenu();
-                onDuplicateInSplit(targetDocId);
-              }
-            : undefined
-        }
-        onCloseTab={
-          targetDocId !== null
-            ? () => {
-                onCloseMenu();
-                onCloseTab(targetDocId);
-              }
-            : undefined
-        }
-        onCloseTabsToRight={
-          avail.hasClosableRight && targetDocId !== null
-            ? () => onCloseTabsToRight(targetDocId)
-            : undefined
-        }
-        onCloseOtherTabs={
-          avail.hasClosableOther && targetDocId !== null
-            ? () => onCloseOtherTabs(targetDocId)
-            : undefined
-        }
-        onCloseAllTabs={avail.hasClosableAny ? onCloseAllTabs : undefined}
-        testIds={{
-          reload: 'ctx-reload-file-btn',
-          openDefault: 'ctx-open-default-app-btn',
-          copyPath: 'ctx-copy-path-btn',
-          togglePin: 'ctx-toggle-pin-tab-btn',
-          duplicateTab: 'ctx-duplicate-tab-btn',
-          duplicateInSplit: 'ctx-duplicate-split-btn',
-          closeTabsToRight: 'ctx-close-right-tabs-btn',
-        }}
-      />
-      {onDetachTab && targetDocId !== null && (
-        <>
-          <div className="ov-menu-separator" />
-          <button
-            type="button"
-            role="menuitem"
-            data-testid="ctx-detach-tab-btn"
-            onClick={() => {
-              onCloseMenu();
-              onDetachTab(targetDocId);
-            }}
-            className="ov-menu-item min-w-0 wrap-anywhere"
-          >
-            {t('app_shell.detach_tab_to_window')}
-          </button>
-        </>
-      )}
-      {onToggleFavorite && (
-        <>
-          <div className="ov-menu-separator" />
-          <button
-            type="button"
-            role="menuitem"
-            data-testid="ctx-toggle-favorite"
-            onClick={() => {
-              onCloseMenu();
-              onToggleFavorite(menu.uri);
-            }}
-            className="ov-menu-item min-w-0 wrap-anywhere"
-          >
-            {t(
-              favoriteUris?.has(menu.uri)
-                ? 'home.favorite_remove'
-                : 'home.favorite_add',
-            )}
-          </button>
-        </>
-      )}
-    </div>
+    <ContextMenu key={`${menu.origin}:${targetDocId}:${menu.x}:${menu.y}`} menuRef={menuRef}
+      x={menu.x} y={menu.y} testId="file-context-menu" onClose={onCloseMenu}>
+      {menu.viewerItems.filter(action => !action.group).map(action => item('ctx-viewer-' + action.id, action.label, action.run))}
+      {Array.from(groups, ([id, label]) => (
+        <MenuGroup key={id} id={`ctx-${id}`} label={label}>
+          {menu.viewerItems.filter(action => action.group?.id === id)
+            .map(action => item('ctx-viewer-' + action.id, action.label, action.run))}
+        </MenuGroup>
+      ))}
+      {body && !focusedObject && <>
+        {separator}
+        {item('ctx-find', t('menu.find'), ctrl?.toggleFind, 'Ctrl+F')}
+        {commands.filter(c => c.id === 'bookmark.add' || c.id === 'bookmark.toggle' || c.inContextMenu)
+          .map(c => item('ctx-' + c.id, c.label, c.run, c.shortcut))}
+        {zoom.some(([, run]) => run) && <MenuGroup id="ctx-zoom" label={t('menu.zoom')}>
+          {zoom.map(([label, run], i) => item('ctx-zoom-' + i, label, run))}
+        </MenuGroup>}
+        {item('ctx-print', t('menu.print'), ctrl?.isPrinting?.() ? undefined : ctrl?.print, 'Ctrl+P')}
+      </>}
+      {tabId !== null && <>
+        {item('ctx-toggle-pin-tab-btn', t(avail.isPinned ? 'app_shell.unpin_tab' : 'app_shell.pin_tab'), () => onTogglePinTab(tabId))}
+        {canDuplicate && onDuplicateTab && item('ctx-duplicate-tab-btn', t('app_shell.duplicate_tab'), () => onDuplicateTab(tabId))}
+        {separator}
+        {canDuplicate && onDuplicateInSplit && item('ctx-duplicate-split-btn', t('app_shell.duplicate_in_split'), () => onDuplicateInSplit(tabId))}
+        {onDetachTab && item('ctx-detach-tab-btn', t('app_shell.detach_tab_to_window'), () => onDetachTab(tabId))}
+        {separator}
+        {!isEphemeralUri(menu.uri) && item('ctx-reload-file-btn', t('app_shell.reload_file'), () => onReloadTab(tabId), shortcut('reload_tab'))}
+      </>}
+      {!focusedObject && <>
+        {body && separator}
+        <FileContextMenuActions resourceUri={menu.uri} docId={targetDocId ?? undefined}
+          inline={menu.origin === 'file'} shortcutOverrides={shortcutOverrides}
+          onReload={tabId === null && targetDocId !== null ? () => onReloadTab(targetDocId) : undefined}
+          onRevealInFolder={() => onRevealInFolder(menu.uri)}
+          onOpenWithDefaultApp={() => onOpenWithDefaultApp(menu.uri)}
+          onCopyPath={() => onCopyFilePath(formatResourceUriLocation(menu.uri, targetTab?.metadata.title).fullPath)}
+          onAfterAction={onCloseMenu}
+          testIds={{ reload: 'ctx-reload-file-btn', openDefault: 'ctx-open-default-app-btn', copyPath: 'ctx-copy-path-btn' }}
+        />
+      </>}
+      {tabId !== null && <>
+        {separator}
+        {!avail.isPinned && item('ctx-close-tab', t('toolbar.close_tab'), () => onCloseTab(tabId), shortcut('close_tab'))}
+        {avail.hasClosableOther && item('ctx-close-other', t('app_shell.close_other_tabs'), () => onCloseOtherTabs(tabId))}
+        {avail.hasClosableRight && item('ctx-close-right-tabs-btn', t('app_shell.close_tabs_to_right'), () => onCloseTabsToRight(tabId))}
+        {avail.hasClosableAny && item('ctx-close-all', t('app_shell.close_all_tabs'), onCloseAllTabs)}
+      </>}
+    </ContextMenu>
   );
 }

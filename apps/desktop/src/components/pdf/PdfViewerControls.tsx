@@ -26,7 +26,7 @@ import type {
   PdfPaperToneMode,
 } from '../../types/pdf';
 
-const LAYOUT_BUTTONS: { id: PdfLayoutMode; key: string }[] = [
+export const LAYOUT_BUTTONS: { id: PdfLayoutMode; key: string }[] = [
   { id: 'continuous', key: 'pdf_viewer.layout_continuous' },
   { id: 'continuous_spread', key: 'pdf_viewer.layout_continuous_spread' },
   { id: 'single', key: 'pdf_viewer.layout_single' },

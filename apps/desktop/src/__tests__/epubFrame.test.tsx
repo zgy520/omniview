@@ -277,7 +277,7 @@ describe('EPUB book frames', () => {
 
     const menu = await frameScreen.findByTestId('epub-selection-menu');
     expect(menu.ownerDocument).toBe(document);
-    expect(menu.style.left).toBe('120px');
+    expect(menu.style.insetInlineStart).toBe('120px');
     expect(menu.style.top).toBe('80px');
 
     fireEvent.mouseDown(p);

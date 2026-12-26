@@ -71,9 +71,9 @@ describe('Markdown reader formulas', () => {
 
     fireEvent.contextMenu(article.querySelector('mfrac mi')!);
     let items = takeContextMenuContributions();
-    expect(items.map((i) => i.id)).toEqual(['md-select-all', 'md-copy-latex']);
-    expect(items[1].label).toBe('Copy LaTeX');
-    items[1].run();
+    expect(items.map((i) => i.id)).toEqual(['md-copy-latex']);
+    expect(items[0].label).toBe('Copy LaTeX');
+    items[0].run();
     expect(writeText).toHaveBeenLastCalledWith('\\frac{x}{y}');
 
     // A formula that failed to render still offers its source.

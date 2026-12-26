@@ -1,8 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { clampContextMenuPosition } from '../../utils/contextMenuPosition';
+import { ContextMenu } from '../ContextMenu';
 import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
-import { FileContextMenuActions, type ViewerFileContextActions } from '../FileContextMenuActions';
 
 export interface PdfSelectionMenuState {
   x: number;
@@ -17,7 +16,6 @@ interface PdfSelectionContextMenuProps {
   onCopySmart: (text: string) => void;
   onSearchSelection: (text: string) => void;
   onAddBookmark?: (text: string, pageIndex: number) => void;
-  fileActions?: ViewerFileContextActions;
   onClose: () => void;
 }
 
@@ -27,7 +25,6 @@ export function PdfSelectionContextMenu({
   onCopySmart,
   onSearchSelection,
   onAddBookmark,
-  fileActions,
   onClose,
 }: PdfSelectionContextMenuProps) {
   const { t } = useTranslation('common');
@@ -52,16 +49,8 @@ export function PdfSelectionContextMenu({
 
   if (!menu) return null;
 
-  const clamped = clampContextMenuPosition(menu.x, menu.y, 224, fileActions ? 320 : 190);
-
   return (
-    <div
-      ref={menuRef}
-      data-testid="pdf-selection-context-menu"
-      role="menu"
-      style={{ left: `${clamped.x}px`, top: `${clamped.y}px` }}
-      className="ov-popover fixed z-50 flex min-w-52 flex-col gap-0.5 rounded-lg p-1.5 text-xs"
-    >
+    <ContextMenu menuRef={menuRef} x={menu.x} y={menu.y} testId="pdf-selection-context-menu" onClose={onClose}>
       <button
         type="button"
         role="menuitem"
@@ -70,7 +59,7 @@ export function PdfSelectionContextMenu({
           onCopyRaw(menu.text);
           onClose();
         }}
-        className="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-start text-[var(--ov-popover-fg)] hover:bg-[var(--ov-popover-hover)]"
+        className="ov-menu-item justify-between"
       >
         <span>{t('pdf_viewer.ctx_copy_raw')}</span>
         <kbd className="ov-kbd">Ctrl+C</kbd>
@@ -84,7 +73,7 @@ export function PdfSelectionContextMenu({
           onCopySmart(menu.text);
           onClose();
         }}
-        className="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-start text-[var(--ov-popover-fg)] hover:bg-[var(--ov-popover-hover)]"
+        className="ov-menu-item justify-between"
       >
         <span>{t('pdf_viewer.ctx_copy_smart')}</span>
       </button>
@@ -99,7 +88,7 @@ export function PdfSelectionContextMenu({
           onSearchSelection(menu.text);
           onClose();
         }}
-        className="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-start text-[var(--ov-popover-fg)] hover:bg-[var(--ov-popover-hover)]"
+        className="ov-menu-item justify-between"
       >
         <span>{t('pdf_viewer.ctx_search_selection')}</span>
       </button>
@@ -113,30 +102,10 @@ export function PdfSelectionContextMenu({
           onAddBookmark?.(menu.text, menu.pageIndex);
           onClose();
         }}
-        className="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-start text-[var(--ov-popover-fg)] hover:bg-[var(--ov-popover-hover)]"
+        className="ov-menu-item justify-between"
       >
         <span>{t('pdf_viewer.ctx_add_bookmark')}</span>
       </button>
-
-      {fileActions && (
-        <>
-          <div className="my-1 border-t border-[var(--ov-border-subtle)]" />
-          <FileContextMenuActions
-            onReload={fileActions.onReload}
-            onRevealInFolder={fileActions.onRevealInFolder}
-            onOpenWithDefaultApp={fileActions.onOpenWithDefaultApp}
-            onCopyPath={fileActions.onCopyPath}
-            onCloseTab={undefined}
-            onAfterAction={onClose}
-            testIds={{
-              reload: 'pdf-ctx-reload',
-              reveal: 'pdf-ctx-reveal-folder',
-              openDefault: 'pdf-ctx-open-default-app',
-              copyPath: 'pdf-ctx-copy-path',
-            }}
-          />
-        </>
-      )}
-    </div>
+    </ContextMenu>
   );
 }

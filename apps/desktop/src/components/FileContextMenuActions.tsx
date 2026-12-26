@@ -1,3 +1,7 @@
+import { createContext, useContext } from 'react';
+import { MenuGroup } from './ContextMenu';
+import { formatResourceUriLocation } from '../utils/resourceUri';
+import { getViewportFitController } from '../utils/viewportFitRegistry';
 import { isEphemeralUri } from '../utils/clipboardPreview';
 import { useTranslation } from 'react-i18next';
 import { displayViewOrder, type DirectoryTab, type ViewRef } from '../store/appStore';
@@ -6,7 +10,6 @@ import {
   IconCopy,
   IconExternalLink,
   IconFolderOpen,
-  IconPin,
   IconRotateCw,
 } from './Icons';
 
@@ -57,57 +60,44 @@ export interface ViewerFileContextActions {
   onRevealInFolder: () => void;
   onOpenWithDefaultApp?: () => void;
   onCopyPath?: () => void;
-  onCloseTab?: () => void;
+  docId?: number;
 }
 
-export interface FileContextMenuActionsProps extends ViewerFileContextActions {
-  isPinned?: boolean;
-  showCloseShortcut?: boolean;
+export const FileFavorites = createContext<{
+  uris: ReadonlySet<string>;
+  toggle: (uri: string) => void;
+  shortcuts: ShortcutOverrides;
+  previewUris: ReadonlySet<string>;
+} | null>(null);
+
+interface FileContextMenuActionsProps extends ViewerFileContextActions {
   shortcutOverrides?: ShortcutOverrides;
-  onTogglePin?: () => void;
-  /** WS-04 same-file dual open; omitted for ephemeral/preview tabs. */
-  onDuplicateTab?: () => void;
-  onDuplicateInSplit?: () => void;
-  onCloseTabsToRight?: () => void;
-  onCloseOtherTabs?: () => void;
-  onCloseAllTabs?: () => void;
+  inline?: boolean;
   onAfterAction?: () => void;
   testIds?: {
     reload?: string;
     reveal?: string;
     openDefault?: string;
     copyPath?: string;
-    togglePin?: string;
-    duplicateTab?: string;
-    duplicateInSplit?: string;
-    closeTab?: string;
-    closeTabsToRight?: string;
-    closeOtherTabs?: string;
-    closeAllTabs?: string;
   };
 }
 
-/**
- * Pure-props file-level context menu actions shared across the shell File menu,
- * shell context menu, and viewer context menus.
- * Keeps no store subscriptions so Portal/ActiveViewerHost isolation stays intact.
- */
-export function FileContextMenuActions({
+export function FileContextMenuActions(props: FileContextMenuActionsProps) {
+  const { t } = useTranslation('common');
+  if (props.resourceUri && isEphemeralUri(props.resourceUri)) return null;
+  const items = <FileActionItems {...props} />;
+  return props.inline ? items : <MenuGroup id="ctx-file-actions" label={t('menu.file_actions')}>{items}</MenuGroup>;
+}
+
+// The favorite may change in another window while this submenu is open.
+function FileActionItems({
   resourceUri,
+  docId,
   onReload,
   onRevealInFolder,
   onOpenWithDefaultApp,
   onCopyPath,
-  isPinned = false,
-  showCloseShortcut = false,
-  shortcutOverrides = {},
-  onTogglePin,
-  onDuplicateTab,
-  onDuplicateInSplit,
-  onCloseTab,
-  onCloseTabsToRight,
-  onCloseOtherTabs,
-  onCloseAllTabs,
+  shortcutOverrides,
   onAfterAction,
   testIds,
 }: FileContextMenuActionsProps) {
@@ -118,20 +108,11 @@ export function FileContextMenuActions({
     fn();
   };
 
-  const ephemeral = resourceUri !== undefined && isEphemeralUri(resourceUri);
-  const hasTabSection = Boolean(
-    onTogglePin ||
-      onDuplicateTab ||
-      onDuplicateInSplit ||
-      (onCloseTab && !isPinned) ||
-      onCloseTabsToRight ||
-      onCloseOtherTabs ||
-      onCloseAllTabs,
-  );
-
+  const favorites = useContext(FileFavorites);
+  const ctrl = getViewportFitController(docId ?? null);
   return (
     <>
-      {!ephemeral && onReload && (
+      {onReload && (
         <button
           type="button"
           role="menuitem"
@@ -143,22 +124,20 @@ export function FileContextMenuActions({
             <IconRotateCw size={13} className="shrink-0 text-[var(--ov-accent)]" />
             <span className="truncate">{t('app_shell.reload_file')}</span>
           </span>
-          <kbd className="ov-kbd shrink-0">{getEffectiveShortcut('reload_tab', shortcutOverrides)}</kbd>
+          <kbd className="ov-kbd shrink-0">{getEffectiveShortcut('reload_tab', shortcutOverrides ?? favorites?.shortcuts ?? {})}</kbd>
         </button>
       )}
-      {!ephemeral && (
-        <button
-          type="button"
-          role="menuitem"
-          data-testid={testIds?.reveal}
-          onClick={() => invoke(onRevealInFolder)}
-          className="ov-menu-item"
-        >
-          <IconFolderOpen size={14} className="shrink-0 text-[var(--ov-accent)]" />
-          <span className="truncate">{t('app_shell.reveal_in_folder')}</span>
-        </button>
-      )}
-      {!ephemeral && onOpenWithDefaultApp && (
+      <button
+        type="button"
+        role="menuitem"
+        data-testid={testIds?.reveal}
+        onClick={() => invoke(onRevealInFolder)}
+        className="ov-menu-item"
+      >
+        <IconFolderOpen size={14} className="shrink-0 text-[var(--ov-accent)]" />
+        <span className="truncate">{t('explorer.reveal_in_system')}</span>
+      </button>
+      {onOpenWithDefaultApp && (
         <button
           type="button"
           role="menuitem"
@@ -170,7 +149,19 @@ export function FileContextMenuActions({
           <span className="truncate">{t('app_shell.open_with_default_app')}</span>
         </button>
       )}
-      {!ephemeral && onCopyPath && (
+      {resourceUri && onCopyPath && (
+        <>
+          <div className="ov-menu-separator" />
+          <button type="button" role="menuitem" className="ov-menu-item" data-testid="ctx-copy-name"
+            onClick={() => invoke(() => {
+              const name = formatResourceUriLocation(resourceUri).fileName;
+              void navigator.clipboard?.writeText(name).catch(() => {});
+            })}>
+            <IconCopy size={13} />{t('menu.copy_name')}
+          </button>
+        </>
+      )}
+      {onCopyPath && (
         <button
           type="button"
           role="menuitem"
@@ -185,90 +176,19 @@ export function FileContextMenuActions({
         </button>
       )}
 
-      {hasTabSection && (
+      {resourceUri && favorites && !favorites.previewUris.has(resourceUri) && (
+        <button type="button" role="menuitem" className="ov-menu-item" data-testid="ctx-toggle-favorite"
+          onClick={() => invoke(() => favorites.toggle(resourceUri))}>
+          {t(favorites.uris.has(resourceUri) ? 'home.favorite_remove' : 'home.favorite_add')}
+        </button>
+      )}
+      {ctrl?.openProperties && (
         <>
-          {!ephemeral && <div className="ov-menu-separator" />}
-          {onTogglePin && (
-            <button
-              type="button"
-              role="menuitem"
-              data-testid={testIds?.togglePin}
-              onClick={() => invoke(onTogglePin)}
-              className="ov-menu-item"
-            >
-              <IconPin size={13} className="shrink-0 text-[var(--ov-accent)]" />
-              <span className="truncate">
-                {t(isPinned ? 'app_shell.unpin_tab' : 'app_shell.pin_tab')}
-              </span>
-            </button>
-          )}
-          {!ephemeral && onDuplicateTab && (
-            <button
-              type="button"
-              role="menuitem"
-              data-testid={testIds?.duplicateTab}
-              onClick={() => invoke(onDuplicateTab)}
-              className="ov-menu-item"
-            >
-              <span className="truncate">{t('app_shell.duplicate_tab')}</span>
-            </button>
-          )}
-          {!ephemeral && onDuplicateInSplit && (
-            <button
-              type="button"
-              role="menuitem"
-              data-testid={testIds?.duplicateInSplit}
-              onClick={() => invoke(onDuplicateInSplit)}
-              className="ov-menu-item"
-            >
-              <span className="truncate">{t('app_shell.duplicate_in_split')}</span>
-            </button>
-          )}
-          {onCloseTab && !isPinned && (
-            <button
-              type="button"
-              role="menuitem"
-              data-testid={testIds?.closeTab}
-              onClick={() => invoke(onCloseTab)}
-              className={`ov-menu-item ${showCloseShortcut ? 'justify-between gap-3' : ''}`}
-            >
-              <span className="truncate">{t('toolbar.close_tab')}</span>
-              {showCloseShortcut && <kbd className="ov-kbd shrink-0">{getEffectiveShortcut('close_tab', shortcutOverrides)}</kbd>}
-            </button>
-          )}
-          {onCloseTabsToRight && (
-            <button
-              type="button"
-              role="menuitem"
-              data-testid={testIds?.closeTabsToRight}
-              onClick={() => invoke(onCloseTabsToRight)}
-              className="ov-menu-item"
-            >
-              {t('app_shell.close_tabs_to_right')}
-            </button>
-          )}
-          {onCloseOtherTabs && (
-            <button
-              type="button"
-              role="menuitem"
-              data-testid={testIds?.closeOtherTabs}
-              onClick={() => invoke(onCloseOtherTabs)}
-              className="ov-menu-item"
-            >
-              {t('app_shell.close_other_tabs')}
-            </button>
-          )}
-          {onCloseAllTabs && (
-            <button
-              type="button"
-              role="menuitem"
-              data-testid={testIds?.closeAllTabs}
-              onClick={() => invoke(onCloseAllTabs)}
-              className="ov-menu-item ov-menu-item-danger"
-            >
-              {t('app_shell.close_all_tabs')}
-            </button>
-          )}
+          <div className="ov-menu-separator" />
+          <button type="button" role="menuitem" className="ov-menu-item" data-testid="ctx-properties"
+            onClick={() => invoke(ctrl.openProperties!)}>
+            {t(ctrl.propertiesLabelKey ?? 'menu.document_properties')}
+          </button>
         </>
       )}
     </>
