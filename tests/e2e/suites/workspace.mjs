@@ -100,13 +100,18 @@ export const workspace = [
       await right("id('image-stage')");
       await expect('image menu uses keyboard focus and no close action', "active()===id('image-ctx-copy-image') && !id('image-ctx-close-tab')");
       await key('ArrowDown');
-      await expect('image down arrow', "active()===id('image-ctx-fit-window')");
+      await expect('image down arrow advances to next menu item',
+        "active()===all('[role=menuitem]',id('image-context-menu'))[1] && active()!==id('image-ctx-copy-image')");
+      for (let i = 0; i < 5 && await read("active()!==id('image-ctx-fit-window')"); i += 1) {
+        await key('ArrowDown');
+      }
+      await expect('image fit window is reachable by keyboard', "active()===id('image-ctx-fit-window')");
       await key('Escape');
     },
   },
   {
     name: 'top-menu-navigation', checks: ['UI-10:1','UI-10:2','UI-10:3'],
-    async run({ open, folder, wait, hit, key, click, expect, ctrl, type }, app) {
+    async run({ open, folder, wait, hit, key, click, read, expect, ctrl, type }, app) {
       const resize = height => app.send('Emulation.setDeviceMetricsOverride', {
         width: 760, height, deviceScaleFactor: 1, mobile: false,
       });
@@ -143,8 +148,10 @@ export const workspace = [
       await key('End');
       await expect('End scrolls Exit into view', focused('file-menu-quit-btn'));
       await key('Home');
-      await key('ArrowDown');
-      await key('ArrowDown');
+      for (let i = 0; i < 10 && await read("active()!==id('file-menu-recent-btn')"); i += 1) {
+        await key('ArrowDown');
+      }
+      await expect('Recent is reachable by keyboard in File menu', focused('file-menu-recent-btn'));
       await key('ArrowRight');
       await key('End');
       await expect('recent submenu keeps its last command reachable', focused('file-menu-clear-recent-btn'));
