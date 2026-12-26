@@ -913,4 +913,93 @@ describe('OneNote-style infinite canvas UX', () => {
     expect(rendered.querySelectorAll('p')).toHaveLength(2);
     expect(rendered.querySelector('span[data-ov-color="red"]')?.textContent).toBe('Line one');
   });
+
+  it('hardens block conversions, highlight/code toggling, bare Line-1 triggers, and mid-line slash preservation (P2-20)', async () => {
+    const snap: NotePageSnapshot = {
+      page: { id: 'pg-onenote', section_id: 'sec-1', title: 'Hardening', sort_order: 0, updated_at: 100 },
+      viewport: { x: 0, y: 0, zoom: 1 },
+      blocks: [makeTextBlock('b-harden', 80, 80, '<span data-ov-color="blue">**Keep**</span>\nSecond')],
+      edges: [],
+    };
+    setupTreeAndPage(snap);
+    await renderWithI18n(<NotesCanvasWorkspace viewId="v-onenote-p2-20" />);
+    const textBlock = await screen.findByTestId('canvas-block-text');
+
+    fireEvent.mouseDown(textBlock, { button: 0, clientX: 90, clientY: 96 });
+    fireEvent.mouseUp(textBlock, { button: 0, clientX: 90, clientY: 96 });
+    const editor = await screen.findByTestId('canvas-block-textarea');
+
+    const sel = window.getSelection()!;
+    const setCaret = (node: Node, offset: number) => {
+      const r = document.createRange();
+      r.setStart(node, offset);
+      r.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(r);
+    };
+
+    // 1. Converting colored+bold <p> to H2 and Todo preserves color span and <strong>; Todo toggles back to <p>.
+    const p1 = editor.querySelectorAll('p')[0]!;
+    const p2 = editor.querySelectorAll('p')[1]!;
+    setCaret(p1.querySelector('strong')!.firstChild as Text, 2);
+    fireEvent.click(screen.getByTestId('richtext-fmt-heading'));
+    const h2 = editor.querySelector('h2')!;
+    expect(h2.querySelector('span[data-ov-color="blue"] strong')?.textContent).toBe('Keep');
+
+    fireEvent.click(screen.getByTestId('richtext-fmt-todo'));
+    const todo = editor.querySelector('[data-ov-todo="true"]')!;
+    expect(todo.querySelector('span[data-ov-color="blue"] strong')?.textContent).toBe('Keep');
+
+    // Toggle Todo OFF -> unwraps cleanly back to <p> preserving nested styles.
+    fireEvent.click(screen.getByTestId('richtext-fmt-todo'));
+    expect(editor.querySelector('[data-ov-todo="true"]')).toBeNull();
+    expect(editor.querySelector('p span[data-ov-color="blue"] strong')?.textContent).toBe('Keep');
+
+    // 2. Highlight on triple-click (p1,0)->(p2,0) never wraps <p> in <mark> or adds blank lines; toggle OFF keeps nested color+bold.
+    const curP1 = editor.querySelectorAll('p')[0]!;
+    const rTriple = document.createRange();
+    rTriple.setStart(curP1, 0);
+    rTriple.setEnd(p2, 0);
+    sel.removeAllRanges();
+    sel.addRange(rTriple);
+    fireEvent.click(screen.getByTestId('richtext-fmt-highlight'));
+    expect(editor.querySelectorAll('p')).toHaveLength(2);
+    expect(editor.querySelector('mark p')).toBeNull();
+    expect(curP1.querySelector('mark span[data-ov-color="blue"] strong')?.textContent).toBe('Keep');
+
+    fireEvent.click(screen.getByTestId('richtext-fmt-highlight'));
+    expect(curP1.querySelector('mark')).toBeNull();
+    expect(curP1.querySelector('span[data-ov-color="blue"] strong')?.textContent).toBe('Keep');
+
+    // 3. Converting one <li> in a 2-item <ul> to Todo splits list cleanly preserving sibling <li>.
+    const ul = document.createElement('ul');
+    const liA = document.createElement('li');
+    liA.textContent = 'First item';
+    const liB = document.createElement('li');
+    liB.textContent = 'Second item';
+    ul.append(liA, liB);
+    editor.appendChild(ul);
+    setCaret(liA.firstChild as Text, 2);
+    fireEvent.click(screen.getByTestId('richtext-fmt-todo'));
+    expect(editor.querySelector('[data-ov-todo="true"] .ov-todo-text')?.textContent).toBe('First item');
+    expect(editor.querySelector('ul li')?.textContent).toBe('Second item');
+
+    // 4. Mid-line `Keep me /` -> H1 slash menu preserves `Keep me` inside <h1>.
+    const slashP = document.createElement('p');
+    slashP.textContent = 'Keep me /';
+    editor.appendChild(slashP);
+    setCaret(slashP.firstChild as Text, 9);
+    fireEvent.input(editor);
+    const h1Item = await screen.findByTestId('canvas-slash-item-h1');
+    fireEvent.click(h1Item);
+    expect(Array.from(editor.querySelectorAll('h1')).some((el) => el.textContent === 'Keep me')).toBe(true);
+    expect(screen.queryByTestId('canvas-slash-menu')).not.toBeInTheDocument();
+
+    // 5. Bare Line-1 text node `# ` trigger replaces in-place with <h1> without leaving orphaned `# `.
+    editor.replaceChildren(document.createTextNode('# '));
+    setCaret(editor.firstChild as Text, 2);
+    fireEvent.input(editor);
+    expect(editor.querySelector('h1')).not.toBeNull();
+    expect(editor.textContent).toBe('');
+  });
 });

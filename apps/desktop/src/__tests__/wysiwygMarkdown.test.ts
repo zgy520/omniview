@@ -135,4 +135,15 @@ describe('wysiwygMarkdown safe DOM <-> Markdown serializer', () => {
       expect(domToMarkdown(badHost)).toBe(badStr);
     }
   });
+
+  it('serializes Chromium text-decoration-line underline and line-through hints cleanly', () => {
+    const host = document.createElement('div');
+    const p = document.createElement('p');
+    const span = document.createElement('span');
+    span.style.textDecorationLine = 'underline line-through';
+    span.textContent = 'both';
+    p.appendChild(span);
+    host.appendChild(p);
+    expect(domToMarkdown(host)).toBe('~~<u>both</u>~~');
+  });
 });

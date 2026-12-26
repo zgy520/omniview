@@ -387,7 +387,7 @@ function queryActiveFormats(root: HTMLElement): ActiveTextFormats {
       const fw = el.style?.fontWeight ?? '';
       if (fw === 'bold' || fw === '700' || fw === '600') out.bold = true;
       if (el.style?.fontStyle === 'italic') out.italic = true;
-      const td = el.style?.textDecoration ?? '';
+      const td = `${el.style?.textDecoration ?? ''} ${el.style?.textDecorationLine ?? ''}`;
       if (td.includes('underline')) out.underline = true;
       if (td.includes('line-through')) out.strike = true;
     }
@@ -494,6 +494,70 @@ function colorBlockInlineContents(
   }
   target.normalize();
   return span;
+}
+
+function moveInlineChildren(source: Node, dest: HTMLElement): void {
+  if (source.nodeType === 3) {
+    const txt = source.textContent ?? '';
+    if (txt) dest.appendChild(document.createTextNode(txt));
+    else dest.appendChild(document.createElement('br'));
+    return;
+  }
+  const nodes = Array.from(source.childNodes);
+  // Ignore a single trailing `<br>` sentinel when transferring inline content.
+  if (
+    nodes.length > 0 &&
+    nodes[nodes.length - 1]!.nodeType === 1 &&
+    (nodes[nodes.length - 1] as HTMLElement).tagName.toLowerCase() === 'br'
+  ) {
+    nodes.pop();
+  }
+  for (const n of nodes) {
+    dest.appendChild(n);
+  }
+  if (!dest.hasChildNodes()) {
+    dest.appendChild(document.createElement('br'));
+  }
+}
+
+function unwrapTagSpans(root: Node, tag: string): void {
+  const hits: HTMLElement[] = [];
+  if (root.nodeType === 1) {
+    (root as HTMLElement).querySelectorAll(tag).forEach((n) => hits.push(n as HTMLElement));
+  } else if (root.nodeType === 11 /* DOCUMENT_FRAGMENT_NODE */) {
+    (root as DocumentFragment).querySelectorAll(tag).forEach((n) => hits.push(n as HTMLElement));
+  }
+  for (const node of hits) {
+    const parent = node.parentNode;
+    if (!parent) continue;
+    while (node.firstChild) {
+      parent.insertBefore(node.firstChild, node);
+    }
+    parent.removeChild(node);
+  }
+}
+
+function wrapBlockInlineWithTag(target: HTMLElement, tag: 'mark' | 'code'): HTMLElement | null {
+  unwrapTagSpans(target, tag);
+  const nodes = Array.from(target.childNodes);
+  let trailingBr: ChildNode | null = null;
+  if (
+    nodes.length > 0 &&
+    nodes[nodes.length - 1]!.nodeType === 1 &&
+    (nodes[nodes.length - 1] as HTMLElement).tagName.toLowerCase() === 'br'
+  ) {
+    trailingBr = nodes.pop()!;
+  }
+  if (nodes.length === 0 || nodes.every((n) => (n.textContent ?? '').length === 0 && n.nodeType === 3)) {
+    target.normalize();
+    return null;
+  }
+  const wrapper = document.createElement(tag);
+  for (const n of nodes) wrapper.appendChild(n);
+  if (trailingBr) target.insertBefore(wrapper, trailingBr);
+  else target.appendChild(wrapper);
+  target.normalize();
+  return wrapper;
 }
 
 function unwrapColorSpans(root: Node): void {
@@ -813,7 +877,7 @@ export function RichTextBlock({
         setBubblePos(null);
         return;
       }
-      const left = Math.max(0, Math.min(Math.max(0, wrapRect.width - 120), rect.left - wrapRect.left));
+      const left = Math.max(0, Math.min(Math.max(0, wrapRect.width - 240), rect.left - wrapRect.left));
       // Flip below selection when too close to the top edge/toolbar.
       const top = rect.top < 140 ? rect.bottom - wrapRect.top + 8 : rect.top - wrapRect.top - 42;
       setBubblePos({ left, top });
@@ -827,71 +891,145 @@ export function RichTextBlock({
       const el = editorRef.current;
       if (!el) return;
       const sel = window.getSelection();
-      const existing = findDirectBlock(el, sel?.anchorNode ?? null);
-      const rawText = existing ? (stripPrefix ? '' : existing.textContent ?? '') : '';
+      const existing = resolveBlockAtSelection(el, sel?.anchorNode ?? null, sel?.anchorOffset ?? 0);
+      const directNode = existing ?? findDirectChild(el, sel?.anchorNode ?? null);
+      const isTodo = existing?.getAttribute('data-ov-todo') === 'true';
+      const activeListTag =
+        existing && (existing.tagName === 'UL' || existing.tagName === 'OL')
+          ? (existing.tagName.toLowerCase() as 'ul' | 'ol')
+          : null;
+      const activeLi = activeListTag
+        ? ((sel?.anchorNode?.nodeType === 1
+            ? (sel.anchorNode as HTMLElement)
+            : sel?.anchorNode?.parentElement
+          )?.closest('li') as HTMLElement | null)
+        : null;
+
+      // Helper to replace either a single <li> (splitting its parent list) or the direct node.
+      const replaceTarget = (replacement: Node | Node[]) => {
+        const arr = Array.isArray(replacement) ? replacement : [replacement];
+        if (existing && activeListTag && activeLi && existing.contains(activeLi)) {
+          const prevItems: Element[] = [];
+          const nextItems: Element[] = [];
+          let seen = false;
+          for (let idx = 0; idx < existing.children.length; idx += 1) {
+            const child = existing.children[idx]!;
+            if (child === activeLi) {
+              seen = true;
+              continue;
+            }
+            if (!seen) prevItems.push(child);
+            else nextItems.push(child);
+          }
+          const outNodes: Node[] = [];
+          if (prevItems.length > 0) {
+            const beforeList = document.createElement(activeListTag);
+            for (const item of prevItems) beforeList.appendChild(item);
+            outNodes.push(beforeList);
+          }
+          outNodes.push(...arr);
+          if (nextItems.length > 0) {
+            const afterList = document.createElement(activeListTag);
+            for (const item of nextItems) afterList.appendChild(item);
+            outNodes.push(afterList);
+          }
+          existing.replaceWith(...outNodes);
+          return;
+        }
+        if (directNode) {
+          directNode.replaceWith(...arr);
+        } else {
+          el.append(...arr);
+        }
+      };
+
+      const contentSource: Node | null = isTodo
+        ? (existing!.querySelector('.ov-todo-text') as HTMLElement | null)
+        : activeLi ?? directNode;
 
       if (kind === 'hr') {
         const hr = document.createElement('hr');
         const nextP = document.createElement('p');
         nextP.appendChild(document.createElement('br'));
-        if (existing) {
-          existing.replaceWith(hr, nextP);
-        } else {
-          el.appendChild(hr);
-          el.appendChild(nextP);
-        }
+        replaceTarget([hr, nextP]);
         placeCaretAtStart(nextP);
         syncDomToPayload(true);
+        syncActiveFormats();
         return;
       }
 
       if (kind === 'todo') {
-        const row = createTodoRow(document, false, rawText);
-        if (existing) existing.replaceWith(row);
-        else el.appendChild(row);
-        const span = row.querySelector('.ov-todo-text');
+        if (!stripPrefix && isTodo) {
+          const nextP = document.createElement('p');
+          if (contentSource) moveInlineChildren(contentSource, nextP);
+          else nextP.appendChild(document.createElement('br'));
+          replaceTarget(nextP);
+          placeCaretAtEnd(nextP);
+          syncDomToPayload(true);
+          syncActiveFormats();
+          return;
+        }
+        const row = createTodoRow(document, false, '');
+        const span = row.querySelector('.ov-todo-text') as HTMLElement | null;
+        if (span) {
+          span.replaceChildren();
+          if (!stripPrefix && contentSource) moveInlineChildren(contentSource, span);
+          else span.appendChild(document.createElement('br'));
+        }
+        replaceTarget(row);
         if (span) placeCaretAtEnd(span);
         syncDomToPayload(true);
+        syncActiveFormats();
         return;
       }
 
       if (kind === 'ul' || kind === 'ol') {
+        if (!stripPrefix && activeListTag === kind && activeLi) {
+          const nextP = document.createElement('p');
+          moveInlineChildren(activeLi, nextP);
+          replaceTarget(nextP);
+          placeCaretAtEnd(nextP);
+          syncDomToPayload(true);
+          syncActiveFormats();
+          return;
+        }
         const list = document.createElement(kind);
         const li = document.createElement('li');
-        if (rawText) li.appendChild(document.createTextNode(rawText));
+        if (!stripPrefix && contentSource) moveInlineChildren(contentSource, li);
         else li.appendChild(document.createElement('br'));
         list.appendChild(li);
-        if (existing) existing.replaceWith(list);
-        else el.appendChild(list);
+        replaceTarget(list);
         placeCaretAtEnd(li);
         syncDomToPayload(true);
+        syncActiveFormats();
         return;
       }
 
       if (kind === 'code') {
         const pre = document.createElement('pre');
         const code = document.createElement('code');
+        const rawText = !stripPrefix && contentSource ? (contentSource.textContent ?? '') : '';
         if (rawText) code.appendChild(document.createTextNode(rawText));
         else code.appendChild(document.createElement('br'));
         pre.appendChild(code);
-        if (existing) existing.replaceWith(pre);
-        else el.appendChild(pre);
+        replaceTarget(pre);
         placeCaretAtEnd(code);
         syncDomToPayload(true);
+        syncActiveFormats();
         return;
       }
 
       const tag = existing?.tagName.toLowerCase();
       const targetTag = tag === kind && !stripPrefix ? 'p' : kind;
       const next = document.createElement(targetTag);
-      if (rawText) next.appendChild(document.createTextNode(rawText));
+      if (!stripPrefix && contentSource) moveInlineChildren(contentSource, next);
       else next.appendChild(document.createElement('br'));
-      if (existing) existing.replaceWith(next);
-      else el.appendChild(next);
+      replaceTarget(next);
       placeCaretAtEnd(next);
       syncDomToPayload(true);
+      syncActiveFormats();
     },
-    [syncDomToPayload],
+    [syncActiveFormats, syncDomToPayload],
   );
 
   const toggleInlineElement = useCallback(
@@ -904,49 +1042,194 @@ export function RichTextBlock({
         sel.anchorNode?.nodeType === 1
           ? (sel.anchorNode as HTMLElement).closest(tag)
           : sel.anchorNode?.parentElement?.closest(tag);
-      if (ancestor && el.contains(ancestor)) {
+      const endAncestor =
+        sel.focusNode?.nodeType === 1
+          ? (sel.focusNode as HTMLElement).closest(tag)
+          : sel.focusNode?.parentElement?.closest(tag);
+
+      // Toggle OFF cleanly preserving nested inline nodes (bold, color, links).
+      if (
+        ancestor &&
+        el.contains(ancestor) &&
+        (range.collapsed || (ancestor === endAncestor && range.toString() === (ancestor.textContent ?? '')))
+      ) {
         const parent = ancestor.parentNode;
         if (parent) {
-          const textNode = document.createTextNode(ancestor.textContent ?? '');
-          parent.replaceChild(textNode, ancestor);
-          const nextRange = document.createRange();
-          nextRange.selectNodeContents(textNode);
-          sel.removeAllRanges();
-          sel.addRange(nextRange);
+          const first = ancestor.firstChild;
+          const last = ancestor.lastChild;
+          while (ancestor.firstChild) {
+            parent.insertBefore(ancestor.firstChild, ancestor);
+          }
+          parent.removeChild(ancestor);
+          if (first && last) {
+            const nr = document.createRange();
+            if (range.collapsed) {
+              nr.setStartAfter(last);
+              nr.collapse(true);
+            } else {
+              nr.setStartBefore(first);
+              nr.setEndAfter(last);
+            }
+            sel.removeAllRanges();
+            sel.addRange(nr);
+          }
+          parent.normalize();
         }
-      } else if (!range.collapsed) {
-        const wrapper = document.createElement(tag);
-        try {
-          wrapper.appendChild(range.extractContents());
-          range.insertNode(wrapper);
-          const nextRange = document.createRange();
-          nextRange.selectNodeContents(wrapper);
+        syncDomToPayload(true);
+        syncActiveFormats();
+        return;
+      }
+
+      if (!range.collapsed) {
+        const startBlock = resolveBlockAtSelection(el, range.startContainer, range.startOffset);
+        const endBlock = resolveBlockAtSelection(el, range.endContainer, range.endOffset);
+        const singleTextBlock =
+          startBlock &&
+          startBlock === endBlock &&
+          startBlock.tagName !== 'UL' &&
+          startBlock.tagName !== 'OL' &&
+          range.commonAncestorContainer !== el;
+
+        if (singleTextBlock) {
+          const target = getInlineTargetForBlock(startBlock);
+          if (!target) return;
+          if (range.toString() === (target.textContent ?? '')) {
+            const wrapped = wrapBlockInlineWithTag(target, tag);
+            if (wrapped) {
+              const nr = document.createRange();
+              nr.selectNodeContents(wrapped);
+              sel.removeAllRanges();
+              sel.addRange(nr);
+            }
+          } else {
+            const frag = range.extractContents();
+            unwrapTagSpans(frag, tag);
+            let trailingBr: ChildNode | null = null;
+            if (
+              frag.lastChild &&
+              frag.lastChild.nodeType === 1 &&
+              (frag.lastChild as HTMLElement).tagName.toLowerCase() === 'br'
+            ) {
+              trailingBr = frag.lastChild;
+              frag.removeChild(trailingBr);
+            }
+            const wrapper = document.createElement(tag);
+            wrapper.appendChild(frag);
+            if (trailingBr) range.insertNode(trailingBr);
+            range.insertNode(wrapper);
+            const nr = document.createRange();
+            nr.selectNodeContents(wrapper);
+            sel.removeAllRanges();
+            sel.addRange(nr);
+            target.normalize();
+          }
+          syncDomToPayload(true);
+          syncActiveFormats();
+          return;
+        }
+
+        // Multi-block or triple-click (p1,0)->(p2,0): wrap each leaf block's inline content.
+        const targets = collectTextTargetsInRange(el, range);
+        const wrappers: HTMLElement[] = [];
+        for (let i = 0; i < targets.length; i += 1) {
+          const target = targets[i]!;
+          const isFirst = i === 0;
+          const isLast = i === targets.length - 1;
+          const startsInside = isFirst && target.contains(range.startContainer);
+          const endsInside = isLast && target.contains(range.endContainer);
+
+          if (startsInside || endsInside) {
+            const sub = document.createRange();
+            if (startsInside) sub.setStart(range.startContainer, range.startOffset);
+            else sub.setStart(target, 0);
+            if (endsInside) sub.setEnd(range.endContainer, range.endOffset);
+            else sub.setEnd(target, target.childNodes.length);
+            if (sub.toString() === (target.textContent ?? '') || sub.toString().length === 0) {
+              const w = wrapBlockInlineWithTag(target, tag);
+              if (w) wrappers.push(w);
+            } else {
+              const frag = sub.extractContents();
+              unwrapTagSpans(frag, tag);
+              const w = document.createElement(tag);
+              w.appendChild(frag);
+              sub.insertNode(w);
+              target.normalize();
+              wrappers.push(w);
+            }
+          } else {
+            const w = wrapBlockInlineWithTag(target, tag);
+            if (w) wrappers.push(w);
+          }
+        }
+        if (wrappers.length === 1) {
+          const nr = document.createRange();
+          nr.selectNodeContents(wrappers[0]!);
           sel.removeAllRanges();
-          sel.addRange(nextRange);
-        } catch {
-          // ignore complex cross-block selections safely
+          sel.addRange(nr);
+        } else if (targets.length > 0) {
+          const nr = document.createRange();
+          nr.setStart(targets[0]!, 0);
+          const lastT = targets[targets.length - 1]!;
+          nr.setEnd(lastT, lastT.childNodes.length);
+          sel.removeAllRanges();
+          sel.addRange(nr);
+        }
+        syncDomToPayload(true);
+        syncActiveFormats();
+        return;
+      }
+
+      // Collapsed caret outside tag: wrap active line's inline content.
+      const block = resolveBlockAtSelection(el, sel.anchorNode, sel.anchorOffset);
+      let target: HTMLElement | null = null;
+      if (block) {
+        target = getInlineTargetForBlock(block);
+      } else {
+        const direct = findDirectChild(el, sel.anchorNode);
+        if (direct && direct.nodeType === 3) {
+          const p = document.createElement('p');
+          direct.replaceWith(p);
+          p.appendChild(direct);
+          target = p;
         }
       }
+      if (!target) return;
+      const wrapped = wrapBlockInlineWithTag(target, tag);
+      if (wrapped) placeCaretAtEnd(wrapped);
       syncDomToPayload(true);
+      syncActiveFormats();
     },
-    [syncDomToPayload],
+    [syncActiveFormats, syncDomToPayload],
   );
 
   const clearSlashToken = useCallback(() => {
     const el = editorRef.current;
     const sel = window.getSelection();
     if (!el || !sel) return;
-    const block = findDirectBlock(el, sel.anchorNode);
+    const block = resolveBlockAtSelection(el, sel.anchorNode, sel.anchorOffset);
     if (block && block.textContent?.trim() === '/') {
       block.replaceChildren(document.createElement('br'));
       placeCaretAtStart(block);
-    } else if (sel.anchorNode?.nodeType === 3) {
+      return;
+    }
+    const direct = !block ? findDirectChild(el, sel.anchorNode) : null;
+    if (direct && direct.nodeType === 3 && (direct.textContent ?? '').trim() === '/') {
+      direct.textContent = '';
+      const r = document.createRange();
+      r.setStart(direct, 0);
+      r.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(r);
+      return;
+    }
+    if (sel.anchorNode?.nodeType === 3) {
       const txt = sel.anchorNode.textContent ?? '';
       const offset = sel.anchorOffset;
       if (offset > 0 && txt[offset - 1] === '/') {
-        sel.anchorNode.textContent = txt.slice(0, offset - 1) + txt.slice(offset);
+        const cutStart = offset >= 2 && txt[offset - 2] === ' ' ? offset - 2 : offset - 1;
+        sel.anchorNode.textContent = txt.slice(0, cutStart) + txt.slice(offset);
         const r = document.createRange();
-        r.setStart(sel.anchorNode, offset - 1);
+        r.setStart(sel.anchorNode, cutStart);
         r.collapse(true);
         sel.removeAllRanges();
         sel.addRange(r);
@@ -962,7 +1245,7 @@ export function RichTextBlock({
       run: () => {
         clearSlashToken();
         setSlashOpen(false);
-        convertActiveBlock('h1', true);
+        convertActiveBlock('h1', false);
       },
     },
     {
@@ -972,7 +1255,7 @@ export function RichTextBlock({
       run: () => {
         clearSlashToken();
         setSlashOpen(false);
-        convertActiveBlock('h2', true);
+        convertActiveBlock('h2', false);
       },
     },
     {
@@ -982,7 +1265,7 @@ export function RichTextBlock({
       run: () => {
         clearSlashToken();
         setSlashOpen(false);
-        convertActiveBlock('todo', true);
+        convertActiveBlock('todo', false);
       },
     },
     {
@@ -992,7 +1275,7 @@ export function RichTextBlock({
       run: () => {
         clearSlashToken();
         setSlashOpen(false);
-        convertActiveBlock('ul', true);
+        convertActiveBlock('ul', false);
       },
     },
     {
@@ -1002,7 +1285,7 @@ export function RichTextBlock({
       run: () => {
         clearSlashToken();
         setSlashOpen(false);
-        convertActiveBlock('blockquote', true);
+        convertActiveBlock('blockquote', false);
       },
     },
     {
@@ -1012,7 +1295,7 @@ export function RichTextBlock({
       run: () => {
         clearSlashToken();
         setSlashOpen(false);
-        convertActiveBlock('code', true);
+        convertActiveBlock('code', false);
       },
     },
     {
@@ -1481,8 +1764,9 @@ export function RichTextBlock({
               ev.preventDefault();
               ev.stopPropagation();
             }}
-            className="absolute z-30 flex items-center gap-0.5 rounded-xl border border-[var(--ov-border)] bg-[var(--ov-popover-bg)]/95 px-1 py-0.5 text-[11px] shadow-lg backdrop-blur-md"
+            className="absolute z-30 flex flex-col gap-1 rounded-xl border border-[var(--ov-border)] bg-[var(--ov-popover-bg)]/95 p-1 text-[11px] shadow-lg backdrop-blur-md"
           >
+            <div className="flex items-center gap-0.5">
             <button
               type="button"
               aria-label={t('notes.fmt_h1')}
@@ -1583,10 +1867,11 @@ export function RichTextBlock({
             >
               {'</>'}
             </button>
+            </div>
             {bubbleColorOpen && (
               <div
                 data-testid="bubble-text-color-swatches"
-                className="ms-1 flex items-center gap-1 border-s border-[var(--ov-border-subtle)] ps-1.5"
+                className="flex items-center justify-between gap-1 border-t border-[var(--ov-border-subtle)] pt-1"
               >
                 {TEXT_COLOR_KEYS.map((colorKey) => (
                   <button
@@ -1599,7 +1884,7 @@ export function RichTextBlock({
                       actionsRef.current.setTextColor(colorKey, true);
                       setBubbleColorOpen(false);
                     }}
-                    className={`h-3.5 w-3.5 shrink-0 rounded-full border ${
+                    className={`h-4 w-4 shrink-0 rounded-full border ${
                       (activeFormats.textColor ?? 'default') === colorKey
                         ? 'border-[var(--ov-fg)] ring-1 ring-[var(--ov-fg)]/40'
                         : 'border-[var(--ov-border)]'

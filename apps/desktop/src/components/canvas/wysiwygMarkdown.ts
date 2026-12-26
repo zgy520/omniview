@@ -380,7 +380,7 @@ function serializeInlineNode(node: Node): string {
     const fw = el.style?.fontWeight ?? '';
     if (fw === 'bold' || fw === '700' || fw === '600') wrapped = `**${wrapped}**`;
     if (el.style?.fontStyle === 'italic') wrapped = `*${wrapped}*`;
-    const td = el.style?.textDecoration ?? '';
+    const td = `${el.style?.textDecoration ?? ''} ${el.style?.textDecorationLine ?? ''}`;
     if (td.includes('underline')) wrapped = `<u>${wrapped}</u>`;
     if (td.includes('line-through')) wrapped = `~~${wrapped}~~`;
     const ovColor = el.getAttribute('data-ov-color');

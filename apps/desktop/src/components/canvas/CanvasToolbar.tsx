@@ -205,7 +205,6 @@ export function CanvasToolbar({
                 type="button"
                 data-testid="richtext-font-family-btn"
                 aria-label={t('notes.fmt_font_family')}
-                title={t('notes.fmt_font_family')}
                 aria-haspopup="menu"
                 aria-expanded={openFmtPopover === 'font'}
                 onClick={() => setOpenFmtPopover((p) => (p === 'font' ? null : 'font'))}
@@ -253,7 +252,6 @@ export function CanvasToolbar({
                 type="button"
                 data-testid="richtext-font-size-btn"
                 aria-label={t('notes.fmt_font_size')}
-                title={t('notes.fmt_font_size')}
                 aria-haspopup="menu"
                 aria-expanded={openFmtPopover === 'size'}
                 onClick={() => setOpenFmtPopover((p) => (p === 'size' ? null : 'size'))}
@@ -297,7 +295,6 @@ export function CanvasToolbar({
                 type="button"
                 data-testid="richtext-text-color-btn"
                 aria-label={t('notes.fmt_text_color')}
-                title={t('notes.fmt_text_color')}
                 aria-haspopup="menu"
                 aria-expanded={openFmtPopover === 'color'}
                 onClick={() => setOpenFmtPopover((p) => (p === 'color' ? null : 'color'))}
@@ -336,7 +333,6 @@ export function CanvasToolbar({
               type="button"
               data-testid="richtext-fmt-heading"
               aria-label={t('notes.fmt_heading')}
-              title={t('notes.fmt_heading')}
               aria-pressed={Boolean(textFormat.activeFormats?.h1 || textFormat.activeFormats?.h2)}
               onClick={textFormat.onHeading}
               className={`ov-btn-ghost ov-md-tool shrink-0 text-[12px] font-semibold ${
@@ -350,8 +346,7 @@ export function CanvasToolbar({
             <button
               type="button"
               data-testid="richtext-fmt-bold"
-              aria-label={t('notes.fmt_bold')}
-              title={`${t('notes.fmt_bold')} (Ctrl+B)`}
+              aria-label={`${t('notes.fmt_bold')} (Ctrl+B)`}
               aria-pressed={Boolean(textFormat.activeFormats?.bold)}
               onClick={textFormat.onBold}
               className={`ov-btn-ghost ov-md-tool shrink-0 text-[12px] font-bold ${
@@ -362,8 +357,7 @@ export function CanvasToolbar({
             </button>
             <button
               type="button"
-              aria-label={t('notes.fmt_italic')}
-              title={`${t('notes.fmt_italic')} (Ctrl+I)`}
+              aria-label={`${t('notes.fmt_italic')} (Ctrl+I)`}
               aria-pressed={Boolean(textFormat.activeFormats?.italic)}
               onClick={textFormat.onItalic}
               className={`ov-btn-ghost ov-md-tool shrink-0 text-[12px] italic ${
@@ -375,8 +369,7 @@ export function CanvasToolbar({
             {textFormat.onUnderline && (
               <button
                 type="button"
-                aria-label={t('notes.fmt_underline')}
-                title={`${t('notes.fmt_underline')} (Ctrl+U)`}
+                aria-label={`${t('notes.fmt_underline')} (Ctrl+U)`}
                 aria-pressed={Boolean(textFormat.activeFormats?.underline)}
                 onClick={textFormat.onUnderline}
                 className={`ov-btn-ghost ov-md-tool shrink-0 text-[12px] underline ${
@@ -390,7 +383,6 @@ export function CanvasToolbar({
               <button
                 type="button"
                 aria-label={t('notes.fmt_strike')}
-                title={t('notes.fmt_strike')}
                 aria-pressed={Boolean(textFormat.activeFormats?.strike)}
                 onClick={textFormat.onStrike}
                 className={`ov-btn-ghost ov-md-tool shrink-0 text-[12px] line-through ${
@@ -404,7 +396,6 @@ export function CanvasToolbar({
               type="button"
               data-testid="richtext-fmt-highlight"
               aria-label={t('notes.fmt_highlight')}
-              title={t('notes.fmt_highlight')}
               aria-pressed={Boolean(textFormat.activeFormats?.highlight)}
               onClick={textFormat.onHighlight}
               className={`ov-btn-ghost ov-md-tool shrink-0 ${
@@ -420,7 +411,6 @@ export function CanvasToolbar({
               type="button"
               data-testid="richtext-fmt-todo"
               aria-label={t('notes.fmt_todo')}
-              title={t('notes.fmt_todo')}
               aria-pressed={Boolean(textFormat.activeFormats?.todo)}
               onClick={textFormat.onTodo}
               className={`ov-btn-ghost ov-md-tool shrink-0 ${
@@ -432,7 +422,6 @@ export function CanvasToolbar({
             <button
               type="button"
               aria-label={t('notes.fmt_code')}
-              title={t('notes.fmt_code')}
               aria-pressed={Boolean(textFormat.activeFormats?.code)}
               onClick={textFormat.onCode}
               className={`ov-btn-ghost ov-md-tool shrink-0 ${
@@ -445,7 +434,6 @@ export function CanvasToolbar({
               type="button"
               data-testid="richtext-export-file-btn"
               aria-label={t('notes.export_to_file')}
-              title={t('notes.export_to_file')}
               onClick={textFormat.onExportToFile}
               className="ov-btn-ghost ov-md-tool shrink-0"
             >
