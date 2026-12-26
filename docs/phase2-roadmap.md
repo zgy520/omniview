@@ -300,3 +300,28 @@ flowchart TB
 - Phase 2 桌面壳使用独立 Tauri 标识 `com.omniview.phase2`，主线保留 `com.omniview.desktop`。两者分别使用对应的本地应用数据目录。此标识限开发分支，正式合并前须复核应用身份和数据迁移方案。后续涉及不兼容迁移的开发构建须先隔离标识，单独的构建目录无法隔离数据。
 - 本机一次性恢复已保留原 V007，主线使用升级前 V006 快照。没有修改迁移规则或放宽版本检查。旧版共用标识的 Phase 2 EXE 不应再启动。
 - Windows 自测通过：`pnpm --dir apps/desktop tauri build --no-bundle`、`python tests/scripts/check_architecture.py`、双版本同时启动且窗口响应，独立数据库分别为 V006、V007，完整性与外键检查均通过。人工验收待确认。
+
+
+---
+
+## 11. 2026-12-26 P1 增强收口（P2-22 / P2-23 / P2-24）
+
+在 `feat/phase2-lightweight-edit` 分支完成三项 P1 增强包。**零新增外部 Rust crate / npm 依赖**（`omniview-engine` 仅复用工作区已有 `zip`），**零 SQLite 迁移（维持 V008）**，未合并主线，开发标识 `com.omniview.phase2` 保持不变。
+
+| 编号 | 提交 | 范围 | 状态 |
+| :--- | :--- | :--- | :--- |
+| P2-22 | `f50b8e3` | 分区/页面排序、跨笔记本/分区移动、复制页面、块锁定、笔记回收站（HLC 墓碑恢复）、笔记本跨页搜索、RichText `Ctrl+K` 内联链接 | 自测通过，待 Windows 人工 QA |
+| P2-23 | `55f2aa6` | 编辑器「查看未保存更改」（与磁盘比对）、Markdown `Ctrl+B/I/K/Shift+K` 与大纲面板、缩进偏好与状态栏切换 | 自测通过，待 Windows 人工 QA |
+| P2-24 | `cde1188` | Win32 `CF_HDROP` 双向系统文件剪贴板、ZIP 压缩/解压（Zip Slip 防护、条目/体积上限、可取消）、批量重命名（两阶段防冲突 + 原子撤销/重做） | 自测通过，待 Windows 人工 QA |
+| 修复 | `5efb70d` | RichText 格式化前强制撤销快照（修复 400 ms 内加粗后 `Ctrl+Z` 连带删字）、编辑器状态栏德语溢出、E2E 选择器适配 WYSIWYG、rustfmt | 自测通过 |
+
+### 实测验证结果（自动化自测，不等同于 Windows 人工验收）
+
+- **Rust**：`cargo fmt --all -- --check` 通过；6 个核心 crate 与 `omniview-desktop` 的 `clippy --all-targets -D warnings` 零警告；`cargo test`：`omniview-core` 32/32、`omniview-editor-text` 12/12、`omniview-engine` 92/92、`omniview-notes` 14/14、`omniview-storage` 40/40、`omniview-vfs` 21/21、`phase2_e2e` 1/1、`omniview-desktop --lib` 110 通过 / 4 忽略（桌面探针）。
+- **契约与架构**：`ipc_contract --check`（8 文件）与 `ipc_desktop_contract --check`（4 文件）通过；`check_architecture.py` 0 违规（7 语种一致）；Python `unittest` 34/34。
+- **前端**：`tsc --noEmit` 0 错误；`vite build` 通过，懒加载隔离：`index` 9.24 kB、`LightweightTextEditor` 49.68 kB、`NotesCanvasWorkspace` 243.56 kB、`vendor-codemirror` 371.13 kB、`TextViewer` 445.06 kB；Vitest 全量 166 文件 / 1,576 用例（首轮 3 项失败已修复并复跑通过；3 个桌面 IPC 桥文件因 `target\debug` 被运行中的开发版锁定，改用隔离目标目录复跑 24/24 通过）。
+- **真浏览器 + Rust 桥 E2E**：`phase2-explorer-write-ops`、`phase2-editor-lifecycle`、`phase2-notes-canvas`、`phase2-synergy-and-ux-regressions` **4/4 通过**。
+
+### 待 Windows 真机人工 QA
+
+与 Windows 资源管理器真实互通的 `CF_HDROP` 复制/剪切/粘贴、真实大体积与深层嵌套 ZIP、中文 IME、高 DPI、Release NSIS 安装包体积与空载 RSS 复测（详见 [manual-qa.md](manual-qa.md#phase2-p1-enhancements)）。
