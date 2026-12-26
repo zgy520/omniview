@@ -45,6 +45,20 @@ pub(crate) const TRAY_DESTROY_COMMAND: &str = "tray_destroy";
 #[cfg(feature = "ipc-contract")]
 pub(crate) const TRAY_DEFER_QUIT_COMMAND: &str = "tray_defer_quit";
 #[cfg(feature = "ipc-contract")]
+pub(crate) const WINDOW_REQUEST_QUIT_COMMAND: &str = "window_request_quit";
+
+#[cfg(feature = "ipc-contract")]
+#[derive(Debug, Clone, serde::Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WindowReportQuitReadyArgs {
+    pub accepted: bool,
+}
+
+#[cfg(feature = "ipc-contract")]
+impl WindowReportQuitReadyArgs {
+    pub const COMMAND: &'static str = "window_report_quit_ready";
+}
+#[cfg(feature = "ipc-contract")]
 pub(crate) const EXPLORER_PREVIEW_RESTORE_FOCUS_COMMAND: &str = "explorer_preview_restore_focus";
 #[cfg(feature = "ipc-contract")]
 pub(crate) const APP_CHECK_UPDATE_COMMAND: &str = "app_check_update";
@@ -907,11 +921,37 @@ pub(crate) fn tray_destroy(app: tauri::AppHandle) -> Result<(), AppError> {
     tray::destroy(&app)
 }
 
-/// Disarms any in-flight tray quit watchdog and surfaces the main window so unsaved
-/// confirmation dialogs stay interactive.
+/// Disarms any in-flight quit watchdog/coordinator and surfaces the calling dirty window
+/// so unsaved confirmation dialogs stay interactive.
 #[tauri::command]
-pub(crate) fn tray_defer_quit(app: tauri::AppHandle) {
-    tray::defer_quit(&app);
+pub(crate) fn tray_defer_quit(window: tauri::WebviewWindow, app: tauri::AppHandle) {
+    tray::defer_quit(&app, window.label());
+}
+
+/// Initiates coordinated quit across all open windows (`File > Quit` when multi-window).
+/// Returns `true` when coordinated quit started, `false` when only one window is open.
+#[tauri::command]
+pub(crate) fn window_request_quit(app: tauri::AppHandle, state: State<'_, AppState>) -> bool {
+    let last = state
+        .window_registry
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .is_last_window();
+    if last {
+        return false;
+    }
+    tray::request_quit(&app);
+    true
+}
+
+/// Reports this window's decision during a coordinated multi-window quit.
+#[tauri::command]
+pub(crate) fn window_report_quit_ready(
+    window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
+    accepted: bool,
+) -> bool {
+    tray::report_quit_ready(&app, window.label(), accepted)
 }
 
 /// Grants one host for one document. The document must currently be open and be a Markdown

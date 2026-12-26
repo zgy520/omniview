@@ -129,7 +129,12 @@ pub(crate) async fn doc_open_ephemeral(
     state: State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<DocOpenResponse, AppError> {
-    if window.label() != MAIN_WINDOW_LABEL {
+    let registered = state
+        .window_registry
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .is_registered(window.label());
+    if !registered {
         return Err(AppError::internal("unauthorized_window"));
     }
     let frame = crate::commands::snapshot::extract_binary_request_body(request.body())?;

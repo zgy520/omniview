@@ -34,6 +34,8 @@ export type WindowCheckWriteGuardArgs = { windowId: string, tabKey: string, epoc
 
 export type WindowUpdateDemandArgs = { windowId: string, focusedDocId: number | null, visibleDocIds: Array<number>, };
 
+export type WindowReportQuitReadyArgs = { accepted: boolean, };
+
 export type PendingHandoff = { token: string, tab_key: string, doc_id: number, source_window_id: string, target_window_id: string, epoch: number, };
 
 export type AggregatedDemand = { focused_doc_id: number | null, visible_doc_ids: Array<number>, };
@@ -80,6 +82,8 @@ export type DesktopSystemCommandMap = {
   "tray_set_labels": { request: TraySetLabelsArgs; response: null };
   "tray_destroy": { request: undefined; response: null };
   "tray_defer_quit": { request: undefined; response: null };
+  "window_request_quit": { request: undefined; response: boolean };
+  "window_report_quit_ready": { request: WindowReportQuitReadyArgs; response: boolean };
   "remote_image_allow_host": { request: RemoteImageAllowHostArgs; response: null };
   "explorer_preview_restore_focus": { request: undefined; response: boolean };
   "remote_image_revoke_doc": { request: RemoteImageRevokeDocArgs; response: null };
@@ -115,6 +119,8 @@ export const DESKTOP_SYSTEM_COMMANDS = {
   traySetLabels: "tray_set_labels",
   trayDestroy: "tray_destroy",
   trayDeferQuit: "tray_defer_quit",
+  windowRequestQuit: "window_request_quit",
+  windowReportQuitReady: "window_report_quit_ready",
   remoteImageAllowHost: "remote_image_allow_host",
   remoteImageRevokeDoc: "remote_image_revoke_doc",
   explorerPreviewRestoreFocus: "explorer_preview_restore_focus",

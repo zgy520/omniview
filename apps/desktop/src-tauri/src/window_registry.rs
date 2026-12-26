@@ -278,7 +278,6 @@ impl WindowRegistry {
         out
     }
 
-    #[allow(dead_code)]
     pub fn is_registered(&self, window_id: &str) -> bool {
         self.windows.contains_key(window_id)
     }

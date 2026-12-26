@@ -21,9 +21,61 @@ export interface ExplorerDragPayload {
   sourceDirUri: string;
 }
 
+const FILE_CLIPBOARD_STORAGE_KEY = 'omniview:explorer-file-clipboard';
+
 let clipboard: FileClipboardEntry | null = null;
 let activeDrag: ExplorerDragPayload | null = null;
+let storageBound = false;
 const listeners = new Set<() => void>();
+
+function readPersistedClipboard(): FileClipboardEntry | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const raw = window.localStorage.getItem(FILE_CLIPBOARD_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<FileClipboardEntry>;
+    if (
+      (parsed.mode === 'cut' || parsed.mode === 'copy') &&
+      Array.isArray(parsed.uris) &&
+      parsed.uris.length > 0 &&
+      Array.isArray(parsed.names) &&
+      typeof parsed.sourceDirUri === 'string'
+    ) {
+      return {
+        mode: parsed.mode,
+        uris: parsed.uris.filter((u): u is string => typeof u === 'string'),
+        names: parsed.names.filter((n): n is string => typeof n === 'string'),
+        sourceDirUri: parsed.sourceDirUri,
+      };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function writePersistedClipboard(entry: FileClipboardEntry | null): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    if (entry && entry.uris.length > 0) {
+      window.localStorage.setItem(FILE_CLIPBOARD_STORAGE_KEY, JSON.stringify(entry));
+    } else {
+      window.localStorage.removeItem(FILE_CLIPBOARD_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage quota / privacy mode errors
+  }
+}
+
+function ensureStorageListener(): void {
+  if (storageBound || typeof window === 'undefined') return;
+  storageBound = true;
+  window.addEventListener('storage', (evt) => {
+    if (evt.key !== FILE_CLIPBOARD_STORAGE_KEY) return;
+    clipboard = readPersistedClipboard();
+    notify();
+  });
+}
 
 function notify(): void {
   for (const listener of listeners) {
@@ -32,21 +84,31 @@ function notify(): void {
 }
 
 export function getFileClipboard(): FileClipboardEntry | null {
+  ensureStorageListener();
+  if (clipboard === null) {
+    clipboard = readPersistedClipboard();
+  }
   return clipboard;
 }
 
 export function setFileClipboard(entry: FileClipboardEntry | null): void {
+  ensureStorageListener();
   clipboard = entry && entry.uris.length > 0 ? entry : null;
+  writePersistedClipboard(clipboard);
   notify();
 }
 
 export function clearFileClipboard(): void {
-  if (clipboard === null) return;
+  ensureStorageListener();
+  const persisted = readPersistedClipboard();
+  if (clipboard === null && persisted === null) return;
   clipboard = null;
+  writePersistedClipboard(null);
   notify();
 }
 
 export function subscribeFileClipboard(listener: () => void): () => void {
+  ensureStorageListener();
   listeners.add(listener);
   return () => {
     listeners.delete(listener);

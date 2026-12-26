@@ -1395,12 +1395,47 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (state.secondaryDocId !== null || state.secondaryDirectoryViewId !== null) {
         return { secondaryDocId: null, secondaryDirectoryViewId: null, focusedPane: 'primary' };
       }
-      if (state.activeDocId === null || state.tabs.length < 2) {
+      if (state.activeDirectoryViewId !== null) {
+        const docCandidate = state.tabs[0];
+        if (docCandidate) {
+          return {
+            secondaryDocId: docCandidate.doc_id,
+            secondaryDirectoryViewId: null,
+            focusedPane: 'primary',
+          };
+        }
+        const dirCandidate = state.directoryTabs.find(
+          (d) => d.viewId !== state.activeDirectoryViewId,
+        );
+        if (dirCandidate) {
+          return {
+            secondaryDocId: null,
+            secondaryDirectoryViewId: dirCandidate.viewId,
+            focusedPane: 'primary',
+          };
+        }
         return state;
       }
-      const candidate = state.tabs.find((tb) => tb.doc_id !== state.activeDocId);
-      if (!candidate) return state;
-      return { secondaryDocId: candidate.doc_id, focusedPane: 'primary' };
+      if (state.activeDocId === null) {
+        return state;
+      }
+      const docCandidate = state.tabs.find((tb) => tb.doc_id !== state.activeDocId);
+      if (docCandidate) {
+        return {
+          secondaryDocId: docCandidate.doc_id,
+          secondaryDirectoryViewId: null,
+          focusedPane: 'primary',
+        };
+      }
+      const dirCandidate = state.directoryTabs[0];
+      if (dirCandidate) {
+        return {
+          secondaryDocId: null,
+          secondaryDirectoryViewId: dirCandidate.viewId,
+          focusedPane: 'primary',
+        };
+      }
+      return state;
     }),
 
   setSecondaryDoc: (docId) =>

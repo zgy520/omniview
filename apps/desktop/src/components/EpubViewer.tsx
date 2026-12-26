@@ -676,10 +676,21 @@ export function EpubViewer({
     if (!book) return;
     const applyJump = (target: ReturnType<typeof consumePendingViewerJump>) => {
       if (!target || target.kind !== 'epub_chapter') return;
+      const spineMatch =
+        typeof target.spineIndex === 'number' &&
+        target.spineIndex >= 0 &&
+        target.spineIndex < book.spine.length
+          ? target.spineIndex
+          : undefined;
       const tocMatch = target.chapterTitle
         ? book.toc.find((item) => item.title === target.chapterTitle)?.spine_index
         : undefined;
-      const targetSpine = typeof tocMatch === 'number' ? tocMatch : spineIndex;
+      const targetSpine =
+        typeof spineMatch === 'number'
+          ? spineMatch
+          : typeof tocMatch === 'number'
+            ? tocMatch
+            : spineIndex;
       void loadChapter(targetSpine, target.blockIndex ?? 0, null, 'start');
     };
     applyJump(consumePendingViewerJump(tab.uri));
@@ -1337,6 +1348,7 @@ export function EpubViewer({
             lineHint: null,
             anchorJson: JSON.stringify({
               kind: 'epub_chapter',
+              spine_index: typeof m.spineIndex === 'number' ? m.spineIndex : spineIndex,
               chapter_title: m.chapterTitle ?? null,
               block_index: m.blockIndex,
               char_offset: m.charOffset,

@@ -199,6 +199,16 @@ export const systemClient = {
     await invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.trayDeferQuit);
   },
 
+  async windowRequestQuit(): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    return invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.windowRequestQuit);
+  },
+
+  async windowReportQuitReady(accepted: boolean): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    return invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.windowReportQuitReady, { accepted });
+  },
+
   async remoteImageAllowHost(docId: number, host: string): Promise<void> {
     if (!isTauriRuntime()) return;
     await invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.remoteImageAllowHost, { docId, host });

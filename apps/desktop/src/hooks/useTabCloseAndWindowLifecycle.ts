@@ -5,6 +5,7 @@ import { flushQuickAccess } from '../components/explorer/quickAccess';
 import { clearImageDirectoryCache } from '../components/image/imageDirectoryCache';
 import { revokeRemoteImageConsent } from '../components/text/utils/remoteImages';
 import { engineClient } from '../services/engineClient';
+import { getEditorSessionCache } from '../services/editorSessionCache';
 import { clearEpubSpineCache } from '../services/epubClient';
 import { explorerClient } from '../services/explorerClient';
 import {
@@ -41,9 +42,9 @@ export interface UseTabCloseAndWindowLifecycleOptions {
   sendTrayLabelsRef: MutableRefObject<() => Promise<void>>;
   closingWindowRef: MutableRefObject<boolean>;
   pinWindowRequest: MutableRefObject<Promise<void> | null>;
-  editingSessionsRef: MutableRefObject<Record<number, unknown>>;
+  editingSessionsRef: MutableRefObject<Record<number, { draft_id?: string }>>;
   closeOneTabRef: MutableRefObject<(docId: number) => Promise<boolean>>;
-  handleAppQuitRef: MutableRefObject<() => Promise<void>>;
+  handleAppQuitRef: MutableRefObject<(fromNativeEvent?: boolean) => Promise<void>>;
   handleWindowCloseRef: MutableRefObject<() => Promise<void>>;
   cleanupEditSessionOnClose: (docId: number) => Promise<boolean>;
   handleExitEditMode: (docId: number, saved: boolean, line?: number) => Promise<void>;
@@ -265,38 +266,71 @@ export function useTabCloseAndWindowLifecycle({
     ]);
   }, [persistWorkspaceSession]);
 
-  /** Ends the app: tray "Quit", or the close button when it does not hide to the tray. */
-  const handleAppQuit = useCallback(async () => {
-    if (closingWindowRef.current) return;
-    if (hasDirtyViews('all')) {
-      // Disarm the native tray quit watchdog and surface the window so the user can decide.
-      void engineClient.trayDeferQuit().catch(() => {});
-      if (!(await confirmCloseViews('all', 'quit'))) return;
-    }
-    closingWindowRef.current = true;
-    await saveStateBeforeLeaving();
-    await engineClient.windowClose().catch(() => {
-      closingWindowRef.current = false;
-    });
-  }, [closingWindowRef, saveStateBeforeLeaving]);
+  /** Ends the app: tray "Quit", `File > Quit`, or close button when close-to-tray is off. */
+  const handleAppQuit = useCallback(
+    async (fromNativeEvent = false) => {
+      if (closingWindowRef.current) return;
+      if (!fromNativeEvent) {
+        // When multiple windows are open, coordinate quit through native tray coordinator
+        // so cancelling a dirty prompt in Window B never destroys Window A.
+        const coordinated = await engineClient.windowRequestQuit().catch(() => false);
+        if (coordinated) return;
+      }
+      if (hasDirtyViews('all')) {
+        // Disarm the native quit watchdog and surface THIS dirty window.
+        void engineClient.trayDeferQuit().catch(() => {});
+        if (!(await confirmCloseViews('all', 'quit'))) {
+          if (fromNativeEvent) {
+            void engineClient.windowReportQuitReady(false).catch(() => {});
+          }
+          return;
+        }
+      }
+      closingWindowRef.current = true;
+      await saveStateBeforeLeaving();
+      if (fromNativeEvent) {
+        const coordinated = await engineClient.windowReportQuitReady(true).catch(() => false);
+        closingWindowRef.current = false;
+        if (coordinated) return;
+      }
+      await engineClient.windowClose().catch(() => {
+        closingWindowRef.current = false;
+      });
+    },
+    [closingWindowRef, saveStateBeforeLeaving],
+  );
   handleAppQuitRef.current = handleAppQuit;
 
   const handleDetachTab = useCallback(
     async (docId: number) => {
       if (docId <= 0 || useAppStore.getState().hibernatedDocIds.includes(docId)) return;
-      if (editingSessionsRef.current[docId]) {
-        const viewId = useAppStore.getState().viewBindings[docId]?.viewId;
-        if (viewId && hasDirtyViews([viewId])) {
-          const res = await confirmCloseViewsDetailed([viewId], 'tab');
+      const originalViewId = useAppStore.getState().viewBindings[docId]?.viewId;
+      const editSession = editingSessionsRef.current[docId];
+      if (editSession) {
+        let saved = Boolean(
+          editSession.draft_id && getEditorSessionCache(editSession.draft_id)?.savedAny,
+        );
+        if (originalViewId && hasDirtyViews([originalViewId])) {
+          const res = await confirmCloseViewsDetailed([originalViewId], 'tab');
           if (!res.proceed) return;
+          saved = saved || res.savedAny;
         }
-        await handleExitEditMode(docId, false);
+        await handleExitEditMode(docId, saved);
       }
-      await flushViewerState(docId);
+      const stateAfterExit = useAppStore.getState();
+      // Re-resolve by viewId because exiting edit mode after a save may reload and assign a new doc_id.
+      const resolvedTab = originalViewId
+        ? stateAfterExit.tabs.find((tb) => stateAfterExit.viewBindings[tb.doc_id]?.viewId === originalViewId)
+        : stateAfterExit.tabs.find((tb) => tb.doc_id === docId);
+      if (!resolvedTab || resolvedTab.doc_id <= 0 || stateAfterExit.hibernatedDocIds.includes(resolvedTab.doc_id)) {
+        return;
+      }
+      const activeDocId = resolvedTab.doc_id;
+      await flushViewerState(activeDocId);
       const state = useAppStore.getState();
-      const targetTab = state.tabs.find((tb) => tb.doc_id === docId);
-      if (!targetTab || state.hibernatedDocIds.includes(docId)) return;
-      const tabKey = state.viewBindings[docId]?.viewId ?? `tab-${docId}`;
+      const targetTab = state.tabs.find((tb) => tb.doc_id === activeDocId);
+      if (!targetTab || state.hibernatedDocIds.includes(activeDocId)) return;
+      const tabKey = state.viewBindings[activeDocId]?.viewId ?? `tab-${activeDocId}`;
       try {
         const epoch = await engineClient.windowClaimTab(windowId, tabKey);
         if (!epoch) return;
@@ -304,11 +338,11 @@ export function useTabCloseAndWindowLifecycle({
         const pending = await engineClient.windowDetachTab(
           windowId,
           tabKey,
-          docId,
+          activeDocId,
           null,
           null,
           JSON.stringify({
-            tab: { ...targetTab, view_state: state.viewerStates[docId] ?? targetTab.view_state },
+            tab: { ...targetTab, view_state: state.viewerStates[activeDocId] ?? targetTab.view_state },
             viewId: tabKey,
             pinned: state.pinnedDocIds.includes(targetTab.doc_id),
           }),
@@ -318,7 +352,7 @@ export function useTabCloseAndWindowLifecycle({
         }, 15000);
       } catch (err) {
         // The source tab stays open and intact; say why nothing moved.
-        setLastError({ ...normalizeAppError(err), uri: targetTab.uri, docId });
+        setLastError({ ...normalizeAppError(err), uri: targetTab.uri, docId: activeDocId });
       }
     },
     [editingSessionsRef, handleExitEditMode, setLastError, windowId],

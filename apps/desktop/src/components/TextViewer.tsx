@@ -1494,8 +1494,18 @@ export function TextViewer({
       pendingRestoredSearchRef.current = {docId: tab.doc_id, params: restoredSearch};
       const pendingJump = consumePendingViewerJump(tab.uri);
       if (pendingJump?.kind === 'text_line' && pendingJump.line > 0) {
-        const jumpTarget = pendingJump.line;
-        window.requestAnimationFrame(() => jumpToLine(jumpTarget));
+        const line0 = Math.max(0, pendingJump.line - 1);
+        needsScrollSyncRef.current = true;
+        setViewMode('source');
+        pendingRevealRef.current = { lineNumber: line0 };
+        setFocusedLine({
+          line_number: line0,
+          byte_offset: 0,
+          text: '',
+          truncated: false,
+          total_line_bytes: 0,
+        });
+        window.requestAnimationFrame(() => jumpToLine(line0));
       }
     }
 
@@ -1522,17 +1532,23 @@ export function TextViewer({
   useEffect(() => {
     return subscribeViewerJump(tab.uri, (target) => {
       if (target.kind === 'text_line' && target.line > 0) {
+        const line0 = Math.max(0, target.line - 1);
+        searchFilter.clearFilterViewState();
+        searchFilter.setSearchMode('find');
+        needsScrollSyncRef.current = true;
+        setViewMode('source');
+        pendingRevealRef.current = { lineNumber: line0 };
         setFocusedLine({
-          line_number: target.line,
+          line_number: line0,
           byte_offset: 0,
           text: '',
           truncated: false,
           total_line_bytes: 0,
         });
-        jumpToLine(target.line);
+        jumpToLine(line0);
       }
     });
-  }, [tab.uri, jumpToLine]);
+  }, [tab.uri, jumpToLine, searchFilter]);
 
   // Start restored searches only after the initial document size/version
   // has committed, not against the previous (or empty) source identity.
@@ -3930,12 +3946,12 @@ export function TextViewer({
             sourceUri: tab.uri,
             viewerKind: 'text',
             excerpt: clean,
-            lineHint: line.line_number,
+            lineHint: line.line_number + 1,
             anchorJson: JSON.stringify({
               kind: 'text_byte_range',
               start_byte: line.byte_offset,
               end_byte: line.byte_offset + line.text.length,
-              line_hint: line.line_number,
+              line_hint: line.line_number + 1,
             }),
             defaults: {
               defaultNotebookTitle: t('notes.default_notebook'),

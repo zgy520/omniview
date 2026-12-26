@@ -11,6 +11,7 @@ export interface EpubSelectionMenuState {
   blockIndex: number;
   charOffset: number;
   bookmark?: BookmarkPosition | null;
+  spineIndex?: number;
   chapterTitle?: string;
 }
 

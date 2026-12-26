@@ -19,6 +19,7 @@ export type ViewerJumpTarget =
   | {
       kind: 'epub_chapter';
       uri: string;
+      spineIndex?: number;
       chapterTitle?: string;
       blockIndex?: number;
     }
@@ -96,6 +97,10 @@ export function parseAnchorJsonToJumpTarget(
       return {
         kind: 'epub_chapter',
         uri,
+        spineIndex:
+          typeof parsed.spine_index === 'number' && parsed.spine_index >= 0
+            ? Math.floor(parsed.spine_index)
+            : undefined,
         chapterTitle: typeof parsed.chapter_title === 'string' ? parsed.chapter_title : undefined,
         blockIndex:
           typeof parsed.block_index === 'number' && parsed.block_index >= 0

@@ -7,7 +7,7 @@ const ACTIVE_EXPLORER_DIR_KEY = 'omniview:active-explorer-dir-uri';
 
 export interface NotesToastPayload {
   kind: 'success' | 'error';
-  messageKey: 'notes.excerpt_sent' | 'notes.excerpt_failed';
+  messageKey: 'notes.excerpt_sent' | 'notes.excerpt_failed' | 'notes.snapshot_sent';
 }
 
 export interface NotesDefaultTitles {
@@ -18,8 +18,11 @@ export interface NotesDefaultTitles {
 
 let activeNotesPageId: string | null = null;
 let activeExplorerDirUri: string | null = null;
+let lastLocalDocRefAt = 0;
 type NotesPageChangeListener = (pageId: string, sourceViewId?: string) => void;
+type NotesTreeChangeListener = (reason: string) => void;
 const pageChangeListeners = new Set<NotesPageChangeListener>();
+const treeChangeListeners = new Set<NotesTreeChangeListener>();
 const toastListeners = new Set<(payload: NotesToastPayload) => void>();
 
 function readSharedKey(key: string): string | null {
@@ -96,6 +99,29 @@ export function subscribeNotesPageChanged(listener: NotesPageChangeListener): ()
   };
 }
 
+export function publishNotesTreeChanged(reason: string): void {
+  for (const listener of treeChangeListeners) {
+    listener(reason);
+  }
+}
+
+export function subscribeNotesTreeChanged(listener: NotesTreeChangeListener): () => void {
+  treeChangeListeners.add(listener);
+  return () => {
+    treeChangeListeners.delete(listener);
+  };
+}
+
+/**
+ * Emits a toast when a cross-window Snapshot Studio `send_to_canvas` lands in
+ * this window's engine (`source_view_id == null`). Calls made locally by
+ * `appendDocRefToCanvas` suppress this duplicate notification for 1.5 s.
+ */
+export function notifyExternalNotesAppend(): void {
+  if (Date.now() - lastLocalDocRefAt < 1500) return;
+  emitNotesToast({ kind: 'success', messageKey: 'notes.snapshot_sent' });
+}
+
 /**
  * Thin shell bridge delegating `doc_ref` creation & placement to headless `omniview-notes`.
  */
@@ -110,6 +136,7 @@ export async function appendDocRefToCanvas(args: {
   anchorJson?: string | null;
   defaults: NotesDefaultTitles;
 }): Promise<string> {
+  lastLocalDocRefAt = Date.now();
   try {
     const res = await notesClient.appendDocRef({
       pageId: getActiveNotesPageId(),

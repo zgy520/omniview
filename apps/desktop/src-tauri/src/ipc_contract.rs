@@ -18,13 +18,14 @@ use crate::commands::system::{
     ExplorerCopySystemPathArgs, ExplorerUnwatchDirectoryArgs, ExplorerWatchDirectoryArgs,
     OpenExternalUrlArgs, OpenWithDefaultAppArgs, RemoteImageAllowHostArgs,
     RemoteImageRevokeDocArgs, RevealInFileManagerArgs, TraySetLabelsArgs, WindowAcceptHandoffArgs,
-    WindowCheckWriteGuardArgs, WindowClaimTabArgs, WindowDetachTabArgs, WindowRollbackHandoffArgs,
-    WindowSetAlwaysOnTopArgs, WindowTakeHandoffPayloadArgs, WindowUpdateDemandArgs,
-    APP_CHECK_UPDATE_COMMAND, EXPLORER_PASTED_LOCATION_COMMAND,
+    WindowCheckWriteGuardArgs, WindowClaimTabArgs, WindowDetachTabArgs, WindowReportQuitReadyArgs,
+    WindowRollbackHandoffArgs, WindowSetAlwaysOnTopArgs, WindowTakeHandoffPayloadArgs,
+    WindowUpdateDemandArgs, APP_CHECK_UPDATE_COMMAND, EXPLORER_PASTED_LOCATION_COMMAND,
     EXPLORER_PREVIEW_RESTORE_FOCUS_COMMAND, PICK_DIRECTORY_URI_COMMAND, PICK_FILE_URIS_COMMAND,
     PICK_FILE_URI_COMMAND, TAKE_LAUNCH_FILE_URIS_COMMAND, TAKE_LAUNCH_FILE_URI_COMMAND,
     TRAY_DEFER_QUIT_COMMAND, TRAY_DESTROY_COMMAND, WINDOW_CLOSE_COMMAND,
-    WINDOW_HIDE_TO_TRAY_COMMAND, WINDOW_MINIMIZE_COMMAND, WINDOW_TOGGLE_MAXIMIZE_COMMAND,
+    WINDOW_HIDE_TO_TRAY_COMMAND, WINDOW_MINIMIZE_COMMAND, WINDOW_REQUEST_QUIT_COMMAND,
+    WINDOW_TOGGLE_MAXIMIZE_COMMAND,
 };
 use crate::commands::text_excerpt::{
     prepare_excerpt, PreparedExcerpt, TextSaveExcerptArgs, TextSaveExcerptResponse,
@@ -322,6 +323,17 @@ fn outputs() -> BTreeMap<&'static str, String> {
             <()>::name(&cfg)
         ),
         format!(
+            "  {:?}: {{ request: undefined; response: {} }};\n",
+            WINDOW_REQUEST_QUIT_COMMAND,
+            bool::name(&cfg)
+        ),
+        format!(
+            "  {:?}: {{ request: {}; response: {} }};\n",
+            WindowReportQuitReadyArgs::COMMAND,
+            WindowReportQuitReadyArgs::name(&cfg),
+            bool::name(&cfg)
+        ),
+        format!(
             "  {:?}: {{ request: {}; response: {} }};\n",
             RemoteImageAllowHostArgs::COMMAND,
             RemoteImageAllowHostArgs::name(&cfg),
@@ -358,7 +370,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
     ]
     .concat();
     let system_commands = format!(
-        "export const DESKTOP_SYSTEM_COMMANDS = {{\n  pickFileUri: {:?},\n  pickFileUris: {:?},\n  pickDirectoryUri: {:?},\n  takeLaunchFileUri: {:?},\n  takeLaunchFileUris: {:?},\n  openExternalUrl: {:?},\n  revealInFileManager: {:?},\n  explorerCopySystemPath: {:?},\n  explorerWatchDirectory: {:?},\n  explorerUnwatchDirectory: {:?},\n  explorerPastedLocation: {:?},\n  openWithDefaultApp: {:?},\n  windowMinimize: {:?},\n  windowToggleMaximize: {:?},\n  windowSetAlwaysOnTop: {:?},\n  windowClose: {:?},\n  windowHideToTray: {:?},\n  windowClaimTab: {:?},\n  windowDetachTab: {:?},\n  windowAcceptHandoff: {:?},\n  windowTakeHandoffPayload: {:?},\n  windowRollbackHandoff: {:?},\n  windowCheckWriteGuard: {:?},\n  windowUpdateDemand: {:?},\n  traySetLabels: {:?},\n  trayDestroy: {:?},\n  trayDeferQuit: {:?},\n  remoteImageAllowHost: {:?},\n  remoteImageRevokeDoc: {:?},\n  explorerPreviewRestoreFocus: {:?},\n  appCheckUpdate: {:?},\n  editorPickSaveUri: {:?},\n  notesPickExportOvnoteUri: {:?},\n}} as const;\n",
+        "export const DESKTOP_SYSTEM_COMMANDS = {{\n  pickFileUri: {:?},\n  pickFileUris: {:?},\n  pickDirectoryUri: {:?},\n  takeLaunchFileUri: {:?},\n  takeLaunchFileUris: {:?},\n  openExternalUrl: {:?},\n  revealInFileManager: {:?},\n  explorerCopySystemPath: {:?},\n  explorerWatchDirectory: {:?},\n  explorerUnwatchDirectory: {:?},\n  explorerPastedLocation: {:?},\n  openWithDefaultApp: {:?},\n  windowMinimize: {:?},\n  windowToggleMaximize: {:?},\n  windowSetAlwaysOnTop: {:?},\n  windowClose: {:?},\n  windowHideToTray: {:?},\n  windowClaimTab: {:?},\n  windowDetachTab: {:?},\n  windowAcceptHandoff: {:?},\n  windowTakeHandoffPayload: {:?},\n  windowRollbackHandoff: {:?},\n  windowCheckWriteGuard: {:?},\n  windowUpdateDemand: {:?},\n  traySetLabels: {:?},\n  trayDestroy: {:?},\n  trayDeferQuit: {:?},\n  windowRequestQuit: {:?},\n  windowReportQuitReady: {:?},\n  remoteImageAllowHost: {:?},\n  remoteImageRevokeDoc: {:?},\n  explorerPreviewRestoreFocus: {:?},\n  appCheckUpdate: {:?},\n  editorPickSaveUri: {:?},\n  notesPickExportOvnoteUri: {:?},\n}} as const;\n",
         PICK_FILE_URI_COMMAND,
         PICK_FILE_URIS_COMMAND,
         PICK_DIRECTORY_URI_COMMAND,
@@ -386,6 +398,8 @@ fn outputs() -> BTreeMap<&'static str, String> {
         TraySetLabelsArgs::COMMAND,
         TRAY_DESTROY_COMMAND,
         TRAY_DEFER_QUIT_COMMAND,
+        WINDOW_REQUEST_QUIT_COMMAND,
+        WindowReportQuitReadyArgs::COMMAND,
         RemoteImageAllowHostArgs::COMMAND,
         RemoteImageRevokeDocArgs::COMMAND,
         EXPLORER_PREVIEW_RESTORE_FOCUS_COMMAND,
@@ -424,7 +438,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
         PendingHandoff::name(&cfg),
     );
     let system_types = format!(
-        "// Generated by omniview-desktop ipc_desktop_contract. DO NOT EDIT.\n\nimport type {{ EngineEvent }} from '../core';\n\n{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}export type DesktopSystemCommandMap = {{\n{system_entries}}};\n{system_commands}\n{system_events}",
+        "// Generated by omniview-desktop ipc_desktop_contract. DO NOT EDIT.\n\nimport type {{ EngineEvent }} from '../core';\n\n{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}export type DesktopSystemCommandMap = {{\n{system_entries}}};\n{system_commands}\n{system_events}",
         declaration::<OsFileDropPayload>(&cfg),
         declaration::<TrayLabels>(&cfg),
         declaration::<OpenExternalUrlArgs>(&cfg),
@@ -441,6 +455,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<WindowRollbackHandoffArgs>(&cfg),
         declaration::<WindowCheckWriteGuardArgs>(&cfg),
         declaration::<WindowUpdateDemandArgs>(&cfg),
+        declaration::<WindowReportQuitReadyArgs>(&cfg),
         declaration::<PendingHandoff>(&cfg),
         declaration::<AggregatedDemand>(&cfg),
         declaration::<TraySetLabelsArgs>(&cfg),
@@ -1367,6 +1382,12 @@ fn dispatch(
             Ok(Value::Null)
         }
         TRAY_DEFER_QUIT_COMMAND => Ok(Value::Null),
+        WINDOW_REQUEST_QUIT_COMMAND => Ok(json!(false)),
+        WindowReportQuitReadyArgs::COMMAND => {
+            let args: WindowReportQuitReadyArgs = serde_json::from_value(args).map_err(invalid)?;
+            let _ = args.accepted;
+            Ok(json!(false))
+        }
         RemoteImageAllowHostArgs::COMMAND => {
             let args: RemoteImageAllowHostArgs = serde_json::from_value(args).map_err(invalid)?;
             probe

@@ -1497,7 +1497,8 @@
     "global_hotkey_status_off": "Globaler Hotkey deaktiviert (nur innerhalb der App)",
     "global_hotkey_status_local": "Nur im App-Fenster verfügbar: {shortcut}",
     "global_hotkey_status_unsupported": "Globale Tastenkürzel werden auf dieser Plattform nicht unterstützt.",
-    "global_hotkey_enable_cta": "Globalen Hotkey aktivieren ({shortcut})"
+    "global_hotkey_enable_cta": "Globalen Hotkey aktivieren ({shortcut})",
+    "menu_save_to_dir": "In aktuellem Ordner speichern"
   },
   "tray": {
     "open": "OmniView öffnen",
@@ -2109,6 +2110,7 @@
     "default_audio": "Audio",
     "default_video": "Video",
     "default_file": "Datei",
-    "default_document": "Dokument"
+    "default_document": "Dokument",
+    "snapshot_sent": "Bildschirmfoto an Leinwand gesendet"
   }
 }

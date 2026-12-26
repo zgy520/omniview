@@ -148,6 +148,7 @@ pub fn run() {
                     commands::snapshot::release_snapshot(&state);
                 } else {
                     let state = window.state::<AppState>();
+                    tray::remove_pending_quit_window(window.app_handle(), window.label());
                     state.directory_watches.release_window(window.label());
                     let (demand, docs, drafts, explorer, workspace) = {
                         let mut reg = state
@@ -473,6 +474,8 @@ pub fn run() {
             commands::system::tray_set_labels,
             commands::system::tray_destroy,
             commands::system::tray_defer_quit,
+            commands::system::window_request_quit,
+            commands::system::window_report_quit_ready,
             commands::system::remote_image_allow_host,
             commands::system::remote_image_revoke_doc,
             commands::system::explorer_preview_restore_focus,

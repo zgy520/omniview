@@ -20,8 +20,10 @@ import {
   pinMenuLabels,
   pinSnapshot,
   saveSnapshot,
+  saveSnapshotToDir,
   sendSnapshotToCanvas,
 } from './exportActions';
+import { getActiveExplorerDirUri } from '../../services/notesBridge';
 import {
   ARROW_STYLES,
   keepReachable,
@@ -354,29 +356,32 @@ export const Annotator = forwardRef<AnnotatorHandle, AnnotatorProps>(function An
   }, [commit, withTextDraft]);
 
   const exportAs = useCallback(
-    async (kind: 'copy' | 'save' | 'pin' | 'send_to_canvas') => {
+    async (kind: 'copy' | 'save' | 'save_to_dir' | 'pin' | 'send_to_canvas') => {
       if (busyRef.current) return;
       busyRef.current = true;
       setBusy(true);
       const crop = latest.current.selection;
       const final = withTextDraft();
+      const activeDir = kind === 'save_to_dir' ? getActiveExplorerDirUri() : null;
       const outcome =
         kind === 'copy'
           ? await copySnapshot(frame, crop, final)
           : kind === 'save'
             ? await saveSnapshot(frame, crop, final)
-            : kind === 'send_to_canvas'
-              ? await sendSnapshotToCanvas(frame, crop, final, {
-                  defaultNotebookTitle: t('notes.default_notebook'),
-                  defaultSectionTitle: t('notes.default_section'),
-                  defaultPageTitle: t('notes.default_page'),
-                })
-              : await pinSnapshot(frame, crop, final, pinMenuLabels(t));
+            : kind === 'save_to_dir' && activeDir
+              ? await saveSnapshotToDir(frame, crop, final, activeDir)
+              : kind === 'send_to_canvas'
+                ? await sendSnapshotToCanvas(frame, crop, final, {
+                    defaultNotebookTitle: t('notes.default_notebook'),
+                    defaultSectionTitle: t('notes.default_section'),
+                    defaultPageTitle: t('notes.default_page'),
+                  })
+                : await pinSnapshot(frame, crop, final, pinMenuLabels(t));
       busyRef.current = false;
       setBusy(false);
       if (outcome === 'done') {
         if (kind === 'copy') onCopied();
-        else if (kind === 'save') onSaved();
+        else if (kind === 'save' || kind === 'save_to_dir') onSaved();
         onClose();
       } else if (outcome === 'failed') {
         onError?.();
@@ -767,6 +772,7 @@ export const Annotator = forwardRef<AnnotatorHandle, AnnotatorProps>(function An
     setMenuAt(null);
     if (action === 'copy') void exportAs('copy');
     else if (action === 'save') void exportAs('save');
+    else if (action === 'save_to_dir') void exportAs('save_to_dir');
     else if (action === 'pin') void exportAs('pin');
     else if (action === 'send_to_canvas') void exportAs('send_to_canvas');
     else if (action === 'exit') onClose();

@@ -139,6 +139,12 @@ pub enum EngineEvent {
         #[cfg_attr(feature = "ipc-contract", ts(type = "string"))]
         uri: ResourceUri,
     },
+    /// Emitted after an in-app editor save writes a resource so dual-open read views stay fresh.
+    DocumentContentSaved {
+        #[cfg_attr(feature = "ipc-contract", ts(type = "string"))]
+        uri: ResourceUri,
+        size_bytes: u64,
+    },
     /// Structural resource mutation emitted after an in-app write completes (ADR-023).
     ResourceMutated {
         op_id: u64,
@@ -164,6 +170,10 @@ pub enum EngineEvent {
         #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
         #[serde(default)]
         source_view_id: Option<String>,
+    },
+    /// Emitted whenever the notebook/section/page hierarchy mutates across windows.
+    NotesTreeChanged {
+        reason: String,
     },
     /// Generic format/plugin event envelope preventing format-specific variants from leaking into `omniview-core`.
     ViewerEvent {

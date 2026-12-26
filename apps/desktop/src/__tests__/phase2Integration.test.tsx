@@ -277,7 +277,9 @@ describe('P2-08 cross-pillar integration', () => {
       expect(editorClient.saveAs).toHaveBeenCalledWith(
         expect.objectContaining({ targetUri: 'file:///D:/work/exported.md' }),
       );
-      expect(onEditUri).toHaveBeenCalledWith('file:///D:/work/exported.md');
+      expect(onEditUri).toHaveBeenCalledWith('file:///D:/work/exported.md', undefined, {
+        forceReload: true,
+      });
     });
   });
 

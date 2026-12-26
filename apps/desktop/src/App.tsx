@@ -298,7 +298,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   const reloadTabRef = useRef<(docId: number) => Promise<boolean>>(async () => false);
   const returnToFolderRef = useRef<() => boolean>(() => false);
   const handleWindowCloseRef = useRef<() => Promise<void>>(async () => {});
-  const handleAppQuitRef = useRef<() => Promise<void>>(async () => {});
+  const handleAppQuitRef = useRef<(fromNativeEvent?: boolean) => Promise<void>>(async () => {});
 
   useEffect(() => {
     mountedRef.current = true;
@@ -558,6 +558,8 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     explorerPreviewRef,
     handleWindowCloseRef,
     handleAppQuitRef,
+    reloadTabRef,
+    editingSessionsRef,
     currentWorkspaceKey: historyAndPrefs.currentWorkspaceKey,
     publishHistory: historyAndPrefs.publishHistory,
     persistWorkspaceSession: historyAndPrefs.persistWorkspaceSession,
@@ -788,7 +790,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   const explorerSplit =
     secondaryDirectoryTab !== null || (activeDirectoryTab !== null && secondaryTab !== null);
   const splitActive = explorerSplit || secondaryTab !== null;
-  const canSplitDocuments = !activeDirectoryTab && activeTab && tabs.length >= 2;
+  const canSplitDocuments = tabs.length + directoryTabs.length >= 2;
   const focusedDocSourceAlive = useAppStore(
     (s) => !!focusedTab && !!s.docSources[s.viewBindings[focusedTab.doc_id]?.viewId],
   );
@@ -868,7 +870,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
           onReloadTab={(docId) => void openActions.handleReloadTab(docId)}
           onViewportFit={handleViewportFitAction}
           onOpenSettings={() => setSettingsEntry('appearance')}
-          onQuit={() => void closeActions.handleAppQuit()}
+          onQuit={() => void closeActions.handleAppQuit(false)}
           onToggleZenMode={() => setZenMode(!zenMode)}
           onToggleAlwaysOnTop={() => void historyAndPrefs.handleToggleAlwaysOnTop()}
           onThemeChange={historyAndPrefs.handleThemeChange}
@@ -1043,7 +1045,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
             onReloadedEditSession={handleReloadedEditSession}
             onSavedEditUri={handleSavedEditUri}
             onLocateInExplorer={(uri) => locateInExplorer(uri)}
-            onOpenUriForEdit={(uri, line) => void handleOpenUriForEdit(uri, line)}
+            onOpenUriForEdit={(uri, line, opts) => void handleOpenUriForEdit(uri, line, opts)}
             onJumpToCanvasRef={handleJumpToCanvasRef}
             onOpenNotesCanvas={handleOpenNotesCanvas}
             onUpdateTab={handleUpdateTab}

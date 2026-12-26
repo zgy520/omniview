@@ -248,6 +248,8 @@ function CommandPaletteDialog({
               group: t('notes.palette_group'),
               label: pathHint ? `${page.title} — ${pathHint}` : page.title,
               keywords: `notes canvas ${nb?.title ?? ''} ${sec?.title ?? ''} ${page.title}`,
+              groupCap: 12,
+              groupCapEmpty: 6,
               run: () => onOpenNotesCanvas(page.id),
             };
           })

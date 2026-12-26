@@ -272,16 +272,36 @@ impl OmniViewEngine {
 
     /// Writes raw binary bytes (e.g. Snapshot Studio PNG) into a directory URI
     /// atomically via `VfsWriter::write_atomic` and emits `ResourceMutated(Created)`.
+    /// Auto-renames (`stem (2).ext`, ...) when a file with the same name already exists.
     pub fn save_binary_to_dir_uri(
         &self,
         dir_uri_raw: &str,
         file_name_raw: &str,
         bytes: &[u8],
     ) -> Result<ResourceUri, AppError> {
-        let dir_uri = ResourceUri::parse(dir_uri_raw)?;
+        let dir_uri = ResourceUri::parse(dir_uri_raw)?.canonical_directory()?;
         let safe_name = file_name_raw.trim();
         omniview_core::validate_entry_name(safe_name)?;
-        let target_uri = dir_uri.canonical_directory()?.resolve_relative(safe_name)?;
+        let (stem, ext) = match safe_name.rsplit_once('.') {
+            Some((s, e)) if !s.is_empty() && !e.is_empty() => (s, Some(e)),
+            _ => (safe_name, None),
+        };
+        let mut target_uri = dir_uri.resolve_relative(safe_name)?;
+        if self.vfs.stat(&target_uri).is_ok() {
+            let mut found = None;
+            for n in 2..=9999u32 {
+                let candidate = match ext {
+                    Some(e) => format!("{stem} ({n}).{e}"),
+                    None => format!("{stem} ({n})"),
+                };
+                let uri = dir_uri.resolve_relative(&candidate)?;
+                if self.vfs.stat(&uri).is_err() {
+                    found = Some(uri);
+                    break;
+                }
+            }
+            target_uri = found.ok_or_else(|| AppError::internal("snapshot_name_exhausted"))?;
+        }
         let writer = self.vfs.writer_for(&target_uri)?;
         writer.write_atomic(&target_uri, None, bytes)?;
         let _ = self.record_resource_mutation(
@@ -1512,6 +1532,38 @@ mod tests {
                 ..
             }
         )));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_binary_to_dir_uri_auto_renames_on_collision() {
+        let dir =
+            std::env::temp_dir().join(format!("omniview_snap_autorename_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let host: Arc<dyn omniview_core::PlatformHost> = Arc::new(TestHost::new(dir.clone()));
+        let ui_events = Arc::new(Mutex::new(Vec::<EngineEvent>::new()));
+        let engine = OmniViewEngine::builder(host, Arc::new(CapturingSink(Arc::clone(&ui_events))))
+            .unwrap()
+            .build();
+        let dir_uri = omniview_vfs::uri_from_local_path(&dir).unwrap();
+
+        let u1 = engine
+            .save_binary_to_dir_uri(dir_uri.as_str(), "snap.png", b"png-1")
+            .unwrap();
+        let u2 = engine
+            .save_binary_to_dir_uri(dir_uri.as_str(), "snap.png", b"png-2")
+            .unwrap();
+        let u3 = engine
+            .save_binary_to_dir_uri(dir_uri.as_str(), "snap.png", b"png-3")
+            .unwrap();
+
+        assert!(u1.as_str().ends_with("/snap.png"));
+        assert!(u2.as_str().ends_with("/snap%20(2).png") || u2.as_str().ends_with("/snap (2).png"));
+        assert!(u3.as_str().ends_with("/snap%20(3).png") || u3.as_str().ends_with("/snap (3).png"));
+        assert_eq!(std::fs::read(dir.join("snap.png")).unwrap(), b"png-1");
+        assert_eq!(std::fs::read(dir.join("snap (2).png")).unwrap(), b"png-2");
+        assert_eq!(std::fs::read(dir.join("snap (3).png")).unwrap(), b"png-3");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

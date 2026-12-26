@@ -1497,7 +1497,8 @@
     "global_hotkey_status_off": "Global hotkey disabled (in-app capture only)",
     "global_hotkey_status_local": "Available inside app window: {shortcut}",
     "global_hotkey_status_unsupported": "Global hotkey is not supported on this platform.",
-    "global_hotkey_enable_cta": "Enable Global Hotkey ({shortcut})"
+    "global_hotkey_enable_cta": "Enable Global Hotkey ({shortcut})",
+    "menu_save_to_dir": "Save to Current Folder"
   },
   "tray": {
     "open": "Open OmniView",
@@ -2109,6 +2110,7 @@
     "default_audio": "Audio",
     "default_video": "Video",
     "default_file": "File",
-    "default_document": "Document"
+    "default_document": "Document",
+    "snapshot_sent": "Snapshot sent to canvas"
   }
 }

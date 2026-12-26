@@ -67,7 +67,9 @@ export interface UseAppBootstrapOptions {
   >;
   explorerPreviewRef: MutableRefObject<(uri: string) => Promise<void>>;
   handleWindowCloseRef: MutableRefObject<() => Promise<void>>;
-  handleAppQuitRef: MutableRefObject<() => Promise<void>>;
+  handleAppQuitRef: MutableRefObject<(fromNativeEvent?: boolean) => Promise<void>>;
+  reloadTabRef?: MutableRefObject<(docId: number) => Promise<boolean>>;
+  editingSessionsRef?: MutableRefObject<Record<number, unknown>>;
   currentWorkspaceKey: () => string;
   publishHistory: (state: HistoryState) => void;
   persistWorkspaceSession: () => Promise<void>;
@@ -133,6 +135,8 @@ export function useAppBootstrap({
   explorerPreviewRef,
   handleWindowCloseRef,
   handleAppQuitRef,
+  reloadTabRef,
+  editingSessionsRef,
   currentWorkspaceKey,
   publishHistory,
   persistWorkspaceSession,
@@ -186,6 +190,8 @@ export function useAppBootstrap({
         explorerPreviewRef,
         handleWindowCloseRef,
         handleAppQuitRef,
+        reloadTabRef,
+        editingSessionsRef,
         setDraggingOver,
       });
       if (cancelled) return;

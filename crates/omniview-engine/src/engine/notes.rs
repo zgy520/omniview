@@ -215,57 +215,93 @@ impl OmniViewEngine {
         &self,
         args: NotesCreateNotebookArgs,
     ) -> Result<NotebookSummary, AppError> {
-        self.notes_port()?.create_notebook(args)
+        let res = self.notes_port()?.create_notebook(args)?;
+        self.sink.emit(EngineEvent::NotesTreeChanged {
+            reason: "notebook_created".to_string(),
+        });
+        Ok(res)
     }
 
     pub fn notes_rename_notebook_args(
         &self,
         args: NotesRenameNotebookArgs,
     ) -> Result<NotebookSummary, AppError> {
-        self.notes_port()?.rename_notebook(args)
+        let res = self.notes_port()?.rename_notebook(args)?;
+        self.sink.emit(EngineEvent::NotesTreeChanged {
+            reason: "notebook_renamed".to_string(),
+        });
+        Ok(res)
     }
 
     pub fn notes_delete_notebook_args(
         &self,
         args: NotesDeleteNotebookArgs,
     ) -> Result<(), AppError> {
-        self.notes_port()?.delete_notebook(args)
+        self.notes_port()?.delete_notebook(args)?;
+        self.sink.emit(EngineEvent::NotesTreeChanged {
+            reason: "notebook_deleted".to_string(),
+        });
+        Ok(())
     }
 
     pub fn notes_create_section_args(
         &self,
         args: NotesCreateSectionArgs,
     ) -> Result<NoteSectionSummary, AppError> {
-        self.notes_port()?.create_section(args)
+        let res = self.notes_port()?.create_section(args)?;
+        self.sink.emit(EngineEvent::NotesTreeChanged {
+            reason: "section_created".to_string(),
+        });
+        Ok(res)
     }
 
     pub fn notes_rename_section_args(
         &self,
         args: NotesRenameSectionArgs,
     ) -> Result<NoteSectionSummary, AppError> {
-        self.notes_port()?.rename_section(args)
+        let res = self.notes_port()?.rename_section(args)?;
+        self.sink.emit(EngineEvent::NotesTreeChanged {
+            reason: "section_renamed".to_string(),
+        });
+        Ok(res)
     }
 
     pub fn notes_delete_section_args(&self, args: NotesDeleteSectionArgs) -> Result<(), AppError> {
-        self.notes_port()?.delete_section(args)
+        self.notes_port()?.delete_section(args)?;
+        self.sink.emit(EngineEvent::NotesTreeChanged {
+            reason: "section_deleted".to_string(),
+        });
+        Ok(())
     }
 
     pub fn notes_create_page_args(
         &self,
         args: NotesCreatePageArgs,
     ) -> Result<NotePageSummary, AppError> {
-        self.notes_port()?.create_page(args)
+        let res = self.notes_port()?.create_page(args)?;
+        self.sink.emit(EngineEvent::NotesTreeChanged {
+            reason: "page_created".to_string(),
+        });
+        Ok(res)
     }
 
     pub fn notes_rename_page_args(
         &self,
         args: NotesRenamePageArgs,
     ) -> Result<NotePageSummary, AppError> {
-        self.notes_port()?.rename_page(args)
+        let res = self.notes_port()?.rename_page(args)?;
+        self.sink.emit(EngineEvent::NotesTreeChanged {
+            reason: "page_renamed".to_string(),
+        });
+        Ok(res)
     }
 
     pub fn notes_delete_page_args(&self, args: NotesDeletePageArgs) -> Result<(), AppError> {
-        self.notes_port()?.delete_page(args)
+        self.notes_port()?.delete_page(args)?;
+        self.sink.emit(EngineEvent::NotesTreeChanged {
+            reason: "page_deleted".to_string(),
+        });
+        Ok(())
     }
 
     pub fn notes_load_page_args(

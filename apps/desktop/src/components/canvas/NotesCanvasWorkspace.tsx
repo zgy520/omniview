@@ -14,6 +14,7 @@ import {
   getActiveNotesPageId,
   setActiveNotesPageId,
   subscribeNotesPageChanged,
+  subscribeNotesTreeChanged,
 } from '../../services/notesBridge';
 import { CanvasViewportStage } from './CanvasViewportStage';
 import { NotesSidebarTree } from './NotesSidebarTree';
@@ -25,7 +26,7 @@ export interface NotesCanvasWorkspaceProps {
   onOpenUri?: (uri: string) => void;
   onOpenWithDefaultApp?: (uri: string) => void;
   onLocateInExplorer?: (uri: string) => void;
-  onEditUri?: (uri: string, line?: number) => void;
+  onEditUri?: (uri: string, line?: number, opts?: { forceReload?: boolean }) => void;
   onJumpToRef?: (uri: string, anchorJson?: string | null) => void;
   onOpenPageInNewTab?: (pageId: string) => void;
   onPageTitleChange?: (pageId: string, title: string) => void;
@@ -133,6 +134,23 @@ export function NotesCanvasWorkspace({
     setTree(nextTree);
     return nextTree;
   }, []);
+
+  useEffect(() => {
+    return subscribeNotesTreeChanged(() => {
+      void (async () => {
+        try {
+          const nextTree = await notesClient.listTree();
+          setTree(nextTree);
+          const curPageId = loadedPageIdRef.current;
+          if (curPageId && !nextTree.pages.some((p) => p.id === curPageId)) {
+            await ensureAndLoad(null);
+          }
+        } catch {
+          // ignore transient tree refresh failure
+        }
+      })();
+    });
+  }, [ensureAndLoad]);
 
   const handleSelectPage = useCallback(
     async (pageId: string) => {

@@ -1,16 +1,18 @@
 import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
+import { getActiveExplorerDirUri } from '../../../services/notesBridge';
 import type { StageMonitor } from '../model/frame';
 import type { PxPoint } from '../model/geometry';
 import { browserMeasurer, TEXT_FONT_FAMILY } from '../render/text';
 import { BAR, CONTEXT_MENU } from '../tokens';
 import { StageWidget } from './StageWidget';
 
-export type ContextMenuAction = 'copy' | 'save' | 'pin' | 'send_to_canvas' | 'exit';
+export type ContextMenuAction = 'copy' | 'save' | 'save_to_dir' | 'pin' | 'send_to_canvas' | 'exit';
 
 const ITEMS: { id: ContextMenuAction; labelKey: string }[] = [
   { id: 'copy', labelKey: 'snapshot.action_copy' },
   { id: 'save', labelKey: 'snapshot.menu_save_as' },
+  { id: 'save_to_dir', labelKey: 'snapshot.menu_save_to_dir' },
   { id: 'pin', labelKey: 'snapshot.action_pin' },
   { id: 'send_to_canvas', labelKey: 'notes.snapshot_send_to_canvas' },
   { id: 'exit', labelKey: 'snapshot.action_exit' },
@@ -19,9 +21,6 @@ const ITEMS: { id: ContextMenuAction; labelKey: string }[] = [
 /** Actions that are not built yet; their entries are shown but cannot be chosen. */
 const UNAVAILABLE: readonly ContextMenuAction[] = [];
 
-/** Height of the menu's box: the rows, the padding of the surface, and the room around it. */
-const HEIGHT =
-  ITEMS.length * CONTEXT_MENU.rowHeight + (CONTEXT_MENU.paddingY + CONTEXT_MENU.inset) * 2;
 const FONT = `${CONTEXT_MENU.fontSize}px ${TEXT_FONT_FAMILY}`;
 
 interface ContextMenuProps {
@@ -51,15 +50,20 @@ export function ContextMenu({ at, monitor, onAction, onDismiss }: ContextMenuPro
     return () => window.removeEventListener('pointerdown', onPointerDown, true);
   }, []);
 
-  const labels = ITEMS.map((item) => t(item.labelKey));
+  const activeDirUri = getActiveExplorerDirUri();
+  const visibleItems = activeDirUri ? ITEMS : ITEMS.filter((item) => item.id !== 'save_to_dir');
+  const labels = visibleItems.map((item) => t(item.labelKey));
   // Keep a minimum width for short labels; expand to fit longer translations.
   const widest = Math.max(...labels.map((label) => browserMeasurer.width(FONT, label)));
   const logicalWidth = Math.max(
     CONTEXT_MENU.width,
     Math.ceil(widest) + (CONTEXT_MENU.paddingX + CONTEXT_MENU.inset) * 2,
   );
+  const menuHeight =
+    visibleItems.length * CONTEXT_MENU.rowHeight +
+    (CONTEXT_MENU.paddingY + CONTEXT_MENU.inset) * 2;
   const width = logicalWidth * monitor.scale;
-  const height = HEIGHT * monitor.scale;
+  const height = menuHeight * monitor.scale;
   const left = Math.max(monitor.rect.left, Math.min(at.x, monitor.rect.right - width));
   const top = Math.max(monitor.rect.top, Math.min(at.y, monitor.rect.bottom - height));
 
@@ -93,7 +97,7 @@ export function ContextMenu({ at, monitor, onAction, onDismiss }: ContextMenuPro
             letterSpacing: 'normal',
           }}
         >
-          {ITEMS.map((item, idx) => {
+          {visibleItems.map((item, idx) => {
             const disabled = UNAVAILABLE.includes(item.id);
             return (
               <button

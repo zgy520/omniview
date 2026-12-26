@@ -1497,7 +1497,8 @@
     "global_hotkey_status_off": "전역 단축키가 꺼져 있습니다 (앱 내부에서만 사용 가능)",
     "global_hotkey_status_local": "앱 창 내부에서만 사용 가능: {shortcut}",
     "global_hotkey_status_unsupported": "이 플랫폼에서는 전역 단축키를 지원하지 않습니다.",
-    "global_hotkey_enable_cta": "전역 단축키 사용 ({shortcut})"
+    "global_hotkey_enable_cta": "전역 단축키 사용 ({shortcut})",
+    "menu_save_to_dir": "현재 폴더에 저장"
   },
   "tray": {
     "open": "OmniView 열기",
@@ -2109,6 +2110,7 @@
     "default_audio": "오디오",
     "default_video": "비디오",
     "default_file": "파일",
-    "default_document": "문서"
+    "default_document": "문서",
+    "snapshot_sent": "스크린샷을 캔버스로 보냈습니다"
   }
 }

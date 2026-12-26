@@ -1233,12 +1233,33 @@ export function LightweightTextEditor({
             },
           ]
         : []),
+      {
+        id: 'editor.excerpt_to_canvas',
+        label: t('editor.excerpt_to_canvas'),
+        group: t('shortcuts.group_editor'),
+        run: () => void handleExcerptToCanvas(),
+      },
+      ...(onExitToReadOnly
+        ? [
+            {
+              id: 'editor.exit_to_readonly',
+              label: t('editor.back_to_read'),
+              shortcut: 'Ctrl+E',
+              group: t('shortcuts.group_editor'),
+              run: () => {
+                const view = cmRef.current;
+                const line = view ? view.state.doc.lineAt(view.state.selection.main.head).number : 1;
+                onExitToReadOnly(savedAnyRef.current, line);
+              },
+            },
+          ]
+        : []),
     ]);
     return () => {
       unregKey();
       unregCmd();
     };
-  }, [configKind, docId, handleSave, handleSaveAs, language, onExitToReadOnly, t]);
+  }, [configKind, docId, handleExcerptToCanvas, handleFormatJson, handleSave, handleSaveAs, language, onExitToReadOnly, t]);
 
   return (
     <div

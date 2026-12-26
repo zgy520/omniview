@@ -1497,7 +1497,8 @@
     "global_hotkey_status_off": "Raccourci global désactivé (capture interne uniquement)",
     "global_hotkey_status_local": "Disponible dans la fenêtre de l'application : {shortcut}",
     "global_hotkey_status_unsupported": "Le raccourci global n'est pas pris en charge sur cette plateforme.",
-    "global_hotkey_enable_cta": "Activer le raccourci global ({shortcut})"
+    "global_hotkey_enable_cta": "Activer le raccourci global ({shortcut})",
+    "menu_save_to_dir": "Enregistrer dans le dossier actuel"
   },
   "tray": {
     "open": "Ouvrir OmniView",
@@ -2109,6 +2110,7 @@
     "default_audio": "Audio",
     "default_video": "Vidéo",
     "default_file": "Fichier",
-    "default_document": "Document"
+    "default_document": "Document",
+    "snapshot_sent": "Capture envoyée au canevas"
   }
 }

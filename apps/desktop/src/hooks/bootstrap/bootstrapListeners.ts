@@ -2,7 +2,12 @@ import type { MutableRefObject } from 'react';
 import type { HistoryState } from '../../generated/core';
 import { engineClient } from '../../services/engineClient';
 import { notifySourceChangedBlocked } from '../../services/externalChangeRegistry';
-import { publishNotesPageChanged, tryDispatchCanvasOsDrop } from '../../services/notesBridge';
+import {
+  notifyExternalNotesAppend,
+  publishNotesPageChanged,
+  publishNotesTreeChanged,
+  tryDispatchCanvasOsDrop,
+} from '../../services/notesBridge';
 import { publishFileOpProgress, publishResourceMutated } from '../../services/resourceMutationBus';
 import { useAppStore } from '../../store/appStore';
 import { sameShellTabs } from '../../store/useAppStoreEq';
@@ -24,7 +29,9 @@ export interface BootstrapListenersContext {
   >;
   explorerPreviewRef: MutableRefObject<(uri: string) => Promise<void>>;
   handleWindowCloseRef: MutableRefObject<() => Promise<void>>;
-  handleAppQuitRef: MutableRefObject<() => Promise<void>>;
+  handleAppQuitRef: MutableRefObject<(fromNativeEvent?: boolean) => Promise<void>>;
+  reloadTabRef?: MutableRefObject<(docId: number) => Promise<boolean>>;
+  editingSessionsRef?: MutableRefObject<Record<number, unknown>>;
   setDraggingOver: (dragging: boolean) => void;
 }
 
@@ -78,8 +85,28 @@ export async function registerBootstrapListeners(ctx: BootstrapListenersContext)
           publishResourceMutated(evt);
         } else if (evt.event === 'file_op_progress') {
           publishFileOpProgress(evt);
+        } else if (evt.event === 'document_content_saved') {
+          const targetUri = evt.uri;
+          const lower = targetUri.toLowerCase();
+          const state = useAppStore.getState();
+          const matching = state.tabs.filter(
+            (tb) =>
+              tb.doc_id > 0 &&
+              !ctx.editingSessionsRef?.current[tb.doc_id] &&
+              !state.hibernatedDocIds.includes(tb.doc_id) &&
+              (tb.uri === targetUri ||
+                (targetUri.startsWith('file:') && tb.uri.toLowerCase() === lower)),
+          );
+          for (const tb of matching) {
+            void ctx.reloadTabRef?.current(tb.doc_id);
+          }
         } else if (evt.event === 'notes_page_changed') {
           publishNotesPageChanged(evt.page_id, evt.source_view_id ?? undefined);
+          if (!evt.source_view_id) {
+            notifyExternalNotesAppend();
+          }
+        } else if (evt.event === 'notes_tree_changed') {
+          publishNotesTreeChanged(evt.reason);
         }
       }),
     ),
@@ -123,7 +150,7 @@ export async function registerBootstrapListeners(ctx: BootstrapListenersContext)
     ),
     register(
       engineClient.onQuitRequested(() => {
-        void ctx.handleAppQuitRef.current();
+        void ctx.handleAppQuitRef.current(true);
       }),
     ),
     register(

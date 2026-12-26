@@ -5,8 +5,8 @@ use omniview_core::{
     EditorRecoveryItem, EditorRecoveryWriteArgs, EditorRenderMarkdownArgs,
     EditorRenderMarkdownResult, EditorSaveArgs, EditorSaveAsArgs, EditorSavePastedImageResult,
     EditorSaveResult, EditorSaveStatus, EditorSessionSnapshot, EditorValidateConfigArgs,
-    EditorValidateConfigResult, LiveResourceStat, ResourceHandle, ResourceMutationKind,
-    ResourceUri, VfsEntry,
+    EditorValidateConfigResult, EngineEvent, LiveResourceStat, ResourceHandle,
+    ResourceMutationKind, ResourceUri, VfsEntry,
 };
 use omniview_vfs::VfsRouter;
 use std::sync::Arc;
@@ -94,8 +94,12 @@ impl OmniViewEngine {
         if result.status == EditorSaveStatus::Saved {
             if let Ok(saved_uri) = ResourceUri::parse(&result.uri) {
                 self.event_bus.publish(&DomainEvent::DocumentContentSaved {
-                    uri: saved_uri,
+                    uri: saved_uri.clone(),
                     draft_id,
+                    size_bytes: result.size_bytes,
+                });
+                self.sink.emit(EngineEvent::DocumentContentSaved {
+                    uri: saved_uri,
                     size_bytes: result.size_bytes,
                 });
             }
@@ -122,8 +126,12 @@ impl OmniViewEngine {
                 );
             }
             self.event_bus.publish(&DomainEvent::DocumentContentSaved {
-                uri: target_uri,
+                uri: target_uri.clone(),
                 draft_id,
+                size_bytes: result.size_bytes,
+            });
+            self.sink.emit(EngineEvent::DocumentContentSaved {
+                uri: target_uri,
                 size_bytes: result.size_bytes,
             });
         }
@@ -393,11 +401,17 @@ mod tests {
 
     #[test]
     fn editor_save_and_save_as_publish_document_content_saved() {
-        use omniview_core::{DomainEvent, DomainEventSubscriber};
+        use omniview_core::{DomainEvent, DomainEventSubscriber, EventSink};
         struct RecordingSub(Arc<Mutex<Vec<DomainEvent>>>);
         impl DomainEventSubscriber for RecordingSub {
             fn on_event(&self, event: &DomainEvent) {
                 self.0.lock().unwrap().push(event.clone());
+            }
+        }
+        struct RecordingSink(Arc<Mutex<Vec<EngineEvent>>>);
+        impl EventSink for RecordingSink {
+            fn emit(&self, event: EngineEvent) {
+                self.0.lock().unwrap().push(event);
             }
         }
 
@@ -407,12 +421,16 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let events = Arc::new(Mutex::new(Vec::new()));
+        let ui_events = Arc::new(Mutex::new(Vec::new()));
         let stub = Arc::new(StubEditor::default());
-        let engine = OmniViewEngine::builder(Arc::new(TestHost(dir.clone())), Arc::new(NullSink))
-            .unwrap()
-            .with_text_editor(stub as Arc<dyn TextEditorPort>)
-            .subscribe_domain_events(Arc::new(RecordingSub(Arc::clone(&events))))
-            .build();
+        let engine = OmniViewEngine::builder(
+            Arc::new(TestHost(dir.clone())),
+            Arc::new(RecordingSink(Arc::clone(&ui_events))),
+        )
+        .unwrap()
+        .with_text_editor(stub as Arc<dyn TextEditorPort>)
+        .subscribe_domain_events(Arc::new(RecordingSub(Arc::clone(&events))))
+        .build();
 
         engine
             .editor_save_args(EditorSaveArgs {
@@ -451,6 +469,23 @@ mod tests {
             vec![
                 ("file:///D:/work/demo.txt", "d-save", 5),
                 ("file:///D:/work/copy.txt", "d-save-as", 6),
+            ]
+        );
+        let emitted = ui_events.lock().unwrap();
+        let engine_saved: Vec<_> = emitted
+            .iter()
+            .filter_map(|e| match e {
+                EngineEvent::DocumentContentSaved { uri, size_bytes } => {
+                    Some((uri.as_str(), *size_bytes))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            engine_saved,
+            vec![
+                ("file:///D:/work/demo.txt", 5),
+                ("file:///D:/work/copy.txt", 6),
             ]
         );
         let _ = std::fs::remove_dir_all(&dir);

@@ -46,7 +46,7 @@ export interface WorkspaceViewRenderContext {
     sizeBytes: number,
   ) => void;
   onLocateInExplorer: (uri: string) => void;
-  onOpenUriForEdit: (uri: string, line?: number) => void;
+  onOpenUriForEdit: (uri: string, line?: number, opts?: { forceReload?: boolean }) => void;
   onJumpToCanvasRef: (uri: string, anchorJson?: string | null) => void;
   onOpenNotesCanvas: (pageId?: string, opts?: { forceNewTab?: boolean }) => void;
   onUpdateTab: (docId: number, updater: (tab: DocOpenResponse) => DocOpenResponse) => void;

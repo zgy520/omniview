@@ -1497,7 +1497,8 @@
     "global_hotkey_status_off": "グローバルホットキーは無効です（アプリ内のみ利用可能）",
     "global_hotkey_status_local": "アプリウィンドウ内のみ有効：{shortcut}",
     "global_hotkey_status_unsupported": "このプラットフォームではグローバルホットキーはサポートされていません。",
-    "global_hotkey_enable_cta": "グローバルホットキーを有効化 ({shortcut})"
+    "global_hotkey_enable_cta": "グローバルホットキーを有効化 ({shortcut})",
+    "menu_save_to_dir": "現在のフォルダーに保存"
   },
   "tray": {
     "open": "OmniView を開く",
@@ -2109,6 +2110,7 @@
     "default_audio": "音声",
     "default_video": "動画",
     "default_file": "ファイル",
-    "default_document": "ドキュメント"
+    "default_document": "ドキュメント",
+    "snapshot_sent": "スクリーンショットをキャンバスに送信しました"
   }
 }

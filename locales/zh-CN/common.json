@@ -1497,7 +1497,8 @@
     "global_hotkey_status_off": "全局快捷键已关闭（仅在软件内可用）",
     "global_hotkey_status_local": "当前仅在应用窗口内可用：{shortcut}",
     "global_hotkey_status_unsupported": "此平台不支持全局热键。",
-    "global_hotkey_enable_cta": "启用全局快捷键 ({shortcut})"
+    "global_hotkey_enable_cta": "启用全局快捷键 ({shortcut})",
+    "menu_save_to_dir": "保存到当前目录"
   },
   "tray": {
     "open": "打开 OmniView",
@@ -2109,6 +2110,7 @@
     "default_audio": "音频",
     "default_video": "视频",
     "default_file": "文件",
-    "default_document": "文档"
+    "default_document": "文档",
+    "snapshot_sent": "截图已发送到画布"
   }
 }

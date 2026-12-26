@@ -60,6 +60,14 @@ export interface UseEditorDraftLifecycleOptions {
   t: (key: string) => string;
 }
 
+function sameNormalizedDocUri(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (a.startsWith('file:') && b.startsWith('file:')) {
+    return a.toLowerCase() === b.toLowerCase();
+  }
+  return false;
+}
+
 export function useEditorDraftLifecycle({
   openTab,
   replaceTab,
@@ -126,6 +134,23 @@ export function useEditorDraftLifecycle({
   const handleRequestEdit = useCallback(
     async (tab: DocOpenResponse, ctx?: { line?: number; encoding?: string }) => {
       if (editingSessionsRef.current[tab.doc_id]) return;
+      // Prevent two concurrent edit sessions on the same normalized file URI in one window.
+      const existingEditing = Object.entries(editingSessionsRef.current).find(([, s]) =>
+        Boolean(s.uri && sameNormalizedDocUri(s.uri, tab.uri)),
+      );
+      if (existingEditing) {
+        const existingDocId = Number(existingEditing[0]);
+        if (Number.isFinite(existingDocId)) {
+          useAppStore.getState().selectTab(existingDocId);
+          if (typeof ctx?.line === 'number' && ctx.line >= 1) {
+            setEditorJumpRequests((prev) => ({
+              ...prev,
+              [existingDocId]: { line: ctx.line!, seq: (prev[existingDocId]?.seq ?? 0) + 1 },
+            }));
+          }
+          return;
+        }
+      }
       try {
         const snap = await editorClient.openFile({
           uri: tab.uri,
@@ -300,14 +325,16 @@ export function useEditorDraftLifecycle({
   );
 
   const handleOpenUriForEdit = useCallback(
-    async (uri: string, line?: number) => {
+    async (uri: string, line?: number, opts?: { forceReload?: boolean }) => {
       await handleOpenUri(uri);
-      const lower = uri.toLowerCase();
       const found = useAppStore
         .getState()
-        .tabs.find((tb) => tb.uri === uri || (uri.startsWith('file:') && tb.uri.toLowerCase() === lower));
+        .tabs.find((tb) => sameNormalizedDocUri(tb.uri, uri));
       if (!found || !isLightweightEditableExt(found.metadata.title)) return;
       if (editingSessionsRef.current[found.doc_id]) {
+        if (opts?.forceReload) {
+          await reloadTabRef.current(found.doc_id);
+        }
         if (typeof line === 'number' && line >= 1) {
           setEditorJumpRequests((prev) => ({
             ...prev,
@@ -318,7 +345,7 @@ export function useEditorDraftLifecycle({
       }
       await handleRequestEdit(found, { line });
     },
-    [handleOpenUri, handleRequestEdit],
+    [handleOpenUri, handleRequestEdit, reloadTabRef],
   );
 
   const handleReloadedEditSession = useCallback(

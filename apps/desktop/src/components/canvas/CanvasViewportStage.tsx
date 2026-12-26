@@ -100,7 +100,7 @@ export interface CanvasViewportStageProps {
   onOpenUri?: (uri: string) => void;
   onOpenWithDefaultApp?: (uri: string) => void;
   onLocateInExplorer?: (uri: string) => void;
-  onEditUri?: (uri: string, line?: number) => void;
+  onEditUri?: (uri: string, line?: number, opts?: { forceReload?: boolean }) => void;
   onJumpToRef?: (uri: string, anchorJson?: string | null) => void;
 }
 
@@ -1546,7 +1546,7 @@ export function CanvasViewportStage({
           setNoticeError(t('notes.save_failed'));
           return;
         }
-        onEditUri?.(saved.uri);
+        onEditUri?.(saved.uri, undefined, { forceReload: true });
       } catch {
         setNoticeError(t('notes.save_failed'));
       }
