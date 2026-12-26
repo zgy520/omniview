@@ -1,0 +1,396 @@
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type MutableRefObject,
+} from 'react';
+import type {
+  EditorEncoding,
+  EditorRecoveryItem,
+  EditorSessionSnapshot,
+} from '../generated/core';
+import { editorClient } from '../services/editorClient';
+import {
+  initEditorSessionCache,
+  rebindEditorSessionDoc,
+  removeEditorSessionCache,
+  updateEditorSessionCache,
+} from '../services/editorSessionCache';
+import { engineClient } from '../services/engineClient';
+import { useAppStore, type ShellErrorInput } from '../store/appStore';
+import type { DocOpenResponse } from '../types/engine';
+import { normalizeAppError } from '../utils/appError';
+import {
+  confirmCloseViewsDetailed,
+  hasDirtyViews,
+} from '../utils/dirtyGuardRegistry';
+import { publishViewerJump } from '../utils/viewerJumpBus';
+import { isLightweightEditableExt } from '../components/explorer/fileOps';
+import { createEditorDraftTab } from '../viewers/viewRegistry';
+
+export type EditingSessionState = EditorSessionSnapshot & { initialDirty?: boolean };
+
+function mapTextEncodingToEditor(enc?: string): EditorEncoding | null {
+  if (!enc) return null;
+  const norm = enc.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (norm === 'UTF8BOM') return 'utf8_bom';
+  if (norm === 'GB18030' || norm === 'GBK' || norm === 'GB2312') return 'gb18030';
+  if (norm === 'UTF16LE') return 'utf16_le';
+  if (norm === 'UTF16BE') return 'utf16_be';
+  if (norm === 'UTF8') return 'utf8';
+  return null;
+}
+
+export interface UseEditorDraftLifecycleOptions {
+  openTab: (
+    doc: DocOpenResponse,
+    options?: { activate?: boolean; allowDuplicate?: boolean; viewId?: string },
+  ) => boolean;
+  replaceTab: (
+    oldDocId: number,
+    newDoc: DocOpenResponse,
+    options?: { allowDuplicate?: boolean },
+  ) => boolean;
+  setLastError: (err: ShellErrorInput | null) => void;
+  openUriRef: MutableRefObject<(uri: string, fragment?: string | null) => Promise<boolean>>;
+  reloadTabRef: MutableRefObject<(docId: number) => Promise<boolean>>;
+  handleOpenUri: (uri: string) => Promise<boolean>;
+  t: (key: string) => string;
+}
+
+export function useEditorDraftLifecycle({
+  openTab,
+  replaceTab,
+  setLastError,
+  openUriRef,
+  reloadTabRef,
+  handleOpenUri,
+  t,
+}: UseEditorDraftLifecycleOptions) {
+  const [editingSessions, setEditingSessions] = useState<Record<number, EditingSessionState>>({});
+  const editingSessionsRef = useRef(editingSessions);
+  editingSessionsRef.current = editingSessions;
+
+  const [editorJumpRequests, setEditorJumpRequests] = useState<
+    Record<number, { line: number; seq: number }>
+  >({});
+  const [recoveries, setRecoveries] = useState<EditorRecoveryItem[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void editorClient
+        .listRecoveries()
+        .then((items) => {
+          if (!cancelled && items.length > 0) setRecoveries(items);
+        })
+        .catch(() => {});
+    }, 1500);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, []);
+
+  const dismissRecovery = useCallback((draftId: string) => {
+    void editorClient.discardRecovery(draftId).catch(() => {});
+    setRecoveries((prev) => prev.filter((item) => item.draft_id !== draftId));
+  }, []);
+
+  const handleRequestEdit = useCallback(
+    async (tab: DocOpenResponse, ctx?: { line?: number; encoding?: string }) => {
+      if (editingSessionsRef.current[tab.doc_id]) return;
+      try {
+        const snap = await editorClient.openFile({
+          uri: tab.uri,
+          preferredEncoding: mapTextEncodingToEditor(ctx?.encoding),
+          initialLine: ctx?.line ?? null,
+        });
+        const viewId = useAppStore.getState().viewBindings[tab.doc_id]?.viewId ?? `doc-${tab.doc_id}`;
+        initEditorSessionCache({
+          viewId,
+          docId: tab.doc_id,
+          draftId: snap.draft_id,
+          uri: snap.uri,
+          title: snap.title,
+          content: snap.content,
+          encoding: snap.encoding,
+          lineEnding: snap.line_ending,
+          dirty: false,
+          missing: false,
+          savedAny: false,
+          wordWrap: false,
+          fontSize: 13,
+          mdPreviewOpen: false,
+          autoSave: false,
+        });
+        setEditingSessions((prev) => ({ ...prev, [tab.doc_id]: snap }));
+      } catch (err) {
+        const params =
+          err && typeof err === 'object' ? (err as { params?: Record<string, unknown> }).params : undefined;
+        if (params?.reason === 'file_too_large') {
+          setLastError({
+            code: 'INTERNAL_ERROR',
+            params: { reason: 'file_too_large' },
+            recoverable: true,
+            uri: tab.uri,
+          });
+          return;
+        }
+        setLastError({ ...normalizeAppError(err), uri: tab.uri });
+      }
+    },
+    [setLastError],
+  );
+
+  const handleExitEditMode = useCallback(
+    async (docId: number, saved: boolean, line?: number) => {
+      const session = editingSessionsRef.current[docId];
+      if (!session) return;
+      const state = useAppStore.getState();
+      const viewId = state.viewBindings[docId]?.viewId;
+      if (viewId && hasDirtyViews([viewId])) {
+        const result = await confirmCloseViewsDetailed([viewId], 'tab');
+        if (!result.proceed) return;
+        saved = saved || result.savedAny;
+      }
+      const existingTab = state.tabs.find((tb) => tb.doc_id === docId);
+      removeEditorSessionCache(session.draft_id);
+      await editorClient.closeDraft(session.draft_id).catch(() => {});
+      setEditingSessions((prev) => {
+        const next = { ...prev };
+        delete next[docId];
+        return next;
+      });
+      if (typeof line === 'number' && line > 1 && existingTab?.uri.startsWith('file:')) {
+        publishViewerJump({ kind: 'text_line', uri: existingTab.uri, line });
+      }
+      if (docId < 0) {
+        useAppStore.getState().closeTab(docId);
+        if (existingTab?.uri.startsWith('file:')) {
+          await openUriRef.current(existingTab.uri);
+        }
+        return;
+      }
+      if (saved && docId > 0) {
+        await reloadTabRef.current(docId);
+      }
+    },
+    [openUriRef, reloadTabRef],
+  );
+
+  const handleNewDraft = useCallback(
+    async (recovery?: EditorRecoveryItem) => {
+      try {
+        const snap = await editorClient.createDraft({
+          title: recovery?.title ?? t('editor.untitled'),
+          initialText: recovery?.content ?? '',
+          encoding: recovery?.encoding ?? 'utf8',
+          lineEnding: recovery?.line_ending ?? 'lf',
+          uri: recovery?.uri ?? null,
+          recoveryDraftId: recovery?.draft_id ?? null,
+        });
+        if (recovery) {
+          // Keep the on-disk .wal until the user saves or explicitly discards it.
+          setRecoveries((prev) => prev.filter((item) => item.draft_id !== recovery.draft_id));
+        }
+        const draftTab = createEditorDraftTab(snap);
+        const draftDocId = draftTab.doc_id;
+        setEditingSessions((prev) => ({
+          ...prev,
+          [draftDocId]: {
+            ...snap,
+            initialDirty: Boolean(recovery),
+          },
+        }));
+        openTab(draftTab, { activate: true, allowDuplicate: true });
+        const draftViewId =
+          useAppStore.getState().viewBindings[draftDocId]?.viewId ?? `doc-${draftDocId}`;
+        initEditorSessionCache({
+          viewId: draftViewId,
+          docId: draftDocId,
+          draftId: snap.draft_id,
+          uri: snap.uri,
+          title: snap.title,
+          content: snap.content,
+          encoding: snap.encoding,
+          lineEnding: snap.line_ending,
+          dirty: Boolean(recovery),
+          missing: false,
+          savedAny: false,
+          wordWrap: false,
+          fontSize: 13,
+          mdPreviewOpen: false,
+          autoSave: false,
+        });
+      } catch (err) {
+        setLastError(normalizeAppError(err));
+      }
+    },
+    [openTab, setLastError, t],
+  );
+
+  const handleOpenUriForEdit = useCallback(
+    async (uri: string, line?: number) => {
+      await handleOpenUri(uri);
+      const lower = uri.toLowerCase();
+      const found = useAppStore
+        .getState()
+        .tabs.find((tb) => tb.uri === uri || (uri.startsWith('file:') && tb.uri.toLowerCase() === lower));
+      if (!found || !isLightweightEditableExt(found.metadata.title)) return;
+      if (editingSessionsRef.current[found.doc_id]) {
+        if (typeof line === 'number' && line >= 1) {
+          setEditorJumpRequests((prev) => ({
+            ...prev,
+            [found.doc_id]: { line, seq: (prev[found.doc_id]?.seq ?? 0) + 1 },
+          }));
+        }
+        return;
+      }
+      await handleRequestEdit(found, { line });
+    },
+    [handleOpenUri, handleRequestEdit],
+  );
+
+  const handleReloadedEditSession = useCallback(
+    (docId: number, oldDraftId: string, fresh: EditorSessionSnapshot) => {
+      removeEditorSessionCache(oldDraftId);
+      void editorClient.closeDraft(oldDraftId).catch(() => {});
+      const curViewId = useAppStore.getState().viewBindings[docId]?.viewId ?? `doc-${docId}`;
+      initEditorSessionCache({
+        viewId: curViewId,
+        docId,
+        draftId: fresh.draft_id,
+        uri: fresh.uri,
+        title: fresh.title,
+        content: fresh.content,
+        encoding: fresh.encoding,
+        lineEnding: fresh.line_ending,
+        dirty: false,
+        missing: false,
+        savedAny: false,
+        wordWrap: false,
+        fontSize: 13,
+        mdPreviewOpen: false,
+        autoSave: false,
+      });
+      setEditingSessions((prev) => ({
+        ...prev,
+        [docId]: { ...fresh, initialDirty: false },
+      }));
+    },
+    [],
+  );
+
+  const handleSavedEditUri = useCallback(
+    (
+      tabItem: DocOpenResponse,
+      draftId: string,
+      nextUri: string,
+      nextTitle: string,
+      sizeBytes: number,
+    ) => {
+      updateEditorSessionCache(draftId, {
+        uri: nextUri,
+        title: nextTitle,
+        missing: false,
+        dirty: false,
+        savedAny: true,
+      });
+      setEditingSessions((prev) => {
+        const cur = prev[tabItem.doc_id];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          [tabItem.doc_id]: { ...cur, uri: nextUri, title: nextTitle, size_bytes: sizeBytes },
+        };
+      });
+      const dotIdx = nextTitle.lastIndexOf('.');
+      const nextExt = dotIdx > 0 ? nextTitle.slice(dotIdx + 1).toLowerCase() : 'txt';
+      useAppStore.setState((st) => ({
+        tabs: st.tabs.map((tb) =>
+          tb.doc_id === tabItem.doc_id
+            ? {
+                ...tb,
+                uri: nextUri,
+                metadata: {
+                  ...tb.metadata,
+                  title: nextTitle,
+                  mime_or_ext: nextExt,
+                  size_bytes: sizeBytes,
+                },
+              }
+            : tb,
+        ),
+      }));
+      // Promote a saved Ctrl+N draft (negative doc_id) into a real engine document
+      // so Markdown relative images, File menu disk actions, and session restore work seamlessly.
+      if (tabItem.doc_id < 0 && nextUri.startsWith('file:')) {
+        const oldDocId = tabItem.doc_id;
+        void engineClient
+          .docOpen(nextUri)
+          .then((opened) => {
+            if (!useAppStore.getState().tabs.some((tb) => tb.doc_id === oldDocId)) {
+              void engineClient.docClose(opened.doc_id).catch(() => {});
+              return;
+            }
+            const curEdit = editingSessionsRef.current[oldDocId];
+            if (!curEdit || curEdit.draft_id !== draftId) {
+              void engineClient.docClose(opened.doc_id).catch(() => {});
+              return;
+            }
+            const promoted = replaceTab(oldDocId, opened, { allowDuplicate: true });
+            if (!promoted) {
+              void engineClient.docClose(opened.doc_id).catch(() => {});
+              return;
+            }
+            const nextViewId =
+              useAppStore.getState().viewBindings[opened.doc_id]?.viewId ?? `doc-${opened.doc_id}`;
+            rebindEditorSessionDoc(draftId, opened.doc_id, nextViewId);
+            setEditingSessions((prev) => {
+              const next = { ...prev };
+              delete next[oldDocId];
+              next[opened.doc_id] = {
+                ...curEdit,
+                uri: opened.uri,
+                title: opened.metadata.title,
+                size_bytes: opened.metadata.size_bytes ?? sizeBytes,
+              };
+              return next;
+            });
+          })
+          .catch(() => {});
+      }
+    },
+    [replaceTab],
+  );
+
+  const cleanupEditSessionOnClose = useCallback(async (docId: number): Promise<boolean> => {
+    const editSession = editingSessionsRef.current[docId];
+    if (!editSession) return false;
+    removeEditorSessionCache(editSession.draft_id);
+    await editorClient.closeDraft(editSession.draft_id).catch(() => {});
+    setEditingSessions((prev) => {
+      const next = { ...prev };
+      delete next[docId];
+      return next;
+    });
+    return true;
+  }, []);
+
+  return {
+    editingSessions,
+    editingSessionsRef,
+    editorJumpRequests,
+    recoveries,
+    dismissRecovery,
+    handleRequestEdit,
+    handleExitEditMode,
+    handleNewDraft,
+    handleOpenUriForEdit,
+    handleReloadedEditSession,
+    handleSavedEditUri,
+    cleanupEditSessionOnClose,
+  };
+}

@@ -22,16 +22,6 @@ export function isEphemeralUri(uri: string): boolean {
   return uri.toLowerCase().startsWith('memory://');
 }
 
-export function isSyntheticViewUri(uri: string): boolean {
-  const lower = uri.toLowerCase();
-  return lower.startsWith('draft://') || lower.startsWith('note://');
-}
-
-/** True for in-memory ephemeral previews and synthetic workspace views (`draft://`, `note://`). */
-export function isNonFileResourceUri(uri: string): boolean {
-  return isEphemeralUri(uri) || isSyntheticViewUri(uri);
-}
-
 export function isEditablePasteTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName.toLowerCase();

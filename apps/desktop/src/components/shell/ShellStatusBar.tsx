@@ -1,6 +1,7 @@
 import { useTranslation } from 'react-i18next';
 import type { ThemeId, ThemePreference } from '../../store/appStore';
 import type { DocOpenResponse } from '../../types/engine';
+import { resolveViewCapabilities } from '../../viewers/viewRegistry';
 
 function formatHumanFileSize(bytes: number | null, locale: string): string {
   if (bytes === null) return '';
@@ -55,8 +56,8 @@ export function ShellStatusBar({
 
   const isSyntheticOrEditView =
     isEditingActive ||
-    activeTab?.viewer_kind === 'canvas_page' ||
-    activeTab?.viewer_kind === 'editor_draft';
+    (activeTab !== null &&
+      resolveViewCapabilities(activeTab, { isEditing: isEditingActive }).ownsFullStatusSlot);
   const useFullSlot = isSyntheticOrEditView || (hasActiveDirectory && !activeTab);
 
   return (

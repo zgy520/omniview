@@ -13,7 +13,7 @@ import {
   IconCheck,
 } from '../Icons';
 import { TopSubmenu } from './TopSubmenu';
-import { isEphemeralUri } from '../../utils/clipboardPreview';
+import { resolveViewCapabilities } from '../../viewers/viewRegistry';
 import type { ThemePreference } from '../../store/appStore';
 import type { DocOpenResponse, RecentFileSummary } from '../../types/engine';
 import { handleMenuKeyDown } from '../../utils/focusTrap';
@@ -120,15 +120,7 @@ export function ShellTopMenubar({
 }: ShellTopMenubarProps) {
   const { t } = useTranslation('common');
 
-  const isVirtualPhase2Tab = Boolean(
-    activeTab &&
-      (activeTab.viewer_kind === 'editor_draft' ||
-        activeTab.viewer_kind === 'canvas_page' ||
-        activeTab.uri.startsWith('draft://') ||
-        activeTab.uri.startsWith('note://')),
-  );
-  const reloadable =
-    activeTab !== null && !isEphemeralUri(activeTab.uri) && !isVirtualPhase2Tab;
+  const reloadable = activeTab !== null && resolveViewCapabilities(activeTab).hasDiskFile;
   const ctrl = documentMenuController;
   const showZoom = ctrl?.zoomIn || ctrl?.zoomOut || ctrl?.resetZoom;
   const resetLabel = ctrl?.resetZoom === ctrl?.fitPage ? 'viewport_fit.fit_page' : 'menu.zoom_reset';

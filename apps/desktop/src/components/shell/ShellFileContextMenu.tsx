@@ -9,8 +9,7 @@ import type { DocOpenResponse } from '../../types/engine';
 import type { ContextMenuContribution } from '../../utils/contextMenuContributions';
 import { handleMenuKeyDown } from '../../utils/focusTrap';
 import { formatResourceUriLocation } from '../../utils/resourceUri';
-import { isNonFileResourceUri } from '../../utils/clipboardPreview';
-import { isPreviewTab } from '../../utils/explorerPreview';
+import { isNonFileViewUri, resolveViewCapabilities } from '../../viewers/viewRegistry';
 import type { ShortcutOverrides } from '../../utils/customShortcuts';
 
 export interface FileContextMenuState {
@@ -76,12 +75,11 @@ export function ShellFileContextMenu({
   const targetDocId = menu.docId;
   const avail = computeTabCloseAvailability(tabs, targetDocId, pinnedDocIds, { directoryTabs, viewOrder });
   const targetTab = tabs.find((tb) => tb.doc_id === targetDocId) ?? null;
-  const isNonFile = isNonFileResourceUri(menu.uri);
-  const canDuplicate =
-    targetDocId !== null &&
-    targetTab !== null &&
-    !isNonFile &&
-    !isPreviewTab(targetTab);
+  const targetCaps = targetTab ? resolveViewCapabilities(targetTab) : null;
+  const isNonFile = targetCaps ? !targetCaps.hasDiskFile : isNonFileViewUri(menu.uri);
+  const canDuplicate = targetDocId !== null && Boolean(targetCaps?.allowDuplicate);
+  const canDetach =
+    targetDocId !== null && Boolean(targetCaps ? targetCaps.allowDetach : !isNonFile);
 
   return (
     <div
@@ -184,7 +182,7 @@ export function ShellFileContextMenu({
           closeTabsToRight: 'ctx-close-right-tabs-btn',
         }}
       />
-      {onDetachTab && targetDocId !== null && !isNonFile && (
+      {onDetachTab && canDetach && (
         <>
           <div className="ov-menu-separator" />
           <button

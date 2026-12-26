@@ -1,5 +1,4 @@
 import {
-  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -10,36 +9,29 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { deferDialog, deferPanel } from './components/DeferredPanel';
-import type { AboutUpdateProps, UpdateCheckViewStatus } from './components/AboutSection';
+import { deferDialog } from './components/DeferredPanel';
 import { CommandPalette } from './components/CommandPalette';
 import { ExternalChangeBanner } from './components/ExternalChangeBanner';
-import { HomeFavorites } from './components/home/HomeFavorites';
-import { HomeRecentFiles } from './components/home/HomeRecentFiles';
-import { ShellErrorBanner, WakeErrorPlaceholder } from './components/ShellErrorBanner';
-import { SplitPaneContainer } from './components/SplitPaneContainer';
+import { HomeLaunchpad } from './components/home/HomeLaunchpad';
+import { ShellErrorBanner } from './components/ShellErrorBanner';
 import { UpdateToast } from './components/UpdateToast';
-import { ImageCompareBar } from './components/image/ImageCompareBar';
 import { ShellTopMenubar } from './components/shell/ShellTopMenubar';
 import { ShellQuickTools } from './components/shell/ShellQuickTools';
 import { ShellStatusBar } from './components/shell/ShellStatusBar';
 import { ShellFileContextMenu } from './components/shell/ShellFileContextMenu';
+import { WorkspacePaneRenderer } from './components/shell/WorkspacePaneRenderer';
 import {
   FileTypeBadgeIcon,
   IconArrowLeft,
   IconBrand,
-  IconCommand,
   IconFileOpen,
-  IconFilePlus,
   IconFolderOpen,
   IconHome,
   IconAlwaysOnTop,
-  IconNotebook,
   IconUpload,
   IconWinClose,
   IconWinMax,
   IconWinMin,
-  IconClose,
 } from './components/Icons';
 import { OpenTabsBar } from './components/OpenTabsBar';
 import { RecentTabsSwitcher } from './components/RecentTabsSwitcher';
@@ -78,23 +70,18 @@ import {
   type DirtyViewSummary,
 } from './utils/dirtyGuardRegistry';
 import { DirtyCloseDialog } from './components/DirtyCloseDialog';
-import { isLightweightEditableExt } from './components/explorer/fileOps';
-import { editorClient } from './services/editorClient';
-import {
-  initEditorSessionCache,
-  rebindEditorSessionDoc,
-  removeEditorSessionCache,
-  updateEditorSessionCache,
-} from './services/editorSessionCache';
+import { useEditorDraftLifecycle } from './hooks/useEditorDraftLifecycle';
+import { useAppUpdateCheck } from './hooks/useAppUpdateCheck';
+import { UPDATE_CHECK_PREF_KEY } from './utils/updateCheck';
 import { setActiveExplorerDirUri, subscribeNotesToast } from './services/notesBridge';
 import { parseAnchorJsonToJumpTarget, publishViewerJump } from './utils/viewerJumpBus';
-import { LazyLightweightEditor } from './viewers/lightweightEditorEntry';
-import { LazyNotesCanvas } from './viewers/notesCanvasEntry';
-import type {
-  EditorEncoding,
-  EditorRecoveryItem,
-  EditorSessionSnapshot,
-} from './generated/core';
+import {
+  allocateSyntheticDocId,
+  createCanvasViewTab,
+  getViewDescriptorForUri,
+  resolveViewCapabilities,
+  resolveViewDescriptor,
+} from './viewers/viewRegistry';
 import { ShellSlotsProvider } from './components/ShellSlots';
 import { useExternalChangeMonitor } from './hooks/useExternalChangeMonitor';
 import { notifySourceChangedBlocked } from './services/externalChangeRegistry';
@@ -110,7 +97,6 @@ import { isTauriRuntime } from './services/transport';
 import {
   allocateDormantDocId,
   createDormantTabPlaceholder,
-  duplicateInstanceIndex,
   focusedView,
   displayViewOrder,
   type ViewRef,
@@ -132,7 +118,6 @@ import {
   imageFilenameForMime,
   isEditablePasteTarget,
   isEphemeralUri,
-  isNonFileResourceUri,
   MAX_EPHEMERAL_IMAGE_BYTES,
 } from './utils/clipboardPreview';
 import {
@@ -201,32 +186,12 @@ import {
   subscribeZoomFeedback,
   type ViewportFitAction,
 } from './utils/viewportFitRegistry';
-import { getViewerComponent } from './viewers/registry';
-import { ActiveViewerHost } from './viewers/ActiveViewerHost';
 import {
   defaultWindowHandoffGuard,
   parseWindowLaunchContext,
   setLocalWindowId,
 } from './utils/windowHandoff';
-import {
-  DEFAULT_UPDATE_CHECK_PREFS,
-  UPDATE_CHECK_DAILY_HOUR,
-  UPDATE_CHECK_INITIAL_DELAY_MS,
-  UPDATE_CHECK_PREF_KEY,
-  UPDATE_CHECK_RELEASES_FALLBACK_URL,
-  applyUpdateCheckResult,
-  formatLocalCalendarDate,
-  getAvailableUpdate,
-  msUntilNextDailyCheck,
-  normalizeVersionLabel,
-  parseUpdateCheckPrefs,
-  sanitizeReleaseUrl,
-  shouldRunStartupCheck,
-  shouldShowUpdateToast,
-  type UpdateCheckPrefs,
-} from './utils/updateCheck';
 
-const ExplorerView = deferPanel(() => import('./components/explorer/ExplorerView').then(m => m.ExplorerView));
 const SettingsModal = deferDialog(() => import('./components/SettingsModal').then(m => m.SettingsModal));
 const ShortcutCheatsheetModal = deferDialog(() =>
   import('./components/ShortcutCheatsheetModal').then(m => m.ShortcutCheatsheetModal),
@@ -413,18 +378,17 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   const [recordRecentFiles, setRecordRecentFiles] = useState<boolean>(true);
   const [restoreSession, setRestoreSession] = useState<boolean>(true);
   const [trayReady, setTrayReady] = useState<boolean>(false);
-  const [updatePrefs, setUpdatePrefs] = useState<UpdateCheckPrefs>(DEFAULT_UPDATE_CHECK_PREFS);
-  const [updatePrefsLoaded, setUpdatePrefsLoaded] = useState<boolean>(false);
-  const [updateCheckStatus, setUpdateCheckStatus] = useState<UpdateCheckViewStatus>('idle');
-  const [updateChecking, setUpdateChecking] = useState<boolean>(false);
-  const [updateToastDismissed, setUpdateToastDismissed] = useState<boolean>(false);
-  const [homeUpdateDismissed, setHomeUpdateDismissed] = useState<boolean>(false);
-  const updatePrefsRef = useRef<UpdateCheckPrefs>(DEFAULT_UPDATE_CHECK_PREFS);
-  updatePrefsRef.current = updatePrefs;
-  const updateWritesRef = useRef<Promise<void>>(Promise.resolve());
-  const updateInFlightRef = useRef<Promise<void> | null>(null);
-  const autoUpdateFailedDateRef = useRef<string | null>(null);
-  const updateUnsupportedRef = useRef<boolean>(false);
+  const {
+    hydrateUpdatePrefs,
+    availableUpdate,
+    homeUpdateDismissed,
+    showUpdateToast,
+    updateProps,
+    handleDownloadUpdate,
+    handleDismissUpdateToast,
+    dismissHomeUpdateBanner,
+    handleIgnoreUpdateVersion,
+  } = useAppUpdateCheck({ isSecondaryWindow, zenMode });
   const [fitRegistryVersion, setFitRegistryVersion] = useState<number>(0);
   const [shellToast, setShellToast] = useState<string | null>(null);
   const shellToastTimerRef = useRef<number | null>(null);
@@ -467,24 +431,14 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   const showShellToastRef = useRef<(message: string) => void>(() => {});
   const pickerPendingRef = useRef(false);
   const closeTabRef = useRef<(docId: number) => Promise<void>>(async () => {});
-  const [editingSessions, setEditingSessions] = useState<
-    Record<number, EditorSessionSnapshot & { initialDirty?: boolean }>
-  >({});
-  const editingSessionsRef = useRef(editingSessions);
-  editingSessionsRef.current = editingSessions;
-  const [editorJumpRequests, setEditorJumpRequests] = useState<
-    Record<number, { line: number; seq: number }>
-  >({});
   const openUriRef = useRef<(uri: string, fragment?: string | null) => Promise<boolean>>(
     async () => false,
   );
-  const nextDraftDocIdRef = useRef(-100_000);
   const [dirtyPrompt, setDirtyPrompt] = useState<{
     entries: DirtyViewSummary[];
     reason: DirtyCloseReason;
     resolve: (action: DirtyCloseAction) => void;
   } | null>(null);
-  const [recoveries, setRecoveries] = useState<EditorRecoveryItem[]>([]);
   const dirtyViewIds = useSyncExternalStore(subscribeDirtyGuards, getDirtyViewIdsSnapshot);
   const viewBindings = useAppStore((s) => s.viewBindings);
   const dirtyDocIds = useMemo(() => {
@@ -566,203 +520,41 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     return () => setDirtyPromptResolver(null);
   }, []);
 
-  useEffect(() => {
-    let cancelled = false;
-    const timer = window.setTimeout(() => {
-      void editorClient
-        .listRecoveries()
-        .then((items) => {
-          if (!cancelled && items.length > 0) setRecoveries(items);
-        })
-        .catch(() => {});
-    }, 1500);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, []);
-
-  const isDraftTab = (tab: DocOpenResponse | undefined | null): boolean =>
-    Boolean(tab && (tab.viewer_kind === 'editor_draft' || tab.uri.startsWith('draft://')));
-
-  const isCanvasTab = (tab: DocOpenResponse | undefined | null): boolean =>
-    Boolean(tab && (tab.viewer_kind === 'canvas_page' || tab.uri.startsWith('note://')));
-
-  const mapTextEncodingToEditor = (enc?: string): EditorEncoding | null => {
-    if (!enc) return null;
-    const norm = enc.toUpperCase().replace(/[^A-Z0-9]/g, '');
-    if (norm === 'UTF8BOM') return 'utf8_bom';
-    if (norm === 'GB18030' || norm === 'GBK' || norm === 'GB2312') return 'gb18030';
-    if (norm === 'UTF16LE') return 'utf16_le';
-    if (norm === 'UTF16BE') return 'utf16_be';
-    if (norm === 'UTF8') return 'utf8';
-    return null;
-  };
-
-  const handleRequestEdit = useCallback(
-    async (tab: DocOpenResponse, ctx?: { line?: number; encoding?: string }) => {
-      if (editingSessionsRef.current[tab.doc_id]) return;
-      try {
-        const snap = await editorClient.openFile({
-          uri: tab.uri,
-          preferredEncoding: mapTextEncodingToEditor(ctx?.encoding),
-          initialLine: ctx?.line ?? null,
-        });
-        const viewId = useAppStore.getState().viewBindings[tab.doc_id]?.viewId ?? `doc-${tab.doc_id}`;
-        initEditorSessionCache({
-          viewId,
-          docId: tab.doc_id,
-          draftId: snap.draft_id,
-          uri: snap.uri,
-          title: snap.title,
-          content: snap.content,
-          encoding: snap.encoding,
-          lineEnding: snap.line_ending,
-          dirty: false,
-          missing: false,
-          savedAny: false,
-          wordWrap: false,
-          fontSize: 13,
-          mdPreviewOpen: false,
-          autoSave: false,
-        });
-        setEditingSessions((prev) => ({ ...prev, [tab.doc_id]: snap }));
-      } catch (err) {
-        const params =
-          err && typeof err === 'object' ? (err as { params?: Record<string, unknown> }).params : undefined;
-        if (params?.reason === 'file_too_large') {
-          setLastError({
-            code: 'INTERNAL_ERROR',
-            params: { reason: 'file_too_large' },
-            recoverable: true,
-            uri: tab.uri,
-          });
-          return;
-        }
-        setLastError({ ...normalizeAppError(err), uri: tab.uri });
-      }
-    },
-    [],
-  );
-
-  const handleExitEditMode = useCallback(async (docId: number, saved: boolean, line?: number) => {
-    const session = editingSessionsRef.current[docId];
-    if (!session) return;
-    const state = useAppStore.getState();
-    const viewId = state.viewBindings[docId]?.viewId;
-    if (viewId && hasDirtyViews([viewId])) {
-      const result = await confirmCloseViewsDetailed([viewId], 'tab');
-      if (!result.proceed) return;
-      saved = saved || result.savedAny;
-    }
-    const existingTab = state.tabs.find((tb) => tb.doc_id === docId);
-    removeEditorSessionCache(session.draft_id);
-    await editorClient.closeDraft(session.draft_id).catch(() => {});
-    setEditingSessions((prev) => {
-      const next = { ...prev };
-      delete next[docId];
-      return next;
-    });
-    if (typeof line === 'number' && line > 1 && existingTab?.uri.startsWith('file:')) {
-      publishViewerJump({ kind: 'text_line', uri: existingTab.uri, line });
-    }
-    if (docId < 0) {
-      useAppStore.getState().closeTab(docId);
-      if (existingTab?.uri.startsWith('file:')) {
-        await openUriRef.current(existingTab.uri);
-      }
-      return;
-    }
-    if (saved && docId > 0) {
-      await reloadTabRef.current(docId);
-    }
-  }, []);
-
-  const handleNewDraft = useCallback(
-    async (recovery?: EditorRecoveryItem) => {
-      try {
-        const snap = await editorClient.createDraft({
-          title: recovery?.title ?? t('editor.untitled'),
-          initialText: recovery?.content ?? '',
-          encoding: recovery?.encoding ?? 'utf8',
-          lineEnding: recovery?.line_ending ?? 'lf',
-          uri: recovery?.uri ?? null,
-          recoveryDraftId: recovery?.draft_id ?? null,
-        });
-        if (recovery) {
-          // Keep the on-disk .wal until the user saves or explicitly discards it.
-          setRecoveries((prev) => prev.filter((item) => item.draft_id !== recovery.draft_id));
-        }
-        const draftDocId = nextDraftDocIdRef.current;
-        nextDraftDocIdRef.current -= 1;
-        const draftTab: DocOpenResponse = {
-          doc_id: draftDocId,
-          file_id: `draft:${snap.draft_id}`,
-          uri: snap.uri ?? `draft://${snap.draft_id}`,
-          viewer_kind: 'editor_draft',
-          capabilities: {
-            read: true,
-            search: true,
-            outline: false,
-            text_extract: true,
-            edit: true,
-            export: false,
-          },
-          metadata: {
-            title: snap.title,
-            mime_or_ext: 'txt',
-            size_bytes: snap.size_bytes,
-          },
-          fast_fingerprint: '',
-          canonical_key: null,
-          identity_verified: false,
-          last_anchor: null,
-          zoom_scale: 1,
-          view_state: null,
-          open_ms: 0,
-        };
-        setEditingSessions((prev) => ({
-          ...prev,
-          [draftDocId]: {
-            ...snap,
-            initialDirty: Boolean(recovery),
-          },
-        }));
-        openTab(draftTab, { activate: true, allowDuplicate: true });
-        const draftViewId =
-          useAppStore.getState().viewBindings[draftDocId]?.viewId ?? `doc-${draftDocId}`;
-        initEditorSessionCache({
-          viewId: draftViewId,
-          docId: draftDocId,
-          draftId: snap.draft_id,
-          uri: snap.uri,
-          title: snap.title,
-          content: snap.content,
-          encoding: snap.encoding,
-          lineEnding: snap.line_ending,
-          dirty: Boolean(recovery),
-          missing: false,
-          savedAny: false,
-          wordWrap: false,
-          fontSize: 13,
-          mdPreviewOpen: false,
-          autoSave: false,
-        });
-      } catch (err) {
-        setLastError(normalizeAppError(err));
-      }
-    },
-    [openTab, t],
-  );
+  const openUriViaRef = useCallback((uri: string) => openUriRef.current(uri), []);
+  const {
+    editingSessions,
+    editingSessionsRef,
+    editorJumpRequests,
+    recoveries,
+    dismissRecovery,
+    handleRequestEdit,
+    handleExitEditMode,
+    handleNewDraft,
+    handleOpenUriForEdit,
+    handleReloadedEditSession,
+    handleSavedEditUri,
+    cleanupEditSessionOnClose,
+  } = useEditorDraftLifecycle({
+    openTab,
+    replaceTab,
+    setLastError,
+    openUriRef,
+    reloadTabRef,
+    handleOpenUri: openUriViaRef,
+    t,
+  });
 
   const handleOpenNotesCanvas = useCallback(
     (initialPageId?: string, opts?: { forceNewTab?: boolean }) => {
       if (!opts?.forceNewTab) {
         const existing = useAppStore
           .getState()
-          .tabs.find((tb) =>
-            isCanvasTab(tb) &&
-            (!initialPageId || tb.uri === `note://${initialPageId}` || tb.uri === 'note://workspace'),
+          .tabs.find(
+            (tb) =>
+              resolveViewDescriptor(tb)?.kind === 'canvas_page' &&
+              (!initialPageId ||
+                tb.uri === `note://${initialPageId}` ||
+                tb.uri === 'note://workspace'),
           );
         if (existing) {
           if (initialPageId && existing.uri !== `note://${initialPageId}`) {
@@ -776,67 +568,36 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
           return;
         }
       }
-      const canvasDocId = nextDraftDocIdRef.current;
-      nextDraftDocIdRef.current -= 1;
-      const canvasTab: DocOpenResponse = {
-        doc_id: canvasDocId,
-        file_id: initialPageId ? `note:${initialPageId}` : `note:workspace:${canvasDocId}`,
-        uri: initialPageId ? `note://${initialPageId}` : 'note://workspace',
-        viewer_kind: 'canvas_page',
-        capabilities: {
-          read: true,
-          search: true,
-          outline: false,
-          text_extract: false,
-          edit: true,
-          export: false,
-        },
-        metadata: {
-          title: t('notes.open_canvas'),
-          mime_or_ext: 'ovnote',
-          size_bytes: 0,
-        },
-        fast_fingerprint: '',
-        canonical_key: null,
-        identity_verified: false,
-        last_anchor: null,
-        zoom_scale: 1,
-        view_state: null,
-        open_ms: 0,
-      };
+      const canvasTab = createCanvasViewTab({
+        pageId: initialPageId,
+        title: t('notes.open_canvas'),
+      });
       openTab(canvasTab, { activate: true, allowDuplicate: Boolean(opts?.forceNewTab) });
     },
     [openTab, t],
   );
 
+  const handleUpdateTab = useCallback(
+    (docId: number, updater: (tab: DocOpenResponse) => DocOpenResponse) => {
+      useAppStore.setState((st) => ({
+        tabs: st.tabs.map((tb) => (tb.doc_id === docId ? updater(tb) : tb)),
+      }));
+    },
+    [],
+  );
+
   const persistWorkspaceSession = useCallback(async () => {
     if (!restoreSessionRef.current || !sessionHydratedRef.current) return;
     const state = useAppStore.getState();
-    const isDraftOnlyTab = (tb: DocOpenResponse) =>
-      tb.viewer_kind === 'editor_draft' || tb.uri.startsWith('draft://');
-    const open_uris = state.tabs
-      .filter((tb) => !isPreviewTab(tb) && !isDraftOnlyTab(tb))
-      .map((tb) => tb.uri)
-      .filter((u) => !isEphemeralUri(u) && !u.startsWith('draft://'));
+    const shouldPersistTab = (tb: DocOpenResponse) =>
+      resolveViewCapabilities(tb).persistInSession;
+    const open_uris = state.tabs.filter(shouldPersistTab).map((tb) => tb.uri);
     const activeTab = state.tabs.find((tb) => tb.doc_id === state.activeDocId);
-    const activeCandidate =
-      activeTab && !isPreviewTab(activeTab) && !isDraftOnlyTab(activeTab)
-        ? activeTab.uri
-        : null;
     const active_uri =
-      activeCandidate && !isEphemeralUri(activeCandidate) && !activeCandidate.startsWith('draft://')
-        ? activeCandidate
-        : null;
-    // One entry per pinned instance (WS-04); preview/ephemeral/draft instances excluded.
+      activeTab && shouldPersistTab(activeTab) ? activeTab.uri : null;
+    // One entry per pinned instance (WS-04); non-persistent views excluded.
     const pinned_uris = state.tabs
-      .filter(
-        (tb) =>
-          state.pinnedDocIds.includes(tb.doc_id) &&
-          !isPreviewTab(tb) &&
-          !isDraftOnlyTab(tb) &&
-          !isEphemeralUri(tb.uri) &&
-          !tb.uri.startsWith('draft://'),
-      )
+      .filter((tb) => state.pinnedDocIds.includes(tb.doc_id) && shouldPersistTab(tb))
       .map((tb) => tb.uri);
     if (open_uris.length > 0) everHadDocumentRef.current = true;
     if (
@@ -859,7 +620,10 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   );
   const visibleTabs = [activeDirectoryTab ? null : activeTab, secondaryTab].filter(
     (tab): tab is DocOpenResponse =>
-      tab !== null && tab.doc_id > 0 && !editingSessions[tab.doc_id] && !isDraftTab(tab),
+      tab !== null &&
+      resolveViewCapabilities(tab, { isEditing: Boolean(editingSessions[tab.doc_id]) })
+        .hasDiskFile &&
+      !editingSessions[tab.doc_id],
   );
   const {
     notices: externalChangeNotices,
@@ -1123,15 +887,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         }
       });
       void pref(UPDATE_CHECK_PREF_KEY).then((saved) => {
-        if (cancelled) return;
-        const parsed = parseUpdateCheckPrefs(saved);
-        updatePrefsRef.current = parsed;
-        setUpdatePrefs(parsed);
-        const currentVer = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.0.0';
-        if (getAvailableUpdate(parsed, currentVer, { includeIgnored: true })) {
-          setUpdateCheckStatus('available');
-        }
-        setUpdatePrefsLoaded(true);
+        if (!cancelled) hydrateUpdatePrefs(saved);
       });
       void pref('pdf.lossless_render').then((saved) => {
         if (!cancelled && typeof saved === 'boolean') setPdfLosslessRender(saved);
@@ -1224,42 +980,33 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         // leaving some out would lose them. Tabs not in front stay dormant.
         // Ephemeral memory resources exist exactly once and never duplicate.
         const restoreUris: string[] = [];
-        const restoreCanvasUris: string[] = [];
+        const restoreSyntheticEntries: Array<{
+          uri: string;
+          descriptor: NonNullable<ReturnType<typeof getViewDescriptorForUri>>;
+        }> = [];
+        const seenSyntheticUris = new Set<string>();
         for (const raw of rawOpenUris) {
           if (typeof raw !== 'string' || raw.length === 0) continue;
-          if (raw.startsWith('note://')) {
-            if (!restoreCanvasUris.includes(raw)) restoreCanvasUris.push(raw);
+          const desc = getViewDescriptorForUri(raw);
+          if (desc && !desc.capabilities.hasDiskFile) {
+            if (desc.capabilities.persistInSession && desc.createRestoredTab && !seenSyntheticUris.has(raw)) {
+              seenSyntheticUris.add(raw);
+              restoreSyntheticEntries.push({ uri: raw, descriptor: desc });
+            }
             continue;
           }
           if (isEphemeralUri(raw) && restoreUris.includes(raw)) continue;
           restoreUris.push(raw);
         }
-        for (const noteUri of restoreCanvasUris) {
-          if (closedBeforeHydrationUrisRef.current.has(noteUri)) continue;
-          const rawPageId = noteUri.slice('note://'.length);
-          const pageId = rawPageId && rawPageId !== 'workspace' ? rawPageId : undefined;
-          const canvasDocId = nextDraftDocIdRef.current;
-          nextDraftDocIdRef.current -= 1;
-          openTab(
-            {
-              doc_id: canvasDocId,
-              file_id: pageId ? `note:${pageId}` : `note:workspace:${canvasDocId}`,
-              uri: noteUri,
-              viewer_kind: 'canvas_page',
-              capabilities: { read: true, search: true, outline: false, text_extract: false, edit: true, export: false },
-              metadata: { title: t('notes.open_canvas'), mime_or_ext: 'ovnote', size_bytes: 0 },
-              fast_fingerprint: '',
-              canonical_key: null,
-              identity_verified: false,
-              last_anchor: null,
-              zoom_scale: 1,
-              view_state: null,
-              open_ms: 0,
-            },
-            { activate: activeSessionUri === noteUri, allowDuplicate: true },
-          );
-          if (rawPinnedUris.includes(noteUri)) {
-            useAppStore.getState().togglePinTab(canvasDocId);
+        for (const { uri: synUri, descriptor } of restoreSyntheticEntries) {
+          if (closedBeforeHydrationUrisRef.current.has(synUri)) continue;
+          const synDocId = allocateSyntheticDocId();
+          openTab(descriptor.createRestoredTab!({ uri: synUri, docId: synDocId, t }), {
+            activate: activeSessionUri === synUri,
+            allowDuplicate: true,
+          });
+          if (rawPinnedUris.includes(synUri)) {
+            useAppStore.getState().togglePinTab(synDocId);
           }
         }
         const canonicalByUri = new Map<string, string>();
@@ -2570,18 +2317,9 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     const closeGeneration = historyGeneration.current;
     closingDocIdsRef.current.add(docId);
     try {
-      const editSession = editingSessionsRef.current[docId];
-      if (editSession) {
-        removeEditorSessionCache(editSession.draft_id);
-        await editorClient.closeDraft(editSession.draft_id).catch(() => {});
-        setEditingSessions((prev) => {
-          const next = { ...prev };
-          delete next[docId];
-          return next;
-        });
-      }
+      const hadEditSession = await cleanupEditSessionOnClose(docId);
       if (docId > 0 && !useAppStore.getState().hibernatedDocIds.includes(docId)) {
-        if (!isPreviewTab(target) && !editSession) await flushViewerState(docId);
+        if (!isPreviewTab(target) && !hadEditSession) await flushViewerState(docId);
         try {
           await engineClient.docClose(docId);
         } catch (err) {
@@ -2598,10 +2336,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         setWakeError(docId, null);
       }
       if (
-        docId > 0 &&
-        !isPreviewTab(target) &&
-        !isDraftTab(target) &&
-        !isEphemeralUri(target.uri) &&
+        resolveViewCapabilities(target).recordInClosedHistory &&
         recordRecentRef.current &&
         historyGeneration.current === closeGeneration
       ) {
@@ -2806,7 +2541,11 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     for (const tb of openTabs) {
       // Never hibernate ephemeral, draft, canvas, or actively edited tabs: closing
       // them would destroy unsaved buffers or trap draft tabs on wake.
-      if (tb.doc_id <= 0 || isNonFileResourceUri(tb.uri) || editingSessionsRef.current[tb.doc_id]) {
+      if (
+        !resolveViewCapabilities(tb, {
+          isEditing: Boolean(editingSessionsRef.current[tb.doc_id]),
+        }).allowTrayHibernation
+      ) {
         continue;
       }
       if (!alreadyHibernated.includes(tb.doc_id) && !protectedDocIds.includes(tb.doc_id)) {
@@ -3655,239 +3394,6 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     }
   }
 
-  const currentAppVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.0.0';
-
-  const commitUpdatePrefs = useCallback(
-    (updater: (prev: UpdateCheckPrefs) => UpdateCheckPrefs): Promise<void> => {
-      const next = updater(updatePrefsRef.current);
-      updatePrefsRef.current = next;
-      setUpdatePrefs(next);
-      const write = updateWritesRef.current.then(() =>
-        engineClient.prefsSet(UPDATE_CHECK_PREF_KEY, next),
-      );
-      updateWritesRef.current = write.catch(() => {});
-      return write;
-    },
-    [],
-  );
-
-  const runUpdateCheck = useCallback(
-    (options: { silent: boolean }): Promise<void> => {
-      if (updateInFlightRef.current) {
-        return updateInFlightRef.current;
-      }
-      if (!options.silent) {
-        autoUpdateFailedDateRef.current = null;
-      }
-      setUpdateChecking(true);
-      if (!options.silent) {
-        setUpdateCheckStatus('checking');
-      }
-      const task = (async () => {
-        try {
-          const result = await engineClient.appCheckUpdate();
-          if (result.status === 'unsupported') {
-            updateUnsupportedRef.current = true;
-            if (!options.silent) setUpdateCheckStatus('unsupported');
-            return;
-          }
-          const now = new Date();
-          const prevIgnored = updatePrefsRef.current.ignoredVersion;
-          await commitUpdatePrefs((prev) => applyUpdateCheckResult(prev, result, now)).catch(
-            () => {
-              // Keep in-memory result for this session even if prefs write fails.
-            },
-          );
-          if (result.status === 'update_available') {
-            setUpdateCheckStatus('available');
-            const remoteVer = result.latest_version
-              ? normalizeVersionLabel(result.latest_version)
-              : null;
-            if (remoteVer && remoteVer !== prevIgnored) {
-              setUpdateToastDismissed(false);
-              setHomeUpdateDismissed(false);
-            }
-          } else {
-            setUpdateCheckStatus('up_to_date');
-          }
-        } catch {
-          if (options.silent) {
-            autoUpdateFailedDateRef.current = formatLocalCalendarDate(new Date());
-          } else {
-            setUpdateCheckStatus('error');
-          }
-        } finally {
-          setUpdateChecking(false);
-          updateInFlightRef.current = null;
-        }
-      })();
-      updateInFlightRef.current = task;
-      return task;
-    },
-    [commitUpdatePrefs],
-  );
-
-  useEffect(() => {
-    if (isSecondaryWindow || !updatePrefsLoaded || !updatePrefs.enabled || !isTauriRuntime()) {
-      return undefined;
-    }
-    let cancelled = false;
-    let startupTimer: number | null = null;
-    let dailyTimer: number | null = null;
-
-    const shouldAttemptAutoCheck = (now: Date): boolean =>
-      shouldRunStartupCheck(updatePrefsRef.current, now) &&
-      autoUpdateFailedDateRef.current !== formatLocalCalendarDate(now) &&
-      !updateUnsupportedRef.current;
-
-    const scheduleDaily = () => {
-      if (cancelled || !updatePrefsRef.current.enabled || updateUnsupportedRef.current) return;
-      const now = new Date();
-      const today = formatLocalCalendarDate(now);
-      const attemptedToday =
-        updatePrefsRef.current.lastCheckedDate === today ||
-        autoUpdateFailedDateRef.current === today;
-      const delay = msUntilNextDailyCheck(
-        attemptedToday
-          ? { ...updatePrefsRef.current, lastCheckedDate: today }
-          : updatePrefsRef.current,
-        now,
-        UPDATE_CHECK_DAILY_HOUR,
-      );
-      dailyTimer = window.setTimeout(() => {
-        if (cancelled || !updatePrefsRef.current.enabled || updateUnsupportedRef.current) return;
-        const tickNow = new Date();
-        if (shouldAttemptAutoCheck(tickNow)) {
-          void runUpdateCheck({ silent: true }).finally(() => {
-            if (!cancelled) scheduleDaily();
-          });
-        } else {
-          scheduleDaily();
-        }
-      }, Math.max(delay, 1_000));
-    };
-
-    startupTimer = window.setTimeout(() => {
-      if (cancelled || !updatePrefsRef.current.enabled || updateUnsupportedRef.current) return;
-      if (shouldAttemptAutoCheck(new Date())) {
-        void runUpdateCheck({ silent: true }).finally(() => {
-          if (!cancelled) scheduleDaily();
-        });
-      } else {
-        scheduleDaily();
-      }
-    }, UPDATE_CHECK_INITIAL_DELAY_MS);
-
-    return () => {
-      cancelled = true;
-      if (startupTimer !== null) window.clearTimeout(startupTimer);
-      if (dailyTimer !== null) window.clearTimeout(dailyTimer);
-    };
-  }, [isSecondaryWindow, updatePrefsLoaded, updatePrefs.enabled, runUpdateCheck]);
-
-  const handleToggleUpdateAutoCheck = useCallback(
-    async (enabled: boolean) => {
-      const prev = updatePrefsRef.current;
-      try {
-        await commitUpdatePrefs((cur) => ({ ...cur, enabled }));
-      } catch (err) {
-        updatePrefsRef.current = prev;
-        setUpdatePrefs(prev);
-        throw err;
-      }
-    },
-    [commitUpdatePrefs],
-  );
-
-  const handleDownloadUpdate = useCallback(
-    (url: string, version: string) => {
-      const safeUrl = sanitizeReleaseUrl(url);
-      void engineClient.openExternalUrl(safeUrl).catch(() => {});
-      setUpdateToastDismissed(true);
-      const normalized = normalizeVersionLabel(version);
-      if (normalized) {
-        void commitUpdatePrefs((prev) => ({
-          ...prev,
-          notifiedVersion: normalized,
-        })).catch(() => {});
-      }
-    },
-    [commitUpdatePrefs],
-  );
-
-  const handleDismissUpdateToast = useCallback(() => {
-    setUpdateToastDismissed(true);
-    const available = getAvailableUpdate(updatePrefsRef.current, currentAppVersion);
-    if (available) {
-      void commitUpdatePrefs((prev) => ({
-        ...prev,
-        notifiedVersion: available.version,
-      })).catch(() => {});
-    }
-  }, [commitUpdatePrefs, currentAppVersion]);
-
-  const handleIgnoreUpdateVersion = useCallback(
-    (version: string) => {
-      const normalized = normalizeVersionLabel(version);
-      if (!normalized) return;
-      setUpdateToastDismissed(true);
-      setHomeUpdateDismissed(true);
-      void commitUpdatePrefs((prev) => ({
-        ...prev,
-        ignoredVersion: normalized,
-        notifiedVersion: normalized,
-      })).catch(() => {});
-    },
-    [commitUpdatePrefs],
-  );
-
-  const availableUpdate = useMemo(
-    () => getAvailableUpdate(updatePrefs, currentAppVersion),
-    [updatePrefs, currentAppVersion],
-  );
-  const availableUpdateForAbout = useMemo(
-    () => getAvailableUpdate(updatePrefs, currentAppVersion, { includeIgnored: true }),
-    [updatePrefs, currentAppVersion],
-  );
-  const showUpdateToast = shouldShowUpdateToast(updatePrefs, currentAppVersion, {
-    isPrimaryWindow: !isSecondaryWindow,
-    zenMode,
-    dismissedThisSession: updateToastDismissed,
-  });
-  const updateProps: AboutUpdateProps = useMemo(
-    () => ({
-      autoCheckEnabled: updatePrefs.enabled,
-      onToggleAutoCheck: handleToggleUpdateAutoCheck,
-      status: updateChecking
-        ? 'checking'
-        : updateCheckStatus === 'idle' && availableUpdateForAbout
-          ? 'available'
-          : updateCheckStatus,
-      checking: updateChecking,
-      lastCheckedDate: updatePrefs.lastCheckedDate,
-      availableUpdate: availableUpdateForAbout,
-      ignoredVersion: updatePrefs.ignoredVersion,
-      onCheckNow: () => void runUpdateCheck({ silent: false }),
-      onDownload: handleDownloadUpdate,
-      onIgnoreVersion: handleIgnoreUpdateVersion,
-      onOpenReleasesPage: () => {
-        void engineClient.openExternalUrl(UPDATE_CHECK_RELEASES_FALLBACK_URL).catch(() => {});
-      },
-    }),
-    [
-      updatePrefs.enabled,
-      updatePrefs.lastCheckedDate,
-      updatePrefs.ignoredVersion,
-      updateChecking,
-      updateCheckStatus,
-      availableUpdateForAbout,
-      handleToggleUpdateAutoCheck,
-      runUpdateCheck,
-      handleDownloadUpdate,
-      handleIgnoreUpdateVersion,
-    ],
-  );
-
   const showHomeAd = shouldShowAdSlot({
     tier: entitlement.tier,
     viewport: activeTab ? 'reading_viewport' : 'home_empty',
@@ -3896,214 +3402,11 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     config: adConfig,
   });
 
-  // EXP-12 pane renderers: directory and document panes compose freely
-  // (directory-directory, directory-document, document-directory).
-  const renderExplorerPane = (
-    tab: (typeof directoryTabs)[number],
-    pane: 'primary' | 'secondary' = 'primary',
-  ) => (
-    <ExplorerView
-      key={tab.viewId}
-      viewId={tab.viewId}
-      uri={tab.uri}
-      locale={locale}
-      isFocusedPane={!explorerSplit || focusedPane === pane}
-      onNavigate={navigateDirectoryTab}
-      lockedRootUri={tab.lockedRootUri ?? null}
-      onOpenDirectory={(uri) => openDirectoryTab(uri)}
-      onOpenInSplit={(uri) => setSplitChooserUri(uri)}
-      onOpenWithDefaultApp={viewerCallbacks.onOpenWithDefaultApp}
-      onCompareSelected={(mode, targets) => void handleCompareSelected(mode, targets)}
-      locateKey={locateRequest?.viewId === tab.viewId ? locateRequest.key : null}
-      locateSeq={locateRequest?.viewId === tab.viewId ? locateRequest.seq : 0}
-      onOpenBackground={(uri, kind) => {
-        if (kind === 'directory') openDirectoryTab(uri, { activate: false });
-        else void openUriInternal(uri, { activate: false, source: { viewId: tab.viewId, uri: tab.uri } });
-      }}
-      onEditDocument={async (uri, source) => {
-        const opened = await handleOpenUri(uri, undefined, source);
-        if (opened) {
-          const lower = uri.toLowerCase();
-          const tabToEdit = useAppStore
-            .getState()
-            .tabs.find(
-              (tb) =>
-                !tb.preview &&
-                (tb.uri === uri || (uri.startsWith('file:') && tb.uri.toLowerCase() === lower)),
-            );
-          if (tabToEdit) void handleRequestEdit(tabToEdit);
-        }
-        return opened;
-      }}
-      onOpenDocument={async (uri, source, promotion) => {
-        const opened = await handleOpenUri(uri, undefined, source);
-        if (opened && promotion) {
-          const state = useAppStore.getState();
-          const formal = state.tabs.find((tb) => tb.uri === uri && !tb.preview);
-          const previewState = state.viewerStates[promotion.previewDocId];
-          if (formal && formal.fast_fingerprint === promotion.fingerprint && previewState) {
-            state.setViewerState(formal.doc_id, previewState);
-          }
-        }
-        return opened;
-      }}
-    />
-  );
-  const renderEditingPane = (tabItem: DocOpenResponse, editSession: EditorSessionSnapshot & { initialDirty?: boolean }) => {
-    const viewId = viewBindings[tabItem.doc_id]?.viewId ?? `doc-${tabItem.doc_id}`;
-    return (
-      <LazyLightweightEditor
-        key={editSession.draft_id}
-        viewId={viewId}
-        docId={tabItem.doc_id}
-        draftId={editSession.draft_id}
-        initialUri={editSession.uri}
-        initialTitle={editSession.title}
-        initialContent={editSession.content}
-        initialEncoding={editSession.encoding}
-        initialLineEnding={editSession.line_ending}
-        initialLine={editSession.initial_line}
-        jumpLineRequest={editorJumpRequests[tabItem.doc_id] ?? null}
-        initialDirty={editSession.initialDirty}
-        onExitToReadOnly={
-          tabItem.doc_id > 0 || tabItem.uri.startsWith('file:')
-            ? (saved, line) => void handleExitEditMode(tabItem.doc_id, saved, line)
-            : undefined
-        }
-        onReloadedSession={(fresh) => {
-          const oldDraftId = editSession.draft_id;
-          removeEditorSessionCache(oldDraftId);
-          void editorClient.closeDraft(oldDraftId).catch(() => {});
-          const curViewId =
-            useAppStore.getState().viewBindings[tabItem.doc_id]?.viewId ??
-            `doc-${tabItem.doc_id}`;
-          initEditorSessionCache({
-            viewId: curViewId,
-            docId: tabItem.doc_id,
-            draftId: fresh.draft_id,
-            uri: fresh.uri,
-            title: fresh.title,
-            content: fresh.content,
-            encoding: fresh.encoding,
-            lineEnding: fresh.line_ending,
-            dirty: false,
-            missing: false,
-            savedAny: false,
-            wordWrap: false,
-            fontSize: 13,
-            mdPreviewOpen: false,
-            autoSave: false,
-          });
-          setEditingSessions((prev) => ({
-            ...prev,
-            [tabItem.doc_id]: { ...fresh, initialDirty: false },
-          }));
-        }}
-        onSavedUri={(nextUri, nextTitle, sizeBytes) => {
-          updateEditorSessionCache(editSession.draft_id, {
-            uri: nextUri,
-            title: nextTitle,
-            missing: false,
-            dirty: false,
-            savedAny: true,
-          });
-          setEditingSessions((prev) => {
-            const cur = prev[tabItem.doc_id];
-            if (!cur) return prev;
-            return {
-              ...prev,
-              [tabItem.doc_id]: { ...cur, uri: nextUri, title: nextTitle, size_bytes: sizeBytes },
-            };
-          });
-          const dotIdx = nextTitle.lastIndexOf('.');
-          const nextExt = dotIdx > 0 ? nextTitle.slice(dotIdx + 1).toLowerCase() : 'txt';
-          useAppStore.setState((st) => ({
-            tabs: st.tabs.map((tb) =>
-              tb.doc_id === tabItem.doc_id
-                ? {
-                    ...tb,
-                    uri: nextUri,
-                    metadata: {
-                      ...tb.metadata,
-                      title: nextTitle,
-                      mime_or_ext: nextExt,
-                      size_bytes: sizeBytes,
-                    },
-                  }
-                : tb,
-            ),
-          }));
-          // Promote a saved Ctrl+N draft (negative doc_id) into a real engine document
-          // so Markdown relative images, File menu disk actions, and session restore work seamlessly.
-          if (tabItem.doc_id < 0 && nextUri.startsWith('file:')) {
-            const oldDocId = tabItem.doc_id;
-            const draftId = editSession.draft_id;
-            void engineClient
-              .docOpen(nextUri)
-              .then((opened) => {
-                if (!useAppStore.getState().tabs.some((tb) => tb.doc_id === oldDocId)) {
-                  void engineClient.docClose(opened.doc_id).catch(() => {});
-                  return;
-                }
-                const curEdit = editingSessionsRef.current[oldDocId];
-                if (!curEdit || curEdit.draft_id !== draftId) {
-                  void engineClient.docClose(opened.doc_id).catch(() => {});
-                  return;
-                }
-                const promoted = replaceTab(oldDocId, opened, { allowDuplicate: true });
-                if (!promoted) {
-                  void engineClient.docClose(opened.doc_id).catch(() => {});
-                  return;
-                }
-                const nextViewId =
-                  useAppStore.getState().viewBindings[opened.doc_id]?.viewId ??
-                  `doc-${opened.doc_id}`;
-                rebindEditorSessionDoc(draftId, opened.doc_id, nextViewId);
-                setEditingSessions((prev) => {
-                  const next = { ...prev };
-                  delete next[oldDocId];
-                  next[opened.doc_id] = {
-                    ...curEdit,
-                    uri: opened.uri,
-                    title: opened.metadata.title,
-                    size_bytes: opened.metadata.size_bytes ?? sizeBytes,
-                  };
-                  return next;
-                });
-              })
-              .catch(() => {});
-          }
-        }}
-      />
-    );
-  };
   useEffect(() => {
     setActiveExplorerDirUri(focusedDirectoryTab?.uri ?? null);
   }, [focusedDirectoryTab?.uri]);
 
   openUriRef.current = handleOpenUri;
-
-  const handleOpenUriForEdit = useCallback(
-    async (uri: string, line?: number) => {
-      await handleOpenUri(uri);
-      const lower = uri.toLowerCase();
-      const found = useAppStore
-        .getState()
-        .tabs.find((tb) => tb.uri === uri || (uri.startsWith('file:') && tb.uri.toLowerCase() === lower));
-      if (!found || !isLightweightEditableExt(found.metadata.title)) return;
-      if (editingSessionsRef.current[found.doc_id]) {
-        if (typeof line === 'number' && line >= 1) {
-          setEditorJumpRequests((prev) => ({
-            ...prev,
-            [found.doc_id]: { line, seq: (prev[found.doc_id]?.seq ?? 0) + 1 },
-          }));
-        }
-        return;
-      }
-      await handleRequestEdit(found, { line });
-    },
-    [handleOpenUri, handleRequestEdit],
-  );
 
   const handleJumpToCanvasRef = useCallback(
     (uri: string, anchorJson?: string | null) => {
@@ -4116,68 +3419,44 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     [handleOpenUri],
   );
 
-  const renderDocPane = (tab: DocOpenResponse) => {
-    if (tab.viewer_kind === 'canvas_page') {
-      const viewId = viewBindings[tab.doc_id]?.viewId ?? `canvas-${tab.doc_id}`;
-      const rawId = tab.uri.startsWith('note://') ? tab.uri.slice('note://'.length) : '';
-      const initialPageId = rawId && rawId !== 'workspace' ? rawId : null;
-      return (
-        <LazyNotesCanvas
-          key={viewId}
-          viewId={viewId}
-          docId={tab.doc_id}
-          initialPageId={initialPageId}
-          onOpenUri={viewerCallbacks.onOpenUri}
-          onOpenWithDefaultApp={viewerCallbacks.onOpenWithDefaultApp}
-          onLocateInExplorer={(uri) => locateInExplorer(uri)}
-          onEditUri={(uri, line) => void handleOpenUriForEdit(uri, line)}
-          onJumpToRef={handleJumpToCanvasRef}
-          onOpenPageInNewTab={(pageId) => handleOpenNotesCanvas(pageId, { forceNewTab: true })}
-          onPageTitleChange={(pageId, nextTitle) => {
-            useAppStore.setState((st) => ({
-              tabs: st.tabs.map((tb) =>
-                tb.doc_id === tab.doc_id
-                  ? {
-                      ...tb,
-                      uri: `note://${pageId}`,
-                      metadata: { ...tb.metadata, title: nextTitle },
-                    }
-                  : tb,
-              ),
-            }));
-          }}
-        />
-      );
-    }
-    const activeEdit = editingSessions[tab.doc_id];
-    if (activeEdit) return renderEditingPane(tab, activeEdit);
-    const ViewerComp = getViewerComponent(tab.viewer_kind);
-    if (!ViewerComp || hibernatedDocIds.includes(tab.doc_id)) {
-      return (
-        <div className="flex min-w-0 flex-1 items-center justify-center p-6 text-xs text-[var(--ov-muted)]">
-          {t('app.loading')}
-        </div>
-      );
-    }
-    const editCb =
-      tab.viewer_kind === 'text' && !tab.preview && isLightweightEditableExt(tab.metadata.title)
-        ? (ctx: { line?: number; encoding?: string }) => void handleRequestEdit(tab, ctx)
-        : undefined;
-    return (
-      <ActiveViewerHost
-        key={tab.doc_id}
-        viewer={ViewerComp}
-        tab={tab}
-        onOpenUri={viewerCallbacks.onOpenUri}
-        onRevealUri={viewerCallbacks.onRevealUri}
-        onReplaceTabUri={viewerCallbacks.onReplaceTabUri}
-        onReloadTab={viewerCallbacks.onReloadTab}
-        onCloseTab={viewerCallbacks.onCloseTab}
-        onOpenWithDefaultApp={viewerCallbacks.onOpenWithDefaultApp}
-        onRequestEdit={editCb}
-      />
-    );
-  };
+  const handleExplorerEditDocument = useCallback(
+    async (uri: string, source?: DocSource) => {
+      const opened = await handleOpenUri(uri, undefined, source);
+      if (opened) {
+        const lower = uri.toLowerCase();
+        const tabToEdit = useAppStore
+          .getState()
+          .tabs.find(
+            (tb) =>
+              !tb.preview &&
+              (tb.uri === uri || (uri.startsWith('file:') && tb.uri.toLowerCase() === lower)),
+          );
+        if (tabToEdit) void handleRequestEdit(tabToEdit);
+      }
+      return opened;
+    },
+    [handleOpenUri, handleRequestEdit],
+  );
+
+  const handleExplorerOpenDocument = useCallback(
+    async (
+      uri: string,
+      source?: DocSource,
+      promotion?: { previewDocId: number; fingerprint: string },
+    ) => {
+      const opened = await handleOpenUri(uri, undefined, source);
+      if (opened && promotion) {
+        const state = useAppStore.getState();
+        const formal = state.tabs.find((tb) => tb.uri === uri && !tb.preview);
+        const previewState = state.viewerStates[promotion.previewDocId];
+        if (formal && formal.fast_fingerprint === promotion.fingerprint && previewState) {
+          state.setViewerState(formal.doc_id, previewState);
+        }
+      }
+      return opened;
+    },
+    [handleOpenUri],
+  );
   const explorerSplit =
     secondaryDirectoryTab !== null ||
     (activeDirectoryTab !== null && secondaryTab !== null);
@@ -4523,11 +3802,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
             <button
               type="button"
               data-testid="editor-recovery-discard"
-              onClick={() => {
-                const target = recoveries[0];
-                void editorClient.discardRecovery(target.draft_id).catch(() => {});
-                setRecoveries((prev) => prev.filter((item) => item.draft_id !== target.draft_id));
-              }}
+              onClick={() => dismissRecovery(recoveries[0].draft_id)}
               className="ov-btn-ghost h-6 px-2"
             >
               {t('editor.recovery_discard')}
@@ -4546,334 +3821,88 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
 
       {/* Main Content Workspace */}
       <main ref={mainWorkspaceRef} className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        {trayHibernated &&
-        !hasDirtyViews('all') &&
-        Object.keys(editingSessions).length === 0 &&
-        !tabs.some((tb) => tb.doc_id <= 0) ? (
-          <div data-testid="tray-hibernated-placeholder" className="flex-1" />
-        ) : (
-        <div className={trayHibernated ? 'hidden' : 'flex min-h-0 flex-1 flex-col overflow-hidden'}>
-        {explorerSplit ? (
-          <SplitPaneContainer
-            primaryTitle={primaryPaneTitle}
-            secondaryTitle={secondaryPaneTitle}
-            splitRatio={splitRatio}
-            focusedPane={focusedPane}
-            onFocusPane={focusPane}
-            onChangeRatio={setSplitRatio}
-            onSwap={swapSplitPanes}
-            onExit={exitSplit}
-            primaryContent={
-              activeDirectoryTab
-                ? renderExplorerPane(activeDirectoryTab, 'primary')
-                : activeTab
-                  ? renderDocPane(activeTab)
-                  : null
-            }
-            secondaryContent={
-              secondaryDirectoryTab
-                ? renderExplorerPane(secondaryDirectoryTab, 'secondary')
-                : secondaryTab
-                  ? renderDocPane(secondaryTab)
-                  : null
-            }
-          />
-        ) : activeDirectoryTab ? (
-          renderExplorerPane(activeDirectoryTab, 'primary')
-        ) : activeTab && !secondaryTab &&
-          hibernatedDocIds.includes(activeTab.doc_id) &&
-          wakeErrors[activeTab.doc_id] &&
-          !wakingDocIds.includes(activeTab.doc_id) ? (
-          <WakeErrorPlaceholder
-            fileName={activeTab.metadata.title}
-            error={wakeErrors[activeTab.doc_id]}
-            onRetry={() => void wakeTabIfHibernated(activeTab.doc_id)}
-            onReveal={() => void handleRevealInFolder(activeTab.uri)}
-            onOpenWithDefaultApp={() => void handleOpenWithDefaultApp(activeTab.uri)}
-            onRemove={() => void handleCloseTab(activeTab.doc_id)}
-          />
-        ) : activeTab && !secondaryTab && hibernatedDocIds.includes(activeTab.doc_id) ? (
-          <div className="flex flex-1 items-center justify-center p-6 text-xs text-[var(--ov-muted)]">
-            {t('app.loading')}
-          </div>
-        ) : activeTab ? (
-          <Suspense
-            fallback={
-              <div className="flex flex-1 items-center justify-center p-6 text-xs text-[var(--ov-muted)]">
-                {t('app.loading')}
-              </div>
-            }
-          >
-            {(() => {
-              const renderTabViewer = (tabItem: DocOpenResponse) => {
-                if (hibernatedDocIds.includes(tabItem.doc_id)) {
-                  const id = tabItem.doc_id;
-                  const error = wakeErrors[id];
-                  return error && !wakingDocIds.includes(id) ? (
-                    <WakeErrorPlaceholder fileName={tabItem.metadata.title} error={error}
-                      onRetry={() => void wakeTabIfHibernated(id)}
-                      onReveal={() => void handleRevealInFolder(tabItem.uri)}
-                      onOpenWithDefaultApp={() => void handleOpenWithDefaultApp(tabItem.uri)}
-                      onRemove={() => void handleCloseTab(id)} />
-                  ) : <div className="p-4">{t('app.loading')}</div>;
-                }
-                if (tabItem.viewer_kind === 'canvas_page') {
-                  return renderDocPane(tabItem);
-                }
-                const activeEdit = editingSessions[tabItem.doc_id];
-                if (activeEdit) {
-                  return renderEditingPane(tabItem, activeEdit);
-                }
-                const ViewerComp = getViewerComponent(tabItem.viewer_kind);
-                if (!ViewerComp) {
-                  return (
-                    <div className="flex min-w-0 flex-1 items-center justify-center p-6">
-                      <div
-                        data-testid="viewer-unavailable-card"
-                        className="min-w-0 max-w-full rounded-xl border border-[var(--ov-border)] bg-[var(--ov-surface)] p-6 text-center text-sm text-[var(--ov-muted)] wrap-anywhere"
-                      >
-                        {tabItem.metadata.title}
-                      </div>
-                    </div>
-                  );
-                }
-                const editCb =
-                  tabItem.viewer_kind === 'text' &&
-                  !tabItem.preview &&
-                  isLightweightEditableExt(tabItem.metadata.title)
-                    ? (ctx: { line?: number; encoding?: string }) =>
-                        void handleRequestEdit(tabItem, ctx)
-                    : undefined;
-                return (
-                  <ActiveViewerHost
-                    key={tabItem.doc_id}
-                    viewer={ViewerComp}
-                    tab={tabItem}
-                    onOpenUri={viewerCallbacks.onOpenUri}
-                    onRevealUri={viewerCallbacks.onRevealUri}
-                    onReplaceTabUri={viewerCallbacks.onReplaceTabUri}
-                    onReloadTab={viewerCallbacks.onReloadTab}
-                    onCloseTab={viewerCallbacks.onCloseTab}
-                    onOpenWithDefaultApp={viewerCallbacks.onOpenWithDefaultApp}
-                    onRequestEdit={editCb}
-                  />
-                );
-              };
-
-              if (secondaryTab) {
-                const split = (
-                  <SplitPaneContainer
-                    primaryTitle={activeTab.metadata.title}
-                    secondaryTitle={secondaryTab.metadata.title}
-                    primaryBadge={duplicateInstanceIndex(tabs, activeTab.doc_id)}
-                    secondaryBadge={duplicateInstanceIndex(tabs, secondaryTab.doc_id)}
-                    splitRatio={splitRatio}
-                    focusedPane={focusedPane}
-                    onFocusPane={focusPane}
-                    onChangeRatio={setSplitRatio}
-                    onSwap={swapSplitPanes}
-                    onExit={exitSplit}
-                    primaryContent={renderTabViewer(activeTab)}
-                    secondaryContent={renderTabViewer(secondaryTab)}
-                  />
-                );
-                // IMG-03: compare/cull bar only under a two-image split.
-                if (
-                  activeTab.viewer_kind === 'image' &&
-                  secondaryTab.viewer_kind === 'image'
-                ) {
-                  return (
-                    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-                      {split}
-                      <ImageCompareBar
-                        primaryTitle={activeTab.metadata.title}
-                        secondaryTitle={secondaryTab.metadata.title}
-                        primaryUri={activeTab.uri}
-                        secondaryUri={secondaryTab.uri}
-                      />
-                    </div>
-                  );
-                }
-                return split;
+        <WorkspacePaneRenderer
+          trayHibernated={trayHibernated}
+          hasDirtyViews={hasDirtyViews('all')}
+          hasActiveEditingSessions={Object.keys(editingSessions).length > 0}
+          tabs={tabs}
+          activeTab={activeTab}
+          secondaryTab={secondaryTab}
+          activeDirectoryTab={activeDirectoryTab}
+          secondaryDirectoryTab={secondaryDirectoryTab}
+          explorerSplit={explorerSplit}
+          primaryPaneTitle={primaryPaneTitle}
+          secondaryPaneTitle={secondaryPaneTitle}
+          splitRatio={splitRatio}
+          focusedPane={focusedPane}
+          locale={locale}
+          locateRequest={locateRequest}
+          hibernatedDocIds={hibernatedDocIds}
+          wakingDocIds={wakingDocIds}
+          wakeErrors={wakeErrors}
+          viewBindings={viewBindings}
+          editingSessions={editingSessions}
+          editorJumpRequests={editorJumpRequests}
+          viewerCallbacks={viewerCallbacks}
+          onFocusPane={focusPane}
+          onChangeSplitRatio={setSplitRatio}
+          onSwapSplitPanes={swapSplitPanes}
+          onExitSplit={exitSplit}
+          onNavigateDirectory={navigateDirectoryTab}
+          onOpenDirectory={(uri) => openDirectoryTab(uri)}
+          onOpenDirectoryInBackground={(uri) => openDirectoryTab(uri, { activate: false })}
+          onOpenDocumentInBackground={(uri, source) =>
+            void openUriInternal(uri, { activate: false, source })
+          }
+          onOpenInSplit={(uri) => setSplitChooserUri(uri)}
+          onCompareSelected={(mode, targets) => void handleCompareSelected(mode, targets)}
+          onEditDocument={handleExplorerEditDocument}
+          onOpenDocument={handleExplorerOpenDocument}
+          onWakeTab={(docId) => void wakeTabIfHibernated(docId)}
+          onRequestEdit={(tab, ctx) => void handleRequestEdit(tab, ctx)}
+          onExitEditMode={(docId, saved, line) => void handleExitEditMode(docId, saved, line)}
+          onReloadedEditSession={handleReloadedEditSession}
+          onSavedEditUri={handleSavedEditUri}
+          onLocateInExplorer={(uri) => locateInExplorer(uri)}
+          onOpenUriForEdit={(uri, line) => void handleOpenUriForEdit(uri, line)}
+          onJumpToCanvasRef={handleJumpToCanvasRef}
+          onOpenNotesCanvas={handleOpenNotesCanvas}
+          onUpdateTab={handleUpdateTab}
+          homeContent={
+            <HomeLaunchpad
+              shortcutOverrides={shortcutOverrides}
+              availableUpdate={availableUpdate}
+              homeUpdateDismissed={homeUpdateDismissed}
+              pasteNotice={pasteNotice}
+              favorites={favorites}
+              unavailableFavoriteSet={unavailableFavoriteSet}
+              recordRecentFiles={recordRecentFiles}
+              recentFiles={recentFiles}
+              favoriteUriSet={favoriteUriSet}
+              locale={locale}
+              showHomeAd={showHomeAd}
+              onPickFiles={() => void handlePickFiles()}
+              onPickDirectory={() => void handlePickDirectory()}
+              onOpenPalette={() => setPaletteOpen(true)}
+              onNewDraft={() => void handleNewDraft()}
+              onOpenNotesCanvas={() => handleOpenNotesCanvas()}
+              onDownloadUpdate={handleDownloadUpdate}
+              onIgnoreUpdateVersion={handleIgnoreUpdateVersion}
+              onDismissUpdateBanner={dismissHomeUpdateBanner}
+              onDismissPasteNotice={() => setPasteNotice(null)}
+              onOpenUri={(uri) => void handleOpenUri(uri)}
+              onToggleFavoritePin={handleToggleFavoritePin}
+              onRevealInFolder={(uri) => void handleRevealInFolder(uri)}
+              onRemoveFavorite={handleRemoveFavorite}
+              onToggleFavoriteByInput={handleToggleFavoriteByInput}
+              onOpenContextMenu={openFileContextMenu}
+              onRemoveRecent={handleRemoveRecent}
+              onClearRecentFiles={() =>
+                void handleClearRecentFiles().catch((err) => setLastError(normalizeAppError(err)))
               }
-
-              return renderTabViewer(activeTab);
-            })()}
-          </Suspense>
-        ) : (
-          <div className="flex flex-1 flex-col overflow-auto px-6 py-10">
-            <section className="mx-auto my-auto flex w-full max-w-lg flex-col gap-9">
-              {/* Ultra-Calm Monochrome Launchpad Header */}
-              <div className="flex flex-col gap-4">
-                <div className="flex items-center gap-2.5">
-                  <IconBrand size={26} className="shrink-0" />
-                  <h1 className="text-2xl font-light tracking-tight text-[var(--ov-fg)]">
-                    {t('app.name')}
-                  </h1>
-                </div>
-
-                <div className="flex flex-col gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => void handlePickFiles()}
-                      className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-md bg-[var(--ov-surface)] px-3 text-xs font-medium text-[var(--ov-fg)] transition-colors hover:bg-[var(--ov-surface-hover)]"
-                    >
-                      <IconFileOpen size={14} />
-                      <span>{t('app_shell.open_multi_cta')}</span>
-                      <kbd className="ov-kbd">{getEffectiveShortcut('open_file', shortcutOverrides)}</kbd>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handlePickDirectory()}
-                      className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-md bg-[var(--ov-surface)] px-3 text-xs font-medium text-[var(--ov-fg)] transition-colors hover:bg-[var(--ov-surface-hover)]"
-                    >
-                      <IconFolderOpen size={14} />
-                      <span>{t('explorer.open_folder')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPaletteOpen(true)}
-                      className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-md px-2.5 text-xs text-[var(--ov-muted)] transition-colors hover:bg-[var(--ov-surface)] hover:text-[var(--ov-fg)]"
-                    >
-                      <IconCommand size={13} />
-                      <kbd className="ov-kbd">{getEffectiveShortcut('command_palette', shortcutOverrides)}</kbd>
-                    </button>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      data-testid="home-new-draft-btn"
-                      onClick={() => void handleNewDraft()}
-                      className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-[var(--ov-border-subtle)] bg-transparent px-2.5 text-[11px] text-[var(--ov-muted)] transition-colors hover:bg-[var(--ov-surface)] hover:text-[var(--ov-fg)]"
-                    >
-                      <IconFilePlus size={13} />
-                      <span>{t('editor.new_draft')}</span>
-                      <kbd className="ov-kbd">Ctrl+N</kbd>
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="home-open-notes-btn"
-                      onClick={() => handleOpenNotesCanvas()}
-                      className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-[var(--ov-border-subtle)] bg-transparent px-2.5 text-[11px] text-[var(--ov-muted)] transition-colors hover:bg-[var(--ov-surface)] hover:text-[var(--ov-fg)]"
-                    >
-                      <IconNotebook size={13} />
-                      <span>{t('notes.open_canvas')}</span>
-                      <kbd className="ov-kbd">Ctrl+Shift+N</kbd>
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              {availableUpdate && !homeUpdateDismissed && (
-                <div
-                  role="status"
-                  data-testid="home-update-banner"
-                  className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--ov-border)] bg-[var(--ov-surface)] px-3 py-2 text-xs"
-                >
-                  <span className="min-w-0 flex-1 font-medium text-[var(--ov-fg)] wrap-anywhere">
-                    {t('update.available_title', { version: availableUpdate.version })}
-                  </span>
-                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      data-testid="home-update-download-btn"
-                      onClick={() =>
-                        handleDownloadUpdate(availableUpdate.releaseUrl, availableUpdate.version)
-                      }
-                      className="rounded bg-[var(--ov-fg)] px-2.5 py-1 text-[11px] font-medium text-[var(--ov-bg)] transition-opacity hover:opacity-85"
-                    >
-                      {t('update.download_btn')}
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="home-update-ignore-btn"
-                      onClick={() => handleIgnoreUpdateVersion(availableUpdate.version)}
-                      className="rounded border border-[var(--ov-border)] px-2 py-1 text-[11px] text-[var(--ov-muted)] hover:bg-[var(--ov-popover-hover)] hover:text-[var(--ov-fg)]"
-                    >
-                      {t('update.ignore_btn')}
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="home-update-later-btn"
-                      aria-label={t('update.later_btn')}
-                      onClick={() => {
-                        setHomeUpdateDismissed(true);
-                        handleDismissUpdateToast();
-                      }}
-                      className="rounded px-1.5 py-0.5 text-[var(--ov-muted)] hover:bg-[var(--ov-popover-hover)] hover:text-[var(--ov-fg)]"
-                    >
-                      <IconClose size={12} />
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {pasteNotice && (
-                <div
-                  role="status"
-                  data-testid="home-paste-notice"
-                  className="flex min-w-0 items-center justify-between gap-2 rounded-md border border-amber-400/50 bg-amber-50 px-3 py-2 text-xs text-amber-950 dark:border-amber-500/40 dark:bg-amber-950/40 dark:text-amber-100"
-                >
-                  <span className="min-w-0 wrap-anywhere">{t(`home.paste_${pasteNotice}`)}</span>
-                  <button
-                    type="button"
-                    aria-label={t('entitlement.close')}
-                    onClick={() => setPasteNotice(null)}
-                    className="shrink-0 cursor-pointer rounded px-1.5 py-0.5 hover:bg-black/5 dark:hover:bg-white/10"
-                  >
-                    <IconClose size={12} />
-                  </button>
-                </div>
-              )}
-
-              {favorites.length > 0 && (
-                <HomeFavorites
-                  favorites={favorites}
-                  unavailableUris={unavailableFavoriteSet}
-                  onOpen={handleOpenUri}
-                  onTogglePin={handleToggleFavoritePin}
-                  onReveal={handleRevealInFolder}
-                  onRemove={handleRemoveFavorite}
-                  onContextMenu={(event, uri) => openFileContextMenu(event, uri, null)}
-                />
-              )}
-
-              {recordRecentFiles && recentFiles.length > 0 && (
-                <HomeRecentFiles
-                  files={recentFiles}
-                  favoriteUris={favoriteUriSet}
-                  locale={locale}
-                  onOpen={handleOpenUri}
-                  onReveal={handleRevealInFolder}
-                  onToggleFavorite={(file) =>
-                    handleToggleFavoriteByInput({
-                      uri: file.local_uri,
-                      displayName: file.display_name,
-                      ext: file.mime_or_ext,
-                    })
-                  }
-                  onContextMenu={(event, uri) => openFileContextMenu(event, uri, null)}
-                  onRemove={handleRemoveRecent}
-                  onClear={() => void handleClearRecentFiles().catch((err) => setLastError(normalizeAppError(err)))}
-                />
-              )}
-
-              {showHomeAd && (
-                <aside
-                  data-testid="home-ad-slot"
-                  className="pt-4 text-[11px] text-[var(--ov-muted)]"
-                >
-                  <span>{t('ad.sponsored_badge')} · </span>
-                  <span>{t('ad.placeholder_title')}</span>
-                </aside>
-              )}
-            </section>
-          </div>
-        )}
-        </div>
-        )}
+            />
+          }
+        />
       </main>
 
       {/* Part 3: Persistent Bottom Status Bar & Zen Exit Pill */}
@@ -4962,12 +3991,12 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         isActiveTabPinned={focusedTab ? pinnedDocIds.includes(focusedTab.doc_id) : false}
         onTogglePinActiveTab={focusedTab ? () => togglePinTab(focusedTab.doc_id) : undefined}
         onDuplicateActiveTab={
-          focusedTab && !isNonFileResourceUri(focusedTab.uri) && !isPreviewTab(focusedTab)
+          focusedTab && resolveViewCapabilities(focusedTab).allowDuplicate
             ? () => void handleDuplicateTab(focusedTab.doc_id)
             : undefined
         }
         onDuplicateActiveInSplit={
-          focusedTab && !isNonFileResourceUri(focusedTab.uri) && !isPreviewTab(focusedTab)
+          focusedTab && resolveViewCapabilities(focusedTab).allowDuplicate
             ? () => void handleDuplicateTab(focusedTab.doc_id, true)
             : undefined
         }
@@ -4996,8 +4025,9 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
         onOpenAbout={() => setSettingsEntry('about')}
         onOpenShortcuts={() => setShortcutsOpen(true)}
         onOpenWithDefaultApp={
-          focusedTab && !isNonFileResourceUri(focusedTab.uri)
-            ? () => void handleOpenWithDefaultApp(focusedTab.uri) : undefined
+          focusedTab && resolveViewCapabilities(focusedTab).hasDiskFile
+            ? () => void handleOpenWithDefaultApp(focusedTab.uri)
+            : undefined
         }
         onOpenRecent={(uri) => void handleOpenUri(uri)}
         onSetTheme={handleThemeChange}

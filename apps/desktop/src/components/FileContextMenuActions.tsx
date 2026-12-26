@@ -1,4 +1,4 @@
-import { isNonFileResourceUri } from '../utils/clipboardPreview';
+import { isNonFileViewUri } from '../viewers/viewRegistry';
 import { useTranslation } from 'react-i18next';
 import { displayViewOrder, type DirectoryTab, type ViewRef } from '../store/appStore';
 import { getEffectiveShortcut, type ShortcutOverrides } from '../utils/customShortcuts';
@@ -118,7 +118,7 @@ export function FileContextMenuActions({
     fn();
   };
 
-  const ephemeral = resourceUri !== undefined && isNonFileResourceUri(resourceUri);
+  const ephemeral = resourceUri !== undefined && isNonFileViewUri(resourceUri);
   const hasTabSection = Boolean(
     onTogglePin ||
       onDuplicateTab ||
