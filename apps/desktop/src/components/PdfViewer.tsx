@@ -1156,9 +1156,9 @@ export function PdfViewer({
       const pageOneBased = Math.min(Math.max(1, target.pageIndex + 1), info.page_count);
       nav.jumpToPageDirect(pageOneBased);
     };
-    applyJump(consumePendingViewerJump(tab.uri));
-    return subscribeViewerJump(tab.uri, applyJump);
-  }, [info, isDocReady, nav, tab.uri]);
+    applyJump(consumePendingViewerJump(tab.uri, tab.doc_id));
+    return subscribeViewerJump(tab.uri, applyJump, tab.doc_id);
+  }, [info, isDocReady, nav, tab.doc_id, tab.uri]);
 
   const search = usePdfSearch({
     progress,
@@ -3089,6 +3089,8 @@ export function PdfViewer({
           if (!clean.trim()) return;
           void appendDocRefToCanvas({
             title: tab.metadata.title,
+            fileId: tab.file_id,
+            canonicalKey: tab.canonical_key,
             sourceUri: tab.uri,
             viewerKind: 'pdf',
             excerpt: clean,

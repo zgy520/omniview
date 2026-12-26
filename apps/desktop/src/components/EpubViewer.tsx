@@ -693,9 +693,9 @@ export function EpubViewer({
             : spineIndex;
       void loadChapter(targetSpine, target.blockIndex ?? 0, null, 'start');
     };
-    applyJump(consumePendingViewerJump(tab.uri));
-    return subscribeViewerJump(tab.uri, applyJump);
-  }, [book, loadChapter, spineIndex, tab.uri]);
+    applyJump(consumePendingViewerJump(tab.uri, tab.doc_id));
+    return subscribeViewerJump(tab.uri, applyJump, tab.doc_id);
+  }, [book, loadChapter, spineIndex, tab.doc_id, tab.uri]);
 
   // EPUB-01: pointer drag only previews the target percent; the jump (and its single
   // history entry) commits on release, and Esc / pointercancel abandons it. Keyboard
@@ -1342,6 +1342,8 @@ export function EpubViewer({
           if (!clean.trim()) return;
           void appendDocRefToCanvas({
             title: tab.metadata.title,
+            fileId: tab.file_id,
+            canonicalKey: tab.canonical_key,
             sourceUri: tab.uri,
             viewerKind: 'epub',
             excerpt: clean,

@@ -79,6 +79,36 @@ pub fn detect_encoding(bytes: &[u8]) -> Result<EditorEncoding, AppError> {
     }
 }
 
+/// A read-only preview may tolerate replacement characters. An editable buffer must
+/// distinguish a genuine U+FFFD from bytes that cannot be decoded.
+pub(crate) fn decode_checked(bytes: &[u8], enc: EditorEncoding) -> Result<String, AppError> {
+    let invalid = || {
+        AppError::new(
+            ErrorCode::UnsupportedFormat,
+            serde_json::json!({"reason":"unsupported_editor_encoding"}),
+            true,
+        )
+    };
+    let (codec, body) = match enc {
+        EditorEncoding::Utf8 | EditorEncoding::Utf8Bom => {
+            let body = bytes.strip_prefix(UTF8_BOM).unwrap_or(bytes);
+            return std::str::from_utf8(body)
+                .map(str::to_owned)
+                .map_err(|_| invalid());
+        }
+        EditorEncoding::Gb18030 => (GB18030, bytes),
+        EditorEncoding::Utf16Le => (UTF_16LE, bytes.strip_prefix(UTF16_LE_BOM).unwrap_or(bytes)),
+        EditorEncoding::Utf16Be => (UTF_16BE, bytes.strip_prefix(UTF16_BE_BOM).unwrap_or(bytes)),
+    };
+    let decoded = codec
+        .decode_without_bom_handling_and_without_replacement(body)
+        .ok_or_else(invalid)?;
+    if enc == EditorEncoding::Gb18030 && GB18030.encode(&decoded).0.as_ref() != body {
+        return Err(invalid());
+    }
+    Ok(decoded.into_owned())
+}
+
 /// Decodes raw file bytes into a Rust UTF-8 string, stripping any leading BOM.
 pub fn decode_text(bytes: &[u8], enc: EditorEncoding) -> String {
     match enc {
@@ -167,9 +197,84 @@ fn apply_line_ending(text: &str, eol: EditorLineEnding) -> String {
     }
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct FileLayout {
+    bomless: Option<EditorEncoding>,
+    mixed: Option<(EditorLineEnding, std::sync::Arc<[EditorLineEnding]>)>,
+}
+
+impl FileLayout {
+    pub(crate) fn capture(
+        bytes: &[u8],
+        text: &str,
+        enc: EditorEncoding,
+        dominant: EditorLineEnding,
+    ) -> Self {
+        let bomless = match enc {
+            EditorEncoding::Utf16Le if !bytes.starts_with(UTF16_LE_BOM) => Some(enc),
+            EditorEncoding::Utf16Be if !bytes.starts_with(UTF16_BE_BOM) => Some(enc),
+            _ => None,
+        };
+        let endings = || {
+            let mut iter = text.bytes().peekable();
+            std::iter::from_fn(move || loop {
+                match iter.next()? {
+                    b'\r' if iter.next_if_eq(&b'\n').is_some() => {
+                        return Some(EditorLineEnding::Crlf)
+                    }
+                    b'\r' => return Some(EditorLineEnding::Cr),
+                    b'\n' => return Some(EditorLineEnding::Lf),
+                    _ => {}
+                }
+            })
+        };
+        let mixed = endings()
+            .any(|e| e != dominant)
+            .then(|| (dominant, endings().collect()));
+        Self { bomless, mixed }
+    }
+
+    pub(crate) fn encode(&self, text: &str, enc: EditorEncoding, eol: EditorLineEnding) -> Vec<u8> {
+        let normalized = match &self.mixed {
+            Some((original, endings)) if *original == eol => {
+                let mut out = String::with_capacity(text.len());
+                for (i, line) in normalize_to_lf(text).split('\n').enumerate() {
+                    if i > 0 {
+                        out.push_str(match endings.get(i - 1).copied().unwrap_or(eol) {
+                            EditorLineEnding::Cr => "\r",
+                            EditorLineEnding::Crlf => "\r\n",
+                            EditorLineEnding::Lf => "\n",
+                        });
+                    }
+                    out.push_str(line);
+                }
+                out
+            }
+            _ => apply_line_ending(text, eol),
+        };
+        encode_normalized(normalized, enc, self.bomless != Some(enc))
+    }
+
+    pub(crate) fn saved(&mut self, enc: EditorEncoding, eol: EditorLineEnding) {
+        if self.bomless != Some(enc) {
+            self.bomless = None;
+        }
+        if self
+            .mixed
+            .as_ref()
+            .is_some_and(|(original, _)| *original != eol)
+        {
+            self.mixed = None;
+        }
+    }
+}
+
 /// Encodes text from the LF editor buffer back into exact bytes for disk storage.
 pub fn encode_text(text: &str, enc: EditorEncoding, eol: EditorLineEnding) -> Vec<u8> {
-    let normalized = apply_line_ending(text, eol);
+    encode_normalized(apply_line_ending(text, eol), enc, true)
+}
+
+fn encode_normalized(normalized: String, enc: EditorEncoding, include_bom: bool) -> Vec<u8> {
     match enc {
         EditorEncoding::Utf8 => normalized.into_bytes(),
         EditorEncoding::Utf8Bom => {
@@ -184,7 +289,9 @@ pub fn encode_text(text: &str, enc: EditorEncoding, eol: EditorLineEnding) -> Ve
         }
         EditorEncoding::Utf16Le => {
             let mut out = Vec::with_capacity(UTF16_LE_BOM.len() + normalized.len() * 2);
-            out.extend_from_slice(UTF16_LE_BOM);
+            if include_bom {
+                out.extend_from_slice(UTF16_LE_BOM);
+            }
             for unit in normalized.encode_utf16() {
                 out.extend_from_slice(&unit.to_le_bytes());
             }
@@ -192,7 +299,9 @@ pub fn encode_text(text: &str, enc: EditorEncoding, eol: EditorLineEnding) -> Ve
         }
         EditorEncoding::Utf16Be => {
             let mut out = Vec::with_capacity(UTF16_BE_BOM.len() + normalized.len() * 2);
-            out.extend_from_slice(UTF16_BE_BOM);
+            if include_bom {
+                out.extend_from_slice(UTF16_BE_BOM);
+            }
             for unit in normalized.encode_utf16() {
                 out.extend_from_slice(&unit.to_be_bytes());
             }

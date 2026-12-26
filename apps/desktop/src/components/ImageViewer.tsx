@@ -3531,6 +3531,8 @@ export function ImageViewer({
           onExcerptToCanvas={() => {
             void appendDocRefToCanvas({
               title: tab.metadata.title,
+              fileId: tab.file_id,
+              canonicalKey: tab.canonical_key,
               sourceUri: tab.uri,
               viewerKind: 'image',
               excerpt: `${tab.metadata.title} (${info.width}×${info.height})`,

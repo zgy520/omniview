@@ -11,7 +11,7 @@ import type {
 } from '../../generated/core';
 import { notesClient } from '../../services/notesClient';
 import { systemClient } from '../../services/systemClient';
-import { useAppStore } from '../../store/appStore';
+import { focusedView, useAppStore } from '../../store/appStore';
 import {
   getActiveNotesPageId,
   setActiveNotesPageId,
@@ -29,7 +29,7 @@ export interface NotesCanvasWorkspaceProps {
   onOpenWithDefaultApp?: (uri: string) => void;
   onLocateInExplorer?: (uri: string) => void;
   onEditUri?: (uri: string, line?: number, opts?: { forceReload?: boolean }) => void;
-  onJumpToRef?: (uri: string, anchorJson?: string | null) => void;
+  onJumpToRef?: (uri: string, anchorJson?: string | null, source?: { canonicalKey?: string | null; excerpt?: string }) => void;
   onOpenPageInNewTab?: (pageId: string) => void;
   onPageTitleChange?: (pageId: string, title: string) => void;
 }
@@ -47,6 +47,10 @@ export function NotesCanvasWorkspace({
   onPageTitleChange,
 }: NotesCanvasWorkspaceProps) {
   const { t } = useTranslation('common');
+  const focused = useAppStore((state) => {
+    const view = focusedView(state);
+    return docId === undefined || (view?.kind === 'document' && view.docId === docId);
+  });
   const zenMode = useAppStore((s) => s.zenMode);
   const [tree, setTree] = useState<NotesTreeSnapshot>({
     notebooks: [],
@@ -115,12 +119,12 @@ export function NotesCanvasWorkspace({
 
   useEffect(() => {
     const activeId = activeSnapshot?.page.id ?? null;
-    if (activeId) {
+    if (activeId && focused) {
       // Persist the last-visited canvas page across single-pane tab switches so
       // cross-viewer excerpts land on the user's chosen page rather than page 1.
       setActiveNotesPageId(activeId);
     }
-  }, [activeSnapshot?.page.id]);
+  }, [activeSnapshot?.page.id, focused]);
 
   useEffect(() => {
     return subscribeNotesPageChanged((changedPageId, sourceViewId) => {

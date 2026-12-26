@@ -42,7 +42,7 @@ export interface CanvasBlockRenderContext {
   onOpenWithDefaultApp?: (uri: string) => void;
   onLocateInExplorer?: (uri: string) => void;
   onEditUri?: (uri: string, line?: number) => void;
-  onJumpToRef?: (uri: string, anchorJson?: string | null) => void;
+  onJumpToRef?: (uri: string, anchorJson?: string | null, source?: { canonicalKey?: string | null; excerpt?: string }) => void;
 }
 
 export interface CanvasBlockDescriptor {
@@ -266,7 +266,10 @@ registerCanvasBlock({
       sourceUri={ctx.block.source_uri}
       sourceMissing={ctx.block.source_missing}
       anchorJson={ctx.block.anchor_json}
-      onJumpToRef={ctx.onJumpToRef}
+      onJumpToRef={ctx.onJumpToRef && ((uri, anchor) => {
+        const excerpt = readJsonFields(ctx.block, ['excerpt']);
+        ctx.onJumpToRef?.(uri, anchor, { canonicalKey: ctx.block.canonical_key, excerpt });
+      })}
       onLocateInExplorer={ctx.onLocateInExplorer}
       onEditUri={ctx.onEditUri}
     />

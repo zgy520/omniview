@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { parseAnchorJsonToJumpTarget } from '../utils/viewerJumpBus';
+import { lineByteRange, editorLineStart, offsetFromByte } from '../utils/textAnchor';
+import { parseAnchorJsonToJumpTarget, subscribeViewerJump, publishViewerJump, consumePendingViewerJump } from '../utils/viewerJumpBus';
 import {
   clearFileClipboard,
   getFileClipboard,
@@ -77,6 +78,29 @@ describe('Package I synergy & lifecycle regressions', () => {
       uri: 'file:///D:/notes.md',
       line: 15,
     });
+  });
+
+  it('retains UTF-8 byte columns across CRLF and targets only the opened view', () => {
+    const text = 'abc中文Z';
+    const row = { text, line_number: 0, total_line_bytes: 10, byte_offset: 0 };
+    expect(lineByteRange(row, 'UTF-8', 3, 5)).toEqual({ start_byte: 3, end_byte: 9 });
+    const base = editorLineStart(text + '\n', 'utf8', 'crlf', 0);
+    const range = lineByteRange({ ...row, byte_offset: base, line_number: 1 }, 'UTF-8', 3, 5);
+    expect(range).toEqual({ start_byte: 15, end_byte: 21 });
+    expect(offsetFromByte(text, 'utf8', 15 - base)).toBe(3);
+    expect(offsetFromByte(text, 'utf8', 16 - base)).toBeNull();
+    const uri = 'file:///D:/pair.txt';
+    const target = parseAnchorJsonToJumpTarget(uri, JSON.stringify({
+      kind: 'text_byte_range', line_hint: 2, ...range,
+    }))!;
+    expect(target).toMatchObject({ line: 2, startByte: 15, endByte: 21 });
+    const other = vi.fn();
+    const stop = subscribeViewerJump(uri, other, 2);
+    publishViewerJump(target, 4);
+    expect(other).not.toHaveBeenCalled();
+    expect(consumePendingViewerJump(uri, 2)).toBeNull();
+    expect(consumePendingViewerJump(uri, 4)).toEqual(target);
+    stop();
   });
 
   it('syncs explorer fileClipboard across windows via localStorage storage events', () => {

@@ -635,12 +635,22 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   );
 
   const handleJumpToCanvasRef = useCallback(
-    (uri: string, anchorJson?: string | null) => {
+    async (uri: string, anchorJson?: string | null, source?: { canonicalKey?: string | null; excerpt?: string }) => {
       const target = parseAnchorJsonToJumpTarget(uri, anchorJson);
-      if (target) publishViewerJump(target);
-      void openActions.handleOpenUri(uri);
+      if (!(await openActions.handleOpenUri(uri)) || !target) return;
+      const state = useAppStore.getState();
+      const view = focusedView(state);
+      if (view?.kind !== 'document') return;
+      const tab = state.tabs.find((item) => item.doc_id === view.docId);
+      if (tab?.uri !== uri) return;
+      if (source?.canonicalKey && tab.canonical_key && source.canonicalKey !== tab.canonical_key) {
+        showShellToast(t('external_change.blocked'));
+        return;
+      }
+      if (target.kind === 'text_line') target.excerpt = source?.excerpt;
+      publishViewerJump(target, view.docId);
     },
-    [openActions.handleOpenUri],
+    [openActions.handleOpenUri, showShellToast, t],
   );
 
   const reloadTabForMonitor = useCallback((docId: number) => reloadTabRef.current(docId), []);

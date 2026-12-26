@@ -1,3 +1,4 @@
+import { lineByteRange } from '../utils/textAnchor';
 import { appendDocRefToCanvas } from '../services/notesBridge';
 import { consumePendingViewerJump, subscribeViewerJump } from '../utils/viewerJumpBus';
 import { OPEN_LOG_END_KEY, logWindowLabel, formatWindowTimestamp, formatClockTimestamp, isClockRecentRange } from './text/utils/logTime';
@@ -317,6 +318,7 @@ export function TextViewer({
     x: number;
     y: number;
     selectedText: string;
+    selection?: SourceSelection | null;
     line: TextLineSlice;
   } | null>(null);
   const [inspectedLine, setInspectedLine] = useState<TextLineSlice | null>(null);
@@ -1493,7 +1495,7 @@ export function TextViewer({
       }
 
       pendingRestoredSearchRef.current = {docId: tab.doc_id, params: restoredSearch};
-      const pendingJump = consumePendingViewerJump(tab.uri);
+      const pendingJump = consumePendingViewerJump(tab.uri, tab.doc_id);
       if (pendingJump?.kind === 'text_line' && pendingJump.line > 0) {
         const line0 = Math.max(0, pendingJump.line - 1);
         needsScrollSyncRef.current = true;
@@ -1548,8 +1550,8 @@ export function TextViewer({
         });
         jumpToLine(line0);
       }
-    });
-  }, [tab.uri, jumpToLine, searchFilter]);
+    }, tab.doc_id);
+  }, [tab.doc_id, tab.uri, jumpToLine, searchFilter]);
 
   // Start restored searches only after the initial document size/version
   // has committed, not against the previous (or empty) source identity.
@@ -1711,7 +1713,11 @@ export function TextViewer({
   const openLineMenu = useCallback((payload: NonNullable<typeof contextMenu>) => {
     const original = logToolbar && logFixedPrefix.mode !== 'off' && scrollRef.current
       ? readFixedLogCopy(scrollRef.current) : null;
-    setContextMenu(original && payload.selectedText ? { ...payload, selectedText: original } : payload);
+    setContextMenu({
+      ...payload,
+      selectedText: original && payload.selectedText ? original : payload.selectedText,
+      selection: payload.selectedText && scrollRef.current ? readSourceSelection(scrollRef.current) : null,
+    });
   }, [logToolbar, logFixedPrefix.mode]);
   const handleLogWheelZoom = useCallback((step: -1 | 1) => {
     const next = adjustFontSize(step);
@@ -3942,18 +3948,29 @@ export function TextViewer({
         onExcerptToCanvas={(txt, line) => {
           const clean = txt.slice(0, 2000);
           if (!clean.trim()) return;
+          const selection = contextMenu?.selection;
+          const point = (end: NonNullable<typeof selection>['start']) => {
+            const row = lines.find((r) => r.line_number === Number(end.row.dataset.sourceContent));
+            if (!row || row.text !== end.row.textContent) return null;
+            const bytes = lineByteRange(row, info?.encoding ?? '', end.offset, end.offset);
+            return bytes && { line: row.line_number, byte: bytes.start_byte };
+          };
+          const start = selection && point(selection.start);
+          const end = selection && point(selection.end);
+          const at = line.text.indexOf(txt);
+          const range = start && end && end.byte > start.byte
+            ? { start_byte: start.byte, end_byte: end.byte }
+            : lineByteRange(line, info?.encoding ?? '', at, at + txt.length);
+          const lineHint = (start?.line ?? line.line_number) + 1;
           void appendDocRefToCanvas({
             title: tab.metadata.title,
+            fileId: tab.file_id,
+            canonicalKey: tab.canonical_key,
             sourceUri: tab.uri,
             viewerKind: 'text',
             excerpt: clean,
-            lineHint: line.line_number + 1,
-            anchorJson: JSON.stringify({
-              kind: 'text_byte_range',
-              start_byte: line.byte_offset,
-              end_byte: line.byte_offset + line.text.length,
-              line_hint: line.line_number + 1,
-            }),
+            lineHint,
+            anchorJson: JSON.stringify({ kind: 'text_byte_range', ...range, line_hint: lineHint }),
             defaults: {
               defaultNotebookTitle: t('notes.default_notebook'),
               defaultSectionTitle: t('notes.default_section'),

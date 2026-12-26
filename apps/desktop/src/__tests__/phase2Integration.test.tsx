@@ -212,6 +212,7 @@ describe('P2-08 cross-pillar integration', () => {
     expect(onJumpToRef).toHaveBeenCalledWith(
       'file:///D:/work/notes.md',
       expect.stringContaining('"line_hint":42'),
+      expect.objectContaining({ excerpt: 'Important quoted architecture invariant' }),
     );
     fireEvent.click(screen.getByTestId('canvas-docref-locate-btn'));
     expect(onLocateInExplorer).toHaveBeenCalledWith('file:///D:/work/notes.md');
@@ -253,6 +254,7 @@ describe('P2-08 cross-pillar integration', () => {
       expect(onJumpToRef).toHaveBeenLastCalledWith(
         'file:///D:/work/renamed.md',
         expect.any(String),
+        expect.objectContaining({ excerpt: 'Important quoted architecture invariant' }),
       );
     });
 

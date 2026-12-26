@@ -105,7 +105,7 @@ export interface CanvasViewportStageProps {
   onOpenWithDefaultApp?: (uri: string) => void;
   onLocateInExplorer?: (uri: string) => void;
   onEditUri?: (uri: string, line?: number, opts?: { forceReload?: boolean }) => void;
-  onJumpToRef?: (uri: string, anchorJson?: string | null) => void;
+  onJumpToRef?: (uri: string, anchorJson?: string | null, source?: { canonicalKey?: string | null; excerpt?: string }) => void;
 }
 
 interface CanvasBaseline {

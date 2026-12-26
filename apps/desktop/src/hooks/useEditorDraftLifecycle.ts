@@ -240,7 +240,7 @@ export function useEditorDraftLifecycle({
         return next;
       });
       if (typeof line === 'number' && line > 1 && existingTab?.uri.startsWith('file:')) {
-        publishViewerJump({ kind: 'text_line', uri: existingTab.uri, line });
+        publishViewerJump({ kind: 'text_line', uri: existingTab.uri, line }, docId < 0 ? undefined : docId);
       }
       if (docId < 0) {
         useAppStore.getState().closeTab(docId);

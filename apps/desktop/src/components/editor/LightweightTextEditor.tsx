@@ -1,3 +1,5 @@
+import { editorLineStart, lineByteRange, offsetFromByte } from '../../utils/textAnchor';
+import { engineClient } from '../../services/engineClient';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Compartment, EditorState } from '@codemirror/state';
@@ -805,15 +807,33 @@ export function LightweightTextEditor({
       if (!view) return;
       const clampedLine = Math.max(1, Math.min(target.line, view.state.doc.lines));
       const lineObj = view.state.doc.line(clampedLine);
+      const encoding = encodingRef.current;
+      const base = target.startByte === undefined ? 0 : editorLineStart(
+        view.state.sliceDoc(0, lineObj.from), encoding, lineEndingRef.current, encoding === 'utf8_bom' ? 3 : 0,
+      );
+      const column = target.startByte === undefined ? null
+        : offsetFromByte(lineObj.text, encoding, target.startByte - base);
+      let offset = column ?? 0;
+      const excerpt = target.excerpt?.replace(/\r\n?/g, '\n');
+      if (excerpt && !view.state.sliceDoc(lineObj.from + offset, lineObj.from + offset + excerpt.length).startsWith(excerpt)) {
+        const first = excerpt.split('\n', 1)[0];
+        offset = lineObj.text.indexOf(first);
+        if (!first || offset < 0 || offset !== lineObj.text.lastIndexOf(first) ||
+            view.state.sliceDoc(lineObj.from + offset, lineObj.from + offset + excerpt.length) !== excerpt) {
+          setSaveError(t('text_viewer.bookmark_stale_hint'));
+          return;
+        }
+      }
+      const anchor = lineObj.from + offset;
       view.dispatch({
-        selection: { anchor: lineObj.from },
-        effects: EditorView.scrollIntoView(lineObj.from, { y: 'center' }),
+        selection: { anchor },
+        effects: EditorView.scrollIntoView(anchor, { y: 'center' }),
       });
       view.focus();
     };
-    applyJump(consumePendingViewerJump(uri));
-    return subscribeViewerJump(uri, applyJump);
-  }, [uri]);
+    applyJump(consumePendingViewerJump(uri, docId));
+    return subscribeViewerJump(uri, applyJump, docId);
+  }, [uri, docId, t]);
 
   useEffect(() => {
     return subscribeResourceMutated((evt) => {
@@ -1117,18 +1137,43 @@ export function LightweightTextEditor({
         : lineObj.text;
     if (!snippet.trim()) return;
     try {
+      const tab = useAppStore.getState().tabs.find((item) => item.doc_id === docId && item.uri === sourceUri);
+      const encoding = encodingRef.current;
+      const ending = lineEndingRef.current;
+      const from = sel.empty ? lineObj.from : sel.from;
+      const to = sel.empty ? lineObj.to : sel.to;
+      const doc = view.state.doc;
+      const last = doc.lineAt(to);
+      const title = titleRef.current;
+      let range: { start_byte: number; end_byte: number } | null = null;
+      // Query at most the endpoint lines. The source index knows mixed EOLs and BOMs.
+      if (tab && tab.doc_id > 0 && !dirtyRef.current) {
+        const numbers = [...new Set([lineObj.number - 1, last.number - 1])];
+        const rows = await engineClient.textReadLines(tab.doc_id, numbers, 0, 8192).catch(() => []);
+        const map = (line: typeof lineObj, pos: number) => {
+          const row = rows.find((r) => r.line_number === line.number - 1);
+          const label = encoding.startsWith('utf8') ? 'utf-8' : encoding.replace('utf16_', 'utf-16');
+          return row && row.text === line.text && lineByteRange(row, label, pos - line.from, pos - line.from);
+        };
+        const start = map(lineObj, from);
+        const end = map(last, to);
+        if (start && end) range = { start_byte: start.start_byte, end_byte: end.end_byte };
+      }
+      if (!range && encoding.startsWith('utf8')) {
+        const start = editorLineStart(doc.sliceString(0, from), encoding, ending, encoding === 'utf8_bom' ? 3 : 0);
+        range = { start_byte: start, end_byte: start + editorLineStart(doc.sliceString(from, to), encoding, ending, 0) };
+      }
       await appendDocRefToCanvas({
-        title: titleRef.current,
+        fileId: tab?.file_id,
+        canonicalKey: tab?.canonical_key,
+        title,
         sourceUri,
         viewerKind: 'text',
         excerpt: snippet,
         lineHint: lineObj.number,
         anchorJson: JSON.stringify({
           kind: 'text_byte_range',
-          start_byte: encoder.encode(view.state.sliceDoc(0, sel.from)).byteLength,
-          end_byte: encoder.encode(
-            view.state.sliceDoc(0, sel.to > sel.from ? sel.to : lineObj.to),
-          ).byteLength,
+          ...range,
           line_hint: lineObj.number,
         }),
         defaults: {
@@ -1142,7 +1187,7 @@ export function LightweightTextEditor({
     } catch {
       setSaveError(t('notes.save_failed'));
     }
-  }, [t]);
+  }, [docId, t]);
 
   const handleViewDiff = useCallback(async () => {
     const view = cmRef.current;

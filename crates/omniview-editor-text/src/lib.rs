@@ -35,6 +35,7 @@ use std::sync::{Arc, Mutex};
 const MAX_CONFLICT_DIFF_ROWS: usize = 400;
 
 struct LiveEditorDraft {
+    layout: encoding::FileLayout,
     uri: Option<ResourceUri>,
     title: String,
     baseline: Option<LiveResourceStat>,
@@ -135,10 +136,13 @@ impl TextEditorPort for TextEditorService {
         }
         let (bytes, baseline) = self.read_file_bytes_bounded(&uri)?;
         let encoding = match args.preferred_encoding {
+            Some(EditorEncoding::Utf8) if bytes.starts_with(&[0xef, 0xbb, 0xbf]) => {
+                EditorEncoding::Utf8Bom
+            }
             Some(enc) => enc,
             None => detect_encoding(&bytes)?,
         };
-        let decoded = decode_text(&bytes, encoding);
+        let decoded = encoding::decode_checked(&bytes, encoding)?;
         let line_ending = detect_line_ending(&decoded);
         let content = normalize_to_lf(&decoded);
         let draft_id = uuid::Uuid::now_v7().to_string();
@@ -151,6 +155,7 @@ impl TextEditorPort for TextEditorService {
             .insert(
                 draft_id.clone(),
                 LiveEditorDraft {
+                    layout: encoding::FileLayout::capture(&bytes, &decoded, encoding, line_ending),
                     uri: Some(uri.clone()),
                     title: title.clone(),
                     baseline,
@@ -206,6 +211,24 @@ impl TextEditorPort for TextEditorService {
         let encoding = args.encoding.unwrap_or(EditorEncoding::Utf8);
         let line_ending = args.line_ending.unwrap_or(EditorLineEnding::Lf);
         let size_bytes = content.len() as u64;
+        let layout = parsed_uri
+            .as_ref()
+            .filter(|_| recovery_id.is_some())
+            .and_then(|u| self.read_file_bytes_bounded(u).ok())
+            .and_then(|(bytes, stat)| {
+                if stat != baseline {
+                    return None;
+                }
+                let enc = detect_encoding(&bytes).ok()?;
+                let text = encoding::decode_checked(&bytes, enc).ok()?;
+                Some(encoding::FileLayout::capture(
+                    &bytes,
+                    &text,
+                    enc,
+                    detect_line_ending(&text),
+                ))
+            })
+            .unwrap_or_default();
 
         self.sessions
             .lock()
@@ -213,6 +236,7 @@ impl TextEditorPort for TextEditorService {
             .insert(
                 draft_id.clone(),
                 LiveEditorDraft {
+                    layout,
                     uri: parsed_uri.clone(),
                     title: title.clone(),
                     baseline,
@@ -234,7 +258,7 @@ impl TextEditorPort for TextEditorService {
     }
 
     fn save(&self, args: EditorSaveArgs) -> Result<EditorSaveResult, AppError> {
-        let (uri, title, baseline) = {
+        let (uri, title, baseline, layout) = {
             let sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
             let draft = sessions
                 .get(&args.draft_id)
@@ -243,10 +267,15 @@ impl TextEditorPort for TextEditorService {
                 .uri
                 .clone()
                 .ok_or_else(|| AppError::internal("editor_draft_has_no_uri"))?;
-            (uri, draft.title.clone(), draft.baseline)
+            (
+                uri,
+                draft.title.clone(),
+                draft.baseline,
+                draft.layout.clone(),
+            )
         };
 
-        let bytes = encode_text(&args.content, args.encoding, args.line_ending);
+        let bytes = layout.encode(&args.content, args.encoding, args.line_ending);
         if bytes.len() as u64 > MAX_LIGHTWEIGHT_EDIT_BYTES {
             return Err(AppError::new(
                 ErrorCode::InternalError,
@@ -270,6 +299,7 @@ impl TextEditorPort for TextEditorService {
                     let mut sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
                     if let Some(draft) = sessions.get_mut(&args.draft_id) {
                         draft.baseline = Some(new_stat);
+                        draft.layout.saved(args.encoding, args.line_ending);
                         draft.recovery_draft_id.take()
                     } else {
                         None
@@ -323,7 +353,14 @@ impl TextEditorPort for TextEditorService {
         let title = target_uri
             .last_segment()
             .unwrap_or_else(|| "untitled.txt".to_string());
-        let bytes = encode_text(&args.content, args.encoding, args.line_ending);
+        let layout = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&args.draft_id)
+            .map(|d| d.layout.clone())
+            .unwrap_or_default();
+        let bytes = layout.encode(&args.content, args.encoding, args.line_ending);
         if bytes.len() as u64 > MAX_LIGHTWEIGHT_EDIT_BYTES {
             return Err(AppError::new(
                 ErrorCode::InternalError,
@@ -395,6 +432,7 @@ impl TextEditorPort for TextEditorService {
             let entry = sessions
                 .entry(args.draft_id.clone())
                 .or_insert_with(|| LiveEditorDraft {
+                    layout,
                     uri: None,
                     title: title.clone(),
                     baseline: None,
@@ -403,6 +441,7 @@ impl TextEditorPort for TextEditorService {
             entry.uri = Some(target_uri.clone());
             entry.title = title.clone();
             entry.baseline = Some(new_stat);
+            entry.layout.saved(args.encoding, args.line_ending);
             entry.recovery_draft_id.take()
         };
         let _ =
@@ -428,18 +467,21 @@ impl TextEditorPort for TextEditorService {
         &self,
         args: EditorDiffWithDiskArgs,
     ) -> Result<EditorDiffWithDiskResult, AppError> {
-        let uri = {
+        let (uri, layout) = {
             let sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
             let draft = sessions
                 .get(&args.draft_id)
                 .ok_or_else(|| AppError::internal("editor_draft_not_found"))?;
-            draft
-                .uri
-                .clone()
-                .ok_or_else(|| AppError::unsupported_operation("editor_diff_no_disk_file"))?
+            (
+                draft
+                    .uri
+                    .clone()
+                    .ok_or_else(|| AppError::unsupported_operation("editor_diff_no_disk_file"))?,
+                draft.layout.clone(),
+            )
         };
         let local_lf = normalize_to_lf(&args.content);
-        let local_bytes = encode_text(&local_lf, args.encoding, args.line_ending);
+        let local_bytes = layout.encode(&local_lf, args.encoding, args.line_ending);
         match self.read_file_bytes_bounded(&uri) {
             Ok((disk_bytes, _)) => {
                 let disk_text = normalize_to_lf(&decode_text(&disk_bytes, args.encoding));
@@ -769,6 +811,34 @@ mod tests {
                 .map(|_| ())
                 .ok_or_else(|| AppError::file_not_found(uri.as_str()))
         }
+    }
+
+    #[test]
+    fn editable_layout_preserves_mixed_endings_and_bomless_utf16() {
+        let text = "ab\r\ncd\nef\rgh\r\n";
+        for enc in [EditorEncoding::Utf16Le, EditorEncoding::Utf16Be] {
+            let bytes = if enc == EditorEncoding::Utf16Le {
+                text.encode_utf16()
+                    .flat_map(u16::to_le_bytes)
+                    .collect::<Vec<_>>()
+            } else {
+                text.encode_utf16()
+                    .flat_map(u16::to_be_bytes)
+                    .collect::<Vec<_>>()
+            };
+            let decoded = encoding::decode_checked(&bytes, enc).unwrap();
+            let eol = detect_line_ending(&decoded);
+            let layout = encoding::FileLayout::capture(&bytes, &decoded, enc, eol);
+            let normalized = normalize_to_lf(&decoded);
+            assert_eq!(layout.encode(&normalized, enc, eol), bytes);
+            assert_eq!(
+                layout.encode(&normalized, EditorEncoding::Utf8, EditorLineEnding::Lf),
+                normalized.as_bytes()
+            );
+        }
+        assert!(encoding::decode_checked(b"\xef\xbb\xbfA\xfe", EditorEncoding::Utf8Bom).is_err());
+        assert!(encoding::decode_checked(b"\xff\xfe\x01", EditorEncoding::Utf16Le).is_err());
+        assert!(encoding::decode_checked("�".as_bytes(), EditorEncoding::Utf8).is_ok());
     }
 
     #[test]

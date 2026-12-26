@@ -10,6 +10,9 @@ export type ViewerJumpTarget =
       kind: 'text_line';
       uri: string;
       line: number;
+      startByte?: number;
+      endByte?: number;
+      excerpt?: string;
     }
   | {
       kind: 'pdf_page';
@@ -39,8 +42,12 @@ type JumpListener = (target: ViewerJumpTarget) => void;
 const pendingByUri = new Map<string, ViewerJumpTarget>();
 const listenersByUri = new Map<string, Set<JumpListener>>();
 
-export function publishViewerJump(target: ViewerJumpTarget): void {
-  const key = normalizeResourceUriKey(target.uri);
+function jumpKey(uri: string, docId?: number) {
+  return JSON.stringify([normalizeResourceUriKey(uri), docId]);
+}
+
+export function publishViewerJump(target: ViewerJumpTarget, docId?: number): void {
+  const key = jumpKey(target.uri, docId);
   const listeners = listenersByUri.get(key);
   if (listeners && listeners.size > 0) {
     for (const listener of listeners) {
@@ -52,17 +59,18 @@ export function publishViewerJump(target: ViewerJumpTarget): void {
   pendingByUri.set(key, target);
 }
 
-export function consumePendingViewerJump(uri: string): ViewerJumpTarget | null {
-  const key = normalizeResourceUriKey(uri);
+export function consumePendingViewerJump(uri: string, docId?: number): ViewerJumpTarget | null {
+  const key = jumpKey(uri, docId);
   const target = pendingByUri.get(key) ?? null;
+  if (!target && docId !== undefined) return consumePendingViewerJump(uri);
   if (target) {
     pendingByUri.delete(key);
   }
   return target;
 }
 
-export function subscribeViewerJump(uri: string, listener: JumpListener): () => void {
-  const key = normalizeResourceUriKey(uri);
+export function subscribeViewerJump(uri: string, listener: JumpListener, docId?: number): () => void {
+  const key = jumpKey(uri, docId);
   let set = listenersByUri.get(key);
   if (!set) {
     set = new Set();
@@ -88,7 +96,14 @@ export function parseAnchorJsonToJumpTarget(
     const parsed = JSON.parse(anchorJson) as Record<string, unknown>;
     const kind = typeof parsed.kind === 'string' ? parsed.kind : '';
     if (kind === 'text_byte_range' && typeof parsed.line_hint === 'number' && parsed.line_hint > 0) {
-      return { kind: 'text_line', uri, line: Math.floor(parsed.line_hint) };
+      const target: ViewerJumpTarget = { kind: 'text_line', uri, line: Math.floor(parsed.line_hint) };
+      const { start_byte: start, end_byte: end } = parsed;
+      if (typeof start === 'number' && typeof end === 'number' && Number.isSafeInteger(start)
+          && Number.isSafeInteger(end) && start >= 0 && end >= start) {
+        target.startByte = start;
+        target.endByte = end;
+      }
+      return target;
     }
     if (kind === 'pdf_page_rect' && typeof parsed.page_index === 'number' && parsed.page_index >= 0) {
       return { kind: 'pdf_page', uri, pageIndex: Math.floor(parsed.page_index) };

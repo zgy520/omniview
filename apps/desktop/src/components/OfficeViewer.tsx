@@ -239,6 +239,8 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
                 : t('office_viewer.excerpt_paragraph', { index: paragraphIndex + 1 });
           void appendDocRefToCanvas({
             title: tab.metadata.title,
+            fileId: tab.file_id,
+            canonicalKey: tab.canonical_key,
             sourceUri: tab.uri,
             viewerKind: 'office',
             excerpt: `${tab.metadata.title} — ${loc}`,
@@ -280,9 +282,9 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
         setParagraphIndex(target.paragraphIndex);
       }
     };
-    applyJump(consumePendingViewerJump(tab.uri));
-    return subscribeViewerJump(tab.uri, applyJump);
-  }, [info, tab.uri]);
+    applyJump(consumePendingViewerJump(tab.uri, tab.doc_id));
+    return subscribeViewerJump(tab.uri, applyJump, tab.doc_id);
+  }, [info, tab.doc_id, tab.uri]);
 
   // Debounced Office state save
   useEffect(() => {

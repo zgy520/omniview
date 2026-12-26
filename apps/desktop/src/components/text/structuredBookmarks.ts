@@ -1,3 +1,4 @@
+import { columns } from '../../utils/textAnchor';
 import { createContext, useContext, useLayoutEffect, useRef, type RefObject } from 'react';
 import { engineClient } from '../../services/engineClient';
 import { focusedView, useAppStore } from '../../store/appStore';
@@ -128,30 +129,6 @@ export function useStructuredSurface(enabled: boolean, prepare?: Prepare, option
 }
 
 type Anchor = Extract<DocBookmarkItem['anchor'], {kind:'text_byte_range'}>;
-const utf8 = new TextEncoder();
-
-// Derive byte columns from the original line, never from normalized whole-document
-// newlines or pretty-printed content. Reject lossy/unknown encodings.
-function columns(text: string, encoding: string, size: number, first: boolean) {
-  if (text.includes('\uFFFD')) return null;
-  const enc = encoding.toLowerCase();
-  const wide = enc === 'utf-16le' || enc === 'utf-16be';
-  if (!wide && enc !== 'utf-8' && !/^[\x00-\x7f]*$/.test(text)) return null;
-  const encoded = wide ? null : utf8.encode(text);
-  const bom = size - (encoded?.length ?? text.length * 2);
-  if (bom !== 0 && !(first && bom === (wide ? 2 : 3))) return null;
-  return {
-    byte(column: number) { return bom + (wide ? column * 2 : utf8.encode(text.slice(0, column)).length); },
-    column(delta: number) {
-      const length = delta - bom;
-      if (length < 0 || delta >= size) return null;
-      if (!encoded) return length % 2 === 0 ? length / 2 : null;
-      if ((encoded[length] & 0xc0) === 0x80) return null;
-      return new TextDecoder('utf-8', {ignoreBOM:true}).decode(encoded.subarray(0, length)).length;
-    },
-  };
-}
-
 export function structuredCapability(docId: number, surface: Surface, encoding: string, totalLines: number, fileSize: number,
   reached: (line: number) => void, unavailable: () => void): BookmarkCapability {
   async function sourceLine(n: number, full = false, needEnd = true) {
