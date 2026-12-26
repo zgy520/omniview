@@ -71,6 +71,42 @@ impl PluginResolver for PluginHostResolverBridge {
     }
 }
 
+struct TextEditorDomainSubscriber(Arc<dyn omniview_core::TextEditorPort>);
+
+impl DomainEventSubscriber for TextEditorDomainSubscriber {
+    fn on_event(&self, event: &DomainEvent) {
+        if let DomainEvent::ResourceMutated {
+            mutation,
+            uri,
+            target_uri,
+            is_dir,
+            ..
+        } = event
+        {
+            self.0
+                .on_resource_mutated(*mutation, uri, target_uri.as_ref(), *is_dir);
+        }
+    }
+}
+
+struct NotesDomainSubscriber(Arc<dyn omniview_core::NotesPort>);
+
+impl DomainEventSubscriber for NotesDomainSubscriber {
+    fn on_event(&self, event: &DomainEvent) {
+        if let DomainEvent::ResourceMutated {
+            mutation,
+            uri,
+            target_uri,
+            is_dir,
+            ..
+        } = event
+        {
+            self.0
+                .on_resource_mutated(*mutation, uri, target_uri.as_ref(), *is_dir);
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct DocOpenResponse {
@@ -582,6 +618,14 @@ impl EngineBuilder {
     }
 
     pub fn build(self) -> OmniViewEngine {
+        if let Some(editor) = self.text_editor.as_ref() {
+            self.event_bus
+                .subscribe(Arc::new(TextEditorDomainSubscriber(Arc::clone(editor))));
+        }
+        if let Some(notes) = self.notes.as_ref() {
+            self.event_bus
+                .subscribe(Arc::new(NotesDomainSubscriber(Arc::clone(notes))));
+        }
         OmniViewEngine {
             host: self.host,
             sink: self.sink,

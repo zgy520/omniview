@@ -77,4 +77,6 @@ pub use storage_port::{
     BookmarkIntent, BookmarkOutcome, BookmarkRecord, HistoryChange, OpenedFileRecord,
     PreferenceScope, ReadingOrder, RecentFileSummary, ReplacedContent, StoragePort,
 };
-pub use uri::ResourceUri;
+pub use uri::{
+    normalize_uri_for_compare, relocate_uri, relocate_uri_str, uri_matches_target, ResourceUri,
+};

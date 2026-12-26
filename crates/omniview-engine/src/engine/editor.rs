@@ -1,6 +1,6 @@
 use super::OmniViewEngine;
 use omniview_core::{
-    AppError, EditorCloseDraftArgs, EditorCreateDraftArgs, EditorDiscardRecoveryArgs,
+    AppError, DomainEvent, EditorCloseDraftArgs, EditorCreateDraftArgs, EditorDiscardRecoveryArgs,
     EditorFormatJsonArgs, EditorFormatJsonResult, EditorFsPort, EditorOpenFileArgs,
     EditorRecoveryItem, EditorRecoveryWriteArgs, EditorRenderMarkdownArgs,
     EditorRenderMarkdownResult, EditorSaveArgs, EditorSaveAsArgs, EditorSavePastedImageResult,
@@ -89,24 +89,43 @@ impl OmniViewEngine {
     }
 
     pub fn editor_save_args(&self, args: EditorSaveArgs) -> Result<EditorSaveResult, AppError> {
-        self.require_text_editor()?.save(args)
+        let draft_id = args.draft_id.clone();
+        let result = self.require_text_editor()?.save(args)?;
+        if result.status == EditorSaveStatus::Saved {
+            if let Ok(saved_uri) = ResourceUri::parse(&result.uri) {
+                self.event_bus.publish(&DomainEvent::DocumentContentSaved {
+                    uri: saved_uri,
+                    draft_id,
+                    size_bytes: result.size_bytes,
+                });
+            }
+        }
+        Ok(result)
     }
 
     pub fn editor_save_as_args(
         &self,
         args: EditorSaveAsArgs,
     ) -> Result<EditorSaveResult, AppError> {
+        let draft_id = args.draft_id.clone();
         let target_uri = ResourceUri::parse(&args.target_uri)?;
         let existed = self.vfs.stat(&target_uri).is_ok();
         let result = self.require_text_editor()?.save_as(args)?;
-        if result.status == EditorSaveStatus::Saved && !existed {
-            let _ = self.record_resource_mutation(
-                ResourceMutationKind::Created,
-                target_uri,
-                None,
-                false,
-                false,
-            );
+        if result.status == EditorSaveStatus::Saved {
+            if !existed {
+                let _ = self.record_resource_mutation(
+                    ResourceMutationKind::Created,
+                    target_uri.clone(),
+                    None,
+                    false,
+                    false,
+                );
+            }
+            self.event_bus.publish(&DomainEvent::DocumentContentSaved {
+                uri: target_uri,
+                draft_id,
+                size_bytes: result.size_bytes,
+            });
         }
         Ok(result)
     }
@@ -252,11 +271,27 @@ mod tests {
         ) -> Result<EditorSessionSnapshot, AppError> {
             Err(AppError::internal("unused"))
         }
-        fn save(&self, _args: EditorSaveArgs) -> Result<EditorSaveResult, AppError> {
-            Err(AppError::internal("unused"))
+        fn save(&self, args: EditorSaveArgs) -> Result<EditorSaveResult, AppError> {
+            Ok(EditorSaveResult {
+                status: EditorSaveStatus::Saved,
+                uri: "file:///D:/work/demo.txt".to_string(),
+                title: "demo.txt".to_string(),
+                size_bytes: args.content.len() as u64,
+                baseline: None,
+                conflict_diff: Vec::new(),
+                conflict_truncated: false,
+            })
         }
-        fn save_as(&self, _args: EditorSaveAsArgs) -> Result<EditorSaveResult, AppError> {
-            Err(AppError::internal("unused"))
+        fn save_as(&self, args: EditorSaveAsArgs) -> Result<EditorSaveResult, AppError> {
+            Ok(EditorSaveResult {
+                status: EditorSaveStatus::Saved,
+                uri: args.target_uri,
+                title: "copy.txt".to_string(),
+                size_bytes: args.content.len() as u64,
+                baseline: None,
+                conflict_diff: Vec::new(),
+                conflict_truncated: false,
+            })
         }
         fn write_recovery(&self, _args: EditorRecoveryWriteArgs) -> Result<(), AppError> {
             Ok(())
@@ -353,6 +388,71 @@ mod tests {
         assert_eq!(muts.len(), 1);
         assert_eq!(muts[0].0, ResourceMutationKind::Renamed);
         assert_eq!(muts[0].2.as_deref(), Some("file:///D:/work/renamed.txt"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn editor_save_and_save_as_publish_document_content_saved() {
+        use omniview_core::{DomainEvent, DomainEventSubscriber};
+        struct RecordingSub(Arc<Mutex<Vec<DomainEvent>>>);
+        impl DomainEventSubscriber for RecordingSub {
+            fn on_event(&self, event: &DomainEvent) {
+                self.0.lock().unwrap().push(event.clone());
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "omniview_engine_ed_saved_evt_{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let stub = Arc::new(StubEditor::default());
+        let engine = OmniViewEngine::builder(Arc::new(TestHost(dir.clone())), Arc::new(NullSink))
+            .unwrap()
+            .with_text_editor(stub as Arc<dyn TextEditorPort>)
+            .subscribe_domain_events(Arc::new(RecordingSub(Arc::clone(&events))))
+            .build();
+
+        engine
+            .editor_save_args(EditorSaveArgs {
+                draft_id: "d-save".to_string(),
+                content: "hello".to_string(),
+                encoding: EditorEncoding::Utf8,
+                line_ending: EditorLineEnding::Lf,
+                force_overwrite: false,
+            })
+            .unwrap();
+        engine
+            .editor_save_as_args(EditorSaveAsArgs {
+                draft_id: "d-save-as".to_string(),
+                target_uri: "file:///D:/work/copy.txt".to_string(),
+                content: "world!".to_string(),
+                encoding: EditorEncoding::Utf8,
+                line_ending: EditorLineEnding::Lf,
+                force_overwrite: false,
+            })
+            .unwrap();
+
+        let recorded = events.lock().unwrap();
+        let saved_events: Vec<_> = recorded
+            .iter()
+            .filter_map(|e| match e {
+                DomainEvent::DocumentContentSaved {
+                    uri,
+                    draft_id,
+                    size_bytes,
+                } => Some((uri.as_str(), draft_id.as_str(), *size_bytes)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            saved_events,
+            vec![
+                ("file:///D:/work/demo.txt", "d-save", 5),
+                ("file:///D:/work/copy.txt", "d-save-as", 6),
+            ]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

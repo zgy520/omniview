@@ -1,8 +1,9 @@
 use crate::repo::StorageRepo;
 use omniview_core::{
-    AppError, CanvasAttachmentDto, CanvasBlockDto, CanvasEdgeDto, CanvasViewport, NotePageSnapshot,
-    NotePageSummary, NoteSectionSummary, NotebookSummary, NotesAttachmentMode,
-    NotesSavePagePatchArgs, NotesStoragePort, NotesTreeSnapshot,
+    relocate_uri_str, uri_matches_target, AppError, CanvasAttachmentDto, CanvasBlockDto,
+    CanvasEdgeDto, CanvasViewport, NotePageSnapshot, NotePageSummary, NoteSectionSummary,
+    NotebookSummary, NotesAttachmentMode, NotesSavePagePatchArgs, NotesStoragePort,
+    NotesTreeSnapshot,
 };
 use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 use std::collections::BTreeSet;
@@ -1050,7 +1051,7 @@ impl NotesStoragePort for StorageRepo {
             rows
         };
         for (id, cur_uri) in att_rows {
-            if let Some(next_uri) = relocate_uri_value(&cur_uri, old_uri, new_uri, is_dir) {
+            if let Some(next_uri) = relocate_uri_str(&cur_uri, old_uri, new_uri, is_dir) {
                 tx.execute(
                     "UPDATE canvas_attachments SET local_uri = ?2, hlc_ts = ?3 WHERE id = ?1",
                     params![id, next_uri, hlc_ts],
@@ -1078,7 +1079,7 @@ impl NotesStoragePort for StorageRepo {
         for (id, source_uri, payload_json) in blk_rows {
             let next_source = source_uri
                 .as_deref()
-                .and_then(|s| relocate_uri_value(s, old_uri, new_uri, is_dir));
+                .and_then(|s| relocate_uri_str(s, old_uri, new_uri, is_dir));
             let next_payload = relocate_payload_uris(&payload_json, old_uri, new_uri, is_dir);
             if next_source.is_some() || next_payload.is_some() {
                 let final_source = next_source.as_deref().or(source_uri.as_deref());
@@ -1168,39 +1169,6 @@ impl NotesStoragePort for StorageRepo {
     }
 }
 
-fn normalize_uri_key(raw: &str) -> String {
-    let base = raw.split(['?', '#']).next().unwrap_or(raw);
-    if let Some(scheme_end) = base.find("://") {
-        let scheme = base[..scheme_end].to_ascii_lowercase();
-        let rest = &base[scheme_end + 3..];
-        if scheme == "file" && rest.len() >= 3 {
-            let b = rest.as_bytes();
-            if b[0] == b'/' && b[2] == b':' {
-                return format!(
-                    "{scheme}:///{}{}",
-                    rest[1..2].to_ascii_lowercase(),
-                    &rest[2..]
-                );
-            }
-        }
-        return format!("{scheme}://{rest}");
-    }
-    base.to_string()
-}
-
-fn uri_matches_target(current: &str, target: &str, is_dir: bool) -> bool {
-    let cur_norm = normalize_uri_key(current);
-    let tgt_norm = normalize_uri_key(target);
-    if cur_norm == tgt_norm {
-        return true;
-    }
-    if is_dir {
-        let prefix = format!("{}/", tgt_norm.trim_end_matches('/'));
-        return cur_norm.starts_with(&prefix);
-    }
-    false
-}
-
 fn uri_display_name(uri: &str) -> String {
     let without_query = uri.split(['?', '#']).next().unwrap_or(uri);
     let seg = without_query.rsplit(['/', '\\']).next().unwrap_or("");
@@ -1223,23 +1191,6 @@ fn uri_display_name(uri: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn relocate_uri_value(current: &str, old_uri: &str, new_uri: &str, is_dir: bool) -> Option<String> {
-    let cur_norm = normalize_uri_key(current);
-    let old_norm = normalize_uri_key(old_uri);
-    if cur_norm == old_norm {
-        return Some(new_uri.to_string());
-    }
-    if is_dir {
-        let old_prefix = format!("{}/", old_norm.trim_end_matches('/'));
-        if cur_norm.starts_with(&old_prefix) {
-            let cur_base = current.split(['?', '#']).next().unwrap_or(current);
-            let rest = cur_base.get(old_prefix.len()..)?;
-            return Some(format!("{}/{rest}", new_uri.trim_end_matches('/')));
-        }
-    }
-    None
-}
-
 fn relocate_payload_uris(
     payload_json: &str,
     old_uri: &str,
@@ -1254,7 +1205,7 @@ fn relocate_payload_uris(
     let mut renamed_to: Option<String> = None;
     for key in ["uri", "localUri", "originalUri", "sourceUri"] {
         if let Some(serde_json::Value::String(cur)) = obj.get(key) {
-            if let Some(next) = relocate_uri_value(cur, old_uri, new_uri, is_dir) {
+            if let Some(next) = relocate_uri_str(cur, old_uri, new_uri, is_dir) {
                 let old_name = uri_display_name(cur);
                 let new_name = uri_display_name(&next);
                 if !is_dir && !new_name.is_empty() && new_name != old_name {

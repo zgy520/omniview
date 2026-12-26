@@ -54,6 +54,11 @@ pub enum DomainEvent {
         is_dir: bool,
         trashed: bool,
     },
+    DocumentContentSaved {
+        uri: ResourceUri,
+        draft_id: String,
+        size_bytes: u64,
+    },
 }
 
 /// Subscriber port for internal bounded contexts reacting to microkernel domain events.

@@ -19,13 +19,13 @@ pub use markdown::render_markdown_preview;
 pub use pasted_image::{save_pasted_image, MAX_PASTED_IMAGE_BYTES};
 
 use omniview_core::{
-    AppError, EditorCreateDraftArgs, EditorEncoding, EditorFormatJsonArgs, EditorFormatJsonResult,
-    EditorFsPort, EditorLineEnding, EditorOpenFileArgs, EditorRecoveryItem,
-    EditorRecoveryWriteArgs, EditorRenderMarkdownArgs, EditorRenderMarkdownResult, EditorSaveArgs,
-    EditorSaveAsArgs, EditorSavePastedImageResult, EditorSaveResult, EditorSaveStatus,
-    EditorSessionSnapshot, EditorStatSnapshot, EditorValidateConfigArgs,
-    EditorValidateConfigResult, ErrorCode, LiveResourceStat, ResourceMutationKind, ResourceUri,
-    TextEditorPort, MAX_LIGHTWEIGHT_EDIT_BYTES,
+    normalize_uri_for_compare, relocate_uri, uri_matches_target, AppError, EditorCreateDraftArgs,
+    EditorEncoding, EditorFormatJsonArgs, EditorFormatJsonResult, EditorFsPort, EditorLineEnding,
+    EditorOpenFileArgs, EditorRecoveryItem, EditorRecoveryWriteArgs, EditorRenderMarkdownArgs,
+    EditorRenderMarkdownResult, EditorSaveArgs, EditorSaveAsArgs, EditorSavePastedImageResult,
+    EditorSaveResult, EditorSaveStatus, EditorSessionSnapshot, EditorStatSnapshot,
+    EditorValidateConfigArgs, EditorValidateConfigResult, ErrorCode, LiveResourceStat,
+    ResourceMutationKind, ResourceUri, TextEditorPort, MAX_LIGHTWEIGHT_EDIT_BYTES,
 };
 use std::collections::HashMap;
 use std::io::Read;
@@ -113,49 +113,6 @@ impl TextEditorService {
         err.params.get("reason").and_then(|v| v.as_str()) == Some("write_conflict")
             || err.code == ErrorCode::FileNotFound
     }
-}
-
-fn normalize_uri_key(raw: &str) -> String {
-    let base = raw.split(['?', '#']).next().unwrap_or(raw);
-    if let Some(scheme_end) = base.find("://") {
-        let scheme = base[..scheme_end].to_ascii_lowercase();
-        let rest = &base[scheme_end + 3..];
-        if scheme == "file" && rest.len() >= 3 {
-            let b = rest.as_bytes();
-            if b[0] == b'/' && b[2] == b':' {
-                return format!(
-                    "{scheme}:///{}{}",
-                    rest[1..2].to_ascii_lowercase(),
-                    &rest[2..]
-                );
-            }
-        }
-        return format!("{scheme}://{rest}");
-    }
-    base.to_string()
-}
-
-fn relocate_uri(
-    current: &ResourceUri,
-    old_uri: &ResourceUri,
-    new_uri: &ResourceUri,
-    is_dir: bool,
-) -> Option<ResourceUri> {
-    let cur_raw = current.as_str();
-    let old_raw = old_uri.as_str();
-    let new_raw = new_uri.as_str();
-    if is_dir {
-        let cur_norm = normalize_uri_key(cur_raw);
-        let old_prefix = format!("{}/", normalize_uri_key(old_raw).trim_end_matches('/'));
-        if cur_norm.starts_with(&old_prefix) {
-            let cur_base = cur_raw.split(['?', '#']).next().unwrap_or(cur_raw);
-            let suffix = cur_base.get(old_prefix.len()..)?;
-            let new_prefix = format!("{}/", new_raw.trim_end_matches('/'));
-            return ResourceUri::parse(&format!("{new_prefix}{suffix}")).ok();
-        }
-        return None;
-    }
-    (normalize_uri_key(cur_raw) == normalize_uri_key(old_raw)).then(|| new_uri.clone())
 }
 
 impl TextEditorPort for TextEditorService {
@@ -379,7 +336,8 @@ impl TextEditorPort for TextEditorService {
                 .get(&args.draft_id)
                 .and_then(|d| d.uri.as_ref())
                 .is_some_and(|cur| {
-                    normalize_uri_key(cur.as_str()) == normalize_uri_key(target_uri.as_str())
+                    normalize_uri_for_compare(cur.as_str())
+                        == normalize_uri_for_compare(target_uri.as_str())
                 });
             if !same_as_current && self.fs.stat(&target_uri).is_ok() {
                 let (disk_text, disk_stat) =
@@ -482,16 +440,7 @@ impl TextEditorPort for TextEditorService {
                     let Some(cur) = draft.uri.as_ref() else {
                         continue;
                     };
-                    let affected = if is_dir {
-                        let cur_norm = normalize_uri_key(cur.as_str());
-                        let prefix = format!(
-                            "{}/",
-                            normalize_uri_key(old_uri.as_str()).trim_end_matches('/')
-                        );
-                        cur_norm.starts_with(&prefix)
-                    } else {
-                        normalize_uri_key(cur.as_str()) == normalize_uri_key(old_uri.as_str())
-                    };
+                    let affected = uri_matches_target(cur.as_str(), old_uri.as_str(), is_dir);
                     if affected {
                         draft.baseline = None;
                     }

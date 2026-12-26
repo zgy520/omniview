@@ -188,34 +188,8 @@ pub struct FsTransferResult {
     pub op_ids: Vec<u64>,
 }
 
-fn normalize_uri_for_compare(raw: &str) -> String {
-    let base = raw.split(['?', '#']).next().unwrap_or(raw);
-    if let Some(scheme_end) = base.find("://") {
-        let scheme = base[..scheme_end].to_ascii_lowercase();
-        let rest = &base[scheme_end + 3..];
-        if scheme == "file" && rest.len() >= 3 {
-            let b = rest.as_bytes();
-            if b[0] == b'/' && b[2] == b':' {
-                return format!(
-                    "{scheme}:///{}{}",
-                    rest[1..2].to_ascii_lowercase(),
-                    &rest[2..]
-                );
-            }
-        }
-        return format!("{scheme}://{rest}");
-    }
-    base.to_string()
-}
-
-fn same_uri(a: &str, b: &str) -> bool {
-    normalize_uri_for_compare(a) == normalize_uri_for_compare(b)
-}
-
 fn same_dir_uri(a: &str, b: &str) -> bool {
-    let na = normalize_uri_for_compare(a);
-    let nb = normalize_uri_for_compare(b);
-    na.trim_end_matches('/') == nb.trim_end_matches('/')
+    omniview_core::uri_matches_target(a, b, true) && omniview_core::uri_matches_target(b, a, true)
 }
 
 /// Computes the relocated URI for `current` when `old_uri` is renamed or moved
@@ -226,29 +200,7 @@ pub(super) fn relocate_uri_for_mutation(
     new_uri: &ResourceUri,
     is_dir: bool,
 ) -> Option<ResourceUri> {
-    let cur_raw = current.as_str();
-    let old_raw = old_uri.as_str();
-    let new_raw = new_uri.as_str();
-    if is_dir {
-        if same_dir_uri(cur_raw, old_raw) {
-            return Some(new_uri.clone());
-        }
-        let cur_norm = normalize_uri_for_compare(cur_raw);
-        let old_base = normalize_uri_for_compare(old_raw);
-        let old_prefix = format!("{}/", old_base.trim_end_matches('/'));
-        if cur_norm.starts_with(&old_prefix) {
-            let cur_base = cur_raw.split(['?', '#']).next().unwrap_or(cur_raw);
-            let suffix = cur_base.get(old_prefix.len()..)?;
-            let new_prefix = format!("{}/", new_raw.trim_end_matches('/'));
-            let relocated = format!("{new_prefix}{suffix}");
-            return ResourceUri::parse(&relocated).ok();
-        }
-        return None;
-    }
-    if same_uri(cur_raw, old_raw) {
-        return Some(new_uri.clone());
-    }
-    None
+    omniview_core::relocate_uri(current, old_uri, new_uri, is_dir)
 }
 
 impl OmniViewEngine {
@@ -299,12 +251,6 @@ impl OmniViewEngine {
                 )?;
                 self.rebind_open_sessions(&uri, dest, is_dir);
             }
-        }
-        if let Some(editor) = self.text_editor.as_ref() {
-            editor.on_resource_mutated(kind, &uri, target_uri.as_ref(), is_dir);
-        }
-        if let Some(notes) = self.notes.as_ref() {
-            notes.on_resource_mutated(kind, &uri, target_uri.as_ref(), is_dir);
         }
         self.event_bus.publish(&DomainEvent::ResourceMutated {
             op_id,
