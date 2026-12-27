@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nextProvider } from 'react-i18next';
+import { EditorView } from '@codemirror/view';
 import { applyLocaleToDocument, defaultManifest, initI18nWithManifest } from '../i18n';
 import { LightweightTextEditor } from '../components/editor/LightweightTextEditor';
 import { DirtyCloseDialog } from '../components/DirtyCloseDialog';
@@ -126,6 +127,35 @@ describe('P2-04 LightweightTextEditor & dirty close guard', () => {
     fireEvent.change(screen.getByTestId('editor-eol-select'), { target: { value: 'crlf' } });
     await act(async () => { finish(); await pending; });
     expect(hasDirtyViews(['save-race'])).toBe(true);
+  });
+
+  it('guards typing after a save that finished behind a remounted editor', async () => {
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    vi.mocked(editorClient.save).mockImplementationOnce(async () => {
+      await pending;
+      return {
+        status: 'saved', uri: 'file:///D:/a.txt', title: 'a.txt', size_bytes: 1,
+        baseline: null, conflict_diff: [], conflict_truncated: false,
+      };
+    });
+    const editor = (
+      <LightweightTextEditor viewId="save-remount" draftId="save-remount"
+        initialUri="file:///D:/a.txt" initialTitle="a.txt" initialContent="a"
+        initialEncoding="utf8" initialLineEnding="lf" initialDirty />
+    );
+    const first = await renderWithI18n(editor);
+    fireEvent.click(screen.getByTestId('editor-save-btn'));
+    first.unmount();
+    const second = await renderWithI18n(editor);
+    await act(async () => { finish(); await pending; });
+    expect(hasDirtyViews(['save-remount'])).toBe(false);
+
+    const view = EditorView.findFromDOM(second.container.querySelector<HTMLElement>('.cm-editor')!)!;
+    act(() => view.dispatch({ changes: { from: 0, insert: 'later ' } }));
+    expect(hasDirtyViews(['save-remount'])).toBe(true);
+    second.unmount();
+    removeEditorSessionCache('save-remount');
   });
 
   it('mounts CodeMirror 6, saves cleanly, and handles OCC conflict modal actions', async () => {

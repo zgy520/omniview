@@ -624,6 +624,10 @@ export function LightweightTextEditor({
           if (!dirtyRef.current) {
             dirtyRef.current = true;
             setDirty(true);
+          }
+          // The session decides whether closing is safe. A save started before a tab switch
+          // can mark it clean behind this view's back, so do not trust `dirtyRef` here.
+          if (!getEditorSessionCache(draftId)?.dirty) {
             updateEditorSessionCache(draftId, { dirty: true });
             notifyDirtyGuardChanged();
           }
