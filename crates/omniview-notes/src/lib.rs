@@ -2965,6 +2965,27 @@ mod tests {
         assert_eq!(exp.pages_exported, 1);
         assert_eq!(exp.managed_assets_exported, 1);
 
+        let md_dir = "file:///D:/exports/md/";
+        svc.export_markdown_dir(NotesExportMarkdownArgs {
+            scope: omniview_core::NotesExportScope::Notebook,
+            target_id: nb.id.clone(),
+            output_dir_uri: md_dir.into(),
+        })
+        .unwrap();
+        let md = backend
+            .0
+            .lock()
+            .unwrap()
+            .cas_files
+            .iter()
+            .find(|(k, _)| k.starts_with(md_dir) && k.ends_with(".md"))
+            .map(|(_, v)| String::from_utf8(v.clone()).unwrap())
+            .unwrap();
+        assert!(!md.contains("private"), "{md}");
+        assert!(md.contains("- Source: new name.txt (`"), "{md}");
+        assert!(md.contains("\n- new name.txt\n"), "{md}");
+        assert!(md.contains("![pic](assets/"), "{md}");
+
         let imp = svc
             .import_ovnote(NotesImportOvnoteArgs {
                 input_uri: archive_uri.into(),

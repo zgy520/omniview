@@ -124,7 +124,7 @@ pub fn strip_local_addresses(block: &mut CanvasBlockDto) {
         return;
     };
     let mut address = source;
-    for key in ["uri", "sourceUri", "localUri"] {
+    for key in ["uri", "sourceUri", "localUri", "originalUri"] {
         if let Some(Value::String(old)) = payload.remove(key) {
             address.get_or_insert(old);
         }

@@ -417,6 +417,24 @@ fn format_timestamp_mm_ss(sec: f64) -> String {
     format!("{mins:02}:{rem:02}")
 }
 
+/// The file name an address ends in. Exports write this instead of the address, which would
+/// name the user's folders and lead nowhere on another computer.
+fn address_name(uri: &str) -> Option<String> {
+    ResourceUri::parse(uri).ok()?.last_segment()
+}
+
+fn is_web_address(uri: &str) -> bool {
+    uri.starts_with("https://") || uri.starts_with("http://")
+}
+
+/// A Markdown link, or only its label when there is nothing to link to.
+fn md_link(label: &str, target: Option<&str>) -> String {
+    match target {
+        Some(target) => format!("[{}]({})", escape_md_label(label), escape_md_url(target)),
+        None => escape_md_label(label),
+    }
+}
+
 fn rewrite_inline_att_links(
     raw: &str,
     att_paths: &BTreeMap<String, String>,
@@ -430,14 +448,22 @@ fn rewrite_inline_att_links(
         let after = &rest[pos + marker.len()..];
         if let Some(end) = after.find(')') {
             let att_id = &after[..end];
+            let linked = attachments.get(att_id).and_then(|a| a.local_uri.as_deref());
             if let Some(rel) = att_paths.get(att_id) {
                 out.push_str("](");
                 out.push_str(&escape_md_url(rel));
                 out.push(')');
-            } else if let Some(uri) = attachments.get(att_id).and_then(|a| a.local_uri.as_deref()) {
-                out.push_str("](");
-                out.push_str(&escape_md_url(uri));
-                out.push(')');
+            } else if let (Some(uri), Some(open)) = (linked, out.rfind('[')) {
+                // Not copied into the export: leave the label, or else the file name, as text.
+                let label = out.split_off(open)[1..].to_string();
+                if out.ends_with('!') {
+                    out.pop();
+                }
+                if label.trim().is_empty() {
+                    out.push_str(&escape_md_label(&address_name(uri).unwrap_or_default()));
+                } else {
+                    out.push_str(&label);
+                }
             } else {
                 out.push_str(marker);
                 out.push_str(att_id);
@@ -557,48 +583,45 @@ fn render_block_markdown(
     attachments: &BTreeMap<String, CanvasAttachmentDto>,
 ) -> String {
     let payload: Value = serde_json::from_str(&block.payload_json).unwrap_or(Value::Null);
-    let resolve_att_ref = |val: &Value| -> String {
-        if let Some(att_id) = block
-            .attachment_ids
-            .first()
-            .map(String::as_str)
-            .or_else(|| val.get("attachmentId").and_then(Value::as_str))
-        {
-            if let Some(rel) = att_paths.get(att_id) {
-                return rel.clone();
-            }
-            if let Some(att) = attachments.get(att_id) {
-                if let Some(ref uri) = att.local_uri {
-                    return uri.clone();
-                }
-            }
-        }
-        block
-            .source_uri
-            .as_deref()
-            .or_else(|| {
-                val.get("uri")
-                    .or_else(|| val.get("localUri"))
-                    .and_then(Value::as_str)
-            })
-            .unwrap_or("")
-            .to_string()
+    let att_id = block
+        .attachment_ids
+        .first()
+        .map(String::as_str)
+        .or_else(|| payload.get("attachmentId").and_then(Value::as_str));
+    let address = block
+        .source_uri
+        .as_deref()
+        .or_else(|| {
+            ["uri", "sourceUri", "localUri"]
+                .iter()
+                .find_map(|key| payload.get(*key).and_then(Value::as_str))
+        })
+        .or_else(|| attachments.get(att_id?)?.local_uri.as_deref());
+    let file_name = address.and_then(address_name);
+    // Copied into the export, or on the web. Files on this computer are named, not linked.
+    let target = att_id
+        .and_then(|id| att_paths.get(id))
+        .map(String::as_str)
+        .or_else(|| address.filter(|uri| is_web_address(uri)));
+    let text = |key: &str| {
+        payload
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
     };
 
     match block.block_type.as_str() {
         "text" => {
-            let raw = payload.get("text").and_then(Value::as_str).unwrap_or("");
+            let raw = text("text").unwrap_or("");
             let cleaned = strip_ov_wysiwyg_wrappers(raw);
             rewrite_inline_att_links(&cleaned, att_paths, attachments)
         }
         "image" => {
-            let caption = payload
-                .get("caption")
-                .or_else(|| payload.get("alt"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let src = resolve_att_ref(&payload);
-            format!("![{}]({})", escape_md_label(caption), escape_md_url(&src))
+            let caption = text("caption").or_else(|| text("alt"));
+            match target {
+                Some(_) => format!("!{}", md_link(caption.unwrap_or(""), target)),
+                None => escape_md_label(caption.or(file_name.as_deref()).unwrap_or("")),
+            }
         }
         "link" => {
             let url = payload.get("url").and_then(Value::as_str).unwrap_or("");
@@ -619,16 +642,11 @@ fn render_block_markdown(
             }
         }
         "doc_ref" => {
-            let title = payload
-                .get("title")
-                .and_then(Value::as_str)
-                .unwrap_or("Reference");
-            let excerpt = payload.get("excerpt").and_then(Value::as_str).unwrap_or("");
-            let src = block
-                .source_uri
+            let title = file_name
                 .as_deref()
-                .or_else(|| payload.get("sourceUri").and_then(Value::as_str))
-                .unwrap_or("");
+                .or_else(|| text("title"))
+                .unwrap_or("Reference");
+            let excerpt = text("excerpt").unwrap_or("");
             let mut out = String::new();
             if !excerpt.is_empty() {
                 for line in excerpt.lines() {
@@ -637,28 +655,22 @@ fn render_block_markdown(
                     out.push('\n');
                 }
             }
-            out.push_str(&format!(
-                "- Source: [{}]({})",
-                escape_md_label(title),
-                escape_md_url(src)
-            ));
+            out.push_str(&format!("- Source: {}", md_link(title, target)));
             if let Some(ref anchor) = block.anchor_json {
                 out.push_str(&format!(" (`{anchor}`)"));
             }
             out
         }
         "audio" | "video" => {
-            let title = payload
-                .get("title")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(if block.block_type == "audio" {
-                    "Audio"
-                } else {
-                    "Video"
-                });
-            let src = resolve_att_ref(&payload);
-            let mut out = format!("- [{}]({})", escape_md_label(title), escape_md_url(&src));
+            let title =
+                text("title")
+                    .or(file_name.as_deref())
+                    .unwrap_or(if block.block_type == "audio" {
+                        "Audio"
+                    } else {
+                        "Video"
+                    });
+            let mut out = format!("- {}", md_link(title, target));
             if let Some(items) = payload.get("timestamps").and_then(Value::as_array) {
                 for item in items {
                     let sec = item
@@ -682,25 +694,11 @@ fn render_block_markdown(
             out
         }
         "file" => {
-            let uri = block
-                .source_uri
+            let title = file_name
                 .as_deref()
-                .or_else(|| payload.get("uri").and_then(Value::as_str))
-                .unwrap_or("");
-            let title = block
-                .source_uri
-                .as_deref()
-                .and_then(|u| ResourceUri::parse(u).ok())
-                .and_then(|u| u.last_segment())
-                .or_else(|| {
-                    payload
-                        .get("title")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string)
-                })
-                .unwrap_or_else(|| "File".to_string());
-            format!("- [{}]({})", escape_md_label(&title), escape_md_url(uri))
+                .or_else(|| text("title"))
+                .unwrap_or("File");
+            format!("- {}", md_link(title, target))
         }
         other => {
             let mut out = String::new();
@@ -1344,4 +1342,32 @@ pub fn import_ovnote(
         blocks_imported,
         managed_assets_imported,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inline_media_left_in_place_is_named_without_its_folder() {
+        let linked = |id: &str| CanvasAttachmentDto {
+            id: id.into(),
+            blake3_hash: "h".into(),
+            mime: "image/png".into(),
+            size_bytes: 1,
+            storage_mode: NotesAttachmentMode::Linked,
+            local_uri: Some("file:///C:/Users/me/big%20shot.png".into()),
+            ref_count: 1,
+        };
+        let attachments = BTreeMap::from([("far".to_string(), linked("far"))]);
+        let paths = BTreeMap::from([("near".to_string(), "assets/near.png".to_string())]);
+        assert_eq!(
+            rewrite_inline_att_links(
+                "a [x] ![](ov-att://far) b ![cap](ov-att://far) c ![n](ov-att://near) d",
+                &paths,
+                &attachments,
+            ),
+            "a [x] big shot.png b cap c ![n](assets/near.png) d"
+        );
+    }
 }
