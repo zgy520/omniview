@@ -13,8 +13,9 @@ use omniview_engine::{
     EditorLineEnding, EditorOpenFileArgs, EditorRecoveryWriteArgs, EditorRenderMarkdownArgs,
     EditorSaveArgs, EditorSaveStatus, EditorValidateConfigArgs, FsCreateDirArgs, FsCreateFileArgs,
     FsRenameArgs, FsTransferArgs, FsTransferConflictPolicy, FsTransferMode, NotesAttachmentMode,
-    NotesEnsureDefaultPageArgs, NotesExportMarkdownArgs, NotesExportOvnoteArgs, NotesExportScope,
-    NotesIngestFileUriArgs, NotesLoadPageArgs, NotesSavePagePatchArgs, OmniViewEngine,
+    NotesDeletePageArgs, NotesEnsureDefaultPageArgs, NotesExportMarkdownArgs,
+    NotesExportOvnoteArgs, NotesExportScope, NotesIngestFileUriArgs, NotesLoadPageArgs,
+    NotesSavePagePatchArgs, OmniViewEngine,
 };
 use omniview_vfs::uri_from_local_path;
 use omniview_viewer_text::TextViewportResponse;
@@ -585,6 +586,38 @@ fn phase2_full_stack_user_journey_explorer_editor_canvas_export_and_viewer() {
     let vp = read_text_viewport(&engine, opened.doc_id);
     assert!(vp.lines[0].text.contains("Phase 2 E2E"));
     let _ = engine.doc_close(opened.doc_id);
+
+    // Emptying the trash removes the page's own files, and only those.
+    let cas_files = || {
+        fn count(dir: &std::path::Path) -> usize {
+            fs::read_dir(dir).map_or(0, |entries| {
+                entries
+                    .flatten()
+                    .map(|e| {
+                        if e.path().is_dir() {
+                            count(&e.path())
+                        } else {
+                            1
+                        }
+                    })
+                    .sum()
+            })
+        }
+        count(&root.join("data").join("notes_assets"))
+    };
+    let before = cas_files();
+    assert!(before > 0);
+    engine
+        .notes_delete_page_args(NotesDeletePageArgs {
+            page_id: page.page.id.clone(),
+        })
+        .unwrap();
+    assert_eq!(cas_files(), before);
+    let emptied = engine.notes_empty_trash().unwrap();
+    assert_eq!(emptied.items_erased, 1);
+    assert_eq!(emptied.files_removed as usize, before);
+    assert_eq!(cas_files(), 0);
+    assert!(engine.notes_list_trash().unwrap().items.is_empty());
 
     // ResourceMutated events were emitted during mutations and exports.
     let emitted = sink.0.lock().unwrap();

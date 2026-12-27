@@ -23,6 +23,7 @@ pub const NOTES_REORDER_PAGES_COMMAND: &str = "notes_reorder_pages";
 pub const NOTES_MOVE_PAGE_COMMAND: &str = "notes_move_page";
 pub const NOTES_DUPLICATE_PAGE_COMMAND: &str = "notes_duplicate_page";
 pub const NOTES_LIST_TRASH_COMMAND: &str = "notes_list_trash";
+pub const NOTES_EMPTY_TRASH_COMMAND: &str = "notes_empty_trash";
 pub const NOTES_RESTORE_NOTEBOOK_COMMAND: &str = "notes_restore_notebook";
 pub const NOTES_RESTORE_SECTION_COMMAND: &str = "notes_restore_section";
 pub const NOTES_RESTORE_PAGE_COMMAND: &str = "notes_restore_page";
@@ -401,6 +402,22 @@ pub struct NotesTrashSnapshot {
     pub items: Vec<NotesTrashItem>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct NotesEmptyTrashResult {
+    /// Notebooks, sections and pages erased, counting everything inside a deleted parent.
+    pub items_erased: u32,
+    pub files_removed: u32,
+}
+
+/// What storage reports after erasing the trash.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ErasedTrash {
+    pub items: u32,
+    /// Attachments only erased pages used, including any whose file an earlier attempt left.
+    pub attachment_ids: std::collections::BTreeSet<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
@@ -676,6 +693,11 @@ pub trait NotesStoragePort: Send + Sync {
     ) -> Result<Vec<(String, String)>, AppError> {
         Err(AppError::unsupported_operation("notes_restore_page"))
     }
+    /// Irreversibly erases the content of everything in the trash. Tombstones stay, so that a
+    /// device that was offline cannot bring the items back.
+    fn empty_trash(&self, _hlc_ts: &str, _now_ms: i64) -> Result<ErasedTrash, AppError> {
+        Err(AppError::unsupported_operation("notes_empty_trash"))
+    }
     fn set_block_source_missing(
         &self,
         _block_id: &str,
@@ -800,6 +822,9 @@ pub trait NotesPort: Send + Sync {
     }
     fn restore_page(&self, _args: NotesRestorePageArgs) -> Result<(), AppError> {
         Err(AppError::unsupported_operation("notes_restore_page"))
+    }
+    fn empty_trash(&self) -> Result<NotesEmptyTrashResult, AppError> {
+        Err(AppError::unsupported_operation("notes_empty_trash"))
     }
     fn search_notebook(
         &self,

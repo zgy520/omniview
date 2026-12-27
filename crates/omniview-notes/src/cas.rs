@@ -452,10 +452,13 @@ pub fn stat_asset_with_origin(
 /// Removes unreferenced managed CAS files, protecting any physical CAS URI still
 /// referenced by ANY managed attachment in use, including by a page in the trash (even
 /// under a MIME alias that maps to the same file extension, e.g. `audio/webm` vs `video/webm`).
+/// `only` limits the sweep: a block just deleted from an open page can still be undone, so
+/// emptying the trash must not touch its attachment.
 pub fn gc_unreferenced_managed(
     storage: &dyn NotesStoragePort,
     cas: &dyn NotesCasPort,
     app_data_uri: &ResourceUri,
+    only: Option<&BTreeSet<String>>,
 ) -> Result<u64, AppError> {
     let mut protected_uris = BTreeSet::new();
     for live in storage.list_live_managed_attachments()? {
@@ -469,7 +472,9 @@ pub fn gc_unreferenced_managed(
     let orphans = storage.list_orphan_managed_attachments()?;
     let mut candidate_uris = BTreeSet::new();
     for att in orphans {
-        if att.storage_mode != NotesAttachmentMode::Managed {
+        if att.storage_mode != NotesAttachmentMode::Managed
+            || only.is_some_and(|ids| !ids.contains(&att.id))
+        {
             continue;
         }
         if let Ok(uri) = cas_object_uri(app_data_uri, &att.blake3_hash, &att.mime) {
@@ -484,8 +489,8 @@ pub fn gc_unreferenced_managed(
         let Ok(uri) = ResourceUri::parse(&raw) else {
             continue;
         };
-        if cas.exists(&uri)? {
-            cas.delete_file(&uri)?;
+        // One file in use must not keep the others.
+        if cas.exists(&uri).unwrap_or(false) && cas.delete_file(&uri).is_ok() {
             removed += 1;
         }
     }

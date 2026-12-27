@@ -4,14 +4,15 @@ use omniview_engine::{
     NotePageSnapshot, NotePageSummary, NoteSectionSummary, NotebookSummary, NotesAppendBlockResult,
     NotesAppendDocRefArgs, NotesCreateNotebookArgs, NotesCreatePageArgs, NotesCreateSectionArgs,
     NotesDeleteNotebookArgs, NotesDeletePageArgs, NotesDeleteSectionArgs, NotesDuplicatePageArgs,
-    NotesEnsureDefaultPageArgs, NotesExportMarkdownArgs, NotesExportOvnoteArgs, NotesExportResult,
-    NotesExportScope, NotesImportOvnoteArgs, NotesImportResult, NotesIngestAttachmentResult,
-    NotesIngestFileUriArgs, NotesLoadPageArgs, NotesMovePageArgs, NotesMoveSectionArgs,
-    NotesProbeFileResult, NotesProbeFileUriArgs, NotesRegisterLinkedAttachmentArgs,
-    NotesRenameNotebookArgs, NotesRenamePageArgs, NotesRenameSectionArgs, NotesReorderPagesArgs,
-    NotesReorderSectionsArgs, NotesRestoreNotebookArgs, NotesRestorePageArgs,
-    NotesRestoreSectionArgs, NotesSavePagePatchArgs, NotesSearchHit, NotesSearchNotebookArgs,
-    NotesTrashSnapshot, NotesTreeSnapshot,
+    NotesEmptyTrashResult, NotesEnsureDefaultPageArgs, NotesExportMarkdownArgs,
+    NotesExportOvnoteArgs, NotesExportResult, NotesExportScope, NotesImportOvnoteArgs,
+    NotesImportResult, NotesIngestAttachmentResult, NotesIngestFileUriArgs, NotesLoadPageArgs,
+    NotesMovePageArgs, NotesMoveSectionArgs, NotesProbeFileResult, NotesProbeFileUriArgs,
+    NotesRegisterLinkedAttachmentArgs, NotesRenameNotebookArgs, NotesRenamePageArgs,
+    NotesRenameSectionArgs, NotesReorderPagesArgs, NotesReorderSectionsArgs,
+    NotesRestoreNotebookArgs, NotesRestorePageArgs, NotesRestoreSectionArgs,
+    NotesSavePagePatchArgs, NotesSearchHit, NotesSearchNotebookArgs, NotesTrashSnapshot,
+    NotesTreeSnapshot,
 };
 use omniview_vfs::uri_from_local_path;
 use tauri::State;
@@ -252,6 +253,13 @@ pub(crate) async fn notes_list_trash(
     state: State<'_, AppState>,
 ) -> Result<NotesTrashSnapshot, AppError> {
     spawn_engine(&state, |engine| engine.notes_list_trash()).await
+}
+
+#[tauri::command]
+pub(crate) async fn notes_empty_trash(
+    state: State<'_, AppState>,
+) -> Result<NotesEmptyTrashResult, AppError> {
+    spawn_engine(&state, |engine| engine.notes_empty_trash()).await
 }
 
 #[tauri::command]

@@ -1,9 +1,10 @@
 use crate::repo::StorageRepo;
 use omniview_core::{
     relocate_uri_str, uri_matches_target, AppError, CanvasAttachmentDto, CanvasBlockDto,
-    CanvasEdgeDto, CanvasViewport, NotePageSnapshot, NotePageSummary, NoteSectionSummary,
-    NotebookSummary, NotesAttachmentMode, NotesSavePagePatchArgs, NotesSearchHit, NotesStoragePort,
-    NotesTrashItem, NotesTrashItemKind, NotesTrashSnapshot, NotesTreeSnapshot,
+    CanvasEdgeDto, CanvasViewport, ErasedTrash, NotePageSnapshot, NotePageSummary,
+    NoteSectionSummary, NotebookSummary, NotesAttachmentMode, NotesSavePagePatchArgs,
+    NotesSearchHit, NotesStoragePort, NotesTrashItem, NotesTrashItemKind, NotesTrashSnapshot,
+    NotesTreeSnapshot,
 };
 use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 use std::collections::{BTreeSet, HashMap};
@@ -138,7 +139,12 @@ const ATTACHMENT_IN_TRASH: &str = "EXISTS (
     WHERE cba.attachment_id = canvas_attachments.id
       AND cba.deleted_at_hlc IS NULL
       AND cb.deleted_at_hlc = p.deleted_at_hlc
+      AND p.title <> char(1)
 )";
+
+/// Title of a tombstone whose content was erased by emptying the trash (`char(1)` in SQL).
+/// The row must stay for sync. Real titles cannot contain control characters.
+const ERASED_TITLE: &str = "\u{1}";
 
 fn reconcile_attachment_refs(
     tx: &Transaction<'_>,
@@ -1427,7 +1433,7 @@ impl NotesStoragePort for StorageRepo {
                 .prepare(
                     "SELECT id, title, deleted_at_hlc, updated_at
                      FROM notebooks
-                     WHERE deleted_at_hlc IS NOT NULL",
+                     WHERE deleted_at_hlc IS NOT NULL AND title <> char(1)",
                 )
                 .map_err(|e| db_err("prepare trashed notebooks", e))?;
             let rows = stmt
@@ -1452,7 +1458,8 @@ impl NotesStoragePort for StorageRepo {
                     "SELECT s.id, s.title, n.title, s.deleted_at_hlc, s.updated_at
                      FROM note_sections s
                      JOIN notebooks n ON n.id = s.notebook_id
-                     WHERE s.deleted_at_hlc IS NOT NULL AND n.deleted_at_hlc IS NULL",
+                     WHERE s.deleted_at_hlc IS NOT NULL AND s.title <> char(1)
+                       AND n.deleted_at_hlc IS NULL",
                 )
                 .map_err(|e| db_err("prepare trashed sections", e))?;
             let rows = stmt
@@ -1478,7 +1485,7 @@ impl NotesStoragePort for StorageRepo {
                      FROM note_pages p
                      JOIN note_sections s ON s.id = p.section_id
                      JOIN notebooks n ON n.id = s.notebook_id
-                     WHERE p.deleted_at_hlc IS NOT NULL
+                     WHERE p.deleted_at_hlc IS NOT NULL AND p.title <> char(1)
                        AND s.deleted_at_hlc IS NULL
                        AND n.deleted_at_hlc IS NULL",
                 )
@@ -1520,7 +1527,8 @@ impl NotesStoragePort for StorageRepo {
             .map_err(|e| db_err("tx restore notebook", e))?;
         let tombstone: String = tx
             .query_row(
-                "SELECT deleted_at_hlc FROM notebooks WHERE id = ?1 AND deleted_at_hlc IS NOT NULL",
+                "SELECT deleted_at_hlc FROM notebooks
+                 WHERE id = ?1 AND deleted_at_hlc IS NOT NULL AND title <> char(1)",
                 params![notebook_id],
                 |row| row.get(0),
             )
@@ -1618,7 +1626,8 @@ impl NotesStoragePort for StorageRepo {
             .map_err(|e| db_err("tx restore section", e))?;
         let (notebook_id, tombstone): (String, String) = tx
             .query_row(
-                "SELECT notebook_id, deleted_at_hlc FROM note_sections WHERE id = ?1 AND deleted_at_hlc IS NOT NULL",
+                "SELECT notebook_id, deleted_at_hlc FROM note_sections
+                 WHERE id = ?1 AND deleted_at_hlc IS NOT NULL AND title <> char(1)",
                 params![section_id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
@@ -1708,7 +1717,8 @@ impl NotesStoragePort for StorageRepo {
             .map_err(|e| db_err("tx restore page", e))?;
         let (section_id, tombstone): (String, String) = tx
             .query_row(
-                "SELECT section_id, deleted_at_hlc FROM note_pages WHERE id = ?1 AND deleted_at_hlc IS NOT NULL",
+                "SELECT section_id, deleted_at_hlc FROM note_pages
+                 WHERE id = ?1 AND deleted_at_hlc IS NOT NULL AND title <> char(1)",
                 params![page_id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
@@ -1783,6 +1793,108 @@ impl NotesStoragePort for StorageRepo {
         reconcile_attachment_refs(&tx, &touched_att_ids, hlc_ts)?;
         tx.commit().map_err(|e| db_err("commit restore page", e))?;
         Ok(revived)
+    }
+
+    fn empty_trash(&self, hlc_ts: &str, now_ms: i64) -> Result<ErasedTrash, AppError> {
+        let mut conn = self.lock_writer();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| db_err("tx empty trash", e))?;
+        // Blocks the user deleted earlier are on these pages too: the page takes them along.
+        const PAGES: &str =
+            "SELECT id FROM note_pages WHERE deleted_at_hlc IS NOT NULL AND title <> char(1)";
+        let blocks = format!("SELECT id FROM canvas_blocks WHERE page_id IN ({PAGES})");
+        tx.execute(
+            &format!(
+                "DELETE FROM canvas_local_uri_bindings WHERE owner_kind = 'block_ref'
+                 AND owner_id IN (SELECT id FROM canvas_block_refs WHERE block_id IN ({blocks}))"
+            ),
+            [],
+        )
+        .map_err(|e| db_err("erase trashed ref bindings", e))?;
+        for (what, sql) in [
+            (
+                "erase trashed refs",
+                format!(
+                    "UPDATE canvas_block_refs
+                     SET file_id = NULL, canonical_key = NULL, source_uri = NULL,
+                         anchor_json = NULL, hlc_ts = ?1, updated_at = ?2
+                     WHERE block_id IN ({blocks})"
+                ),
+            ),
+            (
+                "erase trashed edges",
+                format!(
+                    "UPDATE canvas_edges
+                     SET label = NULL, style_json = '{{}}', hlc_ts = ?1, updated_at = ?2
+                     WHERE page_id IN ({PAGES})"
+                ),
+            ),
+            (
+                "erase trashed blocks",
+                format!(
+                    "UPDATE canvas_blocks
+                     SET payload_json = '{{}}', fallback_text = NULL, hlc_ts = ?1, updated_at = ?2
+                     WHERE page_id IN ({PAGES})"
+                ),
+            ),
+        ] {
+            tx.execute(&sql, params![hlc_ts, now_ms])
+                .map_err(|e| db_err(what, e))?;
+        }
+        // Titles last: they mark what the statements above still had to erase.
+        let mut items = 0usize;
+        for table in ["note_pages", "note_sections", "notebooks"] {
+            items += tx
+                .execute(
+                    &format!(
+                        "UPDATE {table} SET title = ?3, hlc_ts = ?1, updated_at = ?2
+                         WHERE deleted_at_hlc IS NOT NULL AND title <> char(1)"
+                    ),
+                    params![hlc_ts, now_ms, ERASED_TITLE],
+                )
+                .map_err(|e| db_err("erase trashed titles", e))?;
+        }
+        // Skips attachments any remaining page still knows, even through a deleted block:
+        // that deletion may still be undone.
+        let attachment_ids = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT a.id FROM canvas_attachments a
+                     WHERE EXISTS (SELECT 1 FROM canvas_block_attachments WHERE attachment_id = a.id)
+                       AND NOT EXISTS (
+                         SELECT 1 FROM canvas_block_attachments cba
+                         JOIN canvas_blocks cb ON cb.id = cba.block_id
+                         JOIN note_pages p ON p.id = cb.page_id
+                         WHERE cba.attachment_id = a.id AND p.title <> char(1)
+                       )",
+                )
+                .map_err(|e| db_err("prepare erased attachments", e))?;
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(|e| db_err("query erased attachments", e))?;
+            rows.collect::<Result<BTreeSet<_>, _>>()
+                .map_err(|e| db_err("read erased attachments", e))?
+        };
+        for id in &attachment_ids {
+            tx.execute(
+                "UPDATE canvas_attachments SET local_uri = NULL, hlc_ts = ?2
+                 WHERE id = ?1 AND local_uri IS NOT NULL",
+                params![id, hlc_ts],
+            )
+            .map_err(|e| db_err("erase attachment address", e))?;
+            tx.execute(
+                "DELETE FROM canvas_local_uri_bindings
+                 WHERE owner_kind = 'attachment' AND owner_id = ?1",
+                params![id],
+            )
+            .map_err(|e| db_err("erase attachment binding", e))?;
+        }
+        tx.commit().map_err(|e| db_err("commit empty trash", e))?;
+        Ok(ErasedTrash {
+            items: u32::try_from(items).unwrap_or(u32::MAX),
+            attachment_ids,
+        })
     }
 
     fn set_block_source_missing(
@@ -2815,7 +2927,14 @@ impl NotesStoragePort for StorageRepo {
                      JOIN canvas_blocks cb ON cb.id = r.block_id
                      WHERE r.deleted_at_hlc IS NULL
                        AND cb.deleted_at_hlc IS NULL
-                       AND r.source_uri IS NOT NULL",
+                       AND r.source_uri IS NOT NULL
+                       -- A block with its own copy does not need the original.
+                       AND NOT EXISTS (
+                         SELECT 1 FROM canvas_block_attachments cba
+                         JOIN canvas_attachments a ON a.id = cba.attachment_id
+                         WHERE cba.block_id = cb.id AND cba.deleted_at_hlc IS NULL
+                           AND a.storage_mode = 'managed'
+                       )",
                 )
                 .map_err(|e| db_err("prepare mark missing refs", e))?;
             let rows = stmt
@@ -3313,6 +3432,28 @@ mod tests {
             .unwrap();
         assert!(repo.list_orphan_managed_attachments().unwrap().is_empty());
         assert_eq!(repo.list_live_managed_attachments().unwrap().len(), 2);
+
+        // Emptying erases the content for good but keeps the tombstones for sync.
+        let erased = repo.empty_trash("0011:0:dev-1", 11).unwrap();
+        assert_eq!(erased.items, 3);
+        assert_eq!(erased.attachment_ids.len(), 2);
+        assert!(repo.list_trash().unwrap().items.is_empty());
+        assert!(repo.restore_notebook("nb-1", "0012:0:dev-1", 12).is_err());
+        assert!(repo.restore_page(&page.id, "0012:0:dev-1", 12).is_err());
+        assert_eq!(repo.list_orphan_managed_attachments().unwrap().len(), 2);
+        {
+            let conn = repo.lock_reader();
+            let (rows, payload, tombstone): (i64, String, String) = conn
+                .query_row(
+                    "SELECT COUNT(*), MAX(payload_json), MIN(deleted_at_hlc) FROM canvas_blocks",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .unwrap();
+            assert_eq!((rows, payload.as_str()), (1, "{}"));
+            assert_eq!(tombstone, "0010:0:dev-1");
+        }
+        assert_eq!(repo.empty_trash("0013:0:dev-1", 13).unwrap().items, 0);
 
         drop(repo);
         let _ = std::fs::remove_file(&db_path);

@@ -4,7 +4,7 @@ use omniview_core::{
     CancelToken, EngineEvent, ErrorCode, NotePageSnapshot, NotePageSummary, NoteSectionSummary,
     NotebookSummary, NotesAppendBlockResult, NotesAppendDocRefArgs, NotesCasPort,
     NotesCreateNotebookArgs, NotesCreatePageArgs, NotesCreateSectionArgs, NotesDeleteNotebookArgs,
-    NotesDeletePageArgs, NotesDeleteSectionArgs, NotesDuplicatePageArgs,
+    NotesDeletePageArgs, NotesDeleteSectionArgs, NotesDuplicatePageArgs, NotesEmptyTrashResult,
     NotesEnsureDefaultPageArgs, NotesExportMarkdownArgs, NotesExportOvnoteArgs, NotesExportResult,
     NotesImportOvnoteArgs, NotesImportResult, NotesIngestAttachmentResult, NotesIngestFileUriArgs,
     NotesLoadPageArgs, NotesMovePageArgs, NotesMoveSectionArgs, NotesPort, NotesProbeFileResult,
@@ -361,6 +361,14 @@ impl OmniViewEngine {
 
     pub fn notes_list_trash(&self) -> Result<NotesTrashSnapshot, AppError> {
         self.notes_port()?.list_trash()
+    }
+
+    pub fn notes_empty_trash(&self) -> Result<NotesEmptyTrashResult, AppError> {
+        let res = self.notes_port()?.empty_trash()?;
+        self.sink.emit(EngineEvent::NotesTreeChanged {
+            reason: "trash_emptied".to_string(),
+        });
+        Ok(res)
     }
 
     pub fn notes_restore_notebook_args(

@@ -52,6 +52,7 @@ export interface NotesSidebarTreeProps {
   onSelectSearchHit?: (hit: NotesSearchHit) => void;
   onLoadTrash?: () => Promise<NotesTrashItem[]>;
   onRestoreTrashItem?: (item: NotesTrashItem) => Promise<void>;
+  onEmptyTrash?: () => Promise<void>;
 }
 
 type EditingTarget =
@@ -116,6 +117,7 @@ export function NotesSidebarTree({
   onSelectSearchHit,
   onLoadTrash,
   onRestoreTrashItem,
+  onEmptyTrash,
 }: NotesSidebarTreeProps) {
   const { t, i18n } = useTranslation('common');
   const [selectedNotebookId, setSelectedNotebookId] = useState<string | null>(null);
@@ -128,6 +130,7 @@ export function NotesSidebarTree({
   const [trashOpen, setTrashOpen] = useState(false);
   const [trashItems, setTrashItems] = useState<NotesTrashItem[]>([]);
   const [trashLoading, setTrashLoading] = useState(false);
+  const [emptyTrash, setEmptyTrash] = useState<'idle' | 'confirm' | 'busy' | 'failed'>('idle');
   const [dragState, setDragState] = useState<{ kind: 'section' | 'page'; id: string } | null>(null);
   const trashDialogRef = useRef<HTMLDivElement>(null);
   const trashCloseBtnRef = useRef<HTMLButtonElement>(null);
@@ -256,6 +259,7 @@ export function NotesSidebarTree({
   const openTrashModal = () => {
     if (!onLoadTrash) return;
     setTrashOpen(true);
+    setEmptyTrash('idle');
     setTrashLoading(true);
     void onLoadTrash()
       .then((items) => setTrashItems(items))
@@ -276,6 +280,19 @@ export function NotesSidebarTree({
     const [moved] = next.splice(fromIdx, 1);
     next.splice(toIdx, 0, moved!);
     apply(next);
+  };
+
+  const confirmEmptyTrash = () => {
+    if (!onEmptyTrash || emptyTrash === 'busy') return;
+    setEmptyTrash('busy');
+    void onEmptyTrash().then(
+      () => {
+        setTrashItems([]);
+        setEmptyTrash('idle');
+        trashCloseBtnRef.current?.focus();
+      },
+      () => setEmptyTrash('failed'),
+    );
   };
 
   const executeDelete = () => {
@@ -1321,6 +1338,45 @@ export function NotesSidebarTree({
                   </div>
                 )}
               </div>
+              {onEmptyTrash && !trashLoading && trashItems.length > 0 && (
+                <div className="flex min-w-0 flex-wrap items-center justify-end gap-2 border-t border-[var(--ov-border-subtle)] pt-3">
+                  {emptyTrash === 'idle' ? (
+                    <button
+                      type="button"
+                      data-testid="notes-trash-empty-btn"
+                      onClick={() => setEmptyTrash('confirm')}
+                      className="ov-btn-ghost min-w-0 px-3 py-1.5 text-[var(--ov-danger)]"
+                    >
+                      {t('notes.trash_empty_action')}
+                    </button>
+                  ) : (
+                    <>
+                      <p role="alert" className="w-full text-[var(--ov-danger)] wrap-anywhere">
+                        {t(emptyTrash === 'failed' ? 'notes.trash_empty_failed' : 'notes.trash_empty_confirm')}
+                      </p>
+                      <button
+                        type="button"
+                        autoFocus
+                        disabled={emptyTrash === 'busy'}
+                        data-testid="notes-trash-empty-cancel"
+                        onClick={() => setEmptyTrash('idle')}
+                        className="ov-btn-ghost min-w-0 px-3 py-1.5"
+                      >
+                        {t('editor.dirty_cancel')}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={emptyTrash === 'busy'}
+                        data-testid="notes-trash-empty-confirm"
+                        onClick={confirmEmptyTrash}
+                        className="min-w-0 rounded-md bg-[var(--ov-danger-solid)] px-3 py-1.5 font-medium text-[var(--ov-danger-solid-fg)] disabled:opacity-60"
+                      >
+                        {t('notes.trash_empty_action')}
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
             </div>
           </div>,
           document.body,

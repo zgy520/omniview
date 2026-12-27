@@ -430,6 +430,7 @@ impl OmniViewEngine {
                 )?)?,
             ),
             "list_trash" => encode_result("notes", action, self.notes_list_trash()?),
+            "empty_trash" => encode_result("notes", action, self.notes_empty_trash()?),
             "restore_notebook" => {
                 self.notes_restore_notebook_args(decode_args::<NotesRestoreNotebookArgs>(
                     "notes", action, payload,

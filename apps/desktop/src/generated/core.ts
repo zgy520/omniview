@@ -449,6 +449,12 @@ export type NotesTrashItem = { kind: NotesTrashItemKind, id: string, title: stri
 
 export type NotesTrashSnapshot = { items: Array<NotesTrashItem>, };
 
+export type NotesEmptyTrashResult = {
+/**
+ * Notebooks, sections and pages erased, counting everything inside a deleted parent.
+ */
+items_erased: number, files_removed: number, };
+
 export type NotesSearchNotebookArgs = { notebookId: string, query: string, limit?: number | null, };
 
 export type NotesSearchHit = { page_id: string, section_id: string, section_title: string, page_title: string, block_id: string | null, snippet: string, };
@@ -566,6 +572,7 @@ export type CoreCommandMap = {
   "notes_move_page": { request: NotesMovePageArgs; response: NotePageSummary };
   "notes_duplicate_page": { request: NotesDuplicatePageArgs; response: NotePageSnapshot };
   "notes_list_trash": { request: undefined; response: NotesTrashSnapshot };
+  "notes_empty_trash": { request: undefined; response: NotesEmptyTrashResult };
   "notes_restore_notebook": { request: NotesRestoreNotebookArgs; response: null };
   "notes_restore_section": { request: NotesRestoreSectionArgs; response: null };
   "notes_restore_page": { request: NotesRestorePageArgs; response: null };
@@ -659,6 +666,7 @@ export const CORE_COMMANDS = {
   notesMovePage: "notes_move_page",
   notesDuplicatePage: "notes_duplicate_page",
   notesListTrash: "notes_list_trash",
+  notesEmptyTrash: "notes_empty_trash",
   notesRestoreNotebook: "notes_restore_notebook",
   notesRestoreSection: "notes_restore_section",
   notesRestorePage: "notes_restore_page",

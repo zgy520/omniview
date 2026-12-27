@@ -470,6 +470,10 @@ export function NotesCanvasWorkspace({
     return snap.items;
   }, []);
 
+  const handleEmptyTrash = useCallback(async () => {
+    await notesClient.emptyTrash();
+  }, []);
+
   const handleRestoreTrashItem = useCallback(
     async (item: NotesTrashItem) => {
       await runSafe(async () => {
@@ -522,6 +526,7 @@ export function NotesCanvasWorkspace({
           onSelectSearchHit={(hit) => void handleSelectSearchHit(hit)}
           onLoadTrash={handleLoadTrash}
           onRestoreTrashItem={handleRestoreTrashItem}
+          onEmptyTrash={handleEmptyTrash}
         />
       )}
 

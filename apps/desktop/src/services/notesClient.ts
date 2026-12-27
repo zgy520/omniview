@@ -7,6 +7,7 @@ import {
   type NotebookSummary,
   type NotesAppendBlockResult,
   type NotesAttachmentMode,
+  type NotesEmptyTrashResult,
   type NotesExportResult,
   type NotesExportScope,
   type NotesImportResult,
@@ -93,6 +94,10 @@ export const notesClient = {
 
   async listTrash(): Promise<NotesTrashSnapshot> {
     return invokeCoreCommand(CORE_COMMANDS.notesListTrash, undefined);
+  },
+
+  async emptyTrash(): Promise<NotesEmptyTrashResult> {
+    return invokeCoreCommand(CORE_COMMANDS.notesEmptyTrash, undefined);
   },
 
   async restoreNotebook(notebookId: string): Promise<void> {

@@ -7,11 +7,12 @@ use omniview_core::{
     NotebookSummary, NotesAppendBlockResult, NotesAppendDocRefArgs, NotesAttachmentMode,
     NotesCasPort, NotesCreateNotebookArgs, NotesCreatePageArgs, NotesCreateSectionArgs,
     NotesDeleteNotebookArgs, NotesDeletePageArgs, NotesDeleteSectionArgs, NotesDuplicatePageArgs,
-    NotesEnsureDefaultPageArgs, NotesExportMarkdownArgs, NotesExportOvnoteArgs, NotesExportResult,
-    NotesImportOvnoteArgs, NotesImportResult, NotesIngestAttachmentResult, NotesIngestFileUriArgs,
-    NotesLoadPageArgs, NotesMovePageArgs, NotesMoveSectionArgs, NotesPort, NotesProbeFileResult,
-    NotesProbeFileUriArgs, NotesRegisterLinkedAttachmentArgs, NotesRenameNotebookArgs,
-    NotesRenamePageArgs, NotesRenameSectionArgs, NotesReorderPagesArgs, NotesReorderSectionsArgs,
+    NotesEmptyTrashResult, NotesEnsureDefaultPageArgs, NotesExportMarkdownArgs,
+    NotesExportOvnoteArgs, NotesExportResult, NotesImportOvnoteArgs, NotesImportResult,
+    NotesIngestAttachmentResult, NotesIngestFileUriArgs, NotesLoadPageArgs, NotesMovePageArgs,
+    NotesMoveSectionArgs, NotesPort, NotesProbeFileResult, NotesProbeFileUriArgs,
+    NotesRegisterLinkedAttachmentArgs, NotesRenameNotebookArgs, NotesRenamePageArgs,
+    NotesRenameSectionArgs, NotesReorderPagesArgs, NotesReorderSectionsArgs,
     NotesRestoreNotebookArgs, NotesRestorePageArgs, NotesRestoreSectionArgs,
     NotesSavePagePatchArgs, NotesSearchHit, NotesSearchNotebookArgs, NotesStoragePort,
     NotesTrashSnapshot, NotesTreeSnapshot, ResourceUri, MAX_CANVAS_MANAGED_ATTACHMENT_BYTES,
@@ -167,6 +168,22 @@ impl NotesService {
 
     fn next_hlc(&self) -> String {
         self.clock.now().to_canonical()
+    }
+
+    /// Whether every attachment of the block is a managed file that is really there.
+    fn has_own_copy(&self, block: &CanvasBlockDto) -> bool {
+        !block.attachment_ids.is_empty()
+            && block.attachment_ids.iter().all(|id| {
+                self.storage
+                    .get_attachment(id)
+                    .ok()
+                    .flatten()
+                    .filter(|att| att.storage_mode == NotesAttachmentMode::Managed)
+                    .and_then(|att| {
+                        cas::cas_object_uri(&self.app_data_uri, &att.blake3_hash, &att.mime).ok()
+                    })
+                    .is_some_and(|uri| self.cas.exists(&uri).unwrap_or(false))
+            })
     }
 
     fn mark_missing_revived_attachments(&self, revived: &[(String, String)], now_ms: i64) {
@@ -387,6 +404,24 @@ impl NotesPort for NotesService {
         self.storage.list_trash()
     }
 
+    fn empty_trash(&self) -> Result<NotesEmptyTrashResult, AppError> {
+        // Holds off new attachments, so one with the same content is not removed underneath.
+        let _guard = self.cas_gc_lock.lock().unwrap_or_else(|p| p.into_inner());
+        let erased = self.storage.empty_trash(&self.next_hlc(), now_unix_ms())?;
+        // The content is gone already. A file that cannot be removed now is retried next time.
+        let files_removed = cas::gc_unreferenced_managed(
+            self.storage.as_ref(),
+            self.cas.as_ref(),
+            &self.app_data_uri,
+            Some(&erased.attachment_ids),
+        )
+        .unwrap_or(0);
+        Ok(NotesEmptyTrashResult {
+            items_erased: erased.items,
+            files_removed: u32::try_from(files_removed).unwrap_or(u32::MAX),
+        })
+    }
+
     fn restore_notebook(&self, args: NotesRestoreNotebookArgs) -> Result<(), AppError> {
         let now_ms = now_unix_ms();
         let revived = self
@@ -428,7 +463,12 @@ impl NotesPort for NotesService {
     }
 
     fn load_page(&self, args: NotesLoadPageArgs) -> Result<NotePageSnapshot, AppError> {
-        self.storage.load_page(&args.page_id, &self.device_id)
+        let mut page = self.storage.load_page(&args.page_id, &self.device_id)?;
+        // Older versions marked a block missing when only the imported original was deleted.
+        for block in page.blocks.iter_mut().filter(|b| b.source_missing) {
+            block.source_missing = !self.has_own_copy(block);
+        }
+        Ok(page)
     }
 
     fn save_page_patch(&self, args: NotesSavePagePatchArgs) -> Result<(), AppError> {
@@ -713,7 +753,12 @@ impl NotesPort for NotesService {
 
     fn gc_unreferenced_attachments(&self) -> Result<u64, AppError> {
         let _guard = self.cas_gc_lock.lock().unwrap_or_else(|p| p.into_inner());
-        cas::gc_unreferenced_managed(self.storage.as_ref(), self.cas.as_ref(), &self.app_data_uri)
+        cas::gc_unreferenced_managed(
+            self.storage.as_ref(),
+            self.cas.as_ref(),
+            &self.app_data_uri,
+            None,
+        )
     }
 
     fn on_resource_mutated(

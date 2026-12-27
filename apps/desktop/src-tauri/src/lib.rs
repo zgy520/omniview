@@ -433,6 +433,7 @@ pub fn run() {
             commands::notes::notes_move_page,
             commands::notes::notes_duplicate_page,
             commands::notes::notes_list_trash,
+            commands::notes::notes_empty_trash,
             commands::notes::notes_restore_notebook,
             commands::notes::notes_restore_section,
             commands::notes::notes_restore_page,
