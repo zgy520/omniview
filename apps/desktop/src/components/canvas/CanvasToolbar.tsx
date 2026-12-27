@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { CanvasEdgeDto } from '../../generated/core';
+import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 import {
   IconBraces,
   IconCheck,
@@ -15,6 +16,7 @@ import {
 } from '../Icons';
 import { ViewerMoreMenu } from '../ViewerMoreMenu';
 import {
+  isHexColor,
   parseEdgeStyle,
   TEXT_ALIGN_KINDS,
   TEXT_FONT_FAMILIES,
@@ -24,6 +26,7 @@ import {
   type EdgeCurveKind,
   type TextAlignKind,
   type TextCardBg,
+  type TextCardBgPreset,
   type TextFontFamily,
   type TextVerticalAlignKind,
 } from './blockSchemas';
@@ -52,6 +55,7 @@ export interface CanvasTextFormatActions {
   onDivider: () => void;
   onCode: () => void;
   onSetBg: (bg: TextCardBg) => void;
+  onPreviewBg: (bg: TextCardBg | null) => void;
   onSetTextColor: (color: string, commit?: boolean) => void;
   onSetFontFamily: (family: TextFontFamily) => void;
   onSetFontSize: (size: number) => void;
@@ -114,13 +118,105 @@ function renderVAlignIcon(vAlign: TextVerticalAlignKind) {
   );
 }
 
-const BG_SWATCHES: { id: TextCardBg; className: string }[] = [
-  { id: 'default', className: 'bg-[var(--ov-surface)]' },
-  { id: 'yellow', className: 'bg-[var(--ov-hl-0-bg)]' },
-  { id: 'blue', className: 'bg-[var(--ov-hl-1-bg)]' },
-  { id: 'green', className: 'bg-[var(--ov-hl-3-bg)]' },
-  { id: 'rose', className: 'bg-[var(--ov-hl-2-bg)]' },
-];
+const BG_SWATCHES: Record<TextCardBgPreset, string> = {
+  default: '--ov-surface',
+  yellow: '--ov-hl-0-bg',
+  blue: '--ov-hl-1-bg',
+  green: '--ov-hl-3-bg',
+  rose: '--ov-hl-2-bg',
+};
+
+function BackgroundPicker({ format, close }: { format: CanvasTextFormatActions; close: () => void }) {
+  const { t } = useTranslation('common');
+  const panelRef = useRef<HTMLDivElement>(null);
+  const savedRange = useRef<Range | null>(null);
+  const [presetHex, setPresetHex] = useState<string>();
+  const preview = useRef(format.onPreviewBg);
+  preview.current = format.onPreviewBg;
+
+  useLayoutEffect(() => {
+    const { bg } = format;
+    if (isHexColor(bg)) return;
+    const value = getComputedStyle(panelRef.current!).getPropertyValue(BG_SWATCHES[bg]).trim();
+    setPresetHex(isHexColor(value) ? value : undefined);
+  }, [format.bg]);
+
+  useLayoutEffect(() => {
+    const panel = panelRef.current!;
+    const toolbar = panel.closest<HTMLElement>('[role="toolbar"]')!;
+    const canvas = toolbar.closest<HTMLElement>('.ov-canvas-stage-root');
+    const trigger = panel.previousElementSibling as HTMLElement;
+    // The swatches may wrap to the beginning of a new row in a narrow pane.
+    const place = () => {
+      const rtl = getComputedStyle(toolbar).direction === 'rtl';
+      const end = rtl ? toolbar.clientWidth - trigger.offsetLeft : trigger.offsetLeft + trigger.offsetWidth;
+      panel.style.insetInlineStart = `${Math.max(0, Math.min(end, toolbar.clientWidth) - panel.offsetWidth)}px`;
+      if (canvas) panel.style.maxBlockSize = `${Math.max(0, canvas.clientHeight - toolbar.offsetHeight - 8)}px`;
+    };
+    place();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(place);
+    observer?.observe(toolbar);
+    if (canvas) observer?.observe(canvas);
+    const restoreEditor = () => {
+      const range = savedRange.current;
+      savedRange.current = null;
+      const editor = canvas?.querySelector<HTMLElement>('.ov-wysiwyg-editor');
+      if (!editor || !panel.contains(document.activeElement)) return;
+      editor.focus({ preventScroll: true });
+      if (range && editor.contains(range.commonAncestorContainer)) {
+        const selection = window.getSelection();
+        selection?.removeAllRanges();
+        selection?.addRange(range);
+      }
+    };
+    const pointerDown = (event: PointerEvent) => {
+      if (event.target instanceof HTMLInputElement && panel.contains(event.target)) {
+        const selection = window.getSelection();
+        if (!panel.contains(document.activeElement) && selection?.rangeCount) {
+          savedRange.current = selection.getRangeAt(0).cloneRange();
+        }
+      } else {
+        restoreEditor();
+        if (!panel.contains(event.target as Node) && !trigger.contains(event.target as Node)) close();
+      }
+    };
+    document.addEventListener('pointerdown', pointerDown, true);
+    const dismiss = registerDismissible(DISMISS_PRIORITY.POPOVER, () => {
+      close();
+      return true;
+    });
+    return () => {
+      observer?.disconnect();
+      document.removeEventListener('pointerdown', pointerDown, true);
+      dismiss();
+      restoreEditor();
+      preview.current(null);
+    };
+  }, [close]);
+
+  return (
+    <div
+      ref={panelRef}
+      role="dialog"
+      aria-label={t('notes.color_custom')}
+      data-ov-bg-picker="true"
+      data-testid="richtext-bg-menu"
+      className="ov-popover absolute top-full z-40 mt-1 w-56 max-w-full overflow-y-auto rounded-xl shadow-xl"
+    >
+      <ColorSpectrumPicker
+        background
+        value={isHexColor(format.bg) ? format.bg : presetHex}
+        onChange={(color, commit) => {
+          if (color !== 'default' && !isHexColor(color)) return;
+          if (commit) format.onSetBg(color);
+          else format.onPreviewBg(color);
+        }}
+        onCancelPreview={() => format.onPreviewBg(null)}
+        onClose={close}
+      />
+    </div>
+  );
+}
 
 export interface CanvasToolbarProps {
   sidebarOpen: boolean;
@@ -176,7 +272,8 @@ export function CanvasToolbar({
   onExportMarkdownDir,
 }: CanvasToolbarProps) {
   const { t } = useTranslation('common');
-  const [openFmtPopover, setOpenFmtPopover] = useState<'font' | 'size' | 'color' | 'align' | null>(null);
+  const [openFmtPopover, setOpenFmtPopover] = useState<'font' | 'size' | 'color' | 'align' | 'bg' | null>(null);
+  const closeFmtPopover = useCallback(() => setOpenFmtPopover(null), []);
   const fmtPopWrapRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -184,7 +281,7 @@ export function CanvasToolbar({
   }, [textFormat]);
 
   useEffect(() => {
-    if (!openFmtPopover) return;
+    if (!openFmtPopover || openFmtPopover === 'bg') return;
     const onPointerDown = (ev: PointerEvent) => {
       if (!fmtPopWrapRef.current?.contains(ev.target as Node)) {
         setOpenFmtPopover(null);
@@ -265,7 +362,7 @@ export function CanvasToolbar({
             ref={fmtPopWrapRef}
             data-testid="canvas-text-format-bar"
             onMouseDown={(ev) => ev.preventDefault()}
-            className="flex shrink-0 flex-wrap items-center gap-0.5"
+            className="flex min-w-0 max-w-full shrink-0 flex-wrap items-center gap-0.5"
           >
             <span className="ov-divider" aria-hidden="true" />
             <div className="relative shrink-0">
@@ -657,22 +754,36 @@ export function CanvasToolbar({
               <IconSaveAs size={14} />
             </button>
             <div className="ms-1 flex shrink-0 items-center gap-1 border-s border-[var(--ov-border-subtle)] ps-1.5">
-              {BG_SWATCHES.map((sw) => (
+              {(Object.keys(BG_SWATCHES) as TextCardBgPreset[]).map(bg => (
                 <button
-                  key={sw.id}
+                  key={bg}
                   type="button"
-                  data-testid={`richtext-bg-${sw.id}`}
-                  aria-label={t(`notes.color_${sw.id}`)}
-                  title={t(`notes.color_${sw.id}`)}
-                  aria-pressed={textFormat.bg === sw.id}
-                  onClick={() => textFormat.onSetBg(sw.id)}
-                  className={`h-3.5 w-3.5 rounded-full border ${sw.className} ${
-                    textFormat.bg === sw.id
+                  data-testid={`richtext-bg-${bg}`}
+                  aria-label={t(`notes.color_${bg}`)}
+                  title={t(`notes.color_${bg}`)}
+                  aria-pressed={textFormat.bg === bg}
+                  onClick={() => textFormat.onSetBg(bg)}
+                  style={{ backgroundColor: `var(${BG_SWATCHES[bg]})` }}
+                  className={`h-3.5 w-3.5 rounded-full border ${
+                    textFormat.bg === bg
                       ? 'border-[var(--ov-fg)] ring-1 ring-[var(--ov-fg)]/40'
                       : 'border-[var(--ov-border)]'
                   }`}
                 />
               ))}
+              <button
+                type="button"
+                data-testid="richtext-bg-custom"
+                title={t('notes.color_custom')}
+                aria-label={t('notes.color_custom')}
+                aria-haspopup="dialog"
+                aria-expanded={openFmtPopover === 'bg'}
+                aria-pressed={isHexColor(textFormat.bg)}
+                onClick={() => setOpenFmtPopover(p => p === 'bg' ? null : 'bg')}
+                className="h-3.5 w-3.5 rounded-full border border-[var(--ov-border)] aria-pressed:border-[var(--ov-fg)] aria-pressed:ring-1 aria-pressed:ring-[var(--ov-fg)]/40"
+                style={{ background: isHexColor(textFormat.bg) ? textFormat.bg : 'conic-gradient(#f44,#fd4,#4d8,#4df,#75f,#f5b,#f44)' }}
+              />
+              {openFmtPopover === 'bg' && <BackgroundPicker format={textFormat} close={closeFmtPopover} />}
             </div>
           </div>
         )}

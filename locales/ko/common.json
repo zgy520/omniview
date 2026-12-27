@@ -2141,6 +2141,8 @@
     "color_blue": "파란색 배경",
     "color_green": "초록색 배경",
     "color_rose": "장미색 배경",
+    "color_custom": "사용자 지정 배경색",
+    "color_hex": "16진수 색상 코드 (#RRGGBB)",
     "delete_confirm_title": "삭제 확인",
     "delete_confirm_desc": "\"{name}\"을(를) 삭제하시겠습니까? 바로 되돌릴 수 없습니다.",
     "open_in_new_tab": "새 탭에서 열기",

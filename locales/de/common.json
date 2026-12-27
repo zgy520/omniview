@@ -2141,6 +2141,8 @@
     "color_blue": "Blauer Hintergrund",
     "color_green": "Grüner Hintergrund",
     "color_rose": "Rosafarbener Hintergrund",
+    "color_custom": "Eigene Hintergrundfarbe",
+    "color_hex": "Hex-Farbwert (#RRGGBB)",
     "delete_confirm_title": "Löschen bestätigen",
     "delete_confirm_desc": "„{name}“ wirklich löschen? Dies kann nicht direkt rückgängig gemacht werden.",
     "open_in_new_tab": "In neuem Tab öffnen",

@@ -2141,6 +2141,8 @@
     "color_blue": "青色の背景",
     "color_green": "緑色の背景",
     "color_rose": "ピンク色の背景",
+    "color_custom": "背景色をカスタマイズ",
+    "color_hex": "16 進カラーコード (#RRGGBB)",
     "delete_confirm_title": "削除の確認",
     "delete_confirm_desc": "「{name}」を削除しますか？この操作は直接元に戻せません。",
     "open_in_new_tab": "新しいタブで開く",

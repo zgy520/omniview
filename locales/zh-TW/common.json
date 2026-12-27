@@ -2141,6 +2141,8 @@
     "color_blue": "藍色底色",
     "color_green": "綠色底色",
     "color_rose": "玫紅底色",
+    "color_custom": "自訂底色",
+    "color_hex": "十六進位色碼 (#RRGGBB)",
     "delete_confirm_title": "確認刪除",
     "delete_confirm_desc": "確定要刪除「{name}」嗎？此操作無法直接復原。",
     "open_in_new_tab": "在新分頁開啟",

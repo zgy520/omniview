@@ -99,7 +99,9 @@ function initialHexForValue(value?: string): string {
 
 export interface ColorSpectrumPickerProps {
   value?: string;
+  background?: boolean;
   onChange: (color: string, commit: boolean) => void;
+  onCancelPreview?: () => void;
   onClose?: () => void;
 }
 
@@ -109,10 +111,14 @@ export interface ColorSpectrumPickerProps {
  */
 export function ColorSpectrumPicker({
   value,
+  background = false,
   onChange,
+  onCancelPreview,
   onClose,
 }: ColorSpectrumPickerProps) {
   const { t } = useTranslation('common');
+  const label = t(background ? 'notes.color_custom' : 'notes.fmt_text_color');
+  const [draft, setDraft] = useState<string | null>(null);
   const [hsv, setHsv] = useState(() => hexToHsv(initialHexForValue(value)));
   const hsvRef = useRef(hsv);
   hsvRef.current = hsv;
@@ -125,6 +131,10 @@ export function ColorSpectrumPicker({
   useEffect(() => {
     if (svDragRef.current || hueDragRef.current) return;
     if (value && HEX_COLOR_RE.test(value)) {
+      // Achromatic colors have no hue; retain the user's slider position until
+      // they raise saturation/brightness instead of jumping back to red.
+      const current = hsvRef.current;
+      if (value.toLowerCase() === hsvToHex(current.h, current.s, current.v)) return;
       const next = hexToHsv(value);
       hsvRef.current = next;
       setHsv(next);
@@ -137,6 +147,12 @@ export function ColorSpectrumPicker({
 
   const currentHex = hsvToHex(hsv.h, hsv.s, hsv.v);
   const pureHueHex = hsvToHex(hsv.h, 1, 1);
+  const cancelDrag = () => {
+    if (!svDragRef.current && !hueDragRef.current) return;
+    svDragRef.current = hueDragRef.current = false;
+    setHsv(hexToHsv(initialHexForValue(value)));
+    onCancelPreview?.();
+  };
 
   const updateSvFromPointer = (clientX: number, clientY: number, commit: boolean) => {
     const rect = svPadRef.current?.getBoundingClientRect();
@@ -165,44 +181,47 @@ export function ColorSpectrumPicker({
         ev.preventDefault();
         ev.stopPropagation();
       }}
-      className="flex w-56 flex-col gap-2.5 p-2.5"
+      className="flex w-full min-w-0 flex-col gap-2.5 p-2.5"
     >
       {/* 8 theme-adaptive preset swatches */}
-      <div className="flex items-center justify-between gap-1">
-        {TEXT_COLOR_KEYS.map((colorKey) => {
-          const active = (value ?? 'default') === colorKey;
-          return (
-            <button
-              key={colorKey}
-              type="button"
-              role="menuitemradio"
-              aria-checked={active}
-              aria-label={t(`notes.text_color_${colorKey}`)}
-              title={t(`notes.text_color_${colorKey}`)}
-              data-testid={`richtext-text-color-${colorKey}`}
-              onClick={() => {
-                onChange(colorKey, true);
-                onClose?.();
-              }}
-              className={`h-5 w-5 shrink-0 rounded-full border transition-transform hover:scale-110 ${
-                active
-                  ? 'border-[var(--ov-fg)] ring-2 ring-[var(--ov-fg)]/35'
-                  : 'border-[var(--ov-border)]'
-              }`}
-              style={{ backgroundColor: NAMED_COLOR_CSS[colorKey] }}
-            />
-          );
-        })}
-      </div>
+      {!background && (
+        <div className="flex items-center justify-between gap-1">
+          {TEXT_COLOR_KEYS.map((colorKey) => {
+            const active = (value ?? 'default') === colorKey;
+            return (
+              <button
+                key={colorKey}
+                type="button"
+                role="menuitemradio"
+                aria-checked={active}
+                aria-label={t(`notes.text_color_${colorKey}`)}
+                title={t(`notes.text_color_${colorKey}`)}
+                data-testid={`richtext-text-color-${colorKey}`}
+                onClick={() => {
+                  onChange(colorKey, true);
+                  onClose?.();
+                }}
+                className={`h-5 w-5 shrink-0 rounded-full border transition-transform hover:scale-110 ${
+                  active
+                    ? 'border-[var(--ov-fg)] ring-2 ring-[var(--ov-fg)]/35'
+                    : 'border-[var(--ov-border)]'
+                }`}
+                style={{ backgroundColor: NAMED_COLOR_CSS[colorKey] }}
+              />
+            );
+          })}
+        </div>
+      )}
 
       {/* 2D Saturation / Value spectrum pad */}
       <div
         ref={svPadRef}
         role="application"
-        aria-label={t('notes.fmt_text_color')}
+        aria-label={label}
         data-testid="richtext-color-sv-pad"
         onPointerDown={(ev) => {
           ev.preventDefault();
+          setDraft(null);
           svDragRef.current = true;
           ev.currentTarget.setPointerCapture?.(ev.pointerId);
           updateSvFromPointer(ev.clientX, ev.clientY, false);
@@ -216,15 +235,14 @@ export function ColorSpectrumPicker({
           svDragRef.current = false;
           updateSvFromPointer(ev.clientX, ev.clientY, true);
         }}
-        onPointerCancel={() => {
-          svDragRef.current = false;
-        }}
+        onPointerCancel={cancelDrag}
+        onLostPointerCapture={cancelDrag}
         style={{
           backgroundColor: pureHueHex,
           backgroundImage:
             'linear-gradient(to top, #000000, transparent), linear-gradient(to right, #ffffff, transparent)',
         }}
-        className="relative h-24 w-full cursor-crosshair select-none overflow-hidden rounded-lg border border-[var(--ov-border)]"
+        className="relative h-24 w-full touch-none cursor-crosshair select-none overflow-hidden rounded-lg border border-[var(--ov-border)]"
       >
         <span
           aria-hidden="true"
@@ -241,13 +259,14 @@ export function ColorSpectrumPicker({
       <div
         ref={hueRef}
         role="slider"
-        aria-label={t('notes.fmt_text_color')}
+        aria-label={label}
         aria-valuemin={0}
         aria-valuemax={360}
         aria-valuenow={Math.round(hsv.h)}
         data-testid="richtext-color-hue-slider"
         onPointerDown={(ev) => {
           ev.preventDefault();
+          setDraft(null);
           hueDragRef.current = true;
           ev.currentTarget.setPointerCapture?.(ev.pointerId);
           updateHueFromPointer(ev.clientX, false);
@@ -261,14 +280,13 @@ export function ColorSpectrumPicker({
           hueDragRef.current = false;
           updateHueFromPointer(ev.clientX, true);
         }}
-        onPointerCancel={() => {
-          hueDragRef.current = false;
-        }}
+        onPointerCancel={cancelDrag}
+        onLostPointerCapture={cancelDrag}
         style={{
           background:
             'linear-gradient(to right, #ff0000 0%, #ffff00 17%, #00ff00 33%, #00ffff 50%, #0000ff 67%, #ff00ff 83%, #ff0000 100%)',
         }}
-        className="relative h-3 w-full cursor-ew-resize select-none rounded-full border border-[var(--ov-border)]"
+        className="relative h-3 w-full touch-none cursor-ew-resize select-none rounded-full border border-[var(--ov-border)]"
       >
         <span
           aria-hidden="true"
@@ -281,19 +299,55 @@ export function ColorSpectrumPicker({
       </div>
 
       {/* Preview hex readout & reset action */}
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
           <span
             aria-hidden="true"
             style={{ backgroundColor: currentHex }}
             className="h-4 w-4 shrink-0 rounded border border-[var(--ov-border)]"
           />
-          <span
-            data-testid="richtext-color-hex-value"
-            className="ov-num font-mono text-[11px] font-medium text-[var(--ov-fg)]"
-          >
-            {currentHex.toUpperCase()}
-          </span>
+          {background ? (
+            <input
+              type="text"
+              dir="ltr"
+              spellCheck={false}
+              autoComplete="off"
+              aria-label={t('notes.color_hex')}
+              title={t('notes.color_hex')}
+              data-testid="richtext-bg-hex"
+              aria-invalid={draft !== null && !HEX_COLOR_RE.test(draft)}
+              value={draft ?? currentHex.toUpperCase()}
+              onMouseDown={ev => ev.stopPropagation()}
+              onFocus={ev => ev.currentTarget.select()}
+              onChange={ev => {
+                const raw = ev.currentTarget.value.trim();
+                setDraft(raw);
+                if (HEX_COLOR_RE.test(raw)) {
+                  setHsv(hexToHsv(raw));
+                  onChange(raw.toLowerCase(), true);
+                }
+              }}
+              onBlur={() => setDraft(null)}
+              onKeyDown={ev => {
+                ev.stopPropagation();
+                if (ev.key === 'Enter' && !ev.nativeEvent.isComposing) {
+                  ev.preventDefault();
+                  if (draft !== null && !HEX_COLOR_RE.test(draft)) return;
+                  if (draft === null) onChange(currentHex, true);
+                  onClose?.();
+                }
+              }}
+              onPaste={ev => ev.stopPropagation()}
+              className="w-[9ch] min-w-0 rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] px-1 py-0.5 font-mono text-xs aria-invalid:border-[var(--ov-danger)]"
+            />
+          ) : (
+            <span
+              data-testid="richtext-color-hex-value"
+              className="ov-num font-mono text-[11px] font-medium text-[var(--ov-fg)]"
+            >
+              {currentHex.toUpperCase()}
+            </span>
+          )}
         </div>
         <button
           type="button"
@@ -301,9 +355,9 @@ export function ColorSpectrumPicker({
             onChange('default', true);
             onClose?.();
           }}
-          className="ov-btn-ghost h-6 shrink-0 px-2 text-[11px] text-[var(--ov-muted)] hover:text-[var(--ov-fg)]"
+          className="ov-btn-ghost min-h-6 min-w-0 max-w-full wrap-anywhere px-2 text-[11px] text-[var(--ov-muted)] hover:text-[var(--ov-fg)]"
         >
-          {t('notes.text_color_default')}
+          {t(background ? 'notes.color_default' : 'notes.text_color_default')}
         </button>
       </div>
     </div>

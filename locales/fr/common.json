@@ -2141,6 +2141,8 @@
     "color_blue": "Fond bleu",
     "color_green": "Fond vert",
     "color_rose": "Fond rose",
+    "color_custom": "Couleur de fond personnalisée",
+    "color_hex": "Couleur hexadécimale (#RRGGBB)",
     "delete_confirm_title": "Confirmer la suppression",
     "delete_confirm_desc": "Supprimer « {name} » ? Cette action ne peut pas être annulée directement.",
     "open_in_new_tab": "Ouvrir dans un nouvel onglet",

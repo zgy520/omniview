@@ -3019,6 +3019,13 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       viewport: { x: 0, y: 0, zoom: 1 },
       blocks: [
         {
+          id: 'b-fill', page_id: longPage.id, block_type: 'text',
+          x: 330, y: 210, w: 220, h: 140, z_index: 4,
+          payload_json: JSON.stringify({ text: LONG_FILE, bg: '#12abef' }),
+          source_uri: null, anchor_json: null, fallback_text: null, attachment_ids: [],
+          source_missing: false, schema_version: 1, updated_at: 1,
+        },
+        {
           id: 'b-ref',
           page_id: longPage.id,
           block_type: 'doc_ref',
@@ -3101,6 +3108,15 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       locale,
     );
     await screen.findByTestId('notes-canvas-stage');
+    const block = await screen.findByTestId('canvas-block-text');
+    fireEvent.mouseDown(block, { button: 0, clientX: 344, clientY: 228 });
+    fireEvent.mouseUp(block, { button: 0, clientX: 344, clientY: 228 });
+    fireEvent.click(await screen.findByTestId('richtext-bg-custom'));
+    expect(screen.getByTestId('richtext-bg-hex')).toHaveValue('#12ABEF');
+    assertNoLayoutViolations();
+    fireEvent.keyDown(screen.getByTestId('canvas-block-textarea'), { key: 'Escape' });
+    expect(screen.queryByTestId('richtext-bg-menu')).toBeNull();
+    fireEvent.blur(screen.getByTestId('canvas-block-textarea'));
     fireEvent.click(screen.getByTestId('canvas-search-btn'));
     await screen.findByTestId('canvas-search-bar');
     assertNoLayoutViolations();

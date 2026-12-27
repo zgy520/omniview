@@ -64,6 +64,76 @@ const saveStatus = "text(id('canvas-save-status'))";
 
 export const phase2 = [
   {
+    name: 'phase2-canvas-custom-fill',
+    checks: ['P2-19a:1', 'P2-19a:2'],
+    async run(ui, app) {
+      const editor = `id('canvas-block-textarea')`;
+      const picker = `id('richtext-bg-custom')`;
+      const hex = `id('richtext-bg-hex')`;
+      const tint = `${editor}.parentElement.style.backgroundColor`;
+      await ui.click(`id('home-open-notes-btn')`);
+      await ui.wait(`visible(id('notes-canvas-stage')) && !!q('[data-testid^="notes-page-item-"]')`);
+      const page = await ui.read(`q('[data-testid^="notes-page-item-"]').dataset.testid`);
+      await ui.click(`id('canvas-add-text-btn')`);
+      await ui.wait(`visible(${editor})`);
+      await ui.type('Fill this');
+      for (let i = 0; i < 4; ++i) await ui.key('ArrowLeft', 8);
+      await ui.click(`id('richtext-bg-yellow')`);
+      await ui.click(picker);
+      await ui.expect('spectrum starts at selected preset', `${hex}.value.toLowerCase() === getComputedStyle(${picker}).getPropertyValue('--ov-hl-0-bg').trim().toLowerCase()`);
+      const pad = await ui.point(`id('richtext-color-sv-pad')`);
+      const mouse = (type, dx) => app.send('Input.dispatchMouseEvent', {
+        type, x: pad.x + dx, y: pad.y, button: 'left', clickCount: 1, buttons: type === 'mouseReleased' ? 0 : 1,
+      });
+      await mouse('mousePressed', -30);
+      const first = await ui.wait(tint);
+      await mouse('mouseMoved', 10);
+      await ui.expect('preview changes before release, selection preserved',
+        `${tint} !== '${first}' && active() === ${editor} && getSelection().toString() === 'this'`);
+      await mouse('mouseMoved', 40);
+      await mouse('mouseReleased', 40);
+      const chosen = await ui.read(tint);
+      await ui.expect('drag committed', `${picker}.ariaPressed === 'true' && ${tint} !== ''`);
+      await ui.ctrl('z');
+      await ui.expect('one undo restores preset', `id('richtext-bg-yellow').ariaPressed === 'true' && !${tint}`);
+      await ui.ctrl('y');
+      await ui.expect('redo restores custom color', `${tint} === '${chosen}'`);
+      await ui.click(hex);
+      await ui.ctrl('a');
+      await ui.type('#12ABEF');
+      await ui.key('Enter');
+      await ui.expect('hex input returns focus and selection',
+        `active() === ${editor} && getSelection().toString() === 'this' && !${hex} && ${tint} === 'rgba(18, 171, 239, 0.4)'`);
+      await ui.click(picker);
+      await ui.click(hex);
+      await ui.ctrl('a');
+      await ui.type('#invalid');
+      await ui.key('Escape');
+      await ui.expect('invalid input leaves editor and tint intact', `active() === ${editor} && !${hex} && ${tint} === 'rgba(18, 171, 239, 0.4)'`);
+      await ui.key('Escape');
+      await ui.ctrl('s');
+      await ui.wait(`${saveStatus}.includes('Saved')`);
+      await ui.click(`id('notes-pages-add-btn')`);
+      await ui.wait(`!id('canvas-richtext-rendered') && all('[data-testid^="notes-page-item-"]').length === 2`);
+      await ui.click(`id('${page}')`);
+      await ui.expect('persisted tint and unmodified text', `id('canvas-richtext-rendered')?.style.backgroundColor === 'rgba(18, 171, 239, 0.4)' && text(id('canvas-richtext-rendered')) === 'Fill this'`);
+      await ui.click(`id('canvas-block-text')`);
+      await ui.click(`id('richtext-bg-default')`);
+      await ui.expect('clear returns to default', `!${tint} && ${picker}.ariaPressed === 'false'`);
+      await app.send('Emulation.setDeviceMetricsOverride', { width: 760, height: 620, deviceScaleFactor: 1, mobile: false });
+      await ui.click(picker);
+      await ui.expect('custom fill fits wrapped toolbar in narrow canvas', `(() => {
+        const panel = id('richtext-bg-menu'), canvas = id('notes-canvas-stage-root').getBoundingClientRect();
+        const bounds = panel.getBoundingClientRect();
+        return bounds.left >= canvas.left && bounds.right <= canvas.right && bounds.bottom <= canvas.bottom
+          && panel.scrollWidth <= panel.clientWidth && ${hex}.scrollWidth <= ${hex}.clientWidth;
+      })()`);
+      await ui.click(`id('richtext-color-hue-slider')`);
+      await ui.click(`q('button', id('richtext-bg-menu'))`);
+      await ui.expect('reset from palette closes it without leaving edit mode', `!${hex} && !${tint} && active() === ${editor}`);
+    },
+  },
+  {
     name: 'phase2-canvas-nested-lists',
     checks: ['P2-21a:1', 'P2-21a:2', 'P2-21a:3'],
     async run(ui, app) {

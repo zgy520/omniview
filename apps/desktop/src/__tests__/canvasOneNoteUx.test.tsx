@@ -9,6 +9,7 @@ import {
 } from '../components/canvas/imageSizing';
 import { NotesCanvasWorkspace } from '../components/canvas/NotesCanvasWorkspace';
 import { RichTextBlock } from '../components/canvas/blocks/RichTextBlock';
+import { parseTextPayload } from '../components/canvas/blockSchemas';
 import { domToMarkdown } from '../components/canvas/wysiwygMarkdown';
 import { hexToHsv, hsvToHex } from '../components/canvas/ColorSpectrumPicker';
 import { notesClient } from '../services/notesClient';
@@ -798,6 +799,49 @@ describe('OneNote-style infinite canvas UX', () => {
     expect(rendered.querySelector('span[data-ov-color="purple"]')?.textContent).toBe(
       'Color me and style me',
     );
+  });
+
+  it('accepts only preset or six-digit background colors from saved blocks', () => {
+    const bg = (value: unknown) => parseTextPayload(JSON.stringify({ bg: value })).bg;
+    for (const preset of ['default', 'yellow', 'blue', 'green', 'rose']) expect(bg(preset)).toBe(preset);
+    expect(bg('#00AFcD')).toBe('#00afcd');
+    for (const bad of ['#abc', '#12345678', '#12GGef', 'url(x)', ['#ff0000'], null]) expect(bg(bad)).toBe('default');
+  });
+
+  it('discards a cancelled fill preview and restores the saved color without adding undo history', async () => {
+    setupTreeAndPage({
+      page: { id: 'pg-onenote', section_id: 'sec-1', title: 'Fill', sort_order: 0, updated_at: 100 },
+      viewport: { x: 0, y: 0, zoom: 1 },
+      blocks: [makeTextBlock('b-fill', 80, 80, 'Fill')], edges: [],
+    });
+    await renderWithI18n(<NotesCanvasWorkspace viewId="v-onenote-fill" />);
+    const block = await screen.findByTestId('canvas-block-text');
+    fireEvent.mouseDown(block, { button: 0, clientX: 90, clientY: 96 });
+    fireEvent.mouseUp(block, { button: 0, clientX: 90, clientY: 96 });
+    const editor = await screen.findByTestId('canvas-block-textarea');
+    const fill = editor.parentElement!;
+    fireEvent.click(screen.getByTestId('richtext-bg-rose'));
+    fireEvent.click(screen.getByTestId('richtext-bg-custom'));
+    const hex = screen.getByTestId('richtext-bg-hex');
+    fireEvent.change(hex, { target: { value: '#FF0000' } });
+    expect(fill.style.backgroundColor).toBe('rgba(255, 0, 0, 0.4)');
+    const slider = screen.getByTestId('richtext-color-hue-slider');
+    vi.spyOn(slider, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 120, 12));
+    const down = createEvent.pointerDown(slider);
+    Object.defineProperty(down, 'clientX', { value: 40 });
+    fireEvent(slider, down);
+    expect(fill.style.backgroundColor).toBe('rgba(0, 255, 0, 0.4)');
+    fireEvent.pointerCancel(slider);
+    expect(fill.style.backgroundColor).toBe('rgba(255, 0, 0, 0.4)');
+    expect(hex).toHaveValue('#FF0000');
+    fireEvent.change(hex, { target: { value: '#xxxxxx' } });
+    expect(hex).toHaveAttribute('aria-invalid', 'true');
+    fireEvent.keyDown(hex, { key: 'Enter' });
+    expect(fill.style.backgroundColor).toBe('rgba(255, 0, 0, 0.4)');
+    fireEvent.keyDown(editor, { key: 'Escape' });
+    fireEvent.keyDown(editor, { key: 'z', ctrlKey: true });
+    expect(screen.getByTestId('richtext-bg-rose')).toHaveAttribute('aria-pressed', 'true');
+    expect(fill.style.backgroundColor).toBe('');
   });
 
   it('supports HSV/Hex conversion and custom spectrum color picking without losing editor focus', async () => {

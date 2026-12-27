@@ -92,6 +92,13 @@ flowchart TB
 | 4 · 稳定性加固 | `P2-20` | P0 / 中 | 自测通过，待 Windows 实机 QA | **WYSIWYG 编辑器系统性加固（2026-12-26）**：集中排查并修复 9 项 Chromium/WebView2 DOM 与工具栏缺陷（零新增依赖、零迁移、零 IPC 变更）：① `convertActiveBlock` 保留颜色/粗体/链接等内联节点、支持 `todo`/`ul`/`ol` 双向开关、单条 `<li>` 转换自动拆分列表且首行裸 `#text` 原地替换不留残留符号；② `toggleInlineElement`（高亮/行内代码）改用块级安全包裹（不包 `<p>`、不吞尾 `<br>`、三击不跳行、取消不丢嵌套样式）；③ 行中 `/` 斜杠菜单保留前文；④ 选区气泡栏限宽与色板双行堆叠；⑤ 顶栏移除冗余 `title` 消除双重提示框；⑥ 兼容 Chromium `text-decoration-line` 序列化与活跃态识别。 | ADR-025 | `P2-19` |
 | 4 · 对齐增强 | `P2-21` | P0 / 小 | 自测通过，待 Windows 实机 QA | **文本逐行对齐、编辑态撤销回退、列表/引用/分割线与多块对齐完善（2026-12-26）**：零新增依赖、零迁移（维持 `V008`）、零 IPC 变更。① **逐行水平对齐 + 容器垂直对齐**：水平对齐（左/中/右/两端对齐，支持 `Ctrl+Shift+L/E/R/J`）改为按光标所在行或选中多行生效（`<div data-ov-align="...">`，覆盖段落/标题/列表项/待办/内联图片），支持行级活跃态高亮、块类型转换保留对齐，垂直对齐（顶/垂直居中/底对齐）保持容器级；② **编辑态全量 Undo/Redo 与画布无缝衔接**：本地历史记录完整 `TextBlockPayload`（含对齐、字号、字体、背景色、垂直对齐与正文），顶栏撤销/重做按钮不失焦，空本地栈自动回退画布历史并丢弃空临时输入框；③ **常用块级格式入口**：顶栏补齐无序列表、有序编号、引用、分割线直达按钮与活跃态高亮，斜杠菜单新增 `1.` 有序编号项，新增 `Ctrl+Shift+7/8/9` 快捷键，支持多行选区一键转为统一列表/待办并双向开关、相邻同类型列表自动合并；④ **多块悬浮对齐条**：补齐右对齐、垂直居中、底对齐（完整覆盖 6 向对齐 + ≥3 块水平/垂直等距分布）；⑤ **前导空格修复**：补齐阅读态 `h1`/`h2`/`h3`/待办/列表 `whitespace-pre-wrap` 与单空格前缀剥离；同步 7 语种 6 项新词条。 | ADR-025 | `P2-20` |
 
+<a id="canvas-custom-fill"></a>
+### P2-19a · 无限画布文字块自定义底色（独立分支，2026-12-27，自测通过，待 Windows 人工 QA）
+
+- 五个底色预设末尾新增彩虹按钮。色盘以当前底色为起点，可拖动调色或输入 `#RRGGBB`。文字块按 40% 不透明度填充，按钮显示所选原色。拖动期间只在编辑块预览，松开记一次撤销，取消拖动恢复原色；输入色码回车后恢复正文选区。七语文案已补齐。
+- ADR-010 04、10、12、15：复用画布按需加载的 `ColorSpectrumPicker` 和本地编辑历史。`TextBlockPayload.bg` 兼容既有预设及六位十六进制色值，非法值回退默认；零新增依赖、IPC 或迁移。未测 Windows Release 包体与性能。
+- 自测：`pnpm --dir apps/desktop exec vitest run --silent=true src/__tests__/canvasOneNoteUx.test.tsx src/__tests__/layoutGuard.test.tsx src/__tests__/notesCanvas.test.tsx src/__tests__/notesMediaBlocks.test.tsx src/__tests__/wysiwygMarkdown.test.ts` 109/109。`node tests/e2e/run.mjs phase2-canvas-custom-fill phase2-notes-canvas phase2-canvas-nested-lists` Chrome + Rust 3/3，含实际拖动、选区、撤销重做、切页重开、760×620 窄窗口和恢复默认。`pnpm --dir apps/desktop typecheck`、`python tests/scripts/check_architecture.py` 通过。[人工复核](manual-qa.md#canvas-custom-fill-qa)。
+
 <a id="canvas-nested-lists"></a>
 ### P2-21a · 无限画布多级列表（独立分支，2026-12-27，自测通过，待 Windows 人工 QA）
 

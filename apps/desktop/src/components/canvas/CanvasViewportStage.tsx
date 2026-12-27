@@ -1391,6 +1391,7 @@ export function CanvasViewportStage({
       onDivider: () => activeTextEditorRef.current?.insertDivider(),
       onCode: () => activeTextEditorRef.current?.toggleCode(),
       onSetBg: (nextBg) => activeTextEditorRef.current?.setBg(nextBg),
+      onPreviewBg: (nextBg) => activeTextEditorRef.current?.previewBg(nextBg),
       onSetTextColor: (color, commit) => activeTextEditorRef.current?.setTextColor(color, commit),
       onSetFontFamily: (family) => activeTextEditorRef.current?.setFontFamily(family),
       onSetFontSize: (size) => activeTextEditorRef.current?.setFontSize(size),

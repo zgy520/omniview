@@ -3,7 +3,8 @@ import type { NotesAttachmentMode } from '../../generated/core';
 export const LARGE_MEDIA_THRESHOLD_BYTES = 25 * 1024 * 1024;
 export const MAX_MANAGED_ATTACHMENT_BYTES = 64 * 1024 * 1024;
 
-export type TextCardBg = 'default' | 'yellow' | 'blue' | 'green' | 'rose';
+export type TextCardBgPreset = 'default' | 'yellow' | 'blue' | 'green' | 'rose';
+export type TextCardBg = TextCardBgPreset | `#${string}`;
 export type TextFontFamily = 'sans' | 'serif' | 'kai' | 'mono';
 export type TextColorKey =
   | 'default'
@@ -31,6 +32,10 @@ export const TEXT_COLOR_KEYS: readonly TextColorKey[] = [
 export type TextColorValue = TextColorKey | `#${string}`;
 
 export const HEX_COLOR_RE = /^#[0-9a-f]{6}$/i;
+
+export function isHexColor(value: unknown): value is `#${string}` {
+  return typeof value === 'string' && HEX_COLOR_RE.test(value);
+}
 
 const NAMED_TEXT_COLOR_SET = new Set<string>(['red', 'orange', 'amber', 'green', 'blue', 'purple', 'gray']);
 
@@ -152,7 +157,7 @@ export function parseTextPayload(raw: string): TextBlockPayload {
   const bg =
     obj.bg === 'yellow' || obj.bg === 'blue' || obj.bg === 'green' || obj.bg === 'rose'
       ? obj.bg
-      : 'default';
+      : isHexColor(obj.bg) ? obj.bg.toLowerCase() as `#${string}` : 'default';
   const fontFamily: TextFontFamily =
     obj.fontFamily === 'serif' || obj.fontFamily === 'kai' || obj.fontFamily === 'mono'
       ? obj.fontFamily

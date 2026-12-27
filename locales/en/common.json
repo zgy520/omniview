@@ -2141,6 +2141,8 @@
     "color_blue": "Blue background",
     "color_green": "Green background",
     "color_rose": "Rose background",
+    "color_custom": "Custom background color",
+    "color_hex": "Hex color (#RRGGBB)",
     "delete_confirm_title": "Confirm delete",
     "delete_confirm_desc": "Delete \"{name}\"? This action cannot be undone directly.",
     "open_in_new_tab": "Open in new tab",

@@ -6,6 +6,7 @@ import { systemClient } from '../../../services/systemClient';
 import { IconCheckSquare, IconImage, IconLink } from '../../Icons';
 import {
   HEX_COLOR_RE,
+  isHexColor,
   isSafeExternalHttpUrl,
   normalizeTextColorValue,
   parseTextPayload,
@@ -14,6 +15,7 @@ import {
   type TextAlignKind,
   type TextBlockPayload,
   type TextCardBg,
+  type TextCardBgPreset,
   type TextFontFamily,
   type TextVerticalAlignKind,
 } from '../blockSchemas';
@@ -48,6 +50,7 @@ export interface RichTextEditorHandle {
   toggleCode: () => void;
   insertDivider: () => void;
   setBg: (bg: TextCardBg) => void;
+  previewBg: (bg: TextCardBg | null) => void;
   setTextColor: (color: string, commit?: boolean) => void;
   setFontFamily: (family: TextFontFamily) => void;
   setFontSize: (size: number) => void;
@@ -100,7 +103,7 @@ export interface RichTextBlockProps {
   onRequestInsertLink?: () => void;
 }
 
-const BG_CLASSES: Record<TextCardBg, string> = {
+const BG_CLASSES: Record<TextCardBgPreset, string> = {
   default: 'bg-transparent',
   yellow: 'bg-[var(--ov-hl-0-bg)]/40',
   blue: 'bg-[var(--ov-hl-1-bg)]/40',
@@ -779,7 +782,11 @@ export function RichTextBlock({
     future: string[];
     lastPushAt: number;
   }>({ past: [], future: [], lastPushAt: 0 });
-  const bgClass = BG_CLASSES[payload.bg ?? 'default'];
+  const [previewBg, setPreviewBg] = useState<TextCardBg | null>(null);
+  const bg = (editing && previewBg) || payload.bg || 'default';
+  const bgClass = isHexColor(bg) ? '' : BG_CLASSES[bg];
+  // Same 40% tint as the preset backgrounds, leaving the foreground fully opaque.
+  const bgStyle = isHexColor(bg) ? { backgroundColor: `${bg}66` } : undefined;
 
   const [bubblePos, setBubblePos] = useState<{ left: number; top: number } | null>(null);
   const [bubbleColorOpen, setBubbleColorOpen] = useState(false);
@@ -945,6 +952,7 @@ export function RichTextBlock({
     const cur = latestPayloadRef.current;
     const canonical = serializeTextPayload(cur, rawPayloadJsonRef.current);
     if (!editing) {
+      setPreviewBg(null);
       localHistoryRef.current = { past: [], future: [], lastPushAt: 0 };
       lastSyncedTextRef.current = cur.text;
       lastSyncedPayloadRef.current = canonical;
@@ -2132,6 +2140,7 @@ export function RichTextBlock({
     toggleCode: () => {},
     insertDivider: () => {},
     setBg: () => {},
+    previewBg: () => {},
     setTextColor: () => {},
     setFontFamily: () => {},
     setFontSize: () => {},
@@ -2199,7 +2208,12 @@ export function RichTextBlock({
       syncActiveFormats();
     },
     insertDivider: () => convertActiveBlock('hr', true),
-    setBg: (bg) => update({ bg }),
+    previewBg: setPreviewBg,
+    setBg: (bg) => {
+      setPreviewBg(null);
+      update({ bg });
+      localHistoryRef.current.lastPushAt = 0;
+    },
     setTextColor: (color, commit) => applyTextColor(color, commit),
     setFontFamily: (fontFamily) => {
       update({ fontFamily });
@@ -2233,6 +2247,7 @@ export function RichTextBlock({
       toggleCode: () => actionsRef.current.toggleCode(),
       insertDivider: () => actionsRef.current.insertDivider(),
       setBg: (bg) => actionsRef.current.setBg(bg),
+      previewBg: (bg) => actionsRef.current.previewBg(bg),
       setTextColor: (color, commit) => actionsRef.current.setTextColor(color, commit),
       setFontFamily: (family) => actionsRef.current.setFontFamily(family),
       setFontSize: (size) => actionsRef.current.setFontSize(size),
@@ -2265,6 +2280,7 @@ export function RichTextBlock({
     return (
       <div
         ref={containerRef}
+        style={bgStyle}
         className={`relative flex min-h-[32px] min-w-0 flex-1 flex-col rounded-xl ${vAlignClass} ${bgClass}`}
       >
         {bubblePos && (
@@ -2568,6 +2584,8 @@ export function RichTextBlock({
           onBlur={(ev) => {
             const next = ev.relatedTarget as Node | null;
             if (next && containerRef.current?.contains(next)) return;
+            if (next instanceof HTMLElement && next.closest('[data-ov-bg-picker]') &&
+                ev.currentTarget.closest('.ov-canvas-stage-root')?.contains(next)) return;
             setSlashOpen(false);
             setBubblePos(null);
             syncDomToPayload(false);
@@ -3199,7 +3217,7 @@ export function RichTextBlock({
     return (
       <div
         ref={containerRef}
-        style={typographyStyle}
+        style={{ ...typographyStyle, ...bgStyle }}
         className={`flex min-h-[32px] min-w-0 flex-1 flex-col rounded-xl px-2.5 py-1.5 leading-[1.65] text-[var(--ov-muted)]/60 ${vAlignClass} ${bgClass}`}
       >
         {t('notes.text_placeholder')}
@@ -3376,7 +3394,7 @@ export function RichTextBlock({
     <div
       ref={containerRef}
       data-testid="canvas-richtext-rendered"
-      style={typographyStyle}
+      style={{ ...typographyStyle, ...bgStyle }}
       className={`ov-note-lists flex min-h-[32px] min-w-0 flex-1 flex-col rounded-xl px-2.5 py-1.5 leading-[1.65] text-[var(--ov-fg)] [tab-size:4] ${vAlignClass} ${bgClass}`}
     >
       {nodes}
