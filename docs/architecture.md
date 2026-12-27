@@ -674,6 +674,9 @@ pub struct AppError {
     - **前端状态订阅约定**（`store/appStore.ts`，Zustand）：组件只订阅自己显示的字段，禁止无选择器的 `useAppStore()`；外壳的标签列表用 `useAppStoreEq(s => s.tabs, sameShellTabs)`，只在 `doc_id` / `uri` / `viewer_kind` / `metadata` / `open_ms` 变化时更新，查看器保存阅读状态（`view_state`、`last_anchor`、`zoom_scale`）与后台哈希（`canonical_key`）不重绘外壳。写入值不变时 store 返回原状态（不通知订阅者）。现行工作区会话按打开的 URI 顺序、当前 URI 和固定 URI 集合的变化保存，另有关闭窗口及退出时的保存路径（见 [§3.3](#workspace-model)）。当前查看器由 memo 的 `ActiveViewerHost`（`key=doc_id`）承载：回调稳定，`tab` 取挂载时 store 中的最新对象，之后的保存不再传入——查看器只在挂载或切换文档时读取 `tab` 的保存状态。外壳插槽 Context 值记忆化；视口适配注册表的变化合并到微任务，仅当当前文档的适配能力或当前模式变化时外壳才重绘；命令面板关闭时不构建条目。回归测试 `__tests__/shellRenders.test.tsx` 用 React Profiler 统计外壳与查看器的渲染次数。
   - **未来原生壳（Apple SwiftUI / Android Compose / 其他系统）**：通过 `crates/omniview-ffi`（零三方依赖标准 C ABI，头文件 [`crates/omniview-ffi/include/omniview_ffi.h`](../crates/omniview-ffi/include/omniview_ffi.h)）直接调用同一套精简稳定核心接口（`omniview_engine_create` / `omniview_doc_open` / `omniview_doc_close` / `omniview_doc_invoke` / `omniview_provider_invoke` / `omniview_read_doc_asset` / `omniview_request_cancel`），所有入口强制空指针校验与 `catch_unwind`，直接接收 `OvBytes` 原始资产字节上屏，不经过 WebView，且不被桌面端 `apps/desktop` 链接。现状：共 11 个导出函数（另含 ABI 版本、内存释放与引擎销毁），尚未导出阅读状态、最近文件、书签、偏好、权益与插件命令，引擎创建复用桌面组装根 `create_desktop_engine`；接入原生壳前须补齐并经审批。
 
+<a id="notes-empty-trash"></a>
+**清空最近删除（`notes_empty_trash`，无参数，返回 `items_erased`、`files_removed`）**。同一写事务内抹除回收站内笔记本、分区、页面的标题，以及块正文、摘要、来源、连线标签和本机地址，墓碑行与 `deleted_at_hlc` 保留，离线设备重连后不会复活。已抹除的行以控制字符 `U+0001` 作标题标记，常规标题校验拒绝控制字符。列表、恢复和附件保护均跳过这些行。随后只删除仅由已抹除页面使用的受管文件；仍存在的页面用过的附件不删，包括其中已删除但可撤销的块。文件删除失败不回滚，下次清空时重试。链接的外部原件不受影响。发出 `NotesTreeChanged(trash_emptied)`。
+
 <a id="canvas-delete-versions"></a>
 #### 独立分支画布删除前置条件（P2-31）
 

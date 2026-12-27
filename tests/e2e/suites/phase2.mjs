@@ -60,7 +60,107 @@ async function dragBy(app, fromX, fromY, toX, toY, stepsCount = 8) {
   await app.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: toX, y: toY, button: 'left', clickCount: 1 });
 }
 
+const saveStatus = "text(id('canvas-save-status'))";
+
 export const phase2 = [
+  {
+    name: 'phase2-canvas-conflict-and-tools',
+    checks: ['P2-33:1', 'P2-33:2', 'P2-33:3', 'P2-33:4'],
+    async run(ui, app) {
+      const call = (command, args = {}) => ui.read(
+        `window.__TAURI_INTERNALS__.invoke(${JSON.stringify(command)}, ${JSON.stringify(args)})`);
+      await ui.click(`id('home-open-notes-btn')`);
+      await ui.wait(`visible(id('notes-canvas-stage')) && !!q('[data-testid^="notes-page-item-"]')`);
+      const pageId = await ui.read(`q('[data-testid^="notes-page-item-"]').dataset.testid.replace('notes-page-item-', '')`);
+      const stored = async () => (await call('notes_load_page', { pageId })).blocks;
+
+      // The first line is still loose text here, exactly as the browser leaves it.
+      await ui.click(`id('canvas-add-text-btn')`);
+      await ui.wait(`visible(id('canvas-block-textarea'))`);
+      await ui.type('hello world');
+      for (let i = 0; i < 5; i++) await ui.key('ArrowLeft', 8);
+      await ui.ctrl('b');
+      await ui.key('Escape');
+      await ui.ctrl('s');
+      await ui.wait(saveStatus + `.includes('Saved')`);
+      const text = async () => JSON.parse((await stored())[0].payload_json).text;
+      if (await text() !== 'hello **world**') throw Error(`First line split: ${JSON.stringify(await text())}`);
+
+      const at = await ui.read(`(() => { const r = id('canvas-block-text').getBoundingClientRect(); return { x: r.left + 40, y: r.top + r.height / 2 }; })()`);
+      const [before] = await stored();
+      await ui.click(`id('canvas-tool-pan-btn')`);
+      await dragBy(app, at.x, at.y, at.x + 80, at.y + 60);
+      await ui.wait(`Math.abs(id('canvas-block-text').getBoundingClientRect().left + 40 - ${at.x} - 80) < 2`, 'page panned');
+      const [after] = await stored();
+      if (after.x !== before.x || after.y !== before.y) throw Error('Pan tool moved the block');
+      await ui.click(`id('canvas-tool-select-btn')`);
+
+      // Another window saves the same note while this one is being edited.
+      await ui.click(`id('canvas-block-text')`);
+      await ui.wait(`visible(id('canvas-block-textarea'))`);
+      const other = { ...(await stored())[0], payload_json: JSON.stringify({ text: 'theirs' }) };
+      await ui.ctrl('a');
+      await ui.type('mine');
+      await call('notes_save_page_patch', {
+        pageId, viewport: null, upsertBlocks: [other], deleteBlockIds: [], upsertEdges: [], deleteEdgeIds: [],
+        sourceViewId: 'other-view',
+      });
+      await ui.key('Escape');
+      await ui.ctrl('s');
+      await ui.expect('conflict is explained', `visible(id('canvas-conflict'))`);
+      await ui.click(`id('canvas-conflict-theirs')`);
+      await ui.expect('other version shown and saved',
+        `!id('canvas-conflict') && text(id('canvas-richtext-rendered')) === 'theirs' && ${saveStatus}.includes('Saved')`);
+      await ui.click(`id('canvas-undo-btn')`);
+      await ui.expect('mine is one undo away', `text(id('canvas-richtext-rendered')) === 'mine'`);
+      await ui.ctrl('s');
+      await ui.wait(saveStatus + `.includes('Saved')`);
+      if (await text() !== 'mine') throw Error('Undone choice was not saved');
+    },
+  },
+  {
+    name: 'phase2-empty-trash',
+    checks: ['P2-33:5', 'P2-33:7'],
+    async run(ui, app) {
+      const call = (command, args = {}) => ui.read(
+        `window.__TAURI_INTERNALS__.invoke(${JSON.stringify(command)}, ${JSON.stringify(args)})`);
+      await writeFile(join(app.dir, 'p2-pic.png'), Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==', 'base64'));
+      await ui.click(`id('home-open-notes-btn')`);
+      await ui.wait(`visible(id('notes-canvas-stage')) && !!q('[data-testid^="notes-page-item-"]')`);
+      const pageId = await ui.read(`q('[data-testid^="notes-page-item-"]').dataset.testid.replace('notes-page-item-', '')`);
+      app.pick('pick_file_uris', [app.fixture('p2-pic.png')]);
+      await ui.click(`id('canvas-add-media-btn')`);
+      await ui.wait(`painted(q('#root [data-testid="canvas-block-image"] img'))`);
+      await ui.ctrl('s');
+      await ui.wait(saveStatus + `.includes('Saved')`);
+      await call('fs_delete', { uris: [app.fixture('p2-pic.png')], permanent: true });
+      await ui.expect('stored copy stays visible without the original',
+        `!id('canvas-image-missing-badge') && painted(q('#root [data-testid="canvas-block-image"] img'))`);
+
+      const src = await ui.read(`q('#root [data-testid="canvas-block-image"] img').src`);
+      await ui.click(`id('notes-pages-add-btn')`);
+      await ui.wait(`all('[data-testid^="notes-page-item-"]').length === 2`);
+      await call('notes_delete_page', { pageId });
+      await ui.click(`id('notes-trash-open-btn')`);
+      await ui.wait(`visible(id('notes-trash-restore-${pageId}'))`);
+      await ui.click(`id('notes-trash-empty-btn')`);
+      await ui.expect('asks first, with cancel focused', `active() === id('notes-trash-empty-cancel')`);
+      await ui.click(`id('notes-trash-empty-cancel')`);
+      if ((await call('notes_list_trash')).items.length !== 1) throw Error('Cancel erased the trash');
+      await ui.click(`id('notes-trash-empty-btn')`);
+      await ui.click(`id('notes-trash-empty-confirm')`);
+      await ui.expect('trash is empty', `text(id('notes-trash-modal')).includes('empty') && !id('notes-trash-empty-btn')`);
+      if ((await call('notes_list_trash')).items.length) throw Error('Items left in the trash');
+      if ((await call('notes_list_tree')).pages.length !== 1) throw Error('A live page was affected');
+      const refused = await ui.read(
+        `window.__TAURI_INTERNALS__.invoke('notes_restore_page', {pageId: '${pageId}'}).then(() => false, () => true)`);
+      if (!refused) throw Error('Erased page could be restored');
+      if (await ui.read(`fetch(${JSON.stringify(src)}, {cache: 'reload'}).then(r => r.ok, () => false)`)) {
+        throw Error('Erased image is still served');
+      }
+    },
+  },
   {
     name: 'phase2-file-ops-keep-existing-data',
     checks: ['P2-32:1', 'P2-32:2'],
@@ -1143,7 +1243,7 @@ export const phase2 = [
       await ui.expect('json editor mounted', `id('lightweight-text-editor')?.dataset.langLoaded === 'json'`, 8000);
       await ui.right(`q('.cm-content')`);
       await ui.click(`id('editor-ctx-format-json')`);
-      await ui.expect('JSON pretty-formatted across multiple lines', `q('.cm-content').textContent.includes('  "b": 1') || q('.cm-content').textContent.includes('  "a": 2')`, 3000);
+      await ui.expect('JSON pretty-formatted across multiple lines', `q('.cm-content').textContent.includes('  "b": 1,  "a": 2')`, 3000);
       await ui.read(`(() => {
         const sel = id('editor-encoding-select');
         const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
