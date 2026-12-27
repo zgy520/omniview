@@ -46,6 +46,7 @@ import {
   renderCanvasBlockContent,
 } from './blockRegistry';
 import {
+  blockContentEqual,
   blockEqual,
   clampZoom,
   edgeEqual,
@@ -86,6 +87,7 @@ import {
   IconSearch,
 } from '../Icons';
 import { ViewerStatusItems } from '../ShellSlots';
+import { deliverRecording, retryRecordings } from './recordingDelivery';
 import { useAudioRecorder } from './useAudioRecorder';
 
 export interface CanvasViewportStageProps {
@@ -443,7 +445,7 @@ export function CanvasViewportStage({
           upsertEdges.some((e) => prev.edges.has(e.id)) ||
           deleteBlockIds.length || deleteEdgeIds.length;
         const current = changingContent ? await notesClient.loadPage(pageId) : null;
-        const checkedBlocks = checkedVersions(prev.blocks, current?.blocks, upsertBlocks, deleteBlockIds, blockEqual);
+        const checkedBlocks = checkedVersions(prev.blocks, current?.blocks, upsertBlocks, deleteBlockIds, blockContentEqual);
         const checkedEdges = checkedVersions(prev.edges, current?.edges, upsertEdges, deleteEdgeIds, edgeEqual);
         await notesClient.savePagePatch({
           pageId,
@@ -1058,11 +1060,49 @@ export function CanvasViewportStage({
     }
   }, [ingestFileUriWithMode, insertBlock, resolveInsertPosition, t]);
 
-  const recorder = useAudioRecorder(async (bytes, mime) => {
+  // Cleared before the recorder hook below stops, so a recording cut short by leaving this
+  // page is written to storage instead of to a canvas that no longer exists.
+  const stageAliveRef = useRef(true);
+  useEffect(() => {
+    stageAliveRef.current = true;
+    return () => {
+      stageAliveRef.current = false;
+    };
+  }, []);
+
+  const recorder = useAudioRecorder((bytes, mime) => {
     const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
     const pos = resolveInsertPosition(300, 170);
-    await ingestRawMediaBlob(bytes, mime, `recording-${stamp}.webm`, pos);
+    return deliverRecording({
+      pageId,
+      pageTitle: pageTitleRef.current,
+      title: `recording-${stamp}.webm`,
+      bytes,
+      mime,
+      x: Math.round(pos.wx / SNAP_GRID) * SNAP_GRID,
+      y: Math.round(pos.wy / SNAP_GRID) * SNAP_GRID,
+      zIndex: blocksRef.current.reduce((m, b) => Math.max(m, b.z_index), 0) + 1,
+      insert: (block) => {
+        if (!stageAliveRef.current) return false;
+        pushHistory();
+        // Closing the view saves right after this, before React renders again.
+        blocksRef.current = [...blocksRef.current, block];
+        setBlocks((prev) => [...prev, block]);
+        setSelectedBlockIds(new Set([block.id]));
+        setSelectedEdgeId(null);
+        scheduleSave();
+        return true;
+      },
+    });
   });
+  const recorderRef = useRef(recorder);
+  recorderRef.current = recorder;
+  useEffect(() => {
+    notifyDirtyGuardChanged();
+  }, [recorder.recording]);
+  useEffect(() => {
+    retryRecordings(pageId);
+  }, [pageId]);
 
   // Reset state strictly when switching to a DIFFERENT page id (never on title rename or external merge).
   useEffect(() => {
@@ -1131,6 +1171,9 @@ export function CanvasViewportStage({
     if (!externalMergeRef) return;
     const merge = (incoming: NotePageSnapshot) => {
       if (incoming.page.id !== pageId || dirtyRef.current) return;
+      // Read now: the updaters below run after `lastSavedRef` has moved on.
+      const baseline = lastSavedRef.current;
+      historyRef.current.rebase(baseline, incoming);
       const incomingBlockIds = new Set(incoming.blocks.map((b) => b.id));
       const incomingEdgeIds = new Set(incoming.edges.map((e) => e.id));
       setBlocks((prev) => {
@@ -1143,7 +1186,7 @@ export function CanvasViewportStage({
         }
         // Keep any newly added local block not yet reflected in incoming snapshot.
         for (const local of prev) {
-          if (!incomingBlockIds.has(local.id) && !lastSavedRef.current.blocks.has(local.id)) {
+          if (!incomingBlockIds.has(local.id) && !baseline.blocks.has(local.id)) {
             next.push(local);
           }
         }
@@ -1158,7 +1201,7 @@ export function CanvasViewportStage({
           else next.push(local);
         }
         for (const local of prev) {
-          if (!incomingEdgeIds.has(local.id) && !lastSavedRef.current.edges.has(local.id)) {
+          if (!incomingEdgeIds.has(local.id) && !baseline.edges.has(local.id)) {
             next.push(local);
           }
         }
@@ -1179,10 +1222,14 @@ export function CanvasViewportStage({
   useEffect(() => {
     return registerDirtyGuard({
       viewId,
-      isDirty: () => dirtyRef.current,
+      isDirty: () => dirtyRef.current || recorderRef.current.recording,
       getTitle: () => pageTitleRef.current,
-      save: flushSave,
+      save: async () => {
+        if (recorderRef.current.recording && !(await recorderRef.current.finish())) return false;
+        return flushSave();
+      },
       discard: async () => {
+        if (recorderRef.current.recording) recorderRef.current.discard();
         if (saveTimerRef.current !== null) {
           window.clearTimeout(saveTimerRef.current);
           saveTimerRef.current = null;

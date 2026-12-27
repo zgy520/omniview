@@ -1,0 +1,237 @@
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { I18nextProvider } from 'react-i18next';
+import type { CanvasBlockDto, CanvasEdgeDto, NotePageSummary } from '../generated/core';
+import { initI18nWithManifest } from '../i18n';
+import { CanvasHistoryStack } from '../components/canvas/canvasHistory';
+import { NotesCanvasWorkspace } from '../components/canvas/NotesCanvasWorkspace';
+import { notesClient } from '../services/notesClient';
+import { publishNotesPageChanged } from '../services/notesBridge';
+import { confirmCloseViews, hasDirtyViews, setDirtyPromptResolver } from '../utils/dirtyGuardRegistry';
+
+vi.mock('../services/notesClient', () => ({
+  notesClient: {
+    listTree: vi.fn(),
+    loadPage: vi.fn(),
+    savePagePatch: vi.fn(),
+    ingestAttachment: vi.fn(),
+  },
+}));
+
+const page = (id: string): NotePageSummary => ({ id, section_id: 's', title: id, sort_order: 0, updated_at: 1 });
+
+function block(id: string, extra: Partial<CanvasBlockDto> = {}): CanvasBlockDto {
+  return {
+    id, page_id: 'pg-1', block_type: 'text', x: 0, y: 0, w: 220, h: 100, z_index: 0,
+    payload_json: JSON.stringify({ text: id }), attachment_ids: [], file_id: null, canonical_key: null,
+    source_uri: null, anchor_json: null, source_missing: false, fallback_text: null,
+    schema_version: 1, updated_at: 100, ...extra,
+  };
+}
+
+const line = (id: string, from: string, to: string): CanvasEdgeDto => ({
+  id, page_id: 'pg-1', from_block_id: from, to_block_id: to, from_port: 'right', to_port: 'left',
+  style_json: '{}', label: null, updated_at: 1,
+});
+
+/** Behaves like storage where it matters: ids sorted, unknown attachments dropped. */
+let stored: Map<string, CanvasBlockDto>;
+const known = new Set(['att-a', 'att-b']);
+
+async function openCanvas(viewId: string) {
+  const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+  return render(<I18nextProvider i18n={i18n}><NotesCanvasWorkspace viewId={viewId} /></I18nextProvider>);
+}
+
+const save = () => fireEvent.keyDown(screen.getByTestId('notes-canvas-stage-root'), { key: 's', ctrlKey: true });
+const textOf = (id: string) => (JSON.parse(stored.get(id)!.payload_json) as { text: string }).text;
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  stored = new Map();
+  vi.mocked(notesClient.listTree).mockResolvedValue({
+    notebooks: [{ id: 'n', title: 'N', sort_order: 0, updated_at: 1 }],
+    sections: [{ id: 's', notebook_id: 'n', title: 'S', sort_order: 0, updated_at: 1 }],
+    pages: [page('pg-1'), page('pg-2')],
+  });
+  vi.mocked(notesClient.loadPage).mockImplementation(async (id) => ({
+    page: page(id), viewport: { x: 0, y: 0, zoom: 1 }, edges: [],
+    blocks: [...stored.values()].filter((b) => b.page_id === id).map((b) => ({ ...b })),
+  }));
+  vi.mocked(notesClient.savePagePatch).mockImplementation(async (patch) => {
+    for (const b of patch.upsertBlocks) {
+      stored.set(b.id, { ...b, attachment_ids: b.attachment_ids.filter((a) => known.has(a)).sort() });
+    }
+    for (const id of patch.deleteBlockIds) stored.delete(id);
+  });
+});
+
+afterEach(() => {
+  setDirtyPromptResolver(null);
+  vi.unstubAllGlobals();
+  Reflect.deleteProperty(navigator, 'mediaDevices');
+});
+
+describe('canvas history and changes from outside', () => {
+  it('rebases every step field by field and never leaves a dangling line', () => {
+    const history = new CanvasHistoryStack();
+    history.push({ blocks: [block('a', { x: 1 })], edges: [] });
+    history.push({ blocks: [block('a', { x: 2 }), block('b'), block('gone')], edges: [line('l', 'b', 'gone')] });
+
+    const before = {
+      blocks: new Map([block('a', { x: 3 }), block('b'), block('gone')].map((b) => [b.id, b])),
+      edges: new Map([['l', line('l', 'b', 'gone')]]),
+    };
+    history.rebase(before, {
+      blocks: [block('a', { x: 3, payload_json: '{"text":"theirs"}' }), block('b'), block('excerpt')],
+      edges: [line('new', 'b', 'excerpt')],
+    });
+
+    const current = { blocks: [], edges: [] };
+    const newer = history.undo(current)!;
+    expect(newer.blocks.map((b) => b.id)).toEqual(['a', 'b', 'excerpt']);
+    expect(newer.edges.map((e) => e.id)).toEqual(['new']);
+    // Their text, my earlier position.
+    expect(newer.blocks[0]).toMatchObject({ x: 2, payload_json: '{"text":"theirs"}' });
+    const older = history.undo(newer)!;
+    expect(older.blocks.map((b) => b.id)).toEqual(['a', 'excerpt']);
+    expect(older.edges).toEqual([]);
+  });
+
+  it('keeps an excerpt that arrived after the edit being undone', async () => {
+    await openCanvas('undo-excerpt');
+    fireEvent.click(await screen.findByTestId('canvas-add-text-btn'));
+    const editor = await screen.findByTestId('canvas-block-textarea');
+    editor.textContent = 'mine';
+    fireEvent.input(editor);
+    fireEvent.blur(editor);
+    save();
+    await waitFor(() => expect(stored.size).toBe(1));
+
+    stored.set('excerpt', block('excerpt', { x: 400 }));
+    act(() => publishNotesPageChanged('pg-1', 'other-view'));
+    await waitFor(() => expect(screen.getAllByTestId('canvas-block-text')).toHaveLength(2));
+
+    fireEvent.click(screen.getByTestId('canvas-undo-btn'));
+    fireEvent.click(screen.getByTestId('canvas-undo-btn'));
+    save();
+    await waitFor(() => expect([...stored.keys()]).toEqual(['excerpt']));
+  });
+
+  it('removes a block that another window deleted', async () => {
+    stored.set('a', block('a'));
+    stored.set('b', block('b', { x: 400 }));
+    await openCanvas('remote-delete');
+    await waitFor(() => expect(screen.getAllByTestId('canvas-block-text')).toHaveLength(2));
+    stored.delete('b');
+    act(() => publishNotesPageChanged('pg-1', 'other-view'));
+    await waitFor(() => expect(screen.getAllByTestId('canvas-block-text')).toHaveLength(1));
+  });
+});
+
+it('keeps saving a note whose images are not in id order or are unknown', async () => {
+  const text = '![x](ov-att://att-b)\n![y](ov-att://att-a)\n![z](ov-att://nope)\ntail';
+  stored.set('t', block('t', { payload_json: JSON.stringify({ text }), attachment_ids: ['att-a', 'att-b'] }));
+  await openCanvas('two-images');
+  for (const word of ['one', 'two', 'three']) {
+    const target = await screen.findByTestId('canvas-block-text');
+    fireEvent.doubleClick(target);
+    const editor = await screen.findByTestId('canvas-block-textarea');
+    editor.lastElementChild!.textContent = word;
+    fireEvent.input(editor);
+    fireEvent.blur(editor);
+    save();
+    await waitFor(() => expect(textOf('t').endsWith(word)).toBe(true));
+    expect(screen.getByTestId('canvas-save-status')).not.toHaveTextContent(/failed/i);
+    fireEvent.keyDown(screen.getByTestId('notes-canvas-stage-root'), { key: 'Escape' });
+  }
+});
+
+describe('recordings', () => {
+  const stopTrack = vi.fn();
+
+  beforeEach(() => {
+    if (!Blob.prototype.arrayBuffer) {
+      Object.defineProperty(Blob.prototype, 'arrayBuffer', {
+        configurable: true, value: async () => new Uint8Array([1, 2]).buffer,
+      });
+    }
+    stopTrack.mockClear();
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia: vi.fn(async () => ({ getTracks: () => [{ stop: stopTrack }] })) },
+    });
+    vi.stubGlobal('MediaRecorder', class {
+      static isTypeSupported() { return true; }
+      state = 'inactive';
+      mimeType = 'audio/webm';
+      ondataavailable?: (e: { data: Blob }) => void;
+      onstop?: () => void;
+      start() { this.state = 'recording'; }
+      stop() {
+        this.state = 'inactive';
+        queueMicrotask(() => {
+          this.ondataavailable?.({ data: new Blob(['ab']) });
+          this.onstop?.();
+        });
+      }
+    });
+    vi.mocked(notesClient.ingestAttachment).mockResolvedValue({
+      attachment: {
+        id: 'att-a', blake3_hash: 'h', mime: 'audio/webm', size_bytes: 2, storage_mode: 'managed',
+        local_uri: null, ref_count: 1,
+      },
+      asset_url: '',
+    });
+  });
+
+  async function startRecording(viewId: string) {
+    await openCanvas(viewId);
+    fireEvent.click(await screen.findByTestId('canvas-record-audio-btn'));
+    await waitFor(() => expect(hasDirtyViews([viewId])).toBe(true));
+  }
+
+  it('stores a recording on its own page when the user opens another one', async () => {
+    await startRecording('rec-switch');
+    fireEvent.click(screen.getByTestId('notes-page-item-pg-2'));
+    await waitFor(() => expect([...stored.values()]).toMatchObject([
+      { page_id: 'pg-1', block_type: 'audio', attachment_ids: ['att-a'] },
+    ]));
+    expect(stopTrack).toHaveBeenCalled();
+    expect(hasDirtyViews('all')).toBe(false);
+  });
+
+  it('asks before closing and saves the recording with the page', async () => {
+    await startRecording('rec-close');
+    setDirtyPromptResolver(async () => 'save');
+    await act(async () => { expect(await confirmCloseViews(['rec-close'], 'tab')).toBe(true); });
+    expect([...stored.values()]).toMatchObject([{ block_type: 'audio' }]);
+  });
+
+  it('keeps a recording that could not be stored and retries it', async () => {
+    vi.mocked(notesClient.ingestAttachment).mockRejectedValueOnce(new Error('disk full'));
+    await startRecording('rec-fail');
+    fireEvent.click(screen.getByTestId('notes-page-item-pg-2'));
+    await waitFor(() => expect(notesClient.ingestAttachment).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(hasDirtyViews('all')).toBe(true));
+    expect(stored.size).toBe(0);
+
+    setDirtyPromptResolver(async () => 'save');
+    expect(await confirmCloseViews('all', 'quit')).toBe(true);
+    expect([...stored.values()]).toMatchObject([{ page_id: 'pg-1', block_type: 'audio' }]);
+    expect(hasDirtyViews('all')).toBe(false);
+  });
+
+  it('turns the microphone off when permission arrives after leaving', async () => {
+    let allow!: () => void;
+    vi.mocked(navigator.mediaDevices.getUserMedia).mockImplementationOnce(() => new Promise((resolve) => {
+      allow = () => resolve({ getTracks: () => [{ stop: stopTrack }] } as unknown as MediaStream);
+    }));
+    const app = await openCanvas('rec-late');
+    fireEvent.click(await screen.findByTestId('canvas-record-audio-btn'));
+    app.unmount();
+    await act(async () => allow());
+    expect(stopTrack).toHaveBeenCalledOnce();
+    expect(notesClient.ingestAttachment).not.toHaveBeenCalled();
+  });
+});

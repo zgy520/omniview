@@ -788,6 +788,27 @@ fn render_page_markdown(
     out
 }
 
+/// First free folder `name`, `name (2)`, ... An earlier export may hold the user's own edits,
+/// so every export gets a folder of its own.
+fn unused_export_root(
+    cas: &dyn NotesCasPort,
+    parent: &ResourceUri,
+    name: &str,
+) -> Result<ResourceUri, AppError> {
+    for n in 1..=9999u32 {
+        let candidate = if n == 1 {
+            name.to_string()
+        } else {
+            format!("{name} ({n})")
+        };
+        let uri = join_dir_child_uri(parent, &candidate)?;
+        if !cas.exists(&uri)? {
+            return uri.canonical_directory();
+        }
+    }
+    Err(AppError::already_exists(name))
+}
+
 pub fn export_markdown_dir(
     ctx: &ExportContext<'_>,
     args: &NotesExportMarkdownArgs,
@@ -797,7 +818,7 @@ pub fn export_markdown_dir(
         resolve_scope(ctx.storage, ctx.device_id, args.scope, &args.target_id)?;
     let attachments_map = collect_attachments(ctx.storage, &snapshots)?;
 
-    let export_root_uri = join_dir_child_uri(&parent_uri, &root_name)?.canonical_directory()?;
+    let export_root_uri = unused_export_root(ctx.cas, &parent_uri, &root_name)?;
     ctx.cas.ensure_dir(&export_root_uri)?;
 
     let mut att_rel_paths = BTreeMap::new();

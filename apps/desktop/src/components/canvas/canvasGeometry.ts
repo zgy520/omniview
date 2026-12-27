@@ -31,15 +31,22 @@ export function clampZoom(z: number): number {
   return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(z * 100) / 100));
 }
 
-export function stringArrayEqual(a: readonly string[], b: readonly string[]): boolean {
+function sameMembers(a: readonly string[], b: readonly string[]): boolean {
   if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i += 1) {
-    if (a[i] !== b[i]) return false;
-  }
-  return true;
+  const members = new Set(a);
+  return b.every((id) => members.has(id));
 }
 
+/** Attachments are compared as a set: the page lists them in reading order, storage by id. */
 export function blockEqual(a: CanvasBlockDto, b: CanvasBlockDto): boolean {
+  return sameMembers(a.attachment_ids, b.attachment_ids) && blockContentEqual(a, b);
+}
+
+/**
+ * Everything the user edits. Leaves out `attachment_ids`, which follow from the payload:
+ * storage drops the ones it does not know, so they are no sign of a competing edit.
+ */
+export function blockContentEqual(a: CanvasBlockDto, b: CanvasBlockDto): boolean {
   return (
     a.x === b.x &&
     a.y === b.y &&
@@ -47,7 +54,6 @@ export function blockEqual(a: CanvasBlockDto, b: CanvasBlockDto): boolean {
     a.h === b.h &&
     a.z_index === b.z_index &&
     a.payload_json === b.payload_json &&
-    stringArrayEqual(a.attachment_ids, b.attachment_ids) &&
     (a.file_id ?? null) === (b.file_id ?? null) &&
     (a.canonical_key ?? null) === (b.canonical_key ?? null) &&
     a.source_uri === b.source_uri &&

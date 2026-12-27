@@ -128,6 +128,18 @@ fn build_search_snippet(text: &str, query_lower: &str) -> Option<String> {
     Some(snippet)
 }
 
+/// Whether a block that went to the trash together with its page uses the attachment. Blocks
+/// deleted on their own carry a different tombstone and do not come back with the page.
+const ATTACHMENT_IN_TRASH: &str = "EXISTS (
+    SELECT 1
+    FROM canvas_block_attachments cba
+    JOIN canvas_blocks cb ON cb.id = cba.block_id
+    JOIN note_pages p ON p.id = cb.page_id
+    WHERE cba.attachment_id = canvas_attachments.id
+      AND cba.deleted_at_hlc IS NULL
+      AND cb.deleted_at_hlc = p.deleted_at_hlc
+)";
+
 fn reconcile_attachment_refs(
     tx: &Transaction<'_>,
     touched_att_ids: &BTreeSet<String>,
@@ -2582,13 +2594,12 @@ impl NotesStoragePort for StorageRepo {
     fn list_live_managed_attachments(&self) -> Result<Vec<CanvasAttachmentDto>, AppError> {
         let conn = self.lock_reader();
         let mut stmt = conn
-            .prepare(
+            .prepare(&format!(
                 "SELECT id, blake3_hash, mime, size_bytes, storage_mode, local_uri, ref_count
                  FROM canvas_attachments
                  WHERE storage_mode = 'managed'
-                   AND deleted_at_hlc IS NULL
-                   AND ref_count > 0",
-            )
+                   AND ((deleted_at_hlc IS NULL AND ref_count > 0) OR {ATTACHMENT_IN_TRASH})"
+            ))
             .map_err(|e| db_err("prepare live managed attachments", e))?;
         let rows = stmt
             .query_map([], |row| {
@@ -2624,12 +2635,13 @@ impl NotesStoragePort for StorageRepo {
     fn list_orphan_managed_attachments(&self) -> Result<Vec<CanvasAttachmentDto>, AppError> {
         let conn = self.lock_reader();
         let mut stmt = conn
-            .prepare(
+            .prepare(&format!(
                 "SELECT id, blake3_hash, mime, size_bytes, storage_mode, local_uri, ref_count
                  FROM canvas_attachments
                  WHERE storage_mode = 'managed'
-                   AND (ref_count <= 0 OR deleted_at_hlc IS NOT NULL)",
-            )
+                   AND (ref_count <= 0 OR deleted_at_hlc IS NOT NULL)
+                   AND NOT {ATTACHMENT_IN_TRASH}"
+            ))
             .map_err(|e| db_err("prepare orphan managed attachments", e))?;
         let rows = stmt
             .query_map([], |row| {
@@ -3291,6 +3303,16 @@ mod tests {
         )
         .unwrap();
         assert!(repo.list_orphan_managed_attachments().unwrap().is_empty());
+
+        // A page in the trash keeps its attachments, whichever level was deleted.
+        repo.soft_delete_page(&page.id, "0008:0:dev-1", 8).unwrap();
+        assert!(repo.list_orphan_managed_attachments().unwrap().is_empty());
+        assert_eq!(repo.list_live_managed_attachments().unwrap().len(), 2);
+        repo.restore_page(&page.id, "0009:0:dev-1", 9).unwrap();
+        repo.soft_delete_notebook("nb-1", "0010:0:dev-1", 10)
+            .unwrap();
+        assert!(repo.list_orphan_managed_attachments().unwrap().is_empty());
+        assert_eq!(repo.list_live_managed_attachments().unwrap().len(), 2);
 
         drop(repo);
         let _ = std::fs::remove_file(&db_path);

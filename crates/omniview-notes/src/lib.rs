@@ -17,7 +17,7 @@ use omniview_core::{
     NotesTrashSnapshot, NotesTreeSnapshot, ResourceUri, MAX_CANVAS_MANAGED_ATTACHMENT_BYTES,
     MAX_CANVAS_PAYLOAD_BYTES, MAX_NOTE_TITLE_CHARS,
 };
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
@@ -169,33 +169,6 @@ impl NotesService {
         self.clock.now().to_canonical()
     }
 
-    fn collect_att_ids_for_pages(&self, page_ids: &[String]) -> BTreeSet<String> {
-        let mut ids = BTreeSet::new();
-        for pid in page_ids {
-            if let Ok(snap) = self.storage.load_page(pid, &self.device_id) {
-                for blk in snap.blocks {
-                    for att_id in blk.attachment_ids {
-                        ids.insert(att_id);
-                    }
-                }
-            }
-        }
-        ids
-    }
-
-    fn gc_for_att_ids(&self, att_ids: &BTreeSet<String>) {
-        if att_ids.is_empty() {
-            return;
-        }
-        let _guard = self.cas_gc_lock.lock().unwrap_or_else(|p| p.into_inner());
-        let _ = cas::gc_unreferenced_managed_filtered(
-            self.storage.as_ref(),
-            self.cas.as_ref(),
-            &self.app_data_uri,
-            Some(att_ids),
-        );
-    }
-
     fn mark_missing_revived_attachments(&self, revived: &[(String, String)], now_ms: i64) {
         for (block_id, att_id) in revived {
             if let Ok(Some(att)) = self.storage.get_attachment(att_id) {
@@ -300,30 +273,11 @@ impl NotesPort for NotesService {
             .rename_notebook(&args.notebook_id, &title, &self.next_hlc(), now_unix_ms())
     }
 
+    // Deleting only moves things to the trash. Attachments stay on disk, or a restored page
+    // would come back without its images and recordings (ADR-010, principle 11).
     fn delete_notebook(&self, args: NotesDeleteNotebookArgs) -> Result<(), AppError> {
-        let att_ids = self
-            .storage
-            .list_tree()
-            .map(|tree| {
-                let sec_ids: BTreeSet<String> = tree
-                    .sections
-                    .iter()
-                    .filter(|s| s.notebook_id == args.notebook_id)
-                    .map(|s| s.id.clone())
-                    .collect();
-                let page_ids: Vec<String> = tree
-                    .pages
-                    .iter()
-                    .filter(|p| sec_ids.contains(&p.section_id))
-                    .map(|p| p.id.clone())
-                    .collect();
-                self.collect_att_ids_for_pages(&page_ids)
-            })
-            .unwrap_or_default();
         self.storage
-            .soft_delete_notebook(&args.notebook_id, &self.next_hlc(), now_unix_ms())?;
-        self.gc_for_att_ids(&att_ids);
-        Ok(())
+            .soft_delete_notebook(&args.notebook_id, &self.next_hlc(), now_unix_ms())
     }
 
     fn create_section(&self, args: NotesCreateSectionArgs) -> Result<NoteSectionSummary, AppError> {
@@ -346,23 +300,8 @@ impl NotesPort for NotesService {
     }
 
     fn delete_section(&self, args: NotesDeleteSectionArgs) -> Result<(), AppError> {
-        let att_ids = self
-            .storage
-            .list_tree()
-            .map(|tree| {
-                let page_ids: Vec<String> = tree
-                    .pages
-                    .iter()
-                    .filter(|p| p.section_id == args.section_id)
-                    .map(|p| p.id.clone())
-                    .collect();
-                self.collect_att_ids_for_pages(&page_ids)
-            })
-            .unwrap_or_default();
         self.storage
-            .soft_delete_section(&args.section_id, &self.next_hlc(), now_unix_ms())?;
-        self.gc_for_att_ids(&att_ids);
-        Ok(())
+            .soft_delete_section(&args.section_id, &self.next_hlc(), now_unix_ms())
     }
 
     fn create_page(&self, args: NotesCreatePageArgs) -> Result<NotePageSummary, AppError> {
@@ -385,11 +324,8 @@ impl NotesPort for NotesService {
     }
 
     fn delete_page(&self, args: NotesDeletePageArgs) -> Result<(), AppError> {
-        let att_ids = self.collect_att_ids_for_pages(std::slice::from_ref(&args.page_id));
         self.storage
-            .soft_delete_page(&args.page_id, &self.next_hlc(), now_unix_ms())?;
-        self.gc_for_att_ids(&att_ids);
-        Ok(())
+            .soft_delete_page(&args.page_id, &self.next_hlc(), now_unix_ms())
     }
 
     fn reorder_sections(&self, args: NotesReorderSectionsArgs) -> Result<(), AppError> {
@@ -1255,7 +1191,8 @@ mod tests {
             Ok(st
                 .attachments
                 .values()
-                .filter(|a| a.storage_mode == NotesAttachmentMode::Managed && a.ref_count > 0)
+                .filter(|a| a.storage_mode == NotesAttachmentMode::Managed)
+                .filter(|a| a.ref_count > 0 || Self::in_trash(&st, &a.id))
                 .cloned()
                 .collect())
         }
@@ -1265,7 +1202,8 @@ mod tests {
             Ok(st
                 .attachments
                 .values()
-                .filter(|a| a.storage_mode == NotesAttachmentMode::Managed && a.ref_count <= 0)
+                .filter(|a| a.storage_mode == NotesAttachmentMode::Managed)
+                .filter(|a| a.ref_count <= 0 && !Self::in_trash(&st, &a.id))
                 .cloned()
                 .collect())
         }
@@ -1439,6 +1377,14 @@ mod tests {
                 .ok()
                 .and_then(|v| v.get("attachmentId")?.as_str().map(str::to_string))
                 .filter(|s| !s.is_empty())
+        }
+
+        fn in_trash(st: &MemState, att_id: &str) -> bool {
+            st.blocks.values().any(|(b, del)| {
+                del.is_some()
+                    && b.attachment_ids.iter().any(|id| id == att_id)
+                    && st.pages.get(&b.page_id).is_some_and(|p| p.2 == *del)
+            })
         }
 
         fn tombstone_pages_blocks(st: &mut MemState, page_ids: &[String], hlc: &str) {
@@ -2362,10 +2308,27 @@ mod tests {
         assert!(backend.0.lock().unwrap().cas_files.contains_key(&cas_uri));
         assert!(backend.0.lock().unwrap().cas_files.contains_key(linked_uri));
 
-        // Deleting pg2 decrements ref_count 1 -> 0; managed CAS blob GC'd, linked still intact.
-        svc.delete_page(NotesDeletePageArgs { page_id: pg2.id })
+        // With pg2 gone too, both pages sit in the trash and can come back: even a full
+        // sweep keeps the blob.
+        svc.delete_page(NotesDeletePageArgs {
+            page_id: pg2.id.clone(),
+        })
+        .unwrap();
+        assert_eq!(svc.gc_unreferenced_attachments().unwrap(), 0);
+        assert!(backend.0.lock().unwrap().cas_files.contains_key(&cas_uri));
+        svc.restore_page(NotesRestorePageArgs {
+            page_id: pg2.id.clone(),
+        })
+        .unwrap();
+        let restored = svc
+            .load_page(NotesLoadPageArgs {
+                page_id: pg2.id.clone(),
+            })
             .unwrap();
-        assert!(!backend.0.lock().unwrap().cas_files.contains_key(&cas_uri));
+        assert!(!restored.blocks[0].source_missing);
+        assert!(svc
+            .read_attachment_asset(&pg2.id, &m2.attachment.id)
+            .is_ok());
         assert!(backend.0.lock().unwrap().cas_files.contains_key(linked_uri));
     }
 
@@ -3226,7 +3189,7 @@ mod tests {
             .is_err());
         assert_eq!(svc.list_tree().unwrap().notebooks.len(), 1);
 
-        // Delete & restore `page` -> CAS blob is GC'd, `source_missing` becomes true.
+        // Delete & restore `page` -> the image survives the trash.
         svc.delete_page(NotesDeletePageArgs {
             page_id: page.id.clone(),
         })
@@ -3235,6 +3198,14 @@ mod tests {
             page_id: page.id.clone(),
         })
         .unwrap();
+        let blob = cas::cas_object_uri(&app_data, &att.attachment.blake3_hash, "image/png")
+            .unwrap()
+            .as_str()
+            .to_string();
+        assert!(backend.0.lock().unwrap().cas_files.contains_key(&blob));
+
+        // A blob lost by other means: exports must still succeed and say what is missing.
+        backend.0.lock().unwrap().cas_files.remove(&blob);
 
         let md_dir = "file:///D:/exports/after_restore_md/";
         let md_res = svc

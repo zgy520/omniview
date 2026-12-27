@@ -449,29 +449,17 @@ pub fn stat_asset_with_origin(
     })
 }
 
+/// Removes unreferenced managed CAS files, protecting any physical CAS URI still
+/// referenced by ANY managed attachment in use, including by a page in the trash (even
+/// under a MIME alias that maps to the same file extension, e.g. `audio/webm` vs `video/webm`).
 pub fn gc_unreferenced_managed(
     storage: &dyn NotesStoragePort,
     cas: &dyn NotesCasPort,
     app_data_uri: &ResourceUri,
 ) -> Result<u64, AppError> {
-    gc_unreferenced_managed_filtered(storage, cas, app_data_uri, None)
-}
-
-/// Removes unreferenced managed CAS files, protecting any physical CAS URI still
-/// referenced by ANY live managed attachment row (even under a MIME alias that
-/// maps to the same file extension, e.g. `audio/webm` vs `video/webm`).
-/// When `only_att_ids` is provided, only orphaned rows in that set are eligible
-/// so deleting one page never wipes blobs belonging to recently deleted blocks
-/// on unrelated active pages that may still be undone.
-pub fn gc_unreferenced_managed_filtered(
-    storage: &dyn NotesStoragePort,
-    cas: &dyn NotesCasPort,
-    app_data_uri: &ResourceUri,
-    only_att_ids: Option<&BTreeSet<String>>,
-) -> Result<u64, AppError> {
     let mut protected_uris = BTreeSet::new();
     for live in storage.list_live_managed_attachments()? {
-        if live.storage_mode != NotesAttachmentMode::Managed || live.ref_count <= 0 {
+        if live.storage_mode != NotesAttachmentMode::Managed {
             continue;
         }
         if let Ok(uri) = cas_object_uri(app_data_uri, &live.blake3_hash, &live.mime) {
@@ -483,11 +471,6 @@ pub fn gc_unreferenced_managed_filtered(
     for att in orphans {
         if att.storage_mode != NotesAttachmentMode::Managed {
             continue;
-        }
-        if let Some(filter) = only_att_ids {
-            if !filter.contains(&att.id) {
-                continue;
-            }
         }
         if let Ok(uri) = cas_object_uri(app_data_uri, &att.blake3_hash, &att.mime) {
             let key = uri.as_str().to_string();

@@ -14,6 +14,35 @@ function cloneScene(scene: CanvasSceneState): CanvasSceneState {
   };
 }
 
+/** The fields that differ, so that a step keeps its own version of everything else. */
+function changedFields<T extends object>(before: T, after: T): Partial<T> {
+  const out: Partial<T> = {};
+  for (const key of Object.keys(after) as (keyof T)[]) {
+    if (JSON.stringify(before[key]) !== JSON.stringify(after[key])) out[key] = after[key];
+  }
+  return out;
+}
+
+function rebaseItems<T extends { id: string }>(
+  items: T[],
+  before: ReadonlyMap<string, T>,
+  after: ReadonlyMap<string, T>,
+): T[] {
+  const out: T[] = [];
+  const present = new Set<string>();
+  for (const item of items) {
+    present.add(item.id);
+    const old = before.get(item.id);
+    const now = after.get(item.id);
+    if (old && !now) continue;
+    out.push(old && now ? { ...item, ...changedFields(old, now) } : item);
+  }
+  for (const item of after.values()) {
+    if (!before.has(item.id) && !present.has(item.id)) out.push({ ...item });
+  }
+  return out;
+}
+
 /**
  * Bounded immutable undo/redo stack for the infinite canvas scene graph.
  */
@@ -69,6 +98,31 @@ export class CanvasHistoryStack {
       blocks: snap.blocks.map(fn),
       edges: snap.edges,
     }));
+  }
+
+  /**
+   * Carries a change made outside this view (an excerpt, a screenshot, another window) into
+   * every step. Steps are whole scenes: without this, undoing a local edit would also undo
+   * the outside change and then save its loss.
+   */
+  rebase(
+    before: { blocks: ReadonlyMap<string, CanvasBlockDto>; edges: ReadonlyMap<string, CanvasEdgeDto> },
+    after: CanvasSceneState,
+  ): void {
+    const blocks = new Map(after.blocks.map((b) => [b.id, b]));
+    const edges = new Map(after.edges.map((e) => [e.id, e]));
+    const step = (snap: CanvasSceneState): CanvasSceneState => {
+      const nextBlocks = rebaseItems(snap.blocks, before.blocks, blocks);
+      const ids = new Set(nextBlocks.map((b) => b.id));
+      return {
+        blocks: nextBlocks,
+        // A step from before a block existed cannot hold a line to it.
+        edges: rebaseItems(snap.edges, before.edges, edges)
+          .filter((e) => ids.has(e.from_block_id) && ids.has(e.to_block_id)),
+      };
+    };
+    this.past = this.past.map(step);
+    this.future = this.future.map(step);
   }
 
   clear(): void {

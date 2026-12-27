@@ -541,6 +541,22 @@ fn phase2_full_stack_user_journey_explorer_editor_canvas_export_and_viewer() {
         .join(format!("{}.png", managed_img.attachment.id));
     assert!(exported_asset.is_file());
 
+    // Exporting again never touches a file the user may have edited since.
+    fs::write(&md_file, "my edits").unwrap();
+    let again = engine
+        .notes_export_markdown_dir_args(NotesExportMarkdownArgs {
+            scope: NotesExportScope::Page,
+            target_id: page.page.id.clone(),
+            output_dir_uri: exports_uri.as_str().to_string(),
+        })
+        .expect("export markdown dir again");
+    assert_ne!(again.output_uri, md_res.output_uri);
+    assert_eq!(fs::read_to_string(&md_file).unwrap(), "my edits");
+    assert!(exports_dir
+        .join("Board_1_ (2)")
+        .join("Board_1_.md")
+        .is_file());
+
     // Clearing recent history must NOT delete notes or managed CAS files.
     engine.doc_clear_recent().expect("clear recent history");
     let tree_after = engine.notes_list_tree().expect("list notes after clear");

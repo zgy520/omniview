@@ -7,7 +7,7 @@ const ACTIVE_EXPLORER_DIR_KEY = 'omniview:active-explorer-dir-uri';
 
 export interface NotesToastPayload {
   kind: 'success' | 'error';
-  messageKey: 'notes.excerpt_sent' | 'notes.excerpt_failed' | 'notes.snapshot_sent';
+  messageKey: 'notes.excerpt_sent' | 'notes.excerpt_failed' | 'notes.snapshot_sent' | 'notes.record_failed';
 }
 
 export interface NotesDefaultTitles {
@@ -75,7 +75,7 @@ export function subscribeNotesToast(listener: (payload: NotesToastPayload) => vo
   };
 }
 
-function emitNotesToast(payload: NotesToastPayload): void {
+export function emitNotesToast(payload: NotesToastPayload): void {
   for (const listener of toastListeners) {
     listener(payload);
   }

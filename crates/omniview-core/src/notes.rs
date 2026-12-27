@@ -718,9 +718,11 @@ pub trait NotesStoragePort: Send + Sync {
         now_ms: i64,
     ) -> Result<(), AppError>;
     fn increment_attachment_ref(&self, att_id: &str, hlc_ts: &str) -> Result<i64, AppError>;
+    /// Managed attachments still in use, including by pages that can be restored from the trash.
     fn list_live_managed_attachments(&self) -> Result<Vec<CanvasAttachmentDto>, AppError> {
         Ok(Vec::new())
     }
+    /// Managed attachments nothing uses any more. Never contains one a trashed page still needs.
     fn list_orphan_managed_attachments(&self) -> Result<Vec<CanvasAttachmentDto>, AppError>;
     fn relocate_uris(
         &self,
