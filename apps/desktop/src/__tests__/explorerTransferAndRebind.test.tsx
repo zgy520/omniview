@@ -454,7 +454,8 @@ describe('P2-03 ExplorerView clipboard, conflict dialog, DnD and progress flows'
       expect(alphaRow).toHaveAttribute('data-cut', 'true');
     });
 
-    const subRow = screen.getByText('sub').closest('[role="option"]')!;
+    // The sidebar lists the same folder a moment later.
+    const subRow = screen.getAllByText('sub').map((el) => el.closest('[role="option"]')).find(Boolean)!;
     fireEvent.contextMenu(subRow);
     fireEvent.click(await screen.findByTestId('explorer-context-paste_into'));
 

@@ -746,7 +746,8 @@ describe('EXP-06a cache authorization tiers', () => {
       restoreTimes.push(ms);
       again.unmount();
     }
-    expect(openSpy).toHaveBeenCalledTimes(1);
+    // The sidebar reads the neighbouring folders on its own schedule.
+    expect(openSpy.mock.calls.filter(([args]) => !args.foldersOnly)).toHaveLength(1);
     restoreTimes.sort((a, b) => a - b);
     const p95 = restoreTimes[Math.floor(restoreTimes.length * 0.95) - 1];
     expect(p95).toBeLessThan(50);
