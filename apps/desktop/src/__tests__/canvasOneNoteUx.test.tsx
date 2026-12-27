@@ -8,6 +8,8 @@ import {
   probeImageDimensionsFromBytes,
 } from '../components/canvas/imageSizing';
 import { NotesCanvasWorkspace } from '../components/canvas/NotesCanvasWorkspace';
+import { RichTextBlock } from '../components/canvas/blocks/RichTextBlock';
+import { domToMarkdown } from '../components/canvas/wysiwygMarkdown';
 import { hexToHsv, hsvToHex } from '../components/canvas/ColorSpectrumPicker';
 import { notesClient } from '../services/notesClient';
 import { systemClient } from '../services/systemClient';
@@ -1280,6 +1282,52 @@ describe('OneNote-style infinite canvas UX', () => {
     expect(screen.queryByTestId('canvas-block-textarea')).toBeNull();
     expect(screen.getAllByTestId('canvas-block-text').length).toBe(1);
     expect(bU.style.left).toBe('100px');
+  });
+
+  it('promotes one level on empty Enter or line-start Backspace, preserving formatted siblings in order', async () => {
+    const text = '1. parent\n    1. **one**\n    2. two\n    3. three\n2. end';
+    await renderWithI18n(<RichTextBlock pageId="list" editing payloadJson={JSON.stringify({ text })}
+      onChangePayload={vi.fn()} onExitEdit={vi.fn()} />);
+    const editor = screen.getByTestId('canvas-block-textarea');
+    const sel = window.getSelection()!;
+    const key = (key: string) => fireEvent.keyDown(editor, { key });
+    sel.collapse(editor.querySelector('ol ol strong')!.firstChild, 0);
+    key('Backspace');
+    expect(domToMarkdown(editor)).toBe('1. parent\n2. **one**\n    1. two\n    2. three\n3. end');
+    expect(sel.anchorNode?.textContent).toBe('one');
+    sel.collapse(editor.querySelector('ol ol li:last-child .ov-list-text')!.firstChild, 5);
+    key('Enter');
+    key('Tab');
+    expect(domToMarkdown(editor)).toContain('    2. three\n        1. \n3. end');
+    key('Enter');
+    expect(domToMarkdown(editor)).toContain('    2. three\n    3. \n3. end');
+    key('Enter');
+    expect(domToMarkdown(editor)).toContain('    2. three\n3. \n4. end');
+    key('Enter');
+    expect(domToMarkdown(editor)).toBe('1. parent\n2. **one**\n    1. two\n    2. three\n\n1. end');
+  });
+
+  it('moves selected bullet siblings and their child together, with an intact selection and no orphan indent', async () => {
+    const text = '- root\n- one\n    - **child**\n- two\n- end';
+    await renderWithI18n(<RichTextBlock pageId="list" editing payloadJson={JSON.stringify({ text })}
+      onChangePayload={vi.fn()} onExitEdit={vi.fn()} />);
+    const editor = screen.getByTestId('canvas-block-textarea');
+    const sel = window.getSelection()!;
+    const rows = editor.querySelectorAll(':scope > ul > li > .ov-list-text');
+    sel.collapse(rows[0]!.firstChild, 1);
+    fireEvent.keyDown(editor, { key: 'Tab' });
+    expect(domToMarkdown(editor)).toBe(text);
+    sel.setBaseAndExtent(rows[2]!.firstChild!, 2, rows[1]!.firstChild!, 1);
+    const selected = sel.toString();
+    fireEvent.keyDown(editor, { key: 'Tab' });
+    expect(domToMarkdown(editor)).toBe('- root\n    - one\n        - **child**\n    - two\n- end');
+    expect(sel.toString()).toBe(selected);
+    fireEvent.keyDown(editor, { key: 'Tab', shiftKey: true });
+    expect(domToMarkdown(editor)).toBe(text);
+    expect(sel.toString()).toBe(selected);
+    sel.collapse(rows[1]!.firstChild, 1);
+    fireEvent.keyDown(editor, { key: 'Enter' });
+    expect(domToMarkdown(editor)).toBe('- root\n- o\n- ne\n    - **child**\n- two\n- end');
   });
 
   it('supports bullet/ordered lists, quote, divider buttons, multi-line conversion, adjacent merge, shortcuts, and slash item', async () => {

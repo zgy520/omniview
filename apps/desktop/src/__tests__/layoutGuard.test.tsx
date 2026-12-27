@@ -42,6 +42,7 @@ import { SplitPaneChooser } from '../components/explorer/SplitPaneChooser';
 import { ExplorerWindowCache } from '../components/explorer/windowCache';
 import { LightweightTextEditor } from '../components/editor/LightweightTextEditor';
 import { NotesCanvasWorkspace } from '../components/canvas/NotesCanvasWorkspace';
+import { RichTextBlock } from '../components/canvas/blocks/RichTextBlock';
 import { editorClient } from '../services/editorClient';
 import { notesClient } from '../services/notesClient';
 import { clearAllEditorSessionCaches } from '../services/editorSessionCache';
@@ -2985,6 +2986,18 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     unmount();
     clearAllEditorSessionCaches();
     document.documentElement.dir = 'ltr';
+  });
+
+  it.each([true, false])('keeps long nested list items inside a narrow canvas block (editing=%s)', async editing => {
+    await renderWithI18n(
+      <div dir="rtl" className="flex w-[180px] min-w-0 flex-col">
+        <RichTextBlock pageId="list" editing={editing} onChangePayload={vi.fn()} onExitEdit={vi.fn()}
+          payloadJson={JSON.stringify({ text: `1. ${LONG_FILE}\n    1. ${LONG_KEY}\n        - ${LONG_ID}\n2. ${LONG_WORDS}` })} />
+      </div>,
+    );
+    const root = screen.getByTestId(editing ? 'canvas-block-textarea' : 'canvas-richtext-rendered');
+    expect(root.querySelector('ol ol ul li')?.textContent).toBe(LONG_ID);
+    assertNoLayoutViolations();
   });
 
   it.each([['de', 'ltr'], ['fr', 'rtl']])('P2-F notes canvas keeps long tree titles, cards and search bar inside (%s, %s)', async (locale, dir) => {

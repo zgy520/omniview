@@ -13,6 +13,21 @@ function roundtrip(md: string): string {
 }
 
 describe('wysiwygMarkdown safe DOM <-> Markdown serializer', () => {
+  it('keeps nested counters local, including mixed markers, empty items, alignment and literal tabs', () => {
+    const md = [
+      '4. **parent**',
+      '<div data-ov-align="center">    1.   child</div>',
+      '        - [docs](https://example.com)',
+      '    2. ',
+      '5. \told literal tab',
+      '    1. restarts',
+      '- [ ] separate task',
+      '```', '1. example', '    1. literal', '```',
+    ].join('\n');
+    expect(roundtrip(md)).toBe(md);
+    expect(roundtrip('1. a\n\t1. b\n\t1. c\n1. d')).toBe('1. a\n    1. b\n    2. c\n2. d');
+  });
+
   it('roundtrips headings, inline formatting, lists, checklists, quotes, code blocks, dividers, and inline images', () => {
     const sample = [
       '# Title',

@@ -326,6 +326,70 @@ export function createInlineImageFigure(
   return fig;
 }
 
+export interface MarkdownList {
+  tag: 'ul' | 'ol';
+  start: number;
+  items: { text: string; align: LineAlignKind | null; children: MarkdownList[] }[];
+}
+
+// The editor and the static reader use the same hierarchy. Only indentation BEFORE
+// the marker is structural; spaces/tabs after the first separator belong to the text.
+export function parseListRun(lines: string[], from: number) {
+  const lists: MarkdownList[] = [];
+  const stack: { indent: number; list: MarkdownList }[] = [];
+  let i = from;
+  for (; i < lines.length; i++) {
+    const { inner, align } = parseAlignedLine(lines[i]!);
+    const m = /^([ \t]*)(?:([0-9]+)\.|[-*])[ \t](.*)$/.exec(inner);
+    if (!m || (!m[2] && /^\s*\[[ xX]\]/.test(m[3]!))) break;
+    const tag = m[2] ? 'ol' : 'ul';
+    const indent = m[1]!.replace(/\t/g, '    ').length;
+    let level = stack.at(-1);
+    while (level && (level.indent > indent || (level.indent === indent && level.list.tag !== tag))) {
+      stack.pop();
+      level = stack.at(-1);
+    }
+    if (level?.indent !== indent) {
+      const siblings = level?.list.items.at(-1)?.children ?? lists;
+      const start = Number(m[2]);
+      const list: MarkdownList = { tag, start: Number.isSafeInteger(start) && start > 0 ? start : 1, items: [] };
+      siblings.push(list);
+      level = { indent, list };
+      stack.push(level);
+    }
+    level.list.items.push({ text: m[3]!, align, children: [] });
+  }
+  return { lists, next: i };
+}
+
+// Keep each editable line separate from its sublists for selection, formatting and paste.
+export function createListItem(doc: Document): HTMLLIElement {
+  const li = doc.createElement('li');
+  const body = doc.createElement('div');
+  body.className = 'ov-list-text';
+  li.appendChild(body);
+  return li;
+}
+
+export function listText(li: HTMLElement): HTMLElement {
+  return li.firstElementChild?.classList.contains('ov-list-text') ? li.firstElementChild as HTMLElement : li;
+}
+
+function buildList(list: MarkdownList, doc: Document): HTMLElement {
+  const el = doc.createElement(list.tag);
+  if (list.start > 1) el.setAttribute('start', String(list.start));
+  for (const item of list.items) {
+    const li = createListItem(doc);
+    const body = listText(li);
+    appendInlineNodes(body, item.text, doc);
+    if (!body.hasChildNodes()) body.appendChild(doc.createElement('br'));
+    applyDomAlign(li, item.align);
+    for (const nested of item.children) li.appendChild(buildList(nested, doc));
+    el.appendChild(li);
+  }
+  return el;
+}
+
 export function markdownToSafeDom(
   md: string,
   doc: Document,
@@ -393,46 +457,10 @@ export function markdownToSafeDom(
       continue;
     }
 
-    // Bullet list run
-    if (/^\s*[-*]\s+/.test(inner)) {
-      const ul = doc.createElement('ul');
-      while (i < lines.length) {
-        const peek = parseAlignedLine(lines[i]!);
-        if (!/^\s*[-*]\s+/.test(peek.inner) || /^\s*[-*]\s+\[[ xX]\]/.test(peek.inner)) {
-          break;
-        }
-        const li = doc.createElement('li');
-        appendInlineNodes(li, peek.inner.replace(/^\s*[-*] /, ''), doc);
-        if (!li.hasChildNodes()) li.appendChild(doc.createElement('br'));
-        applyDomAlign(li, peek.align);
-        ul.appendChild(li);
-        i += 1;
-      }
-      frag.appendChild(ul);
-      continue;
-    }
-
-    // Ordered list run
-    const firstOlMatch = /^\s*(\d+)\.\s+/.exec(inner);
-    if (firstOlMatch) {
-      const ol = doc.createElement('ol');
-      const startNum = Number.parseInt(firstOlMatch[1]!, 10);
-      if (Number.isFinite(startNum) && startNum > 1) {
-        ol.setAttribute('start', String(startNum));
-      }
-      while (i < lines.length) {
-        const peek = parseAlignedLine(lines[i]!);
-        if (!/^\s*\d+\.\s+/.test(peek.inner)) {
-          break;
-        }
-        const li = doc.createElement('li');
-        appendInlineNodes(li, peek.inner.replace(/^\s*\d+\. /, ''), doc);
-        if (!li.hasChildNodes()) li.appendChild(doc.createElement('br'));
-        applyDomAlign(li, peek.align);
-        ol.appendChild(li);
-        i += 1;
-      }
-      frag.appendChild(ol);
+    const run = parseListRun(lines, i);
+    if (run.lists.length) {
+      for (const list of run.lists) frag.appendChild(buildList(list, doc));
+      i = run.next;
       continue;
     }
 
@@ -559,8 +587,7 @@ function serializeInlineNode(node: Node): string {
   return inner;
 }
 
-function serializeBlockChildren(el: HTMLElement): string {
-  const count = el.childNodes.length;
+function serializeBlockChildren(el: HTMLElement, count = el.childNodes.length): string {
   // Find the last non-empty node so a single trailing browser sentinel `<br>`
   // is ignored while internal `<br>` line breaks (e.g. Shift+Enter) emit `\n`.
   let endIdx = count;
@@ -575,6 +602,24 @@ function serializeBlockChildren(el: HTMLElement): string {
     out += serializeInlineNode(el.childNodes[i]!);
   }
   return out;
+}
+
+function serializeList(list: HTMLElement, lines: string[], indent = ''): void {
+  const start = Number(list.getAttribute('start'));
+  let num = Number.isSafeInteger(start) && start > 0 ? start : 1;
+  for (const item of list.children) {
+    const li = item as HTMLElement;
+    const marker = list.tagName === 'OL' ? `${num++}.` : '-';
+    // Native editing may also produce a bare li without our line wrapper.
+    const body = listText(li);
+    let nested = body === li ? li.firstElementChild : body.nextElementSibling;
+    while (nested && !nested.matches('ol,ul')) nested = nested.nextElementSibling;
+    const end = body === li && nested ? Array.prototype.indexOf.call(li.childNodes, nested) : undefined;
+    lines.push(wrapAlignedLine(li, `${indent}${marker} ${serializeBlockChildren(body, end)}`));
+    for (; nested; nested = nested.nextElementSibling) {
+      if (nested.matches('ol,ul')) serializeList(nested as HTMLElement, lines, indent + '    ');
+    }
+  }
 }
 
 const BLOCK_TAGS = new Set([
@@ -655,21 +700,8 @@ export function domToMarkdown(root: HTMLElement): string {
       lines.push(wrapAlignedLine(el, `- [${checked ? 'x' : ' '}] ${text}`));
       continue;
     }
-    if (tag === 'ul') {
-      for (let j = 0; j < el.children.length; j += 1) {
-        const li = el.children[j] as HTMLElement;
-        lines.push(wrapAlignedLine(li, `- ${serializeBlockChildren(li)}`));
-      }
-      continue;
-    }
-    if (tag === 'ol') {
-      const rawStart = Number.parseInt(el.getAttribute('start') ?? '1', 10);
-      let num = Number.isFinite(rawStart) && rawStart > 0 ? rawStart : 1;
-      for (let j = 0; j < el.children.length; j += 1) {
-        const li = el.children[j] as HTMLElement;
-        lines.push(wrapAlignedLine(li, `${num}. ${serializeBlockChildren(li)}`));
-        num += 1;
-      }
+    if (tag === 'ul' || tag === 'ol') {
+      serializeList(el, lines);
       continue;
     }
     if (tag === 'p' || tag === 'div') {

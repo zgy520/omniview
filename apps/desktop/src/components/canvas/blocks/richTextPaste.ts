@@ -1,4 +1,5 @@
-import { isBlockNode } from '../wysiwygMarkdown';
+import { createListItem, isBlockNode, listText } from '../wysiwygMarkdown';
+import { listItemAt } from './richTextList';
 
 interface CaretPoint {
   node: Node;
@@ -97,10 +98,10 @@ export function insertPlainTextAtCaret(root: HTMLElement, plain: string): void {
   let tag = 'p';
   if (block.tagName === 'UL' || block.tagName === 'OL') {
     tag = 'li';
-    line = closestIn(root, at.node, (el) => el.parentNode === block)
+    last = listItemAt(root, at.node)
       ?? (block.children[Math.min(at.offset, block.children.length - 1)] as HTMLElement | undefined)
-      ?? block.appendChild(document.createElement('li'));
-    last = line;
+      ?? block.appendChild(createListItem(document));
+    line = listText(last);
   } else if (block.getAttribute('data-ov-todo') === 'true') {
     line = block.querySelector<HTMLElement>('.ov-todo-text') ?? block;
   }
@@ -117,11 +118,12 @@ export function insertPlainTextAtCaret(root: HTMLElement, plain: string): void {
   if (!line.textContent && !line.querySelector('br')) line.appendChild(document.createElement('br'));
 
   for (let i = 1; i < lines.length; i += 1) {
-    const next = document.createElement(tag);
-    at = { node: next, offset: 0 };
+    const next = tag === 'li' ? createListItem(document) : document.createElement('p');
+    const body = tag === 'li' ? listText(next) : next;
+    at = { node: body, offset: 0 };
     if (lines[i]) at = insertText(at, lines[i]!);
-    if (i === lines.length - 1) next.appendChild(tail);
-    if (!next.hasChildNodes()) next.appendChild(document.createElement('br'));
+    if (i === lines.length - 1) body.appendChild(tail);
+    if (!body.hasChildNodes()) body.appendChild(document.createElement('br'));
     last.after(next);
     last = next;
   }

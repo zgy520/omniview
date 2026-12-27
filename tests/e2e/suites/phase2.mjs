@@ -64,6 +64,103 @@ const saveStatus = "text(id('canvas-save-status'))";
 
 export const phase2 = [
   {
+    name: 'phase2-canvas-nested-lists',
+    checks: ['P2-21a:1', 'P2-21a:2', 'P2-21a:3'],
+    async run(ui, app) {
+      const checkMarkers = async expected => {
+        const { nodes } = await app.send('Accessibility.getFullAXTree');
+        // CDP returns nodes breadth-first; follow childIds to read markers in document order.
+        const byId = new Map(nodes.map(n => [n.nodeId, n]));
+        const visit = node => node.role?.value === 'ListMarker' ? [node.name.value.trim()]
+          : (node.childIds ?? []).flatMap(id => visit(byId.get(id)));
+        const markers = visit(nodes[0]).join(' ');
+        if (markers !== expected) throw Error(`Expected ${expected}, got ${markers}`);
+      };
+      await ui.click(`id('home-open-notes-btn')`);
+      await ui.wait(`visible(id('notes-canvas-stage')) && !!q('[data-testid^="notes-page-item-"]')`);
+      const pageId = await ui.read(`q('[data-testid^="notes-page-item-"]').dataset.testid.replace('notes-page-item-', '')`);
+      await ui.click(`id('canvas-add-text-btn')`);
+      const editor = `id('canvas-block-textarea')`;
+      const preview = `id('canvas-richtext-rendered')`;
+      await ui.wait(`visible(${editor})`);
+      await ui.type('1. ');
+      await ui.type('xx');
+      await ui.key('Enter');
+      await ui.type('yy');
+      await ui.key('ArrowUp');
+      await ui.key('End');
+      await ui.key('Enter');
+      await ui.key('Tab');
+      const nested = `${editor}.querySelector('ol ol > li')`;
+      await ui.expect('middle item becomes a. without consuming 2.',
+        `${editor}.querySelectorAll(':scope > ol > li').length === 2 && getComputedStyle(${nested}).listStyleType === 'lower-alpha'`);
+      await ui.type('child');
+      await ui.ctrl('z');
+      await ui.expect('undo typing keeps indentation', `${nested}?.textContent === ''`);
+      await ui.ctrl('y');
+      await ui.expect('redo typing keeps text in child', `${nested}?.textContent === 'child'`);
+      await ui.key('End', 2);
+      await ui.key('ArrowUp');
+      await ui.key('End');
+      await ui.key('Enter');
+      await ui.type('next');
+      await checkMarkers('1. a. b. 2.');
+      await ui.key('Tab');
+      const deep = `ol ol ol > li`;
+      await ui.expect('third level is roman', `getComputedStyle(${editor}.querySelector('${deep}')).listStyleType === 'lower-roman'`);
+      await ui.key('Tab', 8);
+      await ui.expect('shift tab restores second sibling', `${editor}.querySelectorAll(':scope > ol > li > ol > li').length === 2`);
+      await ui.ctrl('z');
+      await ui.expect('undo restores third level', `!!${editor}.querySelector('${deep}')`);
+      await ui.ctrl('y');
+      await ui.expect('redo promotes again', `!${editor}.querySelector('${deep}')`);
+      await ui.ctrl('z');
+      await ui.key('Escape');
+      await ui.ctrl('s');
+      await ui.wait(`${saveStatus}.includes('Saved') && visible(${preview})`);
+      const saved = await ui.read(`window.__TAURI_INTERNALS__.invoke('notes_load_page', {pageId:${JSON.stringify(pageId)}})`);
+      const md = JSON.parse(saved.blocks[0].payload_json).text;
+      if (md !== '1. xx\n    1. child\n        1. next\n2. yy') throw Error(`Wrong saved hierarchy: ${JSON.stringify(md)}`);
+      await ui.expect('preview uses same list markers', `getComputedStyle(${preview}.querySelector('ol ol > li')).listStyleType === 'lower-alpha' && getComputedStyle(${preview}.querySelector('${deep}')).listStyleType === 'lower-roman'`);
+      await checkMarkers('1. a. i. 2.');
+      await ui.click(`id('notes-pages-add-btn')`);
+      await ui.wait(`!${preview} && all('[data-testid^="notes-page-item-"]').length === 2`);
+      await ui.click(`id('notes-page-item-${pageId}')`);
+      await ui.wait(`visible(${preview})`);
+      await checkMarkers('1. a. i. 2.');
+      await ui.click(`id('canvas-block-text')`);
+      await ui.expect('re-enter edit preserves hierarchy', `${editor}?.querySelector('${deep}')?.textContent === 'next' && ${editor}.querySelector(':scope > ol > li:last-child').textContent === 'yy'`);
+      await ui.key('End', 2);
+      await ui.key('ArrowUp');
+      await ui.key('Home');
+      await ui.key('Backspace');
+      await checkMarkers('1. a. b. 2.');
+      await ui.key('End');
+      await ui.key('Enter');
+      await ui.key('Enter');
+      await checkMarkers('1. a. b. 2. 3.');
+      await ui.key('Enter');
+      await ui.type('- ');
+      await ui.type('bullet');
+      await ui.key('Enter');
+      await ui.key('Tab');
+      await ui.paste('alpha\nbeta');
+      await ui.expect('pasted bullets stay at the same nested level',
+        `Array.from(${editor}.querySelectorAll('ul ul > li'), li => li.textContent).join() === 'alpha,beta' && getComputedStyle(${editor}.querySelector('ul ul > li')).listStyleType === 'circle'`);
+      await ui.key('Home');
+      await ui.key('Backspace');
+      await ui.expect('bullet promoted at start of line', `${editor}.querySelector(':scope > ul > li:last-child')?.textContent === 'beta'`);
+      await ui.key('Tab');
+      await ui.key('ArrowUp');
+      await ui.key('End');
+      await app.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Delete', code: 'Delete', windowsVirtualKeyCode: 46 });
+      await app.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Delete', code: 'Delete', windowsVirtualKeyCode: 46 });
+      await ui.expect('deleting the break merges both bullet texts', `${editor}.querySelectorAll('ul ul > li').length === 1 && ${editor}.querySelector('ul ul > li').textContent === 'alphabeta'`);
+      await ui.key('Escape');
+      await ui.expect('merged content survives blur', `${preview}?.querySelector('ul ul > li')?.textContent === 'alphabeta'`);
+    },
+  },
+  {
     name: 'phase2-canvas-conflict-and-tools',
     checks: ['P2-33:1', 'P2-33:2', 'P2-33:3', 'P2-33:4'],
     async run(ui, app) {

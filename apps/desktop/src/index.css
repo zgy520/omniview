@@ -1638,8 +1638,20 @@ body,
   color: var(--ov-muted);
   margin: 0.2rem 0;
 }
-.ov-wysiwyg-editor ul { list-style: disc; padding-inline-start: 1.25rem; margin: 0.15rem 0; }
-.ov-wysiwyg-editor ol { list-style: decimal; padding-inline-start: 1.25rem; margin: 0.15rem 0; }
+.ov-note-lists :is(ol, ul) {
+  padding-inline-start: min(2em, 20%);
+  text-align: var(--ov-note-align, start);
+  overflow-wrap: anywhere;
+}
+.ov-note-lists > :is(ol, ul) { margin-block: 0.15rem; }
+.ov-note-lists ol { list-style-type: decimal; }
+.ov-note-lists li > ol { list-style-type: lower-alpha; }
+.ov-note-lists li li > ol { list-style-type: lower-roman; }
+.ov-note-lists ul { list-style-type: disc; }
+.ov-note-lists li > ul { list-style-type: circle; }
+.ov-note-lists li li > ul { list-style-type: square; }
+.ov-note-lists li::marker { color: var(--ov-muted); }
+.ov-note-lists .ov-list-text { min-block-size: 1.65em; }
 .ov-wysiwyg-editor hr { border: 0; border-top: 1px solid var(--ov-border-subtle); margin: 0.5rem 0; }
 .ov-wysiwyg-editor mark {
   border-radius: 2px;

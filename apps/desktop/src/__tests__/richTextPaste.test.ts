@@ -41,6 +41,11 @@ describe('first line without a paragraph', () => {
 });
 
 describe('multi-line paste', () => {
+  it('inserts siblings in the active sublist without swallowing the next outer item', () => {
+    const root = editor('1. parent\n    - **beforeafter**\n    - next\n2. end');
+    expect(paste(root, 'before', 'A\nB')).toBe('1. parent\n    - **beforeA**\n    - B**after**\n    - next\n2. end');
+  });
+
   it('adds list items and leaves the following ones alone', () => {
     expect(paste(editor('- one\n- two\n- three'), 'one', 'P1\nP2')).toBe('- oneP1\n- P2\n- two\n- three');
     expect(paste(editor('1. one\n2. two'), 'on', 'X\r\nY\r\n')).toBe('1. onX\n2. Y\n3. e\n4. two');
