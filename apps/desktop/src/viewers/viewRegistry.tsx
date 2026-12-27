@@ -307,6 +307,7 @@ export function renderWorkspaceView(
         initialUri={editingSession.uri}
         initialTitle={editingSession.title}
         initialContent={editingSession.content}
+        savedSizeBytes={editingSession.size_bytes}
         initialEncoding={editingSession.encoding}
         initialLineEnding={editingSession.line_ending}
         initialLine={editingSession.initial_line}

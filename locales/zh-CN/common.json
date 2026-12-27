@@ -1973,6 +1973,8 @@
     "encoding": "编码",
     "line_ending": "行尾",
     "cursor_pos": "第 {line, number} 行，第 {col, number} 列 · 共 {lines, number} 行 · {bytes, number} 字节",
+    "file_size_hint": "上次打开或保存时的文件大小，包含字节序标记和换行符。",
+    "buffer_size_hint": "当前正文按 UTF-8 和 LF 统计，不含字节序标记。",
     "json_too_large": "格式化结果超过 16 MiB，已保留原文。",
     "file_too_large": "文件超过 16 MiB 轻量编辑上限，已保持只读浏览。",
     "dirty_title": "有未保存的更改",

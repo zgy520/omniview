@@ -75,6 +75,53 @@ async function editFixture(ui, app, name, text) {
 
 export const phase2 = [
   {
+    name: 'phase2-editor-byte-counts',
+    checks: ['P2-37:11'],
+    async run(ui, app) {
+      const original = '\uFEFFOne\r\n二\r\n';
+      const uri = await editFixture(ui, app, 'sizes.txt', original);
+      const status = "text(id('app-statusbar'))";
+      const bytes = n => `${status}.includes('· ${n} B')`;
+      await ui.expect('the initial size includes the BOM and Windows line endings', bytes(Buffer.byteLength(original)));
+      const body = 'A中\nB🌱';
+      await ui.ctrl('a');
+      await ui.type(body);
+      await ui.expect('the unsaved size describes the normalized buffer',
+        `${bytes(Buffer.byteLength(body))} && id('editor-cursor-info').title.includes('UTF-8')`);
+      const onDisk = body.replace('\n', '\r\n');
+      for (const enc of ['utf8_bom', 'utf16_le', 'utf16_be', 'gb18030', 'utf8']) {
+        if (enc !== 'utf8_bom') {
+          await ui.read(`(() => {
+            const field = id('editor-encoding-select');
+            field.value = '${enc}';
+            field.dispatchEvent(new Event('change', { bubbles: true }));
+          })()`);
+          await ui.expect('changing encoding marks the tab unsaved',
+            "!!id('titlebar-dirty-dot') && text(id('app-statusbar')).includes('Unsaved')");
+        }
+        await ui.ctrl('s');
+        await ui.wait(`${status}.includes('Saved') && !id('titlebar-dirty-dot')`);
+        const raw = await readFile(uri);
+        const bom = { utf8_bom: 'efbbbf', utf16_le: 'fffe', utf16_be: 'feff' }[enc];
+        if (bom && !raw.toString('hex').startsWith(bom)) throw Error('Missing BOM for ' + enc);
+        const label = { utf16_le: 'utf-16le', utf16_be: 'utf-16be', gb18030: 'gb18030' }[enc] ?? 'utf-8';
+        if (new TextDecoder(label, { fatal: true }).decode(raw) !== onDisk) throw Error('Changed text for ' + enc);
+        await ui.expect(enc + ' saved size equals actual bytes on disk', bytes(raw.length));
+      }
+      await ui.read(`(() => {
+        const field = id('editor-eol-select');
+        field.value = 'lf';
+        field.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+      await ui.expect('changing only line endings marks the tab unsaved',
+        "!!id('titlebar-dirty-dot') && text(id('app-statusbar')).includes('Unsaved')");
+      await ui.ctrl('s');
+      await ui.expect('the saved size accounts for conversion to LF',
+        `!id('titlebar-dirty-dot') && ${status}.includes('Saved') && ${bytes(Buffer.byteLength(body))}`);
+      if (await readFile(uri, 'utf8') !== body) throw Error('Saved line ending mismatch');
+    },
+  },
+  {
     name: 'phase2-editor-clipboard',
     checks: ['P2-37:1'],
     async run(ui, app) {

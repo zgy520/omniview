@@ -1973,6 +1973,8 @@
     "encoding": "Encodage",
     "line_ending": "Fin de ligne",
     "cursor_pos": "Ln {line, number}, Col {col, number} · {lines, number} lignes · {bytes, number} o",
+    "file_size_hint": "Taille du fichier à la dernière ouverture ou sauvegarde, fins de ligne et éventuel BOM compris.",
+    "buffer_size_hint": "Texte actuel en UTF-8 avec fins de ligne LF, sans BOM.",
     "json_too_large": "Le JSON formaté dépasse 16 Mio. Le texte reste inchangé.",
     "file_too_large": "Le fichier dépasse la limite de 16 Mio de l’édition légère et reste en lecture seule.",
     "dirty_title": "Modifications non enregistrées",

@@ -116,6 +116,7 @@ export interface LightweightEditorProps {
   initialUri: string | null;
   initialTitle: string;
   initialContent: string;
+  savedSizeBytes?: number;
   initialEncoding: EditorEncoding;
   initialLineEnding: EditorLineEnding;
   initialLine?: number | null;
@@ -255,6 +256,7 @@ export function LightweightTextEditor({
   initialUri,
   initialTitle,
   initialContent,
+  savedSizeBytes,
   initialEncoding,
   initialLineEnding,
   initialLine,
@@ -452,6 +454,16 @@ export function LightweightTextEditor({
     if (entry) entry.revision = (entry.revision ?? 0) + 1;
     scheduleDraftRecovery(draftId);
   }, [draftId]);
+
+  const markLayoutChanged = (change: { encoding: EditorEncoding } | { lineEnding: EditorLineEnding }) => {
+    // The title bar reads the session synchronously when the dirty guard notifies it.
+    const alreadyDirty = getEditorSessionCache(draftId)?.dirty;
+    updateEditorSessionCache(draftId, { ...change, dirty: true });
+    dirtyRef.current = true;
+    setDirty(true);
+    if (!alreadyDirty) notifyDirtyGuardChanged();
+    scheduleRecovery();
+  };
 
   const persist = useCallback(
     async (targetUri: string | null, forceOverwrite: boolean): Promise<boolean> => {
@@ -1501,6 +1513,8 @@ export function LightweightTextEditor({
     };
   }, [configKind, docId, handleExcerptToCanvas, handleFormatJson, handleSave, handleSaveAs, language, onExitToReadOnly, t]);
 
+  // Only the engine knows the precise byte layout of mixed line endings, BOMs and GB18030.
+  const showStoredSize = uri !== null && !missing && !dirty && savedSizeBytes !== undefined;
   return (
     <div
       data-testid="lightweight-text-editor"
@@ -2061,12 +2075,16 @@ export function LightweightTextEditor({
 
       <ViewerStatusItems>
         <div className="flex min-w-0 items-center gap-2">
-          <span className="ov-num truncate">
+          <span
+            className="ov-num truncate"
+            data-testid="editor-cursor-info"
+            title={t(showStoredSize ? 'editor.file_size_hint' : 'editor.buffer_size_hint')}
+          >
             {t('editor.cursor_pos', {
               line: cursor.line,
               col: cursor.col,
               lines: cursor.lines,
-              bytes: cursor.bytes,
+              bytes: showStoredSize ? savedSizeBytes : cursor.bytes,
             })}
           </span>
           {configKind && (
@@ -2095,13 +2113,7 @@ export function LightweightTextEditor({
             onChange={(e) => {
               const nextEnc = e.target.value as EditorEncoding;
               setEncoding(nextEnc);
-              if (!dirtyRef.current) {
-                dirtyRef.current = true;
-                setDirty(true);
-                notifyDirtyGuardChanged();
-              }
-              updateEditorSessionCache(draftId, { encoding: nextEnc, dirty: true });
-              scheduleRecovery();
+              markLayoutChanged({ encoding: nextEnc });
             }}
             className="h-5 rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] px-1 text-[10px] text-[var(--ov-fg)]"
           >
@@ -2118,13 +2130,7 @@ export function LightweightTextEditor({
             onChange={(e) => {
               const nextEol = e.target.value as EditorLineEnding;
               setLineEnding(nextEol);
-              if (!dirtyRef.current) {
-                dirtyRef.current = true;
-                setDirty(true);
-                notifyDirtyGuardChanged();
-              }
-              updateEditorSessionCache(draftId, { lineEnding: nextEol, dirty: true });
-              scheduleRecovery();
+              markLayoutChanged({ lineEnding: nextEol });
             }}
             className="h-5 rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] px-1 text-[10px] text-[var(--ov-fg)]"
           >

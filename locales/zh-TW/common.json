@@ -1973,6 +1973,8 @@
     "encoding": "編碼",
     "line_ending": "行尾",
     "cursor_pos": "第 {line, number} 行，第 {col, number} 欄 · 共 {lines, number} 行 · {bytes, number} 位元組",
+    "file_size_hint": "上次開啟或儲存時的檔案大小，包含位元組順序標記和換行符號。",
+    "buffer_size_hint": "目前內文以 UTF-8 和 LF 計算，不含位元組順序標記。",
     "json_too_large": "格式化結果超過 16 MiB，已保留原文。",
     "file_too_large": "檔案超過 16 MiB 輕量編輯上限，已保持唯讀瀏覽。",
     "dirty_title": "有未儲存的變更",

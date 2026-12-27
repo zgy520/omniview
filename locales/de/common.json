@@ -1973,6 +1973,8 @@
     "encoding": "Kodierung",
     "line_ending": "Zeilenende",
     "cursor_pos": "Z {line, number}, Sp {col, number} · {lines, number} Zeilen · {bytes, number} B",
+    "file_size_hint": "Dateigröße beim letzten Öffnen oder Speichern, einschließlich BOM und Zeilenenden.",
+    "buffer_size_hint": "Aktueller Text in UTF-8 mit LF-Zeilenenden, ohne BOM.",
     "json_too_large": "Das formatierte JSON überschreitet 16 MiB. Der Text bleibt unverändert.",
     "file_too_large": "Die Datei überschreitet das 16-MiB-Limit für Leichtgewichts-Bearbeitung und bleibt schreibgeschützt.",
     "dirty_title": "Ungespeicherte Änderungen",
