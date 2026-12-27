@@ -1,5 +1,6 @@
 import { mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 // Shared WCAG 2.x relative luminance & contrast helper run inside the browser page.
 const CONTRAST_CHECK_FN = `
@@ -1287,10 +1288,21 @@ export const phase2 = [
 
       // Cut + Paste into dest/ clears OS CF_HDROP clipboard
       await ui.click(`row('cutme.txt')`);
+      const writes = () => app.calls.get('explorer_write_os_file_clipboard') ?? 0;
+      const beforeCut = writes();
       await ui.ctrl('x');
+      // A row with a lazy URI has to resolve it first. Changing the selection while
+      // this is pending intentionally cancels the operation.
+      for (let i = 0; writes() === beforeCut; i++) {
+        if (i >= 150) throw Error('The selected file was never staged for cutting');
+        await sleep(30);
+      }
       await ui.right(`row('dest')`);
       await ui.click(`id('explorer-context-paste_into')`);
       await ui.expect('cutme.txt moved out', `!row('cutme.txt')`, 4000);
+      if (await readFile(join(workDir, 'dest', 'cutme.txt'), 'utf8') !== 'CUT_BODY' || writes() < beforeCut + 2) {
+        throw Error('Missing file contents or clipboard cleanup after moving');
+      }
 
       // 3. Editor: Settings wrap honored, Ctrl+K Markdown link, JSON localized diagnostic, and Reload from Disk .wal cleanup + wrap preservation
       await ui.click(`id('shell-home-btn')`);
