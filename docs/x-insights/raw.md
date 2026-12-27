@@ -12,3 +12,6 @@
 5. @ramxcodes https://x.com/ramxcodes/status/1917314233236132173 — 求 GUI .log 查看器，在用 glogg，仅1回复。大日志话题在 X 稀疏。
 6. @cnakazawa https://x.com/cnakazawa/status/2136826604001411518 — local-first 笔记+代码编辑器 Idee，串帖 build in public。评论吐槽 VS Code 臃肿只想快速看文件；问目录启动、cmd+p。
 7. @khoa_solo https://x.com/khoa_solo/status/2090274445432926406 — local-first 桌面应用近 $2k MRR 经验：买断非订阅、隐私离线、拆小工具、build in public 坚持数月。
+
+## 2026-12-27 17:18 @ltvzio https://x.com/ltvzio/status/2136863115224764818
+rustyfiles（github.com/gelenmedya/rustyfiles，23,704 star，MIT）：Rust 原生文件管理器，宣称 101ms 打开 10 万文件（Explorer 1,148ms）、复制 1 万小文件快 17 倍、52MB 内存。帖子 20,138 浏览/666 赞。评论多称赞速度吐槽 Explorer；有人问与 File Pilot 对比、说界面不好看、希望结合磁盘空间分析。README：标签、双栏、压缩包当文件夹、空格预览、回收站 2 万文件 0.02s、自研 RAR 引擎、Win/macOS/Linux、VirusTotal 扫描、Defender 误报警告。
