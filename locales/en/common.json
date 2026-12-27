@@ -2211,6 +2211,8 @@
     "shape_text_placeholder": "Type text",
     "add_table": "Table",
     "table_cell": "Row {row, number}, column {col, number}",
+    "clip_rejected": "Cannot transfer the entire canvas selection. Try fewer blocks. Originals were kept.",
+    "table_paste_rejected": "Nothing pasted. Check quotes and the starting cell. Tables allow 200 rows, 26 columns and 512 KiB.",
     "table_add_row": "Add row",
     "table_add_col": "Add column",
     "table_delete_row": "Delete row",

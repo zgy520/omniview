@@ -2211,6 +2211,8 @@
     "shape_text_placeholder": "Saisir du texte",
     "add_table": "Tableau",
     "table_cell": "Ligne {row, number}, colonne {col, number}",
+    "clip_rejected": "Impossible de transférer toute la sélection. Sélectionnez moins de blocs. Les originaux sont conservés.",
+    "table_paste_rejected": "Collage annulé. Vérifiez les guillemets et la cellule de départ. Limites de 200 lignes, 26 colonnes et 512 Kio.",
     "table_add_row": "Ajouter une ligne",
     "table_add_col": "Ajouter une colonne",
     "table_delete_row": "Supprimer la ligne",

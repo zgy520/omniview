@@ -81,6 +81,7 @@ import {
   parseClip,
   recallCopy,
   rememberCopy,
+  serializeClip,
   type CanvasClip,
 } from './canvasClipboard';
 import { boundsOf, isFrame, rectContains, stackOrder, withFrameContents } from './canvasFrames';
@@ -2683,6 +2684,10 @@ export function CanvasViewportStage({
               }
               if (typeof navigator.clipboard?.readText === 'function') {
                 const text = (await navigator.clipboard.readText()).trim();
+                if (!text) {
+                  setNoticeError(t('notes.paste_failed'));
+                  return;
+                }
                 const clip = recallCopy(text);
                 if (clip) {
                   await insertClip(clip, { wx, wy });
@@ -2800,7 +2805,13 @@ export function CanvasViewportStage({
     const typingInEmptySpot =
       editingBlockId !== null && editingBlockId === ephemeralTextBlockIdRef.current;
     if (!inEditable || typingInEmptySpot) {
-      const clip = parseClip(e.clipboardData?.getData(CANVAS_CLIP_MIME) ?? '');
+      const raw = e.clipboardData?.getData(CANVAS_CLIP_MIME) ?? '';
+      const clip = parseClip(raw);
+      if (raw && !clip) {
+        e.preventDefault();
+        setNoticeError(t('notes.clip_rejected'));
+        return;
+      }
       const size = clip && boundsOf(clip.blocks);
       if (clip && size) {
         e.preventDefault();
@@ -3061,10 +3072,20 @@ export function CanvasViewportStage({
     const clip = buildClip(selectedBlockIds, blocksRef.current, edgesRef.current, pageId);
     if (!clip) return;
     e.preventDefault();
-    const text = clipToText(clip);
-    e.clipboardData.setData(CANVAS_CLIP_MIME, JSON.stringify(clip));
-    e.clipboardData.setData('text/plain', text);
-    rememberCopy(clip, text);
+    try {
+      const raw = serializeClip(clip);
+      if (!raw) {
+        setNoticeError(t('notes.clip_rejected'));
+        return;
+      }
+      const text = clipToText(clip);
+      e.clipboardData.setData(CANVAS_CLIP_MIME, raw);
+      e.clipboardData.setData('text/plain', text);
+      rememberCopy(clip, text);
+    } catch {
+      setNoticeError(t('notes.copy_failed'));
+      return;
+    }
     if (cut) deleteBlocks(new Set(clip.blocks.map((b) => b.id)));
   };
 
@@ -4164,6 +4185,7 @@ export function CanvasViewportStage({
                     onExportTextToFile: (text) => void handleExportTextBlockToFile(text),
                     onOpenLightbox: (url, caption, rotation) =>
                       setLightbox({ url, caption, rotation }),
+                    onTablePasteRejected: () => setNoticeError(t('notes.table_paste_rejected')),
                     onAutoHeight: (neededH) => handleAutoHeight(block.id, neededH),
                     onNaturalImageSize: (natW, natH) =>
                       handleNaturalImageSize(block.id, natW, natH),

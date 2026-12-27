@@ -2211,6 +2211,8 @@
     "shape_text_placeholder": "Text eingeben",
     "add_table": "Tabelle",
     "table_cell": "Zeile {row, number}, Spalte {col, number}",
+    "clip_rejected": "Die Auswahl kann nicht vollständig übertragen werden. Wähle weniger Blöcke. Die Originale bleiben erhalten.",
+    "table_paste_rejected": "Nichts eingefügt. Prüfe Anführungszeichen und Startzelle. Höchstens 200 Zeilen, 26 Spalten und 512 KiB.",
     "table_add_row": "Zeile hinzufügen",
     "table_add_col": "Spalte hinzufügen",
     "table_delete_row": "Zeile löschen",

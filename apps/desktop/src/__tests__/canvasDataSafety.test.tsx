@@ -233,6 +233,21 @@ describe('a page changed in two windows', () => {
     const useTheirs = mergeConflict(base, mine, theirs, 'theirs');
     expect(useTheirs.blocks.map((b) => b.id)).toEqual(['a', 'new', 'mineGone', 'added']);
     expect(useTheirs.edges).toEqual([]);
+    expect(useTheirs.blocks[0]).toMatchObject({ x: 5, payload_json: '{"text":"t"}' });
+    expect(mergeConflict(base, theirs, mine, 'theirs').blocks[0]).toMatchObject({ x: 5, payload_json: '{"text":"t"}' });
+  });
+
+  it('resolves only overlapping fields and keeps attachment references with their payload', () => {
+    const base = { blocks: new Map([['a', block('a')]]), edges: new Map() };
+    const mine = { blocks: [block('a', { x: 5, y: 12, payload_json: '{"text":"local"}' })], edges: [] };
+    const theirs = { blocks: [block('a', { x: 8, w: 350, payload_json: '{"image":"att-a"}',
+      attachment_ids: ['att-a'], fallback_text: 'image' })], edges: [] };
+    expect(mergeConflict(base, mine, theirs, 'mine').blocks[0]).toMatchObject({
+      x: 5, y: 12, w: 350, attachment_ids: [], fallback_text: null, payload_json: '{"text":"local"}',
+    });
+    expect(mergeConflict(base, mine, theirs, 'theirs').blocks[0]).toMatchObject({
+      x: 8, y: 12, w: 350, attachment_ids: ['att-a'], fallback_text: 'image',
+    });
   });
 });
 

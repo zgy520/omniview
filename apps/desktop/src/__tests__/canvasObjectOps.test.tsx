@@ -9,7 +9,11 @@ import {
   clipToText,
   instantiateClip,
   parseClip,
+  serializeClip,
+  recallCopy,
+  rememberCopy,
 } from '../components/canvas/canvasClipboard';
+import { cellsToText, parseCells, pasteCells } from '../components/canvas/tableClipboard';
 import { rectContains, withFrameContents } from '../components/canvas/canvasFrames';
 import { constrainToAxis, resizeRect, snapToOthers } from '../components/canvas/canvasTransform';
 import { notesClient } from '../services/notesClient';
@@ -204,6 +208,29 @@ describe('canvas frames, shapes, tables and connectors on the page', () => {
     fireEvent.mouseUp(stage(), { button: 0, clientX: to[0], clientY: to[1], ...keys });
   };
 
+  it('checks the exact copy including block count, encoded length and edge endpoints', () => {
+    const blocks = Array.from({ length: 2000 }, (_, i) =>
+      block(String(i), i, 0, { block_type: 'shape', payload_json: '{}' }));
+    const clip = buildClip(new Set(blocks.map(b => b.id)), blocks, [edge('e', '0', '1')], PAGE)!;
+    expect(parseClip(serializeClip(clip)!)?.blocks).toHaveLength(2000);
+    rememberCopy(clip, '');
+    expect(recallCopy('')).toBeNull();
+    expect(serializeClip({ ...clip, blocks: [...blocks, block('extra', 0, 0)] })).toBeNull();
+    expect(serializeClip({ ...clip, edges: [edge('bad', '1', 'missing')] })).toBeNull();
+    const large = JSON.stringify({ text: 'x'.repeat(500000) });
+    expect(serializeClip({ ...clip, blocks: blocks.slice(0, 34).map(b => ({ ...b, payload_json: large })) })).toBeNull();
+  });
+
+  it('keeps the selection when a cut cannot round-trip or write the clipboard', async () => {
+    await openPage([block('a', 0, 0)]);
+    fireEvent.keyDown(root(), { key: 'a', ctrlKey: true });
+    fireEvent.cut(root(), { clipboardData: { setData: () => { throw new Error('denied'); } } });
+    expect(await screen.findByTestId('canvas-notice-error')).toBeInTheDocument();
+    expect(texts()).toHaveLength(1);
+    fireEvent.paste(root(), { clipboardData: { getData: (type: string) => type === 'text/plain' ? 'fallback' : '{' } });
+    expect(texts()).toHaveLength(1);
+  });
+
   it('copies with Ctrl+C data and pastes the blocks with their connector', async () => {
     await openPage([block('a', 0, 0), block('b', 300, 0)], [edge('e1', 'a', 'b')]);
     fireEvent.keyDown(root(), { key: 'a', ctrlKey: true });
@@ -262,6 +289,34 @@ describe('canvas frames, shapes, tables and connectors on the page', () => {
     expect(line()).toHaveAttribute('x2', '200');
     fireEvent.click(screen.getByTestId('canvas-style-color-red'));
     expect(line()).toHaveAttribute('stroke', 'var(--ov-tc-red)');
+  });
+
+  it('rejects overflowing cell ranges before changing any cells', () => {
+    const rows = [['keep']];
+    expect(pasteCells(rows, { row: 199, col: 25 }, [['a', 'b'], ['c', 'd']])).toBeNull();
+    expect(pasteCells(rows, { row: 199, col: 25 }, [['last']])?.[199][25]).toBe('last');
+    expect(rows).toEqual([['keep']]);
+    const quoted = [['a\tb', 'one\ntwo'], ['x"y', '']];
+    expect(parseCells(cellsToText(quoted))).toEqual(quoted);
+    expect(parseCells('"oops\tb')).toBeNull();
+    expect(parseCells('a\n'.repeat(201))).toBeNull();
+  });
+
+  it('pastes quoted and single-column rows, preserving the whole table on rejection', async () => {
+    await openPage([]);
+    fireEvent.click(screen.getByTestId('canvas-add-table-btn'));
+    const first = await screen.findByTestId('canvas-table-cell-0-0');
+    const paste = (text: string) => fireEvent.paste(first, { clipboardData: { getData: () => text } });
+    paste('"one\r\ntwo"\t"a""b"\r\n');
+    expect(first).toHaveValue('one\ntwo');
+    expect(screen.getByTestId('canvas-table-cell-0-1')).toHaveValue('a"b');
+    paste('hello\r\nworld\r\n');
+    expect(screen.getByTestId('canvas-table-cell-1-0')).toHaveValue('world');
+    for (const bad of ['z\t'.repeat(26), '界'.repeat(175000), 'a\n'.repeat(201), '"open\t']) {
+      paste(bad);
+      expect(first).toHaveValue('hello');
+      expect(screen.getByTestId('canvas-notice-error')).toHaveTextContent('512 KiB');
+    }
   });
 
   it('edits a table with the keyboard and takes cells from a spreadsheet', async () => {

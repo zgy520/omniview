@@ -1,4 +1,6 @@
 import type { CanvasBlockDto, CanvasEdgeDto } from '../../generated/core';
+import { cellsToText } from './tableClipboard';
+import { fitsCanvasPayload, parseTablePayload } from './blockSchemas';
 import { boundsOf, stackOrder, withFrameContents } from './canvasFrames';
 import { makeId } from './canvasGeometry';
 import { stripWysiwygInternalMarkup } from './wysiwygMarkdown';
@@ -27,6 +29,7 @@ export function rememberCopy(clip: CanvasClip, text: string): void {
 }
 
 export function recallCopy(clipboardText: string): CanvasClip | null {
+  if (!clipboardText.trim()) return null;
   return lastCopy && normalizeText(lastCopy.text) === normalizeText(clipboardText)
     ? lastCopy.clip
     : null;
@@ -76,6 +79,7 @@ export function clipToText(clip: CanvasClip): string {
         const p = JSON.parse(block.payload_json) as Record<string, unknown>;
         const pick = (key: string) => (typeof p[key] === 'string' ? (p[key] as string).trim() : '');
         if (block.block_type === 'text') return stripWysiwygInternalMarkup(pick('text')).trim();
+        if (block.block_type === 'table') return cellsToText(parseTablePayload(block.payload_json).rows);
         if (block.block_type === 'link') return pick('url');
         return pick('excerpt') || pick('text') || pick('caption') || pick('title');
       } catch {
@@ -91,7 +95,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function isJsonObject(value: unknown): value is string {
-  if (typeof value !== 'string') return false;
+  if (typeof value !== 'string' || !fitsCanvasPayload(value)) return false;
   try {
     return isRecord(JSON.parse(value));
   } catch {
@@ -164,13 +168,33 @@ export function parseClip(raw: string): CanvasClip | null {
   if (parsed.blocks.length === 0 || parsed.blocks.length > MAX_CLIP_BLOCKS) return null;
   const blocks = parsed.blocks.map(readBlock);
   if (blocks.some((b) => !b)) return null;
+  const ids = new Set(blocks.map(b => b!.id));
+  if (ids.size !== blocks.length) return null;
   const edges = Array.isArray(parsed.edges) ? parsed.edges.map(readEdge) : [];
+  if (edges.some(e => !e || !ids.has(e.from_block_id) || !ids.has(e.to_block_id))) return null;
   return {
     version: CLIP_VERSION,
     pageId: typeof parsed.pageId === 'string' ? parsed.pageId : '',
     blocks: blocks as CanvasBlockDto[],
-    edges: edges.filter((e): e is CanvasEdgeDto => e !== null),
+    edges: edges as CanvasEdgeDto[],
   };
+}
+
+/** Validate the exact wire representation before allowing any cut to remove its originals. */
+export function serializeClip(clip: CanvasClip): string | null {
+  if (clip.blocks.length > MAX_CLIP_BLOCKS) return null;
+  // Bound the allocation even for a selection containing many large blocks.
+  let remaining = MAX_CLIP_CHARS;
+  for (const block of clip.blocks) {
+    remaining -= block.payload_json.length + (block.anchor_json?.length ?? 0) + (block.fallback_text?.length ?? 0);
+    if (remaining < 0) return null;
+  }
+  for (const edge of clip.edges) {
+    remaining -= edge.style_json.length + (edge.label?.length ?? 0);
+    if (remaining < 0) return null;
+  }
+  const raw = JSON.stringify(clip);
+  return parseClip(raw) ? raw : null;
 }
 
 /** New blocks and connectors for `pageId`, with the top left corner of the whole at `at`. */

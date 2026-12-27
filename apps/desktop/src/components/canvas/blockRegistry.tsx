@@ -32,6 +32,7 @@ export interface CanvasBlockRenderContext {
   onExitEdit: () => void;
   onExportTextToFile: (text: string) => void;
   onOpenLightbox: (url: string, caption: string, rotation?: number) => void;
+  onTablePasteRejected?: () => void;
   onAutoHeight?: (neededHeight: number) => void;
   onNaturalImageSize?: (naturalW: number, naturalH: number) => void;
   onPasteInlineImage?: (
@@ -216,6 +217,7 @@ registerCanvasBlock({
     parseTablePayload(block.payload_json).rows.map((r) => r.join(' ')).join('\n'),
   render: (ctx) => (
     <TableBlock
+      onPasteRejected={ctx.onTablePasteRejected}
       payloadJson={ctx.block.payload_json}
       editing={ctx.editing}
       onChangePayload={(next) => ctx.onChangePayload(next)}

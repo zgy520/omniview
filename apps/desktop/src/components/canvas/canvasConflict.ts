@@ -19,6 +19,7 @@ function mergeItems<T extends { id: string }>(
   theirs: T[],
   choice: ConflictChoice,
   same: (a: T, b: T) => boolean,
+  payloadFields: readonly (keyof T)[] = [],
 ): T[] {
   const there = new Map(theirs.map((item) => [item.id, item]));
   const out: T[] = [];
@@ -27,15 +28,25 @@ function mergeItems<T extends { id: string }>(
     const now = there.get(item.id);
     there.delete(item.id);
     if (!old) {
-      out.push(item);
+      out.push(now && choice === 'theirs' ? now : item);
     } else if (!now) {
       if (choice === 'mine' && !same(old, item)) out.push(item);
     } else if (same(old, item)) {
       out.push(now);
-    } else if (choice === 'mine' || same(old, now)) {
-      out.push({ ...now, ...changedFields(old, item) });
     } else {
-      out.push(now);
+      const local = changedFields(old, item);
+      const remote = changedFields(old, now);
+      const merged = { ...now, ...local };
+      if (choice === 'theirs') {
+        for (const key of Object.keys(remote) as (keyof T)[]) merged[key] = now[key];
+      }
+      // Storage normalizes attachment IDs. Their order alone is never a content edit.
+      if (payloadFields.length && ('payload_json' in local || 'payload_json' in remote)) {
+        const takeLocal = 'payload_json' in local && (choice === 'mine' || !('payload_json' in remote));
+        const source = takeLocal ? item : now;
+        for (const key of payloadFields) merged[key] = source[key];
+      }
+      out.push(merged);
     }
   }
   for (const item of there.values()) {
@@ -56,7 +67,10 @@ export function mergeConflict(
   theirs: CanvasSceneState,
   choice: ConflictChoice,
 ): CanvasSceneState {
-  const blocks = mergeItems(base.blocks, mine.blocks, theirs.blocks, choice, blockContentEqual);
+  const blocks = mergeItems(base.blocks, mine.blocks, theirs.blocks, choice, blockContentEqual, [
+    // Keep payloads with their derived text and references.
+    'payload_json', 'attachment_ids', 'fallback_text', 'block_type', 'schema_version',
+  ]);
   const ids = new Set(blocks.map((b) => b.id));
   return {
     blocks,

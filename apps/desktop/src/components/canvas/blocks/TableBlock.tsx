@@ -1,45 +1,22 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  fitsCanvasPayload,
+  MAX_CANVAS_PAYLOAD_BYTES,
   MAX_TABLE_COLS,
   MAX_TABLE_ROWS,
   parseTablePayload,
   patchJson,
-  rectangular,
 } from '../blockSchemas';
+import { parseCells, pasteCells } from '../tableClipboard';
 
 export interface TableBlockProps {
   payloadJson: string;
   editing: boolean;
   onChangePayload: (nextJson: string) => void;
   onExitEdit: () => void;
+  onPasteRejected?: () => void;
   onAutoHeight?: (neededHeight: number) => void;
-}
-
-/** Cells copied from a spreadsheet arrive as tab separated lines. */
-export function parseCells(text: string): string[][] | null {
-  if (!text.includes('\t')) return null;
-  return text
-    .replace(/\r\n?/g, '\n')
-    .replace(/\n$/, '')
-    .split('\n')
-    .map((line) => line.split('\t'));
-}
-
-/** Writes `cells` into the table from the given cell on, growing it where needed. */
-export function pasteCells(
-  rows: readonly string[][],
-  at: { row: number; col: number },
-  cells: readonly string[][],
-): string[][] {
-  const next = rows.map((r) => [...r]);
-  cells.forEach((line, i) => {
-    const target = (next[at.row + i] ??= []);
-    line.forEach((value, j) => {
-      target[at.col + j] = value;
-    });
-  });
-  return rectangular(next.map((r) => Array.from(r, (v) => v ?? '')));
 }
 
 export function TableBlock({
@@ -48,6 +25,7 @@ export function TableBlock({
   onChangePayload,
   onExitEdit,
   onAutoHeight,
+  onPasteRejected,
 }: TableBlockProps) {
   const { t } = useTranslation('common');
   const { rows } = parseTablePayload(payloadJson);
@@ -189,11 +167,35 @@ export function TableBlock({
                           );
                         }}
                         onPaste={(ev) => {
-                          const pasted = parseCells(ev.clipboardData?.getData('text/plain') ?? '');
-                          if (!pasted) return;
+                          const text = ev.clipboardData?.getData('text/plain') ?? '';
+                          if (!text) return;
+                          if (text.length > MAX_CANVAS_PAYLOAD_BYTES) {
+                            ev.preventDefault();
+                            ev.stopPropagation();
+                            onPasteRejected?.();
+                            return;
+                          }
+                          const at = { row, col };
+                          if (!/[\r\n\t]/.test(text)) {
+                            // Preserve native caret, selection and undo for plain in-cell text.
+                            const { selectionStart, selectionEnd } = ev.currentTarget;
+                            const valueAfter = value.slice(0, selectionStart) + text + value.slice(selectionEnd);
+                            const next = pasteCells(rows, at, [[valueAfter]]);
+                            if (next && fitsCanvasPayload(patchJson(payloadJson, { rows: next }))) return;
+                          } else {
+                            const pasted = parseCells(text);
+                            const next = pasted && pasteCells(rows, at, pasted);
+                            const json = next && patchJson(payloadJson, { rows: next });
+                            if (json && fitsCanvasPayload(json)) {
+                              ev.preventDefault();
+                              ev.stopPropagation();
+                              onChangePayload(json);
+                              return;
+                            }
+                          }
                           ev.preventDefault();
                           ev.stopPropagation();
-                          commit(pasteCells(rows, { row, col }, pasted));
+                          onPasteRejected?.();
                         }}
                         onKeyDown={(ev) => {
                           if (ev.nativeEvent.isComposing) return;

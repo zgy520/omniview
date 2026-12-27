@@ -3117,6 +3117,12 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     fireEvent.keyDown(screen.getByTestId('canvas-block-textarea'), { key: 'Escape' });
     expect(screen.queryByTestId('richtext-bg-menu')).toBeNull();
     fireEvent.blur(screen.getByTestId('canvas-block-textarea'));
+    fireEvent.click(screen.getByTestId('canvas-add-table-btn'));
+    const firstCell = await screen.findByTestId('canvas-table-cell-0-0');
+    fireEvent.paste(firstCell, { clipboardData: { getData: () => Array(27).fill(LONG_VALUE).join('\t') } });
+    expect(await screen.findByTestId('canvas-notice-error')).toBeInTheDocument();
+    assertNoLayoutViolations();
+    fireEvent.keyDown(firstCell, { key: 'Escape' });
     fireEvent.click(screen.getByTestId('canvas-search-btn'));
     await screen.findByTestId('canvas-search-bar');
     assertNoLayoutViolations();

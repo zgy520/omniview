@@ -2211,6 +2211,8 @@
     "shape_text_placeholder": "輸入文字",
     "add_table": "表格",
     "table_cell": "第 {row, number} 列第 {col, number} 欄",
+    "clip_rejected": "無法完整傳輸這些畫布內容，請減少選取範圍後重試。原件已保留。",
+    "table_paste_rejected": "未貼上。請檢查引號與起始儲存格，表格上限為 200 列、26 欄、512 KiB。",
     "table_add_row": "新增列",
     "table_add_col": "新增欄",
     "table_delete_row": "刪除列",

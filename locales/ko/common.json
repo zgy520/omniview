@@ -2211,6 +2211,8 @@
     "shape_text_placeholder": "텍스트 입력",
     "add_table": "표",
     "table_cell": "{row, number}행 {col, number}열",
+    "clip_rejected": "선택한 내용을 모두 전송할 수 없습니다. 블록을 더 적게 선택하세요. 원본은 유지됩니다.",
+    "table_paste_rejected": "붙여넣지 못했습니다. 따옴표와 시작 셀을 확인하세요. 최대 200행, 26열, 512 KiB입니다.",
     "table_add_row": "행 추가",
     "table_add_col": "열 추가",
     "table_delete_row": "행 삭제",

@@ -2211,6 +2211,8 @@
     "shape_text_placeholder": "テキストを入力",
     "add_table": "表",
     "table_cell": "{row, number} 行 {col, number} 列",
+    "clip_rejected": "選択内容をすべて転送できません。ブロックを減らしてください。元の内容は保持されました。",
+    "table_paste_rejected": "貼り付けできません。引用符と開始セルを確認してください。上限は 200 行、26 列、512 KiB です。",
     "table_add_row": "行を追加",
     "table_add_col": "列を追加",
     "table_delete_row": "行を削除",

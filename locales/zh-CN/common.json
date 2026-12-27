@@ -2211,6 +2211,8 @@
     "shape_text_placeholder": "输入文字",
     "add_table": "表格",
     "table_cell": "第 {row, number} 行第 {col, number} 列",
+    "clip_rejected": "无法完整传输这些画布内容，请减少选择后重试。原件已保留。",
+    "table_paste_rejected": "未粘贴。请检查引号和起始单元格，表格上限为 200 行、26 列、512 KiB。",
     "table_add_row": "添加行",
     "table_add_col": "添加列",
     "table_delete_row": "删除行",
