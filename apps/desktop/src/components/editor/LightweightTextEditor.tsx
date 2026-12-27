@@ -92,6 +92,7 @@ import {
   uriMatchesMutation,
 } from '../../utils/directoryUri';
 import { EditorConflictModal } from './EditorConflictModal';
+import { editorBytes } from './editorBytes';
 import {
   type EditorLanguageId,
   loadLanguageExtension,
@@ -146,7 +147,6 @@ const DIAG_CODE_TO_I18N_KEY: Record<string, string> = {
 
 const DIAGNOSTICS_DEBOUNCE_MS = 350;
 const MARKDOWN_PREVIEW_DEBOUNCE_MS = 200;
-const BYTE_COUNT_DEBOUNCE_MS = 250;
 const AUTO_SAVE_DEBOUNCE_MS = 1500;
 const MIN_FONT_SIZE = 10;
 const MAX_FONT_SIZE = 28;
@@ -332,6 +332,7 @@ export function LightweightTextEditor({
   const [dirty, setDirty] = useState(cachedSession ? cachedSession.dirty : initialDirty);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [clipboardError, setClipboardError] = useState<'clipboard_failed' | 'clipboard_changed' | null>(null);
   const [missing, setMissing] = useState(cachedSession ? cachedSession.missing : false);
   const missingRef = useRef(missing);
   missingRef.current = missing;
@@ -339,7 +340,7 @@ export function LightweightTextEditor({
     line: initialLine ?? 1,
     col: 1,
     lines: 1,
-    bytes: (cachedSession ? cachedSession.content : initialContent).length,
+    bytes: 0,
   });
   const [docTick, setDocTick] = useState(0);
   const [diagnostics, setDiagnostics] = useState<EditorDiagnostic[]>([]);
@@ -424,34 +425,21 @@ export function LightweightTextEditor({
   indentKindRef.current = indentKind;
   const tabSizeRef = useRef(tabSize);
   tabSizeRef.current = tabSize;
-  const byteCountTimerRef = useRef<number | null>(null);
   const autoSaveTimerRef = useRef<number | null>(null);
   const autoSaveRef = useRef(autoSave);
   autoSaveRef.current = autoSave;
+  useEffect(() => {
+    if (!autoSave && autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+  }, [autoSave]);
   const conflictRef = useRef(conflict);
   conflictRef.current = conflict;
   const diagTimerRef = useRef<number | null>(null);
   const diagReqRef = useRef(0);
   const mdTimerRef = useRef<number | null>(null);
   const mdReqRef = useRef(0);
-  const encoder = useMemo(() => new TextEncoder(), []);
-  const byteLengthRef = useRef(
-    encoder.encode(cachedSession ? cachedSession.content : initialContent).byteLength,
-  );
-
-  const scheduleByteCount = useCallback(() => {
-    if (byteCountTimerRef.current !== null) {
-      window.clearTimeout(byteCountTimerRef.current);
-    }
-    byteCountTimerRef.current = window.setTimeout(() => {
-      byteCountTimerRef.current = null;
-      const view = cmRef.current;
-      if (!view) return;
-      const bytes = encoder.encode(view.state.doc.toString()).byteLength;
-      byteLengthRef.current = bytes;
-      setCursor((prev) => (prev.bytes === bytes ? prev : { ...prev, bytes }));
-    }, BYTE_COUNT_DEBOUNCE_MS);
-  }, [encoder]);
 
   const currentContent = useCallback((): string => {
     return cmRef.current?.state.doc.toString() ?? initialContent;
@@ -533,10 +521,20 @@ export function LightweightTextEditor({
 
   const handleSaveAs = useCallback(
     async (presetUri?: string, forceOverwrite = false): Promise<boolean> => {
-      const targetUri = presetUri ?? (await editorClient.pickSaveUri(titleRef.current));
-      return targetUri ? persist(targetUri, forceOverwrite) : false;
+      const view = cmRef.current;
+      if (!view) return false;
+      try {
+        const targetUri = presetUri ?? (await editorClient.pickSaveUri(titleRef.current));
+        // A detached editor can no longer supply the buffer or acknowledge the save.
+        if (!targetUri || view !== cmRef.current) return false;
+        return persist(targetUri, forceOverwrite);
+      } catch (err) {
+        const norm = normalizeAppError(err);
+        if (view === cmRef.current) setSaveError(t(appErrorI18nKey(norm), norm.params));
+        return false;
+      }
     },
-    [persist],
+    [persist, t],
   );
 
   const handleSave = useCallback(
@@ -559,6 +557,7 @@ export function LightweightTextEditor({
           highlightActiveLineGutter(),
           highlightActiveLine(),
           history(),
+          editorBytes,
           bracketMatching(),
           foldGutter(),
           drawSelection(),
@@ -636,7 +635,6 @@ export function LightweightTextEditor({
           }
           setDocTick((n) => n + 1);
           scheduleRecovery();
-          scheduleByteCount();
           if (
             autoSaveRef.current &&
             uriRef.current &&
@@ -646,17 +644,18 @@ export function LightweightTextEditor({
             if (autoSaveTimerRef.current !== null) {
               window.clearTimeout(autoSaveTimerRef.current);
             }
-            autoSaveTimerRef.current = window.setTimeout(() => {
+            const saveWhenReady = () => {
               autoSaveTimerRef.current = null;
-              if (
-                dirtyRef.current &&
-                uriRef.current &&
-                !conflictRef.current &&
-                !missingRef.current
-              ) {
-                void handleSaveRef.current(false);
+              const session = getEditorSessionCache(draftId);
+              if (!autoSaveRef.current || !session?.dirty || !session.uri ||
+                  conflictRef.current || session.missing || !cmRef.current) return;
+              if (session.saving || cmRef.current.composing) {
+                autoSaveTimerRef.current = window.setTimeout(saveWhenReady, AUTO_SAVE_DEBOUNCE_MS);
+                return;
               }
-            }, AUTO_SAVE_DEBOUNCE_MS);
+              void handleSaveRef.current(false);
+            };
+            autoSaveTimerRef.current = window.setTimeout(saveWhenReady, AUTO_SAVE_DEBOUNCE_MS);
           }
         }
         if (docChanged || selectionSet) {
@@ -666,7 +665,7 @@ export function LightweightTextEditor({
             line: lineInfo.number,
             col: head - lineInfo.from + 1,
             lines: v.state.doc.lines,
-            bytes: byteLengthRef.current,
+            bytes: v.state.field(editorBytes),
           });
           setHistoryDepth({
             undo: undoDepth(v.state),
@@ -690,7 +689,7 @@ export function LightweightTextEditor({
       line: curLineInfo.number,
       col: curHead - curLineInfo.from + 1,
       lines: view.state.doc.lines,
-      bytes: byteLengthRef.current,
+      bytes: view.state.field(editorBytes),
     });
     setHistoryDepth({
       undo: undoDepth(view.state),
@@ -698,10 +697,6 @@ export function LightweightTextEditor({
     });
     if (autoFocusRef.current) view.focus();
     return () => {
-      if (byteCountTimerRef.current !== null) {
-        window.clearTimeout(byteCountTimerRef.current);
-        byteCountTimerRef.current = null;
-      }
       if (autoSaveTimerRef.current !== null) {
         window.clearTimeout(autoSaveTimerRef.current);
         autoSaveTimerRef.current = null;
@@ -764,7 +759,7 @@ export function LightweightTextEditor({
       draftId,
       uri: uriRef.current,
       title: titleRef.current,
-      content: currentContent(),
+      content: getEditorSessionCache(draftId)?.content ?? currentContent(),
       encoding: encodingRef.current,
       lineEnding: lineEndingRef.current,
       dirty: dirtyRef.current,
@@ -988,7 +983,7 @@ export function LightweightTextEditor({
       diagTimerRef.current = null;
     }
     if (!configKind) {
-      setDiagnostics([]);
+      setDiagnostics((current) => current.length ? [] : current);
       setDiagnosticsOpen(false);
       return;
     }
@@ -1094,6 +1089,46 @@ export function LightweightTextEditor({
     [t],
   );
 
+  // Clipboard permissions and file writes may complete after another selection or tab switch.
+  const clipboardTarget = useCallback(() => {
+    const view = cmRef.current;
+    if (!view) return null;
+    const { doc, selection } = view.state;
+    const stillCurrent = () => {
+      if (cmRef.current !== view) return false;
+      if (view.state.doc === doc && selection.eq(view.state.selection)) return true;
+      setClipboardError('clipboard_changed');
+      return false;
+    };
+    return { view, selection, stillCurrent };
+  }, []);
+
+  const handleClipboard = async (action: 'cut' | 'copy' | 'paste') => {
+    setEditorCtxMenu(null);
+    setClipboardError(null);
+    const target = clipboardTarget();
+    if (!target) return;
+    const { view, selection, stillCurrent } = target;
+    view.focus();
+    try {
+      if (action === 'paste') {
+        const text = await navigator.clipboard.readText();
+        if (text && stillCurrent()) {
+          view.dispatch({ ...view.state.replaceSelection(text), userEvent: 'input.paste', scrollIntoView: true });
+        }
+        return;
+      }
+      const ranges = selection.ranges.filter((range) => !range.empty);
+      if (!ranges.length) return;
+      await navigator.clipboard.writeText(ranges.map(({ from, to }) => view.state.sliceDoc(from, to)).join('\n'));
+      if (action === 'cut' && stillCurrent()) {
+        view.dispatch({ ...view.state.replaceSelection(''), userEvent: 'delete.cut', scrollIntoView: true });
+      }
+    } catch {
+      if (cmRef.current === view) setClipboardError('clipboard_failed');
+    }
+  };
+
   const handlePaste = useCallback(
     (e: React.ClipboardEvent<HTMLDivElement>) => {
       if (languageRef.current !== 'markdown') return;
@@ -1120,6 +1155,9 @@ export function LightweightTextEditor({
       if (!imageBlob) return;
 
       e.preventDefault();
+      const target = clipboardTarget();
+      if (!target) return;
+      setClipboardError(null);
       const docUri = uriRef.current;
       if (!docUri) {
         setSaveError(t('editor.paste_image_save_first'));
@@ -1131,21 +1169,24 @@ export function LightweightTextEditor({
         .arrayBuffer()
         .then((buf) => editorClient.savePastedImage(docUri, new Uint8Array(buf)))
         .then((res) => {
-          const view = cmRef.current;
-          if (!view) return;
+          if (!target.stillCurrent()) return;
+          if (uriRef.current !== docUri) {
+            setClipboardError('clipboard_changed');
+            return;
+          }
+          const { view } = target;
           const markdownRef = `![](${res.relative_path})`;
           const sel = view.state.selection.main;
           view.dispatch({
             changes: { from: sel.from, to: sel.to, insert: markdownRef },
             selection: { anchor: sel.from + markdownRef.length },
           });
-          view.focus();
         })
         .catch(() => {
           setSaveError(t('editor.paste_image_failed'));
         });
     },
-    [t],
+    [clipboardTarget, t],
   );
 
   const handleExcerptToCanvas = useCallback(async () => {
@@ -1275,7 +1316,7 @@ export function LightweightTextEditor({
 
   useEffect(() => {
     if (language !== 'markdown' || !mdOutlineOpen) {
-      setMdHeadings([]);
+      setMdHeadings((current) => current.length ? [] : current);
       return;
     }
     const timer = window.setTimeout(() => {
@@ -1710,16 +1751,16 @@ export function LightweightTextEditor({
         </div>
       )}
 
-      {saveError && (
+      {(clipboardError || saveError) && (
         <div
           role="alert"
           data-testid="editor-save-error"
           className="flex min-w-0 shrink-0 items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-log-error-bg)] px-3 py-1.5 text-xs text-[var(--ov-danger)]"
         >
-          <span className="min-w-0 wrap-anywhere">{saveError}</span>
+          <span className="min-w-0 wrap-anywhere">{clipboardError ? t(`editor.${clipboardError}`) : saveError}</span>
           <button
             type="button"
-            onClick={() => setSaveError(null)}
+            onClick={() => clipboardError ? setClipboardError(null) : setSaveError(null)}
             className="ov-btn-ghost h-6 shrink-0 px-2"
           >
             {t('entitlement.close')}
@@ -1782,7 +1823,7 @@ export function LightweightTextEditor({
             e.preventDefault();
             e.stopPropagation();
             const view = cmRef.current;
-            const hasSelection = view ? !view.state.selection.main.empty : false;
+            const hasSelection = view?.state.selection.ranges.some((range) => !range.empty) ?? false;
             setEditorCtxMenu({ x: e.clientX, y: e.clientY, hasSelection });
           }}
           className="min-h-0 min-w-0 flex-1 overflow-hidden"
@@ -1834,17 +1875,7 @@ export function LightweightTextEditor({
             role="menuitem"
             data-testid="editor-ctx-cut"
             disabled={!editorCtxMenu.hasSelection}
-            onClick={() => {
-              setEditorCtxMenu(null);
-              const view = cmRef.current;
-              if (!view) return;
-              const sel = view.state.selection.main;
-              if (sel.empty) return;
-              const txt = view.state.sliceDoc(sel.from, sel.to);
-              void navigator.clipboard?.writeText(txt).catch(() => {});
-              view.dispatch({ changes: { from: sel.from, to: sel.to, insert: '' } });
-              view.focus();
-            }}
+            onClick={() => void handleClipboard('cut')}
             className="ov-menu-item justify-between gap-3"
           >
             <span>{t('editor.ctx_cut')}</span>
@@ -1855,16 +1886,7 @@ export function LightweightTextEditor({
             role="menuitem"
             data-testid="editor-ctx-copy"
             disabled={!editorCtxMenu.hasSelection}
-            onClick={() => {
-              setEditorCtxMenu(null);
-              const view = cmRef.current;
-              if (!view) return;
-              const sel = view.state.selection.main;
-              if (sel.empty) return;
-              const txt = view.state.sliceDoc(sel.from, sel.to);
-              void navigator.clipboard?.writeText(txt).catch(() => {});
-              view.focus();
-            }}
+            onClick={() => void handleClipboard('copy')}
             className="ov-menu-item justify-between gap-3"
           >
             <span>{t('editor.ctx_copy')}</span>
@@ -1874,23 +1896,7 @@ export function LightweightTextEditor({
             type="button"
             role="menuitem"
             data-testid="editor-ctx-paste"
-            onClick={() => {
-              setEditorCtxMenu(null);
-              const view = cmRef.current;
-              if (!view) return;
-              void navigator.clipboard
-                ?.readText()
-                .then((txt) => {
-                  if (!txt) return;
-                  const sel = view.state.selection.main;
-                  view.dispatch({
-                    changes: { from: sel.from, to: sel.to, insert: txt },
-                    selection: { anchor: sel.from + txt.length },
-                  });
-                  view.focus();
-                })
-                .catch(() => {});
-            }}
+            onClick={() => void handleClipboard('paste')}
             className="ov-menu-item justify-between gap-3"
           >
             <span>{t('editor.ctx_paste')}</span>

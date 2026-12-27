@@ -1957,6 +1957,8 @@
     "batch_err_exists": "Existe déjà"
   },
   "editor": {
+    "clipboard_failed": "Accès au presse-papiers impossible. Le texte reste intact.",
+    "clipboard_changed": "Le texte ou la sélection a changé. Opération annulée.",
     "edit": "Modifier",
     "back_to_read": "Lecture seule",
     "new_draft": "Nouveau brouillon",

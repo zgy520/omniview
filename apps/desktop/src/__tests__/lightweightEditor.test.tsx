@@ -60,6 +60,26 @@ describe('P2-04 LightweightTextEditor & dirty close guard', () => {
     applyLocaleToDocument(defaultManifest, 'en');
   });
 
+  it('never saves the initial content when a Save As dialog outlives its editor', async () => {
+    let choose!: (uri: string) => void;
+    vi.mocked(editorClient.pickSaveUri).mockImplementationOnce(() => new Promise(resolve => { choose = resolve; }));
+    const app = await renderWithI18n(
+      <LightweightTextEditor viewId="picker" draftId="picker" initialUri={null}
+        initialTitle="new.txt" initialContent="first" initialEncoding="utf8" initialLineEnding="lf" />
+    );
+    try {
+      const view = EditorView.findFromDOM(app.container.querySelector<HTMLElement>('.cm-editor')!)!;
+      act(() => view.dispatch({ changes: { from: 5, insert: ' edit' } }));
+      fireEvent.click(screen.getByTestId('editor-save-btn'));
+      app.unmount();
+      await act(async () => choose('file:///D:/saved.txt'));
+      expect(editorClient.saveAs).not.toHaveBeenCalled();
+      expect(getEditorSessionCache('picker')).toMatchObject({ dirty: true, content: 'first edit' });
+    } finally {
+      removeEditorSessionCache('picker');
+    }
+  });
+
   it('rejects a stale background close acknowledgement after the file is detached', async () => {
     const app = await renderWithI18n(
       <LightweightTextEditor viewId="hidden-close" draftId="hidden-close" initialDirty

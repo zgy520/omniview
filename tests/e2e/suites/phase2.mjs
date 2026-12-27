@@ -62,7 +62,140 @@ async function dragBy(app, fromX, fromY, toX, toY, stepsCount = 8) {
 
 const saveStatus = "text(id('canvas-save-status'))";
 
+async function editFixture(ui, app, name, text) {
+  const uri = new URL(app.fixture(name));
+  await writeFile(uri, text, { flag: 'wx' });
+  await ui.open(name);
+  await ui.wait("visible(id('log-line-0'))");
+  await ui.ctrl('e');
+  await ui.wait("visible(q('.cm-content')) && active() === q('.cm-content')");
+  return uri;
+}
+
 export const phase2 = [
+  {
+    name: 'phase2-editor-clipboard',
+    checks: ['P2-37:1'],
+    async run(ui, app) {
+      const original = '选区 must survive';
+      const uri = await editFixture(ui, app, 'cut.txt', original);
+      await ui.read(`(() => {
+        const cb = navigator.clipboard;
+        window.qaWrite = cb.writeText;
+        cb.writeText = async () => { throw new DOMException('Denied', 'NotAllowedError'); };
+      })()`);
+      await ui.ctrl('a');
+      await ui.right("q('.cm-line')");
+      await ui.hit('editor-ctx-cut');
+      await ui.expect('denied cut leaves original intact and reports the failure',
+        `visible(id('editor-save-error')) && q('.cm-content').textContent === ${JSON.stringify(original)} && text(id('app-statusbar')).includes('Saved')`);
+      await ui.read('navigator.clipboard.writeText = window.qaWrite');
+      await ui.click("q('.cm-line')");
+      await ui.ctrl('a');
+      await ui.right("q('.cm-line')");
+      await ui.hit('editor-ctx-cut');
+      await ui.expect('successful cut copies the actual selection before removal',
+        `window.qaCopies.at(-1)?.text === ${JSON.stringify(original)} && q('.cm-content').textContent === ''`);
+      await ui.ctrl('z');
+      await ui.expect('one undo restores the cut', `q('.cm-content').textContent === ${JSON.stringify(original)}`);
+      await ui.read(`navigator.clipboard.readText = async () => '第一行\\r\\n🌱\\r\\n末行'`);
+      await ui.ctrl('a');
+      await ui.right("q('.cm-line')");
+      await ui.hit('editor-ctx-paste');
+      await ui.wait("all('.cm-line').length === 3");
+      await ui.type('!');
+      await ui.expect('CRLF paste places the caret after the last character', "all('.cm-line').at(-1).textContent === '末行!'");
+      await ui.ctrl('s');
+      await ui.wait("text(id('app-statusbar')).includes('Saved')");
+      if ((await readFile(uri, 'utf8')).replaceAll('\r\n', '\n') !== '第一行\n🌱\n末行!') throw Error('Missing pasted lines on disk');
+      await ui.read(`navigator.clipboard.readText = () => new Promise(resolve => { window.finishRead = resolve; })`);
+      await ui.right("q('.cm-line')");
+      await ui.hit('editor-ctx-paste');
+      await ui.wait('!!window.finishRead');
+      await ui.ctrl('a');
+      await ui.type('newer draft');
+      await ui.read("window.finishRead('late')");
+      await ui.expect('late paste cannot modify newer input',
+        "visible(id('editor-save-error')) && q('.cm-content').textContent === 'newer draft'");
+    },
+  },
+  {
+    name: 'phase2-editor-autosave-off',
+    checks: ['P2-37:2'],
+    async run(ui, app) {
+      const uri = await editFixture(ui, app, 'autosave.txt', 'disk');
+      const toggle = async () => {
+        await ui.hit('editor-more-menu-btn');
+        await ui.hit('editor-autosave-toggle');
+      };
+      await toggle();
+      await ui.click("q('.cm-line')");
+      await ui.ctrl('a');
+      await ui.type('draft');
+      await ui.wait("text(id('app-statusbar')).includes('Unsaved')");
+      await toggle();
+      await ui.read('new Promise(done => setTimeout(done, 3000))');
+      if (app.calls.get('editor_save') || await readFile(uri, 'utf8') !== 'disk') throw Error('Disabled autosave wrote to disk');
+      if (!app.calls.get('editor_write_recovery')) throw Error('Recovery lost when autosave disabled');
+      await ui.expect('disabling autosave preserves the dirty buffer', "text(id('app-statusbar')).includes('Unsaved')");
+      await toggle();
+      await ui.click("q('.cm-line')");
+      await ui.key('End');
+      await ui.type('-saved');
+      await ui.expect('enabled autosave commits the next edit', "text(id('app-statusbar')).includes('Saved')");
+      if (await readFile(uri, 'utf8') !== 'draft-saved') throw Error('Autosave missed the new revision');
+      await ui.read(`(() => {
+        const shell = window.__TAURI_INTERNALS__, invoke = shell.invoke.bind(shell);
+        shell.invoke = async (...args) => {
+          const result = await invoke(...args);
+          if (args[0] === 'editor_save' && !window.releaseWrite) {
+            await new Promise(done => { window.releaseWrite = done; });
+          }
+          return result;
+        };
+      })()`);
+      await ui.type('-one');
+      await ui.ctrl('s');
+      await ui.wait('!!window.releaseWrite');
+      await ui.type('-two');
+      await ui.read('new Promise(done => setTimeout(done, 1800))');
+      await ui.read('window.releaseWrite()');
+      await ui.expect('autosave catches up after a delayed acknowledgement', "text(id('app-statusbar')).includes('Saved')");
+      if (await readFile(uri, 'utf8') !== 'draft-saved-one-two') throw Error('Autosave lost an in-flight edit');
+    },
+  },
+  {
+    name: 'phase2-editor-large-typing',
+    checks: ['P2-37:3'],
+    async run(ui, app) {
+      const body = ('0123456789'.repeat(50) + '中文🌱\n').repeat(8000);
+      await editFixture(ui, app, 'large-typing.txt', body);
+      await ui.key('Home', 2);
+      const bytes = Buffer.byteLength(body);
+      const count = n => `text(id('app-statusbar')).includes('${n.toLocaleString('en-US')} B')`;
+      await ui.wait(count(bytes));
+      await ui.read(`(() => {
+        const encode = TextEncoder.prototype.encode;
+        window.qaFullEncodes = 0;
+        TextEncoder.prototype.encode = function(text) {
+          if (text?.length > 1000000) window.qaFullEncodes++;
+          return encode.call(this, text);
+        };
+      })()`);
+      const start = performance.now();
+      for (let i = 0; i < 30; i++) await ui.key('ArrowRight');
+      ui.metrics.editorMove30 = Math.round(performance.now() - start);
+      await ui.type('中🌱');
+      await ui.wait(count(bytes + 7));
+      await ui.ctrl('z');
+      await ui.wait(count(bytes));
+      await ui.ctrl('y');
+      await ui.wait(count(bytes + 7));
+      const scans = await ui.read('window.qaFullEncodes');
+      if (scans) throw Error(`Re-encoded the full document ${scans} times for cursor moves and a short edit`);
+      ui.steps.push('no whole-document UTF-8 encoding during cursor moves, typing, undo or redo');
+    },
+  },
   {
     name: 'phase2-canvas-custom-fill',
     checks: ['P2-19a:1', 'P2-19a:2'],

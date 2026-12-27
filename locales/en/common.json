@@ -1957,6 +1957,8 @@
     "batch_err_exists": "Already exists"
   },
   "editor": {
+    "clipboard_failed": "Could not access the clipboard. Your text is unchanged.",
+    "clipboard_changed": "The text or selection changed. The operation was canceled.",
     "edit": "Edit",
     "back_to_read": "Read-only",
     "new_draft": "New draft",

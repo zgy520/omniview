@@ -1957,6 +1957,8 @@
     "batch_err_exists": "既に存在"
   },
   "editor": {
+    "clipboard_failed": "クリップボードにアクセスできません。元のテキストは保持されています。",
+    "clipboard_changed": "本文または選択範囲が変更されたため、操作をキャンセルしました。",
     "edit": "編集",
     "back_to_read": "読み取り専用に戻る",
     "new_draft": "新規下書き",

@@ -1957,6 +1957,8 @@
     "batch_err_exists": "Existiert bereits"
   },
   "editor": {
+    "clipboard_failed": "Kein Zugriff auf die Zwischenablage. Der Text bleibt unverändert.",
+    "clipboard_changed": "Text oder Auswahl geändert. Der Vorgang wurde abgebrochen.",
     "edit": "Bearbeiten",
     "back_to_read": "Schreibgeschützt",
     "new_draft": "Neuer Entwurf",

@@ -1957,6 +1957,8 @@
     "batch_err_exists": "目標已存在"
   },
   "editor": {
+    "clipboard_failed": "無法存取剪貼簿，原文已保留。",
+    "clipboard_changed": "內文或選取範圍已變更，已取消這次操作。",
     "edit": "編輯",
     "back_to_read": "返回唯讀",
     "new_draft": "新增草稿",
