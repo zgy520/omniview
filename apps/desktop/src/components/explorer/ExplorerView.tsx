@@ -576,6 +576,13 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const searchKey = searching ? JSON.stringify([uri, filterQuery, filterKind, showHidden]) : null;
   useLayoutEffect(() => { setContextMenu(null); }, [searchKey]);
   const focusSurface = useCallback(() => (searchSurfaceRef.current ?? scrollRef.current)?.focus(), []);
+  // For work that ends after a refresh. By then the user may be typing in the next dialog,
+  // and taking the focus away would send the new name to the list instead. For the same
+  // reason operations stop being busy before their refresh: busy dialogs take no input.
+  const returnFocus = useCallback(() => {
+    if (fileOpDialogRef.current !== null) return;
+    if (!document.activeElement?.closest('input, textarea, [role="dialog"]')) focusSurface();
+  }, [focusSurface]);
   const parsedFilter = useMemo(() => parseFilterQuery(filterQuery), [filterQuery]);
 
   const rowHeight = Math.round(ROW_HEIGHT[density] * zoom);
@@ -2085,8 +2092,9 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           } else {
             setSelection(emptySelection);
           }
+          setFileOpBusy(false);
           await runSerializedRefresh();
-          focusSurface();
+          returnFocus();
         }
       } catch (err) {
         const message = formatFsErr(err);
@@ -2099,7 +2107,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         setFileOpBusy(false);
       }
     },
-    [focusSurface, formatFsErr, runSerializedRefresh, t],
+    [returnFocus, formatFsErr, runSerializedRefresh, t],
   );
 
   const openPermanentDeleteConfirm = useCallback(
@@ -2133,18 +2141,18 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       setFileOpError(null);
       try {
         const res = await explorerClient.createDir(uri, name);
+        setFileOpBusy(false);
         setFileOpDialog(null);
         focusKeyRef.current = res.name;
         applySelection(selectSingle(emptySelection, res.name), new Map());
         await runSerializedRefresh();
-        focusSurface();
+        returnFocus();
       } catch (err) {
-        setFileOpError(formatFsErr(err));
-      } finally {
         setFileOpBusy(false);
+        setFileOpError(formatFsErr(err));
       }
     },
-    [applySelection, focusSurface, formatFsErr, runSerializedRefresh, uri],
+    [applySelection, returnFocus, formatFsErr, runSerializedRefresh, uri],
   );
 
   const submitCreateFile = useCallback(
@@ -2153,6 +2161,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       setFileOpError(null);
       try {
         const res = await explorerClient.createFile(uri, name, initialText);
+        setFileOpBusy(false);
         setFileOpDialog(null);
         focusKeyRef.current = res.name;
         applySelection(selectSingle(emptySelection, res.name), new Map());
@@ -2161,14 +2170,13 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           await onEditDocument(res.uri, { viewId, uri });
           return;
         }
-        focusSurface();
+        returnFocus();
       } catch (err) {
-        setFileOpError(formatFsErr(err));
-      } finally {
         setFileOpBusy(false);
+        setFileOpError(formatFsErr(err));
       }
     },
-    [applySelection, focusSurface, formatFsErr, onEditDocument, runSerializedRefresh, uri, viewId],
+    [applySelection, returnFocus, formatFsErr, onEditDocument, runSerializedRefresh, uri, viewId],
   );
 
   const submitRename = useCallback(
@@ -2185,19 +2193,19 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             label: `${previousName} → ${res.name}`,
           });
         }
+        setFileOpBusy(false);
         setFileOpDialog(null);
         setInlineRename(null);
         focusKeyRef.current = res.name;
         applySelection(selectSingle(emptySelection, res.name), new Map());
         await runSerializedRefresh();
-        focusSurface();
+        returnFocus();
       } catch (err) {
-        setFileOpError(formatFsErr(err));
-      } finally {
         setFileOpBusy(false);
+        setFileOpError(formatFsErr(err));
       }
     },
-    [applySelection, focusSurface, formatFsErr, runSerializedRefresh],
+    [applySelection, returnFocus, formatFsErr, runSerializedRefresh],
   );
 
   const commitInlineRename = useCallback(async () => {
@@ -2236,14 +2244,14 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       applySelection(selectSingle(emptySelection, res.name), new Map());
       focusSurface();
       await runSerializedRefresh();
-      focusSurface();
-      window.requestAnimationFrame(() => focusSurface());
+      returnFocus();
+      window.requestAnimationFrame(() => returnFocus());
     } catch (err) {
       setInlineRename((prev) => (prev ? { ...prev, error: formatFsErr(err) } : null));
     } finally {
       inlineCommittingRef.current = false;
     }
-  }, [applySelection, focusSurface, formatFsErr, runSerializedRefresh, t]);
+  }, [applySelection, focusSurface, returnFocus, formatFsErr, runSerializedRefresh, t]);
 
   const uriLeafName = (targetUri: string): string | null => {
     const seg = targetUri.split(/[?#]/)[0]?.replace(/\/+$/, '').split('/').pop();
@@ -2375,11 +2383,11 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         await runSerializedRefresh();
         setFileOpNotice(t('explorer.undo_done', { name: entry.label }));
       }
-      focusSurface();
+      returnFocus();
     } catch {
       setFileOpNotice(t('explorer.undo_failed'));
     }
-  }, [applySelection, focusSurface, runSerializedRefresh, t]);
+  }, [applySelection, returnFocus, runSerializedRefresh, t]);
 
   const redoLastFileOp = useCallback(async () => {
     if (batchBusyRef.current) return;
@@ -2483,11 +2491,11 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         await runSerializedRefresh();
         setFileOpNotice(t('explorer.undo_done', { name: entry.label }));
       }
-      focusSurface();
+      returnFocus();
     } catch {
       setFileOpNotice(t('explorer.undo_failed'));
     }
-  }, [applySelection, focusSurface, runSerializedRefresh, t]);
+  }, [applySelection, returnFocus, runSerializedRefresh, t]);
 
   const openRenameForItem = useCallback(
     async (item: ExplorerItem) => {
@@ -2589,11 +2597,12 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         } else if (summary.mode === 'move') {
           setSelection(emptySelection);
         }
+        setFileOpBusy(false);
         await runSerializedRefresh();
-        focusSurface();
+        returnFocus();
       }
     },
-    [applySelection, focusSurface, formatFsErr, runSerializedRefresh, t, uri],
+    [applySelection, returnFocus, formatFsErr, runSerializedRefresh, t, uri],
   );
 
   const runTransfer = useCallback(
@@ -2976,10 +2985,11 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         // The batch is done and undoable. Holding the lock through the refresh would
         // silently drop a Ctrl+Z pressed as soon as the new names appear.
         batchBusyRef.current = false;
+        setFileOpBusy(false);
         setBatchRenameItems(null);
         await runSerializedRefresh();
         setFileOpNotice(t('explorer.batch_rename_done', { count: pairs.length }));
-        focusSurface();
+        returnFocus();
       } catch (err) {
         batchBusyRef.current = false;
         await runSerializedRefresh().catch(() => {});
@@ -2988,7 +2998,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         setFileOpBusy(false);
       }
     },
-    [focusSurface, formatFsErr, runSerializedRefresh, t],
+    [returnFocus, formatFsErr, runSerializedRefresh, t],
   );
 
   const buildDragPayload = useCallback(
