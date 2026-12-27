@@ -21,7 +21,9 @@ pub fn validate_config(kind: EditorConfigKind, content: &str) -> EditorValidateC
 }
 
 pub fn format_json(content: &str, minify: bool) -> Result<EditorFormatJsonResult, AppError> {
-    let value: serde_json::Value = serde_json::from_str(content).map_err(|err| {
+    // Only checks the syntax. Going through a parsed value would sort keys, drop duplicates
+    // and round long numbers, so the text itself is laid out again.
+    serde_json::from_str::<serde::de::IgnoredAny>(content).map_err(|err| {
         AppError::new(
             ErrorCode::InternalError,
             serde_json::json!({
@@ -33,13 +35,64 @@ pub fn format_json(content: &str, minify: bool) -> Result<EditorFormatJsonResult
             true,
         )
     })?;
-    let formatted = if minify {
-        serde_json::to_string(&value)
-    } else {
-        serde_json::to_string_pretty(&value)
+    Ok(EditorFormatJsonResult {
+        formatted: layout_json(content, !minify),
+    })
+}
+
+/// Rewrites the whitespace of valid JSON and copies every token unchanged.
+fn layout_json(content: &str, pretty: bool) -> String {
+    fn new_line(out: &mut String, depth: usize) {
+        out.push('\n');
+        out.extend(std::iter::repeat_n("  ", depth));
     }
-    .map_err(|err| AppError::internal(format!("json format error: {err}")))?;
-    Ok(EditorFormatJsonResult { formatted })
+    let mut out = String::with_capacity(content.len());
+    let mut depth = 0usize;
+    let mut chars = content.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            ' ' | '\t' | '\r' | '\n' => {}
+            '"' => {
+                out.push(ch);
+                while let Some(inner) = chars.next() {
+                    out.push(inner);
+                    match inner {
+                        '\\' => out.extend(chars.next()),
+                        '"' => break,
+                        _ => {}
+                    }
+                }
+            }
+            '{' | '[' => {
+                out.push(ch);
+                while chars.next_if(|c| c.is_ascii_whitespace()).is_some() {}
+                if let Some(close) = chars.next_if(|c| matches!(c, '}' | ']')) {
+                    out.push(close);
+                } else {
+                    depth += 1;
+                    if pretty {
+                        new_line(&mut out, depth);
+                    }
+                }
+            }
+            '}' | ']' => {
+                depth = depth.saturating_sub(1);
+                if pretty {
+                    new_line(&mut out, depth);
+                }
+                out.push(ch);
+            }
+            ',' => {
+                out.push(ch);
+                if pretty {
+                    new_line(&mut out, depth);
+                }
+            }
+            ':' => out.push_str(if pretty { ": " } else { ":" }),
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 
 fn push_diag(

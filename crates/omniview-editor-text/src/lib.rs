@@ -1273,6 +1273,18 @@ mod tests {
         assert!(pretty.formatted.contains("\n  \"a\": 1"));
         let mini = diagnostics::format_json("{\n  \"a\": 1\n}", true).unwrap();
         assert_eq!(mini.formatted, r#"{"a":1}"#);
+
+        // Key order, repeated keys, long numbers and escapes are the user's own text.
+        let source = r#" {"b":12345678901234567890123,"a":[ ],"a":{ },"s":"x\"\\ {,:}\u0041","n":[1.10,-0,1e999]} "#;
+        let pretty = diagnostics::format_json(source, false).unwrap().formatted;
+        assert_eq!(
+            pretty,
+            "{\n  \"b\": 12345678901234567890123,\n  \"a\": [],\n  \"a\": {},\n  \"s\": \"x\\\"\\\\ {,:}\\u0041\",\n  \"n\": [\n    1.10,\n    -0,\n    1e999\n  ]\n}"
+        );
+        assert_eq!(
+            diagnostics::format_json(&pretty, true).unwrap().formatted,
+            r#"{"b":12345678901234567890123,"a":[],"a":{},"s":"x\"\\ {,:}\u0041","n":[1.10,-0,1e999]}"#
+        );
         assert_eq!(
             diagnostics::format_json("{bad", false).unwrap_err().params["reason"],
             "invalid_json"

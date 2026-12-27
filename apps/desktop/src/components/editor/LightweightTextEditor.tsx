@@ -1056,12 +1056,15 @@ export function LightweightTextEditor({
       if (!view) return;
       setSaveError(null);
       try {
-        const res = await editorClient.formatJson({
-          content: view.state.doc.toString(),
-          minify,
-        });
-        const prev = view.state.doc.toString();
-        if (res.formatted !== prev) {
+        let doc = view.state.doc;
+        let res = await editorClient.formatJson({ content: doc.toString(), minify });
+        // The result replaces the whole text, so it must not be older than the last keystroke.
+        while (cmRef.current === view && view.state.doc !== doc) {
+          doc = view.state.doc;
+          res = await editorClient.formatJson({ content: doc.toString(), minify });
+        }
+        if (cmRef.current !== view) return;
+        if (res.formatted !== doc.toString()) {
           view.dispatch({
             changes: { from: 0, to: view.state.doc.length, insert: res.formatted },
           });

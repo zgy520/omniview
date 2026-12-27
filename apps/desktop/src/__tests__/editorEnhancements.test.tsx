@@ -1,5 +1,6 @@
-import { createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { EditorView } from '@codemirror/view';
 import { I18nextProvider } from 'react-i18next';
 import { applyLocaleToDocument, defaultManifest, initI18nWithManifest } from '../i18n';
 import { LightweightTextEditor } from '../components/editor/LightweightTextEditor';
@@ -179,6 +180,25 @@ describe('P2-05 editor enhancements', () => {
     fireEvent.click(screen.getByTestId('editor-json-format-btn'));
     const errBanner = await screen.findByTestId('editor-save-error');
     expect(errBanner).toHaveTextContent('Invalid JSON syntax; cannot format.');
+  });
+
+  it('formats what was typed while the first result was on its way', async () => {
+    let answer!: () => void;
+    vi.mocked(editorClient.formatJson)
+      .mockImplementationOnce(({ content }) => new Promise((resolve) => {
+        answer = () => resolve({ formatted: `${content}//stale` });
+      }))
+      .mockImplementationOnce(async ({ content }) => ({ formatted: `${content}//fresh` }));
+    const app = await renderWithI18n(
+      <LightweightTextEditor viewId="v-json-race" draftId="draft-json-race"
+        initialUri="file:///D:/work/race.json" initialTitle="race.json" initialContent="[1]"
+        initialEncoding="utf8" initialLineEnding="lf" />,
+    );
+    const view = EditorView.findFromDOM(app.container.querySelector<HTMLElement>('.cm-editor')!)!;
+    fireEvent.click(await screen.findByTestId('editor-json-format-btn'));
+    act(() => view.dispatch({ changes: { from: 2, insert: ',2' } }));
+    await act(async () => answer());
+    await waitFor(() => expect(view.state.doc.toString()).toBe('[1,2]//fresh'));
   });
 
   it('toggles Markdown split preview and handles image paste for saved vs untitled docs', async () => {
