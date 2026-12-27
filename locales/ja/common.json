@@ -2169,6 +2169,7 @@
     "search_prev": "前の一致",
     "search_next": "次の一致",
     "search_no_match": "一致なし",
+    "search_failed": "検索に失敗しました。もう一度お試しください。",
     "export_notebook": "ノートブックをエクスポート",
     "drop_folder_unsupported": "フォルダーはキャンバスに直接ドロップできません。",
     "audio_unsupported": "この音声は再生できません。ファイルが見つからないか非対応コーデックです。",

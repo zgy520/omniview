@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type {
   CanvasBlockDto,
@@ -316,21 +316,6 @@ export function CanvasViewportStage({
   useEffect(() => {
     setPaperStyle(notesPrefs.paperStyle);
   }, [notesPrefs.paperStyle]);
-  const lastFocusSeqRef = useRef<number | null>(null);
-  useEffect(() => {
-    if (!focusBlockRequest || focusBlockRequest.pageId !== pageSnapshot.page.id) return;
-    if (lastFocusSeqRef.current === focusBlockRequest.seq) return;
-    const target = blocksRef.current.find((b) => b.id === focusBlockRequest.blockId);
-    if (!target) return;
-    lastFocusSeqRef.current = focusBlockRequest.seq;
-    setSelectedBlockIds(new Set([target.id]));
-    setSelectedEdgeId(null);
-    setViewport((vp) => ({
-      ...vp,
-      x: stageSize.w / 2 - (target.x + target.w / 2) * vp.zoom,
-      y: stageSize.h / 2 - (target.y + target.h / 2) * vp.zoom,
-    }));
-  }, [focusBlockRequest, pageSnapshot.page.id, stageSize.h, stageSize.w, blocks]);
   const [activeTextFormats, setActiveTextFormats] = useState<ActiveTextFormats>({});
   const [localEditHistory, setLocalEditHistory] = useState({ canUndo: false, canRedo: false });
   const editClickPointRef = useRef<{ blockId: string; x: number; y: number } | null>(null);
@@ -392,6 +377,9 @@ export function CanvasViewportStage({
   useEffect(() => {
     if (!searchOpen && toolMode === 'select' && !editingBlockId && selectedBlockIds.size === 0 && !selectedEdgeId) return;
     return registerDismissible(DISMISS_PRIORITY.BAR, () => {
+      // A sidebar input owns Escape even when its search hit is selected on the page.
+      const focused = document.activeElement;
+      if (focused && focused !== document.body && !rootRef.current?.contains(focused)) return false;
       if (searchOpen) {
         setSearchOpen(false);
         rootRef.current?.focus({ preventScroll: true });
@@ -657,7 +645,7 @@ export function CanvasViewportStage({
     }
   }, [flushSave, pageId, scheduleSave, t]);
 
-  const wasEditingRef = useRef(false);
+  const restoreFocusOnExit = useRef(false);
   useEffect(() => {
     if (editingBlockId === null) {
       editSnapshotBlockRef.current = null;
@@ -665,11 +653,11 @@ export function CanvasViewportStage({
       setActiveTextFormats({});
       setLocalEditHistory({ canUndo: false, canRedo: false });
       // The field that was typed in is gone. Without this the canvas shortcuts stop working.
-      if (wasEditingRef.current && document.activeElement === document.body) {
+      if (restoreFocusOnExit.current && document.activeElement === document.body) {
         rootRef.current?.focus({ preventScroll: true });
       }
     }
-    wasEditingRef.current = editingBlockId !== null;
+    restoreFocusOnExit.current = editingBlockId !== null;
   }, [editingBlockId]);
 
   useEffect(() => {
@@ -1013,6 +1001,11 @@ export function CanvasViewportStage({
     while (imports.current.size) {
       const results = await Promise.all(imports.current);
       if (results.includes(false)) return false;
+    }
+    if (!dirtyRef.current && !inFlight.current && saveTimerRef.current === null) {
+      const saved = lastSavedRef.current.viewport;
+      const now = viewportRef.current;
+      if (saved.x === now.x && saved.y === now.y && saved.zoom === now.zoom) return true;
     }
     return flushSave();
   }, [flushSave]);
@@ -1555,6 +1548,50 @@ export function CanvasViewportStage({
     }
   }, [i18n.language, pageSnapshot.page.updated_at]);
 
+  const pendingTextCenter = useRef<string | null>(null);
+  const focusSearchBlock = useCallback((target: CanvasBlockDto) => {
+    // The page can mount with a search target before ResizeObserver reports its size.
+    const w = stageRef.current?.clientWidth || stageSize.w;
+    const h = stageRef.current?.clientHeight || stageSize.h;
+    pendingTextCenter.current = target.block_type === 'text' ? target.id : null;
+    setSelectedBlockIds(new Set([target.id]));
+    setSelectedEdgeId(null);
+    setViewport((vp) => ({
+      ...vp,
+      x: w / 2 - (target.x + target.w / 2) * vp.zoom,
+      y: h / 2 - (target.y + target.h / 2) * vp.zoom,
+    }));
+    scheduleViewportSave();
+  }, [scheduleViewportSave, stageSize.h, stageSize.w]);
+
+  // A text block can be shorter or taller than its stored box. Measure it once,
+  // after the jump has brought even a previously culled block into the DOM.
+  useLayoutEffect(() => {
+    const id = pendingTextCenter.current;
+    if (!id) return;
+    pendingTextCenter.current = null;
+    const stage = stageRef.current;
+    const world = worldRef.current;
+    if (!stage || !world) return;
+    const el = Array.from(world.children).find((node) => node.getAttribute('data-block-id') === id);
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const area = stage.getBoundingClientRect();
+    const dy = area.top + area.height / 2 - rect.top - rect.height / 2;
+    if (rect.height && Math.abs(dy) >= 1) setViewport((vp) => ({ ...vp, y: vp.y + dy }));
+  }, [selectedBlockIds]);
+
+  // Apply after page initialization, which restores its previously saved viewport.
+  const lastFocusSeqRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!focusBlockRequest || focusBlockRequest.pageId !== pageId) return;
+    if (lastFocusSeqRef.current === focusBlockRequest.seq) return;
+    const target = blockMap.get(focusBlockRequest.blockId);
+    if (!target) return;
+    lastFocusSeqRef.current = focusBlockRequest.seq;
+    focusSearchBlock(target);
+  }, [blockMap, focusBlockRequest, focusSearchBlock, pageId]);
+
   const focusSearchMatch = useCallback(
     (targetIdx: number) => {
       if (searchMatches.length === 0) return;
@@ -1562,16 +1599,9 @@ export function CanvasViewportStage({
       const target = searchMatches[wrapped];
       if (!target) return;
       setSearchIndex(wrapped);
-      setSelectedBlockIds(new Set([target.id]));
-      setSelectedEdgeId(null);
-      setViewport((vp) => ({
-        ...vp,
-        x: stageSize.w / 2 - (target.x + target.w / 2) * vp.zoom,
-        y: stageSize.h / 2 - (target.y + target.h / 2) * vp.zoom,
-      }));
-      scheduleViewportSave();
+      focusSearchBlock(target);
     },
-    [scheduleViewportSave, searchMatches, stageSize.h, stageSize.w],
+    [focusSearchBlock, searchMatches],
   );
 
   useEffect(() => {
@@ -4030,6 +4060,11 @@ export function CanvasViewportStage({
       ref={rootRef}
       data-testid="notes-canvas-stage-root"
       tabIndex={0}
+      onBlurCapture={(ev) => {
+        // During a focus transfer activeElement can briefly be the body. Let the
+        // clicked input or button receive focus before restoring canvas shortcuts.
+        if (editingBlockId) restoreFocusOnExit.current = !ev.relatedTarget;
+      }}
       onKeyDown={handleKeyDown}
       onKeyUp={handleKeyUp}
       onCopy={(ev) => handleCopy(ev, false)}

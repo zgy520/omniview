@@ -125,7 +125,7 @@ export function NotesSidebarTree({
   const [editing, setEditing] = useState<EditingTarget | null>(null);
   const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
-  const [searchHits, setSearchHits] = useState<NotesSearchHit[]>([]);
+  const [searchHits, setSearchHits] = useState<NotesSearchHit[] | null>([]);
   const [searching, setSearching] = useState(false);
   const [trashOpen, setTrashOpen] = useState(false);
   const [trashItems, setTrashItems] = useState<NotesTrashItem[]>([]);
@@ -244,7 +244,7 @@ export function NotesSidebarTree({
           if (!cancelled) setSearchHits(hits);
         })
         .catch(() => {
-          if (!cancelled) setSearchHits([]);
+          if (!cancelled) setSearchHits(null);
         })
         .finally(() => {
           if (!cancelled) setSearching(false);
@@ -483,7 +483,8 @@ export function NotesSidebarTree({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Escape' && searchQuery) {
+                if (!e.nativeEvent.isComposing && e.key === 'Escape' && searchQuery) {
+                  e.preventDefault();
                   e.stopPropagation();
                   setSearchQuery('');
                 }
@@ -512,6 +513,10 @@ export function NotesSidebarTree({
           {searching ? (
             <div className="px-2 py-4 text-center text-[11px] text-[var(--ov-muted)]">
               {t('app.loading')}
+            </div>
+          ) : searchHits === null ? (
+            <div role="alert" className="px-2 py-4 text-center text-[11px] text-[var(--ov-danger)] wrap-anywhere">
+              {t('notes.search_failed')}
             </div>
           ) : searchHits.length === 0 ? (
             <div className="px-2 py-4 text-center text-[11px] text-[var(--ov-muted)]">

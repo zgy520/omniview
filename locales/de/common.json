@@ -2169,6 +2169,7 @@
     "search_prev": "Vorheriger Treffer",
     "search_next": "Nächster Treffer",
     "search_no_match": "Keine Treffer",
+    "search_failed": "Suche fehlgeschlagen. Bitte erneut versuchen.",
     "export_notebook": "Notizbuch exportieren",
     "drop_folder_unsupported": "Ordner können nicht direkt auf die Leinwand gezogen werden.",
     "audio_unsupported": "Diese Audiodatei kann hier nicht wiedergegeben werden (fehlt oder nicht unterstützter Codec).",

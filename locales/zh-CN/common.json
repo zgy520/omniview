@@ -2169,6 +2169,7 @@
     "search_prev": "上一个匹配",
     "search_next": "下一个匹配",
     "search_no_match": "无匹配",
+    "search_failed": "搜索失败，请重试。",
     "export_notebook": "导出笔记本",
     "drop_folder_unsupported": "暂不支持将文件夹直接拖入画布。",
     "audio_unsupported": "无法在此播放该音频，文件可能已缺失或编码不受支持。",

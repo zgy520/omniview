@@ -2169,6 +2169,7 @@
     "search_prev": "Occurrence précédente",
     "search_next": "Occurrence suivante",
     "search_no_match": "Aucun résultat",
+    "search_failed": "Échec de la recherche. Veuillez réessayer.",
     "export_notebook": "Exporter le carnet",
     "drop_folder_unsupported": "Les dossiers ne peuvent pas être déposés directement sur le canevas.",
     "audio_unsupported": "Ce fichier audio ne peut pas être lu ici (introuvable ou codec non pris en charge).",

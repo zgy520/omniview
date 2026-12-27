@@ -727,7 +727,7 @@ export const phase2 = [
   },
   {
     name: 'phase2-canvas-failed-switch-retry',
-    checks: ['P2-26:3'],
+    checks: ['P2-26:3', 'P2-37:10'],
     async run(ui, app) {
       await ui.click("id('home-open-notes-btn')");
       await ui.wait("visible(id('notes-canvas-stage'))");
@@ -762,6 +762,11 @@ export const phase2 = [
       await ui.expect('save failure shown', "window.blockedWrites > 0 && text(id('canvas-save-status')).includes('Save failed')");
       await ui.click(pages + '[0]');
       await ui.expect('failed switch preserves working copy', "window.blockedWrites > 1 && " + copy);
+      await ui.hit('notes-notebook-search-input');
+      await ui.type('only-in-buffer');
+      await ui.expect('a failed flush is distinct from an empty search and preserves the working copy',
+        "visible(q('[role=alert]', id('notes-notebook-search-results'))) && " + copy);
+      await ui.key('Escape');
       await ui.read('window.failWrites = false');
       await ui.click(pages + '[0]');
       await ui.expect('switch after retry', "visible(id('notes-canvas-stage')) && !id('canvas-richtext-rendered')");

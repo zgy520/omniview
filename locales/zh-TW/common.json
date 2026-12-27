@@ -2169,6 +2169,7 @@
     "search_prev": "上一個符合項目",
     "search_next": "下一個符合項目",
     "search_no_match": "無符合項目",
+    "search_failed": "搜尋失敗，請重試。",
     "export_notebook": "匯出筆記本",
     "drop_folder_unsupported": "暫不支援將資料夾直接拖入畫布。",
     "audio_unsupported": "無法在此播放該音訊，檔案可能已遺失或編碼不支援。",

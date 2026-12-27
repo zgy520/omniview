@@ -63,6 +63,80 @@ async function importPicture(ui, app) {
 
 export const canvas = [
   {
+    name: 'phase2-notebook-fresh-search',
+    checks: ['P2-37:10'],
+    async run(ui) {
+      await openCanvas(ui);
+      await ui.hit('canvas-add-text-btn');
+      await ui.wait("active() === id('canvas-block-textarea')");
+      await ui.type('Fresh 斑斓计划 🌱');
+      await ui.hit('notes-notebook-search-input');
+      await ui.expect('one click moves focus from a text block to notebook search',
+        "active() === id('notes-notebook-search-input')");
+      await ui.type('斑斓计划');
+      await ui.expect('notebook search finds an edit made just before the query without resubmission',
+        "text(id('notes-notebook-search-hit')).includes('Fresh 斑斓计划')");
+      await ui.expect('search result reflects saved text', `${saveStatus}.includes('Saved') && !id('titlebar-dirty-dot')`);
+    },
+  },
+  {
+    name: 'phase2-notebook-search-after-escape',
+    checks: ['P2-37:10'],
+    async run(ui) {
+      await openCanvas(ui);
+      await ui.hit('canvas-add-text-btn');
+      await ui.wait("active() === id('canvas-block-textarea')");
+      await ui.type('SearchBeforeSave 标记');
+      await ui.key('Escape');
+      await ui.hit('notes-notebook-search-input');
+      await ui.type('SearchBeforeSave');
+      await ui.expect('the sidebar does not keep the pre-autosave empty result',
+        "text(id('notes-notebook-search-hit')).includes('标记')");
+    },
+  },
+  {
+    name: 'phase2-notebook-jump',
+    checks: ['P2-37:10'],
+    async run(ui, app) {
+      const at = await openCanvas(ui);
+      await ui.hit('canvas-page-title-input');
+      await ui.ctrl('a');
+      await ui.type('Origin');
+      await ui.key('Enter');
+      await ui.wait("active() === id('canvas-block-textarea')");
+      await ui.type('SearchTarget 远方');
+      await ui.key('Escape');
+      await ui.ctrl('s');
+      await ui.wait(`${saveStatus}.includes('Saved') && !!find('[data-testid^=notes-page-item-]', 'Origin')`);
+      await ui.hit('notes-pages-add-btn');
+      const pages = "all('[data-testid^=notes-page-item-]')";
+      await ui.wait(`${pages}.length === 2 && !id('canvas-block-text')`);
+      await ui.hit('notes-notebook-search-input');
+      await ui.type('searchtarget');
+      await ui.hit('notes-notebook-search-hit');
+      await ui.expect('the other page opens', "text(id('canvas-richtext-rendered')).includes('远方')");
+      const offset = `(() => {
+        const b = id('canvas-block-text').getBoundingClientRect();
+        const s = id('notes-canvas-stage').getBoundingClientRect();
+        return { x: b.left + b.width/2 - s.left - s.width/2, y: b.top + b.height/2 - s.top - s.height/2 };
+      })()`;
+      await ui.expect('the clicked block is centered in the measured viewport', `Math.hypot(${offset}.x, ${offset}.y) < 2`);
+      await ui.hit('notes-notebook-search-input');
+      await ui.key('Escape');
+      await ui.expect('Escape clears the focused sidebar search on the first press',
+        `${pages}.length === 2 && id('notes-notebook-search-input').value === ''`);
+      await ui.hit('canvas-tool-pan-btn');
+      await drag(app, at(100, 160), at(180, 210));
+      await ui.wait(`Math.abs(${offset}.x - 80) < 2`);
+      await ui.click(`${pages}.find(b => b.title !== 'Origin')`);
+      await ui.wait("!id('canvas-block-text')");
+      await ui.click(`${pages}.find(b => b.title === 'Origin')`);
+      await ui.wait("visible(id('canvas-block-text'))");
+      await ui.expect('a consumed search request never replaces a later pan on returning',
+        `Math.abs(${offset}.x - 80) < 2 && Math.abs(${offset}.y - 50) < 2`);
+    },
+  },
+  {
     name: 'phase2-canvas-text-branch',
     checks: ['P2-37:7'],
     async run(ui, app) {

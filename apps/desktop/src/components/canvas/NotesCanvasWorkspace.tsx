@@ -67,7 +67,6 @@ export function NotesCanvasWorkspace({
     blockId: string;
     seq: number;
   } | null>(null);
-  const focusSeqRef = useRef(0);
   const titleCbRef = useRef(onPageTitleChange);
   titleCbRef.current = onPageTitleChange;
   const loadedPageIdRef = useRef<string | null>(null);
@@ -103,6 +102,7 @@ export function NotesCanvasWorkspace({
         }
         loadedPageIdRef.current = snap.page.id;
         setTree(nextTree);
+        setFocusBlockRequest(null);
         setActiveSnapshot(snap);
         titleCbRef.current?.(snap.page.id, snap.page.title);
       } catch (err) {
@@ -173,20 +173,26 @@ export function NotesCanvasWorkspace({
   }, [ensureAndLoad]);
 
   const handleSelectPage = useCallback(
-    async (pageId: string) => {
+    async (pageId: string, blockId?: string | null) => {
       // The last page asked for wins. Choosing a section opens its first page, and a page
       // clicked while that one loads must not be dropped.
       const request = ++pageRequestRef.current;
-      if (loadedPageIdRef.current === pageId) return;
+      const target = blockId ? { pageId, blockId, seq: request } : null;
+      if (loadedPageIdRef.current === pageId) {
+        setFocusBlockRequest(target);
+        return;
+      }
       try {
-        if (await flushCanvasRef.current?.() === false) return;
+        if (await flushCanvasRef.current?.() === false || request !== pageRequestRef.current) return;
         const snap = await notesClient.loadPage(pageId);
         if (request !== pageRequestRef.current || await flushCanvasRef.current?.() === false) return;
         if (request !== pageRequestRef.current) return;
         loadedPageIdRef.current = snap.page.id;
+        setFocusBlockRequest(target);
         setActiveSnapshot(snap);
         titleCbRef.current?.(snap.page.id, snap.page.title);
       } catch (err) {
+        if (request !== pageRequestRef.current) return;
         setError(err instanceof Error ? err.message : t('notes.save_failed'));
       }
     },
@@ -442,6 +448,7 @@ export function NotesCanvasWorkspace({
         await refreshTree();
         pageRequestRef.current += 1;
         loadedPageIdRef.current = snap.page.id;
+        setFocusBlockRequest(null);
         setActiveSnapshot(snap);
         titleCbRef.current?.(snap.page.id, snap.page.title);
       });
@@ -451,24 +458,11 @@ export function NotesCanvasWorkspace({
 
   const handleSearchNotebook = useCallback(
     async (notebookId: string, query: string): Promise<NotesSearchHit[]> => {
+      // The sidebar searches the stored notebook. A fresh edit may still be debounced.
+      if (await flushCanvasRef.current?.() === false) throw new Error('notes.save_failed');
       return notesClient.searchNotebook(notebookId, query, 50);
     },
     [],
-  );
-
-  const handleSelectSearchHit = useCallback(
-    async (hit: NotesSearchHit) => {
-      await handleSelectPage(hit.page_id);
-      if (hit.block_id) {
-        focusSeqRef.current += 1;
-        setFocusBlockRequest({
-          pageId: hit.page_id,
-          blockId: hit.block_id,
-          seq: focusSeqRef.current,
-        });
-      }
-    },
-    [handleSelectPage],
   );
 
   const handleLoadTrash = useCallback(async (): Promise<NotesTrashItem[]> => {
@@ -529,7 +523,7 @@ export function NotesCanvasWorkspace({
           onMovePage={(pgId, targetSecId) => void handleMovePage(pgId, targetSecId)}
           onDuplicatePage={(pg) => void handleDuplicatePage(pg)}
           onSearchNotebook={handleSearchNotebook}
-          onSelectSearchHit={(hit) => void handleSelectSearchHit(hit)}
+          onSelectSearchHit={(hit) => void handleSelectPage(hit.page_id, hit.block_id)}
           onLoadTrash={handleLoadTrash}
           onRestoreTrashItem={handleRestoreTrashItem}
           onEmptyTrash={handleEmptyTrash}

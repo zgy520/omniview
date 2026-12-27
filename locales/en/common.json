@@ -2169,6 +2169,7 @@
     "search_prev": "Previous match",
     "search_next": "Next match",
     "search_no_match": "No matches",
+    "search_failed": "Search failed. Please try again.",
     "export_notebook": "Export notebook",
     "drop_folder_unsupported": "Folders cannot be dropped directly onto the canvas.",
     "audio_unsupported": "This audio file cannot be played here. It may be missing or use an unsupported codec.",
