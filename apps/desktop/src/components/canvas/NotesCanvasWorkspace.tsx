@@ -71,12 +71,14 @@ export function NotesCanvasWorkspace({
   const titleCbRef = useRef(onPageTitleChange);
   titleCbRef.current = onPageTitleChange;
   const loadedPageIdRef = useRef<string | null>(null);
+  const pageRequestRef = useRef(0);
   const flushCanvasRef = useRef<(() => Promise<boolean>) | null>(null);
   const externalMergeRef = useRef<((incoming: NotePageSnapshot) => void) | null>(null);
 
   const ensureAndLoad = useCallback(
     async (preferredPageId?: string | null) => {
       if (await flushCanvasRef.current?.() === false) return;
+      pageRequestRef.current += 1;
       setLoading(true);
       setError(null);
       try {
@@ -172,12 +174,15 @@ export function NotesCanvasWorkspace({
 
   const handleSelectPage = useCallback(
     async (pageId: string) => {
+      // The last page asked for wins. Choosing a section opens its first page, and a page
+      // clicked while that one loads must not be dropped.
+      const request = ++pageRequestRef.current;
       if (loadedPageIdRef.current === pageId) return;
       try {
         if (await flushCanvasRef.current?.() === false) return;
-        const previous = loadedPageIdRef.current;
         const snap = await notesClient.loadPage(pageId);
-        if (previous !== loadedPageIdRef.current || await flushCanvasRef.current?.() === false) return;
+        if (request !== pageRequestRef.current || await flushCanvasRef.current?.() === false) return;
+        if (request !== pageRequestRef.current) return;
         loadedPageIdRef.current = snap.page.id;
         setActiveSnapshot(snap);
         titleCbRef.current?.(snap.page.id, snap.page.title);
@@ -435,6 +440,7 @@ export function NotesCanvasWorkspace({
         const copyTitle = t('notes.duplicate_page_title', { title: page.title });
         const snap = await notesClient.duplicatePage(page.id, copyTitle);
         await refreshTree();
+        pageRequestRef.current += 1;
         loadedPageIdRef.current = snap.page.id;
         setActiveSnapshot(snap);
         titleCbRef.current?.(snap.page.id, snap.page.title);

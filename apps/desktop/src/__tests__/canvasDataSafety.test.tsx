@@ -132,6 +132,17 @@ describe('canvas history and changes from outside', () => {
   });
 });
 
+it('opens the page clicked last while an earlier one is still loading', async () => {
+  const tree = await notesClient.listTree();
+  vi.mocked(notesClient.listTree).mockResolvedValue({ ...tree, pages: [...tree.pages, page('pg-3')] });
+  for (const id of ['pg-2', 'pg-3']) stored.set(id, block(id, { page_id: id }));
+  await openCanvas('last-click');
+  await screen.findByTestId('canvas-add-text-btn');
+  fireEvent.click(screen.getByTestId('notes-page-item-pg-2'));
+  fireEvent.click(screen.getByTestId('notes-page-item-pg-3'));
+  expect(await screen.findByTestId('canvas-block-text')).toHaveTextContent('pg-3');
+});
+
 it('keeps saving a note whose images are not in id order or are unknown', async () => {
   const text = '![x](ov-att://att-b)\n![y](ov-att://att-a)\n![z](ov-att://nope)\ntail';
   stored.set('t', block('t', { payload_json: JSON.stringify({ text }), attachment_ids: ['att-a', 'att-b'] }));

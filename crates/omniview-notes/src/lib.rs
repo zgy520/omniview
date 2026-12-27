@@ -126,6 +126,8 @@ pub struct NotesService {
     clock: Arc<HlcClock>,
     /// Serializes CAS ingest and GC so a concurrent ingest cannot race with unlink.
     cas_gc_lock: Mutex<()>,
+    /// Held while checking for, and creating, the page an empty notebook opens with.
+    default_page: Mutex<()>,
     /// Tracks originating pages for newly ingested attachments so pre-save drafts load immediately
     /// (even when two pages ingest identical deduplicated bytes) while blocking cross-page IDOR.
     origin_pages_by_att: Mutex<HashMap<String, HashSet<String>>>,
@@ -146,6 +148,7 @@ impl NotesService {
             device_id,
             clock,
             cas_gc_lock: Mutex::new(()),
+            default_page: Mutex::new(()),
             origin_pages_by_att: Mutex::new(HashMap::new()),
         }
     }
@@ -229,6 +232,11 @@ impl NotesPort for NotesService {
         &self,
         args: NotesEnsureDefaultPageArgs,
     ) -> Result<NotePageSnapshot, AppError> {
+        // Deleting the last page makes every open canvas ask for a new one at the same time.
+        let _one_at_a_time = self
+            .default_page
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let tree = self.storage.list_tree()?;
         if let Some(first_page) = tree.pages.first() {
             return self.storage.load_page(&first_page.id, &self.device_id);
@@ -1470,6 +1478,32 @@ mod tests {
             Arc::new(HlcClock::new("dev-1")),
         );
         (service, backend)
+    }
+
+    #[test]
+    fn simultaneous_default_page_requests_create_one_page() {
+        for _ in 0..50 {
+            let (svc, _backend) = make_service();
+            let start = std::sync::Barrier::new(4);
+            std::thread::scope(|scope| {
+                for _ in 0..4 {
+                    scope.spawn(|| {
+                        start.wait();
+                        svc.ensure_default_page(NotesEnsureDefaultPageArgs {
+                            default_notebook_title: "NB".into(),
+                            default_section_title: "SEC".into(),
+                            default_page_title: "PAGE".into(),
+                        })
+                        .unwrap();
+                    });
+                }
+            });
+            let tree = svc.list_tree().unwrap();
+            assert_eq!(
+                (tree.notebooks.len(), tree.sections.len(), tree.pages.len()),
+                (1, 1, 1)
+            );
+        }
     }
 
     #[test]
