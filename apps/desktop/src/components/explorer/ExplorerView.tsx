@@ -348,7 +348,10 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   fileOpDialogRef.current = fileOpDialog;
   const [fileOpBusy, setFileOpBusy] = useState(false);
   const [fileOpError, setFileOpError] = useState<string | null>(null);
-  const [fileOpNotice, setFileOpNotice] = useState<string | null>(null);
+  const [fileOpNotice, setNotice] = useState<{ text: string; failed: boolean } | null>(null);
+  const setFileOpNotice = useCallback((text: string | null, failed = false) => {
+    setNotice(text === null ? null : { text, failed });
+  }, []);
   const [batchRenameItems, setBatchRenameItems] = useState<BatchRenameItemInput[] | null>(null);
   const [osClipboardReady, setOsClipboardReady] = useState(false);
   const [dropTargetUri, setDropTargetUri] = useState<string | null>(null);
@@ -2009,7 +2012,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const resolveOpTargets = useCallback(
     async (
       primary?: ExplorerItem,
-      // Copying and compressing read through a link. Everything else acts on the entry.
+      // Compressing reads through a link. Everything else acts on the entry.
       follow: 'entry' | 'target' = 'entry',
     ): Promise<{ uris: string[]; names: string[]; isDirs: boolean[]; hasLinks: boolean } | null> => {
       const snapshotId = snapshotIdRef.current;
@@ -2079,6 +2082,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
               failed: res.failed.length,
               reason: firstErr,
             }),
+            true,
           );
         } else if (res.deleted.length > 0) {
           setFileOpNotice(null);
@@ -2099,7 +2103,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       } catch (err) {
         const message = formatFsErr(err);
         if (fileOpDialogRef.current === null) {
-          setFileOpNotice(message);
+          setFileOpNotice(message, true);
         } else {
           setFileOpError(message);
         }
@@ -2352,6 +2356,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           hadFailure
             ? t('explorer.undo_failed')
             : t('explorer.undo_done', { name: entry.label }),
+          hadFailure,
         );
       } else if (entry.kind === 'batch_rename') {
         const reversePairs = entry.pairs.map((p) => ({
@@ -2385,7 +2390,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       }
       returnFocus();
     } catch {
-      setFileOpNotice(t('explorer.undo_failed'));
+      setFileOpNotice(t('explorer.undo_failed'), true);
     }
   }, [applySelection, returnFocus, runSerializedRefresh, t]);
 
@@ -2460,6 +2465,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           hadFailure
             ? t('explorer.undo_failed')
             : t('explorer.undo_done', { name: entry.label }),
+          hadFailure,
         );
       } else if (entry.kind === 'batch_rename') {
         const forwardPairs = entry.pairs.map((p) => ({
@@ -2493,7 +2499,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       }
       returnFocus();
     } catch {
-      setFileOpNotice(t('explorer.undo_failed'));
+      setFileOpNotice(t('explorer.undo_failed'), true);
     }
   }, [applySelection, returnFocus, runSerializedRefresh, t]);
 
@@ -2554,6 +2560,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             failed: summary.failed.length,
             reason: firstErr,
           }),
+          true,
         );
       } else if (summary.completed.length > 0 || summary.skipped.length > 0) {
         setFileOpNotice(null);
@@ -2673,7 +2680,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         });
       } catch (err) {
         setFileOpError(formatFsErr(err));
-        setFileOpNotice(formatFsErr(err));
+        setFileOpNotice(formatFsErr(err), true);
       } finally {
         setActiveTransfer(null);
         setFileOpBusy(false);
@@ -2774,7 +2781,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           allCached = false;
           break;
         }
-        syncUris.push(mode === 'cut' ? entryUri(known) ?? known.uri : known.uri);
+        // The row itself, so a copied link keeps the name shown here.
+        syncUris.push(entryUri(known) ?? known.uri);
         syncNames.push(name);
       }
       if (allCached && syncUris.length > 0) {
@@ -2797,7 +2805,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         return Promise.resolve();
       }
       const op = (async () => {
-        const targets = await resolveOpTargets(primary, mode === 'cut' ? 'entry' : 'target');
+        const targets = await resolveOpTargets(primary);
         if (!targets) return;
         setFileClipboard({
           mode,
@@ -2904,7 +2912,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           setFileOpNotice(t('explorer.compress_done', { name: zipName, count: res.files_added }));
         }
       } catch {
-        setFileOpNotice(t('explorer.archive_failed'));
+        setFileOpNotice(t('explorer.archive_failed'), true);
       } finally {
         setActiveTransfer(null);
         setFileOpBusy(false);
@@ -2942,7 +2950,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           );
         }
       } catch {
-        setFileOpNotice(t('explorer.archive_failed'));
+        setFileOpNotice(t('explorer.archive_failed'), true);
       } finally {
         setActiveTransfer(null);
         setFileOpBusy(false);
@@ -2993,7 +3001,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       } catch (err) {
         batchBusyRef.current = false;
         await runSerializedRefresh().catch(() => {});
-        setFileOpNotice(formatFsErr(err));
+        setFileOpNotice(formatFsErr(err), true);
       } finally {
         setFileOpBusy(false);
       }
@@ -3008,7 +3016,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       const names =
         !searchingRef.current && selected.has(item.name) ? [...selected] : [item.name];
       const uris: string[] = [];
-      const moveUris: string[] = [];
+      const entryUris: string[] = [];
       const finalNames: string[] = [];
       for (const name of names) {
         const known = name === item.name ? item : cache.findByName(name);
@@ -3016,11 +3024,11 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         const isDir = known?.kind === 'directory';
         const own = logicalChildUri(uri, name, Boolean(isDir));
         uris.push(known?.uri ?? own);
-        moveUris.push(known ? entryUri(known) ?? own : own);
+        entryUris.push(known ? entryUri(known) ?? own : own);
         finalNames.push(name);
       }
       if (uris.length === 0) return null;
-      return { uris, moveUris, names: finalNames, sourceDirUri: uri };
+      return { uris, entryUris, names: finalNames, sourceDirUri: uri };
     },
     [cache, entryUri, uri],
   );
@@ -3089,7 +3097,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       if (!canDropExplorerItems(payload, targetDirUri, mode)) return;
       e.preventDefault();
       e.stopPropagation();
-      void runTransfer(dragUrisFor(payload, mode), targetDirUri, mode, 'ask');
+      void runTransfer(dragUrisFor(payload), targetDirUri, mode, 'ask');
     },
     [runTransfer],
   );
@@ -4445,9 +4453,11 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           <div
             role="status"
             data-testid="explorer-file-op-notice"
-            className="order-last flex min-w-0 shrink-0 items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-log-error-bg)] px-3 py-1.5 text-xs text-[var(--ov-danger)]"
+            data-failed={fileOpNotice.failed || undefined}
+            className={`order-last flex min-w-0 shrink-0 items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] px-3 py-1.5 text-xs ${
+              fileOpNotice.failed ? 'bg-[var(--ov-log-error-bg)] text-[var(--ov-danger)]' : 'bg-[var(--ov-surface)] text-[var(--ov-fg)]'}`}
           >
-            <span className="min-w-0 wrap-anywhere">{fileOpNotice}</span>
+            <span className="min-w-0 wrap-anywhere">{fileOpNotice.text}</span>
             <button
               type="button"
               onClick={() => setFileOpNotice(null)}

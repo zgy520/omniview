@@ -191,7 +191,7 @@ const TabFace = memo(function TabFace({ tab, directoryId, label, tooltip, active
         </span>
       ) : <IconFolderOpen size={13} className="shrink-0" />}
       <span className="ov-tab-name flex min-w-0 items-center" dir="auto">
-        <span className="min-w-0 truncate">{prefix}</span>
+        <span className="ov-tab-prefix min-w-0 truncate">{prefix}</span>
         {suffix && <span className="ov-tab-suffix min-w-0 whitespace-nowrap">{suffix}</span>}
       </span>
       {hint && <span className="ov-tab-hint min-w-0 truncate text-[var(--ov-muted)]">{hint}</span>}

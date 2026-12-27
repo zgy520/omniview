@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type { FsTransferConflict } from '../../generated/core';
@@ -77,32 +77,25 @@ export function ExplorerFileOpDialogs({
   const [localError, setLocalError] = useState<string | null>(null);
   const [applyToAll, setApplyToAll] = useState(false);
 
-  useEffect(() => {
+  // The name is selected before the dialog can take a key. A frame later the first letter
+  // may already be typed, and selecting then lets the second one replace it.
+  const pendingName = useRef<{ text: string; range: [number, number] } | null>(null);
+  useLayoutEffect(() => {
     setLocalError(null);
+    pendingName.current = null;
     if (!dialog) return;
     if (dialog.kind === 'create_dir') {
-      const initial = t('explorer.new_folder_default');
-      setValue(initial);
-      requestAnimationFrame(() => {
-        inputRef.current?.focus();
-        inputRef.current?.setSelectionRange(0, initial.length);
-      });
+      const text = t('explorer.new_folder_default');
+      setValue(text);
+      pendingName.current = { text, range: [0, text.length] };
     } else if (dialog.kind === 'create_file') {
       const tpl = FILE_TEMPLATES[0];
       setTemplateId(tpl.id);
       setValue(tpl.defaultName);
-      requestAnimationFrame(() => {
-        inputRef.current?.focus();
-        const [start, end] = stemSelectionRange(tpl.defaultName, false);
-        inputRef.current?.setSelectionRange(start, end);
-      });
+      pendingName.current = { text: tpl.defaultName, range: stemSelectionRange(tpl.defaultName, false) };
     } else if (dialog.kind === 'rename') {
       setValue(dialog.name);
-      requestAnimationFrame(() => {
-        inputRef.current?.focus();
-        const [start, end] = stemSelectionRange(dialog.name, dialog.isDir);
-        inputRef.current?.setSelectionRange(start, end);
-      });
+      pendingName.current = { text: dialog.name, range: stemSelectionRange(dialog.name, dialog.isDir) };
     } else if (dialog.kind === 'delete_confirm' || dialog.kind === 'transfer_conflict') {
       if (dialog.kind === 'transfer_conflict' && dialog.remainingCount <= 1) {
         setApplyToAll(false);
@@ -112,6 +105,15 @@ export function ExplorerFileOpDialogs({
       });
     }
   }, [dialog, t]);
+
+  // Runs again once the input shows the name set above.
+  useLayoutEffect(() => {
+    const pending = pendingName.current;
+    const input = inputRef.current;
+    if (!pending || input?.value !== pending.text) return;
+    pendingName.current = null;
+    input.setSelectionRange(...pending.range);
+  });
 
   if (!dialog) return null;
 

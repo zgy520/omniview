@@ -255,9 +255,19 @@ body,
 .ov-tab-name {
   flex: 0 1 auto;
 }
+/* The name is cut in two, so a space at the cut must not collapse. */
+.ov-tab-prefix,
 .ov-tab-suffix {
-  flex: 0 0 auto;
-  max-inline-size: 70%;
+  white-space: pre;
+}
+/* Gives way only once the first part is down to its ellipsis: a short name whose second
+   part is the longer one would otherwise lose letters although it fits. */
+.ov-tab-prefix {
+  flex: 0 1000 auto;
+  min-inline-size: 1em;
+}
+.ov-tab-suffix {
+  flex: 0 1 auto;
   overflow: hidden;
   display: flex;
   justify-content: end;

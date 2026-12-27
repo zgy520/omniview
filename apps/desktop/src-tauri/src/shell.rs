@@ -531,16 +531,12 @@ pub(crate) fn read_os_file_clipboard() -> Result<Option<OsFileClipboardPayload>,
                 }
             }
             CloseClipboard();
-            // Pasting a cut link moves the link. A copied one still reads its target.
-            let to_uri = if is_cut {
-                entry_uri_from_local_path
-            } else {
-                uri_from_local_path
-            };
+            // The entries themselves: a cut link is moved, a copied one is read through but
+            // keeps its own name.
             let uris: Vec<String> = paths
                 .iter()
                 .filter_map(|path| {
-                    let uri = to_uri(path).ok()?;
+                    let uri = entry_uri_from_local_path(path).ok()?;
                     let slash = path.is_dir() && !uri.as_str().ends_with('/');
                     Some(format!("{}{}", uri.as_str(), if slash { "/" } else { "" }))
                 })

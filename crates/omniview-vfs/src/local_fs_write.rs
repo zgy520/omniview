@@ -817,12 +817,23 @@ impl VfsFileOps for LocalFsProvider {
         }
         let src_path = uri_to_local_path(src_uri)?;
         let dest_dir = uri_to_local_path(dest_dir_uri)?;
-        let src_meta = fs::symlink_metadata(&src_path).map_err(|e| map_write_io_err(src_uri, e))?;
+        let mut src_meta =
+            fs::symlink_metadata(&src_path).map_err(|e| map_write_io_err(src_uri, e))?;
         if !dest_dir.is_dir() {
             return Err(AppError::invalid_uri(dest_dir_uri.as_str()));
         }
+        // A link that was picked itself is copied as what it leads to, under its own name.
+        // Links found further down are still skipped.
+        let read_path = if src_meta.file_type().is_symlink() {
+            let target =
+                canonicalize_existing(&src_path).map_err(|e| map_write_io_err(src_uri, e))?;
+            src_meta = fs::symlink_metadata(&target).map_err(|e| map_write_io_err(src_uri, e))?;
+            target
+        } else {
+            src_path.clone()
+        };
         let is_real_dir = src_meta.is_dir() && !is_link_or_reparse(&src_meta);
-        if is_real_dir && path_is_same_or_descendant(&src_path, &dest_dir) {
+        if is_real_dir && path_is_same_or_descendant(&read_path, &dest_dir) {
             return Err(AppError::cycle_detected(src_uri.as_str()));
         }
         let file_name = src_path
@@ -854,7 +865,7 @@ impl VfsFileOps for LocalFsProvider {
             on_progress,
         };
         let mut created_root = false;
-        let res = copy_entry_recursive(&src_path, &dest_path, &mut ctx, &mut created_root);
+        let res = copy_entry_recursive(&read_path, &dest_path, &mut ctx, &mut created_root);
         if let Err(err) = res {
             if created_root {
                 let _ = delete_path_permanent(&dest_path, src_uri, &CancelToken::new());
@@ -1205,6 +1216,27 @@ mod tests {
             crate::entry_uri_from_local_path(&target).unwrap(),
             uri_from_local_path(&target).unwrap()
         );
+
+        let FileOpOutcome::Completed(copy) = provider
+            .copy_entry(
+                &link_uri,
+                &uri_from_local_path(&dest).unwrap(),
+                ConflictPolicy::Skip,
+                &CancelToken::new(),
+                &|_| {},
+            )
+            .unwrap()
+        else {
+            panic!("expected a completed copy");
+        };
+        assert_eq!(copy.name, "link");
+        let copied = dest.join("link");
+        assert!(!fs::symlink_metadata(&copied)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read(copied.join("precious.txt")).unwrap(), b"keep-me");
+        fs::remove_dir_all(&copied).unwrap();
 
         let moved = provider
             .move_entry(

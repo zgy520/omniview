@@ -192,6 +192,25 @@ describe('P2-02 ExplorerView file management flows', () => {
     applyLocaleToDocument(defaultManifest, 'en');
   });
 
+  it('selects the suggested name at once and leaves letters typed right away alone', async () => {
+    await renderExplorer('en');
+    await screen.findByText('notes.md');
+    for (let round = 0; round < 2; round += 1) {
+      fireEvent.click(screen.getByTestId('explorer-new-file'));
+      const input = screen.getByTestId('explorer-dialog-input') as HTMLInputElement;
+      expect(input).toHaveFocus();
+      expect([input.selectionStart, input.selectionEnd]).toEqual([0, input.value.lastIndexOf('.')]);
+      if (round === 0) {
+        fireEvent.click(screen.getByTestId('explorer-dialog-cancel'));
+        continue;
+      }
+      fireEvent.change(input, { target: { value: 'n' } });
+      input.setSelectionRange(1, 1);
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      expect([input.selectionStart, input.selectionEnd]).toEqual([1, 1]);
+    }
+  });
+
   it('creates a file from template and keeps dialog open on conflict error', async () => {
     vi.mocked(explorerClient.createFile)
       .mockRejectedValueOnce({ code: 'INTERNAL_ERROR', params: { reason: 'already_exists', name: 'note.md' }, recoverable: true })
@@ -291,7 +310,7 @@ describe('P2-02 ExplorerView file management flows', () => {
     await screen.findByTestId('explorer-file-op-notice');
   });
 
-  it('cuts, renames and drags a link itself but copies what it points to', async () => {
+  it('cuts, copies, renames and drags a link by its own place in the folder', async () => {
     vi.mocked(explorerClient.transferEntries).mockResolvedValue({
       status: 'completed', completed: [], conflicts: [], skipped: [], failed: [], op_ids: [],
     });
@@ -305,14 +324,15 @@ describe('P2-02 ExplorerView file management flows', () => {
 
     fireEvent.keyDown(listbox, { key: 'x', ctrlKey: true });
     expect(getFileClipboard()?.uris).toEqual(['file:///D:/work/linked-dir/']);
+    // The engine reads through the link, so the copy keeps the name shown here.
     fireEvent.keyDown(listbox, { key: 'c', ctrlKey: true });
-    expect(getFileClipboard()?.uris).toEqual(['file:///D:/real-target/']);
+    expect(getFileClipboard()?.uris).toEqual(['file:///D:/work/linked-dir/']);
 
     const dataTransfer = { effectAllowed: '', setData: vi.fn() };
     fireEvent.dragStart(row, { dataTransfer });
     const payload = getActiveExplorerDrag()!;
-    expect(dragUrisFor(payload, 'move')).toEqual(['file:///D:/work/linked-dir/']);
-    expect(dragUrisFor(payload, 'copy')).toEqual(['file:///D:/real-target/']);
+    expect(dragUrisFor(payload)).toEqual(['file:///D:/work/linked-dir/']);
+    expect(payload.uris).toEqual(['file:///D:/real-target/']);
     fireEvent.dragEnd(row);
 
     fireEvent.contextMenu(row);

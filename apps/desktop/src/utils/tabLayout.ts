@@ -90,7 +90,8 @@ export function tabNameParts(name: string): [string, string] {
   if (!Intl.Segmenter) return [name, ''];
   graphemes ??= new Intl.Segmenter(undefined, { granularity: 'grapheme' });
   const split = graphemes.segment(name).containing(name.length - length)?.index ?? 0;
-  return split > 1 ? [name.slice(0, split), name.slice(split)] : [name, ''];
+  // Too little in front to stand for the name: leave it whole.
+  return split > 3 ? [name.slice(0, split), name.slice(split)] : [name, ''];
 }
 
 interface PathPart {
