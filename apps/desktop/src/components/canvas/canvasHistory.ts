@@ -15,7 +15,7 @@ function cloneScene(scene: CanvasSceneState): CanvasSceneState {
 }
 
 /** The fields that differ, so that a step keeps its own version of everything else. */
-function changedFields<T extends object>(before: T, after: T): Partial<T> {
+export function changedFields<T extends object>(before: T, after: T): Partial<T> {
   const out: Partial<T> = {};
   for (const key of Object.keys(after) as (keyof T)[]) {
     if (JSON.stringify(before[key]) !== JSON.stringify(after[key])) out[key] = after[key];

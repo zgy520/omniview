@@ -577,17 +577,38 @@ function serializeBlockChildren(el: HTMLElement): string {
   return out;
 }
 
+const BLOCK_TAGS = new Set([
+  'P', 'DIV', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'BLOCKQUOTE', 'UL', 'OL', 'LI', 'PRE', 'HR',
+  'FIGURE', 'TABLE', 'SECTION', 'ARTICLE',
+]);
+
+/** Whether a node directly inside the editor is a line of its own. */
+export function isBlockNode(node: Node): boolean {
+  return BLOCK_TAGS.has(node.nodeName);
+}
+
 export function domToMarkdown(root: HTMLElement): string {
   const lines: string[] = [];
+  // Loose text and inline tags in a row are one line, e.g. `hello <b>world</b>`.
+  let loose: string | null = null;
+  const endLoose = () => {
+    if (loose !== null) lines.push(loose);
+    loose = null;
+  };
 
   for (let i = 0; i < root.childNodes.length; i += 1) {
     const child = root.childNodes[i]!;
-    if (child.nodeType === 3 /* TEXT_NODE */) {
-      const txt = (child.textContent ?? '').replace(/\u00a0/g, ' ');
-      if (txt.length > 0) lines.push(txt);
+    if (!isBlockNode(child)) {
+      if (child.nodeName === 'BR') {
+        if (loose === null) lines.push('');
+        endLoose();
+        continue;
+      }
+      const inline = serializeInlineNode(child);
+      if (inline) loose = (loose ?? '') + inline;
       continue;
     }
-    if (child.nodeType !== 1 /* ELEMENT_NODE */) continue;
+    endLoose();
 
     const el = child as HTMLElement;
     const tag = el.tagName.toLowerCase();
@@ -655,12 +676,9 @@ export function domToMarkdown(root: HTMLElement): string {
       lines.push(wrapAlignedLine(el, serializeBlockChildren(el)));
       continue;
     }
-    if (tag === 'br') {
-      lines.push('');
-      continue;
-    }
     lines.push(serializeInlineNode(el));
   }
+  endLoose();
 
   // Collapse a single trailing empty line emitted by browser `<p><br></p>` placeholder.
   const joined = lines.join('\n');

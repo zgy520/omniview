@@ -292,6 +292,12 @@ export function parseEdgeStyle(raw: string): EdgeStylePayload {
  * Lossless block position lock helper (`payload_json.locked`).
  * Preserves all other fields verbatim so unknown plugin block schemas stay intact.
  */
+/** Whether the page holds its own copy of the media, so losing the original changes nothing. */
+export function hasManagedCopy(block: { payload_json: string; attachment_ids: string[] }): boolean {
+  if (block.attachment_ids.length === 0) return false;
+  return safeJsonParse<{ storageMode?: string }>(block.payload_json, {}).storageMode !== 'linked';
+}
+
 export function isBlockLocked(payloadJson: string): boolean {
   const obj = safeJsonParse<Record<string, unknown>>(payloadJson, {});
   return obj.locked === true;

@@ -26,6 +26,7 @@ import {
   normalizeMultilineAlignBlocks,
   parseAlignedLine,
 } from '../wysiwygMarkdown';
+import { insertPlainTextAtCaret } from './richTextPaste';
 
 export interface RichTextEditorHandle {
   toggleHeading: () => void;
@@ -710,121 +711,6 @@ function unwrapColorSpans(root: Node): void {
     }
     parent.removeChild(sp);
   }
-}
-
-function insertPlainTextAtCaret(root: HTMLElement, plain: string): void {
-  const normalized = plain.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-  const lines = normalized.split('\n');
-
-  let sel = window.getSelection();
-  if (!sel || sel.rangeCount === 0 || !root.contains(sel.anchorNode)) {
-    placeCaretAtEnd(root);
-    sel = window.getSelection();
-  }
-  if (!sel || sel.rangeCount === 0) return;
-
-  const range = sel.getRangeAt(0);
-  if (!range.collapsed) {
-    range.deleteContents();
-  }
-
-  if (lines.length === 1) {
-    const text = lines[0]!;
-    const nextRange = document.createRange();
-    if (range.startContainer.nodeType === 3) {
-      const tn = range.startContainer as Text;
-      const offset = range.startOffset;
-      tn.insertData(offset, text);
-      nextRange.setStart(tn, offset + text.length);
-    } else {
-      const tn = document.createTextNode(text);
-      range.insertNode(tn);
-      nextRange.setStart(tn, tn.length);
-    }
-    nextRange.collapse(true);
-    sel.removeAllRanges();
-    sel.addRange(nextRange);
-    return;
-  }
-
-  // Multi-line paste: split into clean sibling <p> blocks while preserving trailing text.
-  let activeBlock = findDirectBlock(root, range.startContainer);
-  if (!activeBlock) {
-    const directChild = findDirectChild(root, range.startContainer);
-    const wrappedP = document.createElement('p');
-    if (directChild && directChild.nodeType === 3) {
-      const startOff = range.startContainer === directChild ? range.startOffset : 0;
-      const raw = directChild.textContent ?? '';
-      const before = raw.slice(0, startOff) + lines[0]!;
-      const after = raw.slice(startOff);
-      directChild.replaceWith(wrappedP);
-      wrappedP.appendChild(document.createTextNode(before));
-      let anchor: Element = wrappedP;
-      for (let i = 1; i < lines.length; i += 1) {
-        const p = document.createElement('p');
-        const lineText = i === lines.length - 1 ? lines[i]! + after : lines[i]!;
-        if (lineText) p.appendChild(document.createTextNode(lineText));
-        else p.appendChild(document.createElement('br'));
-        anchor.after(p);
-        anchor = p;
-      }
-      const nextRange = document.createRange();
-      const targetNode = anchor.firstChild;
-      if (targetNode && targetNode.nodeType === 3) {
-        nextRange.setStart(targetNode, lines[lines.length - 1]!.length);
-      } else {
-        nextRange.setStart(anchor, 0);
-      }
-      nextRange.collapse(true);
-      sel.removeAllRanges();
-      sel.addRange(nextRange);
-      return;
-    }
-    root.appendChild(wrappedP);
-    activeBlock = wrappedP;
-    const initRange = document.createRange();
-    initRange.setStart(wrappedP, 0);
-    initRange.collapse(true);
-    sel.removeAllRanges();
-    sel.addRange(initRange);
-  }
-
-  const curRange = sel.getRangeAt(0);
-  const tailRange = document.createRange();
-  tailRange.setStart(curRange.startContainer, curRange.startOffset);
-  tailRange.setEnd(activeBlock, activeBlock.childNodes.length);
-  const tailText = tailRange.toString();
-  tailRange.deleteContents();
-
-  if (lines[0]!.length > 0) {
-    const firstNode = document.createTextNode(lines[0]!);
-    curRange.insertNode(firstNode);
-  }
-  if (!activeBlock.textContent && !activeBlock.querySelector('br')) {
-    activeBlock.appendChild(document.createElement('br'));
-  }
-
-  let anchor: Element = activeBlock;
-  for (let i = 1; i < lines.length; i += 1) {
-    const p = document.createElement('p');
-    const isLast = i === lines.length - 1;
-    const content = isLast ? lines[i]! + tailText : lines[i]!;
-    if (content) p.appendChild(document.createTextNode(content));
-    else p.appendChild(document.createElement('br'));
-    anchor.after(p);
-    anchor = p;
-  }
-
-  const endRange = document.createRange();
-  const lastTextNode = anchor.firstChild;
-  if (lastTextNode && lastTextNode.nodeType === 3) {
-    endRange.setStart(lastTextNode, lines[lines.length - 1]!.length);
-  } else {
-    endRange.setStart(anchor, 0);
-  }
-  endRange.collapse(true);
-  sel.removeAllRanges();
-  sel.addRange(endRange);
 }
 
 function safeExecCommand(cmd: string, value?: string): void {

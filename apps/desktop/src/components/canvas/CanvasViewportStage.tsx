@@ -30,6 +30,7 @@ import {
 } from '../../utils/dirtyGuardRegistry';
 import {
   classifyMediaKind,
+  hasManagedCopy,
   isBlockLocked,
   isSafeExternalHttpUrl,
   parseEdgeStyle,
@@ -68,6 +69,7 @@ import {
   extractInlineAttachmentIds,
 } from './wysiwygMarkdown';
 import { MediaImportModeDialog } from './blocks/MediaImportModeDialog';
+import { CanvasConflictError, isCanvasConflict, mergeConflict, type ConflictChoice } from './canvasConflict';
 import { CanvasHistoryStack } from './canvasHistory';
 import { SpatialGridIndex } from './spatialIndex';
 import { useModalFocusTrap } from '../../utils/focusTrap';
@@ -128,13 +130,13 @@ function checkedVersions<T extends { id: string; updated_at: number }>(
   const check = (id: string) => {
     const before = baseline.get(id);
     const latest = stored.get(id);
-    if (before ? !latest || !equal(before, latest) : latest) throw new Error('canvas_conflict');
+    if (before ? !latest || !equal(before, latest) : latest) throw new CanvasConflictError();
     return latest;
   };
   const deleteVersions: Record<string, number> = Object.create(null);
   for (const id of deleted) {
     const item = check(id);
-    if (!item) throw new Error('canvas_conflict');
+    if (!item) throw new CanvasConflictError();
     deleteVersions[id] = item.updated_at;
   }
   const upserts = changes.map((item) => ({
@@ -264,6 +266,8 @@ export function CanvasViewportStage({
   const moreMenuWrapRef = useRef<HTMLDivElement | null>(null);
   const [spacePressed, setSpacePressed] = useState(false);
   const [saveState, setSaveState] = useState<SaveState>('saved');
+  // Stays until a save succeeds. Until then this page cannot be left either.
+  const [conflict, setConflict] = useState(false);
   const [noticeError, setNoticeError] = useState<string | null>(null);
   const [noticeInfo, setNoticeInfo] = useState<string | null>(null);
   const [marquee, setMarquee] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
@@ -434,6 +438,7 @@ export function CanvasViewportStage({
     ) {
       dirtyRef.current = false;
       setSaveState('saved');
+      setConflict(false);
       notifyDirtyGuardChanged();
       return true;
     }
@@ -468,6 +473,7 @@ export function CanvasViewportStage({
         edges: new Map(curEdges.map((e) => [e.id, { ...e }])),
         viewport: { ...curVp },
       };
+      setConflict(false);
       const clean = submitted === revision.current;
       dirtyRef.current = !clean;
       if (clean) setSaveState('saved');
@@ -476,8 +482,9 @@ export function CanvasViewportStage({
         publishNotesPageChanged(pageId, viewId);
       }
       return clean;
-    } catch {
+    } catch (err) {
       setSaveState('error');
+      if (isCanvasConflict(err)) setConflict(true);
       return false;
     }
   }, [pageId, viewId]);
@@ -524,6 +531,33 @@ export function CanvasViewportStage({
     historyRef.current.push({ blocks: blocksRef.current, edges: edgesRef.current });
     setHistoryVersion((v) => v + 1);
   }, []);
+
+  const resolveConflict = useCallback(async (choice: ConflictChoice) => {
+    try {
+      const theirs = await notesClient.loadPage(pageId);
+      const base = lastSavedRef.current;
+      const mine = { blocks: blocksRef.current, edges: edgesRef.current };
+      const next = mergeConflict(base, mine, theirs, choice);
+      historyRef.current.rebase(base, theirs);
+      // Taking the other version can be undone, which brings this one back.
+      if (choice === 'theirs') historyRef.current.push(mergeConflict(base, mine, theirs, 'mine'));
+      lastSavedRef.current = {
+        blocks: new Map(theirs.blocks.map((b) => [b.id, b])),
+        edges: new Map(theirs.edges.map((e) => [e.id, e])),
+        viewport: base.viewport,
+      };
+      blocksRef.current = next.blocks;
+      edgesRef.current = next.edges;
+      setEditingBlockId(null);
+      setBlocks(next.blocks);
+      setEdges(next.edges);
+      setHistoryVersion((v) => v + 1);
+      scheduleSave();
+      await flushSave();
+    } catch {
+      setNoticeError(t('notes.save_failed'));
+    }
+  }, [flushSave, pageId, scheduleSave, t]);
 
   useEffect(() => {
     if (editingBlockId === null) {
@@ -1127,6 +1161,8 @@ export function CanvasViewportStage({
       viewport: snap.viewport,
     };
     setHistoryVersion((v) => v + 1);
+    // Try again now: a conflict is only explained, and can only be settled, after a save.
+    if (restored) scheduleSave();
     return () => {
       if (dirtyRef.current) {
         const settled = flushSave();
@@ -1154,7 +1190,7 @@ export function CanvasViewportStage({
         saveTimerRef.current = null;
       }
     };
-  }, [pageId, flushSave, viewId]);
+  }, [pageId, flushSave, scheduleSave, viewId]);
 
   // Expose flushSave to parent workspace so page switches never lose pending debounced edits.
   useEffect(() => {
@@ -2528,7 +2564,7 @@ export function CanvasViewportStage({
 
       if (evt.kind === 'deleted') {
         const markMissing = (b: CanvasBlockDto) =>
-          b.source_uri && uriMatchesMutation(b.source_uri, evt.uri, evt.is_dir)
+          b.source_uri && !hasManagedCopy(b) && uriMatchesMutation(b.source_uri, evt.uri, evt.is_dir)
             ? { ...b, source_missing: true }
             : b;
         setBlocks((prev) => prev.map(markMissing));
@@ -2809,7 +2845,8 @@ export function CanvasViewportStage({
     block: CanvasBlockDto,
     opts?: { forceMove?: boolean },
   ) => {
-    if (e.button !== 0 || spacePressed) return;
+    // These tools work on the page, also when the pointer is over a block.
+    if (e.button !== 0 || spacePressed || toolMode === 'pan' || toolMode === 'insert_space') return;
     if (connectMode) {
       e.stopPropagation();
       const p1 = portPoint(block, 'right');
@@ -3182,6 +3219,34 @@ export function CanvasViewportStage({
         </div>
       )}
 
+      {conflict && (
+        <div
+          role="alert"
+          data-testid="canvas-conflict"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-log-error-bg)] px-3 py-1.5 text-xs text-[var(--ov-danger)]"
+        >
+          <span className="min-w-0 flex-1 basis-60 wrap-anywhere">{t('notes.conflict_notice')}</span>
+          <div className="flex min-w-0 flex-wrap gap-1.5">
+            <button
+              type="button"
+              data-testid="canvas-conflict-mine"
+              onClick={() => void resolveConflict('mine')}
+              className="ov-btn-ghost min-w-0 px-2 py-0.5"
+            >
+              {t('notes.conflict_keep_mine')}
+            </button>
+            <button
+              type="button"
+              data-testid="canvas-conflict-theirs"
+              onClick={() => void resolveConflict('theirs')}
+              className="ov-btn-ghost min-w-0 px-2 py-0.5"
+            >
+              {t('notes.conflict_use_theirs')}
+            </button>
+          </div>
+        </div>
+      )}
+
       {!zenMode && (
         <div
           data-testid="canvas-page-header"
@@ -3470,7 +3535,6 @@ export function CanvasViewportStage({
                     title={t('notes.drag_container')}
                     onMouseDown={(ev) => {
                       ev.preventDefault();
-                      ev.stopPropagation();
                       beginBlockDrag(ev, block, { forceMove: true });
                     }}
                     className={`absolute -top-2.5 start-1/2 flex h-2.5 w-10 -translate-x-1/2 cursor-grab items-center justify-center rounded-full transition-opacity active:cursor-grabbing ${

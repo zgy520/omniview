@@ -4,9 +4,11 @@ import { I18nextProvider } from 'react-i18next';
 import type { CanvasBlockDto, CanvasEdgeDto, NotePageSummary } from '../generated/core';
 import { initI18nWithManifest } from '../i18n';
 import { CanvasHistoryStack } from '../components/canvas/canvasHistory';
+import { mergeConflict } from '../components/canvas/canvasConflict';
 import { NotesCanvasWorkspace } from '../components/canvas/NotesCanvasWorkspace';
 import { notesClient } from '../services/notesClient';
 import { publishNotesPageChanged } from '../services/notesBridge';
+import { publishResourceMutated } from '../services/resourceMutationBus';
 import { confirmCloseViews, hasDirtyViews, setDirtyPromptResolver } from '../utils/dirtyGuardRegistry';
 
 vi.mock('../services/notesClient', () => ({
@@ -145,6 +147,101 @@ it('keeps saving a note whose images are not in id order or are unknown', async 
     expect(screen.getByTestId('canvas-save-status')).not.toHaveTextContent(/failed/i);
     fireEvent.keyDown(screen.getByTestId('notes-canvas-stage-root'), { key: 'Escape' });
   }
+});
+
+describe('a page changed in two windows', () => {
+  const change = (id: string, text: string, extra: Partial<CanvasBlockDto> = {}) =>
+    stored.set(id, { ...stored.get(id)!, payload_json: JSON.stringify({ text }), updated_at: 200, ...extra });
+
+  /** Leaves this view with an unsaved edit of `a` that another window edited as well. */
+  async function conflict(viewId: string) {
+    stored.set('a', block('a'));
+    stored.set('b', block('b', { x: 400 }));
+    await openCanvas(viewId);
+    fireEvent.doubleClick((await screen.findAllByTestId('canvas-block-text'))[0]!);
+    const editor = await screen.findByTestId('canvas-block-textarea');
+    editor.firstElementChild!.textContent = 'mine';
+    change('a', 'theirs');
+    change('b', 'theirs too');
+    fireEvent.input(editor);
+    fireEvent.blur(editor);
+    save();
+    await screen.findByTestId('canvas-conflict');
+    expect(textOf('a')).toBe('theirs');
+  }
+
+  it('explains why the page cannot be left and saves my version on request', async () => {
+    await conflict('conflict-mine');
+    fireEvent.click(screen.getByTestId('notes-page-item-pg-2'));
+    await waitFor(() => expect(screen.getByTestId('canvas-conflict')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByTestId('canvas-conflict-mine'));
+    await waitFor(() => expect(textOf('a')).toBe('mine'));
+    expect(textOf('b')).toBe('theirs too');
+    expect(screen.queryByTestId('canvas-conflict')).toBeNull();
+    fireEvent.click(screen.getByTestId('notes-page-item-pg-2'));
+    await waitFor(() => expect(notesClient.loadPage).toHaveBeenLastCalledWith('pg-2'));
+  });
+
+  it('takes the other version and can bring mine back', async () => {
+    await conflict('conflict-theirs');
+    fireEvent.click(screen.getByTestId('canvas-conflict-theirs'));
+    await waitFor(() => expect(screen.queryByTestId('canvas-conflict')).toBeNull());
+    expect(screen.getByTestId('notes-canvas-stage')).toHaveTextContent('theirs');
+    expect(textOf('a')).toBe('theirs');
+    fireEvent.click(screen.getByTestId('canvas-undo-btn'));
+    save();
+    await waitFor(() => expect(textOf('a')).toBe('mine'));
+    expect(textOf('b')).toBe('theirs too');
+  });
+
+  it('merges by field and settles deletions by choice', () => {
+    const base = {
+      blocks: new Map(['a', 'mineGone', 'theirsGone', 'idle'].map((id) => [id, block(id)])),
+      edges: new Map([['e', line('e', 'a', 'theirsGone')]]),
+    };
+    const mine = {
+      blocks: [block('a', { x: 5 }), block('theirsGone', { x: 9 }), block('idle'), block('new')],
+      edges: [line('e', 'a', 'theirsGone')],
+    };
+    const theirs = {
+      blocks: [block('a', { payload_json: '{"text":"t"}' }), block('mineGone', { x: 7 }), block('added')],
+      edges: [],
+    };
+    const keepMine = mergeConflict(base, mine, theirs, 'mine');
+    expect(keepMine.blocks.map((b) => b.id)).toEqual(['a', 'theirsGone', 'new', 'added']);
+    expect(keepMine.blocks[0]).toMatchObject({ x: 5, payload_json: '{"text":"t"}' });
+    const useTheirs = mergeConflict(base, mine, theirs, 'theirs');
+    expect(useTheirs.blocks.map((b) => b.id)).toEqual(['a', 'new', 'mineGone', 'added']);
+    expect(useTheirs.edges).toEqual([]);
+  });
+});
+
+it.each(['canvas-tool-pan-btn', 'canvas-insert-space-toggle'])('%s does not drag the block under the pointer', async (tool) => {
+  stored.set('a', block('a', { x: 40, y: 40 }));
+  await openCanvas(tool);
+  const target = await screen.findByTestId('canvas-block-text');
+  fireEvent.click(screen.getByTestId(tool));
+  fireEvent.mouseDown(target, { button: 0, clientX: 60, clientY: 60 });
+  fireEvent.mouseMove(window, { clientX: 160, clientY: 140 });
+  fireEvent.mouseUp(window, { clientX: 160, clientY: 140 });
+  expect(target.style.left).toBe('40px');
+});
+
+it('keeps showing an imported image after its original is deleted', async () => {
+  const uri = 'file:///D:/pics/a.png';
+  stored.set('img', block('img', {
+    block_type: 'image', payload_json: JSON.stringify({ attachmentId: 'att-a', mime: 'image/png' }),
+    attachment_ids: ['att-a'], source_uri: uri,
+  }));
+  stored.set('card', block('card', { block_type: 'file', payload_json: '{"title":"a.png"}', source_uri: uri }));
+  await openCanvas('managed-copy');
+  await screen.findByTestId('canvas-block-image');
+  act(() => publishResourceMutated({
+    event: 'resource_mutated', op_id: 1, kind: 'deleted', uri, target_uri: null, is_dir: false, trashed: true,
+  }));
+  expect(await screen.findByTestId('canvas-file-missing-badge')).toBeInTheDocument();
+  expect(screen.queryByTestId('canvas-image-missing-badge')).toBeNull();
 });
 
 describe('recordings', () => {
