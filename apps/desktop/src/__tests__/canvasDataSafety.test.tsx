@@ -77,6 +77,55 @@ afterEach(() => {
 });
 
 describe('canvas history and changes from outside', () => {
+  it('keeps snapshots isolated from mutable input, attachment order and replayed scenes', () => {
+    const history = new CanvasHistoryStack();
+    const a = block('a', { attachment_ids: ['i', 'j'] });
+    const scene = { blocks: [a, block('b')], edges: [line('l', 'a', 'b')] };
+    history.push(scene);
+    history.push(scene);
+    a.attachment_ids.reverse();
+    a.file_id = 'new-file';
+    scene.edges[0].updated_at++;
+    history.push(scene);
+    a.x = 20;
+    a.attachment_ids.push('later');
+    const latest = history.undo(scene)!;
+    expect(latest.blocks[0]).toMatchObject({ x: 0, file_id: 'new-file', attachment_ids: ['j', 'i'] });
+    expect(latest.edges[0].updated_at).toBe(2);
+    const earlier = history.undo(latest)!;
+    expect(earlier.blocks[0]).toMatchObject({ file_id: null, attachment_ids: ['i', 'j'] });
+    earlier.blocks[0].attachment_ids.length = 0;
+    earlier.edges[0].label = 'changed';
+    const first = history.undo(earlier)!;
+    expect(first.blocks[0].attachment_ids).toEqual(['i', 'j']);
+    expect(first.edges[0]).toMatchObject({ updated_at: 1, label: null });
+  });
+
+  it('applies external changes to both branches without sharing data with the incoming scene', () => {
+    const history = new CanvasHistoryStack();
+    const snap = (x: number) => ({ blocks: [block('a', { x }), block('b')], edges: [line('l', 'a', 'b')] });
+    history.push(snap(1));
+    history.push(snap(2));
+    const current = history.undo(snap(3))!;
+    const incoming = snap(3);
+    incoming.blocks[0].attachment_ids = ['external'];
+    incoming.blocks.push(block('c', { attachment_ids: ['new'] }));
+    incoming.edges[0].label = 'remote';
+    history.rebase({
+      blocks: new Map(snap(3).blocks.map((b) => [b.id, b])),
+      edges: new Map([['l', line('l', 'a', 'b')]]),
+    }, incoming);
+    incoming.blocks[0].attachment_ids.length = 0;
+    incoming.blocks[2].attachment_ids.length = 0;
+    const future = history.redo(current)!;
+    expect(future.edges[0].label).toBe('remote');
+    expect(future.blocks[0]).toMatchObject({ x: 3, attachment_ids: ['external'] });
+    expect(future.blocks[2].attachment_ids).toEqual(['new']);
+    const earlier = history.undo(history.undo(future)!)!;
+    expect(earlier.blocks[0]).toMatchObject({ x: 1, attachment_ids: ['external'] });
+    expect(earlier.blocks[2].attachment_ids).toEqual(['new']);
+  });
+
   it('rebases every step field by field and never leaves a dangling line', () => {
     const history = new CanvasHistoryStack();
     history.push({ blocks: [block('a', { x: 1 })], edges: [] });

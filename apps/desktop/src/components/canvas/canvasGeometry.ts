@@ -33,13 +33,14 @@ export function clampZoom(z: number): number {
 
 function sameMembers(a: readonly string[], b: readonly string[]): boolean {
   if (a.length !== b.length) return false;
+  if (a === b || a.length === 0) return true;
   const members = new Set(a);
   return b.every((id) => members.has(id));
 }
 
 /** Attachments are compared as a set: the page lists them in reading order, storage by id. */
 export function blockEqual(a: CanvasBlockDto, b: CanvasBlockDto): boolean {
-  return sameMembers(a.attachment_ids, b.attachment_ids) && blockContentEqual(a, b);
+  return a === b || (sameMembers(a.attachment_ids, b.attachment_ids) && blockContentEqual(a, b));
 }
 
 /**
