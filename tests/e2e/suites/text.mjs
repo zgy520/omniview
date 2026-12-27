@@ -466,6 +466,11 @@ export const text = [
       await open('scroll-drag.log');
       await expect('first log line renders', `visible(id('log-line-0')) &&
         text(id('log-line-0')).includes('FIRST-LINE-MARKER')`, 15000);
+      // The first rows show before the file is indexed. The scrollbar follows, and takes a
+      // moment longer to react to the mouse.
+      await expect('scrollbar covers the indexed file', `(() => { const s = id('text-virtual-scroller');
+        return s.scrollHeight > 1e6 && s.offsetWidth > s.clientWidth; })()`, 15000);
+      await sleep(250);
       const geo = await read(`(() => {
         const s = id('text-virtual-scroller'), r = s.getBoundingClientRect();
         const track = s.offsetWidth - s.clientWidth;
@@ -488,9 +493,14 @@ export const text = [
       await mouse('mousePressed', geo.top, 1);
       for (let y = geo.top + 20; y < midY; y += 20) await mouse('mouseMoved', y, 1);
       await mouse('mouseMoved', midY, 1);
-      await sleep(140);
-      const mid = await readHint();
-      if (!/Line [\d,]+/.test(mid.text) || mid.top <= 0 || /^log-line-0$/.test(mid.first)) {
+      const settled = async ok => {
+        let state;
+        for (let i = 0; i < 40 && !ok(state = await readHint()); i++) await sleep(50);
+        return state;
+      };
+      const midOk = s => /Line [\d,]+/.test(s?.text) && s.top > 0 && !/^log-line-0$/.test(s.first);
+      const mid = await settled(midOk);
+      if (!midOk(mid)) {
         throw Error(`Mid-drag hint/position missing: ${JSON.stringify(mid)}`);
       }
       // Dragging past the track end clamps the thumb to the true bottom.
