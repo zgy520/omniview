@@ -1,4 +1,4 @@
-import { lineByteRange, locateExcerpt } from '../utils/textAnchor';
+import { excerptWindow, lineByteRange, locateExcerpt } from '../utils/textAnchor';
 import { appendDocRefToCanvas, excerptSource } from '../services/notesBridge';
 import {
   consumePendingViewerJump, subscribeViewerJump, textLineAnchor, textPosition, type ViewerJump,
@@ -115,8 +115,6 @@ const MAX_VIRTUAL_PX = 4_000_000;
 const DEFAULT_VISIBLE_ROWS = 45;
 const OVERSCAN_ROWS = 15;
 const MAX_COLS = 8192;
-/** How far from its old line a quoted passage is looked for, and lines per read. */
-const EXCERPT_SEARCH_LINES = 2000;
 const EXCERPT_READ_LINES = 500;
 const MAX_SEARCH_HITS = 10_000;
 const DEFAULT_FONT_SIZE = 14;
@@ -1241,26 +1239,31 @@ export function TextViewer({
       engineClient.textReadViewport(tab.doc_id, start, count, 0, MAX_COLS);
     try {
       const here = await read(at.line, Math.min(EXCERPT_READ_LINES, excerpt.split('\n').length + 1));
-      let found = locateExcerpt(here.lines, at.line, excerpt);
-      if (!found.certain && !here.locating && !here.approximate) {
-        const middle = Math.min(at.line, Math.max(0, here.total_lines - 1));
+      const exact = !here.locating && !here.approximate;
+      const initial = locateExcerpt(here.lines, at.line, excerpt);
+      let found = { line: at.line, certain: exact && initial.certain && initial.line === at.line };
+      if (!found.certain && exact) {
+        const { first, last } = excerptWindow(at.line, here.total_lines);
         const rows: TextLineSlice[] = [];
-        let next = Math.max(0, middle - EXCERPT_SEARCH_LINES);
-        while (next <= middle + EXCERPT_SEARCH_LINES) {
+        let next = first;
+        while (next <= last) {
           if (progress.current() !== action) return;
-          const part = await read(next, EXCERPT_READ_LINES);
-          const last = part.lines.at(-1);
-          if (!last || last.line_number < next || part.locating || part.approximate) break;
+          const part = await read(next, Math.min(EXCERPT_READ_LINES, last - next + 1));
+          const tail = part.lines.at(-1);
+          if (!tail || part.lines[0].line_number !== next || tail.line_number > last ||
+            part.locating || part.approximate || part.total_lines !== here.total_lines) break;
           rows.push(...part.lines);
-          next = last.line_number + 1;
+          next = tail.line_number + 1;
         }
-        found = locateExcerpt(rows, at.line, excerpt);
+        if (next > last && (here.indexing_complete || last < here.total_lines - 1)) {
+          found = locateExcerpt(rows, at.line, excerpt);
+        }
       }
       if (progress.current() !== action) return;
       if (found.line !== at.line) revealSourceLineRef.current(found.line);
       jump.onLocated?.(found.certain);
     } catch {
-      jump.onLocated?.(false);
+      if (progress.current() === action) jump.onLocated?.(false);
     }
   }
   const revealSourceLineRef = useRef(revealSourceLine);

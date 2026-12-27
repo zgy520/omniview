@@ -35,16 +35,26 @@ export function lineByteRange(
   return { start_byte: row.byte_offset + map.byte(from), end_byte: row.byte_offset + map.byte(to) };
 }
 
+export function excerptWindow(line: number, total: number) {
+  const middle = Math.min(line, Math.max(0, total - 1));
+  return { first: Math.max(0, middle - 2000), last: Math.min(total - 1, middle + 2000) };
+}
+
 /**
  * Looks for a quoted passage in the lines around where it was quoted. `certain` means the
  * returned line holds it: either still the old one, or the only other place it occurs.
  */
 export function locateExcerpt(
-  rows: readonly { line_number: number; text: string }[], line: number, excerpt: string,
+  rows: readonly {
+    line_number: number; text: string; truncated?: boolean; clipped_start?: boolean; line_bytes_exact?: boolean;
+  }[], line: number, excerpt: string,
 ): { line: number; certain: boolean } {
   const wanted = excerpt.replace(/\r\n?/g, '\n').replace(/^\n+|\n+$/g, '');
   const stay = { line, certain: false };
   if (!wanted.trim() || rows.length === 0) return stay;
+  // Joining partial lines can invent a newline or hide another occurrence.
+  if (rows.some((row, i) => row.truncated || row.clipped_start || row.line_bytes_exact === false ||
+    row.line_number !== rows[0].line_number + i)) return stay;
   const text = rows.map((row) => row.text).join('\n');
   let hit: number | null = null;
   let several = false;

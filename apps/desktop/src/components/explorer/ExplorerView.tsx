@@ -1694,7 +1694,10 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     [],
   );
 
+  // Keep only the latest bounded range. Its names are direct children, including links.
+  const rangeRows = useRef<{ snapshotId: number; items: Map<string, ExplorerItem> } | null>(null);
   const fetchKeys = useCallback(async (from: number, to: number) => {
+    const items = new Map<string, ExplorerItem>();
     const keys: string[] = [];
     const sizes: SelectionSizes = new Map();
     const requests = inflightRef.current;
@@ -1714,13 +1717,17 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           showHidden: stateRef.current.showHidden,
         },
       ).catch(() => null);
-      if (!window || requests !== inflightRef.current || selection.keys !== stateRef.current.selection.keys ||
+      if (!window || window.snapshot_id !== snapshotId || snapshotIdRef.current !== snapshotId ||
+        searchingRef.current || requests !== inflightRef.current || selection.keys !== stateRef.current.selection.keys ||
         window.items.length !== Math.min(1000, to - offset + 1)) return null;
       for (const item of window.items) {
+        items.set(item.name, item);
         keys.push(item.name);
         if (item.size_bytes !== null) sizes.set(item.name, { size_bytes: item.size_bytes });
       }
     }
+    if (items.size !== keys.length) return null;
+    rangeRows.current = { snapshotId, items };
     return { keys, sizes };
   }, []);
 
@@ -1951,7 +1958,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   // the row itself, so those operations use its place in this folder instead.
   const entryUri = useCallback(
     (item: ExplorerItem): string | null =>
-      item.is_link && !searchingRef.current
+      item.is_link
         ? logicalChildUri(uri, item.name, item.kind === 'directory')
         : item.uri,
     [uri],
@@ -2017,6 +2024,16 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     ): Promise<{ uris: string[]; names: string[]; isDirs: boolean[]; hasLinks: boolean } | null> => {
       const snapshotId = snapshotIdRef.current;
       const selected = stateRef.current.selection.keys;
+      const generation = generationRef.current;
+      const range = rangeRows.current?.snapshotId === snapshotId ? rangeRows.current.items : null;
+      const current = () => canWriteRef.current && !searchingRef.current && shownUriRef.current === uri &&
+        generationRef.current === generation && snapshotIdRef.current === snapshotId &&
+        stateRef.current.selection.keys === selected;
+      const abort = () => {
+        setFileOpNotice(t('explorer.fs_err_generic'), true);
+        return null;
+      };
+      if (!current()) return abort();
       const targetNames = primary
         ? (!searchingRef.current && selected.has(primary.name) ? [...selected] : [primary.name])
         : [...selected];
@@ -2030,26 +2047,24 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       const isDirs: boolean[] = [];
       let hasLinks = false;
       for (const name of targetNames) {
-        const known = primary && primary.name === name ? primary : cache.findByName(name);
-        // A row that is not loaded yet must be looked up: it may be a link.
+        const inRange = range?.get(name);
+        const known = inRange ?? (primary?.name === name ? primary : cache.findByName(name));
         const item = known ?? (snapshotId
           ? (await explorerClient.snapshotResolve(snapshotId, name).catch(() => null))?.item
           : null);
-        if (!item) continue;
+        if (!current() || !item || item.name !== name) return abort();
         if (item.is_link || item.attrs?.reparse) hasLinks = true;
-        const resolved = follow === 'entry' && item.is_link
-          ? entryUri(item)
-          : await resolveItemUri(item, snapshotId);
-        if (resolved) {
-          uris.push(resolved);
-          names.push(name);
-          isDirs.push(item.kind === 'directory');
-        }
+        const resolved = follow === 'entry' && (item.is_link || inRange)
+          ? entryUri(item) ?? logicalChildUri(uri, name, item.kind === 'directory')
+          : item.uri ?? (known ? await resolveItemUri(item, snapshotId) : null);
+        if (!resolved || !current()) return abort();
+        uris.push(resolved);
+        names.push(name);
+        isDirs.push(item.kind === 'directory');
       }
-      if (uris.length === 0) return null;
       return { uris, names, isDirs, hasLinks };
     },
-    [cache, entryUri, itemAt, resolveItemUri],
+    [cache, entryUri, itemAt, resolveItemUri, setFileOpNotice, t, uri],
   );
 
   const executeDelete = useCallback(
@@ -2756,11 +2771,14 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     [finalizeTransferSummary, formatFsErr],
   );
 
-  const pendingClipboardOpRef = useRef<Promise<void> | null>(null);
+  const clipboardSequence = useRef(0);
+  const pendingClipboardOpRef = useRef<Promise<boolean> | null>(null);
   const osClipSyncedRef = useRef<boolean>(true);
 
   const copyOrCutSelected = useCallback(
-    (mode: 'cut' | 'copy', primary?: ExplorerItem): Promise<void> => {
+    async (mode: 'cut' | 'copy', primary?: ExplorerItem): Promise<void> => {
+      if (!canWriteRef.current || shownUriRef.current !== uri) return;
+      const sequence = ++clipboardSequence.current;
       // Fast synchronous path: when every selected item's URI is already cached,
       // populate the clipboard immediately so a rapid Ctrl+C -> Ctrl+V never races.
       const selected = stateRef.current.selection.keys;
@@ -2804,9 +2822,9 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           });
         return Promise.resolve();
       }
-      const op = (async () => {
+      const op: Promise<boolean> = (async () => {
         const targets = await resolveOpTargets(primary);
-        if (!targets) return;
+        if (!targets || sequence !== clipboardSequence.current) return false;
         setFileClipboard({
           mode,
           uris: targets.uris,
@@ -2822,22 +2840,21 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           .catch(() => {
             osClipSyncedRef.current = false;
           });
+        return true;
       })().finally(() => {
         if (pendingClipboardOpRef.current === op) {
           pendingClipboardOpRef.current = null;
         }
       });
       pendingClipboardOpRef.current = op;
-      return op;
+      await op;
     },
     [cache, entryUri, itemAt, resolveOpTargets, uri],
   );
 
   const pasteInto = useCallback(
     async (destDirUri: string) => {
-      if (pendingClipboardOpRef.current) {
-        await pendingClipboardOpRef.current;
-      }
+      if (pendingClipboardOpRef.current && !await pendingClipboardOpRef.current) return;
       const osClip = await systemClient.readOsFileClipboard().catch(() => null);
       const inApp = getFileClipboard();
       const preferInApp = Boolean(inApp && inApp.uris.length > 0 && !osClipSyncedRef.current);

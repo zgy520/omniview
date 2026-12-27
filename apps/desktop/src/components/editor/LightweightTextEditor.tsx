@@ -1,4 +1,4 @@
-import { editorLineStart, lineByteRange, locateExcerpt, offsetFromByte } from '../../utils/textAnchor';
+import { editorLineStart, excerptWindow, lineByteRange, locateExcerpt, offsetFromByte } from '../../utils/textAnchor';
 import { engineClient } from '../../services/engineClient';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -107,9 +107,6 @@ import {
   toggleMarkdownWrap,
   type MarkdownHeadingItem,
 } from './markdownHelpers';
-
-/** How far from its old line a quoted passage is looked for. */
-const EXCERPT_SEARCH_LINES = 2000;
 
 export interface LightweightEditorProps {
   viewId: string;
@@ -819,8 +816,8 @@ export function LightweightTextEditor({
       const excerpt = jump.excerpt?.replace(/\r\n?/g, '\n').replace(/^\n+|\n+$/g, '') ?? '';
       const rows: { line_number: number; text: string }[] = [];
       if (excerpt) {
-        const last = Math.min(doc.lines - 1, oldLine + EXCERPT_SEARCH_LINES);
-        for (let n = Math.max(0, oldLine - EXCERPT_SEARCH_LINES); n <= last; n += 1) {
+        const { first, last } = excerptWindow(oldLine, doc.lines);
+        for (let n = first; n <= last; n += 1) {
           rows.push({ line_number: n, text: doc.line(n + 1).text });
         }
       }

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { lineByteRange, editorLineStart, locateExcerpt, offsetFromByte } from '../utils/textAnchor';
+import { lineByteRange, editorLineStart, excerptWindow, locateExcerpt, offsetFromByte } from '../utils/textAnchor';
 import { contentDiffers } from '../utils/contentDiffers';
 import {
   consumePendingViewerJump, parseStoredAnchor, publishViewerJump, sheetPosition, subscribeViewerJump,
@@ -90,6 +90,12 @@ describe('Package I synergy & lifecycle regressions', () => {
     expect(locateExcerpt(rows('quote quote', 'a'), 11, 'quote')).toEqual({ line: 11, certain: false });
     expect(locateExcerpt(rows('a', 'b'), 11, 'quote')).toEqual({ line: 11, certain: false });
     expect(locateExcerpt([], 11, 'quote')).toEqual({ line: 11, certain: false });
+    expect(excerptWindow(400, 3200)).toEqual({ first: 0, last: 2400 });
+    expect(excerptWindow(3100, 3200)).toEqual({ first: 1100, last: 3199 });
+    for (const flag of [{ truncated: true }, { clipped_start: true }, { line_bytes_exact: false }, { line_number: 12 }]) {
+      const incomplete = [{ line_number: 10, text: 'quote' }, { line_number: 11, text: 'other', ...flag }];
+      expect(locateExcerpt(incomplete, 11, 'quote')).toEqual({ line: 11, certain: false });
+    }
   });
 
   it('retains UTF-8 byte columns across CRLF and targets only the opened view', () => {

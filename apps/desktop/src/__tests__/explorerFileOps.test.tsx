@@ -184,6 +184,7 @@ describe('P2-02 ExplorerView file management flows', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     applyLocaleToDocument(defaultManifest, 'en');
+    clearFileClipboard();
     setupMocks();
     setActiveKeyMode('mode:explorer');
   });
@@ -308,6 +309,42 @@ describe('P2-02 ExplorerView file management flows', () => {
       expect(explorerClient.deleteEntries).toHaveBeenLastCalledWith(['file:///D:/work/linked-dir/'], true, expect.any(Number));
     });
     await screen.findByTestId('explorer-file-op-notice');
+  });
+
+  it('reuses the selected snapshot range and keeps links at their logical addresses', async () => {
+    vi.mocked(explorerClient.snapshotWindow).mockResolvedValue({
+      snapshot_id: 42, offset: 0, total_known: 2, view_total: 2, status: 'complete', sort_state: 'stable',
+      items: SAMPLE_ITEMS.map(item => ({ ...item, uri: null })),
+    });
+    await renderExplorer();
+    const list = await screen.findByRole('listbox');
+    fireEvent.click(await screen.findByRole('option', { name: /notes\.md/ }));
+    fireEvent.keyDown(list, { key: 'a', ctrlKey: true });
+    await waitFor(() => expect(screen.getAllByRole('option', { selected: true })).toHaveLength(2));
+    fireEvent.keyDown(list, { key: 'x', ctrlKey: true });
+    await waitFor(() => expect(getFileClipboard()?.uris).toEqual([DIR_URI + 'notes.md', DIR_URI + 'linked-dir/']));
+    expect(explorerClient.snapshotResolve).not.toHaveBeenCalled();
+  });
+
+  it.each(['missing', 'changed'])('aborts a pending cut when the selection is %s', async reason => {
+    vi.mocked(explorerClient.snapshotWindow).mockResolvedValue({
+      snapshot_id: 42, offset: 0, total_known: 2, view_total: 2, status: 'complete', sort_state: 'stable',
+      items: [{ ...SAMPLE_ITEMS[0], uri: null }, SAMPLE_ITEMS[1]],
+    });
+    let finish!: () => void;
+    vi.mocked(explorerClient.snapshotResolve).mockImplementation(() => new Promise(resolve => {
+      finish = () => resolve(reason === 'missing' ? { found: false, item: null } : { found: true, item: SAMPLE_ITEMS[0] });
+    }));
+    await renderExplorer();
+    const list = await screen.findByRole('listbox');
+    fireEvent.click(await screen.findByRole('option', { name: /notes\.md/ }));
+    const link = screen.getByRole('option', { name: /linked-dir/ });
+    fireEvent.click(link, { ctrlKey: true });
+    fireEvent.keyDown(list, { key: 'x', ctrlKey: true });
+    if (reason === 'changed') fireEvent.click(link);
+    finish();
+    await screen.findByTestId('explorer-file-op-notice');
+    expect(getFileClipboard()).toBeNull();
   });
 
   it('cuts, copies, renames and drags a link by its own place in the folder', async () => {
