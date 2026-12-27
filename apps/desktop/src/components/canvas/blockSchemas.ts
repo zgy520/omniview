@@ -262,7 +262,8 @@ export function parseVideoPayload(raw: string): VideoBlockPayload | null {
 export function parseFileCardPayload(raw: string, fallbackUri?: string | null): FileCardPayload | null {
   const obj = safeJsonParse<Partial<FileCardPayload>>(raw, {});
   const uri = fallbackUri || (typeof obj.uri === 'string' ? obj.uri : '');
-  if (!uri) return null;
+  // Cards from a shared archive carry a name but no address.
+  if (!uri && !obj.title) return null;
   return {
     title: typeof obj.title === 'string' ? obj.title : '',
     ext: typeof obj.ext === 'string' ? obj.ext : '',
@@ -275,7 +276,7 @@ export function parseFileCardPayload(raw: string, fallbackUri?: string | null): 
 export function parseDocRefPayload(raw: string, fallbackUri?: string | null): DocRefPayload | null {
   const obj = safeJsonParse<Partial<DocRefPayload>>(raw, {});
   const sourceUri = fallbackUri || (typeof obj.sourceUri === 'string' ? obj.sourceUri : '');
-  if (!sourceUri) return null;
+  if (!sourceUri && !obj.title && !obj.excerpt) return null;
   return {
     title: typeof obj.title === 'string' ? obj.title : '',
     sourceUri,

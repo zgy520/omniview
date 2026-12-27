@@ -1,4 +1,4 @@
-import { appendDocRefToCanvas } from '../services/notesBridge';
+import { appendDocRefToCanvas, excerptSource } from '../services/notesBridge';
 import {
   useCallback,
   useEffect,
@@ -3531,12 +3531,10 @@ export function ImageViewer({
           onExcerptToCanvas={() => {
             void appendDocRefToCanvas({
               title: tab.metadata.title,
-              fileId: tab.file_id,
-              canonicalKey: tab.canonical_key,
+              ...excerptSource(tab),
               sourceUri: tab.uri,
               viewerKind: 'image',
               excerpt: `${tab.metadata.title} (${info.width}×${info.height})`,
-              anchorJson: JSON.stringify({ kind: 'image_ref', width: info.width, height: info.height }),
               defaults: {
                 defaultNotebookTitle: t('notes.default_notebook'),
                 defaultSectionTitle: t('notes.default_section'),

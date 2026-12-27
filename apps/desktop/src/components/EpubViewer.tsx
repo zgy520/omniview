@@ -1,5 +1,5 @@
-import { appendDocRefToCanvas } from '../services/notesBridge';
-import { consumePendingViewerJump, subscribeViewerJump } from '../utils/viewerJumpBus';
+import { appendDocRefToCanvas, excerptSource } from '../services/notesBridge';
+import { consumePendingViewerJump, subscribeViewerJump, type ViewerJump } from '../utils/viewerJumpBus';
 import { contributeContextMenuItems } from '../utils/contextMenuContributions';
 import { LAYOUT_OPTIONS } from './epub/EpubTypographyPopover';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
@@ -671,31 +671,16 @@ export function EpubViewer({
     },
   });
 
-  // Typed anchor jumps from canvas `doc_ref` cards (EPUB chapter / block).
+  // Excerpt cards point at the same positions as bookmarks and are shown the same way.
+  const revealAnchorRef = useRef(marks.revealAnchor);
+  revealAnchorRef.current = marks.revealAnchor;
+  const chapterReady = Boolean(book && chapter);
   useEffect(() => {
-    if (!book) return;
-    const applyJump = (target: ReturnType<typeof consumePendingViewerJump>) => {
-      if (!target || target.kind !== 'epub_chapter') return;
-      const spineMatch =
-        typeof target.spineIndex === 'number' &&
-        target.spineIndex >= 0 &&
-        target.spineIndex < book.spine.length
-          ? target.spineIndex
-          : undefined;
-      const tocMatch = target.chapterTitle
-        ? book.toc.find((item) => item.title === target.chapterTitle)?.spine_index
-        : undefined;
-      const targetSpine =
-        typeof spineMatch === 'number'
-          ? spineMatch
-          : typeof tocMatch === 'number'
-            ? tocMatch
-            : spineIndex;
-      void loadChapter(targetSpine, target.blockIndex ?? 0, null, 'start');
-    };
+    if (!chapterReady) return;
+    const applyJump = (jump: ViewerJump | null) => { if (jump) revealAnchorRef.current(jump.anchor); };
     applyJump(consumePendingViewerJump(tab.uri, tab.doc_id));
     return subscribeViewerJump(tab.uri, applyJump, tab.doc_id);
-  }, [book, loadChapter, spineIndex, tab.doc_id, tab.uri]);
+  }, [chapterReady, tab.doc_id, tab.uri]);
 
   // EPUB-01: pointer drag only previews the target percent; the jump (and its single
   // history entry) commits on release, and Esc / pointercancel abandons it. Keyboard
@@ -1342,19 +1327,12 @@ export function EpubViewer({
           if (!clean.trim()) return;
           void appendDocRefToCanvas({
             title: tab.metadata.title,
-            fileId: tab.file_id,
-            canonicalKey: tab.canonical_key,
+            ...excerptSource(tab),
             sourceUri: tab.uri,
             viewerKind: 'epub',
             excerpt: clean,
             lineHint: null,
-            anchorJson: JSON.stringify({
-              kind: 'epub_chapter',
-              spine_index: typeof m.spineIndex === 'number' ? m.spineIndex : spineIndex,
-              chapter_title: m.chapterTitle ?? null,
-              block_index: m.blockIndex,
-              char_offset: m.charOffset,
-            }),
+            anchor: m.bookmark?.anchor ?? null,
             defaults: {
               defaultNotebookTitle: t('notes.default_notebook'),
               defaultSectionTitle: t('notes.default_section'),

@@ -120,6 +120,8 @@ export interface DocxReaderViewProps {
   docxZoom: number;
   onZoomChange: (zoom: number) => void;
   onOpenProperties?: () => void;
+  /** A paragraph to show. A new `seq` repeats the request. */
+  jump?: { paragraph: number; seq: number } | null;
 }
 
 export function DocxReaderView({
@@ -137,6 +139,7 @@ export function DocxReaderView({
   docxZoom,
   onZoomChange,
   onOpenProperties,
+  jump,
 }: DocxReaderViewProps) {
   const { t } = useTranslation('common');
   const tocSide = useAppStore((s) => s.tocSide);
@@ -327,6 +330,31 @@ export function DocxReaderView({
   useEffect(() => {
     paraNodesRef.current = collectParagraphNodes(articleRef.current);
   }, [docxHtmlWithMedia]);
+
+  const showParagraph = (paragraph: number) => {
+    setActivePara(paragraph);
+    onSelectParagraph(paragraph);
+    if (docxBlocks && docxBlocks.length > 1) {
+      setJumpToPara(paragraph);
+      setJumpSequence((n) => n + 1);
+    } else {
+      const target = scrollRef.current?.querySelector(`#ov-p-${paragraph}`);
+      target?.scrollIntoView?.({ behavior: smoothScrollBehavior() });
+    }
+  };
+
+  // Waits for the text, and runs after the saved position was restored above. A paragraph
+  // beyond the end of a shortened document shows its last one.
+  const shownJump = useRef(0);
+  useEffect(() => {
+    if (!jump || jump.seq === shownJump.current || (!docxBlocks && rawHtml === null)) return;
+    shownJump.current = jump.seq;
+    const last = docxBlocks
+      ? (docxBlocks.at(-1)?.para_end ?? 1) - 1
+      : (paraNodesRef.current.at(-1)?.index ?? jump.paragraph);
+    showParagraph(Math.max(0, Math.min(jump.paragraph, last)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jump, docxBlocks, rawHtml]);
 
   useEffect(() => {
     return () => {
@@ -805,17 +833,7 @@ export function DocxReaderView({
                       type="button"
                       aria-current={isCurrent ? 'location' : undefined}
                       onClick={() => {
-                        setActivePara(item.paragraph_index);
-                        onSelectParagraph(item.paragraph_index);
-                        if (docxBlocks && docxBlocks.length > 1) {
-                          setJumpToPara(item.paragraph_index);
-                          setJumpSequence((n) => n + 1);
-                        } else {
-                          const target = scrollRef.current?.querySelector(
-                            `#ov-p-${item.paragraph_index}`,
-                          );
-                          target?.scrollIntoView?.({ behavior: smoothScrollBehavior() });
-                        }
+                        showParagraph(item.paragraph_index);
                         if (
                           panelRef.current &&
                           window.getComputedStyle(panelRef.current).position === 'absolute'

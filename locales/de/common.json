@@ -2123,6 +2123,7 @@
     "docref_locate": "Anzeigen",
     "docref_edit": "Bearbeiten",
     "docref_missing": "Quelldatei fehlt; Auszug erhalten",
+    "docref_source_changed": "Die Quelle wurde geändert. Die Position ist möglicherweise ungenau.",
     "export_to_file": "Als Datei speichern",
     "snapshot_send_to_canvas": "An Canvas senden",
     "palette_group": "Notiz-Canvas",

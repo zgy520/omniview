@@ -5,6 +5,7 @@ import type { CanvasBlockDto, CanvasEdgeDto, NotePageSummary } from '../generate
 import { initI18nWithManifest } from '../i18n';
 import { CanvasHistoryStack } from '../components/canvas/canvasHistory';
 import { mergeConflict } from '../components/canvas/canvasConflict';
+import { blockContentEqual } from '../components/canvas/canvasGeometry';
 import { NotesCanvasWorkspace } from '../components/canvas/NotesCanvasWorkspace';
 import { notesClient } from '../services/notesClient';
 import { publishNotesPageChanged } from '../services/notesBridge';
@@ -150,6 +151,13 @@ it('keeps saving a note whose images are not in id order or are unknown', async 
 });
 
 describe('a page changed in two windows', () => {
+  it('does not take a completed file identity for an edit', () => {
+    const card = block('a', { file_id: 'f', canonical_key: null });
+    const known = { ...card, file_id: 'merged', canonical_key: 'blake3:abc' };
+    expect(blockContentEqual(card, known)).toBe(true);
+    expect(blockContentEqual(card, { ...known, x: 5 })).toBe(false);
+  });
+
   const change = (id: string, text: string, extra: Partial<CanvasBlockDto> = {}) =>
     stored.set(id, { ...stored.get(id)!, payload_json: JSON.stringify({ text }), updated_at: 200, ...extra });
 

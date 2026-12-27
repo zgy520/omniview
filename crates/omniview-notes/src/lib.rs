@@ -1,4 +1,5 @@
 pub mod cas;
+pub mod doc_ref;
 pub mod export;
 
 use omniview_core::{
@@ -78,8 +79,12 @@ fn validate_block(block: &CanvasBlockDto, expected_page_id: &str) -> Result<(), 
         if anchor.len() > MAX_CANVAS_PAYLOAD_BYTES {
             return Err(AppError::internal("canvas_block_anchor_too_large"));
         }
-        serde_json::from_str::<serde_json::Value>(anchor)
-            .map_err(|_| AppError::internal("invalid_canvas_block_anchor_json"))?;
+        if block.block_type == "doc_ref" {
+            doc_ref::validate_anchor_json(anchor)?;
+        } else {
+            serde_json::from_str::<serde_json::Value>(anchor)
+                .map_err(|_| AppError::internal("invalid_canvas_block_anchor_json"))?;
+        }
     }
     Ok(())
 }
@@ -464,6 +469,7 @@ impl NotesPort for NotesService {
 
     fn load_page(&self, args: NotesLoadPageArgs) -> Result<NotePageSnapshot, AppError> {
         let mut page = self.storage.load_page(&args.page_id, &self.device_id)?;
+        page.blocks.iter_mut().for_each(doc_ref::upgrade_doc_ref);
         // Older versions marked a block missing when only the imported original was deleted.
         for block in page.blocks.iter_mut().filter(|b| b.source_missing) {
             block.source_missing = !self.has_own_copy(block);
@@ -471,11 +477,12 @@ impl NotesPort for NotesService {
         Ok(page)
     }
 
-    fn save_page_patch(&self, args: NotesSavePagePatchArgs) -> Result<(), AppError> {
+    fn save_page_patch(&self, mut args: NotesSavePagePatchArgs) -> Result<(), AppError> {
         if let Some(ref vp) = args.viewport {
             validate_viewport(vp)?;
         }
-        for block in &args.upsert_blocks {
+        for block in &mut args.upsert_blocks {
+            doc_ref::upgrade_doc_ref(block);
             validate_block(block, &args.page_id)?;
         }
         for edge in &args.upsert_edges {
@@ -490,13 +497,16 @@ impl NotesPort for NotesService {
         args: NotesAppendDocRefArgs,
     ) -> Result<NotesAppendBlockResult, AppError> {
         let parsed_uri = ResourceUri::parse(&args.source_uri)?;
-        if let Some(ref anchor) = args.anchor_json {
-            if anchor.len() > MAX_CANVAS_PAYLOAD_BYTES {
-                return Err(AppError::internal("canvas_block_anchor_too_large"));
+        let anchor_json = match args.anchor {
+            Some(ref anchor) => {
+                anchor.validate()?;
+                Some(
+                    serde_json::to_string(anchor)
+                        .map_err(|_| AppError::internal("invalid_canvas_block_anchor_json"))?,
+                )
             }
-            serde_json::from_str::<serde_json::Value>(anchor)
-                .map_err(|_| AppError::internal("invalid_canvas_block_anchor_json"))?;
-        }
+            None => None,
+        };
         let target_snap = match args.page_id.as_deref().filter(|s| !s.trim().is_empty()) {
             Some(pid) if self.storage.page_exists(pid)? => {
                 self.storage.load_page(pid, &self.device_id)?
@@ -530,10 +540,10 @@ impl NotesPort for NotesService {
             file_id: args.file_id.filter(|s| !s.trim().is_empty()),
             canonical_key: args.canonical_key.filter(|s| !s.trim().is_empty()),
             source_uri: Some(parsed_uri.as_str().to_string()),
-            anchor_json: args.anchor_json,
+            anchor_json,
             source_missing: false,
             fallback_text: Some(args.excerpt),
-            schema_version: 1,
+            schema_version: doc_ref::DOC_REF_SCHEMA_VERSION,
             updated_at: now,
         };
         self.save_page_patch(NotesSavePagePatchArgs {
@@ -1954,10 +1964,8 @@ mod tests {
             .find(|a| a.id == linked.attachment.id)
             .unwrap();
         assert!(linked_entry.archive_path.is_none());
-        assert_eq!(
-            linked_entry.local_uri.as_deref(),
-            Some("file:///D:/videos/big.mp4")
-        );
+        assert_eq!(linked_entry.local_uri, None);
+        assert!(!manifest_str.contains("D:/videos"));
 
         let mut page_json = String::new();
         archive
@@ -1965,6 +1973,7 @@ mod tests {
             .unwrap()
             .read_to_string(&mut page_json)
             .unwrap();
+        assert!(!page_json.contains("D:/videos"));
         let loaded: NotePageSnapshot = serde_json::from_str(&page_json).unwrap();
         let unk = loaded.blocks.iter().find(|b| b.id == "blk-unk").unwrap();
         assert_eq!(unk.block_type, "future.mindmap");
@@ -2402,11 +2411,18 @@ mod tests {
                 line_hint: Some(42),
                 file_id: Some("f-1".into()),
                 canonical_key: Some("blake3:feed".into()),
-                anchor_json: Some(
-                    r#"{"kind":"text_byte_range","start_byte":10,"end_byte":22}"#.into(),
-                ),
+                anchor: Some(omniview_core::AnchorCoordinate::TextByteRange {
+                    start_byte: 10,
+                    end_byte: 22,
+                    line_hint: Some(41),
+                }),
             })
             .unwrap();
+        assert_eq!(ref_res.block.schema_version, 2);
+        assert_eq!(
+            ref_res.block.anchor_json.as_deref(),
+            Some(r#"{"kind":"text_byte_range","start_byte":10,"end_byte":22,"line_hint":41}"#)
+        );
         assert_eq!(ref_res.block.block_type, "doc_ref");
         assert_eq!(
             ref_res.block.source_uri.as_deref(),
@@ -2886,6 +2902,32 @@ mod tests {
             schema_version: 4,
             updated_at: 2,
         };
+        // Cards from an older build: a line counted from one, and addresses in three places.
+        let source_card = |id: &str, block_type: &str, payload: serde_json::Value| CanvasBlockDto {
+            id: id.into(),
+            block_type: block_type.into(),
+            payload_json: payload.to_string(),
+            source_uri: Some("file:///D:/private/new%20name.txt".into()),
+            schema_version: 1,
+            fallback_text: None,
+            ..b2.clone()
+        };
+        let quote = CanvasBlockDto {
+            anchor_json: Some(
+                r#"{"kind":"text_byte_range","start_byte":3,"end_byte":9,"line_hint":2}"#.into(),
+            ),
+            canonical_key: Some("blake3:feed".into()),
+            ..source_card(
+                "b3",
+                "doc_ref",
+                serde_json::json!({ "title": "old.txt", "excerpt": "quoted" }),
+            )
+        };
+        let file = source_card(
+            "b4",
+            "file",
+            serde_json::json!({ "title": "old.txt", "uri": "file:///D:/private/old.txt", "sizeBytes": 7 }),
+        );
         svc.save_page_patch(NotesSavePagePatchArgs {
             page_id: page.id.clone(),
             viewport: Some(CanvasViewport {
@@ -2893,7 +2935,7 @@ mod tests {
                 y: 10.0,
                 zoom: 1.25,
             }),
-            upsert_blocks: vec![b1, b2],
+            upsert_blocks: vec![b1, b2, quote, file],
             delete_block_ids: vec![],
             upsert_edges: vec![CanvasEdgeDto {
                 id: "e1".into(),
@@ -2930,7 +2972,7 @@ mod tests {
             .unwrap();
         assert_ne!(imp.notebook_id, nb.id);
         assert_eq!(imp.pages_imported, 1);
-        assert_eq!(imp.blocks_imported, 2);
+        assert_eq!(imp.blocks_imported, 4);
         assert_eq!(imp.managed_assets_imported, 1);
 
         let imported_page_id = imp.first_page_id.expect("first imported page");
@@ -2939,7 +2981,25 @@ mod tests {
                 page_id: imported_page_id,
             })
             .unwrap();
-        assert_eq!(snap.blocks.len(), 2);
+        assert_eq!(snap.blocks.len(), 4);
+        assert!(!serde_json::to_string(&snap).unwrap().contains("private"));
+        for kind in ["doc_ref", "file"] {
+            let card = snap.blocks.iter().find(|b| b.block_type == kind).unwrap();
+            assert!(card.source_missing, "{kind} has nothing to open");
+            assert!(card.payload_json.contains("new name.txt"));
+        }
+        let quote = snap
+            .blocks
+            .iter()
+            .find(|b| b.block_type == "doc_ref")
+            .unwrap();
+        assert_eq!(quote.canonical_key.as_deref(), Some("blake3:feed"));
+        assert_eq!(quote.schema_version, 2);
+        assert!(quote
+            .anchor_json
+            .as_deref()
+            .unwrap()
+            .contains(r#""line_hint":1"#));
         assert_eq!(snap.edges.len(), 1);
         assert_eq!(snap.edges[0].label.as_deref(), Some("links"));
         let unknown = snap

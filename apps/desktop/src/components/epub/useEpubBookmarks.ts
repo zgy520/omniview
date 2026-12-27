@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { useDocumentBookmarks } from '../../features/bookmarks/useDocumentBookmarks';
 import { engineClient } from '../../services/engineClient';
 import { focusedView, useAppStore } from '../../store/appStore';
+import type { AnchorCoordinate } from '../../types/core';
 import type { DocBookmarkItem, DocOpenResponse, EpubBookInfo, EpubResolvedLocation } from '../../types/engine';
 import type { ReadingProgress } from '../../utils/readingProgress';
 import type { BookmarkPosition } from '../../viewers/bookmarkCapability';
@@ -65,8 +66,9 @@ export function useEpubBookmarks({tab, spine, ready, currentPosition,
     };
   }
 
-  async function reveal(item: DocBookmarkItem) {
-    if (item.anchor.kind !== 'epub_cfi') return;
+  // An excerpt card has no record to repair, so a lost position shows the start of its chapter.
+  async function reveal(anchor: AnchorCoordinate, item?: DocBookmarkItem) {
+    if (anchor.kind !== 'epub_cfi') return;
     const id = ++ticket.current;
     const action = progress.reserve();
     const version = navigationVersion();
@@ -77,20 +79,24 @@ export function useEpubBookmarks({tab, spine, ready, currentPosition,
         (!state.viewBindings[tab.doc_id] || (focus?.kind === 'document' && focus.docId === tab.doc_id));
     };
     try {
-      const loc = await engineClient.epubResolveCfi(tab.doc_id, item.anchor.cfi);
+      let loc = await engineClient.epubResolveCfi(tab.doc_id, anchor.cfi);
       if (!valid() || version !== navigationVersion()) return;
-      if (loc.stale || !spine[loc.spine_index]) { setStaleAnchorToast(true); return; }
+      if (loc.stale || !spine[loc.spine_index]) {
+        if (item || !spine.length) { setStaleAnchorToast(true); return; }
+        loc = { ...loc, spine_index: Math.min(anchor.spine_index, spine.length - 1),
+          block_index: 0, char_offset: null, fragment: null, migrated_cfi: null };
+      }
       const reached = await navigate(loc, action, valid);
       if (!valid()) return;
       if (!reached) { feedback('jump_failed'); return; }
-      if (loc.migrated_cfi) suite.manage({kind:'update', id:item.id,
+      if (item && loc.migrated_cfi) suite.manage({kind:'update', id:item.id,
         expected_anchor:item.anchor, expected_title:item.title, title:item.title,
         anchor:{kind:'epub_cfi', spine_index:loc.spine_index, cfi:loc.migrated_cfi}});
     } catch { if (valid()) feedback('jump_failed'); }
   }
 
   const suite = useDocumentBookmarks(tab, ready ? {
-    action:'add', capture:() => position(currentPosition()), reveal,
+    action:'add', capture:() => position(currentPosition()), reveal:item => reveal(item.anchor, item),
   } : null, surface, () => feedback('failed'), result => {
     if (result.kind === 'added' || result.kind === 'exists') feedback(result.kind);
     else { window.clearTimeout(timer.current); setFeedback(null); }
@@ -99,6 +105,7 @@ export function useEpubBookmarks({tab, spine, ready, currentPosition,
     bookmarks:suite.items, bookmarkFeedback, available:suite.available,
     add:() => suite.dispatch('add'),
     captureSelection: position,
+    revealAnchor:(anchor: AnchorCoordinate) => void reveal(anchor),
     addSelection(target: BookmarkPosition, done: () => void) {
       suite.dispatch('add', target, done);
     },

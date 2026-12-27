@@ -35,6 +35,31 @@ export function lineByteRange(
   return { start_byte: row.byte_offset + map.byte(from), end_byte: row.byte_offset + map.byte(to) };
 }
 
+/**
+ * Looks for a quoted passage in the lines around where it was quoted. `certain` means the
+ * returned line holds it: either still the old one, or the only other place it occurs.
+ */
+export function locateExcerpt(
+  rows: readonly { line_number: number; text: string }[], line: number, excerpt: string,
+): { line: number; certain: boolean } {
+  const wanted = excerpt.replace(/\r\n?/g, '\n').replace(/^\n+|\n+$/g, '');
+  const stay = { line, certain: false };
+  if (!wanted.trim() || rows.length === 0) return stay;
+  const text = rows.map((row) => row.text).join('\n');
+  let hit: number | null = null;
+  let several = false;
+  let row = 0;
+  let rowEnd = rows[0].text.length;
+  for (let at = text.indexOf(wanted); at >= 0; at = text.indexOf(wanted, at + 1)) {
+    while (at > rowEnd) rowEnd += 1 + rows[++row].text.length;
+    const found = rows[row].line_number;
+    if (found === line) return { line, certain: true };
+    several ||= hit !== null;
+    hit = found;
+  }
+  return hit === null || several ? stay : { line: hit, certain: true };
+}
+
 export function editorLineStart(prefix: string, encoding: string, ending: string, bom: number) {
   let extra = 0;
   if (ending === 'crlf') {

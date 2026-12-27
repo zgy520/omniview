@@ -1,6 +1,8 @@
-import { appendDocRefToCanvas } from '../services/notesBridge';
+import { appendDocRefToCanvas, excerptSource } from '../services/notesBridge';
 import { contributeViewerCommands } from '../utils/commandRegistry';
-import { consumePendingViewerJump, subscribeViewerJump, type ViewerJumpTarget } from '../utils/viewerJumpBus';
+import {
+  consumePendingViewerJump, sheetPosition, subscribeViewerJump, type ViewerJump,
+} from '../utils/viewerJumpBus';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { isPreviewDocId } from '../viewers/ViewerHostModeContext';
 import { useTranslation } from 'react-i18next';
@@ -23,10 +25,31 @@ import { DocxReaderView } from './office/DocxReaderView';
 import { LegacyUnsupportedCard } from './office/LegacyUnsupportedCard';
 import { parsePersistedOfficeState } from './office/officeHelpers';
 import { PptxStageView } from './office/PptxStageView';
-import { SpreadsheetCanvasView } from './office/SpreadsheetCanvasView';
+import { SpreadsheetCanvasView, type SheetJump } from './office/SpreadsheetCanvasView';
 
 interface OfficeViewerProps {
   tab: DocOpenResponse;
+}
+
+type OfficePosition = Pick<OfficeTabViewState, 'sheetIndex' | 'selectedRow' | 'selectedCol' | 'paragraphIndex' | 'slideIndex'>;
+
+/** The position both reading progress and excerpt cards record. */
+function officeAnchor(info: OfficeDocumentInfo, at: OfficePosition): AnchorCoordinate | null {
+  switch (info.kind) {
+    case 'spreadsheet':
+      return {
+        kind: 'spreadsheet_cell',
+        sheet: info.sheets[at.sheetIndex]?.name ?? 'Sheet1',
+        row: at.selectedRow,
+        col: at.selectedCol,
+      };
+    case 'docx':
+      return { kind: 'office_paragraph', section_id: 'docx', paragraph_index: at.paragraphIndex };
+    case 'pptx':
+      return { kind: 'office_paragraph', section_id: 'slide', paragraph_index: at.slideIndex };
+    default:
+      return null;
+  }
 }
 
 const MAX_PPTX_SLIDE_CACHE = 12;
@@ -85,6 +108,8 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
   });
   const [docxZoom, setDocxZoom] = useState<number>(saved?.docxZoom ?? 1);
   const [officeZoom, setOfficeZoom] = useState(tab.zoom_scale);
+  const [cellJump, setCellJump] = useState<SheetJump | null>(null);
+  const [paragraphJump, setParagraphJump] = useState<{ paragraph: number; seq: number } | null>(null);
   const changeOfficeZoom = useCallback((zoom: number) => {
     progress.accept();
     setOfficeZoom(zoom);
@@ -177,28 +202,7 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
     };
     store.setViewerState(docId, viewSnapshot as unknown as Record<string, unknown>);
 
-    let anchor: AnchorCoordinate | null = null;
-    if (s.info.kind === 'spreadsheet') {
-      const sheetName = s.info.sheets[s.sheetIndex]?.name ?? 'Sheet1';
-      anchor = {
-        kind: 'spreadsheet_cell',
-        sheet: sheetName,
-        row: s.selectedRow,
-        col: s.selectedCol,
-      };
-    } else if (s.info.kind === 'docx') {
-      anchor = {
-        kind: 'office_paragraph',
-        section_id: 'docx',
-        paragraph_index: s.paragraphIndex,
-      };
-    } else if (s.info.kind === 'pptx') {
-      anchor = {
-        kind: 'office_paragraph',
-        section_id: 'slide',
-        paragraph_index: s.slideIndex,
-      };
-    }
+    const anchor = officeAnchor(s.info, s);
 
     if (anchor) {
       store.updateTabAnchor(docId, anchor);
@@ -239,21 +243,12 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
                 : t('office_viewer.excerpt_paragraph', { index: paragraphIndex + 1 });
           void appendDocRefToCanvas({
             title: tab.metadata.title,
-            fileId: tab.file_id,
-            canonicalKey: tab.canonical_key,
+            ...excerptSource(tab),
             sourceUri: tab.uri,
             viewerKind: 'office',
             excerpt: `${tab.metadata.title} — ${loc}`,
             lineHint: info.kind === 'pptx' ? slideIndex + 1 : info.kind === 'docx' ? paragraphIndex + 1 : selectedRow + 1,
-            anchorJson: JSON.stringify({
-              kind: 'office_location',
-              office_kind: info.kind,
-              sheet_index: sheetIndex,
-              row: selectedRow,
-              col: selectedCol,
-              slide_index: slideIndex,
-              paragraph_index: paragraphIndex,
-            }),
+            anchor: officeAnchor(info, { sheetIndex, selectedRow, selectedCol, paragraphIndex, slideIndex }),
             defaults: {
               defaultNotebookTitle: t('notes.default_notebook'),
               defaultSectionTitle: t('notes.default_section'),
@@ -265,26 +260,28 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
     ]);
   }, [info, paragraphIndex, selectedCol, selectedRow, sheetIndex, slideIndex, t, tab.doc_id, tab.metadata.title, tab.uri]);
 
-  // Typed anchor jumps from canvas `doc_ref` cards (DOCX / PPTX / XLSX).
+  // Excerpt cards. The table and document views own their scroll position, so they are handed
+  // the target, with a counter that makes following the same card twice work.
+  const showAnchorRef = useRef((_anchor: AnchorCoordinate) => {});
+  showAnchorRef.current = (anchor) => {
+    if (info?.kind === 'spreadsheet') {
+      const cell = sheetPosition(anchor, info.sheets);
+      if (cell) setCellJump((prev) => ({ ...cell, seq: (prev?.seq ?? 0) + 1 }));
+    } else if (anchor.kind !== 'office_paragraph') {
+      return;
+    } else if (info?.kind === 'pptx') {
+      selectSlide(Math.min(Math.max(0, info.slide_count - 1), anchor.paragraph_index));
+    } else if (info?.kind === 'docx') {
+      setParagraphJump((prev) => ({ paragraph: anchor.paragraph_index, seq: (prev?.seq ?? 0) + 1 }));
+    }
+  };
+  const canShowAnchor = Boolean(info && info.kind !== 'legacy_unsupported');
   useEffect(() => {
-    if (!info || info.kind === 'legacy_unsupported') return;
-    const applyJump = (target: ViewerJumpTarget | null) => {
-      if (!target || target.kind !== 'office_location') return;
-      if (info.kind === 'pptx' && typeof target.slideIndex === 'number') {
-        setSlideIndex(Math.min(Math.max(0, info.slide_count - 1), target.slideIndex));
-      } else if (info.kind === 'spreadsheet') {
-        if (typeof target.sheetIndex === 'number' && info.sheets.length > 0) {
-          setSheetIndex(Math.min(info.sheets.length - 1, target.sheetIndex));
-        }
-        if (typeof target.row === 'number') setSelectedRow(target.row);
-        if (typeof target.col === 'number') setSelectedCol(target.col);
-      } else if (info.kind === 'docx' && typeof target.paragraphIndex === 'number') {
-        setParagraphIndex(target.paragraphIndex);
-      }
-    };
+    if (!canShowAnchor) return;
+    const applyJump = (jump: ViewerJump | null) => { if (jump) showAnchorRef.current(jump.anchor); };
     applyJump(consumePendingViewerJump(tab.uri, tab.doc_id));
     return subscribeViewerJump(tab.uri, applyJump, tab.doc_id);
-  }, [info, tab.doc_id, tab.uri]);
+  }, [canShowAnchor, tab.doc_id, tab.uri]);
 
   // Debounced Office state save
   useEffect(() => {
@@ -526,6 +523,7 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
           docId={tab.doc_id}
           progress={progress}
           info={info}
+          jump={cellJump}
           initialSheetIndex={sheetIndex}
           initialRow={selectedRow}
           initialCol={selectedCol}
@@ -560,6 +558,7 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
         <DocxReaderView
           docId={tab.doc_id}
           info={info}
+          jump={paragraphJump}
           outlineOpen={outlineOpen}
           onToggleOutline={(open) => { progress.accept(); setOutlineOpen((o) => (open !== undefined ? open : !o)); }}
           paragraphIndex={paragraphIndex}

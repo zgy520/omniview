@@ -1,5 +1,5 @@
-import { appendDocRefToCanvas } from '../services/notesBridge';
-import { consumePendingViewerJump, subscribeViewerJump } from '../utils/viewerJumpBus';
+import { appendDocRefToCanvas, excerptSource } from '../services/notesBridge';
+import { consumePendingViewerJump, subscribeViewerJump, type ViewerJump } from '../utils/viewerJumpBus';
 import { contributeContextMenuItems } from '../utils/contextMenuContributions';
 import {
   useCallback,
@@ -65,6 +65,7 @@ import {
 import {
   buildSpreadRows,
   extractPdfSelectionText,
+  pdfSelectionAnchor,
   findSpreadRowIndex,
   neighborPrefetchPages,
   resolvePdfPaperVisual,
@@ -1148,17 +1149,20 @@ export function PdfViewer({
     setViewportBox,
   });
 
-  // Typed anchor jumps from canvas `doc_ref` cards (PDF page).
+  // Positions of excerpt cards. Bookmarks and older cards name a whole page.
+  const showAnchorRef = useRef((_anchor: AnchorCoordinate) => {});
+  showAnchorRef.current = (anchor) => {
+    if (anchor.kind !== 'pdf_page_rect') return;
+    const wholePage = anchor.w >= 1 && anchor.h >= 1;
+    nav.navigateWithHistory(anchor.page_index, wholePage ? null : anchor.y, true, wholePage ? null : anchor.x);
+  };
+  const canShowAnchor = isDocReady && Boolean(info);
   useEffect(() => {
-    if (!isDocReady || !info) return;
-    const applyJump = (target: ReturnType<typeof consumePendingViewerJump>) => {
-      if (!target || target.kind !== 'pdf_page') return;
-      const pageOneBased = Math.min(Math.max(1, target.pageIndex + 1), info.page_count);
-      nav.jumpToPageDirect(pageOneBased);
-    };
+    if (!canShowAnchor) return;
+    const applyJump = (jump: ViewerJump | null) => { if (jump) showAnchorRef.current(jump.anchor); };
     applyJump(consumePendingViewerJump(tab.uri, tab.doc_id));
     return subscribeViewerJump(tab.uri, applyJump, tab.doc_id);
-  }, [info, isDocReady, nav, tab.doc_id, tab.uri]);
+  }, [canShowAnchor, tab.doc_id, tab.uri]);
 
   const search = usePdfSearch({
     progress,
@@ -2182,6 +2186,7 @@ export function PdfViewer({
         y: e.clientY,
         text: selected,
         pageIndex,
+        anchor: pdfSelectionAnchor(sel, owner ?? e.currentTarget, pageIndex),
       });
     },
     [],
@@ -3084,18 +3089,17 @@ export function PdfViewer({
           const clean = smartJoinPdfSelection(txt).slice(0, 80);
           pdfBookmarks.addSelection(pIdx, clean);
         } : undefined}
-        onExcerptToCanvas={(txt, pIdx) => {
+        onExcerptToCanvas={(txt, anchor) => {
           const clean = smartJoinPdfSelection(txt).slice(0, 2000);
           if (!clean.trim()) return;
           void appendDocRefToCanvas({
             title: tab.metadata.title,
-            fileId: tab.file_id,
-            canonicalKey: tab.canonical_key,
+            ...excerptSource(tab),
             sourceUri: tab.uri,
             viewerKind: 'pdf',
             excerpt: clean,
-            lineHint: pIdx + 1,
-            anchorJson: JSON.stringify({ kind: 'pdf_page_rect', page_index: pIdx }),
+            lineHint: anchor.page_index + 1,
+            anchor,
             defaults: {
               defaultNotebookTitle: t('notes.default_notebook'),
               defaultSectionTitle: t('notes.default_section'),

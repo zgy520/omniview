@@ -2123,6 +2123,7 @@
     "docref_locate": "定位",
     "docref_edit": "編輯",
     "docref_missing": "來源檔案已移動或刪除，已保留摘錄快照",
+    "docref_source_changed": "來源已修改，位置可能不準確",
     "export_to_file": "轉存檔案",
     "snapshot_send_to_canvas": "傳送到畫布",
     "palette_group": "自由畫布",

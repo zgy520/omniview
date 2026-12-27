@@ -10,8 +10,9 @@ import { readers } from './suites/readers.mjs';
 import { desktop } from './suites/desktop.mjs';
 import { windows } from './suites/windows.mjs';
 import { phase2 } from './suites/phase2.mjs';
+import { excerpts } from './suites/excerpts.mjs';
 
-const journeys = [...workspace, ...explorer, ...text, ...readers, ...desktop, ...windows, ...phase2];
+const journeys = [...workspace, ...explorer, ...text, ...readers, ...desktop, ...windows, ...phase2, ...excerpts];
 const selected = process.argv.slice(2);
 const repeats = Number(process.env.OV_E2E_REPEAT ?? 1);
 if (!Number.isInteger(repeats) || repeats<1 || repeats>30) throw Error('OV_E2E_REPEAT must be 1..30');

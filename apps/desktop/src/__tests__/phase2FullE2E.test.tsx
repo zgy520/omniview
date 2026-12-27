@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nextProvider } from 'react-i18next';
-import type { CanvasBlockDto, NotePageSnapshot, NotesTreeSnapshot } from '../generated/core';
+import type { AnchorCoordinate, CanvasBlockDto, NotePageSnapshot, NotesTreeSnapshot } from '../generated/core';
 import { applyLocaleToDocument, defaultManifest, initI18nWithManifest } from '../i18n';
 import { NotesCanvasWorkspace } from '../components/canvas/NotesCanvasWorkspace';
 import { CanvasViewportStage } from '../components/canvas/CanvasViewportStage';
@@ -134,7 +134,7 @@ vi.mock('../services/notesClient', () => ({
       lineHint?: number | null;
       fileId?: string | null;
       canonicalKey?: string | null;
-      anchorJson?: string | null;
+      anchor?: AnchorCoordinate | null;
     }) => {
       const targetPageId = args.pageId ?? 'pg-1';
       const snap = memStore.pagesById.get(targetPageId)!;
@@ -157,10 +157,10 @@ vi.mock('../services/notesClient', () => ({
         file_id: args.fileId ?? null,
         canonical_key: args.canonicalKey ?? null,
         source_uri: args.sourceUri,
-        anchor_json: args.anchorJson ?? null,
+        anchor_json: args.anchor ? JSON.stringify(args.anchor) : null,
         source_missing: false,
         fallback_text: args.excerpt,
-        schema_version: 1,
+        schema_version: 2,
         updated_at: Date.now(),
       };
       snap.blocks.push(block);

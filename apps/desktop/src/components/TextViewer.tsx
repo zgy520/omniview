@@ -1,6 +1,8 @@
-import { lineByteRange } from '../utils/textAnchor';
-import { appendDocRefToCanvas } from '../services/notesBridge';
-import { consumePendingViewerJump, subscribeViewerJump } from '../utils/viewerJumpBus';
+import { lineByteRange, locateExcerpt } from '../utils/textAnchor';
+import { appendDocRefToCanvas, excerptSource } from '../services/notesBridge';
+import {
+  consumePendingViewerJump, subscribeViewerJump, textLineAnchor, textPosition, type ViewerJump,
+} from '../utils/viewerJumpBus';
 import { OPEN_LOG_END_KEY, logWindowLabel, formatWindowTimestamp, formatClockTimestamp, isClockRecentRange } from './text/utils/logTime';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -113,6 +115,9 @@ const MAX_VIRTUAL_PX = 4_000_000;
 const DEFAULT_VISIBLE_ROWS = 45;
 const OVERSCAN_ROWS = 15;
 const MAX_COLS = 8192;
+/** How far from its old line a quoted passage is looked for, and lines per read. */
+const EXCERPT_SEARCH_LINES = 2000;
+const EXCERPT_READ_LINES = 500;
 const MAX_SEARCH_HITS = 10_000;
 const DEFAULT_FONT_SIZE = 14;
 
@@ -1210,6 +1215,10 @@ export function TextViewer({
       return;
     }
     captureBookmarkRoundTrip();
+    revealSourceLine(line);
+  }
+
+  function revealSourceLine(line: number) {
     searchFilter.clearFilterViewState();
     searchFilter.setSearchMode('find');
     needsScrollSyncRef.current = true;
@@ -1218,6 +1227,45 @@ export function TextViewer({
     setFocusedLine({ line_number: line, byte_offset: 0, text: '', truncated: false, total_line_bytes: 0 });
     jumpToLine(line);
   }
+
+  // Shows the quoted line at once. Only if the quote is no longer there are the lines around it
+  // searched, and any navigation in the meantime ends the search.
+  async function revealJump(jump: ViewerJump) {
+    const at = textPosition(jump.anchor);
+    if (!at) return;
+    revealSourceLine(at.line);
+    const { excerpt } = jump;
+    if (!excerpt) { jump.onLocated?.(false); return; }
+    const action = progress.current();
+    const read = (start: number, count: number) =>
+      engineClient.textReadViewport(tab.doc_id, start, count, 0, MAX_COLS);
+    try {
+      const here = await read(at.line, Math.min(EXCERPT_READ_LINES, excerpt.split('\n').length + 1));
+      let found = locateExcerpt(here.lines, at.line, excerpt);
+      if (!found.certain && !here.locating && !here.approximate) {
+        const middle = Math.min(at.line, Math.max(0, here.total_lines - 1));
+        const rows: TextLineSlice[] = [];
+        let next = Math.max(0, middle - EXCERPT_SEARCH_LINES);
+        while (next <= middle + EXCERPT_SEARCH_LINES) {
+          if (progress.current() !== action) return;
+          const part = await read(next, EXCERPT_READ_LINES);
+          const last = part.lines.at(-1);
+          if (!last || last.line_number < next || part.locating || part.approximate) break;
+          rows.push(...part.lines);
+          next = last.line_number + 1;
+        }
+        found = locateExcerpt(rows, at.line, excerpt);
+      }
+      if (progress.current() !== action) return;
+      if (found.line !== at.line) revealSourceLineRef.current(found.line);
+      jump.onLocated?.(found.certain);
+    } catch {
+      jump.onLocated?.(false);
+    }
+  }
+  const revealSourceLineRef = useRef(revealSourceLine);
+  revealSourceLineRef.current = revealSourceLine;
+  const arrivingJumpRef = useRef<ViewerJump | null>(null);
 
   // Only the decoded prefix determines the dialect, never a filtered or scrolled window.
   async function loadCsvPrefix(docInfo: TextDocumentInfo, revision: number, viewport: TextLineSlice[] = []) {
@@ -1495,21 +1543,7 @@ export function TextViewer({
       }
 
       pendingRestoredSearchRef.current = {docId: tab.doc_id, params: restoredSearch};
-      const pendingJump = consumePendingViewerJump(tab.uri, tab.doc_id);
-      if (pendingJump?.kind === 'text_line' && pendingJump.line > 0) {
-        const line0 = Math.max(0, pendingJump.line - 1);
-        needsScrollSyncRef.current = true;
-        setViewMode('source');
-        pendingRevealRef.current = { lineNumber: line0 };
-        setFocusedLine({
-          line_number: line0,
-          byte_offset: 0,
-          text: '',
-          truncated: false,
-          total_line_bytes: 0,
-        });
-        window.requestAnimationFrame(() => jumpToLine(line0));
-      }
+      arrivingJumpRef.current ??= consumePendingViewerJump(tab.uri, tab.doc_id);
     }
 
     async function initDoc() {
@@ -1531,27 +1565,21 @@ export function TextViewer({
     };
   }, [tab.doc_id]);
 
-  // Live typed anchor jumps from canvas `doc_ref` cards (works for already-open tabs too).
-  useEffect(() => {
-    return subscribeViewerJump(tab.uri, (target) => {
-      if (target.kind === 'text_line' && target.line > 0) {
-        const line0 = Math.max(0, target.line - 1);
-        searchFilter.clearFilterViewState();
-        searchFilter.setSearchMode('find');
-        needsScrollSyncRef.current = true;
-        setViewMode('source');
-        pendingRevealRef.current = { lineNumber: line0 };
-        setFocusedLine({
-          line_number: line0,
-          byte_offset: 0,
-          text: '',
-          truncated: false,
-          total_line_bytes: 0,
-        });
-        jumpToLine(line0);
-      }
-    }, tab.doc_id);
-  }, [tab.doc_id, tab.uri, jumpToLine, searchFilter]);
+  // Excerpt cards. One that arrives while the file is still being read waits for its first
+  // lines, or restoring the last position would override it.
+  const showArrivingJump = () => {
+    const jump = arrivingJumpRef.current;
+    if (!jump || !info || !initializedRef.current) return;
+    arrivingJumpRef.current = null;
+    void revealJump(jump);
+  };
+  const showArrivingJumpRef = useRef(showArrivingJump);
+  showArrivingJumpRef.current = showArrivingJump;
+  useEffect(() => showArrivingJumpRef.current(), [tab.doc_id, info]);
+  useEffect(() => subscribeViewerJump(tab.uri, (jump) => {
+    arrivingJumpRef.current = jump;
+    showArrivingJumpRef.current();
+  }, tab.doc_id), [tab.doc_id, tab.uri]);
 
   // Start restored searches only after the initial document size/version
   // has committed, not against the previous (or empty) source identity.
@@ -3961,16 +3989,15 @@ export function TextViewer({
           const range = start && end && end.byte > start.byte
             ? { start_byte: start.byte, end_byte: end.byte }
             : lineByteRange(line, info?.encoding ?? '', at, at + txt.length);
-          const lineHint = (start?.line ?? line.line_number) + 1;
+          const line0 = start?.line ?? line.line_number;
           void appendDocRefToCanvas({
             title: tab.metadata.title,
-            fileId: tab.file_id,
-            canonicalKey: tab.canonical_key,
+            ...excerptSource(tab),
             sourceUri: tab.uri,
             viewerKind: 'text',
             excerpt: clean,
-            lineHint,
-            anchorJson: JSON.stringify({ kind: 'text_byte_range', ...range, line_hint: lineHint }),
+            lineHint: line0 + 1,
+            anchor: range ? { kind: 'text_byte_range', ...range, line_hint: line0 } : textLineAnchor(line0),
             defaults: {
               defaultNotebookTitle: t('notes.default_notebook'),
               defaultSectionTitle: t('notes.default_section'),

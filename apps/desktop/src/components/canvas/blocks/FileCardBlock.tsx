@@ -47,7 +47,7 @@ export function FileCardBlock({
     dot > 0 && dot < effectiveTitle.length - 1
       ? effectiveTitle.slice(dot + 1).toLowerCase()
       : payload.ext;
-  const missing = Boolean(sourceMissing);
+  const missing = Boolean(sourceMissing) || !effectiveUri;
   const canEdit = Boolean(onEditUri && isLightweightEditableExt(effectiveTitle));
 
   return (

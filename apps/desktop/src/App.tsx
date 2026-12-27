@@ -74,7 +74,8 @@ import {
   setActiveKeyMode,
   type ParsedShortcut,
 } from './utils/shortcut';
-import { parseAnchorJsonToJumpTarget, publishViewerJump } from './utils/viewerJumpBus';
+import { parseStoredAnchor, publishViewerJump, textPosition } from './utils/viewerJumpBus';
+import { contentDiffers } from './utils/contentDiffers';
 import { getViewportFitController } from './utils/viewportFitRegistry';
 import { parseWindowLaunchContext, setLocalWindowId } from './utils/windowHandoff';
 import {
@@ -636,19 +637,20 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
 
   const handleJumpToCanvasRef = useCallback(
     async (uri: string, anchorJson?: string | null, source?: { canonicalKey?: string | null; excerpt?: string }) => {
-      const target = parseAnchorJsonToJumpTarget(uri, anchorJson);
-      if (!(await openActions.handleOpenUri(uri)) || !target) return;
+      const anchor = parseStoredAnchor(anchorJson);
+      if (!(await openActions.handleOpenUri(uri)) || !anchor) return;
       const state = useAppStore.getState();
       const view = focusedView(state);
       if (view?.kind !== 'document') return;
       const tab = state.tabs.find((item) => item.doc_id === view.docId);
       if (tab?.uri !== uri) return;
-      if (source?.canonicalKey && tab.canonical_key && source.canonicalKey !== tab.canonical_key) {
-        showShellToast(t('external_change.blocked'));
-        return;
+      const located = new Promise<boolean>((resolve) => {
+        if (!textPosition(anchor)) resolve(false);
+        publishViewerJump({ uri, anchor, excerpt: source?.excerpt, onLocated: resolve }, view.docId);
+      });
+      if (await contentDiffers(view.docId, source?.canonicalKey) && !(await located)) {
+        showShellToast(t('notes.docref_source_changed'));
       }
-      if (target.kind === 'text_line') target.excerpt = source?.excerpt;
-      publishViewerJump(target, view.docId);
     },
     [openActions.handleOpenUri, showShellToast, t],
   );

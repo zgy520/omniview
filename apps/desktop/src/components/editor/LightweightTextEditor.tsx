@@ -1,4 +1,4 @@
-import { editorLineStart, lineByteRange, offsetFromByte } from '../../utils/textAnchor';
+import { editorLineStart, lineByteRange, locateExcerpt, offsetFromByte } from '../../utils/textAnchor';
 import { engineClient } from '../../services/engineClient';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -77,12 +77,15 @@ import {
   initEditorSessionCache,
   updateEditorSessionCache,
 } from '../../services/editorSessionCache';
-import { appendDocRefToCanvas } from '../../services/notesBridge';
+import { appendDocRefToCanvas, excerptSource } from '../../services/notesBridge';
 import { subscribeResourceMutated } from '../../services/resourceMutationBus';
 import { notifyDirtyGuardChanged } from '../../utils/dirtyGuardRegistry';
 import {
   consumePendingViewerJump,
   subscribeViewerJump,
+  textLineAnchor,
+  textPosition,
+  type ViewerJump,
 } from '../../utils/viewerJumpBus';
 import {
   relocateUriOnMutation,
@@ -104,6 +107,9 @@ import {
   toggleMarkdownWrap,
   type MarkdownHeadingItem,
 } from './markdownHelpers';
+
+/** How far from its old line a quoted passage is looked for. */
+const EXCERPT_SEARCH_LINES = 2000;
 
 export interface LightweightEditorProps {
   viewId: string;
@@ -801,42 +807,48 @@ export function LightweightTextEditor({
     };
   }, [clearRecoveryTimer, currentContent, docId, draftId, onSavedUri, viewId]);
 
-  // Honor viewerJumpBus anchors (e.g. Canvas `doc_ref` Jump to Source) even in Edit mode.
+  // Excerpt cards lead here while the file is being edited, unsaved changes included.
   useEffect(() => {
     if (!uri) return;
-    const applyJump = (target: ReturnType<typeof consumePendingViewerJump>) => {
-      if (!target || target.kind !== 'text_line') return;
+    const applyJump = (jump: ViewerJump | null) => {
+      const at = jump && textPosition(jump.anchor);
       const view = cmRef.current;
-      if (!view) return;
-      const clampedLine = Math.max(1, Math.min(target.line, view.state.doc.lines));
-      const lineObj = view.state.doc.line(clampedLine);
-      const encoding = encodingRef.current;
-      const base = target.startByte === undefined ? 0 : editorLineStart(
-        view.state.sliceDoc(0, lineObj.from), encoding, lineEndingRef.current, encoding === 'utf8_bom' ? 3 : 0,
-      );
-      const column = target.startByte === undefined ? null
-        : offsetFromByte(lineObj.text, encoding, target.startByte - base);
-      let offset = column ?? 0;
-      const excerpt = target.excerpt?.replace(/\r\n?/g, '\n');
-      if (excerpt && !view.state.sliceDoc(lineObj.from + offset, lineObj.from + offset + excerpt.length).startsWith(excerpt)) {
-        const first = excerpt.split('\n', 1)[0];
-        offset = lineObj.text.indexOf(first);
-        if (!first || offset < 0 || offset !== lineObj.text.lastIndexOf(first) ||
-            view.state.sliceDoc(lineObj.from + offset, lineObj.from + offset + excerpt.length) !== excerpt) {
-          setSaveError(t('text_viewer.bookmark_stale_hint'));
-          return;
+      if (!at || !view) return;
+      const { doc } = view.state;
+      const oldLine = Math.min(at.line, doc.lines - 1);
+      const excerpt = jump.excerpt?.replace(/\r\n?/g, '\n').replace(/^\n+|\n+$/g, '') ?? '';
+      const rows: { line_number: number; text: string }[] = [];
+      if (excerpt) {
+        const last = Math.min(doc.lines - 1, oldLine + EXCERPT_SEARCH_LINES);
+        for (let n = Math.max(0, oldLine - EXCERPT_SEARCH_LINES); n <= last; n += 1) {
+          rows.push({ line_number: n, text: doc.line(n + 1).text });
         }
       }
-      const anchor = lineObj.from + offset;
+      const found = locateExcerpt(rows, oldLine, excerpt);
+      const lineObj = doc.line(found.line + 1);
+      let column: number | null = null;
+      if (at.startByte !== undefined && found.line === at.line) {
+        const encoding = encodingRef.current;
+        const base = editorLineStart(
+          view.state.sliceDoc(0, lineObj.from), encoding, lineEndingRef.current, encoding === 'utf8_bom' ? 3 : 0,
+        );
+        column = offsetFromByte(lineObj.text, encoding, at.startByte - base);
+      }
+      if (found.certain) {
+        const first = excerpt.split('\n', 1)[0];
+        if (column === null || !lineObj.text.startsWith(first, column)) column = lineObj.text.indexOf(first);
+      }
+      const anchor = lineObj.from + Math.max(0, column ?? 0);
       view.dispatch({
         selection: { anchor },
         effects: EditorView.scrollIntoView(anchor, { y: 'center' }),
       });
       view.focus();
+      jump.onLocated?.(found.certain);
     };
     applyJump(consumePendingViewerJump(uri, docId));
     return subscribeViewerJump(uri, applyJump, docId);
-  }, [uri, docId, t]);
+  }, [uri, docId]);
 
   useEffect(() => {
     return subscribeResourceMutated((evt) => {
@@ -1170,18 +1182,15 @@ export function LightweightTextEditor({
         range = { start_byte: start, end_byte: start + editorLineStart(doc.sliceString(from, to), encoding, ending, 0) };
       }
       await appendDocRefToCanvas({
-        fileId: tab?.file_id,
-        canonicalKey: tab?.canonical_key,
+        ...excerptSource(tab),
         title,
         sourceUri,
         viewerKind: 'text',
         excerpt: snippet,
         lineHint: lineObj.number,
-        anchorJson: JSON.stringify({
-          kind: 'text_byte_range',
-          ...range,
-          line_hint: lineObj.number,
-        }),
+        anchor: range
+          ? { kind: 'text_byte_range', ...range, line_hint: lineObj.number - 1 }
+          : textLineAnchor(lineObj.number - 1),
         defaults: {
           defaultNotebookTitle: t('notes.default_notebook'),
           defaultSectionTitle: t('notes.default_section'),

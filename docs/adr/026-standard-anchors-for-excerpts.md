@@ -1,6 +1,6 @@
 # ADR-026 · 摘录卡片统一使用标准锚点，来源变化后仍可回跳
 
-- **状态**：Proposed（2026-12-27，待用户确认，未实施）。对应 [P2-34](../phase2-roadmap.md#p2-34)。
+- **状态**：Accepted（2026-12-27，用户确认，含 §2.6 导出去除本机地址）。对应 [P2-34](../phase2-roadmap.md#p2-34)。
 - **依据**：[ADR-009](009-resource-status-and-content-version.md)、[ADR-010](010-long-term-architecture.md) 原则 08、09、14、18，[ADR-021](021-viewer-capabilities-bookmark-pilot.md)、[ADR-022](022-carry-bookmarks-across-content-changes.md)、[ADR-025](025-infinite-canvas-notes-and-workspace-integration.md)。
 
 ## 1. 现状
@@ -43,7 +43,7 @@
 - `NotesAppendDocRefArgs.anchorJson: string | null` 改为 `anchor: AnchorCoordinate | null`。类型由 Rust 生成，写错格式在编译期即被发现。引擎调用既有 `validate()`。
 - `CanvasBlockDto.anchor_json` 保持字符串，避免一个未知锚点导致整页无法读取。保存时，已知类型必须合法；未知类型原样保留，供未来版本和插件使用。
 - `doc_ref` 块的 `schema_version` 由 1 升为 2，作为行号含义和坐标格式的唯一判据。
-- 跳转总线改为传递 `{ uri, anchor, excerpt, sourceChanged }`，删除自定义的 `ViewerJumpTarget`。各查看器用一个函数解释锚点，文本、PDF、EPUB 复用书签已有的定位逻辑。
+- 跳转总线改为传递 `{ uri, anchor, excerpt }`，删除自定义的 `ViewerJumpTarget`。文本查看器另行回报是否找到摘录，由外壳结合内容标识决定是否提示。各查看器用一个函数解释锚点，PDF、EPUB 复用书签已有的定位逻辑。
 
 ### 2.3 已有数据：读取时转换，不做数据库迁移
 
@@ -82,6 +82,12 @@
 
 大文件中段被改、摘录时尚未完成校验的，可能误报“来源已修改”。这个方向的误差是安全的。
 
+### 2.6 `.ovnote` 不带出本机地址
+
+导出时去除摘录、文件卡片和链接媒体的来源地址，保留文件名、摘录文字和内容标识。插件块内容不解析，原样保留。归档格式版本不变，旧归档仍可导入。
+
+代价：重新导入后，这些卡片只留文字和名称，显示来源不可用，不能直接打开原文件。Markdown 导出仍写入来源地址，不在本次决定内。
+
 ## 3. 替代方案
 
 | 方案 | 不采用原因 |
@@ -94,7 +100,6 @@
 ## 4. 不在本包范围
 
 - 本机地址仍写在待同步的列中，链接文件的 `blake3_hash` 不是内容哈希。绑定表已双写，同步立项时可迁移，推迟不会丢数据。
-- `.ovnote` 会带出来源文件的本机完整路径，可能含用户名。分享前是否去除需单独决定。
 - 图片和 PDF 区域摘录、反向引用、外部移动后的重新关联、摘录目标页选择。
 
 ## 5. 实施与验收

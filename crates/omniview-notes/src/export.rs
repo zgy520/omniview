@@ -3,7 +3,7 @@
 //! Zero direct `std::fs` or OS path usage: all reads/writes flow through [`NotesCasPort`].
 //! Reuses the workspace `zip` crate (`deflate`) for `.ovnote` archives.
 
-use crate::cas;
+use crate::{cas, doc_ref};
 use omniview_core::{
     AppError, CanvasAttachmentDto, CanvasBlockDto, CanvasEdgeDto, NotePageSnapshot,
     NotePageSummary, NoteSectionSummary, NotebookSummary, NotesAttachmentMode, NotesCasPort,
@@ -161,6 +161,11 @@ pub fn sanitize_export_name(raw: &str) -> String {
     final_stem.to_string()
 }
 
+fn upgraded(mut snap: NotePageSnapshot) -> NotePageSnapshot {
+    snap.blocks.iter_mut().for_each(doc_ref::upgrade_doc_ref);
+    snap
+}
+
 fn resolve_scope(
     storage: &dyn NotesStoragePort,
     device_id: &str,
@@ -186,7 +191,7 @@ fn resolve_scope(
                 pages: vec![snap.page.clone()],
             };
             let root_name = sanitize_export_name(&snap.page.title);
-            Ok((root_name, subset, vec![snap]))
+            Ok((root_name, subset, vec![upgraded(snap)]))
         }
         NotesExportScope::Notebook => {
             let nb = tree
@@ -210,7 +215,7 @@ fn resolve_scope(
                 .collect();
             let mut snapshots = Vec::with_capacity(pages_meta.len());
             for pm in &pages_meta {
-                snapshots.push(storage.load_page(&pm.id, device_id)?);
+                snapshots.push(upgraded(storage.load_page(&pm.id, device_id)?));
             }
             let root_name = sanitize_export_name(&nb.title);
             let subset = OvnoteTreeSubset {
@@ -256,9 +261,15 @@ pub fn export_ovnote(
     args: &NotesExportOvnoteArgs,
 ) -> Result<NotesExportResult, AppError> {
     let output_uri = ResourceUri::parse(&args.output_uri)?;
-    let (_root_name, tree_subset, snapshots) =
+    let (_root_name, tree_subset, mut snapshots) =
         resolve_scope(ctx.storage, ctx.device_id, args.scope, &args.target_id)?;
     let attachments_map = collect_attachments(ctx.storage, &snapshots)?;
+    // An archive is made to be handed on, so it must not name folders on this computer.
+    for snap in &mut snapshots {
+        snap.blocks
+            .iter_mut()
+            .for_each(doc_ref::strip_local_addresses);
+    }
 
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     // Stream ZIP output directly to a scoped temp file so large exports avoid
@@ -343,7 +354,7 @@ pub fn export_ovnote(
                     size_bytes: att.size_bytes,
                     storage_mode: att.storage_mode,
                     archive_path: None,
-                    local_uri: att.local_uri.clone(),
+                    local_uri: None,
                 });
             }
         }
@@ -1038,7 +1049,13 @@ pub fn import_ovnote(
             &mut total_read,
         )?;
         let snap: NotePageSnapshot = serde_json::from_slice(&page_bytes)
+            .map(upgraded)
             .map_err(|e| AppError::internal(format!("ovnote parse page: {e}")))?;
+        for block in snap.blocks.iter().filter(|b| b.block_type == "doc_ref") {
+            if let Some(ref anchor) = block.anchor_json {
+                doc_ref::validate_anchor_json(anchor)?;
+            }
+        }
         if snap.page.id != page_entry.id {
             return Err(AppError::internal("ovnote_page_id_mismatch"));
         }
@@ -1249,7 +1266,13 @@ pub fn import_ovnote(
                 }
                 Err(_) => blk.payload_json.clone(),
             };
-            let missing_att = (!blk.attachment_ids.is_empty() && new_atts.is_empty())
+            // Archives carry no addresses: such cards keep their text but lead nowhere.
+            let no_source = blk.source_uri.is_none()
+                && matches!(blk.block_type.as_str(), "doc_ref" | "file")
+                && !blk.payload_json.contains("\"uri\"")
+                && !blk.payload_json.contains("\"sourceUri\"");
+            let missing_att = no_source
+                || (!blk.attachment_ids.is_empty() && new_atts.is_empty())
                 || (blk.source_missing && new_atts.is_empty() && blk.source_uri.is_none());
             upsert_blocks.push(CanvasBlockDto {
                 id: new_blk_id,

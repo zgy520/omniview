@@ -1,4 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
+import type { AnchorCoordinate, DocOpenResponse } from '../types/core';
+import { useAppStore } from '../store/appStore';
 import { notesClient } from './notesClient';
 import { isTauriRuntime } from './transport';
 
@@ -112,6 +114,22 @@ export function subscribeNotesTreeChanged(listener: NotesTreeChangeListener): ()
 }
 
 /**
+ * What an excerpt records about the file it came from. An unverified key may belong to an
+ * earlier version of the file, so it is left out and the engine fills it in once known.
+ */
+export function excerptSource(tab: DocOpenResponse | undefined): {
+  fileId: string | null;
+  canonicalKey: string | null;
+} {
+  // Viewers are not rendered again when the background hash arrives, so ask the store.
+  const live = useAppStore.getState().tabs.find((item) => item.doc_id === tab?.doc_id) ?? tab;
+  return {
+    fileId: live?.file_id ?? null,
+    canonicalKey: live?.identity_verified ? live.canonical_key : null,
+  };
+}
+
+/**
  * Thin shell bridge delegating `doc_ref` creation & placement to headless `omniview-notes`.
  */
 export async function appendDocRefToCanvas(args: {
@@ -122,7 +140,7 @@ export async function appendDocRefToCanvas(args: {
   lineHint?: number | null;
   fileId?: string | null;
   canonicalKey?: string | null;
-  anchorJson?: string | null;
+  anchor?: AnchorCoordinate | null;
   defaults: NotesDefaultTitles;
 }): Promise<string> {
   try {
@@ -138,7 +156,7 @@ export async function appendDocRefToCanvas(args: {
       lineHint: args.lineHint ?? null,
       fileId: args.fileId ?? null,
       canonicalKey: args.canonicalKey ?? null,
-      anchorJson: args.anchorJson ?? null,
+      anchor: args.anchor ?? null,
     });
     setActiveNotesPageId(res.page_id);
     if (!isTauriRuntime()) {

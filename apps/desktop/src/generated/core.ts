@@ -2,7 +2,11 @@
 
 export type JsonValue = number | string | boolean | Array<JsonValue> | { [key in string]: JsonValue } | null;
 
-export type AnchorCoordinate = { "kind": "text_byte_range", start_byte: number, end_byte: number, line_hint: number | null, } | { "kind": "pdf_page_rect", page_index: number, x: number, y: number, w: number, h: number, } | { "kind": "epub_cfi", spine_index: number, cfi: string, } | { "kind": "spreadsheet_cell", sheet: string, row: number, col: number, } | { "kind": "office_paragraph", section_id: string, paragraph_index: number, } | { "kind": "media_timestamp", start_ms: number, end_ms: number | null, } | { "kind": "web_selection", css_selector: string, text_quote: string, url_fragment: string | null, } | { "kind": "custom", format: string, payload: JsonValue, };
+export type AnchorCoordinate = { "kind": "text_byte_range", start_byte: number, end_byte: number,
+/**
+ * Counted from zero, like every other line number in the engine.
+ */
+line_hint: number | null, } | { "kind": "pdf_page_rect", page_index: number, x: number, y: number, w: number, h: number, } | { "kind": "epub_cfi", spine_index: number, cfi: string, } | { "kind": "spreadsheet_cell", sheet: string, row: number, col: number, } | { "kind": "office_paragraph", section_id: string, paragraph_index: number, } | { "kind": "media_timestamp", start_ms: number, end_ms: number | null, } | { "kind": "web_selection", css_selector: string, text_quote: string, url_fragment: string | null, } | { "kind": "custom", format: string, payload: JsonValue, };
 
 export type DocumentCapabilities = { read: boolean, search: boolean, outline: boolean, text_extract: boolean, edit: boolean, export: boolean, };
 
@@ -469,7 +473,7 @@ export type NotesSavePagePatchArgs = { pageId: string, viewport: CanvasViewport 
  */
 expectedDeletes?: NotesDeleteVersions | null, sourceViewId?: string | null, };
 
-export type NotesAppendDocRefArgs = { pageId?: string | null, defaultNotebookTitle: string, defaultSectionTitle: string, defaultPageTitle: string, title: string, sourceUri: string, viewerKind?: string | null, excerpt: string, lineHint?: number | null, fileId?: string | null, canonicalKey?: string | null, anchorJson?: string | null, };
+export type NotesAppendDocRefArgs = { pageId?: string | null, defaultNotebookTitle: string, defaultSectionTitle: string, defaultPageTitle: string, title: string, sourceUri: string, viewerKind?: string | null, excerpt: string, lineHint?: number | null, fileId?: string | null, canonicalKey?: string | null, anchor?: AnchorCoordinate | null, };
 
 export type NotesAppendBlockResult = { page_id: string, block: CanvasBlockDto, };
 

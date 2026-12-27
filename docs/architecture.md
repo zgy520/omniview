@@ -336,11 +336,12 @@ pub enum AnchorCoordinate {
     TextByteRange {
         start_byte: u64,
         end_byte: u64,
+        /// 从 0 起算；界面显示时加 1
         line_hint: Option<u64>,
     },
     PdfPageRect {
         page_index: u32,
-        /// 归一化坐标 [0.0, 1.0]，与 DPI/缩放无关
+        /// 归一化坐标 [0.0, 1.0]，与 DPI/缩放无关；`0,0,1,1` 表示整页
         x: f32,
         y: f32,
         w: f32,
@@ -377,6 +378,20 @@ pub enum AnchorCoordinate {
     },
 }
 ```
+
+#### 摘录卡片的锚点（ADR-026）
+
+`notes_append_doc_ref` 的 `anchor` 参数为 `AnchorCoordinate | null`，与阅读进度、书签写法相同。块内以 JSON 字符串保存，`doc_ref` 的 `schema_version` 为 2；版本 1 在读取、保存、导入和导出时转换，不做数据库迁移。保存时已知类型必须合法，未知类型原样保留。`office_paragraph` 的 `section_id` 取 `docx` 或 `slide`。
+
+`Custom` 的内置格式名，均从 0 起算：
+
+| `format` | `payload` | 用途 |
+| --- | --- | --- |
+| `omniview.text_line` | `{ line }` | 无法确定字节位置的文本行 |
+| `omniview.sheet_index` | `{ sheet_index, row, col }` | 旧卡片，只知道工作表序号 |
+| `omniview.legacy` | 旧锚点原文 | 无法解释的旧坐标，只打开文件 |
+
+来源内容变化后先跳到原位置。文本在前后 2,000 行内查找摘录，唯一匹配才移动；无法确认时提示位置可能不准确，不改写卡片。见 [ADR-026](adr/026-standard-anchors-for-excerpts.md)。
 
 #### 书签写意图（ADR-021）
 

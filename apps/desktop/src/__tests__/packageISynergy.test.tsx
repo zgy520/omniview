@@ -1,6 +1,10 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { lineByteRange, editorLineStart, offsetFromByte } from '../utils/textAnchor';
-import { parseAnchorJsonToJumpTarget, subscribeViewerJump, publishViewerJump, consumePendingViewerJump } from '../utils/viewerJumpBus';
+import { lineByteRange, editorLineStart, locateExcerpt, offsetFromByte } from '../utils/textAnchor';
+import { contentDiffers } from '../utils/contentDiffers';
+import {
+  consumePendingViewerJump, parseStoredAnchor, publishViewerJump, sheetPosition, subscribeViewerJump,
+  textLineAnchor, textPosition,
+} from '../utils/viewerJumpBus';
 import {
   clearFileClipboard,
   getFileClipboard,
@@ -51,33 +55,41 @@ describe('Package I synergy & lifecycle regressions', () => {
     });
   });
 
-  it('parses epub_chapter spine_index and 1-based text_line anchors', () => {
-    const epubTarget = parseAnchorJsonToJumpTarget(
-      'file:///D:/book.epub',
-      JSON.stringify({
-        kind: 'epub_chapter',
-        spine_index: 4,
-        chapter_title: 'Chapter 1',
-        block_index: 7,
-      }),
-    );
-    expect(epubTarget).toEqual({
-      kind: 'epub_chapter',
-      uri: 'file:///D:/book.epub',
-      spineIndex: 4,
-      chapterTitle: 'Chapter 1',
-      blockIndex: 7,
-    });
+  it('reads stored anchors: known positions, renamed or missing sheets, unknown and broken ones', () => {
+    const line = (raw: unknown) => {
+      const anchor = parseStoredAnchor(JSON.stringify(raw));
+      return anchor && textPosition(anchor);
+    };
+    expect(line({ kind: 'text_byte_range', start_byte: 3, end_byte: 9, line_hint: 0 }))
+      .toEqual({ line: 0, startByte: 3 });
+    expect(line(textLineAnchor(14))).toEqual({ line: 14 });
+    expect(line({ kind: 'custom', format: 'omniview.legacy', payload: { line: 4 } })).toBeNull();
+    expect(line({ kind: 'later' })).toBeNull();
+    expect(parseStoredAnchor('{')).toBeNull();
+    expect(parseStoredAnchor('null')).toBeNull();
 
-    const textTarget = parseAnchorJsonToJumpTarget(
-      'file:///D:/notes.md',
-      JSON.stringify({ kind: 'text_byte_range', line_hint: 15 }),
-    );
-    expect(textTarget).toEqual({
-      kind: 'text_line',
-      uri: 'file:///D:/notes.md',
-      line: 15,
+    const sheets = [{ name: 'Moved here' }, { name: 'Data' }];
+    expect(sheetPosition({ kind: 'spreadsheet_cell', sheet: 'Data', row: 8, col: 2 }, sheets))
+      .toEqual({ sheetIndex: 1, row: 8, col: 2 });
+    expect(sheetPosition({ kind: 'spreadsheet_cell', sheet: 'Gone', row: 8, col: 2 }, sheets)).toBeNull();
+    const old = (sheet_index: number) => ({
+      kind: 'custom' as const, format: 'omniview.sheet_index', payload: { sheet_index, row: 8, col: 2 },
     });
+    expect(sheetPosition(old(1), sheets)).toEqual({ sheetIndex: 1, row: 8, col: 2 });
+    expect(sheetPosition(old(5), sheets)).toBeNull();
+  });
+
+  it('follows a quoted passage only when it is found in one place', () => {
+    const rows = (...texts: string[]) => texts.map((text, i) => ({ text, line_number: 10 + i }));
+    expect(locateExcerpt(rows('a', 'quote here', 'b'), 11, 'quote')).toEqual({ line: 11, certain: true });
+    // Also elsewhere, but still where it was.
+    expect(locateExcerpt(rows('quote', 'quote', 'quote'), 11, 'quote')).toEqual({ line: 11, certain: true });
+    expect(locateExcerpt(rows('a', 'b', '', 'x first', 'second y'), 10, 'first\r\nsecond'))
+      .toEqual({ line: 13, certain: true });
+    expect(locateExcerpt(rows('quote', 'a', 'quote'), 11, 'quote')).toEqual({ line: 11, certain: false });
+    expect(locateExcerpt(rows('quote quote', 'a'), 11, 'quote')).toEqual({ line: 11, certain: false });
+    expect(locateExcerpt(rows('a', 'b'), 11, 'quote')).toEqual({ line: 11, certain: false });
+    expect(locateExcerpt([], 11, 'quote')).toEqual({ line: 11, certain: false });
   });
 
   it('retains UTF-8 byte columns across CRLF and targets only the opened view', () => {
@@ -85,15 +97,12 @@ describe('Package I synergy & lifecycle regressions', () => {
     const row = { text, line_number: 0, total_line_bytes: 10, byte_offset: 0 };
     expect(lineByteRange(row, 'UTF-8', 3, 5)).toEqual({ start_byte: 3, end_byte: 9 });
     const base = editorLineStart(text + '\n', 'utf8', 'crlf', 0);
-    const range = lineByteRange({ ...row, byte_offset: base, line_number: 1 }, 'UTF-8', 3, 5);
+    const range = lineByteRange({ ...row, byte_offset: base, line_number: 1 }, 'UTF-8', 3, 5)!;
     expect(range).toEqual({ start_byte: 15, end_byte: 21 });
     expect(offsetFromByte(text, 'utf8', 15 - base)).toBe(3);
     expect(offsetFromByte(text, 'utf8', 16 - base)).toBeNull();
     const uri = 'file:///D:/pair.txt';
-    const target = parseAnchorJsonToJumpTarget(uri, JSON.stringify({
-      kind: 'text_byte_range', line_hint: 2, ...range,
-    }))!;
-    expect(target).toMatchObject({ line: 2, startByte: 15, endByte: 21 });
+    const target = { uri, anchor: { kind: 'text_byte_range' as const, ...range, line_hint: 1 } };
     const other = vi.fn();
     const stop = subscribeViewerJump(uri, other, 2);
     publishViewerJump(target, 4);
@@ -101,6 +110,17 @@ describe('Package I synergy & lifecycle regressions', () => {
     expect(consumePendingViewerJump(uri, 2)).toBeNull();
     expect(consumePendingViewerJump(uri, 4)).toEqual(target);
     stop();
+  });
+
+  it('tells a changed source only from a verified key', async () => {
+    const doc = makeDocTab(7, 'file:///D:/a.txt', 'a.txt');
+    useAppStore.setState({ tabs: [{ ...doc, canonical_key: 'old', identity_verified: false }] });
+    expect(await contentDiffers(7, null)).toBe(false);
+    const pending = contentDiffers(7, 'old');
+    useAppStore.setState({ tabs: [{ ...doc, canonical_key: 'new', identity_verified: true }] });
+    expect(await pending).toBe(true);
+    expect(await contentDiffers(7, 'new')).toBe(false);
+    expect(await contentDiffers(8, 'new')).toBe(false);
   });
 
   it('syncs explorer fileClipboard across windows via localStorage storage events', () => {

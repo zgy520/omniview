@@ -44,7 +44,8 @@ export function blockEqual(a: CanvasBlockDto, b: CanvasBlockDto): boolean {
 
 /**
  * Everything the user edits. Leaves out `attachment_ids`, which follow from the payload:
- * storage drops the ones it does not know, so they are no sign of a competing edit.
+ * storage drops the ones it does not know, so they are no sign of a competing edit. The
+ * identity of a quoted file is left out too: the engine completes it in the background.
  */
 export function blockContentEqual(a: CanvasBlockDto, b: CanvasBlockDto): boolean {
   return (
@@ -54,8 +55,6 @@ export function blockContentEqual(a: CanvasBlockDto, b: CanvasBlockDto): boolean
     a.h === b.h &&
     a.z_index === b.z_index &&
     a.payload_json === b.payload_json &&
-    (a.file_id ?? null) === (b.file_id ?? null) &&
-    (a.canonical_key ?? null) === (b.canonical_key ?? null) &&
     a.source_uri === b.source_uri &&
     a.anchor_json === b.anchor_json &&
     Boolean(a.source_missing) === Boolean(b.source_missing) &&

@@ -47,7 +47,7 @@ export function DocRefBlock({
 
   const effectiveUri = sourceUri ?? payload.sourceUri;
   const effectiveTitle = (sourceUri && refBasenameFromUri(sourceUri)) || payload.title;
-  const missing = Boolean(sourceMissing);
+  const missing = Boolean(sourceMissing) || !effectiveUri;
   const canEdit = Boolean(onEditUri && isLightweightEditableExt(effectiveTitle));
   const accentColor =
     payload.viewerKind === 'pdf'

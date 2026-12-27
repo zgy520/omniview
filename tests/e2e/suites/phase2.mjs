@@ -508,7 +508,7 @@ export const phase2 = [
         const invoke = shell.invoke.bind(shell);
         shell.invoke = async (command, args, options) => {
           const result = await invoke(command, args, options);
-          if (command === 'notes_append_doc_ref') window.lastRef = { ...args, range: JSON.parse(args.anchorJson) };
+          if (command === 'notes_append_doc_ref') window.lastRef = { ...args, range: args.anchor };
           return result;
         };
         return true;

@@ -28,7 +28,7 @@ import {
   confirmCloseViewsDetailed,
   hasDirtyViews,
 } from '../utils/dirtyGuardRegistry';
-import { publishViewerJump } from '../utils/viewerJumpBus';
+import { publishViewerJump, textLineAnchor } from '../utils/viewerJumpBus';
 import { isLightweightEditableExt } from '../utils/lightweightEditing';
 import { createEditorDraftTab } from '../viewers/viewRegistry';
 
@@ -240,7 +240,7 @@ export function useEditorDraftLifecycle({
         return next;
       });
       if (typeof line === 'number' && line > 1 && existingTab?.uri.startsWith('file:')) {
-        publishViewerJump({ kind: 'text_line', uri: existingTab.uri, line }, docId < 0 ? undefined : docId);
+        publishViewerJump({ uri: existingTab.uri, anchor: textLineAnchor(line - 1) }, docId < 0 ? undefined : docId);
       }
       if (docId < 0) {
         useAppStore.getState().closeTab(docId);

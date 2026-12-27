@@ -366,7 +366,7 @@ pub(crate) async fn notes_append_doc_ref(
     line_hint: Option<u64>,
     file_id: Option<String>,
     canonical_key: Option<String>,
-    anchor_json: Option<String>,
+    anchor: Option<omniview_core::AnchorCoordinate>,
 ) -> Result<NotesAppendBlockResult, AppError> {
     spawn_engine(&state, move |engine| {
         engine.notes_append_doc_ref_args(NotesAppendDocRefArgs {
@@ -381,7 +381,7 @@ pub(crate) async fn notes_append_doc_ref(
             line_hint,
             file_id,
             canonical_key,
-            anchor_json,
+            anchor,
         })
     })
     .await

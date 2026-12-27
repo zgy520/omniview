@@ -2,12 +2,14 @@ import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ContextMenu } from '../ContextMenu';
 import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
+import type { AnchorCoordinate } from '../../types/core';
 
 export interface PdfSelectionMenuState {
   x: number;
   y: number;
   text: string;
   pageIndex: number;
+  anchor: Extract<AnchorCoordinate, { kind: 'pdf_page_rect' }>;
 }
 
 interface PdfSelectionContextMenuProps {
@@ -16,7 +18,7 @@ interface PdfSelectionContextMenuProps {
   onCopySmart: (text: string) => void;
   onSearchSelection: (text: string) => void;
   onAddBookmark?: (text: string, pageIndex: number) => void;
-  onExcerptToCanvas?: (text: string, pageIndex: number) => void;
+  onExcerptToCanvas?: (text: string, anchor: PdfSelectionMenuState['anchor']) => void;
   onClose: () => void;
 }
 
@@ -114,7 +116,7 @@ export function PdfSelectionContextMenu({
           role="menuitem"
           data-testid="pdf-ctx-excerpt-canvas"
           onClick={() => {
-            onExcerptToCanvas(menu.text, menu.pageIndex);
+            onExcerptToCanvas(menu.text, menu.anchor);
             onClose();
           }}
           className="ov-menu-item justify-between"

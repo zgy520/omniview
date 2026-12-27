@@ -2123,6 +2123,7 @@
     "docref_locate": "위치 찾기",
     "docref_edit": "편집",
     "docref_missing": "원본 파일이 없거나 이동됨(발췌 보존)",
+    "docref_source_changed": "원본이 변경되어 위치가 정확하지 않을 수 있습니다",
     "export_to_file": "파일로 저장",
     "snapshot_send_to_canvas": "캔버스로 보내기",
     "palette_group": "자유 캔버스",

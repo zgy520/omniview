@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import {
   CORE_COMMANDS,
+  type AnchorCoordinate,
   type NotePageSnapshot,
   type NotePageSummary,
   type NoteSectionSummary,
@@ -140,7 +141,7 @@ export const notesClient = {
     lineHint?: number | null;
     fileId?: string | null;
     canonicalKey?: string | null;
-    anchorJson?: string | null;
+    anchor?: AnchorCoordinate | null;
   }): Promise<NotesAppendBlockResult> {
     return invokeCoreCommand(CORE_COMMANDS.notesAppendDocRef, {
       pageId: args.pageId ?? null,
@@ -154,7 +155,7 @@ export const notesClient = {
       lineHint: args.lineHint ?? null,
       fileId: args.fileId ?? null,
       canonicalKey: args.canonicalKey ?? null,
-      anchorJson: args.anchorJson ?? null,
+      anchor: args.anchor ?? null,
     });
   },
 

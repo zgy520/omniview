@@ -2123,6 +2123,7 @@
     "docref_locate": "Localiser",
     "docref_edit": "Modifier",
     "docref_missing": "Fichier source introuvable ; extrait conservé",
+    "docref_source_changed": "La source a été modifiée. La position peut être inexacte.",
     "export_to_file": "Enregistrer en fichier",
     "snapshot_send_to_canvas": "Envoyer au canevas",
     "palette_group": "Canevas de notes",

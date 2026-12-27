@@ -2123,6 +2123,7 @@
     "docref_locate": "Locate",
     "docref_edit": "Edit",
     "docref_missing": "Source file missing; excerpt preserved",
+    "docref_source_changed": "The source has changed. This position may be off.",
     "export_to_file": "Save to File",
     "snapshot_send_to_canvas": "Send to Canvas",
     "palette_group": "Notes Canvas",

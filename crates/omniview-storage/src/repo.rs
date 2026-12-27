@@ -1293,6 +1293,7 @@ impl StorageRepo {
                        AND NOT EXISTS (SELECT 1 FROM device_file_bindings b WHERE b.file_id = f.id)
                        AND NOT EXISTS (SELECT 1 FROM bookmarks bm WHERE bm.file_id = f.id)
                        AND NOT EXISTS (SELECT 1 FROM reading_states r WHERE r.file_id = f.id)
+                       AND NOT EXISTS (SELECT 1 FROM canvas_block_refs cr WHERE cr.file_id = f.id)
                      ORDER BY f.updated_at ASC
                      LIMIT ?2
                  );",
@@ -2148,7 +2149,10 @@ fn accept_appended(
 
 /// Follows `merged_into_file_id` from a tombstone to the live identity row.
 /// Returns `None` for missing rows, dead ends, or cycles (bounded hops).
-fn resolve_live_file_id(conn: &Connection, file_id: &str) -> Result<Option<String>, AppError> {
+pub(crate) fn resolve_live_file_id(
+    conn: &Connection,
+    file_id: &str,
+) -> Result<Option<String>, AppError> {
     let mut current = file_id.to_string();
     for _ in 0..8 {
         let row: Option<(Option<String>, Option<String>)> = conn
@@ -2182,6 +2186,7 @@ fn now_epoch_secs() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use omniview_core::NotesStoragePort;
     use std::fs;
 
     fn first_action(repo: &StorageRepo, device: &str) -> ReadingOrder {
@@ -3715,7 +3720,61 @@ mod tests {
                 params![old],
             )
             .unwrap();
+            // Quoted on a canvas -> kept. Hashed later under another record -> the card finds it.
+            conn.execute_batch(
+                "INSERT INTO files VALUES ('kept-ref', 'fp', NULL, NULL, 10, 'log', 'r.log', 'h', NULL, 1, 1, NULL);
+                 INSERT INTO files VALUES ('merged', 'fp', NULL, NULL, 10, 'log', 'm.log', 'h', 'h2', 1, 1, 'canon');",
+            )
+            .unwrap();
         }
+        repo.create_notebook("nb", "N", "dev-win", "1", 1).unwrap();
+        repo.create_section("sec", "nb", "S", "dev-win", "1", 1)
+            .unwrap();
+        repo.create_page("pg", "sec", "P", "dev-win", "1", 1)
+            .unwrap();
+        let quote = |file_id: &str| omniview_core::CanvasBlockDto {
+            id: format!("quote-{file_id}"),
+            page_id: "pg".into(),
+            block_type: "doc_ref".into(),
+            x: 0.0,
+            y: 0.0,
+            w: 300.0,
+            h: 150.0,
+            z_index: 1,
+            payload_json: "{}".into(),
+            attachment_ids: vec![],
+            file_id: Some(file_id.into()),
+            canonical_key: None,
+            source_uri: None,
+            anchor_json: None,
+            source_missing: false,
+            fallback_text: None,
+            schema_version: 2,
+            updated_at: 1,
+        };
+        repo.apply_page_patch(
+            &omniview_core::NotesSavePagePatchArgs {
+                page_id: "pg".into(),
+                viewport: None,
+                upsert_blocks: vec![quote("kept-ref"), quote("merged")],
+                delete_block_ids: vec![],
+                upsert_edges: vec![],
+                delete_edge_ids: vec![],
+                expected_deletes: None,
+                source_view_id: None,
+            },
+            "dev-win",
+            "2",
+            2,
+        )
+        .unwrap();
+        let key_of = |id: &str| {
+            let page = repo.load_page("pg", "dev-win").unwrap();
+            let block = page.blocks.into_iter().find(|b| b.id == id).unwrap();
+            block.canonical_key
+        };
+        assert_eq!(key_of("quote-merged").as_deref(), Some("blake3:abc"));
+        assert_eq!(key_of("quote-kept-ref"), None);
         assert_eq!(repo.cleanup_orphan_identities(now).unwrap(), 1);
         let remaining: Vec<String> = {
             let conn = repo.lock_reader();
@@ -3723,7 +3782,10 @@ mod tests {
             let rows = stmt.query_map([], |r| r.get::<_, String>(0)).unwrap();
             rows.map(|r| r.unwrap()).collect()
         };
-        assert_eq!(remaining, vec!["canon", "fresh", "kept-bm"]);
+        assert_eq!(
+            remaining,
+            vec!["canon", "fresh", "kept-bm", "kept-ref", "merged"]
+        );
         drop(repo);
         let _ = fs::remove_dir_all(&dir);
     }

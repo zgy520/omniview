@@ -43,6 +43,25 @@ describe('CanvasBlockRegistry', () => {
     }
   });
 
+  it('shows cards from a shared archive by name, with nothing to open', () => {
+    const ctx = {
+      pageId: 'pg-reg', selected: false, editing: false, onChangePayload: vi.fn(), onExitEdit: vi.fn(),
+      onExportTextToFile: vi.fn(), onOpenLightbox: vi.fn(), onJumpToRef: vi.fn(), onOpenUri: vi.fn(),
+    };
+    const show = (block: CanvasBlockDto) => render(<>{renderCanvasBlockContent({ ...ctx, block }, () => 'unknown')}</>);
+
+    const quote = show(makeBlock('doc_ref', { title: 'plan.pdf', excerpt: 'kept words' }));
+    expect(quote.container).toHaveTextContent('plan.pdf');
+    expect(quote.container).toHaveTextContent('kept words');
+    expect(screen.getByTestId('canvas-docref-jump-btn')).toBeDisabled();
+    quote.unmount();
+
+    const file = show(makeBlock('file', { title: 'plan.pdf', sizeBytes: 7 }));
+    expect(file.container).toHaveTextContent('plan.pdf');
+    expect(screen.getByTestId('canvas-file-open-btn')).toBeDisabled();
+    expect(screen.getByTestId('canvas-file-missing-badge')).toBeInTheDocument();
+  });
+
   it('supports registering and cleanly unregistering custom plugin block types', () => {
     const block = makeBlock(
       'plugin.mindmap',

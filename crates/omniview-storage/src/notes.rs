@@ -1,4 +1,4 @@
-use crate::repo::StorageRepo;
+use crate::repo::{resolve_live_file_id, StorageRepo};
 use omniview_core::{
     relocate_uri_str, uri_matches_target, AppError, CanvasAttachmentDto, CanvasBlockDto,
     CanvasEdgeDto, CanvasViewport, ErasedTrash, NotePageSnapshot, NotePageSummary,
@@ -2133,8 +2133,21 @@ impl NotesStoragePort for StorageRepo {
                 })
                 .map_err(|e| db_err("query page block refs", e))?;
             for row in rows {
-                let (block_id, ref_tuple) = row.map_err(|e| db_err("read page block ref", e))?;
-                ref_map.insert(block_id, ref_tuple);
+                let (block_id, mut refs): (String, RefRow) =
+                    row.map_err(|e| db_err("read page block ref", e))?;
+                // The file was not hashed yet when it was quoted. Its record may know by now.
+                if let (Some(file_id), None) = (&refs.0, &refs.1) {
+                    if let Some(live) = resolve_live_file_id(&conn, file_id)? {
+                        refs.1 = conn
+                            .query_row(
+                                "SELECT canonical_key FROM files WHERE id = ?1",
+                                params![live],
+                                |row| row.get(0),
+                            )
+                            .map_err(|e| db_err("read quoted file key", e))?;
+                    }
+                }
+                ref_map.insert(block_id, refs);
             }
         }
 

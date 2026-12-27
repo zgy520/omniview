@@ -85,7 +85,16 @@ function clampSheetZoom(z: number): number {
   return Math.max(MIN_SHEET_ZOOM, Math.min(MAX_SHEET_ZOOM, Math.round(z * 100) / 100));
 }
 
+/** A cell to show, in file coordinates. A new `seq` repeats the request. */
+export interface SheetJump {
+  sheetIndex: number;
+  row: number;
+  col: number;
+  seq: number;
+}
+
 export interface SpreadsheetCanvasViewProps {
+  jump?: SheetJump | null;
   progress?: import('../../utils/readingProgress').ReadingProgress;
   docId: number;
   info: OfficeDocumentInfo;
@@ -110,6 +119,7 @@ export interface SpreadsheetCanvasViewProps {
 }
 
 export function SpreadsheetCanvasView({
+  jump,
   progress,
   docId,
   info,
@@ -1247,7 +1257,7 @@ export function SpreadsheetCanvasView({
   );
 
   const showSearchHit = useCallback(
-    (hit: WorkbookSearchHit, action?: number) => {
+    (hit: Pick<WorkbookSearchHit, 'docId' | 'sheetIndex' | 'row' | 'col'>, action?: number) => {
       if (hit.docId !== docId) return;
       if (action !== undefined && progress && progress.current() >= action) return;
       const scrollRowStart = Math.max(0, hit.row - Math.max(2, freezeRows));
@@ -1308,6 +1318,22 @@ export function SpreadsheetCanvasView({
       viewRow,
     ],
   );
+
+  // A cell quoted on the canvas is shown like a search hit: other sheets, hidden and filtered
+  // rows included. The sheet can have shrunk since. One that is still loading clamps by itself.
+  const showJumpRef = useRef((_jump: SheetJump) => {});
+  showJumpRef.current = ({ sheetIndex: target, row, col }) => {
+    const size = target === sheetIndex ? sheetMeta : null;
+    showSearchHit({
+      docId,
+      sheetIndex: target,
+      row: size && size.totalRows > 0 ? Math.min(row, size.totalRows - 1) : row,
+      col: size && size.totalCols > 0 ? Math.min(col, size.totalCols - 1) : col,
+    });
+  };
+  useEffect(() => {
+    if (jump) showJumpRef.current(jump);
+  }, [jump]);
 
   // Cross-sheet search jump rollback / completion.
   useEffect(() => {

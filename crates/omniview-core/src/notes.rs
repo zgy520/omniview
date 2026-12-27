@@ -501,7 +501,7 @@ pub struct NotesAppendDocRefArgs {
     pub canonical_key: Option<String>,
     #[serde(default)]
     #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
-    pub anchor_json: Option<String>,
+    pub anchor: Option<crate::AnchorCoordinate>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
