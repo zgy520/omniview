@@ -135,6 +135,26 @@ describe('P2-09 canvas performance, culling & open export', () => {
     vi.clearAllMocks();
   });
 
+  it('indexes very large objects once and preserves hit order across grid boundaries', () => {
+    const [seed] = buildStressSnapshot(1, 0).blocks;
+    const near = { ...seed!, id: 'near', x: 5, y: 5, w: 45, h: 45 };
+    const huge = { ...near, id: 'huge', x: -100, y: -100, w: 1e9, h: 1e9 };
+    const far = { ...near, id: 'far', x: 1e24 };
+    const index = new SpatialGridIndex();
+    index.rebuild([huge, near, far]);
+    expect(index.hitTestPoint(10, 10)).toBe('near');
+    expect(index.hitTestPoint(1e8, 20)).toBe('huge');
+    expect(index.hitTestPoint(1e24, 20)).toBe('far');
+    expect(index.queryRect({ x: 1e24, y: 0, w: 100, h: 80 })).toEqual(['far']);
+    expect(index.queryRect({ x: 0, y: 0, w: 1e25, h: 1e20 })).toEqual(['huge', 'near', 'far']);
+    expect(index.visibleBlocks(near, 'far')).toEqual([huge, near, far]);
+    index.rebuild([near, huge]);
+    expect(index.hitTestPoint(10, 10)).toBe('huge');
+    expect(index.visibleBlocks(near, null)).toEqual([near, huge]);
+    index.rebuild([near]);
+    expect(index.hitTestPoint(1e8, 20)).toBeNull();
+  });
+
   it('handles 1,000 mixed blocks with bounded DOM culling and fast viewport queries', async () => {
     const snap = buildStressSnapshot(1000, 200);
     const index = new SpatialGridIndex();
@@ -183,6 +203,8 @@ describe('P2-09 canvas performance, culling & open export', () => {
       expect(mountedBlocks.length).toBeLessThan(120);
       // Overscan covers viewport but never mounts the full 1,000-block world at once.
       expect(mountedBlocks.length).toBeLessThan(snap.blocks.length / 5);
+      fireEvent.keyDown(screen.getByTestId('notes-canvas-stage-root'), { key: 'a', ctrlKey: true });
+      expect(container.querySelectorAll('[data-block-id]')).toHaveLength(mountedBlocks.length);
     } finally {
       HTMLElement.prototype.getBoundingClientRect = origGetRect;
     }

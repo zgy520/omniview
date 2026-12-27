@@ -1,4 +1,4 @@
-import type { MouseEvent } from 'react';
+import { memo, type MouseEvent } from 'react';
 import type { CanvasBlockDto, CanvasEdgeDto } from '../../generated/core';
 import { canvasColor, parseEdgeStyle } from './blockSchemas';
 import { buildEdgePath, portPoint } from './canvasGeometry';
@@ -21,7 +21,7 @@ export interface CanvasEdgeLayerProps {
   onSelectEdge: (edgeId: string) => void;
 }
 
-export function CanvasEdgeLayer({
+export const CanvasEdgeLayer = memo(function CanvasEdgeLayer({
   pageId,
   edges,
   blockMap,
@@ -125,7 +125,7 @@ export function CanvasEdgeLayer({
       )}
     </svg>
   );
-}
+});
 
 export interface CanvasEdgeHandlesProps {
   edge: CanvasEdgeDto;

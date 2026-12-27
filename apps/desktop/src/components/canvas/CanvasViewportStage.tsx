@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type {
   CanvasBlockDto,
@@ -211,6 +211,15 @@ const TABLE_RESIZE_HANDLES: readonly ResizeHandle[] = ['w', 'e'];
 
 /** Tools that act on the page, also when the pointer is over a block. */
 const PAGE_TOOLS: ReadonlySet<CanvasToolMode> = new Set(['pan', 'insert_space', 'shape']);
+const KNOWN_BLOCK_TYPES = new Set(['text', 'image', 'link', 'audio', 'video', 'file', 'doc_ref', 'shape', 'table']);
+
+// Panning moves the world container. Only newly visible or changed blocks need rendering.
+const CanvasBlockItem = memo(function CanvasBlockItem({ block, render }: {
+  block: CanvasBlockDto;
+  render: (block: CanvasBlockDto) => ReactNode;
+}) {
+  return render(block);
+});
 
 function canFill(block: CanvasBlockDto): boolean {
   return block.block_type === 'shape' && !isLineShape(parseShapePayload(block.payload_json).kind);
@@ -429,9 +438,10 @@ export function CanvasViewportStage({
   edgesRef.current = edges;
   const viewportRef = useRef(viewport);
   viewportRef.current = viewport;
+  // The page effect fills the baseline. Never rebuild it while rendering a pan frame.
   const lastSavedRef = useRef<CanvasBaseline>({
-    blocks: new Map(pageSnapshot.blocks.map((b) => [b.id, b])),
-    edges: new Map(pageSnapshot.edges.map((e) => [e.id, e])),
+    blocks: new Map(),
+    edges: new Map(),
     viewport: pageSnapshot.viewport,
   });
 
@@ -545,8 +555,8 @@ export function CanvasViewportStage({
       if (navigator.locks) await navigator.locks.request('omniview:notes:' + pageId, write);
       else await write();
       lastSavedRef.current = {
-        blocks: new Map(curBlocks.map((b) => [b.id, { ...b }])),
-        edges: new Map(curEdges.map((e) => [e.id, { ...e }])),
+        blocks: curBlockMap,
+        edges: curEdgeMap,
         viewport: { ...curVp },
       };
       setConflict(false);
@@ -566,7 +576,14 @@ export function CanvasViewportStage({
   }, [pageId, viewId]);
 
   const flushSave = useCallback(async (): Promise<boolean> => {
-    if (inFlight.current) return inFlight.current;
+    if (inFlight.current) {
+      if (!(await inFlight.current)) return false;
+      // A later pan can finish while the previous patch awaits its acknowledgement.
+      const saved = lastSavedRef.current.viewport;
+      const now = viewportRef.current;
+      if (saved.x === now.x && saved.y === now.y && saved.zoom === now.zoom) return true;
+      return flushSave();
+    }
     const pending = saveSnapshot();
     inFlight.current = pending;
     try {
@@ -581,8 +598,11 @@ export function CanvasViewportStage({
 
   const scheduleSave = useCallback(() => {
     revision.current++;
-    dirtyRef.current = true;
-    notifyDirtyGuardChanged();
+    if (!dirtyRef.current) {
+      dirtyRef.current = true;
+      setSaveState('saving');
+      notifyDirtyGuardChanged();
+    }
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
     }
@@ -1271,13 +1291,21 @@ export function CanvasViewportStage({
     // Try again now: a conflict is only explained, and can only be settled, after a save.
     if (restored) scheduleSave();
     return () => {
-      if (dirtyRef.current) {
+      if (dirtyRef.current || saveTimerRef.current !== null || inFlight.current) {
+        const contentPending = dirtyRef.current;
         const settled = flushSave();
         const copy = {
           pageId, settled, baseline: () => lastSavedRef.current,
           blocks: blocksRef.current, edges: edgesRef.current, viewport: viewportRef.current,
         };
         pendingCanvasSaves.set(viewId, copy);
+        // Reopening this tab must await its position, but panning alone needs no close prompt.
+        if (!contentPending) {
+          void settled.finally(() => {
+            if (pendingCanvasSaves.get(viewId) === copy) pendingCanvasSaves.delete(viewId);
+          });
+          return;
+        }
         const release = () => {
           if (pendingCanvasSaves.get(viewId) === copy) pendingCanvasSaves.delete(viewId);
           unregister();
@@ -1292,9 +1320,6 @@ export function CanvasViewportStage({
           discard: release,
         });
         void settled.then((ok) => { if (ok) release(); });
-      } else if (saveTimerRef.current !== null) {
-        window.clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = null;
       }
     };
   }, [pageId, flushSave, scheduleSave, viewId]);
@@ -1434,18 +1459,11 @@ export function CanvasViewportStage({
     const padY = stageSize.h / viewport.zoom;
     const worldX = -viewport.x / viewport.zoom;
     const worldY = -viewport.y / viewport.zoom;
-    const visibleIds = new Set(
-      spatialRef.current.queryRect({
-        x: worldX - padX,
-        y: worldY - padY,
-        w: stageSize.w / viewport.zoom + padX * 2,
-        h: stageSize.h / viewport.zoom + padY * 2,
-      }),
-    );
-    return indexedBlocks
-      .filter((b) => visibleIds.has(b.id) || selectedBlockIds.has(b.id) || editingBlockId === b.id)
-      .sort((a, b) => stackOrder(a) - stackOrder(b));
-  }, [capturing, indexedBlocks, editingBlockId, selectedBlockIds, stageSize.h, stageSize.w, viewport.x, viewport.y, viewport.zoom]);
+    // Selection is model state. Only an active editor needs its DOM (caret/IME) offscreen.
+    return spatialRef.current.visibleBlocks({
+      x: worldX - padX, y: worldY - padY, w: padX * 3, h: padY * 3,
+    }, editingBlockId);
+  }, [capturing, indexedBlocks, editingBlockId, stageSize.h, stageSize.w, viewport.x, viewport.y, viewport.zoom]);
 
   const blockMap = useMemo(() => new Map(blocks.map((b) => [b.id, b])), [blocks]);
   const normalizedSearchQuery = searchQuery.trim().toLowerCase();
@@ -1459,11 +1477,15 @@ export function CanvasViewportStage({
       });
   }, [blocks, normalizedSearchQuery]);
   const searchMatchIdSet = useMemo(
-    () => new Set(searchMatches.map((b) => b.id)),
+    () => searchMatches.length ? new Set(searchMatches.map((b) => b.id)) : null,
     [searchMatches],
   );
   const activeSearchMatch =
     searchMatches.length > 0 ? searchMatches[searchIndex % searchMatches.length] ?? null : null;
+  const selectEdge = useCallback((edgeId: string) => {
+    setSelectedEdgeId(edgeId);
+    setSelectedBlockIds(new Set());
+  }, []);
   const selectedEdge = useMemo(
     () => (selectedEdgeId ? edges.find((e) => e.id === selectedEdgeId) ?? null : null),
     [edges, selectedEdgeId],
@@ -1572,8 +1594,10 @@ export function CanvasViewportStage({
     const canvas = bgCanvasRef.current;
     if (!canvas) return;
     const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
-    canvas.width = Math.floor(stageSize.w * dpr);
-    canvas.height = Math.floor(stageSize.h * dpr);
+    const width = Math.floor(stageSize.w * dpr);
+    const height = Math.floor(stageSize.h * dpr);
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
@@ -1589,13 +1613,14 @@ export function CanvasViewportStage({
         ctx.globalAlpha = 0.55;
         const offsetX = ((viewport.x % step) + step) % step;
         const offsetY = ((viewport.y % step) + step) % step;
+        ctx.beginPath();
         for (let y = offsetY; y < stageSize.h; y += step) {
           for (let x = offsetX; x < stageSize.w; x += step) {
-            ctx.beginPath();
+            ctx.moveTo(x + 0.9, y);
             ctx.arc(x, y, 0.9, 0, Math.PI * 2);
-            ctx.fill();
           }
         }
+        ctx.fill();
         ctx.globalAlpha = 1;
       }
     } else if (paperStyle === 'lines') {
@@ -1838,9 +1863,9 @@ export function CanvasViewportStage({
   }, [deleteBlocks, pushHistory, scheduleSave, selectedBlockIds, selectedEdgeId]);
 
   const zoomAt = useCallback(
-    (nextZoomRaw: number, anchorSx?: number, anchorSy?: number) => {
-      const nextZoom = clampZoom(nextZoomRaw);
+    (target: number | ((current: number) => number), anchorSx?: number, anchorSy?: number) => {
       setViewport((vp) => {
+        const nextZoom = clampZoom(typeof target === 'number' ? target : target(vp.zoom));
         const sx = anchorSx ?? stageSize.w / 2;
         const sy = anchorSy ?? stageSize.h / 2;
         const wx = (sx - vp.x) / vp.zoom;
@@ -2059,6 +2084,7 @@ export function CanvasViewportStage({
     }
 
     if (drag.kind === 'pan') {
+      drag.moved = true;
       setViewport({
         ...drag.startViewport,
         x: drag.startViewport.x + dxScreen,
@@ -2210,6 +2236,11 @@ export function CanvasViewportStage({
     const drag = dragRef.current;
     dragRef.current = null;
     if (!drag) return;
+
+    if (drag.kind === 'pan') {
+      if (drag.moved) scheduleViewportSave();
+      return;
+    }
 
     if (drag.kind === 'draw_shape') {
       const start = screenToWorld(drag.startClientX, drag.startClientY);
@@ -2385,6 +2416,7 @@ export function CanvasViewportStage({
   useEffect(() => {
     const onWinMove = (ev: MouseEvent) => {
       if (!dragRef.current) return;
+      if (ev.target instanceof Node && stageRef.current?.contains(ev.target)) return;
       handleStageMouseMoveRef.current(ev);
     };
     const onWinUp = (ev: MouseEvent) => {
@@ -2393,9 +2425,13 @@ export function CanvasViewportStage({
     };
     const onWinBlur = () => {
       setSpacePressed(false);
-      if (dragRef.current) {
+      const drag = dragRef.current;
+      if (drag) {
         dragRef.current = null;
+        if (drag.snapshotTaken) scheduleSave();
+        if (drag.kind === 'pan' && drag.moved) scheduleViewportSave();
         setGuides([]);
+        setSpaceGuide(null);
         setMarquee(null);
         setEdgePreview(null);
         setShapePreview(null);
@@ -2414,7 +2450,7 @@ export function CanvasViewportStage({
       window.removeEventListener('blur', onWinBlur);
       window.removeEventListener('keyup', onWinKeyUp);
     };
-  }, []);
+  }, [scheduleSave, scheduleViewportSave]);
 
   const handleStageDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (e.target !== stageRef.current && e.target !== bgCanvasRef.current) return;
@@ -2779,7 +2815,7 @@ export function CanvasViewportStage({
         const sy = e.clientY - rect.top;
         const clampedDelta = Math.max(-240, Math.min(240, e.deltaY));
         const factor = Math.exp(-clampedDelta * 0.005);
-        zoomAt(viewportRef.current.zoom * factor, sx, sy);
+        zoomAt((zoom) => zoom * factor, sx, sy);
       } else if (e.shiftKey && Math.abs(e.deltaX) < 0.5 && e.deltaY !== 0) {
         e.preventDefault();
         setViewport((vp) => ({
@@ -2788,6 +2824,10 @@ export function CanvasViewportStage({
         }));
         scheduleViewportSave();
       } else {
+        const scroll = (e.target as HTMLElement | null)?.closest?.('.overflow-auto, .overflow-y-auto, textarea');
+        if (scroll && el.contains(scroll) && (scroll.scrollHeight > scroll.clientHeight ||
+            scroll.scrollWidth > scroll.clientWidth)) return;
+        e.preventDefault();
         setViewport((vp) => ({
           ...vp,
           x: vp.x - e.deltaX,
@@ -3265,7 +3305,7 @@ export function CanvasViewportStage({
     if (e.code === 'Space') setSpacePressed(false);
   };
 
-  const beginConnect = (e: React.MouseEvent, block: CanvasBlockDto, side: PortSide) => {
+  const beginConnect = useCallback((e: React.MouseEvent, block: CanvasBlockDto, side: PortSide) => {
     e.stopPropagation();
     const p = portPoint(block, side);
     dragRef.current = {
@@ -3277,7 +3317,7 @@ export function CanvasViewportStage({
       fromPort: side,
     };
     setEdgePreview({ x1: p.x, y1: p.y, x2: p.x, y2: p.y });
-  };
+  }, []);
 
   const beginReconnect = (e: React.MouseEvent, edge: CanvasEdgeDto, end: EdgeEnd) => {
     e.stopPropagation();
@@ -3299,7 +3339,7 @@ export function CanvasViewportStage({
     setEdgePreview({ x1: p.x, y1: p.y, x2: p.x, y2: p.y });
   };
 
-  const beginResize = (e: React.MouseEvent, block: CanvasBlockDto, handle: ResizeHandle) => {
+  const beginResize = useCallback((e: React.MouseEvent, block: CanvasBlockDto, handle: ResizeHandle) => {
     if (e.button !== 0 || spacePressed || PAGE_TOOLS.has(toolMode)) return;
     e.stopPropagation();
     let aspectRatio: number | null = null;
@@ -3318,9 +3358,9 @@ export function CanvasViewportStage({
       resizeHandle: handle,
       aspectRatio,
     };
-  };
+  }, [spacePressed, toolMode]);
 
-  const beginBlockDrag = (
+  const beginBlockDrag = useCallback((
     e: React.MouseEvent,
     block: CanvasBlockDto,
     opts?: { forceMove?: boolean },
@@ -3356,9 +3396,9 @@ export function CanvasViewportStage({
     setSelectedBlockIds(nextSel);
     setSelectedEdgeId(null);
     const origPositions = new Map<string, { x: number; y: number; w: number; h: number }>();
-    for (const id of movableIds(nextSel)) {
-      const b = blockMap.get(id);
-      if (b) origPositions.set(id, { x: b.x, y: b.y, w: b.w, h: b.h });
+    const moving = movableIds(nextSel);
+    for (const b of blocksRef.current) {
+      if (moving.has(b.id)) origPositions.set(b.id, { x: b.x, y: b.y, w: b.w, h: b.h });
     }
     dragRef.current = {
       kind: 'move',
@@ -3372,7 +3412,7 @@ export function CanvasViewportStage({
       copyOnMove: e.altKey,
       ...(clickToEdit ? { clickToEditBlockId: block.id } : {}),
     };
-  };
+  }, [connectMode, editingBlockId, movableIds, selectedBlockIds, spacePressed, toolMode]);
 
   const updateSelectedEdge = (patch: Partial<EdgeStylePayload> & { label?: string | null }) => {
     if (!selectedEdge) return;
@@ -3704,6 +3744,281 @@ export function CanvasViewportStage({
     zoomToSelection,
   ]);
 
+  const renderBlock = useCallback((block: CanvasBlockDto) => {
+    const selected = selectedBlockIds.has(block.id);
+    const editing = editingBlockId === block.id;
+    const locked = isBlockLocked(block.payload_json);
+    const isTextBlock = block.block_type === 'text';
+    const isImageBlock = block.block_type === 'image';
+    const textPayload = isTextBlock ? parseTextPayload(block.payload_json) : null;
+    const textBg = textPayload?.bg ?? 'default';
+    const isEmptyBlankNote = Boolean(
+      isTextBlock && editing && textBg === 'default' && textPayload && textPayload.text === '',
+    );
+    const isShapeBlock = block.block_type === 'shape';
+    const isTableBlock = block.block_type === 'table';
+    const isLine = isShapeBlock && isLineShape(parseShapePayload(block.payload_json).kind);
+    const borderlessRest =
+      (isTextBlock && textBg === 'default') || isImageBlock || isShapeBlock;
+    const isSearchMatch = Boolean(searchOpen && normalizedSearchQuery && searchMatchIdSet?.has(block.id));
+    const isActiveSearchMatch = isSearchMatch && activeSearchMatch?.id === block.id;
+    if (isFrame(block)) {
+      return (
+        <CanvasFrame
+          key={block.id}
+          block={block}
+          selected={selected}
+          editing={editing}
+          locked={locked}
+          searchMatch={isActiveSearchMatch ? 'active' : isSearchMatch ? 'match' : undefined}
+          onDragStart={(ev) => beginBlockDrag(ev, block)}
+          onStartEdit={() => {
+            setSelectedBlockIds(new Set([block.id]));
+            setEditingBlockId(block.id);
+          }}
+          onChangeTitle={(title) =>
+            updateBlockPayload(block.id, patchJson(block.payload_json, { title }))
+          }
+          onExitEdit={() => setEditingBlockId((cur) => (cur === block.id ? null : cur))}
+        >
+          {selected && selectedBlockIds.size === 1 && !locked && (
+            <CanvasResizeHandles
+              handles={RESIZE_HANDLES}
+              onStart={(ev, handle) => beginResize(ev, block, handle)}
+            />
+          )}
+          <CanvasPorts
+            visible={(selected && !editing) || connectMode}
+            onStart={(ev, side) => beginConnect(ev, block, side)}
+          />
+        </CanvasFrame>
+      );
+    }
+    const testId = KNOWN_BLOCK_TYPES.has(block.block_type)
+      ? `canvas-block-${block.block_type}`
+      : 'canvas-block-unknown';
+
+    return (
+      <div
+        key={block.id}
+        data-testid={testId}
+        data-block-id={block.id}
+        data-search-match={isActiveSearchMatch ? 'active' : isSearchMatch ? 'match' : undefined}
+        onMouseDown={(ev) => beginBlockDrag(ev, block)}
+        onDoubleClick={(ev) => {
+          ev.stopPropagation();
+          if (!locked && blockSupportsInlineEdit(block.block_type)) {
+            setEditingBlockId(block.id);
+            setSelectedBlockIds(new Set([block.id]));
+          }
+        }}
+        style={
+          isTextBlock
+            ? {
+                position: 'absolute',
+                left: block.x,
+                top: block.y,
+                width: block.w,
+                minHeight:
+                  textPayload?.verticalAlign && textPayload.verticalAlign !== 'top'
+                    ? Math.max(36, block.h)
+                    : 36,
+                height: 'auto',
+                zIndex: editing ? Math.max(block.z_index, 999) : block.z_index,
+              }
+            : {
+                position: 'absolute',
+                left: block.x,
+                top: block.y,
+                width: block.w,
+                height: block.h,
+                zIndex: block.z_index,
+              }
+        }
+        className={`group flex flex-col border ${
+          // Only the line itself takes the mouse, not the box around it.
+          isLine ? 'pointer-events-none' : 'pointer-events-auto'
+        } ${
+          isEmptyBlankNote
+            ? 'rounded-lg border-transparent bg-transparent shadow-none'
+            : isTextBlock && editing
+              ? textBg === 'default'
+                ? 'rounded-lg border-[var(--ov-border-subtle)] bg-transparent shadow-none'
+                : 'rounded-xl border-[var(--ov-border)]/60 bg-[var(--ov-surface)]/40 shadow-xs'
+              : selected
+                ? isImageBlock || isShapeBlock
+                  ? 'rounded-lg border-[var(--ov-log-info)]/70 bg-transparent shadow-none'
+                  : 'rounded-xl border-[var(--ov-log-info)]/70 bg-[var(--ov-surface)]/95 shadow-sm'
+                : isSearchMatch
+                  ? 'rounded-xl border-[var(--ov-log-warn)] bg-[var(--ov-surface)] shadow-sm ring-1 ring-[var(--ov-log-warn)]'
+                  : borderlessRest
+                    ? isTextBlock
+                      ? 'rounded-lg border-transparent bg-transparent shadow-none hover:border-[var(--ov-border-subtle)]'
+                      : 'rounded-lg border-transparent bg-transparent shadow-none hover:border-[var(--ov-border)]/60'
+                    : 'rounded-xl border-[var(--ov-border)]/80 bg-[var(--ov-surface)] shadow-xs'
+        }`}
+      >
+        {locked && (
+          <span
+            data-testid="canvas-block-lock-badge"
+            aria-label={t('notes.locked_badge')}
+            title={t('notes.locked_badge')}
+            className={`pointer-events-none absolute -top-2.5 end-1.5 z-10 inline-flex h-5 w-5 items-center justify-center rounded-full border border-[var(--ov-border)] bg-[var(--ov-bg)] text-[var(--ov-muted)] shadow-xs transition-opacity ${
+              selected ? 'opacity-100' : 'opacity-70 group-hover:opacity-100'
+            }`}
+          >
+            <IconLock size={11} />
+          </span>
+        )}
+        {isTextBlock && !isEmptyBlankNote && !locked && (
+          <button
+            type="button"
+            data-testid="canvas-block-drag-handle"
+            aria-label={t('notes.drag_container')}
+            title={t('notes.drag_container')}
+            onMouseDown={(ev) => {
+              ev.preventDefault();
+              beginBlockDrag(ev, block, { forceMove: true });
+            }}
+            className={`absolute -top-2.5 start-1/2 flex h-2.5 w-10 -translate-x-1/2 cursor-grab items-center justify-center rounded-full transition-opacity active:cursor-grabbing ${
+              editing || selected
+                ? 'opacity-100'
+                : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
+            }`}
+          >
+            <span className="h-1 w-6 rounded-full bg-[var(--ov-border)] transition-colors group-hover:bg-[var(--ov-muted)]/60" />
+          </button>
+        )}
+        <div
+          key={reloadedMedia.has(block.id) ? 'content-reloaded' : 'content'}
+          className={
+            isTextBlock
+              ? 'flex min-h-[32px] min-w-0 flex-1 flex-col rounded-xl'
+              : isShapeBlock
+                ? 'flex min-h-0 min-w-0 flex-1 flex-col'
+                : 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl'
+          }
+        >
+        {renderCanvasBlockContent(
+          {
+            pageId,
+            block,
+            selected,
+            editing,
+            isEphemeralEmpty: Boolean(
+              ephemeralTextBlockIdRef.current === block.id &&
+                textPayload &&
+                textPayload.text.trim() === '',
+            ),
+            editorHandleRef: editing ? activeTextEditorRef : undefined,
+            initialClickPoint:
+              editing && editClickPointRef.current?.blockId === block.id
+                ? editClickPointRef.current
+                : null,
+            onActiveFormatsChange: editing ? setActiveTextFormats : undefined,
+            onCanvasUndo: runCanvasUndo,
+            onCanvasRedo: runCanvasRedo,
+            onLocalHistoryChange: editing ? setLocalEditHistory : undefined,
+            onChangePayload: (next, coalesceKey) =>
+              updateBlockPayload(block.id, next, coalesceKey),
+            onExitEdit: () => {
+              discardEphemeralBlockIfEmpty(block.id);
+              setEditingBlockId(null);
+            },
+            onExportTextToFile: (text) => void handleExportTextBlockToFile(text),
+            onOpenLightbox: (url, caption, rotation) =>
+              setLightbox({ url, caption, rotation }),
+            onTablePasteRejected: () => setNoticeError(t('notes.table_paste_rejected')),
+            onAutoHeight: (neededH) => handleAutoHeight(block.id, neededH),
+            onNaturalImageSize: (natW, natH) =>
+              handleNaturalImageSize(block.id, natW, natH),
+            onPasteInlineImage: ingestInlineImage,
+            onRequestInsertMedia: () => trackImport(handleImportPickedFiles()),
+            onRequestInsertLink: () =>
+              insertBlock('link', { url: '', title: '', note: '' }, { w: 280, h: 148, edit: true }),
+            onOpenUri,
+            onOpenWithDefaultApp,
+            onLocateInExplorer,
+            onEditUri,
+            onJumpToRef,
+          },
+          (unknown) => (
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-1 overflow-hidden p-2.5 text-xs">
+              <div className="truncate font-semibold text-[var(--ov-fg)]">
+                {t('notes.unknown_block_title', {
+                  type: unknown.block_type,
+                  version: unknown.schema_version,
+                })}
+              </div>
+              <div className="min-h-0 flex-1 overflow-auto text-[11px] wrap-anywhere text-[var(--ov-muted)]">
+                {unknown.fallback_text || t('notes.unknown_block_desc')}
+              </div>
+            </div>
+          ),
+        )}
+        </div>
+
+        {selected && selectedBlockIds.size === 1 && !editing && !locked && (
+          <CanvasResizeHandles
+            handles={
+              isTextBlock
+                ? TEXT_RESIZE_HANDLES
+                : isTableBlock ? TABLE_RESIZE_HANDLES : BOX_RESIZE_HANDLES
+            }
+            onStart={(ev, handle) => beginResize(ev, block, handle)}
+          />
+        )}
+
+        {!isLine && (
+          <CanvasPorts
+            visible={(selected && !editing) || connectMode}
+            onStart={(ev, side) => beginConnect(ev, block, side)}
+          />
+        )}
+
+        {isTextBlock && !isEmptyBlankNote && !locked && (
+          <div
+            role="presentation"
+            aria-label={t('notes.resize_width')}
+            title={t('notes.resize_width')}
+            onMouseDown={(ev) => beginResize(ev, block, 'e')}
+            className="group/resize-w absolute top-1 bottom-1 -end-1.5 flex w-3 cursor-ew-resize items-center justify-center"
+          >
+            <span
+              aria-hidden="true"
+              className={`h-6 w-[3px] rounded-full bg-[var(--ov-border)] transition-opacity group-hover/resize-w:bg-[var(--ov-log-info)] ${
+                editing || selected ? 'opacity-70' : 'opacity-0 group-hover:opacity-60'
+              }`}
+            />
+          </div>
+        )}
+
+        {(!isTextBlock || !editing) && !isTableBlock && !locked && (
+          <div
+            role="presentation"
+            aria-label={t('notes.resize_block')}
+            data-testid="canvas-block-resize"
+            onMouseDown={(ev) => beginResize(ev, block, 'se')}
+            className={`pointer-events-auto absolute bottom-0 end-0 flex h-4 w-4 cursor-nwse-resize items-end justify-end p-0.5 text-[var(--ov-muted)] transition-opacity hover:text-[var(--ov-fg)] ${
+              selected ? 'opacity-90' : 'opacity-0 group-hover:opacity-60'
+            }`}
+          >
+            <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" aria-hidden="true">
+              <path d="M9 3 3 9M9 6.5 6.5 9" />
+            </svg>
+          </div>
+        )}
+      </div>
+    );
+  }, [
+    activeSearchMatch, beginBlockDrag, beginConnect, beginResize, connectMode,
+    discardEphemeralBlockIfEmpty, editingBlockId, handleAutoHeight, handleExportTextBlockToFile,
+    handleImportPickedFiles, handleNaturalImageSize, ingestInlineImage, insertBlock, normalizedSearchQuery,
+    onEditUri, onJumpToRef, onLocateInExplorer, onOpenUri, onOpenWithDefaultApp,
+    pageId, reloadedMedia, runCanvasRedo, runCanvasUndo, searchMatchIdSet, searchOpen,
+    selectedBlockIds, t, trackImport, updateBlockPayload,
+  ]);
+
   const activeError =
     noticeError ??
     (recorder.error === 'unsupported'
@@ -4024,280 +4339,12 @@ export function CanvasViewportStage({
             blockMap={blockMap}
             selectedEdgeId={selectedEdgeId}
             edgePreview={edgePreview}
-            onSelectEdge={(edgeId) => {
-              setSelectedEdgeId(edgeId);
-              setSelectedBlockIds(new Set());
-            }}
+            onSelectEdge={selectEdge}
           />
 
-          {visibleBlocks.map((block) => {
-            const selected = selectedBlockIds.has(block.id);
-            const editing = editingBlockId === block.id;
-            const locked = isBlockLocked(block.payload_json);
-            const isTextBlock = block.block_type === 'text';
-            const isImageBlock = block.block_type === 'image';
-            const textPayload = isTextBlock ? parseTextPayload(block.payload_json) : null;
-            const textBg = textPayload?.bg ?? 'default';
-            const isEmptyBlankNote = Boolean(
-              isTextBlock && editing && textBg === 'default' && textPayload && textPayload.text === '',
-            );
-            const isShapeBlock = block.block_type === 'shape';
-            const isTableBlock = block.block_type === 'table';
-            const isLine = isShapeBlock && isLineShape(parseShapePayload(block.payload_json).kind);
-            const borderlessRest =
-              (isTextBlock && textBg === 'default') || isImageBlock || isShapeBlock;
-            const isSearchMatch = Boolean(searchOpen && normalizedSearchQuery && searchMatchIdSet.has(block.id));
-            const isActiveSearchMatch = isSearchMatch && activeSearchMatch?.id === block.id;
-            if (isFrame(block)) {
-              return (
-                <CanvasFrame
-                  key={block.id}
-                  block={block}
-                  selected={selected}
-                  editing={editing}
-                  locked={locked}
-                  searchMatch={isActiveSearchMatch ? 'active' : isSearchMatch ? 'match' : undefined}
-                  onDragStart={(ev) => beginBlockDrag(ev, block)}
-                  onStartEdit={() => {
-                    setSelectedBlockIds(new Set([block.id]));
-                    setEditingBlockId(block.id);
-                  }}
-                  onChangeTitle={(title) =>
-                    updateBlockPayload(block.id, patchJson(block.payload_json, { title }))
-                  }
-                  onExitEdit={() => setEditingBlockId((cur) => (cur === block.id ? null : cur))}
-                >
-                  {selected && selectedBlockIds.size === 1 && !locked && (
-                    <CanvasResizeHandles
-                      handles={RESIZE_HANDLES}
-                      onStart={(ev, handle) => beginResize(ev, block, handle)}
-                    />
-                  )}
-                  <CanvasPorts
-                    visible={(selected && !editing) || connectMode}
-                    onStart={(ev, side) => beginConnect(ev, block, side)}
-                  />
-                </CanvasFrame>
-              );
-            }
-            const knownTypes = new Set(['text', 'image', 'link', 'audio', 'video', 'file', 'doc_ref', 'shape', 'table']);
-            const testId = knownTypes.has(block.block_type)
-              ? `canvas-block-${block.block_type}`
-              : 'canvas-block-unknown';
-
-            return (
-              <div
-                key={block.id}
-                data-testid={testId}
-                data-block-id={block.id}
-                data-search-match={isActiveSearchMatch ? 'active' : isSearchMatch ? 'match' : undefined}
-                onMouseDown={(ev) => beginBlockDrag(ev, block)}
-                onDoubleClick={(ev) => {
-                  ev.stopPropagation();
-                  if (!locked && blockSupportsInlineEdit(block.block_type)) {
-                    setEditingBlockId(block.id);
-                    setSelectedBlockIds(new Set([block.id]));
-                  }
-                }}
-                style={
-                  isTextBlock
-                    ? {
-                        position: 'absolute',
-                        left: block.x,
-                        top: block.y,
-                        width: block.w,
-                        minHeight:
-                          textPayload?.verticalAlign && textPayload.verticalAlign !== 'top'
-                            ? Math.max(36, block.h)
-                            : 36,
-                        height: 'auto',
-                        zIndex: editing ? Math.max(block.z_index, 999) : block.z_index,
-                      }
-                    : {
-                        position: 'absolute',
-                        left: block.x,
-                        top: block.y,
-                        width: block.w,
-                        height: block.h,
-                        zIndex: block.z_index,
-                      }
-                }
-                className={`group flex flex-col border ${
-                  // Only the line itself takes the mouse, not the box around it.
-                  isLine ? 'pointer-events-none' : 'pointer-events-auto'
-                } ${
-                  isEmptyBlankNote
-                    ? 'rounded-lg border-transparent bg-transparent shadow-none'
-                    : isTextBlock && editing
-                      ? textBg === 'default'
-                        ? 'rounded-lg border-[var(--ov-border-subtle)] bg-transparent shadow-none'
-                        : 'rounded-xl border-[var(--ov-border)]/60 bg-[var(--ov-surface)]/40 shadow-xs'
-                      : selected
-                        ? isImageBlock || isShapeBlock
-                          ? 'rounded-lg border-[var(--ov-log-info)]/70 bg-transparent shadow-none'
-                          : 'rounded-xl border-[var(--ov-log-info)]/70 bg-[var(--ov-surface)]/95 shadow-sm'
-                        : isSearchMatch
-                          ? 'rounded-xl border-[var(--ov-log-warn)] bg-[var(--ov-surface)] shadow-sm ring-1 ring-[var(--ov-log-warn)]'
-                          : borderlessRest
-                            ? isTextBlock
-                              ? 'rounded-lg border-transparent bg-transparent shadow-none hover:border-[var(--ov-border-subtle)]'
-                              : 'rounded-lg border-transparent bg-transparent shadow-none hover:border-[var(--ov-border)]/60'
-                            : 'rounded-xl border-[var(--ov-border)]/80 bg-[var(--ov-surface)] shadow-xs'
-                }`}
-              >
-                {locked && (
-                  <span
-                    data-testid="canvas-block-lock-badge"
-                    aria-label={t('notes.locked_badge')}
-                    title={t('notes.locked_badge')}
-                    className={`pointer-events-none absolute -top-2.5 end-1.5 z-10 inline-flex h-5 w-5 items-center justify-center rounded-full border border-[var(--ov-border)] bg-[var(--ov-bg)] text-[var(--ov-muted)] shadow-xs transition-opacity ${
-                      selected ? 'opacity-100' : 'opacity-70 group-hover:opacity-100'
-                    }`}
-                  >
-                    <IconLock size={11} />
-                  </span>
-                )}
-                {isTextBlock && !isEmptyBlankNote && !locked && (
-                  <button
-                    type="button"
-                    data-testid="canvas-block-drag-handle"
-                    aria-label={t('notes.drag_container')}
-                    title={t('notes.drag_container')}
-                    onMouseDown={(ev) => {
-                      ev.preventDefault();
-                      beginBlockDrag(ev, block, { forceMove: true });
-                    }}
-                    className={`absolute -top-2.5 start-1/2 flex h-2.5 w-10 -translate-x-1/2 cursor-grab items-center justify-center rounded-full transition-opacity active:cursor-grabbing ${
-                      editing || selected
-                        ? 'opacity-100'
-                        : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
-                    }`}
-                  >
-                    <span className="h-1 w-6 rounded-full bg-[var(--ov-border)] transition-colors group-hover:bg-[var(--ov-muted)]/60" />
-                  </button>
-                )}
-                <div
-                  key={reloadedMedia.has(block.id) ? 'content-reloaded' : 'content'}
-                  className={
-                    isTextBlock
-                      ? 'flex min-h-[32px] min-w-0 flex-1 flex-col rounded-xl'
-                      : isShapeBlock
-                        ? 'flex min-h-0 min-w-0 flex-1 flex-col'
-                        : 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl'
-                  }
-                >
-                {renderCanvasBlockContent(
-                  {
-                    pageId,
-                    block,
-                    selected,
-                    editing,
-                    isEphemeralEmpty: Boolean(
-                      ephemeralTextBlockIdRef.current === block.id &&
-                        textPayload &&
-                        textPayload.text.trim() === '',
-                    ),
-                    editorHandleRef: editing ? activeTextEditorRef : undefined,
-                    initialClickPoint:
-                      editing && editClickPointRef.current?.blockId === block.id
-                        ? editClickPointRef.current
-                        : null,
-                    onActiveFormatsChange: editing ? setActiveTextFormats : undefined,
-                    onCanvasUndo: runCanvasUndo,
-                    onCanvasRedo: runCanvasRedo,
-                    onLocalHistoryChange: editing ? setLocalEditHistory : undefined,
-                    onChangePayload: (next, coalesceKey) =>
-                      updateBlockPayload(block.id, next, coalesceKey),
-                    onExitEdit: () => {
-                      discardEphemeralBlockIfEmpty(block.id);
-                      setEditingBlockId(null);
-                    },
-                    onExportTextToFile: (text) => void handleExportTextBlockToFile(text),
-                    onOpenLightbox: (url, caption, rotation) =>
-                      setLightbox({ url, caption, rotation }),
-                    onTablePasteRejected: () => setNoticeError(t('notes.table_paste_rejected')),
-                    onAutoHeight: (neededH) => handleAutoHeight(block.id, neededH),
-                    onNaturalImageSize: (natW, natH) =>
-                      handleNaturalImageSize(block.id, natW, natH),
-                    onPasteInlineImage: ingestInlineImage,
-                    onRequestInsertMedia: () => trackImport(handleImportPickedFiles()),
-                    onRequestInsertLink: () =>
-                      insertBlock('link', { url: '', title: '', note: '' }, { w: 280, h: 148, edit: true }),
-                    onOpenUri,
-                    onOpenWithDefaultApp,
-                    onLocateInExplorer,
-                    onEditUri,
-                    onJumpToRef,
-                  },
-                  (unknown) => (
-                    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-1 overflow-hidden p-2.5 text-xs">
-                      <div className="truncate font-semibold text-[var(--ov-fg)]">
-                        {t('notes.unknown_block_title', {
-                          type: unknown.block_type,
-                          version: unknown.schema_version,
-                        })}
-                      </div>
-                      <div className="min-h-0 flex-1 overflow-auto text-[11px] wrap-anywhere text-[var(--ov-muted)]">
-                        {unknown.fallback_text || t('notes.unknown_block_desc')}
-                      </div>
-                    </div>
-                  ),
-                )}
-                </div>
-
-                {selected && selectedBlockIds.size === 1 && !editing && !locked && (
-                  <CanvasResizeHandles
-                    handles={
-                      isTextBlock
-                        ? TEXT_RESIZE_HANDLES
-                        : isTableBlock ? TABLE_RESIZE_HANDLES : BOX_RESIZE_HANDLES
-                    }
-                    onStart={(ev, handle) => beginResize(ev, block, handle)}
-                  />
-                )}
-
-                {!isLine && (
-                  <CanvasPorts
-                    visible={(selected && !editing) || connectMode}
-                    onStart={(ev, side) => beginConnect(ev, block, side)}
-                  />
-                )}
-
-                {isTextBlock && !isEmptyBlankNote && !locked && (
-                  <div
-                    role="presentation"
-                    aria-label={t('notes.resize_width')}
-                    title={t('notes.resize_width')}
-                    onMouseDown={(ev) => beginResize(ev, block, 'e')}
-                    className="group/resize-w absolute top-1 bottom-1 -end-1.5 flex w-3 cursor-ew-resize items-center justify-center"
-                  >
-                    <span
-                      aria-hidden="true"
-                      className={`h-6 w-[3px] rounded-full bg-[var(--ov-border)] transition-opacity group-hover/resize-w:bg-[var(--ov-log-info)] ${
-                        editing || selected ? 'opacity-70' : 'opacity-0 group-hover:opacity-60'
-                      }`}
-                    />
-                  </div>
-                )}
-
-                {(!isTextBlock || !editing) && !isTableBlock && !locked && (
-                  <div
-                    role="presentation"
-                    aria-label={t('notes.resize_block')}
-                    data-testid="canvas-block-resize"
-                    onMouseDown={(ev) => beginResize(ev, block, 'se')}
-                    className={`pointer-events-auto absolute bottom-0 end-0 flex h-4 w-4 cursor-nwse-resize items-end justify-end p-0.5 text-[var(--ov-muted)] transition-opacity hover:text-[var(--ov-fg)] ${
-                      selected ? 'opacity-90' : 'opacity-0 group-hover:opacity-60'
-                    }`}
-                  >
-                    <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" aria-hidden="true">
-                      <path d="M9 3 3 9M9 6.5 6.5 9" />
-                    </svg>
-                  </div>
-                )}
-              </div>
-            );
-          })}
+          {visibleBlocks.map((block) => (
+            <CanvasBlockItem key={block.id} block={block} render={renderBlock} />
+          ))}
           {shapePreview && (
             <svg
               data-testid="canvas-shape-preview"

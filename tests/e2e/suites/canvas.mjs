@@ -63,8 +63,75 @@ async function importPicture(ui, app) {
 
 export const canvas = [
   {
+    name: 'phase2-canvas-pan-resume',
+    checks: ['P2-37:4'],
+    async run(ui, app) {
+      const at = await openCanvas(ui);
+      await shape(ui, app, 'rect', at(120, 160), at(280, 256));
+      await ui.ctrl('s');
+      await ui.wait(`${saveStatus}.includes('Saved') && !id('titlebar-dirty-dot')`);
+      await ui.hit('canvas-tool-pan-btn');
+      const origin = await ui.read("id('canvas-block-shape').getBoundingClientRect().left");
+      await drag(app, at(310, 330), at(390, 370));
+      const shifted = `Math.abs(id('canvas-block-shape').getBoundingClientRect().left - ${origin + 80}) < 1`;
+      await ui.expect('pan follows the pointer', shifted);
+      await ui.ctrl('n');
+      await ui.wait("visible(q('.cm-content'))");
+      await ui.click("tab('Untitled Canvas')");
+      await ui.wait("visible(id('canvas-block-shape'))");
+      await ui.expect('switching tabs before debounce preserves pan without dirtying the document',
+        `(${shifted}) && !id('titlebar-dirty-dot')`);
+    },
+  },
+  {
+    name: 'phase2-canvas-zoom-burst',
+    checks: ['P2-37:4'],
+    async run(ui, app) {
+      const at = await openCanvas(ui);
+      await shape(ui, app, 'rect', at(120, 160), at(280, 256));
+      const anchor = await ui.point("id('canvas-block-shape')");
+      await ui.read(`(() => {
+        const stage = id('notes-canvas-stage');
+        for (let n = 0; n < 4; n++) stage.dispatchEvent(new WheelEvent('wheel', {
+          bubbles: true, cancelable: true, ctrlKey: true, deltaY: -20, clientX: ${anchor.x}, clientY: ${anchor.y}
+        }));
+      })()`);
+      const centered = `(() => { const r = id('canvas-block-shape').getBoundingClientRect();
+        return r.width > 230 && r.width < 245 && Math.abs(r.left + r.width / 2 - ${anchor.x}) < 1 &&
+          Math.abs(r.top + r.height / 2 - ${anchor.y}) < 1; })()`;
+      await ui.expect('all four zoom deltas apply around the pointer', centered);
+      await ui.ctrl('s');
+      await ui.wait(`${saveStatus}.includes('Saved') && !id('titlebar-dirty-dot')`);
+      await ui.restart();
+      await ui.wait("visible(id('canvas-block-shape'))", 'restored canvas', 12000);
+      await ui.expect('zoom and anchor survive a Rust engine restart', centered);
+    },
+  },
+  {
+    name: 'phase2-canvas-drag-blur',
+    checks: ['P2-37:5'],
+    async run(ui, app) {
+      const at = await openCanvas(ui);
+      await shape(ui, app, 'rect', at(120, 160), at(280, 256));
+      await ui.ctrl('s');
+      await ui.wait(`${saveStatus}.includes('Saved') && !id('titlebar-dirty-dot')`);
+      const saves = app.calls.get('notes_save_page_patch') ?? 0;
+      await app.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...at(200, 208), button: 'left', buttons: 1, clickCount: 1 });
+      await app.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at(280, 248), buttons: 1 });
+      const x = `${boxOf("id('canvas-block-shape')")}.x`;
+      await ui.wait(`${x} === 200`);
+      await ui.read("window.dispatchEvent(new Event('blur'))");
+      await app.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...at(340, 280), button: 'left', clickCount: 1 });
+      await ui.read('new Promise(done => setTimeout(done, 1100))');
+      if ((app.calls.get('notes_save_page_patch') ?? 0) <= saves) throw Error('Lost drag on window blur');
+      await ui.restart();
+      await ui.wait("visible(id('canvas-block-shape'))", 'restored canvas', 12000);
+      await ui.expect('blur ends the drag and persists the last visible position', `${x} === 200`);
+    },
+  },
+  {
     name: 'phase2-canvas-large-dark-export',
-    checks: ['P2-35:8', 'P2-35:9'],
+    checks: ['P2-35:8', 'P2-35:9', 'P2-37:6'],
     async run(ui, app) {
       await openCanvas(ui);
       await ui.ctrl(',');
@@ -88,11 +155,18 @@ export const canvas = [
       })()`);
       await paste(ui);
       await ui.wait(`all('[data-testid=canvas-edge-path]').length === 200`, '200 connectors', 15000);
+      const mounted = await ui.read(`all('[data-block-id]').length`);
+      await copy(ui, 'copy');
+      await ui.expect('copy includes selected objects outside the viewport',
+        'JSON.parse(window.qaClip.clip).blocks.length === 1000 && JSON.parse(window.qaClip.clip).edges.length === 200');
       await ui.key('Escape');
       await ui.expect('only blocks near the view are mounted', `all('[data-block-id]').length < 400`);
       await ui.wait(`${saveStatus}.includes('Saved')`, 'saved', 15000);
 
       // Frame times while dragging the page about.
+      await app.send('Performance.enable');
+      const taskMs = async () => (await app.send('Performance.getMetrics')).metrics.find(m => m.name === 'TaskDuration').value * 1000;
+      const before = await taskMs();
       const pace = await ui.read(`new Promise(done => {
         const stage = id('notes-canvas-stage'), r = stage.getBoundingClientRect(), times = []; let last, n = 0;
         const step = now => { if (last) times.push(now - last); last = now;
@@ -102,6 +176,10 @@ export const canvas = [
       })`);
       ui.metrics.canvasPanFrameP50 = pace.p50;
       ui.metrics.canvasPanFrameP95 = pace.p95;
+      ui.metrics.canvasPanTask90 = Math.round(await taskMs() - before);
+      await app.send('Performance.disable');
+      if (mounted >= 400) throw Error(`Selection mounted ${mounted} blocks; pan tasks ${ui.metrics.canvasPanTask90} ms`);
+      ui.steps.push(`kept ${mounted} blocks mounted with 1,000 selected`);
 
       app.pick('pick_directory_uri', app.fixture('.'));
       const started = performance.now();
