@@ -327,6 +327,35 @@ mod tests {
         assert_eq!(trash_local_paths(&[]).unwrap(), TrashOutcome::Trashed);
     }
 
+    /// Leaves one empty junction in the real Recycle Bin, so it only runs on request.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "uses the real Recycle Bin"]
+    fn trashing_a_junction_keeps_its_target() {
+        let dir = std::env::temp_dir().join(format!("omniview_trash_link_{}", std::process::id()));
+        let (target, link) = (dir.join("target"), dir.join("link"));
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("precious.txt"), b"keep-me").unwrap();
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&target)
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        assert_eq!(
+            trash_local_paths(std::slice::from_ref(&link)).unwrap(),
+            TrashOutcome::Trashed
+        );
+        assert!(std::fs::symlink_metadata(&link).is_err());
+        assert_eq!(
+            std::fs::read(target.join("precious.txt")).unwrap(),
+            b"keep-me"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn drive_root_for_recycle_check_parses_dos_and_rejects_unc_or_relative() {
         assert_eq!(

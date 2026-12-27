@@ -13,6 +13,12 @@ import { FileUndoStack } from '../components/explorer/fileUndoStack';
 import { ExplorerOverlays } from '../components/explorer/ExplorerOverlays';
 import { ExplorerView } from '../components/explorer/ExplorerView';
 import { explorerClient } from '../services/explorerClient';
+import {
+  clearFileClipboard,
+  dragUrisFor,
+  getActiveExplorerDrag,
+  getFileClipboard,
+} from '../services/fileClipboard';
 import { setActiveKeyMode } from '../utils/shortcut';
 import type { ExplorerItem } from '../generated/core';
 
@@ -57,7 +63,8 @@ const SAMPLE_ITEMS: ExplorerItem[] = [
   },
   {
     name: 'linked-dir',
-    uri: 'file:///D:/work/linked-dir/',
+    // As the engine reports it: a link row opens its target.
+    uri: 'file:///D:/real-target/',
     kind: 'directory',
     is_link: true,
     size_bytes: null,
@@ -282,6 +289,41 @@ describe('P2-02 ExplorerView file management flows', () => {
       expect(explorerClient.deleteEntries).toHaveBeenLastCalledWith(['file:///D:/work/linked-dir/'], true, expect.any(Number));
     });
     await screen.findByTestId('explorer-file-op-notice');
+  });
+
+  it('cuts, renames and drags a link itself but copies what it points to', async () => {
+    vi.mocked(explorerClient.transferEntries).mockResolvedValue({
+      status: 'completed', completed: [], conflicts: [], skipped: [], failed: [], op_ids: [],
+    });
+    vi.mocked(explorerClient.rename).mockResolvedValue({
+      uri: 'file:///D:/work/renamed', name: 'renamed', kind: 'file', op_id: 9,
+    });
+    await renderExplorer('en');
+    const row = (await screen.findByText('linked-dir')).closest('[role="option"]')!;
+    fireEvent.click(row);
+    const listbox = screen.getByRole('listbox');
+
+    fireEvent.keyDown(listbox, { key: 'x', ctrlKey: true });
+    expect(getFileClipboard()?.uris).toEqual(['file:///D:/work/linked-dir/']);
+    fireEvent.keyDown(listbox, { key: 'c', ctrlKey: true });
+    expect(getFileClipboard()?.uris).toEqual(['file:///D:/real-target/']);
+
+    const dataTransfer = { effectAllowed: '', setData: vi.fn() };
+    fireEvent.dragStart(row, { dataTransfer });
+    const payload = getActiveExplorerDrag()!;
+    expect(dragUrisFor(payload, 'move')).toEqual(['file:///D:/work/linked-dir/']);
+    expect(dragUrisFor(payload, 'copy')).toEqual(['file:///D:/real-target/']);
+    fireEvent.dragEnd(row);
+
+    fireEvent.contextMenu(row);
+    fireEvent.click(await screen.findByTestId('explorer-context-rename'));
+    const input = await screen.findByTestId('explorer-inline-rename-input');
+    fireEvent.change(input, { target: { value: 'renamed' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => {
+      expect(explorerClient.rename).toHaveBeenCalledWith('file:///D:/work/linked-dir/', 'renamed');
+    });
+    clearFileClipboard();
   });
 
   it('renders dialogs cleanly under German long strings and RTL direction', async () => {

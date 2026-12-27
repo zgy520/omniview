@@ -1,5 +1,5 @@
 use omniview_core::{AppError, ResourceUri};
-use omniview_vfs::{uri_from_local_path, uri_to_local_path};
+use omniview_vfs::{entry_uri_from_local_path, uri_from_local_path, uri_to_local_path};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
@@ -497,7 +497,7 @@ pub(crate) fn read_os_file_clipboard() -> Result<Option<OsFileClipboardPayload>,
             }
             let count = DragQueryFileW(hdrop, 0xFFFF_FFFF, std::ptr::null_mut(), 0)
                 .min(MAX_OS_CLIPBOARD_FILES as u32);
-            let mut uris = Vec::with_capacity(count as usize);
+            let mut paths = Vec::with_capacity(count as usize);
             for i in 0..count {
                 let len = DragQueryFileW(hdrop, i, std::ptr::null_mut(), 0);
                 if len == 0 || len > 32_768 {
@@ -510,16 +510,8 @@ pub(crate) fn read_os_file_clipboard() -> Result<Option<OsFileClipboardPayload>,
                 }
                 let os_path = std::ffi::OsString::from_wide(&buf[..copied as usize]);
                 let path = PathBuf::from(os_path);
-                if !path.exists() {
-                    continue;
-                }
-                if let Ok(uri) = uri_from_local_path(&path) {
-                    let s = if path.is_dir() && !uri.as_str().ends_with('/') {
-                        format!("{}/", uri.as_str())
-                    } else {
-                        uri.as_str().to_string()
-                    };
-                    uris.push(s);
+                if path.exists() {
+                    paths.push(path);
                 }
             }
             let mut is_cut = false;
@@ -539,6 +531,20 @@ pub(crate) fn read_os_file_clipboard() -> Result<Option<OsFileClipboardPayload>,
                 }
             }
             CloseClipboard();
+            // Pasting a cut link moves the link. A copied one still reads its target.
+            let to_uri = if is_cut {
+                entry_uri_from_local_path
+            } else {
+                uri_from_local_path
+            };
+            let uris: Vec<String> = paths
+                .iter()
+                .filter_map(|path| {
+                    let uri = to_uri(path).ok()?;
+                    let slash = path.is_dir() && !uri.as_str().ends_with('/');
+                    Some(format!("{}{}", uri.as_str(), if slash { "/" } else { "" }))
+                })
+                .collect();
             if uris.is_empty() {
                 return Ok(None);
             }

@@ -1407,31 +1407,31 @@ impl OmniViewEngine {
                         AppError::internal(format!("extract parent mkdir: {}", e.kind()))
                     })?;
                 }
-                let mut out_file = std::fs::File::create(&out_path).map_err(|e| {
-                    AppError::internal(format!("extract create file: {}", e.kind()))
-                })?;
-                let finished = copy_reader_to_writer_cancellable(
-                    &mut entry,
-                    &mut out_file,
-                    cancel,
-                    MAX_ARCHIVE_BYTES,
-                    &mut cumulative_bytes,
-                    &mut |bytes_copied| {
-                        if req_id > 0 && last_emit.get().elapsed() >= PROGRESS_EMIT_INTERVAL {
-                            last_emit.set(Instant::now());
-                            self.sink.emit(EngineEvent::FileOpProgress {
-                                request_id: req_id,
-                                bytes_copied,
-                                total_bytes: None,
-                                items_done: idx as u64,
-                                total_items: Some(total_items),
-                            });
-                        }
-                    },
-                )?;
-                if !finished {
-                    drop(out_file);
-                    let _ = std::fs::remove_file(&out_path);
+                // An archive never replaces what is already there: a taken name gets " (2)".
+                let created =
+                    omniview_vfs::create_file_streamed(&out_path, &dest_dir_uri, |out_file| {
+                        copy_reader_to_writer_cancellable(
+                            &mut entry,
+                            out_file,
+                            cancel,
+                            MAX_ARCHIVE_BYTES,
+                            &mut cumulative_bytes,
+                            &mut |bytes_copied| {
+                                if req_id > 0 && last_emit.get().elapsed() >= PROGRESS_EMIT_INTERVAL
+                                {
+                                    last_emit.set(Instant::now());
+                                    self.sink.emit(EngineEvent::FileOpProgress {
+                                        request_id: req_id,
+                                        bytes_copied,
+                                        total_bytes: None,
+                                        items_done: idx as u64,
+                                        total_items: Some(total_items),
+                                    });
+                                }
+                            },
+                        )
+                    })?;
+                if created.is_none() {
                     status = FsArchiveStatus::Cancelled;
                     break;
                 }
@@ -2200,6 +2200,23 @@ mod tests {
         assert_eq!(
             std::fs::read(out_dir.join("src").join("sub").join("deep.md")).unwrap(),
             b"# Nested"
+        );
+
+        // Extracting over edited files keeps them and adds numbered copies.
+        let edited = out_dir.join("src").join("hello.txt");
+        std::fs::write(&edited, b"my edits").unwrap();
+        let again = engine
+            .fs_extract_zip_args(FsExtractZipArgs {
+                zip_uri: zip_uri.as_str().to_string(),
+                dest_dir_uri: out_uri.as_str().to_string(),
+                request_id: None,
+            })
+            .unwrap();
+        assert_eq!(again.files_extracted, 2);
+        assert_eq!(std::fs::read(&edited).unwrap(), b"my edits");
+        assert_eq!(
+            std::fs::read(out_dir.join("src").join("hello (2).txt")).unwrap(),
+            b"hello archive"
         );
 
         // Craft a malicious archive containing Zip-Slip & absolute entries.

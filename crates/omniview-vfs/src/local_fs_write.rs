@@ -581,6 +581,45 @@ fn stage_and_publish(
     result
 }
 
+/// Streams a new file to `target`, or to the next free `name (n)` when that name is taken.
+/// Existing files are never replaced. `fill` returns `false` when cancelled. A cancelled or
+/// failed write leaves nothing behind. Returns the path that was created.
+pub fn create_file_streamed(
+    target: &Path,
+    uri_hint: &ResourceUri,
+    fill: impl FnOnce(&mut File) -> Result<bool, AppError>,
+) -> Result<Option<PathBuf>, AppError> {
+    let (Some(parent), Some(name)) = (target.parent(), target.file_name().and_then(|n| n.to_str()))
+    else {
+        return Err(AppError::invalid_uri(uri_hint.as_str()));
+    };
+    let (temp, mut file) =
+        create_unique_temp_file(parent).map_err(|e| map_write_io_err(uri_hint, e))?;
+    let filled = fill(&mut file);
+    drop(file);
+    let result = filled.and_then(|complete| {
+        if !complete {
+            return Ok(None);
+        }
+        restore_attrs_before_rename_on_windows(&temp, None);
+        let mut dest = target.to_path_buf();
+        for _ in 0..MAX_AUTO_RENAME_ATTEMPTS {
+            match publish_new(&temp, &dest) {
+                Ok(()) => return Ok(Some(dest)),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    dest = pick_auto_rename_dest(parent, name, uri_hint)?;
+                }
+                Err(e) => return Err(map_write_io_err(uri_hint, e)),
+            }
+        }
+        Err(AppError::already_exists(uri_hint.as_str()))
+    });
+    if !matches!(result, Ok(Some(_))) {
+        let _ = fs::remove_file(&temp);
+    }
+    result
+}
+
 impl VfsWriter for LocalFsProvider {
     fn create_atomic(&self, uri: &ResourceUri, bytes: &[u8]) -> Result<LiveResourceStat, AppError> {
         let target = uri_to_local_path(uri)?;
@@ -1113,6 +1152,79 @@ mod tests {
         assert_eq!(err.params["reason"], "cross_volume_contains_links");
         assert!(link.exists(), "junction in source must remain untouched");
         assert_eq!(fs::read(target.join("keep.txt")).unwrap(), b"ok");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn streamed_create_never_replaces_and_leaves_nothing_when_cancelled_or_failed() {
+        let dir = temp_dir("streamed");
+        let target = dir.join("a.txt");
+        fs::write(&target, b"mine").unwrap();
+        let hint = uri_from_local_path(&target).unwrap();
+
+        let created = create_file_streamed(&target, &hint, |f| {
+            f.write_all(b"theirs").unwrap();
+            Ok(true)
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(created, dir.join("a (2).txt"));
+        assert_eq!(fs::read(&created).unwrap(), b"theirs");
+
+        let cancelled = create_file_streamed(&target, &hint, |f| {
+            f.write_all(b"half").unwrap();
+            Ok(false)
+        });
+        assert!(cancelled.unwrap().is_none());
+        assert!(create_file_streamed(&target, &hint, |_| Err(AppError::internal("read"))).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"mine");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn entry_uri_of_a_junction_moves_and_deletes_only_the_link() {
+        let dir = temp_dir("entry_uri");
+        let (target, link, dest) = (dir.join("target"), dir.join("link"), dir.join("dest"));
+        fs::create_dir_all(&target).unwrap();
+        fs::create_dir_all(&dest).unwrap();
+        fs::write(target.join("precious.txt"), b"keep-me").unwrap();
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&target)
+            .status()
+            .expect("create junction");
+        assert!(status.success(), "mklink /J failed");
+
+        let provider = LocalFsProvider::new();
+        let link_uri = crate::entry_uri_from_local_path(&link).unwrap();
+        assert_ne!(link_uri, uri_from_local_path(&link).unwrap());
+        assert_eq!(
+            crate::entry_uri_from_local_path(&target).unwrap(),
+            uri_from_local_path(&target).unwrap()
+        );
+
+        let moved = provider
+            .move_entry(
+                &link_uri,
+                &uri_from_local_path(&dest).unwrap(),
+                ConflictPolicy::Skip,
+                &CancelToken::new(),
+                &|_| {},
+            )
+            .unwrap();
+        let FileOpOutcome::Completed(entry) = moved else {
+            panic!("expected a completed move");
+        };
+        assert!(fs::symlink_metadata(&link).is_err());
+        let renamed = provider.rename(&entry.uri, "renamed").unwrap();
+        provider
+            .delete_permanent(&renamed.uri, &CancelToken::new())
+            .unwrap();
+        assert_eq!(fs::read_dir(&dest).unwrap().count(), 0);
+        assert_eq!(fs::read(target.join("precious.txt")).unwrap(), b"keep-me");
         let _ = fs::remove_dir_all(&dir);
     }
 

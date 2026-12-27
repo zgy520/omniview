@@ -457,6 +457,21 @@ pub fn uri_from_local_path(path: &Path) -> Result<ResourceUri, AppError> {
     uri_of_canonical(&resolved, resolved.is_dir())
 }
 
+/// The `file://` URI of the directory entry `path` itself. A symlink or junction keeps its own
+/// address instead of resolving to its target, so moving or deleting the result can only affect
+/// the link. Everything else gets its canonical identity URI.
+pub fn entry_uri_from_local_path(path: &Path) -> Result<ResourceUri, AppError> {
+    let is_link = fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) if is_link => {
+            let folder = canonicalize_existing(parent)
+                .map_err(|_| AppError::invalid_uri(&path.to_string_lossy()))?;
+            uri_of_canonical(&folder.join(name), path.is_dir())
+        }
+        _ => uri_from_local_path(path),
+    }
+}
+
 /// Converts a `file://` `ResourceUri` back to a local `PathBuf`.
 ///
 /// Rejects any decoded path that still contains a `..` component. Valid URIs never carry `..`

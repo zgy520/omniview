@@ -58,6 +58,7 @@ import {
 import { formatFileOpErrorKey } from './fileOps';
 import {
   canDropExplorerItems,
+  dragUrisFor,
   clearFileClipboard,
   cutUriKeySet,
   EXPLORER_DRAG_MIME,
@@ -1936,6 +1937,16 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     return resolved?.item?.uri ?? null;
   }, []);
 
+  // A link row carries the address of its target. Moving, renaming or deleting must act on
+  // the row itself, so those operations use its place in this folder instead.
+  const entryUri = useCallback(
+    (item: ExplorerItem): string | null =>
+      item.is_link && !searchingRef.current
+        ? logicalChildUri(uri, item.name, item.kind === 'directory')
+        : item.uri,
+    [uri],
+  );
+
   const [systemActionFailed, setSystemActionFailed] = useState(false);
   const systemActionSeq = useRef(0);
   useLayoutEffect(() => {
@@ -1988,8 +1999,12 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     return t(mapped.key, mapped.params);
   }, [t]);
 
-  const resolveDeleteTargets = useCallback(
-    async (primary?: ExplorerItem): Promise<{ uris: string[]; names: string[]; hasLinks: boolean } | null> => {
+  const resolveOpTargets = useCallback(
+    async (
+      primary?: ExplorerItem,
+      // Copying and compressing read through a link. Everything else acts on the entry.
+      follow: 'entry' | 'target' = 'entry',
+    ): Promise<{ uris: string[]; names: string[]; isDirs: boolean[]; hasLinks: boolean } | null> => {
       const snapshotId = snapshotIdRef.current;
       const selected = stateRef.current.selection.keys;
       const targetNames = primary
@@ -2002,20 +2017,29 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       }
       const uris: string[] = [];
       const names: string[] = [];
+      const isDirs: boolean[] = [];
       let hasLinks = false;
       for (const name of targetNames) {
         const known = primary && primary.name === name ? primary : cache.findByName(name);
-        if (known?.is_link || known?.attrs?.reparse) hasLinks = true;
-        const resolved = known?.uri ?? (await resolveItemUri(known ?? { name }, snapshotId));
+        // A row that is not loaded yet must be looked up: it may be a link.
+        const item = known ?? (snapshotId
+          ? (await explorerClient.snapshotResolve(snapshotId, name).catch(() => null))?.item
+          : null);
+        if (!item) continue;
+        if (item.is_link || item.attrs?.reparse) hasLinks = true;
+        const resolved = follow === 'entry' && item.is_link
+          ? entryUri(item)
+          : await resolveItemUri(item, snapshotId);
         if (resolved) {
           uris.push(resolved);
           names.push(name);
+          isDirs.push(item.kind === 'directory');
         }
       }
       if (uris.length === 0) return null;
-      return { uris, names, hasLinks };
+      return { uris, names, isDirs, hasLinks };
     },
-    [cache, itemAt, resolveItemUri],
+    [cache, entryUri, itemAt, resolveItemUri],
   );
 
   const executeDelete = useCallback(
@@ -2080,7 +2104,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
 
   const openPermanentDeleteConfirm = useCallback(
     async (primary?: ExplorerItem) => {
-      const targets = await resolveDeleteTargets(primary);
+      const targets = await resolveOpTargets(primary);
       if (!targets) return;
       setFileOpError(null);
       setFileOpDialog({
@@ -2091,16 +2115,16 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         hasLinks: targets.hasLinks,
       });
     },
-    [resolveDeleteTargets],
+    [resolveOpTargets],
   );
 
   const triggerTrashDelete = useCallback(
     async (primary?: ExplorerItem) => {
-      const targets = await resolveDeleteTargets(primary);
+      const targets = await resolveOpTargets(primary);
       if (!targets) return;
       await executeDelete(targets.uris, targets.names, false, targets.hasLinks);
     },
-    [executeDelete, resolveDeleteTargets],
+    [executeDelete, resolveOpTargets],
   );
 
   const submitCreateDir = useCallback(
@@ -2467,7 +2491,9 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
 
   const openRenameForItem = useCallback(
     async (item: ExplorerItem) => {
-      const targetUri = item.uri ?? (await resolveItemUri(item, snapshotIdRef.current));
+      const targetUri = item.is_link
+        ? entryUri(item)
+        : await resolveItemUri(item, snapshotIdRef.current);
       if (!targetUri) return;
       const isDir = item.kind === 'directory' || item.kind === 'volume';
       if (viewMode === 'list' && !searching) {
@@ -2488,7 +2514,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         isDir,
       });
     },
-    [resolveItemUri, searching, viewMode],
+    [entryUri, resolveItemUri, searching, viewMode],
   );
 
   const finalizeTransferSummary = useCallback(
@@ -2739,7 +2765,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           allCached = false;
           break;
         }
-        syncUris.push(known.uri);
+        syncUris.push(mode === 'cut' ? entryUri(known) ?? known.uri : known.uri);
         syncNames.push(name);
       }
       if (allCached && syncUris.length > 0) {
@@ -2762,7 +2788,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         return Promise.resolve();
       }
       const op = (async () => {
-        const targets = await resolveDeleteTargets(primary);
+        const targets = await resolveOpTargets(primary, mode === 'cut' ? 'entry' : 'target');
         if (!targets) return;
         setFileClipboard({
           mode,
@@ -2787,7 +2813,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       pendingClipboardOpRef.current = op;
       return op;
     },
-    [cache, itemAt, resolveDeleteTargets, uri],
+    [cache, entryUri, itemAt, resolveOpTargets, uri],
   );
 
   const pasteInto = useCallback(
@@ -2840,7 +2866,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
 
   const compressSelectedToZip = useCallback(
     async (primary: ExplorerItem) => {
-      const targets = await resolveDeleteTargets(primary);
+      const targets = await resolveOpTargets(primary, 'target');
       if (!targets || targets.uris.length === 0) return;
       const firstName = targets.names[0] ?? 'archive';
       const dirTail = uri.split(/[?#]/)[0]?.split('/').filter(Boolean).pop() ?? 'archive';
@@ -2875,7 +2901,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         setFileOpBusy(false);
       }
     },
-    [resolveDeleteTargets, runSerializedRefresh, t, uniqueSiblingName, uri],
+    [resolveOpTargets, runSerializedRefresh, t, uniqueSiblingName, uri],
   );
 
   const extractZipEntry = useCallback(
@@ -2918,16 +2944,16 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
 
   const openBatchRename = useCallback(
     async (primary?: ExplorerItem) => {
-      const targets = await resolveDeleteTargets(primary);
+      const targets = await resolveOpTargets(primary);
       if (!targets || targets.uris.length < 2) return;
       const items: BatchRenameItemInput[] = targets.uris.map((u, idx) => ({
         uri: u,
         name: targets.names[idx] ?? '',
-        isDir: u.split(/[?#]/)[0]?.endsWith('/') ?? false,
+        isDir: targets.isDirs[idx] ?? false,
       }));
       setBatchRenameItems(items);
     },
-    [resolveDeleteTargets],
+    [resolveOpTargets],
   );
 
   const applyBatchRename = useCallback(
@@ -2947,15 +2973,18 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           })),
           label: t('explorer.batch_rename_undo_label', { count: pairs.length }),
         });
+        // The batch is done and undoable. Holding the lock through the refresh would
+        // silently drop a Ctrl+Z pressed as soon as the new names appear.
+        batchBusyRef.current = false;
         setBatchRenameItems(null);
         await runSerializedRefresh();
         setFileOpNotice(t('explorer.batch_rename_done', { count: pairs.length }));
         focusSurface();
       } catch (err) {
+        batchBusyRef.current = false;
         await runSerializedRefresh().catch(() => {});
         setFileOpNotice(formatFsErr(err));
       } finally {
-        batchBusyRef.current = false;
         setFileOpBusy(false);
       }
     },
@@ -2969,19 +2998,21 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       const names =
         !searchingRef.current && selected.has(item.name) ? [...selected] : [item.name];
       const uris: string[] = [];
+      const moveUris: string[] = [];
       const finalNames: string[] = [];
       for (const name of names) {
         const known = name === item.name ? item : cache.findByName(name);
         if (known?.kind === 'volume') continue;
         const isDir = known?.kind === 'directory';
-        const resolved = known?.uri ?? logicalChildUri(uri, name, Boolean(isDir));
-        uris.push(resolved);
+        const own = logicalChildUri(uri, name, Boolean(isDir));
+        uris.push(known?.uri ?? own);
+        moveUris.push(known ? entryUri(known) ?? own : own);
         finalNames.push(name);
       }
       if (uris.length === 0) return null;
-      return { uris, names: finalNames, sourceDirUri: uri };
+      return { uris, moveUris, names: finalNames, sourceDirUri: uri };
     },
-    [cache, uri],
+    [cache, entryUri, uri],
   );
 
   const handleItemDragStart = useCallback(
@@ -3048,7 +3079,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       if (!canDropExplorerItems(payload, targetDirUri, mode)) return;
       e.preventDefault();
       e.stopPropagation();
-      void runTransfer(payload.uris, targetDirUri, mode, 'ask');
+      void runTransfer(dragUrisFor(payload, mode), targetDirUri, mode, 'ask');
     },
     [runTransfer],
   );

@@ -16,9 +16,16 @@ export interface FileClipboardEntry {
 }
 
 export interface ExplorerDragPayload {
+  /** What each row opens. For a link that is its target. */
   uris: string[];
+  /** The rows themselves, for moving. Differs from `uris` only for links. */
+  moveUris?: string[];
   names: string[];
   sourceDirUri: string;
+}
+
+export function dragUrisFor(payload: ExplorerDragPayload, mode: 'move' | 'copy'): string[] {
+  return mode === 'move' ? payload.moveUris ?? payload.uris : payload.uris;
 }
 
 const FILE_CLIPBOARD_STORAGE_KEY = 'omniview:explorer-file-clipboard';
@@ -142,7 +149,7 @@ export function canDropExplorerItems(
   if (!payload || payload.uris.length === 0) return false;
   if (!isWritableDirUri(destDirUri)) return false;
   let allSameParent = true;
-  for (const srcUri of payload.uris) {
+  for (const srcUri of dragUrisFor(payload, mode)) {
     const isDir = srcUri.split(/[?#]/)[0].endsWith('/');
     if (isDir) {
       if (sameDirectoryUri(srcUri, destDirUri) || isAncestorDirectoryUri(srcUri, destDirUri)) {
