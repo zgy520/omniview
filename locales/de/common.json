@@ -2224,6 +2224,7 @@
     "ctx_copy_style": "Stil kopieren",
     "ctx_paste_style": "Stil einfügen",
     "export_png": "PNG exportieren",
+    "export_incomplete": "Unvollständige Ausgabe. Fehlende Bilder oder Anhänge: {missing}. Bitte Quelldateien prüfen.",
     "export_png_success": "Bild exportiert: {name}",
     "print_page": "Drucken oder als PDF speichern",
     "export_empty": "Die Leinwand ist leer. Es gibt nichts zu exportieren.",

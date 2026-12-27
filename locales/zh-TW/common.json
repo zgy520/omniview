@@ -2224,6 +2224,7 @@
     "ctx_copy_style": "複製樣式",
     "ctx_paste_style": "貼上樣式",
     "export_png": "匯出 PNG",
+    "export_incomplete": "輸出不完整，缺少 {missing} 個附件或圖片。請檢查來源檔案。",
     "export_png_success": "已匯出圖片：{name}",
     "print_page": "列印或另存為 PDF",
     "export_empty": "畫布是空的，沒有可匯出的內容。",

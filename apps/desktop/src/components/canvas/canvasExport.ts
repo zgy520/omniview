@@ -58,30 +58,39 @@ async function inlineImage(url: string, shownWidth: number): Promise<string> {
   }
 }
 
-/** Embeds every picture. One that cannot be read is left out, the rest is still exported. */
-async function inlineImages(live: HTMLElement, copy: HTMLElement): Promise<void> {
+/** Keep the rest of the page usable, and report every omitted image. */
+async function inlineImages(live: HTMLElement, copy: HTMLElement): Promise<number> {
   const selector = 'img, image';
   const originals = Array.from(live.querySelectorAll(selector));
   const copies = Array.from(copy.querySelectorAll(selector));
-  await Promise.all(
-    copies.map(async (el, i) => {
+  let missing = 0;
+  let next = 0;
+  async function embed() {
+    while (next < copies.length) {
+      const i = next++;
+      const el = copies[i];
       const isImg = el instanceof HTMLImageElement;
-      const url = isImg ? el.src : el.getAttribute('href');
-      if (!url || url.startsWith('data:')) return;
+      const url = isImg ? el.src : el.getAttribute('href') ?? el.getAttributeNS(XLINK_NS, 'href');
       const block = originals[i]?.closest<HTMLElement>('[data-block-id]');
       try {
-        const data = await inlineImage(url, block?.offsetWidth ?? 1024);
+        if (!url) throw new Error('image_missing');
+        const data = url.startsWith('data:') ? url : await inlineImage(url, block?.offsetWidth ?? 1024);
+        el.removeAttributeNS(XLINK_NS, 'href');
         el.setAttribute(isImg ? 'src' : 'href', data);
+        const image = isImg ? el : new Image();
+        image.loading = 'eager';
+        if (!isImg) image.src = data;
+        await image.decode?.();
       } catch {
+        missing++;
         el.removeAttribute(isImg ? 'src' : 'href');
         el.removeAttributeNS(XLINK_NS, 'href');
       }
-      if (isImg) {
-        el.loading = 'eager';
-        await el.decode?.().catch(() => {});
-      }
-    }),
-  );
+    }
+  }
+  // Limit simultaneous fetches and bitmap decodes on image-heavy canvases.
+  await Promise.all(Array.from({ length: Math.min(4, copies.length) }, embed));
+  return missing;
 }
 
 /**
@@ -102,6 +111,7 @@ function renameMarkers(copy: HTMLElement): void {
 }
 
 export interface Scene {
+  missingImages: number;
   svg: SVGSVGElement;
   width: number;
   height: number;
@@ -115,7 +125,7 @@ export async function buildScene(world: HTMLElement, content: WorldRect): Promis
   const width = Math.ceil(content.w + SCENE_PADDING * 2);
   const height = Math.ceil(content.h + SCENE_PADDING * 2);
   const copy = world.cloneNode(true) as HTMLElement;
-  await inlineImages(world, copy);
+  const missingImages = await inlineImages(world, copy);
   renameMarkers(copy);
   for (const control of Array.from(copy.querySelectorAll(CONTROLS))) control.remove();
   copy.style.transform = `translate(${SCENE_PADDING - content.x}px, ${SCENE_PADDING - content.y}px)`;
@@ -133,7 +143,7 @@ export async function buildScene(world: HTMLElement, content: WorldRect): Promis
   holder.setAttribute('height', String(height));
   holder.appendChild(page);
   svg.appendChild(holder);
-  return { svg, width, height };
+  return { svg, width, height, missingImages };
 }
 
 /** All style rules of the app. An SVG drawn as a picture sees nothing of the page around it. */

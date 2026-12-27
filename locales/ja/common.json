@@ -2224,6 +2224,7 @@
     "ctx_copy_style": "スタイルをコピー",
     "ctx_paste_style": "スタイルを貼り付け",
     "export_png": "PNG をエクスポート",
+    "export_incomplete": "出力に含められなかった画像または添付ファイルが {missing} 件あります。元のファイルを確認してください。",
     "export_png_success": "画像をエクスポートしました: {name}",
     "print_page": "印刷または PDF として保存",
     "export_empty": "キャンバスが空のため、エクスポートする内容がありません。",

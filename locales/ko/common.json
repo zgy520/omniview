@@ -2224,6 +2224,7 @@
     "ctx_copy_style": "스타일 복사",
     "ctx_paste_style": "스타일 붙여넣기",
     "export_png": "PNG 내보내기",
+    "export_incomplete": "누락된 이미지 또는 첨부 파일이 {missing}개 있습니다. 원본 파일을 확인하세요.",
     "export_png_success": "이미지를 내보냈습니다: {name}",
     "print_page": "인쇄 또는 PDF로 저장",
     "export_empty": "캔버스가 비어 있어 내보낼 내용이 없습니다.",

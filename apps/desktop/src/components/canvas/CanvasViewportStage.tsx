@@ -829,6 +829,8 @@ export function CanvasViewportStage({
         schema_version: 1,
         updated_at: Date.now(),
       };
+      // A pending page switch can flush in the same microtask, before React renders.
+      blocksRef.current = [...blocksRef.current, block];
       setBlocks((prev) => [...prev, block]);
       setSelectedBlockIds(new Set([id]));
       setSelectedEdgeId(null);
@@ -970,6 +972,28 @@ export function CanvasViewportStage({
     },
     [scheduleSave],
   );
+
+  // A page switch must include every pending read, even before the first block exists.
+  const imports = useRef(new Set<Promise<boolean>>());
+  const trackImport = useCallback((work: Promise<void>) => {
+    const pending = work.then(() => true, () => {
+      setNoticeError(t('notes.paste_failed'));
+      return false;
+    }).finally(() => {
+      imports.current.delete(pending);
+      notifyDirtyGuardChanged();
+    });
+    imports.current.add(pending);
+    notifyDirtyGuardChanged();
+  }, [t]);
+
+  const flushAfterImports = useCallback(async () => {
+    while (imports.current.size) {
+      const results = await Promise.all(imports.current);
+      if (results.includes(false)) return false;
+    }
+    return flushSave();
+  }, [flushSave]);
 
   const ingestRawMediaBlob = useCallback(
     async (
@@ -1278,11 +1302,11 @@ export function CanvasViewportStage({
   // Expose flushSave to parent workspace so page switches never lose pending debounced edits.
   useEffect(() => {
     if (!flushRef) return;
-    flushRef.current = flushSave;
+    flushRef.current = flushAfterImports;
     return () => {
-      if (flushRef.current === flushSave) flushRef.current = null;
+      if (flushRef.current === flushAfterImports) flushRef.current = null;
     };
-  }, [flushRef, flushSave]);
+  }, [flushRef, flushAfterImports]);
 
   // Merge external inserts (Editor excerpt / Snapshot Studio) into the active page without
   // wiping viewport pan/zoom or clearing the local Undo/Redo stack.
@@ -1341,11 +1365,11 @@ export function CanvasViewportStage({
   useEffect(() => {
     return registerDirtyGuard({
       viewId,
-      isDirty: () => dirtyRef.current || recorderRef.current.recording,
+      isDirty: () => dirtyRef.current || imports.current.size > 0 || recorderRef.current.recording,
       getTitle: () => pageTitleRef.current,
       save: async () => {
         if (recorderRef.current.recording && !(await recorderRef.current.finish())) return false;
-        return flushSave();
+        return flushAfterImports();
       },
       discard: async () => {
         if (recorderRef.current.recording) recorderRef.current.discard();
@@ -1357,7 +1381,7 @@ export function CanvasViewportStage({
         notifyDirtyGuardChanged();
       },
     });
-  }, [flushSave, viewId]);
+  }, [flushAfterImports, viewId]);
 
   useEffect(() => {
     if (!titleEditing) return;
@@ -2660,7 +2684,7 @@ export function CanvasViewportStage({
         id: 'canvas-paste-here',
         label: t('notes.ctx_paste_here'),
         run: () => {
-          void (async () => {
+          trackImport((async () => {
             try {
               if (typeof navigator.clipboard?.read === 'function') {
                 const items = await navigator.clipboard.read();
@@ -2703,7 +2727,7 @@ export function CanvasViewportStage({
             } catch {
               setNoticeError(t('notes.paste_failed'));
             }
-          })();
+          })());
         },
       },
       {
@@ -2734,7 +2758,7 @@ export function CanvasViewportStage({
       {
         id: 'canvas-add-media',
         label: t('notes.insert_media'),
-        run: () => void handleImportPickedFiles({ wx, wy }),
+        run: () => trackImport(handleImportPickedFiles({ wx, wy })),
       },
     ]);
   };
@@ -2786,7 +2810,7 @@ export function CanvasViewportStage({
     if (images.length > 0) {
       e.preventDefault();
       const at = capturePastePositionForMedia();
-      void (async () => {
+      trackImport((async () => {
         for (const [i, image] of images.entries()) {
           const bytes = new Uint8Array(await image.arrayBuffer());
           const dims = await probeImageDimensions(bytes, image.type);
@@ -2799,7 +2823,7 @@ export function CanvasViewportStage({
             naturalHeight: dims?.h,
           });
         }
-      })();
+      })());
       return;
     }
     const typingInEmptySpot =
@@ -2966,10 +2990,10 @@ export function CanvasViewportStage({
       },
       handleDrop: (uris, clientX, clientY) => {
         const { wx, wy } = screenToWorld(clientX, clientY);
-        void importFileUrisAt(uris, wx, wy);
+        trackImport(importFileUrisAt(uris, wx, wy));
       },
     });
-  }, [importFileUrisAt, screenToWorld]);
+  }, [importFileUrisAt, screenToWorld, trackImport]);
 
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
     const { wx, wy } = screenToWorld(e.clientX, e.clientY);
@@ -2995,7 +3019,7 @@ export function CanvasViewportStage({
     }
     if (explorerUris.length > 0) {
       e.preventDefault();
-      void importFileUrisAt(explorerUris, wx, wy);
+      trackImport(importFileUrisAt(explorerUris, wx, wy));
       return;
     }
 
@@ -3009,14 +3033,14 @@ export function CanvasViewportStage({
       const mime = file.type || 'application/octet-stream';
       const kind = classifyMediaKind(mime, file.name);
       if (kind === 'image' || kind === 'audio' || kind === 'video') {
-        void file
+        trackImport(file
           .arrayBuffer()
           .then((buf) =>
             ingestRawMediaBlob(new Uint8Array(buf), mime, file.name, {
               wx: wx + i * 24,
               wy: wy + i * 24,
             }),
-          );
+          ));
       }
     }
   };
@@ -3377,7 +3401,7 @@ export function CanvasViewportStage({
     setNoticeError(null);
     setNoticeInfo(null);
     try {
-      if (!(await flushSave())) return;
+      if (!(await flushAfterImports())) return;
       const targetUri = await notesClient.pickExportOvnoteUri(
         `${pageTitleRef.current}.ovnote`,
       );
@@ -3397,13 +3421,13 @@ export function CanvasViewportStage({
     } catch {
       setNoticeError(t('notes.export_failed'));
     }
-  }, [flushSave, pageId, t]);
+  }, [flushAfterImports, pageId, t]);
 
   const handleExportMarkdownDir = useCallback(async () => {
     setNoticeError(null);
     setNoticeInfo(null);
     try {
-      if (!(await flushSave())) return;
+      if (!(await flushAfterImports())) return;
       const dirUri = await systemClient.pickDirectoryUri();
       if (!dirUri) return;
       const res = await notesClient.exportMarkdownDir({
@@ -3421,10 +3445,11 @@ export function CanvasViewportStage({
     } catch {
       setNoticeError(t('notes.export_failed'));
     }
-  }, [flushSave, pageId, t]);
+  }, [flushAfterImports, pageId, t]);
 
   /** Mounts every block without selection marks, then hands the page over as a scene. */
   const withScene = useCallback(async (use: (scene: Scene) => Promise<void> | void) => {
+    if (imports.current.size && !(await flushAfterImports())) return;
     discardEphemeralBlockIfEmpty();
     const bounds = boundsOf(blocksRef.current);
     if (!bounds) {
@@ -3449,7 +3474,7 @@ export function CanvasViewportStage({
     } finally {
       setCapturing(false);
     }
-  }, [discardEphemeralBlockIfEmpty, t]);
+  }, [discardEphemeralBlockIfEmpty, flushAfterImports, t]);
 
   const handleExportPng = useCallback(
     () =>
@@ -3463,7 +3488,11 @@ export function CanvasViewportStage({
           exportFileName(pageTitleRef.current),
           png,
         );
-        setNoticeInfo(t('notes.export_png_success', { name: fileDisplayName(saved) }));
+        if (scene.missingImages) {
+          setNoticeError(t('notes.export_incomplete', { missing: scene.missingImages }));
+        } else {
+          setNoticeInfo(t('notes.export_png_success', { name: fileDisplayName(saved) }));
+        }
       }),
     [t, withScene],
   );
@@ -3471,10 +3500,11 @@ export function CanvasViewportStage({
   const handlePrint = useCallback(
     () =>
       withScene((scene) => {
+        if (scene.missingImages) setNoticeError(t('notes.export_incomplete', { missing: scene.missingImages }));
         const sheet = mountPrintScene(scene, docId);
         printReaderArticle('canvas', window, docId, () => sheet.remove());
       }),
-    [docId, withScene],
+    [docId, t, withScene],
   );
 
   // Register unified shell controllers so View menu Zoom, File menu Save,
@@ -4190,7 +4220,7 @@ export function CanvasViewportStage({
                     onNaturalImageSize: (natW, natH) =>
                       handleNaturalImageSize(block.id, natW, natH),
                     onPasteInlineImage: ingestInlineImage,
-                    onRequestInsertMedia: () => void handleImportPickedFiles(),
+                    onRequestInsertMedia: () => trackImport(handleImportPickedFiles()),
                     onRequestInsertLink: () =>
                       insertBlock('link', { url: '', title: '', note: '' }, { w: 280, h: 148, edit: true }),
                     onOpenUri,
@@ -4435,7 +4465,7 @@ export function CanvasViewportStage({
                 const pos = resolveInsertPosition(460, 44);
                 createTextBlockAt(pos.wx, pos.wy);
               }}
-              onAddMedia={() => void handleImportPickedFiles()}
+              onAddMedia={() => trackImport(handleImportPickedFiles())}
               shapeKind={shapeKind}
               onPickShape={(kind) => {
                 setShapeKind(kind);
@@ -4504,7 +4534,7 @@ export function CanvasViewportStage({
             const item = pendingLargeMedia;
             setPendingLargeMediaQueue((prev) => prev.slice(1));
             if (choice === 'managed' || choice === 'linked') {
-              void ingestFileUriWithMode(item.probe, choice, item.pos);
+              trackImport(ingestFileUriWithMode(item.probe, choice, item.pos));
             }
           }}
         />

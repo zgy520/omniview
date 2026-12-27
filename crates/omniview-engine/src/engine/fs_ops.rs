@@ -2156,6 +2156,26 @@ mod tests {
             .unwrap();
         assert_eq!(std::fs::read(dir.join("100%20#1.png")).unwrap(), b"png-4");
 
+        let start = std::sync::Barrier::new(2);
+        let publish = |bytes: &[u8]| {
+            start.wait();
+            engine
+                .save_binary_to_dir_uri(dir_uri.as_str(), "race.png", bytes)
+                .unwrap()
+        };
+        std::thread::scope(|scope| {
+            let other = scope.spawn(|| publish(b"left"));
+            let right = publish(b"right");
+            let left = other.join().unwrap();
+            assert_ne!(left, right);
+            for (uri, bytes) in [(left, b"left".as_slice()), (right, b"right".as_slice())] {
+                assert_eq!(
+                    std::fs::read(dir.join(uri.last_segment().unwrap())).unwrap(),
+                    bytes
+                );
+            }
+        });
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 

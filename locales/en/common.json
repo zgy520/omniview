@@ -2224,6 +2224,7 @@
     "ctx_copy_style": "Copy style",
     "ctx_paste_style": "Paste style",
     "export_png": "Export PNG",
+    "export_incomplete": "Output incomplete. Missing images or attachments: {missing}. Check the source files.",
     "export_png_success": "Image exported: {name}",
     "print_page": "Print or save as PDF",
     "export_empty": "The canvas is empty. There is nothing to export.",

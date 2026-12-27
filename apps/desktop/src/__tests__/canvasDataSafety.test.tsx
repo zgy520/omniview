@@ -4,6 +4,7 @@ import { I18nextProvider } from 'react-i18next';
 import type { CanvasBlockDto, CanvasEdgeDto, NotePageSummary } from '../generated/core';
 import { initI18nWithManifest } from '../i18n';
 import { CanvasHistoryStack } from '../components/canvas/canvasHistory';
+import { buildScene } from '../components/canvas/canvasExport';
 import { mergeConflict } from '../components/canvas/canvasConflict';
 import { blockContentEqual } from '../components/canvas/canvasGeometry';
 import { NotesCanvasWorkspace } from '../components/canvas/NotesCanvasWorkspace';
@@ -141,6 +142,55 @@ it('opens the page clicked last while an earlier one is still loading', async ()
   fireEvent.click(screen.getByTestId('notes-page-item-pg-2'));
   fireEvent.click(screen.getByTestId('notes-page-item-pg-3'));
   expect(await screen.findByTestId('canvas-block-text')).toHaveTextContent('pg-3');
+});
+
+it('reports unreadable images without mutating the live canvas or fetching all at once', async () => {
+  let active = 0;
+  let peak = 0;
+  vi.stubGlobal('fetch', async () => {
+    peak = Math.max(peak, ++active);
+    await Promise.resolve();
+    active--;
+    return { ok: false };
+  });
+  const world = document.createElement('div');
+  for (let i = 0; i < 9; i++) {
+    const image = document.createElement('img');
+    image.src = 'blob:missing-' + i;
+    world.appendChild(image);
+  }
+  const scene = await buildScene(world, { x: 0, y: 0, w: 500, h: 500 });
+  expect(peak).toBe(4);
+  expect(scene.missingImages).toBe(9);
+  expect(scene.svg.querySelectorAll('img[src]')).toHaveLength(0);
+  expect(world.querySelectorAll('img[src]')).toHaveLength(9);
+});
+
+it('finishes a delayed multi-image paste on the source page before switching', async () => {
+  let resume!: () => void;
+  const pause = new Promise<void>(resolve => { resume = resolve; });
+  vi.mocked(notesClient.ingestAttachment).mockImplementation(async (_page, mime, data) => {
+    await pause;
+    return {
+      attachment: {
+        id: data[0] === 1 ? 'att-a' : 'att-b', blake3_hash: 'h', mime, size_bytes: 1, storage_mode: 'managed',
+        local_uri: null, ref_count: 1,
+      },
+      asset_url: '',
+    };
+  });
+  await openCanvas('paste-switch');
+  const stage = await screen.findByTestId('notes-canvas-stage-root');
+  const files = [1, 2].map(n => ({ name: n + '.png', type: 'image/png', arrayBuffer: async () => new Uint8Array([n]).buffer }));
+  fireEvent.paste(stage, { clipboardData: { files } });
+  await waitFor(() => expect(notesClient.ingestAttachment).toHaveBeenCalledTimes(1));
+  fireEvent.click(screen.getByTestId('notes-page-item-pg-2'));
+  await act(async () => { await Promise.resolve(); });
+  await act(async () => { resume(); });
+  await waitFor(() => expect(notesClient.loadPage).toHaveBeenCalledWith('pg-2'));
+  expect([...stored.values()].map(b => [b.page_id, ...b.attachment_ids])).toEqual([
+    ['pg-1', 'att-a'], ['pg-1', 'att-b'],
+  ]);
 });
 
 it('keeps saving a note whose images are not in id order or are unknown', async () => {
