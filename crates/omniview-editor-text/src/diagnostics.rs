@@ -1,6 +1,6 @@
 use omniview_core::{
     AppError, EditorConfigKind, EditorDiagnostic, EditorDiagnosticSeverity, EditorFormatJsonResult,
-    EditorValidateConfigResult, ErrorCode,
+    EditorValidateConfigResult, ErrorCode, MAX_LIGHTWEIGHT_EDIT_BYTES,
 };
 
 const MAX_DIAGNOSTICS: usize = 50;
@@ -21,6 +21,7 @@ pub fn validate_config(kind: EditorConfigKind, content: &str) -> EditorValidateC
 }
 
 pub fn format_json(content: &str, minify: bool) -> Result<EditorFormatJsonResult, AppError> {
+    check_size(content.len())?;
     // Only checks the syntax. Going through a parsed value would sort keys, drop duplicates
     // and round long numbers, so the text itself is laid out again.
     serde_json::from_str::<serde::de::IgnoredAny>(content).map_err(|err| {
@@ -36,15 +37,30 @@ pub fn format_json(content: &str, minify: bool) -> Result<EditorFormatJsonResult
         )
     })?;
     Ok(EditorFormatJsonResult {
-        formatted: layout_json(content, !minify),
+        formatted: layout_json(content, !minify)?,
     })
 }
 
+fn check_size(bytes: usize) -> Result<(), AppError> {
+    if bytes as u64 > MAX_LIGHTWEIGHT_EDIT_BYTES {
+        return Err(AppError::new(
+            ErrorCode::InternalError,
+            serde_json::json!({
+                "reason": "file_too_large", "size_bytes": bytes, "limit_bytes": MAX_LIGHTWEIGHT_EDIT_BYTES
+            }),
+            true,
+        ));
+    }
+    Ok(())
+}
+
 /// Rewrites the whitespace of valid JSON and copies every token unchanged.
-fn layout_json(content: &str, pretty: bool) -> String {
-    fn new_line(out: &mut String, depth: usize) {
+fn layout_json(content: &str, pretty: bool) -> Result<String, AppError> {
+    fn new_line(out: &mut String, depth: usize) -> Result<(), AppError> {
+        check_size(out.len() + 1 + 2 * depth)?;
         out.push('\n');
         out.extend(std::iter::repeat_n("  ", depth));
+        Ok(())
     }
     let mut out = String::with_capacity(content.len());
     let mut depth = 0usize;
@@ -71,28 +87,29 @@ fn layout_json(content: &str, pretty: bool) -> String {
                 } else {
                     depth += 1;
                     if pretty {
-                        new_line(&mut out, depth);
+                        new_line(&mut out, depth)?;
                     }
                 }
             }
             '}' | ']' => {
                 depth = depth.saturating_sub(1);
                 if pretty {
-                    new_line(&mut out, depth);
+                    new_line(&mut out, depth)?;
                 }
                 out.push(ch);
             }
             ',' => {
                 out.push(ch);
                 if pretty {
-                    new_line(&mut out, depth);
+                    new_line(&mut out, depth)?;
                 }
             }
             ':' => out.push_str(if pretty { ": " } else { ":" }),
             _ => out.push(ch),
         }
     }
-    out
+    check_size(out.len())?;
+    Ok(out)
 }
 
 fn push_diag(

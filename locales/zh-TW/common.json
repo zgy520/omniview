@@ -1971,6 +1971,7 @@
     "encoding": "編碼",
     "line_ending": "行尾",
     "cursor_pos": "第 {line, number} 行，第 {col, number} 欄 · 共 {lines, number} 行 · {bytes, number} 位元組",
+    "json_too_large": "格式化結果超過 16 MiB，已保留原文。",
     "file_too_large": "檔案超過 16 MiB 輕量編輯上限，已保持唯讀瀏覽。",
     "dirty_title": "有未儲存的變更",
     "dirty_desc": "以下 {count, number} 項尚未儲存：{names}。是否先儲存再繼續？",

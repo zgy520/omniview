@@ -1971,6 +1971,7 @@
     "encoding": "Kodierung",
     "line_ending": "Zeilenende",
     "cursor_pos": "Z {line, number}, Sp {col, number} · {lines, number} Zeilen · {bytes, number} B",
+    "json_too_large": "Das formatierte JSON überschreitet 16 MiB. Der Text bleibt unverändert.",
     "file_too_large": "Die Datei überschreitet das 16-MiB-Limit für Leichtgewichts-Bearbeitung und bleibt schreibgeschützt.",
     "dirty_title": "Ungespeicherte Änderungen",
     "dirty_desc": "{count, number} Element(e) enthalten ungespeicherte Änderungen: {names}. Vor dem Fortfahren speichern?",

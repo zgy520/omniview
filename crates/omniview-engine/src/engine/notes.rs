@@ -51,6 +51,11 @@ impl VfsNotesCasAdapter {
 }
 
 impl NotesCasPort for VfsNotesCasAdapter {
+    fn create_atomic(&self, uri: &ResourceUri, bytes: &[u8]) -> Result<(), AppError> {
+        self.vfs.writer_for(uri)?.create_atomic(uri, bytes)?;
+        Ok(())
+    }
+
     fn write_atomic(&self, uri: &ResourceUri, bytes: &[u8]) -> Result<(), AppError> {
         let writer = self.vfs.writer_for(uri)?;
         writer.write_atomic(uri, None, bytes)?;

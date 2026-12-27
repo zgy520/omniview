@@ -1971,6 +1971,7 @@
     "encoding": "文字コード",
     "line_ending": "改行コード",
     "cursor_pos": "{line, number} 行 {col, number} 列 · 全 {lines, number} 行 · {bytes, number} B",
+    "json_too_large": "整形結果が 16 MiB を超えるため、元のテキストを保持しました。",
     "file_too_large": "ファイルが 16 MiB の軽量編集上限を超えているため、読み取り専用のままです。",
     "dirty_title": "未保存の変更があります",
     "dirty_desc": "{count, number} 件に未保存の変更があります（{names}）。続行する前に保存しますか？",

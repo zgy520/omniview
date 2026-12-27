@@ -182,6 +182,26 @@ describe('P2-05 editor enhancements', () => {
     expect(errBanner).toHaveTextContent('Invalid JSON syntax; cannot format.');
   });
 
+  it('rejects oversized JSON before replacing the working copy or moving the selection', async () => {
+    vi.mocked(editorClient.formatJson)
+      .mockRejectedValueOnce({ params: { reason: 'file_too_large' } })
+      .mockResolvedValueOnce({ formatted: ' '.repeat(8 * 1024 * 1024) });
+    const app = await renderWithI18n(
+      <LightweightTextEditor viewId="v-large" draftId="large"
+        initialUri="file:///D:/large.json" initialTitle="large.json" initialContent="[1]"
+        initialEncoding="utf16_le" initialLineEnding="lf" />,
+    );
+    const view = EditorView.findFromDOM(app.container.querySelector<HTMLElement>('.cm-editor')!)!;
+    act(() => view.dispatch({ selection: { anchor: 1 } }));
+    const original = view.state.doc;
+    for (let i = 0; i < 2; i++) {
+      fireEvent.click(await screen.findByTestId('editor-json-format-btn'));
+      expect(await screen.findByTestId('editor-save-error')).toHaveTextContent('exceeds 16 MiB');
+      expect(view.state.doc).toBe(original);
+      expect(view.state.selection.main.head).toBe(1);
+    }
+  });
+
   it('formats what was typed while the first result was on its way', async () => {
     let answer!: () => void;
     vi.mocked(editorClient.formatJson)

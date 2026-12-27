@@ -11,7 +11,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const RECOVERY_DIR_NAME: &str = "recovery";
 const RECOVERY_SCHEMA_VERSION: u32 = 1;
 const RECOVERY_EXT: &str = ".wal";
-const MAX_WAL_FILE_BYTES: u64 = MAX_LIGHTWEIGHT_EDIT_BYTES + 256 * 1024;
+// A control byte can become six bytes (\u0000) in the existing JSON envelope.
+const MAX_WAL_FILE_BYTES: u64 = 6 * MAX_LIGHTWEIGHT_EDIT_BYTES + 256 * 1024;
 const MAX_RECOVERY_ITEMS: usize = 32;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -76,7 +77,9 @@ fn read_envelope_bounded(fs: &dyn EditorFsPort, wal_uri: &ResourceUri) -> Option
         return None;
     }
     let env = serde_json::from_slice::<RecoveryEnvelope>(&buf).ok()?;
-    if env.schema_version != RECOVERY_SCHEMA_VERSION {
+    if env.schema_version != RECOVERY_SCHEMA_VERSION
+        || env.content.len() as u64 > MAX_LIGHTWEIGHT_EDIT_BYTES
+    {
         return None;
     }
     let actual_hash = blake3::hash(env.content.as_bytes()).to_hex().to_string();
@@ -120,6 +123,9 @@ pub fn write_recovery(
     };
     let bytes = serde_json::to_vec(&envelope)
         .map_err(|e| AppError::internal(format!("recovery serialize: {e}")))?;
+    if bytes.len() as u64 > MAX_WAL_FILE_BYTES {
+        return Err(AppError::internal("recovery_envelope_too_large"));
+    }
     fs.write_atomic(&wal_uri, &bytes, None)?;
     Ok(())
 }
@@ -155,7 +161,9 @@ pub fn update_recovery_uri(
     env.uri = next_uri.map(str::to_owned);
     env.title = next_title.to_string();
     if let Ok(bytes) = serde_json::to_vec(&env) {
-        let _ = fs.write_atomic(&wal_uri, &bytes, None);
+        if bytes.len() as u64 <= MAX_WAL_FILE_BYTES {
+            let _ = fs.write_atomic(&wal_uri, &bytes, None);
+        }
     }
 }
 

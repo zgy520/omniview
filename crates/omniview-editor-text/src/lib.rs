@@ -1144,6 +1144,36 @@ mod tests {
     }
 
     #[test]
+    fn escaped_recovery_round_trips_even_when_json_exceeds_the_edit_limit() {
+        let fs = Arc::new(MockEditorFs::default());
+        let svc = TextEditorService::new(fs, ResourceUri::parse("file:///D:/appdata/").unwrap());
+        let content = "1\t2\n".repeat(3_000_000);
+        svc.write_recovery(EditorRecoveryWriteArgs {
+            draft_id: "escaped".into(),
+            uri: None,
+            title: "sample.tsv".into(),
+            content: content.clone(),
+            encoding: EditorEncoding::Utf8,
+            line_ending: EditorLineEnding::Lf,
+        })
+        .unwrap();
+        let entries = svc.list_recoveries().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].content == content);
+    }
+
+    #[test]
+    fn pretty_json_cannot_outgrow_the_edit_budget() {
+        let deep = format!("{}0{}", "[".repeat(2900), "]".repeat(2900));
+        let err = diagnostics::format_json(&deep, false).unwrap_err();
+        assert_eq!(err.params["reason"], "file_too_large");
+        assert_eq!(
+            diagnostics::format_json(&deep, true).unwrap().formatted,
+            deep
+        );
+    }
+
+    #[test]
     fn recovery_wal_round_trip_ignores_corrupted_entries_and_clears_on_save_as() {
         let fs = Arc::new(MockEditorFs::default());
         let app_data = ResourceUri::parse("file:///D:/appdata/").unwrap();

@@ -1971,6 +1971,7 @@
     "encoding": "Encodage",
     "line_ending": "Fin de ligne",
     "cursor_pos": "Ln {line, number}, Col {col, number} · {lines, number} lignes · {bytes, number} o",
+    "json_too_large": "Le JSON formaté dépasse 16 Mio. Le texte reste inchangé.",
     "file_too_large": "Le fichier dépasse la limite de 16 Mio de l’édition légère et reste en lecture seule.",
     "dirty_title": "Modifications non enregistrées",
     "dirty_desc": "{count, number} élément(s) ont des modifications non enregistrées : {names}. Enregistrer avant de continuer ?",

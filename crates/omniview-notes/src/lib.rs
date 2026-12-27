@@ -843,6 +843,8 @@ impl NotesPort for NotesService {
         &self,
         args: NotesExportMarkdownArgs,
     ) -> Result<NotesExportResult, AppError> {
+        // Serialize folder selection and keep attachments alive until publication completes.
+        let _guard = self.cas_gc_lock.lock().unwrap_or_else(|p| p.into_inner());
         let ctx = export::ExportContext {
             storage: self.storage.as_ref(),
             cas: self.cas.as_ref(),
@@ -1352,6 +1354,17 @@ mod tests {
     }
 
     impl NotesCasPort for MemBackend {
+        fn create_atomic(&self, uri: &ResourceUri, bytes: &[u8]) -> Result<(), AppError> {
+            let mut st = self.0.lock().unwrap();
+            if st.cas_files.contains_key(uri.as_str()) {
+                return Err(AppError::write_conflict(uri.as_str()));
+            }
+            st.cas_writes += 1;
+            st.cas_files
+                .insert(uri.as_str().to_string(), bytes.to_vec());
+            Ok(())
+        }
+
         fn write_atomic(&self, uri: &ResourceUri, bytes: &[u8]) -> Result<(), AppError> {
             let mut st = self.0.lock().unwrap();
             st.cas_writes += 1;
@@ -1370,7 +1383,11 @@ mod tests {
         }
 
         fn exists(&self, uri: &ResourceUri) -> Result<bool, AppError> {
-            Ok(self.0.lock().unwrap().cas_files.contains_key(uri.as_str()))
+            let st = self.0.lock().unwrap();
+            Ok(st.cas_files.contains_key(uri.as_str())
+                || st
+                    .cas_dirs
+                    .contains(&format!("{}/", uri.as_str().trim_end_matches('/'))))
         }
 
         fn stat_size(&self, uri: &ResourceUri) -> Result<u64, AppError> {
@@ -2014,6 +2031,58 @@ mod tests {
         assert_eq!(unk.schema_version, 7);
         assert_eq!(unk.payload_json, unknown_payload);
         assert_eq!(unk.fallback_text.as_deref(), Some("Mindmap fallback"));
+    }
+
+    #[test]
+    fn markdown_export_preserves_literal_names_and_retries_publication_conflicts() {
+        let (svc, backend) = make_service();
+        let page = svc
+            .ensure_default_page(NotesEnsureDefaultPageArgs {
+                default_notebook_title: "NB#".into(),
+                default_section_title: "SEC".into(),
+                default_page_title: "Plan#one".into(),
+            })
+            .unwrap();
+        for title in ["Plan#two", "Plan%20x", "plan%20X", "Taken"] {
+            svc.create_page(NotesCreatePageArgs {
+                section_id: page.page.section_id.clone(),
+                title: title.into(),
+            })
+            .unwrap();
+        }
+        let root = "file:///D:/exports/NB%23/";
+        backend
+            .0
+            .lock()
+            .unwrap()
+            .cas_files
+            .insert(format!("{root}Taken.md"), b"original".to_vec());
+        let notebook = svc.list_tree().unwrap().notebooks[0].id.clone();
+        let export = || {
+            svc.export_markdown_dir(NotesExportMarkdownArgs {
+                scope: omniview_core::NotesExportScope::Notebook,
+                target_id: notebook.clone(),
+                output_dir_uri: "file:///D:/exports/".into(),
+            })
+            .unwrap()
+        };
+        let first = export();
+        assert_eq!(first.pages_exported, 5);
+        assert_eq!(first.output_uri, root);
+        assert_ne!(export().output_uri, root);
+        let st = backend.0.lock().unwrap();
+        for name in ["Plan%23one.md", "Plan%23two.md", "Taken-2.md"] {
+            assert!(st.cas_files.contains_key(&format!("{root}{name}")));
+        }
+        assert_eq!(st.cas_files[&format!("{root}Taken.md")], b"original");
+        let paths: Vec<_> = st
+            .cas_files
+            .keys()
+            .filter(|k| k.starts_with(root))
+            .map(|k| k.to_lowercase())
+            .collect();
+        assert_eq!(paths.len(), 6);
+        assert!(paths.contains(&format!("{root}plan%2520x-2.md").to_lowercase()));
     }
 
     #[test]

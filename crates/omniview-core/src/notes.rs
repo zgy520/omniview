@@ -767,6 +767,8 @@ pub trait NotesStoragePort: Send + Sync {
 
 /// External Content-Addressed Storage (CAS) & local media streaming port injected from the kernel.
 pub trait NotesCasPort: Send + Sync {
+    /// Publish a new export without replacing an existing file. Conflicts return write_conflict.
+    fn create_atomic(&self, uri: &ResourceUri, bytes: &[u8]) -> Result<(), AppError>;
     fn write_atomic(&self, uri: &ResourceUri, bytes: &[u8]) -> Result<(), AppError>;
     fn ensure_dir(&self, uri: &ResourceUri) -> Result<(), AppError>;
     fn exists(&self, uri: &ResourceUri) -> Result<bool, AppError>;

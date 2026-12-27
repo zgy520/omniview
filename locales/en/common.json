@@ -1971,6 +1971,7 @@
     "encoding": "Encoding",
     "line_ending": "Line ending",
     "cursor_pos": "Ln {line, number}, Col {col, number} · {lines, number} lines · {bytes, number} B",
+    "json_too_large": "Formatted JSON exceeds 16 MiB. The original text was kept.",
     "file_too_large": "File exceeds the 16 MiB lightweight editing limit and remains read-only.",
     "dirty_title": "Unsaved changes",
     "dirty_desc": "{count, number} item(s) have unsaved changes: {names}. Save before continuing?",

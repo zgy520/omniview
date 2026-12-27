@@ -253,7 +253,12 @@ fn attachment_export_filename(att: &CanvasAttachmentDto) -> String {
 }
 
 fn join_dir_child_uri(base_dir: &ResourceUri, child: &str) -> Result<ResourceUri, AppError> {
-    base_dir.canonical_directory()?.resolve_relative(child)
+    // Export names are literal path segments, never URL references.
+    let escaped = child
+        .replace('%', "%25")
+        .replace('#', "%23")
+        .replace('?', "%3F");
+    base_dir.canonical_directory()?.resolve_relative(&escaped)
 }
 
 pub fn export_ovnote(
@@ -895,7 +900,7 @@ pub fn export_markdown_dir(
                 let fname = attachment_export_filename(att);
                 let rel = format!("assets/{fname}");
                 let dest_uri = join_dir_child_uri(&export_root_uri, &rel)?;
-                ctx.cas.write_atomic(&dest_uri, &bytes)?;
+                ctx.cas.create_atomic(&dest_uri, &bytes)?;
                 bytes_written = bytes_written.saturating_add(bytes.len() as u64);
                 managed_assets_exported = managed_assets_exported.saturating_add(1);
                 att_rel_paths.insert(att.id.clone(), rel);
@@ -910,18 +915,29 @@ pub fn export_markdown_dir(
     let mut blocks_exported: u32 = 0;
     for snap in &snapshots {
         let base_stem = sanitize_export_name(&snap.page.title);
-        let mut stem = base_stem.clone();
-        let mut counter = 2usize;
-        while used_stems.contains(&stem.to_ascii_lowercase()) {
-            stem = format!("{base_stem}-{counter}");
-            counter += 1;
-        }
-        used_stems.insert(stem.to_ascii_lowercase());
-
         let md = render_page_markdown(snap, &att_rel_paths, &attachments_map);
         let md_bytes = md.as_bytes();
-        let file_uri = join_dir_child_uri(&export_root_uri, &format!("{stem}.md"))?;
-        ctx.cas.write_atomic(&file_uri, md_bytes)?;
+        let mut counter = 1usize;
+        loop {
+            if counter > 9999 {
+                return Err(AppError::already_exists(&base_stem));
+            }
+            let stem = if counter == 1 {
+                base_stem.clone()
+            } else {
+                format!("{base_stem}-{counter}")
+            };
+            counter += 1;
+            if !used_stems.insert(stem.to_lowercase()) {
+                continue;
+            }
+            let file_uri = join_dir_child_uri(&export_root_uri, &format!("{stem}.md"))?;
+            match ctx.cas.create_atomic(&file_uri, md_bytes) {
+                Ok(()) => break,
+                Err(err) if err.params["reason"] == "write_conflict" => continue,
+                Err(err) => return Err(err),
+            }
+        }
         bytes_written = bytes_written.saturating_add(md_bytes.len() as u64);
         blocks_exported = blocks_exported.saturating_add(snap.blocks.len() as u32);
     }

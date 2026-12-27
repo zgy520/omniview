@@ -466,7 +466,7 @@ impl OmniViewEngine {
     }
 
     /// Writes raw binary bytes (e.g. Snapshot Studio PNG) into a directory URI
-    /// atomically via `VfsWriter::write_atomic` and emits `ResourceMutated(Created)`.
+    /// atomically via `VfsWriter::create_atomic` and emits `ResourceMutated(Created)`.
     /// Auto-renames (`stem (2).ext`, ...) when a file with the same name already exists.
     pub fn save_binary_to_dir_uri(
         &self,
@@ -481,24 +481,32 @@ impl OmniViewEngine {
             Some((s, e)) if !s.is_empty() && !e.is_empty() => (s, Some(e)),
             _ => (safe_name, None),
         };
-        let mut target_uri = dir_uri.resolve_relative(safe_name)?;
-        if self.vfs.stat(&target_uri).is_ok() {
-            let mut found = None;
-            for n in 2..=9999u32 {
-                let candidate = match ext {
-                    Some(e) => format!("{stem} ({n}).{e}"),
-                    None => format!("{stem} ({n})"),
-                };
-                let uri = dir_uri.resolve_relative(&candidate)?;
-                if self.vfs.stat(&uri).is_err() {
-                    found = Some(uri);
+        let writer = self.vfs.writer_for(&dir_uri)?;
+        let mut created = None;
+        for n in 1..=9999u32 {
+            let candidate = match (n, ext) {
+                (1, _) => safe_name.to_owned(),
+                (_, Some(e)) => format!("{stem} ({n}).{e}"),
+                (_, None) => format!("{stem} ({n})"),
+            };
+            let escaped = candidate
+                .replace('%', "%25")
+                .replace('#', "%23")
+                .replace('?', "%3F");
+            let uri = dir_uri.resolve_relative(&escaped)?;
+            if self.vfs.stat(&uri).is_ok() {
+                continue;
+            }
+            match writer.create_atomic(&uri, bytes) {
+                Ok(_) => {
+                    created = Some(uri);
                     break;
                 }
+                Err(err) if err.params["reason"] == "write_conflict" => continue,
+                Err(err) => return Err(err),
             }
-            target_uri = found.ok_or_else(|| AppError::internal("snapshot_name_exhausted"))?;
         }
-        let writer = self.vfs.writer_for(&target_uri)?;
-        writer.write_atomic(&target_uri, None, bytes)?;
+        let target_uri = created.ok_or_else(|| AppError::internal("snapshot_name_exhausted"))?;
         let _ = self.record_resource_mutation(
             ResourceMutationKind::Created,
             target_uri.clone(),
@@ -2143,6 +2151,10 @@ mod tests {
         assert_eq!(std::fs::read(dir.join("snap.png")).unwrap(), b"png-1");
         assert_eq!(std::fs::read(dir.join("snap (2).png")).unwrap(), b"png-2");
         assert_eq!(std::fs::read(dir.join("snap (3).png")).unwrap(), b"png-3");
+        engine
+            .save_binary_to_dir_uri(dir_uri.as_str(), "100%20#1.png", b"png-4")
+            .unwrap();
+        assert_eq!(std::fs::read(dir.join("100%20#1.png")).unwrap(), b"png-4");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

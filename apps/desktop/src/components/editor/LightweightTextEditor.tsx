@@ -1077,13 +1077,21 @@ export function LightweightTextEditor({
         }
         if (cmRef.current !== view) return;
         if (res.formatted !== doc.toString()) {
+          const enc = encodingRef.current;
+          const bom = enc === 'utf8_bom' ? 3 : enc.startsWith('utf16') ? 2 : 0;
+          if (editorLineStart(res.formatted, enc, lineEndingRef.current, bom) > 16 * 1024 * 1024) {
+            setSaveError(t('editor.json_too_large'));
+            return;
+          }
           view.dispatch({
             changes: { from: 0, to: view.state.doc.length, insert: res.formatted },
           });
         }
         view.focus();
-      } catch {
-        setSaveError(t('editor.json_invalid'));
+      } catch (error) {
+        if (cmRef.current !== view) return;
+        const reason = (error as { params?: { reason?: string } } | null)?.params?.reason;
+        setSaveError(t(reason === 'file_too_large' ? 'editor.json_too_large' : 'editor.json_invalid'));
       }
     },
     [t],
