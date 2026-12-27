@@ -6,7 +6,7 @@
  * which carries its own print rules (`styles/epubReader.css`).
  */
 export function printReaderArticle(
-  kind: 'markdown' | 'epub' | 'office' | 'text',
+  kind: 'markdown' | 'epub' | 'office' | 'text' | 'canvas',
   win: Window = window,
   docId?: number,
   onAfterPrint?: () => void,

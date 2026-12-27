@@ -72,9 +72,39 @@ export interface TextBlockPayload {
   verticalAlign?: TextVerticalAlignKind;
 }
 
+/** The part of a picture that is shown, as fractions of the whole. */
+export interface ImageCrop {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+function readCrop(raw: unknown): ImageCrop | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const { x, y, w, h } = raw as Record<string, unknown>;
+  const values = [x, y, w, h];
+  if (!values.every((v): v is number => typeof v === 'number' && Number.isFinite(v))) return undefined;
+  const crop = { x: values[0]!, y: values[1]!, w: values[2]!, h: values[3]! };
+  const inside =
+    crop.x >= 0 && crop.y >= 0 && crop.w > 0 && crop.h > 0 &&
+    crop.x + crop.w <= 1.0001 && crop.y + crop.h <= 1.0001;
+  return inside ? crop : undefined;
+}
+
+/** Width divided by height of the picture as shown, after cropping. Null while unknown. */
+export function shownImageAspect(image: ImageBlockPayload): number | null {
+  if (!image.naturalWidth || !image.naturalHeight) return null;
+  const { w, h } = image.crop ?? { w: 1, h: 1 };
+  const aspect = (image.naturalWidth * w) / (image.naturalHeight * h);
+  // Without a crop the box keeps the shape of the unturned picture.
+  return image.crop && (image.rotation === 90 || image.rotation === 270) ? 1 / aspect : aspect;
+}
+
 export interface ImageBlockPayload {
   attachmentId: string;
   mime: string;
+  crop?: ImageCrop;
   caption?: string;
   rotation?: 0 | 90 | 180 | 270;
   originalUri?: string | null;
@@ -136,8 +166,15 @@ export interface DocRefPayload {
 
 export type EdgeCurveKind = 'bezier' | 'straight' | 'step';
 
+export type EdgeArrows = 'none' | 'end' | 'both';
+
+/** Added fields are optional: a connector without them looks as it always did. */
 export interface EdgeStylePayload {
   curve?: EdgeCurveKind;
+  arrows?: EdgeArrows;
+  color?: TextColorValue;
+  dashed?: boolean;
+  thick?: boolean;
 }
 
 export type MediaKind = 'image' | 'audio' | 'video' | 'file';
@@ -193,8 +230,10 @@ export function parseImagePayload(raw: string): ImageBlockPayload | null {
       : undefined;
   const autoSizePending =
     typeof obj.autoSizePending === 'boolean' ? obj.autoSizePending : undefined;
+  const crop = readCrop(obj.crop);
   return {
     attachmentId: obj.attachmentId,
+    ...(crop ? { crop } : {}),
     mime: typeof obj.mime === 'string' ? obj.mime : 'image/png',
     caption: typeof obj.caption === 'string' ? obj.caption : '',
     rotation,
@@ -291,7 +330,108 @@ export function parseEdgeStyle(raw: string): EdgeStylePayload {
   const obj = safeJsonParse<Partial<EdgeStylePayload>>(raw, {});
   const curve: EdgeCurveKind =
     obj.curve === 'straight' || obj.curve === 'step' ? obj.curve : 'bezier';
-  return { curve };
+  const arrows: EdgeArrows = obj.arrows === 'none' || obj.arrows === 'both' ? obj.arrows : 'end';
+  return {
+    curve,
+    arrows,
+    color: readCanvasColor(obj.color),
+    dashed: obj.dashed === true,
+    thick: obj.thick === true,
+  };
+}
+
+/** Applies a change to stored JSON and keeps the fields this version does not know. */
+export function patchJson(raw: string, patch: Record<string, unknown>): string {
+  return JSON.stringify({ ...safeJsonParse<Record<string, unknown>>(raw, {}), ...patch });
+}
+
+export function readCanvasColor(value: unknown): TextColorValue {
+  return ((typeof value === 'string' && normalizeTextColorValue(value)) ||
+    'default') as TextColorValue;
+}
+
+/** CSS color of a frame, shape or connector. Named colors follow the light or dark theme. */
+export function canvasColor(value: TextColorValue, fallback: string): string {
+  if (value === 'default') return fallback;
+  return value.startsWith('#') ? value : `var(--ov-tc-${value})`;
+}
+
+export function canvasTint(value: TextColorValue, percent: number): string {
+  return `color-mix(in srgb, ${canvasColor(value, 'var(--ov-muted)')} ${percent}%, transparent)`;
+}
+
+export interface FramePayload {
+  title: string;
+  color: TextColorValue;
+}
+
+export type ShapeKind = 'rect' | 'ellipse' | 'diamond' | 'line' | 'arrow';
+export const SHAPE_KINDS: readonly ShapeKind[] = ['rect', 'ellipse', 'diamond', 'line', 'arrow'];
+
+export function isLineShape(kind: ShapeKind): boolean {
+  return kind === 'line' || kind === 'arrow';
+}
+
+export interface ShapePayload {
+  kind: ShapeKind;
+  text: string;
+  color: TextColorValue;
+  filled: boolean;
+  /** Ends of a line as fractions of the block's box, so resizing the box scales the line. */
+  from: { x: number; y: number };
+  to: { x: number; y: number };
+}
+
+function readFraction(raw: unknown, fallback: { x: number; y: number }): { x: number; y: number } {
+  if (!raw || typeof raw !== 'object') return fallback;
+  const { x, y } = raw as Record<string, unknown>;
+  if (typeof x !== 'number' || typeof y !== 'number') return fallback;
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return fallback;
+  return { x: Math.max(0, Math.min(1, x)), y: Math.max(0, Math.min(1, y)) };
+}
+
+export function parseShapePayload(raw: string): ShapePayload {
+  const obj = safeJsonParse<Record<string, unknown>>(raw, {});
+  return {
+    kind: SHAPE_KINDS.find((k) => k === obj.kind) ?? 'rect',
+    text: typeof obj.text === 'string' ? obj.text : '',
+    color: readCanvasColor(obj.color),
+    filled: obj.filled === true,
+    from: readFraction(obj.from, { x: 0, y: 0.5 }),
+    to: readFraction(obj.to, { x: 1, y: 0.5 }),
+  };
+}
+
+export const MAX_TABLE_ROWS = 200;
+export const MAX_TABLE_COLS = 26;
+
+export interface TablePayload {
+  /** Always rectangular, with at least one cell. The first row is the header. */
+  rows: string[][];
+}
+
+export function parseTablePayload(raw: string): TablePayload {
+  const obj = safeJsonParse<Record<string, unknown>>(raw, {});
+  const source = Array.isArray(obj.rows) ? obj.rows.filter(Array.isArray) : [];
+  return { rows: rectangular(source as unknown[][]) };
+}
+
+/** Evens out row lengths and drops what exceeds the size limits. */
+export function rectangular(source: readonly (readonly unknown[])[]): string[][] {
+  const kept = source.slice(0, MAX_TABLE_ROWS);
+  const cols = Math.min(MAX_TABLE_COLS, Math.max(1, ...kept.map((r) => r.length)));
+  const rows = kept.map((row) =>
+    Array.from({ length: cols }, (_, i) => (typeof row[i] === 'string' ? (row[i] as string) : '')),
+  );
+  return rows.length > 0 ? rows : [Array.from({ length: cols }, () => '')];
+}
+
+export function parseFramePayload(raw: string): FramePayload {
+  const obj = safeJsonParse<Record<string, unknown>>(raw, {});
+  return {
+    title: typeof obj.title === 'string' ? obj.title : '',
+    color: readCanvasColor(obj.color),
+  };
 }
 
 /**

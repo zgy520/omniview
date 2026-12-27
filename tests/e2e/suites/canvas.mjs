@@ -1,0 +1,336 @@
+import { readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { root } from '../support/app.mjs';
+
+const CLIP = 'application/x-omniview-canvas+json';
+const saveStatus = "text(id('canvas-save-status'))";
+const generated = name => join(root, 'tests/.generated/e2e', name);
+
+/** Presses at one screen point and releases at another, with real hit testing on the way. */
+async function drag(app, from, to, modifiers = 0) {
+  const mouse = (type, p, buttons) => app.send('Input.dispatchMouseEvent', {
+    type, x: p.x, y: p.y, button: type === 'mouseMoved' && !buttons ? 'none' : 'left', buttons, clickCount: 1, modifiers,
+  });
+  await mouse('mouseMoved', from, 0);
+  await mouse('mousePressed', from, 1);
+  for (let i = 1; i <= 6; i++) {
+    await mouse('mouseMoved', { x: from.x + ((to.x - from.x) * i) / 6, y: from.y + ((to.y - from.y) * i) / 6 }, 1);
+  }
+  await mouse('mouseReleased', to, 0);
+}
+
+async function openCanvas(ui) {
+  await ui.click(`id('home-open-notes-btn')`);
+  await ui.wait(`visible(id('notes-canvas-stage')) && !!q('[data-testid^="notes-page-item-"]')`);
+  const box = await ui.read(`(() => { const r = id('notes-canvas-stage').getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; })()`);
+  return (x, y) => ({ x: box.x + x, y: box.y + y });
+}
+
+const boxOf = expr => `(() => { const e = ${expr}; return { x: e.offsetLeft, y: e.offsetTop, w: e.offsetWidth, h: e.offsetHeight }; })()`;
+
+async function shape(ui, app, kind, from, to, modifiers) {
+  await ui.click(`id('canvas-shape-${kind}-btn')`);
+  await drag(app, from, to, modifiers);
+  await ui.wait(`!!q('[data-shape-kind="${kind}"]')`);
+}
+
+/** Copies or cuts through the page's own handlers without touching the system clipboard. */
+const copy = (ui, type) => ui.read(`(() => {
+  const data = new DataTransfer();
+  id('notes-canvas-stage-root').focus();
+  id('notes-canvas-stage-root').dispatchEvent(new ClipboardEvent('${type}', { bubbles: true, cancelable: true, clipboardData: data }));
+  window.qaClip = { clip: data.getData('${CLIP}'), text: data.getData('text/plain') };
+  return window.qaClip.text;
+})()`);
+const paste = ui => ui.read(`(() => {
+  const data = new DataTransfer();
+  data.setData('${CLIP}', window.qaClip.clip);
+  data.setData('text/plain', window.qaClip.text);
+  id('notes-canvas-stage-root').focus();
+  id('notes-canvas-stage-root').dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }));
+})()`);
+
+async function importPicture(ui, app) {
+  await ui.read(`(() => { window.qaMade = null; const c = document.createElement('canvas'); c.width = 400; c.height = 200;
+    const g = c.getContext('2d'); g.fillStyle = '#ff0000'; g.fillRect(0, 0, 200, 200); g.fillStyle = '#0000ff'; g.fillRect(200, 0, 200, 200);
+    window.qaMade = c.toDataURL('image/png'); })()`);
+  const data = await ui.read('window.qaMade');
+  await writeFile(join(app.dir, 'halves.png'), Buffer.from(data.split(',')[1], 'base64'));
+  app.pick('pick_file_uris', [app.fixture('halves.png')]);
+  await ui.click(`id('canvas-add-media-btn')`);
+  await ui.wait(`painted(q('img', id('canvas-block-image'))) && ${boxOf(`id('canvas-block-image')`)}.w === 400`);
+}
+
+export const canvas = [
+  {
+    name: 'phase2-canvas-large-dark-export',
+    checks: ['P2-35:8', 'P2-35:9'],
+    async run(ui, app) {
+      await openCanvas(ui);
+      await ui.ctrl(',');
+      await ui.click(`id('settings-theme-dark')`);
+      await ui.key('Escape');
+      await ui.wait(`document.documentElement.dataset.theme === 'dark'`);
+      // 1,000 notes and shapes with 200 connectors, pasted in one go.
+      await ui.read(`(() => {
+        const kinds = [
+          i => ['text', { text: 'Note ' + i, bg: i % 6 ? 'default' : 'yellow' }],
+          i => ['shape', { kind: 'rect', text: 'Shape ' + i, color: 'blue', filled: true }],
+          i => ['table', { rows: [['Row ' + i, 'b'], ['c', 'd']] }],
+        ];
+        const blocks = Array.from({ length: 1000 }, (_, i) => {
+          const [block_type, payload] = kinds[i % 3](i);
+          return { id: 'b' + i, block_type, x: (i % 40) * 260, y: Math.floor(i / 40) * 160, w: 220, h: 100, z_index: i,
+            payload_json: JSON.stringify(payload), attachment_ids: [], schema_version: 1 };
+        });
+        const edges = Array.from({ length: 200 }, (_, i) => ({ from_block_id: 'b' + i, to_block_id: 'b' + (i + 1), style_json: '{}' }));
+        window.qaClip = { clip: JSON.stringify({ version: 1, pageId: '', blocks, edges }), text: '' };
+      })()`);
+      await paste(ui);
+      await ui.wait(`all('[data-testid=canvas-edge-path]').length === 200`, '200 connectors', 15000);
+      await ui.key('Escape');
+      await ui.expect('only blocks near the view are mounted', `all('[data-block-id]').length < 400`);
+      await ui.wait(`${saveStatus}.includes('Saved')`, 'saved', 15000);
+
+      // Frame times while dragging the page about.
+      const pace = await ui.read(`new Promise(done => {
+        const stage = id('notes-canvas-stage'), r = stage.getBoundingClientRect(), times = []; let last, n = 0;
+        const step = now => { if (last) times.push(now - last); last = now;
+          stage.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 40, clientX: r.left + 200, clientY: r.top + 200 }));
+          if (++n < 90) requestAnimationFrame(step); else { times.sort((a, b) => a - b); done({ p50: times[44], p95: times[84] }); } };
+        requestAnimationFrame(step);
+      })`);
+      ui.metrics.canvasPanFrameP50 = pace.p50;
+      ui.metrics.canvasPanFrameP95 = pace.p95;
+
+      app.pick('pick_directory_uri', app.fixture('.'));
+      const started = performance.now();
+      await ui.click(`id('canvas-more-menu-btn')`);
+      await ui.click(`id('canvas-export-png-btn')`);
+      await ui.wait(`window.qaPng || id('canvas-notice-error')`, 'large PNG', 60000);
+      ui.metrics.canvasExport1000 = Math.round(performance.now() - started);
+      const png = await ui.read('window.qaPng?.data');
+      if (!png) throw Error('Large page could not be exported');
+      await writeFile(generated('canvas-large.png'), Buffer.from(png.split(',')[1], 'base64'));
+      await ui.expect('mounts only the view again afterwards', `all('[data-block-id]').length < 400`);
+
+      await ui.read(`(() => { window.print = () => { window.qaSheet = q('.ov-canvas-print').cloneNode(true); window.dispatchEvent(new Event('afterprint')); }; })()`);
+      await ui.ctrl('p');
+      await ui.wait(`!!window.qaSheet && !q('.ov-canvas-print')`, 'sheet', 60000);
+      await ui.read(`(() => { document.body.append(window.qaSheet); document.documentElement.dataset.ovPrint = 'canvas'; })()`);
+      await app.send('Emulation.setEmulatedMedia', { media: 'print' });
+      await ui.expect('prints dark text on white from the dark theme', `getComputedStyle(q('.ov-canvas-print')).getPropertyValue('--ov-fg').trim() === '#111827' && getComputedStyle(q('.ov-canvas-print')).getPropertyValue('--ov-hl-0-bg').trim() === '#fef08a'`);
+      await app.send('Emulation.setEmulatedMedia', { media: '' });
+      await ui.read(`(() => { window.qaSheet.remove(); delete document.documentElement.dataset.ovPrint; })()`);
+    },
+  },
+  {
+    name: 'phase2-canvas-narrow-window',
+    checks: ['P2-35:4', 'P2-35:6'],
+    async run(ui, app) {
+      const at = await openCanvas(ui);
+      await app.send('Emulation.setDeviceMetricsOverride', { width: 720, height: 560, deviceScaleFactor: 1, mobile: false });
+      const inside = name => `(() => { const s = id('notes-canvas-stage').getBoundingClientRect(), b = id('${name}').getBoundingClientRect(); return b.left >= s.left - 1 && b.right <= s.right + 1; })()`;
+      await ui.expect('tools stay inside a narrow canvas', inside('canvas-floating-dock'));
+      await shape(ui, app, 'line', at(60, 60), at(260, 160));
+      await ui.expect('style bar stays inside', inside('canvas-style-bar'));
+      await ui.key('Escape');
+      const beside = at(230, 80);
+      await app.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...beside, button: 'left', clickCount: 1 });
+      await app.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...beside, button: 'left', clickCount: 1 });
+      await ui.expect('the empty corner beside a slanted line still takes text', `active() === id('canvas-block-textarea')`);
+      await ui.type('\`\`\`js ');
+      await ui.type('const answer = 42;');
+      await ui.key('Escape');
+      await ui.expect('code is colored', `all('pre code span[class]', id('canvas-block-text')).length > 1 && text(q('pre', id('canvas-block-text'))).trim() === 'const answer = 42;'`);
+      await ui.click(`id('canvas-add-table-btn')`);
+      await ui.wait(`active() === id('canvas-table-cell-0-0')`);
+      await ui.type('A very long cell without any reason to be this long ' + 'x'.repeat(200));
+      await ui.key('Escape');
+      await ui.expect('long cells wrap inside the table', `(() => { const t = q('table', id('canvas-block-table')); return t.scrollWidth <= t.clientWidth + 1; })()`);
+    },
+  },
+  {
+    name: 'phase2-canvas-frames-and-shapes',
+    checks: ['P2-35:1', 'P2-35:3', 'P2-35:4'],
+    async run(ui, app) {
+      const at = await openCanvas(ui);
+      await shape(ui, app, 'rect', at(120, 160), at(280, 256));
+      await shape(ui, app, 'ellipse', at(360, 160), at(520, 256));
+      await ui.expect('drawn at the pointer', `(() => { const b = ${boxOf(`all('[data-testid=canvas-block-shape]')[0]`)}; return b.x === 120 && b.y === 160 && b.w === 160 && b.h === 96; })()`);
+      await ui.ctrl('a');
+      await ui.ctrl('g');
+      await ui.wait(`active() === id('canvas-frame-title-input')`);
+      await ui.type('Plan');
+      await ui.key('Enter');
+      await ui.expect('frame surrounds the selection', `(() => { const b = ${boxOf(`id('canvas-block-frame')`)}; return b.x <= 96 && b.y <= 136 && b.x + b.w >= 544 && text(id('canvas-frame-title')) === 'Plan'; })()`);
+
+      const title = await ui.point(`id('canvas-frame-title')`);
+      await drag(app, title, { x: title.x + 80, y: title.y + 40 });
+      await ui.expect('frame carries its shapes', `(() => { const b = ${boxOf(`all('[data-testid=canvas-block-shape]')[0]`)}; return b.x === 200 && b.y === 200; })()`);
+      await ui.ctrl('z');
+      await ui.expect('one undo brings all back', `${boxOf(`all('[data-testid=canvas-block-shape]')[0]`)}.x === 120`);
+
+      const inside = at(320, 300);
+      await app.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...inside, button: 'left', clickCount: 1 });
+      await app.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...inside, button: 'left', clickCount: 1 });
+      await ui.type('Typed inside');
+      await ui.key('Escape');
+      await ui.expect('the inside of a frame takes text like the page', `text(id('canvas-block-text')).includes('Typed inside')`);
+
+      await drag(app, await ui.point(`all('[data-testid=canvas-block-shape]')[0]`), at(200, 440), 1);
+      await ui.expect('Alt drag leaves the original', `all('[data-testid=canvas-block-shape]').length === 3 && ${boxOf(`all('[data-testid=canvas-block-shape]')[0]`)}.x === 120`);
+      await ui.double(`all('[data-testid=canvas-block-shape]')[1]`);
+      await ui.type('Oval');
+      await ui.key('Escape');
+      await ui.expect('shape text', `text(all('[data-testid=canvas-block-shape]')[1]) === 'Oval'`);
+      await ui.ctrl('s');
+      await ui.wait(`${saveStatus}.includes('Saved')`);
+      await ui.restart();
+      await ui.expect('frame, shapes and texts survive a restart', `text(id('canvas-frame-title')) === 'Plan' && all('[data-testid=canvas-block-shape]').length === 3 && text(id('notes-canvas-stage')).includes('Oval')`, 12000);
+    },
+  },
+  {
+    name: 'phase2-canvas-copy-between-pages',
+    checks: ['P2-35:2'],
+    async run(ui, app) {
+      const at = await openCanvas(ui);
+      await importPicture(ui, app);
+      await shape(ui, app, 'diamond', at(60, 60), at(180, 160));
+      await drag(app, await ui.point(`id('canvas-block-port-right', id('canvas-block-shape'))`), await ui.point(`id('canvas-block-image')`));
+      await ui.expect('connected', `all('[data-testid=canvas-edge-path]').length === 1`);
+      await ui.ctrl('a');
+      await copy(ui, 'copy');
+      await ui.click(`id('notes-pages-add-btn')`);
+      await ui.wait(`!id('canvas-block-image') && all('[data-testid^="notes-page-item-"]').length === 2`);
+      await paste(ui);
+      await ui.expect('picture copied from another page is shown', `painted(q('img', id('canvas-block-image'))) && all('[data-testid=canvas-edge-path]').length === 1`, 8000);
+      await ui.wait(`${saveStatus}.includes('Saved')`);
+      await ui.ctrl('a');
+      await copy(ui, 'cut');
+      await ui.expect('cut empties the page', `!id('canvas-block-image') && !id('canvas-block-shape')`);
+      await paste(ui);
+      await ui.expect('and pastes back', `painted(q('img', id('canvas-block-image')))`, 8000);
+      await ui.key('Escape');
+      await ui.read(`(() => { addEventListener('copy', e => { window.qaMenuCopy = e.clipboardData.getData('${CLIP}'); }); })()`);
+      await ui.right(`id('canvas-block-shape')`);
+      await ui.click(`find('[role=menuitem]', 'Copy')`);
+      await ui.expect('menu copy reaches the clipboard', `JSON.parse(window.qaMenuCopy || '{}').blocks?.length === 1 && !id('canvas-notice-error')`);
+    },
+  },
+  {
+    name: 'phase2-canvas-connectors',
+    checks: ['P2-35:5'],
+    async run(ui, app) {
+      const at = await openCanvas(ui);
+      await shape(ui, app, 'rect', at(80, 80), at(240, 176));
+      await shape(ui, app, 'rect', at(480, 80), at(640, 176));
+      await shape(ui, app, 'rect', at(480, 320), at(640, 416));
+      const port = side => ui.point(`id('canvas-block-port-${side}', all('[data-testid=canvas-block-shape]')[0])`);
+      await ui.click(`all('[data-testid=canvas-block-shape]')[0]`);
+      await drag(app, await port('right'), await ui.point(`all('[data-testid=canvas-block-shape]')[1]`));
+      await ui.wait(`visible(id('canvas-style-bar'))`);
+      await ui.click(`id('canvas-edge-arrows-both')`);
+      await ui.click(`id('canvas-edge-dashed')`);
+      await ui.click(`id('canvas-style-color-purple')`);
+      await ui.click(`id('canvas-edge-curve-step')`);
+      await ui.expect('connector look', `(() => { const p = id('canvas-edge-path'); return p.hasAttribute('marker-start') && p.hasAttribute('stroke-dasharray'); })()`);
+      await drag(app, await ui.point(`id('canvas-edge-end-to')`), await ui.point(`all('[data-testid=canvas-block-shape]')[2]`));
+      await ui.expect('attached to the lower shape', `(() => { const b = id('canvas-edge-path').getBBox(); return b.y + b.height > 300; })()`);
+      await ui.click(`all('[data-testid=canvas-block-shape]')[0]`);
+      await drag(app, await port('bottom'), at(160, 380));
+      await ui.wait(`active() === id('canvas-block-textarea')`);
+      await ui.type('Next step');
+      await ui.key('Escape');
+      await ui.expect('a line dropped on the page starts a note', `text(id('canvas-block-text')).includes('Next step') && all('[data-testid=canvas-edge-path]').length === 2`);
+    },
+  },
+  {
+    name: 'phase2-canvas-table-crop-export',
+    checks: ['P2-35:6', 'P2-35:7', 'P2-35:8', 'P2-35:9'],
+    async run(ui, app) {
+      const at = await openCanvas(ui);
+      await importPicture(ui, app);
+      await ui.click(`id('canvas-image-crop-btn')`);
+      const edge = await ui.point(`id('canvas-crop-w')`);
+      const right = await ui.point(`id('canvas-crop-e')`);
+      await drag(app, edge, { x: (edge.x + right.x) / 2 + 20, y: edge.y });
+      await ui.click(`id('canvas-crop-apply')`);
+      await ui.expect('cropped to the blue part, box follows', `!!id('canvas-image-cropped') && (() => { const b = ${boxOf(`id('canvas-block-image')`)}; return b.w === 400 && b.h > 380; })()`);
+      await ui.key('Escape');
+
+      await ui.click(`id('canvas-add-table-btn')`);
+      await ui.wait(`active() === id('canvas-table-cell-0-0')`);
+      await ui.type('Name');
+      await ui.key('Tab');
+      await ui.type('Count');
+      await ui.key('Escape');
+      await ui.expect('table shows its cells', `text(id('canvas-block-table')).includes('Count')`);
+      await ui.ctrl('a');
+      await ui.click(`id('canvas-align-top-btn')`);
+      await ui.click(`id('canvas-dist-h-btn') ?? id('canvas-align-top-btn')`);
+
+      const stage = await ui.read(`(() => { const r = id('notes-canvas-stage').getBoundingClientRect(); return r.width; })()`);
+      await ui.key('Escape');
+      await shape(ui, app, 'arrow', at(40, 40), at(Math.min(360, stage - 60), 40));
+      await ui.click(`id('canvas-style-color-green')`);
+      await ui.key('Escape');
+
+      // A frame, a filled shape and a two-way curved connector, for all kinds of drawing at once.
+      await shape(ui, app, 'ellipse', at(40, 100), at(180, 180));
+      await ui.click(`id('canvas-style-color-purple')`);
+      await ui.click(`id('canvas-style-filled')`);
+      await ui.ctrl('g');
+      await ui.wait(`active() === id('canvas-frame-title-input')`);
+      await ui.type('Overview');
+      await ui.key('Enter');
+      await ui.click(`id('canvas-block-shape')`);
+      await ui.click(`q('[data-shape-kind=ellipse]')`);
+      await drag(app, await ui.point(`id('canvas-block-port-bottom', q('[data-shape-kind=ellipse]').closest('[data-block-id]'))`), await ui.point(`id('canvas-block-table')`));
+      await ui.click(`id('canvas-edge-arrows-both')`);
+      await ui.key('Escape');
+
+      app.pick('pick_directory_uri', app.fixture('.'));
+      await ui.click(`id('canvas-more-menu-btn')`);
+      await ui.click(`id('canvas-export-png-btn')`);
+      await ui.expect('PNG written', `window.qaPng?.width > 400 && text(id('canvas-notice-info')).includes('.png')`, 15000);
+      const png = await ui.read('window.qaPng.data');
+      await writeFile(generated('canvas-export.png'), Buffer.from(png.split(',')[1], 'base64'));
+      const colors = await ui.read(`(async () => {
+        const image = new Image(); image.src = window.qaPng.data; await image.decode();
+        const c = document.createElement('canvas'); c.width = image.width; c.height = image.height;
+        const g = c.getContext('2d'); g.drawImage(image, 0, 0);
+        const d = g.getImageData(0, 0, c.width, c.height).data; let blue = 0, red = 0, green = 0, dark = 0;
+        for (let i = 0; i < d.length; i += 4) {
+          const [r, gr, b] = [d[i], d[i + 1], d[i + 2]];
+          if (b > 230 && r < 25 && gr < 25) blue++; else if (r > 230 && gr < 25 && b < 25) red++;
+          else if (r < 60 && gr > 100 && b < 100) green++; else if (r < 70 && gr < 70 && b < 80) dark++;
+        }
+        return { blue, red, green, dark };
+      })()`);
+      if (colors.blue < 10000 || colors.red > 50 || colors.green < 100 || colors.dark < 100) {
+        throw Error(`Exported picture has wrong contents ${JSON.stringify(colors)}`);
+      }
+      ui.steps.push('picture holds the cropped image, the colored arrow and text');
+
+      // Keep the prepared sheet, then let the browser itself lay it out on paper.
+      await ui.read(`(() => { window.print = () => { window.qaSheet = q('.ov-canvas-print').cloneNode(true); window.dispatchEvent(new Event('afterprint')); }; })()`);
+      await ui.click(`id('notes-canvas-stage-root')`);
+      await ui.key('Escape');
+      await ui.ctrl('p');
+      await ui.expect('sheet prepared and removed again', `!!window.qaSheet && !q('.ov-canvas-print')`, 15000);
+      await ui.expect('arrowheads do not depend on the hidden page', `all('[marker-end]', window.qaSheet).length === 2 && all('[marker-end]', window.qaSheet).every(e => { const name = e.getAttribute('marker-end').slice(5, -1); return q('[id="' + name + '"]', window.qaSheet) && !document.getElementById(name); })`);
+      await ui.read(`(() => { document.body.append(window.qaSheet); document.documentElement.dataset.ovPrint = 'canvas'; })()`);
+      const { data } = await app.send('Page.printToPDF', { preferCSSPageSize: true, printBackground: true });
+      const pdf = Buffer.from(data, 'base64');
+      await writeFile(generated('canvas-print.pdf'), pdf);
+      await ui.read(`(() => { window.qaSheet.remove(); delete document.documentElement.dataset.ovPrint; })()`);
+      const pages = pdf.toString('latin1').match(/\/Type\s*\/Page\b(?!s)/g)?.length;
+      if (pages !== 1) throw Error(`Expected one printed page, got ${pages}`);
+      ui.steps.push('prints on one page');
+
+      const before = await readFile(join(app.dir, 'halves.png'));
+      if (!before.length) throw Error('The original picture must be left alone');
+    },
+  },
+];

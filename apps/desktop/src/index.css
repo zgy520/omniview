@@ -1341,6 +1341,11 @@ body,
   }
 }
 
+/* The sheet built by `mountPrintScene`. Only the print rules below show it. */
+.ov-canvas-print {
+  display: none;
+}
+
 @media print {
   .ov-titlebar,
   .ov-menubar,
@@ -1381,11 +1386,11 @@ body,
      <html>): hide everything outside the article, then un-clip the ancestor chain so the whole
      document flows across pages instead of printing only the visible part of the scroll
      container. EPUB prints its book frame instead; those rules live in styles/epubReader.css. */
-  html:is([data-ov-print="markdown"], [data-ov-print="office"], [data-ov-print="text"]) body :not(:has([data-ov-print-root])):not([data-ov-print-root]):not([data-ov-print-root] *) {
+  html:is([data-ov-print="markdown"], [data-ov-print="office"], [data-ov-print="text"], [data-ov-print="canvas"]) body :not(:has([data-ov-print-root])):not([data-ov-print-root]):not([data-ov-print-root] *) {
     display: none !important;
   }
-  html:is([data-ov-print="markdown"], [data-ov-print="office"], [data-ov-print="text"]),
-  html:is([data-ov-print="markdown"], [data-ov-print="office"], [data-ov-print="text"]) :has([data-ov-print-root]) {
+  html:is([data-ov-print="markdown"], [data-ov-print="office"], [data-ov-print="text"], [data-ov-print="canvas"]),
+  html:is([data-ov-print="markdown"], [data-ov-print="office"], [data-ov-print="text"], [data-ov-print="canvas"]) :has([data-ov-print-root]) {
     display: block !important;
     position: static !important;
     overflow: visible !important;
@@ -1414,7 +1419,7 @@ body,
     height: 0 !important;
   }
   /* Paper is white: print with the light palette whatever the screen theme is. */
-  html:is([data-ov-print="markdown"], [data-ov-print="office"], [data-ov-print="text"]) [data-ov-print-root] {
+  html:is([data-ov-print="markdown"], [data-ov-print="office"], [data-ov-print="text"], [data-ov-print="canvas"]) [data-ov-print-root] {
     color-scheme: light;
     --ov-bg: #ffffff;
     --ov-chrome: #f4f5f7;
@@ -1456,6 +1461,32 @@ body,
   }
   html[data-ov-print="markdown"] [data-ov-print-root] :is(h1, h2, h3, h4, h5, h6) {
     break-after: avoid;
+  }
+
+  /* A canvas page is one drawing: it is scaled to fit a single sheet. */
+  html[data-ov-print="canvas"] .ov-canvas-print {
+    display: block !important;
+    --ov-popover-bg: #ffffff;
+    --ov-hl-1-bg: #bae6fd;
+    --ov-hl-1-fg: #0c4a6e;
+    --ov-hl-2-bg: #fbcfe8;
+    --ov-hl-2-fg: #831843;
+    --ov-hl-3-bg: #bbf7d0;
+    --ov-hl-3-fg: #14532d;
+    --ov-tc-red: #dc2626;
+    --ov-tc-orange: #ea580c;
+    --ov-tc-amber: #b45309;
+    --ov-tc-green: #15803d;
+    --ov-tc-blue: #2563eb;
+    --ov-tc-purple: #7c3aed;
+    --ov-tc-gray: #64748b;
+    print-color-adjust: exact;
+  }
+  html[data-ov-print="canvas"] .ov-canvas-print > svg {
+    display: block;
+    inline-size: 100%;
+    block-size: calc(100vh - 1px);
+    break-inside: avoid;
   }
 
   /* Single-image print (`handlePrintImage` sets `data-ov-print="image"` on <html>) */

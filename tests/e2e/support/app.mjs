@@ -62,7 +62,21 @@ function shell() {
   window.__TAURI_INTERNALS__ = {
     transformCallback(fn) { callbacks.set(++seq, fn); return seq; },
     unregisterCallback(id) { callbacks.delete(id); },
-    async invoke(command, args = {}) {
+    async invoke(command, args = {}, options = {}) {
+      if (command === 'snapshot_save_to_dir_uri') {
+        // Same boundary as the shell: raw PNG bytes in, address of the written file out.
+        const blob = new Blob([args], { type: 'image/png' });
+        const bitmap = await createImageBitmap(blob);
+        const name = decodeURIComponent(options.headers['x-omniview-file-name']);
+        const data = await new Promise(done => {
+          const reader = new FileReader();
+          reader.onload = () => done(reader.result);
+          reader.readAsDataURL(blob);
+        });
+        window.qaPng = { name, width: bitmap.width, height: bitmap.height, data };
+        return decodeURIComponent(options.headers['x-omniview-dir-uri']).replace(/\/?$/, '/') + encodeURIComponent(name);
+      }
+      if (command === 'notes_ingest_attachment') throw Error('Import pictures as files in this harness');
       if (command === 'plugin:event|listen') {
         subscriptions.set(args.handler, args.event);
         return args.handler;

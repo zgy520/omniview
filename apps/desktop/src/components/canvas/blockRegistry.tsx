@@ -10,7 +10,10 @@ import {
   type ActiveTextFormats,
   type RichTextEditorHandle,
 } from './blocks/RichTextBlock';
+import { ShapeBlock } from './blocks/ShapeBlock';
+import { TableBlock } from './blocks/TableBlock';
 import { VideoBlock } from './blocks/VideoBlock';
+import { parseTablePayload } from './blockSchemas';
 import { stripWysiwygInternalMarkup } from './wysiwygMarkdown';
 
 export interface CanvasBlockRenderContext {
@@ -181,6 +184,47 @@ registerCanvasBlock({
   ),
 });
 
+// Frames are drawn by the stage: their inside must let the mouse through to the page.
+registerCanvasBlock({
+  type: 'frame',
+  supportsInlineEdit: true,
+  extractSearchText: (block) => readJsonFields(block, ['title']),
+  render: () => null,
+});
+
+registerCanvasBlock({
+  type: 'shape',
+  supportsInlineEdit: true,
+  extractSearchText: (block) => readJsonFields(block, ['text']),
+  render: (ctx) => (
+    <ShapeBlock
+      blockId={ctx.block.id}
+      payloadJson={ctx.block.payload_json}
+      width={ctx.block.w}
+      height={ctx.block.h}
+      editing={ctx.editing}
+      onChangePayload={(next) => ctx.onChangePayload(next)}
+      onExitEdit={ctx.onExitEdit}
+    />
+  ),
+});
+
+registerCanvasBlock({
+  type: 'table',
+  supportsInlineEdit: true,
+  extractSearchText: (block) =>
+    parseTablePayload(block.payload_json).rows.map((r) => r.join(' ')).join('\n'),
+  render: (ctx) => (
+    <TableBlock
+      payloadJson={ctx.block.payload_json}
+      editing={ctx.editing}
+      onChangePayload={(next) => ctx.onChangePayload(next)}
+      onExitEdit={ctx.onExitEdit}
+      onAutoHeight={ctx.onAutoHeight}
+    />
+  ),
+});
+
 registerCanvasBlock({
   type: 'image',
   extractSearchText: (block) => readJsonFields(block, ['caption']),
@@ -188,6 +232,9 @@ registerCanvasBlock({
     <ImageBlock
       pageId={ctx.pageId}
       payloadJson={ctx.block.payload_json}
+      width={ctx.block.w}
+      height={ctx.block.h}
+      onSetHeight={ctx.onAutoHeight}
       selected={ctx.selected}
       sourceMissing={ctx.block.source_missing}
       onChangePayload={ctx.onChangePayload}

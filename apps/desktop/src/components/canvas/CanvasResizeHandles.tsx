@@ -1,0 +1,31 @@
+import type { MouseEvent } from 'react';
+import type { ResizeHandle } from './canvasTransform';
+
+const HANDLE_CLASS: Record<ResizeHandle, string> = {
+  n: 'inset-x-2 -top-1 h-2 cursor-ns-resize',
+  s: 'inset-x-2 -bottom-1 h-2 cursor-ns-resize',
+  e: 'inset-y-2 -right-1 w-2 cursor-ew-resize',
+  w: 'inset-y-2 -left-1 w-2 cursor-ew-resize',
+  ne: '-right-1 -top-1 h-3 w-3 cursor-nesw-resize',
+  sw: '-left-1 -bottom-1 h-3 w-3 cursor-nesw-resize',
+  nw: '-left-1 -top-1 h-3 w-3 cursor-nwse-resize',
+  se: '-right-1 -bottom-1 h-3 w-3 cursor-nwse-resize',
+};
+
+export interface CanvasResizeHandlesProps {
+  handles: readonly ResizeHandle[];
+  onStart: (ev: MouseEvent, handle: ResizeHandle) => void;
+}
+
+/** Invisible grips along the border of a selected block. The cursor shows what they do. */
+export function CanvasResizeHandles({ handles, onStart }: CanvasResizeHandlesProps) {
+  return handles.map((handle) => (
+    <div
+      key={handle}
+      role="presentation"
+      data-testid={`canvas-resize-${handle}`}
+      onMouseDown={(ev) => onStart(ev, handle)}
+      className={`pointer-events-auto absolute ${HANDLE_CLASS[handle]}`}
+    />
+  ));
+}

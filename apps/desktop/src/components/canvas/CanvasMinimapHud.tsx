@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { CanvasBlockDto, CanvasViewport } from '../../generated/core';
 import { ViewerZoomCapsule } from '../ViewerZoomCapsule';
+import { isFrame } from './canvasFrames';
 
 export interface CanvasMinimapHudProps {
   blocks: CanvasBlockDto[];
@@ -113,6 +114,13 @@ export function CanvasMinimapHud({
       const my = bounds.offsetY + (b.y - bounds.minY) * bounds.scale;
       const mw = Math.max(3, b.w * bounds.scale);
       const mh = Math.max(2.5, b.h * bounds.scale);
+      if (isFrame(b)) {
+        ctx.globalAlpha = 0.8;
+        ctx.strokeStyle = blockColor(b.block_type);
+        ctx.lineWidth = 1;
+        ctx.strokeRect(mx, my, mw, mh);
+        continue;
+      }
       ctx.fillStyle = blockColor(b.block_type);
       ctx.globalAlpha = 0.55;
       ctx.fillRect(mx, my, mw, mh);

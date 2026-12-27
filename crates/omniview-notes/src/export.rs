@@ -577,6 +577,40 @@ fn strip_ov_wysiwyg_wrappers(raw: &str) -> String {
     out.join("\n")
 }
 
+fn render_table_markdown(payload: &Value) -> String {
+    let rows: Vec<Vec<String>> = payload
+        .get("rows")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_array)
+        .map(|cells| {
+            cells
+                .iter()
+                .map(|cell| {
+                    cell.as_str()
+                        .unwrap_or("")
+                        .replace('\\', "\\\\")
+                        .replace('|', "\\|")
+                        .replace("\r\n", "\n")
+                        .replace('\n', "<br>")
+                })
+                .collect()
+        })
+        .collect();
+    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+    if columns == 0 {
+        return String::new();
+    }
+    let line = |cells: &[String]| {
+        let padded = (0..columns).map(|i| cells.get(i).map_or("", String::as_str));
+        format!("| {} |", padded.collect::<Vec<_>>().join(" | "))
+    };
+    let mut out = vec![line(&rows[0]), format!("|{}", " --- |".repeat(columns))];
+    out.extend(rows[1..].iter().map(|row| line(row)));
+    out.join("\n")
+}
+
 fn render_block_markdown(
     block: &CanvasBlockDto,
     att_paths: &BTreeMap<String, String>,
@@ -700,6 +734,12 @@ fn render_block_markdown(
                 .unwrap_or("File");
             format!("- {}", md_link(title, target))
         }
+        // A frame is a heading in reading order. A shape is worth its words, not its outline.
+        "frame" => text("title")
+            .map(|title| format!("## {}", escape_md_label(title)))
+            .unwrap_or_default(),
+        "shape" => text("text").unwrap_or("").to_string(),
+        "table" => render_table_markdown(&payload),
         other => {
             let mut out = String::new();
             if let Some(ref fb) = block.fallback_text {
@@ -1347,6 +1387,54 @@ pub fn import_ovnote(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frames_shapes_and_tables_become_plain_markdown() {
+        let render = |block_type: &str, payload: Value| {
+            let block = CanvasBlockDto {
+                id: "b".into(),
+                page_id: "p".into(),
+                block_type: block_type.into(),
+                x: 0.0,
+                y: 0.0,
+                w: 10.0,
+                h: 10.0,
+                z_index: 0,
+                payload_json: payload.to_string(),
+                attachment_ids: vec![],
+                file_id: None,
+                canonical_key: None,
+                source_uri: None,
+                anchor_json: None,
+                source_missing: false,
+                fallback_text: None,
+                schema_version: 1,
+                updated_at: 0,
+            };
+            render_block_markdown(&block, &BTreeMap::new(), &BTreeMap::new())
+        };
+        assert_eq!(
+            render("frame", serde_json::json!({"title": "Plan"})),
+            "## Plan"
+        );
+        assert_eq!(render("frame", serde_json::json!({"title": ""})), "");
+        assert_eq!(
+            render(
+                "shape",
+                serde_json::json!({"kind": "rect", "text": "Start"})
+            ),
+            "Start"
+        );
+        assert_eq!(render("shape", serde_json::json!({"kind": "arrow"})), "");
+        assert_eq!(
+            render(
+                "table",
+                serde_json::json!({"rows": [["Name", "A|B"], ["two\nlines"]]})
+            ),
+            "| Name | A\\|B |\n| --- | --- |\n| two<br>lines |  |"
+        );
+        assert_eq!(render("table", serde_json::json!({"rows": []})), "");
+    }
 
     #[test]
     fn inline_media_left_in_place_is_named_without_its_folder() {

@@ -87,6 +87,24 @@ fn extract_searchable_block_text(payload_json: &str, fallback_text: Option<&str>
                     }
                 }
             }
+            // Table cells. Joined, so words next to each other in a row are found together.
+            for row in obj
+                .get("rows")
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten()
+            {
+                let cells: Vec<&str> = row
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|cell| cell.as_str().map(str::trim))
+                    .filter(|cell| !cell.is_empty())
+                    .collect();
+                if !cells.is_empty() {
+                    parts.push(cells.join(" "));
+                }
+            }
             if let Some(ts_arr) = obj.get("timestamps").and_then(|v| v.as_array()) {
                 for item in ts_arr {
                     if let Some(s) = item.get("text").and_then(|v| v.as_str()) {
@@ -3033,6 +3051,15 @@ mod tests {
             .unwrap()
             .as_nanos();
         std::env::temp_dir().join(format!("omniview_notes_storage_{tag}_{nanos}.db"))
+    }
+
+    #[test]
+    fn table_cells_are_searchable_and_odd_rows_are_skipped() {
+        let payload = r#"{"rows":[["Name"," Count "],["",""],"odd",[7,"Pears"]]}"#;
+        assert_eq!(
+            extract_searchable_block_text(payload, None),
+            vec!["Name Count".to_string(), "Pears".to_string()]
+        );
     }
 
     fn make_block(id: &str, page_id: &str, block_type: &str, payload: &str) -> CanvasBlockDto {

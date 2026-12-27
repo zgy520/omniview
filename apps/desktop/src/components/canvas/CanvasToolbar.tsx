@@ -242,6 +242,8 @@ export interface CanvasToolbarProps {
   onChangePaperStyle: (style: PaperStyle) => void;
   onExportOvnote: () => void;
   onExportMarkdownDir: () => void;
+  onExportPng: () => void;
+  onPrint: () => void;
 }
 
 const PAPER_STYLES: readonly PaperStyle[] = ['blank', 'dots', 'lines', 'grid'];
@@ -270,6 +272,8 @@ export function CanvasToolbar({
   onChangePaperStyle,
   onExportOvnote,
   onExportMarkdownDir,
+  onExportPng,
+  onPrint,
 }: CanvasToolbarProps) {
   const { t } = useTranslation('common');
   const [openFmtPopover, setOpenFmtPopover] = useState<'font' | 'size' | 'color' | 'align' | 'bg' | null>(null);
@@ -861,6 +865,32 @@ export function CanvasToolbar({
             </button>
           ))}
           <div className="ov-menu-separator" />
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="canvas-export-png-btn"
+            onClick={() => {
+              onCloseMoreMenu();
+              onExportPng();
+            }}
+            className="ov-menu-item gap-2"
+          >
+            <IconExport size={14} className="shrink-0 text-[var(--ov-muted)]" />
+            <span className="truncate">{t('notes.export_png')}</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="canvas-print-btn"
+            onClick={() => {
+              onCloseMoreMenu();
+              onPrint();
+            }}
+            className="ov-menu-item gap-2"
+          >
+            <IconExport size={14} className="shrink-0 text-[var(--ov-muted)]" />
+            <span className="truncate">{t('notes.print_page')}</span>
+          </button>
           <button
             type="button"
             role="menuitem"

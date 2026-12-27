@@ -1,7 +1,7 @@
 import type { CanvasBlockDto, CanvasEdgeDto } from '../../generated/core';
 import type { EdgeCurveKind } from './blockSchemas';
 
-export const MIN_ZOOM = 0.2;
+export const MIN_ZOOM = 0.1;
 export const MAX_ZOOM = 3.0;
 export const SNAP_GRID = 8;
 export const SNAP_THRESHOLD = 6;
@@ -103,6 +103,73 @@ export function portNormal(port: string): { dx: number; dy: number } {
   }
 }
 
+interface Point {
+  x: number;
+  y: number;
+}
+
+/** How far a stepped connector runs straight out of a block before it may turn. */
+const STEP_STUB = 20;
+
+/** Corners of a stepped connector that leaves and enters each block at a right angle. */
+function stepPoints(
+  p1: Point,
+  p2: Point,
+  n1: { dx: number; dy: number },
+  n2: { dx: number; dy: number },
+): Point[] {
+  const a = { x: p1.x + n1.dx * STEP_STUB, y: p1.y + n1.dy * STEP_STUB };
+  const b = { x: p2.x + n2.dx * STEP_STUB, y: p2.y + n2.dy * STEP_STUB };
+  const across1 = n1.dx !== 0;
+  const across2 = n2.dx !== 0;
+  if (across1 && across2) {
+    const sameWay = n1.dx === n2.dx;
+    if (sameWay || (b.x - a.x) * n1.dx >= 0) {
+      const x = !sameWay
+        ? (p1.x + p2.x) / 2
+        : n1.dx > 0 ? Math.max(a.x, b.x) : Math.min(a.x, b.x);
+      return [p1, { x, y: p1.y }, { x, y: p2.y }, p2];
+    }
+    const y = (p1.y + p2.y) / 2;
+    return [p1, a, { x: a.x, y }, { x: b.x, y }, b, p2];
+  }
+  if (!across1 && !across2) {
+    const sameWay = n1.dy === n2.dy;
+    if (sameWay || (b.y - a.y) * n1.dy >= 0) {
+      const y = !sameWay
+        ? (p1.y + p2.y) / 2
+        : n1.dy > 0 ? Math.max(a.y, b.y) : Math.min(a.y, b.y);
+      return [p1, { x: p1.x, y }, { x: p2.x, y }, p2];
+    }
+    const x = (p1.x + p2.x) / 2;
+    return [p1, a, { x, y: a.y }, { x, y: b.y }, b, p2];
+  }
+  if (across1) {
+    return (p2.x - p1.x) * n1.dx >= 0 && (p1.y - p2.y) * n2.dy >= 0
+      ? [p1, { x: p2.x, y: p1.y }, p2]
+      : [p1, a, { x: a.x, y: b.y }, b, p2];
+  }
+  return (p2.y - p1.y) * n1.dy >= 0 && (p1.x - p2.x) * n2.dx >= 0
+    ? [p1, { x: p1.x, y: p2.y }, p2]
+    : [p1, a, { x: b.x, y: a.y }, b, p2];
+}
+
+function pointHalfway(points: readonly Point[]): Point {
+  const lengths = points.slice(1).map((p, i) => Math.hypot(p.x - points[i]!.x, p.y - points[i]!.y));
+  let left = lengths.reduce((sum, l) => sum + l, 0) / 2;
+  for (let i = 0; i < lengths.length; i += 1) {
+    const length = lengths[i]!;
+    if (left <= length && length > 0) {
+      const from = points[i]!;
+      const to = points[i + 1]!;
+      const k = left / length;
+      return { x: from.x + (to.x - from.x) * k, y: from.y + (to.y - from.y) * k };
+    }
+    left -= length;
+  }
+  return points[0]!;
+}
+
 export function buildEdgePath(
   p1: { x: number; y: number },
   p2: { x: number; y: number },
@@ -116,10 +183,12 @@ export function buildEdgePath(
     return { d: `M ${p1.x} ${p1.y} L ${p2.x} ${p2.y}`, midX, midY };
   }
   if (curve === 'step') {
+    const points = stepPoints(p1, p2, portNormal(fromPort), portNormal(toPort));
+    const mid = pointHalfway(points);
     return {
-      d: `M ${p1.x} ${p1.y} L ${midX} ${p1.y} L ${midX} ${p2.y} L ${p2.x} ${p2.y}`,
-      midX,
-      midY,
+      d: points.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${p.y}`).join(' '),
+      midX: mid.x,
+      midY: mid.y,
     };
   }
   const dist = Math.max(40, Math.min(180, Math.hypot(p2.x - p1.x, p2.y - p1.y) * 0.4));

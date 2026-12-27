@@ -1,0 +1,205 @@
+import type { WorldRect } from './spatialIndex';
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const XLINK_NS = 'http://www.w3.org/1999/xlink';
+
+/** Room around the content for frame titles, arrows and curves that reach past the blocks. */
+const SCENE_PADDING = 48;
+const MAX_SIDE = 16_384;
+const MAX_PIXELS = 64_000_000;
+/** Larger pictures are redrawn at the size they are shown, so the scene stays manageable. */
+const REDRAW_ABOVE_BYTES = 512 * 1024;
+
+const CONTROLS =
+  '[role="presentation"], [data-testid^="canvas-block-port-"], [data-testid="canvas-block-drag-handle"]';
+
+export function sceneScale(width: number, height: number): number {
+  return Math.min(
+    2,
+    MAX_SIDE / Math.max(width, height),
+    Math.sqrt(MAX_PIXELS / (width * height)),
+  );
+}
+
+export function exportFileName(title: string): string {
+  const cleaned = title
+    // eslint-disable-next-line no-control-regex
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_')
+    .replace(/[. ]+$/, '')
+    .trim()
+    .slice(0, 120);
+  return `${cleaned || 'canvas'}.png`;
+}
+
+function readAsDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error ?? new Error('read failed'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function inlineImage(url: string, shownWidth: number): Promise<string> {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error('image unavailable');
+  const blob = await response.blob();
+  if (blob.size <= REDRAW_ABOVE_BYTES || blob.type === 'image/svg+xml') return readAsDataUrl(blob);
+  const bitmap = await createImageBitmap(blob);
+  try {
+    const scale = Math.min(1, (Math.max(shownWidth, 1) * 2) / bitmap.width);
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    canvas.getContext('2d')!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/png');
+  } finally {
+    bitmap.close();
+  }
+}
+
+/** Embeds every picture. One that cannot be read is left out, the rest is still exported. */
+async function inlineImages(live: HTMLElement, copy: HTMLElement): Promise<void> {
+  const selector = 'img, image';
+  const originals = Array.from(live.querySelectorAll(selector));
+  const copies = Array.from(copy.querySelectorAll(selector));
+  await Promise.all(
+    copies.map(async (el, i) => {
+      const isImg = el instanceof HTMLImageElement;
+      const url = isImg ? el.src : el.getAttribute('href');
+      if (!url || url.startsWith('data:')) return;
+      const block = originals[i]?.closest<HTMLElement>('[data-block-id]');
+      try {
+        const data = await inlineImage(url, block?.offsetWidth ?? 1024);
+        el.setAttribute(isImg ? 'src' : 'href', data);
+      } catch {
+        el.removeAttribute(isImg ? 'src' : 'href');
+        el.removeAttributeNS(XLINK_NS, 'href');
+      }
+      if (isImg) {
+        el.loading = 'eager';
+        await el.decode?.().catch(() => {});
+      }
+    }),
+  );
+}
+
+/**
+ * Gives the arrowheads of the copy names of their own. While printing, the page they were
+ * copied from is hidden, and a reference to an arrowhead in there draws nothing.
+ */
+function renameMarkers(copy: HTMLElement): void {
+  for (const marker of Array.from(copy.querySelectorAll('marker[id]'))) {
+    const scope = marker.parentElement;
+    const before = `url(#${marker.id})`;
+    marker.id = `scene-${marker.id}`;
+    for (const el of Array.from(scope?.querySelectorAll('[marker-start], [marker-end]') ?? [])) {
+      for (const end of ['marker-start', 'marker-end']) {
+        if (el.getAttribute(end) === before) el.setAttribute(end, `url(#${marker.id})`);
+      }
+    }
+  }
+}
+
+export interface Scene {
+  svg: SVGSVGElement;
+  width: number;
+  height: number;
+}
+
+/**
+ * Copies the blocks and connectors under `world` into an SVG of the size of `content`.
+ * Every block has to be mounted at this point.
+ */
+export async function buildScene(world: HTMLElement, content: WorldRect): Promise<Scene> {
+  const width = Math.ceil(content.w + SCENE_PADDING * 2);
+  const height = Math.ceil(content.h + SCENE_PADDING * 2);
+  const copy = world.cloneNode(true) as HTMLElement;
+  await inlineImages(world, copy);
+  renameMarkers(copy);
+  for (const control of Array.from(copy.querySelectorAll(CONTROLS))) control.remove();
+  copy.style.transform = `translate(${SCENE_PADDING - content.x}px, ${SCENE_PADDING - content.y}px)`;
+
+  const page = document.createElement('div');
+  page.style.cssText = `position:relative;width:${width}px;height:${height}px;overflow:hidden;`;
+  page.appendChild(copy);
+
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+  svg.setAttribute('width', String(width));
+  svg.setAttribute('height', String(height));
+  const holder = document.createElementNS(SVG_NS, 'foreignObject');
+  holder.setAttribute('width', String(width));
+  holder.setAttribute('height', String(height));
+  holder.appendChild(page);
+  svg.appendChild(holder);
+  return { svg, width, height };
+}
+
+/** All style rules of the app. An SVG drawn as a picture sees nothing of the page around it. */
+function collectCss(): string {
+  const parts: string[] = [];
+  for (const sheet of Array.from(document.styleSheets)) {
+    try {
+      for (const rule of Array.from(sheet.cssRules)) {
+        if (!/^@(font-face|import|charset)/.test(rule.cssText)) parts.push(rule.cssText);
+      }
+    } catch {
+      // A sheet from another origin cannot be read. The app has none of its own there.
+    }
+  }
+  return parts.join('\n');
+}
+
+/** Draws the scene in the current theme and returns it as PNG bytes. */
+export async function sceneToPng(scene: Scene, themeSource: HTMLElement): Promise<Uint8Array> {
+  const { svg, width, height } = scene;
+  const scale = sceneScale(width, height);
+  const page = svg.querySelector<HTMLElement>('foreignObject > div')!;
+  const css = collectCss();
+  const theme = getComputedStyle(themeSource);
+  for (const name of new Set(css.match(/--ov-[\w-]+/g) ?? [])) {
+    const value = theme.getPropertyValue(name);
+    if (value) page.style.setProperty(name, value);
+  }
+  page.style.fontFamily = theme.fontFamily;
+  page.style.fontSize = theme.fontSize;
+  page.style.lineHeight = theme.lineHeight;
+  page.style.color = theme.color;
+  page.style.backgroundColor = theme.backgroundColor;
+  const style = document.createElementNS(SVG_NS, 'style');
+  style.textContent = css;
+  svg.prepend(style);
+  svg.style.fontSize = getComputedStyle(document.documentElement).fontSize;
+  svg.setAttribute('width', String(Math.round(width * scale)));
+  svg.setAttribute('height', String(Math.round(height * scale)));
+
+  const image = new Image();
+  // A blob address would mark the canvas as tainted, and its pixels could not be read back.
+  image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(
+    new XMLSerializer().serializeToString(svg),
+  )}`;
+  await image.decode();
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(width * scale);
+  canvas.height = Math.round(height * scale);
+  canvas.getContext('2d')!.drawImage(image, 0, 0, canvas.width, canvas.height);
+  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+  if (!blob) throw new Error('png encoding failed');
+  return new Uint8Array(await blob.arrayBuffer());
+}
+
+/** Puts the scene on one sheet, ready for `printReaderArticle`. Remove it after printing. */
+export function mountPrintScene(scene: Scene, docId: number | undefined): HTMLElement {
+  const root = document.createElement('div');
+  root.className = 'ov-canvas-print';
+  root.setAttribute('data-ov-print-root', '');
+  if (docId !== undefined) root.dataset.ovPrintDoc = String(docId);
+  const page = document.createElement('style');
+  page.textContent = `@page { size: ${scene.width > scene.height ? 'landscape' : 'portrait'}; margin: 10mm; }`;
+  scene.svg.removeAttribute('width');
+  scene.svg.removeAttribute('height');
+  root.append(page, scene.svg);
+  document.body.appendChild(root);
+  return root;
+}

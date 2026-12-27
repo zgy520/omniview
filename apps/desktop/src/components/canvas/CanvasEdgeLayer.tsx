@@ -1,5 +1,6 @@
+import type { MouseEvent } from 'react';
 import type { CanvasBlockDto, CanvasEdgeDto } from '../../generated/core';
-import { parseEdgeStyle } from './blockSchemas';
+import { canvasColor, parseEdgeStyle } from './blockSchemas';
 import { buildEdgePath, portPoint } from './canvasGeometry';
 
 export interface CanvasEdgePreview {
@@ -8,6 +9,8 @@ export interface CanvasEdgePreview {
   x2: number;
   y2: number;
 }
+
+export type EdgeEnd = 'from' | 'to';
 
 export interface CanvasEdgeLayerProps {
   pageId: string;
@@ -33,29 +36,42 @@ export function CanvasEdgeLayer({
       style={{ overflow: 'visible' }}
       className="pointer-events-none absolute inset-0"
     >
-      <defs>
-        <marker
-          id={`ov-arrow-${pageId}`}
-          markerWidth="10"
-          markerHeight="7"
-          refX="9"
-          refY="3.5"
-          orient="auto"
-        >
-          <polygon points="0 0, 10 3.5, 0 7" fill="var(--ov-muted)" />
-        </marker>
-      </defs>
       {edges.map((edge) => {
         const from = blockMap.get(edge.from_block_id);
         const to = blockMap.get(edge.to_block_id);
         if (!from || !to) return null;
         const p1 = portPoint(from, edge.from_port);
         const p2 = portPoint(to, edge.to_port);
-        const curve = parseEdgeStyle(edge.style_json).curve ?? 'bezier';
-        const { d, midX, midY } = buildEdgePath(p1, p2, curve, edge.from_port, edge.to_port);
+        const style = parseEdgeStyle(edge.style_json);
+        const { d, midX, midY } = buildEdgePath(
+          p1,
+          p2,
+          style.curve ?? 'bezier',
+          edge.from_port,
+          edge.to_port,
+        );
         const selected = selectedEdgeId === edge.id;
+        const stroke = selected
+          ? 'var(--ov-log-info)'
+          : canvasColor(style.color ?? 'default', 'var(--ov-muted)');
+        const width = (style.thick ? 3 : 1.5) + (selected ? 1 : 0);
+        const arrowId = `ov-arrow-${pageId}-${edge.id}`;
         return (
           <g key={edge.id} data-edge-id={edge.id}>
+            {style.arrows !== 'none' && (
+              <marker
+                id={arrowId}
+                markerUnits="userSpaceOnUse"
+                markerWidth={style.thick ? 18 : 14}
+                markerHeight={style.thick ? 13 : 10}
+                viewBox="0 0 10 7"
+                refX="9"
+                refY="3.5"
+                orient="auto-start-reverse"
+              >
+                <polygon points="0 0, 10 3.5, 0 7" fill={stroke} />
+              </marker>
+            )}
             <path
               d={d}
               fill="none"
@@ -71,9 +87,11 @@ export function CanvasEdgeLayer({
               data-testid="canvas-edge-path"
               d={d}
               fill="none"
-              stroke={selected ? 'var(--ov-log-info)' : 'var(--ov-muted)'}
-              strokeWidth={selected ? 2.5 : 1.5}
-              markerEnd={`url(#ov-arrow-${pageId})`}
+              stroke={stroke}
+              strokeWidth={width}
+              strokeDasharray={style.dashed ? `${width * 4} ${width * 3}` : undefined}
+              markerStart={style.arrows === 'both' ? `url(#${arrowId})` : undefined}
+              markerEnd={style.arrows === 'none' ? undefined : `url(#${arrowId})`}
               style={{ pointerEvents: 'stroke', cursor: 'pointer' }}
               onClick={(ev) => {
                 ev.stopPropagation();
@@ -107,4 +125,31 @@ export function CanvasEdgeLayer({
       )}
     </svg>
   );
+}
+
+export interface CanvasEdgeHandlesProps {
+  edge: CanvasEdgeDto;
+  blockMap: Map<string, CanvasBlockDto>;
+  onStart: (ev: MouseEvent, end: EdgeEnd) => void;
+}
+
+/** Dots on both ends of the selected connector, above the blocks, to attach it elsewhere. */
+export function CanvasEdgeHandles({ edge, blockMap, onStart }: CanvasEdgeHandlesProps) {
+  const from = blockMap.get(edge.from_block_id);
+  const to = blockMap.get(edge.to_block_id);
+  if (!from || !to) return null;
+  const ends: Array<[EdgeEnd, { x: number; y: number }]> = [
+    ['from', portPoint(from, edge.from_port)],
+    ['to', portPoint(to, edge.to_port)],
+  ];
+  return ends.map(([end, p]) => (
+    <div
+      key={end}
+      role="presentation"
+      data-testid={`canvas-edge-end-${end}`}
+      onMouseDown={(ev) => onStart(ev, end)}
+      style={{ left: p.x - 7, top: p.y - 7, zIndex: 1_000_000 }}
+      className="pointer-events-auto absolute h-3.5 w-3.5 cursor-crosshair rounded-full border-2 border-[var(--ov-log-info)] bg-[var(--ov-bg)]"
+    />
+  ));
 }

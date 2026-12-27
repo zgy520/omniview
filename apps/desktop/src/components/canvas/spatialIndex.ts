@@ -1,4 +1,5 @@
 import type { CanvasBlockDto } from '../../generated/core';
+import { stackOrder } from './canvasFrames';
 
 export interface WorldRect {
   x: number;
@@ -97,7 +98,7 @@ export class SpatialGridIndex {
       const b = this.blocksById.get(id);
       if (!b) continue;
       if (wx >= b.x && wx <= b.x + b.w && wy >= b.y && wy <= b.y + b.h) {
-        if (!best || b.z_index >= best.z_index) {
+        if (!best || stackOrder(b) >= stackOrder(best)) {
           best = b;
         }
       }

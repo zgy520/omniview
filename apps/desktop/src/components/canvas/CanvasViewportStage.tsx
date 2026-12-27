@@ -11,7 +11,9 @@ import { notesClient } from '../../services/notesClient';
 import {
   publishNotesPageChanged,
   registerCanvasOsDropHandler,
+  saveSnapshotToActiveDir,
 } from '../../services/notesBridge';
+import { printReaderArticle } from '../../utils/readerPrint';
 import { isTauriRuntime } from '../../services/transport';
 import { systemClient } from '../../services/systemClient';
 import { exportTextFile } from '../../services/exportTextFile';
@@ -21,6 +23,7 @@ import {
   getActiveExplorerDrag,
 } from '../../services/fileClipboard';
 import {
+  fileDisplayName,
   relocateUriOnMutation,
   uriMatchesMutation,
 } from '../../utils/directoryUri';
@@ -32,12 +35,19 @@ import {
   classifyMediaKind,
   hasManagedCopy,
   isBlockLocked,
+  isLineShape,
   isSafeExternalHttpUrl,
   parseEdgeStyle,
+  parseFramePayload,
   parseImagePayload,
+  parseShapePayload,
   parseTextPayload,
+  patchJson,
+  shownImageAspect,
   withBlockLocked,
   type EdgeCurveKind,
+  type EdgeStylePayload,
+  type ShapeKind,
 } from './blockSchemas';
 import { fitImageInitialBox, probeImageDimensions } from './imageSizing';
 import { getLargeMediaThresholdBytes, usePhase2Prefs } from '../../services/phase2Prefs';
@@ -53,13 +63,45 @@ import {
   edgeEqual,
   makeId,
   nearestPortSide,
-  PORT_SIDES,
   portPoint,
   SNAP_GRID,
   SNAP_THRESHOLD,
   type PortSide,
 } from './canvasGeometry';
-import { CanvasEdgeLayer } from './CanvasEdgeLayer';
+import { CanvasEdgeHandles, CanvasEdgeLayer, type EdgeEnd } from './CanvasEdgeLayer';
+import { CanvasFrame } from './CanvasFrame';
+import { CanvasPorts } from './CanvasPorts';
+import { CanvasStyleBar } from './CanvasStyleBar';
+import {
+  buildClip,
+  CANVAS_CLIP_MIME,
+  clipboardImages,
+  clipToText,
+  instantiateClip,
+  parseClip,
+  recallCopy,
+  rememberCopy,
+  type CanvasClip,
+} from './canvasClipboard';
+import { boundsOf, isFrame, rectContains, stackOrder, withFrameContents } from './canvasFrames';
+import {
+  buildScene,
+  exportFileName,
+  mountPrintScene,
+  sceneToPng,
+  type Scene,
+} from './canvasExport';
+import { applyCopiedStyle, copyStyle, hasStyle } from './canvasStyleClipboard';
+import { CanvasResizeHandles } from './CanvasResizeHandles';
+import {
+  constrainToAxis,
+  drawnShape,
+  RESIZE_HANDLES,
+  resizeRect,
+  snapToOthers,
+  type ResizeHandle,
+  type SnapGuide,
+} from './canvasTransform';
 import { CanvasFloatingDock, type CanvasToolMode } from './CanvasFloatingDock';
 import { CanvasMinimapHud } from './CanvasMinimapHud';
 import { CanvasToolbar, type CanvasTextFormatActions, type PaperStyle } from './CanvasToolbar';
@@ -159,15 +201,38 @@ export const pendingCanvasSaves = new Map<string, {
 
 const AUTOSAVE_DEBOUNCE_MS = 600;
 
+// Text grows with its content, so only its width is dragged. Its right edge and the bottom
+// right corner of every block have visible grips of their own.
+const TEXT_RESIZE_HANDLES: readonly ResizeHandle[] = ['w'];
+const BOX_RESIZE_HANDLES: readonly ResizeHandle[] = ['n', 'e', 's', 'w', 'ne', 'sw', 'nw'];
+// Rows set the height of a table.
+const TABLE_RESIZE_HANDLES: readonly ResizeHandle[] = ['w', 'e'];
+
+/** Tools that act on the page, also when the pointer is over a block. */
+const PAGE_TOOLS: ReadonlySet<CanvasToolMode> = new Set(['pan', 'insert_space', 'shape']);
+
+function canFill(block: CanvasBlockDto): boolean {
+  return block.block_type === 'shape' && !isLineShape(parseShapePayload(block.payload_json).kind);
+}
+
+const OPPOSITE_SIDE: Record<PortSide, PortSide> = {
+  top: 'bottom',
+  right: 'left',
+  bottom: 'top',
+  left: 'right',
+};
+
 type SaveState = 'saved' | 'saving' | 'error';
 
-interface SnapGuide {
-  axis: 'x' | 'y';
-  pos: number;
+interface StagePointer {
+  clientX: number;
+  clientY: number;
+  shiftKey?: boolean;
+  ctrlKey?: boolean;
 }
 
 interface DragState {
-  kind: 'pan' | 'move' | 'resize' | 'marquee' | 'edge' | 'insert_space';
+  kind: 'pan' | 'move' | 'resize' | 'marquee' | 'edge' | 'insert_space' | 'draw_shape';
   startClientX: number;
   startClientY: number;
   startViewport: CanvasViewport;
@@ -182,8 +247,12 @@ interface DragState {
   additive?: boolean;
   moved?: boolean;
   clickToEditBlockId?: string;
-  resizeAxis?: 'both' | 'width';
+  resizeHandle?: ResizeHandle;
   aspectRatio?: number | null;
+  /** Alt was held: the drag moves a copy and leaves the originals. */
+  copyOnMove?: boolean;
+  /** The connector whose `end` is being attached elsewhere. */
+  reconnect?: { edgeId: string; end: EdgeEnd };
 }
 
 /**
@@ -255,6 +324,8 @@ export function CanvasViewportStage({
   const editClickPointRef = useRef<{ blockId: string; x: number; y: number } | null>(null);
   const [toolMode, setToolMode] = useState<CanvasToolMode>('select');
   const connectMode = toolMode === 'connect';
+  const [shapeKind, setShapeKind] = useState<ShapeKind>('rect');
+  const [shapePreview, setShapePreview] = useState<ReturnType<typeof drawnShape> | null>(null);
   const [minimapOpen, setMinimapOpen] = useState(false);
   const [spaceGuide, setSpaceGuide] = useState<{ y: number; dy: number } | null>(null);
   const [zoomMenuOpen, setZoomMenuOpen] = useState(false);
@@ -272,6 +343,10 @@ export function CanvasViewportStage({
   const [noticeInfo, setNoticeInfo] = useState<string | null>(null);
   const [marquee, setMarquee] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   const [guides, setGuides] = useState<SnapGuide[]>([]);
+  const [reloadedMedia, setReloadedMedia] = useState<ReadonlySet<string>>(() => new Set());
+  // While the page is being exported every block is mounted, also those out of view.
+  const [capturing, setCapturing] = useState(false);
+  const worldRef = useRef<HTMLDivElement | null>(null);
   const [edgePreview, setEdgePreview] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
   const [lightbox, setLightbox] = useState<{
     url: string;
@@ -345,8 +420,8 @@ export function CanvasViewportStage({
   const ephemeralTextBlockIdRef = useRef<string | null>(null);
   const activeTextEditorRef = useRef<RichTextEditorHandle | null>(null);
   const discardEphemeralBlockIfEmptyRef = useRef<(blockId?: string | null) => { wx: number; wy: number } | null>(() => null);
-  const handleStageMouseMoveRef = useRef<(e: { clientX: number; clientY: number; shiftKey?: boolean }) => void>(() => {});
-  const handleStageMouseUpRef = useRef<(e: { clientX: number; clientY: number }) => void>(() => {});
+  const handleStageMouseMoveRef = useRef<(e: StagePointer) => void>(() => {});
+  const handleStageMouseUpRef = useRef<(e: StagePointer) => void>(() => {});
   const blocksRef = useRef(blocks);
   blocksRef.current = blocks;
   const edgesRef = useRef(edges);
@@ -559,13 +634,19 @@ export function CanvasViewportStage({
     }
   }, [flushSave, pageId, scheduleSave, t]);
 
+  const wasEditingRef = useRef(false);
   useEffect(() => {
     if (editingBlockId === null) {
       editSnapshotBlockRef.current = null;
       editClickPointRef.current = null;
       setActiveTextFormats({});
       setLocalEditHistory({ canUndo: false, canRedo: false });
+      // The field that was typed in is gone. Without this the canvas shortcuts stop working.
+      if (wasEditingRef.current && document.activeElement === document.body) {
+        rootRef.current?.focus({ preventScroll: true });
+      }
     }
+    wasEditingRef.current = editingBlockId !== null;
   }, [editingBlockId]);
 
   useEffect(() => {
@@ -752,6 +833,7 @@ export function CanvasViewportStage({
       setSelectedEdgeId(null);
       if (opts?.edit) setEditingBlockId(id);
       scheduleSave();
+      return id;
     },
     [pageId, pushHistory, resolveInsertPosition, scheduleSave],
   );
@@ -1322,6 +1404,7 @@ export function CanvasViewportStage({
 
   // Compute viewport + 1-screen buffer culling against the cached spatial grid.
   const visibleBlocks = useMemo(() => {
+    if (capturing) return [...indexedBlocks].sort((a, b) => stackOrder(a) - stackOrder(b));
     const padX = stageSize.w / viewport.zoom;
     const padY = stageSize.h / viewport.zoom;
     const worldX = -viewport.x / viewport.zoom;
@@ -1336,8 +1419,8 @@ export function CanvasViewportStage({
     );
     return indexedBlocks
       .filter((b) => visibleIds.has(b.id) || selectedBlockIds.has(b.id) || editingBlockId === b.id)
-      .sort((a, b) => a.z_index - b.z_index);
-  }, [indexedBlocks, editingBlockId, selectedBlockIds, stageSize.h, stageSize.w, viewport.x, viewport.y, viewport.zoom]);
+      .sort((a, b) => stackOrder(a) - stackOrder(b));
+  }, [capturing, indexedBlocks, editingBlockId, selectedBlockIds, stageSize.h, stageSize.w, viewport.x, viewport.y, viewport.zoom]);
 
   const blockMap = useMemo(() => new Map(blocks.map((b) => [b.id, b])), [blocks]);
   const normalizedSearchQuery = searchQuery.trim().toLowerCase();
@@ -1367,6 +1450,14 @@ export function CanvasViewportStage({
         : null,
     [blocks, editingBlockId],
   );
+  /** The one selected block that takes its color from the style bar. */
+  const styledBlock = useMemo(() => {
+    if (selectedBlockIds.size !== 1) return null;
+    const block = blockMap.get([...selectedBlockIds][0]!);
+    return block && (isFrame(block) || block.block_type === 'shape') && !isBlockLocked(block.payload_json)
+      ? block
+      : null;
+  }, [blockMap, selectedBlockIds]);
   const textFormatActions = useMemo<CanvasTextFormatActions | null>(() => {
     if (!activeEditingTextBlock) return null;
     const parsed = parseTextPayload(activeEditingTextBlock.payload_json);
@@ -1685,6 +1776,31 @@ export function CanvasViewportStage({
     [insertBlock],
   );
 
+  /** Removes the given blocks and their connectors. Locked blocks stay, and stay selected. */
+  const deleteBlocks = useCallback(
+    (ids: ReadonlySet<string>) => {
+      const unlockedIds = new Set(
+        blocksRef.current
+          .filter((b) => ids.has(b.id) && !isBlockLocked(b.payload_json))
+          .map((b) => b.id),
+      );
+      if (unlockedIds.size === 0) return;
+      pushHistory();
+      setBlocks((prev) => prev.filter((b) => !unlockedIds.has(b.id)));
+      setEdges((prev) =>
+        prev.filter((e) => !unlockedIds.has(e.from_block_id) && !unlockedIds.has(e.to_block_id)),
+      );
+      setSelectedBlockIds((prev) => {
+        const next = new Set(prev);
+        for (const id of unlockedIds) next.delete(id);
+        return next;
+      });
+      if (editingBlockId && unlockedIds.has(editingBlockId)) setEditingBlockId(null);
+      scheduleSave();
+    },
+    [editingBlockId, pushHistory, scheduleSave],
+  );
+
   const deleteSelection = useCallback(() => {
     if (selectedEdgeId) {
       pushHistory();
@@ -1693,26 +1809,8 @@ export function CanvasViewportStage({
       scheduleSave();
       return;
     }
-    if (selectedBlockIds.size === 0) return;
-    const unlockedIds = new Set(
-      blocksRef.current
-        .filter((b) => selectedBlockIds.has(b.id) && !isBlockLocked(b.payload_json))
-        .map((b) => b.id),
-    );
-    if (unlockedIds.size === 0) return;
-    pushHistory();
-    setBlocks((prev) => prev.filter((b) => !unlockedIds.has(b.id)));
-    setEdges((prev) =>
-      prev.filter((e) => !unlockedIds.has(e.from_block_id) && !unlockedIds.has(e.to_block_id)),
-    );
-    setSelectedBlockIds((prev) => {
-      const next = new Set(prev);
-      for (const id of unlockedIds) next.delete(id);
-      return next;
-    });
-    if (editingBlockId && unlockedIds.has(editingBlockId)) setEditingBlockId(null);
-    scheduleSave();
-  }, [editingBlockId, pushHistory, scheduleSave, selectedBlockIds, selectedEdgeId]);
+    deleteBlocks(selectedBlockIds);
+  }, [deleteBlocks, pushHistory, scheduleSave, selectedBlockIds, selectedEdgeId]);
 
   const zoomAt = useCallback(
     (nextZoomRaw: number, anchorSx?: number, anchorSy?: number) => {
@@ -1733,33 +1831,45 @@ export function CanvasViewportStage({
     [scheduleViewportSave, stageSize.h, stageSize.w],
   );
 
-  const fitView = useCallback(() => {
-    const cur = blocksRef.current;
-    if (cur.length === 0) {
-      setViewport({ x: 0, y: 0, zoom: 1 });
+  /** Shows all the given blocks, centred and as large as fits. */
+  const fitBlocks = useCallback(
+    (targets: readonly CanvasBlockDto[]) => {
+      const bounds = boundsOf(targets);
+      if (!bounds) return;
+      const bw = Math.max(100, bounds.w + 120);
+      const bh = Math.max(100, bounds.h + 120);
+      const zoom = clampZoom(Math.min(stageSize.w / bw, stageSize.h / bh, 1.5));
+      setViewport({
+        x: (stageSize.w - bounds.w * zoom) / 2 - bounds.x * zoom,
+        y: (stageSize.h - bounds.h * zoom) / 2 - bounds.y * zoom,
+        zoom,
+      });
       scheduleViewportSave();
+    },
+    [scheduleViewportSave, stageSize.h, stageSize.w],
+  );
+
+  const fitView = useCallback(() => {
+    if (blocksRef.current.length > 0) {
+      fitBlocks(blocksRef.current);
       return;
     }
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-    for (const b of cur) {
-      minX = Math.min(minX, b.x);
-      minY = Math.min(minY, b.y);
-      maxX = Math.max(maxX, b.x + b.w);
-      maxY = Math.max(maxY, b.y + b.h);
-    }
-    const bw = Math.max(100, maxX - minX + 120);
-    const bh = Math.max(100, maxY - minY + 120);
-    const zoom = clampZoom(Math.min(stageSize.w / bw, stageSize.h / bh, 1.5));
-    setViewport({
-      x: (stageSize.w - (maxX - minX) * zoom) / 2 - minX * zoom,
-      y: (stageSize.h - (maxY - minY) * zoom) / 2 - minY * zoom,
-      zoom,
-    });
+    setViewport({ x: 0, y: 0, zoom: 1 });
     scheduleViewportSave();
-  }, [scheduleViewportSave, stageSize.h, stageSize.w]);
+  }, [fitBlocks, scheduleViewportSave]);
+
+  const zoomToSelection = useCallback(() => {
+    fitBlocks(blocksRef.current.filter((b) => selectedBlockIds.has(b.id)));
+  }, [fitBlocks, selectedBlockIds]);
+
+  /** The unlocked blocks among `ids`, with the unlocked contents of the frames among them. */
+  const movableIds = useCallback((ids: ReadonlySet<string>): Set<string> => {
+    const unlocked = blocksRef.current.filter((b) => !isBlockLocked(b.payload_json));
+    return withFrameContents(
+      new Set(unlocked.filter((b) => ids.has(b.id)).map((b) => b.id)),
+      unlocked,
+    );
+  }, []);
 
   const alignSelectedBlocks = useCallback(
     (mode: 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom' | 'dist_h' | 'dist_v') => {
@@ -1816,6 +1926,16 @@ export function CanvasViewportStage({
       }
 
       if (nextPos.size === 0) return;
+      // What lies in an aligned frame follows it, unless it was aligned itself.
+      for (const frame of sel) {
+        const to = nextPos.get(frame.id);
+        if (!to) continue;
+        for (const id of movableIds(new Set([frame.id]))) {
+          const inner = blocksRef.current.find((b) => b.id === id);
+          if (!inner || nextPos.has(id) || selectedBlockIds.has(id)) continue;
+          nextPos.set(id, { x: inner.x + to.x - frame.x, y: inner.y + to.y - frame.y });
+        }
+      }
       pushHistory();
       setBlocks((prev) =>
         prev.map((b) => {
@@ -1825,7 +1945,7 @@ export function CanvasViewportStage({
       );
       scheduleSave();
     },
-    [pushHistory, scheduleSave, selectedBlockIds],
+    [movableIds, pushHistory, scheduleSave, selectedBlockIds],
   );
 
   const handleStageMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -1840,10 +1960,23 @@ export function CanvasViewportStage({
       return;
     }
     if (e.button !== 0) return;
+    if (toolMode === 'shape') {
+      e.preventDefault();
+      rootRef.current?.focus({ preventScroll: true });
+      discardEphemeralBlockIfEmpty();
+      setEditingBlockId(null);
+      dragRef.current = {
+        kind: 'draw_shape',
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startViewport: viewportRef.current,
+      };
+      return;
+    }
     if (toolMode === 'insert_space') {
       e.preventDefault();
       const { wy } = screenToWorld(e.clientX, e.clientY);
-      const affected = blocksRef.current.filter((b) => b.y >= wy);
+      const affected = blocksRef.current.filter((b) => b.y >= wy && !isBlockLocked(b.payload_json));
       const origPositions = new Map(affected.map((b) => [b.id, { x: b.x, y: b.y, w: b.w, h: b.h }]));
       dragRef.current = {
         kind: 'insert_space',
@@ -1873,7 +2006,7 @@ export function CanvasViewportStage({
     };
   };
 
-  const handleStageMouseMove = (e: { clientX: number; clientY: number; shiftKey?: boolean }) => {
+  const handleStageMouseMove = (e: StagePointer) => {
     const drag = dragRef.current;
     if (!drag) {
       const { wx, wy } = screenToWorld(e.clientX, e.clientY);
@@ -1885,6 +2018,20 @@ export function CanvasViewportStage({
     }
     const dxScreen = e.clientX - drag.startClientX;
     const dyScreen = e.clientY - drag.startClientY;
+
+    if (drag.kind === 'draw_shape') {
+      if (!drag.moved && Math.hypot(dxScreen, dyScreen) < 6) return;
+      drag.moved = true;
+      setShapePreview(
+        drawnShape(
+          screenToWorld(drag.startClientX, drag.startClientY),
+          screenToWorld(e.clientX, e.clientY),
+          isLineShape(shapeKind),
+          Boolean(e.shiftKey),
+        ),
+      );
+      return;
+    }
 
     if (drag.kind === 'pan') {
       setViewport({
@@ -1939,35 +2086,56 @@ export function CanvasViewportStage({
       if (!drag.snapshotTaken) {
         pushHistory();
         drag.snapshotTaken = true;
-      }
-      const dxWorld = dxScreen / viewportRef.current.zoom;
-      const dyWorld = dyScreen / viewportRef.current.zoom;
-      const movingSet = new Set(drag.blockIds);
-      const nextGuides: SnapGuide[] = [];
-      const snapshot = blocksRef.current;
-      const now = Date.now();
-      const nextBlocks = snapshot.map((b) => {
-        const orig = drag.origPositions?.get(b.id);
-        if (!orig) return b;
-        let nx = Math.round((orig.x + dxWorld) / SNAP_GRID) * SNAP_GRID;
-        let ny = Math.round((orig.y + dyWorld) / SNAP_GRID) * SNAP_GRID;
-        if (drag.blockIds!.length === 1) {
-          for (const other of snapshot) {
-            if (movingSet.has(other.id)) continue;
-            if (Math.abs(nx - other.x) <= SNAP_THRESHOLD) {
-              nx = other.x;
-              nextGuides.push({ axis: 'x', pos: other.x });
-            }
-            if (Math.abs(ny - other.y) <= SNAP_THRESHOLD) {
-              ny = other.y;
-              nextGuides.push({ axis: 'y', pos: other.y });
-            }
-          }
+        const clip = drag.copyOnMove
+          ? buildClip(new Set(drag.blockIds), blocksRef.current, edgesRef.current, pageId)
+          : null;
+        const from = clip && boundsOf(clip.blocks);
+        if (clip && from) {
+          const maxZ = blocksRef.current.reduce((m, b) => Math.max(m, b.z_index), 0);
+          const copy = instantiateClip(clip, pageId, { wx: from.x, wy: from.y }, maxZ + 1);
+          blocksRef.current = [...blocksRef.current, ...copy.blocks];
+          setEdges((prev) => [...prev, ...copy.edges]);
+          drag.blockIds = copy.blocks.map((b) => b.id);
+          drag.origPositions = new Map(
+            copy.blocks.map((b) => [b.id, { x: b.x, y: b.y, w: b.w, h: b.h }]),
+          );
+          setSelectedBlockIds(new Set(drag.blockIds));
         }
-        return { ...b, x: nx, y: ny, updated_at: now };
+      }
+      const start = boundsOf([...drag.origPositions.values()]);
+      if (!start) return;
+      const free = {
+        dx: dxScreen / viewportRef.current.zoom,
+        dy: dyScreen / viewportRef.current.zoom,
+      };
+      const delta = e.shiftKey ? constrainToAxis(free.dx, free.dy) : free;
+      let nextGuides: SnapGuide[] = [];
+      // Ctrl places blocks freely.
+      if (!e.ctrlKey) {
+        const lockX = Boolean(e.shiftKey) && delta.dx === 0;
+        const lockY = Boolean(e.shiftKey) && delta.dy === 0;
+        if (!lockX) delta.dx = Math.round((start.x + delta.dx) / SNAP_GRID) * SNAP_GRID - start.x;
+        if (!lockY) delta.dy = Math.round((start.y + delta.dy) / SNAP_GRID) * SNAP_GRID - start.y;
+        const movingSet = new Set(drag.blockIds);
+        const snap = snapToOthers(
+          { ...start, x: start.x + delta.dx, y: start.y + delta.dy },
+          visibleBlocks.filter((b) => !movingSet.has(b.id)),
+          SNAP_THRESHOLD,
+        );
+        if (!lockX) delta.dx += snap.dx;
+        if (!lockY) delta.dy += snap.dy;
+        nextGuides = snap.guides.filter((g) => (g.axis === 'x' ? !lockX : !lockY));
+      }
+      const now = Date.now();
+      const nextBlocks = blocksRef.current.map((b) => {
+        const orig = drag.origPositions?.get(b.id);
+        return orig
+          ? { ...b, x: orig.x + delta.dx, y: orig.y + delta.dy, updated_at: now }
+          : b;
       });
+      blocksRef.current = nextBlocks;
       setBlocks(nextBlocks);
-      setGuides(nextGuides.slice(0, 2));
+      setGuides(nextGuides);
       return;
     }
 
@@ -1982,26 +2150,22 @@ export function CanvasViewportStage({
       const dxWorld = dxScreen / viewportRef.current.zoom;
       const dyWorld = dyScreen / viewportRef.current.zoom;
       const targetBlock = blocksRef.current.find((b) => b.id === targetId);
-      if (drag.resizeAxis === 'width') {
-        const nw = Math.max(160, Math.round((orig.w + dxWorld) / SNAP_GRID) * SNAP_GRID);
-        setBlocks((prev) =>
-          prev.map((b) => (b.id === targetId ? { ...b, w: nw, updated_at: Date.now() } : b)),
-        );
-        return;
-      }
-      if (drag.aspectRatio && !e.shiftKey) {
-        const nw = Math.max(120, Math.round(orig.w + dxWorld));
-        const nh = Math.max(80, Math.round(nw / drag.aspectRatio));
-        setBlocks((prev) =>
-          prev.map((b) => (b.id === targetId ? { ...b, w: nw, h: nh, updated_at: Date.now() } : b)),
-        );
-        return;
-      }
-      const minH = targetBlock?.block_type === 'text' ? 44 : 96;
-      const nw = Math.max(160, Math.round((orig.w + dxWorld) / SNAP_GRID) * SNAP_GRID);
-      const nh = Math.max(minH, Math.round((orig.h + dyWorld) / SNAP_GRID) * SNAP_GRID);
+      const handle = drag.resizeHandle ?? 'se';
+      const isText = targetBlock?.block_type === 'text';
+      // Pictures keep their proportions unless Shift is held. Other blocks do so with Shift.
+      const aspect = drag.aspectRatio
+        ? e.shiftKey ? null : drag.aspectRatio
+        : e.shiftKey && !isText ? orig.w / orig.h : null;
+      const isShape = targetBlock?.block_type === 'shape';
+      const minH = isShape ? 24 : isText ? 44 : drag.aspectRatio ? 80 : 96;
+      const next = resizeRect(orig, handle, dxWorld, dyWorld, {
+        minW: isShape ? 24 : drag.aspectRatio ? 120 : 160,
+        minH: /[ns]/.test(handle) ? minH : Math.min(minH, orig.h),
+        grid: e.ctrlKey ? 0 : SNAP_GRID,
+        aspect,
+      });
       setBlocks((prev) =>
-        prev.map((b) => (b.id === targetId ? { ...b, w: nw, h: nh, updated_at: Date.now() } : b)),
+        prev.map((b) => (b.id === targetId ? { ...b, ...next, updated_at: Date.now() } : b)),
       );
       return;
     }
@@ -2017,13 +2181,32 @@ export function CanvasViewportStage({
     }
   };
 
-  const handleStageMouseUp = (e: { clientX: number; clientY: number }) => {
+  const handleStageMouseUp = (e: StagePointer) => {
     const drag = dragRef.current;
     dragRef.current = null;
     if (!drag) return;
 
-    if (drag.kind === 'pan') {
-      scheduleViewportSave();
+    if (drag.kind === 'draw_shape') {
+      const start = screenToWorld(drag.startClientX, drag.startClientY);
+      const line = isLineShape(shapeKind);
+      // A click places one of a usual size. The last move may not have been rendered yet, so
+      // the shape is worked out from where the mouse was released, not from the preview.
+      const drawn = drag.moved
+        ? drawnShape(start, screenToWorld(e.clientX, e.clientY), line, Boolean(e.shiftKey))
+        : drawnShape(start, { wx: start.wx + 160, wy: start.wy + (line ? 0 : 96) }, line, false);
+      insertBlock(
+        'shape',
+        {
+          kind: shapeKind,
+          text: '',
+          color: 'default',
+          filled: false,
+          ...(line ? { from: drawn.from, to: drawn.to } : {}),
+        },
+        { wx: drawn.box.x, wy: drawn.box.y, w: drawn.box.w, h: drawn.box.h },
+      );
+      setShapePreview(null);
+      setToolMode('select');
       return;
     }
 
@@ -2034,14 +2217,19 @@ export function CanvasViewportStage({
     }
 
     if (drag.kind === 'marquee') {
-      if (drag.moved && marquee && (marquee.w > 6 || marquee.h > 6)) {
+      if (drag.moved) {
         const start = screenToWorld(drag.startClientX, drag.startClientY);
         const end = screenToWorld(e.clientX, e.clientY);
-        const hits = spatialRef.current.queryRect({
+        const area = {
           x: Math.min(start.wx, end.wx),
           y: Math.min(start.wy, end.wy),
           w: Math.abs(end.wx - start.wx),
           h: Math.abs(end.wy - start.wy),
+        };
+        // A selection drawn inside a frame is about its contents, not the frame.
+        const hits = spatialRef.current.queryRect(area).filter((id) => {
+          const hit = blockMap.get(id);
+          return hit && (!isFrame(hit) || rectContains(area, hit));
         });
         if (drag.additive) {
           setSelectedBlockIds((prev) => new Set([...prev, ...hits]));
@@ -2074,6 +2262,66 @@ export function CanvasViewportStage({
     if (drag.kind === 'edge' && drag.fromBlockId) {
       const cur = screenToWorld(e.clientX, e.clientY);
       const targetId = spatialRef.current.hitTestPoint(cur.wx, cur.wy);
+      const farEnough =
+        Math.hypot(e.clientX - drag.startClientX, e.clientY - drag.startClientY) >= 24;
+      if (drag.reconnect) {
+        const { edgeId, end } = drag.reconnect;
+        const target = targetId ? blockMap.get(targetId) : undefined;
+        const fixed = blockMap.get(drag.fromBlockId);
+        if (target && fixed && target.id !== fixed.id && farEnough) {
+          const side = nearestPortSide({ x: cur.wx, y: cur.wy }, target);
+          pushHistory();
+          setEdges((prev) =>
+            prev.map((ed) =>
+              ed.id === edgeId
+                ? {
+                    ...ed,
+                    ...(end === 'to'
+                      ? { to_block_id: target.id, to_port: side }
+                      : { from_block_id: target.id, from_port: side }),
+                    updated_at: Date.now(),
+                  }
+                : ed,
+            ),
+          );
+          scheduleSave();
+        }
+        setEdgePreview(null);
+        return;
+      }
+      if (!targetId && farEnough) {
+        // Dropped on the page: continue the thought in a new note at the end of the line.
+        const fromBlock = blockMap.get(drag.fromBlockId);
+        const fromSide = drag.fromPort ?? (fromBlock
+          ? nearestPortSide({ x: cur.wx, y: cur.wy }, fromBlock)
+          : 'right');
+        const w = 240;
+        const h = 44;
+        const toSide = OPPOSITE_SIDE[fromSide];
+        const noteId = insertBlock('text', { text: '', bg: 'default' }, {
+          wx: toSide === 'left' ? cur.wx : toSide === 'right' ? cur.wx - w : cur.wx - w / 2,
+          wy: toSide === 'top' ? cur.wy : toSide === 'bottom' ? cur.wy - h : cur.wy - h / 2,
+          w,
+          h,
+          edit: true,
+        });
+        setEdges((prev) => [
+          ...prev,
+          {
+            id: makeId('edg'),
+            page_id: pageId,
+            from_block_id: drag.fromBlockId!,
+            to_block_id: noteId,
+            from_port: fromSide,
+            to_port: toSide,
+            style_json: JSON.stringify({ curve: 'bezier' }),
+            label: null,
+            updated_at: Date.now(),
+          },
+        ]);
+        setEdgePreview(null);
+        return;
+      }
       if (targetId && targetId !== drag.fromBlockId) {
         const fromBlock = blockMap.get(drag.fromBlockId);
         const toBlock = blockMap.get(targetId);
@@ -2125,6 +2373,7 @@ export function CanvasViewportStage({
         setGuides([]);
         setMarquee(null);
         setEdgePreview(null);
+        setShapePreview(null);
       }
     };
     const onWinKeyUp = (ev: KeyboardEvent) => {
@@ -2156,6 +2405,60 @@ export function CanvasViewportStage({
     createTextBlockAt(wx, wy);
   };
 
+  /** Draws a frame around the given blocks, or an empty one at `at`. */
+  const addFrame = useCallback(
+    (around: ReadonlySet<string> | null, at?: { wx: number; wy: number }) => {
+      const inner = around && boundsOf(blocksRef.current.filter((b) => around.has(b.id)));
+      const payload = { title: '', color: 'default' };
+      if (!inner) {
+        insertBlock('frame', payload, { ...at, w: 480, h: 320, edit: true });
+        return;
+      }
+      const x = Math.floor((inner.x - 24) / SNAP_GRID) * SNAP_GRID;
+      const y = Math.floor((inner.y - 24) / SNAP_GRID) * SNAP_GRID;
+      insertBlock('frame', payload, {
+        wx: x,
+        wy: y,
+        w: Math.ceil((inner.x + inner.w + 24 - x) / SNAP_GRID) * SNAP_GRID,
+        h: Math.ceil((inner.y + inner.h + 24 - y) / SNAP_GRID) * SNAP_GRID,
+        edit: true,
+      });
+    },
+    [insertBlock],
+  );
+
+  const addTable = useCallback(
+    (at?: { wx: number; wy: number }) => {
+      const rows = Array.from({ length: 3 }, () => ['', '', '']);
+      insertBlock('table', { rows }, { ...at, w: 480, h: 140, edit: true });
+    },
+    [insertBlock],
+  );
+
+  const pasteStyle = (ids: ReadonlySet<string>) => {
+    const next = new Map<string, string>();
+    for (const b of blocksRef.current) {
+      if (!ids.has(b.id) || isBlockLocked(b.payload_json)) continue;
+      const payload = applyCopiedStyle(b);
+      if (payload && payload !== b.payload_json) next.set(b.id, payload);
+    }
+    if (next.size === 0) return;
+    pushHistory();
+    const now = Date.now();
+    setBlocks((prev) =>
+      prev.map((b) =>
+        next.has(b.id) ? { ...b, payload_json: next.get(b.id)!, updated_at: now } : b,
+      ),
+    );
+    scheduleSave();
+  };
+
+  /** Runs the browser's own copy or cut, which lands in `handleCopy`. */
+  const copyFromMenu = (command: 'copy' | 'cut') => {
+    rootRef.current?.focus({ preventScroll: true });
+    if (!document.execCommand(command)) setNoticeError(t('notes.copy_failed'));
+  };
+
   const handleStageContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement | null;
     if (
@@ -2180,7 +2483,25 @@ export function CanvasViewportStage({
           setSelectedEdgeId(null);
         }
         const items: Parameters<typeof contributeContextMenuItems>[0] = [];
-        if (blockSupportsInlineEdit(block.block_type)) {
+        const currentlyLocked = isBlockLocked(block.payload_json);
+        // A right-click inside a multi-selection acts on all of it.
+        const targetIds: ReadonlySet<string> = selectedBlockIds.has(block.id)
+          ? new Set(selectedBlockIds)
+          : new Set([block.id]);
+        const restack = (toFront: boolean) => {
+          const targets = blocksRef.current
+            .filter((b) => targetIds.has(b.id))
+            .sort((a, b) => a.z_index - b.z_index);
+          const zs = blocksRef.current.map((b) => b.z_index);
+          const base = toFront ? Math.max(0, ...zs) + 1 : Math.min(0, ...zs) - targets.length;
+          const nextZ = new Map(targets.map((b, i) => [b.id, base + i]));
+          pushHistory();
+          setBlocks((prev) =>
+            prev.map((b) => (nextZ.has(b.id) ? { ...b, z_index: nextZ.get(b.id)! } : b)),
+          );
+          scheduleSave();
+        };
+        if (targetIds.size === 1 && !currentlyLocked && blockSupportsInlineEdit(block.block_type)) {
           items.push({
             id: 'canvas-block-edit',
             label: t('explorer.action_edit'),
@@ -2191,53 +2512,60 @@ export function CanvasViewportStage({
             },
           });
         }
+        items.push(
+          {
+            id: 'canvas-block-copy',
+            label: t('notes.ctx_copy'),
+            objectOnly: true,
+            run: () => copyFromMenu('copy'),
+          },
+          {
+            id: 'canvas-block-cut',
+            label: t('notes.ctx_cut'),
+            objectOnly: true,
+            run: () => copyFromMenu('cut'),
+          },
+          {
+            id: 'canvas-block-frame',
+            label: t('notes.ctx_group_frame'),
+            objectOnly: true,
+            run: () => addFrame(targetIds),
+          },
+        );
+        if (hasStyle(block)) {
+          items.push({
+            id: 'canvas-block-copy-style',
+            label: t('notes.ctx_copy_style'),
+            objectOnly: true,
+            run: () => copyStyle(block),
+          });
+        }
+        if (blocksRef.current.some((b) => targetIds.has(b.id) && applyCopiedStyle(b))) {
+          items.push({
+            id: 'canvas-block-paste-style',
+            label: t('notes.ctx_paste_style'),
+            objectOnly: true,
+            run: () => pasteStyle(targetIds),
+          });
+        }
         items.push({
           id: 'canvas-block-duplicate',
           label: t('notes.ctx_duplicate'),
           objectOnly: true,
-          run: () => {
-            const maxZ = blocksRef.current.reduce((m, b) => Math.max(m, b.z_index), 0);
-            const dupe: CanvasBlockDto = {
-              ...block,
-              id: makeId('blk'),
-              x: block.x + 24,
-              y: block.y + 24,
-              z_index: maxZ + 1,
-              updated_at: Date.now(),
-            };
-            pushHistory();
-            setBlocks((prev) => [...prev, dupe]);
-            setSelectedBlockIds(new Set([dupe.id]));
-            scheduleSave();
-          },
+          run: () => duplicateBlocks(targetIds),
         });
         items.push({
           id: 'canvas-block-front',
           label: t('notes.ctx_bring_front'),
           objectOnly: true,
-          run: () => {
-            const maxZ = blocksRef.current.reduce((m, b) => Math.max(m, b.z_index), 0);
-            pushHistory();
-            setBlocks((prev) =>
-              prev.map((b) => (b.id === block.id ? { ...b, z_index: maxZ + 1 } : b)),
-            );
-            scheduleSave();
-          },
+          run: () => restack(true),
         });
         items.push({
           id: 'canvas-block-back',
           label: t('notes.ctx_send_back'),
           objectOnly: true,
-          run: () => {
-            const minZ = blocksRef.current.reduce((m, b) => Math.min(m, b.z_index), 0);
-            pushHistory();
-            setBlocks((prev) =>
-              prev.map((b) => (b.id === block.id ? { ...b, z_index: minZ - 1 } : b)),
-            );
-            scheduleSave();
-          },
+          run: () => restack(false),
         });
-        const currentlyLocked = isBlockLocked(block.payload_json);
         items.push({
           id: 'canvas-block-lock',
           label: t(currentlyLocked ? 'notes.ctx_unlock' : 'notes.ctx_lock'),
@@ -2246,7 +2574,7 @@ export function CanvasViewportStage({
             pushHistory();
             setBlocks((prev) =>
               prev.map((b) =>
-                b.id === block.id
+                targetIds.has(b.id)
                   ? {
                       ...b,
                       payload_json: withBlockLocked(b.payload_json, !currentlyLocked),
@@ -2258,7 +2586,7 @@ export function CanvasViewportStage({
             scheduleSave();
           },
         });
-        if (block.block_type === 'text') {
+        if (targetIds.size === 1 && block.block_type === 'text') {
           items.push({
             id: 'canvas-block-export',
             label: t('notes.export_to_file'),
@@ -2278,16 +2606,7 @@ export function CanvasViewportStage({
             id: 'canvas-block-delete',
             label: t('notes.delete'),
             objectOnly: true,
-            run: () => {
-              if (isBlockLocked(block.payload_json)) return;
-              pushHistory();
-              setBlocks((prev) => prev.filter((b) => b.id !== block.id));
-              setEdges((prev) =>
-                prev.filter((ed) => ed.from_block_id !== block.id && ed.to_block_id !== block.id),
-              );
-              setSelectedBlockIds(new Set());
-              scheduleSave();
-            },
+            run: () => deleteBlocks(targetIds),
           });
         }
         contributeContextMenuItems(items);
@@ -2308,7 +2627,7 @@ export function CanvasViewportStage({
           pushHistory();
           setEdges((prev) =>
             prev.map((ed) =>
-              ed.id === edge.id ? { ...ed, style_json: JSON.stringify({ curve }) } : ed,
+              ed.id === edge.id ? { ...ed, style_json: patchJson(ed.style_json, { curve }) } : ed,
             ),
           );
           scheduleSave();
@@ -2364,6 +2683,11 @@ export function CanvasViewportStage({
               }
               if (typeof navigator.clipboard?.readText === 'function') {
                 const text = (await navigator.clipboard.readText()).trim();
+                const clip = recallCopy(text);
+                if (clip) {
+                  await insertClip(clip, { wx, wy });
+                  return;
+                }
                 if (isSafeExternalHttpUrl(text)) {
                   insertBlock('link', { url: text, title: '', note: '' }, { wx, wy, w: 280, h: 120 });
                 } else if (text.length > 0) {
@@ -2372,7 +2696,7 @@ export function CanvasViewportStage({
                 }
               }
             } catch {
-              // ignore denied or empty clipboard reads silently
+              setNoticeError(t('notes.paste_failed'));
             }
           })();
         },
@@ -2381,6 +2705,16 @@ export function CanvasViewportStage({
         id: 'canvas-add-text',
         label: t('notes.new_text_block'),
         run: () => createTextBlockAt(wx, wy),
+      },
+      {
+        id: 'canvas-add-frame',
+        label: t('notes.add_frame'),
+        run: () => addFrame(null, { wx, wy }),
+      },
+      {
+        id: 'canvas-add-table',
+        label: t('notes.add_table'),
+        run: () => addTable({ wx, wy }),
       },
       {
         id: 'canvas-add-link',
@@ -2443,49 +2777,37 @@ export function CanvasViewportStage({
       target?.tagName === 'TEXTAREA' ||
       target?.tagName === 'INPUT' ||
       target?.isContentEditable;
-    const files = e.clipboardData?.files;
-    if (files && files.length > 0) {
-      const file = files[0];
-      if (file && file.type.startsWith('image/')) {
-        e.preventDefault();
-        const capturedPos = capturePastePositionForMedia();
-        void file.arrayBuffer().then(async (buf) => {
-          const bytes = new Uint8Array(buf);
-          const dims = await probeImageDimensions(bytes, file.type);
+    const images = clipboardImages(e.clipboardData);
+    if (images.length > 0) {
+      e.preventDefault();
+      const at = capturePastePositionForMedia();
+      void (async () => {
+        for (const [i, image] of images.entries()) {
+          const bytes = new Uint8Array(await image.arrayBuffer());
+          const dims = await probeImageDimensions(bytes, image.type);
           const box = dims ? fitImageInitialBox(dims.w, dims.h) : { w: 360, h: 240 };
-          await ingestRawMediaBlob(bytes, file.type, file.name || 'image.png', capturedPos, {
+          const pos = { wx: at.wx + i * 24, wy: at.wy + i * 24 };
+          await ingestRawMediaBlob(bytes, image.type, image.name || 'image.png', pos, {
             w: box.w,
             h: box.h,
             naturalWidth: dims?.w,
             naturalHeight: dims?.h,
           });
-        });
-        return;
-      }
-    }
-    const items = e.clipboardData?.items;
-    if (items) {
-      for (let i = 0; i < items.length; i += 1) {
-        const item = items[i];
-        if (item && item.type.startsWith('image/')) {
-          const blob = item.getAsFile();
-          if (blob) {
-            e.preventDefault();
-            const capturedPos = capturePastePositionForMedia();
-            void blob.arrayBuffer().then(async (buf) => {
-              const bytes = new Uint8Array(buf);
-              const dims = await probeImageDimensions(bytes, item.type);
-              const box = dims ? fitImageInitialBox(dims.w, dims.h) : { w: 360, h: 240 };
-              await ingestRawMediaBlob(bytes, item.type, blob.name || 'image.png', capturedPos, {
-                w: box.w,
-                h: box.h,
-                naturalWidth: dims?.w,
-                naturalHeight: dims?.h,
-              });
-            });
-            return;
-          }
         }
+      })();
+      return;
+    }
+    const typingInEmptySpot =
+      editingBlockId !== null && editingBlockId === ephemeralTextBlockIdRef.current;
+    if (!inEditable || typingInEmptySpot) {
+      const clip = parseClip(e.clipboardData?.getData(CANVAS_CLIP_MIME) ?? '');
+      const size = clip && boundsOf(clip.blocks);
+      if (clip && size) {
+        e.preventDefault();
+        const spot = typingInEmptySpot ? discardEphemeralBlockIfEmpty() : null;
+        if (spot) setEditingBlockId(null);
+        void insertClip(clip, spot ?? resolveInsertPosition(size.w, size.h, { preferCursor: true }));
+        return;
       }
     }
     if (
@@ -2688,31 +3010,68 @@ export function CanvasViewportStage({
     }
   };
 
-  const duplicateSelection = useCallback(() => {
-    if (selectedBlockIds.size === 0) return;
-    pushHistory();
-    const maxZ = blocksRef.current.reduce((m, b) => Math.max(m, b.z_index), 0);
-    const dupes: CanvasBlockDto[] = [];
-    let zOffset = 1;
-    for (const id of selectedBlockIds) {
-      const orig = blocksRef.current.find((b) => b.id === id);
-      if (!orig) continue;
-      dupes.push({
-        ...orig,
-        id: makeId('blk'),
-        x: orig.x + 24,
-        y: orig.y + 24,
-        z_index: maxZ + zOffset++,
-        updated_at: Date.now(),
-      });
-    }
-    if (dupes.length > 0) {
-      setBlocks((prev) => [...prev, ...dupes]);
-      setSelectedBlockIds(new Set(dupes.map((d) => d.id)));
+  /** Adds a clip to the page and selects it. `at` is where its top left corner goes. */
+  const insertClip = useCallback(
+    async (clip: CanvasClip, at: { wx: number; wy: number }) => {
+      pushHistory();
+      const maxZ = blocksRef.current.reduce((m, b) => Math.max(m, b.z_index), 0);
+      const copy = instantiateClip(
+        clip,
+        pageId,
+        { wx: Math.round(at.wx), wy: Math.round(at.wy) },
+        maxZ + 1,
+      );
+      blocksRef.current = [...blocksRef.current, ...copy.blocks];
+      edgesRef.current = [...edgesRef.current, ...copy.edges];
+      setBlocks(blocksRef.current);
+      setEdges(edgesRef.current);
+      setSelectedBlockIds(new Set(copy.blocks.map((b) => b.id)));
       setSelectedEdgeId(null);
       scheduleSave();
+      const withMedia = copy.blocks.filter((b) => b.attachment_ids.length > 0).map((b) => b.id);
+      if (clip.pageId === pageId || withMedia.length === 0) return;
+      // A page may only read attachments that its stored blocks use, so media copied from
+      // another page loads once this one is saved. The second try covers a save in progress.
+      if ((await flushSave()) || (await flushSave())) {
+        setReloadedMedia((prev) => new Set([...prev, ...withMedia]));
+      }
+    },
+    [flushSave, pageId, pushHistory, scheduleSave],
+  );
+
+  const duplicateBlocks = useCallback(
+    (ids: ReadonlySet<string>) => {
+      const clip = buildClip(ids, blocksRef.current, edgesRef.current, pageId);
+      const from = clip && boundsOf(clip.blocks);
+      if (clip && from) void insertClip(clip, { wx: from.x + 24, wy: from.y + 24 });
+    },
+    [insertClip, pageId],
+  );
+
+  const handleCopy = (e: React.ClipboardEvent<HTMLDivElement>, cut: boolean) => {
+    const target = e.target as HTMLElement | null;
+    if (
+      target?.tagName === 'TEXTAREA' ||
+      target?.tagName === 'INPUT' ||
+      target?.isContentEditable ||
+      selectedBlockIds.size === 0
+    ) {
+      return;
     }
-  }, [pushHistory, scheduleSave, selectedBlockIds]);
+    const clip = buildClip(selectedBlockIds, blocksRef.current, edgesRef.current, pageId);
+    if (!clip) return;
+    e.preventDefault();
+    const text = clipToText(clip);
+    e.clipboardData.setData(CANVAS_CLIP_MIME, JSON.stringify(clip));
+    e.clipboardData.setData('text/plain', text);
+    rememberCopy(clip, text);
+    if (cut) deleteBlocks(new Set(clip.blocks.map((b) => b.id)));
+  };
+
+  const duplicateSelection = useCallback(
+    () => duplicateBlocks(selectedBlockIds),
+    [duplicateBlocks, selectedBlockIds],
+  );
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.nativeEvent.isComposing) return;
@@ -2753,6 +3112,12 @@ export function CanvasViewportStage({
     }
     if (!inEditable && !e.ctrlKey && !e.metaKey && !e.altKey) {
       const k = e.key.toLowerCase();
+      if (e.shiftKey && (e.code === 'Digit1' || e.code === 'Digit2')) {
+        e.preventDefault();
+        if (e.code === 'Digit1') fitView();
+        else zoomToSelection();
+        return;
+      }
       if (k === 'v') {
         setToolMode('select');
         setSpaceGuide(null);
@@ -2766,6 +3131,19 @@ export function CanvasViewportStage({
       if (k === 'c') {
         setToolMode('connect');
         setSpaceGuide(null);
+        return;
+      }
+    }
+    if ((e.ctrlKey || e.metaKey) && e.altKey && !inEditable && selectedBlockIds.size > 0) {
+      if (e.code === 'KeyC') {
+        const source = blocksRef.current.find((b) => selectedBlockIds.has(b.id) && hasStyle(b));
+        if (source) copyStyle(source);
+        e.preventDefault();
+        return;
+      }
+      if (e.code === 'KeyV') {
+        e.preventDefault();
+        pasteStyle(selectedBlockIds);
         return;
       }
     }
@@ -2801,6 +3179,9 @@ export function CanvasViewportStage({
         e.preventDefault();
         setSelectedBlockIds(new Set(blocksRef.current.map((b) => b.id)));
         setSelectedEdgeId(null);
+      } else if (k === 'g' && !inEditable && selectedBlockIds.size > 0) {
+        e.preventDefault();
+        addFrame(selectedBlockIds);
       } else if (k === 'd' && !inEditable && selectedBlockIds.size > 0) {
         e.preventDefault();
         duplicateSelection();
@@ -2816,14 +3197,12 @@ export function CanvasViewportStage({
       const step = e.shiftKey ? 24 : 8;
       const dx = e.key === 'ArrowRight' ? step : e.key === 'ArrowLeft' ? -step : 0;
       const dy = e.key === 'ArrowDown' ? step : e.key === 'ArrowUp' ? -step : 0;
-      const hasMovable = blocksRef.current.some(
-        (b) => selectedBlockIds.has(b.id) && !isBlockLocked(b.payload_json),
-      );
-      if (!hasMovable) return;
+      const moving = movableIds(selectedBlockIds);
+      if (moving.size === 0) return;
       pushHistory();
       setBlocks((prev) =>
         prev.map((b) =>
-          selectedBlockIds.has(b.id) && !isBlockLocked(b.payload_json)
+          moving.has(b.id)
             ? { ...b, x: b.x + dx, y: b.y + dy, updated_at: Date.now() }
             : b,
         ),
@@ -2841,13 +3220,68 @@ export function CanvasViewportStage({
     if (e.code === 'Space') setSpacePressed(false);
   };
 
+  const beginConnect = (e: React.MouseEvent, block: CanvasBlockDto, side: PortSide) => {
+    e.stopPropagation();
+    const p = portPoint(block, side);
+    dragRef.current = {
+      kind: 'edge',
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      startViewport: viewportRef.current,
+      fromBlockId: block.id,
+      fromPort: side,
+    };
+    setEdgePreview({ x1: p.x, y1: p.y, x2: p.x, y2: p.y });
+  };
+
+  const beginReconnect = (e: React.MouseEvent, edge: CanvasEdgeDto, end: EdgeEnd) => {
+    e.stopPropagation();
+    // The other end stays where it is, so the preview starts there.
+    const fixedId = end === 'to' ? edge.from_block_id : edge.to_block_id;
+    const fixedPort = (end === 'to' ? edge.from_port : edge.to_port) as PortSide;
+    const fixed = blockMap.get(fixedId);
+    if (!fixed) return;
+    const p = portPoint(fixed, fixedPort);
+    dragRef.current = {
+      kind: 'edge',
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      startViewport: viewportRef.current,
+      fromBlockId: fixedId,
+      fromPort: fixedPort,
+      reconnect: { edgeId: edge.id, end },
+    };
+    setEdgePreview({ x1: p.x, y1: p.y, x2: p.x, y2: p.y });
+  };
+
+  const beginResize = (e: React.MouseEvent, block: CanvasBlockDto, handle: ResizeHandle) => {
+    if (e.button !== 0 || spacePressed || PAGE_TOOLS.has(toolMode)) return;
+    e.stopPropagation();
+    let aspectRatio: number | null = null;
+    if (block.block_type === 'image') {
+      const image = parseImagePayload(block.payload_json);
+      aspectRatio = (image && shownImageAspect(image)) ?? block.w / Math.max(1, block.h);
+    }
+    dragRef.current = {
+      kind: 'resize',
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      startViewport: viewportRef.current,
+      blockIds: [block.id],
+      origPositions: new Map([[block.id, { x: block.x, y: block.y, w: block.w, h: block.h }]]),
+      snapshotTaken: false,
+      resizeHandle: handle,
+      aspectRatio,
+    };
+  };
+
   const beginBlockDrag = (
     e: React.MouseEvent,
     block: CanvasBlockDto,
     opts?: { forceMove?: boolean },
   ) => {
     // These tools work on the page, also when the pointer is over a block.
-    if (e.button !== 0 || spacePressed || toolMode === 'pan' || toolMode === 'insert_space') return;
+    if (e.button !== 0 || spacePressed || PAGE_TOOLS.has(toolMode)) return;
     if (connectMode) {
       e.stopPropagation();
       const p1 = portPoint(block, 'right');
@@ -2867,6 +3301,7 @@ export function CanvasViewportStage({
       !isBlockLocked(block.payload_json) &&
       !opts?.forceMove &&
       !e.shiftKey &&
+      !e.altKey &&
       editingBlockId !== block.id;
     const nextSel = e.shiftKey
       ? new Set([...selectedBlockIds, block.id])
@@ -2876,11 +3311,9 @@ export function CanvasViewportStage({
     setSelectedBlockIds(nextSel);
     setSelectedEdgeId(null);
     const origPositions = new Map<string, { x: number; y: number; w: number; h: number }>();
-    for (const id of nextSel) {
+    for (const id of movableIds(nextSel)) {
       const b = blockMap.get(id);
-      if (b && !isBlockLocked(b.payload_json)) {
-        origPositions.set(id, { x: b.x, y: b.y, w: b.w, h: b.h });
-      }
+      if (b) origPositions.set(id, { x: b.x, y: b.y, w: b.w, h: b.h });
     }
     dragRef.current = {
       kind: 'move',
@@ -2891,21 +3324,24 @@ export function CanvasViewportStage({
       origPositions,
       snapshotTaken: false,
       moved: false,
+      copyOnMove: e.altKey,
       ...(clickToEdit ? { clickToEditBlockId: block.id } : {}),
     };
   };
 
-  const updateSelectedEdge = (patch: Partial<{ curve: EdgeCurveKind; label: string | null }>) => {
+  const updateSelectedEdge = (patch: Partial<EdgeStylePayload> & { label?: string | null }) => {
     if (!selectedEdge) return;
-    if (patch.curve !== undefined) {
+    const { label, ...style } = patch;
+    if (label === undefined) {
       pushHistory();
-    } else if (patch.label !== undefined && edgeLabelSnapshotIdRef.current !== selectedEdge.id) {
+    } else if (edgeLabelSnapshotIdRef.current !== selectedEdge.id) {
       pushHistory();
       edgeLabelSnapshotIdRef.current = selectedEdge.id;
     }
-    const curStyle = parseEdgeStyle(selectedEdge.style_json);
-    const nextStyle = patch.curve ? JSON.stringify({ ...curStyle, curve: patch.curve }) : selectedEdge.style_json;
-    const nextLabel = patch.label !== undefined ? patch.label : selectedEdge.label;
+    const nextStyle = label === undefined
+      ? patchJson(selectedEdge.style_json, style)
+      : selectedEdge.style_json;
+    const nextLabel = label !== undefined ? label : selectedEdge.label;
     setEdges((prev) =>
       prev.map((e) =>
         e.id === selectedEdge.id
@@ -2966,6 +3402,60 @@ export function CanvasViewportStage({
     }
   }, [flushSave, pageId, t]);
 
+  /** Mounts every block without selection marks, then hands the page over as a scene. */
+  const withScene = useCallback(async (use: (scene: Scene) => Promise<void> | void) => {
+    discardEphemeralBlockIfEmpty();
+    const bounds = boundsOf(blocksRef.current);
+    if (!bounds) {
+      setNoticeError(t('notes.export_empty'));
+      return;
+    }
+    setNoticeError(null);
+    setNoticeInfo(null);
+    setEditingBlockId(null);
+    setSelectedBlockIds(new Set());
+    setSelectedEdgeId(null);
+    setCapturing(true);
+    try {
+      // Two frames: one to mount the blocks, one for text to settle on its height.
+      for (let i = 0; i < 2; i += 1) {
+        await new Promise((resolve) => window.requestAnimationFrame(resolve));
+      }
+      if (!worldRef.current) return;
+      await use(await buildScene(worldRef.current, boundsOf(blocksRef.current) ?? bounds));
+    } catch {
+      setNoticeError(t('notes.export_failed'));
+    } finally {
+      setCapturing(false);
+    }
+  }, [discardEphemeralBlockIfEmpty, t]);
+
+  const handleExportPng = useCallback(
+    () =>
+      withScene(async (scene) => {
+        const png = await sceneToPng(scene, stageRef.current!);
+        const dirUri = await systemClient.pickDirectoryUri();
+        if (!dirUri) return;
+        // A file of the same name is kept, the new one gets a number.
+        const saved = await saveSnapshotToActiveDir(
+          dirUri,
+          exportFileName(pageTitleRef.current),
+          png,
+        );
+        setNoticeInfo(t('notes.export_png_success', { name: fileDisplayName(saved) }));
+      }),
+    [t, withScene],
+  );
+
+  const handlePrint = useCallback(
+    () =>
+      withScene((scene) => {
+        const sheet = mountPrintScene(scene, docId);
+        printReaderArticle('canvas', window, docId, () => sheet.remove());
+      }),
+    [docId, withScene],
+  );
+
   // Register unified shell controllers so View menu Zoom, File menu Save,
   // Command Palette, and shortcuts (e.g. Ctrl+F from sidebar) work natively.
   useEffect(() => {
@@ -2985,6 +3475,7 @@ export function CanvasViewportStage({
       resetZoom: () => zoomAt(1),
       getZoomLabel: () => `${Math.round(viewportRef.current.zoom * 100)}%`,
       toggleFind: openFind,
+      print: () => void handlePrint(),
     });
     const unregKey = registerDocumentKeyHandler(docId, (e, ctx) => {
       if (e.defaultPrevented || e.isComposing) return false;
@@ -3003,6 +3494,11 @@ export function CanvasViewportStage({
         if (k === 's') {
           e.preventDefault();
           void flushSave();
+          return true;
+        }
+        if (k === 'p' && !e.shiftKey) {
+          e.preventDefault();
+          void handlePrint();
           return true;
         }
         if (!ctx.isEditable) {
@@ -3085,6 +3581,32 @@ export function CanvasViewportStage({
         run: fitView,
       },
       {
+        id: 'canvas.zoom_to_selection',
+        label: t('notes.zoom_to_selection'),
+        shortcut: 'Shift+2',
+        group: t('shortcuts.group_canvas'),
+        run: zoomToSelection,
+      },
+      {
+        id: 'canvas.add_frame',
+        label: t('notes.add_frame'),
+        shortcut: 'Ctrl+G',
+        group: t('shortcuts.group_canvas'),
+        run: () => addFrame(selectedBlockIds.size > 0 ? selectedBlockIds : null),
+      },
+      {
+        id: 'canvas.add_table',
+        label: t('notes.add_table'),
+        group: t('shortcuts.group_canvas'),
+        run: () => addTable(),
+      },
+      {
+        id: 'canvas.export_png',
+        label: t('notes.export_png'),
+        group: t('shortcuts.group_canvas'),
+        run: () => void handleExportPng(),
+      },
+      {
         id: 'canvas.toggle_grid',
         label: t('notes.paper_dots'),
         group: t('shortcuts.group_canvas'),
@@ -3109,6 +3631,8 @@ export function CanvasViewportStage({
       unregCmd();
     };
   }, [
+    addFrame,
+    addTable,
     centerWorldCoords,
     createTextBlockAt,
     deleteSelection,
@@ -3118,12 +3642,15 @@ export function CanvasViewportStage({
     flushSave,
     handleExportMarkdownDir,
     handleExportOvnote,
+    handleExportPng,
+    handlePrint,
     handleRedo,
     handleUndo,
-    selectedBlockIds.size,
+    selectedBlockIds,
     selectedEdgeId,
     t,
     zoomAt,
+    zoomToSelection,
   ]);
 
   const activeError =
@@ -3143,6 +3670,8 @@ export function CanvasViewportStage({
       tabIndex={0}
       onKeyDown={handleKeyDown}
       onKeyUp={handleKeyUp}
+      onCopy={(ev) => handleCopy(ev, false)}
+      onCut={(ev) => handleCopy(ev, true)}
       onPaste={handlePaste}
       className="ov-canvas-stage-root flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--ov-bg)] text-[var(--ov-fg)] outline-none"
     >
@@ -3180,6 +3709,8 @@ export function CanvasViewportStage({
           }}
           onExportOvnote={() => void handleExportOvnote()}
           onExportMarkdownDir={() => void handleExportMarkdownDir()}
+          onExportPng={() => void handleExportPng()}
+          onPrint={() => void handlePrint()}
         />
       )}
 
@@ -3278,7 +3809,7 @@ export function CanvasViewportStage({
                 commitTitleRename();
                 ev.currentTarget.blur();
                 const topText = blocksRef.current
-                  .filter((b) => b.block_type === 'text')
+                  .filter((b) => b.block_type === 'text' && !isBlockLocked(b.payload_json))
                   .sort((a, b) => (a.y !== b.y ? a.y - b.y : a.x - b.x))[0];
                 if (topText) {
                   editClickPointRef.current = null;
@@ -3286,7 +3817,14 @@ export function CanvasViewportStage({
                   setSelectedEdgeId(null);
                   setEditingBlockId(topText.id);
                 } else {
-                  spawnEphemeralTextBlockAt(40, 24);
+                  // Start below anything already there, such as a locked note.
+                  let startY = 24;
+                  for (;;) {
+                    const hit = blockMap.get(spatialRef.current.hitTestPoint(40, startY) ?? '');
+                    if (!hit) break;
+                    startY = hit.y + hit.h + 16;
+                  }
+                  spawnEphemeralTextBlockAt(40, startY);
                 }
               } else if (ev.key === 'Escape') {
                 ev.preventDefault();
@@ -3422,6 +3960,7 @@ export function CanvasViewportStage({
         )}
 
         <div
+          ref={worldRef}
           style={{
             transform: `translate3d(${viewport.x}px, ${viewport.y}px, 0) scale(${viewport.zoom})`,
             transformOrigin: '0 0',
@@ -3451,10 +3990,46 @@ export function CanvasViewportStage({
             const isEmptyBlankNote = Boolean(
               isTextBlock && editing && textBg === 'default' && textPayload && textPayload.text === '',
             );
-            const borderlessRest = (isTextBlock && textBg === 'default') || isImageBlock;
+            const isShapeBlock = block.block_type === 'shape';
+            const isTableBlock = block.block_type === 'table';
+            const isLine = isShapeBlock && isLineShape(parseShapePayload(block.payload_json).kind);
+            const borderlessRest =
+              (isTextBlock && textBg === 'default') || isImageBlock || isShapeBlock;
             const isSearchMatch = Boolean(searchOpen && normalizedSearchQuery && searchMatchIdSet.has(block.id));
             const isActiveSearchMatch = isSearchMatch && activeSearchMatch?.id === block.id;
-            const knownTypes = new Set(['text', 'image', 'link', 'audio', 'video', 'file', 'doc_ref']);
+            if (isFrame(block)) {
+              return (
+                <CanvasFrame
+                  key={block.id}
+                  block={block}
+                  selected={selected}
+                  editing={editing}
+                  locked={locked}
+                  searchMatch={isActiveSearchMatch ? 'active' : isSearchMatch ? 'match' : undefined}
+                  onDragStart={(ev) => beginBlockDrag(ev, block)}
+                  onStartEdit={() => {
+                    setSelectedBlockIds(new Set([block.id]));
+                    setEditingBlockId(block.id);
+                  }}
+                  onChangeTitle={(title) =>
+                    updateBlockPayload(block.id, patchJson(block.payload_json, { title }))
+                  }
+                  onExitEdit={() => setEditingBlockId((cur) => (cur === block.id ? null : cur))}
+                >
+                  {selected && selectedBlockIds.size === 1 && !locked && (
+                    <CanvasResizeHandles
+                      handles={RESIZE_HANDLES}
+                      onStart={(ev, handle) => beginResize(ev, block, handle)}
+                    />
+                  )}
+                  <CanvasPorts
+                    visible={(selected && !editing) || connectMode}
+                    onStart={(ev, side) => beginConnect(ev, block, side)}
+                  />
+                </CanvasFrame>
+              );
+            }
+            const knownTypes = new Set(['text', 'image', 'link', 'audio', 'video', 'file', 'doc_ref', 'shape', 'table']);
             const testId = knownTypes.has(block.block_type)
               ? `canvas-block-${block.block_type}`
               : 'canvas-block-unknown';
@@ -3496,7 +4071,10 @@ export function CanvasViewportStage({
                         zIndex: block.z_index,
                       }
                 }
-                className={`group pointer-events-auto flex flex-col border ${
+                className={`group flex flex-col border ${
+                  // Only the line itself takes the mouse, not the box around it.
+                  isLine ? 'pointer-events-none' : 'pointer-events-auto'
+                } ${
                   isEmptyBlankNote
                     ? 'rounded-lg border-transparent bg-transparent shadow-none'
                     : isTextBlock && editing
@@ -3504,7 +4082,7 @@ export function CanvasViewportStage({
                         ? 'rounded-lg border-[var(--ov-border-subtle)] bg-transparent shadow-none'
                         : 'rounded-xl border-[var(--ov-border)]/60 bg-[var(--ov-surface)]/40 shadow-xs'
                       : selected
-                        ? isImageBlock
+                        ? isImageBlock || isShapeBlock
                           ? 'rounded-lg border-[var(--ov-log-info)]/70 bg-transparent shadow-none'
                           : 'rounded-xl border-[var(--ov-log-info)]/70 bg-[var(--ov-surface)]/95 shadow-sm'
                         : isSearchMatch
@@ -3548,10 +4126,13 @@ export function CanvasViewportStage({
                   </button>
                 )}
                 <div
+                  key={reloadedMedia.has(block.id) ? 'content-reloaded' : 'content'}
                   className={
                     isTextBlock
                       ? 'flex min-h-[32px] min-w-0 flex-1 flex-col rounded-xl'
-                      : 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl'
+                      : isShapeBlock
+                        ? 'flex min-h-0 min-w-0 flex-1 flex-col'
+                        : 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl'
                   }
                 >
                 {renderCanvasBlockContent(
@@ -3612,64 +4193,30 @@ export function CanvasViewportStage({
                 )}
                 </div>
 
-                {PORT_SIDES.map((side) => {
-                  const posClass =
-                    side === 'top'
-                      ? 'left-1/2 -top-1.5 -translate-x-1/2'
-                      : side === 'bottom'
-                        ? 'left-1/2 -bottom-1.5 -translate-x-1/2'
-                        : side === 'left'
-                          ? '-left-1.5 top-1/2 -translate-y-1/2'
-                          : '-right-1.5 top-1/2 -translate-y-1/2';
-                  return (
-                    <button
-                      key={side}
-                      type="button"
-                      aria-label={t('notes.connect_port', { port: t(`notes.port_${side}`) })}
-                      data-testid={`canvas-block-port-${side}`}
-                      onMouseDown={(ev) => {
-                        ev.stopPropagation();
-                        const p1 = portPoint(block, side);
-                        dragRef.current = {
-                          kind: 'edge',
-                          startClientX: ev.clientX,
-                          startClientY: ev.clientY,
-                          startViewport: viewportRef.current,
-                          fromBlockId: block.id,
-                          fromPort: side,
-                        };
-                        setEdgePreview({ x1: p1.x, y1: p1.y, x2: p1.x, y2: p1.y });
-                      }}
-                      className={`absolute ${posClass} h-3 w-3 cursor-crosshair rounded-full border border-[var(--ov-border)] bg-[var(--ov-bg)] transition-opacity hover:bg-[var(--ov-log-info)] ${
-                        (selected && !editing) || connectMode
-                          ? 'opacity-100'
-                          : 'pointer-events-none opacity-0 focus-visible:pointer-events-auto focus-visible:opacity-100'
-                      }`}
-                    />
-                  );
-                })}
+                {selected && selectedBlockIds.size === 1 && !editing && !locked && (
+                  <CanvasResizeHandles
+                    handles={
+                      isTextBlock
+                        ? TEXT_RESIZE_HANDLES
+                        : isTableBlock ? TABLE_RESIZE_HANDLES : BOX_RESIZE_HANDLES
+                    }
+                    onStart={(ev, handle) => beginResize(ev, block, handle)}
+                  />
+                )}
+
+                {!isLine && (
+                  <CanvasPorts
+                    visible={(selected && !editing) || connectMode}
+                    onStart={(ev, side) => beginConnect(ev, block, side)}
+                  />
+                )}
 
                 {isTextBlock && !isEmptyBlankNote && !locked && (
                   <div
                     role="presentation"
                     aria-label={t('notes.resize_width')}
                     title={t('notes.resize_width')}
-                    onMouseDown={(ev) => {
-                      ev.stopPropagation();
-                      const origPositions = new Map([
-                        [block.id, { x: block.x, y: block.y, w: block.w, h: block.h }],
-                      ]);
-                      dragRef.current = {
-                        kind: 'resize',
-                        startClientX: ev.clientX,
-                        startClientY: ev.clientY,
-                        startViewport: viewportRef.current,
-                        blockIds: [block.id],
-                        origPositions,
-                        snapshotTaken: false,
-                        resizeAxis: 'width',
-                      };
-                    }}
+                    onMouseDown={(ev) => beginResize(ev, block, 'e')}
                     className="group/resize-w absolute top-1 bottom-1 -end-1.5 flex w-3 cursor-ew-resize items-center justify-center"
                   >
                     <span
@@ -3681,38 +4228,13 @@ export function CanvasViewportStage({
                   </div>
                 )}
 
-                {(!isTextBlock || !editing) && !locked && (
+                {(!isTextBlock || !editing) && !isTableBlock && !locked && (
                   <div
                     role="presentation"
                     aria-label={t('notes.resize_block')}
                     data-testid="canvas-block-resize"
-                    onMouseDown={(ev) => {
-                      ev.stopPropagation();
-                      const origPositions = new Map([
-                        [block.id, { x: block.x, y: block.y, w: block.w, h: block.h }],
-                      ]);
-                      let aspectRatio: number | null = null;
-                      if (isImageBlock) {
-                        const imgPayload = parseImagePayload(block.payload_json);
-                        if (imgPayload?.naturalWidth && imgPayload?.naturalHeight) {
-                          aspectRatio = imgPayload.naturalWidth / imgPayload.naturalHeight;
-                        } else {
-                          aspectRatio = block.w / Math.max(1, block.h);
-                        }
-                      }
-                      dragRef.current = {
-                        kind: 'resize',
-                        startClientX: ev.clientX,
-                        startClientY: ev.clientY,
-                        startViewport: viewportRef.current,
-                        blockIds: [block.id],
-                        origPositions,
-                        snapshotTaken: false,
-                        resizeAxis: 'both',
-                        aspectRatio,
-                      };
-                    }}
-                    className={`absolute bottom-0 end-0 flex h-4 w-4 cursor-nwse-resize items-end justify-end p-0.5 text-[var(--ov-muted)] transition-opacity hover:text-[var(--ov-fg)] ${
+                    onMouseDown={(ev) => beginResize(ev, block, 'se')}
+                    className={`pointer-events-auto absolute bottom-0 end-0 flex h-4 w-4 cursor-nwse-resize items-end justify-end p-0.5 text-[var(--ov-muted)] transition-opacity hover:text-[var(--ov-fg)] ${
                       selected ? 'opacity-90' : 'opacity-0 group-hover:opacity-60'
                     }`}
                   >
@@ -3724,12 +4246,77 @@ export function CanvasViewportStage({
               </div>
             );
           })}
+          {shapePreview && (
+            <svg
+              data-testid="canvas-shape-preview"
+              aria-hidden="true"
+              width="1"
+              height="1"
+              style={{ overflow: 'visible', zIndex: 1_000_000 }}
+              className="pointer-events-none absolute inset-0"
+              fill="none"
+              stroke="var(--ov-log-info)"
+              strokeWidth={1.5 / viewport.zoom}
+              strokeDasharray={`${5 / viewport.zoom} ${4 / viewport.zoom}`}
+            >
+              {isLineShape(shapeKind) ? (
+                <line
+                  x1={shapePreview.box.x + shapePreview.from.x * shapePreview.box.w}
+                  y1={shapePreview.box.y + shapePreview.from.y * shapePreview.box.h}
+                  x2={shapePreview.box.x + shapePreview.to.x * shapePreview.box.w}
+                  y2={shapePreview.box.y + shapePreview.to.y * shapePreview.box.h}
+                />
+              ) : (
+                <rect
+                  x={shapePreview.box.x}
+                  y={shapePreview.box.y}
+                  width={shapePreview.box.w}
+                  height={shapePreview.box.h}
+                />
+              )}
+            </svg>
+          )}
+          {selectedEdge && (
+            <CanvasEdgeHandles
+              edge={selectedEdge}
+              blockMap={blockMap}
+              onStart={(ev, end) => beginReconnect(ev, selectedEdge, end)}
+            />
+          )}
         </div>
 
         {blocks.length === 0 && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-6 text-xs text-[var(--ov-muted)]">
             {t('notes.empty_page_hint')}
           </div>
+        )}
+
+        {selectedEdge ? (
+          <CanvasStyleBar
+            color={parseEdgeStyle(selectedEdge.style_json).color ?? 'default'}
+            onChangeColor={(color) => updateSelectedEdge({ color })}
+            edge={parseEdgeStyle(selectedEdge.style_json)}
+            onChangeEdge={updateSelectedEdge}
+          />
+        ) : (
+          styledBlock && (
+            <CanvasStyleBar
+              color={parseFramePayload(styledBlock.payload_json).color}
+              onChangeColor={(color) =>
+                updateBlockPayload(styledBlock.id, patchJson(styledBlock.payload_json, { color }))
+              }
+              {...(canFill(styledBlock)
+                ? {
+                    filled: parseShapePayload(styledBlock.payload_json).filled,
+                    onChangeFilled: (filled: boolean) =>
+                      updateBlockPayload(
+                        styledBlock.id,
+                        patchJson(styledBlock.payload_json, { filled }),
+                      ),
+                  }
+                : {})}
+            />
+          )
         )}
 
         {selectedBlockIds.size >= 2 && !editingBlockId && (
@@ -3816,6 +4403,7 @@ export function CanvasViewportStage({
         {!zenMode && (
           <>
             <CanvasFloatingDock
+              raised={stageSize.w < 1000}
               toolMode={toolMode}
               onChangeToolMode={(next) => {
                 setToolMode(next);
@@ -3826,6 +4414,14 @@ export function CanvasViewportStage({
                 createTextBlockAt(pos.wx, pos.wy);
               }}
               onAddMedia={() => void handleImportPickedFiles()}
+              shapeKind={shapeKind}
+              onPickShape={(kind) => {
+                setShapeKind(kind);
+                setToolMode('shape');
+                setSpaceGuide(null);
+              }}
+              onAddFrame={() => addFrame(selectedBlockIds.size > 0 ? selectedBlockIds : null)}
+              onAddTable={() => addTable()}
               onAddLink={() =>
                 insertBlock('link', { url: '', title: '', note: '' }, { w: 280, h: 148, edit: true })
               }

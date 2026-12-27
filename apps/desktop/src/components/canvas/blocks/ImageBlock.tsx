@@ -1,28 +1,46 @@
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { buildNotesAssetUrl } from '../../../services/assets';
 import { IconMaximize, IconRotateCw } from '../../Icons';
-import { parseImagePayload } from '../blockSchemas';
+import {
+  isBlockLocked,
+  parseImagePayload,
+  shownImageAspect,
+  type ImageCrop,
+} from '../blockSchemas';
+import { CroppedImage, ImageCropper } from './ImageCropper';
 
 export interface ImageBlockProps {
   pageId: string;
   payloadJson: string;
+  width: number;
+  height: number;
   selected: boolean;
   sourceMissing?: boolean;
   onChangePayload: (nextJson: string, coalesceKey?: string) => void;
   onOpenLightbox: (url: string, caption: string, rotation?: number) => void;
   onNaturalSize?: (naturalW: number, naturalH: number) => void;
+  /** Sets the height of the block, as part of the change just made to its payload. */
+  onSetHeight?: (height: number) => void;
 }
 
 export function ImageBlock({
   pageId,
   payloadJson,
+  width,
+  height,
   selected,
   sourceMissing,
   onChangePayload,
   onOpenLightbox,
   onNaturalSize,
+  onSetHeight,
 }: ImageBlockProps) {
   const { t } = useTranslation('common');
+  const [cropping, setCropping] = useState(false);
+  useEffect(() => {
+    if (!selected) setCropping(false);
+  }, [selected]);
   const payload = parseImagePayload(payloadJson);
   if (!payload) {
     return (
@@ -34,7 +52,19 @@ export function ImageBlock({
   const src = buildNotesAssetUrl(pageId, payload.attachmentId);
   const rotation = payload.rotation ?? 0;
   const quarterTurn = rotation === 90 || rotation === 270;
-  const showCaption = selected || Boolean(payload.caption && payload.caption.length > 0);
+  const showCaption =
+    !cropping && (selected || Boolean(payload.caption && payload.caption.length > 0));
+  const { naturalWidth: fullW, naturalHeight: fullH } = payload;
+  const canCrop = Boolean(fullW && fullH) && !isBlockLocked(payloadJson);
+
+  const applyCrop = (crop: ImageCrop | null) => {
+    const { crop: _previous, ...rest } = payload;
+    const next = crop ? { ...rest, crop } : rest;
+    setCropping(false);
+    onChangePayload(JSON.stringify(next));
+    const aspect = shownImageAspect(next);
+    if (aspect) onSetHeight?.(Math.round(width / aspect));
+  };
 
   const rotate90 = () => {
     const next = (((rotation + 90) % 360) as 0 | 90 | 180 | 270);
@@ -62,6 +92,26 @@ export function ImageBlock({
           >
             {t('notes.docref_missing')}
           </div>
+        ) : cropping && fullW && fullH ? (
+          <ImageCropper
+            src={src}
+            naturalWidth={fullW}
+            naturalHeight={fullH}
+            width={width}
+            height={height}
+            crop={payload.crop ?? null}
+            onApply={applyCrop}
+            onCancel={() => setCropping(false)}
+          />
+        ) : payload.crop && fullW && fullH ? (
+          <CroppedImage
+            src={src}
+            alt={payload.caption ?? ''}
+            crop={payload.crop}
+            naturalWidth={fullW}
+            naturalHeight={fullH}
+            rotation={rotation}
+          />
         ) : (
           <img
             src={src}
@@ -84,11 +134,25 @@ export function ImageBlock({
             } rounded-xl object-contain transition-transform`}
           />
         )}
-        {selected && !sourceMissing && (
+        {selected && !sourceMissing && !cropping && (
           <div
             onMouseDown={(ev) => ev.stopPropagation()}
             className="absolute end-2 top-2 flex items-center gap-0.5 rounded-lg border border-[var(--ov-border)]/70 bg-[var(--ov-popover-bg)]/90 px-1 py-0.5 shadow-md backdrop-blur-md"
           >
+            {canCrop && (
+              <button
+                type="button"
+                data-testid="canvas-image-crop-btn"
+                aria-label={t('notes.image_crop')}
+                title={t('notes.image_crop')}
+                onClick={() => setCropping(true)}
+                className="ov-btn-ghost inline-flex h-6 w-6 items-center justify-center px-0!"
+              >
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M4.5 1.5v10h10M1.5 4.5h10v10" />
+                </svg>
+              </button>
+            )}
             <button
               type="button"
               data-testid="canvas-image-rotate-btn"

@@ -19,6 +19,8 @@ import {
   type TextFontFamily,
   type TextVerticalAlignKind,
 } from '../blockSchemas';
+import { CANVAS_CLIP_MIME, clipboardImages } from '../canvasClipboard';
+import { CodeText } from './CodeText';
 import { resolveTextColorCss } from '../ColorSpectrumPicker';
 import {
   createInlineImageFigure,
@@ -1025,7 +1027,7 @@ export function RichTextBlock({
   }, [editing, syncActiveFormats]);
 
   const convertActiveBlock = useCallback(
-    (kind: 'h1' | 'h2' | 'h3' | 'p' | 'blockquote' | 'todo' | 'ul' | 'ol' | 'code' | 'hr', stripPrefix = false) => {
+    (kind: 'h1' | 'h2' | 'h3' | 'p' | 'blockquote' | 'todo' | 'ul' | 'ol' | 'code' | 'hr', stripPrefix = false, codeLanguage = '') => {
       const el = editorRef.current;
       if (!el) return;
       const sel = window.getSelection();
@@ -1209,6 +1211,7 @@ export function RichTextBlock({
 
       if (kind === 'code') {
         const pre = document.createElement('pre');
+        if (codeLanguage) pre.setAttribute('data-lang', codeLanguage);
         const code = document.createElement('code');
         const rawText = !stripPrefix && contentSource ? (contentSource.textContent ?? '') : '';
         if (rawText) code.appendChild(document.createTextNode(rawText));
@@ -1592,6 +1595,11 @@ export function RichTextBlock({
     }
     if (trimmed === '---') {
       convertActiveBlock('hr', true);
+      return true;
+    }
+    const fence = /^```([\w+#.-]*) $/.exec(trimmed);
+    if (fence && !item && block?.tagName !== 'PRE') {
+      convertActiveBlock('code', true, fence[1]);
       return true;
     }
     return false;
@@ -2515,58 +2523,47 @@ export function RichTextBlock({
             syncDomToPayload(false);
           }}
           onPaste={(ev) => {
-            let imageFile: File | null = null;
-            const files = ev.clipboardData?.files;
-            if (files && files.length > 0 && files[0]?.type.startsWith('image/')) {
-              imageFile = files[0];
-            }
-            if (!imageFile) {
-              const items = ev.clipboardData?.items;
-              if (items) {
-                for (let i = 0; i < items.length; i += 1) {
-                  const item = items[i];
-                  if (item && item.type.startsWith('image/')) {
-                    imageFile = item.getAsFile();
-                    if (imageFile) break;
-                  }
-                }
-              }
-            }
-            if (imageFile) {
+            const images = clipboardImages(ev.clipboardData);
+            if (images.length > 0) {
               const hasText = lastSyncedTextRef.current.trim().length > 0 || (editorRef.current?.textContent ?? '').trim().length > 0;
               if ((!isEphemeralEmpty || hasText) && onPasteInlineImage) {
                 ev.preventDefault();
                 ev.stopPropagation();
                 const el = editorRef.current;
                 const sel = window.getSelection();
-                const anchorDirect = el && sel ? findDirectChild(el, sel.anchorNode) : null;
-                const capturedFile = imageFile;
-                const mime = capturedFile.type || 'image/png';
-                const name = capturedFile.name || 'image.png';
-                void capturedFile.arrayBuffer().then(async (buf) => {
-                  const bytes = new Uint8Array(buf);
-                  const res = await onPasteInlineImage(bytes, mime, name);
-                  if (!res) return;
-                  const targetRoot = editorRef.current;
-                  if (!targetRoot) return;
-                  const fig = createInlineImageFigure(
-                    document,
-                    res.attachmentId,
-                    '',
-                    resolveImageUrl(res.attachmentId),
-                    () => measureHeight(),
-                  );
-                  const nextP = document.createElement('p');
-                  nextP.appendChild(document.createElement('br'));
-                  if (anchorDirect && targetRoot.contains(anchorDirect)) {
-                    anchorDirect.after(fig, nextP);
-                  } else {
-                    targetRoot.appendChild(fig);
-                    targetRoot.appendChild(nextP);
+                let after: ChildNode | null =
+                  el && sel ? (findDirectChild(el, sel.anchorNode) as ChildNode | null) : null;
+                void (async () => {
+                  for (const image of images) {
+                    const bytes = new Uint8Array(await image.arrayBuffer());
+                    const res = await onPasteInlineImage(
+                      bytes,
+                      image.type || 'image/png',
+                      image.name || 'image.png',
+                    );
+                    if (!res) return;
+                    const targetRoot = editorRef.current;
+                    if (!targetRoot) return;
+                    const fig = createInlineImageFigure(
+                      document,
+                      res.attachmentId,
+                      '',
+                      resolveImageUrl(res.attachmentId),
+                      () => measureHeight(),
+                    );
+                    const nextP = document.createElement('p');
+                    nextP.appendChild(document.createElement('br'));
+                    if (after && targetRoot.contains(after)) {
+                      after.after(fig, nextP);
+                    } else {
+                      targetRoot.appendChild(fig);
+                      targetRoot.appendChild(nextP);
+                    }
+                    after = nextP;
+                    placeCaretAtStart(nextP);
+                    syncDomToPayload(true);
                   }
-                  placeCaretAtStart(nextP);
-                  syncDomToPayload(true);
-                });
+                })();
                 return;
               }
               return; // Empty ephemeral spot: let CanvasViewportStage create a standalone image block.
@@ -2574,6 +2571,9 @@ export function RichTextBlock({
             const plain = ev.clipboardData?.getData('text/plain') ?? '';
             if (!lastSyncedTextRef.current.trim() && /^https?:\/\/\S+$/i.test(plain.trim())) {
               return; // Let CanvasViewportStage convert pure URL on empty ephemeral block into LinkCard.
+            }
+            if (isEphemeralEmpty && Array.from(ev.clipboardData?.types ?? []).includes(CANVAS_CLIP_MIME)) {
+              return; // Copied canvas blocks take the place of the empty typing spot.
             }
             ev.preventDefault();
             if (plain && editorRef.current) {
@@ -3242,7 +3242,9 @@ export function RichTextBlock({
           key={`code-${i}`}
           className="my-1 overflow-x-auto rounded-lg bg-[var(--ov-chrome)] p-2.5 font-mono text-[12px] leading-snug text-[var(--ov-fg)]"
         >
-          <code>{codeLines.join('\n')}</code>
+          <code>
+            <CodeText text={codeLines.join('\n')} language={line.slice(3).trim()} />
+          </code>
         </pre>,
       );
       i += 1;

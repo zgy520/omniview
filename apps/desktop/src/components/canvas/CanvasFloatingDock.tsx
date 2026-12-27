@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next';
+import type { ReactNode } from 'react';
 import {
   IconAlignLeft,
   IconConnect,
@@ -7,26 +8,54 @@ import {
   IconLink,
   IconMic,
 } from '../Icons';
+import { SHAPE_KINDS, type ShapeKind } from './blockSchemas';
 
-export type CanvasToolMode = 'select' | 'pan' | 'connect' | 'insert_space';
+export type CanvasToolMode = 'select' | 'pan' | 'connect' | 'insert_space' | 'shape';
+
+const SHAPE_ICONS: Record<ShapeKind, ReactNode> = {
+  rect: <rect x="2.5" y="3.5" width="11" height="9" rx="1.5" />,
+  ellipse: <ellipse cx="8" cy="8" rx="5.8" ry="4.6" />,
+  diamond: <path d="M8 2.2 13.8 8 8 13.8 2.2 8Z" />,
+  line: <path d="M3 13 13 3" />,
+  arrow: <path d="M3 13 13 3M7.5 3H13v5.5" />,
+};
+
+function DockIcon({ children }: { children: ReactNode }) {
+  return (
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {children}
+    </svg>
+  );
+}
 
 export interface CanvasFloatingDockProps {
+  /** Sits one row higher, clear of the zoom controls, where the page is narrow. */
+  raised: boolean;
   toolMode: CanvasToolMode;
   onChangeToolMode: (mode: CanvasToolMode) => void;
+  shapeKind: ShapeKind;
+  onPickShape: (kind: ShapeKind) => void;
   onAddText: () => void;
   onAddMedia: () => void;
   onAddLink: () => void;
+  onAddFrame: () => void;
+  onAddTable: () => void;
   recording: boolean;
   recordingElapsedSec: number;
   onToggleRecording: () => void;
 }
 
 export function CanvasFloatingDock({
+  raised,
   toolMode,
   onChangeToolMode,
+  shapeKind,
+  onPickShape,
   onAddText,
   onAddMedia,
   onAddLink,
+  onAddFrame,
+  onAddTable,
   recording,
   recordingElapsedSec,
   onToggleRecording,
@@ -42,7 +71,9 @@ export function CanvasFloatingDock({
       onMouseDown={(ev) => ev.stopPropagation()}
       onDoubleClick={(ev) => ev.stopPropagation()}
       onWheel={(ev) => ev.stopPropagation()}
-      className="pointer-events-auto absolute bottom-4 start-1/2 z-20 flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-0.5 overflow-x-auto rounded-2xl border border-[var(--ov-border)]/80 bg-[var(--ov-popover-bg)]/92 px-1.5 py-1 shadow-lg backdrop-blur-md"
+      className={`pointer-events-auto absolute ${
+        raised ? 'bottom-16' : 'bottom-4'
+      } start-1/2 z-20 flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-0.5 overflow-x-auto rounded-2xl border border-[var(--ov-border)]/80 bg-[var(--ov-popover-bg)]/92 px-1.5 py-1 shadow-lg backdrop-blur-md`}
     >
       <button
         type="button"
@@ -111,6 +142,33 @@ export function CanvasFloatingDock({
 
       <button
         type="button"
+        data-testid="canvas-add-table-btn"
+        aria-label={t('notes.add_table')}
+        title={t('notes.add_table')}
+        onClick={onAddTable}
+        className="ov-btn-ghost inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl px-0!"
+      >
+        <DockIcon>
+          <rect x="2.2" y="3" width="11.6" height="10" rx="1.2" />
+          <path d="M2.2 6.4h11.6M2.2 9.7h11.6M8 3v10" />
+        </DockIcon>
+      </button>
+
+      <button
+        type="button"
+        data-testid="canvas-add-frame-btn"
+        aria-label={t('notes.add_frame')}
+        title={t('notes.add_frame')}
+        onClick={onAddFrame}
+        className="ov-btn-ghost inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl px-0!"
+      >
+        <DockIcon>
+          <path d="M4.5 2v12M11.5 2v12M2 4.5h12M2 11.5h12" />
+        </DockIcon>
+      </button>
+
+      <button
+        type="button"
         data-testid="canvas-record-audio-btn"
         aria-label={
           recording
@@ -136,6 +194,28 @@ export function CanvasFloatingDock({
           </span>
         )}
       </button>
+
+      <span className="mx-0.5 h-5 w-px shrink-0 bg-[var(--ov-border-subtle)]" aria-hidden="true" />
+
+      {SHAPE_KINDS.map((kind) => {
+        const active = toolMode === 'shape' && shapeKind === kind;
+        return (
+          <button
+            key={kind}
+            type="button"
+            data-testid={`canvas-shape-${kind}-btn`}
+            aria-label={t(`notes.shape_${kind}`)}
+            title={t(`notes.shape_${kind}`)}
+            aria-pressed={active}
+            onClick={() => (active ? onChangeToolMode('select') : onPickShape(kind))}
+            className={`ov-btn-ghost inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl px-0! ${
+              active ? 'bg-[var(--ov-accent-soft)] text-[var(--ov-fg)]' : ''
+            }`}
+          >
+            <DockIcon>{SHAPE_ICONS[kind]}</DockIcon>
+          </button>
+        );
+      })}
 
       <span className="mx-0.5 h-5 w-px shrink-0 bg-[var(--ov-border-subtle)]" aria-hidden="true" />
 
