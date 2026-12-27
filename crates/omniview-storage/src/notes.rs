@@ -189,6 +189,74 @@ fn collect_block_attachment_ids(
     Ok(ids)
 }
 
+// Called under BEGIN IMMEDIATE, before the first write (including viewport changes).
+// A block deletion must not cascade to a line that appeared after the view's read.
+fn check_delete_versions(
+    tx: &Transaction<'_>,
+    patch: &NotesSavePagePatchArgs,
+) -> Result<(), AppError> {
+    let Some(expected) = &patch.expected_deletes else {
+        if patch.source_view_id.is_some()
+            && (!patch.delete_block_ids.is_empty() || !patch.delete_edge_ids.is_empty())
+        {
+            return Err(AppError::internal("note_delete_versions_required"));
+        }
+        return Ok(());
+    };
+    let blocks: BTreeSet<_> = patch.delete_block_ids.iter().collect();
+    let edges: BTreeSet<_> = patch.delete_edge_ids.iter().collect();
+    if blocks.len() != patch.delete_block_ids.len()
+        || edges.len() != patch.delete_edge_ids.len()
+        || !blocks.iter().copied().eq(expected.blocks.keys())
+        || !edges.iter().copied().eq(expected.edges.keys())
+        || patch.upsert_blocks.iter().any(|b| blocks.contains(&b.id))
+        || patch.upsert_edges.iter().any(|e| edges.contains(&e.id))
+    {
+        return Err(AppError::internal("note_delete_versions_invalid"));
+    }
+
+    for (items, sql, conflict) in [
+        (&expected.blocks, "SELECT updated_at FROM canvas_blocks WHERE page_id = ?1 AND id = ?2 AND deleted_at_hlc IS NULL", "note_block_conflict"),
+        (&expected.edges, "SELECT updated_at FROM canvas_edges WHERE page_id = ?1 AND id = ?2 AND deleted_at_hlc IS NULL", "note_edge_conflict"),
+    ] {
+        if items.is_empty() {
+            continue;
+        }
+        let mut stmt = tx.prepare_cached(sql).map_err(|e| db_err("prepare delete version", e))?;
+        for (id, version) in items {
+            let actual: Option<i64> = stmt.query_row(params![&patch.page_id, id], |row| row.get(0))
+                .optional()
+                .map_err(|e| db_err("read delete version", e))?;
+            if actual != Some(*version) {
+                return Err(AppError::internal(conflict));
+            }
+        }
+    }
+
+    if !blocks.is_empty() {
+        let mut stmt = tx
+            .prepare_cached(
+                "SELECT id FROM canvas_edges WHERE page_id = ?1 AND deleted_at_hlc IS NULL
+             AND (from_block_id = ?2 OR to_block_id = ?2)",
+            )
+            .map_err(|e| db_err("prepare incident edges", e))?;
+        for block in blocks {
+            let rows = stmt
+                .query_map(params![&patch.page_id, block], |row| {
+                    row.get::<_, String>(0)
+                })
+                .map_err(|e| db_err("list incident edges", e))?;
+            for row in rows {
+                let id = row.map_err(|e| db_err("read incident edge", e))?;
+                if !expected.edges.contains_key(&id) {
+                    return Err(AppError::internal("note_edge_conflict"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn invalidate_block_snapshots(
     tx: &rusqlite::Transaction<'_>,
     ids: &BTreeSet<String>,
@@ -2049,6 +2117,8 @@ impl NotesStoragePort for StorageRepo {
             return Err(AppError::internal("note_page_not_found"));
         }
 
+        check_delete_versions(&tx, patch)?;
+
         if let Some(vp) = patch.viewport {
             tx.execute(
                 "INSERT INTO note_page_viewports (page_id, device_id, viewport_x, viewport_y, viewport_zoom, updated_at)
@@ -2279,6 +2349,18 @@ impl NotesStoragePort for StorageRepo {
         }
 
         for e in &patch.upsert_edges {
+            // The inverse race: a competing delete committed before a new edge.
+            if patch.source_view_id.is_some() || patch.expected_deletes.is_some() {
+                let live: bool = tx.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM canvas_blocks WHERE page_id = ?1 AND id = ?2 AND deleted_at_hlc IS NULL)
+                        AND EXISTS (SELECT 1 FROM canvas_blocks WHERE page_id = ?1 AND id = ?3 AND deleted_at_hlc IS NULL)",
+                    params![&patch.page_id, &e.from_block_id, &e.to_block_id],
+                    |row| row.get(0),
+                ).map_err(|err| db_err("check edge endpoints", err))?;
+                if !live {
+                    return Err(AppError::internal("note_edge_conflict"));
+                }
+            }
             let affected = tx.execute(
                 "INSERT INTO canvas_edges (
                     id, page_id, from_block_id, to_block_id, from_port, to_port,
@@ -2833,6 +2915,134 @@ mod tests {
     }
 
     #[test]
+    fn independent_connections_reject_stale_deletes_and_unseen_cascades() {
+        use omniview_core::NotesDeleteVersions;
+        let path = temp_db_path("delete_versions");
+        let first = StorageRepo::open(&path).unwrap();
+        let second = StorageRepo::open(&path).unwrap();
+        first
+            .create_notebook("n", "Board", "d", "1:0:d", 1)
+            .unwrap();
+        first
+            .create_section("s", "n", "Work", "d", "2:0:d", 2)
+            .unwrap();
+        first
+            .create_page("p", "s", "Page", "d", "3:0:d", 3)
+            .unwrap();
+        let base = NotesSavePagePatchArgs {
+            page_id: "p".into(),
+            viewport: None,
+            upsert_blocks: vec![],
+            upsert_edges: vec![],
+            delete_block_ids: vec![],
+            delete_edge_ids: vec![],
+            expected_deletes: None,
+            source_view_id: Some("first".into()),
+        };
+        let mut update = NotesSavePagePatchArgs {
+            upsert_blocks: vec![
+                make_block("a", "p", "text", "{}"),
+                make_block("b", "p", "text", "{}"),
+            ],
+            source_view_id: Some("second".into()),
+            ..base.clone()
+        };
+        let other =
+            |patch: &NotesSavePagePatchArgs| second.apply_page_patch(patch, "d", "4:0:d", 100);
+        let write =
+            |patch: &NotesSavePagePatchArgs| first.apply_page_patch(patch, "d", "5:0:d", 100);
+        other(&update).unwrap();
+        let original = first.load_page("p", "d").unwrap();
+        let mut deletion = NotesSavePagePatchArgs {
+            delete_block_ids: vec!["a".into()],
+            expected_deletes: Some(NotesDeleteVersions {
+                blocks: [("a".into(), 100)].into(),
+                edges: Default::default(),
+            }),
+            viewport: Some(CanvasViewport {
+                x: 77.0,
+                y: 88.0,
+                zoom: 2.0,
+            }),
+            upsert_blocks: vec![make_block("rollback", "p", "text", "{}")],
+            ..base.clone()
+        };
+        update.upsert_blocks.truncate(1);
+        update.upsert_blocks[0].x = 71.0;
+        other(&update).unwrap();
+        assert!(write(&deletion).is_err());
+        let fresh = first.load_page("p", "d").unwrap();
+        assert_eq!(fresh.viewport, original.viewport);
+        assert_eq!(fresh.blocks.len(), 2);
+        let a = fresh.blocks.iter().find(|b| b.id == "a").unwrap();
+        assert_eq!(a.x, 71.0);
+        deletion
+            .expected_deletes
+            .as_mut()
+            .unwrap()
+            .blocks
+            .insert("a".into(), a.updated_at);
+
+        // A new edge is not part of the first connection's original deletion.
+        update.upsert_blocks.clear();
+        update.upsert_edges.push(CanvasEdgeDto {
+            id: "line".into(),
+            page_id: "p".into(),
+            from_block_id: "a".into(),
+            to_block_id: "b".into(),
+            from_port: "right".into(),
+            to_port: "left".into(),
+            style_json: "{}".into(),
+            label: None,
+            updated_at: 100,
+        });
+        other(&update).unwrap();
+        assert!(write(&deletion).is_err());
+        deletion.delete_edge_ids.push("line".into());
+        deletion
+            .expected_deletes
+            .as_mut()
+            .unwrap()
+            .edges
+            .insert("line".into(), 100);
+        update.upsert_edges[0].label = Some("new".into());
+        other(&update).unwrap();
+        assert!(write(&deletion).is_err());
+        let direct = NotesSavePagePatchArgs {
+            delete_edge_ids: vec!["line".into()],
+            expected_deletes: Some(NotesDeleteVersions {
+                blocks: Default::default(),
+                edges: [("line".into(), 100)].into(),
+            }),
+            ..base.clone()
+        };
+        assert!(write(&direct).is_err());
+        let fresh = first.load_page("p", "d").unwrap();
+        assert_eq!(fresh.edges[0].label.as_deref(), Some("new"));
+        assert_eq!(fresh.blocks.len(), 2);
+        assert_eq!(fresh.viewport, original.viewport);
+
+        deletion
+            .expected_deletes
+            .as_mut()
+            .unwrap()
+            .edges
+            .insert("line".into(), fresh.edges[0].updated_at);
+        write(&deletion).unwrap();
+        assert!(write(&deletion).is_err());
+        update.upsert_edges[0].id = "too-late".into();
+        assert!(other(&update).is_err());
+        let after = second.load_page("p", "d").unwrap();
+        assert!(after.edges.is_empty());
+        assert!(after.blocks.iter().all(|b| b.id != "a"));
+        assert!(after.blocks.iter().any(|b| b.id == "rollback"));
+        assert_eq!(after.viewport.x, 77.0);
+        drop(first);
+        drop(second);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
     fn stale_view_cannot_overwrite_or_revive_a_block_even_within_one_millisecond() {
         let db_path = temp_db_path("stale");
         let repo = StorageRepo::open(&db_path).expect("open v007");
@@ -2855,6 +3065,7 @@ mod tests {
             delete_block_ids: vec![],
             upsert_edges: vec![],
             delete_edge_ids: vec![],
+            expected_deletes: None,
             source_view_id: Some("view".into()),
         };
         let write = |args: &NotesSavePagePatchArgs| {
@@ -2869,7 +3080,13 @@ mod tests {
         assert_eq!(snap.blocks[0].x, 50.0);
         patch.upsert_blocks.clear();
         patch.delete_block_ids.push("b".into());
+        assert!(write(&patch).is_err());
+        patch.expected_deletes = Some(omniview_core::NotesDeleteVersions {
+            blocks: [("b".into(), snap.blocks[0].updated_at)].into(),
+            edges: Default::default(),
+        });
         write(&patch).unwrap();
+        patch.expected_deletes = None;
         patch.delete_block_ids.clear();
         patch.upsert_blocks = snap.blocks;
         assert!(write(&patch).is_err());
@@ -2923,6 +3140,7 @@ mod tests {
                     updated_at: 100,
                 }],
                 delete_edge_ids: vec![],
+                expected_deletes: None,
                 source_view_id: None,
             },
             "dev-a",
@@ -2943,6 +3161,7 @@ mod tests {
                 delete_block_ids: vec![],
                 upsert_edges: vec![],
                 delete_edge_ids: vec![],
+                expected_deletes: None,
                 source_view_id: None,
             },
             "dev-b",
@@ -3019,6 +3238,7 @@ mod tests {
                 delete_block_ids: vec![],
                 upsert_edges: vec![],
                 delete_edge_ids: vec![],
+                expected_deletes: None,
                 source_view_id: None,
             },
             "dev-1",
@@ -3043,6 +3263,7 @@ mod tests {
                 delete_block_ids: vec!["blk-plugin".to_string()],
                 upsert_edges: vec![],
                 delete_edge_ids: vec![],
+                expected_deletes: None,
                 source_view_id: None,
             },
             "dev-1",
@@ -3061,6 +3282,7 @@ mod tests {
                 delete_block_ids: vec![],
                 upsert_edges: vec![],
                 delete_edge_ids: vec![],
+                expected_deletes: None,
                 source_view_id: None,
             },
             "dev-1",
@@ -3125,6 +3347,7 @@ mod tests {
                 delete_block_ids: vec![],
                 upsert_edges: vec![],
                 delete_edge_ids: vec![],
+                expected_deletes: None,
                 source_view_id: None,
             },
             "dev-a",
@@ -3248,6 +3471,7 @@ mod tests {
                 delete_block_ids: vec![],
                 upsert_edges: vec![],
                 delete_edge_ids: vec![],
+                expected_deletes: None,
                 source_view_id: None,
             },
             "dev-1",
@@ -3307,6 +3531,7 @@ mod tests {
                 delete_block_ids: vec![],
                 upsert_edges: vec![],
                 delete_edge_ids: vec![],
+                expected_deletes: None,
                 source_view_id: None,
             },
             "dev-1",
@@ -3328,6 +3553,7 @@ mod tests {
                 delete_block_ids: vec![],
                 upsert_edges: vec![],
                 delete_edge_ids: vec![],
+                expected_deletes: None,
                 source_view_id: None,
             },
             "dev-1",
@@ -3345,6 +3571,7 @@ mod tests {
                 delete_block_ids: vec!["blk-a".to_string()],
                 upsert_edges: vec![],
                 delete_edge_ids: vec![],
+                expected_deletes: None,
                 source_view_id: None,
             },
             "dev-1",
@@ -3491,6 +3718,7 @@ mod tests {
                 delete_block_ids: vec![],
                 upsert_edges: vec![],
                 delete_edge_ids: vec![],
+                expected_deletes: None,
                 source_view_id: None,
             },
             "dev-p1",
@@ -3600,6 +3828,7 @@ mod tests {
                 delete_block_ids: vec![],
                 upsert_edges: vec![edge],
                 delete_edge_ids: vec![],
+                expected_deletes: None,
                 source_view_id: None,
             },
             "dev-1",
@@ -3616,6 +3845,7 @@ mod tests {
                 delete_block_ids: vec!["b-del".to_string()],
                 upsert_edges: vec![],
                 delete_edge_ids: vec![],
+                expected_deletes: None,
                 source_view_id: None,
             },
             "dev-1",
@@ -3667,6 +3897,7 @@ mod tests {
                 delete_block_ids: vec![],
                 upsert_edges: vec![],
                 delete_edge_ids: vec![],
+                expected_deletes: None,
                 source_view_id: None,
             },
             "dev-1",
@@ -3697,6 +3928,7 @@ mod tests {
                 delete_block_ids: vec!["b-styled".to_string()],
                 upsert_edges: vec![],
                 delete_edge_ids: vec![],
+                expected_deletes: None,
                 source_view_id: None,
             },
             "dev-1",

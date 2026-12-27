@@ -452,6 +452,7 @@ fn phase2_full_stack_user_journey_explorer_editor_canvas_export_and_viewer() {
             delete_block_ids: vec![],
             upsert_edges: vec![],
             delete_edge_ids: vec![],
+            expected_deletes: None,
             source_view_id: None,
         })
         .expect("save canvas patch");

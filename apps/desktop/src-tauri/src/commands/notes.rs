@@ -325,6 +325,7 @@ pub(crate) async fn notes_save_page_patch(
     delete_block_ids: Vec<String>,
     upsert_edges: Vec<omniview_engine::CanvasEdgeDto>,
     delete_edge_ids: Vec<String>,
+    expected_deletes: Option<omniview_engine::NotesDeleteVersions>,
     source_view_id: Option<String>,
 ) -> Result<(), AppError> {
     spawn_engine(&state, move |engine| {
@@ -335,6 +336,7 @@ pub(crate) async fn notes_save_page_patch(
             delete_block_ids,
             upsert_edges,
             delete_edge_ids,
+            expected_deletes,
             source_view_id,
         })
     })

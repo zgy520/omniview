@@ -674,6 +674,13 @@ pub struct AppError {
     - **前端状态订阅约定**（`store/appStore.ts`，Zustand）：组件只订阅自己显示的字段，禁止无选择器的 `useAppStore()`；外壳的标签列表用 `useAppStoreEq(s => s.tabs, sameShellTabs)`，只在 `doc_id` / `uri` / `viewer_kind` / `metadata` / `open_ms` 变化时更新，查看器保存阅读状态（`view_state`、`last_anchor`、`zoom_scale`）与后台哈希（`canonical_key`）不重绘外壳。写入值不变时 store 返回原状态（不通知订阅者）。现行工作区会话按打开的 URI 顺序、当前 URI 和固定 URI 集合的变化保存，另有关闭窗口及退出时的保存路径（见 [§3.3](#workspace-model)）。当前查看器由 memo 的 `ActiveViewerHost`（`key=doc_id`）承载：回调稳定，`tab` 取挂载时 store 中的最新对象，之后的保存不再传入——查看器只在挂载或切换文档时读取 `tab` 的保存状态。外壳插槽 Context 值记忆化；视口适配注册表的变化合并到微任务，仅当当前文档的适配能力或当前模式变化时外壳才重绘；命令面板关闭时不构建条目。回归测试 `__tests__/shellRenders.test.tsx` 用 React Profiler 统计外壳与查看器的渲染次数。
   - **未来原生壳（Apple SwiftUI / Android Compose / 其他系统）**：通过 `crates/omniview-ffi`（零三方依赖标准 C ABI，头文件 [`crates/omniview-ffi/include/omniview_ffi.h`](../crates/omniview-ffi/include/omniview_ffi.h)）直接调用同一套精简稳定核心接口（`omniview_engine_create` / `omniview_doc_open` / `omniview_doc_close` / `omniview_doc_invoke` / `omniview_provider_invoke` / `omniview_read_doc_asset` / `omniview_request_cancel`），所有入口强制空指针校验与 `catch_unwind`，直接接收 `OvBytes` 原始资产字节上屏，不经过 WebView，且不被桌面端 `apps/desktop` 链接。现状：共 11 个导出函数（另含 ABI 版本、内存释放与引擎销毁），尚未导出阅读状态、最近文件、书签、偏好、权益与插件命令，引擎创建复用桌面组装根 `create_desktop_engine`；接入原生壳前须补齐并经审批。
 
+<a id="canvas-delete-versions"></a>
+#### 独立分支画布删除前置条件（P2-31）
+
+`notes_save_page_patch` 的请求类型为 `NotesSavePagePatchArgs`。含删除操作的请求须提供 `expectedDeletes`，其中 `blocks` 与 `edges` 分别记录被删对象 ID 到读取时 `updated_at` 的映射。键集合须分别等于 `deleteBlockIds` 与 `deleteEdgeIds`，包含删除块时会级联删除的全部活动连线。同一 ID 在同种对象中只能删除一次，且不得同时更新。无删除操作可省略该字段。
+
+引擎拒绝缺少版本的删除请求。存储在同一 SQLite 写事务中检查页面归属、存活状态、版本和关联边集合，再执行变更。针对画布视图的连线写入还需两个端点在该页存活。任一冲突都回滚整批变更，界面保留工作副本并显示保存失败。仅在成功后发送页面变更通知。版本由现有列提供，时钟精度相同的并发变更也递增版本。
+
 ### 3.2 桌面壳平台命令：窗口、托盘与截图（ADR-002）
 
 下列能力只在桌面壳 `apps/desktop/src-tauri` 内实现。它们是平台能力，不涉及文档、VFS 与存储，因此不经过 `omniview-engine`，也不进入 `omniview-ffi`；其中的偏好读写复用 3.1 节的 `prefs_get` / `prefs_set`。壳层不含自然语言文本，位图一律以原始字节传输。决策依据见 [ADR-002](adr/002-snapshot-studio-and-tray-residency.md)。

@@ -433,6 +433,14 @@ pub struct NotesLoadPageArgs {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
+pub struct NotesDeleteVersions {
+    pub blocks: std::collections::BTreeMap<String, i64>,
+    pub edges: std::collections::BTreeMap<String, i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
 pub struct NotesSavePagePatchArgs {
     pub page_id: String,
     pub viewport: Option<CanvasViewport>,
@@ -440,6 +448,10 @@ pub struct NotesSavePagePatchArgs {
     pub delete_block_ids: Vec<String>,
     pub upsert_edges: Vec<CanvasEdgeDto>,
     pub delete_edge_ids: Vec<String>,
+    /// Last observed updated_at for every deleted block and edge, including cascades.
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub expected_deletes: Option<NotesDeleteVersions>,
     #[serde(default)]
     #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
     pub source_view_id: Option<String>,

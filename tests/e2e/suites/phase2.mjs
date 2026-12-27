@@ -204,6 +204,49 @@ export const phase2 = [
     },
   },
   {
+    name: 'phase2-canvas-concurrent-delete',
+    checks: ['P2-31:1'],
+    async run(ui) {
+      await ui.hit('home-open-notes-btn');
+      await ui.wait("visible(id('notes-canvas-stage'))");
+      await ui.hit('canvas-add-text-btn');
+      await ui.wait("visible(id('canvas-block-textarea'))");
+      await ui.type('first version');
+      await ui.key('Escape');
+      await ui.ctrl('s');
+      await ui.wait("text(id('canvas-save-status')).includes('Saved') && visible(id('canvas-richtext-rendered'))");
+
+      // Commit a real competing write after the UI preflight and before the original IPC.
+      await ui.read(`(() => {
+        const shell = window.__TAURI_INTERNALS__;
+        const invoke = shell.invoke.bind(shell);
+        shell.invoke = async (command, args, options) => {
+          if (command === 'notes_save_page_patch' && args.deleteBlockIds.length && !window.racePage) {
+            const { pageId } = args;
+            const { blocks } = await invoke('notes_load_page', { pageId });
+            const target = blocks.find(block => block.id === args.deleteBlockIds[0]);
+            window.sentVersion = args.expectedDeletes?.blocks[target.id] === target.updated_at;
+            await invoke(command, {
+              pageId, viewport: null, sourceViewId: 'second-view', deleteBlockIds: [],
+              upsertEdges: [], deleteEdgeIds: [],
+              upsertBlocks: [{ ...target, payload_json: JSON.stringify({ text: 'second version' }) }],
+            });
+            window.racePage = pageId;
+          }
+          return invoke(command, args, options);
+        };
+        return true;
+      })()`);
+      await ui.right("id('canvas-block-text')");
+      await ui.hit('ctx-viewer-canvas-block-delete');
+      await ui.expect('versioned delete rejected after competing edit',
+        "window.sentVersion && window.racePage && text(id('canvas-save-status')).includes('Save failed')");
+      await ui.expect('competing edit remains in storage', `window.__TAURI_INTERNALS__
+        .invoke('notes_load_page', {pageId: window.racePage})
+        .then(page => page.blocks.length === 1 && JSON.parse(page.blocks[0].payload_json).text === 'second version')`);
+    },
+  },
+  {
     name: 'phase2-canvas-failed-switch-retry',
     checks: ['P2-26:3'],
     async run(ui, app) {

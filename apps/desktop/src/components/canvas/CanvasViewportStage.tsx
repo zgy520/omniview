@@ -117,24 +117,30 @@ interface CanvasBaseline {
 // Only touched objects participate in conflict detection. Unrelated inserts can coexist.
 function checkedVersions<T extends { id: string; updated_at: number }>(
   baseline: ReadonlyMap<string, T>,
-  current: T[],
+  current: T[] | undefined,
   changes: T[],
   deleted: string[],
   equal: (a: T, b: T) => boolean,
-): T[] {
-  const stored = new Map(current.map((item) => [item.id, item]));
+) {
+  const stored = new Map(current?.map((item) => [item.id, item]));
   const check = (id: string) => {
     const before = baseline.get(id);
     const latest = stored.get(id);
     if (before ? !latest || !equal(before, latest) : latest) throw new Error('canvas_conflict');
     return latest;
   };
-  deleted.forEach(check);
-  return changes.map((item) => ({
+  const deleteVersions: Record<string, number> = Object.create(null);
+  for (const id of deleted) {
+    const item = check(id);
+    if (!item) throw new Error('canvas_conflict');
+    deleteVersions[id] = item.updated_at;
+  }
+  const upserts = changes.map((item) => ({
     ...item,
     // An explicit undo of a deletion starts a new edit after the tombstone.
     updated_at: check(item.id)?.updated_at ?? Date.now(),
   }));
+  return { upserts, deleteVersions };
 }
 
 // A hidden tab must retain its working copy and close guard if persistence fails.
@@ -437,21 +443,22 @@ export function CanvasViewportStage({
           upsertEdges.some((e) => prev.edges.has(e.id)) ||
           deleteBlockIds.length || deleteEdgeIds.length;
         const current = changingContent ? await notesClient.loadPage(pageId) : null;
+        const checkedBlocks = checkedVersions(prev.blocks, current?.blocks, upsertBlocks, deleteBlockIds, blockEqual);
+        const checkedEdges = checkedVersions(prev.edges, current?.edges, upsertEdges, deleteEdgeIds, edgeEqual);
         await notesClient.savePagePatch({
           pageId,
           viewport: vpChanged ? curVp : null,
-          upsertBlocks: current
-            ? checkedVersions(prev.blocks, current.blocks, upsertBlocks, deleteBlockIds, blockEqual)
-            : upsertBlocks.map((item) => ({ ...item, updated_at: Date.now() })),
+          upsertBlocks: checkedBlocks.upserts,
           deleteBlockIds,
-          upsertEdges: current
-            ? checkedVersions(prev.edges, current.edges, upsertEdges, deleteEdgeIds, edgeEqual)
-            : upsertEdges.map((item) => ({ ...item, updated_at: Date.now() })),
+          upsertEdges: checkedEdges.upserts,
           deleteEdgeIds,
+          expectedDeletes: deleteBlockIds.length || deleteEdgeIds.length
+            ? { blocks: checkedBlocks.deleteVersions, edges: checkedEdges.deleteVersions }
+            : undefined,
           sourceViewId: viewId,
         });
       };
-      // Deletes only carry IDs. Serialize their read/check/write across same-origin windows.
+      // Reduce local contention. The storage transaction checks cross-process changes.
       if (navigator.locks) await navigator.locks.request('omniview:notes:' + pageId, write);
       else await write();
       lastSavedRef.current = {

@@ -124,6 +124,36 @@ describe('P2-06 Notes & Infinite Canvas engine', () => {
     expect(history.canRedo).toBe(false);
   });
 
+  it('supplies the stored versions for a deleted block and its incident edge', async () => {
+    const page = { id: 'pg-1', section_id: 's', title: 'A', sort_order: 0, updated_at: 1 };
+    vi.mocked(notesClient.listTree).mockResolvedValue({
+      notebooks: [{ id: 'n', title: 'N', sort_order: 0, updated_at: 1 }],
+      sections: [{ id: 's', notebook_id: 'n', title: 'S', sort_order: 0, updated_at: 1 }],
+      pages: [page],
+    });
+    vi.mocked(notesClient.loadPage).mockResolvedValue({
+      page, viewport: { x: 0, y: 0, zoom: 1 },
+      blocks: [makeBlock('a', 20, 20), makeBlock('b', 320, 20)],
+      edges: [{
+        id: 'line', page_id: 'pg-1', from_block_id: 'a', to_block_id: 'b',
+        from_port: 'right', to_port: 'left', style_json: '{}', label: null, updated_at: 117,
+      }],
+    });
+    await renderWithI18n(<NotesCanvasWorkspace viewId="delete-view" />);
+    const [block] = await screen.findAllByTestId('canvas-block-text');
+    fireEvent.mouseDown(block!, { button: 0, shiftKey: true });
+    fireEvent.mouseUp(window);
+    const root = screen.getByTestId('notes-canvas-stage-root');
+    fireEvent.keyDown(root, { key: 'Delete' });
+    fireEvent.keyDown(root, { key: 's', ctrlKey: true });
+    await waitFor(() => expect(notesClient.savePagePatch).toHaveBeenCalledWith(expect.objectContaining({
+      sourceViewId: 'delete-view',
+      deleteBlockIds: ['a'],
+      deleteEdgeIds: ['line'],
+      expectedDeletes: { blocks: { a: 100 }, edges: { line: 117 } },
+    })));
+  });
+
   it('keeps the current working copy when save fails before a page switch', async () => {
     const page = { id: 'pg-1', section_id: 's', title: 'A', sort_order: 0, updated_at: 1 };
     vi.mocked(notesClient.listTree).mockResolvedValue({

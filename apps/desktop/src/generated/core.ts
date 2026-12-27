@@ -455,7 +455,13 @@ export type NotesSearchHit = { page_id: string, section_id: string, section_titl
 
 export type NotesLoadPageArgs = { pageId: string, };
 
-export type NotesSavePagePatchArgs = { pageId: string, viewport: CanvasViewport | null, upsertBlocks: Array<CanvasBlockDto>, deleteBlockIds: Array<string>, upsertEdges: Array<CanvasEdgeDto>, deleteEdgeIds: Array<string>, sourceViewId?: string | null, };
+export type NotesDeleteVersions = { blocks: { [key in string]: number }, edges: { [key in string]: number }, };
+
+export type NotesSavePagePatchArgs = { pageId: string, viewport: CanvasViewport | null, upsertBlocks: Array<CanvasBlockDto>, deleteBlockIds: Array<string>, upsertEdges: Array<CanvasEdgeDto>, deleteEdgeIds: Array<string>,
+/**
+ * Last observed updated_at for every deleted block and edge, including cascades.
+ */
+expectedDeletes?: NotesDeleteVersions | null, sourceViewId?: string | null, };
 
 export type NotesAppendDocRefArgs = { pageId?: string | null, defaultNotebookTitle: string, defaultSectionTitle: string, defaultPageTitle: string, title: string, sourceUri: string, viewerKind?: string | null, excerpt: string, lineHint?: number | null, fileId?: string | null, canonicalKey?: string | null, anchorJson?: string | null, };
 

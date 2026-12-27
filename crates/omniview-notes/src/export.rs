@@ -1283,6 +1283,7 @@ pub fn import_ovnote(
                 delete_block_ids: Vec::new(),
                 upsert_edges,
                 delete_edge_ids: Vec::new(),
+                expected_deletes: None,
                 source_view_id: None,
             },
             ctx.device_id,

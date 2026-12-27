@@ -408,6 +408,12 @@ impl OmniViewEngine {
     }
 
     pub fn notes_save_page_patch_args(&self, args: NotesSavePagePatchArgs) -> Result<(), AppError> {
+        // A missing source_view_id must not bypass the delete preconditions on IPC.
+        if args.expected_deletes.is_none()
+            && (!args.delete_block_ids.is_empty() || !args.delete_edge_ids.is_empty())
+        {
+            return Err(AppError::internal("note_delete_versions_required"));
+        }
         let page_id = args.page_id.clone();
         let source_view_id = args.source_view_id.clone();
         self.notes_port()?.save_page_patch(args)?;

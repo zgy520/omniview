@@ -567,6 +567,7 @@ impl NotesPort for NotesService {
             delete_block_ids: Vec::new(),
             upsert_edges: Vec::new(),
             delete_edge_ids: Vec::new(),
+            expected_deletes: None,
             source_view_id: None,
         })?;
         Ok(NotesAppendBlockResult { page_id, block })
@@ -623,6 +624,7 @@ impl NotesPort for NotesService {
             delete_block_ids: Vec::new(),
             upsert_edges: Vec::new(),
             delete_edge_ids: Vec::new(),
+            expected_deletes: None,
             source_view_id: None,
         })?;
         Ok(NotesAppendBlockResult { page_id, block })
@@ -1639,6 +1641,7 @@ mod tests {
             delete_block_ids: vec![],
             upsert_edges: vec![],
             delete_edge_ids: vec![],
+            expected_deletes: None,
             source_view_id: None,
         })
         .unwrap();
@@ -1670,6 +1673,7 @@ mod tests {
             delete_block_ids: vec![],
             upsert_edges: vec![],
             delete_edge_ids: vec![],
+            expected_deletes: None,
             source_view_id: None,
         })
         .unwrap();
@@ -1900,6 +1904,7 @@ mod tests {
             delete_block_ids: vec![],
             upsert_edges: vec![],
             delete_edge_ids: vec![],
+            expected_deletes: None,
             source_view_id: None,
         })
         .unwrap();
@@ -2081,6 +2086,7 @@ mod tests {
                 updated_at: 1,
             }],
             delete_edge_ids: vec![],
+            expected_deletes: None,
             source_view_id: None,
         })
         .unwrap();
@@ -2167,6 +2173,7 @@ mod tests {
             delete_block_ids: vec![],
             upsert_edges: edges,
             delete_edge_ids: vec![],
+            expected_deletes: None,
             source_view_id: None,
         })
         .unwrap();
@@ -2314,6 +2321,7 @@ mod tests {
             delete_block_ids: vec![],
             upsert_edges: vec![],
             delete_edge_ids: vec![],
+            expected_deletes: None,
             source_view_id: None,
         })
         .unwrap();
@@ -2343,6 +2351,7 @@ mod tests {
             delete_block_ids: vec![],
             upsert_edges: vec![],
             delete_edge_ids: vec![],
+            expected_deletes: None,
             source_view_id: None,
         })
         .unwrap();
@@ -2544,6 +2553,7 @@ mod tests {
             delete_block_ids: vec![],
             upsert_edges: vec![],
             delete_edge_ids: vec![],
+            expected_deletes: None,
             source_view_id: None,
         })
         .unwrap();
@@ -2555,6 +2565,7 @@ mod tests {
             delete_block_ids: vec!["blk-a".into()],
             upsert_edges: vec![],
             delete_edge_ids: vec![],
+            expected_deletes: None,
             source_view_id: None,
         })
         .unwrap();
@@ -2888,6 +2899,7 @@ mod tests {
                 updated_at: 3,
             }],
             delete_edge_ids: vec![],
+            expected_deletes: None,
             source_view_id: None,
         })
         .unwrap();
@@ -2996,6 +3008,7 @@ mod tests {
             delete_block_ids: vec![],
             upsert_edges: vec![],
             delete_edge_ids: vec![],
+            expected_deletes: None,
             source_view_id: None,
         })
         .unwrap();
@@ -3157,6 +3170,7 @@ mod tests {
             delete_block_ids: vec![],
             upsert_edges: vec![],
             delete_edge_ids: vec![],
+            expected_deletes: None,
             source_view_id: None,
         })
         .unwrap();

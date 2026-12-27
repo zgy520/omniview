@@ -6,6 +6,8 @@
 
 ## 当前范围与代码组织
 
+- 独立分支画布删除使用 `NotesDeleteVersions`，由核心 Rust DTO 生成。旧调用方发送删除时须提供 `expectedDeletes`（含关联边版本），否则返回 `note_delete_versions_required`。仅更新或插入的请求保持原有格式。见[架构 §3.1](architecture.md#canvas-delete-versions)。
+
 - 通用 DTO：`omniview-core` 的锚点、文档能力、元数据、错误、`EngineEvent`、`RecentFileSummary`、`EntitlementTier`、`EntitlementStatus`、`AdSlotConfig`、`PluginPolicy`、`PluginStatus`；`omniview-engine` 的 `DocOpenArgs`、`DocInvokeArgs`、`ProviderInvokeArgs`、`DocOpenResponse`、`DocBookmarkItem`。通用文档管理、Provider 转发、偏好/权益/赞助与插件生命周期的 14 个请求 DTO 与薄适配放在 `engine/ipc.rs`（另含 4 个无参命令常量：`doc_clear_recent`、`entitlement_status`、`entitlement_clear_token`、`ad_slot_config`），调用原有引擎方法，命令名和返回类型由同一适配器约束生成。
 - 文本 DTO：请求结构、`TextDocumentInfo`、`TextLineSlice`、`TextViewportResponse`、`TailPollKind`、`TextTailPollResponse` 均属于 `omniview-viewer-text`。各请求的 `ACTION` 及无参数动作的常量同时用于生产分发和生成映射；生成器通过生产处理方法的函数签名推断带参数动作的请求和响应，防止独立维护返回类型。
 - 搜索参数、`FilterCombineMode` 与 `TextIndexCompleted` 仍属于文本查看器；过滤、时间分析、Minimap、JSON、摘录的请求及响应属于 `omniview-ext-text-insights`，复用已批准的默认关闭 `ipc-contract` feature，不将扩展类型移入 core。

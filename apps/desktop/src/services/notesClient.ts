@@ -1,9 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import {
   CORE_COMMANDS,
-  type CanvasBlockDto,
-  type CanvasEdgeDto,
-  type CanvasViewport,
   type NotePageSnapshot,
   type NotePageSummary,
   type NoteSectionSummary,
@@ -15,6 +12,7 @@ import {
   type NotesImportResult,
   type NotesIngestAttachmentResult,
   type NotesProbeFileResult,
+  type NotesSavePagePatchArgs,
   type NotesSearchHit,
   type NotesTrashSnapshot,
   type NotesTreeSnapshot,
@@ -121,24 +119,8 @@ export const notesClient = {
     return invokeCoreCommand(CORE_COMMANDS.notesLoadPage, { pageId });
   },
 
-  async savePagePatch(args: {
-    pageId: string;
-    viewport?: CanvasViewport | null;
-    upsertBlocks: CanvasBlockDto[];
-    deleteBlockIds: string[];
-    upsertEdges: CanvasEdgeDto[];
-    deleteEdgeIds: string[];
-    sourceViewId?: string | null;
-  }): Promise<void> {
-    await invokeCoreCommand(CORE_COMMANDS.notesSavePagePatch, {
-      pageId: args.pageId,
-      viewport: args.viewport ?? null,
-      upsertBlocks: args.upsertBlocks,
-      deleteBlockIds: args.deleteBlockIds,
-      upsertEdges: args.upsertEdges,
-      deleteEdgeIds: args.deleteEdgeIds,
-      sourceViewId: args.sourceViewId ?? null,
-    });
+  async savePagePatch(args: NotesSavePagePatchArgs): Promise<void> {
+    await invokeCoreCommand(CORE_COMMANDS.notesSavePagePatch, args);
   },
 
   async appendDocRef(args: {
