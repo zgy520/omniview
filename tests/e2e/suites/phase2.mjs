@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 // Shared WCAG 2.x relative luminance & contrast helper run inside the browser page.
@@ -61,6 +61,84 @@ async function dragBy(app, fromX, fromY, toX, toY, stepsCount = 8) {
 }
 
 export const phase2 = [
+  {
+    name: 'phase2-file-ops-keep-existing-data',
+    checks: ['P2-32:1', 'P2-32:2'],
+    async run(ui, app) {
+      const folder = join(app.dir, 'p2-links');
+      const target = join(app.dir, 'p2-link-target');
+      await mkdir(folder);
+      await mkdir(target);
+      await writeFile(join(target, 'precious.txt'), 'keep me');
+      await symlink(target, join(folder, 'link'), 'junction');
+      await writeFile(join(folder, 'a.txt'), 'from archive');
+      await ui.folder('p2-links/');
+
+      // Every one of these used to act on the folder behind the link.
+      await ui.click(`row('link')`);
+      await ui.key('F2');
+      await ui.wait(`visible(id('explorer-inline-rename-input'))`);
+      await ui.ctrl('a');
+      await ui.type('renamed');
+      await ui.key('Enter');
+      await ui.expect('link renamed in place', `!!row('renamed') && !row('link')`);
+      await ui.click(`row('renamed')`);
+      await ui.key('Delete', 8);
+      await ui.click(`id('explorer-dialog-confirm-delete')`);
+      await ui.expect('link deleted', `!row('renamed') && !visible(q('[role=dialog]'))`);
+      if (await readFile(join(target, 'precious.txt'), 'utf8') !== 'keep me') throw Error('Link target changed');
+
+      await ui.right(`row('a.txt')`);
+      await ui.click(`id('explorer-context-compress_zip')`);
+      await ui.wait(`!!row('a.zip') && text(id('explorer-file-op-notice')).includes('a.zip')`);
+      await writeFile(join(folder, 'a.txt'), 'my edits');
+      await ui.right(`row('a.zip')`);
+      await ui.click(`id('explorer-context-extract_here')`);
+      await ui.expect('archive copy added beside the edited file', `!!row('a (2).txt')`);
+      if (await readFile(join(folder, 'a.txt'), 'utf8') !== 'my edits') throw Error('Extraction replaced a file');
+      if (await readFile(join(folder, 'a (2).txt'), 'utf8') !== 'from archive') throw Error('Extracted copy differs');
+    },
+  },
+  {
+    name: 'phase2-canvas-keeps-outside-and-trashed-content',
+    checks: ['P2-32:3', 'P2-32:4'],
+    async run(ui, app) {
+      await writeFile(join(app.dir, 'p2-dot.png'), Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==', 'base64'));
+      await ui.click(`id('home-open-notes-btn')`);
+      await ui.wait(`visible(id('notes-canvas-stage')) && !!q('[data-testid^="notes-page-item-"]')`);
+      const pageId = await ui.read(`q('[data-testid^="notes-page-item-"]').dataset.testid.replace('notes-page-item-', '')`);
+      const call = (command, args) => ui.read(
+        `window.__TAURI_INTERNALS__.invoke(${JSON.stringify(command)}, ${JSON.stringify(args)})`);
+
+      app.pick('pick_file_uris', [app.fixture('p2-dot.png')]);
+      await ui.click(`id('canvas-add-media-btn')`);
+      await ui.wait(`painted(q('#root [data-testid="canvas-block-image"] img'))`);
+      await ui.ctrl('s');
+      await ui.wait(`text(id('canvas-save-status')).includes('Saved')`);
+      await call('notes_append_doc_ref', {
+        pageId, defaultNotebookTitle: 'N', defaultSectionTitle: 'S', defaultPageTitle: 'P',
+        title: 'source.txt', sourceUri: app.fixture('source.txt'), excerpt: 'OUTSIDE EXCERPT',
+      });
+      await ui.expect('excerpt arrives on the open page', `text(id('notes-canvas-stage')).includes('OUTSIDE EXCERPT')`);
+      await ui.click(`id('canvas-undo-btn')`);
+      await ui.expect('undo removes only the local image',
+        `!id('canvas-block-image') && text(id('notes-canvas-stage')).includes('OUTSIDE EXCERPT')`);
+      await ui.click(`id('canvas-redo-btn')`);
+      await ui.wait(`painted(q('#root [data-testid="canvas-block-image"] img'))`);
+      await ui.ctrl('s');
+      await ui.wait(`text(id('canvas-save-status')).includes('Saved')`);
+
+      await call('notes_delete_page', { pageId });
+      await call('notes_restore_page', { pageId });
+      const page = await call('notes_load_page', { pageId });
+      if (page.blocks.length !== 2 || page.blocks.some(block => block.source_missing)) {
+        throw Error('Restored page lost content');
+      }
+      await ui.expect('image bytes survive the trash',
+        `fetch(q('#root [data-testid="canvas-block-image"] img').src, { cache: 'reload' }).then(r => r.ok)`);
+    },
+  },
   {
     name: 'phase2-save-ack-and-hidden-recovery',
     checks: ['P2-26:2', 'P2-27:2'],
