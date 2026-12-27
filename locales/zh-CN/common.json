@@ -2061,6 +2061,7 @@
     "indent_toggle": "切换缩进方式与宽度"
   },
   "notes": {
+    "text_too_large": "此操作会使文字块超过 512 KiB。已保留原文，请分块输入。",
     "open_canvas": "自由画布",
     "default_notebook": "我的笔记本",
     "default_section": "随手记",

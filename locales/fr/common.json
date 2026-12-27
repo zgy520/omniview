@@ -2061,6 +2061,7 @@
     "indent_toggle": "Changer le style et la largeur d’indentation"
   },
   "notes": {
+    "text_too_large": "Ce bloc dépasserait 512 Kio. Le texte reste intact. Répartissez-le sur plusieurs blocs.",
     "open_canvas": "Canevas de notes",
     "default_notebook": "Mon bloc-notes",
     "default_section": "Notes rapides",

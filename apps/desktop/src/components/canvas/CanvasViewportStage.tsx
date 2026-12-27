@@ -33,10 +33,12 @@ import {
 } from '../../utils/dirtyGuardRegistry';
 import {
   classifyMediaKind,
+  fitsCanvasPayload,
   hasManagedCopy,
   isBlockLocked,
   isLineShape,
   isSafeExternalHttpUrl,
+  MAX_CANVAS_PAYLOAD_BYTES,
   parseEdgeStyle,
   parseFramePayload,
   parseImagePayload,
@@ -2520,6 +2522,25 @@ export function CanvasViewportStage({
     if (!document.execCommand(command)) setNoticeError(t('notes.copy_failed'));
   };
 
+  const pastePlainText = (raw: string, position?: { wx: number; wy: number }, replaceSpot = false) => {
+    const text = raw.replace(/\r\n?/g, '\n');
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    const link = /^https?:\/\/\S+$/i.test(trimmed) && isSafeExternalHttpUrl(trimmed);
+    const payload = link ? { url: trimmed, title: '', note: '' } : { text, bg: 'default' };
+    if (text.length > MAX_CANVAS_PAYLOAD_BYTES || !fitsCanvasPayload(JSON.stringify(payload))) {
+      setNoticeError(t('notes.text_too_large'));
+      return;
+    }
+    setNoticeError(null);
+    const w = link ? 280 : 320;
+    const h = link ? 120 : Math.max(48, Math.min(360, text.split('\n', 16).length * 22 + 24));
+    const spot = replaceSpot ? discardEphemeralBlockIfEmpty() : null;
+    if (spot) setEditingBlockId(null);
+    const at = position ?? spot ?? resolveInsertPosition(w, h, { preferCursor: true });
+    insertBlock(link ? 'link' : 'text', payload, { ...at, w, h });
+  };
+
   const handleStageContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement | null;
     if (
@@ -2743,8 +2764,8 @@ export function CanvasViewportStage({
                 }
               }
               if (typeof navigator.clipboard?.readText === 'function') {
-                const text = (await navigator.clipboard.readText()).trim();
-                if (!text) {
+                const text = await navigator.clipboard.readText();
+                if (!text.trim()) {
                   setNoticeError(t('notes.paste_failed'));
                   return;
                 }
@@ -2753,12 +2774,9 @@ export function CanvasViewportStage({
                   await insertClip(clip, { wx, wy });
                   return;
                 }
-                if (isSafeExternalHttpUrl(text)) {
-                  insertBlock('link', { url: text, title: '', note: '' }, { wx, wy, w: 280, h: 120 });
-                } else if (text.length > 0) {
-                  const estH = Math.max(48, Math.min(360, text.split('\n').length * 22 + 24));
-                  insertBlock('text', { text, bg: 'default' }, { wx, wy, w: 320, h: estH });
-                }
+                pastePlainText(text, { wx, wy });
+              } else {
+                setNoticeError(t('notes.paste_failed'));
               }
             } catch {
               setNoticeError(t('notes.paste_failed'));
@@ -2884,33 +2902,10 @@ export function CanvasViewportStage({
         void insertClip(clip, spot ?? resolveInsertPosition(size.w, size.h, { preferCursor: true }));
         return;
       }
-    }
-    if (
-      inEditable &&
-      ephemeralTextBlockIdRef.current &&
-      editingBlockId === ephemeralTextBlockIdRef.current
-    ) {
-      const text = e.clipboardData?.getData('text/plain')?.trim() ?? '';
-      if (isSafeExternalHttpUrl(text) && !text.includes('\n')) {
-        e.preventDefault();
-        const pos = discardEphemeralBlockIfEmpty() ?? resolveInsertPosition(280, 120, { preferCursor: true });
-        setEditingBlockId(null);
-        insertBlock('link', { url: text, title: '', note: '' }, { wx: pos.wx, wy: pos.wy, w: 280, h: 120 });
-        return;
-      }
-    }
-    if (!inEditable) {
-      const text = e.clipboardData?.getData('text/plain')?.trim() ?? '';
-      if (isSafeExternalHttpUrl(text)) {
-        e.preventDefault();
-        const pos = resolveInsertPosition(280, 120, { preferCursor: true });
-        insertBlock('link', { url: text, title: '', note: '' }, { wx: pos.wx, wy: pos.wy, w: 280, h: 120 });
-      } else if (text.length > 0) {
-        e.preventDefault();
-        const estH = Math.max(48, Math.min(360, text.split('\n').length * 22 + 24));
-        const pos = resolveInsertPosition(320, estH, { preferCursor: true });
-        insertBlock('text', { text, bg: 'default' }, { wx: pos.wx, wy: pos.wy, w: 320, h: estH });
-      }
+      const text = e.clipboardData?.getData('text/plain');
+      if (!text) return;
+      e.preventDefault();
+      pastePlainText(text, undefined, typingInEmptySpot);
     }
   };
 
@@ -3929,6 +3924,7 @@ export function CanvasViewportStage({
             onOpenLightbox: (url, caption, rotation) =>
               setLightbox({ url, caption, rotation }),
             onTablePasteRejected: () => setNoticeError(t('notes.table_paste_rejected')),
+            onTextTooLarge: () => setNoticeError(t('notes.text_too_large')),
             onAutoHeight: (neededH) => handleAutoHeight(block.id, neededH),
             onNaturalImageSize: (natW, natH) =>
               handleNaturalImageSize(block.id, natW, natH),

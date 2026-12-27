@@ -33,6 +33,7 @@ export interface CanvasBlockRenderContext {
   onExportTextToFile: (text: string) => void;
   onOpenLightbox: (url: string, caption: string, rotation?: number) => void;
   onTablePasteRejected?: () => void;
+  onTextTooLarge?: () => void;
   onAutoHeight?: (neededHeight: number) => void;
   onNaturalImageSize?: (naturalW: number, naturalH: number) => void;
   onPasteInlineImage?: (
@@ -178,6 +179,7 @@ registerCanvasBlock({
       onExportToFile={ctx.onExportTextToFile}
       onAutoHeight={ctx.onAutoHeight}
       onPasteInlineImage={ctx.onPasteInlineImage}
+      onTextTooLarge={ctx.onTextTooLarge}
       onOpenLightbox={(url, caption) => ctx.onOpenLightbox(url, caption, 0)}
       onRequestInsertMedia={ctx.onRequestInsertMedia}
       onRequestInsertLink={ctx.onRequestInsertLink}

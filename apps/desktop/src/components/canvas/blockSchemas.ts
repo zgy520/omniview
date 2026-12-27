@@ -1,4 +1,5 @@
 import type { NotesAttachmentMode } from '../../generated/core';
+import { utf8ByteLength } from '../../utils/utf8';
 
 export const LARGE_MEDIA_THRESHOLD_BYTES = 25 * 1024 * 1024;
 export const MAX_MANAGED_ATTACHMENT_BYTES = 64 * 1024 * 1024;
@@ -405,8 +406,9 @@ export function parseShapePayload(raw: string): ShapePayload {
 // Matches omniview_core::MAX_CANVAS_PAYLOAD_BYTES. The stored JSON includes escaping.
 export const MAX_CANVAS_PAYLOAD_BYTES = 512 * 1024;
 export function fitsCanvasPayload(json: string): boolean {
-  return json.length <= MAX_CANVAS_PAYLOAD_BYTES &&
-    new TextEncoder().encode(json).length <= MAX_CANVAS_PAYLOAD_BYTES;
+  // A UTF-16 unit never contributes more than three UTF-8 bytes.
+  return json.length * 3 <= MAX_CANVAS_PAYLOAD_BYTES ||
+    (json.length <= MAX_CANVAS_PAYLOAD_BYTES && utf8ByteLength(json) <= MAX_CANVAS_PAYLOAD_BYTES);
 }
 
 export const MAX_TABLE_ROWS = 200;

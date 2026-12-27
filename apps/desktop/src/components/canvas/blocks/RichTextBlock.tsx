@@ -1,11 +1,13 @@
 import type { MutableRefObject, ReactNode } from 'react';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { buildNotesAssetUrl } from '../../../services/assets';
 import { systemClient } from '../../../services/systemClient';
 import { IconCheckSquare, IconImage, IconLink } from '../../Icons';
 import {
   HEX_COLOR_RE,
+  MAX_CANVAS_PAYLOAD_BYTES,
+  fitsCanvasPayload,
   isHexColor,
   isSafeExternalHttpUrl,
   normalizeTextColorValue,
@@ -95,6 +97,7 @@ export interface RichTextBlockProps {
   onExitEdit: () => void;
   onExportToFile?: (text: string) => void;
   onAutoHeight?: (neededHeight: number) => void;
+  onTextTooLarge?: () => void;
   onPasteInlineImage?: (
     bytes: Uint8Array,
     mime: string,
@@ -312,7 +315,12 @@ function placeCaretAtEnd(el: Node): void {
   const sel = window.getSelection();
   if (!sel) return;
   const range = document.createRange();
-  range.selectNodeContents(el);
+  // A caret after the last paragraph includes a virtual paragraph break in Chromium's
+  // IME offsets. Commit can then leave the beginning of the composition in the note.
+  const last = el.lastChild;
+  const tail = el instanceof HTMLElement && el.contentEditable === 'true' &&
+    last instanceof HTMLElement && last.matches('p,h1,h2,h3,blockquote,pre') ? last : el;
+  range.selectNodeContents(tail.lastChild?.nodeType === Node.TEXT_NODE ? tail.lastChild : tail);
   range.collapse(false);
   sel.removeAllRanges();
   sel.addRange(range);
@@ -763,6 +771,7 @@ export function RichTextBlock({
   onExitEdit,
   onExportToFile,
   onAutoHeight,
+  onTextTooLarge,
   onPasteInlineImage,
   onOpenLightbox,
   onRequestInsertMedia,
@@ -772,13 +781,15 @@ export function RichTextBlock({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const editorRef = useRef<HTMLDivElement | null>(null);
   const composingRef = useRef(false);
-  const payload = parseTextPayload(payloadJson);
+  const payload = useMemo(() => parseTextPayload(payloadJson), [payloadJson]);
   const rawPayloadJsonRef = useRef<string>(payloadJson);
   rawPayloadJsonRef.current = payloadJson;
   const latestPayloadRef = useRef<TextBlockPayload>(payload);
   latestPayloadRef.current = payload;
   const lastSyncedTextRef = useRef<string>(payload.text);
-  const lastSyncedPayloadRef = useRef<string>(serializeTextPayload(payload, payloadJson));
+  // The incoming bytes are already valid. Adding default fields to an undo snapshot
+  // can make a block at the storage limit impossible to save again.
+  const lastSyncedPayloadRef = useRef(payloadJson);
   const localHistoryRef = useRef<{
     past: string[];
     future: string[];
@@ -883,7 +894,7 @@ export function RichTextBlock({
   const recordLocalSnapshot = useCallback((prevPayloadJson: string, force = false) => {
     const now = Date.now();
     const hist = localHistoryRef.current;
-    if (!force && hist.past.length > 0 && now - hist.lastPushAt < 400) return;
+    if (!force && !hist.future.length && hist.past.length > 0 && now - hist.lastPushAt < 400) return;
     if (hist.past[hist.past.length - 1] === prevPayloadJson) {
       hist.future = [];
       hist.lastPushAt = now;
@@ -895,15 +906,28 @@ export function RichTextBlock({
     hist.lastPushAt = now;
   }, []);
 
+  const resolveImageUrl = useCallback(
+    (attId: string) => buildNotesAssetUrl(pageId, attId),
+    [pageId],
+  );
+
   const syncDomToPayload = useCallback(
     (forceSnapshot = false) => {
       const el = editorRef.current;
       if (!el) return;
       const nextMd = domToMarkdown(el);
       if (nextMd !== lastSyncedTextRef.current) {
-        recordLocalSnapshot(lastSyncedPayloadRef.current, forceSnapshot);
         const nextPayload: TextBlockPayload = { ...latestPayloadRef.current, text: nextMd };
         const nextJson = serializeTextPayload(nextPayload, rawPayloadJsonRef.current);
+        // Formatting and JSON escaping can push an otherwise small paste over the limit.
+        if (!fitsCanvasPayload(nextJson)) {
+          el.replaceChildren(markdownToSafeDom(lastSyncedTextRef.current, document, resolveImageUrl, t('notes.delete')));
+          if (el === document.activeElement) placeCaretAtEnd(el);
+          onTextTooLarge?.();
+          measureHeight();
+          return;
+        }
+        recordLocalSnapshot(lastSyncedPayloadRef.current, forceSnapshot);
         rawPayloadJsonRef.current = nextJson;
         latestPayloadRef.current = nextPayload;
         lastSyncedTextRef.current = nextMd;
@@ -913,7 +937,7 @@ export function RichTextBlock({
       }
       measureHeight();
     },
-    [measureHeight, notifyLocalHistory, onChangePayload, recordLocalSnapshot],
+    [measureHeight, notifyLocalHistory, onChangePayload, onTextTooLarge, recordLocalSnapshot, resolveImageUrl, t],
   );
 
   function commitListChange() {
@@ -931,6 +955,10 @@ export function RichTextBlock({
         ...patch,
       };
       const nextJson = serializeTextPayload(nextPayload, rawPayloadJsonRef.current);
+      if (!fitsCanvasPayload(nextJson)) {
+        onTextTooLarge?.();
+        return;
+      }
       if (editing) {
         if (nextJson === lastSyncedPayloadRef.current) return;
         recordLocalSnapshot(lastSyncedPayloadRef.current, true);
@@ -941,23 +969,17 @@ export function RichTextBlock({
       }
       onChangePayload(nextJson);
     },
-    [editing, notifyLocalHistory, onChangePayload, recordLocalSnapshot],
-  );
-
-  const resolveImageUrl = useCallback(
-    (attId: string) => buildNotesAssetUrl(pageId, attId),
-    [pageId],
+    [editing, notifyLocalHistory, onChangePayload, onTextTooLarge, recordLocalSnapshot],
   );
 
   // Hydrate contentEditable DOM cleanly when entering edit mode or on external undo/redo.
   useLayoutEffect(() => {
     const cur = latestPayloadRef.current;
-    const canonical = serializeTextPayload(cur, rawPayloadJsonRef.current);
     if (!editing) {
       setPreviewBg(null);
       localHistoryRef.current = { past: [], future: [], lastPushAt: 0 };
       lastSyncedTextRef.current = cur.text;
-      lastSyncedPayloadRef.current = canonical;
+      lastSyncedPayloadRef.current = payloadJson;
       setBubblePos(null);
       setActiveFormats((prev) => (Object.keys(prev).length === 0 ? prev : {}));
       onActiveFormatsChangeRef.current?.({});
@@ -967,11 +989,11 @@ export function RichTextBlock({
     }
     const el = editorRef.current;
     if (!el) return;
-      if (el.getAttribute('data-ov-hydrated') !== 'true') {
+    if (el.getAttribute('data-ov-hydrated') !== 'true') {
       el.replaceChildren(markdownToSafeDom(cur.text, document, resolveImageUrl, t('notes.delete')));
       el.setAttribute('data-ov-hydrated', 'true');
       lastSyncedTextRef.current = cur.text;
-      lastSyncedPayloadRef.current = canonical;
+      lastSyncedPayloadRef.current = payloadJson;
       el.focus({ preventScroll: true });
       const pt = initialClickPointRef.current;
       const placed = pt ? placeCaretAtPoint(el, pt.x, pt.y) : false;
@@ -981,9 +1003,9 @@ export function RichTextBlock({
       syncActiveFormats();
       measureHeight();
       notifyLocalHistory();
-    } else if (canonical !== lastSyncedPayloadRef.current && !composingRef.current) {
+    } else if (payloadJson !== lastSyncedPayloadRef.current && !composingRef.current) {
       const textChanged = cur.text !== lastSyncedTextRef.current;
-      lastSyncedPayloadRef.current = canonical;
+      lastSyncedPayloadRef.current = payloadJson;
       if (textChanged) {
         el.replaceChildren(markdownToSafeDom(cur.text, document, resolveImageUrl, t('notes.delete')));
         lastSyncedTextRef.current = cur.text;
@@ -2089,6 +2111,7 @@ export function RichTextBlock({
         return false;
       }
       localHistoryRef.current.future.push(lastSyncedPayloadRef.current);
+      localHistoryRef.current.lastPushAt = 0;
       const prevPayload = parseTextPayload(prevJson);
       const textChanged = prevPayload.text !== lastSyncedTextRef.current;
       latestPayloadRef.current = prevPayload;
@@ -2115,6 +2138,7 @@ export function RichTextBlock({
         return false;
       }
       localHistoryRef.current.past.push(lastSyncedPayloadRef.current);
+      localHistoryRef.current.lastPushAt = 0;
       const nextPayload = parseTextPayload(nextJson);
       const textChanged = nextPayload.text !== lastSyncedTextRef.current;
       latestPayloadRef.current = nextPayload;
@@ -2568,14 +2592,21 @@ export function RichTextBlock({
               }
               return; // Empty ephemeral spot: let CanvasViewportStage create a standalone image block.
             }
-            const plain = ev.clipboardData?.getData('text/plain') ?? '';
-            if (!lastSyncedTextRef.current.trim() && /^https?:\/\/\S+$/i.test(plain.trim())) {
-              return; // Let CanvasViewportStage convert pure URL on empty ephemeral block into LinkCard.
-            }
             if (isEphemeralEmpty && Array.from(ev.clipboardData?.types ?? []).includes(CANVAS_CLIP_MIME)) {
               return; // Copied canvas blocks take the place of the empty typing spot.
             }
+            const plain = (ev.clipboardData?.getData('text/plain') ?? '').replace(/\r\n?/g, '\n');
+            if (plain.length > MAX_CANVAS_PAYLOAD_BYTES || !fitsCanvasPayload(JSON.stringify(plain))) {
+              ev.preventDefault();
+              ev.stopPropagation();
+              onTextTooLarge?.();
+              return;
+            }
+            if (isEphemeralEmpty && /^https?:\/\/\S+$/i.test(plain.trim()) && isSafeExternalHttpUrl(plain)) {
+              return; // The stage turns a single address at an empty typing spot into a card.
+            }
             ev.preventDefault();
+            ev.stopPropagation();
             if (plain && editorRef.current) {
               insertPlainTextAtCaret(editorRef.current, plain);
               syncDomToPayload(true);

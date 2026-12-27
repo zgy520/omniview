@@ -2061,6 +2061,7 @@
     "indent_toggle": "Switch indentation style and width"
   },
   "notes": {
+    "text_too_large": "This would exceed the 512 KiB text block limit. Your text is unchanged. Split it into smaller blocks.",
     "open_canvas": "Notes Canvas",
     "default_notebook": "My Notebook",
     "default_section": "Quick Notes",

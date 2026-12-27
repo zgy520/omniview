@@ -9,7 +9,7 @@ import {
 } from '../components/canvas/imageSizing';
 import { NotesCanvasWorkspace } from '../components/canvas/NotesCanvasWorkspace';
 import { RichTextBlock } from '../components/canvas/blocks/RichTextBlock';
-import { parseTextPayload } from '../components/canvas/blockSchemas';
+import { MAX_CANVAS_PAYLOAD_BYTES, parseTextPayload } from '../components/canvas/blockSchemas';
 import { domToMarkdown } from '../components/canvas/wysiwygMarkdown';
 import { hexToHsv, hsvToHex } from '../components/canvas/ColorSpectrumPicker';
 import { notesClient } from '../services/notesClient';
@@ -1326,6 +1326,28 @@ describe('OneNote-style infinite canvas UX', () => {
     expect(screen.queryByTestId('canvas-block-textarea')).toBeNull();
     expect(screen.getAllByTestId('canvas-block-text').length).toBe(1);
     expect(bU.style.left).toBe('100px');
+  });
+
+  it('checks the whole text payload after input and restores the original bytes on undo', async () => {
+    const text = 'a'.repeat(180);
+    const room = MAX_CANVAS_PAYLOAD_BYTES - JSON.stringify({ text, extra: '' }).length;
+    const raw = JSON.stringify({ text, extra: 'b'.repeat(room) });
+    const changed = vi.fn();
+    const rejected = vi.fn();
+    await renderWithI18n(<RichTextBlock pageId="limit" editing payloadJson={raw}
+      onChangePayload={changed} onTextTooLarge={rejected} onExitEdit={vi.fn()} />);
+    const editor = screen.getByTestId('canvas-block-textarea');
+    editor.querySelector('p')!.textContent = text + '中';
+    fireEvent.input(editor);
+    expect(rejected).toHaveBeenCalledOnce();
+    expect(changed).not.toHaveBeenCalled();
+    expect(editor.textContent).toBe(text);
+    editor.querySelector('p')!.textContent = 'ok';
+    fireEvent.input(editor);
+    expect(changed).toHaveBeenCalledOnce();
+    fireEvent.keyDown(editor, { key: 'z', ctrlKey: true });
+    expect(changed).toHaveBeenLastCalledWith(raw);
+    expect(editor.textContent).toBe(text);
   });
 
   it('promotes one level on empty Enter or line-start Backspace, preserving formatted siblings in order', async () => {

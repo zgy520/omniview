@@ -63,6 +63,68 @@ async function importPicture(ui, app) {
 
 export const canvas = [
   {
+    name: 'phase2-canvas-text-branch',
+    checks: ['P2-37:7'],
+    async run(ui, app) {
+      await openCanvas(ui);
+      await ui.hit('canvas-add-text-btn');
+      const body = "id('canvas-block-textarea')";
+      await ui.wait(`active() === ${body}`);
+      await ui.type('Keep');
+      await ui.paste(' old');
+      await ui.expect('pasted into the active note', `${body}.textContent === 'Keep old'`);
+      await ui.ctrl('z');
+      await ui.wait(`${body}.textContent === 'Keep'`);
+      await ui.type(' new');
+      await ui.ctrl('y');
+      await ui.expect('typing after undo invalidates the abandoned branch', `${body}.textContent === 'Keep new'`);
+      await ui.ctrl('z');
+      await ui.expect('one undo returns to the branch point', `${body}.textContent === 'Keep'`);
+      await ui.ctrl('y');
+      await ui.expect('redo restores only the new branch', `${body}.textContent === 'Keep new'`);
+      await app.send('Input.imeSetComposition', { text: 'zhong', selectionStart: 5, selectionEnd: 5 });
+      await ui.expect('the composition starts inside the last paragraph', `${body}.textContent === 'Keep newzhong'`);
+      await ui.type('中');
+      await ui.expect('the entire composition is replaced', `${body}.textContent === 'Keep new中'`);
+      await ui.key('Escape');
+      await ui.expect('leaving the note retains the committed character', "text(id('canvas-richtext-rendered')) === 'Keep new中'");
+      await ui.ctrl('s');
+      await ui.wait(`${saveStatus}.includes('Saved')`);
+      await ui.restart();
+      await ui.expect('committed composition survives restart', "text(id('canvas-richtext-rendered')) === 'Keep new中'", 12000);
+    },
+  },
+  {
+    name: 'phase2-canvas-paste-bounds',
+    checks: ['P2-37:8'],
+    async run(ui) {
+      await openCanvas(ui);
+      await ui.read("id('notes-canvas-stage-root').focus()");
+      const huge = '中'.repeat(180000);
+      await ui.paste(huge);
+      await ui.expect('oversize plain paste is rejected before creating a block',
+        "visible(id('canvas-notice-error')) && !id('canvas-block-text') && !id('titlebar-dirty-dot')");
+      const body = '  https://example.org/path\r\n    line two  ';
+      await ui.paste(body);
+      await ui.wait("visible(id('canvas-block-text')) && !id('canvas-block-link')");
+      await copy(ui, 'copy');
+      await ui.expect('multiline clipboard content keeps its whitespace and is not a link',
+        `JSON.parse(JSON.parse(window.qaClip.clip).blocks[0].payload_json).text === ${JSON.stringify(body.replace('\r\n', '\n'))}`);
+      await ui.hit('canvas-add-text-btn');
+      await ui.wait("active() === id('canvas-block-textarea')");
+      await ui.type('Do not replace');
+      await ui.ctrl('a');
+      await ui.paste('"'.repeat(270000));
+      await ui.expect('escaped payload limit preserves the selected text',
+        "visible(id('canvas-notice-error')) && id('canvas-block-textarea').textContent === 'Do not replace'");
+      await ui.key('Escape');
+      await ui.ctrl('s');
+      await ui.wait(`${saveStatus}.includes('Saved')`);
+      await ui.restart();
+      await ui.expect('only the two valid notes persist', "all('[data-testid=canvas-block-text]').length === 2 && text(id('notes-canvas-stage')).includes('Do not replace')", 12000);
+    },
+  },
+  {
     name: 'phase2-canvas-pan-resume',
     checks: ['P2-37:4'],
     async run(ui, app) {

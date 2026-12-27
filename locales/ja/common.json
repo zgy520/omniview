@@ -2061,6 +2061,7 @@
     "indent_toggle": "インデント方式と幅を切り替え"
   },
   "notes": {
+    "text_too_large": "テキストブロックが 512 KiB を超えるため、元の内容を保持しました。複数のブロックに分けてください。",
     "open_canvas": "フリーキャンバス",
     "default_notebook": "マイノートブック",
     "default_section": "クイックメモ",
