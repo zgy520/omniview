@@ -186,12 +186,12 @@ export const canvas = [
       for (let i = 0; i < 3; i++) await ui.key('ArrowRight', 8);
       await ui.ctrl('i');
       await ui.key('End');
-      await ui.type(' see ');
+      await ui.type(' see 2 * 3 * 4 ');
       await ui.ctrl('k');
       await ui.hit('canvas-inline-link-url');
       await ui.type(address);
       await ui.hit('canvas-inline-link-label');
-      await ui.type('Java');
+      await ui.type('Java]');
       await ui.hit('canvas-inline-link-apply');
       await ui.key('Escape');
 
@@ -207,7 +207,7 @@ export const canvas = [
           if (out.at(-1)?.[1] === mark) out.at(-1)[0] += data; else out.push([data, mark]);
         }
         return JSON.stringify(out) === ${JSON.stringify(JSON.stringify([
-          ['before ', 'b'], ['mid', 'bi'], [' after see ', 'b'], ['Java', address],
+          ['before ', 'b'], ['mid', 'bi'], [' after see 2 * 3 * 4 ', 'b'], ['Java]', address],
         ]))};
       })()`;
       await ui.expect('the reader shows the partial italic and the whole address', shown(reader));
@@ -217,7 +217,7 @@ export const canvas = [
       const stored = async () => JSON.parse((await ui.read(
         `window.__TAURI_INTERNALS__.invoke('notes_load_page', {pageId:${JSON.stringify(pageId)}})`)).blocks[0].payload_json).text;
       const saved = await stored();
-      if (saved !== `**before *mid* after see [Java](${address})**`) throw Error(`Unexpected note: ${JSON.stringify(saved)}`);
+      if (saved !== `**before *mid* after see 2 * 3 * 4 [Java\\]](${address})**`) throw Error(`Unexpected note: ${JSON.stringify(saved)}`);
 
       await ui.restart();
       await ui.expect('formats and address survive a restart', shown(reader), 12000);

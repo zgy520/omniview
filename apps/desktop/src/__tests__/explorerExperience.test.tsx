@@ -1282,6 +1282,19 @@ describe('EXP-33 defects found in daily use', () => {
     expect(engineFilterQuery('"modified:2026-12-23" *.pdf')).toBe('"modified:2026-12-23" *.pdf');
   });
 
+  it('ends a day that starts at 01:00 at the next local midnight (D1)', () => {
+    vi.stubEnv('TZ', 'America/Santiago');
+    try {
+      const start = Date.UTC(2026, 8, 6, 4) / 1000;
+      const next = Date.UTC(2026, 8, 7, 3) / 1000;
+      expect(new Date(start * 1000).getHours()).toBe(1);
+      expect(engineFilterQuery('modified:2026-09-06')).toBe(`modified:@${start},${next}`);
+      expect(engineFilterQuery('date:2026-09-07')).toBe(`modified:@${next},${next + 86400}`);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('a day the calendar does not have is reported, not moved to another day (D1)', () => {
     for (const token of ['modified:2026-02-29', 'date:2026-04-31', 'modified:2026-13-01', 'modified:>=2026-01-00', 'date:2100-02-29']) {
       expect(parseFilterQuery(token), token).toMatchObject({ conditions: [], invalid: [token] });

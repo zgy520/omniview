@@ -90,30 +90,36 @@ const STAR_STEPS: StarStep[][] = [0, 1, 2, 3].map((state) => {
   return steps.sort((a, b) => b.length - a.length);
 });
 
-type Item = InlineToken | { stars: number };
+interface StarRun {
+  stars: number;
+  spaced: boolean;
+}
 
-/** Picks the reading that leaves the fewest literal asterisks; earlier formatting wins ties. */
+type Item = InlineToken | StarRun;
+
+/** Prefer literal operators between spaces, but allow a selection including
+ * whitespace to close an otherwise unmatched format, e.g. `**bold ** and`. */
 function resolveStars(items: Item[]): { tokens: InlineToken[]; literalStars: boolean } {
-  const runs: number[] = [];
-  for (const item of items) if ('stars' in item) runs.push(item.stars);
+  const runs = items.filter((item): item is StarRun => 'stars' in item);
 
   const best = new Float64Array((runs.length + 1) * 4).fill(Infinity);
   const chosen = new Int8Array(runs.length * 4).fill(-1);
   best[runs.length * 4] = 0;
   for (let r = runs.length - 1; r >= 0; r -= 1) {
+    const { stars, spaced } = runs[r]!;
     for (let state = 0; state < 4; state += 1) {
       const at = r * 4 + state;
       let min = Infinity;
       STAR_STEPS[state]!.forEach((step, index) => {
-        if (step.length > runs[r]!) return;
-        const cost =
-          best[(r + 1) * 4 + step.next]! + step.cost + (runs[r]! - step.length) * LITERAL_COST;
+        if (step.length > stars) return;
+        const penalty = spaced ? step.length : (stars - step.length) * LITERAL_COST;
+        const cost = best[(r + 1) * 4 + step.next]! + step.cost + penalty;
         if (cost < min) {
           min = cost;
           chosen[at] = index;
         }
       });
-      const literal = best[(r + 1) * 4 + state]! + runs[r]! * LITERAL_COST;
+      const literal = best[(r + 1) * 4 + state]! + (spaced ? 0 : stars * LITERAL_COST);
       if (literal < min) {
         min = literal;
         chosen[at] = -1;
@@ -209,7 +215,9 @@ function matchBrackets(text: string): Map<number, number> {
   let open: number[] = [];
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i];
-    if (ch === '\n') open = [];
+    // Only a label interprets escapes. Backslashes in ordinary text stay literal.
+    if (open.length && ch === '\\' && /[\\[\]]/.test(text[i + 1] ?? '')) i += 1;
+    else if (ch === '\n') open = [];
     else if (ch === '[') open.push(i);
     else if (ch === ']') {
       const start = open.pop();
@@ -250,15 +258,18 @@ function parse(text: string, links: boolean): { tokens: InlineToken[]; literalSt
     candidate.lastIndex = at + 1;
 
     if (found[0] === '*') {
-      take({ stars: found.length }, at, at + found.length);
-      sawStars = true;
+      const end = at + found.length;
+      const spaced = /\s/.test(text[at - 1] ?? '') && /\s/.test(text[end] ?? '');
+      take({ stars: found.length, spaced }, at, end);
+      if (!spaced) sawStars = true;
     } else if (found === '[') {
       const close = brackets.get(at);
       if (close === undefined || close === at + 1 || text[close + 1] !== '(') continue;
       const end = scanLinkTarget(text, close + 2);
       const href = end < 0 ? '' : text.slice(close + 2, end);
       if (!isSafeHttpUrl(href)) continue;
-      const children = parse(text.slice(at + 1, close), false).tokens;
+      const label = text.slice(at + 1, close).replace(/\\([\\[\]])/g, '$1');
+      const children = parse(label, false).tokens;
       take({ kind: 'link', href, children }, at, end + 1);
     } else if (found.startsWith('http')) {
       const href = links ? scanBareUrl(text, at, sawStars) : '';
@@ -319,7 +330,8 @@ export function inlineLinkMarkdown(label: string, href: string, following: strin
     if (depth < 0) break;
   }
   if (depth !== 0) target = target.replace(/\(/g, '%28').replace(/\)/g, '%29');
-  return `[${label}](${target})`;
+  const escapedLabel = label.replace(/[\\[\]]/g, '\\$&');
+  return `[${escapedLabel}](${target})`;
 }
 
 /** The text of a line without emphasis marks; links and code keep their notation. */

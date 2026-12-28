@@ -144,16 +144,52 @@ describe('copy hint of the structured text views', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('a value still being read when the view closes starts nothing', async () => {
+  it.each(['same view', 'other pane', 'closed view', 'changed document'] as const)(
+    'a delayed JSON value cannot overwrite a newer copy or outlive its view (%s)', async (scenario) => {
+      let resolveRead!: (slice: { content: string; truncated: boolean }) => void;
+      vi.spyOn(engineClient, 'textJsonReadNode').mockReturnValue(
+        new Promise((resolve) => { resolveRead = resolve as typeof resolveRead; }),
+      );
+      const panes = (revision: number) => <>
+        <LargeJsonTreeView docId={2} fileSize={9_000_000} fontSize={13} onSwitchToSource={noop} contentRevision={revision} />
+        <CsvTableView records={{ header: csvRow(0, 'h'), rows: [csvRow(1, 'new')] }} />
+      </>;
+      const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+      const ui = (revision: number) => <I18nextProvider i18n={i18n}>{panes(revision)}</I18nextProvider>;
+      const { unmount, rerender } = render(ui(0));
+      await settle();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      click('lazy-copy-val-$.id');
+      expect(engineClient.textJsonReadNode).toHaveBeenCalledOnce();
+      if (scenario === 'same view') click('lazy-copy-path-$.id');
+      else if (scenario === 'other pane') {
+        click('csv-cell-1-0');
+        click('csv-cell-copy-btn');
+      } else if (scenario === 'changed document') rerender(ui(1));
+      else unmount();
+      await settle();
+      await act(async () => { resolveRead({ content: '1', truncated: false }); });
+      if (scenario === 'closed view' || scenario === 'changed document') {
+        expect(navigator.clipboard.writeText).not.toHaveBeenCalled();
+        expect(vi.getTimerCount()).toBe(0);
+      } else {
+        expect(vi.mocked(navigator.clipboard.writeText).mock.calls).toEqual([[scenario === 'same view' ? '$.id' : 'new']]);
+        expect([hint(), failedHint()]).toEqual([true, false]);
+      }
+    },
+  );
+
+  it('writes a delayed JSON value when the copy is still current', async () => {
     let settle!: (slice: { content: string; truncated: boolean }) => void;
     vi.spyOn(engineClient, 'textJsonReadNode').mockReturnValue(
       new Promise((resolve) => { settle = resolve as typeof settle; }),
     );
     const { unmount } = await mount(views[1][1]);
     click('lazy-copy-val-$.id');
-    unmount();
     await act(async () => { settle({ content: '1', truncated: false }); });
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith('1');
+    expect(hint()).toBe(true);
+    unmount();
     expect(vi.getTimerCount()).toBe(0);
   });
 });

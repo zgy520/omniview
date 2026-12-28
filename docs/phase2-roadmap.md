@@ -601,6 +601,17 @@ Phase 2 评审用真实浏览器与 Rust 桥复现 8 项数据丢失和 1 项撤
 - 自测：类型检查、架构与七语种、fmt、`omniview-engine` Clippy 通过。引擎目录测试 32 项、相关 Vitest 20 个文件 385 项通过。4,096 种粗斜体排列往返一致。浏览器 + Rust 桥新增 2 条场景，连续 3 轮通过，另有 7 条相关场景通过。
 - 未测：Windows 真机、真实剪贴板占用、安装包体积与内存。Markdown 右键菜单、EPUB 选区菜单等本来就没有成功提示的复制入口未改。
 
+<a id="phase2-oss-followup"></a>
+#### P2-41 · 复核后四项补修（2026-12-28，定向自测通过，待 Windows 人工 QA）
+
+用户确认修复 [D1、D3、D4、D5 的边界样例](opensource-comparison.md#defects)。[实机路径](manual-qa.md#phase2-oss-followup)
+
+- D1：本地日界独立换算，圣地亚哥 2026-09-06 只有 23 小时，次日 00:30 只命中 9 月 7 日。
+- D3：同一窗口使用 `writeClipboardText` 的入口共享请求代次。大 JSON 读值后若已另行复制、卸载或换文档版本，就不再提交写入。已提交给系统的写入无法撤回；其他窗口和外部程序不在此代次内。
+- D4/D5：空白之间的星号优先按字面处理，同时兼容选区带首尾空格的格式。链接文字中的方括号、反斜杠按 Markdown 转义，解析标签后再还原；旧有不成对括号造成的歧义不批量改写。
+- 先复现后修复：剪贴板/日期定向反例 4 个失败、画布反例 9 个失败。修复后 `pnpm --dir apps/desktop exec vitest run` 指定相关文件分两组 130/130、104/104，覆盖换版与跨栏、4,096 种格式组合。`node tests/e2e/run.mjs directory-invalid-date phase2-canvas-inline-formats json-deep-search` 3/3，画布含重启回读。`pnpm --dir apps/desktop typecheck`、`python tests/scripts/check_architecture.py` 通过。
+- ADR-010：本地时间、剪贴板与画布呈现各归原模块，无新增依赖、IPC 或数据库迁移。仅前端补修，未跑全量、Windows 真机和 Release 体积/性能复测。
+
 <a id="phase2-oss-transfer"></a>
 ### P2-42 · 文件搬运风险 R1～R3 修复（2026-12-28，定向自测通过，按用户要求未跑全量，待 Windows 人工 QA）
 

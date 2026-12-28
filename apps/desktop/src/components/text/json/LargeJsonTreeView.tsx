@@ -98,7 +98,7 @@ export function LargeJsonTreeView({
   const [branches, setBranches] = useState<Record<string, LazyBranchState>>({});
   const [selectedPath, setSelectedPath] = useState<JsonPathSegment[]>([]);
   const [hoveredContainerPath, setHoveredContainerPath] = useState<string | null>(null);
-  const [copyHint, copy] = useCopyHint(1400);
+  const [copyHint, copy] = useCopyHint(1400, `${docId}:${contentRevision}`);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchCaseSensitive, setSearchCaseSensitive] = useState(false);
   const [searchLoading, setSearchLoading] = useState(false);

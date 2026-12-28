@@ -8,6 +8,8 @@
 ## 1. 先做什么
 
 <a id="oss-review"></a>
+**2026-12-28 · [P2-41 边界补修](phase2-roadmap.md#phase2-oss-followup)**：D1 分别计算两个本地日界，D3 大 JSON 值读取完成后复核复制请求和视图版本再写入。定向自测通过，待 [Windows 复核](manual-qa.md#phase2-oss-followup)。
+
 **2026-12-28 · 开源对照复核（D1～D3 已在独立分支修复，定向自测通过，待 Windows 人工 QA）** · [样例、源码与核对标准](opensource-comparison.md#defects)。EXP 筛选将无效日期进位到另一天（D1）、小 JSON 树同名键共享展开状态（D2）、复制未成功仍报已复制（D3），修复与自测见 [P2-41](phase2-roadmap.md#phase2-oss-defects)。[目录容量与继续扫描](opensource-comparison.md#measurements)、远程搜索隔离待验证；[各查看器对照](opensource-comparison.md#readers)按原模块和 CAP-01～09 评审。[Windows 复核](manual-qa.md#phase2-oss-defects)未执行。未更改原批次、暂跳项或验收状态。
 
 独立分支四模块协同复测、P2-30 与 P2-31 并发保护及 P2-36 评审修复涉及共用组件，结果见 [Phase 2 总表 §12](phase2-roadmap.md#phase2-integration-review) 和 [P2-37 记事本与画布专项](phase2-roadmap.md#phase2-notes-review)、[P2-38 左看右记](phase2-roadmap.md#phase2-notes-beside)。不改变主线验收状态。

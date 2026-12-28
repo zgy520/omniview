@@ -24,6 +24,8 @@ D/R/M 是本次调研引用号，便于讨论，不是新任务编号。缺陷�
 
 **D1～D8 已在 [P2-41](phase2-roadmap.md#phase2-oss-defects) 修复，待 [Windows 人工 QA](manual-qa.md#phase2-oss-defects)。** 下表保留修复前的实验记录，源码行号对应调研基线。
 
+复核发现的午夜跳时、异步复制迟到、字面星号和链接文字中括号问题已完成[定向补修](phase2-roadmap.md#phase2-oss-followup)，实机验收见[补充清单](manual-qa.md#phase2-oss-followup)。
+
 ### 文件管理与查看器
 
 | 引用与入口 | 最小复现 → 实际结果 | 修复判据与参考 |

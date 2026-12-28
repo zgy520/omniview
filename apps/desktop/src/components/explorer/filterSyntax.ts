@@ -44,17 +44,21 @@ function validSize(value: string): boolean {
   return /^(>=|<=|>|<|=)?\s*\d+(\.\d+)?\s*(b|kb|mb|gb)?$/i.test(value.trim());
 }
 
-/** Local midnight that starts the typed day, or null when the calendar has no such day. */
-function dayStart(value: string, addDays = 0): Date | null {
+/** Build each local boundary independently: when midnight is skipped the day
+ * starts at 01:00, but that hour must not carry over to the following day. */
+function localDay(value: string): { start: number; end: number } | null {
   const match = /(\d{4})-(\d{2})-(\d{2})$/.exec(value);
   if (!match) return null;
   const [year, month, day] = [Number(match[1]), Number(match[2]) - 1, Number(match[3])];
   // setFullYear, unlike the constructor, does not read years 0-99 as 19xx.
-  const date = new Date(2000, 0, 1);
-  date.setFullYear(year, month, day);
-  if (date.getMonth() !== month || date.getDate() !== day) return null;
-  if (addDays) date.setFullYear(year, month, day + addDays);
-  return date;
+  const midnight = (d: number) => {
+    const date = new Date(2000, 0, 1);
+    date.setFullYear(year, month, d);
+    return date;
+  };
+  const start = midnight(day);
+  if (start.getMonth() !== month || start.getDate() !== day) return null;
+  return { start: start.getTime() / 1000, end: midnight(day + 1).getTime() / 1000 };
 }
 
 export function parseFilterQuery(query: string): ParsedFilter {
@@ -80,7 +84,7 @@ export function parseFilterQuery(query: string): ParsedFilter {
       (key === 'ext' && /^[a-z0-9]+$/i.test(lower)) ||
       (key === 'hidden' && ['yes', 'true', 'only', 'no', 'false'].includes(lower)) ||
       ((key === 'modified' || key === 'date') &&
-        /^(>=|<=|>|<|=)?\d{4}-\d{2}-\d{2}$/.test(lower) && dayStart(lower) !== null);
+        /^(>=|<=|>|<|=)?\d{4}-\d{2}-\d{2}$/.test(lower) && localDay(lower) !== null);
     if (valid) {
       conditions.push({
         raw: token,
@@ -103,10 +107,9 @@ export function engineFilterQuery(query: string): string {
   if (!/(modified|date):/i.test(query)) return query;
   return filterTokens(query).map((token) => {
     const match = /^(?:modified|date):(>=|<=|>|<|=)?(\d{4}-\d{2}-\d{2})$/i.exec(token);
-    const start = match && dayStart(match[2]);
-    const end = match && dayStart(match[2], 1);
-    if (!start || !end) return token;
-    return `modified:${match[1] ?? ''}@${start.getTime() / 1000},${end.getTime() / 1000}`;
+    const day = match && localDay(match[2]);
+    if (!match || !day) return token;
+    return `modified:${match[1] ?? ''}@${day.start},${day.end}`;
   }).join(' ');
 }
 

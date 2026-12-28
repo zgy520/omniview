@@ -71,9 +71,19 @@ const cases: [string, Child[]][] = [
   ['neighbours of the same kind', [tag('i', 'a'), tag('i', 'b'), 'c', tag('b', 'd'), tag('b', 'e')]],
   ['emphasis across other formats', [tag('strong', 'a', tag('u', 'b', tag('em', 'c')), tag('s', 'd')), tag('mark', tag('em', 'e'))]],
   ['stars inside code', [tag('strong', 'a', tag('code', 'x**y*z')), ' b']],
+  ['multiplication signs', ['2 * 3 * 4']],
+  ['literal stars between formatted runs', [tag('em', '版本'), ' * beta * ', tag('strong', '说明')]],
+  ['literal stars inside bold', [tag('strong', '2 * 3 * 4')]],
+  ['literal stars with wide spaces', ['版本　*　beta　*　说明']],
+  ['selection ends with a space', [tag('strong', 'bold '), ' and more']],
+  ['selection begins with a space', ['see ', tag('em', ' italic')]],
   ['label over an address with parentheses', [link(PAREN_URL, 'Java'), ' 后文']],
   ['bare address with parentheses', ['见 ', link(PAREN_URL, PAREN_URL), '。']],
   ['bold label', [link('https://example.org', tag('strong', '参考'))]],
+  ['unmatched closing bracket in label', [link(PAREN_URL, '参考]'), '。']],
+  ['unmatched opening bracket in formatted label', [link(PAREN_URL, tag('strong', '[参考'))]],
+  ['brackets, backslashes and adjacent links', [link(PAREN_URL, 'a\\]b[1]\\'), link('https://example.org', '参考[2]')]],
+  ['link syntax inside label', [link(PAREN_URL, '见](https://other.example)')]],
   ['partly formatted label', [link('https://example.org/a', '见', tag('em', '第 1 节'), tag('strong', tag('em', '!')))]],
   ['link inside bold italic', [tag('strong', tag('em', link(PAREN_URL, 'x')), 'y')]],
   ['bare address in bold', [tag('strong', link('https://example.org/a', 'https://example.org/a')), 'b']],
@@ -127,6 +137,7 @@ describe('inline formats survive saving and reopening (D4, D5)', () => {
   });
 
   it('exports plain text without stray marks', () => {
+    expect(cleanWysiwygForFileExport('版本 * beta * 说明 **2 * 3 * 4**', false)).toBe('版本 * beta * 说明 2 * 3 * 4');
     const md = '## **前*中*后**\n* ***重点*** 2*3\n```\n**raw**\n```\n[**J**](https://a.com/b_(c))';
     expect(cleanWysiwygForFileExport(md, false)).toBe(
       '前中后\n* 重点 2*3\n```\n**raw**\n```\n[J](https://a.com/b_(c))',
