@@ -3259,6 +3259,28 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           collect(toAdd);
           break;
         }
+        case 'add_to_canvas': {
+          const snapshotId = snapshotIdRef.current;
+          const entries: { uri: string; isDir: boolean }[] = [];
+          for (const name of targets) {
+            const known = name === item.name ? item : cache.findByName(name);
+            const found = known?.uri ? known
+              : (snapshotId && (await explorerClient.snapshotResolve(snapshotId, name).catch(() => null))?.item) || null;
+            // One that is gone by now is counted as left out, like a folder.
+            entries.push(found?.uri
+              ? { uri: found.uri, isDir: found.kind !== 'file' }
+              : { uri: '', isDir: true });
+          }
+          const added = await import('../canvas/addFiles')
+            .then(({ addFilesToCanvas }) => addFilesToCanvas(entries, {
+              defaultNotebookTitle: t('notes.default_notebook'),
+              defaultSectionTitle: t('notes.default_section'),
+              defaultPageTitle: t('notes.default_page'),
+            }))
+            .catch(() => false);
+          if (!added) setFileOpNotice(t('explorer.add_to_canvas_failed'), true);
+          break;
+        }
         case 'properties':
           // Metadata only — never creates a document session.
           setPropertiesItem(item);
@@ -3266,7 +3288,10 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       }
     },
     [
+      cache,
       collect,
+      setFileOpNotice,
+      t,
       compressSelectedToZip,
       copyOrCutSelected,
       extractZipEntry,

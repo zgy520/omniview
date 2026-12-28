@@ -313,6 +313,7 @@ registerCanvasBlock({
   extractSearchText: (block) => readJsonFields(block, ['title', 'excerpt']),
   render: (ctx) => (
     <DocRefBlock
+      pageId={ctx.pageId}
       payloadJson={ctx.block.payload_json}
       sourceUri={ctx.block.source_uri}
       sourceMissing={ctx.block.source_missing}

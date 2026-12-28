@@ -213,13 +213,17 @@ describe('excerpt notice', () => {
 
   it('never loses the excerpt when the page cannot be changed cleanly', async () => {
     const receipt = async (): Promise<ExcerptReceipt> => {
-      const request = { ...defaults, pageId: 'p1', title: 'a', sourceUri: 'file:///D:/a', excerpt: 'x' };
-      const res = await notesClient.appendDocRef(request);
-      return { pageId: 'p1', blockId: res.block.id, request };
+      const send = async (pageId: string): Promise<ExcerptReceipt> => {
+        const res = await notesClient.appendDocRef({
+          ...defaults, pageId, title: 'a', sourceUri: 'file:///D:/a', excerpt: 'x',
+        });
+        return { pageId, blockIds: [res.block.id], again: send };
+      };
+      return send('p1');
     };
     // Connected on the first page.
     const linked = await receipt();
-    edges = [{ from_block_id: 'other', to_block_id: linked.blockId } as CanvasEdgeDto];
+    edges = [{ from_block_id: 'other', to_block_id: linked.blockIds[0] } as CanvasEdgeDto];
     expect((await moveExcerpt(linked, 'p2')).removed).toBe(false);
     expect(stored.p1).toHaveLength(1);
     // Changed by another window between reading and deleting.

@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { contributeContextMenuItems } from '../../utils/contextMenuContributions';
 import { useStructuredSurface } from './structuredBookmarks';
+import { useExcerptItem } from './textExcerpt';
+import { selectionAt } from '../../utils/selectionAt';
 import { registerDocumentKeyHandler } from '../../utils/shortcut';
 import { parseProseDocument } from './utils/proseChapters';
 import { advancePastZeroLengthMatch, compileUserRegex } from '../../utils/userRegex';
@@ -83,6 +86,7 @@ export function ProseReaderView({
   onJumpToSourceLine,
 }: ProseReaderViewProps) {
   const { t, i18n } = useTranslation('common');
+  const excerptItem = useExcerptItem();
   const [fontFamily, setFontFamily] = useState<'sans' | 'serif'>('serif');
   const [widthMode, setWidthMode] = useState<MarkdownWidthMode>('standard');
   const [tocOpen, setTocOpen] = useState<boolean>(true);
@@ -270,6 +274,16 @@ export function ProseReaderView({
           ref={scrollRef}
           tabIndex={0}
           onScroll={handleScroll}
+          onContextMenu={(e) => {
+            const picked = selectionAt(e.currentTarget, e.target);
+            const line = picked?.start?.closest<HTMLElement>('[data-bm-line]')?.dataset.bmLine;
+            if (!picked || line === undefined) return;
+            contributeContextMenuItems([
+              { id: 'prose-copy', objectOnly: true, label: t('text_viewer.md_ctx_copy'),
+                run: () => void navigator.clipboard?.writeText(picked.text).catch(() => {}) },
+              ...excerptItem(picked.text, { line: Number(line) }, true),
+            ]);
+          }}
           className="min-h-0 flex-1 overflow-y-auto px-6 py-8 outline-none"
         >
           <article

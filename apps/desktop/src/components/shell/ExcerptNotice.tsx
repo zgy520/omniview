@@ -83,6 +83,12 @@ export function ExcerptNotice({ onOpen }: { onOpen: (pageId: string, blockId: st
   if (!receipt) return null;
 
   const page = tree?.pages.find((item) => item.id === receipt.pageId);
+  const { files } = receipt;
+  const message = !page ? t(files ? 'notes.saved' : 'notes.excerpt_sent')
+    : files && outcome === 'sent' ? t('notes.files_added_to', { page: page.title, count: files.added })
+      : files && outcome === 'move_failed' ? t('notes.files_move_failed', { page: page.title })
+        : files && outcome === 'copied' ? t('notes.files_copied_to', { page: page.title })
+          : t(MESSAGE[outcome], { page: page.title });
   const needle = query.trim().toLowerCase();
   const choices = !picking || !tree ? [] : tree.pages
     .map((item) => {
@@ -119,7 +125,12 @@ export function ExcerptNotice({ onOpen }: { onOpen: (pageId: string, blockId: st
     >
       <div className="flex items-start gap-2">
         <div role="status" data-testid="excerpt-notice-text" className="min-w-0 flex-1 wrap-anywhere">
-          {page ? t(MESSAGE[outcome], { page: page.title }) : t('notes.excerpt_sent')}
+          {message}
+          {files && files.skipped > 0 && (
+            <div data-testid="excerpt-notice-skipped" className="mt-0.5 text-[var(--ov-muted)]">
+              {t('notes.files_skipped', { count: files.skipped })}
+            </div>
+          )}
         </div>
         <button
           type="button"
@@ -191,7 +202,7 @@ export function ExcerptNotice({ onOpen }: { onOpen: (pageId: string, blockId: st
           disabled={moving}
           onClick={() => {
             show(null);
-            onOpen(receipt.pageId, receipt.blockId);
+            onOpen(receipt.pageId, receipt.blockIds[0]!);
           }}
           className="rounded bg-[var(--ov-fg)] px-2.5 py-1 text-[11px] font-medium text-[var(--ov-bg)] transition-opacity hover:opacity-85 disabled:opacity-40"
         >

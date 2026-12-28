@@ -105,6 +105,7 @@ Notebook（笔记本） → Section（分区） → Page（无限画布页）
 | `table` 表格 | `rows`：字符串二维数组，首行为表头，最多 200 行、26 列 |
 | `image` 图片 | 新增 `crop`：`x`、`y`、`w`、`h`，为原图 0 到 1 的比例，原图文件不变 |
 | 连线 `style_json` | 新增 `arrows`（`none` / `end` / `both`，默认 `end`）、`color`、`dashed`、`thick` |
+| `doc_ref` 摘录（P2-39） | 新增 `attachmentId`：来源的托管缩略图。它只是预览，来源删除后卡片仍标为缺失 |
 
 - `color` 取预设名或 `#rrggbb`，非法值按默认色显示。
 - 分区框不保存成员列表：完全位于框内的块随框移动。成员关系只由位置决定，两个窗口不会各执一词。

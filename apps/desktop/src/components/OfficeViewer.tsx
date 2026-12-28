@@ -23,7 +23,7 @@ import { useReadingProgress } from '../utils/readingProgress';
 import { DocumentPropertiesModal, type DocumentPropertyRow } from './DocumentPropertiesModal';
 import { DocxReaderView } from './office/DocxReaderView';
 import { LegacyUnsupportedCard } from './office/LegacyUnsupportedCard';
-import { parsePersistedOfficeState } from './office/officeHelpers';
+import { parsePersistedOfficeState, type OfficeExcerpt, type OfficeExcerptRef } from './office/officeHelpers';
 import { PptxStageView } from './office/PptxStageView';
 import { SpreadsheetCanvasView, type SheetJump } from './office/SpreadsheetCanvasView';
 
@@ -53,6 +53,7 @@ function officeAnchor(info: OfficeDocumentInfo, at: OfficePosition): AnchorCoord
 }
 
 const MAX_PPTX_SLIDE_CACHE = 12;
+const MAX_EXCERPT_CHARS = 2000;
 const PPTX_PREFETCH_DELAY_MS = 60;
 
 export function OfficeViewer({ tab }: OfficeViewerProps) {
@@ -222,6 +223,38 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
     };
   }, [tab.doc_id, persistOfficeState]);
 
+  const excerptRef: OfficeExcerptRef = useRef(null);
+  const sendExcerpt = useCallback(({ text, at }: OfficeExcerpt) => {
+    const { info: shown, ...current } = latestRef.current;
+    if (!shown) return;
+    const pos = { ...current, ...at };
+    const loc =
+      shown.kind === 'pptx'
+        ? t('office_viewer.excerpt_slide', { index: pos.slideIndex + 1 })
+        : shown.kind === 'spreadsheet'
+          ? t('office_viewer.excerpt_sheet_cell', {
+              sheet: pos.sheetIndex + 1,
+              row: pos.selectedRow + 1,
+              col: pos.selectedCol + 1,
+            })
+          : t('office_viewer.excerpt_paragraph', { index: pos.paragraphIndex + 1 });
+    void appendDocRefToCanvas({
+      title: tab.metadata.title,
+      ...excerptSource(tab),
+      sourceUri: tab.uri,
+      viewerKind: 'office',
+      // An empty cell or a slide of pictures has no words. The card then says where it leads.
+      excerpt: text.trim() ? text.slice(0, MAX_EXCERPT_CHARS) : `${tab.metadata.title} — ${loc}`,
+      lineHint: 1 + (shown.kind === 'pptx' ? pos.slideIndex : shown.kind === 'docx' ? pos.paragraphIndex : pos.selectedRow),
+      anchor: officeAnchor(shown, pos),
+      defaults: {
+        defaultNotebookTitle: t('notes.default_notebook'),
+        defaultSectionTitle: t('notes.default_section'),
+        defaultPageTitle: t('notes.default_page'),
+      },
+    }).catch(() => {});
+  }, [t, tab]);
+
   // Register excerpt-to-canvas command so Office files participate in the Ctrl+K cross-pillar workflow.
   useEffect(() => {
     if (!info || info.kind === 'legacy_unsupported') return;
@@ -230,35 +263,13 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
         id: 'office.excerpt_to_canvas',
         label: t('notes.excerpt_to_canvas'),
         group: t('notes.palette_group'),
-        run: () => {
-          const loc =
-            info.kind === 'pptx'
-              ? t('office_viewer.excerpt_slide', { index: slideIndex + 1 })
-              : info.kind === 'spreadsheet'
-                ? t('office_viewer.excerpt_sheet_cell', {
-                    sheet: sheetIndex + 1,
-                    row: selectedRow + 1,
-                    col: selectedCol + 1,
-                  })
-                : t('office_viewer.excerpt_paragraph', { index: paragraphIndex + 1 });
-          void appendDocRefToCanvas({
-            title: tab.metadata.title,
-            ...excerptSource(tab),
-            sourceUri: tab.uri,
-            viewerKind: 'office',
-            excerpt: `${tab.metadata.title} — ${loc}`,
-            lineHint: info.kind === 'pptx' ? slideIndex + 1 : info.kind === 'docx' ? paragraphIndex + 1 : selectedRow + 1,
-            anchor: officeAnchor(info, { sheetIndex, selectedRow, selectedCol, paragraphIndex, slideIndex }),
-            defaults: {
-              defaultNotebookTitle: t('notes.default_notebook'),
-              defaultSectionTitle: t('notes.default_section'),
-              defaultPageTitle: t('notes.default_page'),
-            },
-          });
-        },
+        run: () => void (async () => {
+          const quoted = await Promise.resolve(excerptRef.current?.()).catch(() => null);
+          sendExcerpt(quoted ?? { text: '' });
+        })(),
       },
     ]);
-  }, [info, paragraphIndex, selectedCol, selectedRow, sheetIndex, slideIndex, t, tab.doc_id, tab.metadata.title, tab.uri]);
+  }, [info, sendExcerpt, t, tab.doc_id]);
 
   // Excerpt cards. The table and document views own their scroll position, so they are handed
   // the target, with a counter that makes following the same card twice work.
@@ -522,6 +533,8 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
         <SpreadsheetCanvasView
           docId={tab.doc_id}
           progress={progress}
+          excerptRef={excerptRef}
+          onExcerpt={sendExcerpt}
           info={info}
           jump={cellJump}
           initialSheetIndex={sheetIndex}
@@ -559,6 +572,8 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
           docId={tab.doc_id}
           info={info}
           jump={paragraphJump}
+          excerptRef={excerptRef}
+          onExcerpt={sendExcerpt}
           outlineOpen={outlineOpen}
           onToggleOutline={(open) => { progress.accept(); setOutlineOpen((o) => (open !== undefined ? open : !o)); }}
           paragraphIndex={paragraphIndex}
@@ -591,6 +606,8 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
       <PptxStageView
         docId={tab.doc_id}
         reserveAction={progress.reserve}
+        excerptRef={excerptRef}
+        onExcerpt={sendExcerpt}
         info={info}
         slideIndex={slideIndex}
         activeSlide={slideError ? null : activeSlide}

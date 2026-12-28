@@ -162,6 +162,8 @@ export interface DocRefPayload {
   viewerKind?: string;
   excerpt: string;
   lineHint?: number | null;
+  /** A small picture of the source, stored in the notes library. */
+  attachmentId?: string;
   sourceMissing?: boolean;
 }
 
@@ -323,6 +325,7 @@ export function parseDocRefPayload(raw: string, fallbackUri?: string | null): Do
     viewerKind: typeof obj.viewerKind === 'string' ? obj.viewerKind : 'doc',
     excerpt: typeof obj.excerpt === 'string' ? obj.excerpt : '',
     lineHint: typeof obj.lineHint === 'number' && Number.isFinite(obj.lineHint) ? obj.lineHint : null,
+    ...(typeof obj.attachmentId === 'string' && obj.attachmentId ? { attachmentId: obj.attachmentId } : {}),
     sourceMissing: Boolean(obj.sourceMissing),
   };
 }
@@ -447,9 +450,12 @@ export function parseFramePayload(raw: string): FramePayload {
  * Lossless block position lock helper (`payload_json.locked`).
  * Preserves all other fields verbatim so unknown plugin block schemas stay intact.
  */
-/** Whether the page holds its own copy of the media, so losing the original changes nothing. */
-export function hasManagedCopy(block: { payload_json: string; attachment_ids: string[] }): boolean {
-  if (block.attachment_ids.length === 0) return false;
+/**
+ * Whether the page holds its own copy of the media, so losing the original changes nothing.
+ * The picture on an excerpt card is only a preview: the card still needs its source.
+ */
+export function hasManagedCopy(block: { block_type: string; payload_json: string; attachment_ids: string[] }): boolean {
+  if (block.attachment_ids.length === 0 || block.block_type === 'doc_ref') return false;
   return safeJsonParse<{ storageMode?: string }>(block.payload_json, {}).storageMode !== 'linked';
 }
 

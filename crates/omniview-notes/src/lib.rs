@@ -479,7 +479,12 @@ impl NotesPort for NotesService {
         let mut page = self.storage.load_page(&args.page_id, &self.device_id)?;
         page.blocks.iter_mut().for_each(doc_ref::upgrade_doc_ref);
         // Older versions marked a block missing when only the imported original was deleted.
-        for block in page.blocks.iter_mut().filter(|b| b.source_missing) {
+        // The picture on an excerpt card is a preview, not a copy: the card needs its source.
+        for block in page
+            .blocks
+            .iter_mut()
+            .filter(|b| b.source_missing && b.block_type != "doc_ref")
+        {
             block.source_missing = !self.has_own_copy(block);
         }
         Ok(page)
@@ -2552,6 +2557,34 @@ mod tests {
         assert_eq!(img_res.block.block_type, "image");
         assert_eq!(img_res.block.attachment_ids.len(), 1);
         assert!(img_res.block.y > ref_res.block.y);
+
+        // A preview picture on the excerpt card does not stand in for a deleted source, while a
+        // picture the page owns does.
+        for block in [ref_res.block, img_res.block.clone()] {
+            svc.save_page_patch(NotesSavePagePatchArgs {
+                page_id: ref_res.page_id.clone(),
+                viewport: None,
+                upsert_blocks: vec![CanvasBlockDto {
+                    attachment_ids: img_res.block.attachment_ids.clone(),
+                    source_missing: true,
+                    ..block
+                }],
+                delete_block_ids: vec![],
+                upsert_edges: vec![],
+                delete_edge_ids: vec![],
+                expected_deletes: None,
+                source_view_id: None,
+            })
+            .unwrap();
+        }
+        let page = svc
+            .load_page(NotesLoadPageArgs {
+                page_id: ref_res.page_id,
+            })
+            .unwrap();
+        for block in page.blocks {
+            assert_eq!(block.source_missing, block.block_type == "doc_ref");
+        }
     }
 
     #[test]

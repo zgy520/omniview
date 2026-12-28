@@ -11,6 +11,7 @@ import type {
 } from '../../../types/engine';
 import { useInlineLimit } from '../structuredViewPrefs';
 import { useStructuredSurface } from '../structuredBookmarks';
+import { MAX_EXCERPT_CHARS, useExcerptItem } from '../textExcerpt';
 import { formatJsonPath, formatJsonPointer, type JsonPathSegment } from '../utils/jsonAst';
 import {
   cutInline,
@@ -386,6 +387,7 @@ export function LargeJsonTreeView({
     }
   };
 
+  const excerptItem = useExcerptItem();
   const handleCopyLazyNode = async (node: JsonLazyChild, pretty: boolean) => {
     const slice = await engineClient.textJsonReadNode(
       docId,
@@ -476,6 +478,12 @@ export function LargeJsonTreeView({
                   const copy = (text: string) => void navigator.clipboard?.writeText(text).then(() => flashCopied(text)).catch(() => {});
                   contributeContextMenuItems([
                     { id: 'json-value', label: t('text_viewer.json_copy_value'), run: () => void handleCopyLazyNode(child, true) },
+                    ...excerptItem(async () => {
+                      const slice = await engineClient.textJsonReadNode(
+                        docId, child.start_byte, child.end_byte, MAX_EXCERPT_CHARS * 4,
+                      );
+                      return child.key !== null ? `${JSON.stringify(child.key)}: ${slice.content}` : slice.content;
+                    }, { line: -1, byte: child.start_byte }),
                     { id: 'json-path', group, label: t('text_viewer.json_copy_path'), run: () => copy(childPath) },
                     { id: 'json-pointer', group, label: t('text_viewer.json_copy_pointer'), run: () => copy(childPointer) },
                     ...(isContainer ? [{ id: 'json-toggle', label: t(isOpen ? 'explorer.collapse' : 'explorer.expand'), run: () => toggleNode(childKey, child) }] : []),

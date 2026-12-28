@@ -2,6 +2,7 @@ import { contributeContextMenuItems } from '../../utils/contextMenuContributions
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useStructuredSurface } from './structuredBookmarks';
+import { useExcerptItem } from './textExcerpt';
 import type { CollationKind } from '../../generated/core';
 import type {
   CsvColumnStats,
@@ -109,6 +110,7 @@ export function CsvTableView({
   skippedOversizedRecords = 0,
 }: CsvTableViewProps) {
   const { t, i18n } = useTranslation('common');
+  const excerptItem = useExcerptItem();
   // Rows come from the hosting virtual scroller (only the visible window is rendered), so
   // cells may use the full chosen inline limit.
   const inlineLimit = useInlineLimit();
@@ -718,6 +720,7 @@ export function CsvTableView({
                         setSelectedCell({ rowLineNumber: row.lineNumber, colIndex: cIdx, colLabel: colLabels[cIdx] ?? '' });
                         contributeContextMenuItems([
                           { id: 'cell-copy', label: t('text_viewer.csv_copy_cell'), run: () => void navigator.clipboard?.writeText(cell).catch(() => {}) },
+                          ...excerptItem(cell, { line: row.lineNumber }),
                           { id: 'sort-asc', label: t('office_viewer.sort_asc'), run: () => applySort({ colIndex: cIdx, dir: 'asc' }) },
                           { id: 'sort-desc', label: t('office_viewer.sort_desc'), run: () => applySort({ colIndex: cIdx, dir: 'desc' }) },
                           ...(cell.trim() ? [{ id: 'filter-value', label: t('menu.filter_value'), run: () => handleFilterChange(cell) }] : []),

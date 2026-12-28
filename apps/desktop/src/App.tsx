@@ -677,11 +677,12 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
       if (view?.kind !== 'document') return;
       const tab = state.tabs.find((item) => item.doc_id === view.docId);
       if (tab?.uri !== uri) return;
+      const changed = contentDiffers(view.docId, source?.canonicalKey);
       const located = new Promise<boolean>((resolve) => {
         if (!textPosition(anchor)) resolve(false);
-        publishViewerJump({ uri, anchor, excerpt: source?.excerpt, onLocated: resolve }, view.docId);
+        publishViewerJump({ uri, anchor, excerpt: source?.excerpt, changed, onLocated: resolve }, view.docId);
       });
-      if (await contentDiffers(view.docId, source?.canonicalKey) && !(await located)) {
+      if (await changed && !(await located)) {
         showShellToast(t('notes.docref_source_changed'));
       }
     },

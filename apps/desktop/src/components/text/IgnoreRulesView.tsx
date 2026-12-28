@@ -1,7 +1,9 @@
 import { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useTransientHint } from '../../hooks/useTransientHint';
+import { contributeContextMenuItems } from '../../utils/contextMenuContributions';
 import { useStructuredSurface } from './structuredBookmarks';
+import { useExcerptItem } from './textExcerpt';
 import {
   parseIgnoreDocument,
   testIgnorePath,
@@ -60,6 +62,7 @@ export function IgnoreRulesView({
   onJumpToSourceLine,
 }: IgnoreRulesViewProps) {
   const { t } = useTranslation('common');
+  const excerptItem = useExcerptItem();
   const [filterKind, setFilterKind] = useState<IgnoreFilterKind>('all');
   const [filterQuery, setFilterQuery] = useState<string>('');
   const [collapsedSections, setCollapsedSections] = useState<Set<string>>(() => new Set());
@@ -203,6 +206,7 @@ export function IgnoreRulesView({
         }}
         data-testid={`ignore-rule-row-${rule.lineNumber}`}
         data-bm-line={rule.lineNumber}
+        onContextMenu={() => contributeContextMenuItems(excerptItem(rule.effectivePattern, { line: rule.lineNumber }))}
         className={`group flex flex-col gap-1 border-b border-[var(--ov-border-subtle)] px-3 py-2 last:border-b-0 transition-colors ${
           isWinningHit
             ? 'bg-amber-500/15 ring-1 ring-inset ring-amber-500/40'

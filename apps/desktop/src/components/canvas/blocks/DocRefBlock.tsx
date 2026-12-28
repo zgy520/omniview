@@ -1,8 +1,10 @@
 import { useTranslation } from 'react-i18next';
+import { buildNotesAssetUrl } from '../../../services/assets';
 import { isLightweightEditableExt } from '../../../utils/lightweightEditing';
 import { parseDocRefPayload } from '../blockSchemas';
 
 export interface DocRefBlockProps {
+  pageId: string;
   payloadJson: string;
   sourceUri?: string | null;
   sourceMissing?: boolean;
@@ -27,6 +29,7 @@ function refBasenameFromUri(uri: string): string | null {
  * Preserves the excerpt snapshot even when the source file is moved or deleted.
  */
 export function DocRefBlock({
+  pageId,
   payloadJson,
   sourceUri,
   sourceMissing,
@@ -97,7 +100,17 @@ export function DocRefBlock({
         </div>
       )}
 
-      <blockquote className="min-h-0 flex-1 overflow-auto border-s-2 border-[var(--ov-border)] ps-2 text-[11px] leading-relaxed whitespace-pre-wrap wrap-anywhere text-[var(--ov-fg)]">
+      {payload.attachmentId && (
+        <img
+          src={buildNotesAssetUrl(pageId, payload.attachmentId)}
+          alt=""
+          loading="lazy"
+          draggable={false}
+          data-testid="canvas-docref-picture"
+          className="min-h-0 min-w-0 flex-1 rounded object-contain"
+        />
+      )}
+      <blockquote className={`${payload.attachmentId ? 'max-h-12 shrink-0' : 'min-h-0 flex-1'} overflow-auto border-s-2 border-[var(--ov-border)] ps-2 text-[11px] leading-relaxed whitespace-pre-wrap wrap-anywhere text-[var(--ov-fg)]`}>
         {payload.excerpt}
       </blockquote>
 

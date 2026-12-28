@@ -129,8 +129,9 @@ export function useStructuredSurface(enabled: boolean, prepare?: Prepare, option
 }
 
 type Anchor = Extract<DocBookmarkItem['anchor'], {kind:'text_byte_range'}>;
-export function structuredCapability(docId: number, surface: Surface, encoding: string, totalLines: number, fileSize: number,
-  reached: (line: number) => void, unavailable: () => void): BookmarkCapability {
+
+/** Turns what a structured view shows into positions in the source file. */
+export function sourceLocator(docId: number, encoding: string, totalLines: number, fileSize: number) {
   async function sourceLine(n: number, full = false, needEnd = true) {
     const [row] = await engineClient.textReadLines(docId, [n], 0, full ? 8192 : 120);
     if (!row || row.line_number !== n || row.clipped_start || (needEnd && row.line_bytes_exact === false)) return null;
@@ -184,6 +185,12 @@ export function structuredCapability(docId: number, surface: Surface, encoding: 
       (row.line_bytes_exact !== false || n !== totalLines - 1)) return null;
     return { ...lineBookmark(row), anchor: {kind:'text_byte_range' as const, start_byte:offset, end_byte:offset, line_hint:n} };
   }
+  return { sourceLine, lazyBase, capturePoint };
+}
+
+export function structuredCapability(docId: number, surface: Surface, encoding: string, totalLines: number, fileSize: number,
+  reached: (line: number) => void, unavailable: () => void): BookmarkCapability {
+  const { sourceLine, lazyBase, capturePoint } = sourceLocator(docId, encoding, totalLines, fileSize);
   async function resolve(anchor: Anchor): Promise<SourcePoint | null> {
     const line = anchor.line_hint;
     if (line == null) return null;

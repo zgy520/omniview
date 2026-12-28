@@ -28,6 +28,7 @@ import {
   registerDismissible,
   registerDocumentKeyHandler,
 } from '../../utils/shortcut';
+import { useExcerptItem } from './textExcerpt';
 import { MarkdownTocPanel, type MarkdownTocItem } from './MarkdownTocPanel';
 import { useCtrlWheelZoom } from '../../hooks/useCtrlWheelZoom';
 import {
@@ -1309,10 +1310,13 @@ export function MarkdownViewerPane({
     setHoverHref(target && target.kind !== 'unsupported' ? displayMarkdownLink(href) : null);
   };
 
+  const excerptItem = useExcerptItem();
   // Reader entries for the shell's context menu, which lists them above its file actions.
   const handleReaderContextMenu = (e: ReactMouseEvent<HTMLElement>) => {
     const target = e.target as Element | null;
-    const article = articleRef.current;
+    const article = articleRef.current ?? target?.closest?.('.ov-markdown') ?? null;
+    // In chunked mode the handler also covers the table of contents, which is not the article.
+    if (!article) return;
     const range = window.getSelection();
     const selectedText = range?.anchorNode && range.focusNode && article?.contains(range.anchorNode) &&
       article.contains(range.focusNode) && target && range.rangeCount && range.getRangeAt(0).intersectsNode(target)
@@ -1330,8 +1334,14 @@ export function MarkdownViewerPane({
     const items: ContextMenuContribution[] = [];
     if (selection) {
       items.push({ id: 'md-copy', label: t('text_viewer.md_ctx_copy'), run: () => writeClipboard(selectedText) });
+      const start = range!.getRangeAt(0).startContainer;
+      const block = (start instanceof Element ? start : start.parentElement)?.closest<HTMLElement>('[data-source-line]');
+      items.push(...excerptItem(selection, { line: Number(block?.dataset.sourceLine ?? 0) }));
     }
-    items.push({ id: 'md-select-all', label: t('text_viewer.md_ctx_select_all'), run: selectArticle });
+    // Only the blocks on screen exist in chunked mode, so there is no whole article to select.
+    if (articleRef.current) {
+      items.push({ id: 'md-select-all', label: t('text_viewer.md_ctx_select_all'), run: selectArticle });
+    }
     if (selection && onFindText) {
       items.push({
         id: 'md-find-selection',
@@ -1625,6 +1635,7 @@ export function MarkdownViewerPane({
           if (bookmarkLineRef?.current?.() == null) clearBookmarkLine();
         }}
         onWheelCapture={clearBookmarkLine}
+        onContextMenu={chunkedMode ? handleReaderContextMenu : undefined}
         className="ov-md-stage relative flex min-h-0 min-w-0 flex-1"
         data-side={tocSide}
         data-open={tocOpen && tocItems.length > 0}

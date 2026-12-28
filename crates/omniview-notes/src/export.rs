@@ -687,6 +687,11 @@ fn render_block_markdown(
                 .unwrap_or("Reference");
             let excerpt = text("excerpt").unwrap_or("");
             let mut out = String::new();
+            // The attachment is a preview of the source. It is shown, not linked as the source.
+            let picture = att_id.and_then(|id| att_paths.get(id)).map(String::as_str);
+            if picture.is_some() {
+                out.push_str(&format!("!{}\n\n", md_link("", picture)));
+            }
             if !excerpt.is_empty() {
                 for line in excerpt.lines() {
                     out.push_str("> ");
@@ -694,7 +699,8 @@ fn render_block_markdown(
                     out.push('\n');
                 }
             }
-            out.push_str(&format!("- Source: {}", md_link(title, target)));
+            let source = address.filter(|uri| is_web_address(uri));
+            out.push_str(&format!("- Source: {}", md_link(title, source)));
             if let Some(ref anchor) = block.anchor_json {
                 out.push_str(&format!(" (`{anchor}`)"));
             }
@@ -1450,6 +1456,41 @@ mod tests {
             "| Name | A\\|B |\n| --- | --- |\n| two<br>lines |  |"
         );
         assert_eq!(render("table", serde_json::json!({"rows": []})), "");
+    }
+
+    #[test]
+    fn excerpt_picture_is_shown_but_not_taken_for_the_source() {
+        let mut block = CanvasBlockDto {
+            id: "b".into(),
+            page_id: "p".into(),
+            block_type: "doc_ref".into(),
+            x: 0.0,
+            y: 0.0,
+            w: 10.0,
+            h: 10.0,
+            z_index: 0,
+            payload_json: r#"{"title":"cat.png","excerpt":"cat","attachmentId":"a"}"#.into(),
+            attachment_ids: vec!["a".into()],
+            file_id: None,
+            canonical_key: None,
+            source_uri: Some("file:///C:/Users/me/cat.png".into()),
+            anchor_json: None,
+            source_missing: false,
+            fallback_text: None,
+            schema_version: 2,
+            updated_at: 0,
+        };
+        let paths = BTreeMap::from([("a".to_string(), "assets/a.webp".to_string())]);
+        assert_eq!(
+            render_block_markdown(&block, &paths, &BTreeMap::new()),
+            "![](assets/a.webp)\n\n> cat\n- Source: cat.png"
+        );
+        block.attachment_ids.clear();
+        block.payload_json = r#"{"title":"cat.png","excerpt":"cat"}"#.into();
+        assert_eq!(
+            render_block_markdown(&block, &BTreeMap::new(), &BTreeMap::new()),
+            "> cat\n- Source: cat.png"
+        );
     }
 
     #[test]

@@ -19,6 +19,7 @@ import {
   IconFolderOpen,
   IconFolderPlus,
   IconInfo,
+  IconNotes,
   IconPencil,
   IconRefresh,
   IconScissors,
@@ -56,6 +57,8 @@ function contextActionIcon(id: ExplorerContextActionId): ReactNode {
       return <IconTrash size={13} className="shrink-0 text-[var(--ov-muted)]" />;
     case 'delete_permanent':
       return <IconTrash size={13} className="shrink-0 text-[var(--ov-danger)]" />;
+    case 'add_to_canvas':
+      return <IconNotes size={13} className="shrink-0 text-[var(--ov-muted)]" />;
     case 'collect':
       return <IconCollection size={13} className="shrink-0 text-[var(--ov-muted)]" />;
     case 'reveal':
@@ -356,7 +359,7 @@ export function ExplorerOverlays({
             const archiveGroup = allActions.filter((a) => a.id === 'compress_zip' || a.id === 'extract_here' || a.id === 'extract_to_folder');
             const deleteGroup = allActions.filter((a) => a.id === 'delete_trash' || a.id === 'delete_permanent');
             const pathGroup = allActions.filter((a) => a.id === 'copy_name' || a.id === 'copy_path' || a.id === 'reveal');
-            const metaGroup = allActions.filter((a) => a.id === 'properties' || a.id === 'collect');
+            const metaGroup = allActions.filter((a) => a.id === 'properties' || a.id === 'add_to_canvas' || a.id === 'collect');
             return (
               <>
                 {openGroup.map(renderItem)}

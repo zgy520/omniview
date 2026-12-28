@@ -13,6 +13,11 @@ export interface ViewerJump {
   uri: string;
   anchor: AnchorCoordinate;
   excerpt?: string;
+  /**
+   * Whether the source changed since. An excerpt taken from a rendered view can read differently
+   * from the source, so its absence there alone is no reason to look for it elsewhere.
+   */
+  changed?: Promise<boolean>;
   /** Text viewers can compare the excerpt. Told whether the place shown really holds it. */
   onLocated?: (certain: boolean) => void;
 }

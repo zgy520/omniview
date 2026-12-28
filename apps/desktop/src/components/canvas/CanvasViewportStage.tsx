@@ -52,6 +52,7 @@ import {
   type ShapeKind,
 } from './blockSchemas';
 import { fitImageInitialBox, probeImageDimensions } from './imageSizing';
+import { fileBlockContent } from './fileBlocks';
 import { getLargeMediaThresholdBytes, usePhase2Prefs } from '../../services/phase2Prefs';
 import {
   blockSupportsInlineEdit,
@@ -1105,66 +1106,9 @@ export function CanvasViewportStage({
           mode,
           mime: probe.mime,
         });
-        if (kind === 'image') {
-          insertBlock(
-            'image',
-            {
-              attachmentId: res.attachment.id,
-              mime: res.attachment.mime,
-              caption: '',
-              rotation: 0,
-              autoSizePending: true,
-            },
-            {
-              wx: pos?.wx,
-              wy: pos?.wy,
-              w: 360,
-              h: 240,
-              attachmentIds: [res.attachment.id],
-              sourceUri: probe.uri,
-            },
-          );
-        } else if (kind === 'audio') {
-          insertBlock(
-            'audio',
-            {
-              attachmentId: res.attachment.id,
-              title: probe.title,
-              mime: res.attachment.mime,
-              storageMode: res.attachment.storage_mode,
-              sizeBytes: probe.size_bytes,
-              timestamps: [],
-            },
-            {
-              wx: pos?.wx,
-              wy: pos?.wy,
-              w: 300,
-              h: 180,
-              attachmentIds: [res.attachment.id],
-              sourceUri: probe.uri,
-            },
-          );
-        } else if (kind === 'video') {
-          insertBlock(
-            'video',
-            {
-              attachmentId: res.attachment.id,
-              title: probe.title,
-              mime: res.attachment.mime,
-              storageMode: res.attachment.storage_mode,
-              sizeBytes: res.attachment.size_bytes,
-              timestamps: [],
-            },
-            {
-              wx: pos?.wx,
-              wy: pos?.wy,
-              w: 340,
-              h: 260,
-              attachmentIds: [res.attachment.id],
-              sourceUri: probe.uri,
-            },
-          );
-        }
+        if (kind === 'file') return;
+        const { type, payload, w, h, attachmentIds } = fileBlockContent(probe, res.attachment);
+        insertBlock(type, payload, { wx: pos?.wx, wy: pos?.wy, w, h, attachmentIds, sourceUri: probe.uri });
       } catch {
         setNoticeError(t('notes.save_failed'));
       }
@@ -1172,49 +1116,14 @@ export function CanvasViewportStage({
     [insertBlock, pageId, t],
   );
 
+  const importFileUrisAtRef = useRef<(uris: string[], wx: number, wy: number) => Promise<void>>(async () => {});
   const handleImportPickedFiles = useCallback(async (dropPos?: { wx: number; wy: number }) => {
     const uris = await systemClient.pickFileUris();
     if (uris.length === 0) return;
     setNoticeError(null);
-    const basePos = dropPos ?? resolveInsertPosition(320, 200);
-    const largeQueue: Array<{ probe: NotesProbeFileResult; pos?: { wx: number; wy: number } }> = [];
-    for (let i = 0; i < uris.length; i += 1) {
-      const uri = uris[i]!;
-      const pos = { wx: basePos.wx + i * 24, wy: basePos.wy + i * 24 };
-      if (uri.split(/[?#]/)[0]?.endsWith('/')) {
-        setNoticeError(t('notes.drop_folder_unsupported'));
-        continue;
-      }
-      try {
-        const probe = await notesClient.probeFileUri(uri);
-        const kind = classifyMediaKind(probe.mime, probe.title);
-        if (kind === 'file') {
-          const dot = probe.title.lastIndexOf('.');
-          const ext = dot > 0 ? probe.title.slice(dot + 1).toLowerCase() : '';
-          insertBlock(
-            'file',
-            {
-              title: probe.title,
-              ext,
-              sizeBytes: probe.size_bytes,
-            },
-            { wx: pos?.wx, wy: pos?.wy, w: 260, h: 112, sourceUri: probe.uri },
-          );
-          continue;
-        }
-        if ((kind === 'audio' || kind === 'video') && probe.size_bytes > getLargeMediaThresholdBytes()) {
-          largeQueue.push({ probe, pos });
-          continue;
-        }
-        await ingestFileUriWithMode(probe, 'managed', pos);
-      } catch {
-        setNoticeError(t('notes.save_failed'));
-      }
-    }
-    if (largeQueue.length > 0) {
-      setPendingLargeMediaQueue((prev) => [...prev, ...largeQueue]);
-    }
-  }, [ingestFileUriWithMode, insertBlock, resolveInsertPosition, t]);
+    const at = dropPos ?? resolveInsertPosition(320, 200);
+    await importFileUrisAtRef.current(uris, at.wx, at.wy);
+  }, [resolveInsertPosition]);
 
   // Cleared before the recorder hook below stops, so a recording cut short by leaving this
   // page is written to storage instead of to a canvas that no longer exists.
@@ -3012,13 +2921,8 @@ export function CanvasViewportStage({
           const probe = await notesClient.probeFileUri(uri);
           const kind = classifyMediaKind(probe.mime, probe.title);
           if (kind === 'file') {
-            const dot = probe.title.lastIndexOf('.');
-            const ext = dot > 0 ? probe.title.slice(dot + 1).toLowerCase() : '';
-            insertBlock(
-              'file',
-              { title: probe.title, ext, sizeBytes: probe.size_bytes, uri: probe.uri },
-              { wx: pos.wx, wy: pos.wy, w: 260, h: 120, sourceUri: probe.uri },
-            );
+            const { type, payload, w, h } = fileBlockContent(probe, null);
+            insertBlock(type, payload, { wx: pos.wx, wy: pos.wy, w, h, sourceUri: probe.uri });
           } else if (
             (kind === 'audio' || kind === 'video') &&
             probe.size_bytes > getLargeMediaThresholdBytes()
@@ -3038,6 +2942,7 @@ export function CanvasViewportStage({
     },
     [ingestFileUriWithMode, insertBlock, t],
   );
+  importFileUrisAtRef.current = importFileUrisAt;
 
   useEffect(() => {
     return registerCanvasOsDropHandler({

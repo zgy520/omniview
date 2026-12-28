@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useStructuredSurface, type SourcePoint } from './structuredBookmarks';
+import { useExcerptItem } from './textExcerpt';
 import { useTranslation } from 'react-i18next';
 import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 import {
@@ -177,6 +178,7 @@ export function JsonTreeView({
   const [selectedPath, setSelectedPath] = useState<string>('$');
   const [selectedNode, setSelectedNode] = useState<JsonAstNode | null>(null);
   const [copiedNotice, showCopied] = useTransientHint<string>(1500);
+  const excerptItem = useExcerptItem();
   const [repairsOpen, setRepairsOpen] = useState(false);
   const [copyMenuOpen, setCopyMenuOpen] = useState(false);
   const [nodeMenu, setNodeMenu] = useState<NodeContextMenuState | null>(null);
@@ -1443,6 +1445,26 @@ export function JsonTreeView({
           >
             {t('text_viewer.json_copy_value')}
           </button>
+          {/* A node inside an embedded JSON string has no position of its own in the file. */}
+          {isOriginal(nodeMenu.row) && excerptItem(() => {
+            const { name, node } = nodeMenu.row;
+            const value = stringifyAst(node, { indent: 2 });
+            return typeof name === 'string' && nodeMenu.row.path !== '$' ? `${JSON.stringify(name)}: ${value}` : value;
+          }, { line: nodeMenu.row.node.line - 1, column: nodeMenu.row.node.col - 1 }).map((action) => (
+            <button
+              key={action.id}
+              type="button"
+              role="menuitem"
+              data-testid="json-ctx-excerpt"
+              onClick={() => {
+                action.run();
+                setNodeMenu(null);
+              }}
+              className="ov-menu-item text-start"
+            >
+              {action.label}
+            </button>
+          ))}
           {typeof nodeMenu.row.name === 'string' && (
             <>
               <button

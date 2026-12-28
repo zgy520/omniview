@@ -1,5 +1,5 @@
 import { excerptWindow, lineByteRange, locateExcerpt } from '../utils/textAnchor';
-import { appendDocRefToCanvas, excerptSource } from '../services/notesBridge';
+import { appendDocRefToCanvas, emitNotesToast, excerptSource } from '../services/notesBridge';
 import {
   consumePendingViewerJump, subscribeViewerJump, textLineAnchor, textPosition, type ViewerJump,
 } from '../utils/viewerJumpBus';
@@ -84,7 +84,8 @@ import { isRichTextViewMode, TextRichViewStage } from './text/TextRichViewStage'
 import { TextSearchFilterBar } from './text/TextSearchFilterBar';
 import { TextViewerControls, type TextViewerControlsProps } from './text/TextViewerControls';
 import { useTextBookmarksExport } from './text/useTextBookmarksExport';
-import { StructuredBookmarks } from './text/structuredBookmarks';
+import { sourceLocator, StructuredBookmarks } from './text/structuredBookmarks';
+import { MAX_EXCERPT_CHARS, TextExcerpt, type SendTextExcerpt } from './text/textExcerpt';
 import { bookmarkCommands, bookmarkShortcut } from '../viewers/bookmarkCapability';
 import { useViewerHostMode } from '../viewers/ViewerHostModeContext';
 import { subscribeViewerEvents } from '../services/viewerEvents';
@@ -1226,12 +1227,23 @@ export function TextViewer({
     jumpToLine(line);
   }
 
+  // Someone reading the rendered page is taken to the block there, not thrown into its source.
+  function revealExcerptLine(line: number) {
+    if (viewMode !== 'markdown') {
+      revealSourceLine(line);
+      return;
+    }
+    progress.accept();
+    setStartLine(line);
+    richViews.enterReaderAt({ kind: 'line', line });
+  }
+
   // Shows the quoted line at once. Only if the quote is no longer there are the lines around it
   // searched, and any navigation in the meantime ends the search.
   async function revealJump(jump: ViewerJump) {
     const at = textPosition(jump.anchor);
     if (!at) return;
-    revealSourceLine(at.line);
+    revealExcerptLine(at.line);
     const { excerpt } = jump;
     if (!excerpt) { jump.onLocated?.(false); return; }
     const action = progress.current();
@@ -1242,7 +1254,8 @@ export function TextViewer({
       const exact = !here.locating && !here.approximate;
       const initial = locateExcerpt(here.lines, at.line, excerpt);
       let found = { line: at.line, certain: exact && initial.certain && initial.line === at.line };
-      if (!found.certain && exact) {
+      if (!found.certain && exact && (await jump.changed) !== false) {
+        if (progress.current() !== action) return;
         const { first, last } = excerptWindow(at.line, here.total_lines);
         const rows: TextLineSlice[] = [];
         let next = first;
@@ -1260,15 +1273,52 @@ export function TextViewer({
         }
       }
       if (progress.current() !== action) return;
-      if (found.line !== at.line) revealSourceLineRef.current(found.line);
+      if (found.line !== at.line) revealExcerptLineRef.current(found.line);
       jump.onLocated?.(found.certain);
     } catch {
       if (progress.current() === action) jump.onLocated?.(false);
     }
   }
-  const revealSourceLineRef = useRef(revealSourceLine);
-  revealSourceLineRef.current = revealSourceLine;
+  const revealExcerptLineRef = useRef(revealExcerptLine);
+  revealExcerptLineRef.current = revealExcerptLine;
   const arrivingJumpRef = useRef<ViewerJump | null>(null);
+
+  function sendExcerpt(excerpt: string, line: number | null, anchor: AnchorCoordinate | null) {
+    // A failure has been reported by the bridge already.
+    void appendDocRefToCanvas({
+      title: tab.metadata.title,
+      ...excerptSource(tab),
+      sourceUri: tab.uri,
+      viewerKind: 'text',
+      excerpt,
+      lineHint: line === null ? null : line + 1,
+      anchor,
+      defaults: {
+        defaultNotebookTitle: t('notes.default_notebook'),
+        defaultSectionTitle: t('notes.default_section'),
+        defaultPageTitle: t('notes.default_page'),
+      },
+    }).catch(() => {});
+  }
+
+  // Rendered and structured views quote what they show. Positions come from the source, found
+  // the same way as for bookmarks.
+  const sendRichExcerptRef = useRef<SendTextExcerpt>(() => {});
+  sendRichExcerptRef.current = (text, point) => {
+    void (async () => {
+      try {
+        const excerpt = (typeof text === 'string' ? text : await text()).slice(0, MAX_EXCERPT_CHARS);
+        if (!excerpt.trim()) return;
+        const place = info && await sourceLocator(tab.doc_id, info.encoding, info.total_lines, info.file_size)
+          .capturePoint(point).catch(() => null);
+        const anchor = place?.anchor ?? (point.line >= 0 ? textLineAnchor(point.line) : null);
+        sendExcerpt(excerpt, anchor && (textPosition(anchor)?.line ?? null), anchor);
+      } catch {
+        emitNotesToast({ kind: 'error', messageKey: 'notes.excerpt_failed' });
+      }
+    })();
+  };
+  const sendRichExcerpt = useCallback<SendTextExcerpt>((text, point) => sendRichExcerptRef.current(text, point), []);
 
   // Only the decoded prefix determines the dialect, never a filtered or scrolled window.
   async function loadCsvPrefix(docInfo: TextDocumentInfo, revision: number, viewport: TextLineSlice[] = []) {
@@ -3505,6 +3555,7 @@ export function TextViewer({
 
       {/* Main Content Area + Shared Bookmarks Panel */}
       <StructuredBookmarks.Provider value={bookmarkSuite.setSurface}>
+      <TextExcerpt.Provider value={sendRichExcerpt}>
       <div
         data-testid="text-main-row"
         className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden"
@@ -3896,6 +3947,7 @@ export function TextViewer({
         )}
       </div>
 
+      </TextExcerpt.Provider>
       </StructuredBookmarks.Provider>
       {/* Collapsible Streaming Search Results Drawer */}
       <SearchResultsDrawer
@@ -3993,20 +4045,8 @@ export function TextViewer({
             ? { start_byte: start.byte, end_byte: end.byte }
             : lineByteRange(line, info?.encoding ?? '', at, at + txt.length);
           const line0 = start?.line ?? line.line_number;
-          void appendDocRefToCanvas({
-            title: tab.metadata.title,
-            ...excerptSource(tab),
-            sourceUri: tab.uri,
-            viewerKind: 'text',
-            excerpt: clean,
-            lineHint: line0 + 1,
-            anchor: range ? { kind: 'text_byte_range', ...range, line_hint: line0 } : textLineAnchor(line0),
-            defaults: {
-              defaultNotebookTitle: t('notes.default_notebook'),
-              defaultSectionTitle: t('notes.default_section'),
-              defaultPageTitle: t('notes.default_page'),
-            },
-          });
+          sendExcerpt(clean, line0,
+            range ? { kind: 'text_byte_range', ...range, line_hint: line0 } : textLineAnchor(line0));
         }}
         fileActions={fileContextActions}
         onClose={() => setContextMenu(null)}

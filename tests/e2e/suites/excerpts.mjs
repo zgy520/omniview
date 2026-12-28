@@ -1,4 +1,4 @@
-import { writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { samples } from './desktop.mjs';
 
 const cards = `all('[data-testid=canvas-docref-jump-btn]')`;
@@ -25,6 +25,149 @@ async function excerptByCommand(ui) {
 }
 
 export const excerpts = [
+  {
+    name: 'excerpt-rendered-views',
+    checks: ['P2-39:1', 'P2-39:2'],
+    async run(ui, app) {
+      const write = (name, text) => writeFile(new URL(app.fixture(name)), text, { flag: 'wx' });
+      const last = expected => ui.expect(`stored: ${expected}`, `${saved}.then(r => r.some(b =>
+        JSON.parse(b.payload_json).excerpt === ${JSON.stringify(expected)}))`);
+      const lineOf = expected => ui.read(`${saved}.then(r => JSON.parse(r.find(b =>
+        JSON.parse(b.payload_json).excerpt === ${JSON.stringify(expected)}).anchor_json).line_hint)`);
+      const follow = async (needle, count) => {
+        await openCanvas(ui, count);
+        await ui.click(`id('canvas-docref-jump-btn',find('[data-testid=canvas-block-docref-inner]',${JSON.stringify(needle)}))`);
+      };
+      const select = el => ui.read(`(() => { const r = document.createRange(); r.selectNodeContents(${el});
+        getSelection().removeAllRanges(); getSelection().addRange(r); return true; })()`);
+
+      // Formatting makes the rendered text differ from the source, which must not cause a warning.
+      const body = Array.from({ length: 120 }, (_, i) => `Paragraph ${i} with **bold ${i}** words.\n\n`).join('');
+      await write('reading.md', body);
+      await ui.open('reading.md');
+      await ui.wait(`visible(id('md-article')) && visible(id('status-encoding-select'))`);
+      const para = `q('p[data-source-line="160"]',id('md-article'))`;
+      await ui.read(`${para}.scrollIntoView({block:'center',behavior:'instant'})`);
+      await select(para);
+      await ui.right(para);
+      await ui.click(`id('ctx-viewer-excerpt-canvas')`);
+      await last('Paragraph 80 with bold 80 words.');
+      if (await lineOf('Paragraph 80 with bold 80 words.') !== 160) throw Error('Wrong Markdown line');
+      await ui.read(`getSelection().removeAllRanges()`);
+      await ui.read(`id('md-article').parentElement.scrollTop = 0`);
+      await ui.wait(`${para}.getBoundingClientRect().top > innerHeight`);
+      await follow('Paragraph 80', 1);
+      await ui.expect('the card returns to the paragraph in the reading view',
+        `(() => { const r = ${para}?.getBoundingClientRect(); return !!r && visible(id('md-article')) && r.top >= 0 && r.bottom <= innerHeight; })()`);
+      if (await ui.read(toast)) throw Error('Warned about an unchanged file');
+
+      await write('tree.json', '{\n  "name": "pen",\n  "size": {\n    "w": 3\n  }\n}');
+      await ui.open('tree.json');
+      await ui.wait(`visible(id('text-mode-source-btn')) && visible(id('status-encoding-select'))`);
+      if (await ui.read(`id('text-mode-source-btn').ariaPressed==='true'`)) await ui.hit('json-tree-toggle-btn');
+      await ui.right(`id('json-row-$.size')`);
+      await ui.click(`id('json-ctx-excerpt')`);
+      await last('"size": {\n  "w": 3\n}');
+      if (await lineOf('"size": {\n  "w": 3\n}') !== 2) throw Error('Wrong JSON line');
+
+      await write('table.csv', 'id,value\n1,first\n2,second\n');
+      await ui.open('table.csv');
+      await ui.wait(`tab('table.csv')?.ariaSelected==='true' && visible(id('text-mode-source-btn')) && !id('json-tree-toggle-btn')`);
+      if (await ui.read(`id('text-mode-source-btn').ariaPressed==='true'`)) await ui.click(`id('text-mode-source-btn').nextElementSibling`);
+      await ui.right(`id('csv-cell-2-1')`);
+      await ui.click(`id('ctx-viewer-excerpt-canvas')`);
+      await last('second');
+      if (await lineOf('second') !== 2) throw Error('Wrong CSV line');
+      await follow('table.csv', 3);
+      await ui.expect('a cell returns to its record', `visible(id('log-line-2')) && text(id('log-line-2')).includes('second')`);
+
+      // Past the preview limit only the blocks near the viewport exist.
+      await write('long.md', Array.from({ length: 3600 }, (_, i) => `Long ${i} ${'example '.repeat(240)}\n\n`).join(''));
+      await ui.open('long.md');
+      await ui.wait(`visible(id('md-truncated-banner'))`);
+      await ui.click(`id('md-open-chunked-btn')`);
+      const block = `q('p[data-source-line="4"]',id('md-chunked-scroller'))`;
+      await ui.wait(`!!${block}`);
+      await ui.read(`${block}.scrollIntoView({block:'center',behavior:'instant'})`);
+      await select(block);
+      await ui.right(block);
+      await ui.click(`id('ctx-viewer-excerpt-canvas')`);
+      const long = `Long 2 ${'example '.repeat(240)}`.trim();
+      await last(long);
+      if (await lineOf(long) !== 4) throw Error('Wrong line in the chunked view');
+    },
+  },
+  {
+    name: 'excerpt-office-and-picture',
+    checks: ['P2-39:3', 'P2-39:4'],
+    async run(ui, app) {
+      const excerptOf = title => `${saved}.then(r => r.filter(b => JSON.parse(b.payload_json).title === '${title}')
+        .map(b => JSON.parse(b.payload_json).excerpt))`;
+      await ui.open('officeXlsx');
+      await ui.wait(`text(id('office-cell-ref')).trim() === 'A1'`);
+      await ui.click(`btn('Metrics')`);
+      await ui.wait(`text(id('office-cell-value')).includes('KPI')`);
+      await excerptByCommand(ui);
+      await ui.expect('a cell is quoted with its address', `${excerptOf('workbook_sample.xlsx')}.then(r => r[0] === 'Metrics!A1\\nKPI')`);
+
+      await ui.open('officePptx');
+      await ui.wait(`text(id('pptx-slide-stage')).trim().length > 0`);
+      const words = await ui.read(`id('pptx-slide-stage').innerText.trim().split('\\n')[0].trim()`);
+      await ui.right(`id('pptx-slide-stage')`);
+      await ui.click(`id('ctx-viewer-excerpt-canvas')`);
+      await ui.expect('a slide is quoted by its words',
+        `${excerptOf('slides_sample.pptx')}.then(r => r.length === 1 && r[0].includes(${JSON.stringify(words)}))`);
+
+      await ui.open('officeDocx');
+      const word = `q('[id^="ov-p-"]')`;
+      await ui.wait(`!!${word} && text(${word}).trim().length > 0`);
+      await ui.read(`(() => { const r = document.createRange(); r.selectNodeContents(${word});
+        getSelection().removeAllRanges(); getSelection().addRange(r); return true; })()`);
+      const quoted = await ui.read(`getSelection().toString().trim()`);
+      await ui.right(word);
+      await ui.click(`id('ctx-viewer-excerpt-canvas')`);
+      await ui.expect('selected words are quoted',
+        `${excerptOf('document_sample.docx')}.then(r => r.length === 1 && r[0].trim() === ${JSON.stringify(quoted)})`);
+      await ui.read(`getSelection().removeAllRanges()`);
+
+      await ui.open('imagePng');
+      await ui.wait(`!!all('main img').find(painted)`);
+      await ui.right(`id('image-stage')`);
+      await ui.click(`id('image-ctx-excerpt-canvas')`);
+      await ui.wait(`${saved}.then(r => r.length === 4 && r.some(b => b.attachment_ids.length === 1))`);
+      await openCanvas(ui, 4);
+      const card = `id('canvas-docref-picture')`;
+      await ui.read(`${card}?.scrollIntoView?.()`);
+      await ui.expect('the card shows the picture', `painted(${card})`);
+    },
+  },
+  {
+    name: 'explorer-add-to-canvas',
+    checks: ['P2-39:5', 'P2-39:6'],
+    async run(ui, app) {
+      const dir = new URL(app.fixture('assets-in/'));
+      await mkdir(new URL('inner/', dir), { recursive: true });
+      await writeFile(new URL('a.txt', dir), 'plain');
+      await writeFile(new URL('b.pdf', dir), '%PDF-1.4');
+      await writeFile(new URL('c.png', dir), await readFile(new URL(app.fixture('imagePng'))));
+      await ui.folder('assets-in/');
+      await ui.right(`row('inner')`);
+      await ui.expect('a folder alone cannot be added', `visible(id('explorer-context-properties')) && !id('explorer-context-add_to_canvas')`);
+      await ui.key('Escape');
+      await ui.click(`row('a.txt')`);
+      await ui.ctrl('a');
+      await ui.wait(`all('[data-testid="explorer-item"][aria-selected="true"]').length === 4`);
+      await ui.right(`row('a.txt')`);
+      await ui.click(`id('explorer-context-add_to_canvas')`);
+      await ui.expect('the notice counts files and what was left out',
+        `text(id('excerpt-notice-text')).includes('3 files added to') && text(id('excerpt-notice-skipped')).includes('1 item')`);
+      await ui.click(`id('excerpt-open-card')`);
+      const blocks = `all('[data-testid="canvas-block-file"],[data-testid="canvas-block-image"]')`;
+      await ui.expect('files and picture are on the canvas', `${blocks}.length === 3 && !!all('[data-testid="canvas-block-image"] img').find(painted)`);
+      await ui.expect('they do not overlap', `(() => { const r = ${blocks}.map(b => b.getBoundingClientRect());
+        return r.every((a, i) => r.every((b, j) => i === j || a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top)); })()`);
+    },
+  },
   {
     name: 'notes-beside-reading',
     checks: ['P2-38:1', 'P2-38:2', 'P2-38:3', 'P2-38:4', 'P2-38:5'],

@@ -31,7 +31,9 @@ import {
 } from '../Icons';
 import { ViewerStatusItems } from '../ShellSlots';
 import { ViewerDocumentBar } from '../ViewerDocumentBar';
-import { formatOfficeComplexNotice, rewriteOfficeMediaHtml } from './officeHelpers';
+import {
+  formatOfficeComplexNotice, readableText, rewriteOfficeMediaHtml, type OfficeExcerpt, type OfficeExcerptRef,
+} from './officeHelpers';
 import { smoothScrollBehavior } from '../../utils/motion';
 
 const LONG_DOCX_HTML_CHARS = 256_000;
@@ -122,6 +124,8 @@ export interface DocxReaderViewProps {
   onOpenProperties?: () => void;
   /** A paragraph to show. A new `seq` repeats the request. */
   jump?: { paragraph: number; seq: number } | null;
+  excerptRef?: OfficeExcerptRef;
+  onExcerpt?: (excerpt: OfficeExcerpt) => void;
 }
 
 export function DocxReaderView({
@@ -140,6 +144,8 @@ export function DocxReaderView({
   onZoomChange,
   onOpenProperties,
   jump,
+  excerptRef,
+  onExcerpt,
 }: DocxReaderViewProps) {
   const { t } = useTranslation('common');
   const tocSide = useAppStore((s) => s.tocSide);
@@ -172,6 +178,14 @@ export function DocxReaderView({
   const [activePara, setActivePara] = useState<number>(paragraphIndex);
   const activeParaRef = useRef<number>(paragraphIndex);
   activeParaRef.current = activePara;
+  useEffect(() => {
+    if (!excerptRef) return;
+    excerptRef.current = () => ({
+      text: readableText(scrollRef.current?.querySelector<HTMLElement>(`#ov-p-${activeParaRef.current}`)),
+      at: { paragraphIndex: activeParaRef.current },
+    });
+    return () => { excerptRef.current = null; };
+  }, [excerptRef]);
   const paraNodesRef = useRef<CachedParaNode[]>([]);
   const scrollRafRef = useRef<number | null>(null);
   const pendingTrailingScrollRef = useRef<boolean>(false);
@@ -861,9 +875,14 @@ export function DocxReaderView({
             if (!selection?.rangeCount || selection.isCollapsed || !event.currentTarget.contains(selection.anchorNode) ||
                 !event.currentTarget.contains(selection.focusNode) || !selection.getRangeAt(0).intersectsNode(event.target as Node)) return;
             const text = selection.toString();
+            const { startContainer } = selection.getRangeAt(0);
+            const start = (startContainer instanceof Element ? startContainer : startContainer.parentElement)
+              ?.closest('[id^="ov-p-"]')?.id.slice('ov-p-'.length);
             contributeContextMenuItems([
               { id: 'docx-copy', objectOnly: true, label: t('text_viewer.md_ctx_copy'),
                 run: () => void navigator.clipboard?.writeText(text).catch(() => {}) },
+              ...(onExcerpt && text.trim() ? [{ id: 'excerpt-canvas', objectOnly: true, label: t('notes.excerpt_to_canvas'),
+                run: () => onExcerpt({ text, at: { paragraphIndex: start === undefined ? activeParaRef.current : Number(start) } }) }] : []),
               { id: 'docx-find', objectOnly: true, label: t('text_viewer.md_ctx_find_selection'), run: () => {
                 setSearchQuery(text.trim());
                 setSearchOpen(true);

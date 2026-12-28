@@ -1,5 +1,5 @@
 import { existsSync, watch } from 'node:fs';
-import { readFile, unlink } from 'node:fs/promises';
+import { readFile, unlink, writeFile } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
@@ -76,7 +76,11 @@ function shell() {
         window.qaPng = { name, width: bitmap.width, height: bitmap.height, data };
         return decodeURIComponent(options.headers['x-omniview-dir-uri']).replace(/\/?$/, '/') + encodeURIComponent(name);
       }
-      if (command === 'notes_ingest_attachment') throw Error('Import pictures as files in this harness');
+      // The shell takes raw bytes. The bridge speaks JSON, so they are listed for the host side.
+      if (command === 'notes_ingest_attachment') {
+        const header = name => decodeURIComponent(options.headers['x-omniview-' + name]);
+        args = { pageId: header('page-id'), mime: header('mime'), bytes: [...args] };
+      }
       if (command === 'plugin:event|listen') {
         subscriptions.set(args.handler, args.event);
         return args.handler;
@@ -225,6 +229,15 @@ export async function startApp(files, handoffMode) {
         release_url: 'https://github.com/zgy520/omniview/releases/tag/v99.0.1', notes_excerpt: 'Local QA sample' };
     }
     if (command === 'doc_open_ephemeral') return bridge.request('contract.paste_text', args);
+    if (command === 'notes_ingest_attachment') {
+      // Same check, hash and library as raw bytes: both end in the engine's managed store.
+      const file = join(dir, `ingest-${calls.get(command)}.bin`);
+      await writeFile(file, Buffer.from(args.bytes));
+      try {
+        return await bridge.request('notes_ingest_file_uri',
+          { pageId: args.pageId, uri: pathToFileURL(file).href, mode: 'managed', mime: args.mime });
+      } finally { await unlink(file); }
+    }
     if (!/^(doc_|explorer_|fs_|history_|prefs_|notes_|editor_)[a-z_]+$|^(workspace_save|request_cancel|provider_invoke|domain_invoke|plugin_status|ad_slot_config|entitlement_status)$/.test(command)) {
       throw Error(`Unsupported native action: ${command}`);
     }

@@ -24,6 +24,7 @@ export type ExplorerContextActionId =
   | 'copy_name'
   | 'copy_path'
   | 'properties'
+  | 'add_to_canvas'
   | 'collect';
 
 /** Actions of the folder itself, offered on the empty area of the list (EXP-36 / P2-02 / P2-03). */
@@ -103,6 +104,10 @@ export function buildExplorerContextActions(input: {
         ]
       : []),
     { id: 'properties', labelKey: 'explorer.properties', enabled: single },
+    // The canvas takes files. A selection with folders in it adds its files and reports the rest.
+    ...(input.isFile || (input.isDir && multi)
+      ? [{ id: 'add_to_canvas' as const, labelKey: 'explorer.add_to_canvas', enabled: any }]
+      : []),
     { id: 'collect', labelKey: 'explorer.collect_add', enabled: any },
   ];
 }

@@ -3,6 +3,7 @@ import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useTransientHint } from '../../hooks/useTransientHint';
 import { useStructuredSurface } from './structuredBookmarks';
+import { useExcerptItem } from './textExcerpt';
 import {
   parseConfigDocument,
   type ConfigEntry,
@@ -65,6 +66,7 @@ export function ConfigStructuredView({
   onJumpToSourceLine,
 }: ConfigStructuredViewProps) {
   const { t } = useTranslation('common');
+  const excerptItem = useExcerptItem();
   const [filterKind, setFilterKind] = useState<ConfigFilterKind>('all');
   const [query, setQuery] = useState('');
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
@@ -286,6 +288,9 @@ export function ConfigStructuredView({
                               { id: 'config-path', label: t('text_viewer.cfg_copy_path'), run: () => copyText(`p-${entry.id}`, entry.fullPath) },
                               ...(!isMasked && entry.value ? [{ id: 'config-value', label: t('text_viewer.json_copy_value'),
                                 run: () => copyText(`v-${entry.id}`, entry.value) }] : []),
+                              // A hidden secret stays hidden: only its name goes to the canvas.
+                              ...excerptItem(!isMasked && entry.value ? `${entry.fullPath} = ${entry.value}` : entry.fullPath,
+                                { line: entry.lineNumber }),
                               { id: 'config-source', label: t('text_viewer.mode_source'), run: () => onJumpToSourceLine(entry.lineNumber) },
                             ])}
                             data-bm-line={entry.lineNumber}

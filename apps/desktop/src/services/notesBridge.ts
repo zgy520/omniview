@@ -9,11 +9,21 @@ const ACTIVE_EXPLORER_DIR_KEY = 'omniview:active-explorer-dir-uri';
 
 type AppendDocRefRequest = Parameters<typeof notesClient.appendDocRef>[0];
 
-/** Where an excerpt went, and what is needed to put it on another page instead. */
+/** Where content sent to the notes went, and how to put it on another page instead. */
 export interface ExcerptReceipt {
   pageId: string;
-  blockId: string;
-  request: AppendDocRefRequest;
+  blockIds: string[];
+  /** Present when files were added rather than a passage quoted. */
+  files?: { added: number; skipped: number };
+  again: (pageId: string) => Promise<ExcerptReceipt>;
+}
+
+/** A small picture of the source, kept with the card. */
+export interface ExcerptPicture {
+  bytes: Uint8Array;
+  mime: string;
+  width: number;
+  height: number;
 }
 
 export interface NotesToastPayload {
@@ -152,6 +162,7 @@ export async function appendDocRefToCanvas(args: {
   fileId?: string | null;
   canonicalKey?: string | null;
   anchor?: AnchorCoordinate | null;
+  picture?: ExcerptPicture | null;
   defaults: NotesDefaultTitles;
 }): Promise<string> {
   try {
@@ -168,7 +179,7 @@ export async function appendDocRefToCanvas(args: {
       fileId: args.fileId ?? null,
       canonicalKey: args.canonicalKey ?? null,
       anchor: args.anchor ?? null,
-    });
+    }, args.picture ?? null);
     emitNotesToast({ kind: 'success', messageKey: 'notes.excerpt_sent', excerpt: receipt });
     return receipt.pageId;
   } catch (err) {
@@ -177,38 +188,73 @@ export async function appendDocRefToCanvas(args: {
   }
 }
 
-async function storeExcerpt(request: AppendDocRefRequest): Promise<ExcerptReceipt> {
+async function storeExcerpt(request: AppendDocRefRequest, picture: ExcerptPicture | null): Promise<ExcerptReceipt> {
   const res = await notesClient.appendDocRef(request);
   setActiveNotesPageId(res.page_id);
+  // The card is worth keeping without its picture.
+  if (picture) await addPicture(res.page_id, res.block.id, picture).catch(() => {});
   if (!isTauriRuntime()) publishNotesPageChanged(res.page_id);
-  return { pageId: res.page_id, blockId: res.block.id, request };
+  return {
+    pageId: res.page_id,
+    blockIds: [res.block.id],
+    again: (pageId) => storeExcerpt({ ...request, pageId }, picture),
+  };
+}
+
+const CARD_INNER_WIDTH = 272;
+const MAX_PICTURE_HEIGHT = 240;
+/** Title, caption and buttons of a card with a picture. */
+const CARD_TEXT_HEIGHT = 112;
+
+async function addPicture(pageId: string, blockId: string, picture: ExcerptPicture): Promise<void> {
+  const { attachment } = await notesClient.ingestAttachment(pageId, picture.mime, picture.bytes);
+  const page = await notesClient.loadPage(pageId);
+  const card = page.blocks.find((block) => block.id === blockId);
+  if (!card) return;
+  const shown = Math.min(MAX_PICTURE_HEIGHT, CARD_INNER_WIDTH * picture.height / picture.width, picture.height);
+  await notesClient.savePagePatch({
+    pageId,
+    viewport: null,
+    upsertBlocks: [{
+      ...card,
+      h: Math.max(card.h, Math.round(shown) + CARD_TEXT_HEIGHT),
+      payload_json: JSON.stringify({ ...JSON.parse(card.payload_json), attachmentId: attachment.id }),
+      attachment_ids: [attachment.id],
+    }],
+    deleteBlockIds: [],
+    upsertEdges: [],
+    deleteEdgeIds: [],
+    // Names a writer, so a card changed in the meantime is refused rather than overwritten.
+    sourceViewId: `excerpt:${blockId}`,
+  });
 }
 
 /**
- * Puts a stored excerpt on another page, which also receives the next ones. The new card is
- * written first, so a failure never loses the excerpt. A card that has been connected, or that
- * changes meanwhile, stays where it is: `removed` tells whether the first one is gone.
+ * Puts what was just sent on another page, which also receives the next excerpts. The new cards
+ * are written first, so a failure never loses anything. Cards that have been connected, or that
+ * change meanwhile, stay where they are: `removed` tells whether the first ones are gone.
  */
 export async function moveExcerpt(
   from: ExcerptReceipt,
   pageId: string,
 ): Promise<{ receipt: ExcerptReceipt; removed: boolean }> {
-  const receipt = await storeExcerpt({ ...from.request, pageId });
+  const receipt = await from.again(pageId);
   try {
     const page = await notesClient.loadPage(from.pageId);
-    const card = page.blocks.find((block) => block.id === from.blockId);
-    if (!card) return { receipt, removed: true };
-    if (page.edges.some((edge) => edge.from_block_id === card.id || edge.to_block_id === card.id)) {
+    const old = new Set(from.blockIds);
+    const cards = page.blocks.filter((block) => old.has(block.id));
+    if (cards.length === 0) return { receipt, removed: true };
+    if (page.edges.some((edge) => old.has(edge.from_block_id) || old.has(edge.to_block_id))) {
       return { receipt, removed: false };
     }
     await notesClient.savePagePatch({
       pageId: from.pageId,
       viewport: null,
       upsertBlocks: [],
-      deleteBlockIds: [card.id],
+      deleteBlockIds: cards.map((card) => card.id),
       upsertEdges: [],
       deleteEdgeIds: [],
-      expectedDeletes: { blocks: { [card.id]: card.updated_at }, edges: {} },
+      expectedDeletes: { blocks: Object.fromEntries(cards.map((card) => [card.id, card.updated_at])), edges: {} },
       sourceViewId: null,
     });
     if (!isTauriRuntime()) publishNotesPageChanged(from.pageId);
