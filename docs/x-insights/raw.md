@@ -69,3 +69,15 @@ rustyfiles（github.com/gelenmedya/rustyfiles，23,704 star，MIT）：Rust 原�
 5. @rdmnad 15:00 https://x.com/rdmnad/status/2137443460550402303 — Termon，100% 离线终端，Rust daemon 保持会话、本地搜历史命令、无登录无遥测（19 查看、1 回复）。已评论 https://x.com/jimzhang7/status/2137492786454970495
 
 生态要点：Explorer 慢/搜索差评论区自发推 Everything 且作者对 Rust 重写感兴趣；rustyfiles 中文圈转发卖点仍是标签/双栏/压缩包/空格预览，用户关心是否免费；「Rust 重写没人用的工具」已成 AI Slop 梗，叙事要靠真实自用场景立住；local-first 小团队在做成套桌面应用，用户会追问移动端；无登录/无遥测/离线/会话持久化是 dev 工具明确卖点。
+
+## 2026-12-28 18:32 轮主动评论收集（打开核实 5 条，均为当天帖，已评论 5 条）
+
+选帖平衡流量与涨粉：热门/中流量 3 条 + 小号 2 条，带项目链接 0 条（无人明显在找工具/问替代品），中文帖中文回、其余英文回，均在原帖下确认出现。云端登录正常，未被拦截，未点赞未关注。Windows Explorer slow、file manager、PDF viewer、local-first、Rust desktop app、screenshot tool、log viewer、大日志、PDF阅读器等方向本轮无合适新帖（过旧/推广聚合/已评作者）。
+
+1. @gustavrlo 18:19 https://x.com/gustavrlo/status/2137493571754475569 — Glimmer Station，原生 Windows 桌面控制台，单张 RTX 5090 服务本地模型，Rust + Tauri 2，不用 WSL/Docker/Git Bash，有便携版（46 查看、2 回复）；评论区追问是否只能 Blackwell 硬件跑。已评论 https://x.com/jimzhang7/status/2137497878058672349
+2. @kalanyei 14:03 https://x.com/kalanyei/status/2137429279919177942 — 吐槽 Omarchy 新版 File Explorer 改 Quickshell 后难用、老功能不支援，好处是不喜欢可自己改（270 查看、0 回复）。已评论 https://x.com/jimzhang7/status/2137500418674659664
+3. @TheVeller 01:25 https://x.com/TheVeller/status/2137238497010344345 — Muelle，Windows 类 macOS Dock 应用，称同类要么收费、要么闭源、要么自 2008 年停更，主打免费不拖慢系统（1,699 查看、3 回复）。已评论 https://x.com/jimzhang7/status/2137500940127096870
+4. @JamesMontemagno 07:11 https://x.com/JamesMontemagno/status/2137325572036714955 — 免费录屏工具 Tiny Clips 3.0（Windows + Mac）发布预告（5,706 查看、14 回复）；评论区问与 ShareX 区别、Linux 版、中文支持，夸语音清理。已评论 https://x.com/jimzhang7/status/2137501353085911521
+5. @xskysharma 18:13 https://x.com/xskysharma/status/2137492191148941483 — 独立开发者 Windows 应用 1-play 3.0.6 更新：UI 细化、搜索栏改进、Win11 优化、Shorts 滚动（34 查看、1 回复）。已评论 https://x.com/jimzhang7/status/2137501822382473500
+
+生态要点：原生 Windows 免 WSL/Docker、便携版是明确卖点，硬件兼容门槛会被追问；文件管理器换框架丢老功能是真实痛点，基本盘优先于新花样；Windows 小工具「收费/闭源/停更」空白被作者当定位讲，免费+不拖慢系统是叙事；截图/录屏工具评论区高频问 ShareX 对比、跨平台与中文 i18n；小号独立开发者靠搜索栏/滚动/Win11 细节打磨更新帖涨粉。
