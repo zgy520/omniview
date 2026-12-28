@@ -95,3 +95,15 @@ rustyfiles（github.com/gelenmedya/rustyfiles，23,704 star，MIT）：Rust 原�
 未评论候选：@codeREDxbt 把 Skarn 从 Tauri 迁纯 Rust GPUI，称无 WebView2、空闲约 80MB RAM、安装包 11.09MiB（1,841 查看）；@yema_ai 介绍开源 Pake，一条命令把网站打包成桌面 App、安装包通常不到 10MB、Rust+Tauri 系统 WebView（153 查看）。
 
 生态要点：同类/相邻工具反复被提及 Cajonera、RustyFiles、Total Commander、Pake、GPUI 版 Skarn，搜索中还有 WinRust、VeloFiles 等 Explorer 替代品；卖点排序清晰——小安装包（<10MB）、低空闲 RAM、无 Chromium/WebView、本地处理零上传、无账号无追踪、一次付费无订阅；多窗格（最多 4）、文件夹预览、收藏抽屉、内置画廊、高级搜索被当文件管理器差异化；银行流水类 PDF 场景里「不要上传到在线转换站」是有效隐私切入点。
+
+## 2026-12-28 20:32 轮主动评论收集（打开核实 8 条，均为当天帖，已评论 5 条）
+
+选帖平衡流量与涨粉：热门 3 条（5,030 / 54,491 / 5,029 查看）+ 小号 2 条（粉丝 6 / 6），带项目链接 0 条（无人明显在找工具/问替代品），全部英文回；评论前查去重账本并占位、逐条刷新确认 @jimzhang7 未评过，发布后均在原帖下确认出现。云端登录正常，未被拦截，未点赞未关注。未选候选：@QadmiriOmar 称 Claude 桌面应用扫描上传（206,904 查看，说法耸动未经核实，与 @_pingcheng 同话题二选一取后者）；@codeREDxbt Skarn 迁 GPUI（今天 16 时轮已评过该帖，跳过）；@theoryzhenkov local-first agent mesh Relay v0.4.0（158 查看、粉丝 23）。
+
+1. @WindowsLatest 约19:50 https://x.com/WindowsLatest/status/2137517663995703477 — Rust 替代程序换掉 Win11 任务管理器/文件资源管理器/搜索/任务栏（WinRust），4GB 内存虚拟机里明显更快（5,030 查看、8 回复、粉丝 6.1 万）。已评论 https://x.com/jimzhang7/status/2137530398787682631
+2. @BjornCPT 约00:40 https://x.com/BjornCPT/status/2137233161956249814 — 开源 DIY 墨水屏阅读器 Pi Reader，PC/本地网关预渲染 EPUB/PDF/文本成页，Pico 只从 SD 卡解码显示（54,491 查看、4 回复、粉丝 129）。已评论 https://x.com/jimzhang7/status/2137530687888507173
+3. @_pingcheng 约10:35 https://x.com/_pingcheng/status/2137379381341561269 — 拆解 Claude 桌面应用发现隐藏检查，可看开放端口、杀毒软件、5 秒内按键次数等，作者在 Mac 上验证存在（5,029 查看、11 回复、粉丝 1,078）；评论区讨论检查用途与隐私边界。已评论 https://x.com/jimzhang7/status/2137530881581388241
+4. @Chris_Cataldo1 04:25 https://x.com/Chris_Cataldo1/status/2137292442500215105 — 为何做桌面版而非云端财务应用：财务记录加密留在自己 PC，不上服务器、不卖、不训练（21 查看、0 回复、粉丝 6）。已评论 https://x.com/jimzhang7/status/2137531115565113356
+5. @MrBlizo 00:19 https://x.com/MrBlizo/status/2137232049316516111 — Tauri 2+Rust+React 做 Tamurt，Windows 与 Android 双端，把手机版从「小号 Windows 窗口」重设计成真正的 Android 应用感（36 查看、0 回复、粉丝 6）。已评论 https://x.com/jimzhang7/status/2137531337070485810
+
+生态要点：WinRust 被大号媒体当「Rust 换掉整个 Win11 shell」传播，Explorer 替代叙事流量稳定；墨水屏阅读器把 PDF/EPUB 重渲染放本地网关、阅读端只解码，本地预渲染是文档工具可借的架构叙事；桌面应用隐藏检查（端口/杀毒/按键计数）引发隐私讨论，无遥测要讲到「连元数据都不收集」这一层；财务类小号用加密留本地、不卖不训练讲桌面版理由，敏感数据不上云是跨品类共识；Tauri 双端作者强调移动端重设计而非缩小桌面 UI，平台感是桌面工具被评价的细节。
