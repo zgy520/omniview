@@ -154,3 +154,15 @@ rustyfiles（github.com/gelenmedya/rustyfiles，23,704 star，MIT）：Rust 原�
 5. @hiimmehdi 12-28 23:53 https://x.com/hiimmehdi/status/2137577732749807695 — 以前常说 Electron is fine（React 熟、起应用快），现为自己做管理 B-roll/音乐的个人应用（70 查看、0 回复、粉丝 867）。已评论 https://x.com/jimzhang7/status/2137592124765778146
 
 生态要点：遥测排队文件这种具体细节比抽象隐私口号更能引爆讨论，无遥测叙事可讲到「没有需要事后 hunt 的开关」；应用内多格式文档阅读器（csv/docx/pdf/pptx/xlsx 一处看）是 SaaS 侧也在做的形态，客户文件从不是单一格式；桌面应用反馈清单（多栏标签、少留白、低内存、长历史流畅、快启动）跨品类通用；轻量与够用之间的中间地带是 Tauri 选型真实诉求，太极简同样被嫌弃；Electron 够用论在个人应用变日常工具后松动。
+
+## 2026-12-29 01:32 轮主动评论收集（凌晨偶尔轮，打开核实 5 条，已评论 5 条）
+
+选帖平衡流量与涨粉：热门 3 条（6,885 / 3,530 / 1,740 查看）+ 小号 2 条（71 / 16 查看），带项目链接 0 条，全部英文帖英文回；评论前查去重账本与 raw.md 已评链接并占位（01:44），逐条刷新确认 @jimzhang7 未评过，发布后均确认出现。云端登录正常，未被拦截，未点赞未关注。
+
+1. @zoedotai 12-28 18:29 https://x.com/zoedotai/status/2137496055680032895 — 引用 Claude Desktop 内置设备检查模块的帖子，称已从 Mac 和 Windows 删掉 Claude 桌面应用改用 t3 code（6,885 查看、24 回复）；评论区质疑 t3 是否也含遥测，作者称侵入式遥测已移除、问题在桌面应用而非 CLI。已评论 https://x.com/jimzhang7/status/2137605777875484960
+2. @joansitohdev 12-28 18:29 https://x.com/joansitohdev/status/2137496197942157659 — Windows 11 新任务栏 lumbak，液态玻璃、10 款主题、可切回 Win7/8.1/10 风格含开始菜单，Rust 编写、单文件 6MB、约 30MB 内存、免费开源无账号无遥测（3,530 查看、4 回复）。已评论 https://x.com/jimzhang7/status/2137606030796247242
+3. @justvugg 12-28 23:43 https://x.com/justvugg/status/2137575223008579706 — colibri v2.5.0 新增桌面应用，在 8GB 显卡上本地跑大模型更快、支持 GGUF 与各 GPU 厂商，自 2.0 以来 103 人提交 1,082 个 PR（1,740 查看、4 回复）。已评论 https://x.com/jimzhang7/status/2137606218147676251
+4. @positronx_ 12-29 01:09 https://x.com/positronx_/status/2137596937058779506 — 受够现有工具、靠 AI 给自己做了一堆东西：ade、浏览器、日历、文件管理器、shuttercast、日志等（71 查看、3 回复）；评论区夸日历好看，作者说要用 C++ 再做一遍。已评论 https://x.com/jimzhang7/status/2137606456304177611
+5. @deviorobert 12-29 01:33 https://x.com/deviorobert/status/2137602840164012148 — Digidex，macOS 本地优先工作台，Tauri 2 + React + Rust + SQLite，记录认识的人、谈过的事和承诺的后续，数据存在自己的 Mac 上（16 查看、0 回复）。已评论 https://x.com/jimzhang7/status/2137606684168409285
+
+生态要点：桌面应用设备检查/遥测继续发酵，用户直接卸载换工具且会追问替代品是否也含遥测，无遥测叙事要经得起「你呢」的追问；Windows shell 替代（任务栏）仍以 Rust+单文件小体积+无遥测为卖点且流量可观；本地跑大模型的桌面化（8GB 显卡可用）是本地优先的另一条大叙事；独立开发者自制全套工具（文件管理器/日志/日历）成风，自用叙事与 OmniView 同源；Tauri 2+Rust+SQLite 本地优先已成小号新工具的默认栈，跨 macOS/Windows 都在用。
