@@ -1614,6 +1614,15 @@ body,
 .ov-canvas-stage-root:focus-visible {
   outline: none;
 }
+/* Selecting text with the mouse: nothing may lie between the pointer and the note
+   (RichTextBlock `selectPastOverlays`). */
+.ov-canvas-stage-root[data-selecting-text],
+.ov-canvas-stage-root[data-selecting-text] :is(.pointer-events-auto, [data-canvas-ui-overlay], path) {
+  pointer-events: none !important;
+}
+.ov-canvas-stage-root[data-selecting-text] .ov-wysiwyg-editor {
+  pointer-events: auto !important;
+}
 
 /* Infinite canvas true-WYSIWYG editor matching rendered Markdown 1:1 */
 :root {

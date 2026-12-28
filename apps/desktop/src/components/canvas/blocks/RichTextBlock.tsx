@@ -204,6 +204,52 @@ function renderList(list: MarkdownList, key: string): ReactNode {
   );
 }
 
+/**
+ * Follows a text selection made with the mouse until it ends. Over any element outside the editor
+ * the browser takes the pointer's place in that element for one in the note, and the selection
+ * jumps to a far line. There it is extended to the nearest visible text instead.
+ */
+function selectPastOverlays(editor: HTMLElement): void {
+  const root = editor.closest<HTMLElement>('.ov-canvas-stage-root');
+  if (!root) return;
+  root.dataset.selectingText = 'true';
+  let frame = 0;
+  const inEditor = (ev: Event) => ev.target instanceof Node && editor.contains(ev.target);
+  const extendTo = (x: number, y: number) => {
+    const text = editor.getBoundingClientRect();
+    const view = (root.querySelector('[data-testid="notes-canvas-stage"]') ?? root).getBoundingClientRect();
+    const clamp = (value: number, from: number, to: number) => Math.max(from, Math.min(to, value));
+    const range = document.caretRangeFromPoint(
+      clamp(x, Math.max(text.left, view.left) + 2, Math.min(text.right, view.right) - 2),
+      clamp(y, Math.max(text.top, view.top) + 2, Math.min(text.bottom, view.bottom) - 2),
+    );
+    const selection = window.getSelection();
+    if (range && editor.contains(range.startContainer) && selection && editor.contains(selection.anchorNode)) {
+      selection.extend(range.startContainer, range.startOffset);
+    }
+  };
+  const follow = (ev: MouseEvent) => {
+    cancelAnimationFrame(frame);
+    if (inEditor(ev) || !document.caretRangeFromPoint) return;
+    // The browser moves the selection after this event; put it right before the next paint.
+    frame = requestAnimationFrame(() => extendTo(ev.clientX, ev.clientY));
+  };
+  // Pressing on text that is already selected drags it, and then no mouseup follows.
+  const ends = ['mouseup', 'dragstart', 'blur'];
+  const done = (ev: Event) => {
+    if (ev.type === 'mouseup' && frame) {
+      cancelAnimationFrame(frame);
+      const { clientX, clientY } = ev as MouseEvent;
+      if (!inEditor(ev)) extendTo(clientX, clientY);
+    }
+    delete root.dataset.selectingText;
+    window.removeEventListener('mousemove', follow, true);
+    for (const type of ends) window.removeEventListener(type, done, true);
+  };
+  window.addEventListener('mousemove', follow, true);
+  for (const type of ends) window.addEventListener(type, done, true);
+}
+
 function serializeTextPayload(p: TextBlockPayload, basePayloadJson?: string): string {
   let extras: Record<string, unknown> = {};
   if (basePayloadJson) {
@@ -2432,6 +2478,7 @@ export function RichTextBlock({
           data-placeholder={t('notes.text_placeholder')}
           onMouseDown={(ev) => {
             ev.stopPropagation();
+            if (ev.button === 0) selectPastOverlays(ev.currentTarget);
             const target = ev.target as HTMLElement | null;
             if (target?.closest?.('[data-ov-img-remove="true"]')) {
               ev.preventDefault();
