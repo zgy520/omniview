@@ -500,6 +500,71 @@ export const canvas = [
     },
   },
   {
+    name: 'phase2-canvas-select-past-dock',
+    checks: ['P2-46:4'],
+    async run(ui, app) {
+      await openCanvas(ui);
+      await ui.read(`(() => {
+        const block = (id, x, y, w, h, text) => ({ id, block_type: 'text', x, y, w, h, z_index: 1,
+          payload_json: JSON.stringify({ text }), attachment_ids: [], schema_version: 1 });
+        const blocks = [block('long', 0, 0, 460, 400, Array.from({ length: 300 }, (_, i) => 'Line ' + i + ' of the note').join('\\n')),
+          block('beside', 500, 60, 200, 60, 'beside')];
+        window.qaClip = { clip: JSON.stringify({ version: 1, pageId: '', blocks, edges: [] }), text: '' };
+      })()`);
+      await paste(ui);
+      await ui.wait(`all('[data-testid=canvas-block-text]').length === 2`);
+      await ui.key('Escape');
+      const note = `all('[data-testid=canvas-block-text]').find(e => e.textContent.startsWith('Line 0'))`;
+      // Bring the middle of the note into view, so that it runs on under the toolbar. Until the
+      // page has measured the note, it would count as out of view and be unmounted.
+      await ui.wait(`${note}.offsetHeight > 6000`, 'measured note');
+      await ui.wait(`${saveStatus}.includes('Saved')`, 'saved');
+      await ui.read(`id('notes-canvas-stage').dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 3000 }))`);
+      await ui.wait(`${note}.getBoundingClientRect().top < -2000`);
+      const view = await ui.read(`(() => {
+        const stage = id('notes-canvas-stage').getBoundingClientRect(), dock = id('canvas-floating-dock').getBoundingClientRect(), n = ${note}.getBoundingClientRect();
+        return { x: n.left + 12, y: stage.top + 40, dockX: Math.max(dock.left + 20, n.left + 20), dockY: dock.top + dock.height / 2, stageRight: stage.right - 30, bottom: stage.bottom };
+      })()`);
+      const mouse = (type, x, y, buttons) => app.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons, clickCount: 1 });
+      await mouse('mousePressed', view.x, view.y, 1); await mouse('mouseReleased', view.x, view.y, 0);
+      await ui.wait(`!!id('canvas-block-textarea')`);
+      const line = (x, y) => ui.read(`Number(document.caretRangeFromPoint(${x}, ${y})?.startContainer.textContent.match(/Line (\\d+)/)?.[1])`);
+      const first = await line(view.x, view.y);
+      const lines = `getSelection().toString().split('\\n').filter(Boolean).length`;
+      const places = { 'the toolbar': [view.dockX, view.dockY], 'the empty page': [view.stageRight, view.dockY - 60],
+        'the status bar': [view.stageRight, view.bottom + 12] };
+      for (const [name, to] of Object.entries(places)) {
+        // Without a selection first: pressing on selected text would drag it.
+        await ui.read('getSelection().collapseToEnd()');
+        await mouse('mousePressed', view.x, view.y, 1);
+        for (let i = 1; i <= 8; i++) await mouse('mouseMoved', view.x + (to[0] - view.x) * i / 8, view.y + (to[1] - view.y) * i / 8, 1);
+        const height = await ui.read(`id('canvas-block-textarea').children[${first}].getBoundingClientRect().height`);
+        const expected = Math.round((Math.min(to[1], view.bottom) - view.y) / height) + 1;
+        const check = async when => {
+          // The selection is put right before the next paint.
+          await ui.read('new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))');
+          const count = await ui.read(lines);
+          if (Math.abs(count - expected) > 2) throw Error(`Selecting down to ${name} took ${count} lines instead of about ${expected}, ${when}`);
+        };
+        await check('while dragging');
+        await mouse('mouseReleased', ...to, 0);
+        await check('after release');
+        ui.steps.push(`selecting down to ${name} stops there`);
+      }
+      const works = `(() => { const r = id('canvas-tool-pan-btn').getBoundingClientRect();
+        return id('canvas-tool-pan-btn').contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)); })()`;
+      // Pressing on the selected text drags it instead, which ends without a mouseup.
+      await ui.read(`addEventListener('dragstart', () => { window.qaDragged = true; }, true)`);
+      await mouse('mousePressed', view.x + 20, view.y + 60, 1);
+      for (let i = 1; i <= 4; i++) await mouse('mouseMoved', view.x + 20 + i * 10, view.y + 60 + i * 10, 1);
+      await ui.wait('window.qaDragged', 'text drag');
+      await ui.expect('dragging selected text leaves the toolbar usable', works);
+      await mouse('mouseReleased', view.x + 60, view.y + 100, 0);
+      await ui.hit('canvas-tool-pan-btn');
+      await ui.expect('the toolbar works again afterwards', `id('canvas-tool-pan-btn').ariaPressed === 'true'`);
+    },
+  },
+  {
     name: 'phase2-canvas-narrow-window',
     checks: ['P2-35:4', 'P2-35:6'],
     async run(ui, app) {
