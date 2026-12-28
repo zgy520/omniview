@@ -166,3 +166,13 @@ rustyfiles（github.com/gelenmedya/rustyfiles，23,704 star，MIT）：Rust 原�
 5. @deviorobert 12-29 01:33 https://x.com/deviorobert/status/2137602840164012148 — Digidex，macOS 本地优先工作台，Tauri 2 + React + Rust + SQLite，记录认识的人、谈过的事和承诺的后续，数据存在自己的 Mac 上（16 查看、0 回复）。已评论 https://x.com/jimzhang7/status/2137606684168409285
 
 生态要点：桌面应用设备检查/遥测继续发酵，用户直接卸载换工具且会追问替代品是否也含遥测，无遥测叙事要经得起「你呢」的追问；Windows shell 替代（任务栏）仍以 Rust+单文件小体积+无遥测为卖点且流量可观；本地跑大模型的桌面化（8GB 显卡可用）是本地优先的另一条大叙事；独立开发者自制全套工具（文件管理器/日志/日历）成风，自用叙事与 OmniView 同源；Tauri 2+Rust+SQLite 本地优先已成小号新工具的默认栈，跨 macOS/Windows 都在用。
+
+## 2026-12-29 02:32 轮主动评论收集（凌晨偶尔轮，打开核实 3 条，已评论 3 条）
+
+选帖平衡流量与涨粉：热门 2 条（371,575 / 2,553 查看）+ 小号 1 条（粉丝 1），带项目链接 0 条，全部英文帖英文回；评论前查去重账本与 raw.md 已评链接并占位（02:39），逐条刷新确认 @jimzhang7 未评过，发布后均确认出现。云端登录正常，未被拦截，未点赞未关注。PDF viewer 多为恶意软件新闻、EPUB/log viewer/screenshot tool 本轮无合适新帖（推广/无关/已评）。
+
+1. @sysxplore 12-28 05:03 https://x.com/sysxplore/status/2137293396867981471 — Claude Desktop Windows 版带加密模块 Umber Finch 检查本机、无关闭设置，离线测试跑 153 项系统检查并尝试上传遥测（371,575 查看、116 回复、粉丝 10.1 万）。已评论 https://x.com/jimzhang7/status/2137619647939641753
+2. @stolinski 12-29 00:56 https://x.com/stolinski/status/2137593491387822162 — 把 window manager 应用迁到 blood 后包体积/性能收益明显，坦言不确定不用 blood 能否做到同样优化（2,553 查看、7 回复、粉丝 6.5 万）。已评论 https://x.com/jimzhang7/status/2137619767901180325
+3. @kasliattavuk 12-28 22:03 https://x.com/kasliattavuk/status/2137550064583335960 — Rust + Tauri 2 开源 Minecraft 启动器 Fanet Launcher，理由是空闲启动器不该吃 9% CPU，宣称空闲 3.7MB RAM / 0% CPU，免费 MIT（32 查看、1 回复、粉丝 1）。已评论 https://x.com/jimzhang7/status/2137619961254232472
+
+生态要点：Claude Desktop 设备检查/遥测话题流量继续放大（37 万查看），「没有关闭开关」是最刺痛的点，无遥测叙事对位讲不用关、不存在；blood 语言以包体积/性能收益吸引窗口管理器作者，极小体积叙事有真实迁移案例，Tauri 口径要讲 solo 可维护与真实功能面；刚起号小号用 Rust+Tauri 2 做单品类启动器、空闲资源占用当标题卖点，空闲 CPU/RAM 是桌面小工具通用货币。
