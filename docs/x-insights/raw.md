@@ -176,3 +176,14 @@ rustyfiles（github.com/gelenmedya/rustyfiles，23,704 star，MIT）：Rust 原�
 3. @kasliattavuk 12-28 22:03 https://x.com/kasliattavuk/status/2137550064583335960 — Rust + Tauri 2 开源 Minecraft 启动器 Fanet Launcher，理由是空闲启动器不该吃 9% CPU，宣称空闲 3.7MB RAM / 0% CPU，免费 MIT（32 查看、1 回复、粉丝 1）。已评论 https://x.com/jimzhang7/status/2137619961254232472
 
 生态要点：Claude Desktop 设备检查/遥测话题流量继续放大（37 万查看），「没有关闭开关」是最刺痛的点，无遥测叙事对位讲不用关、不存在；blood 语言以包体积/性能收益吸引窗口管理器作者，极小体积叙事有真实迁移案例，Tauri 口径要讲 solo 可维护与真实功能面；刚起号小号用 Rust+Tauri 2 做单品类启动器、空闲资源占用当标题卖点，空闲 CPU/RAM 是桌面小工具通用货币。
+
+## 2026-12-29 05:32 轮主动评论收集（打开核实 5 条，已评论 4 条）
+
+选帖平衡流量与涨粉：热门 1 条（9,830 查看）+ 中量 1 条（384 查看）+ 小号 2 条（67 / 95 查看），带项目链接 0 条，中文帖中文回、其余英文回；评论前查去重账本与 raw.md 已评链接并占位（05:57），逐条刷新确认 @jimzhang7 未评过，发布后均确认出现。云端登录正常，未被拦截，未点赞未关注。候选 @andreabttrll（12,871 查看）查 raw.md 发现此前已评论过，本轮跳过未重复。log viewer、EPUB、Explorer 慢/搜索方向本轮无合适新帖（旧帖/已评作者/聚合）。
+
+1. @Rover64385276 12-29 00:32 https://x.com/Rover64385276/status/2137587468774113746 — 3MB Rust Windows 应用，集灵动岛、玻璃 Dock、自有开始菜单/搜索/Alt+Tab，报 GitHub 星标、下载量与微软商店数据（9,830 查看、4 回复）；评论区追问内存，作者称约 30–40MB。已评论 https://x.com/jimzhang7/status/2137669506923114767
+2. @aporb 12-28 14:07 https://x.com/aporb/status/2137430530308071807 — 自制只在本机运行的系统状态小部件 Pulse，嵌 Omarchy 顶栏，要 iStat Menus 的清晰加 btop 的深度、不塞成驾驶舱（384 查看、6 回复）；回复夸界面克制、信息密度刚好。已评论 https://x.com/jimzhang7/status/2137670124916347098
+3. @javiferrer01 12-28 07:01 https://x.com/javiferrer01/status/2137323127768064157 — 怀念 macOS 截图体验，Windows 上用 Rust 复刻：悬浮缩略图、标注、带阴影窗口截图、录屏，5MB 免费开源（67 查看、0 回复）。已评论 https://x.com/jimzhang7/status/2137670406601310511
+4. @zhngzh211032 12-28 23:27 https://x.com/zhngzh211032/status/2137571197076529164 — 中文复盘 Notype 录音去向：填了 Transcription API URL 录音就往那儿发，文字本机整理不等于录音没上云，Run Log 可能留原声（95 查看、1 回复，作者自补）。已评论 https://x.com/jimzhang7/status/2137670723334193537
+
+生态要点：Windows shell 替代仍以极小体积（3MB）+搜索/开始菜单一体化传播，评论区第一反应追问内存占用，体积与内存要成对讲；本地运行被当设计约束而非功能缺失讲，信息密度克制受好评；macOS 截图体验（悬浮缩略图+标注）是 Windows 用户明确怀念的点，Rust 复刻 5MB 开源是小号起号典型；「本机整理≠没上传」的隐私边界复盘受认可，本地优先叙事要把数据到底去哪写清楚、经得起翻日志。
