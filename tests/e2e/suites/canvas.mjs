@@ -1,4 +1,4 @@
-import { readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { root } from '../support/app.mjs';
 
@@ -402,6 +402,101 @@ export const canvas = [
       await ui.expect('prints dark text on white from the dark theme', `getComputedStyle(q('.ov-canvas-print')).getPropertyValue('--ov-fg').trim() === '#111827' && getComputedStyle(q('.ov-canvas-print')).getPropertyValue('--ov-hl-0-bg').trim() === '#fef08a'`);
       await app.send('Emulation.setEmulatedMedia', { media: '' });
       await ui.read(`(() => { window.qaSheet.remove(); delete document.documentElement.dataset.ovPrint; })()`);
+    },
+  },
+  {
+    name: 'phase2-canvas-reading-order',
+    checks: ['P2-46:1'],
+    async run(ui, app) {
+      await openCanvas(ui);
+      // Two frames side by side; the first note on the right starts a little higher.
+      await ui.read(`(() => {
+        const block = (id, block_type, x, y, w, h, payload) => ({ id, block_type, x, y, w, h, z_index: 1,
+          payload_json: JSON.stringify(payload), attachment_ids: [], schema_version: 1 });
+        const note = (id, x, y) => block(id, 'text', x, y, 200, 80, { text: 'note ' + id });
+        const blocks = [
+          block('f1', 'frame', 0, 0, 260, 320, { title: 'Left' }), block('f2', 'frame', 300, 0, 260, 320, { title: 'Right' }),
+          note('b1', 320, 56), note('b2', 320, 200), note('a1', 20, 60), note('a2', 20, 200),
+        ];
+        window.qaClip = { clip: JSON.stringify({ version: 1, pageId: '', blocks, edges: [] }), text: '' };
+      })()`);
+      await paste(ui);
+      await ui.wait(`all('[data-testid=canvas-block-text]').length === 4`);
+      const order = ['Left', 'note a1', 'note a2', 'Right', 'note b1', 'note b2'];
+      const copied = await copy(ui, 'copy');
+      if (copied !== order.join('\n\n')) throw Error(`Copied in another order: ${JSON.stringify(copied)}`);
+      ui.steps.push('copies frame by frame');
+
+      await ui.key('Escape');
+      await ui.ctrl('f');
+      await ui.wait(`active() === id('canvas-search-input')`);
+      await ui.type('note');
+      for (const name of order.filter(name => name.startsWith('note'))) {
+        await ui.expect(`search reaches ${name}`, `text(q('[data-search-match=active]')).includes('${name}')`);
+        await ui.key('Enter');
+      }
+      await ui.key('Escape');
+
+      await ui.ctrl('s');
+      await ui.wait(`${saveStatus}.includes('Saved')`);
+      await mkdir(join(app.dir, 'reading-order'), { recursive: true });
+      app.pick('pick_directory_uri', app.fixture('reading-order/'));
+      await ui.click(`id('canvas-more-menu-btn')`);
+      await ui.click(`id('canvas-export-markdown-btn')`);
+      await ui.wait(`visible(id('canvas-notice-info'))`, 'exported', 8000);
+      const [folder] = await readdir(join(app.dir, 'reading-order'));
+      const [file] = (await readdir(join(app.dir, 'reading-order', folder))).filter(name => name.endsWith('.md'));
+      const written = await readFile(join(app.dir, 'reading-order', folder, file), 'utf8');
+      const sections = written.trim().split(/\n\n+/).slice(1);
+      const expected = order.map(name => name.startsWith('note') ? name : `## ${name}`);
+      if (JSON.stringify(sections) !== JSON.stringify(expected)) throw Error(`Exported in another order: ${JSON.stringify(written)}`);
+      ui.steps.push('exports each note under the heading of its frame');
+    },
+  },
+  {
+    name: 'phase2-canvas-long-note-typing',
+    checks: ['P2-46:3'],
+    async run(ui, app) {
+      await openCanvas(ui);
+      const source = Array.from({ length: 2000 }, (_, i) =>
+        `第 ${i} 段记录，包含**粗体内容**和==高亮文字==以及[参考链接](https://example.org/${i})。`).join('\n');
+      await ui.read(`(() => {
+        const blocks = [{ id: 'long', block_type: 'text', x: 0, y: 0, w: 460, h: 400, z_index: 1,
+          payload_json: JSON.stringify({ text: ${JSON.stringify(source)} }), attachment_ids: [], schema_version: 1 }];
+        window.qaClip = { clip: JSON.stringify({ version: 1, pageId: '', blocks, edges: [] }), text: '' };
+      })()`);
+      await paste(ui);
+      await ui.wait(`!!id('canvas-block-text')`, 'long note', 15000);
+      await ui.ctrl('s');
+      await ui.wait(`${saveStatus}.includes('Saved')`, 'saved', 15000);
+      await ui.key('Enter');
+      if (!await ui.read(`!!id('canvas-block-textarea')`)) {
+        await ui.read(`id('canvas-block-text').dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }))`);
+      }
+      await ui.wait(`!!id('canvas-block-textarea')`, 'editor', 15000);
+      await ui.read(`(() => {
+        const body = id('canvas-block-textarea'); body.focus();
+        getSelection().collapse(body.children[1000].firstChild, 0);
+        window.qaKeys = []; let started = 0;
+        addEventListener('input', () => { started = performance.now(); }, true);
+        addEventListener('input', () => { window.qaKeys.push(performance.now() - started); });
+      })()`);
+      const typed = 'abcdefghijklmnopqrstuvwxyzabcd';
+      for (const ch of typed) await ui.type(ch);
+      const keys = await ui.read('window.qaKeys');
+      if (keys.length !== typed.length) throw Error(`Expected ${typed.length} input events, got ${keys.length}`);
+      // The first key converts the whole note once.
+      ui.metrics.canvasLongNoteFirstKey = keys[0];
+      ui.metrics.canvasLongNoteKeyP50 = keys.slice(1).sort((a, b) => a - b)[14];
+      await ui.ctrl('s');
+      await ui.wait(`${saveStatus}.includes('Saved')`, 'saved', 15000);
+      const pageId = await ui.read(`q('[data-testid^="notes-page-item-"]').dataset.testid.replace('notes-page-item-', '')`);
+      const stored = JSON.parse((await ui.read(
+        `window.__TAURI_INTERNALS__.invoke('notes_load_page', {pageId:${JSON.stringify(pageId)}})`)).blocks[0].payload_json).text;
+      const lines = source.split('\n');
+      lines[1000] = typed + lines[1000];
+      if (stored !== lines.join('\n')) throw Error('The stored note differs from what was typed');
+      ui.steps.push('stores what was typed and leaves 1,999 paragraphs unchanged');
     },
   },
   {
