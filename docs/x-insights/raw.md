@@ -142,3 +142,15 @@ rustyfiles（github.com/gelenmedya/rustyfiles，23,704 star，MIT）：Rust 原�
 5. @vaibkaus 22:44 https://x.com/vaibkaus/status/2137560358156181575 — 正在做文件管理器，承认没人需要又一个文件管理器，但真正难点是非系统自带文件管理器很难与 macOS/Windows 系统深度集成（10 查看、0 回复、粉丝 269）。已评论 https://x.com/jimzhang7/status/2137576086850719868
 
 生态要点：Rust/Tauri 的编译时间与 DX 成本是开发者公开吐槽点，小安装包叙事要同时认这个代价才可信；NTFS 搜索是 Explorer 替代品最被肯定的单点，替换外壳类工具会被提醒还原点与质疑星数；阅读器新卷法是离线 OCR+版面重排+WebDAV/S3 同步，OmniView 本地优先不碰云同步是可讲的取舍；单痛点 Windows 小工具仍是小号起号典型；文件管理器作者自认系统深度集成才是真门槛，只读定位正好绕开一部分。
+
+## 2026-12-29 00:32 轮主动评论收集（打开核实 5 条，已评论 5 条）
+
+选帖平衡流量与涨粉：热门 3 条（66,822 / 1,392 / 972 查看）+ 小号 2 条（粉丝 490 / 867），带项目链接 0 条，全部英文回（日文帖亦英文）；评论前查去重账本与 raw.md 已评链接并占位，逐条刷新确认 @jimzhang7 未评过，发布后均确认出现。云端登录正常，未被拦截，未点赞未关注。大日志/log viewer、截图工具本轮无合适新帖（旧帖/推广聚合/无关）。
+
+1. @krishdotdev 12-28 17:04 https://x.com/krishdotdev/status/2137474806446703091 — 提醒 Claude Desktop/CLI 用户关遥测（DISABLE_TELEMETRY 等），称本地发现 1,811 个排队遥测文件（66,822 查看、24 回复、粉丝 2.8 万）；评论区追问更新后是否要重设，作者称不用。已评论 https://x.com/jimzhang7/status/2137591232457322865
+2. @louisnstudio 12-28 22:26 https://x.com/louisnstudio/status/2137555788466192745 — 应用内文档阅读器，支持 csv/docx/pdf/pptx/xlsx，附试用链接与截图（1,392 查看、1 回复、粉丝 1,388）。已评论 https://x.com/jimzhang7/status/2137591449466089983
+3. @witcheer 12-29 00:00 https://x.com/witcheer/status/2137579341584175607 — 汇总 144 条 Hermes Desktop 反馈：紧凑侧栏、多栏标签、少留白、更快启动、更低内存、长历史流畅，强调桌面本地速度/记忆/低延迟（972 查看、3 回复、粉丝 2.6 万）。已评论 https://x.com/jimzhang7/status/2137591647156240718
+4. @RE_DO 12-29 00:27 https://x.com/RE_DO/status/2137586363730133390 — 日文帖，不想用 Electron 找轻量笔记应用，Tauri/Flutter 等选择里功能太弱的又不合用（13 查看、0 回复、粉丝 490）。已评论（英文） https://x.com/jimzhang7/status/2137591870201241846
+5. @hiimmehdi 12-28 23:53 https://x.com/hiimmehdi/status/2137577732749807695 — 以前常说 Electron is fine（React 熟、起应用快），现为自己做管理 B-roll/音乐的个人应用（70 查看、0 回复、粉丝 867）。已评论 https://x.com/jimzhang7/status/2137592124765778146
+
+生态要点：遥测排队文件这种具体细节比抽象隐私口号更能引爆讨论，无遥测叙事可讲到「没有需要事后 hunt 的开关」；应用内多格式文档阅读器（csv/docx/pdf/pptx/xlsx 一处看）是 SaaS 侧也在做的形态，客户文件从不是单一格式；桌面应用反馈清单（多栏标签、少留白、低内存、长历史流畅、快启动）跨品类通用；轻量与够用之间的中间地带是 Tauri 选型真实诉求，太极简同样被嫌弃；Electron 够用论在个人应用变日常工具后松动。
