@@ -17,3 +17,6 @@
 | 2026-12-28 | 小安装包+无遥测+离线是跨品类共识卖点，paperbat 5.43MB、Tauri 6MB、v2rayN 插件 4MB 都被当标题卖点 | @fngly343149、@akaEthanYT、@yelonli | 待评估 | 宣传口径 |
 | 2026-12-28 | 未签名安装包警告是小 Windows 工具共同摩擦，发布页提前说明 | @metahromatikos 帖语境 | 待评估 | |
 | 2026-12-28 | plain text+grep 心智强，日志宣传强调不迁移数据、本地文本加过滤/trace 链 | @Stoneham_SD | 待评估 | 宣传口径 |
+| 2026-12-28 | 大日志痛点从人扩到 agent：只取尾部/过滤片段、本地 SQLite+零遥测是共同叙事，宣传可对位 context-mode | @EthanLinAI | 待评估 | 宣传口径 |
+| 2026-12-28 | Tauri 大列表内存会被评论区追问（10 万行约 830MB 的个案说法），大目录/大日志内存口径先实测再宣传 | @andreabttrll 帖评论 | 待评估 | 先实测 |
+| 2026-12-28 | Explorer 怀旧共鸣点是 DeskBands 等 power-user 小部件被砍、Total Commander 双栏键盘流长寿，只读定位可借这条叙事 | @KRR1751、@howtogeek | 待评估 | 宣传口径 |

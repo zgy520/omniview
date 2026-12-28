@@ -35,3 +35,13 @@ rustyfiles（github.com/gelenmedya/rustyfiles，23,704 star，MIT）：Rust 原�
 13. @Woowsoho 13:38 https://x.com/Woowsoho/status/2137422857537773877 — 吐槽 Windows 资源管理器找文件别扭，推荐 Arke：多标签、左文件夹右预览、压缩解压、标签收藏（页面显示 92 查看）。已评论带链接 https://x.com/jimzhang7/status/2137443735638323269
 14. @noahcarterai 11:20 https://x.com/noahcarterai/status/2137388065731543495 — 文件管理器卡/丑/找文件靠翻，rustyfiles 单日涨 1,304 星至 23,754，痛点打开慢、预览弱、批量操作难（页面显示 9 查看，卡片 25k Stars）。已评论 https://x.com/jimzhang7/status/2137444084708942229
 15. @2h3PPH12VFtmet5 11:04 https://x.com/2h3PPH12VFtmet5/status/2137384209316458728 — Rust 重写 Windows 一波：Argus、WinRust（任务栏/资源管理器/搜索）、Glint 号称毫秒级打开（页面显示 1,657 查看、15 喜欢、21 书签）。已评论 https://x.com/jimzhang7/status/2137444318269133148
+
+## 2026-12-28 15:33–15:53 主动评论收集（打开核实 5 条，均为当天帖，已评论 5 条）
+
+选帖平衡流量与涨粉：热门 3 条 + 小号 2 条，带项目链接 1 条，全部英文回，均在主页「回复」确认并取得评论链接。中途刷新原帖时出现一次二维码真人验证拦截，云浏览器内刷新解除，未用手机扫码、未重新登录。
+
+1. @andreabttrll 05:37 https://x.com/andreabttrll/status/2137301882364219784 — 设计师/产品型 builder 的 T3 Code 类工具，Framer 式 UI 编辑、自带 AI 订阅、实时协作，Tauri 6MB、Svelte + Rust（页面 5,345 查看、119 赞）。评论区：Mac WebKit 与 Windows Chromium 渲染差异；有人称自研 Tauri 桌面端 10 万行列表内存约 830MB 并对比 Dagda 约 54MB；有人 fork 了 Doop.design。已评论 https://x.com/jimzhang7/status/2137453376551981292
+2. @KRR1751 03:23 https://x.com/KRR1751/status/2137268108507431242 — 长文拆解 Windows Explorer 结构与历史，DeskBands 等 power-user 部件被移除（页面 4,260 查看、51 赞）。评论区提到 ExplorerPatcher、期待现代化 program manager。已评论带链接 https://x.com/jimzhang7/status/2137454623900246217
+3. @howtogeek 00:00 https://x.com/howtogeek/status/2137216971032715337 — 用 30 年历史的 Total Commander 代替 File Explorer（页面 1,504 查看）。双栏/键盘优先是长寿原因。已评论 https://x.com/jimzhang7/status/2137455151396880847
+4. @ahoy_Sahil 02:09 https://x.com/ahoy_Sahil/status/2137249618857722274 — Build in Public Day 15、$0 MRR，消除桌面/移动/扩展/API 多端代码重复（页面 146 查看）。评论区提到 adapter/facade 分层。已评论 https://x.com/jimzhang7/status/2137455711940436403
+5. @EthanLinAI 14:45 https://x.com/EthanLinAI/status/2137439681944150509 — coding agent 打开 5,000 行日志吃光上下文；context-mode 本地沙箱执行、结果存本地 SQLite、零遥测，agent 只拿需要的片段（页面 242 查看）。已评论 https://x.com/jimzhang7/status/2137456296962183582
