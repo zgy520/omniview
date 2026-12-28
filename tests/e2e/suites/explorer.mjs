@@ -856,6 +856,7 @@ export const explorer = [
       if (![450, 10000, 100000].includes(count)) throw Error('Unsupported directory size');
       const dir = join(app.dir,'many');
       await mkdir(dir);
+      if (count >= 10000) await mkdir(join(app.dir, 'a-window-peer'));
       for (let i = 0; i < count; i += 10) {
         await Promise.all(Array.from({ length: 10 }, (_, n) => writeFile(join(dir, `sample-${i+n}.txt`), `ROW ${i+n}!`)));
       }
@@ -886,8 +887,12 @@ export const explorer = [
       await expect('Escape returns at the same visible row', fullyVisible('sample-6.txt'));
       if (count >= 10000) {
         await expect('selected text is ready before scrolling', `text(id('explorer-preview')).includes('ROW 6!')`);
+        // FocusFolders also opens a snapshot of the parent after navigation.
+        // Wait for that listing before measuring all opens during scrolling.
+        await expect('the sibling listing is ready', `!!find('[data-focus-folder]', 'a-window-peer')`);
         const opens = app.calls.get('doc_open');
         const scans = app.calls.get('explorer_snapshot_open');
+        if (scans !== 2) throw Error(`Expected one directory and one parent snapshot, got ${scans}`);
         const pitch = await read(`row('sample-1.txt').offsetTop - row('sample-0.txt').offsetTop`);
         const pos = await read(`(() => { const r=id('explorer-list').getBoundingClientRect(); return { x:r.left+30, y:r.top+60 }; })()`);
         const wheel = deltaY => app.send('Input.dispatchMouseEvent', {type:'mouseWheel', ...pos, deltaX:0, deltaY});
