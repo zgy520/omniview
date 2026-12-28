@@ -169,6 +169,72 @@ export const canvas = [
     },
   },
   {
+    name: 'phase2-canvas-inline-formats',
+    checks: ['P2-41:4'],
+    async run(ui, app) {
+      await openCanvas(ui);
+      await ui.hit('canvas-add-text-btn');
+      const body = "id('canvas-block-textarea')";
+      const reader = "id('canvas-richtext-rendered')";
+      const address = 'https://example.org/wiki/Java_(platform)';
+      await ui.wait(`active() === ${body}`);
+      await ui.type('before mid after');
+      await ui.ctrl('a');
+      await ui.ctrl('b');
+      await ui.key('Home');
+      for (let i = 0; i < 7; i++) await ui.key('ArrowRight');
+      for (let i = 0; i < 3; i++) await ui.key('ArrowRight', 8);
+      await ui.ctrl('i');
+      await ui.key('End');
+      await ui.type(' see ');
+      await ui.ctrl('k');
+      await ui.hit('canvas-inline-link-url');
+      await ui.type(address);
+      await ui.hit('canvas-inline-link-label');
+      await ui.type('Java');
+      await ui.hit('canvas-inline-link-apply');
+      await ui.key('Escape');
+
+      // Computed styles, not tag names: the browser decides how it nests <b> and <i>.
+      const shown = root => `(() => {
+        if (!${root}) return false;
+        const out = [], walk = document.createTreeWalker(${root}, NodeFilter.SHOW_TEXT);
+        for (let n; (n = walk.nextNode());) {
+          if (!n.data) continue;
+          const s = getComputedStyle(n.parentElement), link = n.parentElement.closest('a')?.getAttribute('href');
+          const mark = link ?? (s.fontWeight >= 600 ? 'b' : '') + (s.fontStyle === 'italic' ? 'i' : '');
+          const data = n.data.replaceAll('\\u00a0', ' ');
+          if (out.at(-1)?.[1] === mark) out.at(-1)[0] += data; else out.push([data, mark]);
+        }
+        return JSON.stringify(out) === ${JSON.stringify(JSON.stringify([
+          ['before ', 'b'], ['mid', 'bi'], [' after see ', 'b'], ['Java', address],
+        ]))};
+      })()`;
+      await ui.expect('the reader shows the partial italic and the whole address', shown(reader));
+      await ui.ctrl('s');
+      await ui.wait(`${saveStatus}.includes('Saved')`);
+      const pageId = await ui.read(`q('[data-testid^="notes-page-item-"]').dataset.testid.replace('notes-page-item-', '')`);
+      const stored = async () => JSON.parse((await ui.read(
+        `window.__TAURI_INTERNALS__.invoke('notes_load_page', {pageId:${JSON.stringify(pageId)}})`)).blocks[0].payload_json).text;
+      const saved = await stored();
+      if (saved !== `**before *mid* after see [Java](${address})**`) throw Error(`Unexpected note: ${JSON.stringify(saved)}`);
+
+      await ui.restart();
+      await ui.expect('formats and address survive a restart', shown(reader), 12000);
+      await ui.click(`q('strong', ${reader})`);
+      await ui.wait(`visible(${body})`);
+      await ui.expect('the reopened editor shows the same', shown(body));
+      await ui.key('End');
+      await ui.type('!');
+      await ui.key('Backspace');
+      await ui.key('Escape');
+      await ui.expect('an edit that was taken back changes nothing', shown(reader));
+      await ui.ctrl('s');
+      await ui.wait(`${saveStatus}.includes('Saved')`);
+      if (await stored() !== saved) throw Error(`Rewritten: ${JSON.stringify(await stored())}`);
+    },
+  },
+  {
     name: 'phase2-canvas-paste-bounds',
     checks: ['P2-37:8'],
     async run(ui) {

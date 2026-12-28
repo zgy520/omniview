@@ -1,4 +1,4 @@
-import { copyFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, rename, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -188,6 +188,31 @@ export const explorer = [
       await ui.expect('type-only search works', `text(id('explorer-search-hit')).includes('tile.png')`);
       await ui.key('Escape');
       await ui.expect('clear withdraws nested results', `!id('explorer-search-results') && !!row('chapter2.txt')`);
+    },
+  },
+  {
+    name: 'directory-invalid-date', checks: ['P2-41:1'],
+    async run(ui, app) {
+      const folder = join(app.dir, 'dated');
+      await mkdir(join(folder, 'inner'), { recursive: true });
+      const noon = new Date(2026, 2, 1, 12);
+      for (const file of ['march.txt', 'inner/march-inner.txt']) {
+        await writeFile(join(folder, file), 'x');
+        await utimes(join(folder, file), noon, noon);
+      }
+      await ui.folder('dated/');
+      await ui.wait(`!!row('march.txt') && !!row('inner')`);
+      const query = async value => {
+        await ui.hit('explorer-filter-input'); await ui.ctrl('a'); await ui.type(value);
+      };
+      await query('modified:2026-03-01');
+      await ui.expect('a real day finds its file', `!!row('march.txt') && !row('inner') && !id('explorer-filter-invalid')`);
+      await query('modified:2026-02-29');
+      await ui.expect('a day that does not exist is pointed out and finds nothing', `visible(id('explorer-filter-invalid')) && !row('march.txt')`);
+      await ui.hit('explorer-recursive-toggle');
+      await ui.expect('nor does it in subfolders', `text(id('explorer-search-results')).includes('Complete') && !id('explorer-search-hit')`);
+      await query('modified:2026-03-01');
+      await ui.expect('the real day is found at both levels', `all('[data-testid=explorer-search-hit]').length === 2 && !id('explorer-filter-invalid')`);
     },
   },
   {

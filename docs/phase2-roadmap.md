@@ -1,7 +1,7 @@
 # OmniView · Phase 2 规划总表：文件管理、轻量级编辑与无限画布
 
 <a id="oss-review"></a>
-**2026-12-28 · 独立分支开源对照复核（调研，未修复）** · [D4～D8 最小样例](opensource-comparison.md#defects)：画布粗斜体、链接往返失真，笔记回收站读取失败显示为空，Markdown 大纲截字漏标题、多选格式命令丢次选区。剪切部分失败与旧任务清理新剪贴板等为[待验证风险](opensource-comparison.md#risks)；[性能数据](opensource-comparison.md#measurements)仅含合成样例及推算。与查看器合跑的定向 Vitest 9 文件 95 项通过，反例来自额外的函数和组件实验，未做 [Windows 复核](manual-qa.md#oss-review)。建议供评审，不启动新工作包。
+**2026-12-28 · 独立分支开源对照复核（D1～D8 已修复，定向自测通过，待 Windows 人工 QA）** · [最小样例](opensource-comparison.md#defects)，修复与自测见 [P2-41](#phase2-oss-defects)。剪切部分失败与旧任务清理新剪贴板等仍为[待验证风险](opensource-comparison.md#risks)；[性能数据](opensource-comparison.md#measurements)仅含合成样例及推算。风险项未做 [Windows 复核](manual-qa.md#oss-review)，不因此启动新工作包。
 
 - **状态**：P2-00 仍为规划草案。独立分支 `feat/phase2-lightweight-edit` 的实施与自测按工作包记录。近期范围见[第 12 节的四模块协同缺陷](#phase2-integration-review)和 [P2-37 记事本与画布专项](#phase2-notes-review)、[P2-38 左看右记](#phase2-notes-beside)，不代表阶段切换、合并或验收。
 - **范围隔离**：本文独立于 [phase1-roadmap.md](phase1-roadmap.md)（Phase 1 只读查看器排期与验收仍以 Phase 1 总表为准）。**在各工作包通过 [工程契约 §8](../AGENTS.md#workflow) 的 Gate 1 审批前，不启动对应实现代码、不新增依赖、不执行数据库迁移。**
@@ -578,3 +578,25 @@ Phase 2 评审用真实浏览器与 Rust 桥复现 8 项数据丢失和 1 项撤
 - 开销：临时基准，2 万张卡片，Release 构建，引用查询约 31 ms，全部笔记搜索约 165～210 ms。未测 Release 安装包体积与内存。
 - 自测：core、notes、storage、engine、wiring 测试，工作区 Clippy、fmt、两端 IPC 一致性、架构与七语种、Python 36 项、类型检查通过。相关 Vitest 11 个文件 122 项通过。浏览器 + Rust 桥新增 1 条场景，连同相关场景共 6 条通过。
 - `engine_integration` 的 `appended_content_keeps_bookmarks_trusted_and_edits_flag_them` 首轮失败一次，之后单独 6 次、整文件 4 次通过。推断原因是后台哈希可能先于断言完成，该用例不经过本包代码，未改。
+
+<a id="phase2-oss-defects"></a>
+### P2-41 · 开源对照缺陷 D1～D8 修复（2026-12-28，定向自测通过，按用户要求未跑全量，待 Windows 人工 QA）
+
+范围经用户确认。零新增依赖、零迁移、零 IPC 变更。[最小样例](opensource-comparison.md#defects) · [人工清单](manual-qa.md#phase2-oss-defects)
+
+| 原问题 | 现行为 |
+| :--- | :--- |
+| D1 不存在的日期被当作另一天筛选 | 标为无效条件，按文件名字面查找。前端和引擎都按日历校验，当前目录与递归搜索一致 |
+| D2 小 JSON 树同名键一起展开 | 展开、分页、内嵌 JSON、括号高亮都按节点区分。左键和面包屑回到自己的父节点 |
+| D3 复制未成功仍显示已复制 | 剪贴板写入成功后才提示，否则显示复制失败。覆盖 JSON（含大文件和表格）、CSV、XML、配置、忽略规则、Markdown 与 EPUB 代码块 |
+| D4 粗斜体组合保存后失真 | 粗体与斜体的嵌套、部分重叠和相邻组合都能往返，编辑态与阅读态一致 |
+| D5 链接目标或文字失真 | 目标保留成对括号，句末标点不计入。链接文字可带格式 |
+| D6 回收站读取失败显示为空 | 显示读取失败并可重试，较早的应答不覆盖新列表。恢复失败时保留条目并提示 |
+| D7 Markdown 大纲漏字、漏标题 | 标题尾标记、围栏缩进和闭合按 CommonMark 处理 |
+| D8 格式命令丢失次选区 | 加粗、斜体、行内代码和链接作用于全部选区，一次撤销 |
+
+- 细节：画布编辑态、阅读态和纯文本另存共用新模块 `inlineMarkdown.ts`，取代两份重复的正则。保存格式不变，旧笔记不改写。原先显示出多余星号的旧笔记会直接显示为粗斜体。
+- 顺带变化：多选时部分已加粗，先补齐其余，再按一次全部取消。对粗体文字按斜体会得到粗斜体，不再误删一个星号。
+- 按 ADR-010 自检：日期判断仍以引擎为准，前端只换算本地日界；复制反馈由共用钩子处理，各视图只提供内容。
+- 自测：类型检查、架构与七语种、fmt、`omniview-engine` Clippy 通过。引擎目录测试 32 项、相关 Vitest 20 个文件 385 项通过。4,096 种粗斜体排列往返一致。浏览器 + Rust 桥新增 2 条场景，连续 3 轮通过，另有 7 条相关场景通过。
+- 未测：Windows 真机、真实剪贴板占用、安装包体积与内存。Markdown 右键菜单、EPUB 选区菜单等本来就没有成功提示的复制入口未改。
