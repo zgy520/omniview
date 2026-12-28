@@ -59,7 +59,6 @@ import { formatFileOpErrorKey } from './fileOps';
 import {
   canDropExplorerItems,
   dragUrisFor,
-  clearFileClipboard,
   cutUriKeySet,
   EXPLORER_DRAG_MIME,
   getActiveExplorerDrag,
@@ -67,8 +66,11 @@ import {
   isWritableDirUri,
   setActiveExplorerDrag,
   setFileClipboard,
+  settleCutPaste,
   subscribeFileClipboard,
+  type CutPaste,
   type ExplorerDragPayload,
+  type FileClipboardEntry,
 } from './fileClipboard';
 import { ExplorerFileOpDialogs, type ExplorerFileOpDialogState } from './ExplorerFileOpDialogs';
 import { BatchRenameModal } from './BatchRenameModal';
@@ -371,7 +373,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     conflictIndex: number;
     nonConflictUris: string[];
     nonConflictDone: boolean;
-    clearCutOnDone: boolean;
+    cut: CutPaste | null;
     completed: FsTransferItemResult[];
     skipped: string[];
     failed: FsTransferFailure[];
@@ -2000,17 +2002,6 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const canWriteRef = useRef(canWrite);
   canWriteRef.current = canWrite;
 
-  useEffect(() => {
-    if (!fileOpDialog) return;
-    return registerDismissible(DISMISS_PRIORITY.MODAL, () => {
-      if (fileOpBusy) return true;
-      setFileOpDialog(null);
-      setFileOpError(null);
-      focusSurface();
-      return true;
-    });
-  }, [fileOpDialog, fileOpBusy, focusSurface]);
-
   const formatFsErr = useCallback((err: unknown): string => {
     const mapped = formatFileOpErrorKey(err);
     return t(mapped.key, mapped.params);
@@ -2546,6 +2537,23 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     [entryUri, resolveItemUri, searching, viewMode],
   );
 
+  // False while the system clipboard does not hold the last cut or copy made here.
+  const osClipSyncedRef = useRef<boolean>(true);
+
+  const settleCut = useCallback(async (cut: CutPaste, doneUris: string[]) => {
+    const osNow = await systemClient.readOsFileClipboard().catch(() => undefined);
+    const settled = settleCutPaste(cut, doneUris, osNow);
+    if (!settled) return;
+    const { rest, writeOs } = settled;
+    setFileClipboard(rest);
+    if (!writeOs) return;
+    osClipSyncedRef.current = false;
+    setOsClipboardReady(rest !== null);
+    void systemClient.writeOsFileClipboard(rest?.uris ?? [], rest !== null)
+      .then(() => { osClipSyncedRef.current = true; })
+      .catch(() => {});
+  }, []);
+
   const finalizeTransferSummary = useCallback(
     async (summary: {
       mode: 'move' | 'copy';
@@ -2554,12 +2562,10 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       skipped: string[];
       failed: FsTransferFailure[];
       cancelled: boolean;
-      clearCutOnDone: boolean;
+      cut: CutPaste | null;
     }) => {
-      if (summary.clearCutOnDone && !summary.cancelled && summary.completed.length + summary.skipped.length > 0) {
-        clearFileClipboard();
-        setOsClipboardReady(false);
-        void systemClient.writeOsFileClipboard([], false).catch(() => {});
+      if (summary.cut) {
+        await settleCut(summary.cut, [...summary.completed.map((item) => item.src_uri), ...summary.skipped]);
       }
       if (summary.cancelled) {
         setFileOpNotice(
@@ -2624,7 +2630,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         returnFocus();
       }
     },
-    [applySelection, returnFocus, formatFsErr, runSerializedRefresh, t, uri],
+    [applySelection, returnFocus, formatFsErr, runSerializedRefresh, settleCut, t, uri],
   );
 
   const runTransfer = useCallback(
@@ -2633,10 +2639,9 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       destDirUri: string,
       mode: 'move' | 'copy',
       policy: 'ask' | 'skip' | 'auto_rename' | 'overwrite',
-      options?: { clearCutOnDone?: boolean },
+      cut: CutPaste | null = null,
     ) => {
       if (uris.length === 0 || !isWritableDirUri(destDirUri)) return;
-      const clearCutOnDone = Boolean(options?.clearCutOnDone);
       const requestId = nextEngineRequestId();
       setFileOpBusy(true);
       setFileOpError(null);
@@ -2669,7 +2674,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             conflictIndex: 0,
             nonConflictUris,
             nonConflictDone: false,
-            clearCutOnDone,
+            cut,
             completed: [],
             skipped: [],
             failed: [],
@@ -2691,7 +2696,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           skipped: res.skipped,
           failed: res.failed,
           cancelled: res.status === 'cancelled',
-          clearCutOnDone,
+          cut,
         });
       } catch (err) {
         setFileOpError(formatFsErr(err));
@@ -2773,7 +2778,6 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
 
   const clipboardSequence = useRef(0);
   const pendingClipboardOpRef = useRef<Promise<boolean> | null>(null);
-  const osClipSyncedRef = useRef<boolean>(true);
 
   const copyOrCutSelected = useCallback(
     async (mode: 'cut' | 'copy', primary?: ExplorerItem): Promise<void> => {
@@ -2858,7 +2862,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       const osClip = await systemClient.readOsFileClipboard().catch(() => null);
       const inApp = getFileClipboard();
       const preferInApp = Boolean(inApp && inApp.uris.length > 0 && !osClipSyncedRef.current);
-      const clip =
+      const clip: FileClipboardEntry | null =
         !preferInApp && osClip && osClip.uris.length > 0
           ? {
               mode: (osClip.mode === 'cut' ? 'cut' : 'copy') as 'cut' | 'copy',
@@ -2876,9 +2880,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           : inApp;
       if (!clip || clip.uris.length === 0) return;
       if (!canDropExplorerItems(clip, destDirUri, clip.mode === 'cut' ? 'move' : 'copy')) return;
-      await runTransfer(clip.uris, destDirUri, clip.mode === 'cut' ? 'move' : 'copy', 'ask', {
-        clearCutOnDone: clip.mode === 'cut',
-      });
+      const cut = clip.mode === 'cut' ? { clip, inApp, os: osClip } : null;
+      await runTransfer(clip.uris, destDirUri, cut ? 'move' : 'copy', 'ask', cut);
     },
     [runTransfer],
   );

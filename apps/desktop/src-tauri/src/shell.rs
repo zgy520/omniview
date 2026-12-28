@@ -483,8 +483,9 @@ pub(crate) fn read_os_file_clipboard() -> Result<Option<OsFileClipboardPayload>,
         }
 
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            // Not the same as holding no files: callers clear a finished cut only when it is.
             if OpenClipboard(std::ptr::null_mut()) == 0 {
-                return Ok(None);
+                return Err(AppError::internal("OpenClipboard failed"));
             }
             if IsClipboardFormatAvailable(CF_HDROP) == 0 {
                 CloseClipboard();

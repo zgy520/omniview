@@ -1,4 +1,4 @@
-import { createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nextProvider } from 'react-i18next';
 import { applyLocaleToDocument, defaultManifest, initI18nWithManifest } from '../i18n';
@@ -14,6 +14,7 @@ import {
 import { ExplorerView } from '../components/explorer/ExplorerView';
 import { explorerClient } from '../services/explorerClient';
 import { publishFileOpProgress } from '../services/resourceMutationBus';
+import { systemClient } from '../services/systemClient';
 import { useAppStore } from '../store/appStore';
 import { setActiveKeyMode } from '../utils/shortcut';
 import type { ExplorerItem } from '../generated/core';
@@ -660,5 +661,130 @@ describe('P2-03 ExplorerView clipboard, conflict dialog, DnD and progress flows'
 
     const notice = await screen.findByTestId('explorer-file-op-notice');
     expect(notice.closest('.ov-explorer-toolbar')).toBeNull();
+  });
+
+  describe('what a finished cut leaves on the clipboard', () => {
+    const ALPHA = 'file:///D:/work/alpha.md';
+    const BETA = 'file:///D:/work/beta.txt';
+    const NEWER = 'file:///D:/other/new.txt';
+    type Transfer = Awaited<ReturnType<typeof explorerClient.transferEntries>>;
+    const moved = (src: string) => {
+      const name = src.split('/').pop()!;
+      return { src_uri: src, dest_uri: `${SUB_URI}${name}`, name, kind: 'file' as const, op_id: 1 };
+    };
+    const result = (part: Partial<Transfer>): Transfer => ({
+      status: 'completed', completed: [], skipped: [], conflicts: [], failed: [], op_ids: [], ...part,
+    });
+    const failure = (uri: string) => (
+      { uri, error: { code: 'PERMISSION_DENIED' as const, params: { uri }, recoverable: true } }
+    );
+    const conflict = (src: string) => {
+      const { dest_uri, name } = moved(src);
+      return { src_uri: src, dest_uri, name, src_is_dir: false, dest_is_dir: false };
+    };
+    const cutBoth = () => setFileClipboard({
+      mode: 'cut', uris: [ALPHA, BETA], names: ['alpha.md', 'beta.txt'], sourceDirUri: DIR_URI,
+    });
+    // As in the shell, reading the system clipboard leaves out files that are gone.
+    let os: { mode: string; uris: string[] } | null;
+    const write = vi.fn<typeof systemClient.writeOsFileClipboard>();
+
+    beforeEach(() => {
+      os = null;
+      vi.spyOn(systemClient, 'readOsFileClipboard').mockImplementation(async () => os);
+      write.mockReset().mockImplementation(async (uris, isCut) => {
+        os = uris.length > 0 ? { mode: isCut ? 'cut' : 'copy', uris } : null;
+      });
+      vi.spyOn(systemClient, 'writeOsFileClipboard').mockImplementation(write);
+    });
+    afterEach(() => vi.restoreAllMocks());
+
+    async function paste() {
+      await renderExplorer('en');
+      const subRow = (await screen.findByText('sub')).closest('[role="option"]')!;
+      fireEvent.contextMenu(subRow);
+      fireEvent.click(await screen.findByTestId('explorer-context-paste_into'));
+      await waitFor(() => expect(explorerClient.transferEntries).toHaveBeenCalled());
+    }
+
+    it('keeps only the items that failed, in both clipboards', async () => {
+      cutBoth();
+      os = { mode: 'cut', uris: [ALPHA, BETA] };
+      vi.mocked(explorerClient.transferEntries).mockImplementation(async () => {
+        os = { mode: 'cut', uris: [BETA] };
+        return result({ completed: [moved(ALPHA)], failed: [failure(BETA)] });
+      });
+      await paste();
+      await waitFor(() => expect(getFileClipboard()).toEqual({
+        mode: 'cut', uris: [BETA], names: ['beta.txt'], sourceDirUri: DIR_URI,
+      }));
+      await waitFor(() => expect(write).toHaveBeenCalledWith([BETA], true));
+    });
+
+    it('drops moved items after a cancellation and keeps the rest', async () => {
+      cutBoth();
+      vi.mocked(explorerClient.transferEntries).mockResolvedValue(
+        result({ status: 'cancelled', completed: [moved(ALPHA)] }),
+      );
+      await paste();
+      await waitFor(() => expect(getFileClipboard()?.uris).toEqual([BETA]));
+    });
+
+    it('keeps the items of a conflict dialog that was closed', async () => {
+      cutBoth();
+      vi.mocked(explorerClient.transferEntries)
+        .mockResolvedValueOnce(result({ status: 'conflicts_detected', conflicts: [conflict(ALPHA), conflict(BETA)] }))
+        .mockResolvedValueOnce(result({ completed: [moved(ALPHA)] }));
+      await paste();
+      fireEvent.click(await screen.findByTestId('explorer-conflict-auto-rename'));
+      await waitFor(() => {
+        expect(screen.getByTestId('explorer-dialog-transfer_conflict').textContent).toContain('beta.txt');
+      });
+      fireEvent.keyDown(screen.getByTestId('explorer-dialog-transfer_conflict'), { key: 'Escape' });
+      await waitFor(() => expect(getFileClipboard()?.uris).toEqual([BETA]));
+    });
+
+    it('clears a cut whose items were moved or skipped', async () => {
+      cutBoth();
+      os = { mode: 'cut', uris: [ALPHA, BETA] };
+      vi.mocked(explorerClient.transferEntries).mockImplementation(async () => {
+        os = { mode: 'cut', uris: [BETA] };
+        return result({ completed: [moved(ALPHA)], skipped: [BETA] });
+      });
+      await paste();
+      await waitFor(() => expect(getFileClipboard()).toBeNull());
+      await waitFor(() => expect(write).toHaveBeenCalledWith([], false));
+    });
+
+    it('leaves files copied meanwhile, here or in another program', async () => {
+      const newer = { mode: 'copy' as const, uris: [NEWER], names: ['new.txt'], sourceDirUri: 'file:///D:/other/' };
+      for (const here of [true, false]) {
+        vi.mocked(explorerClient.transferEntries).mockClear();
+        cutBoth();
+        os = { mode: 'cut', uris: [ALPHA, BETA] };
+        vi.mocked(explorerClient.transferEntries).mockImplementation(async () => {
+          os = { mode: 'copy', uris: [NEWER] };
+          if (here) setFileClipboard(newer);
+          return result({ completed: [moved(ALPHA), moved(BETA)] });
+        });
+        await paste();
+        // The finished cut never comes back once the newer files are gone.
+        await waitFor(() => expect(getFileClipboard()).toEqual(here ? newer : null));
+        expect(os).toEqual({ mode: 'copy', uris: [NEWER] });
+        expect(write).not.toHaveBeenCalled();
+        cleanup();
+      }
+    });
+
+    it('does not touch a system clipboard that cannot be read', async () => {
+      cutBoth();
+      vi.mocked(explorerClient.transferEntries).mockImplementation(async () => {
+        vi.mocked(systemClient.readOsFileClipboard).mockRejectedValue(new Error('busy'));
+        return result({ completed: [moved(ALPHA), moved(BETA)] });
+      });
+      await paste();
+      await waitFor(() => expect(getFileClipboard()).toBeNull());
+      expect(write).not.toHaveBeenCalled();
+    });
   });
 });

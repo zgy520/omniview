@@ -114,6 +114,53 @@ export function clearFileClipboard(): void {
   notify();
 }
 
+type ClipboardFiles = { mode: string; uris: string[] } | null;
+
+/** A cut being pasted, with what both clipboards held when the paste began. */
+export interface CutPaste {
+  clip: FileClipboardEntry;
+  inApp: FileClipboardEntry | null;
+  os: ClipboardFiles;
+}
+
+function sameFiles(a: ClipboardFiles, b: ClipboardFiles): boolean {
+  if (!a || !b) return a === b;
+  if (a.mode !== b.mode || a.uris.length !== b.uris.length) return false;
+  const keys = new Set(a.uris.map(normalizeResourceUriKey));
+  return b.uris.every((uri) => keys.has(normalizeResourceUriKey(uri)));
+}
+
+/**
+ * What the clipboards should hold once a cut was pasted: the items not dealt with yet. Null when
+ * nothing was dealt with, or when other files were copied here meanwhile. `osNow` is undefined if
+ * the system clipboard could not be read, and is then left alone.
+ */
+export function settleCutPaste(
+  { clip, inApp, os }: CutPaste,
+  doneUris: readonly string[],
+  osNow: ClipboardFiles | undefined,
+): { rest: FileClipboardEntry | null; writeOs: boolean } | null {
+  const done = new Set(doneUris.map(normalizeResourceUriKey));
+  const left = clip.uris.flatMap((uri, i) => (done.has(normalizeResourceUriKey(uri)) ? [] : [i]));
+  if (left.length === clip.uris.length) return null;
+  const now = getFileClipboard();
+  if (!sameFiles(now, inApp) && !sameFiles(now, clip)) return null;
+  const rest = left.length === 0 ? null : {
+    ...clip,
+    uris: left.map((i) => clip.uris[i]!),
+    names: left.map((i) => clip.names[i] ?? ''),
+  };
+  // Without files it may hold text by now, which only clearing leaves alone.
+  if (!osNow) return { rest, writeOs: osNow === null && !rest };
+  // Reading leaves out files that are gone, so the pasted cut shows up as a part of itself.
+  const cut = new Set(clip.uris.map(normalizeResourceUriKey));
+  if (osNow.mode === 'cut' && osNow.uris.every((uri) => cut.has(normalizeResourceUriKey(uri)))) {
+    return { rest, writeOs: true };
+  }
+  // Files copied in another program win. A rest kept here would come back once those are gone.
+  return { rest: sameFiles(osNow, os) ? rest : null, writeOs: false };
+}
+
 export function subscribeFileClipboard(listener: () => void): () => void {
   ensureStorageListener();
   listeners.add(listener);

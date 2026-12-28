@@ -10,7 +10,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 static NEXT_TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 const COPY_BUF_BYTES: usize = 64 * 1024;
@@ -338,6 +338,49 @@ fn delete_path_permanent(
     }
 }
 
+/// Sets the modified time of a file or folder.
+fn set_modified_time(path: &Path, time: SystemTime) -> io::Result<()> {
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_WRITE_ATTRIBUTES: u32 = 0x0000_0100;
+        // Without this flag Windows refuses to open folders.
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        OpenOptions::new()
+            .access_mode(FILE_WRITE_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)?
+    };
+    #[cfg(not(windows))]
+    let file = File::open(path)?;
+    file.set_modified(time)
+}
+
+/// The stream in which Windows notes that a file came from the internet.
+#[cfg(windows)]
+fn zone_mark_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(":Zone.Identifier");
+    PathBuf::from(name)
+}
+
+/// Keeps the warning Windows shows for downloaded files. File systems without streams, such as
+/// FAT, cannot hold the mark. The copy goes ahead without it, as it does in Windows Explorer.
+fn copy_zone_mark(src: &Path, dest: &Path) {
+    #[cfg(windows)]
+    {
+        const MAX_ZONE_MARK_BYTES: u64 = 64 * 1024;
+        let mut mark = Vec::new();
+        let read = File::open(zone_mark_path(src))
+            .and_then(|file| file.take(MAX_ZONE_MARK_BYTES).read_to_end(&mut mark));
+        if read.is_ok() {
+            let _ = fs::write(zone_mark_path(dest), mark);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (src, dest);
+}
+
 struct CopyContext<'a> {
     uri_hint: &'a ResourceUri,
     policy: ConflictPolicy,
@@ -358,7 +401,8 @@ fn copy_file_cancellable(
     ctx: &mut CopyContext<'_>,
 ) -> Result<u64, AppError> {
     let mut reader = File::open(src).map_err(|e| map_write_io_err(ctx.uri_hint, e))?;
-    let expected_len = reader.metadata().map(|m| m.len()).ok();
+    let src_meta = reader.metadata().ok();
+    let expected_len = src_meta.as_ref().map(fs::Metadata::len);
     let parent = dest
         .parent()
         .ok_or_else(|| AppError::invalid_uri(ctx.uri_hint.as_str()))?;
@@ -388,6 +432,11 @@ fn copy_file_cancellable(
                 items_done: ctx.items_done,
                 total_items: None,
             });
+        }
+        copy_zone_mark(src, &tmp_path);
+        // Last, because every write moves the time. Not all file systems can store it.
+        if let Some(time) = src_meta.as_ref().and_then(|m| m.modified().ok()) {
+            let _ = writer.set_modified(time);
         }
         if ctx.sync_each_file {
             writer
@@ -434,7 +483,8 @@ fn copy_entry_recursive(
         return Ok(());
     }
     if meta.is_dir() {
-        if !dest.exists() {
+        let created = !dest.exists();
+        if created {
             fs::create_dir(dest).map_err(|e| map_write_io_err(ctx.uri_hint, e))?;
             *created_root = true;
         }
@@ -471,6 +521,10 @@ fn copy_entry_recursive(
             }
             let mut child_created = false;
             copy_entry_recursive(&child_src, &child_dest, ctx, &mut child_created)?;
+        }
+        // After the contents, which move it. A folder that was merged into keeps its own.
+        if let (true, Ok(time)) = (created, meta.modified()) {
+            let _ = set_modified_time(dest, time);
         }
         Ok(())
     } else {
@@ -1074,6 +1128,90 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().contains(".omniview-tmp-"))
             .collect();
         assert!(leftovers.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn set_modified(path: &Path, seconds: u64) -> std::time::SystemTime {
+        let time = UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+        set_modified_time(path, time).unwrap();
+        assert_eq!(modified(path), time);
+        time
+    }
+
+    fn modified(path: &Path) -> std::time::SystemTime {
+        fs::metadata(path).unwrap().modified().unwrap()
+    }
+
+    #[test]
+    fn copies_and_cross_volume_moves_keep_modified_times_of_files_and_folders() {
+        let dir = temp_dir("mtime");
+        let src = dir.join("src");
+        let nested = src.join("nested");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join("a.txt"), b"a").unwrap();
+        fs::write(src.join("b.txt"), b"b").unwrap();
+        // Children first: writing them moves the time of their folder.
+        let file_time = set_modified(&nested.join("a.txt"), 1_500_000_000);
+        let nested_time = set_modified(&nested, 1_510_000_000);
+        let root_time = set_modified(&src, 1_520_000_000);
+        let src_uri = uri_from_local_path(&src).unwrap();
+        let check = |root: &Path| {
+            assert_eq!(fs::read(root.join("nested/a.txt")).unwrap(), b"a");
+            assert_eq!(modified(&root.join("nested/a.txt")), file_time);
+            assert_eq!(modified(&root.join("nested")), nested_time);
+            assert_eq!(modified(root), root_time);
+        };
+
+        let copies = dir.join("copies");
+        fs::create_dir(&copies).unwrap();
+        LocalFsProvider::new()
+            .copy_entry(
+                &src_uri,
+                &uri_from_local_path(&copies).unwrap(),
+                ConflictPolicy::Skip,
+                &CancelToken::new(),
+                &|_| {},
+            )
+            .unwrap();
+        check(&copies.join("src"));
+
+        let moved = dir.join("moved");
+        move_entry_via_copy_fallback(
+            &src,
+            &moved,
+            &src_uri,
+            ConflictPolicy::Skip,
+            &CancelToken::new(),
+            &|_| {},
+        )
+        .unwrap();
+        assert!(!src.exists());
+        check(&moved);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn copies_keep_the_downloaded_mark_without_moving_the_modified_time() {
+        let dir = temp_dir("zone");
+        let src = dir.join("setup.exe");
+        let dest = dir.join("moved.exe");
+        let mark = b"[ZoneTransfer]\r\nZoneId=3\r\n";
+        fs::write(&src, b"exe").unwrap();
+        fs::write(zone_mark_path(&src), mark).unwrap();
+        let time = set_modified(&src, 1_500_000_000);
+        move_entry_via_copy_fallback(
+            &src,
+            &dest,
+            &uri_from_local_path(&src).unwrap(),
+            ConflictPolicy::Skip,
+            &CancelToken::new(),
+            &|_| {},
+        )
+        .unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"exe");
+        assert_eq!(fs::read(zone_mark_path(&dest)).unwrap(), mark);
+        assert_eq!(modified(&dest), time);
         let _ = fs::remove_dir_all(&dir);
     }
 
