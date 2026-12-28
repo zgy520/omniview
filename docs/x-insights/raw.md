@@ -81,3 +81,17 @@ rustyfiles（github.com/gelenmedya/rustyfiles，23,704 star，MIT）：Rust 原�
 5. @xskysharma 18:13 https://x.com/xskysharma/status/2137492191148941483 — 独立开发者 Windows 应用 1-play 3.0.6 更新：UI 细化、搜索栏改进、Win11 优化、Shorts 滚动（34 查看、1 回复）。已评论 https://x.com/jimzhang7/status/2137501822382473500
 
 生态要点：原生 Windows 免 WSL/Docker、便携版是明确卖点，硬件兼容门槛会被追问；文件管理器换框架丢老功能是真实痛点，基本盘优先于新花样；Windows 小工具「收费/闭源/停更」空白被作者当定位讲，免费+不拖慢系统是叙事；截图/录屏工具评论区高频问 ShareX 对比、跨平台与中文 i18n；小号独立开发者靠搜索栏/滚动/Win11 细节打磨更新帖涨粉。
+
+## 2026-12-28 19:32 轮主动评论收集（打开核实 7 条，均为当天帖，已评论 5 条）
+
+选帖平衡流量与涨粉：热门 3 条（4,816 / 16,772 / 5,140 查看）+ 小号 2 条（粉丝 3 / 29），带项目链接 0 条，中文帖中文回、其余（含西语帖）英文回；评论前查去重账本并占位、逐条刷新确认 @jimzhang7 未评过，发布后均确认出现。云端登录正常，未被拦截，未点赞未关注。
+
+1. @rammcodes 14:36 https://x.com/rammcodes/status/2137437429791445040 — Rust 文件管理器 Cajonera，称「RustyFiles on steroids」，卖点拖放、最多 4 窗格、内置照片画廊、文件夹预览、文件收藏抽屉、高级搜索（4,816 查看、5 回复）；评论区追问是否像 Total Commander。已评论 https://x.com/jimzhang7/status/2137515009332609501
+2. @therealmugar 约01:37 https://x.com/therealmugar/status/2137227213703356507 — 西语帖，提醒不要迁移到 pre-alpha 的 Blood 语言（号称应用仅 1KB、极省 RAM），生态不成熟，语境涉及 Tauri 等替代（16,772 查看、18 回复，粉丝 1,152）。已评论（英文） https://x.com/jimzhang7/status/2137515184352838080
+3. @KRR1751 约03:39 https://x.com/KRR1751/status/2137268108507431242 — 长文拆解 Windows Explorer 的结构与组件（5,140 查看、6 回复）。已评论 https://x.com/jimzhang7/status/2137515531083419875
+4. @Qiznmm 17:17 https://x.com/Qiznmm/status/2137475740392440297 — 呼吁不要把银行流水上传到在线 PDF 转换站，介绍自做 100% 本地 PDF 转 CSV 工具，浏览器内运行、零上传、一次付费无订阅（14 查看、粉丝 3）。已评论 https://x.com/jimzhang7/status/2137515803649929297
+5. @fromkrish 19:40 https://x.com/fromkrish/status/2137514106458693713 — local-first 工具在 2027 会显得叛逆：无账号、无追踪、只有代码（1 查看、粉丝 29）。已评论 https://x.com/jimzhang7/status/2137516031551684664
+
+未评论候选：@codeREDxbt 把 Skarn 从 Tauri 迁纯 Rust GPUI，称无 WebView2、空闲约 80MB RAM、安装包 11.09MiB（1,841 查看）；@yema_ai 介绍开源 Pake，一条命令把网站打包成桌面 App、安装包通常不到 10MB、Rust+Tauri 系统 WebView（153 查看）。
+
+生态要点：同类/相邻工具反复被提及 Cajonera、RustyFiles、Total Commander、Pake、GPUI 版 Skarn，搜索中还有 WinRust、VeloFiles 等 Explorer 替代品；卖点排序清晰——小安装包（<10MB）、低空闲 RAM、无 Chromium/WebView、本地处理零上传、无账号无追踪、一次付费无订阅；多窗格（最多 4）、文件夹预览、收藏抽屉、内置画廊、高级搜索被当文件管理器差异化；银行流水类 PDF 场景里「不要上传到在线转换站」是有效隐私切入点。
