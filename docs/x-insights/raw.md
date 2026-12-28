@@ -187,3 +187,15 @@ rustyfiles（github.com/gelenmedya/rustyfiles，23,704 star，MIT）：Rust 原�
 4. @zhngzh211032 12-28 23:27 https://x.com/zhngzh211032/status/2137571197076529164 — 中文复盘 Notype 录音去向：填了 Transcription API URL 录音就往那儿发，文字本机整理不等于录音没上云，Run Log 可能留原声（95 查看、1 回复，作者自补）。已评论 https://x.com/jimzhang7/status/2137670723334193537
 
 生态要点：Windows shell 替代仍以极小体积（3MB）+搜索/开始菜单一体化传播，评论区第一反应追问内存占用，体积与内存要成对讲；本地运行被当设计约束而非功能缺失讲，信息密度克制受好评；macOS 截图体验（悬浮缩略图+标注）是 Windows 用户明确怀念的点，Rust 复刻 5MB 开源是小号起号典型；「本机整理≠没上传」的隐私边界复盘受认可，本地优先叙事要把数据到底去哪写清楚、经得起翻日志。
+
+## 2026-12-29 06:32 轮主动评论收集（打开核实 5 条，均为近24小时帖，已评论 5 条）
+
+选帖平衡流量与涨粉：高浏览 3 条（约10,543 / 3,717 / 2,030 查看）+ 小浏览新帖 2 条（219 / 94 查看），带项目链接 0 条，全部英文回（葡语帖亦英文）；评论前查去重账本与 raw.md 已评链接并占位（07:07），逐条刷新确认 @jimzhang7 未评过，发布后均确认出现。云端登录正常，未被拦截，未点赞未关注。log viewer、screenshot tool、中文文件管理器/file explorer、local-first 本轮无合适新帖（推广/聚合/已评/浏览过低）；另剔除 1 条超24小时的 RustyRAR 热门帖。
+
+1. @TPateeq 12-28 21:06 https://x.com/TPateeq/status/2137535740179595636 — Bloodstone，把 Obsidian 库做成原生 Mac 应用，零 Electron/零 webview，15MB、空闲42MB，数据仍是纯 Markdown，支持图谱/搜索/Mermaid/数学，早期 alpha 开源（约10,543 查看、20 回复）；评论区多人问/夸原生与体积，也有人质疑 Blood 语言与跨平台。已评论 https://x.com/jimzhang7/status/2137688189951529072
+2. @maykbrito 12-29 凌晨 https://x.com/maykbrito/status/2137637065126789194 — 葡语帖，吐槽为生成发票 PDF 在服务器上跑一整个无头 Chrome，又重又费内存；介绍不到1MB、无浏览器完成同样事的方案（3,717 查看、7 回复）；评论区多人自嘲还在用服务器 Chrome/Gotenberg，也有人分享 Rust PDF 方案速度对比。已评论（英文） https://x.com/jimzhang7/status/2137689929371333005
+3. @saborsarem 12-28 下午 https://x.com/saborsarem/status/2137437140908638459 — BloodCam，原生 Windows 屏幕录制，屏幕+窗口捕获，CLI+GUI，2MB 单个可执行文件，无 Electron/Chromium/OBS 代码（2,030 查看、3 回复）。已评论 https://x.com/jimzhang7/status/2137691356772622718
+4. @moinulmoin 12-29 约05:03 https://x.com/moinulmoin/status/2137655825715843332 — ONeg，一套代码出 Mac/Windows/Linux/iPhone/Android 原生小应用、无内嵌浏览器；同一 Messages 应用体积对比 ONeg 0.66MB、Tauri 1.19MB、Flutter 7.89MB、Electron 118MB（219 查看、1 回复）。已评论 https://x.com/jimzhang7/status/2137692681585500227
+5. @developerAEC 12-29 凌晨 https://x.com/developerAEC/status/2137627040128057363 — colophon 0.2.0，终端电子书阅读器，支持 EPUB/Markdown/HTML/FB2/CBZ/TXT 及 pdftotext 读 PDF 文本，高亮/笔记/书签存纯 JSON，宽终端双栏，自承还粗糙（94 查看、1 回复）；作者自回补充 OPDS/PocketBook Cloud/KOReader kosync 等可选同步。已评论 https://x.com/jimzhang7/status/2137693701933535452
+
+生态要点：Blood 系原生应用（Bloodstone/BloodCam）继续以零 webview、个位数 MB、空闲内存当标题传播，体积对比表（Electron 118MB vs Tauri 1.19MB vs 原生 0.66MB）是强传播素材，Tauri 口径讲功能面与可维护；纯文件数据（Markdown/JSON）被当卖点讲，书签/会话存本地可查可备份可对位；发票 PDF 用无头 Chrome 是开发者共识痛点，PDF 本地处理叙事可借「不用一整个浏览器」；终端阅读器靠多格式+纯 JSON 数据+可选同步起号，EPUB 阅读的同步是可选而非默认的取舍被讲清。
