@@ -12,3 +12,8 @@
 | 2026-12-27 | 目录列表性能基准：10 万文件打开时间实测并公开对比（rustyfiles 101ms 叙事） | @ltvzio 帖/rustyfiles | 待评估 | 先实测 OmniView 再决定 |
 | 2026-12-27 | 压缩包当文件夹浏览、空格快速预览 | rustyfiles README | 待评估 | |
 | 2026-12-27 | 文件操作（复制/删除/回收站）是文件管理器核心叙事，OmniView 只读是定位差异需讲清 | rustyfiles 对比 | 待评估 | 定位决策 |
+| 2026-12-28 | 宣传继续打「找文件+看内容一条线、只读不搬文件」，对位 Arke/rustyfiles 的预览弱吐槽 | @Woowsoho、@noahcarterai | 待评估 | 宣传口径 |
+| 2026-12-28 | 文件夹对比（FileCat）、文件收集抽屉（Cajonera）、自然语言/模糊找文件（Cmdr）是同类在卷方向，评估时注意只读边界 | @macpiphq、@rammcodes、@YanzhuT95936 | 待评估 | |
+| 2026-12-28 | 小安装包+无遥测+离线是跨品类共识卖点，paperbat 5.43MB、Tauri 6MB、v2rayN 插件 4MB 都被当标题卖点 | @fngly343149、@akaEthanYT、@yelonli | 待评估 | 宣传口径 |
+| 2026-12-28 | 未签名安装包警告是小 Windows 工具共同摩擦，发布页提前说明 | @metahromatikos 帖语境 | 待评估 | |
+| 2026-12-28 | plain text+grep 心智强，日志宣传强调不迁移数据、本地文本加过滤/trace 链 | @Stoneham_SD | 待评估 | 宣传口径 |
