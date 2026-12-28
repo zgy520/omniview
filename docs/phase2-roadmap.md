@@ -1,5 +1,8 @@
 # OmniView · Phase 2 规划总表：文件管理、轻量级编辑与无限画布
 
+<a id="oss-review"></a>
+**2026-12-28 · 独立分支开源对照复核（调研，未修复）** · [D4～D8 最小样例](opensource-comparison.md#defects)：画布粗斜体、链接往返失真，笔记回收站读取失败显示为空，Markdown 大纲截字漏标题、多选格式命令丢次选区。剪切部分失败与旧任务清理新剪贴板等为[待验证风险](opensource-comparison.md#risks)；[性能数据](opensource-comparison.md#measurements)仅含合成样例及推算。与查看器合跑的定向 Vitest 9 文件 95 项通过，反例来自额外的函数和组件实验，未做 [Windows 复核](manual-qa.md#oss-review)。建议供评审，不启动新工作包。
+
 - **状态**：P2-00 仍为规划草案。独立分支 `feat/phase2-lightweight-edit` 的实施与自测按工作包记录。近期范围见[第 12 节的四模块协同缺陷](#phase2-integration-review)和 [P2-37 记事本与画布专项](#phase2-notes-review)、[P2-38 左看右记](#phase2-notes-beside)，不代表阶段切换、合并或验收。
 - **范围隔离**：本文独立于 [phase1-roadmap.md](phase1-roadmap.md)（Phase 1 只读查看器排期与验收仍以 Phase 1 总表为准）。**在各工作包通过 [工程契约 §8](../AGENTS.md#workflow) 的 Gate 1 审批前，不启动对应实现代码、不新增依赖、不执行数据库迁移。**
 - **配套 ADR 草案**：
