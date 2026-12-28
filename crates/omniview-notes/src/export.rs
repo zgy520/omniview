@@ -3,7 +3,7 @@
 //! Zero direct `std::fs` or OS path usage: all reads/writes flow through [`NotesCasPort`].
 //! Reuses the workspace `zip` crate (`deflate`) for `.ovnote` archives.
 
-use crate::{cas, doc_ref};
+use crate::{cas, doc_ref, reading_order::reading_order};
 use omniview_core::{
     AppError, CanvasAttachmentDto, CanvasBlockDto, CanvasEdgeDto, NotePageSnapshot,
     NotePageSummary, NoteSectionSummary, NotebookSummary, NotesAttachmentMode, NotesCasPort,
@@ -829,16 +829,7 @@ fn render_page_markdown(
     attachments: &BTreeMap<String, CanvasAttachmentDto>,
 ) -> String {
     let mut out = format!("# {}\n\n", snap.page.title);
-    let mut sorted_blocks: Vec<&CanvasBlockDto> = snap.blocks.iter().collect();
-    sorted_blocks.sort_by(|a, b| {
-        (a.y.round() as i64)
-            .cmp(&(b.y.round() as i64))
-            .then_with(|| (a.x.round() as i64).cmp(&(b.x.round() as i64)))
-            .then_with(|| a.z_index.cmp(&b.z_index))
-            .then_with(|| a.id.cmp(&b.id))
-    });
-
-    for block in sorted_blocks {
+    for block in reading_order(&snap.blocks) {
         let section = render_block_markdown(block, att_paths, attachments);
         if !section.is_empty() {
             out.push_str(&section);
@@ -1511,6 +1502,52 @@ mod tests {
             "| Name | A\\|B |\n| --- | --- |\n| two<br>lines |  |"
         );
         assert_eq!(render("table", serde_json::json!({"rows": []})), "");
+    }
+
+    #[test]
+    fn what_a_frame_holds_is_written_under_its_own_heading() {
+        let block = |id: &str, block_type: &str, x: f64, y: f64, h: f64| CanvasBlockDto {
+            id: id.into(),
+            page_id: "p".into(),
+            block_type: block_type.into(),
+            x,
+            y,
+            w: if block_type == "frame" { 460.0 } else { 360.0 },
+            h,
+            z_index: 0,
+            payload_json: serde_json::json!({"title": id, "text": id}).to_string(),
+            attachment_ids: vec![],
+            file_id: None,
+            canonical_key: None,
+            source_uri: None,
+            anchor_json: None,
+            source_missing: false,
+            fallback_text: None,
+            schema_version: 1,
+            updated_at: 0,
+        };
+        let snap = NotePageSnapshot {
+            page: NotePageSummary {
+                id: "p".into(),
+                section_id: "s".into(),
+                title: "Page".into(),
+                sort_order: 0,
+                updated_at: 0,
+            },
+            viewport: Default::default(),
+            blocks: vec![
+                block("Left", "frame", 0.0, 0.0, 700.0),
+                block("Right", "frame", 500.0, 0.0, 700.0),
+                block("a1", "text", 20.0, 60.0, 200.0),
+                block("b1", "text", 520.0, 60.0, 200.0),
+                block("a2", "text", 20.0, 300.0, 200.0),
+            ],
+            edges: vec![],
+        };
+        assert_eq!(
+            render_page_markdown(&snap, &BTreeMap::new(), &BTreeMap::new()),
+            "# Page\n\n## Left\n\na1\n\na2\n\n## Right\n\nb1\n\n"
+        );
     }
 
     #[test]

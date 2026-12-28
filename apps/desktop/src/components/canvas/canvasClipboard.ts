@@ -3,6 +3,7 @@ import { cellsToText, parseCells } from './tableClipboard';
 import { fitsCanvasPayload, parseTablePayload, rectangular } from './blockSchemas';
 import { boundsOf, stackOrder, withFrameContents } from './canvasFrames';
 import { makeId } from './canvasGeometry';
+import { readingOrder } from './readingOrder';
 import { stripWysiwygInternalMarkup } from './wysiwygMarkdown';
 
 export const CANVAS_CLIP_MIME = 'application/x-omniview-canvas+json';
@@ -107,8 +108,7 @@ export function buildClip(
 
 /** What other programs receive: the readable text, in reading order. */
 export function clipToText(clip: CanvasClip): string {
-  return [...clip.blocks]
-    .sort((a, b) => a.y - b.y || a.x - b.x)
+  return readingOrder(clip.blocks)
     .map((block) => {
       try {
         const p = JSON.parse(block.payload_json) as Record<string, unknown>;

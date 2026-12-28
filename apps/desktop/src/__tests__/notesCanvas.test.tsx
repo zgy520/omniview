@@ -294,6 +294,29 @@ describe('P2-06 Notes & Infinite Canvas engine', () => {
     expect(notesClient.deletePage).toHaveBeenCalledWith('pg-1');
   });
 
+  it('steps through matches in reading order, frame by frame (M4)', async () => {
+    const note = (id: string, x: number, y: number) =>
+      makeBlock(id, x, y, { w: 200, h: 100, payload_json: JSON.stringify({ text: `needle ${id}` }) });
+    const frame = (id: string, x: number) =>
+      makeBlock(id, x, 0, { block_type: 'frame', w: 300, h: 500, payload_json: JSON.stringify({ title: id }) });
+    vi.mocked(notesClient.loadPage).mockResolvedValue({
+      page: { id: 'pg-1', section_id: 'sec-1', title: 'Main Canvas', sort_order: 0, updated_at: 10 },
+      viewport: { x: 0, y: 0, zoom: 1 },
+      blocks: [frame('f1', 0), frame('f2', 400), note('b1', 420, 119), note('a1', 20, 121), note('a2', 20, 300)],
+      edges: [],
+    });
+
+    await renderWithI18n(<NotesCanvasWorkspace viewId="notes-search-order" />);
+    fireEvent.keyDown(await screen.findByTestId('notes-canvas-stage-root'), { key: 'f', ctrlKey: true });
+    fireEvent.change(await screen.findByTestId('canvas-search-input'), { target: { value: 'needle' } });
+    const visited: (string | null | undefined)[] = [];
+    for (let i = 0; i < 3; i += 1) {
+      visited.push(document.querySelector('[data-search-match="active"]')?.getAttribute('data-block-id'));
+      fireEvent.click(screen.getByTestId('canvas-search-next'));
+    }
+    expect(visited).toEqual(['a1', 'a2', 'b1']);
+  });
+
   it('supports in-canvas Ctrl+F search cycling and sidebar notebook export menu', async () => {
     const snap: NotePageSnapshot = {
       page: { id: 'pg-1', section_id: 'sec-1', title: 'Main Canvas', sort_order: 0, updated_at: 10 },

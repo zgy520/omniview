@@ -121,6 +121,7 @@ import {
 import { MediaImportModeDialog } from './blocks/MediaImportModeDialog';
 import { CanvasConflictError, isCanvasConflict, mergeConflict, type ConflictChoice } from './canvasConflict';
 import { CanvasHistoryStack } from './canvasHistory';
+import { readingOrder } from './readingOrder';
 import { SpatialGridIndex } from './spatialIndex';
 import { useModalFocusTrap } from '../../utils/focusTrap';
 import {
@@ -1379,12 +1380,11 @@ export function CanvasViewportStage({
   const normalizedSearchQuery = searchQuery.trim().toLowerCase();
   const searchMatches = useMemo(() => {
     if (!normalizedSearchQuery) return [] as CanvasBlockDto[];
-    return blocks
-      .filter((b) => extractBlockSearchText(b).includes(normalizedSearchQuery))
-      .sort((a, b) => {
-        const ry = Math.round(a.y / 80) - Math.round(b.y / 80);
-        return ry !== 0 ? ry : a.x - b.x;
-      });
+    const matches = new Set(
+      blocks.filter((b) => extractBlockSearchText(b).includes(normalizedSearchQuery)),
+    );
+    // Order the whole page: a match keeps its place even when its frame does not match.
+    return matches.size ? readingOrder(blocks).filter((b) => matches.has(b)) : [];
   }, [blocks, normalizedSearchQuery]);
   const searchMatchIdSet = useMemo(
     () => searchMatches.length ? new Set(searchMatches.map((b) => b.id)) : null,

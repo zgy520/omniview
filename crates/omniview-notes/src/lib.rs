@@ -1,6 +1,7 @@
 pub mod cas;
 pub mod doc_ref;
 pub mod export;
+mod reading_order;
 
 use omniview_core::{
     AppError, AssetHeadPayload, AssetPayload, AssetRangeOutcome, ByteRangeSpec, CanvasBlockDto,
