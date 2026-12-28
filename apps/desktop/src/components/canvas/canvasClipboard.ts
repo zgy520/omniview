@@ -1,6 +1,6 @@
 import type { CanvasBlockDto, CanvasEdgeDto } from '../../generated/core';
-import { cellsToText } from './tableClipboard';
-import { fitsCanvasPayload, parseTablePayload } from './blockSchemas';
+import { cellsToText, parseCells } from './tableClipboard';
+import { fitsCanvasPayload, parseTablePayload, rectangular } from './blockSchemas';
 import { boundsOf, stackOrder, withFrameContents } from './canvasFrames';
 import { makeId } from './canvasGeometry';
 import { stripWysiwygInternalMarkup } from './wysiwygMarkdown';
@@ -50,6 +50,41 @@ export function clipboardImages(data: DataTransfer | null | undefined): File[] {
     .filter((item) => item.type.startsWith('image/'))
     .map((item) => item.getAsFile())
     .filter((f): f is File => f !== null);
+}
+
+function copiedBody(html: string): HTMLElement {
+  // An inert document: nothing in it runs or loads.
+  const { body } = new DOMParser().parseFromString(html, 'text/html');
+  body.querySelectorAll('script, style').forEach((el) => el.remove());
+  return body;
+}
+
+/**
+ * Whether formatted text was copied. Spreadsheets and word processors add a picture of it, which
+ * can be neither edited nor searched. A picture copied by itself has no text in its HTML.
+ */
+export function hasReadableText(html: string, plain: string): boolean {
+  return Boolean(html && plain.trim() && copiedBody(html).textContent?.trim());
+}
+
+/** The pictures to paste: none if they only show the text that was copied with them. */
+export function pastedImages(data: DataTransfer | null | undefined): File[] {
+  const images = clipboardImages(data);
+  if (!data || images.length === 0) return images;
+  return hasReadableText(data.getData('text/html'), data.getData('text/plain')) ? [] : images;
+}
+
+/** Copied cells. Null unless one table is all there is and its text splits into the same rows. */
+export function copiedTable(html: string, plain: string): string[][] | null {
+  if (!/<table/i.test(html)) return null;
+  const body = copiedBody(html);
+  const [table, ...others] = body.querySelectorAll('table');
+  if (!table || others.length > 0) return null;
+  const rows = parseCells(plain);
+  if (!rows || rows.length !== table.rows.length) return null;
+  if (rows.length === 1 && rows[0]!.length === 1) return null;
+  table.remove();
+  return body.textContent?.trim() ? null : rectangular(rows);
 }
 
 /** The given blocks, what their frames hold, and the connectors between them. */

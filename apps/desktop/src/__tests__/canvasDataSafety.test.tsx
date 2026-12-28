@@ -231,7 +231,7 @@ it('finishes a delayed multi-image paste on the source page before switching', a
   await openCanvas('paste-switch');
   const stage = await screen.findByTestId('notes-canvas-stage-root');
   const files = [1, 2].map(n => ({ name: n + '.png', type: 'image/png', arrayBuffer: async () => new Uint8Array([n]).buffer }));
-  fireEvent.paste(stage, { clipboardData: { files } });
+  fireEvent.paste(stage, { clipboardData: { files, getData: () => '' } });
   await waitFor(() => expect(notesClient.ingestAttachment).toHaveBeenCalledTimes(1));
   fireEvent.click(screen.getByTestId('notes-page-item-pg-2'));
   await act(async () => { await Promise.resolve(); });

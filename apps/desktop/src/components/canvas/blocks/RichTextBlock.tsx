@@ -21,7 +21,7 @@ import {
   type TextFontFamily,
   type TextVerticalAlignKind,
 } from '../blockSchemas';
-import { CANVAS_CLIP_MIME, clipboardImages } from '../canvasClipboard';
+import { CANVAS_CLIP_MIME, copiedTable, pastedImages } from '../canvasClipboard';
 import { CodeText } from './CodeText';
 import { resolveTextColorCss } from '../ColorSpectrumPicker';
 import { type InlineToken, parseInlineMarkdown } from '../inlineMarkdown';
@@ -2498,7 +2498,7 @@ export function RichTextBlock({
             syncDomToPayload(false);
           }}
           onPaste={(ev) => {
-            const images = clipboardImages(ev.clipboardData);
+            const images = pastedImages(ev.clipboardData);
             if (images.length > 0) {
               const hasText = lastSyncedTextRef.current.trim().length > 0 || (editorRef.current?.textContent ?? '').trim().length > 0;
               if ((!isEphemeralEmpty || hasText) && onPasteInlineImage) {
@@ -2555,6 +2555,9 @@ export function RichTextBlock({
             }
             if (isEphemeralEmpty && /^https?:\/\/\S+$/i.test(plain.trim()) && isSafeExternalHttpUrl(plain)) {
               return; // The stage turns a single address at an empty typing spot into a card.
+            }
+            if (isEphemeralEmpty && copiedTable(ev.clipboardData?.getData('text/html') ?? '', plain)) {
+              return; // Copied cells become a table block there.
             }
             ev.preventDefault();
             ev.stopPropagation();

@@ -213,6 +213,12 @@ export function stripWysiwygInternalMarkup(md: string): string {
     .replace(/!\[([^\]]*)\]\(ov-att:\/\/[A-Za-z0-9_-]+\)/g, '$1');
 }
 
+/** Puts `note` where a picture was: a file saved on its own cannot carry pictures. */
+export function markOmittedImages(md: string, note: string): string {
+  return md.replace(/!\[([^\]]*)\]\(ov-att:\/\/[A-Za-z0-9_-]+\)/g, (_, alt: string) =>
+    `[${note}]${alt ? ` ${alt}` : ''}`);
+}
+
 /**
  * Cleans a canvas rich-text payload before exporting a single block to a standalone
  * `.md` or `.txt` disk file so internal `data-ov-*` tags and unresolvable

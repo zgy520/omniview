@@ -296,7 +296,7 @@ describe('P2-07 Notes all-media canvas blocks', () => {
       arrayBuffer: async () => pngBytes.buffer.slice(0),
     } as unknown as File;
     const pasteEv = createEvent.paste(screen.getByTestId('notes-canvas-stage-root'));
-    Object.defineProperty(pasteEv, 'clipboardData', { value: { files: [imageFile] } });
+    Object.defineProperty(pasteEv, 'clipboardData', { value: { files: [imageFile], getData: () => '' } });
     fireEvent(screen.getByTestId('notes-canvas-stage-root'), pasteEv);
     await waitFor(() => {
       expect(notesClient.ingestAttachment).toHaveBeenCalledTimes(1);

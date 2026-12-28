@@ -78,10 +78,12 @@ import { CanvasStyleBar } from './CanvasStyleBar';
 import {
   buildClip,
   CANVAS_CLIP_MIME,
-  clipboardImages,
   clipToText,
+  copiedTable,
+  hasReadableText,
   instantiateClip,
   parseClip,
+  pastedImages,
   recallCopy,
   rememberCopy,
   serializeClip,
@@ -112,6 +114,7 @@ import { CanvasToolbar, type CanvasTextFormatActions, type PaperStyle } from './
 import type { ActiveTextFormats, RichTextEditorHandle } from './blocks/RichTextBlock';
 import {
   cleanWysiwygForFileExport,
+  markOmittedImages,
   extractInlineAttachmentIds,
 } from './wysiwygMarkdown';
 import { MediaImportModeDialog } from './blocks/MediaImportModeDialog';
@@ -2463,23 +2466,26 @@ export function CanvasViewportStage({
     if (!document.execCommand(command)) setNoticeError(t('notes.copy_failed'));
   };
 
-  const pastePlainText = (raw: string, position?: { wx: number; wy: number }, replaceSpot = false) => {
+  /** Pastes text as a link card, a table or a note. `html` tells copied cells from other text. */
+  const pasteText = (raw: string, html: string, position?: { wx: number; wy: number }, replaceSpot = false) => {
     const text = raw.replace(/\r\n?/g, '\n');
     const trimmed = text.trim();
     if (!trimmed) return;
     const link = /^https?:\/\/\S+$/i.test(trimmed) && isSafeExternalHttpUrl(trimmed);
-    const payload = link ? { url: trimmed, title: '', note: '' } : { text, bg: 'default' };
+    const rows = link ? null : copiedTable(html, text);
+    const payload = link ? { url: trimmed, title: '', note: '' } : rows ? { rows } : { text, bg: 'default' };
     if (text.length > MAX_CANVAS_PAYLOAD_BYTES || !fitsCanvasPayload(JSON.stringify(payload))) {
       setNoticeError(t('notes.text_too_large'));
       return;
     }
     setNoticeError(null);
-    const w = link ? 280 : 320;
-    const h = link ? 120 : Math.max(48, Math.min(360, text.split('\n', 16).length * 22 + 24));
+    const w = link ? 280 : rows ? Math.max(240, Math.min(960, rows[0]!.length * 120)) : 320;
+    const h = link ? 120 : rows ? rows.length * 34
+      : Math.max(48, Math.min(360, text.split('\n', 16).length * 22 + 24));
     const spot = replaceSpot ? discardEphemeralBlockIfEmpty() : null;
     if (spot) setEditingBlockId(null);
     const at = position ?? spot ?? resolveInsertPosition(w, h, { preferCursor: true });
-    insertBlock(link ? 'link' : 'text', payload, { ...at, w, h });
+    insertBlock(link ? 'link' : rows ? 'table' : 'text', payload, { ...at, w, h });
   };
 
   const handleStageContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -2684,11 +2690,15 @@ export function CanvasViewportStage({
         run: () => {
           trackImport((async () => {
             try {
+              let html = '';
               if (typeof navigator.clipboard?.read === 'function') {
                 const items = await navigator.clipboard.read();
                 for (const item of items) {
+                  const read = async (type: string) =>
+                    item.types.includes(type) ? (await item.getType(type)).text() : '';
+                  html ||= await read('text/html');
                   const imgType = item.types.find((tp) => tp.startsWith('image/'));
-                  if (imgType) {
+                  if (imgType && !hasReadableText(html, await read('text/plain'))) {
                     const blob = await item.getType(imgType);
                     const buf = await blob.arrayBuffer();
                     const bytes = new Uint8Array(buf);
@@ -2715,7 +2725,7 @@ export function CanvasViewportStage({
                   await insertClip(clip, { wx, wy });
                   return;
                 }
-                pastePlainText(text, { wx, wy });
+                pasteText(text, html, { wx, wy });
               } else {
                 setNoticeError(t('notes.paste_failed'));
               }
@@ -2805,7 +2815,7 @@ export function CanvasViewportStage({
       target?.tagName === 'TEXTAREA' ||
       target?.tagName === 'INPUT' ||
       target?.isContentEditable;
-    const images = clipboardImages(e.clipboardData);
+    const images = pastedImages(e.clipboardData);
     if (images.length > 0) {
       e.preventDefault();
       const at = capturePastePositionForMedia();
@@ -2846,7 +2856,7 @@ export function CanvasViewportStage({
       const text = e.clipboardData?.getData('text/plain');
       if (!text) return;
       e.preventDefault();
-      pastePlainText(text, undefined, typingInEmptySpot);
+      pasteText(text, e.clipboardData.getData('text/html'), undefined, typingInEmptySpot);
     }
   };
 
@@ -2855,7 +2865,8 @@ export function CanvasViewportStage({
       try {
         const saved = await exportTextFile('note.md', (targetUri) => {
           const lower = targetUri.split(/[?#]/)[0]?.toLowerCase() ?? '';
-          return cleanWysiwygForFileExport(text, lower.endsWith('.md') || lower.endsWith('.markdown'));
+          const marked = markOmittedImages(text, t('notes.image_not_included'));
+          return cleanWysiwygForFileExport(marked, lower.endsWith('.md') || lower.endsWith('.markdown'));
         });
         if (!saved) return;
         if (saved.status !== 'saved') {

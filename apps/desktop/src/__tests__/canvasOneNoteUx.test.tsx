@@ -279,7 +279,7 @@ describe('OneNote-style infinite canvas UX', () => {
       arrayBuffer: async () => pngBytes.buffer.slice(0),
     } as unknown as File;
     const pasteEv = createEvent.paste(screen.getByTestId('notes-canvas-stage-root'));
-    Object.defineProperty(pasteEv, 'clipboardData', { value: { files: [imageFile] } });
+    Object.defineProperty(pasteEv, 'clipboardData', { value: { files: [imageFile], getData: () => '' } });
     fireEvent(screen.getByTestId('notes-canvas-stage-root'), pasteEv);
 
     const imgBlock = await screen.findByTestId('canvas-block-image');
@@ -318,7 +318,7 @@ describe('OneNote-style infinite canvas UX', () => {
       arrayBuffer: async () => pngBytes.buffer.slice(0),
     } as unknown as File;
     const pasteEv = createEvent.paste(editor);
-    Object.defineProperty(pasteEv, 'clipboardData', { value: { files: [imageFile] } });
+    Object.defineProperty(pasteEv, 'clipboardData', { value: { files: [imageFile], getData: () => '' } });
     fireEvent(editor, pasteEv);
 
     // Image stays INSIDE the same text container — zero separate canvas-block-image created!

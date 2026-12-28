@@ -252,6 +252,15 @@ fn attachment_export_filename(att: &CanvasAttachmentDto) -> String {
     format!("{}.{}", sanitize_export_name(&att.id), ext)
 }
 
+/// Where a picture would be had its file not been lost. Readers show such a link as a missing
+/// picture, so the gap is noticed, and putting the file there closes it.
+fn missing_asset_path(att_id: &str, attachments: &BTreeMap<String, CanvasAttachmentDto>) -> String {
+    let name = attachments
+        .get(att_id)
+        .map_or_else(|| sanitize_export_name(att_id), attachment_export_filename);
+    format!("assets/{name}")
+}
+
 fn join_dir_child_uri(base_dir: &ResourceUri, child: &str) -> Result<ResourceUri, AppError> {
     // Export names are literal path segments, never URL references.
     let escaped = child
@@ -470,8 +479,8 @@ fn rewrite_inline_att_links(
                     out.push_str(&label);
                 }
             } else {
-                out.push_str(marker);
-                out.push_str(att_id);
+                out.push_str("](");
+                out.push_str(&escape_md_url(&missing_asset_path(att_id, attachments)));
                 out.push(')');
             }
             rest = &after[end + 1..];
@@ -657,8 +666,11 @@ fn render_block_markdown(
         }
         "image" => {
             let caption = text("caption").or_else(|| text("alt"));
-            match target {
-                Some(_) => format!("!{}", md_link(caption.unwrap_or(""), target)),
+            let missing = att_id
+                .filter(|_| address.is_none())
+                .map(|id| missing_asset_path(id, attachments));
+            match target.or(missing.as_deref()) {
+                Some(path) => format!("!{}", md_link(caption.unwrap_or(""), Some(path))),
                 None => escape_md_label(caption.or(file_name.as_deref()).unwrap_or("")),
             }
         }
@@ -1491,6 +1503,58 @@ mod tests {
             render_block_markdown(&block, &BTreeMap::new(), &BTreeMap::new()),
             "> cat\n- Source: cat.png"
         );
+    }
+
+    #[test]
+    fn missing_pictures_stay_visible_and_never_leak_internal_addresses() {
+        let lost = CanvasAttachmentDto {
+            id: "lost".into(),
+            blake3_hash: "h".into(),
+            mime: "image/png".into(),
+            size_bytes: 1,
+            storage_mode: NotesAttachmentMode::Managed,
+            local_uri: None,
+            ref_count: 1,
+        };
+        let attachments = BTreeMap::from([("lost".to_string(), lost)]);
+        assert_eq!(
+            rewrite_inline_att_links(
+                "a ![](ov-att://lost) b ![cap](ov-att://unknown) c",
+                &BTreeMap::new(),
+                &attachments,
+            ),
+            "a ![](assets/lost.png) b ![cap](assets/unknown) c"
+        );
+
+        let mut block = CanvasBlockDto {
+            id: "b".into(),
+            page_id: "p".into(),
+            block_type: "image".into(),
+            x: 0.0,
+            y: 0.0,
+            w: 10.0,
+            h: 10.0,
+            z_index: 0,
+            payload_json: r#"{"attachmentId":"lost"}"#.into(),
+            attachment_ids: vec!["lost".into()],
+            file_id: None,
+            canonical_key: None,
+            source_uri: None,
+            anchor_json: None,
+            source_missing: false,
+            fallback_text: None,
+            schema_version: 1,
+            updated_at: 0,
+        };
+        let render =
+            |block: &CanvasBlockDto| render_block_markdown(block, &BTreeMap::new(), &attachments);
+        assert_eq!(render(&block), "![](assets/lost.png)");
+        block.payload_json = r#"{"attachmentId":"lost","caption":"Plan"}"#.into();
+        assert_eq!(render(&block), "![Plan](assets/lost.png)");
+        // Nothing was ever attached.
+        block.attachment_ids.clear();
+        block.payload_json = r#"{"caption":"Plan"}"#.into();
+        assert_eq!(render(&block), "Plan");
     }
 
     #[test]
