@@ -2959,13 +2959,14 @@ impl NotesStoragePort for StorageRepo {
                      WHERE r.deleted_at_hlc IS NULL
                        AND cb.deleted_at_hlc IS NULL
                        AND r.source_uri IS NOT NULL
-                       -- A block with its own copy does not need the original.
-                       AND NOT EXISTS (
+                       -- A block with its own copy does not need the original. The picture on an
+                       -- excerpt card is only a preview of it.
+                       AND (cb.block_type = 'doc_ref' OR NOT EXISTS (
                          SELECT 1 FROM canvas_block_attachments cba
                          JOIN canvas_attachments a ON a.id = cba.attachment_id
                          WHERE cba.block_id = cb.id AND cba.deleted_at_hlc IS NULL
                            AND a.storage_mode = 'managed'
-                       )",
+                       ))",
                 )
                 .map_err(|e| db_err("prepare mark missing refs", e))?;
             let rows = stmt
@@ -3536,6 +3537,23 @@ mod tests {
         ref_blk.source_uri = Some("file:///D:/proj/docs/spec.md".to_string());
         ref_blk.anchor_json =
             Some(r#"{"kind":"text_byte_range","start_byte":0,"end_byte":5}"#.to_string());
+        // A stored preview picture does not replace the source it was taken from.
+        repo.insert_attachment(
+            &CanvasAttachmentDto {
+                id: "att-preview".to_string(),
+                blake3_hash: "feed".to_string(),
+                mime: "image/webp".to_string(),
+                size_bytes: 9,
+                storage_mode: NotesAttachmentMode::Managed,
+                local_uri: None,
+                ref_count: 1,
+            },
+            "dev-a",
+            "0004:1:dev-a",
+            4,
+        )
+        .unwrap();
+        ref_blk.attachment_ids = vec!["att-preview".to_string()];
 
         let vid_payload = r#"{"title":"Clip","attachmentId":"att-vid","mime":"video/mp4"}"#;
         let mut vid_blk = make_block("blk-vid", &page.id, "video", vid_payload);
