@@ -2331,6 +2331,8 @@
     "conflict_keep_mine": "自分の変更を残す",
     "conflict_use_theirs": "別のウィンドウの版を使う",
     "trash_restore": "復元",
+    "trash_load_failed": "最近削除した項目を読み込めませんでした。削除されたものはありません。",
+    "trash_restore_failed": "復元できませんでした。項目はここに残っています。",
     "trash_kind_notebook": "ノートブック",
     "trash_kind_section": "セクション",
     "trash_kind_page": "ページ"

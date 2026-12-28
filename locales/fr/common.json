@@ -2331,6 +2331,8 @@
     "conflict_keep_mine": "Conserver mes modifications",
     "conflict_use_theirs": "Utiliser l’autre version",
     "trash_restore": "Restaurer",
+    "trash_load_failed": "Impossible de lire les éléments supprimés récemment. Rien n’a été effacé.",
+    "trash_restore_failed": "Restauration impossible. L’élément est toujours ici.",
     "trash_kind_notebook": "Bloc-notes",
     "trash_kind_section": "Section",
     "trash_kind_page": "Page"

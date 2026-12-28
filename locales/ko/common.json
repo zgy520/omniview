@@ -2331,6 +2331,8 @@
     "conflict_keep_mine": "내 변경 내용 유지",
     "conflict_use_theirs": "다른 창의 버전 사용",
     "trash_restore": "복원",
+    "trash_load_failed": "최근 삭제된 항목을 읽지 못했습니다. 제거된 항목은 없습니다.",
+    "trash_restore_failed": "복원하지 못했습니다. 항목은 여기에 그대로 있습니다.",
     "trash_kind_notebook": "노트북",
     "trash_kind_section": "섹션",
     "trash_kind_page": "페이지"

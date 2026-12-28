@@ -6,10 +6,20 @@
  * All DOM nodes are constructed via `doc.createElement` and `doc.createTextNode`.
  */
 
+import {
+  BOLD,
+  type EmphasisPiece,
+  groupEmphasis,
+  type InlineToken,
+  inlineLinkMarkdown,
+  inlinePlainText,
+  isSafeHttpUrl,
+  ITALIC,
+  parseInlineMarkdown,
+} from './inlineMarkdown';
+
 const VALID_TEXT_COLORS = new Set(['red', 'orange', 'amber', 'green', 'blue', 'purple', 'gray']);
 const HEX_COLOR_RE = /^#[0-9a-f]{6}$/i;
-const COLOR_SPAN_TOKEN_RE =
-  /^<span data-ov-color="(red|orange|amber|green|blue|purple|gray|#[0-9a-fA-F]{6})">([\s\S]+)<\/span>$/;
 export type LineAlignKind = 'left' | 'center' | 'right' | 'justify';
 const VALID_LINE_ALIGNS = new Set<LineAlignKind>(['left', 'center', 'right', 'justify']);
 const LINE_ALIGN_RE = /^<div data-ov-align="(left|center|right|justify)">([\s\S]*)<\/div>$/;
@@ -112,106 +122,35 @@ function wrapInlinePerLine(inner: string, open: string, close: string): string {
     .join('\n');
 }
 
-const INLINE_RE_SOURCE =
-  '(<span data-ov-color="(?:red|orange|amber|green|blue|purple|gray|#[0-9a-fA-F]{6})">(?:(?!<\\/span>)[\\s\\S])+?<\\/span>|\\[[^\\]\\n]+\\]\\(https?:\\/\\/[^\\s)\\n]+\\)|https?:\\/\\/[^\\s<>()]+|\\*{2}[^*\\n]+\\*{2}|~~[^~\\n]+~~|==[^=\\n]+==|`[^`\\n]+`|<u>(?:(?!<\\/u>)[\\s\\S])+?<\\/u>|\\*[^*\\n]+\\*)';
+const INLINE_TAGS = { strong: 'strong', em: 'em', strike: 's', mark: 'mark', underline: 'u' } as const;
 
-function isSafeHttpUrl(url: string): boolean {
-  try {
-    const parsed = new URL(url);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
-  } catch {
-    return false;
+function inlineTokenNode(token: InlineToken, doc: Document): Node {
+  if (token.kind === 'text') return doc.createTextNode(token.text);
+  if (token.kind === 'code') {
+    const code = doc.createElement('code');
+    code.appendChild(doc.createTextNode(token.text));
+    return code;
   }
-}
-
-function splitBareUrlTrailing(raw: string): { url: string; trailing: string } {
-  let url = raw;
-  let trailing = '';
-  while (url.length > 0 && /[.,;:!?'"]$/.test(url)) {
-    trailing = url.slice(-1) + trailing;
-    url = url.slice(0, -1);
+  let el: HTMLElement;
+  if (token.kind === 'link') {
+    el = doc.createElement('a');
+    el.setAttribute('href', token.href);
+    el.setAttribute('data-ov-link', 'true');
+    el.setAttribute('rel', 'noopener noreferrer');
+  } else if (token.kind === 'color') {
+    el = doc.createElement('span');
+    el.setAttribute('data-ov-color', token.color);
+    if (HEX_COLOR_RE.test(token.color)) el.style.color = token.color;
+  } else {
+    el = doc.createElement(INLINE_TAGS[token.kind]);
   }
-  return { url, trailing };
+  for (const child of token.children) el.appendChild(inlineTokenNode(child, doc));
+  return el;
 }
 
 function appendInlineNodes(parent: Node, text: string, doc: Document): void {
   if (!text) return;
-  let lastIdx = 0;
-  const re = new RegExp(INLINE_RE_SOURCE, 'g');
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(text)) !== null) {
-    if (match.index > lastIdx) {
-      parent.appendChild(doc.createTextNode(text.slice(lastIdx, match.index)));
-    }
-    const token = match[0];
-    const colorSpanMatch = COLOR_SPAN_TOKEN_RE.exec(token);
-    if (colorSpanMatch) {
-      const rawColor = colorSpanMatch[1]!;
-      const isHex = HEX_COLOR_RE.test(rawColor);
-      if (VALID_TEXT_COLORS.has(rawColor) || isHex) {
-        const normalized = isHex ? rawColor.toLowerCase() : rawColor;
-        const span = doc.createElement('span');
-        span.setAttribute('data-ov-color', normalized);
-        if (isHex) span.style.color = normalized;
-        appendInlineNodes(span, colorSpanMatch[2]!, doc);
-        parent.appendChild(span);
-        lastIdx = match.index + token.length;
-        continue;
-      }
-    }
-    const mdLinkMatch = /^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/.exec(token);
-    if (mdLinkMatch && isSafeHttpUrl(mdLinkMatch[2]!)) {
-      const a = doc.createElement('a');
-      a.setAttribute('href', mdLinkMatch[2]!);
-      a.setAttribute('data-ov-link', 'true');
-      a.setAttribute('rel', 'noopener noreferrer');
-      a.appendChild(doc.createTextNode(mdLinkMatch[1]!));
-      parent.appendChild(a);
-    } else if (/^https?:\/\//i.test(token)) {
-      const { url, trailing } = splitBareUrlTrailing(token);
-      if (isSafeHttpUrl(url)) {
-        const a = doc.createElement('a');
-        a.setAttribute('href', url);
-        a.setAttribute('data-ov-link', 'true');
-        a.setAttribute('rel', 'noopener noreferrer');
-        a.appendChild(doc.createTextNode(url));
-        parent.appendChild(a);
-        if (trailing) parent.appendChild(doc.createTextNode(trailing));
-      } else {
-        parent.appendChild(doc.createTextNode(token));
-      }
-    } else if (token.startsWith('**') && token.endsWith('**') && token.length > 4) {
-      const el = doc.createElement('strong');
-      appendInlineNodes(el, token.slice(2, -2), doc);
-      parent.appendChild(el);
-    } else if (token.startsWith('~~') && token.endsWith('~~') && token.length > 4) {
-      const el = doc.createElement('s');
-      appendInlineNodes(el, token.slice(2, -2), doc);
-      parent.appendChild(el);
-    } else if (token.startsWith('==') && token.endsWith('==') && token.length > 4) {
-      const el = doc.createElement('mark');
-      appendInlineNodes(el, token.slice(2, -2), doc);
-      parent.appendChild(el);
-    } else if (token.startsWith('`') && token.endsWith('`') && token.length > 2) {
-      const el = doc.createElement('code');
-      el.appendChild(doc.createTextNode(token.slice(1, -1)));
-      parent.appendChild(el);
-    } else if (token.startsWith('<u>') && token.endsWith('</u>') && token.length > 7) {
-      const el = doc.createElement('u');
-      appendInlineNodes(el, token.slice(3, -4), doc);
-      parent.appendChild(el);
-    } else if (token.startsWith('*') && token.endsWith('*') && token.length > 2) {
-      const el = doc.createElement('em');
-      appendInlineNodes(el, token.slice(1, -1), doc);
-      parent.appendChild(el);
-    } else {
-      parent.appendChild(doc.createTextNode(token));
-    }
-    lastIdx = match.index + token.length;
-  }
-  if (lastIdx < text.length) {
-    parent.appendChild(doc.createTextNode(text.slice(lastIdx)));
-  }
+  for (const token of parseInlineMarkdown(text)) parent.appendChild(inlineTokenNode(token, doc));
 }
 
 export function createTodoRow(doc: Document, checked: boolean, text = ''): HTMLDivElement {
@@ -283,12 +222,21 @@ export function cleanWysiwygForFileExport(md: string, isMarkdown: boolean): stri
   if (!md) return '';
   const withoutTags = stripWysiwygInternalMarkup(md);
   if (isMarkdown) return withoutTags;
+  let inFence = false;
   return withoutTags
-    .replace(/^#{1,6}\s+/gm, '')
-    .replace(/\*\*([^*]+)\*\*/g, '$1')
-    .replace(/~~([^~]+)~~/g, '$1')
-    .replace(/==([^=]+)==/g, '$1')
-    .replace(/\*([^*]+)\*/g, '$1');
+    .split('\n')
+    .map((line) => {
+      if (line.startsWith('```')) {
+        inFence = !inFence;
+        return line;
+      }
+      if (inFence) return line;
+      // A `* ` list marker is not an opening asterisk.
+      const [prefix] = /^(?:#{1,6}\s+|\s*[-*]\s+)?/.exec(line)!;
+      const text = inlinePlainText(parseInlineMarkdown(line.slice(prefix.length)));
+      return prefix.startsWith('#') ? text : prefix + text;
+    })
+    .join('\n');
 }
 
 export function createInlineImageFigure(
@@ -519,17 +467,62 @@ export function markdownToSafeDom(
   return frag;
 }
 
-function serializeInlineNode(node: Node): string {
+/** Formats already in effect around a node; a browser may nest the same one twice. */
+type ActiveFormats = ReadonlySet<string>;
+const NO_FORMATS: ActiveFormats = new Set();
+
+/**
+ * Bold and italic become a format set per piece, so `<b><i>` and `<i><b>`, neighbours
+ * and duplicates all give the same marks. Every other tag is a piece of its own.
+ */
+function emphasisMarkdown(pieces: EmphasisPiece<string>[]): string {
+  const perLine: EmphasisPiece<string>[] = [];
+  for (const { value, mask } of pieces) {
+    value.split('\n').forEach((part, i) => {
+      if (i > 0) perLine.push({ value: '\n', mask: 0 });
+      if (part) perLine.push({ value: part, mask });
+    });
+  }
+  return groupEmphasis<string, string>(
+    perLine,
+    (value) => value,
+    (kind, children) => {
+      const mark = kind === 'strong' ? '**' : '*';
+      return mark + children.join('') + mark;
+    },
+  ).join('');
+}
+
+function serializeInlineNodes(nodes: readonly Node[], active: ActiveFormats = NO_FORMATS): string {
+  const pieces: EmphasisPiece<string>[] = [];
+  for (const node of nodes) collectInlinePieces(node, 0, active, pieces);
+  return emphasisMarkdown(pieces);
+}
+
+function plainNodeText(node: Node): string {
+  if (node.nodeType === 3) return (node.textContent ?? '').replace(/\u00a0/g, ' ');
+  if (node.nodeName === 'BR') return '\n';
+  return Array.from(node.childNodes, plainNodeText).join('');
+}
+
+function collectInlinePieces(
+  node: Node,
+  mask: number,
+  active: ActiveFormats,
+  out: EmphasisPiece<string>[],
+): void {
   if (node.nodeType === 3 /* TEXT_NODE */) {
-    return (node.textContent ?? '').replace(/\u00a0/g, ' ');
+    out.push({ value: plainNodeText(node), mask });
+    return;
   }
-  if (node.nodeType !== 1 /* ELEMENT_NODE */) {
-    return '';
-  }
+  if (node.nodeType !== 1 /* ELEMENT_NODE */) return;
   const el = node as HTMLElement;
   const tag = el.tagName.toLowerCase();
-  if (tag === 'br') return '\n';
-  if (tag === 'input') return '';
+  if (tag === 'br') {
+    out.push({ value: '\n', mask: 0 });
+    return;
+  }
+  if (tag === 'input') return;
 
   const isInlineWrapper =
     tag === 'span' ||
@@ -549,42 +542,59 @@ function serializeInlineNode(node: Node): string {
       endIdx -= 1;
     }
   }
-  let inner = '';
-  for (let i = 0; i < endIdx; i += 1) {
-    inner += serializeInlineNode(el.childNodes[i]!);
-  }
-  if (!inner) return '';
+  const children = Array.from(el.childNodes).slice(0, endIdx);
 
-  if (tag === 'a') {
-    const href = el.getAttribute('href') ?? '';
-    if (!href || !isSafeHttpUrl(href)) return inner;
-    return inner === href ? href : `[${inner}](${href})`;
-  }
-  if (tag === 'strong' || tag === 'b') return wrapInlinePerLine(inner, '**', '**');
-  if (tag === 'em' || tag === 'i') return wrapInlinePerLine(inner, '*', '*');
-  if (tag === 'u') return wrapInlinePerLine(inner, '<u>', '</u>');
-  if (tag === 's' || tag === 'strike' || tag === 'del') return wrapInlinePerLine(inner, '~~', '~~');
-  if (tag === 'mark') return wrapInlinePerLine(inner, '==', '==');
-  if (tag === 'code') return wrapInlinePerLine(inner, '`', '`');
+  // Bold and italic only mark their pieces, unless a surrounding tag already did.
+  let ownMask = mask;
+  const emphasize = (bit: number, name: string) => {
+    if (!active.has(name)) ownMask |= bit;
+  };
+  // Marks written around the content, innermost first.
+  const wraps: [open: string, close: string][] = [];
+  const formats = new Set(active);
+  const wrapOnce = (name: string, open: string, close: string) => {
+    if (!formats.has(name)) wraps.push([open, close]);
+    formats.add(name);
+  };
 
-  // Handle named inline text color and inline style hints emitted by Chromium/WebView2 execCommand
-  if (tag === 'span') {
-    let wrapped = inner;
+  if (tag === 'strong' || tag === 'b') emphasize(BOLD, 'strong');
+  else if (tag === 'em' || tag === 'i') emphasize(ITALIC, 'em');
+  else if (tag === 'u') wrapOnce('u', '<u>', '</u>');
+  else if (tag === 's' || tag === 'strike' || tag === 'del') wrapOnce('s', '~~', '~~');
+  else if (tag === 'mark') wrapOnce('mark', '==', '==');
+  else if (tag === 'span') {
+    // Named inline text color and inline style hints emitted by Chromium/WebView2 execCommand
     const fw = el.style?.fontWeight ?? '';
-    if (fw === 'bold' || fw === '700' || fw === '600') wrapped = wrapInlinePerLine(wrapped, '**', '**');
-    if (el.style?.fontStyle === 'italic') wrapped = wrapInlinePerLine(wrapped, '*', '*');
+    if (fw === 'bold' || fw === '700' || fw === '600') emphasize(BOLD, 'strong');
+    if (el.style?.fontStyle === 'italic') emphasize(ITALIC, 'em');
     const td = `${el.style?.textDecoration ?? ''} ${el.style?.textDecorationLine ?? ''}`;
-    if (td.includes('underline')) wrapped = wrapInlinePerLine(wrapped, '<u>', '</u>');
-    if (td.includes('line-through')) wrapped = wrapInlinePerLine(wrapped, '~~', '~~');
+    if (td.includes('underline')) wrapOnce('u', '<u>', '</u>');
+    if (td.includes('line-through')) wrapOnce('s', '~~', '~~');
     const ovColor = el.getAttribute('data-ov-color');
     if (ovColor && (VALID_TEXT_COLORS.has(ovColor) || HEX_COLOR_RE.test(ovColor))) {
       const normalized = HEX_COLOR_RE.test(ovColor) ? ovColor.toLowerCase() : ovColor;
-      wrapped = wrapInlinePerLine(wrapped, `<span data-ov-color="${normalized}">`, '</span>');
+      wraps.push([`<span data-ov-color="${normalized}">`, '</span>']);
     }
-    return wrapped;
+  }
+  const href = tag === 'a' ? (el.getAttribute('href') ?? '') : '';
+  const isLink = href !== '' && isSafeHttpUrl(href);
+
+  if (tag !== 'code' && !isLink && wraps.length === 0) {
+    for (const child of children) collectInlinePieces(child, ownMask, active, out);
+    return;
   }
 
-  return inner;
+  if (ownMask & BOLD) formats.add('strong');
+  if (ownMask & ITALIC) formats.add('em');
+  let value: string;
+  if (tag === 'code') {
+    value = wrapInlinePerLine(children.map(plainNodeText).join(''), '`', '`');
+  } else {
+    value = serializeInlineNodes(children, formats);
+    if (isLink && value) value = inlineLinkMarkdown(value, href, el.nextSibling?.textContent ?? '');
+    for (const [open, close] of wraps) value = value && wrapInlinePerLine(value, open, close);
+  }
+  if (value) out.push({ value, mask: ownMask });
 }
 
 function serializeBlockChildren(el: HTMLElement, count = el.childNodes.length): string {
@@ -597,11 +607,7 @@ function serializeBlockChildren(el: HTMLElement, count = el.childNodes.length): 
       endIdx = count - 1;
     }
   }
-  let out = '';
-  for (let i = 0; i < endIdx; i += 1) {
-    out += serializeInlineNode(el.childNodes[i]!);
-  }
-  return out;
+  return serializeInlineNodes(Array.from(el.childNodes).slice(0, endIdx));
 }
 
 function serializeList(list: HTMLElement, lines: string[], indent = ''): void {
@@ -635,22 +641,22 @@ export function isBlockNode(node: Node): boolean {
 export function domToMarkdown(root: HTMLElement): string {
   const lines: string[] = [];
   // Loose text and inline tags in a row are one line, e.g. `hello <b>world</b>`.
-  let loose: string | null = null;
+  let loose: Node[] = [];
   const endLoose = () => {
-    if (loose !== null) lines.push(loose);
-    loose = null;
+    const line = serializeInlineNodes(loose);
+    if (line) lines.push(line);
+    loose = [];
+    return line !== '';
   };
 
   for (let i = 0; i < root.childNodes.length; i += 1) {
     const child = root.childNodes[i]!;
     if (!isBlockNode(child)) {
       if (child.nodeName === 'BR') {
-        if (loose === null) lines.push('');
-        endLoose();
+        if (!endLoose()) lines.push('');
         continue;
       }
-      const inline = serializeInlineNode(child);
-      if (inline) loose = (loose ?? '') + inline;
+      loose.push(child);
       continue;
     }
     endLoose();
@@ -708,7 +714,7 @@ export function domToMarkdown(root: HTMLElement): string {
       lines.push(wrapAlignedLine(el, serializeBlockChildren(el)));
       continue;
     }
-    lines.push(serializeInlineNode(el));
+    lines.push(serializeInlineNodes([el]));
   }
   endLoose();
 

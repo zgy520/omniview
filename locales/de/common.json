@@ -2331,6 +2331,8 @@
     "conflict_keep_mine": "Meine Änderungen behalten",
     "conflict_use_theirs": "Andere Version verwenden",
     "trash_restore": "Wiederherstellen",
+    "trash_load_failed": "Die zuletzt gelöschten Elemente konnten nicht gelesen werden. Es wurde nichts entfernt.",
+    "trash_restore_failed": "Wiederherstellen fehlgeschlagen. Das Element ist weiterhin hier.",
     "trash_kind_notebook": "Notizbuch",
     "trash_kind_section": "Abschnitt",
     "trash_kind_page": "Seite"

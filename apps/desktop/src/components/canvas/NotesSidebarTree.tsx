@@ -129,7 +129,9 @@ export function NotesSidebarTree({
   const [searching, setSearching] = useState(false);
   const [trashOpen, setTrashOpen] = useState(false);
   const [trashItems, setTrashItems] = useState<NotesTrashItem[]>([]);
-  const [trashLoading, setTrashLoading] = useState(false);
+  const [trashStatus, setTrashStatus] = useState<'loading' | 'ready' | 'failed'>('loading');
+  const [trashRestoreFailed, setTrashRestoreFailed] = useState(false);
+  const trashRequestRef = useRef(0);
   const [emptyTrash, setEmptyTrash] = useState<'idle' | 'confirm' | 'busy' | 'failed'>('idle');
   const [dragState, setDragState] = useState<{ kind: 'section' | 'page'; id: string } | null>(null);
   const trashDialogRef = useRef<HTMLDivElement>(null);
@@ -256,15 +258,41 @@ export function NotesSidebarTree({
     };
   }, [activeNotebook, onSearchNotebook, searchQuery]);
 
+  const loadTrash = () => {
+    if (!onLoadTrash) return;
+    // Only the latest request may fill the list; an older one can answer after it.
+    const request = ++trashRequestRef.current;
+    setTrashStatus('loading');
+    setTrashRestoreFailed(false);
+    void onLoadTrash().then(
+      (items) => {
+        if (request !== trashRequestRef.current) return;
+        setTrashItems(items);
+        setTrashStatus('ready');
+      },
+      () => {
+        if (request === trashRequestRef.current) setTrashStatus('failed');
+      },
+    );
+  };
+
   const openTrashModal = () => {
     if (!onLoadTrash) return;
     setTrashOpen(true);
     setEmptyTrash('idle');
-    setTrashLoading(true);
-    void onLoadTrash()
-      .then((items) => setTrashItems(items))
-      .catch(() => setTrashItems([]))
-      .finally(() => setTrashLoading(false));
+    loadTrash();
+  };
+
+  const restoreTrashItem = (item: NotesTrashItem) => {
+    if (!onRestoreTrashItem) return;
+    setTrashRestoreFailed(false);
+    void onRestoreTrashItem(item).then(
+      () => {
+        setTrashItems((prev) => prev.filter((x) => !(x.kind === item.kind && x.id === item.id)));
+        trashCloseBtnRef.current?.focus();
+      },
+      () => setTrashRestoreFailed(true),
+    );
   };
 
   const handleReorder = (
@@ -287,7 +315,10 @@ export function NotesSidebarTree({
     setEmptyTrash('busy');
     void onEmptyTrash().then(
       () => {
+        // A list requested before this point may still hold what is now gone.
+        trashRequestRef.current += 1;
         setTrashItems([]);
+        setTrashStatus('ready');
         setEmptyTrash('idle');
         trashCloseBtnRef.current?.focus();
       },
@@ -1288,9 +1319,31 @@ export function NotesSidebarTree({
                   <IconClose size={13} />
                 </button>
               </div>
+              {trashRestoreFailed && (
+                <p role="alert" className="text-[var(--ov-danger)] wrap-anywhere">
+                  {t('notes.trash_restore_failed')}
+                </p>
+              )}
               <div className="min-h-0 flex-1 overflow-auto">
-                {trashLoading ? (
+                {trashStatus === 'loading' ? (
                   <div className="py-6 text-center text-[var(--ov-muted)]">{t('app.loading')}</div>
+                ) : trashStatus === 'failed' ? (
+                  <div className="flex flex-col items-center gap-2 py-6 text-center">
+                    <p role="alert" className="text-[var(--ov-danger)] wrap-anywhere">
+                      {t('notes.trash_load_failed')}
+                    </p>
+                    <button
+                      type="button"
+                      data-testid="notes-trash-retry"
+                      onClick={() => {
+                        trashCloseBtnRef.current?.focus();
+                        loadTrash();
+                      }}
+                      className="ov-btn-ghost min-w-0 px-3 py-1.5"
+                    >
+                      {t('text_viewer.context_retry')}
+                    </button>
+                  </div>
                 ) : trashItems.length === 0 ? (
                   <div className="py-6 text-center text-[var(--ov-muted)]">
                     {t('notes.trash_empty')}
@@ -1322,16 +1375,7 @@ export function NotesSidebarTree({
                           <button
                             type="button"
                             data-testid={`notes-trash-restore-${item.id}`}
-                            onClick={() => {
-                              void onRestoreTrashItem(item).then(() => {
-                                setTrashItems((prev) =>
-                                  prev.filter(
-                                    (x) => !(x.kind === item.kind && x.id === item.id),
-                                  ),
-                                );
-                                trashCloseBtnRef.current?.focus();
-                              });
-                            }}
+                            onClick={() => restoreTrashItem(item)}
                             className="ov-btn-ghost inline-flex h-7 shrink-0 items-center gap-1 px-2 text-[11px] font-medium text-[var(--ov-log-info)]"
                           >
                             <IconRotateCcw size={12} />
@@ -1343,7 +1387,7 @@ export function NotesSidebarTree({
                   </div>
                 )}
               </div>
-              {onEmptyTrash && !trashLoading && trashItems.length > 0 && (
+              {onEmptyTrash && trashStatus === 'ready' && trashItems.length > 0 && (
                 <div className="flex min-w-0 flex-wrap items-center justify-end gap-2 border-t border-[var(--ov-border-subtle)] pt-3">
                   {emptyTrash === 'idle' ? (
                     <button

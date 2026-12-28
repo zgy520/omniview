@@ -589,14 +589,15 @@ export function NotesCanvasWorkspace({
 
   const handleRestoreTrashItem = useCallback(
     async (item: NotesTrashItem) => {
+      // A failed restore is reported in the trash dialog, which keeps the entry.
+      if (item.kind === 'notebook') {
+        await notesClient.restoreNotebook(item.id);
+      } else if (item.kind === 'section') {
+        await notesClient.restoreSection(item.id);
+      } else {
+        await notesClient.restorePage(item.id);
+      }
       await runSafe(async () => {
-        if (item.kind === 'notebook') {
-          await notesClient.restoreNotebook(item.id);
-        } else if (item.kind === 'section') {
-          await notesClient.restoreSection(item.id);
-        } else {
-          await notesClient.restorePage(item.id);
-        }
         await refreshTree();
         if (item.kind === 'page') {
           await handleSelectPage(item.id);

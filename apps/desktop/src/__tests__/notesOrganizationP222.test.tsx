@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { I18nextProvider } from 'react-i18next';
 import { applyLocaleToDocument, defaultManifest, initI18nWithManifest } from '../i18n';
@@ -147,6 +147,84 @@ describe('P2-22 NotesSidebarTree organization, search, and trash', () => {
       expect(onRestoreTrashItem).toHaveBeenCalledWith(
         expect.objectContaining({ id: 'pg-trash', kind: 'page' }),
       );
+    });
+  });
+
+  describe('recently deleted tells a failure from an empty list (D6)', () => {
+    const item = (id: string) => ({
+      kind: 'page' as const, id, title: id, parent_title: null, deleted_at_hlc: '1', updated_at: 1,
+    });
+    type Items = ReturnType<typeof item>[];
+    const mountTrash = (props: Partial<React.ComponentProps<typeof NotesSidebarTree>>) =>
+      renderWithI18n(
+        <NotesSidebarTree
+          tree={tree}
+          activePageId="pg-1"
+          onSelectPage={vi.fn()}
+          onCreateNotebook={vi.fn()}
+          onRenameNotebook={vi.fn()}
+          onDeleteNotebook={vi.fn()}
+          onCreateSection={vi.fn()}
+          onRenameSection={vi.fn()}
+          onDeleteSection={vi.fn()}
+          onCreatePage={vi.fn()}
+          onRenamePage={vi.fn()}
+          onDeletePage={vi.fn()}
+          onEmptyTrash={vi.fn()}
+          {...props}
+        />,
+      );
+    const openTrash = () => fireEvent.click(screen.getByTestId('notes-trash-open-btn'));
+
+    it('offers a retry after a failed read, which can then turn out empty', async () => {
+      const onLoadTrash = vi.fn<() => Promise<Items>>()
+        .mockRejectedValueOnce(new Error('db'))
+        .mockResolvedValueOnce([item('kept')])
+        .mockResolvedValueOnce([]);
+      await mountTrash({ onLoadTrash });
+      openTrash();
+      expect(await screen.findByRole('alert')).toHaveTextContent('Could not read');
+      expect(screen.queryByText('Recycle bin is empty')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('notes-trash-empty-btn')).not.toBeInTheDocument();
+      fireEvent.click(screen.getByTestId('notes-trash-retry'));
+      expect(await screen.findByTestId('notes-trash-item-kept')).toBeInTheDocument();
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+      fireEvent.keyDown(screen.getByTestId('notes-trash-modal'), { key: 'Escape' });
+      openTrash();
+      expect(await screen.findByText('Recycle bin is empty')).toBeInTheDocument();
+    });
+
+    it('ignores the answer to an earlier opening', async () => {
+      const answers: { give: (items: Items) => void; fail: () => void }[] = [];
+      await mountTrash({
+        onLoadTrash: () => new Promise((resolve, reject) => {
+          answers.push({ give: resolve, fail: () => reject(new Error('late')) });
+        }),
+      });
+      for (let i = 0; i < 3; i += 1) {
+        openTrash();
+        if (i < 2) fireEvent.keyDown(screen.getByTestId('notes-trash-modal'), { key: 'Escape' });
+      }
+      await act(async () => answers[0]!.give([item('old')]));
+      expect(screen.queryByTestId('notes-trash-item-old')).not.toBeInTheDocument();
+      await act(async () => answers[2]!.give([item('new')]));
+      await act(async () => answers[1]!.fail());
+      expect(screen.getAllByTestId(/^notes-trash-item-/)).toHaveLength(1);
+      expect(screen.getByTestId('notes-trash-item-new')).toBeInTheDocument();
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
+    it('keeps an entry that could not be restored', async () => {
+      const onRestoreTrashItem = vi.fn().mockRejectedValueOnce(new Error('db')).mockResolvedValueOnce(undefined);
+      await mountTrash({ onLoadTrash: async () => [item('one')], onRestoreTrashItem });
+      openTrash();
+      fireEvent.click(await screen.findByTestId('notes-trash-restore-one'));
+      expect(await screen.findByRole('alert')).toHaveTextContent('Could not restore');
+      expect(screen.getByTestId('notes-trash-item-one')).toBeInTheDocument();
+      fireEvent.click(screen.getByTestId('notes-trash-restore-one'));
+      await waitFor(() => expect(screen.queryByTestId('notes-trash-item-one')).not.toBeInTheDocument());
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     });
   });
 

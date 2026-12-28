@@ -24,6 +24,7 @@ import {
 import { CANVAS_CLIP_MIME, clipboardImages } from '../canvasClipboard';
 import { CodeText } from './CodeText';
 import { resolveTextColorCss } from '../ColorSpectrumPicker';
+import { type InlineToken, parseInlineMarkdown } from '../inlineMarkdown';
 import {
   createInlineImageFigure,
   createListItem,
@@ -118,122 +119,72 @@ const BG_CLASSES: Record<TextCardBgPreset, string> = {
 
 const VALID_TEXT_COLORS = new Set<string>(['red', 'orange', 'amber', 'green', 'blue', 'purple', 'gray']);
 
-const INLINE_TOKEN_RE_SRC =
-  '(<span data-ov-color="(?:red|orange|amber|green|blue|purple|gray|#[0-9a-fA-F]{6})">(?:(?!<\\/span>)[\\s\\S])+?<\\/span>|\\[[^\\]\\n]+\\]\\(https?:\\/\\/[^\\s)\\n]+\\)|https?:\\/\\/[^\\s<>()]+|\\*{2}[^*\\n]+\\*{2}|~~[^~\\n]+~~|==[^=\\n]+==|`[^`\\n]+`|<u>(?:(?!<\\/u>)[\\s\\S])+?<\\/u>|\\*[^*\\n]+\\*)';
-
-const COLOR_SPAN_RE =
-  /^<span data-ov-color="(red|orange|amber|green|blue|purple|gray|#[0-9a-fA-F]{6})">([\s\S]+)<\/span>$/;
-
-function splitBareUrlTrailing(raw: string): { url: string; trailing: string } {
-  let url = raw;
-  let trailing = '';
-  while (url.length > 0 && /[.,;:!?'"]$/.test(url)) {
-    trailing = url.slice(-1) + trailing;
-    url = url.slice(0, -1);
-  }
-  return { url, trailing };
+function renderInline(text: string, keyPrefix: string): ReactNode[] {
+  return renderTokens(parseInlineMarkdown(text), keyPrefix);
 }
 
-function renderInline(text: string, keyPrefix: string, depth = 0): ReactNode[] {
-  if (!text || depth > 4) return [<span key={`${keyPrefix}-0`}>{text}</span>];
-  const re = new RegExp(INLINE_TOKEN_RE_SRC, 'g');
-  const parts = text.split(re);
-  return parts.map((part, idx) => {
+function renderTokens(tokens: readonly InlineToken[], keyPrefix: string): ReactNode[] {
+  return tokens.map((token, idx) => {
     const key = `${keyPrefix}-${idx}`;
-    const colorMatch = COLOR_SPAN_RE.exec(part);
-    if (colorMatch) {
-      const rawColor = colorMatch[1]!;
-      const isHex = HEX_COLOR_RE.test(rawColor);
-      if (VALID_TEXT_COLORS.has(rawColor) || isHex) {
-        const normalized = isHex ? rawColor.toLowerCase() : rawColor;
-        return (
-          <span
-            key={key}
-            data-ov-color={normalized}
-            style={isHex ? { color: normalized } : undefined}
-          >
-            {renderInline(colorMatch[2]!, key, depth + 1)}
-          </span>
-        );
-      }
-    }
-    const mdLinkMatch = /^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/.exec(part);
-    if (mdLinkMatch && isSafeExternalHttpUrl(mdLinkMatch[2]!)) {
-      const url = mdLinkMatch[2]!;
-      return (
-        <a
-          key={key}
-          href={url}
-          rel="noopener noreferrer"
-          onMouseDown={(ev) => ev.stopPropagation()}
-          onClick={(ev) => {
-            ev.preventDefault();
-            ev.stopPropagation();
-            void systemClient.openExternalUrl(url);
-          }}
-          className="text-[var(--ov-log-info)] underline decoration-[var(--ov-log-info)]/50 underline-offset-2 hover:decoration-[var(--ov-log-info)]"
-        >
-          {mdLinkMatch[1]!}
-        </a>
-      );
-    }
-    if (/^https?:\/\//i.test(part)) {
-      const { url, trailing } = splitBareUrlTrailing(part);
-      if (isSafeExternalHttpUrl(url)) {
-        return (
-          <span key={key}>
-            <a
-              href={url}
-              rel="noopener noreferrer"
-              onMouseDown={(ev) => ev.stopPropagation()}
-              onClick={(ev) => {
-                ev.preventDefault();
-                ev.stopPropagation();
-                void systemClient.openExternalUrl(url);
-              }}
-              className="text-[var(--ov-log-info)] underline decoration-[var(--ov-log-info)]/50 underline-offset-2 hover:decoration-[var(--ov-log-info)]"
-            >
-              {url}
-            </a>
-            {trailing}
-          </span>
-        );
-      }
-    }
-    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
-      return <strong key={key}>{renderInline(part.slice(2, -2), key, depth + 1)}</strong>;
-    }
-    if (part.startsWith('~~') && part.endsWith('~~') && part.length > 4) {
-      return (
-        <del key={key} className="text-[var(--ov-muted)]">
-          {renderInline(part.slice(2, -2), key, depth + 1)}
-        </del>
-      );
-    }
-    if (part.startsWith('<u>') && part.endsWith('</u>') && part.length > 7) {
-      return <u key={key}>{renderInline(part.slice(3, -4), key, depth + 1)}</u>;
-    }
-    if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
-      return <em key={key}>{renderInline(part.slice(1, -1), key, depth + 1)}</em>;
-    }
-    if (part.startsWith('==') && part.endsWith('==') && part.length > 4) {
-      return (
-        <mark
-          key={key}
-          className="rounded-sm bg-[var(--ov-hl-0-bg)] px-0.5 text-[var(--ov-hl-0-fg)]"
-        >
-          {renderInline(part.slice(2, -2), key, depth + 1)}
-        </mark>
-      );
-    }
-    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+    if (token.kind === 'text') return <span key={key}>{token.text}</span>;
+    if (token.kind === 'code') {
       return (
         <code key={key} className="rounded bg-[var(--ov-chrome)] px-1 font-mono text-[0.88em]">
-          {part.slice(1, -1)}
+          {token.text}
         </code>
       );
     }
-    return <span key={key}>{part}</span>;
+    const children = renderTokens(token.children, key);
+    switch (token.kind) {
+      case 'color':
+        return (
+          <span
+            key={key}
+            data-ov-color={token.color}
+            style={HEX_COLOR_RE.test(token.color) ? { color: token.color } : undefined}
+          >
+            {children}
+          </span>
+        );
+      case 'link':
+        return (
+          <a
+            key={key}
+            href={token.href}
+            rel="noopener noreferrer"
+            onMouseDown={(ev) => ev.stopPropagation()}
+            onClick={(ev) => {
+              ev.preventDefault();
+              ev.stopPropagation();
+              void systemClient.openExternalUrl(token.href);
+            }}
+            className="text-[var(--ov-log-info)] underline decoration-[var(--ov-log-info)]/50 underline-offset-2 hover:decoration-[var(--ov-log-info)]"
+          >
+            {children}
+          </a>
+        );
+      case 'strong':
+        return <strong key={key}>{children}</strong>;
+      case 'em':
+        return <em key={key}>{children}</em>;
+      case 'underline':
+        return <u key={key}>{children}</u>;
+      case 'strike':
+        return (
+          <del key={key} className="text-[var(--ov-muted)]">
+            {children}
+          </del>
+        );
+      case 'mark':
+        return (
+          <mark
+            key={key}
+            className="rounded-sm bg-[var(--ov-hl-0-bg)] px-0.5 text-[var(--ov-hl-0-fg)]"
+          >
+            {children}
+          </mark>
+        );
+    }
   });
 }
 

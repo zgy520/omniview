@@ -2331,6 +2331,8 @@
     "conflict_keep_mine": "保留我的變更",
     "conflict_use_theirs": "使用其他視窗的版本",
     "trash_restore": "還原",
+    "trash_load_failed": "未能讀取最近刪除的內容。沒有內容被移除。",
+    "trash_restore_failed": "未能還原，該項目仍保留在這裡。",
     "trash_kind_notebook": "筆記本",
     "trash_kind_section": "分區",
     "trash_kind_page": "頁面"
