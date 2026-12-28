@@ -1,7 +1,7 @@
 # OmniView · Phase 2 规划总表：文件管理、轻量级编辑与无限画布
 
 <a id="oss-review"></a>
-**2026-12-28 · 独立分支开源对照复核（D1～D8 已修复，定向自测通过，待 Windows 人工 QA）** · [最小样例](opensource-comparison.md#defects)，修复与自测见 [P2-41](#phase2-oss-defects)。剪切部分失败与旧任务清理新剪贴板等仍为[待验证风险](opensource-comparison.md#risks)；[性能数据](opensource-comparison.md#measurements)仅含合成样例及推算。风险项未做 [Windows 复核](manual-qa.md#oss-review)，不因此启动新工作包。
+**2026-12-28 · 独立分支开源对照复核（D1～D8 已修复，定向自测通过，待 Windows 人工 QA）** · [最小样例](opensource-comparison.md#defects)，修复与自测见 [P2-41](#phase2-oss-defects)。剪切部分失败、旧任务清理新剪贴板和复制后修改时间变化（R1～R3）已在 [P2-42](#phase2-oss-transfer) 修复，R4～R9 仍为[待验证风险](opensource-comparison.md#risks)；[性能数据](opensource-comparison.md#measurements)仅含合成样例及推算。风险项未做 [Windows 复核](manual-qa.md#oss-review)，不因此启动新工作包。
 
 - **状态**：P2-00 仍为规划草案。独立分支 `feat/phase2-lightweight-edit` 的实施与自测按工作包记录。近期范围见[第 12 节的四模块协同缺陷](#phase2-integration-review)和 [P2-37 记事本与画布专项](#phase2-notes-review)、[P2-38 左看右记](#phase2-notes-beside)，不代表阶段切换、合并或验收。
 - **范围隔离**：本文独立于 [phase1-roadmap.md](phase1-roadmap.md)（Phase 1 只读查看器排期与验收仍以 Phase 1 总表为准）。**在各工作包通过 [工程契约 §8](../AGENTS.md#workflow) 的 Gate 1 审批前，不启动对应实现代码、不新增依赖、不执行数据库迁移。**
@@ -600,3 +600,22 @@ Phase 2 评审用真实浏览器与 Rust 桥复现 8 项数据丢失和 1 项撤
 - 按 ADR-010 自检：日期判断仍以引擎为准，前端只换算本地日界；复制反馈由共用钩子处理，各视图只提供内容。
 - 自测：类型检查、架构与七语种、fmt、`omniview-engine` Clippy 通过。引擎目录测试 32 项、相关 Vitest 20 个文件 385 项通过。4,096 种粗斜体排列往返一致。浏览器 + Rust 桥新增 2 条场景，连续 3 轮通过，另有 7 条相关场景通过。
 - 未测：Windows 真机、真实剪贴板占用、安装包体积与内存。Markdown 右键菜单、EPUB 选区菜单等本来就没有成功提示的复制入口未改。
+
+<a id="phase2-oss-transfer"></a>
+### P2-42 · 文件搬运风险 R1～R3 修复（2026-12-28，定向自测通过，按用户要求未跑全量，待 Windows 人工 QA）
+
+范围经用户确认。零新增依赖、零迁移、零 IPC 变更。[原依据](opensource-comparison.md#risks) · [人工清单](manual-qa.md#phase2-oss-transfer)
+
+| 原问题 | 现行为 |
+| :--- | :--- |
+| R1 剪切只成功一部分，失败项也失去剪切状态；取消后已移走的项仍留在剪贴板 | 只留下失败和未处理的项，可直接再粘贴。用户选择跳过的项不保留 |
+| R1 冲突对话框中途按 `Esc`，已移动的项不能撤销 | 与点「取消」一致：已移动的可撤销，未处理的保留剪切状态 |
+| R2 移动结束时清掉期间新复制的文件 | 清理前核对两个剪贴板，内容已换成别的文件时不动 |
+| R3 复制、跨盘移动后修改时间变成当前时间 | 文件和新建的文件夹保留修改时间，下载文件保留 `Zone.Identifier` 标记 |
+
+- 细节：合并进已有文件夹时不改该文件夹的时间。权限继承目标目录，不复制只读属性和其他备用数据流。目标文件系统存不下时间或标记时，复制照常完成，不提示。
+- 系统剪贴板被占用时，读取现在返回错误，不再当作空，收尾因此不会误清。
+- 已知限制：核对与写入系统剪贴板是两次调用，间隔极短，期间复制的文件仍可能被覆盖。跨盘移动若复制完成而源文件删不掉，目标与源会同时存在，该项报告为失败，本包未改。
+- 按 ADR-010 自检：文件时间与标记只在 VFS 本地适配器处理，剪贴板归属判断在前端剪贴板模块，系统剪贴板读写仍在桌面壳。
+- 自测：先写失败用例再修复。`omniview-vfs` 26 项、引擎文件操作 9 项通过；类型检查、fmt、架构与七语种、`omniview-vfs` 与桌面壳 Clippy 通过。相关 Vitest 11 个文件 224 项中 222 项通过。`explorer.test.tsx` 的 2 项（50 ms 计时、窗口拉取条数）在并行运行时失败，单独运行该文件 3 轮均通过，改动前的代码单独运行也通过。
+- 未测：Windows 真机、真实系统剪贴板、真实跨盘移动（用同一条复制后删除的路径代替）、FAT 与网络盘。

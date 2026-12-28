@@ -50,6 +50,8 @@ D/R/M 是本次调研引用号，便于讨论，不是新任务编号。缺陷�
 <a id="risks"></a>
 ## 2. 有代码依据，需验证后再定性
 
+**R1～R3 已在 [P2-42](phase2-roadmap.md#phase2-oss-transfer) 修复，待 [Windows 人工 QA](manual-qa.md#phase2-oss-transfer)。** 下表保留修复前的依据，源码行号对应调研基线。
+
 | 引用 | 当前依据、可能影响 | 最小验证与判断 | 启发 |
 | --- | --- | --- | --- |
 | **R1 剪切部分成功** | [收尾条件](../apps/desktop/src/components/explorer/ExplorerView.tsx#L2549-L2582)在非取消且有完成或跳过项时清空整批；取消时又可能保留已移动项。 | 隔离目录剪切 A/B/C，A 成功、B 被占用、C 跳过，再解除占用粘贴；另测中途取消。成功项不重复，失败项可重试，明确区分用户跳过。已有[部分失败测试](../apps/desktop/src/__tests__/explorerTransferAndRebind.test.tsx#L611-L663)用的是复制。 | [Arke #2703][arke-release] |
