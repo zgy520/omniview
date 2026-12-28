@@ -125,6 +125,39 @@ it('keeps a manual refresh requested before the initial snapshot is bound', asyn
   expect(folderScans()).toBe(2);
 });
 
+it('keeps what "Load more" listed when the folder is refreshed', async () => {
+  const scan = vi.mocked(explorerClient.snapshotOpen).getMockImplementation()!;
+  const ENGINE_DEFAULT = 200_000;
+  vi.mocked(explorerClient.snapshotOpen).mockImplementation(async (args) => {
+    const result = await scan(args);
+    const cut = (args.maxExamined ?? ENGINE_DEFAULT) < 205_000;
+    return { ...result, meta: {
+      ...result.meta, examined: cut ? ENGINE_DEFAULT : 205_000, status: cut ? 'truncated' : 'complete', can_continue: cut,
+    } };
+  });
+  vi.spyOn(explorerClient, 'snapshotContinue').mockImplementation(async () => {
+    const { meta } = await scan({ uri: 'file:///D:/x/', viewId: 'more', generation: 1 });
+    return { ...meta, examined: 205_000 };
+  });
+  await mount();
+  const budgets = () => vi.mocked(explorerClient.snapshotOpen).mock.calls
+    .filter(([args]) => !args.foldersOnly).map(([args]) => args.maxExamined);
+
+  // Without "Load more" a refresh stays within the default.
+  fireEvent.click(screen.getByTestId('explorer-refresh-now'));
+  await waitFor(() => expect(budgets()).toEqual([undefined, undefined]));
+  await sleep(60);
+
+  fireEvent.click(screen.getByText('Load more'));
+  await waitFor(() => expect(screen.queryByText('Load more')).toBeNull());
+  await sleep(60);
+  fireEvent.click(screen.getByTestId('explorer-refresh-now'));
+  await waitFor(() => expect(budgets()).toHaveLength(3));
+  await sleep(60);
+  expect(budgets()[2]).toBeGreaterThan(205_000);
+  expect(screen.queryByText('Load more')).toBeNull();
+});
+
 it('EXP-42 ignores a late continuation after navigation and closes its unused result', async () => {
   const scan = vi.mocked(explorerClient.snapshotOpen).getMockImplementation()!;
   vi.mocked(explorerClient.snapshotOpen).mockImplementationOnce(async (args) => {
@@ -849,6 +882,45 @@ describe('EXP-36 moving around', () => {
     paste.mockResolvedValue(null);
     await pasteFromMenu();
     expect(await screen.findByRole('alert')).toHaveTextContent('no path');
+  });
+
+  it('opens a pasted file that a folder too large to list leaves out, and says when there is none', async () => {
+    const onOpenDocument = vi.fn().mockResolvedValue(true);
+    const onNavigate = vi.fn();
+    const { go } = await mount({ onOpenDocument, onNavigate });
+    const lookup = vi.spyOn(explorerClient, 'lookup').mockImplementation(async (uri, name) =>
+      name.startsWith('unlisted') ? { found: true, item: { ...file(name), uri: `${uri}${name}` } } : { found: false, item: null });
+    const paste = vi.spyOn(systemClient, 'pastedLocation').mockResolvedValue('file:///D:/x/unlisted.txt');
+    const pasteFromMenu = async () => {
+      fireEvent.contextMenu(screen.getByTestId('explorer-list'));
+      fireEvent.click(await screen.findByTestId('explorer-folder-paste_path'));
+    };
+    await pasteFromMenu();
+    await waitFor(() => expect(onOpenDocument).toHaveBeenCalledWith(
+      'file:///D:/x/unlisted.txt', { viewId: 'dir-t', uri: 'file:///D:/x/' }));
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    // The same on arriving from another folder.
+    disk['file:///D:/y/'] = [file('listed.txt')];
+    paste.mockResolvedValue('file:///D:/y/unlisted-too.txt');
+    await pasteFromMenu();
+    await waitFor(() => expect(onNavigate).toHaveBeenCalledWith('dir-t', 'file:///D:/y/'));
+    await go('file:///D:/y/');
+    await waitFor(() => expect(onOpenDocument).toHaveBeenLastCalledWith(
+      'file:///D:/y/unlisted-too.txt', { viewId: 'dir-t', uri: 'file:///D:/y/' }));
+
+    // A listed file is only selected.
+    lookup.mockClear();
+    paste.mockResolvedValue('file:///D:/y/listed.txt');
+    await pasteFromMenu();
+    await waitFor(() => expect(selectedNames()).toEqual(['listed.txt']));
+    expect(lookup).not.toHaveBeenCalled();
+    expect(onOpenDocument).toHaveBeenCalledTimes(2);
+
+    paste.mockResolvedValue('file:///D:/y/deleted.txt');
+    await pasteFromMenu();
+    expect(await screen.findByRole('alert')).toHaveTextContent('no path');
+    expect(onOpenDocument).toHaveBeenCalledTimes(2);
   });
 
   it('column widths can be changed by keyboard and are remembered', async () => {

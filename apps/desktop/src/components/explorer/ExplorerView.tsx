@@ -181,6 +181,9 @@ const KEY_PREVIEW_DELAY_MS = 100;
 const LOADING_DELAY_MS = 150;
 /** Below this width an empty preview pane would only squeeze the list. */
 const FIXED_PREVIEW_MIN_WIDTH = 560;
+// As in the engine: EXPLORER_DEFAULT_MAX_EXAMINED and EXPLORER_MAX_EXAMINED.
+const DEFAULT_MAX_EXAMINED = 200_000;
+const MAX_EXAMINED = 1_000_000;
 
 /** A file reached through a link is not a row of the list: only its URI is known. */
 function linkedPreviewItem(uri: string): ExplorerItem {
@@ -251,6 +254,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const { t } = useTranslation('common');
   const initialScene = useMemo(() => peekTabScene(viewId), [viewId]);
   const [meta, setMeta] = useState<ExplorerSnapshotMeta | null>(null);
+  const examinedRef = useRef(0);
+  examinedRef.current = meta?.examined ?? 0;
   const [locations, setLocations] = useState<ExplorerLocations>({ locations: [], volumes: [], volume_generation: 0 });
   const [error, setError] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -1024,7 +1029,10 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         throw error;
       }
       if (generation !== generationRef.current) return discard();
-      if (asked !== null) arrivalRef.current = null;
+      if (asked !== null) {
+        arrivalRef.current = null;
+        if (at === null) void openUnlistedRef.current(uri, asked);
+      }
 
       const grid = sceneRef.current.viewMode === 'grid';
       const { gridCols, gridRowHeight } = gridLayout.current;
@@ -1156,6 +1164,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         requestId,
         locale,
         ...view,
+        // "Load more" went past the default. A refresh must not take those rows away again.
+        ...(examinedRef.current > DEFAULT_MAX_EXAMINED ? { maxExamined: MAX_EXAMINED } : {}),
       }));
     } catch (error) {
       if (!isCurrent()) return;
@@ -1339,7 +1349,9 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         const arrival = arrivalRef.current;
         if (arrival && sameDirectoryUri(arrival.uri, uri)) {
           arrivalRef.current = null;
-          void selectByNameRef.current(arrival.name);
+          void selectByNameRef.current(arrival.name).then((selected) => {
+            if (!selected && generation === generationRef.current) void openUnlistedRef.current(uri, arrival.name);
+          });
         }
       }
     } catch {
@@ -3491,6 +3503,20 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const selectByNameRef = useRef(selectByName);
   selectByNameRef.current = selectByName;
 
+  /** A folder too large to list in full leaves rows out. Such a file is opened instead of selected. */
+  const openUnlisted = useCallback(async (folder: string, name: string) => {
+    const generation = generationRef.current;
+    const found = await explorerClient.lookup(folder, name).catch(() => null);
+    if (generation !== generationRef.current) return;
+    const target = found?.item?.uri;
+    setPasteFailed(!target);
+    if (!target) return;
+    if (isDirectoryUri(target)) navigateRef.current(target);
+    else void onOpenDocument(target, { viewId, uri: folder });
+  }, [onOpenDocument, viewId]);
+  const openUnlistedRef = useRef(openUnlisted);
+  openUnlistedRef.current = openUnlisted;
+
   /** EXP-36: typing in the list goes to the next name that starts with it. */
   const jumpTo = useCallback(async (key: string) => {
     const jump = typeJump.current.push(key);
@@ -3512,10 +3538,11 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       arrivalRef.current = { uri: folder, name };
       navigateRef.current(folder);
     } else if (!await selectByName(name)) {
+      const generation = generationRef.current;
       applyFilter('', 'all');
-      await selectByName(name);
+      if (!await selectByName(name) && generation === generationRef.current) await openUnlisted(folder, name);
     }
-  }, [applyFilter, selectByName, uri]);
+  }, [applyFilter, openUnlisted, selectByName, uri]);
 
   /** EXP-34: a link stays in the pane; Ctrl+click opens a tab as usual. */
   const followPreviewUri = useCallback((

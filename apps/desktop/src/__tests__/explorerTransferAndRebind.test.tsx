@@ -474,6 +474,34 @@ describe('P2-03 ExplorerView clipboard, conflict dialog, DnD and progress flows'
     });
   });
 
+  it('dims cut rows and marks the drop folder when rows carry no address, as listings arrive', async () => {
+    const names = ['报告 #1 & [终稿] 100%.md', 'sub'];
+    const lazy = names.map((name, i) => ({
+      ...SAMPLE_ITEMS[i === 0 ? 0 : 2]!, name, uri: null, item_index: i,
+    }));
+    vi.mocked(explorerClient.snapshotWindow).mockResolvedValue({
+      snapshot_id: 77, offset: 0, total_known: 2, view_total: 2, status: 'complete', sort_state: 'stable', items: lazy,
+    });
+    // The address as the engine spells it.
+    const uri = 'file:///D:/work/%E6%8A%A5%E5%91%8A%20%231%20&%20[%E7%BB%88%E7%A8%BF]%20100%25.md';
+    vi.mocked(explorerClient.snapshotResolve).mockResolvedValue({ found: true, item: { ...lazy[0]!, uri } });
+
+    await renderExplorer('en');
+    const row = (await screen.findByText(names[0]!)).closest('[role="option"]')!;
+    fireEvent.contextMenu(row);
+    fireEvent.click(await screen.findByTestId('explorer-context-cut'));
+    await waitFor(() => expect(getFileClipboard()?.uris).toEqual([uri]));
+    expect(row).toHaveAttribute('data-cut', 'true');
+
+    const folder = screen.getAllByText('sub').map((el) => el.closest('[role="option"]')).find(Boolean)!;
+    expect(folder).not.toHaveAttribute('data-cut');
+    const dataTransfer = makeDataTransfer();
+    fireEvent.dragStart(row, { dataTransfer });
+    fireEvent.dragOver(folder, { dataTransfer });
+    await waitFor(() => expect(folder).toHaveAttribute('data-drop-target', 'true'));
+    expect(row).not.toHaveAttribute('data-drop-target');
+  });
+
   it('supports sequential conflict resolution and apply-to-all batch choice', async () => {
     setFileClipboard({
       mode: 'copy',

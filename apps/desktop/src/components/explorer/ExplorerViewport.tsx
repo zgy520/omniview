@@ -3,7 +3,7 @@ import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import type { ExplorerItem, ExplorerSnapshotMeta } from '../../generated/core';
 import { FileTypeBadgeIcon, IconFolderFilled } from '../Icons';
-import { normalizeResourceUriKey } from './directoryUri';
+import { rowMarks } from './fileClipboard';
 import { ExplorerGridView } from './ExplorerGridView';
 import { formatModified, formatSize } from './formatters';
 import { EXPLORER_WINDOW_CHUNK, visibleRange, type ExplorerWindowCache } from './windowCache';
@@ -136,11 +136,7 @@ export function ExplorerViewport(props: ViewportProps) {
       </div>);
       continue;
     }
-    const itemKey = item.uri ? normalizeResourceUriKey(item.uri) : '';
-    const isCut = Boolean(cutUris && itemKey && cutUris.has(itemKey));
-    const isDropTarget = Boolean(
-      dropTargetUri && itemKey && normalizeResourceUriKey(dropTargetUri) === itemKey,
-    );
+    const { isCut, isDropTarget } = rowMarks(meta?.uri, item, cutUris, dropTargetUri);
     const isRenaming = Boolean(inlineRename && inlineRename.originalName === item.name);
     rows.push(<ExplorerRow key={item.name} t={t} item={item} index={index} viewId={viewId}
       selected={selectedKeys.has(item.name)} focused={focusIndex === index}

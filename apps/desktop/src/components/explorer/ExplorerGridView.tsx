@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import type { ExplorerItem, ExplorerSnapshotMeta } from '../../generated/core';
 import { buildExplorerThumbUrl } from '../../services/assets';
 import { FileTypeBadgeIcon, IconFolderFilled } from '../Icons';
-import { normalizeResourceUriKey } from './directoryUri';
+import { rowMarks } from './fileClipboard';
 import { formatSize } from './formatters';
 
 const THUMB_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'ico', 'pdf']);
@@ -173,11 +173,7 @@ export function ExplorerGridView({
               ? t('explorer.folder_kind')
               : formatSize(item.size_bytes, locale);
 
-          const itemKey = item.uri ? normalizeResourceUriKey(item.uri) : '';
-          const isCut = Boolean(cutUris && itemKey && cutUris.has(itemKey));
-          const isDropTarget = Boolean(
-            dropTargetUri && itemKey && normalizeResourceUriKey(dropTargetUri) === itemKey,
-          );
+          const { isCut, isDropTarget } = rowMarks(meta?.uri, item, cutUris, dropTargetUri);
           const draggable = Boolean(canWrite && item.kind !== 'volume');
           return (
             <div
