@@ -120,3 +120,25 @@ rustyfiles（github.com/gelenmedya/rustyfiles，23,704 star，MIT）：Rust 原�
 5. @flaxodotdev 14:26 https://x.com/flaxodotdev/status/2137434954078245135 — 为试用 Blood 语言做刘海屏小应用 notsh 并开源，基于 boringNotch 二次开发（528 查看、4 回复、粉丝 71）。已评论 https://x.com/jimzhang7/status/2137559140960715040
 
 生态要点：开源项目被付费转卖会引发公开反感，出处透明+不收费转卖是 Windows 小工具信任底线；原生渲染 vs WebView2 的空闲开销（零 GPU 绘制/空闲内存）成桌面应用明确卖点；多格式文档工具强调笔记不修改原文件，只读是共识；免费捕获工具靠发布预告片包装传播；小号以开源小趣味项目二次开发起号是典型涨粉路径。
+
+## 2026-12-28 21:32 轮主动评论收集（补记，打开核实 5 条，已评论 5 条，评论链接未取回）
+
+1. @everettjf https://x.com/everettjf/status/2137409669509648422 — PocketNT 0.2.5 / WinRust，Rust 桌面含任务栏、开始菜单、文件管理器，Edge PDF 黑边已修，作者称反馈时日志很有帮助（4,453 查看、19 回复）。
+2. @heyyasirr https://x.com/heyyasirr/status/2137326895419310363 — Argus，Rust Windows 任务管理器，文件锁定检测、7 天性能历史、启动项/服务管理，帖称近 40,000 stars（约 1.5 万查看、11 回复）。
+3. @TheVeller https://x.com/TheVeller/status/2137238497010344345 — Muelle，Rust 免费开源 Windows Dock，玻璃 Dock/菜单栏加搜索，帖称下载破 14.8 万（1,942 查看、5 回复）。
+4. @zsspace21 https://x.com/zsspace21/status/2137542683321422272 — 划迹，复刻 WGestures 的鼠标手势工具，Go 重写，Windows+Mac（粉丝 27）。
+5. @fngly343149 https://x.com/fngly343149/status/2137377108179697982 — paperbat，纯 Rust 离线 PDF 套件，桌面+CLI+MCP 22 工具，Windows 安装包 5.43MB，751 stars（43 查看）。
+
+生态要点：PDF 工具加 CLI+MCP 是新角度；Rust 重写 Windows 系统组件热度高，免费开源加持续维护对位收费/闭源/停更是反复痛点表述。
+
+## 2026-12-28 23:32 轮主动评论收集（打开核实 5 条，均为当天帖，已评论 5 条）
+
+选帖平衡流量与涨粉：热门 3 条（1,735 / 918 / 807 查看）+ 小号 2 条（粉丝 24 / 269），带项目链接 0 条，中文帖中文回、其余英文回；评论前查去重账本与 raw.md 已评链接并占位，逐条刷新确认 @jimzhang7 未评过，发布后均确认出现。云端登录正常，未被拦截，未点赞未关注。log viewer/大日志、PDF viewer、EPUB reader、document viewer、screenshot tool、Windows Explorer slow 本轮无合适新帖（旧帖/推广/无关/已评）。
+
+1. @fabienpenso 00:11 https://x.com/fabienpenso/status/2137219856747696162 — Rust 编译时间太残酷、桌面开发尤其明显，为此买多台强机仍吃力，贴 CPU 占用截图（1,735 查看、10 回复、粉丝 2,159）；评论区有人因此转 Go、建议 mold 链接器、吐槽 Tauri/Rust DX 转 Electron。已评论 https://x.com/jimzhang7/status/2137575169199935771
+2. @Woowsoho 05:35 https://x.com/Woowsoho/status/2137301482559164919 — WinRust 用 Rust 重写 Windows 外壳，任务栏/文件管理器/NTFS 搜索/任务管理器/磁盘清理进一个安装包，称 1.7 万星、v0.9.0 更新（918 查看、9 回复、粉丝 5,793）；评论区肯定 NTFS 搜索、提醒替换前建还原点、质疑星数真实性。已评论 https://x.com/jimzhang7/status/2137575383901864360
+3. @Manorgw 11:11 https://x.com/Manorgw/status/2137385800862163071 — 开源阅读器默读 Modu Reader，EPUB/PDF/MOBI/AZW3/TXT、内置离线 OCR、版面重排、划词翻译、AI 阅读助手、WebDAV/S3 同步、全平台（807 查看、1 回复、粉丝 3.2 万，工具分享型账号）；评论问双栏论文 OCR 会不会左右串行。已评论 https://x.com/jimzhang7/status/2137575549534921067
+4. @rashidrupani 17:04 https://x.com/rashidrupani/status/2137474685227147393 — 总忘记关机前拔笔记本充电器，做免费开源 Windows 小工具关机时拦截提醒（9 查看、0 回复、粉丝 24）。已评论 https://x.com/jimzhang7/status/2137575796239953966
+5. @vaibkaus 22:44 https://x.com/vaibkaus/status/2137560358156181575 — 正在做文件管理器，承认没人需要又一个文件管理器，但真正难点是非系统自带文件管理器很难与 macOS/Windows 系统深度集成（10 查看、0 回复、粉丝 269）。已评论 https://x.com/jimzhang7/status/2137576086850719868
+
+生态要点：Rust/Tauri 的编译时间与 DX 成本是开发者公开吐槽点，小安装包叙事要同时认这个代价才可信；NTFS 搜索是 Explorer 替代品最被肯定的单点，替换外壳类工具会被提醒还原点与质疑星数；阅读器新卷法是离线 OCR+版面重排+WebDAV/S3 同步，OmniView 本地优先不碰云同步是可讲的取舍；单痛点 Windows 小工具仍是小号起号典型；文件管理器作者自认系统深度集成才是真门槛，只读定位正好绕开一部分。
