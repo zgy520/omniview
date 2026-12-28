@@ -107,3 +107,16 @@ rustyfiles（github.com/gelenmedya/rustyfiles，23,704 star，MIT）：Rust 原�
 5. @MrBlizo 00:19 https://x.com/MrBlizo/status/2137232049316516111 — Tauri 2+Rust+React 做 Tamurt，Windows 与 Android 双端，把手机版从「小号 Windows 窗口」重设计成真正的 Android 应用感（36 查看、0 回复、粉丝 6）。已评论 https://x.com/jimzhang7/status/2137531337070485810
 
 生态要点：WinRust 被大号媒体当「Rust 换掉整个 Win11 shell」传播，Explorer 替代叙事流量稳定；墨水屏阅读器把 PDF/EPUB 重渲染放本地网关、阅读端只解码，本地预渲染是文档工具可借的架构叙事；桌面应用隐藏检查（端口/杀毒/按键计数）引发隐私讨论，无遥测要讲到「连元数据都不收集」这一层；财务类小号用加密留本地、不卖不训练讲桌面版理由，敏感数据不上云是跨品类共识；Tauri 双端作者强调移动端重设计而非缩小桌面 UI，平台感是桌面工具被评价的细节。
+
+## 2026-12-28 22:32 轮主动评论收集（打开核实 5 条，均为当天帖，已评论 5 条，其中 2 条为重复评论）
+
+选帖平衡流量与涨粉：热门 3 条（4.7万 / 7,162 / 2,029 查看）+ 小号 2 条（粉丝 371 / 71），带项目链接 1 条，法语/西语帖均英文回；评论前查去重账本并占位、逐条刷新确认，发布后均确认出现。云端登录正常，未被拦截，未点赞未关注。
+重复说明：@JamesMontemagno 与 @codeREDxbt 两帖今天早些轮次已评过（见上文 18:32 轮与 16 时轮），但不在去重账本中、刷新时评论区未显示 @jimzhang7 旧评论，本轮又评了一次，属重复；账本已补记，后续选帖须同时核 raw.md 已评链接。
+
+1. @Mattouf94 03:39 https://x.com/Mattouf94/status/2137272166718865580 — 法语帖，批评 Refract（Windows 任务栏/壁纸类工具，帖中称 Rust 构建、60+ 主题）把开源项目的东西卖 5 美元，附原仓库 smooth 链接（4.7万查看、19 回复）。已评论 https://x.com/jimzhang7/status/2137558758654083570
+2. @JamesMontemagno 07:11 https://x.com/JamesMontemagno/status/2137325572036714955 — 免费录屏 Tiny Clips 3.0（Windows + Mac）发布预告（7,162 查看、16 回复）。已评论（重复，18:32 轮已评） https://x.com/jimzhang7/status/2137558828149277165
+3. @codeREDxbt 02:02 https://x.com/codeREDxbt/status/2137251045135061137 — Skarn 从 Tauri 迁纯 Rust GPUI，8 天 4 版，称无 WebView2、空闲约 80MB、安装包 11.09MiB、空闲零 GPU 绘制（2,029 查看、3 回复）。已评论带链接（重复，16 时轮已评） https://x.com/jimzhang7/status/2137558899561808088
+4. @Javierorp 18:33 https://x.com/Javierorp/status/2137482186055926266 — 西语帖，工具 Rasgo 新增 EPUB 支持，导入书籍做笔记不修改原文件，另支持 PDF/Word/Markdown/图片（39 查看、0 回复、粉丝 371）。已评论（英文） https://x.com/jimzhang7/status/2137559067212284088
+5. @flaxodotdev 14:26 https://x.com/flaxodotdev/status/2137434954078245135 — 为试用 Blood 语言做刘海屏小应用 notsh 并开源，基于 boringNotch 二次开发（528 查看、4 回复、粉丝 71）。已评论 https://x.com/jimzhang7/status/2137559140960715040
+
+生态要点：开源项目被付费转卖会引发公开反感，出处透明+不收费转卖是 Windows 小工具信任底线；原生渲染 vs WebView2 的空闲开销（零 GPU 绘制/空闲内存）成桌面应用明确卖点；多格式文档工具强调笔记不修改原文件，只读是共识；免费捕获工具靠发布预告片包装传播；小号以开源小趣味项目二次开发起号是典型涨粉路径。
