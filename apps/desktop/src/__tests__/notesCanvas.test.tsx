@@ -35,6 +35,7 @@ vi.mock('../services/notesClient', () => ({
       blocks_exported: 2,
       managed_assets_exported: 0,
       linked_assets_referenced: 0,
+      missing_assets: 0,
       bytes_written: 1024,
     }),
     exportMarkdownDir: vi.fn(),

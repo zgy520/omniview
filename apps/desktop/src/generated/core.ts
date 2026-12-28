@@ -523,7 +523,11 @@ export type NotesImportOvnoteArgs = { inputUri: string, };
 
 export type NotesExportMarkdownArgs = { scope: NotesExportScope, targetId: string, outputDirUri: string, };
 
-export type NotesExportResult = { output_uri: string, pages_exported: number, blocks_exported: number, managed_assets_exported: number, linked_assets_referenced: number, bytes_written: number, };
+export type NotesExportResult = { output_uri: string, pages_exported: number, blocks_exported: number, managed_assets_exported: number, linked_assets_referenced: number,
+/**
+ * Attachments the notes refer to that could not be included, such as a lost file.
+ */
+missing_assets: number, bytes_written: number, };
 
 export type NotesImportResult = { notebook_id: string, first_page_id: string | null, pages_imported: number, blocks_imported: number, managed_assets_imported: number, };
 

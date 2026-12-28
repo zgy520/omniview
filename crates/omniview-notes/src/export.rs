@@ -247,6 +247,35 @@ fn collect_attachments(
     Ok(map)
 }
 
+/// How many attachments the notes refer to that are neither in the export nor linked files.
+fn count_missing(
+    snapshots: &[NotePageSnapshot],
+    attachments: &BTreeMap<String, CanvasAttachmentDto>,
+    exported: &BTreeSet<&str>,
+) -> u32 {
+    let mut missing = BTreeSet::new();
+    for block in snapshots.iter().flat_map(|snap| &snap.blocks) {
+        let payload: Value = serde_json::from_str(&block.payload_json).unwrap_or(Value::Null);
+        let field = |key: &str| payload.get(key).and_then(Value::as_str);
+        let inline = field("text")
+            .filter(|_| block.block_type == "text")
+            .unwrap_or("")
+            .split("](ov-att://")
+            .skip(1)
+            .filter_map(|rest| rest.split_once(')').map(|(id, _)| id));
+        let ids = block.attachment_ids.iter().map(String::as_str);
+        for id in ids.chain(field("attachmentId")).chain(inline) {
+            let linked = attachments
+                .get(id)
+                .is_some_and(|att| att.storage_mode == NotesAttachmentMode::Linked);
+            if !id.is_empty() && !linked && !exported.contains(id) {
+                missing.insert(id.to_string());
+            }
+        }
+    }
+    missing.len() as u32
+}
+
 fn attachment_export_filename(att: &CanvasAttachmentDto) -> String {
     let ext = cas::safe_ext_for_mime(&att.mime);
     format!("{}.{}", sanitize_export_name(&att.id), ext)
@@ -416,6 +445,15 @@ pub fn export_ovnote(
         blocks_exported,
         managed_assets_exported,
         linked_assets_referenced,
+        missing_assets: count_missing(
+            &snapshots,
+            &attachments_map,
+            &manifest
+                .attachments
+                .iter()
+                .map(|att| att.id.as_str())
+                .collect(),
+        ),
         bytes_written: file_len,
     })
 }
@@ -966,6 +1004,11 @@ pub fn export_markdown_dir(
         blocks_exported,
         managed_assets_exported,
         linked_assets_referenced,
+        missing_assets: count_missing(
+            &snapshots,
+            &attachments_map,
+            &att_rel_paths.keys().map(String::as_str).collect(),
+        ),
         bytes_written,
     })
 }

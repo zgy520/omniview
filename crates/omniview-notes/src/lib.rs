@@ -3428,6 +3428,55 @@ mod tests {
         assert!(imported_txt
             .payload_json
             .contains(&format!("ov-att://{new_att_id}")));
+
+        // Exports say how many attachments they had to leave out, each counted once.
+        let mut block = svc
+            .load_page(NotesLoadPageArgs {
+                page_id: page.id.clone(),
+            })
+            .unwrap()
+            .blocks
+            .remove(0);
+        block.payload_json = serde_json::json!({
+            "text": format!("![a](ov-att://{old_att_id})\n![b](ov-att://{old_att_id})\n![c](ov-att://nope)"),
+        })
+        .to_string();
+        svc.save_page_patch(NotesSavePagePatchArgs {
+            page_id: page.id.clone(),
+            viewport: None,
+            upsert_blocks: vec![block],
+            delete_block_ids: vec![],
+            upsert_edges: vec![],
+            delete_edge_ids: vec![],
+            expected_deletes: None,
+            source_view_id: None,
+        })
+        .unwrap();
+        let export = |name: &str| {
+            let archive = svc
+                .export_ovnote(NotesExportOvnoteArgs {
+                    scope: omniview_core::NotesExportScope::Page,
+                    target_id: page.id.clone(),
+                    output_uri: format!("file:///D:/exports/{name}.ovnote"),
+                })
+                .unwrap();
+            let folder = svc
+                .export_markdown_dir(NotesExportMarkdownArgs {
+                    scope: omniview_core::NotesExportScope::Page,
+                    target_id: page.id.clone(),
+                    output_dir_uri: format!("file:///D:/exports/{name}/"),
+                })
+                .unwrap();
+            [archive, folder].map(|res| (res.managed_assets_exported, res.missing_assets))
+        };
+        assert_eq!(export("unknown"), [(1, 1); 2]);
+        backend
+            .0
+            .lock()
+            .unwrap()
+            .cas_files
+            .retain(|uri, _| !uri.starts_with("file:///D:/appdata"));
+        assert_eq!(export("lost"), [(0, 2); 2]);
     }
 
     #[test]

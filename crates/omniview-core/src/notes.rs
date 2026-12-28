@@ -92,6 +92,8 @@ pub struct NotesExportResult {
     pub blocks_exported: u32,
     pub managed_assets_exported: u32,
     pub linked_assets_referenced: u32,
+    /// Attachments the notes refer to that could not be included, such as a lost file.
+    pub missing_assets: u32,
     pub bytes_written: u64,
 }
 

@@ -24,6 +24,7 @@ import {
 } from '../../services/notesBridge';
 import { isTauriRuntime } from '../../services/transport';
 import { safeDecodeURIComponent } from '../../utils/resourceUri';
+import { exportSummary } from './canvasExport';
 import { CanvasViewportStage, pendingCanvasSaves } from './CanvasViewportStage';
 import { NotesSidebarTree } from './NotesSidebarTree';
 import { RelinkSourceDialog, type RelinkQuestion } from './RelinkSourceDialog';
@@ -372,13 +373,8 @@ export function NotesCanvasWorkspace({
           targetId: nb.id,
           outputUri: targetUri,
         });
-        setNoticeInfo(
-          t('notes.export_success', {
-            pages: res.pages_exported,
-            assets: res.managed_assets_exported,
-            linked: res.linked_assets_referenced,
-          }),
-        );
+        const { text, incomplete } = exportSummary(t, res);
+        (incomplete ? setError : setNoticeInfo)(text);
       } catch {
         setError(t('notes.export_failed'));
       }
@@ -422,13 +418,8 @@ export function NotesCanvasWorkspace({
           targetId: nb.id,
           outputDirUri: dirUri,
         });
-        setNoticeInfo(
-          t('notes.export_success', {
-            pages: res.pages_exported,
-            assets: res.managed_assets_exported,
-            linked: res.linked_assets_referenced,
-          }),
-        );
+        const { text, incomplete } = exportSummary(t, res);
+        (incomplete ? setError : setNoticeInfo)(text);
       } catch {
         setError(t('notes.export_failed'));
       }

@@ -702,6 +702,9 @@ pub struct AppError {
 | `notes_check_sources` | 检查一页各来源，更新本机 `source_missing`，不改变块的 `updated_at`。有变化时发出 `NotesPageChanged`。仅当文件不存在且所在盘符或共享根可访问时标为缺失，其他情况保持原状 |
 | `notes_relink_source` | 把同一来源的全部卡片或其中一张指向另一文件。内容与摘录时不同则不写入并返回 `content_differs`，`acceptDifferent` 为真时才更新。目标必须是存在的文件 |
 
+<a id="notes-export-result"></a>
+**笔记导出结果（P2-45）**：`notes_export_ovnote` 与 `notes_export_markdown_dir` 返回的 `NotesExportResult` 必含 `missing_assets`，即笔记引用了、但既未写入导出也不是外部引用的附件数，同一附件只计一次。大于 0 时导出仍为成功，由界面提示。
+
 <a id="canvas-delete-versions"></a>
 #### 独立分支画布删除前置条件（P2-31）
 

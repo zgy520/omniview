@@ -1,4 +1,18 @@
+import type { TFunction } from 'i18next';
+import type { NotesExportResult } from '../../generated/core';
 import type { WorldRect } from './spatialIndex';
+
+/** What an export wrote, and whether attachments had to be left out of it. */
+export function exportSummary(t: TFunction, res: NotesExportResult): { text: string; incomplete: boolean } {
+  const done = t('notes.export_success', {
+    pages: res.pages_exported,
+    assets: res.managed_assets_exported,
+    linked: res.linked_assets_referenced,
+  });
+  return res.missing_assets > 0
+    ? { text: `${done} ${t('notes.export_incomplete', { missing: res.missing_assets })}`, incomplete: true }
+    : { text: done, incomplete: false };
+}
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const XLINK_NS = 'http://www.w3.org/1999/xlink';

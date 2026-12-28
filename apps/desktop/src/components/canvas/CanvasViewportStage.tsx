@@ -93,6 +93,7 @@ import { boundsOf, isFrame, rectContains, stackOrder, withFrameContents } from '
 import {
   buildScene,
   exportFileName,
+  exportSummary,
   mountPrintScene,
   sceneToPng,
   type Scene,
@@ -3394,13 +3395,8 @@ export function CanvasViewportStage({
         targetId: pageId,
         outputUri: targetUri,
       });
-      setNoticeInfo(
-        t('notes.export_success', {
-          pages: res.pages_exported,
-          assets: res.managed_assets_exported,
-          linked: res.linked_assets_referenced,
-        }),
-      );
+      const { text, incomplete } = exportSummary(t, res);
+      (incomplete ? setNoticeError : setNoticeInfo)(text);
     } catch {
       setNoticeError(t('notes.export_failed'));
     }
@@ -3418,13 +3414,8 @@ export function CanvasViewportStage({
         targetId: pageId,
         outputDirUri: dirUri,
       });
-      setNoticeInfo(
-        t('notes.export_success', {
-          pages: res.pages_exported,
-          assets: res.managed_assets_exported,
-          linked: res.linked_assets_referenced,
-        }),
-      );
+      const { text, incomplete } = exportSummary(t, res);
+      (incomplete ? setNoticeError : setNoticeInfo)(text);
     } catch {
       setNoticeError(t('notes.export_failed'));
     }

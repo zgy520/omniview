@@ -257,6 +257,7 @@ describe('P2-09 canvas performance, culling & open export', () => {
       blocks_exported: 1,
       managed_assets_exported: 0,
       linked_assets_referenced: 1,
+      missing_assets: 0,
       bytes_written: 1024,
     });
     vi.mocked(systemClient.pickDirectoryUri).mockResolvedValue('file:///D:/exports/');
@@ -266,6 +267,7 @@ describe('P2-09 canvas performance, culling & open export', () => {
       blocks_exported: 1,
       managed_assets_exported: 0,
       linked_assets_referenced: 1,
+      missing_assets: 2,
       bytes_written: 512,
     });
 
@@ -312,5 +314,9 @@ describe('P2-09 canvas performance, culling & open export', () => {
         outputDirUri: 'file:///D:/exports/',
       });
     });
+    // Two attachments were lost: the notice says what was written and what is not in it.
+    const notice = await screen.findByTestId('canvas-notice-error');
+    expect(notice).toHaveTextContent('Exported 1 page(s)');
+    expect(notice).toHaveTextContent('Missing images or attachments: 2');
   });
 });
