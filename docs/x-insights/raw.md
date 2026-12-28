@@ -45,3 +45,15 @@ rustyfiles（github.com/gelenmedya/rustyfiles，23,704 star，MIT）：Rust 原�
 3. @howtogeek 00:00 https://x.com/howtogeek/status/2137216971032715337 — 用 30 年历史的 Total Commander 代替 File Explorer（页面 1,504 查看）。双栏/键盘优先是长寿原因。已评论 https://x.com/jimzhang7/status/2137455151396880847
 4. @ahoy_Sahil 02:09 https://x.com/ahoy_Sahil/status/2137249618857722274 — Build in Public Day 15、$0 MRR，消除桌面/移动/扩展/API 多端代码重复（页面 146 查看）。评论区提到 adapter/facade 分层。已评论 https://x.com/jimzhang7/status/2137455711940436403
 5. @EthanLinAI 14:45 https://x.com/EthanLinAI/status/2137439681944150509 — coding agent 打开 5,000 行日志吃光上下文；context-mode 本地沙箱执行、结果存本地 SQLite、零遥测，agent 只拿需要的片段（页面 242 查看）。已评论 https://x.com/jimzhang7/status/2137456296962183582
+
+## 2026-12-28 16:32 轮主动评论收集（打开核实 5 条，已评论 5 条）
+
+选帖平衡流量与涨粉：热门 3 条 + 小号 2 条，带项目链接 1 条，中文帖中文回、其余英文回，均打开评论页确认出现。4 条为 12-28 当天帖，@tokiyis 为 12-27 23:20（24 小时内）。
+
+1. @jaywcjlove 09:57 https://x.com/jaywcjlove/status/2137367367579824430 — Origin，macOS 本地优先智能文件搜索与管理，搜文件名并理解内容/图片/视频/语音及下载来源（评论前 596 查看、2 回复）。已评论 https://x.com/jimzhang7/status/2137476994057338981
+2. @codeREDxbt 02:15 https://x.com/codeREDxbt/status/2137251045135061137 — Skarn 从 Tauri 重写为纯 Rust GPUI，8 天 4 版，无 Chromium/WebView2、空闲约 80MB RAM、安装包 11.09MiB，Win/Linux（1,684 查看、2 回复）。已评论 https://x.com/jimzhang7/status/2137480709790913005
+3. @paulmillr 15:58 https://x.com/paulmillr/status/2137458207316422942 — 称 Claude Desktop 等从本地收集大量数据，分享把代理放远程环境避开本地收集（667 查看、0 回复）。已评论 https://x.com/jimzhang7/status/2137483811646820478
+4. @hend_stark 16:25 https://x.com/hend_stark/status/2137464939170152732 — Relayra Workbench，任务/里程碑/本地 Git 进一个 Windows 应用，分享上下文前可预览 AI 代理将看到的内容，封闭测试邀请 12-31 开始（22 查看、2 回复）。已评论带链接 https://x.com/jimzhang7/status/2137487923738300567
+5. @tokiyis 12-27 23:20 https://x.com/tokiyis/status/2137207004779167799 — 自研 IRUI Rust UI 框架，同一套 UI 跑桌面与微控制器，STM32F411 示例 117.9KiB flash，回复补充 damage tracking（37 查看、1 回复）。已评论 https://x.com/jimzhang7/status/2137489316788232537
+
+生态要点：本地优先文件搜索卖点从文件名扩到内容理解与下载来源记忆；Tauri 替代路线强调无 WebView、空闲内存与安装包体积；本地数据收集是真实痛点，远程隔离与本地无遥测是两种应对；Windows 本地工作台把分享前预览代理所见上下文作卖点；Rust UI 社区关注极小体积与 damage tracking。
