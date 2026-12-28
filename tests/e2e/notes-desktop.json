@@ -1,0 +1,7 @@
+{
+  "identifier": "com.omniview.p237.qa",
+  "build": {
+    "beforeBuildCommand": "pnpm.cmd build --outDir ../../tests/.generated/review-p237/dist-final",
+    "frontendDist": "../../../tests/.generated/review-p237/dist-final"
+  }
+}
