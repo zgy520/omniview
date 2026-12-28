@@ -264,6 +264,25 @@ export async function moveExcerpt(
   }
 }
 
+const SOURCE_CHECK_INTERVAL_MS = 30_000;
+const sourceChecks = new Map<string, number>();
+
+/**
+ * Has the engine look whether the files behind a page are still there. Cards that changed arrive
+ * as a page change. At most every 30 seconds per page, however many canvases show it.
+ */
+export async function checkNotesSources(pageId: string): Promise<void> {
+  const now = Date.now();
+  const last = sourceChecks.get(pageId);
+  if (last !== undefined && now - last < SOURCE_CHECK_INTERVAL_MS) return;
+  sourceChecks.set(pageId, now);
+  try {
+    await notesClient.checkSources(pageId);
+  } catch {
+    // The cards stay as they are. The next check may succeed.
+  }
+}
+
 /** Shows a block on a canvas. Returns whether that canvas displays the page. */
 type NotesBlockListener = (pageId: string, blockId: string) => boolean;
 const blockListeners = new Set<NotesBlockListener>();

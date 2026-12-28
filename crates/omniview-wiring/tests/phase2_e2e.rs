@@ -12,9 +12,10 @@ use omniview_engine::{
     EditorConfigKind, EditorDiscardRecoveryArgs, EditorEncoding, EditorFormatJsonArgs,
     EditorLineEnding, EditorOpenFileArgs, EditorRecoveryWriteArgs, EditorRenderMarkdownArgs,
     EditorSaveArgs, EditorSaveStatus, EditorValidateConfigArgs, FsCreateDirArgs, FsCreateFileArgs,
-    FsRenameArgs, FsTransferArgs, FsTransferConflictPolicy, FsTransferMode, NotesAttachmentMode,
-    NotesDeletePageArgs, NotesEnsureDefaultPageArgs, NotesExportMarkdownArgs,
-    NotesExportOvnoteArgs, NotesExportScope, NotesIngestFileUriArgs, NotesLoadPageArgs,
+    FsRenameArgs, FsTransferArgs, FsTransferConflictPolicy, FsTransferMode, NotesAppendDocRefArgs,
+    NotesAttachmentMode, NotesCheckSourcesArgs, NotesDeletePageArgs, NotesEnsureDefaultPageArgs,
+    NotesExportMarkdownArgs, NotesExportOvnoteArgs, NotesExportScope, NotesIngestFileUriArgs,
+    NotesListReferencesArgs, NotesLoadPageArgs, NotesRelinkScope, NotesRelinkSourceArgs,
     NotesSavePagePatchArgs, OmniViewEngine,
 };
 use omniview_vfs::uri_from_local_path;
@@ -103,6 +104,183 @@ fn read_text_viewport(engine: &OmniViewEngine, doc_id: u64) -> TextViewportRespo
         )
         .expect("invoke text_read_viewport");
     serde_json::from_value(raw).expect("parse TextViewportResponse")
+}
+
+#[test]
+fn files_and_notes_find_each_other_after_changes_made_outside_the_app() {
+    let root = std::env::temp_dir().join(format!("omniview_backlinks_{}", Uuid::new_v4()));
+    let docs = root.join("docs");
+    fs::create_dir_all(&docs).unwrap();
+    for dir in ["data", "cache", "plugins", "logs"] {
+        fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    let sink = Arc::new(RecordingSink::default());
+    let host = Arc::new(DiskTestHost { root: root.clone() });
+    let engine = create_desktop_engine(host, sink.clone()).expect("boot desktop engine");
+    let uri = |path: &std::path::Path| uri_from_local_path(path).unwrap().as_str().to_string();
+
+    let page = engine
+        .notes_ensure_default_page_args(NotesEnsureDefaultPageArgs {
+            default_notebook_title: "Work".into(),
+            default_section_title: "Sec".into(),
+            default_page_title: "Page".into(),
+        })
+        .unwrap()
+        .page;
+    let quote = |path: &std::path::Path| {
+        let opened = engine.doc_open(&uri(path)).unwrap();
+        let block = engine
+            .notes_append_doc_ref_args(NotesAppendDocRefArgs {
+                page_id: Some(page.id.clone()),
+                default_notebook_title: "Work".into(),
+                default_section_title: "Sec".into(),
+                default_page_title: "Page".into(),
+                title: "source".into(),
+                source_uri: opened.uri.clone(),
+                viewer_kind: None,
+                excerpt: "quoted words".into(),
+                line_hint: None,
+                file_id: Some(opened.file_id.clone()),
+                canonical_key: opened.canonical_key.clone(),
+                anchor: None,
+            })
+            .unwrap()
+            .block;
+        let _ = engine.doc_close(opened.doc_id);
+        (opened.uri, block.id)
+    };
+    let references = |path: &std::path::Path| {
+        let opened = engine.doc_open(&uri(path)).unwrap();
+        let found = engine
+            .notes_list_references_args(NotesListReferencesArgs {
+                uri: opened.uri.clone(),
+                file_id: Some(opened.file_id.clone()),
+                canonical_key: opened.canonical_key.clone(),
+            })
+            .unwrap();
+        let _ = engine.doc_close(opened.doc_id);
+        found.into_iter().map(|r| r.block_id).collect::<Vec<_>>()
+    };
+    let load = |id: &str| {
+        engine
+            .notes_load_page_args(NotesLoadPageArgs {
+                page_id: page.id.clone(),
+            })
+            .unwrap()
+            .blocks
+            .into_iter()
+            .find(|b| b.id == id)
+            .unwrap()
+    };
+    let page_events = || {
+        let events = sink.0.lock().unwrap();
+        events
+            .iter()
+            .filter(|e| matches!(e, EngineEvent::NotesPageChanged { .. }))
+            .count()
+    };
+    let check = || {
+        let before = page_events();
+        engine
+            .notes_check_sources_args(NotesCheckSourcesArgs {
+                page_id: page.id.clone(),
+            })
+            .unwrap();
+        page_events() - before
+    };
+    let relink = |old: &str, new: &std::path::Path, accept_different: bool| {
+        engine.notes_relink_source_args(NotesRelinkSourceArgs {
+            old_uri: old.into(),
+            new_uri: uri(new),
+            scope: NotesRelinkScope::All,
+            block_id: None,
+            accept_different,
+        })
+    };
+
+    let original = docs.join("a.txt");
+    fs::write(&original, "one two three").unwrap();
+    let (old_uri, card) = quote(&original);
+    assert_eq!(references(&original), std::slice::from_ref(&card));
+    assert_eq!(check(), 0, "nothing changed, nothing to announce");
+
+    // Renamed by another program: found by content, and the card learns its source is gone.
+    let renamed = docs.join("renamed.txt");
+    fs::rename(&original, &renamed).unwrap();
+    assert_eq!(references(&renamed), std::slice::from_ref(&card));
+    let quoted_at = load(&card).updated_at;
+    assert_eq!(check(), 1);
+    assert!(load(&card).source_missing);
+    assert_eq!(
+        load(&card).updated_at,
+        quoted_at,
+        "the content did not change"
+    );
+    assert_eq!(check(), 0);
+    fs::rename(&renamed, &original).unwrap();
+    assert_eq!(check(), 1);
+    assert!(!load(&card).source_missing);
+
+    // A missing folder on a reachable drive is gone; an unreachable drive says nothing.
+    fs::rename(&docs, root.join("elsewhere")).unwrap();
+    check();
+    assert!(load(&card).source_missing);
+    fs::rename(root.join("elsewhere"), &docs).unwrap();
+    check();
+    #[cfg(windows)]
+    if let Some(letter) = ('D'..='Z')
+        .rev()
+        .find(|l| !PathBuf::from(format!("{l}:\\")).exists())
+    {
+        let mut offline = load(&card);
+        offline.source_uri = Some(format!("file:///{letter}:/usb/a.txt"));
+        engine
+            .notes_save_page_patch_args(NotesSavePagePatchArgs {
+                page_id: page.id.clone(),
+                viewport: None,
+                upsert_blocks: vec![offline.clone()],
+                delete_block_ids: vec![],
+                upsert_edges: vec![],
+                delete_edge_ids: vec![],
+                expected_deletes: None,
+                source_view_id: None,
+            })
+            .unwrap();
+        assert_eq!(check(), 0);
+        assert!(!load(&card).source_missing);
+        relink(offline.source_uri.as_deref().unwrap(), &original, false).unwrap();
+    }
+
+    // Other content is refused until accepted; a folder never is.
+    let other = docs.join("other.txt");
+    fs::write(&other, "something else").unwrap();
+    let refused = relink(&old_uri, &other, false).unwrap();
+    assert!(refused.content_differs);
+    assert_eq!(refused.blocks, 0);
+    assert_eq!(load(&card).source_uri.as_deref(), Some(old_uri.as_str()));
+    assert!(relink(&old_uri, &docs, true).is_err());
+    assert!(relink(&old_uri, &docs.join("none.txt"), true).is_err());
+
+    let copy = docs.join("copy.txt");
+    fs::copy(&original, &copy).unwrap();
+    fs::remove_file(&original).unwrap();
+    check();
+    let done = relink(&old_uri, &copy, false).unwrap();
+    assert_eq!(
+        (done.content_differs, done.pages, done.blocks),
+        (false, 1, 1)
+    );
+    let linked = load(&card);
+    assert!(linked.source_uri.as_deref().unwrap().ends_with("/copy.txt"));
+    assert!(!linked.source_missing);
+    assert!(linked.payload_json.contains("quoted words"));
+
+    let accepted = relink(linked.source_uri.as_deref().unwrap(), &other, true).unwrap();
+    assert_eq!(accepted.blocks, 1);
+    // The card still knows what it quoted, so jumping can say that the content differs.
+    assert_eq!(load(&card).canonical_key, linked.canonical_key);
+    assert!(linked.canonical_key.is_some());
+    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]

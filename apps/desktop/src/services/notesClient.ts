@@ -14,6 +14,8 @@ import {
   type NotesImportResult,
   type NotesIngestAttachmentResult,
   type NotesProbeFileResult,
+  type NotesReference,
+  type NotesRelinkResult,
   type NotesSavePagePatchArgs,
   type NotesSearchHit,
   type NotesTrashSnapshot,
@@ -113,11 +115,48 @@ export const notesClient = {
     await invokeCoreCommand(CORE_COMMANDS.notesRestorePage, { pageId });
   },
 
-  async searchNotebook(notebookId: string, query: string, limit?: number): Promise<NotesSearchHit[]> {
+  /** Searches every notebook when `notebookId` is null. */
+  async searchNotebook(
+    notebookId: string | null,
+    query: string,
+    limit?: number,
+  ): Promise<NotesSearchHit[]> {
     return invokeCoreCommand(CORE_COMMANDS.notesSearchNotebook, {
       notebookId,
       query,
       limit: limit ?? null,
+    });
+  },
+
+  async listReferences(args: {
+    uri: string;
+    fileId?: string | null;
+    canonicalKey?: string | null;
+  }): Promise<NotesReference[]> {
+    return invokeCoreCommand(CORE_COMMANDS.notesListReferences, {
+      uri: args.uri,
+      fileId: args.fileId ?? null,
+      canonicalKey: args.canonicalKey ?? null,
+    });
+  },
+
+  async checkSources(pageId: string): Promise<void> {
+    await invokeCoreCommand(CORE_COMMANDS.notesCheckSources, { pageId });
+  },
+
+  /** Points only the given card, or every card using `oldUri`, at another file. */
+  async relinkSource(args: {
+    oldUri: string;
+    newUri: string;
+    blockId: string | null;
+    acceptDifferent: boolean;
+  }): Promise<NotesRelinkResult> {
+    return invokeCoreCommand(CORE_COMMANDS.notesRelinkSource, {
+      oldUri: args.oldUri,
+      newUri: args.newUri,
+      scope: args.blockId === null ? 'all' : 'block',
+      blockId: args.blockId,
+      acceptDifferent: args.acceptDifferent,
     });
   },
 

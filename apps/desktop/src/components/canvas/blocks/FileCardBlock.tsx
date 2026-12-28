@@ -1,6 +1,7 @@
 import { useTranslation } from 'react-i18next';
 import { isLightweightEditableExt } from '../../../utils/lightweightEditing';
 import { formatByteSize, parseFileCardPayload } from '../blockSchemas';
+import { MissingSource } from './MissingSource';
 
 export interface FileCardBlockProps {
   payloadJson: string;
@@ -10,6 +11,7 @@ export interface FileCardBlockProps {
   onOpenWithDefaultApp?: (uri: string) => void;
   onLocateInExplorer?: (uri: string) => void;
   onEditUri?: (uri: string) => void;
+  onRelink?: () => void;
 }
 
 function fileBasenameFromUri(uri: string): string | null {
@@ -30,6 +32,7 @@ export function FileCardBlock({
   onOpenWithDefaultApp,
   onLocateInExplorer,
   onEditUri,
+  onRelink,
 }: FileCardBlockProps) {
   const { t } = useTranslation('common');
   const payload = parseFileCardPayload(payloadJson, sourceUri);
@@ -72,14 +75,7 @@ export function FileCardBlock({
           </div>
         </div>
       </div>
-      {missing && (
-        <div
-          data-testid="canvas-file-missing-badge"
-          className="shrink-0 rounded bg-[var(--ov-log-error-bg)] px-1.5 py-0.5 text-[10px] text-[var(--ov-danger)]"
-        >
-          {t('notes.docref_missing')}
-        </div>
-      )}
+      {missing && <MissingSource testId="canvas-file-missing-badge" onRelink={onRelink} />}
       <div className="flex shrink-0 flex-wrap items-center gap-1">
         <button
           type="button"

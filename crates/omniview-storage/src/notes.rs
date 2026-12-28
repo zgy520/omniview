@@ -2,9 +2,9 @@ use crate::repo::{resolve_live_file_id, StorageRepo};
 use omniview_core::{
     relocate_uri_str, uri_matches_target, AppError, CanvasAttachmentDto, CanvasBlockDto,
     CanvasEdgeDto, CanvasViewport, ErasedTrash, NotePageSnapshot, NotePageSummary,
-    NoteSectionSummary, NotebookSummary, NotesAttachmentMode, NotesSavePagePatchArgs,
-    NotesSearchHit, NotesStoragePort, NotesTrashItem, NotesTrashItemKind, NotesTrashSnapshot,
-    NotesTreeSnapshot,
+    NoteSectionSummary, NotebookSummary, NotesAttachmentMode, NotesListReferencesArgs,
+    NotesReference, NotesSavePagePatchArgs, NotesSearchHit, NotesStoragePort, NotesTrashItem,
+    NotesTrashItemKind, NotesTrashSnapshot, NotesTreeSnapshot, RelinkedSource,
 };
 use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 use std::collections::{BTreeSet, HashMap};
@@ -324,6 +324,129 @@ fn clear_source_missing_for_blocks(
         .map_err(|e| db_err("clear source_missing", e))?;
     }
     Ok(())
+}
+
+const REFERENCE_SNIPPET_CHARS: usize = 120;
+
+fn reference_snippet(payload_json: &str, fallback_text: Option<&str>) -> String {
+    let text = extract_searchable_block_text(payload_json, fallback_text)
+        .into_iter()
+        .next()
+        .unwrap_or_default();
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(REFERENCE_SNIPPET_CHARS) {
+        Some((end, _)) => format!("{}\u{2026}", &line[..end]),
+        None => line,
+    }
+}
+
+/// Content key of what a card quoted. The file may have been hashed only after the card was made.
+fn quoted_key(
+    conn: &rusqlite::Connection,
+    key: Option<String>,
+    file_id: Option<&str>,
+) -> Result<Option<String>, AppError> {
+    let (None, Some(file_id)) = (&key, file_id) else {
+        return Ok(key);
+    };
+    let Some(live) = resolve_live_file_id(conn, file_id)? else {
+        return Ok(None);
+    };
+    conn.query_row(
+        "SELECT canonical_key FROM files WHERE id = ?1",
+        params![live],
+        |row| row.get(0),
+    )
+    .map_err(|e| db_err("read quoted file key", e))
+}
+
+fn bind_local_uri(
+    tx: &Transaction<'_>,
+    owner_kind: &str,
+    owner_id: &str,
+    device_id: &str,
+    uri: &str,
+    now_ms: i64,
+) -> Result<(), AppError> {
+    tx.execute(
+        "INSERT INTO canvas_local_uri_bindings (owner_kind, owner_id, device_id, local_uri, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(owner_kind, owner_id, device_id) DO UPDATE SET
+            local_uri = excluded.local_uri,
+            updated_at = excluded.updated_at",
+        params![owner_kind, owner_id, device_id, uri, now_ms],
+    )
+    .map_err(|e| db_err("bind local uri", e))?;
+    Ok(())
+}
+
+/// Whether a block other than `block_id` uses the attachment, including one that can come back
+/// from the trash.
+fn attachment_is_shared(
+    tx: &Transaction<'_>,
+    att_id: &str,
+    block_id: &str,
+) -> Result<bool, AppError> {
+    tx.query_row(
+        "SELECT EXISTS (
+             SELECT 1 FROM canvas_block_attachments
+             WHERE attachment_id = ?1 AND block_id <> ?2 AND deleted_at_hlc IS NULL)",
+        params![att_id, block_id],
+        |row| row.get(0),
+    )
+    .map_err(|e| db_err("check shared attachment", e))
+}
+
+/// Gives the block an attachment of its own, a copy of the shared one. Returns its id.
+fn split_attachment(
+    tx: &Transaction<'_>,
+    att_id: &str,
+    block_id: &str,
+    hlc_ts: &str,
+) -> Result<String, AppError> {
+    let own_id = Uuid::now_v7().to_string();
+    tx.execute(
+        "INSERT INTO canvas_attachments (
+            id, blake3_hash, mime, size_bytes, storage_mode, local_uri,
+            ref_count, device_id, hlc_ts, deleted_at_hlc, created_at)
+         SELECT ?2, blake3_hash, mime, size_bytes, storage_mode, local_uri,
+                1, device_id, ?3, NULL, created_at
+         FROM canvas_attachments WHERE id = ?1",
+        params![att_id, &own_id, hlc_ts],
+    )
+    .map_err(|e| db_err("copy shared attachment", e))?;
+    tx.execute(
+        "UPDATE canvas_block_attachments SET deleted_at_hlc = ?3, hlc_ts = ?3
+         WHERE block_id = ?1 AND attachment_id = ?2",
+        params![block_id, att_id, hlc_ts],
+    )
+    .map_err(|e| db_err("release shared attachment", e))?;
+    tx.execute(
+        "INSERT INTO canvas_block_attachments (block_id, attachment_id, hlc_ts, deleted_at_hlc)
+         VALUES (?1, ?2, ?3, NULL)",
+        params![block_id, &own_id, hlc_ts],
+    )
+    .map_err(|e| db_err("attach own copy", e))?;
+    let payload: String = tx
+        .query_row(
+            "SELECT payload_json FROM canvas_blocks WHERE id = ?1",
+            params![block_id],
+            |row| row.get(0),
+        )
+        .map_err(|e| db_err("read block payload", e))?;
+    if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&payload) {
+        if value.get("attachmentId").and_then(|v| v.as_str()) == Some(att_id) {
+            value["attachmentId"] = serde_json::Value::String(own_id.clone());
+            tx.execute(
+                "UPDATE canvas_blocks SET payload_json = ?2, hlc_ts = ?3 WHERE id = ?1",
+                params![block_id, value.to_string(), hlc_ts],
+            )
+            .map_err(|e| db_err("point block at own attachment", e))?;
+        }
+    }
+    let touched = BTreeSet::from([att_id.to_string(), own_id.clone()]);
+    reconcile_attachment_refs(tx, &touched, hlc_ts)?;
+    Ok(own_id)
 }
 
 impl NotesStoragePort for StorageRepo {
@@ -1940,9 +2063,252 @@ impl NotesStoragePort for StorageRepo {
         Ok(())
     }
 
+    fn list_references(
+        &self,
+        args: &NotesListReferencesArgs,
+        limit: usize,
+    ) -> Result<Vec<NotesReference>, AppError> {
+        let conn = self.lock_reader();
+        let live_file = match args.file_id.as_deref() {
+            Some(id) => resolve_live_file_id(&conn, id)?,
+            None => None,
+        };
+        // An address can only match one that differs in letter case; Rust decides which case
+        // matters. Cards keep the identity they were made with, even after it was merged.
+        let mut stmt = conn
+            .prepare(
+                "WITH RECURSIVE same_file(id) AS (
+                     SELECT ?2 WHERE ?2 IS NOT NULL
+                     UNION
+                     SELECT f.id FROM files f JOIN same_file s ON f.merged_into_file_id = s.id
+                 )
+                 SELECT n.title, s.title, p.id, p.title, b.id, b.block_type, b.payload_json,
+                        b.fallback_text, r.anchor_json, r.source_uri,
+                        (r.canonical_key = ?3 OR r.file_id IN (SELECT id FROM same_file)),
+                        (SELECT a.local_uri
+                         FROM canvas_block_attachments cba
+                         JOIN canvas_attachments a ON a.id = cba.attachment_id
+                         WHERE cba.block_id = b.id AND cba.deleted_at_hlc IS NULL
+                           AND a.deleted_at_hlc IS NULL AND a.storage_mode = 'linked'
+                           AND lower(a.local_uri) = lower(?1)
+                         LIMIT 1) AS linked_uri
+                 FROM canvas_blocks b
+                 JOIN note_pages p ON p.id = b.page_id
+                 JOIN note_sections s ON s.id = p.section_id
+                 JOIN notebooks n ON n.id = s.notebook_id
+                 LEFT JOIN canvas_block_refs r ON r.block_id = b.id AND r.deleted_at_hlc IS NULL
+                 WHERE b.deleted_at_hlc IS NULL
+                   AND p.deleted_at_hlc IS NULL
+                   AND s.deleted_at_hlc IS NULL
+                   AND n.deleted_at_hlc IS NULL
+                   AND (lower(r.source_uri) = lower(?1)
+                        OR r.canonical_key = ?3
+                        OR r.file_id IN (SELECT id FROM same_file)
+                        OR linked_uri IS NOT NULL)
+                 ORDER BY p.updated_at DESC, p.id ASC, b.y ASC, b.x ASC, b.id ASC",
+            )
+            .map_err(|e| db_err("prepare note references", e))?;
+        let mut rows = stmt
+            .query(params![&args.uri, live_file, &args.canonical_key])
+            .map_err(|e| db_err("query note references", e))?;
+        let mut out: Vec<NotesReference> = Vec::new();
+        while out.len() < limit {
+            let Some(row) = rows.next().map_err(|e| db_err("read note reference", e))? else {
+                break;
+            };
+            let read = |row: &rusqlite::Row<'_>| -> rusqlite::Result<Option<NotesReference>> {
+                let source_uri: Option<String> = row.get(9)?;
+                let same_content: Option<bool> = row.get(10)?;
+                let linked_uri: Option<String> = row.get(11)?;
+                let same_address = [source_uri, linked_uri]
+                    .iter()
+                    .flatten()
+                    .any(|uri| uri_matches_target(uri, &args.uri, false));
+                if !same_address && same_content != Some(true) {
+                    return Ok(None);
+                }
+                let payload_json: String = row.get(6)?;
+                let fallback_text: Option<String> = row.get(7)?;
+                Ok(Some(NotesReference {
+                    notebook_title: row.get(0)?,
+                    section_title: row.get(1)?,
+                    page_id: row.get(2)?,
+                    page_title: row.get(3)?,
+                    block_id: row.get(4)?,
+                    block_type: row.get(5)?,
+                    snippet: reference_snippet(&payload_json, fallback_text.as_deref()),
+                    anchor_json: row.get(8)?,
+                }))
+            };
+            out.extend(read(row).map_err(|e| db_err("read note reference", e))?);
+        }
+        Ok(out)
+    }
+
+    fn quoted_content_keys(
+        &self,
+        uri: &str,
+        block_id: Option<&str>,
+    ) -> Result<Vec<String>, AppError> {
+        let conn = self.lock_reader();
+        let mut stmt = conn
+            .prepare(
+                "SELECT r.source_uri, r.canonical_key, r.file_id
+                 FROM canvas_block_refs r
+                 JOIN canvas_blocks cb ON cb.id = r.block_id
+                 WHERE r.deleted_at_hlc IS NULL
+                   AND cb.deleted_at_hlc IS NULL
+                   AND lower(r.source_uri) = lower(?1)
+                   AND (?2 IS NULL OR r.block_id = ?2)",
+            )
+            .map_err(|e| db_err("prepare quoted content keys", e))?;
+        let rows = stmt
+            .query_map(params![uri, block_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })
+            .map_err(|e| db_err("query quoted content keys", e))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| db_err("read quoted content key", e))?;
+        let mut keys = BTreeSet::new();
+        for (source_uri, key, file_id) in rows {
+            if uri_matches_target(&source_uri, uri, false) {
+                keys.extend(quoted_key(&conn, key, file_id.as_deref())?);
+            }
+        }
+        Ok(keys.into_iter().collect())
+    }
+
+    fn relink_source(
+        &self,
+        device_id: &str,
+        old_uri: &str,
+        new_uri: &str,
+        block_id: Option<&str>,
+        hlc_ts: &str,
+        now_ms: i64,
+    ) -> Result<RelinkedSource, AppError> {
+        let mut conn = self.lock_writer();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| db_err("tx relink_source", e))?;
+        let mut blocks: BTreeSet<String> = BTreeSet::new();
+        let mut pages: BTreeSet<String> = BTreeSet::new();
+
+        type RefRow = (
+            String,
+            String,
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+        );
+        let refs: Vec<RefRow> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT r.id, r.block_id, cb.page_id, r.source_uri, r.canonical_key, r.file_id
+                     FROM canvas_block_refs r
+                     JOIN canvas_blocks cb ON cb.id = r.block_id
+                     WHERE r.deleted_at_hlc IS NULL
+                       AND cb.deleted_at_hlc IS NULL
+                       AND lower(r.source_uri) = lower(?1)
+                       AND (?2 IS NULL OR r.block_id = ?2)",
+                )
+                .map_err(|e| db_err("prepare relink refs", e))?;
+            let rows = stmt
+                .query_map(params![old_uri, block_id], |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ))
+                })
+                .map_err(|e| db_err("query relink refs", e))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| db_err("read relink refs", e))?;
+            rows
+        };
+        for (ref_id, owner, page_id, current, key, file_id) in refs {
+            if !uri_matches_target(&current, old_uri, false) {
+                continue;
+            }
+            // The old file's record is dropped, so keep the content key only it knew.
+            let key = quoted_key(&tx, key, file_id.as_deref())?;
+            tx.execute(
+                "UPDATE canvas_block_refs
+                 SET source_uri = ?2, canonical_key = ?3, file_id = NULL,
+                     device_id = ?4, hlc_ts = ?5, updated_at = ?6
+                 WHERE id = ?1",
+                params![&ref_id, new_uri, key, device_id, hlc_ts, now_ms],
+            )
+            .map_err(|e| db_err("relink canvas_block_ref", e))?;
+            bind_local_uri(&tx, "block_ref", &ref_id, device_id, new_uri, now_ms)?;
+            blocks.insert(owner);
+            pages.insert(page_id);
+        }
+
+        let linked: Vec<(String, String, String, String)> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT a.id, cb.id, cb.page_id, a.local_uri
+                     FROM canvas_attachments a
+                     JOIN canvas_block_attachments cba
+                       ON cba.attachment_id = a.id AND cba.deleted_at_hlc IS NULL
+                     JOIN canvas_blocks cb ON cb.id = cba.block_id
+                     WHERE a.deleted_at_hlc IS NULL
+                       AND cb.deleted_at_hlc IS NULL
+                       AND a.storage_mode = 'linked'
+                       AND lower(a.local_uri) = lower(?1)
+                       AND (?2 IS NULL OR cb.id = ?2)",
+                )
+                .map_err(|e| db_err("prepare relink attachments", e))?;
+            let rows = stmt
+                .query_map(params![old_uri, block_id], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                })
+                .map_err(|e| db_err("query relink attachments", e))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| db_err("read relink attachments", e))?;
+            rows
+        };
+        for (att_id, owner, page_id, current) in linked {
+            if !uri_matches_target(&current, old_uri, false) {
+                continue;
+            }
+            // Copies of a card share its attachment. Relinking one of them must not move the rest.
+            let target = if block_id.is_some() && attachment_is_shared(&tx, &att_id, &owner)? {
+                split_attachment(&tx, &att_id, &owner, hlc_ts)?
+            } else {
+                att_id
+            };
+            tx.execute(
+                "UPDATE canvas_attachments SET local_uri = ?2, hlc_ts = ?3 WHERE id = ?1",
+                params![&target, new_uri, hlc_ts],
+            )
+            .map_err(|e| db_err("relink attachment", e))?;
+            bind_local_uri(&tx, "attachment", &target, device_id, new_uri, now_ms)?;
+            blocks.insert(owner);
+            pages.insert(page_id);
+        }
+
+        invalidate_block_snapshots(&tx, &blocks, now_ms)?;
+        clear_source_missing_for_blocks(&tx, device_id, &blocks, now_ms)?;
+        tx.commit().map_err(|e| db_err("commit relink_source", e))?;
+        Ok(RelinkedSource {
+            page_ids: pages.into_iter().collect(),
+            blocks: u32::try_from(blocks.len()).unwrap_or(u32::MAX),
+        })
+    }
+
     fn search_notebook(
         &self,
-        notebook_id: &str,
+        notebook_id: Option<&str>,
         query: &str,
         limit: usize,
     ) -> Result<Vec<NotesSearchHit>, AppError> {
@@ -1955,15 +2321,16 @@ impl NotesStoragePort for StorageRepo {
         {
             let mut stmt = conn
                 .prepare(
-                    "SELECT p.id, p.section_id, s.title, p.title
+                    "SELECT p.id, p.section_id, s.title, p.title, n.id, n.title
                      FROM note_pages p
                      JOIN note_sections s ON s.id = p.section_id
                      JOIN notebooks n ON n.id = s.notebook_id
-                     WHERE n.id = ?1
+                     WHERE (?1 IS NULL OR n.id = ?1)
                        AND n.deleted_at_hlc IS NULL
                        AND s.deleted_at_hlc IS NULL
                        AND p.deleted_at_hlc IS NULL
-                     ORDER BY s.sort_order ASC, p.sort_order ASC, p.updated_at DESC",
+                     ORDER BY n.sort_order ASC, n.id ASC, s.sort_order ASC, p.sort_order ASC,
+                              p.updated_at DESC",
                 )
                 .map_err(|e| db_err("prepare search notebook pages", e))?;
             let rows = stmt
@@ -1973,6 +2340,8 @@ impl NotesStoragePort for StorageRepo {
                         row.get::<_, String>(1)?,
                         row.get::<_, String>(2)?,
                         row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, String>(5)?,
                     ))
                 })
                 .map_err(|e| db_err("query search notebook pages", e))?;
@@ -1980,10 +2349,12 @@ impl NotesStoragePort for StorageRepo {
                 if hits.len() >= limit {
                     break;
                 }
-                let (page_id, section_id, section_title, page_title) =
+                let (page_id, section_id, section_title, page_title, notebook_id, notebook_title) =
                     row.map_err(|e| db_err("read search page row", e))?;
                 if page_title.to_lowercase().contains(&query_lower) {
                     hits.push(NotesSearchHit {
+                        notebook_id,
+                        notebook_title,
                         page_id,
                         section_id,
                         section_title,
@@ -1998,12 +2369,13 @@ impl NotesStoragePort for StorageRepo {
         if hits.len() < limit {
             let mut stmt = conn
                 .prepare(
-                    "SELECT p.id, p.section_id, s.title, p.title, b.id, b.payload_json, b.fallback_text
+                    "SELECT p.id, p.section_id, s.title, p.title, b.id, b.payload_json,
+                            b.fallback_text, n.id, n.title
                      FROM canvas_blocks b
                      JOIN note_pages p ON p.id = b.page_id
                      JOIN note_sections s ON s.id = p.section_id
                      JOIN notebooks n ON n.id = s.notebook_id
-                     WHERE n.id = ?1
+                     WHERE (?1 IS NULL OR n.id = ?1)
                        AND n.deleted_at_hlc IS NULL
                        AND s.deleted_at_hlc IS NULL
                        AND p.deleted_at_hlc IS NULL
@@ -2021,6 +2393,8 @@ impl NotesStoragePort for StorageRepo {
                         row.get::<_, String>(4)?,
                         row.get::<_, String>(5)?,
                         row.get::<_, Option<String>>(6)?,
+                        row.get::<_, String>(7)?,
+                        row.get::<_, String>(8)?,
                     ))
                 })
                 .map_err(|e| db_err("query search notebook blocks", e))?;
@@ -2036,11 +2410,15 @@ impl NotesStoragePort for StorageRepo {
                     block_id,
                     payload_json,
                     fallback_text,
+                    notebook_id,
+                    notebook_title,
                 ) = row.map_err(|e| db_err("read search block row", e))?;
                 let fields = extract_searchable_block_text(&payload_json, fallback_text.as_deref());
                 for field in fields {
                     if let Some(snippet) = build_search_snippet(&field, &query_lower) {
                         hits.push(NotesSearchHit {
+                            notebook_id,
+                            notebook_title,
                             page_id,
                             section_id,
                             section_title,
@@ -2154,17 +2532,7 @@ impl NotesStoragePort for StorageRepo {
                 let (block_id, mut refs): (String, RefRow) =
                     row.map_err(|e| db_err("read page block ref", e))?;
                 // The file was not hashed yet when it was quoted. Its record may know by now.
-                if let (Some(file_id), None) = (&refs.0, &refs.1) {
-                    if let Some(live) = resolve_live_file_id(&conn, file_id)? {
-                        refs.1 = conn
-                            .query_row(
-                                "SELECT canonical_key FROM files WHERE id = ?1",
-                                params![live],
-                                |row| row.get(0),
-                            )
-                            .map_err(|e| db_err("read quoted file key", e))?;
-                    }
-                }
+                refs.1 = quoted_key(&conn, refs.1.take(), refs.0.as_deref())?;
                 ref_map.insert(block_id, refs);
             }
         }
@@ -3084,6 +3452,273 @@ mod tests {
             schema_version: 1,
             updated_at: 100,
         }
+    }
+
+    /// Two notebooks: page `p1` in "Work" and `p2` in "Home".
+    fn backlink_repo(tag: &str) -> (PathBuf, StorageRepo) {
+        let path = temp_db_path(tag);
+        let repo = StorageRepo::open(&path).unwrap();
+        for (n, title) in [("1", "Work"), ("2", "Home")] {
+            repo.create_notebook(&format!("n{n}"), title, "d", "1:0:d", 1)
+                .unwrap();
+            repo.create_section(&format!("s{n}"), &format!("n{n}"), "Sec", "d", "2:0:d", 2)
+                .unwrap();
+            repo.create_page(
+                &format!("p{n}"),
+                &format!("s{n}"),
+                &format!("Page {n}"),
+                "d",
+                "3:0:d",
+                3,
+            )
+            .unwrap();
+        }
+        (path, repo)
+    }
+
+    fn put(repo: &StorageRepo, page_id: &str, blocks: Vec<CanvasBlockDto>) {
+        repo.apply_page_patch(
+            &NotesSavePagePatchArgs {
+                page_id: page_id.into(),
+                viewport: None,
+                upsert_blocks: blocks,
+                delete_block_ids: vec![],
+                upsert_edges: vec![],
+                delete_edge_ids: vec![],
+                expected_deletes: None,
+                source_view_id: None,
+            },
+            "d",
+            "4:0:d",
+            100,
+        )
+        .unwrap();
+    }
+
+    fn quote(id: &str, page_id: &str, uri: &str, key: Option<&str>) -> CanvasBlockDto {
+        CanvasBlockDto {
+            source_uri: Some(uri.into()),
+            canonical_key: key.map(str::to_string),
+            anchor_json: Some(r#"{"kind":"future_kind","at":7}"#.into()),
+            fallback_text: Some(format!("quoted  {id}")),
+            ..make_block(id, page_id, "doc_ref", r#"{"title":"a.txt"}"#)
+        }
+    }
+
+    fn linked(repo: &StorageRepo, id: &str, uri: &str) {
+        repo.insert_attachment(
+            &CanvasAttachmentDto {
+                id: id.into(),
+                blake3_hash: format!("hash-{id}"),
+                mime: "video/mp4".into(),
+                size_bytes: 1,
+                storage_mode: NotesAttachmentMode::Linked,
+                local_uri: Some(uri.into()),
+                ref_count: 1,
+            },
+            "d",
+            "4:0:d",
+            4,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn references_match_address_or_content_and_skip_the_trash() {
+        let (path, repo) = backlink_repo("references");
+        const FILE: &str = "file:///C:/docs/a.txt";
+        linked(&repo, "att", FILE);
+        let mut video = make_block("video", "p1", "video", r#"{"title":"clip"}"#);
+        video.attachment_ids = vec!["att".into()];
+        video.y = 500.0;
+        put(
+            &repo,
+            "p1",
+            vec![
+                quote("same-address", "p1", "file:///c:/docs/a.txt", None),
+                quote(
+                    "other-file",
+                    "p1",
+                    "file:///C:/docs/b.txt",
+                    Some("blake3:b"),
+                ),
+                quote("other-case", "p1", "file:///C:/docs/A.txt", None),
+                video,
+            ],
+        );
+        put(
+            &repo,
+            "p2",
+            vec![quote(
+                "moved",
+                "p2",
+                "file:///D:/old/a.txt",
+                Some("blake3:a"),
+            )],
+        );
+        let find = |uri: &str, key: Option<&str>, limit: usize| {
+            repo.list_references(
+                &NotesListReferencesArgs {
+                    uri: uri.into(),
+                    file_id: None,
+                    canonical_key: key.map(str::to_string),
+                },
+                limit,
+            )
+            .unwrap()
+        };
+        let ids = |refs: &[NotesReference]| {
+            let mut ids: Vec<String> = refs.iter().map(|r| r.block_id.clone()).collect();
+            ids.sort();
+            ids
+        };
+        let all = find(FILE, Some("blake3:a"), 200);
+        assert_eq!(ids(&all), ["moved", "same-address", "video"]);
+        let moved = all.iter().find(|r| r.block_id == "moved").unwrap();
+        assert_eq!(moved.notebook_title, "Home");
+        assert_eq!(moved.page_title, "Page 2");
+        assert_eq!(moved.snippet, "quoted moved");
+        assert!(moved.anchor_json.is_some());
+        assert_eq!(ids(&find(FILE, None, 200)), ["same-address", "video"]);
+        assert_eq!(find(FILE, Some("blake3:a"), 1).len(), 1);
+        assert!(find("file:///C:/docs/none.txt", None, 200).is_empty());
+
+        repo.soft_delete_page("p2", "5:0:d", 200).unwrap();
+        assert_eq!(
+            ids(&find(FILE, Some("blake3:a"), 200)),
+            ["same-address", "video"]
+        );
+        drop(repo);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_search_without_a_notebook_covers_all_of_them() {
+        let (path, repo) = backlink_repo("search_all");
+        put(
+            &repo,
+            "p1",
+            vec![make_block("a", "p1", "text", r#"{"text":"blue harbour"}"#)],
+        );
+        put(
+            &repo,
+            "p2",
+            vec![make_block("b", "p2", "text", r#"{"text":"red harbour"}"#)],
+        );
+        let everywhere = repo.search_notebook(None, "harbour", 20).unwrap();
+        let mut titles: Vec<_> = everywhere
+            .iter()
+            .map(|h| (h.notebook_title.as_str(), h.block_id.as_deref()))
+            .collect();
+        titles.sort();
+        assert_eq!(titles, [("Home", Some("b")), ("Work", Some("a"))]);
+        let one = repo.search_notebook(Some("n2"), "harbour", 20).unwrap();
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].notebook_id, "n2");
+        drop(repo);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn relinking_moves_every_card_or_only_the_chosen_one() {
+        let (path, repo) = backlink_repo("relink");
+        const OLD: &str = "file:///C:/docs/a.txt";
+        const NEW: &str = "file:///C:/docs/renamed.txt";
+        const THIRD: &str = "file:///C:/docs/third.txt";
+        put(
+            &repo,
+            "p1",
+            vec![
+                quote("one", "p1", OLD, Some("blake3:a")),
+                quote("else", "p1", "file:///C:/docs/b.txt", None),
+            ],
+        );
+        put(&repo, "p2", vec![quote("two", "p2", OLD, Some("blake3:a"))]);
+        repo.mark_uri_missing("d", OLD, false, "5:0:d", 200)
+            .unwrap();
+        assert_eq!(repo.quoted_content_keys(OLD, None).unwrap(), ["blake3:a"]);
+        let block = |page: &str, id: &str| {
+            repo.load_page(page, "d")
+                .unwrap()
+                .blocks
+                .into_iter()
+                .find(|b| b.id == id)
+                .unwrap()
+        };
+        let before = block("p1", "one");
+        assert!(before.source_missing);
+
+        let all = repo
+            .relink_source("d", OLD, NEW, None, "6:0:d", 300)
+            .unwrap();
+        assert_eq!((all.page_ids.len(), all.blocks), (2, 2));
+        let after = block("p1", "one");
+        assert_eq!(after.source_uri.as_deref(), Some(NEW));
+        assert!(!after.source_missing);
+        assert!(after.updated_at > before.updated_at);
+        assert_eq!(after.anchor_json, before.anchor_json);
+        assert_eq!(after.fallback_text, before.fallback_text);
+        assert_eq!(after.canonical_key, before.canonical_key);
+        assert_eq!(
+            block("p1", "else").source_uri.as_deref(),
+            Some("file:///C:/docs/b.txt")
+        );
+
+        let one = repo
+            .relink_source("d", NEW, THIRD, Some("two"), "7:0:d", 400)
+            .unwrap();
+        assert_eq!((one.page_ids, one.blocks), (vec!["p2".to_string()], 1));
+        assert_eq!(block("p2", "two").source_uri.as_deref(), Some(THIRD));
+        assert_eq!(block("p1", "one").source_uri.as_deref(), Some(NEW));
+        drop(repo);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn relinking_one_card_leaves_the_file_its_copies_share() {
+        let (path, repo) = backlink_repo("relink_shared");
+        const OLD: &str = "file:///C:/clips/a.mp4";
+        const NEW: &str = "file:///C:/clips/b.mp4";
+        linked(&repo, "att", OLD);
+        let clip = |id: &str| {
+            let mut b = make_block(
+                id,
+                "p1",
+                "video",
+                r#"{"attachmentId":"att","title":"clip"}"#,
+            );
+            b.attachment_ids = vec!["att".into()];
+            b.source_uri = Some(OLD.into());
+            b
+        };
+        put(&repo, "p1", vec![clip("one"), clip("two")]);
+
+        let done = repo
+            .relink_source("d", OLD, NEW, Some("one"), "6:0:d", 300)
+            .unwrap();
+        assert_eq!(done.blocks, 1);
+        let page = repo.load_page("p1", "d").unwrap();
+        let by_id = |id: &str| page.blocks.iter().find(|b| b.id == id).unwrap();
+        let address = |b: &CanvasBlockDto| {
+            assert_eq!(b.attachment_ids.len(), 1);
+            let att = repo.get_attachment(&b.attachment_ids[0]).unwrap().unwrap();
+            let payload: serde_json::Value = serde_json::from_str(&b.payload_json).unwrap();
+            assert_eq!(payload["attachmentId"], att.id.as_str());
+            assert_eq!(att.ref_count, 1);
+            att.local_uri.unwrap()
+        };
+        assert_eq!(address(by_id("one")), NEW);
+        assert_eq!(address(by_id("two")), OLD);
+
+        // Not shared any more: the same attachment is pointed elsewhere, not copied again.
+        let own = by_id("one").attachment_ids.clone();
+        repo.relink_source("d", NEW, OLD, Some("one"), "7:0:d", 400)
+            .unwrap();
+        let page = repo.load_page("p1", "d").unwrap();
+        let one = page.blocks.iter().find(|b| b.id == "one").unwrap();
+        assert_eq!(one.attachment_ids, own);
+        drop(repo);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
@@ -4098,7 +4733,9 @@ mod tests {
         assert_eq!(att_after_dup.ref_count, 2);
 
         // Search notebook
-        let hits = repo.search_notebook(&nb1.id, "milestone", 20).unwrap();
+        let hits = repo
+            .search_notebook(Some(&nb1.id), "milestone", 20)
+            .unwrap();
         assert_eq!(hits.len(), 2);
         assert!(hits.iter().all(|h| h.snippet.contains("milestone")));
 
@@ -4127,15 +4764,15 @@ mod tests {
         )
         .unwrap();
         assert!(repo
-            .search_notebook(&nb1.id, "data-ov-align", 20)
+            .search_notebook(Some(&nb1.id), "data-ov-align", 20)
             .unwrap()
             .is_empty());
         assert!(repo
-            .search_notebook(&nb1.id, "data-ov-color", 20)
+            .search_notebook(Some(&nb1.id), "data-ov-color", 20)
             .unwrap()
             .is_empty());
         let styled_hits = repo
-            .search_notebook(&nb1.id, "CleanSearchTarget", 20)
+            .search_notebook(Some(&nb1.id), "CleanSearchTarget", 20)
             .unwrap();
         assert_eq!(styled_hits.len(), 1);
         assert!(!styled_hits[0].snippet.contains('<'));

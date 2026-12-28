@@ -1,20 +1,24 @@
 use super::OmniViewEngine;
+use crate::fingerprint::compute_full_blake3;
 use omniview_core::{
     AppError, AssetHeadPayload, AssetPayload, AssetRangeOutcome, AssetRangePayload, ByteRangeSpec,
     CancelToken, EngineEvent, ErrorCode, NotePageSnapshot, NotePageSummary, NoteSectionSummary,
     NotebookSummary, NotesAppendBlockResult, NotesAppendDocRefArgs, NotesCasPort,
-    NotesCreateNotebookArgs, NotesCreatePageArgs, NotesCreateSectionArgs, NotesDeleteNotebookArgs,
-    NotesDeletePageArgs, NotesDeleteSectionArgs, NotesDuplicatePageArgs, NotesEmptyTrashResult,
-    NotesEnsureDefaultPageArgs, NotesExportMarkdownArgs, NotesExportOvnoteArgs, NotesExportResult,
-    NotesImportOvnoteArgs, NotesImportResult, NotesIngestAttachmentResult, NotesIngestFileUriArgs,
+    NotesCheckSourcesArgs, NotesCreateNotebookArgs, NotesCreatePageArgs, NotesCreateSectionArgs,
+    NotesDeleteNotebookArgs, NotesDeletePageArgs, NotesDeleteSectionArgs, NotesDuplicatePageArgs,
+    NotesEmptyTrashResult, NotesEnsureDefaultPageArgs, NotesExportMarkdownArgs,
+    NotesExportOvnoteArgs, NotesExportResult, NotesImportOvnoteArgs, NotesImportResult,
+    NotesIngestAttachmentResult, NotesIngestFileUriArgs, NotesListReferencesArgs,
     NotesLoadPageArgs, NotesMovePageArgs, NotesMoveSectionArgs, NotesPort, NotesProbeFileResult,
-    NotesProbeFileUriArgs, NotesRegisterLinkedAttachmentArgs, NotesRenameNotebookArgs,
-    NotesRenamePageArgs, NotesRenameSectionArgs, NotesReorderPagesArgs, NotesReorderSectionsArgs,
-    NotesRestoreNotebookArgs, NotesRestorePageArgs, NotesRestoreSectionArgs,
-    NotesSavePagePatchArgs, NotesSearchHit, NotesSearchNotebookArgs, NotesTrashSnapshot,
-    NotesTreeSnapshot, ResourceMutationKind, ResourceUri,
+    NotesProbeFileUriArgs, NotesReference, NotesRegisterLinkedAttachmentArgs, NotesRelinkResult,
+    NotesRelinkSourceArgs, NotesRenameNotebookArgs, NotesRenamePageArgs, NotesRenameSectionArgs,
+    NotesReorderPagesArgs, NotesReorderSectionsArgs, NotesRestoreNotebookArgs,
+    NotesRestorePageArgs, NotesRestoreSectionArgs, NotesSavePagePatchArgs, NotesSearchHit,
+    NotesSearchNotebookArgs, NotesSourceState, NotesTrashSnapshot, NotesTreeSnapshot, ResourceKind,
+    ResourceMutationKind, ResourceUri,
 };
 use omniview_vfs::VfsRouter;
+use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::Arc;
 
@@ -198,6 +202,52 @@ impl NotesCasPort for VfsNotesCasAdapter {
             Err(err) if err.code == ErrorCode::FileNotFound => Ok(()),
             Err(err) => Err(err),
         }
+    }
+
+    fn source_states(&self, uris: &[ResourceUri]) -> Vec<NotesSourceState> {
+        // An unplugged drive or an offline share also answers "not found", and can take long to.
+        // Its root is asked once, and nothing else on it after that.
+        let mut online: HashMap<String, bool> = HashMap::new();
+        uris.iter()
+            .map(|uri| {
+                let mut root = uri.clone();
+                while let Some(parent) = root.parent_directory() {
+                    root = parent;
+                }
+                if online.get(root.as_str()) == Some(&false) {
+                    return NotesSourceState::Unknown;
+                }
+                let Err(err) = self.vfs.stat(uri) else {
+                    return NotesSourceState::Present;
+                };
+                let reachable = *online.entry(root.as_str().to_string()).or_insert_with(|| {
+                    match self.vfs.stat(&root) {
+                        Ok(_) => true,
+                        Err(err) => err.code == ErrorCode::PermissionDenied,
+                    }
+                });
+                if reachable && err.code == ErrorCode::FileNotFound {
+                    NotesSourceState::Missing
+                } else {
+                    NotesSourceState::Unknown
+                }
+            })
+            .collect()
+    }
+
+    fn resolve_file(&self, uri: &ResourceUri) -> Result<ResourceUri, AppError> {
+        let entry = self.vfs.stat(uri)?;
+        if entry.kind != ResourceKind::File {
+            return Err(AppError::internal("note_source_not_a_file"));
+        }
+        Ok(entry.uri)
+    }
+
+    fn content_key(&self, uri: &ResourceUri) -> Result<String, AppError> {
+        let handle = self.vfs.open_read(uri)?;
+        compute_full_blake3(handle.as_ref(), &CancelToken::new())?
+            .map(|hex| format!("blake3:{hex}"))
+            .ok_or_else(|| AppError::internal("notes_content_key_cancelled"))
     }
 }
 
@@ -411,6 +461,38 @@ impl OmniViewEngine {
         args: NotesSearchNotebookArgs,
     ) -> Result<Vec<NotesSearchHit>, AppError> {
         self.notes_port()?.search_notebook(args)
+    }
+
+    pub fn notes_list_references_args(
+        &self,
+        args: NotesListReferencesArgs,
+    ) -> Result<Vec<NotesReference>, AppError> {
+        self.notes_port()?.list_references(args)
+    }
+
+    pub fn notes_check_sources_args(&self, args: NotesCheckSourcesArgs) -> Result<(), AppError> {
+        let page_id = args.page_id.clone();
+        if self.notes_port()?.check_sources(args)? > 0 {
+            self.sink.emit(EngineEvent::NotesPageChanged {
+                page_id,
+                source_view_id: None,
+            });
+        }
+        Ok(())
+    }
+
+    pub fn notes_relink_source_args(
+        &self,
+        args: NotesRelinkSourceArgs,
+    ) -> Result<NotesRelinkResult, AppError> {
+        let (result, page_ids) = self.notes_port()?.relink_source(args)?;
+        for page_id in page_ids {
+            self.sink.emit(EngineEvent::NotesPageChanged {
+                page_id,
+                source_view_id: None,
+            });
+        }
+        Ok(result)
     }
 
     pub fn notes_load_page_args(

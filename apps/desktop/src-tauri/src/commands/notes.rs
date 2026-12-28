@@ -2,14 +2,15 @@ use crate::state::{spawn_engine, AppState};
 use omniview_core::AppError;
 use omniview_engine::{
     NotePageSnapshot, NotePageSummary, NoteSectionSummary, NotebookSummary, NotesAppendBlockResult,
-    NotesAppendDocRefArgs, NotesCreateNotebookArgs, NotesCreatePageArgs, NotesCreateSectionArgs,
-    NotesDeleteNotebookArgs, NotesDeletePageArgs, NotesDeleteSectionArgs, NotesDuplicatePageArgs,
-    NotesEmptyTrashResult, NotesEnsureDefaultPageArgs, NotesExportMarkdownArgs,
-    NotesExportOvnoteArgs, NotesExportResult, NotesExportScope, NotesImportOvnoteArgs,
-    NotesImportResult, NotesIngestAttachmentResult, NotesIngestFileUriArgs, NotesLoadPageArgs,
-    NotesMovePageArgs, NotesMoveSectionArgs, NotesProbeFileResult, NotesProbeFileUriArgs,
-    NotesRegisterLinkedAttachmentArgs, NotesRenameNotebookArgs, NotesRenamePageArgs,
-    NotesRenameSectionArgs, NotesReorderPagesArgs, NotesReorderSectionsArgs,
+    NotesAppendDocRefArgs, NotesCheckSourcesArgs, NotesCreateNotebookArgs, NotesCreatePageArgs,
+    NotesCreateSectionArgs, NotesDeleteNotebookArgs, NotesDeletePageArgs, NotesDeleteSectionArgs,
+    NotesDuplicatePageArgs, NotesEmptyTrashResult, NotesEnsureDefaultPageArgs,
+    NotesExportMarkdownArgs, NotesExportOvnoteArgs, NotesExportResult, NotesExportScope,
+    NotesImportOvnoteArgs, NotesImportResult, NotesIngestAttachmentResult, NotesIngestFileUriArgs,
+    NotesListReferencesArgs, NotesLoadPageArgs, NotesMovePageArgs, NotesMoveSectionArgs,
+    NotesProbeFileResult, NotesProbeFileUriArgs, NotesReference, NotesRegisterLinkedAttachmentArgs,
+    NotesRelinkResult, NotesRelinkScope, NotesRelinkSourceArgs, NotesRenameNotebookArgs,
+    NotesRenamePageArgs, NotesRenameSectionArgs, NotesReorderPagesArgs, NotesReorderSectionsArgs,
     NotesRestoreNotebookArgs, NotesRestorePageArgs, NotesRestoreSectionArgs,
     NotesSavePagePatchArgs, NotesSearchHit, NotesSearchNotebookArgs, NotesTrashSnapshot,
     NotesTreeSnapshot,
@@ -298,7 +299,7 @@ pub(crate) async fn notes_restore_page(
 #[tauri::command]
 pub(crate) async fn notes_search_notebook(
     state: State<'_, AppState>,
-    notebook_id: String,
+    notebook_id: Option<String>,
     query: String,
     limit: Option<u32>,
 ) -> Result<Vec<NotesSearchHit>, AppError> {
@@ -307,6 +308,55 @@ pub(crate) async fn notes_search_notebook(
             notebook_id,
             query,
             limit,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn notes_list_references(
+    state: State<'_, AppState>,
+    uri: String,
+    file_id: Option<String>,
+    canonical_key: Option<String>,
+) -> Result<Vec<NotesReference>, AppError> {
+    spawn_engine(&state, move |engine| {
+        engine.notes_list_references_args(NotesListReferencesArgs {
+            uri,
+            file_id,
+            canonical_key,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn notes_check_sources(
+    state: State<'_, AppState>,
+    page_id: String,
+) -> Result<(), AppError> {
+    spawn_engine(&state, move |engine| {
+        engine.notes_check_sources_args(NotesCheckSourcesArgs { page_id })
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn notes_relink_source(
+    state: State<'_, AppState>,
+    old_uri: String,
+    new_uri: String,
+    scope: NotesRelinkScope,
+    block_id: Option<String>,
+    accept_different: bool,
+) -> Result<NotesRelinkResult, AppError> {
+    spawn_engine(&state, move |engine| {
+        engine.notes_relink_source_args(NotesRelinkSourceArgs {
+            old_uri,
+            new_uri,
+            scope,
+            block_id,
+            accept_different,
         })
     })
     .await

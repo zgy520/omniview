@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { samples } from './desktop.mjs';
 
 const cards = `all('[data-testid=canvas-docref-jump-btn]')`;
@@ -25,6 +25,84 @@ async function excerptByCommand(ui) {
 }
 
 export const excerpts = [
+  {
+    name: 'notes-backlinks',
+    checks: ['P2-40:1', 'P2-40:2', 'P2-40:3', 'P2-40:4', 'P2-40:6', 'P2-40:7'],
+    async run(ui, app) {
+      const at = name => new URL(app.fixture(name));
+      await writeFile(at('source.txt'), Array.from({ length: 300 }, (_, i) => `clause ${i}`).join('\n'), { flag: 'wx' });
+      const excerptLine = async line => {
+        await ui.right(`q('[data-source-content]',id('log-line-${line}'))`);
+        await ui.click(`id('ctx-excerpt-canvas')`);
+        await ui.wait(`visible(id('excerpt-notice'))`);
+        await ui.click(`id('excerpt-notice-close')`);
+      };
+      const count = `text(id('notes-references-btn'))`;
+      const badge = `all('[data-testid="canvas-docref-missing-badge"]').length`;
+      const uris = `${saved}.then(r => r.map(b => decodeURIComponent(b.source_uri.split('/').pop())).sort().join())`;
+      // Coming back to the window, later than the shortest time between two checks.
+      let minutes = 0;
+      const comeBack = () => ui.read(`(() => { const real = Date.now, at = real() + ${++minutes} * 60000;
+        Date.now = () => at; window.dispatchEvent(new Event('focus')); Date.now = real; return true; })()`);
+
+      await ui.open('source.txt');
+      await ui.wait(`visible(id('log-line-1'))`);
+      await excerptLine(3);
+      await ui.expect('one card is counted', `${count} === 'In notes: 1'`);
+      await openCanvas(ui, 1);
+      await ui.click(`id('notes-pages-add-btn')`);
+      await ui.wait(`all('[data-testid^="notes-page-item-"]').length === 2 && ${cards}.length === 0`);
+      await ui.click(`tab('source.txt')`);
+      await excerptLine(5);
+      await ui.expect('cards on two pages are counted', `${count} === 'In notes: 2'`);
+      const first = await ui.read(`${saved}.then(r => r.find(b => b.payload_json.includes('clause 3')).id)`);
+      await ui.click(`id('notes-references-btn')`);
+      await ui.click(`id('notes-reference-${first}')`);
+      await ui.expect('the note opens beside the file, at the card',
+        `!!id('split-pane-container') && visible(id('log-line-3')) && (() => {
+          const c = find('[data-testid=canvas-block-docref-inner]','clause 3'), s = id('notes-canvas-stage');
+          if (!c || !s) return false;
+          const a = c.getBoundingClientRect(), b = s.getBoundingClientRect();
+          return Math.abs(a.left + a.width / 2 - b.left - b.width / 2) < 40; })()`);
+
+      // Moved by another program. The card must say so, and the file must still find its cards.
+      await rename(at('source.txt'), at('moved.txt'));
+      await comeBack();
+      await ui.expect('the card says that its file is gone', `${badge} === 1`);
+      await rename(at('moved.txt'), at('source.txt'));
+      await comeBack();
+      await ui.expect('and stops when it is back', `${badge} === 0`);
+      await rename(at('source.txt'), at('moved.txt'));
+      await comeBack();
+      await ui.wait(`${badge} === 1`);
+      await ui.click(`id('split-header-primary')`);
+      await ui.open('moved.txt');
+      await ui.expect('the moved file finds its cards', `tab('moved.txt')?.ariaSelected === 'true' && ${count} === 'In notes: 2'`);
+
+      // Another file is refused until confirmed; the same content is not questioned.
+      await writeFile(at('other.txt'), 'nothing alike', { flag: 'wx' });
+      app.pick('pick_file_uri', app.fixture('other.txt'));
+      await ui.click(`id('canvas-relink-btn')`);
+      await ui.wait(`visible(id('relink-dialog')) && text(id('relink-dialog')).includes('1 other card')`);
+      await ui.click(`id('relink-confirm')`);
+      await ui.expect('other content is pointed out', `visible(id('relink-differs'))`);
+      await ui.click(`id('relink-cancel')`);
+      await ui.expect('cancelling changes nothing', `${uris}.then(r => r === 'source.txt,source.txt')`);
+      app.pick('pick_file_uri', app.fixture('moved.txt'));
+      await ui.click(`id('canvas-relink-btn')`);
+      await ui.click(`id('relink-confirm')`);
+      await ui.expect('every card follows', `${uris}.then(r => r === 'moved.txt,moved.txt')`);
+      await ui.expect('and works again', `${badge} === 0 && !id('canvas-docref-jump-btn').disabled`);
+
+      // Text on a page that is not on screen.
+      await ui.ctrl('k');
+      await ui.type('clause 5');
+      await ui.wait(`!!find('[role=option]','Note text')`);
+      await ui.click(`find('[role=option]','Note text')`);
+      await ui.expect('the palette goes to text on another page',
+        `visible(find('[data-testid=canvas-block-docref-inner]','clause 5'))`);
+    },
+  },
   {
     name: 'excerpt-rendered-views',
     checks: ['P2-39:1', 'P2-39:2'],

@@ -9,6 +9,7 @@ import {
 } from '../blockSchemas';
 
 import { IconClose, IconPlay } from '../../Icons';
+import { MissingSource } from './MissingSource';
 
 export interface VideoBlockProps {
   pageId: string;
@@ -17,6 +18,7 @@ export interface VideoBlockProps {
   sourceMissing?: boolean;
   onChangePayload: (nextJson: string) => void;
   onOpenWithDefaultApp?: (uri: string) => void;
+  onRelink?: () => void;
 }
 
 const SPEEDS = [0.75, 1, 1.25, 1.5, 2] as const;
@@ -42,6 +44,7 @@ export function VideoBlock({
   sourceMissing,
   onChangePayload,
   onOpenWithDefaultApp,
+  onRelink,
 }: VideoBlockProps) {
   const { t } = useTranslation('common');
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -51,6 +54,9 @@ export function VideoBlock({
   const [speed, setSpeed] = useState<number>(1);
   const [noteDraft, setNoteDraft] = useState('');
   const payload = parseVideoPayload(payloadJson);
+
+  // The file came back, or the card points at another one: try again.
+  useEffect(() => setDecodeError(false), [sourceUri, sourceMissing]);
 
   useEffect(() => {
     const el = videoRef.current;
@@ -135,14 +141,7 @@ export function VideoBlock({
         </span>
       </div>
 
-      {missing && (
-        <div
-          data-testid="canvas-video-missing-badge"
-          className="shrink-0 rounded bg-[var(--ov-log-error-bg)] px-1.5 py-0.5 text-[10px] text-[var(--ov-danger)]"
-        >
-          {t('notes.docref_missing')}
-        </div>
-      )}
+      {missing && <MissingSource testId="canvas-video-missing-badge" onRelink={onRelink} />}
 
       {decodeError ? (
         <div

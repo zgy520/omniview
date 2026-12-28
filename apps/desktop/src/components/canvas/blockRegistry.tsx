@@ -48,6 +48,8 @@ export interface CanvasBlockRenderContext {
   onLocateInExplorer?: (uri: string) => void;
   onEditUri?: (uri: string, line?: number) => void;
   onJumpToRef?: (uri: string, anchorJson?: string | null, source?: { canonicalKey?: string | null; excerpt?: string }) => void;
+  /** Absent when the card has no address to replace. */
+  onRelinkSource?: () => void;
 }
 
 export interface CanvasBlockDescriptor {
@@ -241,6 +243,7 @@ registerCanvasBlock({
       onSetHeight={ctx.onAutoHeight}
       selected={ctx.selected}
       sourceMissing={ctx.block.source_missing}
+      onRelink={ctx.onRelinkSource}
       onChangePayload={ctx.onChangePayload}
       onOpenLightbox={ctx.onOpenLightbox}
       onNaturalSize={ctx.onNaturalImageSize}
@@ -271,6 +274,7 @@ registerCanvasBlock({
       payloadJson={ctx.block.payload_json}
       sourceUri={ctx.block.source_uri}
       sourceMissing={ctx.block.source_missing}
+      onRelink={ctx.onRelinkSource}
       onChangePayload={(next) => ctx.onChangePayload(next)}
       onOpenWithDefaultApp={ctx.onOpenWithDefaultApp}
     />
@@ -286,6 +290,7 @@ registerCanvasBlock({
       payloadJson={ctx.block.payload_json}
       sourceUri={ctx.block.source_uri}
       sourceMissing={ctx.block.source_missing}
+      onRelink={ctx.onRelinkSource}
       onChangePayload={(next) => ctx.onChangePayload(next)}
       onOpenWithDefaultApp={ctx.onOpenWithDefaultApp}
     />
@@ -300,6 +305,7 @@ registerCanvasBlock({
       payloadJson={ctx.block.payload_json}
       sourceUri={ctx.block.source_uri}
       sourceMissing={ctx.block.source_missing}
+      onRelink={ctx.onRelinkSource}
       onOpenUri={ctx.onOpenUri}
       onOpenWithDefaultApp={ctx.onOpenWithDefaultApp}
       onLocateInExplorer={ctx.onLocateInExplorer}
@@ -317,6 +323,7 @@ registerCanvasBlock({
       payloadJson={ctx.block.payload_json}
       sourceUri={ctx.block.source_uri}
       sourceMissing={ctx.block.source_missing}
+      onRelink={ctx.onRelinkSource}
       anchorJson={ctx.block.anchor_json}
       onJumpToRef={ctx.onJumpToRef && ((uri, anchor) => {
         const excerpt = readJsonFields(ctx.block, ['excerpt']);

@@ -3,13 +3,14 @@ use omniview_core::{
     AppError, CancelToken, DomainInvokeContext, EditorCloseDraftArgs, EditorCreateDraftArgs,
     EditorDiffWithDiskArgs, EditorDiscardRecoveryArgs, EditorFormatJsonArgs, EditorOpenFileArgs,
     EditorRecoveryWriteArgs, EditorRenderMarkdownArgs, EditorSaveArgs, EditorSaveAsArgs,
-    EditorValidateConfigArgs, NotesAppendDocRefArgs, NotesCreateNotebookArgs, NotesCreatePageArgs,
-    NotesCreateSectionArgs, NotesDeleteNotebookArgs, NotesDeletePageArgs, NotesDeleteSectionArgs,
-    NotesDuplicatePageArgs, NotesEnsureDefaultPageArgs, NotesExportMarkdownArgs,
-    NotesExportOvnoteArgs, NotesImportOvnoteArgs, NotesIngestFileUriArgs, NotesLoadPageArgs,
+    EditorValidateConfigArgs, NotesAppendDocRefArgs, NotesCheckSourcesArgs,
+    NotesCreateNotebookArgs, NotesCreatePageArgs, NotesCreateSectionArgs, NotesDeleteNotebookArgs,
+    NotesDeletePageArgs, NotesDeleteSectionArgs, NotesDuplicatePageArgs,
+    NotesEnsureDefaultPageArgs, NotesExportMarkdownArgs, NotesExportOvnoteArgs,
+    NotesImportOvnoteArgs, NotesIngestFileUriArgs, NotesListReferencesArgs, NotesLoadPageArgs,
     NotesMovePageArgs, NotesMoveSectionArgs, NotesProbeFileUriArgs,
-    NotesRegisterLinkedAttachmentArgs, NotesRenameNotebookArgs, NotesRenamePageArgs,
-    NotesRenameSectionArgs, NotesReorderPagesArgs, NotesReorderSectionsArgs,
+    NotesRegisterLinkedAttachmentArgs, NotesRelinkSourceArgs, NotesRenameNotebookArgs,
+    NotesRenamePageArgs, NotesRenameSectionArgs, NotesReorderPagesArgs, NotesReorderSectionsArgs,
     NotesRestoreNotebookArgs, NotesRestorePageArgs, NotesRestoreSectionArgs,
     NotesSavePagePatchArgs, NotesSearchNotebookArgs,
 };
@@ -453,6 +454,26 @@ impl OmniViewEngine {
                 "notes",
                 action,
                 self.notes_search_notebook_args(decode_args::<NotesSearchNotebookArgs>(
+                    "notes", action, payload,
+                )?)?,
+            ),
+            "list_references" => encode_result(
+                "notes",
+                action,
+                self.notes_list_references_args(decode_args::<NotesListReferencesArgs>(
+                    "notes", action, payload,
+                )?)?,
+            ),
+            "check_sources" => {
+                self.notes_check_sources_args(decode_args::<NotesCheckSourcesArgs>(
+                    "notes", action, payload,
+                )?)?;
+                Ok(Value::Null)
+            }
+            "relink_source" => encode_result(
+                "notes",
+                action,
+                self.notes_relink_source_args(decode_args::<NotesRelinkSourceArgs>(
                     "notes", action, payload,
                 )?)?,
             ),

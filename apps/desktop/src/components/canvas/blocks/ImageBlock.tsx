@@ -9,6 +9,7 @@ import {
   type ImageCrop,
 } from '../blockSchemas';
 import { CroppedImage, ImageCropper } from './ImageCropper';
+import { MissingSource } from './MissingSource';
 
 export interface ImageBlockProps {
   pageId: string;
@@ -22,6 +23,7 @@ export interface ImageBlockProps {
   onNaturalSize?: (naturalW: number, naturalH: number) => void;
   /** Sets the height of the block, as part of the change just made to its payload. */
   onSetHeight?: (height: number) => void;
+  onRelink?: () => void;
 }
 
 export function ImageBlock({
@@ -35,6 +37,7 @@ export function ImageBlock({
   onOpenLightbox,
   onNaturalSize,
   onSetHeight,
+  onRelink,
 }: ImageBlockProps) {
   const { t } = useTranslation('common');
   const [cropping, setCropping] = useState(false);
@@ -86,12 +89,7 @@ export function ImageBlock({
         className="relative flex min-h-0 min-w-0 flex-1 items-center justify-center overflow-hidden rounded-xl bg-transparent"
       >
         {sourceMissing ? (
-          <div
-            data-testid="canvas-image-missing-badge"
-            className="flex min-w-0 items-center justify-center rounded-lg bg-[var(--ov-log-error-bg)] px-2.5 py-1.5 text-center text-[11px] text-[var(--ov-danger)] wrap-anywhere"
-          >
-            {t('notes.docref_missing')}
-          </div>
+          <MissingSource testId="canvas-image-missing-badge" onRelink={onRelink} />
         ) : cropping && fullW && fullH ? (
           <ImageCropper
             src={src}

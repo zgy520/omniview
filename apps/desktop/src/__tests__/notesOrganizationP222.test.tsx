@@ -62,6 +62,8 @@ describe('P2-22 NotesSidebarTree organization, search, and trash', () => {
   it('searches across the active notebook and forwards clicked hits', async () => {
     const onSearchNotebook = vi.fn(async () => [
       {
+        notebook_id: 'nb-1',
+        notebook_title: 'Notebook',
         page_id: 'pg-2',
         section_id: 'sec-1',
         section_title: 'Alpha',

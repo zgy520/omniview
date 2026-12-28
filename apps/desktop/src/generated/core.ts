@@ -459,9 +459,37 @@ export type NotesEmptyTrashResult = {
  */
 items_erased: number, files_removed: number, };
 
-export type NotesSearchNotebookArgs = { notebookId: string, query: string, limit?: number | null, };
+export type NotesSearchNotebookArgs = {
+/**
+ * Every notebook when absent.
+ */
+notebookId?: string | null, query: string, limit?: number | null, };
 
-export type NotesSearchHit = { page_id: string, section_id: string, section_title: string, page_title: string, block_id: string | null, snippet: string, };
+export type NotesSearchHit = { notebook_id: string, notebook_title: string, page_id: string, section_id: string, section_title: string, page_title: string, block_id: string | null, snippet: string, };
+
+export type NotesListReferencesArgs = { uri: string, fileId?: string | null, canonicalKey?: string | null, };
+
+export type NotesReference = { notebook_title: string, section_title: string, page_id: string, page_title: string, block_id: string, block_type: string, snippet: string, anchor_json: string | null, };
+
+export type NotesCheckSourcesArgs = { pageId: string, };
+
+export type NotesRelinkScope = "block" | "all";
+
+export type NotesRelinkSourceArgs = { oldUri: string, newUri: string, scope: NotesRelinkScope,
+/**
+ * Required for the `block` scope.
+ */
+blockId?: string | null,
+/**
+ * The user accepted a file whose content is not what was quoted.
+ */
+acceptDifferent: boolean, };
+
+export type NotesRelinkResult = {
+/**
+ * The content differs from what was quoted. Nothing was changed.
+ */
+content_differs: boolean, pages: number, blocks: number, };
 
 export type NotesLoadPageArgs = { pageId: string, };
 
@@ -581,6 +609,9 @@ export type CoreCommandMap = {
   "notes_restore_section": { request: NotesRestoreSectionArgs; response: null };
   "notes_restore_page": { request: NotesRestorePageArgs; response: null };
   "notes_search_notebook": { request: NotesSearchNotebookArgs; response: Array<NotesSearchHit> };
+  "notes_list_references": { request: NotesListReferencesArgs; response: Array<NotesReference> };
+  "notes_check_sources": { request: NotesCheckSourcesArgs; response: null };
+  "notes_relink_source": { request: NotesRelinkSourceArgs; response: NotesRelinkResult };
   "notes_load_page": { request: NotesLoadPageArgs; response: NotePageSnapshot };
   "notes_save_page_patch": { request: NotesSavePagePatchArgs; response: null };
   "notes_append_doc_ref": { request: NotesAppendDocRefArgs; response: NotesAppendBlockResult };
@@ -675,6 +706,9 @@ export const CORE_COMMANDS = {
   notesRestoreSection: "notes_restore_section",
   notesRestorePage: "notes_restore_page",
   notesSearchNotebook: "notes_search_notebook",
+  notesListReferences: "notes_list_references",
+  notesCheckSources: "notes_check_sources",
+  notesRelinkSource: "notes_relink_source",
   notesLoadPage: "notes_load_page",
   notesSavePagePatch: "notes_save_page_patch",
   notesAppendDocRef: "notes_append_doc_ref",

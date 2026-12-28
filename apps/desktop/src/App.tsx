@@ -652,6 +652,14 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     },
     [handleOpenNotesCanvas],
   );
+  /** A note that quotes the open file, shown next to it. */
+  const handleOpenReference = useCallback(
+    (pageId: string, blockId: string) => {
+      handleOpenNotesCanvas(pageId, { beside: true });
+      requestNotesBlock(pageId, blockId);
+    },
+    [handleOpenNotesCanvas],
+  );
   const canOpenNotesBeside =
     focusedDirectoryTab !== null ||
     (focusedTab !== null && resolveViewDescriptor(focusedTab)?.kind !== 'canvas_page');
@@ -1155,6 +1163,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
           setStatusSlotEl={setStatusSlotEl}
           onOpenEntitlement={() => setSettingsEntry('subscription')}
           onExitZenMode={() => setZenMode(false)}
+          onOpenReference={handleOpenReference}
         />
 
         {/* Drag-and-Drop Overlay */}
@@ -1196,7 +1205,10 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
           onPickFile={() => void openActions.handlePickFiles()}
           onPickDirectory={() => void openActions.handlePickDirectory()}
           onNewDraft={() => void handleNewDraft()}
-          onOpenNotesCanvas={(pageId) => handleOpenNotesCanvas(pageId)}
+          onOpenNotesCanvas={(pageId, blockId) => {
+            handleOpenNotesCanvas(pageId);
+            if (pageId && blockId) requestNotesBlock(pageId, blockId);
+          }}
           onOpenNotesBeside={openNotesBeside}
           onPreviousLocation={() => goPreviousLocation()}
           onReturnToSource={

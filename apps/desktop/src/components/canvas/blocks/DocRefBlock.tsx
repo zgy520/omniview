@@ -2,6 +2,7 @@ import { useTranslation } from 'react-i18next';
 import { buildNotesAssetUrl } from '../../../services/assets';
 import { isLightweightEditableExt } from '../../../utils/lightweightEditing';
 import { parseDocRefPayload } from '../blockSchemas';
+import { MissingSource } from './MissingSource';
 
 export interface DocRefBlockProps {
   pageId: string;
@@ -12,6 +13,7 @@ export interface DocRefBlockProps {
   onJumpToRef?: (uri: string, anchorJson?: string | null) => void;
   onLocateInExplorer?: (uri: string) => void;
   onEditUri?: (uri: string, line?: number) => void;
+  onRelink?: () => void;
 }
 
 function refBasenameFromUri(uri: string): string | null {
@@ -37,6 +39,7 @@ export function DocRefBlock({
   onJumpToRef,
   onLocateInExplorer,
   onEditUri,
+  onRelink,
 }: DocRefBlockProps) {
   const { t } = useTranslation('common');
   const payload = parseDocRefPayload(payloadJson, sourceUri);
@@ -91,14 +94,7 @@ export function DocRefBlock({
         )}
       </div>
 
-      {missing && (
-        <div
-          data-testid="canvas-docref-missing-badge"
-          className="shrink-0 rounded bg-[var(--ov-log-error-bg)] px-1.5 py-0.5 text-[10px] text-[var(--ov-danger)]"
-        >
-          {t('notes.docref_missing')}
-        </div>
-      )}
+      {missing && <MissingSource testId="canvas-docref-missing-badge" onRelink={onRelink} />}
 
       {payload.attachmentId && (
         <img

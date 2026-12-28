@@ -2,6 +2,7 @@ import { useTranslation } from 'react-i18next';
 import type { ThemeId, ThemePreference } from '../../store/appStore';
 import type { DocOpenResponse } from '../../types/engine';
 import { resolveViewCapabilities } from '../../viewers/viewRegistry';
+import { NotesReferences } from './NotesReferences';
 
 function formatHumanFileSize(bytes: number | null, locale: string): string {
   if (bytes === null) return '';
@@ -35,6 +36,7 @@ export interface ShellStatusBarProps {
   setStatusSlotEl: (el: HTMLDivElement | null) => void;
   onOpenEntitlement: () => void;
   onExitZenMode: () => void;
+  onOpenReference?: (pageId: string, blockId: string) => void;
 }
 
 export function ShellStatusBar({
@@ -51,6 +53,7 @@ export function ShellStatusBar({
   setStatusSlotEl,
   onOpenEntitlement,
   onExitZenMode,
+  onOpenReference,
 }: ShellStatusBarProps) {
   const { t } = useTranslation('common');
 
@@ -109,6 +112,7 @@ export function ShellStatusBar({
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
+          {onOpenReference && <NotesReferences tab={activeTab} onOpen={onOpenReference} />}
           <span className="hidden md:inline">
             {themePreference === 'system'
               ? `${t('themes.system')} (${t(`themes.${theme}`)})`

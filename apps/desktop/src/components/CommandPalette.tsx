@@ -5,7 +5,7 @@ import { useModalFocusTrap } from '../utils/focusTrap';
 import { defaultManifest } from '../i18n';
 import type { ThemePreference } from '../store/appStore';
 import type { DocOpenResponse, RecentFileSummary } from '../types/engine';
-import type { NotesTreeSnapshot } from '../generated/core';
+import type { NotesSearchHit, NotesTreeSnapshot } from '../generated/core';
 import { notesClient } from '../services/notesClient';
 import {
   DEFAULT_SNAPSHOT_SHORTCUT,
@@ -24,6 +24,11 @@ import {
   getViewportFitController,
   type ViewportFitAction,
 } from '../utils/viewportFitRegistry';
+
+/** One character would match nearly every card. */
+const MIN_NOTES_QUERY_CHARS = 2;
+const NOTES_QUERY_DELAY_MS = 200;
+const MAX_NOTE_HITS = 20;
 
 export interface PaletteItem {
   id: string;
@@ -101,7 +106,7 @@ interface CommandPaletteProps {
     actualSize: boolean;
   };
   onViewportFit?: (action: ViewportFitAction) => void;
-  onOpenNotesCanvas?: (pageId?: string) => void;
+  onOpenNotesCanvas?: (pageId?: string, blockId?: string) => void;
   onOpenNotesBeside?: () => void;
   onNewDraft?: () => void;
 }
@@ -184,6 +189,25 @@ function CommandPaletteDialog({
     };
   }, [onOpenNotesCanvas]);
   const [query, setQuery] = useState('');
+  const [noteHits, setNoteHits] = useState<{ query: string; hits: NotesSearchHit[] } | null>(null);
+  const notesQuery = onOpenNotesCanvas ? query.trim() : '';
+  useEffect(() => {
+    if ([...notesQuery].length < MIN_NOTES_QUERY_CHARS) return;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      void notesClient.searchNotebook(null, notesQuery, 100).then(
+        // Pages found by their title are listed already.
+        (hits) => {
+          if (active) setNoteHits({ query: notesQuery, hits: hits.filter((hit) => hit.block_id) });
+        },
+        () => {},
+      );
+    }, NOTES_QUERY_DELAY_MS);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [notesQuery]);
   const [selectedIdx, setSelectedIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
@@ -744,7 +768,7 @@ function CommandPaletteDialog({
     notesTree,
   ]);
 
-  const filtered = useMemo(() => {
+  const matching = useMemo(() => {
     const q = query.trim().toLowerCase();
     const matched = !q
       ? items
@@ -766,6 +790,19 @@ function CommandPaletteDialog({
       return count <= cap;
     });
   }, [items, query]);
+  // Last, because they arrive later: the choice under Enter must not move.
+  const filtered = useMemo<PaletteItem[]>(() => {
+    if (!onOpenNotesCanvas || !notesQuery || noteHits?.query !== notesQuery) return matching;
+    return [
+      ...matching,
+      ...noteHits.hits.slice(0, MAX_NOTE_HITS).map((hit) => ({
+        id: `notes-text-${hit.block_id}`,
+        group: t('notes.palette_text_group'),
+        label: `${hit.snippet} — ${hit.page_title}`,
+        run: () => onOpenNotesCanvas(hit.page_id, hit.block_id!),
+      })),
+    ];
+  }, [matching, noteHits, notesQuery, onOpenNotesCanvas, t]);
 
   useEffect(() => {
     return registerDismissible(DISMISS_PRIORITY.MODAL, () => {

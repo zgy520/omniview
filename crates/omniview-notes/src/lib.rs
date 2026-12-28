@@ -6,23 +6,27 @@ use omniview_core::{
     AppError, AssetHeadPayload, AssetPayload, AssetRangeOutcome, ByteRangeSpec, CanvasBlockDto,
     CanvasEdgeDto, CanvasViewport, HlcClock, NotePageSnapshot, NotePageSummary, NoteSectionSummary,
     NotebookSummary, NotesAppendBlockResult, NotesAppendDocRefArgs, NotesAttachmentMode,
-    NotesCasPort, NotesCreateNotebookArgs, NotesCreatePageArgs, NotesCreateSectionArgs,
-    NotesDeleteNotebookArgs, NotesDeletePageArgs, NotesDeleteSectionArgs, NotesDuplicatePageArgs,
-    NotesEmptyTrashResult, NotesEnsureDefaultPageArgs, NotesExportMarkdownArgs,
-    NotesExportOvnoteArgs, NotesExportResult, NotesImportOvnoteArgs, NotesImportResult,
-    NotesIngestAttachmentResult, NotesIngestFileUriArgs, NotesLoadPageArgs, NotesMovePageArgs,
-    NotesMoveSectionArgs, NotesPort, NotesProbeFileResult, NotesProbeFileUriArgs,
-    NotesRegisterLinkedAttachmentArgs, NotesRenameNotebookArgs, NotesRenamePageArgs,
-    NotesRenameSectionArgs, NotesReorderPagesArgs, NotesReorderSectionsArgs,
+    NotesCasPort, NotesCheckSourcesArgs, NotesCreateNotebookArgs, NotesCreatePageArgs,
+    NotesCreateSectionArgs, NotesDeleteNotebookArgs, NotesDeletePageArgs, NotesDeleteSectionArgs,
+    NotesDuplicatePageArgs, NotesEmptyTrashResult, NotesEnsureDefaultPageArgs,
+    NotesExportMarkdownArgs, NotesExportOvnoteArgs, NotesExportResult, NotesImportOvnoteArgs,
+    NotesImportResult, NotesIngestAttachmentResult, NotesIngestFileUriArgs,
+    NotesListReferencesArgs, NotesLoadPageArgs, NotesMovePageArgs, NotesMoveSectionArgs, NotesPort,
+    NotesProbeFileResult, NotesProbeFileUriArgs, NotesReference, NotesRegisterLinkedAttachmentArgs,
+    NotesRelinkResult, NotesRelinkScope, NotesRelinkSourceArgs, NotesRenameNotebookArgs,
+    NotesRenamePageArgs, NotesRenameSectionArgs, NotesReorderPagesArgs, NotesReorderSectionsArgs,
     NotesRestoreNotebookArgs, NotesRestorePageArgs, NotesRestoreSectionArgs,
-    NotesSavePagePatchArgs, NotesSearchHit, NotesSearchNotebookArgs, NotesStoragePort,
-    NotesTrashSnapshot, NotesTreeSnapshot, ResourceUri, MAX_CANVAS_MANAGED_ATTACHMENT_BYTES,
-    MAX_CANVAS_PAYLOAD_BYTES, MAX_NOTE_TITLE_CHARS,
+    NotesSavePagePatchArgs, NotesSearchHit, NotesSearchNotebookArgs, NotesSourceState,
+    NotesStoragePort, NotesTrashSnapshot, NotesTreeSnapshot, ResourceUri,
+    MAX_CANVAS_MANAGED_ATTACHMENT_BYTES, MAX_CANVAS_PAYLOAD_BYTES, MAX_NOTE_TITLE_CHARS,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
+
+/// Cards listed for one file (ADR-027).
+const MAX_REFERENCES: usize = 200;
 
 fn now_unix_ms() -> i64 {
     SystemTime::now()
@@ -192,6 +196,25 @@ impl NotesService {
                     })
                     .is_some_and(|uri| self.cas.exists(&uri).unwrap_or(false))
             })
+    }
+
+    /// Addresses on this device the card cannot do without. None if it has a copy of its own.
+    fn source_addresses(&self, block: &CanvasBlockDto) -> Result<Vec<String>, AppError> {
+        let mut addresses = Vec::new();
+        let mut managed = false;
+        for id in &block.attachment_ids {
+            if let Some(att) = self.storage.get_attachment(id)? {
+                match att.storage_mode {
+                    NotesAttachmentMode::Managed => managed = true,
+                    NotesAttachmentMode::Linked => addresses.extend(att.local_uri),
+                }
+            }
+        }
+        // The picture on an excerpt card is a preview, not a copy.
+        if !managed || block.block_type == "doc_ref" {
+            addresses.extend(block.source_uri.clone().filter(|uri| !uri.is_empty()));
+        }
+        Ok(addresses)
     }
 
     fn mark_missing_revived_attachments(&self, revived: &[(String, String)], now_ms: i64) {
@@ -472,7 +495,125 @@ impl NotesPort for NotesService {
         }
         let limit = args.limit.unwrap_or(50).clamp(1, 100) as usize;
         self.storage
-            .search_notebook(&args.notebook_id, query, limit)
+            .search_notebook(args.notebook_id.as_deref(), query, limit)
+    }
+
+    fn list_references(
+        &self,
+        args: NotesListReferencesArgs,
+    ) -> Result<Vec<NotesReference>, AppError> {
+        let known = |value: Option<String>| value.filter(|s| !s.trim().is_empty());
+        let args = NotesListReferencesArgs {
+            uri: ResourceUri::parse(&args.uri)?.as_str().to_string(),
+            file_id: known(args.file_id),
+            canonical_key: known(args.canonical_key),
+        };
+        self.storage.list_references(&args, MAX_REFERENCES)
+    }
+
+    fn check_sources(&self, args: NotesCheckSourcesArgs) -> Result<u32, AppError> {
+        let page = self.load_page(NotesLoadPageArgs {
+            page_id: args.page_id,
+        })?;
+        let mut wanted: BTreeSet<String> = BTreeSet::new();
+        let mut cards: Vec<(String, bool, Vec<String>)> = Vec::new();
+        for block in page.blocks {
+            let addresses = self.source_addresses(&block)?;
+            if !addresses.is_empty() {
+                wanted.extend(addresses.iter().cloned());
+                cards.push((block.id, block.source_missing, addresses));
+            }
+        }
+        // Each file is looked up once, however many cards quote it. No lock is held meanwhile.
+        let uris: Vec<ResourceUri> = wanted
+            .iter()
+            .filter_map(|raw| ResourceUri::parse(raw).ok())
+            .collect();
+        let states: HashMap<String, NotesSourceState> = uris
+            .iter()
+            .map(|uri| uri.as_str().to_string())
+            .zip(self.cas.source_states(&uris))
+            .collect();
+        let now_ms = now_unix_ms();
+        let mut changed = 0;
+        for (block_id, was_missing, addresses) in cards {
+            let state_of = |raw: &String| {
+                ResourceUri::parse(raw)
+                    .ok()
+                    .and_then(|uri| states.get(uri.as_str()).copied())
+                    .unwrap_or(NotesSourceState::Unknown)
+            };
+            let missing = if addresses
+                .iter()
+                .any(|raw| state_of(raw) == NotesSourceState::Missing)
+            {
+                true
+            } else if addresses
+                .iter()
+                .all(|raw| state_of(raw) == NotesSourceState::Present)
+            {
+                false
+            } else {
+                continue;
+            };
+            if missing != was_missing {
+                self.storage.set_block_source_missing(
+                    &block_id,
+                    &self.device_id,
+                    missing,
+                    now_ms,
+                )?;
+                changed += 1;
+            }
+        }
+        Ok(changed)
+    }
+
+    fn relink_source(
+        &self,
+        args: NotesRelinkSourceArgs,
+    ) -> Result<(NotesRelinkResult, Vec<String>), AppError> {
+        let old_uri = ResourceUri::parse(&args.old_uri)?;
+        let block_id = match args.scope {
+            NotesRelinkScope::All => None,
+            NotesRelinkScope::Block => Some(
+                args.block_id
+                    .as_deref()
+                    .filter(|id| !id.trim().is_empty())
+                    .ok_or_else(|| AppError::internal("note_relink_block_required"))?,
+            ),
+        };
+        let new_uri = self.cas.resolve_file(&ResourceUri::parse(&args.new_uri)?)?;
+        if !args.accept_different {
+            let quoted = self
+                .storage
+                .quoted_content_keys(old_uri.as_str(), block_id)?;
+            if !quoted.is_empty() && !quoted.contains(&self.cas.content_key(&new_uri)?) {
+                let unchanged = NotesRelinkResult {
+                    content_differs: true,
+                    pages: 0,
+                    blocks: 0,
+                };
+                return Ok((unchanged, Vec::new()));
+            }
+        }
+        let done = self.storage.relink_source(
+            &self.device_id,
+            old_uri.as_str(),
+            new_uri.as_str(),
+            block_id,
+            &self.next_hlc(),
+            now_unix_ms(),
+        )?;
+        if done.blocks == 0 {
+            return Err(AppError::internal("note_source_not_found"));
+        }
+        let result = NotesRelinkResult {
+            content_differs: false,
+            pages: u32::try_from(done.page_ids.len()).unwrap_or(u32::MAX),
+            blocks: done.blocks,
+        };
+        Ok((result, done.page_ids))
     }
 
     fn load_page(&self, args: NotesLoadPageArgs) -> Result<NotePageSnapshot, AppError> {

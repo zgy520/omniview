@@ -28,6 +28,9 @@ pub const NOTES_RESTORE_NOTEBOOK_COMMAND: &str = "notes_restore_notebook";
 pub const NOTES_RESTORE_SECTION_COMMAND: &str = "notes_restore_section";
 pub const NOTES_RESTORE_PAGE_COMMAND: &str = "notes_restore_page";
 pub const NOTES_SEARCH_NOTEBOOK_COMMAND: &str = "notes_search_notebook";
+pub const NOTES_LIST_REFERENCES_COMMAND: &str = "notes_list_references";
+pub const NOTES_CHECK_SOURCES_COMMAND: &str = "notes_check_sources";
+pub const NOTES_RELINK_SOURCE_COMMAND: &str = "notes_relink_source";
 pub const NOTES_LOAD_PAGE_COMMAND: &str = "notes_load_page";
 pub const NOTES_SAVE_PAGE_PATCH_COMMAND: &str = "notes_save_page_patch";
 pub const NOTES_APPEND_DOC_REF_COMMAND: &str = "notes_append_doc_ref";
@@ -422,7 +425,10 @@ pub struct ErasedTrash {
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct NotesSearchNotebookArgs {
-    pub notebook_id: String,
+    /// Every notebook when absent.
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub notebook_id: Option<String>,
     pub query: String,
     #[serde(default)]
     #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
@@ -432,12 +438,97 @@ pub struct NotesSearchNotebookArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct NotesSearchHit {
+    pub notebook_id: String,
+    pub notebook_title: String,
     pub page_id: String,
     pub section_id: String,
     pub section_title: String,
     pub page_title: String,
     pub block_id: Option<String>,
     pub snippet: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct NotesListReferencesArgs {
+    pub uri: String,
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub file_id: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub canonical_key: Option<String>,
+}
+
+/// A card that quotes or links a file, with where to find it (ADR-027).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct NotesReference {
+    pub notebook_title: String,
+    pub section_title: String,
+    pub page_id: String,
+    pub page_title: String,
+    pub block_id: String,
+    pub block_type: String,
+    pub snippet: String,
+    pub anchor_json: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct NotesCheckSourcesArgs {
+    pub page_id: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum NotesRelinkScope {
+    Block,
+    All,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct NotesRelinkSourceArgs {
+    pub old_uri: String,
+    pub new_uri: String,
+    pub scope: NotesRelinkScope,
+    /// Required for the `block` scope.
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub block_id: Option<String>,
+    /// The user accepted a file whose content is not what was quoted.
+    #[serde(default)]
+    pub accept_different: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct NotesRelinkResult {
+    /// The content differs from what was quoted. Nothing was changed.
+    pub content_differs: bool,
+    pub pages: u32,
+    pub blocks: u32,
+}
+
+/// Whether a source can be read now. Only `Missing` is evidence that the file is gone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotesSourceState {
+    Present,
+    Missing,
+    /// Offline drive or share, no permission, or a provider that cannot tell.
+    Unknown,
+}
+
+/// What storage reports after pointing cards at another file.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RelinkedSource {
+    pub page_ids: Vec<String>,
+    pub blocks: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -709,11 +800,40 @@ pub trait NotesStoragePort: Send + Sync {
     }
     fn search_notebook(
         &self,
-        _notebook_id: &str,
+        _notebook_id: Option<&str>,
         _query: &str,
         _limit: usize,
     ) -> Result<Vec<NotesSearchHit>, AppError> {
         Ok(Vec::new())
+    }
+    /// Cards outside the trash that point to the address or to the same content.
+    fn list_references(
+        &self,
+        _args: &NotesListReferencesArgs,
+        _limit: usize,
+    ) -> Result<Vec<NotesReference>, AppError> {
+        Ok(Vec::new())
+    }
+    /// Known content keys of what the cards at `uri` quoted, limited to one card if given.
+    fn quoted_content_keys(
+        &self,
+        _uri: &str,
+        _block_id: Option<&str>,
+    ) -> Result<Vec<String>, AppError> {
+        Ok(Vec::new())
+    }
+    /// Points the cards at `old_uri`, or only the given one, to `new_uri`. Quotes, positions
+    /// and the content key of what was quoted stay as they are.
+    fn relink_source(
+        &self,
+        _device_id: &str,
+        _old_uri: &str,
+        _new_uri: &str,
+        _block_id: Option<&str>,
+        _hlc_ts: &str,
+        _now_ms: i64,
+    ) -> Result<RelinkedSource, AppError> {
+        Err(AppError::unsupported_operation("notes_relink_source"))
     }
     fn load_page(&self, page_id: &str, device_id: &str) -> Result<NotePageSnapshot, AppError>;
     fn apply_page_patch(
@@ -780,6 +900,18 @@ pub trait NotesCasPort: Send + Sync {
         spec: ByteRangeSpec,
     ) -> Result<AssetRangeOutcome, AppError>;
     fn delete_file(&self, uri: &ResourceUri) -> Result<(), AppError>;
+    /// One state per address, in order. May be slow for network addresses.
+    fn source_states(&self, uris: &[ResourceUri]) -> Vec<NotesSourceState> {
+        vec![NotesSourceState::Unknown; uris.len()]
+    }
+    /// Canonical address of an existing file. Fails for a folder.
+    fn resolve_file(&self, _uri: &ResourceUri) -> Result<ResourceUri, AppError> {
+        Err(AppError::unsupported_operation("notes_resolve_file"))
+    }
+    /// Content key (`blake3:<hex>`) of a file, read in chunks.
+    fn content_key(&self, _uri: &ResourceUri) -> Result<String, AppError> {
+        Err(AppError::unsupported_operation("notes_content_key"))
+    }
 }
 
 /// Headless domain port implemented by `crates/omniview-notes` and wired in `omniview-wiring`.
@@ -833,6 +965,24 @@ pub trait NotesPort: Send + Sync {
         _args: NotesSearchNotebookArgs,
     ) -> Result<Vec<NotesSearchHit>, AppError> {
         Ok(Vec::new())
+    }
+    fn list_references(
+        &self,
+        _args: NotesListReferencesArgs,
+    ) -> Result<Vec<NotesReference>, AppError> {
+        Ok(Vec::new())
+    }
+    /// Updates which cards of the page have lost their source on this device. Returns how many
+    /// changed.
+    fn check_sources(&self, _args: NotesCheckSourcesArgs) -> Result<u32, AppError> {
+        Ok(0)
+    }
+    /// The second value lists the pages that changed.
+    fn relink_source(
+        &self,
+        _args: NotesRelinkSourceArgs,
+    ) -> Result<(NotesRelinkResult, Vec<String>), AppError> {
+        Err(AppError::unsupported_operation("notes_relink_source"))
     }
     fn load_page(&self, args: NotesLoadPageArgs) -> Result<NotePageSnapshot, AppError>;
     fn save_page_patch(&self, args: NotesSavePagePatchArgs) -> Result<(), AppError>;

@@ -692,6 +692,16 @@ pub struct AppError {
 <a id="notes-empty-trash"></a>
 **清空最近删除（`notes_empty_trash`，无参数，返回 `items_erased`、`files_removed`）**。同一写事务内抹除回收站内笔记本、分区、页面的标题，以及块正文、摘要、来源、连线标签和本机地址，墓碑行与 `deleted_at_hlc` 保留，离线设备重连后不会复活。已抹除的行以控制字符 `U+0001` 作标题标记，常规标题校验拒绝控制字符。列表、恢复和附件保护均跳过这些行。随后只删除仅由已抹除页面使用的受管文件；仍存在的页面用过的附件不删，包括其中已删除但可撤销的块。文件删除失败不回滚，下次清空时重试。链接的外部原件不受影响。发出 `NotesTreeChanged(trash_emptied)`。
 
+<a id="notes-backlinks"></a>
+**文件与笔记双向关联（[ADR-027](adr/027-file-and-notes-backlinks.md)）**。均不改表结构，不涉及回收站内容。
+
+| 命令 | 约定 |
+| :--- | :--- |
+| `notes_list_references` | 按地址、`fileId`（含已合并的旧标识）或 `canonicalKey` 查找使用该文件的卡片，最多 200 条，按页面修改时间排序 |
+| `notes_search_notebook` | `notebookId` 可空，空值搜索全部笔记本。命中含 `notebook_id`、`notebook_title` |
+| `notes_check_sources` | 检查一页各来源，更新本机 `source_missing`，不改变块的 `updated_at`。有变化时发出 `NotesPageChanged`。仅当文件不存在且所在盘符或共享根可访问时标为缺失，其他情况保持原状 |
+| `notes_relink_source` | 把同一来源的全部卡片或其中一张指向另一文件。内容与摘录时不同则不写入并返回 `content_differs`，`acceptDifferent` 为真时才更新。目标必须是存在的文件 |
+
 <a id="canvas-delete-versions"></a>
 #### 独立分支画布删除前置条件（P2-31）
 

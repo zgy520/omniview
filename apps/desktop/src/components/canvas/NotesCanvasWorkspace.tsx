@@ -13,15 +13,23 @@ import { notesClient } from '../../services/notesClient';
 import { systemClient } from '../../services/systemClient';
 import { focusedView, useAppStore } from '../../store/appStore';
 import {
+  checkNotesSources,
   getActiveNotesPageId,
+  publishNotesPageChanged,
   setActiveNotesPageId,
   subscribeNotesBlock,
   subscribeNotesPageChanged,
   subscribeNotesTreeChanged,
   takePendingNotesBlock,
 } from '../../services/notesBridge';
+import { isTauriRuntime } from '../../services/transport';
+import { safeDecodeURIComponent } from '../../utils/resourceUri';
 import { CanvasViewportStage, pendingCanvasSaves } from './CanvasViewportStage';
 import { NotesSidebarTree } from './NotesSidebarTree';
+import { RelinkSourceDialog, type RelinkQuestion } from './RelinkSourceDialog';
+
+/** Leaves drawing the page alone. */
+const SOURCE_CHECK_DELAY_MS = 500;
 
 export interface NotesCanvasWorkspaceProps {
   viewId: string;
@@ -64,6 +72,7 @@ export function NotesCanvasWorkspace({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [noticeInfo, setNoticeInfo] = useState<string | null>(null);
+  const [relinkQuestion, setRelinkQuestion] = useState<RelinkQuestion | null>(null);
   const [focusBlockRequest, setFocusBlockRequest] = useState<{
     pageId: string;
     blockId: string;
@@ -192,6 +201,66 @@ export function NotesCanvasWorkspace({
       })();
     });
   }, [viewId]);
+
+  // Files can be moved or deleted by other programs while the page is closed or in the background.
+  useEffect(() => {
+    const pageId = activeSnapshot?.page.id;
+    if (!pageId) return;
+    const check = () => void checkNotesSources(pageId);
+    const timer = window.setTimeout(check, SOURCE_CHECK_DELAY_MS);
+    window.addEventListener('focus', check);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('focus', check);
+    };
+  }, [activeSnapshot?.page.id]);
+
+  const runRelink = useCallback(
+    async (question: RelinkQuestion, all: boolean) => {
+      setRelinkQuestion(null);
+      setError(null);
+      setNoticeInfo(null);
+      try {
+        if (await flushCanvasRef.current?.() === false) return;
+        const res = await notesClient.relinkSource({
+          oldUri: question.oldUri,
+          newUri: question.newUri,
+          blockId: all ? null : question.blockId,
+          acceptDifferent: question.differs,
+        });
+        if (res.content_differs) {
+          setRelinkQuestion({ ...question, all, differs: true });
+          return;
+        }
+        setNoticeInfo(t('notes.relink_done', { count: res.blocks, name: question.name }));
+        const pageId = loadedPageIdRef.current;
+        if (!isTauriRuntime() && pageId) publishNotesPageChanged(pageId);
+      } catch {
+        setError(t('notes.relink_failed'));
+      }
+    },
+    [t],
+  );
+
+  const handleRelinkSource = useCallback(
+    async (blockId: string, oldUri: string) => {
+      try {
+        const newUri = await systemClient.pickFileUri();
+        if (!newUri) return;
+        const cards = await notesClient.listReferences({ uri: oldUri });
+        const others = cards.filter((card) => card.block_id !== blockId).length;
+        const name = safeDecodeURIComponent(newUri.split(/[?#]/)[0]!.split('/').pop() ?? '');
+        const question = { blockId, oldUri, newUri, name, others, all: true, differs: false };
+        // With one card there is nothing to choose.
+        if (others > 0) setRelinkQuestion(question);
+        else await runRelink(question, true);
+      } catch {
+        setError(t('notes.relink_failed'));
+      }
+    },
+    [runRelink, t],
+  );
+  const cancelRelink = useCallback(() => setRelinkQuestion(null), []);
 
   const refreshTree = useCallback(async () => {
     const nextTree = await notesClient.listTree();
@@ -638,9 +707,18 @@ export function NotesCanvasWorkspace({
             onLocateInExplorer={onLocateInExplorer && outward.locate}
             onEditUri={onEditUri && outward.editUri}
             onJumpToRef={onJumpToRef && outward.jumpToRef}
+            onRelinkSource={handleRelinkSource}
           />
         ) : null}
       </div>
+      {relinkQuestion && (
+        <RelinkSourceDialog
+          key={`${relinkQuestion.newUri}:${relinkQuestion.differs}`}
+          question={relinkQuestion}
+          onCancel={cancelRelink}
+          onConfirm={(all) => void runRelink(relinkQuestion, all)}
+        />
+      )}
     </div>
   );
 }

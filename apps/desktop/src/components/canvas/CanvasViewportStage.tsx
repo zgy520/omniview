@@ -156,6 +156,7 @@ export interface CanvasViewportStageProps {
   onLocateInExplorer?: (uri: string) => void;
   onEditUri?: (uri: string, line?: number, opts?: { forceReload?: boolean }) => void;
   onJumpToRef?: (uri: string, anchorJson?: string | null, source?: { canonicalKey?: string | null; excerpt?: string }) => void;
+  onRelinkSource?: (blockId: string, uri: string) => void;
 }
 
 interface CanvasBaseline {
@@ -291,6 +292,7 @@ export function CanvasViewportStage({
   onLocateInExplorer,
   onEditUri,
   onJumpToRef,
+  onRelinkSource,
 }: CanvasViewportStageProps) {
   const { t, i18n } = useTranslation('common');
   const zenMode = useAppStore((s) => s.zenMode);
@@ -3872,6 +3874,10 @@ export function CanvasViewportStage({
             onLocateInExplorer,
             onEditUri,
             onJumpToRef,
+            onRelinkSource:
+              onRelinkSource && block.source_uri
+                ? () => onRelinkSource(block.id, block.source_uri!)
+                : undefined,
           },
           (unknown) => (
             <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-1 overflow-hidden p-2.5 text-xs">
@@ -3945,7 +3951,7 @@ export function CanvasViewportStage({
     activeSearchMatch, beginBlockDrag, beginConnect, beginResize, connectMode,
     discardEphemeralBlockIfEmpty, editingBlockId, handleAutoHeight, handleExportTextBlockToFile,
     handleImportPickedFiles, handleNaturalImageSize, ingestInlineImage, insertBlock, normalizedSearchQuery,
-    onEditUri, onJumpToRef, onLocateInExplorer, onOpenUri, onOpenWithDefaultApp,
+    onEditUri, onJumpToRef, onLocateInExplorer, onOpenUri, onOpenWithDefaultApp, onRelinkSource,
     pageId, reloadedMedia, runCanvasRedo, runCanvasUndo, searchMatchIdSet, searchOpen,
     selectedBlockIds, t, trackImport, updateBlockPayload,
   ]);

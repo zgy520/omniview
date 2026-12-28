@@ -8,6 +8,7 @@ import {
 } from '../blockSchemas';
 
 import { IconClose } from '../../Icons';
+import { MissingSource } from './MissingSource';
 
 export interface AudioBlockProps {
   pageId: string;
@@ -16,6 +17,7 @@ export interface AudioBlockProps {
   sourceMissing?: boolean;
   onChangePayload: (nextJson: string) => void;
   onOpenWithDefaultApp?: (uri: string) => void;
+  onRelink?: () => void;
 }
 
 const SPEEDS = [0.75, 1, 1.25, 1.5, 2] as const;
@@ -34,6 +36,7 @@ export function AudioBlock({
   sourceMissing,
   onChangePayload,
   onOpenWithDefaultApp,
+  onRelink,
 }: AudioBlockProps) {
   const { t } = useTranslation('common');
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -41,6 +44,9 @@ export function AudioBlock({
   const [noteDraft, setNoteDraft] = useState('');
   const [decodeError, setDecodeError] = useState(false);
   const payload = parseAudioPayload(payloadJson);
+
+  // The file came back, or the card points at another one: try again.
+  useEffect(() => setDecodeError(false), [sourceUri, sourceMissing]);
 
   useEffect(() => {
     const onVisibility = () => {
@@ -129,14 +135,7 @@ export function AudioBlock({
         </select>
       </div>
 
-      {missing && (
-        <div
-          data-testid="canvas-audio-missing-badge"
-          className="shrink-0 rounded bg-[var(--ov-log-error-bg)] px-1.5 py-0.5 text-[10px] text-[var(--ov-danger)]"
-        >
-          {t('notes.docref_missing')}
-        </div>
-      )}
+      {missing && <MissingSource testId="canvas-audio-missing-badge" onRelink={onRelink} />}
 
       {decodeError ? (
         <div
