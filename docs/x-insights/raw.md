@@ -57,3 +57,15 @@ rustyfiles（github.com/gelenmedya/rustyfiles，23,704 star，MIT）：Rust 原�
 5. @tokiyis 12-27 23:20 https://x.com/tokiyis/status/2137207004779167799 — 自研 IRUI Rust UI 框架，同一套 UI 跑桌面与微控制器，STM32F411 示例 117.9KiB flash，回复补充 damage tracking（37 查看、1 回复）。已评论 https://x.com/jimzhang7/status/2137489316788232537
 
 生态要点：本地优先文件搜索卖点从文件名扩到内容理解与下载来源记忆；Tauri 替代路线强调无 WebView、空闲内存与安装包体积；本地数据收集是真实痛点，远程隔离与本地无遥测是两种应对；Windows 本地工作台把分享前预览代理所见上下文作卖点；Rust UI 社区关注极小体积与 damage tracking。
+
+## 2026-12-28 18:08–18:16 主动评论收集（打开核实 5 条，均为当天帖，已评论 5 条）
+
+选帖平衡流量与涨粉：热门 3 条 + 小号 2 条，带项目链接 1 条，中文帖中文回、其余英文回，均在原帖下确认出现。云端登录正常，未被拦截。log viewer/大日志、PDF viewer、screenshot tool 今天无合适新帖（旧帖/无关/已评作者/聚合推广）。
+
+1. @drewapicasso_ 03:45 https://x.com/drewapicasso_/status/2137273601355399443 — 吐槽 Windows 搜索差、资源管理器慢（532 查看、3 回复）；评论区推荐 Everything，作者称 Rust 重写版看起来更有前景。已评论 https://x.com/jimzhang7/status/2137491964039745743
+2. @BonoDJblack 16:56 https://x.com/BonoDJblack/status/2137472760314253570 — 中文圈转发 rustyfiles，称 2.4 万 star、标签页/双栏/压缩包当文件夹/空格预览（319 查看、4 回复）；评论区问是否免费、想试。已评论带链接 https://x.com/jimzhang7/status/2137492108533752275
+3. @kite10241 17:26 https://x.com/kite10241/status/2137480390616989800 — 2026 年 AI Slop 项目排行榜，第 1 条「用 Rust 重写一个根本没人用的工具」（332 查看、0 回复）。已评论（自嘲对号入座、强调每天自用）https://x.com/jimzhang7/status/2137492307373109514
+4. @stevedat 12:43 https://x.com/stevedat/status/2137409190197145889 — Nido 套件，local-first 桌面应用与 AI 工具，含 NidoOffice/NidoNTFS 等，问先试哪个（19 查看、2 回复）；评论区有人选 NidoOS 并问移动端。已评论 https://x.com/jimzhang7/status/2137492524008911191
+5. @rdmnad 15:00 https://x.com/rdmnad/status/2137443460550402303 — Termon，100% 离线终端，Rust daemon 保持会话、本地搜历史命令、无登录无遥测（19 查看、1 回复）。已评论 https://x.com/jimzhang7/status/2137492786454970495
+
+生态要点：Explorer 慢/搜索差评论区自发推 Everything 且作者对 Rust 重写感兴趣；rustyfiles 中文圈转发卖点仍是标签/双栏/压缩包/空格预览，用户关心是否免费；「Rust 重写没人用的工具」已成 AI Slop 梗，叙事要靠真实自用场景立住；local-first 小团队在做成套桌面应用，用户会追问移动端；无登录/无遥测/离线/会话持久化是 dev 工具明确卖点。

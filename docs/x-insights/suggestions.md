@@ -22,3 +22,5 @@
 | 2026-12-28 | Explorer 怀旧共鸣点是 DeskBands 等 power-user 小部件被砍、Total Commander 双栏键盘流长寿，只读定位可借这条叙事 | @KRR1751、@howtogeek | 待评估 | 宣传口径 |
 | 2026-12-28 | 文件搜索叙事扩到内容理解与下载来源记忆（Origin），OmniView 差异化打只读预览+找看一条线 | @jaywcjlove | 待评估 | 宣传口径 |
 | 2026-12-28 | 分享/导出前预览对方将看到什么（Relayra 预览代理上下文）是本地优先透明卖点，可借鉴表达 | @hend_stark | 待评估 | 宣传口径 |
+| 2026-12-28 | 「Rust 重写没人用的工具」已成 AI Slop 梗，宣传靠真实自用场景（每天看 PDF/大日志）立住，不只卖 Rust | @kite10241 | 待评估 | 宣传口径 |
+| 2026-12-28 | local-first 套件化（NidoOffice/NidoNTFS 等）有小团队在做，用户追问移动端；OmniView 差异化守只读查看一条线 | @stevedat | 待评估 | |
