@@ -1,7 +1,7 @@
 # OmniView · Phase 2 规划总表：文件管理、轻量级编辑与无限画布
 
 <a id="oss-review"></a>
-**2026-12-28 · 独立分支开源对照复核（D1～D8 已修复，定向自测通过，待 Windows 人工 QA）** · [最小样例](opensource-comparison.md#defects)，修复与自测见 [P2-41](#phase2-oss-defects)。剪切部分失败、旧任务清理新剪贴板和复制后修改时间变化（R1～R3）已在 [P2-42](#phase2-oss-transfer) 修复，R4～R9 仍为[待验证风险](opensource-comparison.md#risks)；[性能数据](opensource-comparison.md#measurements)仅含合成样例及推算。风险项未做 [Windows 复核](manual-qa.md#oss-review)，不因此启动新工作包。
+**2026-12-28 · 独立分支开源对照复核（D1～D8 已修复，定向自测通过，待 Windows 人工 QA）** · [最小样例](opensource-comparison.md#defects)，修复与自测见 [P2-41](#phase2-oss-defects)。剪切部分失败、旧任务清理新剪贴板和复制后修改时间变化（R1～R3）已在 [P2-42](#phase2-oss-transfer) 修复，R6、R8 见 [P2-43](#phase2-oss-paste)，R4、R5 见 [P2-44](#phase2-oss-scan)。R7、R9 仍为[待验证风险](opensource-comparison.md#risks)；[性能数据](opensource-comparison.md#measurements)仅含合成样例及推算。风险项未做 [Windows 复核](manual-qa.md#oss-review)，不因此启动新工作包。
 
 - **状态**：P2-00 仍为规划草案。独立分支 `feat/phase2-lightweight-edit` 的实施与自测按工作包记录。近期范围见[第 12 节的四模块协同缺陷](#phase2-integration-review)和 [P2-37 记事本与画布专项](#phase2-notes-review)、[P2-38 左看右记](#phase2-notes-beside)，不代表阶段切换、合并或验收。
 - **范围隔离**：本文独立于 [phase1-roadmap.md](phase1-roadmap.md)（Phase 1 只读查看器排期与验收仍以 Phase 1 总表为准）。**在各工作包通过 [工程契约 §8](../AGENTS.md#workflow) 的 Gate 1 审批前，不启动对应实现代码、不新增依赖、不执行数据库迁移。**
@@ -630,3 +630,38 @@ Phase 2 评审用真实浏览器与 Rust 桥复现 8 项数据丢失和 1 项撤
 - 按 ADR-010 自检：文件时间与标记只在 VFS 本地适配器处理，剪贴板归属判断在前端剪贴板模块，系统剪贴板读写仍在桌面壳。
 - 自测：先写失败用例再修复。`omniview-vfs` 26 项、引擎文件操作 9 项通过；类型检查、fmt、架构与七语种、`omniview-vfs` 与桌面壳 Clippy 通过。相关 Vitest 11 个文件 224 项中 222 项通过。`explorer.test.tsx` 的 2 项（50 ms 计时、窗口拉取条数）在并行运行时失败，单独运行该文件 3 轮均通过，改动前的代码单独运行也通过。
 - 未测：Windows 真机、真实系统剪贴板、真实跨盘移动（用同一条复制后删除的路径代替）、FAT 与网络盘。
+
+<a id="phase2-oss-paste"></a>
+### P2-43 · 画布粘贴与笔记导出风险 R6、R8 修复（2026-12-28，定向自测通过，按用户要求未跑全量，待 Windows 人工 QA）
+
+范围经用户确认。零新增依赖、零迁移、零 IPC 变更。[原依据](opensource-comparison.md#risks) · [人工清单](manual-qa.md#phase2-oss-paste)
+
+| 原问题 | 现行为 |
+| :--- | :--- |
+| R6 从 Excel 复制的单元格在画布上粘成图片 | 空白处和右键「粘贴到此处」得到可编辑表格，文字块内得到文字 |
+| R6 Word 等附带预览图的文字粘成图片 | 剪贴板同时有带格式的文字时取文字。截图、浏览器中单独复制的图片仍粘为图片 |
+| R8 Markdown 导出残留 `ov-att://`，无题注的缺失图片整块消失 | 写成指向 `assets/` 的图片链接，阅读器显示为缺图，把文件放回该位置即可恢复 |
+| R8 文字块另存为文件时，无题注的图片消失 | 原位置写入「[图片未包含]」，有题注的附上题注 |
+
+- 细节：只有整份内容是一张表，且文字行数与表格行数一致时才建表格。超过 200 行或 26 列、单个单元格、网页中夹有正文的表格按文字粘贴。
+- 取舍：Excel 区域不再能直接粘成图片，需要图片时在 Excel 中用「复制为图片」。图文混排时只取文字，图片不带入。
+- 未做：整页、整本导出的缺件数量提示需要给 `NotesExportResult` 加字段，属于 IPC 变更，待单独批准。`.ovnote` 导出缺件时仍无提示，重新导入后卡片标为缺失。
+- 按 ADR-010 自检：粘贴形式的判断集中在画布剪贴板模块，两处粘贴和右键菜单共用；缺图路径由导出模块决定。
+- 自测：先写失败用例再修复。`omniview-notes` 24 项、`phase2_e2e` 2 项、Clippy、fmt、架构与七语种、类型检查通过。相关 Vitest 与 P2-44 合并运行，24 个文件 443 项通过。三个旧测试的剪贴板夹具补上 `getData`，断言未改。
+- 未测：Windows 真机、真实 Excel、Word、WPS 剪贴板。
+
+<a id="phase2-oss-scan"></a>
+### P2-44 · 大目录继续扫描与慢搜索 R4、R5 修复（2026-12-28，定向自测通过，按用户要求未跑全量，待 Windows 人工 QA）
+
+范围经用户确认。零新增依赖、零迁移、零 IPC 变更。[原依据](opensource-comparison.md#risks) · [人工清单](manual-qa.md#phase2-oss-scan)
+
+| 原问题 | 现行为 |
+| :--- | :--- |
+| R4 目录达到内存上限后，点「继续」重扫却不多出任何项 | 不再提供「继续」，改为说明列出的数量，并提示用「粘贴路径并前往」打开未列出的项 |
+| R5 慢共享上的搜索让本地搜索一直等待 | 搜索最多同时运行 2 个，其中网络位置最多 1 个，本地搜索始终有名额 |
+
+- 取舍：两个本地搜索现在可以同时运行，机械盘上可能互相拖慢。内存上限未提高。
+- 限制：指向网络的本地目录联接按本地计。阻塞中的系统调用须等它返回才释放名额，与 EXP-65 相同。
+- 按 ADR-010 自检：名额与上限判断都在引擎，界面只按 `can_continue` 选择提示。
+- 自测：先写失败用例再修复。引擎目录测试 34 项、Clippy、fmt、架构与七语种通过。前端见 P2-43。
+- 未测：Windows 真机、真实慢速共享、真实超大目录、两个搜索并行时的磁盘开销。

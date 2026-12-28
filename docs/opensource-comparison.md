@@ -52,7 +52,7 @@ D/R/M 是本次调研引用号，便于讨论，不是新任务编号。缺陷�
 <a id="risks"></a>
 ## 2. 有代码依据，需验证后再定性
 
-**R1～R3 已在 [P2-42](phase2-roadmap.md#phase2-oss-transfer) 修复，待 [Windows 人工 QA](manual-qa.md#phase2-oss-transfer)。** 下表保留修复前的依据，源码行号对应调研基线。
+**R1～R3 已在 [P2-42](phase2-roadmap.md#phase2-oss-transfer) 修复，R4、R5 见 [P2-44](phase2-roadmap.md#phase2-oss-scan)，R6、R8 见 [P2-43](phase2-roadmap.md#phase2-oss-paste)，均待 Windows 人工 QA。R7 暂缓，R9 待真机。** 下表保留修复前的依据，源码行号对应调研基线。
 
 | 引用 | 当前依据、可能影响 | 最小验证与判断 | 启发 |
 | --- | --- | --- | --- |
