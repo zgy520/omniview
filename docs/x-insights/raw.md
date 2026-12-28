@@ -199,3 +199,14 @@ rustyfiles（github.com/gelenmedya/rustyfiles，23,704 star，MIT）：Rust 原�
 5. @developerAEC 12-29 凌晨 https://x.com/developerAEC/status/2137627040128057363 — colophon 0.2.0，终端电子书阅读器，支持 EPUB/Markdown/HTML/FB2/CBZ/TXT 及 pdftotext 读 PDF 文本，高亮/笔记/书签存纯 JSON，宽终端双栏，自承还粗糙（94 查看、1 回复）；作者自回补充 OPDS/PocketBook Cloud/KOReader kosync 等可选同步。已评论 https://x.com/jimzhang7/status/2137693701933535452
 
 生态要点：Blood 系原生应用（Bloodstone/BloodCam）继续以零 webview、个位数 MB、空闲内存当标题传播，体积对比表（Electron 118MB vs Tauri 1.19MB vs 原生 0.66MB）是强传播素材，Tauri 口径讲功能面与可维护；纯文件数据（Markdown/JSON）被当卖点讲，书签/会话存本地可查可备份可对位；发票 PDF 用无头 Chrome 是开发者共识痛点，PDF 本地处理叙事可借「不用一整个浏览器」；终端阅读器靠多格式+纯 JSON 数据+可选同步起号，EPUB 阅读的同步是可选而非默认的取舍被讲清。
+
+## 2026-12-29 07:32 轮主动评论收集（打开核实 5 条，已评论 4 条，1 条查 raw 已评跳过）
+
+选帖平衡流量与涨粉：高流量 3 条（10,843 / 约5,672 / 约1,135 查看）+ 小账号 1 条（204 查看），带项目链接 0 条，全部英文帖英文回；评论前查去重账本与 raw.md 已评链接并占位（07:48），候选 @stevedat 同帖查 raw.md 已评论过、本轮跳过未重复，逐条刷新确认 @jimzhang7 未评过，发布后均确认出现。云端登录正常，未被拦截，未点赞未关注。large log/log viewer、EPUB reader、screenshot tool、中文文件管理器/PDF/日志方向本轮无合适新帖（无关/已评/聚合推广）。
+
+1. @tarunvats33 12-28 14:53 https://x.com/tarunvats33/status/2137441668705980658 — One UI 9.5 的 My Files 可直接打开 DOCX/PPTX、无需装 Microsoft Office，PDF/TXT 此前已支持（10,843 查看、12 回复）；评论区希望再支持 Excel，也有人问 beta/APK。已评论 https://x.com/jimzhang7/status/2137697654104559864
+2. @0xProbabillity 12-29 03:54 https://x.com/0xProbabillity/status/2137638296104882414 — 吐槽 PDF 应用年费 70 美元只为改错字和签名，作者做 iPhone/iPad 免费 PDF 工具 Foldwell，无广告无订阅（约5,672 查看、2 回复）；评论问本地处理与 Mac/Android 版，关心隐私与跨平台。已评论 https://x.com/jimzhang7/status/2137697823143395385
+3. @Pureinfotech 12-29 01:56 https://x.com/Pureinfotech/status/2137608676919722174 — 回顾 Windows 11 在 2026 年变化：任务栏位置、开始菜单控制、文件资源管理器与搜索改进、恢复工具（约1,135 查看、2 回复）；评论一条吐槽系统仍臃肿、一条肯定任务栏回归。已评论 https://x.com/jimzhang7/status/2137698031331926155
+4. @SeanPedersen96 12-29 02:56 https://x.com/SeanPedersen96/status/2137623637720990019 — 把 Markdown WYSIWYG 编辑器 Marko 从 Tauri 移植到纯 C++，内存从 200MB+ 降到 20MB 以下（204 查看、1 回复）；评论分享 C++ 移植 Markdown/MDX 工具链经验。已评论 https://x.com/jimzhang7/status/2137698165432398157
+
+生态要点：手机文件管理器直接打开 Office 文档是高流量共鸣点，「附件就在原地打开、不用装整套 Office」是跨平台通用诉求，只读预览正好对位；PDF 年费订阅反感持续，免费无广告+本地处理是评论区先问的两点，跨平台追问紧随其后；Explorer 与 Search 改进被当 Windows 2026 正事讲，找文件+预览是系统级基本盘叙事；Tauri 内存被拿来和纯 C++ 对比（200MB+ vs 20MB 以下的个案说法），OmniView 内存口径宣传前先实测、不接个案数字。
