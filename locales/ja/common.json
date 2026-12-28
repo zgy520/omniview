@@ -579,6 +579,7 @@
     "md_remote_image_insecure_title": "安全でない (HTTP) 画像のため読み込みません: {host}",
     "md_search_hits_truncated_hint": "先頭 {count, number} 件のみ強調表示中 — 条件を絞ってください",
     "md_ctx_copy": "コピー",
+    "copy_too_large": "選択範囲が {limit} MiB を超えるため、コピーしませんでした。範囲を狭めてください。",
     "md_ctx_select_all": "本文をすべて選択",
     "md_ctx_find_selection": "選択した文字を検索",
     "md_ctx_open_link": "リンクを開く",

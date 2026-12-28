@@ -78,7 +78,7 @@ export function* measureTextSelection(
   const focus = backwards ? start : end;
   const rows = start.row === end.row ? [start.row] : root.querySelectorAll<HTMLElement>('[data-source-content]');
   let started = false;
-  let partial = false;
+  let partial = root.hasAttribute('data-selection-clipped');
   let characters = 0;
   let lines = 0;
   let column = 1;

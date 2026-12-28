@@ -66,7 +66,8 @@ import { CsvTableView } from './text/CsvTableView';
 import { TextDiffPicker, TextDiffView, type DiffTarget } from './text/TextDiffView';
 import { subscribeTextDiff, takeTextDiff } from './explorer/compare';
 import { useCsvWindow } from './text/useCsvWindow';
-import { useMarkdownSourceSelection } from './text/useMarkdownSourceSelection';
+import { useSourceSelection } from './text/useSourceSelection';
+import { MAX_SOURCE_COPY_BYTES } from './text/utils/sourceCopy';
 import { DocumentPropertiesModal } from './DocumentPropertiesModal';
 import { ExportExcerptDialog } from './text/ExportExcerptDialog';
 import { TextPrintModal } from './text/TextPrintModal';
@@ -2046,9 +2047,11 @@ export function TextViewer({
     [recordView, csv.setStart, searchFilter.setFilterStartIndex, tail.setTailPaused, progress, applyProgramScrollTop],
   );
 
-  const sourceCopyFailed = useMarkdownSourceSelection(scrollRef, tab.doc_id, info,
-    viewMode === 'source' && info?.is_markdown && !sourceLocating && !diffTarget && !searchFilter.isFilterActive && !switchingEncoding
-      ? `${sourceWindowEpochRef.current}|${info.file_size}` : null, scrollByLines);
+  const sourceSelectable = viewMode === 'source' && !!info && !sourceLocating && !diffTarget &&
+    !searchFilter.isFilterActive && !switchingEncoding;
+  // A growing log keeps its selection: appended bytes do not move the ones before them.
+  const { error: sourceCopyError, actions: sourceActions } = useSourceSelection(scrollRef, tab.doc_id, info,
+    sourceSelectable ? `${sourceWindowEpochRef.current}|${info.is_markdown ? info.file_size : ''}` : null, scrollByLines);
 
   // Intercept vertical mouse wheel to scroll a predictable fixed number of lines regardless of file compression ratio.
   useEffect(() => {
@@ -2303,6 +2306,11 @@ export function TextViewer({
       if (ctx.mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'e' && !ctx.isEditable && !e.isComposing && onRequestEdit) {
         e.preventDefault();
         onRequestEdit({ line: startLine + 1, encoding: info?.encoding });
+        return true;
+      }
+      if (ctx.mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'a' && !ctx.isEditable &&
+          viewMode === 'source' && sourceActions.selectAll()) {
+        e.preventDefault();
         return true;
       }
       if (ctx.mod && e.key.toLowerCase() === 'f') {
@@ -3535,7 +3543,11 @@ export function TextViewer({
           {t('text_viewer.gzip_incomplete', { reason: incompleteGzip })}
         </div>
       )}
-      {sourceCopyFailed && <div role="alert" className="px-3 py-1 text-xs">{t('office_viewer.copy_failed')}</div>}
+      {sourceCopyError && <div role="alert" data-testid="source-copy-error" className="min-w-0 shrink-0 wrap-anywhere px-3 py-1 text-xs">
+        {sourceCopyError === 'too_large'
+          ? t('text_viewer.copy_too_large', { limit: MAX_SOURCE_COPY_BYTES / (1024 * 1024) })
+          : t('office_viewer.copy_failed')}
+      </div>}
       {/* Tail Truncation / Rotation Notice */}
       {tail.tailNotice && (
         <div
@@ -3671,7 +3683,7 @@ export function TextViewer({
                   clientX: rect.x + 16, clientY: rect.y + rect.height / 2 }));
               }}
               onCopy={(event) => {
-                if (viewMode !== 'source' || !adaptiveCaps.isLogProfile ||
+                if (event.defaultPrevented || viewMode !== 'source' || !adaptiveCaps.isLogProfile ||
                     sourceLocating || logFixedPrefix.mode === 'off') return;
                 const copied = readFixedLogCopy(event.currentTarget);
                 if (copied === null) return;
@@ -4013,18 +4025,8 @@ export function TextViewer({
         onToggleWrap={() => { progress.accept(); setWrap(w => !w); }}
         onFind={handleFindText}
         onBookmark={bookmarkSuite.available ? bookmarkSuite.handleToggleBookmark : undefined}
-        onSelectAll={contextMenu && info?.indexing_complete && !searchFilter.isFilterActive &&
-          totalLines > 0 && lines.length === totalLines && scrollRef.current?.querySelectorAll('[data-source-content]').length === totalLines &&
-          !scrollRef.current.querySelector('[data-truncated],[data-clipped-start],[data-gap-after]') ? () => {
-            const rows = scrollRef.current?.querySelectorAll('[data-source-content]');
-            if (!rows?.length) return;
-            const range = document.createRange();
-            range.setStartBefore(rows[0]);
-            range.setEndAfter(rows[rows.length - 1]);
-            const selection = document.getSelection();
-            selection?.removeAllRanges();
-            selection?.addRange(range);
-          } : undefined}
+        onSelectAll={sourceSelectable && totalLines > 0 && !incompleteGzip ? sourceActions.selectAll : undefined}
+        onCopySelection={sourceActions.copy}
         onHighlightSelection={searchFilter.handleAddHighlightRule}
         onQuickFilter={searchFilter.handleQuickFilter}
         onInspectLine={openInspector}

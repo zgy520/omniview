@@ -579,6 +579,7 @@
     "md_remote_image_insecure_title": "안전하지 않은(HTTP) 이미지라 불러오지 않음: {host}",
     "md_search_hits_truncated_hint": "처음 {count, number}개만 강조 표시합니다 — 검색어를 좁혀 보세요",
     "md_ctx_copy": "복사",
+    "copy_too_large": "선택 영역이 {limit} MiB를 초과하여 복사하지 않았습니다. 범위를 줄여 주세요.",
     "md_ctx_select_all": "본문 모두 선택",
     "md_ctx_find_selection": "선택한 텍스트 찾기",
     "md_ctx_open_link": "링크 열기",

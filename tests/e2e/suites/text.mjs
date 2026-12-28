@@ -308,6 +308,94 @@ export const text = [
     },
   },
   {
+    name: 'text-source-copy', checks: ['P2-47:4','P2-47:5'],
+    async run({ open, expect, wait, read, ctrl, right, hit }, app) {
+      const mouse = (type, pos, args) => app.send('Input.dispatchMouseEvent',{type,...pos,...args});
+      const field = n => `q('[data-source-content="${n}"]')`;
+      const pos = (line, offset) => read(`(() => {const w=document.createTreeWalker(${field(line)},NodeFilter.SHOW_TEXT);
+        let n,i=${offset}; while((n=w.nextNode())) {if(i<=n.length){const r=document.createRange();r.setStart(n,i);r.collapse(true);
+          const b=r.getBoundingClientRect();return {x:b.left+.1,y:b.top+b.height/2};}i-=n.length;}})()`);
+      const press = async (at, args = {}) => {
+        await mouse('mousePressed',at,{button:'left',buttons:1,clickCount:1,...args});
+        await mouse('mouseReleased',at,{button:'left',clickCount:1,...args});
+      };
+      let copies = 0;
+      const copied = async (label, wanted) => {
+        copies++;
+        await wait(`window.qaCopies.length===${copies}`, label);
+        const text = await read(`window.qaCopies[${copies-1}].text`);
+        if (text !== wanted) throw Error(`${label}: copied ${text.length} characters instead of ${wanted.length}`);
+      };
+      const first = () => read(`Number(q('[data-source-content]').dataset.sourceContent)+3`);
+
+      const records = Array.from({length: 900}, (_, i) => `row ${i} 中文🙂 sample text${i%3 ? '\r\n' : '\n'}`);
+      const body = i => records[i].trimEnd();
+      await writeFile(join(app.dir,'plain.txt'), records.join(''));
+      await open('plain.txt'); await wait(`visible(${field(2)})`);
+      await ctrl('a'); await ctrl('c');
+      await copied('Select All right after opening copies the whole file and nothing else', records.join(''));
+
+      const start = await pos(2,4);
+      await mouse('mousePressed',start,{button:'left',buttons:1,clickCount:1});
+      await mouse('mouseWheel',start,{deltaX:0,deltaY:6000,buttons:1});
+      await wait(`!${field(2)}`);
+      const n = await first(), end = await pos(n,5);
+      await mouse('mouseMoved',end,{button:'left',buttons:1});
+      await mouse('mouseReleased',end,{button:'left',clickCount:1});
+      const expected = records.slice(2,n).join('').slice(4)+body(n).slice(0,5);
+      await right(field(n - 1)); await hit('ctx-copy-selection');
+      await copied('the menu copies a drag across several screens', expected);
+      await ctrl('c');
+      await copied('the selection survives the menu', expected);
+
+      await press(end);
+      await mouse('mouseWheel',end,{deltaX:0,deltaY:3000});
+      await wait(`!${field(n)}`);
+      const m = await first();
+      await press(await pos(m,3),{modifiers:8});
+      await ctrl('c');
+      await copied('Shift+click extends from the last click', records.slice(n,m).join('').slice(5)+body(m).slice(0,3));
+
+      const word = await pos(m,body(m).indexOf('sample')+2);
+      await press(word); await press(word,{clickCount:2});
+      // Windows includes the space after a double-clicked word.
+      const picked = await read('getSelection().toString()');
+      if (picked.trim() !== 'sample') throw Error(`Double click selected ${JSON.stringify(picked)}`);
+      await mouse('mouseWheel',word,{deltaX:0,deltaY:3000});
+      await wait(`!${field(m)}`);
+      await ctrl('c');
+      await copied('a double-clicked word stays selected off screen', picked);
+
+      await right(field(await first())); await hit('ctx-select-all'); await ctrl('c');
+      await copied('Select All from the menu covers a long file', records.join(''));
+
+      const logs = Array.from({length: 700}, (_, i) => `2026-01-01T10:00:00Z INFO worker-${i} finished\n`).join('');
+      await writeFile(join(app.dir,'service.log'), logs);
+      await open('service.log'); await wait(`tab('service.log') && text(${field(1)}).includes('worker-1 ')`);
+      await ctrl('a'); await ctrl('c');
+      await copied('a log with pinned columns copies its original text', logs);
+
+      // Following a log: new lines must not drop or change what is selected.
+      await hit('tail-toggle-btn');
+      await wait(`!${field(1)} && !!q('[data-source-content="699"]')`, 'tail at the end');
+      const from = await pos(697,3), to = await pos(698,10);
+      await mouse('mousePressed',from,{button:'left',buttons:1,clickCount:1});
+      await mouse('mouseMoved',to,{button:'left',buttons:1});
+      await mouse('mouseReleased',to,{button:'left',clickCount:1});
+      await appendFile(join(app.dir,'service.log'), '2026-01-01T10:00:01Z INFO appended\n'.repeat(40));
+      await wait(`visible(id('tail-paused-banner'))`, 'new lines noticed', 8000);
+      await ctrl('c');
+      const line = n => `2026-01-01T10:00:00Z INFO worker-${n} finished\n`;
+      await copied('appended lines leave the selection alone', line(697).slice(3)+line(698).slice(0,10));
+
+      await writeFile(join(app.dir,'huge.txt'), Buffer.alloc(65*1024*1024, 'a line of a very long file\n'));
+      await open('huge.txt'); await wait(`tab('huge.txt') && text(${field(1)}).includes('very long file')`);
+      await ctrl('a'); await ctrl('c');
+      await expect('a selection over the limit is refused with a reason', `text(id('source-copy-error')).includes('64 MiB')`);
+      await expect('one copy per command', `window.qaCopies.length===${copies}`);
+    },
+  },
+  {
     name: 'gzip-budget', checks: ['LOG-02:2'], heavy: true,
     async run({ open, expect, ctrl }, app) {
       samples(app,'gzip');

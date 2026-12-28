@@ -197,7 +197,7 @@ pub struct TextViewerSession {
     gzip: Option<GzipStatus>,
     cr_only: bool,
     /// Before CR normalization; used only to disambiguate original LF vs CR when copying.
-    md_cr_original: Option<Arc<dyn ResourceHandle>>,
+    cr_original: Option<Arc<dyn ResourceHandle>>,
     mime_or_ext: String,
     storage: RwLock<TextStorage>,
     /// Bumped (under the storage write lock) on every change of the decoded content.
@@ -606,7 +606,7 @@ impl TextViewerSession {
         let mode = crate::index::NewlineMode::from_encoding(&detected_encoding);
         let cr_only =
             crate::index::detect_line_ending(&sample, &detected_encoding) == TextLineEnding::Cr;
-        let md_cr_original = (cr_only && is_markdown).then(|| Arc::clone(&handle));
+        let cr_original = cr_only.then(|| Arc::clone(&handle));
         let handle: Arc<dyn ResourceHandle> = if cr_only {
             Arc::new(CrSource(handle, mode))
         } else {
@@ -648,7 +648,7 @@ impl TextViewerSession {
                 handle,
                 gzip,
                 cr_only,
-                md_cr_original,
+                cr_original,
                 mime_or_ext: ext_lower,
                 storage: RwLock::new(TextStorage::Small(small)),
                 content_rev: AtomicU64::new(0),
@@ -683,7 +683,7 @@ impl TextViewerSession {
             handle,
             gzip,
             cr_only,
-            md_cr_original,
+            cr_original,
             mime_or_ext: ext_lower,
             storage: RwLock::new(TextStorage::Large(Arc::new(large))),
             content_rev: AtomicU64::new(0),
@@ -2566,14 +2566,11 @@ fn read_bounded_prefix(handle: &dyn ResourceHandle) -> Result<Vec<u8>, AppError>
 }
 
 impl TextViewerSession {
-    fn markdown_source_window(
+    fn source_window_bytes(
         &self,
         window: &str,
         cancel: &CancelToken,
     ) -> Result<AssetPayload, AppError> {
-        if !self.is_markdown {
-            return Err(AppError::unsupported_format());
-        }
         if cancel.is_cancelled() {
             return Err(AppError::resource_status_error("cancelled", true));
         }
@@ -2613,7 +2610,7 @@ impl TextViewerSession {
         if frame.len() != 8 + len || self.content_rev.load(Ordering::Acquire) != rev {
             return Err(AppError::resource_status_error("source_changed", true));
         }
-        if let Some(original) = &self.md_cr_original {
+        if let Some(original) = &self.cr_original {
             // A sample classified as classic CR may contain LF or CRLF later.
             // Never guess which LF bytes the indexing adapter actually converted.
             use std::io::{Seek, SeekFrom};
@@ -2671,7 +2668,7 @@ impl AssetProvider for TextViewerSession {
     ) -> Result<AssetPayload, AppError> {
         let trimmed = sub_path.trim_start_matches('/');
         if let Some(window) = trimmed.strip_prefix("md-source/") {
-            return self.markdown_source_window(window, &ctx.cancel);
+            return self.source_window_bytes(window, &ctx.cancel);
         }
         if let Some(id) = trimmed.strip_prefix("diff-window/") {
             let diff = self.diff.lock().unwrap_or_else(|p| p.into_inner());
@@ -4761,7 +4758,22 @@ mod tests {
         ] {
             assert!(session.read_asset(route, None, &ctx).is_err());
         }
-        assert!(plain.read_asset("md-source/15/0/1", None, &ctx).is_err());
+        // Source windows serve every text format; only the rendered HTML is Markdown's own.
+        let page = plain.read_asset("md-source/15/2/13", None, &ctx).unwrap();
+        assert_eq!(&page.bytes[8..], b"not markdown\n");
+        assert!(plain.read_asset("md-source/16/0/1", None, &ctx).is_err());
+
+        let classic = b"one\rtwo\rthree\nfour";
+        let mixed = TextViewerSession::open(
+            Arc::new(MemHandle {
+                uri: ResourceUri::parse("file:///D:/classic.txt").unwrap(),
+                data: Arc::new(classic.to_vec()),
+            }),
+            "txt",
+        )
+        .expect("open classic txt");
+        let page = mixed.read_asset("md-source/18/0/18", None, &ctx).unwrap();
+        assert_eq!(&page.bytes[8..], classic);
     }
 
     #[test]
@@ -4773,12 +4785,12 @@ mod tests {
         assert!(session.large_storage().is_some());
         let path = format!("{size}/{}/{}", size - tail.len(), tail.len());
         let frame = session
-            .markdown_source_window(&path, &CancelToken::new())
+            .source_window_bytes(&path, &CancelToken::new())
             .unwrap();
         assert_eq!(&frame.bytes[8..], tail.as_bytes());
         let cancel = CancelToken::new();
         cancel.cancel();
-        assert!(session.markdown_source_window(&path, &cancel).is_err());
+        assert!(session.source_window_bytes(&path, &cancel).is_err());
     }
 
     #[test]

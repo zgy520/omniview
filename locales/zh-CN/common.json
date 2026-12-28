@@ -579,6 +579,7 @@
     "md_remote_image_insecure_title": "不安全（HTTP）图片，未加载：{host}",
     "md_search_hits_truncated_hint": "仅高亮前 {count, number} 处匹配，建议缩小关键词",
     "md_ctx_copy": "复制",
+    "copy_too_large": "所选内容超过 {limit} MiB，未复制。请缩小范围。",
     "md_ctx_select_all": "全选正文",
     "md_ctx_find_selection": "查找选中文字",
     "md_ctx_open_link": "打开链接",

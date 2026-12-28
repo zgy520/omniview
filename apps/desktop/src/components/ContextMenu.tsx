@@ -245,6 +245,23 @@ export function ContextMenu({ menuRef, x, y, testId, label, children, onClose }:
 
   useEffect(() => () => cancelClose(), [cancelClose]);
 
+  // Every menu closes on a press outside it or when the window loses focus. Capture phase:
+  // a surface that stops the event (editor, canvas, title bar) must not keep the menu open.
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  useEffect(() => {
+    const onPointerDown = (e: Event) => {
+      if (!(e.target instanceof Node && menuRef.current?.contains(e.target))) onCloseRef.current();
+    };
+    const onBlur = () => onCloseRef.current();
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [menuRef]);
+
   useEffect(() => {
     cancelClose();
     openIdRef.current = null;

@@ -103,7 +103,8 @@ export function buildCsvWindowUrl(docId: number, assetId: string): string {
   return `${origin}/text/${docId}/csv-window/${encodeURIComponent(assetId)}`;
 }
 
-export function buildMarkdownSourceUrl(docId: number, size: number, offset: number, length: number): string {
+/** Original bytes of any open text document. The route keeps its first name, `md-source`. */
+export function buildTextSourceUrl(docId: number, size: number, offset: number, length: number): string {
   const origin = isWindowsWebViewOrigin() ? 'http://omniview-asset.localhost' : 'omniview-asset://localhost';
   return `${origin}/text/${docId}/md-source/${size}/${offset}/${length}`;
 }

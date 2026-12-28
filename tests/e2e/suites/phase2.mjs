@@ -168,6 +168,113 @@ export const phase2 = [
     },
   },
   {
+    name: 'phase2-editor-selection-visible',
+    checks: ['P2-47:1', 'P2-47:2', 'P2-47:3'],
+    async run(ui, app) {
+      const original = 'alpha beta gamma';
+      await editFixture(ui, app, 'select.txt', original);
+      // The selection is painted below the text, so the caret line's own colour covers it.
+      const painted = () => ui.read(`(() => { ${CONTRAST_CHECK_FN}
+        const color = (el, prop) => parseRgb(getComputedStyle(el)[prop]);
+        const over = (top, base) => top[3] === 0 ? base
+          : [0, 1, 2].map(i => top[i] * top[3] + base[i] * (1 - top[3])).concat(1);
+        const ratio = (a, b) => { const x = relLum(a), y = relLum(b);
+          return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+        const page = color(q('.cm-editor'), 'backgroundColor');
+        const mark = q('.cm-selectionBackground'), line = color(q('.cm-activeLine'), 'backgroundColor');
+        if (!mark) return null;
+        const selected = over(line, over(color(mark, 'backgroundColor'), page));
+        return { edge: ratio(selected, over(line, page)), text: ratio(color(q('.cm-content'), 'color'), selected) };
+      })()`);
+      for (const theme of ['light', 'paper', 'sepia', 'dark']) {
+        await ui.ctrl(',');
+        await ui.hit(`settings-theme-${theme}`);
+        await ui.key('Escape');
+        await ui.wait(`document.documentElement.dataset.theme === '${theme}'`);
+        await ui.click("q('.cm-line')");
+        await ui.ctrl('a');
+        for (const state of ['focused', 'menu open']) {
+          if (state === 'menu open') await ui.right("q('.cm-line')");
+          await ui.wait("!!q('.cm-selectionBackground')", 'selection drawn');
+          const seen = await painted();
+          if (!seen || seen.edge < 1.2 || seen.text < 4.5) {
+            throw Error(`${theme}, ${state}: selection not readable on the caret line: ${JSON.stringify(seen)}`);
+          }
+        }
+        await ui.key('Escape');
+        ui.steps.push(`${theme}: selected text stands out and stays readable`);
+      }
+      // A real drag over the middle word, then copy from the menu opened on that word.
+      const word = await ui.read(`(() => { const range = document.createRange();
+        const node = document.createTreeWalker(q('.cm-line'), NodeFilter.SHOW_TEXT).nextNode();
+        range.setStart(node, 6); range.setEnd(node, 10);
+        const r = range.getBoundingClientRect(); return { x1: r.left, x2: r.right, y: r.top + r.height / 2 }; })()`);
+      const mouse = (type, x, args) => app.send('Input.dispatchMouseEvent', { type, x, y: word.y, ...args });
+      // Pressing on text that is already selected would drag that text instead of selecting.
+      await ui.key('End');
+      await ui.wait("!q('.cm-selectionBackground')", 'selection cleared');
+      await mouse('mousePressed', word.x1 + 1, { button: 'left', buttons: 1, clickCount: 1 });
+      for (const x of [(word.x1 + word.x2) / 2, word.x2 - 1]) await mouse('mouseMoved', x, { button: 'left', buttons: 1 });
+      await mouse('mouseReleased', word.x2 - 1, { button: 'left', clickCount: 1 });
+      const centre = (word.x1 + word.x2) / 2;
+      await mouse('mousePressed', centre, { button: 'right', buttons: 2, clickCount: 1 });
+      await mouse('mouseReleased', centre, { button: 'right', clickCount: 1 });
+      await ui.hit('editor-ctx-copy');
+      await ui.wait('window.qaCopies.length > 0', 'copied text');
+      const copied = await ui.read('window.qaCopies.at(-1).text');
+      if (copied !== 'beta') throw Error(`Dragging over "beta" copied ${JSON.stringify(copied)}`);
+      ui.steps.push('dragging over a word copies exactly that word');
+      // Toolbar buttons must not take the keyboard away from the text.
+      await ui.hit('editor-wrap-toggle-btn');
+      await ui.expect('the text keeps the focus after a toolbar click', "active() === q('.cm-content')");
+      await ui.ctrl('a');
+      await ui.type('replaced');
+      await ui.expect('Select All after a toolbar click covers the text only', "q('.cm-content').textContent === 'replaced'");
+      await ui.hit('editor-undo-btn');
+      await ui.expect('undo from the toolbar restores the text and keeps the focus',
+        `q('.cm-content').textContent === ${JSON.stringify(original)} && active() === q('.cm-content')`);
+    },
+  },
+  {
+    name: 'phase2-context-menu-dismiss',
+    checks: ['P2-47:6'],
+    async run(ui, app) {
+      const press = async (x, y, button = 'left') => {
+        await app.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button, clickCount: 1 });
+        await app.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button, clickCount: 1 });
+      };
+      const blank = (expr) => ui.read(`(() => { const r = ${expr}.getBoundingClientRect();
+        return { x: r.right - 60, y: r.bottom - 40 }; })()`);
+      await editFixture(ui, app, 'menu.txt', 'first line\nsecond line');
+      const editorMenu = "id('editor-context-menu')";
+      const openMenu = async () => {
+        await ui.right("q('.cm-line')");
+        await ui.wait(`visible(${editorMenu})`);
+      };
+      await openMenu();
+      const empty = await blank("q('.cm-scroller')");
+      await press(empty.x, empty.y);
+      await ui.expect('clicking empty editor space closes the menu and returns to the text',
+        `!${editorMenu} && active() === q('.cm-content')`);
+      await openMenu();
+      await ui.click("id('app-statusbar')");
+      await ui.expect('clicking the status bar closes the menu', `!${editorMenu}`);
+      await openMenu();
+      await press(empty.x, empty.y, 'right');
+      await ui.expect('a second right click leaves one menu', "all('[data-testid=editor-context-menu]').length === 1");
+      await ui.hit('editor-ctx-select-all');
+      await ui.expect('menu items still work', `!${editorMenu} && !!q('.cm-selectionBackground')`);
+      await ui.ctrl('w');
+      await ui.click("id('home-open-notes-btn')");
+      await ui.wait(`visible(id('notes-canvas-stage')) && !!q('[data-testid^="notes-page-item-"]')`);
+      await ui.right(`q('[data-testid^="notes-page-item-"]')`);
+      await ui.wait("visible(id('notes-tree-context-menu-page'))");
+      const paper = await blank("id('notes-canvas-stage')");
+      await press(paper.x, paper.y);
+      await ui.expect('clicking the page closes the menu of the notes list', "!id('notes-tree-context-menu-page')");
+    },
+  },
+  {
     name: 'phase2-editor-autosave-off',
     checks: ['P2-37:2'],
     async run(ui, app) {

@@ -579,6 +579,7 @@
     "md_remote_image_insecure_title": "不安全（HTTP）圖片，未載入：{host}",
     "md_search_hits_truncated_hint": "僅醒目提示前 {count, number} 處相符，建議縮小關鍵字",
     "md_ctx_copy": "複製",
+    "copy_too_large": "選取內容超過 {limit} MiB，未複製。請縮小範圍。",
     "md_ctx_select_all": "全選內文",
     "md_ctx_find_selection": "尋找選取的文字",
     "md_ctx_open_link": "開啟連結",

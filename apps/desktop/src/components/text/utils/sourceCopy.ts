@@ -1,5 +1,5 @@
 import type { TextDocumentInfo } from '../../../types/engine';
-import { buildMarkdownSourceUrl } from '../../../services/assets';
+import { buildTextSourceUrl } from '../../../services/assets';
 import { notifyBlockedSourceFromResponse } from '../../../services/externalChangeRegistry';
 
 export interface SourceCursor {
@@ -14,6 +14,13 @@ export function orderCursors(a: SourceCursor, b: SourceCursor): number {
   return a.line - b.line || a.byte - b.byte || a.offset - b.offset;
 }
 
+/** The clipboard holds the text in memory, so a multi-gigabyte log must be refused up front. */
+export const MAX_SOURCE_COPY_BYTES = 64 * 1024 * 1024;
+
+export function sourceCopyBytes(info: TextDocumentInfo, range: CopyRange): number {
+  return range === 'all' ? info.file_size : Math.abs(range.anchor.byte - range.focus.byte);
+}
+
 /** Fetch only on copy. A new decoder at each endpoint's byte base preserves the
  * same column origin as the displayed line. Never infer source bytes by re-encoding DOM text. */
 export async function readSourceCopy(docId: number, info: TextDocumentInfo, range: CopyRange, signal: AbortSignal): Promise<Blob> {
@@ -25,7 +32,7 @@ export async function readSourceCopy(docId: number, info: TextDocumentInfo, rang
     const decoder = new TextDecoder(info.encoding, { ignoreBOM: base !== 0 });
     for (let pos = base; pos < limit && units < takeUntil;) {
       const length = Math.min(limit - pos, 256 * 1024, (takeUntil - units) * 4 + 8);
-      const res = await fetch(buildMarkdownSourceUrl(docId, size, pos, length), { cache: 'no-store', signal });
+      const res = await fetch(buildTextSourceUrl(docId, size, pos, length), { cache: 'no-store', signal });
       if (!res.ok) {
         notifyBlockedSourceFromResponse(docId, res, signal);
         throw new Error('source_copy_read');

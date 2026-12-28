@@ -171,8 +171,9 @@ const editorTheme = EditorView.theme({
     color: 'var(--ov-muted)',
     borderInlineEnd: '1px solid var(--ov-border-subtle)',
   },
+  // The selection is painted below the text: an opaque line colour would hide it.
   '.cm-activeLine': {
-    backgroundColor: 'var(--ov-surface)',
+    backgroundColor: 'var(--ov-accent-soft)',
   },
   '.cm-activeLineGutter': {
     backgroundColor: 'var(--ov-surface)',
@@ -181,8 +182,9 @@ const editorTheme = EditorView.theme({
   '.cm-cursor, .cm-dropCursor': {
     borderLeftColor: 'var(--ov-fg)',
   },
-  '&.cm-focused .cm-selectionBackground, ::selection': {
-    backgroundColor: 'var(--ov-accent-soft)',
+  // The full path is needed to outrank CodeMirror's own colour for a focused editor.
+  '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, ::selection': {
+    background: 'var(--ov-selection)',
   },
   '.cm-panels': {
     backgroundColor: 'var(--ov-chrome)',
@@ -1530,7 +1532,11 @@ export function LightweightTextEditor({
         aria-label={t('shortcuts.group_editor')}
         className="ov-docbar flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-2 px-2 py-1 text-xs"
       >
-        <div className="flex min-w-0 flex-wrap items-center gap-0.5">
+        {/* A mouse click here must not take the keyboard focus away from the text. */}
+        <div
+          className="flex min-w-0 flex-wrap items-center gap-0.5"
+          onMouseDown={(e) => e.preventDefault()}
+        >
           <button
             type="button"
             data-testid="editor-save-btn"

@@ -579,6 +579,7 @@
     "md_remote_image_insecure_title": "Insecure (HTTP) image not loaded: {host}",
     "md_search_hits_truncated_hint": "Highlighting the first {count, number} matches — refine the search",
     "md_ctx_copy": "Copy",
+    "copy_too_large": "The selection exceeds {limit} MiB and was not copied. Select less text.",
     "md_ctx_select_all": "Select All",
     "md_ctx_find_selection": "Find Selection",
     "md_ctx_open_link": "Open Link",

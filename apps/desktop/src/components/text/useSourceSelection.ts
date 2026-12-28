@@ -1,10 +1,21 @@
-import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import type { TextDocumentInfo } from '../../types/engine';
-import { orderCursors, readSourceCopy, type CopyRange, type SourceCursor } from './utils/sourceCopy';
-import { sourcePoint, textLeaf } from './utils/textSelectionStats';
+import {
+  MAX_SOURCE_COPY_BYTES, orderCursors, readSourceCopy, sourceCopyBytes, type CopyRange, type SourceCursor,
+} from './utils/sourceCopy';
+import { readSourceSelection, sourcePoint, textLeaf } from './utils/textSelectionStats';
 
 const SOURCE = '[data-source-content]';
 const ROW = '[data-source-byte]';
+const EDGE = 6;
+
+export type SourceCopyError = 'failed' | 'too_large';
+
+interface SourceActions {
+  selectAll: () => boolean;
+  /** Copies the whole selection, including rows that are off screen. False without one. */
+  copy: () => boolean;
+}
 
 const byteBase = (text: HTMLElement) => Number(text.closest<HTMLElement>(ROW)?.dataset.sourceByte);
 
@@ -17,7 +28,7 @@ function hit(root: HTMLElement, x: number, y: number): SourceCursor | null {
   const rect = root.getBoundingClientRect();
   const py = Math.min(Math.max(y, rect.top + 1), rect.top + root.clientHeight - 1);
   const px = Math.min(Math.max(x, rect.left + 1), rect.left + root.clientWidth - 1);
-  const row = document.elementFromPoint(px, py)?.closest(ROW)?.querySelector<HTMLElement>(SOURCE);
+  const row = document.elementFromPoint?.(px, py)?.closest(ROW)?.querySelector<HTMLElement>(SOURCE);
   if (!row || !root.contains(row)) {
     const rows = root.querySelectorAll<HTMLElement>(SOURCE);
     const last = rows[rows.length - 1];
@@ -31,7 +42,7 @@ function hit(root: HTMLElement, x: number, y: number): SourceCursor | null {
 }
 
 /** Only the projection is a DOM selection. The anchor and focus survive removal of either row. */
-function paint(root: HTMLElement, range: CopyRange) {
+function paint(root: HTMLElement, range: CopyRange, totalLines: number) {
   const selection = root.ownerDocument.getSelection();
   if (!selection) return;
   const backwards = range !== 'all' && orderCursors(range.anchor, range.focus) > 0;
@@ -46,6 +57,10 @@ function paint(root: HTMLElement, range: CopyRange) {
     startRow ??= row;
     endRow = row;
   }
+  // The status bar counts the projection, so it must say when that is not everything.
+  root.toggleAttribute('data-selection-clipped', !startRow || !endRow ||
+    Number(startRow.dataset.sourceContent) > (lo?.line ?? 0) ||
+    Number(endRow.dataset.sourceContent) < (hi?.line ?? totalLines - 1));
   const first = startRow && textLeaf({ row: startRow, offset: lo?.byte === byteBase(startRow) ? lo.offset : 0 });
   const last = endRow && textLeaf({ row: endRow, offset: hi?.byte === byteBase(endRow) ? hi.offset : endRow.textContent?.length ?? 0 });
   if (first && last) {
@@ -55,24 +70,29 @@ function paint(root: HTMLElement, range: CopyRange) {
   } else if (root.contains(selection.anchorNode)) selection.removeAllRanges();
 }
 
-export function useMarkdownSourceSelection(rootRef: RefObject<HTMLDivElement | null>, docId: number,
+/** Selection over virtual source rows. A null `epoch` leaves selecting to the browser. */
+export function useSourceSelection(rootRef: RefObject<HTMLDivElement | null>, docId: number,
   info: TextDocumentInfo | null, epoch: string | null, scrollByLines: (n: number) => void) {
   const options = useRef({ info, scrollByLines });
   options.current = { info, scrollByLines };
   const repaint = useRef<(() => void) | null>(null);
-  const [failed, setFailed] = useState(false);
+  const actions = useRef<SourceActions | null>(null);
+  const [error, setError] = useState<SourceCopyError | null>(null);
   useLayoutEffect(() => {
-    setFailed(false);
+    setError(null);
     const root = rootRef.current;
     if (epoch === null || !root) return;
     let range: CopyRange | null = null;
+    let caret: SourceCursor | null = null; // Last plain click: where Shift+click starts.
+    let adopting = false; // The browser is selecting a word; take its result on release.
     let pointer: { x: number; y: number } | null = null;
     let edgeTimer: number | undefined;
     let pending: AbortController | undefined;
+    const draw = () => { if (range) paint(root, range, options.current.info?.total_lines ?? 0); };
     function refresh() {
       if (!root || !range) return;
       if (pointer && range !== 'all') range.focus = hit(root, pointer.x, pointer.y) ?? range.focus;
-      paint(root, range);
+      draw();
     }
     function release() {
       pointer = null;
@@ -82,43 +102,80 @@ export function useMarkdownSourceSelection(rootRef: RefObject<HTMLDivElement | n
     function clear() {
       release();
       range = null;
+      adopting = false;
+      root?.removeAttribute('data-selection-clipped');
     }
+    const selected = () => range === 'all' || (!!range && orderCursors(range.anchor, range.focus) !== 0);
+    const mounted = (at: SourceCursor) => !!root.querySelector(`[data-source-content="${at.line}"]`);
     const down = (e: MouseEvent) => {
       if (e.button !== 0) return;
       const r = root.getBoundingClientRect();
       if (e.clientX >= r.left + root.clientWidth || e.clientY >= r.top + root.clientHeight) return; // scrollbars
+      const extend = e.shiftKey ? (range && range !== 'all' ? range.anchor : caret) : null;
       clear();
-      if (e.detail > 1 || !(e.target instanceof Element) || e.target.closest('button,input,a,textarea')) return;
-      const anchor = hit(root, e.clientX, e.clientY);
-      if (!anchor) return;
+      if (!(e.target instanceof Element) || e.target.closest('button,input,a,textarea')) return;
+      if (e.detail === 2) {
+        adopting = true;
+        return;
+      }
+      const at = hit(root, e.clientX, e.clientY);
+      if (!at) return;
       e.preventDefault();
       root.focus({ preventScroll: true });
-      pointer = { x: e.clientX, y: e.clientY };
-      range = { anchor, focus: anchor };
-      paint(root, range);
+      const row = e.detail > 2 ? e.target.closest(ROW)?.querySelector<HTMLElement>(SOURCE) : null;
+      if (row) {
+        range = { anchor: cursor(row, 0), focus: cursor(row, row.textContent?.length ?? 0) };
+      } else {
+        pointer = { x: e.clientX, y: e.clientY };
+        range = { anchor: extend ?? at, focus: at };
+      }
+      draw();
     };
     const track = (e: MouseEvent) => {
+      if (adopting && e.type === 'mouseup') {
+        adopting = false;
+        const native = readSourceSelection(root);
+        if (native) {
+          const start = cursor(native.start.row, native.start.offset), end = cursor(native.end.row, native.end.offset);
+          range = native.backwards ? { anchor: end, focus: start } : { anchor: start, focus: end };
+          if (!selected()) range = null;
+        }
+        return;
+      }
       if (!pointer) return;
       pointer = { x: e.clientX, y: e.clientY };
       refresh();
       if (e.type === 'mouseup' || !(e.buttons & 1)) {
         release();
-        if (range && range !== 'all' && !orderCursors(range.anchor, range.focus)) range = null;
+        if (range && range !== 'all' && !selected()) {
+          caret = range.anchor;
+          range = null;
+        }
         return;
       }
       const r = root.getBoundingClientRect();
-      const step = e.clientY < r.top + 6 ? -1 : e.clientY >= r.top + root.clientHeight - 6 ? 1 : 0;
+      const dy = e.clientY < r.top + EDGE ? -1 : e.clientY >= r.top + root.clientHeight - EDGE ? 1 : 0;
+      const dx = e.clientX < r.left + EDGE ? -1 : e.clientX >= r.left + root.clientWidth - EDGE ? 1 : 0;
       window.clearInterval(edgeTimer);
-      if (step) edgeTimer = window.setInterval(() => options.current.scrollByLines(step), 45);
+      if (dx || dy) edgeTimer = window.setInterval(() => {
+        if (dy) options.current.scrollByLines(dy);
+        if (dx) {
+          root.scrollLeft += dx * 24;
+          refresh();
+        }
+      }, 45);
     };
-    const copy = (event: Event) => {
+    const copy = () => {
       const current = options.current.info;
-      if (!current || !range || (range !== 'all' && !orderCursors(range.anchor, range.focus))) return;
-      event.preventDefault();
+      if (!current || !range || !selected()) return false;
       pending?.abort();
+      if (sourceCopyBytes(current, range) > MAX_SOURCE_COPY_BYTES) {
+        setError('too_large');
+        return true;
+      }
       const task = new AbortController();
       pending = task;
-      setFailed(false);
+      setError(null);
       const snapshot = range === 'all' ? range : { ...range };
       const blob = readSourceCopy(docId, current, snapshot, task.signal);
       void (async () => {
@@ -131,44 +188,80 @@ export function useMarkdownSourceSelection(rootRef: RefObject<HTMLDivElement | n
           await navigator.clipboard.writeText(text);
         }
       })().catch(() => {
-        if (!task.signal.aborted) { setFailed(true); task.abort(); }
+        if (!task.signal.aborted) { setError('failed'); task.abort(); }
       });
       // Clipboard API may reject before it consumes the promised item.
       void blob.catch(() => {});
+      return true;
     };
+    const selectAll = () => {
+      clear();
+      root.focus({ preventScroll: true });
+      range = 'all';
+      draw();
+      return true;
+    };
+    const onCopy = (e: Event) => { if (copy()) e.preventDefault(); };
+    const extends_ = (e: KeyboardEvent) => e.shiftKey && !e.altKey && /^(Arrow|Home$|End$)/.test(e.key);
     const key = (e: KeyboardEvent) => {
-      if (e.target !== root || e.altKey || e.shiftKey) return;
+      if (e.target !== root) return;
+      if (range && extends_(e)) {
+        // The browser can only extend from an end that is on screen.
+        if (range === 'all' || !mounted(range.focus)) e.preventDefault();
+        return;
+      }
+      if (e.altKey || e.shiftKey) return;
       if (!(e.ctrlKey || e.metaKey)) {
         if (e.key === 'Escape' && range) { clear(); document.getSelection()?.removeAllRanges(); }
         return;
       }
       if (e.key.toLowerCase() === 'a') {
         e.preventDefault();
-        clear();
-        range = 'all';
-        paint(root, range);
-      } else if (e.key.toLowerCase() === 'c') copy(e);
+        selectAll();
+      } else if (e.key.toLowerCase() === 'c') onCopy(e);
     };
-    // A double click or keyboard selection remains native; a fresh interaction
-    // elsewhere cannot leave a stale logical selection owning the clipboard.
+    const keyExtended = () => {
+      const selection = root.ownerDocument.getSelection();
+      if (!range || range === 'all' || pointer || !selection?.focusNode || !mounted(range.focus)) return;
+      const point = sourcePoint(root, selection.focusNode, selection.focusOffset);
+      if (point) range.focus = cursor(point.row, point.offset);
+    };
+    const keyup = (e: KeyboardEvent) => { if (e.target === root && extends_(e)) keyExtended(); };
+    const focusout = (e: FocusEvent) => {
+      // Leaving the window, opening a menu or pressing a button keeps the visible selection.
+      if (root.ownerDocument.activeElement === root) return;
+      if (e.relatedTarget instanceof Element && e.relatedTarget.closest('button,[role="menu"]')) return;
+      clear();
+    };
+    // Text selected elsewhere owns the clipboard from then on.
+    const selectionChanged = () => {
+      const node = root.ownerDocument.getSelection()?.anchorNode;
+      if (range && node && !root.contains(node)) clear();
+    };
     root.addEventListener('mousedown', down);
     root.addEventListener('keydown', key);
-    root.addEventListener('copy', copy);
-    root.addEventListener('focusout', clear);
+    root.addEventListener('keyup', keyup);
+    root.addEventListener('copy', onCopy);
+    root.addEventListener('focusout', focusout);
+    root.ownerDocument.addEventListener('selectionchange', selectionChanged);
     window.addEventListener('mousemove', track);
     window.addEventListener('mouseup', track, true);
     // Users often switch straight to the paste target after Ctrl+C. The clipboard
     // write owns its snapshot; loss of window focus only ends the mouse gesture.
     window.addEventListener('blur', release);
     repaint.current = refresh;
+    actions.current = { selectAll, copy };
     return () => {
       pending?.abort();
       clear();
       repaint.current = null;
+      actions.current = null;
       root.removeEventListener('mousedown', down);
       root.removeEventListener('keydown', key);
-      root.removeEventListener('copy', copy);
-      root.removeEventListener('focusout', clear);
+      root.removeEventListener('keyup', keyup);
+      root.removeEventListener('copy', onCopy);
+      root.removeEventListener('focusout', focusout);
+      root.ownerDocument.removeEventListener('selectionchange', selectionChanged);
       window.removeEventListener('mousemove', track);
       window.removeEventListener('mouseup', track, true);
       window.removeEventListener('blur', release);
@@ -176,5 +269,9 @@ export function useMarkdownSourceSelection(rootRef: RefObject<HTMLDivElement | n
   }, [docId, epoch, rootRef]);
   // Rows and their tokenized children can both be replaced during a drag.
   useLayoutEffect(() => { repaint.current?.(); });
-  return failed;
+  const stable = useMemo<SourceActions>(() => ({
+    selectAll: () => actions.current?.selectAll() ?? false,
+    copy: () => actions.current?.copy() ?? false,
+  }), []);
+  return { error, actions: stable };
 }
