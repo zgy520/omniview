@@ -161,6 +161,39 @@ describe('which form of a copy is pasted (R6)', () => {
       expect(notesClient.ingestAttachment).not.toHaveBeenCalled();
       expect((await savedBlocks()).map((b) => b.block_type)).toEqual(['table']);
     });
+
+    // WebView2 asks in a bubble of its own. It holds the focus, so the read that asked fails
+    // with "Document is not focused" even when the answer was yes.
+    it.each([['granted', true], ['denied', false]] as const)('when the first question is %s', async (state, pastes) => {
+      const permissions = Object.getOwnPropertyDescriptor(navigator, 'permissions');
+      const focused = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+      const read = vi.fn()
+        .mockRejectedValueOnce(new DOMException('Document is not focused.', 'NotAllowedError'))
+        .mockResolvedValue([]);
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true, value: { read, readText: async () => 'from the menu' },
+      });
+      Object.defineProperty(navigator, 'permissions', { configurable: true, value: { query: async () => ({ state }) } });
+      try {
+        await openPage();
+        takeContextMenuContributions();
+        fireEvent.contextMenu(stage(), { clientX: 50, clientY: 50 });
+        await act(async () => { await takeContextMenuContributions().find((i) => i.id === 'canvas-paste-here')!.run(); });
+        await settle();
+        expect(document.querySelectorAll('[data-block-id]')).toHaveLength(0);
+        focused.mockReturnValue(true);
+        fireEvent.focus(window);
+        await settle();
+        await settle();
+        expect(document.querySelectorAll('[data-block-id]')).toHaveLength(pastes ? 1 : 0);
+        expect(Boolean(screen.queryByTestId('canvas-notice-error'))).toBe(!pastes);
+        expect(read).toHaveBeenCalledTimes(pastes ? 2 : 1);
+      } finally {
+        focused.mockRestore();
+        if (permissions) Object.defineProperty(navigator, 'permissions', permissions);
+        else Reflect.deleteProperty(navigator, 'permissions');
+      }
+    });
   });
 });
 

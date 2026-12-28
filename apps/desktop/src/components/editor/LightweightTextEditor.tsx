@@ -61,6 +61,7 @@ import { registerViewportFitController } from '../../utils/viewportFitRegistry';
 import { contributeViewerCommands } from '../../utils/commandRegistry';
 import { DISMISS_PRIORITY, registerDismissible, registerDocumentKeyHandler } from '../../utils/shortcut';
 import { appErrorI18nKey, normalizeAppError } from '../../utils/appError';
+import { readClipboard } from '../../utils/clipboardText';
 import { useAppStore } from '../../store/appStore';
 import type {
   EditorDiagnostic,
@@ -1124,7 +1125,7 @@ export function LightweightTextEditor({
     view.focus();
     try {
       if (action === 'paste') {
-        const text = await navigator.clipboard.readText();
+        const text = await readClipboard(() => navigator.clipboard.readText());
         if (text && stillCurrent()) {
           view.dispatch({ ...view.state.replaceSelection(text), userEvent: 'input.paste', scrollIntoView: true });
         }

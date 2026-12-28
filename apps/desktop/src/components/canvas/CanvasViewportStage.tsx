@@ -124,6 +124,7 @@ import { CanvasHistoryStack } from './canvasHistory';
 import { readingOrder } from './readingOrder';
 import { SpatialGridIndex } from './spatialIndex';
 import { useModalFocusTrap } from '../../utils/focusTrap';
+import { readClipboard } from '../../utils/clipboardText';
 import {
   DISMISS_PRIORITY,
   registerDismissible,
@@ -2693,7 +2694,7 @@ export function CanvasViewportStage({
             try {
               let html = '';
               if (typeof navigator.clipboard?.read === 'function') {
-                const items = await navigator.clipboard.read();
+                const items = await readClipboard(() => navigator.clipboard.read());
                 for (const item of items) {
                   const read = async (type: string) =>
                     item.types.includes(type) ? (await item.getType(type)).text() : '';
@@ -2716,7 +2717,7 @@ export function CanvasViewportStage({
                 }
               }
               if (typeof navigator.clipboard?.readText === 'function') {
-                const text = await navigator.clipboard.readText();
+                const text = await readClipboard(() => navigator.clipboard.readText());
                 if (!text.trim()) {
                   setNoticeError(t('notes.paste_failed'));
                   return;
