@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useTransientHint } from '../../hooks/useTransientHint';
+import { useCopyHint } from '../../hooks/useCopyHint';
 import { contributeContextMenuItems } from '../../utils/contextMenuContributions';
 import { useStructuredSurface } from './structuredBookmarks';
 import { useExcerptItem } from './textExcerpt';
@@ -69,7 +69,7 @@ export function IgnoreRulesView({
   const [testPath, setTestPath] = useState<string>('');
   const [testTargetMode, setTestTargetMode] = useState<'auto' | 'file' | 'dir'>('auto');
   const [highlightedLine, setHighlightedLine] = useState<number | null>(null);
-  const [copiedKey, showCopied] = useTransientHint<string>(1200);
+  const [copyHint, handleCopy] = useCopyHint(1200);
   const ruleRowRefs = useRef<Map<number, HTMLDivElement>>(new Map());
 
   const model = useMemo(() => {
@@ -111,11 +111,6 @@ export function IgnoreRulesView({
     if (collapsedSections.has(section.id)) setCollapsedSections(prev => { const next = new Set(prev); next.delete(section.id); return next; });
     return true;
   }, {scope: JSON.stringify([filterKind,filterQuery])});
-
-  const handleCopy = (key: string, text: string) => {
-    void navigator.clipboard?.writeText(text);
-    showCopied(key);
-  };
 
   const handleFocusRuleLine = (lineNumber: number) => {
     setFilterKind('all');
@@ -267,7 +262,7 @@ export function IgnoreRulesView({
               onClick={() => handleCopy(rule.id, rule.effectivePattern)}
               className="ov-btn-ghost h-5 px-1.5 text-[10px]"
             >
-              {copiedKey === rule.id ? t('text_viewer.json_copied') : t('text_viewer.md_copy_code')}
+              {copyHint?.key === rule.id ? copyHint.label : t('text_viewer.md_copy_code')}
             </button>
           </div>
         </div>
@@ -546,8 +541,8 @@ export function IgnoreRulesView({
                       }
                       className="ov-btn-ghost h-5 px-2 text-[10px]"
                     >
-                      {copiedKey === sec.id
-                        ? t('text_viewer.json_copied')
+                      {copyHint?.key === sec.id
+                        ? copyHint.label
                         : t('text_viewer.md_copy_code')}
                     </button>
                   </div>

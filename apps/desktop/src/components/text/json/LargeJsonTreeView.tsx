@@ -1,7 +1,7 @@
 import { contributeContextMenuItems } from '../../../utils/contextMenuContributions';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useTransientHint } from '../../../hooks/useTransientHint';
+import { useCopyHint } from '../../../hooks/useCopyHint';
 import { engineClient, nextEngineRequestId } from '../../../services/engineClient';
 import type {
   JsonLazyChild,
@@ -98,7 +98,7 @@ export function LargeJsonTreeView({
   const [branches, setBranches] = useState<Record<string, LazyBranchState>>({});
   const [selectedPath, setSelectedPath] = useState<JsonPathSegment[]>([]);
   const [hoveredContainerPath, setHoveredContainerPath] = useState<string | null>(null);
-  const [copiedMsg, flashCopied] = useTransientHint<string>(1400);
+  const [copyHint, copy] = useCopyHint(1400);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchCaseSensitive, setSearchCaseSensitive] = useState(false);
   const [searchLoading, setSearchLoading] = useState(false);
@@ -388,7 +388,7 @@ export function LargeJsonTreeView({
   };
 
   const excerptItem = useExcerptItem();
-  const handleCopyLazyNode = async (node: JsonLazyChild, pretty: boolean) => {
+  const handleCopyLazyNode = (node: JsonLazyChild, pretty: boolean) => copy('value', async () => {
     const slice = await engineClient.textJsonReadNode(
       docId,
       node.start_byte,
@@ -406,9 +406,8 @@ export function LargeJsonTreeView({
         // Keep exact raw slice
       }
     }
-    await navigator.clipboard?.writeText(out);
-    flashCopied(pretty ? 'pretty' : 'raw');
-  };
+    return out;
+  });
 
   const renderChildren = (
     branchKey: string,
@@ -475,7 +474,6 @@ export function LargeJsonTreeView({
                 onContextMenu={() => {
                   setSelectedPath(childSegments);
                   const group = { id: 'node-path', label: t('menu.copy_node_path') };
-                  const copy = (text: string) => void navigator.clipboard?.writeText(text).then(() => flashCopied(text)).catch(() => {});
                   contributeContextMenuItems([
                     { id: 'json-value', label: t('text_viewer.json_copy_value'), run: () => void handleCopyLazyNode(child, true) },
                     ...excerptItem(async () => {
@@ -484,8 +482,8 @@ export function LargeJsonTreeView({
                       );
                       return child.key !== null ? `${JSON.stringify(child.key)}: ${slice.content}` : slice.content;
                     }, { line: -1, byte: child.start_byte }),
-                    { id: 'json-path', group, label: t('text_viewer.json_copy_path'), run: () => copy(childPath) },
-                    { id: 'json-pointer', group, label: t('text_viewer.json_copy_pointer'), run: () => copy(childPointer) },
+                    { id: 'json-path', group, label: t('text_viewer.json_copy_path'), run: () => void copy('path', childPath) },
+                    { id: 'json-pointer', group, label: t('text_viewer.json_copy_pointer'), run: () => void copy('pointer', childPointer) },
                     ...(isContainer ? [{ id: 'json-toggle', label: t(isOpen ? 'explorer.collapse' : 'explorer.expand'), run: () => toggleNode(childKey, child) }] : []),
                   ]);
                 }}
@@ -565,8 +563,7 @@ export function LargeJsonTreeView({
                     data-testid={`lazy-copy-path-${childPath}`}
                     onClick={(e) => {
                       e.stopPropagation();
-                      void navigator.clipboard?.writeText(childPath);
-                      flashCopied(childPath);
+                      void copy('path', childPath);
                     }}
                     className="rounded border border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-1 text-[10px] text-[var(--ov-muted)] hover:text-[var(--ov-fg)]"
                   >
@@ -576,8 +573,7 @@ export function LargeJsonTreeView({
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      void navigator.clipboard?.writeText(childPointer);
-                      flashCopied(childPointer);
+                      void copy('pointer', childPointer);
                     }}
                     className="rounded border border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-1 text-[10px] text-[var(--ov-muted)] hover:text-[var(--ov-fg)]"
                   >
@@ -833,9 +829,9 @@ export function LargeJsonTreeView({
         >
           {formatJsonPath(selectedPath)}
         </span>
-        {copiedMsg && (
+        {copyHint && (
           <span className="ms-auto rounded bg-[var(--ov-accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--ov-fg)]">
-            {t('text_viewer.json_copied')}
+            {copyHint.label}
           </span>
         )}
       </div>

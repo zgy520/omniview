@@ -36,6 +36,7 @@ import {
   MarkdownChunkedView,
   type ChunkedNavigationHandle,
 } from './MarkdownChunkedView';
+import { writeClipboardText } from '../../utils/clipboardText';
 import { useModalFocusTrap } from '../../utils/focusTrap';
 import { resolveMarkdownAnchor } from './utils/markdownAnchors';
 import {
@@ -358,6 +359,7 @@ export function MarkdownViewerPane({
 
   const copyLabel = t('text_viewer.md_copy_code');
   const copiedLabel = t('text_viewer.json_copied');
+  const copyFailedLabel = t('text_viewer.inspector_copy_failed');
   const plainTextLabel = t('text_viewer.md_code_plain_text');
   const footnotesLabel = t('text_viewer.md_footnotes_title');
   const backrefLabel = t('text_viewer.md_footnote_backref');
@@ -678,25 +680,29 @@ export function MarkdownViewerPane({
     }
     // One listener for every copy button; the code is read when it is copied.
     const copyTimers = new Map<HTMLButtonElement, number>();
+    let copyActive = true;
     const onCopyClick = (e: MouseEvent) => {
       const target = e.target instanceof Element ? e.target : null;
       const btn = target?.closest<HTMLButtonElement>('button[data-testid="md-code-copy-btn"]');
       if (!btn || !article.contains(btn)) return;
       const code = btn.closest('.ov-md-code-wrap')?.querySelector('pre code');
-      void navigator.clipboard?.writeText(code?.textContent ?? '');
-      btn.textContent = copiedLabel;
-      const previous = copyTimers.get(btn);
-      if (previous !== undefined) window.clearTimeout(previous);
-      copyTimers.set(
-        btn,
-        window.setTimeout(() => {
-          btn.textContent = copyLabel;
-          copyTimers.delete(btn);
-        }, 1200),
-      );
+      void writeClipboardText(code?.textContent ?? '').then((ok) => {
+        if (!copyActive) return;
+        btn.textContent = ok ? copiedLabel : copyFailedLabel;
+        const previous = copyTimers.get(btn);
+        if (previous !== undefined) window.clearTimeout(previous);
+        copyTimers.set(
+          btn,
+          window.setTimeout(() => {
+            btn.textContent = copyLabel;
+            copyTimers.delete(btn);
+          }, 1200),
+        );
+      });
     };
     article.addEventListener('click', onCopyClick);
     cleanups.push(() => {
+      copyActive = false;
       article.removeEventListener('click', onCopyClick);
       for (const timer of copyTimers.values()) window.clearTimeout(timer);
     });
@@ -808,6 +814,7 @@ export function MarkdownViewerPane({
     html,
     copyLabel,
     copiedLabel,
+    copyFailedLabel,
     plainTextLabel,
     footnotesLabel,
     backrefLabel,

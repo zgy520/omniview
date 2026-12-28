@@ -6,7 +6,7 @@ import {
   DEFAULT_DISPLAY_PREFS, parseDisplayPrefsStore, withDisplayPrefs, type DisplayPrefsStore,
 } from '../components/explorer/displayPrefs';
 import { ExplorerView, type ExplorerViewProps } from '../components/explorer/ExplorerView';
-import { engineFilterQuery } from '../components/explorer/filterSyntax';
+import { engineFilterQuery, parseFilterQuery } from '../components/explorer/filterSyntax';
 import { clearExplorerSessions } from '../components/explorer/sessionCache';
 import type { ExplorerItem } from '../generated/core';
 import { initI18nWithManifest } from '../i18n';
@@ -1280,5 +1280,22 @@ describe('EXP-33 defects found in daily use', () => {
     expect(engineFilterQuery('date:2026-12-23')).toBe(`modified:@${start},${end}`);
     // Quoted text and everything else stays literal.
     expect(engineFilterQuery('"modified:2026-12-23" *.pdf')).toBe('"modified:2026-12-23" *.pdf');
+  });
+
+  it('a day the calendar does not have is reported, not moved to another day (D1)', () => {
+    for (const token of ['modified:2026-02-29', 'date:2026-04-31', 'modified:2026-13-01', 'modified:>=2026-01-00', 'date:2100-02-29']) {
+      expect(parseFilterQuery(token), token).toMatchObject({ conditions: [], invalid: [token] });
+      expect(engineFilterQuery(`a ${token}`)).toBe(`a ${token}`);
+    }
+    for (const [token, y, m, d] of [
+      ['modified:2024-02-29', 2024, 1, 29], ['date:2026-12-31', 2026, 11, 31],
+      // Clock changes in Europe and the US: a day may last 23 or 25 hours.
+      ['modified:2026-03-29', 2026, 2, 29], ['modified:2026-11-01', 2026, 10, 1],
+    ] as const) {
+      expect(parseFilterQuery(token).invalid, token).toEqual([]);
+      const [start, end] = [new Date(y, m, d), new Date(y, m, d + 1)].map((x) => x.getTime() / 1000);
+      expect(engineFilterQuery(token)).toBe(`modified:@${start},${end}`);
+    }
+    expect(engineFilterQuery('"modified:2026-02-29"')).toBe('"modified:2026-02-29"');
   });
 });

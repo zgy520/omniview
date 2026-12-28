@@ -304,7 +304,8 @@ describe('TextViewer Rich Views: Syntax Highlight, JSON Tree, CSV Sticky Header,
     const setTimeoutSpy = vi.spyOn(window, 'setTimeout');
     fireEvent.click(screen.getByTestId('csv-cell-copy-btn'));
     expect(writeText).toHaveBeenCalledWith('Tokyo, JP');
-    // The "copied" feedback ends on a timer of its own.
+    // The "copied" feedback starts once the clipboard has answered and ends on a timer of its own.
+    expect(await screen.findByText('Copied')).toBe(screen.getByTestId('csv-cell-copy-btn'));
     const feedbackCall = setTimeoutSpy.mock.calls.findIndex(([, delay]) => delay === 1200);
     expect(feedbackCall).toBeGreaterThanOrEqual(0);
     const feedbackTimer = setTimeoutSpy.mock.results[feedbackCall]?.value;
@@ -446,6 +447,10 @@ describe('TextViewer Rich Views: Syntax Highlight, JSON Tree, CSV Sticky Header,
     expect(screen.getByTestId('md-code-lang-badge')).toHaveTextContent('ts');
     fireEvent.click(screen.getByTestId('md-code-copy-btn'));
     expect(writeText).toHaveBeenCalledWith('const x = 1;\n');
+    await waitFor(() => expect(screen.getByTestId('md-code-copy-btn')).toHaveTextContent('Copied'));
+    writeText.mockRejectedValueOnce(new Error('denied'));
+    fireEvent.click(screen.getByTestId('md-code-copy-btn'));
+    await waitFor(() => expect(screen.getByTestId('md-code-copy-btn')).toHaveTextContent('Copy failed'));
   });
 
   it('supports Markdown P0+P1 reader features: frontmatter, alerts, local image lightbox, width modes, TOC filter, in-reader search, print, and truncation banner', async () => {

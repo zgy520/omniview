@@ -15,7 +15,7 @@ import {
   type JsonPathSegment,
 } from './utils/jsonAst';
 import { ContextMenu, MenuGroup } from '../ContextMenu';
-import { useTransientHint } from '../../hooks/useTransientHint';
+import { useCopyHint } from '../../hooks/useCopyHint';
 import { evaluateJsonPath } from './utils/jsonPath';
 import {
   astSerializedByteLength,
@@ -59,7 +59,7 @@ interface VisibleTreeRow {
   expanded: boolean;
   embeddedRoot: JsonAstNode | null;
   embeddedExpanded: boolean;
-  isShowMore?: { containerPath: string; remaining: number };
+  isShowMore?: { remaining: number };
   closingBrace?: { char: '}' | ']'; ownerPath: string };
 }
 
@@ -120,41 +120,41 @@ function astMatchesNeedle(
   }
 }
 
-function collectContainerPaths(
-  node: JsonAstNode,
-  segments: JsonPathSegment[],
-  depth: number,
-  maxDepth: number,
-  out: Set<string>,
-) {
-  if (depth >= maxDepth) return;
-  const path = formatJsonPath(segments);
-  if (node.kind === 'object' && node.entries && node.entries.length > 0) {
-    out.add(path);
-    for (const entry of node.entries) {
-      collectContainerPaths(entry.value, [...segments, entry.key], depth + 1, maxDepth, out);
-    }
-  } else if (node.kind === 'array' && node.items && node.items.length > 0) {
-    out.add(path);
-    for (let i = 0; i < node.items.length; i += 1) {
-      collectContainerPaths(node.items[i], [...segments, i], depth + 1, maxDepth, out);
-    }
-  }
+/**
+ * Expansion and paging belong to the parsed node, not to its path: two keys of the same
+ * name share one path. Nodes are immutable and live as long as the parsed document.
+ */
+function collectContainers(node: JsonAstNode, maxDepth: number, out: Set<JsonAstNode>) {
+  if (maxDepth <= 0) return;
+  const children = node.entries?.map((entry) => entry.value) ?? node.items ?? [];
+  if (children.length === 0) return;
+  out.add(node);
+  for (const child of children) collectContainers(child, maxDepth - 1, out);
 }
 
-function collectSubtreePaths(node: JsonAstNode, segments: JsonPathSegment[], out: Set<string>) {
-  const path = formatJsonPath(segments);
-  if (node.kind === 'object' && node.entries) {
-    out.add(path);
-    for (const entry of node.entries) {
-      collectSubtreePaths(entry.value, [...segments, entry.key], out);
-    }
-  } else if (node.kind === 'array' && node.items) {
-    out.add(path);
-    for (let i = 0; i < node.items.length; i += 1) {
-      collectSubtreePaths(node.items[i], [...segments, i], out);
-    }
+const embeddedJsonCache = new WeakMap<JsonAstNode, JsonAstNode | null>();
+
+/** The JSON written inside a string value; parsed once so its nodes keep their identity. */
+function embeddedJsonOf(node: JsonAstNode): JsonAstNode | null {
+  if (node.kind !== 'string' || !node.stringValue) return null;
+  let root = embeddedJsonCache.get(node);
+  if (root === undefined) {
+    root = tryParseEmbeddedJson(node.stringValue);
+    embeddedJsonCache.set(node, root);
   }
+  return root;
+}
+
+function toggled<T>(set: ReadonlySet<T>, value: T): Set<T> {
+  const next = new Set(set);
+  if (!next.delete(value)) next.add(value);
+  return next;
+}
+
+/** An ancestor is listed before its descendants, and nearer than any sibling of that name. */
+function nearestRowAbove(rows: readonly VisibleTreeRow[], from: number, path: string): number {
+  for (let i = from; i >= 0; i -= 1) if (rows[i]?.path === path) return i;
+  return -1;
 }
 
 export function JsonTreeView({
@@ -172,12 +172,12 @@ export function JsonTreeView({
   const { t } = useTranslation('common');
   const inlineLimit = useInlineLimit();
   const [filterInput, setFilterInput] = useState('');
-  const [expandedPaths, setExpandedPaths] = useState<Set<string>>(() => new Set(['$']));
-  const [embeddedExpandedPaths, setEmbeddedExpandedPaths] = useState<Set<string>>(() => new Set());
-  const [pageLimits, setPageLimits] = useState<Record<string, number>>({});
+  const [expandedNodes, setExpandedNodes] = useState<ReadonlySet<JsonAstNode>>(() => new Set());
+  const [embeddedExpanded, setEmbeddedExpanded] = useState<ReadonlySet<JsonAstNode>>(() => new Set());
+  const [pageLimits, setPageLimits] = useState<ReadonlyMap<JsonAstNode, number>>(() => new Map());
   const [selectedPath, setSelectedPath] = useState<string>('$');
   const [selectedNode, setSelectedNode] = useState<JsonAstNode | null>(null);
-  const [copiedNotice, showCopied] = useTransientHint<string>(1500);
+  const [copyHint, copyText] = useCopyHint(1500);
   const excerptItem = useExcerptItem();
   const [repairsOpen, setRepairsOpen] = useState(false);
   const [copyMenuOpen, setCopyMenuOpen] = useState(false);
@@ -185,7 +185,7 @@ export function JsonTreeView({
   const [tableScope, setTableScope] = useState<{ path: string; node: JsonAstNode } | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(480);
-  const [hoveredContainerPath, setHoveredContainerPath] = useState<string | null>(null);
+  const [hoveredContainer, setHoveredContainer] = useState<JsonAstNode | null>(null);
 
   const treeScrollRef = useRef<HTMLDivElement | null>(null);
   const copyMenuRef = useRef<HTMLDivElement | null>(null);
@@ -196,22 +196,18 @@ export function JsonTreeView({
     return parseJsonLosslessTolerant(rawJson);
   }, [rawJson, tooLarge]);
 
-  // Initialize default depth-2 expansion whenever document changes
-  useEffect(() => {
+  // Initialize default depth-2 expansion whenever document changes (before it is painted)
+  useLayoutEffect(() => {
     setTableScope(null);
-    setEmbeddedExpandedPaths(new Set());
-    setPageLimits({});
+    setEmbeddedExpanded(new Set());
+    setPageLimits(new Map());
     setSelectedPath('$');
     setSelectedNode(null);
-    setHoveredContainerPath(null);
+    setHoveredContainer(null);
     setScrollTop(0);
-    if (parsed && parsed.ok) {
-      const next = new Set<string>();
-      collectContainerPaths(parsed.root, [], 0, 2, next);
-      setExpandedPaths(next);
-    } else {
-      setExpandedPaths(new Set(['$']));
-    }
+    const next = new Set<JsonAstNode>();
+    if (parsed?.ok) collectContainers(parsed.root, 2, next);
+    setExpandedNodes(next);
   }, [parsed]);
 
   // Track virtual scroll container height
@@ -293,12 +289,8 @@ export function JsonTreeView({
             : node.kind === 'array'
               ? (node.items?.length ?? 0)
               : 0;
-        const expanded = isContainer && expandedPaths.has(path);
-        const embeddedRoot =
-          node.kind === 'string' && node.stringValue
-            ? tryParseEmbeddedJson(node.stringValue)
-            : null;
-        const embeddedExpanded = embeddedRoot !== null && embeddedExpandedPaths.has(path);
+        const expanded = isContainer && expandedNodes.has(node);
+        const embeddedRoot = embeddedJsonOf(node);
 
         out.push({
           rowKey: `${rowKeyPrefix}:${path}`,
@@ -313,11 +305,11 @@ export function JsonTreeView({
           childCount,
           expanded,
           embeddedRoot,
-          embeddedExpanded,
+          embeddedExpanded: embeddedRoot !== null && embeddedExpanded.has(node),
         });
 
         if (isContainer && expanded && childCount > 0) {
-          const limit = pageLimits[path] ?? INITIAL_PAGE_SIZE;
+          const limit = pageLimits.get(node) ?? INITIAL_PAGE_SIZE;
           if (node.kind === 'object' && node.entries) {
             const shown = node.entries.slice(0, limit);
             for (const entry of shown) {
@@ -338,7 +330,7 @@ export function JsonTreeView({
                 expanded: false,
                 embeddedRoot: null,
                 embeddedExpanded: false,
-                isShowMore: { containerPath: path, remaining: node.entries.length - shown.length },
+                isShowMore: { remaining: node.entries.length - shown.length },
               });
             }
           } else if (node.kind === 'array' && node.items) {
@@ -361,7 +353,7 @@ export function JsonTreeView({
                 expanded: false,
                 embeddedRoot: null,
                 embeddedExpanded: false,
-                isShowMore: { containerPath: path, remaining: node.items.length - shown.length },
+                isShowMore: { remaining: node.items.length - shown.length },
               });
             }
           }
@@ -409,12 +401,9 @@ export function JsonTreeView({
           : node.kind === 'array'
             ? (node.items?.length ?? 0)
             : 0;
-      const expanded = isContainer && (filterNeedle.length > 0 || expandedPaths.has(path));
-      const embeddedRoot =
-        node.kind === 'string' && node.stringValue
-          ? tryParseEmbeddedJson(node.stringValue)
-          : null;
-      const embeddedExpanded = embeddedRoot !== null && embeddedExpandedPaths.has(path);
+      const expanded = isContainer && (filterNeedle.length > 0 || expandedNodes.has(node));
+      const embeddedRoot = embeddedJsonOf(node);
+      const isEmbeddedOpen = embeddedRoot !== null && embeddedExpanded.has(node);
 
       out.push({
         rowKey: `${rowKeyPrefix}:${path}`,
@@ -429,10 +418,10 @@ export function JsonTreeView({
         childCount,
         expanded,
         embeddedRoot,
-        embeddedExpanded,
+        embeddedExpanded: isEmbeddedOpen,
       });
 
-      if (embeddedRoot && embeddedExpanded) {
+      if (embeddedRoot && isEmbeddedOpen) {
         if (embeddedRoot.kind === 'object' && embeddedRoot.entries) {
           for (const entry of embeddedRoot.entries.slice(0, INITIAL_PAGE_SIZE)) {
             visit(
@@ -453,7 +442,7 @@ export function JsonTreeView({
 
       if (!isContainer || !expanded || childCount === 0) return;
 
-      const limit = pageLimits[path] ?? INITIAL_PAGE_SIZE;
+      const limit = pageLimits.get(node) ?? INITIAL_PAGE_SIZE;
       if (node.kind === 'object' && node.entries) {
         const filtered = filterNeedle
           ? node.entries.filter((e) => {
@@ -482,7 +471,7 @@ export function JsonTreeView({
             expanded: false,
             embeddedRoot: null,
             embeddedExpanded: false,
-            isShowMore: { containerPath: path, remaining: filtered.length - shown.length },
+            isShowMore: { remaining: filtered.length - shown.length },
           });
         }
       } else if (node.kind === 'array' && node.items) {
@@ -521,7 +510,7 @@ export function JsonTreeView({
             expanded: false,
             embeddedRoot: null,
             embeddedExpanded: false,
-            isShowMore: { containerPath: path, remaining: filtered.length - shown.length },
+            isShowMore: { remaining: filtered.length - shown.length },
           });
         }
       }
@@ -545,7 +534,7 @@ export function JsonTreeView({
 
     visit(parsed.root, null, [], null, 0, 'root');
     return { visibleRows: out, filterTruncated };
-  }, [parsed, isJsonPathMode, jsonPathResult, expandedPaths, embeddedExpandedPaths, pageLimits, filterNeedle]);
+  }, [parsed, isJsonPathMode, jsonPathResult, expandedNodes, embeddedExpanded, pageLimits, filterNeedle]);
 
   const rowHeight = Math.max(22, Math.round(fontSize * 1.65));
   const keyboardTarget = useRef<{point: SourcePoint; top: number} | null>(null);
@@ -561,12 +550,10 @@ export function JsonTreeView({
       if (trimmedQuery) return false;
       // Node coordinates distinguish duplicate keys even when display paths coincide.
       // Only follow the child preceding this position at each level, in source order.
-      const paths = new Set(expandedPaths);
-      const limits = {...pageLimits};
-      const segments: JsonPathSegment[] = [];
+      const expanded = new Set(expandedNodes);
+      const limits = new Map(pageLimits);
       let node = parsed.root;
       while (!matches(node, point) || (parsed.isJsonl && node === parsed.root)) {
-        const path = formatJsonPath(segments);
         const child = (i: number): JsonAstNode | undefined => node.entries?.[i]?.value ?? node.items?.[i];
         let lo = 0, hi = node.entries?.length ?? node.items?.length ?? 0;
         while (lo < hi) {
@@ -576,13 +563,12 @@ export function JsonTreeView({
           else hi = mid;
         }
         const next = child(lo - 1);
-        if (!next || lo > Math.max(5000, limits[path] ?? 0)) return false;
-        paths.add(path);
-        limits[path] = Math.max(limits[path] ?? INITIAL_PAGE_SIZE, lo);
-        segments.push(node.entries?.[lo - 1]?.key ?? lo - 1);
+        if (!next || lo > Math.max(5000, limits.get(node) ?? 0)) return false;
+        expanded.add(node);
+        limits.set(node, Math.max(limits.get(node) ?? INITIAL_PAGE_SIZE, lo));
         node = next;
       }
-      setExpandedPaths(paths); setPageLimits(limits);
+      setExpandedNodes(expanded); setPageLimits(limits);
     }
     setPending({point, current});
     return true;
@@ -606,10 +592,7 @@ export function JsonTreeView({
   }, [pending, visibleRows, rowHeight]);
   useEffect(() => { keyboardTarget.current = null; }, [parsed, trimmedQuery]);
 
-  const handleCopy = (text: string, label: string) => {
-    void navigator.clipboard?.writeText(text);
-    showCopied(label);
-  };
+  const handleCopy = (text: string, label: string) => void copyText(label, text);
 
   if (tooLarge) {
     return (
@@ -713,34 +696,13 @@ export function JsonTreeView({
   };
 
   const applyDepthLevel = (maxDepth: number) => {
-    const next = new Set<string>();
-    collectContainerPaths(parsed.root, [], 0, maxDepth, next);
-    setExpandedPaths(next);
+    const next = new Set<JsonAstNode>();
+    collectContainers(parsed.root, maxDepth, next);
+    setExpandedNodes(next);
   };
 
   const toggleRowExpand = (row: VisibleTreeRow) => {
-    if (!row.isContainer) return;
-    setExpandedPaths((prev) => {
-      const next = new Set(prev);
-      if (next.has(row.path)) {
-        next.delete(row.path);
-      } else {
-        next.add(row.path);
-      }
-      return next;
-    });
-  };
-
-  const toggleEmbeddedExpand = (path: string) => {
-    setEmbeddedExpandedPaths((prev) => {
-      const next = new Set(prev);
-      if (next.has(path)) {
-        next.delete(path);
-      } else {
-        next.add(path);
-      }
-      return next;
-    });
+    if (row.isContainer) setExpandedNodes((prev) => toggled(prev, row.node));
   };
 
   const handleTreeKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -784,7 +746,7 @@ export function JsonTreeView({
       if (selectedRow.isContainer && selectedRow.expanded) {
         toggleRowExpand(selectedRow);
       } else if (selectedRow.parentPath) {
-        const parentIdx = visibleRows.findIndex((r) => r.path === selectedRow.parentPath);
+        const parentIdx = nearestRowAbove(visibleRows, selectedRowIdx, selectedRow.parentPath);
         if (parentIdx >= 0) {
           setSelectedPath(visibleRows[parentIdx].path);
           ensureRowVisible(parentIdx);
@@ -1078,12 +1040,12 @@ export function JsonTreeView({
 
         <InlineLimitControl />
 
-        {copiedNotice && (
+        {copyHint && (
           <span
             data-testid="json-copied-toast"
             className="ms-auto rounded bg-[var(--ov-accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--ov-fg)]"
           >
-            {t('text_viewer.json_copied')}
+            {copyHint.label}
           </span>
         )}
       </div>
@@ -1112,7 +1074,7 @@ export function JsonTreeView({
                 type="button"
                 onClick={() => {
                   setSelectedPath(crumbPath);
-                  const rowIdx = visibleRows.findIndex((r) => r.path === crumbPath);
+                  const rowIdx = nearestRowAbove(visibleRows, selectedRowIdx, crumbPath);
                   if (rowIdx >= 0) ensureRowVisible(rowIdx);
                 }}
                 className="rounded px-1 hover:bg-[var(--ov-surface)] hover:text-[var(--ov-fg)]"
@@ -1152,25 +1114,26 @@ export function JsonTreeView({
             }
           >
             {sliceRows.map((row) => {
-              const activeBracketPath =
-                hoveredContainerPath ??
+              const activeBracketNode =
+                hoveredContainer ??
                 (selectedRow?.isContainer && selectedRow.expanded && selectedRow.childCount > 0
-                  ? selectedRow.path
+                  ? selectedRow.node
                   : null);
 
               if (row.closingBrace) {
                 const { char, ownerPath } = row.closingBrace;
-                const isOwnerSelected = ownerPath === selectedPath;
-                const isBracketActive = activeBracketPath === ownerPath;
+                const isOwnerSelected =
+                  ownerPath === selectedPath && (!selectedNode || selectedNode === row.node);
+                const isBracketActive = activeBracketNode === row.node;
                 return (
                   <div
                     key={`${row.rowKey}:${row.node.line}:${row.node.col}`}
                     data-testid={`json-close-${ownerPath}`}
                     data-bm-blocked="true"
                     onClick={() => { setSelectedNode(row.node); setSelectedPath(ownerPath); }}
-                    onMouseEnter={() => setHoveredContainerPath(ownerPath)}
+                    onMouseEnter={() => setHoveredContainer(row.node)}
                     onMouseLeave={() =>
-                      setHoveredContainerPath((cur) => (cur === ownerPath ? null : cur))
+                      setHoveredContainer((cur) => (cur === row.node ? null : cur))
                     }
                     style={{
                       height: `${rowHeight}px`,
@@ -1191,7 +1154,7 @@ export function JsonTreeView({
               }
 
               if (row.isShowMore) {
-                const { containerPath, remaining } = row.isShowMore;
+                const { remaining } = row.isShowMore;
                 return (
                   <div
                     key={`${row.rowKey}:${row.node.line}:${row.node.col}`}
@@ -1205,10 +1168,12 @@ export function JsonTreeView({
                     <button
                       type="button"
                       onClick={() =>
-                        setPageLimits((prev) => ({
-                          ...prev,
-                          [containerPath]: (prev[containerPath] ?? INITIAL_PAGE_SIZE) + INITIAL_PAGE_SIZE,
-                        }))
+                        setPageLimits((prev) =>
+                          new Map(prev).set(
+                            row.node,
+                            (prev.get(row.node) ?? INITIAL_PAGE_SIZE) + INITIAL_PAGE_SIZE,
+                          ),
+                        )
                       }
                       className="ov-btn-ghost h-5 border border-[var(--ov-border)] px-2 text-[11px]"
                     >
@@ -1220,7 +1185,7 @@ export function JsonTreeView({
 
               const isSelected = row.path === selectedPath && (!selectedNode || selectedNode === row.node);
               const isBracketActive =
-                row.isContainer && row.expanded && row.childCount > 0 && activeBracketPath === row.path;
+                row.isContainer && row.expanded && row.childCount > 0 && activeBracketNode === row.node;
               const hint = detectSemanticHint(row.node);
               // Inline rule: a value is shown in full on its single row up to `inlineLimit`
               // characters; beyond that it is cut and the row is flagged with the value's size.
@@ -1251,12 +1216,12 @@ export function JsonTreeView({
                   }}
                   onMouseEnter={() => {
                     if (row.isContainer && row.expanded && row.childCount > 0) {
-                      setHoveredContainerPath(row.path);
+                      setHoveredContainer(row.node);
                     }
                   }}
                   onMouseLeave={() => {
                     if (row.isContainer) {
-                      setHoveredContainerPath((cur) => (cur === row.path ? null : cur));
+                      setHoveredContainer((cur) => (cur === row.node ? null : cur));
                     }
                   }}
                   onContextMenu={(e) => {
@@ -1374,7 +1339,7 @@ export function JsonTreeView({
                       data-testid={`json-embedded-toggle-${row.path}`}
                       onClick={(e) => {
                         e.stopPropagation();
-                        toggleEmbeddedExpand(row.path);
+                        setEmbeddedExpanded((prev) => toggled(prev, row.node));
                       }}
                       className={`ms-1.5 rounded border px-1 font-mono text-[9px] font-semibold ${
                         row.embeddedExpanded
@@ -1528,9 +1493,9 @@ export function JsonTreeView({
                 role="menuitem"
                 data-testid="json-ctx-expand-subtree"
                 onClick={() => {
-                  setExpandedPaths((prev) => {
+                  setExpandedNodes((prev) => {
                     const next = new Set(prev);
-                    collectSubtreePaths(nodeMenu.row.node, nodeMenu.row.segments, next);
+                    collectContainers(nodeMenu.row.node, Infinity, next);
                     return next;
                   });
                   setNodeMenu(null);
@@ -1544,11 +1509,11 @@ export function JsonTreeView({
                 role="menuitem"
                 data-testid="json-ctx-collapse-subtree"
                 onClick={() => {
-                  const sub = new Set<string>();
-                  collectSubtreePaths(nodeMenu.row.node, nodeMenu.row.segments, sub);
-                  setExpandedPaths((prev) => {
+                  const sub = new Set<JsonAstNode>();
+                  collectContainers(nodeMenu.row.node, Infinity, sub);
+                  setExpandedNodes((prev) => {
                     const next = new Set(prev);
-                    for (const p of sub) next.delete(p);
+                    for (const node of sub) next.delete(node);
                     return next;
                   });
                   setNodeMenu(null);

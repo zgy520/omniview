@@ -398,6 +398,10 @@ describe('EPUB book frames', () => {
       });
       fireEvent.click(frameScreen.getByTestId('epub-code-copy-btn'));
       expect(writeText).toHaveBeenCalledTimes(3);
+      await waitFor(() => expect(frameScreen.getByTestId('epub-code-copy-btn')).toHaveTextContent('Copied'));
+      writeText.mockRejectedValueOnce(new Error('denied'));
+      fireEvent.click(frameScreen.getByTestId('epub-code-copy-btn'));
+      await waitFor(() => expect(frameScreen.getByTestId('epub-code-copy-btn')).toHaveTextContent('Copy failed'));
     } finally {
       act(() => useAppStore.getState().setTheme(previous));
     }

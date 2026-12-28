@@ -1,7 +1,7 @@
 import { contributeContextMenuItems } from '../../utils/contextMenuContributions';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useTransientHint } from '../../hooks/useTransientHint';
+import { useCopyHint } from '../../hooks/useCopyHint';
 import { useStructuredSurface } from './structuredBookmarks';
 import { MAX_EXCERPT_CHARS, useExcerptItem } from './textExcerpt';
 import { MAX_XML_NODES, parseXmlDocument, type XmlTreeNode } from './utils/xmlParser';
@@ -73,7 +73,7 @@ export function XmlTreeView({
   const [query, setQuery] = useState('');
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const [selectedNode, setSelectedNode] = useState<XmlTreeNode | null>(null);
-  const [copiedTag, showCopied] = useTransientHint<string>(1200);
+  const [copyHint, copyText] = useCopyHint(1200);
 
   const parsed = useMemo(() => {
     if (rawText === null) return null;
@@ -100,11 +100,6 @@ export function XmlTreeView({
     setCollapsed(prev => { const next = new Set(prev); for (const ancestor of path) next.delete(ancestor.id); return next; });
     return true;
   }, {scope:query});
-
-  const copyText = (key: string, text: string) => {
-    void navigator.clipboard?.writeText(text);
-    showCopied(key);
-  };
 
   if (tooLarge) {
     return (
@@ -342,8 +337,8 @@ export function XmlTreeView({
               onClick={() => copyText('fmt', parsed.prettyXml)}
               className="ov-btn-ghost border border-[var(--ov-border)] text-[11px]"
             >
-              {copiedTag === 'fmt'
-                ? t('text_viewer.json_copied')
+              {copyHint?.key === 'fmt'
+                ? copyHint.label
                 : t('text_viewer.xml_copy_formatted')}
             </button>
           )}
@@ -411,8 +406,8 @@ export function XmlTreeView({
             onClick={() => copyText('xpath', activeNode.xpath)}
             className="ov-btn-ghost text-[11px]"
           >
-            {copiedTag === 'xpath'
-              ? t('text_viewer.json_copied')
+            {copyHint?.key === 'xpath'
+              ? copyHint.label
               : t('text_viewer.xml_copy_xpath')}
           </button>
           <button

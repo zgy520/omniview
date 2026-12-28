@@ -1923,6 +1923,28 @@ fn exp20_date_condition_and_unknown_pending() {
         ),
         None
     );
+    // A day missing from the calendar never becomes the next month's first day.
+    for day in ["2026-02-29", "2026-04-31", "2100-02-29", "2026-01-00"] {
+        let token = format!("modified:{day}");
+        assert_eq!(
+            condition_matches(&token, &item("a.txt", Some(jan15_noon), None)),
+            None,
+            "{day}"
+        );
+        assert!(filter_matches(
+            &token,
+            ExplorerFilterKind::All,
+            true,
+            &item(&format!("{token}.txt"), None, None)
+        ));
+    }
+    for day in ["2024-02-29", "2000-02-29", "2026-04-30"] {
+        let token = format!("modified:<{day}");
+        assert!(
+            condition_matches(&token, &item("a.txt", Some(0), None)).is_some(),
+            "{day}"
+        );
+    }
 
     // Real local filesystem file uses Unix seconds from LocalFsProvider.
     let root = std::env::temp_dir().join(format!("omniview_exp20_real_{}", Uuid::new_v4()));
