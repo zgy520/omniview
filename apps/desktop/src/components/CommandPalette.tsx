@@ -102,6 +102,7 @@ interface CommandPaletteProps {
   };
   onViewportFit?: (action: ViewportFitAction) => void;
   onOpenNotesCanvas?: (pageId?: string) => void;
+  onOpenNotesBeside?: () => void;
   onNewDraft?: () => void;
 }
 
@@ -164,6 +165,7 @@ function CommandPaletteDialog({
   fitCapabilities,
   onViewportFit,
   onOpenNotesCanvas,
+  onOpenNotesBeside,
   onNewDraft,
 }: CommandPaletteProps) {
   const { t } = useTranslation('common');
@@ -506,6 +508,16 @@ function CommandPaletteDialog({
         });
       }
     }
+    // After the commands of the viewer: "split" and Enter must keep reaching the reader's own.
+    if (onOpenNotesBeside) {
+      out.push({
+        id: 'action-open-notes-beside',
+        group: t('palette.group_actions'),
+        label: t('notes.open_beside'),
+        keywords: 'notes canvas split side beside',
+        run: onOpenNotesBeside,
+      });
+    }
     if (onCloseActiveTab && (activeDocId !== null || activeDirectoryViewId)) {
       out.push({
         id: 'action-close-tab',
@@ -727,6 +739,7 @@ function CommandPaletteDialog({
     fitCapabilities,
     onViewportFit,
     onOpenNotesCanvas,
+    onOpenNotesBeside,
     onNewDraft,
     notesTree,
   ]);

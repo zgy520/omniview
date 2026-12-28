@@ -469,6 +469,10 @@ export interface AppState {
    *  change) when a view is gone or both are the same one. */
   showSideBySide: (left: ViewRef, right: ViewRef) => boolean;
   focusPane: (pane: 'primary' | 'secondary') => void;
+  /** While split, sends the next open to the pane that does not show this document. */
+  focusPaneBeside: (docId: number) => void;
+  /** Shows an open document next to the focused view, splitting the window if needed. */
+  showDocBeside: (docId: number) => void;
   swapSplitPanes: () => void;
   setSplitRatio: (ratio: number) => void;
   exitSplit: () => void;
@@ -1463,6 +1467,38 @@ export const useAppStore = create<AppState>((set, get) => ({
         return state;
       }
       return state.focusedPane === pane ? state : { focusedPane: pane };
+    });
+    recordForeground(get, set);
+  },
+
+  // Not a visit: the view about to open is recorded instead, so "previous location"
+  // leads back to where the user came from.
+  focusPaneBeside: (docId) =>
+    set((state) => {
+      if (state.secondaryDocId === null && state.secondaryDirectoryViewId === null) return state;
+      const shownFirst = state.activeDocId === docId && state.activeDirectoryViewId === null;
+      const pane = state.secondaryDocId === docId ? 'primary' : shownFirst ? 'secondary' : null;
+      return pane === null || pane === state.focusedPane ? state : { focusedPane: pane };
+    }),
+
+  showDocBeside: (docId) => {
+    set((state) => {
+      if (!state.tabs.some((tab) => tab.doc_id === docId)) return state;
+      if (state.secondaryDocId === docId) return { focusedPane: 'secondary' };
+      if (state.activeDocId === docId && state.activeDirectoryViewId === null) {
+        return { focusedPane: 'primary' };
+      }
+      const split = state.secondaryDocId !== null || state.secondaryDirectoryViewId !== null;
+      const nothingShown = state.activeDocId === null && state.activeDirectoryViewId === null;
+      if (nothingShown || (split && state.focusedPane === 'secondary')) {
+        return {
+          activeDocId: docId,
+          activeViewId: state.viewBindings[docId]?.viewId ?? null,
+          activeDirectoryViewId: null,
+          focusedPane: 'primary',
+        };
+      }
+      return { secondaryDocId: docId, secondaryDirectoryViewId: null, focusedPane: 'secondary' };
     });
     recordForeground(get, set);
   },

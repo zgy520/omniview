@@ -18,6 +18,7 @@ import { OpenTabsBar } from './components/OpenTabsBar';
 import { RecentTabsSwitcher } from './components/RecentTabsSwitcher';
 import { ShellErrorBanner } from './components/ShellErrorBanner';
 import { ShellSlotsProvider } from './components/ShellSlots';
+import { ExcerptNotice } from './components/shell/ExcerptNotice';
 import { ShellFileContextMenu } from './components/shell/ShellFileContextMenu';
 import { ShellStatusBar } from './components/shell/ShellStatusBar';
 import { ShellTitleBar } from './components/shell/ShellTitleBar';
@@ -45,7 +46,12 @@ import { useTabCloseAndWindowLifecycle } from './hooks/useTabCloseAndWindowLifec
 import { defaultManifest } from './i18n';
 import { shouldShowAdSlot } from './policy/adSlot';
 import { engineClient } from './services/engineClient';
-import { setActiveExplorerDirUri } from './services/notesBridge';
+import {
+  getActiveNotesPageId,
+  requestNotesBlock,
+  setActiveExplorerDirUri,
+  setActiveNotesPageId,
+} from './services/notesBridge';
 import {
   displayViewOrder,
   focusedView,
@@ -594,17 +600,22 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
   });
 
   const handleOpenNotesCanvas = useCallback(
-    (initialPageId?: string, opts?: { forceNewTab?: boolean }) => {
+    (initialPageId?: string, opts?: { forceNewTab?: boolean; beside?: boolean }) => {
       if (!opts?.forceNewTab) {
-        const existing = useAppStore
-          .getState()
-          .tabs.find(
-            (tb) =>
-              resolveViewDescriptor(tb)?.kind === 'canvas_page' &&
-              (!initialPageId ||
-                tb.uri === `note://${initialPageId}` ||
-                tb.uri === 'note://workspace'),
-          );
+        const state = useAppStore.getState();
+        const matching = state.tabs.filter(
+          (tb) =>
+            resolveViewDescriptor(tb)?.kind === 'canvas_page' &&
+            (!initialPageId ||
+              tb.uri === `note://${initialPageId}` ||
+              tb.uri === 'note://workspace'),
+        );
+        // Two canvases can be open. The one already on screen is the one meant.
+        const existing =
+          (opts?.beside &&
+            matching.find((tb) => tb.doc_id === state.secondaryDocId ||
+              (tb.doc_id === state.activeDocId && !state.activeDirectoryViewId))) ||
+          matching[0];
         if (existing) {
           if (initialPageId && existing.uri !== `note://${initialPageId}`) {
             useAppStore.setState((st) => ({
@@ -613,18 +624,40 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
               ),
             }));
           }
-          useAppStore.getState().selectTab(existing.doc_id);
+          if (opts?.beside) {
+            // The page put beside a document is the one its excerpts go to.
+            const shownPageId = initialPageId ?? existing.uri.slice('note://'.length);
+            if (shownPageId !== 'workspace') setActiveNotesPageId(shownPageId);
+            state.showDocBeside(existing.doc_id);
+          } else state.selectTab(existing.doc_id);
           return;
         }
       }
       const canvasTab = createCanvasViewTab({
-        pageId: initialPageId,
+        pageId: initialPageId ?? (opts?.beside ? getActiveNotesPageId() ?? undefined : undefined),
         title: t('notes.open_canvas'),
       });
-      openTab(canvasTab, { activate: true, allowDuplicate: Boolean(opts?.forceNewTab) });
+      openTab(canvasTab, { activate: !opts?.beside, allowDuplicate: Boolean(opts?.forceNewTab) });
+      if (opts?.beside) useAppStore.getState().showDocBeside(canvasTab.doc_id);
     },
     [openTab, t],
   );
+
+  /** "Go to card": keeps a split as it is, and the document being read in its pane. */
+  const handleOpenExcerpt = useCallback(
+    (pageId: string, blockId: string) => {
+      const { secondaryDocId: doc, secondaryDirectoryViewId: folder } = useAppStore.getState();
+      handleOpenNotesCanvas(pageId, { beside: doc !== null || folder !== null });
+      requestNotesBlock(pageId, blockId);
+    },
+    [handleOpenNotesCanvas],
+  );
+  const canOpenNotesBeside =
+    focusedDirectoryTab !== null ||
+    (focusedTab !== null && resolveViewDescriptor(focusedTab)?.kind !== 'canvas_page');
+  const openNotesBeside = canOpenNotesBeside
+    ? () => handleOpenNotesCanvas(undefined, { beside: true })
+    : undefined;
 
   const handleUpdateTab = useCallback(
     (docId: number, updater: (tab: DocOpenResponse) => DocOpenResponse) => {
@@ -876,6 +909,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
           onPickDirectory={() => void openActions.handlePickDirectory()}
           onNewDraft={() => void handleNewDraft()}
           onOpenNotesCanvas={() => handleOpenNotesCanvas()}
+          onOpenNotesBeside={openNotesBeside}
           onOpenUri={(uri) => void openActions.handleOpenUri(uri)}
           onClearRecentFiles={() =>
             void historyAndPrefs
@@ -1162,6 +1196,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
           onPickDirectory={() => void openActions.handlePickDirectory()}
           onNewDraft={() => void handleNewDraft()}
           onOpenNotesCanvas={(pageId) => handleOpenNotesCanvas(pageId)}
+          onOpenNotesBeside={openNotesBeside}
           onPreviousLocation={() => goPreviousLocation()}
           onReturnToSource={
             focusedTab && focusedDocSourceAlive
@@ -1239,6 +1274,8 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
           }}
           onViewportFit={handleViewportFitAction}
         />
+
+        <ExcerptNotice onOpen={handleOpenExcerpt} />
 
         {shellToast && (
           <div

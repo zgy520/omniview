@@ -52,6 +52,8 @@ export function useShellViewportAndToasts({
 
   useEffect(() => {
     return subscribeNotesToast((payload) => {
+      // ExcerptNotice names the page and offers to go there.
+      if (payload.excerpt) return;
       showShellToastRef.current(t(payload.messageKey));
     });
   }, [t]);

@@ -26,6 +26,96 @@ async function excerptByCommand(ui) {
 
 export const excerpts = [
   {
+    name: 'notes-beside-reading',
+    checks: ['P2-38:1', 'P2-38:2', 'P2-38:3', 'P2-38:4', 'P2-38:5'],
+    async run(ui, app) {
+      const lines = Array.from({ length: 300 }, (_, i) => `clause ${i}`);
+      await writeFile(new URL(app.fixture('reading.txt')), lines.join('\n'), { flag: 'wx' });
+      await writeFile(new URL(app.fixture('second.txt')), 'second file', { flag: 'wx' });
+      const pane = (side, inner) => `!!(${inner.replace('$', `id('split-pane-${side}')`)})`;
+      const inView = (side, line) => pane(side, `(() => { const e = id('log-line-${line}', $); if (!visible(e)) return false;
+        const r = e.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; })()`);
+      const canvas = side => pane(side, `visible(id('notes-canvas-stage', $))`);
+      const beside = async () => {
+        await ui.click(`q('#root [role=menubar] [role=menuitem]')`);
+        await ui.click(`id('file-menu-notes-beside-btn')`);
+      };
+      const goTo = async line => {
+        await ui.ctrl('g');
+        await ui.click(`id('goto-input')`);
+        await ui.ctrl('a');
+        await ui.type(String(line + 1));
+        await ui.click(`id('goto-submit-btn')`);
+        await ui.wait(`visible(id('log-line-${line}'))`);
+      };
+      const excerptLine = async line => {
+        await ui.right(`q('[data-source-content]',id('log-line-${line}'))`);
+        await ui.click(`id('ctx-excerpt-canvas')`);
+        await ui.wait(`visible(id('excerpt-notice'))`);
+      };
+      const card = line => `find('[data-testid=canvas-block-docref-inner]','clause ${line}')`;
+      const centered = line => `(() => { const c = ${card(line)}, s = id('notes-canvas-stage'); if (!c || !s) return false;
+        const a = c.getBoundingClientRect(), b = s.getBoundingClientRect();
+        return Math.abs(a.left + a.width / 2 - b.left - b.width / 2) < 40 && Math.abs(a.top + a.height / 2 - b.top - b.height / 2) < 60; })()`;
+
+      await ui.click(`q('#root [role=menubar] [role=menuitem]')`);
+      await ui.expect('Home offers no notes beside', `visible(id('file-menu-open-notes-btn')) && !id('file-menu-notes-beside-btn')`);
+      await ui.key('Escape');
+
+      // One pane: the card opens over the canvas, and the way back is the previous location.
+      await ui.open('reading.txt');
+      await ui.wait(`visible(id('log-line-1'))`);
+      await goTo(200);
+      await excerptLine(200);
+      await ui.expect('the notice names the page', `text(id('excerpt-notice-text')) === 'Excerpted to “Untitled Canvas”'`);
+      await ui.click(`id('excerpt-open-card')`);
+      await ui.expect('one pane goes to the card', `!id('split-pane-container') && ${centered(200)}`);
+      await ui.click(`id('canvas-docref-jump-btn',${card(200)})`);
+      await ui.expect('one pane stays one pane', `!id('split-pane-container') && visible(id('log-line-200'))`);
+
+      await beside();
+      await ui.expect('notes open beside the text', `${canvas('secondary')} && ${inView('primary', 200)}`);
+
+      // The text is no longer on screen. Following its card must not cover the canvas.
+      await ui.click(`id('split-header-primary')`);
+      await ui.open('second.txt');
+      await ui.expect('another file opens on the left', `${canvas('secondary')} && ${pane('primary', `text($).includes('second file')`)}`);
+      await ui.click(`id('canvas-docref-jump-btn',${card(200)})`);
+      await ui.expect('a card opens its source on the left', `${canvas('secondary')} && ${inView('primary', 200)}`);
+      await ui.click(`id('canvas-docref-locate-btn',${card(200)})`);
+      await ui.expect('a card shows its folder on the left', `${canvas('secondary')} && ${pane('primary', `visible(id('explorer-view', $)) && !!row('reading.txt')`)}`);
+      await ui.click(`id('canvas-docref-edit-btn',${card(200)})`);
+      await ui.expect('a card opens the editor on the left', `${canvas('secondary')} && ${pane('primary', `visible(id('lightweight-text-editor', $))`)}`);
+      await ui.click(`id('editor-back-readonly-btn')`);
+      await ui.wait(`!id('lightweight-text-editor')`);
+
+      await ui.click(`id('split-swap-btn')`);
+      await ui.wait(canvas('primary'));
+      await ui.click(`id('split-header-secondary')`);
+      await ui.click(`tab('second.txt')`);
+      await ui.wait(pane('secondary', `text($).includes('second file')`));
+      await ui.click(`id('canvas-docref-jump-btn',${card(200)})`);
+      await ui.expect('after a swap the source opens on the right', `${canvas('primary')} && ${inView('secondary', 200)}`);
+
+      // A second page. It is the one on screen, so it receives the excerpt until told otherwise.
+      await ui.click(`id('notes-pages-add-btn')`);
+      await ui.wait(`all('[data-testid^="notes-page-item-"]').length === 2 && !${card(200)}`);
+      await ui.click(`id('split-header-secondary')`);
+      await goTo(100);
+      await excerptLine(100);
+      await ui.wait(`!!${card(100)}`);
+      const first = await ui.read(`${saved}.then(r => r.find(b => b.payload_json.includes('clause 200')).page_id)`);
+      await ui.click(`id('excerpt-change-page')`);
+      await ui.wait(`active() === id('excerpt-page-filter')`);
+      await ui.click(`id('excerpt-page-${first}')`);
+      await ui.expect('the excerpt moves to the chosen page',
+        `${saved}.then(r => r.length === 2 && r.every(b => b.page_id === '${first}'))`);
+      await ui.expect('the page on screen gives the card up', `!${card(100)} && text(id('excerpt-notice-text')).startsWith('Moved to')`);
+      await ui.click(`id('excerpt-open-card')`);
+      await ui.expect('Go to card keeps the text beside it', `${canvas('primary')} && ${centered(100)} && ${inView('secondary', 100)}`);
+    },
+  },
+  {
     name: 'excerpt-return-office',
     checks: ['P2-34:2', 'P2-34:3'],
     async run(ui, app) {

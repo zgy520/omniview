@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type {
   NotePageSnapshot,
@@ -15,8 +15,10 @@ import { focusedView, useAppStore } from '../../store/appStore';
 import {
   getActiveNotesPageId,
   setActiveNotesPageId,
+  subscribeNotesBlock,
   subscribeNotesPageChanged,
   subscribeNotesTreeChanged,
+  takePendingNotesBlock,
 } from '../../services/notesBridge';
 import { CanvasViewportStage, pendingCanvasSaves } from './CanvasViewportStage';
 import { NotesSidebarTree } from './NotesSidebarTree';
@@ -74,6 +76,33 @@ export function NotesCanvasWorkspace({
   const flushCanvasRef = useRef<(() => Promise<boolean>) | null>(null);
   const externalMergeRef = useRef<((incoming: NotePageSnapshot) => void) | null>(null);
 
+  // Whatever a card opens goes to the other pane, so notes stay visible beside their source.
+  const outwardRef = useRef({ onOpenUri, onLocateInExplorer, onEditUri, onJumpToRef });
+  outwardRef.current = { onOpenUri, onLocateInExplorer, onEditUri, onJumpToRef };
+  const outward = useMemo(() => {
+    const leaveCanvas = () => {
+      if (docId !== undefined) useAppStore.getState().focusPaneBeside(docId);
+    };
+    return {
+      openUri: (uri: string) => {
+        leaveCanvas();
+        outwardRef.current.onOpenUri?.(uri);
+      },
+      locate: (uri: string) => {
+        leaveCanvas();
+        outwardRef.current.onLocateInExplorer?.(uri);
+      },
+      editUri: (...args: Parameters<NonNullable<NotesCanvasWorkspaceProps['onEditUri']>>) => {
+        leaveCanvas();
+        outwardRef.current.onEditUri?.(...args);
+      },
+      jumpToRef: (...args: Parameters<NonNullable<NotesCanvasWorkspaceProps['onJumpToRef']>>) => {
+        leaveCanvas();
+        outwardRef.current.onJumpToRef?.(...args);
+      },
+    };
+  }, [docId]);
+
   const ensureAndLoad = useCallback(
     async (preferredPageId?: string | null) => {
       if (await flushCanvasRef.current?.() === false) return;
@@ -127,6 +156,21 @@ export function NotesCanvasWorkspace({
       setActiveNotesPageId(activeId);
     }
   }, [activeSnapshot?.page.id, focused]);
+
+  // "Go to card" from an excerpt notice, for a page already shown or one that has just loaded.
+  useEffect(() => {
+    const pageId = activeSnapshot?.page.id;
+    if (!pageId) return;
+    const show = (blockId: string) =>
+      setFocusBlockRequest({ pageId, blockId, seq: ++pageRequestRef.current });
+    const pending = takePendingNotesBlock(pageId);
+    if (pending) show(pending);
+    return subscribeNotesBlock((wantedPageId, blockId) => {
+      if (wantedPageId !== pageId) return false;
+      show(blockId);
+      return true;
+    });
+  }, [activeSnapshot?.page.id]);
 
   useEffect(() => {
     return subscribeNotesPageChanged((changedPageId, sourceViewId) => {
@@ -589,11 +633,11 @@ export function NotesCanvasWorkspace({
             externalMergeRef={externalMergeRef}
             sidebarOpen={sidebarOpen}
             onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
-            onOpenUri={onOpenUri}
+            onOpenUri={onOpenUri && outward.openUri}
             onOpenWithDefaultApp={onOpenWithDefaultApp}
-            onLocateInExplorer={onLocateInExplorer}
-            onEditUri={onEditUri}
-            onJumpToRef={onJumpToRef}
+            onLocateInExplorer={onLocateInExplorer && outward.locate}
+            onEditUri={onEditUri && outward.editUri}
+            onJumpToRef={onJumpToRef && outward.jumpToRef}
           />
         ) : null}
       </div>

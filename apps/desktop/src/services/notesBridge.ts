@@ -7,9 +7,20 @@ import { isTauriRuntime } from './transport';
 const ACTIVE_NOTES_PAGE_KEY = 'omniview:active-notes-page-id';
 const ACTIVE_EXPLORER_DIR_KEY = 'omniview:active-explorer-dir-uri';
 
+type AppendDocRefRequest = Parameters<typeof notesClient.appendDocRef>[0];
+
+/** Where an excerpt went, and what is needed to put it on another page instead. */
+export interface ExcerptReceipt {
+  pageId: string;
+  blockId: string;
+  request: AppendDocRefRequest;
+}
+
 export interface NotesToastPayload {
   kind: 'success' | 'error';
   messageKey: 'notes.excerpt_sent' | 'notes.excerpt_failed' | 'notes.snapshot_sent' | 'notes.record_failed';
+  /** Present for a stored excerpt, which gets a notice of its own instead of a plain toast. */
+  excerpt?: ExcerptReceipt;
 }
 
 export interface NotesDefaultTitles {
@@ -144,7 +155,7 @@ export async function appendDocRefToCanvas(args: {
   defaults: NotesDefaultTitles;
 }): Promise<string> {
   try {
-    const res = await notesClient.appendDocRef({
+    const receipt = await storeExcerpt({
       pageId: getActiveNotesPageId(),
       defaultNotebookTitle: args.defaults.defaultNotebookTitle,
       defaultSectionTitle: args.defaults.defaultSectionTitle,
@@ -158,16 +169,79 @@ export async function appendDocRefToCanvas(args: {
       canonicalKey: args.canonicalKey ?? null,
       anchor: args.anchor ?? null,
     });
-    setActiveNotesPageId(res.page_id);
-    if (!isTauriRuntime()) {
-      publishNotesPageChanged(res.page_id);
-    }
-    emitNotesToast({ kind: 'success', messageKey: 'notes.excerpt_sent' });
-    return res.page_id;
+    emitNotesToast({ kind: 'success', messageKey: 'notes.excerpt_sent', excerpt: receipt });
+    return receipt.pageId;
   } catch (err) {
     emitNotesToast({ kind: 'error', messageKey: 'notes.excerpt_failed' });
     throw err;
   }
+}
+
+async function storeExcerpt(request: AppendDocRefRequest): Promise<ExcerptReceipt> {
+  const res = await notesClient.appendDocRef(request);
+  setActiveNotesPageId(res.page_id);
+  if (!isTauriRuntime()) publishNotesPageChanged(res.page_id);
+  return { pageId: res.page_id, blockId: res.block.id, request };
+}
+
+/**
+ * Puts a stored excerpt on another page, which also receives the next ones. The new card is
+ * written first, so a failure never loses the excerpt. A card that has been connected, or that
+ * changes meanwhile, stays where it is: `removed` tells whether the first one is gone.
+ */
+export async function moveExcerpt(
+  from: ExcerptReceipt,
+  pageId: string,
+): Promise<{ receipt: ExcerptReceipt; removed: boolean }> {
+  const receipt = await storeExcerpt({ ...from.request, pageId });
+  try {
+    const page = await notesClient.loadPage(from.pageId);
+    const card = page.blocks.find((block) => block.id === from.blockId);
+    if (!card) return { receipt, removed: true };
+    if (page.edges.some((edge) => edge.from_block_id === card.id || edge.to_block_id === card.id)) {
+      return { receipt, removed: false };
+    }
+    await notesClient.savePagePatch({
+      pageId: from.pageId,
+      viewport: null,
+      upsertBlocks: [],
+      deleteBlockIds: [card.id],
+      upsertEdges: [],
+      deleteEdgeIds: [],
+      expectedDeletes: { blocks: { [card.id]: card.updated_at }, edges: {} },
+      sourceViewId: null,
+    });
+    if (!isTauriRuntime()) publishNotesPageChanged(from.pageId);
+    return { receipt, removed: true };
+  } catch {
+    return { receipt, removed: false };
+  }
+}
+
+/** Shows a block on a canvas. Returns whether that canvas displays the page. */
+type NotesBlockListener = (pageId: string, blockId: string) => boolean;
+const blockListeners = new Set<NotesBlockListener>();
+let pendingBlock: { pageId: string; blockId: string } | null = null;
+
+/** Centers a block on every canvas showing its page, or on the next one to open it. */
+export function requestNotesBlock(pageId: string, blockId: string): void {
+  let shown = false;
+  for (const listener of blockListeners) shown = listener(pageId, blockId) || shown;
+  pendingBlock = shown ? null : { pageId, blockId };
+}
+
+export function takePendingNotesBlock(pageId: string): string | null {
+  if (pendingBlock?.pageId !== pageId) return null;
+  const { blockId } = pendingBlock;
+  pendingBlock = null;
+  return blockId;
+}
+
+export function subscribeNotesBlock(listener: NotesBlockListener): () => void {
+  blockListeners.add(listener);
+  return () => {
+    blockListeners.delete(listener);
+  };
 }
 
 /**

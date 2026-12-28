@@ -56,6 +56,7 @@ export interface ShellTopMenubarProps {
   onPickDirectory?: () => void;
   onNewDraft?: () => void;
   onOpenNotesCanvas?: () => void;
+  onOpenNotesBeside?: () => void;
   onOpenUri: (uri: string) => void;
   onClearRecentFiles: () => void;
   onReopenClosedTab?: () => void;
@@ -103,6 +104,7 @@ export function ShellTopMenubar({
   onPickDirectory,
   onNewDraft,
   onOpenNotesCanvas,
+  onOpenNotesBeside,
   onOpenUri,
   onClearRecentFiles,
   onReopenClosedTab,
@@ -249,6 +251,21 @@ export function ShellTopMenubar({
               >
                 <span className="min-w-0 truncate">{t('notes.open_canvas')}</span>
                 {!directoryActive && <kbd className="ov-kbd shrink-0">Ctrl+Shift+N</kbd>}
+              </button>
+            )}
+
+            {onOpenNotesBeside && (
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="file-menu-notes-beside-btn"
+                onClick={() => {
+                  setTopMenu(null);
+                  onOpenNotesBeside();
+                }}
+                className="ov-menu-item"
+              >
+                <span className="min-w-0 truncate">{t('notes.open_beside')}</span>
               </button>
             )}
 

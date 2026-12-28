@@ -416,7 +416,8 @@ registerViewDescriptor({
         viewId={ctx.viewId}
         docId={ctx.tab.doc_id}
         initialPageId={initialPageId}
-        onOpenUri={ctx.viewerCallbacks.onOpenUri}
+        // Not `onOpenUri`: that is for links inside a document, which pass on its source folder.
+        onOpenUri={(uri) => ctx.onJumpToCanvasRef(uri)}
         onOpenWithDefaultApp={ctx.viewerCallbacks.onOpenWithDefaultApp}
         onLocateInExplorer={ctx.onLocateInExplorer}
         onEditUri={ctx.onOpenUriForEdit}

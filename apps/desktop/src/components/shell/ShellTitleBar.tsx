@@ -73,6 +73,7 @@ export interface ShellTitleBarProps {
   onPickDirectory: () => void;
   onNewDraft: () => void;
   onOpenNotesCanvas: () => void;
+  onOpenNotesBeside?: () => void;
   onOpenUri: (uri: string) => void;
   onClearRecentFiles: () => void;
   onReopenClosedTab: () => void;
@@ -141,6 +142,7 @@ export function ShellTitleBar({
   onPickDirectory,
   onNewDraft,
   onOpenNotesCanvas,
+  onOpenNotesBeside,
   onOpenUri,
   onClearRecentFiles,
   onReopenClosedTab,
@@ -209,6 +211,7 @@ export function ShellTitleBar({
           onPickDirectory={onPickDirectory}
           onNewDraft={onNewDraft}
           onOpenNotesCanvas={onOpenNotesCanvas}
+          onOpenNotesBeside={onOpenNotesBeside}
           onOpenUri={onOpenUri}
           onClearRecentFiles={onClearRecentFiles}
           onReopenClosedTab={hasClosedTabs ? onReopenClosedTab : undefined}
