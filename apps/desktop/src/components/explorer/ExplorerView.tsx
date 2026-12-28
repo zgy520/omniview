@@ -4538,7 +4538,9 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         )}
         {!searching && meta?.status === 'truncated' && (
           <div role="status" className="flex items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-muted)]">
-            <span>{t('explorer.truncated', { count: meta.total_known })}</span>
+            <span className="min-w-0">
+              {t(meta.can_continue ? 'explorer.truncated' : 'explorer.truncated_limit', { count: meta.total_known })}
+            </span>
             {meta.can_continue && (
               <button type="button" onClick={() => void continueScan()} className="ov-btn-ghost ov-btn-ghost-active h-6 px-2.5">
                 {t('explorer.continue_scan')}

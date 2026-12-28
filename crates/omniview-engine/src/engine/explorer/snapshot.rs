@@ -66,6 +66,9 @@ struct DirectoryListing {
     status: ExplorerSnapshotStatus,
     examined: u64,
     skipped: u64,
+    /// The budget this pass used. The maximum once the memory budget ended it, because
+    /// examining more would list nothing more.
+    max_examined: usize,
     bytes_estimate: u64,
     baseline: Option<DirectoryBaseline>,
 }
@@ -376,6 +379,7 @@ impl OmniViewEngine {
                 status,
                 examined: count,
                 skipped: 0,
+                max_examined,
                 bytes_estimate: bytes,
                 baseline,
             });
@@ -435,6 +439,11 @@ impl OmniViewEngine {
             status,
             examined: outcome_examined,
             skipped: outcome_skipped,
+            max_examined: if over_budget {
+                EXPLORER_MAX_EXAMINED
+            } else {
+                max_examined
+            },
             bytes_estimate,
             baseline,
         })
@@ -578,7 +587,7 @@ impl OmniViewEngine {
                     listing.status,
                     listing.examined,
                     listing.skipped,
-                    max_examined,
+                    listing.max_examined,
                     listing.bytes_estimate,
                     0,
                     listing.baseline,
@@ -837,7 +846,7 @@ impl OmniViewEngine {
             listing.status,
             listing.examined,
             listing.skipped,
-            max_examined,
+            listing.max_examined,
             listing.bytes_estimate,
             0,
             listing.baseline,

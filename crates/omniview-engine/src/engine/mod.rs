@@ -680,7 +680,7 @@ impl EngineBuilder {
             explorer: Mutex::new(explorer::ExplorerState::default()),
             explorer_io: explorer::ExplorerIoGate::new(),
             explorer_thumb_io: explorer::ExplorerIoGate::with_capacity(2, 32),
-            explorer_search_io: explorer::ExplorerIoGate::with_capacity(1, 2),
+            explorer_search_io: explorer::ExplorerIoGate::with_capacity(2, 2),
             fs_io: explorer::ExplorerIoGate::with_capacity(2, 8),
         }
     }
@@ -715,8 +715,8 @@ pub struct OmniViewEngine {
     explorer_io: Arc<explorer::ExplorerIoGate>,
     /// Dedicated thumbnail bulkhead so grid image loads never starve directory scans.
     explorer_thumb_io: Arc<explorer::ExplorerIoGate>,
-    /// EXP-17: recursive search has its own bulkhead (1 running) so it
-    /// can never occupy directory-scan or document capacity.
+    /// EXP-17: recursive search has its own bulkhead (2 running, at most 1 of
+    /// them remote) so it can never occupy directory-scan or document capacity.
     explorer_search_io: Arc<explorer::ExplorerIoGate>,
     /// ADR-023: dedicated bounded bulkhead for structural file-management writes/transfers
     /// so heavy copies or deletes never starve document rendering or directory browsing.

@@ -1827,6 +1827,76 @@ fn exp18_hung_search_occupies_only_search_bulkhead() {
 }
 
 #[test]
+fn hung_remote_searches_leave_a_slot_to_local_ones() {
+    let root = std::env::temp_dir().join(format!("omniview-search-lanes-{}", Uuid::new_v4()));
+    let docs = root.join("docs");
+    fs::create_dir_all(&docs).unwrap();
+    fs::write(docs.join("a.txt"), b"x").unwrap();
+    let slow = Arc::new(SlowDir::default());
+    let engine = Arc::new(make_engine(&root, Some(Arc::clone(&slow))));
+    let search = |uri: &str| {
+        let search_id = engine
+            .explorer_search_start_args(ExplorerSearchStartArgs {
+                root_uri: uri.into(),
+                query: "a".into(),
+                filter_kind: None,
+                show_hidden: None,
+            })
+            .unwrap()
+            .search_id;
+        let engine = Arc::clone(&engine);
+        std::thread::spawn(move || {
+            engine.explorer_search_step_args(ExplorerSearchStepArgs { search_id })
+        })
+    };
+    let remote = [search("slowdir://disk/"), search("slowdir://disk/")];
+    wait_until("one remote search to run and one to wait", || {
+        engine.explorer_search_io.counts() == (1, 1) && slow.scans.load(Ordering::SeqCst) == 1
+    });
+
+    let local = search(uri_from_local_path(&docs).unwrap().as_str());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !local.is_finished() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let ran_alongside = local.is_finished();
+    slow.release.store(true, Ordering::SeqCst);
+    assert_eq!(local.join().unwrap().unwrap().hits.len(), 1);
+    for step in remote {
+        assert!(step.join().unwrap().unwrap().done);
+    }
+    assert!(ran_alongside, "a local search waited for a hung share");
+    assert_eq!(engine.explorer_search_io.counts(), (0, 0));
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_folder_stopped_by_its_memory_budget_offers_no_continuation() {
+    let root = std::env::temp_dir().join(format!("omniview-byte-cap-{}", Uuid::new_v4()));
+    let engine = make_big_engine(&root, 300_000);
+    let counted = engine
+        .explorer_snapshot_open_args(open_args("bigdir://disk/", "count", 9701, Some(1_000)))
+        .unwrap();
+    assert_eq!(counted.status, ExplorerSnapshotStatus::Truncated);
+    assert!(counted.can_continue);
+
+    let full = engine
+        .explorer_snapshot_continue_args(ExplorerSnapshotContinueArgs {
+            snapshot_id: counted.snapshot_id,
+            request_id: 9702,
+            max_examined: Some(400_000),
+        })
+        .unwrap();
+    assert_eq!(full.status, ExplorerSnapshotStatus::Truncated);
+    assert!(full.total_known < 300_000);
+    assert!(
+        !full.can_continue,
+        "scanning again would list the same items"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn exp20_date_condition_and_unknown_pending() {
     // Date grammar (Unix seconds, matching VfsEntry.modified_at) + unknown
     // values never match and never fall back to literal filename search.

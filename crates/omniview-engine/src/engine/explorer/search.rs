@@ -121,7 +121,12 @@ impl OmniViewEngine {
                 .unwrap_or_default();
             (job, token)
         };
-        let _permit = ExplorerIoGate::acquire(&self.explorer_search_io, false, &cancel)
+        // Links are never followed, so the whole job stays where its root is.
+        let remote = job
+            .queue
+            .front()
+            .is_some_and(|dir| self.host.is_remote_location(dir));
+        let _permit = ExplorerIoGate::acquire(&self.explorer_search_io, remote, &cancel)
             .inspect_err(|_| {
                 let mut state = self.explorer.lock().unwrap_or_else(|p| p.into_inner());
                 state.search_cancels.remove(&args.search_id);

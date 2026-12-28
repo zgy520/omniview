@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { createRef } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -550,14 +550,14 @@ describe('EXP-05a previous location round trip', () => {
 
 describe('EXP-07a single-directory filter', () => {
   const names = ['budget-notes.pdf', 'budget-summary.xlsx', 'invoice.pdf', 'readme.txt'];
-  async function renderFilter(status: 'complete' | 'truncated' = 'complete') {
+  async function renderFilter(status: 'complete' | 'truncated' = 'complete', canContinue = status === 'truncated') {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
     vi.spyOn(explorerClient, 'snapshotOpen').mockResolvedValue({
       requestId: 1,
       meta: {
         snapshot_id: 11, uri: 'file:///D:/docs/', status,
         total_known: names.length, examined: names.length, skipped: 0,
-        can_continue: status === 'truncated', bytes_estimate: 0,
+        can_continue: canContinue, bytes_estimate: 0,
         view_total: names.length, sort_state: 'stable', sort_key: 'name', sort_desc: false,
       },
     });
@@ -639,6 +639,16 @@ describe('EXP-07a single-directory filter', () => {
     press('b', { isComposing: true });
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(screen.getAllByTestId('explorer-item')).toHaveLength(4);
+    vi.restoreAllMocks();
+  });
+
+  it('offers to load more only while that can list more', async () => {
+    await renderFilter('truncated');
+    expect(await screen.findByRole('button', { name: 'Load more' })).toBeInTheDocument();
+    cleanup();
+    await renderFilter('truncated', false);
+    expect(await screen.findByText(/Paste path and go/)).toHaveTextContent('showing 4');
+    expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull();
     vi.restoreAllMocks();
   });
 
