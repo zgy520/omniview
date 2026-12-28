@@ -644,7 +644,50 @@ export function isBlockNode(node: Node): boolean {
   return BLOCK_TAGS.has(node.nodeName);
 }
 
-export function domToMarkdown(root: HTMLElement): string {
+/** The stored lines of one block directly inside the editor. */
+function blockMarkdown(el: HTMLElement): string[] {
+  const tag = el.tagName.toLowerCase();
+  if (tag === 'hr') return ['---'];
+  if (tag === 'figure' || el.getAttribute('data-ov-img') === 'true') {
+    const attId = el.getAttribute('data-att-id');
+    if (attId) {
+      const alt = el.getAttribute('data-alt') ?? '';
+      return [wrapAlignedLine(el, `![${alt}](ov-att://${attId})`)];
+    }
+  }
+  if (tag === 'pre') {
+    const raw = (el.textContent ?? '').replace(/\r\n/g, '\n');
+    const fenceLang = (el.getAttribute('data-lang') ?? '').trim();
+    return [`\`\`\`${fenceLang}\n${raw}\n\`\`\``];
+  }
+  if (tag === 'h1') return [wrapAlignedLine(el, `# ${serializeBlockChildren(el)}`)];
+  if (tag === 'h2') return [wrapAlignedLine(el, `## ${serializeBlockChildren(el)}`)];
+  if (tag === 'h3') return [wrapAlignedLine(el, `### ${serializeBlockChildren(el)}`)];
+  if (tag === 'blockquote') return [wrapAlignedLine(el, `> ${serializeBlockChildren(el)}`)];
+  if (isTodoRow(el)) {
+    const cb = el.querySelector('input[type="checkbox"]') as HTMLInputElement | null;
+    const checked = cb ? cb.checked : el.getAttribute('data-checked') === 'true';
+    const span = el.querySelector('.ov-todo-text') as HTMLElement | null;
+    const text = span ? serializeBlockChildren(span) : serializeBlockChildren(el);
+    return [wrapAlignedLine(el, `- [${checked ? 'x' : ' '}] ${text}`)];
+  }
+  if (tag === 'ul' || tag === 'ol') {
+    const lines: string[] = [];
+    serializeList(el, lines);
+    return lines;
+  }
+  if (tag === 'p' || tag === 'div') return [wrapAlignedLine(el, serializeBlockChildren(el))];
+  return [serializeInlineNodes([el])];
+}
+
+function isTodoRow(el: HTMLElement): boolean {
+  return el.getAttribute('data-ov-todo') === 'true';
+}
+
+export function domToMarkdown(
+  root: HTMLElement,
+  linesOf: (block: HTMLElement) => readonly string[] = blockMarkdown,
+): string {
   const lines: string[] = [];
   // Loose text and inline tags in a row are one line, e.g. `hello <b>world</b>`.
   let loose: Node[] = [];
@@ -655,8 +698,7 @@ export function domToMarkdown(root: HTMLElement): string {
     return line !== '';
   };
 
-  for (let i = 0; i < root.childNodes.length; i += 1) {
-    const child = root.childNodes[i]!;
+  for (let child = root.firstChild; child; child = child.nextSibling) {
     if (!isBlockNode(child)) {
       if (child.nodeName === 'BR') {
         if (!endLoose()) lines.push('');
@@ -665,66 +707,51 @@ export function domToMarkdown(root: HTMLElement): string {
       loose.push(child);
       continue;
     }
-    endLoose();
-
-    const el = child as HTMLElement;
-    const tag = el.tagName.toLowerCase();
-
-    if (tag === 'hr') {
-      lines.push('---');
-      continue;
-    }
-    if (tag === 'figure' || el.getAttribute('data-ov-img') === 'true') {
-      const attId = el.getAttribute('data-att-id');
-      if (attId) {
-        const alt = el.getAttribute('data-alt') ?? '';
-        lines.push(wrapAlignedLine(el, `![${alt}](ov-att://${attId})`));
-        continue;
-      }
-    }
-    if (tag === 'pre') {
-      const raw = (el.textContent ?? '').replace(/\r\n/g, '\n');
-      const fenceLang = (el.getAttribute('data-lang') ?? '').trim();
-      lines.push(`\`\`\`${fenceLang}\n${raw}\n\`\`\``);
-      continue;
-    }
-    if (tag === 'h1') {
-      lines.push(wrapAlignedLine(el, `# ${serializeBlockChildren(el)}`));
-      continue;
-    }
-    if (tag === 'h2') {
-      lines.push(wrapAlignedLine(el, `## ${serializeBlockChildren(el)}`));
-      continue;
-    }
-    if (tag === 'h3') {
-      lines.push(wrapAlignedLine(el, `### ${serializeBlockChildren(el)}`));
-      continue;
-    }
-    if (tag === 'blockquote') {
-      lines.push(wrapAlignedLine(el, `> ${serializeBlockChildren(el)}`));
-      continue;
-    }
-    if (el.getAttribute('data-ov-todo') === 'true') {
-      const cb = el.querySelector('input[type="checkbox"]') as HTMLInputElement | null;
-      const checked = cb ? cb.checked : el.getAttribute('data-checked') === 'true';
-      const span = el.querySelector('.ov-todo-text') as HTMLElement | null;
-      const text = span ? serializeBlockChildren(span) : serializeBlockChildren(el);
-      lines.push(wrapAlignedLine(el, `- [${checked ? 'x' : ' '}] ${text}`));
-      continue;
-    }
-    if (tag === 'ul' || tag === 'ol') {
-      serializeList(el, lines);
-      continue;
-    }
-    if (tag === 'p' || tag === 'div') {
-      lines.push(wrapAlignedLine(el, serializeBlockChildren(el)));
-      continue;
-    }
-    lines.push(serializeInlineNodes([el]));
+    if (loose.length > 0) endLoose();
+    for (const line of linesOf(child as HTMLElement)) lines.push(line);
   }
   endLoose();
 
   // Collapse a single trailing empty line emitted by browser `<p><br></p>` placeholder.
   const joined = lines.join('\n');
   return joined.trim() === '' ? '' : joined;
+}
+
+/**
+ * `domToMarkdown` for an editor that is saved on every key press: only blocks that changed since
+ * the last call are converted again. Create it once per editor element.
+ */
+export function createMarkdownReader(root: HTMLElement): () => string {
+  const known = new WeakMap<Node, readonly string[]>();
+  const forget = (records: MutationRecord[]) => {
+    for (const { target, addedNodes, removedNodes } of records) {
+      if (target === root) {
+        // While outside the editor a block can change without being observed.
+        addedNodes.forEach((node) => known.delete(node));
+        removedNodes.forEach((node) => known.delete(node));
+        continue;
+      }
+      // What has left its block since is covered by the record of its removal.
+      let block: Node | null = target;
+      while (block && block.parentNode !== root) block = block.parentNode;
+      if (block) known.delete(block);
+    }
+  };
+  const observer = new MutationObserver(forget);
+  observer.observe(root, { attributes: true, characterData: true, childList: true, subtree: true });
+
+  const linesOf = (block: HTMLElement) => {
+    // Ticking a checkbox changes a property, which is not observed.
+    if (isTodoRow(block)) return blockMarkdown(block);
+    let lines = known.get(block);
+    if (!lines) {
+      lines = blockMarkdown(block);
+      known.set(block, lines);
+    }
+    return lines;
+  };
+  return () => {
+    forget(observer.takeRecords());
+    return domToMarkdown(root, linesOf);
+  };
 }

@@ -28,8 +28,8 @@ import { type InlineToken, parseInlineMarkdown } from '../inlineMarkdown';
 import {
   createInlineImageFigure,
   createListItem,
+  createMarkdownReader,
   createTodoRow,
-  domToMarkdown,
   listText,
   type MarkdownList,
   markdownToSafeDom,
@@ -731,6 +731,7 @@ export function RichTextBlock({
   const { t } = useTranslation('common');
   const containerRef = useRef<HTMLDivElement | null>(null);
   const editorRef = useRef<HTMLDivElement | null>(null);
+  const markdownReaderRef = useRef<{ el: HTMLElement; read: () => string } | null>(null);
   const composingRef = useRef(false);
   const payload = useMemo(() => parseTextPayload(payloadJson), [payloadJson]);
   const rawPayloadJsonRef = useRef<string>(payloadJson);
@@ -866,7 +867,10 @@ export function RichTextBlock({
     (forceSnapshot = false) => {
       const el = editorRef.current;
       if (!el) return;
-      const nextMd = domToMarkdown(el);
+      if (markdownReaderRef.current?.el !== el) {
+        markdownReaderRef.current = { el, read: createMarkdownReader(el) };
+      }
+      const nextMd = markdownReaderRef.current.read();
       if (nextMd !== lastSyncedTextRef.current) {
         const nextPayload: TextBlockPayload = { ...latestPayloadRef.current, text: nextMd };
         const nextJson = serializeTextPayload(nextPayload, rawPayloadJsonRef.current);
