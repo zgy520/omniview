@@ -332,6 +332,7 @@
 
 - [ ] 退出旧版（含托盘），安装优化版并启动。确认首页可操作、托盘可唤回窗口，断网打开 PDF 能显示首页并翻页。
 - [ ] 用同一台机器对比优化前后的 8K PNG 缩放、10 万行 XLSX 滚动和 100 MiB 文本搜索。确认预览和首屏没有明显变慢，搜索能取消，来回切换文档内容正确。
+- [ ] v0.4.0 发布后，从 [GitHub Release](https://github.com/zgy520/omniview/releases/tag/v0.4.0) 下载安装包，用 PowerShell `Get-FileHash .\OmniView_0.4.0_x64-setup.exe` 核对 SHA256SUMS.txt。校验一致后从 v0.3.0 升级，确认关于页显示 0.4.0、原偏好保留，资源管理器可双栏浏览并打开日志。
 
 ## 资源管理器 · 阶段 A（EXP-01/02/03/05a/06a/07a/08a，Windows 未验证）
 
@@ -1656,6 +1657,7 @@ LOG-03～06 在[总表][log]已有“用户已校验”、LOG-07～08 已验收�
 | QA-04 | 1–3 仅自动化 | [选区与滚动截图](../apps/desktop/src/__tests__/snapshotStudio.test.tsx)、[贴图预算及拼接](phase1-roadmap.md#quality)。双屏、真实托盘、穿透和内存待验。 |
 | QA-05 | 1 真机部分；2 仅自动化；3 未测；4–7 仅自动化 | [Win11 七语、键盘焦点][desktop]；[无障碍与 UX](phase1-roadmap.md#order)、`a11y-dark-theme-and-chrome`。缺 Win10、讲述人、触控及跨平台。4–7 对应 S0/S1。 |
 | QA-06 | 1–2 真机部分；3 仅自动化；4 真机部分 | [0.4.0 候选包和随包 PDF][rc]、[跨格式样本](phase1-roadmap.md#rc-cd6fa9f)及[体积优化](phase1-roadmap.md#quality)。缺安装、关联、离线、托盘和同机完整对照；非本分支包体。 |
+| QA-06 | 5 未测 | 同步主线新增的 [v0.4.0](https://github.com/zgy520/omniview/releases/tag/v0.4.0) 安装包校验与 v0.3.0 升级，排在本组末尾以保留既有 E2E 编号。 |
 | TXT-06 | 1 真机通过；2 真机部分；3 未测 | [历史验收](phase1-roadmap.md#quality)：WebView2 简单 10 次、工作区 15 次未捕获异常为零；未单列目视结果，失败取证分支未触发。用户已验收。 |
 | UI-03 | 1–3 仅自动化 | [update-retry、settings-about][desk]与[更新检查][shell]；缺真实断网、系统代理和外部浏览器。 |
 | QA-08 | 1–4 真机部分；5 仅自动化；6 真机部分 | [候选实测][rc]：版本与随包 PDF、四档 A1、双栏状态、书名避让；七语在 Chrome 验证。[原基准](phase1-roadmap.md#rc-cd6fa9f)未证明冷启动稳定达标，沿用原暂缓决定。 |
