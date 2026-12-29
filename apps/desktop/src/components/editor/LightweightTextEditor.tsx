@@ -2197,8 +2197,9 @@ export function LightweightTextEditor({
                   const target = uriRef.current;
                   if (!target) return;
                   setSaving(true);
+                  // The replacement may use a different encoding or BOM than our buffer.
                   void editorClient
-                    .openFile({ uri: target, preferredEncoding: encodingRef.current })
+                    .openFile({ uri: target })
                     .then((fresh) => {
                       clearRecoveryTimer();
                       setConflict(null);

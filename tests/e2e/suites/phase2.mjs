@@ -75,6 +75,38 @@ async function editFixture(ui, app, name, text) {
 
 export const phase2 = [
   {
+    name: 'phase2-editor-reload-encoding',
+    checks: ['P2-13:7', 'P2-49:2'],
+    async run(ui, app) {
+      const uri = await editFixture(ui, app, 'encoding-change.txt', '\uFEFFold\r\ntext');
+      for (const [encoding, format, expected, eol] of [
+        ['utf8', 'utf8', '第一版\nplain', 'lf'],
+        ['utf16le', 'utf16_le', '\uFEFF第二版\r\nwide', 'crlf'],
+        ['utf8', 'utf8_bom', '\uFEFF第三版\r\nmarked', 'crlf'],
+      ]) {
+        await ui.click("q('.cm-line')");
+        await ui.type('local');
+        const bytes = Buffer.from(expected, encoding);
+        await writeFile(uri, bytes);
+        await ui.ctrl('s');
+        await ui.expect('conflict preserves the replacement', "visible(id('editor-conflict-modal'))");
+        if (!(await readFile(uri)).equals(bytes)) throw Error('Replacement changed before reload');
+        await ui.hit('editor-conflict-reload-disk');
+        await ui.expect(`reload detects ${format} / ${eol}`,
+          `!id('editor-conflict-modal') && !id('titlebar-dirty-dot') &&
+           id('editor-encoding-select')?.value === '${format}' && id('editor-eol-select')?.value === '${eol}'`);
+        await ui.click("q('.cm-line')");
+        await ui.key('End', 2);
+        await ui.type('🙂');
+        await ui.ctrl('s');
+        await ui.expect('next save uses the new baseline', "!id('titlebar-dirty-dot') && !id('editor-conflict-modal')");
+        if (!(await readFile(uri)).equals(Buffer.from(expected + '🙂', encoding))) {
+          throw Error(`Incorrect bytes after reloading ${format}`);
+        }
+      }
+    },
+  },
+  {
     name: 'phase2-editor-byte-counts',
     checks: ['P2-37:11'],
     async run(ui, app) {
