@@ -1586,7 +1586,8 @@
     "editor_trim_ws_on_save": "Trim trailing whitespace on save",
     "editor_ensure_final_newline": "Ensure final newline on save",
     "editor_default_open_edit": "Open editable text files directly in edit mode (≤ 2 MB, excluding logs)",
-    "editor_preserve_drafts_on_exit": "Keep unsaved drafts on exit and restore on next launch"
+    "editor_preserve_drafts_on_exit": "Keep unsaved drafts on exit and restore on next launch",
+    "editor_live_format_default": "Enable live formatted view for plain text & Markdown"
   },
   "about": {
     "version": "Version {version}",
@@ -2045,12 +2046,12 @@
     "cm_match_case": "match case",
     "cm_by_word": "by word",
     "cm_regexp": "regexp",
-    "cm_replace_all": "replace all",
+    "cm_replace_all": "Replace All",
     "cm_close": "close",
     "cm_current_match": "current match",
     "cm_on_line": "on line",
     "cm_goto_line": "Go to line",
-    "cm_go": "go",
+    "cm_go": "Go",
     "cm_replaced_matches": "replaced $ matches",
     "cm_replaced_on_line": "replaced match on line $",
     "ctx_cut": "Cut",
@@ -2134,7 +2135,14 @@
     "indent_tabs": "Tabs",
     "indent_spaces_count": "Spaces: {count}",
     "indent_tabs_count": "Tabs: {count}",
-    "indent_toggle": "Switch indentation style and width"
+    "indent_toggle": "Switch indentation style and width",
+    "live_format_view": "Formatted view",
+    "fmt_link_invalid_url": "Enter a valid http(s), mailto, or relative URL.",
+    "fmt_link_remove": "Remove",
+    "fmt_link_open_hint": "Ctrl+Click to open",
+    "fmt_table_del_table": "Delete table",
+    "recovery_restore_all": "Restore all",
+    "recovery_discard_all": "Discard all"
   },
   "notes": {
     "text_too_large": "This would exceed the 512 KiB text block limit. Your text is unchanged. Split it into smaller blocks.",

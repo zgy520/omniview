@@ -1586,7 +1586,8 @@
     "editor_trim_ws_on_save": "保存時に行末の空白を削除",
     "editor_ensure_final_newline": "保存時にファイル末尾へ改行を追加",
     "editor_default_open_edit": "テキストファイルを既定で編集モードで開く（2 MB 以下・ログ除く）",
-    "editor_preserve_drafts_on_exit": "終了時に未保存の下書きを保持し次回起動時に復元"
+    "editor_preserve_drafts_on_exit": "終了時に未保存の下書きを保持し次回起動時に復元",
+    "editor_live_format_default": "プレーンテキストと Markdown でライブ書式表示を既定にする"
   },
   "about": {
     "version": "バージョン {version}",
@@ -2134,7 +2135,14 @@
     "indent_tabs": "タブ",
     "indent_spaces_count": "スペース: {count}",
     "indent_tabs_count": "タブ: {count}",
-    "indent_toggle": "インデント方式と幅を切り替え"
+    "indent_toggle": "インデント方式と幅を切り替え",
+    "live_format_view": "書式付き表示",
+    "fmt_link_invalid_url": "有効な http(s)、mailto、または相対 URL を入力してください。",
+    "fmt_link_remove": "リンクを削除",
+    "fmt_link_open_hint": "Ctrl+クリックで開く",
+    "fmt_table_del_table": "表を削除",
+    "recovery_restore_all": "すべて復元",
+    "recovery_discard_all": "すべて破棄"
   },
   "notes": {
     "text_too_large": "テキストブロックが 512 KiB を超えるため、元の内容を保持しました。複数のブロックに分けてください。",

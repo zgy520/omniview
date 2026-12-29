@@ -105,7 +105,7 @@ import {
 import { EditorConflictModal } from './EditorConflictModal';
 import { EditorFormatBar } from './EditorFormatBar';
 import { editorBytes } from './editorBytes';
-import { createLiveFormatExtension, type LiveFormatLabels } from './liveFormatExtension';
+import { createLiveFormatExtension, parseGfmTables, type LiveFormatLabels } from './liveFormatExtension';
 import {
   createEditorSearchExtension,
   openReplacePanel,
@@ -125,11 +125,13 @@ import {
   clearMarkdownFormatting,
   detectActiveMarkdownFormat,
   extractMarkdownHeadings,
+  findBalancedMarkdownLinks,
+  findMarkdownLinkAtSelection,
   indentEditorLines,
-  insertMarkdownLink,
   insertMarkdownLinkWithValues,
-  insertMarkdownTable,
+  insertMarkdownTableWithPos,
   outdentEditorLines,
+  removeMarkdownLinkAt,
   setMarkdownBlockStyle,
   toggleMarkdownList,
   toggleMarkdownWrap,
@@ -313,6 +315,153 @@ const LINE_ENDINGS: { value: EditorLineEnding; label: string }[] = [
   { value: 'cr', label: 'CR' },
 ];
 
+const RE_HAS_RICH_MARKDOWN =
+  /(?:^[ \t]*(?:#{1,6}[ \t]+|[-*+][ \t]+\[[ xX]\][ \t]+|[-*+][ \t]+|\d+[.)][ \t]+|>[ \t]?|\|[^\n]+\|)|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\[[^\]]+\]\([^)\s]+\))/m;
+
+function renderPrintInline(text: string): React.ReactNode {
+  const links = findBalancedMarkdownLinks(text);
+  if (links.length > 0) {
+    const parts: React.ReactNode[] = [];
+    let cursor = 0;
+    links.forEach((link, idx) => {
+      if (link.start > cursor) {
+        parts.push(<span key={`t-${idx}`}>{renderPrintInline(text.slice(cursor, link.start))}</span>);
+      }
+      parts.push(
+        <span key={`l-${idx}`} className="underline">
+          {link.label}
+        </span>,
+      );
+      cursor = link.end;
+    });
+    if (cursor < text.length) {
+      parts.push(<span key="tail">{renderPrintInline(text.slice(cursor))}</span>);
+    }
+    return parts;
+  }
+  const re = /\*\*\*([^*\n]+)\*\*\*|\*\*([^*\n]+)\*\*|~~([^~\n]+)~~|(?<!\*)\*(?!\s)([^*\n]*?[^\s*])\*(?!\*)|`([^`\n]+)`/g;
+  const out: React.ReactNode[] = [];
+  let last = 0;
+  let m: RegExpExecArray | null;
+  let k = 0;
+  while ((m = re.exec(text)) !== null) {
+    if (m.index > last) out.push(text.slice(last, m.index));
+    if (m[1]) out.push(<strong key={k++}><em>{m[1]}</em></strong>);
+    else if (m[2]) out.push(<strong key={k++}>{m[2]}</strong>);
+    else if (m[3]) out.push(<del key={k++}>{m[3]}</del>);
+    else if (m[4]) out.push(<em key={k++}>{m[4]}</em>);
+    else if (m[5]) out.push(<code key={k++} className="rounded bg-black/5 px-1 font-mono">{m[5]}</code>);
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) out.push(text.slice(last));
+  return out.length === 1 ? out[0] : out;
+}
+
+function renderFormattedPrintLines(lines: string[]): React.ReactNode[] {
+  const nodes: React.ReactNode[] = [];
+  const sepRe = /^\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/;
+  const splitCells = (row: string) =>
+    row
+      .trim()
+      .replace(/^\|/, '')
+      .replace(/(?<!\\)\|$/, '')
+      .split(/(?<!\\)\|/)
+      .map((c) => c.trim().replace(/\\\|/g, '|'));
+
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i]!;
+    // GFM Table block
+    if (i + 1 < lines.length && line.includes('|') && sepRe.test(lines[i + 1]!)) {
+      const headers = splitCells(line);
+      const bodyRows: string[][] = [];
+      i += 2;
+      while (i < lines.length && lines[i]!.includes('|') && lines[i]!.trim() !== '') {
+        bodyRows.push(splitCells(lines[i]!));
+        i += 1;
+      }
+      nodes.push(
+        <table key={`tbl-${i}`} className="my-2 w-full border-collapse text-xs">
+          <thead>
+            <tr>
+              {headers.map((h, ci) => (
+                <th key={ci} className="border border-black/30 bg-black/5 px-2 py-1 text-start font-semibold">
+                  {renderPrintInline(h)}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {bodyRows.map((row, ri) => (
+              <tr key={ri}>
+                {headers.map((_, ci) => (
+                  <td key={ci} className="border border-black/25 px-2 py-1">
+                    {renderPrintInline(row[ci] ?? '')}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>,
+      );
+      continue;
+    }
+
+    const hMatch = /^[ \t]*(#{1,6})[ \t]+(.*)$/.exec(line);
+    if (hMatch) {
+      const lvl = hMatch[1]!.length;
+      const cls =
+        lvl === 1
+          ? 'mt-3 mb-1 text-lg font-bold'
+          : lvl === 2
+            ? 'mt-2.5 mb-1 text-base font-bold'
+            : 'mt-2 mb-0.5 text-sm font-semibold';
+      nodes.push(<div key={`h-${i}`} className={cls}>{renderPrintInline(hMatch[2]!)}</div>);
+      i += 1;
+      continue;
+    }
+
+    const taskMatch = /^([ \t]*)[-*+][ \t]+\[([ xX])\][ \t]+(.*)$/.exec(line);
+    if (taskMatch) {
+      const done = taskMatch[2]!.toLowerCase() === 'x';
+      nodes.push(
+        <div key={`t-${i}`} className={done ? 'line-through opacity-70' : ''}>
+          {done ? '☑ ' : '☐ '}
+          {renderPrintInline(taskMatch[3]!)}
+        </div>,
+      );
+      i += 1;
+      continue;
+    }
+
+    const bulletMatch = /^([ \t]*)[-*+][ \t]+(.*)$/.exec(line);
+    if (bulletMatch) {
+      nodes.push(<div key={`b-${i}`}>• {renderPrintInline(bulletMatch[2]!)}</div>);
+      i += 1;
+      continue;
+    }
+
+    const quoteMatch = /^[ \t]*>[ \t]?(.*)$/.exec(line);
+    if (quoteMatch) {
+      nodes.push(
+        <div key={`q-${i}`} className="border-s-2 border-black/40 ps-2 italic text-black/80">
+          {renderPrintInline(quoteMatch[1]!)}
+        </div>,
+      );
+      i += 1;
+      continue;
+    }
+
+    nodes.push(
+      <div key={`p-${i}`} className="min-h-[1.2em] whitespace-pre-wrap">
+        {renderPrintInline(line)}
+      </div>,
+    );
+    i += 1;
+  }
+  return nodes;
+}
+
 export function LightweightTextEditor({
   viewId,
   docId,
@@ -440,10 +589,15 @@ export function LightweightTextEditor({
     italic: false,
     strike: false,
     code: false,
+    link: null,
   });
+  const [linkOpenSeq, setLinkOpenSeq] = useState(0);
+  const pendingTableFocusPosRef = useRef<number | null>(null);
+  const focusedTableLineRef = useRef<number | null>(null);
   const [printPayload, setPrintPayload] = useState<{
     lines: string[];
     truncated: boolean;
+    formatted: boolean;
   } | null>(null);
   const [docTick, setDocTick] = useState(0);
   const [diagnostics, setDiagnostics] = useState<EditorDiagnostic[]>([]);
@@ -465,6 +619,7 @@ export function LightweightTextEditor({
   const [reopenEncodingOpen, setReopenEncodingOpen] = useState(false);
   const [autoSave, setAutoSave] = useState(cachedSession?.autoSave ?? defaultPrefs.autoSave);
   const [showWhitespace, setShowWhitespace] = useState(cachedSession?.showWhitespace ?? false);
+  const [liveFormat, setLiveFormat] = useState(cachedSession?.liveFormat ?? defaultPrefs.liveFormat);
   const [languageOverride, setLanguageOverride] = useState<EditorLanguageId | null>(
     (cachedSession?.languageOverride as EditorLanguageId | null | undefined) ?? null,
   );
@@ -492,6 +647,10 @@ export function LightweightTextEditor({
       setAutoSave(editorPrefs.autoSave);
       updateEditorSessionCache(draftId, { autoSave: editorPrefs.autoSave });
     }
+    if (prev.liveFormat !== editorPrefs.liveFormat) {
+      setLiveFormat(editorPrefs.liveFormat);
+      updateEditorSessionCache(draftId, { liveFormat: editorPrefs.liveFormat });
+    }
   }, [draftId, editorPrefs]);
   const [historyDepth, setHistoryDepth] = useState({ undo: 0, redo: 0 });
   const [reviewDiff, setReviewDiff] = useState<{
@@ -515,6 +674,8 @@ export function LightweightTextEditor({
   );
   const showWhitespaceRef = useRef(showWhitespace);
   showWhitespaceRef.current = showWhitespace;
+  const liveFormatRef = useRef(liveFormat);
+  liveFormatRef.current = liveFormat;
   const languageOverrideRef = useRef(languageOverride);
   languageOverrideRef.current = languageOverride;
 
@@ -562,19 +723,45 @@ export function LightweightTextEditor({
     addCol: '',
     delRow: '',
     delCol: '',
+    delTable: '',
     tableAria: '',
     headerPlaceholder: '',
     cellPlaceholder: '',
+    openLinkHint: '',
   });
   liveFormatLabelsRef.current = {
     addRow: t('editor.fmt_table_add_row'),
     addCol: t('editor.fmt_table_add_col'),
     delRow: t('editor.fmt_table_del_row'),
     delCol: t('editor.fmt_table_del_col'),
+    delTable: t('editor.fmt_table_del_table'),
     tableAria: t('editor.fmt_table'),
     headerPlaceholder: t('editor.fmt_table_col'),
     cellPlaceholder: t('editor.fmt_table_cell'),
+    openLinkHint: t('editor.fmt_link_open_hint'),
   };
+
+  const createLiveFormatExt = useCallback(
+    () =>
+      createLiveFormatExtension({
+        getLabels: () => liveFormatLabelsRef.current,
+        onOpenLink: (url) => {
+          void engineClient.openExternalUrl(url).catch(() => {});
+        },
+        consumePendingTableFocus: (tableFrom) => {
+          if (pendingTableFocusPosRef.current === tableFrom) {
+            pendingTableFocusPosRef.current = null;
+            return true;
+          }
+          return false;
+        },
+        onFocusTableLine: (lineNumber) => {
+          focusedTableLineRef.current = lineNumber;
+          setCursor((prev) => (prev.line === lineNumber && prev.col === 1 ? prev : { ...prev, line: lineNumber, col: 1 }));
+        },
+      }),
+    [],
+  );
 
   const uriRef = useRef(uri);
   uriRef.current = uri;
@@ -948,9 +1135,7 @@ export function LightweightTextEditor({
             showWhitespaceRef.current ? [highlightWhitespace(), highlightSpecialChars()] : [],
           ),
           liveFormatCompartmentRef.current!.of(
-            supportsFormatBar
-              ? createLiveFormatExtension(() => liveFormatLabelsRef.current)
-              : [],
+            supportsFormatBar && liveFormatRef.current ? createLiveFormatExt() : [],
           ),
           fontSizeCompartmentRef.current!.of(
             EditorView.theme({ '&': { fontSize: `${defaultPrefs.fontSize}px` } }),
@@ -1015,9 +1200,17 @@ export function LightweightTextEditor({
         if (docChanged || selectionSet) {
           const head = v.state.selection.main.head;
           const lineInfo = v.state.doc.lineAt(head);
+          const inTableInput = Boolean(
+            (document.activeElement as HTMLElement | null)?.closest?.('[data-testid="editor-live-table"]'),
+          );
+          if (!inTableInput) focusedTableLineRef.current = null;
+          const displayLine =
+            inTableInput && focusedTableLineRef.current !== null
+              ? Math.min(focusedTableLineRef.current, v.state.doc.lines)
+              : lineInfo.number;
           setCursor({
-            line: lineInfo.number,
-            col: head - lineInfo.from + 1,
+            line: displayLine,
+            col: inTableInput && focusedTableLineRef.current !== null ? 1 : head - lineInfo.from + 1,
             lines: v.state.doc.lines,
             bytes: v.state.field(editorBytes),
           });
@@ -1092,6 +1285,7 @@ export function LightweightTextEditor({
         tabSize: tabSizeRef.current,
         autoSave: autoSaveRef.current,
         showWhitespace: showWhitespaceRef.current,
+        liveFormat: liveFormatRef.current,
         languageOverride: languageOverrideRef.current,
         cleanBaseline: cleanBaselineRef.current,
         opaqueEditorState: view.state,
@@ -1339,13 +1533,14 @@ export function LightweightTextEditor({
     try {
       view.dispatch({
         effects: compartment.reconfigure(
-          supportsFormatBar ? createLiveFormatExtension(() => liveFormatLabelsRef.current) : [],
+          supportsFormatBar && liveFormat ? createLiveFormatExt() : [],
         ),
       });
     } catch {
       // Restored state may predate liveFormatCompartment; ignore safely.
     }
-  }, [i18n.language, supportsFormatBar]);
+    updateEditorSessionCache(draftId, { liveFormat });
+  }, [createLiveFormatExt, draftId, i18n.language, liveFormat, supportsFormatBar]);
 
   useEffect(() => {
     const view = cmRef.current;
@@ -1362,7 +1557,17 @@ export function LightweightTextEditor({
     const view = cmRef.current;
     if (!view) return;
     const { doc, selection } = view.state;
-    const hasSel = selection.ranges.some((r) => !r.empty);
+    const inTableCell = Boolean(
+      (document.activeElement as HTMLElement | null)?.closest?.('[data-testid="editor-live-table"]'),
+    );
+    const liveTables =
+      supportsFormatBar && liveFormatRef.current ? parseGfmTables(view.state) : [];
+    const selInsideLiveTable =
+      liveTables.length > 0 &&
+      selection.ranges
+        .filter((r) => !r.empty)
+        .every((r) => liveTables.some((tbl) => r.from >= tbl.from && r.to <= tbl.to));
+    const hasSel = !inTableCell && !selInsideLiveTable && selection.ranges.some((r) => !r.empty);
     const source = hasSel
       ? selection.ranges
           .filter((r) => !r.empty)
@@ -1374,8 +1579,10 @@ export function LightweightTextEditor({
     const lines = rawLines
       .slice(0, MAX_PRINT_LINES)
       .map((line) => (line.length > MAX_PRINT_LINE_CHARS ? `${line.slice(0, MAX_PRINT_LINE_CHARS)}…` : line));
-    setPrintPayload({ lines, truncated });
-  }, []);
+    const formatted =
+      supportsFormatBar && liveFormatRef.current && RE_HAS_RICH_MARKDOWN.test(source);
+    setPrintPayload({ lines, truncated, formatted });
+  }, [supportsFormatBar]);
 
   useEffect(() => {
     if (!printPayload) return;
@@ -1818,22 +2025,37 @@ export function LightweightTextEditor({
           { key: 'Mod-b', run: (v) => toggleMarkdownWrap(v, '**') },
           { key: 'Mod-i', run: (v) => toggleMarkdownWrap(v, '*') },
           { key: 'Mod-Shift-x', run: (v) => toggleMarkdownWrap(v, '~~') },
-          { key: 'Mod-k', run: (v) => insertMarkdownLink(v) },
-          { key: 'Mod-Shift-k', run: (v) => toggleMarkdownWrap(v, '`') },
+          {
+            key: 'Mod-k',
+            run: () => {
+              setLinkOpenSeq((n) => n + 1);
+              return true;
+            },
+          },
+          { key: 'Mod-`', run: (v) => toggleMarkdownWrap(v, '`') },
         ])
       : [];
     view.dispatch({ effects: comp.reconfigure(ext) });
   }, [supportsFormatBar]);
 
+  const toggleMdOutline = useCallback(() => {
+    setMdOutlineOpen((prev) => {
+      const next = !prev;
+      if (next && cmRef.current) {
+        setMdHeadings(extractMarkdownHeadings(cmRef.current.state.doc.toString()));
+      }
+      return next;
+    });
+  }, []);
   useEffect(() => {
     if (language !== 'markdown' || !mdOutlineOpen) {
-      setMdHeadings((current) => current.length ? [] : current);
+      setMdHeadings((current) => (current.length ? [] : current));
       return;
     }
     const timer = window.setTimeout(() => {
-      const view = cmRef.current;
-      if (!view) return;
-      setMdHeadings(extractMarkdownHeadings(view.state.doc.toString()));
+      const liveView = cmRef.current;
+      if (!liveView) return;
+      setMdHeadings(extractMarkdownHeadings(liveView.state.doc.toString()));
     }, 200);
     return () => window.clearTimeout(timer);
   }, [docTick, language, mdOutlineOpen]);
@@ -1847,8 +2069,29 @@ export function LightweightTextEditor({
     }
     if ((e.ctrlKey || e.metaKey) && !e.altKey) {
       const key = e.key.toLowerCase();
+      const targetEl = e.target as HTMLElement | null;
+      const inTableCell = Boolean(targetEl?.closest?.('[data-testid="editor-live-table"]'));
+      if (inTableCell && cmRef.current && !e.shiftKey) {
+        if (key === 'f') {
+          e.preventDefault();
+          openSearchPanel(cmRef.current);
+          return;
+        }
+        if (key === 'h') {
+          e.preventDefault();
+          openReplacePanel(cmRef.current);
+          return;
+        }
+        if (key === 'g') {
+          e.preventDefault();
+          gotoLine(cmRef.current);
+          return;
+        }
+      }
       if ((languageRef.current === 'markdown' || languageRef.current === 'plain') && key === 'k' && !e.shiftKey) {
+        e.preventDefault();
         e.stopPropagation();
+        setLinkOpenSeq((n) => n + 1);
         return;
       }
       if (key === 's') {
@@ -2112,13 +2355,25 @@ export function LightweightTextEditor({
               label: t('editor.fmt_link'),
               shortcut: 'Ctrl+K',
               group: t('shortcuts.group_editor'),
-              run: () => runFormat((v) => insertMarkdownLink(v)),
+              run: () => setLinkOpenSeq((n) => n + 1),
             },
             {
               id: 'editor.fmt_table',
               label: t('editor.fmt_table'),
               group: t('shortcuts.group_editor'),
-              run: () => runFormat((v) => insertMarkdownTable(v, 3, 2)),
+              run: () => {
+                const view = cmRef.current;
+                if (!view) return;
+                const { tableFrom } = insertMarkdownTableWithPos(view, 3, 2);
+                pendingTableFocusPosRef.current = tableFrom;
+                setActiveFormat(detectActiveMarkdownFormat(view.state));
+              },
+            },
+            {
+              id: 'editor.toggle_live_format',
+              label: t('editor.live_format_view'),
+              group: t('shortcuts.group_editor'),
+              run: () => setLiveFormat((prev) => !prev),
             },
           ]
         : []),
@@ -2134,7 +2389,7 @@ export function LightweightTextEditor({
               id: 'editor.md_outline',
               label: t('editor.md_outline'),
               group: t('shortcuts.group_editor'),
-              run: () => setMdOutlineOpen((prev) => !prev),
+              run: toggleMdOutline,
             },
           ]
         : []),
@@ -2192,6 +2447,7 @@ export function LightweightTextEditor({
     <div
       data-testid="lightweight-text-editor"
       data-lang-loaded={langLoadedId}
+      data-supports-format-bar={supportsFormatBar ? 'true' : 'false'}
       onKeyDown={handleKeyDown}
       onPaste={handlePaste}
       className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--ov-bg)] text-[var(--ov-fg)]"
@@ -2267,11 +2523,16 @@ export function LightweightTextEditor({
               <span className="ov-divider" aria-hidden="true" />
               <EditorFormatBar
                 activeFormat={activeFormat}
+                linkOpenRequest={linkOpenSeq}
                 getSelectedText={() => {
                   const view = cmRef.current;
                   if (!view) return '';
                   const sel = view.state.selection.main;
                   return sel.empty ? '' : view.state.doc.sliceString(sel.from, sel.to);
+                }}
+                getActiveLink={() => {
+                  const view = cmRef.current;
+                  return view ? findMarkdownLinkAtSelection(view.state) : null;
                 }}
                 onBlockStyle={(style) => runFormat((v) => setMarkdownBlockStyle(v, style))}
                 onList={(kind) => runFormat((v) => toggleMarkdownList(v, kind))}
@@ -2280,17 +2541,33 @@ export function LightweightTextEditor({
                 onBold={() => runFormat((v) => toggleMarkdownWrap(v, '**'))}
                 onItalic={() => runFormat((v) => toggleMarkdownWrap(v, '*'))}
                 onStrike={() => runFormat((v) => toggleMarkdownWrap(v, '~~'))}
-                onInsertLink={(linkText, linkUrl) =>
-                  runFormat((v) => insertMarkdownLinkWithValues(v, linkText, linkUrl))
+                onInsertLink={(linkText, linkUrl, existingRange) =>
+                  runFormat((v) => insertMarkdownLinkWithValues(v, linkText, linkUrl, existingRange))
                 }
+                onRemoveLink={(range) => runFormat((v) => removeMarkdownLinkAt(v, range))}
                 onInsertTable={(cols, rows) => {
-                  runFormat((v) => insertMarkdownTable(v, cols, rows));
-                  window.setTimeout(() => {
-                    const tables = hostRef.current?.querySelectorAll<HTMLInputElement>(
-                      '[data-testid="editor-live-table-head-0"]',
-                    );
-                    tables?.[tables.length - 1]?.focus();
-                  }, 0);
+                  const view = cmRef.current;
+                  if (!view) return;
+                  // Predict table start before dispatch so EditableTableWidget.toDOM focuses the exact table synchronously.
+                  const main = view.state.selection.main;
+                  const beforeChar = main.from > 0 ? view.state.doc.sliceString(main.from - 1, main.from) : '';
+                  const beforeTwo = main.from > 1 ? view.state.doc.sliceString(main.from - 2, main.from) : '';
+                  const leadPadLen =
+                    main.from === 0 ? 0 : beforeTwo === '\n\n' ? 0 : beforeChar === '\n' ? 1 : 2;
+                  pendingTableFocusPosRef.current = main.from + leadPadLen;
+                  const { tableFrom } = insertMarkdownTableWithPos(view, cols, rows);
+                  setActiveFormat(detectActiveMarkdownFormat(view.state));
+                  // Fallback if the table DOM node was updated in-place rather than freshly mounted.
+                  queueMicrotask(() => {
+                    if (pendingTableFocusPosRef.current === tableFrom) {
+                      pendingTableFocusPosRef.current = null;
+                      hostRef.current
+                        ?.querySelector<HTMLInputElement>(
+                          `[data-table-from="${tableFrom}"] [data-testid="editor-live-table-head-0"]`,
+                        )
+                        ?.focus();
+                    }
+                  });
                 }}
                 onClearFormatting={() => runFormat((v) => clearMarkdownFormatting(v))}
               />
@@ -2319,7 +2596,7 @@ export function LightweightTextEditor({
                 aria-label={t('editor.md_outline')}
                 title={t('editor.md_outline')}
                 aria-pressed={mdOutlineOpen}
-                onClick={() => setMdOutlineOpen((prev) => !prev)}
+                onClick={toggleMdOutline}
                 className={`ov-btn-ghost ov-md-tool shrink-0 ${mdOutlineOpen ? 'ov-btn-ghost-active' : ''}`}
               >
                 <IconSidebar size={14} />
@@ -2433,6 +2710,22 @@ export function LightweightTextEditor({
               </button>
             )}
             <div className="ov-menu-separator" />
+            {supportsFormatBar && (
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={liveFormat}
+                data-testid="editor-live-format-toggle"
+                onClick={() => {
+                  setLiveFormat((prev) => !prev);
+                  setMoreMenuOpen(false);
+                }}
+                className={`ov-menu-item justify-between gap-2 ${liveFormat ? 'ov-menu-item-active' : ''}`}
+              >
+                <span className="truncate">{t('editor.live_format_view')}</span>
+                {liveFormat && <IconCheck size={12} className="shrink-0" />}
+              </button>
+            )}
             <button
               type="button"
               role="menuitemcheckbox"
@@ -2978,7 +3271,7 @@ export function LightweightTextEditor({
             </button>
           )}
         </div>
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <div className="flex min-w-0 shrink-0 flex-nowrap items-center gap-1.5">
           <select
             aria-label={t('editor.encoding')}
             title={t('editor.encoding_convert_hint')}
@@ -2989,7 +3282,7 @@ export function LightweightTextEditor({
               setEncoding(nextEnc);
               markLayoutChanged({ encoding: nextEnc });
             }}
-            className="h-5 rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] px-1 text-[10px] text-[var(--ov-fg)]"
+            className="h-5 shrink-0 rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] px-1 text-[10px] text-[var(--ov-fg)]"
           >
             {ENCODINGS.map((enc) => (
               <option key={enc.value} value={enc.value}>
@@ -3016,7 +3309,7 @@ export function LightweightTextEditor({
                 normalizeLineEndings: wasMixed || normalizeLineEndingsRef.current,
               });
             }}
-            className={`h-5 rounded border px-1 text-[10px] ${
+            className={`h-5 shrink-0 rounded border px-1 text-[10px] ${
               mixedLineEndings
                 ? 'border-[var(--ov-log-warn)] bg-[var(--ov-surface)] text-[var(--ov-log-warn)]'
                 : 'border-[var(--ov-border)] bg-[var(--ov-surface)] text-[var(--ov-fg)]'
@@ -3040,7 +3333,7 @@ export function LightweightTextEditor({
             data-testid="editor-indent-btn"
             aria-label={t('editor.indent_toggle')}
             onClick={cycleIndent}
-            className="ov-num shrink-0 rounded px-1 py-0.5 text-[10px] text-[var(--ov-muted)] hover:bg-[var(--ov-surface)] hover:text-[var(--ov-fg)]"
+            className="ov-num hidden shrink-0 rounded px-1 py-0.5 text-[10px] text-[var(--ov-muted)] hover:bg-[var(--ov-surface)] hover:text-[var(--ov-fg)] sm:inline-block"
           >
             {indentKind === 'tabs'
               ? t('editor.indent_tabs_count', { count: tabSize })
@@ -3057,7 +3350,7 @@ export function LightweightTextEditor({
               setLanguageOverride(override);
               updateEditorSessionCache(draftId, { languageOverride: override });
             }}
-            className="h-5 rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] px-1 text-[10px] text-[var(--ov-fg)]"
+            className="h-5 shrink-0 rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] px-1 text-[10px] text-[var(--ov-fg)]"
           >
             {ALL_EDITOR_LANGUAGES.map((langId) => (
               <option key={langId} value={langId}>
@@ -3128,20 +3421,37 @@ export function LightweightTextEditor({
           }}
         />
       )}
-      {printPayload && (
-        <pre
-          data-ov-print-root=""
-          data-ov-print-doc={docId !== undefined ? String(docId) : undefined}
-          data-testid="editor-print-surface"
-          data-truncated={printPayload.truncated ? 'true' : 'false'}
-          className={`hidden min-w-0 max-w-full overflow-hidden font-mono text-[10px] leading-snug text-black print:block ${
-            wordWrap ? 'whitespace-pre-wrap break-all' : 'whitespace-pre'
-          }`}
-        >
-          {printPayload.lines.join('\n')}
-          {printPayload.truncated ? `\n… (${t('editor.print_truncated', { count: MAX_PRINT_LINES })})` : ''}
-        </pre>
-      )}
+      {printPayload &&
+        (printPayload.formatted ? (
+          <article
+            data-ov-print-root=""
+            data-ov-print-doc={docId !== undefined ? String(docId) : undefined}
+            data-testid="editor-print-surface"
+            data-truncated={printPayload.truncated ? 'true' : 'false'}
+            data-formatted-print="true"
+            className="hidden min-w-0 max-w-full overflow-hidden text-xs leading-relaxed text-black print:block"
+          >
+            {renderFormattedPrintLines(printPayload.lines)}
+            {printPayload.truncated && (
+              <div className="mt-2 text-[10px] text-black/60">
+                … ({t('editor.print_truncated', { count: MAX_PRINT_LINES })})
+              </div>
+            )}
+          </article>
+        ) : (
+          <pre
+            data-ov-print-root=""
+            data-ov-print-doc={docId !== undefined ? String(docId) : undefined}
+            data-testid="editor-print-surface"
+            data-truncated={printPayload.truncated ? 'true' : 'false'}
+            className={`hidden min-w-0 max-w-full overflow-hidden font-mono text-[10px] leading-snug text-black print:block ${
+              wordWrap ? 'whitespace-pre-wrap break-all' : 'whitespace-pre'
+            }`}
+          >
+            {printPayload.lines.join('\n')}
+            {printPayload.truncated ? `\n… (${t('editor.print_truncated', { count: MAX_PRINT_LINES })})` : ''}
+          </pre>
+        ))}
     </div>
   );
 }

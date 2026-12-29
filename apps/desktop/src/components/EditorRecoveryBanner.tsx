@@ -8,6 +8,8 @@ export interface EditorRecoveryBannerProps {
   locale: string;
   onRestore: (item: EditorRecoveryItem) => void;
   onDiscard: (draftId: string) => void;
+  onRestoreAll?: () => void;
+  onDiscardAll?: () => void;
 }
 
 function formatRecoveryTimestamp(updatedAtMs: number, locale: string): string {
@@ -28,6 +30,8 @@ export function EditorRecoveryBanner({
   locale,
   onRestore,
   onDiscard,
+  onRestoreAll,
+  onDiscardAll,
 }: EditorRecoveryBannerProps) {
   const { t } = useTranslation('common');
   const [expanded, setExpanded] = useState(false);
@@ -35,6 +39,7 @@ export function EditorRecoveryBanner({
   if (recoveries.length === 0) return null;
   const primary = recoveries[0]!;
   const primaryTime = formatRecoveryTimestamp(primary.updated_at_ms, locale);
+  const showingList = expanded && recoveries.length > 1;
 
   return (
     <div
@@ -50,7 +55,7 @@ export function EditorRecoveryBanner({
               name: primary.title,
             })}
           </span>
-          {primary.preview && (
+          {!showingList && primary.preview && (
             <span
               data-testid="editor-recovery-preview"
               className="min-w-0 max-w-full truncate rounded bg-[var(--ov-chrome)] px-1.5 py-0.5 text-[11px] text-[var(--ov-muted)]"
@@ -59,7 +64,7 @@ export function EditorRecoveryBanner({
               {primary.preview}
             </span>
           )}
-          {primaryTime && (
+          {!showingList && primaryTime && (
             <span className="ov-num shrink-0 text-[11px] text-[var(--ov-muted)]">
               {primaryTime}
             </span>
@@ -79,24 +84,53 @@ export function EditorRecoveryBanner({
                 : t('editor.recovery_show_all', { count: recoveries.length })}
             </button>
           )}
-          <button
-            type="button"
-            data-testid="editor-recovery-discard"
-            disabled={busy}
-            onClick={() => onDiscard(primary.draft_id)}
-            className="ov-btn-ghost h-6 px-2"
-          >
-            {t('editor.recovery_discard')}
-          </button>
-          <button
-            type="button"
-            data-testid="editor-recovery-restore"
-            disabled={busy}
-            onClick={() => onRestore(primary)}
-            className="ov-btn-primary h-6 px-2.5"
-          >
-            {t('editor.recovery_restore')}
-          </button>
+          {showingList ? (
+            <>
+              {onDiscardAll && (
+                <button
+                  type="button"
+                  data-testid="editor-recovery-discard-all"
+                  disabled={busy}
+                  onClick={onDiscardAll}
+                  className="ov-btn-ghost h-6 px-2"
+                >
+                  {t('editor.recovery_discard_all')}
+                </button>
+              )}
+              {onRestoreAll && (
+                <button
+                  type="button"
+                  data-testid="editor-recovery-restore-all"
+                  disabled={busy}
+                  onClick={onRestoreAll}
+                  className="ov-btn-primary h-6 px-2.5"
+                >
+                  {t('editor.recovery_restore_all')}
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                data-testid="editor-recovery-discard"
+                disabled={busy}
+                onClick={() => onDiscard(primary.draft_id)}
+                className="ov-btn-ghost h-6 px-2"
+              >
+                {t('editor.recovery_discard')}
+              </button>
+              <button
+                type="button"
+                data-testid="editor-recovery-restore"
+                disabled={busy}
+                onClick={() => onRestore(primary)}
+                className="ov-btn-primary h-6 px-2.5"
+              >
+                {t('editor.recovery_restore')}
+              </button>
+            </>
+          )}
         </div>
       </div>
 

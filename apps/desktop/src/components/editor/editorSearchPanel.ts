@@ -214,7 +214,8 @@ export function createEditorSearchExtension(
     const replaceBtn = makeAction('replace', 'editor-replace-btn', '');
     const replaceAllBtn = makeAction('replaceAll', 'editor-replace-all-btn', '');
     const closeBtn = makeAction('close', 'editor-search-close-btn', '×');
-    closeBtn.className = 'ov-btn-ghost h-6 w-6 shrink-0 justify-center px-0 text-sm';
+    // Override CodeMirror's default `position: absolute` on `button[name=close]` so wrapped rows never overlap.
+    closeBtn.className = 'ov-btn-ghost !static ms-auto h-6 w-6 shrink-0 justify-center px-0 text-sm';
 
     const regexErr = document.createElement('span');
     regexErr.setAttribute('data-testid', 'editor-search-regex-error');
@@ -245,6 +246,7 @@ export function createEditorSearchExtension(
     let wholeWord = false;
     let regexp = false;
     let inSelection = false;
+    let autoSelectedMatch: { from: number; to: number } | null = null;
 
     const syncToggleStyle = (btn: HTMLButtonElement, active: boolean) => {
       btn.setAttribute('aria-pressed', active ? 'true' : 'false');
@@ -282,7 +284,7 @@ export function createEditorSearchExtension(
       regexErr.textContent = l.invalidRegex;
     };
 
-    const commitQuery = (nextScope?: ScopeRange[] | null) => {
+    const commitQuery = (nextScope?: ScopeRange[] | null, jumpToMatch = false) => {
       const scope =
         nextScope !== undefined
           ? nextScope
@@ -302,6 +304,44 @@ export function createEditorSearchExtension(
         effects.push(setSearchScopeEffect.of(nextScope));
       }
       view.dispatch({ effects });
+
+      // When typing in the Find box without an active user selection (so Selection scope is never disturbed),
+      // immediately highlight the first matching occurrence so the counter reads `1 / N` instead of `0 / N`.
+      if (jumpToMatch && query.search && query.valid) {
+        const main = view.state.selection.main;
+        const canAutoJump =
+          main.empty ||
+          (autoSelectedMatch !== null &&
+            main.from === autoSelectedMatch.from &&
+            main.to === autoSelectedMatch.to);
+        if (canAutoJump) {
+          const anchorFrom = main.from;
+          let hit: { from: number; to: number } | null = null;
+          let first: { from: number; to: number } | null = null;
+          try {
+            const cursor = query.getCursor(view.state);
+            for (let next = cursor.next(); !next.done; next = cursor.next()) {
+              if (!first) first = { from: next.value.from, to: next.value.to };
+              if (next.value.from >= anchorFrom) {
+                hit = { from: next.value.from, to: next.value.to };
+                break;
+              }
+            }
+          } catch {
+            // ignore
+          }
+          const chosen = hit ?? first;
+          if (chosen) {
+            autoSelectedMatch = chosen;
+            view.dispatch({
+              selection: { anchor: chosen.from, head: chosen.to },
+              scrollIntoView: true,
+            });
+          } else {
+            autoSelectedMatch = null;
+          }
+        }
+      }
     };
 
     const refreshFromState = (state: EditorState) => {
@@ -347,7 +387,7 @@ export function createEditorSearchExtension(
       }
     };
 
-    findInput.addEventListener('input', () => commitQuery());
+    findInput.addEventListener('input', () => commitQuery(undefined, true));
     replaceInput.addEventListener('input', () => commitQuery());
 
     findInput.addEventListener('keydown', (e) => {

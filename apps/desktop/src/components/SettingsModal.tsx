@@ -759,6 +759,21 @@ export function SettingsModal({
               }
             />
           </label>
+          <label className="flex items-center justify-between gap-3">
+            <span className="min-w-0 text-[var(--ov-fg)]">
+              {t('settings.editor_live_format_default')}
+            </span>
+            <input
+              type="checkbox"
+              data-testid="settings-editor-live-format-toggle"
+              checked={editorPrefs.liveFormat}
+              onChange={(e) =>
+                void runSetting(() =>
+                  updateEditorPrefs({ liveFormat: e.target.checked }).then(() => undefined),
+                )
+              }
+            />
+          </label>
         </div>
 
         <div

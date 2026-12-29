@@ -1586,7 +1586,8 @@
     "editor_trim_ws_on_save": "Nachgestellte Leerzeichen beim Speichern entfernen",
     "editor_ensure_final_newline": "Abschließenden Zeilenumbruch beim Speichern sicherstellen",
     "editor_default_open_edit": "Bearbeitbare Textdateien direkt im Bearbeitungsmodus öffnen (≤ 2 MB, ohne Protokolle)",
-    "editor_preserve_drafts_on_exit": "Ungespeicherte Entwürfe beim Beenden behalten und beim nächsten Start wiederherstellen"
+    "editor_preserve_drafts_on_exit": "Ungespeicherte Entwürfe beim Beenden behalten und beim nächsten Start wiederherstellen",
+    "editor_live_format_default": "Formatierte Live-Ansicht für Text und Markdown standardmäßig aktivieren"
   },
   "about": {
     "version": "Version {version}",
@@ -2134,7 +2135,14 @@
     "indent_tabs": "Tabulatoren",
     "indent_spaces_count": "Leerzeichen: {count}",
     "indent_tabs_count": "Tabs: {count}",
-    "indent_toggle": "Einrückungsstil und -breite wechseln"
+    "indent_toggle": "Einrückungsstil und -breite wechseln",
+    "live_format_view": "Formatierte Ansicht",
+    "fmt_link_invalid_url": "Gültige http(s)-, mailto- oder relative URL eingeben.",
+    "fmt_link_remove": "Entfernen",
+    "fmt_link_open_hint": "Strg+Klick zum Öffnen",
+    "fmt_table_del_table": "Tabelle löschen",
+    "recovery_restore_all": "Alle wiederherstellen",
+    "recovery_discard_all": "Alle verwerfen"
   },
   "notes": {
     "text_too_large": "Der Textblock würde 512 KiB überschreiten. Der Text bleibt unverändert. Bitte auf mehrere Blöcke verteilen.",

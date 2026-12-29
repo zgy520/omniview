@@ -1586,7 +1586,8 @@
     "editor_trim_ws_on_save": "儲存時自動移除行尾空白",
     "editor_ensure_final_newline": "儲存時自動補齊結尾換行",
     "editor_default_open_edit": "純文字檔案預設直接進入編輯模式（≤ 2 MB，不含日誌）",
-    "editor_preserve_drafts_on_exit": "結束時自動保留未儲存草稿並於下次啟動還原"
+    "editor_preserve_drafts_on_exit": "結束時自動保留未儲存草稿並於下次啟動還原",
+    "editor_live_format_default": "為純文字與 Markdown 預設啟用即時格式檢視"
   },
   "about": {
     "version": "版本 {version}",
@@ -2134,7 +2135,14 @@
     "indent_tabs": "定位字元",
     "indent_spaces_count": "空格: {count}",
     "indent_tabs_count": "定位字元: {count}",
-    "indent_toggle": "切換縮排方式與寬度"
+    "indent_toggle": "切換縮排方式與寬度",
+    "live_format_view": "即時格式檢視",
+    "fmt_link_invalid_url": "請輸入有效的 http(s)、mailto 或相對連結網址。",
+    "fmt_link_remove": "移除連結",
+    "fmt_link_open_hint": "按住 Ctrl 點擊開啟",
+    "fmt_table_del_table": "刪除表格",
+    "recovery_restore_all": "全部還原",
+    "recovery_discard_all": "全部捨棄"
   },
   "notes": {
     "text_too_large": "這項操作會使文字區塊超過 512 KiB。已保留原文，請分成多個區塊輸入。",

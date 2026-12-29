@@ -45,6 +45,7 @@ export interface CachedEditorSession {
   autoSave: boolean;
   languageOverride?: string | null;
   showWhitespace?: boolean;
+  liveFormat?: boolean;
   /** Opaque CodeMirror `EditorState` saved on unmount to preserve Undo/Redo & selection. */
   opaqueEditorState?: unknown;
   /** Exact CodeMirror `Compartment` instances bound inside `opaqueEditorState`. */

@@ -224,6 +224,7 @@ export function useEditorDraftLifecycle({
           tabSize: prefs.tabSize,
           mdPreviewOpen: false,
           autoSave: prefs.autoSave,
+          liveFormat: prefs.liveFormat,
         });
         const nextSession = { ...snap };
         editingSessionsRef.current = { ...editingSessionsRef.current, [targetDocId]: nextSession };
@@ -337,6 +338,7 @@ export function useEditorDraftLifecycle({
             tabSize: prefs.tabSize,
             mdPreviewOpen: false,
             autoSave: prefs.autoSave,
+            liveFormat: prefs.liveFormat,
           });
           setEditingSessions((prev) => ({
             ...prev,
@@ -378,6 +380,7 @@ export function useEditorDraftLifecycle({
           tabSize: prefs.tabSize,
           mdPreviewOpen: false,
           autoSave: prefs.autoSave,
+          liveFormat: prefs.liveFormat,
         });
       } catch (err) {
         setLastError(normalizeAppError(err));
@@ -448,6 +451,7 @@ export function useEditorDraftLifecycle({
         indentKind: prevCache?.indentKind ?? prefs.indentKind,
         tabSize: prevCache?.tabSize ?? prefs.tabSize,
         autoSave: prevCache?.autoSave ?? prefs.autoSave,
+        liveFormat: prevCache?.liveFormat ?? prefs.liveFormat,
       });
       const nextReloaded = { ...fresh, initialDirty: false };
       editingSessionsRef.current = { ...editingSessionsRef.current, [docId]: nextReloaded };

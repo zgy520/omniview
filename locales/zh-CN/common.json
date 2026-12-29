@@ -1586,7 +1586,8 @@
     "editor_trim_ws_on_save": "保存时自动去除行尾空白",
     "editor_ensure_final_newline": "保存时自动补全末尾换行",
     "editor_default_open_edit": "纯文本文件默认直接进入编辑模式（≤ 2 MB，不含日志）",
-    "editor_preserve_drafts_on_exit": "退出时自动保留未保存草稿并在下次启动恢复"
+    "editor_preserve_drafts_on_exit": "退出时自动保留未保存草稿并在下次启动恢复",
+    "editor_live_format_default": "为纯文本与 Markdown 默认启用实时格式视图"
   },
   "about": {
     "version": "版本 {version}",
@@ -2134,7 +2135,14 @@
     "indent_tabs": "制表符",
     "indent_spaces_count": "空格: {count}",
     "indent_tabs_count": "制表符: {count}",
-    "indent_toggle": "切换缩进方式与宽度"
+    "indent_toggle": "切换缩进方式与宽度",
+    "live_format_view": "实时格式视图",
+    "fmt_link_invalid_url": "请输入有效的 http(s)、mailto 或相对链接地址。",
+    "fmt_link_remove": "移除链接",
+    "fmt_link_open_hint": "按住 Ctrl 点击打开",
+    "fmt_table_del_table": "删除表格",
+    "recovery_restore_all": "全部恢复",
+    "recovery_discard_all": "全部丢弃"
   },
   "notes": {
     "text_too_large": "此操作会使文字块超过 512 KiB。已保留原文，请分块输入。",

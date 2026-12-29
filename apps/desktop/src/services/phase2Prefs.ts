@@ -14,6 +14,7 @@ export interface EditorPrefs {
   ensureFinalNewline: boolean;
   defaultOpenInEditMode: boolean;
   preserveDraftsOnExit: boolean;
+  liveFormat: boolean;
 }
 
 export type CanvasPaperStylePref = 'blank' | 'dots' | 'lines' | 'grid';
@@ -36,6 +37,7 @@ export const DEFAULT_EDITOR_PREFS: EditorPrefs = {
   ensureFinalNewline: false,
   defaultOpenInEditMode: false,
   preserveDraftsOnExit: false,
+  liveFormat: true,
 };
 
 export const DEFAULT_NOTES_PREFS: NotesPrefs = {
@@ -84,6 +86,10 @@ function sanitizeEditorPrefs(raw: unknown): EditorPrefs {
       typeof obj.preserveDraftsOnExit === 'boolean'
         ? obj.preserveDraftsOnExit
         : DEFAULT_EDITOR_PREFS.preserveDraftsOnExit,
+    liveFormat:
+      typeof obj.liveFormat === 'boolean'
+        ? obj.liveFormat
+        : DEFAULT_EDITOR_PREFS.liveFormat,
   };
 }
 

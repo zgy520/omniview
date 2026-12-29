@@ -1586,7 +1586,8 @@
     "editor_trim_ws_on_save": "Supprimer les espaces de fin de ligne à l’enregistrement",
     "editor_ensure_final_newline": "Ajouter un saut de ligne final à l’enregistrement",
     "editor_default_open_edit": "Ouvrir directement les fichiers texte modifiables en mode édition (≤ 2 Mo, hors journaux)",
-    "editor_preserve_drafts_on_exit": "Conserver les brouillons non enregistrés à la fermeture et les restaurer au lancement suivant"
+    "editor_preserve_drafts_on_exit": "Conserver les brouillons non enregistrés à la fermeture et les restaurer au lancement suivant",
+    "editor_live_format_default": "Activer l’affichage formaté en direct par défaut pour le texte et Markdown"
   },
   "about": {
     "version": "Version {version}",
@@ -2134,7 +2135,14 @@
     "indent_tabs": "Tabulations",
     "indent_spaces_count": "Espaces : {count}",
     "indent_tabs_count": "Tabs : {count}",
-    "indent_toggle": "Changer le style et la largeur d’indentation"
+    "indent_toggle": "Changer le style et la largeur d’indentation",
+    "live_format_view": "Vue formatée",
+    "fmt_link_invalid_url": "Saisissez une URL http(s), mailto ou relative valide.",
+    "fmt_link_remove": "Supprimer",
+    "fmt_link_open_hint": "Ctrl+clic pour ouvrir",
+    "fmt_table_del_table": "Supprimer le tableau",
+    "recovery_restore_all": "Tout restaurer",
+    "recovery_discard_all": "Tout ignorer"
   },
   "notes": {
     "text_too_large": "Ce bloc dépasserait 512 Kio. Le texte reste intact. Répartissez-le sur plusieurs blocs.",

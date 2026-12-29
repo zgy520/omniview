@@ -9,11 +9,17 @@ import { LightweightTextEditor } from '../components/editor/LightweightTextEdito
 import {
   clearMarkdownFormatting,
   detectActiveMarkdownFormat,
+  findBalancedMarkdownLinks,
+  handleFormattedBackspace,
+  handleFormattedEnter,
+  handleFormattedHome,
   indentEditorLines,
   insertMarkdownLink,
   insertMarkdownLinkWithValues,
   insertMarkdownTable,
+  isSafeEditorLinkUrl,
   outdentEditorLines,
+  removeMarkdownLinkAt,
   setMarkdownBlockStyle,
   toggleMarkdownList,
   toggleMarkdownWrap,
@@ -232,5 +238,66 @@ describe('Win11-style WYSIWYG formatting view and toolbar', () => {
     expect(screen.queryByTestId('editor-format-bar')).toBeNull();
     expect(screen.queryByTestId('editor-format-bar-toggle')).toBeNull();
     json.unmount();
+  });
+
+  it('handles balanced-paren URLs, unsafe URL rejection, list Enter continuation, heading Backspace demotion, and live-format toggle', async () => {
+    // Balanced-paren URL parsing & safety validation
+    const wikiUrl = 'https://en.wikipedia.org/wiki/Rust_(programming_language)';
+    const parsed = findBalancedMarkdownLinks(`See [Rust](${wikiUrl}) now`);
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0]?.url).toBe(wikiUrl);
+    expect(isSafeEditorLinkUrl(wikiUrl)).toBe(true);
+    expect(isSafeEditorLinkUrl('javascript:alert(1)')).toBe(false);
+    expect(isSafeEditorLinkUrl('https://')).toBe(false);
+
+    // Caret at end of **bold|** still reports bold=true
+    const boldView = makeView('**typedBold**', { anchor: 11 });
+    expect(detectActiveMarkdownFormat(boldView.state).bold).toBe(true);
+    // Backspace after **hi** deletes 'i' cleanly instead of exposing raw '*'
+    boldView.dispatch({ changes: { from: 0, to: boldView.state.doc.length, insert: '**hi**' }, selection: { anchor: 6 } });
+    expect(handleFormattedBackspace(boldView)).toBe(true);
+    expect(boldView.state.doc.toString()).toBe('**h**');
+    // Remove link unwraps cleanly
+    boldView.dispatch({ changes: { from: 0, to: boldView.state.doc.length, insert: `[Rust](${wikiUrl})` } });
+    expect(removeMarkdownLinkAt(boldView, { from: 0, to: boldView.state.doc.length })).toBe(true);
+    expect(boldView.state.doc.toString()).toBe('Rust');
+    boldView.destroy();
+
+    // Smart Home + Backspace demotes H1 on line 2 instead of merging `# ` into line 1
+    const hView = makeView('Intro\n# Heading', { anchor: 12 });
+    expect(handleFormattedHome(hView)).toBe(true);
+    expect(hView.state.selection.main.head).toBe(8);
+    expect(handleFormattedBackspace(hView)).toBe(true);
+    expect(hView.state.doc.toString()).toBe('Intro\nHeading');
+
+    // List Enter auto-continues & empty Enter exits
+    hView.dispatch({ changes: { from: 0, to: hView.state.doc.length, insert: '- First' }, selection: { anchor: 7 } });
+    expect(handleFormattedEnter(hView)).toBe(true);
+    expect(hView.state.doc.toString()).toBe('- First\n- ');
+    expect(handleFormattedEnter(hView)).toBe(true);
+    expect(hView.state.doc.toString()).toBe('- First\n');
+    hView.destroy();
+
+    // Live-format toggle in More menu switches Formatted <-> Raw and keeps math `*` untouched
+    const view = await renderEditor(
+      <LightweightTextEditor
+        viewId="v-toggle-live"
+        docId={-63}
+        draftId="draft-toggle-live"
+        initialUri={null}
+        initialTitle="notes.txt"
+        initialContent={'2 * 3 * 4 = 24\n# Title'}
+        initialEncoding="utf8"
+        initialLineEnding="lf"
+      />,
+    );
+    expect(document.querySelector('.ov-cm-fmt-italic')).toBeNull();
+    expect(document.querySelector('.cm-line.ov-cm-fmt-h1')?.textContent).toBe('Title');
+
+    fireEvent.click(screen.getByTestId('editor-more-menu-btn'));
+    fireEvent.click(await screen.findByTestId('editor-live-format-toggle'));
+    await waitFor(() => expect(document.querySelector('.cm-content')).not.toHaveAttribute('data-ov-live-format'));
+    expect(document.querySelector('.cm-line.ov-cm-fmt-h1')).toBeNull();
+    view.unmount();
   });
 });

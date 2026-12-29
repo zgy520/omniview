@@ -1,19 +1,30 @@
 import {
   Compartment,
+  EditorSelection,
   EditorState,
+  Prec,
   RangeSetBuilder,
   StateField,
   type Extension,
   type Range,
 } from '@codemirror/state';
+import { getSearchQuery, searchPanelOpen } from '@codemirror/search';
 import {
   Decoration,
   type DecorationSet,
   EditorView,
+  keymap,
   ViewPlugin,
   type ViewUpdate,
   WidgetType,
 } from '@codemirror/view';
+import {
+  findBalancedMarkdownLinks,
+  handleFormattedBackspace,
+  handleFormattedEnter,
+  handleFormattedHome,
+  isSafeEditorLinkUrl,
+} from './markdownHelpers';
 
 const MAX_LIVE_FORMAT_CHARS = 512 * 1024;
 
@@ -22,9 +33,18 @@ export interface LiveFormatLabels {
   addCol: string;
   delRow: string;
   delCol: string;
+  delTable: string;
   tableAria: string;
   headerPlaceholder: string;
   cellPlaceholder: string;
+  openLinkHint: string;
+}
+
+export interface LiveFormatOptions {
+  getLabels: () => LiveFormatLabels;
+  onOpenLink?: (url: string) => void;
+  consumePendingTableFocus?: (tableFrom: number) => boolean;
+  onFocusTableLine?: (lineNumber: number) => void;
 }
 
 interface ParsedTableBlock {
@@ -187,18 +207,64 @@ class TaskCheckboxWidget extends WidgetType {
 interface TableDomBinding {
   from: number;
   to: number;
+  startLine: number;
   headers: string[];
   rows: string[][];
   renderedCols: number;
   renderedRows: number;
+  searchKey: string;
 }
 
 const tableDomBindings = new WeakMap<HTMLElement, TableDomBinding>();
 
+function cellMatchesQuery(
+  cellText: string,
+  query: { search: string; caseSensitive: boolean; regexp: boolean; wholeWord: boolean; valid: boolean } | null,
+): boolean {
+  if (!query || !query.search || !query.valid || !cellText) return false;
+  try {
+    if (query.regexp) {
+      const flags = query.caseSensitive ? '' : 'i';
+      return new RegExp(query.search, flags).test(cellText);
+    }
+    const hay = query.caseSensitive ? cellText : cellText.toLowerCase();
+    const needle = query.caseSensitive ? query.search : query.search.toLowerCase();
+    if (!query.wholeWord) return hay.includes(needle);
+    const esc = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`\\b${esc}\\b`, query.caseSensitive ? '' : 'i').test(cellText);
+  } catch {
+    return false;
+  }
+}
+
+interface TableSearchSnapshot {
+  key: string;
+  search: string;
+  caseSensitive: boolean;
+  regexp: boolean;
+  wholeWord: boolean;
+  valid: boolean;
+}
+
+function getActiveTableSearch(state: EditorState): TableSearchSnapshot | null {
+  if (!searchPanelOpen(state)) return null;
+  const q = getSearchQuery(state);
+  if (!q.search || !q.valid) return null;
+  return {
+    key: `${q.search}\0${q.caseSensitive ? 1 : 0}${q.regexp ? 1 : 0}${q.wholeWord ? 1 : 0}`,
+    search: q.search,
+    caseSensitive: q.caseSensitive,
+    regexp: q.regexp,
+    wholeWord: q.wholeWord,
+    valid: q.valid,
+  };
+}
+
 class EditableTableWidget extends WidgetType {
   constructor(
     private readonly table: ParsedTableBlock,
-    private readonly getLabels: () => LiveFormatLabels,
+    private readonly options: LiveFormatOptions,
+    private readonly activeSearch: TableSearchSnapshot | null,
   ) {
     super();
   }
@@ -208,7 +274,8 @@ class EditableTableWidget extends WidgetType {
       this.table.from !== other.table.from ||
       this.table.to !== other.table.to ||
       this.table.headers.length !== other.table.headers.length ||
-      this.table.rows.length !== other.table.rows.length
+      this.table.rows.length !== other.table.rows.length ||
+      (this.activeSearch?.key ?? '') !== (other.activeSearch?.key ?? '')
     ) {
       return false;
     }
@@ -247,12 +314,95 @@ class EditableTableWidget extends WidgetType {
     }
   }
 
+  private syncCursorToTableRow(view: EditorView, wrap: HTMLElement, rowOffset: number): void {
+    const binding = tableDomBindings.get(wrap);
+    if (!binding) return;
+    const targetLineNum = Math.max(
+      1,
+      Math.min(binding.startLine + rowOffset, view.state.doc.lines),
+    );
+    this.options.onFocusTableLine?.(targetLineNum);
+  }
+
+  private attachCellNavigation(
+    input: HTMLInputElement,
+    view: EditorView,
+    wrap: HTMLElement,
+    isHeader: boolean,
+    rowIdx: number,
+    colIdx: number,
+  ): void {
+    input.addEventListener('focus', () => {
+      // Header is line +0, separator is +1, body row i is +(2 + i)
+      this.syncCursorToTableRow(view, wrap, isHeader ? 0 : 2 + rowIdx);
+    });
+    input.addEventListener('keydown', (e) => {
+      const binding = tableDomBindings.get(wrap);
+      if (!binding) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        const afterPos = Math.min(binding.to + 1, view.state.doc.length);
+        view.dispatch({ selection: EditorSelection.cursor(afterPos), scrollIntoView: true });
+        view.focus();
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        if (isHeader) {
+          e.preventDefault();
+          if (binding.from === 0) {
+            // Table is at line 1: insert a blank paragraph above so the user can escape upward.
+            view.dispatch({
+              changes: { from: 0, insert: '\n' },
+              selection: EditorSelection.cursor(0),
+              userEvent: 'input.format',
+              scrollIntoView: true,
+            });
+          } else {
+            const prevPos = Math.max(0, binding.from - 1);
+            view.dispatch({ selection: EditorSelection.cursor(prevPos), scrollIntoView: true });
+          }
+          view.focus();
+        } else if (rowIdx === 0) {
+          e.preventDefault();
+          wrap.querySelector<HTMLInputElement>(`[data-testid="editor-live-table-head-${colIdx}"]`)?.focus();
+        } else {
+          e.preventDefault();
+          wrap.querySelector<HTMLInputElement>(`[data-testid="editor-live-table-cell-${rowIdx - 1}-${colIdx}"]`)?.focus();
+        }
+        return;
+      }
+      if (e.key === 'ArrowDown') {
+        if (isHeader) {
+          e.preventDefault();
+          wrap.querySelector<HTMLInputElement>(`[data-testid="editor-live-table-cell-0-${colIdx}"]`)?.focus();
+        } else if (rowIdx + 1 < binding.rows.length) {
+          e.preventDefault();
+          wrap.querySelector<HTMLInputElement>(`[data-testid="editor-live-table-cell-${rowIdx + 1}-${colIdx}"]`)?.focus();
+        } else {
+          e.preventDefault();
+          if (binding.to >= view.state.doc.length) {
+            view.dispatch({
+              changes: { from: view.state.doc.length, insert: '\n' },
+              selection: EditorSelection.cursor(view.state.doc.length + 1),
+              userEvent: 'input.format',
+              scrollIntoView: true,
+            });
+          } else {
+            const nextPos = Math.min(binding.to + 1, view.state.doc.length);
+            view.dispatch({ selection: EditorSelection.cursor(nextPos), scrollIntoView: true });
+          }
+          view.focus();
+        }
+      }
+    });
+  }
+
   private renderContent(wrap: HTMLElement, view: EditorView): void {
     const binding = tableDomBindings.get(wrap);
     if (!binding) return;
     binding.renderedCols = binding.headers.length;
     binding.renderedRows = binding.rows.length;
-    const labels = this.getLabels();
+    const labels = this.options.getLabels();
     wrap.innerHTML = '';
 
     const scroll = document.createElement('div');
@@ -269,8 +419,11 @@ class EditableTableWidget extends WidgetType {
       input.type = 'text';
       input.value = hText;
       input.placeholder = `${labels.headerPlaceholder} ${colIdx + 1}`;
-      input.className = 'ov-cm-fmt-table-input ov-cm-fmt-table-header-input';
+      input.className = `ov-cm-fmt-table-input ov-cm-fmt-table-header-input${
+        cellMatchesQuery(hText, this.activeSearch) ? ' ov-cm-fmt-table-input-match' : ''
+      }`;
       input.setAttribute('data-testid', `editor-live-table-head-${colIdx}`);
+      this.attachCellNavigation(input, view, wrap, true, -1, colIdx);
       input.addEventListener('input', () => {
         const cur = tableDomBindings.get(wrap);
         if (!cur) return;
@@ -293,8 +446,11 @@ class EditableTableWidget extends WidgetType {
         input.type = 'text';
         input.value = cellText;
         input.placeholder = labels.cellPlaceholder;
-        input.className = 'ov-cm-fmt-table-input';
+        input.className = `ov-cm-fmt-table-input${
+          cellMatchesQuery(cellText, this.activeSearch) ? ' ov-cm-fmt-table-input-match' : ''
+        }`;
         input.setAttribute('data-testid', `editor-live-table-cell-${rowIdx}-${colIdx}`);
+        this.attachCellNavigation(input, view, wrap, false, rowIdx, colIdx);
         input.addEventListener('input', () => {
           const cur = tableDomBindings.get(wrap);
           if (!cur) return;
@@ -315,12 +471,12 @@ class EditableTableWidget extends WidgetType {
     const controls = document.createElement('div');
     controls.className = 'ov-cm-fmt-table-controls';
 
-    const makeBtn = (text: string, testId: string, disabled: boolean, onClick: () => void) => {
+    const makeBtn = (text: string, testId: string, disabled: boolean, onClick: () => void, danger = false) => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.textContent = text;
       btn.disabled = disabled;
-      btn.className = 'ov-cm-fmt-table-btn';
+      btn.className = `ov-cm-fmt-table-btn${danger ? ' ov-cm-fmt-table-btn-danger' : ''}`;
       btn.setAttribute('data-testid', testId);
       btn.addEventListener('click', (e) => {
         e.preventDefault();
@@ -363,6 +519,33 @@ class EditableTableWidget extends WidgetType {
         this.commit(view, wrap, nextHeaders, nextRows);
       }),
     );
+    controls.appendChild(
+      makeBtn(
+        labels.delTable,
+        'editor-live-table-del-table',
+        false,
+        () => {
+          const cur = tableDomBindings.get(wrap);
+          if (!cur) return;
+          const doc = view.state.doc;
+          let delFrom = cur.from;
+          let delTo = cur.to;
+          if (delTo < doc.length && doc.sliceString(delTo, delTo + 1) === '\n') {
+            delTo += 1;
+          } else if (delFrom > 0 && doc.sliceString(delFrom - 1, delFrom) === '\n') {
+            delFrom -= 1;
+          }
+          view.dispatch({
+            changes: { from: delFrom, to: delTo, insert: '' },
+            selection: EditorSelection.cursor(delFrom),
+            userEvent: 'delete.format',
+            scrollIntoView: true,
+          });
+          view.focus();
+        },
+        true,
+      ),
+    );
 
     wrap.appendChild(controls);
   }
@@ -371,31 +554,42 @@ class EditableTableWidget extends WidgetType {
     const wrap = document.createElement('div');
     wrap.className = 'ov-cm-fmt-table-wrap';
     wrap.setAttribute('data-testid', 'editor-live-table');
+    wrap.setAttribute('data-table-from', String(this.table.from));
     tableDomBindings.set(wrap, {
       from: this.table.from,
       to: this.table.to,
+      startLine: this.table.startLine,
       headers: [...this.table.headers],
       rows: this.table.rows.map((r) => [...r]),
       renderedCols: 0,
       renderedRows: 0,
+      searchKey: this.activeSearch?.key ?? '',
     });
     this.renderContent(wrap, view);
+    if (this.options.consumePendingTableFocus?.(this.table.from)) {
+      queueMicrotask(() => {
+        wrap.querySelector<HTMLInputElement>('[data-testid="editor-live-table-head-0"]')?.focus();
+      });
+    }
     return wrap;
   }
 
   updateDOM(dom: HTMLElement, view: EditorView): boolean {
     const prev = tableDomBindings.get(dom);
     if (!prev) return false;
+    dom.setAttribute('data-table-from', String(this.table.from));
     const sameShape =
       prev.renderedCols === this.table.headers.length &&
       prev.renderedRows === this.table.rows.length;
     tableDomBindings.set(dom, {
       from: this.table.from,
       to: this.table.to,
+      startLine: this.table.startLine,
       headers: [...this.table.headers],
       rows: this.table.rows.map((r) => [...r]),
       renderedCols: prev.renderedCols,
       renderedRows: prev.renderedRows,
+      searchKey: this.activeSearch?.key ?? '',
     });
     if (!sameShape) {
       this.renderContent(dom, view);
@@ -404,14 +598,20 @@ class EditableTableWidget extends WidgetType {
     const active = document.activeElement;
     this.table.headers.forEach((val, c) => {
       const inp = dom.querySelector<HTMLInputElement>(`[data-testid="editor-live-table-head-${c}"]`);
-      if (inp && inp !== active && inp.value !== val) inp.value = val;
+      if (inp) {
+        if (inp !== active && inp.value !== val) inp.value = val;
+        inp.classList.toggle('ov-cm-fmt-table-input-match', cellMatchesQuery(val, this.activeSearch));
+      }
     });
     this.table.rows.forEach((row, r) => {
       row.forEach((val, c) => {
         const inp = dom.querySelector<HTMLInputElement>(
           `[data-testid="editor-live-table-cell-${r}-${c}"]`,
         );
-        if (inp && inp !== active && inp.value !== val) inp.value = val;
+        if (inp) {
+          if (inp !== active && inp.value !== val) inp.value = val;
+          inp.classList.toggle('ov-cm-fmt-table-input-match', cellMatchesQuery(val, this.activeSearch));
+        }
       });
     });
     return true;
@@ -422,8 +622,9 @@ class EditableTableWidget extends WidgetType {
   }
 }
 
-const INLINE_TOKEN_RE =
-  /\[([^\]]+)\]\(([^)\s]+(?:\s+"[^"]*")?)\)|\*\*\*([^*\n]+)\*\*\*|\*\*([^*\n]+)\*\*|~~([^~\n]+)~~|(?<!\*)\*([^*\n]+)\*(?!\*)|`([^`\n]+)`/g;
+// Strict CommonMark-style emphasis regex: never matches `* 3 *` (spaces next to asterisks in math expressions).
+const INLINE_EMPHASIS_RE =
+  /\*\*\*([^*\n]+)\*\*\*|\*\*([^*\n]+)\*\*|~~([^~\n]+)~~|(?<!\*)\*(?!\s)([^*\n]*?[^\s*])\*(?!\*)|(?<!\*)\*([^\s*])\*(?!\*)|`([^`\n]+)`/g;
 
 function collectInlineDecorations(
   lineFrom: number,
@@ -431,73 +632,107 @@ function collectInlineDecorations(
   scanStart: number,
   scanEnd: number,
   out: Range<Decoration>[],
+  openLinkHint: string,
   depth = 0,
 ): void {
   if (depth > 3 || scanStart >= scanEnd) return;
   const sub = text.slice(scanStart, scanEnd);
-  const re = new RegExp(INLINE_TOKEN_RE.source, 'g');
+
+  // First extract balanced-parentheses Markdown links so URLs like `Rust_(programming_language)` stay intact.
+  if (depth === 0 && sub.includes('](')) {
+    const links = findBalancedMarkdownLinks(sub);
+    if (links.length > 0) {
+      let cursor = 0;
+      for (const link of links) {
+        if (link.start > cursor) {
+          collectInlineDecorations(
+            lineFrom,
+            text,
+            scanStart + cursor,
+            scanStart + link.start,
+            out,
+            openLinkHint,
+            depth + 1,
+          );
+        }
+        const absStart = lineFrom + scanStart + link.start;
+        const absLabelStart = lineFrom + scanStart + link.labelStart;
+        const absLabelEnd = lineFrom + scanStart + link.labelEnd;
+        const absEnd = lineFrom + scanStart + link.end;
+        out.push(Decoration.replace({}).range(absStart, absLabelStart));
+        out.push(
+          Decoration.mark({
+            class: 'ov-cm-fmt-link',
+            attributes: {
+              title: openLinkHint ? `${link.url} (${openLinkHint})` : link.url,
+              'data-ov-link-url': link.url,
+            },
+          }).range(absLabelStart, absLabelEnd),
+        );
+        out.push(Decoration.replace({}).range(absLabelEnd, absEnd));
+        cursor = link.end;
+      }
+      if (cursor < sub.length) {
+        collectInlineDecorations(
+          lineFrom,
+          text,
+          scanStart + cursor,
+          scanEnd,
+          out,
+          openLinkHint,
+          depth + 1,
+        );
+      }
+      return;
+    }
+  }
+
+  const re = new RegExp(INLINE_EMPHASIS_RE.source, 'g');
   let match: RegExpExecArray | null;
   while ((match = re.exec(sub)) !== null) {
     const absMatchIdx = scanStart + match.index;
     const start = lineFrom + absMatchIdx;
     const end = start + match[0].length;
 
-    if (match[1] !== undefined && match[2] !== undefined) {
-      // [label](url)
-      const label = match[1];
-      const url = match[2];
-      const labelStart = start + 1;
-      const labelEnd = labelStart + label.length;
-      out.push(Decoration.replace({}).range(start, labelStart));
-      out.push(
-        Decoration.mark({
-          class: 'ov-cm-fmt-link',
-          attributes: { title: url, 'data-ov-link-url': url },
-        }).range(labelStart, labelEnd),
-      );
-      out.push(Decoration.replace({}).range(labelEnd, end));
-      continue;
-    }
-
-    if (match[3] !== undefined) {
+    if (match[1] !== undefined) {
       // ***bold+italic***
       out.push(Decoration.replace({}).range(start, start + 3));
       out.push(
         Decoration.mark({ class: 'ov-cm-fmt-bold ov-cm-fmt-italic' }).range(start + 3, end - 3),
       );
       out.push(Decoration.replace({}).range(end - 3, end));
-      collectInlineDecorations(lineFrom, text, absMatchIdx + 3, absMatchIdx + match[0].length - 3, out, depth + 1);
+      collectInlineDecorations(lineFrom, text, absMatchIdx + 3, absMatchIdx + match[0].length - 3, out, openLinkHint, depth + 1);
       continue;
     }
 
-    if (match[4] !== undefined) {
+    if (match[2] !== undefined) {
       // **bold**
       out.push(Decoration.replace({}).range(start, start + 2));
       out.push(Decoration.mark({ class: 'ov-cm-fmt-bold' }).range(start + 2, end - 2));
       out.push(Decoration.replace({}).range(end - 2, end));
-      collectInlineDecorations(lineFrom, text, absMatchIdx + 2, absMatchIdx + match[0].length - 2, out, depth + 1);
+      collectInlineDecorations(lineFrom, text, absMatchIdx + 2, absMatchIdx + match[0].length - 2, out, openLinkHint, depth + 1);
       continue;
     }
 
-    if (match[5] !== undefined) {
+    if (match[3] !== undefined) {
       // ~~strike~~
       out.push(Decoration.replace({}).range(start, start + 2));
       out.push(Decoration.mark({ class: 'ov-cm-fmt-strike' }).range(start + 2, end - 2));
       out.push(Decoration.replace({}).range(end - 2, end));
-      collectInlineDecorations(lineFrom, text, absMatchIdx + 2, absMatchIdx + match[0].length - 2, out, depth + 1);
+      collectInlineDecorations(lineFrom, text, absMatchIdx + 2, absMatchIdx + match[0].length - 2, out, openLinkHint, depth + 1);
       continue;
     }
 
-    if (match[6] !== undefined) {
+    if (match[4] !== undefined || match[5] !== undefined) {
       // *italic*
       out.push(Decoration.replace({}).range(start, start + 1));
       out.push(Decoration.mark({ class: 'ov-cm-fmt-italic' }).range(start + 1, end - 1));
       out.push(Decoration.replace({}).range(end - 1, end));
-      collectInlineDecorations(lineFrom, text, absMatchIdx + 1, absMatchIdx + match[0].length - 1, out, depth + 1);
+      collectInlineDecorations(lineFrom, text, absMatchIdx + 1, absMatchIdx + match[0].length - 1, out, openLinkHint, depth + 1);
       continue;
     }
 
-    if (match[7] !== undefined) {
+    if (match[6] !== undefined) {
       // `code`
       out.push(Decoration.replace({}).range(start, start + 1));
       out.push(Decoration.mark({ class: 'ov-cm-fmt-code' }).range(start + 1, end - 1));
@@ -509,6 +744,7 @@ function collectInlineDecorations(
 function buildInlineViewportDecorations(
   view: EditorView,
   tableLineSet: Set<number>,
+  openLinkHint: string,
 ): DecorationSet {
   const { doc } = view.state;
   if (doc.length > MAX_LIVE_FORMAT_CHARS) return Decoration.none;
@@ -619,16 +855,16 @@ function buildInlineViewportDecorations(
       }
 
       // 6. Inline formatting markers (links, bold, italic, strikethrough, inline code)
-      collectInlineDecorations(line.from, text, scanStart, text.length, ranges);
+      collectInlineDecorations(line.from, text, scanStart, text.length, ranges, openLinkHint);
     }
   }
 
   return Decoration.set(ranges, true);
 }
 
-const liveFormatTheme = EditorView.baseTheme({
-  '& .cm-scroller': {
-    fontFamily: '"Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif',
+const liveFormatTheme = EditorView.theme({
+  '.cm-content[data-ov-live-format="true"]': {
+    fontFamily: '"Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, -apple-system, sans-serif',
   },
   '.cm-line.ov-cm-fmt-h1': {
     fontSize: '1.75em',
@@ -636,6 +872,7 @@ const liveFormatTheme = EditorView.baseTheme({
     lineHeight: '1.35',
     paddingTop: '0.25em',
     paddingBottom: '0.15em',
+    textDecoration: 'none',
   },
   '.cm-line.ov-cm-fmt-h2': {
     fontSize: '1.4em',
@@ -643,16 +880,19 @@ const liveFormatTheme = EditorView.baseTheme({
     lineHeight: '1.4',
     paddingTop: '0.2em',
     paddingBottom: '0.1em',
+    textDecoration: 'none',
   },
   '.cm-line.ov-cm-fmt-h3': {
     fontSize: '1.18em',
     fontWeight: '600',
     lineHeight: '1.45',
     paddingTop: '0.15em',
+    textDecoration: 'none',
   },
   '.cm-line.ov-cm-fmt-h4': {
     fontSize: '1.05em',
     fontWeight: '600',
+    textDecoration: 'none',
   },
   '.cm-line.ov-cm-fmt-quote': {
     borderInlineStart: '3px solid var(--ov-accent)',
@@ -679,7 +919,7 @@ const liveFormatTheme = EditorView.baseTheme({
     fontSize: '0.92em',
   },
   '.ov-cm-fmt-link': {
-    color: 'var(--ov-accent)',
+    color: 'var(--ov-log-info)',
     textDecoration: 'underline',
     textUnderlineOffset: '2px',
     cursor: 'pointer',
@@ -747,16 +987,26 @@ const liveFormatTheme = EditorView.baseTheme({
   '.ov-cm-fmt-table-input:focus': {
     backgroundColor: 'var(--ov-accent-soft)',
   },
+  '.ov-cm-fmt-table-input-match': {
+    backgroundColor: 'var(--ov-hit-bg)',
+    boxShadow: 'inset 0 0 0 1px var(--ov-log-warn)',
+  },
   '.ov-cm-fmt-table-header-input': {
     fontWeight: '600',
   },
   '.ov-cm-fmt-table-controls': {
     display: 'flex',
     flexWrap: 'wrap',
+    alignItems: 'center',
     gap: '4px',
     padding: '4px 6px',
     backgroundColor: 'var(--ov-chrome)',
     borderTop: '1px solid var(--ov-border-subtle)',
+    opacity: '0.55',
+    transition: 'opacity 120ms ease',
+  },
+  '.ov-cm-fmt-table-wrap:hover .ov-cm-fmt-table-controls, .ov-cm-fmt-table-wrap:focus-within .ov-cm-fmt-table-controls': {
+    opacity: '1',
   },
   '.ov-cm-fmt-table-btn': {
     fontSize: '11px',
@@ -771,6 +1021,10 @@ const liveFormatTheme = EditorView.baseTheme({
   '.ov-cm-fmt-table-btn:hover:not(:disabled)': {
     backgroundColor: 'var(--ov-surface-hover)',
   },
+  '.ov-cm-fmt-table-btn-danger': {
+    marginInlineStart: 'auto',
+    color: 'var(--ov-danger)',
+  },
   '.ov-cm-fmt-table-btn:disabled': {
     opacity: '0.45',
     cursor: 'default',
@@ -782,17 +1036,26 @@ const liveFormatTheme = EditorView.baseTheme({
  * (rich headings, hidden markers for bold/italic/strike/links, bullet dots, clickable task
  * checkboxes, and directly editable GFM grid tables) backed by standard plain text.
  */
-export function createLiveFormatExtension(getLabels: () => LiveFormatLabels): Extension {
+export function createLiveFormatExtension(
+  optionsOrGetLabels: LiveFormatOptions | (() => LiveFormatLabels),
+): Extension {
+  const options: LiveFormatOptions =
+    typeof optionsOrGetLabels === 'function'
+      ? { getLabels: optionsOrGetLabels }
+      : optionsOrGetLabels;
+
   const tableField = StateField.define<{
     decorations: DecorationSet;
     lineSet: Set<number>;
+    searchKey: string;
   }>({
     create(state) {
-      return computeTables(state, getLabels);
+      return computeTables(state, options);
     },
     update(value, tr) {
-      if (!tr.docChanged) return value;
-      return computeTables(tr.state, getLabels);
+      const nextSearchKey = getActiveTableSearch(tr.state)?.key ?? '';
+      if (!tr.docChanged && nextSearchKey === value.searchKey) return value;
+      return computeTables(tr.state, options);
     },
     provide: (f) => EditorView.decorations.from(f, (v) => v.decorations),
   });
@@ -802,16 +1065,45 @@ export function createLiveFormatExtension(getLabels: () => LiveFormatLabels): Ex
       decorations: DecorationSet;
       constructor(view: EditorView) {
         const lineSet = view.state.field(tableField).lineSet;
-        this.decorations = buildInlineViewportDecorations(view, lineSet);
+        this.decorations = buildInlineViewportDecorations(
+          view,
+          lineSet,
+          options.getLabels().openLinkHint,
+        );
       }
       update(update: ViewUpdate) {
         if (update.docChanged || update.viewportChanged) {
           const lineSet = update.state.field(tableField).lineSet;
-          this.decorations = buildInlineViewportDecorations(update.view, lineSet);
+          this.decorations = buildInlineViewportDecorations(
+            update.view,
+            lineSet,
+            options.getLabels().openLinkHint,
+          );
         }
       }
     },
     { decorations: (v) => v.decorations },
+  );
+
+  const linkClickHandler = EditorView.domEventHandlers({
+    click(event) {
+      if (!(event.ctrlKey || event.metaKey)) return false;
+      const target = (event.target as HTMLElement | null)?.closest?.<HTMLElement>('[data-ov-link-url]');
+      const url = target?.getAttribute('data-ov-link-url')?.trim();
+      if (!url || !isSafeEditorLinkUrl(url) || !options.onOpenLink) return false;
+      event.preventDefault();
+      event.stopPropagation();
+      options.onOpenLink(url);
+      return true;
+    },
+  });
+
+  const liveKeymap = Prec.high(
+    keymap.of([
+      { key: 'Enter', run: handleFormattedEnter },
+      { key: 'Backspace', run: handleFormattedBackspace },
+      { key: 'Home', run: handleFormattedHome },
+    ]),
   );
 
   return [
@@ -819,17 +1111,21 @@ export function createLiveFormatExtension(getLabels: () => LiveFormatLabels): Ex
     EditorView.contentAttributes.of({ 'data-ov-live-format': 'true' }),
     tableField,
     inlinePlugin,
+    linkClickHandler,
+    liveKeymap,
   ];
 }
 
 function computeTables(
   state: EditorState,
-  getLabels: () => LiveFormatLabels,
-): { decorations: DecorationSet; lineSet: Set<number> } {
+  options: LiveFormatOptions,
+): { decorations: DecorationSet; lineSet: Set<number>; searchKey: string } {
+  const activeSearch = getActiveTableSearch(state);
+  const searchKey = activeSearch?.key ?? '';
   const tables = parseGfmTables(state);
   const lineSet = new Set<number>();
   if (tables.length === 0) {
-    return { decorations: Decoration.none, lineSet };
+    return { decorations: Decoration.none, lineSet, searchKey };
   }
   const builder = new RangeSetBuilder<Decoration>();
   for (const t of tables) {
@@ -839,11 +1135,11 @@ function computeTables(
       t.to,
       Decoration.replace({
         block: true,
-        widget: new EditableTableWidget(t, getLabels),
+        widget: new EditableTableWidget(t, options, activeSearch),
       }),
     );
   }
-  return { decorations: builder.finish(), lineSet };
+  return { decorations: builder.finish(), lineSet, searchKey };
 }
 
 export type LiveFormatCompartment = Compartment;

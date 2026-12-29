@@ -1034,6 +1034,20 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
           locale={locale}
           onRestore={(item) => void handleNewDraft(item)}
           onDiscard={(draftId) => void dismissRecovery(draftId)}
+          onRestoreAll={() => {
+            void (async () => {
+              for (const item of [...recoveries]) {
+                await handleNewDraft(item);
+              }
+            })();
+          }}
+          onDiscardAll={() => {
+            void (async () => {
+              for (const item of [...recoveries]) {
+                await dismissRecovery(item.draft_id);
+              }
+            })();
+          }}
         />
 
         {/* Main Content Workspace */}

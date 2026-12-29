@@ -1,16 +1,20 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { IconCheckSquare, IconGrid, IconLink } from '../Icons';
 import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
-import type {
-  ActiveMarkdownFormat,
-  MarkdownBlockStyle,
-  MarkdownListKind,
+import {
+  isSafeEditorLinkUrl,
+  type ActiveMarkdownFormat,
+  type ActiveMarkdownLink,
+  type MarkdownBlockStyle,
+  type MarkdownListKind,
 } from './markdownHelpers';
 
 export interface EditorFormatBarProps {
   activeFormat: ActiveMarkdownFormat;
+  linkOpenRequest?: number;
   getSelectedText?: () => string;
+  getActiveLink?: () => ActiveMarkdownLink | null;
   onBlockStyle: (style: MarkdownBlockStyle) => void;
   onList: (kind: MarkdownListKind) => void;
   onIndent: () => void;
@@ -18,7 +22,8 @@ export interface EditorFormatBarProps {
   onBold: () => void;
   onItalic: () => void;
   onStrike: () => void;
-  onInsertLink: (text: string, url: string) => void;
+  onInsertLink: (text: string, url: string, existingRange?: { from: number; to: number } | null) => void;
+  onRemoveLink?: (range: { from: number; to: number }) => void;
   onInsertTable: (cols: number, rows: number) => void;
   onClearFormatting: () => void;
 }
@@ -46,7 +51,9 @@ function FormatSvg({ children }: { children: React.ReactNode }) {
 
 export function EditorFormatBar({
   activeFormat,
+  linkOpenRequest = 0,
   getSelectedText,
+  getActiveLink,
   onBlockStyle,
   onList,
   onIndent,
@@ -55,6 +62,7 @@ export function EditorFormatBar({
   onItalic,
   onStrike,
   onInsertLink,
+  onRemoveLink,
   onInsertTable,
   onClearFormatting,
 }: EditorFormatBarProps) {
@@ -63,12 +71,89 @@ export function EditorFormatBar({
   const [linkOpen, setLinkOpen] = useState(false);
   const [linkText, setLinkText] = useState('');
   const [linkUrl, setLinkUrl] = useState('');
+  const [linkError, setLinkError] = useState(false);
+  const [editingLinkRange, setEditingLinkRange] = useState<{ from: number; to: number } | null>(null);
+  const [linkShiftX, setLinkShiftX] = useState(0);
+  const [tableShiftX, setTableShiftX] = useState(0);
   const [hoverCols, setHoverCols] = useState(3);
   const [hoverRows, setHoverRows] = useState(2);
   const tableWrapRef = useRef<HTMLDivElement | null>(null);
+  const tablePopoverRef = useRef<HTMLDivElement | null>(null);
   const linkWrapRef = useRef<HTMLDivElement | null>(null);
+  const linkPopoverRef = useRef<HTMLFormElement | null>(null);
   const linkTextRef = useRef<HTMLInputElement | null>(null);
   const linkUrlRef = useRef<HTMLInputElement | null>(null);
+  const lastLinkReqRef = useRef(linkOpenRequest);
+
+  const openLinkPopover = useCallback(() => {
+    setTableOpen(false);
+    setLinkError(false);
+    setLinkShiftX(0);
+    const activeLink = getActiveLink?.() ?? null;
+    if (activeLink) {
+      setEditingLinkRange({ from: activeLink.from, to: activeLink.to });
+      setLinkText(activeLink.text);
+      setLinkUrl(activeLink.url);
+    } else {
+      setEditingLinkRange(null);
+      setLinkText(getSelectedText?.() ?? '');
+      setLinkUrl('https://');
+    }
+    setLinkOpen(true);
+  }, [getActiveLink, getSelectedText]);
+
+  useEffect(() => {
+    if (linkOpenRequest > 0 && linkOpenRequest !== lastLinkReqRef.current) {
+      lastLinkReqRef.current = linkOpenRequest;
+      openLinkPopover();
+    }
+  }, [linkOpenRequest, openLinkPopover]);
+
+  useLayoutEffect(() => {
+    if (!linkOpen || !linkPopoverRef.current) return;
+    const pop = linkPopoverRef.current;
+    const rect = pop.getBoundingClientRect();
+    const margin = 8;
+    const container = pop.closest<HTMLElement>('[data-testid="lightweight-text-editor"]');
+    const bounds = container
+      ? container.getBoundingClientRect()
+      : { left: 0, right: window.innerWidth };
+    const maxRight = Math.min(bounds.right, window.innerWidth) - margin;
+    const minLeft = Math.max(bounds.left, 0) + margin;
+    let delta = 0;
+    if (rect.right > maxRight) {
+      delta = maxRight - rect.right;
+    }
+    if (rect.left + delta < minLeft) {
+      delta = minLeft - rect.left;
+    }
+    if (Math.abs(delta) > 0.5) {
+      setLinkShiftX(Math.round(delta));
+    }
+  }, [linkOpen]);
+
+  useLayoutEffect(() => {
+    if (!tableOpen || !tablePopoverRef.current) return;
+    const pop = tablePopoverRef.current;
+    const rect = pop.getBoundingClientRect();
+    const margin = 8;
+    const container = pop.closest<HTMLElement>('[data-testid="lightweight-text-editor"]');
+    const bounds = container
+      ? container.getBoundingClientRect()
+      : { left: 0, right: window.innerWidth };
+    const maxRight = Math.min(bounds.right, window.innerWidth) - margin;
+    const minLeft = Math.max(bounds.left, 0) + margin;
+    let delta = 0;
+    if (rect.right > maxRight) {
+      delta = maxRight - rect.right;
+    }
+    if (rect.left + delta < minLeft) {
+      delta = minLeft - rect.left;
+    }
+    if (Math.abs(delta) > 0.5) {
+      setTableShiftX(Math.round(delta));
+    }
+  }, [tableOpen]);
 
   useEffect(() => {
     if (!tableOpen) return;
@@ -97,8 +182,12 @@ export function EditorFormatBar({
       return true;
     });
     window.setTimeout(() => {
-      if (linkText.trim()) linkUrlRef.current?.focus();
-      else linkTextRef.current?.focus();
+      if (linkText.trim()) {
+        linkUrlRef.current?.focus();
+        linkUrlRef.current?.select();
+      } else {
+        linkTextRef.current?.focus();
+      }
     }, 0);
     return () => {
       document.removeEventListener('pointerdown', onPointerDown, true);
@@ -111,12 +200,14 @@ export function EditorFormatBar({
   const submitLink = (e: React.FormEvent) => {
     e.preventDefault();
     const url = linkUrl.trim();
-    if (!url) {
+    if (!isSafeEditorLinkUrl(url)) {
+      setLinkError(true);
       linkUrlRef.current?.focus();
       return;
     }
+    setLinkError(false);
     setLinkOpen(false);
-    onInsertLink(linkText, url);
+    onInsertLink(linkText, url, editingLinkRange);
   };
 
   return (
@@ -271,26 +362,28 @@ export function EditorFormatBar({
               title={`${t('editor.fmt_link')} (Ctrl+K)`}
               aria-expanded={linkOpen}
               aria-haspopup="dialog"
+              aria-pressed={Boolean(activeFormat.link)}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => {
-                setTableOpen(false);
-                if (!linkOpen) {
-                  setLinkText(getSelectedText?.() ?? '');
-                  setLinkUrl('https://');
+                if (linkOpen) {
+                  setLinkOpen(false);
+                } else {
+                  openLinkPopover();
                 }
-                setLinkOpen((prev) => !prev);
               }}
-              className={`ov-btn-ghost ov-md-tool shrink-0 ${linkOpen ? 'ov-btn-ghost-active' : ''}`}
+              className={`ov-btn-ghost ov-md-tool shrink-0 ${linkOpen || activeFormat.link ? 'ov-btn-ghost-active' : ''}`}
             >
               <IconLink size={14} />
             </button>
 
             {linkOpen && (
               <form
+                ref={linkPopoverRef}
                 role="dialog"
                 aria-label={t('editor.fmt_link')}
                 data-testid="editor-fmt-link-popover"
                 onSubmit={submitLink}
+                style={linkShiftX !== 0 ? { transform: `translateX(${linkShiftX}px)` } : undefined}
                 className="ov-popover absolute start-0 top-full z-40 mt-1 flex w-64 max-w-[90vw] flex-col gap-2 rounded-lg p-2.5 text-xs shadow-lg"
               >
                 <label className="flex min-w-0 flex-col gap-1">
@@ -314,27 +407,61 @@ export function EditorFormatBar({
                     ref={linkUrlRef}
                     type="text"
                     data-testid="editor-fmt-link-url"
+                    aria-invalid={linkError ? 'true' : undefined}
                     value={linkUrl}
-                    onChange={(e) => setLinkUrl(e.target.value)}
+                    onChange={(e) => {
+                      setLinkUrl(e.target.value);
+                      if (linkError) setLinkError(false);
+                    }}
                     placeholder="https://example.com"
-                    className="min-w-0 rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-2 py-1 text-xs text-[var(--ov-fg)] outline-none focus:border-[var(--ov-accent)]"
+                    className={`min-w-0 rounded border bg-[var(--ov-bg)] px-2 py-1 text-xs text-[var(--ov-fg)] outline-none ${
+                      linkError
+                        ? 'border-[var(--ov-danger)]'
+                        : 'border-[var(--ov-border)] focus:border-[var(--ov-accent)]'
+                    }`}
                   />
+                  {linkError && (
+                    <span
+                      role="alert"
+                      data-testid="editor-fmt-link-error"
+                      className="text-[11px] text-[var(--ov-danger)]"
+                    >
+                      {t('editor.fmt_link_invalid_url')}
+                    </span>
+                  )}
                 </label>
-                <div className="flex items-center justify-end gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setLinkOpen(false)}
-                    className="ov-btn-ghost h-6 px-2"
-                  >
-                    {t('entitlement.close')}
-                  </button>
-                  <button
-                    type="submit"
-                    data-testid="editor-fmt-link-confirm"
-                    className="ov-btn-primary h-6 px-2.5"
-                  >
-                    {t('editor.fmt_link_insert')}
-                  </button>
+                <div className="flex items-center justify-between gap-1.5">
+                  <div>
+                    {editingLinkRange && onRemoveLink && (
+                      <button
+                        type="button"
+                        data-testid="editor-fmt-link-remove"
+                        onClick={() => {
+                          setLinkOpen(false);
+                          onRemoveLink(editingLinkRange);
+                        }}
+                        className="ov-btn-ghost h-6 px-2 text-[var(--ov-danger)]"
+                      >
+                        {t('editor.fmt_link_remove')}
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setLinkOpen(false)}
+                      className="ov-btn-ghost h-6 px-2"
+                    >
+                      {t('entitlement.close')}
+                    </button>
+                    <button
+                      type="submit"
+                      data-testid="editor-fmt-link-confirm"
+                      className="ov-btn-primary h-6 px-2.5"
+                    >
+                      {t('editor.fmt_link_insert')}
+                    </button>
+                  </div>
                 </div>
               </form>
             )}
@@ -352,6 +479,7 @@ export function EditorFormatBar({
                 setLinkOpen(false);
                 setHoverCols(3);
                 setHoverRows(2);
+                setTableShiftX(0);
                 setTableOpen((prev) => !prev);
               }}
               className={`ov-btn-ghost ov-md-tool shrink-0 ${tableOpen ? 'ov-btn-ghost-active' : ''}`}
@@ -361,9 +489,11 @@ export function EditorFormatBar({
 
             {tableOpen && (
               <div
+                ref={tablePopoverRef}
                 role="dialog"
                 aria-label={t('editor.fmt_table')}
                 data-testid="editor-fmt-table-popover"
+                style={tableShiftX !== 0 ? { transform: `translateX(${tableShiftX}px)` } : undefined}
                 className="ov-popover absolute start-0 top-full z-40 mt-1 flex flex-col gap-1.5 rounded-lg p-2 text-xs shadow-lg"
               >
                 <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--ov-muted)]">
