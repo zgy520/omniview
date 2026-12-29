@@ -240,3 +240,12 @@ rustyfiles（github.com/gelenmedya/rustyfiles，23,704 star，MIT）：Rust 原�
 2. @RyanMitchell007 12-28 23:36 https://x.com/RyanMitchell007/status/2137573533442314305 — MarkerOn，屏幕标注+冻结截图覆盖层+最高 8× 放大装进约 3MB，11 种绘图工具，支持 Windows/macOS，附 GitHub 链接（58 查看、1 回复为作者自补链接）。已评论 https://x.com/jimzhang7/status/2137740660002169023
 
 生态要点：Windows 文件浏览器首屏卖点继续是悬停大预览+子文件夹递归搜索+双窗格/标签，回复区第一反应问原生还是 Electron 与空闲占用，预览能力和轻量原生是用户先筛的两项；轻量标注工具的传播点在「小体积+冻结画面标注+放大」，截图标注宣传可对位讲冻结选区不用切应用。
+
+## 2026-12-29 11:32 轮主动评论收集（打开核实 2 条，已评论 2 条）
+
+节奏控制：今天已评 35 条，剩余 15 条摊到 24:00 前约 12.5 小时，本轮上限 2 条（ceil(15/12.5)=2），不提前赶量。选帖平衡：较高浏览 1 条（2,069 查看、蓝V）+ 小账号新帖 1 条（24 查看），带链接 1 条（项目地址），两条中文帖中文回；发送前逐条刷新确认 @jimzhang7 未评过，发布后均确认出现。云端登录正常，未被拦截，未点赞未关注。防重复名单内作者与已回复帖（akaEthanYT、metahromatikos 等）跳过未重复。
+
+1. @jaywcjlove 12-29 02:47 https://x.com/jaywcjlove/status/2137619308339741065 — 介绍 Shellite，Rust 开发的 Windows 11 桌面外壳替代工具，不用 Explorer，自己提供桌面、任务栏、开始菜单和文件管理器（2,069 查看、5 回复，蓝V）。已评论 https://x.com/jimzhang7/status/2137756199257985168
+2. @weiwei2018831 12-29 10:47 https://x.com/weiwei2018831/status/2137742345215045890 — LightC，免费轻量的 Windows 桌面系统维护工具，集 C 盘垃圾清理、大文件与磁盘分析、AI 软件残留清理于一体，React+TypeScript+Rust+Tauri 构建（24 查看、0 回复，非蓝V）。已评论 https://x.com/jimzhang7/status/2137756477611745355
+
+生态要点：文件管理方向有两种相反路线——整套替换系统外壳（Shellite）与只读、不碰系统（OmniView），用户信任门槛是核心差异点；中文 Windows 小工具圈 Tauri 采用度在涨，清理类工具痛点是误删恐惧，「删前看清/预览确认」可作为只读预览的叙事切入点。
