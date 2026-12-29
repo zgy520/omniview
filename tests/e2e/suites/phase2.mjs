@@ -2,6 +2,20 @@ import { mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
+async function lockSquareImage(ui) {
+  // Wait for the square fixture to replace the wider placeholder. Its old
+  // center can hit the text block below it after the first paint.
+  await ui.expect('image painted and fitted to its square aspect ratio', `(() => {
+    const block = id('canvas-block-image');
+    return painted(block?.querySelector('img')) && block.offsetWidth === block.offsetHeight;
+  })()`, 6000);
+  await ui.right(`id('canvas-block-image')`);
+  await ui.expect('image context menu open',
+    `visible(id('ctx-viewer-canvas-block-lock')) && !id('ctx-viewer-canvas-block-export')`, 3000);
+  await ui.click(`find('[role="menuitem"]', 'Lock position')`);
+  await ui.expect('image lock badge visible', `!!q('[data-testid="canvas-block-image"] [data-testid="canvas-block-lock-badge"]')`, 3000);
+}
+
 // Shared WCAG 2.x relative luminance & contrast helper run inside the browser page.
 const CONTRAST_CHECK_FN = `
   const parseRgb = (str) => {
@@ -1773,17 +1787,7 @@ export const phase2 = [
       // Insert image block -> Lock position -> Rotate -> verify lock badge is preserved!
       app.pick('pick_file_uris', [app.fixture('p2-deep/dot.png')]);
       await ui.click(`id('canvas-add-media-btn')`);
-      // The square fixture replaces a wider placeholder after the image decodes.
-      // A pointer at the old center would right-click the text block underneath.
-      await ui.expect('image painted and fitted to its square aspect ratio', `(() => {
-        const block = id('canvas-block-image');
-        return painted(block?.querySelector('img')) && block.offsetWidth === block.offsetHeight;
-      })()`, 6000);
-      await ui.right(`id('canvas-block-image')`);
-      await ui.expect('image context menu open',
-        `visible(id('ctx-viewer-canvas-block-lock')) && !id('ctx-viewer-canvas-block-export')`, 3000);
-      await ui.click(`find('[role="menuitem"]', 'Lock position')`);
-      await ui.expect('image lock badge visible', `!!q('[data-testid="canvas-block-image"] [data-testid="canvas-block-lock-badge"]')`, 3000);
+      await lockSquareImage(ui);
       await ui.hit('canvas-image-rotate-btn');
       await ui.expect('image rotated with its lock preserved',
         `id('canvas-block-image').querySelector('img')?.style.transform === 'rotate(90deg)' &&
@@ -1946,10 +1950,7 @@ export const phase2 = [
       await ui.expect('back on canvas', `visible(id('notes-canvas-workspace'))`, 4000);
       app.pick('pick_file_uris', [app.fixture('p2-corner/dot.png')]);
       await ui.click(`id('canvas-add-media-btn')`);
-      await ui.expect('image block inserted & painted', `painted(q('#root [data-testid="canvas-block-image"] img'))`, 6000);
-      await ui.right(`id('canvas-block-image')`);
-      await ui.click(`find('[role="menuitem"]', 'Lock position')`);
-      await ui.expect('image block locked', `!!id('canvas-block-lock-badge')`, 3000);
+      await lockSquareImage(ui);
       await ui.ctrl('s');
       await new Promise((r) => setTimeout(r, 350));
 
