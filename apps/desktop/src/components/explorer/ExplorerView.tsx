@@ -1671,7 +1671,9 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [locateKey, locateSeq, loading, meta]);
 
-  useEffect(() => {
+  // The grid initially estimates columns from the wider content area. Measure
+  // the actual surface before paint so cards don't move under a pointer press.
+  useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
     const measure = () => {

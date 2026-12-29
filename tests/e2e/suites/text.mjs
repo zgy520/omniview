@@ -140,7 +140,15 @@ export const text = [
         await wait(`visible(id('lazy-json-node-$.branch'))`);
       };
       const pick = path => click(`q('span',id('lazy-json-node-$.${path}'))`);
-      await enter(); await pick('branch'); await pick('branch.inner');
+      await enter();
+      // Make the tree-mode save complete before F2 opens the panel. Otherwise
+      // the debounce can accidentally include both actions in one snapshot.
+      const until = performance.now() + 4500;
+      while (!app.calls.get('doc_save_reading_state')) {
+        if (performance.now() > until) throw Error('Missing tree-mode reading state');
+        await new Promise(resolve => setTimeout(resolve, 30));
+      }
+      await pick('branch'); await pick('branch.inner');
       await pick('branch.inner.target'); await key('F2'); await wait(`visible(id('bookmark-jump-1'))`);
       await ctrl('w'); await wait(`!id('viewer-document-bar')`); await enter(); await hit('bookmark-jump-1');
       await expect('unmounted JSON ancestors restored from byte intervals', `id('lazy-json-node-$.branch.inner.target')?.dataset.bmActive==='true'`);

@@ -142,7 +142,6 @@ export async function startApp(files, handoffMode) {
       const { docs, save } = await desktop.request('contract.destroy_window', {windowId});
       for (const docId of docs) await bridge.request('doc_close', {docId});
       if (save) await bridge.request('workspace_save', save);
-      handoff.push('host:child-closed');
       return null;
     }
     if (handoffMode && ['window_claim_tab','window_detach_tab','window_take_handoff_payload',
@@ -288,6 +287,12 @@ export async function startApp(files, handoffMode) {
       if (url.origin === origin && url.pathname === '/qa-invoke' && request.method === 'POST' && frame === frameId) {
         const { command, args } = JSON.parse(request.postData);
         const result = await invoke(command, args, page);
+        if (desktop && command === 'window_close' && page === child) {
+          // Don't let finishChildClose disconnect CDP before the final IPC reply.
+          await respond('application/json', JSON.stringify(result ?? null));
+          handoff.push('host:child-closed');
+          return;
+        }
         return respond('application/json', JSON.stringify(result ?? null));
       }
       if (url.origin === origin && /^\/(?:index\.html|favicon\.svg|assets\/[\w.-]+\.(?:js|css))?$/.test(url.pathname)) {
@@ -354,7 +359,7 @@ export async function startApp(files, handoffMode) {
     });
     page.on('Fetch.requestPaused', event => {
       void route(page, frameId, event).catch(error => {
-        if (!stopping && !/Invalid InterceptionId|Invalid requestId/.test(error.message)) issues.push('QA transport failed');
+        if (!stopping && !/Invalid InterceptionId|Invalid requestId/.test(error.message)) issues.push(`QA transport failed: ${error.message}`);
       });
     });
     await page.send('Fetch.enable', { patterns: [{ urlPattern: 'http*' }] });

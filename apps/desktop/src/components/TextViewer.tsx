@@ -732,6 +732,7 @@ export function TextViewer({
   const sourceLocating = viewMode === 'source' && !searchFilter.isFilterActive &&
     (preview !== null || (!!info && !info.indexing_complete && startLine >= totalLines));
   const bookmarkSuite = useTextBookmarksExport({
+    onPanelOpen: progress.accept,
     encoding: info?.encoding ?? '', totalLines: info?.indexing_complete ? totalLines : 0, fileSize: info?.file_size ?? 0,
     onStructuredJump: line => {
       progress.accept();
@@ -3954,7 +3955,7 @@ export function TextViewer({
               bookmarkSuite.setExportStatusMsg(null);
               bookmarkSuite.setExportOpen(true);
             }}
-            onClose={() => bookmarkSuite.setBookmarksOpen(false)}
+            onClose={() => { progress.accept(); bookmarkSuite.setBookmarksOpen(false); }}
           />
         )}
       </div>

@@ -1126,6 +1126,13 @@ export const phase2 = [
       for (const file of ['copy.txt', 'dest/copy.txt']) {
         if (await readFile(join(dir, file), 'utf8') !== 'keep') throw Error('Ctrl drop lost data');
       }
+      // The transfer reply and ResourceMutated arrive independently. Let the
+      // bridge deliver the copy event before measuring the next drag's layout.
+      const drain = app.eventDrains;
+      while (app.eventDrains < drain + 2) {
+        if (performance.now() > deadline) throw Error('Copy event drain stalled');
+        await sleep(30);
+      }
       await ui.hit('explorer-view-grid');
       await drag('move.txt', true, false, 0);
       await ui.expect('grid reflects the move', `!!find('[data-testid=explorer-grid-item]', 'copy.txt') && !find('[data-testid=explorer-grid-item]', 'move.txt')`);
