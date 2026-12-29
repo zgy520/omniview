@@ -659,6 +659,34 @@ export const canvas = [
     },
   },
   {
+    name: 'phase2-text-port-resize',
+    checks: ['P2-13:4', 'P2-35:5'],
+    async run(ui, app) {
+      await openCanvas(ui);
+      await ui.hit('canvas-add-text-btn');
+      await ui.wait("active() === id('canvas-block-textarea')");
+      await ui.type('Start');
+      await ui.key('Escape');
+      const block = "id('canvas-block-text')";
+      const width = await ui.read(`${block}.offsetWidth`);
+      for (const side of ['top', 'bottom', 'left', 'right']) {
+        await ui.point(`id('canvas-block-port-${side}', ${block})`);
+      }
+      const right = await ui.point("id('canvas-block-port-right')");
+      await drag(app, right, { x: right.x + 70, y: right.y + 80 });
+      await ui.expect('right port creates a connected note without changing the width',
+        `!!id('canvas-edge-path') && active() === id('canvas-block-textarea') && ${block}.offsetWidth === ${width}`);
+      await ui.type('End');
+      await ui.key('Escape');
+      await ui.click(block);
+      const edge = await ui.read(`(() => { const r = ${block}.getBoundingClientRect();
+        return { x: r.right + 1, y: r.top + 7 }; })()`);
+      await drag(app, edge, { x: edge.x - 60, y: edge.y });
+      await ui.expect('the rest of the edge still resizes without adding a connector',
+        `${block}.offsetWidth < ${width} && all('[data-testid=canvas-edge-path]').length === 1`);
+    },
+  },
+  {
     name: 'phase2-canvas-connectors',
     checks: ['P2-35:5'],
     async run(ui, app) {

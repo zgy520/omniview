@@ -3880,13 +3880,6 @@ export function CanvasViewportStage({
           />
         )}
 
-        {!isLine && (
-          <CanvasPorts
-            visible={(selected && !editing) || connectMode}
-            onStart={(ev, side) => beginConnect(ev, block, side)}
-          />
-        )}
-
         {isTextBlock && !isEmptyBlankNote && !locked && (
           <div
             role="presentation"
@@ -3918,6 +3911,14 @@ export function CanvasViewportStage({
               <path d="M9 3 3 9M9 6.5 6.5 9" />
             </svg>
           </div>
+        )}
+
+        {/* The middle of each edge starts a connector, even over the text width grip. */}
+        {!isLine && (
+          <CanvasPorts
+            visible={(selected && !editing) || connectMode}
+            onStart={(ev, side) => beginConnect(ev, block, side)}
+          />
         )}
       </div>
     );
