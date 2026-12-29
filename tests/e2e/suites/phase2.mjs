@@ -704,6 +704,7 @@ export const phase2 = [
     name: 'phase2-canvas-keeps-outside-and-trashed-content',
     checks: ['P2-32:3', 'P2-32:4'],
     async run(ui, app) {
+      await writeFile(join(app.dir, 'source.txt'), 'OUTSIDE EXCERPT', { flag: 'wx' });
       await writeFile(join(app.dir, 'p2-dot.png'), Buffer.from(
         'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==', 'base64'));
       await ui.click(`id('home-open-notes-btn')`);
@@ -730,11 +731,14 @@ export const phase2 = [
       await ui.ctrl('s');
       await ui.wait(`text(id('canvas-save-status')).includes('Saved')`);
 
+      // Exercise the same source check even when the journey beats its startup timer.
+      await call('notes_check_sources', { pageId });
       await call('notes_delete_page', { pageId });
       await call('notes_restore_page', { pageId });
       const page = await call('notes_load_page', { pageId });
-      if (page.blocks.length !== 2 || page.blocks.some(block => block.source_missing)) {
-        throw Error('Restored page lost content');
+      if (page.blocks.map(b => b.block_type).sort().join(',') !== 'doc_ref,image' ||
+          page.blocks.some(block => block.source_missing)) {
+        throw Error('Unexpected restored blocks: ' + JSON.stringify(page.blocks.map(b => [b.block_type, b.source_missing])));
       }
       await ui.expect('image bytes survive the trash',
         `fetch(q('#root [data-testid="canvas-block-image"] img').src, { cache: 'reload' }).then(r => r.ok)`);
