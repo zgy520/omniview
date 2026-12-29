@@ -286,10 +286,17 @@ export function useEditorDraftLifecycle({
         // Crash-recovery dedup: if session restore already opened this file URI,
         // upgrade that existing tab in place instead of spawning a duplicate draft tab.
         const target = recovery && snap.uri;
-        const existingTab = target
-          ? useAppStore.getState().tabs.find(tb =>
+        const state = useAppStore.getState();
+        let existingTab = target
+          ? state.tabs.find(tb =>
               !tb.preview && !editingSessionsRef.current[tb.doc_id] && sameNormalizedDocUri(tb.uri, target))
           : undefined;
+        if (existingTab && state.hibernatedDocIds.includes(existingTab.doc_id)) {
+          // Selecting a dormant tab reopens the disk copy under a new doc id.
+          // Replace its placeholder in place before binding the recovered editor.
+          const draft = createEditorDraftTab(snap);
+          existingTab = replaceTab(existingTab.doc_id, draft, { allowDuplicate: true }) ? draft : undefined;
+        }
         const prefs = getEditorPrefs();
         if (existingTab) {
           const existingViewId =
@@ -368,7 +375,7 @@ export function useEditorDraftLifecycle({
         }
       }
     },
-    [openTab, setLastError, t],
+    [openTab, replaceTab, setLastError, t],
   );
 
   const handleOpenUriForEdit = useCallback(

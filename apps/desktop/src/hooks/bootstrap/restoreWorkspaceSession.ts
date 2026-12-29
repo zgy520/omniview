@@ -79,7 +79,7 @@ export async function restoreWorkspaceSession(
     if (ctx.closedBeforeHydrationUrisRef.current.has(synUri)) continue;
     const synDocId = allocateSyntheticDocId();
     ctx.openTab(descriptor.createRestoredTab!({ uri: synUri, docId: synDocId, t: ctx.t }), {
-      activate: activeSessionUri === synUri,
+      activate: !ctx.launchOpened && activeSessionUri === synUri,
       allowDuplicate: true,
     });
     if (rawPinnedUris.includes(synUri)) {

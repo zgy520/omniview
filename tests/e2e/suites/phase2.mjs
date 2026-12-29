@@ -695,6 +695,79 @@ export const phase2 = [
     },
   },
   {
+    name: 'phase2-launch-over-canvas',
+    checks: ['BOOT-02:6'],
+    async run(ui, app) {
+      await mkdir(join(app.dir, 'launch-folder'));
+      await writeFile(join(app.dir, 'launch-folder', 'requested.txt'), 'requested');
+      await ui.hit('home-open-notes-btn');
+      await ui.wait("visible(id('notes-canvas-stage'))");
+      await ui.restart('launch-folder/');
+      await ui.expect('the requested folder stays active with the canvas restored in the background',
+        "!!row('requested.txt') && all('[role=tab]').length===2 && !visible(id('notes-canvas-stage'))");
+      await ui.click("q('[role=tab][aria-selected=false]')");
+      await ui.expect('restored canvas still opens', "visible(id('notes-canvas-stage'))");
+      await ui.restart('unicode');
+      await ui.expect('the requested document stays active after restoring the canvas',
+        "tab('unicode.txt')?.ariaSelected==='true' && text(id('log-line-1')).includes('中文')");
+    },
+  },
+  {
+    name: 'phase2-editor-recovery-background',
+    checks: ['P2-49:1', 'P2-13:7'],
+    async run(ui, app) {
+      const files = ['first.txt', 'second.txt'];
+      const original = '\uFEFFdisk\r\nold';
+      const drafts = ['后台🙂\n第一份', '前台\n第二份'];
+      const path = i => join(app.dir, files[i]);
+      for (const i of [0, 1]) await writeFile(path(i), original, { flag: 'wx' });
+      await ui.open(...files);
+      for (const i of [0, 1]) {
+        await ui.click(`tab('${files[i]}')`);
+        await ui.wait("visible(id('log-line-0'))");
+        await ui.ctrl('e');
+        await ui.wait("!!q('.cm-content') && active()===q('.cm-content')");
+        await ui.ctrl('a');
+        await ui.type(drafts[i]);
+        const dir = join(app.dir, 'data', 'recovery');
+        const deadline = performance.now() + 10000;
+        while ((await readdir(dir).catch(() => [])).filter(n => n.endsWith('.wal')).length < i + 1) {
+          if (performance.now() > deadline) throw Error('Missing recovery WAL');
+          await sleep(50);
+        }
+      }
+      const external = '\uFEFFexternal\r\nupdated';
+      await writeFile(path(1), external);
+      await app.restart();
+      await ui.ready();
+      await ui.expect('background tab is restored but not active',
+        "!!tab('first.txt') && tab('second.txt')?.ariaSelected==='true'");
+      for (const i of [1, 0]) {
+        await ui.wait(`text(id('editor-recovery-banner')).includes('${files[i]}')`);
+        await ui.hit('editor-recovery-restore');
+        await ui.expect(`recovery opens ${files[i]} in its existing tab`,
+          `all('[role=tab]').length===2 && tab('${files[i]}')?.ariaSelected==='true' &&
+           all('.cm-line').map(e=>e.textContent).join('\\n')===${JSON.stringify(drafts[i])}`);
+        await ui.hit('editor-save-btn');
+        if (i === 1) {
+          await ui.expect('external change blocks save', "visible(id('editor-conflict-modal'))");
+          if (await readFile(path(i), 'utf8') !== external) throw Error('Lost external edit');
+          await ui.hit('editor-conflict-reload-disk');
+          await ui.wait("q('.cm-content')?.textContent.includes('updated') && !id('titlebar-dirty-dot')");
+          await ui.click("q('.cm-line')");
+          await ui.key('End', 2);
+          await ui.type(' saved');
+          await ui.ctrl('s');
+        }
+        await ui.expect('save acknowledged', "!id('titlebar-dirty-dot') && !id('editor-conflict-modal')");
+        const expected = i === 1 ? external + ' saved' : '\uFEFF后台🙂\r\n第一份';
+        if (await readFile(path(i), 'utf8') !== expected) throw Error(`Restored bytes differ for ${files[i]}`);
+      }
+      await ui.restart();
+      await ui.expect('the saved tab reopens without a duplicate', "all('[role=tab]').length===2 && text(id('log-line-0')).includes('后台🙂')");
+    },
+  },
+  {
     name: 'phase2-editor-recovery-frame',
     checks: ['P2-04:4', 'P2-15:1', 'P2-27:2', 'P2-49:1'],
     async run(ui, app) {
