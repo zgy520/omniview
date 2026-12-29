@@ -6,7 +6,19 @@
 Phase 2 进入合并准备。当前批准范围：同步 `master` 到开发分支、工程契约与文档更新、合并前代码复审、应用内文件拖放和测试稳定性修复。下方按日期保留各包原始结果；[只读阶段](phase1-roadmap.md#order)未验收项不自动结转为通过。
 
 - 进度：`e8b7f816` 归档 QA 和存储验证，`955dcdd1` 同步 v0.4.0 发布记录并解决文档冲突。原 677 项编号保留，新增 `QA-06:5`。ADR-026/027 已接受；ADR-023～025 记录已实施范围，草案及 ADR-025 §2.7 待确认部分不代签。
-- 后续：[合并前条件](#merge-checklist)与[19 项证据](manual-qa.md#ai-merge)。最终候选全量回归、性能对照、Windows 桌面升级与人工 QA 待办。维持开发标识，合入主线和发布另行确认。
+- 后续：[P2-50](#phase2-candidate) 候选已完成自动化回归和包体检查。Windows 策略阻止启动，原生性能、桌面升级、[19 项人工验收](manual-qa.md#ai-merge)及[正式切换条件](#merge-checklist)待完成。维持开发标识，合入主线和发布另行确认。
+
+<a id="phase2-candidate"></a>
+### P2-50 · 合并前候选回归与 Windows 构建（2026-12-29）
+
+- 基线：远端 `master` 为 `95c04efa`，已在开发分支。提交 [P2-49](https://github.com/zgy520/omniview/commit/01ff91e9)，快进同步同一开发分支至 `aea79452`（含后台草稿、显式启动目标、冲突重载编码、画布连接点与回归样例），候选 [2cf515b2](https://github.com/zgy520/omniview/commit/2cf515b2)。
+- 首轮 Vitest 1,790/1,791，浏览器 172/175。复现 JSON 树视图在 F2 前已保存，重开后书签面板关闭；现在主动打开与关闭面板均更新阅读动作序号。网格切换初期，文件中心曾从 (569,193) 移到 (284,357)，导致按下时落空；改在绘制前测量实际宽度，浏览器拖放另测 8/8。PDF 测试按帧推进受控时钟，验证跳过页不请求元数据且停留页发起请求；拆窗测试等关闭响应送达再断开，保留错误诊断。ADR-010 01/07/09/15：仅调整桌面视图状态、布局测量和验证，沿用既有阅读状态与拖放快照，不新增依赖、协议或迁移。
+- `python scripts/fetch_pdfium.py`、`python tests/generators/generate_all.py --out tests/.generated --profile smoke`（62 份）后，`cargo fmt --check`、工作区及 `omniview-wiring` / `omniview-desktop` 的 `ipc-contract` Clippy（`--all-targets -- -D warnings`）通过。`cargo test --workspace --quiet` 1,058 通过、27 默认忽略，另有 PDF worker 隔离套件通过；契约生成器 9、桌面契约 120 通过、7 默认忽略。`python -m unittest discover -s tests/scripts -p "test_*.py"` 36 通过。上述检查后仅产品前端和测试脚本变动，Rust 树一致。
+- 同步前修复后 Vitest 1,791/1,791、浏览器 175/175。同步后 `pnpm.cmd --dir apps/desktop typecheck`、`python tests/scripts/check_architecture.py` 含七语通过；`pnpm.cmd --dir apps/desktop test --maxWorkers=2 --minWorkers=1 --silent --reporter=basic` IPC 8+4 文件、179 文件 1,791 项通过（含布局 67 项）；`OV_E2E_HEAVY=1` 下 `node tests/e2e/run.mjs` 计划、执行、通过均为 **179**，含 gzip。证据：本地 `tests/.generated/e2e/report.json`、`p250-final*.log`。jsdom 在首轮报告 Canvas / Media API 未实现，浏览器覆盖不代替 WebView2 实测。
+- 构建：共享 Release 程序在用。使用 `CARGO_TARGET_DIR=target/review-p237`、`CARGO_BUILD_BUILD_DIR=target/review-p237-obj`（均为绝对路径），`pnpm.cmd --dir apps/desktop tauri build --config <tests/e2e/notes-desktop.json 的绝对路径>`，隔离标识 `com.omniview.p237.qa`。已核对并将独立构建目录的 PDFium 与七语资源放到 EXE 旁。`python tests/scripts/check_fitness.py --target-dir target/review-p237`：NSIS **10,646,137 B（10.15 MiB）**，EXE + PDFium LZMA 9.86 MiB，通过。已清理独立中间产物 1.6 GiB 和临时符号，保留 `target/review-p237/release/` 程序、资源、NSIS 与构建记录，复核包体通过。
+- `cargo test --release --locked -p omniview-wiring --test engine_integration bench_reader_cross_format_suite -- --ignored --exact --nocapture`，PDFium 可用、无跳过，单次 104,857,600 B 文本引擎打开 **21.84 ms**、首视口 **4.05 ms**，非桌面绘制耗时。浏览器画布平移单场景帧间隔 p95 16.9 ms；未核定桌面 60/120 fps。
+- 升级：临时 Rust 复核探针编译成功但启动被拒。另用 Python SQLite 从只读连接在线备份真实 V006，在独立副本上按仓内 V007、V008 SQL 同事务升级，在登记 V008 时注入错误验证回滚，另将升级前 `VACUUM INTO` 备份恢复至空目录。三份结果分别为 V008、V006、V006，原表定义、逐行数据及原迁移记录一致，完整性、外键通过；已清理临时副本。限 SQL 层；[此前的两版存储层验证](#storage-upgrade-1229)仍单独记录。
+- **阻塞**：启动基准 `desktop_startup_bench.mjs` 两次 `spawn UNKNOWN`，系统创建候选程序及新探针进程均报 `WinError 786`（管理员策略）。未取得冷启动、RSS、相对 v0.4.0 性能、WebView2、强杀恢复及桌面升级结果。见[复测入口](manual-qa.md#phase2-candidate)；未切换正式标识、未签收。
 
 <a id="phase2-editor-frame"></a>
 ### P2-49 · 编辑器二进制传输与按需恢复（2026-12-29，已批准，定向自测通过，待原生 QA）

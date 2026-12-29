@@ -1439,6 +1439,16 @@
 - [ ] 在隔离版用测试文件留下多份未保存草稿（含旧版 WAL、中文和表情），等待恢复写入后强制结束测试实例。在外部修改其中一份原件，再重启。逐个恢复，核对编码、换行和全文；普通保存应提示冲突，另存不覆盖原件。双窗同时恢复或丢弃同一份时只允许一方操作，失败不得删除其他草稿。
 - [ ] WebView2 下打开含 BOM、CRLF、长行及制表符的近 16 MiB 文件，编辑保存、另存、比较、格式化 JSON、Markdown 预览。核对磁盘字节、差异首尾和超限提示；记录多草稿启动、选中恢复与保存耗时和工作集峰值。
 
+<a id="phase2-candidate"></a>
+## P2-50 · 候选版集中复验
+
+候选 `2cf515b2`，见[构建与自测](phase2-roadmap.md#phase2-candidate)。Windows 创建进程时被管理员策略阻止（786）。请在允许执行的 Windows 环境按下列顺序复测。此处为操作补充，原 [19 项](#ai-merge)及 P2-48、P2-49 仍按原编号签收。
+
+1. **先测性能**：确认 `com.omniview.p237.qa` 未被占用且无同名资料目录，在仓库根运行 `node tests/bench/desktop_startup_bench.mjs --identifier com.omniview.p237.qa --base target/review-p237/release/omniview-desktop.exe --pairs 5 --scenarios home,home_first_run,open_text --out tests/.generated/bench/p250-startup.json`。记录各场景进程至可交互、主进程与 WebView2 工作集，复核大文件首屏及滚动缩放。保留已有资料，若目录已存在请使用全新隔离环境。
+2. **再测桌面**：按[原生回归说明](../tests/e2e/README.md)运行 `node tests/e2e/notes-desktop.mjs`，核对三次启动及磁盘字节。该 QA 标识只用合成样本。手动入口 `target/review-p237/release/omniview-desktop.exe`。按 P2-48:2 反复切换列表和网格后立即拖动第三张卡片，确认卡片不跳行、落点高亮和磁盘结果一致。按 P2-49 复测强杀恢复；冲突时换编码重载后再次保存，核对外部版本及编码。
+3. **书签与拆窗**：打开大 JSON 切至树模式，等阅读状态保存后展开多层节点，F2 添加书签，关标签重开，面板应打开且可回跳；手动关闭面板后再重开应保持关闭。拆出另一文档到副窗，分别搜索后关闭副窗，主窗应仍能搜索，重启只恢复保留的标签。
+4. **升级演练单独进行**：按 P2-15:5 在另一个隔离环境使用旧版完整资料副本核对最近文件、书签、阅读位置与 `.ovnote` 附件往返，再从独立备份恢复到空目录用旧版读回。不要把个人数据放进自动化目录。正式切换前仍须完整备份并确认[合并条件](phase2-roadmap.md#merge-checklist)。
+
 <a id="ai-evidence"></a>
 ## AI 逐项验证记录 · 2026-12-29
 
