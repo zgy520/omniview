@@ -29,6 +29,24 @@ Phase 2 进入合并准备。当前批准范围：同步 `master` 到开发分�
 - 自测：`cargo test --offline --locked` 分包运行 VFS 29、引擎 94、文本编辑 16 项通过，VFS 和编辑器 fmt、Clippy `-D warnings` 通过。含文件、目录及子目录同名竞写；跨盘走同一复制回退函数，非真实跨卷。ADR-010 01/05/10/11/16：写入与清理归本地 VFS，未新增依赖、迁移或查看路径工作。
 - **编辑正文传输草案（已批准，实施见 [P2-49](#phase2-editor-frame)）**：原恢复列表先加载正文再截取 32 项，仅返回的正文最多可达 512 MiB（16 MiB × 32，非实测峰值）。沿用命令名和无头业务端口，桌面适配器以 `InvokeBody::Raw` / `ipc::Response` 承载版本化帧，列表只返回摘要，按草稿 ID 读取一份，兼容旧 WAL。
 
+<a id="canvas-e2e-1229"></a>
+**无限画布专项复核 · 2026-12-29（存在失败，待修复确认和人工验收）**
+
+基线 [d78cdb6](https://github.com/zgy520/omniview/commit/d78cdb6)，保留工作树已有的编辑器测试变化。新增 [7 条回归](../tests/e2e/suites/canvas.mjs) 与[独立反例](../tests/e2e/canvas-probes.mjs)。[复测步骤](manual-qa.md#canvas-e2e-1229)与原 P2 编号并用，不替代人工勾选。仅改测试和文档。ADR-010 01/04/07/10/15/16 复核，交互与焦点归画布视图，保存与附件归笔记领域，不改纯查看路径、数据、接口、依赖和发布产物。
+
+| 优先级建议 | 实测与判断 | 待确认的处理和验收 |
+| --- | --- | --- |
+| P1 倍速键盘操作 | 焦点在音频倍速框，↓ 后仍是 1×。Chrome 块 Y 224→232，Windows WebView2 184→192。[画布键盘处理](../apps/desktop/src/components/canvas/CanvasViewportStage.tsx)的可编辑目标判断漏了 select，执行了 8 px 微调。 | 优先让表单和媒体控件处理方向键。↓ 应从 1× 到 1.25×，不改坐标、脏标或撤销历史。画布选中态仍支持 8/24 px 微调。 |
+| P1 工具被遮挡 | 侧栏展开、选中形状，同时打开小地图和页内查找。1280×640 三个中心均可点，1024、900、720 宽共 9 次失败。查找盖住填充，小地图盖住连线和插入空间。WebView2 1024 宽点击连线无效，关图后生效。 | 按实际画布可用空间安放工具。查找展开时样式栏下移，小地图避开底部工具栏，横向滚到末端仍能点。按真实命中和操作结果验收。 |
+| P1 大图输出稳定性待定位 | 1,000 块导出四次两次成功（1,354/1,348 ms），另两次点 PNG 后报 `Timed out: Runtime.evaluate`。12,876×4,970 的单份 RGBA 像素约 244 MiB。浏览器桥另行解码并转数据 URL，未确定超时阶段。 | 先分开量场景准备、SVG 解码、栅格化、编码、测试桥及落盘，在独立 Release 同页复验。不能据此认定桌面端丢图或内存泄漏。 |
+| P2 低缩放命中 | [连接点](../apps/desktop/src/components/canvas/CanvasPorts.tsx)从 100% 的 12×12 缩到 50% 的 6×6 CSS px，中心仍可点。 | 评估让命中区域保持屏幕尺寸，验证连接点与相邻调宽边界不会互抢。先试 50%/100%/200%，保留四向和八向操作。 |
+
+**证据**　Chrome 159 + Rust 桥首批 43/44，图片往返在 6 秒内未等到方图，单独 3/3 后整批也通过。加入新路径后 50/51，失败为千块导出，另两次定向 1/2。独立反例 3/13 通过，退出码 1。千块含文字、形状、表格、200 条边，选中时挂载 152～156 块，90 次滚动帧间隔 P95 16.8～17.0 ms。长文 2,000 段首键事件 18.1/18.4 ms，后续中位 3.0/3.3 ms，未计绘制。未验收 120 Hz、全媒体负载、冷启动或内存红线。
+
+**分层验证**　Vitest 16 文件 194 项，Rust 笔记 26 和存储 47 项，架构与国际化检查通过。并行时可用虚拟内存降至约 375 MiB，编译和测试进程异常，改串行后通过。jsdom 有 canvas 上下文和 i18n 初始化警告，实际绘制另用浏览器测。Windows 复用当天 18:32 的隔离 QA 版，早于当前 HEAD，视口宽度由调试协议设置。视频首轮副本挡住原块中心，改点外露处并按 ID 复核。音频首次未定位到倍速框，追踪焦点后复现误移动。仅合成数据，未调用麦克风。未做全仓回归、重打包、主线合并或发布。
+
+**对照依据**　Digital 知识库未命中对应书名，查 [O’Reilly《Designing Interfaces》第二版第 2、6、7 章公开目录](https://www.oreilly.com/library/view/designing-interfaces-2nd/9781449379711/)的画布与工具、撤销、概览与细节模式。[Miro 工具栏](https://help.miro.com/hc/en-us/articles/360017730553-Toolbars)把小地图和适配视图归入缩放菜单，[tldraw](https://tldraw.dev/reference/editor/Editor)按缩放补偿命中容差，[Obsidian Canvas](https://obsidian.md/help/Plugins/Canvas)用卡片、连线和分组组织资料。建议保留现有分区框、摘录回跳和多级撤销，将已有的适配选区操作放到缩放菜单。优先解决上述误操作和遮挡，功能调整待批准。
+
 <a id="oss-review"></a>
 **2026-12-28 · 独立分支开源对照复核（D1～D8 已修复，定向自测通过，待 Windows 人工 QA）** · [最小样例](opensource-comparison.md#defects)，修复与自测见 [P2-41](#phase2-oss-defects)。剪切部分失败、旧任务清理新剪贴板和复制后修改时间变化（R1～R3）已在 [P2-42](#phase2-oss-transfer) 修复，R6、R8 见 [P2-43](#phase2-oss-paste)，R4、R5 见 [P2-44](#phase2-oss-scan)。R7、R9 仍为[待验证风险](opensource-comparison.md#risks)；[性能数据](opensource-comparison.md#measurements)仅含合成样例及推算。风险项未做 [Windows 复核](manual-qa.md#oss-review)，不因此启动新工作包。
 

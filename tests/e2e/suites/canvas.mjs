@@ -19,7 +19,7 @@ async function drag(app, from, to, modifiers = 0) {
   await mouse('mouseReleased', to, 0);
 }
 
-async function openCanvas(ui) {
+export async function openCanvas(ui) {
   await ui.click(`id('home-open-notes-btn')`);
   await ui.wait(`visible(id('notes-canvas-stage')) && !!q('[data-testid^="notes-page-item-"]')`);
   const box = await ui.read(`(() => { const r = id('notes-canvas-stage').getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; })()`);
@@ -28,7 +28,7 @@ async function openCanvas(ui) {
 
 const boxOf = expr => `(() => { const e = ${expr}; return { x: e.offsetLeft, y: e.offsetTop, w: e.offsetWidth, h: e.offsetHeight }; })()`;
 
-async function shape(ui, app, kind, from, to, modifiers) {
+export async function shape(ui, app, kind, from, to, modifiers) {
   await ui.click(`id('canvas-shape-${kind}-btn')`);
   await drag(app, from, to, modifiers);
   await ui.wait(`!!q('[data-shape-kind="${kind}"]')`);
@@ -62,6 +62,278 @@ async function importPicture(ui, app) {
 }
 
 export const canvas = [
+  {
+    name: 'phase2-canvas-lock-and-style',
+    checks: ['P2-35:10', 'P2-35:11'],
+    async run(ui, app) {
+      const at = await openCanvas(ui);
+      await shape(ui, app, 'rect', at(88, 96), at(248, 192));
+      await ui.hit('canvas-style-color-red');
+      await ui.hit('canvas-style-filled');
+      const shapes = "all('[data-testid=canvas-block-shape]')";
+      const paint = `${shapes}.map(b => {
+        const el = q('[data-shape-kind] svg > :first-child', b);
+        return [el.getAttribute('stroke'), el.getAttribute('fill')];
+      })`;
+      await shape(ui, app, 'ellipse', at(360, 200), at(512, 304));
+      await ui.double(`${shapes}[1]`);
+      await ui.type('保留文字');
+      await ui.key('Escape');
+      await ui.expect('the two shapes start with different paint',
+        `(() => { const [a, b] = ${paint}; return a[0] !== b[0] && a[1] !== b[1]; })()`);
+      const source = await ui.read(`(${paint})[0]`);
+      await ui.right(`${shapes}[0]`);
+      await ui.hit('ctx-viewer-canvas-block-copy-style');
+      await ui.right(`${shapes}[1]`);
+      await ui.hit('ctx-viewer-canvas-block-paste-style');
+      await ui.expect('style transfer preserves text and geometry', `(() => {
+        const b = ${shapes}[1];
+        return (${paint}).every(p => JSON.stringify(p) === '${JSON.stringify(source)}') && text(b) === '保留文字'
+          && b.offsetLeft === 360 && b.offsetWidth === 152;
+      })()`);
+      await ui.hit('canvas-add-text-btn');
+      await ui.wait("active() === id('canvas-block-textarea')");
+      await ui.type('不能移动');
+      await ui.key('Escape');
+      const note = "id('canvas-block-text')";
+      const pos = await ui.read(boxOf(note));
+      await ui.right(note);
+      await ui.hit('ctx-viewer-canvas-block-lock');
+      await ui.wait("!!id('canvas-block-lock-badge')");
+      await ui.right(note);
+      await ui.expect('locked text has no edit or delete action',
+        "visible(id('ctx-viewer-canvas-block-lock')) && !id('ctx-viewer-canvas-block-edit') && !id('ctx-viewer-canvas-block-delete')");
+      await ui.key('Escape');
+      await ui.hit('canvas-insert-space-toggle');
+      const startY = await ui.read(`${shapes}[0].offsetTop`);
+      await drag(app, at(40, 64), at(40, 112));
+      await ui.expect('space moves the upper shape but skips locked text',
+        `${shapes}[0].offsetTop === ${startY + 48} && ${note}.offsetTop === ${pos.y}`);
+      await ui.ctrl('z');
+      await ui.expect('undo inserted space', `${shapes}[0].offsetTop === ${startY}`);
+      await ui.hit('canvas-tool-select-btn');
+      await ui.ctrl('a');
+      await ui.right(`${shapes}[0]`);
+      await ui.hit('ctx-viewer-canvas-block-delete');
+      await ui.expect('only the locked block survives mixed deletion',
+        `${shapes}.length === 0 && text(${note}).includes('不能移动') && !!id('canvas-block-lock-badge')`);
+      await ui.ctrl('z');
+      await ui.expect('undo restores both shapes', `${shapes}.length === 2 && text(${shapes}[1]) === '保留文字'`);
+    },
+  },
+  {
+    name: 'phase2-canvas-picture-lightbox',
+    checks: ['P2-07:2', 'P2-35:7'],
+    async run(ui, app) {
+      await openCanvas(ui);
+      await importPicture(ui, app);
+      const original = await readFile(join(app.dir, 'halves.png'));
+      await ui.hit('canvas-image-caption-input');
+      await ui.type('左右两色');
+      await ui.hit('canvas-image-rotate-btn');
+      const rotated = `(() => { const img = q('img', id('canvas-block-image'));
+        return painted(img) && img.style.transform === 'rotate(90deg)' && img.alt === '左右两色'; })()`;
+      await ui.expect('card rotates the image and retains the caption', rotated);
+      await ui.double("q('img', id('canvas-block-image'))");
+      await ui.expect('lightbox keeps rotation, caption and close focus', `(() => {
+        const box = id('canvas-image-lightbox'), img = q('img', box);
+        return visible(box) && painted(img) && img.style.transform === 'rotate(90deg)'
+          && text(box).includes('左右两色') && active() === id('canvas-lightbox-close-btn');
+      })()`);
+      await ui.key('Escape');
+      await ui.expect('Escape dismisses the lightbox', "!id('canvas-image-lightbox')");
+      await ui.ctrl('s');
+      await ui.wait(`${saveStatus}.includes('Saved')`);
+      await ui.restart();
+      await ui.expect('rotated image and caption reopen', rotated, 12000);
+      if (!original.equals(await readFile(join(app.dir, 'halves.png')))) throw Error('Source image changed');
+      ui.steps.push('source PNG is byte-identical');
+    },
+  },
+  {
+    name: 'phase2-canvas-link-and-mixed-find',
+    checks: ['P2-07:3', 'P2-12:3'],
+    async run(ui, app) {
+      await openCanvas(ui);
+      await ui.hit('canvas-add-link-btn');
+      await ui.wait("active() === id('canvas-link-url-input')");
+      await ui.type('file:///invalid');
+      await ui.key('Enter');
+      await ui.expect('non-web address rejected without closing the form',
+        "visible(id('canvas-link-url-error')) && !id('canvas-link-open-btn')");
+      await ui.ctrl('a');
+      await ui.type('https://example.test/guide');
+      await ui.hit('canvas-link-title-input');
+      await ui.type('FindMe 资料');
+      await ui.key('Enter');
+      await ui.expect('corrected address appears in the card',
+        "text(id('canvas-block-link')).includes('https://example.test/guide') && !!id('canvas-link-open-btn')");
+      const center = await ui.point("id('notes-canvas-stage')");
+      for (const kind of ['table', 'text']) {
+        await app.send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...center, deltaX: 0, deltaY: 2200 });
+        await ui.wait("!id('canvas-block-link') && !id('canvas-block-table')");
+        await ui.hit(`canvas-add-${kind}-btn`);
+        await ui.wait(`active() === id('${kind === 'text' ? 'canvas-block-textarea' : 'canvas-table-cell-0-0'}')`);
+        await ui.type('FindMe ' + kind);
+        await ui.key('Escape');
+      }
+      await ui.ctrl('f');
+      await ui.wait("active() === id('canvas-search-input')");
+      await ui.type('findme');
+      for (const [kind, index, modifier] of [['link', 1], ['table', 2, 0], ['text', 3, 0], ['link', 1, 0], ['text', 3, 8]]) {
+        if (modifier !== undefined) await ui.key('Enter', modifier);
+        await ui.expect(`find and center ${kind} (${index}/3)`, `(() => {
+          const b = q('[data-search-match=active]'), stage = id('notes-canvas-stage').getBoundingClientRect();
+          if (!b || b !== id('canvas-block-${kind}') || text(id('canvas-search-count')) !== '${index} / 3') return false;
+          const r = b.getBoundingClientRect();
+          return Math.hypot(r.x + r.width / 2 - stage.x - stage.width / 2, r.y + r.height / 2 - stage.y - stage.height / 2) < 3;
+        })()`);
+      }
+      await ui.key('Escape');
+      await ui.expect('Escape clears highlight and returns focus to the canvas',
+        "active() === id('notes-canvas-stage-root') && !q('[data-search-match=active]')");
+    },
+  },
+  {
+    name: 'phase2-canvas-align-distribute',
+    checks: ['P2-21:3', 'P2-17:4'],
+    async run(ui, app) {
+      const at = await openCanvas(ui);
+      await shape(ui, app, 'rect', at(80, 80), at(176, 144));
+      await shape(ui, app, 'ellipse', at(240, 200), at(368, 280));
+      await shape(ui, app, 'diamond', at(560, 448), at(720, 544));
+      const positions = `all('[data-testid=canvas-block-shape]').map(b => [b.offsetLeft, b.offsetTop, b.offsetWidth, b.offsetHeight])`;
+      const initial = await ui.read(positions);
+      const restored = `JSON.stringify(${positions}) === '${JSON.stringify(initial)}'`;
+      for (const [action, axis, factor] of [
+        ['align-left', 0, 0], ['align-center', 0, 0.5], ['align-right', 0, 1],
+        ['align-top', 1, 0], ['align-middle', 1, 0.5], ['align-bottom', 1, 1],
+        ['dist-h', 0], ['dist-v', 1],
+      ]) {
+        await ui.ctrl('a');
+        await ui.hit(`canvas-${action}-btn`);
+        const check = factor === undefined
+          ? `a[0] === start[0][axis] && a[2] === start[2][axis] && a[1]-a[0]-size[0] === a[2]-a[1]-size[1]`
+          : `new Set(a.map((v, i) => v + size[i] * ${factor})).size === 1`;
+        await ui.expect(`${action} preserves sizes and the other axis`, `(() => {
+          const blocks = ${positions}, start = ${JSON.stringify(initial)}, axis = ${axis};
+          const a = blocks.map(b => b[axis]), size = blocks.map(b => b[axis + 2]);
+          return blocks.length === 3 && blocks.every((b, i) => b.every((v, j) => j === axis || v === start[i][j])) && ${check};
+        })()`);
+        await ui.ctrl('z');
+        await ui.expect(`one undo restores all three after ${action}`, restored);
+      }
+    },
+  },
+  {
+    name: 'phase2-canvas-resize-grips',
+    checks: ['P2-35:3', 'P2-06:2'],
+    async run(ui, app) {
+      const at = await openCanvas(ui);
+      await shape(ui, app, 'rect', at(240, 160), at(432, 288));
+      const box = boxOf("id('canvas-block-shape')");
+      for (const side of ['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw']) {
+        await ui.hit('canvas-block-shape');
+        // The four side midpoints are reserved for connector ports.
+        const from = await ui.wait(`(() => {
+          const grip = id('canvas-resize-${side}') ?? (${side === 'se'} && id('canvas-block-resize'));
+          if (!grip) return;
+          const r = grip.getBoundingClientRect();
+          const x = r.left + r.width * (r.width > 24 ? 0.25 : 0.5);
+          const y = r.top + r.height * (r.height > 24 ? 0.25 : 0.5);
+          if (grip.contains(document.elementFromPoint(x,y))) return {x, y};
+        })()`, `reachable ${side} grip`);
+        const dx = side.includes('w') ? -32 : side.includes('e') ? 32 : 0;
+        const dy = side.includes('n') ? -24 : side.includes('s') ? 24 : 0;
+        await drag(app, from, { x: from.x + dx, y: from.y + dy });
+        await ui.expect(`${side} moves only the dragged edges`, `(() => {
+          const b = ${box};
+          return b.x === ${240 + Math.min(0, dx)} && b.y === ${160 + Math.min(0, dy)}
+            && b.w === ${192 + Math.abs(dx)} && b.h === ${128 + Math.abs(dy)} && !id('canvas-edge-path');
+        })()`);
+        await ui.ctrl('z');
+        await ui.expect(`undo ${side}`, `JSON.stringify(${box}) === '{"x":240,"y":160,"w":192,"h":128}'`);
+      }
+    },
+  },
+  {
+    name: 'phase2-canvas-table-navigation',
+    checks: ['P2-35:6'],
+    async run(ui) {
+      await openCanvas(ui);
+      await ui.hit('canvas-add-table-btn');
+      const focus = (row, col) => `active() === id('canvas-table-cell-${row}-${col}')`;
+      await ui.wait(focus(0, 0));
+      await ui.type('列名');
+      await ui.key('Tab');
+      await ui.expect('Tab moves right', focus(0, 1));
+      await ui.key('Tab', 8);
+      await ui.expect('Shift+Tab returns to the first cell', focus(0, 0));
+      await ui.key('Enter');
+      await ui.expect('Enter moves down', focus(1, 0));
+      await ui.type('保留');
+      for (const [axis, row, col] of [['col', 1, 1], ['row', 2, 0]]) {
+        await ui.hit(`canvas-table-add_${axis}`);
+        await ui.expect(`insert ${axis} and focus new cell`, focus(row, col));
+        await ui.type('临时');
+        await ui.hit(`canvas-table-delete_${axis}`);
+        await ui.expect(`delete only the inserted ${axis}`,
+          "id('canvas-table-cell-1-0').value === '保留' && !all('table textarea').some(e => e.value === '临时')");
+        await ui.hit('canvas-table-cell-1-0');
+      }
+      const rows = await ui.read("all('tr', id('canvas-block-table')).length");
+      await ui.hit(`canvas-table-cell-${rows - 1}-0`);
+      await ui.key('Enter');
+      await ui.expect('Enter on the final row appends one row', focus(rows, 0));
+      await ui.type('末行');
+      await ui.key('Escape');
+      const content = `all('tr', id('canvas-block-table')).map(r => text(r.cells[0]))`;
+      const intact = `(() => { const c = ${content}; return c.length === ${rows + 1} &&
+        c[0] === '列名' && c[1] === '保留' && c.at(-1) === '末行'; })()`;
+      await ui.expect('correct cells after editing', intact);
+      await ui.ctrl('s');
+      await ui.wait(`${saveStatus}.includes('Saved')`);
+      await ui.restart();
+      await ui.expect('table structure and text survive restart', intact, 12000);
+    },
+  },
+  {
+    name: 'phase2-canvas-map-and-paper',
+    checks: ['P2-17:3', 'P2-37:4'],
+    async run(ui, app) {
+      const at = await openCanvas(ui);
+      await shape(ui, app, 'rect', at(240, 160), at(432, 288));
+      await ui.ctrl('s');
+      await ui.wait(`${saveStatus}.includes('Saved') && !id('titlebar-dirty-dot')`);
+      for (const [key, button] of [['h', 'tool-pan-btn'], ['c', 'connect-toggle'], ['v', 'tool-select-btn']]) {
+        await ui.key(key);
+        await ui.expect(`${key} activates ${button}`, `id('canvas-${button}').ariaPressed === 'true'`);
+      }
+      for (const paper of ['blank', 'lines', 'grid', 'dots']) {
+        await ui.hit('canvas-more-menu-btn');
+        await ui.hit(`canvas-paper-${paper}`);
+        await ui.hit('canvas-more-menu-btn');
+        await ui.expect(`${paper} is the only selected paper`, `id('canvas-paper-${paper}').ariaChecked === 'true'
+          && all('[data-testid^=canvas-paper-][aria-checked=true]').length === 1`);
+        await ui.key('Escape');
+      }
+      for (const percent of [50, 75, 125, 150, 200, 100]) {
+        await ui.hit('canvas-zoom-reset-btn');
+        await ui.click(`all('[role=menuitemradio]').find(e => text(e).trim() === '${percent}%')`);
+        await ui.expect(`scale geometry to ${percent}%`,
+          `Math.abs(id('canvas-block-shape').getBoundingClientRect().width - ${192 * percent / 100}) < 1`);
+      }
+      await ui.hit('canvas-minimap-toggle');
+      const center = await ui.point("q('canvas', id('canvas-minimap'))");
+      const x = "id('canvas-block-shape').getBoundingClientRect().left";
+      const left = await ui.read(x);
+      await drag(app, center, { x: center.x + 12, y: center.y });
+      await ui.expect('dragging the map pans the view without editing the object',
+        `${x} < ${left - 40} && id('canvas-block-shape').offsetLeft === 240 && !id('titlebar-dirty-dot')`);
+      await ui.hit('canvas-minimap-toggle');
+      await ui.expect('map closes', "!id('canvas-minimap') && id('canvas-minimap-toggle').ariaPressed === 'false'");
+    },
+  },
   {
     name: 'phase2-notebook-fresh-search',
     checks: ['P2-37:10'],
