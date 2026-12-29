@@ -210,3 +210,15 @@ rustyfiles（github.com/gelenmedya/rustyfiles，23,704 star，MIT）：Rust 原�
 4. @SeanPedersen96 12-29 02:56 https://x.com/SeanPedersen96/status/2137623637720990019 — 把 Markdown WYSIWYG 编辑器 Marko 从 Tauri 移植到纯 C++，内存从 200MB+ 降到 20MB 以下（204 查看、1 回复）；评论分享 C++ 移植 Markdown/MDX 工具链经验。已评论 https://x.com/jimzhang7/status/2137698165432398157
 
 生态要点：手机文件管理器直接打开 Office 文档是高流量共鸣点，「附件就在原地打开、不用装整套 Office」是跨平台通用诉求，只读预览正好对位；PDF 年费订阅反感持续，免费无广告+本地处理是评论区先问的两点，跨平台追问紧随其后；Explorer 与 Search 改进被当 Windows 2026 正事讲，找文件+预览是系统级基本盘叙事；Tauri 内存被拿来和纯 C++ 对比（200MB+ vs 20MB 以下的个案说法），OmniView 内存口径宣传前先实测、不接个案数字。
+
+## 2026-12-29 08:32 轮主动评论收集（打开核实 5 条，已评论 5 条）
+
+选帖平衡流量与涨粉：高浏览 3 条（4,418 / 2,801 / 1,225 查看）+ 小账号 2 条（653 / 21 查看，后者作者 6,417 粉丝、近1小时中文帖），带项目链接 0 条，中文帖中文回、其余英文回；评论前查去重账本与 raw.md 并占位（08:40），逐条刷新确认 @jimzhang7 未评过，发布后均确认出现。云端登录正常，未被拦截，未点赞未关注。候选阶段 @kozlovski 原帖链接抄录有误，发送时已核正为下方链接，账本同步修正。
+
+1. @JunnDunggg https://x.com/JunnDunggg/status/2137591811749359652 — Rust 做的 Windows 11 任务栏替代 Pilune，48 个小组件/29 个插件，强调约45MB RAM、免费开源（4,418 查看、5 回复）。已评论 https://x.com/jimzhang7/status/2137710540055269775
+2. @kozlovski https://x.com/kozlovski/status/2137576564363825230 — Zig 从零写的 Kafka CLI Kite，1MB 单文件二进制、无 JVM/librdkafka，直接讲 Kafka 协议，面向脚本/CI/AI agents（2,801 查看、5 回复）。已评论 https://x.com/jimzhang7/status/2137710923934552448
+3. @elarisbrowser https://x.com/elarisbrowser/status/2137632785464516643 — Elaris v0.4.0 发布，改进 PDF 阅读器、媒体控制、书签、快捷键，浏览更顺且内存更低（1,225 查看、1 回复、粉丝 24）。已评论 https://x.com/jimzhang7/status/2137711116851822769
+4. @TheCreatorAbove https://x.com/TheCreatorAbove/status/2137686978699366591 — 本地开源 Mac 小工具 Canary，应用更新后首次打开前检查新增设备 ID/遥测代码并可拦截（653 查看、5 回复、粉丝 14）。已评论 https://x.com/jimzhang7/status/2137711348121485617
+5. @TianciZhutc https://x.com/TianciZhutc/status/2137684109619249406 — 中文介绍 Windows 开源文件管理器 Arke，空格预览图片/视频/PDF/压缩包、双文件夹比对、RAW 原片可空格预览（21 查看、1 回复、粉丝 6,417）。已评论 https://x.com/jimzhang7/status/2137711548365938963
+
+生态要点：Arke 被中文用户夸的点很具体——空格预览+RAW 原片+双文件夹并排比对，预览体验是文件管理器强记忆点；小体积仍是硬卖点，Pilune 讲内存、Kite 讲 1MB 单文件，用户对不臃肿有明确共鸣；PDF 阅读器被当浏览器/查看器体验分水岭，改进集中在打开速度与内存；本地优先信任叙事升级，不只说无遥测，还出现更新后首次启动前检查这类可验证边界。
