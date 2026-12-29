@@ -1,6 +1,6 @@
 # OmniView 工程实施参考
 
-本文件承接 [AGENTS.md](../AGENTS.md) 中按任务读取的技术细节、布局规则与验证命令。它不新增规划、审批或架构决策；门禁和红线以 AGENTS.md 为先，接口与 Schema 以 [architecture.md](architecture.md) 为准，排期、自测和验收状态仅记在 [总表](phase1-roadmap.md)。目录和依赖现状以实际仓库与锁定清单为准。变更对应领域前须阅读相应小节。
+本文件承接 [AGENTS.md](../AGENTS.md) 中按任务读取的技术细节、布局规则与验证命令。它不新增规划、审批或架构决策；门禁和红线以 AGENTS.md 为先，接口与 Schema 以 [architecture.md](architecture.md) 为准，排期、自测和验收状态记在 [Phase 2 总表](phase2-roadmap.md#order)。目录和依赖现状以实际仓库与锁定清单为准。变更对应领域前须阅读相应小节。
 
 <a id="stack"></a>
 ## 技术栈与格式引擎
@@ -9,7 +9,8 @@
 - **资源寻址与 VFS**：`url` crate（RFC 3986 / 8089 `ResourceUri` 规范化，统一抽象 `file://`、`disk://`、`https://`、`archive://`）
 - **桌面外壳**：Tauri v2（复用 Windows 系统 WebView2；启用 `tray-icon` feature，插件为 `tauri-plugin-dialog` 与 `tauri-plugin-single-instance`）
 - **前端界面**：TypeScript（`strict: true`）、React 19、Vite、Tailwind CSS v4（仅使用逻辑属性）、Zustand；前端测试为 Vitest + jsdom + Testing Library
-- **包管理器**：前端 `pnpm`，Rust `cargo`
+- **包管理器**：前端 `pnpm`（CI 使用 Node 22，E2E 需 22.13+），Rust `cargo`
+- **轻量编辑**：CodeMirror 6 五个基础包与十个 `@codemirror/lang-*` 语法包按需加载；画布复用 React、DOM、SVG 和 Canvas。写操作与只读查看器隔离，参见 [IPC 边界](ipc-contracts.md#phase2)。
 - **IPC 类型生成（ADR-005）**：Rust DTO 为唯一来源；`ts-rs = 12.0.1` 仅在默认关闭的 `ipc-contract` 开发 feature 下启用（`default-features = false`，仅 `serde-compat` + `serde-json-impl`），不进入桌面默认发布依赖。已实现 M1–M12 全量收口：`CoreCommandMap` 覆盖 26 个通用命令（含 WS-06 有序阅读状态保存、WS-07 历史控制、WS-08 的 `doc_get_identity` 及 FILE-01 的 `doc_get_resource_status`），`doc_invoke` 和 `provider_invoke` 按格式生成动作映射。桌面契约由壳独立导出到 `generated/desktop/`，统一 pnpm 命令组合两端检查。命令与事件清单、`ErrorCode`/`AppError` 归一化、动态插件出口审计、资产路由和契约测试说明见 [`docs/ipc-contracts.md`](ipc-contracts.md)。
 - **国际化引擎**：数据驱动多语种架构——`locales/manifest.json` + 单一词典源 `locales/{bcp47}/common.json`（ICU MessageFormat）；前端 `i18next` + `react-i18next` + `i18next-icu`；常规运行期由前端按当前语言渲染后经命令下发原生文字（`tray_set_labels`、`pin_snapshot`，见 ADR-002）；**例外（主窗口初始标题）**：桌面壳在创建 WebView2 前读取同源 `locales/` 词典解析主窗口/副窗口初始标题（无硬编码自然语言兜底），进入 React 后由前端接管；新增语种零代码改动
 - **本地存储**：SQLite（`rusqlite`，features 为 `bundled` + `modern_sqlite`；FTS5 随内置 SQLite 编入，由存储层测试断言；WAL 模式），严格顺序递增 SQL 迁移
@@ -35,7 +36,8 @@ OmniView/
 ├── .github/workflows/               # ci.yml（Windows：格式、Clippy、测试、前端构建、架构校验）、release.yml（打 tag 时构建并发布 NSIS 安装包）
 ├── docs/
 │   ├── architecture.md              # 权威接口、Schema、IPC/FFI、插件与权益契约
-│   ├── phase1-roadmap.md            # 唯一开发与优化总表：模块、优先级、依赖、验收与实测
+│   ├── phase1-roadmap.md            # 只读阶段历史与实测
+│   ├── phase2-roadmap.md            # 当前开发、优化与验收总表
 │   ├── core-operations.md           # 已实现的操作入口与快捷键
 │   ├── snapshot-studio.md           # Snapshot Studio 交互规格与验收
 │   ├── markdown-reader.md           # Markdown 阅读器的渲染输出、安全清洗、数学公式与性能约定
@@ -68,6 +70,8 @@ OmniView/
     ├── omniview-entitlement/        # Ed25519 离线权益凭证与订阅等级（广告可见性判定在前端 policy/adSlot.ts，配置由引擎 ad_slot_config 提供）
     ├── omniview-snapshot/           # 截图的无头字节处理（位图载荷、缩放、贴图、滚动拼接、PNG 与剪贴板位图编码），仅由桌面壳依赖（ADR-002）
     ├── omniview-viewer-{text,image,pdf,epub,office}/  # 相互独立的无头格式垂直切片
+    ├── omniview-editor-text/        # 文本工作副本、编码、保存冲突和恢复日志
+    ├── omniview-notes/              # 笔记、附件、摘录及归档
     └── omniview-ext-text-insights/  # 文本洞察扩展（日志过滤、时间直方图、Minimap、JSON 惰性树、摘录），经 omniview-wiring 挂载到文本查看器
 ```
 
@@ -112,5 +116,6 @@ CI（`.github/workflows/ci.yml`）执行下列除 `tauri build` 与 `check_fitne
 - `pnpm --dir apps/desktop test`（先只读检查 IPC 生成产物；更新产物用 `pnpm --dir apps/desktop ipc:generate`）
 - `python tests/scripts/check_architecture.py`
 - `python -m unittest discover -s tests/scripts -p "test_*.py"`
+- `node tests/e2e/run.mjs a11y-dark-theme-and-chrome directory-privacy shell-navigation split-sheet-tools phase2-explorer-write-ops phase2-editor-lifecycle phase2-notes-canvas phase2-a11y-dark-chrome`（CI 核心路径；[全量与证据](../tests/e2e/README.md)）
 - `pnpm --dir apps/desktop tauri build`
 - `python tests/scripts/check_fitness.py`（须在 `tauri build` 之后运行，核对安装包 `< 15 MB`）

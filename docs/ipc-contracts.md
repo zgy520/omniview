@@ -2,7 +2,14 @@
 
 决策见 [ADR-005](adr/005-rust-owned-ipc-contracts.md)，接口与分层以 [architecture.md](architecture.md) §3.1 为准。
 
-本文记录当前契约及验证方法。原 M1–M12 已交付，后续开发与实机验收统一维护在 [Phase 1 总表](phase1-roadmap.md#quality)。
+本文记录当前契约及验证方法。原 M1–M12 已交付，当前开发与实机验收见 [Phase 2 总表](phase2-roadmap.md#order)。
+
+<a id="phase2"></a>
+## Phase 2 写操作与笔记
+
+- [无头命令映射](../apps/desktop/src/generated/core.ts)由 Rust 生成，按领域查 `fs_*`（文件操作和进度）、`editor_*`（打开、草稿、保存、冲突、恢复及预览）、`notes_*`（页面补丁、附件、摘录、反向引用与导入导出）。桌面选框和系统剪贴板归宿主。下文 M1–M12 数量为历史口径。
+- `ResourceMutated` 传递已发生的资源变化，不能作为新的写入许可。`DocumentContentSaved`、`NotesPageChanged` 和 `NotesTreeChanged` 通知相关视图刷新，不能替代版本校验。导出须核对 `missing_assets`。
+- 图片粘贴与附件导入用原始字节，媒体读取用资产协议。当前[编辑客户端](../apps/desktop/src/services/editorClient.ts)仍经 JSON 传递整段正文与恢复列表，是[合并准备](phase2-roadmap.md#order)待处理的传输问题。
 
 ## 当前范围与代码组织
 

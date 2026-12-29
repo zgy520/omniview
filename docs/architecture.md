@@ -1,6 +1,6 @@
 # OmniView — 权威架构与契约规范 (`architecture.md`)
 
-> 本文档定义 **OmniView** 的核心抽象、数据结构、IPC 规范、SQLite Schema、插件协议与权益状态机。开发、优化及验收排期仅见 [Phase 1 总表](phase1-roadmap.md)。既有跨阶段接口、表结构与协议仅为冻结的技术约束，不产生开发任务。所有代码实现必须严格遵循本文档契约；遵循 [`AGENTS.md`](../AGENTS.md) 第 8 节，一切契约变更与方案实施前须先经用户（PM + 架构师 + QA）确认。
+> 本文档定义 **OmniView** 的核心抽象、数据结构、IPC 规范、SQLite Schema、插件协议与权益状态机。开发、优化及验收排期见 [Phase 2 总表](phase2-roadmap.md#order)。既有跨阶段接口、表结构与协议仅为冻结的技术约束，不产生开发任务。所有代码实现必须严格遵循本文档契约；遵循 [`AGENTS.md`](../AGENTS.md) 第 8 节，一切契约变更与方案实施前须先经用户（PM + 架构师 + QA）确认。
 
 ---
 
@@ -327,7 +327,7 @@ pub struct RenderPixelBuffer {
 
 ### 2.3 跨阶段统一锚点 (`AnchorCoordinate`)
 
-Phase 1 阅读进度、Phase 2 PDF 批注、Phase 3 双链笔记与 Phase 4 AI RAG 溯源跳转**全部复用同一套坐标协议**：
+阅读进度、书签和 Phase 2 笔记摘录**复用同一套坐标协议**。来源发生变化时按 [ADR-026](adr/026-standard-anchors-for-excerpts.md) 处理回跳与歧义：
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -656,7 +656,7 @@ pub struct AppError {
     - 文档关闭即取消：绑定到已打开文档的调用（`doc_invoke` 与资源读取，带不带 `request_id` 都算）另按 `doc_id` 登记；`doc_close` 与引擎销毁时取消该文档全部在途任务并注销其请求编号。查找会话与登记令牌在同一把会话表锁内完成，因此与关闭并发的调用要么被拒绝，要么被取消。
     - 系统级能力：`plugin_status(plugin_id)` / `plugin_install(plugin_id, local_source_uri?)` / `entitlement_status()` / `entitlement_apply_token(token_json)` / `entitlement_clear_token()` / `ad_slot_config()` / `prefs_get(key)` / `prefs_set(key, value)`
   - **轨道 A 历史预留名称（未实现、冻结，不属于当前 IPC 或排期）**：
-    - 统一编辑与导出（Phase 2/3）：`doc_apply_patch(doc_id, patch)` / `doc_undo(doc_id)` / `doc_redo(doc_id)` / `doc_save(doc_id, target_uri)` / `doc_export(doc_id, target_ext, out_uri)`
+    - 历史预留（非当前命令）：`doc_apply_patch` / `doc_undo` / `doc_redo` / `doc_save` / `doc_export`。当前只读会话不写回；文件管理、文本草稿与笔记分别使用 `fs_*`、`editor_*`、`notes_*`，见 [IPC 契约](ipc-contracts.md#phase2)。
     - VFS 与网页（Phase 3 / 长期插件）：`vfs_list_dir(uri)` / `vfs_stat(uri)` / `vfs_list_volumes()` / `web_fetch_preview(uri)`
     - 跨设备同步（Phase 3/4）：`sync_status()` / `sync_pair_device(...)` / `sync_trigger()` / `sync_pull_blob(file_id)`
   - **轨道 B（高易变格式与扩展动作统一分发）**：
@@ -901,7 +901,8 @@ DTO 已按 [ADR-005](adr/005-rust-owned-ipc-contracts.md) 从 Rust 生成客户�
   PRAGMA synchronous = NORMAL;
   PRAGMA busy_timeout = 5000;
   ```
-- 迁移文件存放于 `crates/omniview-storage/migrations/VNNN__<name>.sql`（三位顺序编号），并在 `db.rs` 的 `MIGRATIONS` 数组与 `LATEST_SCHEMA_VERSION` 中登记；现有 `V001__init`、`V002__reading_view_state`、`V003__identity_hardening`、`V004__reading_order`、`V005__bookmark_carry`、`V006__bookmark_review_basis`。
+- 迁移文件存放于 `crates/omniview-storage/migrations/VNNN__<name>.sql`（三位顺序编号），在 [db.rs](../crates/omniview-storage/src/db.rs) 的 `MIGRATIONS` 与 `LATEST_SCHEMA_VERSION` 中登记。v0.4.0 支持至 V006；当前开发版至 V008。已有库先校验并以 `VACUUM INTO` 备份，待执行迁移和版本登记同事务提交，旧程序拒开更高版本。数据库备份不含外部附件、设备标识与恢复日志。
+- [V007](../crates/omniview-storage/migrations/V007__notes_canvas.sql) 新增笔记本、分区、页面、视口、块、边、附件、块附件关系、来源引用和块本机状态。`canvas_block_refs` 保存来源与锚点，受管文件在 `notes_assets/`。[V008](../crates/omniview-storage/migrations/V008__notes_sync_hygiene.sql) 补关系墓碑、引用设备、边索引和 `canvas_local_uri_bindings`，回填已有附件和来源的本机 URI。未修改 V001～V006 的业务表结构。
 - 迁移器以 `schema_migrations` 中的 `MAX(version)` 判断进度，所有待执行迁移在同一个 `IMMEDIATE` 事务内执行；升级已有数据库前先做完整性检查并 `VACUUM INTO` 备份；遇到比当前构建更新的库版本拒绝打开。
 - **只增不改**：已发布的迁移文件**严禁修改或复用编号**。迁移器只执行编号大于库内 `MAX(version)` 的文件，也不校验已执行文件的内容，改写旧文件不会作用于已升级的用户库，只会让新装与升级用户的表结构分叉。新表或新列一律新增下一个编号的迁移。CI 中 `tests/scripts/check_architecture.py` 校验迁移文件命名与连续编号、`MIGRATIONS` 逐一登记且版本号与文件名一致、`LATEST_SCHEMA_VERSION` 等于最新编号；已执行文件的内容是否被改动目前不做校验。
 
@@ -1167,7 +1168,7 @@ pub trait SyncTransport: Send + Sync {
 
 ## 9. 阶段验收入口
 
-当前只读阶段的完成条件、回归样本和实测口径见 [Phase 1 总表 · 验收标准](phase1-roadmap.md#acceptance)。工程硬性约束与验证命令见 [AGENTS.md](../AGENTS.md)。
+只读基线见 [Phase 1 验收标准](phase1-roadmap.md#acceptance)，当前验收入口见 [Phase 2 总表](phase2-roadmap.md#merge-checklist)。工程硬性约束与验证命令见 [AGENTS.md](../AGENTS.md)。
 
 ---
 

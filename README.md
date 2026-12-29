@@ -2,7 +2,9 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Deutsch](README.de.md) · [Français](README.fr.md)
 
-Read PDFs, ebooks, Office documents, images and large logs in one window. OmniView is an open-source, local file viewer for **Windows 10/11 x64**. Its installer is about **7.1 MB**: it uses the system's Microsoft Edge WebView2 and includes PDFium. No Office suite is required.
+Read PDFs, ebooks, Office documents, images and large logs in one window. OmniView is an open-source, local file viewer for **Windows 10/11 x64**. It uses the system's Microsoft Edge WebView2 and includes PDFium. No Office suite is required.
+
+**Development branch:** Manage files, press `Ctrl+E` to edit supported text files, or take notes beside a document on an infinite canvas. Existing files open read-only by default. These features are not in v0.4.0.
 
 [![CI status](https://github.com/zgy520/omniview/actions/workflows/ci.yml/badge.svg)](https://github.com/zgy520/omniview/actions/workflows/ci.yml) [![Latest release](https://img.shields.io/github/v/release/zgy520/omniview)](https://github.com/zgy520/omniview/releases/latest)
 
@@ -64,6 +66,7 @@ The headless Rust core has no UI dependencies. The thin desktop shell targets Wi
 | :--- | :--- |
 | `apps/desktop/src`, `apps/desktop/src-tauri` | React 19, TypeScript and Tailwind CSS v4 workspace; Tauri v2 adapter for protocols, printing, hotkeys and screen capture. |
 | `crates/omniview-{core,engine,vfs,storage}` | Shared contracts, engine orchestration, URI routing and SQLite WAL persistence. |
+| `crates/omniview-editor-text`, `crates/omniview-notes` | Text editing and draft recovery; notebooks, attachments and exports. |
 | `crates/omniview-viewer-*`, `crates/omniview-{plugin-host,entitlement}` | Independent format readers, plugin verification and offline entitlements. |
 | `locales/`, `scripts/`, `tests/` | Language manifest and dictionaries, build helpers, sample generators and project checks. |
 
@@ -71,7 +74,7 @@ See the [architecture contract](docs/architecture.md) (in Chinese).
 
 ## Build from source
 
-On Windows 10/11 x64, use stable Rust (Edition 2021+), Node.js 20+, pnpm and Python 3. Python fetches and verifies `pdfium.dll` and generates test samples; it is not shipped with the application.
+On Windows 10/11 x64, use the Rust toolchain pinned in `rust-toolchain.toml`, Node.js 22.13+, pnpm and Python 3. Python fetches and verifies `pdfium.dll` and generates test samples; it is not shipped with the application.
 
 ```powershell
 git clone https://github.com/zgy520/omniview.git
@@ -97,7 +100,7 @@ python tests/scripts/check_architecture.py
 
 ## Roadmap
 
-The [Phase 1 roadmap](docs/phase1-roadmap.md#order) (in Chinese) is the single source for development priorities, progress and acceptance criteria.
+See the [Phase 2 roadmap](docs/phase2-roadmap.md#order) for current priorities, progress and acceptance criteria, and [Phase 1](docs/phase1-roadmap.md#order) for the read-only baseline (both in Chinese).
 
 ## Contributing and licensing
 

@@ -2,7 +2,9 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Deutsch](README.de.md) · [Français](README.fr.md)
 
-PDF, 전자책, Office 문서, 이미지, 대용량 로그를 한 창에서 읽을 수 있습니다. OmniView는 **Windows 10/11 x64**용 오픈 소스 로컬 파일 뷰어입니다. 시스템의 Microsoft Edge WebView2를 사용하고 PDFium을 내장해 설치 파일이 약 **7.1 MB**입니다. Office 프로그램을 따로 설치할 필요가 없습니다.
+PDF, 전자책, Office 문서, 이미지, 대용량 로그를 한 창에서 읽을 수 있습니다. OmniView는 **Windows 10/11 x64**용 오픈 소스 로컬 파일 뷰어입니다. 시스템의 Microsoft Edge WebView2를 사용하며 PDFium을 포함합니다. Office 프로그램을 따로 설치할 필요가 없습니다.
+
+**개발 브랜치(v0.4.0 미포함)**: 파일을 관리하고 `Ctrl+E`로 지원되는 텍스트 파일을 편집하거나 문서 옆의 무한 캔버스에 메모할 수 있습니다. 기존 파일은 기본적으로 읽기 전용으로 열립니다.
 
 [![CI 상태](https://github.com/zgy520/omniview/actions/workflows/ci.yml/badge.svg)](https://github.com/zgy520/omniview/actions/workflows/ci.yml) [![최신 릴리스](https://img.shields.io/github/v/release/zgy520/omniview)](https://github.com/zgy520/omniview/releases/latest)
 
@@ -71,7 +73,7 @@ Rust 코어는 UI에 의존하지 않습니다. Windows 통합은 얇은 데스�
 
 ## 소스에서 빌드하기
 
-Windows 10/11 x64에서 안정 버전 Rust(Edition 2021 이상), Node.js 20 이상, pnpm, Python 3가 필요합니다. Python은 `pdfium.dll` 다운로드 및 검증과 테스트 샘플 생성에만 사용하며 앱에 포함하지 않습니다.
+Windows 10/11 x64에서 `rust-toolchain.toml`에 지정된 Rust 도구 모음, Node.js 22.13 이상, pnpm, Python 3가 필요합니다. Python은 `pdfium.dll` 다운로드 및 검증과 테스트 샘플 생성에만 사용하며 앱에 포함하지 않습니다.
 
 ```powershell
 git clone https://github.com/zgy520/omniview.git
@@ -97,7 +99,7 @@ python tests/scripts/check_architecture.py
 
 ## 로드맵
 
-개발 및 최적화의 우선순위, 진행 상황과 검수 기준은 [1단계 로드맵](docs/phase1-roadmap.md#order)에서 통합 관리합니다(중국어).
+현재 우선순위, 진행 상황과 검수 기준은 [2단계 로드맵](docs/phase2-roadmap.md#order)을 참조하세요(중국어).
 
 ## 기여 및 라이선스
 

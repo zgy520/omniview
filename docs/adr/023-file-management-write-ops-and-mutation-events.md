@@ -1,6 +1,6 @@
 # 023. 文件管理写操作与资源变更事件 (`VfsFileOps` + `ResourceMutated`)
 
-- **状态**：Proposed（2026-12-25，`P2-00` 草案，待用户审阅确认）
+- **状态**：Proposed（P2-01～03、08、24 等工作包已分批实施；整份决策待确认）。[实施与验证](../phase2-roadmap.md#order)
 - **对应规划**：[Phase 2 规划总表](../phase2-roadmap.md)（`P2-01`、`P2-02`、`P2-03`、`P2-08`）
 - **前置与依据**：[resource-explorer.md §4.4](../resource-explorer.md#reserve)、[ADR-001](001-microkernel-decoupling-and-dual-track-dispatch.md)、[ADR-008](008-workspace-and-document-session-model.md)、[ADR-009](009-resource-status-and-content-version.md)、[ADR-010](010-long-term-architecture.md)（原则 01/03/04/05/07/08/10/16/17/18）
 - **O'Reilly 知识底座参考**：*Balancing Coupling in Software Design* Ch.8/10（`9780137353514_ch025_sec011`、`9780137353514_ch028_sec010`）、*Architecture Modernization* Ch.1（`9781633438156_ch008_sec006`）
@@ -64,7 +64,7 @@ ResourceMutated {
 | :--- | :--- | :--- |
 | **引擎存储订阅者**（`omniview-engine`） | 在同一事务内更新 `device_file_bindings`（目录移动时按规范前缀更新子项绑定），并同步推送精简 `EngineEvent` 给外壳 | 书签、阅读进度与最近记录不断裂；隐私/无绑定文件不补建历史记录 |
 | **工作区与会话订阅者**（前端 `appStore` + 查看器/编辑器） | `Renamed`/`Moved`：原地热重绑已打开的只读/编辑标签 `uri`、标题与目录标签路径，**保留阅读位置与未保存编辑草稿**；`Deleted`：不强制关闭标签，将对应视图置为 `Missing` 态（编辑态允许「另存为」抢救内容） | 未打开的文档不额外建会话；正在进行的外部文件检查按新基线重置 |
-| **无限画布外链订阅者**（`omniview-notes`，[ADR-025](025-infinite-canvas-notes-and-workspace-integration.md)） | 更新 `canvas_blocks.source_uri` 与 `canvas_attachments.local_uri` 中匹配的 `uri` 或目录前缀 | **应用内整理文件夹时画布引用零断链**；托管附件（`storage_mode = 'managed'`）不受任何影响 |
+| **无限画布外链订阅者**（`omniview-notes`，[ADR-025](025-infinite-canvas-notes-and-workspace-integration.md)） | 经存储端口更新 `canvas_block_refs`、附件及关联的本机地址 | 应用内改名或移动后重定位引用；受管副本与原件生命周期独立。来源丢失时保留摘录。 |
 
 ### 2.4 交互安全与边界规则
 

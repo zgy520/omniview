@@ -1,9 +1,17 @@
 # OmniView · Phase 2 规划总表：文件管理、轻量级编辑与无限画布
 
+<a id="order"></a>
+## 当前工作 · 2026-12-29
+
+Phase 2 进入合并准备。当前批准范围：同步 `master` 到开发分支、工程契约与文档更新、合并前代码复审、应用内文件拖放和测试稳定性修复。下方按日期保留各包原始结果；[只读阶段](phase1-roadmap.md#order)未验收项不自动结转为通过。
+
+- 进度：`e8b7f816` 归档 QA 和存储验证，`955dcdd1` 同步 v0.4.0 发布记录并解决文档冲突。原 677 项编号保留，新增 `QA-06:5`。ADR-026/027 已接受；ADR-023～025 记录已实施范围，草案及 ADR-025 §2.7 待确认部分不代签。
+- 后续：[合并前条件](#merge-checklist)与[19 项证据](manual-qa.md#ai-merge)。最终候选全量回归、性能对照、Windows 桌面升级与人工 QA 待办。维持开发标识，合入主线和发布另行确认。
+
 <a id="oss-review"></a>
 **2026-12-28 · 独立分支开源对照复核（D1～D8 已修复，定向自测通过，待 Windows 人工 QA）** · [最小样例](opensource-comparison.md#defects)，修复与自测见 [P2-41](#phase2-oss-defects)。剪切部分失败、旧任务清理新剪贴板和复制后修改时间变化（R1～R3）已在 [P2-42](#phase2-oss-transfer) 修复，R6、R8 见 [P2-43](#phase2-oss-paste)，R4、R5 见 [P2-44](#phase2-oss-scan)。R7、R9 仍为[待验证风险](opensource-comparison.md#risks)；[性能数据](opensource-comparison.md#measurements)仅含合成样例及推算。风险项未做 [Windows 复核](manual-qa.md#oss-review)，不因此启动新工作包。
 
-- **状态**：P2-00 仍为规划草案。独立分支 `feat/phase2-lightweight-edit` 的实施与自测按工作包记录。近期范围见[第 12 节的四模块协同缺陷](#phase2-integration-review)和 [P2-37 记事本与画布专项](#phase2-notes-review)、[P2-38 左看右记](#phase2-notes-beside)，不代表阶段切换、合并或验收。
+- **分支**：`feat/phase2-lightweight-edit`。工作包与自测见[第 12 节](#phase2-integration-review)，新需求、优先级与验收结论在本表维护。
 - **范围隔离**：本文独立于 [phase1-roadmap.md](phase1-roadmap.md)（Phase 1 只读查看器排期与验收仍以 Phase 1 总表为准）。**在各工作包通过 [工程契约 §8](../AGENTS.md#workflow) 的 Gate 1 审批前，不启动对应实现代码、不新增依赖、不执行数据库迁移。**
 - **配套 ADR 草案**：
   - [ADR-023 · 文件管理写操作与资源变更事件](adr/023-file-management-write-ops-and-mutation-events.md)
@@ -109,6 +117,7 @@ flowchart TB
 - ADR-010 04、10、12、15：画布文字块沿用 Markdown，标记前每级写四个空格，标记后原有空白按正文保留。编辑和阅读共用层级解析与原生列表排版，交互归画布懒加载模块。零新增依赖、IPC 或迁移，未测 Windows Release 包体和性能。
 - `pnpm --dir apps/desktop exec vitest run --silent=true --reporter=dot src/__tests__/canvasOneNoteUx.test.tsx src/__tests__/richTextPaste.test.ts src/__tests__/wysiwygMarkdown.test.ts src/__tests__/layoutGuard.test.tsx src/__tests__/notesCanvas.test.tsx` 111/111。`node tests/e2e/run.mjs phase2-canvas-nested-lists phase2-notes-canvas phase2-canvas-conflict-and-tools` Chrome + Rust 3/3，读出实际编号、核对保存正文与切页重开。联测初轮按浏览器返回顺序误读标记，改为沿无障碍树按文档顺序核对。并行锚点改动期间类型检查和构建曾受阻，最终 `pnpm --dir apps/desktop typecheck`、浏览器构建、`python tests/scripts/check_architecture.py` 均通过。[人工复核](manual-qa.md#canvas-list-qa)。
 
+<a id="merge-checklist"></a>
 ### 合并主线前必做清单（Merge-Time Checklist）
 
 - [ ] 将 `apps/desktop/src-tauri/tauri.conf.json` 中的 `"identifier": "com.omniview.phase2"` 恢复为 `"identifier": "com.omniview.desktop"`（开发分支保持隔离以免触碰主线 `V006` 数据库；恢复前须确认 Windows `V006 → V007 → V008` 真机升级 QA 已通过并留有备份）。

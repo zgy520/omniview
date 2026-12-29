@@ -1,6 +1,6 @@
 # OmniView · Phase 1 只读查看器开发与优化总表
 
-> **唯一排期入口** · 2026-12-20 · 架构复审基线 `9912266`（ADR-010，运行时代码同 `38674c5`）。所有新增需求、优化、缺陷、技术决策待办和验收结果都在本文件维护。**A1 + A2 已验收，B1 的 TXT-02 已验收，人工验收见[独立清单](manual-qa.md)。QA-02 长时间测试暂缓。** 只规划当前只读阶段；完成并验收后再讨论下一阶段。
+> **只读阶段记录** · 架构复审基线 `9912266`（ADR-010，运行时代码同 `38674c5`）。**A1 + A2 已验收，B1 的 TXT-02 已验收，人工验收见[独立清单](manual-qa.md)。QA-02 长时间测试暂缓。** 2026-12-29 起当前排期、合并准备与后续验证转入 [Phase 2 总表](phase2-roadmap.md#order)。下文保留原编号、当时的排期与验收结论。
 
 [先做什么](#order) · [工作区与桌面](#shell) · [跨格式能力重构](#capability-refactor) · [文本与日志](#text) · [大日志专项](#large-log-qa) · [Markdown](#markdown) · [JSON 与 CSV](#data) · [图片](#image) · [PDF](#pdf) · [EPUB](#epub) · [Office](#office) · [性能、截图与质量](#quality) · [验收标准](#acceptance) · [历史与实测](#baseline)
 

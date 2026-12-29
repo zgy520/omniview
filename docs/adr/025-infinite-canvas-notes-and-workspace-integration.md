@@ -1,6 +1,6 @@
 # 025. 自由记事无限画布、双层存储与工作台深度集成 (`omniview-notes`)
 
-- **状态**：Proposed（2026-12-25，`P2-00` 草案，待用户审阅确认）
+- **状态**：Proposed（P2-06～09 等工作包已分批实施；整份决策及 §2.7 数据格式待确认）。[实施与验证](../phase2-roadmap.md#order)
 - **对应规划**：[Phase 2 规划总表](../phase2-roadmap.md)（`P2-01`、`P2-06`、`P2-07`、`P2-08`、`P2-09`）
 - **前置与依据**：[ADR-002](002-snapshot-studio-and-tray-residency.md)、[ADR-008](008-workspace-and-document-session-model.md)、[ADR-009](009-resource-status-and-content-version.md)、[ADR-010](010-long-term-architecture.md)（原则 01/02/03/04/07/08/09/10/11/12/13/14/15/16/17/18）、[ADR-023](023-file-management-write-ops-and-mutation-events.md)、[ADR-024](024-lightweight-editing-domain-and-atomic-save.md)
 - **O'Reilly 知识底座参考**：*Designing and Implementing Microsoft DevOps Solutions*（Large File Storage 指针分离 `9781803240664_ch010_sec009`）、*HTML5 Game Development Insights* Ch.16（`9781430266976_ch024_sec007_p07`）、*Building a 3D Game with LibGDX*（视锥裁剪 `9781785288418_ch042_sec001`）、*React Key Concepts*（`9781836202271_ch014_sec014_p01`）
@@ -37,12 +37,12 @@ Notebook（笔记本） → Section（分区） → Page（无限画布页）
 
 借鉴大二进制指针分离模式，**严禁将图片/音频/视频写入 SQLite BLOB**：
 
-1. **SQLite 场景图（预留下一空号迁移 `V007__notes_canvas.sql`，正式编号以实施时为准）**：
+1. **SQLite 场景图（V007、V008，见[架构 §4.1](../architecture.md#41-连接初始化与迁移铁律)）**：
    - 核心表：`notebooks`、`note_sections`、`note_pages`、`canvas_blocks`、`canvas_edges`、`canvas_attachments`；
    - **同步友好预留**：全部实体主键使用 `UUID v7`，自带 `device_id`、`hlc_ts`、`deleted_at_hlc` 软删除墓碑列（禁止物理 `DELETE`）；
    - **插件未知块保护（ADR-010 #14）**：`canvas_blocks` 包含 `block_type`、`schema_version`、`payload_json` 与可选 `fallback_text`。未来插件创建的思维导图/流程图块在插件缺失或版本不兼容时保留原始 JSON 并降级展示，绝不以预览覆盖原始结构。
-   - 草案关键字段示意：
-     - `canvas_blocks`: `id, page_id, block_type, x, y, w, h, z_index, payload_json, source_uri, anchor_json, fallback_text, schema_version, device_id, hlc_ts, deleted_at_hlc, updated_at`
+   - 关键字段示意（`source_uri` 与 `anchor_json` 位于 `canvas_block_refs`，设备本机绑定见 `canvas_local_uri_bindings`）：
+     - `canvas_blocks`: `id, page_id, block_type, x, y, w, h, z_index, payload_json, fallback_text, schema_version, device_id, hlc_ts, deleted_at_hlc, updated_at`
      - `canvas_attachments`: `id, blake3_hash, mime, size_bytes, storage_mode ('managed'|'linked'), local_uri, ref_count, device_id, hlc_ts, deleted_at_hlc`
 2. **外部受管附件目录（CAS Blob Store）**：
    - 路径：`app_data_dir/notes_assets/<2hex>/<blake3_hash>.<ext>`（自动去重、引用计数保护，**独立于可回收缓存目录**）；
@@ -145,6 +145,6 @@ Notebook（笔记本） → Section（分区） → Page（无限画布页）
 
 ## 5. 影响与回滚
 
-- **涉及范围**：新增 `crates/omniview-notes`、`V007__notes_canvas.sql`（待正式实施时确认编号）；扩展 `omniview-wiring`、`omniview-engine`（资产路由与事件订阅）、`apps/desktop` 懒加载画布 UI 与 Snapshot Studio 出口。
+- **涉及范围**：新增 `crates/omniview-notes`、V007 与 V008；扩展 `omniview-wiring`、`omniview-engine`（资产路由与事件订阅）、`apps/desktop` 懒加载画布 UI 与 Snapshot Studio 出口。旧程序不支持新版数据库，回退须恢复[升级前备份](../phase2-roadmap.md#storage-upgrade-1229)。
 - **体积与性能预估**：NSIS 压缩后增量 `+0.18 ~ +0.51 MB`；未打开画布时冷启动增量 `~0 ms`、WebView2 内存增量 `0 MB`。
 - **回滚策略**：新增表为只增不改迁移（遵循 [architecture.md §4.1](../architecture.md#41-连接初始化与迁移铁律)），不修改 Phase 1 任何既有表；前端画布入口与 `omniview-notes` 模块可独立关闭，不影响查看器、Explorer 与轻量编辑。

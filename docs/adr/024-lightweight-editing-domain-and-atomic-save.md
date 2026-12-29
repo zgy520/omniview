@@ -1,6 +1,6 @@
 # 024. 轻量级编辑领域、原子写回与冲突恢复 (`omniview-editor-text`)
 
-- **状态**：Proposed（2026-12-25，`P2-00` 草案，待用户审阅确认）
+- **状态**：Proposed（P2-04、05、30 等工作包已分批实施；整份决策待确认）。[实施与验证](../phase2-roadmap.md#order)
 - **对应规划**：[Phase 2 规划总表](../phase2-roadmap.md)（`P2-01`、`P2-04`、`P2-05`、`P2-08`）
 - **前置与依据**：[ADR-008](008-workspace-and-document-session-model.md)、[ADR-009](009-resource-status-and-content-version.md)、[ADR-010](010-long-term-architecture.md)（原则 01/02/03/04/05/07/08/10/11/12/15/18）、[ADR-019](019-readonly-diff-compare-and-dual-open.md)（`TXT-04` Diff）、[ADR-022](022-carry-bookmarks-across-content-changes.md)（书签沿用）
 - **O'Reilly 知识底座参考**：*Designing Data-Intensive Applications* 2nd Ed. Ch.8（`9781098119058_ch015_sec048`）、*Operating Systems* §21.5.2（`0321117891_ch219_sec003`）、*Microsoft Windows Internals*（`0735619174_ch108_sec003`）、*Mastering Embedded Linux Programming*（`9781787283282_ch273_sec001`）、*React Key Concepts*（`9781836202271_ch014_sec014_p01`）、*React Design Patterns* Ch.16（`9781806108251_ch020_sec009`）
@@ -47,14 +47,14 @@ Windows 下妥善区分权限不足、只读属性与共享占锁错误，返回
 
 ### 2.3 崩溃恢复 WAL 与工作区脏状态拦截
 
-- **独立崩溃恢复日志（Recovery WAL）**：未保存缓冲按 2–3 秒防抖异步原子写入 `%LOCALAPPDATA%\OmniView\recovery\<draft_id>.wal`（临时文件写满 + 替换），**独立于可回收缓存目录**；清空历史或缩略图缓存绝不删除未保存草稿。
+- **独立崩溃恢复日志（Recovery WAL）**：未保存缓冲防抖后异步原子写入当前应用数据目录下的 `recovery/<draft_id>.wal`（临时文件写满 + 替换），**独立于可回收缓存目录**；清空历史或缩略图缓存绝不删除未保存草稿。
 - **启动零阻塞**：仅在主窗口首帧渲染完成后延迟异步探测是否存在待恢复草稿，有则在非阻塞提示条询问恢复或丢弃。
 - **关闭与退出拦截**：工作区统一跟踪 `editor_draft`（未命名新文件）和已修改文件编辑标签的 `is_dirty` 状态，在关闭标签、关窗、退出至托盘前弹出「保存 / 不保存 / 取消」拦截。
 - **外部文件删除/重命名联动**：订阅 [ADR-023](023-file-management-write-ops-and-mutation-events.md) 的 `ResourceMutated`，改名/移动热重绑目标 URI 并保留草稿，删除则进入 `Missing` 态并引导「另存为」抢救。
 
 ### 2.4 前端编辑视图与懒加载分块
 
-- **推荐技术选型**：**CodeMirror 6 最小模块化裁剪**（虚拟滚动、CJK IME、多光标、折叠、搜索替换、括号匹配与无障碍成熟稳定）。**正式引入前须在 `P2-04` Gate 1 提交完整 5 项依赖审批与实测体积报告；禁止引入 Monaco。**
+- **已采用**：CodeMirror 6 最小模块化裁剪，基础包与语言包分别见 P2-04、P2-05。新增依赖仍须审批，禁止引入 Monaco。
 - **二次按需分块**（扩展 [apps/desktop/vite.config.ts](../../apps/desktop/vite.config.ts) `manualChunks`）：
   - `vendor-codemirror` 仅在进入编辑态时由 `React.lazy()` 动态加载；
   - 各编程语言 Lezer 语法包按文件扩展名二次懒加载（编辑 `.json` 不加载 Rust/Python 语法）；
