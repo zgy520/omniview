@@ -392,12 +392,42 @@ struct CopyContext<'a> {
     /// single-file atomic saves and cross-volume moves keep durability enabled.
     sync_each_file: bool,
     skipped_links: usize,
+    // Roll back only entries published by this operation, never a directory
+    // walk that could pick up a competing writer's new files.
+    created: Vec<(PathBuf, Option<LiveResourceStat>)>,
+    cleanup_bytes: usize,
     on_progress: &'a dyn Fn(FileOpProgress),
+}
+
+impl CopyContext<'_> {
+    fn remember_created(&mut self, path: &Path, stat: Option<LiveResourceStat>) {
+        // Cleanup is best effort. Leave complete copies rather than consuming
+        // unbounded memory or recursively deleting a shared destination.
+        let cost =
+            path.as_os_str().len() + std::mem::size_of::<(PathBuf, Option<LiveResourceStat>)>();
+        if self.cleanup_bytes + cost <= 8 * 1024 * 1024 {
+            self.cleanup_bytes += cost;
+            self.created.push((path.to_path_buf(), stat));
+        }
+    }
+
+    fn cleanup_created(&self) {
+        for (path, stat) in self.created.iter().rev() {
+            if let Some(saved) = stat {
+                if live_stat_from_path(path).is_ok_and(|now| stats_match(saved, &now)) {
+                    let _ = fs::remove_file(path);
+                }
+            } else {
+                let _ = fs::remove_dir(path);
+            }
+        }
+    }
 }
 
 fn copy_file_cancellable(
     src: &Path,
     dest: &Path,
+    existed: bool,
     ctx: &mut CopyContext<'_>,
 ) -> Result<u64, AppError> {
     let mut reader = File::open(src).map_err(|e| map_write_io_err(ctx.uri_hint, e))?;
@@ -450,7 +480,19 @@ fn copy_file_cancellable(
             }
         }
         restore_attrs_before_rename_on_windows(&tmp_path, Some(src));
-        fs::rename(&tmp_path, dest).map_err(|e| map_write_io_err(ctx.uri_hint, e))?;
+        let staged = (!existed)
+            .then(|| live_stat_from_path(&tmp_path).ok())
+            .flatten();
+        // A competing writer can claim a free name after conflict resolution.
+        if matches!(ctx.policy, ConflictPolicy::Overwrite) {
+            fs::rename(&tmp_path, dest)
+        } else {
+            publish_new(&tmp_path, dest)
+        }
+        .map_err(|e| map_write_io_err(ctx.uri_hint, e))?;
+        if let Some(stat) = staged {
+            ctx.remember_created(dest, Some(stat));
+        }
         ctx.items_done += 1;
         (ctx.on_progress)(FileOpProgress {
             bytes_copied: ctx.bytes_copied,
@@ -471,7 +513,6 @@ fn copy_entry_recursive(
     src: &Path,
     dest: &Path,
     ctx: &mut CopyContext<'_>,
-    created_root: &mut bool,
 ) -> Result<(), AppError> {
     if ctx.cancel.is_cancelled() {
         return Err(AppError::operation_cancelled());
@@ -483,11 +524,23 @@ fn copy_entry_recursive(
         return Ok(());
     }
     if meta.is_dir() {
-        let created = !dest.exists();
-        if created {
-            fs::create_dir(dest).map_err(|e| map_write_io_err(ctx.uri_hint, e))?;
-            *created_root = true;
-        }
+        // Only explicit overwrite may merge. A move must not skip an uncopied
+        // child and then remove the original directory.
+        let created = match fs::create_dir(dest) {
+            Ok(()) => {
+                ctx.remember_created(dest, None);
+                true
+            }
+            Err(err)
+                if err.kind() == io::ErrorKind::AlreadyExists
+                    && matches!(ctx.policy, ConflictPolicy::Overwrite)
+                    && fs::symlink_metadata(dest)
+                        .is_ok_and(|m| m.is_dir() && !is_link_or_reparse(&m)) =>
+            {
+                false
+            }
+            Err(err) => return Err(map_write_io_err(ctx.uri_hint, err)),
+        };
         let entries = fs::read_dir(src).map_err(|e| map_write_io_err(ctx.uri_hint, e))?;
         for entry_res in entries {
             if ctx.cancel.is_cancelled() {
@@ -505,22 +558,22 @@ fn copy_entry_recursive(
                 }
                 if child_meta.is_file() {
                     match ctx.policy {
-                        ConflictPolicy::Skip => continue,
+                        ConflictPolicy::Skip => {
+                            return Err(AppError::already_exists(ctx.uri_hint.as_str()));
+                        }
                         ConflictPolicy::AutoRename => {
                             let Some(name_str) = child_name.to_str() else {
-                                continue;
+                                return Err(AppError::invalid_uri(ctx.uri_hint.as_str()));
                             };
                             let alt = pick_auto_rename_dest(dest, name_str, ctx.uri_hint)?;
-                            let mut dummy = false;
-                            copy_entry_recursive(&child_src, &alt, ctx, &mut dummy)?;
+                            copy_entry_recursive(&child_src, &alt, ctx)?;
                             continue;
                         }
                         ConflictPolicy::Overwrite => {}
                     }
                 }
             }
-            let mut child_created = false;
-            copy_entry_recursive(&child_src, &child_dest, ctx, &mut child_created)?;
+            copy_entry_recursive(&child_src, &child_dest, ctx)?;
         }
         // After the contents, which move it. A folder that was merged into keeps its own.
         if let (true, Ok(time)) = (created, meta.modified()) {
@@ -529,10 +582,7 @@ fn copy_entry_recursive(
         Ok(())
     } else {
         let existed = fs::symlink_metadata(dest).is_ok();
-        copy_file_cancellable(src, dest, ctx)?;
-        if !existed {
-            *created_root = true;
-        }
+        copy_file_cancellable(src, dest, existed, ctx)?;
         Ok(())
     }
 }
@@ -560,20 +610,17 @@ pub(crate) fn move_entry_via_copy_fallback(
         total_bytes: meta.is_file().then_some(meta.len()),
         sync_each_file: true,
         skipped_links: 0,
+        created: Vec::new(),
+        cleanup_bytes: 0,
         on_progress,
     };
-    let mut created_root = false;
-    let copy_res = copy_entry_recursive(src_path, dest_path, &mut ctx, &mut created_root);
+    let copy_res = copy_entry_recursive(src_path, dest_path, &mut ctx);
     if let Err(err) = copy_res {
-        if created_root {
-            let _ = delete_path_permanent(dest_path, src_uri, &CancelToken::new());
-        }
+        ctx.cleanup_created();
         return Err(err);
     }
     if ctx.skipped_links > 0 {
-        if created_root {
-            let _ = delete_path_permanent(dest_path, src_uri, &CancelToken::new());
-        }
+        ctx.cleanup_created();
         return Err(AppError::cross_volume_contains_links(
             src_uri.as_str(),
             ctx.skipped_links,
@@ -801,7 +848,15 @@ impl VfsFileOps for LocalFsProvider {
         if !is_case_only_rename && fs::symlink_metadata(&dest).is_ok() {
             return Err(AppError::already_exists(new_name));
         }
-        fs::rename(&src_path, &dest).map_err(|e| map_write_io_err(uri, e))?;
+        #[cfg(windows)]
+        let renamed = if is_case_only_rename {
+            fs::rename(&src_path, &dest)
+        } else {
+            publish_new(&src_path, &dest)
+        };
+        #[cfg(not(windows))]
+        let renamed = fs::rename(&src_path, &dest);
+        renamed.map_err(|e| map_write_io_err(uri, e))?;
         build_entry(&dest, uri)
     }
 
@@ -843,7 +898,15 @@ impl VfsFileOps for LocalFsProvider {
         if same_path_platform(&dest_path, &src_path) {
             return build_entry(&src_path, src_uri).map(FileOpOutcome::Completed);
         }
-        match fs::rename(&src_path, &dest_path) {
+        #[cfg(windows)]
+        let moved = if matches!(policy, ConflictPolicy::Overwrite) {
+            fs::rename(&src_path, &dest_path)
+        } else {
+            publish_new(&src_path, &dest_path)
+        };
+        #[cfg(not(windows))]
+        let moved = fs::rename(&src_path, &dest_path);
+        match moved {
             Ok(()) => build_entry(&dest_path, dest_dir_uri).map(FileOpOutcome::Completed),
             Err(err) if is_cross_device_error(&err) => move_entry_via_copy_fallback(
                 &src_path,
@@ -916,14 +979,13 @@ impl VfsFileOps for LocalFsProvider {
             total_bytes: src_meta.is_file().then_some(src_meta.len()),
             sync_each_file: !src_meta.is_dir(),
             skipped_links: 0,
+            created: Vec::new(),
+            cleanup_bytes: 0,
             on_progress,
         };
-        let mut created_root = false;
-        let res = copy_entry_recursive(&read_path, &dest_path, &mut ctx, &mut created_root);
+        let res = copy_entry_recursive(&read_path, &dest_path, &mut ctx);
         if let Err(err) = res {
-            if created_root {
-                let _ = delete_path_permanent(&dest_path, src_uri, &CancelToken::new());
-            }
+            ctx.cleanup_created();
             return Err(err);
         }
         build_entry(&dest_path, dest_dir_uri).map(FileOpOutcome::Completed)
@@ -1092,6 +1154,79 @@ mod tests {
         assert_eq!(err.params["reason"], "cycle_detected");
         assert!(parent.exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_move_keeps_the_competing_file_inside_a_new_destination_directory() {
+        let root = temp_dir("late_nested");
+        let src = root.join("src");
+        let dest = root.join("dest");
+        fs::create_dir(&src).unwrap();
+        fs::write(src.join("data"), b"source").unwrap();
+        let uri = uri_from_local_path(&src).unwrap();
+        let result = move_entry_via_copy_fallback(
+            &src,
+            &dest,
+            &uri,
+            ConflictPolicy::Skip,
+            &CancelToken::new(),
+            &|_| fs::write(dest.join("data"), b"existing").unwrap(),
+        );
+        assert!(result.is_err());
+        assert_eq!(fs::read(src.join("data")).unwrap(), b"source");
+        assert_eq!(fs::read(dest.join("data")).unwrap(), b"existing");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn fallback_does_not_merge_a_late_directory_or_discard_its_skipped_children() {
+        let root = temp_dir("late_directory");
+        let src = root.join("src");
+        let dest = root.join("dest");
+        fs::create_dir(&src).unwrap();
+        fs::create_dir(&dest).unwrap();
+        fs::write(src.join("data"), b"source").unwrap();
+        fs::write(dest.join("data"), b"existing").unwrap();
+        let uri = uri_from_local_path(&src).unwrap();
+        let attempt = |policy| {
+            move_entry_via_copy_fallback(&src, &dest, &uri, policy, &CancelToken::new(), &|_| {})
+        };
+        assert!(attempt(ConflictPolicy::Skip).is_err());
+        assert_eq!(fs::read(src.join("data")).unwrap(), b"source");
+        assert_eq!(fs::read(dest.join("data")).unwrap(), b"existing");
+        attempt(ConflictPolicy::Overwrite).unwrap();
+        assert_eq!(fs::read(dest.join("data")).unwrap(), b"source");
+        assert!(!src.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn late_destination_never_replaces_a_competing_file_or_deletes_the_source() {
+        let root = temp_dir("late_destination");
+        let src = root.join("source.txt");
+        let dest = root.join("dest.txt");
+        fs::write(&src, b"original").unwrap();
+        let uri = uri_from_local_path(&src).unwrap();
+        for policy in [ConflictPolicy::Skip, ConflictPolicy::AutoRename] {
+            let result = move_entry_via_copy_fallback(
+                &src,
+                &dest,
+                &uri,
+                policy,
+                &CancelToken::new(),
+                &|progress| {
+                    if progress.items_done == 0 {
+                        fs::write(&dest, b"concurrent").unwrap();
+                    }
+                },
+            );
+            assert!(result.is_err());
+            assert_eq!(fs::read(&src).unwrap(), b"original");
+            assert_eq!(fs::read(&dest).unwrap(), b"concurrent");
+            assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
+            fs::remove_file(&dest).unwrap();
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

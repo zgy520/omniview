@@ -70,7 +70,7 @@ pub fn save_pasted_image(
     let short_id = &uuid::Uuid::now_v7().simple().to_string()[28..];
     let file_name = format!("{stem}-{ts_ms}-{short_id}.{ext}");
     let target_uri = ResourceUri::parse(&format!("{}{file_name}", assets_dir.as_str()))?;
-    fs.write_atomic(&target_uri, bytes, None)?;
+    fs.create_atomic(&target_uri, bytes)?;
     Ok(EditorSavePastedImageResult {
         uri: target_uri.as_str().to_string(),
         relative_path: format!("{ASSETS_DIR_NAME}/{file_name}"),
