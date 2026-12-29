@@ -411,3 +411,13 @@ rustyfiles（github.com/gelenmedya/rustyfiles，23,704 star，MIT）：Rust 原�
 备选未评（打开核实，后续轮次可再选）：@SolutionsCay 12-30 02:11 https://x.com/SolutionsCay/status/2137974733463339139 — 把 Skiff 移植到 GPUI 与 Tauri 版并排对比，纠结双版本还是替代，两者可共用 daemon/API（24 查看、0 回复，蓝V）；@PromiJz 12-30 02:43 https://x.com/PromiJz/status/2137982798279413998 — 文章帖《Inko: A Local-First Home for Stories on macOS》，本地优先 macOS 写作应用，原帖只露标题（13 查看、0 回复，蓝V）；@a1254766624 12-30 02:46 https://x.com/a1254766624/status/2137983599206957056 — Ramo 0.19 Rust 架构长文，思维导图桌面应用，讲 .xmind 内部格式与 10 万节点速度（53 查看、1 回复，蓝V）。
 
 生态要点：Adobe Reader 臃肿仍在催生极小体积 PDF 查看器，「1MB+低内存/CPU」本身就是传播点，只读快开、缩放与大纲顺手比堆编辑功能更打动纯阅读用户，与 OmniView 定位同向；Rust 桌面生态 GPUI 与 Tauri 正面对比增多，共用 daemon/API 再换前端壳是降低迁移风险的务实做法；本地优先叙事扩散到写作类应用但文章帖只露标题互动入口弱；中文「独立开发」搜索被聚合清单污染，凌晨找小账号真实帖用英文具体词命中率更高。
+
+## 2026-12-30 04:32 轮主动评论收集（打开核实 4 条，已评论 1 条）
+
+节奏控制：今天此前已评 4 条，剩余 46 条摊到 24:00 前约 19.5 小时，公式上限 ceil(46/19.5)=3 条，但 05:00 前凌晨轮至多 1 条，本轮评 1 条，不提前把白天量做完。今天累计主动评论 5 条，后续均匀推进、单轮不超 3 条。选帖：今日凌晨蓝V小账号问题帖 1 条（发送前 17 查看、0 回复，作者近一小时多次亲自参与他人帖讨论），不带链接，法语帖英文回；评论前查去重账本与 raw.md 并占位（04:36），发送前刷新确认 @jimzhang7 未评过，发送后确认出现、原帖回复数 0→1、查看 17→19，隔约 30 秒直达页复查留存。云端登录正常，未被拦截，未点赞未关注。
+
+1. @0xecall 12-30 04:03 https://x.com/0xecall/status/2138002884847665546 — 法语帖，问做桌面软件的开发者用什么技术栈：原生（Mac Swift/SwiftUI、Windows C#/.NET 或 C++）还是 Electron/Tauri 一套代码跨平台。已评论 https://x.com/jimzhang7/status/2138011545770799224
+
+备选未评（打开核实，后续轮次可再选）：@MrCarlosLugones 12-30 03:24 https://x.com/MrCarlosLugones/status/2137993235796561975 — 发布 Agentango，把 Claude Code 与 Codex 等编码 agent 放在同一可视化画布协作，主打 Local-first、开源、免费（38 查看、2 回复为作者自补链接，蓝V）；@SolutionsCay 12-30 02:11 https://x.com/SolutionsCay/status/2137974733463339139 — Skiff GPUI 移植与 Tauri 版并排对比、共用 daemon/API（29 查看、0 回复，蓝V）；@holycloak 12-29 22:20 https://x.com/holycloak/status/2137916755049849305 — 中文帖称把用了多年的 smartPdf 换成免费开源 Darkline PDF viewer/editor（8 查看、0 回复，非蓝V）。
+
+生态要点：桌面技术栈仍是独立开发者公开征集意见的话题，原生 vs Electron/Tauri 一套代码是核心分歧，这类问题帖适合用真实在研项目的取舍作答（长期开着的小工具在意一套代码与不带 Chromium）；「Local-first」被直接写进发布帖卖点句与开源、免费并列，已是小工具常规定位话术；PDF 查看器有真实的「多年旧工具被换掉」场景，用户会为免费开源新选择专门发帖。
