@@ -44,6 +44,12 @@ export interface CachedEditorSession {
   opaqueEditorState?: unknown;
   /** Exact CodeMirror `Compartment` instances bound inside `opaqueEditorState`. */
   opaqueCompartments?: unknown;
+  /** Last clean baseline (disk/saved doc, encoding, lineEnding) for undo-to-clean detection. */
+  cleanBaseline?: {
+    doc: unknown;
+    encoding: EditorEncoding;
+    lineEnding: EditorLineEnding;
+  } | null;
   /** Bound while `LightweightTextEditor` is mounted; undefined while backgrounded. */
   mountedSave?: (forceOverwrite?: boolean) => Promise<boolean>;
   mountedDiscard?: () => Promise<void>;
@@ -89,6 +95,7 @@ function ensureMutationSubscription(): void {
       if (!curUri || entry.missing) continue;
       if (evt.kind === 'deleted' && uriMatchesMutation(curUri, evt.uri, evt.is_dir)) {
         entry.missing = true;
+        entry.cleanBaseline = null;
         continue;
       }
       if ((evt.kind === 'renamed' || evt.kind === 'moved') && evt.target_uri) {
@@ -172,8 +179,13 @@ function bindDirtyGuard(entry: CachedEditorSession): void {
         entry.missing = false;
         entry.dirty = !clean;
         entry.savedAny = true;
-        if (clean) cancelRecovery(draftId);
-        else scheduleDraftRecovery(draftId);
+        if (clean) {
+          const savedDoc = (entry.opaqueEditorState as { doc?: unknown } | undefined)?.doc;
+          entry.cleanBaseline = savedDoc ? { doc: savedDoc, encoding, lineEnding } : null;
+          cancelRecovery(draftId);
+        } else {
+          scheduleDraftRecovery(draftId);
+        }
         entry.onSavedUri?.(res.uri, res.title, res.size_bytes);
         notifyDirtyGuardChanged();
         return clean;

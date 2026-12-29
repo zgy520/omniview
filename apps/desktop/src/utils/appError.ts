@@ -149,6 +149,9 @@ export function appErrorI18nKey(err: AppErrorPayload): string {
   if (err.params.reason === 'unsupported_editor_encoding') {
     return 'editor.unsupported_encoding';
   }
+  if (err.params.reason === 'editor_save_too_large') {
+    return 'editor.save_too_large';
+  }
   if (err.params.reason === 'file_too_large') {
     return 'editor.file_too_large';
   }

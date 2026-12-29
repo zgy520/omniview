@@ -2,7 +2,7 @@ import { editorLineStart, excerptWindow, lineByteRange, locateExcerpt, offsetFro
 import { engineClient } from '../../services/engineClient';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Compartment, EditorState } from '@codemirror/state';
+import { Compartment, EditorState, type Text } from '@codemirror/state';
 import {
   drawSelection,
   EditorView,
@@ -62,7 +62,7 @@ import { contributeViewerCommands } from '../../utils/commandRegistry';
 import { DISMISS_PRIORITY, registerDismissible, registerDocumentKeyHandler } from '../../utils/shortcut';
 import { appErrorI18nKey, normalizeAppError } from '../../utils/appError';
 import { readClipboard } from '../../utils/clipboardText';
-import { useAppStore } from '../../store/appStore';
+import { focusedView, useAppStore } from '../../store/appStore';
 import type {
   EditorDiagnostic,
   EditorDiffRow,
@@ -433,12 +433,19 @@ export function LightweightTextEditor({
   const autoSaveTimerRef = useRef<number | null>(null);
   const autoSaveRef = useRef(autoSave);
   autoSaveRef.current = autoSave;
-  useEffect(() => {
-    if (!autoSave && autoSaveTimerRef.current !== null) {
-      window.clearTimeout(autoSaveTimerRef.current);
-      autoSaveTimerRef.current = null;
-    }
-  }, [autoSave]);
+  const cleanBaselineRef = useRef<{
+    doc: Text;
+    encoding: EditorEncoding;
+    lineEnding: EditorLineEnding;
+  } | null>(
+    cachedSession?.cleanBaseline
+      ? (cachedSession.cleanBaseline as {
+          doc: Text;
+          encoding: EditorEncoding;
+          lineEnding: EditorLineEnding;
+        })
+      : null,
+  );
   const conflictRef = useRef(conflict);
   conflictRef.current = conflict;
   const diagTimerRef = useRef<number | null>(null);
@@ -458,14 +465,112 @@ export function LightweightTextEditor({
     scheduleDraftRecovery(draftId);
   }, [draftId]);
 
+  const scheduleAutoSave = useCallback(() => {
+    if (!autoSaveRef.current || !uriRef.current || conflictRef.current || missingRef.current) {
+      return;
+    }
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+    }
+    const saveWhenReady = () => {
+      autoSaveTimerRef.current = null;
+      const session = getEditorSessionCache(draftId);
+      if (
+        !autoSaveRef.current ||
+        !session?.dirty ||
+        !session.uri ||
+        conflictRef.current ||
+        session.missing ||
+        !cmRef.current
+      ) {
+        return;
+      }
+      if (session.saving || cmRef.current.composing) {
+        autoSaveTimerRef.current = window.setTimeout(saveWhenReady, AUTO_SAVE_DEBOUNCE_MS);
+        return;
+      }
+      void handleSaveRef.current(false);
+    };
+    autoSaveTimerRef.current = window.setTimeout(saveWhenReady, AUTO_SAVE_DEBOUNCE_MS);
+  }, [draftId]);
+  const scheduleAutoSaveRef = useRef(scheduleAutoSave);
+  scheduleAutoSaveRef.current = scheduleAutoSave;
+
+  useEffect(() => {
+    if (!autoSave) {
+      if (autoSaveTimerRef.current !== null) {
+        window.clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+      return;
+    }
+    if (dirtyRef.current) {
+      scheduleAutoSave();
+    }
+  }, [autoSave, scheduleAutoSave]);
+
+  const syncCleanState = useCallback(
+    (doc: Text, enc: EditorEncoding, eol: EditorLineEnding) => {
+      const baseline = cleanBaselineRef.current;
+      const isClean =
+        !missingRef.current &&
+        baseline !== null &&
+        baseline.encoding === enc &&
+        baseline.lineEnding === eol &&
+        doc.eq(baseline.doc);
+      if (isClean) {
+        if (autoSaveTimerRef.current !== null) {
+          window.clearTimeout(autoSaveTimerRef.current);
+          autoSaveTimerRef.current = null;
+        }
+        clearRecoveryTimer();
+        const entry = getEditorSessionCache(draftId);
+        if (entry) entry.revision = (entry.revision ?? 0) + 1;
+        if (dirtyRef.current || entry?.dirty) {
+          dirtyRef.current = false;
+          setDirty(false);
+          updateEditorSessionCache(draftId, { dirty: false });
+          notifyDirtyGuardChanged();
+        }
+        void editorClient.discardRecovery(draftId).catch(() => {});
+        return;
+      }
+      if (!dirtyRef.current) {
+        dirtyRef.current = true;
+        setDirty(true);
+      }
+      // The session decides whether closing is safe. A save started before a tab switch
+      // can mark it clean behind this view's back, so do not trust `dirtyRef` here.
+      if (!getEditorSessionCache(draftId)?.dirty) {
+        updateEditorSessionCache(draftId, { dirty: true });
+        notifyDirtyGuardChanged();
+      }
+      scheduleRecovery();
+      scheduleAutoSaveRef.current();
+    },
+    [clearRecoveryTimer, draftId, scheduleRecovery],
+  );
+  const syncCleanStateRef = useRef(syncCleanState);
+  syncCleanStateRef.current = syncCleanState;
+
   const markLayoutChanged = (change: { encoding: EditorEncoding } | { lineEnding: EditorLineEnding }) => {
-    // The title bar reads the session synchronously when the dirty guard notifies it.
+    const nextEnc = 'encoding' in change ? change.encoding : encodingRef.current;
+    const nextEol = 'lineEnding' in change ? change.lineEnding : lineEndingRef.current;
+    encodingRef.current = nextEnc;
+    lineEndingRef.current = nextEol;
+    updateEditorSessionCache(draftId, change);
+    const view = cmRef.current;
+    if (view) {
+      syncCleanState(view.state.doc, nextEnc, nextEol);
+      return;
+    }
     const alreadyDirty = getEditorSessionCache(draftId)?.dirty;
     updateEditorSessionCache(draftId, { ...change, dirty: true });
     dirtyRef.current = true;
     setDirty(true);
     if (!alreadyDirty) notifyDirtyGuardChanged();
     scheduleRecovery();
+    scheduleAutoSave();
   };
 
   const persist = useCallback(
@@ -479,6 +584,7 @@ export function LightweightTextEditor({
       setSaving(true);
       setSaveError(null);
       try {
+        const savedDoc = cmRef.current?.state.doc ?? null;
         const request = {
           draftId,
           content: currentContent(),
@@ -504,6 +610,10 @@ export function LightweightTextEditor({
         const clean = revision === entry.revision;
         if (clean) clearRecoveryTimer();
         else scheduleDraftRecovery(draftId);
+        const nextBaseline = savedDoc
+          ? { doc: savedDoc, encoding: request.encoding, lineEnding: request.lineEnding }
+          : null;
+        cleanBaselineRef.current = nextBaseline;
         setConflict(null);
         setUri(res.uri);
         setTitle(res.title);
@@ -518,13 +628,16 @@ export function LightweightTextEditor({
           missing: false,
           dirty: !clean,
           savedAny: true,
+          cleanBaseline: nextBaseline,
         });
         notifyDirtyGuardChanged();
         entry.onSavedUri?.(res.uri, res.title, res.size_bytes);
         return clean;
       } catch (err) {
         const norm = normalizeAppError(err);
-        setSaveError(t(appErrorI18nKey(norm), norm.params));
+        setSaveError(norm.params.reason === 'file_too_large'
+          ? t('editor.save_too_large')
+          : t(appErrorI18nKey(norm), norm.params));
         return false;
       } finally {
         entry.saving = false;
@@ -638,40 +751,8 @@ export function LightweightTextEditor({
           if (tr.selection) selectionSet = true;
         }
         if (docChanged) {
-          if (!dirtyRef.current) {
-            dirtyRef.current = true;
-            setDirty(true);
-          }
-          // The session decides whether closing is safe. A save started before a tab switch
-          // can mark it clean behind this view's back, so do not trust `dirtyRef` here.
-          if (!getEditorSessionCache(draftId)?.dirty) {
-            updateEditorSessionCache(draftId, { dirty: true });
-            notifyDirtyGuardChanged();
-          }
           setDocTick((n) => n + 1);
-          scheduleRecovery();
-          if (
-            autoSaveRef.current &&
-            uriRef.current &&
-            !conflictRef.current &&
-            !missingRef.current
-          ) {
-            if (autoSaveTimerRef.current !== null) {
-              window.clearTimeout(autoSaveTimerRef.current);
-            }
-            const saveWhenReady = () => {
-              autoSaveTimerRef.current = null;
-              const session = getEditorSessionCache(draftId);
-              if (!autoSaveRef.current || !session?.dirty || !session.uri ||
-                  conflictRef.current || session.missing || !cmRef.current) return;
-              if (session.saving || cmRef.current.composing) {
-                autoSaveTimerRef.current = window.setTimeout(saveWhenReady, AUTO_SAVE_DEBOUNCE_MS);
-                return;
-              }
-              void handleSaveRef.current(false);
-            };
-            autoSaveTimerRef.current = window.setTimeout(saveWhenReady, AUTO_SAVE_DEBOUNCE_MS);
-          }
+          syncCleanStateRef.current(v.state.doc, encodingRef.current, lineEndingRef.current);
         }
         if (docChanged || selectionSet) {
           const head = v.state.selection.main.head;
@@ -690,6 +771,13 @@ export function LightweightTextEditor({
       },
     });
     cmRef.current = view;
+    if (restored?.cleanBaseline === undefined) {
+      cleanBaselineRef.current =
+        initialDirty || missingRef.current
+          ? null
+          : { doc: view.state.doc, encoding: encodingRef.current, lineEnding: lineEndingRef.current };
+      updateEditorSessionCache(draftId, { cleanBaseline: cleanBaselineRef.current });
+    }
     if (!cachedState && initialLine && initialLine > 1) {
       const clamped = Math.min(initialLine, state.doc.lines);
       const lineObj = state.doc.line(clamped);
@@ -732,6 +820,7 @@ export function LightweightTextEditor({
         indentKind: indentKindRef.current,
         tabSize: tabSizeRef.current,
         autoSave: autoSaveRef.current,
+        cleanBaseline: cleanBaselineRef.current,
         opaqueEditorState: view.state,
         opaqueCompartments: {
           language: languageCompartmentRef.current!,
@@ -863,6 +952,8 @@ export function LightweightTextEditor({
       if (!curUri || missingRef.current) return;
       if (evt.kind === 'deleted' && uriMatchesMutation(curUri, evt.uri, evt.is_dir)) {
         missingRef.current = true;
+        cleanBaselineRef.current = null;
+        updateEditorSessionCache(draftId, { missing: true, cleanBaseline: null });
         setMissing(true);
         return;
       }
@@ -876,7 +967,7 @@ export function LightweightTextEditor({
         }
       }
     });
-  }, []);
+  }, [draftId]);
 
   useEffect(() => {
     const view = cmRef.current;
@@ -924,9 +1015,20 @@ export function LightweightTextEditor({
     return registerDismissible(DISMISS_PRIORITY.BAR, () => {
       const view = cmRef.current;
       if (!view || !searchPanelOpen(view.state)) return false;
+      const state = useAppStore.getState();
+      const inSplit = state.secondaryDocId !== null || Boolean(state.secondaryDirectoryViewId);
+      if (inSplit) {
+        const host = hostRef.current;
+        const activeEl = document.activeElement;
+        const focusInside = Boolean(host && activeEl && host.contains(activeEl));
+        const focused = focusedView(state);
+        const isFocusedDoc =
+          docId !== undefined && focused?.kind === 'document' && focused.docId === docId;
+        if (!focusInside && !isFocusedDoc) return false;
+      }
       return closeSearchPanel(view);
     });
-  }, []);
+  }, [docId]);
 
   useEffect(() => {
     const view = cmRef.current;
@@ -1476,6 +1578,12 @@ export function LightweightTextEditor({
               group: t('shortcuts.group_editor'),
               run: () => void handleViewDiff(),
             },
+            {
+              id: 'editor.excerpt_to_canvas',
+              label: t('editor.excerpt_to_canvas'),
+              group: t('shortcuts.group_editor'),
+              run: () => void handleExcerptToCanvas(),
+            },
           ]
         : []),
       ...(configKind === 'json'
@@ -1488,12 +1596,6 @@ export function LightweightTextEditor({
             },
           ]
         : []),
-      {
-        id: 'editor.excerpt_to_canvas',
-        label: t('editor.excerpt_to_canvas'),
-        group: t('shortcuts.group_editor'),
-        run: () => void handleExcerptToCanvas(),
-      },
       ...(onExitToReadOnly
         ? [
             {
@@ -1514,7 +1616,7 @@ export function LightweightTextEditor({
       unregKey();
       unregCmd();
     };
-  }, [configKind, docId, handleExcerptToCanvas, handleFormatJson, handleSave, handleSaveAs, language, onExitToReadOnly, t]);
+  }, [configKind, docId, handleExcerptToCanvas, handleFormatJson, handleSave, handleSaveAs, handleViewDiff, language, onExitToReadOnly, t, uri]);
 
   // Only the engine knows the precise byte layout of mixed line endings, BOMs and GB18030.
   const showStoredSize = uri !== null && !missing && !dirty && savedSizeBytes !== undefined;
@@ -1993,7 +2095,7 @@ export function LightweightTextEditor({
               {t('editor.json_format')}
             </button>
           )}
-          {editorCtxMenu.hasSelection && (
+          {uri && editorCtxMenu.hasSelection && (
             <button
               type="button"
               role="menuitem"

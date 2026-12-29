@@ -337,7 +337,7 @@ export function useShellShortcuts(options: UseShellShortcutsOptions) {
 
       if (/^(https?:|mailto:)/i.test(href)) {
         e.stopPropagation();
-        void engineClient.openExternalUrl(href);
+        void engineClient.openExternalUrl(href).catch(() => {});
       }
       // Other links keep propagating so a viewer can still act on them (relative Markdown
       // links open as tabs); unhandled ones simply do nothing.

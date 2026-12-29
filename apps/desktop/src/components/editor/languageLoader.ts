@@ -99,6 +99,10 @@ export function resolveLanguageLabel(lang: EditorLanguageId, plainLabel: string)
 }
 
 export function resolveConfigKind(fileName: string): EditorConfigKind | null {
+  const ext = extractFileExtension(fileName);
+  if (ext === 'jsonl' || ext === 'ndjson' || ext === 'jsonc') {
+    return null;
+  }
   const lang = resolveEditorLanguage(fileName);
   if (lang === 'json' || lang === 'yaml' || lang === 'xml' || lang === 'toml' || lang === 'ini') {
     return lang;

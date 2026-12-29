@@ -102,8 +102,14 @@ export function useEditorDraftLifecycle({
           docId: info.docId,
         });
       } else {
+        const norm = normalizeAppError(info.error);
+        const params =
+          norm.params.reason === 'file_too_large'
+            ? { ...norm.params, reason: 'editor_save_too_large' }
+            : norm.params;
         setLastError({
-          ...normalizeAppError(info.error),
+          ...norm,
+          params,
           uri: info.uri ?? undefined,
           docId: info.docId,
         });

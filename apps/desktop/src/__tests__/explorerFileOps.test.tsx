@@ -144,10 +144,10 @@ async function renderExplorer(locale = 'en') {
 
 describe('P2-02 fileOps pure helpers', () => {
   it('allows lightweight editable extensions and rejects Office/PDF/EPUB/images/binaries', () => {
-    for (const ok of ['txt', 'md', 'markdown', 'json', 'yaml', 'yml', 'toml', 'ini', 'xml', 'rs', 'ts', 'tsx', 'py', 'go', 'csv', '.gitignore', 'Dockerfile', 'script.sh']) {
+    for (const ok of ['txt', 'md', 'markdown', 'mdx', 'json', 'jsonc', 'yaml', 'yml', 'toml', 'ini', 'app.properties', 'xml', 'rs', 'ts', 'tsx', 'py', 'go', 'csv', '.gitignore', '.env.local', 'Cargo.lock', 'Dockerfile', 'script.sh']) {
       expect(isLightweightEditableExt(ok), ok).toBe(true);
     }
-    for (const bad of ['docx', 'xlsx', 'xlsm', 'xlsb', 'xls', 'ods', 'pptx', 'doc', 'ppt', 'pdf', 'epub', 'png', 'jpg', 'exe', 'dll', 'msi']) {
+    for (const bad of ['docx', 'xlsx', 'xlsm', 'xlsb', 'xls', 'ods', 'pptx', 'doc', 'ppt', 'pdf', 'epub', 'png', 'jpg', 'svg', 'exe', 'dll', 'msi']) {
       expect(isLightweightEditableExt(bad), bad).toBe(false);
     }
   });

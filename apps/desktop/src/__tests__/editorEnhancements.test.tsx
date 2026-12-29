@@ -82,6 +82,8 @@ describe('P2-05 editor enhancements', () => {
     expect(resolveEditorLanguage('readme.txt')).toBe('plain');
 
     expect(resolveConfigKind('config.json')).toBe('json');
+    expect(resolveConfigKind('records.jsonl')).toBeNull();
+    expect(resolveConfigKind('settings.jsonc')).toBeNull();
     expect(resolveConfigKind('deploy.yaml')).toBe('yaml');
     expect(resolveConfigKind('layout.xml')).toBe('xml');
     expect(resolveConfigKind('Cargo.toml')).toBe('toml');

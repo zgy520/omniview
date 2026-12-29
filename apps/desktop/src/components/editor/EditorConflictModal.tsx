@@ -97,6 +97,10 @@ export function EditorConflictModal({
             <div data-testid="editor-diff-no-changes" className="px-3 py-6 text-center text-[var(--ov-muted)]">
               {t('editor.diff_no_changes')}
             </div>
+          ) : mode === 'review' && !diskMissing && rows.length === 0 ? (
+            <div data-testid="editor-diff-format-only" className="px-3 py-6 text-center text-[var(--ov-muted)]">
+              {t('editor.diff_format_only')}
+            </div>
           ) : rows.length === 0 ? (
             <div className="px-3 py-4 text-center text-[var(--ov-muted)]">—</div>
           ) : (

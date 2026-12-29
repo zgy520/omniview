@@ -104,7 +104,8 @@ impl TextEditorService {
     ) -> (String, Option<EditorStatSnapshot>) {
         match self.read_file_bytes_bounded(uri) {
             Ok((bytes, stat)) => {
-                let text = normalize_to_lf(&decode_text(&bytes, preferred_enc));
+                let disk_enc = detect_encoding(&bytes).unwrap_or(preferred_enc);
+                let text = normalize_to_lf(&decode_text(&bytes, disk_enc));
                 (text, stat.as_ref().map(EditorStatSnapshot::from))
             }
             Err(_) => (String::new(), None),
@@ -496,11 +497,20 @@ impl TextEditorPort for TextEditorService {
         let local_bytes = layout.encode(&local_lf, args.encoding, args.line_ending);
         match self.read_file_bytes_bounded(&uri) {
             Ok((disk_bytes, _)) => {
-                let disk_text = normalize_to_lf(&decode_text(&disk_bytes, args.encoding));
+                let disk_enc = detect_encoding(&disk_bytes).unwrap_or(args.encoding);
+                let disk_text = normalize_to_lf(&decode_text(&disk_bytes, disk_enc));
                 let has_changes = disk_bytes != local_bytes || disk_text != local_lf;
                 if !has_changes {
                     return Ok(EditorDiffWithDiskResult {
                         has_changes: false,
+                        disk_missing: false,
+                        rows: Vec::new(),
+                        truncated: false,
+                    });
+                }
+                if disk_text == local_lf {
+                    return Ok(EditorDiffWithDiskResult {
+                        has_changes: true,
                         disk_missing: false,
                         rows: Vec::new(),
                         truncated: false,
@@ -1526,5 +1536,100 @@ mod tests {
         assert!(missing.has_changes);
         assert!(missing.disk_missing);
         assert!(!missing.rows.is_empty());
+    }
+
+    #[test]
+    fn diff_and_conflict_detect_actual_disk_encoding_and_format_only_changes() {
+        let fs = Arc::new(MockEditorFs::default());
+        let app_data = ResourceUri::parse("file:///D:/app-data/").unwrap();
+        let file_uri = "file:///D:/notes/cn.txt";
+        fs.put(file_uri, "你好世界\n第二行\n".as_bytes().to_vec());
+        let svc = TextEditorService::new(fs.clone(), app_data);
+        let snap = svc
+            .open_file(EditorOpenFileArgs {
+                uri: file_uri.into(),
+                preferred_encoding: None,
+                initial_line: None,
+            })
+            .unwrap();
+
+        // Switching only encoding or EOL reports has_changes=true with empty line rows (no mojibake).
+        let enc_only = svc
+            .diff_with_disk(EditorDiffWithDiskArgs {
+                draft_id: snap.draft_id.clone(),
+                content: snap.content.clone(),
+                encoding: EditorEncoding::Utf16Le,
+                line_ending: EditorLineEnding::Lf,
+            })
+            .unwrap();
+        assert!(enc_only.has_changes);
+        assert!(!enc_only.disk_missing);
+        assert!(enc_only.rows.is_empty());
+
+        let eol_only = svc
+            .diff_with_disk(EditorDiffWithDiskArgs {
+                draft_id: snap.draft_id.clone(),
+                content: snap.content.clone(),
+                encoding: EditorEncoding::Utf8,
+                line_ending: EditorLineEnding::Crlf,
+            })
+            .unwrap();
+        assert!(eol_only.has_changes);
+        assert!(eol_only.rows.is_empty());
+
+        // Overwrite disk with UTF-16LE BOM Chinese text; conflict diff must decode disk cleanly.
+        let disk_utf16 = encode_text(
+            "磁盘新版\n第二行\n",
+            EditorEncoding::Utf16Le,
+            EditorLineEnding::Crlf,
+        );
+        fs.put(file_uri, disk_utf16);
+        let conflict = svc
+            .save(EditorSaveArgs {
+                draft_id: snap.draft_id,
+                content: "本地新版\n第二行\n".into(),
+                encoding: EditorEncoding::Utf8,
+                line_ending: EditorLineEnding::Lf,
+                force_overwrite: false,
+            })
+            .unwrap();
+        assert_eq!(conflict.status, EditorSaveStatus::Conflict);
+        assert!(conflict
+            .conflict_diff
+            .iter()
+            .any(|r| r.kind == EditorDiffRowKind::Delete && r.text == "磁盘新版"));
+    }
+
+    #[test]
+    fn yaml_and_ini_diagnostics_allow_unquoted_apostrophes_and_negative_numbers() {
+        let yaml_ok = validate_config(
+            omniview_core::EditorConfigKind::Yaml,
+            "title: it's a valid yaml value\nlist:\n  - don't panic\n  -1\nflow: [it's, ok]\nquoted: 'it''s fine'\n",
+        );
+        assert!(
+            yaml_ok.valid,
+            "unexpected yaml diagnostics: {:?}",
+            yaml_ok.diagnostics
+        );
+        assert!(yaml_ok.diagnostics.is_empty(), "{:?}", yaml_ok.diagnostics);
+
+        let yaml_bad = validate_config(
+            omniview_core::EditorConfigKind::Yaml,
+            "title: \"unclosed string\n",
+        );
+        assert!(!yaml_bad.valid);
+        assert!(yaml_bad.diagnostics.iter().any(|d| d.code == "yaml_quote"));
+
+        let ini_ok = validate_config(
+            omniview_core::EditorConfigKind::Ini,
+            "[user]\nmessage = don't panic\nquoted = \"it's fine\"\n",
+        );
+        assert!(ini_ok.diagnostics.is_empty(), "{:?}", ini_ok.diagnostics);
+
+        let ini_bad = validate_config(
+            omniview_core::EditorConfigKind::Ini,
+            "[user]\nmessage = \"unclosed\n",
+        );
+        assert!(ini_bad.diagnostics.iter().any(|d| d.code == "ini_quote"));
     }
 }

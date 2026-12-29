@@ -22,6 +22,7 @@ vi.mock('../services/editorClient', () => ({
     createDraft: vi.fn(),
     save: vi.fn(),
     saveAs: vi.fn(),
+    diffWithDisk: vi.fn(),
     writeRecovery: vi.fn().mockResolvedValue(undefined),
     listRecoveries: vi.fn().mockResolvedValue([]),
     discardRecovery: vi.fn().mockResolvedValue(undefined),
@@ -58,6 +59,28 @@ describe('P2-04 LightweightTextEditor & dirty close guard', () => {
   afterEach(() => {
     setDirtyPromptResolver(null);
     applyLocaleToDocument(defaultManifest, 'en');
+  });
+
+  it('keeps an oversized edit dirty and editable after a rejected save', async () => {
+    vi.mocked(editorClient.save).mockRejectedValueOnce({
+      code: 'INTERNAL_ERROR', params: { reason: 'file_too_large' }, recoverable: true,
+    });
+    const app = await renderWithI18n(
+      <LightweightTextEditor viewId="oversize" draftId="oversize" initialDirty
+        initialUri="file:///D:/large.txt" initialTitle="large.txt" initialContent="edited"
+        initialEncoding="utf8" initialLineEnding="lf" />
+    );
+    try {
+      fireEvent.click(screen.getByTestId('editor-save-btn'));
+      expect(await screen.findByTestId('editor-save-error')).toHaveTextContent('Not saved. Reduce the content to 16 MiB');
+      const view = EditorView.findFromDOM(app.container.querySelector<HTMLElement>('.cm-editor')!)!;
+      expect(view.state.readOnly).toBe(false);
+      expect(view.state.doc.toString()).toBe('edited');
+      expect(getEditorSessionCache('oversize')?.dirty).toBe(true);
+    } finally {
+      app.unmount();
+      removeEditorSessionCache('oversize');
+    }
   });
 
   it('never saves the initial content when a Save As dialog outlives its editor', async () => {
@@ -368,6 +391,91 @@ describe('P2-04 LightweightTextEditor & dirty close guard', () => {
       expect(document.activeElement).toBe(externalBtn);
     } finally {
       externalBtn.remove();
+    }
+  });
+
+  it('clears dirty state when undoing back to the original content or reverting encoding', async () => {
+    const app = await renderWithI18n(
+      <LightweightTextEditor
+        viewId="v-undo-clean"
+        draftId="draft-undo-clean"
+        initialUri="file:///D:/work/undo.txt"
+        initialTitle="undo.txt"
+        initialContent="hello"
+        initialEncoding="utf8"
+        initialLineEnding="lf"
+      />,
+    );
+    try {
+      const view = EditorView.findFromDOM(app.container.querySelector<HTMLElement>('.cm-editor')!)!;
+      act(() => {
+        view.dispatch({ changes: { from: 5, insert: '!' } });
+      });
+      expect(getEditorSessionCache('draft-undo-clean')?.dirty).toBe(true);
+      act(() => {
+        fireEvent.click(screen.getByTestId('editor-undo-btn'));
+      });
+      expect(view.state.doc.toString()).toBe('hello');
+      expect(getEditorSessionCache('draft-undo-clean')?.dirty).toBe(false);
+
+      fireEvent.change(screen.getByTestId('editor-eol-select'), { target: { value: 'crlf' } });
+      expect(getEditorSessionCache('draft-undo-clean')?.dirty).toBe(true);
+      fireEvent.change(screen.getByTestId('editor-eol-select'), { target: { value: 'lf' } });
+      expect(getEditorSessionCache('draft-undo-clean')?.dirty).toBe(false);
+    } finally {
+      app.unmount();
+      removeEditorSessionCache('draft-undo-clean');
+    }
+  });
+
+  it('shows format-only notice in diff modal when only encoding or EOL changed and hides excerpt on untitled drafts', async () => {
+    vi.mocked(editorClient.diffWithDisk).mockResolvedValueOnce({
+      has_changes: true,
+      disk_missing: false,
+      rows: [],
+      truncated: false,
+    });
+    const app = await renderWithI18n(
+      <LightweightTextEditor
+        viewId="v-format-diff"
+        draftId="draft-format-diff"
+        initialUri="file:///D:/work/eol.txt"
+        initialTitle="eol.txt"
+        initialContent="a\nb"
+        initialEncoding="utf8"
+        initialLineEnding="lf"
+      />,
+    );
+    try {
+      fireEvent.click(screen.getByTestId('editor-more-menu-btn'));
+      fireEvent.click(screen.getByTestId('editor-view-diff-btn'));
+      expect(await screen.findByTestId('editor-diff-format-only')).toBeInTheDocument();
+      fireEvent.click(screen.getByTestId('editor-conflict-cancel'));
+    } finally {
+      app.unmount();
+      removeEditorSessionCache('draft-format-diff');
+    }
+
+    const untitled = await renderWithI18n(
+      <LightweightTextEditor
+        viewId="v-untitled-ctx"
+        draftId="draft-untitled-ctx"
+        initialUri={null}
+        initialTitle="untitled.txt"
+        initialContent="selected text"
+        initialEncoding="utf8"
+        initialLineEnding="lf"
+      />,
+    );
+    try {
+      const view = EditorView.findFromDOM(untitled.container.querySelector<HTMLElement>('.cm-editor')!)!;
+      view.dispatch({ selection: { anchor: 0, head: 8 } });
+      fireEvent.contextMenu(untitled.container.querySelector<HTMLElement>('.cm-editor')!.parentElement!);
+      expect(await screen.findByTestId('editor-context-menu')).toBeInTheDocument();
+      expect(screen.queryByTestId('editor-ctx-excerpt')).toBeNull();
+    } finally {
+      untitled.unmount();
+      removeEditorSessionCache('draft-untitled-ctx');
     }
   });
 });
