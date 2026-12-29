@@ -249,3 +249,14 @@ rustyfiles（github.com/gelenmedya/rustyfiles，23,704 star，MIT）：Rust 原�
 2. @weiwei2018831 12-29 10:47 https://x.com/weiwei2018831/status/2137742345215045890 — LightC，免费轻量的 Windows 桌面系统维护工具，集 C 盘垃圾清理、大文件与磁盘分析、AI 软件残留清理于一体，React+TypeScript+Rust+Tauri 构建（24 查看、0 回复，非蓝V）。已评论 https://x.com/jimzhang7/status/2137756477611745355
 
 生态要点：文件管理方向有两种相反路线——整套替换系统外壳（Shellite）与只读、不碰系统（OmniView），用户信任门槛是核心差异点；中文 Windows 小工具圈 Tauri 采用度在涨，清理类工具痛点是误删恐惧，「删前看清/预览确认」可作为只读预览的叙事切入点。
+
+## 2026-12-29 12:32 轮主动评论收集（打开核实 7 条，已评论 2 条，3 条查账本已评跳过）
+
+节奏控制：今天已评 37 条，剩余 13 条摊到 24:00 前约 11.5 小时，本轮上限 2 条（ceil(13/11.5)=2），不提前赶量。选帖平衡：较高浏览蓝V 1 条（752 查看）+ 小账号新帖 1 条（6 查看），带链接 0 条，中文帖中文回、英文帖英文回；评论前查去重账本并占位（12:40），逐条刷新确认 @jimzhang7 未评过，发布后均确认出现。云端登录正常，未被拦截，未点赞未关注。候选 @weiwei2018831、@gin25081995 原帖与 @rammcodes 作者查账本已评，跳过未重复。
+
+1. @GitHub_Daily 12-29 12:00 https://x.com/GitHub_Daily/status/2137760542274339265 — 介绍免费开源本地电子书阅读器 Torto，支持 EPUB/MOBI/AZW3/CBZ/CHM/TXT/PDF 等 11 种无加密常见格式，有专注模式、脚注/图片/表格预览和可选 AI 功能，痛点是格式杂要装多个阅读器、进度笔记分散（752 查看、1 回复，蓝V）。已评论 https://x.com/jimzhang7/status/2137770665369326035
+2. @ThamotharaNata1 12-29 11:58 https://x.com/ThamotharaNata1/status/2137760213268848920 — 质疑阅读应用为何打开一本书前先要注册账号，其 Borrowed Margins 本地优先、打开书即可读、准备好再分享（6 查看、0 回复，非蓝V）。已评论 https://x.com/jimzhang7/status/2137770779643363389
+
+备选未评（打开核实，后续轮次可再选）：@QingQ77 12-29 11:03 https://x.com/QingQ77/status/2137746245041136092 — Arnold 一键部署 Cloudflare Workers+D1 做桌面 App/CLI 授权，接 Stripe/Lemon Squeezy/Polar 自动发 Key，离线 Ed25519 验签，支持 Tauri/Electron/Sparkle，卖点是省商业授权服务月费与 VPS 数据库（311 查看、1 回复，蓝V）；@urvakshtirle 12-29 09:37 https://x.com/urvakshtirle/status/2137724587542540392 — Mac 菜单栏多合一免费开源应用 Top Frame，Rust+Tauri，系统状态/图标管理/网络监控/防休眠合一（19 查看、0 回复，蓝V）。
+
+生态要点：本地阅读器痛点被讲成两半——格式杂要装多个阅读器、进度笔记散在各处，多格式一处打开是明确卖点，跨设备同步与本地优先要分开讲；「打开书之前先注册」是本地优先阅读最直白的反感点，无账号直接打开可作首句卖点；独立桌面工具作者在意授权服务的固定成本与离线验签，低成本授权是桌面工具生态真实需求；Tauri 工具继续主打多个小工具合一，合并而非单功能是常见定位。
