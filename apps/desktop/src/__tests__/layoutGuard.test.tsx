@@ -42,6 +42,7 @@ import { ExplorerViewport } from '../components/explorer/ExplorerViewport';
 import { SplitPaneChooser } from '../components/explorer/SplitPaneChooser';
 import { ExplorerWindowCache } from '../components/explorer/windowCache';
 import { LightweightTextEditor } from '../components/editor/LightweightTextEditor';
+import { EditorRecoveryBanner } from '../components/EditorRecoveryBanner';
 import { NotesCanvasWorkspace } from '../components/canvas/NotesCanvasWorkspace';
 import { RichTextBlock } from '../components/canvas/blocks/RichTextBlock';
 import { editorClient } from '../services/editorClient';
@@ -3136,6 +3137,45 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     fireEvent.keyDown(firstCell, { key: 'Escape' });
     fireEvent.click(screen.getByTestId('canvas-search-btn'));
     await screen.findByTestId('canvas-search-bar');
+    assertNoLayoutViolations();
+    unmount();
+    document.documentElement.dir = 'ltr';
+  });
+
+  it.each([
+    { locale: 'de', dir: 'ltr' as const },
+    { locale: 'fr', dir: 'rtl' as const },
+  ])('EditorRecoveryBanner multi-draft list with long titles and previews ($locale / $dir)', async ({ locale, dir }) => {
+    document.documentElement.dir = dir;
+    const { unmount } = await renderWithI18n(
+      <div className="flex w-[640px] min-w-0 flex-col overflow-hidden">
+        <EditorRecoveryBanner
+          recoveries={[
+            {
+              draft_id: 'rec-lg-1',
+              title: LONG_FILE,
+              updated_at_ms: 1735478400000,
+              preview: LONG_WORDS,
+            },
+            {
+              draft_id: 'rec-lg-2',
+              title: `${LONG_KEY}.md`,
+              updated_at_ms: 1735474800000,
+              preview: LONG_VALUE,
+            },
+          ]}
+          busy={false}
+          locale={locale}
+          onRestore={vi.fn()}
+          onDiscard={vi.fn()}
+        />
+      </div>,
+      locale,
+    );
+    expect(screen.getByTestId('editor-recovery-banner')).toBeInTheDocument();
+    assertNoLayoutViolations();
+    fireEvent.click(screen.getByTestId('editor-recovery-list-toggle'));
+    expect(screen.getAllByTestId('editor-recovery-item')).toHaveLength(2);
     assertNoLayoutViolations();
     unmount();
     document.documentElement.dir = 'ltr';

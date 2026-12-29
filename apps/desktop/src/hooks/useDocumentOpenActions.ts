@@ -5,6 +5,7 @@ import { isDirectoryUri } from '../utils/directoryUri';
 import { noteFormalOpen } from '../components/explorer/previewLimiter';
 import { clearEpubSpineCache } from '../services/epubClient';
 import { engineClient } from '../services/engineClient';
+import { getEditorPrefs } from '../services/phase2Prefs';
 import {
   focusedView,
   useAppStore,
@@ -16,6 +17,7 @@ import {
 import type { AppErrorPayload, DocOpenResponse } from '../types/engine';
 import { normalizeAppError } from '../utils/appError';
 import { isPreviewTab } from '../utils/explorerPreview';
+import { isLightweightEditableExt } from '../utils/lightweightEditing';
 import { setPendingFragment } from '../utils/pendingFragments';
 import { openManyDocuments } from './documentOpen/docBatchOpen';
 import { markDocOpenReady } from './documentOpen/docOpenReady';
@@ -152,7 +154,13 @@ export function useDocumentOpenActions({
    */
   async function openUriInternal(
     uri: string,
-    options: { fragment?: string | null; activate?: boolean; preview?: boolean; source?: DocSource } = {},
+    options: {
+      fragment?: string | null;
+      activate?: boolean;
+      preview?: boolean;
+      source?: DocSource;
+      skipAutoEdit?: boolean;
+    } = {},
     policy = history.capture(),
   ): Promise<boolean> {
     if (useAppStore.getState().trayHibernated) {
@@ -224,6 +232,17 @@ export function useDocumentOpenActions({
       suppressLateEdit(policy);
       if (inserted) {
         markDocOpenReady(opened, startPerf);
+        if (
+          !options.preview &&
+          !options.skipAutoEdit &&
+          getEditorPrefs().defaultOpenInEditMode &&
+          opened.viewer_kind === 'text' &&
+          isLightweightEditableExt(opened.metadata.title) &&
+          !opened.metadata.title.toLowerCase().endsWith('.log') &&
+          (opened.metadata.size_bytes ?? 0) <= 2 * 1024 * 1024
+        ) {
+          void handleRequestEdit(opened);
+        }
       } else {
         void engineClient.docClose(opened.doc_id).catch(() => {});
       }
@@ -289,7 +308,8 @@ export function useDocumentOpenActions({
     const uris = [left.uri, right.uri];
     if (mode === 'text_diff' && !uris.some(isDirectoryUri)) {
       requestTextDiff(left.uri, right.uri, right.name);
-      await handleOpenUri(left.uri);
+      await openUriInternal(left.uri, { skipAutoEdit: true });
+      await refreshRecentFiles();
       return;
     }
     noteFormalOpen();

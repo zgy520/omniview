@@ -1582,7 +1582,11 @@
     "notes_section_title": "无限画布与媒体",
     "notes_large_media_mb": "大音视频托管/引用提示阈值（MiB）",
     "editor_indent_kind_default": "默认缩进方式",
-    "editor_tab_size_default": "默认缩进宽度"
+    "editor_tab_size_default": "默认缩进宽度",
+    "editor_trim_ws_on_save": "保存时自动去除行尾空白",
+    "editor_ensure_final_newline": "保存时自动补全末尾换行",
+    "editor_default_open_edit": "纯文本文件默认直接进入编辑模式（≤ 2 MB，不含日志）",
+    "editor_preserve_drafts_on_exit": "退出时自动保留未保存草稿并在下次启动恢复"
   },
   "about": {
     "version": "版本 {version}",
@@ -2085,6 +2089,14 @@
     "transform_title": "转为首字母大写",
     "transform_indent_spaces": "缩进转为空格",
     "transform_indent_tabs": "缩进转为制表符",
+    "print": "打印",
+    "print_truncated": "已截断至前 {count} 行",
+    "eol_mixed": "混合（{eol}）",
+    "encoding_convert_hint": "转换编码并按此编码保存",
+    "reopen_with_encoding": "以指定编码重新打开",
+    "insert_timestamp": "插入当前日期与时间",
+    "recovery_show_all": "展开全部（{count}）",
+    "recovery_hide_all": "收起列表",
     "line_move_up": "上移当前行",
     "line_move_down": "下移当前行",
     "line_duplicate": "向下复制当前行",

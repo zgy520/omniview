@@ -298,3 +298,69 @@ export function joinLines(view: EditorView): boolean {
   view.dispatch(tr);
   return true;
 }
+
+export interface InspectedCodePoint {
+  char: string;
+  codePointHex: string;
+  utf8Hex: string;
+}
+
+/**
+ * Returns Unicode code point & UTF-8 byte sequence info when the editor has a single
+ * selection spanning exactly one Unicode scalar value (including astral surrogate pairs).
+ */
+export function inspectSelectedCodePoint(state: EditorState): InspectedCodePoint | null {
+  if (state.selection.ranges.length !== 1) return null;
+  const main = state.selection.main;
+  const len = main.to - main.from;
+  if (len <= 0 || len > 2) return null;
+  const slice = state.doc.sliceString(main.from, main.to);
+  const chars = Array.from(slice);
+  if (chars.length !== 1) return null;
+  const cp = slice.codePointAt(0);
+  if (cp === undefined) return null;
+  const codePointHex = `U+${cp.toString(16).toUpperCase().padStart(4, '0')}`;
+  const bytes = new TextEncoder().encode(slice);
+  const utf8Hex = Array.from(bytes)
+    .map((b) => b.toString(16).toUpperCase().padStart(2, '0'))
+    .join(' ');
+  return { char: slice, codePointHex, utf8Hex };
+}
+
+/** Inserts a locale-formatted date/time string at the current selection(s). */
+export function insertFormattedTimestamp(
+  view: EditorView,
+  locale: string,
+  now: Date = new Date(),
+): boolean {
+  let formatted: string;
+  try {
+    formatted = new Intl.DateTimeFormat(locale || undefined, {
+      dateStyle: 'medium',
+      timeStyle: 'medium',
+    }).format(now);
+  } catch {
+    formatted = now.toISOString();
+  }
+  view.dispatch({
+    ...view.state.replaceSelection(formatted),
+    userEvent: 'input.transform',
+    scrollIntoView: true,
+  });
+  return true;
+}
+
+/** Applies opt-in save hygiene transforms (trailing whitespace trim & final newline). */
+export function applySaveHygieneText(
+  text: string,
+  opts: { trimTrailingWhitespace: boolean; ensureFinalNewline: boolean },
+): string {
+  let next = text;
+  if (opts.trimTrailingWhitespace) {
+    next = next.replace(/[ \t]+(?=\n|$)/g, '');
+  }
+  if (opts.ensureFinalNewline && next.length > 0 && !next.endsWith('\n')) {
+    next = `${next}\n`;
+  }
+  return next;
+}

@@ -699,6 +699,66 @@ export function SettingsModal({
               <option value={4}>4</option>
             </select>
           </label>
+          <label className="flex items-center justify-between gap-3">
+            <span className="min-w-0 text-[var(--ov-fg)]">
+              {t('settings.editor_trim_ws_on_save')}
+            </span>
+            <input
+              type="checkbox"
+              data-testid="settings-editor-trim-ws-toggle"
+              checked={editorPrefs.trimTrailingWhitespaceOnSave}
+              onChange={(e) =>
+                void runSetting(() =>
+                  updateEditorPrefs({ trimTrailingWhitespaceOnSave: e.target.checked }).then(() => undefined),
+                )
+              }
+            />
+          </label>
+          <label className="flex items-center justify-between gap-3">
+            <span className="min-w-0 text-[var(--ov-fg)]">
+              {t('settings.editor_ensure_final_newline')}
+            </span>
+            <input
+              type="checkbox"
+              data-testid="settings-editor-final-newline-toggle"
+              checked={editorPrefs.ensureFinalNewline}
+              onChange={(e) =>
+                void runSetting(() =>
+                  updateEditorPrefs({ ensureFinalNewline: e.target.checked }).then(() => undefined),
+                )
+              }
+            />
+          </label>
+          <label className="flex items-center justify-between gap-3">
+            <span className="min-w-0 text-[var(--ov-fg)]">
+              {t('settings.editor_default_open_edit')}
+            </span>
+            <input
+              type="checkbox"
+              data-testid="settings-editor-default-edit-toggle"
+              checked={editorPrefs.defaultOpenInEditMode}
+              onChange={(e) =>
+                void runSetting(() =>
+                  updateEditorPrefs({ defaultOpenInEditMode: e.target.checked }).then(() => undefined),
+                )
+              }
+            />
+          </label>
+          <label className="flex items-center justify-between gap-3">
+            <span className="min-w-0 text-[var(--ov-fg)]">
+              {t('settings.editor_preserve_drafts_on_exit')}
+            </span>
+            <input
+              type="checkbox"
+              data-testid="settings-editor-preserve-drafts-toggle"
+              checked={editorPrefs.preserveDraftsOnExit}
+              onChange={(e) =>
+                void runSetting(() =>
+                  updateEditorPrefs({ preserveDraftsOnExit: e.target.checked }).then(() => undefined),
+                )
+              }
+            />
+          </label>
         </div>
 
         <div

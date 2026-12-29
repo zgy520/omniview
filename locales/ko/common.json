@@ -1582,7 +1582,11 @@
     "notes_section_title": "무한 캔버스 및 미디어",
     "notes_large_media_mb": "대용량 미디어 확인 임계값(MiB)",
     "editor_indent_kind_default": "기본 들여쓰기 방식",
-    "editor_tab_size_default": "기본 들여쓰기 너비"
+    "editor_tab_size_default": "기본 들여쓰기 너비",
+    "editor_trim_ws_on_save": "저장 시 줄 끝 공백 자동 제거",
+    "editor_ensure_final_newline": "저장 시 파일 끝 줄바꿈 자동 추가",
+    "editor_default_open_edit": "텍스트 파일을 기본적으로 편집 모드로 열기(2 MB 이하, 로그 제외)",
+    "editor_preserve_drafts_on_exit": "종료 시 저장되지 않은 초안을 유지하고 다음 실행 시 복원"
   },
   "about": {
     "version": "버전 {version}",
@@ -2085,6 +2089,14 @@
     "transform_title": "첫 글자 대문자로 변환",
     "transform_indent_spaces": "들여쓰기를 공백으로 변환",
     "transform_indent_tabs": "들여쓰기를 탭으로 변환",
+    "print": "인쇄",
+    "print_truncated": "처음 {count}줄까지만 표시됨",
+    "eol_mixed": "혼합({eol})",
+    "encoding_convert_hint": "인코딩을 변환하여 저장",
+    "reopen_with_encoding": "지정 인코딩으로 다시 열기",
+    "insert_timestamp": "현재 날짜 및 시간 삽입",
+    "recovery_show_all": "모두 보기({count})",
+    "recovery_hide_all": "목록 접기",
     "line_move_up": "줄 위로 이동",
     "line_move_down": "줄 아래로 이동",
     "line_duplicate": "줄 복제",

@@ -56,6 +56,7 @@ export const editorClient = {
     encoding: EditorEncoding;
     lineEnding: EditorLineEnding;
     forceOverwrite?: boolean;
+    normalizeLineEndings?: boolean | null;
   }): Promise<EditorSaveResult> {
     return invokeEditorFrame(CORE_COMMANDS.editorSave, {
       draftId: args.draftId,
@@ -63,6 +64,9 @@ export const editorClient = {
       encoding: args.encoding,
       lineEnding: args.lineEnding,
       forceOverwrite: Boolean(args.forceOverwrite),
+      ...(args.normalizeLineEndings !== undefined
+        ? { normalizeLineEndings: args.normalizeLineEndings }
+        : {}),
     });
   },
 
@@ -73,6 +77,7 @@ export const editorClient = {
     encoding: EditorEncoding;
     lineEnding: EditorLineEnding;
     forceOverwrite?: boolean;
+    normalizeLineEndings?: boolean | null;
   }): Promise<EditorSaveResult> {
     return invokeEditorFrame(CORE_COMMANDS.editorSaveAs, {
       draftId: args.draftId,
@@ -81,6 +86,9 @@ export const editorClient = {
       encoding: args.encoding,
       lineEnding: args.lineEnding,
       forceOverwrite: Boolean(args.forceOverwrite),
+      ...(args.normalizeLineEndings !== undefined
+        ? { normalizeLineEndings: args.normalizeLineEndings }
+        : {}),
     });
   },
 
@@ -89,6 +97,7 @@ export const editorClient = {
     content: string;
     encoding: EditorEncoding;
     lineEnding: EditorLineEnding;
+    normalizeLineEndings?: boolean | null;
   }): Promise<EditorDiffWithDiskResult> {
     return invokeEditorFrame(CORE_COMMANDS.editorDiffWithDisk, args);
   },

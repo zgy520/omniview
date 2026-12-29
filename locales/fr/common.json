@@ -1582,7 +1582,11 @@
     "notes_section_title": "Canevas infini et médias",
     "notes_large_media_mb": "Seuil de confirmation pour médias volumineux (Mio)",
     "editor_indent_kind_default": "Style d’indentation par défaut",
-    "editor_tab_size_default": "Largeur d’indentation par défaut"
+    "editor_tab_size_default": "Largeur d’indentation par défaut",
+    "editor_trim_ws_on_save": "Supprimer les espaces de fin de ligne à l’enregistrement",
+    "editor_ensure_final_newline": "Ajouter un saut de ligne final à l’enregistrement",
+    "editor_default_open_edit": "Ouvrir directement les fichiers texte modifiables en mode édition (≤ 2 Mo, hors journaux)",
+    "editor_preserve_drafts_on_exit": "Conserver les brouillons non enregistrés à la fermeture et les restaurer au lancement suivant"
   },
   "about": {
     "version": "Version {version}",
@@ -2085,6 +2089,14 @@
     "transform_title": "Mettre en Majuscules Initiales",
     "transform_indent_spaces": "Convertir l'indentation en espaces",
     "transform_indent_tabs": "Convertir l'indentation en tabulations",
+    "print": "Imprimer",
+    "print_truncated": "Tronqué aux {count} premières lignes",
+    "eol_mixed": "Mixte ({eol})",
+    "encoding_convert_hint": "Convertir et enregistrer avec cet encodage",
+    "reopen_with_encoding": "Rouvrir avec l’encodage",
+    "insert_timestamp": "Insérer la date et l’heure actuelles",
+    "recovery_show_all": "Tout afficher ({count})",
+    "recovery_hide_all": "Masquer la liste",
     "line_move_up": "Déplacer la ligne vers le haut",
     "line_move_down": "Déplacer la ligne vers le bas",
     "line_duplicate": "Dupliquer la ligne",

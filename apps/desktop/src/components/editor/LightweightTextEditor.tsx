@@ -51,6 +51,7 @@ import {
   IconBraces,
   IconCheck,
   IconEye,
+  IconPrint,
   IconQuote,
   IconRedo,
   IconSave,
@@ -88,7 +89,8 @@ import {
 } from '../../services/editorSessionCache';
 import { appendDocRefToCanvas, excerptSource } from '../../services/notesBridge';
 import { subscribeResourceMutated } from '../../services/resourceMutationBus';
-import { notifyDirtyGuardChanged } from '../../utils/dirtyGuardRegistry';
+import { confirmCloseViewsDetailed, notifyDirtyGuardChanged } from '../../utils/dirtyGuardRegistry';
+import { printReaderArticle } from '../../utils/readerPrint';
 import {
   consumePendingViewerJump,
   subscribeViewerJump,
@@ -124,15 +126,19 @@ import {
   type MarkdownHeadingItem,
 } from './markdownHelpers';
 import {
+  applySaveHygieneText,
   computeSelectionStats,
   convertCase,
   convertIndentation,
   deduplicateLines,
+  insertFormattedTimestamp,
+  inspectSelectedCodePoint,
   joinLines,
   removeEmptyLines,
   sortLines,
   trimTrailingWhitespace,
   type EditorSelectionStats,
+  type InspectedCodePoint,
 } from './textTransforms';
 
 export interface LightweightEditorProps {
@@ -145,6 +151,7 @@ export interface LightweightEditorProps {
   savedSizeBytes?: number;
   initialEncoding: EditorEncoding;
   initialLineEnding: EditorLineEnding;
+  initialMixedLineEndings?: boolean;
   initialLine?: number | null;
   autoFocus?: boolean;
   jumpLineRequest?: { line: number; seq: number } | null;
@@ -178,6 +185,8 @@ const AUTO_SAVE_DEBOUNCE_MS = 1500;
 const MIN_FONT_SIZE = 10;
 const MAX_FONT_SIZE = 28;
 const DEFAULT_FONT_SIZE = 13;
+const MAX_PRINT_LINES = 5000;
+const MAX_PRINT_LINE_CHARS = 4096;
 
 const LANGUAGE_DEFAULT_EXT: Partial<Record<EditorLanguageId, string>> = {
   markdown: 'md',
@@ -303,6 +312,7 @@ export function LightweightTextEditor({
   savedSizeBytes,
   initialEncoding,
   initialLineEnding,
+  initialMixedLineEndings = false,
   initialLine,
   autoFocus = true,
   jumpLineRequest = null,
@@ -380,6 +390,12 @@ export function LightweightTextEditor({
   const [lineEnding, setLineEnding] = useState<EditorLineEnding>(
     cachedSession ? cachedSession.lineEnding : initialLineEnding,
   );
+  const [mixedLineEndings, setMixedLineEndings] = useState<boolean>(
+    cachedSession?.mixedLineEndings ?? initialMixedLineEndings,
+  );
+  const [normalizeLineEndings, setNormalizeLineEndings] = useState<boolean>(
+    cachedSession?.normalizeLineEndings ?? false,
+  );
   const [dirty, setDirty] = useState(cachedSession ? cachedSession.dirty : initialDirty);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -400,6 +416,11 @@ export function LightweightTextEditor({
     lines: 0,
     cursorCount: 1,
   });
+  const [inspectedChar, setInspectedChar] = useState<InspectedCodePoint | null>(null);
+  const [printPayload, setPrintPayload] = useState<{
+    lines: string[];
+    truncated: boolean;
+  } | null>(null);
   const [docTick, setDocTick] = useState(0);
   const [diagnostics, setDiagnostics] = useState<EditorDiagnostic[]>([]);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
@@ -417,6 +438,7 @@ export function LightweightTextEditor({
   const [tabSize, setTabSize] = useState<2 | 4>(cachedSession?.tabSize ?? defaultPrefs.tabSize);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [transformsOpen, setTransformsOpen] = useState(false);
+  const [reopenEncodingOpen, setReopenEncodingOpen] = useState(false);
   const [autoSave, setAutoSave] = useState(cachedSession?.autoSave ?? defaultPrefs.autoSave);
   const [showWhitespace, setShowWhitespace] = useState(cachedSession?.showWhitespace ?? false);
   const [languageOverride, setLanguageOverride] = useState<EditorLanguageId | null>(
@@ -520,6 +542,10 @@ export function LightweightTextEditor({
   encodingRef.current = encoding;
   const lineEndingRef = useRef(lineEnding);
   lineEndingRef.current = lineEnding;
+  const mixedLineEndingsRef = useRef(mixedLineEndings);
+  mixedLineEndingsRef.current = mixedLineEndings;
+  const normalizeLineEndingsRef = useRef(normalizeLineEndings);
+  normalizeLineEndingsRef.current = normalizeLineEndings;
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
   const savedAnyRef = useRef(cachedSession?.savedAny ?? false);
@@ -542,13 +568,18 @@ export function LightweightTextEditor({
     doc: Text;
     encoding: EditorEncoding;
     lineEnding: EditorLineEnding;
+    mixedLineEndings: boolean;
   } | null>(
     cachedSession?.cleanBaseline
-      ? (cachedSession.cleanBaseline as {
-          doc: Text;
-          encoding: EditorEncoding;
-          lineEnding: EditorLineEnding;
-        })
+      ? {
+          ...(cachedSession.cleanBaseline as {
+            doc: Text;
+            encoding: EditorEncoding;
+            lineEnding: EditorLineEnding;
+            mixedLineEndings?: boolean;
+          }),
+          mixedLineEndings: cachedSession.cleanBaseline.mixedLineEndings ?? false,
+        }
       : null,
   );
   const conflictRef = useRef(conflict);
@@ -615,13 +646,14 @@ export function LightweightTextEditor({
   }, [autoSave, scheduleAutoSave]);
 
   const syncCleanState = useCallback(
-    (doc: Text, enc: EditorEncoding, eol: EditorLineEnding) => {
+    (doc: Text, enc: EditorEncoding, eol: EditorLineEnding, mixed = mixedLineEndingsRef.current) => {
       const baseline = cleanBaselineRef.current;
       const isClean =
         !missingRef.current &&
         baseline !== null &&
         baseline.encoding === enc &&
         baseline.lineEnding === eol &&
+        baseline.mixedLineEndings === mixed &&
         doc.eq(baseline.doc);
       if (isClean) {
         if (autoSaveTimerRef.current !== null) {
@@ -658,15 +690,29 @@ export function LightweightTextEditor({
   const syncCleanStateRef = useRef(syncCleanState);
   syncCleanStateRef.current = syncCleanState;
 
-  const markLayoutChanged = (change: { encoding: EditorEncoding } | { lineEnding: EditorLineEnding }) => {
+  const markLayoutChanged = (
+    change:
+      | { encoding: EditorEncoding }
+      | { lineEnding: EditorLineEnding; mixedLineEndings?: boolean; normalizeLineEndings?: boolean },
+  ) => {
     const nextEnc = 'encoding' in change ? change.encoding : encodingRef.current;
     const nextEol = 'lineEnding' in change ? change.lineEnding : lineEndingRef.current;
+    const nextMixed =
+      'mixedLineEndings' in change && change.mixedLineEndings !== undefined
+        ? change.mixedLineEndings
+        : mixedLineEndingsRef.current;
+    const nextNormalize =
+      'normalizeLineEndings' in change && change.normalizeLineEndings !== undefined
+        ? change.normalizeLineEndings
+        : normalizeLineEndingsRef.current;
     encodingRef.current = nextEnc;
     lineEndingRef.current = nextEol;
+    mixedLineEndingsRef.current = nextMixed;
+    normalizeLineEndingsRef.current = nextNormalize;
     updateEditorSessionCache(draftId, change);
     const view = cmRef.current;
     if (view) {
-      syncCleanState(view.state.doc, nextEnc, nextEol);
+      syncCleanState(view.state.doc, nextEnc, nextEol, nextMixed);
       return;
     }
     const alreadyDirty = getEditorSessionCache(draftId)?.dirty;
@@ -682,13 +728,31 @@ export function LightweightTextEditor({
     async (targetUri: string | null, forceOverwrite: boolean): Promise<boolean> => {
       const entry = getEditorSessionCache(draftId);
       if (!entry || entry.saving) return false;
-      const revision = entry.revision;
       const originalUri = entry.uri;
       const originalMissing = entry.missing;
       entry.saving = true;
       setSaving(true);
       setSaveError(null);
       try {
+        const hygienePrefs = getEditorPrefs();
+        const view = cmRef.current;
+        if (
+          view &&
+          (hygienePrefs.trimTrailingWhitespaceOnSave || hygienePrefs.ensureFinalNewline)
+        ) {
+          const prevText = view.state.doc.toString();
+          const cleaned = applySaveHygieneText(prevText, {
+            trimTrailingWhitespace: hygienePrefs.trimTrailingWhitespaceOnSave,
+            ensureFinalNewline: hygienePrefs.ensureFinalNewline,
+          });
+          if (cleaned !== prevText) {
+            view.dispatch({
+              changes: { from: 0, to: prevText.length, insert: cleaned },
+              userEvent: 'input.saveHygiene',
+            });
+          }
+        }
+        const revision = entry.revision;
         const savedDoc = cmRef.current?.state.doc ?? null;
         const request = {
           draftId,
@@ -696,6 +760,7 @@ export function LightweightTextEditor({
           encoding: encodingRef.current,
           lineEnding: lineEndingRef.current,
           forceOverwrite,
+          normalizeLineEndings: normalizeLineEndingsRef.current || undefined,
         };
         if (entry.recoveryWrite) await entry.recoveryWrite;
         const res = targetUri
@@ -715,8 +780,23 @@ export function LightweightTextEditor({
         const clean = revision === entry.revision;
         if (clean) clearRecoveryTimer();
         else scheduleDraftRecovery(draftId);
+        const stillMixed =
+          mixedLineEndingsRef.current &&
+          !normalizeLineEndingsRef.current &&
+          cleanBaselineRef.current?.lineEnding === request.lineEnding;
+        mixedLineEndingsRef.current = stillMixed;
+        setMixedLineEndings(stillMixed);
+        if (!stillMixed) {
+          normalizeLineEndingsRef.current = false;
+          setNormalizeLineEndings(false);
+        }
         const nextBaseline = savedDoc
-          ? { doc: savedDoc, encoding: request.encoding, lineEnding: request.lineEnding }
+          ? {
+              doc: savedDoc,
+              encoding: request.encoding,
+              lineEnding: request.lineEnding,
+              mixedLineEndings: stillMixed,
+            }
           : null;
         cleanBaselineRef.current = nextBaseline;
         setConflict(null);
@@ -735,6 +815,8 @@ export function LightweightTextEditor({
           title: res.title,
           ...(clean ? { content: request.content } : {}),
           missing: false,
+          mixedLineEndings: stillMixed,
+          normalizeLineEndings: normalizeLineEndingsRef.current,
           dirty: !clean,
           savedAny: true,
           cleanBaseline: nextBaseline,
@@ -891,6 +973,7 @@ export function LightweightTextEditor({
             bytes: v.state.field(editorBytes),
           });
           setSelectionStats(computeSelectionStats(v.state));
+          setInspectedChar(inspectSelectedCodePoint(v.state));
           setHistoryDepth({
             undo: undoDepth(v.state),
             redo: redoDepth(v.state),
@@ -903,7 +986,12 @@ export function LightweightTextEditor({
       cleanBaselineRef.current =
         initialDirty || missingRef.current
           ? null
-          : { doc: view.state.doc, encoding: encodingRef.current, lineEnding: lineEndingRef.current };
+          : {
+              doc: view.state.doc,
+              encoding: encodingRef.current,
+              lineEnding: lineEndingRef.current,
+              mixedLineEndings: mixedLineEndingsRef.current,
+            };
       updateEditorSessionCache(draftId, { cleanBaseline: cleanBaselineRef.current });
     }
     if (!cachedState && initialLine && initialLine > 1) {
@@ -923,6 +1011,7 @@ export function LightweightTextEditor({
       bytes: view.state.field(editorBytes),
     });
     setSelectionStats(computeSelectionStats(view.state));
+    setInspectedChar(inspectSelectedCodePoint(view.state));
     setHistoryDepth({
       undo: undoDepth(view.state),
       redo: redoDepth(view.state),
@@ -939,6 +1028,8 @@ export function LightweightTextEditor({
         content: view.state.doc.toString(),
         encoding: encodingRef.current,
         lineEnding: lineEndingRef.current,
+        mixedLineEndings: mixedLineEndingsRef.current,
+        normalizeLineEndings: normalizeLineEndingsRef.current,
         dirty: dirtyRef.current,
         missing: missingRef.current,
         savedAny: savedAnyRef.current,
@@ -998,6 +1089,8 @@ export function LightweightTextEditor({
       content: getEditorSessionCache(draftId)?.content ?? currentContent(),
       encoding: encodingRef.current,
       lineEnding: lineEndingRef.current,
+      mixedLineEndings: mixedLineEndingsRef.current,
+      normalizeLineEndings: normalizeLineEndingsRef.current,
       dirty: dirtyRef.current,
       missing: missingRef.current,
       savedAny: savedAnyRef.current,
@@ -1198,6 +1291,63 @@ export function LightweightTextEditor({
     });
   }, [fontSize]);
 
+  const handlePrint = useCallback(() => {
+    const view = cmRef.current;
+    if (!view) return;
+    const { doc, selection } = view.state;
+    const hasSel = selection.ranges.some((r) => !r.empty);
+    const source = hasSel
+      ? selection.ranges
+          .filter((r) => !r.empty)
+          .map((r) => doc.sliceString(r.from, r.to))
+          .join('\n')
+      : doc.toString();
+    const rawLines = source.split('\n');
+    const truncated = rawLines.length > MAX_PRINT_LINES;
+    const lines = rawLines
+      .slice(0, MAX_PRINT_LINES)
+      .map((line) => (line.length > MAX_PRINT_LINE_CHARS ? `${line.slice(0, MAX_PRINT_LINE_CHARS)}…` : line));
+    setPrintPayload({ lines, truncated });
+  }, []);
+
+  useEffect(() => {
+    if (!printPayload) return;
+    printReaderArticle('text', window, docId, () => setPrintPayload(null));
+  }, [docId, printPayload]);
+
+  const handleReopenWithEncoding = useCallback(
+    async (enc: EditorEncoding) => {
+      const targetUri = uriRef.current;
+      if (!targetUri || missingRef.current || !onReloadedSession) return;
+      setMoreMenuOpen(false);
+      setReopenEncodingOpen(false);
+      if (dirtyRef.current) {
+        const decision = await confirmCloseViewsDetailed([viewId], 'tab');
+        if (!decision.proceed) return;
+      }
+      setSaving(true);
+      setSaveError(null);
+      try {
+        const line = cmRef.current
+          ? cmRef.current.state.doc.lineAt(cmRef.current.state.selection.main.head).number
+          : 1;
+        const fresh = await editorClient.openFile({
+          uri: targetUri,
+          preferredEncoding: enc,
+          initialLine: line,
+        });
+        clearRecoveryTimer();
+        onReloadedSession(fresh);
+      } catch (err) {
+        const norm = normalizeAppError(err);
+        setSaveError(t(appErrorI18nKey(norm), norm.params));
+      } finally {
+        setSaving(false);
+      }
+    },
+    [clearRecoveryTimer, onReloadedSession, t, viewId],
+  );
+
   useEffect(() => {
     if (docId === undefined) return;
     return registerViewportFitController(docId, {
@@ -1208,8 +1358,9 @@ export function LightweightTextEditor({
       toggleFind: () => {
         if (cmRef.current) openSearchPanel(cmRef.current);
       },
+      print: handlePrint,
     });
-  }, [docId, fontSize]);
+  }, [docId, fontSize, handlePrint]);
 
   useEffect(() => {
     if (!moreMenuOpen) return;
@@ -1543,6 +1694,7 @@ export function LightweightTextEditor({
         content: view.state.doc.toString(),
         encoding: encodingRef.current,
         lineEnding: lineEndingRef.current,
+        normalizeLineEndings: normalizeLineEndingsRef.current || undefined,
       });
       setReviewDiff({
         hasChanges: res.has_changes,
@@ -1628,6 +1780,9 @@ export function LightweightTextEditor({
         e.preventDefault();
         if (e.shiftKey) void handleSaveAs();
         else void handleSave(false);
+      } else if (key === 'p' && !e.shiftKey) {
+        e.preventDefault();
+        handlePrint();
       } else if (key === 'e' && !e.shiftKey && onExitToReadOnly) {
         e.preventDefault();
         const line = cmRef.current
@@ -1659,7 +1814,7 @@ export function LightweightTextEditor({
   useEffect(() => {
     if (docId === undefined) return;
     const unregKey = registerDocumentKeyHandler(docId, (e, ctx) => {
-      if (e.isComposing) return false;
+      if (e.defaultPrevented || e.isComposing) return false;
       if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         setWordWrap((prev) => !prev);
@@ -1671,6 +1826,11 @@ export function LightweightTextEditor({
           e.preventDefault();
           if (e.shiftKey) void handleSaveAs();
           else void handleSave(false);
+          return true;
+        }
+        if (key === 'p' && !e.shiftKey) {
+          e.preventDefault();
+          handlePrint();
           return true;
         }
         if (key === 'e' && !e.shiftKey && !ctx.isEditable && onExitToReadOnly) {
@@ -1713,6 +1873,19 @@ export function LightweightTextEditor({
         shortcut: 'Ctrl+Shift+S',
         group: t('shortcuts.group_editor'),
         run: () => void handleSaveAs(),
+      },
+      {
+        id: 'editor.print',
+        label: t('editor.print'),
+        shortcut: 'Ctrl+P',
+        group: t('shortcuts.group_editor'),
+        run: () => handlePrint(),
+      },
+      {
+        id: 'editor.insert_timestamp',
+        label: t('editor.insert_timestamp'),
+        group: t('shortcuts.group_editor'),
+        run: () => runTransform((v) => insertFormattedTimestamp(v, i18n.language)),
       },
       {
         id: 'editor.word_wrap',
@@ -1898,7 +2071,7 @@ export function LightweightTextEditor({
       unregKey();
       unregCmd();
     };
-  }, [configKind, docId, handleExcerptToCanvas, handleFormatJson, handleSave, handleSaveAs, handleViewDiff, i18n.language, language, onExitToReadOnly, runTransform, t, uri]);
+  }, [configKind, docId, handleExcerptToCanvas, handleFormatJson, handlePrint, handleSave, handleSaveAs, handleViewDiff, i18n.language, language, onExitToReadOnly, runTransform, t, uri]);
 
   // Only the engine knows the precise byte layout of mixed line endings, BOMs and GB18030.
   const showStoredSize = uri !== null && !missing && !dirty && savedSizeBytes !== undefined;
@@ -2051,6 +2224,22 @@ export function LightweightTextEditor({
               </span>
               <kbd className="ov-kbd shrink-0">Ctrl+Shift+S</kbd>
             </button>
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="editor-print-btn"
+              onClick={() => {
+                setMoreMenuOpen(false);
+                handlePrint();
+              }}
+              className="ov-menu-item justify-between gap-2"
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                <IconPrint size={14} className="shrink-0 text-[var(--ov-muted)]" />
+                <span className="truncate">{t('editor.print')}</span>
+              </span>
+              <kbd className="ov-kbd shrink-0">Ctrl+P</kbd>
+            </button>
             {configKind === 'json' && (
               <button
                 type="button"
@@ -2143,6 +2332,7 @@ export function LightweightTextEditor({
                     ['title', t('editor.transform_title'), (v: EditorView) => convertCase(v, 'title', i18n.language)],
                     ['indent-spaces', t('editor.transform_indent_spaces'), (v: EditorView) => convertIndentation(v, 'spaces', tabSizeRef.current)],
                     ['indent-tabs', t('editor.transform_indent_tabs'), (v: EditorView) => convertIndentation(v, 'tabs', tabSizeRef.current)],
+                    ['insert-timestamp', t('editor.insert_timestamp'), (v: EditorView) => insertFormattedTimestamp(v, i18n.language)],
                   ] as const
                 ).map(([id, label, action]) => (
                   <button
@@ -2161,6 +2351,46 @@ export function LightweightTextEditor({
                   </button>
                 ))}
               </div>
+            )}
+            {uri && !missing && onReloadedSession && (
+              <>
+                <button
+                  type="button"
+                  role="menuitem"
+                  aria-expanded={reopenEncodingOpen}
+                  data-testid="editor-reopen-encoding-toggle"
+                  onClick={() => setReopenEncodingOpen((prev) => !prev)}
+                  className="ov-menu-item justify-between gap-2"
+                >
+                  <span className="truncate">{t('editor.reopen_with_encoding')}</span>
+                  <span className="shrink-0 text-[10px] text-[var(--ov-muted)]" aria-hidden="true">
+                    {reopenEncodingOpen ? '▾' : '▸'}
+                  </span>
+                </button>
+                {reopenEncodingOpen && (
+                  <div
+                    data-testid="editor-reopen-encoding-list"
+                    className="border-y border-[var(--ov-border-subtle)] bg-[var(--ov-bg)]/40 py-0.5 ps-2"
+                  >
+                    {ENCODINGS.map((enc) => (
+                      <button
+                        key={enc.value}
+                        type="button"
+                        role="menuitem"
+                        data-testid={`editor-reopen-enc-${enc.value}`}
+                        disabled={saving}
+                        onClick={() => void handleReopenWithEncoding(enc.value)}
+                        className={`ov-menu-item justify-between gap-2 text-[11px] ${
+                          encoding === enc.value ? 'ov-menu-item-active' : ''
+                        }`}
+                      >
+                        <span className="truncate">{enc.label}</span>
+                        {encoding === enc.value && <IconCheck size={12} className="shrink-0" />}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </>
             )}
             <div className="ov-menu-separator" />
             <button
@@ -2574,6 +2804,15 @@ export function LightweightTextEditor({
                 : ''}
             </span>
           )}
+          {inspectedChar && (
+            <span
+              data-testid="editor-char-inspector"
+              className="ov-num shrink-0 rounded bg-[var(--ov-surface)] px-1.5 py-0.5 text-[10px] text-[var(--ov-muted)]"
+              title={`${inspectedChar.codePointHex} · UTF-8: ${inspectedChar.utf8Hex}`}
+            >
+              {inspectedChar.codePointHex} · UTF-8: {inspectedChar.utf8Hex}
+            </span>
+          )}
           {configKind && (
             <button
               type="button"
@@ -2595,6 +2834,7 @@ export function LightweightTextEditor({
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <select
             aria-label={t('editor.encoding')}
+            title={t('editor.encoding_convert_hint')}
             data-testid="editor-encoding-select"
             value={encoding}
             onChange={(e) => {
@@ -2613,14 +2853,35 @@ export function LightweightTextEditor({
           <select
             aria-label={t('editor.line_ending')}
             data-testid="editor-eol-select"
-            value={lineEnding}
+            data-mixed-eol={mixedLineEndings ? 'true' : 'false'}
+            value={mixedLineEndings ? '__mixed__' : lineEnding}
             onChange={(e) => {
-              const nextEol = e.target.value as EditorLineEnding;
+              const raw = e.target.value;
+              if (raw === '__mixed__') return;
+              const nextEol = raw as EditorLineEnding;
+              const wasMixed = mixedLineEndingsRef.current;
               setLineEnding(nextEol);
-              markLayoutChanged({ lineEnding: nextEol });
+              setMixedLineEndings(false);
+              if (wasMixed) setNormalizeLineEndings(true);
+              markLayoutChanged({
+                lineEnding: nextEol,
+                mixedLineEndings: false,
+                normalizeLineEndings: wasMixed || normalizeLineEndingsRef.current,
+              });
             }}
-            className="h-5 rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] px-1 text-[10px] text-[var(--ov-fg)]"
+            className={`h-5 rounded border px-1 text-[10px] ${
+              mixedLineEndings
+                ? 'border-[var(--ov-log-warn)] bg-[var(--ov-surface)] text-[var(--ov-log-warn)]'
+                : 'border-[var(--ov-border)] bg-[var(--ov-surface)] text-[var(--ov-fg)]'
+            }`}
           >
+            {mixedLineEndings && (
+              <option value="__mixed__">
+                {t('editor.eol_mixed', {
+                  eol: LINE_ENDINGS.find((item) => item.value === lineEnding)?.label ?? 'LF',
+                })}
+              </option>
+            )}
             {LINE_ENDINGS.map((eol) => (
               <option key={eol.value} value={eol.value}>
                 {eol.label}
@@ -2719,6 +2980,20 @@ export function LightweightTextEditor({
             else void handleSave(true);
           }}
         />
+      )}
+      {printPayload && (
+        <pre
+          data-ov-print-root=""
+          data-ov-print-doc={docId !== undefined ? String(docId) : undefined}
+          data-testid="editor-print-surface"
+          data-truncated={printPayload.truncated ? 'true' : 'false'}
+          className={`hidden min-w-0 max-w-full overflow-hidden font-mono text-[10px] leading-snug text-black print:block ${
+            wordWrap ? 'whitespace-pre-wrap break-all' : 'whitespace-pre'
+          }`}
+        >
+          {printPayload.lines.join('\n')}
+          {printPayload.truncated ? `\n… (${t('editor.print_truncated', { count: MAX_PRINT_LINES })})` : ''}
+        </pre>
       )}
     </div>
   );

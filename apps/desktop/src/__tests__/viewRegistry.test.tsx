@@ -54,6 +54,7 @@ function makeEditSnapshot(overrides: Partial<EditorSessionSnapshot> = {}): Edito
     content: 'hello',
     encoding: 'utf8',
     line_ending: 'lf',
+    mixed_line_endings: false,
     size_bytes: 5,
     initial_line: null,
     baseline: null,

@@ -119,6 +119,27 @@ export function hasDirtyViews(viewIds: readonly string[] | 'all' = 'all'): boole
   return matchingDirtyGuards(viewIds).length > 0;
 }
 
+export function hasDirtyViewsExcluding(excludedViewIds: ReadonlySet<string>): boolean {
+  for (const [viewId, entry] of guardsByViewId.entries()) {
+    if (!excludedViewIds.has(viewId) && entry.guard.isDirty()) return true;
+  }
+  return false;
+}
+
+export async function confirmCloseViewsExcluding(
+  excludedViewIds: ReadonlySet<string>,
+  reason: DirtyCloseReason,
+): Promise<boolean> {
+  const remaining: string[] = [];
+  for (const [viewId, entry] of guardsByViewId.entries()) {
+    if (!excludedViewIds.has(viewId) && entry.guard.isDirty()) {
+      remaining.push(viewId);
+    }
+  }
+  if (remaining.length === 0) return true;
+  return confirmCloseViews(remaining, reason);
+}
+
 export function getDirtyViews(viewIds: readonly string[] | 'all' = 'all'): DirtyViewSummary[] {
   return matchingDirtyGuards(viewIds).map((g) => ({
     viewId: g.viewId,

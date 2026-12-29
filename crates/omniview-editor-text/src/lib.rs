@@ -166,13 +166,15 @@ impl TextEditorPort for TextEditorService {
         let title = uri.last_segment().unwrap_or_else(|| entry.name.clone());
         let size_bytes = bytes.len() as u64;
 
+        let layout = encoding::FileLayout::capture(&bytes, &decoded, encoding, line_ending);
+        let mixed_line_endings = layout.is_mixed();
         self.sessions
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(
                 draft_id.clone(),
                 LiveEditorDraft {
-                    layout: encoding::FileLayout::capture(&bytes, &decoded, encoding, line_ending),
+                    layout,
                     uri: Some(uri.clone()),
                     title: title.clone(),
                     baseline,
@@ -190,6 +192,7 @@ impl TextEditorPort for TextEditorService {
             baseline: baseline.as_ref().map(EditorStatSnapshot::from),
             initial_line: args.initial_line,
             size_bytes,
+            mixed_line_endings,
         })
     }
 
@@ -259,6 +262,7 @@ impl TextEditorPort for TextEditorService {
             })
             .unwrap_or_default();
 
+        let mixed_line_endings = layout.is_mixed();
         {
             let mut sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
             if sessions.contains_key(&draft_id) {
@@ -286,6 +290,7 @@ impl TextEditorPort for TextEditorService {
             baseline: baseline.as_ref().map(EditorStatSnapshot::from),
             initial_line: None,
             size_bytes,
+            mixed_line_endings,
         })
     }
 
@@ -307,7 +312,13 @@ impl TextEditorPort for TextEditorService {
             )
         };
 
-        let bytes = layout.encode(&args.content, args.encoding, args.line_ending);
+        let normalize_eol = args.normalize_line_endings.unwrap_or(false);
+        let bytes = layout.encode_with_options(
+            &args.content,
+            args.encoding,
+            args.line_ending,
+            normalize_eol,
+        );
         if bytes.len() as u64 > MAX_LIGHTWEIGHT_EDIT_BYTES {
             return Err(AppError::new(
                 ErrorCode::InternalError,
@@ -326,7 +337,9 @@ impl TextEditorPort for TextEditorService {
                     let mut sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
                     if let Some(draft) = sessions.get_mut(&args.draft_id) {
                         draft.baseline = Some(new_stat);
-                        draft.layout.saved(args.encoding, args.line_ending);
+                        draft
+                            .layout
+                            .saved(args.encoding, args.line_ending, normalize_eol);
                         draft.recovery_draft_id.take()
                     } else {
                         None
@@ -389,7 +402,13 @@ impl TextEditorPort for TextEditorService {
             .get(&args.draft_id)
             .map(|d| d.layout.clone())
             .unwrap_or_default();
-        let bytes = layout.encode(&args.content, args.encoding, args.line_ending);
+        let normalize_eol = args.normalize_line_endings.unwrap_or(false);
+        let bytes = layout.encode_with_options(
+            &args.content,
+            args.encoding,
+            args.line_ending,
+            normalize_eol,
+        );
         if bytes.len() as u64 > MAX_LIGHTWEIGHT_EDIT_BYTES {
             return Err(AppError::new(
                 ErrorCode::InternalError,
@@ -454,7 +473,9 @@ impl TextEditorPort for TextEditorService {
             entry.uri = Some(target_uri.clone());
             entry.title = title.clone();
             entry.baseline = Some(new_stat);
-            entry.layout.saved(args.encoding, args.line_ending);
+            entry
+                .layout
+                .saved(args.encoding, args.line_ending, normalize_eol);
             entry.recovery_draft_id.take()
         };
         let _ =
@@ -494,7 +515,12 @@ impl TextEditorPort for TextEditorService {
             )
         };
         let local_lf = normalize_to_lf(&args.content);
-        let local_bytes = layout.encode(&local_lf, args.encoding, args.line_ending);
+        let local_bytes = layout.encode_with_options(
+            &local_lf,
+            args.encoding,
+            args.line_ending,
+            args.normalize_line_endings.unwrap_or(false),
+        );
         match self.read_file_bytes_bounded(&uri) {
             Ok((disk_bytes, _)) => {
                 let disk_enc = detect_encoding(&disk_bytes).unwrap_or(args.encoding);
@@ -961,6 +987,7 @@ mod tests {
                 encoding: EditorEncoding::Utf8,
                 line_ending: EditorLineEnding::Lf,
                 force_overwrite: false,
+                normalize_line_endings: None,
             })
             .unwrap();
         assert_eq!(saved.status, EditorSaveStatus::Saved);
@@ -1001,7 +1028,7 @@ mod tests {
         assert_eq!(list.len(), 1);
         assert_eq!(
             serde_json::to_value(&list[0]).unwrap(),
-            serde_json::json!({"draft_id":"legacy", "title":"legacy.md", "updated_at_ms":42})
+            serde_json::json!({"draft_id":"legacy", "title":"legacy.md", "updated_at_ms":42, "preview":""})
         );
         let snap = svc.create_draft(restore_args("legacy")).unwrap();
         assert_eq!(snap.content, text);
@@ -1014,6 +1041,7 @@ mod tests {
                 encoding: snap.encoding,
                 line_ending: snap.line_ending,
                 force_overwrite: false,
+                normalize_line_endings: None,
             })
             .unwrap();
         assert_eq!(result.status, EditorSaveStatus::Conflict);
@@ -1054,6 +1082,7 @@ mod tests {
                 encoding: EditorEncoding::Utf8,
                 line_ending: EditorLineEnding::Lf,
                 force_overwrite: false,
+                normalize_line_endings: None,
             })
             .unwrap();
         assert_eq!(res.status, EditorSaveStatus::Conflict);
@@ -1065,6 +1094,7 @@ mod tests {
                 encoding: EditorEncoding::Utf8,
                 line_ending: EditorLineEnding::Lf,
                 force_overwrite: false,
+                normalize_line_endings: None,
             })
             .unwrap();
         assert_eq!(res.status, EditorSaveStatus::Conflict);
@@ -1079,6 +1109,7 @@ mod tests {
             encoding: EditorEncoding::Utf8,
             line_ending: EditorLineEnding::Lf,
             force_overwrite: false,
+            normalize_line_endings: None,
         };
         assert_eq!(
             svc.save_as(save_as.clone()).unwrap().status,
@@ -1136,6 +1167,7 @@ mod tests {
                 encoding: EditorEncoding::Utf8,
                 line_ending: EditorLineEnding::Lf,
                 force_overwrite: false,
+                normalize_line_endings: None,
             })
             .unwrap();
         assert_eq!(save_res.status, EditorSaveStatus::Conflict);
@@ -1150,6 +1182,7 @@ mod tests {
                 encoding: EditorEncoding::Utf8,
                 line_ending: EditorLineEnding::Lf,
                 force_overwrite: false,
+                normalize_line_endings: None,
             })
             .unwrap();
         assert_eq!(save_as_res.status, EditorSaveStatus::Conflict);
@@ -1202,6 +1235,7 @@ mod tests {
                 encoding: snap.encoding,
                 line_ending: snap.line_ending,
                 force_overwrite: false,
+                normalize_line_endings: None,
             })
             .unwrap();
         assert_eq!(conflict.status, EditorSaveStatus::Conflict);
@@ -1215,6 +1249,7 @@ mod tests {
                 encoding: snap.encoding,
                 line_ending: snap.line_ending,
                 force_overwrite: true,
+                normalize_line_endings: None,
             })
             .unwrap();
         assert_eq!(saved.status, EditorSaveStatus::Saved);
@@ -1304,6 +1339,7 @@ mod tests {
                 encoding: EditorEncoding::Utf8,
                 line_ending: EditorLineEnding::Crlf,
                 force_overwrite: false,
+                normalize_line_endings: None,
             })
             .unwrap();
         assert_eq!(saved.status, EditorSaveStatus::Saved);
@@ -1370,6 +1406,7 @@ mod tests {
                 encoding: EditorEncoding::Utf8,
                 line_ending: EditorLineEnding::Lf,
                 force_overwrite: false,
+                normalize_line_endings: None,
             })
             .is_err());
         assert_eq!(fs.get(other.as_str()).unwrap(), b"unrelated");
@@ -1501,6 +1538,7 @@ mod tests {
                 content: "alpha\nbeta\n".into(),
                 encoding: EditorEncoding::Utf8,
                 line_ending: EditorLineEnding::Lf,
+                normalize_line_endings: None,
             })
             .unwrap();
         assert!(!clean.has_changes);
@@ -1513,6 +1551,7 @@ mod tests {
                 content: "alpha\ngamma\n".into(),
                 encoding: EditorEncoding::Utf8,
                 line_ending: EditorLineEnding::Lf,
+                normalize_line_endings: None,
             })
             .unwrap();
         assert!(modified.has_changes);
@@ -1533,6 +1572,7 @@ mod tests {
                 content: "alpha\ngamma\n".into(),
                 encoding: EditorEncoding::Utf8,
                 line_ending: EditorLineEnding::Lf,
+                normalize_line_endings: None,
             })
             .unwrap();
         assert!(missing.has_changes);
@@ -1562,6 +1602,7 @@ mod tests {
                 content: snap.content.clone(),
                 encoding: EditorEncoding::Utf16Le,
                 line_ending: EditorLineEnding::Lf,
+                normalize_line_endings: None,
             })
             .unwrap();
         assert!(enc_only.has_changes);
@@ -1574,6 +1615,7 @@ mod tests {
                 content: snap.content.clone(),
                 encoding: EditorEncoding::Utf8,
                 line_ending: EditorLineEnding::Crlf,
+                normalize_line_endings: None,
             })
             .unwrap();
         assert!(eol_only.has_changes);
@@ -1593,6 +1635,7 @@ mod tests {
                 encoding: EditorEncoding::Utf8,
                 line_ending: EditorLineEnding::Lf,
                 force_overwrite: false,
+                normalize_line_endings: None,
             })
             .unwrap();
         assert_eq!(conflict.status, EditorSaveStatus::Conflict);
@@ -1633,5 +1676,120 @@ mod tests {
             "[user]\nmessage = \"unclosed\n",
         );
         assert!(ini_bad.diagnostics.iter().any(|d| d.code == "ini_quote"));
+    }
+
+    #[test]
+    fn mixed_line_endings_detected_preserved_and_normalizable_to_dominant_eol() {
+        let fs = Arc::new(MockEditorFs::default());
+        let app_data = ResourceUri::parse("file:///D:/appdata/").unwrap();
+        let mixed_uri = "file:///D:/work/mixed.txt";
+        let pure_uri = "file:///D:/work/pure.txt";
+        fs.put(mixed_uri, b"line1\r\nline2\nline3\r\n".to_vec());
+        fs.put(pure_uri, b"line1\r\nline2\r\n".to_vec());
+
+        let svc = TextEditorService::new(Arc::clone(&fs) as Arc<dyn EditorFsPort>, app_data);
+        let pure = svc
+            .open_file(EditorOpenFileArgs {
+                uri: pure_uri.into(),
+                preferred_encoding: None,
+                initial_line: None,
+            })
+            .unwrap();
+        assert!(!pure.mixed_line_endings);
+        assert_eq!(pure.line_ending, EditorLineEnding::Crlf);
+
+        let mixed = svc
+            .open_file(EditorOpenFileArgs {
+                uri: mixed_uri.into(),
+                preferred_encoding: None,
+                initial_line: None,
+            })
+            .unwrap();
+        assert!(mixed.mixed_line_endings);
+        assert_eq!(mixed.line_ending, EditorLineEnding::Crlf);
+
+        // Diff without normalize_line_endings sees no change (preserves mixed endings).
+        let unchanged = svc
+            .diff_with_disk(EditorDiffWithDiskArgs {
+                draft_id: mixed.draft_id.clone(),
+                content: mixed.content.clone(),
+                encoding: mixed.encoding,
+                line_ending: EditorLineEnding::Crlf,
+                normalize_line_endings: Some(false),
+            })
+            .unwrap();
+        assert!(!unchanged.has_changes);
+
+        // Diff WITH normalize_line_endings=true reports format-only change even for dominant CRLF.
+        let normalized_diff = svc
+            .diff_with_disk(EditorDiffWithDiskArgs {
+                draft_id: mixed.draft_id.clone(),
+                content: mixed.content.clone(),
+                encoding: mixed.encoding,
+                line_ending: EditorLineEnding::Crlf,
+                normalize_line_endings: Some(true),
+            })
+            .unwrap();
+        assert!(normalized_diff.has_changes);
+        assert!(normalized_diff.rows.is_empty());
+
+        // Saving with normalize_line_endings=true converts every newline to CRLF.
+        let saved = svc
+            .save(EditorSaveArgs {
+                draft_id: mixed.draft_id,
+                content: mixed.content,
+                encoding: mixed.encoding,
+                line_ending: EditorLineEnding::Crlf,
+                force_overwrite: false,
+                normalize_line_endings: Some(true),
+            })
+            .unwrap();
+        assert_eq!(saved.status, EditorSaveStatus::Saved);
+        assert_eq!(fs.get(mixed_uri).unwrap(), b"line1\r\nline2\r\nline3\r\n");
+
+        // Reopening confirms mixed_line_endings is now false.
+        let reopened = svc
+            .open_file(EditorOpenFileArgs {
+                uri: mixed_uri.into(),
+                preferred_encoding: None,
+                initial_line: None,
+            })
+            .unwrap();
+        assert!(!reopened.mixed_line_endings);
+    }
+
+    #[test]
+    fn recovery_list_includes_preview_snippet_without_reading_full_body() {
+        let fs = Arc::new(MockEditorFs::default());
+        let app_data = ResourceUri::parse("file:///D:/appdata/").unwrap();
+        let svc = TextEditorService::new(Arc::clone(&fs) as Arc<dyn EditorFsPort>, app_data);
+
+        svc.write_recovery(EditorRecoveryWriteArgs {
+            draft_id: "draft-a".into(),
+            uri: None,
+            title: "untitled.txt".into(),
+            content: "\n   \n  会议纪要\t2026   第一条\n第二行内容".into(),
+            encoding: EditorEncoding::Utf8,
+            line_ending: EditorLineEnding::Lf,
+        })
+        .unwrap();
+        let long_line = "超长摘要".repeat(30);
+        svc.write_recovery(EditorRecoveryWriteArgs {
+            draft_id: "draft-b".into(),
+            uri: None,
+            title: "untitled.txt".into(),
+            content: format!("{long_line}\n{}", "x".repeat(200_000)),
+            encoding: EditorEncoding::Utf8,
+            line_ending: EditorLineEnding::Lf,
+        })
+        .unwrap();
+
+        let items = svc.list_recoveries().unwrap();
+        assert_eq!(items.len(), 2);
+        let a = items.iter().find(|i| i.draft_id == "draft-a").unwrap();
+        assert_eq!(a.preview, "会议纪要 2026 第一条");
+        let b = items.iter().find(|i| i.draft_id == "draft-b").unwrap();
+        assert!(b.preview.ends_with('…'));
+        assert!(b.preview.chars().count() <= 64);
     }
 }

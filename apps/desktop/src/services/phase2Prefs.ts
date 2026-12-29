@@ -10,6 +10,10 @@ export interface EditorPrefs {
   fontSize: number;
   indentKind: EditorIndentKind;
   tabSize: EditorTabSize;
+  trimTrailingWhitespaceOnSave: boolean;
+  ensureFinalNewline: boolean;
+  defaultOpenInEditMode: boolean;
+  preserveDraftsOnExit: boolean;
 }
 
 export type CanvasPaperStylePref = 'blank' | 'dots' | 'lines' | 'grid';
@@ -28,6 +32,10 @@ export const DEFAULT_EDITOR_PREFS: EditorPrefs = {
   fontSize: 13,
   indentKind: 'spaces',
   tabSize: 2,
+  trimTrailingWhitespaceOnSave: false,
+  ensureFinalNewline: false,
+  defaultOpenInEditMode: false,
+  preserveDraftsOnExit: false,
 };
 
 export const DEFAULT_NOTES_PREFS: NotesPrefs = {
@@ -60,6 +68,22 @@ function sanitizeEditorPrefs(raw: unknown): EditorPrefs {
     fontSize,
     indentKind: obj.indentKind === 'tabs' ? 'tabs' : 'spaces',
     tabSize: obj.tabSize === 4 ? 4 : 2,
+    trimTrailingWhitespaceOnSave:
+      typeof obj.trimTrailingWhitespaceOnSave === 'boolean'
+        ? obj.trimTrailingWhitespaceOnSave
+        : DEFAULT_EDITOR_PREFS.trimTrailingWhitespaceOnSave,
+    ensureFinalNewline:
+      typeof obj.ensureFinalNewline === 'boolean'
+        ? obj.ensureFinalNewline
+        : DEFAULT_EDITOR_PREFS.ensureFinalNewline,
+    defaultOpenInEditMode:
+      typeof obj.defaultOpenInEditMode === 'boolean'
+        ? obj.defaultOpenInEditMode
+        : DEFAULT_EDITOR_PREFS.defaultOpenInEditMode,
+    preserveDraftsOnExit:
+      typeof obj.preserveDraftsOnExit === 'boolean'
+        ? obj.preserveDraftsOnExit
+        : DEFAULT_EDITOR_PREFS.preserveDraftsOnExit,
   };
 }
 

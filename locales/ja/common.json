@@ -1582,7 +1582,11 @@
     "notes_section_title": "無限キャンバスとメディア",
     "notes_large_media_mb": "大容量メディア確認しきい値（MiB）",
     "editor_indent_kind_default": "既定のインデント方式",
-    "editor_tab_size_default": "既定のインデント幅"
+    "editor_tab_size_default": "既定のインデント幅",
+    "editor_trim_ws_on_save": "保存時に行末の空白を削除",
+    "editor_ensure_final_newline": "保存時にファイル末尾へ改行を追加",
+    "editor_default_open_edit": "テキストファイルを既定で編集モードで開く（2 MB 以下・ログ除く）",
+    "editor_preserve_drafts_on_exit": "終了時に未保存の下書きを保持し次回起動時に復元"
   },
   "about": {
     "version": "バージョン {version}",
@@ -2085,6 +2089,14 @@
     "transform_title": "タイトルケースに変換",
     "transform_indent_spaces": "インデントをスペースに変換",
     "transform_indent_tabs": "インデントをタブに変換",
+    "print": "印刷",
+    "print_truncated": "先頭 {count} 行までに切り詰めました",
+    "eol_mixed": "混在（{eol}）",
+    "encoding_convert_hint": "文字コードを変換して保存",
+    "reopen_with_encoding": "文字コードを指定して開き直す",
+    "insert_timestamp": "現在の日時を挿入",
+    "recovery_show_all": "すべて表示（{count}）",
+    "recovery_hide_all": "一覧を閉じる",
     "line_move_up": "行を上へ移動",
     "line_move_down": "行を下へ移動",
     "line_duplicate": "行を複製",

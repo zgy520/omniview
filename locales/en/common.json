@@ -1582,7 +1582,11 @@
     "notes_section_title": "Infinite Canvas & Media",
     "notes_large_media_mb": "Large media managed/linked prompt threshold (MiB)",
     "editor_indent_kind_default": "Default indentation style",
-    "editor_tab_size_default": "Default indentation width"
+    "editor_tab_size_default": "Default indentation width",
+    "editor_trim_ws_on_save": "Trim trailing whitespace on save",
+    "editor_ensure_final_newline": "Ensure final newline on save",
+    "editor_default_open_edit": "Open editable text files directly in edit mode (≤ 2 MB, excluding logs)",
+    "editor_preserve_drafts_on_exit": "Keep unsaved drafts on exit and restore on next launch"
   },
   "about": {
     "version": "Version {version}",
@@ -2085,6 +2089,14 @@
     "transform_title": "Convert to Title Case",
     "transform_indent_spaces": "Convert indentation to spaces",
     "transform_indent_tabs": "Convert indentation to tabs",
+    "print": "Print",
+    "print_truncated": "Truncated to first {count} lines",
+    "eol_mixed": "Mixed ({eol})",
+    "encoding_convert_hint": "Convert encoding and save with this encoding",
+    "reopen_with_encoding": "Reopen with encoding",
+    "insert_timestamp": "Insert current date & time",
+    "recovery_show_all": "Show all ({count})",
+    "recovery_hide_all": "Hide list",
     "line_move_up": "Move line up",
     "line_move_down": "Move line down",
     "line_duplicate": "Duplicate line",

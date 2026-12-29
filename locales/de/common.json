@@ -1582,7 +1582,11 @@
     "notes_section_title": "Unendliche Canvas & Medien",
     "notes_large_media_mb": "Schwellenwert für große Medien (MiB)",
     "editor_indent_kind_default": "Standard-Einrückungsstil",
-    "editor_tab_size_default": "Standard-Einrückungsbreite"
+    "editor_tab_size_default": "Standard-Einrückungsbreite",
+    "editor_trim_ws_on_save": "Nachgestellte Leerzeichen beim Speichern entfernen",
+    "editor_ensure_final_newline": "Abschließenden Zeilenumbruch beim Speichern sicherstellen",
+    "editor_default_open_edit": "Bearbeitbare Textdateien direkt im Bearbeitungsmodus öffnen (≤ 2 MB, ohne Protokolle)",
+    "editor_preserve_drafts_on_exit": "Ungespeicherte Entwürfe beim Beenden behalten und beim nächsten Start wiederherstellen"
   },
   "about": {
     "version": "Version {version}",
@@ -2085,6 +2089,14 @@
     "transform_title": "Erster Buchstabe Groß",
     "transform_indent_spaces": "Einzug in Leerzeichen umwandeln",
     "transform_indent_tabs": "Einzug in Tabulatoren umwandeln",
+    "print": "Drucken",
+    "print_truncated": "Auf die ersten {count} Zeilen gekürzt",
+    "eol_mixed": "Gemischt ({eol})",
+    "encoding_convert_hint": "Zeichenkodierung konvertieren und so speichern",
+    "reopen_with_encoding": "Mit Kodierung erneut öffnen",
+    "insert_timestamp": "Aktuelles Datum und Uhrzeit einfügen",
+    "recovery_show_all": "Alle anzeigen ({count})",
+    "recovery_hide_all": "Liste ausblenden",
     "line_move_up": "Zeile nach oben verschieben",
     "line_move_down": "Zeile nach unten verschieben",
     "line_duplicate": "Zeile duplizieren",

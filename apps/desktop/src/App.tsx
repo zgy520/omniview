@@ -10,6 +10,7 @@ import { useTranslation } from 'react-i18next';
 import { deferDialog } from './components/DeferredPanel';
 import { CommandPalette } from './components/CommandPalette';
 import { DirtyCloseDialog } from './components/DirtyCloseDialog';
+import { EditorRecoveryBanner } from './components/EditorRecoveryBanner';
 import { ExternalChangeBanner } from './components/ExternalChangeBanner';
 import { HomeLaunchpad } from './components/home/HomeLaunchpad';
 import { IconUpload } from './components/Icons';
@@ -1027,40 +1028,13 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
               />
             ))}
 
-        {recoveries.length > 0 && (
-          <div
-            role="status"
-            data-testid="editor-recovery-banner"
-            className="flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-fg)]"
-          >
-            <span className="min-w-0 wrap-anywhere">
-              {t('editor.recovery_banner', {
-                count: recoveries.length,
-                name: recoveries[0].title,
-              })}
-            </span>
-            <div className="flex shrink-0 items-center gap-1.5">
-              <button
-                type="button"
-                data-testid="editor-recovery-discard"
-                disabled={recoveryBusy}
-                onClick={() => void dismissRecovery(recoveries[0].draft_id)}
-                className="ov-btn-ghost h-6 px-2"
-              >
-                {t('editor.recovery_discard')}
-              </button>
-              <button
-                type="button"
-                data-testid="editor-recovery-restore"
-                disabled={recoveryBusy}
-                onClick={() => void handleNewDraft(recoveries[0])}
-                className="ov-btn-primary h-6 px-2.5"
-              >
-                {t('editor.recovery_restore')}
-              </button>
-            </div>
-          </div>
-        )}
+        <EditorRecoveryBanner
+          recoveries={recoveries}
+          busy={recoveryBusy}
+          locale={locale}
+          onRestore={(item) => void handleNewDraft(item)}
+          onDiscard={(draftId) => void dismissRecovery(draftId)}
+        />
 
         {/* Main Content Workspace */}
         <main ref={mainWorkspaceRef} className="flex min-h-0 flex-1 flex-col overflow-hidden">

@@ -5,7 +5,12 @@ import { flushQuickAccess } from '../components/explorer/quickAccess';
 import { clearImageDirectoryCache } from '../components/image/imageDirectoryCache';
 import { revokeRemoteImageConsent } from '../components/text/utils/remoteImages';
 import { engineClient } from '../services/engineClient';
-import { getEditorSessionCache } from '../services/editorSessionCache';
+import {
+  flushAllDirtyEditorRecoveries,
+  getDirtyEditorViewIds,
+  getEditorSessionCache,
+} from '../services/editorSessionCache';
+import { getEditorPrefs } from '../services/phase2Prefs';
 import { clearEpubSpineCache } from '../services/epubClient';
 import { explorerClient } from '../services/explorerClient';
 import {
@@ -21,7 +26,9 @@ import { normalizeAppError } from '../utils/appError';
 import {
   confirmCloseViews,
   confirmCloseViewsDetailed,
+  confirmCloseViewsExcluding,
   hasDirtyViews,
+  hasDirtyViewsExcluding,
 } from '../utils/dirtyGuardRegistry';
 import { isPreviewTab } from '../utils/explorerPreview';
 import { withDeadline } from '../utils/startup';
@@ -277,13 +284,28 @@ export function useTabCloseAndWindowLifecycle({
         if (coordinated) return;
       }
       if (hasDirtyViews('all')) {
-        // Disarm the native quit watchdog and surface THIS dirty window.
-        void engineClient.trayDeferQuit().catch(() => {});
-        if (!(await confirmCloseViews('all', 'quit'))) {
-          if (fromNativeEvent) {
-            void engineClient.windowReportQuitReady(false).catch(() => {});
+        let excludedEditorViewIds: ReadonlySet<string> | null = null;
+        if (getEditorPrefs().preserveDraftsOnExit) {
+          const flushed = await flushAllDirtyEditorRecoveries();
+          if (flushed) {
+            excludedEditorViewIds = new Set(getDirtyEditorViewIds());
           }
-          return;
+        }
+        const stillNeedsPrompt = excludedEditorViewIds
+          ? hasDirtyViewsExcluding(excludedEditorViewIds)
+          : true;
+        if (stillNeedsPrompt) {
+          // Disarm the native quit watchdog and surface THIS dirty window.
+          void engineClient.trayDeferQuit().catch(() => {});
+          const ok = excludedEditorViewIds
+            ? await confirmCloseViewsExcluding(excludedEditorViewIds, 'quit')
+            : await confirmCloseViews('all', 'quit');
+          if (!ok) {
+            if (fromNativeEvent) {
+              void engineClient.windowReportQuitReady(false).catch(() => {});
+            }
+            return;
+          }
         }
       }
       closingWindowRef.current = true;
