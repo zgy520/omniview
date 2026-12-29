@@ -421,3 +421,15 @@ rustyfiles（github.com/gelenmedya/rustyfiles，23,704 star，MIT）：Rust 原�
 备选未评（打开核实，后续轮次可再选）：@MrCarlosLugones 12-30 03:24 https://x.com/MrCarlosLugones/status/2137993235796561975 — 发布 Agentango，把 Claude Code 与 Codex 等编码 agent 放在同一可视化画布协作，主打 Local-first、开源、免费（38 查看、2 回复为作者自补链接，蓝V）；@SolutionsCay 12-30 02:11 https://x.com/SolutionsCay/status/2137974733463339139 — Skiff GPUI 移植与 Tauri 版并排对比、共用 daemon/API（29 查看、0 回复，蓝V）；@holycloak 12-29 22:20 https://x.com/holycloak/status/2137916755049849305 — 中文帖称把用了多年的 smartPdf 换成免费开源 Darkline PDF viewer/editor（8 查看、0 回复，非蓝V）。
 
 生态要点：桌面技术栈仍是独立开发者公开征集意见的话题，原生 vs Electron/Tauri 一套代码是核心分歧，这类问题帖适合用真实在研项目的取舍作答（长期开着的小工具在意一套代码与不带 Chromium）；「Local-first」被直接写进发布帖卖点句与开源、免费并列，已是小工具常规定位话术；PDF 查看器有真实的「多年旧工具被换掉」场景，用户会为免费开源新选择专门发帖。
+
+## 2026-12-30 05:32 轮主动评论收集（打开核实 7 条，已评论 3 条）
+
+节奏控制：今天此前已评 5 条，剩余 45 条摊到 24:00 前约 18.5 小时，公式上限 ceil(45/18.5)=3 条，本轮评 3 条（1 热门 + 2 小帖，含 1 条中文帖），单轮不超 3 条。今天累计主动评论 8 条，后续均匀推进。仅 1 条带链接（项目地址），未点赞未关注。评论前查去重账本，发送前刷新确认 @jimzhang7 未评同一帖，发送后确认出现、约 30 秒直达页复查留存。云端登录正常，未被拦截。
+
+1. @Holy_fox_LLM 12-29 16:21 https://x.com/Holy_fox_LLM/status/2137826359749812263 — 日语帖，Rust 应用 Stratum 本地横断浏览/分析 Codex、Claude Code 轨迹，子 Agent 系谱追踪、导出脱敏（发送前 69,404 查看、18 回复，非蓝V，作者亲自回复）。已评论 https://x.com/jimzhang7/status/2138026656048795797
+2. @imhendrya 12-30 04:55 https://x.com/imhendrya/status/2138016035097702850 — 西班牙语帖，自制阅读器 Hoofy Reader，PDF/EPUB/MOBI/漫画同 App，书籍/划线/笔记存本地 SQLite + Markdown，BLAKE3 锚定划线、文件改名不丢（发送前 25 查看、0 回复，蓝V）。已评论（带项目地址）https://x.com/jimzhang7/status/2138026764748116218
+3. @LaloED1899 12-30 01:09 https://x.com/LaloED1899/status/2137959168502075420 — 中文帖，卸 ROG 奥创、用几 MB 的 G-Helper 替代常驻服务，开源调校包强调只读扫描、备份/还原、确认后写入（发送前 174 查看、1 回复，蓝V，作者亲自回复）。已评论 https://x.com/jimzhang7/status/2138026927076122991
+
+备选未评（打开核实）：@moinulmoin 12-29 05:03 https://x.com/moinulmoin/status/2137655825715843332 — ONeg 一次编写生成各平台小体积原生应用、与 Tauri/Flutter/Electron 体积对比（4,226 查看、5 回复，蓝V，昨早帖超出范围）；@kitlangton 12-30 02:15 https://x.com/kitlangton/status/2137975861542625431 — Blood 编译器 MVP、替换 LLVM 后端（39,157 查看、100 回复，蓝V，与 OmniView 关联弱）；@nathanhoulamy 12-30 00:00 https://x.com/nathanhoulamy/status/2137941723833840006 — macOS PDF 阅读器 Hyssop，7MB、Vim 操作、对比 Apple Preview 内存（163 查看、1 回复，非蓝V，留作后续备选）；@studio_yebisu 12-29 16:39 https://x.com/studio_yebisu/status/2137830781351502003 — 引用推荐 Stratum（58,874 查看、20 回复，蓝V，偏引用型，改为评原作者）。
+
+生态要点：本地优先 + 导出脱敏是信任卖点，本地索引、导出自动脱敏可对位讲；笔记 SQLite + Markdown 落本地盘、划线用内容哈希锚定改名不丢，是书签/摘录可借鉴的做法（待评估）；厂商软件常驻服务多，用户愿用几 MB 小工具替代，但要只读扫描、备份、还原、确认后写入的安全退路，小工具体积叙事要配「不动原件、能退回」；系统自带 PDF 阅读器多开内存高，小体积专用阅读器仍有需求；无浏览器小体积原生应用的体积对比仍是热门话题。
