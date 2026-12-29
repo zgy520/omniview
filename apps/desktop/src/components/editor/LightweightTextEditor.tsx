@@ -103,7 +103,9 @@ import {
   uriMatchesMutation,
 } from '../../utils/directoryUri';
 import { EditorConflictModal } from './EditorConflictModal';
+import { EditorFormatBar } from './EditorFormatBar';
 import { editorBytes } from './editorBytes';
+import { createLiveFormatExtension, type LiveFormatLabels } from './liveFormatExtension';
 import {
   createEditorSearchExtension,
   openReplacePanel,
@@ -120,9 +122,18 @@ import {
 } from './languageLoader';
 import { MarkdownSplitPreview } from './MarkdownSplitPreview';
 import {
+  clearMarkdownFormatting,
+  detectActiveMarkdownFormat,
   extractMarkdownHeadings,
+  indentEditorLines,
   insertMarkdownLink,
+  insertMarkdownLinkWithValues,
+  insertMarkdownTable,
+  outdentEditorLines,
+  setMarkdownBlockStyle,
+  toggleMarkdownList,
   toggleMarkdownWrap,
+  type ActiveMarkdownFormat,
   type MarkdownHeadingItem,
 } from './markdownHelpers';
 import {
@@ -336,6 +347,7 @@ export function LightweightTextEditor({
         indent?: Compartment;
         mdKeymap?: Compartment;
         whitespace?: Compartment;
+        liveFormat?: Compartment;
       }
     | undefined;
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -375,6 +387,10 @@ export function LightweightTextEditor({
   const whitespaceCompartmentRef = useRef<Compartment | null>(null);
   if (!whitespaceCompartmentRef.current) {
     whitespaceCompartmentRef.current = cachedCompartments?.whitespace ?? new Compartment();
+  }
+  const liveFormatCompartmentRef = useRef<Compartment | null>(null);
+  if (!liveFormatCompartmentRef.current) {
+    liveFormatCompartmentRef.current = cachedCompartments?.liveFormat ?? new Compartment();
   }
   const [editorCtxMenu, setEditorCtxMenu] = useState<{
     x: number;
@@ -417,6 +433,14 @@ export function LightweightTextEditor({
     cursorCount: 1,
   });
   const [inspectedChar, setInspectedChar] = useState<InspectedCodePoint | null>(null);
+  const [activeFormat, setActiveFormat] = useState<ActiveMarkdownFormat>({
+    blockStyle: 'body',
+    listKind: null,
+    bold: false,
+    italic: false,
+    strike: false,
+    code: false,
+  });
   const [printPayload, setPrintPayload] = useState<{
     lines: string[];
     truncated: boolean;
@@ -484,6 +508,7 @@ export function LightweightTextEditor({
 
   const detectedLanguage: EditorLanguageId = useMemo(() => resolveEditorLanguage(title), [title]);
   const language: EditorLanguageId = languageOverride ?? detectedLanguage;
+  const supportsFormatBar = language === 'markdown' || language === 'plain';
   const configKind = useMemo(
     () => resolveConfigKindForLanguage(language, title, languageOverride !== null),
     [language, languageOverride, title],
@@ -530,6 +555,25 @@ export function LightweightTextEditor({
         current,
         total,
       }),
+  };
+
+  const liveFormatLabelsRef = useRef<LiveFormatLabels>({
+    addRow: '',
+    addCol: '',
+    delRow: '',
+    delCol: '',
+    tableAria: '',
+    headerPlaceholder: '',
+    cellPlaceholder: '',
+  });
+  liveFormatLabelsRef.current = {
+    addRow: t('editor.fmt_table_add_row'),
+    addCol: t('editor.fmt_table_add_col'),
+    delRow: t('editor.fmt_table_del_row'),
+    delCol: t('editor.fmt_table_del_col'),
+    tableAria: t('editor.fmt_table'),
+    headerPlaceholder: t('editor.fmt_table_col'),
+    cellPlaceholder: t('editor.fmt_table_cell'),
   };
 
   const uriRef = useRef(uri);
@@ -903,6 +947,11 @@ export function LightweightTextEditor({
           whitespaceCompartmentRef.current!.of(
             showWhitespaceRef.current ? [highlightWhitespace(), highlightSpecialChars()] : [],
           ),
+          liveFormatCompartmentRef.current!.of(
+            supportsFormatBar
+              ? createLiveFormatExtension(() => liveFormatLabelsRef.current)
+              : [],
+          ),
           fontSizeCompartmentRef.current!.of(
             EditorView.theme({ '&': { fontSize: `${defaultPrefs.fontSize}px` } }),
           ),
@@ -974,6 +1023,7 @@ export function LightweightTextEditor({
           });
           setSelectionStats(computeSelectionStats(v.state));
           setInspectedChar(inspectSelectedCodePoint(v.state));
+          setActiveFormat(detectActiveMarkdownFormat(v.state));
           setHistoryDepth({
             undo: undoDepth(v.state),
             redo: redoDepth(v.state),
@@ -1012,6 +1062,7 @@ export function LightweightTextEditor({
     });
     setSelectionStats(computeSelectionStats(view.state));
     setInspectedChar(inspectSelectedCodePoint(view.state));
+    setActiveFormat(detectActiveMarkdownFormat(view.state));
     setHistoryDepth({
       undo: undoDepth(view.state),
       redo: redoDepth(view.state),
@@ -1053,6 +1104,7 @@ export function LightweightTextEditor({
           indent: indentCompartmentRef.current!,
           mdKeymap: mdKeymapCompartmentRef.current!,
           whitespace: whitespaceCompartmentRef.current!,
+          liveFormat: liveFormatCompartmentRef.current!,
         },
       });
       view.destroy();
@@ -1282,6 +1334,21 @@ export function LightweightTextEditor({
 
   useEffect(() => {
     const view = cmRef.current;
+    const compartment = liveFormatCompartmentRef.current;
+    if (!view || !compartment) return;
+    try {
+      view.dispatch({
+        effects: compartment.reconfigure(
+          supportsFormatBar ? createLiveFormatExtension(() => liveFormatLabelsRef.current) : [],
+        ),
+      });
+    } catch {
+      // Restored state may predate liveFormatCompartment; ignore safely.
+    }
+  }, [i18n.language, supportsFormatBar]);
+
+  useEffect(() => {
+    const view = cmRef.current;
     const compartment = fontSizeCompartmentRef.current;
     if (!view || !compartment) return;
     view.dispatch({
@@ -1472,6 +1539,14 @@ export function LightweightTextEditor({
     const view = cmRef.current;
     if (!view) return;
     fn(view);
+    view.focus();
+  }, []);
+
+  const runFormat = useCallback((fn: (view: EditorView) => boolean) => {
+    const view = cmRef.current;
+    if (!view) return;
+    fn(view);
+    setActiveFormat(detectActiveMarkdownFormat(view.state));
     view.focus();
   }, []);
 
@@ -1738,17 +1813,17 @@ export function LightweightTextEditor({
     const view = cmRef.current;
     const comp = mdKeymapCompartmentRef.current;
     if (!view || !comp) return;
-    const ext =
-      language === 'markdown'
-        ? keymap.of([
-            { key: 'Mod-b', run: (v) => toggleMarkdownWrap(v, '**') },
-            { key: 'Mod-i', run: (v) => toggleMarkdownWrap(v, '*') },
-            { key: 'Mod-k', run: (v) => insertMarkdownLink(v) },
-            { key: 'Mod-Shift-k', run: (v) => toggleMarkdownWrap(v, '`') },
-          ])
-        : [];
+    const ext = supportsFormatBar
+      ? keymap.of([
+          { key: 'Mod-b', run: (v) => toggleMarkdownWrap(v, '**') },
+          { key: 'Mod-i', run: (v) => toggleMarkdownWrap(v, '*') },
+          { key: 'Mod-Shift-x', run: (v) => toggleMarkdownWrap(v, '~~') },
+          { key: 'Mod-k', run: (v) => insertMarkdownLink(v) },
+          { key: 'Mod-Shift-k', run: (v) => toggleMarkdownWrap(v, '`') },
+        ])
+      : [];
     view.dispatch({ effects: comp.reconfigure(ext) });
-  }, [language]);
+  }, [supportsFormatBar]);
 
   useEffect(() => {
     if (language !== 'markdown' || !mdOutlineOpen) {
@@ -1772,7 +1847,7 @@ export function LightweightTextEditor({
     }
     if ((e.ctrlKey || e.metaKey) && !e.altKey) {
       const key = e.key.toLowerCase();
-      if (languageRef.current === 'markdown' && key === 'k' && !e.shiftKey) {
+      if ((languageRef.current === 'markdown' || languageRef.current === 'plain') && key === 'k' && !e.shiftKey) {
         e.stopPropagation();
         return;
       }
@@ -2009,6 +2084,44 @@ export function LightweightTextEditor({
         group: t('shortcuts.group_editor'),
         run: () => runTransform((v) => convertIndentation(v, 'tabs', tabSizeRef.current)),
       },
+      ...(supportsFormatBar
+        ? [
+            {
+              id: 'editor.fmt_bold',
+              label: t('editor.fmt_bold'),
+              shortcut: 'Ctrl+B',
+              group: t('shortcuts.group_editor'),
+              run: () => runFormat((v) => toggleMarkdownWrap(v, '**')),
+            },
+            {
+              id: 'editor.fmt_italic',
+              label: t('editor.fmt_italic'),
+              shortcut: 'Ctrl+I',
+              group: t('shortcuts.group_editor'),
+              run: () => runFormat((v) => toggleMarkdownWrap(v, '*')),
+            },
+            {
+              id: 'editor.fmt_strike',
+              label: t('editor.fmt_strike'),
+              shortcut: 'Ctrl+Shift+X',
+              group: t('shortcuts.group_editor'),
+              run: () => runFormat((v) => toggleMarkdownWrap(v, '~~')),
+            },
+            {
+              id: 'editor.fmt_link',
+              label: t('editor.fmt_link'),
+              shortcut: 'Ctrl+K',
+              group: t('shortcuts.group_editor'),
+              run: () => runFormat((v) => insertMarkdownLink(v)),
+            },
+            {
+              id: 'editor.fmt_table',
+              label: t('editor.fmt_table'),
+              group: t('shortcuts.group_editor'),
+              run: () => runFormat((v) => insertMarkdownTable(v, 3, 2)),
+            },
+          ]
+        : []),
       ...(language === 'markdown'
         ? [
             {
@@ -2071,7 +2184,7 @@ export function LightweightTextEditor({
       unregKey();
       unregCmd();
     };
-  }, [configKind, docId, handleExcerptToCanvas, handleFormatJson, handlePrint, handleSave, handleSaveAs, handleViewDiff, i18n.language, language, onExitToReadOnly, runTransform, t, uri]);
+  }, [configKind, docId, draftId, handleExcerptToCanvas, handleFormatJson, handlePrint, handleSave, handleSaveAs, handleViewDiff, i18n.language, language, onExitToReadOnly, runFormat, runTransform, supportsFormatBar, t, uri]);
 
   // Only the engine knows the precise byte layout of mixed line endings, BOMs and GB18030.
   const showStoredSize = uri !== null && !missing && !dirty && savedSizeBytes !== undefined;
@@ -2149,6 +2262,40 @@ export function LightweightTextEditor({
           >
             <IconWrap size={14} />
           </button>
+          {supportsFormatBar && (
+            <>
+              <span className="ov-divider" aria-hidden="true" />
+              <EditorFormatBar
+                activeFormat={activeFormat}
+                getSelectedText={() => {
+                  const view = cmRef.current;
+                  if (!view) return '';
+                  const sel = view.state.selection.main;
+                  return sel.empty ? '' : view.state.doc.sliceString(sel.from, sel.to);
+                }}
+                onBlockStyle={(style) => runFormat((v) => setMarkdownBlockStyle(v, style))}
+                onList={(kind) => runFormat((v) => toggleMarkdownList(v, kind))}
+                onIndent={() => runFormat((v) => indentEditorLines(v))}
+                onOutdent={() => runFormat((v) => outdentEditorLines(v))}
+                onBold={() => runFormat((v) => toggleMarkdownWrap(v, '**'))}
+                onItalic={() => runFormat((v) => toggleMarkdownWrap(v, '*'))}
+                onStrike={() => runFormat((v) => toggleMarkdownWrap(v, '~~'))}
+                onInsertLink={(linkText, linkUrl) =>
+                  runFormat((v) => insertMarkdownLinkWithValues(v, linkText, linkUrl))
+                }
+                onInsertTable={(cols, rows) => {
+                  runFormat((v) => insertMarkdownTable(v, cols, rows));
+                  window.setTimeout(() => {
+                    const tables = hostRef.current?.querySelectorAll<HTMLInputElement>(
+                      '[data-testid="editor-live-table-head-0"]',
+                    );
+                    tables?.[tables.length - 1]?.focus();
+                  }, 0);
+                }}
+                onClearFormatting={() => runFormat((v) => clearMarkdownFormatting(v))}
+              />
+            </>
+          )}
           {configKind === 'json' && (
             <>
               <span className="ov-divider" aria-hidden="true" />

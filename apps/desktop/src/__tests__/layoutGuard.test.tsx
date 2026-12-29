@@ -42,6 +42,7 @@ import { ExplorerViewport } from '../components/explorer/ExplorerViewport';
 import { SplitPaneChooser } from '../components/explorer/SplitPaneChooser';
 import { ExplorerWindowCache } from '../components/explorer/windowCache';
 import { LightweightTextEditor } from '../components/editor/LightweightTextEditor';
+import { EditorFormatBar } from '../components/editor/EditorFormatBar';
 import { EditorRecoveryBanner } from '../components/EditorRecoveryBanner';
 import { NotesCanvasWorkspace } from '../components/canvas/NotesCanvasWorkspace';
 import { RichTextBlock } from '../components/canvas/blocks/RichTextBlock';
@@ -3176,6 +3177,48 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     assertNoLayoutViolations();
     fireEvent.click(screen.getByTestId('editor-recovery-list-toggle'));
     expect(screen.getAllByTestId('editor-recovery-item')).toHaveLength(2);
+    assertNoLayoutViolations();
+    unmount();
+    document.documentElement.dir = 'ltr';
+  });
+
+  it.each([
+    { locale: 'de', dir: 'ltr' as const },
+    { locale: 'fr', dir: 'rtl' as const },
+  ])('EditorFormatBar and table picker stay bounded in narrow viewports ($locale / $dir)', async ({ locale, dir }) => {
+    document.documentElement.dir = dir;
+    const { unmount } = await renderWithI18n(
+      <div className="flex w-[420px] min-w-0 flex-col overflow-hidden">
+        <EditorFormatBar
+          activeFormat={{
+            blockStyle: 'h2',
+            listKind: 'bullet',
+            bold: true,
+            italic: false,
+            strike: true,
+            code: false,
+          }}
+          onBlockStyle={vi.fn()}
+          onList={vi.fn()}
+          onIndent={vi.fn()}
+          onOutdent={vi.fn()}
+          onBold={vi.fn()}
+          onItalic={vi.fn()}
+          onStrike={vi.fn()}
+          onInsertLink={vi.fn()}
+          onInsertTable={vi.fn()}
+          onClearFormatting={vi.fn()}
+        />
+      </div>,
+      locale,
+    );
+    expect(screen.getByTestId('editor-format-bar')).toBeInTheDocument();
+    assertNoLayoutViolations();
+    fireEvent.click(screen.getByTestId('editor-fmt-link-btn'));
+    expect(screen.getByTestId('editor-fmt-link-popover')).toBeInTheDocument();
+    assertNoLayoutViolations();
+    fireEvent.click(screen.getByTestId('editor-fmt-table-btn'));
+    expect(screen.getByTestId('editor-fmt-table-popover')).toBeInTheDocument();
     assertNoLayoutViolations();
     unmount();
     document.documentElement.dir = 'ltr';
