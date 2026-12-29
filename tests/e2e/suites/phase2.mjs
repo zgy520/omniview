@@ -695,6 +695,42 @@ export const phase2 = [
     },
   },
   {
+    name: 'phase2-editor-recovery-frame',
+    checks: ['P2-04:4', 'P2-15:1', 'P2-27:2', 'P2-49:1'],
+    async run(ui, app) {
+      const uri = await editFixture(ui, app, 'recover.txt', 'disk');
+      await ui.click("q('.cm-line')");
+      await ui.ctrl('a');
+      await ui.type('未保存🙂');
+      const recoveryDir = join(app.dir, 'data', 'recovery');
+      const deadline = performance.now() + 10000;
+      while (!(await readdir(recoveryDir).catch(() => [])).some(name => name.endsWith('.wal'))) {
+        if (performance.now() >= deadline) throw Error('No committed recovery WAL');
+        await sleep(50);
+      }
+      const wal = (await readdir(recoveryDir)).find(name => name.endsWith('.wal'));
+      const bad = JSON.parse(await readFile(join(recoveryDir, wal), 'utf8'));
+      // The summary is readable. The checksum should fail only when selected.
+      const corrupt = join(recoveryDir, 'damaged.wal');
+      await writeFile(corrupt, JSON.stringify({ ...bad, draft_id: 'damaged', title: 'damaged.txt',
+        updated_at_ms: bad.updated_at_ms + 1, content: 'different' }), { flag: 'wx' });
+      await writeFile(uri, 'new disk version');
+      // Discard the WebView and engine without going through File > Quit.
+      await app.restart();
+      await ui.ready();
+      await ui.expect('the latest summary appears first', `text(id('editor-recovery-banner')).includes('damaged.txt')`, 8000);
+      if (app.calls.get('editor_create_draft')) throw Error('restored a draft before user selection');
+      await ui.hit('editor-recovery-restore');
+      await ui.expect('the next file can be restored after a damaged draft', `text(id('editor-recovery-banner')).includes('recover.txt') && !q('.cm-content')`);
+      if (JSON.parse(await readFile(corrupt, 'utf8')).content !== 'different') throw Error('Failed recovery altered the WAL');
+      await ui.hit('editor-recovery-restore');
+      await ui.expect('recovery restores the actual unsaved text', `q('.cm-content')?.textContent === '未保存🙂'`);
+      await ui.hit('editor-save-btn');
+      await ui.expect('a post-crash disk edit requires user confirmation', `visible(id('editor-conflict-modal'))`);
+      if (await readFile(uri, 'utf8') !== 'new disk version') throw Error('Overwrote external change');
+    },
+  },
+  {
     name: 'phase2-save-ack-and-hidden-recovery',
     checks: ['P2-26:2', 'P2-27:2'],
     async run(ui, app) {
@@ -710,7 +746,10 @@ export const phase2 = [
         shell.invoke = async (command, args, options) => {
           const result = await invoke(command, args, options);
           if (command === 'editor_save') await new Promise(resolve => { window.releaseSave = resolve; });
-          if (command === 'editor_write_recovery') window.recoveryBody = args.content;
+          if (command === 'editor_write_recovery') {
+            const offset = 12 + new DataView(args.buffer, args.byteOffset).getUint32(4, true);
+            window.recoveryBody = new TextDecoder().decode(args.subarray(offset));
+          }
           return result;
         };
         return true;

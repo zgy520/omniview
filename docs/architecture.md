@@ -660,7 +660,7 @@ pub struct AppError {
     - VFS 与网页（Phase 3 / 长期插件）：`vfs_list_dir(uri)` / `vfs_stat(uri)` / `vfs_list_volumes()` / `web_fetch_preview(uri)`
     - 跨设备同步（Phase 3/4）：`sync_status()` / `sync_pair_device(...)` / `sync_trigger()` / `sync_pull_blob(file_id)`
   - **轨道 B（高易变格式与扩展动作统一分发）**：
-    - `doc_invoke(doc_id, action, payload, request_id)`：透传至 `DocumentSession::invoke`（及挂载在会话上的独立扩展如 `omniview-ext-text-insights`，其动作沿用 `text.*` 前缀），覆盖 `text.*`、`pdf.*`、`image.*`、`epub.*`、`office.*` 以及未来动态/隔离进程插件动作，**外壳层与 `omniview-ffi` 零样板扩张**；非文档领域（`fs` / `editor` / `notes` 及扩展 `DomainService`）统一经 `domain_invoke` 派发。
+    - `doc_invoke(doc_id, action, payload, request_id)`：透传至 `DocumentSession::invoke`（及挂载在会话上的独立扩展如 `omniview-ext-text-insights`，其动作沿用 `text.*` 前缀），覆盖 `text.*`、`pdf.*`、`image.*`、`epub.*`、`office.*` 以及未来动态/隔离进程插件动作。无头 `domain_invoke` 支持 `fs` / `editor` / `notes` 及扩展 `DomainService`。桌面端 `editor` 使用下述专用命令，不经通用 JSON 出口。
     - **Phase 2 无头领域与契约（ADR-023 / 024 / 025）**：`VfsFileOps`（创建/重命名/移动/复制/永久删除/回收站）、`omniview-editor-text`（轻量级编辑、原子写回、OCC Diff、`recovery/*.wal` 崩溃恢复）、`omniview-notes`（自由记事与无限画布、BLAKE3 CAS 外部附件、`.ovnote` 流式导出与有界无损导入、Markdown+附件导出）；SQLite 迁移演进至 `V007__notes_canvas.sql` 与只增不改 `V008__notes_sync_hygiene.sql`（`canvas_block_attachments` 软删除列、`canvas_block_refs.device_id`、`canvas_edges` 端点索引、`canvas_local_uri_bindings` 设备本地 URI 绑定表）。新增引擎事件：`ResourceMutated`、`FileOpProgress`、`DocumentContentSaved`、`NotesPageChanged`、`NotesTreeChanged`。
     - `office.project_sheet` 接受工作表序号、冻结行数、排序列与方向、各列包含条件，基于完整只读工作表快照返回可见行到物理行的映射及跨行合并阻断标记。映射只属于当前视图，不持久化。搜索、公式和保存位置使用物理行。
     - `office.projected_range` 接受 `{ window, physical_rows }`，窗口起始行为视图坐标，物理行列表不超过 500 行。返回与普通窗口相同的结构，单元格、行高、公式与合并信息按视图顺序排列。
@@ -701,6 +701,24 @@ pub struct AppError {
 | `notes_search_notebook` | `notebookId` 可空，空值搜索全部笔记本。命中含 `notebook_id`、`notebook_title` |
 | `notes_check_sources` | 检查一页各来源，更新本机 `source_missing`，不改变块的 `updated_at`。有变化时发出 `NotesPageChanged`。仅当文件不存在且所在盘符或共享根可访问时标为缺失，其他情况保持原状 |
 | `notes_relink_source` | 把同一来源的全部卡片或其中一张指向另一文件。内容与摘录时不同则不写入并返回 `content_differs`，`acceptDifferent` 为真时才更新。目标必须是存在的文件 |
+
+<a id="editor-frame"></a>
+#### 桌面编辑器正文传输与恢复（P2-49）
+
+`CoreCommandMap` 描述逻辑 DTO。[Rust 帧适配器](../crates/omniview-engine/src/engine/editor_frame.rs)与[前端解码器](../apps/desktop/src/services/editorFrame.ts)按生成的 `EDITOR_FRAME` 传输。桌面前后端须配套升级。以下九个命令只接受 `InvokeBody::Raw`，成功返回 `ipc::Response`，失败返回原有结构化 `AppError`。保存、另存、写 WAL 和比较须由持有草稿的窗口发起。打开或恢复后窗口已销毁则释放会话。
+
+帧为 ASCII `OVE1`、一个元数据段、零或多个正文段。每段先写 `u32` 小端字节长度，再写严格 UTF-8 字节。元数据为 JSON（≤256 KiB），请求从 DTO 移除 `initialText` / `content`，固定带一段正文（≤32 MiB，留出文件转 UTF-8 的空间）。响应元数据中被抽出的字段留空串，按下表顺序填回；响应整帧 ≤64 MiB。版本、长度、编码或段数异常均报错。文件与恢复正文的业务限额仍按原规则执行。
+
+| 命令 | 请求正文段 | 响应正文段 |
+| --- | --- | --- |
+| `editor_open_file`、`editor_create_draft` | 打开、恢复时为空；新建时为初始文本 | `content` |
+| `editor_save`、`editor_save_as` | 编辑正文 | 按 `conflict_diff` 行顺序取 `text`，无冲突时零段 |
+| `editor_diff_with_disk` | 编辑正文 | 按 `rows` 顺序取 `text` |
+| `editor_write_recovery` | 编辑正文 | 零段，元数据为 `null` |
+| `editor_validate_config` | 编辑正文 | 按 `diagnostics` 顺序取 `message` |
+| `editor_format_json`、`editor_render_markdown_preview` | 编辑正文 | 分别为 `formatted`、`html` |
+
+`editor_list_recoveries` 仅返回最近 32 项摘要（`draft_id`、`title`、`updated_at_ms`）。`editor_create_draft` 指定 `recoveryDraftId` 时以该 V1 WAL 为准，一次读取并核对 ID、版本、长度和内容指纹，恢复地址、标题、编码、行尾与原冲突基线。旧 WAL 缺基线时不能用当前磁盘状态补齐覆盖许可。摘要不是完整性证明，读取失败不删除 WAL。恢复与丢弃同一 ID 互斥。`editor_discard_recovery`、`editor_close_draft` 仍用小 JSON。SQLite 和磁盘 WAL 格式不变。
 
 <a id="notes-export-result"></a>
 **笔记导出结果（P2-45）**：`notes_export_ovnote` 与 `notes_export_markdown_dir` 返回的 `NotesExportResult` 必含 `missing_assets`，即笔记引用了、但既未写入导出也不是外部引用的附件数，同一附件只计一次。大于 0 时导出仍为成功，由界面提示。

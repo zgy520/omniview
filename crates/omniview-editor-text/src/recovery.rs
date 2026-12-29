@@ -5,7 +5,7 @@ use omniview_core::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use std::io::Read;
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const RECOVERY_DIR_NAME: &str = "recovery";
@@ -14,6 +14,7 @@ const RECOVERY_EXT: &str = ".wal";
 // A control byte can become six bytes (\u0000) in the existing JSON envelope.
 const MAX_WAL_FILE_BYTES: u64 = 6 * MAX_LIGHTWEIGHT_EDIT_BYTES + 256 * 1024;
 const MAX_RECOVERY_ITEMS: usize = 32;
+const MAX_TITLE_BYTES: usize = 4096;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct RecoveryEnvelope {
@@ -28,6 +29,57 @@ struct RecoveryEnvelope {
     content_blake3: String,
     #[serde(default)]
     baseline: Option<EditorStatSnapshot>,
+}
+
+// V1 stores metadata on both sides of `content`. IgnoredAny skips the JSON
+// string in place, including escapes, without materialising the editor buffer.
+#[derive(Deserialize)]
+struct RecoverySummary {
+    schema_version: u32,
+    draft_id: String,
+    title: String,
+    updated_at_ms: u64,
+    #[serde(rename = "content")]
+    _content: serde::de::IgnoredAny,
+    content_blake3: String,
+}
+
+// The writer has always emitted compact V1 JSON in declaration order. Keep
+// that format. Splice out the middle of a long string using unescaped keys;
+// other field orders/whitespace still use the streaming compatibility path.
+fn summary_from_edges(reader: &mut (impl Read + Seek), size: u64) -> Option<RecoverySummary> {
+    const EDGE: usize = 4096;
+    const START: &[u8] = b",\"content\":\"";
+    const END: &[u8] = b"\",\"encoding\":\"";
+    if size <= (2 * EDGE) as u64 {
+        return None;
+    }
+    let mut buf = [0; 2 * EDGE];
+    reader.read_exact(&mut buf[..EDGE]).ok()?;
+    let start = buf[..EDGE].windows(START.len()).position(|s| s == START)? + START.len();
+    reader.seek(SeekFrom::End(-(EDGE as i64))).ok()?;
+    reader.read_exact(&mut buf[EDGE..]).ok()?;
+    let end = EDGE + buf[EDGE..].windows(END.len()).rposition(|s| s == END)?;
+    buf.copy_within(end.., start);
+    serde_json::from_slice(&buf[..start + 2 * EDGE - end]).ok()
+}
+
+fn read_summary(handle: &dyn omniview_core::ResourceHandle) -> Option<RecoverySummary> {
+    if let Some(size) = handle.size_bytes() {
+        if size > MAX_WAL_FILE_BYTES {
+            return None;
+        }
+        if size > 8192 {
+            if let Ok(mut reader) = handle.open_seekable_reader() {
+                if let Some(summary) = summary_from_edges(&mut reader, size) {
+                    return Some(summary);
+                }
+            }
+        }
+    }
+    let mut stream = BufReader::new(handle.open_reader().ok()?.take(MAX_WAL_FILE_BYTES + 1));
+    let summary = serde_json::from_reader(&mut stream).ok()?;
+    (stream.get_ref().limit() > 0).then_some(summary)
 }
 
 fn validate_draft_id(draft_id: &str) -> Result<(), AppError> {
@@ -92,7 +144,7 @@ fn read_envelope_bounded(fs: &dyn EditorFsPort, wal_uri: &ResourceUri) -> Option
 pub fn write_recovery(
     fs: &dyn EditorFsPort,
     app_data_dir_uri: &ResourceUri,
-    args: &EditorRecoveryWriteArgs,
+    args: EditorRecoveryWriteArgs,
     baseline: Option<EditorStatSnapshot>,
 ) -> Result<(), AppError> {
     if args.content.len() as u64 > MAX_LIGHTWEIGHT_EDIT_BYTES {
@@ -111,10 +163,10 @@ pub fn write_recovery(
     let content_blake3 = blake3::hash(args.content.as_bytes()).to_hex().to_string();
     let envelope = RecoveryEnvelope {
         schema_version: RECOVERY_SCHEMA_VERSION,
-        draft_id: args.draft_id.clone(),
-        uri: args.uri.clone(),
-        title: args.title.clone(),
-        content: args.content.clone(),
+        draft_id: args.draft_id,
+        uri: args.uri,
+        title: args.title,
+        content: args.content,
         encoding: args.encoding,
         line_ending: args.line_ending,
         updated_at_ms: now_unix_ms(),
@@ -130,16 +182,27 @@ pub fn write_recovery(
     Ok(())
 }
 
-pub fn read_recovery_baseline(
+pub fn restore(
     fs: &dyn EditorFsPort,
     app_data_dir_uri: &ResourceUri,
     draft_id: &str,
-) -> Option<LiveResourceStat> {
-    let dir_uri = recovery_dir_uri(app_data_dir_uri).ok()?;
-    let wal_uri = wal_uri_for(&dir_uri, draft_id).ok()?;
-    read_envelope_bounded(fs, &wal_uri)?
-        .baseline
-        .map(|b| b.to_live_stat())
+) -> Result<(EditorRecoveryWriteArgs, Option<LiveResourceStat>), AppError> {
+    let dir_uri = recovery_dir_uri(app_data_dir_uri)?;
+    let wal_uri = wal_uri_for(&dir_uri, draft_id)?;
+    let env = read_envelope_bounded(fs, &wal_uri)
+        .filter(|env| env.draft_id == draft_id)
+        .ok_or_else(|| AppError::corrupted_document("invalid_editor_recovery"))?;
+    Ok((
+        EditorRecoveryWriteArgs {
+            draft_id: env.draft_id,
+            uri: env.uri,
+            title: env.title,
+            content: env.content,
+            encoding: env.encoding,
+            line_ending: env.line_ending,
+        },
+        env.baseline.map(|b| b.to_live_stat()),
+    ))
 }
 
 pub fn update_recovery_uri(
@@ -179,34 +242,38 @@ pub fn list_recoveries(
     };
     let mut items = Vec::new();
     for entry in entries {
-        if !entry.name.ends_with(RECOVERY_EXT) {
-            continue;
-        }
-        let stem = entry.name.trim_end_matches(RECOVERY_EXT);
-        if exclude_draft_ids.contains(stem) {
-            continue;
-        }
-        let Some(env) = read_envelope_bounded(fs, &entry.uri) else {
+        let Some(stem) = entry.name.strip_suffix(RECOVERY_EXT) else {
             continue;
         };
-        if exclude_draft_ids.contains(&env.draft_id) {
+        if exclude_draft_ids.contains(stem)
+            || validate_draft_id(stem).is_err()
+            || entry.is_link
+            || entry.size_bytes.is_some_and(|n| n > MAX_WAL_FILE_BYTES)
+        {
             continue;
         }
-        let size_bytes = env.content.len() as u64;
+        let Ok(handle) = fs.open_read(&entry.uri) else {
+            continue;
+        };
+        let Some(env) = read_summary(handle.as_ref()) else {
+            continue;
+        };
+        if env.schema_version != RECOVERY_SCHEMA_VERSION
+            || env.draft_id != stem
+            || env.content_blake3.len() != 64
+        {
+            continue;
+        }
+        let mut title = env.title;
+        title.truncate(title.floor_char_boundary(MAX_TITLE_BYTES));
         items.push(EditorRecoveryItem {
             draft_id: env.draft_id,
-            uri: env.uri,
-            title: env.title,
-            content: env.content,
-            encoding: env.encoding,
-            line_ending: env.line_ending,
+            title,
             updated_at_ms: env.updated_at_ms,
-            size_bytes,
-            baseline: env.baseline,
         });
+        items.sort_by_key(|a| std::cmp::Reverse(a.updated_at_ms));
+        items.truncate(MAX_RECOVERY_ITEMS);
     }
-    items.sort_by_key(|a| std::cmp::Reverse(a.updated_at_ms));
-    items.truncate(MAX_RECOVERY_ITEMS);
     Ok(items)
 }
 
@@ -221,5 +288,32 @@ pub fn discard_recovery(
         Ok(()) => Ok(()),
         Err(err) if err.code == omniview_core::ErrorCode::FileNotFound => Ok(()),
         Err(err) => Err(err),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn summary_skips_large_payload_and_escaped_fake_fields() {
+        let env = RecoveryEnvelope {
+            schema_version: 1,
+            draft_id: "test".into(),
+            uri: None,
+            title: ",\"content\":\"".into(),
+            content: "文字\t\n\",\"encoding\":\"".repeat(100_000),
+            encoding: EditorEncoding::Utf8,
+            line_ending: EditorLineEnding::Crlf,
+            updated_at_ms: 123,
+            content_blake3: "0".repeat(64),
+            baseline: None,
+        };
+        let bytes = serde_json::to_vec(&env).unwrap();
+        let mut reader = Cursor::new(&bytes);
+        let summary = summary_from_edges(&mut reader, bytes.len() as u64).unwrap();
+        assert_eq!(summary.title, env.title);
+        assert_eq!(summary.updated_at_ms, 123);
     }
 }

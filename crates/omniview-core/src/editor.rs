@@ -249,16 +249,8 @@ impl EditorRecoveryWriteArgs {
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct EditorRecoveryItem {
     pub draft_id: String,
-    pub uri: Option<String>,
     pub title: String,
-    pub content: String,
-    pub encoding: EditorEncoding,
-    pub line_ending: EditorLineEnding,
     pub updated_at_ms: u64,
-    pub size_bytes: u64,
-    #[serde(default)]
-    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
-    pub baseline: Option<EditorStatSnapshot>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

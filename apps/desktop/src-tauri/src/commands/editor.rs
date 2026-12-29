@@ -6,176 +6,136 @@
 
 use crate::state::{spawn_engine, AppState};
 use omniview_core::AppError;
+use omniview_engine::engine::editor_frame;
 use omniview_engine::{
-    EditorCloseDraftArgs, EditorConfigKind, EditorCreateDraftArgs, EditorDiffWithDiskArgs,
-    EditorDiffWithDiskResult, EditorDiscardRecoveryArgs, EditorEncoding, EditorFormatJsonArgs,
-    EditorFormatJsonResult, EditorLineEnding, EditorOpenFileArgs, EditorRecoveryItem,
-    EditorRecoveryWriteArgs, EditorRenderMarkdownArgs, EditorRenderMarkdownResult, EditorSaveArgs,
-    EditorSaveAsArgs, EditorSavePastedImageResult, EditorSaveResult, EditorSessionSnapshot,
-    EditorValidateConfigArgs, EditorValidateConfigResult,
+    EditorCloseDraftArgs, EditorDiscardRecoveryArgs, EditorRecoveryItem,
+    EditorSavePastedImageResult,
 };
 use omniview_vfs::uri_from_local_path;
 use tauri::State;
 use tauri_plugin_dialog::DialogExt;
 
-#[tauri::command]
-pub(crate) async fn editor_open_file(
-    window: tauri::WebviewWindow,
-    state: State<'_, AppState>,
-    uri: String,
-    preferred_encoding: Option<EditorEncoding>,
-    initial_line: Option<u64>,
-) -> Result<EditorSessionSnapshot, AppError> {
-    let snap = spawn_engine(&state, move |engine| {
-        engine.editor_open_file_args(EditorOpenFileArgs {
-            uri,
-            preferred_encoding,
-            initial_line,
+async fn invoke_frame(
+    command: &str,
+    label: &str,
+    state: &State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<tauri::ipc::Response, AppError> {
+    let tauri::ipc::InvokeBody::Raw(raw) = request.body() else {
+        return Err(AppError::internal("editor_binary_required"));
+    };
+    let frame = editor_frame::Request::decode(command, raw)?;
+    let recovery = frame.recovery_id().map(str::to_owned);
+    {
+        let mut registry = state
+            .window_registry
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if !registry.is_registered(label)
+            || frame
+                .required_draft()?
+                .is_some_and(|id| !registry.owns_draft(label, id))
+        {
+            return Err(AppError::internal("unauthorized_window"));
+        }
+        if recovery
+            .as_deref()
+            .is_some_and(|id| !registry.begin_recovery(label, id, false))
+        {
+            return Err(AppError::internal("editor_recovery_in_use"));
+        }
+    }
+    let result = spawn_engine(state, move |engine| frame.execute(engine)).await;
+    let (bytes, unbound) = {
+        let mut registry = state
+            .window_registry
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(id) = recovery {
+            registry.finish_recovery(&id);
+        }
+        let reply = result?;
+        let unbound = reply
+            .opened_draft
+            .filter(|id| !registry.track_draft(label, id));
+        (reply.bytes, unbound)
+    };
+    if let Some(draft_id) = unbound {
+        spawn_engine(state, move |engine| {
+            engine.editor_close_draft_args(EditorCloseDraftArgs { draft_id })
         })
-    })
-    .await?;
-    state
-        .window_registry
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .track_draft(window.label(), &snap.draft_id);
-    Ok(snap)
+        .await?;
+        return Err(AppError::internal("window_closed"));
+    }
+    Ok(tauri::ipc::Response::new(bytes))
 }
 
-#[tauri::command]
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn editor_create_draft(
-    window: tauri::WebviewWindow,
-    state: State<'_, AppState>,
-    title: Option<String>,
-    initial_text: Option<String>,
-    encoding: Option<EditorEncoding>,
-    line_ending: Option<EditorLineEnding>,
-    uri: Option<String>,
-    recovery_draft_id: Option<String>,
-) -> Result<EditorSessionSnapshot, AppError> {
-    let snap = spawn_engine(&state, move |engine| {
-        engine.editor_create_draft_args(EditorCreateDraftArgs {
-            title,
-            initial_text,
-            encoding,
-            line_ending,
-            uri,
-            recovery_draft_id,
-        })
-    })
-    .await?;
-    state
-        .window_registry
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .track_draft(window.label(), &snap.draft_id);
-    Ok(snap)
+macro_rules! editor_commands {
+    ($($name:ident),+ $(,)?) => {$(
+        #[tauri::command]
+        pub(crate) async fn $name(
+            window: tauri::WebviewWindow,
+            state: State<'_, AppState>,
+            request: tauri::ipc::Request<'_>,
+        ) -> Result<tauri::ipc::Response, AppError> {
+            invoke_frame(stringify!($name), window.label(), &state, request).await
+        }
+    )+};
 }
 
-#[tauri::command]
-pub(crate) async fn editor_save(
-    state: State<'_, AppState>,
-    draft_id: String,
-    content: String,
-    encoding: EditorEncoding,
-    line_ending: EditorLineEnding,
-    force_overwrite: Option<bool>,
-) -> Result<EditorSaveResult, AppError> {
-    spawn_engine(&state, move |engine| {
-        engine.editor_save_args(EditorSaveArgs {
-            draft_id,
-            content,
-            encoding,
-            line_ending,
-            force_overwrite: force_overwrite.unwrap_or(false),
-        })
-    })
-    .await
-}
-
-#[tauri::command]
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn editor_save_as(
-    state: State<'_, AppState>,
-    draft_id: String,
-    target_uri: String,
-    content: String,
-    encoding: EditorEncoding,
-    line_ending: EditorLineEnding,
-    force_overwrite: Option<bool>,
-) -> Result<EditorSaveResult, AppError> {
-    spawn_engine(&state, move |engine| {
-        engine.editor_save_as_args(EditorSaveAsArgs {
-            draft_id,
-            target_uri,
-            content,
-            encoding,
-            line_ending,
-            force_overwrite: force_overwrite.unwrap_or(false),
-        })
-    })
-    .await
-}
-
-#[tauri::command]
-pub(crate) async fn editor_diff_with_disk(
-    state: State<'_, AppState>,
-    draft_id: String,
-    content: String,
-    encoding: EditorEncoding,
-    line_ending: EditorLineEnding,
-) -> Result<EditorDiffWithDiskResult, AppError> {
-    spawn_engine(&state, move |engine| {
-        engine.editor_diff_with_disk_args(EditorDiffWithDiskArgs {
-            draft_id,
-            content,
-            encoding,
-            line_ending,
-        })
-    })
-    .await
-}
-
-#[tauri::command]
-pub(crate) async fn editor_write_recovery(
-    state: State<'_, AppState>,
-    draft_id: String,
-    uri: Option<String>,
-    title: String,
-    content: String,
-    encoding: EditorEncoding,
-    line_ending: EditorLineEnding,
-) -> Result<(), AppError> {
-    spawn_engine(&state, move |engine| {
-        engine.editor_write_recovery_args(EditorRecoveryWriteArgs {
-            draft_id,
-            uri,
-            title,
-            content,
-            encoding,
-            line_ending,
-        })
-    })
-    .await
-}
+editor_commands!(
+    editor_open_file,
+    editor_create_draft,
+    editor_save,
+    editor_save_as,
+    editor_diff_with_disk,
+    editor_write_recovery,
+    editor_validate_config,
+    editor_format_json,
+    editor_render_markdown_preview,
+);
 
 #[tauri::command]
 pub(crate) async fn editor_list_recoveries(
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
 ) -> Result<Vec<EditorRecoveryItem>, AppError> {
+    if !state
+        .window_registry
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .is_registered(window.label())
+    {
+        return Err(AppError::internal("unauthorized_window"));
+    }
     spawn_engine(&state, |engine| engine.editor_list_recoveries()).await
 }
 
 #[tauri::command]
 pub(crate) async fn editor_discard_recovery(
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     draft_id: String,
 ) -> Result<(), AppError> {
-    spawn_engine(&state, move |engine| {
+    if !state
+        .window_registry
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .begin_recovery(window.label(), &draft_id, true)
+    {
+        return Err(AppError::internal("unauthorized_window"));
+    }
+    let id = draft_id.clone();
+    let result = spawn_engine(&state, move |engine| {
         engine.editor_discard_recovery_args(EditorDiscardRecoveryArgs { draft_id })
     })
-    .await
+    .await;
+    state
+        .window_registry
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .finish_recovery(&id);
+    result
 }
 
 #[tauri::command]
@@ -184,11 +144,14 @@ pub(crate) async fn editor_close_draft(
     state: State<'_, AppState>,
     draft_id: String,
 ) -> Result<(), AppError> {
-    state
+    if !state
         .window_registry
         .lock()
         .unwrap_or_else(|p| p.into_inner())
-        .release_draft(window.label(), &draft_id);
+        .release_draft(window.label(), &draft_id)
+    {
+        return Err(AppError::internal("unauthorized_window"));
+    }
     spawn_engine(&state, move |engine| {
         engine.editor_close_draft_args(EditorCloseDraftArgs { draft_id })
     })
@@ -238,44 +201,6 @@ pub(crate) async fn editor_pick_save_uri(
     })
     .await
     .map_err(|e| AppError::internal(format!("task join: {e}")))?
-}
-
-#[tauri::command]
-pub(crate) async fn editor_validate_config(
-    state: State<'_, AppState>,
-    kind: EditorConfigKind,
-    content: String,
-) -> Result<EditorValidateConfigResult, AppError> {
-    spawn_engine(&state, move |engine| {
-        engine.editor_validate_config_args(EditorValidateConfigArgs { kind, content })
-    })
-    .await
-}
-
-#[tauri::command]
-pub(crate) async fn editor_format_json(
-    state: State<'_, AppState>,
-    content: String,
-    minify: Option<bool>,
-) -> Result<EditorFormatJsonResult, AppError> {
-    spawn_engine(&state, move |engine| {
-        engine.editor_format_json_args(EditorFormatJsonArgs {
-            content,
-            minify: minify.unwrap_or(false),
-        })
-    })
-    .await
-}
-
-#[tauri::command]
-pub(crate) async fn editor_render_markdown_preview(
-    state: State<'_, AppState>,
-    content: String,
-) -> Result<EditorRenderMarkdownResult, AppError> {
-    spawn_engine(&state, move |engine| {
-        engine.editor_render_markdown_preview_args(EditorRenderMarkdownArgs { content })
-    })
-    .await
 }
 
 fn percent_decode_header(input: &str) -> String {

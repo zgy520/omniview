@@ -89,6 +89,7 @@ pub struct WindowRegistry {
     pending_handoffs: HashMap<String, PendingHandoff>,
     docs: HashMap<u64, String>,
     drafts: HashMap<String, String>,
+    pending_recoveries: BTreeSet<String>,
     explorer: HashMap<ExplorerResource, String>,
     workspace_seq: u64,
     restore_epoch: u64,
@@ -113,6 +114,7 @@ impl WindowRegistry {
             pending_handoffs: HashMap::new(),
             docs: HashMap::new(),
             drafts: HashMap::new(),
+            pending_recoveries: BTreeSet::new(),
             explorer: HashMap::new(),
             workspace_seq: 0,
             restore_epoch: 0,
@@ -246,7 +248,7 @@ impl WindowRegistry {
     }
 
     pub fn track_draft(&mut self, window_id: &str, draft_id: &str) -> bool {
-        if !self.windows.contains_key(window_id) {
+        if !self.windows.contains_key(window_id) || self.drafts.contains_key(draft_id) {
             return false;
         }
         self.drafts
@@ -254,12 +256,26 @@ impl WindowRegistry {
         true
     }
 
-    pub fn release_draft(&mut self, window_id: &str, draft_id: &str) -> bool {
-        if self
-            .drafts
+    pub fn owns_draft(&self, window_id: &str, draft_id: &str) -> bool {
+        self.drafts
             .get(draft_id)
             .is_some_and(|owner| owner == window_id)
-        {
+    }
+
+    // Reserve an id across the worker hop without holding the registry lock
+    // during disk I/O. Only the owning editor may discard its own live WAL.
+    pub fn begin_recovery(&mut self, window: &str, id: &str, discard: bool) -> bool {
+        self.is_registered(window)
+            && (!self.drafts.contains_key(id) || (discard && self.owns_draft(window, id)))
+            && self.pending_recoveries.insert(id.to_owned())
+    }
+
+    pub fn finish_recovery(&mut self, id: &str) {
+        self.pending_recoveries.remove(id);
+    }
+
+    pub fn release_draft(&mut self, window_id: &str, draft_id: &str) -> bool {
+        if self.owns_draft(window_id, draft_id) {
             self.drafts.remove(draft_id);
             return true;
         }
@@ -549,6 +565,26 @@ impl WindowRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_window_cannot_claim_close_or_discard_a_live_draft() {
+        let mut reg = WindowRegistry::new();
+        reg.register_window("win-1");
+        assert!(reg.track_draft("main", "a"));
+        assert!(!reg.track_draft("win-1", "a"));
+        assert!(!reg.begin_recovery("win-1", "a", true));
+        assert!(!reg.release_draft("win-1", "a"));
+        assert!(reg.owns_draft("main", "a"));
+        assert!(reg.release_draft("main", "a"));
+        assert!(reg.begin_recovery("win-1", "a", false));
+        assert!(!reg.begin_recovery("main", "a", true));
+        assert!(!reg.begin_recovery("main", "a", false));
+        reg.finish_recovery("a");
+        assert!(reg.begin_recovery("main", "a", true));
+        assert!(!reg.begin_recovery("win-1", "a", false));
+        reg.finish_recovery("a");
+        assert!(!reg.begin_recovery("missing", "a", true));
+    }
 
     #[test]
     fn explorer_resources_are_window_scoped_even_during_continue_and_close() {

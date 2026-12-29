@@ -192,27 +192,39 @@ impl TextEditorPort for TextEditorService {
         })
     }
 
-    fn create_draft(&self, args: EditorCreateDraftArgs) -> Result<EditorSessionSnapshot, AppError> {
+    fn create_draft(
+        &self,
+        mut args: EditorCreateDraftArgs,
+    ) -> Result<EditorSessionSnapshot, AppError> {
+        let recovery_id = args.recovery_draft_id.take();
+        // Restore one verified envelope. Never mix an old banner's URI or text
+        // with a baseline fetched from a newer WAL or from the current disk.
+        let recovered_baseline = if let Some(id) = &recovery_id {
+            let (saved, baseline) =
+                recovery::restore(self.fs.as_ref(), &self.app_data_dir_uri, id)?;
+            args.title = Some(saved.title);
+            args.uri = saved.uri;
+            args.initial_text = Some(saved.content);
+            args.encoding = Some(saved.encoding);
+            args.line_ending = Some(saved.line_ending);
+            baseline
+        } else {
+            None
+        };
         let parsed_uri = args
             .uri
             .as_deref()
             .filter(|s| !s.is_empty())
             .map(ResourceUri::parse)
             .transpose()?;
-        let recovery_id = args.recovery_draft_id.clone().filter(|s| !s.is_empty());
-        // Preserve the pre-crash OCC baseline stored in the WAL so external edits
-        // made while OmniView was closed are caught instead of silently overwritten.
-        let baseline = recovery_id
-            .as_deref()
-            .and_then(|rid| {
-                recovery::read_recovery_baseline(self.fs.as_ref(), &self.app_data_dir_uri, rid)
-            })
-            .or_else(|| {
-                parsed_uri
-                    .as_ref()
-                    .and_then(|u| self.fs.open_read(u).ok())
-                    .and_then(|h| h.live_stat().ok().flatten())
-            });
+        let baseline = if recovery_id.is_some() {
+            recovered_baseline
+        } else {
+            parsed_uri
+                .as_ref()
+                .and_then(|u| self.fs.open_read(u).ok())
+                .and_then(|h| h.live_stat().ok().flatten())
+        };
         let draft_id = recovery_id
             .clone()
             .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
@@ -220,10 +232,10 @@ impl TextEditorPort for TextEditorService {
             .title
             .or_else(|| parsed_uri.as_ref().and_then(|u| u.last_segment()))
             .unwrap_or_else(|| "untitled.txt".to_string());
-        let content = args
-            .initial_text
-            .map(|t| normalize_to_lf(&t))
-            .unwrap_or_default();
+        let mut content = args.initial_text.unwrap_or_default();
+        if content.contains('\r') {
+            content = normalize_to_lf(&content);
+        }
         let encoding = args.encoding.unwrap_or(EditorEncoding::Utf8);
         let line_ending = args.line_ending.unwrap_or(EditorLineEnding::Lf);
         let size_bytes = content.len() as u64;
@@ -246,10 +258,12 @@ impl TextEditorPort for TextEditorService {
             })
             .unwrap_or_default();
 
-        self.sessions
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(
+        {
+            let mut sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
+            if sessions.contains_key(&draft_id) {
+                return Err(AppError::internal("editor_recovery_in_use"));
+            }
+            sessions.insert(
                 draft_id.clone(),
                 LiveEditorDraft {
                     layout,
@@ -259,6 +273,7 @@ impl TextEditorPort for TextEditorService {
                     recovery_draft_id: recovery_id,
                 },
             );
+        }
 
         Ok(EditorSessionSnapshot {
             draft_id,
@@ -522,7 +537,7 @@ impl TextEditorPort for TextEditorService {
                 draft.baseline.as_ref().map(EditorStatSnapshot::from)
             })
         };
-        recovery::write_recovery(self.fs.as_ref(), &self.app_data_dir_uri, &args, baseline)
+        recovery::write_recovery(self.fs.as_ref(), &self.app_data_dir_uri, args, baseline)
     }
 
     fn list_recoveries(&self) -> Result<Vec<EditorRecoveryItem>, AppError> {
@@ -902,8 +917,15 @@ mod tests {
         let app_data = ResourceUri::parse("file:///D:/appdata/").unwrap();
         let svc = TextEditorService::new(Arc::clone(&fs) as Arc<dyn EditorFsPort>, app_data);
 
+        let original = svc
+            .open_file(EditorOpenFileArgs {
+                uri: uri.to_string(),
+                preferred_encoding: None,
+                initial_line: None,
+            })
+            .unwrap();
         svc.write_recovery(EditorRecoveryWriteArgs {
-            draft_id: "rec-123".to_string(),
+            draft_id: original.draft_id.clone(),
             uri: Some(uri.to_string()),
             title: "recovered.md".to_string(),
             content: "recovered content".to_string(),
@@ -912,18 +934,13 @@ mod tests {
         })
         .unwrap();
 
-        let snap = svc
-            .create_draft(EditorCreateDraftArgs {
-                title: Some("recovered.md".to_string()),
-                initial_text: Some("recovered content".to_string()),
-                encoding: Some(EditorEncoding::Utf8),
-                line_ending: Some(EditorLineEnding::Lf),
-                uri: Some(uri.to_string()),
-                recovery_draft_id: Some("rec-123".to_string()),
-            })
-            .unwrap();
+        svc.close_draft(&original.draft_id).unwrap();
+        let snap = svc.create_draft(restore_args(&original.draft_id)).unwrap();
         assert_eq!(snap.uri.as_deref(), Some(uri));
-        assert_eq!(snap.draft_id, "rec-123");
+        assert_eq!(snap.draft_id, original.draft_id);
+        assert_eq!(snap.content, "recovered content");
+        assert_eq!(snap.baseline, original.baseline);
+        assert!(svc.create_draft(restore_args(&original.draft_id)).is_err());
         // Live session in memory must NOT reappear in list_recoveries (prevents cross-window WAL collision).
         assert!(svc.list_recoveries().unwrap().is_empty());
 
@@ -938,7 +955,66 @@ mod tests {
             .unwrap();
         assert_eq!(saved.status, EditorSaveStatus::Saved);
         assert_eq!(fs.get(uri).unwrap(), b"recovered content updated");
+        svc.close_draft(&original.draft_id).unwrap();
         assert!(svc.list_recoveries().unwrap().is_empty());
+    }
+
+    fn restore_args(id: &str) -> EditorCreateDraftArgs {
+        EditorCreateDraftArgs {
+            title: None,
+            initial_text: None,
+            encoding: None,
+            line_ending: None,
+            uri: None,
+            recovery_draft_id: Some(id.to_string()),
+        }
+    }
+
+    #[test]
+    fn legacy_recovery_without_baseline_cannot_adopt_an_external_file() {
+        let fs = Arc::new(MockEditorFs::default());
+        let svc = TextEditorService::new(
+            fs.clone(),
+            ResourceUri::parse("file:///D:/appdata/").unwrap(),
+        );
+        let uri = "file:///D:/work/legacy.md";
+        let wal = "file:///D:/appdata/recovery/legacy.wal";
+        let text = "未保存🙂";
+        let mut original = serde_json::json!({
+            "schema_version": 1, "draft_id": "legacy", "uri": uri, "title": "legacy.md",
+            "content": text, "encoding": "utf8_bom", "line_ending": "crlf", "updated_at_ms": 42,
+            "content_blake3": blake3::hash(text.as_bytes()).to_hex().to_string(),
+        });
+        fs.put(wal, serde_json::to_vec(&original).unwrap());
+        fs.put(uri, b"external".to_vec());
+        let list = svc.list_recoveries().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(
+            serde_json::to_value(&list[0]).unwrap(),
+            serde_json::json!({"draft_id":"legacy", "title":"legacy.md", "updated_at_ms":42})
+        );
+        let snap = svc.create_draft(restore_args("legacy")).unwrap();
+        assert_eq!(snap.content, text);
+        assert_eq!(snap.encoding, EditorEncoding::Utf8Bom);
+        assert_eq!(snap.line_ending, EditorLineEnding::Crlf);
+        let result = svc
+            .save(EditorSaveArgs {
+                draft_id: snap.draft_id,
+                content: snap.content,
+                encoding: snap.encoding,
+                line_ending: snap.line_ending,
+                force_overwrite: false,
+            })
+            .unwrap();
+        assert_eq!(result.status, EditorSaveStatus::Conflict);
+        assert_eq!(fs.get(uri).unwrap(), b"external");
+        svc.close_draft("legacy").unwrap();
+        original["content"] = "changed".into();
+        fs.put(wal, serde_json::to_vec(&original).unwrap());
+        assert!(svc.create_draft(restore_args("legacy")).is_err());
+        assert!(svc.create_draft(restore_args("missing")).is_err());
+        assert!(svc.create_draft(restore_args("../legacy")).is_err());
+        assert!(fs.get(wal).is_some());
     }
 
     #[test]
@@ -1038,18 +1114,10 @@ mod tests {
 
         let recs = svc.list_recoveries().unwrap();
         assert_eq!(recs.len(), 1);
-        assert!(recs[0].baseline.is_some());
-
-        let restored = svc
-            .create_draft(EditorCreateDraftArgs {
-                title: Some(recs[0].title.clone()),
-                initial_text: Some(recs[0].content.clone()),
-                encoding: Some(recs[0].encoding),
-                line_ending: Some(recs[0].line_ending),
-                uri: recs[0].uri.clone(),
-                recovery_draft_id: Some(recs[0].draft_id.clone()),
-            })
-            .unwrap();
+        let restored = svc.create_draft(restore_args(&recs[0].draft_id)).unwrap();
+        assert!(restored.baseline.is_some());
+        assert_eq!(restored.baseline, opened.baseline);
+        assert_eq!(restored.content, "unsaved local edit");
 
         let save_res = svc
             .save(EditorSaveArgs {
@@ -1159,7 +1227,11 @@ mod tests {
         .unwrap();
         let entries = svc.list_recoveries().unwrap();
         assert_eq!(entries.len(), 1);
-        assert!(entries[0].content == content);
+        assert!(serde_json::to_vec(&entries).unwrap().len() < 256);
+        let restored = svc
+            .create_draft(restore_args(&entries[0].draft_id))
+            .unwrap();
+        assert!(restored.content == content);
     }
 
     #[test]
@@ -1211,11 +1283,12 @@ mod tests {
         let list = svc.list_recoveries().unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].draft_id, draft.draft_id);
-        assert_eq!(list[0].content, "# updated");
+        let restored = svc.create_draft(restore_args(&list[0].draft_id)).unwrap();
+        assert_eq!(restored.content, "# updated");
 
         let saved = svc
             .save_as(EditorSaveAsArgs {
-                draft_id: draft.draft_id,
+                draft_id: draft.draft_id.clone(),
                 target_uri: "file:///D:/work/saved.md".to_string(),
                 content: "# updated".to_string(),
                 encoding: EditorEncoding::Utf8,
@@ -1225,6 +1298,7 @@ mod tests {
             .unwrap();
         assert_eq!(saved.status, EditorSaveStatus::Saved);
         assert_eq!(fs.get("file:///D:/work/saved.md").unwrap(), b"# updated");
+        svc.close_draft(&draft.draft_id).unwrap();
         assert!(svc.list_recoveries().unwrap().is_empty());
     }
 

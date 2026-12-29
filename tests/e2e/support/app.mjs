@@ -63,6 +63,11 @@ function shell() {
     transformCallback(fn) { callbacks.set(++seq, fn); return seq; },
     unregisterCallback(id) { callbacks.delete(id); },
     async invoke(command, args = {}, options = {}) {
+      if (command.startsWith('editor_') && args instanceof Uint8Array) {
+        const reply = await fetch('/qa-editor/' + command, { method: 'POST', body: args });
+        if (!reply.ok) throw await reply.json();
+        return reply.arrayBuffer();
+      }
       if (command === 'snapshot_save_to_dir_uri') {
         // Same boundary as the shell: raw PNG bytes in, address of the written file out.
         const blob = new Blob([args], { type: 'image/png' });
@@ -269,6 +274,17 @@ export async function startApp(files, handoffMode) {
       });
     }
     try {
+      if (url.origin === origin && /^\/qa-editor\/editor_[a-z_]+$/.test(url.pathname) && request.method === 'POST' && frame === frameId) {
+        const command = url.pathname.split('/').pop();
+        // CDP represents binary POST entries as base64 on its private pipe.
+        const raw = Buffer.concat(request.postDataEntries.map(e => Buffer.from(e.bytes, 'base64')));
+        const info = JSON.parse(raw.toString('utf8', 8, 8 + raw.readUInt32LE(4)));
+        for (const uri of [info.uri, info.targetUri]) {
+          if (uri && !new URL(uri).href.startsWith(base.href)) throw Error('Outside QA fixture root');
+        }
+        calls.set(command, (calls.get(command) ?? 0) + 1);
+        return respond('application/octet-stream', await bridge.editorFrame(command, raw));
+      }
       if (url.origin === origin && url.pathname === '/qa-invoke' && request.method === 'POST' && frame === frameId) {
         const { command, args } = JSON.parse(request.postData);
         const result = await invoke(command, args, page);

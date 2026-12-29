@@ -308,6 +308,10 @@ pub(crate) async fn domain_invoke(
     payload: Option<serde_json::Value>,
     request_id: Option<u64>,
 ) -> Result<serde_json::Value, AppError> {
+    // Desktop editor calls must pass through the typed, window-scoped adapters.
+    if domain == "editor" {
+        return Err(AppError::unsupported_operation("editor_domain_transport"));
+    }
     validate_request_id(window.label(), request_id)?;
     if let Some(obj) = payload.as_ref().and_then(|v| v.as_object()) {
         for key in ["requestId", "request_id"] {

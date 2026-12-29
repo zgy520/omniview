@@ -87,6 +87,8 @@ export function useEditorDraftLifecycle({
     Record<number, { line: number; seq: number }>
   >({});
   const [recoveries, setRecoveries] = useState<EditorRecoveryItem[]>([]);
+  const recoveryPending = useRef(false);
+  const [recoveryBusy, setRecoveryBusy] = useState(false);
 
   useEffect(() => {
     setEditorBackgroundSaveFailureHandler((info) => {
@@ -129,10 +131,20 @@ export function useEditorDraftLifecycle({
     };
   }, []);
 
-  const dismissRecovery = useCallback((draftId: string) => {
-    void editorClient.discardRecovery(draftId).catch(() => {});
-    setRecoveries((prev) => prev.filter((item) => item.draft_id !== draftId));
-  }, []);
+  const dismissRecovery = useCallback(async (draftId: string) => {
+    if (recoveryPending.current) return;
+    recoveryPending.current = true;
+    setRecoveryBusy(true);
+    try {
+      await editorClient.discardRecovery(draftId);
+      setRecoveries(prev => prev.filter(item => item.draft_id !== draftId));
+    } catch (err) {
+      setLastError(normalizeAppError(err));
+    } finally {
+      recoveryPending.current = false;
+      setRecoveryBusy(false);
+    }
+  }, [setLastError]);
 
   const handleRequestEdit = useCallback(
     async (tab: DocOpenResponse, ctx?: { line?: number; encoding?: string }) => {
@@ -258,27 +270,25 @@ export function useEditorDraftLifecycle({
 
   const handleNewDraft = useCallback(
     async (recovery?: EditorRecoveryItem) => {
+      if (recovery) {
+        if (recoveryPending.current) return;
+        recoveryPending.current = true;
+        setRecoveryBusy(true);
+      }
       try {
-        const snap = await editorClient.createDraft({
-          title: recovery?.title ?? t('editor.untitled'),
-          initialText: recovery?.content ?? '',
-          encoding: recovery?.encoding ?? 'utf8',
-          lineEnding: recovery?.line_ending ?? 'lf',
-          uri: recovery?.uri ?? null,
-          recoveryDraftId: recovery?.draft_id ?? null,
-        });
+        const snap = await editorClient.createDraft(recovery
+          ? { recoveryDraftId: recovery.draft_id }
+          : { title: t('editor.untitled'), initialText: '', encoding: 'utf8', lineEnding: 'lf' });
         if (recovery) {
           // Keep the on-disk .wal until the user saves or explicitly discards it.
           setRecoveries((prev) => prev.filter((item) => item.draft_id !== recovery.draft_id));
         }
         // Crash-recovery dedup: if session restore already opened this file URI,
         // upgrade that existing tab in place instead of spawning a duplicate draft tab.
-        const existingTab = recovery?.uri
-          ? useAppStore.getState().tabs.find((tb) => {
-              const target = recovery.uri!;
-              if (tb.uri === target) return true;
-              return target.startsWith('file:') && tb.uri.toLowerCase() === target.toLowerCase();
-            })
+        const target = recovery && snap.uri;
+        const existingTab = target
+          ? useAppStore.getState().tabs.find(tb =>
+              !tb.preview && !editingSessionsRef.current[tb.doc_id] && sameNormalizedDocUri(tb.uri, target))
           : undefined;
         const prefs = getEditorPrefs();
         if (existingTab) {
@@ -347,6 +357,15 @@ export function useEditorDraftLifecycle({
         });
       } catch (err) {
         setLastError(normalizeAppError(err));
+        // A corrupt or missing body must not block the remaining drafts. Keep
+        // the WAL untouched and let the user retry after the others.
+        if (recovery) setRecoveries(prev => prev[0]?.draft_id === recovery.draft_id && prev.length > 1
+          ? [...prev.slice(1), recovery] : prev);
+      } finally {
+        if (recovery) {
+          recoveryPending.current = false;
+          setRecoveryBusy(false);
+        }
       }
     },
     [openTab, setLastError, t],
@@ -518,6 +537,7 @@ export function useEditorDraftLifecycle({
     editingSessionsRef,
     editorJumpRequests,
     recoveries,
+    recoveryBusy,
     dismissRecovery,
     handleRequestEdit,
     handleExitEditMode,

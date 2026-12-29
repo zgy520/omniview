@@ -365,7 +365,7 @@ export type EditorSaveResult = { status: EditorSaveStatus, uri: string, title: s
 
 export type EditorRecoveryWriteArgs = { draftId: string, uri?: string | null, title: string, content: string, encoding: EditorEncoding, lineEnding: EditorLineEnding, };
 
-export type EditorRecoveryItem = { draft_id: string, uri: string | null, title: string, content: string, encoding: EditorEncoding, line_ending: EditorLineEnding, updated_at_ms: number, size_bytes: number, baseline?: EditorStatSnapshot | null, };
+export type EditorRecoveryItem = { draft_id: string, title: string, updated_at_ms: number, };
 
 export type EditorDiscardRecoveryArgs = { draftId: string, };
 
@@ -723,3 +723,5 @@ export const CORE_COMMANDS = {
   notesImportOvnote: "notes_import_ovnote",
   notesExportMarkdownDir: "notes_export_markdown_dir",
 } as const;
+export const EDITOR_FRAME = {"commands":["editor_open_file","editor_create_draft","editor_save","editor_save_as","editor_diff_with_disk","editor_write_recovery","editor_validate_config","editor_format_json","editor_render_markdown_preview"],"magic":"OVE1","maxInput":33554432,"maxMetadata":262144,"maxOutput":67108864} as const;
+export type EditorFrameCommand = typeof EDITOR_FRAME.commands[number];

@@ -9,7 +9,8 @@
 
 - [无头命令映射](../apps/desktop/src/generated/core.ts)由 Rust 生成，按领域查 `fs_*`（文件操作和进度）、`editor_*`（打开、草稿、保存、冲突、恢复及预览）、`notes_*`（页面补丁、附件、摘录、反向引用与导入导出）。桌面选框和系统剪贴板归宿主。下文 M1–M12 数量为历史口径。
 - `ResourceMutated` 传递已发生的资源变化，不能作为新的写入许可。`DocumentContentSaved`、`NotesPageChanged` 和 `NotesTreeChanged` 通知相关视图刷新，不能替代版本校验。导出须核对 `missing_assets`。
-- 图片粘贴与附件导入用原始字节，媒体读取用资产协议。当前[编辑客户端](../apps/desktop/src/services/editorClient.ts)仍经 JSON 传递整段正文与恢复列表，是[合并准备](phase2-roadmap.md#order)待处理的传输问题。
+- 图片粘贴与附件导入用原始字节，媒体读取用资产协议。[编辑客户端](../apps/desktop/src/services/editorClient.ts)用 [OVE1 二进制帧](architecture.md#editor-frame)收发正文。`EditorFrameCommand` 从 Rust 命令表生成，普通 `invokeCoreCommand` 排除这些命令。列表只传摘要，恢复复用 `editor_create_draft`。桌面 `domain_invoke` 拒绝编辑域，其他无头调用仍使用领域端口。
+- [编辑器契约测试](../apps/desktop/src/__tests__/ipcEditorFrame.test.ts)经真实客户端、Rust 帧适配器和隔离引擎验证；仅开发桥用沙箱临时文件传帧，JSON 行只含令牌，完成后删除。无头浏览器覆盖 `phase2-editor-recovery-frame`，原生 WebView2 另验。
 
 ## 当前范围与代码组织
 

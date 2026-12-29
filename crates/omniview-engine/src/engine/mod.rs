@@ -2,6 +2,7 @@ mod asset;
 mod bookmarks;
 mod domain;
 mod editor;
+pub mod editor_frame;
 mod event_bus;
 pub mod explorer;
 mod fs_ops;

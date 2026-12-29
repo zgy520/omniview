@@ -138,7 +138,8 @@ export const docClient = {
   },
 
   /**
-   * Unified polymorphic domain command outlet (`fs`, `editor`, `notes`, and registered extensions).
+   * Desktop domain outlet (`fs`, `notes`, and registered extensions). Editor
+   * commands use editorClient so document text never enters this JSON route.
    */
   async domainInvoke<T = unknown>(
     domain: string,

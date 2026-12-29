@@ -412,6 +412,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
     editingSessionsRef,
     editorJumpRequests,
     recoveries,
+    recoveryBusy,
     dismissRecovery,
     handleRequestEdit,
     handleExitEditMode,
@@ -1042,7 +1043,8 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
               <button
                 type="button"
                 data-testid="editor-recovery-discard"
-                onClick={() => dismissRecovery(recoveries[0].draft_id)}
+                disabled={recoveryBusy}
+                onClick={() => void dismissRecovery(recoveries[0].draft_id)}
                 className="ov-btn-ghost h-6 px-2"
               >
                 {t('editor.recovery_discard')}
@@ -1050,6 +1052,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
               <button
                 type="button"
                 data-testid="editor-recovery-restore"
+                disabled={recoveryBusy}
                 onClick={() => void handleNewDraft(recoveries[0])}
                 className="ov-btn-primary h-6 px-2.5"
               >

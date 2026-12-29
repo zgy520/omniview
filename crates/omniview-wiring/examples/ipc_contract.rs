@@ -12,6 +12,7 @@ use omniview_core::{
     ResourceAvailability, ResourceChange, ResourceStatus, ResourceStatusCapabilities, ResourceUri,
     VfsProvider,
 };
+use omniview_engine::engine::editor_frame;
 use omniview_engine::{
     CanvasAttachmentDto, CanvasBlockDto, CanvasEdgeDto, CanvasViewport, DocApplyBookmarkIntentArgs,
     DocBookmarkItem, DocClearBookmarksArgs, DocCloseArgs, DocDeleteBookmarkArgs,
@@ -1681,7 +1682,14 @@ fn outputs() -> BTreeMap<&'static str, String> {
     ]
     .map(|(key, command)| format!("  {key}: {command:?},\n"))
     .concat();
-    let core = format!("{HEADER}{core_types}export type CoreCommandMap = {{\n{core_commands}}};\nexport const CORE_COMMANDS = {{\n{command_names}}} as const;\n");
+    let frame = json!({
+        "magic": editor_frame::MAGIC,
+        "maxMetadata": editor_frame::MAX_METADATA,
+        "maxInput": editor_frame::MAX_INPUT,
+        "maxOutput": editor_frame::MAX_OUTPUT,
+        "commands": editor_frame::COMMANDS,
+    });
+    let core = format!("{HEADER}{core_types}export type CoreCommandMap = {{\n{core_commands}}};\nexport const CORE_COMMANDS = {{\n{command_names}}} as const;\nexport const EDITOR_FRAME = {frame} as const;\nexport type EditorFrameCommand = typeof EDITOR_FRAME.commands[number];\n");
     use omniview_viewer_text::csv::{
         CsvColumnStats, CsvNumberFormat, CsvRow, CsvSortDirection, CsvSortStatus, CsvStatsStatus,
         CsvWindowArgs, CsvWindowBody, CsvWindowMeta,
@@ -2596,30 +2604,20 @@ fn dispatch(
             engine.fs_extract_zip_args(serde_json::from_value(args).map_err(invalid)?)?,
         )
         .map_err(invalid),
-        EditorOpenFileArgs::COMMAND => serde_json::to_value(
-            engine.editor_open_file_args(serde_json::from_value(args).map_err(invalid)?)?,
-        )
-        .map_err(invalid),
-        EditorCreateDraftArgs::COMMAND => serde_json::to_value(
-            engine.editor_create_draft_args(serde_json::from_value(args).map_err(invalid)?)?,
-        )
-        .map_err(invalid),
-        EditorSaveArgs::COMMAND => serde_json::to_value(
-            engine.editor_save_args(serde_json::from_value(args).map_err(invalid)?)?,
-        )
-        .map_err(invalid),
-        EditorSaveAsArgs::COMMAND => serde_json::to_value(
-            engine.editor_save_as_args(serde_json::from_value(args).map_err(invalid)?)?,
-        )
-        .map_err(invalid),
-        EditorDiffWithDiskArgs::COMMAND => serde_json::to_value(
-            engine.editor_diff_with_disk_args(serde_json::from_value(args).map_err(invalid)?)?,
-        )
-        .map_err(invalid),
-        EditorRecoveryWriteArgs::COMMAND => serde_json::to_value(
-            engine.editor_write_recovery_args(serde_json::from_value(args).map_err(invalid)?)?,
-        )
-        .map_err(invalid),
+        command if editor_frame::COMMANDS.contains(&command) => {
+            // Only an opaque token traverses the runner's JSON-lines pipe.
+            let token = args["frame"]
+                .as_str()
+                .and_then(|s| uuid::Uuid::parse_str(s).ok())
+                .ok_or_else(|| AppError::internal("missing_editor_frame"))?;
+            let path = fixture_root.join("cache").join(format!("editor-{token}"));
+            let raw = fs::read(&path).map_err(|_| AppError::internal("read_editor_frame"))?;
+            let frame = editor_frame::Request::decode(command, &raw)?;
+            drop(raw);
+            let reply = frame.execute(engine)?;
+            fs::write(path, reply.bytes).map_err(|_| AppError::internal("write_editor_frame"))?;
+            Ok(Value::Null)
+        }
         EDITOR_LIST_RECOVERIES_COMMAND => {
             serde_json::to_value(engine.editor_list_recoveries()?).map_err(invalid)
         }
@@ -2631,20 +2629,6 @@ fn dispatch(
             engine.editor_close_draft_args(serde_json::from_value(args).map_err(invalid)?)?,
         )
         .map_err(invalid),
-        EditorValidateConfigArgs::COMMAND => serde_json::to_value(
-            engine.editor_validate_config_args(serde_json::from_value(args).map_err(invalid)?)?,
-        )
-        .map_err(invalid),
-        EditorFormatJsonArgs::COMMAND => serde_json::to_value(
-            engine.editor_format_json_args(serde_json::from_value(args).map_err(invalid)?)?,
-        )
-        .map_err(invalid),
-        EditorRenderMarkdownArgs::COMMAND => {
-            serde_json::to_value(engine.editor_render_markdown_preview_args(
-                serde_json::from_value(args).map_err(invalid)?,
-            )?)
-            .map_err(invalid)
-        }
         NOTES_LIST_TREE_COMMAND => serde_json::to_value(engine.notes_list_tree()?).map_err(invalid),
         NOTES_ENSURE_DEFAULT_PAGE_COMMAND => serde_json::to_value(
             engine
