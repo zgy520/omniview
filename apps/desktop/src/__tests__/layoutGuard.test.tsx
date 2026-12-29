@@ -3138,6 +3138,11 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     fireEvent.keyDown(firstCell, { key: 'Escape' });
     fireEvent.click(screen.getByTestId('canvas-search-btn'));
     await screen.findByTestId('canvas-search-bar');
+    fireEvent.change(screen.getByTestId('canvas-search-input'), { target: { value: LONG_URI } });
+    fireEvent.click(screen.getByTestId('canvas-minimap-toggle'));
+    expect(screen.getByTestId('canvas-minimap')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('canvas-zoom-reset-btn'));
+    expect(screen.getByTestId('canvas-zoom-reset-btn')).toHaveAttribute('aria-expanded', 'true');
     assertNoLayoutViolations();
     unmount();
     document.documentElement.dir = 'ltr';

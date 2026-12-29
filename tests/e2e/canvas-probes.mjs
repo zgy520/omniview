@@ -45,6 +45,13 @@ await probe(async (ui, app, at) => {
         return { hit: e.contains(top), receiver: top?.closest('[data-testid]')?.dataset.testid, x, y };
       })()`);
       check(`${width}px ${name}`, actual.hit, actual);
+      if (!actual.hit) continue;
+      const pressed = `id('${name}').ariaPressed`;
+      const before = await ui.read(pressed);
+      await ui.hit(name);
+      await ui.expect(`activate ${name}`, `${pressed} !== '${before}'`);
+      await ui.hit(name);
+      await ui.expect(`restore ${name}`, `${pressed} === '${before}'`);
     }
     await ui.key('Escape');
     await ui.wait("!id('canvas-search-bar')");
@@ -70,6 +77,8 @@ await probe(async (ui, app) => {
   app.pick('pick_file_uris', [app.fixture('silence.wav')]);
   await ui.hit('canvas-add-media-btn');
   await ui.wait("id('canvas-audio-element')?.duration === 8");
+  await ui.ctrl('s');
+  await ui.wait("!id('titlebar-dirty-dot') && text(id('canvas-save-status')).includes('Saved')");
   await ui.hit('canvas-audio-timestamp-input');
   const focused = "active() === q('select', id('canvas-block-audio'))";
   for (let n = 0; n < 14 && !await ui.read(focused); n++) await ui.key('Tab', 8);
@@ -83,6 +92,21 @@ await probe(async (ui, app) => {
   await ui.read('new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))');
   const after = await read();
   check('Down changes audio speed without moving the block',
-    before.rate === 1 && before.y === after.y && after.speed === '1.25' && after.rate === 1.25,
+    before.rate === 1 && before.y === after.y && after.speed === '1.25' && after.rate === 1.25 &&
+      await ui.read(`(${focused}) && !id('titlebar-dirty-dot')`),
     { before, after });
+  await ui.key('Tab');
+  await ui.expect('native media controls focused', "active() === id('canvas-audio-element')");
+  await ui.key('ArrowRight');
+  await ui.expect('media keys do not edit the canvas', "!id('titlebar-dirty-dot')");
+  await ui.read("id('notes-canvas-stage-root').focus()");
+  await ui.ctrl('z');
+  await ui.expect('the previous undo step is still audio insertion', "!id('canvas-block-audio')");
+  await ui.ctrl('y');
+  await ui.wait("!!id('canvas-block-audio')");
+  await ui.ctrl('a');
+  await ui.key('ArrowDown');
+  await ui.expect('canvas still moves 8px', `id('canvas-block-audio').offsetTop === ${before.y + 8}`);
+  await ui.key('ArrowUp', 8);
+  await ui.expect('Shift moves 24px', `id('canvas-block-audio').offsetTop === ${before.y - 16}`);
 });

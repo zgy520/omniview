@@ -21,6 +21,20 @@ const XLINK_NS = 'http://www.w3.org/1999/xlink';
 const SCENE_PADDING = 48;
 const MAX_SIDE = 16_384;
 const MAX_PIXELS = 64_000_000;
+
+// Keep just the latest local duration for each stage. Never include titles or file addresses.
+export function measureExport(phase: 'scene' | 'decode' | 'draw' | 'encode' | 'save', start: number) {
+  const name = `ov:canvas:export:${phase}`;
+  const end = performance.now();
+  try {
+    performance.clearMeasures(name);
+    performance.measure(name, { start, end });
+  } catch {
+    // Export must also work on hosts with limited User Timing support.
+  }
+  return end;
+}
+
 /** Larger pictures are redrawn at the size they are shown, so the scene stays manageable. */
 const REDRAW_ABOVE_BYTES = 512 * 1024;
 
@@ -177,6 +191,7 @@ function collectCss(): string {
 
 /** Draws the scene in the current theme and returns it as PNG bytes. */
 export async function sceneToPng(scene: Scene, themeSource: HTMLElement): Promise<Uint8Array> {
+  const start = performance.now();
   const { svg, width, height } = scene;
   const scale = sceneScale(width, height);
   const page = svg.querySelector<HTMLElement>('foreignObject > div')!;
@@ -203,14 +218,29 @@ export async function sceneToPng(scene: Scene, themeSource: HTMLElement): Promis
   image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(
     new XMLSerializer().serializeToString(svg),
   )}`;
-  await image.decode();
   const canvas = document.createElement('canvas');
-  canvas.width = Math.round(width * scale);
-  canvas.height = Math.round(height * scale);
-  canvas.getContext('2d')!.drawImage(image, 0, 0, canvas.width, canvas.height);
-  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
-  if (!blob) throw new Error('png encoding failed');
-  return new Uint8Array(await blob.arrayBuffer());
+  try {
+    await image.decode();
+    const decoded = measureExport('decode', start);
+    canvas.width = Math.round(width * scale);
+    canvas.height = Math.round(height * scale);
+    // Export always reads the full surface back. Large GPU-backed surfaces can
+    // encode as transparent PNGs even when toBlob succeeds.
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    if (!context) throw new Error('canvas_context_unavailable');
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    if (context.isContextLost?.()) throw new Error('canvas_context_lost');
+    const drawn = measureExport('draw', decoded);
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+    if (!blob) throw new Error('png encoding failed');
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    measureExport('encode', drawn);
+    return bytes;
+  } finally {
+    // A full-size backing store can be 244 MiB. Release it before showing the picker.
+    canvas.width = 0;
+    image.removeAttribute('src');
+  }
 }
 
 /** Puts the scene on one sheet, ready for `printReaderArticle`. Remove it after printing. */

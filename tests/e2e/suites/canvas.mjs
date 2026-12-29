@@ -298,6 +298,78 @@ export const canvas = [
     },
   },
   {
+    name: 'phase2-canvas-selection-zoom',
+    checks: ['P2-17:3', 'P2-35:3', 'P2-35:5'],
+    async run(ui, app) {
+      const at = await openCanvas(ui);
+      await ui.hit('canvas-zoom-reset-btn');
+      await ui.expect('selection command hidden for empty canvas', "!!q('[role=menuitemradio]') && !id('canvas-zoom-selection')");
+      await ui.key('Escape');
+      await shape(ui, app, 'rect', at(80, 80), at(224, 176));
+      await shape(ui, app, 'rect', at(448, 256), at(640, 384));
+      await ui.ctrl('s');
+      await ui.wait(`${saveStatus}.includes('Saved') && !id('titlebar-dirty-dot')`);
+      await ui.hit('canvas-zoom-reset-btn');
+      await ui.expect('show shortcut above the zoom button', `(() => {
+        const item = id('canvas-zoom-selection');
+        return text(item).includes('Shift+2') && item.getBoundingClientRect().top >= id('notes-canvas-stage').getBoundingClientRect().top
+          && item.getBoundingClientRect().bottom <= id('canvas-zoom-reset-btn').getBoundingClientRect().top;
+      })()`);
+      await ui.hit('canvas-zoom-selection');
+      const selected = "all('[data-testid=canvas-block-shape]').find(b => id('canvas-resize-n', b))";
+      await ui.expect('center the second shape, not the full page', `(() => {
+        const r = ${selected}.getBoundingClientRect(), s = id('notes-canvas-stage').getBoundingClientRect();
+        return Math.abs(r.width - 288) < 1 && Math.abs(r.x + r.width / 2 - s.x - s.width / 2) < 1
+          && Math.abs(r.y + r.height / 2 - s.y - s.height / 2) < 1;
+      })()`);
+      const shiftDigit = async digit => {
+        for (const type of ['keyDown', 'keyUp']) {
+          await app.send('Input.dispatchKeyEvent', {
+            type, key: digit === 1 ? '!' : '@', code: 'Digit' + digit, modifiers: 8, windowsVirtualKeyCode: 48 + digit,
+          });
+        }
+      };
+      await ui.read("id('notes-canvas-stage-root').focus()");
+      await shiftDigit(1);
+      await ui.expect('Shift+1 fits both shapes', `all('[data-testid=canvas-block-shape]').every(b => {
+        const r = b.getBoundingClientRect(), s = id('notes-canvas-stage').getBoundingClientRect();
+        return r.left >= s.left && r.top >= s.top && r.right <= s.right && r.bottom <= s.bottom;
+      }) && all('[data-testid=canvas-block-shape]').length === 2`);
+      await shiftDigit(2);
+      await ui.expect('Shift+2 restores the same selection zoom', `Math.abs(${selected}.getBoundingClientRect().width - 288) < 1`);
+      for (const percent of [100, 200, 50]) {
+        await ui.hit('canvas-zoom-reset-btn');
+        await ui.click(`all('[role=menuitemradio]').find(e => text(e).trim() === '${percent}%')`);
+        await ui.expect(`ports and grips remain usable at ${percent}%`, `(() => {
+          const block = ${selected};
+          const hit = (name, w, h, fx = .5, fy = .5) => {
+            const e = id(name, block), r = e.getBoundingClientRect();
+            return (!w || Math.abs(r.width - w) < .1) && (!h || Math.abs(r.height - h) < .1)
+              && e.contains(document.elementFromPoint(r.x + fx * r.width, r.y + fy * r.height));
+          };
+          return Math.abs(block.getBoundingClientRect().width - ${192 * percent / 100}) < 1
+            && ['top','bottom','left','right'].every(p => hit('canvas-block-port-' + p, 16, 16))
+            && ['n','s'].every(p => hit('canvas-resize-' + p, 0, 8, .25))
+            && ['w','e'].every(p => hit('canvas-resize-' + p, 8, 0, .5, .25))
+            && ['nw','ne','sw'].every(p => hit('canvas-resize-' + p, 12, 12))
+            && hit('canvas-block-resize', 16, 16) && !id('titlebar-dirty-dot');
+        })()`);
+      }
+      const east = await ui.read(`(() => {
+        const r = id('canvas-resize-e', ${selected}).getBoundingClientRect();
+        return { x: r.x + r.width / 2, y: r.y + r.height / 4 };
+      })()`);
+      await drag(app, east, { x: east.x + 16, y: east.y });
+      await ui.expect('at 50% dragging the edge grows width by 32 without a connector',
+        `${selected}.offsetWidth === 224 && !id('canvas-edge-path')`);
+      const port = await ui.point(`id('canvas-block-port-right', ${selected})`);
+      await drag(app, port, { x: port.x + 96, y: port.y + 68 });
+      await ui.expect('at 50% dragging the port starts a connected note without resizing',
+        `all('[data-testid=canvas-block-shape]').some(b => b.offsetWidth === 224)
+          && !!id('canvas-edge-path') && active() === id('canvas-block-textarea')`);
+    },
+  },
+  {
     name: 'phase2-canvas-map-and-paper',
     checks: ['P2-17:3', 'P2-37:4'],
     async run(ui, app) {
@@ -655,15 +727,52 @@ export const canvas = [
       if (mounted >= 400) throw Error(`Selection mounted ${mounted} blocks; pan tasks ${ui.metrics.canvasPanTask90} ms`);
       ui.steps.push(`kept ${mounted} blocks mounted with 1,000 selected`);
 
+      // Sample the decoded file at 1/4 logical size, including offscreen cells.
+      // A lost GPU surface can produce a valid, full-size, completely blank file.
+      await ui.read(`(() => {
+        window.qaInspectPng = bitmap => {
+          const preview = document.createElement('canvas');
+          preview.width = (39 * 260 + 220 + 96) / 4;
+          preview.height = (24 * 160 + 100 + 96) / 4;
+          const ctx = preview.getContext('2d', { willReadFrequently: true });
+          ctx.drawImage(bitmap, 0, 0, preview.width, preview.height);
+          const pixels = new Uint32Array(ctx.getImageData(0, 0, preview.width, preview.height).data.buffer);
+          const hasInk = i => {
+            const left = (48 + (i % 40) * 260) / 4;
+            const top = (48 + Math.floor(i / 40) * 160) / 4;
+            for (let y = 1; y < 24; y++) {
+              for (let x = 1; x < 54; x++) {
+                if (pixels[(top + y) * preview.width + left + x] !== pixels[0]) return true;
+              }
+            }
+            return false;
+          };
+          window.qaPaintedBlocks = Array.from({ length: 1000 }, (_, i) => i).filter(hasInk).length;
+        };
+      })()`);
       app.pick('pick_directory_uri', app.fixture('.'));
       const started = performance.now();
       await ui.click(`id('canvas-more-menu-btn')`);
       await ui.click(`id('canvas-export-png-btn')`);
-      await ui.wait(`window.qaPng || id('canvas-notice-error')`, 'large PNG', 60000);
+      // Poll only for completion. Returning the whole data URL here would transfer it twice.
+      await ui.wait(`(!!window.qaPng && !!id('canvas-notice-info')) || !!id('canvas-notice-error')`, 'large PNG', 60000);
+      if (await ui.read("!!id('canvas-notice-error')")) throw Error('Large page could not be exported');
       ui.metrics.canvasExport1000 = Math.round(performance.now() - started);
+      const timings = await ui.read(`Object.fromEntries(performance.getEntriesByType('measure')
+        .filter(e => e.name.startsWith('ov:canvas:export:')).map(e => [e.name.split(':').at(-1), e.duration]))`);
+      for (const phase of ['scene', 'decode', 'draw', 'encode', 'save']) {
+        if (!Number.isFinite(timings[phase])) throw Error(`Missing PNG phase: ${phase}`);
+        ui.metrics['canvasExport.' + phase] = timings[phase];
+      }
+      ui.metrics.canvasExportBridge = await ui.read('window.qaPng.bridgeMs');
+      await ui.expect('high resolution output retains the full scene',
+        'window.qaPng.width > 10000 && window.qaPng.height > 3900 && !!id("canvas-notice-info")');
       const png = await ui.read('window.qaPng?.data');
       if (!png) throw Error('Large page could not be exported');
       await writeFile(generated('canvas-large.png'), Buffer.from(png.split(',')[1], 'base64'));
+      const painted = await ui.read('window.qaPaintedBlocks');
+      if (painted !== 1000) throw Error(`Only ${painted}/1000 exported regions contain ink`);
+      ui.steps.push('all 1,000 block regions contain ink');
       await ui.expect('mounts only the view again afterwards', `all('[data-block-id]').length < 400`);
 
       await ui.read(`(() => { window.print = () => { window.qaSheet = q('.ov-canvas-print').cloneNode(true); window.dispatchEvent(new Event('afterprint')); }; })()`);

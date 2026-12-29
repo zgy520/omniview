@@ -24,6 +24,13 @@ export function CanvasResizeHandles({ handles, onStart }: CanvasResizeHandlesPro
       key={handle}
       role="presentation"
       data-testid={`canvas-resize-${handle}`}
+      style={{
+        scale: handle === 'n' || handle === 's'
+          ? '1 var(--canvas-grip-scale, 1)'
+          : handle === 'e' || handle === 'w'
+            ? 'var(--canvas-grip-scale, 1) 1'
+            : 'var(--canvas-grip-scale, 1)',
+      }}
       onMouseDown={(ev) => onStart(ev, handle)}
       className={`pointer-events-auto absolute ${HANDLE_CLASS[handle]}`}
     />
