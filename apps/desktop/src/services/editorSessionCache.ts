@@ -40,6 +40,8 @@ export interface CachedEditorSession {
   indentKind?: 'spaces' | 'tabs';
   tabSize?: 2 | 4;
   autoSave: boolean;
+  languageOverride?: string | null;
+  showWhitespace?: boolean;
   /** Opaque CodeMirror `EditorState` saved on unmount to preserve Undo/Redo & selection. */
   opaqueEditorState?: unknown;
   /** Exact CodeMirror `Compartment` instances bound inside `opaqueEditorState`. */

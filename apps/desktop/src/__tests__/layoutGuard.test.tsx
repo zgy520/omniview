@@ -2986,8 +2986,13 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       locale,
     );
     await screen.findByTestId('lightweight-text-editor');
+    fireEvent.click(screen.getByTestId('editor-find-btn'));
+    await screen.findByTestId('editor-search-panel');
     fireEvent.click(screen.getByTestId('editor-md-preview-toggle'));
     await screen.findByTestId('editor-md-preview');
+    fireEvent.click(screen.getByTestId('editor-more-menu-btn'));
+    fireEvent.click(screen.getByTestId('editor-transforms-toggle'));
+    await screen.findByTestId('editor-transforms-list');
     assertNoLayoutViolations();
     unmount();
     clearAllEditorSessionCaches();

@@ -58,6 +58,23 @@ const EXT_TO_LANGUAGE: Record<string, EditorLanguageId> = {
   sql: 'sql',
 };
 
+export const ALL_EDITOR_LANGUAGES: readonly EditorLanguageId[] = [
+  'plain',
+  'markdown',
+  'json',
+  'yaml',
+  'xml',
+  'toml',
+  'ini',
+  'javascript',
+  'typescript',
+  'html',
+  'css',
+  'rust',
+  'python',
+  'sql',
+];
+
 const LANGUAGE_LABELS: Record<EditorLanguageId, string> = {
   plain: '',
   markdown: 'Markdown',
@@ -98,16 +115,25 @@ export function resolveLanguageLabel(lang: EditorLanguageId, plainLabel: string)
   return lang === 'plain' ? plainLabel : LANGUAGE_LABELS[lang];
 }
 
-export function resolveConfigKind(fileName: string): EditorConfigKind | null {
-  const ext = extractFileExtension(fileName);
-  if (ext === 'jsonl' || ext === 'ndjson' || ext === 'jsonc') {
-    return null;
+export function resolveConfigKindForLanguage(
+  lang: EditorLanguageId,
+  fileName: string,
+  manualOverride = false,
+): EditorConfigKind | null {
+  if (!manualOverride) {
+    const ext = extractFileExtension(fileName);
+    if (ext === 'jsonl' || ext === 'ndjson' || ext === 'jsonc') {
+      return null;
+    }
   }
-  const lang = resolveEditorLanguage(fileName);
   if (lang === 'json' || lang === 'yaml' || lang === 'xml' || lang === 'toml' || lang === 'ini') {
     return lang;
   }
   return null;
+}
+
+export function resolveConfigKind(fileName: string): EditorConfigKind | null {
+  return resolveConfigKindForLanguage(resolveEditorLanguage(fileName), fileName, false);
 }
 
 /**

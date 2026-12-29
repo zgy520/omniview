@@ -4,18 +4,26 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Compartment, EditorState, type Text } from '@codemirror/state';
 import {
+  crosshairCursor,
   drawSelection,
   EditorView,
   highlightActiveLine,
   highlightActiveLineGutter,
+  highlightSpecialChars,
+  highlightWhitespace,
   keymap,
   lineNumbers,
+  rectangularSelection,
 } from '@codemirror/view';
 import {
+  copyLineDown,
   defaultKeymap,
+  deleteLine,
   history,
   historyKeymap,
   indentWithTab,
+  moveLineDown,
+  moveLineUp,
   redo,
   redoDepth,
   selectAll,
@@ -95,10 +103,16 @@ import {
 import { EditorConflictModal } from './EditorConflictModal';
 import { editorBytes } from './editorBytes';
 import {
+  createEditorSearchExtension,
+  openReplacePanel,
+  type EditorSearchLabels,
+} from './editorSearchPanel';
+import {
+  ALL_EDITOR_LANGUAGES,
   type EditorLanguageId,
   loadLanguageExtension,
   omniHighlightStyle,
-  resolveConfigKind,
+  resolveConfigKindForLanguage,
   resolveEditorLanguage,
   resolveLanguageLabel,
 } from './languageLoader';
@@ -109,6 +123,17 @@ import {
   toggleMarkdownWrap,
   type MarkdownHeadingItem,
 } from './markdownHelpers';
+import {
+  computeSelectionStats,
+  convertCase,
+  convertIndentation,
+  deduplicateLines,
+  joinLines,
+  removeEmptyLines,
+  sortLines,
+  trimTrailingWhitespace,
+  type EditorSelectionStats,
+} from './textTransforms';
 
 export interface LightweightEditorProps {
   viewId: string;
@@ -153,6 +178,22 @@ const AUTO_SAVE_DEBOUNCE_MS = 1500;
 const MIN_FONT_SIZE = 10;
 const MAX_FONT_SIZE = 28;
 const DEFAULT_FONT_SIZE = 13;
+
+const LANGUAGE_DEFAULT_EXT: Partial<Record<EditorLanguageId, string>> = {
+  markdown: 'md',
+  json: 'json',
+  yaml: 'yaml',
+  xml: 'xml',
+  toml: 'toml',
+  ini: 'ini',
+  javascript: 'js',
+  typescript: 'ts',
+  html: 'html',
+  css: 'css',
+  rust: 'rs',
+  python: 'py',
+  sql: 'sql',
+};
 
 const editorTheme = EditorView.theme({
   '&': {
@@ -284,6 +325,7 @@ export function LightweightTextEditor({
         phrases?: Compartment;
         indent?: Compartment;
         mdKeymap?: Compartment;
+        whitespace?: Compartment;
       }
     | undefined;
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -320,6 +362,10 @@ export function LightweightTextEditor({
   if (!mdKeymapCompartmentRef.current) {
     mdKeymapCompartmentRef.current = cachedCompartments?.mdKeymap ?? new Compartment();
   }
+  const whitespaceCompartmentRef = useRef<Compartment | null>(null);
+  if (!whitespaceCompartmentRef.current) {
+    whitespaceCompartmentRef.current = cachedCompartments?.whitespace ?? new Compartment();
+  }
   const [editorCtxMenu, setEditorCtxMenu] = useState<{
     x: number;
     y: number;
@@ -347,6 +393,13 @@ export function LightweightTextEditor({
     lines: 1,
     bytes: 0,
   });
+  const [selectionStats, setSelectionStats] = useState<EditorSelectionStats>({
+    hasSelection: false,
+    chars: 0,
+    words: 0,
+    lines: 0,
+    cursorCount: 1,
+  });
   const [docTick, setDocTick] = useState(0);
   const [diagnostics, setDiagnostics] = useState<EditorDiagnostic[]>([]);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
@@ -363,7 +416,12 @@ export function LightweightTextEditor({
   );
   const [tabSize, setTabSize] = useState<2 | 4>(cachedSession?.tabSize ?? defaultPrefs.tabSize);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [transformsOpen, setTransformsOpen] = useState(false);
   const [autoSave, setAutoSave] = useState(cachedSession?.autoSave ?? defaultPrefs.autoSave);
+  const [showWhitespace, setShowWhitespace] = useState(cachedSession?.showWhitespace ?? false);
+  const [languageOverride, setLanguageOverride] = useState<EditorLanguageId | null>(
+    (cachedSession?.languageOverride as EditorLanguageId | null | undefined) ?? null,
+  );
   const prevGlobalPrefsRef = useRef(editorPrefs);
   useEffect(() => {
     const prev = prevGlobalPrefsRef.current;
@@ -402,8 +460,55 @@ export function LightweightTextEditor({
     truncated: boolean;
   } | null>(null);
 
-  const language: EditorLanguageId = useMemo(() => resolveEditorLanguage(title), [title]);
-  const configKind = useMemo(() => resolveConfigKind(title), [title]);
+  const detectedLanguage: EditorLanguageId = useMemo(() => resolveEditorLanguage(title), [title]);
+  const language: EditorLanguageId = languageOverride ?? detectedLanguage;
+  const configKind = useMemo(
+    () => resolveConfigKindForLanguage(language, title, languageOverride !== null),
+    [language, languageOverride, title],
+  );
+  const showWhitespaceRef = useRef(showWhitespace);
+  showWhitespaceRef.current = showWhitespace;
+  const languageOverrideRef = useRef(languageOverride);
+  languageOverrideRef.current = languageOverride;
+
+  const searchLabelsRef = useRef<EditorSearchLabels>({
+    findPlaceholder: '',
+    replacePlaceholder: '',
+    prev: '',
+    next: '',
+    replace: '',
+    replaceAll: '',
+    matchCase: '',
+    wholeWord: '',
+    regexp: '',
+    inSelection: '',
+    inSelectionBtn: '',
+    close: '',
+    invalidRegex: '',
+    noMatches: '',
+    matchCount: () => '',
+  });
+  searchLabelsRef.current = {
+    findPlaceholder: t('editor.cm_find'),
+    replacePlaceholder: t('editor.cm_replace'),
+    prev: t('editor.cm_previous'),
+    next: t('editor.cm_next'),
+    replace: t('editor.cm_replace'),
+    replaceAll: t('editor.cm_replace_all'),
+    matchCase: t('editor.cm_match_case'),
+    wholeWord: t('editor.cm_by_word'),
+    regexp: t('editor.cm_regexp'),
+    inSelection: t('editor.search_in_selection'),
+    inSelectionBtn: t('editor.search_in_selection_btn'),
+    close: t('editor.cm_close'),
+    invalidRegex: t('editor.search_invalid_regex'),
+    noMatches: t('editor.search_no_matches'),
+    matchCount: (current, total, capped) =>
+      t(capped ? 'editor.search_match_count_capped' : 'editor.search_match_count', {
+        current,
+        total,
+      }),
+  };
 
   const uriRef = useRef(uri);
   uriRef.current = uri;
@@ -617,6 +722,10 @@ export function LightweightTextEditor({
         setConflict(null);
         setUri(res.uri);
         setTitle(res.title);
+        if (languageOverrideRef.current && resolveEditorLanguage(res.title) === languageOverrideRef.current) {
+          languageOverrideRef.current = null;
+          setLanguageOverride(null);
+        }
         setMissing(false);
         setDirty(!clean);
         dirtyRef.current = !clean;
@@ -629,6 +738,7 @@ export function LightweightTextEditor({
           dirty: !clean,
           savedAny: true,
           cleanBaseline: nextBaseline,
+          languageOverride: languageOverrideRef.current,
         });
         notifyDirtyGuardChanged();
         entry.onSavedUri?.(res.uri, res.title, res.size_bytes);
@@ -652,7 +762,16 @@ export function LightweightTextEditor({
       const view = cmRef.current;
       if (!view) return false;
       try {
-        const targetUri = presetUri ?? (await editorClient.pickSaveUri(titleRef.current));
+        let suggestedName = titleRef.current;
+        if (!uriRef.current && languageOverrideRef.current) {
+          const ext = LANGUAGE_DEFAULT_EXT[languageOverrideRef.current];
+          if (ext) {
+            const dot = suggestedName.lastIndexOf('.');
+            const stem = dot > 0 ? suggestedName.slice(0, dot) : suggestedName;
+            suggestedName = `${stem}.${ext}`;
+          }
+        }
+        const targetUri = presetUri ?? (await editorClient.pickSaveUri(suggestedName));
         // A detached editor can no longer supply the buffer or acknowledge the save.
         if (!targetUri || view !== cmRef.current) return false;
         return persist(targetUri, forceOverwrite);
@@ -689,13 +808,19 @@ export function LightweightTextEditor({
           bracketMatching(),
           foldGutter(),
           drawSelection(),
+          rectangularSelection(),
+          crosshairCursor(),
           highlightSelectionMatches(),
           EditorState.allowMultipleSelections.of(true),
           syntaxHighlighting(omniHighlightStyle),
+          createEditorSearchExtension(() => searchLabelsRef.current),
           ariaLabelCompartmentRef.current!.of(
             EditorView.contentAttributes.of({ 'aria-label': title }),
           ),
           wrapCompartmentRef.current!.of([]),
+          whitespaceCompartmentRef.current!.of(
+            showWhitespaceRef.current ? [highlightWhitespace(), highlightSpecialChars()] : [],
+          ),
           fontSizeCompartmentRef.current!.of(
             EditorView.theme({ '&': { fontSize: `${defaultPrefs.fontSize}px` } }),
           ),
@@ -731,6 +856,8 @@ export function LightweightTextEditor({
             { key: 'Mod-/', run: toggleComment },
             { key: 'Mod-d', run: selectNextOccurrence },
             { key: 'Mod-g', run: gotoLine },
+            { key: 'Mod-h', run: openReplacePanel },
+            { key: 'Mod-j', run: joinLines },
             ...defaultKeymap,
             ...historyKeymap,
             ...searchKeymap,
@@ -763,6 +890,7 @@ export function LightweightTextEditor({
             lines: v.state.doc.lines,
             bytes: v.state.field(editorBytes),
           });
+          setSelectionStats(computeSelectionStats(v.state));
           setHistoryDepth({
             undo: undoDepth(v.state),
             redo: redoDepth(v.state),
@@ -794,6 +922,7 @@ export function LightweightTextEditor({
       lines: view.state.doc.lines,
       bytes: view.state.field(editorBytes),
     });
+    setSelectionStats(computeSelectionStats(view.state));
     setHistoryDepth({
       undo: undoDepth(view.state),
       redo: redoDepth(view.state),
@@ -820,6 +949,8 @@ export function LightweightTextEditor({
         indentKind: indentKindRef.current,
         tabSize: tabSizeRef.current,
         autoSave: autoSaveRef.current,
+        showWhitespace: showWhitespaceRef.current,
+        languageOverride: languageOverrideRef.current,
         cleanBaseline: cleanBaselineRef.current,
         opaqueEditorState: view.state,
         opaqueCompartments: {
@@ -830,6 +961,7 @@ export function LightweightTextEditor({
           phrases: phrasesCompartmentRef.current!,
           indent: indentCompartmentRef.current!,
           mdKeymap: mdKeymapCompartmentRef.current!,
+          whitespace: whitespaceCompartmentRef.current!,
         },
       });
       view.destroy();
@@ -1041,6 +1173,22 @@ export function LightweightTextEditor({
 
   useEffect(() => {
     const view = cmRef.current;
+    const compartment = whitespaceCompartmentRef.current;
+    if (!view || !compartment) return;
+    try {
+      view.dispatch({
+        effects: compartment.reconfigure(
+          showWhitespace ? [highlightWhitespace(), highlightSpecialChars()] : [],
+        ),
+      });
+    } catch {
+      // Restored state may predate whitespaceCompartment; ignore safely.
+    }
+    updateEditorSessionCache(draftId, { showWhitespace });
+  }, [draftId, showWhitespace]);
+
+  useEffect(() => {
+    const view = cmRef.current;
     const compartment = fontSizeCompartmentRef.current;
     if (!view || !compartment) return;
     view.dispatch({
@@ -1156,6 +1304,25 @@ export function LightweightTextEditor({
       }
     };
   }, [currentContent, docTick, draftId, language, mdPreviewOpen]);
+
+  const jumpToLineNumber = useCallback((line: number) => {
+    const view = cmRef.current;
+    if (!view) return;
+    const clampedLine = Math.max(1, Math.min(line, view.state.doc.lines));
+    const lineObj = view.state.doc.line(clampedLine);
+    view.dispatch({
+      selection: { anchor: lineObj.from },
+      effects: EditorView.scrollIntoView(lineObj.from, { y: 'center' }),
+    });
+    view.focus();
+  }, []);
+
+  const runTransform = useCallback((fn: (view: EditorView) => boolean) => {
+    const view = cmRef.current;
+    if (!view) return;
+    fn(view);
+    view.focus();
+  }, []);
 
   const jumpToDiagnostic = useCallback((diag: EditorDiagnostic) => {
     const view = cmRef.current;
@@ -1554,6 +1721,121 @@ export function LightweightTextEditor({
         group: t('shortcuts.group_editor'),
         run: () => setWordWrap((prev) => !prev),
       },
+      {
+        id: 'editor.find_replace',
+        label: t('editor.find_replace'),
+        shortcut: 'Ctrl+H',
+        group: t('shortcuts.group_editor'),
+        run: () => {
+          if (cmRef.current) openReplacePanel(cmRef.current);
+        },
+      },
+      {
+        id: 'editor.show_whitespace',
+        label: t('editor.show_whitespace'),
+        group: t('shortcuts.group_editor'),
+        run: () => setShowWhitespace((prev) => !prev),
+      },
+      {
+        id: 'editor.line_move_up',
+        label: t('editor.line_move_up'),
+        shortcut: 'Alt+↑',
+        group: t('shortcuts.group_editor'),
+        run: () => runTransform((v) => moveLineUp(v)),
+      },
+      {
+        id: 'editor.line_move_down',
+        label: t('editor.line_move_down'),
+        shortcut: 'Alt+↓',
+        group: t('shortcuts.group_editor'),
+        run: () => runTransform((v) => moveLineDown(v)),
+      },
+      {
+        id: 'editor.line_duplicate',
+        label: t('editor.line_duplicate'),
+        shortcut: 'Shift+Alt+↓',
+        group: t('shortcuts.group_editor'),
+        run: () => runTransform((v) => copyLineDown(v)),
+      },
+      {
+        id: 'editor.line_delete',
+        label: t('editor.line_delete'),
+        group: t('shortcuts.group_editor'),
+        run: () => runTransform((v) => deleteLine(v)),
+      },
+      {
+        id: 'editor.transform_join_lines',
+        label: t('editor.transform_join_lines'),
+        shortcut: 'Ctrl+J',
+        group: t('shortcuts.group_editor'),
+        run: () => runTransform((v) => joinLines(v)),
+      },
+      {
+        id: 'editor.transform_sort_asc',
+        label: t('editor.transform_sort_asc'),
+        group: t('shortcuts.group_editor'),
+        run: () => runTransform((v) => sortLines(v, 'asc', i18n.language)),
+      },
+      {
+        id: 'editor.transform_sort_desc',
+        label: t('editor.transform_sort_desc'),
+        group: t('shortcuts.group_editor'),
+        run: () => runTransform((v) => sortLines(v, 'desc', i18n.language)),
+      },
+      {
+        id: 'editor.transform_sort_numeric',
+        label: t('editor.transform_sort_numeric'),
+        group: t('shortcuts.group_editor'),
+        run: () => runTransform((v) => sortLines(v, 'numeric', i18n.language)),
+      },
+      {
+        id: 'editor.transform_dedupe',
+        label: t('editor.transform_dedupe'),
+        group: t('shortcuts.group_editor'),
+        run: () => runTransform((v) => deduplicateLines(v)),
+      },
+      {
+        id: 'editor.transform_remove_empty',
+        label: t('editor.transform_remove_empty'),
+        group: t('shortcuts.group_editor'),
+        run: () => runTransform((v) => removeEmptyLines(v)),
+      },
+      {
+        id: 'editor.transform_trim_ws',
+        label: t('editor.transform_trim_ws'),
+        group: t('shortcuts.group_editor'),
+        run: () => runTransform((v) => trimTrailingWhitespace(v)),
+      },
+      {
+        id: 'editor.transform_upper',
+        label: t('editor.transform_upper'),
+        group: t('shortcuts.group_editor'),
+        run: () => runTransform((v) => convertCase(v, 'upper', i18n.language)),
+      },
+      {
+        id: 'editor.transform_lower',
+        label: t('editor.transform_lower'),
+        group: t('shortcuts.group_editor'),
+        run: () => runTransform((v) => convertCase(v, 'lower', i18n.language)),
+      },
+      {
+        id: 'editor.transform_title',
+        label: t('editor.transform_title'),
+        group: t('shortcuts.group_editor'),
+        run: () => runTransform((v) => convertCase(v, 'title', i18n.language)),
+      },
+      {
+        id: 'editor.transform_indent_spaces',
+        label: t('editor.transform_indent_spaces'),
+        group: t('shortcuts.group_editor'),
+        run: () => runTransform((v) => convertIndentation(v, 'spaces', tabSizeRef.current)),
+      },
+      {
+        id: 'editor.transform_indent_tabs',
+        label: t('editor.transform_indent_tabs'),
+        group: t('shortcuts.group_editor'),
+        run: () => runTransform((v) => convertIndentation(v, 'tabs', tabSizeRef.current)),
+      },
       ...(language === 'markdown'
         ? [
             {
@@ -1616,7 +1898,7 @@ export function LightweightTextEditor({
       unregKey();
       unregCmd();
     };
-  }, [configKind, docId, handleExcerptToCanvas, handleFormatJson, handleSave, handleSaveAs, handleViewDiff, language, onExitToReadOnly, t, uri]);
+  }, [configKind, docId, handleExcerptToCanvas, handleFormatJson, handleSave, handleSaveAs, handleViewDiff, i18n.language, language, onExitToReadOnly, runTransform, t, uri]);
 
   // Only the engine knows the precise byte layout of mixed line endings, BOMs and GB18030.
   const showStoredSize = uri !== null && !missing && !dirty && savedSizeBytes !== undefined;
@@ -1818,6 +2100,72 @@ export function LightweightTextEditor({
             <button
               type="button"
               role="menuitemcheckbox"
+              aria-checked={showWhitespace}
+              data-testid="editor-whitespace-toggle"
+              onClick={() => {
+                setShowWhitespace((prev) => !prev);
+                setMoreMenuOpen(false);
+              }}
+              className={`ov-menu-item justify-between gap-2 ${showWhitespace ? 'ov-menu-item-active' : ''}`}
+            >
+              <span className="truncate">{t('editor.show_whitespace')}</span>
+              {showWhitespace && <IconCheck size={12} className="shrink-0" />}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              aria-expanded={transformsOpen}
+              data-testid="editor-transforms-toggle"
+              onClick={() => setTransformsOpen((prev) => !prev)}
+              className="ov-menu-item justify-between gap-2"
+            >
+              <span className="truncate">{t('editor.transforms_group')}</span>
+              <span className="shrink-0 text-[10px] text-[var(--ov-muted)]" aria-hidden="true">
+                {transformsOpen ? '▾' : '▸'}
+              </span>
+            </button>
+            {transformsOpen && (
+              <div
+                data-testid="editor-transforms-list"
+                className="max-h-48 overflow-auto border-y border-[var(--ov-border-subtle)] bg-[var(--ov-bg)]/40 py-0.5 ps-2"
+              >
+                {(
+                  [
+                    ['sort-asc', t('editor.transform_sort_asc'), (v: EditorView) => sortLines(v, 'asc', i18n.language)],
+                    ['sort-desc', t('editor.transform_sort_desc'), (v: EditorView) => sortLines(v, 'desc', i18n.language)],
+                    ['sort-numeric', t('editor.transform_sort_numeric'), (v: EditorView) => sortLines(v, 'numeric', i18n.language)],
+                    ['dedupe', t('editor.transform_dedupe'), (v: EditorView) => deduplicateLines(v)],
+                    ['remove-empty', t('editor.transform_remove_empty'), (v: EditorView) => removeEmptyLines(v)],
+                    ['trim-ws', t('editor.transform_trim_ws'), (v: EditorView) => trimTrailingWhitespace(v)],
+                    ['join-lines', t('editor.transform_join_lines'), (v: EditorView) => joinLines(v)],
+                    ['upper', t('editor.transform_upper'), (v: EditorView) => convertCase(v, 'upper', i18n.language)],
+                    ['lower', t('editor.transform_lower'), (v: EditorView) => convertCase(v, 'lower', i18n.language)],
+                    ['title', t('editor.transform_title'), (v: EditorView) => convertCase(v, 'title', i18n.language)],
+                    ['indent-spaces', t('editor.transform_indent_spaces'), (v: EditorView) => convertIndentation(v, 'spaces', tabSizeRef.current)],
+                    ['indent-tabs', t('editor.transform_indent_tabs'), (v: EditorView) => convertIndentation(v, 'tabs', tabSizeRef.current)],
+                  ] as const
+                ).map(([id, label, action]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    role="menuitem"
+                    data-testid={`editor-transform-${id}`}
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      setTransformsOpen(false);
+                      runTransform(action);
+                    }}
+                    className="ov-menu-item gap-2 text-[11px]"
+                  >
+                    <span className="truncate">{label}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="ov-menu-separator" />
+            <button
+              type="button"
+              role="menuitemcheckbox"
               aria-checked={autoSave}
               data-testid="editor-autosave-toggle"
               title={t('editor.auto_save_hint')}
@@ -1952,7 +2300,14 @@ export function LightweightTextEditor({
           className="min-h-0 min-w-0 flex-1 overflow-hidden"
         />
         {language === 'markdown' && mdPreviewOpen && (
-          <MarkdownSplitPreview html={mdHtml} activeLine={cursor.line} docId={docId} loading={mdLoading} />
+          <MarkdownSplitPreview
+            html={mdHtml}
+            activeLine={cursor.line}
+            docId={docId}
+            loading={mdLoading}
+            fontSize={fontSize}
+            onJumpToLine={jumpToLineNumber}
+          />
         )}
       </div>
 
@@ -2196,6 +2551,29 @@ export function LightweightTextEditor({
               bytes: showStoredSize ? savedSizeBytes : cursor.bytes,
             })}
           </span>
+          {(selectionStats.hasSelection || selectionStats.cursorCount > 1) && (
+            <span
+              data-testid="editor-selection-stats"
+              className="ov-num min-w-0 truncate text-[11px] text-[var(--ov-muted)]"
+            >
+              {selectionStats.hasSelection
+                ? selectionStats.words !== null
+                  ? t('editor.selection_stats', {
+                      chars: selectionStats.chars,
+                      words: selectionStats.words,
+                      lines: selectionStats.lines,
+                    })
+                  : t('editor.selection_stats_large', {
+                      chars: selectionStats.chars,
+                      lines: selectionStats.lines,
+                    })
+                : ''}
+              {selectionStats.hasSelection && selectionStats.cursorCount > 1 ? ' · ' : ''}
+              {selectionStats.cursorCount > 1
+                ? t('editor.multi_cursors', { count: selectionStats.cursorCount })
+                : ''}
+            </span>
+          )}
           {configKind && (
             <button
               type="button"
@@ -2260,9 +2638,25 @@ export function LightweightTextEditor({
               ? t('editor.indent_tabs_count', { count: tabSize })
               : t('editor.indent_spaces_count', { count: tabSize })}
           </button>
-          <span data-testid="editor-language-badge" className="shrink-0">
-            {resolveLanguageLabel(language, t('editor.lang_plain'))}
-          </span>
+          <select
+            aria-label={t('editor.language')}
+            data-testid="editor-language-badge"
+            value={language}
+            onChange={(e) => {
+              const nextLang = e.target.value as EditorLanguageId;
+              const override = nextLang === detectedLanguage ? null : nextLang;
+              languageOverrideRef.current = override;
+              setLanguageOverride(override);
+              updateEditorSessionCache(draftId, { languageOverride: override });
+            }}
+            className="h-5 rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] px-1 text-[10px] text-[var(--ov-fg)]"
+          >
+            {ALL_EDITOR_LANGUAGES.map((langId) => (
+              <option key={langId} value={langId}>
+                {resolveLanguageLabel(langId, t('editor.lang_plain'))}
+              </option>
+            ))}
+          </select>
           <span className="shrink-0">{dirty ? t('editor.unsaved') : t('editor.saved')}</span>
         </div>
       </ViewerStatusItems>

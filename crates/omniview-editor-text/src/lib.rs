@@ -1434,6 +1434,8 @@ mod tests {
         let res = markdown::render_markdown_preview(md);
         assert!(res.block_count >= 4);
         assert!(res.html.contains("data-source-line=\"1\""));
+        assert!(res.html.contains("data-source-line=\"3\""));
+        assert!(res.html.contains("data-source-line=\"5\""));
         assert!(res.html.contains("<math"));
         assert!(
             !res.html.to_ascii_lowercase().contains("<script"),
