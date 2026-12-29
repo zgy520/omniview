@@ -2,6 +2,8 @@
 
 在 Windows Release 上集中复核。记录版本、环境、失败步骤及实际表现。仅勾选亲自验证通过的项。任务进度和验收结论见[阶段总表](phase1-roadmap.md)。涉及清空、移动文件或退出时使用隔离配置和测试副本。
 
+**空框不代表没测过。** 先查 [AI 逐项验证记录](#ai-evidence)：[合并前 19 项](#ai-merge) · [工作区与查看器](#ai-readers) · [目录](#ai-explorer) · [日志与页签](#ai-logs) · [桌面与发布](#ai-shell) · [文件、编辑和笔记](#ai-p2)。已核实的步骤可以跳过，勾选框留给本人签收。
+
 **时间有限时先看这里。** [无头用户路径](../tests/e2e/README.md)直接关联下方原检查项；本轮测试证据和未测范围见[总表](phase1-roadmap.md#headless-journeys)。报告里的 `checks` 只表示相关，具体核到哪一步看 `steps`，不用手动重复已经核实的操作。以下索引不另增勾选项。
 
 | 需要谁做 | 集中复核路径 | 人工判断重点 |
@@ -1419,3 +1421,341 @@
 
 - [ ] **R7**：页面远处放一张长图，在当前分区连续摘录五条，记录能否找到新卡片，以及提示中的「转到卡片」是否可用。
 - [ ] **R9**：同一文件左右双开，各查不同的词，在一栏打开菜单后摘录，随即切换笔记页。核对摘录的来源位置和目标页。
+
+---
+
+<a id="ai-evidence"></a>
+## AI 逐项验证记录 · 2026-12-29
+
+**合并复核先看两处**：[19 项合并检查](#ai-merge)尚无整项真机通过记录；[文件拖放](#ai-p2)在 `P2-03:2` 和 `P2-46:6` 各有一项失败，指向同一个 Windows 问题。
+
+按 [E2E 清单编号规则](../tests/e2e/support/report.mjs) 查找：`P2-42:4` 是 P2-42 下第 4 个框。表中 `1–3` 包含两端；同编号续排（如 P2-41 补修是 7–9），组合编号以 `+` 连接。每项只列一次，先看状态，再看具体测到哪一步。
+
+| 标注 | 证据范围 |
+| --- | --- |
+| 真机通过 | AI 操作 Windows 桌面程序，记录支持该项主要操作和预期。仅指所测版本和样本。 |
+| 真机部分 | 实机只核实了列出的步骤，仍有条件待验。 |
+| 仅自动化 | 有通过的浏览器、组件、引擎、契约测试或构建检查。只认列出的断言，未确认整项真机通过。 |
+| 未测 | 缺少该操作的可核实结果，含未具备条件、暂缓或未触发的分支。 |
+| 真机失败 | 实机有反例，后续没有修复通过的记录。 |
+
+**证据截至 `926a6480`。** 历史结果按 [Phase 1](phase1-roadmap.md#headless-journeys) 和 [Phase 2](phase2-roadmap.md#phase2-editor-selection) 各次测试的版本引用，含 P2-47 分批通过的 171 条浏览器路径。12 月 29 日首次重跑在浏览器或测试桥启动时阻塞，重跑时 `report.json` 已替换前一晚 118/118 的报告；第二次核对时计划 173 条，写入 105 条、通过 105 条，**未取得本轮全量通过结果**。另有 12 月 28 日的 `selection.json`（26/26），不跨批相加。可按[复跑说明](../tests/e2e/README.md)搜索表内场景名，核对 `steps`；`checks` 关联、代码存在或整包自测通过均不能单独证明某一步通过。无头测试中的剪贴板、选框、打印和窗口替身不算原生操作。
+
+<a id="ai-merge"></a>
+### 合并前：P2-12～P2-15
+
+[合并条件](https://github.com/zgy520/omniview/blob/926a6480/docs/phase2-roadmap.md#L112-L115)中的 19 项：**2 项真机部分验证、16 项仅有自动化证据、1 项未测**。另需保留升级备份；执行 SQL、从旧库启动新版、用旧版恢复备份是三件不同的事。
+
+| 编号 | 序号与状态 | 已有依据 → 还需核对 |
+| --- | --- | --- |
+| P2-12 | 1 仅自动化 | [附件测试][notes]保护共享与外链文件，[P2-32](phase2-roadmap.md#p2-32) 验证图片随页面恢复。待同图跨两页依次删除、恢复并核对外链视频原件。 |
+| P2-12 | 2 仅自动化 | [附件测试][notes]覆盖托管和外链字节范围。待 >64 MiB MP4 的真实 `HEAD`、无 Range 首段 `206`、拖动和内存。 |
+| P2-12 | 3 仅自动化 | [phase2-notes-canvas][flows] 核对打开、输入和 Esc；[阅读顺序](phase2-roadmap.md#phase2-reading-order)另测查找顺序。待离屏多类型块、反向跳转、高亮和还焦。 |
+| P2-12 | 4 真机部分 | [真机导出][win46]核对整本缺件提示；[roundtrips][flows] 验证侧栏两种导出和文件内容。待窄侧栏滚动后菜单可达及无缺件成功提示。 |
+| P2-12 | 5 仅自动化 | [页签测试](../apps/desktop/src/__tests__/openTabsBar.test.tsx)核对方向键更新活动项。待 WebView2 正反向 Tab 循环与选中态同步。 |
+| P2-12 | 6 未测 | [Package D](https://github.com/zgy520/omniview/blob/926a6480/docs/phase2-roadmap.md#L285-L286) 记载图标替换，未见逐格式目视结果。 |
+| P2-13 | 1 仅自动化 | [synergy][flows] 核对切签保留正文与脏标、后台改名、语言切换、保存。待原生跨标签撤销栈。 |
+| P2-13 | 2 仅自动化 | [synergy][flows] 与[存储测试][store]覆盖复制图片、删原块留副本。待音视频播放、跨页共享文件；按 [P2-32](phase2-roadmap.md#p2-32) 删除页面不再立即清理附件。 |
+| P2-13 | 3 仅自动化 | [synergy][flows] 核对落在第 2 页，[跨视图回跳](phase2-roadmap.md#phase2-integration-review)核对第 2 行第 4 列。待第 40 行完整往返。 |
+| P2-13 | 4 仅自动化 | [synergy][flows] 核对侧栏查找、保存菜单和命令面板。待仅缩放后关闭、四向连接桩与菜单缩放。 |
+| P2-13 | 5 仅自动化 | [synergy][flows] 核对新草稿转正式文件及重载。默认打开、定位、复制路径现从标签右键验，另核对相对图片。 |
+| P2-13 | 6 仅自动化 | [synergy][flows] 核对撤销加粗、退出待办、跨标签改名撤销重做。待外链缺失及多文件拖入；`P2-46:6` 的反例仅确认了文件夹落点。 |
+| P2-13 | 7 仅自动化 | [deep-details][flows] 核对冲突后重载外部正文和换行偏好。待重载后再次保存验证新基线。 |
+| P2-14 | 1 真机部分 | [开发版隔离][p2] 记录两窗口并存、V006 与 V007 分库、完整性和外键通过。待当前 V008、偏好与书签、单改主题、托盘退出及逆序重启。 |
+| P2-15 | 1 仅自动化 | [跨页写入][store]、[恢复基线][editor]、[系统拖入路由](../apps/desktop/src/__tests__/packageGSafety.test.tsx)分别有断言。待强杀、重启、冲突以及真实系统拖入。 |
+| P2-15 | 2 仅自动化 | [deep-details][flows] 核对编辑偏好及块菜单；[菜单关闭](phase2-roadmap.md#phase2-editor-selection)覆盖编辑器和侧栏。待各落点的原生菜单互斥与画布偏好重启。 |
+| P2-15 | 3 仅自动化 | [脏关闭测试](../apps/desktop/src/__tests__/dirtyGuardRegistry.test.ts)和[摘录回跳][excerpts]覆盖部分步骤。待同文件双开保存、两原生窗口取消退出、EPUB 章节。 |
+| P2-15 | 4 仅自动化 | [集成测试][integration]核对 PNG 发送到画布。待真实截图直存、同名第二份及跨窗提示。 |
+| P2-15 | 5 仅自动化 | [两版存储层核定](phase2-roadmap.md#storage-upgrade-1229)：真实 V006 副本升级、原表逐值比对、接口读回、重开、故障回滚和旧版恢复自动备份通过；另有[迁移测试][store]、[归档往返][notes]和[侧栏导入][flows]。仍需隔离桌面启动核对书签、最近记录及 `.ovnote` 块、连线与附件往返。 |
+
+回收站的 USB、网络盘和超配额卷另见 `P2-10:1`；目录联接的回收站探针不能替代这些条件。
+
+<a id="ai-readers"></a>
+### 工作区与查看器
+
+| 编号 | 序号与状态 | 依据与边界 |
+| --- | --- | --- |
+| HOME-02 | 1–2 仅自动化；3 真机部分；4 仅自动化 | [favorites-roundtrip][workspace]、[收藏自测][shell]；[拆窗实测](phase1-roadmap.md#headless-journeys)两窗各收藏、重启均在，未验并发置顶。 |
+| PERF-01 | 1 仅自动化；2 真机部分 | [可见会话][shell]与双栏；[拆窗实测](phase1-roadmap.md#headless-journeys)关闭副窗后主窗可用，缺反复切换工作集。 |
+| WS-05 | 1–2 仅自动化 | [workspace-restore、launch-over-restore][workspace]及[换绑测试][shell]；缺真实托盘唤醒。 |
+| WS-02 | 1 真机部分；2 仅自动化 | [实机双栏][rc]核对焦点与状态；[主栏唤醒失败][shell]保留另一栏。 |
+| OPEN-01 | 1–2 仅自动化 | [paste-private][workspace]、[临时资源隔离][shell]：入口、关闭及历史。 |
+| BOOT-02 | 1 真机部分；2 仅自动化；3 真机部分；4 仅自动化；5–7 真机部分 | [旧版桌面][desktop]首页与重启；[启动对照][rc]首页、TXT、PDF、恢复各十对；[命令面板](phase1-roadmap.md#ui-08)可打开。[主题和语言][workspace]不证明首帧无闪烁。缺完整首操作、目录和设置对照；300 ms 未稳定达标。 |
+| OPEN-02 | 1–2 仅自动化 | [paste-private][workspace]、[容量边界][shell]；缺原生多格式剪贴板。 |
+| OPEN-03 | 1–3 仅自动化；4 未测 | [预览会话与快捷键守卫][shell]；缺真实 Explorer 钩子、COM、焦点、延迟与 RSS。 |
+| IMG-01 | 1 真机部分 | [图片实测][img]仅有相册内存样本；非提权 90 步往返、命中与回落待测。 |
+| IMG-04 | 1–2 仅自动化 | [tiff-pixels、tiff-corrupt][readers]与[方向、ICC][img]，缺目视和回落。 |
+| PDF-02 | 1–2 仅自动化 | [pdf-middle-scroll][readers]和[指针处理][pdf]；多触点设备未实测。 |
+| PDF-04 | 1 真机部分；2 仅自动化；3 未测 | [500 页实测](phase1-roadmap.md#qa-02)总览、快滑取消和远跳；[调度测试][pdf]非双 PDF 同滚或实机排队计时。 |
+| PPT-03 | 1–2 仅自动化 | [slide-presentation][desk]验证遮罩与激光；[实机记录][desktop]仅笼统提及演示。 |
+| KEY-02 | 1–2 仅自动化 | [settings-shortcuts][workspace]、[冲突和保留键][shell]；缺原生 IME。 |
+| MD-01+MD-02 | 1–6 仅自动化 | [分段测试][md]同名锚点、跨段结构、懒渲染、返回、换版和超限；[markdown-deep、refresh、limit][text]。未验长文滚动手感。 |
+| DOC-01 | 1–2 仅自动化 | [docx-outline][desk]、[Office 分块](phase1-roadmap.md#office)；系统打印待验。 |
+| EPUB-01 | 1–3 仅自动化 | [epub-navigation][readers]和[进度控制][epub]；不同版式与窗外松手待实测。 |
+| EPUB-04 | 1–3 仅自动化 | [epub-scroll][readers]与[章节切换、恢复][epub]；实书图片重排待验。 |
+| PDF-01 | 1–5 仅自动化 | [pdf-region][readers]、[框选测试][pdf]覆盖坐标、限额、权限和取消；外部粘贴与实际 DPI 待验。 |
+| JSON-01 | 1–3 仅自动化 | [json-deep-search、json-partial][text]和[截断、重复键测试][data]。 |
+| JSON-02 | 1 仅自动化 | [复制提示计时器][data]：`copyHint` 连续复制与卸载。 |
+| TXT-03 | 1 仅自动化 | [print-scope][text]及[长文截断][log]；缺系统纸面。 |
+| IMG-02 | 1 仅自动化 | [测距坐标与互斥][img]；缺高 DPI 目视。 |
+| MD-03 | 1 仅自动化 | [真引擎分段导航、恢复、打印前内容][md]；缺绘制与系统预览。 |
+| MD-04 | 1–2 仅自动化 | [markdown-source-copy][text]正反向跨屏、全文和焦点；剪贴板替身。 |
+| MD-05 | 1–2 仅自动化 | [markdown-f2、markdown-bookmarks][text]同屏、跨段、重开与源码回跳。 |
+| BM-01+BM-02+BM-04 | 1–2 仅自动化 | [双页面书签][windows]、[BM-A][bm]同位置与不可写视图，缺原生双窗。 |
+| BM-03 | 1–2 仅自动化 | [pdf-bookmark-surfaces][readers]对照栏、选区、去重和定位。 |
+| BM-01 | 1–3 仅自动化 | [结构化书签][text]、[BM-C][bm]节点偏移、跨窗补页和过期定位。 |
+| BM-02+BM-04 | 1–4 仅自动化 | [EPUB 迁移、阅读栏及竞态][readers]、[双页][windows]、[BM-D][bm]；焦点和剪贴板待实测。 |
+| WS-04 | 1–2 仅自动化 | [same-file-independent][workspace]及[双开恢复][d1]，缺徽标目视与手感。 |
+| IMG-03 | 1–2 仅自动化 | [image-compare][readers]、[联动与标记][d1]；缺高 DPI 和系统粘贴。 |
+| TXT-04 | 1–2 仅自动化 | [directory-compare][dir]、[diff-over-limit][text]与[降级测试][d1]；选框为替身。 |
+| UI-01 | 1–4 仅自动化 | [RTL、焦点、打印样式][d1]和[text-outline][text]；触控、纸面与真实小说误报待验。 |
+| EPUB-02 | 1–4 仅自动化 | [自动滚屏状态][epub]和[epub-scroll][readers]；缺持续手感、系统动画与托盘。 |
+| LOG-01 | 1 真机部分；2 仅自动化 | [1C 过滤][logwin]有真实计数；[条件组合与堆栈][log]以合成样本为主，未覆盖真实 Java/Python 全组合。 |
+| UI-02 | 1–2 仅自动化 | [settings-about][desk]、[关于页和布局][shell]；Windows 默认应用跳转待验。 |
+| IMG-06 | 1–2 仅自动化 | [RAW 样本][img]及[image-formats][readers]，缺真实机型样片。 |
+| IMG-07 | 1–2 仅自动化 | [SVG 清洗][img]、[svg-local][readers]；缺 Illustrator 原件和实机网络观察。 |
+| IMG-08 | 1–2 仅自动化 | [PSD 合成及降级][img]；缺 Photoshop 原件对色。 |
+| PDF-03 | 1–2 仅自动化 | [签名信息解析][pdf]与[属性入口][readers]，缺真实签章、加密文件组合。 |
+| PDF-05 | 1 仅自动化；2 真机部分 | [DPR 缓存][pdf]；[实机 PDF](phase1-roadmap.md#qa-02)仅快滑和跳页，双屏、A0 细线与低内存待验。 |
+| PDF-06 | 1–2 仅自动化 | [编解码测量][pdf]、[engineering-zoom、pdf-region][readers]；缺视觉与画图粘贴。 |
+| EPUB-05 | 1–2 仅自动化 | [epub-narration][readers]及[SMIL][epub]；未用真实有声书听辨。 |
+| EPUB-06 | 1–2 仅自动化 | [epub-typeset][readers]及[排版继承][epub]；缺多版式目视。 |
+| EPUB-07 | 1–2 仅自动化 | [epub-fold-search][readers]、[分批、折叠与位置][epub]；实书高亮待验。 |
+| EPUB-08 | 1 真机部分；2 仅自动化 | [实机竖排 Ruby][desktop]；[目录和元数据][epub]，未验完整固定版及禁则。 |
+| EPUB-09 | 1–2 仅自动化 | [媒体分段与章节预算][epub]；缺大书实播、关页 CPU。 |
+| LOG-02 | 1–2 仅自动化 | [纯 CR、gzip 预算][log]、[line-endings、gzip-budget][text]；桌面响应待验。 |
+| TXT-05 | 1–2 仅自动化 | [unicode-find][text]及[正则边界][log]，保留 JS 与 Rust 匹配差异。 |
+| EPUB-01+EPUB-04 | 1–2 仅自动化 | [epub-toc][readers]与[章节错位回归][epub]，覆盖标题、高亮和滚动切章。 |
+
+<a id="ai-explorer"></a>
+### 目录与文件浏览
+
+真机记录来自 [12 月 22 日前台复测][nativeDir]（`81fce59`，150%，60 Hz）。[目录浏览器场景][dir]与[总表各编号的专项验证][exp]补充其他条件。早期操作已变更的按表中较新编号复核。
+
+| 编号 | 序号与状态 | 依据与边界 |
+| --- | --- | --- |
+| EXP-01 | 1 真机部分；2 仅自动化 | [隐藏属性][nativeDir]；[慢扫描隔离][exp]用延迟模拟。缺 OneDrive、卷枚举和真实 SMB。 |
+| EXP-02 | 1 真机部分；2–3 仅自动化 | [列表双击][nativeDir]；`directory-tabs`、`directory-windowing` 核对恢复和首窗，原生启动入口待验。 |
+| EXP-03 | 1–2 真机部分 | [十万项滚动、跨块两项选择][nativeDir]；`directory-views` 补排序，内存预算与全部组合待验。 |
+| EXP-05a | 1 仅自动化 | `directory-roundtrip` 目录与文档往返。 |
+| EXP-07a | 1 仅自动化；2 真机部分 | `directory-roundtrip`、`directory-filters`；[拼音确认][nativeDir]不误开。现列表打字定位、Ctrl+F 筛选，见 EXP-44。 |
+| EXP-06a | 1–2 仅自动化 | `directory-roundtrip`、`directory-cache-clear`；缺实际拔盘和撤权。 |
+| EXP-08a | 1–3 仅自动化 | `preview-formats`、`preview-lock`、[预览降级][exp]；云占位与原生资源释放待验。 |
+| EXP-04 | 1–2 仅自动化 | `directory-tab-scene`、`directory-logical-path`，缺侧键和移动盘；路径粘贴现按 EXP-36、54。 |
+| EXP-05 | 1 仅自动化；2 真机部分 | `two-directories`、`directory-tabs`；[UI-08](phase1-roadmap.md#ui-08)实测定位和返回，锁根及重开待验。 |
+| EXP-06 | 1–2 仅自动化 | `directory-live-update`、`directory-unavailable`、`directory-cache-clear`；非物理拔盘。 |
+| EXP-07 | 1 仅自动化；2 真机部分 | `directory-filters`；[隐藏目录命中 3→2][nativeDir]，多目录保留待验。 |
+| EXP-08 | 1–2 仅自动化 | `directory-preview-intent`、`preview-lock`、`directory-roundtrip`；网格双击另见 EXP-31。 |
+| EXP-09 | 1–2 仅自动化 | `directory-privacy`、`directory-palette`：固定、重启与清历史。 |
+| EXP-10a | 1 仅自动化 | `directory-palette`、`directory-privacy`：面板切换和清理。 |
+| EXP-22b | 1 未测；2 仅自动化 | [前台预演][nativeDir]未取得 30 对；[内部基准][exp]和 `preview-formats` 不含完整桌面计时。 |
+| EXP-10 | 1–2 仅自动化 | `directory-palette`、[目录零重扫复测][cross]，限已加载项。 |
+| EXP-11 | 1–2 仅自动化 | `explorerBatchC` 多列组件复跑通过；按 EXP-37 暂缓入口验收。 |
+| EXP-12 | 1 真机部分；2 仅自动化 | [双栏滚动与焦点][nativeDir]；`directory-split`、`replace-pane` 补换栏。 |
+| EXP-13 | 1 真机部分；2 仅自动化 | [方向、透明度及损坏回退][nativeDir]；`directory-views` 补视图切换，未测真实占位。 |
+| EXP-14 | 1 真机部分；2 仅自动化 | [选择数与大小][nativeDir]；`directory-views`、`directory-key-scope`，缺原生定位、路径粘贴。 |
+| EXP-15 | 1 真机部分；2 仅自动化 | [固定预览滚动][nativeDir]；`preview-lock`、`directory-compare`，缺外部变更全流程。 |
+| EXP-16 | 1–2 仅自动化 | `directory-collection` 和[跨目录集合][exp]，重启生命周期待实测。 |
+| EXP-17 | 1 真机部分；2 仅自动化 | [隐藏目录递归][nativeDir]；`directory-recursive-conditions` 和 `directory-filters`，实盘链接环待验。 |
+| EXP-18 | 1 真机部分；2 仅自动化 | [十万项往返][nativeDir]；[EXP-65][exp]仅模拟远程阻塞。 |
+| EXP-19 | 1–2 仅自动化 | `directory-live-update`、`directory-unavailable`、刷新合并测试。 |
+| EXP-20 | 1–2 仅自动化 | `directory-filters`、`directory-preferences`：条件片与作用域。 |
+| EXP-21 | 1–2 真机部分 | [F6、拼音][nativeDir]；`directory-compact-chrome` 补窄窗，缺高对比与分隔条全键盘。 |
+| EXP-23 | 1–2 真机部分；3 仅自动化 | [End、IME、分栏 Ctrl+W][nativeDir]；`directory-key-scope`、`directory-tab-scene` 补焦点和历史。 |
+| EXP-24 | 1–2 仅自动化；3 真机部分 | `directory-logical-path`、`directory-compact-chrome`；列表双击正常，网格曾失败，见 EXP-31，缺慢设备。 |
+| EXP-25 | 1 真机部分 | [列表、网格和双栏滚动][nativeDir]，未逐帧核对全部工具栏和预览。 |
+| EXP-26 | 1 真机部分 | [跨 13 块回到原选择与正文][nativeDir]；`directory-palette` 补清历史。 |
+| EXP-27 | 1 真机部分 | [隐藏属性][nativeDir]；`directory-recursive-conditions` 补复合筛选，缺快速关闭全组合。 |
+| EXP-28 | 1 真机部分 | [原图宽度、方向、透明与超限回退][nativeDir]，缺 OneDrive 和双栏并行。 |
+| EXP-29 | 1 仅自动化 | `directory-grid-double-click` 和 `preview-lock`；原生网格见下一项专项。 |
+| EXP-30 | 1 未测 | [前台对照][nativeDir]未形成有效配对，不能用引擎数字评分。 |
+| EXP-31 | 1 仅自动化 | [旧版真机失败 3/3][nativeDir]；[修复后][exp]仅 `directory-grid-double-click` 通过，实机锁屏中止，仍须同点复测。 |
+| EXP-32 | 1–2 仅自动化 | `directory-tab-return`、[EXP-49 来源继承][exp]，长链与溢出菜单待验。 |
+| EXP-33 | 1 真机部分 | [日期筛选][win46]与[排序、慢响应测试][exp]；休眠盘待验。 |
+| EXP-34 | 1 仅自动化 | `directory-tab-return`、[预览交互][exp]；缺五格式原生右键逐一复查。 |
+| EXP-35 | 1 真机部分；2 未测 | [超大目录新增后自动刷新][win46]；`directory-live-update`，未验 U 盘弹出。 |
+| EXP-36 | 1 真机部分；2 仅自动化 | [粘贴未列出路径][win46]、`directory-moving-around`；系统默认打开与列宽重启待验。 |
+| EXP-37 | 1 仅自动化 | `directory-recursive-conditions`：递归结果、键盘选择与退出。 |
+| EXP-38 | 1–2 仅自动化 | `preview-formats`、`directory-narrow-keyboard`；缺系统 150% 动态调整。 |
+| EXP-39 | 1 仅自动化 | [EXP-39][exp]：取消、不完整与零结果。 |
+| EXP-40 | 1–2 仅自动化 | [EXP-40][exp]：重试、旧响应与刷新，真实断网待验。 |
+| EXP-41 | 1–2 仅自动化 | `directory-recursive-conditions` 和 [EXP-41][exp]：选中目标与部分结果。 |
+| EXP-42 | 1–2 仅自动化 | [快照发布与续扫][exp]：隔离代次、关闭后拒绝旧结果，未实测两窗。 |
+| EXP-43 | 1–2 仅自动化 | [延迟刷新][exp]：跨块改选、切换筛选及撤权模拟。 |
+| EXP-44 | 1–3 仅自动化 | `directory-moving-around`、[万项目录][exp]第千项轮选、回绕、迟到保护。 |
+| EXP-45 | 1 仅自动化 | [并发查询][exp]排序、定位与续扫。 |
+| EXP-46 | 1–2 仅自动化 | [延迟回归][exp]旧行保护、换目录和撤权。 |
+| EXP-47 | 1–2 仅自动化 | [桌面壳资源登记][exp]、`directory-split`；缺原生双窗关闭时负载。 |
+| EXP-48 | 1 仅自动化 | [预览队列][exp]：撤销等待、丢弃迟到结果。 |
+| EXP-49 | 1–2 仅自动化 | [来源绑定][exp]按实例保留、继承和关闭清理。 |
+| EXP-50 | 1–2 仅自动化 | [并发合并][exp]模拟过期读取、重复固定及旧历史。 |
+| EXP-51 | 1 仅自动化 | [预取和占位][exp]：窗口与布局测试，缺帧率。 |
+| EXP-52 | 1–2 仅自动化 | [递归结果][exp]五档数量、末项、查询代次；原生两栏取消待验。 |
+| EXP-53 | 1–2 仅自动化 | `directory-narrow-keyboard`、[弹层定位][exp]，缺慢盘。 |
+| EXP-54 | 1 仅自动化 | `directory-narrow-keyboard`、[补全与失败回退][exp]，缺真实输入法。 |
+| EXP-55 | 1 仅自动化 | [目录树专项][exp]模拟三分支延迟、截断、键盘与 RTL。 |
+| EXP-56 | 1–2 仅自动化 | `directory-collection`、[来源核验][exp]；系统拒绝剪贴板待验。 |
+| EXP-57 | 1 仅自动化 | [故障注入][exp]失败反馈、换目录清理；外部程序待验。 |
+| EXP-58 | 1 仅自动化；2–3 未测 | [双页面与模拟 DPR][exp]，未用 Narrator 或同机竞品评分。 |
+| EXP-59 | 1–2 仅自动化 | `directory-compare-panes`：图片、混合文件和目录。 |
+| EXP-60 | 1 仅自动化 | `directory-tab-drag`：恢复全局，其他目录保留覆盖。 |
+| EXP-61 | 1–3 仅自动化 | `directory-tab-drag`：指针拖签、焦点和混合关闭；文件拖放是不同路径。 |
+| EXP-62 | 1 仅自动化 | [最近顺序][exp]按打开和阅读时间较晚者排序。 |
+| EXP-63 | 1 未测；2 仅自动化 | [外部打开][exp]参数相对路径，缺真实第二实例及断连盘拖入。 |
+| EXP-64 | 1 仅自动化 | [存储与引擎][exp]关闭记录清名称、保留阅读数据。 |
+| EXP-65 | 1 仅自动化 | [远程扫描名额](../crates/omniview-engine/src/engine/explorer_tests.rs)模拟挂起，真实断网待验。 |
+| EXP-66 | 1–5 仅自动化 | [追加和变更](../crates/omniview-wiring/tests/engine_integration.rs)与[待核对分组][exp]；大文件刚打开时断言首轮失败，单测复跑通过，时序风险仍在。 |
+| EXP-67 | 1–4 仅自动化 | `directory-lone-split-menu-key` 与[会话、偏好和菜单回归][exp]，缺原生双窗和讲述人。 |
+| EXP-68 | 1–3 仅自动化 | `directory-path-icons`：图标、提示、窄窗，缺实际缩放目视。 |
+| EXP-70 | 1–3 仅自动化 | [directory-focus](phase1-roadmap.md#exp-70)：同级、工作目录及定位，缺离线占位和拔盘。 |
+
+<a id="ai-logs"></a>
+### 日志与页签
+
+LOG-03～06 在[总表][log]已有“用户已校验”、LOG-07～08 已验收。下表只描述能复核的 AI 证据，不重设原验收状态。组合标题沿用解析器键，例如 `LOG-25:4` 指第二批第 4 项。
+
+| 编号 | 序号与状态 | 依据与边界 |
+| --- | --- | --- |
+| LOG-03 | 1–2 仅自动化 | [上限和字段匹配][log]、`log-field-filter`。 |
+| LOG-04 | 1–2 仅自动化 | [53.7 MiB 合成样本][log]追加去重、末行和旧任务取消。 |
+| LOG-05 | 1 仅自动化 | [乱序、分桶、定位][log]：原文索引 72000。 |
+| LOG-06 | 1–2 仅自动化 | [过滤现场][log]与 `log-filter-roundtrip`，含展开和未完成提示。 |
+| LOG-07 | 1–2 真机部分；3 仅自动化 | [支付日志][logwin]末行、末尾 100 行和最后两条匹配；[暂停计数][log]，缺全部时间档。 |
+| LOG-08 | 1–3 仅自动化 | [Trace 测试][log]：键匹配、跨度、原文和复制限制；缺系统剪贴板。 |
+| LOG-09 | 1–2 真机部分；3 仅自动化 | [持续追加与暂停][logfix]实测 18.9 MiB 副本，未达本项 50 MiB；[轮转][log]为模拟。 |
+| LOG-10 | 1–3 仅自动化 | [视口 IPC、折行和长行][log]；Tail 轮转组件用例首轮失败、单文件复跑通过，缺原生手感。 |
+| LOG-11 | 1–3 仅自动化 | [锚点测试][log]过滤、查找、倒序及 Trace 返回。 |
+| LOG-12 | 1–3 仅自动化 | [延迟与失败注入][log]：改词、停止、书签回滚。 |
+| LOG-13 | 1–3 仅自动化 | [配额测试][log]：密集命中、取消粒度、长行和轮转。 |
+| LOG-14 | 1–3 仅自动化 | [字段解析、转码和采样][log]，不证明 GBK 自动识别。 |
+| LOG-15 | 1–3 仅自动化 | [旧结果提示、退避与键盘][log]，缺长时间能耗观察。 |
+| LOG-16 | 1–3 仅自动化 | [索引单调、清过滤锚点、定长采样][log]。 |
+| LOG-17 | 1–6 仅自动化 | [会话回收、缓存、末行与轮转、分次换行、命中去重、旧复制失效][log]。缺 WebView2 长时曲线和系统剪贴板。 |
+| LOG-18 | 1–3 仅自动化 | `log-minimap-distribution` 和 [分布对照][log]：均匀、集中、总量。 |
+| LOG-19 | 1–2 仅自动化；3 真机部分；4 仅自动化 | [时间范围、缓存与末行续写][log]；[长测][logfix]确认暂停保位与恢复，未逐字核对旧末行。 |
+| LOG-20 | 1 真机部分；2–3 仅自动化 | [600 轮追加][logfix]无误轮转；[截断和单字段][log]、`log-field-filter`。 |
+| LOG-21 | 1–4 仅自动化 | [堆栈、缓存、返回现场和中断再查][log]、`log-filter-roundtrip`；实盘取消时机待验。 |
+| LOG-22 | 1–4 仅自动化 | [近似与定位保护][log]、`log-deep-jump-locating`，缺原生深跳期间关闭重开。 |
+| LOG-23 | 1–3 仅自动化 | `log-wrap-tall-line`、`log-scroll-drag`；拖动样本 20 万行，非千万行真机。 |
+| LOG-24 | 1–6 真机部分 | [第一批实测][logwin]手动/自动横移、首次 Enter、处理中、峰值与筛选、详情、分栏首尾及单次计时；缺 CSV、所有错误分支、真实帧与取消耗时。 |
+| LOG-25 | 1–7 真机部分 | [第二批实测][logwin]付款片段、固定行首、向下续读、最近窗口、字号、10 分钟趋势和精确值；[横滚补测][logfix]。未写系统剪贴板，缺 RTL、读屏及任务总耗时。 |
+| LOG-42+JSON-03 | 1–3 仅自动化；4 真机部分；5 仅自动化 | [第三批](phase1-roadmap.md#log-42)换版、跨日、复用和大 JSON；[Tail 长测][logfix]有追加、暂停与恢复，缺轮转全组合。 |
+| LOG-31 | 1–4 仅自动化 | [日志复审](phase1-roadmap.md#large-log-qa)：日期缺失、区间追加、Trace、堆栈和估算值。 |
+| LOG-47 | 1–4 仅自动化 | [复审边界](phase1-roadmap.md#large-log-qa)：导出、双开、轮转和趋势范围，未逐项原生验证。 |
+| LOG-29+LOG-51 | 1–5 真机部分 | [12 月 25 日补测][logfix]：1 暂停和淘汰；2 峰值 1,994、首行 #2,863,366；3 五档横移；4 稀疏值与零；5 长测 1,200 行。缺轮转对照、取消重开、复制及逐语切换。 |
+| LOG-51+UI-05+EXP-69 | 1–4 仅自动化；5 真机部分 | [复审包](phase1-roadmap.md#exp-69)关闭 Tail、连续关签、固定目录及失败注入；[交集实测][logwin]1,994→2→1,994，新增提示待实机。 |
+| UI-04 | 1–4 仅自动化 | [固定、溢出和 MRU][shell]：模拟 55 签，缺触控板、实际缩放与跨窗。 |
+| UI-05 | 1–8 仅自动化 | [页签专项][shell]、[tab-scroll、tab-labels、tab-picker 系列][workspace]：箭头、窄窗、连续关闭、路径与搜索；DPR 为模拟。 |
+| PERF-02 | 1–2 仅自动化 | [Vite 分块](phase1-roadmap.md#quality)与[阅读模式切换][text]，未查 WebView2 网络面板。 |
+
+<a id="ai-shell"></a>
+### 桌面与发布
+
+| 编号 | 序号与状态 | 依据与边界 |
+| --- | --- | --- |
+| QA-04 | 1–3 仅自动化 | [选区与滚动截图](../apps/desktop/src/__tests__/snapshotStudio.test.tsx)、[贴图预算及拼接](phase1-roadmap.md#quality)。双屏、真实托盘、穿透和内存待验。 |
+| QA-05 | 1 真机部分；2 仅自动化；3 未测；4–7 仅自动化 | [Win11 七语、键盘焦点][desktop]；[无障碍与 UX](phase1-roadmap.md#order)、`a11y-dark-theme-and-chrome`。缺 Win10、讲述人、触控及跨平台。4–7 对应 S0/S1。 |
+| QA-06 | 1–2 真机部分；3 仅自动化；4 真机部分 | [0.4.0 候选包和随包 PDF][rc]、[跨格式样本](phase1-roadmap.md#rc-cd6fa9f)及[体积优化](phase1-roadmap.md#quality)。缺安装、关联、离线、托盘和同机完整对照；非本分支包体。 |
+| TXT-06 | 1 真机通过；2 真机部分；3 未测 | [历史验收](phase1-roadmap.md#quality)：WebView2 简单 10 次、工作区 15 次未捕获异常为零；未单列目视结果，失败取证分支未触发。用户已验收。 |
+| UI-03 | 1–3 仅自动化 | [update-retry、settings-about][desk]与[更新检查][shell]；缺真实断网、系统代理和外部浏览器。 |
+| QA-08 | 1–4 真机部分；5 仅自动化；6 真机部分 | [候选实测][rc]：版本与随包 PDF、四档 A1、双栏状态、书名避让；七语在 Chrome 验证。[原基准](phase1-roadmap.md#rc-cd6fa9f)未证明冷启动稳定达标，沿用原暂缓决定。 |
+| UI-08 | 1–3 真机部分 | [WebView2 三轮](phase1-roadmap.md#ui-08)各开 34 个文件，1440/760 下定位返回、分屏和收纳通过；原生窗控、改键与七语全组合待验。 |
+| UI-09 | 1–2 仅自动化 | [设置导航](phase1-roadmap.md#ui-09)七语六类、两档窗口，未用系统缩放。 |
+| UI-10 | 1–3 仅自动化 | [菜单回归](phase1-roadmap.md#ui-10)、`top-menu-navigation`：窄窗、焦点与入口。 |
+| UI-11 | 1–7 仅自动化 | [对象菜单与改键](phase1-roadmap.md#ui-11)、`context-menu-targets`、`context-menu-formats`；缺系统粘贴、外部打开、触屏和视觉。 |
+
+<a id="ai-p2"></a>
+### 文件、编辑和笔记
+
+P2-12～15 见[合并前逐项表](#ai-merge)。早期标题中的“Windows 未验证”是编写时状态；下表补入后续实测。P2-32～34 的选框代答、麦克风与并发模拟按自动化计。P2-37 的页面事件注入不算真实输入法或剪贴板。
+
+| 编号 | 序号与状态 | 依据与边界 |
+| --- | --- | --- |
+| P2-03 | 1 真机部分；2 真机失败；3 真机部分；4 仅自动化 | [真机记录][win46]剪切标记、冲突、取消和部分失败；文件拖到文件夹收不到 drop，其他落点未逐一试。[改名与移动测试][transfer]覆盖热重绑、删除和模拟拖放。 |
+| P2-04 | 1 仅自动化；2 真机部分；3–5 仅自动化 | [编辑器组件][editUI]入口、冲突、脏关闭与抢救，[编辑内核][editor]恢复；[桌面版][win37]实际编辑保存、核对字节，缺原生另存、输入法组合及强杀。 |
+| P2-05 | 1–4 仅自动化 | [编辑增强][enhance]语言识别、JSON 诊断和跳转、分屏、已保存与草稿贴图；缺四主题逐语种、长文同步与系统截图。 |
+| P2-06 | 1–3 真机部分；4–5 仅自动化 | [桌面程序][win34]删除最后一页、快速切页；[长文][win46]输入、撤销和重启。[画布测试][canvasUI]覆盖未知块，[入口检查][cross]只验静态依赖。 |
+| P2-07 | 1–2 真机部分；3–7 仅自动化 | [真机][win46]粗斜体、待办、截图粘贴；[媒体测试][media]核对链接、连线、音视频和挂件。缺真实麦克风、外开、解码和各格式实播。 |
+| P2-08 | 1–7 仅自动化 | [集成测试][integration]模拟文件拖入、改名和删除、卡片、摘录、转存、PNG 与面板；[浏览器回跳][excerpts]。未确认实际拖入画布，勿用模拟拖放排除 `P2-46:6` 风险。 |
+| P2-09 | 1–2 真机部分；3–4 仅自动化；5 真机部分 | [真机导出][win46]两种格式缺件提示及阅读顺序，[归档测试][notes]未知块与外链，[跨层回归](../crates/omniview-wiring/tests/phase2_e2e.rs)和[千块基准][win37]。[P2-37][win37] 包 10,581,057 B，未证明当前版本冷启动及五格式零退化。 |
+| P2-10 | 1 真机部分；2–4 仅自动化 | [目录联接回收站探针](phase2-roadmap.md#p2-32)、[跨盘搬运][win46]；[四条 phase2 场景][flows]验证写操作、编辑闭环、画布与暗色。USB/网络/超配额卷和对比度目视待验。 |
+| P2-11 | 1–8 仅自动化 | 1 [隐藏属性](../crates/omniview-vfs/src/local_fs_write.rs)；2–4 [脏检查][editUI]、[WAL 和 Shift_JIS][editor]；5 [跨格式回跳][excerpts]；6 [截图路由][integration]；7 [分屏贴图][enhance]；8 [加粗、撤销][flows]。缺托盘、多窗定向、真实文件对话框与输入焦点。 |
+| P2-16 | 1–2 真机部分；3 仅自动化；4 真机部分 | [真机][win46]输入、截图与首次菜单粘贴；[随点随写测试][ux]空块回收、框选、图片比例、拖动、页名。悬浮条与尺寸手感待验。 |
+| P2-17 | 1 真机部分；2–5 仅自动化 | [真实拼音][win46]限长文输入；[交互组件][ux]标题、斜杠、纸张、缩略图、插入空间、缩进，[层级测试][org]侧栏操作。缺固定标题与禅模式目视。 |
+| P2-18 | 1–6 仅自动化 | [交互组件][ux]点击编辑、结构化回车、粘贴和链接、滚轮、标题回车和继承缩进。真实光标像素、回缩与排版待验。 |
+| P2-19 | 1–2 仅自动化 | [文字样式测试][ux]选区、色盘、字体和字号；缺视觉及应用重启。 |
+| P2-19a | 1–2 仅自动化 | [自定义底色](phase2-roadmap.md#canvas-custom-fill)拖动、撤销、十六进制、切页、窄窗。P2-38 联测失败一次，单跑 10/10。 |
+| P2-20 | 1–3 仅自动化 | [格式转换测试][ux]首行触发、跨段高亮、行内代码、斜杠；提示层数与气泡排版待验。 |
+| P2-21 | 1–2 真机部分；3–5 仅自动化 | [真机长文][win46]对齐、撤销和重做；[交互组件][ux]补逐行、垂直、多块、前导空格与列表，缺全套历史顺序实测。 |
+| P2-21a | 1–3 仅自动化 | [嵌套列表](phase2-roadmap.md#canvas-nested-lists)编号、升降级、撤销与粘贴，缺中文输入法和窄块。 |
+| P2-22 | 1–4 仅自动化；5 真机部分；6–7 仅自动化 | [组织测试][org]、[存储][store]及[撤销][flows]。实机核对[跨页搜索][win37]，缺拖排、回收站恢复及 IME 全流程。 |
+| P2-23 | 1 仅自动化；2–3 真机部分；4 仅自动化 | [编辑器测试](../apps/desktop/src/__tests__/editorEnhancementsP223.test.tsx)差异与缩进；[实机][win46]大纲和多选加粗，缺全部快捷键、切签与外语布局。 |
+| P2-24 | 1–2 未测；3–5 仅自动化；6 真机部分 | [P2-42][win46]只证实移动期间外部复制未被清掉，非双向粘贴。[ZIP 与改名][flows]、[引擎往返](../crates/omniview-engine/src/engine/fs_ops.rs)；[历史包体和主进程工作集][win37]不能替代高 DPI 与本版数据。 |
+| P2-25 | 1–2 仅自动化；3 真机部分；4–6 仅自动化；7 真机部分；8–11 仅自动化 | [deep-details 和 roundtrips][flows]覆盖批改名、ZIP、着色、锁定、去标签、损坏包、偏好和另存；[菜单分层](phase1-roadmap.md#ui-11)。[真机][win46]仅核对剪切残项与缺图导出，缺系统重复粘贴、缺图恢复再导入。 |
+| P2-26 | 1–3 仅自动化 | [跨模块 A][cross]、[草稿和切页失败][flows]：同名重建、保存迟到、失败重试，未用真实慢盘。 |
+| P2-27 | 1–3 仅自动化 | [跨模块 B][cross]旧补丁、恢复写入、改名回滚和 ZIP 定位；缺两原生窗口及异常退出。 |
+| P2-28 | 1–2 仅自动化 | [跨模块 C][cross]编码和行尾、`phase2-excerpt-byte-roundtrip` 验第二行第四列；缺完整双栏实测。 |
+| P2-29 | 1–6 仅自动化 | [跨模块 D][cross]和[截图事件](../apps/desktop/src/__tests__/packageISynergy.test.tsx)核对路由、转存、竞写、导航、打开顺序和图片锁定。原生拖入与截图尚待复核。 |
+| P2-30 | 1–2 仅自动化 | [独占创建][cross]两个 Rust 进程 24/24，[冲突选项][editUI]；非两个桌面实例。 |
+| P2-31 | 1–2 仅自动化 | [删除版本测试](phase2-roadmap.md#p2-31)两连接过期块、边、端点与重试，浏览器注入并发。 |
+| P2-32 | 1 真机部分；2–9 仅自动化 | [真机][win34]确认目录联接复制名称，[回收站探针](phase2-roadmap.md#p2-32)目标不变，缺文件符号链接。其余按 [P2-32](phase2-roadmap.md#p2-32) 的重名解压、外部撤销、恢复、内联图、模拟录音、保存迟到、重复导出、改名撤销测试；未找到逐条桌面通过记录。 |
+| P2-33 | 1–7 仅自动化；8 真机部分 | [冲突和清空](phase2-roadmap.md#p2-33)、[格式化][enhance]；双窗冲突为模拟。第 8 项[真机][win34]发现并修复首字母丢失，缺全部连续操作复测。 |
+| P2-34 | 1–6 仅自动化 | [摘录浏览器路径][excerpts]覆盖来源移动、歧义、工作表、Word、PDF 与 EPUB；[旧锚点](../apps/desktop/src/__tests__/packageISynergy.test.tsx)、[导出脱敏](phase2-roadmap.md#p2-34)。缺逐格式旧卡重开、旋转裁边实测。 |
+| P2-35 | 1–5 仅自动化；6 真机部分；7–11 仅自动化 | [画布路径][canvas]框、复制、缩放、形状、连线、裁剪、PNG 和打印前内容；[对象测试][objects]锁定与样式。[实机 Excel][win46]粘贴通过，缺格内 IME、系统打印和 PDF 可搜索性。 |
+| P2-36 | 1–5 仅自动化；6 真机部分；7–9 仅自动化 | [P2-36 复审](https://github.com/zgy520/omniview/blob/926a6480/docs/phase2-roadmap.md#L491-L501)核对批量剪切、块上限、TSV、同名导出、JSON、回跳歧义、冲突和延迟图片；[实机][win46]覆盖 Excel 超限，复杂单元格和中文候选待验。 |
+| P2-37 | 1–6 仅自动化；7 真机部分；8–9 仅自动化；10–11 真机部分 | [桌面脚本](../tests/e2e/notes-desktop.mjs)核对撤销分支、跨页搜索、BOM/CRLF 字节与重启，组合输入及粘贴为注入；[专项][win37]另有 1–8、10–11 浏览器断言和第 9 项历史基准。缺跨屏、候选窗与所有编码实机对照。 |
+| P2-38 | 1–6 仅自动化 | [notes-beside-reading][excerpts]分栏、交换、定位和更换页面；[冲突保护](../apps/desktop/src/__tests__/notesBeside.test.tsx)及[保留原卡](phase2-roadmap.md#phase2-notes-beside)，缺实机连线与输入法。 |
+| P2-39 | 1–5 仅自动化；6 未测 | [摘录和批量添加][excerpts]、[缩略图回归](phase2-roadmap.md#phase2-excerpt-coverage)。`explorer-add-to-canvas` 检查数量与不重叠，未据此认定整批换页成功。 |
+| P2-40 | 1–4 仅自动化；5 未测；6–8 仅自动化 | [notes-backlinks][excerpts]和[组件测试](../apps/desktop/src/__tests__/notesBacklinks.test.tsx)计数、改名、搜索、恢复与确认；[单卡重关联][store]未验视频实播。缺真实断盘、共享。 |
+| P2-41 | 1–4 真机部分；5 仅自动化；6 真机部分；7–8 仅自动化；9 真机部分 | [桌面核对][win46]无效日期、同名键、复制、样式重启、大纲、多选与字面星号。剪贴板占用时等待后成功，未触发失败；第 5 项[回收站故障][org]、7–8 [时区与迟到复制](phase2-roadmap.md#phase2-oss-followup)为自动化。 |
+| P2-42 | 1–3 真机通过；4–6 真机部分 | [搬运实测][win46]占用后重贴、中途取消续贴、第二次冲突 Esc、撤销和跳过通过。第 4 项仅系统资源管理器，另窗未完成；第 5 项缺 U 盘/网络盘；第 6 项核对标记，未证实运行提示。 |
+| P2-43 | 1–2 真机通过；3 真机部分；4 真机通过；5–6 真机部分 | [粘贴与导出][win46]Excel 三入口、撤销、已有块和单格、201 行、27 列与 512 KiB 超限；截图和 Word 正常，浏览器图片为模拟、Excel 图表未测。缺图可见及单块标记有记录，未逐一核对题注与两种后缀。 |
+| P2-44 | 1 真机部分；2 真机通过；3 仅自动化 | [大目录实测][win46]长名触顶、打开未列出的路径；短名续至 205,000，五轮刷新保留。第 3 项[模拟慢共享](phase2-roadmap.md#phase2-oss-scan)，无真实共享。 |
+| P2-45 | 1–2 真机部分 | [实机缺件提示][win46]单页双格式、整本和重复引用有证据；[计数规则](phase2-roadmap.md#phase2-export-missing)。不同样本不可拼成同一组四次导出，正常提示另核。 |
+| P2-46 | 1–2 真机通过；3–5 真机部分；6 真机失败；7 真机部分 | [真机记录][win46]分区框、单排和高图顺序通过。长文核对英文、拼音、撤销重启、六个拖选落点；缺主观延迟、松手再点击和特殊文件名。内部拖到文件夹失败，外部拖入另验。首次允许后粘贴已复测，拒绝分支待核。 |
+| P2-47 | 1–6 仅自动化 | [选区回归](phase2-roadmap.md#phase2-editor-selection)：`phase2-editor-selection-visible`、`text-source-copy`、`phase2-context-menu-dismiss`；系统记事本、WebView2 主题和窗口失焦待验。 |
+| oss-review | 1–2 真机部分 | [R7、R9][win46]远图旁连续五条、同文件双栏不同查询和右栏来源有记录；缺逐条提示跳转及立即换页后的归属核对。 |
+
+**本机复查线索**：12 月 28 日 [P2-41～46 汇总][win46]对应的 `tests/.generated/review-p246/run-*/results.json` 不入库。`TBkN5C` 为日期和搬运，`pMZ60m` 为中途取消、格式与连续摘录，`OfR16W` 为 JSON、复制及大纲，`d5ek53` 为 Office 粘贴和单页导出，`ABC11o` 为整本导出、双栏、标记和大目录，`0FM8eP` 为顺序、长文及重启，`UyifEL` 为六个拖选落点。按单条 `ok` 核对，`pMZ60m` 的缺件提示和路径打开曾失败，后续结果见 `ABC11o` 和汇总；`gTQKWL` 未能建立第二个目录窗口。
+
+[shell]: phase1-roadmap.md#shell
+[desktop]: phase1-roadmap.md#e2e-defect
+[rc]: phase1-roadmap.md#rc-opt08
+[img]: phase1-roadmap.md#image
+[pdf]: phase1-roadmap.md#pdf
+[md]: phase1-roadmap.md#markdown
+[data]: phase1-roadmap.md#data
+[epub]: phase1-roadmap.md#epub
+[bm]: phase1-roadmap.md#bookmark-pilot
+[d1]: phase1-roadmap.md#d1-batch2-design
+[log]: phase1-roadmap.md#text
+[logwin]: phase1-roadmap.md#log-win-6086614
+[logfix]: phase1-roadmap.md#log-win-1225
+[exp]: phase1-roadmap.md#explorer
+[nativeDir]: https://github.com/zgy520/omniview/blob/926a6480/docs/phase1-roadmap.md#L1392-L1398
+[p2]: https://github.com/zgy520/omniview/blob/926a6480/docs/phase2-roadmap.md#L315-L319
+[cross]: phase2-roadmap.md#phase2-integration-review
+[win34]: phase2-roadmap.md#phase2-webview2-check
+[win37]: phase2-roadmap.md#phase2-notes-review
+[win46]: phase2-roadmap.md#phase2-desktop-findings
+[workspace]: ../tests/e2e/suites/workspace.mjs
+[windows]: ../tests/e2e/suites/windows.mjs
+[desk]: ../tests/e2e/suites/desktop.mjs
+[readers]: ../tests/e2e/suites/readers.mjs
+[text]: ../tests/e2e/suites/text.mjs
+[dir]: ../tests/e2e/suites/explorer.mjs
+[flows]: ../tests/e2e/suites/phase2.mjs
+[excerpts]: ../tests/e2e/suites/excerpts.mjs
+[canvas]: ../tests/e2e/suites/canvas.mjs
+[store]: ../crates/omniview-storage/src/notes.rs
+[notes]: ../crates/omniview-notes/src/lib.rs
+[editor]: ../crates/omniview-editor-text/src/lib.rs
+[editUI]: ../apps/desktop/src/__tests__/lightweightEditor.test.tsx
+[enhance]: ../apps/desktop/src/__tests__/editorEnhancements.test.tsx
+[transfer]: ../apps/desktop/src/__tests__/explorerTransferAndRebind.test.tsx
+[integration]: ../apps/desktop/src/__tests__/phase2Integration.test.tsx
+[media]: ../apps/desktop/src/__tests__/notesMediaBlocks.test.tsx
+[canvasUI]: ../apps/desktop/src/__tests__/notesCanvas.test.tsx
+[ux]: ../apps/desktop/src/__tests__/canvasOneNoteUx.test.tsx
+[org]: ../apps/desktop/src/__tests__/notesOrganizationP222.test.tsx
+[objects]: ../apps/desktop/src/__tests__/canvasObjectOps.test.tsx

@@ -114,6 +114,13 @@ flowchart TB
 - [ ] 将 `apps/desktop/src-tauri/tauri.conf.json` 中的 `"identifier": "com.omniview.phase2"` 恢复为 `"identifier": "com.omniview.desktop"`（开发分支保持隔离以免触碰主线 `V006` 数据库；恢复前须确认 Windows `V006 → V007 → V008` 真机升级 QA 已通过并留有备份）。
 - [ ] 完成 [docs/manual-qa.md](manual-qa.md) 中 `P2-12` ~ `P2-15` 全部 Windows 实机 QA 勾选，尤其回收站、`Linked` 大视频 206 Range、多窗口退出与 `.ovnote` 往返。
 
+<a id="storage-upgrade-1229"></a>
+**2026-12-29 · P2-15:5 数据库兼容核定（Windows 存储层通过，桌面升级待验）**
+
+- 使用 SQLite 在线备份从只读连接取得含已提交 WAL 数据的 V006 快照。分别用 `v0.4.0`（`95c04efa`）和 `926a6480` 的 `StorageRepo::open` 打开独立副本。新版登记 V007、V008，原七张业务表的表定义与逐行字段值一致，原迁移记录保留。两版读取最近文件、有效书签、阅读位置与缩放、视图状态和偏好的结果一致。再次打开 V008 无数据变化、未重复备份。完整性及外键检查通过。
+- 旧版拒绝 V008；将新版自动生成的 V006 备份恢复到独立空目录，用旧版读回与升级前一致。合成库在登记 V008 时注入错误，V007 和 V008 一起回滚；从含附件与来源引用的 V007 样本升级，两类本机绑定均正确补齐。`cargo test --offline --locked -p omniview-storage` 47/47。临时探针首次直接链接失败，改由 Cargo 构建；首轮超时，复用已构建的两版探针重跑通过。
+- [迁移与自动备份](../crates/omniview-storage/src/db.rs)只覆盖数据库。正式切换前仍需退出含托盘在内的所有实例，独立备份完整数据目录（含 `device.id`）；回退先保留升级后的资料，不能将旧库与新版 WAL 混用。旧备份不含升级后新增内容。开发标识下的笔记不会自动合入主线。待 [Windows 桌面复核](manual-qa.md#phase2-package-ghij)。
+
 ---
 
 ## 4. ADR-010 架构护栏与 CI 适应度函数计划
