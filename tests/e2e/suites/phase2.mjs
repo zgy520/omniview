@@ -929,6 +929,51 @@ export const phase2 = [
     },
   },
   {
+    name: 'phase2-pointer-file-transfer',
+    checks: ['P2-03:2', 'P2-46:6'],
+    async run(ui, app) {
+      const dir = join(app.dir, 'pointer-transfer');
+      await mkdir(join(dir, 'dest'), { recursive: true });
+      await writeFile(join(dir, 'copy.txt'), 'keep');
+      await writeFile(join(dir, 'move.txt'), 'move');
+      await ui.folder('pointer-transfer/');
+      await ui.hit('explorer-auto-refresh');
+      await ui.expect('watcher does not race the controlled copy and move', `id('explorer-auto-refresh')?.ariaPressed==='false'`);
+      const drag = async (name, grid, cancel, modifiers) => {
+        const item = n => grid ? `find('[data-testid=explorer-grid-item]', '${n}')` : `row('${n}')`;
+        await ui.wait(`!!q('[data-file-drop-ready]') && !!${item(name)}`);
+        const from = await ui.point(item(name));
+        const to = await ui.point(item('dest'));
+        await app.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...from });
+        await app.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...from, button: 'left', buttons: 1, clickCount: 1 });
+        await app.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...to, button: 'left', buttons: 1 });
+        await ui.expect('the folder under the pointer is highlighted', `${item('dest')}?.dataset.dropTarget === 'true'`);
+        if (cancel) await ui.key('Escape');
+        await app.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...to, button: 'left', modifiers, clickCount: 1 });
+        await ui.expect('the drop indicator is cleared', `!q('[data-drop-target]')`);
+      };
+      await drag('copy.txt', false, true, 0);
+      if (app.calls.get('fs_transfer')) throw Error('Escape must not start a transfer');
+      await drag('copy.txt', false, false, 2);
+      await ui.wait(`q('[data-file-drop-ready]') && !visible(id('explorer-dialog-transfer_conflict'))`);
+      const deadline = performance.now() + 4500;
+      while (!(await readdir(join(dir, 'dest'))).includes('copy.txt')) {
+        if (performance.now() > deadline) throw Error('Ctrl drop did not create the copy');
+        await sleep(30);
+      }
+      for (const file of ['copy.txt', 'dest/copy.txt']) {
+        if (await readFile(join(dir, file), 'utf8') !== 'keep') throw Error('Ctrl drop lost data');
+      }
+      await ui.hit('explorer-view-grid');
+      await drag('move.txt', true, false, 0);
+      await ui.expect('grid reflects the move', `!!find('[data-testid=explorer-grid-item]', 'copy.txt') && !find('[data-testid=explorer-grid-item]', 'move.txt')`);
+      if ((await readdir(dir)).includes('move.txt') || await readFile(join(dir, 'dest/move.txt'), 'utf8') !== 'move') {
+        throw Error('grid did not move the original');
+      }
+      if (app.calls.get('fs_transfer') !== 2) throw Error('expected exactly one copy and one move');
+    },
+  },
+  {
     name: 'phase2-explorer-write-ops',
     checks: ['P2-10:1', 'P2-10:4'],
     async run(ui, app) {

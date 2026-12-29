@@ -1,4 +1,4 @@
-import { act, createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nextProvider } from 'react-i18next';
 import type { NotePageSnapshot } from '../generated/core';
@@ -6,7 +6,7 @@ import { applyLocaleToDocument, defaultManifest, initI18nWithManifest } from '..
 import { CommandPalette } from '../components/CommandPalette';
 import { NotesCanvasWorkspace } from '../components/canvas/NotesCanvasWorkspace';
 import { LightweightTextEditor } from '../components/editor/LightweightTextEditor';
-import { EXPLORER_DRAG_MIME } from '../components/explorer/fileClipboard';
+import { tryDispatchCanvasOsDrop } from '../services/notesBridge';
 import { exportTextFile } from '../services/exportTextFile';
 import { appendSnapshotToCanvas, setActiveNotesPageId, subscribeNotesToast } from '../services/notesBridge';
 import { editorClient } from '../services/editorClient';
@@ -222,18 +222,10 @@ describe('P2-08 cross-pillar integration', () => {
     expect(screen.queryByTestId('canvas-file-edit-btn')).not.toBeInTheDocument();
 
     // Explorer drag payload dropped onto canvas creates a `file` block.
-    const dropEv = createEvent.drop(screen.getByTestId('notes-canvas-stage'));
-    Object.defineProperties(dropEv, { clientX: { value: 200 }, clientY: { value: 120 } });
-    Object.defineProperty(dropEv, 'dataTransfer', {
-      value: {
-        getData: (mime: string) =>
-          mime === EXPLORER_DRAG_MIME
-            ? JSON.stringify({ uris: ['file:///D:/work/dropped.pdf'] })
-            : '',
-        files: [],
-      },
-    });
-    fireEvent(screen.getByTestId('notes-canvas-stage'), dropEv);
+    const stage = screen.getByTestId('notes-canvas-stage');
+    expect(stage).toHaveAttribute('data-file-canvas');
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 640, 480));
+    act(() => { expect(tryDispatchCanvasOsDrop(['file:///D:/work/dropped.pdf'], 200, 120)).toBe(true); });
     await waitFor(() => {
       expect(notesClient.probeFileUri).toHaveBeenCalledWith('file:///D:/work/dropped.pdf');
       expect(screen.getAllByTestId('canvas-block-file')).toHaveLength(2);

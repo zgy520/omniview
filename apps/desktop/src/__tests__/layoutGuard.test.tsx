@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { pointerDrag } from './support/pointerDrag';
 import type { ReactElement } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -2729,32 +2730,35 @@ describe('layout guard: viewers keep over-long real-world content inside the win
   });
 
   it('explorer: columns, grid, recursive, collection, properties, preview, RTL, and DE/FR stay inside the window', async () => {
+    // A background poll in a long layout run must see the same valid sandbox
+    // directory instead of falling through to a missing desktop host.
+    vi.spyOn(explorerClient, 'snapshotRevalidate').mockResolvedValue({ valid: true, changed: false, volume_generation: 0 });
+    vi.spyOn(explorerClient, 'snapshotClose').mockResolvedValue(undefined);
     const longDir = `dir-${'segment-'.repeat(20)}end`;
     const attrs = { hidden: false, system: false, reparse: false, cloud_placeholder: false, offline: false, unknown: false };
-    vi.spyOn(explorerClient, 'snapshotOpen').mockResolvedValue({
-      requestId: 1,
+    vi.spyOn(explorerClient, 'snapshotOpen').mockImplementation(async args => ({
+      requestId: args.requestId ?? 1,
       meta: {
-        snapshot_id: 9, uri: `file:///D:/${longDir}/`, status: 'complete',
+        snapshot_id: args.foldersOnly ? 10 : 9, uri: args.uri, status: 'complete' as const,
         total_known: 2, examined: 2, skipped: 0, can_continue: false, bytes_estimate: 0,
-        view_total: 2, sort_state: 'stable', sort_key: 'name', sort_desc: false,
+        view_total: 2, sort_state: 'stable' as const, sort_key: 'name' as const, sort_desc: false,
       },
-    });
+    }));
     const longItem = {
       name: LONG_FILE, uri: 'file:///D:/x/long.png', kind: 'file' as const, is_link: false,
       size_bytes: 123456789, modified_at: 1700000000, attrs, item_index: 0,
     };
     vi.spyOn(explorerClient, 'snapshotLocate').mockResolvedValue({ index: 0, view_total: 2, sort_state: 'stable' });
     vi.spyOn(explorerClient, 'snapshotResolve').mockResolvedValue({ found: true, item: longItem });
-    vi.spyOn(explorerClient, 'snapshotWindow').mockResolvedValue({
-      snapshot_id: 9, offset: 0, total_known: 2, view_total: 2, status: 'complete', sort_state: 'stable',
-      items: [
-        longItem,
-        {
-          name: `sub-${LONG_FILE}`, uri: 'file:///D:/x/sub/', kind: 'directory', is_link: true,
-          size_bytes: null, modified_at: null, attrs, item_index: 1,
-        },
-      ],
-    });
+    const longFolder = {
+      name: `sub-${LONG_FILE}`, uri: 'file:///D:/x/sub/', kind: 'directory' as const, is_link: true,
+      size_bytes: null, modified_at: null, attrs, item_index: 1,
+    };
+    vi.spyOn(explorerClient, 'snapshotWindow').mockImplementation(async id => ({
+      snapshot_id: id, offset: 0, total_known: 2, view_total: id === 10 ? 1 : 2,
+      status: 'complete' as const, sort_state: 'stable' as const,
+      items: id === 10 ? [longFolder] : [longItem, longFolder],
+    }));
     vi.spyOn(explorerClient, 'locations').mockResolvedValue({
       locations: [{ kind: 'documents', uri: 'file:///D:/docs/' }],
       volumes: [{ uri: 'file:///D:/', label: LONG_VALUE, total_bytes: null, free_bytes: null }], volume_generation: 0,
@@ -2818,7 +2822,8 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       expect(explorerClient.snapshotLocate).toHaveBeenLastCalledWith(9, '', expect.objectContaining({
         prefix: 'r', filterQuery: '',
       }));
-      expect(explorerClient.snapshotWindow).not.toHaveBeenCalled();
+      // Only independent sidebar reads are allowed; locating must not pull list rows.
+      expect(vi.mocked(explorerClient.snapshotWindow).mock.calls.every(([id]) => id === 10)).toBe(true);
       assertNoLayoutViolations();
       const input = screen.getByTestId('explorer-filter-input');
       fireEvent.change(input, { target: { value: LONG_FILE } });
@@ -2851,6 +2856,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       // Closing the file pane would reflow the grid. While the pointer gesture
       // settles, the long selected directory and previous file share the pane.
       const directoryCard = screen.getAllByTestId('explorer-grid-item')[1];
+      expect(pointerDrag(screen.getAllByTestId('explorer-grid-item')[0], directoryCard, 'escape')).toBe(directoryCard);
       fireEvent.click(directoryCard, { detail: 1 });
       expect(directoryCard).toHaveAttribute('aria-selected', 'true');
       expect(screen.getByTestId('explorer-preview')).toHaveTextContent(LONG_FILE);

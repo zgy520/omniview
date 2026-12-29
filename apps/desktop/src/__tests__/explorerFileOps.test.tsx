@@ -15,10 +15,10 @@ import { ExplorerView } from '../components/explorer/ExplorerView';
 import { explorerClient } from '../services/explorerClient';
 import {
   clearFileClipboard,
-  dragUrisFor,
-  getActiveExplorerDrag,
   getFileClipboard,
 } from '../services/fileClipboard';
+import { registerCanvasOsDropHandler } from '../services/notesBridge';
+import { pointerDrag } from './support/pointerDrag';
 import { setActiveKeyMode } from '../utils/shortcut';
 import type { ExplorerItem } from '../generated/core';
 
@@ -75,6 +75,12 @@ const SAMPLE_ITEMS: ExplorerItem[] = [
 ];
 
 function setupMocks() {
+  // A pending resolution from a previous cut must not stall preview refresh
+  // after a later paste. clearAllMocks only clears call records.
+  vi.mocked(explorerClient.snapshotResolve).mockImplementation(async (_id, name) => {
+    const item = SAMPLE_ITEMS.find(entry => entry.name === name) ?? null;
+    return { found: item !== null, item };
+  });
   vi.mocked(explorerClient.locations).mockResolvedValue({
     locations: [],
     volumes: [],
@@ -367,12 +373,20 @@ describe('P2-02 ExplorerView file management flows', () => {
     fireEvent.keyDown(listbox, { key: 'c', ctrlKey: true });
     expect(getFileClipboard()?.uris).toEqual(['file:///D:/work/linked-dir/']);
 
-    const dataTransfer = { effectAllowed: '', setData: vi.fn() };
-    fireEvent.dragStart(row, { dataTransfer });
-    const payload = getActiveExplorerDrag()!;
-    expect(dragUrisFor(payload)).toEqual(['file:///D:/work/linked-dir/']);
-    expect(payload.uris).toEqual(['file:///D:/real-target/']);
-    fireEvent.dragEnd(row);
+    const canvas = document.createElement('div');
+    canvas.dataset.fileCanvas = '';
+    const handleDrop = vi.fn();
+    const unregister = registerCanvasOsDropHandler({ containsPoint: () => true, handleDrop });
+    try {
+      pointerDrag(row, canvas);
+      expect(handleDrop).toHaveBeenCalledExactlyOnceWith(['file:///D:/real-target/'], 80, 20);
+      expect(explorerClient.transferEntries).not.toHaveBeenCalled();
+    } finally { unregister(); }
+    pointerDrag(row, listbox, 'up', true);
+    expect(explorerClient.transferEntries).toHaveBeenCalledWith(expect.objectContaining({
+      uris: ['file:///D:/work/linked-dir/'], mode: 'copy',
+    }));
+    await waitFor(() => expect(screen.getByTestId('explorer-view')).toHaveAttribute('data-file-drop-ready'));
 
     fireEvent.contextMenu(row);
     fireEvent.click(await screen.findByTestId('explorer-context-rename'));
@@ -532,5 +546,6 @@ describe('P2-02 ExplorerView file management flows', () => {
         }),
       );
     });
+    await waitFor(() => expect(screen.getByTestId('explorer-view')).toHaveAttribute('data-file-drop-ready'));
   });
 });

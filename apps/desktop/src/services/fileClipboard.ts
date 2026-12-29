@@ -7,8 +7,6 @@ import {
   VOLUMES_URI,
 } from '../utils/directoryUri';
 
-export const EXPLORER_DRAG_MIME = 'application/x-omniview-explorer-uris';
-
 export interface FileClipboardEntry {
   mode: 'cut' | 'copy';
   uris: string[];
@@ -32,7 +30,6 @@ export function dragUrisFor(payload: ExplorerDragPayload): string[] {
 const FILE_CLIPBOARD_STORAGE_KEY = 'omniview:explorer-file-clipboard';
 
 let clipboard: FileClipboardEntry | null = null;
-let activeDrag: ExplorerDragPayload | null = null;
 let storageBound = false;
 const listeners = new Set<() => void>();
 
@@ -170,14 +167,6 @@ export function subscribeFileClipboard(listener: () => void): () => void {
   };
 }
 
-export function getActiveExplorerDrag(): ExplorerDragPayload | null {
-  return activeDrag;
-}
-
-export function setActiveExplorerDrag(payload: ExplorerDragPayload | null): void {
-  activeDrag = payload && payload.uris.length > 0 ? payload : null;
-}
-
 /** True when `destDirUri` is a writable local directory URI (not volumes root). */
 export function isWritableDirUri(uri: string): boolean {
   if (!uri || sameDirectoryUri(uri, VOLUMES_URI)) return false;
@@ -228,16 +217,15 @@ export function cutUriKeySet(entry: FileClipboardEntry | null): ReadonlySet<stri
 const EMPTY_SET: ReadonlySet<string> = new Set();
 
 /**
- * Whether a row is cut, and whether it is the folder being dropped on. Listings leave out the
+ * Whether a row is cut, and the address of its drop folder. Listings leave out the
  * address of ordinary rows, and a link row carries that of its target, which is not what was cut.
  */
 export function rowMarks(
   dirUri: string | undefined,
   item: { name: string; uri: string | null; kind: string; is_link: boolean },
   cutUris: ReadonlySet<string> | undefined,
-  dropTargetUri: string | null | undefined,
-): { isCut: boolean; isDropTarget: boolean } {
-  if (!cutUris?.size && !dropTargetUri) return { isCut: false, isDropTarget: false };
+): { isCut: boolean; folderUri?: string } {
+  if (!cutUris?.size && item.kind !== 'directory') return { isCut: false };
   const own = dirUri && item.kind !== 'volume'
     ? logicalChildUri(dirUri, item.name, item.kind === 'directory')
     : item.uri;
@@ -245,8 +233,6 @@ export function rowMarks(
   const target = item.uri ?? own;
   return {
     isCut: Boolean(row && cutUris?.has(normalizeResourceUriKey(row))),
-    isDropTarget: Boolean(
-      target && dropTargetUri && normalizeResourceUriKey(dropTargetUri) === normalizeResourceUriKey(target),
-    ),
+    folderUri: item.kind === 'directory' ? target ?? undefined : undefined,
   };
 }

@@ -10,6 +10,7 @@ import type {
   NotesTreeSnapshot,
 } from '../../generated/core';
 import { useModalFocusTrap } from '../../utils/focusTrap';
+import { usePointerDrag } from '../../hooks/usePointerDrag';
 import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 import { ContextMenu, MenuGroup } from '../ContextMenu';
 import {
@@ -133,7 +134,10 @@ export function NotesSidebarTree({
   const [trashRestoreFailed, setTrashRestoreFailed] = useState(false);
   const trashRequestRef = useRef(0);
   const [emptyTrash, setEmptyTrash] = useState<'idle' | 'confirm' | 'busy' | 'failed'>('idle');
-  const [dragState, setDragState] = useState<{ kind: 'section' | 'page'; id: string } | null>(null);
+  const startDrag = usePointerDrag();
+  const treeRef = useRef<HTMLElement>(null);
+  const currentTree = useRef(tree);
+  currentTree.current = tree;
   const trashDialogRef = useRef<HTMLDivElement>(null);
   const trashCloseBtnRef = useRef<HTMLButtonElement>(null);
   const trashTitleId = useId();
@@ -310,6 +314,27 @@ export function NotesSidebarTree({
     apply(next);
   };
 
+  const dragItem = (event: React.PointerEvent<HTMLElement>, kind: 'section' | 'page', id: string) => {
+    if (busy || editing) return;
+    startDrag(event, () => hit => {
+      const target = hit.closest<HTMLElement>('[data-note-section],[data-note-page]');
+      if (!target || !treeRef.current?.contains(target) || currentTree.current !== tree) return null;
+      const { noteSection, notePage } = target.dataset;
+      if (kind === 'page' && noteSection && onMovePage && noteSection !== activeSection?.id) {
+        return { target, effect: 'move', commit: () => onMovePage(id, noteSection) };
+      }
+      if (kind === 'section' && noteSection && noteSection !== id && onReorderSections && activeNotebook) {
+        return { target, effect: 'move', commit: () => handleReorder(visibleSections.map(s => s.id),
+          id, noteSection, order => onReorderSections(activeNotebook.id, order)) };
+      }
+      if (kind === 'page' && notePage && notePage !== id && onReorderPages && activeSection) {
+        return { target, effect: 'move', commit: () => handleReorder(visiblePages.map(p => p.id),
+          id, notePage, order => onReorderPages(activeSection.id, order)) };
+      }
+      return null;
+    });
+  };
+
   const confirmEmptyTrash = () => {
     if (!onEmptyTrash || emptyTrash === 'busy') return;
     setEmptyTrash('busy');
@@ -360,6 +385,7 @@ export function NotesSidebarTree({
 
   return (
     <aside
+      ref={treeRef}
       data-testid="notes-sidebar-tree"
       className="flex min-h-0 w-60 shrink-0 flex-col overflow-hidden border-e border-[var(--ov-border-subtle)] bg-[var(--ov-chrome)]/85 text-xs"
     >
@@ -610,38 +636,7 @@ export function NotesSidebarTree({
               return (
                 <div
                   key={sec.id}
-                  draggable={Boolean(onReorderSections) && !isEditingSec}
-                  onDragStart={(e) => {
-                    setDragState({ kind: 'section', id: sec.id });
-                    e.dataTransfer.effectAllowed = 'move';
-                    e.dataTransfer.setData('text/plain', `section:${sec.id}`);
-                  }}
-                  onDragEnd={() => setDragState(null)}
-                  onDragOver={(e) => {
-                    if (
-                      (dragState?.kind === 'section' && dragState.id !== sec.id && onReorderSections) ||
-                      (dragState?.kind === 'page' && onMovePage)
-                    ) {
-                      e.preventDefault();
-                      e.dataTransfer.dropEffect = 'move';
-                    }
-                  }}
-                  onDrop={(e) => {
-                    if (dragState?.kind === 'section' && dragState.id !== sec.id && onReorderSections && activeNotebook) {
-                      e.preventDefault();
-                      handleReorder(
-                        visibleSections.map((s) => s.id),
-                        dragState.id,
-                        sec.id,
-                        (ordered) => onReorderSections(activeNotebook.id, ordered),
-                      );
-                      setDragState(null);
-                    } else if (dragState?.kind === 'page' && onMovePage) {
-                      e.preventDefault();
-                      onMovePage(dragState.id, sec.id);
-                      setDragState(null);
-                    }
-                  }}
+                  data-note-section={!busy && !editing ? sec.id : undefined}
                   onContextMenu={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
@@ -678,6 +673,7 @@ export function NotesSidebarTree({
                   ) : (
                     <button
                       type="button"
+                      onPointerDown={onReorderSections ? e => dragItem(e, 'section', sec.id) : undefined}
                       onClick={() => {
                         setSelectedSectionId(sec.id);
                         const first = tree.pages.find((p) => p.section_id === sec.id);
@@ -761,31 +757,7 @@ export function NotesSidebarTree({
               return (
                 <div
                   key={page.id}
-                  draggable={Boolean(onReorderPages || onMovePage) && !isEditingPage}
-                  onDragStart={(e) => {
-                    setDragState({ kind: 'page', id: page.id });
-                    e.dataTransfer.effectAllowed = 'move';
-                    e.dataTransfer.setData('text/plain', `page:${page.id}`);
-                  }}
-                  onDragEnd={() => setDragState(null)}
-                  onDragOver={(e) => {
-                    if (dragState?.kind === 'page' && dragState.id !== page.id && onReorderPages) {
-                      e.preventDefault();
-                      e.dataTransfer.dropEffect = 'move';
-                    }
-                  }}
-                  onDrop={(e) => {
-                    if (dragState?.kind === 'page' && dragState.id !== page.id && onReorderPages && activeSection) {
-                      e.preventDefault();
-                      handleReorder(
-                        visiblePages.map((p) => p.id),
-                        dragState.id,
-                        page.id,
-                        (ordered) => onReorderPages(activeSection.id, ordered),
-                      );
-                      setDragState(null);
-                    }
-                  }}
+                  data-note-page={!busy && !editing ? page.id : undefined}
                   onContextMenu={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
@@ -824,6 +796,7 @@ export function NotesSidebarTree({
                     <button
                       type="button"
                       data-testid={`notes-page-item-${page.id}`}
+                      onPointerDown={onReorderPages || onMovePage ? e => dragItem(e, 'page', page.id) : undefined}
                       onClick={() => onSelectPage(page.id)}
                       className="flex min-w-0 flex-1 flex-col items-start gap-0.5 text-start"
                       title={page.title}

@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type DragEvent, type RefObject } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { trapModalFocusKeyDown } from '../../utils/focusTrap';
 import { useExplorerPlacement, useExplorerPopover } from './useExplorerPopover';
@@ -94,10 +94,6 @@ export interface ExplorerToolbarProps {
   canWrite?: boolean;
   onNewFile?: () => void;
   onNewFolder?: () => void;
-  dropTargetUri?: string | null;
-  onCrumbDragOver?: (crumbUri: string, event: DragEvent) => void;
-  onCrumbDragLeave?: () => void;
-  onCrumbDrop?: (crumbUri: string, event: DragEvent) => void;
 }
 
 export function ExplorerToolbar({
@@ -146,10 +142,6 @@ export function ExplorerToolbar({
   canWrite = false,
   onNewFile,
   onNewFolder,
-  dropTargetUri,
-  onCrumbDragOver,
-  onCrumbDragLeave,
-  onCrumbDrop,
 }: ExplorerToolbarProps) {
   const { t } = useTranslation('common');
   const [picked, setPicked] = useState(-1);
@@ -316,23 +308,12 @@ export function ExplorerToolbar({
                 <button
                   type="button"
                   title={crumb.label}
-                  data-drop-target={
-                    dropTargetUri && dropTargetUri.toLowerCase() === crumb.uri.toLowerCase()
-                      ? true
-                      : undefined
-                  }
+                  data-file-folder={crumb.uri}
                   onClick={() => onNavigate(crumb.uri)}
-                  onDragOver={onCrumbDragOver ? (e) => onCrumbDragOver(crumb.uri, e) : undefined}
-                  onDragLeave={onCrumbDragLeave ? () => onCrumbDragLeave() : undefined}
-                  onDrop={onCrumbDrop ? (e) => onCrumbDrop(crumb.uri, e) : undefined}
                   className={`min-w-0 truncate rounded px-1 py-0.5 text-xs transition-colors hover:bg-[var(--ov-surface)] ${
                     index === crumbs.length - 1
                       ? 'font-medium text-[var(--ov-fg)]'
                       : 'text-[var(--ov-muted)] hover:text-[var(--ov-fg)]'
-                  } ${
-                    dropTargetUri && dropTargetUri.toLowerCase() === crumb.uri.toLowerCase()
-                      ? 'ring-1 ring-[var(--ov-accent)] bg-[var(--ov-accent-soft)]'
-                      : ''
                   }`}
                 >
                   {crumb.label}

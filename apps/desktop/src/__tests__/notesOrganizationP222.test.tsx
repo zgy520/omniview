@@ -6,6 +6,7 @@ import { isBlockLocked, withBlockLocked } from '../components/canvas/blockSchema
 import { NotesSidebarTree } from '../components/canvas/NotesSidebarTree';
 import { RichTextBlock } from '../components/canvas/blocks/RichTextBlock';
 import type { NotesTreeSnapshot } from '../generated/core';
+import { pointerDrag } from './support/pointerDrag';
 
 async function renderWithI18n(ui: React.ReactElement, locale = 'en') {
   const instance = await initI18nWithManifest(undefined, undefined, locale);
@@ -231,6 +232,7 @@ describe('P2-22 NotesSidebarTree organization, search, and trash', () => {
   it('exposes duplicate, reorder, and move actions in page context menu', async () => {
     const onDuplicatePage = vi.fn();
     const onReorderPages = vi.fn();
+    const onReorderSections = vi.fn();
     const onMovePage = vi.fn();
 
     await renderWithI18n(
@@ -248,6 +250,7 @@ describe('P2-22 NotesSidebarTree organization, search, and trash', () => {
         onRenamePage={vi.fn()}
         onDeletePage={vi.fn()}
         onDuplicatePage={onDuplicatePage}
+        onReorderSections={onReorderSections}
         onReorderPages={onReorderPages}
         onMovePage={onMovePage}
       />,
@@ -261,6 +264,16 @@ describe('P2-22 NotesSidebarTree organization, search, and trash', () => {
     fireEvent.contextMenu(pageBtn);
     fireEvent.click(screen.getByText('Move down'));
     expect(onReorderPages).toHaveBeenCalledWith('sec-1', ['pg-2', 'pg-1']);
+    onReorderPages.mockClear();
+    const second = screen.getByTestId('notes-page-item-pg-2');
+    pointerDrag(pageBtn, second, 'escape');
+    expect(onReorderPages).not.toHaveBeenCalled();
+    pointerDrag(pageBtn, second);
+    expect(onReorderPages).toHaveBeenCalledExactlyOnceWith('sec-1', ['pg-2', 'pg-1']);
+    pointerDrag(pageBtn, screen.getByText('Beta'));
+    expect(onMovePage).toHaveBeenCalledExactlyOnceWith('pg-1', 'sec-2');
+    pointerDrag(screen.getByText('Alpha'), screen.getByText('Beta'));
+    expect(onReorderSections).toHaveBeenCalledExactlyOnceWith('nb-1', ['sec-2', 'sec-1']);
   });
 });
 

@@ -19,10 +19,6 @@ import { systemClient } from '../../services/systemClient';
 import { exportTextFile } from '../../services/exportTextFile';
 import { subscribeResourceMutated } from '../../services/resourceMutationBus';
 import {
-  EXPLORER_DRAG_MIME,
-  getActiveExplorerDrag,
-} from '../../services/fileClipboard';
-import {
   fileDisplayName,
   relocateUriOnMutation,
   uriMatchesMutation,
@@ -2983,32 +2979,7 @@ export function CanvasViewportStage({
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
     const { wx, wy } = screenToWorld(e.clientX, e.clientY);
 
-    // Priority 1: Explorer internal drag-and-drop URIs (`P2-08`).
-    let explorerUris: string[] = [];
-    const rawExplorer = e.dataTransfer?.getData(EXPLORER_DRAG_MIME);
-    if (rawExplorer) {
-      try {
-        const parsed = JSON.parse(rawExplorer) as { uris?: unknown };
-        if (Array.isArray(parsed.uris)) {
-          explorerUris = parsed.uris.filter((u): u is string => typeof u === 'string' && u.length > 0);
-        }
-      } catch {
-        // ignore malformed drag payload
-      }
-    }
-    if (explorerUris.length === 0) {
-      const active = getActiveExplorerDrag();
-      if (active && active.uris.length > 0) {
-        explorerUris = active.uris;
-      }
-    }
-    if (explorerUris.length > 0) {
-      e.preventDefault();
-      trackImport(importFileUrisAt(explorerUris, wx, wy));
-      return;
-    }
-
-    // Priority 2: OS file drops.
+    // Browser file fallback. Pointer and native Tauri drops use the registered viewport.
     const files = e.dataTransfer?.files;
     if (!files || files.length === 0) return;
     e.preventDefault();
@@ -4158,6 +4129,7 @@ export function CanvasViewportStage({
       <div
         ref={stageRef}
         data-testid="notes-canvas-stage"
+        data-file-canvas={pageId}
         onMouseDown={handleStageMouseDown}
         onMouseMove={handleStageMouseMove}
         onMouseUp={handleStageMouseUp}

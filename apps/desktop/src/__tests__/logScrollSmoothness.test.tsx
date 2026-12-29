@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TextViewer } from '../components/TextViewer';
+import { TAIL_POLL_BASE_MS } from '../components/text/useTextTail';
 import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
@@ -104,8 +105,16 @@ describe('LOG-10 scroll smoothness', () => {
       return { kind, total_lines: 6, added_lines: kind === 'rotated' ? 6 : 0,
         file_size: kind === 'rotated' ? 3_200_000 : 3_200_005, filtered_total_lines: null, indexing_complete: true };
     });
-    fireEvent.click(screen.getByTestId('tail-toggle-btn'));
-    expect(await screen.findByText('ERROR updated')).toBeVisible();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      fireEvent.click(screen.getByTestId('tail-toggle-btn'));
+      await act(async () => { await vi.advanceTimersByTimeAsync(TAIL_POLL_BASE_MS); });
+      expect(engineClient.textPollTail).toHaveBeenCalledExactlyOnceWith(logTab.doc_id);
+      expect(screen.getByText('ERROR updated')).toBeVisible();
+      fireEvent.click(screen.getByTestId('tail-toggle-btn'));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('scrolls 100 lines with single-digit viewport IPC calls', async () => {

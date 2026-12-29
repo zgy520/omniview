@@ -1,4 +1,6 @@
-import { cleanup, createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { clearExplorerSessions } from '../components/explorer/sessionCache';
+import { pointerDrag } from './support/pointerDrag';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nextProvider } from 'react-i18next';
 import { applyLocaleToDocument, defaultManifest, initI18nWithManifest } from '../i18n';
@@ -6,9 +8,7 @@ import {
   canDropExplorerItems,
   clearFileClipboard,
   cutUriKeySet,
-  EXPLORER_DRAG_MIME,
   getFileClipboard,
-  setActiveExplorerDrag,
   setFileClipboard,
 } from '../components/explorer/fileClipboard';
 import { ExplorerView } from '../components/explorer/ExplorerView';
@@ -144,25 +144,14 @@ async function renderExplorer(locale = 'en', uri = DIR_URI) {
   );
 }
 
-function makeDataTransfer() {
-  const store = new Map<string, string>();
-  return {
-    effectAllowed: 'all',
-    dropEffect: 'none',
-    get types() {
-      return Array.from(store.keys());
-    },
-    setData: (type: string, value: string) => {
-      store.set(type, value);
-    },
-    getData: (type: string) => store.get(type) ?? '',
-  };
+async function subfolderRow() {
+  const list = await screen.findByTestId('explorer-list');
+  return (await within(list).findByText('sub')).closest('[role="option"]')!;
 }
 
 describe('P2-03 fileClipboard & canDropExplorerItems unit tests', () => {
   afterEach(() => {
     clearFileClipboard();
-    setActiveExplorerDrag(null);
   });
 
   it('tracks cut/copy clipboard state and builds normalized cut key set', () => {
@@ -415,8 +404,8 @@ describe('P2-03 appStore.applyResourceMutation unit tests', () => {
 describe('P2-03 ExplorerView clipboard, conflict dialog, DnD and progress flows', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    clearExplorerSessions(null, () => {});
     clearFileClipboard();
-    setActiveExplorerDrag(null);
     applyLocaleToDocument(defaultManifest, 'en');
     setupMocks();
     setActiveKeyMode('mode:explorer');
@@ -424,7 +413,6 @@ describe('P2-03 ExplorerView clipboard, conflict dialog, DnD and progress flows'
 
   afterEach(() => {
     clearFileClipboard();
-    setActiveExplorerDrag(null);
     applyLocaleToDocument(defaultManifest, 'en');
   });
 
@@ -456,7 +444,7 @@ describe('P2-03 ExplorerView clipboard, conflict dialog, DnD and progress flows'
     });
 
     // The sidebar lists the same folder a moment later.
-    const subRow = screen.getAllByText('sub').map((el) => el.closest('[role="option"]')).find(Boolean)!;
+    const subRow = await subfolderRow();
     fireEvent.contextMenu(subRow);
     fireEvent.click(await screen.findByTestId('explorer-context-paste_into'));
 
@@ -493,12 +481,13 @@ describe('P2-03 ExplorerView clipboard, conflict dialog, DnD and progress flows'
     await waitFor(() => expect(getFileClipboard()?.uris).toEqual([uri]));
     expect(row).toHaveAttribute('data-cut', 'true');
 
-    const folder = screen.getAllByText('sub').map((el) => el.closest('[role="option"]')).find(Boolean)!;
+    const folder = await subfolderRow();
     expect(folder).not.toHaveAttribute('data-cut');
-    const dataTransfer = makeDataTransfer();
-    fireEvent.dragStart(row, { dataTransfer });
-    fireEvent.dragOver(folder, { dataTransfer });
-    await waitFor(() => expect(folder).toHaveAttribute('data-drop-target', 'true'));
+    expect(row).not.toHaveAttribute('draggable', 'true');
+    for (const end of ['escape', 'blur', 'cancel'] as const) {
+      expect(pointerDrag(row, folder, end)).toBe(folder);
+    }
+    expect(explorerClient.transferEntries).not.toHaveBeenCalled();
     expect(row).not.toHaveAttribute('data-drop-target');
   });
 
@@ -541,7 +530,7 @@ describe('P2-03 ExplorerView clipboard, conflict dialog, DnD and progress flows'
       });
 
     await renderExplorer('en');
-    const subRow = (await screen.findByText('sub')).closest('[role="option"]')!;
+    const subRow = await subfolderRow();
     fireEvent.contextMenu(subRow);
     fireEvent.click(await screen.findByTestId('explorer-context-paste_into'));
 
@@ -588,22 +577,8 @@ describe('P2-03 ExplorerView clipboard, conflict dialog, DnD and progress flows'
 
     await renderExplorer('en');
     const alphaRow = (await screen.findByText('alpha.md')).closest('[role="option"]')!;
-    const subRow = screen.getByText('sub').closest('[role="option"]')!;
-    const dt = makeDataTransfer();
-
-    fireEvent.dragStart(alphaRow, { dataTransfer: dt });
-    expect(dt.getData(EXPLORER_DRAG_MIME)).toContain('alpha.md');
-
-    const dragOverEv = createEvent.dragOver(subRow);
-    Object.defineProperty(dragOverEv, 'dataTransfer', { value: dt });
-    Object.defineProperty(dragOverEv, 'ctrlKey', { value: true });
-    fireEvent(subRow, dragOverEv);
-    expect(subRow).toHaveAttribute('data-drop-target', 'true');
-
-    const dropCopyEv = createEvent.drop(subRow);
-    Object.defineProperty(dropCopyEv, 'dataTransfer', { value: dt });
-    Object.defineProperty(dropCopyEv, 'ctrlKey', { value: true });
-    fireEvent(subRow, dropCopyEv);
+    const subRow = await subfolderRow();
+    expect(pointerDrag(alphaRow, subRow, 'up', true)).toBe(subRow);
     await waitFor(() => {
       expect(explorerClient.transferEntries).toHaveBeenCalledWith({
         uris: ['file:///D:/work/alpha.md'],
@@ -616,9 +591,8 @@ describe('P2-03 ExplorerView clipboard, conflict dialog, DnD and progress flows'
 
     // Default drop without Ctrl performs move.
     vi.mocked(explorerClient.transferEntries).mockClear();
-    const dtMove = makeDataTransfer();
-    fireEvent.dragStart(alphaRow, { dataTransfer: dtMove });
-    fireEvent.drop(subRow, { dataTransfer: dtMove });
+    await waitFor(() => expect(screen.getByTestId('explorer-view')).toHaveAttribute('data-file-drop-ready'));
+    expect(pointerDrag(alphaRow, subRow)).toBe(subRow);
     await waitFor(() => {
       expect(explorerClient.transferEntries).toHaveBeenCalledWith({
         uris: ['file:///D:/work/alpha.md'],
@@ -631,9 +605,8 @@ describe('P2-03 ExplorerView clipboard, conflict dialog, DnD and progress flows'
 
     // Dropping a folder onto itself must not call transferEntries.
     vi.mocked(explorerClient.transferEntries).mockClear();
-    const dtSelf = makeDataTransfer();
-    fireEvent.dragStart(subRow, { dataTransfer: dtSelf });
-    fireEvent.drop(subRow, { dataTransfer: dtSelf });
+    await waitFor(() => expect(screen.getByTestId('explorer-view')).toHaveAttribute('data-file-drop-ready'));
+    expect(pointerDrag(subRow, subRow)).toBeNull();
     expect(explorerClient.transferEntries).not.toHaveBeenCalled();
   });
 
@@ -648,7 +621,7 @@ describe('P2-03 ExplorerView clipboard, conflict dialog, DnD and progress flows'
     });
 
     await renderExplorer('en');
-    const subRow = (await screen.findByText('sub')).closest('[role="option"]')!;
+    const subRow = await subfolderRow();
     setFileClipboard({
       mode: 'copy',
       uris: ['file:///D:/work/alpha.md', 'file:///D:/work/beta.txt'],
@@ -729,7 +702,7 @@ describe('P2-03 ExplorerView clipboard, conflict dialog, DnD and progress flows'
 
     async function paste() {
       await renderExplorer('en');
-      const subRow = (await screen.findByText('sub')).closest('[role="option"]')!;
+      const subRow = await subfolderRow();
       fireEvent.contextMenu(subRow);
       fireEvent.click(await screen.findByTestId('explorer-context-paste_into'));
       await waitFor(() => expect(explorerClient.transferEntries).toHaveBeenCalled());

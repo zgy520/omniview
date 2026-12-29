@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent as ReactDragEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react';
+import { usePointerDrag } from '../../hooks/usePointerDrag';
+import { tryDispatchCanvasOsDrop } from '../../services/notesBridge';
 import { flushSync } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { ViewerStatusItems } from '../ShellSlots';
@@ -60,11 +62,8 @@ import {
   canDropExplorerItems,
   dragUrisFor,
   cutUriKeySet,
-  EXPLORER_DRAG_MIME,
-  getActiveExplorerDrag,
   getFileClipboard,
   isWritableDirUri,
-  setActiveExplorerDrag,
   setFileClipboard,
   settleCutPaste,
   subscribeFileClipboard,
@@ -361,7 +360,6 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   }, []);
   const [batchRenameItems, setBatchRenameItems] = useState<BatchRenameItemInput[] | null>(null);
   const [osClipboardReady, setOsClipboardReady] = useState(false);
-  const [dropTargetUri, setDropTargetUri] = useState<string | null>(null);
   const [activeTransfer, setActiveTransfer] = useState<{
     requestId: number;
     mode: 'move' | 'copy';
@@ -3050,107 +3048,54 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       const uris: string[] = [];
       const entryUris: string[] = [];
       const finalNames: string[] = [];
+      const range = rangeRows.current?.snapshotId === snapshotIdRef.current ? rangeRows.current.items : null;
       for (const name of names) {
-        const known = name === item.name ? item : cache.findByName(name);
-        if (known?.kind === 'volume') continue;
-        const isDir = known?.kind === 'directory';
-        const own = logicalChildUri(uri, name, Boolean(isDir));
-        uris.push(known?.uri ?? own);
-        entryUris.push(known ? entryUri(known) ?? own : own);
+        const known = name === item.name ? item : range?.get(name) ?? cache.findByName(name);
+        if (!known || known.kind === 'volume') {
+          setFileOpNotice(t('explorer.fs_err_generic'), true);
+          return null;
+        }
+        const own = logicalChildUri(uri, name, known.kind === 'directory');
+        uris.push(known.uri ?? own);
+        entryUris.push(entryUri(known) ?? own);
         finalNames.push(name);
       }
       if (uris.length === 0) return null;
       return { uris, entryUris, names: finalNames, sourceDirUri: uri };
     },
-    [cache, entryUri, uri],
+    [cache, entryUri, setFileOpNotice, t, uri],
   );
 
-  const handleItemDragStart = useCallback(
-    (item: ExplorerItem, e: ReactDragEvent) => {
-      if (!canWriteRef.current) return;
-      const payload = buildDragPayload(item);
-      if (!payload) {
-        e.preventDefault();
-        return;
-      }
-      setActiveExplorerDrag(payload);
-      e.dataTransfer.effectAllowed = 'copyMove';
-      e.dataTransfer.setData(EXPLORER_DRAG_MIME, JSON.stringify(payload));
-    },
-    [buildDragPayload],
-  );
-
-  const handleItemDragEnd = useCallback(() => {
-    setActiveExplorerDrag(null);
-    setDropTargetUri(null);
-  }, []);
-
-  const readDragPayload = (e: ReactDragEvent): ExplorerDragPayload | null => {
-    const active = getActiveExplorerDrag();
-    if (active) return active;
-    try {
-      const raw = e.dataTransfer?.getData?.(EXPLORER_DRAG_MIME);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw) as ExplorerDragPayload;
-      if (parsed && Array.isArray(parsed.uris) && parsed.uris.length > 0) return parsed;
-    } catch {
-      return null;
-    }
-    return null;
-  };
-
-  const handleTargetDragOver = useCallback((targetDirUri: string, e: ReactDragEvent) => {
-    if (!isWritableDirUri(targetDirUri)) return;
-    const types = e.dataTransfer?.types;
-    const hasInternal =
-      getActiveExplorerDrag() !== null ||
-      (types ? Array.from(types).includes(EXPLORER_DRAG_MIME) : false);
-    if (!hasInternal) return;
-    const payload = getActiveExplorerDrag();
-    const mode = e.ctrlKey ? 'copy' : 'move';
-    if (payload && !canDropExplorerItems(payload, targetDirUri, mode)) return;
-    e.preventDefault();
-    e.stopPropagation();
-    if (e.dataTransfer) e.dataTransfer.dropEffect = mode;
-    setDropTargetUri(targetDirUri);
-  }, []);
-
-  const handleTargetDragLeave = useCallback(() => {
-    setDropTargetUri(null);
-  }, []);
-
-  const handleTargetDrop = useCallback(
-    (targetDirUri: string, e: ReactDragEvent) => {
-      const payload = readDragPayload(e);
-      setActiveExplorerDrag(null);
-      setDropTargetUri(null);
-      if (!payload) return;
-      const mode = e.ctrlKey ? 'copy' : 'move';
-      if (!canDropExplorerItems(payload, targetDirUri, mode)) return;
-      e.preventDefault();
-      e.stopPropagation();
-      void runTransfer(dragUrisFor(payload), targetDirUri, mode, 'ask');
-    },
-    [runTransfer],
-  );
-
-  const handleFolderItemDragOver = useCallback(
-    (item: ExplorerItem, e: ReactDragEvent) => {
-      if (item.kind !== 'directory') return;
-      const targetUri = item.uri ?? logicalChildUri(uri, item.name, true);
-      handleTargetDragOver(targetUri, e);
-    },
-    [handleTargetDragOver, uri],
-  );
-
-  const handleFolderItemDrop = useCallback(
-    (item: ExplorerItem, e: ReactDragEvent) => {
-      if (item.kind !== 'directory') return;
-      const targetUri = item.uri ?? logicalChildUri(uri, item.name, true);
-      handleTargetDrop(targetUri, e);
-    },
-    [handleTargetDrop, uri],
-  );
+  const startDrag = usePointerDrag();
+  const dragReady = canWrite && !loading && !error && !skeleton && !orderPending &&
+    !fileOpBusy && !activeTransfer && !fileOpDialog && !batchRenameItems && !inlineRename;
+  const handleItemPointerDown = useCallback((item: ExplorerItem, down: ReactPointerEvent<HTMLElement>) => {
+    const snapshot = snapshotIdRef.current;
+    const requests = inflightRef.current;
+    const selected = stateRef.current.selection.keys;
+    const source = down.currentTarget;
+    const valid = () => source.closest('[data-file-drop-ready]') && snapshot &&
+      snapshotIdRef.current === snapshot && requests === inflightRef.current &&
+      shownUriRef.current === uri && stateRef.current.selection.keys === selected;
+    startDrag(down, () => {
+      const payload = valid() && buildDragPayload(item);
+      if (!payload) return null;
+      return (hit, event) => {
+        if (!valid() || source.contains(hit)) return null;
+        const canvas = hit.closest<HTMLElement>('[data-file-canvas]');
+        if (canvas) return {
+          target: canvas, destination: canvas.dataset.fileCanvas, effect: 'copy',
+          commit: () => tryDispatchCanvasOsDrop(payload.uris, event.clientX, event.clientY),
+        };
+        const target = hit.closest<HTMLElement>('[data-file-folder],[data-focus-folder],[data-file-surface]');
+        if (!target?.closest('[data-file-drop-ready]')) return null;
+        const dest = target.dataset.fileFolder ?? target.dataset.focusFolder ?? target.dataset.fileSurface;
+        const mode = event.ctrlKey ? 'copy' : 'move';
+        if (!dest || !canDropExplorerItems(payload, dest, mode)) return null;
+        return { target, destination: dest, effect: mode, commit: () => void runTransfer(dragUrisFor(payload), dest, mode, 'ask') };
+      };
+    });
+  }, [buildDragPayload, runTransfer, startDrag, uri]);
 
   useEffect(() => {
     return subscribeFileOpProgress((evt) => {
@@ -3997,9 +3942,11 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     }
   };
 
-  const crumbs = uri === VOLUMES_URI ? [{ uri, label: t('explorer.location_this_pc') }] : breadcrumbSegments(uri)
-    .filter(crumb => !workRoot || sameDirectoryUri(workRoot, crumb.uri) || isAncestorDirectoryUri(workRoot, crumb.uri));
-  const chain = columnChain(branchUri);
+  const crumbs = useMemo(() => uri === VOLUMES_URI
+    ? [{ uri, label: t('explorer.location_this_pc') }]
+    : breadcrumbSegments(uri).filter(crumb => !workRoot || sameDirectoryUri(workRoot, crumb.uri) ||
+      isAncestorDirectoryUri(workRoot, crumb.uri)), [uri, workRoot, t]);
+  const chain = useMemo(() => columnChain(branchUri), [branchUri]);
   const showPreview = !previewHidden && !skeleton && !error &&
     (fixedPreview || previewItem?.kind === 'file');
   const shownColumns = visibleColumns(
@@ -4045,19 +3992,13 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     const isPinned = quickAccess.pinned.some((p) => sameDirectoryUri(p, nodeUri));
     const canPin = nodeUri !== VOLUMES_URI;
     const tooltip = options?.tooltip ?? label;
-    const isDropTarget = Boolean(dropTargetUri && sameDirectoryUri(dropTargetUri, nodeUri));
     return (
       <div key={nodeUri} data-explorer-node className="min-w-0">
         <div
           data-active={active || undefined}
           data-ancestor={ancestor || undefined}
-          data-drop-target={isDropTarget || undefined}
-          onDragOver={(e) => handleTargetDragOver(nodeUri, e)}
-          onDragLeave={handleTargetDragLeave}
-          onDrop={(e) => handleTargetDrop(nodeUri, e)}
-          className={`ov-explorer-nav-item group/node flex min-w-0 items-center gap-0.5 ${
-            isDropTarget ? 'ring-1 ring-[var(--ov-accent)] bg-[var(--ov-accent-soft)]' : ''
-          }`}
+          data-file-folder={nodeUri}
+          className="ov-explorer-nav-item group/node flex min-w-0 items-center gap-0.5"
         >
           {expandable ? (
             <button
@@ -4197,7 +4138,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
    *  current canonical URI (`..` = logical parent). Absolute/drive/UNC/
    *  backslash input is rejected; no bare OS path ever enters state,
    *  IPC or logs — suggestions come from the bounded child listing. */
-  const submitAddress = () => {
+  const submitAddress = useCallback(() => {
     const text = addressInputRef.current?.value.trim() ?? '';
     if (uri === VOLUMES_URI) {
       const volume = [...cache.items()].find(item => item.name === text);
@@ -4227,7 +4168,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       submittedAddress.current = { target, relative: text };
     }
     navigate(target);
-  };
+  }, [cache, lockedRootUri, navigate, uri]);
 
   useEffect(() => {
     if (!addressOpen || !addressPrefix || error) return;
@@ -4270,72 +4211,32 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     };
   }, [addressOpen, addressPrefix, uri, cache, error, fetchChildDirs]);
 
-  return (
-    <div
-      data-testid="explorer-view"
-      onPointerDownCapture={() => typeJump.current.reset()}
-      data-restore-ms={restoreMs ?? undefined}
-      className="flex min-h-0 min-w-0 flex-1 overflow-hidden"
-      onMouseDown={(e) => {
-        // Mouse side buttons: back / forward within this directory tab.
-        if (e.button === 3) { e.preventDefault(); goBack(); }
-        else if (e.button === 4) { e.preventDefault(); goForward(); }
-      }}
-    >
-      {sidebarOpen && (
-        <>
-          <ExplorerSidebar
-            uri={uri}
-            locale={locale}
-            width={sidebarWidth}
-            mode={sidebarMode}
-            onMode={setSidebarMode}
-            workRoot={workRoot}
-            onWorkRoot={next => { setSiblingMenu(null); setWorkRoot(next); }}
-            canSetRoot={!loading && !error && uri !== VOLUMES_URI && committed === uri}
-            focusPanel={sidebarMode === 'focus' && (
-              <FocusFolders key={JSON.stringify([uri, workRoot])} uri={uri} locale={locale} root={workRoot} parent={parent}
-                locations={locations} quickAccess={quickAccess} onNavigate={navigate}
-                showHidden={showHidden} cache={cache} fetchFolders={fetchChildDirs}
-                meta={!loading && !error && meta?.uri === uri ? meta : null} />
-            )}
-            collapsed={collapsedSections}
-            onToggleSection={(key) => setCollapsedSections(prev => {
-              const next = new Set(prev);
-              if (!next.delete(key)) next.add(key);
-              return next;
-            })}
-            quickAccess={quickAccess}
-            locations={locations}
-            onNavigate={navigate}
-            renderTreeNode={renderTreeNode}
-            dropTargetUri={dropTargetUri}
-            onFolderDragOver={handleTargetDragOver}
-            onFolderDragLeave={handleTargetDragLeave}
-            onFolderDrop={handleTargetDrop}
-          />
-          <div
-            role="separator"
-            aria-orientation="vertical"
-            aria-label={t('explorer.locations')}
-            tabIndex={0}
-            data-dragging={draggingResizer === 'sidebar' || undefined}
-            onPointerDown={(e) => {
-              e.preventDefault();
-              startResizerDrag('sidebar', e.clientX);
-            }}
-            onKeyDown={(e) => {
-              const rtl = document.documentElement.dir === 'rtl';
-              if (e.key === 'ArrowRight') setSidebarWidth((w) => Math.max(168, Math.min(320, w + (rtl ? -16 : 16))));
-              else if (e.key === 'ArrowLeft') setSidebarWidth((w) => Math.max(168, Math.min(320, w + (rtl ? 16 : -16))));
-            }}
-            className="ov-explorer-resizer -ms-[2px] -me-[3px] z-10"
-          />
-        </>
-      )}
+  // Typing in the list filter updates the query and then commits the new rows.
+  // Neither step needs to rebuild the navigation panel or the path toolbar.
+  const focusPanel = useMemo(() => sidebarMode === 'focus' && sidebarOpen && (
+    <FocusFolders key={JSON.stringify([uri, workRoot])} uri={uri} locale={locale} root={workRoot} parent={parent}
+      locations={locations} quickAccess={quickAccess} onNavigate={navigate}
+      showHidden={showHidden} cache={cache} fetchFolders={fetchChildDirs}
+      meta={!loading && !error && meta?.uri === uri ? meta : null} />
+  ), [sidebarMode, sidebarOpen, uri, workRoot, locale, parent, locations, quickAccess, navigate,
+    showHidden, cache, fetchChildDirs, loading, error, meta]);
 
-      <section className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--ov-bg)]">
-        <div className="ov-docbar ov-explorer-toolbar min-w-0">
+  const listHeader = useMemo(() => viewMode === 'list' && (
+    <ExplorerListHeader
+      detailed={density === 'detailed'}
+      sortKey={sortKey}
+      sortDesc={sortDesc}
+      widths={columnWidths}
+      onSort={changeSort}
+      onResize={(column, width) => {
+        columnWidthsRef.current = { ...columnWidthsRef.current, [column]: width };
+        setColumnWidths(columnWidthsRef.current);
+      }}
+      onResizeEnd={saveLayoutPrefs}
+    />
+  ), [viewMode, density, sortKey, sortDesc, columnWidths, changeSort, saveLayoutPrefs]);
+  const canCompare = Boolean(!searching && !orderPending && onCompareSelected && selection.keys.size === 2);
+  const toolbar = useMemo(() => (
         <ExplorerToolbar
           uri={uri}
           parent={parent}
@@ -4373,7 +4274,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             saveDisplayPrefs({ density: next });
           }}
           showHidden={showHidden}
-          onToggleShowHidden={() => applyFilter(filterQuery, filterKind, !showHidden)}
+          onToggleShowHidden={() => applyFilter(stateRef.current.filterQuery, stateRef.current.filterKind, !showHidden)}
           prefScope={prefScope}
           onSetPrefScope={(scope) => {
             setPrefScope(scope);
@@ -4405,7 +4306,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           }}
           previewHidden={previewHidden}
           onTogglePreview={togglePreviewHidden}
-          canCompareSelected={Boolean(!searching && !orderPending && onCompareSelected && selection.keys.size === 2)}
+          canCompareSelected={canCompare}
           onCompareSelected={() => void compareSelected()}
           meta={meta}
           addressOpen={addressOpen}
@@ -4425,11 +4326,73 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           canWrite={canWrite}
           onNewFolder={() => { setFileOpError(null); setFileOpDialog({ kind: 'create_dir' }); }}
           onNewFile={() => { setFileOpError(null); setFileOpDialog({ kind: 'create_file' }); }}
-          dropTargetUri={dropTargetUri}
-          onCrumbDragOver={handleTargetDragOver}
-          onCrumbDragLeave={handleTargetDragLeave}
-          onCrumbDrop={handleTargetDrop}
         />
+  ), [uri, parent, crumbs, workRoot, navHistory, goBack, goForward, navigate, quickAccess.pinned,
+    siblingMenu, setSiblingMenu, fetchChildDirs, sortState, refresh, density, saveDisplayPrefs,
+    showHidden, applyFilter, prefScope, viewOptionsOpen, viewMode, changeViewMode, scrollToIndex,
+    columnsView, sidebarOpen, previewHidden, togglePreviewHidden, canCompare, compareSelected,
+    meta, addressOpen, addressInvalid, addressSuggestions, openAddress, submitAddress,
+    focusSurface, pasteLocation, canWrite]);
+
+  return (
+    <div
+      data-testid="explorer-view"
+      data-file-drop-ready={dragReady || undefined}
+      onPointerDownCapture={() => typeJump.current.reset()}
+      data-restore-ms={restoreMs ?? undefined}
+      className="flex min-h-0 min-w-0 flex-1 overflow-hidden"
+      onMouseDown={(e) => {
+        // Mouse side buttons: back / forward within this directory tab.
+        if (e.button === 3) { e.preventDefault(); goBack(); }
+        else if (e.button === 4) { e.preventDefault(); goForward(); }
+      }}
+    >
+      {sidebarOpen && (
+        <>
+          <ExplorerSidebar
+            uri={uri}
+            locale={locale}
+            width={sidebarWidth}
+            mode={sidebarMode}
+            onMode={setSidebarMode}
+            workRoot={workRoot}
+            onWorkRoot={next => { setSiblingMenu(null); setWorkRoot(next); }}
+            canSetRoot={!loading && !error && uri !== VOLUMES_URI && committed === uri}
+            focusPanel={focusPanel}
+            collapsed={collapsedSections}
+            onToggleSection={(key) => setCollapsedSections(prev => {
+              const next = new Set(prev);
+              if (!next.delete(key)) next.add(key);
+              return next;
+            })}
+            quickAccess={quickAccess}
+            locations={locations}
+            onNavigate={navigate}
+            renderTreeNode={renderTreeNode}
+          />
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={t('explorer.locations')}
+            tabIndex={0}
+            data-dragging={draggingResizer === 'sidebar' || undefined}
+            onPointerDown={(e) => {
+              e.preventDefault();
+              startResizerDrag('sidebar', e.clientX);
+            }}
+            onKeyDown={(e) => {
+              const rtl = document.documentElement.dir === 'rtl';
+              if (e.key === 'ArrowRight') setSidebarWidth((w) => Math.max(168, Math.min(320, w + (rtl ? -16 : 16))));
+              else if (e.key === 'ArrowLeft') setSidebarWidth((w) => Math.max(168, Math.min(320, w + (rtl ? 16 : -16))));
+            }}
+            className="ov-explorer-resizer -ms-[2px] -me-[3px] z-10"
+          />
+        </>
+      )}
+
+      <section className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--ov-bg)]">
+        <div className="ov-docbar ov-explorer-toolbar min-w-0">
+        {toolbar}
         <ExplorerFilterBar
           allowRecursive={uri !== VOLUMES_URI}
           filterInputRef={filterInputRef}
@@ -4465,10 +4428,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             applyFilter(value, filterKind);
           }}
           onFilterQueryChange={(value) => {
-            setFilterQuery(value);
-            if (!composingRef.current) {
-              applyFilter(value, filterKind);
-            }
+            if (composingRef.current) setFilterQuery(value);
+            else applyFilter(value, filterKind);
           }}
           onFilterKeyDown={(e) => {
             if (composingRef.current || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229 || e.altKey) return;
@@ -4702,6 +4663,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
               </div>
             ) : viewTotal === 0 ? (
               <div ref={scrollRef} role="listbox" aria-label={t('explorer.directory')} tabIndex={0}
+                data-file-surface={dragReady ? uri : undefined}
                 className="ov-explorer-surface flex flex-1 flex-col items-center justify-center gap-2.5 p-8 text-center text-xs text-[var(--ov-muted)]">
                 {filterActive ? (
                   <IconSearch size={28} className="opacity-40" />
@@ -4723,20 +4685,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
               </div>
             ) : (
               <>
-                {viewMode === 'list' && (
-                  <ExplorerListHeader
-                    detailed={density === 'detailed'}
-                    sortKey={sortKey}
-                    sortDesc={sortDesc}
-                    widths={columnWidths}
-                    onSort={changeSort}
-                    onResize={(column, width) => {
-                      columnWidthsRef.current = { ...columnWidthsRef.current, [column]: width };
-                      setColumnWidths(columnWidthsRef.current);
-                    }}
-                    onResizeEnd={saveLayoutPrefs}
-                  />
-                )}
+                {listHeader}
                 <ExplorerViewport
                   mode={viewMode === 'grid' ? 'grid' : 'list'}
                   surfaceRef={scrollRef}
@@ -4766,17 +4715,9 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
                   onItemContextMenu={orderPending ? ignoreRows : onItemContextMenu}
                   onOpenItem={orderPending ? ignoreRows : openItem}
                   onOpenBackground={orderPending ? ignoreRows : openItemBackground}
-                  canWrite={canWrite}
+                  canWrite={dragReady}
                   cutUris={cutUris}
-                  dropTargetUri={dropTargetUri}
-                  onItemDragStart={handleItemDragStart}
-                  onItemDragEnd={handleItemDragEnd}
-                  onFolderDragOver={handleFolderItemDragOver}
-                  onFolderDragLeave={handleTargetDragLeave}
-                  onFolderDrop={handleFolderItemDrop}
-                  onSurfaceDragOver={(e) => handleTargetDragOver(uri, e)}
-                  onSurfaceDragLeave={handleTargetDragLeave}
-                  onSurfaceDrop={(e) => handleTargetDrop(uri, e)}
+                  onItemPointerDown={handleItemPointerDown}
                 />
               </>
             )}

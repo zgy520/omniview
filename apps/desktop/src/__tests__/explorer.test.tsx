@@ -373,8 +373,15 @@ describe('EXP-03 virtual list window pull', () => {
       await act(async () => { fireEvent.scroll(list, { target: { scrollTop: index * 32 } }); });
     };
     fireEvent.click(screen.getByText('item-1.txt'));
-    await jump(140);
-    await waitFor(() => expect(windows.mock.calls.some(([, offset]) => offset === 200)).toBe(true));
+    // Drive the 50 ms adjacent-window timer independently of host load.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await jump(140);
+      await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+      expect(windows.mock.calls.some(([id, offset]) => id === meta.snapshot_id && offset === 200)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
     expect(windows.mock.calls.some(([, offset]) => offset >= 400)).toBe(false);
     await jump(220);
     fireEvent.click(screen.getByText('item-220.txt'), { ctrlKey: true });
@@ -417,18 +424,21 @@ describe('EXP-03 virtual list window pull', () => {
       size_bytes: 0, modified_at: null, attrs,
     } });
     const total = 100_000;
-    vi.spyOn(explorerClient, 'snapshotOpen').mockResolvedValue({
-      requestId: 1,
+    vi.spyOn(explorerClient, 'snapshotOpen').mockImplementation(async args => ({
+      requestId: args.requestId ?? 1,
       meta: {
-        snapshot_id: 9, uri: 'file:///D:/big/', status: 'complete',
-        total_known: total, examined: total, skipped: 0, can_continue: false,
-        bytes_estimate: 11_400_000, view_total: total, sort_state: 'stable',
-        sort_key: 'name', sort_desc: false,
+        snapshot_id: args.foldersOnly ? 10 : 9, uri: args.uri, status: 'complete' as const,
+        total_known: args.foldersOnly ? 0 : total, examined: total, skipped: 0, can_continue: false,
+        bytes_estimate: 11_400_000, view_total: args.foldersOnly ? 0 : total, sort_state: 'stable' as const,
+        sort_key: 'name' as const, sort_desc: false,
       },
-    });
+    }));
     const windowSpy = vi
       .spyOn(explorerClient, 'snapshotWindow')
-      .mockImplementation(async (_id, offset, limit) => ({
+      .mockImplementation(async (id, offset, limit) => id === 10 ? {
+        snapshot_id: id, offset, total_known: 0, view_total: 0, items: [],
+        status: 'complete' as const, sort_state: 'stable' as const,
+      } : ({
         snapshot_id: 9, offset, total_known: total, view_total: total,
         status: 'complete' as const, sort_state: 'stable' as const,
         items: Array.from({ length: Math.min(limit, total - offset) }, (_, i) => ({
@@ -452,7 +462,7 @@ describe('EXP-03 virtual list window pull', () => {
     await waitFor(() => expect(screen.getAllByTestId('explorer-item').length).toBeGreaterThan(0));
     // Only a viewport of rows exists in the DOM, never 100k.
     expect(screen.getAllByTestId('explorer-item').length).toBeLessThan(100);
-    expect(windowSpy.mock.calls.every(([, , limit]) => limit <= 200)).toBe(true);
+    expect(windowSpy.mock.calls.every(([id, , limit]) => id === 9 ? limit <= 200 : id === 10 && limit <= 2000)).toBe(true);
     // Scroll deep: the engine window at that offset is pulled.
     const list = screen.getByTestId('explorer-list');
     Object.defineProperty(list, 'clientHeight', { value: 560, configurable: true });
@@ -551,6 +561,7 @@ describe('EXP-05a previous location round trip', () => {
 describe('EXP-07a single-directory filter', () => {
   const names = ['budget-notes.pdf', 'budget-summary.xlsx', 'invoice.pdf', 'readme.txt'];
   async function renderFilter(status: 'complete' | 'truncated' = 'complete', canContinue = status === 'truncated') {
+    clearExplorerSessions(null, () => {});
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
     vi.spyOn(explorerClient, 'snapshotOpen').mockResolvedValue({
       requestId: 1,
@@ -615,12 +626,24 @@ describe('EXP-07a single-directory filter', () => {
 
   it('the filter field narrows within budget, space intersects, clear relocates selection', async () => {
     await renderFilter();
+    const input = screen.getByTestId('explorer-filter-input');
+    const list = screen.getByTestId('explorer-list');
+    // Measure to the first committed filtered DOM, not the later end of act()
+    // (which can include unrelated timers and Testing Library traversal).
+    let committed = Infinity;
+    const observer = new MutationObserver(() => {
+      if (list.querySelectorAll('[role=option]').length === 2) committed = Math.min(committed, performance.now());
+    });
+    observer.observe(list, { childList: true, subtree: true });
     const started = performance.now();
-    // Include React's commit in the budget, without formatting failed assertions while it runs.
-    await act(async () => { typeFilter('b'); });
+    try {
+      await act(async () => { fireEvent.change(input, { target: { value: 'b' } }); });
+    } finally {
+      observer.disconnect();
+    }
     expect(screen.getAllByTestId('explorer-item')).toHaveLength(2);
     // EXP-07a end-to-end (input -> filtered rows visible), Linux jsdom.
-    expect(performance.now() - started).toBeLessThan(50);
+    expect(committed - started).toBeLessThan(50);
     typeFilter('b pdf');
     await waitFor(() => expect(screen.getAllByTestId('explorer-item')).toHaveLength(1));
     expect(screen.getAllByText('budget-notes.pdf').length).toBeGreaterThan(0);

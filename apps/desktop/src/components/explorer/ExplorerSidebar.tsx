@@ -1,4 +1,4 @@
-import { useEffect, useRef, useSyncExternalStore, type DragEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ExplorerLocations } from '../../generated/core';
 import {
@@ -67,10 +67,6 @@ export interface ExplorerSidebarProps {
     depth: number,
     options?: TreeNodeOptions,
   ) => ReactNode;
-  dropTargetUri?: string | null;
-  onFolderDragOver?: (folderUri: string, event: DragEvent) => void;
-  onFolderDragLeave?: () => void;
-  onFolderDrop?: (folderUri: string, event: DragEvent) => void;
 }
 
 type SectionKey = 'quick' | 'locations' | 'volumes' | 'recent';
@@ -108,10 +104,6 @@ export function ExplorerSidebar({
   onToggleSection,
   onNavigate,
   renderTreeNode,
-  dropTargetUri,
-  onFolderDragOver,
-  onFolderDragLeave,
-  onFolderDrop,
 }: ExplorerSidebarProps) {
   const { t } = useTranslation('common');
   const saveFailed = useSyncExternalStore(subscribeQuickAccess, getQuickAccessSaveFailed);
@@ -227,19 +219,13 @@ export function ExplorerSidebar({
               const active = sameDirectoryUri(pinnedUri, uri);
               const ancestor = isAncestorDirectoryUri(pinnedUri, uri);
               const displayName = directoryDisplayName(pinnedUri, t('explorer.location_this_pc')) || pinnedUri;
-              const isDropTarget = Boolean(dropTargetUri && sameDirectoryUri(dropTargetUri, pinnedUri));
               return (
                 <div
                   key={pinnedUri}
                   data-active={active || undefined}
                   data-ancestor={ancestor || undefined}
-                  data-drop-target={isDropTarget || undefined}
-                  onDragOver={onFolderDragOver ? (e) => onFolderDragOver(pinnedUri, e) : undefined}
-                  onDragLeave={onFolderDragLeave ? () => onFolderDragLeave() : undefined}
-                  onDrop={onFolderDrop ? (e) => onFolderDrop(pinnedUri, e) : undefined}
-                  className={`ov-explorer-nav-item group flex min-w-0 items-center gap-1 ${
-                    isDropTarget ? 'ring-1 ring-[var(--ov-accent)] bg-[var(--ov-accent-soft)]' : ''
-                  }`}
+                  data-file-folder={pinnedUri}
+                  className="ov-explorer-nav-item group flex min-w-0 items-center gap-1"
                 >
                   <button
                     type="button"
