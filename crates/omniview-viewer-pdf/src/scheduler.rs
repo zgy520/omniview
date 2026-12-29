@@ -425,19 +425,26 @@ mod tests {
             let st = sched.state.lock().unwrap();
             st.waiters.iter().map(Vec::len).sum::<usize>() == 5
         });
-        let (s_hi, started) = (Arc::clone(&sched), std::time::Instant::now());
+        let s_hi = Arc::clone(&sched);
+        // Start timing inside the worker, not while the OS creates it. Confirm
+        // the queue order directly as well as enforcing the 60 ms budget.
         let t_hi = thread::spawn(move || {
+            let started = std::time::Instant::now();
             let _p = s_hi.acquire(RenderPriority::High, None).unwrap();
-            started.elapsed()
+            let elapsed = started.elapsed();
+            let state = s_hi.state.lock().unwrap();
+            let queued = state.waiters.iter().map(Vec::len).sum::<usize>();
+            (elapsed, queued)
         });
         wait_until(&|| sched.has_high_priority_waiter());
         // Release the running Low section 20 ms after High queued.
         thread::sleep(Duration::from_millis(20));
         drop(hold);
-        let high_wait = t_hi.join().unwrap();
+        let (high_wait, queued) = t_hi.join().unwrap();
         for w in waiters {
             w.join().unwrap();
         }
+        assert_eq!(queued, 5, "High must run before every queued lower tier");
         eprintln!(
             "PDF-04 synthetic: high queue wait behind 1 running + 3 low + 2 normal (20 ms sections) = {:?}",
             high_wait

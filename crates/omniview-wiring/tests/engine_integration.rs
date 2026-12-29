@@ -2804,14 +2804,43 @@ fn appended_content_keeps_bookmarks_trusted_and_edits_flag_them() {
         let sink = Arc::new(CaptureSink {
             events: Mutex::new(Vec::new()),
         });
-        let engine =
-            new_engine(Arc::new(TestHost { root: root.clone() }), sink.clone()).expect("engine");
+        let builder = omniview_wiring::create_desktop_engine_builder(
+            Arc::new(TestHost { root: root.clone() }),
+            sink.clone(),
+        )
+        .expect("engine");
+        let scheduler = builder.scheduler();
+        let engine = builder.build();
         let line = b"0123456789abcdef\n";
         let mut content: Vec<u8> = line.iter().copied().cycle().take(size).collect();
 
         // Opens the current content and waits until its full hash is settled.
         let open = |content: &[u8]| {
             fs::write(&path, content).expect("write");
+            // Pause the background workers until the first observation. The
+            // large-file hash can otherwise settle before doc_list_bookmarks.
+            // Dropping the senders on unwind also releases the workers.
+            let mut release = Vec::new();
+            if size > 1024 * 1024 {
+                let workers = std::thread::available_parallelism()
+                    .map(|n| n.get().clamp(2, 4))
+                    .unwrap_or(2);
+                let (entered, ready) = std::sync::mpsc::channel();
+                for _ in 0..workers {
+                    let (tx, rx) = std::sync::mpsc::channel::<()>();
+                    release.push(tx);
+                    let entered = entered.clone();
+                    scheduler
+                        .submit(omniview_core::WorkPriority::FirstPaint, move || {
+                            let _ = entered.send(());
+                            let _ = rx.recv();
+                        })
+                        .unwrap();
+                }
+                for _ in 0..workers {
+                    ready.recv_timeout(Duration::from_secs(10)).unwrap();
+                }
+            }
             let doc = engine.doc_open(uri.as_str()).expect("open");
             let at_open: Vec<bool> = engine
                 .doc_list_bookmarks(doc.doc_id)
@@ -2819,6 +2848,7 @@ fn appended_content_keeps_bookmarks_trusted_and_edits_flag_them() {
                 .iter()
                 .map(|b| b.needs_review)
                 .collect();
+            drop(release);
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
             while !sink.events.lock().unwrap().iter().any(
                 |e| matches!(e, EngineEvent::HashComputed { doc_id, .. } if *doc_id == doc.doc_id),
