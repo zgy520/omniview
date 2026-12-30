@@ -7,6 +7,8 @@ import {
   type SearchPreset,
 } from './utils/searchHistory';
 
+import { IconClose } from '../Icons';
+
 interface SearchHistoryPopoverProps {
   open: boolean;
   anchorContainerRef: React.RefObject<HTMLElement | null>;
@@ -137,7 +139,7 @@ export function SearchHistoryPopover({
             onClick={() => onRemoveItem(item.id)}
             className="px-1 text-xs leading-none text-[var(--ov-muted)] opacity-70 hover:text-[var(--ov-log-error)] hover:opacity-100"
           >
-            ×
+            <IconClose size={11} />
           </button>
         </div>
       </div>

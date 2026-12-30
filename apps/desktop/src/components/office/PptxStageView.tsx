@@ -30,7 +30,10 @@ import {
 import { ViewerStatusItems } from '../ShellSlots';
 import { ViewerDocumentBar } from '../ViewerDocumentBar';
 import { ViewerStepper } from '../ViewerStepper';
-import { formatOfficeComplexNotice, rewriteOfficeMediaHtml } from './officeHelpers';
+import {
+  formatOfficeComplexNotice, readableText, rewriteOfficeMediaHtml, type OfficeExcerpt, type OfficeExcerptRef,
+} from './officeHelpers';
+import { selectionAt } from '../../utils/selectionAt';
 import { PptxOverviewModal } from './PptxOverviewModal';
 import { PptxHandoutPrintModal } from './PptxHandoutPrintModal';
 
@@ -48,6 +51,8 @@ export interface PptxStageViewProps {
   initialZoom?: number;
   onZoomChange?: (zoom: number) => void;
   onOpenProperties?: () => void;
+  excerptRef?: OfficeExcerptRef;
+  onExcerpt?: (excerpt: OfficeExcerpt) => void;
 }
 
 export function PptxStageView({
@@ -64,11 +69,25 @@ export function PptxStageView({
   initialZoom = 1,
   onZoomChange,
   onOpenProperties,
+  excerptRef,
+  onExcerpt,
 }: PptxStageViewProps) {
   const { t, i18n } = useTranslation('common');
   const tocSide = useAppStore((s) => s.tocSide);
   const stageViewportRef = useRef<HTMLDivElement | null>(null);
   const slideStageRef = useRef<HTMLDivElement | null>(null);
+  // While the next slide loads the previous one is still shown, so go by what is on screen.
+  const quoteSlide = (selected?: string): OfficeExcerpt => ({
+    text: selected?.trim() ? selected : readableText(slideStageRef.current),
+    at: { slideIndex: activeSlide?.slide_index ?? slideIndex },
+  });
+  const quoteSlideRef = useRef(quoteSlide);
+  quoteSlideRef.current = quoteSlide;
+  useEffect(() => {
+    if (!excerptRef) return;
+    excerptRef.current = () => quoteSlideRef.current();
+    return () => { excerptRef.current = null; };
+  }, [excerptRef]);
   const presentSlideStageRef = useRef<HTMLDivElement | null>(null);
   const presentationOverlayRef = useRef<HTMLDivElement | null>(null);
   const toggleRef = useRef<HTMLButtonElement | null>(null);
@@ -763,10 +782,15 @@ export function PptxStageView({
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           <div
             ref={stageViewportRef}
-            onContextMenu={() => contributeContextMenuItems([
-              ...(slideIndex > 0 ? [{ id: 'slide-prev', label: t('office_viewer.prev_slide'), run: onPrevSlide }] : []),
-              ...(slideIndex < info.slide_count - 1 ? [{ id: 'slide-next', label: t('office_viewer.next_slide'), run: onNextSlide }] : []),
-            ])}
+            onContextMenu={(e) => {
+              const selected = selectionAt(slideStageRef.current, e.target)?.text;
+              contributeContextMenuItems([
+                ...(onExcerpt && activeSlide ? [{ id: 'excerpt-canvas', label: t('notes.excerpt_to_canvas'),
+                  run: () => onExcerpt(quoteSlideRef.current(selected)) }] : []),
+                ...(slideIndex > 0 ? [{ id: 'slide-prev', label: t('office_viewer.prev_slide'), run: onPrevSlide }] : []),
+                ...(slideIndex < info.slide_count - 1 ? [{ id: 'slide-next', label: t('office_viewer.next_slide'), run: onNextSlide }] : []),
+              ]);
+            }}
             className="flex min-h-0 flex-1 items-center-safe justify-center-safe overflow-auto bg-[var(--ov-surface)] p-6"
           >
             <div

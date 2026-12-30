@@ -6,7 +6,7 @@ import {
   DEFAULT_DISPLAY_PREFS, parseDisplayPrefsStore, withDisplayPrefs, type DisplayPrefsStore,
 } from '../components/explorer/displayPrefs';
 import { ExplorerView, type ExplorerViewProps } from '../components/explorer/ExplorerView';
-import { engineFilterQuery } from '../components/explorer/filterSyntax';
+import { engineFilterQuery, parseFilterQuery } from '../components/explorer/filterSyntax';
 import { clearExplorerSessions } from '../components/explorer/sessionCache';
 import type { ExplorerItem } from '../generated/core';
 import { initI18nWithManifest } from '../i18n';
@@ -99,10 +99,64 @@ async function mount(props: Partial<ExplorerViewProps> = {}) {
   return { ...view, go: async (uri: string) => { view.rerender(element(uri)); await sleep(60); } };
 }
 
+/** Scans of the folder on screen. The sidebar reads its neighbours on its own schedule. */
+const folderScans = () => vi.mocked(explorerClient.snapshotOpen).mock.calls
+  .filter(([args]) => !args.foldersOnly).length;
 const row = (name: string) => screen.getAllByTestId('explorer-item')
   .find((el) => el.querySelector(`[title="${name}"]`))!;
 const selectedNames = () => screen.queryAllByRole('option', { selected: true })
   .map((el) => el.querySelector('[title]')?.getAttribute('title'));
+
+it('keeps a manual refresh requested before the initial snapshot is bound', async () => {
+  const scan = vi.mocked(explorerClient.snapshotOpen).getMockImplementation()!;
+  let release!: () => void;
+  vi.mocked(explorerClient.snapshotOpen).mockImplementationOnce(async (args) => {
+    const result = await scan(args);
+    await new Promise<void>((resolve) => { release = resolve; });
+    return result;
+  });
+  const mounted = mount();
+  await waitFor(() => expect(release).toBeTypeOf('function'));
+  disk['file:///D:/x/'] = [file('replacement.txt')];
+  fireEvent.click(screen.getByTestId('explorer-refresh-now'));
+  await act(async () => release());
+  await mounted;
+  await waitFor(() => expect(row('replacement.txt')).toBeDefined());
+  expect(folderScans()).toBe(2);
+});
+
+it('keeps what "Load more" listed when the folder is refreshed', async () => {
+  const scan = vi.mocked(explorerClient.snapshotOpen).getMockImplementation()!;
+  const ENGINE_DEFAULT = 200_000;
+  vi.mocked(explorerClient.snapshotOpen).mockImplementation(async (args) => {
+    const result = await scan(args);
+    const cut = (args.maxExamined ?? ENGINE_DEFAULT) < 205_000;
+    return { ...result, meta: {
+      ...result.meta, examined: cut ? ENGINE_DEFAULT : 205_000, status: cut ? 'truncated' : 'complete', can_continue: cut,
+    } };
+  });
+  vi.spyOn(explorerClient, 'snapshotContinue').mockImplementation(async () => {
+    const { meta } = await scan({ uri: 'file:///D:/x/', viewId: 'more', generation: 1 });
+    return { ...meta, examined: 205_000 };
+  });
+  await mount();
+  const budgets = () => vi.mocked(explorerClient.snapshotOpen).mock.calls
+    .filter(([args]) => !args.foldersOnly).map(([args]) => args.maxExamined);
+
+  // Without "Load more" a refresh stays within the default.
+  fireEvent.click(screen.getByTestId('explorer-refresh-now'));
+  await waitFor(() => expect(budgets()).toEqual([undefined, undefined]));
+  await sleep(60);
+
+  fireEvent.click(screen.getByText('Load more'));
+  await waitFor(() => expect(screen.queryByText('Load more')).toBeNull());
+  await sleep(60);
+  fireEvent.click(screen.getByTestId('explorer-refresh-now'));
+  await waitFor(() => expect(budgets()).toHaveLength(3));
+  await sleep(60);
+  expect(budgets()[2]).toBeGreaterThan(205_000);
+  expect(screen.queryByText('Load more')).toBeNull();
+});
 
 it('EXP-42 ignores a late continuation after navigation and closes its unused result', async () => {
   const scan = vi.mocked(explorerClient.snapshotOpen).getMockImplementation()!;
@@ -358,7 +412,7 @@ describe('EXP-35 live folder', () => {
     await waitFor(() => expect(row('bb.txt')).toBeTruthy());
     expect(screen.getAllByTestId('explorer-item')).toHaveLength(2);
     expect(row('c.txt')).toBeUndefined();
-    expect(explorerClient.snapshotOpen).toHaveBeenCalledTimes(2);
+    expect(folderScans()).toBe(2);
   });
 
   it('EXP-43 immediately withdraws the folder when a refresh confirms revocation', async () => {
@@ -407,7 +461,7 @@ describe('EXP-35 live folder', () => {
 
   it('never blanks the list while the folder is being read again', async () => {
     await mount();
-    scanDelay = 60;
+    scanDelay = 500;
     disk['file:///D:/x/'] = [file('a.txt'), file('z.txt')];
     await change();
     await sleep(20);
@@ -436,11 +490,11 @@ describe('EXP-35 live folder', () => {
     expect(watched).toHaveLength(0);
     expect(screen.getByTestId('explorer-auto-refresh')).toHaveTextContent('off');
     await waitFor(() => expect(saved.at(-1)).toMatchObject({ layout: { autoRefresh: false } }));
-    const scans = vi.mocked(explorerClient.snapshotOpen).mock.calls.length;
+    const scans = folderScans();
     vi.mocked(explorerClient.snapshotRevalidate).mockResolvedValue({ valid: true, changed: true, volume_generation: 0 });
     fireEvent(window, new Event('focus'));
     await sleep(30);
-    expect(vi.mocked(explorerClient.snapshotOpen).mock.calls.length).toBe(scans);
+    expect(folderScans()).toBe(scans);
     disk['file:///D:/x/'] = [file('later.txt')];
     fireEvent.click(screen.getByTestId('explorer-refresh-now'));
     await waitFor(() => expect(row('later.txt')).toBeTruthy());
@@ -630,6 +684,8 @@ describe('EXP-36 moving around', () => {
     await mount();
     const tree = screen.getByRole('navigation');
     fireEvent.click(screen.getByTestId('explorer-mode-tree'));
+    // The mode left behind may already have read the neighbouring folders.
+    vi.mocked(explorerClient.snapshotOpen).mockClear();
     const toggle = screen.getByTestId(`explorer-tree-toggle-${uri}`);
     vi.mocked(explorerClient.snapshotOpen).mockRejectedValueOnce(new Error('offline'));
     fireEvent.click(toggle);
@@ -828,6 +884,45 @@ describe('EXP-36 moving around', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('no path');
   });
 
+  it('opens a pasted file that a folder too large to list leaves out, and says when there is none', async () => {
+    const onOpenDocument = vi.fn().mockResolvedValue(true);
+    const onNavigate = vi.fn();
+    const { go } = await mount({ onOpenDocument, onNavigate });
+    const lookup = vi.spyOn(explorerClient, 'lookup').mockImplementation(async (uri, name) =>
+      name.startsWith('unlisted') ? { found: true, item: { ...file(name), uri: `${uri}${name}` } } : { found: false, item: null });
+    const paste = vi.spyOn(systemClient, 'pastedLocation').mockResolvedValue('file:///D:/x/unlisted.txt');
+    const pasteFromMenu = async () => {
+      fireEvent.contextMenu(screen.getByTestId('explorer-list'));
+      fireEvent.click(await screen.findByTestId('explorer-folder-paste_path'));
+    };
+    await pasteFromMenu();
+    await waitFor(() => expect(onOpenDocument).toHaveBeenCalledWith(
+      'file:///D:/x/unlisted.txt', { viewId: 'dir-t', uri: 'file:///D:/x/' }));
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    // The same on arriving from another folder.
+    disk['file:///D:/y/'] = [file('listed.txt')];
+    paste.mockResolvedValue('file:///D:/y/unlisted-too.txt');
+    await pasteFromMenu();
+    await waitFor(() => expect(onNavigate).toHaveBeenCalledWith('dir-t', 'file:///D:/y/'));
+    await go('file:///D:/y/');
+    await waitFor(() => expect(onOpenDocument).toHaveBeenLastCalledWith(
+      'file:///D:/y/unlisted-too.txt', { viewId: 'dir-t', uri: 'file:///D:/y/' }));
+
+    // A listed file is only selected.
+    lookup.mockClear();
+    paste.mockResolvedValue('file:///D:/y/listed.txt');
+    await pasteFromMenu();
+    await waitFor(() => expect(selectedNames()).toEqual(['listed.txt']));
+    expect(lookup).not.toHaveBeenCalled();
+    expect(onOpenDocument).toHaveBeenCalledTimes(2);
+
+    paste.mockResolvedValue('file:///D:/y/deleted.txt');
+    await pasteFromMenu();
+    expect(await screen.findByRole('alert')).toHaveTextContent('no path');
+    expect(onOpenDocument).toHaveBeenCalledTimes(2);
+  });
+
   it('column widths can be changed by keyboard and are remembered', async () => {
     await mount();
     fireEvent.keyDown(screen.getByTestId('explorer-resize-modified'), { key: 'ArrowLeft' });
@@ -856,6 +951,9 @@ describe('EXP-36 moving around', () => {
     const { go } = await mount();
     const reveal = vi.spyOn(systemClient, 'revealInFileManager').mockRejectedValue(new Error('sensitive detail'));
     fireEvent.contextMenu(row('b.txt'));
+    const menu = await screen.findByTestId('explorer-context-menu');
+    const moreTrigger = menu.querySelector('button[aria-haspopup="menu"]');
+    if (moreTrigger) fireEvent.click(moreTrigger);
     fireEvent.click(await screen.findByTestId('explorer-context-reveal'));
     const notice = await screen.findByTestId('explorer-system-error');
     expect(reveal).toHaveBeenCalledWith('file:///D:/x/b.txt');
@@ -892,10 +990,10 @@ describe('EXP-36 moving around', () => {
     fireEvent.contextMenu(row('b.txt'));
     fireEvent.click(await screen.findByTestId('explorer-context-open_default'));
     await waitFor(() => expect(onOpenWithDefaultApp).toHaveBeenCalledWith('file:///D:/x/b.txt'));
-    const scans = vi.mocked(explorerClient.snapshotOpen).mock.calls.length;
+    const scans = folderScans();
     fireEvent.contextMenu(screen.getByTestId('explorer-list'));
     fireEvent.click(await screen.findByTestId('explorer-folder-refresh'));
-    await waitFor(() => expect(vi.mocked(explorerClient.snapshotOpen).mock.calls.length).toBe(scans + 1));
+    await waitFor(() => expect(folderScans()).toBe(scans + 1));
   });
 });
 
@@ -1254,5 +1352,35 @@ describe('EXP-33 defects found in daily use', () => {
     expect(engineFilterQuery('date:2026-12-23')).toBe(`modified:@${start},${end}`);
     // Quoted text and everything else stays literal.
     expect(engineFilterQuery('"modified:2026-12-23" *.pdf')).toBe('"modified:2026-12-23" *.pdf');
+  });
+
+  it('ends a day that starts at 01:00 at the next local midnight (D1)', () => {
+    vi.stubEnv('TZ', 'America/Santiago');
+    try {
+      const start = Date.UTC(2026, 8, 6, 4) / 1000;
+      const next = Date.UTC(2026, 8, 7, 3) / 1000;
+      expect(new Date(start * 1000).getHours()).toBe(1);
+      expect(engineFilterQuery('modified:2026-09-06')).toBe(`modified:@${start},${next}`);
+      expect(engineFilterQuery('date:2026-09-07')).toBe(`modified:@${next},${next + 86400}`);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('a day the calendar does not have is reported, not moved to another day (D1)', () => {
+    for (const token of ['modified:2026-02-29', 'date:2026-04-31', 'modified:2026-13-01', 'modified:>=2026-01-00', 'date:2100-02-29']) {
+      expect(parseFilterQuery(token), token).toMatchObject({ conditions: [], invalid: [token] });
+      expect(engineFilterQuery(`a ${token}`)).toBe(`a ${token}`);
+    }
+    for (const [token, y, m, d] of [
+      ['modified:2024-02-29', 2024, 1, 29], ['date:2026-12-31', 2026, 11, 31],
+      // Clock changes in Europe and the US: a day may last 23 or 25 hours.
+      ['modified:2026-03-29', 2026, 2, 29], ['modified:2026-11-01', 2026, 10, 1],
+    ] as const) {
+      expect(parseFilterQuery(token).invalid, token).toEqual([]);
+      const [start, end] = [new Date(y, m, d), new Date(y, m, d + 1)].map((x) => x.getTime() / 1000);
+      expect(engineFilterQuery(token)).toBe(`modified:@${start},${end}`);
+    }
+    expect(engineFilterQuery('"modified:2026-02-29"')).toBe('"modified:2026-02-29"');
   });
 });

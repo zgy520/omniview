@@ -1,11 +1,18 @@
 # OmniView · Phase 1 只读查看器开发与优化总表
 
-> **唯一排期入口** · 2026-12-20 · 架构复审基线 `9912266`（ADR-010，运行时代码同 `38674c5`）。所有新增需求、优化、缺陷、技术决策待办和验收结果都在本文件维护。**A1 + A2 已验收，B1 的 TXT-02 已验收，人工验收见[独立清单](manual-qa.md)。QA-02 长时间测试暂缓。** 只规划当前只读阶段；完成并验收后再讨论下一阶段。
+> **只读阶段记录** · 架构复审基线 `9912266`（ADR-010，运行时代码同 `38674c5`）。**A1 + A2 已验收，B1 的 TXT-02 已验收，人工验收见[独立清单](manual-qa.md)。QA-02 长时间测试暂缓。** 2026-12-29 起当前排期、合并准备与后续验证转入 [Phase 2 总表](phase2-roadmap.md#order)。下文保留原编号、当时的排期与验收结论。
 
 [先做什么](#order) · [工作区与桌面](#shell) · [跨格式能力重构](#capability-refactor) · [文本与日志](#text) · [大日志专项](#large-log-qa) · [Markdown](#markdown) · [JSON 与 CSV](#data) · [图片](#image) · [PDF](#pdf) · [EPUB](#epub) · [Office](#office) · [性能、截图与质量](#quality) · [验收标准](#acceptance) · [历史与实测](#baseline)
 
 <a id="order"></a>
 ## 1. 先做什么
+
+<a id="oss-review"></a>
+**2026-12-28 · [P2-41 边界补修](phase2-roadmap.md#phase2-oss-followup)**：D1 分别计算两个本地日界，D3 大 JSON 值读取完成后复核复制请求和视图版本再写入。定向自测通过，待 [Windows 复核](manual-qa.md#phase2-oss-followup)。
+
+**2026-12-28 · 开源对照复核（D1～D3 已在独立分支修复，定向自测通过，待 Windows 人工 QA）** · [样例、源码与核对标准](opensource-comparison.md#defects)。EXP 筛选将无效日期进位到另一天（D1）、小 JSON 树同名键共享展开状态（D2）、复制未成功仍报已复制（D3），修复与自测见 [P2-41](phase2-roadmap.md#phase2-oss-defects)。[目录容量与继续扫描](opensource-comparison.md#measurements)、远程搜索隔离待验证；[各查看器对照](opensource-comparison.md#readers)按原模块和 CAP-01～09 评审。[Windows 复核](manual-qa.md#phase2-oss-defects)未执行。未更改原批次、暂跳项或验收状态。
+
+独立分支四模块协同复测、P2-30 与 P2-31 并发保护及 P2-36 评审修复涉及共用组件，结果见 [Phase 2 总表 §12](phase2-roadmap.md#phase2-integration-review) 和 [P2-37 记事本与画布专项](phase2-roadmap.md#phase2-notes-review)、[P2-38 左看右记](phase2-roadmap.md#phase2-notes-beside)。不改变主线验收状态。
 
 **2026-12-26 · [v0.4.0 发布](https://github.com/zgy520/omniview/releases/tag/v0.4.0)** · 已获发布授权，更新说明见 [CHANGELOG](../CHANGELOG.md)。本地类型检查、架构与国际化检查、制品固定值测试（5/5）通过。安装包及校验文件由 Release 工作流生成，Windows 升级和人工验收见 [QA 清单](manual-qa.md)，尚未签收。
 

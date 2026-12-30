@@ -1,3 +1,4 @@
+import { appendDocRefToCanvas, excerptSource } from '../services/notesBridge';
 import {
   useCallback,
   useEffect,
@@ -34,7 +35,7 @@ import { ImageExifSidebar } from './image/ImageExifSidebar';
 import { ImageFilmstrip } from './image/ImageFilmstrip';
 import { computeMinimapMetrics, ImageMinimap } from './image/ImageMinimap';
 import { ImageViewMenu } from './image/ImageViewMenu';
-import { renderImageElementToRgba } from './image/imageClipboard';
+import { drawImageElement, EXCERPT_PICTURE_EDGE, renderImageElementToRgba, thumbnailOf } from './image/imageClipboard';
 import { recordViewerFirstContentPaint } from '../utils/perfTrace';
 import {
   canUseThumbBlobCache,
@@ -3527,6 +3528,29 @@ export function ImageViewer({
           onActualSize={applyActualSize}
           onRotateCcw={() => rotateBy(-90)}
           onRotateCw={() => rotateBy(90)}
+          onExcerptToCanvas={() => void (async () => {
+            const source = animPaused && animCanvasRef.current ? animCanvasRef.current
+              : decodedOriginal && originalImgRef.current ? originalImgRef.current : baseImgRef.current;
+            // The menu can be opened while a large picture is still loading.
+            if (source instanceof HTMLImageElement) await source.decode?.().catch(() => {});
+            // Without a picture the card still names the file and leads back to it.
+            const picture = await thumbnailOf(source && drawImageElement(
+              source, info.width, info.height, rotation, flipH, flipV, EXCERPT_PICTURE_EDGE,
+            )).catch(() => null);
+            await appendDocRefToCanvas({
+              title: tab.metadata.title,
+              ...excerptSource(tab),
+              sourceUri: tab.uri,
+              viewerKind: 'image',
+              excerpt: `${tab.metadata.title} (${info.width}×${info.height})`,
+              picture,
+              defaults: {
+                defaultNotebookTitle: t('notes.default_notebook'),
+                defaultSectionTitle: t('notes.default_section'),
+                defaultPageTitle: t('notes.default_page'),
+              },
+            });
+          })().catch(() => {})}
           onReload={onReloadTab ? () => onReloadTab(tab.doc_id) : undefined}
           onOpenWithDefaultApp={handleOpenWithDefaultApp}
           onCopyPath={() => void handleCopyPath()}

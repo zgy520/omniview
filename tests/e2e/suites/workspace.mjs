@@ -1,6 +1,21 @@
 import { mkdir, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+// Keep real engine results but control which batch member becomes live first.
+async function holdOpenReply(read, file) {
+  await read(`(() => {
+    const shell = window.__TAURI_INTERNALS__;
+    const invoke = shell.invoke.bind(shell);
+    const gate = new Promise(resolve => { window.resumeBatch = resolve; });
+    shell.invoke = async (command, args, options) => {
+      const result = await invoke(command, args, options);
+      if (command === 'doc_open' && args.uri.endsWith(${JSON.stringify("/" + file)})) await gate;
+      return result;
+    };
+    return true;
+  })()`);
+}
+
 export const workspace = [
   {
     name: 'context-menu-targets', checks: ['UI-11:1', 'UI-11:2', 'UI-11:3', 'UI-11:4'],
@@ -581,10 +596,26 @@ export const workspace = [
     },
   },
   {
+    name: 'workspace-late-first-file', checks: ['WS-05:1'],
+    async run({ open, read, expect }) {
+      await holdOpenReply(read, 'unicode.txt');
+      await open('unicode', 'matches');
+      const activeSecond = "tab('matches.txt')?.ariaSelected==='true' && text(id('log-line-2')).includes('MATCH again')";
+      await expect('second file usable while first loads', activeSecond);
+      await read('window.resumeBatch()');
+      await expect('late first file preserves order and focus',
+        "all('[role=tab]')[0] === tab('unicode.txt') && !q('[data-testid^=open-tab--]') && " + activeSecond);
+    },
+  },
+  {
     name: 'workspace-restore', checks: ['WS-05:1','WS-05:2','BOOT-02:3','PERF-01:1','WS-02:1','KEY-02:2'],
-    async run({ open, right, hit, click, expect, key, ctrl, restart }) {
+    async run({ open, right, hit, click, expect, key, ctrl, restart, read }) {
+      await holdOpenReply(read, 'matches.txt');
       await open('unicode','matches');
       await expect('first opened file is active', `tab('unicode.txt')?.ariaSelected==='true' && text(id('log-line-1')).includes('中文')`);
+      await read('window.resumeBatch()');
+      await expect('both files ready and first file still active',
+        "all('[role=tab]').length===2 && !q('[data-testid^=open-tab--]') && tab('unicode.txt')?.ariaSelected==='true'");
       await right(`tab('unicode.txt')`); await hit('ctx-toggle-pin-tab-btn');
       await click(`tab('matches.txt')`);
       await expect('second body active', `text(q('main')).includes('MATCH again')`);

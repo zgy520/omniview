@@ -207,7 +207,8 @@ describe('UI-11 context menu scope and navigation', () => {
     render(
       <I18nextProvider i18n={i18n}>
         <PdfSelectionContextMenu
-          menu={{ x: 1180, y: 740, text: 'hello pdf', pageIndex: 0 }}
+          menu={{ x: 1180, y: 740, text: 'hello pdf', pageIndex: 0,
+            anchor: { kind: 'pdf_page_rect', page_index: 0, x: 0, y: 0, w: 1, h: 1 } }}
           onCopyRaw={copy}
           onCopySmart={vi.fn()}
           onSearchSelection={vi.fn()}

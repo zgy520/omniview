@@ -224,6 +224,7 @@ export function ExplorerSidebar({
                   key={pinnedUri}
                   data-active={active || undefined}
                   data-ancestor={ancestor || undefined}
+                  data-file-folder={pinnedUri}
                   className="ov-explorer-nav-item group flex min-w-0 items-center gap-1"
                 >
                   <button

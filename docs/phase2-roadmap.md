@@ -1,0 +1,870 @@
+# OmniView · Phase 2 规划总表：文件管理、轻量级编辑与无限画布
+
+<a id="order"></a>
+## 当前工作 · 2026-12-30
+
+Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按日期保留各包原始结果；[只读阶段](phase1-roadmap.md#order)未验收项不自动结转为通过。
+
+- 进度：`e8b7f816` 归档 QA 和存储验证，`955dcdd1` 同步 v0.4.0 发布记录并解决文档冲突。原 677 项编号保留，新增 `QA-06:5`。ADR-026/027 已接受；ADR-023～025 记录已实施范围，草案及 ADR-025 §2.7 待确认部分不代签。
+- [P2-51](#phase2-merge-candidate-1230)（`521b353c`）已通过自动化回归和隔离包体检查。用户确认 [19 项 Windows 验收](manual-qa.md#phase2-package-d)通过，已完成[正式切换条件](#merge-checklist)。冷启动、空载 RSS 仍缺本次原生基准，发布另行确认。
+
+<a id="phase2-merge-candidate-1230"></a>
+### P2-51 · 合并前修复与候选复测（2026-12-30，自动化通过，待 Windows 验收）
+
+- 基线：`master` 为 `95c04efa`。同一开发分支由 `8967e96e` 快进到 [092b0559](https://github.com/zgy520/omniview/commit/092b0559)，以下结果包含本地修复。采用远端[画布三项修复](#canvas-repair-1230)及对应浏览器测试，另补德语和法语 RTL 下长单元格、连续换行与焦点布局守卫。同步前窄窗实测第四行中心命中失败；同步后 `phase2-canvas-table-focus-clearance` 和 `phase2-canvas-table-paste-undo` 通过。
+- 草稿 [V1 摘要](architecture.md#editor-frame) 补齐 `preview` 契约。64 个 Unicode 标量值恰好容纳时不截断，超出才省略，旧 WAL 无字段时为空。真实 IPC 测试从 2/3 到 3/3，验证 1 MiB 内容、外部改写冲突、另存及字节一致性。退出前先暂停原生超时退出，只豁免本轮写入成功且会话、版本、地址、编码及行尾仍一致的编辑器；保存工作区后再核对，若又产生未保护的编辑则中止退出。原生协调已被其他窗口取消时不单独关窗。模拟延迟写、写失败、替换、追加及迟到输入通过。
+- 前端首次全量 1,810/1,813，修复无原生协调端时的退出回退并新增托盘竞态测试。浏览器首次 185/188；调整拆窗测试等待副窗请求结束、Markdown 分块定位等待布局稳定、Ctrl+K 实际填写链接并核对格式视图和源码，连续两轮 6/6。同步后并行验证曾有目录筛选 54.65 ms 超过 50 ms、日志拖动中段提示未捕获（1,813/1,814、188/189）；保留原断言，分开重跑完整套件通过。jsdom 不提供 Canvas 绘图，命中另由浏览器验证。
+- 最终验证：PDFium 校验、smoke 62 份、`cargo fmt --check`、工作区和 `omniview-desktop` / `omniview-wiring` 的 `ipc-contract` Clippy（`--all-targets -- -D warnings`）、`cargo test --locked --workspace --quiet -j 2` **1,063 通过、27 默认忽略**，PDF worker 隔离通过。契约生成器 9、桌面契约 120 通过（7 默认忽略）。Python 36、架构与七语、TypeScript 通过。`pnpm.cmd --dir apps/desktop test --maxWorkers=2 --minWorkers=1 --silent=true --reporter=default` IPC 8+4，182 文件 **1,814/1,814**；`OV_E2E_HEAVY=1` 下 `node tests/e2e/run.mjs` 计划、执行、通过均为 **189**。本机证据 `tests/.generated/p251-092b-solo-*`、`tests/.generated/e2e/report.json`。浏览器单场景千块导出 1,567 ms，平移帧间隔 P95 17 ms。
+- 隔离标识 `com.omniview.p237.qa`，新前端输出 `tests/.generated/p251-092b-dist`，`pnpm.cmd --dir apps/desktop tauri build --config <tests/.generated/p251-qa.json 绝对路径>`。工作区及构建外层命令曾超时，工作区已直接重跑通过，构建日志 `p251-092b-build.err` 记录 NSIS 完成，核对实际产物 `python tests/scripts/check_fitness.py --target-dir target/review-p251`：安装包 **10,678,737 B（10.18 MiB）**，EXE + PDFium LZMA 9.89 MiB。保留 `target/review-p251/release/` 程序、资源和安装包；独立中间目录 `target/review-p251-obj` 核对后清理 1.6 GiB。
+- ADR-010 01/04/07/10/11/15/16：摘要归编辑领域，窗口退出协调归工作区，画布焦点仅平移视口；不新增依赖、迁移或查看初始化任务。启动基准和原生脚本均报 `spawn UNKNOWN`，Windows 直接启动提示管理员策略限制。未取得本候选原生冷启动、RSS、桌面升级及人工签收；[复验步骤](manual-qa.md#phase2-merge-candidate-1230)。
+
+<a id="phase2-candidate"></a>
+### P2-50 · 合并前候选回归与 Windows 构建（2026-12-29）
+
+- 基线：远端 `master` 为 `95c04efa`，已在开发分支。提交 [P2-49](https://github.com/zgy520/omniview/commit/01ff91e9)，快进同步同一开发分支至 `aea79452`（含后台草稿、显式启动目标、冲突重载编码、画布连接点与回归样例），候选 [2cf515b2](https://github.com/zgy520/omniview/commit/2cf515b2)。
+- 首轮 Vitest 1,790/1,791，浏览器 172/175。复现 JSON 树视图在 F2 前已保存，重开后书签面板关闭；现在主动打开与关闭面板均更新阅读动作序号。网格切换初期，文件中心曾从 (569,193) 移到 (284,357)，导致按下时落空；改在绘制前测量实际宽度，浏览器拖放另测 8/8。PDF 测试按帧推进受控时钟，验证跳过页不请求元数据且停留页发起请求；拆窗测试等关闭响应送达再断开，保留错误诊断。ADR-010 01/07/09/15：仅调整桌面视图状态、布局测量和验证，沿用既有阅读状态与拖放快照，不新增依赖、协议或迁移。
+- `python scripts/fetch_pdfium.py`、`python tests/generators/generate_all.py --out tests/.generated --profile smoke`（62 份）后，`cargo fmt --check`、工作区及 `omniview-wiring` / `omniview-desktop` 的 `ipc-contract` Clippy（`--all-targets -- -D warnings`）通过。`cargo test --workspace --quiet` 1,058 通过、27 默认忽略，另有 PDF worker 隔离套件通过；契约生成器 9、桌面契约 120 通过、7 默认忽略。`python -m unittest discover -s tests/scripts -p "test_*.py"` 36 通过。上述检查后仅产品前端和测试脚本变动，Rust 树一致。
+- 同步前修复后 Vitest 1,791/1,791、浏览器 175/175。同步后 `pnpm.cmd --dir apps/desktop typecheck`、`python tests/scripts/check_architecture.py` 含七语通过；`pnpm.cmd --dir apps/desktop test --maxWorkers=2 --minWorkers=1 --silent --reporter=basic` IPC 8+4 文件、179 文件 1,791 项通过（含布局 67 项）；`OV_E2E_HEAVY=1` 下 `node tests/e2e/run.mjs` 计划、执行、通过均为 **179**，含 gzip。证据：本地 `tests/.generated/e2e/report.json`、`p250-final*.log`。jsdom 在首轮报告 Canvas / Media API 未实现，浏览器覆盖不代替 WebView2 实测。
+- 构建：共享 Release 程序在用。使用 `CARGO_TARGET_DIR=target/review-p237`、`CARGO_BUILD_BUILD_DIR=target/review-p237-obj`（均为绝对路径），`pnpm.cmd --dir apps/desktop tauri build --config <tests/e2e/notes-desktop.json 的绝对路径>`，隔离标识 `com.omniview.p237.qa`。已核对并将独立构建目录的 PDFium 与七语资源放到 EXE 旁。`python tests/scripts/check_fitness.py --target-dir target/review-p237`：NSIS **10,646,137 B（10.15 MiB）**，EXE + PDFium LZMA 9.86 MiB，通过。已清理独立中间产物 1.6 GiB 和临时符号，保留 `target/review-p237/release/` 程序、资源、NSIS 与构建记录，复核包体通过。
+- `cargo test --release --locked -p omniview-wiring --test engine_integration bench_reader_cross_format_suite -- --ignored --exact --nocapture`，PDFium 可用、无跳过，单次 104,857,600 B 文本引擎打开 **21.84 ms**、首视口 **4.05 ms**，非桌面绘制耗时。浏览器画布平移单场景帧间隔 p95 16.9 ms；未核定桌面 60/120 fps。
+- 升级：临时 Rust 复核探针编译成功但启动被拒。另用 Python SQLite 从只读连接在线备份真实 V006，在独立副本上按仓内 V007、V008 SQL 同事务升级，在登记 V008 时注入错误验证回滚，另将升级前 `VACUUM INTO` 备份恢复至空目录。三份结果分别为 V008、V006、V006，原表定义、逐行数据及原迁移记录一致，完整性、外键通过；已清理临时副本。限 SQL 层；[此前的两版存储层验证](#storage-upgrade-1229)仍单独记录。
+- **阻塞**：启动基准 `desktop_startup_bench.mjs` 两次 `spawn UNKNOWN`，系统创建候选程序及新探针进程均报 `WinError 786`（管理员策略）。未取得冷启动、RSS、相对 v0.4.0 性能、WebView2、强杀恢复及桌面升级结果。见[复测入口](manual-qa.md#phase2-candidate)；未切换正式标识、未签收。
+
+<a id="phase2-editor-frame"></a>
+### P2-49 · 编辑器二进制传输与按需恢复（2026-12-29，已批准，定向自测通过，待原生 QA）
+
+- 落实 [P2-48](#phase2-merge-review) 草案。九个桌面命令使用 [OVE1](architecture.md#editor-frame)，包括冲突差异、诊断、格式化与预览输出。只读路径不加载编辑器。按 ADR-010 01/03/05/10/11/15/16，编辑领域持有恢复数据及基线，引擎适配二进制帧，桌面壳校验窗口及草稿归属。无新增依赖、数据库迁移或 WAL 格式变更。
+- 清单不再汇集正文。常规大 V1 文件只读首尾各 4 KiB；布局不符或不可寻址时流式跳过正文，可能扫完整份文件。选中后才完整校验；缺失或损坏不建空白会话、不删旧稿。同窗恢复期间禁用丢弃，其他窗口不能重复认领。旧版无基线时遇已有目标进入冲突处理。
+- Windows Debug 契约桥，34 份各 1 MiB TSV，返回最新 32 份摘要合计 **2,481 B**，免传 32 MiB 原文；6 次列表往返 **54.04～60.47 ms**。这是合成样本、含进程通信，不是整机 RSS 或 Release 首屏。仍需复测大帧内存峰值、安装包和真实 WebView2 传输。
+- 自测：`cargo test --offline --locked` 分包编辑器 18、引擎 95、`phase2_e2e` 2、FFI 3；`ipc-contract` 生成器 9、桌面 120 通过，7 项手工基准/真实桌面探针默认忽略。`cargo fmt --check`、相关 Clippy `-D warnings`、`pnpm --dir apps/desktop typecheck`、`ipc:check` 8+4、架构与七语、Python 36 项通过。初次生成遇 Windows 测试桥文件占用，重试通过；格式及测试模块位置告警已修复。定向 Vitest 9 文件 111/111，含 1 MiB 长行冲突、BOM 与 CRLF、无效帧及超限。Rust 另验 12,000,000 B 转义 TSV 和旧 WAL。
+- 通过仓内 `bundle/startApp/actions` 分批跑通 8 条浏览器场景：编辑生命周期、重启恢复、迟到保存与后台恢复、编码字节、长文、自动保存、细节回归、往返与国际化。重启场景补验坏稿后继续恢复及外部改写冲突。未执行全量回归或 Windows 强杀；[待复测](manual-qa.md#phase2-editor-frame)。
+
+<a id="phase2-merge-review"></a>
+### P2-48 · 合并前复审（2026-12-29）
+
+- `5412fe25` 统一阶段入口、七语 README、操作指南与工程契约。按合并差异重点核对迁移、VFS 写入、编辑器保存恢复、笔记附件与拖放、IPC 和懒加载，不是逐行审计。`c2124759` 修复下述竞写。
+- 拖放：同一窗口的文件列表、网格、文件夹、面包屑、侧栏和双栏改用 Pointer Events，松手时复核来源快照、选择、目标与 Ctrl，Esc、失焦或指针取消不提交。文件到画布复用已有导入处理；笔记侧栏页和分区复用指针手势。系统文件拖入仍由 Tauri 接收。按 ADR-010 04/07/15，仅挂载时注册画布，拖动期间监听指针，触屏保留滚动。无新增依赖、IPC 和迁移。历史真机失败记录保留，修复待[Windows 复验](manual-qa.md#phase2-merge-review)。
+- 时序：后台哈希在第一次读取书签后放行；PDF 在工作线程开始计时，另断言五个低优先级请求仍在队列。目录测试隔离侧栏快照、缓存与轮询，限定列表查询；用受控时钟推进预取和 Tail。筛选从输入量到 DOM 提交，减少工具栏、目录导航及表头的重复渲染，保留 50 ms 和 60 ms 阈值。
+- 定向验证：前端首轮出现剪贴板未结束、同名侧栏、布局轮询丢失、目录缓存串用和筛选超时（曾测 130.18、72.59、65.46、55.98 ms），修复后 `pnpm --dir apps/desktop exec vitest run --maxWorkers=1 --minWorkers=1` 指定 9 文件单轮 175/175。新浏览器场景先遇到返回 DOM 不能序列化和刷新中网格落点失效；改为布尔断言、等待传输收尾并在受控搬运时关闭监听刷新。直接运行仓内 `bundle/startApp/actions`，最终 `phase2-pointer-file-transfer`、`phase2-explorer-write-ops`、`directory-filters`、`directory-views`、`directory-split`、`directory-focus` 6/6，核对磁盘内容及提交次数。未覆盖自动刷新期间持续拖动。Rust PDF 调度 7/7（高优先级等待 21.75 ms），书签追加集成 1/1；受影响的 fmt、Clippy、前端类型、架构与七语检查通过。未复跑全量、未测 Release 包体、RSS、原生 WebView2 或高负载稳定性。
+
+- 写入：复制中途被其他程序占用同名目标，原来的最终替换在 `Skip` 下仍成功并删源，已用进度回调复现。未明确覆盖时，文件复制与 Windows 普通改名、移动使用已有独占发布，目录不隐式合并；Markdown 粘贴图片也走独占创建。回滚仅尝试移除本次新增且状态仍匹配的文件及空目录，记录预算约 8 MiB，超出时可能保留完整副本。修改时间和大小等元数据不能证明文件从未被等长替换。非 Windows 原地改名仍受平台检查与改名间的竞写限制。
+- 自测：`cargo test --offline --locked` 分包运行 VFS 29、引擎 94、文本编辑 16 项通过，VFS 和编辑器 fmt、Clippy `-D warnings` 通过。含文件、目录及子目录同名竞写；跨盘走同一复制回退函数，非真实跨卷。ADR-010 01/05/10/11/16：写入与清理归本地 VFS，未新增依赖、迁移或查看路径工作。
+- **编辑正文传输草案（已批准，实施见 [P2-49](#phase2-editor-frame)）**：原恢复列表先加载正文再截取 32 项，仅返回的正文最多可达 512 MiB（16 MiB × 32，非实测峰值）。沿用命令名和无头业务端口，桌面适配器以 `InvokeBody::Raw` / `ipc::Response` 承载版本化帧，列表只返回摘要，按草稿 ID 读取一份，兼容旧 WAL。
+
+<a id="canvas-e2e-1229"></a>
+**无限画布专项复核 · 2026-12-29（存在失败，待修复确认和人工验收）**
+
+基线 [d78cdb6](https://github.com/zgy520/omniview/commit/d78cdb6)，保留工作树已有的编辑器测试变化。新增 [7 条回归](../tests/e2e/suites/canvas.mjs) 与[独立反例](../tests/e2e/canvas-probes.mjs)。[复测步骤](manual-qa.md#canvas-e2e-1229)与原 P2 编号并用，不替代人工勾选。仅改测试和文档。ADR-010 01/04/07/10/15/16 复核，交互与焦点归画布视图，保存与附件归笔记领域，不改纯查看路径、数据、接口、依赖和发布产物。
+
+| 优先级建议 | 实测与判断 | 待确认的处理和验收 |
+| --- | --- | --- |
+| P1 倍速键盘操作 | 焦点在音频倍速框，↓ 后仍是 1×。Chrome 块 Y 224→232，Windows WebView2 184→192。[画布键盘处理](../apps/desktop/src/components/canvas/CanvasViewportStage.tsx)的可编辑目标判断漏了 select，执行了 8 px 微调。 | 优先让表单和媒体控件处理方向键。↓ 应从 1× 到 1.25×，不改坐标、脏标或撤销历史。画布选中态仍支持 8/24 px 微调。 |
+| P1 工具被遮挡 | 侧栏展开、选中形状，同时打开小地图和页内查找。1280×640 三个中心均可点，1024、900、720 宽共 9 次失败。查找盖住填充，小地图盖住连线和插入空间。WebView2 1024 宽点击连线无效，关图后生效。 | 按实际画布可用空间安放工具。查找展开时样式栏下移，小地图避开底部工具栏，横向滚到末端仍能点。按真实命中和操作结果验收。 |
+| P1 大图输出稳定性待定位 | 1,000 块导出四次两次成功（1,354/1,348 ms），另两次点 PNG 后报 `Timed out: Runtime.evaluate`。12,876×4,970 的单份 RGBA 像素约 244 MiB。浏览器桥另行解码并转数据 URL，未确定超时阶段。 | 先分开量场景准备、SVG 解码、栅格化、编码、测试桥及落盘，在独立 Release 同页复验。不能据此认定桌面端丢图或内存泄漏。 |
+| P2 低缩放命中 | [连接点](../apps/desktop/src/components/canvas/CanvasPorts.tsx)从 100% 的 12×12 缩到 50% 的 6×6 CSS px，中心仍可点。 | 评估让命中区域保持屏幕尺寸，验证连接点与相邻调宽边界不会互抢。先试 50%/100%/200%，保留四向和八向操作。 |
+
+**证据**　Chrome 159 + Rust 桥首批 43/44，图片往返在 6 秒内未等到方图，单独 3/3 后整批也通过。加入新路径后 50/51，失败为千块导出，另两次定向 1/2。独立反例 3/13 通过，退出码 1。千块含文字、形状、表格、200 条边，选中时挂载 152～156 块，90 次滚动帧间隔 P95 16.8～17.0 ms。长文 2,000 段首键事件 18.1/18.4 ms，后续中位 3.0/3.3 ms，未计绘制。未验收 120 Hz、全媒体负载、冷启动或内存红线。
+
+**分层验证**　Vitest 16 文件 194 项，Rust 笔记 26 和存储 47 项，架构与国际化检查通过。并行时可用虚拟内存降至约 375 MiB，编译和测试进程异常，改串行后通过。jsdom 有 canvas 上下文和 i18n 初始化警告，实际绘制另用浏览器测。Windows 复用当天 18:32 的隔离 QA 版，早于当前 HEAD，视口宽度由调试协议设置。视频首轮副本挡住原块中心，改点外露处并按 ID 复核。音频首次未定位到倍速框，追踪焦点后复现误移动。仅合成数据，未调用麦克风。未做全仓回归、重打包、主线合并或发布。
+
+**对照依据**　Digital 知识库未命中对应书名，查 [O’Reilly《Designing Interfaces》第二版第 2、6、7 章公开目录](https://www.oreilly.com/library/view/designing-interfaces-2nd/9781449379711/)的画布与工具、撤销、概览与细节模式。[Miro 工具栏](https://help.miro.com/hc/en-us/articles/360017730553-Toolbars)把小地图和适配视图归入缩放菜单，[tldraw](https://tldraw.dev/reference/editor/Editor)按缩放补偿命中容差，[Obsidian Canvas](https://obsidian.md/help/Plugins/Canvas)用卡片、连线和分组组织资料。建议保留现有分区框、摘录回跳和多级撤销，将已有的适配选区操作放到缩放菜单。优先解决上述误操作和遮挡，功能调整待批准。
+
+<a id="canvas-repair-1230"></a>
+**无限画布三项修复 · 2026-12-30（自测通过，待人工验收）**
+
+接续[全量模拟回归](#canvas-full-1230)。[操作、复验命令与本机证据](manual-qa.md#canvas-repair-1230)。独立 Windows Release 使用 `com.omniview.canvas63.qa`。前一轮双栏目录拖放未满足前置条件，保留阻塞状态。
+
+| 关联项 | 修复 | 实测结果 |
+| --- | --- | --- |
+| P2-35:4、6 | 原先只聚焦，未计算工具栏遮挡。现在按单元格、视口和浮层实际范围平移视口，沿用视口保存逻辑。 | 四档窗口中心命中从 25/28 提升到 28/28，第四行实点仍在编辑。带小地图缩放复测 70/70，块原点不变。 |
+| P2-43:1、P2-16:1 | 回收空文字块时同步更新当前块列表，让同一次粘贴写入的撤销快照排除临时块。 | 单击后粘贴两次、直接粘贴一次，撤销后均为 0 块，重做只有表格，再撤销保存重启仍为 0 块。 |
+| P2-43:5 | 受管副本缺失时，即使有本地来源地址也保留相对图片链接。替代文字优先保留题注或已有说明，再用文件名。外链本机文件仍只显示名称或说明。 | 两处缺图均显示缺图图标与文件名，缺件去重为 1。归还后重新导出三图可读。 |
+
+**范围与预算**　ADR-010 01/03/04/07/10/15/16。焦点和历史归画布，图片导出归无头笔记模块，纯查看入口、持久化协议及依赖不变。43/43 相关 E2E、265/265 前端、26/26 笔记 Rust 测试通过。千块导出 1,274 ms，平移帧间隔 P95 为 18.1 ms，样本与编译并行，帧率未签收。独立 EXE 23,663,616 B，未制作安装包。本轮未重跑全产品全量套件，未合并或发布。
+
+<a id="canvas-full-1230"></a>
+**无限画布全量模拟回归 · 2026-12-30（复现 1 项，新增 2 项，另有 1 条跨目录路径阻塞）**
+
+[运行基线 f654cf0](https://github.com/zgy520/omniview/commit/f654cf0) 含运行前本地清单和 Phase 2 测试改动。重载模式 187/187 路径通过，未排除用例，另跑画布探针 13/13。684 条人工条目中 325 条有标准路径证据，另做 20 组补测，关联 64 条，其中 39 条无标准映射。仍有 320 条未关联本轮证据。上述数字不代表人工通过数。[步骤、对照与证据索引](manual-qa.md#canvas-full-1230)。
+
+| 建议优先级 | 观察与处理建议 | 复验条件 |
+| --- | --- | --- |
+| P1 · P2-35:4、6 | [上轮遮挡](#canvas-native-1230)再次复现。28 次定位中 3 次中心落在底栏，实点切换平移。优先让活动格避开浮动控件。 | 四档窗口下键入后点中心仍可编辑。平移视口不改变块坐标、选区或撤销历史。 |
+| P1 · P2-43:1、P2-16:1 | 空白处单击后粘贴表格，撤销并重启仍留下空文字块。直接粘贴正常。[CanvasViewportStage](../apps/desktop/src/components/canvas/CanvasViewportStage.tsx) 的空块回收排队更新状态，紧接着插入时从 `blocksRef` 记历史，疑似把临时块纳入快照。建议将替换作为一次编辑，撤销基线排除临时块。 | 两种入口均一次撤销回到 0 块，重做只得一张表，再撤销保存重启仍为 0 块。另验右键入口。 |
+| P2 · P2-43:5 | 缺件数正确，导出的 Markdown 在两处缺图位置只显示文件名。[导出逻辑](../crates/omniview-notes/src/export.rs) 仅在没有地址时生成缺图路径。建议区分受管副本缺失和仅引用本机文件，保留明确的缺图位置，不泄露本机地址。 | 同一缺件引用两次，提示缺 1 件，正文两处均可识别缺图。恢复后 3 张图正常显示，外部引用规则不变。 |
+
+按[既有 O’Reilly 与同类画布对照](#canvas-e2e-1229)中的可见操作和撤销原则，先修误触与撤销，再完善导出反馈。本轮仅登记建议。双栏空目录未能同时就绪，未判定拖放结果。ADR-010 01/04/07/10/15/16 自检通过，未改产品实现、查看路径、数据、依赖或协议，无发布体积增量。计时为模拟样本，Windows 人工验收与性能门禁仍待核对。
+
+<a id="canvas-native-1230"></a>
+**无限画布 Windows 模拟人工操作 · 2026-12-30（新增 1 项可复现缺陷，待处理）**
+
+复验 [31bfc4d](https://github.com/zgy520/omniview/commit/31bfc4d) 对应的独立 Release，中文深色界面，WebView2 159.0.4402.78。通过窗口内鼠标、键盘、滚轮、原生目录选择及退出重启操作合成数据。[步骤、结果与证据](manual-qa.md#canvas-native-1230)。此前工具互挡与倍速误移动未复现。以下记录仅更新测试结论，保留人工勾选。
+
+**P1 建议优先处理 · 表格焦点被工具栏盖住（P2-35:4、6）**　720×560，侧栏展开，新增表格并在首列按三次 Enter。第四行能收键盘输入，中心却落在平移按钮上。实点约 (321, 445) 后，平移由关变开，表格退出编辑。保存重启后四行文字仍在。四档共检查 28 次焦点，3 次中心被盖，其中一次实点确认误切换。原长单元格测试检查的是表格内部换行，无法发现这一问题。
+
+- [TableBlock](../apps/desktop/src/components/canvas/blocks/TableBlock.tsx) 移动焦点时使用 `preventScroll`，当前路径未将工具栏遮挡区排除在可编辑区域之外。建议按实际可见范围仅平移视口，让当前单元格避开浮动工具，保持块坐标、选区与撤销历史不变。验收应同时检查焦点、坐标命中与实点后编辑状态。未改产品代码。
+- **通过范围**　11 组桌面交互含两次完整重启。另测 4 种宽度 × 3 档模拟像素密度 × 3 个工具，36 次切换及恢复均有效。两次同目录导出 PNG 各 1,000/1,000 区域有内容，原图未覆盖。音频、合成录音、视频进度拖动和打印预览取消结果见复验表。
+- **性能与边界**　11 组对应的 13 次进程启动到交互 257～300 ms，中位 272 ms，12 次小于 300 ms。包含自动化开销和复用缓存，保留此前 365 ms 记录，冷启动红线未签收。ADR-010 01/04/07/10/15/16 自检，测试与文档范围，未改查看、数据、协议、依赖或发布产物。未验证真实设备权限、系统 DPI 切换、120 Hz、物理打印及长时内存趋势。
+
+<a id="canvas-fix-1230"></a>
+**无限画布修复与交互优化 · 2026-12-30（接续上方 12 月 29 日专项，待人工验收）**
+
+基于 [53baf5c](https://github.com/zgy520/omniview/commit/53baf5c) 的反例，按[人工复验表](manual-qa.md#canvas-fix-1230)核对。上方记录为历史结果。**更正导出结论**，原两次“成功”只证明生成了文件，无法追溯两份内容。留存样本 12,876×4,970 的背景透明，按 1,000 个块位置抽样均无内容，不能计为内容通过。
+
+| 范围 | 处理与验证 |
+| --- | --- |
+| 媒体焦点与撤销 | 下拉框和原生音视频控件自行处理方向键及剪贴板操作。静音 WAV 选中后 ↓ 从 1× 到 1.25×，Y 保持 224，未变脏。撤销仍回到插入前，重做后画布的 8/24 px 微调有效。 |
+| 工具与视野 | 查找展开时下移单选和多选样式栏，按画布可用宽度和录音状态错开小地图、底部工具。1280、1024、900、720 × 640 下滚到可见位置实点填充、连线、插入空间，再点恢复。含音频的独立探针从 3/13 到 13/13。当前工具增加轮廓，V/H/C 有无障碍快捷键提示。 |
+| 缩放与命中 | 菜单向上展开，显示 Shift+1 适配整页，有选区才显示 Shift+2 适配选区。复用原命令，验证菜单和键盘均能居中。50%、100%、200% 下命中四个 16 px 连接点及八个手柄。50% 右边框拖 16 px 加宽 32，右中点拖出新便笺。反向缩放最多补偿 2 倍，低于 50% 仍会缩小以减少相邻热区重叠。 |
+| 大图导出 | 默认绘制路径追加压测 0/4，三次到绘制后无编码结果，一次浏览器断开。仅导出画布请求偏向 CPU 读回，原像素上限不变。克隆完成便恢复视口裁剪，避免并发导出，编码结束释放缓冲。五段耗时只保留本地最近值，不含内容或文件名。解码实际 PNG 后逐块抽样，另用系统解码器从原尺寸复核。 |
+
+**实测**　Chrome + Rust 桥 52/52，涉及 72 个清单项的部分证据，另补测选区快捷键和 50% 实拖通过。1,000 块、200 条边深色页连续四次 1,604 / 1,407 / 1,454 / 1,361 ms，每次 1,000 个区域均检出内容。整批另一次 1,206 ms，场景准备、解码、绘制、编码、保存约 315 / 135 / 168 / 297 / 212 ms。保存包含模拟桥解码与抽样，不能当作磁盘写入耗时。90 次平移帧间隔 P95 16.9 ms，2,000 段首键事件 18.3 ms，未计后续绘制。
+
+**Windows 复验**　隔离 Release（`target/canvas-fix-53baf5c/release`，独立标识 `com.omniview.canvas53.qa`），WebView2 159.0.4402.78。四档模拟视口的 12 个工具中心均命中自身，1024 宽小地图打开时可激活连线。倍速 1× → 1.25× → 2×，Y 保持 184，重启后第 3 秒标记仍能播放。同一千块页分别导出到两个新目录，含自动选择目录约 1,559 / 1,234 ms，写入调用 51.7 / 51.1 ms。两份均为 3,735,755 B，12,876×4,970，系统解码后各 1,000 个区域有内容，未逐字或逐边比对。首次 QA 启动到交互记录 365 ms，后续 278 / 280 / 292 ms，含自动化开销，首次超过 300 ms，不能据此签收冷启动。编译中间文件已按规则清理，保留程序与资源。测试证据在本机 `tests/.generated/canvas-fix-53baf5c/`。
+
+**检查**　最终 7 条缩放、连接、导出等定向回归通过。Vitest 17 文件 265/265（单工作线程，jsdom 的 canvas 与 i18n 初始化警告仍在），TypeScript 及架构与国际化检查通过。首次并行运行 Rust 和类型检查时 Windows 提交内存不足（1455），改为单任务编译和串行检查后通过。使用独立 QA 前端输出目录，重试时存在前次生成的分块，验证版可执行文件大小不作为发布体积基线。未跑全仓回归，人工 QA 状态不变。
+
+**边界**　ADR-010 01/04/07/10/15/16。修改限按需加载的桌面画布、测试与文档，保存仍由原笔记模块和宿主处理。无纯查看路径、IPC、存储格式、依赖或发布配置变更。与上轮独立 QA 的 dist-next 对照，NotesCanvasWorkspace 分块 311,531 → 313,129 B，gzip 87,227 → 87,951 B。两版并非同一提交，差额仅供参考。未测安装包、120 Hz、真实录音及系统打印，未合并或发布。
+
+<a id="oss-review"></a>
+**2026-12-28 · 独立分支开源对照复核（D1～D8 已修复，定向自测通过，待 Windows 人工 QA）** · [最小样例](opensource-comparison.md#defects)，修复与自测见 [P2-41](#phase2-oss-defects)。剪切部分失败、旧任务清理新剪贴板和复制后修改时间变化（R1～R3）已在 [P2-42](#phase2-oss-transfer) 修复，R6、R8 见 [P2-43](#phase2-oss-paste)，R4、R5 见 [P2-44](#phase2-oss-scan)。R7、R9 仍为[待验证风险](opensource-comparison.md#risks)；[性能数据](opensource-comparison.md#measurements)仅含合成样例及推算。风险项未做 [Windows 复核](manual-qa.md#oss-review)，不因此启动新工作包。
+
+- **分支**：`feat/phase2-lightweight-edit`。工作包与自测见[第 12 节](#phase2-integration-review)，新需求、优先级与验收结论在本表维护。
+- **范围隔离**：本文独立于 [phase1-roadmap.md](phase1-roadmap.md)（Phase 1 只读查看器排期与验收仍以 Phase 1 总表为准）。**在各工作包通过 [工程契约 §8](../AGENTS.md#workflow) 的 Gate 1 审批前，不启动对应实现代码、不新增依赖、不执行数据库迁移。**
+- **配套 ADR 草案**：
+  - [ADR-023 · 文件管理写操作与资源变更事件](adr/023-file-management-write-ops-and-mutation-events.md)
+  - [ADR-024 · 轻量级编辑领域、原子写回与冲突恢复](adr/024-lightweight-editing-domain-and-atomic-save.md)
+  - [ADR-025 · 自由记事无限画布、双层存储与工作台深度集成](adr/025-infinite-canvas-notes-and-workspace-integration.md)
+
+---
+
+## 1. 总体定位、范围与不做事项
+
+Phase 2 将 OmniView 从「极速多格式只读查看器」演进为「**本地优先的一体化个人信息工作台**」，围绕**三个独立成器、组合倍增的业务支柱**推进：
+
+1. **文件管理系统**（在既有 Explorer 只读能力与 [resource-explorer.md §4.4](resource-explorer.md#reserve) 预留约束上升级写能力）：
+   - 文件/模板新建、文件夹创建、内联重命名、同/跨目录及跨卷移动与复制、回收站安全删除、永久删除二次确认、链接防误删、直接触发编辑。
+2. **轻量级编辑**（`crates/omniview-editor-text`）：
+   - 纯文本（`.txt`/`.log`）、代码文件、配置文件与结构化文本（`.json`/`.yaml`/`.yml`/`.toml`/`.ini`/`.xml`/`.env`/`.csv`/`.tsv`）、Markdown（`.md`/`.markdown`）。
+3. **特有编辑器 —— 无限画布 / 自由记事**（`crates/omniview-notes`，类 OneNote 体验 + 深度工作台集成）：
+   - **笔记本（Notebook）→ 分区（Section）→ 无限画布页面（Page）**，支持文字容器、图片、外部链接、文档锚点引用卡片、块间连线（Edge）、音频（播放/时间戳/可选录音）、视频（流式播放/时间戳/大文件双模式）与本地文件挂件。
+
+### 明确不做事项（Non-Goals）
+
+- **不包含 Office 系列编辑**：DOCX / XLSX / XLSM / XLSB / XLS / ODS / PPTX 继续维持只读查看，修改交给外部专业软件。
+- **不做完整 IDE**：不做 LSP、语言服务器、编译器、调试器、Git 客户端或跨项目语义重构。
+- **不改写 PDF 正文或重打包 EPUB**：PDF 与 EPUB 继续维持只读阅读与摘录引用来源角色。
+- **不打包 FFmpeg / mpv / LibreOffice / 本地 LLM 权重**：严格守住 Windows 核心安装包 `< 15 MB` 硬红线；不受 WebView2 原生解码支持的视频格式诚实降级为外部打开卡片，为未来按需插件预留接口。
+- **不提前实现 Phase 3/4 网络同步与 AI RAG**：仅在新 SQLite 表中按规则预留 `UUID v7`、`device_id`、`hlc_ts`、`deleted_at_hlc`、`schema_version` 列，不编写同步传输、FTS5 全库索引或向量检索代码。
+- **不做专业自动布局图引擎**：思维导图/流程图/UML 等专业规则与布局留给未来画布插件（[ADR-010](adr/010-long-term-architecture.md) 原则 13），但 Phase 2 须预留未知块保护（原则 14）。
+
+### 三支柱独立与协同关系
+
+```mermaid
+flowchart TB
+    WS["统一工作区 & 领域事件总线 (ADR-008 / ADR-011)\n统一标签 · 双栏分屏 · 多窗口 · 命令面板 · 跨组件拖拽 · ResourceMutated"]
+
+    FM["支柱 1：文件管理系统\n(Explorer 写能力 · VfsFileOps)\n新建文件/文件夹 · 重命名 · 移动/复制\n回收站安全删除 · 批量操作 · 编辑入口"]
+    ED["支柱 2：轻量级编辑\n(crates/omniview-editor-text)\n文本/代码/配置/Markdown (不含 Office)\n只读↔编辑 · 原子写回 · OCC Diff · 崩溃恢复"]
+    CV["支柱 3：自由记事 · 无限画布\n(crates/omniview-notes)\n类 OneNote 笔记本/分区/无限画布\n文字 · 图片 · 链接/连线 · 音频 · 视频"]
+    VW["既有只读底座 + 平台能力\n五大查看器 (PDF/EPUB/图/文/Office) + Snapshot Studio"]
+
+    WS --- FM
+    WS --- ED
+    WS --- CV
+    WS --- VW
+
+    FM <-->|"新建直编 · 改名/移动热重绑 URI · 同目录切换"| ED
+    FM <-->|"拖入成块(托管/引用) · 改名/移动不断链 · 反定位目录"| CV
+    ED <-->|"选区摘录双向回跳 · 画布块转存本地文件"| CV
+    VW -->|"五大查看器锚点引用卡片 · 截图直插画布/直存目录"| CV
+```
+
+**独立可用承诺**：三大支柱在编译期彼此零直接依赖，用户仅使用任意单一模块均可完成完整工作流；仅在组装根 [omniview-wiring/src/lib.rs](../crates/omniview-wiring/src/lib.rs)、统一工作区视图路由与 `DomainEvent::ResourceMutated` 事件契约处完成低耦合协同。
+
+---
+
+## 2. 核心方向取舍（P2-00 草案基准）
+
+| 序号 | 决策项 | 采用方向（草案） | 关键约束 |
+| :--- | :--- | :--- | :--- |
+| 1 | 文件删除策略 | `Delete` 默认移入**系统回收站**；`Shift+Delete` 或不支持回收站的卷经二次确认才永久删除 | 经 `PlatformHost::trash_delete` 调用原生能力；符号链接/Junction 只删链接本身，严禁递归删目标 |
+| 2 | 三支柱推进顺序 | `P2-01 共同基建` → **`P2-02/03 文件管理`** → **`P2-04/05 轻量编辑`** → **`P2-06/07 无限画布`** → **`P2-08/09 深度集成与验收`** | 由文件入口到内容编辑再到画布整合，每一步都能直接联动前一步 |
+| 3 | 轻量编辑默认打开方式 | **默认只读秒开 + `Ctrl+E`/按钮一键切入编辑**；新建文件或右键「以编辑模式打开」直接进入编辑 | 守住纯查看路径零退化与防误改；后续可提供偏好开关 |
+| 4 | 编辑器前端依赖策略 | 按需懒加载 **CodeMirror 6 最小模块化裁剪**（语法包二次按扩展名懒加载）；**绝不引入 Monaco** | 新增依赖须在 `P2-04` Gate 1 提交 5 项依赖审批报告与实测体积 |
+| 5 | 无限画布存储形态 | **类 OneNote 托管库**（SQLite `V007` 存结构元数据 + 外部 `blake3` CAS 目录存受管附件）+ 大音视频「托管/仅引用」双模式 | 附件绝不写入 SQLite BLOB；提供 `.ovnote` 与 Markdown+附件开放导出防锁定 |
+| 6 | 画布文字块编辑形态 | **轻量富文本 / 所见即所得 Markdown 块**（双击即写，支持标题、列表、待办、粗斜体、高亮、代码块） | 非聚焦态极简静态渲染，按需激活编辑态 |
+| 7 | 音频块录音能力 | 先完成本地音视频导入/拖拽 + HTTP 206 Range 流式播放 + `MediaTimestamp` 时间戳笔记；同阶段基于 WebView2 原生 `MediaRecorder` 提供**零依赖一键录音** | 首次点击需显式请求麦克风权限；不打包外部音频编码库 |
+
+---
+
+## 3. 分批工作包总表（`P2-00` ~ `P2-09`）
+
+| 批次 | 编号 | 优先级 / 规模 | 状态 | 目标与交付物 | 对应 ADR | 前置 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| 0 · 规划与契约 | `P2-00` | P0 / 小 | 已完成（2026-12-25，用户确认进入 P2-01） | 落盘本规划总表与三份 ADR 草案（`ADR-023`、`ADR-024`、`ADR-025`），锁定职责边界、依赖预算与验收口径 | ADR-023 / 024 / 025 | — |
+| 0 · 共同地基 | `P2-01` | P0 / 中 | 自测通过，待 Windows 实机 QA | 落地 `VfsWriter::write_atomic`、`VfsFileOps`、`PlatformHost::trash_delete`、`DomainEvent::ResourceMutated` / `EngineEvent::ResourceMutated`、`StoragePort::relocate_device_bindings`；扩展工作区非文件视图类型（`editor_draft` / `canvas_page`）与按 `viewId` 寻址的脏状态关闭/退出拦截；补强 `check_architecture.py` 依赖与懒加载护栏。零新增依赖、零迁移（维持 `V006`）。实测：Rust 269 项通过/4 忽略、Vitest 定向 50 项通过、Python 33 项通过、双端 IPC 8+4、`clippy -D warnings`/`fmt`/`typecheck`/`check_architecture.py` 全绿；真实回收站与安装包增量待 Windows 实机 QA | ADR-023 / 024 / 025 | `P2-00` |
+| 1 · 文件管理 | `P2-02` | P0 / 中 | 自测通过，待 Windows 实机 QA | **Explorer 基础文件管理**：新建文件/常用模板（空白/Markdown/JSON/YAML）、新建文件夹、智能选中主干弹层重命名（含改后缀提示）、回收站安全删除（不支持回收站时绝不静默永久删除，转二次确认）、永久删除二次确认（链接/Junction 警示）、`F2`/`Delete`/`Shift+Delete` 作用域保护、批量部分失败提示与预留 `edit` 槽位（`isLightweightEditableExt` 严格排除 Office）。同步补齐 7 语种 33 条词条，零新增依赖、零迁移。实测：`omniview-engine` 83/0、`omniview-desktop` 106/0（4 忽略）、`clippy -D warnings`/`fmt`/双端 IPC 8+4/`typecheck`/架构与 7 语种检查/Python 33 项及 Explorer Vitest 4 文件 **121 项通过**；真实回收站行为与手感待 Windows 实机 QA | ADR-023 | `P2-01` |
+| 1 · 文件管理 | `P2-03` | P1 / 大 | 自测通过，待 Windows 实机 QA | **移动、复制、冲突处理与工作区热重绑**：新增 `fs_transfer`（`move`/`copy`/`ask`/`skip`/`auto_rename`/`overwrite`）与节流 `EngineEvent::FileOpProgress`；应用内剪切板（`Ctrl+X/C/V`、剪切淡化、右键剪切/复制/粘贴到文件夹/空白粘贴）、同/跨目录/面包屑/侧栏树/双栏拖拽移复（默认移动、`Ctrl+拖拽` 复制、循环拦截）；三选一冲突弹窗（含「对后续冲突应用相同操作」）；可取消进度条与部分失败提示（位于 `.ov-explorer-toolbar` 外）；`record_resource_mutation` 热重绑活跃 `OpenDocSession.uri` 与 `baseline.handle`（释放锁后再 `open_read`），前端 `appStore.applyResourceMutation` 热重绑标签/目录/`pinnedUris`/`docSources`/`recentFiles`/`closedTabs`，`deleted` 不强制关闭标签而是经 `ExternalChangeBanner` 提示 `missing`。同步补齐 7 语种 17 条词条，零新增依赖、零迁移。实测：`omniview-core` 31/0、`omniview-vfs` 18/0、`omniview-storage` 33/0、`omniview-engine` 85/0、`omniview-desktop` 106/0（4 忽略）、`clippy -D warnings`/`fmt`/双端 IPC 8+4/`typecheck`/架构与 7 语种检查/Python 33 项及定向 Vitest 6 文件 **143 项通过**（含新增 `explorerTransferAndRebind` 9 项）；跨盘大文件移动取消、拖拽跨双栏与已打开 PDF 改名/删除手感待 Windows 实机 QA | ADR-023 | `P2-02` |
+| 2 · 轻量编辑 | `P2-04` | P0 / 大 | 自测通过，待 Windows 实机 QA | **轻量编辑内核与基础闭环**：新增独立无头 crate `crates/omniview-editor-text`（零依赖 `omniview-viewer-text`/`omniview-vfs`/平台 crate），经 `omniview-core` `EditorFsPort`/`TextEditorPort` 与 `omniview-wiring` 注入引擎；支持 UTF-8/UTF-8 BOM/GB18030/UTF-16LE/BE 与 LF/CRLF/CR 保真、16 MiB 编辑上限、`VfsWriter::write_atomic` 原子写回、保存前 OCC 冲突检测与有界行级 Diff（含另存为/强制覆盖）、独立 `recovery/*.wal` 崩溃恢复日志（启动首帧 1.5s 后异步扫描提示）及 `ResourceMutated` 热重绑/删除抢救。前端按审批仅引入 5 个 CodeMirror 6 核心包（`vendor-codemirror-*.js` 独立懒加载分块实测 **319.28 kB raw / 103.53 kB gzip**，视图分块 **12.37 kB raw / 3.97 kB gzip**，首屏与只读查看器零静态引入），打通 `TextViewer` 工具栏/`Ctrl+E`、`Ctrl+N` 新建草稿与 Explorer 右键「编辑」（严格排除 Office/PDF/EPUB/二进制），接入统一脏关闭弹窗与 7 语种 31 条词条，零新增 Rust crate、零迁移。实测：`omniview-core` 31/0、`omniview-editor-text` 5/0、`omniview-vfs` 18/0、`omniview-storage` 33/0、`omniview-engine` 86/0、`omniview-wiring` lib 1/0（`engine_integration` 缺 `tests/.generated` 样本故 13/8/16 ignored）、`omniview-desktop` 106/0（4 ignored）、`clippy -D warnings`/`fmt`/双端 IPC 8+4/`typecheck`/`vite build`/定向 Vitest 5 文件 **33/33**/架构与 7 语种检查 0 违规/Python 33 项全绿；真实 GB18030/CRLF 保存、冲突恢复、强杀进程恢复与 CJK IME 手感待 Windows 实机 QA | ADR-024 | `P2-01` |
+| 2 · 轻量编辑 | `P2-05` | P1 / 中 | 自测通过，待 Windows 实机 QA | **代码、配置与 Markdown 增强**：前端按审批仅引入 10 个 `@codemirror/lang-*` 语言包并二次按扩展名懒加载为独立 `cm-lang-*` 分块（`json` 2.40 kB / `yaml` 13.31 kB / `xml` 14.87 kB / `css` 28.24 kB / `html` 28.85 kB / `sql` 32.30 kB / `python` 44.56 kB / `markdown` 45.58 kB / `rust` 83.68 kB / `javascript` 87.10 kB raw；`vendor-codemirror` 369.05 kB raw / 119.94 kB gzip，`LightweightTextEditor` 22.91 kB raw / 7.02 kB gzip，`index` 9.29 kB 不变；首屏与只读查看器零静态引入），支持语法高亮（映射 `--ov-syn-*` 主题变量）、折叠、括号匹配、多光标、`Ctrl+/` 行注释与 `Ctrl+D` 选下一处；Rust 侧复用既有 `pulldown-cmark` + `ammonia` + `math-core` + `roxmltree`（**零新增 Rust crate、零迁移**）提供 JSON/YAML/XML/TOML/INI 轻量结构诊断（点击跳转 `line:col`）、JSON 格式化/压缩、Markdown 实时分屏预览（`data-source-line` 同步滚动与 XSS 清洗）及原生二进制 `Uint8Array` 粘贴图片落盘（零 JSON Base64，PNG/JPEG/GIF/WebP 魔数校验与 10 MiB 上限，原子写入 `assets/` 相对路径）。同步补齐 7 语种 11 条词条（`editor.*` 共 42 键）。实测：`omniview-core` 31/0、`omniview-editor-text` 8/0、`omniview-vfs` 18/0、`omniview-storage` 33/0、`omniview-engine` 86/0、`omniview-wiring --lib` 1/0、`omniview-desktop` 106/0（4 ignored）、`fmt`/`clippy -D warnings`/双端 IPC 8+4/`typecheck`/`vite build`/Vitest 5 文件 **29/29**（含 `editorEnhancements` 3/3）、架构与 7 语种检查 0 违规、Python 33/33 全绿；多主题高亮观感、Markdown 分屏长文滚动与真实剪贴板截图粘贴待 Windows 实机 QA | ADR-024 | `P2-04` |
+| 3 · 无限画布 | `P2-06` | P0 / 大 | 自测通过，待 Windows 实机 QA | **自由记事内核与无限画布引擎**：新增独立无头 crate `crates/omniview-notes`（零依赖 `rusqlite`/`omniview-vfs`/兄弟领域/平台 crate），新增只增不改迁移 `V007__notes_canvas.sql`（6 张 UUID v7 + HLC 墓碑表，零媒体 BLOB，`LATEST_SCHEMA_VERSION = 7`）与 `omniview-storage` `NotesStoragePort`；外部 `blake3` CAS 目录（`notes_assets/<2hex>/<hash>.<ext>`，去重/原子写/引用计数）+ `omniview-asset://notes/<page_id>/att/<att_id>` **HTTP 206 Byte-Range / 416** 零拷贝流式读取 + 原生二进制 `notes_ingest_attachment`（零 JSON Base64）；前端**零新增 npm 依赖**自研三层混合渲染画布引擎（视口 `<canvas>` 网格/框选/吸附 + SVG 贝塞尔连线层 + `translate3d/scale` 512px 空间网格裁剪 DOM 容器），含笔记本/分区/页面树、100 步 Undo/Redo、600 ms 防抖保存、`dirtyGuardRegistry` 脏拦截及未知块 `block_type`/`schema_version`/`payload_json` 无损保留降级卡；经 `canvas_page` / `note://`、`Ctrl+Shift+N` 与首页入口懒加载接入（`NotesCanvasWorkspace-*.js` **31.37 kB raw / 9.52 kB gzip**，`index` 9.29 kB / `TextViewer` 441.10 kB 不变，首屏零静态导入），补齐 7 语种 28 条 `notes.*` 词条，**零新增 Rust crate、零新增 npm 依赖**。实测：Rust **288/0（4 ignored）**（`core` 31 / `editor-text` 8 / `engine` 86 / `notes` 3 / `storage` 34 / `vfs` 18 / `wiring --lib` 1 / `desktop` 107）、`fmt`/`clippy -D warnings`/双端 IPC 8+4/`typecheck`/`vite build`/Vitest 4 文件 **15/15**（含 `notesCanvas` 3/3）/架构与 7 语种检查 0 违规/Python 33/33 全绿；真实千级块 60/120 fps 手感、音视频 206 拖动与 CJK IME 待 Windows 实机 QA | ADR-025 | `P2-01` |
+| 3 · 无限画布 | `P2-07` | P0 / 大 | 自测通过，待 Windows 实机 QA | **画布全媒体基础记录块**：落地 6 大类记录块 + 连线增强（全部**零新增 Rust crate、零新增 npm 依赖、零迁移**维持 `V007`）：纯 React 安全渲染富文本/Markdown 块（零 `dangerouslySetInnerHTML`，支持标题/粗斜体/高亮/代码块/底色与可点击待办清单）、图片块（粘贴原生 `Uint8Array` / 拖放 / 导入，90° 旋转、题注与全屏灯箱）、网页链接卡片（`http/https` 安全校验、零静默外联抓取）、连线曲线样式（曲线/直线/折线）与标签编辑、音频块（HTTP 206 流式、`0.75x–2x` 倍速、`MediaTimestamp` 时间戳笔记 + 原生 `MediaRecorder` 一键录音与拒权提示）、视频块（默认静态封面不挂载 `<video>`，点击播放、隐藏/离屏卸载解码器、不支持编码降级为「默认程序打开」）、> 25 MiB 音视频「托管副本 / 本地引用」选择弹窗与本地文件挂件（双击经 `onOpenUri` 打开）；后端新增 `notes_probe_file_uri` / `notes_ingest_file_uri`（Rust 侧直读入 `blake3` CAS 上限 64 MiB，大视频零复制引用）。补齐 7 语种 `notes.*`（共 61 键），懒加载分块 `NotesCanvasWorkspace-*.js` 实测 **65.29 kB raw / 17.70 kB gzip**（`index` 9.29 kB / `TextViewer` 441.10 kB 不变，首屏零静态导入）。实测：Rust **289/0（4 ignored）**（`notes` 4/0）、`fmt`/`clippy -D warnings`/双端 IPC 8+4/`typecheck`/`vite build`/Vitest 5 文件 **17/17**（含 `notesMediaBlocks` 2/2）/架构与 7 语种检查 0 违规/Python 33/33 全绿；真实麦克风录音、206 视频拖动与专有编码降级待 Windows 实机 QA | ADR-025 | `P2-06` |
+| 4 · 深度融合 | `P2-08` | P0 / 大 | 自测通过，待 Windows 实机 QA | **三驾马车深度集成闭环**：新增零静态重依赖跨组件桥接 `services/notesBridge.ts`（跨窗口 `notes-page-changed` 广播与当前活动画布/目录追踪）；打通 Explorer 拖入画布（托管/引用）、`NotesStoragePort::relocate_uris` + `NotesPort::on_resource_mutated` 在应用内改名/移动时事务级自动更新 `canvas_attachments.local_uri`、`canvas_blocks.source_uri` 与 `payload_json` URI 字段不断链（删除时标记 `sourceMissing` 保留摘录不丢失）、画布 `file`/`doc_ref` 反向在 Explorer 定位/查看/直接轻编辑（严格经 `isLightweightEditableExt` 排除 Office）、轻量编辑器「摘录到画布」生成 `doc_ref` 卡片并双向回跳、画布文字块「转存文件」写入本地并联动 `ResourceMutated`、Snapshot Studio 右键菜单新增「发送到画布」（`send_to_canvas`，保持 `TOOLBAR_LAYOUT` 不变）与 `snapshot_save_to_dir_uri` 原生二进制直存目录（零 JSON Base64）、`CommandPalette` (`Ctrl+K`) 懒聚合笔记本/分区/页面与 `Ctrl+N`/`Ctrl+Shift+N` 新建命令，同步补齐 7 语种词条（`notes` 68 键 / `editor` 44 键），**零新增 Rust crate、零新增 npm 依赖、零迁移（维持 `V007`）**。懒加载分块实测：`NotesCanvasWorkspace` **70.33 kB raw / 18.83 kB gzip**、`LightweightTextEditor` **23.82 kB raw / 7.30 kB gzip**、`notesBridge` **41.20 kB raw / 13.14 kB gzip**，`index` **9.29 kB** / `TextViewer` **441.10 kB** 不变，首屏与只读查看器 0 静态重导入。实测：Rust **290/0（4 ignored）**、Vitest 6 文件 **40/40**（含新增 `phase2Integration` 2/2 与更新 `snapshotStudio` 26/26）、`fmt`/`clippy -D warnings`/双端 IPC 8+4/`typecheck`/`vite build`/架构与 7 语种检查 **0 违规**、Python **33/33** 全绿；真实跨窗口同步、截图直插/直存与拖拽手感待 Windows 实机 QA | ADR-023 / 024 / 025 | `P2-03`, `P2-05`, `P2-07` |
+| 4 · 验收收口 | `P2-09` | P0 / 中 | 自测通过，待 Windows 实机 QA | **开放导出、性能/内存压测与红线验收**：新增无头导出器 `crates/omniview-notes/src/export.rs`（复用既有 `zip` crate，**零新增 Rust crate、零新增 npm 依赖、零迁移维持 `V007`**）支持 **`.ovnote` 单包归档**（`manifest.json` + 无损 `pages/*.json` + 受管附件 `assets/*`、`linked` 外部大文件仅记清单不误复制，含 `verify_ovnote_bytes` 完整性校验）与 **Markdown + 附件目录导出**（空间阅读序、6 类块、`MediaTimestamp`、连线摘要、未知块 `fallback_text` + JSON 保留、Windows 非法字符与保留设备名净化）；`NotesCasPort::ensure_dir` 经 `VfsFileOps::create_dir` 实现，`omniview-engine` 导出后发射 `ResourceMutated(Created)`；画布工具栏新增导出按钮并同步 7 语种词条（`notes` 72 键）；新增 `canvasPerformance.test.tsx`（**1,000 混合块 + 200 连线**空间索引查询与视口 DOM 裁剪上限验证、`<video>` 默认零挂载与卸载回归）、Rust 1,000 块往返压测及 `clearing_history_does_not_delete_notes_or_attachments`（ADR-010 #11 隔离守护）；`tests/scripts/check_fitness.py` 补齐 **12 MB 黄线告警**与 `src-tauri/resources/pdfium.dll` 回退。**全栈 E2E 补强与缺陷修复**：新增无 mock 真实磁盘 `crates/omniview-wiring/tests/phase2_e2e.rs` 与前端有状态 `phase2FullE2E.test.tsx`，实测捕获并修复 7 项真实缺陷/体验问题——① **`cas::ingest_managed` 缺失 `notes_assets/<2hex>/` 分片目录 `ensure_dir`（真机 P0 写盘失败）**；② 画布切页前未 `flushSave` 防抖丢改、`onPageTitleChange` 触发双重载闪烁；③ 侧栏改页标题与外部 `doc_ref`/截图插入误重置视口与 Undo 栈；④ 画布 `Escape` 级联退出与 `Ctrl+0/+/-` 缩放快捷键；⑤ `Ctrl+N` 新建草稿保存后无缝切回只读查看器；⑥ 编辑器纯光标移动跳过全量 UTF-8 重编码 + 已打开编辑器支持 `jumpLineRequest` 行号跳转；⑦ 同步 `layoutGuard.test.tsx` 德语截图菜单第 5 项断言。懒加载分块实测：`NotesCanvasWorkspace` **73.90 kB raw / 19.63 kB gzip**、`LightweightTextEditor` **24.13 kB raw / 7.37 kB gzip**、`notesBridge` **41.56 kB raw / 13.22 kB gzip**、`vendor-codemirror` **369.05 kB raw / 119.94 kB gzip**，`index` **9.29 kB** / `TextViewer` **441.10 kB** 不变，首屏与只读查看器 **0 静态重导入**。实测：Rust **295/0（4 ignored，含 `phase2_e2e` 1/1）**、Vitest 18 文件 **311/311**（含 `layoutGuard` 60/60、`layoutInvariants`、`userJourneyE2E`、`commandPalette`、五大只读查看器与千级块压测）、`fmt`/`clippy -D warnings`/双端 IPC 8+4/`typecheck`/`vite build`/架构与 7 语种检查 **0 违规**、Python **33/33**。Windows Release 实测（`cargo build --release` + `check_fitness.py`，前序同基线）：`omniview-desktop.exe` **19.72 MB raw / 5.38 MB LZMA**、`pdfium.dll` **7.50 MB raw / 2.91 MB LZMA**、组合 LZMA **8.29 MB**（远低于 12 MB 黄线 / 15 MB 红线）。完整 NSIS 安装包、空载 RSS `< 70 MB`、冷启动与千级块真机 60/120 fps 待 Windows 实机 QA 集中验收 | ADR-023 / 024 / 025 | `P2-08` |
+
+| 4 · 深度整改 | `G–J` | P0 / 大 | 自测通过，待 Windows 实机 QA | **全栈审查整改与收口（2026-12-26）**：① **Package G (`9537606`)** 跨页块写入校验、CAS GC MIME 别名与子目录保护、重载/退出编辑态同步守卫、WAL 基线 OCC 持久化与窗口销毁清理、OS 文件拖入画布。② **Package H (`0fa0bf0`)** UI-11/10/09 统一菜单（编辑器/Markdown 预览/画布/侧栏树/Explorer）、CodeMirror 6 i18n 与 `--ov-*` 主题、`editor.prefs`/`notes.prefs` 设置分类、硬编码兜底清理。③ **Package I (`9e81380`)** `DocumentContentSaved`/`NotesTreeChanged` 跨窗/双开同步、编辑态拆窗按 `viewId` 重解析、多窗口退出协调（`PENDING_QUIT_WINDOWS` + `window_request_quit`/`window_report_quit_ready`）、TextViewer 1-based 行号与 EPUB `spine_index` 回跳对齐、Snapshot Studio `save_to_dir`（自动重命名）与跨窗 toast、Explorer 跨窗剪贴板与分屏支持。④ **Package J** `domain_invoke` 取消透传与内层 `requestId` 窗口校验、VFS 跨协议流式拷贝与 Windows 大小写敏感检查、`fs_io` 舱壁与 `trash.rs` `NukeOnDelete` 预检、画布附件跨页 IDOR 校验 + 魔数/SVG 安全校验、只增不改 `V008__notes_sync_hygiene.sql`（含 V006→V007→V008 升级测试）、`.ovnote` 临时文件流式导出 + 有界无损导入（`notes_import_ovnote`）、Markdown 导出转义与大小写去重、编辑器 UTF-16/数学公式行号/SVG-input 过滤/粘贴图片唯一后缀/目录编码修复、`CanvasToolbar`/`CanvasEdgeLayer` 模块拆分与文档同步。 | ADR-023 / 024 / 025 | `P2-09` |
+| 4 · 体验打磨 | `P2-16` | P0 / 中 | 自测通过，待 Windows 实机 QA | **OneNote 式自由画布交互重构（2026-12-26）**：零新增依赖、零迁移、零 IPC 变更。空白处单击即打字（未输入自动静默回收，不留空框/不污染 Undo/不触发保存），拖动 ≥ 6px 仍触发框选；点击落点精准承接 `Ctrl+V` 贴图/链接/文字与工具栏插入（空块点击粘贴转为独立图片块；非空文字块编辑中贴图内联嵌入同一容器）；纯 JS 字节头尺寸探测（PNG/GIF/BMP/WebP/JPEG）按真实宽高比自动定尺寸（`≤ 480×420`），图片默认等比缩放（`Shift` 自由拉伸）、无灰边、未选中且无题注时隐藏空题注栏；文字容器默认静默融入纸面、单击即编辑（拖 > 4px 移动）、顶部拖拽手柄 + 右侧调宽手柄 + 自动撑高 + 悬浮格式栏（近顶自动下翻）；画布顶栏新增页面内联标题编辑、右键「粘贴到此处」并收敛连线圆点噪音；同步 7 语种词条。 | ADR-025 | `G–J` |
+| 4 · UI 重构 | `P2-17` | P0 / 大 | 自测通过，待 Windows 实机 QA | **无限画布彻底 UI 与真 WYSIWYG 重构（2026-12-26）**：结合 `digital-knowledge`（渐进披露/视觉层级/无闪烁直接操作）与 OneNote/Freeform/FigJam 设计重构，**零新增依赖、零迁移、零 IPC 变更**。① **真·WYSIWYG 编辑器**（自研零 `innerHTML` `wysiwygMarkdown.ts` + 受控 `contentEditable`）：行首 Markdown 实时转换（`#`/`##`/`###`/`-`/`1.`/`[]`/`>`/`---`）、CJK IME 守护、划选文字浮现 Mini Bubble Bar、`/` 斜杠快插菜单、内联图片粘贴（`![alt](ov-att://<id>)` + `attachment_ids` 同步 + Markdown/`.ovnote` 无损往返）、`Tab`/`Shift+Tab` 缩进（`pre-wrap` + `tab-size: 4`）与 1:1 排版；② **沉浸式画布壳**：极简顶栏（面包屑 + Undo/Redo + 上下文格式组）、底部居中毛玻璃悬浮创作坞（选择/抓手/文字/媒体/链接/录音/连线/插入空间）、右下角缩放 HUD + 可折叠 `<canvas>` 缩略小地图 Minimap、4 种纸张样式（纯白/点阵/横线/方格）；③ **OneNote 三段侧栏**（笔记本下拉切换 + 色标分区 + 带日期摘要页面卡）+ **固定左上角页头**（标题 + 日期固定于画布视口上方，不随平移/缩放与内容块漂移）+ **插入垂直空间推拉线** + **多选悬浮对齐条** + `DocRefBlock` 格式色条与统一 `rounded-xl` 卡片；同步 7 语种 25 项新词条。 | ADR-025 | `P2-16` |
+| 4 · 细节打磨 | `P2-18` | P0 / 中 | 自测通过，待 Windows 实机 QA | **OneNote 深度对比与 11 项核心细节优化（2026-12-26）**：产出 10 维度 OneNote 对比审计记录并落地 11 项 P0/P1 体验修复，**零新增依赖、零迁移（维持 `V008`）、零 IPC 变更、零新词条硬编码**。① **编辑与粘贴**：`caretRangeFromPoint`/`caretPositionFromPoint` 点击落点精准定位光标；保留段内 `<br>` 软换行（忽略末尾哨兵）；待办/标题/引用结构化 `Enter` 续行与退出、行首 `Backspace` 平滑降级；`insertPlainTextAtCaret` 无损多行粘贴与首行裸节点贴图定位；扩展 `1、`、`【】 `、`- [ ] ` 触发与勾选后光标归还正文；② **链接与状态**：`wysiwygMarkdown` + 阅读态支持安全 `http(s)` 链接（严格过滤 `javascript:`），编辑态 `Ctrl/Cmd+Click` 外开；顶栏与气泡栏实时高亮 `ActiveTextFormats`，气泡栏近顶自动下翻；③ **容器与画布**：编辑/阅读态双向 `ResizeObserver` 自适应高度（`minHeight: 36`）、默认舒适宽 `460px` 与可见右侧调宽抓手；原生 `{ passive: false }` `wheel` 拦截（阻止 WebView2 原生缩放）与 `Shift+Wheel` 横移；`paperStyle` 持久化至 `notes.prefs`；标题 `Enter` 直入顶部正文或空页新建输入点；侧栏页面栏常驻 `notes-pages-add-btn`；④ **补充细节**：普通段落/裸文本行按 `Enter` 自动继承行首 `Tab`/空格缩进（仅含缩进空行再按 `Enter` 退回行首）、标题句中拆分、空列表项 `Enter` 退出与行首 `Backspace` 降级、代码块 `Enter` 缩进续行与末尾双回车退出、阅读态空行高度对齐 `1.65em`。 | ADR-025 | `P2-17` |
+| 4 · 排版增强 | `P2-19` | P0 / 中 | 自测通过，待 Windows 实机 QA | **无限画布文字颜色（预设+自定义色盘）、字体与字号（2026-12-26）**：零新增依赖、零迁移（维持 `V008`）、零 IPC 变更、零 `innerHTML`。① **预设 8 色 + 自定义 `#RRGGBB` 色盘**：白名单 `<span data-ov-color="red\|orange\|amber\|green\|blue\|purple\|gray\|#rrggbb">` + 深浅主题自适应 CSS 变量（`--ov-tc-*`），新增零依赖 `ColorSpectrumPicker.tsx`（固定 `w-56` 单行 8 预设色点无重叠 + 2D SV 色盘 + 彩虹色相滑条 + 实时十六进制预览与恢复默认），修复 `.ov-btn-ghost` 覆盖 `flex-col` 导致 `A` 与下划线错位，支持拖拽实时无失焦原地预览、行内选区/嵌套粗斜体着色与严格 XSS 校验；② **字体与字号**：`TextBlockPayload` 扩展可选 `fontFamily`（黑体/宋体/楷体/等宽 4 套 CJK+西文字体栈）与 `fontSize`（`12–28px` 7 档），编辑/阅读态 1:1 渲染且标题改为 `em` 比例跟随缩放；③ **无失焦弹出面板**：顶栏与选区气泡栏新增字体/字号/文字颜色 Popover（`onMouseDown preventDefault` 不丢失选区），同步 7 语种 15 项新词条。 | ADR-025 | `P2-18` |
+| 4 · 稳定性加固 | `P2-20` | P0 / 中 | 自测通过，待 Windows 实机 QA | **WYSIWYG 编辑器系统性加固（2026-12-26）**：集中排查并修复 9 项 Chromium/WebView2 DOM 与工具栏缺陷（零新增依赖、零迁移、零 IPC 变更）：① `convertActiveBlock` 保留颜色/粗体/链接等内联节点、支持 `todo`/`ul`/`ol` 双向开关、单条 `<li>` 转换自动拆分列表且首行裸 `#text` 原地替换不留残留符号；② `toggleInlineElement`（高亮/行内代码）改用块级安全包裹（不包 `<p>`、不吞尾 `<br>`、三击不跳行、取消不丢嵌套样式）；③ 行中 `/` 斜杠菜单保留前文；④ 选区气泡栏限宽与色板双行堆叠；⑤ 顶栏移除冗余 `title` 消除双重提示框；⑥ 兼容 Chromium `text-decoration-line` 序列化与活跃态识别。 | ADR-025 | `P2-19` |
+| 4 · 对齐增强 | `P2-21` | P0 / 小 | 自测通过，待 Windows 实机 QA | **文本逐行对齐、编辑态撤销回退、列表/引用/分割线与多块对齐完善（2026-12-26）**：零新增依赖、零迁移（维持 `V008`）、零 IPC 变更。① **逐行水平对齐 + 容器垂直对齐**：水平对齐（左/中/右/两端对齐，支持 `Ctrl+Shift+L/E/R/J`）改为按光标所在行或选中多行生效（`<div data-ov-align="...">`，覆盖段落/标题/列表项/待办/内联图片），支持行级活跃态高亮、块类型转换保留对齐，垂直对齐（顶/垂直居中/底对齐）保持容器级；② **编辑态全量 Undo/Redo 与画布无缝衔接**：本地历史记录完整 `TextBlockPayload`（含对齐、字号、字体、背景色、垂直对齐与正文），顶栏撤销/重做按钮不失焦，空本地栈自动回退画布历史并丢弃空临时输入框；③ **常用块级格式入口**：顶栏补齐无序列表、有序编号、引用、分割线直达按钮与活跃态高亮，斜杠菜单新增 `1.` 有序编号项，新增 `Ctrl+Shift+7/8/9` 快捷键，支持多行选区一键转为统一列表/待办并双向开关、相邻同类型列表自动合并；④ **多块悬浮对齐条**：补齐右对齐、垂直居中、底对齐（完整覆盖 6 向对齐 + ≥3 块水平/垂直等距分布）；⑤ **前导空格修复**：补齐阅读态 `h1`/`h2`/`h3`/待办/列表 `whitespace-pre-wrap` 与单空格前缀剥离；同步 7 语种 6 项新词条。 | ADR-025 | `P2-20` |
+
+<a id="canvas-custom-fill"></a>
+### P2-19a · 无限画布文字块自定义底色（独立分支，2026-12-27，自测通过，待 Windows 人工 QA）
+
+- 五个底色预设末尾新增彩虹按钮。色盘以当前底色为起点，可拖动调色或输入 `#RRGGBB`。文字块按 40% 不透明度填充，按钮显示所选原色。拖动期间只在编辑块预览，松开记一次撤销，取消拖动恢复原色；输入色码回车后恢复正文选区。七语文案已补齐。
+- ADR-010 04、10、12、15：复用画布按需加载的 `ColorSpectrumPicker` 和本地编辑历史。`TextBlockPayload.bg` 兼容既有预设及六位十六进制色值，非法值回退默认；零新增依赖、IPC 或迁移。未测 Windows Release 包体与性能。
+- 自测：`pnpm --dir apps/desktop exec vitest run --silent=true src/__tests__/canvasOneNoteUx.test.tsx src/__tests__/layoutGuard.test.tsx src/__tests__/notesCanvas.test.tsx src/__tests__/notesMediaBlocks.test.tsx src/__tests__/wysiwygMarkdown.test.ts` 109/109。`node tests/e2e/run.mjs phase2-canvas-custom-fill phase2-notes-canvas phase2-canvas-nested-lists` Chrome + Rust 3/3，含实际拖动、选区、撤销重做、切页重开、760×620 窄窗口和恢复默认。`pnpm --dir apps/desktop typecheck`、`python tests/scripts/check_architecture.py` 通过。[人工复核](manual-qa.md#canvas-custom-fill-qa)。
+
+<a id="canvas-nested-lists"></a>
+### P2-21a · 无限画布多级列表（独立分支，2026-12-27，自测通过，待 Windows 人工 QA）
+
+- 修复在 `1. xx` 后插入新项再按 `Tab` 只加制表符、原第 2 项变第 3 项的问题。`Tab` 缩进到前项下，`Shift+Tab`、行首退格、空项回车逐级退出；支持同级多选、续号、撤销重做和嵌套粘贴。编号按 `1.` / `a.` / `i.`，无序列表按实心圆 / 空心圆 / 方块显示。
+- ADR-010 04、10、12、15：画布文字块沿用 Markdown，标记前每级写四个空格，标记后原有空白按正文保留。编辑和阅读共用层级解析与原生列表排版，交互归画布懒加载模块。零新增依赖、IPC 或迁移，未测 Windows Release 包体和性能。
+- `pnpm --dir apps/desktop exec vitest run --silent=true --reporter=dot src/__tests__/canvasOneNoteUx.test.tsx src/__tests__/richTextPaste.test.ts src/__tests__/wysiwygMarkdown.test.ts src/__tests__/layoutGuard.test.tsx src/__tests__/notesCanvas.test.tsx` 111/111。`node tests/e2e/run.mjs phase2-canvas-nested-lists phase2-notes-canvas phase2-canvas-conflict-and-tools` Chrome + Rust 3/3，读出实际编号、核对保存正文与切页重开。联测初轮按浏览器返回顺序误读标记，改为沿无障碍树按文档顺序核对。并行锚点改动期间类型检查和构建曾受阻，最终 `pnpm --dir apps/desktop typecheck`、浏览器构建、`python tests/scripts/check_architecture.py` 均通过。[人工复核](manual-qa.md#canvas-list-qa)。
+
+<a id="merge-checklist"></a>
+### 合并主线前必做清单（Merge-Time Checklist）
+
+- [x] 将 `apps/desktop/src-tauri/tauri.conf.json` 中的 `"identifier": "com.omniview.phase2"` 恢复为 `"identifier": "com.omniview.desktop"`（恢复前确认 Windows `V006 → V007 → V008` 真机升级 QA 已通过并留有备份）。
+- [x] 完成 [docs/manual-qa.md](manual-qa.md#phase2-package-d) 中 `P2-12` ~ `P2-15` 全部 Windows 实机 QA 勾选，尤其回收站、`Linked` 大视频 206 Range、多窗口退出与 `.ovnote` 往返。
+
+**2026-12-30 正式标识切换**：用户确认 19/19 通过（含 P2-15:5）。确认进程退出后，已在本机独立备份正式 `data` 目录，含 `device.id`，7 个文件共 5,652,362 B，逐文件 SHA-256 一致。切换后 Tauri 配置与 `95c04efa` 完全一致；`cargo test --locked -p omniview-desktop --features ipc-contract --quiet` 120 通过、7 默认忽略。此次仅恢复桌面标识，不在构建时启动正式应用或改写正式库。开发资料仍隔离，后续 QA 构建须显式覆盖标识。
+
+<a id="storage-upgrade-1229"></a>
+**2026-12-29 · P2-15:5 数据库兼容核定（Windows 存储层通过，桌面升级待验）**
+
+- 使用 SQLite 在线备份从只读连接取得含已提交 WAL 数据的 V006 快照。分别用 `v0.4.0`（`95c04efa`）和 `926a6480` 的 `StorageRepo::open` 打开独立副本。新版登记 V007、V008，原七张业务表的表定义与逐行字段值一致，原迁移记录保留。两版读取最近文件、有效书签、阅读位置与缩放、视图状态和偏好的结果一致。再次打开 V008 无数据变化、未重复备份。完整性及外键检查通过。
+- 旧版拒绝 V008；将新版自动生成的 V006 备份恢复到独立空目录，用旧版读回与升级前一致。合成库在登记 V008 时注入错误，V007 和 V008 一起回滚；从含附件与来源引用的 V007 样本升级，两类本机绑定均正确补齐。`cargo test --offline --locked -p omniview-storage` 47/47。临时探针首次直接链接失败，改由 Cargo 构建；首轮超时，复用已构建的两版探针重跑通过。
+- [迁移与自动备份](../crates/omniview-storage/src/db.rs)只覆盖数据库。正式切换前仍需退出含托盘在内的所有实例，独立备份完整数据目录（含 `device.id`）；回退先保留升级后的资料，不能将旧库与新版 WAL 混用。旧备份不含升级后新增内容。开发标识下的笔记不会自动合入主线。待 [Windows 桌面复核](manual-qa.md#phase2-package-ghij)。
+
+---
+
+## 4. ADR-010 架构护栏与 CI 适应度函数计划
+
+### 适用原则映射
+
+| 编号 | 原则 | Phase 2 落实要点 |
+| :--- | :--- | :--- |
+| 01 | 查看优先 | 只读查看快路径零改动；编辑器与画布 100% 懒加载，写 I/O 与目录操作走独立有界舱壁，不占满渲染线程池 |
+| 02 | 本地优先 | 全部文件操作、编辑、画布存储与音视频回放离线可用，零强依赖云端账户 |
+| 03 | 无头核心 | `omniview-editor-text`、`omniview-notes`、`VfsFileOps` 全为纯 Rust 无头模块，回收站等原生能力经 `PlatformHost` 注入 |
+| 04 | 领域独立 | `viewer-*`、`editor-text`、`notes`、`engine::explorer` 编译期互不依赖，跨域仅经稳定契约与 `omniview-wiring` 组装 |
+| 05 | 读写分离 | 编辑器工作副本、撤销栈与恢复日志归 `omniview-editor-text`，不塞入 `omniview-viewer-text` |
+| 07 | 统一工作区 | `document` / `directory` / `editor_draft` / `canvas_page` 统一按 `view_id` 接入标签栏、双栏、多窗口与 [ADR-011](adr/011-shortcuts-and-command-scope.md) 命令作用域 |
+| 08 | 身份分离 | 严格区分 `ResourceUri`、`file_id`、`canonical_key`、`doc_id`、`view_id`、`note_page_id`、`draft_id` 与运行时版本基线 |
+| 09 | 统一定位 | 画布跨格式引用卡片复用 `AnchorCoordinate`（含 `MediaTimestamp`），回跳不依赖 DOM 或可见行号 |
+| 10 | 数据唯一归属 | 外部文件权威在磁盘；恢复草稿在 `recovery/`；画布结构在 SQLite，受管媒体在 CAS 目录 |
+| 11 | 源数据与索引分离 | 缩略图、语法缓存、空间索引可重建；用户笔记、受管附件、未保存草稿绝不按缓存回收 |
+| 12 | 核心精简 | 严控依赖预算与 Release 包体 `< 15 MB`（`12 MB` 黄线告警） |
+| 13 | 插件优先扩展 | 思维导图/流程图、专业音视频解码（`mpv`）、高保真 Office 等不内置，留给按需扩展 |
+| 14 | 宿主掌握数据 | 画布提供开放导出（`.ovnote` / Markdown+附件）；未知块保留 `block_type`、`schema_version` 与原始 `payload_json` |
+| 15 | 按需加载 | 未进入编辑或画布不初始化对应内存、线程、语言语法包或解码器 |
+| 16 | 统一资源预算 | 离屏/切标签即卸载 `<video>` 解码器，接入 `MemoryPressure` 分级回收 |
+| 17 | 隐私与授权 | 外部链接卡片零静默外联抓取；录音须用户显式点击授权；日志不记录正文/裸路径 |
+| 18 | 渐进演进 | 不提前实现 Phase 3/4 同步传输、向量检索或空协议 |
+
+### `tests/scripts/check_architecture.py` 扩展计划（随 `P2-01` 起逐步启用）
+
+1. **crate 边界护栏**：禁止 `omniview-engine` 依赖 `omniview-editor-*` / `omniview-notes`；禁止 `viewer-*`、`editor-*`、`notes` 彼此横向依赖或直接依赖 `omniview-vfs` 具体实现；禁止 `omniview-desktop` 直接绕过 `omniview-wiring` 依赖业务 crate。
+2. **前端首屏懒加载护栏**：禁止 `App.tsx`、`main.tsx`、`components/TextViewer.tsx` 静态导入 CodeMirror、语言语法包或无限画布视图模块。
+3. **IPC 与国际化护栏**：继续沿用双端 `ts-rs` 漂移检查与 7 语种 ICU key 完整性检查。
+4. **Release 安装包体积门禁**：`12 MB` 黄线告警、`15 MB` 红线阻断（随 Release 构建脚本执行）。
+
+---
+
+## 5. 量化体积、性能与依赖预算基线
+
+### 当前实测基线（来自本机 `target/release` 与 [phase1-roadmap.md](phase1-roadmap.md)）
+
+| 指标 | 当前实测基线 | 红线 | 当前余量 |
+| :--- | :--- | :--- | :--- |
+| Windows NSIS 安装包（0.1.0 → 0.2.0 → 0.3.0） | 8.06 MB → 9.25 MB → **9.42 MB**（9,415,592 B） | `< 15 MB` | **5.58 MB**（压缩后） |
+| 0.3.0 原始组成参考 | `omniview-desktop.exe` 19.86 MB + `pdfium.dll` 7.87 MB + `omniview-picker-worker.exe` 0.19 MB + `dist/` ~2.65 MB（综合压缩率 ~30.8%） | — | — |
+| 空载主进程工作集（无文档首页静置 6 s） | **65.23 ~ 69.79 MiB**（`native-idle-81fce59.json`） | `< 70 MB` | **紧贴红线，零常驻税要求** |
+| 历史冷启动可交互基线（L1） | 620 ~ 1,198 ms（其中 Engine 创建 P50 18.62 ms） | `< 300 ms` | 未达标，严禁 Phase 2 进一步恶化 |
+
+### Phase 2 体积增量预算（Windows NSIS 压缩后预估）
+
+| 模块 | 未压缩原始增量估算 | 压缩后安装包增量 | 控制策略 |
+| :--- | :--- | :--- | :--- |
+| 支柱 1：文件管理写能力（`VfsFileOps` + 回收站 + UI） | Rust ~80–150 KB + 前端 ~60–100 KB | **+0.05 ~ +0.10 MB** | 零新第三方依赖；壳层轻量原生回收站 API |
+| 支柱 2：轻量编辑内核 + CodeMirror 6 裁剪 | Rust ~200–400 KB + CM6 核心 ~500 KB + 高频语种 ~450 KB | **+0.33 ~ +0.55 MB** | 复用 `serde_json` / `roxmltree` / `pulldown-cmark`；按需语言分包，禁用 Monaco |
+| 支柱 3：无限画布内核 + 自研混合画布 | Rust ~250–450 KB + 前端画布与 6 类块 ~300–450 KB（可选块内编辑器另计 ~400 KB） | **+0.18 ~ +0.51 MB** | Rust 零新依赖；原生 WebView2 音视频与 `MediaRecorder`；不引入 tldraw / Konva / FFmpeg |
+| 三方集成 + IPC 契约 + 7 语种增量词典 | 前端胶水 ~80 KB + 7 语种 ~200 KB | **+0.04 ~ +0.08 MB** | 仅增量词条，按语种分 chunk |
+| **Phase 2 合计** | **~1.9 ~ 3.1 MB** | **+0.60 ~ +1.25 MB**（保守上限 **+1.50 MB**） | **预计总包体 10.0 ~ 10.9 MB**（距红线仍余 `> 4 MB`） |
+
+### 响应时间与运行时内存预算
+
+| 指标 | Phase 2 预算上限 | 硬性保障措施 |
+| :--- | :--- | :--- |
+| 冷启动耗时增量 | `<= +5 ms` | 100% 懒加载分块；首屏 JS 增量 `< 15 KB`；SQLite 仅做 `MAX(version)`；恢复草稿延后首帧后检查 |
+| 空载常驻 RSS 增量 | `<= +1.5 MiB`（不突破 70 MB） | 零新增常驻后台线程；模块全部惰性初始化；未打开编辑/画布时 WebView2 增量 0 MB |
+| 纯只读查看路径 | **0 退化**（100 MB 文本 `< 200 ms`） | `omniview-viewer-text` 零改造；写 I/O 与大复制独立舱壁且支持 `CancelToken` |
+| 首次切入编辑 / 打字帧耗 | 首次 30–80 ms（后续 `< 10 ms`）；打字 `< 4 ms/帧` | CM6 虚拟滚动 + 16 MiB 编辑阈值 + 异步原子写回 + 防抖恢复 WAL |
+| 无限画布千级块交互 | 平移缩放 `< 6 ms/帧`（60/120 fps） | 视口尺寸 `<canvas>` + 空间网格索引裁剪 DOM + 视频静态封面惰性挂载 + 离屏卸载 + `MemoryPressure` 回收 |
+
+### 依赖审批排期
+
+- **Rust 侧**：Phase 2 规划**零新增重型第三方 crate**，复用既有 `serde`、`rusqlite`、`blake3`、`uuid`、`zip`、`roxmltree`、`pulldown-cmark`、`ammonia`、`math-core`、`image`；如在 `P2-05` 需 YAML/TOML 解析器，届时单独提交 5 项依赖审批（优先评估零依赖最小诊断或极轻量 crate）。
+- **前端侧**：CodeMirror 6 最小模块集（以及可选的画布块内轻编辑库）**不在此处预批**，将在 `P2-04` / `P2-07` Gate 1 提交完整的 5 项依赖审批（归属、原因、体积/内存增量、替代方案对比、最小裁剪方案）。
+
+---
+
+## 6. O'Reilly 知识底座依据表
+
+本规划与三份 ADR 草案均已对照 `digital-knowledge`（`library_full`）以下可核查切片（注：当前 MCP 环境未配置自动可回答性评估 API，下列切片作为架构原则依据，具体行为仍以本项目契约与实测为准）：
+
+| 专著与章节 | 切片标识 | 应用位置 |
+| :--- | :--- | :--- |
+| *Balancing Coupling in Software Design* Ch.8 / Ch.10 | `9780137353514_ch025_sec011`、`9780137353514_ch028_sec010` | 低集成强度稳定契约（`ResourceUri`、`AnchorCoordinate`、`ResourceMutated`），避免仅靠事件总线造成隐性耦合 |
+| *Architecture Modernization* Ch.1 | `9781633438156_ch008_sec006` | 三支柱有界上下文划分，最小化变更耦合（Change Coupling） |
+| *Architecture for Flow* Ch.3 | `9780137392759_ch017_sec022` | 独立演进域边界与向稳定契约耦合 |
+| *Designing Data-Intensive Applications* 2nd Ed. Ch.8 | `9781098119058_ch015_sec048` | 本地文件编辑采用乐观并发控制（OCC）替代悲观排他锁 |
+| *Operating Systems: Concurrent and Distributed Software Design* §21.5.2 | `0321117891_ch219_sec003` | 崩溃恢复预写日志（Write-Ahead Log）先落盘后更新语义 |
+| *Microsoft Windows Internals*（Careful Write File Systems） | `0735619174_ch108_sec003` | 原子写回顺序化保障，避免断电/崩溃造成半写入损坏 |
+| *Mastering Embedded Linux Programming*（Atomic file updates） | `9781787283282_ch273_sec001` | 临时文件写入 → 刷盘 → 原子切换的通用模式 |
+| *Designing and Implementing Microsoft DevOps Solutions*（Large File Storage） | `9781803240664_ch010_sec009` | 大二进制与元数据指针分离（SQLite 存指针 + 外部 `blake3` CAS 存媒体） |
+| *HTML5 Game Development Insights* Ch.16 | `9781430266976_ch024_sec007_p07` | 避免 `> 2048px` 巨型 `<canvas>` 触发 CPU 退化与显存膨胀，采用视口尺寸画布 |
+| *Building a 3D Game with LibGDX*（Frustum culling） | `9781785288418_ch042_sec001` | 无限画布视口空间剔除（Viewport Culling） |
+| *React Key Concepts*（Code Splitting） | `9781836202271_ch014_sec014_p01` | `React.lazy()` 与 `<Suspense>` 按需分块加载 |
+| *React Design Patterns and Best Practices* Ch.16 | `9781806108251_ch020_sec009` | 对 `100 KB+` 且非首屏必需的重型编辑器与画布执行手动代码分割 |
+| *Building Evolutionary Architectures* Ch.4 | `9781492097532_ch011_sec003_p02` | 将架构边界、懒加载与包体预算固化为 CI 自动化适应度函数 |
+
+---
+
+## 7. 2026-12-26 深度审查与整改收口（WP1–WP3）
+
+基于 O'Reilly / Digital 专著知识库、外部一流极简软件标杆及全栈实证审查，在 `feat/phase2-lightweight-edit` 上连续完成三个工作包（**零新增 Rust crate、零新增 npm 依赖、零 SQLite 迁移维持 V007**）：
+
+- **WP1（提交 `fb55ba2`，P0 安全/阻断修复 + 真浏览器 Phase 2 E2E 闭环）**
+  - [trash.rs](../apps/desktop/src-tauri/src/trash.rs)：Windows 回收站增加 `GetDriveTypeW`（仅允许 `DRIVE_FIXED` 且非 UNC）、`SHQueryRecycleBinW` 前置校验与 `FOF_WANTNUKEWARNING`，杜绝可移动盘/网络盘/超配额静默永久删除；
+  - [theme.css](../apps/desktop/src/styles/theme.css) 新增 `--ov-danger-solid`/`--ov-danger-solid-fg`，主确认按钮统一 `bg-[var(--ov-fg)] text-[var(--ov-bg)]`（解决暗色白底白字，实测 WCAG 对比度 >= 4.5:1）；
+  - 修复 `RichTextBlock` 工具栏 `onMouseDown` 失焦失效、`AudioBlock`/`VideoBlock` 根容器阻断拖拽、`Ctrl+/` 被全局速查表劫持、退出编辑脏弹窗保存后只读不刷新、`draft://`/`note://` 菜单泄露磁盘项、侧栏删笔记本/分区/页无确认、模态框缺焦点陷阱/Esc 与 CodeMirror 缺 `aria-label`；
+  - **新 E2E 额外捕获并修复两处严重生产缺陷**：① `App.tsx` 单栏路径 `renderTabViewer` 遗漏 `canvas_page` 分发（误渲染 `viewer-unavailable-card`）；② `dirtyGuardRegistry.ts` 每次刷新新建 `Set` 引用叠加编辑器重注册导致的 React #185 无限渲染崩溃；
+  - 新增真浏览器 + Rust 桥 `tests/e2e/suites/phase2.mjs`（4 条端到端用例并接入 CI 门禁）。
+- **WP2（P1 极简 UI 统一、编辑器升级与跨查看器摘录）**
+  - 消除编辑器与画布双底栏，`ShellStatusBar` 统一经 `<ViewerStatusItems>` 承载编辑器光标/诊断/编码/EOL/语言及画布块计数/保存状态；
+  - 编辑器与画布顶部工具栏收敛为统一 16×16 线性图标栏（`ViewerZoomCapsule` + `ViewerMoreMenu`），清除 `LinkBlock`/`FileCardBlock`/`DocRefBlock` 硬编码英文与 `ImageBlock` 裸 Unicode，修正首页图标并新增「新建草稿 (`Ctrl+N`)」入口；
+  - 编辑器移除每次击键全量 UTF-8 编码（改为 250 ms 防抖）、补齐 `indentWithTab`、`gotoLine` (`Ctrl+G`)、`highlightSelectionMatches`、`Alt+Z` 软换行、字体缩放（接入 `ViewportFitController`）及真实 `undoDepth`/`redoDepth` 禁用态；
+  - 补齐五大只读查看器（文本/PDF/EPUB/图片/Office）「摘录到画布」、Explorer「创建并编辑」、`Ctrl+Shift+N` 在 Explorer 内新建文件夹、`ShortcutCheatsheetModal` 编辑器/画布/Explorer 写操作分组及 `note://` 画布页签会话持久化。
+- **WP3（P2 极致打磨）**
+  - Explorer 列表视图 `F2`/右键行内原地重命名、可逆重命名/移动 `FileUndoStack`（`Ctrl+Z`）；[local_fs_write.rs](../crates/omniview-vfs/src/local_fs_write.rs) Windows `.omniview-tmp-*` 设 `FILE_ATTRIBUTE_HIDDEN`、多文件递归复制跳过逐文件 `sync_all()`（单文件原子写与跨卷移动保留刷盘）；
+  - 画布四向智能连接桩（`top`/`right`/`bottom`/`left` + 自动最近边）、选中块可见缩放手柄、侧栏「在新标签页打开」支持多页画布分屏、`RichTextBlock` 内 `Ctrl+B`/`Ctrl+I`/`Ctrl+Shift+H` 快捷键；
+  - 编辑器 `⋯` 菜单新增可选 1.5 s 防抖自动保存开关（默认关闭，遇外部冲突自动暂停）。
+- **验证摘要**：`check_architecture.py` 0 违规（7 语种全量一致）、Python 34/34、`tsc --noEmit` 0 错、`vite build` 2.72 s（`index` 9.24 kB / `TextViewer` 441.75 kB / `LightweightTextEditor` 29.14 kB 懒加载 / `NotesCanvasWorkspace` 82.82 kB 懒加载 / `vendor-codemirror` 371.02 kB 懒加载）、Vitest **157 文件 1,499/1,499 通过**、`cargo fmt --check` 通过、`cargo clippy -p omniview-vfs -p omniview-desktop --all-targets -- -D warnings` 0 警告、`omniview-desktop` 108/0（4 ignored）、`omniview-vfs` 18/0、`omniview-wiring --lib` 1/0、`ipc_contract` 9/9、`phase2_e2e` 1/1、真浏览器 + Rust 桥 E2E **8/8 通过**（含 `phase2-*` 4 条与 Phase 1 4 条核心回归）。待 Windows 真机 QA：USB/网络盘/超配额卷回收站实测、WebView2 视觉/IME/麦克风/206 大视频拖动及 Release NSIS 体积复测。
+
+---
+
+## 8. 2026-12-26 深度复核整改包（Package A–C）
+
+在 `feat/phase2-lightweight-edit` 分支（worktree `OmniView-phase2-edit`）按路线图顺序完成 A → B → C 三个整改包；全程**零新增 Rust crate、零新增 npm 依赖、零 SQLite schema 迁移（维持 V007）**，主工作区未改动。
+
+- **Package A（提交 `5ab60a1`，P0 数据安全、回跳与交互阻断）**
+  - **VFS / 原子写安全**：[local_fs_write.rs](../crates/omniview-vfs/src/local_fs_write.rs) 在 Windows `write_atomic` 与 `copy_file_cancellable` 执行 `rename` 前清除临时文件 `FILE_ATTRIBUTE_HIDDEN`；跨卷移动/删除检测符号链接/Junction 并以 `AppError::cross_volume_link_unsupported` / `cross_volume_contains_links` 拒绝而非静默删除。
+  - **托盘与退出保护**：[tray.rs](../apps/desktop/src-tauri/src/tray.rs) 增加 `QUIT_GENERATION` 与 `tray_defer_quit` 延后退出命令，脏检查期间保持 `<main>` 挂载并跳过虚拟/非文件 URI 与活跃编辑会话误关。
+  - **草稿恢复与编码防损坏**：`EditorCreateDraftArgs` 支持 `uri` 与 `recovery_draft_id`，保存/另存为后清理关联 WAL；[encoding.rs](../crates/omniview-editor-text/src/encoding.rs) 对非 UTF-8/BOM/UTF-16/GB18030/GBK 编码显式返回 `unsupported_editor_encoding`（拒绝静默 GB18030 回退，例如 Shift_JIS）。
+  - **跨查看器回跳与多窗摘录**：新增 `viewerJumpBus.ts` 并接入文本/PDF/EPUB（按 `book.toc` 匹配）/Office（迁至 `contributeViewerCommands`）及 `DocRefBlock` 徽章；`notesBridge.ts` 持久化活动画布页/目录供多窗 Snapshot Studio 定位并补充 `notes.excerpt_sent` / `notes.excerpt_failed` 提示；修正音视频时间戳 `timeMs`/`text` 导出。
+  - **画布撤销与性能**：文字块载荷按编辑会话合并撤销快照，撤销/重做清理 `editingBlockId`；空间索引 `rebuild` 独立 `useMemo([blocks])`，视口保存不触发脏守卫；优化 Ctrl+滚轮缩放与 `Space` 默认行为；Explorer 行内重命名加 `renameSettledRef` 守卫与失焦后焦点恢复；`CommandPalette` 加 IME 组合守卫与快捷键匹配。
+- **Package B（提交 `6da59d3`，P1 菜单/工具栏统一、Explorer/编辑/画布修复）**
+  - **Chrome 与快捷键同源**：`formatResourceUriLocation` 对 `draft://`/`note://`/`memory://` 返回空目录；`ShellTopMenubar` 的 File 菜单从活动页签动态提取 `Save`/`Save As`；`CommandPalette`/`ShortcutCheatsheetModal` 补齐并去重 `Ctrl+Shift+N`、`Ctrl+E`、`F6`、`Ctrl+Shift+Z` 与 `Ctrl+,`；移除 `SettingsModal` 预置冲突项 `Ctrl+Shift+S`；Zen 模式隐藏编辑器与画布工具栏及侧栏，统一 `role="toolbar"`、`flex-wrap` 与 `registerDismissible` 层级管理。
+  - **Explorer / 回收站 / 编辑器 / 媒体**：`trash.rs` 区分多选部分删除并映射 `0x20` 为 `sharing_violation`；`fs_ops.rs` 汇总已知字节进度；`local_fs_write.rs` 拦截文件/目录类型不匹配；`ExplorerView` 保留失败项选中状态、修正 Undo 失败/取消提示与当前目录变更响应；`MarkdownSplitPreview` 重写相对本地图片 URL，修复 Markdown 块 `</div>` 不平衡与 YAML 行内注释/跨行流式结构诊断；`omniview-storage` 级联软删关联边、`omniview-notes` 按 MIME 去重并导出可读连接摘要；`VideoBlock`/`AudioBlock`/`useAudioRecorder` 补齐异步 seek、卸载清理与 `visibilitychange` 暂停。
+- **Package C（本次提交，P2 体验打磨、RichText/画布增强与 CI 门禁）**
+  - **UI 细节与多语种**：7 语种补齐 `office_viewer.excerpt_slide` / `excerpt_sheet_cell` / `excerpt_paragraph`，移除 `OfficeViewer` 硬编码英文摘录；首页 CTA 重排为只读优先主行 + 次级创作行；统一 `ShellStatusBar` 档位提示与 `ShellQuickTools` 更新圆点色；`Icons.tsx` 增加 `IconCheck` 与 `canvas` 家族；`ExplorerOverlays` 右键菜单补 `<kbd>` 提示并为属性弹窗补 `useModalFocusTrap`/`registerDismissible`/`aria-modal`；修复 `closeViews` 跳过置顶标签保护的缺陷；修复 `NotesSidebarTree` 行内重命名 `Escape` 冒泡。
+  - **RichText 与画布快捷键**：`RichTextBlock` 支持加粗/斜体等包裹式开关（包裹后保持内文选中便于连点切换）、标题/待办行前缀切换、清单/列表回车续行以及删除线/引用/有序列表渲染；`CanvasViewportStage` 补齐 `Ctrl+A` 全选、`Ctrl+D` 复制偏移（+24px）与方向键微调（8px / `Shift` 24px）。
+  - **CI / E2E 门禁**：`.github/workflows/ci.yml` 纳入 `phase2-explorer-write-ops`；`.github/workflows/release.yml` 升级 Node 22 并纳入 `omniview-vfs`、`omniview-editor-text`、`omniview-notes` 测试；`tests/e2e/suites/phase2.mjs` 增补草稿菜单 `Save`/`Save As`、RichText 加粗开→关→开与画布 Undo 首步保活断言；同步更新 `lightweightEditor.test.tsx` 与 `snapshotStudio.test.tsx` 预期。
+
+### 实测验证结果
+
+- **Rust（Package A/B 及 Package C 前基线）**：`cargo fmt --all -- --check` 通过；7 个核心 crate `cargo clippy --all-targets -- -D warnings` 零警告；`cargo test`（`omniview-desktop` 108/0/4 ignored、`omniview-editor-text` 10/0、`omniview-engine` 86/0、`omniview-notes` 7/0、`omniview-storage` 36/0、`omniview-vfs` 20/0）通过；`ipc:check` 通过。
+- **架构与脚本**：`python tests/scripts/check_architecture.py` 0 违规（7 语种一致）；`python -m unittest discover -s tests/scripts -p "test_*.py"` 通过。
+- **前端与构建（Package C 最终 4 项修复后复跑）**：`tsc --noEmit` 0 错误；受影响 3 个 Vitest 文件（`lightweightEditor`、`shellFeatures`、`snapshotStudio`）**3/3 文件、37/37 用例通过**（此前全量 157 文件中其余 154 文件 1,495 用例通过）；`vite build` 2.72 s 通过，懒加载分块隔离良好：`index` 9.24 kB（gzip 3.57 kB）、`LightweightTextEditor` 30.72 kB（gzip 9.29 kB）、`NotesCanvasWorkspace` 88.56 kB（gzip 23.53 kB）、`vendor-codemirror` 371.02 kB（gzip 120.49 kB）。
+- **真浏览器 + Rust 桥 E2E（Package C 最终复跑）**：`a11y-dark-theme-and-chrome`（854 ms）、`phase2-explorer-write-ops`（809 ms）、`phase2-editor-lifecycle`（790 ms）、`phase2-notes-canvas`（1,032 ms）、`phase2-a11y-dark-chrome`（372 ms）**5/5 通过**（`navigationToInteractive` P50 165.6 ms / P95 297.1 ms）。
+
+### 延后项与待人工 QA 事项
+
+- **未在本次整改包内实现（后续按需独立排期）**：`canvas_attachments.ref_count` 软删递减/GC、`protocols.rs` 中 >64 MiB `Linked` 视频 `HEAD`/流式响应、画布内 `Ctrl+F` 搜索条、`NotesSidebarTree` 笔记本导出按钮、`tab-overflow-popover` 焦点陷阱与 combobox ARIA、以及 `Icons.tsx` 全量旧弹窗 `×`/`✓` 替换与描边归一化。
+- **待 Windows 真机人工 QA（不与自动化自测混同）**：真实 USB/网络盘/禁用回收站卷行为、WebView2 中文 IME/麦克风录音/206 大视频拖动、多屏 Snapshot Studio 摘录定向与合并后 Release NSIS 安装包体积/空载 RSS 复测（详见 [manual-qa.md](manual-qa.md#phase2-remediation-abc)）。
+
+---
+
+## 9. 2026-12-26 延后项收口包（Package D）
+
+在 `feat/phase2-lightweight-edit` 分支（worktree `OmniView-phase2-edit`）一次性收口 §8 列出的全部 6 项延后项；全程**零新增 Rust crate、零新增 npm 依赖、零 SQLite schema 迁移（维持 V007）**，主工作区未改动。
+
+1. **`canvas_attachments.ref_count` 软删递减、Undo 恢复与托管 CAS GC**：
+   - `NotesStoragePort` 新增 `list_orphan_managed_attachments`、`NotesCasPort` 新增 `delete_file`、`NotesPort` 新增 `gc_unreferenced_attachments`。
+   - [notes.rs](../crates/omniview-storage/src/notes.rs) 在 `soft_delete_notebook` / `soft_delete_section` / `soft_delete_page` 与 `apply_page_patch`（删除、替换 `attachmentId` 或撤销复活已软删块）中维护 `ref_count` 与 `deleted_at_hlc`；孤儿查询严格限定 `storage_mode = 'managed'` 且无同 `(blake3_hash, mime)` 活跃行。
+   - 页内 `save_page_patch` 不立即删文件以保障 `Ctrl+Z` 撤销安全；确认删除页/分区/笔记本后执行 best-effort `gc_unreferenced_attachments`，绝不删除 `Linked` 外部用户文件。
+2. **`protocols.rs` >64 MiB `Linked` 视频 `HEAD` 与有界流式响应**：
+   - `omniview-core` 新增 `AssetHeadPayload`；`NotesPort` / `OmniViewEngine` 新增 `stat_attachment_asset` / `stat_asset_uri`。
+   - [protocols.rs](../apps/desktop/src-tauri/src/protocols.rs) 对 `HEAD` 请求返回零拷贝元响应（含 `Accept-Ranges: bytes`、`Content-Length`、空响应体）；对无 `Range` 的 `>64 MiB` `Linked` 视频 `GET` 返回有界首段 `206 Partial Content`（8 MiB 上限），避免 404 或整文件加载。
+3. **画布内 `Ctrl+F` 搜索**：
+   - 7 语种补齐 `notes.search_*`、`notes.export_notebook` 与 `shortcuts.action_canvas_find`。
+   - [CanvasViewportStage.tsx](../apps/desktop/src/components/canvas/CanvasViewportStage.tsx) 新增画布内搜索条（跨屏幕裁剪块匹配文本/链接/文件/摘录/音视频时间戳、`Enter`/`Shift+Enter` 跳转并居中选中、琥珀高亮、`Esc` 关闭并还焦根容器），并同步至 `ShortcutCheatsheetModal`。
+4. **`NotesSidebarTree` 笔记本导出按钮**：
+   - [NotesSidebarTree.tsx](../apps/desktop/src/components/canvas/NotesSidebarTree.tsx) 为笔记本行增加导出按钮及 `createPortal` 浮动菜单（避免 `overflow-auto` 裁剪），[NotesCanvasWorkspace.tsx](../apps/desktop/src/components/canvas/NotesCanvasWorkspace.tsx) 接入 `scope: 'notebook'` 的 `.ovnote` / Markdown 目录导出与可关闭结果提示栏。
+5. **`tab-overflow-popover` 焦点陷阱与 combobox ARIA**：
+   - [OpenTabsBar.tsx](../apps/desktop/src/components/OpenTabsBar.tsx) 接入 `useModalFocusTrap` 与 `aria-modal="true"`，输入框升级 `role="combobox"` + `aria-autocomplete="list"` + `aria-controls` + `aria-activedescendant`，列表与条目补齐 `role="listbox"` / `role="option"` + `aria-selected`。
+6. **旧弹窗/菜单 `×`/`✕`/`✓` 全量图标替换与 `Icons.tsx` 描边归一化**：
+   - [Icons.tsx](../apps/desktop/src/components/Icons.tsx) 将 27 处标准 16×16 UI 图标描边统一归一化至 `strokeWidth="1.4"`，为 `IconClose`/`IconCheck` 增加 `data-icon` 属性；全仓 38 个 TSX 组件将操作性关闭/勾选字符替换为 `<IconClose />` / `<IconCheck />`（保留尺寸/倍率 `×` 如 `1600 × 1200`、`1×`、`×2` 与纯字符串命令菜单项）。
+
+---
+
+## 10. 2026-12-26 深度 UX 与三支柱协同审查整改（Package E–F）
+
+基于 O'Reilly / Digital 知识库 MCP、外部标杆软件对照与 12 项无头 Chromium + 真实 Rust 桥探针，在 `feat/phase2-lightweight-edit` 分支连续完成 **Package E（commit `67dc0f0`）** 与 **Package F**；全程**零新增 Rust crate、零新增 npm 依赖、零 SQLite schema 迁移（维持 V007）**。
+
+### Package E — 数据安全与三支柱闭环修复（commit `67dc0f0`）
+
+- **P0-1 · 单栏切标签保活轻量编辑器**：新增零 `@codemirror/*` 静态依赖的 [editorSessionCache.ts](../apps/desktop/src/services/editorSessionCache.ts)，跨标签卸载完整保留缓冲区、脏守卫、CodeMirror `EditorState`（含 Undo/Redo 与选区）及 `Compartment` 实例，并在后台持续监听 `ResourceMutated` 热重绑 URI/标题/缺失态；同步修复 `App.tsx` `onEditDocument` Windows `file:` 大小写匹配。
+- **P0-2 · 画布附件自愈引用计数**：[notes.rs](../crates/omniview-storage/src/notes.rs) 以事务内 `reconcile_attachment_refs`（基于 `instr(payload_json, ?1) > 0` 精确重算活跃块引用）取代增量猜测，彻底修复 `Ctrl+D` 复制图片/音视频块后删除原块导致存活副本 409/GC 误删；新增 `duplicate_attachment_block_then_delete_original_keeps_attachment_live` 等 3 条存储单测。
+- **P0-3 · 画布文字块转存文件防吞冲突**：`handleExportTextBlockToFile` 经系统保存框确认后显式 `forceOverwrite: true` 并校验 `saved.status === 'saved'`。
+- **P1-1 ~ P1-4 · 跨支柱定位与标题同步**：`NotesCanvasWorkspace` 切走标签时保留最近活动 `activeNotesPageId`（仅在页面被删除时清空）；`zoomAt`/`fitView` 改用 `scheduleViewportSave()` 消除干净画布缩放误报未保存；`LightweightTextEditor` 订阅 `viewerJumpBus` 支持编辑态行号回跳；前后端改名同步更新画布块 `title`/`ext` 并调用 `CanvasHistoryStack.mapBlocks` 防 Undo 复活死链接；后端新增 `NotesStoragePort::mark_uri_missing` 在删除时持久化 `sourceMissing`。
+- **附加修复**：编辑器自动保存跳过 `missing === true`；`anchor_json` 改为精确 UTF-8 字节偏移。
+
+### Package F — 深度 UX 打磨与全工作台贯通（本次提交）
+
+- **P1-5 / P1-6 / P1-8 · 画布统一壳层、连接桩与多页协同**：[CanvasViewportStage.tsx](../apps/desktop/src/components/canvas/CanvasViewportStage.tsx) 接入 `registerViewportFitController`、`contributeViewerCommands` 与 `registerDocumentKeyHandler`（`canvas_page` `capabilities.search = true`），侧栏聚焦按 `Ctrl+F`、`File > Save`、`View > Zoom` 与命令面板全贯通；`overflow-hidden` 下沉至内层内容容器彻底消除四向连接桩裁剪；`flushSave()` 广播 `publishNotesPageChanged(pageId, viewId)` 实现同页多开同步。
+- **P1-7 · 编辑器内 `Ctrl+N` 与草稿落盘升级**：允许在 CodeMirror 内直接 `Ctrl+N` 新建草稿；草稿保存为磁盘文件后自动经 `docOpen` + `replaceTab` + `rebindEditorSessionDoc` 无缝升级为正式 `doc_id > 0`（修复 Markdown 分屏预览相对图片、`File` 菜单磁盘操作与会话持久化）。
+- **P2 体验与工程卫生**：`RichTextBlock` 内置本地 Undo/Redo（解决加粗等格式化后 `Ctrl+Z` 失效）与空列表回车退出；Explorer `FileUndoStack` 按 `viewId` 跨标签保活并补齐 `Ctrl+Y`/`Ctrl+Shift+Z` Redo；多文件拖入画布改为队列化处理并保留落点 `(wx, wy)` 与拦截文件夹；Linked `audio`/`video` 删除标记 `sourceMissing`、`AudioBlock` 补齐 `onError` 降级、`DocRefBlock`/`FileCardBlock` 缺失态禁用操作按钮；灯箱保留旋转角度、题注 Undo 会话合并、`Shift+框选` 叠加选择；冲突弹窗新增「加载磁盘版本」；`INI`/`TOML`/`YAML` 诊断按 `d.code` 映射 7 语种本地化文案；补充输入框 `aria-label` 与德/法 RTL `layoutGuard`。
+
+### 实测验证结果
+
+- **Rust**：`cargo fmt --all -- --check` 通过；6 个核心 crate `cargo clippy --all-targets -- -D warnings` 零警告；`cargo test`（`omniview-core` 31/31、`omniview-editor-text` 10/10、`omniview-engine` 86/86、`omniview-notes` 8/8、`omniview-storage` 40/40、`omniview-vfs` 20/20、`phase2_e2e` 1/1）全部通过。
+- **契约与架构**：`pnpm ipc:check`（8 + 4 文件）通过；`python tests/scripts/check_architecture.py` 0 违规（7 语种一致）；Python `unittest` 34/34 通过。
+- **前端与构建**：`tsc --noEmit` 0 错误；`vite build` 3.00 s 通过（`index` **9.24 kB** / gzip 3.58 kB、`LightweightTextEditor` **33.93 kB** / gzip 10.12 kB、`NotesCanvasWorkspace` **103.65 kB** / gzip 27.00 kB、`vendor-codemirror` **371.02 kB** / gzip 120.49 kB、`TextViewer` **442.55 kB** / gzip 125.85 kB，首屏与只读零静态泄漏）；Vitest 全量 157 文件 **1,505/1,505** 验证通过（首轮全并发下 `explorerExperience.test.tsx` 1 项 20ms 时序敏感用例波动，单独复跑 63/63 通过；新增 `layoutGuard` 德/法 RTL 编辑器与画布用例全过）。
+- **真浏览器 + Rust 桥 E2E**：新增 `phase2-synergy-and-ux-regressions`（一次覆盖 P0-1/P0-2/P1-1~P1-8 与 P2 跨标签撤销/重做）**通过**（4,907 ms），前 4 项 `phase2-*` 用例同期 **4/4 通过**（待 Windows 真机复核项见 [manual-qa.md](manual-qa.md#phase2-package-ef)）。
+
+### 2026-12-26 · Windows 开发版数据隔离
+
+- Phase 2 桌面壳使用独立 Tauri 标识 `com.omniview.phase2`，主线保留 `com.omniview.desktop`。两者分别使用对应的本地应用数据目录。此标识限开发分支，正式合并前须复核应用身份和数据迁移方案。后续涉及不兼容迁移的开发构建须先隔离标识，单独的构建目录无法隔离数据。
+- 本机一次性恢复已保留原 V007，主线使用升级前 V006 快照。没有修改迁移规则或放宽版本检查。旧版共用标识的 Phase 2 EXE 不应再启动。
+- Windows 自测通过：`pnpm --dir apps/desktop tauri build --no-bundle`、`python tests/scripts/check_architecture.py`、双版本同时启动且窗口响应，独立数据库分别为 V006、V007，完整性与外键检查均通过。人工验收待确认。
+
+
+---
+
+## 11. 2026-12-26 P1 增强收口（P2-22 / P2-23 / P2-24）
+
+在 `feat/phase2-lightweight-edit` 分支完成三项 P1 增强包。**零新增外部 Rust crate / npm 依赖**（`omniview-engine` 仅复用工作区已有 `zip`），**零 SQLite 迁移（维持 V008）**，未合并主线，开发标识 `com.omniview.phase2` 保持不变。
+
+| 编号 | 提交 | 范围 | 状态 |
+| :--- | :--- | :--- | :--- |
+| P2-22 | `f50b8e3` | 分区/页面排序、跨笔记本/分区移动、复制页面、块锁定、笔记回收站（HLC 墓碑恢复）、笔记本跨页搜索、RichText `Ctrl+K` 内联链接 | 自测通过，待 Windows 人工 QA |
+| P2-23 | `55f2aa6` | 编辑器「查看未保存更改」（与磁盘比对）、Markdown `Ctrl+B/I/K/Shift+K` 与大纲面板、缩进偏好与状态栏切换 | 自测通过，待 Windows 人工 QA |
+| P2-24 | `cde1188` | Win32 `CF_HDROP` 双向系统文件剪贴板、ZIP 压缩/解压（Zip Slip 防护、条目/体积上限、可取消）、批量重命名（两阶段防冲突 + 原子撤销/重做） | 自测通过，待 Windows 人工 QA |
+| 修复 | `5efb70d` | RichText 格式化前强制撤销快照（修复 400 ms 内加粗后 `Ctrl+Z` 连带删字）、编辑器状态栏德语溢出、E2E 选择器适配 WYSIWYG、rustfmt | 自测通过 |
+| 修复 | `055b45f` | 深度 E2E 首轮：P2-24 右键菜单项缺失、`Ctrl+K` 被命令面板劫持、锁定文字块可编辑 | 自测通过，待 Windows 人工 QA |
+| 修复 | 见下一提交 | 深度 E2E 二轮细节加固：画布着色/锁定/导出与搜索去除内部标签、回收站恢复后导出不中断与图片缺失态、`.ovnote` 原子导入、编辑器偏好与重载 WAL 清理、资源管理器刷新串行化与批量重命名回滚、剪贴板清理、子菜单 `Esc`、保存为文件后编辑态竞态；零新增依赖、零迁移（维持 V008）、零 IPC 变更 | 自测通过（E2E 125/125），待 Windows 人工 QA（[清单](manual-qa.md#phase2-deep-e2e-hardening)） |
+
+### 实测验证结果（自动化自测，不等同于 Windows 人工验收）
+
+- **Rust**：`cargo fmt --all -- --check` 通过；6 个核心 crate 与 `omniview-desktop` 的 `clippy --all-targets -D warnings` 零警告；`cargo test`：`omniview-core` 32/32、`omniview-editor-text` 12/12、`omniview-engine` 92/92、`omniview-notes` 14/14、`omniview-storage` 40/40、`omniview-vfs` 21/21、`phase2_e2e` 1/1、`omniview-desktop --lib` 110 通过 / 4 忽略（桌面探针）。
+- **契约与架构**：`ipc_contract --check`（8 文件）与 `ipc_desktop_contract --check`（4 文件）通过；`check_architecture.py` 0 违规（7 语种一致）；Python `unittest` 34/34。
+- **前端**：`tsc --noEmit` 0 错误；`vite build` 通过，懒加载隔离：`index` 9.24 kB、`LightweightTextEditor` 49.68 kB、`NotesCanvasWorkspace` 243.56 kB、`vendor-codemirror` 371.13 kB、`TextViewer` 445.06 kB；Vitest 全量 166 文件 / 1,576 用例（首轮 3 项失败已修复并复跑通过；3 个桌面 IPC 桥文件因 `target\debug` 被运行中的开发版锁定，改用隔离目标目录复跑 24/24 通过）。
+- **真浏览器 + Rust 桥 E2E**：`phase2-explorer-write-ops`、`phase2-editor-lifecycle`、`phase2-notes-canvas`、`phase2-synergy-and-ux-regressions` **4/4 通过**。
+
+### 待 Windows 真机人工 QA
+
+与 Windows 资源管理器真实互通的 `CF_HDROP` 复制/剪切/粘贴、真实大体积与深层嵌套 ZIP、中文 IME、高 DPI、Release NSIS 安装包体积与空载 RSS 复测（详见 [manual-qa.md](manual-qa.md#phase2-p1-enhancements)）。
+
+<a id="phase2-integration-review"></a>
+## 12. 四模块协同复测整改（2026-12-26 至 27，独立分支，待人工 QA）
+
+- P2-26 A：删除解除草稿写入目标，保存按修订号确认；画布失败保留副本并阻止切页与导出。编辑内核 12 项、前端定向 17 项及类型检查通过。P2-25 为上一轮人工清单补齐可解析的标题编号。
+- P2-27 B：前端检查已修改对象的基线，同源窗口用 Web Locks 串行提交；存储在事务中检查视图补丁携带的 updated_at。删除仅有 ID，跨进程原子校验仍需契约支持。后台恢复跟随草稿；批量改名与撤销、重做共用回滚。存储笔记 8 项、前端定向 50 项通过，真实桥拒绝三种旧补丁，撤销可重试，ZIP 菜单 12 次定位正确。
+- P2-28 C：严格解码，保留无 BOM UTF-16，混合换行按行序保留，新增换行取主格式。复用原文行与字节映射，摘录携带可用文件身份，按目标文档实例回跳，分栏按焦点记住画布页。Rust 编辑 13 项、前端定向 19 项及类型检查通过，浏览器实测中文范围 [3,9)、[15,21) 与回跳第 2 行第 4 列。
+- P2-29 D：复用目录 URI、剪贴板及编辑资格规则。画布导出交由服务关闭临时草稿，正文只发一次。只在截图追加成功的调用窗口提示。补齐只读入口静态依赖守卫和跨域引用检查。追加回归修复了目录尚未装载时丢失手动刷新、后台保存回执过期、无基线目标已存在三处问题。双栏自动收起侧栏后在绘制前重新测量，异步发现的快捷路径放在同级目录之后，避免按下和松开之间误选。
+
+**复测边界**（2026-12-27）。Rust 全工作区串行 1,023 通过、26 忽略。Vitest 166 文件 1,584 项通过，IPC 8+4 份生成文件匹配，Python 36 项通过。另启用 ipc-contract 检查两处 Clippy，组装根示例 9 项通过，桌面测试 119 项通过、6 项忽略，和默认工作区测试有重叠。架构与国际化、类型检查、fmt、Clippy 通过。Vite 内存构建核对启动入口、App、目录与五个查看器，均未静态引入 CodeMirror、Lezer、编辑或画布组件。构建产物中入口代码 9,244 字节，独立编辑器 51,163 字节、画布 250,627 字节、CodeMirror 371,130 字节（未压缩，不含其他共享块）。未新增依赖、迁移、发布或改变只读阶段范围。并发链接内存不足、Windows 测试桥重链占用分别通过串行编译和错开测试消除。26 项忽略包含桌面探针及性能基准，不计入通过。另生成 104,857,600 字节文本单跑打开与快速指纹测试，通过 200 ms 门槛。此项只测引擎，不代表桌面冷启动。
+
+**端到端排查**。使用隔离的浏览器和真实 Rust 契约桥。最初 124/125、127/128，分别暴露 ZIP 菜单错位和目录手动刷新丢失。补测含大样本 130/130。继续增加场景后，129/131 暴露批量打开返回顺序及双栏布局变化，130/132 暴露同级目录误点及后台目录扫描干扰。双栏交互复测 20 次通过，批量打开控制两种回包顺序分别验证。目录跳转和 Ctrl+K 复测各 8/8，保留命令面板零重扫断言，监听刷新单独验证。定向复测 48/49 时图片锁定用例仍按缩放前的占位框点击，命中了底下的文字。改为等待解码和比例适配、校验菜单对象，实际点击旋转并确认角度和锁标记，连续 5/5 通过。
+
+**最后两份报告**。06:13 启动的含重样本全量用例加载的仍是旧图片点击脚本，131/132，唯一失败为上述图片锁定。06:16 用修正后的脚本复跑 36 条目录、2 条工作区及 11 条四模块场景，49/49 通过。按场景名核对，132 个场景均有通过记录，未取得单轮 132/132。两轮无头浏览器可交互时间 P95 分别为 265.9 ms、316.5 ms，部分测试并发，需在 Windows Release 单独核验 300 ms 冷启动目标。
+
+**ADR-010 复核**。编辑副本归编辑会话，画布块和边由存储事务校验，工作区只路由目标文档、焦点与生命周期。共用 URI 与剪贴板服务不引入新宿主依赖。存量大文本 IPC 及跨进程删除竞争仍有下述限制，手工核对见 [P2-26 至 P2-29](manual-qa.md#phase2-cross-module-qa)。
+
+**复跑**。仓库根目录 Windows PowerShell，先准备[标准样本和 PDFium](engineering-reference.md#validation)。浏览器结果写入本地测试报告目录，重跑前可另存上次报告。
+
+```powershell
+cargo test --workspace --locked -j 1 --no-fail-fast
+pnpm.cmd --dir apps/desktop typecheck
+pnpm.cmd --dir apps/desktop test --maxWorkers=6 --minWorkers=1
+python tests/scripts/check_architecture.py
+python -m unittest discover -s tests/scripts -p "test_*.py"
+$env:OV_E2E_HEAVY='1'
+node tests/e2e/run.mjs
+```
+
+**后续状态**。新建文件竞争和画布删除竞争的处理见 P2-30、P2-31。摘录已有可用的文件身份、文本字节区间和行号，缺少可靠的源版本或编码映射时精度有限。拟补充源版本与编辑会话编码信息。编辑正文仍经 JSON，拟将大正文改用原始字节传输，并给引用迁移失败独立的错误通知。待按工程契约 §8 确认，保持现有数据可读。Windows 多窗、强杀恢复及 Release 性能仍须独立验收。
+
+### P2-30 · 无基线保存的独占创建（独立分支，待人工 QA）
+
+无基线普通保存、异名另存为只有在目标不存在时才能发布完整文件。竞写失败回到冲突处理，明确强制覆盖与有基线更新沿用原行为。见 [ADR-024](adr/024-lightweight-editing-domain-and-atomic-save.md)。本项解决上轮 §12 的新文件竞争问题。未新增 IPC、依赖或迁移。Windows 下 VFS 22 项、编辑器 14 项、组装根和全链路 2 项通过，含 8 个写入者同时创建同名文件、仅一份完整内容胜出且无临时文件残留。另用两个独立 Rust 进程交替测试普通保存和另存为，24/24 轮均为一方写入完整内容、另一方收到冲突。
+
+<a id="p2-31"></a>
+### P2-31 · 画布跨窗口删除保护（独立分支，待人工 QA）
+
+- 工作区按已核对的块与连线生成删除版本，桌面壳转发 Rust DTO。存储层在同一写事务中检查版本、端点和所有级联边。过期操作整批回滚，保留另一窗口改动并允许当前窗口撤销本地操作。旧客户端删除时须补齐版本。见[架构 §3.1](architecture.md#canvas-delete-versions)。
+- 符合 ADR-010 的职责划分。复用已有版本列与批量写事务，未引入新依赖或迁移。附加传输与检查按待删对象及关联连线计，更新和删除仍有存量页面预读。
+- 使用同一数据库上的两个独立连接验证过期块、过期边、后加连线、先删端点、整批回滚与最新版本重试。浏览器与 Rust 桥在提交删除前插入另一视图的写入，验证保存失败提示及磁盘内容。[人工 QA](manual-qa.md#phase2-cross-module-qa)。
+- Windows 全工作区 `cargo test --workspace --locked -j 1 --no-fail-fast` 通过 1,025 项，忽略 26 项。沙箱的 Shell.Application 探针返回 -2，在原生环境复跑通过。Vitest 166 文件 1,585 项通过。12 份 IPC 生成文件一致。类型检查、fmt、全工作区 Clippy、架构与国际化、Python 36 项通过。
+- Rust 桥拒绝缺少版本、版本表为空、重复 ID、同时删除和更新 4 种请求，回读快照与原值一致，正确版本可删除。Vite 内存构建中画布块 250,828 字节（较上轮增加 201 字节），入口、App、目录和五个查看器静态依赖检查通过。Release 体积和内存待实机测量。
+- 单独启用 ipc-contract 的组装根示例 9 项通过，桌面 119 项通过、6 项忽略，两个目标的 Clippy 通过。按 §12 命令开启重样本，完整浏览器 + Rust 契约桥单轮 133/133 通过，含 12 条 Phase 2 场景。浏览器可交互用时 P50 245.3 ms、P95 296.2 ms、最大 618.6 ms，Windows Release 冷启动另验。
+
+<a id="p2-32"></a>
+### P2-32 · 数据丢失修复（独立分支，2026-12-27，自测通过，待人工 QA）
+
+Phase 2 评审用真实浏览器与 Rust 桥复现 8 项数据丢失和 1 项撤销失效，本包逐项修复。零新增依赖、零迁移、零 IPC 变更。
+
+| 原问题 | 现行为 |
+| :--- | :--- |
+| 删除、改名、移动目录联接时作用于目标目录 | 作用于链接自身。复制与压缩仍读取目标内容，副本用链接的名称。剪切后经系统剪贴板粘贴同样保留链接 |
+| ZIP 解压截断同名文件 | 已有文件不变，新文件用「名称 (2)」。先写临时文件再独占发布，取消或出错不留残件 |
+| 删除页面、分区、笔记本即清理附件 | 附件保留，恢复后可用。回收站内容不计入孤儿附件，也保护与其同哈希的文件 |
+| 撤销会删除外部发来的摘录或截图 | 外部改动按字段并入撤销与重做的每一步。另一窗口删除的块不再被当作本地新块保留 |
+| 一块含多张内联图时保存一直失败 | 附件按集合比较，冲突判断不再依赖附件列表 |
+| 录音中切页丢弃录音 | 写回原页面。录音中关闭须确认。存储失败时保留在内存，重开该页或退出时重试。离开后才授权的麦克风立即关闭 |
+| 保存途中切走再切回，后续输入不受保护 | 是否未保存以编辑会话为准 |
+| 重复导出 Markdown 覆盖用户修改 | 每次导出使用新的文件夹 |
+| 批量改名后立即撤销被忽略 | 改名完成即可撤销，不等列表刷新 |
+
+- 按 ADR-010 原则 10、11、14：用户内容不按缓存回收，落盘与独占发布归 VFS，外部改动由画布历史合并，格式与存储结构不变。
+- 自测：fmt、两组 Clippy、类型检查、架构与国际化、Python 36 项通过。Vitest 167 文件 1,595 项通过，IPC 生成文件一致。Rust 全工作区 1,026 项通过、27 项忽略，另有 1 项 PDF 调度等待时间断言在并行构建时超时，该 crate 单独复跑 89 项通过。真实回收站探针手动运行通过：联接进入回收站，目标不变。
+- 浏览器 + Rust 桥含重样本单轮 134/135，失败项为标签栏长按滚动 `tab-scroll-scale`，单独重复 4/4 通过，未取得单轮 135/135。新增 2 条场景。批量改名撤销场景修复前 8 次失败 7 次，修复后 8/8 通过。
+- 清空回收站见 [P2-33](#p2-33)。ZIP 重名时结果提示不单独说明改名数量。[人工 QA](manual-qa.md#phase2-data-loss-qa)。
+
+<a id="p2-33"></a>
+### P2-33 · 冲突处理、编辑缺陷与清空最近删除（独立分支，2026-12-27，自测通过，待人工 QA）
+
+承接 Phase 2 评审第二个工作包，清空最近删除经用户单独确认并入。零新增依赖、零迁移，新增一条命令 `notes_empty_trash`，契约见[架构 §3.1](architecture.md#notes-empty-trash)。
+
+| 原问题 | 现行为 |
+| :--- | :--- |
+| 两个窗口改同一块后一直保存失败，也不能切页 | 显示冲突提示，可保留自己的更改或使用另一版本。只有两边都改的部分需要选择。选另一版本后可撤销取回 |
+| 抓手、插入空间在块上拖动时移动块 | 工具作用于画布 |
+| 首行部分加粗或加链接后拆成多行 | 连续的行内内容作为一行保存 |
+| 列表、代码块内多行粘贴粘连或跳出 | 列表逐项插入，代码块保留原文，光标后的格式保留 |
+| 原图删除后画布中的副本显示缺失 | 自有副本不受原件影响，读取时纠正此前误标的块 |
+| JSON 格式化改变键序、丢重复键、改写长数字 | 只调整空白，逐个保留原有写法。等待期间有新输入时按最新内容重做 |
+| 删除后的附件无法释放 | 最近删除可清空，需二次确认，默认焦点在取消 |
+| 连续新建文件时名称丢失，建成默认名（验证中发现） | 操作完成即解除忙碌，刷新后不再从已打开的对话框取走焦点 |
+
+- 按 ADR-010 原则 08、10、11、18：冲突按字段合并并由用户决定重叠部分，用户内容只在明确确认后抹除，墓碑保留。粘贴与冲突逻辑为独立模块，`RichTextBlock.tsx` 减少约 110 行。
+- 自测：fmt、两组 Clippy、类型检查、架构与国际化、Python 36 项通过。Vitest 168 文件 1,608 项通过，IPC 生成文件一致，契约示例 9 项通过。Rust 全工作区 1,026 项通过、27 项忽略，1 项 PDF 调度等待时间断言（`synthetic_queue_wait_measurement`）在全量轮次超时，与 P2-32 同一项，该 crate 单独复跑 3 次、每次 89 项通过。
+- 浏览器 + Rust 桥含重样本单轮 136/137，新增 2 条场景。失败项为大日志拖动滚动 `log-scroll-drag`，单独重复 8 次仍失败 1 次，日志查看器代码自 P2-31 起无改动。失败时滚动位置为 0，2026-12-27 查明为用例在滚动条出现后 4～5 ms 内按下，浏览器尚未响应，产品行为无误，用例已改为等待滚动条就绪。`phase2-explorer-write-ops` 修复前 10 次失败 4 次，修复后 20/20 通过。
+- 已知限制：清空只能针对全部内容，不能单独永久删除一项。抹除为逻辑覆盖，不保证数据库空闲页无残留。[人工 QA](manual-qa.md#phase2-conflict-trash-qa)。
+
+<a id="p2-34"></a>
+### P2-34 · 摘录锚点统一与来源变化后回跳（独立分支，2026-12-27，自测通过，待人工 QA）
+
+方案见 [ADR-026](adr/026-standard-anchors-for-excerpts.md)，用户已确认，含 `.ovnote` 去除本机地址。零新增依赖、零迁移，仅 `notes_append_doc_ref` 的锚点参数改为标准类型。
+
+| 原问题 | 现行为 |
+| :--- | :--- |
+| 摘录坐标各格式自成一套，行号起点与书签不同 | 与阅读进度、书签同一写法。旧卡片读取时转换，未改动的记录不重写 |
+| 来源一修改，卡片全部拒绝定位 | 先跳到原位置。文本在前后 2,000 行内找到唯一匹配时移到新位置，否则停在原行并提示 |
+| 表格、Word 回跳后画面不动 | 定位到工作表单元格或段落，文件已打开、未打开均可。目标被筛选隐藏时提示 |
+| 调整工作表顺序后指错表 | 新卡片按工作表名称定位 |
+| PDF 只能到页，且会跳到下一页 | 定位到选区所在位置 |
+| 刚打开的文本回跳后又回到上次阅读位置（验证中发现） | 等首次内容就绪后再跳转 |
+| `.ovnote` 与 Markdown 导出带出来源的本机路径 | 导出时去除，保留名称与摘录 |
+
+- 按 ADR-010 原则 08、09、14、18：原文坐标只有一套，未知锚点原样保留，不自动改写卡片位置，打开文件不增加读取。
+- 自测：fmt、两组 Clippy、类型检查、IPC 一致性、架构与国际化、Python 36 项通过。Rust 全工作区 1,031 项通过、27 项忽略。浏览器 + Rust 桥含重样本 141 条场景分组运行，均有通过记录，未取得单轮全过；`phase2-synergy-and-ux-regressions` 失败 1 次，单独重复 6/6 通过。新增 3 条场景。
+- Vitest 1,618 项，当时全量轮次有 2 至 4 项资源管理器用例失败。随后查明：侧栏进入目录 200 ms 后读取上级目录列出同级文件夹，高负载下被测试误计为重复刷新，或使按名称查找匹配到两项。产品行为无误，已改为只统计当前目录的扫描。`EXP-07a` 的 50 ms 耗时断言在高负载下仍可能超时。
+- 已知限制：导出的 `.ovnote` 和 Markdown 只保留来源名称，不能直接打开原文件。[人工 QA](manual-qa.md#phase2-anchor-qa)。
+
+<a id="phase2-webview2-check"></a>
+### P2-32～P2-34 · Windows 桌面程序验收与修复（2026-12-27，AI 实测，待人工 QA）
+
+用 WebView2 桌面程序和独立数据目录执行人工 QA 步骤，发现并修复 6 项问题。零新增依赖、零迁移、零 IPC 变更。
+
+| 原问题 | 现行为 |
+| :--- | :--- |
+| 复制链接得到的副本用了目标文件夹的名字 | 内容取自目标，名称用链接自己的。系统剪贴板与 Ctrl 拖拽一致 |
+| 删除最后一个页面、分区或笔记本后，多出一份默认内容 | 同时发出的请求依次处理，只建一份 |
+| 连点两个页面时，后一次点击可能无效 | 以最后点击的页面为准 |
+| 新建时快速输入，首字母可能丢失 | 对话框打开时即选中默认名，之后不再改动选区 |
+| 操作成功的提示显示为红色错误 | 只有失败用错误样式 |
+| 标签名放得下时仍被裁字、丢空格 | 完整显示，放不下时才省略前段 |
+
+- 验收方式：文件选择框由脚本代答，录音用 WebView2 模拟麦克风，两窗口冲突为模拟。验收版关闭 LTO，不用于体积和性能结论。
+- 未验：文件符号链接（当前账户无创建权限，只验了目录联接）、中文输入法、真实麦克风与授权弹窗、系统文件对话框、从 Windows 资源管理器剪切粘贴、真实双窗口冲突。
+
+<a id="p2-35"></a>
+### P2-35 · 画布对象操作、分区框、形状、表格与导出（独立分支，2026-12-27，自测通过，待人工 QA）
+
+范围经用户确认：补齐高频缺口，不新增依赖。手绘、公式、演示、协作不在本包。零新增依赖、零迁移、零 IPC 变更。数据格式见 [ADR-025 §2.7](adr/025-infinite-canvas-notes-and-workspace-integration.md)，**随实现一并提交，尚待用户确认**。
+
+| 类别 | 现行为 |
+| :--- | :--- |
+| 对象操作 | 复制、剪切、跨页粘贴并保留连线；八向缩放；`Alt` 拖动复制，`Shift` 锁定方向，`Ctrl` 不吸附；按边与中线吸附；缩放到选区；复制样式 |
+| 新元素 | 带标题的分区框，移动时带着框内内容；矩形、椭圆、菱形、直线、箭头；可从电子表格粘贴的表格 |
+| 连线与图片 | 箭头方向、颜色、虚线、粗细，改接端点，拖到空白处新建文字块；图片裁剪、一次粘贴多张；代码块语法颜色 |
+| 输出 | 导出 PNG；打印为一页，可另存为 PDF |
+| 修复 | 多选后右键操作只作用于一个块；锁定块仍可进入编辑、被插入空间推动；右键粘贴失败无提示；折线忽略连接方向 |
+
+- 按 ADR-010 原则 04、10、12、14：几何、剪贴板、导出为画布懒加载模块内的独立文件，未知字段在修改连线样式时保留，跨页附件仍由后端校验归属。
+- 自测：fmt、全工作区 Clippy、类型检查、IPC 一致性、架构与国际化、Python 36 项通过。Vitest 169 文件 1,642 项通过。Rust 全工作区 1,035 项通过、27 项忽略。
+- 浏览器 + Rust 桥含重样本单轮 148/148 通过，新增 6 条场景。1,000 个块、200 条连线时平移每帧 P50 16.7 ms、P95 33.5 ms，导出 PNG 约 2.5 秒。
+- 此前三轮因浏览器或测试桥启动失败中止。前两轮未记录到具体原因，第三轮为页面加载超过 30 秒，期间空闲内存最低 824 MB。用例开始前的启动失败现在最多重试两次并写入报告，用例本身失败不重试。上述 148/148 未触发重试。
+- 未验：安装包体积与 Release 性能（按用户要求本次不构建）、中文输入法、系统打印对话框、从 Excel 粘贴。[人工 QA](manual-qa.md#phase2-canvas-objects-qa)。
+
+### P2-36 · 最近提交评审修复（2026-12-27，自测通过，待 Windows 人工 QA）
+
+以 `43c2ffc` 为基线。对应 [人工操作清单](manual-qa.md#phase2-review-repairs)，未合入主线。
+
+- `1fc1c55` 编辑恢复按原文及 JSON 信封分别限长。12,000,000 字节 TSV 用 Rust 契约桥重启后逐字一致。2,900 层数组格式化返回 `file_too_large`，不替换编辑内容。Markdown 按字面文件名拼接，增加 Rust 内部 `NotesCasPort::create_atomic`，与 PNG 一起复用 VFS 独占创建。含井号、字面百分号和大小写冲突的四页连续两次导出，每次四个文件，逐份核对标题。
+- `5436c4a` 目录写操作绑定快照、选择与条目地址，过期或缺项整批中止。浏览器模拟链接及系统剪贴板，410 项全选剪切的单项查询从 410 次降至 1 次，最后一项保留链接名。查看器与编辑器共用摘录前后各 2,000 行的边界，不完整的读取不判定唯一。越界重复项与长行隐藏重复项均经浏览器复测。
+- `e8c547a` 剪切前按粘贴规则验证画布数据，表格独立解析 TSV，按起始格和最终 JSON 字节数整批校验。双窗口合并保留双方独立字段，正文与附件一同选择。浏览器注入剪贴板事件后回读存储，2,001 块在剪切和粘贴后仍为 2,001 块，27 列粘贴保留原表并提示。
+- `d7a22cd` 延迟导入两张图片后立刻切页的回归测试由原页 0 张变为 2 张。PNG 和打印最多同时内嵌四张图片，报告无法内嵌的数量，新增并发同名写盘验证。整本笔记与页面的 Markdown、.ovnote 导出仍按原契约返回已导出数量，缺失附件计数需单独确认 IPC 变更。
+- ADR-010 自检。写文件与恢复校验归无头 Rust，交互状态归视图，表格剪贴板规则归画布模块。未新增依赖、迁移或 IPC 字段。未改动只读查看器对编辑器的装载方式。
+- 自测通过。Rust 工作区 1,038 项通过、27 项忽略，IPC 示例 9 项通过，桌面 IPC 119 项通过、7 项忽略。沙箱内 Shell COM 实例化失败，正常 Windows 会话重跑通过。Vitest 169 文件 1,653 项、Python 36 项、fmt、工作区与两端 IPC Clippy、类型检查、IPC 生成一致性、架构与 7 语种检查通过。
+- 无头浏览器与 Rust 桥 23 个定向场景通过。首次未写完初始报告，原因未确认。随后两轮各 23/23。末轮千块画布平移帧间隔 P50 16.7 ms、P95 16.9 ms，PNG 导出约 1.73 秒，均为单场景观察。未验证原生剪贴板、Excel、输入法、系统打印与 Release 包体和性能。
+
+<a id="phase2-notes-review"></a>
+### P2-37 · 记事本与无限画布专项（2026-12-28，自测通过，待 Windows 人工 QA）
+
+[本轮实现与测试](https://github.com/zgy520/omniview/compare/7af07d0...1a1ce57) · [复测命令](../tests/e2e/README.md) · [人工清单](manual-qa.md#phase2-notes-review)
+
+- `2979b51`、`39ba129` 保护异步剪切、延迟粘贴、组合输入、自动保存和恢复中的新编辑。光标移动复用字节数，改字只扫描变更范围。修改编码或换行立即标脏，已保存时显示磁盘字节数，编辑中按 UTF-8、LF 统计。逐次回读 UTF-8 含与不含 BOM、UTF-16LE、UTF-16BE、GB18030。
+- `52ecb12`、`7c4247c`、`49cc935` 保存最后一次平移，累积连续缩放，处理拖动失焦。全选仍只挂载邻近块，保留完整复制和导出。撤销后改写会丢弃旧重做分支，组合输入不留拼音，超限粘贴保留原文。共享历史中未变对象，跨窗口合并保留外部更新。
+- `acd8058` 修复新内容搜索、焦点、Esc 清空和跨页定位。待视口尺寸就绪后居中一次，保留随后的手动平移。ADR-010 自检通过。交互状态仍归各视图，文档及写盘由无头核心负责，纯查看路径未提前加载编辑器。无新依赖、IPC、迁移或文件格式变更。
+- `5a8224d`、`a200abc` 修正两处测试时序。剪切完成后再粘贴并比对目标字节。首次重载回归 159/160，万行目录滚动误计侧栏异步读取的上级目录。等待同级目录出现并断言恰好两个初始快照，原滚动断言保留，单测路径复跑 5/5。最终 Chrome 159 + Rust 契约桥重载全量 **160/160**，含 36 个 `phase2-*` 场景，无排除。浏览器关联清单第 1–8、10–11 项，第 9 项另跑历史基准。
+- `1a1ce57` 独立 Windows 11 x64 Release，i5-14500HX，32 GiB，WebView2 159。通过实际启动、打开测试文件、编辑、保存、核对 40 字节、跨页搜索定位、正常退出及重启回读。输入法组合事件和粘贴由测试驱动注入。不同工作树标记的目录在启动前被拒绝。清理 `target/review-p237/release` 下约 1.62 GiB 中间产物后复核程序、PDFium、语言清单和安装包校验值，重跑三次启动均通过。
+
+| 本机专项负载 | 改前 | 改后 |
+| --- | ---: | ---: |
+| 4,088,000 字节混合文本，移动光标 30 次 | 362 ms（单次） | 35 ms（5 次中位数） |
+| 移动后再输入、撤销、重做，全量 UTF-8 编码次数 | 43 | 0 |
+| 1,000 块、200 条连线，全选时挂载块数 | 1,000 | 152–156 |
+| 平移 90 帧，浏览器主线程任务累计耗时 | 724 ms（3 次中位数） | 406 ms（5 次中位数） |
+| 100 步历史保留堆 / 合并外部修改，Node 24 强制 GC，各 5 次中位数 | 18.80 MiB / 203.39 ms | 1.17 MiB / 8.68 ms |
+
+- 以上两条浏览器路径复跑 10/10。平移帧间隔 P95 的中位数 18.2 ms，千块 PNG 导出中位数 1.66 秒。尚不能确认稳定 60/120 fps。Vite 内存构建相对 `7af07d0` 原始体积增加 8,812 B，逐文件 gzip 合计增加 3,639 B。NSIS 安装包 10,581,057 B（10.09 MiB），体积门禁通过。
+- 最新脚本两轮首页交互标记 316、271 ms，带文件启动 303、272 ms，重启 267、256 ms，含调试开销，未确认冷启动稳定低于 300 ms。另测 6 次无调试端口启动，页面加载完成 204–229 ms，此时未测可交互。首页静置 3 秒后主进程工作集 26.51–26.94 MiB，7 个 WebView2 子进程工作集合计 351.74–354.18 MiB，含共享页重复计数。不能将主进程数字当作整套应用内存。
+- Rust 工作区 1,038 通过、27 忽略，IPC 示例 9 通过，桌面 IPC 119 通过、7 忽略。沙箱 Shell COM 返回 -2，正常 Windows 会话重跑通过。Vitest 170 文件 1,660 项、Python 36 项、fmt、工作区及两端 IPC Clippy、类型检查、IPC 生成一致性、架构和七语种检查通过。系统输入法候选窗、真实跨应用剪贴板、跨屏缩放和用户验收待办，未做竞品同机对照。
+
+<a id="phase2-notes-beside"></a>
+### P2-38 · 左看右记（2026-12-28，自测通过，待 Windows 人工 QA）
+
+范围经用户确认：分屏时原文与笔记互不顶替，摘录后知道去了哪一页。零新增依赖、零迁移、零 IPC 变更。[人工清单](manual-qa.md#phase2-notes-beside)
+
+| 原问题 | 现行为 |
+| :--- | :--- |
+| 分屏时点画布卡片，原文或文件夹在画布这一栏打开，把画布盖住 | 跳转、定位、编辑、打开文件都使用另一栏。不分屏时行为不变 |
+| 没有直接的分屏记录入口 | 「文件」菜单和 `Ctrl+K` 增加「在旁边打开笔记」，显示当前接收摘录的页面。画布在前台或停在首页时不出现 |
+| 摘录后只提示已发送 | 提示写明页名，可前往卡片，也可更换页面。更换后的页面接收之后的摘录 |
+
+- 更换页面先写新卡片，再按版本删除旧卡片。旧卡片已连线、或期间被改动时保留，并在提示中说明。新页写入失败时原卡片不动。
+- 按 ADR-010 自检：分栏归工作区，画布只声明自己不让位；摘录仍经原有命令写入，删除沿用 P2-31 的版本校验。提示不取走焦点和选区。
+- 验证中发现并修复：新命令排在阅读器命令之前，`Ctrl+K` 输入 Split 后回车不再打开 EPUB 对照。现排在阅读器命令之后，并有单元测试。
+- 自测：类型检查、架构与七语种、Python 36 项通过。Vitest 171 文件 1,670 项，最终代码共跑四轮，三轮全过，一轮 `EXP-07a` 的 50 ms 断言超时，改动前基线跑一轮未出现。该用例不经过本包改动的组件，单独重复 3 次通过。未改动 Rust，未重跑其测试。
+- 浏览器 + Rust 桥含重样本 160/161，新增 1 条场景，去掉修复后该场景失败。失败项 `phase2-canvas-custom-fill` 单独重复 10/10 通过，原因未查明，未取得单轮全过。
+- Vite 构建产物未压缩合计增加 12,851 B，入口 9,244 B 不变。未构建安装包，未测 Release 性能与内存。
+
+<a id="phase2-excerpt-coverage"></a>
+### P2-39 · 摘录全覆盖与添加文件（2026-12-28，定向自测通过，全量待所有工作包完成后统一运行，待 Windows 人工 QA）
+
+范围经用户确认。零新增依赖、零迁移、零 IPC 变更。[人工清单](manual-qa.md#phase2-excerpt-coverage)
+
+| 原问题 | 现行为 |
+| :--- | :--- |
+| Markdown 阅读视图不能摘录 | 选中文字即可摘录，含长文分块视图。正在阅读视图时回跳仍留在阅读视图 |
+| JSON、CSV、XML、配置、忽略规则、小说视图没有入口 | 右键摘录所点内容，位置落在源码行。配置中未显示的密钥只摘录键名 |
+| Office 只记文件名和位置，只能从 `Ctrl+K` 触发 | 摘录单元格区域、所选文字或幻灯片文字，右键和 `Ctrl+K` 均可。表格最多 50 行、20 列 |
+| 图片摘录没有画面 | 卡片带缩略图，保留旋转和翻转。来源删除后仍标明缺失 |
+| 文件管理器只能拖拽到画布 | 右键「添加到画布」，每次最多 100 个文件。大音视频仅引用，文件夹不添加，提示写明未添加的数量 |
+
+- 数据格式：`doc_ref` 的 `payload_json` 新增可省略的 `attachmentId`，指向托管缩略图。旧卡片不变，旧版本忽略该字段，见 [ADR-025 §2.7](adr/025-infinite-canvas-notes-and-workspace-integration.md)。
+- 渲染后的文字与源码不同时，只有来源确实变过才在附近查找并提示。按 ADR-010 自检：各视图只说明摘录内容和源码位置，锚点换算与书签共用一处，写入沿用原有命令。
+- 自测：类型检查、架构与七语种、fmt、`omniview-notes` Clippy 通过。Rust 的 notes、storage、engine、wiring 四个 crate 通过，wiring 忽略 16 项。Vitest 172 文件 1,680 项通过，其后又改了图片载入等待，只复跑相关 3 个文件 46 项。
+- 浏览器 + Rust 桥新增 3 条场景，连同书签、摘录、画布相关场景共 14 条均有通过记录。重样本全量运行按用户要求中止，没有结果。
+- `explorerFileOps` 的「复用选区」用例偶发失败：选中文件 150 ms 后的预览会解析地址，被断言误计。已在 `12b08267` 修正，连续 8 次通过。
+- 更正：本包提交时，删除来源后的缺失状态没有存入数据库，带缩略图的摘录卡片重新打开后不再标明缺失。已在 `12b08267` 修复并补回归测试。
+
+<a id="phase2-backlinks"></a>
+### P2-40 · 文件与笔记双向关联（2026-12-28，定向自测通过，全量待所有工作包完成后统一运行，待 Windows 人工 QA）
+
+方案见 [ADR-027](adr/027-file-and-notes-backlinks.md)，用户已确认。零新增依赖、零迁移，新增三个命令，`notes_search_notebook` 的 `notebookId` 改为可空。[人工清单](manual-qa.md#phase2-backlinks)
+
+| 原问题 | 现行为 |
+| :--- | :--- |
+| 看文件时不知道哪些笔记引用过它 | 状态栏显示引用数，点选后笔记在旁边打开并定位。移动过的文件按内容标识仍能找到 |
+| `Ctrl+K` 只匹配页标题 | 输入至少两个字后列出全部笔记本的正文命中，排在命令之后，选中后定位到卡片 |
+| 在应用外移动或删除来源后，卡片仍显示正常 | 打开页面和切回窗口时检查，同一页间隔至少 30 秒。断开的盘或共享不标为缺失，文件恢复后标记消失 |
+| 来源失效后无法指向新位置 | 缺失的卡片可重新关联，默认更新同一来源的全部卡片。内容不同时先提示 |
+
+- 细节：引用数在文档打开 600 ms 后查询，笔记变化后更新。复制出的卡片共用仅引用附件，只更新一张时为它单独复制附件记录。重新关联不进入画布撤销历史。
+- 按 ADR-010 自检：匹配、判断和写入都在引擎，界面只显示结果。检查来源时不占用数据库锁，每个盘或共享的根只访问一次，不可访问后跳过其余文件。
+- 开销：临时基准，2 万张卡片，Release 构建，引用查询约 31 ms，全部笔记搜索约 165～210 ms。未测 Release 安装包体积与内存。
+- 自测：core、notes、storage、engine、wiring 测试，工作区 Clippy、fmt、两端 IPC 一致性、架构与七语种、Python 36 项、类型检查通过。相关 Vitest 11 个文件 122 项通过。浏览器 + Rust 桥新增 1 条场景，连同相关场景共 6 条通过。
+- `engine_integration` 的 `appended_content_keeps_bookmarks_trusted_and_edits_flag_them` 首轮失败一次，之后单独 6 次、整文件 4 次通过。推断原因是后台哈希可能先于断言完成，该用例不经过本包代码，未改。
+
+<a id="phase2-oss-defects"></a>
+### P2-41 · 开源对照缺陷 D1～D8 修复（2026-12-28，定向自测通过，按用户要求未跑全量，待 Windows 人工 QA）
+
+范围经用户确认。零新增依赖、零迁移、零 IPC 变更。[最小样例](opensource-comparison.md#defects) · [人工清单](manual-qa.md#phase2-oss-defects)
+
+| 原问题 | 现行为 |
+| :--- | :--- |
+| D1 不存在的日期被当作另一天筛选 | 标为无效条件，按文件名字面查找。前端和引擎都按日历校验，当前目录与递归搜索一致 |
+| D2 小 JSON 树同名键一起展开 | 展开、分页、内嵌 JSON、括号高亮都按节点区分。左键和面包屑回到自己的父节点 |
+| D3 复制未成功仍显示已复制 | 剪贴板写入成功后才提示，否则显示复制失败。覆盖 JSON（含大文件和表格）、CSV、XML、配置、忽略规则、Markdown 与 EPUB 代码块 |
+| D4 粗斜体组合保存后失真 | 粗体与斜体的嵌套、部分重叠和相邻组合都能往返，编辑态与阅读态一致 |
+| D5 链接目标或文字失真 | 目标保留成对括号，句末标点不计入。链接文字可带格式 |
+| D6 回收站读取失败显示为空 | 显示读取失败并可重试，较早的应答不覆盖新列表。恢复失败时保留条目并提示 |
+| D7 Markdown 大纲漏字、漏标题 | 标题尾标记、围栏缩进和闭合按 CommonMark 处理 |
+| D8 格式命令丢失次选区 | 加粗、斜体、行内代码和链接作用于全部选区，一次撤销 |
+
+- 细节：画布编辑态、阅读态和纯文本另存共用新模块 `inlineMarkdown.ts`，取代两份重复的正则。保存格式不变，旧笔记不改写。原先显示出多余星号的旧笔记会直接显示为粗斜体。
+- 顺带变化：多选时部分已加粗，先补齐其余，再按一次全部取消。对粗体文字按斜体会得到粗斜体，不再误删一个星号。
+- 按 ADR-010 自检：日期判断仍以引擎为准，前端只换算本地日界；复制反馈由共用钩子处理，各视图只提供内容。
+- 自测：类型检查、架构与七语种、fmt、`omniview-engine` Clippy 通过。引擎目录测试 32 项、相关 Vitest 20 个文件 385 项通过。4,096 种粗斜体排列往返一致。浏览器 + Rust 桥新增 2 条场景，连续 3 轮通过，另有 7 条相关场景通过。
+- 未测：Windows 真机、真实剪贴板占用、安装包体积与内存。Markdown 右键菜单、EPUB 选区菜单等本来就没有成功提示的复制入口未改。
+
+<a id="phase2-oss-followup"></a>
+#### P2-41 · 复核后四项补修（2026-12-28，定向自测通过，待 Windows 人工 QA）
+
+用户确认修复 [D1、D3、D4、D5 的边界样例](opensource-comparison.md#defects)。[实机路径](manual-qa.md#phase2-oss-followup)
+
+- D1：本地日界独立换算，圣地亚哥 2026-09-06 只有 23 小时，次日 00:30 只命中 9 月 7 日。
+- D3：同一窗口使用 `writeClipboardText` 的入口共享请求代次。大 JSON 读值后若已另行复制、卸载或换文档版本，就不再提交写入。已提交给系统的写入无法撤回；其他窗口和外部程序不在此代次内。
+- D4/D5：空白之间的星号优先按字面处理，同时兼容选区带首尾空格的格式。链接文字中的方括号、反斜杠按 Markdown 转义，解析标签后再还原；旧有不成对括号造成的歧义不批量改写。
+- 先复现后修复：剪贴板/日期定向反例 4 个失败、画布反例 9 个失败。修复后 `pnpm --dir apps/desktop exec vitest run` 指定相关文件分两组 130/130、104/104，覆盖换版与跨栏、4,096 种格式组合。`node tests/e2e/run.mjs directory-invalid-date phase2-canvas-inline-formats json-deep-search` 3/3，画布含重启回读。`pnpm --dir apps/desktop typecheck`、`python tests/scripts/check_architecture.py` 通过。
+- ADR-010：本地时间、剪贴板与画布呈现各归原模块，无新增依赖、IPC 或数据库迁移。仅前端补修，未跑全量、Windows 真机和 Release 体积/性能复测。
+
+<a id="phase2-oss-transfer"></a>
+### P2-42 · 文件搬运风险 R1～R3 修复（2026-12-28，定向自测通过，按用户要求未跑全量，待 Windows 人工 QA）
+
+范围经用户确认。零新增依赖、零迁移、零 IPC 变更。[原依据](opensource-comparison.md#risks) · [人工清单](manual-qa.md#phase2-oss-transfer)
+
+| 原问题 | 现行为 |
+| :--- | :--- |
+| R1 剪切只成功一部分，失败项也失去剪切状态；取消后已移走的项仍留在剪贴板 | 只留下失败和未处理的项，可直接再粘贴。用户选择跳过的项不保留 |
+| R1 冲突对话框中途按 `Esc`，已移动的项不能撤销 | 与点「取消」一致：已移动的可撤销，未处理的保留剪切状态 |
+| R2 移动结束时清掉期间新复制的文件 | 清理前核对两个剪贴板，内容已换成别的文件时不动 |
+| R3 复制、跨盘移动后修改时间变成当前时间 | 文件和新建的文件夹保留修改时间，下载文件保留 `Zone.Identifier` 标记 |
+
+- 细节：合并进已有文件夹时不改该文件夹的时间。权限继承目标目录，不复制只读属性和其他备用数据流。目标文件系统存不下时间或标记时，复制照常完成，不提示。
+- 系统剪贴板被占用时，读取现在返回错误，不再当作空，收尾因此不会误清。
+- 已知限制：核对与写入系统剪贴板是两次调用，间隔极短，期间复制的文件仍可能被覆盖。跨盘移动若复制完成而源文件删不掉，目标与源会同时存在，该项报告为失败，本包未改。
+- 按 ADR-010 自检：文件时间与标记只在 VFS 本地适配器处理，剪贴板归属判断在前端剪贴板模块，系统剪贴板读写仍在桌面壳。
+- 自测：先写失败用例再修复。`omniview-vfs` 26 项、引擎文件操作 9 项通过；类型检查、fmt、架构与七语种、`omniview-vfs` 与桌面壳 Clippy 通过。相关 Vitest 11 个文件 224 项中 222 项通过。`explorer.test.tsx` 的 2 项（50 ms 计时、窗口拉取条数）在并行运行时失败，单独运行该文件 3 轮均通过，改动前的代码单独运行也通过。
+- 未测：Windows 真机、真实系统剪贴板、真实跨盘移动（用同一条复制后删除的路径代替）、FAT 与网络盘。
+
+<a id="phase2-oss-paste"></a>
+### P2-43 · 画布粘贴与笔记导出风险 R6、R8 修复（2026-12-28，定向自测通过，按用户要求未跑全量，待 Windows 人工 QA）
+
+范围经用户确认。零新增依赖、零迁移、零 IPC 变更。[原依据](opensource-comparison.md#risks) · [人工清单](manual-qa.md#phase2-oss-paste)
+
+| 原问题 | 现行为 |
+| :--- | :--- |
+| R6 从 Excel 复制的单元格在画布上粘成图片 | 空白处和右键「粘贴到此处」得到可编辑表格，文字块内得到文字 |
+| R6 Word 等附带预览图的文字粘成图片 | 剪贴板同时有带格式的文字时取文字。截图、浏览器中单独复制的图片仍粘为图片 |
+| R8 Markdown 导出残留 `ov-att://`，无题注的缺失图片整块消失 | 写成指向 `assets/` 的图片链接，阅读器显示为缺图，把文件放回该位置即可恢复 |
+| R8 文字块另存为文件时，无题注的图片消失 | 原位置写入「[图片未包含]」，有题注的附上题注 |
+
+- 细节：只有整份内容是一张表，且文字行数与表格行数一致时才建表格。超过 200 行或 26 列、单个单元格、网页中夹有正文的表格按文字粘贴。
+- 取舍：Excel 区域不再能直接粘成图片，需要图片时在 Excel 中用「复制为图片」。图文混排时只取文字，图片不带入。
+- 整页、整本导出的缺件数量见 [P2-45](#phase2-export-missing)。
+- 按 ADR-010 自检：粘贴形式的判断集中在画布剪贴板模块，两处粘贴和右键菜单共用；缺图路径由导出模块决定。
+- 自测：先写失败用例再修复。`omniview-notes` 24 项、`phase2_e2e` 2 项、Clippy、fmt、架构与七语种、类型检查通过。相关 Vitest 与 P2-44 合并运行，24 个文件 443 项通过。三个旧测试的剪贴板夹具补上 `getData`，断言未改。
+- 未测：Windows 真机、真实 Excel、Word、WPS 剪贴板。
+
+<a id="phase2-oss-scan"></a>
+### P2-44 · 大目录继续扫描与慢搜索 R4、R5 修复（2026-12-28，定向自测通过，按用户要求未跑全量，待 Windows 人工 QA）
+
+范围经用户确认。零新增依赖、零迁移、零 IPC 变更。[原依据](opensource-comparison.md#risks) · [人工清单](manual-qa.md#phase2-oss-scan)
+
+| 原问题 | 现行为 |
+| :--- | :--- |
+| R4 目录达到内存上限后，点「继续」重扫却不多出任何项 | 不再提供「继续」，改为说明列出的数量，并提示用「粘贴路径并前往」打开未列出的项 |
+| R5 慢共享上的搜索让本地搜索一直等待 | 搜索最多同时运行 2 个，其中网络位置最多 1 个，本地搜索始终有名额 |
+
+- 取舍：两个本地搜索现在可以同时运行，机械盘上可能互相拖慢。内存上限未提高。
+- 限制：指向网络的本地目录联接按本地计。阻塞中的系统调用须等它返回才释放名额，与 EXP-65 相同。
+- 按 ADR-010 自检：名额与上限判断都在引擎，界面只按 `can_continue` 选择提示。
+- 自测：先写失败用例再修复。引擎目录测试 34 项、Clippy、fmt、架构与七语种通过。前端见 P2-43。
+- 未测：Windows 真机、真实慢速共享、真实超大目录、两个搜索并行时的磁盘开销。
+
+<a id="phase2-export-missing"></a>
+### P2-45 · 笔记导出缺件数量（2026-12-28，定向自测通过，按用户要求未跑全量，待 Windows 人工 QA）
+
+R8 的剩余部分，IPC 变更经用户确认。零新增依赖、零迁移。[契约](architecture.md#notes-export-result) · [人工清单](manual-qa.md#phase2-export-missing)
+
+- `.ovnote` 与 Markdown 的整页、整本导出缺少附件时，提示写明已导出的内容和缺少的数量，以警示样式显示。导出本身仍然完成。
+- `NotesExportResult` 新增必返的 `missing_assets`：笔记引用了、但既未写入导出也不是外部引用的附件，同一附件只计一次。含受管文件丢失和附件记录不存在两种情况。
+- 外部引用仍计入 `linked_assets_referenced`，不检查原文件是否还在。
+- 按 ADR-010 自检：计数在无头导出模块完成，四个导出入口共用一个提示函数，文案沿用 PNG 导出已有的词条。
+- 自测：先写失败用例再修复。`omniview-notes` 24 项、`phase2_e2e` 2 项、相关 Vitest 14 个文件 195 项、Clippy、fmt、两端 IPC 一致性、类型检查、架构与七语种通过。
+- 未测：Windows 真机。
+
+<a id="phase2-reading-order"></a>
+### P2-46 · 画布阅读顺序与长文字块输入 M4、M3 修复（2026-12-28，定向自测通过，未跑全量，待 Windows 人工 QA）
+
+范围与顺序规则经用户确认。零新增依赖、零迁移、零 IPC 变更。[原依据](opensource-comparison.md#measurements) · [人工清单](manual-qa.md#phase2-reading-order)
+
+| 原问题 | 现行为 |
+| :--- | :--- |
+| M4 两个分区框并排时，导出的 Markdown 先写两个标题，再交错写内容，左框内容落到右框标题下 | 每个框的标题后紧跟框内内容，嵌套的框同理 |
+| M4 同一排卡片在复制、查找、导出中有三种顺序，相差 1～2 像素就可能颠倒 | 三处同一顺序：先分区框，再按行，行内从左到右 |
+| M3 长文字块每次按键都重新转换整块，P2-41 改写后又变慢 | 只转换改动的段落 |
+
+- 细节：卡片上边与该行首张相差不超过两者中较矮一张的一半，即算同一行。跨出框边的卡片不算框内。前端与 Rust 各有一份实现，共用 `tests/fixtures/canvas_reading_order.json` 校验。
+- 限制：行内固定从左到右。排在分区框之后的框外卡片，在 Markdown 中仍位于该框标题之下。跨页面的笔记搜索和引用列表仍按原坐标排序。
+- 按键后同步处理耗时（2,000 段，无头浏览器，5 轮中位数）：关闭缓存 20.4 ms，开启后 5.6 ms。进入编辑后首次按键仍转换整块，约 32 ms。数字不含布局与绘制，不是 WebView2 按键延迟。
+- 按 ADR-010 自检：导出顺序在无头笔记模块，复制与查找在画布模块，未涉及存储格式。
+- 自测：先写失败用例再修复。`omniview-notes` 26 项、`phase2_e2e` 2 项、相关 Vitest 22 个文件 306 项、Clippy、fmt、类型检查、架构与七语种通过。随机编辑 1,500 步，结果与整块转换一致。浏览器 + Rust 桥新增 2 条场景，连同 7 条相关场景通过。
+- 未测：Windows 真机、中文输入法、安装包体积。M1、M2 本包未改。
+
+<a id="phase2-editor-selection"></a>
+### P2-47 · 文本选择、复制与右键菜单关闭（2026-12-28，自测通过，待 Windows 人工 QA）
+
+用户反馈记事本的文字选择和全选复制很难用。缺陷修复，零新增依赖、零迁移、零 IPC 变更。[人工清单](manual-qa.md#phase2-editor-selection)
+
+| 原问题 | 现行为 |
+| :--- | :--- |
+| 光标所在行的不透明底色盖住选区，在一行内选字完全看不到效果，全选时光标那一行也不亮 | 当前行改用半透明底色，选区在任何一行都可见 |
+| 编辑器的选区颜色规则优先级不足，实际用的是组件默认浅紫色，暗色主题下与文字几乎同色 | 四个主题各有选区颜色 `--ov-selection`，编辑器失去焦点时仍显示 |
+| 点击撤销、自动换行等按钮后焦点离开正文，再按 `Ctrl+A` 不作用于正文 | 鼠标点击左侧工具按钮不再移走正文焦点 |
+| 非 Markdown 文本的只读视图中，选区滚出屏幕就丢失，长文件全选只得到屏幕附近的行 | 所有文本沿用 Markdown 源码的跨屏选择：拖选、`Shift` 单击、`Ctrl+A`、右键复制和全选都取原文 |
+| 编辑器和笔记侧栏的右键菜单，点击空白处不关闭 | 共用菜单组件统一处理，点击菜单外或窗口失焦即关闭 |
+
+- 接口：用户批准 `md-source` 读取放开到所有文本格式，路由名不变。[契约](architecture.md)
+- 限制：单次复制上限 64 MiB，超出时提示且不复制。日志筛选结果中仍是浏览器原生选择，只能复制已加载的行。
+- 自测：新增浏览器场景 `phase2-editor-selection-visible`、`phase2-context-menu-dismiss`、`text-source-copy`，均先确认修复前失败。浏览器场景 171 条分批全部通过，Vitest 178 个文件、`omniview-viewer-text` 189 项、Clippy、fmt、类型检查、架构与七语种通过。
+- 未测：Windows 真机。
+
+<a id="phase2-desktop-findings"></a>
+#### P2-41～P2-46 · AI 真机核对与补修（2026-12-28，核对结束，拖放问题待定方案）
+
+用户授权由 AI 操作电脑。使用独立标识的 Release QA 版，真实键鼠、微软拼音、系统剪贴板、Excel 和 Word，未读写正式资料。人工清单不代为勾选。
+
+| 真机发现的问题 | 现行为 |
+| :--- | :--- |
+| 剪切后列表行不变灰，拖放时目标文件夹不高亮。目录列表不带地址，旧单测的样例带地址，因此漏测 | 按所在目录和名称判断。变灰已真机复测，列表和网格均通过；高亮只有单测，真机受下方拖放问题阻塞 |
+| 首次右键「粘贴到此处」，在系统授权框点「允许」后仍提示无法读取剪贴板 | 授权后自动再读一次，已真机复测。拒绝时仍提示改用 `Ctrl+V`。文本编辑器右键粘贴用同一处理，未真机测 |
+| 长文字块中拖选，指针碰到底部工具栏或页面空白处时，选区跳到近千段之外 | 选区停在离指针最近的可见文字，已真机复测 6 个位置 |
+| 目录过大时，「粘贴路径并前往」对未列出的文件没有反应，与 P2-44 的提示不符 | 直接打开该文件，文件不存在时提示。已真机复测 |
+| 「继续加载」列出的项约 11 秒后被自动刷新丢掉，退回 20 万项 | 刷新沿用扩大后的上限。修复后真机 5 轮均保留 205,000 项，新增文件后显示 205,001 项 |
+| 应用内拖放在 Windows 真机上不可用：文件拖到文件夹时刚开始就结束，收不到 `dragenter`、`dragover`、`drop`。`wry` 0.58.2 的 `webview2/drag_drop.rs` 用只接受系统文件的处理替换了 WebView2 自带的拖放 | **未修，待用户定方案**。浏览器自动测试不经过该处理，因此未发现。使用同类拖放的「拖入画布」等入口可能同样受影响，未逐一测试 |
+
+- 真机已通过：分区框与单排顺序；2,000 段长文的英文与拼音输入、勾选、对齐、跨段删除、撤销重做、重启回读；Excel、Word 粘贴，27 列与超过 512 KiB；单块、整页、整本导出缺件；日期筛选；JSON 同名键；Markdown 大纲与多选加粗；粗斜体与链接往返；剪切部分失败、冲突时按 `Esc`、跳过、中途取消；跨盘时间与 `Zone.Identifier`；移动期间资源管理器复制的文件不被清掉；连续摘录五条；同文件双栏摘录。
+- 剪贴板被其他程序占用 25 秒时，WebView2 等其释放后写入，提示「已复制」与最终内容一致。真机未能触发「复制失败」，该提示只有单测。
+- 真机未测：另一个 OmniView 窗口中复制文件、Excel 图表。浏览器图片用相同剪贴板格式模拟，已通过。慢速共享、圣地亚哥时区、回收站读取故障、U 盘与网络盘没有条件。
+- 自测：每项都有修复前失败的用例。相关 Vitest 35 个文件 548 项中 546 项通过，`explorer.test.tsx` 的 2 项在并行时失败，单独运行该文件 27 项全过。新增浏览器场景 `phase2-canvas-select-past-dock` 通过，类型检查、架构与七语种通过。

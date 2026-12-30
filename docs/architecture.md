@@ -1,6 +1,6 @@
 # OmniView — 权威架构与契约规范 (`architecture.md`)
 
-> 本文档定义 **OmniView** 的核心抽象、数据结构、IPC 规范、SQLite Schema、插件协议与权益状态机。开发、优化及验收排期仅见 [Phase 1 总表](phase1-roadmap.md)。既有跨阶段接口、表结构与协议仅为冻结的技术约束，不产生开发任务。所有代码实现必须严格遵循本文档契约；遵循 [`AGENTS.md`](../AGENTS.md) 第 8 节，一切契约变更与方案实施前须先经用户（PM + 架构师 + QA）确认。
+> 本文档定义 **OmniView** 的核心抽象、数据结构、IPC 规范、SQLite Schema、插件协议与权益状态机。开发、优化及验收排期见 [Phase 2 总表](phase2-roadmap.md#order)。既有跨阶段接口、表结构与协议仅为冻结的技术约束，不产生开发任务。所有代码实现必须严格遵循本文档契约；遵循 [`AGENTS.md`](../AGENTS.md) 第 8 节，一切契约变更与方案实施前须先经用户（PM + 架构师 + QA）确认。
 
 ---
 
@@ -24,7 +24,7 @@ flowchart TD
     end
 
     Wiring["crates/omniview-wiring (极薄组装根 · 按平台注册 Providers / Extensions / Adapters)"]
-    FFI["crates/omniview-ffi (C ABI 桥接 · 11 个导出函数 · 尚无原生壳接入)"]
+    FFI["crates/omniview-ffi (C ABI 桥接 · 14 个导出函数 · 尚无原生壳接入)"]
     Engine["crates/omniview-engine (纯微内核 · 零具体 Viewer 依赖 · 会话/路由/事件总线/有界调度)"]
     Core["crates/omniview-core (PlatformHost · EventSink · CancelToken · ResourceUri · VfsPorts · DocumentProvider · Capability Facets · AnchorCoordinate · AppError)"]
     Vfs["crates/omniview-vfs (URI 路由: 现有 file:// · 预留 disk:// · content:// · https:// · archive://)"]
@@ -183,6 +183,9 @@ pub trait VfsAccessor: Send + Sync {
 
 /// Phase 2+ 原子写回端口：要求临时文件 + fsync + 原子替换，支持基于 LiveResourceStat 的外部冲突校验
 pub trait VfsWriter: Send + Sync {
+    /// 仅当目标不存在才一次性发布完整内容。重名返回 write_conflict。
+    fn create_atomic(&self, uri: &ResourceUri, bytes: &[u8]) -> Result<LiveResourceStat, AppError>;
+
     fn write_atomic(
         &self,
         uri: &ResourceUri,
@@ -324,7 +327,7 @@ pub struct RenderPixelBuffer {
 
 ### 2.3 跨阶段统一锚点 (`AnchorCoordinate`)
 
-Phase 1 阅读进度、Phase 2 PDF 批注、Phase 3 双链笔记与 Phase 4 AI RAG 溯源跳转**全部复用同一套坐标协议**：
+阅读进度、书签和 Phase 2 笔记摘录**复用同一套坐标协议**。来源发生变化时按 [ADR-026](adr/026-standard-anchors-for-excerpts.md) 处理回跳与歧义：
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -333,11 +336,12 @@ pub enum AnchorCoordinate {
     TextByteRange {
         start_byte: u64,
         end_byte: u64,
+        /// 从 0 起算；界面显示时加 1
         line_hint: Option<u64>,
     },
     PdfPageRect {
         page_index: u32,
-        /// 归一化坐标 [0.0, 1.0]，与 DPI/缩放无关
+        /// 归一化坐标 [0.0, 1.0]，与 DPI/缩放无关；`0,0,1,1` 表示整页
         x: f32,
         y: f32,
         w: f32,
@@ -374,6 +378,20 @@ pub enum AnchorCoordinate {
     },
 }
 ```
+
+#### 摘录卡片的锚点（ADR-026）
+
+`notes_append_doc_ref` 的 `anchor` 参数为 `AnchorCoordinate | null`，与阅读进度、书签写法相同。块内以 JSON 字符串保存，`doc_ref` 的 `schema_version` 为 2；版本 1 在读取、保存、导入和导出时转换，不做数据库迁移。保存时已知类型必须合法，未知类型原样保留。`office_paragraph` 的 `section_id` 取 `docx` 或 `slide`。
+
+`Custom` 的内置格式名，均从 0 起算：
+
+| `format` | `payload` | 用途 |
+| --- | --- | --- |
+| `omniview.text_line` | `{ line }` | 无法确定字节位置的文本行 |
+| `omniview.sheet_index` | `{ sheet_index, row, col }` | 旧卡片，只知道工作表序号 |
+| `omniview.legacy` | 旧锚点原文 | 无法解释的旧坐标，只打开文件 |
+
+来源内容变化后先跳到原位置。文本在前后 2,000 行内查找摘录，唯一匹配才移动；无法确认时提示位置可能不准确，不改写卡片。见 [ADR-026](adr/026-standard-anchors-for-excerpts.md)。
 
 #### 书签写意图（ADR-021）
 
@@ -638,11 +656,12 @@ pub struct AppError {
     - 文档关闭即取消：绑定到已打开文档的调用（`doc_invoke` 与资源读取，带不带 `request_id` 都算）另按 `doc_id` 登记；`doc_close` 与引擎销毁时取消该文档全部在途任务并注销其请求编号。查找会话与登记令牌在同一把会话表锁内完成，因此与关闭并发的调用要么被拒绝，要么被取消。
     - 系统级能力：`plugin_status(plugin_id)` / `plugin_install(plugin_id, local_source_uri?)` / `entitlement_status()` / `entitlement_apply_token(token_json)` / `entitlement_clear_token()` / `ad_slot_config()` / `prefs_get(key)` / `prefs_set(key, value)`
   - **轨道 A 历史预留名称（未实现、冻结，不属于当前 IPC 或排期）**：
-    - 统一编辑与导出（Phase 2/3）：`doc_apply_patch(doc_id, patch)` / `doc_undo(doc_id)` / `doc_redo(doc_id)` / `doc_save(doc_id, target_uri)` / `doc_export(doc_id, target_ext, out_uri)`
+    - 历史预留（非当前命令）：`doc_apply_patch` / `doc_undo` / `doc_redo` / `doc_save` / `doc_export`。当前只读会话不写回；文件管理、文本草稿与笔记分别使用 `fs_*`、`editor_*`、`notes_*`，见 [IPC 契约](ipc-contracts.md#phase2)。
     - VFS 与网页（Phase 3 / 长期插件）：`vfs_list_dir(uri)` / `vfs_stat(uri)` / `vfs_list_volumes()` / `web_fetch_preview(uri)`
     - 跨设备同步（Phase 3/4）：`sync_status()` / `sync_pair_device(...)` / `sync_trigger()` / `sync_pull_blob(file_id)`
   - **轨道 B（高易变格式与扩展动作统一分发）**：
-    - `doc_invoke(doc_id, action, payload, request_id)`：透传至 `DocumentSession::invoke`（及挂载在会话上的独立扩展如 `omniview-ext-text-insights`，其动作沿用 `text.*` 前缀），覆盖 `text.*`、`pdf.*`、`image.*`、`epub.*`、`office.*` 以及未来动态/隔离进程插件动作，**外壳层与 `omniview-ffi` 零样板扩张**。
+    - `doc_invoke(doc_id, action, payload, request_id)`：透传至 `DocumentSession::invoke`（及挂载在会话上的独立扩展如 `omniview-ext-text-insights`，其动作沿用 `text.*` 前缀），覆盖 `text.*`、`pdf.*`、`image.*`、`epub.*`、`office.*` 以及未来动态/隔离进程插件动作。无头 `domain_invoke` 支持 `fs` / `editor` / `notes` 及扩展 `DomainService`。桌面端 `editor` 使用下述专用命令，不经通用 JSON 出口。
+    - **Phase 2 无头领域与契约（ADR-023 / 024 / 025）**：`VfsFileOps`（创建/重命名/移动/复制/永久删除/回收站）、`omniview-editor-text`（轻量级编辑、原子写回、OCC Diff、`recovery/*.wal` 崩溃恢复）、`omniview-notes`（自由记事与无限画布、BLAKE3 CAS 外部附件、`.ovnote` 流式导出与有界无损导入、Markdown+附件导出）；SQLite 迁移演进至 `V007__notes_canvas.sql` 与只增不改 `V008__notes_sync_hygiene.sql`（`canvas_block_attachments` 软删除列、`canvas_block_refs.device_id`、`canvas_edges` 端点索引、`canvas_local_uri_bindings` 设备本地 URI 绑定表）。新增引擎事件：`ResourceMutated`、`FileOpProgress`、`DocumentContentSaved`、`NotesPageChanged`、`NotesTreeChanged`。
     - `office.project_sheet` 接受工作表序号、冻结行数、排序列与方向、各列包含条件，基于完整只读工作表快照返回可见行到物理行的映射及跨行合并阻断标记。映射只属于当前视图，不持久化。搜索、公式和保存位置使用物理行。
     - `office.projected_range` 接受 `{ window, physical_rows }`，窗口起始行为视图坐标，物理行列表不超过 500 行。返回与普通窗口相同的结构，单元格、行高、公式与合并信息按视图顺序排列。
     - `office.search_sheet` 为单表搜索原语：接受 `{ sheet_index, query, case_sensitive?, max_hits? }`，按物理行列顺序返回 `{ hits: [{ row, col, value }], total_hits, truncated }`。匹配对象是显示值（公式缓存值、日期/布尔/错误值的显示文本，错误值如 `#DIV/0!`），子串匹配、无整词模式；`value` 预览截断至 512 字符（匹配仍用完整显示值）。`max_hits` 省略默认 500、钳制到 1..=2000；`total_hits` 为该表完整计数，`truncated` 表示命中数超过返回条数。整簿跨表查找由前端逐表串行复用本原语渐进呈现（总上限 500，逐表传剩余配额；达上限且仍有未扫表时总数只是下界，界面按“至少”呈现）。搜索前先经观察句柄核对已接管来源版本，外部替换/删除/锁/权限以 `source_changed` / `missing` / `sharing_violation` / `access_denied` 透传，不把旧代次命中当当前结果。取消经 `request_id`：XLSX/XLSM/XLSB 流式扫描每 1024 格检查，冷表元数据加载与 XLS/ODS 密集解析（calamine 单次调用）无中途检查点，取消只能在调用返回后生效；搜索持有工作簿锁期间同文档其他操作排队。隐藏表判定以 calamine `sheets_metadata` 可见性为准（OOXML 元数据为回退），覆盖 XLSX/XLSM/XLSB/XLS/ODS。
@@ -661,7 +680,7 @@ pub struct AppError {
       - **边界**：单次扫描最多检查 200,000 个子项、保留 16 MiB 文件名，超出时 `scan_truncated` 为 `true`，当前图片仍按其位置列入。只缓存最近一个目录（至多 4 个顺序）；最后一个文档关闭或内存回收时释放。扫描与排序可取消，但请求开始后 250 ms 内的工作照常做完并保留（连续翻图时上一张图片的请求随文档关闭被取消，下一张图片马上要用同一份列表）；超过这一时限被取消的扫描作废，原有列表继续使用到下一次到期。
       - `image.list_siblings` 保留：返回按名称排序、以当前图片为中心的至多 2,000 项，由同一份列表供数。
     - `read_doc_asset(doc_id, sub_path, query, request_id)`：透传至 `AssetProvider::read_asset`，返回零拷贝 `AssetPayload { bytes: Arc<[u8]>, mime }`。
-      - **Markdown 源码复制**：`text/<doc_id>/md-source/<size>/<offset>/<length>` 只读当前 Markdown 会话的文本存储窗口，`size` 为已知的解压后大小，`length` 为 1～262144 字节。返回 `application/octet-stream`（8 字节小端内容修订号 + 窗口字节；`no-store`）。超界、短读或修订变化不得作为成功复制。视图保存行、行或片段的字节起点和 UTF-16 字符偏移；复制时才读取并按当前编码解码。
+             - **文本源码复制**：`text/<doc_id>/md-source/<size>/<offset>/<length>` 只读当前文本会话的存储窗口，适用于所有文本格式（路由名沿用最初的 Markdown 用途）。`size` 为已知的解压后大小，`length` 为 1～262144 字节。返回 `application/octet-stream`（8 字节小端内容修订号 + 窗口字节；`no-store`）。超界、短读或修订变化不得作为成功复制。视图保存行、行或片段的字节起点和 UTF-16 字符偏移；复制时才读取并按当前编码解码。
       - **Markdown 资产路由**：`text/<doc_id>/md-html` 返回已清洗的 `text/html; charset=utf-8` 原始字节（已移除 JSON 动作 `text.render_markdown`），带 `?req=<id>` 时渲染可被 `request_cancel` 中止；本地图片经 `omniview-asset://localhost/md-img/<doc_id>/<path>?up=N` 读取，`up` 为上溯的目录层数（[ADR-004](adr/004-markdown-parent-directory-images.md)）；远程 `https://` 图片由桌面 CSP 禁止直连，仅经显式逐 `(doc_id, host)` 授权后通过桌面壳 `/remote-img?doc_id=...&url=...`（WinHTTP 无 Cookie/无 Referer、阻断私网 IP、限 16 MiB 栅格 MIME）代理加载并在关标签时撤销。渲染缓存、源码行号、安全清洗（[ADR-003](adr/003-markdown-raw-html-and-remote-images.md)）、数学公式与阅读器性能约定见 [`markdown-reader.md`](markdown-reader.md)。
       - **图片资产路由**：`image/<doc_id>/sibling-view?uri=<同目录图片 URI>` 供前端在后台预解码邻图：先校验目标与当前文档同目录且为受支持的图片，瓦片图返回长边 1600 的预览 PNG，其余返回 `raw` 字节。可选参数 `max_px=<正整数像素数>` 是调用方单张可接受的解码像素上限：邻图为非瓦片的静态位图且像素数超过该值时，改为返回长边不超过 1600、像素数不超过预算的预览。经 I1 补充批准，不透明 JPEG 照片采用 quality=90 JPEG，其余栅格（含透明图）保持 PNG；均应用 EXIF 方向并保留 ICC，以 Prefetch 优先级经重解码闸门生成，可取消，进入按 MIME/尺寸/资源身份区分的共享预览缓存。SVG、动图和引擎不解码的 AVIF 仍返回 `raw`；不带 `max_px` 时行为不变。其余子路径（`raw`、`preview`、`thumb`、`copy-image`、`sibling-thumb`、`tile/<z>/<x>/<y>`）不受影响。
       - **EPUB 章节路由**（[ADR-006](adr/006-epub-chapter-transport-and-iframe-isolation.md)）：`epub.read_chapter` 只返回章节元数据；正文与出版社 CSS 经 `omniview-epub://<doc_id>/<spine_href>?ov=body`（`text/html; charset=utf-8`）与 `?ov=css`（`text/css; charset=utf-8`）读取，路径必须是本书 spine 条目，带 `Cache-Control: no-store`；书内资源仍为 `omniview-epub://<doc_id>/<archive_path>`。桌面阅读器把每个显示中的章节文档放进独立的 `sandbox="allow-same-origin allow-modals"` iframe（无脚本，书专用 CSP），父页面同源操作其 DOM。
@@ -669,6 +688,49 @@ pub struct AppError {
   - **桌面端 Tauri 壳 (`apps/desktop`)**：将核心命令 + `doc_invoke` 透传为 Tauri Commands；大位图、瓦片与内嵌资源严禁走 JSON Base64，强制通过 Tauri Custom Protocol（`omniview-asset://<viewer_kind>/<doc_id>/<sub_path>?...`、`omniview-epub://<doc_id>/<archive_path>[?ov=body|css]`）或原始字节流传输。
     - **前端状态订阅约定**（`store/appStore.ts`，Zustand）：组件只订阅自己显示的字段，禁止无选择器的 `useAppStore()`；外壳的标签列表用 `useAppStoreEq(s => s.tabs, sameShellTabs)`，只在 `doc_id` / `uri` / `viewer_kind` / `metadata` / `open_ms` 变化时更新，查看器保存阅读状态（`view_state`、`last_anchor`、`zoom_scale`）与后台哈希（`canonical_key`）不重绘外壳。写入值不变时 store 返回原状态（不通知订阅者）。现行工作区会话按打开的 URI 顺序、当前 URI 和固定 URI 集合的变化保存，另有关闭窗口及退出时的保存路径（见 [§3.3](#workspace-model)）。当前查看器由 memo 的 `ActiveViewerHost`（`key=doc_id`）承载：回调稳定，`tab` 取挂载时 store 中的最新对象，之后的保存不再传入——查看器只在挂载或切换文档时读取 `tab` 的保存状态。外壳插槽 Context 值记忆化；视口适配注册表的变化合并到微任务，仅当当前文档的适配能力或当前模式变化时外壳才重绘；命令面板关闭时不构建条目。回归测试 `__tests__/shellRenders.test.tsx` 用 React Profiler 统计外壳与查看器的渲染次数。
   - **未来原生壳（Apple SwiftUI / Android Compose / 其他系统）**：通过 `crates/omniview-ffi`（零三方依赖标准 C ABI，头文件 [`crates/omniview-ffi/include/omniview_ffi.h`](../crates/omniview-ffi/include/omniview_ffi.h)）直接调用同一套精简稳定核心接口（`omniview_engine_create` / `omniview_doc_open` / `omniview_doc_close` / `omniview_doc_invoke` / `omniview_provider_invoke` / `omniview_read_doc_asset` / `omniview_request_cancel`），所有入口强制空指针校验与 `catch_unwind`，直接接收 `OvBytes` 原始资产字节上屏，不经过 WebView，且不被桌面端 `apps/desktop` 链接。现状：共 11 个导出函数（另含 ABI 版本、内存释放与引擎销毁），尚未导出阅读状态、最近文件、书签、偏好、权益与插件命令，引擎创建复用桌面组装根 `create_desktop_engine`；接入原生壳前须补齐并经审批。
+
+<a id="notes-empty-trash"></a>
+**清空最近删除（`notes_empty_trash`，无参数，返回 `items_erased`、`files_removed`）**。同一写事务内抹除回收站内笔记本、分区、页面的标题，以及块正文、摘要、来源、连线标签和本机地址，墓碑行与 `deleted_at_hlc` 保留，离线设备重连后不会复活。已抹除的行以控制字符 `U+0001` 作标题标记，常规标题校验拒绝控制字符。列表、恢复和附件保护均跳过这些行。随后只删除仅由已抹除页面使用的受管文件；仍存在的页面用过的附件不删，包括其中已删除但可撤销的块。文件删除失败不回滚，下次清空时重试。链接的外部原件不受影响。发出 `NotesTreeChanged(trash_emptied)`。
+
+<a id="notes-backlinks"></a>
+**文件与笔记双向关联（[ADR-027](adr/027-file-and-notes-backlinks.md)）**。均不改表结构，不涉及回收站内容。
+
+| 命令 | 约定 |
+| :--- | :--- |
+| `notes_list_references` | 按地址、`fileId`（含已合并的旧标识）或 `canonicalKey` 查找使用该文件的卡片，最多 200 条，按页面修改时间排序 |
+| `notes_search_notebook` | `notebookId` 可空，空值搜索全部笔记本。命中含 `notebook_id`、`notebook_title` |
+| `notes_check_sources` | 检查一页各来源，更新本机 `source_missing`，不改变块的 `updated_at`。有变化时发出 `NotesPageChanged`。仅当文件不存在且所在盘符或共享根可访问时标为缺失，其他情况保持原状 |
+| `notes_relink_source` | 把同一来源的全部卡片或其中一张指向另一文件。内容与摘录时不同则不写入并返回 `content_differs`，`acceptDifferent` 为真时才更新。目标必须是存在的文件 |
+
+<a id="editor-frame"></a>
+#### 桌面编辑器正文传输与恢复（P2-49）
+
+`CoreCommandMap` 描述逻辑 DTO。[Rust 帧适配器](../crates/omniview-engine/src/engine/editor_frame.rs)与[前端解码器](../apps/desktop/src/services/editorFrame.ts)按生成的 `EDITOR_FRAME` 传输。桌面前后端须配套升级。以下九个命令只接受 `InvokeBody::Raw`，成功返回 `ipc::Response`，失败返回原有结构化 `AppError`。保存、另存、写 WAL 和比较须由持有草稿的窗口发起。打开或恢复后窗口已销毁则释放会话。
+
+帧为 ASCII `OVE1`、一个元数据段、零或多个正文段。每段先写 `u32` 小端字节长度，再写严格 UTF-8 字节。元数据为 JSON（≤256 KiB），请求从 DTO 移除 `initialText` / `content`，固定带一段正文（≤32 MiB，留出文件转 UTF-8 的空间）。响应元数据中被抽出的字段留空串，按下表顺序填回；响应整帧 ≤64 MiB。版本、长度、编码或段数异常均报错。文件与恢复正文的业务限额仍按原规则执行。
+
+| 命令 | 请求正文段 | 响应正文段 |
+| --- | --- | --- |
+| `editor_open_file`、`editor_create_draft` | 打开、恢复时为空；新建时为初始文本 | `content` |
+| `editor_save`、`editor_save_as` | 编辑正文 | 按 `conflict_diff` 行顺序取 `text`，无冲突时零段 |
+| `editor_diff_with_disk` | 编辑正文 | 按 `rows` 顺序取 `text` |
+| `editor_write_recovery` | 编辑正文 | 零段，元数据为 `null` |
+| `editor_validate_config` | 编辑正文 | 按 `diagnostics` 顺序取 `message` |
+| `editor_format_json`、`editor_render_markdown_preview` | 编辑正文 | 分别为 `formatted`、`html` |
+
+`editor_list_recoveries` 仅返回最近 32 项摘要（`draft_id`、`title`、`updated_at_ms`、`preview`）。V1 WAL 写入时从首个非空行生成 `preview`，折叠空白，至多 64 个 Unicode 标量值（含截断时的 `…`）。旧 V1 缺该字段返回空串，列举时不从正文补算预览。列表不返回完整正文或地址。
+
+`editor_create_draft` 指定 `recoveryDraftId` 时以该 V1 WAL 为准，一次读取并核对 ID、版本、长度和内容指纹，恢复地址、标题、编码、行尾与原冲突基线。旧 WAL 缺基线时不能用当前磁盘状态补齐覆盖许可。摘要不是完整性证明，读取失败不删除 WAL。恢复与丢弃同一 ID 互斥。`editor_discard_recovery`、`editor_close_draft` 仍用小 JSON。SQLite 不变，旧 V1 无需迁移。
+
+<a id="notes-export-result"></a>
+**笔记导出结果（P2-45）**：`notes_export_ovnote` 与 `notes_export_markdown_dir` 返回的 `NotesExportResult` 必含 `missing_assets`，即笔记引用了、但既未写入导出也不是外部引用的附件数，同一附件只计一次。大于 0 时导出仍为成功，由界面提示。
+
+<a id="canvas-delete-versions"></a>
+#### 独立分支画布删除前置条件（P2-31）
+
+`notes_save_page_patch` 的请求类型为 `NotesSavePagePatchArgs`。含删除操作的请求须提供 `expectedDeletes`，其中 `blocks` 与 `edges` 分别记录被删对象 ID 到读取时 `updated_at` 的映射。键集合须分别等于 `deleteBlockIds` 与 `deleteEdgeIds`，包含删除块时会级联删除的全部活动连线。同一 ID 在同种对象中只能删除一次，且不得同时更新。无删除操作可省略该字段。
+
+引擎拒绝缺少版本的删除请求。存储在同一 SQLite 写事务中检查页面归属、存活状态、版本和关联边集合，再执行变更。针对画布视图的连线写入还需两个端点在该页存活。任一冲突都回滚整批变更，界面保留工作副本并显示保存失败。仅在成功后发送页面变更通知。版本由现有列提供，时钟精度相同的并发变更也递增版本。
 
 ### 3.2 桌面壳平台命令：窗口、托盘与截图（ADR-002）
 
@@ -859,7 +921,8 @@ DTO 已按 [ADR-005](adr/005-rust-owned-ipc-contracts.md) 从 Rust 生成客户�
   PRAGMA synchronous = NORMAL;
   PRAGMA busy_timeout = 5000;
   ```
-- 迁移文件存放于 `crates/omniview-storage/migrations/VNNN__<name>.sql`（三位顺序编号），并在 `db.rs` 的 `MIGRATIONS` 数组与 `LATEST_SCHEMA_VERSION` 中登记；现有 `V001__init`、`V002__reading_view_state`、`V003__identity_hardening`、`V004__reading_order`、`V005__bookmark_carry`、`V006__bookmark_review_basis`。
+- 迁移文件存放于 `crates/omniview-storage/migrations/VNNN__<name>.sql`（三位顺序编号），在 [db.rs](../crates/omniview-storage/src/db.rs) 的 `MIGRATIONS` 与 `LATEST_SCHEMA_VERSION` 中登记。v0.4.0 支持至 V006；当前开发版至 V008。已有库先校验并以 `VACUUM INTO` 备份，待执行迁移和版本登记同事务提交，旧程序拒开更高版本。数据库备份不含外部附件、设备标识与恢复日志。
+- [V007](../crates/omniview-storage/migrations/V007__notes_canvas.sql) 新增笔记本、分区、页面、视口、块、边、附件、块附件关系、来源引用和块本机状态。`canvas_block_refs` 保存来源与锚点，受管文件在 `notes_assets/`。[V008](../crates/omniview-storage/migrations/V008__notes_sync_hygiene.sql) 补关系墓碑、引用设备、边索引和 `canvas_local_uri_bindings`，回填已有附件和来源的本机 URI。未修改 V001～V006 的业务表结构。
 - 迁移器以 `schema_migrations` 中的 `MAX(version)` 判断进度，所有待执行迁移在同一个 `IMMEDIATE` 事务内执行；升级已有数据库前先做完整性检查并 `VACUUM INTO` 备份；遇到比当前构建更新的库版本拒绝打开。
 - **只增不改**：已发布的迁移文件**严禁修改或复用编号**。迁移器只执行编号大于库内 `MAX(version)` 的文件，也不校验已执行文件的内容，改写旧文件不会作用于已升级的用户库，只会让新装与升级用户的表结构分叉。新表或新列一律新增下一个编号的迁移。CI 中 `tests/scripts/check_architecture.py` 校验迁移文件命名与连续编号、`MIGRATIONS` 逐一登记且版本号与文件名一致、`LATEST_SCHEMA_VERSION` 等于最新编号；已执行文件的内容是否被改动目前不做校验。
 
@@ -1125,7 +1188,7 @@ pub trait SyncTransport: Send + Sync {
 
 ## 9. 阶段验收入口
 
-当前只读阶段的完成条件、回归样本和实测口径见 [Phase 1 总表 · 验收标准](phase1-roadmap.md#acceptance)。工程硬性约束与验证命令见 [AGENTS.md](../AGENTS.md)。
+只读基线见 [Phase 1 验收标准](phase1-roadmap.md#acceptance)，当前验收入口见 [Phase 2 总表](phase2-roadmap.md#merge-checklist)。工程硬性约束与验证命令见 [AGENTS.md](../AGENTS.md)。
 
 ---
 

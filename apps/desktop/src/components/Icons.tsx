@@ -158,7 +158,7 @@ export function IconMoon({ size = 15, className = '' }: IconProps) {
 
 export function IconClose({ size = 12, className = '' }: IconProps) {
   return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" className={className} aria-hidden="true">
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" data-icon="close" className={className} aria-hidden="true">
       <path d="M4 4l8 8M12 4l-8 8" />
     </svg>
   );
@@ -384,7 +384,7 @@ export function IconFitPage({ size = 14, className = '' }: IconProps) {
 
 export function IconFilmstrip({ size = 14, className = '' }: IconProps) {
   return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
       <rect x="2" y="2.5" width="12" height="8" rx="1.2" />
       <rect x="2.2" y="12.2" width="3" height="2" rx="0.4" />
       <rect x="6.5" y="12.2" width="3" height="2" rx="0.4" />
@@ -395,7 +395,7 @@ export function IconFilmstrip({ size = 14, className = '' }: IconProps) {
 
 export function IconFlipH({ size = 13, className = '' }: IconProps) {
   return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
       <path d="M8 2.5v11" strokeDasharray="1.5 1.5" />
       <path d="M2.5 12 6 4v8H2.5z" />
       <path d="M13.5 12 10 4v8h3.5z" fill="currentColor" fillOpacity="0.2" />
@@ -405,7 +405,7 @@ export function IconFlipH({ size = 13, className = '' }: IconProps) {
 
 export function IconFlipV({ size = 13, className = '' }: IconProps) {
   return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
       <path d="M2.5 8h11" strokeDasharray="1.5 1.5" />
       <path d="M4 2.5 12 6H4V2.5z" />
       <path d="M4 13.5 12 10H4v3.5z" fill="currentColor" fillOpacity="0.2" />
@@ -415,7 +415,7 @@ export function IconFlipV({ size = 13, className = '' }: IconProps) {
 
 export function IconPixelGrid({ size = 13, className = '' }: IconProps) {
   return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
       <rect x="2.5" y="2.5" width="11" height="11" rx="1.2" />
       <path d="M6.2 2.5v11M9.8 2.5v11M2.5 6.2h11M2.5 9.8h11" />
     </svg>
@@ -424,7 +424,7 @@ export function IconPixelGrid({ size = 13, className = '' }: IconProps) {
 
 export function IconCopy({ size = 13, className = '' }: IconProps) {
   return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
       <rect x="5.2" y="5.2" width="8.3" height="8.3" rx="1.3" />
       <path d="M3.3 10.8H3a1.2 1.2 0 0 1-1.2-1.2V3A1.2 1.2 0 0 1 3 1.8h6.6A1.2 1.2 0 0 1 10.8 3v.3" />
     </svg>
@@ -437,7 +437,7 @@ export function IconImageTune({ size = 14, className = '' }: IconProps) {
 
 export function IconEyedropper({ size = 13, className = '' }: IconProps) {
   return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
       <path d="m10.8 2.4 2.8 2.8-1.5 1.5-2.8-2.8 1.5-1.5z" />
       <path d="m9.3 3.9 2.8 2.8-6.3 6.3-2.9.6.6-2.9 5.8-6.8z" />
     </svg>
@@ -463,7 +463,7 @@ export function IconPause({ size = 12, className = '' }: IconProps) {
 
 export function IconSort({ size = 13, className = '' }: IconProps) {
   return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" className={className} aria-hidden="true">
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" className={className} aria-hidden="true">
       <path d="M2.5 4.2h11M4.5 8h7M6.5 11.8h3" />
     </svg>
   );
@@ -471,7 +471,7 @@ export function IconSort({ size = 13, className = '' }: IconProps) {
 
 export function IconPrint({ size = 13, className = '' }: IconProps) {
   return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
       <path d="M4.5 5.5V2.5h7v3M4.5 11.5H3a1.2 1.2 0 0 1-1.2-1.2V7A1.2 1.2 0 0 1 3 5.8h10A1.2 1.2 0 0 1 14.2 7v3.3a1.2 1.2 0 0 1-1.2 1.2h-1.5" />
       <rect x="4.5" y="9.5" width="7" height="4" rx="0.6" />
     </svg>
@@ -480,7 +480,7 @@ export function IconPrint({ size = 13, className = '' }: IconProps) {
 
 export function IconLayout({ size = 14, className = '' }: IconProps) {
   return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
       <rect x="2.2" y="2.2" width="11.6" height="11.6" rx="1.6" />
       <path d="M8 2.2v11.6M2.2 8h5.8" />
     </svg>
@@ -489,7 +489,7 @@ export function IconLayout({ size = 14, className = '' }: IconProps) {
 
 export function IconNotes({ size = 14, className = '' }: IconProps) {
   return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
       <rect x="2.5" y="2.2" width="11" height="11.6" rx="1.4" />
       <path d="M5 5.5h6M5 8.2h6M5 10.9h3.8" />
     </svg>
@@ -498,7 +498,7 @@ export function IconNotes({ size = 14, className = '' }: IconProps) {
 
 export function IconMinus({ size = 13, className = '' }: IconProps) {
   return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" className={className} aria-hidden="true">
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" className={className} aria-hidden="true">
       <path d="M3.5 8h9" />
     </svg>
   );
@@ -506,7 +506,7 @@ export function IconMinus({ size = 13, className = '' }: IconProps) {
 
 export function IconBookmark({ size = 14, className = '' }: IconProps) {
   return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
       <path d="M4 2.5h8a1 1 0 0 1 1 1v10.2l-5-3.1-5 3.1V3.5a1 1 0 0 1 1-1Z" />
     </svg>
   );
@@ -538,7 +538,7 @@ export function IconWinClose({ size = 11, className = '' }: IconProps) {
 
 export function IconPin({ size = 13, className = '' }: IconProps) {
   return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
       <path d="M9.8 2.2l4 4-1.8 1.2-1.8 1.8.4 2.4-1.2 1.2-3.2-3.2L3 12.8l-.8-.8 3.2-3.2-3.2-3.2 1.2-1.2 2.4.4 1.8-1.8 1.2-1.8Z" />
     </svg>
   );
@@ -563,7 +563,7 @@ export function IconKeyboard({ size = 13, className = '' }: IconProps) {
 
 export function IconArrowLeft({ size = 13, className = '' }: IconProps) {
   return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className={`ov-dir-glyph ${className}`} aria-hidden="true">
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={`ov-dir-glyph ${className}`} aria-hidden="true">
       <path d="M13 8H3.5M7.5 4L3.2 8l4.3 4" />
     </svg>
   );
@@ -571,7 +571,7 @@ export function IconArrowLeft({ size = 13, className = '' }: IconProps) {
 
 export function IconArrowRight({ size = 13, className = '' }: IconProps) {
   return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className={`ov-dir-glyph ${className}`} aria-hidden="true">
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={`ov-dir-glyph ${className}`} aria-hidden="true">
       <path d="M3 8h9.5M8.5 4l4.3 4-4.3 4" />
     </svg>
   );
@@ -579,7 +579,7 @@ export function IconArrowRight({ size = 13, className = '' }: IconProps) {
 
 export function IconArrowUp({ size = 13, className = '' }: IconProps) {
   return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
       <path d="M8 13V3.5M4 7.5L8 3.2l4 4.3" />
     </svg>
   );
@@ -587,7 +587,7 @@ export function IconArrowUp({ size = 13, className = '' }: IconProps) {
 
 export function IconRefresh({ size = 13, className = '' }: IconProps) {
   return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
       <path d="M13 8a5 5 0 1 1-1.5-3.57L13 6" />
       <path d="M13 2.5V6h-3.5" />
     </svg>
@@ -596,7 +596,7 @@ export function IconRefresh({ size = 13, className = '' }: IconProps) {
 
 export function IconChevronDown({ size = 12, className = '' }: IconProps) {
   return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
       <path d="M4 6l4 4 4-4" />
     </svg>
   );
@@ -604,7 +604,7 @@ export function IconChevronDown({ size = 12, className = '' }: IconProps) {
 
 export function IconFilter({ size = 13, className = '' }: IconProps) {
   return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
       <path d="M2.2 3.2h11.6l-4.4 5.2v4.1l-2.8-1.4V8.4L2.2 3.2Z" />
     </svg>
   );
@@ -612,7 +612,7 @@ export function IconFilter({ size = 13, className = '' }: IconProps) {
 
 export function IconSliders({ size = 13, className = '' }: IconProps) {
   return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
       <path d="M2.5 4h7M12.5 4h1M2.5 8h2M7.5 8h6M2.5 12h6M11.5 12h2" />
       <circle cx="11" cy="4" r="1.4" />
       <circle cx="6" cy="8" r="1.4" />
@@ -623,7 +623,7 @@ export function IconSliders({ size = 13, className = '' }: IconProps) {
 
 export function IconViewList({ size = 13, className = '' }: IconProps) {
   return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
       <path d="M5.5 4h8M5.5 8h8M5.5 12h8" />
       <circle cx="2.7" cy="4" r="0.8" fill="currentColor" stroke="none" />
       <circle cx="2.7" cy="8" r="0.8" fill="currentColor" stroke="none" />
@@ -673,7 +673,7 @@ export function IconDesktop({ size = 13, className = '' }: IconProps) {
 
 export function IconDownload({ size = 13, className = '' }: IconProps) {
   return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
       <path d="M8 2.5v7.5M5 7.2l3 3 3-3M2.8 12.8h10.4" />
     </svg>
   );
@@ -728,7 +728,7 @@ export function IconMonitor({ size = 13, className = '' }: IconProps) {
 
 export function IconMaximize({ size = 13, className = '' }: IconProps) {
   return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
       <path d="M9.5 2.5h4v4M6.5 13.5h-4v-4M13.5 2.5L9.2 6.8M2.5 13.5l4.3-4.3" />
     </svg>
   );
@@ -736,7 +736,7 @@ export function IconMaximize({ size = 13, className = '' }: IconProps) {
 
 export function IconMinimize({ size = 13, className = '' }: IconProps) {
   return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
       <path d="M13.5 6.5h-4v-4M2.5 9.5h4v4M9.5 6.5l4-4M6.5 9.5l-4 4" />
     </svg>
   );
@@ -762,6 +762,59 @@ export function IconFolderFilled({ size = 14, className = '' }: IconProps) {
         strokeWidth="1.2"
         strokeLinejoin="round"
       />
+    </svg>
+  );
+}
+
+export function IconFolderPlus({ size = 14, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d="M2 4.1A1.1 1.1 0 0 1 3.1 3h2.8l1.25 1.45h5.75A1.1 1.1 0 0 1 14 5.55v6.35A1.1 1.1 0 0 1 12.9 13H3.1A1.1 1.1 0 0 1 2 11.9V4.1Z" />
+      <path d="M8 6.8v4M6 8.8h4" />
+    </svg>
+  );
+}
+
+export function IconFilePlus({ size = 14, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d="M9.5 2H4.2A1.2 1.2 0 0 0 3 3.2v9.6A1.2 1.2 0 0 0 4.2 14h7.6a1.2 1.2 0 0 0 1.2-1.2V5.5L9.5 2Z" />
+      <path d="M9.5 2v3.5H13M8 7.5v4M6 9.5h4" />
+    </svg>
+  );
+}
+
+export function IconPencil({ size = 14, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d="M11.3 2.7a1.4 1.4 0 0 1 2 2L5.5 12.5 2.5 13.5l1-3 7.8-7.8Z" />
+    </svg>
+  );
+}
+
+export function IconTrash({ size = 14, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d="M2.5 4h11M6 4V2.5h4V4M4.5 4l.7 9a1 1 0 0 0 1 .9h3.6a1 1 0 0 0 1-.9l.7-9" />
+    </svg>
+  );
+}
+
+export function IconScissors({ size = 14, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <circle cx="4" cy="4.2" r="1.8" />
+      <circle cx="4" cy="11.8" r="1.8" />
+      <path d="M5.4 5.4 13 12.2M5.4 10.6 13 3.8" />
+    </svg>
+  );
+}
+
+export function IconClipboardPaste({ size = 14, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d="M5.8 2.5h4.4a.8.8 0 0 1 .8.8v1H5v-1a.8.8 0 0 1 .8-.8Z" />
+      <path d="M5 3.5H3.8A1.2 1.2 0 0 0 2.6 4.7v8.1A1.2 1.2 0 0 0 3.8 14h8.4a1.2 1.2 0 0 0 1.2-1.2V4.7a1.2 1.2 0 0 0-1.2-1.2H11" />
     </svg>
   );
 }
@@ -848,9 +901,10 @@ function resolveFileBadgeColor(ext?: string, viewerKind?: string): string {
 }
 
 function resolveFileBadgeFamily(ext?: string, viewerKind?: string):
-  'pdf' | 'epub' | 'image' | 'spreadsheet' | 'slides' | 'markdown' | 'config' | 'code' | 'office' | 'text' {
+  'pdf' | 'epub' | 'image' | 'spreadsheet' | 'slides' | 'markdown' | 'config' | 'code' | 'office' | 'canvas' | 'text' {
   const e = (ext ?? '').trim().toLowerCase().replace(/^\./, '');
   const k = (viewerKind ?? '').trim().toLowerCase();
+  if (k === 'canvas_page' || e === 'ovnote') return 'canvas';
   if (k === 'pdf' || e === 'pdf') return 'pdf';
   if (k === 'epub' || e === 'epub') return 'epub';
   if (
@@ -891,7 +945,7 @@ export function FileTypeBadgeIcon({
         viewBox="0 0 16 16"
         fill="none"
         stroke="currentColor"
-        strokeWidth="1.35"
+        strokeWidth="1.4"
         strokeLinecap="round"
         strokeLinejoin="round"
       >
@@ -911,6 +965,11 @@ export function FileTypeBadgeIcon({
             <rect x="2" y="2.4" width="12" height="11.2" rx="1.2" />
             <path d="M2 6.2h12M2 9.9h12M6.4 6.2v7.4" />
           </>
+        ) : family === 'canvas' ? (
+          <>
+            <rect x="2.6" y="2.2" width="10.8" height="11.6" rx="1.4" />
+            <path d="M5.4 2.2v11.6M7.6 6h3.6M7.6 8.8h2.6" />
+          </>
         ) : family === 'slides' ? (
           <>
             <rect x="1.8" y="2.6" width="12.4" height="8.8" rx="1.2" />
@@ -929,5 +988,148 @@ export function FileTypeBadgeIcon({
         )}
       </svg>
     </span>
+  );
+}
+
+export function IconCheck({ size = 14, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" data-icon="check" className={className} aria-hidden="true">
+      <path d="m3.2 8.4 3.1 3.1 6.5-6.8" />
+    </svg>
+  );
+}
+
+export function IconCheckSquare({ size = 16, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <rect x="2.2" y="2.2" width="11.6" height="11.6" rx="2" />
+      <path d="m5.2 8.2 1.9 1.9 3.7-4" />
+    </svg>
+  );
+}
+
+export function IconSave({ size = 16, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d="M3 2.5h8.2L13.5 4.8V13a.8.8 0 0 1-.8.8H3.3a.8.8 0 0 1-.8-.8V3.3a.8.8 0 0 1 .5-.8Z" />
+      <path d="M5.2 2.5v3.4h4.8V2.5M4.8 13.8V9.4h6.4v4.4" />
+    </svg>
+  );
+}
+
+export function IconUndo({ size = 16, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d="M5.6 3.2 2.2 6.6l3.4 3.4" />
+      <path d="M2.4 6.6h6.8a4 4 0 0 1 0 8H7.2" />
+    </svg>
+  );
+}
+
+export function IconRedo({ size = 16, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d="m10.4 3.2 3.4 3.4-3.4 3.4" />
+      <path d="M13.6 6.6H6.8a4 4 0 0 0 0 8h2" />
+    </svg>
+  );
+}
+
+export function IconLink({ size = 16, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d="M6.8 9.2a2.8 2.8 0 0 0 4 0l2-2a2.8 2.8 0 0 0-4-4L7.7 4.3" />
+      <path d="M9.2 6.8a2.8 2.8 0 0 0-4 0l-2 2a2.8 2.8 0 0 0 4 4l1.1-1.1" />
+    </svg>
+  );
+}
+
+export function IconMic({ size = 16, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <rect x="5.6" y="1.8" width="4.8" height="7.4" rx="2.4" />
+      <path d="M3.4 7.6a4.6 4.6 0 0 0 9.2 0M8 12.2v2.2M5.6 14.4h4.8" />
+    </svg>
+  );
+}
+
+export function IconConnect({ size = 16, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <circle cx="3.2" cy="12.2" r="1.8" />
+      <circle cx="12.8" cy="3.8" r="1.8" />
+      <path d="M5 12.2c3.2 0 2.8-8.4 6-8.4" />
+    </svg>
+  );
+}
+
+export function IconGrid({ size = 16, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <rect x="2" y="2" width="12" height="12" rx="1.6" />
+      <path d="M6 2v12M10 2v12M2 6h12M2 10h12" />
+    </svg>
+  );
+}
+
+export function IconQuote({ size = 16, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d="M6.6 5.2H4a1.6 1.6 0 0 0-1.6 1.6v1.6A1.6 1.6 0 0 0 4 10h1.2v1.2A1.6 1.6 0 0 1 3.6 12.8" />
+      <path d="M13.2 5.2h-2.6A1.6 1.6 0 0 0 9 6.8v1.6a1.6 1.6 0 0 0 1.6 1.6h1.2v1.2a1.6 1.6 0 0 1-1.6 1.6" />
+    </svg>
+  );
+}
+
+export function IconNotebook({ size = 16, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <rect x="3" y="2" width="10.5" height="12" rx="1.6" />
+      <path d="M6 2v12M1.8 5.2h2M1.8 8h2M1.8 10.8h2" />
+    </svg>
+  );
+}
+
+export function IconExport({ size = 16, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d="M8 10.2V2.4M8 2.4 5.2 5.2M8 2.4l2.8 2.8" />
+      <path d="M2.6 9.8v2.6a1.4 1.4 0 0 0 1.4 1.4h8a1.4 1.4 0 0 0 1.4-1.4V9.8" />
+    </svg>
+  );
+}
+
+export function IconSplitPreview({ size = 16, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <rect x="2" y="2.8" width="12" height="10.4" rx="1.4" />
+      <path d="M8 2.8v10.4M4 6h2.2M4 8.4h2.2M9.8 6h2.4M9.8 8.4h2M9.8 10.6h2.2" />
+    </svg>
+  );
+}
+
+export function IconBraces({ size = 16, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d="M5.6 2.8c-1.2 0-1.6.7-1.6 1.8v1.8c0 .8-.5 1.6-1.4 1.6.9 0 1.4.8 1.4 1.6v1.8c0 1.1.4 1.8 1.6 1.8" />
+      <path d="M10.4 2.8c1.2 0 1.6.7 1.6 1.8v1.8c0 .8.5 1.6 1.4 1.6-.9 0-1.4.8-1.4 1.6v1.8c0 1.1-.4 1.8-1.6 1.8" />
+    </svg>
+  );
+}
+
+export function IconSaveAs({ size = 16, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d="M3 2.5h7.6L13 4.9V8.5M3 13.5h5.2M3 2.5a.8.8 0 0 0-.5.8v9.4c0 .4.3.8.5.8" />
+      <path d="M5.2 2.5v3h4.5v-3M10.2 11.4l2.4-2.4 1.4 1.4-2.4 2.4-1.8.4.4-1.8Z" />
+    </svg>
+  );
+}
+
+export function IconAlignLeft({ size = 16, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d="M2.5 3.5h11M2.5 7.5h7M2.5 11.5h9" />
+    </svg>
   );
 }

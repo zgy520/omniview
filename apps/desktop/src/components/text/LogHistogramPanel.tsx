@@ -2,6 +2,8 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEven
 import { useTranslation } from 'react-i18next';
 import type { TextTimeHistogramResponse, TimeHistogramBucket } from '../../types/engine';
 
+import { IconClose } from '../Icons';
+
 export type HistogramFocusMode = 'all' | 'error' | 'error_warn';
 
 interface LogHistogramPanelProps {
@@ -353,7 +355,7 @@ export const LogHistogramPanel = memo(function LogHistogramPanel({
               onClick={onClearRange}
               className="rounded-full border border-[var(--ov-border)] bg-[var(--ov-accent-soft)] px-2 py-0.5 text-[11px] text-[var(--ov-fg)] hover:opacity-85"
             >
-              {t('text_viewer.histogram_clear_range')} ×
+              <span className="inline-flex items-center gap-1">{t('text_viewer.histogram_clear_range')} <IconClose size={10} /></span>
             </button>
           )}
           <button
@@ -362,7 +364,7 @@ export const LogHistogramPanel = memo(function LogHistogramPanel({
             aria-label={t('text_viewer.search_close')}
             className="ov-btn-ghost px-1.5 text-sm leading-none"
           >
-            ×
+            <IconClose size={12} />
           </button>
         </div>
       </div>

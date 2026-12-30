@@ -1,20 +1,26 @@
 mod asset;
 mod bookmarks;
+mod domain;
+mod editor;
+pub mod editor_frame;
 mod event_bus;
 pub mod explorer;
+mod fs_ops;
 mod history;
 pub mod ipc;
 #[cfg(test)]
 mod kernel_tests;
+mod notes;
 #[cfg(test)]
 pub(crate) mod kernel_tests_support {
-    pub(crate) use super::kernel_tests::{MockProvider, NullSink};
+    pub(crate) use super::kernel_tests::{InMemoryStorage, MockProvider, NullSink};
 }
 mod plugin;
 mod registry;
 mod resource_status;
 
 pub use asset::{parse_asset_uri_path, parse_epub_resource_route};
+pub use domain::DomainInvokeArgs;
 pub use event_bus::DomainEventBus;
 pub use explorer::{
     ExplorerFilterKind, ExplorerItem, ExplorerLocateResult, ExplorerLocations, ExplorerLookupArgs,
@@ -26,6 +32,13 @@ pub use explorer::{
     ExplorerSnapshotWindow, ExplorerSnapshotWindowArgs, ExplorerSortKey, ExplorerSortState,
     EXPLORER_LOCATIONS_COMMAND,
 };
+pub use fs_ops::{
+    FsArchiveStatus, FsCompressZipArgs, FsCompressZipResult, FsCreateDirArgs, FsCreateFileArgs,
+    FsDeleteArgs, FsDeleteFailure, FsDeleteResult, FsDeleteStatus, FsEntryResult, FsExtractZipArgs,
+    FsExtractZipResult, FsRenameArgs, FsTransferArgs, FsTransferConflict, FsTransferConflictPolicy,
+    FsTransferFailure, FsTransferItemResult, FsTransferMode, FsTransferResult, FsTransferStatus,
+};
+pub use notes::parse_notes_asset_route;
 pub use registry::ProviderRegistry;
 
 use crate::fingerprint::{
@@ -58,6 +71,52 @@ struct PluginHostResolverBridge(Arc<dyn PluginHostPort>);
 impl PluginResolver for PluginHostResolverBridge {
     fn resolve_verified_entry(&self, plugin_id: &str) -> Result<PathBuf, AppError> {
         self.0.resolve_verified_entry(plugin_id)
+    }
+}
+
+struct TextEditorDomainSubscriber(Arc<dyn omniview_core::TextEditorPort>);
+
+impl DomainEventSubscriber for TextEditorDomainSubscriber {
+    fn on_event(&self, event: &DomainEvent) {
+        if let DomainEvent::ResourceMutated {
+            mutation,
+            uri,
+            target_uri,
+            is_dir,
+            ..
+        } = event
+        {
+            self.0
+                .on_resource_mutated(*mutation, uri, target_uri.as_ref(), *is_dir);
+        }
+    }
+}
+
+struct NotesDomainSubscriber {
+    notes: Arc<dyn omniview_core::NotesPort>,
+    sink: Arc<dyn EventSink>,
+}
+
+impl DomainEventSubscriber for NotesDomainSubscriber {
+    fn on_event(&self, event: &DomainEvent) {
+        if let DomainEvent::ResourceMutated {
+            mutation,
+            uri,
+            target_uri,
+            is_dir,
+            ..
+        } = event
+        {
+            for page_id in
+                self.notes
+                    .on_resource_mutated(*mutation, uri, target_uri.as_ref(), *is_dir)
+            {
+                self.sink.emit(EngineEvent::NotesPageChanged {
+                    page_id,
+                    source_view_id: None,
+                });
+            }
+        }
     }
 }
 
@@ -396,11 +455,15 @@ pub struct EngineBuilder {
     vfs: Arc<VfsRouter>,
     memory_vfs: MemoryVfsProvider,
     storage: Arc<dyn StoragePort>,
+    notes_storage: Option<Arc<dyn omniview_core::NotesStoragePort>>,
     logger: Arc<SanitizedLogger>,
     clock: Arc<HlcClock>,
     plugin_host: Arc<dyn PluginHostPort>,
     entitlement: Arc<EntitlementService>,
     providers: ProviderRegistry,
+    domain_services: HashMap<String, Arc<dyn omniview_core::DomainService>>,
+    text_editor: Option<Arc<dyn omniview_core::TextEditorPort>>,
+    notes: Option<Arc<dyn omniview_core::NotesPort>>,
     event_bus: Arc<DomainEventBus>,
     scheduler: Arc<WorkScheduler>,
     collation: Arc<CollationService>,
@@ -423,7 +486,10 @@ impl EngineBuilder {
 
         let app_data_uri = host.app_data_dir_uri()?;
         let db_path = uri_to_local_path(&app_data_uri)?.join("omniview.db");
-        let storage: Arc<dyn StoragePort> = Arc::new(StorageRepo::open(&db_path)?);
+        let storage_repo = Arc::new(StorageRepo::open(&db_path)?);
+        let storage: Arc<dyn StoragePort> = Arc::clone(&storage_repo) as Arc<dyn StoragePort>;
+        let notes_storage: Option<Arc<dyn omniview_core::NotesStoragePort>> =
+            Some(Arc::clone(&storage_repo) as Arc<dyn omniview_core::NotesStoragePort>);
 
         let log_dir_uri = host.log_dir_uri()?;
         let log_dir = uri_to_local_path(&log_dir_uri)?;
@@ -449,11 +515,15 @@ impl EngineBuilder {
             vfs: Arc::new(router),
             memory_vfs,
             storage,
+            notes_storage,
             logger,
             clock,
             plugin_host,
             entitlement,
             providers: ProviderRegistry::new(),
+            domain_services: HashMap::new(),
+            text_editor: None,
+            notes: None,
             event_bus: Arc::new(DomainEventBus::new()),
             scheduler: Arc::new(WorkScheduler::new(
                 std::thread::available_parallelism()
@@ -493,6 +563,48 @@ impl EngineBuilder {
         Arc::clone(&self.vfs) as Arc<dyn VfsAccessor>
     }
 
+    /// Exposes the headless filesystem port for the lightweight text editor crate.
+    pub fn editor_fs_port(&self) -> Arc<dyn omniview_core::EditorFsPort> {
+        Arc::new(editor::VfsEditorFsAdapter::new(Arc::clone(&self.vfs)))
+    }
+
+    /// Exposes the platform app-data directory URI (used for crash-recovery WAL isolation).
+    pub fn app_data_dir_uri(&self) -> Result<ResourceUri, AppError> {
+        self.host.app_data_dir_uri()
+    }
+
+    /// Injects the headless lightweight text editor port (wired in `omniview-wiring`).
+    pub fn with_text_editor(mut self, text_editor: Arc<dyn omniview_core::TextEditorPort>) -> Self {
+        self.text_editor = Some(text_editor);
+        self
+    }
+
+    /// Exposes the SQLite-backed notes storage port for `omniview-notes` assembly.
+    pub fn notes_storage_port(&self) -> Option<Arc<dyn omniview_core::NotesStoragePort>> {
+        self.notes_storage.as_ref().map(Arc::clone)
+    }
+
+    /// Exposes the VFS-backed CAS / range-streaming port for `omniview-notes`.
+    pub fn notes_cas_port(&self) -> Arc<dyn omniview_core::NotesCasPort> {
+        Arc::new(notes::VfsNotesCasAdapter::new(Arc::clone(&self.vfs)))
+    }
+
+    /// Exposes the host device identifier for HLC-tagged records.
+    pub fn device_id(&self) -> String {
+        self.host.device_id().to_string()
+    }
+
+    /// Exposes the shared HLC clock.
+    pub fn hlc_clock(&self) -> Arc<HlcClock> {
+        Arc::clone(&self.clock)
+    }
+
+    /// Injects the headless free-form notes & infinite canvas port (wired in `omniview-wiring`).
+    pub fn with_notes(mut self, notes: Arc<dyn omniview_core::NotesPort>) -> Self {
+        self.notes = Some(notes);
+        self
+    }
+
     /// Exposes the plugin resolver port so composition roots can inject it into plugin-backed providers (e.g. PDF).
     pub fn plugin_resolver(&self) -> Arc<dyn PluginResolver> {
         Arc::new(PluginHostResolverBridge(Arc::clone(&self.plugin_host)))
@@ -520,7 +632,27 @@ impl EngineBuilder {
         self
     }
 
+    /// Registers a pluggable [`omniview_core::DomainService`] handled via `domain_invoke`.
+    pub fn register_domain_service(
+        mut self,
+        service: Arc<dyn omniview_core::DomainService>,
+    ) -> Self {
+        self.domain_services
+            .insert(service.domain_id().to_string(), service);
+        self
+    }
+
     pub fn build(self) -> OmniViewEngine {
+        if let Some(editor) = self.text_editor.as_ref() {
+            self.event_bus
+                .subscribe(Arc::new(TextEditorDomainSubscriber(Arc::clone(editor))));
+        }
+        if let Some(notes) = self.notes.as_ref() {
+            self.event_bus.subscribe(Arc::new(NotesDomainSubscriber {
+                notes: Arc::clone(notes),
+                sink: Arc::clone(&self.sink),
+            }));
+        }
         OmniViewEngine {
             host: self.host,
             sink: self.sink,
@@ -532,9 +664,13 @@ impl EngineBuilder {
             plugin_host: self.plugin_host,
             entitlement: self.entitlement,
             providers: self.providers,
+            domain_services: self.domain_services,
+            text_editor: self.text_editor,
+            notes: self.notes,
             event_bus: self.event_bus,
             scheduler: self.scheduler,
             next_doc_id: AtomicU64::new(1),
+            next_mutation_op_id: AtomicU64::new(1),
             sessions: Arc::new(Mutex::new(HashMap::new())),
             recent_closed_files: Arc::new(Mutex::new(VecDeque::with_capacity(32))),
             tasks: Arc::new(Mutex::new(TaskCancelRegistry::default())),
@@ -545,7 +681,8 @@ impl EngineBuilder {
             explorer: Mutex::new(explorer::ExplorerState::default()),
             explorer_io: explorer::ExplorerIoGate::new(),
             explorer_thumb_io: explorer::ExplorerIoGate::with_capacity(2, 32),
-            explorer_search_io: explorer::ExplorerIoGate::with_capacity(1, 2),
+            explorer_search_io: explorer::ExplorerIoGate::with_capacity(2, 2),
+            fs_io: explorer::ExplorerIoGate::with_capacity(2, 8),
         }
     }
 }
@@ -561,9 +698,13 @@ pub struct OmniViewEngine {
     plugin_host: Arc<dyn PluginHostPort>,
     entitlement: Arc<EntitlementService>,
     providers: ProviderRegistry,
+    domain_services: HashMap<String, Arc<dyn omniview_core::DomainService>>,
+    text_editor: Option<Arc<dyn omniview_core::TextEditorPort>>,
+    notes: Option<Arc<dyn omniview_core::NotesPort>>,
     pub(super) event_bus: Arc<DomainEventBus>,
     scheduler: Arc<WorkScheduler>,
     next_doc_id: AtomicU64,
+    next_mutation_op_id: AtomicU64,
     sessions: Arc<Mutex<HashMap<u64, OpenDocSession>>>,
     recent_closed_files: Arc<Mutex<VecDeque<(u64, String)>>>,
     tasks: Arc<Mutex<TaskCancelRegistry>>,
@@ -575,9 +716,12 @@ pub struct OmniViewEngine {
     explorer_io: Arc<explorer::ExplorerIoGate>,
     /// Dedicated thumbnail bulkhead so grid image loads never starve directory scans.
     explorer_thumb_io: Arc<explorer::ExplorerIoGate>,
-    /// EXP-17: recursive search has its own bulkhead (1 running) so it
-    /// can never occupy directory-scan or document capacity.
+    /// EXP-17: recursive search has its own bulkhead (2 running, at most 1 of
+    /// them remote) so it can never occupy directory-scan or document capacity.
     explorer_search_io: Arc<explorer::ExplorerIoGate>,
+    /// ADR-023: dedicated bounded bulkhead for structural file-management writes/transfers
+    /// so heavy copies or deletes never starve document rendering or directory browsing.
+    fs_io: Arc<explorer::ExplorerIoGate>,
 }
 
 impl Drop for OmniViewEngine {
@@ -1624,9 +1768,11 @@ fn preference_scope_for_key(key: &str) -> Result<PreferenceScope, AppError> {
         | "epub_typography_defaults"
         | "epub_search_prefs"
         | "epub_autoscroll_prefs"
-        | "structured_view_prefs" => PreferenceScope::GlobalSync,
+        | "structured_view_prefs"
+        | "editor.prefs" => PreferenceScope::GlobalSync,
         // Device-bound state: paths/session, consent, hotkeys, tool settings.
         "workspace_session"
+        | "notes.prefs"
         | "home.favorites"
         | "shortcuts.overrides"
         | "ad_privacy_consent"
@@ -1771,6 +1917,14 @@ mod registry_tests {
         );
         assert_eq!(
             preference_scope_for_key("home.favorites").unwrap(),
+            PreferenceScope::DeviceLocal
+        );
+        assert_eq!(
+            preference_scope_for_key("editor.prefs").unwrap(),
+            PreferenceScope::GlobalSync
+        );
+        assert_eq!(
+            preference_scope_for_key("notes.prefs").unwrap(),
             PreferenceScope::DeviceLocal
         );
         assert!(preference_scope_for_key("home.unknown").is_err());

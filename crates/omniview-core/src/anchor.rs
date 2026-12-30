@@ -9,8 +9,10 @@ pub enum AnchorCoordinate {
     TextByteRange {
         start_byte: u64,
         end_byte: u64,
+        /// Counted from zero, like every other line number in the engine.
         line_hint: Option<u64>,
     },
+    /// Normalized to the page. `0, 0, 1, 1` stands for the page as a whole.
     PdfPageRect {
         page_index: u32,
         x: f32,
@@ -52,6 +54,34 @@ pub const MAX_ANCHOR_STRING_BYTES: usize = 8 * 1024;
 pub const MAX_ANCHOR_PAYLOAD_BYTES: usize = 16 * 1024;
 
 impl AnchorCoordinate {
+    const KINDS: [&'static str; 8] = [
+        "text_byte_range",
+        "pdf_page_rect",
+        "epub_cfi",
+        "spreadsheet_cell",
+        "office_paragraph",
+        "media_timestamp",
+        "web_selection",
+        "custom",
+    ];
+
+    /// Reads an anchor stored as text. `None` is a kind this build does not know, which
+    /// callers must keep as it is. A known kind has to be complete and valid.
+    pub fn parse_stored(raw: &str) -> Result<Option<Self>, AppError> {
+        let bad = |_| AppError::internal("invalid_anchor");
+        let value: serde_json::Value = serde_json::from_str(raw).map_err(bad)?;
+        let known = value
+            .get("kind")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|kind| Self::KINDS.contains(&kind));
+        if !known {
+            return Ok(None);
+        }
+        let anchor: Self = serde_json::from_value(value).map_err(bad)?;
+        anchor.validate()?;
+        Ok(Some(anchor))
+    }
+
     /// Validates ranges and string sizes before an anchor is persisted or trusted.
     /// Returns a structured error (no user content echoed) on violation.
     pub fn validate(&self) -> Result<(), AppError> {
@@ -140,6 +170,20 @@ mod tests {
         assert!(encoded.contains("\"kind\":\"text_byte_range\""));
         let decoded: AnchorCoordinate = serde_json::from_str(&encoded).expect("deserialize anchor");
         assert_eq!(decoded, anchor);
+    }
+
+    #[test]
+    fn stored_anchors_of_unknown_kinds_are_not_errors() {
+        for kind in AnchorCoordinate::KINDS {
+            // An unlisted kind would read as unknown and skip validation.
+            let err = AnchorCoordinate::parse_stored(&format!(r#"{{"kind":"{kind}"}}"#));
+            assert!(err.is_err(), "{kind} has required fields");
+        }
+        assert_eq!(
+            AnchorCoordinate::parse_stored(r#"{"kind":"later"}"#).unwrap(),
+            None
+        );
+        assert!(AnchorCoordinate::parse_stored("{").is_err());
     }
 
     #[test]

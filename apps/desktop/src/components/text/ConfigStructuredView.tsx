@@ -1,8 +1,9 @@
 import { contributeContextMenuItems } from '../../utils/contextMenuContributions';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useTransientHint } from '../../hooks/useTransientHint';
+import { useCopyHint } from '../../hooks/useCopyHint';
 import { useStructuredSurface } from './structuredBookmarks';
+import { useExcerptItem } from './textExcerpt';
 import {
   parseConfigDocument,
   type ConfigEntry,
@@ -65,12 +66,13 @@ export function ConfigStructuredView({
   onJumpToSourceLine,
 }: ConfigStructuredViewProps) {
   const { t } = useTranslation('common');
+  const excerptItem = useExcerptItem();
   const [filterKind, setFilterKind] = useState<ConfigFilterKind>('all');
   const [query, setQuery] = useState('');
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const [revealAllSecrets, setRevealAllSecrets] = useState(false);
   const [revealedIds, setRevealedIds] = useState<Set<string>>(() => new Set());
-  const [copiedId, showCopied] = useTransientHint<string>(1200);
+  const [copyHint, copyText] = useCopyHint(1200);
 
   const model = useMemo(() => {
     if (rawText === null) return null;
@@ -104,11 +106,6 @@ export function ConfigStructuredView({
     if (collapsed.has(section.id)) setCollapsed(prev => { const next = new Set(prev); next.delete(section.id); return next; });
     return true;
   }, {scope: JSON.stringify([filterKind,query])});
-
-  const copyText = (id: string, text: string) => {
-    void navigator.clipboard?.writeText(text);
-    showCopied(id);
-  };
 
   if (tooLarge) {
     return (
@@ -286,6 +283,9 @@ export function ConfigStructuredView({
                               { id: 'config-path', label: t('text_viewer.cfg_copy_path'), run: () => copyText(`p-${entry.id}`, entry.fullPath) },
                               ...(!isMasked && entry.value ? [{ id: 'config-value', label: t('text_viewer.json_copy_value'),
                                 run: () => copyText(`v-${entry.id}`, entry.value) }] : []),
+                              // A hidden secret stays hidden: only its name goes to the canvas.
+                              ...excerptItem(!isMasked && entry.value ? `${entry.fullPath} = ${entry.value}` : entry.fullPath,
+                                { line: entry.lineNumber }),
                               { id: 'config-source', label: t('text_viewer.mode_source'), run: () => onJumpToSourceLine(entry.lineNumber) },
                             ])}
                             data-bm-line={entry.lineNumber}
@@ -353,8 +353,8 @@ export function ConfigStructuredView({
                                   onClick={() => copyText(`p-${entry.id}`, entry.fullPath)}
                                   className="ov-btn-ghost h-5 px-1.5 text-[10px]"
                                 >
-                                  {copiedId === `p-${entry.id}`
-                                    ? t('text_viewer.json_copied')
+                                  {copyHint?.key === `p-${entry.id}`
+                                    ? copyHint.label
                                     : t('text_viewer.cfg_copy_path')}
                                 </button>
                                 {entry.value && (
@@ -364,8 +364,8 @@ export function ConfigStructuredView({
                                     onClick={() => copyText(`v-${entry.id}`, entry.value)}
                                     className="ov-btn-ghost h-5 px-1.5 text-[10px]"
                                   >
-                                    {copiedId === `v-${entry.id}`
-                                      ? t('text_viewer.json_copied')
+                                    {copyHint?.key === `v-${entry.id}`
+                                      ? copyHint.label
                                       : t('text_viewer.md_copy_code')}
                                   </button>
                                 )}

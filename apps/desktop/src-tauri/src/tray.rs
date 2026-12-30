@@ -4,9 +4,14 @@
 //! not keep its own translations.
 
 use crate::commands::snapshot::launch_system_snapshot_overlay;
-use crate::state::{release_shell_resources, EVENT_QUIT_REQUESTED, MAIN_WINDOW_LABEL};
+use crate::state::{
+    release_shell_resources, EVENT_QUIT_REQUESTED, MAIN_WINDOW_LABEL, SNAPSHOT_OVERLAY_LABEL,
+};
 use omniview_core::AppError;
 use serde::Deserialize;
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 use tauri::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -17,8 +22,13 @@ const MENU_OPEN: &str = "tray-open";
 const MENU_SNAPSHOT: &str = "tray-snapshot";
 const MENU_QUIT: &str = "tray-quit";
 
-/// How long the frontend gets to save reading state after "Quit" before the shell exits anyway.
+/// How long the frontend gets to answer "Quit" before the shell exits anyway.
+/// Deferred immediately when any window has unsaved editor/canvas changes.
 const QUIT_WATCHDOG: Duration = Duration::from_secs(2);
+/// Generation counter so a `defer_quit` disarms any in-flight watchdog.
+static QUIT_GENERATION: AtomicU64 = AtomicU64::new(0);
+/// Tracks which windows still need to approve/flush during an active multi-window quit.
+static PENDING_QUIT_WINDOWS: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 /// Windows fades a clicked menu out; capturing at once could freeze it into the screenshot.
 const MENU_FADE_OUT: Duration = Duration::from_millis(250);
 
@@ -132,20 +142,92 @@ fn capture_from_tray(app: AppHandle) {
         });
 }
 
-/// Asks the frontend to save reading state and call `window_close`. The watchdog covers a
-/// WebView that can no longer answer, so "Quit" always ends the process.
-fn request_quit(app: &AppHandle) {
-    if app.get_webview_window(MAIN_WINDOW_LABEL).is_none() {
+/// Disarms any pending quit watchdog and brings the dirty window
+/// (falling back to the main window) to front so confirmation dialogs remain visible.
+/// Keeps `PENDING_QUIT_WINDOWS` intact so other windows still coordinate their decision.
+pub(crate) fn defer_quit(app: &AppHandle, window_label: &str) {
+    QUIT_GENERATION.fetch_add(1, Ordering::SeqCst);
+    if let Some(win) = app.get_webview_window(window_label) {
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+        return;
+    }
+    show_main_window(app);
+}
+
+/// Reports a window's decision during an active multi-window quit coordinator.
+/// Returns `true` if a coordinated quit was active and handled this report.
+pub(crate) fn report_quit_ready(app: &AppHandle, window_label: &str, accepted: bool) -> bool {
+    let mut exit_now = false;
+    let handled = {
+        let mut guard = PENDING_QUIT_WINDOWS
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if !accepted {
+            *guard = None;
+            QUIT_GENERATION.fetch_add(1, Ordering::SeqCst);
+            true
+        } else {
+            match guard.as_mut() {
+                Some(pending) => {
+                    pending.remove(window_label);
+                    if pending.is_empty() {
+                        *guard = None;
+                        exit_now = true;
+                    }
+                    true
+                }
+                None => false,
+            }
+        }
+    };
+    if exit_now {
+        QUIT_GENERATION.fetch_add(1, Ordering::SeqCst);
+        release_shell_resources(app);
+        app.exit(0);
+    }
+    handled
+}
+
+/// Clears a destroyed window from the pending quit set so closing it never hangs exit.
+pub(crate) fn remove_pending_quit_window(app: &AppHandle, window_label: &str) {
+    let _ = report_quit_ready(app, window_label, true);
+}
+
+/// Asks all open workspace windows to save reading state (or defer when dirty) before exiting.
+/// The watchdog covers a WebView that can no longer answer; `defer_quit` disarms it.
+pub(crate) fn request_quit(app: &AppHandle) {
+    let labels: Vec<String> = app
+        .webview_windows()
+        .into_keys()
+        .filter(|label| label != SNAPSHOT_OVERLAY_LABEL)
+        .collect();
+    if labels.is_empty() {
         release_shell_resources(app);
         app.exit(0);
         return;
     }
-    let _ = app.emit_to(MAIN_WINDOW_LABEL, EVENT_QUIT_REQUESTED, ());
+    *PENDING_QUIT_WINDOWS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = Some(labels.iter().cloned().collect());
+    let gen = QUIT_GENERATION
+        .fetch_add(1, Ordering::SeqCst)
+        .wrapping_add(1);
+    for label in &labels {
+        let _ = app.emit_to(label, EVENT_QUIT_REQUESTED, ());
+    }
     let app = app.clone();
     let _ = std::thread::Builder::new()
         .name("omniview-quit-watchdog".to_string())
         .spawn(move || {
             std::thread::sleep(QUIT_WATCHDOG);
+            if QUIT_GENERATION.load(Ordering::SeqCst) != gen {
+                return;
+            }
+            *PENDING_QUIT_WINDOWS
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = None;
             release_shell_resources(&app);
             app.exit(0);
         });

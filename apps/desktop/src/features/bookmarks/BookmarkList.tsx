@@ -3,6 +3,8 @@ import { useTranslation } from 'react-i18next';
 import type { DocBookmarkItem } from '../../types/core';
 import { BookmarkConfirmButton, BookmarkReviewHeader, type BookmarkReviewActions } from './BookmarkReview';
 
+import { IconClose } from '../../components/Icons';
+
 export interface BookmarkListActions {
   available: boolean;
   items: readonly DocBookmarkItem[];
@@ -37,7 +39,7 @@ export function BookmarkList({ actions, detail, canReveal, prefix = 'viewer', ad
       </button>
       {item.needs_review && <BookmarkConfirmButton id={item.id} disabled={!actions.available} onConfirm={actions.review.confirm} />}
       <button type="button" data-testid={`${prefix}-bookmark-delete-${item.id}`} aria-label={t('bookmarks.remove')}
-        disabled={!actions.available} onClick={() => actions.remove(item.id)} className="ov-btn-ghost shrink-0">×</button>
+        disabled={!actions.available} onClick={() => actions.remove(item.id)} className="ov-btn-ghost inline-flex shrink-0 items-center justify-center"><IconClose size={11} /></button>
     </li>)}</ul>;
   return <section aria-label={t('bookmarks.title')} className="flex min-h-0 min-w-0 flex-1 flex-col">
     <div className="flex shrink-0 flex-wrap justify-between gap-1 border-b border-[var(--ov-border-subtle)] p-2">

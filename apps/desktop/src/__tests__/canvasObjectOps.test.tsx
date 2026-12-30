@@ -1,0 +1,443 @@
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { I18nextProvider } from 'react-i18next';
+import type { CanvasBlockDto, CanvasEdgeDto, NotePageSnapshot } from '../generated/core';
+import { applyLocaleToDocument, defaultManifest, initI18nWithManifest } from '../i18n';
+import { NotesCanvasWorkspace } from '../components/canvas/NotesCanvasWorkspace';
+import {
+  buildClip,
+  clipToText,
+  instantiateClip,
+  parseClip,
+  serializeClip,
+  recallCopy,
+  rememberCopy,
+} from '../components/canvas/canvasClipboard';
+import { cellsToText, parseCells, pasteCells } from '../components/canvas/tableClipboard';
+import { rectContains, withFrameContents } from '../components/canvas/canvasFrames';
+import { constrainToAxis, resizeRect, snapToOthers } from '../components/canvas/canvasTransform';
+import { notesClient } from '../services/notesClient';
+import { takeContextMenuContributions } from '../utils/contextMenuContributions';
+
+vi.mock('../services/notesClient', () => ({
+  notesClient: {
+    listTree: vi.fn(),
+    ensureDefaultPage: vi.fn(),
+    loadPage: vi.fn(),
+    savePagePatch: vi.fn().mockResolvedValue(undefined),
+    renamePage: vi.fn(),
+  },
+}));
+
+const PAGE = 'pg-ops';
+
+function block(id: string, x: number, y: number, extra?: Partial<CanvasBlockDto>): CanvasBlockDto {
+  return {
+    id,
+    page_id: PAGE,
+    block_type: 'text',
+    x,
+    y,
+    w: 200,
+    h: 48,
+    z_index: 1,
+    payload_json: JSON.stringify({ text: `Note ${id}` }),
+    attachment_ids: [],
+    file_id: null,
+    canonical_key: null,
+    source_uri: null,
+    anchor_json: null,
+    source_missing: false,
+    fallback_text: null,
+    schema_version: 1,
+    updated_at: 100,
+    ...extra,
+  };
+}
+
+function edge(id: string, from: string, to: string): CanvasEdgeDto {
+  return {
+    id,
+    page_id: PAGE,
+    from_block_id: from,
+    to_block_id: to,
+    from_port: 'right',
+    to_port: 'left',
+    style_json: JSON.stringify({ curve: 'bezier' }),
+    label: null,
+    updated_at: 100,
+  };
+}
+
+const lockedPayload = (id: string) => JSON.stringify({ text: `Note ${id}`, locked: true });
+
+async function openPage(blocks: CanvasBlockDto[], edges: CanvasEdgeDto[] = []) {
+  const snap: NotePageSnapshot = {
+    page: { id: PAGE, section_id: 'sec-1', title: 'Ops', sort_order: 0, updated_at: 100 },
+    viewport: { x: 0, y: 0, zoom: 1 },
+    blocks,
+    edges,
+  };
+  vi.mocked(notesClient.listTree).mockResolvedValue({
+    notebooks: [{ id: 'nb-1', title: 'Notebook', sort_order: 0, updated_at: 100 }],
+    sections: [{ id: 'sec-1', notebook_id: 'nb-1', title: 'Notes', sort_order: 0, updated_at: 100 }],
+    pages: [snap.page],
+  });
+  vi.mocked(notesClient.loadPage).mockResolvedValue(snap);
+  const instance = await initI18nWithManifest(undefined, undefined, 'en');
+  applyLocaleToDocument(defaultManifest, 'en');
+  render(
+    <I18nextProvider i18n={instance}>
+      <NotesCanvasWorkspace viewId="v-ops" />
+    </I18nextProvider>,
+  );
+  await screen.findByTestId('notes-canvas-stage');
+}
+
+const root = () => screen.getByTestId('notes-canvas-stage-root');
+const stage = () => screen.getByTestId('notes-canvas-stage');
+const texts = () => screen.queryAllByTestId('canvas-block-text');
+const byId = (id: string) => document.querySelector<HTMLElement>(`[data-block-id="${id}"]`)!;
+
+function openMenu(id: string) {
+  takeContextMenuContributions();
+  fireEvent.contextMenu(byId(id));
+  return takeContextMenuContributions();
+}
+
+async function pick(items: ReturnType<typeof openMenu>, id: string) {
+  const item = items.find((i) => i.id === id);
+  expect(item).toBeDefined();
+  await act(async () => {
+    await item!.run();
+  });
+}
+
+describe('canvas object operations', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(notesClient.savePagePatch).mockResolvedValue(undefined);
+  });
+
+  it('deletes the whole multi-selection from the context menu and keeps locked blocks', async () => {
+    await openPage([
+      block('a', 0, 0),
+      block('b', 300, 0),
+      block('c', 600, 0, { payload_json: lockedPayload('c') }),
+    ]);
+    fireEvent.keyDown(root(), { key: 'a', ctrlKey: true });
+    await pick(openMenu('a'), 'canvas-block-delete');
+    expect(texts().map((el) => el.dataset.blockId)).toEqual(['c']);
+
+    fireEvent.click(screen.getByTestId('canvas-undo-btn'));
+    await waitFor(() => expect(texts()).toHaveLength(3));
+  });
+
+  it('acts on one block only when the right-click is outside the selection', async () => {
+    await openPage([block('a', 0, 0), block('b', 300, 0)]);
+    await pick(openMenu('b'), 'canvas-block-delete');
+    expect(texts().map((el) => el.dataset.blockId)).toEqual(['a']);
+  });
+
+  it('duplicates a multi-selection together with the connector between its blocks', async () => {
+    await openPage([block('a', 0, 0), block('b', 300, 0)], [edge('e1', 'a', 'b')]);
+    fireEvent.keyDown(root(), { key: 'a', ctrlKey: true });
+    await pick(openMenu('a'), 'canvas-block-duplicate');
+    expect(texts()).toHaveLength(4);
+    expect(screen.getAllByTestId('canvas-edge-path')).toHaveLength(2);
+  });
+
+  it('locks the whole multi-selection and offers no editing for locked blocks', async () => {
+    await openPage([block('a', 0, 0), block('b', 300, 0)]);
+    fireEvent.keyDown(root(), { key: 'a', ctrlKey: true });
+    await pick(openMenu('a'), 'canvas-block-lock');
+    expect(screen.getAllByTestId('canvas-block-lock-badge')).toHaveLength(2);
+
+    fireEvent.keyDown(root(), { key: 'Escape' });
+    expect(openMenu('a').map((i) => i.id)).not.toContain('canvas-block-edit');
+  });
+
+  it('never opens a locked note from the page title', async () => {
+    await openPage([block('a', 0, 0, { payload_json: lockedPayload('a') })]);
+    fireEvent.keyDown(screen.getByTestId('canvas-page-title-input'), { key: 'Enter' });
+    const editor = await screen.findByTestId('canvas-block-textarea');
+    expect(byId('a').contains(editor)).toBe(false);
+  });
+
+  it('leaves locked blocks in place when inserting space', async () => {
+    await openPage([
+      block('a', 0, 200),
+      block('b', 300, 200, { payload_json: lockedPayload('b') }),
+    ]);
+    fireEvent.click(screen.getByTestId('canvas-insert-space-toggle'));
+    fireEvent.mouseDown(stage(), { button: 0, clientX: 20, clientY: 100 });
+    fireEvent.mouseMove(stage(), { clientX: 20, clientY: 180 });
+    fireEvent.mouseUp(stage(), { button: 0, clientX: 20, clientY: 180 });
+    expect(byId('a').style.top).toBe('280px');
+    expect(byId('b').style.top).toBe('200px');
+  });
+
+  it('says so when "Paste here" cannot read the clipboard', async () => {
+    const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { readText: () => Promise.reject(new Error('denied')) },
+    });
+    try {
+      await openPage([]);
+      takeContextMenuContributions();
+      fireEvent.contextMenu(stage(), { clientX: 50, clientY: 50 });
+      await pick(takeContextMenuContributions(), 'canvas-paste-here');
+      expect(await screen.findByTestId('canvas-notice-error')).toHaveTextContent('Ctrl+V');
+    } finally {
+      if (original) Object.defineProperty(navigator, 'clipboard', original);
+      else Reflect.deleteProperty(navigator, 'clipboard');
+    }
+  });
+});
+
+describe('canvas frames, shapes, tables and connectors on the page', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(notesClient.savePagePatch).mockResolvedValue(undefined);
+  });
+
+  const drag = (from: [number, number], to: [number, number], target: Element = stage(), keys = {}) => {
+    fireEvent.mouseDown(target, { button: 0, clientX: from[0], clientY: from[1], ...keys });
+    fireEvent.mouseMove(stage(), { clientX: to[0], clientY: to[1], ...keys });
+    fireEvent.mouseUp(stage(), { button: 0, clientX: to[0], clientY: to[1], ...keys });
+  };
+
+  it('checks the exact copy including block count, encoded length and edge endpoints', () => {
+    const blocks = Array.from({ length: 2000 }, (_, i) =>
+      block(String(i), i, 0, { block_type: 'shape', payload_json: '{}' }));
+    const clip = buildClip(new Set(blocks.map(b => b.id)), blocks, [edge('e', '0', '1')], PAGE)!;
+    expect(parseClip(serializeClip(clip)!)?.blocks).toHaveLength(2000);
+    rememberCopy(clip, '');
+    expect(recallCopy('')).toBeNull();
+    expect(serializeClip({ ...clip, blocks: [...blocks, block('extra', 0, 0)] })).toBeNull();
+    expect(serializeClip({ ...clip, edges: [edge('bad', '1', 'missing')] })).toBeNull();
+    const large = JSON.stringify({ text: 'x'.repeat(500000) });
+    expect(serializeClip({ ...clip, blocks: blocks.slice(0, 34).map(b => ({ ...b, payload_json: large })) })).toBeNull();
+  });
+
+  it('keeps the selection when a cut cannot round-trip or write the clipboard', async () => {
+    await openPage([block('a', 0, 0)]);
+    fireEvent.keyDown(root(), { key: 'a', ctrlKey: true });
+    fireEvent.cut(root(), { clipboardData: { setData: () => { throw new Error('denied'); } } });
+    expect(await screen.findByTestId('canvas-notice-error')).toBeInTheDocument();
+    expect(texts()).toHaveLength(1);
+    fireEvent.paste(root(), { clipboardData: { getData: (type: string) => type === 'text/plain' ? 'fallback' : '{' } });
+    expect(texts()).toHaveLength(1);
+  });
+
+  it('copies with Ctrl+C data and pastes the blocks with their connector', async () => {
+    await openPage([block('a', 0, 0), block('b', 300, 0)], [edge('e1', 'a', 'b')]);
+    fireEvent.keyDown(root(), { key: 'a', ctrlKey: true });
+    const store = new Map<string, string>();
+    const clipboardData = {
+      setData: (type: string, value: string) => void store.set(type, value),
+      getData: (type: string) => store.get(type) ?? '',
+      files: [],
+      items: [],
+      types: [],
+    };
+    fireEvent.copy(root(), { clipboardData });
+    expect(store.get('text/plain')).toBe('Note a\n\nNote b');
+    fireEvent.paste(root(), { clipboardData });
+    expect(texts()).toHaveLength(4);
+    expect(screen.getAllByTestId('canvas-edge-path')).toHaveLength(2);
+
+    fireEvent.keyDown(root(), { key: 'a', ctrlKey: true });
+    fireEvent.cut(root(), { clipboardData });
+    expect(texts()).toHaveLength(0);
+  });
+
+  it('groups a selection in a frame that then carries it', async () => {
+    await openPage([block('a', 80, 80), block('b', 320, 80), block('far', 1000, 400)]);
+    fireEvent.mouseDown(byId('a'), { button: 0, shiftKey: true });
+    fireEvent.mouseUp(stage());
+    fireEvent.mouseDown(byId('b'), { button: 0, shiftKey: true });
+    fireEvent.mouseUp(stage());
+    fireEvent.keyDown(root(), { key: 'g', ctrlKey: true });
+    const title = await screen.findByTestId('canvas-frame-title-input');
+    fireEvent.change(title, { target: { value: 'Plan' } });
+    fireEvent.keyDown(title, { key: 'Enter' });
+    expect(screen.getByTestId('canvas-frame-title')).toHaveTextContent('Plan');
+
+    drag([100, 40], [180, 40], screen.getByTestId('canvas-frame-title').parentElement!);
+    expect(byId('a').style.left).toBe('160px');
+    expect(byId('b').style.left).toBe('400px');
+    expect(byId('far').style.left).toBe('1000px');
+  });
+
+  it('leaves the original in place when dragging with Alt', async () => {
+    await openPage([block('a', 0, 0)]);
+    drag([10, 10], [170, 10], byId('a'), { altKey: true });
+    expect(texts()).toHaveLength(2);
+    expect(byId('a').style.left).toBe('0px');
+    expect(texts().map((el) => el.style.left)).toContain('160px');
+  });
+
+  it('draws an arrow, then colors it', async () => {
+    await openPage([]);
+    fireEvent.click(screen.getByTestId('canvas-shape-arrow-btn'));
+    drag([100, 100], [300, 220]);
+    const shape = screen.getByTestId('canvas-block-shape');
+    expect([shape.style.left, shape.style.width, shape.style.height]).toEqual(['104px', '200px', '120px']);
+    const line = () => shape.querySelector('[data-shape-line]');
+    expect(line()).toHaveAttribute('x2', '200');
+    fireEvent.click(screen.getByTestId('canvas-style-color-red'));
+    expect(line()).toHaveAttribute('stroke', 'var(--ov-tc-red)');
+  });
+
+  it('rejects overflowing cell ranges before changing any cells', () => {
+    const rows = [['keep']];
+    expect(pasteCells(rows, { row: 199, col: 25 }, [['a', 'b'], ['c', 'd']])).toBeNull();
+    expect(pasteCells(rows, { row: 199, col: 25 }, [['last']])?.[199][25]).toBe('last');
+    expect(rows).toEqual([['keep']]);
+    const quoted = [['a\tb', 'one\ntwo'], ['x"y', '']];
+    expect(parseCells(cellsToText(quoted))).toEqual(quoted);
+    expect(parseCells('"oops\tb')).toBeNull();
+    expect(parseCells('a\n'.repeat(201))).toBeNull();
+  });
+
+  it('pastes quoted and single-column rows, preserving the whole table on rejection', async () => {
+    await openPage([]);
+    fireEvent.click(screen.getByTestId('canvas-add-table-btn'));
+    const first = await screen.findByTestId('canvas-table-cell-0-0');
+    const paste = (text: string) => fireEvent.paste(first, { clipboardData: { getData: () => text } });
+    paste('"one\r\ntwo"\t"a""b"\r\n');
+    expect(first).toHaveValue('one\ntwo');
+    expect(screen.getByTestId('canvas-table-cell-0-1')).toHaveValue('a"b');
+    paste('hello\r\nworld\r\n');
+    expect(screen.getByTestId('canvas-table-cell-1-0')).toHaveValue('world');
+    for (const bad of ['z\t'.repeat(26), '界'.repeat(175000), 'a\n'.repeat(201), '"open\t']) {
+      paste(bad);
+      expect(first).toHaveValue('hello');
+      expect(screen.getByTestId('canvas-notice-error')).toHaveTextContent('512 KiB');
+    }
+  });
+
+  it('edits a table with the keyboard and takes cells from a spreadsheet', async () => {
+    await openPage([]);
+    fireEvent.click(screen.getByTestId('canvas-add-table-btn'));
+    const cell = await screen.findByTestId('canvas-table-cell-2-2');
+    fireEvent.keyDown(cell, { key: 'Tab' });
+    expect(screen.getByTestId('canvas-table-cell-3-0')).toHaveFocus();
+    fireEvent.paste(screen.getByTestId('canvas-table-cell-3-0'), {
+      clipboardData: { getData: () => 'a\tb\tc\td\r\ne\tf\tg\th\r\n', files: [], items: [], types: [] },
+    });
+    expect(screen.getByTestId('canvas-table-cell-4-3')).toHaveValue('h');
+    fireEvent.click(screen.getByTestId('canvas-table-delete_col'));
+    expect(screen.queryByTestId('canvas-table-cell-0-3')).not.toBeInTheDocument();
+  });
+
+  it('keeps unknown connector fields while changing its look, and attaches it elsewhere', async () => {
+    const styled = { ...edge('e1', 'a', 'b'), style_json: JSON.stringify({ curve: 'step', plugin: 7 }) };
+    await openPage([block('a', 0, 0), block('b', 300, 0), block('c', 300, 300)], [styled]);
+    fireEvent.click(screen.getByTestId('canvas-edge-path'));
+    fireEvent.click(screen.getByTestId('canvas-edge-arrows-both'));
+    fireEvent.click(screen.getByTestId('canvas-edge-dashed'));
+    const path = screen.getByTestId('canvas-edge-path');
+    expect(path).toHaveAttribute('marker-start');
+    expect(path).toHaveAttribute('stroke-dasharray');
+
+    drag([300, 24], [320, 310], screen.getByTestId('canvas-edge-end-to'));
+    fireEvent.keyDown(root(), { key: 's', ctrlKey: true });
+    await waitFor(() => expect(notesClient.savePagePatch).toHaveBeenCalled());
+    const saved = vi.mocked(notesClient.savePagePatch).mock.calls.at(-1)![0].upsertEdges[0]!;
+    expect(saved.to_block_id).toBe('c');
+    expect(JSON.parse(saved.style_json)).toMatchObject({ curve: 'step', plugin: 7, arrows: 'both', dashed: true });
+  });
+
+  it('starts a new note where a connector is dropped on the page', async () => {
+    await openPage([block('a', 0, 0)]);
+    fireEvent.mouseDown(byId('a'), { button: 0, shiftKey: true });
+    fireEvent.mouseUp(stage());
+    drag([200, 24], [500, 200], screen.getByTestId('canvas-block-port-right'));
+    expect(texts()).toHaveLength(2);
+    expect(screen.getAllByTestId('canvas-edge-path')).toHaveLength(1);
+    expect(await screen.findByTestId('canvas-block-textarea')).toBeInTheDocument();
+  });
+
+  it('copies the look of one shape to another', async () => {
+    const shape = (id: string, x: number, extra: object) =>
+      block(id, x, 0, { block_type: 'shape', payload_json: JSON.stringify({ kind: 'rect', text: id, ...extra }) });
+    await openPage([shape('a', 0, { color: 'green', filled: true }), shape('b', 400, {})]);
+    await pick(openMenu('a'), 'canvas-block-copy-style');
+    await pick(openMenu('b'), 'canvas-block-paste-style');
+    expect(byId('b').querySelector('rect')).toHaveAttribute('stroke', 'var(--ov-tc-green)');
+    expect(byId('b')).toHaveTextContent('b');
+  });
+});
+
+describe('canvas frames, transforms and clipboard data', () => {
+  const frame = block('f', 0, 0, {
+    block_type: 'frame',
+    w: 500,
+    h: 300,
+    payload_json: JSON.stringify({ title: 'Plan' }),
+  });
+
+  it('takes in only what lies fully inside a frame', () => {
+    const blocks = [frame, block('in', 20, 20), block('edge', 400, 20), block('out', 600, 20)];
+    expect(withFrameContents(new Set(['f']), blocks)).toEqual(new Set(['f', 'in']));
+    expect(withFrameContents(new Set(['in']), blocks)).toEqual(new Set(['in']));
+    expect(rectContains(frame, frame)).toBe(true);
+  });
+
+  it('resizes from any side while the opposite side stays put', () => {
+    const orig = { x: 100, y: 100, w: 200, h: 100 };
+    const opts = { minW: 80, minH: 40, grid: 8 };
+    expect(resizeRect(orig, 'se', 40, 24, opts)).toEqual({ x: 100, y: 100, w: 240, h: 128 });
+    const nw = resizeRect(orig, 'nw', -20, -20, opts);
+    expect([nw.x + nw.w, nw.y + nw.h]).toEqual([300, 200]);
+    const tooSmall = resizeRect(orig, 'w', 500, 0, opts);
+    expect(tooSmall).toEqual({ x: 220, y: 100, w: 80, h: 100 });
+    const scaled = resizeRect(orig, 'nw', -100, 0, { ...opts, aspect: 2 });
+    expect(scaled).toEqual({ x: 0, y: 50, w: 300, h: 150 });
+  });
+
+  it('snaps right edges and centres, and keeps a constrained drag on one axis', () => {
+    const other = { x: 100, y: 0, w: 200, h: 40 };
+    const right = snapToOthers({ x: 187, y: 200, w: 110, h: 40 }, [other], 6);
+    expect(right.dx).toBe(3);
+    expect(right.guides).toEqual([{ axis: 'x', pos: 300 }]);
+    expect(snapToOthers({ x: 152, y: 200, w: 100, h: 40 }, [other], 6).dx).toBe(-2);
+    expect(constrainToAxis(12, -30)).toEqual({ dx: 0, dy: -30 });
+  });
+
+  it('round-trips copied blocks onto another page with new ids', () => {
+    const blocks = [frame, block('in', 20, 20), block('out', 600, 20)];
+    const edges = [edge('e1', 'f', 'in'), edge('e2', 'in', 'out')];
+    const clip = parseClip(JSON.stringify(buildClip(new Set(['f']), blocks, edges, PAGE)))!;
+    expect(clip.blocks.map((b) => b.id)).toEqual(['f', 'in']);
+    expect(clip.edges).toHaveLength(1);
+    expect(clipToText(clip)).toBe('Plan\n\nNote in');
+
+    const made = instantiateClip(clip, 'pg-other', { wx: 1000, wy: 40 }, 7);
+    expect(made.blocks.map((b) => [b.page_id, b.x, b.y, b.z_index])).toEqual([
+      ['pg-other', 1000, 40, 7],
+      ['pg-other', 1020, 60, 8],
+    ]);
+    expect(made.edges[0]).toMatchObject({
+      from_block_id: made.blocks[0]!.id,
+      to_block_id: made.blocks[1]!.id,
+    });
+    expect(made.blocks.some((b) => b.id === 'f' || b.id === 'in')).toBe(false);
+  });
+
+  it('refuses clipboard data that is not a valid canvas copy', () => {
+    const good = buildClip(new Set(['f']), [frame], [], PAGE)!;
+    expect(parseClip('')).toBeNull();
+    expect(parseClip('{')).toBeNull();
+    expect(parseClip(JSON.stringify({ ...good, version: 99 }))).toBeNull();
+    expect(
+      parseClip(JSON.stringify({ ...good, blocks: [{ ...frame, w: -1 }] })),
+    ).toBeNull();
+    expect(
+      parseClip(JSON.stringify({ ...good, blocks: [{ ...frame, payload_json: '[]' }] })),
+    ).toBeNull();
+  });
+});

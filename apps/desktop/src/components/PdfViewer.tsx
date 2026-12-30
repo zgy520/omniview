@@ -1,3 +1,5 @@
+import { appendDocRefToCanvas, excerptSource } from '../services/notesBridge';
+import { consumePendingViewerJump, subscribeViewerJump, type ViewerJump } from '../utils/viewerJumpBus';
 import { contributeContextMenuItems } from '../utils/contextMenuContributions';
 import {
   useCallback,
@@ -63,6 +65,7 @@ import {
 import {
   buildSpreadRows,
   extractPdfSelectionText,
+  pdfSelectionAnchor,
   findSpreadRowIndex,
   neighborPrefetchPages,
   resolvePdfPaperVisual,
@@ -1146,6 +1149,21 @@ export function PdfViewer({
     setViewportBox,
   });
 
+  // Positions of excerpt cards. Bookmarks and older cards name a whole page.
+  const showAnchorRef = useRef((_anchor: AnchorCoordinate) => {});
+  showAnchorRef.current = (anchor) => {
+    if (anchor.kind !== 'pdf_page_rect') return;
+    const wholePage = anchor.w >= 1 && anchor.h >= 1;
+    nav.navigateWithHistory(anchor.page_index, wholePage ? null : anchor.y, true, wholePage ? null : anchor.x);
+  };
+  const canShowAnchor = isDocReady && Boolean(info);
+  useEffect(() => {
+    if (!canShowAnchor) return;
+    const applyJump = (jump: ViewerJump | null) => { if (jump) showAnchorRef.current(jump.anchor); };
+    applyJump(consumePendingViewerJump(tab.uri, tab.doc_id));
+    return subscribeViewerJump(tab.uri, applyJump, tab.doc_id);
+  }, [canShowAnchor, tab.doc_id, tab.uri]);
+
   const search = usePdfSearch({
     progress,
     docId: tab.doc_id,
@@ -2168,6 +2186,7 @@ export function PdfViewer({
         y: e.clientY,
         text: selected,
         pageIndex,
+        anchor: pdfSelectionAnchor(sel, owner ?? e.currentTarget, pageIndex),
       });
     },
     [],
@@ -3070,6 +3089,24 @@ export function PdfViewer({
           const clean = smartJoinPdfSelection(txt).slice(0, 80);
           pdfBookmarks.addSelection(pIdx, clean);
         } : undefined}
+        onExcerptToCanvas={(txt, anchor) => {
+          const clean = smartJoinPdfSelection(txt).slice(0, 2000);
+          if (!clean.trim()) return;
+          void appendDocRefToCanvas({
+            title: tab.metadata.title,
+            ...excerptSource(tab),
+            sourceUri: tab.uri,
+            viewerKind: 'pdf',
+            excerpt: clean,
+            lineHint: anchor.page_index + 1,
+            anchor,
+            defaults: {
+              defaultNotebookTitle: t('notes.default_notebook'),
+              defaultSectionTitle: t('notes.default_section'),
+              defaultPageTitle: t('notes.default_page'),
+            },
+          });
+        }}
         onClose={() => setSelectionMenu(null)}
       />
 

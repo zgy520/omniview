@@ -9,6 +9,13 @@ import {
   type ExplorerSortKey,
   type ExplorerSearchStartResult,
   type ExplorerSearchStepResult,
+  type FsCompressZipResult,
+  type FsDeleteResult,
+  type FsEntryResult,
+  type FsExtractZipResult,
+  type FsTransferConflictPolicy,
+  type FsTransferMode,
+  type FsTransferResult,
 } from '../generated/core';
 import { engineFilterQuery } from '../components/explorer/filterSyntax';
 import { getLocalWindowId } from '../utils/windowHandoff';
@@ -186,5 +193,69 @@ export const explorerClient = {
   async searchCancel(searchId: number): Promise<void> {
     if (!isTauriRuntime() || searchId === 0) return;
     await invokeCoreCommand(CORE_COMMANDS.explorerSearchCancel, { searchId });
+  },
+
+  async createFile(parentUri: string, name: string, initialText?: string): Promise<FsEntryResult> {
+    return invokeCoreCommand(CORE_COMMANDS.fsCreateFile, {
+      parentUri,
+      name,
+      initialText: initialText ?? null,
+    });
+  },
+
+  async createDir(parentUri: string, name: string): Promise<FsEntryResult> {
+    return invokeCoreCommand(CORE_COMMANDS.fsCreateDir, { parentUri, name });
+  },
+
+  async rename(uri: string, newName: string): Promise<FsEntryResult> {
+    return invokeCoreCommand(CORE_COMMANDS.fsRename, { uri, newName });
+  },
+
+  async deleteEntries(uris: string[], permanent: boolean, requestId?: number): Promise<FsDeleteResult> {
+    return invokeCoreCommand(CORE_COMMANDS.fsDelete, {
+      uris,
+      permanent,
+      requestId: requestId ?? nextEngineRequestId(),
+    });
+  },
+
+  async transferEntries(args: {
+    uris: string[];
+    destDirUri: string;
+    mode: FsTransferMode;
+    policy: FsTransferConflictPolicy;
+    requestId?: number;
+  }): Promise<FsTransferResult> {
+    return invokeCoreCommand(CORE_COMMANDS.fsTransfer, {
+      uris: args.uris,
+      destDirUri: args.destDirUri,
+      mode: args.mode,
+      policy: args.policy,
+      requestId: args.requestId ?? nextEngineRequestId(),
+    });
+  },
+
+  async compressZip(args: {
+    uris: string[];
+    destZipUri: string;
+    requestId?: number;
+  }): Promise<FsCompressZipResult> {
+    return invokeCoreCommand(CORE_COMMANDS.fsCompressZip, {
+      uris: args.uris,
+      destZipUri: args.destZipUri,
+      requestId: args.requestId ?? nextEngineRequestId(),
+    });
+  },
+
+  async extractZip(args: {
+    zipUri: string;
+    destDirUri: string;
+    requestId?: number;
+  }): Promise<FsExtractZipResult> {
+    return invokeCoreCommand(CORE_COMMANDS.fsExtractZip, {
+      zipUri: args.zipUri,
+      destDirUri: args.destDirUri,
+      requestId: args.requestId ?? nextEngineRequestId(),
+    });
   },
 };

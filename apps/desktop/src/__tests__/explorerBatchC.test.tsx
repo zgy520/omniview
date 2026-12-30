@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CommandPalette } from '../components/CommandPalette';
@@ -304,19 +304,18 @@ describe('EXP-11 multi-column browsing', () => {
       </I18nextProvider>,
     );
     fireEvent.click(await screen.findByTestId('explorer-view-columns'));
-    // Parent + current columns.
-    expect(await screen.findByText('beta')).toBeTruthy();
-    expect(screen.getAllByText('a1.txt').length).toBeGreaterThan(0);
+    // The sidebar may independently display the same sibling folders.
+    const columns = within(await screen.findByTestId('explorer-columns'));
+    expect(await columns.findByText('beta')).toBeTruthy();
+    expect(await columns.findByText('a1.txt')).toBeTruthy();
     // Select child directory: its column appears.
     fireEvent.click(screen.getAllByTestId('explorer-column-item').find((el) => el.textContent?.includes('deep'))!);
-    expect(await screen.findByText('d1.txt')).toBeTruthy();
-    const cancel = vi.mocked(explorerClient.cancel);
+    expect(await columns.findByText('d1.txt')).toBeTruthy();
     // Change ancestor branch: old deep column disappears, beta column shows.
     fireEvent.click(screen.getAllByTestId('explorer-column-item').find((el) => el.textContent?.includes('beta'))!);
-    expect(await screen.findByText('b1.txt')).toBeTruthy();
-    expect(screen.queryByText('d1.txt')).toBeNull();
+    expect(await columns.findByText('b1.txt')).toBeTruthy();
+    expect(columns.queryByText('d1.txt')).toBeNull();
     expect(screen.getAllByTestId('explorer-column-item').some((el) => el.textContent?.includes('a1.txt'))).toBe(false);
-    void cancel;
   });
 });
 
@@ -554,7 +553,8 @@ describe('EXP-14 multi-select and context actions', () => {
     });
     const single = buildExplorerContextActions({ selectedCount: 1 });
     expect(single.map((a) => a.id)).toEqual([
-      'open', 'reveal', 'copy_name', 'copy_path', 'properties', 'collect',
+      'open', 'reveal', 'copy_name', 'copy_path', 'cut', 'copy', 'rename',
+      'compress_zip', 'delete_trash', 'delete_permanent', 'properties', 'collect',
     ]);
     expect(single.every((a) => a.enabled)).toBe(true);
     const multi = buildExplorerContextActions({ selectedCount: 3 });
@@ -582,7 +582,9 @@ describe('EXP-14 multi-select and context actions', () => {
       el.textContent?.includes('a.txt'),
     )!;
     fireEvent.contextMenu(row, { clientX: 10, clientY: 10 });
-    expect(await screen.findByTestId('explorer-context-menu')).toBeTruthy();
+    const menu = await screen.findByTestId('explorer-context-menu');
+    const moreTrigger = menu.querySelector('button[aria-haspopup="menu"]');
+    if (moreTrigger) fireEvent.click(moreTrigger);
     fireEvent.click(screen.getByTestId('explorer-context-copy_path'));
     await vi.waitFor(() => expect(copyPath).toHaveBeenCalled());
     // Only the canonical URI crosses; no bare OS path argument.

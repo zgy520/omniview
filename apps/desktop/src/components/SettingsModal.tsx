@@ -16,6 +16,7 @@ import { ShortcutBindingsSection } from './ShortcutBindingsSection';
 import { SettingsCategories, type SettingsPage } from './SettingsCategories';
 import { AboutSection, type AboutUpdateProps } from './AboutSection';
 import { engineClient } from '../services/engineClient';
+import { usePhase2Prefs } from '../services/phase2Prefs';
 
 // F1 and Alt+A are deliberately not offered: they collide with help and
 // menu mnemonics in other apps. A previously saved one still appears as the
@@ -24,7 +25,6 @@ const HOTKEY_PRESETS = [
   DEFAULT_SNAPSHOT_SHORTCUT,
   'Ctrl+Shift+A',
   'Ctrl+Alt+A',
-  'Ctrl+Shift+S',
   'off',
 ] as const;
 const DEFAULT_FIT_OPTIONS: readonly DefaultViewportFitMode[] = [
@@ -106,6 +106,7 @@ export function SettingsModal({
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   useModalFocusTrap(open, dialogRef, closeBtnRef);
+  const { editorPrefs, notesPrefs, updateEditorPrefs, updateNotesPrefs } = usePhase2Prefs();
 
   /** Runs a settings change; a failure is shown (sanitized) and returns false
    *  so callers can roll optimistic values back. */
@@ -566,7 +567,7 @@ export function SettingsModal({
             {t('entitlement.current_tier', { tier: t(`entitlement.tiers.${entitlement.tier}`) })}
           </div>
           {entitlement.offline_grace_active && (
-            <div className="mt-1 text-xs text-amber-600">{t('entitlement.grace_active')}</div>
+            <div className="mt-1 text-xs text-[var(--ov-log-warn)]">{t('entitlement.grace_active')}</div>
           )}
         </div>
 
@@ -614,12 +615,209 @@ export function SettingsModal({
     );
   }
 
+  function editorCanvasSettings() {
+    return (
+      <>
+        <div
+          data-testid="settings-editor-section"
+          className="flex flex-col gap-3 rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] p-3 text-xs"
+        >
+          <div className="font-semibold text-[var(--ov-fg)]">
+            {t('settings.editor_section_title')}
+          </div>
+          <label className="flex items-center justify-between gap-3">
+            <span className="min-w-0 text-[var(--ov-fg)]">
+              {t('settings.editor_autosave_default')}
+            </span>
+            <input
+              type="checkbox"
+              data-testid="settings-editor-autosave-toggle"
+              checked={editorPrefs.autoSave}
+              onChange={(e) => void runSetting(() => updateEditorPrefs({ autoSave: e.target.checked }).then(() => undefined))}
+            />
+          </label>
+          <label className="flex items-center justify-between gap-3">
+            <span className="min-w-0 text-[var(--ov-fg)]">
+              {t('settings.editor_wrap_default')}
+            </span>
+            <input
+              type="checkbox"
+              data-testid="settings-editor-wrap-toggle"
+              checked={editorPrefs.wordWrap}
+              onChange={(e) => void runSetting(() => updateEditorPrefs({ wordWrap: e.target.checked }).then(() => undefined))}
+            />
+          </label>
+          <label className="flex items-center justify-between gap-3">
+            <span className="min-w-0 text-[var(--ov-fg)]">
+              {t('settings.editor_font_size_default')}
+            </span>
+            <input
+              type="number"
+              min={10}
+              max={28}
+              data-testid="settings-editor-fontsize-input"
+              value={editorPrefs.fontSize}
+              onChange={(e) => {
+                const val = Number.parseInt(e.target.value, 10);
+                if (!Number.isFinite(val)) return;
+                void runSetting(() => updateEditorPrefs({ fontSize: val }).then(() => undefined));
+              }}
+              className="w-20 rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-2 py-1 text-end text-xs text-[var(--ov-fg)] outline-none focus:border-[var(--ov-accent)]"
+            />
+          </label>
+          <label className="flex items-center justify-between gap-3">
+            <span className="min-w-0 text-[var(--ov-fg)]">
+              {t('settings.editor_indent_kind_default')}
+            </span>
+            <select
+              data-testid="settings-editor-indent-kind"
+              value={editorPrefs.indentKind}
+              onChange={(e) => {
+                const indentKind = e.target.value === 'tabs' ? 'tabs' : 'spaces';
+                void runSetting(() => updateEditorPrefs({ indentKind }).then(() => undefined));
+              }}
+              className="rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-2 py-1 text-xs text-[var(--ov-fg)] outline-none focus:border-[var(--ov-accent)]"
+            >
+              <option value="spaces">{t('editor.indent_spaces')}</option>
+              <option value="tabs">{t('editor.indent_tabs')}</option>
+            </select>
+          </label>
+          <label className="flex items-center justify-between gap-3">
+            <span className="min-w-0 text-[var(--ov-fg)]">
+              {t('settings.editor_tab_size_default')}
+            </span>
+            <select
+              data-testid="settings-editor-tab-size"
+              value={editorPrefs.tabSize}
+              onChange={(e) => {
+                const tabSize = Number.parseInt(e.target.value, 10) === 4 ? 4 : 2;
+                void runSetting(() => updateEditorPrefs({ tabSize }).then(() => undefined));
+              }}
+              className="rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-2 py-1 text-xs text-[var(--ov-fg)] outline-none focus:border-[var(--ov-accent)]"
+            >
+              <option value={2}>2</option>
+              <option value={4}>4</option>
+            </select>
+          </label>
+          <label className="flex items-center justify-between gap-3">
+            <span className="min-w-0 text-[var(--ov-fg)]">
+              {t('settings.editor_trim_ws_on_save')}
+            </span>
+            <input
+              type="checkbox"
+              data-testid="settings-editor-trim-ws-toggle"
+              checked={editorPrefs.trimTrailingWhitespaceOnSave}
+              onChange={(e) =>
+                void runSetting(() =>
+                  updateEditorPrefs({ trimTrailingWhitespaceOnSave: e.target.checked }).then(() => undefined),
+                )
+              }
+            />
+          </label>
+          <label className="flex items-center justify-between gap-3">
+            <span className="min-w-0 text-[var(--ov-fg)]">
+              {t('settings.editor_ensure_final_newline')}
+            </span>
+            <input
+              type="checkbox"
+              data-testid="settings-editor-final-newline-toggle"
+              checked={editorPrefs.ensureFinalNewline}
+              onChange={(e) =>
+                void runSetting(() =>
+                  updateEditorPrefs({ ensureFinalNewline: e.target.checked }).then(() => undefined),
+                )
+              }
+            />
+          </label>
+          <label className="flex items-center justify-between gap-3">
+            <span className="min-w-0 text-[var(--ov-fg)]">
+              {t('settings.editor_default_open_edit')}
+            </span>
+            <input
+              type="checkbox"
+              data-testid="settings-editor-default-edit-toggle"
+              checked={editorPrefs.defaultOpenInEditMode}
+              onChange={(e) =>
+                void runSetting(() =>
+                  updateEditorPrefs({ defaultOpenInEditMode: e.target.checked }).then(() => undefined),
+                )
+              }
+            />
+          </label>
+          <label className="flex items-center justify-between gap-3">
+            <span className="min-w-0 text-[var(--ov-fg)]">
+              {t('settings.editor_preserve_drafts_on_exit')}
+            </span>
+            <input
+              type="checkbox"
+              data-testid="settings-editor-preserve-drafts-toggle"
+              checked={editorPrefs.preserveDraftsOnExit}
+              onChange={(e) =>
+                void runSetting(() =>
+                  updateEditorPrefs({ preserveDraftsOnExit: e.target.checked }).then(() => undefined),
+                )
+              }
+            />
+          </label>
+          <label className="flex items-center justify-between gap-3">
+            <span className="min-w-0 text-[var(--ov-fg)]">
+              {t('settings.editor_live_format_default')}
+            </span>
+            <input
+              type="checkbox"
+              data-testid="settings-editor-live-format-toggle"
+              checked={editorPrefs.liveFormat}
+              onChange={(e) =>
+                void runSetting(() =>
+                  updateEditorPrefs({ liveFormat: e.target.checked }).then(() => undefined),
+                )
+              }
+            />
+          </label>
+        </div>
+
+        <div
+          data-testid="settings-notes-section"
+          className="flex flex-col gap-3 rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] p-3 text-xs"
+        >
+          <div className="font-semibold text-[var(--ov-fg)]">
+            {t('settings.notes_section_title')}
+          </div>
+          <label className="flex items-center justify-between gap-3">
+            <span className="min-w-0 text-[var(--ov-fg)]">
+              {t('settings.notes_large_media_mb')}
+            </span>
+            <select
+              data-testid="settings-notes-threshold-select"
+              value={notesPrefs.largeMediaThresholdMb}
+              onChange={(e) => {
+                const val = Number.parseInt(e.target.value, 10);
+                if (!Number.isFinite(val)) return;
+                void runSetting(() =>
+                  updateNotesPrefs({ largeMediaThresholdMb: val }).then(() => undefined),
+                );
+              }}
+              className="rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-2 py-1 text-xs text-[var(--ov-fg)] outline-none focus:border-[var(--ov-accent)]"
+            >
+              {[5, 10, 25, 50, 100].map((mb) => (
+                <option key={mb} value={mb}>
+                  {`${mb} MiB`}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      </>
+    );
+  }
+
   const pages: SettingsPage[] = [
     {
       id: 'appearance',
       available: Boolean(onChangeTheme || onChangeLocale || onChangeDefaultFitMode),
       render: appearanceSettings,
     },
+    { id: 'editor_canvas', render: editorCanvasSettings },
     { id: 'desktop', render: desktopSettings },
     {
       id: 'shortcuts',

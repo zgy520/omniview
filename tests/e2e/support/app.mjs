@@ -1,5 +1,5 @@
-import { watch } from 'node:fs';
-import { readFile, unlink } from 'node:fs/promises';
+import { existsSync, watch } from 'node:fs';
+import { readFile, unlink, writeFile } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
@@ -62,7 +62,37 @@ function shell() {
   window.__TAURI_INTERNALS__ = {
     transformCallback(fn) { callbacks.set(++seq, fn); return seq; },
     unregisterCallback(id) { callbacks.delete(id); },
-    async invoke(command, args = {}) {
+    async invoke(command, args = {}, options = {}) {
+      if (command.startsWith('editor_') && args instanceof Uint8Array) {
+        const reply = await fetch('/qa-editor/' + command, { method: 'POST', body: args });
+        if (!reply.ok) throw await reply.json();
+        return reply.arrayBuffer();
+      }
+      if (command === 'snapshot_save_to_dir_uri') {
+        // Same boundary as the shell: raw PNG bytes in, address of the written file out.
+        const started = performance.now();
+        const blob = new Blob([args], { type: 'image/png' });
+        const bitmap = await createImageBitmap(blob);
+        const { width, height } = bitmap;
+        try {
+          window.qaInspectPng?.(bitmap);
+        } finally {
+          bitmap.close();
+        }
+        const name = decodeURIComponent(options.headers['x-omniview-file-name']);
+        const data = await new Promise(done => {
+          const reader = new FileReader();
+          reader.onload = () => done(reader.result);
+          reader.readAsDataURL(blob);
+        });
+        window.qaPng = { name, width, height, data, bridgeMs: performance.now() - started };
+        return decodeURIComponent(options.headers['x-omniview-dir-uri']).replace(/\/?$/, '/') + encodeURIComponent(name);
+      }
+      // The shell takes raw bytes. The bridge speaks JSON, so they are listed for the host side.
+      if (command === 'notes_ingest_attachment') {
+        const header = name => decodeURIComponent(options.headers['x-omniview-' + name]);
+        args = { pageId: header('page-id'), mime: header('mime'), bytes: [...args] };
+      }
       if (command === 'plugin:event|listen') {
         subscriptions.set(args.handler, args.event);
         return args.handler;
@@ -96,8 +126,10 @@ export async function startApp(files, handoffMode) {
   const issues = [], calls = new Map(), watches = new Map();
   let eventDrains = 0;
   let pasted = null;
+  let osFileClipboard = null;
   let picker, tab, poll, stopping = false, generation = 0, launchFiles = [];
   let desktop, child, childId;
+  const childRequests = new Set();
   const handoff = [];
   async function deliver(page, topic, events) {
     const response = await page.send('Runtime.evaluate', {
@@ -106,7 +138,7 @@ export async function startApp(files, handoffMode) {
     if (response.exceptionDetails) throw Error('Page event listener failed');
   }
   let updateStatus = 'unsupported';
-  const native = new Set(['tray_set_labels', 'tray_destroy', 'remote_image_revoke_doc', 'window_close']);
+  const native = new Set(['tray_set_labels', 'tray_destroy', 'tray_defer_quit', 'remote_image_revoke_doc', 'window_close']);
   async function invoke(command, args, page) {
     calls.set(command, (calls.get(command) ?? 0) + 1);
     const windowId = page === tab ? 'main' : childId;
@@ -118,7 +150,6 @@ export async function startApp(files, handoffMode) {
       const { docs, save } = await desktop.request('contract.destroy_window', {windowId});
       for (const docId of docs) await bridge.request('doc_close', {docId});
       if (save) await bridge.request('workspace_save', save);
-      handoff.push('host:child-closed');
       return null;
     }
     if (handoffMode && ['window_claim_tab','window_detach_tab','window_take_handoff_payload',
@@ -150,6 +181,22 @@ export async function startApp(files, handoffMode) {
       return reply;
     }
     if (native.has(command)) return null;
+    if (command === 'window_request_quit' || command === 'window_report_quit_ready') return false;
+    if (command === 'explorer_write_os_file_clipboard') {
+      const uris = Array.isArray(args.uris) ? args.uris : [];
+      for (const uri of uris) {
+        if (!new URL(uri).href.startsWith(base.href)) throw Error('Outside QA fixture root');
+      }
+      osFileClipboard = uris.length ? { mode: args.isCut ? 'cut' : 'copy', uris: [...uris] } : null;
+      return null;
+    }
+    if (command === 'explorer_read_os_file_clipboard') {
+      if (!osFileClipboard) return null;
+      const live = osFileClipboard.uris.filter((u) => {
+        try { return existsSync(fileURLToPath(u)); } catch { return false; }
+      });
+      return live.length ? { mode: osFileClipboard.mode, uris: live } : null;
+    }
     if (command === 'explorer_pasted_location') return pasted;
     // The shell's folder watch, on the same real files (its Win32 side has its own tests).
     if (command === 'explorer_watch_directory') {
@@ -173,7 +220,7 @@ export async function startApp(files, handoffMode) {
       return null;
     }
     if (command === 'take_launch_file_uris') return launchFiles.splice(0);
-    if (command === 'pick_file_uris' || command === 'pick_file_uri' || command === 'pick_directory_uri') {
+    if (command === 'pick_file_uris' || command === 'pick_file_uri' || command === 'pick_directory_uri' || command === 'editor_pick_save_uri' || command === 'notes_pick_export_ovnote_uri') {
       if (!picker || picker.command !== command) throw Error(`Unexpected picker ${command}`);
       const { answer } = picker;
       picker = undefined;
@@ -194,10 +241,20 @@ export async function startApp(files, handoffMode) {
         release_url: 'https://github.com/zgy520/omniview/releases/tag/v99.0.1', notes_excerpt: 'Local QA sample' };
     }
     if (command === 'doc_open_ephemeral') return bridge.request('contract.paste_text', args);
-    if (!/^(doc_|explorer_|history_|prefs_)[a-z_]+$|^(workspace_save|request_cancel|provider_invoke|plugin_status|ad_slot_config|entitlement_status)$/.test(command)) {
+    if (command === 'notes_ingest_attachment') {
+      // Same check, hash and library as raw bytes: both end in the engine's managed store.
+      const file = join(dir, `ingest-${calls.get(command)}.bin`);
+      await writeFile(file, Buffer.from(args.bytes));
+      try {
+        return await bridge.request('notes_ingest_file_uri',
+          { pageId: args.pageId, uri: pathToFileURL(file).href, mode: 'managed', mime: args.mime });
+      } finally { await unlink(file); }
+    }
+    if (!/^(doc_|explorer_|fs_|history_|prefs_|notes_|editor_)[a-z_]+$|^(workspace_save|request_cancel|provider_invoke|domain_invoke|plugin_status|ad_slot_config|entitlement_status)$/.test(command)) {
       throw Error(`Unsupported native action: ${command}`);
     }
-    for (const uri of [args.uri, args.rootUri]) {
+    const checkUris = [args.uri, args.rootUri, args.parentUri, args.targetUri, args.destDirUri, args.outputUri, args.outputDirUri, ...(Array.isArray(args.uris) ? args.uris : [])];
+    for (const uri of checkUris) {
       if (uri && !new URL(uri).href.startsWith(base.href)) {
         // Miller columns can ask for ancestors beyond the test drive. Do not enumerate them.
         if (command === 'explorer_snapshot_open') throw { code: 'PERMISSION_DENIED' };
@@ -224,9 +281,26 @@ export async function startApp(files, handoffMode) {
       });
     }
     try {
+      if (url.origin === origin && /^\/qa-editor\/editor_[a-z_]+$/.test(url.pathname) && request.method === 'POST' && frame === frameId) {
+        const command = url.pathname.split('/').pop();
+        // CDP represents binary POST entries as base64 on its private pipe.
+        const raw = Buffer.concat(request.postDataEntries.map(e => Buffer.from(e.bytes, 'base64')));
+        const info = JSON.parse(raw.toString('utf8', 8, 8 + raw.readUInt32LE(4)));
+        for (const uri of [info.uri, info.targetUri]) {
+          if (uri && !new URL(uri).href.startsWith(base.href)) throw Error('Outside QA fixture root');
+        }
+        calls.set(command, (calls.get(command) ?? 0) + 1);
+        return respond('application/octet-stream', await bridge.editorFrame(command, raw));
+      }
       if (url.origin === origin && url.pathname === '/qa-invoke' && request.method === 'POST' && frame === frameId) {
         const { command, args } = JSON.parse(request.postData);
         const result = await invoke(command, args, page);
+        if (desktop && command === 'window_close' && page === child) {
+          // Don't let finishChildClose disconnect CDP before the final IPC reply.
+          await respond('application/json', JSON.stringify(result ?? null));
+          handoff.push('host:child-closed');
+          return;
+        }
         return respond('application/json', JSON.stringify(result ?? null));
       }
       if (url.origin === origin && /^\/(?:index\.html|favicon\.svg|assets\/[\w.-]+\.(?:js|css))?$/.test(url.pathname)) {
@@ -247,7 +321,7 @@ export async function startApp(files, handoffMode) {
       throw Error('Unexpected request outside the QA page');
     } catch (error) {
       if (error instanceof Error) issues.push(error.code ?? 'QA request failed');
-      return respond('application/json', JSON.stringify({ code: error.code ?? 'INTERNAL_ERROR', params: {} }), 409);
+      return respond('application/json', JSON.stringify({ code: error.code ?? 'INTERNAL_ERROR', params: error.params ?? {} }), 409);
     }
   }
   async function pump() {
@@ -284,14 +358,21 @@ export async function startApp(files, handoffMode) {
   }
   async function configurePage(page) {
     const frameId = (await page.send('Page.getFrameTree')).frameTree.frame.id;
-    page.on('Runtime.exceptionThrown', () => issues.push('Uncaught page exception'));
+    page.on('Runtime.exceptionThrown', (ev) => {
+      const desc = ev?.exceptionDetails?.exception?.description || ev?.exceptionDetails?.text || 'Uncaught page exception';
+      issues.push(`Uncaught page exception: ${desc.split('\n')[0]}`);
+    });
     page.on('Runtime.consoleAPICalled', event => {
-      if (event.type === 'error') issues.push('Page console error');
+      if (event.type === 'error') issues.push(`Page console error: ${event.args?.map(a => a.value ?? a.description ?? '').join(' ').slice(0, 180)}`);
     });
     page.on('Fetch.requestPaused', event => {
-      void route(page, frameId, event).catch(error => {
-        if (!stopping && !/Invalid InterceptionId|Invalid requestId/.test(error.message)) issues.push('QA transport failed');
+      const task = route(page, frameId, event).catch(error => {
+        if (!stopping && !/Invalid InterceptionId|Invalid requestId/.test(error.message)) issues.push(`QA transport failed: ${error.message}`);
       });
+      if (page === child) {
+        childRequests.add(task);
+        void task.finally(() => childRequests.delete(task));
+      }
     });
     await page.send('Fetch.enable', { patterns: [{ urlPattern: 'http*' }] });
     await page.send('Page.addScriptToEvaluateOnNewDocument', { source: `(${shell})()` });
@@ -308,6 +389,10 @@ export async function startApp(files, handoffMode) {
       async finishChildClose() {
         if (!handoff.includes('host:child-closed')) throw Error('Premature child shutdown');
         const previous = child;
+        // Other IPC calls can outlive the close reply. Stop the page producing
+        // requests and drain their responses before detaching its CDP session.
+        await previous.send('Page.navigate', { url: 'about:blank' });
+        await Promise.all(childRequests);
         child = undefined;
         generation++;
         await previous.close();

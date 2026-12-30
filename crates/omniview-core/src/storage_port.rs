@@ -271,4 +271,17 @@ pub trait StoragePort: Send + Sync {
         key: &str,
         device_id: &str,
     ) -> Result<Option<(String, serde_json::Value)>, AppError>;
+
+    /// Relocates device-local URI bindings (single file or directory prefix)
+    /// without altering `file_id`, bookmarks, or reading progress (ADR-023).
+    fn relocate_device_bindings(
+        &self,
+        _device_id: &str,
+        _from_uri: &ResourceUri,
+        _to_uri: &ResourceUri,
+        _is_dir: bool,
+        _hlc_ts: &str,
+    ) -> Result<usize, AppError> {
+        Ok(0)
+    }
 }

@@ -2,7 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 export interface SettingsPage {
-  id: 'appearance' | 'desktop' | 'shortcuts' | 'privacy' | 'subscription' | 'about';
+  id: 'appearance' | 'editor_canvas' | 'desktop' | 'shortcuts' | 'privacy' | 'subscription' | 'about';
   available?: boolean;
   render: () => ReactNode;
 }

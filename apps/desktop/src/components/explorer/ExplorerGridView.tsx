@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type RefObject } from 'react';
+import { useEffect, useRef, useState, type PointerEvent, type MouseEvent as ReactMouseEvent, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ExplorerItem, ExplorerSnapshotMeta } from '../../generated/core';
 import { buildExplorerThumbUrl } from '../../services/assets';
 import { FileTypeBadgeIcon, IconFolderFilled } from '../Icons';
+import { rowMarks } from './fileClipboard';
 import { formatSize } from './formatters';
 
 const THUMB_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'ico', 'pdf']);
@@ -44,7 +45,7 @@ function GridThumbnail({ src, low, onError }: { src: string; low: boolean; onErr
     return release.current;
   }, []);
   if (!shown) return null;
-  return <img data-testid="explorer-thumb" src={shown} alt="" decoding="async"
+  return <img data-testid="explorer-thumb" src={shown} alt="" decoding="async" draggable={false}
     fetchPriority={low ? 'low' : 'auto'} onLoad={() => release.current()}
     onError={() => {
       if (shown !== latest.current) { setShown(latest.current); return; }
@@ -72,6 +73,9 @@ export interface ExplorerGridViewProps {
   onRowClick: (index: number, item: ExplorerItem, e: ReactMouseEvent) => void;
   onItemContextMenu: (index: number, item: ExplorerItem, e: ReactMouseEvent) => void;
   onOpenItem: (item: ExplorerItem) => void;
+  canWrite?: boolean;
+  cutUris?: ReadonlySet<string>;
+  onItemPointerDown?: (item: ExplorerItem, e: PointerEvent<HTMLElement>) => void;
 }
 
 export function ExplorerGridView({
@@ -92,6 +96,9 @@ export function ExplorerGridView({
   onRowClick,
   onItemContextMenu,
   onOpenItem,
+  canWrite = false,
+  cutUris,
+  onItemPointerDown,
 }: ExplorerGridViewProps) {
   const { t } = useTranslation('common');
   const [thumbFailed, setThumbFailed] = useState<ReadonlySet<string>>(() => new Set());
@@ -107,6 +114,7 @@ export function ExplorerGridView({
       aria-multiselectable="true"
       tabIndex={0}
       onScroll={(e) => onScroll(e.currentTarget.scrollTop)}
+      data-file-surface={canWrite ? meta?.uri : undefined}
       className="ov-explorer-surface relative min-h-0 flex-1 overflow-auto p-2 text-xs"
     >
       <div
@@ -147,6 +155,8 @@ export function ExplorerGridView({
               ? t('explorer.folder_kind')
               : formatSize(item.size_bytes, locale);
 
+          const { isCut, folderUri } = rowMarks(meta?.uri, item, cutUris);
+          const draggable = Boolean(canWrite && item.kind !== 'volume');
           return (
             <div
               key={thumbKey}
@@ -157,10 +167,15 @@ export function ExplorerGridView({
               aria-setsize={viewTotal}
               data-testid="explorer-grid-item"
               data-focused={index === focusIndex || undefined}
+              data-cut={isCut || undefined}
+              data-file-folder={draggable ? folderUri : undefined}
+              onPointerDown={draggable ? (e) => onItemPointerDown?.(item, e) : undefined}
               onClick={(e) => onRowClick(index, item, e)}
               onContextMenu={(e) => onItemContextMenu(index, item, e)}
               onDoubleClick={() => onOpenItem(item)}
-              className="ov-explorer-card absolute flex min-w-0 cursor-default flex-col items-center gap-1.5 p-2"
+              className={`ov-explorer-card absolute flex min-w-0 cursor-default flex-col items-center gap-1.5 p-2 ${
+                isCut ? 'opacity-45' : ''
+              } select-none`}
               style={position}
             >
               <div className="ov-explorer-thumb-frame flex h-20 w-full shrink-0 items-center justify-center overflow-hidden p-1.5">

@@ -16,9 +16,12 @@ export interface TextContextMenuProps {
   onFind: (text: string) => void;
   onBookmark?: (line: TextLineSlice) => void;
   onSelectAll?: () => void;
+  /** Copies a selection that may reach off screen. Returns false if there is none. */
+  onCopySelection?: () => boolean;
   onHighlightSelection: (text: string) => void;
   onQuickFilter: (kind: 'include' | 'exclude', token: string) => void;
   onInspectLine: (line: TextLineSlice) => void;
+  onExcerptToCanvas?: (text: string, line: TextLineSlice) => void;
   fileActions?: ViewerFileContextActions;
   onClose: () => void;
 }
@@ -26,10 +29,11 @@ export interface TextContextMenuProps {
 export function TextContextMenu({
   menu,
   menuRef,
-  log, wrap, showNumbers, onToggleNumbers, onToggleWrap, onFind, onBookmark, onSelectAll,
+  log, wrap, showNumbers, onToggleNumbers, onToggleWrap, onFind, onBookmark, onSelectAll, onCopySelection,
   onHighlightSelection,
   onQuickFilter,
   onInspectLine,
+  onExcerptToCanvas,
   fileActions,
   onClose,
 }: TextContextMenuProps) {
@@ -44,7 +48,7 @@ export function TextContextMenu({
   const copy = (value: string) => void navigator.clipboard?.writeText(value).catch(() => {});
   return (
     <ContextMenu menuRef={menuRef} x={menu.x} y={menu.y} testId="log-context-menu" onClose={onClose}>
-      {selectedText && item('ctx-copy-selection', t('text_viewer.md_ctx_copy'), () => copy(selectedText))}
+      {selectedText && item('ctx-copy-selection', t('text_viewer.md_ctx_copy'), () => { if (!onCopySelection?.()) copy(selectedText); })}
       {!line.truncated && !line.clipped_start && (!selectedText || log) &&
         item('ctx-copy-line', t('menu.copy_line'), () => copy(line.text))}
       {onSelectAll && item('ctx-select-all', t('text_viewer.md_ctx_select_all'), onSelectAll)}
@@ -58,6 +62,7 @@ export function TextContextMenu({
         </MenuGroup>
       </>}
       {log && item('ctx-inspect-line', t('text_viewer.ctx_inspect_line'), () => onInspectLine(line))}
+      {onExcerptToCanvas && item('ctx-excerpt-canvas', t('notes.excerpt_to_canvas'), () => onExcerptToCanvas(selectedText || line.text, line))}
       {onBookmark && item('ctx-bookmark', t('text_viewer.bookmark_toggle_line'), () => onBookmark(line))}
       {!selectedText && <>
         <div className="ov-menu-separator" />

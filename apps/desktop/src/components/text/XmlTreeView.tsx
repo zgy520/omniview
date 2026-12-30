@@ -1,8 +1,9 @@
 import { contributeContextMenuItems } from '../../utils/contextMenuContributions';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useTransientHint } from '../../hooks/useTransientHint';
+import { useCopyHint } from '../../hooks/useCopyHint';
 import { useStructuredSurface } from './structuredBookmarks';
+import { MAX_EXCERPT_CHARS, useExcerptItem } from './textExcerpt';
 import { MAX_XML_NODES, parseXmlDocument, type XmlTreeNode } from './utils/xmlParser';
 import { syntaxTokenStyle, tokenizeSyntaxLine } from './utils/syntaxHighlight';
 
@@ -34,6 +35,23 @@ function filterTree(node: XmlTreeNode, q: string): XmlTreeNode | null {
   return { ...node, children: filteredChildren };
 }
 
+/** The node as shown in the tree, with its children. Stops once `limit` characters are reached. */
+function nodeSource(node: XmlTreeNode, limit: number, indent = ''): string {
+  if (node.kind === 'comment') return `${indent}<!-- ${node.text} -->`;
+  if (node.kind === 'cdata') return `${indent}<![CDATA[${node.text}]]>`;
+  if (node.kind === 'text') return indent + node.text;
+  const open = `${indent}<${node.name}${node.attrs.map((a) => ` ${a.name}="${a.value}"`).join('')}`;
+  if (node.children.length === 0) {
+    return node.inlineText === null ? `${open}/>` : `${open}>${node.inlineText}</${node.name}>`;
+  }
+  let out = `${open}>`;
+  for (const child of node.children) {
+    if (out.length >= limit) return out;
+    out += `\n${nodeSource(child, limit - out.length, `${indent}  `)}`;
+  }
+  return `${out}\n${indent}</${node.name}>`;
+}
+
 function collectExpandableIds(node: XmlTreeNode, out: Set<string>) {
   if (node.children.length > 0) {
     out.add(node.id);
@@ -50,11 +68,12 @@ export function XmlTreeView({
   onJumpToSourceLine,
 }: XmlTreeViewProps) {
   const { t } = useTranslation('common');
+  const excerptItem = useExcerptItem();
   const [subMode, setSubMode] = useState<'tree' | 'formatted'>('tree');
   const [query, setQuery] = useState('');
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const [selectedNode, setSelectedNode] = useState<XmlTreeNode | null>(null);
-  const [copiedTag, showCopied] = useTransientHint<string>(1200);
+  const [copyHint, copyText] = useCopyHint(1200);
 
   const parsed = useMemo(() => {
     if (rawText === null) return null;
@@ -81,11 +100,6 @@ export function XmlTreeView({
     setCollapsed(prev => { const next = new Set(prev); for (const ancestor of path) next.delete(ancestor.id); return next; });
     return true;
   }, {scope:query});
-
-  const copyText = (key: string, text: string) => {
-    void navigator.clipboard?.writeText(text);
-    showCopied(key);
-  };
 
   if (tooLarge) {
     return (
@@ -176,6 +190,7 @@ export function XmlTreeView({
             setSelectedNode(node);
             contributeContextMenuItems([
               { id: 'xml-path', label: t('text_viewer.xml_copy_xpath'), run: () => copyText('xpath', node.xpath) },
+              ...excerptItem(() => nodeSource(node, MAX_EXCERPT_CHARS), node.source),
               ...(hasChildren && !query.trim() ? [{ id: 'xml-toggle', label: t(isCollapsed ? 'explorer.expand' : 'explorer.collapse'), run: toggle }] : []),
               { id: 'xml-source', label: t('text_viewer.mode_source'), run: () => node.source ? onJumpToSourceLine(node.source.line) : onSwitchToSource() },
             ]);
@@ -322,8 +337,8 @@ export function XmlTreeView({
               onClick={() => copyText('fmt', parsed.prettyXml)}
               className="ov-btn-ghost border border-[var(--ov-border)] text-[11px]"
             >
-              {copiedTag === 'fmt'
-                ? t('text_viewer.json_copied')
+              {copyHint?.key === 'fmt'
+                ? copyHint.label
                 : t('text_viewer.xml_copy_formatted')}
             </button>
           )}
@@ -391,8 +406,8 @@ export function XmlTreeView({
             onClick={() => copyText('xpath', activeNode.xpath)}
             className="ov-btn-ghost text-[11px]"
           >
-            {copiedTag === 'xpath'
-              ? t('text_viewer.json_copied')
+            {copyHint?.key === 'xpath'
+              ? copyHint.label
               : t('text_viewer.xml_copy_xpath')}
           </button>
           <button

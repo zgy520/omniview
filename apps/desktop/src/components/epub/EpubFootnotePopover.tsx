@@ -23,6 +23,8 @@ import { isElementNode } from './epubDom';
 import { computeFontStack, epubReaderTextAttrs } from './epubPagination';
 import { wrapEpubChapterHtml } from './epubRoot';
 
+import { IconClose } from '../Icons';
+
 export interface EpubAnchorRect {
   top: number;
   bottom: number;
@@ -256,7 +258,7 @@ export function EpubFootnotePopover({
             onClick={onClose}
             className="ov-btn-ghost h-6 px-2 text-[11px]"
           >
-            ✕
+            <IconClose size={12} />
           </button>
         </div>
       </div>

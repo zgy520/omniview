@@ -75,6 +75,11 @@ export function ShortcutCheatsheetModal({
         { keys: 'F10', labelKey: 'shortcuts.action_menubar' },
         { keys: 'F11', labelKey: 'app_shell.zen_mode' },
         { keys: 'Esc', labelKey: 'shortcuts.action_dismiss' },
+        { keys: 'Ctrl+N', labelKey: 'shortcuts.action_new_draft' },
+        ...(!isExplorerActive &&
+        !(fileActions && getEffectiveShortcut('copy_name', shortcutOverrides).toLowerCase() === 'ctrl+shift+n')
+          ? [{ keys: 'Ctrl+Shift+N', labelKey: 'shortcuts.action_open_canvas' }]
+          : []),
         ...(snapshotShortcut
           ? [{ keys: snapshotShortcut, labelKey: 'tray.snapshot' }]
           : []),
@@ -89,11 +94,14 @@ export function ShortcutCheatsheetModal({
         { keys: getEffectiveShortcut('return_to_folder', shortcutOverrides), labelKey: 'key_bindings.action_return_to_folder' },
         { keys: 'Ctrl+Tab / Ctrl+Shift+Tab', labelKey: 'shortcuts.action_recent_tabs' },
         { keys: 'Ctrl+PageUp / Ctrl+PageDown', labelKey: 'shortcuts.action_cycle_tabs' },
+        { keys: 'F6', labelKey: 'shortcuts.action_switch_pane' },
         { keys: 'Ctrl+1..9', labelKey: 'shortcuts.action_jump_tab' },
       ],
     },
   ];
   {
+    const isEditorKind = activeViewerKind === 'editor_draft' || activeViewerKind === 'editor';
+    const isCanvasKind = activeViewerKind === 'canvas_page';
     const entries: ShortcutEntry[] = commandsForBookmarkCapability(viewId ? bookmarkCapability(viewId) : undefined)
       .map(cmd => ({ keys: cmd.shortcut, labelKey: cmd.label }));
     if (fileActions) {
@@ -103,12 +111,12 @@ export function ShortcutCheatsheetModal({
         if (keys) entries.push({ keys, labelKey });
       }
     }
-    if (controller?.toggleFind) entries.push(
+    if (controller?.toggleFind && !isEditorKind && !isCanvasKind) entries.push(
       { keys: 'Ctrl+F', labelKey: 'menu.find' },
       { keys: 'F3 / Shift+F3', labelKey: 'shortcuts.action_find_step' },
     );
-    if (controller?.zoomIn && controller.zoomOut) entries.push({ keys: 'Ctrl++ / Ctrl+-', labelKey: 'shortcuts.action_zoom_step' });
-    if (controller?.resetZoom) entries.push({ keys: 'Ctrl+0', labelKey: 'menu.zoom_reset' });
+    if (controller?.zoomIn && controller.zoomOut && !isCanvasKind) entries.push({ keys: 'Ctrl++ / Ctrl+-', labelKey: 'shortcuts.action_zoom_step' });
+    if (controller?.resetZoom && !isCanvasKind) entries.push({ keys: 'Ctrl+0', labelKey: 'menu.zoom_reset' });
     if (controller?.print && format !== 'docx') entries.push({ keys: 'Ctrl+P', labelKey: 'menu.print' });
     if (controller?.openProperties) entries.push({ keys: getEffectiveShortcut('properties', shortcutOverrides), labelKey: controller.propertiesLabelKey ?? 'menu.document_properties' });
     if (entries.length) groups.push({
@@ -128,10 +136,61 @@ export function ShortcutCheatsheetModal({
         { keys: 'Alt+↑', labelKey: 'explorer.up' },
         { keys: 'Ctrl+L', labelKey: 'explorer.address' },
         { keys: 'Ctrl+F', labelKey: 'explorer.filter' },
+        { keys: 'Ctrl+A', labelKey: 'editor.ctx_select_all' },
         { keys: 'Space', labelKey: 'explorer.preview_zoom' },
         { keys: 'Alt+P', labelKey: 'explorer.preview' },
         { keys: 'Enter', labelKey: 'explorer.action_open' },
         { keys: 'F5 / Ctrl+R', labelKey: 'explorer.refresh' },
+        { keys: 'Ctrl+Shift+N', labelKey: 'explorer.new_folder' },
+        { keys: 'F2', labelKey: 'explorer.rename' },
+        { keys: 'Delete', labelKey: 'explorer.delete_trash' },
+        { keys: 'Shift+Delete', labelKey: 'explorer.delete_permanent' },
+        { keys: 'Ctrl+X / C / V', labelKey: 'shortcuts.action_explorer_clipboard' },
+        { keys: 'Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y', labelKey: 'explorer.undo_action' },
+      ],
+    });
+  } else if (activeViewerKind === 'editor_draft' || activeViewerKind === 'editor') {
+    groups.push({
+      id: 'mode-editor',
+      titleKey: 'shortcuts.group_editor',
+      highlight: true,
+      entries: [
+        { keys: 'Ctrl+S / Ctrl+Shift+S', labelKey: 'shortcuts.action_save' },
+        ...(activeViewerKind !== 'editor_draft'
+          ? [{ keys: 'Ctrl+E', labelKey: 'shortcuts.action_toggle_edit' }]
+          : []),
+        { keys: 'Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y', labelKey: 'shortcuts.action_canvas_undo' },
+        { keys: 'Ctrl+/', labelKey: 'shortcuts.action_toggle_comment' },
+        { keys: 'Ctrl+D', labelKey: 'shortcuts.action_select_next' },
+        { keys: 'Ctrl+G', labelKey: 'editor.goto_line' },
+        { keys: 'Alt+Z', labelKey: 'editor.word_wrap' },
+        { keys: 'Ctrl+F', labelKey: 'editor.find_replace' },
+      ],
+    });
+  } else if (activeViewerKind === 'canvas_page') {
+    groups.push({
+      id: 'mode-canvas',
+      titleKey: 'shortcuts.group_canvas',
+      highlight: true,
+      entries: [
+        { keys: 'Space + Drag', labelKey: 'shortcuts.action_canvas_pan' },
+        { keys: 'Ctrl+F / F3 / Shift+F3', labelKey: 'shortcuts.action_canvas_find' },
+        { keys: 'Ctrl+0 / + / -', labelKey: 'shortcuts.action_zoom_step' },
+        { keys: 'Shift+1', labelKey: 'notes.fit_view' },
+        { keys: 'Shift+2', labelKey: 'notes.zoom_to_selection' },
+        { keys: 'V', labelKey: 'notes.tool_select' },
+        { keys: 'H', labelKey: 'notes.tool_pan' },
+        { keys: 'C', labelKey: 'notes.connect_blocks' },
+        { keys: 'Ctrl+A', labelKey: 'editor.ctx_select_all' },
+        { keys: 'Ctrl+C', labelKey: 'notes.ctx_copy' },
+        { keys: 'Ctrl+X', labelKey: 'notes.ctx_cut' },
+        { keys: 'Ctrl+D / Alt + Drag', labelKey: 'notes.ctx_duplicate' },
+        { keys: 'Ctrl+G', labelKey: 'notes.ctx_group_frame' },
+        { keys: 'Ctrl+Alt+C', labelKey: 'notes.ctx_copy_style' },
+        { keys: 'Ctrl+Alt+V', labelKey: 'notes.ctx_paste_style' },
+        { keys: 'Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y', labelKey: 'shortcuts.action_canvas_undo' },
+        { keys: 'Delete / Backspace', labelKey: 'shortcuts.action_canvas_delete' },
+        { keys: 'Ctrl+S', labelKey: 'editor.save' },
       ],
     });
   } else if (activeViewerKind === 'pdf') {
@@ -186,6 +245,7 @@ export function ShortcutCheatsheetModal({
       titleKey: 'shortcuts.group_text',
       highlight: true,
       entries: [
+        { keys: 'Ctrl+E', labelKey: 'shortcuts.action_toggle_edit' },
         { keys: 'Ctrl+G', labelKey: 'text_viewer.goto_toggle' },
         { keys: 'Alt+L', labelKey: 'shortcuts.action_text_results_drawer' },
         { keys: 'Alt+Z', labelKey: 'text_viewer.print_wrap' },

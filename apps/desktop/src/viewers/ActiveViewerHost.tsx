@@ -17,6 +17,7 @@ interface ActiveViewerHostProps {
   onReloadTab: NonNullable<ViewerHostProps['onReloadTab']>;
   onCloseTab: NonNullable<ViewerHostProps['onCloseTab']>;
   onOpenWithDefaultApp: NonNullable<ViewerHostProps['onOpenWithDefaultApp']>;
+  onRequestEdit?: ViewerHostProps['onRequestEdit'];
 }
 
 /**
@@ -37,6 +38,7 @@ export const ActiveViewerHost = memo(function ActiveViewerHost({
   onReloadTab,
   onCloseTab,
   onOpenWithDefaultApp,
+  onRequestEdit,
 }: ActiveViewerHostProps) {
   const { doc_id: docId, uri, viewer_kind: viewerKind, metadata } = tab;
   useEffect(() => {
@@ -66,6 +68,7 @@ export const ActiveViewerHost = memo(function ActiveViewerHost({
         onReloadTab={onReloadTab}
         onCloseTab={onCloseTab}
         onOpenWithDefaultApp={onOpenWithDefaultApp}
+        onRequestEdit={onRequestEdit}
       />
     ),
     [
@@ -77,6 +80,7 @@ export const ActiveViewerHost = memo(function ActiveViewerHost({
       onReloadTab,
       onCloseTab,
       onOpenWithDefaultApp,
+      onRequestEdit,
     ],
   );
 });

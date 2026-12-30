@@ -20,6 +20,7 @@ import lzma
 import sys
 from pathlib import Path
 
+WARN_LIMIT_BYTES = 12 * 1024 * 1024
 LIMIT_BYTES = 15 * 1024 * 1024
 DEFAULT_INCREMENT_CAP_BYTES = 300 * 1024
 
@@ -54,8 +55,13 @@ def main() -> int:
     release = (args.target_dir or root / "target") / "release"
 
     exe = release / "omniview-desktop.exe"
-    # Tauri copies bundled resources into `resources/` next to the EXE.
-    dll_candidates = [release / "resources" / "pdfium.dll", release / "pdfium.dll"]
+    # Tauri copies bundled resources into `resources/` next to the EXE; fall back
+    # to the source resources directory when inspecting a raw `cargo build --release`.
+    dll_candidates = [
+        release / "resources" / "pdfium.dll",
+        release / "pdfium.dll",
+        root / "apps" / "desktop" / "src-tauri" / "resources" / "pdfium.dll",
+    ]
     dll = next((p for p in dll_candidates if p.is_file()), dll_candidates[0])
     if not exe.is_file():
         print(f"ERROR: missing Release EXE: {exe}", file=sys.stderr)
@@ -83,6 +89,11 @@ def main() -> int:
     if lzma_total >= LIMIT_BYTES:
         print("FITNESS FAIL: Combined LZMA payload exceeds 15 MB", file=sys.stderr)
         return 1
+    if lzma_total >= WARN_LIMIT_BYTES:
+        print(
+            f"FITNESS WARN: Combined LZMA payload ({lzma_total / 1048576:.2f} MB) exceeds 12 MB warning threshold",
+            file=sys.stderr,
+        )
 
     nsis_dir = release / "bundle" / "nsis"
     if nsis_dir.is_dir():
@@ -93,8 +104,13 @@ def main() -> int:
             if sz >= LIMIT_BYTES:
                 print(f"FITNESS FAIL: {inst.name} exceeds 15 MB", file=sys.stderr)
                 return 1
+            if sz >= WARN_LIMIT_BYTES:
+                print(
+                    f"FITNESS WARN: {inst.name} ({sz / 1048576:.2f} MB) exceeds 12 MB warning threshold",
+                    file=sys.stderr,
+                )
 
-    print("Phase 1 size fitness gate PASSED (< 15 MB).")
+    print("Size fitness gate PASSED (< 15 MB).")
     return 0
 
 

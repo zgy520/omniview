@@ -1,4 +1,6 @@
 //! Development-only desktop contract export and sandbox transport. Not compiled in releases.
+use crate::commands::editor::{EditorPickSaveUriArgs, EDITOR_PICK_SAVE_URI_COMMAND};
+use crate::commands::notes::{NotesPickExportOvnoteUriArgs, NOTES_PICK_EXPORT_OVNOTE_URI_COMMAND};
 use crate::commands::pdf::{
     open_attachment_in_dir, print_document_with, record_attachment_temp_dir, save_attachment_with,
     PdfAttachmentArgs, PdfPrintDocumentArgs,
@@ -14,15 +16,17 @@ use crate::commands::snapshot::{
 use crate::commands::system::{
     picked_path_to_uri, picked_paths_to_uris, take_launch_uri_slot, take_launch_uri_slots,
     ExplorerCopySystemPathArgs, ExplorerUnwatchDirectoryArgs, ExplorerWatchDirectoryArgs,
-    OpenExternalUrlArgs, OpenWithDefaultAppArgs, RemoteImageAllowHostArgs,
-    RemoteImageRevokeDocArgs, RevealInFileManagerArgs, TraySetLabelsArgs, WindowAcceptHandoffArgs,
-    WindowCheckWriteGuardArgs, WindowClaimTabArgs, WindowDetachTabArgs, WindowRollbackHandoffArgs,
-    WindowSetAlwaysOnTopArgs, WindowTakeHandoffPayloadArgs, WindowUpdateDemandArgs,
-    APP_CHECK_UPDATE_COMMAND, EXPLORER_PASTED_LOCATION_COMMAND,
-    EXPLORER_PREVIEW_RESTORE_FOCUS_COMMAND, PICK_DIRECTORY_URI_COMMAND, PICK_FILE_URIS_COMMAND,
+    ExplorerWriteOsFileClipboardArgs, OpenExternalUrlArgs, OpenWithDefaultAppArgs,
+    RemoteImageAllowHostArgs, RemoteImageRevokeDocArgs, RevealInFileManagerArgs, TraySetLabelsArgs,
+    WindowAcceptHandoffArgs, WindowCheckWriteGuardArgs, WindowClaimTabArgs, WindowDetachTabArgs,
+    WindowReportQuitReadyArgs, WindowRollbackHandoffArgs, WindowSetAlwaysOnTopArgs,
+    WindowTakeHandoffPayloadArgs, WindowUpdateDemandArgs, APP_CHECK_UPDATE_COMMAND,
+    EXPLORER_PASTED_LOCATION_COMMAND, EXPLORER_PREVIEW_RESTORE_FOCUS_COMMAND,
+    EXPLORER_READ_OS_FILE_CLIPBOARD_COMMAND, PICK_DIRECTORY_URI_COMMAND, PICK_FILE_URIS_COMMAND,
     PICK_FILE_URI_COMMAND, TAKE_LAUNCH_FILE_URIS_COMMAND, TAKE_LAUNCH_FILE_URI_COMMAND,
-    TRAY_DESTROY_COMMAND, WINDOW_CLOSE_COMMAND, WINDOW_HIDE_TO_TRAY_COMMAND,
-    WINDOW_MINIMIZE_COMMAND, WINDOW_TOGGLE_MAXIMIZE_COMMAND,
+    TRAY_DEFER_QUIT_COMMAND, TRAY_DESTROY_COMMAND, WINDOW_CLOSE_COMMAND,
+    WINDOW_HIDE_TO_TRAY_COMMAND, WINDOW_MINIMIZE_COMMAND, WINDOW_REQUEST_QUIT_COMMAND,
+    WINDOW_TOGGLE_MAXIMIZE_COMMAND,
 };
 use crate::commands::text_excerpt::{
     prepare_excerpt, PreparedExcerpt, TextSaveExcerptArgs, TextSaveExcerptResponse,
@@ -32,16 +36,16 @@ use crate::print::PdfPrintResult;
 use crate::remote_image::RemoteImageAllowlist;
 use crate::shell::{
     resolve_default_open_target, resolve_pasted_location, resolve_reveal_target,
-    validate_external_url, RevealTarget,
+    validate_external_url, OsFileClipboardPayload, RevealTarget,
 };
 use crate::snapshot::{
     nudged_position, parse_pin_request, CaptureMeta, DesktopRect, Monitor, PinLabels, PinRequest,
     ScrollDesk, ScrollPhase, ScrollProgress, ScrollSession, WindowNode, SCROLL_PROGRESS_EVENT,
 };
 use crate::state::{
-    remove_attachment_temp_dirs, EVENT_CLOSE_REQUESTED, EVENT_DIRECTORY_CHANGED, EVENT_DRAG_STATE,
-    EVENT_ENGINE_EVENT, EVENT_EXPLORER_PREVIEW_URI, EVENT_HANDOFF_COMMITTED,
-    EVENT_OPEN_EXTERNAL_URI, EVENT_QUIT_REQUESTED, EVENT_SCREEN_SNAPSHOT_READY,
+    remove_attachment_temp_dirs, OsFileDropPayload, EVENT_CLOSE_REQUESTED, EVENT_DIRECTORY_CHANGED,
+    EVENT_DRAG_STATE, EVENT_ENGINE_EVENT, EVENT_EXPLORER_PREVIEW_URI, EVENT_HANDOFF_COMMITTED,
+    EVENT_OPEN_EXTERNAL_URI, EVENT_OS_FILE_DROP, EVENT_QUIT_REQUESTED, EVENT_SCREEN_SNAPSHOT_READY,
     SNAPSHOT_HOTKEY_PREF_KEY,
 };
 use crate::tray::TrayLabels;
@@ -231,6 +235,17 @@ fn outputs() -> BTreeMap<&'static str, String> {
         ),
         format!(
             "  {:?}: {{ request: {}; response: {} }};\n",
+            ExplorerWriteOsFileClipboardArgs::COMMAND,
+            ExplorerWriteOsFileClipboardArgs::name(&cfg),
+            <()>::name(&cfg)
+        ),
+        format!(
+            "  {:?}: {{ request: undefined; response: {} }};\n",
+            EXPLORER_READ_OS_FILE_CLIPBOARD_COMMAND,
+            Option::<OsFileClipboardPayload>::name(&cfg)
+        ),
+        format!(
+            "  {:?}: {{ request: {}; response: {} }};\n",
             OpenWithDefaultAppArgs::COMMAND,
             OpenWithDefaultAppArgs::name(&cfg),
             <()>::name(&cfg)
@@ -315,6 +330,22 @@ fn outputs() -> BTreeMap<&'static str, String> {
             <()>::name(&cfg)
         ),
         format!(
+            "  {:?}: {{ request: undefined; response: {} }};\n",
+            TRAY_DEFER_QUIT_COMMAND,
+            <()>::name(&cfg)
+        ),
+        format!(
+            "  {:?}: {{ request: undefined; response: {} }};\n",
+            WINDOW_REQUEST_QUIT_COMMAND,
+            bool::name(&cfg)
+        ),
+        format!(
+            "  {:?}: {{ request: {}; response: {} }};\n",
+            WindowReportQuitReadyArgs::COMMAND,
+            WindowReportQuitReadyArgs::name(&cfg),
+            bool::name(&cfg)
+        ),
+        format!(
             "  {:?}: {{ request: {}; response: {} }};\n",
             RemoteImageAllowHostArgs::COMMAND,
             RemoteImageAllowHostArgs::name(&cfg),
@@ -336,10 +367,22 @@ fn outputs() -> BTreeMap<&'static str, String> {
             APP_CHECK_UPDATE_COMMAND,
             UpdateCheckResult::name(&cfg)
         ),
+        format!(
+            "  {:?}: {{ request: {}; response: {} }};\n",
+            EDITOR_PICK_SAVE_URI_COMMAND,
+            EditorPickSaveUriArgs::name(&cfg),
+            Option::<String>::name(&cfg)
+        ),
+        format!(
+            "  {:?}: {{ request: {}; response: {} }};\n",
+            NOTES_PICK_EXPORT_OVNOTE_URI_COMMAND,
+            NotesPickExportOvnoteUriArgs::name(&cfg),
+            Option::<String>::name(&cfg)
+        ),
     ]
     .concat();
     let system_commands = format!(
-        "export const DESKTOP_SYSTEM_COMMANDS = {{\n  pickFileUri: {:?},\n  pickFileUris: {:?},\n  pickDirectoryUri: {:?},\n  takeLaunchFileUri: {:?},\n  takeLaunchFileUris: {:?},\n  openExternalUrl: {:?},\n  revealInFileManager: {:?},\n  explorerCopySystemPath: {:?},\n  explorerWatchDirectory: {:?},\n  explorerUnwatchDirectory: {:?},\n  explorerPastedLocation: {:?},\n  openWithDefaultApp: {:?},\n  windowMinimize: {:?},\n  windowToggleMaximize: {:?},\n  windowSetAlwaysOnTop: {:?},\n  windowClose: {:?},\n  windowHideToTray: {:?},\n  windowClaimTab: {:?},\n  windowDetachTab: {:?},\n  windowAcceptHandoff: {:?},\n  windowTakeHandoffPayload: {:?},\n  windowRollbackHandoff: {:?},\n  windowCheckWriteGuard: {:?},\n  windowUpdateDemand: {:?},\n  traySetLabels: {:?},\n  trayDestroy: {:?},\n  remoteImageAllowHost: {:?},\n  remoteImageRevokeDoc: {:?},\n  explorerPreviewRestoreFocus: {:?},\n  appCheckUpdate: {:?},\n}} as const;\n",
+        "export const DESKTOP_SYSTEM_COMMANDS = {{\n  pickFileUri: {:?},\n  pickFileUris: {:?},\n  pickDirectoryUri: {:?},\n  takeLaunchFileUri: {:?},\n  takeLaunchFileUris: {:?},\n  openExternalUrl: {:?},\n  revealInFileManager: {:?},\n  explorerCopySystemPath: {:?},\n  explorerWatchDirectory: {:?},\n  explorerUnwatchDirectory: {:?},\n  explorerPastedLocation: {:?},\n  explorerWriteOsFileClipboard: {:?},\n  explorerReadOsFileClipboard: {:?},\n  openWithDefaultApp: {:?},\n  windowMinimize: {:?},\n  windowToggleMaximize: {:?},\n  windowSetAlwaysOnTop: {:?},\n  windowClose: {:?},\n  windowHideToTray: {:?},\n  windowClaimTab: {:?},\n  windowDetachTab: {:?},\n  windowAcceptHandoff: {:?},\n  windowTakeHandoffPayload: {:?},\n  windowRollbackHandoff: {:?},\n  windowCheckWriteGuard: {:?},\n  windowUpdateDemand: {:?},\n  traySetLabels: {:?},\n  trayDestroy: {:?},\n  trayDeferQuit: {:?},\n  windowRequestQuit: {:?},\n  windowReportQuitReady: {:?},\n  remoteImageAllowHost: {:?},\n  remoteImageRevokeDoc: {:?},\n  explorerPreviewRestoreFocus: {:?},\n  appCheckUpdate: {:?},\n  editorPickSaveUri: {:?},\n  notesPickExportOvnoteUri: {:?},\n}} as const;\n",
         PICK_FILE_URI_COMMAND,
         PICK_FILE_URIS_COMMAND,
         PICK_DIRECTORY_URI_COMMAND,
@@ -351,6 +394,8 @@ fn outputs() -> BTreeMap<&'static str, String> {
         ExplorerWatchDirectoryArgs::COMMAND,
         ExplorerUnwatchDirectoryArgs::COMMAND,
         EXPLORER_PASTED_LOCATION_COMMAND,
+        ExplorerWriteOsFileClipboardArgs::COMMAND,
+        EXPLORER_READ_OS_FILE_CLIPBOARD_COMMAND,
         OpenWithDefaultAppArgs::COMMAND,
         WINDOW_MINIMIZE_COMMAND,
         WINDOW_TOGGLE_MAXIMIZE_COMMAND,
@@ -366,15 +411,21 @@ fn outputs() -> BTreeMap<&'static str, String> {
         WindowUpdateDemandArgs::COMMAND,
         TraySetLabelsArgs::COMMAND,
         TRAY_DESTROY_COMMAND,
+        TRAY_DEFER_QUIT_COMMAND,
+        WINDOW_REQUEST_QUIT_COMMAND,
+        WindowReportQuitReadyArgs::COMMAND,
         RemoteImageAllowHostArgs::COMMAND,
         RemoteImageRevokeDocArgs::COMMAND,
         EXPLORER_PREVIEW_RESTORE_FOCUS_COMMAND,
         APP_CHECK_UPDATE_COMMAND,
+        EDITOR_PICK_SAVE_URI_COMMAND,
+        NOTES_PICK_EXPORT_OVNOTE_URI_COMMAND,
     );
     let system_events = format!(
-        "export const DESKTOP_EVENTS = {{\n  engineEvent: {:?},\n  openExternalUri: {:?},\n  explorerPreviewUri: {:?},\n  directoryChanged: {:?},\n  dragState: {:?},\n  closeRequested: {:?},\n  quitRequested: {:?},\n  handoffCommitted: {:?},\n}} as const;\n\nexport type DesktopEventPayloadMap = {{\n  {:?}: {};\n  {:?}: {};\n  {:?}: {};\n  {:?}: {};\n  {:?}: {};\n  {:?}: {};\n  {:?}: {};\n  {:?}: {};\n}};\n",
+        "export const DESKTOP_EVENTS = {{\n  engineEvent: {:?},\n  openExternalUri: {:?},\n  osFileDrop: {:?},\n  explorerPreviewUri: {:?},\n  directoryChanged: {:?},\n  dragState: {:?},\n  closeRequested: {:?},\n  quitRequested: {:?},\n  handoffCommitted: {:?},\n}} as const;\n\nexport type DesktopEventPayloadMap = {{\n  {:?}: {};\n  {:?}: {};\n  {:?}: {};\n  {:?}: {};\n  {:?}: {};\n  {:?}: {};\n  {:?}: {};\n  {:?}: {};\n  {:?}: {};\n}};\n",
         EVENT_ENGINE_EVENT,
         EVENT_OPEN_EXTERNAL_URI,
+        EVENT_OS_FILE_DROP,
         EVENT_EXPLORER_PREVIEW_URI,
         EVENT_DIRECTORY_CHANGED,
         EVENT_DRAG_STATE,
@@ -385,6 +436,8 @@ fn outputs() -> BTreeMap<&'static str, String> {
         "EngineEvent",
         EVENT_OPEN_EXTERNAL_URI,
         String::name(&cfg),
+        EVENT_OS_FILE_DROP,
+        OsFileDropPayload::name(&cfg),
         EVENT_EXPLORER_PREVIEW_URI,
         String::name(&cfg),
         EVENT_DIRECTORY_CHANGED,
@@ -399,7 +452,10 @@ fn outputs() -> BTreeMap<&'static str, String> {
         PendingHandoff::name(&cfg),
     );
     let system_types = format!(
-        "// Generated by omniview-desktop ipc_desktop_contract. DO NOT EDIT.\n\nimport type {{ EngineEvent }} from '../core';\n\n{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}export type DesktopSystemCommandMap = {{\n{system_entries}}};\n{system_commands}\n{system_events}",
+        "// Generated by omniview-desktop ipc_desktop_contract. DO NOT EDIT.\n\nimport type {{ EngineEvent }} from '../core';\n\n{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}export type DesktopSystemCommandMap = {{\n{system_entries}}};\n{system_commands}\n{system_events}",
+        declaration::<OsFileDropPayload>(&cfg),
+        declaration::<OsFileClipboardPayload>(&cfg),
+        declaration::<ExplorerWriteOsFileClipboardArgs>(&cfg),
         declaration::<TrayLabels>(&cfg),
         declaration::<OpenExternalUrlArgs>(&cfg),
         declaration::<RevealInFileManagerArgs>(&cfg),
@@ -415,11 +471,14 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<WindowRollbackHandoffArgs>(&cfg),
         declaration::<WindowCheckWriteGuardArgs>(&cfg),
         declaration::<WindowUpdateDemandArgs>(&cfg),
+        declaration::<WindowReportQuitReadyArgs>(&cfg),
         declaration::<PendingHandoff>(&cfg),
         declaration::<AggregatedDemand>(&cfg),
         declaration::<TraySetLabelsArgs>(&cfg),
         declaration::<RemoteImageAllowHostArgs>(&cfg),
         declaration::<RemoteImageRevokeDocArgs>(&cfg),
+        declaration::<EditorPickSaveUriArgs>(&cfg),
+        declaration::<NotesPickExportOvnoteUriArgs>(&cfg),
         declaration::<UpdateCheckStatus>(&cfg),
         declaration::<UpdateCheckResult>(&cfg),
     );
@@ -1122,6 +1181,19 @@ fn dispatch(
         PICK_DIRECTORY_URI_COMMAND => {
             serde_json::to_value(picked_path_to_uri(Some(root.to_path_buf()))?).map_err(invalid)
         }
+        EDITOR_PICK_SAVE_URI_COMMAND => {
+            let parsed: EditorPickSaveUriArgs = serde_json::from_value(args).map_err(invalid)?;
+            serde_json::to_value(picked_path_to_uri(Some(root.join(parsed.default_name)))?)
+                .map_err(invalid)
+        }
+        NOTES_PICK_EXPORT_OVNOTE_URI_COMMAND => {
+            let parsed: NotesPickExportOvnoteUriArgs =
+                serde_json::from_value(args).map_err(invalid)?;
+            let name = parsed
+                .default_name
+                .unwrap_or_else(|| "canvas.ovnote".to_string());
+            serde_json::to_value(picked_path_to_uri(Some(root.join(name)))?).map_err(invalid)
+        }
         TAKE_LAUNCH_FILE_URI_COMMAND => {
             serde_json::to_value(take_launch_uri_slot(&probe.launch_uris)).map_err(invalid)
         }
@@ -1190,6 +1262,13 @@ fn dispatch(
             let text = format!("\"{}\"\r\n", root.join("source.log").display());
             Ok(json!(resolve_pasted_location(&text)?))
         }
+        ExplorerWriteOsFileClipboardArgs::COMMAND => {
+            let args: ExplorerWriteOsFileClipboardArgs =
+                serde_json::from_value(args).map_err(invalid)?;
+            let _ = (args.uris, args.is_cut);
+            Ok(Value::Null)
+        }
+        EXPLORER_READ_OS_FILE_CLIPBOARD_COMMAND => Ok(Value::Null),
         OpenWithDefaultAppArgs::COMMAND => {
             let args: OpenWithDefaultAppArgs = serde_json::from_value(args).map_err(invalid)?;
             let path = resolve_default_open_target(&args.uri)?;
@@ -1324,6 +1403,13 @@ fn dispatch(
         TRAY_DESTROY_COMMAND => {
             probe.tray_active = false;
             Ok(Value::Null)
+        }
+        TRAY_DEFER_QUIT_COMMAND => Ok(Value::Null),
+        WINDOW_REQUEST_QUIT_COMMAND => Ok(json!(false)),
+        WindowReportQuitReadyArgs::COMMAND => {
+            let args: WindowReportQuitReadyArgs = serde_json::from_value(args).map_err(invalid)?;
+            let _ = args.accepted;
+            Ok(json!(false))
         }
         RemoteImageAllowHostArgs::COMMAND => {
             let args: RemoteImageAllowHostArgs = serde_json::from_value(args).map_err(invalid)?;

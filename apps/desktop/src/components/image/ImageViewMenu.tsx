@@ -8,6 +8,7 @@ import {
   IconFlipV,
   IconImageTune,
   IconPixelGrid,
+  IconCheck,
 } from '../Icons';
 import type {
   ImageCheckerMode,
@@ -211,7 +212,7 @@ export function ImageViewMenu({
                 <span>{t('image_viewer.flip_h')}</span>
               </span>
               <span className="flex items-center gap-1.5">
-                {flipH && <span aria-hidden="true">✓</span>}
+                {flipH && <IconCheck size={12} className="shrink-0" />}
                 <kbd className="ov-kbd">H</kbd>
               </span>
             </button>
@@ -228,7 +229,7 @@ export function ImageViewMenu({
                 <span>{t('image_viewer.flip_v')}</span>
               </span>
               <span className="flex items-center gap-1.5">
-                {flipV && <span aria-hidden="true">✓</span>}
+                {flipV && <IconCheck size={12} className="shrink-0" />}
                 <kbd className="ov-kbd">V</kbd>
               </span>
             </button>
@@ -245,7 +246,7 @@ export function ImageViewMenu({
                 <span>{t('image_viewer.pixelated')}</span>
               </span>
               <span className="flex items-center gap-1.5">
-                {pixelated && <span aria-hidden="true">✓</span>}
+                {pixelated && <IconCheck size={12} className="shrink-0" />}
                 <kbd className="ov-kbd">P</kbd>
               </span>
             </button>
@@ -262,7 +263,7 @@ export function ImageViewMenu({
                 <span>{t('image_viewer.eyedropper')}</span>
               </span>
               <span className="flex items-center gap-1.5">
-                {eyedropperActive && <span aria-hidden="true">✓</span>}
+                {eyedropperActive && <IconCheck size={12} className="shrink-0" />}
                 <kbd className="ov-kbd">E</kbd>
               </span>
             </button>

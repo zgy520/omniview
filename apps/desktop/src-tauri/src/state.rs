@@ -17,6 +17,7 @@ pub(crate) const SNAPSHOT_OVERLAY_LABEL: &str = "snapshot-overlay";
 pub(crate) const SNAPSHOT_HOTKEY_PREF_KEY: &str = "snapshot_global_hotkey";
 pub(crate) const EVENT_ENGINE_EVENT: &str = "omniview://engine-event";
 pub(crate) const EVENT_OPEN_EXTERNAL_URI: &str = "omniview://open-external-uri";
+pub(crate) const EVENT_OS_FILE_DROP: &str = "omniview://os-file-drop";
 pub(crate) const EVENT_EXPLORER_PREVIEW_URI: &str = "omniview://explorer-preview-uri";
 pub(crate) const EVENT_DIRECTORY_CHANGED: &str = "omniview://directory-changed";
 pub(crate) const EVENT_DRAG_STATE: &str = "omniview://drag-state";
@@ -24,6 +25,14 @@ pub(crate) const EVENT_CLOSE_REQUESTED: &str = "omniview://close-requested";
 pub(crate) const EVENT_QUIT_REQUESTED: &str = "omniview://quit-requested";
 pub(crate) const EVENT_SCREEN_SNAPSHOT_READY: &str = "omniview://screen-snapshot-ready";
 pub(crate) const EVENT_HANDOFF_COMMITTED: &str = "omniview://window-handoff-committed";
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub(crate) struct OsFileDropPayload {
+    pub(crate) uris: Vec<String>,
+    pub(crate) x: f64,
+    pub(crate) y: f64,
+}
 
 pub(crate) struct PendingScreenSnapshot {
     pub(crate) payload: Vec<u8>,

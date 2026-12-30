@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react';
+import { usePointerDrag } from '../../hooks/usePointerDrag';
+import { tryDispatchCanvasOsDrop } from '../../services/notesBridge';
 import { flushSync } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { ViewerStatusItems } from '../ShellSlots';
@@ -8,8 +10,15 @@ import type {
   ExplorerFilterKind,
   ExplorerSnapshotMeta,
   ExplorerSortKey,
+  FsTransferConflict,
+  FsTransferFailure,
+  FsTransferItemResult,
 } from '../../generated/core';
 import { docClient } from '../../services/docClient';
+import {
+  subscribeFileOpProgress,
+  subscribeResourceMutated,
+} from '../../services/resourceMutationBus';
 import { isAppError } from '../../utils/appError';
 import { TypeJump } from './typeJump';
 import { useDirectoryAutoRefresh } from './useDirectoryAutoRefresh';
@@ -48,11 +57,34 @@ import {
   type ExplorerContextActionId,
   type ExplorerFolderActionId,
 } from './contextActions';
+import { formatFileOpErrorKey } from './fileOps';
+import {
+  canDropExplorerItems,
+  dragUrisFor,
+  cutUriKeySet,
+  getFileClipboard,
+  isWritableDirUri,
+  setFileClipboard,
+  settleCutPaste,
+  subscribeFileClipboard,
+  type CutPaste,
+  type ExplorerDragPayload,
+  type FileClipboardEntry,
+} from './fileClipboard';
+import { ExplorerFileOpDialogs, type ExplorerFileOpDialogState } from './ExplorerFileOpDialogs';
+import { BatchRenameModal } from './BatchRenameModal';
+import {
+  runBatchRename,
+  type BatchRenameItemInput,
+  type BatchRenamePlanEntry,
+} from './batchRename';
 import { formatClock, formatSize } from './formatters';
 import { ExplorerColumnsView } from './ExplorerColumnsView';
 import { ExplorerFilterBar } from './ExplorerFilterBar';
 import { GRID_CARD_WIDTH } from './ExplorerGridView';
-import { ExplorerViewport } from './ExplorerViewport';
+import { ExplorerViewport, type InlineRenameState } from './ExplorerViewport';
+import { getExplorerUndoStack } from './fileUndoStack';
+import { validateClientEntryName } from './fileOps';
 import { ExplorerWindowCache, EXPLORER_WINDOW_CHUNK } from './windowCache';
 import { columnWidthStyle, ExplorerListHeader } from './ExplorerListHeader';
 import { ExplorerOverlays } from './ExplorerOverlays';
@@ -87,6 +119,7 @@ import {
   isAncestorDirectoryUri,
   isDirectoryUri,
   logicalChildUri,
+  normalizeResourceUriKey,
   parentDirectoryUri,
   parentOfFileUri,
   sameDirectoryUri,
@@ -147,6 +180,9 @@ const KEY_PREVIEW_DELAY_MS = 100;
 const LOADING_DELAY_MS = 150;
 /** Below this width an empty preview pane would only squeeze the list. */
 const FIXED_PREVIEW_MIN_WIDTH = 560;
+// As in the engine: EXPLORER_DEFAULT_MAX_EXAMINED and EXPLORER_MAX_EXAMINED.
+const DEFAULT_MAX_EXAMINED = 200_000;
+const MAX_EXAMINED = 1_000_000;
 
 /** A file reached through a link is not a row of the list: only its URI is known. */
 function linkedPreviewItem(uri: string): ExplorerItem {
@@ -181,6 +217,8 @@ export interface ExplorerViewProps {
     source?: { viewId: string; uri: string },
     promotion?: { previewDocId: number; fingerprint: string },
   ) => Promise<boolean> | boolean | void;
+  /** P2-04: open a lightweight-editable file directly in edit mode. */
+  onEditDocument?: (uri: string, source?: { viewId: string; uri: string }) => Promise<boolean> | boolean | void;
   /** Middle-click background open (EXP-05): never steals focus. */
   onOpenBackground?: (uri: string, kind: 'directory' | 'document') => void;
   /** Open a new directory tab (locked-root escape, EXP-05). */
@@ -211,10 +249,12 @@ export interface ExplorerViewProps {
  * Breadcrumbs + locations only: address text input stays closed per the
  * EXP-01 review until EXP-04 re-examines native input cost.
  */
-export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, onOpenBackground, onOpenDirectory, onOpenInSplit, onOpenWithDefaultApp, onCompareSelected, lockedRootUri, locateKey, locateSeq, isFocusedPane = true, columnsView = false }: ExplorerViewProps) {
+export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, onEditDocument, onOpenBackground, onOpenDirectory, onOpenInSplit, onOpenWithDefaultApp, onCompareSelected, lockedRootUri, locateKey, locateSeq, isFocusedPane = true, columnsView = false }: ExplorerViewProps) {
   const { t } = useTranslation('common');
   const initialScene = useMemo(() => peekTabScene(viewId), [viewId]);
   const [meta, setMeta] = useState<ExplorerSnapshotMeta | null>(null);
+  const examinedRef = useRef(0);
+  examinedRef.current = meta?.examined ?? 0;
   const [locations, setLocations] = useState<ExplorerLocations>({ locations: [], volumes: [], volume_generation: 0 });
   const [error, setError] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -271,6 +311,12 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const [composing, setComposing] = useState(false);
   const recursiveRef = useRef(false);
   const refreshCoalescerRef = useRef(new RefreshCoalescer());
+  const fileUndoRef = useRef(getExplorerUndoStack(viewId));
+  fileUndoRef.current = getExplorerUndoStack(viewId);
+  const [inlineRename, setInlineRename] = useState<InlineRenameState | null>(null);
+  const inlineRenameRef = useRef<InlineRenameState | null>(null);
+  inlineRenameRef.current = inlineRename;
+  const inlineCommittingRef = useRef(false);
   // EXP-35: when the list last changed by itself or by a manual refresh.
   const [updatedAt, setUpdatedAt] = useState<number | null>(null);
   const [autoRefresh, setAutoRefresh] = useState(true);
@@ -303,6 +349,39 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const [selection, setSelection] = useState<SelectionModel>(emptySelection);
   const [budgetNotice, setBudgetNotice] = useState(false);
   const [collectionFull, setCollectionFull] = useState(false);
+  const [fileOpDialog, setFileOpDialog] = useState<ExplorerFileOpDialogState | null>(null);
+  const fileOpDialogRef = useRef<ExplorerFileOpDialogState | null>(null);
+  fileOpDialogRef.current = fileOpDialog;
+  const [fileOpBusy, setFileOpBusy] = useState(false);
+  const [fileOpError, setFileOpError] = useState<string | null>(null);
+  const [fileOpNotice, setNotice] = useState<{ text: string; failed: boolean } | null>(null);
+  const setFileOpNotice = useCallback((text: string | null, failed = false) => {
+    setNotice(text === null ? null : { text, failed });
+  }, []);
+  const [batchRenameItems, setBatchRenameItems] = useState<BatchRenameItemInput[] | null>(null);
+  const [osClipboardReady, setOsClipboardReady] = useState(false);
+  const [activeTransfer, setActiveTransfer] = useState<{
+    requestId: number;
+    mode: 'move' | 'copy';
+    itemsDone: number;
+    totalItems: number;
+    bytesCopied: number;
+  } | null>(null);
+  const fileClipboard = useSyncExternalStore(subscribeFileClipboard, getFileClipboard);
+  const cutUris = useMemo(() => cutUriKeySet(fileClipboard), [fileClipboard]);
+  const pendingConflictRef = useRef<{
+    mode: 'move' | 'copy';
+    destDirUri: string;
+    conflicts: FsTransferConflict[];
+    conflictIndex: number;
+    nonConflictUris: string[];
+    nonConflictDone: boolean;
+    cut: CutPaste | null;
+    completed: FsTransferItemResult[];
+    skipped: string[];
+    failed: FsTransferFailure[];
+    cancelled: boolean;
+  } | null>(null);
   const [filterQuery, setFilterQuery] = useState('');
   const [filterKind, setFilterKind] = useState<ExplorerFilterKind>('all');
   const [showHidden, setShowHidden] = useState(true);
@@ -425,13 +504,15 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     }
     columnRequestIdsRef.current.clear();
   }, [uri]);
-  useEffect(() => {
+  // Collapsing the sidebar can cross the fixed preview breakpoint. Measure that
+  // layout before paint so a late ResizeObserver cannot move a row mid-click.
+  useLayoutEffect(() => {
     const el = contentRef.current;
     if (!el) return;
     const measure = () => {
       const width = el.clientWidth || 960;
       setContentWidth(width);
-      if (!sidebarUserToggledRef.current && width < 560) {
+      if (!sidebarUserToggledRef.current && width < FIXED_PREVIEW_MIN_WIDTH) {
         setSidebarOpen(false);
       }
     };
@@ -440,12 +521,13 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
-  }, []);
+  }, [sidebarOpen]);
 
   const navigateRef = useRef(navigate);
   navigateRef.current = navigate;
 
   const generationRef = useRef(0);
+  const initialLoad = useRef<Promise<void> | null>(null);
   const snapshotIdRef = useRef(0);
   const requestIdRef = useRef(0);
   const [cache] = useState(() => new ExplorerWindowCache());
@@ -502,6 +584,13 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const searchKey = searching ? JSON.stringify([uri, filterQuery, filterKind, showHidden]) : null;
   useLayoutEffect(() => { setContextMenu(null); }, [searchKey]);
   const focusSurface = useCallback(() => (searchSurfaceRef.current ?? scrollRef.current)?.focus(), []);
+  // For work that ends after a refresh. By then the user may be typing in the next dialog,
+  // and taking the focus away would send the new name to the list instead. For the same
+  // reason operations stop being busy before their refresh: busy dialogs take no input.
+  const returnFocus = useCallback(() => {
+    if (fileOpDialogRef.current !== null) return;
+    if (!document.activeElement?.closest('input, textarea, [role="dialog"]')) focusSurface();
+  }, [focusSurface]);
   const parsedFilter = useMemo(() => parseFilterQuery(filterQuery), [filterQuery]);
 
   const rowHeight = Math.round(ROW_HEIGHT[density] * zoom);
@@ -938,7 +1027,10 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         throw error;
       }
       if (generation !== generationRef.current) return discard();
-      if (asked !== null) arrivalRef.current = null;
+      if (asked !== null) {
+        arrivalRef.current = null;
+        if (at === null) void openUnlistedRef.current(uri, asked);
+      }
 
       const grid = sceneRef.current.viewMode === 'grid';
       const { gridCols, gridRowHeight } = gridLayout.current;
@@ -1070,6 +1162,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         requestId,
         locale,
         ...view,
+        // "Load more" went past the default. A refresh must not take those rows away again.
+        ...(examinedRef.current > DEFAULT_MAX_EXAMINED ? { maxExamined: MAX_EXAMINED } : {}),
       }));
     } catch (error) {
       if (!isCurrent()) return;
@@ -1170,6 +1264,11 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     discard();
   }, [cache, itemAt, uri, viewId, locale, reconcileVisibleSelection, syncPreviewWithDisk, refreshTreeNode, readChunks, withdraw]);
 
+  const runSerializedRefresh = useCallback(
+    () => refreshCoalescerRef.current.run(refreshPreservingScene, 1, 100),
+    [refreshPreservingScene],
+  );
+
   const load = useCallback(async () => {
     // External activation (locate/return-to-source/open) of a different
     // directory counts as a new navigation, still commit-on-success.
@@ -1248,7 +1347,9 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         const arrival = arrivalRef.current;
         if (arrival && sameDirectoryUri(arrival.uri, uri)) {
           arrivalRef.current = null;
-          void selectByNameRef.current(arrival.name);
+          void selectByNameRef.current(arrival.name).then((selected) => {
+            if (!selected && generation === generationRef.current) void openUnlistedRef.current(uri, arrival.name);
+          });
         }
       }
     } catch {
@@ -1323,6 +1424,9 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const refresh = useCallback(async () => {
     const generation = generationRef.current;
     try {
+      // A restored directory can show the toolbar before its cached snapshot is bound.
+      if (!snapshotIdRef.current && initialLoad.current) await initialLoad.current;
+      if (generation !== generationRef.current) return;
       await refreshCoalescerRef.current.run(async () => {
         if (generation !== generationRef.current || !snapshotIdRef.current) return;
         loadLocations(true);
@@ -1339,8 +1443,9 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
 
   useEffect(() => {
     const visit = visitRef.current;
-    void load();
+    initialLoad.current = load();
     return () => {
+      initialLoad.current = null;
       generationRef.current += 1;
       const pin = pinnedPreviewRef.current;
       resetPreview();
@@ -1566,7 +1671,9 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [locateKey, locateSeq, loading, meta]);
 
-  useEffect(() => {
+  // The grid initially estimates columns from the wider content area. Measure
+  // the actual surface before paint so cards don't move under a pointer press.
+  useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
     const measure = () => {
@@ -1601,7 +1708,10 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     [],
   );
 
+  // Keep only the latest bounded range. Its names are direct children, including links.
+  const rangeRows = useRef<{ snapshotId: number; items: Map<string, ExplorerItem> } | null>(null);
   const fetchKeys = useCallback(async (from: number, to: number) => {
+    const items = new Map<string, ExplorerItem>();
     const keys: string[] = [];
     const sizes: SelectionSizes = new Map();
     const requests = inflightRef.current;
@@ -1621,13 +1731,17 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           showHidden: stateRef.current.showHidden,
         },
       ).catch(() => null);
-      if (!window || requests !== inflightRef.current || selection.keys !== stateRef.current.selection.keys ||
+      if (!window || window.snapshot_id !== snapshotId || snapshotIdRef.current !== snapshotId ||
+        searchingRef.current || requests !== inflightRef.current || selection.keys !== stateRef.current.selection.keys ||
         window.items.length !== Math.min(1000, to - offset + 1)) return null;
       for (const item of window.items) {
+        items.set(item.name, item);
         keys.push(item.name);
         if (item.size_bytes !== null) sizes.set(item.name, { size_bytes: item.size_bytes });
       }
     }
+    if (items.size !== keys.length) return null;
+    rangeRows.current = { snapshotId, items };
     return { keys, sizes };
   }, []);
 
@@ -1854,6 +1968,16 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     return resolved?.item?.uri ?? null;
   }, []);
 
+  // A link row carries the address of its target. Moving, renaming or deleting must act on
+  // the row itself, so those operations use its place in this folder instead.
+  const entryUri = useCallback(
+    (item: ExplorerItem): string | null =>
+      item.is_link
+        ? logicalChildUri(uri, item.name, item.kind === 'directory')
+        : item.uri,
+    [uri],
+  );
+
   const [systemActionFailed, setSystemActionFailed] = useState(false);
   const systemActionSeq = useRef(0);
   useLayoutEffect(() => {
@@ -1886,6 +2010,1138 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     setCollectionFull(!collectionHasAll(items));
   }, []);
 
+  const canWrite = uri !== VOLUMES_URI && uri.startsWith('file://') && !searching;
+  const canWriteRef = useRef(canWrite);
+  canWriteRef.current = canWrite;
+
+  const formatFsErr = useCallback((err: unknown): string => {
+    const mapped = formatFileOpErrorKey(err);
+    return t(mapped.key, mapped.params);
+  }, [t]);
+
+  const resolveOpTargets = useCallback(
+    async (
+      primary?: ExplorerItem,
+      // Compressing reads through a link. Everything else acts on the entry.
+      follow: 'entry' | 'target' = 'entry',
+    ): Promise<{ uris: string[]; names: string[]; isDirs: boolean[]; hasLinks: boolean } | null> => {
+      const snapshotId = snapshotIdRef.current;
+      const selected = stateRef.current.selection.keys;
+      const generation = generationRef.current;
+      const range = rangeRows.current?.snapshotId === snapshotId ? rangeRows.current.items : null;
+      const current = () => canWriteRef.current && !searchingRef.current && shownUriRef.current === uri &&
+        generationRef.current === generation && snapshotIdRef.current === snapshotId &&
+        stateRef.current.selection.keys === selected;
+      const abort = () => {
+        setFileOpNotice(t('explorer.fs_err_generic'), true);
+        return null;
+      };
+      if (!current()) return abort();
+      const targetNames = primary
+        ? (!searchingRef.current && selected.has(primary.name) ? [...selected] : [primary.name])
+        : [...selected];
+      if (targetNames.length === 0) {
+        const focused = itemAt(stateRef.current.focusIndex);
+        if (!focused) return null;
+        targetNames.push(focused.name);
+      }
+      const uris: string[] = [];
+      const names: string[] = [];
+      const isDirs: boolean[] = [];
+      let hasLinks = false;
+      for (const name of targetNames) {
+        const inRange = range?.get(name);
+        const known = inRange ?? (primary?.name === name ? primary : cache.findByName(name));
+        const item = known ?? (snapshotId
+          ? (await explorerClient.snapshotResolve(snapshotId, name).catch(() => null))?.item
+          : null);
+        if (!current() || !item || item.name !== name) return abort();
+        if (item.is_link || item.attrs?.reparse) hasLinks = true;
+        const resolved = follow === 'entry' && (item.is_link || inRange)
+          ? entryUri(item) ?? logicalChildUri(uri, name, item.kind === 'directory')
+          : item.uri ?? (known ? await resolveItemUri(item, snapshotId) : null);
+        if (!resolved || !current()) return abort();
+        uris.push(resolved);
+        names.push(name);
+        isDirs.push(item.kind === 'directory');
+      }
+      return { uris, names, isDirs, hasLinks };
+    },
+    [cache, entryUri, itemAt, resolveItemUri, setFileOpNotice, t, uri],
+  );
+
+  const executeDelete = useCallback(
+    async (uris: string[], names: string[], permanent: boolean, hasLinks: boolean) => {
+      setFileOpBusy(true);
+      setFileOpError(null);
+      try {
+        const res = await explorerClient.deleteEntries(uris, permanent, nextEngineRequestId());
+        if (res.status === 'trash_unsupported') {
+          setFileOpDialog({
+            kind: 'delete_confirm',
+            reason: 'trash_unsupported',
+            uris,
+            names,
+            hasLinks,
+          });
+          return;
+        }
+        setFileOpDialog(null);
+        const deletedSet = new Set(res.deleted);
+        const remainingKeys = new Set(stateRef.current.selection.keys);
+        for (let i = 0; i < uris.length; i += 1) {
+          if (deletedSet.has(uris[i])) remainingKeys.delete(names[i]);
+        }
+        if (res.failed.length > 0) {
+          const firstErr = formatFsErr(res.failed[0].error);
+          setFileOpNotice(
+            t('explorer.delete_partial_notice', {
+              deleted: res.deleted.length,
+              failed: res.failed.length,
+              reason: firstErr,
+            }),
+            true,
+          );
+        } else if (res.deleted.length > 0) {
+          setFileOpNotice(null);
+        }
+        if (res.deleted.length > 0) {
+          if (remainingKeys.size > 0 && res.failed.length > 0) {
+            setSelection({
+              ...stateRef.current.selection,
+              keys: remainingKeys,
+            });
+          } else {
+            setSelection(emptySelection);
+          }
+          setFileOpBusy(false);
+          await runSerializedRefresh();
+          returnFocus();
+        }
+      } catch (err) {
+        const message = formatFsErr(err);
+        if (fileOpDialogRef.current === null) {
+          setFileOpNotice(message, true);
+        } else {
+          setFileOpError(message);
+        }
+      } finally {
+        setFileOpBusy(false);
+      }
+    },
+    [returnFocus, formatFsErr, runSerializedRefresh, t],
+  );
+
+  const openPermanentDeleteConfirm = useCallback(
+    async (primary?: ExplorerItem) => {
+      const targets = await resolveOpTargets(primary);
+      if (!targets) return;
+      setFileOpError(null);
+      setFileOpDialog({
+        kind: 'delete_confirm',
+        reason: 'permanent',
+        uris: targets.uris,
+        names: targets.names,
+        hasLinks: targets.hasLinks,
+      });
+    },
+    [resolveOpTargets],
+  );
+
+  const triggerTrashDelete = useCallback(
+    async (primary?: ExplorerItem) => {
+      const targets = await resolveOpTargets(primary);
+      if (!targets) return;
+      await executeDelete(targets.uris, targets.names, false, targets.hasLinks);
+    },
+    [executeDelete, resolveOpTargets],
+  );
+
+  const submitCreateDir = useCallback(
+    async (name: string) => {
+      setFileOpBusy(true);
+      setFileOpError(null);
+      try {
+        const res = await explorerClient.createDir(uri, name);
+        setFileOpBusy(false);
+        setFileOpDialog(null);
+        focusKeyRef.current = res.name;
+        applySelection(selectSingle(emptySelection, res.name), new Map());
+        await runSerializedRefresh();
+        returnFocus();
+      } catch (err) {
+        setFileOpBusy(false);
+        setFileOpError(formatFsErr(err));
+      }
+    },
+    [applySelection, returnFocus, formatFsErr, runSerializedRefresh, uri],
+  );
+
+  const submitCreateFile = useCallback(
+    async (name: string, initialText: string, openEdit?: boolean) => {
+      setFileOpBusy(true);
+      setFileOpError(null);
+      try {
+        const res = await explorerClient.createFile(uri, name, initialText);
+        setFileOpBusy(false);
+        setFileOpDialog(null);
+        focusKeyRef.current = res.name;
+        applySelection(selectSingle(emptySelection, res.name), new Map());
+        await runSerializedRefresh();
+        if (openEdit && res.uri && onEditDocument) {
+          await onEditDocument(res.uri, { viewId, uri });
+          return;
+        }
+        returnFocus();
+      } catch (err) {
+        setFileOpBusy(false);
+        setFileOpError(formatFsErr(err));
+      }
+    },
+    [applySelection, returnFocus, formatFsErr, onEditDocument, runSerializedRefresh, uri, viewId],
+  );
+
+  const submitRename = useCallback(
+    async (targetUri: string, newName: string, previousName?: string) => {
+      setFileOpBusy(true);
+      setFileOpError(null);
+      try {
+        const res = await explorerClient.rename(targetUri, newName);
+        if (previousName && previousName !== res.name && res.uri) {
+          fileUndoRef.current.push({
+            kind: 'rename',
+            currentUri: res.uri,
+            previousName,
+            label: `${previousName} → ${res.name}`,
+          });
+        }
+        setFileOpBusy(false);
+        setFileOpDialog(null);
+        setInlineRename(null);
+        focusKeyRef.current = res.name;
+        applySelection(selectSingle(emptySelection, res.name), new Map());
+        await runSerializedRefresh();
+        returnFocus();
+      } catch (err) {
+        setFileOpBusy(false);
+        setFileOpError(formatFsErr(err));
+      }
+    },
+    [applySelection, returnFocus, formatFsErr, runSerializedRefresh],
+  );
+
+  const commitInlineRename = useCallback(async () => {
+    const cur = inlineRenameRef.current;
+    if (!cur || inlineCommittingRef.current) return;
+    const trimmed = cur.value;
+    if (trimmed === cur.originalName) {
+      setInlineRename(null);
+      focusSurface();
+      return;
+    }
+    const validation = validateClientEntryName(trimmed);
+    if (validation === 'empty') {
+      setInlineRename((prev) => (prev ? { ...prev, error: t('explorer.fs_err_empty_name') } : null));
+      return;
+    }
+    if (validation === 'invalid') {
+      setInlineRename((prev) =>
+        prev ? { ...prev, error: t('explorer.fs_err_invalid_name', { name: trimmed }) } : null,
+      );
+      return;
+    }
+    inlineCommittingRef.current = true;
+    try {
+      const res = await explorerClient.rename(cur.uri, trimmed);
+      if (res.uri) {
+        fileUndoRef.current.push({
+          kind: 'rename',
+          currentUri: res.uri,
+          previousName: cur.originalName,
+          label: `${cur.originalName} → ${res.name}`,
+        });
+      }
+      setInlineRename(null);
+      focusKeyRef.current = res.name;
+      applySelection(selectSingle(emptySelection, res.name), new Map());
+      focusSurface();
+      await runSerializedRefresh();
+      returnFocus();
+      window.requestAnimationFrame(() => returnFocus());
+    } catch (err) {
+      setInlineRename((prev) => (prev ? { ...prev, error: formatFsErr(err) } : null));
+    } finally {
+      inlineCommittingRef.current = false;
+    }
+  }, [applySelection, focusSurface, returnFocus, formatFsErr, runSerializedRefresh, t]);
+
+  const uriLeafName = (targetUri: string): string | null => {
+    const seg = targetUri.split(/[?#]/)[0]?.replace(/\/+$/, '').split('/').pop();
+    if (!seg) return null;
+    try {
+      return decodeURIComponent(seg);
+    } catch {
+      return seg;
+    }
+  };
+
+  const batchBusyRef = useRef(false);
+  const undoLastFileOp = useCallback(async () => {
+    if (batchBusyRef.current) return;
+    const entry = fileUndoRef.current.pop();
+    if (!entry) {
+      setFileOpNotice(t('explorer.undo_nothing'));
+      return;
+    }
+    try {
+      if (entry.kind === 'rename') {
+        const res = await explorerClient.rename(entry.currentUri, entry.previousName);
+        if (res.uri) {
+          const prevName = entry.currentUri.split(/[?#]/)[0]?.split('/').pop();
+          let decodedPrev = entry.previousName;
+          if (prevName) {
+            try {
+              decodedPrev = decodeURIComponent(prevName);
+            } catch {
+              decodedPrev = prevName;
+            }
+          }
+          fileUndoRef.current.pushRedo({
+            kind: 'rename',
+            currentUri: res.uri,
+            previousName: decodedPrev,
+            label: `${res.name} → ${decodedPrev}`,
+          });
+        }
+        focusKeyRef.current = res.name;
+        applySelection(selectSingle(emptySelection, res.name), new Map());
+        await runSerializedRefresh();
+        setFileOpNotice(t('explorer.undo_done', { name: entry.previousName }));
+      } else if (entry.kind === 'move') {
+        let hadFailure = false;
+        const redoMoves: Array<{
+          currentUri: string;
+          originalParentUri: string;
+          name: string;
+          originalName?: string;
+        }> = [];
+        for (const m of entry.moves) {
+          const res = await explorerClient.transferEntries({
+            uris: [m.currentUri],
+            destDirUri: m.originalParentUri,
+            mode: 'move',
+            policy: 'auto_rename',
+            requestId: nextEngineRequestId(),
+          });
+          if (res.failed.length > 0 || res.status === 'cancelled') {
+            hadFailure = true;
+          } else if (res.completed[0]?.dest_uri) {
+            const completed = res.completed[0];
+            let restoredUri = completed.dest_uri;
+            let restoredName = completed.name;
+            if (m.originalName && completed.name !== m.originalName) {
+              try {
+                const renamed = await explorerClient.rename(completed.dest_uri, m.originalName);
+                if (renamed.uri) {
+                  restoredUri = renamed.uri;
+                  restoredName = renamed.name;
+                }
+              } catch {
+                // Keep the moved file under its auto-renamed name if originalName is now occupied.
+              }
+            }
+            const nextParent = parentDirectoryUri(m.currentUri);
+            if (nextParent) {
+              redoMoves.push({
+                currentUri: restoredUri,
+                originalParentUri: nextParent,
+                name: restoredName,
+                originalName: m.name,
+              });
+            }
+          }
+        }
+        if (redoMoves.length > 0) {
+          fileUndoRef.current.pushRedo({
+            kind: 'move',
+            destDirUri: entry.destDirUri,
+            moves: redoMoves,
+            label: entry.label,
+          });
+        }
+        await runSerializedRefresh();
+        setFileOpNotice(
+          hadFailure
+            ? t('explorer.undo_failed')
+            : t('explorer.undo_done', { name: entry.label }),
+          hadFailure,
+        );
+      } else if (entry.kind === 'batch_rename') {
+        const reversePairs = entry.pairs.map((p) => ({
+          uri: p.currentUri,
+          oldName: p.newName,
+          newName: p.previousName,
+        }));
+        batchBusyRef.current = true;
+        let liveUris: string[];
+        try {
+          liveUris = await runBatchRename(reversePairs, (from, to) => explorerClient.rename(from, to));
+        } catch (error) {
+          // Only retry when rollback restored the entire original batch.
+          if (!(error instanceof AggregateError)) fileUndoRef.current.pushFromRedo(entry);
+          await runSerializedRefresh().catch(() => {});
+          throw error;
+        } finally {
+          batchBusyRef.current = false;
+        }
+        fileUndoRef.current.pushRedo({
+          kind: 'batch_rename',
+          pairs: entry.pairs.map((p, idx) => ({
+            currentUri: liveUris[idx] ?? p.currentUri,
+            previousName: p.previousName,
+            newName: p.newName,
+          })),
+          label: entry.label,
+        });
+        await runSerializedRefresh();
+        setFileOpNotice(t('explorer.undo_done', { name: entry.label }));
+      }
+      returnFocus();
+    } catch {
+      setFileOpNotice(t('explorer.undo_failed'), true);
+    }
+  }, [applySelection, returnFocus, runSerializedRefresh, t]);
+
+  const redoLastFileOp = useCallback(async () => {
+    if (batchBusyRef.current) return;
+    const entry = fileUndoRef.current.popRedo();
+    if (!entry) return;
+    try {
+      if (entry.kind === 'rename') {
+        const res = await explorerClient.rename(entry.currentUri, entry.previousName);
+        if (res.uri) {
+          const prevName = entry.currentUri.split(/[?#]/)[0]?.split('/').pop();
+          let decodedPrev = entry.previousName;
+          if (prevName) {
+            try {
+              decodedPrev = decodeURIComponent(prevName);
+            } catch {
+              decodedPrev = prevName;
+            }
+          }
+          fileUndoRef.current.pushFromRedo({
+            kind: 'rename',
+            currentUri: res.uri,
+            previousName: decodedPrev,
+            label: `${decodedPrev} → ${res.name}`,
+          });
+        }
+        focusKeyRef.current = res.name;
+        applySelection(selectSingle(emptySelection, res.name), new Map());
+        await runSerializedRefresh();
+        setFileOpNotice(t('explorer.undo_done', { name: entry.previousName }));
+      } else if (entry.kind === 'move') {
+        let hadFailure = false;
+        const undoMoves: Array<{
+          currentUri: string;
+          originalParentUri: string;
+          name: string;
+          originalName?: string;
+        }> = [];
+        for (const m of entry.moves) {
+          const res = await explorerClient.transferEntries({
+            uris: [m.currentUri],
+            destDirUri: m.originalParentUri,
+            mode: 'move',
+            policy: 'auto_rename',
+            requestId: nextEngineRequestId(),
+          });
+          if (res.failed.length > 0 || res.status === 'cancelled') {
+            hadFailure = true;
+          } else if (res.completed[0]?.dest_uri) {
+            const nextParent = parentDirectoryUri(m.currentUri);
+            if (nextParent) {
+              undoMoves.push({
+                currentUri: res.completed[0].dest_uri,
+                originalParentUri: nextParent,
+                name: res.completed[0].name,
+                originalName: m.name,
+              });
+            }
+          }
+        }
+        if (undoMoves.length > 0) {
+          fileUndoRef.current.pushFromRedo({
+            kind: 'move',
+            destDirUri: entry.destDirUri,
+            moves: undoMoves,
+            label: entry.label,
+          });
+        }
+        await runSerializedRefresh();
+        setFileOpNotice(
+          hadFailure
+            ? t('explorer.undo_failed')
+            : t('explorer.undo_done', { name: entry.label }),
+          hadFailure,
+        );
+      } else if (entry.kind === 'batch_rename') {
+        const forwardPairs = entry.pairs.map((p) => ({
+          uri: p.currentUri,
+          oldName: p.previousName,
+          newName: p.newName,
+        }));
+        batchBusyRef.current = true;
+        let liveUris: string[];
+        try {
+          liveUris = await runBatchRename(forwardPairs, (from, to) => explorerClient.rename(from, to));
+        } catch (error) {
+          // Only retry when rollback restored the entire original batch.
+          if (!(error instanceof AggregateError)) fileUndoRef.current.pushRedo(entry);
+          await runSerializedRefresh().catch(() => {});
+          throw error;
+        } finally {
+          batchBusyRef.current = false;
+        }
+        fileUndoRef.current.pushFromRedo({
+          kind: 'batch_rename',
+          pairs: entry.pairs.map((p, idx) => ({
+            currentUri: liveUris[idx] ?? p.currentUri,
+            previousName: p.previousName,
+            newName: p.newName,
+          })),
+          label: entry.label,
+        });
+        await runSerializedRefresh();
+        setFileOpNotice(t('explorer.undo_done', { name: entry.label }));
+      }
+      returnFocus();
+    } catch {
+      setFileOpNotice(t('explorer.undo_failed'), true);
+    }
+  }, [applySelection, returnFocus, runSerializedRefresh, t]);
+
+  const openRenameForItem = useCallback(
+    async (item: ExplorerItem) => {
+      const targetUri = item.is_link
+        ? entryUri(item)
+        : await resolveItemUri(item, snapshotIdRef.current);
+      if (!targetUri) return;
+      const isDir = item.kind === 'directory' || item.kind === 'volume';
+      if (viewMode === 'list' && !searching) {
+        setInlineRename({
+          uri: targetUri,
+          originalName: item.name,
+          isDir,
+          value: item.name,
+          error: null,
+        });
+        return;
+      }
+      setFileOpError(null);
+      setFileOpDialog({
+        kind: 'rename',
+        uri: targetUri,
+        name: item.name,
+        isDir,
+      });
+    },
+    [entryUri, resolveItemUri, searching, viewMode],
+  );
+
+  // False while the system clipboard does not hold the last cut or copy made here.
+  const osClipSyncedRef = useRef<boolean>(true);
+
+  const settleCut = useCallback(async (cut: CutPaste, doneUris: string[]) => {
+    const osNow = await systemClient.readOsFileClipboard().catch(() => undefined);
+    const settled = settleCutPaste(cut, doneUris, osNow);
+    if (!settled) return;
+    const { rest, writeOs } = settled;
+    setFileClipboard(rest);
+    if (!writeOs) return;
+    osClipSyncedRef.current = false;
+    setOsClipboardReady(rest !== null);
+    void systemClient.writeOsFileClipboard(rest?.uris ?? [], rest !== null)
+      .then(() => { osClipSyncedRef.current = true; })
+      .catch(() => {});
+  }, []);
+
+  const finalizeTransferSummary = useCallback(
+    async (summary: {
+      mode: 'move' | 'copy';
+      destDirUri: string;
+      completed: FsTransferItemResult[];
+      skipped: string[];
+      failed: FsTransferFailure[];
+      cancelled: boolean;
+      cut: CutPaste | null;
+    }) => {
+      if (summary.cut) {
+        await settleCut(summary.cut, [...summary.completed.map((item) => item.src_uri), ...summary.skipped]);
+      }
+      if (summary.cancelled) {
+        setFileOpNotice(
+          t('explorer.transfer_cancelled_notice', {
+            completed: summary.completed.length,
+          }),
+        );
+      } else if (summary.failed.length > 0) {
+        const firstErr = formatFsErr(summary.failed[0].error);
+        setFileOpNotice(
+          t('explorer.transfer_partial_notice', {
+            completed: summary.completed.length,
+            failed: summary.failed.length,
+            reason: firstErr,
+          }),
+          true,
+        );
+      } else if (summary.completed.length > 0 || summary.skipped.length > 0) {
+        setFileOpNotice(null);
+      }
+      if (summary.completed.length > 0) {
+        if (summary.mode === 'move') {
+          const moves = summary.completed
+            .map((item) => {
+              const originalParentUri = parentDirectoryUri(item.src_uri);
+              return originalParentUri && item.dest_uri
+                ? {
+                    currentUri: item.dest_uri,
+                    originalParentUri,
+                    name: item.name,
+                    originalName: uriLeafName(item.src_uri) ?? item.name,
+                  }
+                : null;
+            })
+            .filter(
+              (
+                x,
+              ): x is {
+                currentUri: string;
+                originalParentUri: string;
+                name: string;
+                originalName: string;
+              } => x !== null,
+            );
+          if (moves.length > 0) {
+            fileUndoRef.current.push({
+              kind: 'move',
+              destDirUri: summary.destDirUri,
+              moves,
+              label: moves.length === 1 ? moves[0].name : `${moves.length}`,
+            });
+          }
+        }
+        if (sameDirectoryUri(summary.destDirUri, uri) && summary.completed.length === 1) {
+          focusKeyRef.current = summary.completed[0].name;
+          applySelection(selectSingle(emptySelection, summary.completed[0].name), new Map());
+        } else if (summary.mode === 'move') {
+          setSelection(emptySelection);
+        }
+        setFileOpBusy(false);
+        await runSerializedRefresh();
+        returnFocus();
+      }
+    },
+    [applySelection, returnFocus, formatFsErr, runSerializedRefresh, settleCut, t, uri],
+  );
+
+  const runTransfer = useCallback(
+    async (
+      uris: string[],
+      destDirUri: string,
+      mode: 'move' | 'copy',
+      policy: 'ask' | 'skip' | 'auto_rename' | 'overwrite',
+      cut: CutPaste | null = null,
+    ) => {
+      if (uris.length === 0 || !isWritableDirUri(destDirUri)) return;
+      const requestId = nextEngineRequestId();
+      setFileOpBusy(true);
+      setFileOpError(null);
+      setActiveTransfer({
+        requestId,
+        mode,
+        itemsDone: 0,
+        totalItems: uris.length,
+        bytesCopied: 0,
+      });
+      try {
+        const res = await explorerClient.transferEntries({
+          uris,
+          destDirUri,
+          mode,
+          policy,
+          requestId,
+        });
+        if (res.status === 'conflicts_detected' && res.conflicts.length > 0) {
+          const conflictSrcSet = new Set(
+            res.conflicts.map((c) => normalizeResourceUriKey(c.src_uri)),
+          );
+          const nonConflictUris = uris.filter(
+            (u) => !conflictSrcSet.has(normalizeResourceUriKey(u)),
+          );
+          pendingConflictRef.current = {
+            mode,
+            destDirUri,
+            conflicts: res.conflicts,
+            conflictIndex: 0,
+            nonConflictUris,
+            nonConflictDone: false,
+            cut,
+            completed: [],
+            skipped: [],
+            failed: [],
+            cancelled: false,
+          };
+          setFileOpDialog({
+            kind: 'transfer_conflict',
+            mode,
+            destDirUri,
+            conflict: res.conflicts[0],
+            remainingCount: res.conflicts.length,
+          });
+          return;
+        }
+        await finalizeTransferSummary({
+          mode,
+          destDirUri,
+          completed: res.completed,
+          skipped: res.skipped,
+          failed: res.failed,
+          cancelled: res.status === 'cancelled',
+          cut,
+        });
+      } catch (err) {
+        setFileOpError(formatFsErr(err));
+        setFileOpNotice(formatFsErr(err), true);
+      } finally {
+        setActiveTransfer(null);
+        setFileOpBusy(false);
+      }
+    },
+    [finalizeTransferSummary, formatFsErr],
+  );
+
+  const resolveTransferConflict = useCallback(
+    async (chosenPolicy: 'skip' | 'auto_rename' | 'overwrite', applyToAll: boolean) => {
+      const pending = pendingConflictRef.current;
+      if (!pending) {
+        setFileOpDialog(null);
+        return;
+      }
+      const remainingConflicts = pending.conflicts.slice(pending.conflictIndex);
+      const batchUris: string[] = [];
+      if (!pending.nonConflictDone && pending.nonConflictUris.length > 0) {
+        batchUris.push(...pending.nonConflictUris);
+      }
+      if (applyToAll || remainingConflicts.length <= 1) {
+        batchUris.push(...remainingConflicts.map((c) => c.src_uri));
+      } else {
+        batchUris.push(remainingConflicts[0].src_uri);
+      }
+
+      const requestId = nextEngineRequestId();
+      setFileOpBusy(true);
+      setFileOpError(null);
+      setActiveTransfer({
+        requestId,
+        mode: pending.mode,
+        itemsDone: 0,
+        totalItems: batchUris.length,
+        bytesCopied: 0,
+      });
+      try {
+        const res = await explorerClient.transferEntries({
+          uris: batchUris,
+          destDirUri: pending.destDirUri,
+          mode: pending.mode,
+          policy: chosenPolicy,
+          requestId,
+        });
+        pending.nonConflictDone = true;
+        pending.completed.push(...res.completed);
+        pending.skipped.push(...res.skipped);
+        pending.failed.push(...res.failed);
+        if (res.status === 'cancelled') {
+          pending.cancelled = true;
+        }
+        if (pending.cancelled || applyToAll || remainingConflicts.length <= 1) {
+          pendingConflictRef.current = null;
+          setFileOpDialog(null);
+          await finalizeTransferSummary(pending);
+          return;
+        }
+        pending.conflictIndex += 1;
+        setFileOpDialog({
+          kind: 'transfer_conflict',
+          mode: pending.mode,
+          destDirUri: pending.destDirUri,
+          conflict: pending.conflicts[pending.conflictIndex],
+          remainingCount: pending.conflicts.length - pending.conflictIndex,
+        });
+      } catch (err) {
+        setFileOpError(formatFsErr(err));
+      } finally {
+        setActiveTransfer(null);
+        setFileOpBusy(false);
+      }
+    },
+    [finalizeTransferSummary, formatFsErr],
+  );
+
+  const clipboardSequence = useRef(0);
+  const pendingClipboardOpRef = useRef<Promise<boolean> | null>(null);
+
+  const copyOrCutSelected = useCallback(
+    async (mode: 'cut' | 'copy', primary?: ExplorerItem): Promise<void> => {
+      if (!canWriteRef.current || shownUriRef.current !== uri) return;
+      const sequence = ++clipboardSequence.current;
+      // Fast synchronous path: when every selected item's URI is already cached,
+      // populate the clipboard immediately so a rapid Ctrl+C -> Ctrl+V never races.
+      const selected = stateRef.current.selection.keys;
+      const targetNames = primary
+        ? (!searchingRef.current && selected.has(primary.name) ? [...selected] : [primary.name])
+        : [...selected];
+      if (targetNames.length === 0) {
+        const focused = itemAt(stateRef.current.focusIndex);
+        if (!focused) return Promise.resolve();
+        targetNames.push(focused.name);
+      }
+      const syncUris: string[] = [];
+      const syncNames: string[] = [];
+      let allCached = true;
+      for (const name of targetNames) {
+        const known = primary && primary.name === name ? primary : cache.findByName(name);
+        if (!known?.uri) {
+          allCached = false;
+          break;
+        }
+        // The row itself, so a copied link keeps the name shown here.
+        syncUris.push(entryUri(known) ?? known.uri);
+        syncNames.push(name);
+      }
+      if (allCached && syncUris.length > 0) {
+        pendingClipboardOpRef.current = null;
+        setFileClipboard({
+          mode,
+          uris: syncUris,
+          names: syncNames,
+          sourceDirUri: uri,
+        });
+        osClipSyncedRef.current = false;
+        void systemClient
+          .writeOsFileClipboard(syncUris, mode === 'cut')
+          .then(() => {
+            osClipSyncedRef.current = true;
+          })
+          .catch(() => {
+            osClipSyncedRef.current = false;
+          });
+        return Promise.resolve();
+      }
+      const op: Promise<boolean> = (async () => {
+        const targets = await resolveOpTargets(primary);
+        if (!targets || sequence !== clipboardSequence.current) return false;
+        setFileClipboard({
+          mode,
+          uris: targets.uris,
+          names: targets.names,
+          sourceDirUri: uri,
+        });
+        osClipSyncedRef.current = false;
+        void systemClient
+          .writeOsFileClipboard(targets.uris, mode === 'cut')
+          .then(() => {
+            osClipSyncedRef.current = true;
+          })
+          .catch(() => {
+            osClipSyncedRef.current = false;
+          });
+        return true;
+      })().finally(() => {
+        if (pendingClipboardOpRef.current === op) {
+          pendingClipboardOpRef.current = null;
+        }
+      });
+      pendingClipboardOpRef.current = op;
+      await op;
+    },
+    [cache, entryUri, itemAt, resolveOpTargets, uri],
+  );
+
+  const pasteInto = useCallback(
+    async (destDirUri: string) => {
+      if (pendingClipboardOpRef.current && !await pendingClipboardOpRef.current) return;
+      const osClip = await systemClient.readOsFileClipboard().catch(() => null);
+      const inApp = getFileClipboard();
+      const preferInApp = Boolean(inApp && inApp.uris.length > 0 && !osClipSyncedRef.current);
+      const clip: FileClipboardEntry | null =
+        !preferInApp && osClip && osClip.uris.length > 0
+          ? {
+              mode: (osClip.mode === 'cut' ? 'cut' : 'copy') as 'cut' | 'copy',
+              uris: osClip.uris,
+              names: osClip.uris.map((u) => {
+                const raw = u.split(/[?#]/)[0]?.split('/').filter(Boolean).pop() ?? '';
+                try {
+                  return decodeURIComponent(raw);
+                } catch {
+                  return raw;
+                }
+              }),
+              sourceDirUri: parentDirectoryUri(osClip.uris[0]!) ?? '',
+            }
+          : inApp;
+      if (!clip || clip.uris.length === 0) return;
+      if (!canDropExplorerItems(clip, destDirUri, clip.mode === 'cut' ? 'move' : 'copy')) return;
+      const cut = clip.mode === 'cut' ? { clip, inApp, os: osClip } : null;
+      await runTransfer(clip.uris, destDirUri, cut ? 'move' : 'copy', 'ask', cut);
+    },
+    [runTransfer],
+  );
+
+  const uniqueSiblingName = useCallback(
+    (baseStem: string, ext: string): string => {
+      const existing = new Set<string>();
+      for (const name of cache.allLoadedNames()) existing.add(name.toLowerCase());
+      const first = `${baseStem}${ext}`;
+      if (!existing.has(first.toLowerCase())) return first;
+      for (let i = 2; i < 10_000; i += 1) {
+        const candidate = `${baseStem} (${i})${ext}`;
+        if (!existing.has(candidate.toLowerCase())) return candidate;
+      }
+      return `${baseStem} (${Date.now()})${ext}`;
+    },
+    [cache],
+  );
+
+  const compressSelectedToZip = useCallback(
+    async (primary: ExplorerItem) => {
+      const targets = await resolveOpTargets(primary, 'target');
+      if (!targets || targets.uris.length === 0) return;
+      const firstName = targets.names[0] ?? 'archive';
+      const dirTail = uri.split(/[?#]/)[0]?.split('/').filter(Boolean).pop() ?? 'archive';
+      let baseStem = firstName;
+      if (targets.names.length > 1) {
+        try {
+          baseStem = decodeURIComponent(dirTail);
+        } catch {
+          baseStem = dirTail;
+        }
+      } else {
+        const dot = firstName.lastIndexOf('.');
+        if (dot > 0) baseStem = firstName.slice(0, dot);
+      }
+      const zipName = uniqueSiblingName(baseStem || 'archive', '.zip');
+      const destZipUri = logicalChildUri(uri, zipName, false);
+      const reqId = nextEngineRequestId();
+      setFileOpBusy(true);
+      setActiveTransfer({ requestId: reqId, mode: 'copy', itemsDone: 0, totalItems: targets.uris.length, bytesCopied: 0 });
+      try {
+        const res = await explorerClient.compressZip({ uris: targets.uris, destZipUri, requestId: reqId });
+        if (res.status === 'cancelled') {
+          setFileOpNotice(t('explorer.archive_cancelled'));
+        } else {
+          await runSerializedRefresh();
+          setFileOpNotice(t('explorer.compress_done', { name: zipName, count: res.files_added }));
+        }
+      } catch {
+        setFileOpNotice(t('explorer.archive_failed'), true);
+      } finally {
+        setActiveTransfer(null);
+        setFileOpBusy(false);
+      }
+    },
+    [resolveOpTargets, runSerializedRefresh, t, uniqueSiblingName, uri],
+  );
+
+  const extractZipEntry = useCallback(
+    async (item: ExplorerItem, intoSubfolder: boolean) => {
+      const zipUri = item.uri ?? (await resolveItemUri(item, snapshotIdRef.current));
+      if (!zipUri) return;
+      let destDirUri = uri;
+      let label = item.name;
+      if (intoSubfolder) {
+        const dot = item.name.lastIndexOf('.');
+        const stem = dot > 0 ? item.name.slice(0, dot) : `${item.name}_extracted`;
+        const folderName = uniqueSiblingName(stem, '');
+        destDirUri = logicalChildUri(uri, folderName, true);
+        label = folderName;
+      }
+      const reqId = nextEngineRequestId();
+      setFileOpBusy(true);
+      setActiveTransfer({ requestId: reqId, mode: 'copy', itemsDone: 0, totalItems: 1, bytesCopied: 0 });
+      try {
+        const res = await explorerClient.extractZip({ zipUri, destDirUri, requestId: reqId });
+        if (res.status === 'cancelled') {
+          setFileOpNotice(t('explorer.archive_cancelled'));
+        } else {
+          await runSerializedRefresh();
+          setFileOpNotice(
+            res.skipped > 0
+              ? t('explorer.extract_done_skipped', { name: label, count: res.files_extracted, skipped: res.skipped })
+              : t('explorer.extract_done', { name: label, count: res.files_extracted }),
+          );
+        }
+      } catch {
+        setFileOpNotice(t('explorer.archive_failed'), true);
+      } finally {
+        setActiveTransfer(null);
+        setFileOpBusy(false);
+      }
+    },
+    [resolveItemUri, runSerializedRefresh, t, uniqueSiblingName, uri],
+  );
+
+  const openBatchRename = useCallback(
+    async (primary?: ExplorerItem) => {
+      const targets = await resolveOpTargets(primary);
+      if (!targets || targets.uris.length < 2) return;
+      const items: BatchRenameItemInput[] = targets.uris.map((u, idx) => ({
+        uri: u,
+        name: targets.names[idx] ?? '',
+        isDir: targets.isDirs[idx] ?? false,
+      }));
+      setBatchRenameItems(items);
+    },
+    [resolveOpTargets],
+  );
+
+  const applyBatchRename = useCallback(
+    async (entries: BatchRenamePlanEntry[]) => {
+      if (entries.length === 0 || batchBusyRef.current) return;
+      setFileOpBusy(true);
+      const pairs = entries.map((e) => ({ uri: e.uri, oldName: e.oldName, newName: e.newName }));
+      batchBusyRef.current = true;
+      try {
+        const liveUris = await runBatchRename(pairs, (from, to) => explorerClient.rename(from, to));
+        fileUndoRef.current.push({
+          kind: 'batch_rename',
+          pairs: pairs.map((p, idx) => ({
+            currentUri: liveUris[idx] ?? p.uri,
+            previousName: p.oldName,
+            newName: p.newName,
+          })),
+          label: t('explorer.batch_rename_undo_label', { count: pairs.length }),
+        });
+        // The batch is done and undoable. Holding the lock through the refresh would
+        // silently drop a Ctrl+Z pressed as soon as the new names appear.
+        batchBusyRef.current = false;
+        setFileOpBusy(false);
+        setBatchRenameItems(null);
+        await runSerializedRefresh();
+        setFileOpNotice(t('explorer.batch_rename_done', { count: pairs.length }));
+        returnFocus();
+      } catch (err) {
+        batchBusyRef.current = false;
+        await runSerializedRefresh().catch(() => {});
+        setFileOpNotice(formatFsErr(err), true);
+      } finally {
+        setFileOpBusy(false);
+      }
+    },
+    [returnFocus, formatFsErr, runSerializedRefresh, t],
+  );
+
+  const buildDragPayload = useCallback(
+    (item: ExplorerItem): ExplorerDragPayload | null => {
+      if (item.kind === 'volume') return null;
+      const selected = stateRef.current.selection.keys;
+      const names =
+        !searchingRef.current && selected.has(item.name) ? [...selected] : [item.name];
+      const uris: string[] = [];
+      const entryUris: string[] = [];
+      const finalNames: string[] = [];
+      const range = rangeRows.current?.snapshotId === snapshotIdRef.current ? rangeRows.current.items : null;
+      for (const name of names) {
+        const known = name === item.name ? item : range?.get(name) ?? cache.findByName(name);
+        if (!known || known.kind === 'volume') {
+          setFileOpNotice(t('explorer.fs_err_generic'), true);
+          return null;
+        }
+        const own = logicalChildUri(uri, name, known.kind === 'directory');
+        uris.push(known.uri ?? own);
+        entryUris.push(entryUri(known) ?? own);
+        finalNames.push(name);
+      }
+      if (uris.length === 0) return null;
+      return { uris, entryUris, names: finalNames, sourceDirUri: uri };
+    },
+    [cache, entryUri, setFileOpNotice, t, uri],
+  );
+
+  const startDrag = usePointerDrag();
+  const dragReady = canWrite && !loading && !error && !skeleton && !orderPending &&
+    !fileOpBusy && !activeTransfer && !fileOpDialog && !batchRenameItems && !inlineRename;
+  const handleItemPointerDown = useCallback((item: ExplorerItem, down: ReactPointerEvent<HTMLElement>) => {
+    const snapshot = snapshotIdRef.current;
+    const requests = inflightRef.current;
+    const selected = stateRef.current.selection.keys;
+    const source = down.currentTarget;
+    const valid = () => source.closest('[data-file-drop-ready]') && snapshot &&
+      snapshotIdRef.current === snapshot && requests === inflightRef.current &&
+      shownUriRef.current === uri && stateRef.current.selection.keys === selected;
+    startDrag(down, () => {
+      const payload = valid() && buildDragPayload(item);
+      if (!payload) return null;
+      return (hit, event) => {
+        if (!valid() || source.contains(hit)) return null;
+        const canvas = hit.closest<HTMLElement>('[data-file-canvas]');
+        if (canvas) return {
+          target: canvas, destination: canvas.dataset.fileCanvas, effect: 'copy',
+          commit: () => tryDispatchCanvasOsDrop(payload.uris, event.clientX, event.clientY),
+        };
+        const target = hit.closest<HTMLElement>('[data-file-folder],[data-focus-folder],[data-file-surface]');
+        if (!target?.closest('[data-file-drop-ready]')) return null;
+        const dest = target.dataset.fileFolder ?? target.dataset.focusFolder ?? target.dataset.fileSurface;
+        const mode = event.ctrlKey ? 'copy' : 'move';
+        if (!dest || !canDropExplorerItems(payload, dest, mode)) return null;
+        return { target, destination: dest, effect: mode, commit: () => void runTransfer(dragUrisFor(payload), dest, mode, 'ask') };
+      };
+    });
+  }, [buildDragPayload, runTransfer, startDrag, uri]);
+
+  useEffect(() => {
+    return subscribeFileOpProgress((evt) => {
+      setActiveTransfer((prev) => {
+        if (!prev || prev.requestId !== evt.request_id) return prev;
+        return {
+          ...prev,
+          itemsDone: evt.items_done,
+          totalItems: evt.total_items ?? prev.totalItems,
+          bytesCopied: evt.bytes_copied,
+        };
+      });
+    });
+  }, []);
+
+  useEffect(() => {
+    setInlineRename(null);
+  }, [uri, viewMode]);
+
+  useEffect(() => {
+    return subscribeResourceMutated((evt) => {
+      if (!uri || sameDirectoryUri(uri, VOLUMES_URI)) return;
+      if (evt.is_dir && sameDirectoryUri(evt.uri, uri)) {
+        if ((evt.kind === 'renamed' || evt.kind === 'moved') && evt.target_uri) {
+          navigateRef.current(evt.target_uri);
+          return;
+        }
+        if (evt.kind === 'deleted') {
+          const parent = parentDirectoryUri(uri);
+          if (parent) navigateRef.current(parent);
+          return;
+        }
+      }
+      const srcParent = parentOfFileUri(evt.uri);
+      const dstParent = evt.target_uri ? parentOfFileUri(evt.target_uri) : null;
+      const affectsHere =
+        (srcParent && sameDirectoryUri(srcParent, uri)) ||
+        (dstParent && sameDirectoryUri(dstParent, uri)) ||
+        (evt.is_dir && (sameDirectoryUri(evt.uri, uri) || isAncestorDirectoryUri(evt.uri, uri)));
+      if (!affectsHere) return;
+      void runSerializedRefresh().catch(() => {});
+    });
+  }, [runSerializedRefresh, uri]);
+
   const runContextAction = useCallback(
     async (action: ExplorerContextActionId, item: ExplorerItem) => {
       setContextMenu(null);
@@ -1902,8 +3158,51 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         case 'open':
           await openItem(item);
           break;
+        case 'edit': {
+          if (onEditDocument) {
+            const targetUri = item.uri ?? (await resolveItemUri(item, snapshotIdRef.current));
+            if (targetUri) {
+              await onEditDocument(targetUri, { viewId, uri });
+            }
+          } else {
+            await openItem(item);
+          }
+          break;
+        }
         case 'open_default':
           return runSystemAction(item, openWithDefaultApp);
+        case 'cut':
+          await copyOrCutSelected('cut', item);
+          break;
+        case 'copy':
+          await copyOrCutSelected('copy', item);
+          break;
+        case 'paste_into': {
+          const targetUri = item.uri ?? (await resolveItemUri(item, snapshotIdRef.current));
+          if (targetUri) await pasteInto(targetUri);
+          break;
+        }
+        case 'rename':
+          await openRenameForItem(item);
+          break;
+        case 'batch_rename':
+          await openBatchRename(item);
+          break;
+        case 'compress_zip':
+          await compressSelectedToZip(item);
+          break;
+        case 'extract_here':
+          await extractZipEntry(item, false);
+          break;
+        case 'extract_to_folder':
+          await extractZipEntry(item, true);
+          break;
+        case 'delete_trash':
+          await triggerTrashDelete(item);
+          break;
+        case 'delete_permanent':
+          await openPermanentDeleteConfirm(item);
+          break;
         case 'reveal':
           return runSystemAction(item, systemClient.revealInFileManager);
         case 'copy_name':
@@ -1922,18 +3221,69 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           collect(toAdd);
           break;
         }
+        case 'add_to_canvas': {
+          const snapshotId = snapshotIdRef.current;
+          const entries: { uri: string; isDir: boolean }[] = [];
+          for (const name of targets) {
+            const known = name === item.name ? item : cache.findByName(name);
+            const found = known?.uri ? known
+              : (snapshotId && (await explorerClient.snapshotResolve(snapshotId, name).catch(() => null))?.item) || null;
+            // One that is gone by now is counted as left out, like a folder.
+            entries.push(found?.uri
+              ? { uri: found.uri, isDir: found.kind !== 'file' }
+              : { uri: '', isDir: true });
+          }
+          const added = await import('../canvas/addFiles')
+            .then(({ addFilesToCanvas }) => addFilesToCanvas(entries, {
+              defaultNotebookTitle: t('notes.default_notebook'),
+              defaultSectionTitle: t('notes.default_section'),
+              defaultPageTitle: t('notes.default_page'),
+            }))
+            .catch(() => false);
+          if (!added) setFileOpNotice(t('explorer.add_to_canvas_failed'), true);
+          break;
+        }
         case 'properties':
           // Metadata only — never creates a document session.
           setPropertiesItem(item);
           break;
       }
     },
-    [collect, openItem, openWithDefaultApp, resolveItemUri, runSystemAction, uri],
+    [
+      cache,
+      collect,
+      setFileOpNotice,
+      t,
+      compressSelectedToZip,
+      copyOrCutSelected,
+      extractZipEntry,
+      onEditDocument,
+      openBatchRename,
+      openItem,
+      openPermanentDeleteConfirm,
+      openRenameForItem,
+      openWithDefaultApp,
+      pasteInto,
+      resolveItemUri,
+      runSystemAction,
+      triggerTrashDelete,
+      uri,
+      viewId,
+    ],
   );
 
   const runFolderAction = (action: ExplorerFolderActionId) => {
     setContextMenu(null);
     switch (action) {
+      case 'new_folder':
+        setFileOpError(null);
+        setFileOpDialog({ kind: 'create_dir' });
+        break;
+      case 'new_file':
+        setFileOpError(null);
+        setFileOpDialog({ kind: 'create_file' });
+        break;
+      case 'paste': void pasteInto(uri); break;
       case 'refresh': void refresh(); break;
       case 'paste_path': void pasteLocation(); break;
       case 'reveal': void runSystemAction(uri, systemClient.revealInFileManager); break;
@@ -1975,6 +3325,9 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       if (!pinnedPreviewRef.current) schedulePreview(null);
     }
     setContextMenu({ x: e.clientX, y: e.clientY, item });
+    void systemClient.readOsFileClipboard().then((res) => {
+      setOsClipboardReady(Boolean(res && res.uris.length > 0));
+    }).catch(() => setOsClipboardReady(false));
   };
 
   const compareSelected = useCallback(async () => {
@@ -2097,6 +3450,20 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
   const selectByNameRef = useRef(selectByName);
   selectByNameRef.current = selectByName;
 
+  /** A folder too large to list in full leaves rows out. Such a file is opened instead of selected. */
+  const openUnlisted = useCallback(async (folder: string, name: string) => {
+    const generation = generationRef.current;
+    const found = await explorerClient.lookup(folder, name).catch(() => null);
+    if (generation !== generationRef.current) return;
+    const target = found?.item?.uri;
+    setPasteFailed(!target);
+    if (!target) return;
+    if (isDirectoryUri(target)) navigateRef.current(target);
+    else void onOpenDocument(target, { viewId, uri: folder });
+  }, [onOpenDocument, viewId]);
+  const openUnlistedRef = useRef(openUnlisted);
+  openUnlistedRef.current = openUnlisted;
+
   /** EXP-36: typing in the list goes to the next name that starts with it. */
   const jumpTo = useCallback(async (key: string) => {
     const jump = typeJump.current.push(key);
@@ -2118,10 +3485,11 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       arrivalRef.current = { uri: folder, name };
       navigateRef.current(folder);
     } else if (!await selectByName(name)) {
+      const generation = generationRef.current;
       applyFilter('', 'all');
-      await selectByName(name);
+      if (!await selectByName(name) && generation === generationRef.current) await openUnlisted(folder, name);
     }
-  }, [applyFilter, selectByName, uri]);
+  }, [applyFilter, openUnlisted, selectByName, uri]);
 
   /** EXP-34: a link stays in the pane; Ctrl+click opens a tab as usual. */
   const followPreviewUri = useCallback((
@@ -2244,6 +3612,44 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         // Recursive results are single-select. Never mutate the hidden folder selection.
         if (searchingRef.current || orderPendingRef.current) return true;
         void selectAllInView();
+        return true;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && onSurface && !ctx.isEditable && !e.isComposing && !searchingRef.current) {
+        const lower = e.key.toLowerCase();
+        if (lower === 'x' && canWriteRef.current && fileOpDialogRef.current === null) {
+          const item = itemAt(focus);
+          if (item || stateRef.current.selection.keys.size > 0) {
+            void copyOrCutSelected('cut', item ?? undefined);
+            return true;
+          }
+        } else if (lower === 'c' && canWriteRef.current && fileOpDialogRef.current === null) {
+          const selText = typeof window !== 'undefined' ? window.getSelection?.()?.toString() ?? '' : '';
+          if (!selText) {
+            const item = itemAt(focus);
+            if (item || stateRef.current.selection.keys.size > 0) {
+              void copyOrCutSelected('copy', item ?? undefined);
+              return true;
+            }
+          }
+        } else if (lower === 'v' && canWriteRef.current && fileOpDialogRef.current === null) {
+          void pasteInto(uri);
+          return true;
+        }
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !ctx.isEditable && !e.isComposing && !searchingRef.current && (onSurface || target === document.body) && canWriteRef.current && fileOpDialogRef.current === null && inlineRenameRef.current === null) {
+        const k = e.key.toLowerCase();
+        if (k === 'z' && !e.shiftKey) {
+          void undoLastFileOp();
+          return true;
+        }
+        if ((k === 'y' && !e.shiftKey) || (k === 'z' && e.shiftKey)) {
+          void redoLastFileOp();
+          return true;
+        }
+      }
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && !ctx.isEditable && !e.isComposing && e.key.toLowerCase() === 'n' && canWriteRef.current && fileOpDialogRef.current === null) {
+        setFileOpError(null);
+        setFileOpDialog({ kind: 'create_dir' });
         return true;
       }
       if (e.key === 'F5' && !ctx.mod && !e.altKey && !e.shiftKey) {
@@ -2375,6 +3781,27 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           if (item) void openItem(item);
           return true;
         }
+        case 'F2': {
+          if (ctx.isEditable || e.isComposing || !canWriteRef.current || fileOpDialogRef.current !== null || e.shiftKey) {
+            return false;
+          }
+          if (!searchingRef.current && stateRef.current.selection.keys.size >= 2) {
+            void openBatchRename();
+            return true;
+          }
+          const item = itemAt(focus);
+          if (item) void openRenameForItem(item);
+          return true;
+        }
+        case 'Delete': {
+          if (ctx.isEditable || e.isComposing || !canWriteRef.current || fileOpDialogRef.current !== null) {
+            return false;
+          }
+          const item = itemAt(focus);
+          if (e.shiftKey) void openPermanentDeleteConfirm(item ?? undefined);
+          else void triggerTrashDelete(item ?? undefined);
+          return true;
+        }
         case 'Backspace': {
           if (parent) navigateRef.current(parent);
           return true;
@@ -2386,7 +3813,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     return () => {
       unregister();
     };
-  }, [viewId, uri, parent, moveFocus, stepFocus, openItem, itemAt, schedulePreview, selectAllInView, viewportHeight, rowHeight, jumpTo, clearFilter, refresh, goBack, goForward, selectColumnItem, togglePreviewHidden]);
+  }, [viewId, uri, parent, moveFocus, stepFocus, openItem, itemAt, schedulePreview, selectAllInView, viewportHeight, rowHeight, jumpTo, clearFilter, refresh, goBack, goForward, selectColumnItem, togglePreviewHidden, copyOrCutSelected, pasteInto, openRenameForItem, undoLastFileOp, redoLastFileOp, openPermanentDeleteConfirm, triggerTrashDelete, viewMode]);
 
   useEffect(
     () =>
@@ -2517,9 +3944,11 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     }
   };
 
-  const crumbs = uri === VOLUMES_URI ? [{ uri, label: t('explorer.location_this_pc') }] : breadcrumbSegments(uri)
-    .filter(crumb => !workRoot || sameDirectoryUri(workRoot, crumb.uri) || isAncestorDirectoryUri(workRoot, crumb.uri));
-  const chain = columnChain(branchUri);
+  const crumbs = useMemo(() => uri === VOLUMES_URI
+    ? [{ uri, label: t('explorer.location_this_pc') }]
+    : breadcrumbSegments(uri).filter(crumb => !workRoot || sameDirectoryUri(workRoot, crumb.uri) ||
+      isAncestorDirectoryUri(workRoot, crumb.uri)), [uri, workRoot, t]);
+  const chain = useMemo(() => columnChain(branchUri), [branchUri]);
   const showPreview = !previewHidden && !skeleton && !error &&
     (fixedPreview || previewItem?.kind === 'file');
   const shownColumns = visibleColumns(
@@ -2570,6 +3999,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         <div
           data-active={active || undefined}
           data-ancestor={ancestor || undefined}
+          data-file-folder={nodeUri}
           className="ov-explorer-nav-item group/node flex min-w-0 items-center gap-0.5"
         >
           {expandable ? (
@@ -2710,7 +4140,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
    *  current canonical URI (`..` = logical parent). Absolute/drive/UNC/
    *  backslash input is rejected; no bare OS path ever enters state,
    *  IPC or logs — suggestions come from the bounded child listing. */
-  const submitAddress = () => {
+  const submitAddress = useCallback(() => {
     const text = addressInputRef.current?.value.trim() ?? '';
     if (uri === VOLUMES_URI) {
       const volume = [...cache.items()].find(item => item.name === text);
@@ -2740,7 +4170,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
       submittedAddress.current = { target, relative: text };
     }
     navigate(target);
-  };
+  }, [cache, lockedRootUri, navigate, uri]);
 
   useEffect(() => {
     if (!addressOpen || !addressPrefix || error) return;
@@ -2783,68 +4213,32 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
     };
   }, [addressOpen, addressPrefix, uri, cache, error, fetchChildDirs]);
 
-  return (
-    <div
-      data-testid="explorer-view"
-      onPointerDownCapture={() => typeJump.current.reset()}
-      data-restore-ms={restoreMs ?? undefined}
-      className="flex min-h-0 min-w-0 flex-1 overflow-hidden"
-      onMouseDown={(e) => {
-        // Mouse side buttons: back / forward within this directory tab.
-        if (e.button === 3) { e.preventDefault(); goBack(); }
-        else if (e.button === 4) { e.preventDefault(); goForward(); }
-      }}
-    >
-      {sidebarOpen && (
-        <>
-          <ExplorerSidebar
-            uri={uri}
-            locale={locale}
-            width={sidebarWidth}
-            mode={sidebarMode}
-            onMode={setSidebarMode}
-            workRoot={workRoot}
-            onWorkRoot={next => { setSiblingMenu(null); setWorkRoot(next); }}
-            canSetRoot={!loading && !error && uri !== VOLUMES_URI && committed === uri}
-            focusPanel={sidebarMode === 'focus' && (
-              <FocusFolders key={JSON.stringify([uri, workRoot])} uri={uri} locale={locale} root={workRoot} parent={parent}
-                locations={locations} quickAccess={quickAccess} onNavigate={navigate}
-                showHidden={showHidden} cache={cache} fetchFolders={fetchChildDirs}
-                meta={!loading && !error && meta?.uri === uri ? meta : null} />
-            )}
-            collapsed={collapsedSections}
-            onToggleSection={(key) => setCollapsedSections(prev => {
-              const next = new Set(prev);
-              if (!next.delete(key)) next.add(key);
-              return next;
-            })}
-            quickAccess={quickAccess}
-            locations={locations}
-            onNavigate={navigate}
-            renderTreeNode={renderTreeNode}
-          />
-          <div
-            role="separator"
-            aria-orientation="vertical"
-            aria-label={t('explorer.locations')}
-            tabIndex={0}
-            data-dragging={draggingResizer === 'sidebar' || undefined}
-            onPointerDown={(e) => {
-              e.preventDefault();
-              startResizerDrag('sidebar', e.clientX);
-            }}
-            onKeyDown={(e) => {
-              const rtl = document.documentElement.dir === 'rtl';
-              if (e.key === 'ArrowRight') setSidebarWidth((w) => Math.max(168, Math.min(320, w + (rtl ? -16 : 16))));
-              else if (e.key === 'ArrowLeft') setSidebarWidth((w) => Math.max(168, Math.min(320, w + (rtl ? 16 : -16))));
-            }}
-            className="ov-explorer-resizer -ms-[2px] -me-[3px] z-10"
-          />
-        </>
-      )}
+  // Typing in the list filter updates the query and then commits the new rows.
+  // Neither step needs to rebuild the navigation panel or the path toolbar.
+  const focusPanel = useMemo(() => sidebarMode === 'focus' && sidebarOpen && (
+    <FocusFolders key={JSON.stringify([uri, workRoot])} uri={uri} locale={locale} root={workRoot} parent={parent}
+      locations={locations} quickAccess={quickAccess} onNavigate={navigate}
+      showHidden={showHidden} cache={cache} fetchFolders={fetchChildDirs}
+      meta={!loading && !error && meta?.uri === uri ? meta : null} />
+  ), [sidebarMode, sidebarOpen, uri, workRoot, locale, parent, locations, quickAccess, navigate,
+    showHidden, cache, fetchChildDirs, loading, error, meta]);
 
-      <section className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--ov-bg)]">
-        <div className="ov-docbar ov-explorer-toolbar min-w-0">
+  const listHeader = useMemo(() => viewMode === 'list' && (
+    <ExplorerListHeader
+      detailed={density === 'detailed'}
+      sortKey={sortKey}
+      sortDesc={sortDesc}
+      widths={columnWidths}
+      onSort={changeSort}
+      onResize={(column, width) => {
+        columnWidthsRef.current = { ...columnWidthsRef.current, [column]: width };
+        setColumnWidths(columnWidthsRef.current);
+      }}
+      onResizeEnd={saveLayoutPrefs}
+    />
+  ), [viewMode, density, sortKey, sortDesc, columnWidths, changeSort, saveLayoutPrefs]);
+  const canCompare = Boolean(!searching && !orderPending && onCompareSelected && selection.keys.size === 2);
+  const toolbar = useMemo(() => (
         <ExplorerToolbar
           uri={uri}
           parent={parent}
@@ -2882,7 +4276,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             saveDisplayPrefs({ density: next });
           }}
           showHidden={showHidden}
-          onToggleShowHidden={() => applyFilter(filterQuery, filterKind, !showHidden)}
+          onToggleShowHidden={() => applyFilter(stateRef.current.filterQuery, stateRef.current.filterKind, !showHidden)}
           prefScope={prefScope}
           onSetPrefScope={(scope) => {
             setPrefScope(scope);
@@ -2914,7 +4308,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           }}
           previewHidden={previewHidden}
           onTogglePreview={togglePreviewHidden}
-          canCompareSelected={Boolean(!searching && !orderPending && onCompareSelected && selection.keys.size === 2)}
+          canCompareSelected={canCompare}
           onCompareSelected={() => void compareSelected()}
           meta={meta}
           addressOpen={addressOpen}
@@ -2931,7 +4325,76 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
           onAddressSubmit={submitAddress}
           onAddressClose={() => { setAddressOpen(false); focusSurface(); }}
           onPastePath={() => void pasteLocation()}
+          canWrite={canWrite}
+          onNewFolder={() => { setFileOpError(null); setFileOpDialog({ kind: 'create_dir' }); }}
+          onNewFile={() => { setFileOpError(null); setFileOpDialog({ kind: 'create_file' }); }}
         />
+  ), [uri, parent, crumbs, workRoot, navHistory, goBack, goForward, navigate, quickAccess.pinned,
+    siblingMenu, setSiblingMenu, fetchChildDirs, sortState, refresh, density, saveDisplayPrefs,
+    showHidden, applyFilter, prefScope, viewOptionsOpen, viewMode, changeViewMode, scrollToIndex,
+    columnsView, sidebarOpen, previewHidden, togglePreviewHidden, canCompare, compareSelected,
+    meta, addressOpen, addressInvalid, addressSuggestions, openAddress, submitAddress,
+    focusSurface, pasteLocation, canWrite]);
+
+  return (
+    <div
+      data-testid="explorer-view"
+      data-file-drop-ready={dragReady || undefined}
+      onPointerDownCapture={() => typeJump.current.reset()}
+      data-restore-ms={restoreMs ?? undefined}
+      className="flex min-h-0 min-w-0 flex-1 overflow-hidden"
+      onMouseDown={(e) => {
+        // Mouse side buttons: back / forward within this directory tab.
+        if (e.button === 3) { e.preventDefault(); goBack(); }
+        else if (e.button === 4) { e.preventDefault(); goForward(); }
+      }}
+    >
+      {sidebarOpen && (
+        <>
+          <ExplorerSidebar
+            uri={uri}
+            locale={locale}
+            width={sidebarWidth}
+            mode={sidebarMode}
+            onMode={setSidebarMode}
+            workRoot={workRoot}
+            onWorkRoot={next => { setSiblingMenu(null); setWorkRoot(next); }}
+            canSetRoot={!loading && !error && uri !== VOLUMES_URI && committed === uri}
+            focusPanel={focusPanel}
+            collapsed={collapsedSections}
+            onToggleSection={(key) => setCollapsedSections(prev => {
+              const next = new Set(prev);
+              if (!next.delete(key)) next.add(key);
+              return next;
+            })}
+            quickAccess={quickAccess}
+            locations={locations}
+            onNavigate={navigate}
+            renderTreeNode={renderTreeNode}
+          />
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={t('explorer.locations')}
+            tabIndex={0}
+            data-dragging={draggingResizer === 'sidebar' || undefined}
+            onPointerDown={(e) => {
+              e.preventDefault();
+              startResizerDrag('sidebar', e.clientX);
+            }}
+            onKeyDown={(e) => {
+              const rtl = document.documentElement.dir === 'rtl';
+              if (e.key === 'ArrowRight') setSidebarWidth((w) => Math.max(168, Math.min(320, w + (rtl ? -16 : 16))));
+              else if (e.key === 'ArrowLeft') setSidebarWidth((w) => Math.max(168, Math.min(320, w + (rtl ? 16 : -16))));
+            }}
+            className="ov-explorer-resizer -ms-[2px] -me-[3px] z-10"
+          />
+        </>
+      )}
+
+      <section className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--ov-bg)]">
+        <div className="ov-docbar ov-explorer-toolbar min-w-0">
+        {toolbar}
         <ExplorerFilterBar
           allowRecursive={uri !== VOLUMES_URI}
           filterInputRef={filterInputRef}
@@ -2967,10 +4430,8 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
             applyFilter(value, filterKind);
           }}
           onFilterQueryChange={(value) => {
-            setFilterQuery(value);
-            if (!composingRef.current) {
-              applyFilter(value, filterKind);
-            }
+            if (composingRef.current) setFilterQuery(value);
+            else applyFilter(value, filterKind);
           }}
           onFilterKeyDown={(e) => {
             if (composingRef.current || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229 || e.altKey) return;
@@ -2998,6 +4459,49 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         />
         </div>
 
+        {activeTransfer && (
+          <div
+            role="status"
+            data-testid="explorer-transfer-progress"
+            className="order-last flex min-w-0 shrink-0 items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-fg)]"
+          >
+            <span className="min-w-0 truncate">
+              {t(activeTransfer.mode === 'move' ? 'explorer.transfer_moving' : 'explorer.transfer_copying')}
+              {' · '}
+              {t('explorer.transfer_progress', {
+                done: activeTransfer.itemsDone,
+                total: activeTransfer.totalItems,
+                size: formatSize(activeTransfer.bytesCopied, locale),
+              })}
+            </span>
+            <button
+              type="button"
+              data-testid="explorer-transfer-cancel"
+              onClick={() => void explorerClient.cancel(activeTransfer.requestId)}
+              className="ov-btn-ghost h-6 shrink-0 px-2"
+            >
+              {t('explorer.transfer_cancel')}
+            </button>
+          </div>
+        )}
+        {fileOpNotice && (
+          <div
+            role="status"
+            data-testid="explorer-file-op-notice"
+            data-failed={fileOpNotice.failed || undefined}
+            className={`order-last flex min-w-0 shrink-0 items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] px-3 py-1.5 text-xs ${
+              fileOpNotice.failed ? 'bg-[var(--ov-log-error-bg)] text-[var(--ov-danger)]' : 'bg-[var(--ov-surface)] text-[var(--ov-fg)]'}`}
+          >
+            <span className="min-w-0 wrap-anywhere">{fileOpNotice.text}</span>
+            <button
+              type="button"
+              onClick={() => setFileOpNotice(null)}
+              className="ov-btn-ghost h-6 shrink-0 px-2"
+            >
+              {t('entitlement.close')}
+            </button>
+          </div>
+        )}
         {navFailed && (
           <div role="alert" className="flex items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-log-error-bg)] px-3 py-1.5 text-xs text-[var(--ov-fg)]">
             <span>{t('explorer.nav_failed')}</span>
@@ -3024,7 +4528,9 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         )}
         {!searching && meta?.status === 'truncated' && (
           <div role="status" className="flex items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-muted)]">
-            <span>{t('explorer.truncated', { count: meta.total_known })}</span>
+            <span className="min-w-0">
+              {t(meta.can_continue ? 'explorer.truncated' : 'explorer.truncated_limit', { count: meta.total_known })}
+            </span>
             {meta.can_continue && (
               <button type="button" onClick={() => void continueScan()} className="ov-btn-ghost ov-btn-ghost-active h-6 px-2.5">
                 {t('explorer.continue_scan')}
@@ -3077,6 +4583,9 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
                 return;
               }
               setContextMenu({ x: e.clientX, y: e.clientY, item: null });
+              void systemClient.readOsFileClipboard().then((res) => {
+                setOsClipboardReady(Boolean(res && res.uris.length > 0));
+              }).catch(() => setOsClipboardReady(false));
             }}
             className={`ov-explorer-results flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden ${
               loading && !slowLoad ? 'pointer-events-none' : ''
@@ -3156,6 +4665,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
               </div>
             ) : viewTotal === 0 ? (
               <div ref={scrollRef} role="listbox" aria-label={t('explorer.directory')} tabIndex={0}
+                data-file-surface={dragReady ? uri : undefined}
                 className="ov-explorer-surface flex flex-1 flex-col items-center justify-center gap-2.5 p-8 text-center text-xs text-[var(--ov-muted)]">
                 {filterActive ? (
                   <IconSearch size={28} className="opacity-40" />
@@ -3177,20 +4687,7 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
               </div>
             ) : (
               <>
-                {viewMode === 'list' && (
-                  <ExplorerListHeader
-                    detailed={density === 'detailed'}
-                    sortKey={sortKey}
-                    sortDesc={sortDesc}
-                    widths={columnWidths}
-                    onSort={changeSort}
-                    onResize={(column, width) => {
-                      columnWidthsRef.current = { ...columnWidthsRef.current, [column]: width };
-                      setColumnWidths(columnWidthsRef.current);
-                    }}
-                    onResizeEnd={saveLayoutPrefs}
-                  />
-                )}
+                {listHeader}
                 <ExplorerViewport
                   mode={viewMode === 'grid' ? 'grid' : 'list'}
                   surfaceRef={scrollRef}
@@ -3204,6 +4701,15 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
                   rowHeight={viewMode === 'grid' ? gridRowHeight : rowHeight}
                   columns={viewMode === 'grid' ? gridCols : 1}
                   viewportHeight={viewportHeight}
+                  inlineRename={viewMode === 'list' ? inlineRename : null}
+                  onInlineRenameChange={(val) =>
+                    setInlineRename((prev) => (prev ? { ...prev, value: val, error: null } : null))
+                  }
+                  onInlineRenameCommit={() => void commitInlineRename()}
+                  onInlineRenameCancel={() => {
+                    setInlineRename(null);
+                    focusSurface();
+                  }}
                   cache={cache}
                   ensureRange={orderPending ? ignoreRows : ensureRange}
                   onListFocus={() => { focusZoneRef.current = 'list'; }}
@@ -3211,6 +4717,9 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
                   onItemContextMenu={orderPending ? ignoreRows : onItemContextMenu}
                   onOpenItem={orderPending ? ignoreRows : openItem}
                   onOpenBackground={orderPending ? ignoreRows : openItemBackground}
+                  canWrite={dragReady}
+                  cutUris={cutUris}
+                  onItemPointerDown={handleItemPointerDown}
                 />
               </>
             )}
@@ -3378,6 +4887,60 @@ export function ExplorerView({ viewId, uri, locale, onNavigate, onOpenDocument, 
         onRunContextAction={(actionId, item) => void runContextAction(actionId, item)}
         propertiesItem={propertiesItem}
         onCloseProperties={() => setPropertiesItem(null)}
+        writable={canWrite}
+        hasClipboard={Boolean((fileClipboard && fileClipboard.uris.length > 0) || osClipboardReady)}
+      />
+      {batchRenameItems && (
+        <BatchRenameModal
+          items={batchRenameItems}
+          existingSiblingNames={new Set(cache.allLoadedNames())}
+          busy={fileOpBusy}
+          onCancel={() => {
+            if (!fileOpBusy) setBatchRenameItems(null);
+          }}
+          onApply={(entries) => void applyBatchRename(entries)}
+        />
+      )}
+      <ExplorerFileOpDialogs
+        dialog={fileOpDialog}
+        busy={fileOpBusy}
+        errorText={fileOpError}
+        onClearError={() => setFileOpError(null)}
+        onCancel={() => {
+          if (fileOpBusy) return;
+          if (fileOpDialog?.kind === 'transfer_conflict' && pendingConflictRef.current) {
+            const pending = pendingConflictRef.current;
+            pendingConflictRef.current = null;
+            setFileOpDialog(null);
+            if (pending.completed.length > 0 || pending.failed.length > 0) {
+              void finalizeTransferSummary(pending);
+            }
+            return;
+          }
+          setFileOpDialog(null);
+          setFileOpError(null);
+          focusSurface();
+        }}
+        onSubmitCreateDir={(name) => void submitCreateDir(name)}
+        onSubmitCreateFile={(name, initialText, openEdit) => void submitCreateFile(name, initialText, openEdit)}
+        onSubmitRename={(targetUri, newName) =>
+          void submitRename(
+            targetUri,
+            newName,
+            fileOpDialog?.kind === 'rename' ? fileOpDialog.name : undefined,
+          )
+        }
+        onConfirmPermanentDelete={(uris, names) =>
+          void executeDelete(
+            uris,
+            names,
+            true,
+            fileOpDialog?.kind === 'delete_confirm' ? fileOpDialog.hasLinks : false,
+          )
+        }
+        onResolveTransferConflict={(policy, applyToAll) =>
+          void resolveTransferConflict(policy, applyToAll)
+        }
       />
     </div>
   );

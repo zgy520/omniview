@@ -4,6 +4,8 @@ import type { OfficeDocumentInfo } from '../../types/engine';
 import { useModalFocusTrap } from '../../utils/focusTrap';
 import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 
+import { IconClose } from '../Icons';
+
 interface PptxOverviewModalProps {
   open: boolean;
   info: OfficeDocumentInfo;
@@ -141,7 +143,7 @@ export function PptxOverviewModal({
               onClick={onClose}
               className="ov-btn-ghost px-2 py-1 text-xs"
             >
-              ×
+              <IconClose size={12} />
             </button>
           </div>
         </div>

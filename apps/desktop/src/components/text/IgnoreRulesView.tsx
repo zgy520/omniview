@@ -1,7 +1,9 @@
 import { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useTransientHint } from '../../hooks/useTransientHint';
+import { useCopyHint } from '../../hooks/useCopyHint';
+import { contributeContextMenuItems } from '../../utils/contextMenuContributions';
 import { useStructuredSurface } from './structuredBookmarks';
+import { useExcerptItem } from './textExcerpt';
 import {
   parseIgnoreDocument,
   testIgnorePath,
@@ -10,6 +12,8 @@ import {
 } from './utils/ignoreRules';
 import { syntaxTokenStyle, tokenizeSyntaxLine } from './utils/syntaxHighlight';
 import { smoothScrollBehavior } from '../../utils/motion';
+
+import { IconClose } from '../Icons';
 
 type IgnoreFilterKind = 'all' | 'ignore' | 'negate' | 'issues';
 
@@ -58,13 +62,14 @@ export function IgnoreRulesView({
   onJumpToSourceLine,
 }: IgnoreRulesViewProps) {
   const { t } = useTranslation('common');
+  const excerptItem = useExcerptItem();
   const [filterKind, setFilterKind] = useState<IgnoreFilterKind>('all');
   const [filterQuery, setFilterQuery] = useState<string>('');
   const [collapsedSections, setCollapsedSections] = useState<Set<string>>(() => new Set());
   const [testPath, setTestPath] = useState<string>('');
   const [testTargetMode, setTestTargetMode] = useState<'auto' | 'file' | 'dir'>('auto');
   const [highlightedLine, setHighlightedLine] = useState<number | null>(null);
-  const [copiedKey, showCopied] = useTransientHint<string>(1200);
+  const [copyHint, handleCopy] = useCopyHint(1200);
   const ruleRowRefs = useRef<Map<number, HTMLDivElement>>(new Map());
 
   const model = useMemo(() => {
@@ -106,11 +111,6 @@ export function IgnoreRulesView({
     if (collapsedSections.has(section.id)) setCollapsedSections(prev => { const next = new Set(prev); next.delete(section.id); return next; });
     return true;
   }, {scope: JSON.stringify([filterKind,filterQuery])});
-
-  const handleCopy = (key: string, text: string) => {
-    void navigator.clipboard?.writeText(text);
-    showCopied(key);
-  };
 
   const handleFocusRuleLine = (lineNumber: number) => {
     setFilterKind('all');
@@ -201,6 +201,7 @@ export function IgnoreRulesView({
         }}
         data-testid={`ignore-rule-row-${rule.lineNumber}`}
         data-bm-line={rule.lineNumber}
+        onContextMenu={() => contributeContextMenuItems(excerptItem(rule.effectivePattern, { line: rule.lineNumber }))}
         className={`group flex flex-col gap-1 border-b border-[var(--ov-border-subtle)] px-3 py-2 last:border-b-0 transition-colors ${
           isWinningHit
             ? 'bg-amber-500/15 ring-1 ring-inset ring-amber-500/40'
@@ -261,7 +262,7 @@ export function IgnoreRulesView({
               onClick={() => handleCopy(rule.id, rule.effectivePattern)}
               className="ov-btn-ghost h-5 px-1.5 text-[10px]"
             >
-              {copiedKey === rule.id ? t('text_viewer.json_copied') : t('text_viewer.md_copy_code')}
+              {copyHint?.key === rule.id ? copyHint.label : t('text_viewer.md_copy_code')}
             </button>
           </div>
         </div>
@@ -412,7 +413,7 @@ export function IgnoreRulesView({
               onClick={() => setTestPath('')}
               className="ov-btn-ghost px-2 text-[11px]"
             >
-              ×
+              <IconClose size={12} />
             </button>
           )}
         </div>
@@ -540,8 +541,8 @@ export function IgnoreRulesView({
                       }
                       className="ov-btn-ghost h-5 px-2 text-[10px]"
                     >
-                      {copiedKey === sec.id
-                        ? t('text_viewer.json_copied')
+                      {copyHint?.key === sec.id
+                        ? copyHint.label
                         : t('text_viewer.md_copy_code')}
                     </button>
                   </div>

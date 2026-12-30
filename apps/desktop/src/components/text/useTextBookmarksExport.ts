@@ -11,6 +11,7 @@ import { mapDocBookmarksToUi } from './utils/textViewerHelpers';
 import { structuredCapability, type StructuredSurface } from './structuredBookmarks';
 
 interface Params {
+  onPanelOpen: () => void;
   docId: number; viewId: string; fileId: string; verified: boolean; persistent: boolean; ready: boolean;
   contentEpochRef: React.RefObject<string>; filterRequestRef: React.RefObject<number>; filterSnapshot: symbol; filteredStale?: boolean;
   title: string; activeDocIdRef: React.RefObject<number>; viewMode: TextViewMode; markdownRevision: number;
@@ -20,7 +21,7 @@ interface Params {
 }
 
 /** Text presentation and excerpt formatting; persistence and operation ordering belong to useBookmarks. */
-export function useTextBookmarksExport({ docId, viewId, fileId, verified, persistent, ready, contentEpochRef,
+export function useTextBookmarksExport({ docId, viewId, fileId, verified, persistent, ready, contentEpochRef, onPanelOpen,
   filterRequestRef, filterSnapshot, filteredStale = false, title, activeDocIdRef, viewMode, markdownRevision,
   currentBookmarkLine, sourceSlice, jumpToBookmark, setFocusedLine, t, encoding, totalLines, fileSize, onStructuredJump }: Params) {
   const [bookmarksOpen, setBookmarksOpen] = useState(false);
@@ -69,6 +70,9 @@ export function useTextBookmarksExport({ docId, viewId, fileId, verified, persis
     if (!suite.available) return;
     if (!source && viewMode !== 'markdown' && !surface?.current()) return unavailable();
     if (source && line) setFocusedLine(line);
+    // Opening the panel is a new reading action: the previous one may already
+    // have frozen its view state before the bookmark was added.
+    if (!bookmarksOpen) onPanelOpen();
     setBookmarkNotice(null); setBookmarksOpen(true);
     suite.dispatch('toggle', line && lineBookmark(line));
   }

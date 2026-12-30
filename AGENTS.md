@@ -1,6 +1,6 @@
 # OmniView — 项目级 AI 工程契约 (`AGENTS.md`)
 
-> 本文件是对全局 `AGENTS.md` 的项目级补充，约束 **OmniView** 的架构边界、技术选型、性能红线与防返工协议。权威接口与数据结构定义见 [`docs/architecture.md`](docs/architecture.md)，**唯一开发与优化规划、优先级及任务状态见 [`docs/phase1-roadmap.md`](docs/phase1-roadmap.md)**。
+> 本文件是对全局 `AGENTS.md` 的项目级补充，约束 **OmniView** 的架构边界、技术选型、性能红线与防返工协议。权威接口与数据结构定义见 [`docs/architecture.md`](docs/architecture.md)。当前开发、优化及验收入口为 [Phase 2 总表](docs/phase2-roadmap.md#order)，只读阶段的历史记录与遗留项见 [Phase 1 总表](docs/phase1-roadmap.md#order)。
 >
 > **最高协同原则**：用户在本项目中同时担任 **产品经理 (PM) + 架构师 + 测试人员 (QA)**。**所有功能需求、关键技术方案与依赖变更必须先经用户明确确认方可实施；已确认范围内逐项自测、修复并提交，人工 QA 集中验收，不逐项等待。**
 
@@ -29,7 +29,7 @@
 
 - 逐片复核差异并运行受影响的契约、回归及架构检查。真实记录命令、结果、未运行/忽略项及原因；不得隐瞒失败、放松断言或以缺少样本的提前返回冒充真实验证。
 - **交付一份包级报告**：用户可见行为、自决细节、分层与 ADR-010 自检结论（例外须说明依据）、可核查提交链接、实测结果、体积/性能影响和剩余风险。默认不复述文件清单，确有影响的契约、关键风险或边界可定位至具体证据。
-- **同步更新仓库**：[总表](docs/phase1-roadmap.md#order) 登记变更及实际自测状态，[人工 QA](docs/manual-qa.md) 追加操作路径、边界与预期（保留用户勾选）。交付前核对两者；自测通过、待 Windows 人工 QA、最终验收严格分开。未完成检查如实保留，不替用户签收。无明确批准不合并主线、不发布。
+- **同步更新仓库**：[总表](docs/phase2-roadmap.md#order) 登记变更及实际自测状态，[人工 QA](docs/manual-qa.md) 追加操作路径、边界与预期（保留用户勾选和 E2E 编号）。交付前核对两者；自测通过、待 Windows 人工 QA、最终验收严格分开。未完成检查如实保留，不替用户签收。无明确批准不合并主线、不发布。
 - 独立 QA 构建只清理已核对的本次可再生成中间产物，保留验收入口与证据；禁止整删共享 target、跨工作区清理或跟随链接。按 [详细清理规则](docs/engineering-reference.md#cleanup) 执行。
 - 按影响范围运行 [标准验证命令](docs/engineering-reference.md#validation)。CI 仅手动运行，推送版本标签会触发 Release；未经授权不启动发布。Windows 真机及 Release 性能按用户约定集中验收，不把 Linux 自测等同于原生 QA。
 
@@ -40,26 +40,26 @@
 - **长期定位**：**OmniView** 是极小、极快、本地优先、跨平台、以万能文件查看为入口的可扩展个人信息工作台。查看、轻量编辑、自由记事、阅读增强、个人知识库和 AI 独立维护，统一扩展平台服务各领域。查看体验优先。
 - **跨端战略与首发优先级**：**Windows 10/11 (x64, WebView2) 优先**，架构从 Day 1 面向 **macOS、Linux、Android、iPadOS/iOS 及其他操作系统**（如 HarmonyOS 等）。
   - 核心原则：**「同一套无头 Rust 核心逻辑 + 各端最合适的独立外壳」**——桌面端优先 Tauri v2（必要时 macOS 可切换原生 SwiftUI 壳），移动端/平板端预留原生壳（iPadOS/iOS 用 SwiftUI，Android 用 Kotlin/Jetpack Compose，其他系统通过标准 C ABI/FFI 接入）。
-- **当前阶段**：**Phase 1（MVP）——按切片迭代中**。Phase 0 底座与五大只读查看器（文本/图片/PDF/EPUB/Office）均已落地；Phase 2 尚未启动（`EditableDocument`、`ExportableDocument`、`VfsWriter` 仅有契约，尚无实现）。
-  > ⛔ **硬性门禁**：未经用户明确指令批准进入 Phase 2，严禁提前实现 Phase 2+ 能力；下方「Phase 1 严禁事项」继续全部有效。
+- **当前阶段**：**Phase 2 合并准备**。查看优先，文件管理、轻量文本编辑和自由记事按已批准工作包实施。已有文件默认只读，编辑器与画布按需加载。旧阶段未验收项保留原状态。
+  > ⛔ **硬性门禁**：仅限已批准范围。切换正式应用标识须先满足[升级与备份条件](docs/phase2-roadmap.md#merge-checklist)；开发验证使用独立标识。合入主线、发布及后续阶段分别确认。
 - **桌面平台能力（ADR-002）**：Snapshot Studio（截图、标注、贴图、滚动截图）与托盘常驻已在桌面壳实现；截图数据不经过文档引擎与 VFS，仅偏好复用 `prefs_get` / `prefs_set`。决策见 [`docs/adr/002-snapshot-studio-and-tray-residency.md`](docs/adr/002-snapshot-studio-and-tray-residency.md)，交互规格见 [`docs/snapshot-studio.md`](docs/snapshot-studio.md)。
 
 ### 当前排期与维护规则
 
-- 开始任何功能或优化前，先读 [Phase 1 总表](docs/phase1-roadmap.md#order)，按模块编号核实范围、优先级与前置条件。新需求、缺陷、调整、验收结论和基准只在总表更新；不得另建并行规划、从旧文档恢复失效排期或沿用历史批次授权。
+- 开始任何功能或优化前，先读 [Phase 2 总表](docs/phase2-roadmap.md#order)，涉及存量模块再核对 Phase 1 原编号。新需求、缺陷、调整、验收结论和基准只在当前总表更新；不得另建并行规划、从旧文档恢复失效排期或沿用历史批次授权。
 - **长期架构必审**：新增需求、设计、实施、优化、修复、重构和交付均须对照 [ADR-010 · 十八条长期架构原则](docs/adr/010-long-term-architecture.md#principles)，按[变更审阅规则](docs/adr/010-long-term-architecture.md#review)核对相关边界。方向已确认不等于获准实施；禁止以预留扩展为由提前建设后续系统。
-- 仅规划 Phase 1。Office 只读增强已恢复正常排期。当前阶段经用户验收完成前，后续阶段不拆任务、不排期、不提前实现。技术文档中的历史预留仅为契约约束。上文第 8 节的确认、审批与验收门禁继续有效。
+- 仅规划 Phase 2。当前阶段经用户验收完成前，后续阶段不拆任务、不排期、不提前实现。技术文档中的历史预留仅为契约约束。上文第 8 节的确认、审批与验收门禁继续有效。
 
-### ⛔ Phase 1 严禁事项 (No-Go List)
+### ⛔ 当前阶段严禁事项 (No-Go List)
 
 1. 禁止将 LibreOffice、Chromium、Python 运行时或本地 LLM 权重打包进核心安装包。
-2. 禁止在 Phase 1 提前编写编辑写回、格式转换或 RAG 向量检索的实现代码（仅保留接口契约与 SQLite 表演进能力）。
+2. 禁止查看器直接写回原件。写操作限已批准的文件管理、文本编辑和笔记工作流；不实现 Office/PDF/EPUB/图片原件编辑、通用格式转换或 RAG 向量检索。
 3. 禁止引入带后台跟踪器、重型脚本或弹窗能力的第三方广告 SDK。
 4. 禁止通过 JSON Base64 在 Tauri IPC 中传输图片、PDF 位图或大文本块。
 5. 禁止在 `omniview-core`、IPC、前端状态或 SQLite 中传递/存储裸操作系统路径（如 `D:\...`），所有文件、目录、磁盘卷与网页资源一律使用规范化 `ResourceUri`。
 6. 禁止硬编码任何语言枚举、语种 `if/switch` 分支或自然语言文案（包括代码内英文兜底文本）。
 7. 禁止任何 `crates/*`（核心/引擎/VFS/存储/查看器）依赖 `tauri`、`windows`、`objc2`、`jni` 或任何特定 UI/壳框架；严禁把桌面专属交互假设（右键菜单、悬停、固定多窗口）耦合进核心层。
-8. 禁止在 Phase 1 编写网络同步传输代码，但 SQLite 表从 `V001` 起必须将全局内容身份（`blake3_hash`）与设备本地 `ResourceUri` 解耦，并预留 `device_id`、`hlc_ts` 与 `deleted_at_hlc` 软删除墓碑列，避免后期同步重构。
+8. 禁止编写网络同步传输代码。SQLite 表从 `V001` 起必须将全局内容身份（`blake3_hash`）与设备本地 `ResourceUri` 解耦，并预留 `device_id`、`hlc_ts` 与 `deleted_at_hlc` 软删除墓碑列，避免后期同步重构。
 
 ---
 
@@ -96,6 +96,8 @@
 - **核心层无头且可交叉编译**：所有 `crates/*` 必须保持纯 Rust 无头可交叉编译（兼容桌面与移动端 `x86_64/aarch64`）；OS 原生 `PathBuf` 与 `file://` URI 的转换仅允许发生在 `crates/omniview-vfs` 本地适配器边界；业务层禁止假设所有资源均可 `mmap`（`try_local_path()` 返回 `None` 时必须通过 `open_seekable_reader()` 降级）。
 - 各 `crates/omniview-viewer-*` **严禁互相依赖**，只能依赖 `omniview-core`（通过 `ResourceHandle` 读取）与基础工具库，**禁止直接依赖 `omniview-vfs` 具体实现**；格式解析错误必须收敛为 `omniview-core::AppError`。
 
+- **读写分离**：`omniview-editor-text`、`omniview-notes` 与查看器互不依赖，均由 `omniview-wiring` 组装。引擎通过核心端口协调，文件写入归 VFS，系统回收站归宿主。未保存草稿、笔记和受管附件不得随历史或缓存清理。
+
 ### 跨格式能力的复用标准
 
 - **何时提取**：新增功能或重构存量功能时，若至少两个真实使用方（格式或视图）有相同的用户意图和行为规则，就把共同规则放入独立的能力模块。仅有相似按钮或快捷键不足以合并。查找、打印、缩放等各自定义所需的最小接口；复用的是[书签样板的接入方式](docs/adr/021-viewer-capabilities-bookmark-pilot.md#6-对下一项能力的约束)，不是书签接口本身。
@@ -107,7 +109,7 @@
 
 ## 4. 不可妥协的性能与体积红线 (Fitness Functions)
 
-| 指标 | Phase 1 硬性红线 | 工程保障规则 |
+| 指标 | 持续适用的硬性红线 | 工程保障规则 |
 | :--- | :--- | :--- |
 | 核心 Windows 安装包 | **< 15 MB** | 复用 WebView2；默认随包内置轻量 `pdfium.dll`（压缩增量 ~2-3 MB，确保 PDF 开箱即用）；高保真 Office / OFD / 音视频 / AI 等重型引擎全部按需下载 |
 | 冷启动至可交互 | **< 300 ms** | Rust 主进程极简初始化；插件发现、词典预热与广告位延迟异步加载 |

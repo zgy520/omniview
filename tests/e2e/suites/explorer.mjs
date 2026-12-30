@@ -1,4 +1,4 @@
-import { copyFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, rename, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -188,6 +188,31 @@ export const explorer = [
       await ui.expect('type-only search works', `text(id('explorer-search-hit')).includes('tile.png')`);
       await ui.key('Escape');
       await ui.expect('clear withdraws nested results', `!id('explorer-search-results') && !!row('chapter2.txt')`);
+    },
+  },
+  {
+    name: 'directory-invalid-date', checks: ['P2-41:1'],
+    async run(ui, app) {
+      const folder = join(app.dir, 'dated');
+      await mkdir(join(folder, 'inner'), { recursive: true });
+      const noon = new Date(2026, 2, 1, 12);
+      for (const file of ['march.txt', 'inner/march-inner.txt']) {
+        await writeFile(join(folder, file), 'x');
+        await utimes(join(folder, file), noon, noon);
+      }
+      await ui.folder('dated/');
+      await ui.wait(`!!row('march.txt') && !!row('inner')`);
+      const query = async value => {
+        await ui.hit('explorer-filter-input'); await ui.ctrl('a'); await ui.type(value);
+      };
+      await query('modified:2026-03-01');
+      await ui.expect('a real day finds its file', `!!row('march.txt') && !row('inner') && !id('explorer-filter-invalid')`);
+      await query('modified:2026-02-29');
+      await ui.expect('a day that does not exist is pointed out and finds nothing', `visible(id('explorer-filter-invalid')) && !row('march.txt')`);
+      await ui.hit('explorer-recursive-toggle');
+      await ui.expect('nor does it in subfolders', `text(id('explorer-search-results')).includes('Complete') && !id('explorer-search-hit')`);
+      await query('modified:2026-03-01');
+      await ui.expect('the real day is found at both levels', `all('[data-testid=explorer-search-hit]').length === 2 && !id('explorer-filter-invalid')`);
     },
   },
   {
@@ -542,7 +567,13 @@ export const explorer = [
     name: 'directory-palette', checks: ['EXP-09:1','EXP-10a:1','EXP-10:1','EXP-10:2','EXP-26:1'],
     async run(ui, app) {
       const { hit, ctrl, expect, type, click, restart } = ui;
+      // Isolate the palette from watcher refreshes and wait for sidebar scans.
+      // The directory watcher has a separate live-update scenario below.
+      await mkdir(join(app.dir, '00-peer'));
       await library(ui, app);
+      await hit('explorer-auto-refresh');
+      await expect('background refresh off', "id('explorer-auto-refresh')?.ariaPressed==='false'");
+      await expect('initial peer listing complete', "!!find('button','00-peer',id('explorer-focus'))");
       await hit('explorer-pin-current');
       await expect('current directory pinned', `id('explorer-pin-current')?.ariaPressed==='true'`);
       const scans = app.calls.get('explorer_snapshot_open');
@@ -850,6 +881,7 @@ export const explorer = [
       if (![450, 10000, 100000].includes(count)) throw Error('Unsupported directory size');
       const dir = join(app.dir,'many');
       await mkdir(dir);
+      if (count >= 10000) await mkdir(join(app.dir, 'a-window-peer'));
       for (let i = 0; i < count; i += 10) {
         await Promise.all(Array.from({ length: 10 }, (_, n) => writeFile(join(dir, `sample-${i+n}.txt`), `ROW ${i+n}!`)));
       }
@@ -880,8 +912,12 @@ export const explorer = [
       await expect('Escape returns at the same visible row', fullyVisible('sample-6.txt'));
       if (count >= 10000) {
         await expect('selected text is ready before scrolling', `text(id('explorer-preview')).includes('ROW 6!')`);
+        // FocusFolders also opens a snapshot of the parent after navigation.
+        // Wait for that listing before measuring all opens during scrolling.
+        await expect('the sibling listing is ready', `!!find('[data-focus-folder]', 'a-window-peer')`);
         const opens = app.calls.get('doc_open');
         const scans = app.calls.get('explorer_snapshot_open');
+        if (scans !== 2) throw Error(`Expected one directory and one parent snapshot, got ${scans}`);
         const pitch = await read(`row('sample-1.txt').offsetTop - row('sample-0.txt').offsetTop`);
         const pos = await read(`(() => { const r=id('explorer-list').getBoundingClientRect(); return { x:r.left+30, y:r.top+60 }; })()`);
         const wheel = deltaY => app.send('Input.dispatchMouseEvent', {type:'mouseWheel', ...pos, deltaX:0, deltaY});
@@ -924,7 +960,7 @@ export const explorer = [
       await ui.right(`row('chapter2.txt')`);
       await ui.wait(`!!id('explorer-context-menu')?.contains(active())`);
       await ui.key('ArrowDown'); await ui.key('x');
-      await ui.expect('menu owns navigation and typing', `active()===id('explorer-context-open_default') && row('chapter2.txt')?.ariaSelected==='true' && !id('explorer-filter-input').value`);
+      await ui.expect('menu owns navigation and typing', `active()===id('explorer-context-edit') && row('chapter2.txt')?.ariaSelected==='true' && !id('explorer-filter-input').value`);
       await ui.key('Escape');
       await ui.expect('menu returns focus to list', `active()===id('explorer-list')`);
       await ui.ctrl('a');

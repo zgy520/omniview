@@ -1,0 +1,96 @@
+{
+  "rule": "Frames first: what lies inside a frame follows it directly. Then rows from top to bottom, and left to right within a row. A row holds the blocks whose tops are no further below its first one than half the height of the smaller of the two.",
+  "columns": ["id", "block_type", "x", "y", "w", "h", "z_index"],
+  "cases": [
+    {
+      "name": "a row placed by hand is read from left to right",
+      "blocks": [
+        ["a", "text", 0, 100.4, 360, 200, 1],
+        ["b", "text", 500, 100.1, 360, 200, 2],
+        ["c", "text", 1000, 90, 360, 200, 3]
+      ],
+      "order": ["a", "b", "c"]
+    },
+    {
+      "name": "a difference of two pixels never swaps neighbours",
+      "blocks": [
+        ["right", "text", 500, 119, 360, 200, 1],
+        ["left", "text", 0, 121, 360, 200, 2]
+      ],
+      "order": ["left", "right"]
+    },
+    {
+      "name": "short lines close below each other stay in order",
+      "blocks": [
+        ["third", "text", 0, 80, 360, 36, 1],
+        ["second", "text", 10, 40, 360, 36, 2],
+        ["first", "text", 20, 0, 360, 36, 3]
+      ],
+      "order": ["first", "second", "third"]
+    },
+    {
+      "name": "notes beside a tall picture are read from top to bottom",
+      "blocks": [
+        ["low", "text", 390, 300, 200, 80, 1],
+        ["top", "text", 420, 10, 200, 80, 2],
+        ["picture", "image", 0, 0, 360, 600, 3]
+      ],
+      "order": ["picture", "top", "low"]
+    },
+    {
+      "name": "frames side by side keep their contents together",
+      "blocks": [
+        ["f1", "frame", 0, 0, 460, 700, 1],
+        ["f2", "frame", 500, 0, 460, 700, 2],
+        ["b2", "text", 520, 300, 360, 200, 3],
+        ["b1", "text", 520, 60, 360, 200, 4],
+        ["a2", "text", 20, 300, 360, 200, 5],
+        ["a1", "text", 20, 60, 360, 200, 6]
+      ],
+      "order": ["f1", "a1", "a2", "f2", "b1", "b2"]
+    },
+    {
+      "name": "a frame inside a frame is read where it stands",
+      "blocks": [
+        ["after", "text", 20, 500, 300, 100, 1],
+        ["deep", "text", 40, 220, 100, 50, 2],
+        ["before", "text", 20, 20, 300, 100, 3],
+        ["inner", "frame", 20, 200, 400, 200, 4],
+        ["outer", "frame", 0, 0, 600, 700, 5]
+      ],
+      "order": ["outer", "before", "inner", "deep", "after"]
+    },
+    {
+      "name": "a block that crosses the edge of a frame is not part of it",
+      "blocks": [
+        ["frame", "frame", 0, 0, 400, 400, 1],
+        ["crossing", "text", 300, 20, 200, 100, 2],
+        ["inside", "text", 20, 250, 200, 100, 3]
+      ],
+      "order": ["frame", "inside", "crossing"]
+    },
+    {
+      "name": "two frames of the same place and size are nested once",
+      "blocks": [
+        ["g", "frame", 0, 0, 400, 400, 1],
+        ["f", "frame", 0, 0, 400, 400, 2],
+        ["note", "text", 20, 20, 100, 100, 3]
+      ],
+      "order": ["f", "g", "note"]
+    },
+    {
+      "name": "blocks at the same place are read from bottom to top layer",
+      "blocks": [
+        ["z", "text", 0, 0, 100, 100, 1],
+        ["y", "text", 0, 0, 100, 100, 2],
+        ["x", "text", 0, 0, 100, 100, 2]
+      ],
+      "order": ["z", "x", "y"]
+    },
+    {
+      "name": "an empty page",
+      "blocks": [],
+      "order": []
+    }
+  ]
+}

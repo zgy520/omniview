@@ -2,9 +2,19 @@
 
 决策见 [ADR-005](adr/005-rust-owned-ipc-contracts.md)，接口与分层以 [architecture.md](architecture.md) §3.1 为准。
 
-本文记录当前契约及验证方法。原 M1–M12 已交付，后续开发与实机验收统一维护在 [Phase 1 总表](phase1-roadmap.md#quality)。
+本文记录当前契约及验证方法。原 M1–M12 已交付，当前开发与实机验收见 [Phase 2 总表](phase2-roadmap.md#order)。
+
+<a id="phase2"></a>
+## Phase 2 写操作与笔记
+
+- [无头命令映射](../apps/desktop/src/generated/core.ts)由 Rust 生成，按领域查 `fs_*`（文件操作和进度）、`editor_*`（打开、草稿、保存、冲突、恢复及预览）、`notes_*`（页面补丁、附件、摘录、反向引用与导入导出）。桌面选框和系统剪贴板归宿主。下文 M1–M12 数量为历史口径。
+- `ResourceMutated` 传递已发生的资源变化，不能作为新的写入许可。`DocumentContentSaved`、`NotesPageChanged` 和 `NotesTreeChanged` 通知相关视图刷新，不能替代版本校验。导出须核对 `missing_assets`。
+- 图片粘贴与附件导入用原始字节，媒体读取用资产协议。[编辑客户端](../apps/desktop/src/services/editorClient.ts)用 [OVE1 二进制帧](architecture.md#editor-frame)收发正文。`EditorFrameCommand` 从 Rust 命令表生成，普通 `invokeCoreCommand` 排除这些命令。列表只传摘要，恢复复用 `editor_create_draft`。桌面 `domain_invoke` 拒绝编辑域，其他无头调用仍使用领域端口。
+- [编辑器契约测试](../apps/desktop/src/__tests__/ipcEditorFrame.test.ts)经真实客户端、Rust 帧适配器和隔离引擎验证；仅开发桥用沙箱临时文件传帧，JSON 行只含令牌，完成后删除。无头浏览器覆盖 `phase2-editor-recovery-frame`，原生 WebView2 另验。
 
 ## 当前范围与代码组织
+
+- 独立分支画布删除使用 `NotesDeleteVersions`，由核心 Rust DTO 生成。旧调用方发送删除时须提供 `expectedDeletes`（含关联边版本），否则返回 `note_delete_versions_required`。仅更新或插入的请求保持原有格式。见[架构 §3.1](architecture.md#canvas-delete-versions)。
 
 - 通用 DTO：`omniview-core` 的锚点、文档能力、元数据、错误、`EngineEvent`、`RecentFileSummary`、`EntitlementTier`、`EntitlementStatus`、`AdSlotConfig`、`PluginPolicy`、`PluginStatus`；`omniview-engine` 的 `DocOpenArgs`、`DocInvokeArgs`、`ProviderInvokeArgs`、`DocOpenResponse`、`DocBookmarkItem`。通用文档管理、Provider 转发、偏好/权益/赞助与插件生命周期的 14 个请求 DTO 与薄适配放在 `engine/ipc.rs`（另含 4 个无参命令常量：`doc_clear_recent`、`entitlement_status`、`entitlement_clear_token`、`ad_slot_config`），调用原有引擎方法，命令名和返回类型由同一适配器约束生成。
 - 文本 DTO：请求结构、`TextDocumentInfo`、`TextLineSlice`、`TextViewportResponse`、`TailPollKind`、`TextTailPollResponse` 均属于 `omniview-viewer-text`。各请求的 `ACTION` 及无参数动作的常量同时用于生产分发和生成映射；生成器通过生产处理方法的函数签名推断带参数动作的请求和响应，防止独立维护返回类型。
@@ -92,7 +102,7 @@
 | `explorer_search_start` / `explorer_search_step` / `explorer_search_cancel`（EXP-17、27） | `start` 的 `rootUri`、`query` 为必填，`filterKind`、`showHidden` 可选（默认 `all`、`true`）；筛选语法同目录快照。步进只交付本批命中并附累计统计，取消和超限均不能标记完整。 |
 | 错误消费、动态出口与资产边界收口（M12） | `AppError` / `ErrorCode` 同源收敛 `AppErrorPayload`；`utils/appError.ts` 统一区分 Rust `AppError` 与 JS/传输异常；仅 `docClient.{docInvoke,providerInvoke}` 保留插件动态 JSON 出口；`ipcMigrationClosure.test.ts` 补齐 Markdown／图片／PDF／Office／EPUB 资产协议边界回归 |
 
-`CoreCommandMap` 现含 39 个通用命令，包括阅读状态、书签写意图、文件身份、资源状态和资源管理器命令；`doc_invoke` 和 `provider_invoke` 分别由动作映射约束。具体动作及返回值以 Rust 生成的 [`core.ts`](../apps/desktop/src/generated/core.ts) 和各查看器映射为准。文本摘录、PDF 附件与打印、系统平台和 Snapshot Studio 的壳命令由桌面侧导出。CSV 记录窗口、Diff 窗口、Markdown HTML、图片预览／缩略图／瓦片、Office 嵌入媒体与 EPUB 章节正文／CSS／资源保持二进制资产通道；`TabViewState`、布局模式与组合阅读模型保持纯 UI 类型，不交给生成器。
+`CoreCommandMap` 现含 93 个通用命令，包括阅读状态、书签写意图、文件身份、资源状态、资源管理器、轻量级编辑、自由记事/无限画布（含 `notes_import_ovnote`、`notes_empty_trash` 和[双向关联](architecture.md#notes-backlinks)的三个命令）和统一领域分发命令（`domain_invoke`）；`doc_invoke` 和 `provider_invoke` 分别由动作映射约束。具体动作及返回值以 Rust 生成的 [`core.ts`](../apps/desktop/src/generated/core.ts) 和各查看器映射为准。文本摘录、PDF 附件与打印、系统平台和 Snapshot Studio 的壳命令由桌面侧导出。CSV 记录窗口、Diff 窗口、Markdown HTML、图片预览／缩略图／瓦片、Office 嵌入媒体与 EPUB 章节正文／CSS／资源保持二进制资产通道；`TabViewState`、布局模式与组合阅读模型保持纯 UI 类型，不交给生成器。
 
 ## 更新方式
 

@@ -8,6 +8,8 @@ interface SplitPaneContainerProps {
   /** WS-04 instance number (#1/#2) when the same file is open more than once. */
   primaryBadge?: number | null;
   secondaryBadge?: number | null;
+  primaryDirty?: boolean;
+  secondaryDirty?: boolean;
   splitRatio: number;
   focusedPane: 'primary' | 'secondary';
   onFocusPane: (pane: 'primary' | 'secondary') => void;
@@ -29,6 +31,8 @@ export function SplitPaneContainer({
   secondaryTitle,
   primaryBadge = null,
   secondaryBadge = null,
+  primaryDirty = false,
+  secondaryDirty = false,
   splitRatio,
   focusedPane,
   onFocusPane,
@@ -100,6 +104,7 @@ export function SplitPaneContainer({
     pane: 'primary' | 'secondary',
     title: string,
     badge: number | null,
+    dirty: boolean,
   ) => {
     const isFocused = focusedPane === pane;
     return (
@@ -111,8 +116,17 @@ export function SplitPaneContainer({
             : 'border-[var(--ov-border-subtle)] bg-[var(--ov-chrome)] text-[var(--ov-muted)]'
         }`}
       >
-        <span className="min-w-0 flex-1 truncate font-medium" title={title}>
-          {title}
+        <span className="flex min-w-0 flex-1 items-center gap-1.5">
+          <span className="min-w-0 truncate font-medium" title={title}>
+            {title}
+          </span>
+          {dirty && (
+            <span
+              data-testid={`split-dirty-${pane}`}
+              aria-hidden="true"
+              className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ov-log-warn)]"
+            />
+          )}
         </span>
         {badge !== null && (
           <span
@@ -132,7 +146,7 @@ export function SplitPaneContainer({
                 e.stopPropagation();
                 onSwap();
               }}
-              className="cursor-pointer rounded px-1.5 py-0.5 hover:bg-black/5 hover:text-[var(--ov-fg)] dark:hover:bg-white/10"
+              className="cursor-pointer rounded px-1.5 py-0.5 hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)]"
             >
               {t('split.swap')}
             </button>
@@ -143,7 +157,7 @@ export function SplitPaneContainer({
                 e.stopPropagation();
                 onExit();
               }}
-              className="cursor-pointer rounded px-1.5 py-0.5 hover:bg-black/5 hover:text-[var(--ov-fg)] dark:hover:bg-white/10"
+              className="cursor-pointer rounded px-1.5 py-0.5 hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)]"
             >
               {t('split.exit')}
             </button>
@@ -170,7 +184,7 @@ export function SplitPaneContainer({
           focusedPane === 'primary' ? 'ring-1 ring-inset ring-[var(--ov-accent)]/40' : ''
         }`}
       >
-        {renderPaneHeader('primary', primaryTitle, primaryBadge)}
+        {renderPaneHeader('primary', primaryTitle, primaryBadge, primaryDirty)}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           <PaneStatusActive.Provider value={focusedPane === 'primary'}>
             {primaryContent}
@@ -202,7 +216,7 @@ export function SplitPaneContainer({
           focusedPane === 'secondary' ? 'ring-1 ring-inset ring-[var(--ov-accent)]/40' : ''
         }`}
       >
-        {renderPaneHeader('secondary', secondaryTitle, secondaryBadge)}
+        {renderPaneHeader('secondary', secondaryTitle, secondaryBadge, secondaryDirty)}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           <PaneStatusActive.Provider value={focusedPane === 'secondary'}>
             {secondaryContent}

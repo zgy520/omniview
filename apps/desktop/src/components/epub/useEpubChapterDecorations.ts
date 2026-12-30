@@ -2,6 +2,7 @@ import { useEffect, useState, type Dispatch, type RefObject, type SetStateAction
 import { useTranslation } from 'react-i18next';
 import type { ThemeId } from '../../store/appStore';
 import type { EpubChapterAnchorItem, EpubChapterContent } from '../../types/engine';
+import { writeClipboardText } from '../../utils/clipboardText';
 import { applyEpubThemeContrastGuard } from './epubContrast';
 import { ownerDocumentOf } from './epubDom';
 import { scheduleEpubOrphanTightening } from './epubOrphanTighten';
@@ -211,6 +212,7 @@ export function useEpubChapterDecorations({
     const doc = ownerDocumentOf(article);
     const copyLabel = t('epub_viewer.copy_code');
     const copiedLabel = t('epub_viewer.copied_code');
+    const copyFailedLabel = t('text_viewer.inspector_copy_failed');
     const wrapLabel = t('epub_viewer.code_wrap');
     const scrollLabel = t('epub_viewer.code_scroll');
     const cleanups: Array<() => void> = [];
@@ -239,19 +241,23 @@ export function useEpubChapterDecorations({
 
       btn.textContent = copyLabel;
       let timer: number | null = null;
+      let active = true;
       const onCopy = (ev: globalThis.MouseEvent) => {
         ev.stopPropagation();
-        void navigator.clipboard?.writeText(rawCode);
-        btn.textContent = copiedLabel;
-        if (timer !== null) window.clearTimeout(timer);
-        timer = window.setTimeout(() => {
-          btn.textContent = copyLabel;
-          timer = null;
-        }, 1200);
+        void writeClipboardText(rawCode).then((ok) => {
+          if (!active) return;
+          btn.textContent = ok ? copiedLabel : copyFailedLabel;
+          if (timer !== null) window.clearTimeout(timer);
+          timer = window.setTimeout(() => {
+            btn.textContent = copyLabel;
+            timer = null;
+          }, 1200);
+        });
       };
       btn.addEventListener('click', onCopy);
 
       cleanups.push(() => {
+        active = false;
         if (timer !== null) window.clearTimeout(timer);
         btn.removeEventListener('click', onCopy);
         wrapBtn.removeEventListener('click', onToggleWrap);

@@ -31,7 +31,9 @@ import {
 } from '../Icons';
 import { ViewerStatusItems } from '../ShellSlots';
 import { ViewerDocumentBar } from '../ViewerDocumentBar';
-import { formatOfficeComplexNotice, rewriteOfficeMediaHtml } from './officeHelpers';
+import {
+  formatOfficeComplexNotice, readableText, rewriteOfficeMediaHtml, type OfficeExcerpt, type OfficeExcerptRef,
+} from './officeHelpers';
 import { smoothScrollBehavior } from '../../utils/motion';
 
 const LONG_DOCX_HTML_CHARS = 256_000;
@@ -120,6 +122,10 @@ export interface DocxReaderViewProps {
   docxZoom: number;
   onZoomChange: (zoom: number) => void;
   onOpenProperties?: () => void;
+  /** A paragraph to show. A new `seq` repeats the request. */
+  jump?: { paragraph: number; seq: number } | null;
+  excerptRef?: OfficeExcerptRef;
+  onExcerpt?: (excerpt: OfficeExcerpt) => void;
 }
 
 export function DocxReaderView({
@@ -137,6 +143,9 @@ export function DocxReaderView({
   docxZoom,
   onZoomChange,
   onOpenProperties,
+  jump,
+  excerptRef,
+  onExcerpt,
 }: DocxReaderViewProps) {
   const { t } = useTranslation('common');
   const tocSide = useAppStore((s) => s.tocSide);
@@ -169,6 +178,14 @@ export function DocxReaderView({
   const [activePara, setActivePara] = useState<number>(paragraphIndex);
   const activeParaRef = useRef<number>(paragraphIndex);
   activeParaRef.current = activePara;
+  useEffect(() => {
+    if (!excerptRef) return;
+    excerptRef.current = () => ({
+      text: readableText(scrollRef.current?.querySelector<HTMLElement>(`#ov-p-${activeParaRef.current}`)),
+      at: { paragraphIndex: activeParaRef.current },
+    });
+    return () => { excerptRef.current = null; };
+  }, [excerptRef]);
   const paraNodesRef = useRef<CachedParaNode[]>([]);
   const scrollRafRef = useRef<number | null>(null);
   const pendingTrailingScrollRef = useRef<boolean>(false);
@@ -327,6 +344,31 @@ export function DocxReaderView({
   useEffect(() => {
     paraNodesRef.current = collectParagraphNodes(articleRef.current);
   }, [docxHtmlWithMedia]);
+
+  const showParagraph = (paragraph: number) => {
+    setActivePara(paragraph);
+    onSelectParagraph(paragraph);
+    if (docxBlocks && docxBlocks.length > 1) {
+      setJumpToPara(paragraph);
+      setJumpSequence((n) => n + 1);
+    } else {
+      const target = scrollRef.current?.querySelector(`#ov-p-${paragraph}`);
+      target?.scrollIntoView?.({ behavior: smoothScrollBehavior() });
+    }
+  };
+
+  // Waits for the text, and runs after the saved position was restored above. A paragraph
+  // beyond the end of a shortened document shows its last one.
+  const shownJump = useRef(0);
+  useEffect(() => {
+    if (!jump || jump.seq === shownJump.current || (!docxBlocks && rawHtml === null)) return;
+    shownJump.current = jump.seq;
+    const last = docxBlocks
+      ? (docxBlocks.at(-1)?.para_end ?? 1) - 1
+      : (paraNodesRef.current.at(-1)?.index ?? jump.paragraph);
+    showParagraph(Math.max(0, Math.min(jump.paragraph, last)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jump, docxBlocks, rawHtml]);
 
   useEffect(() => {
     return () => {
@@ -805,17 +847,7 @@ export function DocxReaderView({
                       type="button"
                       aria-current={isCurrent ? 'location' : undefined}
                       onClick={() => {
-                        setActivePara(item.paragraph_index);
-                        onSelectParagraph(item.paragraph_index);
-                        if (docxBlocks && docxBlocks.length > 1) {
-                          setJumpToPara(item.paragraph_index);
-                          setJumpSequence((n) => n + 1);
-                        } else {
-                          const target = scrollRef.current?.querySelector(
-                            `#ov-p-${item.paragraph_index}`,
-                          );
-                          target?.scrollIntoView?.({ behavior: smoothScrollBehavior() });
-                        }
+                        showParagraph(item.paragraph_index);
                         if (
                           panelRef.current &&
                           window.getComputedStyle(panelRef.current).position === 'absolute'
@@ -843,9 +875,14 @@ export function DocxReaderView({
             if (!selection?.rangeCount || selection.isCollapsed || !event.currentTarget.contains(selection.anchorNode) ||
                 !event.currentTarget.contains(selection.focusNode) || !selection.getRangeAt(0).intersectsNode(event.target as Node)) return;
             const text = selection.toString();
+            const { startContainer } = selection.getRangeAt(0);
+            const start = (startContainer instanceof Element ? startContainer : startContainer.parentElement)
+              ?.closest('[id^="ov-p-"]')?.id.slice('ov-p-'.length);
             contributeContextMenuItems([
               { id: 'docx-copy', objectOnly: true, label: t('text_viewer.md_ctx_copy'),
                 run: () => void navigator.clipboard?.writeText(text).catch(() => {}) },
+              ...(onExcerpt && text.trim() ? [{ id: 'excerpt-canvas', objectOnly: true, label: t('notes.excerpt_to_canvas'),
+                run: () => onExcerpt({ text, at: { paragraphIndex: start === undefined ? activeParaRef.current : Number(start) } }) }] : []),
               { id: 'docx-find', objectOnly: true, label: t('text_viewer.md_ctx_find_selection'), run: () => {
                 setSearchQuery(text.trim());
                 setSearchOpen(true);

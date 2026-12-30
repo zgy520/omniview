@@ -111,6 +111,21 @@ export function formatResourceUriLocation(
     };
   }
 
+  // Hide internal ephemeral/draft/canvas scheme URIs from visible directory paths.
+  const lowerNonFile = decodedNonFile.toLowerCase();
+  if (
+    lowerNonFile.startsWith('draft://') ||
+    lowerNonFile.startsWith('note://') ||
+    lowerNonFile.startsWith('memory://')
+  ) {
+    return {
+      fileName: fallbackTitle || decodedNonFile,
+      directory: '',
+      fullPath: fallbackTitle || decodedNonFile,
+      isLocalFile: false,
+    };
+  }
+
   return {
     fileName: fallbackTitle || decodedNonFile,
     directory: decodedNonFile,

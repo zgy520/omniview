@@ -4,8 +4,8 @@ use omniview_engine::{
     DocBookmarkItem, DocClearBookmarksArgs, DocCloseArgs, DocDeleteBookmarkArgs,
     DocGetIdentityArgs, DocGetResourceStatusArgs, DocIdentity, DocInvokeArgs, DocListBookmarksArgs,
     DocListRecentArgs, DocOpenArgs, DocOpenResponse, DocRemoveRecentArgs, DocSaveReadingStateArgs,
-    DocSetActiveArgs, DocUpsertBookmarkArgs, HistoryApplyArgs, HistoryState, OpenHistory,
-    ProviderInvokeArgs, RequestCancelArgs, WorkspaceSaveArgs,
+    DocSetActiveArgs, DocUpsertBookmarkArgs, DomainInvokeArgs, HistoryApplyArgs, HistoryState,
+    OpenHistory, ProviderInvokeArgs, RequestCancelArgs, WorkspaceSaveArgs,
 };
 use tauri::{Manager, State};
 
@@ -129,7 +129,12 @@ pub(crate) async fn doc_open_ephemeral(
     state: State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<DocOpenResponse, AppError> {
-    if window.label() != MAIN_WINDOW_LABEL {
+    let registered = state
+        .window_registry
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .is_registered(window.label());
+    if !registered {
         return Err(AppError::internal("unauthorized_window"));
     }
     let frame = crate::commands::snapshot::extract_binary_request_body(request.body())?;
@@ -286,6 +291,38 @@ pub(crate) async fn provider_invoke(
     spawn_engine(&state, move |engine| {
         engine.provider_invoke_args(ProviderInvokeArgs {
             viewer_kind,
+            action,
+            payload,
+            request_id,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn domain_invoke(
+    window: tauri::Window,
+    state: State<'_, AppState>,
+    domain: String,
+    action: String,
+    payload: Option<serde_json::Value>,
+    request_id: Option<u64>,
+) -> Result<serde_json::Value, AppError> {
+    // Desktop editor calls must pass through the typed, window-scoped adapters.
+    if domain == "editor" {
+        return Err(AppError::unsupported_operation("editor_domain_transport"));
+    }
+    validate_request_id(window.label(), request_id)?;
+    if let Some(obj) = payload.as_ref().and_then(|v| v.as_object()) {
+        for key in ["requestId", "request_id"] {
+            if let Some(inner_id) = obj.get(key).and_then(|v| v.as_u64()) {
+                validate_request_id(window.label(), Some(inner_id))?;
+            }
+        }
+    }
+    spawn_engine(&state, move |engine| {
+        engine.domain_invoke_args(DomainInvokeArgs {
+            domain,
             action,
             payload,
             request_id,

@@ -1,3 +1,5 @@
+import { appendDocRefToCanvas, excerptSource } from '../services/notesBridge';
+import { consumePendingViewerJump, subscribeViewerJump, type ViewerJump } from '../utils/viewerJumpBus';
 import { contributeContextMenuItems } from '../utils/contextMenuContributions';
 import { LAYOUT_OPTIONS } from './epub/EpubTypographyPopover';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
@@ -13,7 +15,7 @@ import {
 } from '../utils/commandRegistry';
 import type { DocOpenResponse, EpubSidebarTab, EpubTocItem } from '../types/engine';
 import { printReaderArticle } from '../utils/readerPrint';
-import { IconChevronLeft, IconChevronRight } from './Icons';
+import { IconChevronLeft, IconChevronRight, IconClose } from './Icons';
 import { ViewerStatusItems } from './ShellSlots';
 import { ViewerStepper } from './ViewerStepper';
 import { EpubChapterStage } from './epub/EpubChapterStage';
@@ -669,6 +671,17 @@ export function EpubViewer({
     },
   });
 
+  // Excerpt cards point at the same positions as bookmarks and are shown the same way.
+  const revealAnchorRef = useRef(marks.revealAnchor);
+  revealAnchorRef.current = marks.revealAnchor;
+  const chapterReady = Boolean(book && chapter);
+  useEffect(() => {
+    if (!chapterReady) return;
+    const applyJump = (jump: ViewerJump | null) => { if (jump) revealAnchorRef.current(jump.anchor); };
+    applyJump(consumePendingViewerJump(tab.uri, tab.doc_id));
+    return subscribeViewerJump(tab.uri, applyJump, tab.doc_id);
+  }, [chapterReady, tab.doc_id, tab.uri]);
+
   // EPUB-01: pointer drag only previews the target percent; the jump (and its single
   // history entry) commits on release, and Esc / pointercancel abandons it. Keyboard
   // adjustments commit immediately, coalescing held-key repeats into one history entry.
@@ -798,7 +811,7 @@ export function EpubViewer({
               onClick={() => loader.setLoadError(null)}
               className="ov-btn-ghost h-5 px-1.5 text-xs"
             >
-              ✕
+              <IconClose size={12} />
             </button>
           </div>
         </div>
@@ -1309,6 +1322,24 @@ export function EpubViewer({
         onAddBookmark={marks.available && content.selectionMenu?.bookmark ? m => {
           if (m.bookmark) marks.addSelection(m.bookmark, () => { setSidebarTab('bookmarks'); setTocOpen(true); });
         } : undefined}
+        onExcerptToCanvas={(m) => {
+          const clean = m.text.slice(0, 2000);
+          if (!clean.trim()) return;
+          void appendDocRefToCanvas({
+            title: tab.metadata.title,
+            ...excerptSource(tab),
+            sourceUri: tab.uri,
+            viewerKind: 'epub',
+            excerpt: clean,
+            lineHint: null,
+            anchor: m.bookmark?.anchor ?? null,
+            defaults: {
+              defaultNotebookTitle: t('notes.default_notebook'),
+              defaultSectionTitle: t('notes.default_section'),
+              defaultPageTitle: t('notes.default_page'),
+            },
+          });
+        }}
         onClose={() => content.setSelectionMenu(null)}
       />
 

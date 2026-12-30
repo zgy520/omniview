@@ -12,8 +12,7 @@ import { collectViewerCommands } from '../../utils/commandRegistry';
 import { getViewportFitController } from '../../utils/viewportFitRegistry';
 import { getEffectiveShortcut, type ShortcutOverrides } from '../../utils/customShortcuts';
 import { formatResourceUriLocation } from '../../utils/resourceUri';
-import { isEphemeralUri } from '../../utils/clipboardPreview';
-import { isPreviewTab } from '../../utils/explorerPreview';
+import { isNonFileViewUri, resolveViewCapabilities } from '../../viewers/viewRegistry';
 
 export interface FileContextMenuState {
   x: number;
@@ -75,16 +74,16 @@ export function ShellFileContextMenu({
   const targetDocId = menu.docId;
   const avail = computeTabCloseAvailability(tabs, targetDocId, pinnedDocIds, { directoryTabs, viewOrder });
   const targetTab = tabs.find((tb) => tb.doc_id === targetDocId) ?? null;
-  const canDuplicate =
-    targetDocId !== null &&
-    targetTab !== null &&
-    !isEphemeralUri(targetTab.uri) &&
-    !isPreviewTab(targetTab);
+  const targetCaps = targetTab ? resolveViewCapabilities(targetTab) : null;
+  const isNonFile = targetCaps ? !targetCaps.hasDiskFile : isNonFileViewUri(menu.uri);
+  const canDuplicate = targetDocId !== null && Boolean(targetCaps?.allowDuplicate);
+  const canDetach =
+    targetDocId !== null && Boolean(targetCaps ? targetCaps.allowDetach : !isNonFile);
 
   const body = menu.origin === 'body';
   const tabId = menu.origin === 'tab' ? targetDocId : null;
   if (targetDocId !== null && (!targetTab || targetTab.uri !== menu.uri)) return null;
-  if (menu.origin === 'file' && isEphemeralUri(menu.uri) && !menu.viewerItems.length) return null;
+  if (menu.origin === 'file' && isNonFile && !menu.viewerItems.length) return null;
   const ctrl = body ? getViewportFitController(targetDocId) : null;
   const focusedObject = menu.viewerItems.some(action => action.objectOnly);
   const commands = body && !focusedObject ? collectViewerCommands(targetDocId) : [];
@@ -135,12 +134,12 @@ export function ShellFileContextMenu({
         {canDuplicate && onDuplicateTab && item('ctx-duplicate-tab-btn', t('app_shell.duplicate_tab'), () => onDuplicateTab(tabId))}
         {separator}
         {canDuplicate && onDuplicateInSplit && item('ctx-duplicate-split-btn', t('app_shell.duplicate_in_split'), () => onDuplicateInSplit(tabId))}
-        {onDetachTab && item('ctx-detach-tab-btn', t('app_shell.detach_tab_to_window'), () => onDetachTab(tabId))}
+        {canDetach && onDetachTab && item('ctx-detach-tab-btn', t('app_shell.detach_tab_to_window'), () => onDetachTab(tabId))}
       </>}
       {!focusedObject && <>
         <FileContextMenuActions resourceUri={menu.uri} docId={targetDocId ?? undefined}
           shortcutOverrides={shortcutOverrides}
-          onReload={targetDocId !== null ? () => onReloadTab(targetDocId) : undefined}
+          onReload={targetDocId !== null && !isNonFile ? () => onReloadTab(targetDocId) : undefined}
           onRevealInFolder={() => onRevealInFolder(menu.uri)}
           onOpenWithDefaultApp={() => onOpenWithDefaultApp(menu.uri)}
           onCopyPath={() => onCopyFilePath(formatResourceUriLocation(menu.uri, targetTab?.metadata.title).fullPath)}

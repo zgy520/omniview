@@ -1,4 +1,7 @@
 import type { JsonAstNode } from './jsonAst';
+import { isHighSurrogate, isLowSurrogate, utf8ByteLength } from '../../../utils/utf8';
+
+export { utf8ByteLength };
 
 /**
  * Inline display rule shared by the JSON trees and the JSON / CSV tables:
@@ -28,19 +31,6 @@ export function effectiveInlineLimit(chosen: number, viewMax?: number): number {
 export interface InlineCut {
   text: string;
   truncated: boolean;
-}
-
-const HIGH_SURROGATE_MIN = 0xd800;
-const HIGH_SURROGATE_MAX = 0xdbff;
-const LOW_SURROGATE_MIN = 0xdc00;
-const LOW_SURROGATE_MAX = 0xdfff;
-
-function isHighSurrogate(code: number): boolean {
-  return code >= HIGH_SURROGATE_MIN && code <= HIGH_SURROGATE_MAX;
-}
-
-function isLowSurrogate(code: number): boolean {
-  return code >= LOW_SURROGATE_MIN && code <= LOW_SURROGATE_MAX;
 }
 
 /** Cuts `value` to at most `limit` UTF-16 units without splitting a surrogate pair. */
@@ -176,26 +166,6 @@ export function compactAstPreview(node: JsonAstNode, limit: number): InlineCut {
 
   visit(node);
   return { text: parts.join(''), truncated };
-}
-
-/** UTF-8 byte length of `text`, computed without allocating an encoded copy. */
-export function utf8ByteLength(text: string): number {
-  let bytes = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    const code = text.charCodeAt(i);
-    if (code < 0x80) {
-      bytes += 1;
-    } else if (code < 0x800) {
-      bytes += 2;
-    } else if (isHighSurrogate(code) && isLowSurrogate(text.charCodeAt(i + 1))) {
-      bytes += 4;
-      i += 1;
-    } else {
-      // BMP character, or a lone surrogate (encoded as U+FFFD by TextEncoder): 3 bytes.
-      bytes += 3;
-    }
-  }
-  return bytes;
 }
 
 /** UTF-8 byte length of `JSON.stringify(value)`. */

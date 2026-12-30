@@ -2,6 +2,8 @@ import type { RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { formatInteger } from './epubFormat';
 
+import { IconClose } from '../Icons';
+
 interface EpubSearchBarProps {
   inputRef: RefObject<HTMLInputElement | null>;
   query: string;
@@ -212,7 +214,7 @@ export function EpubSearchBar({
         onClick={onClose}
         className="ov-btn-ghost"
       >
-        ✕
+        <IconClose size={12} />
       </button>
     </div>
   );

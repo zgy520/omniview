@@ -11,6 +11,7 @@ export interface EpubSelectionMenuState {
   blockIndex: number;
   charOffset: number;
   bookmark?: BookmarkPosition | null;
+  spineIndex?: number;
   chapterTitle?: string;
 }
 
@@ -20,6 +21,7 @@ interface EpubSelectionMenuProps {
   onCopyCitation: (menu: EpubSelectionMenuState) => void;
   onSearchSelection: (text: string) => void;
   onAddBookmark?: (menu: EpubSelectionMenuState) => void;
+  onExcerptToCanvas?: (menu: EpubSelectionMenuState) => void;
   onClose: () => void;
 }
 
@@ -29,6 +31,7 @@ export function EpubSelectionMenu({
   onCopyCitation,
   onSearchSelection,
   onAddBookmark,
+  onExcerptToCanvas,
   onClose,
 }: EpubSelectionMenuProps) {
   const { t } = useTranslation('common');
@@ -80,6 +83,21 @@ export function EpubSelectionMenu({
       >
         <span>{t('menu.copy_citation')}</span>
       </button>
+
+      {onExcerptToCanvas && (
+        <button
+          type="button"
+          role="menuitem"
+          data-testid="epub-ctx-excerpt-canvas"
+          onClick={() => {
+            onExcerptToCanvas(menu);
+            onClose();
+          }}
+          className="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-start text-[var(--ov-popover-fg)] hover:bg-[var(--ov-popover-hover)]"
+        >
+          <span>{t('notes.excerpt_to_canvas')}</span>
+        </button>
+      )}
 
       <div className="my-0.5 h-px bg-[var(--ov-border-subtle)]" />
 

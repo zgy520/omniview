@@ -1,6 +1,15 @@
 import { normalizeRotation } from './imageGeometry';
 
 const MAX_COPY_EDGE = 4096;
+/** Twice the width of an excerpt card, so the picture stays sharp on dense screens. */
+export const EXCERPT_PICTURE_EDGE = 640;
+
+export async function thumbnailOf(canvas: HTMLCanvasElement | null) {
+  const blob = canvas && await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/webp', 0.85));
+  if (!canvas || !blob) return null;
+  // A browser that cannot write WebP returns PNG, and says so.
+  return { bytes: new Uint8Array(await blob.arrayBuffer()), mime: blob.type, width: canvas.width, height: canvas.height };
+}
 
 export interface RenderedRgbaImage {
   width: number;
@@ -20,6 +29,21 @@ export function renderImageElementToRgba(
   flipH: boolean,
   flipV: boolean,
 ): RenderedRgbaImage | null {
+  const canvas = drawImageElement(source, naturalWidth, naturalHeight, rotation, flipH, flipV, MAX_COPY_EDGE);
+  const imgData = canvas?.getContext('2d')?.getImageData(0, 0, canvas.width, canvas.height);
+  return imgData ? { width: imgData.width, height: imgData.height, rgba: imgData.data } : null;
+}
+
+/** The picture as shown, reduced so that neither side is longer than `maxEdge`. */
+export function drawImageElement(
+  source: HTMLImageElement | HTMLCanvasElement,
+  naturalWidth: number,
+  naturalHeight: number,
+  rotation: number,
+  flipH: boolean,
+  flipV: boolean,
+  maxEdge: number,
+): HTMLCanvasElement | null {
   let readyWidth = 0;
   let readyHeight = 0;
   if (typeof HTMLCanvasElement !== 'undefined' && source instanceof HTMLCanvasElement) {
@@ -36,7 +60,7 @@ export function renderImageElementToRgba(
   }
   const srcW = Math.max(1, naturalWidth || readyWidth);
   const srcH = Math.max(1, naturalHeight || readyHeight);
-  const scale = Math.min(1, MAX_COPY_EDGE / Math.max(srcW, srcH));
+  const scale = Math.min(1, maxEdge / Math.max(srcW, srcH));
   const drawW = Math.max(1, Math.round(srcW * scale));
   const drawH = Math.max(1, Math.round(srcH * scale));
 
@@ -57,7 +81,5 @@ export function renderImageElementToRgba(
   ctx.rotate((rot * Math.PI) / 180);
   ctx.drawImage(source, -drawW / 2, -drawH / 2, drawW, drawH);
   ctx.restore();
-
-  const imgData = ctx.getImageData(0, 0, outW, outH);
-  return { width: outW, height: outH, rgba: imgData.data };
+  return canvas;
 }

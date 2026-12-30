@@ -2,7 +2,9 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Deutsch](README.de.md) · [Français](README.fr.md)
 
-Lisez des PDF, des livres numériques, des documents Office, des images et de volumineux journaux dans une seule fenêtre. OmniView est une visionneuse libre qui ouvre les fichiers localement sous **Windows 10/11 x64**. Son programme d’installation pèse environ **7,1 Mo** : il utilise Microsoft Edge WebView2, déjà présent sur le système, et inclut PDFium. Aucune suite bureautique n’est nécessaire.
+Lisez des PDF, des livres numériques, des documents Office, des images et de volumineux journaux dans une seule fenêtre. OmniView est une visionneuse libre qui ouvre les fichiers localement sous **Windows 10/11 x64**. Elle utilise Microsoft Edge WebView2, déjà présent sur le système, et inclut PDFium. Aucune suite bureautique n’est nécessaire.
+
+**Branche de développement (hors v0.4.0) :** gérez vos fichiers, modifiez les textes compatibles avec `Ctrl+E` et prenez des notes sur un canevas infini à côté du document. Les fichiers existants s’ouvrent en lecture seule par défaut.
 
 [![État de l’intégration continue](https://github.com/zgy520/omniview/actions/workflows/ci.yml/badge.svg)](https://github.com/zgy520/omniview/actions/workflows/ci.yml) [![Dernière version](https://img.shields.io/github/v/release/zgy520/omniview)](https://github.com/zgy520/omniview/releases/latest)
 
@@ -73,7 +75,7 @@ Consultez le [contrat d’architecture](docs/architecture.md) (en chinois).
 
 ## Compiler à partir des sources
 
-Sous Windows 10/11 x64, installez Rust stable (édition 2021 ou ultérieure), Node.js 20 ou ultérieur, pnpm et Python 3. Python sert à télécharger et vérifier `pdfium.dll` et à générer les échantillons de test. Il n’est pas livré avec l’application.
+Sous Windows 10/11 x64, installez la chaîne Rust indiquée dans `rust-toolchain.toml`, Node.js 22.13 ou ultérieur, pnpm et Python 3. Python sert à télécharger et vérifier `pdfium.dll` et à générer les échantillons de test. Il n’est pas livré avec l’application.
 
 ```powershell
 git clone https://github.com/zgy520/omniview.git
@@ -99,7 +101,7 @@ python tests/scripts/check_architecture.py
 
 ## Feuille de route
 
-Les priorités de développement et d’optimisation, l’avancement et les critères de validation sont regroupés dans la [feuille de route de la phase 1](docs/phase1-roadmap.md#order) (en chinois).
+Les priorités, l’avancement et les critères de validation figurent dans la [feuille de route de la phase 2](docs/phase2-roadmap.md#order) (en chinois).
 
 ## Contributions et licences
 

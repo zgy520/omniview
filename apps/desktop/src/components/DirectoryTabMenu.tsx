@@ -59,20 +59,27 @@ export function DirectoryTabMenu({
     };
   }, []);
 
-  const items: { id: string; label: string; run?: (viewId: string) => void; separated?: boolean }[] = [
+  const items: { id: string; label: string; run?: (viewId: string) => void }[] = [
     { id: 'pin', label: t(tab.pinned ? 'explorer.unpin_tab' : 'explorer.pin_tab'), run: onTogglePin },
     { id: 'lock', label: t(tab.lockedRootUri ? 'explorer.unlock_root' : 'explorer.lock_root'), run: onToggleLock },
-    { id: 'close', label: t('explorer.close_tab'), run: tab.pinned ? undefined : onCloseTab, separated: true },
+    { id: 'close', label: t('explorer.close_tab'), run: tab.pinned ? undefined : onCloseTab },
     { id: 'close-others', label: t('app_shell.close_other_tabs'), run: onCloseOthers },
     { id: 'close-right', label: t('app_shell.close_tabs_to_right'), run: onCloseToRight },
   ];
+  const visibleItems = items.filter((item) => Boolean(item.run));
+  const closeGroupIds = new Set(['close', 'close-others', 'close-right']);
+  const firstCloseIdx = visibleItems.findIndex((item) => closeGroupIds.has(item.id));
 
   return createPortal(
     <ContextMenu menuRef={menuRef} x={x} y={y} testId={`directory-tab-menu-${tab.viewId}`} onClose={onClose}>
-      {items.map((item) => item.run && (
-        <div key={item.id} className="min-w-0">
-          {item.separated && <div className="ov-menu-separator" />}
+      {visibleItems.flatMap((item, idx) => {
+        const nodes = [];
+        if (idx === firstCloseIdx && idx > 0) {
+          nodes.push(<div key="sep-close" className="ov-menu-separator" />);
+        }
+        nodes.push(
           <button
+            key={item.id}
             type="button"
             role="menuitem"
             data-testid={`directory-tab-menu-${item.id}`}
@@ -83,9 +90,10 @@ export function DirectoryTabMenu({
             className="ov-menu-item min-w-0"
           >
             <span className="min-w-0 truncate">{item.label}</span>
-          </button>
-        </div>
-      ))}
+          </button>,
+        );
+        return nodes;
+      })}
     </ContextMenu>,
     document.body,
   );

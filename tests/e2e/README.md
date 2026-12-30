@@ -20,7 +20,22 @@ $env:OV_E2E_HEAVY='1'
 node tests/e2e/run.mjs
 ```
 
-## 用例和证据
+## Windows 记事本和画布真机回归
+
+另开 PowerShell，在仓库根目录运行。使用已安装的 WebView2、Python 3 和 Node 22.13+，先退出同一 QA 构建。构建会更新 `target/review-p237` 下的独立程序，无需安装。
+
+```powershell
+$env:CARGO_TARGET_DIR = Join-Path (Get-Location) 'target/review-p237'
+$config = (Resolve-Path -LiteralPath tests/e2e/notes-desktop.json).Path
+pnpm.cmd --dir apps/desktop tauri build --config $config
+if ($LASTEXITCODE -eq 0) { node tests/e2e/notes-desktop.mjs }
+```
+
+脚本只接受 `com.omniview.p237.qa` 专用程序，首次在本机同名应用目录建立测试标记，后续只复用本工作树创建的测试资料。请勿在该版本中打开个人资料。测试用 WebView2 的本机临时端口驱动页面，核对带 BOM 和 CRLF 的文件字节、撤销分支、跨页搜索定位及正常退出后重启回读。组合输入和粘贴由页面事件模拟，系统输入法候选窗和剪贴板另行人工验收。
+
+每次运行在 `tests/.generated/review-p237/native-*` 留存独立 WebView2 配置、样本、截图和 `report.json`。检查三个 `results` 都为 `passed: true` 且进程返回零。交互耗时从启动进程至页面交互标记，含调试开销。内存单位为 MiB，WebView2 工作集求和可能重复计算共享页。
+
+## 无头用例和证据
 
 - 启动器在内存中用项目 Vite 配置构建生产前端。逐条运行，使用私有 CDP 管道、静音无头浏览器、`ipc_contract` 开发桥、隔离 SQLite 和合成文档。浏览器按实际坐标点击和键盘输入，测试从应用页面开始；禁止直接改 React 状态、调用引擎命令制造成功结果、伪造图片加载或只断言中间接口返回。`File → Quit` 走保存流程，然后重建引擎并以同一沙箱数据库启动新页面。
 - `detach-*` 另需能编译并运行 `ipc_desktop_contract`。使用桌面契约桥调用实际 `WindowRegistry`，两个无头浏览器页面共享文档引擎和数据库。`handoff` 仅记录阶段名。验证正常拆出时原会话不重开、两页独立搜索、先后收藏不同文件、副页关闭后主页继续操作、重启后恢复正确；异常注入验证源标签仍能搜索。该模式不覆盖原生窗口构造、Tauri 事件实际路由、跨窗同时写入或 Windows 回焦。模拟故障项不计作人工清单整项通过。

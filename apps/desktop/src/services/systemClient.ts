@@ -4,6 +4,7 @@ import {
   DESKTOP_EVENTS,
   DESKTOP_SYSTEM_COMMANDS,
   type AggregatedDemand,
+  type OsFileClipboardPayload,
   type PendingHandoff,
   type UpdateCheckResult,
 } from '../generated/desktop/system';
@@ -80,6 +81,19 @@ export const systemClient = {
   async pastedLocation(): Promise<string | null> {
     if (!isTauriRuntime()) return null;
     return invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.explorerPastedLocation);
+  },
+
+  async writeOsFileClipboard(uris: string[], isCut: boolean): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.explorerWriteOsFileClipboard, {
+      uris,
+      isCut,
+    });
+  },
+
+  async readOsFileClipboard(): Promise<OsFileClipboardPayload | null> {
+    if (!isTauriRuntime()) return null;
+    return invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.explorerReadOsFileClipboard);
   },
 
   async openWithDefaultApp(uri: string): Promise<void> {
@@ -194,6 +208,21 @@ export const systemClient = {
     await invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.trayDestroy);
   },
 
+  async trayDeferQuit(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.trayDeferQuit);
+  },
+
+  async windowRequestQuit(): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    return invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.windowRequestQuit);
+  },
+
+  async windowReportQuitReady(accepted: boolean): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    return invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.windowReportQuitReady, { accepted });
+  },
+
   async remoteImageAllowHost(docId: number, host: string): Promise<void> {
     if (!isTauriRuntime()) return;
     await invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.remoteImageAllowHost, { docId, host });
@@ -254,6 +283,17 @@ export const systemClient = {
     }
     return listenDesktopEvent(DESKTOP_EVENTS.openExternalUri, (uri) => {
       handler(uri);
+    });
+  },
+
+  async onOsFileDrop(
+    handler: (payload: { uris: string[]; x: number; y: number }) => void,
+  ): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) {
+      return () => {};
+    }
+    return listenDesktopEvent(DESKTOP_EVENTS.osFileDrop, (payload) => {
+      handler(payload);
     });
   },
 

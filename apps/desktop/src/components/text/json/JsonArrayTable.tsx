@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useTransientHint } from '../../../hooks/useTransientHint';
+import { useCopyHint } from '../../../hooks/useCopyHint';
 import { useInlineLimit } from '../structuredViewPrefs';
 import { stringifyAst, type JsonAstNode } from '../utils/jsonAst';
 import {
@@ -56,7 +56,7 @@ export function JsonArrayTable({ arrayNode, titlePath, onBackToTree }: JsonArray
   const [selected, setSelected] = useState<{ row: number; col: string; value: string } | null>(
     null,
   );
-  const [copied, showCopied] = useTransientHint<true>(1200);
+  const [copyHint, copy] = useCopyHint(1200);
 
   const items = arrayNode.items ?? [];
   const visibleItems = useMemo(() => items.slice(0, MAX_TABLE_ROWS), [items]);
@@ -77,9 +77,7 @@ export function JsonArrayTable({ arrayNode, titlePath, onBackToTree }: JsonArray
   }, [visibleItems]);
 
   const handleCopyCell = () => {
-    if (!selected) return;
-    void navigator.clipboard?.writeText(selected.value);
-    showCopied(true);
+    if (selected) void copy('cell', selected.value);
   };
 
   return (
@@ -124,7 +122,7 @@ export function JsonArrayTable({ arrayNode, titlePath, onBackToTree }: JsonArray
               onClick={handleCopyCell}
               className="ov-btn-ghost h-5 px-2 text-[10px]"
             >
-              {copied ? t('text_viewer.json_copied') : t('text_viewer.csv_copy_cell')}
+              {copyHint ? copyHint.label : t('text_viewer.csv_copy_cell')}
             </button>
           </>
         )}

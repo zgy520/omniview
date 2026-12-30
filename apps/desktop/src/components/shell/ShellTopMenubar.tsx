@@ -10,9 +10,10 @@ import {
   IconInfo,
   IconKeyboard,
   IconSettings,
+  IconCheck,
 } from '../Icons';
 import { TopSubmenu } from './TopSubmenu';
-import { isEphemeralUri } from '../../utils/clipboardPreview';
+import { resolveViewCapabilities } from '../../viewers/viewRegistry';
 import type { ThemePreference } from '../../store/appStore';
 import type { DocOpenResponse, RecentFileSummary } from '../../types/engine';
 import { handleMenuKeyDown } from '../../utils/focusTrap';
@@ -20,6 +21,7 @@ import { getEffectiveShortcut, type ShortcutOverrides } from '../../utils/custom
 import { formatResourceUriLocation } from '../../utils/resourceUri';
 import { THEME_SWATCHES } from '../../utils/themeSwatches';
 import { emitZoomFeedback, getViewportFitController, type ViewportFitAction, type ViewportFitController } from '../../utils/viewportFitRegistry';
+import { collectViewerCommands } from '../../utils/commandRegistry';
 
 export type ShellTopMenuId = 'file' | 'view' | 'help';
 
@@ -43,6 +45,7 @@ export interface ShellTopMenubarProps {
   recordRecentFiles: boolean;
   recentFiles: RecentFileSummary[];
   activeTab: DocOpenResponse | null;
+  directoryActive?: boolean;
   documentMenuController?: ViewportFitController;
   onViewportFit: (action: ViewportFitAction) => void;
   onCloseActiveTab?: () => void;
@@ -51,6 +54,9 @@ export interface ShellTopMenubarProps {
   themePreference: ThemePreference;
   onPickFiles: () => void;
   onPickDirectory?: () => void;
+  onNewDraft?: () => void;
+  onOpenNotesCanvas?: () => void;
+  onOpenNotesBeside?: () => void;
   onOpenUri: (uri: string) => void;
   onClearRecentFiles: () => void;
   onReopenClosedTab?: () => void;
@@ -87,6 +93,7 @@ export function ShellTopMenubar({
   recordRecentFiles,
   recentFiles,
   activeTab,
+  directoryActive,
   documentMenuController,
   onViewportFit,
   onCloseActiveTab,
@@ -95,6 +102,9 @@ export function ShellTopMenubar({
   themePreference,
   onPickFiles,
   onPickDirectory,
+  onNewDraft,
+  onOpenNotesCanvas,
+  onOpenNotesBeside,
   onOpenUri,
   onClearRecentFiles,
   onReopenClosedTab,
@@ -112,7 +122,7 @@ export function ShellTopMenubar({
 }: ShellTopMenubarProps) {
   const { t } = useTranslation('common');
 
-  const reloadable = activeTab && !isEphemeralUri(activeTab.uri);
+  const reloadable = activeTab !== null && resolveViewCapabilities(activeTab).hasDiskFile;
   const ctrl = documentMenuController;
   const showZoom = ctrl?.zoomIn || ctrl?.zoomOut || ctrl?.resetZoom;
   const resetLabel = ctrl?.resetZoom === ctrl?.fitPage ? 'viewport_fit.fit_page' : 'menu.zoom_reset';
@@ -210,6 +220,128 @@ export function ShellTopMenubar({
               </button>
             )}
 
+            {(onNewDraft || onOpenNotesCanvas) && <div className="ov-menu-separator" />}
+
+            {onNewDraft && (
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="file-menu-new-draft-btn"
+                onClick={() => {
+                  setTopMenu(null);
+                  onNewDraft();
+                }}
+                className="ov-menu-item justify-between gap-3"
+              >
+                <span className="min-w-0 truncate">{t('editor.new_draft')}</span>
+                <kbd className="ov-kbd shrink-0">Ctrl+N</kbd>
+              </button>
+            )}
+
+            {onOpenNotesCanvas && (
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="file-menu-open-notes-btn"
+                onClick={() => {
+                  setTopMenu(null);
+                  onOpenNotesCanvas();
+                }}
+                className="ov-menu-item justify-between gap-3"
+              >
+                <span className="min-w-0 truncate">{t('notes.open_canvas')}</span>
+                {!directoryActive && <kbd className="ov-kbd shrink-0">Ctrl+Shift+N</kbd>}
+              </button>
+            )}
+
+            {onOpenNotesBeside && (
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="file-menu-notes-beside-btn"
+                onClick={() => {
+                  setTopMenu(null);
+                  onOpenNotesBeside();
+                }}
+                className="ov-menu-item"
+              >
+                <span className="min-w-0 truncate">{t('notes.open_beside')}</span>
+              </button>
+            )}
+
+            {(() => {
+              if (!activeTab) return null;
+              const cmds = collectViewerCommands(activeTab.doc_id);
+              const saveCmd = cmds.find((c) => c.id === 'editor.save');
+              const saveAsCmd = cmds.find((c) => c.id === 'editor.save_as');
+              const exportOvnoteCmd = cmds.find((c) => c.id === 'canvas.export_ovnote');
+              const exportMdCmd = cmds.find((c) => c.id === 'canvas.export_markdown');
+              if (!saveCmd && !saveAsCmd && !exportOvnoteCmd && !exportMdCmd) return null;
+              return (
+                <>
+                  <div className="ov-menu-separator" />
+                  {saveCmd && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="file-menu-save-btn"
+                      onClick={() => {
+                        setTopMenu(null);
+                        saveCmd.run();
+                      }}
+                      className="ov-menu-item justify-between gap-3"
+                    >
+                      <span className="min-w-0 truncate">{saveCmd.label}</span>
+                      <kbd className="ov-kbd shrink-0">Ctrl+S</kbd>
+                    </button>
+                  )}
+                  {saveAsCmd && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="file-menu-save-as-btn"
+                      onClick={() => {
+                        setTopMenu(null);
+                        saveAsCmd.run();
+                      }}
+                      className="ov-menu-item justify-between gap-3"
+                    >
+                      <span className="min-w-0 truncate">{saveAsCmd.label}</span>
+                      <kbd className="ov-kbd shrink-0">Ctrl+Shift+S</kbd>
+                    </button>
+                  )}
+                  {exportOvnoteCmd && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="file-menu-export-ovnote-btn"
+                      onClick={() => {
+                        setTopMenu(null);
+                        exportOvnoteCmd.run();
+                      }}
+                      className="ov-menu-item justify-between gap-3"
+                    >
+                      <span className="min-w-0 truncate">{exportOvnoteCmd.label}</span>
+                    </button>
+                  )}
+                  {exportMdCmd && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="file-menu-export-markdown-btn"
+                      onClick={() => {
+                        setTopMenu(null);
+                        exportMdCmd.run();
+                      }}
+                      className="ov-menu-item justify-between gap-3"
+                    >
+                      <span className="min-w-0 truncate">{exportMdCmd.label}</span>
+                    </button>
+                  )}
+                </>
+              );
+            })()}
+
             {recordRecentFiles && (
               <TopSubmenu id="file-menu-recent" label={t('menu.recent_files')}>
                 {recentFiles.length === 0 ? (
@@ -299,7 +431,7 @@ export function ShellTopMenubar({
             )}
 
             {(reloadable || ctrl?.print || ctrl?.openProperties) && <div className="ov-menu-separator" />}
-            {reloadable && (
+            {reloadable && activeTab && (
               <button
                 type="button"
                 role="menuitem"
@@ -457,7 +589,7 @@ export function ShellTopMenubar({
                     onClick={() => onViewportFit(action)}
                   >
                     {t(ctrl?.fitLabelKeys?.[action] ?? `viewport_fit.${action}`)}
-                    {activeMode === action && <span aria-hidden="true">✓</span>}
+                    {activeMode === action && <IconCheck size={12} className="shrink-0" />}
                   </button>
                 ))}
                 <div className="ov-menu-separator" />
@@ -477,7 +609,7 @@ export function ShellTopMenubar({
               >
                 <span className="min-w-0">{t('app_shell.zen_mode')}</span>
                 <span className="flex shrink-0 items-center gap-1.5">
-                  {zenMode && <span aria-hidden="true">✓</span>}
+                  {zenMode && <IconCheck size={12} className="shrink-0" />}
                   <kbd className="ov-kbd">F11</kbd>
                 </span>
               </button>
@@ -498,9 +630,7 @@ export function ShellTopMenubar({
                 <span className="min-w-0">{t('app_shell.always_on_top')}</span>
               </span>
               {alwaysOnTop && (
-                <span aria-hidden="true" className="shrink-0 text-[11px] font-semibold">
-                  ✓
-                </span>
+                <IconCheck size={12} className="shrink-0" />
               )}
             </button>
 
@@ -521,7 +651,7 @@ export function ShellTopMenubar({
                 }`}
               >
                 <span>{t('themes.system')}</span>
-                {themePreference === 'system' && <span aria-hidden="true">✓</span>}
+                {themePreference === 'system' && <IconCheck size={12} className="shrink-0" />}
               </button>
               {THEME_SWATCHES.map((sw) => {
                 const active = themePreference === sw.id;
@@ -545,7 +675,7 @@ export function ShellTopMenubar({
                       </span>
                       <span className="min-w-0">{t(`themes.${sw.id}`)}</span>
                     </span>
-                    {active && <span aria-hidden="true">✓</span>}
+                    {active && <IconCheck size={12} className="shrink-0" />}
                   </button>
                 );
               })}

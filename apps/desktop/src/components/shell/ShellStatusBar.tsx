@@ -1,6 +1,8 @@
 import { useTranslation } from 'react-i18next';
 import type { ThemeId, ThemePreference } from '../../store/appStore';
 import type { DocOpenResponse } from '../../types/engine';
+import { resolveViewCapabilities } from '../../viewers/viewRegistry';
+import { NotesReferences } from './NotesReferences';
 
 function formatHumanFileSize(bytes: number | null, locale: string): string {
   if (bytes === null) return '';
@@ -24,6 +26,7 @@ export interface ShellStatusBarProps {
   zenMode: boolean;
   activeTab: DocOpenResponse | null;
   hasActiveDirectory?: boolean;
+  isEditingActive?: boolean;
   recentCount: number;
   locale: string;
   activeLocaleNativeName: string;
@@ -33,12 +36,14 @@ export interface ShellStatusBarProps {
   setStatusSlotEl: (el: HTMLDivElement | null) => void;
   onOpenEntitlement: () => void;
   onExitZenMode: () => void;
+  onOpenReference?: (pageId: string, blockId: string) => void;
 }
 
 export function ShellStatusBar({
   zenMode,
   activeTab,
   hasActiveDirectory = false,
+  isEditingActive = false,
   recentCount,
   locale,
   activeLocaleNativeName,
@@ -48,8 +53,15 @@ export function ShellStatusBar({
   setStatusSlotEl,
   onOpenEntitlement,
   onExitZenMode,
+  onOpenReference,
 }: ShellStatusBarProps) {
   const { t } = useTranslation('common');
+
+  const isSyntheticOrEditView =
+    isEditingActive ||
+    (activeTab !== null &&
+      resolveViewCapabilities(activeTab, { isEditing: isEditingActive }).ownsFullStatusSlot);
+  const useFullSlot = isSyntheticOrEditView || (hasActiveDirectory && !activeTab);
 
   return (
     <>
@@ -58,8 +70,8 @@ export function ShellStatusBar({
         aria-label={t('status.bar_label')}
         className={`ov-statusbar ${zenMode ? 'hidden' : ''}`}
       >
-        <div className={`flex min-w-0 items-center gap-2 ${hasActiveDirectory && !activeTab ? 'flex-1 flex-nowrap' : 'flex-wrap'}`}>
-          {activeTab ? (
+        <div className={`flex min-w-0 items-center gap-2 ${useFullSlot ? 'flex-1 flex-nowrap' : 'flex-wrap'}`}>
+          {activeTab && !isSyntheticOrEditView ? (
             <>
               <span className="shrink-0 rounded bg-[var(--ov-accent-soft)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--ov-fg)]">
                 {(activeTab.metadata.mime_or_ext || activeTab.viewer_kind).toUpperCase()}
@@ -79,7 +91,7 @@ export function ShellStatusBar({
                 className="flex min-w-0 flex-wrap items-center gap-2"
               />
             </>
-          ) : hasActiveDirectory ? (
+          ) : useFullSlot ? (
             <div
               ref={setStatusSlotEl}
               data-testid="contextual-status-slot"
@@ -100,6 +112,7 @@ export function ShellStatusBar({
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
+          {onOpenReference && <NotesReferences tab={activeTab} onOpen={onOpenReference} />}
           <span className="hidden md:inline">
             {themePreference === 'system'
               ? `${t('themes.system')} (${t(`themes.${theme}`)})`
@@ -110,6 +123,8 @@ export function ShellStatusBar({
           <span className="ov-divider hidden md:inline" />
           <button
             type="button"
+            title={t('settings.title')}
+            aria-label={`${t('status.tier_label', { tier: t(`entitlement.tiers.${entitlementTier}`) })} — ${t('settings.title')}`}
             onClick={onOpenEntitlement}
             className="rounded px-1.5 py-0.5 text-[11px] font-medium text-[var(--ov-fg)] transition-colors hover:bg-[var(--ov-accent-soft)]"
           >

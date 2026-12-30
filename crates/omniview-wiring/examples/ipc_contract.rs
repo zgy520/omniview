@@ -12,11 +12,20 @@ use omniview_core::{
     ResourceAvailability, ResourceChange, ResourceStatus, ResourceStatusCapabilities, ResourceUri,
     VfsProvider,
 };
+use omniview_engine::engine::editor_frame;
 use omniview_engine::{
-    DocApplyBookmarkIntentArgs, DocBookmarkItem, DocClearBookmarksArgs, DocCloseArgs,
-    DocDeleteBookmarkArgs, DocGetIdentityArgs, DocGetResourceStatusArgs, DocIdentity,
-    DocInvokeArgs, DocListBookmarksArgs, DocListRecentArgs, DocOpenArgs, DocOpenResponse,
-    DocRemoveRecentArgs, DocSaveReadingStateArgs, DocSetActiveArgs, DocUpsertBookmarkArgs,
+    CanvasAttachmentDto, CanvasBlockDto, CanvasEdgeDto, CanvasViewport, DocApplyBookmarkIntentArgs,
+    DocBookmarkItem, DocClearBookmarksArgs, DocCloseArgs, DocDeleteBookmarkArgs,
+    DocGetIdentityArgs, DocGetResourceStatusArgs, DocIdentity, DocInvokeArgs, DocListBookmarksArgs,
+    DocListRecentArgs, DocOpenArgs, DocOpenResponse, DocRemoveRecentArgs, DocSaveReadingStateArgs,
+    DocSetActiveArgs, DocUpsertBookmarkArgs, DomainInvokeArgs, EditorCloseDraftArgs,
+    EditorConfigKind, EditorCreateDraftArgs, EditorDiagnostic, EditorDiagnosticSeverity,
+    EditorDiffRow, EditorDiffRowKind, EditorDiffWithDiskArgs, EditorDiffWithDiskResult,
+    EditorDiscardRecoveryArgs, EditorEncoding, EditorFormatJsonArgs, EditorFormatJsonResult,
+    EditorLineEnding, EditorOpenFileArgs, EditorRecoveryItem, EditorRecoveryWriteArgs,
+    EditorRenderMarkdownArgs, EditorRenderMarkdownResult, EditorSaveArgs, EditorSaveAsArgs,
+    EditorSavePastedImageResult, EditorSaveResult, EditorSaveStatus, EditorSessionSnapshot,
+    EditorStatSnapshot, EditorValidateConfigArgs, EditorValidateConfigResult,
     EntitlementApplyTokenArgs, ExplorerFilterKind, ExplorerItem, ExplorerLocateResult,
     ExplorerLocations, ExplorerLookupArgs, ExplorerLookupResult, ExplorerRevalidateResult,
     ExplorerSearchCancelArgs, ExplorerSearchHit, ExplorerSearchStartArgs,
@@ -24,11 +33,42 @@ use omniview_engine::{
     ExplorerSnapshotCloseArgs, ExplorerSnapshotContinueArgs, ExplorerSnapshotLocateArgs,
     ExplorerSnapshotMeta, ExplorerSnapshotOpenArgs, ExplorerSnapshotResolveArgs,
     ExplorerSnapshotRevalidateArgs, ExplorerSnapshotStatus, ExplorerSnapshotWindow,
-    ExplorerSnapshotWindowArgs, ExplorerSortKey, ExplorerSortState, HistoryApplyArgs, HistoryState,
-    OmniViewEngine, OpenHistory, PluginInstallArgs, PluginStatusArgs, PrefsGetArgs, PrefsSetArgs,
-    ProviderInvokeArgs, RequestCancelArgs, WorkspaceSaveArgs, AD_SLOT_CONFIG_COMMAND,
-    DOC_BEGIN_READING_EPOCH_COMMAND, DOC_CLEAR_RECENT_COMMAND, ENTITLEMENT_CLEAR_TOKEN_COMMAND,
-    ENTITLEMENT_STATUS_COMMAND, EXPLORER_LOCATIONS_COMMAND, HISTORY_GET_COMMAND, PDFIUM_PLUGIN_ID,
+    ExplorerSnapshotWindowArgs, ExplorerSortKey, ExplorerSortState, FsArchiveStatus,
+    FsCompressZipArgs, FsCompressZipResult, FsCreateDirArgs, FsCreateFileArgs, FsDeleteArgs,
+    FsDeleteFailure, FsDeleteResult, FsDeleteStatus, FsEntryResult, FsExtractZipArgs,
+    FsExtractZipResult, FsRenameArgs, FsTransferArgs, FsTransferConflict, FsTransferConflictPolicy,
+    FsTransferFailure, FsTransferItemResult, FsTransferMode, FsTransferResult, FsTransferStatus,
+    HistoryApplyArgs, HistoryState, NotePageSnapshot, NotePageSummary, NoteSectionSummary,
+    NotebookSummary, NotesAppendBlockResult, NotesAppendDocRefArgs, NotesAttachmentMode,
+    NotesCheckSourcesArgs, NotesCreateNotebookArgs, NotesCreatePageArgs, NotesCreateSectionArgs,
+    NotesDeleteNotebookArgs, NotesDeletePageArgs, NotesDeleteSectionArgs, NotesDeleteVersions,
+    NotesDuplicatePageArgs, NotesEmptyTrashResult, NotesEnsureDefaultPageArgs,
+    NotesExportMarkdownArgs, NotesExportOvnoteArgs, NotesExportResult, NotesExportScope,
+    NotesImportOvnoteArgs, NotesImportResult, NotesIngestAttachmentResult, NotesIngestFileUriArgs,
+    NotesListReferencesArgs, NotesLoadPageArgs, NotesMovePageArgs, NotesMoveSectionArgs,
+    NotesProbeFileResult, NotesProbeFileUriArgs, NotesReference, NotesRegisterLinkedAttachmentArgs,
+    NotesRelinkResult, NotesRelinkScope, NotesRelinkSourceArgs, NotesRenameNotebookArgs,
+    NotesRenamePageArgs, NotesRenameSectionArgs, NotesReorderPagesArgs, NotesReorderSectionsArgs,
+    NotesRestoreNotebookArgs, NotesRestorePageArgs, NotesRestoreSectionArgs,
+    NotesSavePagePatchArgs, NotesSearchHit, NotesSearchNotebookArgs, NotesTrashItem,
+    NotesTrashItemKind, NotesTrashSnapshot, NotesTreeSnapshot, OmniViewEngine, OpenHistory,
+    PluginInstallArgs, PluginStatusArgs, PrefsGetArgs, PrefsSetArgs, ProviderInvokeArgs,
+    RequestCancelArgs, WorkspaceSaveArgs, AD_SLOT_CONFIG_COMMAND, DOC_BEGIN_READING_EPOCH_COMMAND,
+    DOC_CLEAR_RECENT_COMMAND, EDITOR_LIST_RECOVERIES_COMMAND, ENTITLEMENT_CLEAR_TOKEN_COMMAND,
+    ENTITLEMENT_STATUS_COMMAND, EXPLORER_LOCATIONS_COMMAND, HISTORY_GET_COMMAND,
+    NOTES_APPEND_DOC_REF_COMMAND, NOTES_CHECK_SOURCES_COMMAND, NOTES_CREATE_NOTEBOOK_COMMAND,
+    NOTES_CREATE_PAGE_COMMAND, NOTES_CREATE_SECTION_COMMAND, NOTES_DELETE_NOTEBOOK_COMMAND,
+    NOTES_DELETE_PAGE_COMMAND, NOTES_DELETE_SECTION_COMMAND, NOTES_DUPLICATE_PAGE_COMMAND,
+    NOTES_EMPTY_TRASH_COMMAND, NOTES_ENSURE_DEFAULT_PAGE_COMMAND,
+    NOTES_EXPORT_MARKDOWN_DIR_COMMAND, NOTES_EXPORT_OVNOTE_COMMAND, NOTES_IMPORT_OVNOTE_COMMAND,
+    NOTES_INGEST_FILE_URI_COMMAND, NOTES_LIST_REFERENCES_COMMAND, NOTES_LIST_TRASH_COMMAND,
+    NOTES_LIST_TREE_COMMAND, NOTES_LOAD_PAGE_COMMAND, NOTES_MOVE_PAGE_COMMAND,
+    NOTES_MOVE_SECTION_COMMAND, NOTES_PROBE_FILE_URI_COMMAND,
+    NOTES_REGISTER_LINKED_ATTACHMENT_COMMAND, NOTES_RELINK_SOURCE_COMMAND,
+    NOTES_RENAME_NOTEBOOK_COMMAND, NOTES_RENAME_PAGE_COMMAND, NOTES_RENAME_SECTION_COMMAND,
+    NOTES_REORDER_PAGES_COMMAND, NOTES_REORDER_SECTIONS_COMMAND, NOTES_RESTORE_NOTEBOOK_COMMAND,
+    NOTES_RESTORE_PAGE_COMMAND, NOTES_RESTORE_SECTION_COMMAND, NOTES_SAVE_PAGE_PATCH_COMMAND,
+    NOTES_SEARCH_NOTEBOOK_COMMAND, PDFIUM_PLUGIN_ID,
 };
 use omniview_ext_text_insights as insights;
 use omniview_viewer_epub::{
@@ -888,6 +928,8 @@ fn outputs() -> BTreeMap<&'static str, String> {
         PdfViewerSession::get_signatures;
     let _: fn(&OmniViewEngine, ProviderInvokeArgs) -> Result<Value, AppError> =
         OmniViewEngine::provider_invoke_args;
+    let _: fn(&OmniViewEngine, DomainInvokeArgs) -> Result<Value, AppError> =
+        OmniViewEngine::domain_invoke_args;
     let _: fn(&ImageViewerSession) -> ImageDocumentInfo = ImageViewerSession::info;
     let _: fn(&ImageViewerSession, &ResourceUri) -> Result<Vec<ImageSiblingItem>, AppError> =
         ImageViewerSession::list_siblings;
@@ -906,6 +948,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<DocOpenArgs>(&cfg),
         declaration::<DocInvokeArgs>(&cfg),
         declaration::<ProviderInvokeArgs>(&cfg),
+        declaration::<DomainInvokeArgs>(&cfg),
         declaration::<DocOpenResponse>(&cfg),
         declaration::<DocGetIdentityArgs>(&cfg),
         declaration::<DocGetResourceStatusArgs>(&cfg),
@@ -943,6 +986,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<PluginStatusArgs>(&cfg),
         declaration::<PluginInstallArgs>(&cfg),
         declaration::<omniview_core::ResourceKind>(&cfg),
+        declaration::<omniview_core::ResourceMutationKind>(&cfg),
         declaration::<omniview_core::DirChildAttrs>(&cfg),
         declaration::<omniview_core::KnownLocationKind>(&cfg),
         declaration::<omniview_core::KnownLocation>(&cfg),
@@ -972,6 +1016,111 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<ExplorerSearchCancelArgs>(&cfg),
         declaration::<ExplorerSearchHit>(&cfg),
         declaration::<ExplorerSearchStepResult>(&cfg),
+        declaration::<FsCreateFileArgs>(&cfg),
+        declaration::<FsCreateDirArgs>(&cfg),
+        declaration::<FsRenameArgs>(&cfg),
+        declaration::<FsDeleteArgs>(&cfg),
+        declaration::<FsEntryResult>(&cfg),
+        declaration::<FsDeleteFailure>(&cfg),
+        declaration::<FsDeleteStatus>(&cfg),
+        declaration::<FsDeleteResult>(&cfg),
+        declaration::<FsTransferMode>(&cfg),
+        declaration::<FsTransferConflictPolicy>(&cfg),
+        declaration::<FsTransferArgs>(&cfg),
+        declaration::<FsArchiveStatus>(&cfg),
+        declaration::<FsCompressZipArgs>(&cfg),
+        declaration::<FsCompressZipResult>(&cfg),
+        declaration::<FsExtractZipArgs>(&cfg),
+        declaration::<FsExtractZipResult>(&cfg),
+        declaration::<FsTransferItemResult>(&cfg),
+        declaration::<FsTransferConflict>(&cfg),
+        declaration::<FsTransferFailure>(&cfg),
+        declaration::<FsTransferStatus>(&cfg),
+        declaration::<FsTransferResult>(&cfg),
+        declaration::<EditorEncoding>(&cfg),
+        declaration::<EditorLineEnding>(&cfg),
+        declaration::<EditorStatSnapshot>(&cfg),
+        declaration::<EditorOpenFileArgs>(&cfg),
+        declaration::<EditorCreateDraftArgs>(&cfg),
+        declaration::<EditorSessionSnapshot>(&cfg),
+        declaration::<EditorSaveArgs>(&cfg),
+        declaration::<EditorSaveAsArgs>(&cfg),
+        declaration::<EditorDiffWithDiskArgs>(&cfg),
+        declaration::<EditorDiffWithDiskResult>(&cfg),
+        declaration::<EditorDiffRowKind>(&cfg),
+        declaration::<EditorDiffRow>(&cfg),
+        declaration::<EditorSaveStatus>(&cfg),
+        declaration::<EditorSaveResult>(&cfg),
+        declaration::<EditorRecoveryWriteArgs>(&cfg),
+        declaration::<EditorRecoveryItem>(&cfg),
+        declaration::<EditorDiscardRecoveryArgs>(&cfg),
+        declaration::<EditorCloseDraftArgs>(&cfg),
+        declaration::<EditorConfigKind>(&cfg),
+        declaration::<EditorDiagnosticSeverity>(&cfg),
+        declaration::<EditorDiagnostic>(&cfg),
+        declaration::<EditorValidateConfigArgs>(&cfg),
+        declaration::<EditorValidateConfigResult>(&cfg),
+        declaration::<EditorFormatJsonArgs>(&cfg),
+        declaration::<EditorFormatJsonResult>(&cfg),
+        declaration::<EditorRenderMarkdownArgs>(&cfg),
+        declaration::<EditorRenderMarkdownResult>(&cfg),
+        declaration::<EditorSavePastedImageResult>(&cfg),
+        declaration::<NotesAttachmentMode>(&cfg),
+        declaration::<CanvasViewport>(&cfg),
+        declaration::<NotebookSummary>(&cfg),
+        declaration::<NoteSectionSummary>(&cfg),
+        declaration::<NotePageSummary>(&cfg),
+        declaration::<NotesTreeSnapshot>(&cfg),
+        declaration::<CanvasBlockDto>(&cfg),
+        declaration::<CanvasEdgeDto>(&cfg),
+        declaration::<CanvasAttachmentDto>(&cfg),
+        declaration::<NotePageSnapshot>(&cfg),
+        declaration::<NotesEnsureDefaultPageArgs>(&cfg),
+        declaration::<NotesCreateNotebookArgs>(&cfg),
+        declaration::<NotesRenameNotebookArgs>(&cfg),
+        declaration::<NotesDeleteNotebookArgs>(&cfg),
+        declaration::<NotesCreateSectionArgs>(&cfg),
+        declaration::<NotesRenameSectionArgs>(&cfg),
+        declaration::<NotesDeleteSectionArgs>(&cfg),
+        declaration::<NotesCreatePageArgs>(&cfg),
+        declaration::<NotesRenamePageArgs>(&cfg),
+        declaration::<NotesDeletePageArgs>(&cfg),
+        declaration::<NotesReorderSectionsArgs>(&cfg),
+        declaration::<NotesMoveSectionArgs>(&cfg),
+        declaration::<NotesReorderPagesArgs>(&cfg),
+        declaration::<NotesMovePageArgs>(&cfg),
+        declaration::<NotesDuplicatePageArgs>(&cfg),
+        declaration::<NotesRestoreNotebookArgs>(&cfg),
+        declaration::<NotesRestoreSectionArgs>(&cfg),
+        declaration::<NotesRestorePageArgs>(&cfg),
+        declaration::<NotesTrashItemKind>(&cfg),
+        declaration::<NotesTrashItem>(&cfg),
+        declaration::<NotesTrashSnapshot>(&cfg),
+        declaration::<NotesEmptyTrashResult>(&cfg),
+        declaration::<NotesSearchNotebookArgs>(&cfg),
+        declaration::<NotesSearchHit>(&cfg),
+        declaration::<NotesListReferencesArgs>(&cfg),
+        declaration::<NotesReference>(&cfg),
+        declaration::<NotesCheckSourcesArgs>(&cfg),
+        declaration::<NotesRelinkScope>(&cfg),
+        declaration::<NotesRelinkSourceArgs>(&cfg),
+        declaration::<NotesRelinkResult>(&cfg),
+        declaration::<NotesLoadPageArgs>(&cfg),
+        declaration::<NotesDeleteVersions>(&cfg),
+        declaration::<NotesSavePagePatchArgs>(&cfg),
+        declaration::<NotesAppendDocRefArgs>(&cfg),
+        declaration::<NotesAppendBlockResult>(&cfg),
+        declaration::<NotesRegisterLinkedAttachmentArgs>(&cfg),
+        declaration::<NotesIngestAttachmentResult>(&cfg),
+        declaration::<NotesProbeFileUriArgs>(&cfg),
+        declaration::<NotesProbeFileResult>(&cfg),
+        declaration::<NotesIngestFileUriArgs>(&cfg),
+        declaration::<NotesExportScope>(&cfg),
+        declaration::<NotesExportOvnoteArgs>(&cfg),
+        declaration::<NotesImportOvnoteArgs>(&cfg),
+        declaration::<NotesExportMarkdownArgs>(&cfg),
+        declaration::<NotesExportResult>(&cfg),
+        declaration::<NotesImportResult>(&cfg),
     ]
     .concat();
     let core_commands = [
@@ -1057,6 +1206,11 @@ fn outputs() -> BTreeMap<&'static str, String> {
             &cfg,
             RequestCancelArgs::COMMAND,
             OmniViewEngine::request_cancel_args,
+        ),
+        core_command(
+            &cfg,
+            DomainInvokeArgs::COMMAND,
+            OmniViewEngine::domain_invoke_args,
         ),
         core_command(&cfg, PrefsGetArgs::COMMAND, OmniViewEngine::prefs_get_args),
         core_command(&cfg, PrefsSetArgs::COMMAND, OmniViewEngine::prefs_set_args),
@@ -1146,6 +1300,263 @@ fn outputs() -> BTreeMap<&'static str, String> {
             ExplorerSearchCancelArgs::COMMAND,
             OmniViewEngine::explorer_search_cancel_args,
         ),
+        core_command(
+            &cfg,
+            FsCreateFileArgs::COMMAND,
+            OmniViewEngine::fs_create_file_args,
+        ),
+        core_command(
+            &cfg,
+            FsCreateDirArgs::COMMAND,
+            OmniViewEngine::fs_create_dir_args,
+        ),
+        core_command(&cfg, FsRenameArgs::COMMAND, OmniViewEngine::fs_rename_args),
+        core_command(&cfg, FsDeleteArgs::COMMAND, OmniViewEngine::fs_delete_args),
+        core_command(
+            &cfg,
+            FsTransferArgs::COMMAND,
+            OmniViewEngine::fs_transfer_args,
+        ),
+        core_command(
+            &cfg,
+            FsCompressZipArgs::COMMAND,
+            OmniViewEngine::fs_compress_zip_args,
+        ),
+        core_command(
+            &cfg,
+            FsExtractZipArgs::COMMAND,
+            OmniViewEngine::fs_extract_zip_args,
+        ),
+        core_command(
+            &cfg,
+            EditorOpenFileArgs::COMMAND,
+            OmniViewEngine::editor_open_file_args,
+        ),
+        core_command(
+            &cfg,
+            EditorCreateDraftArgs::COMMAND,
+            OmniViewEngine::editor_create_draft_args,
+        ),
+        core_command(
+            &cfg,
+            EditorSaveArgs::COMMAND,
+            OmniViewEngine::editor_save_args,
+        ),
+        core_command(
+            &cfg,
+            EditorSaveAsArgs::COMMAND,
+            OmniViewEngine::editor_save_as_args,
+        ),
+        core_command(
+            &cfg,
+            EditorDiffWithDiskArgs::COMMAND,
+            OmniViewEngine::editor_diff_with_disk_args,
+        ),
+        core_command(
+            &cfg,
+            EditorRecoveryWriteArgs::COMMAND,
+            OmniViewEngine::editor_write_recovery_args,
+        ),
+        core_noarg(
+            &cfg,
+            EDITOR_LIST_RECOVERIES_COMMAND,
+            OmniViewEngine::editor_list_recoveries,
+        ),
+        core_command(
+            &cfg,
+            EditorDiscardRecoveryArgs::COMMAND,
+            OmniViewEngine::editor_discard_recovery_args,
+        ),
+        core_command(
+            &cfg,
+            EditorCloseDraftArgs::COMMAND,
+            OmniViewEngine::editor_close_draft_args,
+        ),
+        core_command(
+            &cfg,
+            EditorValidateConfigArgs::COMMAND,
+            OmniViewEngine::editor_validate_config_args,
+        ),
+        core_command(
+            &cfg,
+            EditorFormatJsonArgs::COMMAND,
+            OmniViewEngine::editor_format_json_args,
+        ),
+        core_command(
+            &cfg,
+            EditorRenderMarkdownArgs::COMMAND,
+            OmniViewEngine::editor_render_markdown_preview_args,
+        ),
+        core_noarg(
+            &cfg,
+            NOTES_LIST_TREE_COMMAND,
+            OmniViewEngine::notes_list_tree,
+        ),
+        core_command(
+            &cfg,
+            NOTES_ENSURE_DEFAULT_PAGE_COMMAND,
+            OmniViewEngine::notes_ensure_default_page_args,
+        ),
+        core_command(
+            &cfg,
+            NOTES_CREATE_NOTEBOOK_COMMAND,
+            OmniViewEngine::notes_create_notebook_args,
+        ),
+        core_command(
+            &cfg,
+            NOTES_RENAME_NOTEBOOK_COMMAND,
+            OmniViewEngine::notes_rename_notebook_args,
+        ),
+        core_command(
+            &cfg,
+            NOTES_DELETE_NOTEBOOK_COMMAND,
+            OmniViewEngine::notes_delete_notebook_args,
+        ),
+        core_command(
+            &cfg,
+            NOTES_CREATE_SECTION_COMMAND,
+            OmniViewEngine::notes_create_section_args,
+        ),
+        core_command(
+            &cfg,
+            NOTES_RENAME_SECTION_COMMAND,
+            OmniViewEngine::notes_rename_section_args,
+        ),
+        core_command(
+            &cfg,
+            NOTES_DELETE_SECTION_COMMAND,
+            OmniViewEngine::notes_delete_section_args,
+        ),
+        core_command(
+            &cfg,
+            NOTES_CREATE_PAGE_COMMAND,
+            OmniViewEngine::notes_create_page_args,
+        ),
+        core_command(
+            &cfg,
+            NOTES_RENAME_PAGE_COMMAND,
+            OmniViewEngine::notes_rename_page_args,
+        ),
+        core_command(
+            &cfg,
+            NOTES_DELETE_PAGE_COMMAND,
+            OmniViewEngine::notes_delete_page_args,
+        ),
+        core_command(
+            &cfg,
+            NOTES_REORDER_SECTIONS_COMMAND,
+            OmniViewEngine::notes_reorder_sections_args,
+        ),
+        core_command(
+            &cfg,
+            NOTES_MOVE_SECTION_COMMAND,
+            OmniViewEngine::notes_move_section_args,
+        ),
+        core_command(
+            &cfg,
+            NOTES_REORDER_PAGES_COMMAND,
+            OmniViewEngine::notes_reorder_pages_args,
+        ),
+        core_command(
+            &cfg,
+            NOTES_MOVE_PAGE_COMMAND,
+            OmniViewEngine::notes_move_page_args,
+        ),
+        core_command(
+            &cfg,
+            NOTES_DUPLICATE_PAGE_COMMAND,
+            OmniViewEngine::notes_duplicate_page_args,
+        ),
+        core_noarg(
+            &cfg,
+            NOTES_LIST_TRASH_COMMAND,
+            OmniViewEngine::notes_list_trash,
+        ),
+        core_noarg(
+            &cfg,
+            NOTES_EMPTY_TRASH_COMMAND,
+            OmniViewEngine::notes_empty_trash,
+        ),
+        core_command(
+            &cfg,
+            NOTES_RESTORE_NOTEBOOK_COMMAND,
+            OmniViewEngine::notes_restore_notebook_args,
+        ),
+        core_command(
+            &cfg,
+            NOTES_RESTORE_SECTION_COMMAND,
+            OmniViewEngine::notes_restore_section_args,
+        ),
+        core_command(
+            &cfg,
+            NOTES_RESTORE_PAGE_COMMAND,
+            OmniViewEngine::notes_restore_page_args,
+        ),
+        core_command(
+            &cfg,
+            NOTES_SEARCH_NOTEBOOK_COMMAND,
+            OmniViewEngine::notes_search_notebook_args,
+        ),
+        core_command(
+            &cfg,
+            NOTES_LIST_REFERENCES_COMMAND,
+            OmniViewEngine::notes_list_references_args,
+        ),
+        core_command(
+            &cfg,
+            NOTES_CHECK_SOURCES_COMMAND,
+            OmniViewEngine::notes_check_sources_args,
+        ),
+        core_command(
+            &cfg,
+            NOTES_RELINK_SOURCE_COMMAND,
+            OmniViewEngine::notes_relink_source_args,
+        ),
+        core_command(
+            &cfg,
+            NOTES_LOAD_PAGE_COMMAND,
+            OmniViewEngine::notes_load_page_args,
+        ),
+        core_command(
+            &cfg,
+            NOTES_SAVE_PAGE_PATCH_COMMAND,
+            OmniViewEngine::notes_save_page_patch_args,
+        ),
+        core_command(
+            &cfg,
+            NOTES_APPEND_DOC_REF_COMMAND,
+            OmniViewEngine::notes_append_doc_ref_args,
+        ),
+        core_command(
+            &cfg,
+            NOTES_REGISTER_LINKED_ATTACHMENT_COMMAND,
+            OmniViewEngine::notes_register_linked_attachment_args,
+        ),
+        core_command(
+            &cfg,
+            NOTES_PROBE_FILE_URI_COMMAND,
+            OmniViewEngine::notes_probe_file_uri_args,
+        ),
+        core_command(
+            &cfg,
+            NOTES_INGEST_FILE_URI_COMMAND,
+            OmniViewEngine::notes_ingest_file_uri_args,
+        ),
+        core_command(
+            &cfg,
+            NOTES_EXPORT_OVNOTE_COMMAND,
+            OmniViewEngine::notes_export_ovnote_args,
+        ),
+        core_command(
+            &cfg,
+            NOTES_IMPORT_OVNOTE_COMMAND,
+            OmniViewEngine::notes_import_ovnote_args,
+        ),
+        core_command(
+            &cfg,
+            NOTES_EXPORT_MARKDOWN_DIR_COMMAND,
+            OmniViewEngine::notes_export_markdown_dir_args,
+        ),
     ]
     .concat();
     let command_names = [
@@ -1157,6 +1568,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
         ("docGetResourceStatus", DocGetResourceStatusArgs::COMMAND),
         ("docInvoke", DocInvokeArgs::COMMAND),
         ("providerInvoke", ProviderInvokeArgs::COMMAND),
+        ("domainInvoke", DomainInvokeArgs::COMMAND),
         ("docSetActive", DocSetActiveArgs::COMMAND),
         ("docClose", DocCloseArgs::COMMAND),
         ("docBeginReadingEpoch", DOC_BEGIN_READING_EPOCH_COMMAND),
@@ -1208,10 +1620,76 @@ fn outputs() -> BTreeMap<&'static str, String> {
         ("explorerSearchStart", ExplorerSearchStartArgs::COMMAND),
         ("explorerSearchStep", ExplorerSearchStepArgs::COMMAND),
         ("explorerSearchCancel", ExplorerSearchCancelArgs::COMMAND),
+        ("fsCreateFile", FsCreateFileArgs::COMMAND),
+        ("fsCreateDir", FsCreateDirArgs::COMMAND),
+        ("fsRename", FsRenameArgs::COMMAND),
+        ("fsDelete", FsDeleteArgs::COMMAND),
+        ("fsTransfer", FsTransferArgs::COMMAND),
+        ("fsCompressZip", FsCompressZipArgs::COMMAND),
+        ("fsExtractZip", FsExtractZipArgs::COMMAND),
+        ("editorOpenFile", EditorOpenFileArgs::COMMAND),
+        ("editorCreateDraft", EditorCreateDraftArgs::COMMAND),
+        ("editorSave", EditorSaveArgs::COMMAND),
+        ("editorSaveAs", EditorSaveAsArgs::COMMAND),
+        ("editorDiffWithDisk", EditorDiffWithDiskArgs::COMMAND),
+        ("editorWriteRecovery", EditorRecoveryWriteArgs::COMMAND),
+        ("editorListRecoveries", EDITOR_LIST_RECOVERIES_COMMAND),
+        ("editorDiscardRecovery", EditorDiscardRecoveryArgs::COMMAND),
+        ("editorCloseDraft", EditorCloseDraftArgs::COMMAND),
+        ("editorValidateConfig", EditorValidateConfigArgs::COMMAND),
+        ("editorFormatJson", EditorFormatJsonArgs::COMMAND),
+        (
+            "editorRenderMarkdownPreview",
+            EditorRenderMarkdownArgs::COMMAND,
+        ),
+        ("notesListTree", NOTES_LIST_TREE_COMMAND),
+        ("notesEnsureDefaultPage", NOTES_ENSURE_DEFAULT_PAGE_COMMAND),
+        ("notesCreateNotebook", NOTES_CREATE_NOTEBOOK_COMMAND),
+        ("notesRenameNotebook", NOTES_RENAME_NOTEBOOK_COMMAND),
+        ("notesDeleteNotebook", NOTES_DELETE_NOTEBOOK_COMMAND),
+        ("notesCreateSection", NOTES_CREATE_SECTION_COMMAND),
+        ("notesRenameSection", NOTES_RENAME_SECTION_COMMAND),
+        ("notesDeleteSection", NOTES_DELETE_SECTION_COMMAND),
+        ("notesCreatePage", NOTES_CREATE_PAGE_COMMAND),
+        ("notesRenamePage", NOTES_RENAME_PAGE_COMMAND),
+        ("notesDeletePage", NOTES_DELETE_PAGE_COMMAND),
+        ("notesReorderSections", NOTES_REORDER_SECTIONS_COMMAND),
+        ("notesMoveSection", NOTES_MOVE_SECTION_COMMAND),
+        ("notesReorderPages", NOTES_REORDER_PAGES_COMMAND),
+        ("notesMovePage", NOTES_MOVE_PAGE_COMMAND),
+        ("notesDuplicatePage", NOTES_DUPLICATE_PAGE_COMMAND),
+        ("notesListTrash", NOTES_LIST_TRASH_COMMAND),
+        ("notesEmptyTrash", NOTES_EMPTY_TRASH_COMMAND),
+        ("notesRestoreNotebook", NOTES_RESTORE_NOTEBOOK_COMMAND),
+        ("notesRestoreSection", NOTES_RESTORE_SECTION_COMMAND),
+        ("notesRestorePage", NOTES_RESTORE_PAGE_COMMAND),
+        ("notesSearchNotebook", NOTES_SEARCH_NOTEBOOK_COMMAND),
+        ("notesListReferences", NOTES_LIST_REFERENCES_COMMAND),
+        ("notesCheckSources", NOTES_CHECK_SOURCES_COMMAND),
+        ("notesRelinkSource", NOTES_RELINK_SOURCE_COMMAND),
+        ("notesLoadPage", NOTES_LOAD_PAGE_COMMAND),
+        ("notesSavePagePatch", NOTES_SAVE_PAGE_PATCH_COMMAND),
+        ("notesAppendDocRef", NOTES_APPEND_DOC_REF_COMMAND),
+        (
+            "notesRegisterLinkedAttachment",
+            NOTES_REGISTER_LINKED_ATTACHMENT_COMMAND,
+        ),
+        ("notesProbeFileUri", NOTES_PROBE_FILE_URI_COMMAND),
+        ("notesIngestFileUri", NOTES_INGEST_FILE_URI_COMMAND),
+        ("notesExportOvnote", NOTES_EXPORT_OVNOTE_COMMAND),
+        ("notesImportOvnote", NOTES_IMPORT_OVNOTE_COMMAND),
+        ("notesExportMarkdownDir", NOTES_EXPORT_MARKDOWN_DIR_COMMAND),
     ]
     .map(|(key, command)| format!("  {key}: {command:?},\n"))
     .concat();
-    let core = format!("{HEADER}{core_types}export type CoreCommandMap = {{\n{core_commands}}};\nexport const CORE_COMMANDS = {{\n{command_names}}} as const;\n");
+    let frame = json!({
+        "magic": editor_frame::MAGIC,
+        "maxMetadata": editor_frame::MAX_METADATA,
+        "maxInput": editor_frame::MAX_INPUT,
+        "maxOutput": editor_frame::MAX_OUTPUT,
+        "commands": editor_frame::COMMANDS,
+    });
+    let core = format!("{HEADER}{core_types}export type CoreCommandMap = {{\n{core_commands}}};\nexport const CORE_COMMANDS = {{\n{command_names}}} as const;\nexport const EDITOR_FRAME = {frame} as const;\nexport type EditorFrameCommand = typeof EDITOR_FRAME.commands[number];\n");
     use omniview_viewer_text::csv::{
         CsvColumnStats, CsvNumberFormat, CsvRow, CsvSortDirection, CsvSortStatus, CsvStatsStatus,
         CsvWindowArgs, CsvWindowBody, CsvWindowMeta,
@@ -1969,6 +2447,9 @@ fn dispatch(
         ProviderInvokeArgs::COMMAND => {
             engine.provider_invoke_args(serde_json::from_value(args).map_err(invalid)?)
         }
+        DomainInvokeArgs::COMMAND => {
+            engine.domain_invoke_args(serde_json::from_value(args).map_err(invalid)?)
+        }
         DocSetActiveArgs::COMMAND => {
             engine.doc_set_active_args(serde_json::from_value(args).map_err(invalid)?);
             Ok(Value::Null)
@@ -2095,6 +2576,194 @@ fn dispatch(
             engine.explorer_search_cancel_args(serde_json::from_value(args).map_err(invalid)?)?;
             Ok(Value::Null)
         }
+        FsCreateFileArgs::COMMAND => serde_json::to_value(
+            engine.fs_create_file_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        FsCreateDirArgs::COMMAND => serde_json::to_value(
+            engine.fs_create_dir_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        FsRenameArgs::COMMAND => serde_json::to_value(
+            engine.fs_rename_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        FsDeleteArgs::COMMAND => serde_json::to_value(
+            engine.fs_delete_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        FsTransferArgs::COMMAND => serde_json::to_value(
+            engine.fs_transfer_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        FsCompressZipArgs::COMMAND => serde_json::to_value(
+            engine.fs_compress_zip_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        FsExtractZipArgs::COMMAND => serde_json::to_value(
+            engine.fs_extract_zip_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        command if editor_frame::COMMANDS.contains(&command) => {
+            // Only an opaque token traverses the runner's JSON-lines pipe.
+            let token = args["frame"]
+                .as_str()
+                .and_then(|s| uuid::Uuid::parse_str(s).ok())
+                .ok_or_else(|| AppError::internal("missing_editor_frame"))?;
+            let path = fixture_root.join("cache").join(format!("editor-{token}"));
+            let raw = fs::read(&path).map_err(|_| AppError::internal("read_editor_frame"))?;
+            let frame = editor_frame::Request::decode(command, &raw)?;
+            drop(raw);
+            let reply = frame.execute(engine)?;
+            fs::write(path, reply.bytes).map_err(|_| AppError::internal("write_editor_frame"))?;
+            Ok(Value::Null)
+        }
+        EDITOR_LIST_RECOVERIES_COMMAND => {
+            serde_json::to_value(engine.editor_list_recoveries()?).map_err(invalid)
+        }
+        EditorDiscardRecoveryArgs::COMMAND => serde_json::to_value(
+            engine.editor_discard_recovery_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        EditorCloseDraftArgs::COMMAND => serde_json::to_value(
+            engine.editor_close_draft_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        NOTES_LIST_TREE_COMMAND => serde_json::to_value(engine.notes_list_tree()?).map_err(invalid),
+        NOTES_ENSURE_DEFAULT_PAGE_COMMAND => serde_json::to_value(
+            engine
+                .notes_ensure_default_page_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        NOTES_CREATE_NOTEBOOK_COMMAND => serde_json::to_value(
+            engine.notes_create_notebook_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        NOTES_RENAME_NOTEBOOK_COMMAND => serde_json::to_value(
+            engine.notes_rename_notebook_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        NOTES_DELETE_NOTEBOOK_COMMAND => {
+            engine.notes_delete_notebook_args(serde_json::from_value(args).map_err(invalid)?)?;
+            Ok(Value::Null)
+        }
+        NOTES_CREATE_SECTION_COMMAND => serde_json::to_value(
+            engine.notes_create_section_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        NOTES_RENAME_SECTION_COMMAND => serde_json::to_value(
+            engine.notes_rename_section_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        NOTES_DELETE_SECTION_COMMAND => {
+            engine.notes_delete_section_args(serde_json::from_value(args).map_err(invalid)?)?;
+            Ok(Value::Null)
+        }
+        NOTES_CREATE_PAGE_COMMAND => serde_json::to_value(
+            engine.notes_create_page_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        NOTES_RENAME_PAGE_COMMAND => serde_json::to_value(
+            engine.notes_rename_page_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        NOTES_DELETE_PAGE_COMMAND => {
+            engine.notes_delete_page_args(serde_json::from_value(args).map_err(invalid)?)?;
+            Ok(Value::Null)
+        }
+        NOTES_REORDER_SECTIONS_COMMAND => {
+            engine.notes_reorder_sections_args(serde_json::from_value(args).map_err(invalid)?)?;
+            Ok(Value::Null)
+        }
+        NOTES_MOVE_SECTION_COMMAND => serde_json::to_value(
+            engine.notes_move_section_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        NOTES_REORDER_PAGES_COMMAND => {
+            engine.notes_reorder_pages_args(serde_json::from_value(args).map_err(invalid)?)?;
+            Ok(Value::Null)
+        }
+        NOTES_MOVE_PAGE_COMMAND => serde_json::to_value(
+            engine.notes_move_page_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        NOTES_DUPLICATE_PAGE_COMMAND => serde_json::to_value(
+            engine.notes_duplicate_page_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        NOTES_EMPTY_TRASH_COMMAND => {
+            serde_json::to_value(engine.notes_empty_trash()?).map_err(invalid)
+        }
+        NOTES_LIST_TRASH_COMMAND => {
+            serde_json::to_value(engine.notes_list_trash()?).map_err(invalid)
+        }
+        NOTES_RESTORE_NOTEBOOK_COMMAND => {
+            engine.notes_restore_notebook_args(serde_json::from_value(args).map_err(invalid)?)?;
+            Ok(Value::Null)
+        }
+        NOTES_RESTORE_SECTION_COMMAND => {
+            engine.notes_restore_section_args(serde_json::from_value(args).map_err(invalid)?)?;
+            Ok(Value::Null)
+        }
+        NOTES_RESTORE_PAGE_COMMAND => {
+            engine.notes_restore_page_args(serde_json::from_value(args).map_err(invalid)?)?;
+            Ok(Value::Null)
+        }
+        NOTES_SEARCH_NOTEBOOK_COMMAND => serde_json::to_value(
+            engine.notes_search_notebook_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        NOTES_LIST_REFERENCES_COMMAND => serde_json::to_value(
+            engine.notes_list_references_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        NOTES_CHECK_SOURCES_COMMAND => {
+            engine.notes_check_sources_args(serde_json::from_value(args).map_err(invalid)?)?;
+            Ok(Value::Null)
+        }
+        NOTES_RELINK_SOURCE_COMMAND => serde_json::to_value(
+            engine.notes_relink_source_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        NOTES_LOAD_PAGE_COMMAND => serde_json::to_value(
+            engine.notes_load_page_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        NOTES_SAVE_PAGE_PATCH_COMMAND => {
+            engine.notes_save_page_patch_args(serde_json::from_value(args).map_err(invalid)?)?;
+            Ok(Value::Null)
+        }
+        NOTES_APPEND_DOC_REF_COMMAND => serde_json::to_value(
+            engine.notes_append_doc_ref_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        NOTES_REGISTER_LINKED_ATTACHMENT_COMMAND => {
+            serde_json::to_value(engine.notes_register_linked_attachment_args(
+                serde_json::from_value(args).map_err(invalid)?,
+            )?)
+            .map_err(invalid)
+        }
+        NOTES_PROBE_FILE_URI_COMMAND => serde_json::to_value(
+            engine.notes_probe_file_uri_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        NOTES_INGEST_FILE_URI_COMMAND => serde_json::to_value(
+            engine.notes_ingest_file_uri_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        NOTES_EXPORT_OVNOTE_COMMAND => serde_json::to_value(
+            engine.notes_export_ovnote_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        NOTES_IMPORT_OVNOTE_COMMAND => serde_json::to_value(
+            engine.notes_import_ovnote_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        NOTES_EXPORT_MARKDOWN_DIR_COMMAND => serde_json::to_value(
+            engine
+                .notes_export_markdown_dir_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
         _ => Err(AppError::unsupported_action("contract", "unknown-command")),
     }
 }

@@ -1,4 +1,5 @@
 import type { TFunction } from 'i18next';
+import type { MutableRefObject } from 'react';
 import { buildOfficeMediaAssetUrl } from '../../services/engineClient';
 import type { OfficeDocumentInfo, OfficeTabViewState } from '../../types/engine';
 
@@ -15,6 +16,19 @@ const REASON_KEYS: Readonly<Record<string, string>> = {
   large_media: 'office_viewer.reason_large_media',
   styles_truncated: 'office_viewer.reason_styles_truncated',
 };
+
+/** What an Office view quotes, and where that is. Positions left out are the current ones. */
+export interface OfficeExcerpt {
+  text: string;
+  at?: Partial<Pick<OfficeTabViewState, 'sheetIndex' | 'selectedRow' | 'selectedCol' | 'paragraphIndex' | 'slideIndex'>>;
+}
+/** Set by the view on screen, so that the shared command can quote its content. */
+export type OfficeExcerptRef = MutableRefObject<(() => OfficeExcerpt | null | Promise<OfficeExcerpt | null>) | null>;
+
+/** Text of an element with its line breaks, without the blank lines a layout leaves behind. */
+export function readableText(el: HTMLElement | null | undefined): string {
+  return (el?.innerText ?? el?.textContent ?? '').replace(/[ \t]+\n/g, '\n').replace(/\n{2,}/g, '\n').trim();
+}
 
 export function formatOfficeComplexNotice(
   info: Pick<OfficeDocumentInfo, 'complex_element_reasons'>,

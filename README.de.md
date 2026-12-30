@@ -2,7 +2,9 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Deutsch](README.de.md) · [Français](README.fr.md)
 
-PDFs, E-Books, Office-Dokumente, Bilder und große Protokolldateien in einem Fenster lesen: OmniView ist ein quelloffener Dateibetrachter für **Windows 10/11 x64**, der lokal arbeitet. Das Installationsprogramm ist etwa **7,1 MB** groß. Es nutzt Microsoft Edge WebView2 vom System und bringt PDFium mit. Ein Office-Paket ist nicht erforderlich.
+PDFs, E-Books, Office-Dokumente, Bilder und große Protokolldateien in einem Fenster lesen: OmniView ist ein quelloffener Dateibetrachter für **Windows 10/11 x64**, der lokal arbeitet. Er nutzt Microsoft Edge WebView2 vom System und bringt PDFium mit. Ein Office-Paket ist nicht erforderlich.
+
+**Entwicklungszweig (nicht in v0.4.0):** Dateien verwalten, unterstützte Textdateien mit `Ctrl+E` bearbeiten und neben dem Dokument auf einer unbegrenzten Arbeitsfläche Notizen machen. Vorhandene Dateien öffnen sich zunächst schreibgeschützt.
 
 [![CI-Status](https://github.com/zgy520/omniview/actions/workflows/ci.yml/badge.svg)](https://github.com/zgy520/omniview/actions/workflows/ci.yml) [![Aktuelle Version](https://img.shields.io/github/v/release/zgy520/omniview)](https://github.com/zgy520/omniview/releases/latest)
 
@@ -73,7 +75,7 @@ Weitere Einzelheiten stehen in der [Architekturspezifikation](docs/architecture.
 
 ## Aus dem Quellcode bauen
 
-Unter Windows 10/11 x64 werden stabiles Rust (Edition 2021 oder neuer), Node.js ab Version 20, pnpm und Python 3 benötigt. Python lädt `pdfium.dll` herunter, prüft die Datei und erzeugt Testdaten. Es wird nicht mit der Anwendung ausgeliefert.
+Unter Windows 10/11 x64 werden die Rust-Toolchain aus `rust-toolchain.toml`, Node.js ab Version 22.13, pnpm und Python 3 benötigt. Python lädt `pdfium.dll` herunter, prüft die Datei und erzeugt Testdaten. Es wird nicht mit der Anwendung ausgeliefert.
 
 ```powershell
 git clone https://github.com/zgy520/omniview.git
@@ -99,7 +101,7 @@ python tests/scripts/check_architecture.py
 
 ## Entwicklungsplan
 
-Prioritäten, Fortschritt und Abnahmekriterien für die Entwicklung und Optimierung stehen zentral im [Plan für Phase 1](docs/phase1-roadmap.md#order) (auf Chinesisch).
+Aktuelle Prioritäten, Fortschritt und Abnahmekriterien stehen im [Plan für Phase 2](docs/phase2-roadmap.md#order) (auf Chinesisch).
 
 ## Mitwirken und Lizenz
 

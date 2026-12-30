@@ -2,7 +2,11 @@
 
 export type JsonValue = number | string | boolean | Array<JsonValue> | { [key in string]: JsonValue } | null;
 
-export type AnchorCoordinate = { "kind": "text_byte_range", start_byte: number, end_byte: number, line_hint: number | null, } | { "kind": "pdf_page_rect", page_index: number, x: number, y: number, w: number, h: number, } | { "kind": "epub_cfi", spine_index: number, cfi: string, } | { "kind": "spreadsheet_cell", sheet: string, row: number, col: number, } | { "kind": "office_paragraph", section_id: string, paragraph_index: number, } | { "kind": "media_timestamp", start_ms: number, end_ms: number | null, } | { "kind": "web_selection", css_selector: string, text_quote: string, url_fragment: string | null, } | { "kind": "custom", format: string, payload: JsonValue, };
+export type AnchorCoordinate = { "kind": "text_byte_range", start_byte: number, end_byte: number,
+/**
+ * Counted from zero, like every other line number in the engine.
+ */
+line_hint: number | null, } | { "kind": "pdf_page_rect", page_index: number, x: number, y: number, w: number, h: number, } | { "kind": "epub_cfi", spine_index: number, cfi: string, } | { "kind": "spreadsheet_cell", sheet: string, row: number, col: number, } | { "kind": "office_paragraph", section_id: string, paragraph_index: number, } | { "kind": "media_timestamp", start_ms: number, end_ms: number | null, } | { "kind": "web_selection", css_selector: string, text_quote: string, url_fragment: string | null, } | { "kind": "custom", format: string, payload: JsonValue, };
 
 export type DocumentCapabilities = { read: boolean, search: boolean, outline: boolean, text_extract: boolean, edit: boolean, export: boolean, };
 
@@ -32,6 +36,8 @@ export type DocOpenArgs = { uri: string, history: OpenHistory, };
 export type DocInvokeArgs = { docId: number, action: string, payload: JsonValue | null, requestId: number | null, };
 
 export type ProviderInvokeArgs = { viewerKind: string, action: string, payload?: JsonValue | null, requestId?: number | null, };
+
+export type DomainInvokeArgs = { domain: string, action: string, payload?: JsonValue | null, requestId?: number | null, };
 
 export type DocOpenResponse = { doc_id: number, file_id: string, uri: string, viewer_kind: string, capabilities: DocumentCapabilities, metadata: DocumentMetadata, fast_fingerprint: string, canonical_key: string | null, identity_verified: boolean, last_anchor: AnchorCoordinate | null, zoom_scale: number, view_state: JsonValue | null, open_ms: number, };
 
@@ -66,7 +72,7 @@ export type EngineEvent = { "event": "bookmarks_changed", file_id: string, } | {
  * Previous identity when background hashing merged/split this document
  * into a different `file_id`; the shell must refresh bookmarks/anchor.
  */
-previous_file_id?: string | null, } | { "event": "sync_handoff_received", file_id: string, source_device: string, } | { "event": "plugin_crashed", plugin_id: string, doc_id: number, } | { "event": "document_external_modified", doc_id: number, uri: string, } | { "event": "viewer_event", doc_id: number, viewer_kind: string, topic: string, request_id: number | null, payload: JsonValue, };
+previous_file_id?: string | null, } | { "event": "sync_handoff_received", file_id: string, source_device: string, } | { "event": "plugin_crashed", plugin_id: string, doc_id: number, } | { "event": "document_external_modified", doc_id: number, uri: string, } | { "event": "document_content_saved", uri: string, size_bytes: number, } | { "event": "resource_mutated", op_id: number, kind: ResourceMutationKind, uri: string, target_uri: string | null, is_dir: boolean, trashed: boolean, } | { "event": "file_op_progress", request_id: number, bytes_copied: number, total_bytes: number | null, items_done: number, total_items: number | null, } | { "event": "notes_page_changed", page_id: string, source_view_id?: string | null, } | { "event": "notes_tree_changed", reason: string, } | { "event": "viewer_event", doc_id: number, viewer_kind: string, topic: string, request_id: number | null, payload: JsonValue, };
 
 export type RecentFileSummary = { file_id: string, display_name: string, local_uri: string, mime_or_ext: string, file_size: number | null, last_opened_at: number, };
 
@@ -131,6 +137,8 @@ export type PluginStatusArgs = { pluginId: string, };
 export type PluginInstallArgs = { pluginId: string, localSourceUri?: string | null, };
 
 export type ResourceKind = "file" | "directory" | "volume" | "web_page";
+
+export type ResourceMutationKind = "created" | "renamed" | "moved" | "copied" | "deleted";
 
 export type DirChildAttrs = { hidden: boolean, system: boolean, reparse: boolean, cloud_placeholder: boolean, offline: boolean, unknown: boolean, };
 
@@ -285,6 +293,244 @@ skipped: number, done: boolean,
  */
 complete: boolean, cancelled: boolean, };
 
+export type FsCreateFileArgs = { parentUri: string, name: string, initialText?: string | null, };
+
+export type FsCreateDirArgs = { parentUri: string, name: string, };
+
+export type FsRenameArgs = { uri: string, newName: string, };
+
+export type FsDeleteArgs = { uris: Array<string>, permanent: boolean, requestId?: number | null, };
+
+export type FsEntryResult = { uri: string, name: string, kind: ResourceKind, op_id: number, };
+
+export type FsDeleteFailure = { uri: string, error: AppError, };
+
+export type FsDeleteStatus = "completed" | "trash_unsupported" | "cancelled";
+
+export type FsDeleteResult = { status: FsDeleteStatus, deleted: Array<string>, failed: Array<FsDeleteFailure>, trashed: boolean, op_ids: Array<number>, };
+
+export type FsTransferMode = "move" | "copy";
+
+export type FsTransferConflictPolicy = "ask" | "skip" | "auto_rename" | "overwrite";
+
+export type FsTransferArgs = { uris: Array<string>, destDirUri: string, mode: FsTransferMode, policy: FsTransferConflictPolicy, requestId?: number | null, };
+
+export type FsArchiveStatus = "completed" | "cancelled";
+
+export type FsCompressZipArgs = { uris: Array<string>, destZipUri: string, requestId?: number | null, };
+
+export type FsCompressZipResult = { status: FsArchiveStatus, zip_uri: string, files_added: number, bytes_written: number, op_id: number | null, };
+
+export type FsExtractZipArgs = { zipUri: string, destDirUri: string, requestId?: number | null, };
+
+export type FsExtractZipResult = { status: FsArchiveStatus, dest_dir_uri: string, files_extracted: number, bytes_written: number, skipped: number, op_id: number | null, };
+
+export type FsTransferItemResult = { src_uri: string, dest_uri: string, name: string, kind: ResourceKind, op_id: number, };
+
+export type FsTransferConflict = { src_uri: string, dest_uri: string, name: string, src_is_dir: boolean, dest_is_dir: boolean, };
+
+export type FsTransferFailure = { uri: string, error: AppError, };
+
+export type FsTransferStatus = "completed" | "conflicts_detected" | "cancelled";
+
+export type FsTransferResult = { status: FsTransferStatus, completed: Array<FsTransferItemResult>, skipped: Array<string>, conflicts: Array<FsTransferConflict>, failed: Array<FsTransferFailure>, op_ids: Array<number>, };
+
+export type EditorEncoding = "utf8" | "utf8_bom" | "gb18030" | "utf16_le" | "utf16_be";
+
+export type EditorLineEnding = "lf" | "crlf" | "cr";
+
+export type EditorStatSnapshot = { size_bytes: number, modified_unix_nanos?: string | null, created_unix_nanos?: string | null, };
+
+export type EditorOpenFileArgs = { uri: string, preferredEncoding?: EditorEncoding | null, initialLine?: number | null, };
+
+export type EditorCreateDraftArgs = { title?: string | null, initialText?: string | null, encoding?: EditorEncoding | null, lineEnding?: EditorLineEnding | null, uri?: string | null, recoveryDraftId?: string | null, };
+
+export type EditorSessionSnapshot = { draft_id: string, uri: string | null, title: string, content: string, encoding: EditorEncoding, line_ending: EditorLineEnding, baseline: EditorStatSnapshot | null, initial_line: number | null, size_bytes: number, mixed_line_endings: boolean, };
+
+export type EditorSaveArgs = { draftId: string, content: string, encoding: EditorEncoding, lineEnding: EditorLineEnding, forceOverwrite: boolean, normalizeLineEndings?: boolean | null, };
+
+export type EditorSaveAsArgs = { draftId: string, targetUri: string, content: string, encoding: EditorEncoding, lineEnding: EditorLineEnding, forceOverwrite: boolean, normalizeLineEndings?: boolean | null, };
+
+export type EditorDiffWithDiskArgs = { draftId: string, content: string, encoding: EditorEncoding, lineEnding: EditorLineEnding, normalizeLineEndings?: boolean | null, };
+
+export type EditorDiffWithDiskResult = { has_changes: boolean, disk_missing: boolean, rows: Array<EditorDiffRow>, truncated: boolean, };
+
+export type EditorDiffRowKind = "equal" | "delete" | "insert";
+
+export type EditorDiffRow = { kind: EditorDiffRowKind, left_line: number | null, right_line: number | null, text: string, };
+
+export type EditorSaveStatus = "saved" | "conflict";
+
+export type EditorSaveResult = { status: EditorSaveStatus, uri: string, title: string, size_bytes: number, baseline: EditorStatSnapshot | null, conflict_diff: Array<EditorDiffRow>, conflict_truncated: boolean, };
+
+export type EditorRecoveryWriteArgs = { draftId: string, uri?: string | null, title: string, content: string, encoding: EditorEncoding, lineEnding: EditorLineEnding, };
+
+export type EditorRecoveryItem = { draft_id: string, title: string, updated_at_ms: number, preview: string, };
+
+export type EditorDiscardRecoveryArgs = { draftId: string, };
+
+export type EditorCloseDraftArgs = { draftId: string, };
+
+export type EditorConfigKind = "json" | "xml" | "toml" | "ini" | "yaml";
+
+export type EditorDiagnosticSeverity = "error" | "warning";
+
+export type EditorDiagnostic = { line: number, column: number, severity: EditorDiagnosticSeverity, code: string, message: string, };
+
+export type EditorValidateConfigArgs = { kind: EditorConfigKind, content: string, };
+
+export type EditorValidateConfigResult = { valid: boolean, diagnostics: Array<EditorDiagnostic>, };
+
+export type EditorFormatJsonArgs = { content: string, minify: boolean, };
+
+export type EditorFormatJsonResult = { formatted: string, };
+
+export type EditorRenderMarkdownArgs = { content: string, };
+
+export type EditorRenderMarkdownResult = { html: string, block_count: number, };
+
+export type EditorSavePastedImageResult = { uri: string, relative_path: string, size_bytes: number, };
+
+export type NotesAttachmentMode = "managed" | "linked";
+
+export type CanvasViewport = { x: number, y: number, zoom: number, };
+
+export type NotebookSummary = { id: string, title: string, sort_order: number, updated_at: number, };
+
+export type NoteSectionSummary = { id: string, notebook_id: string, title: string, sort_order: number, updated_at: number, };
+
+export type NotePageSummary = { id: string, section_id: string, title: string, sort_order: number, updated_at: number, };
+
+export type NotesTreeSnapshot = { notebooks: Array<NotebookSummary>, sections: Array<NoteSectionSummary>, pages: Array<NotePageSummary>, };
+
+export type CanvasBlockDto = { id: string, page_id: string, block_type: string, x: number, y: number, w: number, h: number, z_index: number, payload_json: string, attachment_ids: Array<string>, file_id?: string | null, canonical_key?: string | null, source_uri: string | null, anchor_json: string | null, source_missing: boolean, fallback_text: string | null, schema_version: number, updated_at: number, };
+
+export type CanvasEdgeDto = { id: string, page_id: string, from_block_id: string, to_block_id: string, from_port: string, to_port: string, style_json: string, label: string | null, updated_at: number, };
+
+export type CanvasAttachmentDto = { id: string, blake3_hash: string, mime: string, size_bytes: number, storage_mode: NotesAttachmentMode, local_uri: string | null, ref_count: number, };
+
+export type NotePageSnapshot = { page: NotePageSummary, viewport: CanvasViewport, blocks: Array<CanvasBlockDto>, edges: Array<CanvasEdgeDto>, };
+
+export type NotesEnsureDefaultPageArgs = { defaultNotebookTitle: string, defaultSectionTitle: string, defaultPageTitle: string, };
+
+export type NotesCreateNotebookArgs = { title: string, };
+
+export type NotesRenameNotebookArgs = { notebookId: string, title: string, };
+
+export type NotesDeleteNotebookArgs = { notebookId: string, };
+
+export type NotesCreateSectionArgs = { notebookId: string, title: string, };
+
+export type NotesRenameSectionArgs = { sectionId: string, title: string, };
+
+export type NotesDeleteSectionArgs = { sectionId: string, };
+
+export type NotesCreatePageArgs = { sectionId: string, title: string, };
+
+export type NotesRenamePageArgs = { pageId: string, title: string, };
+
+export type NotesDeletePageArgs = { pageId: string, };
+
+export type NotesReorderSectionsArgs = { notebookId: string, orderedIds: Array<string>, };
+
+export type NotesMoveSectionArgs = { sectionId: string, targetNotebookId: string, };
+
+export type NotesReorderPagesArgs = { sectionId: string, orderedIds: Array<string>, };
+
+export type NotesMovePageArgs = { pageId: string, targetSectionId: string, };
+
+export type NotesDuplicatePageArgs = { pageId: string, newTitle: string, };
+
+export type NotesRestoreNotebookArgs = { notebookId: string, };
+
+export type NotesRestoreSectionArgs = { sectionId: string, };
+
+export type NotesRestorePageArgs = { pageId: string, };
+
+export type NotesTrashItemKind = "notebook" | "section" | "page";
+
+export type NotesTrashItem = { kind: NotesTrashItemKind, id: string, title: string, parent_title: string | null, deleted_at_hlc: string, updated_at: number, };
+
+export type NotesTrashSnapshot = { items: Array<NotesTrashItem>, };
+
+export type NotesEmptyTrashResult = {
+/**
+ * Notebooks, sections and pages erased, counting everything inside a deleted parent.
+ */
+items_erased: number, files_removed: number, };
+
+export type NotesSearchNotebookArgs = {
+/**
+ * Every notebook when absent.
+ */
+notebookId?: string | null, query: string, limit?: number | null, };
+
+export type NotesSearchHit = { notebook_id: string, notebook_title: string, page_id: string, section_id: string, section_title: string, page_title: string, block_id: string | null, snippet: string, };
+
+export type NotesListReferencesArgs = { uri: string, fileId?: string | null, canonicalKey?: string | null, };
+
+export type NotesReference = { notebook_title: string, section_title: string, page_id: string, page_title: string, block_id: string, block_type: string, snippet: string, anchor_json: string | null, };
+
+export type NotesCheckSourcesArgs = { pageId: string, };
+
+export type NotesRelinkScope = "block" | "all";
+
+export type NotesRelinkSourceArgs = { oldUri: string, newUri: string, scope: NotesRelinkScope,
+/**
+ * Required for the `block` scope.
+ */
+blockId?: string | null,
+/**
+ * The user accepted a file whose content is not what was quoted.
+ */
+acceptDifferent: boolean, };
+
+export type NotesRelinkResult = {
+/**
+ * The content differs from what was quoted. Nothing was changed.
+ */
+content_differs: boolean, pages: number, blocks: number, };
+
+export type NotesLoadPageArgs = { pageId: string, };
+
+export type NotesDeleteVersions = { blocks: { [key in string]: number }, edges: { [key in string]: number }, };
+
+export type NotesSavePagePatchArgs = { pageId: string, viewport: CanvasViewport | null, upsertBlocks: Array<CanvasBlockDto>, deleteBlockIds: Array<string>, upsertEdges: Array<CanvasEdgeDto>, deleteEdgeIds: Array<string>,
+/**
+ * Last observed updated_at for every deleted block and edge, including cascades.
+ */
+expectedDeletes?: NotesDeleteVersions | null, sourceViewId?: string | null, };
+
+export type NotesAppendDocRefArgs = { pageId?: string | null, defaultNotebookTitle: string, defaultSectionTitle: string, defaultPageTitle: string, title: string, sourceUri: string, viewerKind?: string | null, excerpt: string, lineHint?: number | null, fileId?: string | null, canonicalKey?: string | null, anchor?: AnchorCoordinate | null, };
+
+export type NotesAppendBlockResult = { page_id: string, block: CanvasBlockDto, };
+
+export type NotesRegisterLinkedAttachmentArgs = { pageId: string, uri: string, mime: string, sizeBytes: number, };
+
+export type NotesIngestAttachmentResult = { attachment: CanvasAttachmentDto, asset_url: string, };
+
+export type NotesProbeFileUriArgs = { uri: string, };
+
+export type NotesProbeFileResult = { uri: string, title: string, mime: string, size_bytes: number, };
+
+export type NotesIngestFileUriArgs = { pageId: string, uri: string, mode: NotesAttachmentMode, mime: string | null, };
+
+export type NotesExportScope = "page" | "notebook";
+
+export type NotesExportOvnoteArgs = { scope: NotesExportScope, targetId: string, outputUri: string, };
+
+export type NotesImportOvnoteArgs = { inputUri: string, };
+
+export type NotesExportMarkdownArgs = { scope: NotesExportScope, targetId: string, outputDirUri: string, };
+
+export type NotesExportResult = { output_uri: string, pages_exported: number, blocks_exported: number, managed_assets_exported: number, linked_assets_referenced: number,
+/**
+ * Attachments the notes refer to that could not be included, such as a lost file.
+ */
+missing_assets: number, bytes_written: number, };
+
+export type NotesImportResult = { notebook_id: string, first_page_id: string | null, pages_imported: number, blocks_imported: number, managed_assets_imported: number, };
+
 export type CoreCommandMap = {
   "history_get": { request: undefined; response: HistoryState };
   "history_apply": { request: HistoryApplyArgs; response: HistoryState };
@@ -305,6 +551,7 @@ export type CoreCommandMap = {
   "doc_delete_bookmark": { request: DocDeleteBookmarkArgs; response: boolean };
   "doc_clear_bookmarks": { request: DocClearBookmarksArgs; response: number };
   "request_cancel": { request: RequestCancelArgs; response: null };
+  "domain_invoke": { request: DomainInvokeArgs; response: JsonValue };
   "prefs_get": { request: PrefsGetArgs; response: JsonValue | null };
   "prefs_set": { request: PrefsSetArgs; response: null };
   "entitlement_status": { request: undefined; response: EntitlementStatus };
@@ -325,6 +572,59 @@ export type CoreCommandMap = {
   "explorer_search_start": { request: ExplorerSearchStartArgs; response: ExplorerSearchStartResult };
   "explorer_search_step": { request: ExplorerSearchStepArgs; response: ExplorerSearchStepResult };
   "explorer_search_cancel": { request: ExplorerSearchCancelArgs; response: null };
+  "fs_create_file": { request: FsCreateFileArgs; response: FsEntryResult };
+  "fs_create_dir": { request: FsCreateDirArgs; response: FsEntryResult };
+  "fs_rename": { request: FsRenameArgs; response: FsEntryResult };
+  "fs_delete": { request: FsDeleteArgs; response: FsDeleteResult };
+  "fs_transfer": { request: FsTransferArgs; response: FsTransferResult };
+  "fs_compress_zip": { request: FsCompressZipArgs; response: FsCompressZipResult };
+  "fs_extract_zip": { request: FsExtractZipArgs; response: FsExtractZipResult };
+  "editor_open_file": { request: EditorOpenFileArgs; response: EditorSessionSnapshot };
+  "editor_create_draft": { request: EditorCreateDraftArgs; response: EditorSessionSnapshot };
+  "editor_save": { request: EditorSaveArgs; response: EditorSaveResult };
+  "editor_save_as": { request: EditorSaveAsArgs; response: EditorSaveResult };
+  "editor_diff_with_disk": { request: EditorDiffWithDiskArgs; response: EditorDiffWithDiskResult };
+  "editor_write_recovery": { request: EditorRecoveryWriteArgs; response: null };
+  "editor_list_recoveries": { request: undefined; response: Array<EditorRecoveryItem> };
+  "editor_discard_recovery": { request: EditorDiscardRecoveryArgs; response: null };
+  "editor_close_draft": { request: EditorCloseDraftArgs; response: null };
+  "editor_validate_config": { request: EditorValidateConfigArgs; response: EditorValidateConfigResult };
+  "editor_format_json": { request: EditorFormatJsonArgs; response: EditorFormatJsonResult };
+  "editor_render_markdown_preview": { request: EditorRenderMarkdownArgs; response: EditorRenderMarkdownResult };
+  "notes_list_tree": { request: undefined; response: NotesTreeSnapshot };
+  "notes_ensure_default_page": { request: NotesEnsureDefaultPageArgs; response: NotePageSnapshot };
+  "notes_create_notebook": { request: NotesCreateNotebookArgs; response: NotebookSummary };
+  "notes_rename_notebook": { request: NotesRenameNotebookArgs; response: NotebookSummary };
+  "notes_delete_notebook": { request: NotesDeleteNotebookArgs; response: null };
+  "notes_create_section": { request: NotesCreateSectionArgs; response: NoteSectionSummary };
+  "notes_rename_section": { request: NotesRenameSectionArgs; response: NoteSectionSummary };
+  "notes_delete_section": { request: NotesDeleteSectionArgs; response: null };
+  "notes_create_page": { request: NotesCreatePageArgs; response: NotePageSummary };
+  "notes_rename_page": { request: NotesRenamePageArgs; response: NotePageSummary };
+  "notes_delete_page": { request: NotesDeletePageArgs; response: null };
+  "notes_reorder_sections": { request: NotesReorderSectionsArgs; response: null };
+  "notes_move_section": { request: NotesMoveSectionArgs; response: NoteSectionSummary };
+  "notes_reorder_pages": { request: NotesReorderPagesArgs; response: null };
+  "notes_move_page": { request: NotesMovePageArgs; response: NotePageSummary };
+  "notes_duplicate_page": { request: NotesDuplicatePageArgs; response: NotePageSnapshot };
+  "notes_list_trash": { request: undefined; response: NotesTrashSnapshot };
+  "notes_empty_trash": { request: undefined; response: NotesEmptyTrashResult };
+  "notes_restore_notebook": { request: NotesRestoreNotebookArgs; response: null };
+  "notes_restore_section": { request: NotesRestoreSectionArgs; response: null };
+  "notes_restore_page": { request: NotesRestorePageArgs; response: null };
+  "notes_search_notebook": { request: NotesSearchNotebookArgs; response: Array<NotesSearchHit> };
+  "notes_list_references": { request: NotesListReferencesArgs; response: Array<NotesReference> };
+  "notes_check_sources": { request: NotesCheckSourcesArgs; response: null };
+  "notes_relink_source": { request: NotesRelinkSourceArgs; response: NotesRelinkResult };
+  "notes_load_page": { request: NotesLoadPageArgs; response: NotePageSnapshot };
+  "notes_save_page_patch": { request: NotesSavePagePatchArgs; response: null };
+  "notes_append_doc_ref": { request: NotesAppendDocRefArgs; response: NotesAppendBlockResult };
+  "notes_register_linked_attachment": { request: NotesRegisterLinkedAttachmentArgs; response: NotesIngestAttachmentResult };
+  "notes_probe_file_uri": { request: NotesProbeFileUriArgs; response: NotesProbeFileResult };
+  "notes_ingest_file_uri": { request: NotesIngestFileUriArgs; response: NotesIngestAttachmentResult };
+  "notes_export_ovnote": { request: NotesExportOvnoteArgs; response: NotesExportResult };
+  "notes_import_ovnote": { request: NotesImportOvnoteArgs; response: NotesImportResult };
+  "notes_export_markdown_dir": { request: NotesExportMarkdownArgs; response: NotesExportResult };
 };
 export const CORE_COMMANDS = {
   historyGet: "history_get",
@@ -335,6 +635,7 @@ export const CORE_COMMANDS = {
   docGetResourceStatus: "doc_get_resource_status",
   docInvoke: "doc_invoke",
   providerInvoke: "provider_invoke",
+  domainInvoke: "domain_invoke",
   docSetActive: "doc_set_active",
   docClose: "doc_close",
   docBeginReadingEpoch: "doc_begin_reading_epoch",
@@ -368,4 +669,59 @@ export const CORE_COMMANDS = {
   explorerSearchStart: "explorer_search_start",
   explorerSearchStep: "explorer_search_step",
   explorerSearchCancel: "explorer_search_cancel",
+  fsCreateFile: "fs_create_file",
+  fsCreateDir: "fs_create_dir",
+  fsRename: "fs_rename",
+  fsDelete: "fs_delete",
+  fsTransfer: "fs_transfer",
+  fsCompressZip: "fs_compress_zip",
+  fsExtractZip: "fs_extract_zip",
+  editorOpenFile: "editor_open_file",
+  editorCreateDraft: "editor_create_draft",
+  editorSave: "editor_save",
+  editorSaveAs: "editor_save_as",
+  editorDiffWithDisk: "editor_diff_with_disk",
+  editorWriteRecovery: "editor_write_recovery",
+  editorListRecoveries: "editor_list_recoveries",
+  editorDiscardRecovery: "editor_discard_recovery",
+  editorCloseDraft: "editor_close_draft",
+  editorValidateConfig: "editor_validate_config",
+  editorFormatJson: "editor_format_json",
+  editorRenderMarkdownPreview: "editor_render_markdown_preview",
+  notesListTree: "notes_list_tree",
+  notesEnsureDefaultPage: "notes_ensure_default_page",
+  notesCreateNotebook: "notes_create_notebook",
+  notesRenameNotebook: "notes_rename_notebook",
+  notesDeleteNotebook: "notes_delete_notebook",
+  notesCreateSection: "notes_create_section",
+  notesRenameSection: "notes_rename_section",
+  notesDeleteSection: "notes_delete_section",
+  notesCreatePage: "notes_create_page",
+  notesRenamePage: "notes_rename_page",
+  notesDeletePage: "notes_delete_page",
+  notesReorderSections: "notes_reorder_sections",
+  notesMoveSection: "notes_move_section",
+  notesReorderPages: "notes_reorder_pages",
+  notesMovePage: "notes_move_page",
+  notesDuplicatePage: "notes_duplicate_page",
+  notesListTrash: "notes_list_trash",
+  notesEmptyTrash: "notes_empty_trash",
+  notesRestoreNotebook: "notes_restore_notebook",
+  notesRestoreSection: "notes_restore_section",
+  notesRestorePage: "notes_restore_page",
+  notesSearchNotebook: "notes_search_notebook",
+  notesListReferences: "notes_list_references",
+  notesCheckSources: "notes_check_sources",
+  notesRelinkSource: "notes_relink_source",
+  notesLoadPage: "notes_load_page",
+  notesSavePagePatch: "notes_save_page_patch",
+  notesAppendDocRef: "notes_append_doc_ref",
+  notesRegisterLinkedAttachment: "notes_register_linked_attachment",
+  notesProbeFileUri: "notes_probe_file_uri",
+  notesIngestFileUri: "notes_ingest_file_uri",
+  notesExportOvnote: "notes_export_ovnote",
+  notesImportOvnote: "notes_import_ovnote",
+  notesExportMarkdownDir: "notes_export_markdown_dir",
 } as const;
+export const EDITOR_FRAME = {"commands":["editor_open_file","editor_create_draft","editor_save","editor_save_as","editor_diff_with_disk","editor_write_recovery","editor_validate_config","editor_format_json","editor_render_markdown_preview"],"magic":"OVE1","maxInput":33554432,"maxMetadata":262144,"maxOutput":67108864} as const;
+export type EditorFrameCommand = typeof EDITOR_FRAME.commands[number];

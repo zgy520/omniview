@@ -1,9 +1,18 @@
 # OmniView 核心操作全景指南
 
-> 适用范围：Phase 1（纯只读桌面端，Windows 10/11 x64 为主）。
+> 适用范围：Windows 10/11 x64。Phase 2 操作适用于开发分支，已发布的 v0.4.0 仍为只读版。
 > 本文按「跨格式通用操作 → 五大查看器核心能力对照 → 各格式专属高频操作 → 桌面平台能力（截图与托盘）」梳理当前版本的全部操作入口与快捷键，均核对自现有前端与引擎实现。
 >
-> 相关文档：[README.zh-CN.md](../README.zh-CN.md) · [Phase 1 开发与优化总表](phase1-roadmap.md#order) · [截图交互规格](snapshot-studio.md)
+> 相关文档：[README.zh-CN.md](../README.zh-CN.md) · [Phase 2 总表](phase2-roadmap.md#order) · [截图交互规格](snapshot-studio.md)
+
+### Phase 2 常用操作
+
+| 焦点位置 | 操作 |
+| --- | --- |
+| 文件列表 | `F2` 改名，多选时批量改名；`Ctrl+X/C/V` 剪切、复制、粘贴；`Delete` 请求移入回收站，`Shift+Delete` 确认后永久删除；`Ctrl+Shift+N` 新建文件夹。 |
+| 文本正文 | 已有文件默认只读。支持的文本按 `Ctrl+E` 编辑，`Ctrl+N` 新建草稿，`Ctrl+S` 保存。超过 16 MiB 保持只读；磁盘版本变化时先比较差异或另存。 |
+| 阅读与记事 | 从首页打开自由画布，或阅读时在「文件」菜单选择「在旁边打开笔记」。摘录后可前往卡片或更换页面。画布内 `Ctrl+F` 查找，侧栏按笔记本搜索。 |
+| 画布与备份 | 单击空白处输入，`Ctrl+Z` 撤销。可导出 `.ovnote` 或 Markdown 与附件。检查缺件提示；仅引用的外部文件需另行保存。 |
 
 ---
 
@@ -205,7 +214,7 @@
 
 ## 6. 开发与优化入口
 
-原候选清单已核对实现并合并至 [Phase 1 总表](phase1-roadmap.md#order)。本指南仅记录已实现操作；新需求、优先级和验收状态请直接更新总表。
+原只读功能见 [Phase 1 总表](phase1-roadmap.md#order)。新需求、优先级和验收状态请更新 [Phase 2 总表](phase2-roadmap.md#order)。
 
 ---
 

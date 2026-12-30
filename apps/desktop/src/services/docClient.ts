@@ -137,6 +137,24 @@ export const docClient = {
     });
   },
 
+  /**
+   * Desktop domain outlet (`fs`, `notes`, and registered extensions). Editor
+   * commands use editorClient so document text never enters this JSON route.
+   */
+  async domainInvoke<T = unknown>(
+    domain: string,
+    action: string,
+    payload: unknown = null,
+    requestId = 0,
+  ): Promise<T> {
+    return invoke<T>(CORE_COMMANDS.domainInvoke, {
+      domain,
+      action,
+      payload,
+      requestId,
+    });
+  },
+
   async docBeginReadingEpoch(): Promise<number> {
     if (!isTauriRuntime()) return 1;
     return invokeCoreCommand(CORE_COMMANDS.docBeginReadingEpoch);

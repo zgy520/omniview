@@ -7,6 +7,8 @@ import {
   type LogWindow, type LogWindowScope,
 } from './utils/logTime';
 
+import { IconClose } from '../Icons';
+
 const PIN_KEY = 'omniview.log.recentRanges';
 const MAX_PINS = 6;
 type RangeKind = 'lines' | 'matches' | 'duration' | 'interval';
@@ -129,7 +131,7 @@ export function LogWindowMenu({ filtered, onApply }: {
               <button type="button" className="ov-btn-ghost min-w-0 flex-1 truncate text-start" title={label(rule)}
                 onClick={() => apply(rule)}>{label(rule)}</button>
               <button type="button" className="ov-btn-ghost shrink-0" aria-label={t('text_viewer.recent_unpin')}
-                onClick={() => updatePins(pins.filter((_, i) => i !== index))}>×</button>
+                onClick={() => updatePins(pins.filter((_, i) => i !== index))}><IconClose size={11} /></button>
             </div>)}
           </div>}
           <label className="flex min-w-0 flex-col gap-1">

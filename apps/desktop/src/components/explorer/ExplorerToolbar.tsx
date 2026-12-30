@@ -8,12 +8,15 @@ import {
   IconArrowLeft,
   IconArrowRight,
   IconArrowUp,
+  IconCheck,
   IconChevronDown,
   IconChevronRight,
   IconClose,
   IconEye,
   IconEyeOff,
+  IconFilePlus,
   IconFolderFilled,
+  IconFolderPlus,
   IconPreview,
   IconRefresh,
   IconSidebar,
@@ -88,6 +91,9 @@ export interface ExplorerToolbarProps {
   onAddressSubmit: () => void;
   onAddressClose: () => void;
   onPastePath: () => void;
+  canWrite?: boolean;
+  onNewFile?: () => void;
+  onNewFolder?: () => void;
 }
 
 export function ExplorerToolbar({
@@ -133,6 +139,9 @@ export function ExplorerToolbar({
   onAddressSubmit,
   onAddressClose,
   onPastePath,
+  canWrite = false,
+  onNewFile,
+  onNewFolder,
 }: ExplorerToolbarProps) {
   const { t } = useTranslation('common');
   const [picked, setPicked] = useState(-1);
@@ -299,6 +308,7 @@ export function ExplorerToolbar({
                 <button
                   type="button"
                   title={crumb.label}
+                  data-file-folder={crumb.uri}
                   onClick={() => onNavigate(crumb.uri)}
                   className={`min-w-0 truncate rounded px-1 py-0.5 text-xs transition-colors hover:bg-[var(--ov-surface)] ${
                     index === crumbs.length - 1
@@ -453,6 +463,31 @@ export function ExplorerToolbar({
       </div>
 
       <div className="order-2 flex min-w-0 flex-wrap items-center gap-1">
+        {canWrite && (
+          <>
+            <button
+              type="button"
+              aria-label={t('explorer.new_folder')}
+              title={t('explorer.new_folder')}
+              data-testid="explorer-new-folder"
+              onClick={onNewFolder}
+              className="ov-btn-ghost h-7 w-7 px-0!"
+            >
+              <IconFolderPlus size={16} />
+            </button>
+            <button
+              type="button"
+              aria-label={t('explorer.new_file')}
+              title={t('explorer.new_file')}
+              data-testid="explorer-new-file"
+              onClick={onNewFile}
+              className="ov-btn-ghost h-7 w-7 px-0!"
+            >
+              <IconFilePlus size={16} />
+            </button>
+            <span className="ov-divider" aria-hidden="true" />
+          </>
+        )}
         <div className="ov-segmented" role="group" aria-label={t('explorer.view_options')}>
           <button
             type="button"
@@ -550,7 +585,7 @@ export function ExplorerToolbar({
                   {showHidden ? <IconEye size={13} /> : <IconEyeOff size={13} />}
                   <span>{t('explorer.show_hidden')}</span>
                 </span>
-                <span className="text-[10px] text-[var(--ov-muted)]">{showHidden ? '●' : '○'}</span>
+                {showHidden && <IconCheck size={12} className="shrink-0 text-[var(--ov-accent)]" />}
               </button>
               <div className="ov-menu-separator my-0" />
               <label className="flex flex-col gap-1 px-1">

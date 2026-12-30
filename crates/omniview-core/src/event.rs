@@ -1,4 +1,5 @@
 use crate::anchor::AnchorCoordinate;
+use crate::domain_event::ResourceMutationKind;
 use crate::uri::ResourceUri;
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -137,6 +138,42 @@ pub enum EngineEvent {
         // ResourceUri serializes through String; keep its parser and representation unchanged.
         #[cfg_attr(feature = "ipc-contract", ts(type = "string"))]
         uri: ResourceUri,
+    },
+    /// Emitted after an in-app editor save writes a resource so dual-open read views stay fresh.
+    DocumentContentSaved {
+        #[cfg_attr(feature = "ipc-contract", ts(type = "string"))]
+        uri: ResourceUri,
+        size_bytes: u64,
+    },
+    /// Structural resource mutation emitted after an in-app write completes (ADR-023).
+    ResourceMutated {
+        op_id: u64,
+        kind: ResourceMutationKind,
+        #[cfg_attr(feature = "ipc-contract", ts(type = "string"))]
+        uri: ResourceUri,
+        #[cfg_attr(feature = "ipc-contract", ts(type = "string | null"))]
+        target_uri: Option<ResourceUri>,
+        is_dir: bool,
+        trashed: bool,
+    },
+    /// Throttled progress notification for batch/cross-volume file transfers (P2-03).
+    FileOpProgress {
+        request_id: u64,
+        bytes_copied: u64,
+        total_bytes: Option<u64>,
+        items_done: u64,
+        total_items: Option<u64>,
+    },
+    /// Emitted whenever a notes canvas page mutates so all windows/views refresh cleanly.
+    NotesPageChanged {
+        page_id: String,
+        #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+        #[serde(default)]
+        source_view_id: Option<String>,
+    },
+    /// Emitted whenever the notebook/section/page hierarchy mutates across windows.
+    NotesTreeChanged {
+        reason: String,
     },
     /// Generic format/plugin event envelope preventing format-specific variants from leaking into `omniview-core`.
     ViewerEvent {

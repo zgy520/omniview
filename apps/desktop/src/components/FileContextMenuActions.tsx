@@ -1,7 +1,7 @@
 import { createContext, useContext } from 'react';
 import { formatResourceUriLocation } from '../utils/resourceUri';
 import { getViewportFitController } from '../utils/viewportFitRegistry';
-import { isEphemeralUri } from '../utils/clipboardPreview';
+import { isNonFileViewUri } from '../viewers/viewRegistry';
 import { useTranslation } from 'react-i18next';
 import { displayViewOrder, type DirectoryTab, type ViewRef } from '../store/appStore';
 import { getEffectiveShortcut, type CustomShortcutActionId, type ShortcutOverrides } from '../utils/customShortcuts';
@@ -100,7 +100,7 @@ export function FileContextMenuActions({
   const { t } = useTranslation('common');
 
   const favorites = useContext(FileFavorites);
-  if (resourceUri && isEphemeralUri(resourceUri)) return null;
+  if (resourceUri && isNonFileViewUri(resourceUri)) return null;
   const ctrl = getViewportFitController(docId ?? null);
   const overrides = shortcutOverrides ?? favorites?.shortcuts ?? {};
 

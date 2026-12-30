@@ -233,6 +233,92 @@ fn contains_encoded_separator(lower: &str) -> bool {
     lower.contains("%2f") || lower.contains("%5c") || lower.contains("%00")
 }
 
+/// Normalizes a URI string for case/query/fragment-insensitive identity comparisons:
+/// strips `?query` / `#fragment`, lowercases the scheme, and lowercases a Windows
+/// single-letter drive prefix (`file:///D:/...` -> `file:///d:/...`).
+pub fn normalize_uri_for_compare(raw: &str) -> String {
+    let base = raw.split(['?', '#']).next().unwrap_or(raw);
+    if let Some(scheme_end) = base.find("://") {
+        let scheme = base[..scheme_end].to_ascii_lowercase();
+        let rest = &base[scheme_end + 3..];
+        if scheme == "file" && rest.len() >= 3 {
+            let b = rest.as_bytes();
+            if b[0] == b'/' && b[2] == b':' {
+                return format!(
+                    "{scheme}:///{}{}",
+                    rest[1..2].to_ascii_lowercase(),
+                    &rest[2..]
+                );
+            }
+        }
+        return format!("{scheme}://{rest}");
+    }
+    base.to_string()
+}
+
+/// Returns `true` when `current` equals `target` (ignoring trailing `/` for
+/// directories) or lies strictly inside `target` when `is_dir` is `true`.
+pub fn uri_matches_target(current: &str, target: &str, is_dir: bool) -> bool {
+    let cur_norm = normalize_uri_for_compare(current);
+    let tgt_norm = normalize_uri_for_compare(target);
+    if is_dir {
+        if cur_norm.trim_end_matches('/') == tgt_norm.trim_end_matches('/') {
+            return true;
+        }
+        let prefix = format!("{}/", tgt_norm.trim_end_matches('/'));
+        return cur_norm.starts_with(&prefix);
+    }
+    cur_norm == tgt_norm
+}
+
+/// Computes the relocated URI string for `current` when `old_uri` is renamed or
+/// moved to `new_uri`. Returns `None` when `current` is unaffected.
+pub fn relocate_uri_str(
+    current: &str,
+    old_uri: &str,
+    new_uri: &str,
+    is_dir: bool,
+) -> Option<String> {
+    let cur_norm = normalize_uri_for_compare(current);
+    let old_norm = normalize_uri_for_compare(old_uri);
+    if is_dir {
+        if cur_norm.trim_end_matches('/') == old_norm.trim_end_matches('/') {
+            return Some(new_uri.to_string());
+        }
+        let old_prefix = format!("{}/", old_norm.trim_end_matches('/'));
+        if cur_norm.starts_with(&old_prefix) {
+            let cur_base = current.split(['?', '#']).next().unwrap_or(current);
+            let suffix = cur_base.get(old_prefix.len()..)?;
+            return Some(format!("{}/{suffix}", new_uri.trim_end_matches('/')));
+        }
+        return None;
+    }
+    (cur_norm == old_norm).then(|| new_uri.to_string())
+}
+
+/// Typed wrapper around [`relocate_uri_str`] returning a parsed [`ResourceUri`].
+pub fn relocate_uri(
+    current: &ResourceUri,
+    old_uri: &ResourceUri,
+    new_uri: &ResourceUri,
+    is_dir: bool,
+) -> Option<ResourceUri> {
+    if is_dir
+        && normalize_uri_for_compare(current.as_str()).trim_end_matches('/')
+            == normalize_uri_for_compare(old_uri.as_str()).trim_end_matches('/')
+    {
+        return Some(new_uri.clone());
+    }
+    if !is_dir
+        && normalize_uri_for_compare(current.as_str())
+            == normalize_uri_for_compare(old_uri.as_str())
+    {
+        return Some(new_uri.clone());
+    }
+    let relocated = relocate_uri_str(current.as_str(), old_uri.as_str(), new_uri.as_str(), is_dir)?;
+    ResourceUri::parse(&relocated).ok()
+}
+
 impl TryFrom<String> for ResourceUri {
     type Error = AppError;
 
@@ -462,6 +548,84 @@ mod tests {
                 .last_segment()
                 .as_deref(),
             Some("c.txt")
+        );
+    }
+
+    #[test]
+    fn normalize_match_and_relocate_uri_helpers() {
+        assert_eq!(
+            normalize_uri_for_compare("FILE:///D:/docs/a.md?v=1#top"),
+            "file:///d:/docs/a.md"
+        );
+        assert!(uri_matches_target(
+            "file:///d:/docs/a.md#sec",
+            "file:///D:/docs/a.md",
+            false
+        ));
+        assert!(!uri_matches_target(
+            "file:///D:/docs2/a.md",
+            "file:///D:/docs",
+            true
+        ));
+        assert!(uri_matches_target(
+            "file:///D:/docs",
+            "file:///d:/docs/",
+            true
+        ));
+        assert!(uri_matches_target(
+            "file:///D:/docs/sub/a.md",
+            "file:///d:/docs",
+            true
+        ));
+
+        assert_eq!(
+            relocate_uri_str(
+                "file:///d:/old.md?x=1",
+                "file:///D:/old.md",
+                "file:///D:/new.md",
+                false
+            )
+            .as_deref(),
+            Some("file:///D:/new.md")
+        );
+        assert_eq!(
+            relocate_uri_str(
+                "file:///D:/dir",
+                "file:///d:/dir/",
+                "file:///D:/moved/",
+                true
+            )
+            .as_deref(),
+            Some("file:///D:/moved/")
+        );
+        assert_eq!(
+            relocate_uri_str(
+                "file:///d:/dir/sub/file.txt#h1",
+                "FILE:///D:/dir/",
+                "file:///E:/archive",
+                true
+            )
+            .as_deref(),
+            Some("file:///E:/archive/sub/file.txt")
+        );
+        assert_eq!(
+            relocate_uri_str(
+                "file:///D:/dir2/sub/file.txt",
+                "file:///D:/dir",
+                "file:///E:/archive",
+                true
+            ),
+            None
+        );
+
+        let cur = ResourceUri::parse("file:///d:/dir/nested/note.md").unwrap();
+        let old_dir = ResourceUri::parse("file:///D:/dir").unwrap();
+        let new_dir = ResourceUri::parse("file:///E:/notes/").unwrap();
+        assert_eq!(
+            relocate_uri(&cur, &old_dir, &new_dir, true)
+                .unwrap()
+                .as_str(),
+            "file:///E:/notes/nested/note.md"
         );
     }
 }

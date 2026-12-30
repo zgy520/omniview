@@ -104,6 +104,22 @@ pub trait PlatformHost: Send + Sync {
     fn volume_change_generation(&self) -> u64 {
         0
     }
+
+    /// Optional platform Recycle Bin / Trash move for local resources (ADR-023).
+    /// Hosts without native trash support return `Ok(TrashOutcome::Unsupported)`.
+    fn trash_delete(&self, _uris: &[ResourceUri]) -> Result<TrashOutcome, AppError> {
+        Ok(TrashOutcome::Unsupported)
+    }
+}
+
+/// Result of asking the platform host to move items into the OS Recycle Bin / Trash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TrashOutcome {
+    Trashed,
+    Unsupported,
+    PartiallyTrashed { trashed: usize, failed: usize },
 }
 
 /// Kind of a known location; the label is rendered from the locale

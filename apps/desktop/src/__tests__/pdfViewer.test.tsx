@@ -2179,20 +2179,29 @@ describe('PdfViewer component', () => {
       (c) => c[0] === 'keydown',
     ).length;
 
-    // Scroll to page 3 -> mid-scroll freshly mounted page 3 defers metadata IPC by 80ms
-    stage.scrollTop = 3200;
-    fireEvent.scroll(stage);
-    await screen.findByTestId('pdf-page-3');
-    expect(textSpy.mock.calls.some((c) => c[1] === 3)).toBe(false);
+    // One animation frame per scroll, even when the runner is busy. Start at
+    // a nonzero performance.now() so the first scroll is a real sample.
+    vi.useFakeTimers();
+    try {
+      const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+      await tick(16);
+      stage.scrollTop = 3200;
+      fireEvent.scroll(stage);
+      await tick(16);
+      expect(screen.getByTestId('pdf-page-3')).toBeInTheDocument();
+      expect(textSpy.mock.calls.some((c) => c[1] === 3)).toBe(false);
 
-    // Scroll past page 3 immediately -> page 3 unmounts before 80ms so its metadata IPC never fires
-    stage.scrollTop = 7600;
-    fireEvent.scroll(stage);
-    await screen.findByTestId('pdf-page-7');
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 95));
-    });
-    expect(textSpy.mock.calls.some((c) => c[1] === 3)).toBe(false);
+      stage.scrollTop = 7600;
+      fireEvent.scroll(stage);
+      await tick(16);
+      expect(screen.getByTestId('pdf-page-7')).toBeInTheDocument();
+      expect(screen.queryByTestId('pdf-page-3')).not.toBeInTheDocument();
+      await tick(PDF_FAST_SCROLL_SETTLE_MS);
+      expect(textSpy.mock.calls.some((c) => c[1] === 3)).toBe(false);
+      expect(textSpy.mock.calls.some((c) => c[1] === 7)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
 
     // Scrolling must NOT rebind window keydown listeners
     const keydownBindsAfter = addWinListenerSpy.mock.calls.filter(

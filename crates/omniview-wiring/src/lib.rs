@@ -5,8 +5,10 @@
 //! all provider registration and dependency injection happens exclusively here.
 
 use omniview_core::{AppError, EventSink, PlatformHost};
+use omniview_editor_text::TextEditorService;
 use omniview_engine::{EngineBuilder, OmniViewEngine, ProviderRegistry};
 use omniview_ext_text_insights::TextInsightsExtensionFactory;
+use omniview_notes::NotesService;
 use omniview_viewer_epub::EpubViewerProvider;
 use omniview_viewer_image::ImageViewerProvider;
 use omniview_viewer_office::OfficeViewerProvider;
@@ -30,6 +32,18 @@ pub fn create_desktop_engine_builder_with_pdf_worker(
     pdf_worker: Option<PdfWorkerConfig>,
 ) -> Result<EngineBuilder, AppError> {
     let builder = OmniViewEngine::builder(host, sink)?;
+    let editor_fs = builder.editor_fs_port();
+    let app_data_uri = builder.app_data_dir_uri()?;
+    let text_editor = Arc::new(TextEditorService::new(editor_fs, app_data_uri.clone()));
+    let notes = builder.notes_storage_port().map(|notes_storage| {
+        Arc::new(NotesService::new(
+            notes_storage,
+            builder.notes_cas_port(),
+            app_data_uri,
+            builder.device_id(),
+            builder.hlc_clock(),
+        )) as Arc<dyn omniview_core::NotesPort>
+    });
     let vfs = builder.vfs_accessor();
     let plugin_resolver = builder.plugin_resolver();
     let scheduler = builder.scheduler();
@@ -44,6 +58,13 @@ pub fn create_desktop_engine_builder_with_pdf_worker(
         None => {
             PdfViewerProvider::new(Some(plugin_resolver)).with_scheduler(Arc::clone(&scheduler))
         }
+    };
+
+    let builder = builder.with_text_editor(text_editor);
+    let builder = if let Some(notes) = notes {
+        builder.with_notes(notes)
+    } else {
+        builder
     };
 
     Ok(builder

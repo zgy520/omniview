@@ -1,6 +1,6 @@
 use super::explorer::parse_explorer_thumb_route;
 use super::OmniViewEngine;
-use omniview_core::{AppError, AssetPayload, AssetRangeOutcome, ByteRangeSpec};
+use omniview_core::{AppError, AssetHeadPayload, AssetPayload, AssetRangeOutcome, ByteRangeSpec};
 
 /// Parses an `omniview-asset://` path into `(expected_viewer_kind, doc_id, sub_path)`.
 /// Format-agnostic: the kernel never parses format-specific sub-paths or query parameters.
@@ -76,6 +76,10 @@ impl OmniViewEngine {
         if let Some((snapshot_id, view_index)) = parse_explorer_thumb_route(path) {
             return Some(self.read_explorer_thumbnail(snapshot_id, view_index));
         }
+        // P2-06 notes CAS / linked media assets.
+        if let Some((page_id, att_id)) = super::notes::parse_notes_asset_route(path) {
+            return Some(self.read_notes_asset(&page_id, &att_id));
+        }
         let (expected_kind, doc_id, sub_path) = parse_asset_uri_path(path)?;
         let request_id = extract_request_id(query);
         let res = (|| {
@@ -130,6 +134,31 @@ impl OmniViewEngine {
         };
         let ctx = self.invoke_context(doc_id, &call.uri, 0, call.cancel);
         Some(provider.read_asset_range(&internal_path, query, range, &ctx))
+    }
+
+    /// Metadata-only lookup for HTTP `HEAD` and bounded streaming decisions on large assets.
+    pub fn stat_asset_uri(
+        &self,
+        path: &str,
+        _query: Option<&str>,
+    ) -> Option<Result<AssetHeadPayload, AppError>> {
+        if let Some((page_id, att_id)) = super::notes::parse_notes_asset_route(path) {
+            return Some(self.stat_notes_asset(&page_id, &att_id));
+        }
+        None
+    }
+
+    /// Bounded byte-range read for `omniview-asset://` routes (currently `/notes/<page_id>/att/<att_id>`).
+    pub fn read_asset_uri_range(
+        &self,
+        path: &str,
+        _query: Option<&str>,
+        range: ByteRangeSpec,
+    ) -> Option<Result<AssetRangeOutcome, AppError>> {
+        if let Some((page_id, att_id)) = super::notes::parse_notes_asset_route(path) {
+            return Some(self.read_notes_asset_range(&page_id, &att_id, range));
+        }
+        None
     }
 }
 

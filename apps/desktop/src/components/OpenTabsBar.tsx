@@ -2,6 +2,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -12,13 +13,14 @@ import {
   type RefObject,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { FileTypeBadgeIcon, IconChevronDown, IconChevronLeft, IconChevronRight, IconClose, IconFolderOpen, IconLock, IconPin, IconSearch, IconSplitPane } from './Icons';
+import { FileTypeBadgeIcon, IconCheck, IconChevronDown, IconChevronLeft, IconChevronRight, IconClose, IconFolderOpen, IconLock, IconPin, IconSearch, IconSplitPane } from './Icons';
 import { displayViewOrder, normalizedViewOrder, tabViewKey, type DirectoryTab, type ViewRef } from '../store/appStore';
 import { DirectoryTabMenu } from './DirectoryTabMenu';
-import { directoryDisplayName, directoryTabLabel } from './explorer/directoryUri';
+import { directoryDisplayName, directoryTabLabel } from '../utils/directoryUri';
 import type { DocOpenResponse } from '../types/engine';
 import { formatResourceUriLocation } from '../utils/resourceUri';
 import { useTabStripScroll } from '../hooks/useTabStripScroll';
+import { useModalFocusTrap } from '../utils/focusTrap';
 import { DISMISS_PRIORITY, registerDismissible } from '../utils/shortcut';
 import {
   computeEdgeScrollDelta,
@@ -51,6 +53,8 @@ interface OpenTabsBarProps {
   wakeErrorDocIds?: number[];
   /** Doc ids of pinned tab instances (kept at the start of the strip, close-protected). */
   pinnedDocIds?: number[];
+  /** Doc ids with unsaved edits (rendered with a subtle dirty dot). */
+  dirtyDocIds?: ReadonlySet<number>;
   /** Directory tabs in the same strip, after document tabs (EXP-02 first cut;
    *  unified open-order rendering lands with EXP-03/05). */
   directoryTabs?: DirectoryTab[];
@@ -187,7 +191,7 @@ const TabFace = memo(function TabFace({ tab, directoryId, label, tooltip, active
         </span>
       ) : <IconFolderOpen size={13} className="shrink-0" />}
       <span className="ov-tab-name flex min-w-0 items-center" dir="auto">
-        <span className="min-w-0 truncate">{prefix}</span>
+        <span className="ov-tab-prefix min-w-0 truncate">{prefix}</span>
         {suffix && <span className="ov-tab-suffix min-w-0 whitespace-nowrap">{suffix}</span>}
       </span>
       {hint && <span className="ov-tab-hint min-w-0 truncate text-[var(--ov-muted)]">{hint}</span>}
@@ -232,6 +236,7 @@ export function OpenTabsBar({
   showFilePaths = true,
   wakeErrorDocIds = [],
   pinnedDocIds = [],
+  dirtyDocIds,
   directoryTabs = [],
   activeDirectoryViewId = null,
   onSelectDirectoryTab,
@@ -276,7 +281,10 @@ export function OpenTabsBar({
   const tabElsRef = useRef<Map<number, HTMLDivElement>>(new Map());
   const dirElsRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const filterInputRef = useRef<HTMLInputElement | null>(null);
+  const overflowPopoverRef = useRef<HTMLDivElement | null>(null);
   const menuListRef = useRef<HTMLDivElement | null>(null);
+  const listboxId = useId();
+  useModalFocusTrap(tabMenuOpen, overflowPopoverRef, filterInputRef);
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
   const onReorderTabRef = useRef(onReorderTab);
@@ -744,6 +752,14 @@ export function OpenTabsBar({
           <TabFace tab={tab} label={tab.metadata.title} tooltip={tooltip} active={isActive} hint={hints?.get(tab.uri)?.suffix}
             duplicate={duplicateBadge} failed={hasWakeError} focusable={isActive || (!hasRenderedActive && barIndex === 0)}
             selectDoc={onSelectTab} selectDir={onSelectDirectoryTab} />
+          {dirtyDocIds?.has(tab.doc_id) && (
+            <span
+              data-testid={`tab-dirty-dot-${tab.doc_id}`}
+              aria-label={t('editor.unsaved')}
+              title={t('editor.unsaved')}
+              className="me-1 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500"
+            />
+          )}
           {isPinned ? (
             <span
               data-testid={`open-tab-pin-${tab.doc_id}`}
@@ -975,7 +991,9 @@ export function OpenTabsBar({
 
           {tabMenuOpen && (
             <div
+              ref={overflowPopoverRef}
               role="dialog"
+              aria-modal="true"
               aria-label={t(menuScope === 'pinned' ? 'app_shell.tabs_pinned_group' : 'app_shell.tabs_all_open', { count: tabs.length + directoryTabs.length })}
               data-testid="tab-overflow-popover"
               className="ov-popover absolute end-0 top-full z-40 mt-1 flex max-h-[calc(100vh-5rem)] w-[clamp(26.25rem,45vw,30rem)] max-w-[calc(100vw-1rem)] flex-col rounded-lg p-1.5 text-xs"
@@ -986,6 +1004,11 @@ export function OpenTabsBar({
 
               <div className="px-1 pb-1.5">
                 <input ref={filterInputRef} type="text" data-testid="tab-list-filter-input"
+                  role="combobox"
+                  aria-autocomplete="list"
+                  aria-expanded="true"
+                  aria-controls={listboxId}
+                  aria-activedescendant={rows[selectedMenuIndex] ? `tab-picker-${rows[selectedMenuIndex].key}` : undefined}
                   aria-label={t('app_shell.tabs_filter_placeholder')}
                   value={filterText} onChange={e => {
                     setFilterText(e.target.value);
@@ -1005,7 +1028,13 @@ export function OpenTabsBar({
                   placeholder={t('app_shell.tabs_filter_placeholder')} className="ov-input h-7 w-full text-xs" />
               </div>
 
-              <div ref={menuListRef} className="flex max-h-72 min-h-0 min-w-0 flex-col gap-0.5 overflow-y-auto">
+              <div
+                id={listboxId}
+                ref={menuListRef}
+                role="listbox"
+                aria-label={t(menuScope === 'pinned' ? 'app_shell.tabs_pinned_group' : 'app_shell.tabs_all_open', { count: tabs.length + directoryTabs.length })}
+                className="flex max-h-72 min-h-0 min-w-0 flex-col gap-0.5 overflow-y-auto"
+              >
                 {rows.length === 0 && <div className="px-2 py-3 text-center text-[11px] text-[var(--ov-muted)]">{t('app_shell.tabs_no_match')}</div>}
                 {rows.map(({ ref, pinned, key, entry, title, location, pathQuery, tooltip, group }, index) => {
                   const duplicateBadge = entry?.duplicate ?? null;
@@ -1015,7 +1044,7 @@ export function OpenTabsBar({
                   return (
                     <div key={key} className="flex min-w-0 shrink-0 flex-col">
                       {firstInGroup && <div className="px-2 pt-1 text-[11px] font-semibold text-[var(--ov-muted)]">{t(group)}</div>}
-                      <div id={`tab-picker-${key}`} data-testid={ref.kind === 'document' ? `tab-list-item-${ref.docId}` : `tab-list-directory-${ref.viewId}`}
+                      <div id={`tab-picker-${key}`} role="option" aria-selected={selected} data-testid={ref.kind === 'document' ? `tab-list-item-${ref.docId}` : `tab-list-directory-${ref.viewId}`}
                         data-highlighted={selected ? 'true' : undefined}
                         className={`group flex min-w-0 items-center rounded ${selected ? 'bg-[var(--ov-surface-hover)]' : 'hover:bg-[var(--ov-popover-hover)]'}`}>
                         <button type="button" onClick={() => { selectView(ref); onCloseTabMenu(); }}
@@ -1031,7 +1060,7 @@ export function OpenTabsBar({
                           </span>
                           {duplicateBadge !== null && <span data-testid={`tab-list-duplicate-badge-${entry?.tab.doc_id}`} aria-label={t('app_shell.duplicate_instance', { index: duplicateBadge })} className="shrink-0 rounded bg-[var(--ov-accent-soft)] px-1 font-mono text-[10px]">{`#${duplicateBadge}`}</span>}
                           {pinned && <IconPin size={10} className="shrink-0 text-[var(--ov-accent)]" />}
-                          {active && <span className="shrink-0 text-[11px] font-semibold opacity-80">✓</span>}
+                          {active && <IconCheck size={12} className="shrink-0 opacity-80" />}
                         </button>
                         {!pinned && <button type="button" data-testid={`tab-list-close-${ref.kind === 'document' ? ref.docId : ref.viewId}`}
                           aria-label={t(ref.kind === 'document' ? 'toolbar.close_tab' : 'explorer.close_tab')}

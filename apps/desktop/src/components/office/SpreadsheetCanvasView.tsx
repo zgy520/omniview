@@ -38,7 +38,10 @@ import {
   parseA1Reference,
   readCssVar,
   wrapCanvasTextLines,
+  type OfficeExcerpt,
+  type OfficeExcerptRef,
 } from './officeHelpers';
+import { emitNotesToast } from '../../services/notesBridge';
 import {
   CHUNK_COLS,
   CHUNK_ROWS,
@@ -67,6 +70,8 @@ const MIN_SHEET_ZOOM = 0.5;
 const MAX_SHEET_ZOOM = 2.0;
 const SHEET_ZOOM_STEP = 0.1;
 const MAX_WORKBOOK_HITS = 500;
+const MAX_EXCERPT_ROWS = 50;
+const MAX_EXCERPT_COLS = 20;
 
 type SheetSearchScope = 'current' | 'all_visible';
 
@@ -85,7 +90,16 @@ function clampSheetZoom(z: number): number {
   return Math.max(MIN_SHEET_ZOOM, Math.min(MAX_SHEET_ZOOM, Math.round(z * 100) / 100));
 }
 
+/** A cell to show, in file coordinates. A new `seq` repeats the request. */
+export interface SheetJump {
+  sheetIndex: number;
+  row: number;
+  col: number;
+  seq: number;
+}
+
 export interface SpreadsheetCanvasViewProps {
+  jump?: SheetJump | null;
   progress?: import('../../utils/readingProgress').ReadingProgress;
   docId: number;
   info: OfficeDocumentInfo;
@@ -107,9 +121,12 @@ export interface SpreadsheetCanvasViewProps {
     scrollColStart?: number;
     freezeHeader?: boolean;
   }, action?: number) => void;
+  excerptRef?: OfficeExcerptRef;
+  onExcerpt?: (excerpt: OfficeExcerpt) => void;
 }
 
 export function SpreadsheetCanvasView({
+  jump,
   progress,
   docId,
   info,
@@ -124,6 +141,8 @@ export function SpreadsheetCanvasView({
   onOpenProperties,
   onInfoChange,
   onStateChange,
+  excerptRef,
+  onExcerpt,
 }: SpreadsheetCanvasViewProps) {
   const { t, i18n } = useTranslation('common');
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -821,6 +840,42 @@ export function SpreadsheetCanvasView({
     })();
   }, [normSel, totalRows, totalCols, fetchChunk]);
 
+  /** The cells of a range under their address, loading what is not on screen. Null once the sheet changed. */
+  const quoteRange = async (range: NormalizedSelection): Promise<OfficeExcerpt | null> => {
+    const key = sheetKeyRef.current;
+    const at = { sheetIndex, selectedRow: physicalRow(range.r0), selectedCol: range.c0 };
+    const part: NormalizedSelection = {
+      r0: range.r0, c0: range.c0,
+      r1: Math.min(range.r1, range.r0 + MAX_EXCERPT_ROWS - 1, Math.max(range.r0, totalRows - 1)),
+      c1: Math.min(range.c1, range.c0 + MAX_EXCERPT_COLS - 1, Math.max(range.c0, totalCols - 1)),
+    };
+    const chunks = new Map<string, SheetRangeResponse>();
+    await Promise.all(enumerateRangeChunks(part, totalRows, totalCols).map(async ({ cr, cc }) => {
+      chunks.set(`${cr}:${cc}`, chunkCacheRef.current.getChunk(cr, cc) ?? await fetchChunk(cr, cc));
+    }));
+    if (unmountedRef.current || sheetKeyRef.current !== key) return null;
+    const single = part.r0 === part.r1 && part.c0 === part.c1;
+    const read = (r: number, c: number) => {
+      const chunk = chunks.get(`${Math.floor(r / CHUNK_ROWS)}:${Math.floor(c / CHUNK_COLS)}`);
+      return chunk ? readCellFromRange(chunk, r, c).text : '';
+    };
+    const cells = single ? read(part.r0, part.c0) : serializeSelectionTsv(part, read);
+    if (!cells.trim()) return { text: '', at };
+    const address = (r: number, c: number) => `${colIndexToLetters(c)}${r + 1}`;
+    const start = address(at.selectedRow, part.c0);
+    // Sorted or filtered rows are not neighbours in the file, so only their first cell is named.
+    const end = single || projectedRows ? '' : `:${address(physicalRow(part.r1), part.c1)}`;
+    const cut = range.r1 > part.r1 || range.c1 > part.c1 ? '\n…' : '';
+    return { text: `${info.sheets[sheetIndex]?.name ?? ''}!${start}${end}\n${cells}${cut}`, at };
+  };
+  const quoteSelectionRef = useRef(() => quoteRange(normSel));
+  quoteSelectionRef.current = () => quoteRange(normSel);
+  useEffect(() => {
+    if (!excerptRef) return;
+    excerptRef.current = () => quoteSelectionRef.current();
+    return () => { excerptRef.current = null; };
+  }, [excerptRef]);
+
   const moveSelection = useCallback(
     (nextR: number, nextC: number, extend: boolean, action?: number) => {
       if (action !== undefined && progress && progress.current() >= action) return;
@@ -1247,7 +1302,7 @@ export function SpreadsheetCanvasView({
   );
 
   const showSearchHit = useCallback(
-    (hit: WorkbookSearchHit, action?: number) => {
+    (hit: Pick<WorkbookSearchHit, 'docId' | 'sheetIndex' | 'row' | 'col'>, action?: number) => {
       if (hit.docId !== docId) return;
       if (action !== undefined && progress && progress.current() >= action) return;
       const scrollRowStart = Math.max(0, hit.row - Math.max(2, freezeRows));
@@ -1308,6 +1363,22 @@ export function SpreadsheetCanvasView({
       viewRow,
     ],
   );
+
+  // A cell quoted on the canvas is shown like a search hit: other sheets, hidden and filtered
+  // rows included. The sheet can have shrunk since. One that is still loading clamps by itself.
+  const showJumpRef = useRef((_jump: SheetJump) => {});
+  showJumpRef.current = ({ sheetIndex: target, row, col }) => {
+    const size = target === sheetIndex ? sheetMeta : null;
+    showSearchHit({
+      docId,
+      sheetIndex: target,
+      row: size && size.totalRows > 0 ? Math.min(row, size.totalRows - 1) : row,
+      col: size && size.totalCols > 0 ? Math.min(col, size.totalCols - 1) : col,
+    });
+  };
+  useEffect(() => {
+    if (jump) showJumpRef.current(jump);
+  }, [jump]);
 
   // Cross-sheet search jump rollback / completion.
   useEffect(() => {
@@ -1956,6 +2027,9 @@ export function SpreadsheetCanvasView({
     const multiple = range.r0 !== range.r1 || range.c0 !== range.c1;
     contributeContextMenuItems([
       { id: 'cell-copy', label: t(multiple ? 'text_viewer.md_ctx_copy' : 'office_viewer.copy_cell'), run: () => copySelection(range) },
+      ...(onExcerpt ? [{ id: 'excerpt-canvas', label: t('notes.excerpt_to_canvas'),
+        run: () => void quoteRange(range).then((quoted) => { if (quoted) onExcerpt(quoted); })
+          .catch(() => emitNotesToast({ kind: 'error', messageKey: 'notes.excerpt_failed' })) }] : []),
       ...(totalCols <= maxCopyCols ? [{ id: 'row-copy', group: copyGroup, label: t('menu.copy_row'),
         run: () => copySelection({ r0: row, r1: row, c0: 0, c1: totalCols - 1 }) }] : []),
       ...(totalRows <= maxCopyRows ? [{ id: 'column-copy', group: copyGroup, label: t('menu.copy_column'),

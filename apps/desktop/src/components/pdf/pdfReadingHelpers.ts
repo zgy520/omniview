@@ -1,6 +1,8 @@
 import type { ThemeId } from '../../store/appStore';
 import type { PdfPaperToneMode } from '../../types/pdf';
 import type { PdfContentBox } from '../../types/engine';
+import type { AnchorCoordinate } from '../../types/core';
+import { inverseTransformRectForRotation, normalizeRotation } from './pdfGeometry';
 
 export interface PdfPaperVisualStyle {
   backgroundColor: string;
@@ -251,31 +253,11 @@ export function measureSpanScaleX(
   return Number(Math.min(4.0, Math.max(0.25, rawScale)).toFixed(3));
 }
 
-/**
- * Extracts multi-line text from a browser DOM Selection spanning `data-pdf-span` elements
- * inside a PDF viewer container, reconstructing accurate `\n` line breaks and `\n\n`
- * paragraph/page breaks from each span's PDF page coordinates.
- * Returns `null` if the selection does not intersect any PDF text span.
- */
-export function extractPdfSelectionText(
-  selection: Selection | null,
-  root: ParentNode | null,
-): string | null {
-  if (!selection || selection.rangeCount === 0 || !root) return null;
-
+/** The selected part of every `data-pdf-span` element the selection touches, in page order. */
+function selectedSpans(selection: Selection | null, root: ParentNode | null) {
+  const out: { el: HTMLElement; range: Range }[] = [];
+  if (!selection || selection.rangeCount === 0 || !root) return out;
   const spanNodes = Array.from(root.querySelectorAll<HTMLElement>('[data-pdf-span="1"]'));
-  if (spanNodes.length === 0) return null;
-
-  interface SelectedPiece {
-    text: string;
-    page: number;
-    angle: number;
-    x: number;
-    y: number;
-    h: number;
-  }
-
-  const pieces: SelectedPiece[] = [];
   for (let rIdx = 0; rIdx < selection.rangeCount; rIdx += 1) {
     const range = selection.getRangeAt(rIdx);
     if (range.collapsed) continue;
@@ -295,25 +277,75 @@ export function extractPdfSelectionText(
       } catch {
         continue;
       }
-
-      const text = sub.toString();
-      if (text.length === 0) continue;
-
-      const page = Number(el.dataset.pdfPage ?? '0');
-      const angle = Number(el.dataset.pdfAngle ?? '0');
-      const x = Number(el.dataset.pdfX ?? '0');
-      const y = Number(el.dataset.pdfY ?? '0');
-      const h = Number(el.dataset.pdfH ?? '0.015');
-      pieces.push({
-        text,
-        page: Number.isFinite(page) ? page : 0,
-        angle: Number.isFinite(angle) ? angle : 0,
-        x: Number.isFinite(x) ? x : 0,
-        y: Number.isFinite(y) ? y : 0,
-        h: Number.isFinite(h) && h > 0 ? h : 0.015,
-      });
+      if (sub.toString().length > 0) out.push({ el, range: sub });
     }
   }
+  return out;
+}
+
+/**
+ * Where a selection starts: the box around its part on the first selected page, in unrotated
+ * page coordinates. The whole page when nothing can be measured.
+ */
+export function pdfSelectionAnchor(
+  selection: Selection | null,
+  root: ParentNode | null,
+  fallbackPage: number,
+): Extract<AnchorCoordinate, { kind: 'pdf_page_rect' }> {
+  const spans = selectedSpans(selection, root);
+  const pageOf = (el: HTMLElement) => Number(el.dataset.pdfPage ?? fallbackPage);
+  const page_index = spans.length > 0 ? Math.min(...spans.map(({ el }) => pageOf(el))) : fallbackPage;
+  const whole = { kind: 'pdf_page_rect' as const, page_index, x: 0, y: 0, w: 1, h: 1 };
+  const onPage = spans.filter(({ el }) => pageOf(el) === page_index);
+  // The text layer covers the full page, also when its margins are trimmed off screen.
+  const layer = onPage[0]?.el.parentElement;
+  const page = layer?.getBoundingClientRect();
+  if (!layer || !page || page.width <= 0 || page.height <= 0) return whole;
+  let [left, top, right, bottom] = [1, 1, 0, 0];
+  for (const { range } of onPage) {
+    const box = range.getBoundingClientRect?.();
+    if (!box || box.width <= 0 || box.height <= 0) continue;
+    left = Math.min(left, (box.left - page.left) / page.width);
+    top = Math.min(top, (box.top - page.top) / page.height);
+    right = Math.max(right, (box.right - page.left) / page.width);
+    bottom = Math.max(bottom, (box.bottom - page.top) / page.height);
+  }
+  left = Math.max(0, left);
+  top = Math.max(0, top);
+  const w = Math.min(1, right) - left;
+  const h = Math.min(1, bottom) - top;
+  if (w <= 0 || h <= 0) return whole;
+  const rotation = normalizeRotation(
+    Number(layer.closest<HTMLElement>('[data-rotation]')?.dataset.rotation ?? 0),
+  );
+  return { ...whole, ...inverseTransformRectForRotation({ x: left, y: top, w, h }, rotation) };
+}
+
+/**
+ * Extracts multi-line text from a browser DOM Selection spanning `data-pdf-span` elements
+ * inside a PDF viewer container, reconstructing accurate `\n` line breaks and `\n\n`
+ * paragraph/page breaks from each span's PDF page coordinates.
+ * Returns `null` if the selection does not intersect any PDF text span.
+ */
+export function extractPdfSelectionText(
+  selection: Selection | null,
+  root: ParentNode | null,
+): string | null {
+  const pieces = selectedSpans(selection, root).map(({ el, range }) => {
+    const page = Number(el.dataset.pdfPage ?? '0');
+    const angle = Number(el.dataset.pdfAngle ?? '0');
+    const x = Number(el.dataset.pdfX ?? '0');
+    const y = Number(el.dataset.pdfY ?? '0');
+    const h = Number(el.dataset.pdfH ?? '0.015');
+    return {
+      text: range.toString(),
+      page: Number.isFinite(page) ? page : 0,
+      angle: Number.isFinite(angle) ? angle : 0,
+      x: Number.isFinite(x) ? x : 0,
+      y: Number.isFinite(y) ? y : 0,
+      h: Number.isFinite(h) && h > 0 ? h : 0.015,
+    };
+  });
 
   if (pieces.length === 0) return null;
 

@@ -5,14 +5,16 @@ import { useModalFocusTrap } from '../utils/focusTrap';
 import { defaultManifest } from '../i18n';
 import type { ThemePreference } from '../store/appStore';
 import type { DocOpenResponse, RecentFileSummary } from '../types/engine';
+import type { NotesSearchHit, NotesTreeSnapshot } from '../generated/core';
+import { notesClient } from '../services/notesClient';
 import {
   DEFAULT_SNAPSHOT_SHORTCUT,
   DISMISS_PRIORITY,
   registerDismissible,
 } from '../utils/shortcut';
-import { getEffectiveShortcut, type ShortcutOverrides } from '../utils/customShortcuts';
+import { getEffectiveShortcut, matchesActionShortcut, type ShortcutOverrides } from '../utils/customShortcuts';
 import { collectViewCommands, collectViewerCommands } from '../utils/commandRegistry';
-import { directoryDisplayName, directoryTabLabel, parentOfFileUri } from './explorer/directoryUri';
+import { directoryDisplayName, directoryTabLabel, parentOfFileUri } from '../utils/directoryUri';
 import {
   getLoadedFiles,
   subscribeLoadedFiles,
@@ -22,6 +24,11 @@ import {
   getViewportFitController,
   type ViewportFitAction,
 } from '../utils/viewportFitRegistry';
+
+/** One character would match nearly every card. */
+const MIN_NOTES_QUERY_CHARS = 2;
+const NOTES_QUERY_DELAY_MS = 200;
+const MAX_NOTE_HITS = 20;
 
 export interface PaletteItem {
   id: string;
@@ -99,6 +106,9 @@ interface CommandPaletteProps {
     actualSize: boolean;
   };
   onViewportFit?: (action: ViewportFitAction) => void;
+  onOpenNotesCanvas?: (pageId?: string, blockId?: string) => void;
+  onOpenNotesBeside?: () => void;
+  onNewDraft?: () => void;
 }
 
 /**
@@ -159,9 +169,45 @@ function CommandPaletteDialog({
   shortcutOverrides = {},
   fitCapabilities,
   onViewportFit,
+  onOpenNotesCanvas,
+  onOpenNotesBeside,
+  onNewDraft,
 }: CommandPaletteProps) {
   const { t } = useTranslation('common');
+  const [notesTree, setNotesTree] = useState<NotesTreeSnapshot | null>(null);
+  useEffect(() => {
+    if (!onOpenNotesCanvas) return;
+    let active = true;
+    void notesClient
+      .listTree()
+      .then((tree) => {
+        if (active) setNotesTree(tree);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [onOpenNotesCanvas]);
   const [query, setQuery] = useState('');
+  const [noteHits, setNoteHits] = useState<{ query: string; hits: NotesSearchHit[] } | null>(null);
+  const notesQuery = onOpenNotesCanvas ? query.trim() : '';
+  useEffect(() => {
+    if ([...notesQuery].length < MIN_NOTES_QUERY_CHARS) return;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      void notesClient.searchNotebook(null, notesQuery, 100).then(
+        // Pages found by their title are listed already.
+        (hits) => {
+          if (active) setNoteHits({ query: notesQuery, hits: hits.filter((hit) => hit.block_id) });
+        },
+        () => {},
+      );
+    }, NOTES_QUERY_DELAY_MS);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [notesQuery]);
   const [selectedIdx, setSelectedIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
@@ -193,6 +239,46 @@ function CommandPaletteDialog({
               run: onPickDirectory,
             },
           ]
+        : []),
+      ...(onNewDraft
+        ? [
+            {
+              id: 'action-new-draft',
+              group: t('palette.group_actions'),
+              label: t('editor.new_draft'),
+              shortcut: 'Ctrl+N',
+              keywords: 'new draft editor text note markdown',
+              run: onNewDraft,
+            },
+          ]
+        : []),
+      ...(onOpenNotesCanvas
+        ? [
+            {
+              id: 'action-open-notes-canvas',
+              group: t('palette.group_actions'),
+              label: t('notes.open_canvas'),
+              shortcut: activeDirectoryViewId ? undefined : 'Ctrl+Shift+N',
+              keywords: 'notes canvas board onenote infinite',
+              run: () => onOpenNotesCanvas(),
+            },
+          ]
+        : []),
+      ...(onOpenNotesCanvas && notesTree
+        ? notesTree.pages.map((page) => {
+            const sec = notesTree.sections.find((s) => s.id === page.section_id);
+            const nb = sec ? notesTree.notebooks.find((n) => n.id === sec.notebook_id) : undefined;
+            const pathHint = [nb?.title, sec?.title].filter(Boolean).join(' / ');
+            return {
+              id: `notes-page-${page.id}`,
+              group: t('notes.palette_group'),
+              label: pathHint ? `${page.title} — ${pathHint}` : page.title,
+              keywords: `notes canvas ${nb?.title ?? ''} ${sec?.title ?? ''} ${page.title}`,
+              groupCap: 12,
+              groupCapEmpty: 6,
+              run: () => onOpenNotesCanvas(page.id),
+            };
+          })
         : []),
       ...(onCaptureSnapshot
         ? [
@@ -255,6 +341,7 @@ function CommandPaletteDialog({
         id: 'action-entitlement',
         group: t('palette.group_actions'),
         label: t('settings.title'),
+        shortcut: getEffectiveShortcut('open_settings', shortcutOverrides),
         run: onOpenEntitlement,
       },
       ...(onPreviousLocation
@@ -296,6 +383,7 @@ function CommandPaletteDialog({
             id: cmd.id,
             group: t('palette.group_actions'),
             label: cmd.label,
+            shortcut: cmd.shortcut,
             keywords: cmd.keywords ?? 'explorer folder directory',
             run: cmd.run,
           }))
@@ -443,6 +531,16 @@ function CommandPaletteDialog({
           run: onOpenWithDefaultApp,
         });
       }
+    }
+    // After the commands of the viewer: "split" and Enter must keep reaching the reader's own.
+    if (onOpenNotesBeside) {
+      out.push({
+        id: 'action-open-notes-beside',
+        group: t('palette.group_actions'),
+        label: t('notes.open_beside'),
+        keywords: 'notes canvas split side beside',
+        run: onOpenNotesBeside,
+      });
     }
     if (onCloseActiveTab && (activeDocId !== null || activeDirectoryViewId)) {
       out.push({
@@ -664,9 +762,13 @@ function CommandPaletteDialog({
     onChangeLocale,
     fitCapabilities,
     onViewportFit,
+    onOpenNotesCanvas,
+    onOpenNotesBeside,
+    onNewDraft,
+    notesTree,
   ]);
 
-  const filtered = useMemo(() => {
+  const matching = useMemo(() => {
     const q = query.trim().toLowerCase();
     const matched = !q
       ? items
@@ -688,6 +790,19 @@ function CommandPaletteDialog({
       return count <= cap;
     });
   }, [items, query]);
+  // Last, because they arrive later: the choice under Enter must not move.
+  const filtered = useMemo<PaletteItem[]>(() => {
+    if (!onOpenNotesCanvas || !notesQuery || noteHits?.query !== notesQuery) return matching;
+    return [
+      ...matching,
+      ...noteHits.hits.slice(0, MAX_NOTE_HITS).map((hit) => ({
+        id: `notes-text-${hit.block_id}`,
+        group: t('notes.palette_text_group'),
+        label: `${hit.snippet} — ${hit.page_title}`,
+        run: () => onOpenNotesCanvas(hit.page_id, hit.block_id!),
+      })),
+    ];
+  }, [matching, noteHits, notesQuery, onOpenNotesCanvas, t]);
 
   useEffect(() => {
     return registerDismissible(DISMISS_PRIORITY.MODAL, () => {
@@ -741,6 +856,7 @@ function CommandPaletteDialog({
               setSelectedIdx(0);
             }}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === 'ArrowDown') {
                 e.preventDefault();
                 setSelectedIdx((idx) => (filtered.length ? (idx + 1) % filtered.length : 0));
@@ -752,7 +868,7 @@ function CommandPaletteDialog({
               } else if (e.key === 'Enter') {
                 e.preventDefault();
                 executeItem(filtered[clampedIdx]);
-              } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+              } else if (matchesActionShortcut(e.nativeEvent, 'command_palette', shortcutOverrides)) {
                 e.preventDefault();
                 onClose();
               } else if (e.key === 'Escape') {

@@ -1,5 +1,6 @@
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { startApp, root, bundle } from './support/app.mjs';
 import { checklist, save } from './support/report.mjs';
 import { actions } from './support/actions.mjs';
@@ -9,8 +10,11 @@ import { text } from './suites/text.mjs';
 import { readers } from './suites/readers.mjs';
 import { desktop } from './suites/desktop.mjs';
 import { windows } from './suites/windows.mjs';
+import { phase2 } from './suites/phase2.mjs';
+import { excerpts } from './suites/excerpts.mjs';
+import { canvas } from './suites/canvas.mjs';
 
-const journeys = [...workspace, ...explorer, ...text, ...readers, ...desktop, ...windows];
+const journeys = [...workspace, ...explorer, ...text, ...readers, ...desktop, ...windows, ...phase2, ...excerpts, ...canvas];
 const selected = process.argv.slice(2);
 const repeats = Number(process.env.OV_E2E_REPEAT ?? 1);
 if (!Number.isInteger(repeats) || repeats<1 || repeats>30) throw Error('OV_E2E_REPEAT must be 1..30');
@@ -34,7 +38,17 @@ for (const test of Array.from({length: repeats}, () => scenarios).flat()) {
   const result = { name: test.name, checks: test.checks, status: 'blocked' };
   report.results.push(result);
   try {
-    app = await startApp(files, test.handoffMode);
+    // A busy machine can miss the startup deadline before the journey has begun. Only that is
+    // tried again, and the report says so. A journey that fails has failed.
+    for (let attempt = 0; !app; attempt++) {
+      try {
+        app = await startApp(files, test.handoffMode);
+      } catch (error) {
+        if (attempt === 2) throw error;
+        (result.startupRetries ??= []).push(error.message?.split('\n')[0]);
+        await sleep(15000);
+      }
+    }
     if (test.handoffMode) result.handoff = app.handoff;
     report.browser = app.product;
     ui = actions(app);
@@ -61,7 +75,8 @@ for (const test of Array.from({length: repeats}, () => scenarios).flat()) {
       result.error ??= 'QA cleanup failed';
       process.exitCode = 1;
     }
-    console.log(result.status, test.name, result.error ?? result.elapsedMs);
+    console.log(result.status, test.name, result.error ?? result.elapsedMs,
+      ...(result.startupRetries ? [`startup retried: ${result.startupRetries.join('; ')}`] : []));
   }
   await save(out, report);
   if (!app) break;

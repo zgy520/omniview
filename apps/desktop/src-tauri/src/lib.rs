@@ -17,6 +17,7 @@ mod remote_image;
 mod shell;
 mod snapshot;
 mod state;
+mod trash;
 mod tray;
 mod update_check;
 mod window_registry;
@@ -31,8 +32,9 @@ use shell::{
     normalize_arg_to_uri, queue_external_uri, resolve_launch_uris,
 };
 use state::{
-    AppState, EVENT_CLOSE_REQUESTED, EVENT_DRAG_STATE, EVENT_EXPLORER_PREVIEW_URI,
-    EVENT_OPEN_EXTERNAL_URI, MAIN_WINDOW_LABEL, SNAPSHOT_HOTKEY_PREF_KEY, SNAPSHOT_OVERLAY_LABEL,
+    AppState, OsFileDropPayload, EVENT_CLOSE_REQUESTED, EVENT_DRAG_STATE,
+    EVENT_EXPLORER_PREVIEW_URI, EVENT_OPEN_EXTERNAL_URI, EVENT_OS_FILE_DROP, MAIN_WINDOW_LABEL,
+    SNAPSHOT_HOTKEY_PREF_KEY, SNAPSHOT_OVERLAY_LABEL,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -146,25 +148,32 @@ pub fn run() {
                     commands::snapshot::release_snapshot(&state);
                 } else {
                     let state = window.state::<AppState>();
+                    tray::remove_pending_quit_window(window.app_handle(), window.label());
                     state.directory_watches.release_window(window.label());
-                    let (demand, docs, explorer, workspace) = {
+                    let (demand, docs, drafts, explorer, workspace) = {
                         let mut reg = state
                             .window_registry
                             .lock()
                             .unwrap_or_else(|p| p.into_inner());
                         let docs = reg.docs_for_window(window.label());
+                        let drafts = reg.take_drafts_for_window(window.label());
                         let explorer = reg.take_explorer(window.label());
                         let demand = reg.unregister_window(window.label());
                         state.handoff_payloads.lock().unwrap_or_else(|p| p.into_inner())
                             .retain(|token, _| reg.pending(token).is_some());
                         let workspace = if state.allow_close.load(Ordering::SeqCst) { None } else { reg.merged_workspace().ok().flatten() };
-                        (demand, docs, explorer, workspace)
+                        (demand, docs, drafts, explorer, workspace)
                     };
                     let app = window.app_handle().clone();
                     tauri::async_runtime::spawn_blocking(move || {
                         let state = app.state::<AppState>();
                         for resource in explorer {
                             let _ = commands::explorer::release(&state.engine, resource);
+                        }
+                        for draft_id in drafts {
+                            let _ = state.engine.editor_close_draft_args(
+                                omniview_engine::EditorCloseDraftArgs { draft_id },
+                            );
                         }
                         for id in docs {
                             state::cleanup_attachment_temp_dirs(&state, Some(id));
@@ -205,14 +214,27 @@ pub fn run() {
                 tauri::DragDropEvent::Leave => {
                     let _ = window.emit_to(window.label(), EVENT_DRAG_STATE, false);
                 }
-                tauri::DragDropEvent::Drop { paths, .. } => {
+                tauri::DragDropEvent::Drop { paths, position } => {
                     let _ = window.emit_to(window.label(), EVENT_DRAG_STATE, false);
+                    let scale = window.scale_factor().unwrap_or(1.0);
+                    let logical_x = position.x / scale;
+                    let logical_y = position.y / scale;
                     let (window, paths) = (window.clone(), paths.clone());
                     tauri::async_runtime::spawn_blocking(move || {
-                        for uri in paths.iter().filter_map(|path| existing_path_to_uri(path)) {
-                            if queue_external_uri(uri.clone()) {
-                                let _ = window.emit_to(window.label(), EVENT_OPEN_EXTERNAL_URI, uri);
-                            }
+                        let uris: Vec<String> = paths
+                            .iter()
+                            .filter_map(|path| existing_path_to_uri(path))
+                            .collect();
+                        if !uris.is_empty() {
+                            let _ = window.emit_to(
+                                window.label(),
+                                EVENT_OS_FILE_DROP,
+                                OsFileDropPayload {
+                                    uris,
+                                    x: logical_x,
+                                    y: logical_y,
+                                },
+                            );
                         }
                     });
                 }
@@ -360,6 +382,7 @@ pub fn run() {
             commands::doc::doc_delete_bookmark,
             commands::doc::doc_clear_bookmarks,
             commands::doc::request_cancel,
+            commands::doc::domain_invoke,
             commands::explorer::explorer_locations,
             commands::explorer::explorer_snapshot_open,
             commands::explorer::explorer_snapshot_window,
@@ -372,6 +395,64 @@ pub fn run() {
             commands::explorer::explorer_search_start,
             commands::explorer::explorer_search_step,
             commands::explorer::explorer_search_cancel,
+            commands::explorer::fs_create_file,
+            commands::explorer::fs_create_dir,
+            commands::explorer::fs_rename,
+            commands::explorer::fs_delete,
+            commands::explorer::fs_transfer,
+            commands::explorer::fs_compress_zip,
+            commands::explorer::fs_extract_zip,
+            commands::editor::editor_open_file,
+            commands::editor::editor_create_draft,
+            commands::editor::editor_save,
+            commands::editor::editor_save_as,
+            commands::editor::editor_diff_with_disk,
+            commands::editor::editor_write_recovery,
+            commands::editor::editor_list_recoveries,
+            commands::editor::editor_discard_recovery,
+            commands::editor::editor_close_draft,
+            commands::editor::editor_pick_save_uri,
+            commands::editor::editor_validate_config,
+            commands::editor::editor_format_json,
+            commands::editor::editor_render_markdown_preview,
+            commands::editor::editor_save_pasted_image,
+            commands::notes::notes_list_tree,
+            commands::notes::notes_ensure_default_page,
+            commands::notes::notes_create_notebook,
+            commands::notes::notes_rename_notebook,
+            commands::notes::notes_delete_notebook,
+            commands::notes::notes_create_section,
+            commands::notes::notes_rename_section,
+            commands::notes::notes_delete_section,
+            commands::notes::notes_create_page,
+            commands::notes::notes_rename_page,
+            commands::notes::notes_delete_page,
+            commands::notes::notes_reorder_sections,
+            commands::notes::notes_move_section,
+            commands::notes::notes_reorder_pages,
+            commands::notes::notes_move_page,
+            commands::notes::notes_duplicate_page,
+            commands::notes::notes_list_trash,
+            commands::notes::notes_empty_trash,
+            commands::notes::notes_restore_notebook,
+            commands::notes::notes_restore_section,
+            commands::notes::notes_restore_page,
+            commands::notes::notes_search_notebook,
+            commands::notes::notes_list_references,
+            commands::notes::notes_check_sources,
+            commands::notes::notes_relink_source,
+            commands::notes::notes_load_page,
+            commands::notes::notes_save_page_patch,
+            commands::notes::notes_append_doc_ref,
+            commands::notes::notes_append_image_block,
+            commands::notes::notes_register_linked_attachment,
+            commands::notes::notes_probe_file_uri,
+            commands::notes::notes_ingest_file_uri,
+            commands::notes::notes_ingest_attachment,
+            commands::notes::notes_pick_export_ovnote_uri,
+            commands::notes::notes_export_ovnote,
+            commands::notes::notes_import_ovnote,
+            commands::notes::notes_export_markdown_dir,
             commands::text::text_save_excerpt_file,
             commands::pdf::pdf_save_attachment,
             commands::pdf::pdf_open_attachment,
@@ -395,6 +476,8 @@ pub fn run() {
             commands::system::explorer_watch_directory,
             commands::system::explorer_unwatch_directory,
             commands::system::explorer_pasted_location,
+            commands::system::explorer_write_os_file_clipboard,
+            commands::system::explorer_read_os_file_clipboard,
             commands::system::open_with_default_app,
             commands::system::window_minimize,
             commands::system::window_toggle_maximize,
@@ -410,6 +493,9 @@ pub fn run() {
             commands::system::window_update_demand,
             commands::system::tray_set_labels,
             commands::system::tray_destroy,
+            commands::system::tray_defer_quit,
+            commands::system::window_request_quit,
+            commands::system::window_report_quit_ready,
             commands::system::remote_image_allow_host,
             commands::system::remote_image_revoke_doc,
             commands::system::explorer_preview_restore_focus,
@@ -423,6 +509,7 @@ pub fn run() {
             commands::snapshot::snapshot_set_hotkey,
             commands::snapshot::copy_snapshot_to_clipboard,
             commands::snapshot::save_snapshot_png,
+            commands::snapshot::snapshot_save_to_dir_uri,
             commands::snapshot::pin_snapshot,
             commands::snapshot::snapshot_scroll_start,
             commands::snapshot::snapshot_scroll_notice,

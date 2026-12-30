@@ -254,12 +254,6 @@ export function FocusFolders(props: Props) {
         : <button type="button" data-testid="explorer-focus-recursive" className="w-full px-2 py-2 text-start wrap-anywhere text-[var(--ov-log-info)]"
             onClick={() => setRecursive(true)}>{t('explorer.focus_deep', { dir: directoryDisplayName(scope) })}</button>)}
     </> : <>
-      {chain.length > 1 && group(t('explorer.direct_path'), <div data-testid="explorer-direct" className="flex min-w-0 flex-wrap items-center px-1">
-        {chain.map(item => <button type="button" key={item.uri} onClick={() => onNavigate(item.uri)}
-          title={item.name} className="flex min-w-0 max-w-full items-center rounded px-1 py-1 text-[var(--ov-log-info)] hover:bg-[var(--ov-surface)]">
-          <IconChevronRight size={10} className="ov-dir-glyph shrink-0" /><span className="truncate">{item.name}</span>
-        </button>)}
-      </div>)}
       {!!pinned.length && group(t('explorer.quick_access'), <FolderRows items={pinned} onNavigate={onNavigate} pin showParent limit={4} />)}
       {group(t(parent ? 'explorer.peer_folders' : 'explorer.current_folder'), <>
         {parent && <button type="button" className="ov-explorer-nav-item flex w-full min-w-0 items-center gap-2 px-2 py-1.5"
@@ -273,6 +267,13 @@ export function FocusFolders(props: Props) {
         </div>}
         {siblings?.incomplete && <div role="status" className="p-2 wrap-anywhere">{t('explorer.search_incomplete')}</div>}
       </>)}
+      {/* Async path discovery must not displace the sibling under the pointer. */}
+      {chain.length > 1 && group(t('explorer.direct_path'), <div data-testid="explorer-direct" className="flex min-w-0 flex-wrap items-center px-1">
+        {chain.map(item => <button type="button" key={item.uri} onClick={() => onNavigate(item.uri)}
+          title={item.name} className="flex min-w-0 max-w-full items-center rounded px-1 py-1 text-[var(--ov-log-info)] hover:bg-[var(--ov-surface)]">
+          <IconChevronRight size={10} className="ov-dir-glyph shrink-0" /><span className="truncate">{item.name}</span>
+        </button>)}
+      </div>)}
       {!!visibleRecent.length && group(t('explorer.recent_locations'), <FolderRows items={visibleRecent} onNavigate={onNavigate} showParent limit={4} />)}
       {!root && !!places.length && group(t('explorer.locations'), <FolderRows items={unique(places)} onNavigate={onNavigate} limit={12} />)}
     </>}

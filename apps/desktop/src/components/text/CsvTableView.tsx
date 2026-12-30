@@ -1,7 +1,9 @@
 import { contributeContextMenuItems } from '../../utils/contextMenuContributions';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useCopyHint } from '../../hooks/useCopyHint';
 import { useStructuredSurface } from './structuredBookmarks';
+import { useExcerptItem } from './textExcerpt';
 import type { CollationKind } from '../../generated/core';
 import type {
   CsvColumnStats,
@@ -16,6 +18,8 @@ import { useInlineLimit } from './structuredViewPrefs';
 import { resolveCsvColumnCount } from './utils/csv';
 import { csvCellValue, resolveCsvNumberRule, type CsvNumberRule } from './utils/csvNumber';
 import { cutInline, utf8ByteLength } from './utils/jsonValueFormat';
+
+import { IconClose } from '../Icons';
 
 interface CsvTableViewProps {
   bookmarkScroller?: React.RefObject<HTMLDivElement | null>;
@@ -107,6 +111,7 @@ export function CsvTableView({
   skippedOversizedRecords = 0,
 }: CsvTableViewProps) {
   const { t, i18n } = useTranslation('common');
+  const excerptItem = useExcerptItem();
   // Rows come from the hosting virtual scroller (only the visible window is rendered), so
   // cells may use the full chosen inline limit.
   const inlineLimit = useInlineLimit();
@@ -116,8 +121,7 @@ export function CsvTableView({
   const [localSortState, setLocalSortState] = useState<SortState | null>(null);
   const [localFilterText, setLocalFilterText] = useState('');
   const [localNumberFormat, setLocalNumberFormat] = useState<CsvNumberFormat>('auto');
-  const [copied, setCopied] = useState(false);
-  const copiedTimerRef = useRef<number | null>(null);
+  const [copyHint, copy] = useCopyHint(1200);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
   const [toolbarHeight, setToolbarHeight] = useState<number>(29);
 
@@ -139,14 +143,6 @@ export function CsvTableView({
   };
   const isWholeFileSort = typeof onSortChange === 'function';
   const sortState = controlledSortState !== undefined ? controlledSortState : localSortState;
-
-  // The "copied" feedback must not outlive the table: its timer would update a view that is gone.
-  useEffect(
-    () => () => {
-      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
-    },
-    [],
-  );
 
   useEffect(() => {
     const el = toolbarRef.current;
@@ -351,14 +347,7 @@ export function CsvTableView({
   };
 
   const handleCopyCell = () => {
-    if (!selectedCell) return;
-    void navigator.clipboard?.writeText(selectedCell.value);
-    setCopied(true);
-    if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
-    copiedTimerRef.current = window.setTimeout(() => {
-      copiedTimerRef.current = null;
-      setCopied(false);
-    }, 1200);
+    if (selectedCell) void copy('cell', selectedCell.value);
   };
 
   const numFmt = useMemo(
@@ -409,7 +398,7 @@ export function CsvTableView({
               aria-label={t('text_viewer.search_close')}
               className="absolute end-1 text-xs leading-none text-[var(--ov-muted)] hover:text-[var(--ov-fg)]"
             >
-              ×
+              <IconClose size={12} />
             </button>
           )}
         </div>
@@ -541,7 +530,7 @@ export function CsvTableView({
               onClick={handleCopyCell}
               className="ov-btn-ghost h-5 shrink-0 px-2 text-[10px]"
             >
-              {copied ? t('text_viewer.json_copied') : t('text_viewer.csv_copy_cell')}
+              {copyHint ? copyHint.label : t('text_viewer.csv_copy_cell')}
             </button>
           </div>
         ) : (
@@ -716,6 +705,7 @@ export function CsvTableView({
                         setSelectedCell({ rowLineNumber: row.lineNumber, colIndex: cIdx, colLabel: colLabels[cIdx] ?? '' });
                         contributeContextMenuItems([
                           { id: 'cell-copy', label: t('text_viewer.csv_copy_cell'), run: () => void navigator.clipboard?.writeText(cell).catch(() => {}) },
+                          ...excerptItem(cell, { line: row.lineNumber }),
                           { id: 'sort-asc', label: t('office_viewer.sort_asc'), run: () => applySort({ colIndex: cIdx, dir: 'asc' }) },
                           { id: 'sort-desc', label: t('office_viewer.sort_desc'), run: () => applySort({ colIndex: cIdx, dir: 'desc' }) },
                           ...(cell.trim() ? [{ id: 'filter-value', label: t('menu.filter_value'), run: () => handleFilterChange(cell) }] : []),

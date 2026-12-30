@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { pointerDrag } from './support/pointerDrag';
 import type { ReactElement } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -40,6 +41,14 @@ import { ExplorerView } from '../components/explorer/ExplorerView';
 import { ExplorerViewport } from '../components/explorer/ExplorerViewport';
 import { SplitPaneChooser } from '../components/explorer/SplitPaneChooser';
 import { ExplorerWindowCache } from '../components/explorer/windowCache';
+import { LightweightTextEditor } from '../components/editor/LightweightTextEditor';
+import { EditorFormatBar } from '../components/editor/EditorFormatBar';
+import { EditorRecoveryBanner } from '../components/EditorRecoveryBanner';
+import { NotesCanvasWorkspace } from '../components/canvas/NotesCanvasWorkspace';
+import { RichTextBlock } from '../components/canvas/blocks/RichTextBlock';
+import { editorClient } from '../services/editorClient';
+import { notesClient } from '../services/notesClient';
+import { clearAllEditorSessionCaches } from '../services/editorSessionCache';
 import { addToCollection, clearCollection } from '../components/explorer/collection';
 import { explorerClient } from '../services/explorerClient';
 import { systemClient } from '../services/systemClient';
@@ -2029,6 +2038,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       'Kopieren',
       'Speichern unter...',
       'An den Bildschirm anheften',
+      'An Canvas senden',
       'Beenden',
     ]);
     expect((menu.parentElement as HTMLElement).style.width).toBe('265px');
@@ -2722,32 +2732,35 @@ describe('layout guard: viewers keep over-long real-world content inside the win
   });
 
   it('explorer: columns, grid, recursive, collection, properties, preview, RTL, and DE/FR stay inside the window', async () => {
+    // A background poll in a long layout run must see the same valid sandbox
+    // directory instead of falling through to a missing desktop host.
+    vi.spyOn(explorerClient, 'snapshotRevalidate').mockResolvedValue({ valid: true, changed: false, volume_generation: 0 });
+    vi.spyOn(explorerClient, 'snapshotClose').mockResolvedValue(undefined);
     const longDir = `dir-${'segment-'.repeat(20)}end`;
     const attrs = { hidden: false, system: false, reparse: false, cloud_placeholder: false, offline: false, unknown: false };
-    vi.spyOn(explorerClient, 'snapshotOpen').mockResolvedValue({
-      requestId: 1,
+    vi.spyOn(explorerClient, 'snapshotOpen').mockImplementation(async args => ({
+      requestId: args.requestId ?? 1,
       meta: {
-        snapshot_id: 9, uri: `file:///D:/${longDir}/`, status: 'complete',
+        snapshot_id: args.foldersOnly ? 10 : 9, uri: args.uri, status: 'complete' as const,
         total_known: 2, examined: 2, skipped: 0, can_continue: false, bytes_estimate: 0,
-        view_total: 2, sort_state: 'stable', sort_key: 'name', sort_desc: false,
+        view_total: 2, sort_state: 'stable' as const, sort_key: 'name' as const, sort_desc: false,
       },
-    });
+    }));
     const longItem = {
       name: LONG_FILE, uri: 'file:///D:/x/long.png', kind: 'file' as const, is_link: false,
       size_bytes: 123456789, modified_at: 1700000000, attrs, item_index: 0,
     };
     vi.spyOn(explorerClient, 'snapshotLocate').mockResolvedValue({ index: 0, view_total: 2, sort_state: 'stable' });
     vi.spyOn(explorerClient, 'snapshotResolve').mockResolvedValue({ found: true, item: longItem });
-    vi.spyOn(explorerClient, 'snapshotWindow').mockResolvedValue({
-      snapshot_id: 9, offset: 0, total_known: 2, view_total: 2, status: 'complete', sort_state: 'stable',
-      items: [
-        longItem,
-        {
-          name: `sub-${LONG_FILE}`, uri: 'file:///D:/x/sub/', kind: 'directory', is_link: true,
-          size_bytes: null, modified_at: null, attrs, item_index: 1,
-        },
-      ],
-    });
+    const longFolder = {
+      name: `sub-${LONG_FILE}`, uri: 'file:///D:/x/sub/', kind: 'directory' as const, is_link: true,
+      size_bytes: null, modified_at: null, attrs, item_index: 1,
+    };
+    vi.spyOn(explorerClient, 'snapshotWindow').mockImplementation(async id => ({
+      snapshot_id: id, offset: 0, total_known: 2, view_total: id === 10 ? 1 : 2,
+      status: 'complete' as const, sort_state: 'stable' as const,
+      items: id === 10 ? [longFolder] : [longItem, longFolder],
+    }));
     vi.spyOn(explorerClient, 'locations').mockResolvedValue({
       locations: [{ kind: 'documents', uri: 'file:///D:/docs/' }],
       volumes: [{ uri: 'file:///D:/', label: LONG_VALUE, total_bytes: null, free_bytes: null }], volume_generation: 0,
@@ -2811,7 +2824,8 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       expect(explorerClient.snapshotLocate).toHaveBeenLastCalledWith(9, '', expect.objectContaining({
         prefix: 'r', filterQuery: '',
       }));
-      expect(explorerClient.snapshotWindow).not.toHaveBeenCalled();
+      // Only independent sidebar reads are allowed; locating must not pull list rows.
+      expect(vi.mocked(explorerClient.snapshotWindow).mock.calls.every(([id]) => id === 10)).toBe(true);
       assertNoLayoutViolations();
       const input = screen.getByTestId('explorer-filter-input');
       fireEvent.change(input, { target: { value: LONG_FILE } });
@@ -2844,6 +2858,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       // Closing the file pane would reflow the grid. While the pointer gesture
       // settles, the long selected directory and previous file share the pane.
       const directoryCard = screen.getAllByTestId('explorer-grid-item')[1];
+      expect(pointerDrag(screen.getAllByTestId('explorer-grid-item')[0], directoryCard, 'escape')).toBe(directoryCard);
       fireEvent.click(directoryCard, { detail: 1 });
       expect(directoryCard).toHaveAttribute('aria-selected', 'true');
       expect(screen.getByTestId('explorer-preview')).toHaveTextContent(LONG_FILE);
@@ -2942,6 +2957,281 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     );
     expect(screen.getByTestId('explorer-split-target-primary')).toHaveTextContent(LONG_FILE);
     assertNoLayoutViolations();
+    document.documentElement.dir = 'ltr';
+  });
+
+  it.each([['de', 'ltr'], ['fr', 'rtl']])('P2-F lightweight editor keeps diagnostics and markdown preview inside (%s, %s)', async (locale, dir) => {
+    document.documentElement.dir = dir;
+    clearAllEditorSessionCaches();
+    vi.spyOn(editorClient, 'validateConfig').mockResolvedValue({
+      valid: false,
+      diagnostics: [
+        { line: 1, column: 1, severity: 'error', code: 'toml_table', message: LONG_VALUE },
+      ],
+    });
+    vi.spyOn(editorClient, 'renderMarkdownPreview').mockResolvedValue({
+      html: `<h1 data-source-line="1">${LONG_ID}</h1><p data-source-line="3">${LONG_WORDS}</p>`,
+      block_count: 2,
+    });
+    const { unmount } = await renderWithI18n(
+      <div className="flex h-[600px] w-[900px] min-w-0 flex-col overflow-hidden">
+        <LightweightTextEditor
+          viewId={`lg-ed-${locale}`}
+          draftId={`lg-draft-${locale}`}
+          initialUri={`file:///D:/samples/${LONG_FILE}.md`}
+          initialTitle={`${LONG_FILE}.md`}
+          initialContent={`# ${LONG_ID}\n\n${LONG_WORDS}\n`}
+          initialEncoding="utf8"
+          initialLineEnding="lf"
+        />
+      </div>,
+      locale,
+    );
+    await screen.findByTestId('lightweight-text-editor');
+    fireEvent.click(screen.getByTestId('editor-find-btn'));
+    await screen.findByTestId('editor-search-panel');
+    fireEvent.click(screen.getByTestId('editor-md-preview-toggle'));
+    await screen.findByTestId('editor-md-preview');
+    fireEvent.click(screen.getByTestId('editor-more-menu-btn'));
+    fireEvent.click(screen.getByTestId('editor-transforms-toggle'));
+    await screen.findByTestId('editor-transforms-list');
+    assertNoLayoutViolations();
+    unmount();
+    clearAllEditorSessionCaches();
+    document.documentElement.dir = 'ltr';
+  });
+
+  it.each([true, false])('keeps long nested list items inside a narrow canvas block (editing=%s)', async editing => {
+    await renderWithI18n(
+      <div dir="rtl" className="flex w-[180px] min-w-0 flex-col">
+        <RichTextBlock pageId="list" editing={editing} onChangePayload={vi.fn()} onExitEdit={vi.fn()}
+          payloadJson={JSON.stringify({ text: `1. ${LONG_FILE}\n    1. ${LONG_KEY}\n        - ${LONG_ID}\n2. ${LONG_WORDS}` })} />
+      </div>,
+    );
+    const root = screen.getByTestId(editing ? 'canvas-block-textarea' : 'canvas-richtext-rendered');
+    expect(root.querySelector('ol ol ul li')?.textContent).toBe(LONG_ID);
+    assertNoLayoutViolations();
+  });
+
+  it.each([['de', 'ltr'], ['fr', 'rtl']])('P2-F notes canvas keeps long tree titles, cards and search bar inside (%s, %s)', async (locale, dir) => {
+    document.documentElement.dir = dir;
+    const longPage = {
+      id: 'pg-lg-1',
+      section_id: 'sec-lg-1',
+      title: LONG_FILE,
+      sort_order: 0,
+      updated_at: 1,
+    };
+    const tree = {
+      notebooks: [{ id: 'nb-lg-1', title: LONG_ID, sort_order: 0, updated_at: 1 }],
+      sections: [{ id: 'sec-lg-1', notebook_id: 'nb-lg-1', title: LONG_KEY, sort_order: 0, updated_at: 1 }],
+      pages: [longPage],
+    };
+    const snapshot = {
+      page: longPage,
+      viewport: { x: 0, y: 0, zoom: 1 },
+      blocks: [
+        {
+          id: 'b-fill', page_id: longPage.id, block_type: 'text',
+          x: 330, y: 210, w: 220, h: 140, z_index: 4,
+          payload_json: JSON.stringify({ text: LONG_FILE, bg: '#12abef' }),
+          source_uri: null, anchor_json: null, fallback_text: null, attachment_ids: [],
+          source_missing: false, schema_version: 1, updated_at: 1,
+        },
+        {
+          id: 'b-ref',
+          page_id: longPage.id,
+          block_type: 'doc_ref',
+          x: 24,
+          y: 24,
+          w: 280,
+          h: 160,
+          z_index: 1,
+          payload_json: JSON.stringify({
+            title: LONG_FILE,
+            sourceUri: LONG_URI,
+            viewerKind: 'text',
+            excerpt: LONG_VALUE,
+            lineHint: 42,
+            sourceMissing: true,
+          }),
+          source_uri: LONG_URI,
+          anchor_json: null,
+          fallback_text: null,
+          attachment_ids: [],
+          source_missing: false,
+          schema_version: 1,
+          updated_at: 1,
+        },
+        {
+          id: 'b-file',
+          page_id: longPage.id,
+          block_type: 'file',
+          x: 328,
+          y: 24,
+          w: 260,
+          h: 140,
+          z_index: 2,
+          payload_json: JSON.stringify({
+            title: LONG_FILE,
+            ext: 'jsonl',
+            sizeBytes: 9_876_543,
+            uri: LONG_URI,
+          }),
+          source_uri: LONG_URI,
+          anchor_json: null,
+          fallback_text: null,
+          attachment_ids: [],
+          source_missing: false,
+          schema_version: 1,
+          updated_at: 1,
+        },
+        {
+          id: 'b-link',
+          page_id: longPage.id,
+          block_type: 'link',
+          x: 24,
+          y: 210,
+          w: 280,
+          h: 140,
+          z_index: 3,
+          payload_json: JSON.stringify({
+            url: `https://example.com/${LONG_ID}`,
+            title: LONG_KEY,
+            note: LONG_WORDS,
+          }),
+          source_uri: null,
+          anchor_json: null,
+          fallback_text: null,
+          attachment_ids: [],
+          source_missing: false,
+          schema_version: 1,
+          updated_at: 1,
+        },
+      ],
+      edges: [],
+    };
+    vi.spyOn(notesClient, 'listTree').mockResolvedValue(tree);
+    vi.spyOn(notesClient, 'loadPage').mockResolvedValue(snapshot);
+    vi.spyOn(notesClient, 'savePagePatch').mockResolvedValue();
+    const { unmount } = await renderWithI18n(
+      <div className="flex h-[600px] w-[960px] min-w-0 flex-col overflow-hidden">
+        <NotesCanvasWorkspace viewId={`lg-canvas-${locale}`} initialPageId={longPage.id} />
+      </div>,
+      locale,
+    );
+    await screen.findByTestId('notes-canvas-stage');
+    const block = await screen.findByTestId('canvas-block-text');
+    fireEvent.mouseDown(block, { button: 0, clientX: 344, clientY: 228 });
+    fireEvent.mouseUp(block, { button: 0, clientX: 344, clientY: 228 });
+    fireEvent.click(await screen.findByTestId('richtext-bg-custom'));
+    expect(screen.getByTestId('richtext-bg-hex')).toHaveValue('#12ABEF');
+    assertNoLayoutViolations();
+    fireEvent.keyDown(screen.getByTestId('canvas-block-textarea'), { key: 'Escape' });
+    expect(screen.queryByTestId('richtext-bg-menu')).toBeNull();
+    fireEvent.blur(screen.getByTestId('canvas-block-textarea'));
+    fireEvent.click(screen.getByTestId('canvas-add-table-btn'));
+    const firstCell = await screen.findByTestId('canvas-table-cell-0-0');
+    fireEvent.paste(firstCell, { clipboardData: { getData: () => Array(27).fill(LONG_VALUE).join('\t') } });
+    expect(await screen.findByTestId('canvas-notice-error')).toBeInTheDocument();
+    fireEvent.change(firstCell, { target: { value: LONG_VALUE } });
+    for (let row = 0; row < 3; row++) {
+      fireEvent.keyDown(screen.getByTestId(`canvas-table-cell-${row}-0`), { key: 'Enter' });
+    }
+    const fourthCell = await screen.findByTestId('canvas-table-cell-3-0');
+    expect(fourthCell).toHaveFocus();
+    assertNoLayoutViolations();
+    fireEvent.keyDown(fourthCell, { key: 'Escape' });
+    fireEvent.click(screen.getByTestId('canvas-search-btn'));
+    await screen.findByTestId('canvas-search-bar');
+    fireEvent.change(screen.getByTestId('canvas-search-input'), { target: { value: LONG_URI } });
+    fireEvent.click(screen.getByTestId('canvas-minimap-toggle'));
+    expect(screen.getByTestId('canvas-minimap')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('canvas-zoom-reset-btn'));
+    expect(screen.getByTestId('canvas-zoom-reset-btn')).toHaveAttribute('aria-expanded', 'true');
+    assertNoLayoutViolations();
+    unmount();
+    document.documentElement.dir = 'ltr';
+  });
+
+  it.each([
+    { locale: 'de', dir: 'ltr' as const },
+    { locale: 'fr', dir: 'rtl' as const },
+  ])('EditorRecoveryBanner multi-draft list with long titles and previews ($locale / $dir)', async ({ locale, dir }) => {
+    document.documentElement.dir = dir;
+    const { unmount } = await renderWithI18n(
+      <div className="flex w-[640px] min-w-0 flex-col overflow-hidden">
+        <EditorRecoveryBanner
+          recoveries={[
+            {
+              draft_id: 'rec-lg-1',
+              title: LONG_FILE,
+              updated_at_ms: 1735478400000,
+              preview: LONG_WORDS,
+            },
+            {
+              draft_id: 'rec-lg-2',
+              title: `${LONG_KEY}.md`,
+              updated_at_ms: 1735474800000,
+              preview: LONG_VALUE,
+            },
+          ]}
+          busy={false}
+          locale={locale}
+          onRestore={vi.fn()}
+          onDiscard={vi.fn()}
+        />
+      </div>,
+      locale,
+    );
+    expect(screen.getByTestId('editor-recovery-banner')).toBeInTheDocument();
+    assertNoLayoutViolations();
+    fireEvent.click(screen.getByTestId('editor-recovery-list-toggle'));
+    expect(screen.getAllByTestId('editor-recovery-item')).toHaveLength(2);
+    assertNoLayoutViolations();
+    unmount();
+    document.documentElement.dir = 'ltr';
+  });
+
+  it.each([
+    { locale: 'de', dir: 'ltr' as const },
+    { locale: 'fr', dir: 'rtl' as const },
+  ])('EditorFormatBar and table picker stay bounded in narrow viewports ($locale / $dir)', async ({ locale, dir }) => {
+    document.documentElement.dir = dir;
+    const { unmount } = await renderWithI18n(
+      <div className="flex w-[420px] min-w-0 flex-col overflow-hidden">
+        <EditorFormatBar
+          activeFormat={{
+            blockStyle: 'h2',
+            listKind: 'bullet',
+            bold: true,
+            italic: false,
+            strike: true,
+            code: false,
+          }}
+          onBlockStyle={vi.fn()}
+          onList={vi.fn()}
+          onIndent={vi.fn()}
+          onOutdent={vi.fn()}
+          onBold={vi.fn()}
+          onItalic={vi.fn()}
+          onStrike={vi.fn()}
+          onInsertLink={vi.fn()}
+          onInsertTable={vi.fn()}
+          onClearFormatting={vi.fn()}
+        />
+      </div>,
+      locale,
+    );
+    expect(screen.getByTestId('editor-format-bar')).toBeInTheDocument();
+    assertNoLayoutViolations();
+    fireEvent.click(screen.getByTestId('editor-fmt-link-btn'));
+    expect(screen.getByTestId('editor-fmt-link-popover')).toBeInTheDocument();
+    assertNoLayoutViolations();
+    fireEvent.click(screen.getByTestId('editor-fmt-table-btn'));
+    expect(screen.getByTestId('editor-fmt-table-popover')).toBeInTheDocument();
+    assertNoLayoutViolations();
+    unmount();
     document.documentElement.dir = 'ltr';
   });
 });

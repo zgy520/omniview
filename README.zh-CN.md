@@ -4,7 +4,7 @@
 
 <p align="center">
   <strong>在一个窗口中阅读 PDF、电子书、Office 文档、图片和大日志。</strong><br/>
-  OmniView 是基于 Rust 和 Tauri v2 的开源本地文件查看器，面向 Windows 10/11 x64，安装包约 7.1 MB。
+  OmniView 是基于 Rust 和 Tauri v2 的开源本地文件查看器，面向 Windows 10/11 x64。
 </p>
 
 <p align="center">
@@ -46,7 +46,8 @@
 
 ## 核心亮点
 
-- **轻量启动**：复用 Windows 系统 WebView2，内置轻量 `pdfium.dll` 的完整安装包仅约 **7.1 MB**，冷启动毫秒级可交互，空载内存低。
+- **开发分支（未包含在 v0.4.0）**：管理文件，按 `Ctrl+E` 编辑支持的文本，或在文档旁打开无限画布做笔记。已有文件默认只读。
+- **轻量安装**：复用 Windows 系统 WebView2，随包内置 `pdfium.dll`。
 - **多格式只读查看**：开箱即用支持 **PDF、EPUB、Office (DOCX / XLSX / PPTX)、图片、Markdown、代码与 100 MB+ 大文本/日志**，无需安装 LibreOffice 或重型运行时。
 - **屏幕截图与标注（`Alt+Shift+S`）**：软件内随时按 `Alt+Shift+S` 截图（可在设置中按需开启系统级全局热键与托盘驻留，首次启动默认不注册全局热键、关闭直接退出），支持框选微调、智能贴边、矩形/箭头/画笔/荧光笔/马赛克/文字标注、撤销重做、复制到剪贴板与保存 PNG。
 - **按格式调整视图**：在顶部视图菜单或 `Ctrl+K` 命令面板中选择 PDF 适宽/适页、图片适宽/适窗、Markdown/DOCX 版心宽度或代码/日志自动折行，也可在设置中指定默认模式。
@@ -98,6 +99,8 @@ OmniView/
 ├── crates/
 │   ├── omniview-core/               # 核心 Trait、ResourceUri、AnchorCoordinate、AppError
 │   ├── omniview-engine/             # 无头业务编排门面
+│   ├── omniview-editor-text/        # 文本编辑、保存与草稿恢复
+│   ├── omniview-notes/              # 自由记事、受管附件与导出
 │   ├── omniview-vfs/                # 统一 URI 路由与 VFS 适配边界
 │   ├── omniview-storage/            # SQLite (WAL) 持久化、迁移器与同步演进底座
 │   ├── omniview-plugin-host/        # 插件清单校验与 SHA-256 验签框架
@@ -106,7 +109,7 @@ OmniView/
 ├── locales/                         # 数据驱动 7 语种词典包与 manifest.json
 ├── scripts/                         # 构建辅助脚本（含校验版 PDFium 下载脚本）
 ├── tests/                           # Python 测试样本生成器与架构/性能门禁脚本
-└── docs/                            # 架构契约、操作指南与 Phase 1 开发优化总表
+└── docs/                            # 架构契约、操作指南与阶段总表
 ```
 
 权威接口见 [架构契约](docs/architecture.md)，各格式的现有功能与快捷键见 [操作指南](docs/core-operations.md)。
@@ -118,8 +121,8 @@ OmniView/
 ### 环境要求
 
 - **OS**：Windows 10/11 (x64)
-- **Rust**：稳定版工具链（Edition 2021+）
-- **Node.js**：20+ 与 **pnpm**
+- **Rust**：按 `rust-toolchain.toml` 固定工具链
+- **Node.js**：22.13+ 与 **pnpm**
 - **Python 3**：用于下载校验 `pdfium.dll` 及生成测试样本（不打包进发布产物）
 
 ### 本地开发
@@ -168,7 +171,7 @@ python tests/scripts/check_architecture.py
 
 ## 演进路线
 
-当前聚焦只读查看体验。所有功能与优化的优先级、任务状态和验收标准统一维护在 [Phase 1 开发与优化总表](docs/phase1-roadmap.md#order)。
+当前优先级、任务状态和验收标准见 [Phase 2 总表](docs/phase2-roadmap.md#order)，只读阶段历史见 [Phase 1 总表](docs/phase1-roadmap.md#order)。
 
 ---
 

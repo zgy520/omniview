@@ -2,6 +2,12 @@
 
 import type { EngineEvent } from '../core';
 
+export type OsFileDropPayload = { uris: Array<string>, x: number, y: number, };
+
+export type OsFileClipboardPayload = { mode: string, uris: Array<string>, };
+
+export type ExplorerWriteOsFileClipboardArgs = { uris: Array<string>, isCut: boolean, };
+
 export type TrayLabels = { tooltip: string, open: string, snapshot: string, quit: string, };
 
 export type OpenExternalUrlArgs = { url: string, };
@@ -32,6 +38,8 @@ export type WindowCheckWriteGuardArgs = { windowId: string, tabKey: string, epoc
 
 export type WindowUpdateDemandArgs = { windowId: string, focusedDocId: number | null, visibleDocIds: Array<number>, };
 
+export type WindowReportQuitReadyArgs = { accepted: boolean, };
+
 export type PendingHandoff = { token: string, tab_key: string, doc_id: number, source_window_id: string, target_window_id: string, epoch: number, };
 
 export type AggregatedDemand = { focused_doc_id: number | null, visible_doc_ids: Array<number>, };
@@ -41,6 +49,10 @@ export type TraySetLabelsArgs = { labels: TrayLabels, };
 export type RemoteImageAllowHostArgs = { docId: number, host: string, };
 
 export type RemoteImageRevokeDocArgs = { docId: number, };
+
+export type EditorPickSaveUriArgs = { defaultName: string, };
+
+export type NotesPickExportOvnoteUriArgs = { defaultName: string | null, };
 
 export type UpdateCheckStatus = "update_available" | "up_to_date" | "unsupported";
 
@@ -58,6 +70,8 @@ export type DesktopSystemCommandMap = {
   "explorer_watch_directory": { request: ExplorerWatchDirectoryArgs; response: boolean };
   "explorer_unwatch_directory": { request: ExplorerUnwatchDirectoryArgs; response: null };
   "explorer_pasted_location": { request: undefined; response: string | null };
+  "explorer_write_os_file_clipboard": { request: ExplorerWriteOsFileClipboardArgs; response: null };
+  "explorer_read_os_file_clipboard": { request: undefined; response: OsFileClipboardPayload | null };
   "open_with_default_app": { request: OpenWithDefaultAppArgs; response: null };
   "window_minimize": { request: undefined; response: null };
   "window_toggle_maximize": { request: undefined; response: boolean };
@@ -73,10 +87,15 @@ export type DesktopSystemCommandMap = {
   "window_update_demand": { request: WindowUpdateDemandArgs; response: AggregatedDemand };
   "tray_set_labels": { request: TraySetLabelsArgs; response: null };
   "tray_destroy": { request: undefined; response: null };
+  "tray_defer_quit": { request: undefined; response: null };
+  "window_request_quit": { request: undefined; response: boolean };
+  "window_report_quit_ready": { request: WindowReportQuitReadyArgs; response: boolean };
   "remote_image_allow_host": { request: RemoteImageAllowHostArgs; response: null };
   "explorer_preview_restore_focus": { request: undefined; response: boolean };
   "remote_image_revoke_doc": { request: RemoteImageRevokeDocArgs; response: null };
   "app_check_update": { request: undefined; response: UpdateCheckResult };
+  "editor_pick_save_uri": { request: EditorPickSaveUriArgs; response: string | null };
+  "notes_pick_export_ovnote_uri": { request: NotesPickExportOvnoteUriArgs; response: string | null };
 };
 export const DESKTOP_SYSTEM_COMMANDS = {
   pickFileUri: "pick_file_uri",
@@ -90,6 +109,8 @@ export const DESKTOP_SYSTEM_COMMANDS = {
   explorerWatchDirectory: "explorer_watch_directory",
   explorerUnwatchDirectory: "explorer_unwatch_directory",
   explorerPastedLocation: "explorer_pasted_location",
+  explorerWriteOsFileClipboard: "explorer_write_os_file_clipboard",
+  explorerReadOsFileClipboard: "explorer_read_os_file_clipboard",
   openWithDefaultApp: "open_with_default_app",
   windowMinimize: "window_minimize",
   windowToggleMaximize: "window_toggle_maximize",
@@ -105,15 +126,21 @@ export const DESKTOP_SYSTEM_COMMANDS = {
   windowUpdateDemand: "window_update_demand",
   traySetLabels: "tray_set_labels",
   trayDestroy: "tray_destroy",
+  trayDeferQuit: "tray_defer_quit",
+  windowRequestQuit: "window_request_quit",
+  windowReportQuitReady: "window_report_quit_ready",
   remoteImageAllowHost: "remote_image_allow_host",
   remoteImageRevokeDoc: "remote_image_revoke_doc",
   explorerPreviewRestoreFocus: "explorer_preview_restore_focus",
   appCheckUpdate: "app_check_update",
+  editorPickSaveUri: "editor_pick_save_uri",
+  notesPickExportOvnoteUri: "notes_pick_export_ovnote_uri",
 } as const;
 
 export const DESKTOP_EVENTS = {
   engineEvent: "omniview://engine-event",
   openExternalUri: "omniview://open-external-uri",
+  osFileDrop: "omniview://os-file-drop",
   explorerPreviewUri: "omniview://explorer-preview-uri",
   directoryChanged: "omniview://directory-changed",
   dragState: "omniview://drag-state",
@@ -125,6 +152,7 @@ export const DESKTOP_EVENTS = {
 export type DesktopEventPayloadMap = {
   "omniview://engine-event": EngineEvent;
   "omniview://open-external-uri": string;
+  "omniview://os-file-drop": OsFileDropPayload;
   "omniview://explorer-preview-uri": string;
   "omniview://directory-changed": string;
   "omniview://drag-state": boolean;

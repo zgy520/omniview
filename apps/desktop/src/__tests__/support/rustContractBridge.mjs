@@ -2,6 +2,9 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { readFile, writeFile, unlink } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 
 export async function startRustContractBridge(target = 'core', cwd = resolve(process.cwd(), '../..')) {
   const desktop = target === 'desktop';
@@ -48,6 +51,18 @@ export async function startRustContractBridge(target = 'core', cwd = resolve(pro
   try { await ready; } finally { clearTimeout(timer); }
   return {
     fixtures,
+    async editorFrame(command, data) {
+      const frame = randomUUID();
+      const path = fileURLToPath(new URL(`cache/editor-${frame}`, fixtures.unicode));
+      await writeFile(path, data, { flag: 'wx' });
+      try {
+        await this.request(command, { frame });
+        const result = await readFile(path);
+        return result.buffer.slice(result.byteOffset, result.byteOffset + result.byteLength);
+      } finally {
+        await unlink(path);
+      }
+    },
     request(command, args) {
       return new Promise((resolveRequest, rejectRequest) => {
         const id = ++sequence;

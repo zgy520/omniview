@@ -301,9 +301,11 @@ export function useEpubContentInteractions({
     }
     // The menu is drawn by the app, over the frame.
     const point = toTopClientPoint(article, clientX, clientY);
+    const resolvedSpineIndex = Number(article.dataset.epubSpine ?? spineIndex);
     setSelectionMenu({
-      bookmark: block && article.contains(block) ? captureBookmark({article, spineIndex: Number(article.dataset.epubSpine ?? spineIndex),
+      bookmark: block && article.contains(block) ? captureBookmark({article, spineIndex: resolvedSpineIndex,
         chapterTitle: article.dataset.epubTitle ?? chapter?.title, blockIndex: blk, charOffset}, selectedText) : null,
+      spineIndex: Number.isFinite(resolvedSpineIndex) ? resolvedSpineIndex : spineIndex,
       chapterTitle: article.dataset.epubTitle ?? chapter?.title,
       x: point.x,
       y: point.y,

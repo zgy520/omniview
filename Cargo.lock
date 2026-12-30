@@ -2835,6 +2835,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "omniview-editor-text"
+version = "0.4.0"
+dependencies = [
+ "ammonia",
+ "blake3",
+ "chardetng",
+ "encoding_rs",
+ "math-core",
+ "omniview-core",
+ "pulldown-cmark",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "omniview-engine"
 version = "0.4.0"
 dependencies = [
@@ -2848,6 +2865,7 @@ dependencies = [
  "serde_json",
  "ts-rs",
  "uuid",
+ "zip",
 ]
 
 [[package]]
@@ -2884,6 +2902,18 @@ dependencies = [
  "omniview-wiring",
  "serde_json",
  "uuid",
+]
+
+[[package]]
+name = "omniview-notes"
+version = "0.4.0"
+dependencies = [
+ "blake3",
+ "omniview-core",
+ "serde",
+ "serde_json",
+ "uuid",
+ "zip",
 ]
 
 [[package]]
@@ -3003,8 +3033,10 @@ name = "omniview-wiring"
 version = "0.4.0"
 dependencies = [
  "omniview-core",
+ "omniview-editor-text",
  "omniview-engine",
  "omniview-ext-text-insights",
+ "omniview-notes",
  "omniview-plugin-host",
  "omniview-vfs",
  "omniview-viewer-epub",

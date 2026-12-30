@@ -271,7 +271,7 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
     const docSpecific = within(docBar).getByTestId('docbar-specific-group');
     const source = await within(docSpecific).findByRole('button', { name: 'Switch to source view' });
     const iconTools = docSpecific.querySelectorAll('.ov-md-tool');
-    expect(iconTools).toHaveLength(3);
+    expect(iconTools).toHaveLength(4);
     for (const button of iconTools) {
       expect(button.querySelector('svg')).not.toBeNull();
       expect(button.textContent).toBe('');
