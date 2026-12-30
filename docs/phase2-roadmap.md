@@ -3,10 +3,10 @@
 <a id="order"></a>
 ## 当前工作 · 2026-12-30
 
-Phase 2 进入合并准备。当前批准范围：同步 `master` 到开发分支、工程契约与文档更新、合并前代码复审、应用内文件拖放和测试稳定性修复。下方按日期保留各包原始结果；[只读阶段](phase1-roadmap.md#order)未验收项不自动结转为通过。
+Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按日期保留各包原始结果；[只读阶段](phase1-roadmap.md#order)未验收项不自动结转为通过。
 
 - 进度：`e8b7f816` 归档 QA 和存储验证，`955dcdd1` 同步 v0.4.0 发布记录并解决文档冲突。原 677 项编号保留，新增 `QA-06:5`。ADR-026/027 已接受；ADR-023～025 记录已实施范围，草案及 ADR-025 §2.7 待确认部分不代签。
-- 后续：[P2-51](#phase2-merge-candidate-1230) 已同步远端画布修复，通过自动化回归和包体检查。Windows 策略阻止本次候选启动，原生性能、桌面升级、[19 项人工验收](manual-qa.md#ai-merge)及[正式切换条件](#merge-checklist)待完成。维持开发标识，合入主线和发布另行确认。
+- [P2-51](#phase2-merge-candidate-1230)（`521b353c`）已通过自动化回归和隔离包体检查。用户确认 [19 项 Windows 验收](manual-qa.md#phase2-package-d)通过，已完成[正式切换条件](#merge-checklist)。冷启动、空载 RSS 仍缺本次原生基准，发布另行确认。
 
 <a id="phase2-merge-candidate-1230"></a>
 ### P2-51 · 合并前修复与候选复测（2026-12-30，自动化通过，待 Windows 验收）
@@ -238,8 +238,10 @@ flowchart TB
 <a id="merge-checklist"></a>
 ### 合并主线前必做清单（Merge-Time Checklist）
 
-- [ ] 将 `apps/desktop/src-tauri/tauri.conf.json` 中的 `"identifier": "com.omniview.phase2"` 恢复为 `"identifier": "com.omniview.desktop"`（开发分支保持隔离以免触碰主线 `V006` 数据库；恢复前须确认 Windows `V006 → V007 → V008` 真机升级 QA 已通过并留有备份）。
-- [ ] 完成 [docs/manual-qa.md](manual-qa.md) 中 `P2-12` ~ `P2-15` 全部 Windows 实机 QA 勾选，尤其回收站、`Linked` 大视频 206 Range、多窗口退出与 `.ovnote` 往返。
+- [x] 将 `apps/desktop/src-tauri/tauri.conf.json` 中的 `"identifier": "com.omniview.phase2"` 恢复为 `"identifier": "com.omniview.desktop"`（恢复前确认 Windows `V006 → V007 → V008` 真机升级 QA 已通过并留有备份）。
+- [x] 完成 [docs/manual-qa.md](manual-qa.md#phase2-package-d) 中 `P2-12` ~ `P2-15` 全部 Windows 实机 QA 勾选，尤其回收站、`Linked` 大视频 206 Range、多窗口退出与 `.ovnote` 往返。
+
+**2026-12-30 正式标识切换**：用户确认 19/19 通过（含 P2-15:5）。确认进程退出后，已在本机独立备份正式 `data` 目录，含 `device.id`，7 个文件共 5,652,362 B，逐文件 SHA-256 一致。切换后 Tauri 配置与 `95c04efa` 完全一致；`cargo test --locked -p omniview-desktop --features ipc-contract --quiet` 120 通过、7 默认忽略。此次仅恢复桌面标识，不在构建时启动正式应用或改写正式库。开发资料仍隔离，后续 QA 构建须显式覆盖标识。
 
 <a id="storage-upgrade-1229"></a>
 **2026-12-29 · P2-15:5 数据库兼容核定（Windows 存储层通过，桌面升级待验）**
