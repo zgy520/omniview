@@ -1114,6 +1114,16 @@ export const canvas = [
         return b1.y === ${beforeGrowth.y1} && b2.y === ${beforeGrowth.y2} && bf.h === ${beforeGrowth.fh};
       })()`);
 
+      // Double-click inside frame without typing, then click elsewhere -> no lingering placeholder box.
+      const beforeEmptyDouble = await ui.read(`all('[data-testid=canvas-block-text]').length`);
+      const ephemSpot = at(320, 208);
+      await app.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...ephemSpot, button: 'left', clickCount: 2 });
+      await app.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...ephemSpot, button: 'left', clickCount: 2 });
+      await ui.wait(`active() === id('canvas-block-textarea')`);
+      await app.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...ephemSpot, button: 'left', clickCount: 1 });
+      await app.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...ephemSpot, button: 'left', clickCount: 1 });
+      await ui.expect('empty double-clicked text box inside frame is discarded', `!id('canvas-block-textarea') && all('[data-testid=canvas-block-text]').length === ${beforeEmptyDouble}`);
+
       // P2-58: dragging newly created editing text, table, and frame via external drag handles.
       const emptySpot = at(680, 120);
       await app.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...emptySpot, button: 'left', clickCount: 1 });

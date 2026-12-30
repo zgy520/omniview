@@ -490,7 +490,13 @@ export function CanvasViewportStage({
   const activeAnchorRef = useRef<{ wx: number; wy: number; seq: number } | null>(null);
   const lastPointerWorldRef = useRef<{ wx: number; wy: number } | null>(null);
   const ephemeralTextBlockIdRef = useRef<string | null>(null);
+  const ephemeralExpandedFrameRef = useRef<{ blockId: string; frameId: string; prevH: number } | null>(null);
   const ephemeralLinkBlockIdRef = useRef<string | null>(null);
+  const restoreEphemeralFrame = useCallback((list: CanvasBlockDto[], blockId: string): CanvasBlockDto[] => {
+    const expanded = ephemeralExpandedFrameRef.current;
+    if (!expanded || expanded.blockId !== blockId) return list;
+    return list.map((b) => (b.id === expanded.frameId ? { ...b, h: expanded.prevH } : b));
+  }, []);
   const activeTextEditorRef = useRef<RichTextEditorHandle | null>(null);
   const activeTableUndoRef = useRef<TableUndoHandle | null>(null);
   const discardEphemeralBlockIfEmptyRef = useRef<(blockId?: string | null) => { wx: number; wy: number } | null>(() => null);
@@ -569,10 +575,13 @@ export function CanvasViewportStage({
     const prev = lastSavedRef.current;
     const ephemId = ephemeralTextBlockIdRef.current;
     const ephemLinkId = ephemeralLinkBlockIdRef.current;
-    const curBlocks = blocksRef.current.filter((b) => {
+    let filteredEmptyEphemText = false;
+    const rawBlocks = blocksRef.current.filter((b) => {
       if (b.id === ephemId && b.block_type === 'text') {
         const p = parseTextPayload(b.payload_json);
-        return p.text.trim() !== '' || (p.bg ?? 'default') !== 'default';
+        const keep = p.text.trim() !== '' || (p.bg ?? 'default') !== 'default';
+        if (!keep) filteredEmptyEphemText = true;
+        return keep;
       }
       if (b.id === ephemLinkId && b.block_type === 'link') {
         const p = parseLinkPayload(b.payload_json);
@@ -580,6 +589,8 @@ export function CanvasViewportStage({
       }
       return true;
     });
+    const curBlocks =
+      filteredEmptyEphemText && ephemId ? restoreEphemeralFrame(rawBlocks, ephemId) : rawBlocks;
     const curEdges = edgesRef.current;
     const curVp = viewportRef.current;
 
@@ -771,6 +782,7 @@ export function CanvasViewportStage({
       };
       userGrowBlockIdsRef.current.clear();
       coalescedGrowSnapshotBlockRef.current = null;
+      ephemeralExpandedFrameRef.current = null;
       setEditingBlockId(null);
       commitBlocks(next.blocks);
       commitEdges(next.edges);
@@ -879,14 +891,27 @@ export function CanvasViewportStage({
       const block = blocksRef.current.find((b) => b.id === id);
       if (!block) {
         ephemeralTextBlockIdRef.current = null;
+        if (ephemeralExpandedFrameRef.current?.blockId === id) {
+          ephemeralExpandedFrameRef.current = null;
+        }
         return null;
       }
       const payload = parseTextPayload(block.payload_json);
       if (payload.text.trim() === '' && (payload.bg ?? 'default') === 'default') {
         const pos = { wx: block.x, wy: block.y };
+        const expanded = ephemeralExpandedFrameRef.current;
         ephemeralTextBlockIdRef.current = null;
+        if (expanded?.blockId === id) {
+          ephemeralExpandedFrameRef.current = null;
+        }
         // A paste can push history before React commits the removal.
-        commitBlocks((prev) => prev.filter((b) => b.id !== id));
+        commitBlocks((prev) => {
+          const without = prev.filter((b) => b.id !== id);
+          if (expanded?.blockId === id) {
+            return without.map((b) => (b.id === expanded.frameId ? { ...b, h: expanded.prevH } : b));
+          }
+          return without;
+        });
         setSelectedBlockIds((prev) => {
           if (!prev.has(id)) return prev;
           const next = new Set(prev);
@@ -1014,6 +1039,9 @@ export function CanvasViewportStage({
       if (opts?.ephemeral && blockType === 'link') {
         ephemeralLinkBlockIdRef.current = id;
       }
+      if (opts?.ephemeral && blockType === 'text') {
+        ephemeralTextBlockIdRef.current = id;
+      }
       // A pending page switch can flush in the same microtask, before React renders.
       commitBlocks((prev) => [...prev, block]);
       setSelectedBlockIds(new Set([id]));
@@ -1039,12 +1067,20 @@ export function CanvasViewportStage({
         // the pre-creation state so Undo removes it cleanly.
         if (editSnapshotBlockRef.current !== blockId) {
           historyRef.current.push({
-            blocks: blocksRef.current.filter((item) => item.id !== blockId),
+            blocks: restoreEphemeralFrame(
+              blocksRef.current.filter((item) => item.id !== blockId),
+              blockId,
+            ),
             edges: edgesRef.current,
           });
           setHistoryVersion((v) => v + 1);
         }
-        if (ephemeralTextBlockIdRef.current === blockId) ephemeralTextBlockIdRef.current = null;
+        if (ephemeralTextBlockIdRef.current === blockId) {
+          ephemeralTextBlockIdRef.current = null;
+          if (ephemeralExpandedFrameRef.current?.blockId === blockId) {
+            ephemeralExpandedFrameRef.current = null;
+          }
+        }
         if (ephemeralLinkBlockIdRef.current === blockId) ephemeralLinkBlockIdRef.current = null;
         editSnapshotBlockRef.current = blockId;
       } else if (editingBlockId === blockId) {
@@ -1090,7 +1126,7 @@ export function CanvasViewportStage({
       commitBlocks(apply);
       scheduleSave();
     },
-    [commitBlocks, editingBlockId, markUserGrowBlock, pushHistory, scheduleSave],
+    [commitBlocks, editingBlockId, markUserGrowBlock, pushHistory, restoreEphemeralFrame, scheduleSave],
   );
 
   const appendInlineImage = useCallback(
@@ -1152,7 +1188,10 @@ export function CanvasViewportStage({
           historyRef.current.push({
             blocks:
               ephemeralTextBlockIdRef.current === blockId
-                ? prev.filter((item) => item.id !== blockId)
+                ? restoreEphemeralFrame(
+                    prev.filter((item) => item.id !== blockId),
+                    blockId,
+                  )
                 : prev,
             edges: edgesRef.current,
           });
@@ -1180,7 +1219,7 @@ export function CanvasViewportStage({
       }
     }
     commitBlocks(next);
-  }, [commitBlocks, isUserGrowingBlock, scheduleSave]);
+  }, [commitBlocks, isUserGrowingBlock, restoreEphemeralFrame, scheduleSave]);
 
   const handleAutoSize = useCallback(
     (blockId: string, w: number, h: number, anchorCenter = false) => {
@@ -1475,6 +1514,7 @@ export function CanvasViewportStage({
     const snap = latestSnapshotRef.current;
     historyRef.current.clear();
     ephemeralTextBlockIdRef.current = null;
+    ephemeralExpandedFrameRef.current = null;
     ephemeralLinkBlockIdRef.current = null;
     userGrowBlockIdsRef.current.clear();
     coalescedGrowSnapshotBlockRef.current = null;
@@ -1651,6 +1691,7 @@ export function CanvasViewportStage({
       };
       userGrowBlockIdsRef.current.clear();
       coalescedGrowSnapshotBlockRef.current = null;
+      ephemeralExpandedFrameRef.current = null;
       commitBlocks(nextBlocks);
       commitEdges(nextEdges);
       if (changedMediaIds.length > 0) bumpMediaRev(changedMediaIds);
@@ -2132,8 +2173,14 @@ export function CanvasViewportStage({
       if (ephemBlock && ephemBlock.block_type === 'text') {
         const p = parseTextPayload(ephemBlock.payload_json);
         if (p.text.trim() === '' && (p.bg ?? 'default') === 'default') {
-          effectiveBlocks = effectiveBlocks.filter((b) => b.id !== ephemId);
+          effectiveBlocks = restoreEphemeralFrame(
+            effectiveBlocks.filter((b) => b.id !== ephemId),
+            ephemId,
+          );
           ephemeralTextBlockIdRef.current = null;
+          if (ephemeralExpandedFrameRef.current?.blockId === ephemId) {
+            ephemeralExpandedFrameRef.current = null;
+          }
           discardedEphem = true;
         }
       }
@@ -2165,6 +2212,7 @@ export function CanvasViewportStage({
     }
     userGrowBlockIdsRef.current.clear();
     coalescedGrowSnapshotBlockRef.current = null;
+    ephemeralExpandedFrameRef.current = null;
     setEditingBlockId(null);
     commitBlocks(prev.blocks);
     commitEdges(prev.edges);
@@ -2172,7 +2220,7 @@ export function CanvasViewportStage({
     setSelectedEdgeId(null);
     setHistoryVersion((v) => v + 1);
     scheduleSave();
-  }, [canvasSnapshotsEqual, commitBlocks, commitEdges, scheduleSave]);
+  }, [canvasSnapshotsEqual, commitBlocks, commitEdges, restoreEphemeralFrame, scheduleSave]);
 
   const runCanvasRedo = useCallback(() => {
     const current = { blocks: blocksRef.current, edges: edgesRef.current };
@@ -2183,6 +2231,7 @@ export function CanvasViewportStage({
     if (!next) return;
     userGrowBlockIdsRef.current.clear();
     coalescedGrowSnapshotBlockRef.current = null;
+    ephemeralExpandedFrameRef.current = null;
     setEditingBlockId(null);
     commitBlocks(next.blocks);
     commitEdges(next.edges);
@@ -2207,7 +2256,13 @@ export function CanvasViewportStage({
   }, [editingBlockId, runCanvasRedo]);
 
   const createTextBlockAt = useCallback(
-    (wx: number, wy: number, targetFrame?: CanvasBlockDto | null) => {
+    (
+      wx: number,
+      wy: number,
+      targetFrame?: CanvasBlockDto | null,
+      opts?: { ephemeral?: boolean },
+    ) => {
+      discardEphemeralBlockIfEmpty();
       const frame = targetFrame ?? enclosingFrameAt(wx, wy, blocksRef.current);
       const h = 44;
       const placed = placeTextBoxWithoutOverlap(wx, wy, h, blocksRef.current, {
@@ -2221,12 +2276,22 @@ export function CanvasViewportStage({
         w: placed.w,
         h,
         edit: true,
+        ephemeral: opts?.ephemeral,
       });
       markUserGrowBlock(newId);
-      coalescedGrowSnapshotBlockRef.current = newId;
+      if (!opts?.ephemeral) {
+        coalescedGrowSnapshotBlockRef.current = newId;
+      }
       if (frame && !isBlockLocked(frame.payload_json)) {
         const neededH = Math.ceil((placed.y + h + FRAME_INNER_PAD - frame.y) / SNAP_GRID) * SNAP_GRID;
         if (neededH > frame.h) {
+          if (opts?.ephemeral) {
+            ephemeralExpandedFrameRef.current = {
+              blockId: newId,
+              frameId: frame.id,
+              prevH: frame.h,
+            };
+          }
           const now = Date.now();
           // Share the undo snapshot pushed by insertBlock so one Ctrl+Z reverts both.
           commitBlocks((prev) =>
@@ -2235,7 +2300,7 @@ export function CanvasViewportStage({
         }
       }
     },
-    [commitBlocks, insertBlock, markUserGrowBlock],
+    [commitBlocks, discardEphemeralBlockIfEmpty, insertBlock, markUserGrowBlock],
   );
 
   const addTextFromAction = useCallback(() => {
@@ -2969,7 +3034,7 @@ export function CanvasViewportStage({
         return;
       }
     }
-    createTextBlockAt(wx, wy);
+    createTextBlockAt(wx, wy, undefined, { ephemeral: true });
   };
 
   /** Draws a frame around the given blocks, or an empty one at `at`. */

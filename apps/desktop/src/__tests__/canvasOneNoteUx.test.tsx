@@ -2338,4 +2338,78 @@ describe('OneNote-style infinite canvas UX', () => {
     fireEvent.mouseUp(window, { clientX: 280, clientY: 140 });
     expect(parseFloat(frameBlock.style.left)).toBeGreaterThan(fStartX);
   });
+
+  it('discards empty double-clicked text box inside a frame and restores frame height when moving elsewhere or pressing Escape', async () => {
+    const snap: NotePageSnapshot = {
+      page: { id: 'pg-ephem-frame', section_id: 'sec-1', title: 'EphemFrame', sort_order: 0, updated_at: 100 },
+      viewport: { x: 0, y: 0, zoom: 1 },
+      blocks: [
+        {
+          id: 'fr-ephem',
+          page_id: 'pg-ephem-frame',
+          block_type: 'frame',
+          x: 40,
+          y: 40,
+          w: 500,
+          h: 120,
+          z_index: 0,
+          payload_json: JSON.stringify({ title: 'Frame', color: 'default' }),
+          attachment_ids: [],
+          file_id: null,
+          canonical_key: null,
+          source_uri: null,
+          anchor_json: null,
+          source_missing: false,
+          fallback_text: null,
+          schema_version: 1,
+          updated_at: 100,
+        },
+      ],
+      edges: [],
+    };
+    setupTreeAndPage(snap);
+    await renderWithI18n(<NotesCanvasWorkspace viewId="v-ephem-frame" />);
+    const stage = await screen.findByTestId('notes-canvas-stage');
+    const frameEl = screen.getByTestId('canvas-block-frame');
+    expect(frameEl.style.height).toBe('120px');
+
+    // 1. Double-click near bottom of frame (causes temporary frame expansion), leave without typing via Escape.
+    fireEvent.doubleClick(stage, { clientX: 80, clientY: 140 });
+    const ed1 = await screen.findByTestId('canvas-block-textarea');
+    expect(screen.getAllByTestId('canvas-block-text')).toHaveLength(1);
+    expect(parseFloat(frameEl.style.height)).toBeGreaterThan(120);
+    fireEvent.keyDown(ed1, { key: 'Escape' });
+    await waitFor(() => {
+      expect(screen.queryByTestId('canvas-block-text')).toBeNull();
+    });
+    expect(frameEl.style.height).toBe('120px');
+
+    // 2. Double-click inside frame without typing, then click blank canvas elsewhere -> discards previous empty box.
+    fireEvent.doubleClick(stage, { clientX: 80, clientY: 140 });
+    await screen.findByTestId('canvas-block-textarea');
+    expect(screen.getAllByTestId('canvas-block-text')).toHaveLength(1);
+    fireEvent.mouseDown(stage, { button: 0, clientX: 700, clientY: 200 });
+    fireEvent.mouseUp(stage, { button: 0, clientX: 700, clientY: 200 });
+    await waitFor(() => {
+      expect(screen.getAllByTestId('canvas-block-text')).toHaveLength(1);
+    });
+    expect(frameEl.style.height).toBe('120px');
+    expect(parseFloat(screen.getByTestId('canvas-block-text').style.left)).toBeGreaterThan(600);
+
+    // 3. Double-click inside frame, type real text -> promotes it, and one Ctrl+Z removes it AND restores frame height.
+    fireEvent.doubleClick(stage, { clientX: 80, clientY: 140 });
+    const ed3 = await screen.findByTestId('canvas-block-textarea');
+    ed3.textContent = 'Kept note';
+    fireEvent.input(ed3);
+    const expandedH = parseFloat(frameEl.style.height);
+    expect(expandedH).toBeGreaterThan(120);
+    fireEvent.keyDown(ed3, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByTestId('canvas-block-textarea')).toBeNull());
+    expect(screen.getAllByTestId('canvas-block-text')).toHaveLength(1);
+    fireEvent.keyDown(screen.getByTestId('notes-canvas-stage-root'), { key: 'z', ctrlKey: true });
+    await waitFor(() => {
+      expect(screen.queryByTestId('canvas-block-text')).toBeNull();
+    });
+    expect(frameEl.style.height).toBe('120px');
+  });
 });
