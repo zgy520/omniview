@@ -3654,7 +3654,7 @@ export const RichTextBlock = memo(function RichTextBlock({
       <div
         ref={containerRef}
         style={{ ...typographyStyle, ...bgStyle }}
-        className={`flex min-h-[32px] min-w-0 flex-1 flex-col rounded-xl px-2.5 py-1.5 leading-[1.65] text-[var(--ov-muted)]/60 ${vAlignClass} ${bgClass}`}
+        className={`flex min-h-[32px] min-w-0 flex-1 select-none flex-col rounded-xl px-2.5 py-1.5 leading-[1.65] text-[var(--ov-muted)]/60 ${vAlignClass} ${bgClass}`}
       >
         {t('notes.text_placeholder')}
       </div>
@@ -3666,7 +3666,7 @@ export const RichTextBlock = memo(function RichTextBlock({
       ref={containerRef}
       data-testid="canvas-richtext-rendered"
       style={{ ...typographyStyle, ...bgStyle }}
-      className={`ov-note-lists flex min-h-[32px] min-w-0 flex-1 flex-col rounded-xl px-2.5 py-1.5 leading-[1.65] text-[var(--ov-fg)] [tab-size:4] ${vAlignClass} ${bgClass}`}
+      className={`ov-note-lists flex min-h-[32px] min-w-0 flex-1 select-none flex-col rounded-xl px-2.5 py-1.5 leading-[1.65] text-[var(--ov-fg)] [tab-size:4] ${vAlignClass} ${bgClass}`}
     >
       {renderedNodes}
     </div>

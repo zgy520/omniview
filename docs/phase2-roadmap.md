@@ -8,7 +8,28 @@ Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按
 - 进度：`e8b7f816` 归档 QA 和存储验证，`955dcdd1` 同步 v0.4.0 发布记录并解决文档冲突。原 677 项编号保留，新增 `QA-06:5`。ADR-026/027 已接受；ADR-023～025 记录已实施范围，草案及 ADR-025 §2.7 待确认部分不代签。
 - [P2-51](#phase2-merge-candidate-1230)（`521b353c`）已通过自动化回归和隔离包体检查。用户确认 [19 项 Windows 验收](manual-qa.md#phase2-package-d)通过，已完成[正式切换条件](#merge-checklist)。冷启动、空载 RSS 仍缺本次原生基准，发布另行确认。
 - 架构复审后的[第 1 包稳定性修复](#phase2-stability-1)已合入 `master`，自测及 AI 实机复验通过，待用户签收。
-- 记事本评审后的[包 A 数据安全与稳定性修复](#phase2-notes-package-a)（`b40dcdae`）与[包 B 核心编辑手感重构](#phase2-notes-package-b)（`bf731972`）已提交至本地 `master`（未推送/未发布）；[包 C 交互打磨与双栏联动增强](#phase2-notes-package-c)（`cd26eed4`）与[画布全细节 E2E 审计修复](#phase2-canvas-e2e-polish)（`69345fe4`）已提交至本地 `master`（未推送/未发布）；[分区框单击收紧与文本框防重叠](#phase2-frame-no-overlap)已完成实施与自动化自测，待 Windows 人工 QA（`P2-57` 本地提交，未推送/未发布）。
+- 记事本评审后的[包 A 数据安全与稳定性修复](#phase2-notes-package-a)（`b40dcdae`）与[包 B 核心编辑手感重构](#phase2-notes-package-b)（`bf731972`）已提交至本地 `master`（未推送/未发布）；[包 C 交互打磨与双栏联动增强](#phase2-notes-package-c)（`cd26eed4`）与[画布全细节 E2E 审计修复](#phase2-canvas-e2e-polish)（`69345fe4`）已提交至本地 `master`（未推送/未发布）；[分区框单击收紧与文本框防重叠](#phase2-frame-no-overlap)（`916c4a12`、`e81c74e8`）已提交至本地 `master`（未推送/未发布）；[画布全组件拖拽手柄与交互增强](#phase2-drag-handles)已完成实施与自动化自测，待 Windows 人工 QA（`P2-58` 本地提交，未推送/未发布）。
+
+<a id="phase2-drag-handles"></a>
+### P2-58 · 画布全组件拖拽手柄与交互增强（2026-12-30，自测通过，待 Windows 人工 QA）
+
+解决新建文本框及其他组件进入编辑态后难以拖动、顶部拖柄过小并与顶部连线点重叠、非编辑态拖动易划选文字以及分区框边框/标题编辑态不便拖动的问题（零新增依赖、零迁移、零 IPC 契约变更）。[人工复验](manual-qa.md#phase2-drag-handles)。
+
+| 子项 | 修复内容 | 涉及文件 |
+| --- | --- | --- |
+| 统一外置拖拽手柄 | 为所有未锁定、非线条组件（含空新建文本框、表格、链接、图形、图片、音视频、文件、引用）提供 `36×20px` 六点外置拖柄 `canvas-block-drag-handle`，置于 `start-1.5 bottom-full mb-1.5` 并随 `--canvas-grip-scale` 缩放自适应，与顶部连线点及上边缩放热区完全错开；编辑/选中态常显，图片未选中保持 `pointer-events-none` 不破坏透明边缘穿透；`onMouseDown` 阻止默认失焦并直接以 `forceMove: true` 拖动 | `CanvasViewportStage.tsx` |
+| 分区框抓取增强 | 边框拖拽热区从 `8px` 放宽至居中 `14px` 并使用 `cursor-grab` / `active:cursor-grabbing`（锁定时 `cursor-default`）；标题栏左侧新增独立 `canvas-frame-drag-handle` 六点抓手，仅 `<input>` 自身拦截 `mousedown`，新建进入标题编辑态时也可直接拖框 | `CanvasFrame.tsx` |
+| 非编辑态防误选与光标反馈 | 未锁定非编辑态卡片/文本外层显示 `cursor-grab` / `active:cursor-grabbing`；`RichTextBlock` 非编辑态渲染与占位分支增加 `select-none`，杜绝拖动时误划选文字（编辑态 `contentEditable` 不受影响）；`ImageBlock` 可见图片热区在未锁定时显示 `cursor-grab` / `active:cursor-grabbing` | `CanvasViewportStage.tsx`、`RichTextBlock.tsx`、`ImageBlock.tsx` |
+| 测试覆盖 | 新增 `canvasOneNoteUx.test.tsx` 用例覆盖空新建文本/表格/链接/分区框编辑态拖拽、非编辑态 `select-none`/`cursor-grab` 及锁定块隐藏拖柄；`tests/e2e/suites/canvas.mjs` 在 `phase2-canvas-frames-and-shapes` 新增真实 Chromium 拖柄拖拽与顶部连线点零碰撞校验，并跑通 `phase2-canvas-selection-zoom` 验证 50% 缩放下连线点/缩放边命中无遮挡 | `canvasOneNoteUx.test.tsx`、`tests/e2e/suites/canvas.mjs` |
+
+- **契约与依赖**：无新增 Rust/npm 依赖、无数据库迁移、无 IPC 命令/DTO 变更。
+- **ADR-010** 01/04/07/10/14/15/16：改动全部局限于按需加载的画布视图模块，对冷启动与纯只读查看路径零影响。
+- **实测结果**：
+  - `pnpm.cmd --dir apps/desktop typecheck`：**通过（exit 0）**
+  - `python tests/scripts/check_architecture.py`：**通过（0 违规，含 7 语种 i18n 校验）**
+  - `pnpm.cmd --dir apps/desktop exec vitest run`（7 个画布与布局守卫文件：`canvasOneNoteUx`、`canvasObjectOps`、`notesCanvas`、`canvasDataSafety`、`canvasPasteAfterEdit`、`canvasPasteSources`、`layoutGuard`）：**7/7 文件（186/186 用例）通过**
+  - `node tests/e2e/run.mjs phase2-canvas-selection-zoom phase2-canvas-frames-and-shapes`：**2/2 通过**（`1482 ms` / `1798 ms`，含 50% 缩放连线点/缩放热区无遮挡及新建空文本/表格/分区框编辑态拖柄拖拽校验）
+- **未运行项与剩余风险**：未运行全量 E2E、Rust 套件（未改 Rust）及 Windows WebView2 真机人工复验；改动已提交至本地 `master`（未推送/未发布），未删除根目录 `1.png`。
 
 <a id="phase2-frame-no-overlap"></a>
 ### P2-57 · 分区框单击收紧与文本框防重叠（2026-12-30，自测通过，待 Windows 人工 QA）

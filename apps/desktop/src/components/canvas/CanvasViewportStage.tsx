@@ -4385,6 +4385,8 @@ export function CanvasViewportStage({
           // Only the line itself or the visible picture takes the mouse, not transparent margins around it.
           isLine || isImageBlock ? 'pointer-events-none' : 'pointer-events-auto'
         } ${isImageBlock ? 'select-none' : ''} ${
+          !editing && !locked && !isLine && !isImageBlock ? 'cursor-grab active:cursor-grabbing' : ''
+        } ${
           isEmptyBlankNote
             ? 'rounded-lg border-transparent bg-transparent shadow-none'
             : isTextBlock && editing
@@ -4416,23 +4418,33 @@ export function CanvasViewportStage({
             <IconLock size={11} />
           </span>
         )}
-        {isTextBlock && !isEmptyBlankNote && !locked && (
+        {!isLine && !locked && (
           <button
             type="button"
             data-testid="canvas-block-drag-handle"
             aria-label={t('notes.drag_container')}
             title={t('notes.drag_container')}
+            style={{ transformOrigin: '0% 100%', scale: 'var(--canvas-grip-scale, 1)' }}
             onMouseDown={(ev) => {
               ev.preventDefault();
               beginBlockDrag(ev, block, { forceMove: true });
             }}
-            className={`absolute -top-2.5 left-1/2 flex h-2.5 w-10 -translate-x-1/2 cursor-grab items-center justify-center rounded-full transition-opacity active:cursor-grabbing ${
+            className={`absolute start-1.5 bottom-full mb-1.5 z-10 inline-flex h-5 w-9 cursor-grab items-center justify-center rounded-md border border-[var(--ov-border)] bg-[var(--ov-bg)]/95 text-[var(--ov-muted)] shadow-xs transition-opacity hover:border-[var(--ov-log-info)]/60 hover:text-[var(--ov-fg)] active:cursor-grabbing ${
               editing || selected
-                ? 'opacity-100'
-                : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
+                ? 'pointer-events-auto opacity-100'
+                : isImageBlock
+                  ? 'pointer-events-none opacity-0'
+                  : 'pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100'
             }`}
           >
-            <span className="h-1 w-6 rounded-full bg-[var(--ov-border)] transition-colors group-hover:bg-[var(--ov-muted)]/60" />
+            <svg width="14" height="8" viewBox="0 0 14 8" fill="currentColor" aria-hidden="true">
+              <circle cx="2" cy="2" r="1.2" />
+              <circle cx="7" cy="2" r="1.2" />
+              <circle cx="12" cy="2" r="1.2" />
+              <circle cx="2" cy="6" r="1.2" />
+              <circle cx="7" cy="6" r="1.2" />
+              <circle cx="12" cy="6" r="1.2" />
+            </svg>
           </button>
         )}
         <div

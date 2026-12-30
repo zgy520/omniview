@@ -2260,4 +2260,82 @@ describe('OneNote-style infinite canvas UX', () => {
       else delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollHeight;
     }
   });
+
+  it('provides external drag handles on newly created editing blocks, guards locked blocks, and disables text selection at rest', async () => {
+    const snap: NotePageSnapshot = {
+      page: { id: 'pg-drag-handles', section_id: 'sec-1', title: 'DragHandles', sort_order: 0, updated_at: 100 },
+      viewport: { x: 0, y: 0, zoom: 1 },
+      blocks: [
+        makeTextBlock('b-rest', 80, 80, 'Resting text'),
+        {
+          ...makeTextBlock('b-locked', 80, 180, 'Locked text'),
+          payload_json: JSON.stringify({ text: 'Locked text', locked: true }),
+        },
+      ],
+      edges: [],
+    };
+    setupTreeAndPage(snap);
+    await renderWithI18n(<NotesCanvasWorkspace viewId="v-drag-handles" />);
+    const stage = await screen.findByTestId('notes-canvas-stage');
+
+    // Non-editing unlocked text has cursor-grab and select-none; locked block has no drag handle.
+    const restBlock = screen
+      .getAllByTestId('canvas-block-text')
+      .find((el) => el.getAttribute('data-block-id') === 'b-rest')!;
+    const lockedBlock = screen
+      .getAllByTestId('canvas-block-text')
+      .find((el) => el.getAttribute('data-block-id') === 'b-locked')!;
+    expect(restBlock.className).toContain('cursor-grab');
+    expect(restBlock.querySelector('[data-testid="canvas-richtext-rendered"]')?.className).toContain('select-none');
+    expect(restBlock.querySelector('[data-testid="canvas-block-drag-handle"]')).not.toBeNull();
+    expect(lockedBlock.querySelector('[data-testid="canvas-block-drag-handle"]')).toBeNull();
+
+    // 1. Newly spawned empty text box immediately shows drag handle and moves without discarding.
+    fireEvent.mouseDown(stage, { button: 0, clientX: 500, clientY: 200 });
+    fireEvent.mouseUp(stage, { button: 0, clientX: 500, clientY: 200 });
+    const emptyEd = await screen.findByTestId('canvas-block-textarea');
+    const emptyBlock = emptyEd.closest('[data-testid="canvas-block-text"]') as HTMLElement;
+    const emptyHandle = emptyBlock.querySelector('[data-testid="canvas-block-drag-handle"]') as HTMLElement;
+    expect(emptyHandle).not.toBeNull();
+    const startX = parseFloat(emptyBlock.style.left);
+    fireEvent.mouseDown(emptyHandle, { button: 0, clientX: 510, clientY: 185 });
+    fireEvent.mouseMove(window, { clientX: 590, clientY: 225 });
+    fireEvent.mouseUp(window, { clientX: 590, clientY: 225 });
+    expect(parseFloat(emptyBlock.style.left)).toBeGreaterThan(startX);
+    expect(screen.getByTestId('canvas-block-textarea')).toBeInTheDocument();
+
+    // 2. Newly created table shows drag handle while editing and drags immediately.
+    fireEvent.click(screen.getByTestId('canvas-add-table-btn'));
+    const tableBlock = await screen.findByTestId('canvas-block-table');
+    const tableHandle = tableBlock.querySelector('[data-testid="canvas-block-drag-handle"]') as HTMLElement;
+    expect(tableHandle).not.toBeNull();
+    const tStartX = parseFloat(tableBlock.style.left);
+    fireEvent.mouseDown(tableHandle, { button: 0, clientX: 200, clientY: 100 });
+    fireEvent.mouseMove(window, { clientX: 280, clientY: 140 });
+    fireEvent.mouseUp(window, { clientX: 280, clientY: 140 });
+    expect(parseFloat(tableBlock.style.left)).toBeGreaterThan(tStartX);
+
+    // 3. Newly created link card shows drag handle while editing and drags immediately.
+    fireEvent.click(screen.getByTestId('canvas-add-link-btn'));
+    const linkBlock = await screen.findByTestId('canvas-block-link');
+    const linkHandle = linkBlock.querySelector('[data-testid="canvas-block-drag-handle"]') as HTMLElement;
+    expect(linkHandle).not.toBeNull();
+    const lStartX = parseFloat(linkBlock.style.left);
+    fireEvent.mouseDown(linkHandle, { button: 0, clientX: 200, clientY: 100 });
+    fireEvent.mouseMove(window, { clientX: 264, clientY: 132 });
+    fireEvent.mouseUp(window, { clientX: 264, clientY: 132 });
+    expect(parseFloat(linkBlock.style.left)).toBeGreaterThan(lStartX);
+
+    // 4. Newly created frame shows drag handle while editing title and drags immediately.
+    fireEvent.click(screen.getByTestId('canvas-add-frame-btn'));
+    const frameBlock = await screen.findByTestId('canvas-block-frame');
+    const frameHandle = frameBlock.querySelector('[data-testid="canvas-frame-drag-handle"]') as HTMLElement;
+    expect(frameHandle).not.toBeNull();
+    expect(screen.getByTestId('canvas-frame-title-input')).toBeInTheDocument();
+    const fStartX = parseFloat(frameBlock.style.left);
+    fireEvent.mouseDown(frameHandle, { button: 0, clientX: 200, clientY: 100 });
+    fireEvent.mouseMove(window, { clientX: 280, clientY: 140 });
+    fireEvent.mouseUp(window, { clientX: 280, clientY: 140 });
+    expect(parseFloat(frameBlock.style.left)).toBeGreaterThan(fStartX);
+  });
 });

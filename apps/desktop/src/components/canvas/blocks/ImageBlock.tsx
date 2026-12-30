@@ -156,7 +156,7 @@ export function ImageBlock({
               height: `min(100cqh, calc(100cqw / ${visualAspect}))`,
               containerType: quarterTurn && !payload.crop ? 'size' : undefined,
             }}
-            className="pointer-events-auto relative flex items-center justify-center overflow-hidden rounded-xl"
+            className={`pointer-events-auto relative flex items-center justify-center overflow-hidden rounded-xl ${!locked ? 'cursor-grab active:cursor-grabbing' : ''}`}
           >
             {payload.crop && fullW && fullH ? (
               <CroppedImage
@@ -206,7 +206,7 @@ export function ImageBlock({
           <div
             data-testid="canvas-image-hit-box"
             onDoubleClick={openLightbox}
-            className="pointer-events-auto relative flex max-h-full max-w-full items-center justify-center overflow-hidden rounded-xl"
+            className={`pointer-events-auto relative flex max-h-full max-w-full items-center justify-center overflow-hidden rounded-xl ${!locked ? 'cursor-grab active:cursor-grabbing' : ''}`}
           >
             <img
               src={src}

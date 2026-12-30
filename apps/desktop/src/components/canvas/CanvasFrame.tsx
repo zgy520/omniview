@@ -20,10 +20,10 @@ export interface CanvasFrameProps {
 }
 
 const BORDER_STRIPS = [
-  'inset-x-3 top-0.5 h-2',
-  'inset-x-3 bottom-0.5 h-2',
-  'inset-y-3 left-0.5 w-2',
-  'inset-y-3 right-0.5 w-2',
+  'inset-x-3 -top-1.5 h-3.5',
+  'inset-x-3 -bottom-1.5 h-3.5',
+  'inset-y-3 -left-1.5 w-3.5',
+  'inset-y-3 -right-1.5 w-3.5',
 ];
 
 /**
@@ -80,18 +80,40 @@ export function CanvasFrame({
           role="presentation"
           onMouseDown={onDragStart}
           onDoubleClick={(ev) => ev.stopPropagation()}
-          className={`pointer-events-auto absolute cursor-move ${strip}`}
+          className={`pointer-events-auto absolute ${locked ? 'cursor-default' : 'cursor-grab active:cursor-grabbing'} ${strip}`}
         />
       ))}
       <div
-        onMouseDown={editing ? (ev) => ev.stopPropagation() : onDragStart}
+        onMouseDown={onDragStart}
         onDoubleClick={(ev) => {
           ev.stopPropagation();
           if (!locked) onStartEdit();
         }}
         style={{ color: canvasColor(color, 'var(--ov-muted)') }}
-        className="pointer-events-auto absolute bottom-full start-0 mb-1 flex max-w-full min-w-0 cursor-move items-center gap-1 px-1 text-[13px] font-semibold"
+        className={`pointer-events-auto absolute bottom-full start-0 mb-1 flex max-w-full min-w-0 ${locked ? 'cursor-default' : 'cursor-grab active:cursor-grabbing'} items-center gap-1 px-1 text-[13px] font-semibold`}
       >
+        {!locked && (
+          <button
+            type="button"
+            data-testid="canvas-frame-drag-handle"
+            aria-label={t('notes.drag_container')}
+            title={t('notes.drag_container')}
+            onMouseDown={(ev) => {
+              ev.preventDefault();
+              onDragStart(ev);
+            }}
+            className="inline-flex h-5 w-5 shrink-0 cursor-grab items-center justify-center rounded border border-[var(--ov-border)] bg-[var(--ov-bg)]/95 text-[var(--ov-muted)] shadow-xs hover:border-[var(--ov-log-info)]/60 hover:text-[var(--ov-fg)] active:cursor-grabbing"
+          >
+            <svg width="10" height="8" viewBox="0 0 14 8" fill="currentColor" aria-hidden="true">
+              <circle cx="2" cy="2" r="1.2" />
+              <circle cx="7" cy="2" r="1.2" />
+              <circle cx="12" cy="2" r="1.2" />
+              <circle cx="2" cy="6" r="1.2" />
+              <circle cx="7" cy="6" r="1.2" />
+              <circle cx="12" cy="6" r="1.2" />
+            </svg>
+          </button>
+        )}
         {locked && (
           <span
             data-testid="canvas-block-lock-badge"
@@ -110,6 +132,7 @@ export function CanvasFrame({
             aria-label={t('notes.frame_title_placeholder')}
             placeholder={t('notes.frame_title_placeholder')}
             value={title}
+            onMouseDown={(ev) => ev.stopPropagation()}
             onChange={(ev) => onChangeTitle(ev.target.value)}
             onBlur={onExitEdit}
             onKeyDown={(ev) => {

@@ -1114,6 +1114,49 @@ export const canvas = [
         return b1.y === ${beforeGrowth.y1} && b2.y === ${beforeGrowth.y2} && bf.h === ${beforeGrowth.fh};
       })()`);
 
+      // P2-58: dragging newly created editing text, table, and frame via external drag handles.
+      const emptySpot = at(680, 120);
+      await app.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...emptySpot, button: 'left', clickCount: 1 });
+      await app.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...emptySpot, button: 'left', clickCount: 1 });
+      await ui.wait(`active() === id('canvas-block-textarea')`);
+      await ui.expect('empty text drag handle does not collide with top port', `(() => {
+        const tb = id('canvas-block-textarea').closest('[data-block-id]');
+        const h = id('canvas-block-drag-handle', tb).getBoundingClientRect();
+        const p = id('canvas-block-port-top', tb).getBoundingClientRect();
+        return h.right <= p.left || h.left >= p.right || h.bottom <= p.top || h.top >= p.bottom;
+      })()`);
+      const emptyHandle = await ui.point(`id('canvas-block-drag-handle', id('canvas-block-textarea').closest('[data-block-id]'))`);
+      const emptyBefore = await ui.read(boxOf(`id('canvas-block-textarea').closest('[data-block-id]')`));
+      await drag(app, emptyHandle, { x: emptyHandle.x + 64, y: emptyHandle.y + 40 });
+      await ui.expect('newly spawned empty text box drags via handle while staying in edit mode', `(() => {
+        const tb = id('canvas-block-textarea')?.closest('[data-block-id]');
+        if (!tb) return false;
+        const b = ${boxOf(`id('canvas-block-textarea').closest('[data-block-id]')`)};
+        return b.x > ${emptyBefore.x} && b.y > ${emptyBefore.y};
+      })()`);
+      await ui.key('Escape');
+
+      await ui.click(`id('canvas-add-table-btn')`);
+      await ui.wait(`!!id('canvas-block-table')`);
+      const tableBefore = await ui.read(boxOf(`id('canvas-block-table')`));
+      const tableHandle = await ui.point(`id('canvas-block-drag-handle', id('canvas-block-table'))`);
+      await drag(app, tableHandle, { x: tableHandle.x + 64, y: tableHandle.y + 32 });
+      await ui.expect('newly created table drags while editing', `${boxOf(`id('canvas-block-table')`)}.x > ${tableBefore.x}`);
+      await ui.ctrl('z');
+      await ui.ctrl('z');
+
+      await ui.click(`id('canvas-add-frame-btn')`);
+      await ui.wait(`all('[data-testid=canvas-block-frame]').length === 2 && active() === id('canvas-frame-title-input')`);
+      const newFrameExpr = `all('[data-testid=canvas-block-frame]')[1]`;
+      const frameBefore = await ui.read(boxOf(newFrameExpr));
+      const frameHandle = await ui.point(`id('canvas-frame-drag-handle', ${newFrameExpr})`);
+      await drag(app, frameHandle, { x: frameHandle.x + 64, y: frameHandle.y + 32 });
+      await ui.expect('newly created frame drags via handle while editing title', `${boxOf(newFrameExpr)}.x > ${frameBefore.x}`);
+      await ui.key('Escape');
+      await ui.ctrl('z');
+      await ui.ctrl('z');
+      await ui.wait(`all('[data-testid=canvas-block-frame]').length === 1 && !id('canvas-block-table')`);
+
       await drag(app, await ui.point(`all('[data-testid=canvas-block-shape]')[0]`), at(200, 440), 1);
       await ui.expect('Alt drag leaves the original', `all('[data-testid=canvas-block-shape]').length === 3 && ${boxOf(`all('[data-testid=canvas-block-shape]')[0]`)}.x === 120`);
       await ui.double(`all('[data-testid=canvas-block-shape]')[1]`);
