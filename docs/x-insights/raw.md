@@ -490,3 +490,13 @@ rustyfiles（github.com/gelenmedya/rustyfiles，23,704 star，MIT）：Rust 原�
 备选未评（打开核实）：@poppysquarepant https://x.com/poppysquarepant/status/2137957987025350914 — 英文蓝V，开源极简 Mac 文档查看器 griffo，Rust，PDF/Word/RTF/Markdown/纯文本，所需库全部打包进应用、整体约 6MB，自称重开约 0.3 秒、关闭小于 0.1 秒（58 查看、3 回复，页面显示上次编辑 12-30 01:04，原始发布时间未单独显示）；@evoref0326 https://x.com/evoref0326/status/2138098275840639250 — 英文非蓝V，免费终端文本编辑器 evoeditor，36 个功能各有独立页面，可编辑 diff、Git、代码补全，支持 Windows/Linux/Mac 试用（12-30 10:22，5 查看、0 回复）。
 
 生态要点：Plainleaf 把 md 做成双击像 PDF 打开、点击即编辑，Windows 安装包 4MB、无后端离线，痛点是为读一个 md 打开 VS Code 太重，Markdown 双击打开的轻量体验与安装包体积是标杆；griffo 把所需库全部打包进应用、不假设系统环境有，约 6MB 主打快开快关，依赖缺失（如 WebView2 被精简）时的提示与自包含口径待评估；TailnetDesk 只认内网 IPv4 并屏蔽公网/局域网，边界收窄本身就是卖点，「干净无捆绑」与体积数字一起讲；evoeditor 给每个功能做独立页面，小工具功能藏在没人读完的 README 里是真问题，功能页/文档组织方式待评估；local-first 的通俗讲法仍是 UI 不等网络、断网也顺畅，比离线可用更具体。
+
+## 2026-12-30 12:32 轮主动评论收集（打开核实 3 条，已评论 3 条）
+
+节奏控制：今天此前已评 21 条，剩余 29 条摊到 24:00 前约 11.5 小时，公式上限 ceil(29/11.5)=3 条，本轮评 3 条，单轮不超 3 条。今天累计主动评论 24 条，后续均匀推进。云浏览器登录正常，未出现真人验证。仅 1 条带链接（项目地址），未点赞未关注。评论前查去重账本与 raw.md（3 条均无已评记录，griffo/evoeditor 此前仅为备选）并占位（12:39），发送前逐条刷新确认 @jimzhang7 未评同一帖，发送后回复区可见。
+
+1. @antigravity 12-30 04:14 https://x.com/antigravity/status/2138005673271075090 — 英文金V官方帖，Antigravity 更新含增强版文件查看器，可预览 Markdown、PDF、图片、视频、CSV、Jupyter、Excalidraw、GeoJSON 等，另有远程对话分叉、交互式 MCP 工具表单（核实当时约 20.6 万查看、137 回复）。已评论（不带链接）https://x.com/jimzhang7/status/2138132746065084449
+2. @poppysquarepant 12-30 01:04（页面标注最后编辑时间）https://x.com/poppysquarepant/status/2137957987025350914 — 英文蓝V，开源极简 Mac 文档查看器 griffo，Rust，PDF/Word/RTF/Markdown/纯文本，依赖全打包、整包约 6MB，自称重开约 0.3 秒、关闭 0.1 秒内（核实当时 58 查看、1 回复）。已评论（带项目地址）https://x.com/jimzhang7/status/2138132861697786358
+3. @evoref0326 12-30 10:22 https://x.com/evoref0326/status/2138098275840639250 — 英文非蓝V小账号，免费终端文本编辑器 evoeditor 官网，36 个功能各有专页，含可编辑 diff、Git、代码补全，支持 Windows/Linux/Mac 试用，并提醒 Linux 用户升级 v0.6.26 安全修复（核实当时 7 查看、0 回复）。已评论（不带链接）https://x.com/jimzhang7/status/2138132968291864697
+
+生态要点：Agent 工具也开始内置多格式文件查看器（连 Jupyter/Excalidraw/GeoJSON 都预览），混合格式一处预览已是刚需，本地优先只读预览可对位讲；其回复区痛点集中在对话分叉是否保留文件改动、权限弹窗频繁，预览时确认文件状态是真实需求；griffo 把体积+重开速度做成核心卖点，与 OmniView 约 9.4MB 安装包定位互相印证，Mac/Windows 同思路对照是自然互动点；evoeditor 安全修复在发帖首屏醒目提醒，是独立工具建立信任的好做法。
