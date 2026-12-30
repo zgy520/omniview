@@ -399,15 +399,13 @@ mod tests {
 
         let old_uri = ResourceUri::parse("file:///D:/work/demo.txt").unwrap();
         let new_uri = ResourceUri::parse("file:///D:/work/renamed.txt").unwrap();
-        engine
-            .record_resource_mutation(
-                ResourceMutationKind::Renamed,
-                old_uri,
-                Some(new_uri),
-                false,
-                false,
-            )
-            .unwrap();
+        engine.record_resource_mutation(
+            ResourceMutationKind::Renamed,
+            old_uri,
+            Some(new_uri),
+            false,
+            false,
+        );
 
         let muts = stub.mutations.lock().unwrap();
         assert_eq!(muts.len(), 1);
