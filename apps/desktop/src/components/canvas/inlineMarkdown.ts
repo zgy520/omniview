@@ -11,6 +11,7 @@ export type EmphasisKind = 'strong' | 'em';
 export type InlineToken =
   | { kind: 'text'; text: string }
   | { kind: 'code'; text: string }
+  | { kind: 'br' }
   | { kind: 'link'; href: string; children: InlineToken[] }
   | { kind: 'color'; color: string; children: InlineToken[] }
   | { kind: EmphasisKind | 'strike' | 'mark' | 'underline'; children: InlineToken[] };
@@ -227,13 +228,28 @@ function matchBrackets(text: string): Map<number, number> {
   return pairs;
 }
 
-const CANDIDATE_RE = /\*+|\[|https?:\/\/|`|~~|==|<u>|<span data-ov-color="/g;
+const CANDIDATE_RE = /\*+|\[|https?:\/\/|`+|~~|==|<br\s*\/?>|<u>|<span data-ov-color="/gi;
 const COLOR_OPEN_RE = /<span data-ov-color="(red|orange|amber|green|blue|purple|gray|#[0-9a-fA-F]{6})">/y;
+
+function findClosingBackticks(text: string, from: number, tickLen: number): number {
+  let i = from;
+  while (i < text.length && text[i] !== '\n') {
+    if (text[i] === '`') {
+      let end = i;
+      while (end < text.length && text[end] === '`') end += 1;
+      if (end - i === tickLen) return i;
+      i = end;
+      continue;
+    }
+    i += 1;
+  }
+  return -1;
+}
 
 function parse(text: string, links: boolean): { tokens: InlineToken[]; literalStars: boolean } {
   const items: Item[] = [];
   const brackets = links ? matchBrackets(text) : new Map<number, number>();
-  const candidate = new RegExp(CANDIDATE_RE.source, 'g');
+  const candidate = new RegExp(CANDIDATE_RE.source, 'gi');
   const missing = new Set<string>();
   const find = (needle: string, from: number) => {
     if (missing.has(needle)) return -1;
@@ -275,11 +291,26 @@ function parse(text: string, links: boolean): { tokens: InlineToken[]; literalSt
       const href = links ? scanBareUrl(text, at, sawStars) : '';
       if (!isSafeHttpUrl(href)) continue;
       take({ kind: 'link', href, children: [{ kind: 'text', text: href }] }, at, at + href.length);
-    } else if (found === '`') {
-      const code = /`([^`\n]+)`/y;
-      code.lastIndex = at;
-      const hit = code.exec(text);
-      if (hit) take({ kind: 'code', text: hit[1]! }, at, code.lastIndex);
+    } else if (found[0] === '`') {
+      const tickLen = found.length;
+      const close = findClosingBackticks(text, at + tickLen, tickLen);
+      if (close < 0) {
+        // Skip past the entire unmatched run so shorter sub-runs cannot mis-pair.
+        candidate.lastIndex = at + tickLen;
+        continue;
+      }
+      let inner = text.slice(at + tickLen, close);
+      if (
+        inner.length >= 2 &&
+        inner.startsWith(' ') &&
+        inner.endsWith(' ') &&
+        !/^ +$/.test(inner)
+      ) {
+        inner = inner.slice(1, -1);
+      }
+      if (inner.length > 0) take({ kind: 'code', text: inner }, at, close + tickLen);
+    } else if (found[0] === '<' && /^<br\s*\/?>$/i.test(found)) {
+      take({ kind: 'br' }, at, at + found.length);
     } else if (found === '~~' || found === '==') {
       const pair = found === '~~' ? /~~([^~\n]+)~~/y : /==([^=\n]+)==/y;
       pair.lastIndex = at;
@@ -339,7 +370,22 @@ export function inlinePlainText(tokens: readonly InlineToken[]): string {
   return tokens
     .map((token) => {
       if (token.kind === 'text') return token.text;
-      if (token.kind === 'code') return `\`${token.text}\``;
+      if (token.kind === 'br') return '\n';
+      if (token.kind === 'code') {
+        let maxRun = 0;
+        let run = 0;
+        for (const ch of token.text) {
+          if (ch === '`') {
+            run += 1;
+            if (run > maxRun) maxRun = run;
+          } else {
+            run = 0;
+          }
+        }
+        const delim = '`'.repeat(maxRun + 1);
+        const pad = token.text.startsWith('`') || token.text.endsWith('`') ? ' ' : '';
+        return `${delim}${pad}${token.text}${pad}${delim}`;
+      }
       const inner = inlinePlainText(token.children);
       if (token.kind !== 'link') return inner;
       return inner === token.href ? inner : `[${inner}](${token.href})`;

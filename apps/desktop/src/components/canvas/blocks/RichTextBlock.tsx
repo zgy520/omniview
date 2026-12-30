@@ -1,8 +1,9 @@
 import type { MutableRefObject, ReactNode } from 'react';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { buildNotesAssetUrl } from '../../../services/assets';
 import { systemClient } from '../../../services/systemClient';
+import { DISMISS_PRIORITY, registerDismissible } from '../../../utils/shortcut';
 import { IconCheckSquare, IconImage, IconLink } from '../../Icons';
 import {
   HEX_COLOR_RE,
@@ -32,6 +33,7 @@ import {
   createTodoRow,
   listText,
   type MarkdownList,
+  type MarkdownReaderFn,
   markdownToSafeDom,
   normalizeMultilineAlignBlocks,
   parseAlignedLine,
@@ -69,6 +71,7 @@ export interface RichTextEditorHandle {
 export interface ActiveTextFormats {
   h1?: boolean;
   h2?: boolean;
+  h3?: boolean;
   bold?: boolean;
   italic?: boolean;
   underline?: boolean;
@@ -129,6 +132,7 @@ function renderTokens(tokens: readonly InlineToken[], keyPrefix: string): ReactN
   return tokens.map((token, idx) => {
     const key = `${keyPrefix}-${idx}`;
     if (token.kind === 'text') return <span key={key}>{token.text}</span>;
+    if (token.kind === 'br') return <br key={key} />;
     if (token.kind === 'code') {
       return (
         <code key={key} className="rounded bg-[var(--ov-chrome)] px-1 font-mono text-[0.88em]">
@@ -276,7 +280,7 @@ function serializeTextPayload(p: TextBlockPayload, basePayloadJson?: string): st
 }
 
 function toggleChecklistLine(source: string, lineIndex: number): string {
-  const lines = source.split('\n');
+  const lines = normalizeMultilineAlignBlocks(source).split('\n');
   const target = lines[lineIndex];
   if (typeof target !== 'string') return source;
   const openRe = /^((?:<div data-ov-align="(?:left|center|right|justify)">)?\s*[-*]\s+)\[ \]/;
@@ -287,6 +291,52 @@ function toggleChecklistLine(source: string, lineIndex: number): string {
     lines[lineIndex] = target.replace(doneRe, '$1[ ]');
   }
   return lines.join('\n');
+}
+
+function getCaretCharOffset(root: HTMLElement): number | null {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0 || !root.contains(sel.anchorNode)) return null;
+  try {
+    const pre = document.createRange();
+    pre.setStart(root, 0);
+    pre.setEnd(sel.anchorNode!, sel.anchorOffset);
+    return pre.toString().length;
+  } catch {
+    return null;
+  }
+}
+
+function restoreCaretCharOffset(root: HTMLElement, targetOffset: number): boolean {
+  const sel = window.getSelection();
+  if (!sel) return false;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let remaining = Math.max(0, targetOffset);
+  let lastText: Text | null = null;
+  let node = walker.nextNode();
+  while (node) {
+    const txt = node as Text;
+    lastText = txt;
+    const len = txt.data.length;
+    if (remaining <= len) {
+      const range = document.createRange();
+      range.setStart(txt, remaining);
+      range.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      return true;
+    }
+    remaining -= len;
+    node = walker.nextNode();
+  }
+  if (lastText) {
+    const range = document.createRange();
+    range.setStart(lastText, lastText.data.length);
+    range.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(range);
+    return true;
+  }
+  return false;
 }
 
 function findDirectBlock(root: HTMLElement, node: Node | null): HTMLElement | null {
@@ -456,6 +506,7 @@ function queryActiveFormats(root: HTMLElement): ActiveTextFormats {
       const tag = el.tagName.toLowerCase();
       if (tag === 'h1') out.h1 = true;
       else if (tag === 'h2') out.h2 = true;
+      else if (tag === 'h3') out.h3 = true;
       else if (tag === 'strong' || tag === 'b') out.bold = true;
       else if (tag === 'em' || tag === 'i') out.italic = true;
       else if (tag === 'u') out.underline = true;
@@ -755,7 +806,7 @@ interface SlashItem {
  * Zero `dangerouslySetInnerHTML`, zero `innerHTML`, full CJK IME safety, live
  * Markdown triggers, Selection Mini Bubble Bar, and `/` Slash Quick-Insert Menu.
  */
-export function RichTextBlock({
+export const RichTextBlock = memo(function RichTextBlock({
   pageId,
   payloadJson,
   editing,
@@ -781,7 +832,7 @@ export function RichTextBlock({
   const { t } = useTranslation('common');
   const containerRef = useRef<HTMLDivElement | null>(null);
   const editorRef = useRef<HTMLDivElement | null>(null);
-  const markdownReaderRef = useRef<{ el: HTMLElement; read: () => string } | null>(null);
+  const markdownReaderRef = useRef<{ el: HTMLElement; read: MarkdownReaderFn } | null>(null);
   const composingRef = useRef(false);
   const payload = useMemo(() => parseTextPayload(payloadJson), [payloadJson]);
   const rawPayloadJsonRef = useRef<string>(payloadJson);
@@ -816,6 +867,7 @@ export function RichTextBlock({
     savedRange: Range | null;
   } | null>(null);
   const linkUrlInputRef = useRef<HTMLInputElement | null>(null);
+  const linkPopoverRef = useRef<HTMLDivElement | null>(null);
 
   const openInlineLinkPopover = useCallback(() => {
     const el = editorRef.current;
@@ -878,9 +930,19 @@ export function RichTextBlock({
     if (!el) return;
     const h = el.offsetHeight || el.scrollHeight;
     if (h > 0) {
-      onAutoHeightRef.current?.(Math.max(36, Math.ceil(h)));
+      let nextH = Math.max(36, Math.ceil(h));
+      // Keep manually resized middle/bottom-aligned cards from collapsing while editing.
+      if (
+        editing &&
+        (latestPayloadRef.current.verticalAlign ?? 'top') !== 'top' &&
+        containerRef.current &&
+        containerRef.current.offsetHeight > nextH
+      ) {
+        nextH = containerRef.current.offsetHeight;
+      }
+      onAutoHeightRef.current?.(nextH);
     }
-  }, []);
+  }, [editing]);
 
   // Bidirectional auto-height sync (grows AND shrinks on line edit, delete, or width resize).
   useEffect(() => {
@@ -896,7 +958,10 @@ export function RichTextBlock({
   const recordLocalSnapshot = useCallback((prevPayloadJson: string, force = false) => {
     const now = Date.now();
     const hist = localHistoryRef.current;
-    if (!force && !hist.future.length && hist.past.length > 0 && now - hist.lastPushAt < 400) return;
+    if (!force && !hist.future.length && hist.past.length > 0 && now - hist.lastPushAt < 400) {
+      hist.lastPushAt = now;
+      return;
+    }
     if (hist.past[hist.past.length - 1] === prevPayloadJson) {
       hist.future = [];
       hist.lastPushAt = now;
@@ -981,6 +1046,8 @@ export function RichTextBlock({
   useLayoutEffect(() => {
     const cur = latestPayloadRef.current;
     if (!editing) {
+      markdownReaderRef.current?.read.disconnect();
+      markdownReaderRef.current = null;
       setPreviewBg(null);
       localHistoryRef.current = { past: [], future: [], lastPushAt: 0 };
       lastSyncedTextRef.current = cur.text;
@@ -1020,6 +1087,56 @@ export function RichTextBlock({
     }
   }, [editing, measureHeight, notifyLocalHistory, payloadJson, resolveImageUrl, syncActiveFormats]);
 
+  useEffect(() => {
+    if (!editing) return;
+    const el = editorRef.current;
+    if (!el) return;
+    const onCheckboxChange = (ev: Event) => {
+      const target = ev.target as HTMLElement | null;
+      if (!target || target.tagName !== 'INPUT' || (target as HTMLInputElement).type !== 'checkbox') return;
+      const row = target.closest('[data-ov-todo="true"]') as HTMLElement | null;
+      if (row) {
+        row.setAttribute('data-checked', (target as HTMLInputElement).checked ? 'true' : 'false');
+      }
+      syncDomToPayload(true);
+      el.focus({ preventScroll: true });
+      const span = row?.querySelector('.ov-todo-text');
+      if (span) placeCaretAtEnd(span);
+    };
+    el.addEventListener('change', onCheckboxChange);
+    return () => el.removeEventListener('change', onCheckboxChange);
+  }, [editing, syncDomToPayload]);
+
+  useEffect(() => {
+    if (!linkPopover) return;
+    const dismiss = registerDismissible(DISMISS_PRIORITY.POPOVER, () => {
+      setLinkPopover(null);
+      editorRef.current?.focus({ preventScroll: true });
+      return true;
+    });
+    const onOutsidePointerDown = (ev: PointerEvent) => {
+      const target = ev.target as Node | null;
+      if (target && linkPopoverRef.current?.contains(target)) return;
+      setLinkPopover(null);
+      if (target && !containerRef.current?.contains(target)) {
+        syncDomToPayload(false);
+        onExitEdit();
+      }
+    };
+    document.addEventListener('pointerdown', onOutsidePointerDown, true);
+    return () => {
+      dismiss();
+      document.removeEventListener('pointerdown', onOutsidePointerDown, true);
+    };
+  }, [linkPopover, onExitEdit, syncDomToPayload]);
+
+  useEffect(() => {
+    return () => {
+      markdownReaderRef.current?.read.disconnect();
+      markdownReaderRef.current = null;
+    };
+  }, []);
+
   // Selection Mini Bubble Bar + active format sync.
   useEffect(() => {
     if (!editing) return;
@@ -1044,9 +1161,15 @@ export function RichTextBlock({
         setBubblePos(null);
         return;
       }
-      const left = Math.max(0, Math.min(Math.max(0, wrapRect.width - 240), rect.left - wrapRect.left));
+      const scale = wrap.offsetWidth > 0 ? wrapRect.width / wrap.offsetWidth : 1;
+      const safeScale = scale > 0.01 ? scale : 1;
+      const localW = wrap.offsetWidth || wrapRect.width;
+      const localLeft = (rect.left - wrapRect.left) / safeScale;
+      const localTop = (rect.top - wrapRect.top) / safeScale;
+      const localBottom = (rect.bottom - wrapRect.top) / safeScale;
+      const left = Math.max(0, Math.min(Math.max(0, localW - 240), localLeft));
       // Flip below selection when too close to the top edge/toolbar.
-      const top = rect.top < 140 ? rect.bottom - wrapRect.top + 8 : rect.top - wrapRect.top - 42;
+      const top = rect.top < 140 ? localBottom + 8 : localTop - 42;
       setBubblePos({ left, top });
     };
     document.addEventListener('selectionchange', onSelectionChange);
@@ -1588,8 +1711,14 @@ export function RichTextBlock({
     const el = editorRef.current;
     const sel = window.getSelection();
     if (!el || !sel || !sel.anchorNode) return false;
+    const anchorEl =
+      sel.anchorNode.nodeType === 1
+        ? (sel.anchorNode as HTMLElement)
+        : sel.anchorNode.parentElement;
+    if (anchorEl?.closest('pre')) return false;
     const item = listItemAt(el, sel.anchorNode);
     const block = item ? listText(item) : findDirectBlock(el, sel.anchorNode);
+    if (block?.tagName === 'PRE') return false;
     const text = (block ? block.textContent : el.textContent) ?? '';
     const trimmed = text.replace(/\u00a0/g, ' ');
     if (trimmed === '# ') {
@@ -1888,7 +2017,7 @@ export function RichTextBlock({
           } else {
             applyInlineRange(range);
           }
-          syncDomToPayload(commit);
+          if (commit) syncDomToPayload(true);
           syncActiveFormats();
           return;
         }
@@ -1901,7 +2030,7 @@ export function RichTextBlock({
           const fallbackBlock = startBlock ? getInlineTargetForBlock(startBlock) : null;
           if (fallbackBlock) {
             colorBlockInlineContents(fallbackBlock, color, applySpanStyle);
-            syncDomToPayload(commit);
+            if (commit) syncDomToPayload(true);
             syncActiveFormats();
           }
           return;
@@ -1948,7 +2077,7 @@ export function RichTextBlock({
           sel.removeAllRanges();
           sel.addRange(nr);
         }
-        syncDomToPayload(commit);
+        if (commit) syncDomToPayload(true);
         syncActiveFormats();
         return;
       }
@@ -2001,7 +2130,7 @@ export function RichTextBlock({
       if (!target) return;
       const colored = colorBlockInlineContents(target, color, applySpanStyle);
       if (colored) placeCaretAtEnd(colored);
-      syncDomToPayload(commit);
+      if (commit) syncDomToPayload(true);
       syncActiveFormats();
     },
     [syncActiveFormats, syncDomToPayload],
@@ -2119,12 +2248,16 @@ export function RichTextBlock({
       localHistoryRef.current.lastPushAt = 0;
       const prevPayload = parseTextPayload(prevJson);
       const textChanged = prevPayload.text !== lastSyncedTextRef.current;
+      const savedOffset = editorRef.current ? getCaretCharOffset(editorRef.current) : null;
+      rawPayloadJsonRef.current = prevJson;
       latestPayloadRef.current = prevPayload;
       lastSyncedPayloadRef.current = prevJson;
       lastSyncedTextRef.current = prevPayload.text;
       if (textChanged && editorRef.current) {
         editorRef.current.replaceChildren(markdownToSafeDom(prevPayload.text, document, resolveImageUrl, t('notes.delete')));
-        placeCaretAtEnd(editorRef.current);
+        if (savedOffset === null || !restoreCaretCharOffset(editorRef.current, savedOffset)) {
+          placeCaretAtEnd(editorRef.current);
+        }
       }
       onChangePayload(prevJson);
       syncActiveFormats();
@@ -2132,7 +2265,7 @@ export function RichTextBlock({
       notifyLocalHistory();
       return true;
     },
-    [measureHeight, notifyLocalHistory, onChangePayload, resolveImageUrl, syncActiveFormats],
+    [measureHeight, notifyLocalHistory, onChangePayload, resolveImageUrl, syncActiveFormats, t],
   );
 
   const runLocalRedo = useCallback(
@@ -2146,12 +2279,16 @@ export function RichTextBlock({
       localHistoryRef.current.lastPushAt = 0;
       const nextPayload = parseTextPayload(nextJson);
       const textChanged = nextPayload.text !== lastSyncedTextRef.current;
+      const savedOffset = editorRef.current ? getCaretCharOffset(editorRef.current) : null;
+      rawPayloadJsonRef.current = nextJson;
       latestPayloadRef.current = nextPayload;
       lastSyncedPayloadRef.current = nextJson;
       lastSyncedTextRef.current = nextPayload.text;
       if (textChanged && editorRef.current) {
         editorRef.current.replaceChildren(markdownToSafeDom(nextPayload.text, document, resolveImageUrl, t('notes.delete')));
-        placeCaretAtEnd(editorRef.current);
+        if (savedOffset === null || !restoreCaretCharOffset(editorRef.current, savedOffset)) {
+          placeCaretAtEnd(editorRef.current);
+        }
       }
       onChangePayload(nextJson);
       syncActiveFormats();
@@ -2159,7 +2296,7 @@ export function RichTextBlock({
       notifyLocalHistory();
       return true;
     },
-    [measureHeight, notifyLocalHistory, onChangePayload, resolveImageUrl, syncActiveFormats],
+    [measureHeight, notifyLocalHistory, onChangePayload, resolveImageUrl, syncActiveFormats, t],
   );
 
   const actionsRef = useRef<RichTextEditorHandle>({
@@ -2197,25 +2334,21 @@ export function RichTextBlock({
       syncActiveFormats();
     },
     toggleBold: () => {
-      recordLocalSnapshot(lastSyncedPayloadRef.current, true);
       safeExecCommand('bold');
       syncDomToPayload(true);
       syncActiveFormats();
     },
     toggleItalic: () => {
-      recordLocalSnapshot(lastSyncedPayloadRef.current, true);
       safeExecCommand('italic');
       syncDomToPayload(true);
       syncActiveFormats();
     },
     toggleUnderline: () => {
-      recordLocalSnapshot(lastSyncedPayloadRef.current, true);
       safeExecCommand('underline');
       syncDomToPayload(true);
       syncActiveFormats();
     },
     toggleStrike: () => {
-      recordLocalSnapshot(lastSyncedPayloadRef.current, true);
       safeExecCommand('strikeThrough');
       syncDomToPayload(true);
       syncActiveFormats();
@@ -2312,6 +2445,181 @@ export function RichTextBlock({
       : payload.verticalAlign === 'bottom'
         ? 'justify-end'
         : 'justify-start';
+
+  const renderedNodes = useMemo(() => {
+    if (editing || !payload.text.trim()) return [];
+    const lines = normalizeMultilineAlignBlocks(payload.text).split('\n');
+    const nodes: ReactNode[] = [];
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i]!;
+      const openFence = /^(`{3,})(.*)$/.exec(line);
+      if (openFence) {
+        const fenceLen = openFence[1]!.length;
+        const fenceLang = openFence[2]!.trim();
+        const closeRe = new RegExp(`^\`{${fenceLen},}\\s*$`);
+        const codeLines: string[] = [];
+        i += 1;
+        while (i < lines.length && !closeRe.test(lines[i]!)) {
+          codeLines.push(lines[i]!);
+          i += 1;
+        }
+        nodes.push(
+          <pre
+            key={`code-${i}`}
+            className="my-1 overflow-x-auto rounded-lg bg-[var(--ov-chrome)] p-2.5 font-mono text-[12px] leading-snug text-[var(--ov-fg)]"
+          >
+            <code>
+              <CodeText text={codeLines.join('\n')} language={fenceLang} />
+            </code>
+          </pre>,
+        );
+        i += 1;
+        continue;
+      }
+
+      const { align: lineAlign, inner: lineContent } = parseAlignedLine(line);
+      const lineAlignStyle = lineAlign ? { textAlign: lineAlign } : undefined;
+
+      if (/^\s*---+\s*$/.test(lineContent)) {
+        nodes.push(<hr key={`hr-${i}`} className="my-2 border-[var(--ov-border-subtle)]" />);
+        i += 1;
+        continue;
+      }
+
+      const inlineImgMatch = /^!\[([^\]]*)\]\(ov-att:\/\/([A-Za-z0-9_-]+)\)\s*$/.exec(lineContent);
+      if (inlineImgMatch) {
+        const alt = inlineImgMatch[1] ?? '';
+        const attId = inlineImgMatch[2]!;
+        const src = resolveImageUrl(attId);
+        const figAlignClass =
+          lineAlign === 'center' ? 'mx-auto' : lineAlign === 'right' ? 'ms-auto' : '';
+        nodes.push(
+          <figure key={`img-${i}`} className={`my-2 w-fit max-w-full overflow-hidden rounded-lg ${figAlignClass}`}>
+            <img
+              data-testid="canvas-inline-image"
+              src={src}
+              alt={alt}
+              loading="lazy"
+              draggable={false}
+              onDoubleClick={(ev) => {
+                ev.stopPropagation();
+                onOpenLightbox?.(src, alt);
+              }}
+              className="block max-h-[420px] max-w-full rounded-lg object-contain"
+            />
+          </figure>,
+        );
+        i += 1;
+        continue;
+      }
+
+      const todoMatch = /^(\s*[-*]\s+)\[([ xX])\] ?(.*)$/.exec(lineContent);
+      if (todoMatch) {
+        const lineIdx = i;
+        const checked = todoMatch[2]!.toLowerCase() === 'x';
+        nodes.push(
+          <label
+            key={`todo-${lineIdx}`}
+            data-ov-align={lineAlign ?? undefined}
+            style={lineAlignStyle}
+            onMouseDown={(ev) => ev.stopPropagation()}
+            onClick={(ev) => ev.stopPropagation()}
+            className="flex items-start gap-2 py-0.5 leading-[1.65]"
+          >
+            <input
+              type="checkbox"
+              checked={checked}
+              onChange={() => update({ text: toggleChecklistLine(payload.text, lineIdx) })}
+              className="mt-1 shrink-0 accent-[var(--ov-log-info)]"
+            />
+            <span
+              className={`min-w-0 flex-1 wrap-anywhere whitespace-pre-wrap ${checked ? 'line-through text-[var(--ov-muted)]' : ''}`}
+            >
+              {renderInline(todoMatch[3]!, `td-${lineIdx}`)}
+            </span>
+          </label>,
+        );
+        i += 1;
+        continue;
+      }
+
+      const run = parseListRun(lines, i);
+      if (run.lists.length) {
+        run.lists.forEach((list, j) => nodes.push(renderList(list, `list-${i}-${j}`)));
+        i = run.next;
+        continue;
+      }
+      if (lineContent.startsWith('### ')) {
+        nodes.push(
+          <h3
+            key={`h3-${i}`}
+            data-ov-align={lineAlign ?? undefined}
+            style={lineAlignStyle}
+            className="mt-0.5 text-[1.08em] font-semibold leading-snug wrap-anywhere whitespace-pre-wrap text-[var(--ov-fg)]"
+          >
+            {renderInline(lineContent.slice(4), `h3-${i}`)}
+          </h3>,
+        );
+      } else if (lineContent.startsWith('## ')) {
+        nodes.push(
+          <h2
+            key={`h2-${i}`}
+            data-ov-align={lineAlign ?? undefined}
+            style={lineAlignStyle}
+            className="mt-1 mb-0.5 text-[1.22em] font-semibold tracking-tight leading-snug wrap-anywhere whitespace-pre-wrap text-[var(--ov-fg)]"
+          >
+            {renderInline(lineContent.slice(3), `h2-${i}`)}
+          </h2>,
+        );
+      } else if (lineContent.startsWith('# ')) {
+        nodes.push(
+          <h1
+            key={`h1-${i}`}
+            data-ov-align={lineAlign ?? undefined}
+            style={lineAlignStyle}
+            className="mb-1 text-[1.55em] font-bold tracking-tight leading-snug wrap-anywhere whitespace-pre-wrap text-[var(--ov-fg)]"
+          >
+            {renderInline(lineContent.slice(2), `h1-${i}`)}
+          </h1>,
+        );
+      } else if (lineContent.startsWith('> ')) {
+        nodes.push(
+          <blockquote
+            key={`bq-${i}`}
+            data-ov-align={lineAlign ?? undefined}
+            style={lineAlignStyle}
+            className="border-s-2 border-[var(--ov-border)] ps-2.5 italic leading-[1.65] text-[var(--ov-muted)] wrap-anywhere whitespace-pre-wrap"
+          >
+            {renderInline(lineContent.slice(2), `bq-${i}`)}
+          </blockquote>,
+        );
+      } else if (lineContent.trim() === '') {
+        nodes.push(
+          <div
+            key={`sp-${i}`}
+            data-ov-align={lineAlign ?? undefined}
+            style={lineAlignStyle}
+            className="min-h-[1.65em]"
+            aria-hidden="true"
+          />,
+        );
+      } else {
+        nodes.push(
+          <p
+            key={`p-${i}`}
+            data-ov-align={lineAlign ?? undefined}
+            style={lineAlignStyle}
+            className="wrap-anywhere whitespace-pre-wrap"
+          >
+            {renderInline(lineContent, `p-${i}`)}
+          </p>,
+        );
+      }
+      i += 1;
+    }
+    return nodes;
+  }, [editing, onOpenLightbox, payload.text, resolveImageUrl, update]);
 
   if (editing) {
     return (
@@ -2493,18 +2801,6 @@ export function RichTextBlock({
               }
               return;
             }
-            if (target?.tagName === 'INPUT' && (target as HTMLInputElement).type === 'checkbox') {
-              const row = target.closest('[data-ov-todo="true"]') as HTMLElement | null;
-              window.setTimeout(() => {
-                if (row) {
-                  row.setAttribute('data-checked', (target as HTMLInputElement).checked ? 'true' : 'false');
-                }
-                syncDomToPayload(true);
-                editorRef.current?.focus({ preventScroll: true });
-                const span = row?.querySelector('.ov-todo-text');
-                if (span) placeCaretAtEnd(span);
-              }, 0);
-            }
           }}
           onClick={(ev) => {
             if (!(ev.ctrlKey || ev.metaKey)) return;
@@ -2532,6 +2828,7 @@ export function RichTextBlock({
           }}
           onCompositionEnd={() => {
             composingRef.current = false;
+            if (runLiveMarkdownTrigger()) return;
             syncDomToPayload(false);
           }}
           onInput={() => {
@@ -2540,10 +2837,15 @@ export function RichTextBlock({
 
             const el = editorRef.current;
             const sel = window.getSelection();
+            const anchorEl =
+              sel?.anchorNode?.nodeType === 1
+                ? (sel.anchorNode as HTMLElement)
+                : sel?.anchorNode?.parentElement;
+            const inPre = Boolean(anchorEl?.closest('pre'));
             const item = el && sel && listItemAt(el, sel.anchorNode);
             const block = item ? listText(item) : el && sel ? findDirectBlock(el, sel.anchorNode) : null;
             const text = (block ? block.textContent : el?.textContent) ?? '';
-            if (text.trim() === '/' || text.endsWith(' /')) {
+            if (!inPre && block?.tagName !== 'PRE' && (text.trim() === '/' || text.endsWith(' /'))) {
               setSlashOpen(true);
               setSlashIndex(0);
             } else if (slashOpen) {
@@ -2639,7 +2941,14 @@ export function RichTextBlock({
             onExitEdit();
           }}
           onKeyDown={(ev) => {
-            if (ev.nativeEvent.isComposing || composingRef.current) return;
+            if (
+              ev.nativeEvent.isComposing ||
+              ev.nativeEvent.keyCode === 229 ||
+              ev.key === 'Process' ||
+              composingRef.current
+            ) {
+              return;
+            }
             if (ev.key === 'Tab' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
               ev.preventDefault();
               ev.stopPropagation();
@@ -2698,18 +3007,23 @@ export function RichTextBlock({
                     block.replaceWith(nextP);
                     placeCaretAtStart(nextP);
                   } else {
-                    let tailText = '';
-                    if (span && sel.anchorNode && span.contains(sel.anchorNode)) {
+                    const nextRow = createTodoRow(document, false, '');
+                    const nextSpan = nextRow.querySelector('.ov-todo-text') as HTMLElement | null;
+                    if (span && sel.anchorNode && span.contains(sel.anchorNode) && sel.rangeCount > 0) {
+                      const curRange = sel.getRangeAt(0);
+                      if (!curRange.collapsed) curRange.deleteContents();
                       const tailRange = document.createRange();
-                      tailRange.setStart(sel.anchorNode, sel.anchorOffset);
+                      tailRange.setStart(curRange.startContainer, curRange.startOffset);
                       tailRange.setEnd(span, span.childNodes.length);
-                      tailText = tailRange.toString();
-                      tailRange.deleteContents();
+                      const tailFrag = tailRange.extractContents();
                       if (!span.hasChildNodes()) span.appendChild(document.createElement('br'));
+                      if (nextSpan) {
+                        nextSpan.replaceChildren();
+                        nextSpan.appendChild(tailFrag);
+                        if (!nextSpan.hasChildNodes()) nextSpan.appendChild(document.createElement('br'));
+                      }
                     }
-                    const nextRow = createTodoRow(document, false, tailText);
                     block.after(nextRow);
-                    const nextSpan = nextRow.querySelector('.ov-todo-text');
                     if (nextSpan) placeCaretAtStart(nextSpan);
                   }
                   syncDomToPayload(true);
@@ -2782,8 +3096,8 @@ export function RichTextBlock({
                   afterRange.setEnd(codeEl, codeEl.childNodes.length);
                   const beforeCode = beforeRange.toString();
                   const afterCode = afterRange.toString();
-                  if (afterCode.length === 0 && beforeCode.endsWith('\n')) {
-                    const trimmed = beforeCode.slice(0, -1);
+                  if (afterCode.length === 0 && /\n[\t ]*$/.test(beforeCode)) {
+                    const trimmed = beforeCode.replace(/\n[\t ]*$/, '');
                     codeEl.textContent = trimmed;
                     if (!trimmed) codeEl.appendChild(document.createElement('br'));
                     const nextP = document.createElement('p');
@@ -2805,6 +3119,10 @@ export function RichTextBlock({
                       const tn = document.createTextNode(insertStr);
                       curRange.insertNode(tn);
                       nextRange.setStart(tn, tn.length);
+                    }
+                    // Ensure Chromium displays a trailing empty line immediately on Enter.
+                    if (afterCode.length === 0 && codeIndent.length === 0 && !codeEl.querySelector('br:last-child')) {
+                      codeEl.appendChild(document.createElement('br'));
                     }
                     nextRange.collapse(true);
                     sel.removeAllRanges();
@@ -3040,6 +3358,7 @@ export function RichTextBlock({
 
         {linkPopover && (
           <div
+            ref={linkPopoverRef}
             role="dialog"
             aria-label={t('notes.link_popover_title')}
             data-testid="canvas-inline-link-popover"
@@ -3272,173 +3591,6 @@ export function RichTextBlock({
     );
   }
 
-  const lines = normalizeMultilineAlignBlocks(payload.text).split('\n');
-  const nodes: ReactNode[] = [];
-  let i = 0;
-  while (i < lines.length) {
-    const line = lines[i]!;
-    if (line.startsWith('```')) {
-      const codeLines: string[] = [];
-      i += 1;
-      while (i < lines.length && !lines[i]!.startsWith('```')) {
-        codeLines.push(lines[i]!);
-        i += 1;
-      }
-      nodes.push(
-        <pre
-          key={`code-${i}`}
-          className="my-1 overflow-x-auto rounded-lg bg-[var(--ov-chrome)] p-2.5 font-mono text-[12px] leading-snug text-[var(--ov-fg)]"
-        >
-          <code>
-            <CodeText text={codeLines.join('\n')} language={line.slice(3).trim()} />
-          </code>
-        </pre>,
-      );
-      i += 1;
-      continue;
-    }
-
-    const { align: lineAlign, inner: lineContent } = parseAlignedLine(line);
-    const lineAlignStyle = lineAlign ? { textAlign: lineAlign } : undefined;
-
-    if (/^\s*---+\s*$/.test(lineContent)) {
-      nodes.push(<hr key={`hr-${i}`} className="my-2 border-[var(--ov-border-subtle)]" />);
-      i += 1;
-      continue;
-    }
-
-    const inlineImgMatch = /^!\[([^\]]*)\]\(ov-att:\/\/([A-Za-z0-9_-]+)\)\s*$/.exec(lineContent);
-    if (inlineImgMatch) {
-      const alt = inlineImgMatch[1] ?? '';
-      const attId = inlineImgMatch[2]!;
-      const src = resolveImageUrl(attId);
-      const figAlignClass =
-        lineAlign === 'center' ? 'mx-auto' : lineAlign === 'right' ? 'ms-auto' : '';
-      nodes.push(
-        <figure key={`img-${i}`} className={`my-2 w-fit max-w-full overflow-hidden rounded-lg ${figAlignClass}`}>
-          <img
-            data-testid="canvas-inline-image"
-            src={src}
-            alt={alt}
-            loading="lazy"
-            draggable={false}
-            onDoubleClick={(ev) => {
-              ev.stopPropagation();
-              onOpenLightbox?.(src, alt);
-            }}
-            className="block max-h-[420px] max-w-full rounded-lg object-contain"
-          />
-        </figure>,
-      );
-      i += 1;
-      continue;
-    }
-
-    const todoMatch = /^(\s*[-*]\s+)\[([ xX])\] ?(.*)$/.exec(lineContent);
-    if (todoMatch) {
-      const lineIdx = i;
-      const checked = todoMatch[2]!.toLowerCase() === 'x';
-      nodes.push(
-        <label
-          key={`todo-${lineIdx}`}
-          data-ov-align={lineAlign ?? undefined}
-          style={lineAlignStyle}
-          onMouseDown={(ev) => ev.stopPropagation()}
-          onClick={(ev) => ev.stopPropagation()}
-          className="flex items-start gap-2 py-0.5 leading-[1.65]"
-        >
-          <input
-            type="checkbox"
-            checked={checked}
-            onChange={() => update({ text: toggleChecklistLine(payload.text, lineIdx) })}
-            className="mt-1 shrink-0 accent-[var(--ov-log-info)]"
-          />
-          <span
-            className={`min-w-0 flex-1 wrap-anywhere whitespace-pre-wrap ${checked ? 'line-through text-[var(--ov-muted)]' : ''}`}
-          >
-            {renderInline(todoMatch[3]!, `td-${lineIdx}`)}
-          </span>
-        </label>,
-      );
-      i += 1;
-      continue;
-    }
-
-    const run = parseListRun(lines, i);
-    if (run.lists.length) {
-      run.lists.forEach((list, j) => nodes.push(renderList(list, `list-${i}-${j}`)));
-      i = run.next;
-      continue;
-    }
-    if (lineContent.startsWith('### ')) {
-      nodes.push(
-        <h3
-          key={`h3-${i}`}
-          data-ov-align={lineAlign ?? undefined}
-          style={lineAlignStyle}
-          className="mt-0.5 text-[1.08em] font-semibold leading-snug wrap-anywhere whitespace-pre-wrap text-[var(--ov-fg)]"
-        >
-          {renderInline(lineContent.slice(4), `h3-${i}`)}
-        </h3>,
-      );
-    } else if (lineContent.startsWith('## ')) {
-      nodes.push(
-        <h2
-          key={`h2-${i}`}
-          data-ov-align={lineAlign ?? undefined}
-          style={lineAlignStyle}
-          className="mt-1 mb-0.5 text-[1.22em] font-semibold tracking-tight leading-snug wrap-anywhere whitespace-pre-wrap text-[var(--ov-fg)]"
-        >
-          {renderInline(lineContent.slice(3), `h2-${i}`)}
-        </h2>,
-      );
-    } else if (lineContent.startsWith('# ')) {
-      nodes.push(
-        <h1
-          key={`h1-${i}`}
-          data-ov-align={lineAlign ?? undefined}
-          style={lineAlignStyle}
-          className="mb-1 text-[1.55em] font-bold tracking-tight leading-snug wrap-anywhere whitespace-pre-wrap text-[var(--ov-fg)]"
-        >
-          {renderInline(lineContent.slice(2), `h1-${i}`)}
-        </h1>,
-      );
-    } else if (lineContent.startsWith('> ')) {
-      nodes.push(
-        <blockquote
-          key={`bq-${i}`}
-          data-ov-align={lineAlign ?? undefined}
-          style={lineAlignStyle}
-          className="border-s-2 border-[var(--ov-border)] ps-2.5 italic leading-[1.65] text-[var(--ov-muted)] wrap-anywhere whitespace-pre-wrap"
-        >
-          {renderInline(lineContent.slice(2), `bq-${i}`)}
-        </blockquote>,
-      );
-    } else if (lineContent.trim() === '') {
-      nodes.push(
-        <div
-          key={`sp-${i}`}
-          data-ov-align={lineAlign ?? undefined}
-          style={lineAlignStyle}
-          className="min-h-[1.65em]"
-          aria-hidden="true"
-        />,
-      );
-    } else {
-      nodes.push(
-        <p
-          key={`p-${i}`}
-          data-ov-align={lineAlign ?? undefined}
-          style={lineAlignStyle}
-          className="wrap-anywhere whitespace-pre-wrap"
-        >
-          {renderInline(lineContent, `p-${i}`)}
-        </p>,
-      );
-    }
-    i += 1;
-  }
-
   return (
     <div
       ref={containerRef}
@@ -3446,7 +3598,7 @@ export function RichTextBlock({
       style={{ ...typographyStyle, ...bgStyle }}
       className={`ov-note-lists flex min-h-[32px] min-w-0 flex-1 flex-col rounded-xl px-2.5 py-1.5 leading-[1.65] text-[var(--ov-fg)] [tab-size:4] ${vAlignClass} ${bgClass}`}
     >
-      {nodes}
+      {renderedNodes}
     </div>
   );
-}
+});

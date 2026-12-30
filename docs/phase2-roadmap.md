@@ -8,10 +8,33 @@ Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按
 - 进度：`e8b7f816` 归档 QA 和存储验证，`955dcdd1` 同步 v0.4.0 发布记录并解决文档冲突。原 677 项编号保留，新增 `QA-06:5`。ADR-026/027 已接受；ADR-023～025 记录已实施范围，草案及 ADR-025 §2.7 待确认部分不代签。
 - [P2-51](#phase2-merge-candidate-1230)（`521b353c`）已通过自动化回归和隔离包体检查。用户确认 [19 项 Windows 验收](manual-qa.md#phase2-package-d)通过，已完成[正式切换条件](#merge-checklist)。冷启动、空载 RSS 仍缺本次原生基准，发布另行确认。
 - 架构复审后的[第 1 包稳定性修复](#phase2-stability-1)已合入 `master`，自测及 AI 实机复验通过，待用户签收。
-- 记事本评审后的[包 A 数据安全与稳定性修复](#phase2-notes-package-a)已完成实施与自动化自测，待 Windows 人工 QA（未提交/未发布）。
+- 记事本评审后的[包 A 数据安全与稳定性修复](#phase2-notes-package-a)已提交至本地 `master`（`b40dcdae`，未推送/未发布）；[包 B 核心编辑手感重构](#phase2-notes-package-b)已完成实施与自动化自测，待 Windows 人工 QA（未提交/未发布）。
+
+<a id="phase2-notes-package-b"></a>
+### P2-54 · 记事本核心编辑手感重构 · 包 B（2026-12-30，自测通过，待 Windows 人工 QA）
+
+用户批准提交包 A 后实施包 B（B1–B6），零新增依赖、零迁移、零 IPC 契约变更。[人工复验](manual-qa.md#phase2-notes-package-b)。
+
+| 子项 | 修复内容 | 涉及文件 |
+| --- | --- | --- |
+| B1 · 代码块防护与缩进退出 | `<pre>` 内禁止触发 Markdown 快捷转换与 `/` 斜杠菜单；带缩进的代码行连按两次回车（`/\n[\t ]*$/`）可正常退出 `<pre>` 进入 `<p>`；无缩进末尾回车补 `<br>` 哨兵以即时显示空行 | `RichTextBlock.tsx` |
+| B2 · 中文输入法（IME） | `onCompositionEnd` 补跑 `runLiveMarkdownTrigger()`（使 `1、`、`【】 ` 提交即触发）；`RichTextBlock`、`TableBlock`、`CanvasViewportStage` 统一补齐 `keyCode === 229` / `Process` 守卫 | `RichTextBlock.tsx`、`TableBlock.tsx`、`CanvasViewportStage.tsx` |
+| B3 · 双向序列化、待办与局部撤销 | 动态反引号围栏（`>=3`）与多反引号行内代码往返；新增 `{ kind: 'br' }` 并让 `h1`/`h2`/`h3`/`blockquote`/`li`/`todo` 内软换行序列化为 `<br>` 防止破结构；`<pre>` 保留 `<br>` 换行；兼容 Chromium 嵌套 `<div>`；待办回车分裂保留加粗/颜色/链接等内联格式；编辑态复选框改用原生 `change` 事件消除 `setTimeout(0)` 竞态；阅读态 `toggleChecklistLine` 先归一化多行对齐块以对齐行号；`createMarkdownReader` 暴露 `.disconnect()` 并在退出编辑/卸载时断开；`recordLocalSnapshot` 合并时刷新 `lastPushAt`；局部撤销/重做保留光标字符偏移并同步 `rawPayloadJsonRef`；移除 `toggleBold`/`Italic`/`Underline`/`Strike` 执行前多余快照防误清重做栈；非顶部对齐卡片编辑时不收缩高度；颜色拖拽预览（`commit=false`）不污染撤销栈或触发自动保存 | `inlineMarkdown.ts`、`wysiwygMarkdown.ts`、`RichTextBlock.tsx` |
+| B4 · 选中条缩放、弹窗与 H3 | 选中迷你格式条按 `wrapRect.width / wrap.offsetWidth` 反算缩放前坐标；工具栏格式下拉（字体/字号/文字颜色/对齐）接入 `DISMISS_PRIORITY.POPOVER`，按 `Esc` 仅关弹窗不退出编辑；行内链接弹窗接入 `DISMISS_PRIORITY.POPOVER` 与外部点击关闭（点到画布外时同步保存并退出编辑）；`ActiveTextFormats` / `queryActiveFormats` 补齐 `h3` | `RichTextBlock.tsx`、`CanvasToolbar.tsx` |
+| B5 · 表格编辑体验升级 | 双击单元格聚焦实际双击的格子（不再总跳 `(0,0)`）；新增 `TableUndoHandle` 局部撤销/重做并接入快捷键与工具栏撤销，所有编辑均过 `fitsCanvasPayload` 限制；编辑态 `<textarea>` 自动按换行高度撑开；支持 HTML `<table>` 粘贴与无制表符多行带引号纯文本粘贴（仍拒绝非法 TSV `"open\t`） | `TableBlock.tsx`、`blockRegistry.tsx`、`CanvasViewportStage.tsx` |
+| B6 · 渲染性能与触控板缩放 | `RichTextBlock`、`TableBlock` 包裹 `React.memo`，阅读态 Markdown 解析与表格 JSON 解析 `useMemo` 化；`clampZoom` 精度提至 `10000`（防止低倍率微小双指捏合死锁）；`zoomAt` 无变化不触发视口保存；`onWheel` 归一化 `DOM_DELTA_LINE` / `DOM_DELTA_PAGE` | `RichTextBlock.tsx`、`TableBlock.tsx`、`canvasGeometry.ts`、`CanvasViewportStage.tsx` |
+
+- **自决细节**：`createMarkdownReader` 以函数属性挂载 `.disconnect()` 保持现有调用兼容；表格 `textarea` 自适应高度上限取 `240px`；`DOM_DELTA_LINE` 按 `32px` 换算。
+- **契约与依赖**：无新增 Rust/npm 依赖、无数据库迁移、无 IPC 命令/DTO 变更。
+- **ADR-010** 01/04/07/10/14/15/16：富文本/表格/缩放行为全部收敛在按需加载的画布视图模块内，对冷启动与纯只读查看路径零影响。
+- **实测结果**：
+  - `pnpm.cmd --dir apps/desktop typecheck`：**通过**
+  - `python tests/scripts/check_architecture.py`：**通过（0 违规）**
+  - Vitest 9 文件（`wysiwygMarkdown`、`markdownReader`、`canvasOneNoteUx`、`canvasObjectOps`、`canvasDataSafety`、`notesCanvas`、`notesMediaBlocks`、`canvasPasteAfterEdit`、`layoutGuard`）：**180/180 通过**（含包 B 新增 8 项回归用例）。
+- **未运行项与剩余风险**：未运行浏览器 E2E、Rust 套件（本包未改 Rust）与 Windows WebView2 真机 IME/触控板手势复验；包 B 改动保留在 `master` 工作区未提交，待用户决定提交及是否推进包 C。
 
 <a id="phase2-notes-package-a"></a>
-### P2-53 · 记事本数据安全与稳定性修复 · 包 A（2026-12-30，自测通过，待 Windows 人工 QA）
+### P2-53 · 记事本数据安全与稳定性修复 · 包 A（2026-12-30，已提交 `b40dcdae`，自测通过，待 Windows 人工 QA）
 
 用户批准实施包 A（A1–A7），未改依赖、迁移、IPC 契约或纯查看路径。[人工复验](manual-qa.md#phase2-notes-package-a)。
 

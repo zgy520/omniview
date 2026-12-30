@@ -110,6 +110,7 @@ import { CanvasFloatingDock, type CanvasToolMode } from './CanvasFloatingDock';
 import { CanvasMinimapHud } from './CanvasMinimapHud';
 import { CanvasToolbar, type CanvasTextFormatActions, type PaperStyle } from './CanvasToolbar';
 import type { ActiveTextFormats, RichTextEditorHandle } from './blocks/RichTextBlock';
+import type { TableUndoHandle } from './blocks/TableBlock';
 import {
   cleanWysiwygForFileExport,
   markOmittedImages,
@@ -440,6 +441,7 @@ export function CanvasViewportStage({
   const lastPointerWorldRef = useRef<{ wx: number; wy: number } | null>(null);
   const ephemeralTextBlockIdRef = useRef<string | null>(null);
   const activeTextEditorRef = useRef<RichTextEditorHandle | null>(null);
+  const activeTableUndoRef = useRef<TableUndoHandle | null>(null);
   const discardEphemeralBlockIfEmptyRef = useRef<(blockId?: string | null) => { wx: number; wy: number } | null>(() => null);
   const handleStageMouseMoveRef = useRef<(e: StagePointer) => void>(() => {});
   const handleStageMouseUpRef = useRef<(e: StagePointer) => void>(() => {});
@@ -1982,14 +1984,14 @@ export function CanvasViewportStage({
   }, [canvasSnapshotsEqual, commitBlocks, commitEdges, scheduleSave]);
 
   const handleUndo = useCallback(() => {
-    if (editingBlockId && activeTextEditorRef.current?.undo()) {
+    if (editingBlockId && (activeTextEditorRef.current ?? activeTableUndoRef.current)?.undo()) {
       return;
     }
     runCanvasUndo();
   }, [editingBlockId, runCanvasUndo]);
 
   const handleRedo = useCallback(() => {
-    if (editingBlockId && activeTextEditorRef.current?.redo()) {
+    if (editingBlockId && (activeTextEditorRef.current ?? activeTableUndoRef.current)?.redo()) {
       return;
     }
     runCanvasRedo();
@@ -2040,8 +2042,11 @@ export function CanvasViewportStage({
 
   const zoomAt = useCallback(
     (target: number | ((current: number) => number), anchorSx?: number, anchorSy?: number) => {
+      let changed = false;
       setViewport((vp) => {
         const nextZoom = clampZoom(typeof target === 'number' ? target : target(vp.zoom));
+        if (Math.abs(nextZoom - vp.zoom) < 1e-6) return vp;
+        changed = true;
         const sx = anchorSx ?? stageSize.w / 2;
         const sy = anchorSy ?? stageSize.h / 2;
         const wx = (sx - vp.x) / vp.zoom;
@@ -2052,7 +2057,7 @@ export function CanvasViewportStage({
           zoom: nextZoom,
         };
       });
-      scheduleViewportSave();
+      if (changed) scheduleViewportSave();
     },
     [scheduleViewportSave, stageSize.h, stageSize.w],
   );
@@ -3007,19 +3012,23 @@ export function CanvasViewportStage({
       if ((e.target as HTMLElement | null)?.closest?.('[data-canvas-ui-overlay="true"]')) {
         return;
       }
+      const modeScale =
+        e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? Math.max(240, stageSize.h) : 1;
+      const dx = e.deltaX * modeScale;
+      const dy = e.deltaY * modeScale;
       if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
         const rect = el.getBoundingClientRect();
         const sx = e.clientX - rect.left;
         const sy = e.clientY - rect.top;
-        const clampedDelta = Math.max(-240, Math.min(240, e.deltaY));
+        const clampedDelta = Math.max(-240, Math.min(240, dy));
         const factor = Math.exp(-clampedDelta * 0.005);
         zoomAt((zoom) => zoom * factor, sx, sy);
-      } else if (e.shiftKey && Math.abs(e.deltaX) < 0.5 && e.deltaY !== 0) {
+      } else if (e.shiftKey && Math.abs(dx) < 0.5 && dy !== 0) {
         e.preventDefault();
         setViewport((vp) => ({
           ...vp,
-          x: vp.x - e.deltaY,
+          x: vp.x - dy,
         }));
         scheduleViewportSave();
       } else {
@@ -3029,15 +3038,15 @@ export function CanvasViewportStage({
         e.preventDefault();
         setViewport((vp) => ({
           ...vp,
-          x: vp.x - e.deltaX,
-          y: vp.y - e.deltaY,
+          x: vp.x - dx,
+          y: vp.y - dy,
         }));
         scheduleViewportSave();
       }
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, [scheduleViewportSave, zoomAt]);
+  }, [scheduleViewportSave, stageSize.h, zoomAt]);
 
   const handlePaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement | null;
@@ -3297,7 +3306,15 @@ export function CanvasViewportStage({
   );
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (e.defaultPrevented || e.nativeEvent.isComposing || ownsMediaKeys(e.target)) return;
+    if (
+      e.defaultPrevented ||
+      e.nativeEvent.isComposing ||
+      e.nativeEvent.keyCode === 229 ||
+      e.key === 'Process' ||
+      ownsMediaKeys(e.target)
+    ) {
+      return;
+    }
     const target = e.target as HTMLElement | null;
     const inEditable = isEditableTargetElement(target);
     if (e.key === 'Escape') {
@@ -4048,6 +4065,7 @@ export function CanvasViewportStage({
                 textPayload.text.trim() === '',
             ),
             editorHandleRef: editing ? activeTextEditorRef : undefined,
+            tableUndoHandleRef: editing ? activeTableUndoRef : undefined,
             initialClickPoint:
               editing && editClickPointRef.current?.blockId === block.id
                 ? editClickPointRef.current

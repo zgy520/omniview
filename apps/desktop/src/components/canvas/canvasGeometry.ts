@@ -28,7 +28,7 @@ export function makeId(prefix: string): string {
 }
 
 export function clampZoom(z: number): number {
-  return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(z * 100) / 100));
+  return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(z * 10000) / 10000));
 }
 
 function sameMembers(a: readonly string[], b: readonly string[]): boolean {

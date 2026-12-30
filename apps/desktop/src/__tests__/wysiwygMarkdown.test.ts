@@ -241,4 +241,73 @@ describe('wysiwygMarkdown safe DOM <-> Markdown serializer', () => {
     expect(colorParsed.querySelectorAll('span[data-ov-color="red"]')).toHaveLength(2);
     expect(colorParsed.textContent).not.toContain('<span');
   });
+
+  it('round-trips dynamic backtick fences, inline backticks, Shift+Enter in structured blocks, and nested divs (Package B)', () => {
+    // 1. Fenced code block containing ``` uses a 4-backtick fence.
+    const fenceHost = document.createElement('div');
+    const pre = document.createElement('pre');
+    const code = document.createElement('code');
+    code.append(
+      document.createTextNode('line1'),
+      document.createElement('br'),
+      document.createTextNode('```js'),
+      document.createElement('br'),
+      document.createTextNode('const x = 1;'),
+    );
+    pre.appendChild(code);
+    fenceHost.appendChild(pre);
+    const fenceMd = domToMarkdown(fenceHost);
+    expect(fenceMd.startsWith('````\n')).toBe(true);
+    expect(fenceMd.endsWith('\n````')).toBe(true);
+    const fenceRound = document.createElement('div');
+    fenceRound.appendChild(markdownToSafeDom(fenceMd, document));
+    expect(fenceRound.querySelector('pre code')?.textContent).toBe('line1\n```js\nconst x = 1;');
+
+    // 2. Inline code containing ` uses double-backtick delimiter.
+    const inlineHost = document.createElement('div');
+    const ip = document.createElement('p');
+    const ic = document.createElement('code');
+    ic.textContent = 'a `b` c';
+    ip.append(ic);
+    inlineHost.appendChild(ip);
+    const inlineMd = domToMarkdown(inlineHost);
+    expect(inlineMd).toBe('``a `b` c``');
+    const inlineRound = document.createElement('div');
+    inlineRound.appendChild(markdownToSafeDom(inlineMd, document));
+    expect(inlineRound.querySelector('code')?.textContent).toBe('a `b` c');
+
+    // 3. Soft breaks (<br>) inside h1, blockquote, li, and todo stay inside the block.
+    const softHost = document.createElement('div');
+    const h1 = document.createElement('h1');
+    h1.append(document.createTextNode('Title 1'), document.createElement('br'), document.createTextNode('Title 2'));
+    const bq = document.createElement('blockquote');
+    bq.append(document.createTextNode('Quote 1'), document.createElement('br'), document.createTextNode('Quote 2'));
+    const ul = document.createElement('ul');
+    const li = document.createElement('li');
+    const liSpan = document.createElement('span');
+    liSpan.className = 'ov-list-text';
+    liSpan.append(document.createTextNode('Item 1'), document.createElement('br'), document.createTextNode('Item 2'));
+    li.appendChild(liSpan);
+    ul.appendChild(li);
+    softHost.append(h1, bq, ul);
+    const softMd = domToMarkdown(softHost);
+    expect(softMd).toBe('# Title 1<br>Title 2\n> Quote 1<br>Quote 2\n- Item 1<br>Item 2');
+    const softRound = document.createElement('div');
+    softRound.appendChild(markdownToSafeDom(softMd, document));
+    expect(softRound.querySelector('h1 br')).not.toBeNull();
+    expect(softRound.querySelector('blockquote br')).not.toBeNull();
+    expect(softRound.querySelectorAll('ul > li')).toHaveLength(1);
+    expect(softRound.querySelector('li br')).not.toBeNull();
+
+    // 4. Chromium nested <div><div>a</div><div>b</div></div> preserves newline.
+    const nestedHost = document.createElement('div');
+    const outer = document.createElement('div');
+    const d1 = document.createElement('div');
+    d1.textContent = 'alpha';
+    const d2 = document.createElement('div');
+    d2.textContent = 'beta';
+    outer.append(d1, d2);
+    nestedHost.appendChild(outer);
+    expect(domToMarkdown(nestedHost)).toBe('alpha\nbeta');
+  });
 });

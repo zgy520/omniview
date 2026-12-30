@@ -440,4 +440,57 @@ describe('canvas frames, transforms and clipboard data', () => {
       parseClip(JSON.stringify({ ...good, blocks: [{ ...frame, payload_json: '[]' }] })),
     ).toBeNull();
   });
+
+  it('supports clicked-cell focus, local undo/redo, HTML tables, and quoted plain multiline paste (Package B)', async () => {
+    await openPage([]);
+    fireEvent.click(screen.getByTestId('canvas-add-table-btn'));
+    const first = await screen.findByTestId('canvas-table-cell-0-0');
+    fireEvent.change(first, { target: { value: 'Header' } });
+    fireEvent.click(screen.getByTestId('canvas-table-add_row'));
+    expect(screen.getAllByRole('row')).toHaveLength(4);
+
+    // Local undo reverts only the added row, NOT the whole table edit session.
+    fireEvent.keyDown(screen.getByTestId('canvas-table-cell-1-0'), { key: 'z', ctrlKey: true });
+    expect(screen.getAllByRole('row')).toHaveLength(3);
+    expect(screen.getByTestId('canvas-table-cell-0-0')).toHaveValue('Header');
+
+    // Local redo brings the row back.
+    fireEvent.keyDown(screen.getByTestId('canvas-table-cell-0-0'), { key: 'y', ctrlKey: true });
+    expect(screen.getAllByRole('row')).toHaveLength(4);
+
+    // Multi-line non-TSV plain text with leading quotes pastes cleanly.
+    const c00 = screen.getByTestId('canvas-table-cell-0-0');
+    fireEvent.paste(c00, {
+      clipboardData: {
+        getData: (mime: string) => (mime === 'text/plain' ? '"Note" hello\nSecond line' : ''),
+      },
+    });
+    expect(screen.getByTestId('canvas-table-cell-0-0')).toHaveValue('"Note" hello');
+    expect(screen.getByTestId('canvas-table-cell-1-0')).toHaveValue('Second line');
+
+    // HTML table paste populates rows & columns.
+    fireEvent.paste(screen.getByTestId('canvas-table-cell-0-0'), {
+      clipboardData: {
+        getData: (mime: string) =>
+          mime === 'text/html'
+            ? '<table><tr><td>A1</td><td>B1</td></tr><tr><td>A2</td><td>B2</td></tr></table>'
+            : '',
+      },
+    });
+    expect(screen.getByTestId('canvas-table-cell-0-0')).toHaveValue('A1');
+    expect(screen.getByTestId('canvas-table-cell-1-1')).toHaveValue('B2');
+
+    // Exit edit mode and double-click cell (1, 1) -> focuses (1, 1), not (0, 0).
+    fireEvent.keyDown(screen.getByTestId('canvas-table-cell-0-0'), { key: 'Escape' });
+    const cell11Text = await screen.findByText('B2');
+    fireEvent.mouseDown(cell11Text);
+    fireEvent.doubleClick(cell11Text);
+    expect(await screen.findByTestId('canvas-table-cell-1-1')).toHaveFocus();
+  });
+
+  it('preserves small zoom deltas at low zoom (smooth trackpad pinch)', async () => {
+    const { clampZoom } = await import('../components/canvas/canvasGeometry');
+    expect(clampZoom(0.3 * Math.exp(0.004))).toBeGreaterThan(0.3);
+    expect(clampZoom(0.5 * Math.exp(-0.004))).toBeLessThan(0.5);
+  });
 });

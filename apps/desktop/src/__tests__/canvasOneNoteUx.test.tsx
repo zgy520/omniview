@@ -1500,4 +1500,128 @@ describe('OneNote-style infinite canvas UX', () => {
     fireEvent.click(slashOrdered);
     expect(editor.querySelectorAll('ol').length).toBe(2);
   });
+
+  it('guards <pre> from markdown/slash triggers, exits indented <pre> on double Enter, and handles CJK IME (Package B)', async () => {
+    const snap: NotePageSnapshot = {
+      page: { id: 'pg-pkgb-code', section_id: 'sec-1', title: 'Code', sort_order: 0, updated_at: 100 },
+      viewport: { x: 0, y: 0, zoom: 1 },
+      blocks: [makeTextBlock('b-pkgb-code', 80, 80, '```py\n\n```')],
+      edges: [],
+    };
+    setupTreeAndPage(snap);
+    const setCaret = (node: Node, offset: number) => {
+      const sel = window.getSelection()!;
+      const range = document.createRange();
+      range.setStart(node, offset);
+      range.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      document.dispatchEvent(new Event('selectionchange'));
+    };
+    await renderWithI18n(<NotesCanvasWorkspace viewId="v-pkgb-code" />);
+    const rendered = await screen.findByTestId('canvas-richtext-rendered');
+    fireEvent.doubleClick(rendered);
+    const editor = await screen.findByTestId('canvas-block-textarea');
+    const code = editor.querySelector('pre code')!;
+    expect(code).not.toBeNull();
+
+    // Typing `# ` or `/` inside `<pre>` must NOT destroy `<pre>` or open slash menu.
+    code.textContent = '# ';
+    setCaret(code.firstChild!, 2);
+    fireEvent.input(editor);
+    expect(editor.querySelector('pre')).not.toBeNull();
+    expect(editor.querySelector('h1')).toBeNull();
+    code.textContent = '/';
+    setCaret(code.firstChild!, 1);
+    fireEvent.input(editor);
+    expect(screen.queryByTestId('canvas-slash-menu')).toBeNull();
+
+    // Pressing Enter on an indented line followed by Enter exits `<pre>` cleanly.
+    code.textContent = '  pass';
+    setCaret(code.firstChild!, 6);
+    fireEvent.keyDown(editor, { key: 'Enter' });
+    expect(editor.querySelector('pre')).not.toBeNull();
+    fireEvent.keyDown(editor, { key: 'Enter' });
+    expect(editor.querySelector('p')).not.toBeNull();
+
+    // CJK IME commit triggers `1、` -> ordered list; keyCode 229 is ignored in keyDown.
+    const p = editor.querySelector('p')!;
+    p.textContent = '1、';
+    setCaret(p.firstChild!, 2);
+    fireEvent.compositionStart(editor);
+    fireEvent.compositionEnd(editor);
+    expect(editor.querySelector('ol > li')).not.toBeNull();
+    fireEvent.keyDown(editor, { key: 'Escape', keyCode: 229 });
+    expect(screen.getByTestId('canvas-block-textarea')).toBeInTheDocument();
+  });
+
+  it('preserves formatting on todo split, syncs checkbox data-checked on change, and keeps edit mode on toolbar popover Escape (Package B)', async () => {
+    const snap: NotePageSnapshot = {
+      page: { id: 'pg-pkgb-todo', section_id: 'sec-1', title: 'Todo', sort_order: 0, updated_at: 100 },
+      viewport: { x: 0, y: 0, zoom: 1 },
+      blocks: [makeTextBlock('b-pkgb-todo', 80, 80, '- [ ] hello **world**')],
+      edges: [],
+    };
+    setupTreeAndPage(snap);
+    const setCaret = (node: Node, offset: number) => {
+      const sel = window.getSelection()!;
+      const range = document.createRange();
+      range.setStart(node, offset);
+      range.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      document.dispatchEvent(new Event('selectionchange'));
+    };
+    await renderWithI18n(<NotesCanvasWorkspace viewId="v-pkgb-todo" />);
+    const rendered = await screen.findByTestId('canvas-richtext-rendered');
+    fireEvent.doubleClick(rendered);
+    const editor = await screen.findByTestId('canvas-block-textarea');
+
+    // Toggle checkbox via click/change -> `data-checked` updates immediately to `true`.
+    const cb = editor.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    fireEvent.click(cb);
+    expect(editor.querySelector('[data-ov-todo="true"]')?.getAttribute('data-checked')).toBe('true');
+
+    // Split todo before `**world**` -> second todo preserves `<strong>world</strong>`.
+    const textNode = editor.querySelector('.ov-todo-text')?.firstChild as Text;
+    setCaret(textNode, 6);
+    fireEvent.keyDown(editor, { key: 'Enter' });
+    const rows = editor.querySelectorAll('[data-ov-todo="true"]');
+    expect(rows).toHaveLength(2);
+    expect(rows[1]?.querySelector('strong')?.textContent).toBe('world');
+
+    // Open Font dropdown and press Escape -> closes dropdown ONLY, stays in edit mode.
+    const fontBtn = screen.getByTestId('richtext-font-family-btn');
+    fireEvent.mouseDown(fontBtn);
+    fireEvent.click(fontBtn);
+    expect(await screen.findByTestId('richtext-font-family-menu')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByTestId('richtext-font-family-menu')).toBeNull());
+    expect(screen.getByTestId('canvas-block-textarea')).toBeInTheDocument();
+  });
+
+  it('toggles the exact checklist line after a multi-line align block in view mode (Package B)', async () => {
+    const snap: NotePageSnapshot = {
+      page: { id: 'pg-pkgb-chk', section_id: 'sec-1', title: 'Checklist', sort_order: 0, updated_at: 100 },
+      viewport: { x: 0, y: 0, zoom: 1 },
+      blocks: [
+        makeTextBlock(
+          'b-pkgb-chk',
+          80,
+          80,
+          '<div data-ov-align="center">A\nB</div>\n- [ ] first\n- [ ] second',
+        ),
+      ],
+      edges: [],
+    };
+    setupTreeAndPage(snap);
+    await renderWithI18n(<NotesCanvasWorkspace viewId="v-pkgb-chk" />);
+    const boxes = await screen.findAllByRole('checkbox');
+    expect(boxes).toHaveLength(2);
+    fireEvent.click(boxes[1]!);
+    await waitFor(() => {
+      expect(boxes[0]).not.toBeChecked();
+      expect(boxes[1]).toBeChecked();
+    });
+  });
 });

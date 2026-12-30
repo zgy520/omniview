@@ -291,14 +291,14 @@ export function CanvasToolbar({
         setOpenFmtPopover(null);
       }
     };
-    const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') setOpenFmtPopover(null);
-    };
+    const dismiss = registerDismissible(DISMISS_PRIORITY.POPOVER, () => {
+      setOpenFmtPopover(null);
+      return true;
+    });
     document.addEventListener('pointerdown', onPointerDown, true);
-    document.addEventListener('keydown', onKeyDown, true);
     return () => {
+      dismiss();
       document.removeEventListener('pointerdown', onPointerDown, true);
-      document.removeEventListener('keydown', onKeyDown, true);
     };
   }, [openFmtPopover]);
 

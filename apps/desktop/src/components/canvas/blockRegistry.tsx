@@ -11,7 +11,7 @@ import {
   type RichTextEditorHandle,
 } from './blocks/RichTextBlock';
 import { ShapeBlock } from './blocks/ShapeBlock';
-import { TableBlock } from './blocks/TableBlock';
+import { TableBlock, type TableUndoHandle } from './blocks/TableBlock';
 import { VideoBlock } from './blocks/VideoBlock';
 import { parseTablePayload } from './blockSchemas';
 import { stripWysiwygInternalMarkup } from './wysiwygMarkdown';
@@ -22,6 +22,7 @@ export interface CanvasBlockRenderContext {
   selected: boolean;
   editing: boolean;
   editorHandleRef?: MutableRefObject<RichTextEditorHandle | null>;
+  tableUndoHandleRef?: MutableRefObject<TableUndoHandle | null>;
   isEphemeralEmpty?: boolean;
   initialClickPoint?: { x: number; y: number } | null;
   onActiveFormatsChange?: (formats: ActiveTextFormats) => void;
@@ -230,6 +231,10 @@ registerCanvasBlock({
       onPasteRejected={ctx.onTablePasteRejected}
       payloadJson={ctx.block.payload_json}
       editing={ctx.editing}
+      undoHandleRef={ctx.tableUndoHandleRef}
+      onLocalHistoryChange={ctx.onLocalHistoryChange}
+      onCanvasUndo={ctx.onCanvasUndo}
+      onCanvasRedo={ctx.onCanvasRedo}
       onChangePayload={(next) => ctx.onChangePayload(next)}
       onExitEdit={ctx.onExitEdit}
       onAutoHeight={ctx.onAutoHeight}

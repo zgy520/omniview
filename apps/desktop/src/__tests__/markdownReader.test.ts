@@ -122,4 +122,12 @@ describe('reading the editor after each key press (M3)', () => {
       if (root.childNodes.length > 80) root.replaceChildren(markdownToSafeDom(SAMPLE, document));
     }
   });
+
+  it('exposes disconnect() to detach its MutationObserver cleanly', () => {
+    const root = editor('hello');
+    const read = createMarkdownReader(root);
+    expect(typeof read.disconnect).toBe('function');
+    expect(read()).toBe('hello');
+    read.disconnect();
+  });
 });

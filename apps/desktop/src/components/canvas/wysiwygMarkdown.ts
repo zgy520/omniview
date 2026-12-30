@@ -114,18 +114,35 @@ function wrapAlignedLine(el: HTMLElement, mdLine: string): string {
   return mdLine;
 }
 
-function wrapInlinePerLine(inner: string, open: string, close: string): string {
-  if (!inner.includes('\n')) return `${open}${inner}${close}`;
-  return inner
-    .split('\n')
-    .map((part) => (part.length > 0 ? `${open}${part}${close}` : ''))
-    .join('\n');
+const INLINE_TAGS = { strong: 'strong', em: 'em', strike: 's', mark: 'mark', underline: 'u' } as const;
+
+function maxBacktickRun(raw: string): number {
+  let maxRun = 0;
+  let cur = 0;
+  for (let i = 0; i < raw.length; i += 1) {
+    if (raw[i] === '`') {
+      cur += 1;
+      if (cur > maxRun) maxRun = cur;
+    } else {
+      cur = 0;
+    }
+  }
+  return maxRun;
 }
 
-const INLINE_TAGS = { strong: 'strong', em: 'em', strike: 's', mark: 'mark', underline: 'u' } as const;
+function formatInlineCode(raw: string): string {
+  if (!raw) return '';
+  const delim = '`'.repeat(maxBacktickRun(raw) + 1);
+  const pad =
+    raw.startsWith('`') || raw.endsWith('`') || (raw.startsWith(' ') && raw.endsWith(' ') && !/^ +$/.test(raw))
+      ? ' '
+      : '';
+  return `${delim}${pad}${raw}${pad}${delim}`;
+}
 
 function inlineTokenNode(token: InlineToken, doc: Document): Node {
   if (token.kind === 'text') return doc.createTextNode(token.text);
+  if (token.kind === 'br') return doc.createElement('br');
   if (token.kind === 'code') {
     const code = doc.createElement('code');
     code.appendChild(doc.createTextNode(token.text));
@@ -359,12 +376,15 @@ export function markdownToSafeDom(
   while (i < lines.length) {
     const line = lines[i]!;
 
-    // Fenced code block
-    if (line.startsWith('```')) {
-      const fenceLang = line.slice(3).trim();
+    // Fenced code block (supports dynamic backtick lengths >= 3 per CommonMark)
+    const openFence = /^(`{3,})(.*)$/.exec(line);
+    if (openFence) {
+      const fenceLen = openFence[1]!.length;
+      const fenceLang = openFence[2]!.trim();
+      const closeRe = new RegExp(`^\`{${fenceLen},}\\s*$`);
       const codeLines: string[] = [];
       i += 1;
-      while (i < lines.length && !lines[i]!.startsWith('```')) {
+      while (i < lines.length && !closeRe.test(lines[i]!)) {
         codeLines.push(lines[i]!);
         i += 1;
       }
@@ -499,9 +519,13 @@ function emphasisMarkdown(pieces: EmphasisPiece<string>[]): string {
   ).join('');
 }
 
-function serializeInlineNodes(nodes: readonly Node[], active: ActiveFormats = NO_FORMATS): string {
+function serializeInlineNodes(
+  nodes: readonly Node[],
+  active: ActiveFormats = NO_FORMATS,
+  brToken: '\n' | '<br>' = '\n',
+): string {
   const pieces: EmphasisPiece<string>[] = [];
-  for (const node of nodes) collectInlinePieces(node, 0, active, pieces);
+  for (const node of nodes) collectInlinePieces(node, 0, active, pieces, brToken);
   return emphasisMarkdown(pieces);
 }
 
@@ -511,11 +535,23 @@ function plainNodeText(node: Node): string {
   return Array.from(node.childNodes, plainNodeText).join('');
 }
 
+function serializePreText(el: HTMLElement): string {
+  const root = (el.querySelector('code') as HTMLElement | null) ?? el;
+  const raw = plainNodeText(root).replace(/\r\n/g, '\n');
+  const last = root.lastChild;
+  if (last && last.nodeType === 1 && (last as HTMLElement).tagName.toLowerCase() === 'br') {
+    // Drop a single browser-sentinel trailing `<br>` while preserving real internal `<br>` breaks.
+    return raw.endsWith('\n') ? raw.slice(0, -1) : raw;
+  }
+  return raw;
+}
+
 function collectInlinePieces(
   node: Node,
   mask: number,
   active: ActiveFormats,
   out: EmphasisPiece<string>[],
+  brToken: '\n' | '<br>' = '\n',
 ): void {
   if (node.nodeType === 3 /* TEXT_NODE */) {
     out.push({ value: plainNodeText(node), mask });
@@ -525,7 +561,7 @@ function collectInlinePieces(
   const el = node as HTMLElement;
   const tag = el.tagName.toLowerCase();
   if (tag === 'br') {
-    out.push({ value: '\n', mask: 0 });
+    out.push({ value: brToken, mask: 0 });
     return;
   }
   if (tag === 'input') return;
@@ -586,7 +622,7 @@ function collectInlinePieces(
   const isLink = href !== '' && isSafeHttpUrl(href);
 
   if (tag !== 'code' && !isLink && wraps.length === 0) {
-    for (const child of children) collectInlinePieces(child, ownMask, active, out);
+    for (const child of children) collectInlinePieces(child, ownMask, active, out, brToken);
     return;
   }
 
@@ -594,18 +630,31 @@ function collectInlinePieces(
   if (ownMask & ITALIC) formats.add('em');
   let value: string;
   if (tag === 'code') {
-    value = wrapInlinePerLine(children.map(plainNodeText).join(''), '`', '`');
+    const rawCode = children.map(plainNodeText).join('');
+    value = rawCode
+      .split('\n')
+      .map((part) => formatInlineCode(part))
+      .join(brToken);
   } else {
-    value = serializeInlineNodes(children, formats);
+    value = serializeInlineNodes(children, formats, brToken);
     if (isLink && value) value = inlineLinkMarkdown(value, href, el.nextSibling?.textContent ?? '');
-    for (const [open, close] of wraps) value = value && wrapInlinePerLine(value, open, close);
+    for (const [open, close] of wraps) {
+      value = value
+        .split(brToken)
+        .map((part) => (part.length > 0 ? `${open}${part}${close}` : ''))
+        .join(brToken);
+    }
   }
   if (value) out.push({ value, mask: ownMask });
 }
 
-function serializeBlockChildren(el: HTMLElement, count = el.childNodes.length): string {
+function serializeBlockChildren(
+  el: HTMLElement,
+  count = el.childNodes.length,
+  brToken: '\n' | '<br>' = '\n',
+): string {
   // Find the last non-empty node so a single trailing browser sentinel `<br>`
-  // is ignored while internal `<br>` line breaks (e.g. Shift+Enter) emit `\n`.
+  // is ignored while internal `<br>` line breaks (e.g. Shift+Enter) emit `brToken`.
   let endIdx = count;
   if (count > 0) {
     const last = el.childNodes[count - 1]!;
@@ -613,7 +662,7 @@ function serializeBlockChildren(el: HTMLElement, count = el.childNodes.length): 
       endIdx = count - 1;
     }
   }
-  return serializeInlineNodes(Array.from(el.childNodes).slice(0, endIdx));
+  return serializeInlineNodes(Array.from(el.childNodes).slice(0, endIdx), NO_FORMATS, brToken);
 }
 
 function serializeList(list: HTMLElement, lines: string[], indent = ''): void {
@@ -627,7 +676,7 @@ function serializeList(list: HTMLElement, lines: string[], indent = ''): void {
     let nested = body === li ? li.firstElementChild : body.nextElementSibling;
     while (nested && !nested.matches('ol,ul')) nested = nested.nextElementSibling;
     const end = body === li && nested ? Array.prototype.indexOf.call(li.childNodes, nested) : undefined;
-    lines.push(wrapAlignedLine(li, `${indent}${marker} ${serializeBlockChildren(body, end)}`));
+    lines.push(wrapAlignedLine(li, `${indent}${marker} ${serializeBlockChildren(body, end, '<br>')}`));
     for (; nested; nested = nested.nextElementSibling) {
       if (nested.matches('ol,ul')) serializeList(nested as HTMLElement, lines, indent + '    ');
     }
@@ -656,25 +705,52 @@ function blockMarkdown(el: HTMLElement): string[] {
     }
   }
   if (tag === 'pre') {
-    const raw = (el.textContent ?? '').replace(/\r\n/g, '\n');
+    const raw = serializePreText(el);
     const fenceLang = (el.getAttribute('data-lang') ?? '').trim();
-    return [`\`\`\`${fenceLang}\n${raw}\n\`\`\``];
+    const fence = '`'.repeat(Math.max(3, maxBacktickRun(raw) + 1));
+    return [`${fence}${fenceLang}\n${raw}\n${fence}`];
   }
-  if (tag === 'h1') return [wrapAlignedLine(el, `# ${serializeBlockChildren(el)}`)];
-  if (tag === 'h2') return [wrapAlignedLine(el, `## ${serializeBlockChildren(el)}`)];
-  if (tag === 'h3') return [wrapAlignedLine(el, `### ${serializeBlockChildren(el)}`)];
-  if (tag === 'blockquote') return [wrapAlignedLine(el, `> ${serializeBlockChildren(el)}`)];
+  if (tag === 'h1') return [wrapAlignedLine(el, `# ${serializeBlockChildren(el, el.childNodes.length, '<br>')}`)];
+  if (tag === 'h2') return [wrapAlignedLine(el, `## ${serializeBlockChildren(el, el.childNodes.length, '<br>')}`)];
+  if (tag === 'h3') return [wrapAlignedLine(el, `### ${serializeBlockChildren(el, el.childNodes.length, '<br>')}`)];
+  if (tag === 'blockquote') return [wrapAlignedLine(el, `> ${serializeBlockChildren(el, el.childNodes.length, '<br>')}`)];
   if (isTodoRow(el)) {
     const cb = el.querySelector('input[type="checkbox"]') as HTMLInputElement | null;
     const checked = cb ? cb.checked : el.getAttribute('data-checked') === 'true';
     const span = el.querySelector('.ov-todo-text') as HTMLElement | null;
-    const text = span ? serializeBlockChildren(span) : serializeBlockChildren(el);
+    const text = span
+      ? serializeBlockChildren(span, span.childNodes.length, '<br>')
+      : serializeBlockChildren(el, el.childNodes.length, '<br>');
     return [wrapAlignedLine(el, `- [${checked ? 'x' : ' '}] ${text}`)];
   }
   if (tag === 'ul' || tag === 'ol') {
     const lines: string[] = [];
     serializeList(el, lines);
     return lines;
+  }
+  if (tag === 'div' && Array.from(el.children).some(isBlockNode)) {
+    const nestedLines: string[] = [];
+    let loose: Node[] = [];
+    const flushLoose = () => {
+      const line = serializeInlineNodes(loose);
+      if (line) nestedLines.push(wrapAlignedLine(el, line));
+      loose = [];
+    };
+    for (let child = el.firstChild; child; child = child.nextSibling) {
+      if (!isBlockNode(child)) {
+        if (child.nodeName === 'BR') {
+          if (loose.length > 0) flushLoose();
+          else nestedLines.push('');
+          continue;
+        }
+        loose.push(child);
+        continue;
+      }
+      if (loose.length > 0) flushLoose();
+      for (const ln of blockMarkdown(child as HTMLElement)) nestedLines.push(ln);
+    }
+    if (loose.length > 0) flushLoose();
+    return nestedLines;
   }
   if (tag === 'p' || tag === 'div') return [wrapAlignedLine(el, serializeBlockChildren(el))];
   return [serializeInlineNodes([el])];
@@ -717,11 +793,16 @@ export function domToMarkdown(
   return joined.trim() === '' ? '' : joined;
 }
 
+export interface MarkdownReaderFn {
+  (): string;
+  disconnect: () => void;
+}
+
 /**
  * `domToMarkdown` for an editor that is saved on every key press: only blocks that changed since
  * the last call are converted again. Create it once per editor element.
  */
-export function createMarkdownReader(root: HTMLElement): () => string {
+export function createMarkdownReader(root: HTMLElement): MarkdownReaderFn {
   const known = new WeakMap<Node, readonly string[]>();
   const forget = (records: MutationRecord[]) => {
     for (const { target, addedNodes, removedNodes } of records) {
@@ -750,8 +831,10 @@ export function createMarkdownReader(root: HTMLElement): () => string {
     }
     return lines;
   };
-  return () => {
+  const read = (() => {
     forget(observer.takeRecords());
     return domToMarkdown(root, linesOf);
-  };
+  }) as MarkdownReaderFn;
+  read.disconnect = () => observer.disconnect();
+  return read;
 }
