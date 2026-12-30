@@ -11,7 +11,9 @@ import { actions } from './support/actions.mjs';
 assert.equal(process.platform, 'win32');
 const root = resolve(import.meta.dirname, '..', '..');
 const qa = 'com.omniview.p237.qa';
-const exe = join(root, 'target', 'review-p237', 'release', 'omniview-desktop.exe');
+const target = process.env.OV_NOTES_QA_TARGET ?? 'review-p237';
+assert.match(target, /^review-p\d+$/);
+const exe = join(root, 'target', target, 'release', 'omniview-desktop.exe');
 assert.ok((await readFile(exe)).includes(Buffer.from(qa)), 'Missing isolated QA identifier');
 const local = join(process.env.LOCALAPPDATA, qa);
 const data = join(local, 'data');
@@ -33,7 +35,7 @@ if (created) {
 assert.ok((await lstat(data)).isDirectory() && (await lstat(seed)).isFile());
 assert.ok(await readFile(seed, 'utf8') === owner, 'Foreign QA directory');
 
-const output = join(root, 'tests', '.generated', 'review-p237');
+const output = join(root, 'tests', '.generated', target);
 await mkdir(output, { recursive: true });
 const runDir = await mkdtemp(join(output, 'native-'));
 const profile = join(runDir, 'wv');

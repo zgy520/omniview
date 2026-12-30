@@ -11,6 +11,7 @@ import {
   getEditorSessionCache,
 } from '../services/editorSessionCache';
 import { getEditorPrefs } from '../services/phase2Prefs';
+import { isTauriRuntime } from '../services/transport';
 import { clearEpubSpineCache } from '../services/epubClient';
 import { explorerClient } from '../services/explorerClient';
 import {
@@ -28,7 +29,6 @@ import {
   confirmCloseViewsDetailed,
   confirmCloseViewsExcluding,
   hasDirtyViews,
-  hasDirtyViewsExcluding,
 } from '../utils/dirtyGuardRegistry';
 import { isPreviewTab } from '../utils/explorerPreview';
 import { withDeadline } from '../utils/startup';
@@ -276,44 +276,43 @@ export function useTabCloseAndWindowLifecycle({
   /** Ends the app: tray "Quit", `File > Quit`, or close button when close-to-tray is off. */
   const handleAppQuit = useCallback(
     async (fromNativeEvent = false) => {
-      if (closingWindowRef.current) return;
+      if (closingWindowRef.current) {
+        // A repeated native quit arms a new watchdog while the first is pending.
+        if (fromNativeEvent) void engineClient.trayDeferQuit().catch(() => {});
+        return;
+      }
       if (!fromNativeEvent) {
         // When multiple windows are open, coordinate quit through native tray coordinator
         // so cancelling a dirty prompt in Window B never destroys Window A.
         const coordinated = await engineClient.windowRequestQuit().catch(() => false);
         if (coordinated) return;
       }
-      if (hasDirtyViews('all')) {
-        let excludedEditorViewIds: ReadonlySet<string> | null = null;
-        if (getEditorPrefs().preserveDraftsOnExit) {
-          const flushed = await flushAllDirtyEditorRecoveries();
-          if (flushed) {
-            excludedEditorViewIds = new Set(getDirtyEditorViewIds());
-          }
-        }
-        const stillNeedsPrompt = excludedEditorViewIds
-          ? hasDirtyViewsExcluding(excludedEditorViewIds)
-          : true;
-        if (stillNeedsPrompt) {
-          // Disarm the native quit watchdog and surface THIS dirty window.
-          void engineClient.trayDeferQuit().catch(() => {});
-          const ok = excludedEditorViewIds
-            ? await confirmCloseViewsExcluding(excludedEditorViewIds, 'quit')
-            : await confirmCloseViews('all', 'quit');
-          if (!ok) {
-            if (fromNativeEvent) {
-              void engineClient.windowReportQuitReady(false).catch(() => {});
-            }
-            return;
-          }
-        }
-      }
       closingWindowRef.current = true;
-      await saveStateBeforeLeaving();
-      if (fromNativeEvent) {
-        const coordinated = await engineClient.windowReportQuitReady(true).catch(() => false);
+      const cancelQuit = () => {
         closingWindowRef.current = false;
-        if (coordinated) return;
+        if (fromNativeEvent) void engineClient.windowReportQuitReady(false).catch(() => {});
+      };
+      let recoveredViews: (() => ReadonlySet<string>) | undefined;
+      if (hasDirtyViews('all')) {
+        // Disarm the native two-second watchdog before waiting on disk I/O.
+        if (fromNativeEvent) await engineClient.trayDeferQuit().catch(() => {});
+        if (getEditorPrefs().preserveDraftsOnExit) {
+          recoveredViews = await flushAllDirtyEditorRecoveries();
+        }
+        const ok = recoveredViews
+          ? await confirmCloseViewsExcluding(recoveredViews(), 'quit')
+          : await confirmCloseViews('all', 'quit');
+        if (!ok) return cancelQuit();
+      }
+      await saveStateBeforeLeaving();
+      // Another prompt or workspace persistence may have yielded to new input.
+      const current = recoveredViews?.();
+      if (getDirtyEditorViewIds().some((id) => !current?.has(id))) return cancelQuit();
+      if (fromNativeEvent && isTauriRuntime()) {
+        // A peer may already have cancelled. Never close this window independently.
+        await engineClient.windowReportQuitReady(true).catch(() => {});
+        closingWindowRef.current = false;
+        return;
       }
       await engineClient.windowClose().catch(() => {
         closingWindowRef.current = false;

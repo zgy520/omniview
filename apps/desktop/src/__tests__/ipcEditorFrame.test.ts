@@ -37,7 +37,10 @@ describe('editor frames through the production Rust codec and sandbox engine', (
     expect(await editorClient.listRecoveries()).toEqual([]);
     await bridge.request('contract.restart_engine', {});
     const items = await editorClient.listRecoveries();
-    expect(items).toEqual([{ draft_id: draftId, title: opened.title, updated_at_ms: expect.any(Number) }]);
+    expect(items).toEqual([{
+      draft_id: draftId, title: opened.title, updated_at_ms: expect.any(Number),
+      preview: '\uFEFF新稿🙂 ' + 'a'.repeat(58) + '…',
+    }]);
     const other = await editorClient.openFile({ uri });
     await editorClient.save({ draftId: other.draft_id, content: 'changed outside', ...format });
     await editorClient.closeDraft(other.draft_id);

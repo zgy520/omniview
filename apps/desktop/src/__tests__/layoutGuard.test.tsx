@@ -3134,8 +3134,14 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     const firstCell = await screen.findByTestId('canvas-table-cell-0-0');
     fireEvent.paste(firstCell, { clipboardData: { getData: () => Array(27).fill(LONG_VALUE).join('\t') } });
     expect(await screen.findByTestId('canvas-notice-error')).toBeInTheDocument();
+    fireEvent.change(firstCell, { target: { value: LONG_VALUE } });
+    for (let row = 0; row < 3; row++) {
+      fireEvent.keyDown(screen.getByTestId(`canvas-table-cell-${row}-0`), { key: 'Enter' });
+    }
+    const fourthCell = await screen.findByTestId('canvas-table-cell-3-0');
+    expect(fourthCell).toHaveFocus();
     assertNoLayoutViolations();
-    fireEvent.keyDown(firstCell, { key: 'Escape' });
+    fireEvent.keyDown(fourthCell, { key: 'Escape' });
     fireEvent.click(screen.getByTestId('canvas-search-btn'));
     await screen.findByTestId('canvas-search-bar');
     fireEvent.change(screen.getByTestId('canvas-search-input'), { target: { value: LONG_URI } });

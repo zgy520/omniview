@@ -5,6 +5,10 @@ import type { DocOpenResponse } from '../types/core';
 import { App } from '../App';
 import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
+import * as transport from '../services/transport';
+import { editorClient } from '../services/editorClient';
+import { initEditorSessionCache, removeEditorSessionCache } from '../services/editorSessionCache';
+import { updateEditorPrefs } from '../services/phase2Prefs';
 import {
   clearImageDirectoryCache,
   getHeldSiblingWindow,
@@ -230,6 +234,48 @@ describe('tray residency: closing hides the window, quitting ends the app', () =
     expect(order).toContain('prefs:workspace_session');
     expect(order.indexOf('prefs:workspace_session')).toBeLessThan(order.indexOf('close'));
     expect(hideSpy).not.toHaveBeenCalled();
+  });
+
+  it('vetoes native quit if the draft changes during workspace save and respects a peer cancellation', async () => {
+    let quit!: () => void;
+    vi.spyOn(engineClient, 'onQuitRequested').mockImplementation(async (handler) => {
+      quit = handler;
+      return () => {};
+    });
+    vi.spyOn(engineClient, 'prefsSet').mockResolvedValue();
+    const persist = vi.spyOn(engineClient, 'workspaceSave').mockResolvedValue(true);
+    const close = vi.spyOn(engineClient, 'windowClose').mockResolvedValue();
+    const defer = vi.spyOn(engineClient, 'trayDeferQuit').mockResolvedValue();
+    const report = vi.spyOn(engineClient, 'windowReportQuitReady').mockResolvedValue(false);
+    const write = vi.spyOn(editorClient, 'writeRecovery').mockResolvedValue();
+    useAppStore.getState().openTab(makeDoc(1, 'file:///note.txt', 'note.txt'));
+    await renderShell();
+    await updateEditorPrefs({ preserveDraftsOnExit: true });
+    const runtime = vi.spyOn(transport, 'isTauriRuntime').mockReturnValue(true);
+    const entry = initEditorSessionCache({
+      draftId: 'quit', viewId: 'draft-view', docId: -1, content: 'first', title: 'draft', uri: null,
+      encoding: 'utf8', lineEnding: 'lf', dirty: true, missing: false, savedAny: false,
+      wordWrap: false, fontSize: 13, mdPreviewOpen: false, autoSave: false, revision: 1,
+    });
+    try {
+      persist.mockImplementationOnce(async () => {
+        entry.content = 'latest';
+        entry.revision = 2;
+        return true;
+      });
+      act(quit);
+      await waitFor(() => expect(report).toHaveBeenCalledWith(false));
+      expect(defer).toHaveBeenCalledBefore(write);
+      expect(write).toHaveBeenCalledWith(expect.objectContaining({ content: 'first' }));
+      act(quit);
+      await waitFor(() => expect(report).toHaveBeenCalledWith(true));
+      expect(write).toHaveBeenLastCalledWith(expect.objectContaining({ content: 'latest' }));
+      expect(close).not.toHaveBeenCalled();
+    } finally {
+      runtime.mockRestore();
+      removeEditorSessionCache(entry.draftId);
+      await updateEditorPrefs({ preserveDraftsOnExit: false });
+    }
   });
 
   it('sends the tray texts in the active language and again after switching it', async () => {

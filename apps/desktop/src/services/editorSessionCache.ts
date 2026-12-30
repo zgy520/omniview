@@ -303,36 +303,37 @@ export function getDirtyEditorViewIds(): string[] {
   return ids;
 }
 
-/**
- * Immediately flushes the latest buffer of every dirty lightweight editor session
- * into its recovery WAL so quitting with `preserveDraftsOnExit` never loses edits.
- * Returns `false` if any flush fails so the caller can fall back to the close prompt.
- */
-export async function flushAllDirtyEditorRecoveries(): Promise<boolean> {
+// Recheck receipts after every async quit step. A view ID alone can be reused,
+// and a successful WAL write only covers the revision sent to the engine.
+export async function flushAllDirtyEditorRecoveries(): Promise<() => ReadonlySet<string>> {
   const dirtyEntries = Array.from(sessions.values()).filter((entry) => entry.dirty);
-  if (dirtyEntries.length === 0) return true;
-  let allOk = true;
+  const receipts: Array<() => string | null> = [];
   await Promise.all(
     dirtyEntries.map(async (entry) => {
+      if (entry.saving) return;
       cancelRecovery(entry.draftId);
       const write = (entry.recoveryWrite ?? Promise.resolve()).then(async () => {
-        if (!entry.dirty || sessions.get(entry.draftId) !== entry) return;
+        if (!entry.dirty || entry.saving || sessions.get(entry.draftId) !== entry) return;
+        const { draftId, viewId, revision, uri, missing, title, encoding, lineEnding } = entry;
         await editorClient.writeRecovery({
-          draftId: entry.draftId,
-          uri: entry.missing ? null : entry.uri,
-          title: entry.title,
+          draftId, uri: missing ? null : uri, title, encoding, lineEnding,
           content: entry.readContent?.() ?? entry.content,
-          encoding: entry.encoding,
-          lineEnding: entry.lineEnding,
         });
+        receipts.push(() =>
+          sessions.get(draftId) === entry && entry.viewId === viewId && entry.dirty &&
+          !entry.saving && entry.revision === revision && entry.uri === uri &&
+          entry.missing === missing && entry.title === title && entry.encoding === encoding &&
+          entry.lineEnding === lineEnding ? viewId : null,
+        );
       });
       entry.recoveryWrite = write.catch(() => {
-        allOk = false;
+        // No receipt: the normal close guard must ask. Keep recovery alive on cancel.
+        if (entry.dirty && sessions.get(entry.draftId) === entry) scheduleDraftRecovery(entry.draftId);
       });
       await entry.recoveryWrite;
     }),
   );
-  return allOk;
+  return () => new Set(receipts.map((check) => check()).filter((id): id is string => id !== null));
 }
 
 export function clearAllEditorSessionCaches(): void {

@@ -129,6 +129,7 @@ export async function startApp(files, handoffMode) {
   let osFileClipboard = null;
   let picker, tab, poll, stopping = false, generation = 0, launchFiles = [];
   let desktop, child, childId;
+  const childRequests = new Set();
   const handoff = [];
   async function deliver(page, topic, events) {
     const response = await page.send('Runtime.evaluate', {
@@ -365,9 +366,13 @@ export async function startApp(files, handoffMode) {
       if (event.type === 'error') issues.push(`Page console error: ${event.args?.map(a => a.value ?? a.description ?? '').join(' ').slice(0, 180)}`);
     });
     page.on('Fetch.requestPaused', event => {
-      void route(page, frameId, event).catch(error => {
+      const task = route(page, frameId, event).catch(error => {
         if (!stopping && !/Invalid InterceptionId|Invalid requestId/.test(error.message)) issues.push(`QA transport failed: ${error.message}`);
       });
+      if (page === child) {
+        childRequests.add(task);
+        void task.finally(() => childRequests.delete(task));
+      }
     });
     await page.send('Fetch.enable', { patterns: [{ urlPattern: 'http*' }] });
     await page.send('Page.addScriptToEvaluateOnNewDocument', { source: `(${shell})()` });
@@ -384,6 +389,10 @@ export async function startApp(files, handoffMode) {
       async finishChildClose() {
         if (!handoff.includes('host:child-closed')) throw Error('Premature child shutdown');
         const previous = child;
+        // Other IPC calls can outlive the close reply. Stop the page producing
+        // requests and drain their responses before detaching its CDP session.
+        await previous.send('Page.navigate', { url: 'about:blank' });
+        await Promise.all(childRequests);
         child = undefined;
         generation++;
         await previous.close();

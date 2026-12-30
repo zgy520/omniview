@@ -718,7 +718,9 @@ pub struct AppError {
 | `editor_validate_config` | 编辑正文 | 按 `diagnostics` 顺序取 `message` |
 | `editor_format_json`、`editor_render_markdown_preview` | 编辑正文 | 分别为 `formatted`、`html` |
 
-`editor_list_recoveries` 仅返回最近 32 项摘要（`draft_id`、`title`、`updated_at_ms`）。`editor_create_draft` 指定 `recoveryDraftId` 时以该 V1 WAL 为准，一次读取并核对 ID、版本、长度和内容指纹，恢复地址、标题、编码、行尾与原冲突基线。旧 WAL 缺基线时不能用当前磁盘状态补齐覆盖许可。摘要不是完整性证明，读取失败不删除 WAL。恢复与丢弃同一 ID 互斥。`editor_discard_recovery`、`editor_close_draft` 仍用小 JSON。SQLite 和磁盘 WAL 格式不变。
+`editor_list_recoveries` 仅返回最近 32 项摘要（`draft_id`、`title`、`updated_at_ms`、`preview`）。V1 WAL 写入时从首个非空行生成 `preview`，折叠空白，至多 64 个 Unicode 标量值（含截断时的 `…`）。旧 V1 缺该字段返回空串，列举时不从正文补算预览。列表不返回完整正文或地址。
+
+`editor_create_draft` 指定 `recoveryDraftId` 时以该 V1 WAL 为准，一次读取并核对 ID、版本、长度和内容指纹，恢复地址、标题、编码、行尾与原冲突基线。旧 WAL 缺基线时不能用当前磁盘状态补齐覆盖许可。摘要不是完整性证明，读取失败不删除 WAL。恢复与丢弃同一 ID 互斥。`editor_discard_recovery`、`editor_close_draft` 仍用小 JSON。SQLite 不变，旧 V1 无需迁移。
 
 <a id="notes-export-result"></a>
 **笔记导出结果（P2-45）**：`notes_export_ovnote` 与 `notes_export_markdown_dir` 返回的 `NotesExportResult` 必含 `missing_assets`，即笔记引用了、但既未写入导出也不是外部引用的附件数，同一附件只计一次。大于 0 时导出仍为成功，由界面提示。

@@ -19,9 +19,11 @@ import {
   flushAllDirtyEditorRecoveries,
   getDirtyEditorViewIds,
   initEditorSessionCache,
+  removeEditorSessionCache,
 } from '../services/editorSessionCache';
 import { DEFAULT_EDITOR_PREFS, updateEditorPrefs } from '../services/phase2Prefs';
 import {
+  confirmCloseViewsExcluding,
   resetDirtyGuardRegistryForTests,
   setDirtyPromptResolver,
 } from '../utils/dirtyGuardRegistry';
@@ -341,6 +343,41 @@ describe('Package 2: O3 print, O4 mixed EOL & reopen encoding, O7 recovery list,
     view.destroy();
   });
 
+  it('only skips quit prompts for the exact draft versions acknowledged by recovery', async () => {
+    const draft = (id: string) => initEditorSessionCache({
+      draftId: id, viewId: id, docId: -1, content: id, title: id, uri: null,
+      encoding: 'utf8', lineEnding: 'lf', dirty: true, missing: false, savedAny: false,
+      wordWrap: false, fontSize: 13, mdPreviewOpen: false, autoSave: false, revision: 1,
+    });
+    const edited = draft('edited');
+    const stable = draft('stable');
+    draft('replaced');
+    draft('failed');
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    vi.mocked(editorClient.writeRecovery).mockImplementation(async ({ draftId }) => {
+      if (draftId === 'edited') await pending;
+      if (draftId === 'failed') throw Error('disk_full');
+    });
+    const flushing = flushAllDirtyEditorRecoveries();
+    await waitFor(() => expect(editorClient.writeRecovery).toHaveBeenCalledTimes(4));
+    edited.revision = 2;
+    edited.content = 'new text';
+    removeEditorSessionCache('replaced');
+    draft('replaced');
+    draft('new');
+    release();
+    const recovered = await flushing;
+    expect(recovered()).toEqual(new Set(['stable']));
+    const prompt = vi.fn().mockResolvedValue('cancel');
+    setDirtyPromptResolver(prompt);
+    expect(await confirmCloseViewsExcluding(recovered(), 'quit')).toBe(false);
+    expect(prompt.mock.calls[0]![0].map((item: { viewId: string }) => item.viewId))
+      .toEqual(['edited', 'failed', 'replaced', 'new']);
+    stable.revision = 2;
+    expect(recovered().size).toBe(0);
+  });
+
   it('P2-E2: flushes dirty editor WALs cleanly for preserveDraftsOnExit and toggles settings', async () => {
     initEditorSessionCache({
       viewId: 'v-flush-1',
@@ -363,7 +400,7 @@ describe('Package 2: O3 print, O4 mixed EOL & reopen encoding, O7 recovery list,
 
     expect(getDirtyEditorViewIds()).toEqual(['v-flush-1']);
     const flushed = await flushAllDirtyEditorRecoveries();
-    expect(flushed).toBe(true);
+    expect(flushed()).toEqual(new Set(['v-flush-1']));
     expect(editorClient.writeRecovery).toHaveBeenCalledWith(
       expect.objectContaining({
         draftId: 'draft-flush-1',

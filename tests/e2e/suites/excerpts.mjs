@@ -166,7 +166,16 @@ export const excerpts = [
       await ui.click(`id('md-open-chunked-btn')`);
       const block = `q('p[data-source-line="4"]',id('md-chunked-scroller'))`;
       await ui.wait(`!!${block}`);
-      await ui.read(`${block}.scrollIntoView({block:'center',behavior:'instant'})`);
+      // The virtual reader initially places chunks at estimated heights. Select
+      // only once the same paragraph stays under the pointer across layout.
+      await ui.wait(`(async () => {
+        const p = ${block}; if (!p) return false;
+        p.scrollIntoView({block:'center',behavior:'instant'});
+        const r = p.getBoundingClientRect();
+        await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+        return p === ${block} && p.getBoundingClientRect().top === r.top &&
+          p.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+      })()`, 'chunked paragraph settled');
       await select(block);
       await ui.right(block);
       await ui.click(`id('ctx-viewer-excerpt-canvas')`);

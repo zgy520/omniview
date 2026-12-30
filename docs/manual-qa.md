@@ -1576,6 +1576,16 @@ node tests/e2e/run.mjs phase2-canvas-large-dark-export phase2-roundtrips-i18n-an
 - [ ] 在隔离版用测试文件留下多份未保存草稿（含旧版 WAL、中文和表情），等待恢复写入后强制结束测试实例。在外部修改其中一份原件，再重启。逐个恢复，核对编码、换行和全文；普通保存应提示冲突，另存不覆盖原件。双窗同时恢复或丢弃同一份时只允许一方操作，失败不得删除其他草稿。
 - [ ] WebView2 下打开含 BOM、CRLF、长行及制表符的近 16 MiB 文件，编辑保存、另存、比较、格式化 JSON、Markdown 预览。核对磁盘字节、差异首尾和超限提示；记录多草稿启动、选中恢复与保存耗时和工作集峰值。
 
+<a id="phase2-merge-candidate-1230"></a>
+## P2-51 · 同步画布修复后的合并候选
+
+对应[自测记录](phase2-roadmap.md#phase2-merge-candidate-1230)。本次 Windows 管理员策略阻止启动。以下为复测补充，人工签收仍在 [P2-12～14](#phase2-package-d) 和 [P2-15](#phase2-package-ghij) 原 19 项。
+
+1. 在允许执行的 Windows 环境先测性能。使用未占用且没有 `com.omniview.p237.qa` 资料的隔离用户，运行 `node tests/bench/desktop_startup_bench.mjs --identifier com.omniview.p237.qa --base target/review-p251/release/omniview-desktop.exe --pairs 5 --scenarios home,home_first_run,open_text --out tests/.generated/bench/p251-startup.json`。本机原生脚本已建立 QA 资料标记，不删除已有目录强行重跑。
+2. 原生脚本只用合成资料：在仓库根 PowerShell 设置 `$env:OV_NOTES_QA_TARGET='review-p251'` 后运行 `node tests/e2e/notes-desktop.mjs`，核对三次启动、正文和文件字节。手测入口 `target/review-p251/release/omniview-desktop.exe`。在 720×560 展开侧栏，表格首列连续回车，逐行实点中心并输入，第四行仍可编辑，平移工具未激活，块坐标不变。
+3. 开启「退出时保留草稿」，两个草稿同时编辑后托盘退出，重开核对最后输入、编码和行尾。让其中一次写入延迟，在退出期间追加输入或新增未保存编辑；应出现确认或中止关闭，重试后恢复最新内容。双窗在另一窗取消退出，两窗均应保留。关闭该偏好，强杀后核对摘要：首个非空行恰好 64 个字符时完整显示，超长才有省略号；旧稿无预览仍可恢复。外部改写后恢复再保存应阻止静默覆盖。
+4. 在独立环境用旧版完整资料副本完成 P2-15:5 桌面升级和 `.ovnote` 往返；备份恢复到空目录后用旧版核对书签、位置和最近记录。正式切换前退出所有窗口和托盘，独立备份完整数据目录（含 `device.id`），按[合并清单](phase2-roadmap.md#merge-checklist)确认。不要把个人资料放入自动化目录。
+
 <a id="phase2-candidate"></a>
 ## P2-50 · 候选版集中复验
 

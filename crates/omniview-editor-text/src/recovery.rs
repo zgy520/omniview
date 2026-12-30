@@ -22,33 +22,31 @@ fn build_preview_snippet(content: &str) -> String {
         return String::new();
     };
     let mut out = String::new();
-    let mut prev_ws = false;
-    let mut count = 0usize;
+    let mut pending_space = false;
+    let mut remaining = MAX_PREVIEW_CHARS;
     for ch in first_line.chars() {
         if ch.is_control() && !ch.is_whitespace() {
             continue;
         }
         if ch.is_whitespace() {
-            if !prev_ws && !out.is_empty() {
-                if count >= MAX_PREVIEW_CHARS - 1 {
-                    let trimmed = out.trim_end().to_string();
-                    return format!("{trimmed}…");
-                }
-                out.push(' ');
-                count += 1;
-            }
-            prev_ws = true;
+            pending_space = !out.is_empty();
             continue;
         }
-        if count >= MAX_PREVIEW_CHARS - 1 {
-            let trimmed = out.trim_end().to_string();
-            return format!("{trimmed}…");
+        let needed = 1 + usize::from(pending_space);
+        if needed > remaining {
+            if remaining == 0 {
+                out.pop();
+            }
+            return format!("{}…", out.trim_end());
         }
+        if pending_space {
+            out.push(' ');
+            pending_space = false;
+        }
+        remaining -= needed;
         out.push(ch);
-        count += 1;
-        prev_ws = false;
     }
-    out.trim_end().to_string()
+    out
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -307,7 +305,7 @@ pub fn list_recoveries(
         }
         let mut title = env.title;
         title.truncate(title.floor_char_boundary(MAX_TITLE_BYTES));
-        let preview: String = env.preview.chars().take(MAX_PREVIEW_CHARS + 1).collect();
+        let preview: String = env.preview.chars().take(MAX_PREVIEW_CHARS).collect();
         items.push(EditorRecoveryItem {
             draft_id: env.draft_id,
             title,
@@ -338,6 +336,17 @@ pub fn discard_recovery(
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn preview_only_ellipsizes_when_the_first_nonempty_line_overflows() {
+        let exact = "🙂".repeat(64);
+        assert_eq!(build_preview_snippet(&format!("\n{exact}\nextra")), exact);
+        assert_eq!(
+            build_preview_snippet(&format!("{exact}文")),
+            format!("{}…", "🙂".repeat(63))
+        );
+        assert_eq!(build_preview_snippet("\n\t中文\t   🙂\nsecond"), "中文 🙂");
+    }
 
     #[test]
     fn summary_skips_large_payload_and_escaped_fake_fields() {

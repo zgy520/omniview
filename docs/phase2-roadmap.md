@@ -1,12 +1,22 @@
 # OmniView · Phase 2 规划总表：文件管理、轻量级编辑与无限画布
 
 <a id="order"></a>
-## 当前工作 · 2026-12-29
+## 当前工作 · 2026-12-30
 
 Phase 2 进入合并准备。当前批准范围：同步 `master` 到开发分支、工程契约与文档更新、合并前代码复审、应用内文件拖放和测试稳定性修复。下方按日期保留各包原始结果；[只读阶段](phase1-roadmap.md#order)未验收项不自动结转为通过。
 
 - 进度：`e8b7f816` 归档 QA 和存储验证，`955dcdd1` 同步 v0.4.0 发布记录并解决文档冲突。原 677 项编号保留，新增 `QA-06:5`。ADR-026/027 已接受；ADR-023～025 记录已实施范围，草案及 ADR-025 §2.7 待确认部分不代签。
-- 后续：[P2-50](#phase2-candidate) 候选已完成自动化回归和包体检查。Windows 策略阻止启动，原生性能、桌面升级、[19 项人工验收](manual-qa.md#ai-merge)及[正式切换条件](#merge-checklist)待完成。维持开发标识，合入主线和发布另行确认。
+- 后续：[P2-51](#phase2-merge-candidate-1230) 已同步远端画布修复，通过自动化回归和包体检查。Windows 策略阻止本次候选启动，原生性能、桌面升级、[19 项人工验收](manual-qa.md#ai-merge)及[正式切换条件](#merge-checklist)待完成。维持开发标识，合入主线和发布另行确认。
+
+<a id="phase2-merge-candidate-1230"></a>
+### P2-51 · 合并前修复与候选复测（2026-12-30，自动化通过，待 Windows 验收）
+
+- 基线：`master` 为 `95c04efa`。同一开发分支由 `8967e96e` 快进到 [092b0559](https://github.com/zgy520/omniview/commit/092b0559)，以下结果包含本地修复。采用远端[画布三项修复](#canvas-repair-1230)及对应浏览器测试，另补德语和法语 RTL 下长单元格、连续换行与焦点布局守卫。同步前窄窗实测第四行中心命中失败；同步后 `phase2-canvas-table-focus-clearance` 和 `phase2-canvas-table-paste-undo` 通过。
+- 草稿 [V1 摘要](architecture.md#editor-frame) 补齐 `preview` 契约。64 个 Unicode 标量值恰好容纳时不截断，超出才省略，旧 WAL 无字段时为空。真实 IPC 测试从 2/3 到 3/3，验证 1 MiB 内容、外部改写冲突、另存及字节一致性。退出前先暂停原生超时退出，只豁免本轮写入成功且会话、版本、地址、编码及行尾仍一致的编辑器；保存工作区后再核对，若又产生未保护的编辑则中止退出。原生协调已被其他窗口取消时不单独关窗。模拟延迟写、写失败、替换、追加及迟到输入通过。
+- 前端首次全量 1,810/1,813，修复无原生协调端时的退出回退并新增托盘竞态测试。浏览器首次 185/188；调整拆窗测试等待副窗请求结束、Markdown 分块定位等待布局稳定、Ctrl+K 实际填写链接并核对格式视图和源码，连续两轮 6/6。同步后并行验证曾有目录筛选 54.65 ms 超过 50 ms、日志拖动中段提示未捕获（1,813/1,814、188/189）；保留原断言，分开重跑完整套件通过。jsdom 不提供 Canvas 绘图，命中另由浏览器验证。
+- 最终验证：PDFium 校验、smoke 62 份、`cargo fmt --check`、工作区和 `omniview-desktop` / `omniview-wiring` 的 `ipc-contract` Clippy（`--all-targets -- -D warnings`）、`cargo test --locked --workspace --quiet -j 2` **1,063 通过、27 默认忽略**，PDF worker 隔离通过。契约生成器 9、桌面契约 120 通过（7 默认忽略）。Python 36、架构与七语、TypeScript 通过。`pnpm.cmd --dir apps/desktop test --maxWorkers=2 --minWorkers=1 --silent=true --reporter=default` IPC 8+4，182 文件 **1,814/1,814**；`OV_E2E_HEAVY=1` 下 `node tests/e2e/run.mjs` 计划、执行、通过均为 **189**。本机证据 `tests/.generated/p251-092b-solo-*`、`tests/.generated/e2e/report.json`。浏览器单场景千块导出 1,567 ms，平移帧间隔 P95 17 ms。
+- 隔离标识 `com.omniview.p237.qa`，新前端输出 `tests/.generated/p251-092b-dist`，`pnpm.cmd --dir apps/desktop tauri build --config <tests/.generated/p251-qa.json 绝对路径>`。工作区及构建外层命令曾超时，工作区已直接重跑通过，构建日志 `p251-092b-build.err` 记录 NSIS 完成，核对实际产物 `python tests/scripts/check_fitness.py --target-dir target/review-p251`：安装包 **10,678,737 B（10.18 MiB）**，EXE + PDFium LZMA 9.89 MiB。保留 `target/review-p251/release/` 程序、资源和安装包；独立中间目录 `target/review-p251-obj` 核对后清理 1.6 GiB。
+- ADR-010 01/04/07/10/11/15/16：摘要归编辑领域，窗口退出协调归工作区，画布焦点仅平移视口；不新增依赖、迁移或查看初始化任务。启动基准和原生脚本均报 `spawn UNKNOWN`，Windows 直接启动提示管理员策略限制。未取得本候选原生冷启动、RSS、桌面升级及人工签收；[复验步骤](manual-qa.md#phase2-merge-candidate-1230)。
 
 <a id="phase2-candidate"></a>
 ### P2-50 · 合并前候选回归与 Windows 构建（2026-12-29）

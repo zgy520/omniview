@@ -1701,7 +1701,22 @@ export const phase2 = [
       await ui.click(`q('.cm-content')`);
       await ui.key('End');
       await ui.ctrl('k');
-      await ui.expect('Ctrl+K inserted Markdown link without opening CommandPalette', `!visible(id('command-palette')) && q('.cm-content').textContent.includes('[](url)')`, 3000);
+      await ui.expect('Ctrl+K opens the editor link form, not CommandPalette',
+        `!visible(id('command-palette')) && visible(id('editor-fmt-link-popover'))`);
+      await ui.hit('editor-fmt-link-text');
+      await ui.ctrl('a');
+      await ui.type('Guide');
+      await ui.hit('editor-fmt-link-url');
+      await ui.ctrl('a');
+      await ui.type('https://example.org/guide');
+      await ui.hit('editor-fmt-link-confirm');
+      await ui.expect('the formatted link has the entered destination',
+        `text(q('.cm-content [data-ov-link-url="https://example.org/guide"]')) === 'Guide'`);
+      await ui.hit('editor-more-menu-btn');
+      await ui.hit('editor-live-format-toggle');
+      await ui.expect('the Markdown source contains the complete link',
+        `q('.cm-content').textContent.includes('[Guide](https://example.org/guide)')`);
+      await ui.click(`q('.cm-content')`);
       await new Promise((r) => setTimeout(r, 2700)); // flush recovery .wal
       await writeFile(join(workDir, 'doc.md'), '# Heading\r\nEXTERNAL_DISK\r\n', 'utf8');
       await ui.ctrl('s');
