@@ -20,6 +20,8 @@ vi.mock('../services/notesClient', () => ({
     listReferences: vi.fn(),
     checkSources: vi.fn(),
     relinkSource: vi.fn(),
+    probeFileUri: vi.fn(),
+    ingestFileUri: vi.fn(),
   },
 }));
 
@@ -206,6 +208,51 @@ describe('cards whose file is gone', () => {
     now.mockReturnValue(9_040_000);
     fireEvent.focus(window);
     expect(client.checkSources).toHaveBeenCalledTimes(2);
+  });
+
+  it('lets a card from an archive, which names no file, be pointed at one', async () => {
+    vi.spyOn(systemClient, 'pickFileUri').mockResolvedValue('file:///D:/here.txt');
+    client.probeFileUri.mockResolvedValue({ uri: 'file:///D:/here.txt', title: 'here.txt', mime: 'text/plain', size_bytes: 3 });
+    page([{ ...card('b1', true), source_uri: null }]);
+    await show(<NotesCanvasWorkspace viewId="v" />);
+    fireEvent.click(await screen.findByTestId('canvas-relink-btn'));
+    await waitFor(() => expect(client.savePagePatch).toHaveBeenCalled(), { timeout: 3000 });
+    const saved = client.savePagePatch.mock.calls.at(-1)![0].upsertBlocks[0]!;
+    // The words and the identity of what was quoted stay, so a different file is noticed on jump.
+    expect(saved).toMatchObject({
+      id: 'b1', source_uri: 'file:///D:/here.txt', source_missing: false, canonical_key: 'blake3:a',
+      payload_json: card('b1', true).payload_json,
+    });
+    expect(screen.queryByTestId('canvas-relink-btn')).toBeNull();
+    expect(client.relinkSource).not.toHaveBeenCalled();
+  });
+
+  it('links a clip from an archive in place and refuses a file of another kind', async () => {
+    const pick = vi.spyOn(systemClient, 'pickFileUri').mockResolvedValue('file:///D:/a.txt');
+    client.probeFileUri.mockResolvedValueOnce({ uri: 'file:///D:/a.txt', title: 'a.txt', mime: 'text/plain', size_bytes: 3 });
+    client.savePagePatch.mockClear();
+    page([{
+      ...card('b1', true), source_uri: null, block_type: 'video', canonical_key: null,
+      payload_json: JSON.stringify({ attachmentId: 'old', title: 'clip', mime: 'video/mp4', storageMode: 'linked', timestamps: [{ id: 't', timeMs: 5, text: 'here' }] }),
+    }]);
+    await show(<NotesCanvasWorkspace viewId="v" />);
+    fireEvent.click(await screen.findByTestId('canvas-relink-btn'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not relink');
+    expect(client.savePagePatch).not.toHaveBeenCalled();
+
+    pick.mockResolvedValue('file:///D:/clip.mp4');
+    client.probeFileUri.mockResolvedValueOnce({ uri: 'file:///D:/clip.mp4', title: 'clip.mp4', mime: 'video/mp4', size_bytes: 9 });
+    client.ingestFileUri.mockResolvedValue({
+      attachment: { id: 'new', blake3_hash: 'h', mime: 'video/mp4', size_bytes: 9, storage_mode: 'linked', local_uri: 'file:///D:/clip.mp4', ref_count: 1 },
+      asset_url: '',
+    });
+    fireEvent.click(screen.getByTestId('canvas-relink-btn'));
+    await waitFor(() => expect(client.savePagePatch).toHaveBeenCalled(), { timeout: 3000 });
+    const saved = client.savePagePatch.mock.calls.at(-1)![0].upsertBlocks[0]!;
+    expect(saved.attachment_ids).toEqual(['new']);
+    expect(JSON.parse(saved.payload_json)).toMatchObject({
+      attachmentId: 'new', title: 'clip', timestamps: [{ id: 't', timeMs: 5, text: 'here' }],
+    });
   });
 
   it('updates the only card without asking', async () => {
