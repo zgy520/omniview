@@ -2412,4 +2412,108 @@ describe('OneNote-style infinite canvas UX', () => {
     });
     expect(frameEl.style.height).toBe('120px');
   });
+
+  it('handles inline code insertion, clean exit, substring split, multi-line promotion to code block, and safe pre toggling (P2-60)', async () => {
+    const snap: NotePageSnapshot = {
+      page: { id: 'pg-code', section_id: 'sec-1', title: 'CodeUX', sort_order: 0, updated_at: 100 },
+      viewport: { x: 0, y: 0, zoom: 1 },
+      blocks: [
+        makeTextBlock('b-empty', 60, 60, '', { w: 360, h: 60 }),
+        makeTextBlock('b-multi', 60, 160, 'const a = 1;\nconst b = 2;', { w: 360, h: 80 }),
+        makeTextBlock('b-rendered', 60, 280, 'Use `foo` here\n\n```js\nlet x = 1;\n```', { w: 360, h: 120 }),
+      ],
+      edges: [],
+    };
+    setupTreeAndPage(snap);
+    await renderWithI18n(<NotesCanvasWorkspace viewId="v-code" />);
+    await screen.findByTestId('notes-canvas-stage');
+
+    // 4. Rendered read mode uses unified .ov-inline-code and .ov-note-codeblock classes.
+    const renderedBlock = screen
+      .getAllByTestId('canvas-block-text')
+      .find((el) => el.getAttribute('data-block-id') === 'b-rendered')!;
+    expect(renderedBlock.querySelector('code.ov-inline-code')?.textContent).toBe('foo');
+    expect(renderedBlock.querySelector('pre.ov-note-codeblock code')?.textContent).toContain('let x = 1;');
+
+    // 1. Empty line inline code: insert active <code>, type without leaking \u200b, exit at end without deleting.
+    const emptyBlock = screen
+      .getAllByTestId('canvas-block-text')
+      .find((el) => el.getAttribute('data-block-id') === 'b-empty')!;
+    fireEvent.doubleClick(emptyBlock);
+    const ed = await screen.findByTestId('canvas-block-textarea');
+    const inlineBtn = await screen.findByTestId('richtext-fmt-code');
+    ed.focus();
+    const sel = window.getSelection()!;
+    const r0 = document.createRange();
+    r0.setStart(ed.firstChild ?? ed, 0);
+    r0.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(r0);
+
+    fireEvent.click(inlineBtn);
+    const codeEl = ed.querySelector('code')!;
+    expect(codeEl).not.toBeNull();
+    codeEl.textContent = 'foo bar baz';
+    fireEvent.input(ed);
+
+    // Place caret at end of <code> and click inline code again -> exits <code>, keeps text intact.
+    const rEnd = document.createRange();
+    rEnd.setStart(codeEl.firstChild!, codeEl.firstChild!.textContent!.length);
+    rEnd.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(rEnd);
+    fireEvent.click(inlineBtn);
+    expect(ed.querySelector('code')?.textContent).toBe('foo bar baz');
+    expect(sel.anchorNode?.parentElement?.tagName.toLowerCase()).not.toBe('code');
+
+    // 2. Select middle substring "bar" inside <code>foo bar baz</code> -> splits cleanly without nesting.
+    const rMid = document.createRange();
+    rMid.setStart(codeEl.firstChild!, 4);
+    rMid.setEnd(codeEl.firstChild!, 7);
+    sel.removeAllRanges();
+    sel.addRange(rMid);
+    fireEvent.click(inlineBtn);
+    expect(ed.querySelector('code code')).toBeNull();
+    const codes = Array.from(ed.querySelectorAll('code')).map((c) => c.textContent);
+    expect(codes).toEqual(['foo ', ' baz']);
+    expect(ed.textContent?.replace(/\u200b/g, '')).toBe('foo bar baz');
+
+    fireEvent.keyDown(ed, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByTestId('canvas-block-textarea')).toBeNull());
+    // Ensure serialized text contains zero \u200b characters.
+    expect(emptyBlock.textContent).not.toContain('\u200b');
+
+    // 3. Multi-line selection + inline code promotes to single <pre><code>; clicking inline code inside <pre> is safe; code-block button toggles back to <p>.
+    const multiBlock = screen
+      .getAllByTestId('canvas-block-text')
+      .find((el) => el.getAttribute('data-block-id') === 'b-multi')!;
+    fireEvent.doubleClick(multiBlock);
+    const edMulti = await screen.findByTestId('canvas-block-textarea');
+    const ps = edMulti.querySelectorAll('p');
+    expect(ps.length).toBeGreaterThanOrEqual(2);
+    const rMulti = document.createRange();
+    rMulti.setStart(ps[0]!, 0);
+    rMulti.setEnd(ps[ps.length - 1]!, ps[ps.length - 1]!.childNodes.length);
+    sel.removeAllRanges();
+    sel.addRange(rMulti);
+    fireEvent.click(await screen.findByTestId('richtext-fmt-code'));
+    const pre = edMulti.querySelector('pre');
+    expect(pre).not.toBeNull();
+    expect(pre?.querySelector('code')?.textContent).toContain('const a = 1;');
+    expect(pre?.querySelector('code')?.textContent).toContain('const b = 2;');
+
+    // Clicking inline code inside <pre> does NOT destroy <pre><code>.
+    const rInPre = document.createRange();
+    rInPre.setStart(pre!.querySelector('code')!.firstChild!, 2);
+    rInPre.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(rInPre);
+    fireEvent.click(screen.getByTestId('richtext-fmt-code'));
+    expect(edMulti.querySelector('pre code')).not.toBeNull();
+
+    // Clicking code block button inside <pre> cleanly restores <p> lines.
+    fireEvent.click(screen.getByTestId('richtext-fmt-code-block'));
+    expect(edMulti.querySelector('pre')).toBeNull();
+    expect(edMulti.querySelectorAll('p').length).toBeGreaterThanOrEqual(2);
+  });
 });

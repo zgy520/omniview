@@ -2232,6 +2232,7 @@
     "fmt_highlight": "강조",
     "fmt_todo": "체크리스트",
     "fmt_code": "인라인 코드",
+    "fmt_code_block": "코드 블록",
     "color_default": "기본 배경",
     "color_yellow": "노란색 배경",
     "color_blue": "파란색 배경",

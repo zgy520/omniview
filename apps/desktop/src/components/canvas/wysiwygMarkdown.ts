@@ -530,7 +530,7 @@ function serializeInlineNodes(
 }
 
 function plainNodeText(node: Node): string {
-  if (node.nodeType === 3) return (node.textContent ?? '').replace(/\u00a0/g, ' ');
+  if (node.nodeType === 3) return (node.textContent ?? '').replace(/\u00a0/g, ' ').replace(/\u200b/g, '');
   if (node.nodeName === 'BR') return '\n';
   return Array.from(node.childNodes, plainNodeText).join('');
 }

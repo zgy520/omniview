@@ -2232,6 +2232,7 @@
     "fmt_highlight": "螢光標記",
     "fmt_todo": "待辦清單",
     "fmt_code": "行內程式碼",
+    "fmt_code_block": "程式碼區塊",
     "color_default": "預設底色",
     "color_yellow": "黃色底色",
     "color_blue": "藍色底色",

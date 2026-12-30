@@ -56,6 +56,7 @@ export interface RichTextEditorHandle {
   toggleBullet: () => void;
   toggleOrderedList: () => void;
   toggleCode: () => void;
+  toggleCodeBlock: () => void;
   insertDivider: () => void;
   setBg: (bg: TextCardBg) => void;
   previewBg: (bg: TextCardBg | null) => void;
@@ -82,6 +83,7 @@ export interface ActiveTextFormats {
   ul?: boolean;
   ol?: boolean;
   code?: boolean;
+  codeBlock?: boolean;
   quote?: boolean;
   textColor?: string;
   textAlign?: TextAlignKind;
@@ -137,7 +139,7 @@ function renderTokens(tokens: readonly InlineToken[], keyPrefix: string): ReactN
     if (token.kind === 'br') return <br key={key} />;
     if (token.kind === 'code') {
       return (
-        <code key={key} className="rounded bg-[var(--ov-chrome)] px-1 font-mono text-[0.88em]">
+        <code key={key} className="ov-inline-code">
           {token.text}
         </code>
       );
@@ -514,7 +516,11 @@ function queryActiveFormats(root: HTMLElement): ActiveTextFormats {
       else if (tag === 'u') out.underline = true;
       else if (tag === 's' || tag === 'del' || tag === 'strike') out.strike = true;
       else if (tag === 'mark') out.highlight = true;
-      else if (tag === 'code') out.code = true;
+      else if (tag === 'pre') out.codeBlock = true;
+      else if (tag === 'code') {
+        if (el.parentElement?.tagName.toLowerCase() === 'pre') out.codeBlock = true;
+        else out.code = true;
+      }
       else if (tag === 'blockquote') out.quote = true;
       // Parent items may have different line alignment and list types.
       else if (tag === 'ol' || tag === 'ul') {
@@ -1413,12 +1419,95 @@ export const RichTextBlock = memo(function RichTextBlock({
     [syncActiveFormats, syncDomToPayload],
   );
 
+  const toggleCodeBlock = useCallback(() => {
+    const el = editorRef.current;
+    const sel = window.getSelection();
+    if (!el || !sel || sel.rangeCount === 0 || !el.contains(sel.anchorNode)) return;
+    const range = sel.getRangeAt(0);
+    const existingPre =
+      sel.anchorNode?.nodeType === 1
+        ? (sel.anchorNode as HTMLElement).closest('pre')
+        : sel.anchorNode?.parentElement?.closest('pre');
+    if (existingPre && el.contains(existingPre)) {
+      const codeRoot = (existingPre.querySelector('code') as HTMLElement | null) ?? existingPre;
+      const raw = (codeRoot.textContent ?? '').replace(/\r\n/g, '\n').replace(/\u200b/g, '');
+      const lines = raw.split('\n');
+      const frag = document.createDocumentFragment();
+      let lastP: HTMLParagraphElement | null = null;
+      for (const line of lines.length > 0 ? lines : ['']) {
+        const p = document.createElement('p');
+        if (line) p.appendChild(document.createTextNode(line));
+        else p.appendChild(document.createElement('br'));
+        frag.appendChild(p);
+        lastP = p;
+      }
+      existingPre.replaceWith(frag);
+      if (lastP) placeCaretAtEnd(lastP);
+      syncDomToPayload(true);
+      syncActiveFormats();
+      return;
+    }
+
+    if (!range.collapsed) {
+      const targets = collectTextTargetsInRange(el, range);
+      if (targets.length > 1) {
+        const startDirect = findDirectChild(el, targets[0]!);
+        const endDirect = findDirectChild(el, targets[targets.length - 1]!);
+        if (startDirect && endDirect) {
+          const textLines = targets.map((tNode) =>
+            (tNode.textContent ?? '').replace(/\u00a0/g, ' ').replace(/\u200b/g, ''),
+          );
+          const pre = document.createElement('pre');
+          const code = document.createElement('code');
+          const joined = textLines.join('\n');
+          if (joined) code.appendChild(document.createTextNode(joined));
+          else code.appendChild(document.createElement('br'));
+          pre.appendChild(code);
+
+          const toRemove: ChildNode[] = [];
+          let cur: ChildNode | null = startDirect;
+          while (cur) {
+            toRemove.push(cur);
+            if (cur === endDirect) break;
+            cur = cur.nextSibling;
+          }
+          startDirect.parentNode?.insertBefore(pre, startDirect);
+          for (const node of toRemove) node.remove();
+          placeCaretAtEnd(code);
+          syncDomToPayload(true);
+          syncActiveFormats();
+          return;
+        }
+      }
+    }
+
+    convertActiveBlock('code', false);
+    syncActiveFormats();
+  }, [convertActiveBlock, syncActiveFormats, syncDomToPayload]);
+
   const toggleInlineElement = useCallback(
     (tag: 'mark' | 'code') => {
       const el = editorRef.current;
       const sel = window.getSelection();
       if (!el || !sel || sel.rangeCount === 0 || !el.contains(sel.anchorNode)) return;
       const range = sel.getRangeAt(0);
+      if (tag === 'code') {
+        const startPre =
+          range.startContainer.nodeType === 1
+            ? (range.startContainer as HTMLElement).closest('pre')
+            : range.startContainer.parentElement?.closest('pre');
+        const endPre =
+          range.endContainer.nodeType === 1
+            ? (range.endContainer as HTMLElement).closest('pre')
+            : range.endContainer.parentElement?.closest('pre');
+        if ((startPre && el.contains(startPre)) || (endPre && el.contains(endPre))) {
+          return;
+        }
+        if (!range.collapsed && collectTextTargetsInRange(el, range).length > 1) {
+          toggleCodeBlock();
+          return;
+        }
+      }
       const ancestor =
         sel.anchorNode?.nodeType === 1
           ? (sel.anchorNode as HTMLElement).closest(tag)
@@ -1427,6 +1516,107 @@ export const RichTextBlock = memo(function RichTextBlock({
         sel.focusNode?.nodeType === 1
           ? (sel.focusNode as HTMLElement).closest(tag)
           : sel.focusNode?.parentElement?.closest(tag);
+
+      if (tag === 'code' && ancestor && el.contains(ancestor)) {
+        const readClean = (r: Range) => r.toString().replace(/\u200b/g, '');
+        if (!range.collapsed && ancestor === endAncestor) {
+          const beforeR = document.createRange();
+          beforeR.setStart(ancestor, 0);
+          beforeR.setEnd(range.startContainer, range.startOffset);
+          const afterR = document.createRange();
+          afterR.setStart(range.endContainer, range.endOffset);
+          afterR.setEnd(ancestor, ancestor.childNodes.length);
+          const beforeText = readClean(beforeR);
+          const afterText = readClean(afterR);
+          const midText = readClean(range);
+          if (beforeText !== '' || afterText !== '') {
+            const parent = ancestor.parentNode;
+            if (parent) {
+              const frag = document.createDocumentFragment();
+              if (beforeText) {
+                const c1 = document.createElement('code');
+                c1.appendChild(document.createTextNode(beforeText));
+                frag.appendChild(c1);
+              }
+              const plain = document.createTextNode(midText);
+              frag.appendChild(plain);
+              if (afterText) {
+                const c2 = document.createElement('code');
+                c2.appendChild(document.createTextNode(afterText));
+                frag.appendChild(c2);
+              }
+              parent.replaceChild(frag, ancestor);
+              const nr = document.createRange();
+              nr.selectNodeContents(plain);
+              sel.removeAllRanges();
+              sel.addRange(nr);
+              parent.normalize();
+            }
+            syncDomToPayload(true);
+            syncActiveFormats();
+            return;
+          }
+        } else if (range.collapsed) {
+          const beforeR = document.createRange();
+          beforeR.setStart(ancestor, 0);
+          beforeR.setEnd(range.startContainer, range.startOffset);
+          const afterR = document.createRange();
+          afterR.setStart(range.startContainer, range.startOffset);
+          afterR.setEnd(ancestor, ancestor.childNodes.length);
+          const beforeText = readClean(beforeR);
+          const afterText = readClean(afterR);
+          const parent = ancestor.parentNode;
+          if (beforeText === '' && afterText === '') {
+            if (parent) {
+              const zw = document.createTextNode('');
+              parent.insertBefore(zw, ancestor);
+              parent.removeChild(ancestor);
+              const nr = document.createRange();
+              nr.setStart(zw, 0);
+              nr.collapse(true);
+              sel.removeAllRanges();
+              sel.addRange(nr);
+            }
+            syncDomToPayload(true);
+            syncActiveFormats();
+            return;
+          }
+          if (afterText === '') {
+            if (parent) {
+              let nextNode = ancestor.nextSibling;
+              if (!nextNode || nextNode.nodeType !== 3) {
+                const zw = document.createTextNode('\u200b');
+                parent.insertBefore(zw, nextNode);
+                nextNode = zw;
+              }
+              const nr = document.createRange();
+              nr.setStart(nextNode, (nextNode as Text).data.startsWith('\u200b') ? 1 : 0);
+              nr.collapse(true);
+              sel.removeAllRanges();
+              sel.addRange(nr);
+            }
+            syncActiveFormats();
+            return;
+          }
+          if (beforeText === '') {
+            if (parent) {
+              let prevNode = ancestor.previousSibling;
+              if (!prevNode || prevNode.nodeType !== 3) {
+                const zw = document.createTextNode('\u200b');
+                parent.insertBefore(zw, ancestor);
+                prevNode = zw;
+              }
+              const nr = document.createRange();
+              nr.setStart(prevNode, 0);
+              nr.collapse(true);
+              sel.removeAllRanges();
+              sel.addRange(nr);
+            }
+            syncActiveFormats();
+            return;
+          }
+        }
+      }
 
       // Toggle OFF cleanly preserving nested inline nodes (bold, color, links).
       if (
@@ -1560,6 +1750,52 @@ export const RichTextBlock = memo(function RichTextBlock({
         return;
       }
 
+      // Collapsed caret outside tag: for inline code, insert an editable placeholder
+      // right at the caret so empty lines work and existing sentences are not hijacked.
+      if (tag === 'code') {
+        let insertRange = range.cloneRange();
+        const block = resolveBlockAtSelection(el, sel.anchorNode, sel.anchorOffset);
+        if (!block) {
+          const direct = findDirectChild(el, sel.anchorNode);
+          if (!direct) {
+            const p = document.createElement('p');
+            el.appendChild(p);
+            insertRange = document.createRange();
+            insertRange.setStart(p, 0);
+            insertRange.collapse(true);
+          } else if (direct.nodeType === 3) {
+            const offset = sel.anchorNode === direct ? sel.anchorOffset : 0;
+            const p = document.createElement('p');
+            direct.replaceWith(p);
+            p.appendChild(direct);
+            insertRange = document.createRange();
+            insertRange.setStart(direct, offset);
+            insertRange.collapse(true);
+          }
+        } else if (
+          block.childNodes.length === 1 &&
+          block.firstChild?.nodeType === 1 &&
+          (block.firstChild as HTMLElement).tagName.toLowerCase() === 'br'
+        ) {
+          block.removeChild(block.firstChild);
+          insertRange = document.createRange();
+          insertRange.setStart(block, 0);
+          insertRange.collapse(true);
+        }
+        const codeEl = document.createElement('code');
+        const placeholder = document.createTextNode('\u200b');
+        codeEl.appendChild(placeholder);
+        insertRange.insertNode(codeEl);
+        const nr = document.createRange();
+        nr.setStart(placeholder, 1);
+        nr.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(nr);
+        syncDomToPayload(true);
+        syncActiveFormats();
+        return;
+      }
+
       // Collapsed caret outside tag: wrap active line's inline content.
       const block = resolveBlockAtSelection(el, sel.anchorNode, sel.anchorOffset);
       let target: HTMLElement | null = null;
@@ -1580,7 +1816,7 @@ export const RichTextBlock = memo(function RichTextBlock({
       syncDomToPayload(true);
       syncActiveFormats();
     },
-    [syncActiveFormats, syncDomToPayload],
+    [syncActiveFormats, syncDomToPayload, toggleCodeBlock],
   );
 
   const clearSlashToken = useCallback(() => {
@@ -1682,7 +1918,7 @@ export const RichTextBlock = memo(function RichTextBlock({
     },
     {
       id: 'code',
-      labelKey: 'notes.fmt_code',
+      labelKey: 'notes.fmt_code_block',
       glyph: <span className="font-mono text-[10px]">{'</>'}</span>,
       run: () => {
         clearSlashToken();
@@ -2356,6 +2592,7 @@ export const RichTextBlock = memo(function RichTextBlock({
     toggleBullet: () => {},
     toggleOrderedList: () => {},
     toggleCode: () => {},
+    toggleCodeBlock: () => {},
     insertDivider: () => {},
     setBg: () => {},
     previewBg: () => {},
@@ -2421,6 +2658,9 @@ export const RichTextBlock = memo(function RichTextBlock({
       toggleInlineElement('code');
       syncActiveFormats();
     },
+    toggleCodeBlock: () => {
+      toggleCodeBlock();
+    },
     insertDivider: () => convertActiveBlock('hr', true),
     previewBg: setPreviewBg,
     setBg: (bg) => {
@@ -2459,6 +2699,7 @@ export const RichTextBlock = memo(function RichTextBlock({
       toggleBullet: () => actionsRef.current.toggleBullet(),
       toggleOrderedList: () => actionsRef.current.toggleOrderedList(),
       toggleCode: () => actionsRef.current.toggleCode(),
+      toggleCodeBlock: () => actionsRef.current.toggleCodeBlock(),
       insertDivider: () => actionsRef.current.insertDivider(),
       setBg: (bg) => actionsRef.current.setBg(bg),
       previewBg: (bg) => actionsRef.current.previewBg(bg),
@@ -2511,7 +2752,7 @@ export const RichTextBlock = memo(function RichTextBlock({
         nodes.push(
           <pre
             key={`code-${i}`}
-            className="my-1 overflow-x-auto rounded-lg bg-[var(--ov-chrome)] p-2.5 font-mono text-[12px] leading-snug text-[var(--ov-fg)]"
+            className="ov-note-codeblock"
           >
             <code>
               <CodeText text={codeLines.join('\n')} language={fenceLang} />
@@ -3016,6 +3257,50 @@ export const RichTextBlock = memo(function RichTextBlock({
               composingRef.current
             ) {
               return;
+            }
+            if (
+              ev.key === 'ArrowRight' &&
+              !ev.shiftKey &&
+              !ev.ctrlKey &&
+              !ev.metaKey &&
+              !ev.altKey
+            ) {
+              const el = editorRef.current;
+              const sel = window.getSelection();
+              if (el && sel && sel.rangeCount > 0 && sel.isCollapsed && el.contains(sel.anchorNode)) {
+                const codeEl =
+                  sel.anchorNode?.nodeType === 1
+                    ? (sel.anchorNode as HTMLElement).closest('code')
+                    : sel.anchorNode?.parentElement?.closest('code');
+                if (
+                  codeEl &&
+                  el.contains(codeEl) &&
+                  codeEl.parentElement?.tagName.toLowerCase() !== 'pre'
+                ) {
+                  const afterR = document.createRange();
+                  afterR.setStart(sel.anchorNode!, sel.anchorOffset);
+                  afterR.setEnd(codeEl, codeEl.childNodes.length);
+                  const remaining = afterR.toString().replace(/\u200b/g, '');
+                  const nextSib = codeEl.nextSibling;
+                  const atTrailingEdge =
+                    !nextSib ||
+                    (nextSib.nodeType === 1 &&
+                      (nextSib as HTMLElement).tagName.toLowerCase() === 'br' &&
+                      !nextSib.nextSibling);
+                  if (remaining === '' && atTrailingEdge && codeEl.parentNode) {
+                    ev.preventDefault();
+                    const zw = document.createTextNode('\u200b');
+                    codeEl.parentNode.insertBefore(zw, nextSib);
+                    const nr = document.createRange();
+                    nr.setStart(zw, 1);
+                    nr.collapse(true);
+                    sel.removeAllRanges();
+                    sel.addRange(nr);
+                    syncActiveFormats();
+                    return;
+                  }
+                }
+              }
             }
             if (ev.key === 'Tab' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
               ev.preventDefault();

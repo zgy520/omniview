@@ -2232,6 +2232,7 @@
     "fmt_highlight": "Highlight",
     "fmt_todo": "Checklist",
     "fmt_code": "Inline code",
+    "fmt_code_block": "Code block",
     "color_default": "Default background",
     "color_yellow": "Yellow background",
     "color_blue": "Blue background",

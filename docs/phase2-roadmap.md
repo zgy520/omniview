@@ -8,7 +8,28 @@ Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按
 - 进度：`e8b7f816` 归档 QA 和存储验证，`955dcdd1` 同步 v0.4.0 发布记录并解决文档冲突。原 677 项编号保留，新增 `QA-06:5`。ADR-026/027 已接受；ADR-023～025 记录已实施范围，草案及 ADR-025 §2.7 待确认部分不代签。
 - [P2-51](#phase2-merge-candidate-1230)（`521b353c`）已通过自动化回归和隔离包体检查。用户确认 [19 项 Windows 验收](manual-qa.md#phase2-package-d)通过，已完成[正式切换条件](#merge-checklist)。冷启动、空载 RSS 仍缺本次原生基准，发布另行确认。
 - 架构复审后的[第 1 包稳定性修复](#phase2-stability-1)已合入 `master`，自测及 AI 实机复验通过，待用户签收。
-- 记事本评审后的[包 A 数据安全与稳定性修复](#phase2-notes-package-a)（`b40dcdae`）与[包 B 核心编辑手感重构](#phase2-notes-package-b)（`bf731972`）已提交至本地 `master`（未推送/未发布）；[包 C 交互打磨与双栏联动增强](#phase2-notes-package-c)（`cd26eed4`）与[画布全细节 E2E 审计修复](#phase2-canvas-e2e-polish)（`69345fe4`）已提交至本地 `master`（未推送/未发布）；[分区框单击收紧与文本框防重叠](#phase2-frame-no-overlap)（`916c4a12`、`e81c74e8`）已提交至本地 `master`（未推送/未发布）；[画布全组件拖拽手柄与交互增强](#phase2-drag-handles)（`5695309b`）及双击空文本丢弃（`464fccf6`）已提交至本地 `master`（未推送/未发布）；[画布线条与框体样式增强](#phase2-stroke-shapes)已完成实施与自动化自测，待 Windows 人工 QA（`P2-59` 本地提交，未推送/未发布）。
+- 记事本评审后的[包 A 数据安全与稳定性修复](#phase2-notes-package-a)（`b40dcdae`）与[包 B 核心编辑手感重构](#phase2-notes-package-b)（`bf731972`）已提交至本地 `master`（未推送/未发布）；[包 C 交互打磨与双栏联动增强](#phase2-notes-package-c)（`cd26eed4`）与[画布全细节 E2E 审计修复](#phase2-canvas-e2e-polish)（`69345fe4`）已提交至本地 `master`（未推送/未发布）；[分区框单击收紧与文本框防重叠](#phase2-frame-no-overlap)（`916c4a12`、`e81c74e8`）已提交至本地 `master`（未推送/未发布）；[画布全组件拖拽手柄与交互增强](#phase2-drag-handles)（`5695309b`）及双击空文本丢弃（`464fccf6`）已提交至本地 `master`（未推送/未发布）；[画布线条与框体样式增强](#phase2-stroke-shapes)（`b6ee2636`）已提交至本地 `master`（未推送/未发布）；[画布行内代码与代码块重构](#phase2-inline-code-ux)已完成实施与自动化自测，待 Windows 人工 QA（`P2-60` 本地提交，未推送/未发布）。
+
+<a id="phase2-inline-code-ux"></a>
+### P2-60 · 画布行内代码与代码块重构（2026-12-30，自测通过，待 Windows 人工 QA）
+
+修复画布富文本工具栏「行内代码」的样式粗糙、空行无响应、光标陷死无法退出、部分取消产生嵌套 `<code><code>`、多行选区炸成碎灰条及 `<pre><code>` 内误剥离等问题，并拆分独立的「行内代码 `</>`」与「代码块 `{}`」按钮（零新增依赖、零迁移、零 IPC 契约变更）。[人工复验](manual-qa.md#phase2-inline-code-ux)。
+
+| 子项 | 修复内容 | 涉及文件 |
+| --- | --- | --- |
+| 统一代码排版样式 | 编辑态与阅读态共享 `.ov-inline-code`（跟随字号 `0.88em`、`1px` 细边框、柔和底色与圆角内边距）和 `.ov-note-codeblock`（`0.86em`、行高 `1.55`、`1px` 细边框、合理内边距与横向滚动），浅/深色主题及彩色便签上均清晰可辨 | `index.css`、`RichTextBlock.tsx` |
+| 行内代码交互修复 | 空行/折叠光标点击插入可立即输入的行内代码位（`plainNodeText` 自动剔除 `\u200b` 不泄漏脏字符）；末尾再点或按 `ArrowRight` 平滑退出 `<code>` 继续输入普通文字；部分选中 `<code>` 内部再点拆分为 `<code>前</code>中<code>后</code>` 杜绝嵌套；多行选区点行内代码自动升级为单一 `<pre><code>`；`<pre><code>` 内点行内代码安全忽略不破坏 DOM | `RichTextBlock.tsx`、`wysiwygMarkdown.ts` |
+| 工具栏拆分与防跳动 | 工具栏拆分 `richtext-fmt-code`（`</>` 行内代码）与 `richtext-fmt-code-block`（`{}` 代码块，可安全在 `<pre>` 与普通段落间互转）；`/` 菜单代码块改用 `notes.fmt_code_block`；编辑态隐藏顶部面包屑避免格式条换行导致画布下跳 `30px` | `CanvasToolbar.tsx`、`CanvasViewportStage.tsx`、`RichTextBlock.tsx` |
+| 7 语种词典与测试 | `locales/{en,zh-CN,zh-TW,ja,ko,de,fr}/common.json` 补齐 `fmt_code_block`；`canvasOneNoteUx.test.tsx` 新增空行插入/退出/拆分/零 `\u200b` 泄漏/多行转代码块/安全 `<pre>` 切换单测；`tests/e2e/suites/canvas.mjs` 新增真实 Chromium 端到端校验 | `locales/*/common.json`、`canvasOneNoteUx.test.tsx`、`tests/e2e/suites/canvas.mjs` |
+
+- **契约与依赖**：无新增 Rust/npm 依赖、无数据库迁移、无 IPC 命令/DTO 变更。
+- **ADR-010** 01/04/07/10/14/15/16：改动全部局限于按需加载的画布视图模块、样式表与 7 语种词典，对冷启动与纯只读查看路径零影响。
+- **实测结果**：
+  - `pnpm.cmd --dir apps/desktop typecheck`：**通过（exit 0）**
+  - `python tests/scripts/check_architecture.py`：**通过（0 违规，含 7 语种 i18n 完整性与占位符校验）**
+  - Vitest：`wysiwygMarkdown`（11/11）、`canvasObjectOps`（通过）、`canvasOneNoteUx`（39/39）、`layoutGuard`（71/71）全部通过
+  - `node tests/e2e/run.mjs phase2-canvas-frames-and-shapes`：**1/1 通过（2259 ms）**
+- **未运行项与剩余风险**：未运行全量 E2E、Rust 套件（未改 Rust）及 Windows WebView2 真机人工复验；改动已提交至本地 `master`（未推送/未发布），未删除根目录 `1.png`。
 
 <a id="phase2-stroke-shapes"></a>
 ### P2-59 · 画布线条与框体样式增强（2026-12-30，自测通过，待 Windows 人工 QA）

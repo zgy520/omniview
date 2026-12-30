@@ -54,6 +54,7 @@ export interface CanvasTextFormatActions {
   onQuote: () => void;
   onDivider: () => void;
   onCode: () => void;
+  onCodeBlock?: () => void;
   onSetBg: (bg: TextCardBg) => void;
   onPreviewBg: (bg: TextCardBg | null) => void;
   onSetTextColor: (color: string, commit?: boolean) => void;
@@ -319,7 +320,7 @@ export function CanvasToolbar({
           <IconSidebar size={14} />
         </button>
 
-        {(notebookTitle || sectionTitle) && (
+        {!textFormat && (notebookTitle || sectionTitle) && (
           <div className="ms-1 hidden min-w-0 max-w-[220px] items-center gap-1 text-[11px] text-[var(--ov-muted)] sm:flex">
             {notebookTitle && <span className="min-w-0 truncate">{notebookTitle}</span>}
             {notebookTitle && sectionTitle && <span aria-hidden="true">›</span>}
@@ -739,15 +740,34 @@ export function CanvasToolbar({
             </button>
             <button
               type="button"
+              data-testid="richtext-fmt-code"
               aria-label={t('notes.fmt_code')}
+              title={t('notes.fmt_code')}
               aria-pressed={Boolean(textFormat.activeFormats?.code)}
               onClick={textFormat.onCode}
               className={`ov-btn-ghost ov-md-tool shrink-0 ${
                 textFormat.activeFormats?.code ? 'ov-btn-ghost-active' : ''
               }`}
             >
-              <IconBraces size={14} />
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5M9.2 3.2 6.8 12.8" />
+              </svg>
             </button>
+            {textFormat.onCodeBlock && (
+              <button
+                type="button"
+                data-testid="richtext-fmt-code-block"
+                aria-label={t('notes.fmt_code_block')}
+                title={t('notes.fmt_code_block')}
+                aria-pressed={Boolean(textFormat.activeFormats?.codeBlock)}
+                onClick={textFormat.onCodeBlock}
+                className={`ov-btn-ghost ov-md-tool shrink-0 ${
+                  textFormat.activeFormats?.codeBlock ? 'ov-btn-ghost-active' : ''
+                }`}
+              >
+                <IconBraces size={14} />
+              </button>
+            )}
             <button
               type="button"
               data-testid="richtext-export-file-btn"

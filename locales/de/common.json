@@ -2232,6 +2232,7 @@
     "fmt_highlight": "Hervorheben",
     "fmt_todo": "Aufgabenliste",
     "fmt_code": "Inline-Code",
+    "fmt_code_block": "Codeblock",
     "color_default": "Standardhintergrund",
     "color_yellow": "Gelber Hintergrund",
     "color_blue": "Blauer Hintergrund",

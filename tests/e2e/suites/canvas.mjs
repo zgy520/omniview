@@ -1192,6 +1192,33 @@ export const canvas = [
       await ui.ctrl('z');
       await ui.wait(`all('[data-testid=canvas-block-shape]').length === 2`);
 
+      // P2-60: verify inline code on empty box, clean exit, and code block toolbar button.
+      const codeSpot = at(680, 120);
+      await app.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...codeSpot, button: 'left', clickCount: 1 });
+      await app.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...codeSpot, button: 'left', clickCount: 1 });
+      await ui.wait(`active() === id('canvas-block-textarea')`);
+      await ui.click(`id('richtext-fmt-code')`);
+      await ui.type('foo');
+      await ui.click(`id('richtext-fmt-code')`);
+      await ui.type(' bar');
+      await ui.expect('inline code exits cleanly and keeps styled code span', `(() => {
+        const ed = id('canvas-block-textarea');
+        const c = ed?.querySelector('code');
+        return !!c && c.textContent.replace(/\\u200b/g, '') === 'foo'
+          && ed.textContent.replace(/\\u200b/g, '') === 'foo bar'
+          && getComputedStyle(c).borderTopStyle === 'solid';
+      })()`);
+      await ui.key('Enter');
+      await ui.click(`id('richtext-fmt-code-block')`);
+      await ui.type('const n = 1;');
+      await ui.expect('code block button creates bordered pre code block', `(() => {
+        const pre = id('canvas-block-textarea')?.querySelector('pre');
+        return !!pre && pre.textContent.includes('const n = 1;') && getComputedStyle(pre).borderTopStyle === 'solid';
+      })()`);
+      await ui.key('Escape');
+      await ui.ctrl('z');
+      await ui.wait(`all('[data-testid=canvas-block-text]').length === 2`);
+
       await drag(app, await ui.point(`all('[data-testid=canvas-block-shape]')[0]`), at(200, 440), 1);
       await ui.expect('Alt drag leaves the original', `all('[data-testid=canvas-block-shape]').length === 3 && ${boxOf(`all('[data-testid=canvas-block-shape]')[0]`)}.x === 120`);
       await ui.double(`all('[data-testid=canvas-block-shape]')[1]`);

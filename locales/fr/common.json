@@ -2232,6 +2232,7 @@
     "fmt_highlight": "Surligner",
     "fmt_todo": "Liste de tâches",
     "fmt_code": "Code en ligne",
+    "fmt_code_block": "Bloc de code",
     "color_default": "Fond par défaut",
     "color_yellow": "Fond jaune",
     "color_blue": "Fond bleu",

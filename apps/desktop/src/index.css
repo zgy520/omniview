@@ -1709,12 +1709,16 @@ body,
   color: var(--ov-hl-0-fg);
   padding-inline: 2px;
 }
-.ov-wysiwyg-editor code {
-  border-radius: 4px;
-  background-color: var(--ov-chrome);
-  padding-inline: 4px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12px;
+.ov-inline-code,
+.ov-wysiwyg-editor :not(pre) > code {
+  font-family: ui-monospace, "Cascadia Mono", SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.88em;
+  padding: 0.1em 0.36em;
+  margin-inline: 0.08em;
+  border-radius: 0.3rem;
+  border: 1px solid var(--ov-border);
+  background-color: color-mix(in srgb, var(--ov-chrome) 82%, var(--ov-fg) 6%);
+  color: var(--ov-fg);
 }
 .ov-wysiwyg-editor a[data-ov-link="true"] {
   color: var(--ov-log-info);
@@ -1722,14 +1726,30 @@ body,
   text-underline-offset: 2px;
   cursor: pointer;
 }
+.ov-note-codeblock,
 .ov-wysiwyg-editor pre {
+  margin: 0.3rem 0;
+  padding: 0.625rem 0.75rem;
   border-radius: 0.5rem;
-  background-color: var(--ov-chrome);
-  padding: 0.5rem 0.625rem;
-  margin: 0.25rem 0;
+  border: 1px solid var(--ov-border);
+  background-color: color-mix(in srgb, var(--ov-chrome) 88%, var(--ov-bg) 12%);
+  font-family: ui-monospace, "Cascadia Mono", SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.86em;
+  line-height: 1.55;
+  color: var(--ov-fg);
   overflow-x: auto;
+  white-space: pre;
+  tab-size: 4;
 }
-.ov-wysiwyg-editor pre code { background: transparent; padding: 0; }
+.ov-note-codeblock code,
+.ov-wysiwyg-editor pre code {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  font-family: inherit;
+  font-size: inherit;
+}
 .ov-wysiwyg-editor [data-ov-todo="true"] {
   display: flex;
   align-items: flex-start;

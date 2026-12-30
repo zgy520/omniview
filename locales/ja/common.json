@@ -2232,6 +2232,7 @@
     "fmt_highlight": "ハイライト",
     "fmt_todo": "チェックリスト",
     "fmt_code": "インラインコード",
+    "fmt_code_block": "コードブロック",
     "color_default": "既定の背景",
     "color_yellow": "黄色の背景",
     "color_blue": "青色の背景",

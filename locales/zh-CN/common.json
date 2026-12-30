@@ -2232,6 +2232,7 @@
     "fmt_highlight": "高亮",
     "fmt_todo": "待办清单",
     "fmt_code": "行内代码",
+    "fmt_code_block": "代码块",
     "color_default": "默认底色",
     "color_yellow": "黄色底色",
     "color_blue": "蓝色底色",

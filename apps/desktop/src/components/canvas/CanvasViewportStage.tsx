@@ -1865,6 +1865,7 @@ export function CanvasViewportStage({
       onQuote: () => activeTextEditorRef.current?.toggleQuote(),
       onDivider: () => activeTextEditorRef.current?.insertDivider(),
       onCode: () => activeTextEditorRef.current?.toggleCode(),
+      onCodeBlock: () => activeTextEditorRef.current?.toggleCodeBlock(),
       onSetBg: (nextBg) => activeTextEditorRef.current?.setBg(nextBg),
       onPreviewBg: (nextBg) => activeTextEditorRef.current?.previewBg(nextBg),
       onSetTextColor: (color, commit) => activeTextEditorRef.current?.setTextColor(color, commit),
