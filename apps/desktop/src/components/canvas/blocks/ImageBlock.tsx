@@ -66,6 +66,10 @@ export function ImageBlock({
   const showCaption =
     !cropping && (selected || Boolean(payload.caption && payload.caption.length > 0));
   const { naturalWidth: fullW, naturalHeight: fullH } = payload;
+  const rawW = fullW ? fullW * (payload.crop?.w ?? 1) : 0;
+  const rawH = fullH ? fullH * (payload.crop?.h ?? 1) : 0;
+  const visualAspect =
+    rawW > 0 && rawH > 0 ? (quarterTurn ? rawH / rawW : rawW / rawH) : null;
   const locked = isBlockLocked(payloadJson);
   const canCrop = Boolean(fullW && fullH) && !locked;
 
@@ -100,68 +104,124 @@ export function ImageBlock({
     }
   };
 
+  const openLightbox = (ev: React.MouseEvent) => {
+    ev.stopPropagation();
+    if (!sourceMissing) {
+      onOpenLightbox(src, payload.caption ?? '', rotation, payload.crop, fullW, fullH);
+    }
+  };
+
   return (
     <div
       data-testid="canvas-block-image-inner"
       className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
     >
       <div
-        onDoubleClick={(ev) => {
-          ev.stopPropagation();
-          if (!sourceMissing) {
-            onOpenLightbox(src, payload.caption ?? '', rotation, payload.crop, fullW, fullH);
-          }
-        }}
-        className="relative flex min-h-0 min-w-0 flex-1 items-center justify-center overflow-hidden rounded-xl bg-transparent"
+        style={{ containerType: 'size' }}
+        className="relative flex min-h-0 min-w-0 flex-1 select-none items-center justify-center overflow-hidden rounded-xl bg-transparent"
       >
         {sourceMissing ? (
-          <MissingSource testId="canvas-image-missing-badge" onRelink={onRelink} />
+          <div className="pointer-events-auto flex h-full w-full items-center justify-center">
+            <MissingSource testId="canvas-image-missing-badge" onRelink={onRelink} />
+          </div>
         ) : cropping && fullW && fullH ? (
-          <ImageCropper
-            src={src}
-            naturalWidth={fullW}
-            naturalHeight={fullH}
-            width={width}
-            height={height}
-            crop={payload.crop ?? null}
-            onApply={applyCrop}
-            onCancel={() => setCropping(false)}
-          />
-        ) : payload.crop && fullW && fullH ? (
-          <CroppedImage
-            src={src}
-            alt={payload.caption ?? ''}
-            crop={payload.crop}
-            naturalWidth={fullW}
-            naturalHeight={fullH}
-            rotation={rotation}
-          />
-        ) : (
-          <img
-            src={src}
-            alt={payload.caption || ''}
-            loading="lazy"
-            draggable={false}
-            onLoad={(ev) => {
-              const { naturalWidth, naturalHeight } = ev.currentTarget;
-              if (
-                naturalWidth > 0 &&
-                naturalHeight > 0 &&
-                (payload.autoSizePending || !payload.naturalWidth || !payload.naturalHeight)
-              ) {
-                onNaturalSize?.(naturalWidth, naturalHeight);
-              }
+          <div className="pointer-events-auto absolute inset-0">
+            <ImageCropper
+              src={src}
+              naturalWidth={fullW}
+              naturalHeight={fullH}
+              width={width}
+              height={height}
+              crop={payload.crop ?? null}
+              onApply={applyCrop}
+              onCancel={() => setCropping(false)}
+            />
+          </div>
+        ) : visualAspect !== null ? (
+          <div
+            data-testid="canvas-image-hit-box"
+            onDoubleClick={openLightbox}
+            style={{
+              width: `min(100cqw, calc(100cqh * ${visualAspect}))`,
+              height: `min(100cqh, calc(100cqw / ${visualAspect}))`,
+              containerType: quarterTurn && !payload.crop ? 'size' : undefined,
             }}
-            style={{ transform: `rotate(${rotation}deg)` }}
-            className={`${
-              quarterTurn ? 'max-h-full max-w-full' : 'h-full w-full'
-            } rounded-xl object-contain transition-transform`}
-          />
+            className="pointer-events-auto relative flex items-center justify-center overflow-hidden rounded-xl"
+          >
+            {payload.crop && fullW && fullH ? (
+              <CroppedImage
+                src={src}
+                alt={payload.caption ?? ''}
+                crop={payload.crop}
+                naturalWidth={fullW}
+                naturalHeight={fullH}
+                rotation={rotation}
+              />
+            ) : (
+              <img
+                src={src}
+                alt={payload.caption || ''}
+                loading="lazy"
+                draggable={false}
+                onLoad={(ev) => {
+                  const { naturalWidth, naturalHeight } = ev.currentTarget;
+                  if (
+                    naturalWidth > 0 &&
+                    naturalHeight > 0 &&
+                    (payload.autoSizePending || !payload.naturalWidth || !payload.naturalHeight)
+                  ) {
+                    onNaturalSize?.(naturalWidth, naturalHeight);
+                  }
+                }}
+                style={
+                  quarterTurn
+                    ? {
+                        width: '100cqh',
+                        height: '100cqw',
+                        maxWidth: 'none',
+                        maxHeight: 'none',
+                        transform: `rotate(${rotation}deg)`,
+                      }
+                    : rotation
+                      ? { transform: `rotate(${rotation}deg)` }
+                      : undefined
+                }
+                className={`${
+                  quarterTurn ? 'shrink-0' : 'h-full w-full'
+                } rounded-xl object-contain transition-transform`}
+              />
+            )}
+          </div>
+        ) : (
+          <div
+            data-testid="canvas-image-hit-box"
+            onDoubleClick={openLightbox}
+            className="pointer-events-auto relative flex max-h-full max-w-full items-center justify-center overflow-hidden rounded-xl"
+          >
+            <img
+              src={src}
+              alt={payload.caption || ''}
+              loading="lazy"
+              draggable={false}
+              onLoad={(ev) => {
+                const { naturalWidth, naturalHeight } = ev.currentTarget;
+                if (
+                  naturalWidth > 0 &&
+                  naturalHeight > 0 &&
+                  (payload.autoSizePending || !payload.naturalWidth || !payload.naturalHeight)
+                ) {
+                  onNaturalSize?.(naturalWidth, naturalHeight);
+                }
+              }}
+              style={rotation ? { transform: `rotate(${rotation}deg)` } : undefined}
+              className="max-h-full max-w-full rounded-xl object-contain transition-transform"
+            />
+          </div>
         )}
         {selected && !sourceMissing && !cropping && (
           <div
             onMouseDown={(ev) => ev.stopPropagation()}
-            className="absolute end-2 top-2 flex items-center gap-0.5 rounded-lg border border-[var(--ov-border)]/70 bg-[var(--ov-popover-bg)]/90 px-1 py-0.5 shadow-md backdrop-blur-md"
+            className="pointer-events-auto absolute end-2 top-2 flex items-center gap-0.5 rounded-lg border border-[var(--ov-border)]/70 bg-[var(--ov-popover-bg)]/90 px-1 py-0.5 shadow-md backdrop-blur-md"
           >
             {canCrop && (
               <button
@@ -218,7 +278,7 @@ export function ImageBlock({
             if (locked) return;
             onChangePayload(patchJson(payloadJson, { caption: ev.target.value }), 'caption');
           }}
-          className="w-full shrink-0 border-t border-[var(--ov-border-subtle)] bg-[var(--ov-chrome)]/60 px-2 py-1 text-[11px] text-[var(--ov-fg)] outline-none placeholder:text-[var(--ov-muted)]"
+          className="pointer-events-auto w-full shrink-0 select-text border-t border-[var(--ov-border-subtle)] bg-[var(--ov-chrome)]/60 px-2 py-1 text-[11px] text-[var(--ov-fg)] outline-none placeholder:text-[var(--ov-muted)]"
         />
       )}
     </div>

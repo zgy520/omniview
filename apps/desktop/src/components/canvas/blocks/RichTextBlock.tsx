@@ -39,8 +39,9 @@ import {
   parseAlignedLine,
   parseListRun,
 } from '../wysiwygMarkdown';
+import { clipboardHtmlToMarkdown } from './htmlToRichMarkdown';
 import { changeListLevel, enterListItem, listItemAt, mergeAdjacentLists, replaceListItem } from './richTextList';
-import { insertPlainTextAtCaret } from './richTextPaste';
+import { insertPlainTextAtCaret, insertRichMarkdownAtCaret } from './richTextPaste';
 
 export interface RichTextEditorHandle {
   toggleHeading: () => void;
@@ -2922,13 +2923,34 @@ export const RichTextBlock = memo(function RichTextBlock({
             if (isEphemeralEmpty && /^https?:\/\/\S+$/i.test(plain.trim()) && isSafeExternalHttpUrl(plain)) {
               return; // The stage turns a single address at an empty typing spot into a card.
             }
-            if (isEphemeralEmpty && copiedTable(ev.clipboardData?.getData('text/html') ?? '', plain)) {
+            const html = ev.clipboardData?.getData('text/html') ?? '';
+            if (isEphemeralEmpty && copiedTable(html, plain)) {
               return; // Copied cells become a table block there.
             }
             ev.preventDefault();
             ev.stopPropagation();
-            if (plain && editorRef.current) {
-              insertPlainTextAtCaret(editorRef.current, plain);
+            const el = editorRef.current;
+            if (!el) return;
+            const sel = window.getSelection();
+            const anchorEl =
+              sel?.anchorNode?.nodeType === 1
+                ? (sel.anchorNode as HTMLElement)
+                : sel?.anchorNode?.parentElement;
+            const inPre = Boolean(anchorEl?.closest('pre'));
+            if (!inPre && html) {
+              const richMd = clipboardHtmlToMarkdown(html);
+              if (
+                richMd &&
+                richMd.length <= MAX_CANVAS_PAYLOAD_BYTES &&
+                fitsCanvasPayload(JSON.stringify(richMd))
+              ) {
+                insertRichMarkdownAtCaret(el, richMd);
+                syncDomToPayload(true);
+                return;
+              }
+            }
+            if (plain) {
+              insertPlainTextAtCaret(el, plain);
               syncDomToPayload(true);
             }
           }}

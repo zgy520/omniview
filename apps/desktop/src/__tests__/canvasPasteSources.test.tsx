@@ -144,6 +144,67 @@ describe('which form of a copy is pasted (R6)', () => {
     expect(editor.textContent).toContain('00123');
   });
 
+  it('preserves rich formatting (color, bold, link) when pasting Baidu-style HTML onto blank canvas', async () => {
+    const html =
+      '<a href="https://example.com/bd"><strong>OmniView</strong> <em style="font-style: normal; color: rgb(247, 49, 49);">高亮</em>内容</a>';
+    const plain = 'OmniView 高亮内容';
+    await openPage();
+    fireEvent.paste(root(), {
+      clipboardData: clipboard({ 'text/html': html, 'text/plain': plain }),
+    });
+    await settle();
+    const [block] = await savedBlocks();
+    expect(block!.block_type).toBe('text');
+    const saved = JSON.parse(block!.payload_json) as { text: string };
+    expect(saved.text).toBe(
+      '[**OmniView** <span data-ov-color="#f73131">高亮</span>内容](https://example.com/bd)',
+    );
+  });
+
+  it('preserves color and bold when pasting HTML into an active RichTextBlock', async () => {
+    const html =
+      '<p>Intro <span style="color: rgb(247, 49, 49); font-weight: bold;">Key</span></p>';
+    await openPage([{
+      id: 'rich-1', page_id: PAGE, block_type: 'text', x: 0, y: 0, w: 320, h: 48, z_index: 1,
+      payload_json: JSON.stringify({ text: '' }), attachment_ids: [], file_id: null, canonical_key: null,
+      source_uri: null, anchor_json: null, source_missing: false, fallback_text: null, schema_version: 1, updated_at: 100,
+    }]);
+    fireEvent.doubleClick(screen.getByTestId('canvas-block-text'));
+    const editor = await screen.findByTestId('canvas-block-textarea');
+    fireEvent.paste(editor, {
+      clipboardData: clipboard({ 'text/html': html, 'text/plain': 'Intro Key' }),
+    });
+    await settle();
+    expect(editor.querySelector('[data-ov-color="#f73131"]')?.textContent).toBe('Key');
+    expect(editor.querySelector('strong')?.textContent).toBe('Key');
+    const [block] = await savedBlocks();
+    const saved = JSON.parse(block!.payload_json) as { text: string };
+    expect(saved.text).toBe('Intro <span data-ov-color="#f73131">**Key**</span>');
+  });
+
+  it('keeps HTML pasted inside a code block as plain text', async () => {
+    await openPage([{
+      id: 'code-1', page_id: PAGE, block_type: 'text', x: 0, y: 0, w: 320, h: 80, z_index: 1,
+      payload_json: JSON.stringify({ text: '```js\nlet a = 1;\n```' }), attachment_ids: [], file_id: null,
+      canonical_key: null, source_uri: null, anchor_json: null, source_missing: false, fallback_text: null,
+      schema_version: 1, updated_at: 100,
+    }]);
+    fireEvent.doubleClick(screen.getByTestId('canvas-block-text'));
+    const editor = await screen.findByTestId('canvas-block-textarea');
+    const codeText = editor.querySelector('pre code')!.firstChild!;
+    getSelection()!.collapse(codeText, codeText.textContent!.length);
+    fireEvent.paste(editor, {
+      clipboardData: clipboard({
+        'text/html': '<span style="color: rgb(247, 49, 49); font-weight: bold;">const b = 2;</span>',
+        'text/plain': 'const b = 2;',
+      }),
+    });
+    await settle();
+    expect(editor.querySelector('pre [data-ov-color]')).toBeNull();
+    expect(editor.querySelector('pre strong')).toBeNull();
+    expect(editor.querySelector('pre')?.textContent).toContain('const b = 2;');
+  });
+
   describe('from the menu', () => {
     const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
     afterEach(() => {

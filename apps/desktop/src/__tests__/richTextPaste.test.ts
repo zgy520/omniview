@@ -1,5 +1,12 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { insertPlainTextAtCaret } from '../components/canvas/blocks/richTextPaste';
+import {
+  clipboardHtmlToMarkdown,
+  parseCssColorToHex,
+} from '../components/canvas/blocks/htmlToRichMarkdown';
+import {
+  insertPlainTextAtCaret,
+  insertRichMarkdownAtCaret,
+} from '../components/canvas/blocks/richTextPaste';
 import { domToMarkdown, markdownToSafeDom } from '../components/canvas/wysiwygMarkdown';
 
 afterEach(() => document.body.replaceChildren());
@@ -65,5 +72,130 @@ describe('multi-line paste', () => {
     paste(root, 'on', 'A\nB');
     insertPlainTextAtCaret(root, '|');
     expect(domToMarkdown(root)).toBe('- onA\n- B|e');
+  });
+});
+
+describe('clipboardHtmlToMarkdown', () => {
+  it('parses CSS color formats and rejects transparent/invalid values', () => {
+    expect(parseCssColorToHex('#f00')?.hex).toBe('#ff0000');
+    expect(parseCssColorToHex('#f008')?.hex).toBe('#ff0000');
+    expect(parseCssColorToHex('#f001')).toBeNull();
+    expect(parseCssColorToHex('rgb(247, 49, 49)')?.hex).toBe('#f73131');
+    expect(parseCssColorToHex('rgb(36 64 179 / 0.9)')?.hex).toBe('#2440b3');
+    expect(parseCssColorToHex('rgba(255, 0, 0, 0)')).toBeNull();
+    expect(parseCssColorToHex('rgb(100%, 0%, 50%)')?.hex).toBe('#ff0080');
+    expect(parseCssColorToHex('crimson')?.hex).toBe('#dc143c');
+    expect(parseCssColorToHex('transparent')).toBeNull();
+    expect(parseCssColorToHex('var(--foo)')).toBeNull();
+  });
+
+  it('preserves Baidu search snippet red highlight and link without italicizing em', () => {
+    const html =
+      '<a href="https://example.com/search">前端<em style="font-style: normal; color: rgb(247, 49, 49);">框架</em>对比</a>';
+    expect(clipboardHtmlToMarkdown(html)).toBe(
+      '[前端<span data-ov-color="#f73131">框架</span>对比](https://example.com/search)',
+    );
+  });
+
+  it('handles bold, Google Docs fake bold, italic, underline, strike, and font color', () => {
+    const html =
+      '<p><strong>Strong</strong> <b>Bold</b> <b style="font-weight: normal;">NotBold</b> ' +
+      '<span style="font-weight: 700;">W700</span> <i>It</i> <u>Un</u> <s>St</s> ' +
+      '<font color="#0066cc">Blue</font></p>';
+    expect(clipboardHtmlToMarkdown(html)).toBe(
+      '**Strong** **Bold** NotBold **W700** *It* <u>Un</u> ~~St~~ <span data-ov-color="#0066cc">Blue</span>',
+    );
+  });
+
+  it('filters neutral default text colors and white backgrounds while keeping vivid highlights', () => {
+    const html =
+      '<p style="color: rgb(51, 51, 51); background-color: rgb(255, 255, 255);">' +
+      '<span style="color: #000000;">Black</span> ' +
+      '<span style="color: #ffffff;">White</span> ' +
+      '<span style="color: rgb(120, 120, 120);">Muted</span> ' +
+      '<span style="color: rgb(36, 64, 179);">Accent</span> ' +
+      '<span style="background-color: rgb(255, 243, 191);">Highlight</span> ' +
+      '<mark>Marked</mark></p>';
+    expect(clipboardHtmlToMarkdown(html)).toBe(
+      'Black White <span data-ov-color="#787878">Muted</span> ' +
+        '<span data-ov-color="#2440b3">Accent</span> ==Highlight== ==Marked==',
+    );
+  });
+
+  it('converts headings, nested lists, checklists, quotes, code blocks, hr, and alignment', () => {
+    const html =
+      '<h1>Title</h1>' +
+      '<h4>Subheading</h4>' +
+      '<ul><li>One<ul><li>Sub</li></ul></li><li><input type="checkbox" checked>Done</li></ul>' +
+      '<ol start="3"><li>Third</li></ol>' +
+      '<blockquote><p>Quoted line</p></blockquote>' +
+      '<pre><code class="language-ts">const x = 1;\nconst y = 2;</code></pre>' +
+      '<hr>' +
+      '<p style="text-align: center;">Centered</p>';
+    expect(clipboardHtmlToMarkdown(html)).toBe(
+      [
+        '# Title',
+        '### Subheading',
+        '- One',
+        '    - Sub',
+        '- [x] Done',
+        '3. Third',
+        '> Quoted line',
+        '```ts',
+        'const x = 1;',
+        'const y = 2;',
+        '```',
+        '---',
+        '<div data-ov-align="center">Centered</div>',
+      ].join('\n'),
+    );
+  });
+
+  it('strips scripts, styles, hidden elements, and unsafe javascript links', () => {
+    const html =
+      '<style>.x{color:red}</style>' +
+      '<script>alert(1)</script>' +
+      '<p>Safe <span style="display: none;">Secret</span> ' +
+      '<a href="javascript:alert(2)">Click</a></p>';
+    expect(clipboardHtmlToMarkdown(html)).toBe('Safe Click');
+  });
+
+  it('never nests duplicate color spans or underline tags and keeps leading/trailing spaces outside marks', () => {
+    const html =
+      '<p><span style="color: #e11d48;">Outer <span style="color: #2563eb;">Inner</span></span>' +
+      '<u>A <u>B</u></u>' +
+      '<span style="font-weight: bold;">  spaced  </span></p>';
+    const md = clipboardHtmlToMarkdown(html)!;
+    expect(md).toBe(
+      '<span data-ov-color="#e11d48">Outer</span> <span data-ov-color="#2563eb">Inner</span><u>A B</u> **spaced**',
+    );
+    expect(domToMarkdown(editor(md))).toBe(md);
+  });
+});
+
+describe('insertRichMarkdownAtCaret', () => {
+  it('populates an empty editor with headings, colors, and bold formatting', () => {
+    const root = editor('');
+    insertRichMarkdownAtCaret(root, '# Heading\n\n**<span data-ov-color="#f73131">Key</span>** point');
+    expect(root.querySelector('h1')?.textContent).toBe('Heading');
+    expect(root.querySelector('[data-ov-color="#f73131"]')?.textContent).toBe('Key');
+  });
+
+  it('splices single-paragraph rich inline paste inside existing text', () => {
+    const root = editor('before after');
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const tn = walker.nextNode()!;
+    getSelection()!.collapse(tn, 7);
+    insertRichMarkdownAtCaret(root, '<span data-ov-color="#f73131">**HOT**</span> ');
+    expect(domToMarkdown(root)).toBe('before <span data-ov-color="#f73131">**HOT**</span> after');
+  });
+
+  it('splits paragraph on multi-block paste and keeps trailing text', () => {
+    const root = editor('start end');
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const tn = walker.nextNode()!;
+    getSelection()!.collapse(tn, 6);
+    insertRichMarkdownAtCaret(root, '**First**\n# Second\nLast ');
+    expect(domToMarkdown(root)).toBe('start **First**\n# Second\nLast end');
   });
 });

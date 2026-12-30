@@ -115,6 +115,7 @@ import { CanvasFloatingDock, type CanvasToolMode } from './CanvasFloatingDock';
 import { CanvasMinimapHud } from './CanvasMinimapHud';
 import { CanvasToolbar, type CanvasTextFormatActions, type PaperStyle } from './CanvasToolbar';
 import type { ActiveTextFormats, RichTextEditorHandle } from './blocks/RichTextBlock';
+import { clipboardHtmlToMarkdown } from './blocks/htmlToRichMarkdown';
 import type { TableUndoHandle } from './blocks/TableBlock';
 import {
   cleanWysiwygForFileExport,
@@ -1171,7 +1172,7 @@ export function CanvasViewportStage({
               mime: res.attachment.mime,
               caption: '',
               rotation: 0,
-              ...(natW && natH ? { naturalWidth: natW, naturalHeight: natH } : {}),
+              ...(natW && natH ? { naturalWidth: natW, naturalHeight: natH } : { autoSizePending: true }),
             },
             {
               wx: pos?.wx,
@@ -2262,9 +2263,30 @@ export function CanvasViewportStage({
       return;
     }
     if (e.target !== stageRef.current && e.target !== bgCanvasRef.current) return;
+    const prevEphemId = ephemeralTextBlockIdRef.current;
+    const discardedEphem = discardEphemeralBlockIfEmpty() !== null;
+    const discardedId = discardedEphem ? prevEphemId : null;
+    const editingBlock = editingBlockId ? blockMap.get(editingBlockId) : undefined;
+    const wasEditingText = Boolean(editingBlock && editingBlock.block_type === 'text');
+    const vp = viewportRef.current;
+    const vx1 = -vp.x / vp.zoom;
+    const vy1 = -vp.y / vp.zoom;
+    const vx2 = vx1 + stageSize.w / vp.zoom;
+    const vy2 = vy1 + stageSize.h / vp.zoom;
+    let hasVisibleOtherSelection = false;
+    for (const id of selectedBlockIds) {
+      if (id === discardedId) continue;
+      if (wasEditingText && id === editingBlockId && selectedBlockIds.size <= 1) continue;
+      const b = blockMap.get(id);
+      if (b && b.x + b.w >= vx1 && b.x <= vx2 && b.y + b.h >= vy1 && b.y <= vy2) {
+        hasVisibleOtherSelection = true;
+        break;
+      }
+    }
     const hadSelection =
-      selectedBlockIds.size > 0 || selectedEdgeId !== null || editingBlockId !== null;
-    discardEphemeralBlockIfEmpty();
+      selectedEdgeId !== null ||
+      hasVisibleOtherSelection ||
+      (editingBlockId !== null && editingBlockId !== discardedId && !wasEditingText);
     setEditingBlockId(null);
     setSelectedEdgeId(null);
     if (!e.shiftKey) setSelectedBlockIds(new Set());
@@ -2334,7 +2356,7 @@ export function CanvasViewportStage({
     }
 
     if (drag.kind === 'marquee') {
-      if (!drag.moved && Math.hypot(dxScreen, dyScreen) < 6) {
+      if (!drag.moved && Math.hypot(dxScreen, dyScreen) < 8) {
         return;
       }
       drag.moved = true;
@@ -2496,7 +2518,8 @@ export function CanvasViewportStage({
     }
 
     if (drag.kind === 'marquee') {
-      if (drag.moved) {
+      const dragDist = Math.hypot(e.clientX - drag.startClientX, e.clientY - drag.startClientY);
+      if (drag.moved && dragDist >= 8) {
         const start = screenToWorld(drag.startClientX, drag.startClientY);
         const end = screenToWorld(e.clientX, e.clientY);
         const area = {
@@ -2763,15 +2786,31 @@ export function CanvasViewportStage({
     if (!trimmed) return;
     const link = /^https?:\/\/\S+$/i.test(trimmed) && isSafeExternalHttpUrl(trimmed);
     const rows = link ? null : copiedTable(html, text);
-    const payload = link ? { url: trimmed, title: '', note: '' } : rows ? { rows } : { text, bg: 'default' };
-    if (text.length > MAX_CANVAS_PAYLOAD_BYTES || !fitsCanvasPayload(JSON.stringify(payload))) {
+    const richMd = !link && !rows && html ? clipboardHtmlToMarkdown(html) : null;
+    const noteText =
+      richMd &&
+      richMd.length <= MAX_CANVAS_PAYLOAD_BYTES &&
+      fitsCanvasPayload(JSON.stringify({ text: richMd, bg: 'default' }))
+        ? richMd
+        : text;
+    const payload = link ? { url: trimmed, title: '', note: '' } : rows ? { rows } : { text: noteText, bg: 'default' };
+    if (noteText.length > MAX_CANVAS_PAYLOAD_BYTES || !fitsCanvasPayload(JSON.stringify(payload))) {
       setNoticeError(t('notes.text_too_large'));
       return;
     }
     setNoticeError(null);
-    const w = link ? 280 : rows ? Math.max(240, Math.min(960, rows[0]!.length * 120)) : 320;
-    const h = link ? 120 : rows ? rows.length * 34
-      : Math.max(48, Math.min(360, text.split('\n', 16).length * 22 + 24));
+    const w = link
+      ? 280
+      : rows
+        ? Math.max(240, Math.min(960, rows[0]!.length * 120))
+        : richMd || text.length > 60 || text.includes('\n')
+          ? 460
+          : 320;
+    const h = link
+      ? 120
+      : rows
+        ? rows.length * 34
+        : Math.max(48, Math.min(360, noteText.split('\n', 16).length * 22 + 24));
     const spot = replaceSpot ? discardEphemeralBlockIfEmpty() : null;
     if (spot) setEditingBlockId(null);
     const at = position ?? spot ?? resolveInsertPosition(w, h, { preferCursor: true });
@@ -3597,6 +3636,10 @@ export function CanvasViewportStage({
       return;
     }
     e.stopPropagation();
+    if (editingBlockId !== block.id) {
+      discardEphemeralBlockIfEmpty();
+      setEditingBlockId(null);
+    }
     const clickToEdit =
       block.block_type === 'text' &&
       !isBlockLocked(block.payload_json) &&
@@ -3628,7 +3671,7 @@ export function CanvasViewportStage({
       copyOnMove: e.altKey,
       ...(clickToEdit ? { clickToEditBlockId: block.id } : {}),
     };
-  }, [connectMode, editingBlockId, movableIds, selectedBlockIds, spacePressed, toolMode]);
+  }, [connectMode, discardEphemeralBlockIfEmpty, editingBlockId, movableIds, selectedBlockIds, spacePressed, toolMode]);
 
   const updateSelectedEdge = (patch: Partial<EdgeStylePayload> & { label?: string | null }) => {
     if (!selectedEdge) return;
@@ -4061,9 +4104,9 @@ export function CanvasViewportStage({
               }
         }
         className={`group flex flex-col border ${
-          // Only the line itself takes the mouse, not the box around it.
-          isLine ? 'pointer-events-none' : 'pointer-events-auto'
-        } ${
+          // Only the line itself or the visible picture takes the mouse, not transparent margins around it.
+          isLine || isImageBlock ? 'pointer-events-none' : 'pointer-events-auto'
+        } ${isImageBlock ? 'select-none' : ''} ${
           isEmptyBlankNote
             ? 'rounded-lg border-transparent bg-transparent shadow-none'
             : isTextBlock && editing
@@ -4150,7 +4193,7 @@ export function CanvasViewportStage({
               updateBlockPayload(block.id, next, coalesceKey),
             onExitEdit: () => {
               discardEphemeralBlockIfEmpty(block.id);
-              setEditingBlockId(null);
+              setEditingBlockId((cur) => (cur === block.id ? null : cur));
             },
             onExportTextToFile: (text) => void handleExportTextBlockToFile(text),
             onOpenLightbox: (url, caption, rotation, crop, naturalWidth, naturalHeight) =>
@@ -4224,7 +4267,7 @@ export function CanvasViewportStage({
           </div>
         )}
 
-        {(!isTextBlock || (Boolean(textPayload?.verticalAlign && textPayload.verticalAlign !== 'top') && !editing)) && !isTableBlock && !locked && (
+        {(!isTextBlock || (Boolean(textPayload?.verticalAlign && textPayload.verticalAlign !== 'top') && !editing)) && (!isImageBlock || selected) && !isTableBlock && !locked && (
           <div
             role="presentation"
             aria-label={t('notes.resize_block')}

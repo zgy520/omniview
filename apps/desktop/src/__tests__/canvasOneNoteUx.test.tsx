@@ -1810,4 +1810,133 @@ describe('OneNote-style infinite canvas UX', () => {
     expect(openBlock.style.width).toBe('460px');
     expect(edOpen.getAttribute('data-placeholder')).toBeTruthy();
   });
+
+  it('always spawns an input box on blank canvas click across consecutive, editing, jitter, and offscreen-selection cases', async () => {
+    const snap: NotePageSnapshot = {
+      page: { id: 'pg-spawn-reliable', section_id: 'sec-1', title: 'Reliable Spawn', sort_order: 0, updated_at: 100 },
+      viewport: { x: 0, y: 0, zoom: 1 },
+      blocks: [
+        makeTextBlock('b-visible', 80, 80, 'Existing note', { w: 220, h: 60 }),
+        makeTextBlock('b-offscreen', 4000, 4000, 'Far offscreen note', { w: 220, h: 60 }),
+      ],
+      edges: [],
+    };
+    setupTreeAndPage(snap);
+    await renderWithI18n(<NotesCanvasWorkspace viewId="v-spawn-reliable" />);
+    const stage = await screen.findByTestId('notes-canvas-stage');
+
+    // 1. Consecutive clicks on empty spots immediately move the ephemeral typing spot.
+    fireEvent.mouseDown(stage, { button: 0, clientX: 500, clientY: 200 });
+    fireEvent.mouseUp(stage, { button: 0, clientX: 500, clientY: 200 });
+    const first = await screen.findByTestId('canvas-block-textarea');
+    const firstBlock = first.closest('[data-testid="canvas-block-text"]') as HTMLElement;
+    expect(firstBlock.style.left).toBe('490px');
+
+    fireEvent.mouseDown(stage, { button: 0, clientX: 640, clientY: 320 });
+    fireEvent.mouseUp(stage, { button: 0, clientX: 640, clientY: 320 });
+    const second = await screen.findByTestId('canvas-block-textarea');
+    const secondBlock = second.closest('[data-testid="canvas-block-text"]') as HTMLElement;
+    expect(secondBlock.style.left).toBe('630px');
+    expect(secondBlock.style.top).toBe('312px');
+
+    // 2. Clicking blank canvas while editing a non-empty text block exits it and spawns immediately.
+    const visibleBlock = screen
+      .getAllByTestId('canvas-block-text')
+      .find((el) => el.getAttribute('data-block-id') === 'b-visible')!;
+    fireEvent.doubleClick(visibleBlock);
+    expect(await screen.findByTestId('canvas-block-textarea')).toBeInTheDocument();
+
+    fireEvent.mouseDown(stage, { button: 0, clientX: 520, clientY: 360 });
+    fireEvent.mouseUp(stage, { button: 0, clientX: 520, clientY: 360 });
+    const spawnedAfterEdit = await screen.findByTestId('canvas-block-textarea');
+    const spawnedBlock = spawnedAfterEdit.closest('[data-testid="canvas-block-text"]') as HTMLElement;
+    expect(spawnedBlock.getAttribute('data-block-id')).not.toBe('b-visible');
+    expect(spawnedBlock.style.left).toBe('510px');
+
+    // 3. Pointer jitter of 7px (< 8px marquee threshold) still spawns an input box.
+    fireEvent.mouseDown(stage, { button: 0, clientX: 400, clientY: 420 });
+    fireEvent.mouseMove(stage, { clientX: 407, clientY: 420 });
+    fireEvent.mouseUp(stage, { button: 0, clientX: 407, clientY: 420 });
+    const jittered = await screen.findByTestId('canvas-block-textarea');
+    const jitteredBlock = jittered.closest('[data-testid="canvas-block-text"]') as HTMLElement;
+    expect(jitteredBlock.style.left).toBe('397px');
+
+    // 4a. Selecting a visible non-editing block then clicking blank canvas deselects without spawning.
+    fireEvent.mouseDown(visibleBlock, { button: 0, clientX: 100, clientY: 100 });
+    fireEvent.mouseMove(window, { clientX: 108, clientY: 100 });
+    fireEvent.mouseUp(window, { clientX: 108, clientY: 100 });
+    expect(screen.queryByTestId('canvas-block-textarea')).toBeNull();
+
+    fireEvent.mouseDown(stage, { button: 0, clientX: 560, clientY: 260 });
+    fireEvent.mouseUp(stage, { button: 0, clientX: 560, clientY: 260 });
+    expect(screen.queryByTestId('canvas-block-textarea')).toBeNull();
+
+    // 4b. Clicking blank canvas while a selected block is panned completely off-screen spawns immediately.
+    fireEvent.mouseDown(visibleBlock, { button: 0, clientX: 108, clientY: 100 });
+    fireEvent.mouseMove(window, { clientX: 116, clientY: 100 });
+    fireEvent.mouseUp(window, { clientX: 116, clientY: 100 });
+    expect(screen.queryByTestId('canvas-block-textarea')).toBeNull();
+    // Pan viewport far right/down so b-visible leaves the visible viewport.
+    fireEvent.wheel(stage, { deltaX: 2500, deltaY: 2500 });
+    fireEvent.mouseDown(stage, { button: 0, clientX: 300, clientY: 300 });
+    fireEvent.mouseUp(stage, { button: 0, clientX: 300, clientY: 300 });
+    expect(await screen.findByTestId('canvas-block-textarea')).toBeInTheDocument();
+  });
+
+  it('only captures clicks on the visible image box, not transparent letterbox margins', async () => {
+    const snap: NotePageSnapshot = {
+      page: { id: 'pg-img-hit', section_id: 'sec-1', title: 'Image Hit Box', sort_order: 0, updated_at: 100 },
+      viewport: { x: 0, y: 0, zoom: 1 },
+      blocks: [
+        {
+          id: 'img-portrait',
+          page_id: 'pg-img-hit',
+          block_type: 'image',
+          x: 120,
+          y: 120,
+          w: 360,
+          h: 240,
+          z_index: 1,
+          payload_json: JSON.stringify({
+            attachmentId: 'att-portrait',
+            mime: 'image/png',
+            caption: '',
+            rotation: 0,
+            naturalWidth: 200,
+            naturalHeight: 400,
+          }),
+          attachment_ids: ['att-portrait'],
+          file_id: null,
+          canonical_key: null,
+          source_uri: null,
+          anchor_json: null,
+          source_missing: false,
+          fallback_text: null,
+          schema_version: 1,
+          updated_at: 100,
+        },
+      ],
+      edges: [],
+    };
+    setupTreeAndPage(snap);
+    await renderWithI18n(<NotesCanvasWorkspace viewId="v-img-hit" />);
+    const imgBlock = await screen.findByTestId('canvas-block-image');
+    const hitBox = screen.getByTestId('canvas-image-hit-box');
+
+    // Outer container passes through transparent margins and disables native image selection.
+    expect(imgBlock.className).toContain('pointer-events-none');
+    expect(imgBlock.className).toContain('select-none');
+    expect(screen.queryByTestId('canvas-block-resize')).toBeNull();
+
+    // Inner hit box tightly tracks the displayed portrait aspect ratio (0.5) and captures clicks.
+    expect(hitBox.className).toContain('pointer-events-auto');
+    expect(hitBox.style.width).toBe('min(100cqw, 50cqh)');
+    expect(hitBox.style.height).toBe('min(100cqh, 200cqw)');
+
+    // Clicking the visible image hit box selects it and reveals interactive resize + caption controls.
+    fireEvent.mouseDown(hitBox, { button: 0, clientX: 300, clientY: 240 });
+    fireEvent.mouseUp(hitBox, { button: 0, clientX: 300, clientY: 240 });
+    expect(await screen.findByTestId('canvas-block-resize')).toBeInTheDocument();
+    expect(screen.getByTestId('canvas-image-caption-input').className).toContain('pointer-events-auto');
+  });
 });
