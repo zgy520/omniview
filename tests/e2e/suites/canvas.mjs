@@ -1163,9 +1163,34 @@ export const canvas = [
       await drag(app, frameHandle, { x: frameHandle.x + 64, y: frameHandle.y + 32 });
       await ui.expect('newly created frame drags via handle while editing title', `${boxOf(newFrameExpr)}.x > ${frameBefore.x}`);
       await ui.key('Escape');
-      await ui.ctrl('z');
-      await ui.ctrl('z');
+      await ui.click(`id('canvas-style-stroke-dashed')`);
+      await ui.click(`id('canvas-style-width-thick')`);
+      await ui.click(`id('canvas-style-corner-sharp')`);
+      await ui.click(`id('canvas-style-filled')`);
+      await ui.expect('frame style bar stays inside and applies dashed thick sharp wireframe', `(() => {
+        const f = ${newFrameExpr};
+        const bar = id('canvas-style-bar').getBoundingClientRect();
+        const st = id('notes-canvas-stage').getBoundingClientRect();
+        return bar.left >= st.left && bar.right <= st.right
+          && f.style.borderStyle === 'dashed'
+          && f.style.borderWidth === '4px'
+          && f.style.backgroundColor === 'transparent'
+          && f.className.includes('rounded-none');
+      })()`);
+      for (let i = 0; i < 6; i += 1) await ui.ctrl('z');
       await ui.wait(`all('[data-testid=canvas-block-frame]').length === 1 && !id('canvas-block-table')`);
+
+      // P2-59: verify triangle & double_arrow rendering then undo cleanly.
+      await shape(ui, app, 'triangle', at(680, 120), at(800, 216));
+      await shape(ui, app, 'double_arrow', at(680, 260), at(820, 260));
+      await ui.expect('triangle and double_arrow render properly', `(() => {
+        const tri = q('[data-shape-kind="triangle"] polygon');
+        const da = q('[data-shape-kind="double_arrow"] [data-shape-line]');
+        return !!tri && !!da && da.hasAttribute('marker-start') && da.hasAttribute('marker-end');
+      })()`);
+      await ui.ctrl('z');
+      await ui.ctrl('z');
+      await ui.wait(`all('[data-testid=canvas-block-shape]').length === 2`);
 
       await drag(app, await ui.point(`all('[data-testid=canvas-block-shape]')[0]`), at(200, 440), 1);
       await ui.expect('Alt drag leaves the original', `all('[data-testid=canvas-block-shape]').length === 3 && ${boxOf(`all('[data-testid=canvas-block-shape]')[0]`)}.x === 120`);
@@ -1252,6 +1277,9 @@ export const canvas = [
       await ui.click(`id('canvas-style-color-purple')`);
       await ui.click(`id('canvas-edge-curve-step')`);
       await ui.expect('connector look', `(() => { const p = id('canvas-edge-path'); return p.hasAttribute('marker-start') && p.hasAttribute('stroke-dasharray'); })()`);
+      await ui.click(`id('canvas-edge-dotted')`);
+      await ui.click(`id('canvas-edge-width-medium')`);
+      await ui.expect('connector dotted medium look', `(() => { const p = id('canvas-edge-path'); return (p.getAttribute('stroke-dasharray') || '').startsWith('0.5 ') && p.getAttribute('stroke-linecap') === 'round' && Number(p.getAttribute('stroke-width')) >= 3.5; })()`);
       await drag(app, await ui.point(`id('canvas-edge-end-to')`), await ui.point(`all('[data-testid=canvas-block-shape]')[2]`));
       await ui.expect('attached to the lower shape', `(() => { const b = id('canvas-edge-path').getBBox(); return b.y + b.height > 300; })()`);
       await ui.click(`all('[data-testid=canvas-block-shape]')[0]`);

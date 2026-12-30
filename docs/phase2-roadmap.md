@@ -8,7 +8,28 @@ Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按
 - 进度：`e8b7f816` 归档 QA 和存储验证，`955dcdd1` 同步 v0.4.0 发布记录并解决文档冲突。原 677 项编号保留，新增 `QA-06:5`。ADR-026/027 已接受；ADR-023～025 记录已实施范围，草案及 ADR-025 §2.7 待确认部分不代签。
 - [P2-51](#phase2-merge-candidate-1230)（`521b353c`）已通过自动化回归和隔离包体检查。用户确认 [19 项 Windows 验收](manual-qa.md#phase2-package-d)通过，已完成[正式切换条件](#merge-checklist)。冷启动、空载 RSS 仍缺本次原生基准，发布另行确认。
 - 架构复审后的[第 1 包稳定性修复](#phase2-stability-1)已合入 `master`，自测及 AI 实机复验通过，待用户签收。
-- 记事本评审后的[包 A 数据安全与稳定性修复](#phase2-notes-package-a)（`b40dcdae`）与[包 B 核心编辑手感重构](#phase2-notes-package-b)（`bf731972`）已提交至本地 `master`（未推送/未发布）；[包 C 交互打磨与双栏联动增强](#phase2-notes-package-c)（`cd26eed4`）与[画布全细节 E2E 审计修复](#phase2-canvas-e2e-polish)（`69345fe4`）已提交至本地 `master`（未推送/未发布）；[分区框单击收紧与文本框防重叠](#phase2-frame-no-overlap)（`916c4a12`、`e81c74e8`）已提交至本地 `master`（未推送/未发布）；[画布全组件拖拽手柄与交互增强](#phase2-drag-handles)已完成实施与自动化自测，待 Windows 人工 QA（`P2-58` 本地提交，未推送/未发布）。
+- 记事本评审后的[包 A 数据安全与稳定性修复](#phase2-notes-package-a)（`b40dcdae`）与[包 B 核心编辑手感重构](#phase2-notes-package-b)（`bf731972`）已提交至本地 `master`（未推送/未发布）；[包 C 交互打磨与双栏联动增强](#phase2-notes-package-c)（`cd26eed4`）与[画布全细节 E2E 审计修复](#phase2-canvas-e2e-polish)（`69345fe4`）已提交至本地 `master`（未推送/未发布）；[分区框单击收紧与文本框防重叠](#phase2-frame-no-overlap)（`916c4a12`、`e81c74e8`）已提交至本地 `master`（未推送/未发布）；[画布全组件拖拽手柄与交互增强](#phase2-drag-handles)（`5695309b`）及双击空文本丢弃（`464fccf6`）已提交至本地 `master`（未推送/未发布）；[画布线条与框体样式增强](#phase2-stroke-shapes)已完成实施与自动化自测，待 Windows 人工 QA（`P2-59` 本地提交，未推送/未发布）。
+
+<a id="phase2-stroke-shapes"></a>
+### P2-59 · 画布线条与框体样式增强（2026-12-30，自测通过，待 Windows 人工 QA）
+
+为画布分区框、图形、连线与文本框提供统一的线型（实线/虚线/点线及文本无边框）、三档粗细（细/中/粗）、圆角/直角切换、填充开关（图形与分区框），并新增胶囊、三角形、平行四边形、双向箭头 4 种基础图形（零新增依赖、零迁移、零 IPC 契约变更，旧数据缺省字段完全向后兼容）。[人工复验](manual-qa.md#phase2-stroke-shapes)。
+
+| 子项 | 修复内容 | 涉及文件 |
+| --- | --- | --- |
+| 统一线型与图形 Schema | 导出 `StrokeStyle`、`TextBorderStyle`、`StrokeWidthPreset`、`CornerStyle` 及 `strokeWidthToPx`/`svgDashArray` 辅助函数；扩展 `TextBlockPayload`（边框线型/颜色/粗细/圆角，默认 `none`）、`EdgeStylePayload`（`strokeStyle`/`strokeWidth` 兼容旧 `dashed`/`thick`）、`FramePayload`（默认 `filled: true`）、`ShapeKind`（新增 `pill`/`triangle`/`parallelogram`/`double_arrow`） | `blockSchemas.ts` |
+| 渲染与导出适配 | `CanvasFrame` 支持虚线/点线/粗细/直角/透明纯线框；`ShapeBlock` 渲染全部 9 种图形并按 `ceil(sw/2)` 内缩防粗线裁切；`CanvasEdgeLayer` 支持点线与三档线宽及箭头自适应缩放；`CanvasFloatingDock` 增加 4 种新图形按钮；`canvasExport.ts` 导出时剔除 `canvas-frame-drag-handle` | `CanvasFrame.tsx`、`ShapeBlock.tsx`、`CanvasEdgeLayer.tsx`、`CanvasFloatingDock.tsx`、`canvasExport.ts` |
+| 样式条与样式刷互通 | `CanvasStyleBar` 统一扩展线型/粗细/圆角/填充控件（保留 `canvas-edge-dashed`、`canvas-edge-thick` 原 ID）；`CanvasViewportStage` 将 `styledBlock` 扩展至非编辑态单选文本框（选色/改粗细时自动从 `none` 切至 `solid`）；`canvasStyleClipboard` 支持复制/粘贴线型、粗细、圆角与填充 | `CanvasStyleBar.tsx`、`CanvasViewportStage.tsx`、`canvasStyleClipboard.ts` |
+| 7 语种词典与测试 | `locales/{en,zh-CN,zh-TW,ja,ko,de,fr}/common.json` 补齐 13 个新键（零硬编码）；`canvasObjectOps.test.tsx` 新增分区框/图形/新图形/连线/文本边框/样式刷回归；`tests/e2e/suites/canvas.mjs` 在 `phase2-canvas-frames-and-shapes` 与 `phase2-canvas-connectors` 新增真实 Chromium 校验 | `locales/*/common.json`、`canvasObjectOps.test.tsx`、`tests/e2e/suites/canvas.mjs` |
+
+- **契约与依赖**：无新增 Rust/npm 依赖、无数据库迁移、无 IPC 命令/DTO 变更。
+- **ADR-010** 01/04/07/10/14/15/16：改动全部局限于按需加载的画布视图模块与 7 语种外部词典，对冷启动与纯只读查看路径零影响。
+- **实测结果**：
+  - `pnpm.cmd --dir apps/desktop typecheck`：**通过（exit 0）**
+  - `python tests/scripts/check_architecture.py`：**通过（0 违规，含 7 语种 i18n 完整性与占位符校验）**
+  - `pnpm.cmd --dir apps/desktop exec vitest run`（5 文件：`canvasObjectOps`、`canvasOneNoteUx`、`notesCanvas`、`canvasDataSafety`、`layoutGuard`）：**5/5 文件（175/175 用例）通过**
+  - `node tests/e2e/run.mjs phase2-canvas-frames-and-shapes phase2-canvas-connectors phase2-canvas-selection-zoom`：**3/3 通过**（`2156 ms` / `1532 ms` / `1418 ms`）
+- **未运行项与剩余风险**：未运行全量 E2E、Rust 套件（未改 Rust）及 Windows WebView2 真机人工复验；改动已提交至本地 `master`（未推送/未发布），未删除根目录 `1.png`。
 
 <a id="phase2-drag-handles"></a>
 ### P2-58 · 画布全组件拖拽手柄与交互增强（2026-12-30，自测通过，待 Windows 人工 QA）

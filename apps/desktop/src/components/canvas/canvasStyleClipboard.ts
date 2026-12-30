@@ -6,17 +6,40 @@ type Style = Record<string, unknown>;
 /** The looks of a block, without its content. Null for blocks that have none to copy. */
 function styleOf(block: CanvasBlockDto): Style | null {
   if (block.block_type === 'text') {
-    const { bg, fontFamily, fontSize, textAlign, verticalAlign } = parseTextPayload(
-      block.payload_json,
-    );
-    return { bg, fontFamily, fontSize, textAlign, verticalAlign };
+    const {
+      bg,
+      fontFamily,
+      fontSize,
+      textAlign,
+      verticalAlign,
+      borderStyle,
+      borderColor,
+      borderWidth,
+      cornerStyle,
+    } = parseTextPayload(block.payload_json);
+    return {
+      bg,
+      fontFamily,
+      fontSize,
+      textAlign,
+      verticalAlign,
+      borderStyle,
+      borderColor,
+      borderWidth,
+      cornerStyle,
+    };
   }
   if (block.block_type === 'shape') {
-    const { color, filled } = parseShapePayload(block.payload_json);
-    return { color, filled };
+    const { color, filled, strokeStyle, strokeWidth, cornerStyle } = parseShapePayload(
+      block.payload_json,
+    );
+    return { color, filled, strokeStyle, strokeWidth, cornerStyle };
   }
   if (block.block_type === 'frame') {
-    return { color: parseFramePayload(block.payload_json).color };
+    const { color, filled, strokeStyle, strokeWidth, cornerStyle } = parseFramePayload(
+      block.payload_json,
+    );
+    return { color, filled, strokeStyle, strokeWidth, cornerStyle };
   }
   return null;
 }

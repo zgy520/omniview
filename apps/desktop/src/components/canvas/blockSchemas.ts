@@ -64,6 +64,49 @@ export type TextVerticalAlignKind = 'top' | 'middle' | 'bottom';
 export const TEXT_ALIGN_KINDS: readonly TextAlignKind[] = ['left', 'center', 'right', 'justify'];
 export const TEXT_VERTICAL_ALIGN_KINDS: readonly TextVerticalAlignKind[] = ['top', 'middle', 'bottom'];
 
+export type StrokeStyle = 'solid' | 'dashed' | 'dotted';
+export const STROKE_STYLES: readonly StrokeStyle[] = ['solid', 'dashed', 'dotted'];
+
+export type TextBorderStyle = 'none' | StrokeStyle;
+export const TEXT_BORDER_STYLES: readonly TextBorderStyle[] = ['none', 'solid', 'dashed', 'dotted'];
+
+export type StrokeWidthPreset = 'thin' | 'medium' | 'thick';
+export const STROKE_WIDTHS: readonly StrokeWidthPreset[] = ['thin', 'medium', 'thick'];
+
+export type CornerStyle = 'sharp' | 'rounded';
+export const CORNER_STYLES: readonly CornerStyle[] = ['sharp', 'rounded'];
+
+export function readStrokeStyle(raw: unknown, fallbackDashed = false): StrokeStyle {
+  if (raw === 'solid' || raw === 'dashed' || raw === 'dotted') return raw;
+  return fallbackDashed ? 'dashed' : 'solid';
+}
+
+export function readTextBorderStyle(raw: unknown): TextBorderStyle {
+  if (raw === 'none' || raw === 'solid' || raw === 'dashed' || raw === 'dotted') return raw;
+  return 'none';
+}
+
+export function readStrokeWidth(raw: unknown, fallbackThick = false): StrokeWidthPreset {
+  if (raw === 'thin' || raw === 'medium' || raw === 'thick') return raw;
+  return fallbackThick ? 'thick' : 'thin';
+}
+
+export function readCornerStyle(raw: unknown): CornerStyle {
+  return raw === 'sharp' ? 'sharp' : 'rounded';
+}
+
+export function strokeWidthToPx(preset: StrokeWidthPreset, base: 'default' | 'line' = 'default'): number {
+  if (preset === 'medium') return base === 'line' ? 2.75 : 2.5;
+  if (preset === 'thick') return base === 'line' ? 4.25 : 4;
+  return base === 'line' ? 1.75 : 1.5;
+}
+
+export function svgDashArray(style: StrokeStyle, widthPx: number): string | undefined {
+  if (style === 'dashed') return `${Math.round(widthPx * 4.5)} ${Math.round(widthPx * 3)}`;
+  if (style === 'dotted') return `0.5 ${Math.round(widthPx * 2.6)}`;
+  return undefined;
+}
+
 export interface TextBlockPayload {
   text: string;
   bg?: TextCardBg;
@@ -71,6 +114,10 @@ export interface TextBlockPayload {
   fontSize?: number;
   textAlign?: TextAlignKind;
   verticalAlign?: TextVerticalAlignKind;
+  borderStyle?: TextBorderStyle;
+  borderColor?: TextColorValue;
+  borderWidth?: StrokeWidthPreset;
+  cornerStyle?: CornerStyle;
 }
 
 /** The part of a picture that is shown, as fractions of the whole. */
@@ -176,6 +223,8 @@ export interface EdgeStylePayload {
   curve?: EdgeCurveKind;
   arrows?: EdgeArrows;
   color?: TextColorValue;
+  strokeStyle?: StrokeStyle;
+  strokeWidth?: StrokeWidthPreset;
   dashed?: boolean;
   thick?: boolean;
 }
@@ -214,7 +263,18 @@ export function parseTextPayload(raw: string): TextBlockPayload {
     obj.verticalAlign === 'middle' || obj.verticalAlign === 'bottom'
       ? obj.verticalAlign
       : 'top';
-  return { text, bg, fontFamily, fontSize, textAlign, verticalAlign };
+  return {
+    text,
+    bg,
+    fontFamily,
+    fontSize,
+    textAlign,
+    verticalAlign,
+    borderStyle: readTextBorderStyle(obj.borderStyle),
+    borderColor: readCanvasColor(obj.borderColor),
+    borderWidth: readStrokeWidth(obj.borderWidth),
+    cornerStyle: readCornerStyle(obj.cornerStyle),
+  };
 }
 
 export function parseImagePayload(raw: string): ImageBlockPayload | null {
@@ -335,12 +395,16 @@ export function parseEdgeStyle(raw: string): EdgeStylePayload {
   const curve: EdgeCurveKind =
     obj.curve === 'straight' || obj.curve === 'step' ? obj.curve : 'bezier';
   const arrows: EdgeArrows = obj.arrows === 'none' || obj.arrows === 'both' ? obj.arrows : 'end';
+  const strokeStyle = readStrokeStyle(obj.strokeStyle, obj.dashed === true);
+  const strokeWidth = readStrokeWidth(obj.strokeWidth, obj.thick === true);
   return {
     curve,
     arrows,
     color: readCanvasColor(obj.color),
-    dashed: obj.dashed === true,
-    thick: obj.thick === true,
+    strokeStyle,
+    strokeWidth,
+    dashed: strokeStyle === 'dashed',
+    thick: strokeWidth === 'thick',
   };
 }
 
@@ -367,13 +431,36 @@ export function canvasTint(value: TextColorValue, percent: number): string {
 export interface FramePayload {
   title: string;
   color: TextColorValue;
+  strokeStyle: StrokeStyle;
+  strokeWidth: StrokeWidthPreset;
+  cornerStyle: CornerStyle;
+  filled: boolean;
 }
 
-export type ShapeKind = 'rect' | 'ellipse' | 'diamond' | 'line' | 'arrow';
-export const SHAPE_KINDS: readonly ShapeKind[] = ['rect', 'ellipse', 'diamond', 'line', 'arrow'];
+export type ShapeKind =
+  | 'rect'
+  | 'pill'
+  | 'ellipse'
+  | 'diamond'
+  | 'triangle'
+  | 'parallelogram'
+  | 'line'
+  | 'arrow'
+  | 'double_arrow';
+export const SHAPE_KINDS: readonly ShapeKind[] = [
+  'rect',
+  'pill',
+  'ellipse',
+  'diamond',
+  'triangle',
+  'parallelogram',
+  'line',
+  'arrow',
+  'double_arrow',
+];
 
 export function isLineShape(kind: ShapeKind): boolean {
-  return kind === 'line' || kind === 'arrow';
+  return kind === 'line' || kind === 'arrow' || kind === 'double_arrow';
 }
 
 export interface ShapePayload {
@@ -381,6 +468,9 @@ export interface ShapePayload {
   text: string;
   color: TextColorValue;
   filled: boolean;
+  strokeStyle: StrokeStyle;
+  strokeWidth: StrokeWidthPreset;
+  cornerStyle: CornerStyle;
   /** Ends of a line as fractions of the block's box, so resizing the box scales the line. */
   from: { x: number; y: number };
   to: { x: number; y: number };
@@ -401,6 +491,9 @@ export function parseShapePayload(raw: string): ShapePayload {
     text: typeof obj.text === 'string' ? obj.text : '',
     color: readCanvasColor(obj.color),
     filled: obj.filled === true,
+    strokeStyle: readStrokeStyle(obj.strokeStyle),
+    strokeWidth: readStrokeWidth(obj.strokeWidth),
+    cornerStyle: readCornerStyle(obj.cornerStyle),
     from: readFraction(obj.from, { x: 0, y: 0.5 }),
     to: readFraction(obj.to, { x: 1, y: 0.5 }),
   };
@@ -443,6 +536,10 @@ export function parseFramePayload(raw: string): FramePayload {
   return {
     title: typeof obj.title === 'string' ? obj.title : '',
     color: readCanvasColor(obj.color),
+    strokeStyle: readStrokeStyle(obj.strokeStyle),
+    strokeWidth: readStrokeWidth(obj.strokeWidth),
+    cornerStyle: readCornerStyle(obj.cornerStyle),
+    filled: obj.filled !== false,
   };
 }
 

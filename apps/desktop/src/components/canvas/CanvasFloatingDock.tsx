@@ -16,10 +16,14 @@ const activeTool = 'bg-[var(--ov-accent-soft)]! text-[var(--ov-fg)] ring-1 ring-
 
 const SHAPE_ICONS: Record<ShapeKind, ReactNode> = {
   rect: <rect x="2.5" y="3.5" width="11" height="9" rx="1.5" />,
+  pill: <rect x="2" y="4" width="12" height="8" rx="4" />,
   ellipse: <ellipse cx="8" cy="8" rx="5.8" ry="4.6" />,
   diamond: <path d="M8 2.2 13.8 8 8 13.8 2.2 8Z" />,
+  triangle: <path d="M8 2.4 14 13.2H2Z" />,
+  parallelogram: <path d="M4.5 3.2h9.2l-2.2 9.6H2.3Z" />,
   line: <path d="M3 13 13 3" />,
   arrow: <path d="M3 13 13 3M7.5 3H13v5.5" />,
+  double_arrow: <path d="M3 13 13 3M7.5 3H13v5.5M3 7.5V13h5.5" />,
 };
 
 function DockIcon({ children }: { children: ReactNode }) {

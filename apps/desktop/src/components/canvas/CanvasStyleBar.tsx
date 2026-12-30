@@ -3,8 +3,12 @@ import { useTranslation } from 'react-i18next';
 import {
   canvasColor,
   TEXT_COLOR_KEYS,
+  type CornerStyle,
   type EdgeArrows,
   type EdgeStylePayload,
+  type StrokeStyle,
+  type StrokeWidthPreset,
+  type TextBorderStyle,
   type TextColorValue,
 } from './blockSchemas';
 
@@ -14,15 +18,43 @@ const ARROWS: ReadonlyArray<{ value: EdgeArrows; path: string }> = [
   { value: 'both', path: 'M2.5 8h11M10.5 5l3 3-3 3M5.5 5l-3 3 3 3' },
 ];
 
+const WIDTH_OPTIONS: ReadonlyArray<{ value: StrokeWidthPreset; strokeWidth: number; edgeTestId: string }> = [
+  { value: 'thin', strokeWidth: 1.5, edgeTestId: 'canvas-edge-width-thin' },
+  { value: 'medium', strokeWidth: 2.6, edgeTestId: 'canvas-edge-width-medium' },
+  { value: 'thick', strokeWidth: 4.0, edgeTestId: 'canvas-edge-thick' },
+];
+
+function strokeIcon(style: TextBorderStyle): ReactNode {
+  if (style === 'none') {
+    return (
+      <>
+        <rect x="3" y="3" width="10" height="10" rx="1.5" strokeOpacity="0.35" strokeDasharray="2 2" />
+        <path d="M3 13 13 3" />
+      </>
+    );
+  }
+  if (style === 'dashed') return <path d="M2 8h3M6.5 8h3M11 8h3" />;
+  if (style === 'dotted') return <path d="M2.5 8h.01M6.2 8h.01M9.8 8h.01M13.5 8h.01" strokeWidth="2.4" />;
+  return <path d="M2.5 8h11" />;
+}
+
 export interface CanvasStyleBarProps {
   color: TextColorValue;
   onChangeColor: (color: TextColorValue) => void;
   /** Present when a connector is selected. */
   edge?: EdgeStylePayload;
   onChangeEdge?: (patch: Partial<EdgeStylePayload>) => void;
-  /** Present when a closed shape is selected. */
+  /** Present when a closed shape or frame is selected. */
   filled?: boolean;
   onChangeFilled?: (filled: boolean) => void;
+  /** Present when a frame, shape or non-editing text block is selected. */
+  strokeStyle?: TextBorderStyle;
+  allowNoBorder?: boolean;
+  onChangeStrokeStyle?: (style: TextBorderStyle) => void;
+  strokeWidth?: StrokeWidthPreset;
+  onChangeStrokeWidth?: (width: StrokeWidthPreset) => void;
+  cornerStyle?: CornerStyle;
+  onChangeCornerStyle?: (corner: CornerStyle) => void;
 }
 
 function Toggle({
@@ -65,6 +97,13 @@ export function CanvasStyleBar({
   onChangeEdge,
   filled,
   onChangeFilled,
+  strokeStyle,
+  allowNoBorder,
+  onChangeStrokeStyle,
+  strokeWidth,
+  onChangeStrokeWidth,
+  cornerStyle,
+  onChangeCornerStyle,
 }: CanvasStyleBarProps) {
   const { t } = useTranslation('common');
   const divider = (
@@ -93,6 +132,62 @@ export function CanvasStyleBar({
           className="h-4 w-4 shrink-0 rounded-full border border-[var(--ov-border)] aria-pressed:border-[var(--ov-fg)] aria-pressed:ring-2 aria-pressed:ring-[var(--ov-fg)]/35"
         />
       ))}
+      {onChangeStrokeStyle && (
+        <>
+          {divider}
+          {(allowNoBorder
+            ? (['none', 'solid', 'dashed', 'dotted'] as const)
+            : (['solid', 'dashed', 'dotted'] as const)
+          ).map((value) => (
+            <Toggle
+              key={value}
+              label={t(`notes.stroke_${value}`)}
+              testId={`canvas-style-stroke-${value}`}
+              active={(strokeStyle ?? (allowNoBorder ? 'none' : 'solid')) === value}
+              onClick={() => onChangeStrokeStyle(value)}
+            >
+              {strokeIcon(value)}
+            </Toggle>
+          ))}
+        </>
+      )}
+      {onChangeStrokeWidth && (
+        <>
+          {divider}
+          {WIDTH_OPTIONS.map(({ value, strokeWidth: iconWidth }) => (
+            <Toggle
+              key={value}
+              label={t(`notes.stroke_${value}`)}
+              testId={`canvas-style-width-${value}`}
+              active={(strokeWidth ?? 'thin') === value}
+              onClick={() => onChangeStrokeWidth(value)}
+            >
+              <path d="M2.5 8h11" strokeWidth={iconWidth} />
+            </Toggle>
+          ))}
+        </>
+      )}
+      {onChangeCornerStyle && (
+        <>
+          {divider}
+          <Toggle
+            label={t('notes.corner_rounded')}
+            testId="canvas-style-corner-rounded"
+            active={(cornerStyle ?? 'rounded') === 'rounded'}
+            onClick={() => onChangeCornerStyle('rounded')}
+          >
+            <path d="M3 12V7.5A4.5 4.5 0 0 1 7.5 3H13" />
+          </Toggle>
+          <Toggle
+            label={t('notes.corner_sharp')}
+            testId="canvas-style-corner-sharp"
+            active={cornerStyle === 'sharp'}
+            onClick={() => onChangeCornerStyle('sharp')}
+          >
+            <path d="M3 12V3H13" />
+          </Toggle>
+        </>
+      )}
       {onChangeFilled && (
         <>
           {divider}
@@ -121,22 +216,46 @@ export function CanvasStyleBar({
             </Toggle>
           ))}
           {divider}
-          <Toggle
-            label={t('notes.edge_dashed')}
-            testId="canvas-edge-dashed"
-            active={Boolean(edge.dashed)}
-            onClick={() => onChangeEdge({ dashed: !edge.dashed })}
-          >
-            <path d="M2 8h3M6.5 8h3M11 8h3" />
-          </Toggle>
-          <Toggle
-            label={t('notes.edge_thick')}
-            testId="canvas-edge-thick"
-            active={Boolean(edge.thick)}
-            onClick={() => onChangeEdge({ thick: !edge.thick })}
-          >
-            <path d="M2.5 8h11" strokeWidth="3.4" />
-          </Toggle>
+          {(['solid', 'dashed', 'dotted'] as const).map((value: StrokeStyle) => {
+            const current = edge.strokeStyle ?? (edge.dashed ? 'dashed' : 'solid');
+            const handleClick = () => {
+              if (value === 'dashed') {
+                const nextDashed = current !== 'dashed';
+                onChangeEdge({
+                  strokeStyle: nextDashed ? 'dashed' : 'solid',
+                  dashed: nextDashed,
+                });
+              } else {
+                onChangeEdge({ strokeStyle: value, dashed: false });
+              }
+            };
+            return (
+              <Toggle
+                key={value}
+                label={value === 'dashed' ? t('notes.edge_dashed') : t(`notes.stroke_${value}`)}
+                testId={`canvas-edge-${value}`}
+                active={current === value}
+                onClick={handleClick}
+              >
+                {strokeIcon(value)}
+              </Toggle>
+            );
+          })}
+          {divider}
+          {WIDTH_OPTIONS.map(({ value, strokeWidth: iconWidth, edgeTestId }) => {
+            const current = edge.strokeWidth ?? (edge.thick ? 'thick' : 'thin');
+            return (
+              <Toggle
+                key={value}
+                label={value === 'thick' ? t('notes.edge_thick') : t(`notes.stroke_${value}`)}
+                testId={edgeTestId}
+                active={current === value}
+                onClick={() => onChangeEdge({ strokeWidth: value, thick: value === 'thick' })}
+              >
+                <path d="M2.5 8h11" strokeWidth={iconWidth} />
+              </Toggle>
+            );
+          })}
         </>
       )}
     </div>

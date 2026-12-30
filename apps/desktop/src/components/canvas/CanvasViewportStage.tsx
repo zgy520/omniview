@@ -28,6 +28,7 @@ import {
   registerDirtyGuard,
 } from '../../utils/dirtyGuardRegistry';
 import {
+  canvasColor,
   classifyMediaKind,
   fitsCanvasPayload,
   hasManagedCopy,
@@ -43,6 +44,7 @@ import {
   parseTextPayload,
   patchJson,
   shownImageAspect,
+  strokeWidthToPx,
   withBlockLocked,
   type EdgeCurveKind,
   type EdgeStylePayload,
@@ -1828,14 +1830,18 @@ export function CanvasViewportStage({
         : null,
     [blocks, editingBlockId],
   );
-  /** The one selected block that takes its color from the style bar. */
+  /** The one selected block that takes its stroke/color style from the style bar. */
   const styledBlock = useMemo(() => {
     if (selectedBlockIds.size !== 1) return null;
     const block = blockMap.get([...selectedBlockIds][0]!);
-    return block && (isFrame(block) || block.block_type === 'shape') && !isBlockLocked(block.payload_json)
+    return block &&
+      !isBlockLocked(block.payload_json) &&
+      (isFrame(block) ||
+        block.block_type === 'shape' ||
+        (block.block_type === 'text' && editingBlockId !== block.id))
       ? block
       : null;
-  }, [blockMap, selectedBlockIds]);
+  }, [blockMap, editingBlockId, selectedBlockIds]);
   const textFormatActions = useMemo<CanvasTextFormatActions | null>(() => {
     if (!activeEditingTextBlock) return null;
     const parsed = parseTextPayload(activeEditingTextBlock.payload_json);
@@ -4360,6 +4366,10 @@ export function CanvasViewportStage({
     const isImageBlock = block.block_type === 'image';
     const textPayload = isTextBlock ? parseTextPayload(block.payload_json) : null;
     const textBg = textPayload?.bg ?? 'default';
+    const hasTextBorder = Boolean(
+      isTextBlock && textPayload && textPayload.borderStyle && textPayload.borderStyle !== 'none',
+    );
+    const textSharp = Boolean(isTextBlock && textPayload?.cornerStyle === 'sharp');
     const isEmptyBlankNote = Boolean(
       isTextBlock && editing && textBg === 'default' && textPayload && textPayload.text === '',
     );
@@ -4370,7 +4380,7 @@ export function CanvasViewportStage({
     const isTableBlock = block.block_type === 'table';
     const isLine = isShapeBlock && isLineShape(parseShapePayload(block.payload_json).kind);
     const borderlessRest =
-      (isTextBlock && textBg === 'default') || isImageBlock || isShapeBlock;
+      (isTextBlock && textBg === 'default' && !hasTextBorder) || isImageBlock || isShapeBlock;
     const isSearchMatch = Boolean(searchOpen && normalizedSearchQuery && searchMatchIdSet?.has(block.id));
     const isActiveSearchMatch = isSearchMatch && activeSearchMatch?.id === block.id;
     if (isFrame(block)) {
@@ -4436,6 +4446,15 @@ export function CanvasViewportStage({
                     : 36,
                 height: 'auto',
                 zIndex: editing ? Math.max(block.z_index, 999) : block.z_index,
+                ...(hasTextBorder && !isEmptyBlankNote
+                  ? {
+                      borderStyle: textPayload!.borderStyle,
+                      borderWidth: strokeWidthToPx(textPayload!.borderWidth ?? 'thin'),
+                      borderColor: selected
+                        ? 'var(--ov-log-info)'
+                        : canvasColor(textPayload!.borderColor ?? 'default', 'var(--ov-border)'),
+                    }
+                  : {}),
               }
             : {
                 position: 'absolute',
@@ -4456,19 +4475,19 @@ export function CanvasViewportStage({
             ? 'rounded-lg border-transparent bg-transparent shadow-none'
             : isTextBlock && editing
               ? textBg === 'default'
-                ? 'rounded-lg border-[var(--ov-border-subtle)] bg-transparent shadow-none'
-                : 'rounded-xl border-[var(--ov-border)]/60 bg-[var(--ov-surface)]/40 shadow-xs'
+                ? `${textSharp ? 'rounded-none' : 'rounded-lg'} border-[var(--ov-border-subtle)] bg-transparent shadow-none`
+                : `${textSharp ? 'rounded-none' : 'rounded-xl'} border-[var(--ov-border)]/60 bg-[var(--ov-surface)]/40 shadow-xs`
               : selected
                 ? isImageBlock || isShapeBlock
                   ? 'rounded-lg border-[var(--ov-log-info)]/70 bg-transparent shadow-none'
-                  : 'rounded-xl border-[var(--ov-log-info)]/70 bg-[var(--ov-surface)]/95 shadow-sm'
+                  : `${textSharp ? 'rounded-none' : 'rounded-xl'} border-[var(--ov-log-info)]/70 bg-[var(--ov-surface)]/95 shadow-sm`
                 : isSearchMatch
-                  ? 'rounded-xl border-[var(--ov-log-warn)] bg-[var(--ov-surface)] shadow-sm ring-1 ring-[var(--ov-log-warn)]'
+                  ? `${textSharp ? 'rounded-none' : 'rounded-xl'} border-[var(--ov-log-warn)] bg-[var(--ov-surface)] shadow-sm ring-1 ring-[var(--ov-log-warn)]`
                   : borderlessRest
                     ? isTextBlock
-                      ? 'rounded-lg border-transparent bg-transparent shadow-none hover:border-[var(--ov-border-subtle)]'
+                      ? `${textSharp ? 'rounded-none' : 'rounded-lg'} border-transparent bg-transparent shadow-none hover:border-[var(--ov-border-subtle)]`
                       : 'rounded-lg border-transparent bg-transparent shadow-none hover:border-[var(--ov-border)]/60'
-                    : 'rounded-xl border-[var(--ov-border)]/80 bg-[var(--ov-surface)] shadow-xs'
+                    : `${textSharp ? 'rounded-none' : 'rounded-xl'} border-[var(--ov-border)]/80 bg-[var(--ov-surface)] shadow-xs`
         }`}
       >
         {locked && (
@@ -5050,24 +5069,109 @@ export function CanvasViewportStage({
             onChangeEdge={updateSelectedEdge}
           />
         ) : (
-          styledBlock && (
-            <CanvasStyleBar
-              color={parseFramePayload(styledBlock.payload_json).color}
-              onChangeColor={(color) =>
-                updateBlockPayload(styledBlock.id, patchJson(styledBlock.payload_json, { color }))
-              }
-              {...(canFill(styledBlock)
-                ? {
-                    filled: parseShapePayload(styledBlock.payload_json).filled,
-                    onChangeFilled: (filled: boolean) =>
-                      updateBlockPayload(
-                        styledBlock.id,
-                        patchJson(styledBlock.payload_json, { filled }),
-                      ),
+          styledBlock && (() => {
+            if (isFrame(styledBlock)) {
+              const fp = parseFramePayload(styledBlock.payload_json);
+              return (
+                <CanvasStyleBar
+                  color={fp.color}
+                  onChangeColor={(color) =>
+                    updateBlockPayload(styledBlock.id, patchJson(styledBlock.payload_json, { color }))
                   }
-                : {})}
-            />
-          )
+                  strokeStyle={fp.strokeStyle}
+                  onChangeStrokeStyle={(strokeStyle) =>
+                    updateBlockPayload(styledBlock.id, patchJson(styledBlock.payload_json, { strokeStyle }))
+                  }
+                  strokeWidth={fp.strokeWidth}
+                  onChangeStrokeWidth={(strokeWidth) =>
+                    updateBlockPayload(styledBlock.id, patchJson(styledBlock.payload_json, { strokeWidth }))
+                  }
+                  cornerStyle={fp.cornerStyle}
+                  onChangeCornerStyle={(cornerStyle) =>
+                    updateBlockPayload(styledBlock.id, patchJson(styledBlock.payload_json, { cornerStyle }))
+                  }
+                  filled={fp.filled}
+                  onChangeFilled={(filled) =>
+                    updateBlockPayload(styledBlock.id, patchJson(styledBlock.payload_json, { filled }))
+                  }
+                />
+              );
+            }
+            if (styledBlock.block_type === 'text') {
+              const tp = parseTextPayload(styledBlock.payload_json);
+              const curBorder = tp.borderStyle ?? 'none';
+              return (
+                <CanvasStyleBar
+                  color={tp.borderColor ?? 'default'}
+                  onChangeColor={(borderColor) =>
+                    updateBlockPayload(
+                      styledBlock.id,
+                      patchJson(styledBlock.payload_json, {
+                        borderColor,
+                        ...(curBorder === 'none' ? { borderStyle: 'solid' } : {}),
+                      }),
+                    )
+                  }
+                  allowNoBorder
+                  strokeStyle={curBorder}
+                  onChangeStrokeStyle={(borderStyle) =>
+                    updateBlockPayload(styledBlock.id, patchJson(styledBlock.payload_json, { borderStyle }))
+                  }
+                  strokeWidth={tp.borderWidth ?? 'thin'}
+                  onChangeStrokeWidth={(borderWidth) =>
+                    updateBlockPayload(
+                      styledBlock.id,
+                      patchJson(styledBlock.payload_json, {
+                        borderWidth,
+                        ...(curBorder === 'none' ? { borderStyle: 'solid' } : {}),
+                      }),
+                    )
+                  }
+                  cornerStyle={tp.cornerStyle ?? 'rounded'}
+                  onChangeCornerStyle={(cornerStyle) =>
+                    updateBlockPayload(styledBlock.id, patchJson(styledBlock.payload_json, { cornerStyle }))
+                  }
+                />
+              );
+            }
+            const sp = parseShapePayload(styledBlock.payload_json);
+            return (
+              <CanvasStyleBar
+                color={sp.color}
+                onChangeColor={(color) =>
+                  updateBlockPayload(styledBlock.id, patchJson(styledBlock.payload_json, { color }))
+                }
+                strokeStyle={sp.strokeStyle}
+                onChangeStrokeStyle={(strokeStyle) =>
+                  updateBlockPayload(styledBlock.id, patchJson(styledBlock.payload_json, { strokeStyle }))
+                }
+                strokeWidth={sp.strokeWidth}
+                onChangeStrokeWidth={(strokeWidth) =>
+                  updateBlockPayload(styledBlock.id, patchJson(styledBlock.payload_json, { strokeWidth }))
+                }
+                {...(sp.kind === 'rect'
+                  ? {
+                      cornerStyle: sp.cornerStyle,
+                      onChangeCornerStyle: (cornerStyle: 'sharp' | 'rounded') =>
+                        updateBlockPayload(
+                          styledBlock.id,
+                          patchJson(styledBlock.payload_json, { cornerStyle }),
+                        ),
+                    }
+                  : {})}
+                {...(canFill(styledBlock)
+                  ? {
+                      filled: sp.filled,
+                      onChangeFilled: (filled: boolean) =>
+                        updateBlockPayload(
+                          styledBlock.id,
+                          patchJson(styledBlock.payload_json, { filled }),
+                        ),
+                    }
+                  : {})}
+              />
+            );
+          })()
         )}
 
         {selectedBlockIds.size >= 2 && !editingBlockId && (

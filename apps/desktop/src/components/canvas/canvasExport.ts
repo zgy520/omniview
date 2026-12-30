@@ -39,7 +39,7 @@ export function measureExport(phase: 'scene' | 'decode' | 'draw' | 'encode' | 's
 const REDRAW_ABOVE_BYTES = 512 * 1024;
 
 const CONTROLS =
-  '[role="presentation"], [data-testid^="canvas-block-port-"], [data-testid="canvas-block-drag-handle"]';
+  '[role="presentation"], [data-testid^="canvas-block-port-"], [data-testid="canvas-block-drag-handle"], [data-testid="canvas-frame-drag-handle"]';
 
 export function sceneScale(width: number, height: number): number {
   return Math.min(

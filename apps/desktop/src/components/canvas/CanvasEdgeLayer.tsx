@@ -1,6 +1,6 @@
 import { memo, useId, type MouseEvent } from 'react';
 import type { CanvasBlockDto, CanvasEdgeDto } from '../../generated/core';
-import { canvasColor, parseEdgeStyle } from './blockSchemas';
+import { canvasColor, parseEdgeStyle, strokeWidthToPx, svgDashArray } from './blockSchemas';
 import { buildEdgePath, portPoint } from './canvasGeometry';
 
 export interface CanvasEdgePreview {
@@ -55,16 +55,18 @@ export const CanvasEdgeLayer = memo(function CanvasEdgeLayer({
         const stroke = selected
           ? 'var(--ov-log-info)'
           : canvasColor(style.color ?? 'default', 'var(--ov-muted)');
-        const width = (style.thick ? 3 : 1.5) + (selected ? 1 : 0);
+        const baseWidth = strokeWidthToPx(style.strokeWidth ?? 'thin', 'line');
+        const width = baseWidth + (selected ? 1 : 0);
         const arrowId = `ov-arrow-${scopeId}-${pageId}-${edge.id}`;
+        const dashArray = svgDashArray(style.strokeStyle ?? 'solid', width);
         return (
           <g key={edge.id} data-edge-id={edge.id}>
             {style.arrows !== 'none' && (
               <marker
                 id={arrowId}
                 markerUnits="userSpaceOnUse"
-                markerWidth={style.thick ? 18 : 14}
-                markerHeight={style.thick ? 13 : 10}
+                markerWidth={baseWidth >= 3.5 ? 18 : baseWidth >= 2.2 ? 16 : 14}
+                markerHeight={baseWidth >= 3.5 ? 13 : baseWidth >= 2.2 ? 11.5 : 10}
                 viewBox="0 0 10 7"
                 refX="9"
                 refY="3.5"
@@ -90,7 +92,8 @@ export const CanvasEdgeLayer = memo(function CanvasEdgeLayer({
               fill="none"
               stroke={stroke}
               strokeWidth={width}
-              strokeDasharray={style.dashed ? `${width * 4} ${width * 3}` : undefined}
+              strokeDasharray={dashArray}
+              strokeLinecap={style.strokeStyle === 'dotted' ? 'round' : undefined}
               markerStart={style.arrows === 'both' ? `url(#${arrowId})` : undefined}
               markerEnd={style.arrows === 'none' ? undefined : `url(#${arrowId})`}
               style={{ pointerEvents: 'stroke', cursor: 'pointer' }}

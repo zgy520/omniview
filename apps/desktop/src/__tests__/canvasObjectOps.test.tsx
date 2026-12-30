@@ -550,4 +550,115 @@ describe('canvas frames, transforms and clipboard data', () => {
     const next = resizeRect(orig, 'se', 0, 100, opts);
     expect(next).toEqual({ x: 100, y: 100, w: 400, h: 200 });
   });
+
+  it('supports stroke style, width, corner style, fill toggle, new shape kinds, text borders, and style copy (P2-59)', async () => {
+    const { parseEdgeStyle } = await import('../components/canvas/blockSchemas');
+    const makeBlock = (
+      id: string,
+      block_type: string,
+      x: number,
+      y: number,
+      payload: Record<string, unknown>,
+      w = 200,
+      h = 48,
+    ): CanvasBlockDto =>
+      block(id, x, y, { block_type, w, h, payload_json: JSON.stringify(payload) });
+
+    // Legacy edge flags remain backward compatible.
+    const legacy = parseEdgeStyle(JSON.stringify({ dashed: true, thick: true }));
+    expect(legacy.strokeStyle).toBe('dashed');
+    expect(legacy.strokeWidth).toBe('thick');
+    expect(legacy.dashed).toBe(true);
+    expect(legacy.thick).toBe(true);
+
+    await openPage([
+      makeBlock('t1', 'text', 60, 60, { text: 'Boxed text' }, 220, 60),
+      makeBlock('f1', 'frame', 340, 60, { title: 'Wire Frame', color: 'default' }, 260, 180),
+      makeBlock('s1', 'shape', 60, 200, { kind: 'rect', text: 'Rect', color: 'default', filled: false }, 160, 96),
+      makeBlock('s2', 'shape', 260, 260, { kind: 'triangle', text: 'Tri', color: 'blue', filled: false }, 140, 100),
+      makeBlock('s3', 'shape', 440, 260, { kind: 'parallelogram', text: 'Para', color: 'green', filled: true }, 160, 90),
+      makeBlock('s4', 'shape', 640, 260, { kind: 'pill', text: 'Pill', color: 'amber', filled: false }, 150, 60),
+    ]);
+
+    // 1. Frame: dashed, thick, sharp corners, transparent wireframe.
+    const frameTitle = screen.getByTestId('canvas-frame-title').parentElement!;
+    fireEvent.mouseDown(frameTitle, { button: 0, clientX: 360, clientY: 50 });
+    fireEvent.mouseUp(window, { clientX: 360, clientY: 50 });
+    fireEvent.click(await screen.findByTestId('canvas-style-stroke-dashed'));
+    fireEvent.click(screen.getByTestId('canvas-style-width-thick'));
+    fireEvent.click(screen.getByTestId('canvas-style-corner-sharp'));
+    fireEvent.click(screen.getByTestId('canvas-style-filled'));
+    const frameEl = screen.getByTestId('canvas-block-frame');
+    expect(frameEl.style.borderStyle).toBe('dashed');
+    expect(frameEl.style.borderWidth).toBe('4px');
+    expect(frameEl.style.backgroundColor).toBe('transparent');
+    expect(frameEl.className).toContain('rounded-none');
+
+    // 2. Shape (rect): dotted, medium, sharp corners.
+    const rectBlock = byId('s1');
+    fireEvent.mouseDown(rectBlock, { button: 0, clientX: 100, clientY: 220 });
+    fireEvent.mouseUp(window, { clientX: 100, clientY: 220 });
+    fireEvent.click(screen.getByTestId('canvas-style-stroke-dotted'));
+    fireEvent.click(screen.getByTestId('canvas-style-width-medium'));
+    fireEvent.click(screen.getByTestId('canvas-style-corner-sharp'));
+    const rectSvg = rectBlock.querySelector('rect')!;
+    expect(rectSvg).toHaveAttribute('rx', '0');
+    expect(rectSvg).toHaveAttribute('stroke-width', '2.5');
+    expect(rectSvg).toHaveAttribute('stroke-dasharray');
+
+    // New closed shape kinds render valid SVG primitives.
+    expect(byId('s2').querySelector('[data-shape-kind="triangle"] polygon')).not.toBeNull();
+    expect(byId('s3').querySelector('[data-shape-kind="parallelogram"] polygon')).not.toBeNull();
+    expect(byId('s4').querySelector('[data-shape-kind="pill"] rect')).not.toBeNull();
+
+    // 3. Draw a double_arrow shape and verify both markers exist.
+    fireEvent.click(screen.getByTestId('canvas-shape-double_arrow-btn'));
+    fireEvent.mouseDown(stage(), { button: 0, clientX: 100, clientY: 420 });
+    fireEvent.mouseMove(stage(), { clientX: 300, clientY: 420 });
+    fireEvent.mouseUp(stage(), { clientX: 300, clientY: 420 });
+    const doubleArrowLine = screen
+      .getAllByTestId('canvas-block-shape')
+      .find((el) => el.querySelector('[data-shape-kind="double_arrow"]'))!
+      .querySelector('[data-shape-line]')!;
+    expect(doubleArrowLine).toHaveAttribute('marker-start');
+    expect(doubleArrowLine).toHaveAttribute('marker-end');
+
+    // 4. Text block border: picking a border color promotes borderStyle from 'none' to 'solid', then dashed/thick/sharp.
+    const textEl = byId('t1');
+    fireEvent.mouseDown(textEl, { button: 0, clientX: 80, clientY: 80 });
+    fireEvent.mouseMove(window, { clientX: 88, clientY: 80 });
+    fireEvent.mouseUp(window, { clientX: 88, clientY: 80 });
+    // Dragging >4px selects without entering edit mode -> style bar appears.
+    fireEvent.click(await screen.findByTestId('canvas-style-color-red'));
+    expect(textEl.style.borderStyle).toBe('solid');
+    fireEvent.click(screen.getByTestId('canvas-style-stroke-dashed'));
+    fireEvent.click(screen.getByTestId('canvas-style-width-thick'));
+    fireEvent.click(screen.getByTestId('canvas-style-corner-sharp'));
+    expect(textEl.style.borderStyle).toBe('dashed');
+    expect(textEl.style.borderWidth).toBe('4px');
+    expect(textEl.className).toContain('rounded-none');
+    fireEvent.click(screen.getByTestId('canvas-style-stroke-none'));
+    expect(textEl.style.borderStyle).toBe('');
+
+    // 5. Copy/paste style transfers strokeStyle/strokeWidth/cornerStyle between blocks.
+    const { copyStyle, applyCopiedStyle } = await import('../components/canvas/canvasStyleClipboard');
+    copyStyle(makeBlock('src-f', 'frame', 0, 0, {
+      title: 'S',
+      color: 'purple',
+      strokeStyle: 'dotted',
+      strokeWidth: 'thick',
+      cornerStyle: 'sharp',
+      filled: false,
+    }));
+    const patched = JSON.parse(
+      applyCopiedStyle(makeBlock('dst-s', 'shape', 0, 0, { kind: 'rect', text: '', color: 'default', filled: true }))!,
+    );
+    expect(patched).toMatchObject({
+      color: 'purple',
+      strokeStyle: 'dotted',
+      strokeWidth: 'thick',
+      cornerStyle: 'sharp',
+      filled: false,
+    });
+  });
 });

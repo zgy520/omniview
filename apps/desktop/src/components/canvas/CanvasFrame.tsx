@@ -2,7 +2,7 @@ import { useEffect, useRef, type MouseEvent, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { CanvasBlockDto } from '../../generated/core';
 import { IconLock } from '../Icons';
-import { canvasColor, canvasTint, parseFramePayload } from './blockSchemas';
+import { canvasColor, canvasTint, parseFramePayload, strokeWidthToPx } from './blockSchemas';
 import { stackOrder } from './canvasFrames';
 
 export interface CanvasFrameProps {
@@ -44,7 +44,7 @@ export function CanvasFrame({
   children,
 }: CanvasFrameProps) {
   const { t } = useTranslation('common');
-  const { title, color } = parseFramePayload(block.payload_json);
+  const { title, color, strokeStyle, strokeWidth, cornerStyle, filled } = parseFramePayload(block.payload_json);
   const inputRef = useRef<HTMLInputElement | null>(null);
   useEffect(() => {
     if (!editing) return;
@@ -70,9 +70,11 @@ export function CanvasFrame({
         height: block.h,
         zIndex: stackOrder(block),
         borderColor: stroke,
-        backgroundColor: canvasTint(color, 8),
+        borderStyle: strokeStyle,
+        borderWidth: strokeWidthToPx(strokeWidth),
+        backgroundColor: filled ? canvasTint(color, 8) : 'transparent',
       }}
-      className="pointer-events-none absolute rounded-xl border-[1.5px]"
+      className={`pointer-events-none absolute ${cornerStyle === 'sharp' ? 'rounded-none' : 'rounded-xl'}`}
     >
       {BORDER_STRIPS.map((strip) => (
         <div
