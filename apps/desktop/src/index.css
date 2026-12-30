@@ -1655,7 +1655,7 @@ body,
   white-space: pre-wrap;
   tab-size: 4;
 }
-.ov-wysiwyg-editor:empty::before {
+.ov-wysiwyg-editor[data-placeholder]:empty::before {
   content: attr(data-placeholder);
   color: color-mix(in srgb, var(--ov-muted) 55%, transparent);
   pointer-events: none;

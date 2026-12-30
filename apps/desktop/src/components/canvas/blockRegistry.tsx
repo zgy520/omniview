@@ -25,6 +25,7 @@ export interface CanvasBlockRenderContext {
   editorHandleRef?: MutableRefObject<RichTextEditorHandle | null>;
   tableUndoHandleRef?: MutableRefObject<TableUndoHandle | null>;
   isEphemeralEmpty?: boolean;
+  suppressPlaceholder?: boolean;
   initialClickPoint?: { x: number; y: number } | null;
   onActiveFormatsChange?: (formats: ActiveTextFormats) => void;
   onCanvasUndo?: () => void;
@@ -184,6 +185,7 @@ registerCanvasBlock({
       payloadJson={ctx.block.payload_json}
       editing={ctx.editing}
       isEphemeralEmpty={ctx.isEphemeralEmpty}
+      suppressPlaceholder={ctx.suppressPlaceholder}
       editorHandleRef={ctx.editorHandleRef}
       initialClickPoint={ctx.initialClickPoint}
       onActiveFormatsChange={ctx.onActiveFormatsChange}

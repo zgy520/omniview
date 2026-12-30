@@ -58,10 +58,13 @@ import {
   renderCanvasBlockContent,
 } from './blockRegistry';
 import {
+  analyzeEmptyTextClearance,
   blockContentEqual,
   blockEqual,
   clampZoom,
+  DEFAULT_TEXT_SPAWN_WIDTH,
   edgeEqual,
+  fitTextSpawnWidth,
   makeId,
   nearestPortSide,
   portPoint,
@@ -852,14 +855,18 @@ export function CanvasViewportStage({
       activeAnchorRef.current = { wx, wy, seq: 0 };
       const maxZ = blocksRef.current.reduce((m, b) => Math.max(m, b.z_index), 0);
       const id = makeId('blk');
+      const x = Math.round(wx - 10);
+      const y = Math.round(wy - 8);
+      const h = 36;
+      const w = fitTextSpawnWidth(x, y, h, blocksRef.current, DEFAULT_TEXT_SPAWN_WIDTH);
       const block: CanvasBlockDto = {
         id,
         page_id: pageId,
         block_type: 'text',
-        x: Math.round(wx - 10),
-        y: Math.round(wy - 8),
-        w: 460,
-        h: 36,
+        x,
+        y,
+        w,
+        h,
         z_index: maxZ + 1,
         payload_json: JSON.stringify({ text: '', bg: 'default' }),
         attachment_ids: [],
@@ -2030,7 +2037,8 @@ export function CanvasViewportStage({
 
   const createTextBlockAt = useCallback(
     (wx: number, wy: number) => {
-      insertBlock('text', { text: '', bg: 'default' }, { wx, wy, w: 460, h: 44, edit: true });
+      const w = fitTextSpawnWidth(wx, wy, 44, blocksRef.current, DEFAULT_TEXT_SPAWN_WIDTH);
+      insertBlock('text', { text: '', bg: 'default' }, { wx, wy, w, h: 44, edit: true });
     },
     [insertBlock],
   );
@@ -3969,6 +3977,9 @@ export function CanvasViewportStage({
     const isEmptyBlankNote = Boolean(
       isTextBlock && editing && textBg === 'default' && textPayload && textPayload.text === '',
     );
+    const emptyClearance = isEmptyBlankNote
+      ? analyzeEmptyTextClearance(block, blocksRef.current)
+      : null;
     const isShapeBlock = block.block_type === 'shape';
     const isTableBlock = block.block_type === 'table';
     const isLine = isShapeBlock && isLineShape(parseShapePayload(block.payload_json).kind);
@@ -4032,7 +4043,7 @@ export function CanvasViewportStage({
                 position: 'absolute',
                 left: block.x,
                 top: block.y,
-                width: block.w,
+                width: emptyClearance ? emptyClearance.visualWidth : block.w,
                 minHeight:
                   textPayload?.verticalAlign && textPayload.verticalAlign !== 'top'
                     ? Math.max(36, block.h)
@@ -4124,6 +4135,7 @@ export function CanvasViewportStage({
                 textPayload &&
                 textPayload.text.trim() === '',
             ),
+            suppressPlaceholder: Boolean(emptyClearance?.suppressPlaceholder),
             editorHandleRef: editing ? activeTextEditorRef : undefined,
             tableUndoHandleRef: editing ? activeTableUndoRef : undefined,
             initialClickPoint:

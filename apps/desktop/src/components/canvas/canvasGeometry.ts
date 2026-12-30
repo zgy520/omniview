@@ -1,10 +1,89 @@
 import type { CanvasBlockDto, CanvasEdgeDto } from '../../generated/core';
-import type { EdgeCurveKind } from './blockSchemas';
+import { isLineShape, parseShapePayload, type EdgeCurveKind } from './blockSchemas';
+import { isFrame } from './canvasFrames';
 
 export const MIN_ZOOM = 0.1;
 export const MAX_ZOOM = 3.0;
 export const SNAP_GRID = 8;
 export const SNAP_THRESHOLD = 6;
+export const DEFAULT_TEXT_SPAWN_WIDTH = 460;
+export const MIN_TEXT_FIT_WIDTH = 96;
+export const TEXT_SPAWN_GUTTER = 12;
+export const MIN_PLACEHOLDER_WIDTH = 360;
+
+const MIN_EMPTY_HIT_WIDTH = 24;
+const CLEARANCE_VERTICAL_PAD = 4;
+
+function isSolidTextObstacle(block: CanvasBlockDto): boolean {
+  if (isFrame(block)) return false;
+  if (block.block_type === 'shape' && isLineShape(parseShapePayload(block.payload_json).kind)) {
+    return false;
+  }
+  return true;
+}
+
+/** Shrinks a newly spawned text box to fit to the left of any solid neighbor in the same row band. */
+export function fitTextSpawnWidth(
+  x: number,
+  y: number,
+  h: number,
+  blocks: readonly CanvasBlockDto[],
+  defaultW = DEFAULT_TEXT_SPAWN_WIDTH,
+): number {
+  const y1 = y - CLEARANCE_VERTICAL_PAD;
+  const y2 = y + Math.max(h, 36) + CLEARANCE_VERTICAL_PAD;
+  let nearestRightX = Infinity;
+  for (const b of blocks) {
+    if (!isSolidTextObstacle(b)) continue;
+    if (b.y < y2 && b.y + b.h > y1 && b.x > x && b.x < nearestRightX) {
+      nearestRightX = b.x;
+    }
+  }
+  if (!Number.isFinite(nearestRightX)) return defaultW;
+  const availableW = Math.floor(nearestRightX - x - TEXT_SPAWN_GUTTER);
+  if (availableW >= MIN_TEXT_FIT_WIDTH && availableW < defaultW) return availableW;
+  return defaultW;
+}
+
+export interface EmptyTextClearance {
+  suppressPlaceholder: boolean;
+  visualWidth: number;
+}
+
+/** Computes placeholder visibility and safe empty hit width for a blank borderless note. */
+export function analyzeEmptyTextClearance(
+  block: CanvasBlockDto,
+  blocks: readonly CanvasBlockDto[],
+): EmptyTextClearance {
+  const h = Math.max(block.h, 36);
+  const x1 = block.x;
+  const x2 = block.x + block.w;
+  const y1 = block.y - CLEARANCE_VERTICAL_PAD;
+  const y2 = block.y + h + CLEARANCE_VERTICAL_PAD;
+  let overlapsObstacle = false;
+  let nearestRightX = Infinity;
+  for (const other of blocks) {
+    if (other.id === block.id || !isSolidTextObstacle(other)) continue;
+    if (!(other.y < y2 && other.y + other.h > y1)) continue;
+    if (other.x < x2 && other.x + other.w > x1) {
+      overlapsObstacle = true;
+    }
+    if (other.x > x1 && other.x < nearestRightX) {
+      nearestRightX = other.x;
+    }
+  }
+  let visualWidth = block.w;
+  if (Number.isFinite(nearestRightX) && x2 > nearestRightX - 4) {
+    visualWidth = Math.max(
+      MIN_EMPTY_HIT_WIDTH,
+      Math.min(block.w, Math.floor(nearestRightX - x1 - 4)),
+    );
+  }
+  return {
+    suppressPlaceholder: overlapsObstacle || visualWidth < MIN_PLACEHOLDER_WIDTH,
+    visualWidth,
+  };
+}
 
 export type PortSide = 'top' | 'right' | 'bottom' | 'left';
 export const PORT_SIDES: readonly PortSide[] = ['top', 'right', 'bottom', 'left'];

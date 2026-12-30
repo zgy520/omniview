@@ -91,6 +91,7 @@ export interface RichTextBlockProps {
   payloadJson: string;
   editing: boolean;
   isEphemeralEmpty?: boolean;
+  suppressPlaceholder?: boolean;
   initialClickPoint?: { x: number; y: number } | null;
   onActiveFormatsChange?: (formats: ActiveTextFormats) => void;
   editorHandleRef?: MutableRefObject<RichTextEditorHandle | null>;
@@ -811,6 +812,7 @@ export const RichTextBlock = memo(function RichTextBlock({
   payloadJson,
   editing,
   isEphemeralEmpty,
+  suppressPlaceholder,
   initialClickPoint,
   onActiveFormatsChange,
   editorHandleRef,
@@ -2787,7 +2789,7 @@ export const RichTextBlock = memo(function RichTextBlock({
           aria-multiline="true"
           aria-label={t('notes.text_placeholder')}
           data-testid="canvas-block-textarea"
-          data-placeholder={t('notes.text_placeholder')}
+          data-placeholder={suppressPlaceholder ? undefined : t('notes.text_placeholder')}
           onMouseDown={(ev) => {
             ev.stopPropagation();
             if (ev.button === 0) selectPastOverlays(ev.currentTarget);

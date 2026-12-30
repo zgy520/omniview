@@ -1723,4 +1723,91 @@ describe('OneNote-style infinite canvas UX', () => {
     fireEvent.keyDown(window, { key: 'F3' });
     expect(screen.queryByTestId('canvas-search-bar')).toBeNull();
   });
+
+  it('prevents placeholder and empty box overlap when clicking beside an existing paragraph', async () => {
+    const snap: NotePageSnapshot = {
+      page: { id: 'pg-clearance', section_id: 'sec-1', title: 'Clearance', sort_order: 0, updated_at: 100 },
+      viewport: { x: 0, y: 0, zoom: 1 },
+      blocks: [
+        makeTextBlock('b-existing', 300, 120, 'Existing paragraph on the right', { w: 460, h: 100 }),
+        {
+          id: 'fr-open',
+          page_id: 'pg-clearance',
+          block_type: 'frame',
+          x: 800,
+          y: 40,
+          w: 600,
+          h: 400,
+          z_index: 0,
+          payload_json: JSON.stringify({ title: 'Open Frame', color: 'default' }),
+          attachment_ids: [],
+          source_uri: null,
+          anchor_json: null,
+          source_missing: false,
+          fallback_text: null,
+          schema_version: 1,
+          updated_at: 100,
+        },
+      ],
+      edges: [],
+    };
+    setupTreeAndPage(snap);
+    await renderWithI18n(<NotesCanvasWorkspace viewId="v-clearance" />);
+    const stage = await screen.findByTestId('notes-canvas-stage');
+
+    // 1. Moderate room to the left of b-existing (x=300): click wx=60, wy=140 -> x=50.
+    // Fits within 300 - 50 - 12 = 238px and suppresses data-placeholder while keeping aria-label.
+    fireEvent.mouseDown(stage, { button: 0, clientX: 60, clientY: 140 });
+    fireEvent.mouseUp(stage, { button: 0, clientX: 60, clientY: 140 });
+    const edModerate = await screen.findByTestId('canvas-block-textarea');
+    const modBlock = edModerate.closest('[data-testid="canvas-block-text"]') as HTMLElement;
+    expect(modBlock.style.width).toBe('238px');
+    expect(edModerate.hasAttribute('data-placeholder')).toBe(false);
+    expect(edModerate.getAttribute('aria-label')).toBeTruthy();
+
+    fireEvent.keyDown(edModerate, { key: 'Escape' });
+    await waitFor(() => {
+      expect(screen.queryByTestId('canvas-block-textarea')).toBeNull();
+    });
+
+    // 2. Very close to the left of b-existing (x=300): click wx=265, wy=140 -> x=255.
+    // Empty visual width shrinks to 300 - 255 - 4 = 41px, and placeholder is suppressed.
+    // Once text is typed, visual width expands back to 460px.
+    fireEvent.mouseDown(stage, { button: 0, clientX: 265, clientY: 140 });
+    fireEvent.mouseUp(stage, { button: 0, clientX: 265, clientY: 140 });
+    const edTight = await screen.findByTestId('canvas-block-textarea');
+    const tightBlock = edTight.closest('[data-testid="canvas-block-text"]') as HTMLElement;
+    expect(tightBlock.style.width).toBe('41px');
+    expect(edTight.hasAttribute('data-placeholder')).toBe(false);
+
+    edTight.textContent = 'Typed note';
+    fireEvent.input(edTight);
+    await waitFor(() => {
+      expect(tightBlock.style.width).toBe('460px');
+    });
+    fireEvent.keyDown(edTight, { key: 'Escape' });
+    await waitFor(() => {
+      expect(screen.queryByTestId('canvas-block-textarea')).toBeNull();
+    });
+    // Deselect the promoted block before spawning the next ephemeral typing spot.
+    fireEvent.keyDown(screen.getByTestId('notes-canvas-stage-root'), { key: 'Escape' });
+
+    // 3. Slightly above b-existing where vertical bands overlap (y=105-8=97, h=36 -> y2=137 > 116).
+    fireEvent.mouseDown(stage, { button: 0, clientX: 350, clientY: 105 });
+    fireEvent.mouseUp(stage, { button: 0, clientX: 350, clientY: 105 });
+    const edAbove = await screen.findByTestId('canvas-block-textarea');
+    expect(edAbove.hasAttribute('data-placeholder')).toBe(false);
+    fireEvent.keyDown(edAbove, { key: 'Escape' });
+    await waitFor(() => {
+      expect(screen.queryByTestId('canvas-block-textarea')).toBeNull();
+    });
+
+    // 4. Inside an open frame with no nearby solid obstacle -> full 460px width and placeholder shown.
+    fireEvent.mouseDown(stage, { button: 0, clientX: 850, clientY: 140 });
+    fireEvent.mouseUp(stage, { button: 0, clientX: 850, clientY: 140 });
+    const edOpen = await screen.findByTestId('canvas-block-textarea');
+    const openBlock = edOpen.closest('[data-testid="canvas-block-text"]') as HTMLElement;
+    expect(openBlock.style.width).toBe('460px');
+    expect(edOpen.getAttribute('data-placeholder')).toBeTruthy();
+  });
 });
