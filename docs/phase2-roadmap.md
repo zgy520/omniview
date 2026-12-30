@@ -7,12 +7,12 @@ Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按
 
 - 进度：`e8b7f816` 归档 QA 和存储验证，`955dcdd1` 同步 v0.4.0 发布记录并解决文档冲突。原 677 项编号保留，新增 `QA-06:5`。ADR-026/027 已接受；ADR-023～025 记录已实施范围，草案及 ADR-025 §2.7 待确认部分不代签。
 - [P2-51](#phase2-merge-candidate-1230)（`521b353c`）已通过自动化回归和隔离包体检查。用户确认 [19 项 Windows 验收](manual-qa.md#phase2-package-d)通过，已完成[正式切换条件](#merge-checklist)。冷启动、空载 RSS 仍缺本次原生基准，发布另行确认。
-- 架构复审后的[第 1 包稳定性修复](#phase2-stability-1)在独立分支自测及 AI 实机复验通过，待用户签收。
+- 架构复审后的[第 1 包稳定性修复](#phase2-stability-1)已合入 `master`，自测及 AI 实机复验通过，待用户签收。
 
 <a id="phase2-stability-1"></a>
 ### P2-52 · 架构复审后的稳定性修复 · 第 1 包（2026-12-30，自测与 AI 实机复验通过，待用户签收）
 
-用户批准第 1 包，分支 `fix/phase2-stability-pack1`，未合并、未发布。[人工复验](manual-qa.md#phase2-stability-1)。
+用户批准第 1 包，并于 2026-12-30 批准合入 `master`，未发布。[人工复验](manual-qa.md#phase2-stability-1)。
 
 | 问题 | 现在的行为 | 提交 |
 | --- | --- | --- |
