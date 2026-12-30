@@ -910,21 +910,38 @@ export function CanvasViewportStage({
         current.block_type === 'text'
           ? extractInlineAttachmentIds(parseTextPayload(nextJson).text)
           : current.attachment_ids;
-      setBlocks((prev) =>
-        prev.map((item) =>
+      const now = Date.now();
+      const apply = (list: CanvasBlockDto[]) =>
+        list.map((item) =>
           item.id === blockId
             ? {
                 ...item,
                 payload_json: nextJson,
                 attachment_ids: nextAttachmentIds,
-                updated_at: Date.now(),
+                updated_at: now,
               }
             : item,
-        ),
-      );
+        );
+      // A page switch waiting for a pasted picture can save before React renders.
+      blocksRef.current = apply(blocksRef.current);
+      setBlocks(apply);
       scheduleSave();
     },
     [editingBlockId, pushHistory, scheduleSave],
+  );
+
+  const appendInlineImage = useCallback(
+    (blockId: string, attachmentId: string) => {
+      const block = blocksRef.current.find((item) => item.id === blockId);
+      if (!block) return;
+      const { text } = parseTextPayload(block.payload_json);
+      const before = text === '' || text.endsWith('\n') ? text : `${text}\n`;
+      updateBlockPayload(
+        blockId,
+        patchJson(block.payload_json, { text: `${before}![](ov-att://${attachmentId})` }),
+      );
+    },
+    [updateBlockPayload],
   );
 
   const ingestInlineImage = useCallback(
@@ -1129,6 +1146,46 @@ export function CanvasViewportStage({
     [insertBlock, pageId, t],
   );
 
+  // Cards from an archive name no file, so there is no old address to replace: only this card
+  // changes. Whether the content is what was quoted is said when jumping, as for any source.
+  const linkCardToFile = useCallback(async (blockId: string) => {
+    const uri = await systemClient.pickFileUri();
+    if (!uri) return;
+    try {
+      const probe = await notesClient.probeFileUri(uri);
+      const target = blocksRef.current.find((b) => b.id === blockId);
+      if (!target) return;
+      let next: Partial<CanvasBlockDto> = { source_uri: probe.uri, source_missing: false };
+      if (target.block_type === 'audio' || target.block_type === 'video') {
+        if (classifyMediaKind(probe.mime, probe.title) !== target.block_type) {
+          throw new Error('not_the_same_kind');
+        }
+        const { attachment } = await notesClient.ingestFileUri({
+          pageId, uri: probe.uri, mode: 'linked', mime: probe.mime,
+        });
+        next = {
+          ...next,
+          attachment_ids: [attachment.id],
+          payload_json: patchJson(target.payload_json, {
+            attachmentId: attachment.id, mime: attachment.mime,
+            storageMode: attachment.storage_mode, sizeBytes: probe.size_bytes,
+          }),
+        };
+      }
+      pushHistory();
+      const now = Date.now();
+      const apply = (list: CanvasBlockDto[]) =>
+        list.map((b) => (b.id === blockId ? { ...b, ...next, updated_at: now } : b));
+      blocksRef.current = apply(blocksRef.current);
+      setBlocks(apply);
+      scheduleSave();
+      setNoticeError(null);
+      setNoticeInfo(t('notes.relink_done', { count: 1, name: probe.title }));
+    } catch {
+      setNoticeError(t('notes.relink_failed'));
+    }
+  }, [pageId, pushHistory, scheduleSave, t]);
+
   const importFileUrisAtRef = useRef<(uris: string[], wx: number, wy: number) => Promise<void>>(async () => {});
   const handleImportPickedFiles = useCallback(async (dropPos?: { wx: number; wy: number }) => {
     const uris = await systemClient.pickFileUris();
@@ -1223,19 +1280,27 @@ export function CanvasViewportStage({
           });
           return;
         }
+        let unregister = () => {};
         const release = () => {
           if (pendingCanvasSaves.get(viewId) === copy) pendingCanvasSaves.delete(viewId);
           unregister();
         };
-        const unregister = registerDirtyGuard({
-          viewId, isDirty: () => true, getTitle: () => pageTitleRef.current,
-          save: async () => {
-            if (!(await flushSave())) return false;
-            release();
-            return true;
-          },
-          discard: release,
-        });
+        const guardCopy = () => {
+          pendingCanvasSaves.set(viewId, copy);
+          unregister = registerDirtyGuard({
+            viewId, isDirty: () => true, getTitle: () => pageTitleRef.current,
+            save: async () => {
+              if (!(await flushSave())) return false;
+              release();
+              return true;
+            },
+            discard: () => {
+              release();
+              return guardCopy;
+            },
+          });
+        };
+        guardCopy();
         void settled.then((ok) => { if (ok) release(); });
       }
     };
@@ -1321,9 +1386,12 @@ export function CanvasViewportStage({
         }
         dirtyRef.current = false;
         notifyDirtyGuardChanged();
+        return () => {
+          if (!dirtyRef.current) scheduleSave();
+        };
       },
     });
-  }, [flushAfterImports, viewId]);
+  }, [flushAfterImports, scheduleSave, viewId]);
 
   useEffect(() => {
     if (!titleEditing) return;
@@ -3880,6 +3948,8 @@ export function CanvasViewportStage({
             onNaturalImageSize: (natW, natH) =>
               handleNaturalImageSize(block.id, natW, natH),
             onPasteInlineImage: ingestInlineImage,
+            onInlineImageAfterEdit: (attachmentId) => appendInlineImage(block.id, attachmentId),
+            onTrackImport: trackImport,
             onRequestInsertMedia: () => trackImport(handleImportPickedFiles()),
             onRequestInsertLink: () =>
               insertBlock('link', { url: '', title: '', note: '' }, { w: 280, h: 148, edit: true }),
@@ -3891,7 +3961,9 @@ export function CanvasViewportStage({
             onRelinkSource:
               onRelinkSource && block.source_uri
                 ? () => onRelinkSource(block.id, block.source_uri!)
-                : undefined,
+                : ['doc_ref', 'file', 'audio', 'video'].includes(block.block_type)
+                  ? () => trackImport(linkCardToFile(block.id))
+                  : undefined,
           },
           (unknown) => (
             <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-1 overflow-hidden p-2.5 text-xs">
@@ -3965,9 +4037,9 @@ export function CanvasViewportStage({
       </div>
     );
   }, [
-    activeSearchMatch, beginBlockDrag, beginConnect, beginResize, connectMode,
+    activeSearchMatch, appendInlineImage, beginBlockDrag, beginConnect, beginResize, connectMode,
     discardEphemeralBlockIfEmpty, editingBlockId, handleAutoHeight, handleExportTextBlockToFile,
-    handleImportPickedFiles, handleNaturalImageSize, ingestInlineImage, insertBlock, normalizedSearchQuery,
+    handleImportPickedFiles, handleNaturalImageSize, ingestInlineImage, insertBlock, linkCardToFile, normalizedSearchQuery,
     onEditUri, onJumpToRef, onLocateInExplorer, onOpenUri, onOpenWithDefaultApp, onRelinkSource,
     pageId, reloadedMedia, runCanvasRedo, runCanvasUndo, searchMatchIdSet, searchOpen,
     selectedBlockIds, t, trackImport, updateBlockPayload,

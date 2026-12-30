@@ -6,6 +6,7 @@ import ast
 import json
 import re
 import sys
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -249,51 +250,59 @@ def check_migration_registry() -> list[str]:
     )
 
 
+DESKTOP_SHELL = "apps/desktop/src-tauri"
+DEPENDENCY_TABLES = ("dependencies", "dev-dependencies", "build-dependencies")
+
+
+def manifest_dependencies(manifest: dict) -> set[str]:
+    """Package names in every dependency table, however TOML spells them."""
+    names: set[str] = set()
+    for scope in (manifest, *manifest.get("target", {}).values()):
+        for table in DEPENDENCY_TABLES:
+            for key, spec in scope.get(table, {}).items():
+                names.add(spec.get("package", key) if isinstance(spec, dict) else key)
+    return names
+
+
+def check_crate_manifest(crate: str, manifest: dict) -> list[str]:
+    deps = sorted(manifest_dependencies(manifest) - {crate})
+    where = f"{crate}/Cargo.toml"
+    errors: list[str] = []
+
+    def forbid(pattern: str, reason: str) -> None:
+        errors.extend(f"{where} {reason}: {dep}" for dep in deps if re.fullmatch(pattern, dep))
+
+    if crate == DESKTOP_SHELL:
+        forbid(r"omniview-(?:(?:viewer|editor)-.+|notes)", "must be wired via omniview-wiring, not depend on")
+        forbid(r"omniview-ffi", "uses omniview-engine directly and must not depend on")
+        return errors
+
+    forbid("|".join(map(re.escape, FORBIDDEN_CRATE_DEPS)), "has forbidden UI/OS dependency")
+    if crate == "omniview-engine":
+        forbid(
+            r"omniview-(?:(?:viewer|ext|editor)-.+|notes)",
+            "must remain a pure microkernel and not depend on",
+        )
+        forbid(r"rusqlite", "must use omniview-core::StoragePort and not depend directly on")
+    if crate.startswith("omniview-viewer-"):
+        forbid(r"omniview-vfs", "must not depend directly on")
+        forbid(r"omniview-(?:(?:viewer|ext|editor)-.+|notes)", "must not depend on sibling/optional crate")
+    if crate.startswith("omniview-editor-") or crate == "omniview-notes":
+        forbid(r"omniview-vfs", "must not depend directly on")
+        forbid(r"omniview-(?:(?:viewer|editor)-.+|notes)", "must not depend on sibling domain crate")
+    return errors
+
+
+def load_crate_manifests() -> dict[str, dict]:
+    paths = {p.parent.name: p for p in sorted((ROOT / "crates").glob("*/Cargo.toml"))}
+    paths[DESKTOP_SHELL] = ROOT / DESKTOP_SHELL / "Cargo.toml"
+    return {name: tomllib.loads(path.read_text(encoding="utf-8")) for name, path in paths.items()}
+
+
 def check_crates() -> list[str]:
     errors: list[str] = []
-    crates_dir = ROOT / "crates"
-    for cargo in crates_dir.glob("*/Cargo.toml"):
-        crate_name = cargo.parent.name
-        text = cargo.read_text(encoding="utf-8")
-        for dep in FORBIDDEN_CRATE_DEPS:
-            if re.search(rf"(?m)^\s*{re.escape(dep)}\s*=", text):
-                errors.append(f"{crate_name}/Cargo.toml has forbidden UI/OS dependency: {dep}")
-        if crate_name == "omniview-engine":
-            for match in re.finditer(
-                r"(?m)^\s*(omniview-(?:viewer|ext|editor)-[a-z0-9_-]+|omniview-notes)\s*=",
-                text,
-            ):
-                errors.append(
-                    f"omniview-engine/Cargo.toml must remain a pure microkernel and not depend on {match.group(1)}"
-                )
-        if crate_name.startswith("omniview-viewer-"):
-            if re.search(r"(?m)^\s*omniview-vfs\s*=", text):
-                errors.append(f"{crate_name}/Cargo.toml must not depend directly on omniview-vfs")
-            for match in re.finditer(
-                r"(?m)^\s*(omniview-(?:ext|editor)-[a-z0-9_-]+|omniview-notes)\s*=",
-                text,
-            ):
-                errors.append(
-                    f"{crate_name}/Cargo.toml must not depend on sibling/optional crate: {match.group(1)}"
-                )
-            for match in re.finditer(r"(?m)^\s*(omniview-viewer-[a-z0-9_-]+)\s*=", text):
-                other = match.group(1)
-                if other != crate_name:
-                    errors.append(
-                        f"{crate_name}/Cargo.toml must not depend on sibling viewer crate: {other}"
-                    )
-        if crate_name.startswith("omniview-editor-") or crate_name == "omniview-notes":
-            if re.search(r"(?m)^\s*omniview-vfs\s*=", text):
-                errors.append(f"{crate_name}/Cargo.toml must not depend directly on omniview-vfs")
-            for match in re.finditer(
-                r"(?m)^\s*(omniview-(?:viewer|editor)-[a-z0-9_-]+|omniview-notes)\s*=",
-                text,
-            ):
-                other = match.group(1)
-                if other != crate_name:
-                    errors.append(
-                        f"{crate_name}/Cargo.toml must not depend on sibling domain crate: {other}"
-                    )
+    for crate, manifest in load_crate_manifests().items():
+        errors.extend(check_crate_manifest(crate, manifest))
 
     # Guard omniview-core purity: no format-specific EngineEvent variants
     core_event = ROOT / "crates" / "omniview-core" / "src" / "event.rs"
@@ -305,36 +314,13 @@ def check_crates() -> list[str]:
                     f"omniview-core/src/event.rs must not contain format-specific variant {forbidden_variant}; use EngineEvent::ViewerEvent"
                 )
 
-    # Guard omniview-engine purity: no direct rusqlite dependency or hardcoded plugin IDs
-    engine_cargo = ROOT / "crates" / "omniview-engine" / "Cargo.toml"
-    if engine_cargo.exists():
-        eng_cargo_text = engine_cargo.read_text(encoding="utf-8")
-        if re.search(r"(?m)^\s*rusqlite\s*=", eng_cargo_text):
-            errors.append(
-                "omniview-engine/Cargo.toml must not depend directly on rusqlite; use omniview-core::StoragePort"
-            )
+    # Guard omniview-engine purity: no hardcoded plugin IDs
     engine_plugin_rs = ROOT / "crates" / "omniview-engine" / "src" / "engine" / "plugin.rs"
     if engine_plugin_rs.exists():
         ep_text = engine_plugin_rs.read_text(encoding="utf-8")
         if re.search(r"\bPDFIUM_PLUGIN_ID\b", ep_text):
             errors.append(
                 "omniview-engine/src/engine/plugin.rs must not hardcode PDFIUM_PLUGIN_ID; delegate generically via PluginHostPort"
-            )
-
-    # Guard desktop shell: no direct viewer crate or mobile FFI bridge dependency in src-tauri
-    tauri_cargo = ROOT / "apps" / "desktop" / "src-tauri" / "Cargo.toml"
-    if tauri_cargo.exists():
-        tauri_text = tauri_cargo.read_text(encoding="utf-8")
-        for match in re.finditer(
-            r"(?m)^\s*(omniview-(?:viewer|editor)-[a-z0-9_-]+|omniview-notes)\s*=",
-            tauri_text,
-        ):
-            errors.append(
-                f"apps/desktop/src-tauri/Cargo.toml must not depend directly on {match.group(1)}; wire via omniview-wiring"
-            )
-        if re.search(r"(?m)^\s*omniview-ffi\s*=", tauri_text):
-            errors.append(
-                "apps/desktop/src-tauri/Cargo.toml must not depend on omniview-ffi; desktop uses omniview-engine directly"
             )
 
     # Data fitness function: SQL migrations must be append-only and non-destructive

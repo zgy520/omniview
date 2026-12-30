@@ -5,7 +5,8 @@
 
 use crate::commands::snapshot::launch_system_snapshot_overlay;
 use crate::state::{
-    release_shell_resources, EVENT_QUIT_REQUESTED, MAIN_WINDOW_LABEL, SNAPSHOT_OVERLAY_LABEL,
+    release_shell_resources, EVENT_QUIT_CANCELLED, EVENT_QUIT_REQUESTED, MAIN_WINDOW_LABEL,
+    SNAPSHOT_OVERLAY_LABEL,
 };
 use omniview_core::AppError;
 use serde::Deserialize;
@@ -156,38 +157,75 @@ pub(crate) fn defer_quit(app: &AppHandle, window_label: &str) {
     show_main_window(app);
 }
 
+/// What a window's answer means for the coordinated quit.
+#[derive(Debug, PartialEq, Eq)]
+enum QuitAnswer {
+    /// Every window has agreed.
+    Exit,
+    /// Other windows still have to answer.
+    Waiting,
+    /// This answer called the quit off.
+    CalledOff,
+    /// No quit is under way, or it was called off before.
+    NotQuitting,
+}
+
+fn record_quit_answer(
+    pending: &mut Option<HashSet<String>>,
+    window_label: &str,
+    accepted: bool,
+) -> QuitAnswer {
+    if !accepted {
+        return match pending.take() {
+            Some(_) => QuitAnswer::CalledOff,
+            None => QuitAnswer::NotQuitting,
+        };
+    }
+    let Some(waiting) = pending.as_mut() else {
+        return QuitAnswer::NotQuitting;
+    };
+    waiting.remove(window_label);
+    if !waiting.is_empty() {
+        return QuitAnswer::Waiting;
+    }
+    *pending = None;
+    QuitAnswer::Exit
+}
+
+fn workspace_window_labels(app: &AppHandle) -> Vec<String> {
+    app.webview_windows()
+        .into_keys()
+        .filter(|label| label != SNAPSHOT_OVERLAY_LABEL)
+        .collect()
+}
+
 /// Reports a window's decision during an active multi-window quit coordinator.
-/// Returns `true` if a coordinated quit was active and handled this report.
+/// Returns `true` if a coordinated quit was active and handled this report. Windows that agreed
+/// earlier hold their input, so calling the quit off is announced to all of them.
 pub(crate) fn report_quit_ready(app: &AppHandle, window_label: &str, accepted: bool) -> bool {
-    let mut exit_now = false;
-    let handled = {
-        let mut guard = PENDING_QUIT_WINDOWS
+    let answer = record_quit_answer(
+        &mut PENDING_QUIT_WINDOWS
             .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        if !accepted {
-            *guard = None;
-            QUIT_GENERATION.fetch_add(1, Ordering::SeqCst);
-            true
-        } else {
-            match guard.as_mut() {
-                Some(pending) => {
-                    pending.remove(window_label);
-                    if pending.is_empty() {
-                        *guard = None;
-                        exit_now = true;
-                    }
-                    true
-                }
-                None => false,
+            .unwrap_or_else(|p| p.into_inner()),
+        window_label,
+        accepted,
+    );
+    if !accepted || answer == QuitAnswer::Exit {
+        QUIT_GENERATION.fetch_add(1, Ordering::SeqCst);
+    }
+    match answer {
+        QuitAnswer::Exit => {
+            release_shell_resources(app);
+            app.exit(0);
+        }
+        QuitAnswer::CalledOff => {
+            for label in workspace_window_labels(app) {
+                let _ = app.emit_to(&label, EVENT_QUIT_CANCELLED, ());
             }
         }
-    };
-    if exit_now {
-        QUIT_GENERATION.fetch_add(1, Ordering::SeqCst);
-        release_shell_resources(app);
-        app.exit(0);
+        QuitAnswer::Waiting | QuitAnswer::NotQuitting => {}
     }
-    handled
+    !accepted || answer != QuitAnswer::NotQuitting
 }
 
 /// Clears a destroyed window from the pending quit set so closing it never hangs exit.
@@ -198,11 +236,7 @@ pub(crate) fn remove_pending_quit_window(app: &AppHandle, window_label: &str) {
 /// Asks all open workspace windows to save reading state (or defer when dirty) before exiting.
 /// The watchdog covers a WebView that can no longer answer; `defer_quit` disarms it.
 pub(crate) fn request_quit(app: &AppHandle) {
-    let labels: Vec<String> = app
-        .webview_windows()
-        .into_keys()
-        .filter(|label| label != SNAPSHOT_OVERLAY_LABEL)
-        .collect();
+    let labels = workspace_window_labels(app);
     if labels.is_empty() {
         release_shell_resources(app);
         app.exit(0);
@@ -235,7 +269,40 @@ pub(crate) fn request_quit(app: &AppHandle) {
 
 #[cfg(test)]
 mod tests {
-    use super::{menu_text, TrayLabels};
+    use super::{menu_text, record_quit_answer, QuitAnswer, TrayLabels};
+    use std::collections::HashSet;
+
+    #[test]
+    fn the_app_exits_only_after_every_window_agreed() {
+        let windows = || Some(HashSet::from(["main".to_string(), "w2".to_string()]));
+
+        let mut pending = windows();
+        assert_eq!(
+            record_quit_answer(&mut pending, "main", true),
+            QuitAnswer::Waiting
+        );
+        assert_eq!(
+            record_quit_answer(&mut pending, "w2", true),
+            QuitAnswer::Exit
+        );
+        assert_eq!(pending, None);
+
+        // The first window already agreed, so it has to hear that the second one refused.
+        let mut pending = windows();
+        record_quit_answer(&mut pending, "main", true);
+        assert_eq!(
+            record_quit_answer(&mut pending, "w2", false),
+            QuitAnswer::CalledOff
+        );
+        assert_eq!(
+            record_quit_answer(&mut pending, "main", true),
+            QuitAnswer::NotQuitting
+        );
+        assert_eq!(
+            record_quit_answer(&mut pending, "main", false),
+            QuitAnswer::NotQuitting
+        );
+    }
 
     #[test]
     fn menu_text_shows_ampersands_literally() {

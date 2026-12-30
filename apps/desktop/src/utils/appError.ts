@@ -158,5 +158,8 @@ export function appErrorI18nKey(err: AppErrorPayload): string {
   if (err.params.reason === 'editor_save_conflict') {
     return 'editor.conflict_desc';
   }
+  if (err.params.reason === 'conflict_disk_unreadable') {
+    return 'editor.conflict_disk_unreadable';
+  }
   return `errors.${err.code}`;
 }

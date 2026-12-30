@@ -398,6 +398,7 @@ pub(crate) struct InMemoryStorage {
     prefs: Mutex<HashMap<String, (String, serde_json::Value)>>,
     bookmarks: Mutex<Vec<omniview_core::BookmarkRecord>>,
     files: Mutex<Vec<RecentFileSummary>>,
+    pub(crate) refuse_relocation: std::sync::atomic::AtomicBool,
 }
 
 impl InMemoryStorage {
@@ -649,6 +650,12 @@ impl StoragePort for InMemoryStorage {
         is_dir: bool,
         _hlc_ts: &str,
     ) -> Result<usize, AppError> {
+        if self
+            .refuse_relocation
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(AppError::internal("database is locked"));
+        }
         let mut files = self.files.lock().unwrap();
         let mut count = 0usize;
         if !is_dir {

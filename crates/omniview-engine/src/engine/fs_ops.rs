@@ -1,4 +1,5 @@
 use super::{explorer, OmniViewEngine, TaskCancelRegistry};
+use crate::logger::LogLevel;
 use omniview_core::{
     AppError, ConflictPolicy, DomainEvent, EngineEvent, FileOpOutcome, ResourceHandle,
     ResourceKind, ResourceMutationKind, ResourceUri, TrashOutcome, VfsFileOps, VfsWriter,
@@ -421,6 +422,9 @@ impl OmniViewEngine {
     /// 2. For `Renamed`/`Moved`, relocates device-local bindings inside storage.
     /// 3. Publishes `DomainEvent::ResourceMutated` to `DomainEventBus`.
     /// 4. Emits `EngineEvent::ResourceMutated` to `EventSink`.
+    ///
+    /// The change on disk has already happened, so nothing here can fail it: a storage error is
+    /// logged, and open sessions, subscribers and the UI still learn the new address.
     pub fn record_resource_mutation(
         &self,
         kind: ResourceMutationKind,
@@ -428,7 +432,7 @@ impl OmniViewEngine {
         target_uri: Option<ResourceUri>,
         is_dir: bool,
         trashed: bool,
-    ) -> Result<u64, AppError> {
+    ) -> u64 {
         let op_id = self.next_mutation_op_id.fetch_add(1, Ordering::Relaxed);
         if matches!(
             kind,
@@ -436,13 +440,22 @@ impl OmniViewEngine {
         ) {
             if let Some(dest) = target_uri.as_ref() {
                 let hlc_ts = self.clock.now().to_canonical();
-                self.storage.relocate_device_bindings(
+                if let Err(err) = self.storage.relocate_device_bindings(
                     self.host.device_id(),
                     &uri,
                     dest,
                     is_dir,
                     &hlc_ts,
-                )?;
+                ) {
+                    self.logger.log(
+                        LogLevel::Warn,
+                        "resource_binding_relocate_failed",
+                        Some(&err.code),
+                        None,
+                        None,
+                        None,
+                    );
+                }
                 self.rebind_open_sessions(&uri, dest, is_dir);
             }
         }
@@ -462,7 +475,7 @@ impl OmniViewEngine {
             is_dir,
             trashed,
         });
-        Ok(op_id)
+        op_id
     }
 
     /// Writes raw binary bytes (e.g. Snapshot Studio PNG) into a directory URI
@@ -577,7 +590,7 @@ impl OmniViewEngine {
             None,
             false,
             false,
-        )?;
+        );
         Ok(FsEntryResult {
             uri: entry.uri.as_str().to_string(),
             name: entry.name,
@@ -601,7 +614,7 @@ impl OmniViewEngine {
             None,
             true,
             false,
-        )?;
+        );
         Ok(FsEntryResult {
             uri: entry.uri.as_str().to_string(),
             name: entry.name,
@@ -628,7 +641,7 @@ impl OmniViewEngine {
             Some(entry.uri.clone()),
             is_dir,
             false,
-        )?;
+        );
         Ok(FsEntryResult {
             uri: entry.uri.as_str().to_string(),
             name: entry.name,
@@ -722,7 +735,7 @@ impl OmniViewEngine {
                             None,
                             is_dir,
                             true,
-                        )?;
+                        );
                         deleted.push(uri.as_str().to_string());
                         op_ids.push(op_id);
                     }
@@ -746,7 +759,7 @@ impl OmniViewEngine {
                                 None,
                                 is_dir,
                                 true,
-                            )?;
+                            );
                             deleted.push(uri.as_str().to_string());
                             op_ids.push(op_id);
                         } else {
@@ -803,7 +816,7 @@ impl OmniViewEngine {
                         None,
                         is_dir,
                         false,
-                    )?;
+                    );
                     deleted.push(uri.as_str().to_string());
                     op_ids.push(op_id);
                 }
@@ -1075,7 +1088,7 @@ impl OmniViewEngine {
                         Some(entry.uri.clone()),
                         item.is_dir,
                         false,
-                    )?;
+                    );
                     completed.push(FsTransferItemResult {
                         src_uri: item.uri.as_str().to_string(),
                         dest_uri: entry.uri.as_str().to_string(),
@@ -1288,7 +1301,7 @@ impl OmniViewEngine {
                     None,
                     false,
                     false,
-                )?;
+                );
                 Ok(FsCompressZipResult {
                     status: FsArchiveStatus::Completed,
                     zip_uri: dest_uri.as_str().to_string(),
@@ -1465,7 +1478,7 @@ impl OmniViewEngine {
                 None,
                 true,
                 false,
-            )?)
+            ))
         } else {
             None
         };
@@ -1561,6 +1574,55 @@ mod tests {
     }
 
     #[test]
+    fn a_rename_on_disk_is_announced_even_when_bindings_cannot_be_updated() {
+        let dir =
+            std::env::temp_dir().join(format!("omniview_engine_fs_ops_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ui_events = Arc::new(Mutex::new(Vec::new()));
+        let domain_events = Arc::new(Mutex::new(Vec::new()));
+        let storage = Arc::new(crate::engine::kernel_tests_support::InMemoryStorage::new());
+        let engine = OmniViewEngine::builder(
+            Arc::new(TestHost::new(dir.clone())),
+            Arc::new(CapturingSink(Arc::clone(&ui_events))),
+        )
+        .unwrap()
+        .with_storage(storage.clone())
+        .subscribe_domain_events(Arc::new(CapturingSubscriber(Arc::clone(&domain_events))))
+        .register_provider(Arc::new(MockProvider))
+        .build();
+        std::fs::write(dir.join("old.mock"), b"x").unwrap();
+        let old_uri = omniview_vfs::uri_from_local_path(&dir.join("old.mock")).unwrap();
+        let doc = engine.doc_open(old_uri.as_str()).unwrap();
+
+        storage
+            .refuse_relocation
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let renamed = engine
+            .fs_rename_args(FsRenameArgs {
+                uri: old_uri.as_str().to_string(),
+                new_name: "new.mock".into(),
+            })
+            .expect("the file was renamed, so the operation succeeded");
+
+        assert!(dir.join("new.mock").exists());
+        let open_uri = engine.sessions.lock().unwrap()[&doc.doc_id].uri.clone();
+        assert_eq!(open_uri.as_str(), renamed.uri, "the open tab must follow");
+        let announced = domain_events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|event| matches!(event, DomainEvent::ResourceMutated { .. }))
+            .count();
+        assert_eq!(announced, 1);
+        assert!(ui_events.lock().unwrap().iter().any(|event| matches!(
+            event,
+            EngineEvent::ResourceMutated { target_uri: Some(target), .. } if target.as_str() == renamed.uri
+        )));
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn record_resource_mutation_assigns_monotonic_ids_relocates_and_broadcasts() {
         let dir =
             std::env::temp_dir().join(format!("omniview_engine_fs_ops_{}", uuid::Uuid::new_v4()));
@@ -1582,24 +1644,20 @@ mod tests {
             .register_provider(Arc::new(MockProvider))
             .build();
 
-        let op1 = engine
-            .record_resource_mutation(
-                ResourceMutationKind::Renamed,
-                old_uri.clone(),
-                Some(new_uri.clone()),
-                false,
-                false,
-            )
-            .unwrap();
-        let op2 = engine
-            .record_resource_mutation(
-                ResourceMutationKind::Deleted,
-                new_uri.clone(),
-                None,
-                false,
-                true,
-            )
-            .unwrap();
+        let op1 = engine.record_resource_mutation(
+            ResourceMutationKind::Renamed,
+            old_uri.clone(),
+            Some(new_uri.clone()),
+            false,
+            false,
+        );
+        let op2 = engine.record_resource_mutation(
+            ResourceMutationKind::Deleted,
+            new_uri.clone(),
+            None,
+            false,
+            true,
+        );
         assert_eq!(op1, 1);
         assert_eq!(op2, 2);
 

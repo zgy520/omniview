@@ -14,12 +14,16 @@ export interface DirtyViewSummary {
   title: string;
 }
 
+/** Takes a discard back when the step it was made for did not happen. */
+export type UndoDiscard = () => void;
+
 export interface DirtyViewGuard {
   viewId: string;
   isDirty: () => boolean;
   getTitle: () => string;
   save?: () => Promise<boolean>;
-  discard?: () => Promise<void> | void;
+  /** Marks the changes as unwanted. The view stays usable until it is actually closed. */
+  discard?: () => Promise<UndoDiscard | void> | UndoDiscard | void;
 }
 
 export type DirtyPromptResolver = (
@@ -126,20 +130,6 @@ export function hasDirtyViewsExcluding(excludedViewIds: ReadonlySet<string>): bo
   return false;
 }
 
-export async function confirmCloseViewsExcluding(
-  excludedViewIds: ReadonlySet<string>,
-  reason: DirtyCloseReason,
-): Promise<boolean> {
-  const remaining: string[] = [];
-  for (const [viewId, entry] of guardsByViewId.entries()) {
-    if (!excludedViewIds.has(viewId) && entry.guard.isDirty()) {
-      remaining.push(viewId);
-    }
-  }
-  if (remaining.length === 0) return true;
-  return confirmCloseViews(remaining, reason);
-}
-
 export function getDirtyViews(viewIds: readonly string[] | 'all' = 'all'): DirtyViewSummary[] {
   return matchingDirtyGuards(viewIds).map((g) => ({
     viewId: g.viewId,
@@ -150,19 +140,24 @@ export function getDirtyViews(viewIds: readonly string[] | 'all' = 'all'): Dirty
 export interface DirtyCloseResult {
   proceed: boolean;
   savedAny: boolean;
+  /** Marks discarded views dirty again. Call it when the close or reload falls through. */
+  restore: () => void;
 }
 
+const nothingToRestore = () => {};
+
 /**
- * Prompts before closing any dirty views matching `viewIds`.
+ * Prompts before closing any dirty views matching `viewIds`, except `excluded` ones.
  * Returns whether closing may proceed and whether at least one dirty view was saved.
  */
 export async function confirmCloseViewsDetailed(
   viewIds: readonly string[] | 'all',
   reason: DirtyCloseReason,
+  excluded?: ReadonlySet<string>,
 ): Promise<DirtyCloseResult> {
-  const dirty = matchingDirtyGuards(viewIds);
+  const dirty = matchingDirtyGuards(viewIds).filter((g) => !excluded?.has(g.viewId));
   if (dirty.length === 0) {
-    return { proceed: true, savedAny: false };
+    return { proceed: true, savedAny: false, restore: nothingToRestore };
   }
   const summaries: DirtyViewSummary[] = dirty.map((g) => ({
     viewId: g.viewId,
@@ -171,30 +166,28 @@ export async function confirmCloseViewsDetailed(
   const resolver = promptResolver ?? defaultCancelResolver;
   const action = await resolver(summaries, reason);
   if (action === 'cancel') {
-    return { proceed: false, savedAny: false };
+    return { proceed: false, savedAny: false, restore: nothingToRestore };
   }
   if (action === 'discard') {
+    const undo: UndoDiscard[] = [];
     for (const guard of dirty) {
-      await guard.discard?.();
+      const taken = await guard.discard?.();
+      if (taken) undo.push(taken);
     }
-    return { proceed: true, savedAny: false };
+    return { proceed: true, savedAny: false, restore: () => undo.splice(0).forEach((fn) => fn()) };
   }
   let savedAny = false;
+  const stopped = () => ({ proceed: false, savedAny, restore: nothingToRestore });
   for (const guard of dirty) {
-    if (!guard.save) {
-      return { proceed: false, savedAny };
-    }
+    if (!guard.save) return stopped();
     try {
-      const ok = await guard.save();
-      if (!ok) {
-        return { proceed: false, savedAny };
-      }
+      if (!(await guard.save())) return stopped();
       savedAny = true;
     } catch {
-      return { proceed: false, savedAny };
+      return stopped();
     }
   }
-  return { proceed: true, savedAny };
+  return { proceed: true, savedAny, restore: nothingToRestore };
 }
 
 /**

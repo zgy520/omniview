@@ -10,6 +10,7 @@ import {
 import { publishFileOpProgress, publishResourceMutated } from '../../services/resourceMutationBus';
 import { useAppStore } from '../../store/appStore';
 import { sameShellTabs } from '../../store/useAppStoreEq';
+import { releaseQuitHold } from '../../utils/quitHold';
 import { defaultWindowHandoffGuard } from '../../utils/windowHandoff';
 
 const EXTERNAL_URI_BATCH_MS = 20;
@@ -149,6 +150,7 @@ export async function registerBootstrapListeners(ctx: BootstrapListenersContext)
         void ctx.handleAppQuitRef.current(true);
       }),
     ),
+    register(engineClient.onQuitCancelled(releaseQuitHold)),
     register(
       engineClient.onHandoffCommitted((handoff) => {
         if (ctx.isCancelled() || handoff.source_window_id !== ctx.windowId) return;

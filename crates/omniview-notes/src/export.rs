@@ -1166,9 +1166,14 @@ pub fn import_ovnote(
             32 * 1024 * 1024,
             &mut total_read,
         )?;
-        let snap: NotePageSnapshot = serde_json::from_slice(&page_bytes)
+        let mut snap: NotePageSnapshot = serde_json::from_slice(&page_bytes)
             .map(upgraded)
             .map_err(|e| AppError::internal(format!("ovnote parse page: {e}")))?;
+        // Opening a page looks its sources up, and an archive must not choose what is visited.
+        // Ours name no addresses since ADR-026; older or hand-made ones may.
+        snap.blocks
+            .iter_mut()
+            .for_each(doc_ref::strip_local_addresses);
         for block in snap.blocks.iter().filter(|b| b.block_type == "doc_ref") {
             if let Some(ref anchor) = block.anchor_json {
                 doc_ref::validate_anchor_json(anchor)?;
@@ -1180,18 +1185,10 @@ pub fn import_ovnote(
         validated_pages.push((page_entry.section_id.clone(), snap));
     }
 
-    enum ValidatedAtt<'a> {
-        Managed {
-            old_id: &'a str,
-            mime: &'a str,
-            data: Vec<u8>,
-        },
-        Linked {
-            old_id: &'a str,
-            mime: &'a str,
-            size_bytes: i64,
-            local_uri: &'a str,
-        },
+    struct ValidatedAtt<'a> {
+        old_id: &'a str,
+        mime: &'a str,
+        data: Vec<u8>,
     }
     let mut validated_atts: Vec<ValidatedAtt<'_>> = Vec::with_capacity(manifest.attachments.len());
     for att in &manifest.attachments {
@@ -1212,23 +1209,16 @@ pub fn import_ovnote(
                     return Err(AppError::internal("ovnote_asset_hash_mismatch"));
                 }
                 cas::verify_attachment_payload(&att.mime, &data)?;
-                validated_atts.push(ValidatedAtt::Managed {
+                validated_atts.push(ValidatedAtt {
                     old_id: &att.id,
                     mime: &att.mime,
                     data,
                 });
             }
+            // A linked file stayed on the other computer. Its card asks to be linked again.
             NotesAttachmentMode::Linked => {
                 if att.archive_path.is_some() {
                     return Err(AppError::internal("ovnote_linked_must_not_be_embedded"));
-                }
-                if let Some(ref local_uri) = att.local_uri {
-                    validated_atts.push(ValidatedAtt::Linked {
-                        old_id: &att.id,
-                        mime: &att.mime,
-                        size_bytes: att.size_bytes,
-                        local_uri,
-                    });
                 }
             }
         }
@@ -1300,47 +1290,25 @@ pub fn import_ovnote(
         loaded_pages.push((new_page_id, snap));
     }
 
-    // Ingest pre-validated managed & linked attachments using the first imported page as anchor.
+    // Ingest pre-validated managed attachments using the first imported page as anchor.
     let mut att_map: HashMap<String, String> = HashMap::new();
     let mut managed_assets_imported: u32 = 0;
     let anchor_page = first_page_id.clone();
-    for vatt in validated_atts {
+    for ValidatedAtt { old_id, mime, data } in validated_atts {
         let Some(ref page_id) = anchor_page else {
             break;
         };
-        match vatt {
-            ValidatedAtt::Managed { old_id, mime, data } => {
-                let hlc_ts = hlc_fn();
-                let cas_ctx = cas::CasContext {
-                    storage: ctx.storage,
-                    cas: ctx.cas,
-                    app_data_uri: ctx.app_data_uri,
-                    device_id: ctx.device_id,
-                    hlc_ts: &hlc_ts,
-                };
-                let ingested = cas::ingest_managed(&cas_ctx, page_id, mime, &data)?;
-                att_map.insert(old_id.to_string(), ingested.attachment.id);
-                managed_assets_imported = managed_assets_imported.saturating_add(1);
-            }
-            ValidatedAtt::Linked {
-                old_id,
-                mime,
-                size_bytes,
-                local_uri,
-            } => {
-                if let Ok(ingested) = cas::register_linked(
-                    ctx.storage,
-                    ctx.device_id,
-                    &hlc_fn(),
-                    page_id,
-                    local_uri,
-                    mime,
-                    size_bytes,
-                ) {
-                    att_map.insert(old_id.to_string(), ingested.attachment.id);
-                }
-            }
-        }
+        let hlc_ts = hlc_fn();
+        let cas_ctx = cas::CasContext {
+            storage: ctx.storage,
+            cas: ctx.cas,
+            app_data_uri: ctx.app_data_uri,
+            device_id: ctx.device_id,
+            hlc_ts: &hlc_ts,
+        };
+        let ingested = cas::ingest_managed(&cas_ctx, page_id, mime, &data)?;
+        att_map.insert(old_id.to_string(), ingested.attachment.id);
+        managed_assets_imported = managed_assets_imported.saturating_add(1);
     }
 
     let mut pages_imported: u32 = 0;
@@ -1384,14 +1352,11 @@ pub fn import_ovnote(
                 }
                 Err(_) => blk.payload_json.clone(),
             };
-            // Archives carry no addresses: such cards keep their text but lead nowhere.
-            let no_source = blk.source_uri.is_none()
-                && matches!(blk.block_type.as_str(), "doc_ref" | "file")
-                && !blk.payload_json.contains("\"uri\"")
-                && !blk.payload_json.contains("\"sourceUri\"");
+            // Cards arrive without an address: they keep their text but lead nowhere.
+            let no_source = matches!(blk.block_type.as_str(), "doc_ref" | "file");
             let missing_att = no_source
                 || (!blk.attachment_ids.is_empty() && new_atts.is_empty())
-                || (blk.source_missing && new_atts.is_empty() && blk.source_uri.is_none());
+                || (blk.source_missing && new_atts.is_empty());
             upsert_blocks.push(CanvasBlockDto {
                 id: new_blk_id,
                 page_id: new_page_id.clone(),
@@ -1405,7 +1370,7 @@ pub fn import_ovnote(
                 attachment_ids: new_atts,
                 file_id: blk.file_id.clone(),
                 canonical_key: blk.canonical_key.clone(),
-                source_uri: blk.source_uri.clone(),
+                source_uri: None,
                 anchor_json: blk.anchor_json.clone(),
                 source_missing: missing_att,
                 fallback_text: blk.fallback_text.clone(),

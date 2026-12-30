@@ -23,6 +23,7 @@ pub(crate) const EVENT_DIRECTORY_CHANGED: &str = "omniview://directory-changed";
 pub(crate) const EVENT_DRAG_STATE: &str = "omniview://drag-state";
 pub(crate) const EVENT_CLOSE_REQUESTED: &str = "omniview://close-requested";
 pub(crate) const EVENT_QUIT_REQUESTED: &str = "omniview://quit-requested";
+pub(crate) const EVENT_QUIT_CANCELLED: &str = "omniview://quit-cancelled";
 pub(crate) const EVENT_SCREEN_SNAPSHOT_READY: &str = "omniview://screen-snapshot-ready";
 pub(crate) const EVENT_HANDOFF_COMMITTED: &str = "omniview://window-handoff-committed";
 

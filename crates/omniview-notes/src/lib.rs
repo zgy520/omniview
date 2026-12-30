@@ -3312,6 +3312,137 @@ mod tests {
     }
 
     #[test]
+    fn imported_archives_cannot_name_addresses_to_visit() {
+        use std::io::{Cursor, Read, Write};
+        const REMOTE: &str = "file://evil.example/share/x.txt";
+        let backend = Arc::new(MemBackend::default());
+        let svc = NotesService::new(
+            Arc::clone(&backend) as Arc<dyn NotesStoragePort>,
+            Arc::clone(&backend) as Arc<dyn NotesCasPort>,
+            ResourceUri::parse("file:///D:/appdata").unwrap(),
+            "dev-import".to_string(),
+            Arc::new(HlcClock::new("dev-import")),
+        );
+        let nb = svc
+            .create_notebook(NotesCreateNotebookArgs { title: "NB".into() })
+            .unwrap();
+        let sec = svc
+            .create_section(NotesCreateSectionArgs {
+                notebook_id: nb.id.clone(),
+                title: "S".into(),
+            })
+            .unwrap();
+        let page = svc
+            .create_page(NotesCreatePageArgs {
+                section_id: sec.id,
+                title: "P".into(),
+            })
+            .unwrap();
+        let good = "file:///D:/exports/good.ovnote";
+        svc.export_ovnote(NotesExportOvnoteArgs {
+            scope: omniview_core::NotesExportScope::Notebook,
+            target_id: nb.id,
+            output_uri: good.into(),
+        })
+        .unwrap();
+
+        // What a hand-made archive could say, which no export of ours does.
+        let block = |id: &str, kind: &str, payload: serde_json::Value, atts: &[&str]| {
+            serde_json::json!({
+                "id": id, "page_id": page.id, "block_type": kind,
+                "x": 0.0, "y": 0.0, "w": 100.0, "h": 100.0, "z_index": 1,
+                "payload_json": payload.to_string(), "attachment_ids": atts,
+                "file_id": null, "canonical_key": null, "source_uri": REMOTE,
+                "anchor_json": null, "source_missing": false, "fallback_text": null,
+                "schema_version": 2, "updated_at": 1,
+            })
+        };
+        let blocks = serde_json::json!([
+            block(
+                "b1",
+                "doc_ref",
+                serde_json::json!({ "title": "t", "sourceUri": REMOTE }),
+                &[]
+            ),
+            block(
+                "b2",
+                "file",
+                serde_json::json!({ "title": "t", "uri": REMOTE }),
+                &[]
+            ),
+            block(
+                "b3",
+                "video",
+                serde_json::json!({ "attachmentId": "far", "localUri": REMOTE }),
+                &["far"]
+            ),
+            block(
+                "b4",
+                "future.widget",
+                serde_json::json!({ "n": 1 }),
+                &["far"]
+            ),
+        ]);
+        let far = serde_json::json!({
+            "id": "far", "blake3_hash": "0", "mime": "video/mp4", "size_bytes": 1,
+            "storage_mode": NotesAttachmentMode::Linked, "archive_path": null, "local_uri": REMOTE,
+        });
+        let archive = backend
+            .read_full(&ResourceUri::parse(good).unwrap(), 1024 * 1024)
+            .unwrap();
+        let mut zin = zip::ZipArchive::new(Cursor::new(archive)).unwrap();
+        let mut zout = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for idx in 0..zin.len() {
+            let mut entry = zin.by_index(idx).unwrap();
+            let name = entry.name().to_string();
+            let mut data = Vec::new();
+            entry.read_to_end(&mut data).unwrap();
+            let mut json: serde_json::Value = serde_json::from_slice(&data).unwrap();
+            if name == "manifest.json" {
+                json["attachments"] = serde_json::json!([far]);
+            } else {
+                json["blocks"] = blocks.clone();
+            }
+            zout.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zout.write_all(json.to_string().as_bytes()).unwrap();
+        }
+        let evil = "file:///D:/exports/evil.ovnote";
+        backend
+            .write_atomic(
+                &ResourceUri::parse(evil).unwrap(),
+                &zout.finish().unwrap().into_inner(),
+            )
+            .unwrap();
+
+        let imported = svc
+            .import_ovnote(NotesImportOvnoteArgs {
+                input_uri: evil.into(),
+            })
+            .unwrap();
+        let snap = svc
+            .load_page(NotesLoadPageArgs {
+                page_id: imported.first_page_id.unwrap(),
+            })
+            .unwrap();
+        assert_eq!(snap.blocks.len(), 4);
+        for card in &snap.blocks {
+            assert_eq!(
+                svc.source_addresses(card).unwrap(),
+                Vec::<String>::new(),
+                "{} would be looked up when the page opens",
+                card.block_type
+            );
+            assert!(!serde_json::to_string(card).unwrap().contains("evil"));
+            assert!(
+                card.source_missing,
+                "{} asks to be relinked",
+                card.block_type
+            );
+        }
+    }
+
+    #[test]
     fn inline_image_in_text_block_exports_markdown_and_roundtrips_ovnote() {
         let backend = Arc::new(MemBackend::default());
         let app_data = ResourceUri::parse("file:///D:/appdata").unwrap();

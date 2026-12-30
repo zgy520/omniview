@@ -722,8 +722,12 @@ pub struct AppError {
 
 `editor_create_draft` 指定 `recoveryDraftId` 时以该 V1 WAL 为准，一次读取并核对 ID、版本、长度和内容指纹，恢复地址、标题、编码、行尾与原冲突基线。旧 WAL 缺基线时不能用当前磁盘状态补齐覆盖许可。摘要不是完整性证明，读取失败不删除 WAL。恢复与丢弃同一 ID 互斥。`editor_discard_recovery`、`editor_close_draft` 仍用小 JSON。SQLite 不变，旧 V1 无需迁移。
 
+**覆盖许可（P2-52）**：返回 `conflict` 时，会话记下本次展示的磁盘版本。其后 `forceOverwrite` 只替换这一版本，磁盘再次变化则重新返回 `conflict` 和新差异。当前文件尚未展示过冲突时，`forceOverwrite` 仍按原基线检查。另存到其他文件且未展示过冲突时，沿用系统对话框的覆盖确认。磁盘文件存在但读不出时返回 `reason: conflict_disk_unreadable`，不写入，也不返回空差异。
+
 <a id="notes-export-result"></a>
 **笔记导出结果（P2-45）**：`notes_export_ovnote` 与 `notes_export_markdown_dir` 返回的 `NotesExportResult` 必含 `missing_assets`，即笔记引用了、但既未写入导出也不是外部引用的附件数，同一附件只计一次。大于 0 时导出仍为成功，由界面提示。
+
+**归档导入（P2-52）**：`notes_import_ovnote` 忽略归档内的全部文件地址，来源卡片保留名称与摘录并标为缺失，链接的音视频不建立附件，均由用户重新关联。这类卡片没有旧地址，不经 `notes_relink_source`，而是由画布直接写入所选文件的地址，只影响这一张卡片。打开页面会检查来源，因此不能由归档决定访问哪些位置。
 
 <a id="canvas-delete-versions"></a>
 #### 独立分支画布删除前置条件（P2-31）
@@ -802,7 +806,8 @@ pub struct AppError {
 | 事件 | 方向 | 含义 |
 | :--- | :--- | :--- |
 | `omniview://close-requested` | 壳 → 主窗口 | 系统要求关闭主窗口（Alt+F4、任务栏）。由前端决定隐藏到托盘还是退出 |
-| `omniview://quit-requested` | 壳 → 主窗口 | 托盘“退出”。前端保存阅读状态后调用 `window_close`；2 秒内未完成则壳层直接退出 |
+| `omniview://quit-requested` | 壳 → 全部工作区窗口 | 托盘“退出”，或多窗口时的「文件 → 退出」。前端保存阅读状态后用 `window_report_quit_ready` 答复，全部同意才退出；2 秒内未完成且无窗口请求延后则壳层直接退出。已同意的窗口暂停输入，直到退出或取消 |
+| `omniview://quit-cancelled` | 壳 → 全部工作区窗口 | 任一窗口取消了协同退出。各窗口恢复输入，此前为退出选择「不保存」的内容重新标为未保存 |
 | `omniview://directory-changed` | 壳 → 登记监听的窗口 | 载荷为 `watchId`。连续改动合并约 400 ms，仅提示有变化，内容由前端重新读取快照取得 |
 | `omniview://screen-snapshot-ready` | 壳 → 遮罩窗口 | 新的冻结帧已就绪，载荷为递增序号 |
 | `omniview://snapshot-scroll-progress` | 壳 → 遮罩窗口 | `ScrollProgress = {state, manual, width, height, revision}`；`state` 为 `paused / running / at_end / full`，`revision` 在一次会话内递增。 |

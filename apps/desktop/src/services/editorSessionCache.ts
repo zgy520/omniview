@@ -29,6 +29,7 @@ export interface CachedEditorSession {
   mixedLineEndings?: boolean;
   normalizeLineEndings?: boolean;
   recoveryTimer?: number;
+  recoveryDeadline?: number;
   recoveryWrite?: Promise<void>;
   readContent?: () => string;
   revision?: number;
@@ -59,7 +60,7 @@ export interface CachedEditorSession {
   } | null;
   /** Bound while `LightweightTextEditor` is mounted; undefined while backgrounded. */
   mountedSave?: (forceOverwrite?: boolean) => Promise<boolean>;
-  mountedDiscard?: () => Promise<void>;
+  mountedSetDirty?: (dirty: boolean) => void;
   onSavedUri?: (uri: string, title: string, sizeBytes: number) => void;
 }
 
@@ -123,16 +124,24 @@ export function cancelRecovery(draftId: string): void {
   if (!entry) return;
   window.clearTimeout(entry.recoveryTimer);
   entry.recoveryTimer = undefined;
+  entry.recoveryDeadline = undefined;
 }
+
+/** Longest stretch of uninterrupted typing that a crash may cost. */
+const RECOVERY_MAX_WAIT_MS = 10_000;
 
 // The timer belongs to the draft, not the DOM surface. Hidden drafts read the
 // cached buffer, while visible drafts only materialize text at the deadline.
 export function scheduleDraftRecovery(draftId: string, delay = 2500): void {
   const entry = sessions.get(draftId);
   if (!entry) return;
+  // Every keystroke restarts the delay, but never past the deadline of the first unwritten one.
+  const deadline = entry.recoveryDeadline ?? Date.now() + RECOVERY_MAX_WAIT_MS;
   cancelRecovery(draftId);
+  entry.recoveryDeadline = deadline;
   entry.recoveryTimer = window.setTimeout(() => {
     entry.recoveryTimer = undefined;
+    entry.recoveryDeadline = undefined;
     if (!entry.dirty || sessions.get(draftId) !== entry) return;
     if (entry.saving) {
       scheduleDraftRecovery(draftId, delay);
@@ -148,7 +157,7 @@ export function scheduleDraftRecovery(draftId: string, delay = 2500): void {
     }).catch((error) => {
       bgSaveFailureHandler?.({ docId: entry.docId, draftId, uri: entry.uri, reason: 'error', error });
     });
-  }, delay);
+  }, Math.max(0, Math.min(delay, deadline - Date.now())));
 }
 
 function bindDirtyGuard(entry: CachedEditorSession): void {
@@ -223,17 +232,23 @@ function bindDirtyGuard(entry: CachedEditorSession): void {
         entry.saving = false;
       }
     },
+    // The draft itself is closed with its view. Closing it here would leave an editor that can
+    // no longer save whenever the reload, encoding change or quit that asked falls through.
     discard: async () => {
-      if (entry.mountedDiscard) {
-        await entry.mountedDiscard();
-        return;
-      }
-      entry.dirty = false;
-      notifyDirtyGuardChanged();
+      const setDirty = (dirty: boolean) => {
+        entry.dirty = dirty;
+        entry.mountedSetDirty?.(dirty);
+        notifyDirtyGuardChanged();
+      };
+      setDirty(false);
       cancelRecovery(entry.draftId);
       await entry.recoveryWrite;
       await editorClient.discardRecovery(entry.draftId).catch(() => {});
-      await editorClient.closeDraft(entry.draftId).catch(() => {});
+      return () => {
+        if (sessions.get(entry.draftId) !== entry) return;
+        setDirty(true);
+        scheduleDraftRecovery(entry.draftId, 0);
+      };
     },
   });
   guardCleanups.set(entry.draftId, unreg);

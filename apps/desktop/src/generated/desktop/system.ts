@@ -146,6 +146,7 @@ export const DESKTOP_EVENTS = {
   dragState: "omniview://drag-state",
   closeRequested: "omniview://close-requested",
   quitRequested: "omniview://quit-requested",
+  quitCancelled: "omniview://quit-cancelled",
   handoffCommitted: "omniview://window-handoff-committed",
 } as const;
 
@@ -158,5 +159,6 @@ export type DesktopEventPayloadMap = {
   "omniview://drag-state": boolean;
   "omniview://close-requested": null;
   "omniview://quit-requested": null;
+  "omniview://quit-cancelled": null;
   "omniview://window-handoff-committed": PendingHandoff;
 };

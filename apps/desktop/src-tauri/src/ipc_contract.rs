@@ -45,8 +45,8 @@ use crate::snapshot::{
 use crate::state::{
     remove_attachment_temp_dirs, OsFileDropPayload, EVENT_CLOSE_REQUESTED, EVENT_DIRECTORY_CHANGED,
     EVENT_DRAG_STATE, EVENT_ENGINE_EVENT, EVENT_EXPLORER_PREVIEW_URI, EVENT_HANDOFF_COMMITTED,
-    EVENT_OPEN_EXTERNAL_URI, EVENT_OS_FILE_DROP, EVENT_QUIT_REQUESTED, EVENT_SCREEN_SNAPSHOT_READY,
-    SNAPSHOT_HOTKEY_PREF_KEY,
+    EVENT_OPEN_EXTERNAL_URI, EVENT_OS_FILE_DROP, EVENT_QUIT_CANCELLED, EVENT_QUIT_REQUESTED,
+    EVENT_SCREEN_SNAPSHOT_READY, SNAPSHOT_HOTKEY_PREF_KEY,
 };
 use crate::tray::TrayLabels;
 use crate::update_check::{UpdateCheckResult, UpdateCheckStatus};
@@ -422,7 +422,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
         NOTES_PICK_EXPORT_OVNOTE_URI_COMMAND,
     );
     let system_events = format!(
-        "export const DESKTOP_EVENTS = {{\n  engineEvent: {:?},\n  openExternalUri: {:?},\n  osFileDrop: {:?},\n  explorerPreviewUri: {:?},\n  directoryChanged: {:?},\n  dragState: {:?},\n  closeRequested: {:?},\n  quitRequested: {:?},\n  handoffCommitted: {:?},\n}} as const;\n\nexport type DesktopEventPayloadMap = {{\n  {:?}: {};\n  {:?}: {};\n  {:?}: {};\n  {:?}: {};\n  {:?}: {};\n  {:?}: {};\n  {:?}: {};\n  {:?}: {};\n  {:?}: {};\n}};\n",
+        "export const DESKTOP_EVENTS = {{\n  engineEvent: {:?},\n  openExternalUri: {:?},\n  osFileDrop: {:?},\n  explorerPreviewUri: {:?},\n  directoryChanged: {:?},\n  dragState: {:?},\n  closeRequested: {:?},\n  quitRequested: {:?},\n  quitCancelled: {:?},\n  handoffCommitted: {:?},\n}} as const;\n\nexport type DesktopEventPayloadMap = {{\n  {:?}: {};\n  {:?}: {};\n  {:?}: {};\n  {:?}: {};\n  {:?}: {};\n  {:?}: {};\n  {:?}: {};\n  {:?}: {};\n  {:?}: {};\n  {:?}: {};\n}};\n",
         EVENT_ENGINE_EVENT,
         EVENT_OPEN_EXTERNAL_URI,
         EVENT_OS_FILE_DROP,
@@ -431,6 +431,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
         EVENT_DRAG_STATE,
         EVENT_CLOSE_REQUESTED,
         EVENT_QUIT_REQUESTED,
+        EVENT_QUIT_CANCELLED,
         EVENT_HANDOFF_COMMITTED,
         EVENT_ENGINE_EVENT,
         "EngineEvent",
@@ -447,6 +448,8 @@ fn outputs() -> BTreeMap<&'static str, String> {
         EVENT_CLOSE_REQUESTED,
         <()>::name(&cfg),
         EVENT_QUIT_REQUESTED,
+        <()>::name(&cfg),
+        EVENT_QUIT_CANCELLED,
         <()>::name(&cfg),
         EVENT_HANDOFF_COMMITTED,
         PendingHandoff::name(&cfg),
@@ -1558,6 +1561,10 @@ fn dispatch(
                     },
                     {
                         "channel": EVENT_QUIT_REQUESTED,
+                        "payload": Value::Null,
+                    },
+                    {
+                        "channel": EVENT_QUIT_CANCELLED,
                         "payload": Value::Null,
                     },
                 ]

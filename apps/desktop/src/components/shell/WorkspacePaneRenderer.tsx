@@ -1,6 +1,7 @@
 import { Suspense, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { deferPanel } from '../DeferredPanel';
+import { ErrorBoundary, ViewCrashed } from '../ErrorBoundary';
 import { SplitPaneContainer } from '../SplitPaneContainer';
 import { WakeErrorPlaceholder } from '../ShellErrorBanner';
 import { ImageCompareBar } from '../image/ImageCompareBar';
@@ -137,27 +138,37 @@ export function WorkspacePaneRenderer({
     tab: DirectoryTab,
     pane: 'primary' | 'secondary' = 'primary',
   ) => (
-    <ExplorerView
-      key={tab.viewId}
-      viewId={tab.viewId}
-      uri={tab.uri}
-      locale={locale}
-      isFocusedPane={!explorerSplit || focusedPane === pane}
-      onNavigate={onNavigateDirectory}
-      lockedRootUri={tab.lockedRootUri ?? null}
-      onOpenDirectory={onOpenDirectory}
-      onOpenInSplit={onOpenInSplit}
-      onOpenWithDefaultApp={viewerCallbacks.onOpenWithDefaultApp}
-      onCompareSelected={onCompareSelected}
-      locateKey={locateRequest?.viewId === tab.viewId ? locateRequest.key : null}
-      locateSeq={locateRequest?.viewId === tab.viewId ? locateRequest.seq : 0}
-      onOpenBackground={(uri, kind) => {
-        if (kind === 'directory') onOpenDirectoryInBackground(uri);
-        else onOpenDocumentInBackground(uri, { viewId: tab.viewId, uri: tab.uri });
-      }}
-      onEditDocument={onEditDocument}
-      onOpenDocument={onOpenDocument}
-    />
+    <ErrorBoundary
+      resetKey={tab.viewId}
+      fallback={(retry) => (
+        <ViewCrashed
+          title={pane === 'primary' ? primaryPaneTitle : secondaryPaneTitle}
+          onRetry={retry}
+        />
+      )}
+    >
+      <ExplorerView
+        key={tab.viewId}
+        viewId={tab.viewId}
+        uri={tab.uri}
+        locale={locale}
+        isFocusedPane={!explorerSplit || focusedPane === pane}
+        onNavigate={onNavigateDirectory}
+        lockedRootUri={tab.lockedRootUri ?? null}
+        onOpenDirectory={onOpenDirectory}
+        onOpenInSplit={onOpenInSplit}
+        onOpenWithDefaultApp={viewerCallbacks.onOpenWithDefaultApp}
+        onCompareSelected={onCompareSelected}
+        locateKey={locateRequest?.viewId === tab.viewId ? locateRequest.key : null}
+        locateSeq={locateRequest?.viewId === tab.viewId ? locateRequest.seq : 0}
+        onOpenBackground={(uri, kind) => {
+          if (kind === 'directory') onOpenDirectoryInBackground(uri);
+          else onOpenDocumentInBackground(uri, { viewId: tab.viewId, uri: tab.uri });
+        }}
+        onEditDocument={onEditDocument}
+        onOpenDocument={onOpenDocument}
+      />
+    </ErrorBoundary>
   );
 
   const renderTabViewer = (tabItem: DocOpenResponse, showUnavailableCard: boolean, autoFocus = true) => {
@@ -201,25 +212,43 @@ export function WorkspacePaneRenderer({
       </div>
     );
 
-    return renderWorkspaceView(
-      {
-        tab: tabItem,
-        viewId,
-        autoFocus,
-        editingSession: editingSessions[tabItem.doc_id] ?? null,
-        editorJumpRequest: editorJumpRequests[tabItem.doc_id] ?? null,
-        viewerCallbacks,
-        onRequestEdit,
-        onExitEditMode,
-        onReloadedEditSession,
-        onSavedEditUri,
-        onLocateInExplorer,
-        onOpenUriForEdit,
-        onJumpToCanvasRef,
-        onOpenNotesCanvas,
-        onUpdateTab,
-      },
-      fallbackUnavailable,
+    const editing = editingSessions[tabItem.doc_id] ?? null;
+    const hasFile = tabItem.uri.startsWith('file:');
+    return (
+      <ErrorBoundary
+        resetKey={`${tabItem.doc_id}:${editing?.draft_id ?? ''}`}
+        fallback={(retry) => (
+          <ViewCrashed
+            title={tabItem.metadata.title}
+            onRetry={retry}
+            onOpenWithDefaultApp={
+              hasFile ? () => viewerCallbacks.onOpenWithDefaultApp(tabItem.uri) : undefined
+            }
+            onClose={() => viewerCallbacks.onCloseTab(tabItem.doc_id)}
+          />
+        )}
+      >
+        {renderWorkspaceView(
+          {
+            tab: tabItem,
+            viewId,
+            autoFocus,
+            editingSession: editing,
+            editorJumpRequest: editorJumpRequests[tabItem.doc_id] ?? null,
+            viewerCallbacks,
+            onRequestEdit,
+            onExitEditMode,
+            onReloadedEditSession,
+            onSavedEditUri,
+            onLocateInExplorer,
+            onOpenUriForEdit,
+            onJumpToCanvasRef,
+            onOpenNotesCanvas,
+            onUpdateTab,
+          },
+          fallbackUnavailable,
+        )}
+      </ErrorBoundary>
     );
   };
 

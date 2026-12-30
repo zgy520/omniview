@@ -41,6 +41,10 @@ export interface CanvasBlockRenderContext {
     mime: string,
     title: string,
   ) => Promise<{ attachmentId: string } | null>;
+  /** A pasted picture that was stored only after the text edit had ended. */
+  onInlineImageAfterEdit?: (attachmentId: string) => void;
+  /** Work that a page switch or close has to wait for. */
+  onTrackImport?: (work: Promise<void>) => void;
   onRequestInsertMedia?: () => void;
   onRequestInsertLink?: () => void;
   onOpenUri?: (uri: string) => void;
@@ -181,6 +185,8 @@ registerCanvasBlock({
       onExportToFile={ctx.onExportTextToFile}
       onAutoHeight={ctx.onAutoHeight}
       onPasteInlineImage={ctx.onPasteInlineImage}
+      onInlineImageAfterEdit={ctx.onInlineImageAfterEdit}
+      onTrackImport={ctx.onTrackImport}
       onTextTooLarge={ctx.onTextTooLarge}
       onOpenLightbox={(url, caption) => ctx.onOpenLightbox(url, caption, 0)}
       onRequestInsertMedia={ctx.onRequestInsertMedia}

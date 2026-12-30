@@ -104,6 +104,8 @@ export interface RichTextBlockProps {
     mime: string,
     title: string,
   ) => Promise<{ attachmentId: string } | null>;
+  onInlineImageAfterEdit?: (attachmentId: string) => void;
+  onTrackImport?: (work: Promise<void>) => void;
   onOpenLightbox?: (url: string, caption: string) => void;
   onRequestInsertMedia?: () => void;
   onRequestInsertLink?: () => void;
@@ -770,6 +772,8 @@ export function RichTextBlock({
   onAutoHeight,
   onTextTooLarge,
   onPasteInlineImage,
+  onInlineImageAfterEdit,
+  onTrackImport,
   onOpenLightbox,
   onRequestInsertMedia,
   onRequestInsertLink,
@@ -2559,7 +2563,7 @@ export function RichTextBlock({
                 const sel = window.getSelection();
                 let after: ChildNode | null =
                   el && sel ? (findDirectChild(el, sel.anchorNode) as ChildNode | null) : null;
-                void (async () => {
+                const land = async () => {
                   for (const image of images) {
                     const bytes = new Uint8Array(await image.arrayBuffer());
                     const res = await onPasteInlineImage(
@@ -2569,7 +2573,11 @@ export function RichTextBlock({
                     );
                     if (!res) return;
                     const targetRoot = editorRef.current;
-                    if (!targetRoot) return;
+                    if (!targetRoot) {
+                      // Clicking elsewhere ended the edit meanwhile. The block still gets its picture.
+                      onInlineImageAfterEdit?.(res.attachmentId);
+                      continue;
+                    }
                     const fig = createInlineImageFigure(
                       document,
                       res.attachmentId,
@@ -2589,7 +2597,10 @@ export function RichTextBlock({
                     placeCaretAtStart(nextP);
                     syncDomToPayload(true);
                   }
-                })();
+                };
+                const work = land();
+                if (onTrackImport) onTrackImport(work);
+                else void work;
                 return;
               }
               return; // Empty ephemeral spot: let CanvasViewportStage create a standalone image block.
