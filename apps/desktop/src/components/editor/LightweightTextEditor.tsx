@@ -1347,29 +1347,23 @@ export function LightweightTextEditor({
       onSavedUri,
     });
     const mountedSave = (forceOverwrite = false) => handleSaveRef.current(forceOverwrite);
-    const mountedDiscard = async () => {
-      clearRecoveryTimer();
-      dirtyRef.current = false;
-      setDirty(false);
-      updateEditorSessionCache(draftId, { dirty: false });
-      notifyDirtyGuardChanged();
-      await getEditorSessionCache(draftId)?.recoveryWrite;
-      await editorClient.discardRecovery(draftId).catch(() => {});
-      await editorClient.closeDraft(draftId).catch(() => {});
+    const mountedSetDirty = (next: boolean) => {
+      dirtyRef.current = next;
+      setDirty(next);
     };
     updateEditorSessionCache(draftId, {
       viewId,
       docId: docId ?? -1,
       readContent: currentContent,
       mountedSave,
-      mountedDiscard,
+      mountedSetDirty,
       onSavedUri,
     });
     return () => {
       updateEditorSessionCache(draftId, {
         readContent: undefined,
         mountedSave: undefined,
-        mountedDiscard: undefined,
+        mountedSetDirty: undefined,
       });
     };
   }, [clearRecoveryTimer, currentContent, docId, draftId, onSavedUri, viewId]);
@@ -1595,9 +1589,11 @@ export function LightweightTextEditor({
       if (!targetUri || missingRef.current || !onReloadedSession) return;
       setMoreMenuOpen(false);
       setReopenEncodingOpen(false);
+      let restoreDiscarded = () => {};
       if (dirtyRef.current) {
         const decision = await confirmCloseViewsDetailed([viewId], 'tab');
         if (!decision.proceed) return;
+        restoreDiscarded = decision.restore;
       }
       setSaving(true);
       setSaveError(null);
@@ -1613,6 +1609,7 @@ export function LightweightTextEditor({
         clearRecoveryTimer();
         onReloadedSession(fresh);
       } catch (err) {
+        restoreDiscarded();
         const norm = normalizeAppError(err);
         setSaveError(t(appErrorI18nKey(norm), norm.params));
       } finally {

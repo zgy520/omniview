@@ -10,6 +10,7 @@ import { useTranslation } from 'react-i18next';
 import { deferDialog } from './components/DeferredPanel';
 import { CommandPalette } from './components/CommandPalette';
 import { DirtyCloseDialog } from './components/DirtyCloseDialog';
+import { QuitHoldOverlay } from './components/QuitHoldOverlay';
 import { EditorRecoveryBanner } from './components/EditorRecoveryBanner';
 import { ExternalChangeBanner } from './components/ExternalChangeBanner';
 import { HomeLaunchpad } from './components/home/HomeLaunchpad';
@@ -1448,6 +1449,7 @@ export function App({ initialLocale, initialThemePref }: AppProps) {
             }}
           />
         )}
+        <QuitHoldOverlay />
       </div>
     </ShellSlotsProvider>
     </FileFavorites.Provider>

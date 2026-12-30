@@ -206,6 +206,10 @@ describe('desktop system platform commands & shell events through Rust sandbox b
     const u5 = await systemClient.onQuitRequested(() => {
       quitCount += 1;
     });
+    let cancelCount = 0;
+    await systemClient.onQuitCancelled(() => {
+      cancelCount += 1;
+    });
     const changed: string[] = [];
     const u6 = await systemClient.onDirectoryChanged((id) => changed.push(id));
 
@@ -228,6 +232,7 @@ describe('desktop system platform commands & shell events through Rust sandbox b
     expect(dragStates).toEqual([true]);
     expect(closeCount).toBe(1);
     expect(quitCount).toBe(1);
+    expect(cancelCount).toBe(1);
 
     u1();
     u2();

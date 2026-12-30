@@ -23,7 +23,7 @@ import {
 } from '../services/editorSessionCache';
 import { DEFAULT_EDITOR_PREFS, updateEditorPrefs } from '../services/phase2Prefs';
 import {
-  confirmCloseViewsExcluding,
+  confirmCloseViewsDetailed,
   resetDirtyGuardRegistryForTests,
   setDirtyPromptResolver,
 } from '../utils/dirtyGuardRegistry';
@@ -371,7 +371,7 @@ describe('Package 2: O3 print, O4 mixed EOL & reopen encoding, O7 recovery list,
     expect(recovered()).toEqual(new Set(['stable']));
     const prompt = vi.fn().mockResolvedValue('cancel');
     setDirtyPromptResolver(prompt);
-    expect(await confirmCloseViewsExcluding(recovered(), 'quit')).toBe(false);
+    expect((await confirmCloseViewsDetailed('all', 'quit', recovered())).proceed).toBe(false);
     expect(prompt.mock.calls[0]![0].map((item: { viewId: string }) => item.viewId))
       .toEqual(['edited', 'failed', 'replaced', 'new']);
     stable.revision = 2;

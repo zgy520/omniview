@@ -15,6 +15,7 @@ import {
   holdSiblingWindow,
 } from '../components/image/imageDirectoryCache';
 import { useAppStore } from '../store/appStore';
+import { registerDirtyGuard } from '../utils/dirtyGuardRegistry';
 import { wholeDirectory } from './support/imageSiblings';
 
 function makeDoc(docId: number, uri: string, title: string, viewerKind = 'text'): DocOpenResponse {
@@ -275,6 +276,92 @@ describe('tray residency: closing hides the window, quitting ends the app', () =
       runtime.mockRestore();
       removeEditorSessionCache(entry.draftId);
       await updateEditorPrefs({ preserveDraftsOnExit: false });
+    }
+  });
+
+  it('holds input after agreeing to quit and takes the discard back when a peer cancels', async () => {
+    let quit!: () => void;
+    let cancelled!: () => void;
+    vi.spyOn(engineClient, 'onQuitRequested').mockImplementation(async (handler) => {
+      quit = handler;
+      return () => {};
+    });
+    vi.spyOn(engineClient, 'onQuitCancelled').mockImplementation(async (handler) => {
+      cancelled = handler;
+      return () => {};
+    });
+    vi.spyOn(engineClient, 'prefsSet').mockResolvedValue();
+    vi.spyOn(engineClient, 'workspaceSave').mockResolvedValue(true);
+    vi.spyOn(engineClient, 'trayDeferQuit').mockResolvedValue();
+    const report = vi.spyOn(engineClient, 'windowReportQuitReady').mockResolvedValue(true);
+    const write = vi.spyOn(editorClient, 'writeRecovery').mockResolvedValue();
+    vi.spyOn(editorClient, 'discardRecovery').mockResolvedValue();
+    const closeDraft = vi.spyOn(editorClient, 'closeDraft').mockResolvedValue();
+    useAppStore.getState().openTab(makeDoc(1, 'file:///note.txt', 'note.txt'));
+    await renderShell();
+    const runtime = vi.spyOn(transport, 'isTauriRuntime').mockReturnValue(true);
+    const entry = initEditorSessionCache({
+      draftId: 'hold', viewId: 'hold-view', docId: -1, content: 'mine', title: 'draft', uri: null,
+      encoding: 'utf8', lineEnding: 'lf', dirty: true, missing: false, savedAny: false,
+      wordWrap: false, fontSize: 13, mdPreviewOpen: false, autoSave: false, revision: 1,
+    });
+    try {
+      act(quit);
+      fireEvent.click(await screen.findByTestId('dirty-close-discard'));
+      await waitFor(() => expect(report).toHaveBeenCalledWith(true));
+      const hold = screen.getByTestId('quit-hold');
+      expect(hold).toHaveAttribute('aria-modal', 'true');
+      await waitFor(() => expect(hold.contains(document.activeElement)).toBe(true));
+      expect(entry.dirty).toBe(false);
+
+      act(cancelled);
+      await waitFor(() => expect(screen.queryByTestId('quit-hold')).toBeNull());
+      expect(entry.dirty).toBe(true);
+      expect(closeDraft).not.toHaveBeenCalled();
+      await waitFor(() => expect(write).toHaveBeenCalledWith(expect.objectContaining({ content: 'mine' })));
+
+      // This window can call it off as well.
+      act(quit);
+      fireEvent.click(await screen.findByTestId('dirty-close-discard'));
+      fireEvent.click(await screen.findByTestId('quit-hold-cancel'));
+      expect(report).toHaveBeenLastCalledWith(false);
+      expect(entry.dirty).toBe(true);
+    } finally {
+      runtime.mockRestore();
+      removeEditorSessionCache(entry.draftId);
+    }
+  });
+
+  it('does not agree to quit while a canvas has become dirty again', async () => {
+    let quit!: () => void;
+    vi.spyOn(engineClient, 'onQuitRequested').mockImplementation(async (handler) => {
+      quit = handler;
+      return () => {};
+    });
+    let quitting = false;
+    let canvasDirty = false;
+    vi.spyOn(engineClient, 'prefsSet').mockResolvedValue();
+    vi.spyOn(engineClient, 'workspaceSave').mockImplementation(async () => {
+      canvasDirty = quitting;
+      return true;
+    });
+    const report = vi.spyOn(engineClient, 'windowReportQuitReady').mockResolvedValue(true);
+    useAppStore.getState().openTab(makeDoc(1, 'file:///note.txt', 'note.txt'));
+    await renderShell();
+    const runtime = vi.spyOn(transport, 'isTauriRuntime').mockReturnValue(true);
+    const unregister = registerDirtyGuard({
+      viewId: 'canvas-view', isDirty: () => canvasDirty, getTitle: () => 'Page',
+    });
+    try {
+      quitting = true;
+      act(quit);
+      await waitFor(() => expect(report).toHaveBeenCalled());
+      expect(report).toHaveBeenCalledTimes(1);
+      expect(report).toHaveBeenCalledWith(false);
+      expect(screen.queryByTestId('quit-hold')).toBeNull();
+    } finally {
+      runtime.mockRestore();
+      unregister();
     }
   });
 

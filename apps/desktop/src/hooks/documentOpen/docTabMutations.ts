@@ -64,9 +64,11 @@ export async function reloadTabDocument(
   const activeEdit = ctx.editingSessionsRef?.current[docId];
   if (activeEdit) {
     const viewId = useAppStore.getState().viewBindings[docId]?.viewId;
+    let restoreDiscarded = () => {};
     if (viewId && hasDirtyViews([viewId])) {
       const decision = await confirmCloseViewsDetailed([viewId], 'tab');
       if (!decision.proceed) return false;
+      restoreDiscarded = decision.restore;
     }
     ctx.reloadingDocIdsRef.current.add(docId);
     try {
@@ -79,6 +81,7 @@ export async function reloadTabDocument(
       ctx.clearShellErrorsForUri(target.uri);
       return true;
     } catch (err) {
+      restoreDiscarded();
       ctx.setLastError({ ...normalizeAppError(err), uri: target.uri, docId, retryKind: 'reload' });
       return false;
     } finally {

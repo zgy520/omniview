@@ -364,6 +364,16 @@ export const systemClient = {
     });
   },
 
+  /** Fires in every window when one of them calls a coordinated quit off. */
+  async onQuitCancelled(handler: () => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) {
+      return () => {};
+    }
+    return listenDesktopEvent(DESKTOP_EVENTS.quitCancelled, () => {
+      handler();
+    });
+  },
+
   /** Fires on the source window when a detached secondary window confirms handoff (ADR-016). */
   async onHandoffCommitted(handler: (handoff: PendingHandoff) => void): Promise<UnlistenFn> {
     if (!isTauriRuntime()) {

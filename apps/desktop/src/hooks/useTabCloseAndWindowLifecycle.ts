@@ -7,7 +7,6 @@ import { revokeRemoteImageConsent } from '../components/text/utils/remoteImages'
 import { engineClient } from '../services/engineClient';
 import {
   flushAllDirtyEditorRecoveries,
-  getDirtyEditorViewIds,
   getEditorSessionCache,
 } from '../services/editorSessionCache';
 import { getEditorPrefs } from '../services/phase2Prefs';
@@ -27,10 +26,11 @@ import { normalizeAppError } from '../utils/appError';
 import {
   confirmCloseViews,
   confirmCloseViewsDetailed,
-  confirmCloseViewsExcluding,
   hasDirtyViews,
+  hasDirtyViewsExcluding,
 } from '../utils/dirtyGuardRegistry';
 import { isPreviewTab } from '../utils/explorerPreview';
+import { holdForQuit, releaseQuitHold } from '../utils/quitHold';
 import { withDeadline } from '../utils/startup';
 import { flushAllViewerStates, flushViewerState } from '../utils/viewerFlush';
 import { defaultWindowHandoffGuard } from '../utils/windowHandoff';
@@ -288,8 +288,11 @@ export function useTabCloseAndWindowLifecycle({
         if (coordinated) return;
       }
       closingWindowRef.current = true;
+      let restoreDiscarded = () => {};
       const cancelQuit = () => {
         closingWindowRef.current = false;
+        releaseQuitHold();
+        restoreDiscarded();
         if (fromNativeEvent) void engineClient.windowReportQuitReady(false).catch(() => {});
       };
       let recoveredViews: (() => ReadonlySet<string>) | undefined;
@@ -299,23 +302,31 @@ export function useTabCloseAndWindowLifecycle({
         if (getEditorPrefs().preserveDraftsOnExit) {
           recoveredViews = await flushAllDirtyEditorRecoveries();
         }
-        const ok = recoveredViews
-          ? await confirmCloseViewsExcluding(recoveredViews(), 'quit')
-          : await confirmCloseViews('all', 'quit');
-        if (!ok) return cancelQuit();
+        const decision = await confirmCloseViewsDetailed('all', 'quit', recoveredViews?.());
+        if (!decision.proceed) return cancelQuit();
+        restoreDiscarded = decision.restore;
       }
       await saveStateBeforeLeaving();
+      const waitsForPeers = fromNativeEvent && isTauriRuntime();
+      if (waitsForPeers) {
+        // The app exits once every window has agreed, so nothing may change here after the check
+        // below. Holding moves the focus: let what that commits arrive first.
+        holdForQuit(restoreDiscarded);
+        restoreDiscarded = () => {};
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+      }
       // Another prompt or workspace persistence may have yielded to new input.
-      const current = recoveredViews?.();
-      if (getDirtyEditorViewIds().some((id) => !current?.has(id))) return cancelQuit();
-      if (fromNativeEvent && isTauriRuntime()) {
+      if (hasDirtyViewsExcluding(recoveredViews?.() ?? new Set())) return cancelQuit();
+      if (waitsForPeers) {
         // A peer may already have cancelled. Never close this window independently.
-        await engineClient.windowReportQuitReady(true).catch(() => {});
+        const coordinated = await engineClient.windowReportQuitReady(true).catch(() => false);
         closingWindowRef.current = false;
+        if (!coordinated) releaseQuitHold();
         return;
       }
       await engineClient.windowClose().catch(() => {
         closingWindowRef.current = false;
+        restoreDiscarded();
       });
     },
     [closingWindowRef, saveStateBeforeLeaving],
@@ -383,11 +394,13 @@ export function useTabCloseAndWindowLifecycle({
   const handleWindowClose = useCallback(async () => {
     if (closingWindowRef.current) return;
     if (isSecondaryWindow) {
-      if (hasDirtyViews('all') && !(await confirmCloseViews('all', 'window'))) return;
+      const decision = await confirmCloseViewsDetailed('all', 'window');
+      if (!decision.proceed) return;
       closingWindowRef.current = true;
       await saveStateBeforeLeaving();
       await engineClient.windowClose().catch(() => {
         closingWindowRef.current = false;
+        decision.restore();
       });
       return;
     }
@@ -444,7 +457,8 @@ export function useTabCloseAndWindowLifecycle({
       closingWindowRef.current = false;
       return;
     }
-    if (hasDirtyViews('all') && !(await confirmCloseViews('all', 'window'))) {
+    const decision = await confirmCloseViewsDetailed('all', 'window');
+    if (!decision.proceed) {
       setTrayHibernated(false);
       closingWindowRef.current = false;
       return;
@@ -453,6 +467,7 @@ export function useTabCloseAndWindowLifecycle({
     // No tray icon to come back from: close for real.
     await engineClient.windowClose().catch(() => {
       closingWindowRef.current = false;
+      decision.restore();
     });
   }, [
     closePrefReadyRef,
