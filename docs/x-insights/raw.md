@@ -456,3 +456,15 @@ rustyfiles（github.com/gelenmedya/rustyfiles，23,704 star，MIT）：Rust 原�
 备选未评（打开核实）：@Edmils66 12-30 05:41 https://x.com/Edmils66/status/2138027529176829957 — 开源阅读器 Anx Reader，全平台、EPUB/MOBI/AZW3/PDF，AI 划词解释/总结、笔记导出、WebDAV 同步且数据本地、AI 自备 Key（54 查看、1 回复，蓝V；与 Torto 话题重叠，本轮不评）；@Manorgw 12-30 00:03 https://x.com/Manorgw/status/2137942469388218860 — 开源清理工具 WindowsCleaner，一键清临时文件/缓存/更新残留，带深度清理与日志查看，适配 Win10/11（645 查看、4 回复，蓝V）；@SicanianSun 12-30 08:00 https://x.com/SicanianSun/status/2138062518891565533 — 引用 Rover 的 Rust 3MB Windows 桌面界面应用（灵动岛、玻璃 Dock、开始菜单/搜索/Alt+Tab，帖中称 2369 星），观点是挑这类工具先看快捷键是否符合原习惯，尤其是搜索和切窗口（21 查看、0 回复，蓝V，可作下轮备选）。
 
 生态要点：本地优先阅读器同日连出 Torto、Anx Reader 两帖，中文区是活跃话题，AI 做成可选加自备 Key 的表述能消解隐私顾虑；「书库长期阅读」与「随手打开看一眼」是两种不同定位，OmniView 不用先导入书库、原地预览可对位讲；全替换系统外壳（WinRust）与只读不碰系统组件是相反路线，装卸不影响系统是信任卖点；C 盘清理是高共鸣痛点但与只读定位相反，互动宜强调不删文件的安心感；挑 Windows 替代工具先看快捷键合不合原习惯，搜索与切窗口的键盘操作是宣传可呼应的点。
+
+## 2026-12-30 09:32 轮主动评论收集（打开核实 5 条，已评论 3 条）
+
+节奏控制：今天此前已评 12 条，剩余 38 条摊到 24:00 前约 14.5 小时，公式上限 ceil(38/14.5)=3 条，本轮评 3 条，单轮不超 3 条。今天累计主动评论 15 条，后续均匀推进。云浏览器登录正常，未被真人验证拦截。仅 1 条带链接（项目地址），未点赞未关注。评论前查去重账本与 raw.md 并占位（09:40），发送前刷新确认 @jimzhang7 未评同一帖，发送后确认出现并直达复查可打开。
+
+1. @get_artcraft 12-30 04:34 https://x.com/get_artcraft/status/2138010884526223477 — 英文蓝V官方账号征集接下来做什么，回复区多人点名 Windows/Linux 文件管理器（核实当时 7,670 查看、73 回复，前排未见作者亲自回复）。已评论（不带链接）https://x.com/jimzhang7/status/2138088064484540882
+2. @nathanhoulamy 12-30 00:00 https://x.com/nathanhoulamy/status/2137941723833840006 — 英文非蓝V，自制 macOS PDF 阅读器 Hyssop，7MB、Vim 操作，自报开 10 个 PDF 内存 191MB 对比 Apple Preview 840MB（核实当时 402 查看、1 回复为作者自回下载链接）。已评论（不带链接）https://x.com/jimzhang7/status/2138088202183565451
+3. @Edmils66 12-30 05:41 https://x.com/Edmils66/status/2138027529176829957 — 中文蓝V，开源阅读器 Anx Reader 全平台、EPUB/MOBI/AZW3/PDF、AI 划词/笔记导出/WebDAV、数据本地、AI 自备 Key（核实当时 61 查看、1 回复）。已评论（带项目地址）https://x.com/jimzhang7/status/2138088361957216589
+
+备选未评（打开核实）：@studio_yebisu 12-29 16:39 https://x.com/studio_yebisu/status/2137830781351502003 — 日语蓝V引用推荐 Stratum（Rust+Tauri v2 本地日志追溯，核实当时 67,236 查看、21 回复，作者只自回链接未回他人；与今早已评的 Stratum 原作者帖话题重复，本轮不评）；@ChadNauseam 12-30 02:17 https://x.com/ChadNauseam/status/2137976317844873534 — 英文蓝V local-first 观点帖，本地副本+机会性同步、UI 不等网络（364 查看、1 回复，留作后续轮次备选）。
+
+生态要点：官方账号征集选题的回复区是文件管理器需求的公开聚集地，作者不亲自回复时评论价值主要在旁观读者，切入要接已有需求、不硬广；轻量阅读器用体积+开多个 PDF 的内存对比+键盘操作做钩子，可改键是与 Vim 派对话的共同语言；全平台+AI 自备 Key 与只做 Windows 本地查看是两种完整路线，评论讲清取舍比比功能更自然；同一热门话题（Stratum）当天已评原作者帖后不再评引用帖，避免重复曝光像刷屏。
