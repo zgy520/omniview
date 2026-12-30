@@ -500,3 +500,12 @@ rustyfiles（github.com/gelenmedya/rustyfiles，23,704 star，MIT）：Rust 原�
 3. @evoref0326 12-30 10:22 https://x.com/evoref0326/status/2138098275840639250 — 英文非蓝V小账号，免费终端文本编辑器 evoeditor 官网，36 个功能各有专页，含可编辑 diff、Git、代码补全，支持 Windows/Linux/Mac 试用，并提醒 Linux 用户升级 v0.6.26 安全修复（核实当时 7 查看、0 回复）。已评论（不带链接）https://x.com/jimzhang7/status/2138132968291864697
 
 生态要点：Agent 工具也开始内置多格式文件查看器（连 Jupyter/Excalidraw/GeoJSON 都预览），混合格式一处预览已是刚需，本地优先只读预览可对位讲；其回复区痛点集中在对话分叉是否保留文件改动、权限弹窗频繁，预览时确认文件状态是真实需求；griffo 把体积+重开速度做成核心卖点，与 OmniView 约 9.4MB 安装包定位互相印证，Mac/Windows 同思路对照是自然互动点；evoeditor 安全修复在发帖首屏醒目提醒，是独立工具建立信任的好做法。
+
+## 2026-12-30 13:32 轮主动评论收集（打开核实 2 条，已评论 2 条）
+
+节奏控制：今天此前已评 24 条，剩余 26 条摊到 24:00 前约 10.5 小时，公式上限 ceil(26/10.5)=3 条，本轮评 2 条高质量、未硬凑第 3 条。今天累计主动评论 26 条，后续均匀推进、单轮不超 3 条。云浏览器登录正常，未出现真人验证。1 条带链接（项目地址），未点赞未关注（@TIANXXID 虽蓝V但互动量不高，未达主动关注标准）。评论前查去重账本（两作者均不在今日已评名单），发送前刷新确认 @jimzhang7 未评同一帖，发送后直达链接验证留存。
+
+1. @jomasun 12-30 https://x.com/jomasun/status/2138142249108013160 — 中文帖，小众软件推荐 Winc：Rust 开源免费、跨 Windows/macOS/Linux、简体中文，0.4.0 加代码插件系统、原生 WSL 连接、PPT 与 SQLite 预览，主程序 7.83MB。已评论（不带链接）https://x.com/jimzhang7/status/2138146915380539659
+2. @TIANXXID 12-30 https://x.com/TIANXXID/status/2138126892817609020 — 英文蓝V，「Must-Have Windows Software of 2026」手选清单，含 Darkline PDF Reader、WinShun File Search、MagicView Quick Preview（空格预览图片/视频/PDF/文本）、Arke 系统资源管理器、Fayrouz 截图工具等。已评论（带项目地址）https://x.com/jimzhang7/status/2138147266292539454
+
+生态要点：Winc 把 PPT/SQLite 预览与大文件打开并列当卖点，SQLite 只读预览是多格式预览的自然延伸、待评估；清单类帖把 PDF 阅读、文件搜索、快速预览、截图拆成独立小工具推荐，OmniView 一体只读预览（双栏+递归搜索+PDF/Office/EPUB 预览+截图标注）可对位讲「少装几个」；空格预览在清单里被单独点名，与此前记的空格预览待评估项互相印证。
