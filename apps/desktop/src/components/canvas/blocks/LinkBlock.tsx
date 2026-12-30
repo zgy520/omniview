@@ -57,6 +57,20 @@ export function LinkBlock({
     return (
       <div
         onMouseDown={(ev) => ev.stopPropagation()}
+        onKeyDown={(ev) => {
+          if (
+            ev.nativeEvent.isComposing ||
+            ev.nativeEvent.keyCode === 229 ||
+            ev.key === 'Process'
+          ) {
+            return;
+          }
+          if (ev.key === 'Escape') {
+            ev.preventDefault();
+            ev.stopPropagation();
+            onExitEdit();
+          }
+        }}
         className="flex min-h-0 min-w-0 flex-1 flex-col gap-1.5 overflow-auto p-2.5 text-xs"
       >
         <input

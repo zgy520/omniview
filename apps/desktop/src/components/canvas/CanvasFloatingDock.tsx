@@ -75,7 +75,7 @@ export function CanvasFloatingDock({
       onWheel={(ev) => ev.stopPropagation()}
       className={`pointer-events-auto absolute ${
         raised ? 'bottom-16' : 'bottom-4'
-      } start-1/2 z-20 flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-0.5 overflow-x-auto rounded-2xl border border-[var(--ov-border)]/80 bg-[var(--ov-popover-bg)]/92 px-1.5 py-1 shadow-lg backdrop-blur-md`}
+      } left-1/2 z-20 flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-0.5 overflow-x-auto rounded-2xl border border-[var(--ov-border)]/80 bg-[var(--ov-popover-bg)]/92 px-1.5 py-1 shadow-lg backdrop-blur-md`}
     >
       <button
         type="button"

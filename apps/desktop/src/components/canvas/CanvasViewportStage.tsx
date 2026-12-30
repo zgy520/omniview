@@ -38,6 +38,7 @@ import {
   parseEdgeStyle,
   parseFramePayload,
   parseImagePayload,
+  parseLinkPayload,
   parseShapePayload,
   parseTextPayload,
   patchJson,
@@ -209,6 +210,7 @@ function checkedVersions<T extends { id: string; updated_at: number }>(
 export const pendingCanvasSaves = new Map<string, {
   pageId: string;
   settled: Promise<boolean>;
+  contentPending: boolean;
   baseline: () => CanvasBaseline;
   blocks: CanvasBlockDto[];
   edges: CanvasEdgeDto[];
@@ -461,6 +463,7 @@ export function CanvasViewportStage({
   const activeAnchorRef = useRef<{ wx: number; wy: number; seq: number } | null>(null);
   const lastPointerWorldRef = useRef<{ wx: number; wy: number } | null>(null);
   const ephemeralTextBlockIdRef = useRef<string | null>(null);
+  const ephemeralLinkBlockIdRef = useRef<string | null>(null);
   const activeTextEditorRef = useRef<RichTextEditorHandle | null>(null);
   const activeTableUndoRef = useRef<TableUndoHandle | null>(null);
   const discardEphemeralBlockIfEmptyRef = useRef<(blockId?: string | null) => { wx: number; wy: number } | null>(() => null);
@@ -477,10 +480,6 @@ export function CanvasViewportStage({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      if (saveTimerRef.current !== null) {
-        window.clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = null;
-      }
     };
   }, []);
   const commitBlocks = useCallback(
@@ -542,10 +541,17 @@ export function CanvasViewportStage({
     }
     const prev = lastSavedRef.current;
     const ephemId = ephemeralTextBlockIdRef.current;
+    const ephemLinkId = ephemeralLinkBlockIdRef.current;
     const curBlocks = blocksRef.current.filter((b) => {
-      if (b.id !== ephemId || b.block_type !== 'text') return true;
-      const p = parseTextPayload(b.payload_json);
-      return p.text.trim() !== '' || (p.bg ?? 'default') !== 'default';
+      if (b.id === ephemId && b.block_type === 'text') {
+        const p = parseTextPayload(b.payload_json);
+        return p.text.trim() !== '' || (p.bg ?? 'default') !== 'default';
+      }
+      if (b.id === ephemLinkId && b.block_type === 'link') {
+        const p = parseLinkPayload(b.payload_json);
+        return Boolean(p.url.trim() || p.title?.trim() || p.note?.trim());
+      }
+      return true;
     });
     const curEdges = edgesRef.current;
     const curVp = viewportRef.current;
@@ -823,6 +829,29 @@ export function CanvasViewportStage({
 
   const discardEphemeralBlockIfEmpty = useCallback(
     (blockId?: string | null): { wx: number; wy: number } | null => {
+      const linkId = ephemeralLinkBlockIdRef.current;
+      if (linkId && (!blockId || blockId === linkId)) {
+        const linkBlock = blocksRef.current.find((b) => b.id === linkId);
+        if (!linkBlock) {
+          ephemeralLinkBlockIdRef.current = null;
+        } else {
+          const lp = parseLinkPayload(linkBlock.payload_json);
+          if (!lp.url.trim() && !lp.title?.trim() && !lp.note?.trim()) {
+            const pos = { wx: linkBlock.x, wy: linkBlock.y };
+            ephemeralLinkBlockIdRef.current = null;
+            commitBlocks((prev) => prev.filter((b) => b.id !== linkId));
+            setSelectedBlockIds((prev) => {
+              if (!prev.has(linkId)) return prev;
+              const next = new Set(prev);
+              next.delete(linkId);
+              return next;
+            });
+            if (blockId === linkId) return pos;
+          } else {
+            ephemeralLinkBlockIdRef.current = null;
+          }
+        }
+      }
       const id = blockId ?? ephemeralTextBlockIdRef.current;
       if (!id || id !== ephemeralTextBlockIdRef.current) return null;
       const block = blocksRef.current.find((b) => b.id === id);
@@ -920,9 +949,10 @@ export function CanvasViewportStage({
         canonicalKey?: string | null;
         sourceUri?: string | null;
         edit?: boolean;
+        ephemeral?: boolean;
       },
     ) => {
-      pushHistory();
+      if (!opts?.ephemeral) pushHistory();
       const w = opts?.w ?? 260;
       const h = opts?.h ?? 140;
       const fallbackPos =
@@ -953,12 +983,15 @@ export function CanvasViewportStage({
         schema_version: 1,
         updated_at: Date.now(),
       };
+      if (opts?.ephemeral && blockType === 'link') {
+        ephemeralLinkBlockIdRef.current = id;
+      }
       // A pending page switch can flush in the same microtask, before React renders.
       commitBlocks((prev) => [...prev, block]);
       setSelectedBlockIds(new Set([id]));
       setSelectedEdgeId(null);
       if (opts?.edit) setEditingBlockId(id);
-      scheduleSave();
+      if (!opts?.ephemeral) scheduleSave();
       return id;
     },
     [commitBlocks, pageId, pushHistory, resolveInsertPosition, scheduleSave],
@@ -972,15 +1005,16 @@ export function CanvasViewportStage({
         ? withBlockLocked(nextJsonRaw, true)
         : nextJsonRaw;
       if (current.payload_json === nextJson) return;
-      if (ephemeralTextBlockIdRef.current === blockId) {
-        // Promote ephemeral click-to-type container on first real edit, recording
+      if (ephemeralTextBlockIdRef.current === blockId || ephemeralLinkBlockIdRef.current === blockId) {
+        // Promote ephemeral text/link container on first real edit, recording
         // the pre-creation state so Undo removes it cleanly.
         historyRef.current.push({
           blocks: blocksRef.current.filter((item) => item.id !== blockId),
           edges: edgesRef.current,
         });
         setHistoryVersion((v) => v + 1);
-        ephemeralTextBlockIdRef.current = null;
+        if (ephemeralTextBlockIdRef.current === blockId) ephemeralTextBlockIdRef.current = null;
+        if (ephemeralLinkBlockIdRef.current === blockId) ephemeralLinkBlockIdRef.current = null;
         editSnapshotBlockRef.current = blockId;
       } else if (editingBlockId === blockId) {
         // Record a single undo snapshot per active block edit session so Ctrl+Z
@@ -1070,6 +1104,24 @@ export function CanvasViewportStage({
     next[idx] = { ...cur, h: rounded };
     commitBlocks(next);
   }, [commitBlocks]);
+
+  const handleAutoSize = useCallback(
+    (blockId: string, w: number, h: number, anchorCenter = false) => {
+      const prev = blocksRef.current;
+      const idx = prev.findIndex((b) => b.id === blockId);
+      if (idx < 0) return;
+      const cur = prev[idx]!;
+      const nextW = Math.min(1200, Math.max(80, Math.round(w)));
+      const nextH = Math.min(1200, Math.max(80, Math.round(h)));
+      if (nextW === cur.w && nextH === cur.h) return;
+      const nextX = anchorCenter ? Math.round(cur.x + (cur.w - nextW) / 2) : cur.x;
+      const nextY = anchorCenter ? Math.round(cur.y + (cur.h - nextH) / 2) : cur.y;
+      const next = prev.slice();
+      next[idx] = { ...cur, x: nextX, y: nextY, w: nextW, h: nextH, updated_at: Date.now() };
+      commitBlocks(next);
+    },
+    [commitBlocks],
+  );
 
   const handleNaturalImageSize = useCallback(
     (blockId: string, naturalW: number, naturalH: number) => {
@@ -1346,6 +1398,7 @@ export function CanvasViewportStage({
     const snap = latestSnapshotRef.current;
     historyRef.current.clear();
     ephemeralTextBlockIdRef.current = null;
+    ephemeralLinkBlockIdRef.current = null;
     activeAnchorRef.current = null;
     const pending = pendingCanvasSaves.get(viewId);
     const restored = pending?.pageId === pageId ? pending : undefined;
@@ -1360,8 +1413,9 @@ export function CanvasViewportStage({
     setSelectedBlockIds(new Set());
     setSelectedEdgeId(null);
     setEditingBlockId(null);
-    setSaveState(restored ? 'error' : 'saved');
-    dirtyRef.current = Boolean(restored);
+    const restoredDirty = Boolean(restored?.contentPending);
+    setSaveState(restoredDirty ? 'error' : 'saved');
+    dirtyRef.current = restoredDirty;
     lastSavedRef.current = restored?.baseline() ?? {
       blocks: new Map(snap.blocks.map((b) => [b.id, b])),
       edges: new Map(snap.edges.map((e) => [e.id, e])),
@@ -1369,13 +1423,17 @@ export function CanvasViewportStage({
     };
     setHistoryVersion((v) => v + 1);
     // Try again now: a conflict is only explained, and can only be settled, after a save.
-    if (restored) scheduleSave();
+    if (restoredDirty) scheduleSave();
     return () => {
-      if (dirtyRef.current || saveTimerRef.current !== null || inFlight.current) {
+      const savedVp = lastSavedRef.current.viewport;
+      const curVp = viewportRef.current;
+      const vpDirty =
+        savedVp.x !== curVp.x || savedVp.y !== curVp.y || savedVp.zoom !== curVp.zoom;
+      if (dirtyRef.current || vpDirty || saveTimerRef.current !== null || inFlight.current) {
         const contentPending = dirtyRef.current;
         const settled = flushSave();
         const copy = {
-          pageId, settled, baseline: () => lastSavedRef.current,
+          pageId, settled, contentPending, baseline: () => lastSavedRef.current,
           blocks: blocksRef.current, edges: edgesRef.current, viewport: viewportRef.current,
         };
         pendingCanvasSaves.set(viewId, copy);
@@ -1408,6 +1466,9 @@ export function CanvasViewportStage({
         };
         guardCopy();
         void settled.then((ok) => { if (ok) release(); });
+      } else if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
       }
     };
   }, [commitBlocks, commitEdges, pageId, flushSave, scheduleSave, viewId]);
@@ -1744,8 +1805,20 @@ export function CanvasViewportStage({
     const dy = rect.height > bottom - top
       ? (top + bottom - rect.top - rect.bottom) / 2
       : Math.max(top - rect.top, Math.min(0, bottom - rect.bottom));
-    if (!dx && !dy) return;
-    setViewport((vp) => ({ ...vp, x: vp.x + dx, y: vp.y + dy }));
+    let finalDy = dy;
+    const tableToolbar = cell
+      .closest('[data-testid="canvas-block-table"]')
+      ?.querySelector<HTMLElement>('[data-canvas-table-toolbar]');
+    if (tableToolbar) {
+      const tbRect = tableToolbar.getBoundingClientRect();
+      const combinedTop = Math.min(tbRect.top, rect.top);
+      const combinedBottom = Math.max(tbRect.bottom, rect.bottom);
+      if (tbRect.height > 0 && combinedBottom - combinedTop <= bottom - top) {
+        finalDy = Math.max(top - combinedTop, Math.min(0, bottom - combinedBottom));
+      }
+    }
+    if (!dx && !finalDy) return;
+    setViewport((vp) => ({ ...vp, x: vp.x + dx, y: vp.y + finalDy }));
     scheduleViewportSave();
   };
 
@@ -1970,15 +2043,27 @@ export function CanvasViewportStage({
 
   const runCanvasUndo = useCallback(() => {
     const ephemId = ephemeralTextBlockIdRef.current;
+    const ephemLinkId = ephemeralLinkBlockIdRef.current;
     let effectiveBlocks = blocksRef.current;
     let discardedEphem = false;
     if (ephemId) {
-      const ephemBlock = blocksRef.current.find((b) => b.id === ephemId);
+      const ephemBlock = effectiveBlocks.find((b) => b.id === ephemId);
       if (ephemBlock && ephemBlock.block_type === 'text') {
         const p = parseTextPayload(ephemBlock.payload_json);
         if (p.text.trim() === '' && (p.bg ?? 'default') === 'default') {
-          effectiveBlocks = blocksRef.current.filter((b) => b.id !== ephemId);
+          effectiveBlocks = effectiveBlocks.filter((b) => b.id !== ephemId);
           ephemeralTextBlockIdRef.current = null;
+          discardedEphem = true;
+        }
+      }
+    }
+    if (ephemLinkId) {
+      const ephemLink = effectiveBlocks.find((b) => b.id === ephemLinkId);
+      if (ephemLink && ephemLink.block_type === 'link') {
+        const lp = parseLinkPayload(ephemLink.payload_json);
+        if (!lp.url.trim() && !lp.title?.trim() && !lp.note?.trim()) {
+          effectiveBlocks = effectiveBlocks.filter((b) => b.id !== ephemLinkId);
+          ephemeralLinkBlockIdRef.current = null;
           discardedEphem = true;
         }
       }
@@ -2671,6 +2756,33 @@ export function CanvasViewportStage({
   handleStageMouseMoveRef.current = handleStageMouseMove;
   handleStageMouseUpRef.current = handleStageMouseUp;
 
+  const cancelActiveDrag = useCallback((): boolean => {
+    const drag = dragRef.current;
+    if (!drag) return false;
+    dragRef.current = null;
+    setGuides([]);
+    setSpaceGuide(null);
+    setMarquee(null);
+    setEdgePreview(null);
+    setShapePreview(null);
+    if (drag.kind === 'pan') {
+      setViewport(drag.startViewport);
+    } else if (drag.snapshotTaken) {
+      const prev = historyRef.current.discardLast();
+      if (prev) {
+        commitBlocks(prev.blocks);
+        commitEdges(prev.edges);
+        const validIds = new Set(prev.blocks.map((b) => b.id));
+        setSelectedBlockIds((cur) => {
+          const next = new Set([...cur].filter((id) => validIds.has(id)));
+          return next.size === cur.size ? cur : next;
+        });
+        setHistoryVersion((v) => v + 1);
+      }
+    }
+    return true;
+  }, [commitBlocks, commitEdges]);
+
   // Release drags cleanly even when mouse is released outside the stage or window blurs.
   useEffect(() => {
     const onWinMove = (ev: MouseEvent) => {
@@ -2681,6 +2793,13 @@ export function CanvasViewportStage({
     const onWinUp = (ev: MouseEvent) => {
       if (!dragRef.current) return;
       handleStageMouseUpRef.current(ev);
+    };
+    const onWinKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape' && dragRef.current) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        cancelActiveDrag();
+      }
     };
     const onWinBlur = () => {
       setSpacePressed(false);
@@ -2701,15 +2820,17 @@ export function CanvasViewportStage({
     };
     window.addEventListener('mousemove', onWinMove);
     window.addEventListener('mouseup', onWinUp);
+    window.addEventListener('keydown', onWinKeyDown, true);
     window.addEventListener('blur', onWinBlur);
     window.addEventListener('keyup', onWinKeyUp);
     return () => {
       window.removeEventListener('mousemove', onWinMove);
       window.removeEventListener('mouseup', onWinUp);
+      window.removeEventListener('keydown', onWinKeyDown, true);
       window.removeEventListener('blur', onWinBlur);
       window.removeEventListener('keyup', onWinKeyUp);
     };
-  }, [scheduleSave, scheduleViewportSave]);
+  }, [cancelActiveDrag, scheduleSave, scheduleViewportSave]);
 
   const handleStageDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (e.target !== stageRef.current && e.target !== bgCanvasRef.current) return;
@@ -3421,6 +3542,10 @@ export function CanvasViewportStage({
     const target = e.target as HTMLElement | null;
     const inEditable = isEditableTargetElement(target);
     if (e.key === 'Escape') {
+      if (cancelActiveDrag()) {
+        e.preventDefault();
+        return;
+      }
       if (lightbox) {
         e.preventDefault();
         setLightbox(null);
@@ -4148,7 +4273,7 @@ export function CanvasViewportStage({
               ev.preventDefault();
               beginBlockDrag(ev, block, { forceMove: true });
             }}
-            className={`absolute -top-2.5 start-1/2 flex h-2.5 w-10 -translate-x-1/2 cursor-grab items-center justify-center rounded-full transition-opacity active:cursor-grabbing ${
+            className={`absolute -top-2.5 left-1/2 flex h-2.5 w-10 -translate-x-1/2 cursor-grab items-center justify-center rounded-full transition-opacity active:cursor-grabbing ${
               editing || selected
                 ? 'opacity-100'
                 : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
@@ -4202,6 +4327,7 @@ export function CanvasViewportStage({
             onTablePasteRejected: () => setNoticeError(t('notes.table_paste_rejected')),
             onTextTooLarge: () => setNoticeError(t('notes.text_too_large')),
             onAutoHeight: (neededH) => handleAutoHeight(block.id, neededH),
+            onAutoSize: (w, h, anchorCenter) => handleAutoSize(block.id, w, h, anchorCenter),
             onNaturalImageSize: (natW, natH) =>
               handleNaturalImageSize(block.id, natW, natH),
             onPasteInlineImage: ingestInlineImage,
@@ -4209,7 +4335,7 @@ export function CanvasViewportStage({
             onTrackImport: trackImport,
             onRequestInsertMedia: () => trackImport(handleImportPickedFiles()),
             onRequestInsertLink: () =>
-              insertBlock('link', { url: '', title: '', note: '' }, { w: 280, h: 148, edit: true }),
+              insertBlock('link', { url: '', title: '', note: '' }, { w: 280, h: 148, edit: true, ephemeral: true }),
             onOpenUri,
             onOpenWithDefaultApp,
             onLocateInExplorer,
@@ -4295,7 +4421,7 @@ export function CanvasViewportStage({
     );
   }, [
     activeSearchMatch, appendInlineImage, beginBlockDrag, beginConnect, beginResize, connectMode,
-    discardEphemeralBlockIfEmpty, editingBlockId, handleAutoHeight, handleExportTextBlockToFile,
+    discardEphemeralBlockIfEmpty, editingBlockId, handleAutoHeight, handleAutoSize, handleExportTextBlockToFile,
     handleImportPickedFiles, handleMediaPlayingChange, handleNaturalImageSize, ingestInlineImage, insertBlock, linkCardToFile, normalizedSearchQuery,
     onEditUri, onJumpToRef, onLocateInExplorer, onOpenUri, onOpenWithDefaultApp, onRelinkSource,
     pageId, reloadedMedia, runCanvasRedo, runCanvasUndo, searchMatchIdSet, searchOpen,
@@ -4328,7 +4454,7 @@ export function CanvasViewportStage({
       onCopy={(ev) => handleCopy(ev, false)}
       onCut={(ev) => handleCopy(ev, true)}
       onPaste={handlePaste}
-      className="ov-canvas-stage-root flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--ov-bg)] text-[var(--ov-fg)] outline-none"
+      className="ov-canvas-stage-root flex min-h-0 min-w-0 flex-1 flex-col overflow-clip bg-[var(--ov-bg)] text-[var(--ov-fg)] outline-none"
     >
       {!zenMode && (
         <CanvasToolbar
@@ -4518,7 +4644,7 @@ export function CanvasViewportStage({
         onContextMenu={handleStageContextMenu}
         onDragOver={(ev) => ev.preventDefault()}
         onDrop={handleDrop}
-        className={`relative min-h-0 min-w-0 flex-1 overflow-hidden bg-[var(--ov-bg)] ${
+        className={`relative min-h-0 min-w-0 flex-1 overflow-clip bg-[var(--ov-bg)] ${
           spacePressed || toolMode === 'pan'
             ? 'cursor-grab'
             : toolMode === 'insert_space'
@@ -4720,7 +4846,7 @@ export function CanvasViewportStage({
             data-canvas-ui-overlay="true"
             onMouseDown={(ev) => ev.stopPropagation()}
             onDoubleClick={(ev) => ev.stopPropagation()}
-            className="pointer-events-auto absolute top-[var(--canvas-tools-top)] start-1/2 z-20 flex max-w-[calc(100%-1.5rem)] -translate-x-1/2 items-center gap-0.5 overflow-x-auto rounded-xl border border-[var(--ov-border)]/80 bg-[var(--ov-popover-bg)]/95 px-1.5 py-1 text-[11px] shadow-lg backdrop-blur-md"
+            className="pointer-events-auto absolute top-[var(--canvas-tools-top)] left-1/2 z-20 flex max-w-[calc(100%-1.5rem)] -translate-x-1/2 items-center gap-0.5 overflow-x-auto rounded-xl border border-[var(--ov-border)]/80 bg-[var(--ov-popover-bg)]/95 px-1.5 py-1 text-[11px] shadow-lg backdrop-blur-md"
           >
             <button
               type="button"
@@ -4818,7 +4944,7 @@ export function CanvasViewportStage({
               onAddFrame={() => addFrame(selectedBlockIds.size > 0 ? selectedBlockIds : null)}
               onAddTable={() => addTable()}
               onAddLink={() =>
-                insertBlock('link', { url: '', title: '', note: '' }, { w: 280, h: 148, edit: true })
+                insertBlock('link', { url: '', title: '', note: '' }, { w: 280, h: 148, edit: true, ephemeral: true })
               }
               recording={recorder.recording}
               recordingElapsedSec={recorder.elapsedSec}

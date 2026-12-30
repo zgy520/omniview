@@ -46,6 +46,7 @@ export interface CanvasBlockRenderContext {
   onTablePasteRejected?: () => void;
   onTextTooLarge?: () => void;
   onAutoHeight?: (neededHeight: number) => void;
+  onAutoSize?: (width: number, height: number, anchorCenter?: boolean) => void;
   onNaturalImageSize?: (naturalW: number, naturalH: number) => void;
   onPasteInlineImage?: (
     bytes: Uint8Array,
@@ -263,6 +264,7 @@ registerCanvasBlock({
       width={ctx.block.w}
       height={ctx.block.h}
       onSetHeight={ctx.onAutoHeight}
+      onSetSize={ctx.onAutoSize}
       selected={ctx.selected}
       sourceMissing={ctx.block.source_missing}
       onRelink={ctx.onRelinkSource}

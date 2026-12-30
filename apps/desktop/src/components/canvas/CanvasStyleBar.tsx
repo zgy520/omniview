@@ -78,7 +78,7 @@ export function CanvasStyleBar({
       data-canvas-ui-overlay="true"
       onMouseDown={(ev) => ev.stopPropagation()}
       onDoubleClick={(ev) => ev.stopPropagation()}
-      className="pointer-events-auto absolute top-[var(--canvas-tools-top)] start-1/2 z-20 flex max-w-[calc(100%-1.5rem)] -translate-x-1/2 items-center gap-1 overflow-x-auto rounded-xl border border-[var(--ov-border)]/80 bg-[var(--ov-popover-bg)]/95 px-2 py-1 shadow-lg backdrop-blur-md"
+      className="pointer-events-auto absolute top-[var(--canvas-tools-top)] left-1/2 z-20 flex max-w-[calc(100%-1.5rem)] -translate-x-1/2 items-center gap-1 overflow-x-auto rounded-xl border border-[var(--ov-border)]/80 bg-[var(--ov-popover-bg)]/95 px-2 py-1 shadow-lg backdrop-blur-md"
     >
       {TEXT_COLOR_KEYS.map((key) => (
         <button

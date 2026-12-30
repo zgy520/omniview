@@ -31,6 +31,8 @@ export interface ImageBlockProps {
   onNaturalSize?: (naturalW: number, naturalH: number) => void;
   /** Sets the height of the block, as part of the change just made to its payload. */
   onSetHeight?: (height: number) => void;
+  /** Sets width and height of the block (optionally keeping its center anchored). */
+  onSetSize?: (width: number, height: number, anchorCenter?: boolean) => void;
   onRelink?: () => void;
 }
 
@@ -45,6 +47,7 @@ export function ImageBlock({
   onOpenLightbox,
   onNaturalSize,
   onSetHeight,
+  onSetSize,
   onRelink,
 }: ImageBlockProps) {
   const { t } = useTranslation('common');
@@ -94,12 +97,19 @@ export function ImageBlock({
       const nextQuarter = next === 90 || next === 270;
       const effectiveAspect = nextQuarter ? 1 / baseAspect : baseAspect;
       if (effectiveAspect > 0 && Number.isFinite(effectiveAspect)) {
-        const targetH = payload.crop
-          ? shownImageAspect(nextPayload)
-            ? width / shownImageAspect(nextPayload)!
-            : width / effectiveAspect
-          : width / effectiveAspect;
-        onSetHeight?.(Math.min(1200, Math.max(80, Math.round(targetH))));
+        const shownAspect = payload.crop ? shownImageAspect(nextPayload) : null;
+        const targetAspect = shownAspect ?? effectiveAspect;
+        if (onSetSize) {
+          let targetW = Math.min(1200, Math.max(80, Math.round(height)));
+          let targetH = Math.round(targetW / targetAspect);
+          if (targetH > 1200 || targetH < 80) {
+            targetH = Math.min(1200, Math.max(80, targetH));
+            targetW = Math.min(1200, Math.max(80, Math.round(targetH * targetAspect)));
+          }
+          onSetSize(targetW, targetH, true);
+        } else {
+          onSetHeight?.(Math.min(1200, Math.max(80, Math.round(width / targetAspect))));
+        }
       }
     }
   };

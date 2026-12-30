@@ -155,6 +155,12 @@ export class CanvasHistoryStack {
     return null;
   }
 
+  /** Drops and returns the most recent past snapshot (used when cancelling an active drag). */
+  discardLast(): CanvasSceneState | null {
+    const prev = this.past.pop();
+    return prev ? cloneScene(prev) : null;
+  }
+
   get canUndo(): boolean {
     return this.past.length > 0;
   }

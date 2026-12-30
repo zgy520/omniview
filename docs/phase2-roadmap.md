@@ -8,7 +8,37 @@ Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按
 - 进度：`e8b7f816` 归档 QA 和存储验证，`955dcdd1` 同步 v0.4.0 发布记录并解决文档冲突。原 677 项编号保留，新增 `QA-06:5`。ADR-026/027 已接受；ADR-023～025 记录已实施范围，草案及 ADR-025 §2.7 待确认部分不代签。
 - [P2-51](#phase2-merge-candidate-1230)（`521b353c`）已通过自动化回归和隔离包体检查。用户确认 [19 项 Windows 验收](manual-qa.md#phase2-package-d)通过，已完成[正式切换条件](#merge-checklist)。冷启动、空载 RSS 仍缺本次原生基准，发布另行确认。
 - 架构复审后的[第 1 包稳定性修复](#phase2-stability-1)已合入 `master`，自测及 AI 实机复验通过，待用户签收。
-- 记事本评审后的[包 A 数据安全与稳定性修复](#phase2-notes-package-a)（`b40dcdae`）与[包 B 核心编辑手感重构](#phase2-notes-package-b)（`bf731972`）已提交至本地 `master`（未推送/未发布）；[包 C 交互打磨与双栏联动增强](#phase2-notes-package-c)已完成实施与自动化自测，待 Windows 人工 QA（未提交/未发布）。
+- 记事本评审后的[包 A 数据安全与稳定性修复](#phase2-notes-package-a)（`b40dcdae`）与[包 B 核心编辑手感重构](#phase2-notes-package-b)（`bf731972`）已提交至本地 `master`（未推送/未发布）；[包 C 交互打磨与双栏联动增强](#phase2-notes-package-c)（`cd26eed4`）与[画布全细节 E2E 审计修复](#phase2-canvas-e2e-polish)已完成实施与自动化自测，待 Windows 人工 QA（`P2-56` 未提交/未发布）。
+
+<a id="phase2-canvas-e2e-polish"></a>
+### P2-56 · 无限画布全细节 E2E 审计修复（2026-12-30，自测通过，待 Windows 人工 QA）
+
+基于 `a4865be7` 开展 12 组全细节无头浏览器 E2E 审计及 `1.png` 复现，经用户批准实施 #0–#9 修复（零新增依赖、零迁移、零 IPC 契约变更）。[人工复验](manual-qa.md#phase2-canvas-e2e-polish)。
+
+| 编号 | 问题与修复 | 涉及文件 |
+| --- | --- | --- |
+| #0 | `1.png` 长内容编辑/弹出链接框时浏览器滚动 `notes-canvas-stage`（`overflow-hidden`），把点阵背景与浮动工具栏顶起 `1551px`；改用 `overflow-clip`（含 `ov-canvas-stage-root`）并补齐 `RichTextBlock` 6 处 `.focus({ preventScroll: true })` | `CanvasViewportStage.tsx`、`RichTextBlock.tsx` |
+| #1 | 横图旋转 90°/270° 固定宽度导致高度暴涨（`400×200`→`400×800`）挡住中心；新增 `onAutoSize(w, h, anchorCenter)` 互换视觉宽高并围绕原中心旋转，保留 `onSetHeight` 兼容回退（修复 `phase2-canvas-picture-lightbox`） | `ImageBlock.tsx`、`blockRegistry.tsx`、`CanvasViewportStage.tsx` |
+| #2 | 富文本局部撤销/重做沿用操作前光标偏移，导致重做后 IME 插入错位（`"Keepzhong new"`）；改为随快照记录 `{ json, caret }` 并同步 `lastSyncedCaretRef`（修复 `phase2-canvas-text-branch`） | `RichTextBlock.tsx` |
+| #3 | 仅平移画布防抖前切标签切回时误标脏态且报错，且 `mountedRef` 卸载清理提前清除了 `saveTimerRef` 导致跳过 `flushSave`；`pendingCanvasSaves` 增加 `contentPending`，恢复时仅内容未存才置脏报错，卸载改为判定 `vpDirty` 并保留定时器清理兜底（修复 `phase2-canvas-pan-resume`） | `CanvasViewportStage.tsx` |
+| #4 | RTL 下 `start-1/2 -translate-x-1/2` 混用导致浮动工具栏、样式栏、多选对齐栏、文本顶拖把手严重偏左裁切；统一改为物理 `left-1/2 -translate-x-1/2` | `CanvasFloatingDock.tsx`、`CanvasStyleBar.tsx`、`CanvasViewportStage.tsx` |
+| #5 | 拖移块/缩放/画图/框选/连线途中按 `Escape` 无法取消；新增 `CanvasHistoryStack.discardLast()`、`cancelActiveDrag()` 与 `window` 级捕获监听，取消时还原视口/场景并清空预览且不留脏历史 | `canvasHistory.ts`、`CanvasViewportStage.tsx` |
+| #6 | 200% 缩放及近顶边时选中气泡 toolbar 被页头遮挡；改为按实际 `stageRect` 与 `safeScale` 计算翻转阈值和水平钳制 | `RichTextBlock.tsx` |
+| #7 | `/` 斜杠菜单靠近画布底边时向下溢出裁剪；增加 `slashAbove` 空间测量自动上翻并加 `max-h-64 overflow-y-auto` | `RichTextBlock.tsx` |
+| #8 | 新建空链接卡片按 `Escape` 或失焦留下无效空块；`LinkBlock` 补 IME 安全 `Escape` 退出，画布增加 `ephemeralLinkBlockIdRef` 自动回收未填写的空白链接卡片（首次输入时推进撤销栈） | `LinkBlock.tsx`、`CanvasViewportStage.tsx` |
+| #9 | 表格编辑态顶部增删行列操作条标记 `data-canvas-table-toolbar`，`revealTableCell` 在联合高度放得下时一并避让底部浮动栏 | `TableBlock.tsx`、`CanvasViewportStage.tsx` |
+
+- **自决细节**：`#10`（混合粘贴文字+`<table>`）保持现有轻量转换策略，未改动。`cancelActiveDrag()` 挂在 `window` capture 阶段以便拖动手势离开焦点节点也能即时取消。
+- **契约与依赖**：无新增 Rust/npm 依赖、无数据库迁移、无 IPC 命令/DTO 变更。
+- **ADR-010** 01/04/07/10/14/15/16：改动全部局限于按需加载的画布视图模块，对冷启动与纯只读查看路径零新增开销。
+- **实测结果**：
+  - `node tests/e2e/canvas-probes.mjs`：**13/13 通过**
+  - `tests/e2e/suites/canvas.mjs` 全量 29 条旅程：初次修复后 28/29，定位并修复 `phase2-canvas-pan-resume` 竞态后复验 `phase2-canvas-pan-resume` / `phase2-canvas-picture-lightbox` / `phase2-canvas-text-branch`：**3/3 通过**（合计 **29/29 覆盖通过**）
+  - 临时审计脚本复验：`stage-scroll-trap`（`1.png` 复现）与 `stage-scroll-tall-doc-edit` **11/11 通过**、`image-rotate-diag` **通过**、`overlays-theme-rtl` **8/8 通过**、`edge-cases` **5/5 通过**、`empty-link-*` **2/2 通过**、`ime-after-local-redo-at-end` & `slash-menu-near-bottom-not-clipped` **通过**（`selection-bubble-200pct-zoom` 在独立复验脚本中通过）
+  - `pnpm.cmd --dir apps/desktop typecheck`：**通过（exit 0）**
+  - `python tests/scripts/check_architecture.py`：**通过（0 违规，含 7 语种 i18n 校验）**
+  - Vitest 7 文件（`canvasOneNoteUx`、`notesMediaBlocks`、`canvasObjectOps`、`canvasDataSafety`、`notesCanvas`、`wysiwygMarkdown`、`layoutGuard`）：**185/185 通过**（含新增回归用例）
+- **未运行项与剩余风险**：未运行 Rust 套件（本包未改 Rust）与 Windows WebView2 真机复验；改动保留在 `master` 工作区未提交，未删除用户根目录 `1.png`。
 
 <a id="phase2-notes-package-c"></a>
 ### P2-55 · 记事本交互打磨与双栏联动增强 · 包 C（2026-12-30，自测通过，待 Windows 人工 QA）

@@ -1939,4 +1939,43 @@ describe('OneNote-style infinite canvas UX', () => {
     expect(await screen.findByTestId('canvas-block-resize')).toBeInTheDocument();
     expect(screen.getByTestId('canvas-image-caption-input').className).toContain('pointer-events-auto');
   });
+
+  it('prevents stage scrolling, uses physical left-1/2 centering for RTL, cancels drags on Escape, and discards empty links', async () => {
+    const snap: NotePageSnapshot = {
+      page: { id: 'pg-audit-fix', section_id: 'sec-1', title: 'AuditFixes', sort_order: 0, updated_at: 100 },
+      viewport: { x: 0, y: 0, zoom: 1 },
+      blocks: [makeTextBlock('b-drag', 100, 100, 'Drag me')],
+      edges: [],
+    };
+    setupTreeAndPage(snap);
+    await renderWithI18n(<NotesCanvasWorkspace viewId="v-audit-fix" />);
+    const stage = await screen.findByTestId('notes-canvas-stage');
+    const stageRoot = screen.getByTestId('notes-canvas-stage-root');
+    const dock = screen.getByTestId('canvas-floating-dock');
+
+    // Stage and root use overflow-clip so browser focus/caret never scrolls floating HUDs upward.
+    expect(stage.className).toContain('overflow-clip');
+    expect(stageRoot.className).toContain('overflow-clip');
+    // Dock uses physical left-1/2 with -translate-x-1/2 so RTL centering stays accurate.
+    expect(dock.className).toContain('left-1/2');
+    expect(dock.className).not.toContain('start-1/2');
+
+    // Escape mid-move restores the original position and discards the uncommitted snapshot.
+    const textBlock = screen.getByTestId('canvas-block-text');
+    expect(textBlock.style.left).toBe('100px');
+    fireEvent.mouseDown(textBlock, { button: 0, clientX: 120, clientY: 112 });
+    fireEvent.mouseMove(stage, { clientX: 220, clientY: 192 });
+    expect(textBlock.style.left).not.toBe('100px');
+    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent.mouseUp(window, { clientX: 220, clientY: 192 });
+    expect(textBlock.style.left).toBe('100px');
+    expect(textBlock.style.top).toBe('100px');
+
+    // Empty link card created from dock is discarded on Escape without leaving an empty block.
+    fireEvent.click(screen.getByTestId('canvas-add-link-btn'));
+    const urlInput = await screen.findByTestId('canvas-link-url-input');
+    expect(screen.getByTestId('canvas-block-link')).toBeInTheDocument();
+    fireEvent.keyDown(urlInput, { key: 'Escape' });
+    expect(screen.queryByTestId('canvas-block-link')).toBeNull();
+  });
 });

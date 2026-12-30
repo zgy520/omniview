@@ -298,7 +298,10 @@ export const TableBlock = memo(function TableBlock({
       }}
     >
       {editing && (
-        <div className="flex min-w-0 flex-wrap gap-1 border-b border-[var(--ov-border-subtle)] px-1.5 py-1">
+        <div
+          data-canvas-table-toolbar=""
+          className="flex min-w-0 flex-wrap gap-1 border-b border-[var(--ov-border-subtle)] px-1.5 py-1"
+        >
           {actions.map(({ key, run, disabled }) => (
             <button
               key={key}

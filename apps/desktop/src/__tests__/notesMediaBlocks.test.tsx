@@ -389,6 +389,38 @@ describe('P2-07 Notes all-media canvas blocks', () => {
     expect(onSetHeight).toHaveBeenCalledWith(800);
     unmountImg();
 
+    const onSetSize = vi.fn();
+    const { unmount: unmountSized } = await renderWithI18n(
+      <ImageBlock
+        pageId="pg-c"
+        payloadJson={initialPayload}
+        width={400}
+        height={200}
+        selected
+        onChangePayload={vi.fn()}
+        onSetSize={onSetSize}
+        onOpenLightbox={onOpenLightbox}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('canvas-image-rotate-btn'));
+    // Rotating 400x200 by 90 deg swaps visual box to 200x400 anchored at center.
+    expect(onSetSize).toHaveBeenCalledWith(200, 400, true);
+    unmountSized();
+
+    const { LinkBlock } = await import('../components/canvas/blocks/LinkBlock');
+    const onExitLink = vi.fn();
+    const { unmount: unmountLink } = await renderWithI18n(
+      <LinkBlock
+        payloadJson={JSON.stringify({ url: '', title: '', note: '' })}
+        editing
+        onChangePayload={vi.fn()}
+        onExitEdit={onExitLink}
+      />,
+    );
+    fireEvent.keyDown(screen.getByTestId('canvas-link-url-input'), { key: 'Escape' });
+    expect(onExitLink).toHaveBeenCalledTimes(1);
+    unmountLink();
+
     const audioPayload = JSON.stringify({
       attachmentId: 'att-aud-c',
       mime: 'audio/mp3',

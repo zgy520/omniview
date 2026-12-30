@@ -846,9 +846,10 @@ export const RichTextBlock = memo(function RichTextBlock({
   // The incoming bytes are already valid. Adding default fields to an undo snapshot
   // can make a block at the storage limit impossible to save again.
   const lastSyncedPayloadRef = useRef(payloadJson);
+  const lastSyncedCaretRef = useRef<number | null>(null);
   const localHistoryRef = useRef<{
-    past: string[];
-    future: string[];
+    past: Array<{ json: string; caret: number | null }>;
+    future: Array<{ json: string; caret: number | null }>;
     lastPushAt: number;
   }>({ past: [], future: [], lastPushAt: 0 });
   const [previewBg, setPreviewBg] = useState<TextCardBg | null>(null);
@@ -861,6 +862,7 @@ export const RichTextBlock = memo(function RichTextBlock({
   const [bubbleColorOpen, setBubbleColorOpen] = useState(false);
   const [activeFormats, setActiveFormats] = useState<ActiveTextFormats>({});
   const [slashOpen, setSlashOpen] = useState(false);
+  const [slashAbove, setSlashAbove] = useState(false);
   const [slashIndex, setSlashIndex] = useState(0);
   const [linkPopover, setLinkPopover] = useState<{
     url: string;
@@ -897,7 +899,7 @@ export const RichTextBlock = memo(function RichTextBlock({
     setBubblePos(null);
     setSlashOpen(false);
     setLinkPopover({ url: initialUrl, label: initialLabel, error: null, editingAnchor, savedRange });
-    window.requestAnimationFrame(() => linkUrlInputRef.current?.focus());
+    window.requestAnimationFrame(() => linkUrlInputRef.current?.focus({ preventScroll: true }));
   }, []);
 
   const onAutoHeightRef = useRef(onAutoHeight);
@@ -965,12 +967,12 @@ export const RichTextBlock = memo(function RichTextBlock({
       hist.lastPushAt = now;
       return;
     }
-    if (hist.past[hist.past.length - 1] === prevPayloadJson) {
+    if (hist.past[hist.past.length - 1]?.json === prevPayloadJson) {
       hist.future = [];
       hist.lastPushAt = now;
       return;
     }
-    hist.past.push(prevPayloadJson);
+    hist.past.push({ json: prevPayloadJson, caret: lastSyncedCaretRef.current });
     if (hist.past.length > 100) hist.past.shift();
     hist.future = [];
     hist.lastPushAt = now;
@@ -1008,6 +1010,7 @@ export const RichTextBlock = memo(function RichTextBlock({
         onChangePayload(nextJson);
         notifyLocalHistory();
       }
+      lastSyncedCaretRef.current = getCaretCharOffset(el);
       measureHeight();
     },
     [measureHeight, notifyLocalHistory, onChangePayload, onTextTooLarge, recordLocalSnapshot, resolveImageUrl, t],
@@ -1075,6 +1078,7 @@ export const RichTextBlock = memo(function RichTextBlock({
       if (!placed && cur.text.length > 0) {
         placeCaretAtEnd(el);
       }
+      lastSyncedCaretRef.current = getCaretCharOffset(el);
       syncActiveFormats();
       measureHeight();
       notifyLocalHistory();
@@ -1151,6 +1155,7 @@ export const RichTextBlock = memo(function RichTextBlock({
         setBubblePos(null);
         return;
       }
+      lastSyncedCaretRef.current = getCaretCharOffset(el);
       syncActiveFormats();
       if (sel.isCollapsed || !el.contains(sel.focusNode)) {
         setBubblePos(null);
@@ -1170,9 +1175,23 @@ export const RichTextBlock = memo(function RichTextBlock({
       const localLeft = (rect.left - wrapRect.left) / safeScale;
       const localTop = (rect.top - wrapRect.top) / safeScale;
       const localBottom = (rect.bottom - wrapRect.top) / safeScale;
-      const left = Math.max(0, Math.min(Math.max(0, localW - 240), localLeft));
-      // Flip below selection when too close to the top edge/toolbar.
-      const top = rect.top < 140 ? localBottom + 8 : localTop - 42;
+      const stageRect = wrap
+        .closest<HTMLElement>('[data-testid="notes-canvas-stage"]')
+        ?.getBoundingClientRect();
+      const bubbleLocalW = 280;
+      const bubbleScreenH = 44 * safeScale;
+      let left = Math.max(0, Math.min(Math.max(0, localW - bubbleLocalW), localLeft));
+      if (stageRect && stageRect.width > 0) {
+        const minLocalLeft = (stageRect.left + 8 - wrapRect.left) / safeScale;
+        const maxLocalLeft = (stageRect.right - 8 - wrapRect.left) / safeScale - bubbleLocalW;
+        if (maxLocalLeft >= minLocalLeft) {
+          left = Math.max(minLocalLeft, Math.min(maxLocalLeft, left));
+        } else {
+          left = minLocalLeft;
+        }
+      }
+      const topSafe = (stageRect ? stageRect.top : 140) + 8;
+      const top = rect.top - bubbleScreenH < topSafe ? localBottom + 8 : localTop - 42;
       setBubblePos({ left, top });
     };
     document.addEventListener('selectionchange', onSelectionChange);
@@ -2240,27 +2259,44 @@ export const RichTextBlock = memo(function RichTextBlock({
     [syncActiveFormats, syncDomToPayload],
   );
 
+  useLayoutEffect(() => {
+    if (!slashOpen) {
+      setSlashAbove(false);
+      return;
+    }
+    const wrap = containerRef.current;
+    const stage = wrap?.closest<HTMLElement>('[data-testid="notes-canvas-stage"]');
+    if (!wrap || !stage) return;
+    const wrapRect = wrap.getBoundingClientRect();
+    const stageRect = stage.getBoundingClientRect();
+    const below = stageRect.bottom - wrapRect.bottom;
+    const above = wrapRect.top - stageRect.top;
+    setSlashAbove(below < 280 && above > below);
+  }, [slashOpen]);
+
   const runLocalUndo = useCallback(
     (allowCanvasFallback = true): boolean => {
-      const prevJson = localHistoryRef.current.past.pop();
-      if (prevJson === undefined) {
+      const prevEntry = localHistoryRef.current.past.pop();
+      if (prevEntry === undefined) {
         if (allowCanvasFallback) onCanvasUndoRef.current?.();
         return false;
       }
-      localHistoryRef.current.future.push(lastSyncedPayloadRef.current);
+      const curCaret = editorRef.current ? getCaretCharOffset(editorRef.current) : lastSyncedCaretRef.current;
+      localHistoryRef.current.future.push({ json: lastSyncedPayloadRef.current, caret: curCaret });
       localHistoryRef.current.lastPushAt = 0;
+      const prevJson = prevEntry.json;
       const prevPayload = parseTextPayload(prevJson);
       const textChanged = prevPayload.text !== lastSyncedTextRef.current;
-      const savedOffset = editorRef.current ? getCaretCharOffset(editorRef.current) : null;
       rawPayloadJsonRef.current = prevJson;
       latestPayloadRef.current = prevPayload;
       lastSyncedPayloadRef.current = prevJson;
       lastSyncedTextRef.current = prevPayload.text;
       if (textChanged && editorRef.current) {
         editorRef.current.replaceChildren(markdownToSafeDom(prevPayload.text, document, resolveImageUrl, t('notes.delete')));
-        if (savedOffset === null || !restoreCaretCharOffset(editorRef.current, savedOffset)) {
+        if (prevEntry.caret === null || !restoreCaretCharOffset(editorRef.current, prevEntry.caret)) {
           placeCaretAtEnd(editorRef.current);
         }
+        lastSyncedCaretRef.current = getCaretCharOffset(editorRef.current);
       }
       onChangePayload(prevJson);
       syncActiveFormats();
@@ -2273,25 +2309,27 @@ export const RichTextBlock = memo(function RichTextBlock({
 
   const runLocalRedo = useCallback(
     (allowCanvasFallback = true): boolean => {
-      const nextJson = localHistoryRef.current.future.pop();
-      if (nextJson === undefined) {
+      const nextEntry = localHistoryRef.current.future.pop();
+      if (nextEntry === undefined) {
         if (allowCanvasFallback) onCanvasRedoRef.current?.();
         return false;
       }
-      localHistoryRef.current.past.push(lastSyncedPayloadRef.current);
+      const curCaret = editorRef.current ? getCaretCharOffset(editorRef.current) : lastSyncedCaretRef.current;
+      localHistoryRef.current.past.push({ json: lastSyncedPayloadRef.current, caret: curCaret });
       localHistoryRef.current.lastPushAt = 0;
+      const nextJson = nextEntry.json;
       const nextPayload = parseTextPayload(nextJson);
       const textChanged = nextPayload.text !== lastSyncedTextRef.current;
-      const savedOffset = editorRef.current ? getCaretCharOffset(editorRef.current) : null;
       rawPayloadJsonRef.current = nextJson;
       latestPayloadRef.current = nextPayload;
       lastSyncedPayloadRef.current = nextJson;
       lastSyncedTextRef.current = nextPayload.text;
       if (textChanged && editorRef.current) {
         editorRef.current.replaceChildren(markdownToSafeDom(nextPayload.text, document, resolveImageUrl, t('notes.delete')));
-        if (savedOffset === null || !restoreCaretCharOffset(editorRef.current, savedOffset)) {
+        if (nextEntry.caret === null || !restoreCaretCharOffset(editorRef.current, nextEntry.caret)) {
           placeCaretAtEnd(editorRef.current);
         }
+        lastSyncedCaretRef.current = getCaretCharOffset(editorRef.current);
       }
       onChangePayload(nextJson);
       syncActiveFormats();
@@ -3392,7 +3430,7 @@ export const RichTextBlock = memo(function RichTextBlock({
                 ev.preventDefault();
                 ev.stopPropagation();
                 setLinkPopover(null);
-                editorRef.current?.focus();
+                editorRef.current?.focus({ preventScroll: true });
               } else if (ev.key === 'Enter' && !ev.nativeEvent.isComposing) {
                 ev.preventDefault();
                 ev.stopPropagation();
@@ -3441,7 +3479,7 @@ export const RichTextBlock = memo(function RichTextBlock({
                 }
                 setLinkPopover(null);
                 syncDomToPayload(true);
-                el.focus();
+                el.focus({ preventScroll: true });
               }
             }}
             className="ov-popover absolute start-2 top-full z-40 mt-1 flex w-64 max-w-[calc(100vw-2rem)] flex-col gap-2 rounded-xl p-2.5 text-xs shadow-xl"
@@ -3490,7 +3528,7 @@ export const RichTextBlock = memo(function RichTextBlock({
                       syncDomToPayload(true);
                     }
                     setLinkPopover(null);
-                    el?.focus();
+                    el?.focus({ preventScroll: true });
                   }}
                   className="ov-btn-ghost me-auto h-6 px-2 text-[11px] text-[var(--ov-danger)]"
                 >
@@ -3501,7 +3539,7 @@ export const RichTextBlock = memo(function RichTextBlock({
                 type="button"
                 onClick={() => {
                   setLinkPopover(null);
-                  editorRef.current?.focus();
+                  editorRef.current?.focus({ preventScroll: true });
                 }}
                 className="ov-btn-ghost h-6 px-2 text-[11px]"
               >
@@ -3556,7 +3594,7 @@ export const RichTextBlock = memo(function RichTextBlock({
                   }
                   setLinkPopover(null);
                   syncDomToPayload(true);
-                  el.focus();
+                  el.focus({ preventScroll: true });
                 }}
                 className="h-6 rounded-md bg-[var(--ov-fg)] px-2.5 text-[11px] font-medium text-[var(--ov-bg)]"
               >
@@ -3575,7 +3613,9 @@ export const RichTextBlock = memo(function RichTextBlock({
               ev.preventDefault();
               ev.stopPropagation();
             }}
-            className="ov-popover absolute start-2 top-full z-30 mt-1 flex w-48 flex-col rounded-xl p-1 text-xs shadow-xl"
+            className={`ov-popover absolute start-2 z-30 flex max-h-64 w-48 flex-col overflow-y-auto rounded-xl p-1 text-xs shadow-xl ${
+              slashAbove ? 'bottom-full mb-1' : 'top-full mt-1'
+            }`}
           >
             <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--ov-muted)]">
               {t('notes.slash_placeholder')}
