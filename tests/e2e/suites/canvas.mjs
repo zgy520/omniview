@@ -257,6 +257,64 @@ export const canvas = [
     },
   },
   {
+    name: 'phase2-canvas-table-focus-clearance',
+    checks: ['P2-35:4', 'P2-35:6'],
+    async run(ui, app) {
+      await app.send('Emulation.setDeviceMetricsOverride', { width: 720, height: 560, deviceScaleFactor: 1, mobile: false });
+      await openCanvas(ui);
+      await ui.hit('canvas-add-table-btn');
+      await ui.wait("active() === id('canvas-table-cell-0-0')");
+      const position = "({x:id('canvas-block-table').offsetLeft,y:id('canvas-block-table').offsetTop})";
+      const start = await ui.read(position);
+      for (let row = 0; row < 6; row++) {
+        if (row) await ui.key('Enter');
+        const cell = `id('canvas-table-cell-${row}-0')`;
+        // Check before click helpers have a chance to call scrollIntoView.
+        await ui.expect(`focused row ${row} is exposed`, `(() => {
+          const e = ${cell};
+          if (!e || active() !== e) return false;
+          const r = e.getBoundingClientRect();
+          return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === e;
+        })()`);
+        await ui.type('行' + row);
+        await ui.click(cell);
+        await ui.expect('click stays in the cell without activating pan',
+          `active() === ${cell} && active().value === '行${row}' && id('canvas-tool-pan-btn').ariaPressed === 'false'`);
+      }
+      await ui.expect('only the viewport moved', `${position}.x === ${start.x} && ${position}.y === ${start.y}`);
+    },
+  },
+  {
+    name: 'phase2-canvas-table-paste-undo',
+    checks: ['P2-16:1', 'P2-43:1'],
+    async run(ui, app) {
+      const at = await openCanvas(ui);
+      for (const type of ['mousePressed', 'mouseReleased']) {
+        await app.send('Input.dispatchMouseEvent', { type, ...at(115, 122), button: 'left', clickCount: 1 });
+      }
+      await ui.wait("active() === id('canvas-block-textarea')");
+      await ui.read(`(() => {
+        const data = new DataTransfer();
+        data.setData('text/plain', '0012\\tName\\r\\n0034\\tAlice');
+        data.setData('text/html', '<table><tr><td>0012</td><td>Name</td></tr><tr><td>0034</td><td>Alice</td></tr></table>');
+        active().dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }));
+      })()`);
+      const table = "all('[data-block-id]').length === 1 && text(id('canvas-block-table')).includes('0012')";
+      await ui.expect('spreadsheet replaces the empty typing spot', table);
+      await ui.key('Escape');
+      await ui.ctrl('z');
+      await ui.expect('undo leaves no text placeholder', "!q('[data-block-id]')");
+      await ui.ctrl('y');
+      await ui.expect('redo restores only the table', table);
+      await ui.ctrl('z');
+      await ui.ctrl('s');
+      await ui.wait(`${saveStatus}.includes('Saved')`);
+      await ui.restart();
+      await ui.expect('empty page survives restart',
+        `visible(id('notes-canvas-stage')) && ${saveStatus}.includes('Saved') && !q('[data-block-id]')`, 12000);
+    },
+  },
+  {
     name: 'phase2-canvas-table-navigation',
     checks: ['P2-35:6'],
     async run(ui) {

@@ -935,6 +935,30 @@
 - [ ] Markdown 实时分屏预览：编辑 `.md` 时点击工具栏「分屏预览」，确认右侧以 50/50 分屏渲染标题、列表、表格、任务项与公式，输入内容约 200 ms 后实时更新，移动光标时预览按段落同步滚动；含 `<script>`/`onerror` 等内容时被安全清洗、不执行任意脚本。
 - [ ] 剪贴板粘贴图片：在已保存的 `.md` 文档中粘贴系统截图（PNG/JPEG/GIF/WebP），确认图片原子写入同级 `assets/` 目录并在光标处插入相对路径 `![](assets/...)`，预览区可引用；在未保存的 `.md` 草稿中粘贴图片应提示先保存文档，不写入临时垃圾文件。
 
+<a id="canvas-repair-1230"></a>
+## 无限画布三项修复复验 · 2026-12-30
+
+[修复说明](phase2-roadmap.md#canvas-repair-1230) · [修复前记录](#canvas-full-1230)。下表是隔离版模拟操作，保留原人工验收状态。本机对照报告为 `tests/.generated/canvas-repair-63d5434/index.html`，证据名相对该目录。验收入口为 `target/canvas-repair-63d5434/release/omniview-desktop.exe`，WebView2 159.0.4402.78，独立构建中间产物已清理。
+
+| 编号 | 操作与预期 | 本轮实际结果 |
+| --- | --- | --- |
+| P2-35:4、6 | 展开侧栏，720×560 新增表格，在首列按 Enter 到第四行并输入，点该格中心，仍能编辑且平移保持关闭。另按上轮四档窗口逐格输入。 | 28/28 命中，四行重启后保留。`native-vZvn4b`、`native-KdL9PH`。 |
+| P2-17:3、P2-35:6 | 打开小地图，720×560 放大到 272%、1024×640 缩小到 44%，Tab 走到第六行，Shift+Tab 退回首格。焦点中心应能点击，表格原点不变。 | 两档各 35 次均符合。另验长查找和小地图共存，12 组尺寸与模拟像素密度下 36 次工具开关及恢复均通过。`native-YpGTUc`、`native-KEooQW`。 |
+| P2-16:1、P2-43:1 | 新建空页，单击空白处后粘贴含前导零与格内换行的表格。Esc、Ctrl+Z 回到空页，Ctrl+Y 只恢复一张表，再撤销保存、退出重开应无空文字块。另验直接粘贴、右键粘贴。 | 独立版合成 HTML、TSV、PNG 输入，单击后两次及直接一次均通过，见 `native-uivCBL`。右键入口通过组件测试。真实 Office 剪贴板待人工核对。 |
+| P2-43:5 | 在隔离样本中让三张图的前两张共用同一受管资源，临时移开该资源。整页与整本的两种导出均应提示缺 1。用阅读器打开单页 Markdown，核对两处缺图和一处正常图，归还后重新导出。 | 浏览器与 Rust 测试桥实测通过。初版空替代文字只显示小点，补入文件名后两处均可辨认，正文没有内部 URI，恢复后三图均为 140×90。见 `reader-checked.log`、`markdown_missing-checked.png`、`markdown_ok-checked.png`。 |
+
+**自动回归**　`regression.json` 记录 43 条相关路径全部通过，含新增两条，无启动重试。定向复跑如下。
+
+```powershell
+node tests/e2e/run.mjs phase2-canvas-table-focus-clearance phase2-canvas-table-paste-undo phase2-canvas-table-navigation
+pnpm.cmd --dir apps/desktop exec vitest run layoutGuard canvas notesCanvas notesBacklinks notesBeside notesMediaBlocks notesOrganization excerptCoverage inlineMarkdown richTextPaste wysiwygMarkdown canvasPasteSources --maxWorkers=1
+pnpm.cmd --dir apps/desktop typecheck
+cargo test --locked -p omniview-notes
+cargo fmt --check -p omniview-notes
+cargo clippy -p omniview-notes --all-targets --locked -- -D warnings
+python tests/scripts/check_architecture.py
+```
+
 <a id="canvas-full-1230"></a>
 ## 无限画布全量模拟回归 · 2026-12-30
 

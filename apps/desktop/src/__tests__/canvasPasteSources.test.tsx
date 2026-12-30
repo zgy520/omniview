@@ -123,6 +123,11 @@ describe('which form of a copy is pasted (R6)', () => {
     await settle();
     const blocks = await savedBlocks();
     expect(blocks.map((b) => b.block_type)).toEqual(['table']);
+    fireEvent.click(screen.getByTestId('canvas-undo-btn'));
+    expect(document.querySelectorAll('[data-block-id]')).toHaveLength(0);
+    fireEvent.click(screen.getByTestId('canvas-redo-btn'));
+    expect(document.querySelectorAll('[data-block-id]')).toHaveLength(1);
+    expect(screen.getByTestId('canvas-block-table')).toBeInTheDocument();
   });
 
   it('pastes the text of cells into a note being written', async () => {
@@ -160,6 +165,8 @@ describe('which form of a copy is pasted (R6)', () => {
       await settle();
       expect(notesClient.ingestAttachment).not.toHaveBeenCalled();
       expect((await savedBlocks()).map((b) => b.block_type)).toEqual(['table']);
+      fireEvent.click(screen.getByTestId('canvas-undo-btn'));
+      expect(document.querySelectorAll('[data-block-id]')).toHaveLength(0);
     });
 
     // WebView2 asks in a bubble of its own. It holds the focus, so the read that asked fails

@@ -737,6 +737,8 @@ export function CanvasViewportStage({
       if (payload.text.trim() === '' && (payload.bg ?? 'default') === 'default') {
         const pos = { wx: block.x, wy: block.y };
         ephemeralTextBlockIdRef.current = null;
+        // A paste can push history before React commits the removal.
+        blocksRef.current = blocksRef.current.filter((b) => b.id !== id);
         setBlocks((prev) => prev.filter((b) => b.id !== id));
         setSelectedBlockIds((prev) => {
           if (!prev.has(id)) return prev;
@@ -1482,6 +1484,38 @@ export function CanvasViewportStage({
     }));
     scheduleViewportSave();
   }, [scheduleViewportSave, stageSize.h, stageSize.w]);
+
+  const revealTableCell = (cell: HTMLElement) => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const area = stage.getBoundingClientRect();
+    const rect = cell.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    // Measure in screen pixels so the pan also works at non-default zoom.
+    const inset = 6;
+    const left = area.left + inset;
+    const right = area.right - inset;
+    const dx = rect.width > right - left
+      ? (left + right - rect.left - rect.right) / 2
+      : Math.max(left - rect.left, Math.min(0, right - rect.right));
+    let top = area.top + inset;
+    let bottom = area.bottom - inset;
+    for (const overlay of stage.querySelectorAll(':scope > [data-canvas-ui-overlay]')) {
+      const box = overlay.getBoundingClientRect();
+      if (box.right <= rect.left + dx || box.left >= rect.right + dx) continue;
+      if (box.top - area.top < area.bottom - box.bottom) {
+        top = Math.max(top, box.bottom + inset);
+      } else {
+        bottom = Math.min(bottom, box.top - inset);
+      }
+    }
+    const dy = rect.height > bottom - top
+      ? (top + bottom - rect.top - rect.bottom) / 2
+      : Math.max(top - rect.top, Math.min(0, bottom - rect.bottom));
+    if (!dx && !dy) return;
+    setViewport((vp) => ({ ...vp, x: vp.x + dx, y: vp.y + dy }));
+    scheduleViewportSave();
+  };
 
   // A text block can be shorter or taller than its stored box. Measure it once,
   // after the jump has brought even a previously culled block into the DOM.
@@ -4141,6 +4175,9 @@ export function CanvasViewportStage({
         data-testid="notes-canvas-stage"
         style={{ ['--canvas-tools-top' as string]: searchOpen ? '4rem' : '0.75rem' }}
         data-file-canvas={pageId}
+        onFocus={(ev) => {
+          if (ev.target.matches('[data-canvas-table-cell]')) revealTableCell(ev.target);
+        }}
         onMouseDown={handleStageMouseDown}
         onMouseMove={handleStageMouseMove}
         onMouseUp={handleStageMouseUp}
