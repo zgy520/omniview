@@ -910,21 +910,38 @@ export function CanvasViewportStage({
         current.block_type === 'text'
           ? extractInlineAttachmentIds(parseTextPayload(nextJson).text)
           : current.attachment_ids;
-      setBlocks((prev) =>
-        prev.map((item) =>
+      const now = Date.now();
+      const apply = (list: CanvasBlockDto[]) =>
+        list.map((item) =>
           item.id === blockId
             ? {
                 ...item,
                 payload_json: nextJson,
                 attachment_ids: nextAttachmentIds,
-                updated_at: Date.now(),
+                updated_at: now,
               }
             : item,
-        ),
-      );
+        );
+      // A page switch waiting for a pasted picture can save before React renders.
+      blocksRef.current = apply(blocksRef.current);
+      setBlocks(apply);
       scheduleSave();
     },
     [editingBlockId, pushHistory, scheduleSave],
+  );
+
+  const appendInlineImage = useCallback(
+    (blockId: string, attachmentId: string) => {
+      const block = blocksRef.current.find((item) => item.id === blockId);
+      if (!block) return;
+      const { text } = parseTextPayload(block.payload_json);
+      const before = text === '' || text.endsWith('\n') ? text : `${text}\n`;
+      updateBlockPayload(
+        blockId,
+        patchJson(block.payload_json, { text: `${before}![](ov-att://${attachmentId})` }),
+      );
+    },
+    [updateBlockPayload],
   );
 
   const ingestInlineImage = useCallback(
@@ -1223,19 +1240,27 @@ export function CanvasViewportStage({
           });
           return;
         }
+        let unregister = () => {};
         const release = () => {
           if (pendingCanvasSaves.get(viewId) === copy) pendingCanvasSaves.delete(viewId);
           unregister();
         };
-        const unregister = registerDirtyGuard({
-          viewId, isDirty: () => true, getTitle: () => pageTitleRef.current,
-          save: async () => {
-            if (!(await flushSave())) return false;
-            release();
-            return true;
-          },
-          discard: release,
-        });
+        const guardCopy = () => {
+          pendingCanvasSaves.set(viewId, copy);
+          unregister = registerDirtyGuard({
+            viewId, isDirty: () => true, getTitle: () => pageTitleRef.current,
+            save: async () => {
+              if (!(await flushSave())) return false;
+              release();
+              return true;
+            },
+            discard: () => {
+              release();
+              return guardCopy;
+            },
+          });
+        };
+        guardCopy();
         void settled.then((ok) => { if (ok) release(); });
       }
     };
@@ -1321,9 +1346,12 @@ export function CanvasViewportStage({
         }
         dirtyRef.current = false;
         notifyDirtyGuardChanged();
+        return () => {
+          if (!dirtyRef.current) scheduleSave();
+        };
       },
     });
-  }, [flushAfterImports, viewId]);
+  }, [flushAfterImports, scheduleSave, viewId]);
 
   useEffect(() => {
     if (!titleEditing) return;
@@ -3880,6 +3908,8 @@ export function CanvasViewportStage({
             onNaturalImageSize: (natW, natH) =>
               handleNaturalImageSize(block.id, natW, natH),
             onPasteInlineImage: ingestInlineImage,
+            onInlineImageAfterEdit: (attachmentId) => appendInlineImage(block.id, attachmentId),
+            onTrackImport: trackImport,
             onRequestInsertMedia: () => trackImport(handleImportPickedFiles()),
             onRequestInsertLink: () =>
               insertBlock('link', { url: '', title: '', note: '' }, { w: 280, h: 148, edit: true }),
@@ -3965,7 +3995,7 @@ export function CanvasViewportStage({
       </div>
     );
   }, [
-    activeSearchMatch, beginBlockDrag, beginConnect, beginResize, connectMode,
+    activeSearchMatch, appendInlineImage, beginBlockDrag, beginConnect, beginResize, connectMode,
     discardEphemeralBlockIfEmpty, editingBlockId, handleAutoHeight, handleExportTextBlockToFile,
     handleImportPickedFiles, handleNaturalImageSize, ingestInlineImage, insertBlock, normalizedSearchQuery,
     onEditUri, onJumpToRef, onLocateInExplorer, onOpenUri, onOpenWithDefaultApp, onRelinkSource,
