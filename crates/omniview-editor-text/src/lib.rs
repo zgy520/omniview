@@ -34,11 +34,27 @@ use std::sync::{Arc, Mutex};
 
 const MAX_CONFLICT_DIFF_ROWS: usize = 400;
 
+/// What a save may replace.
+#[derive(Clone, Copy)]
+enum Expected {
+    Anything,
+    Absent,
+    Version(LiveResourceStat),
+}
+
+impl Expected {
+    fn from_baseline(baseline: Option<LiveResourceStat>) -> Self {
+        baseline.map_or(Self::Absent, Self::Version)
+    }
+}
+
 struct LiveEditorDraft {
     layout: encoding::FileLayout,
     uri: Option<ResourceUri>,
     title: String,
     baseline: Option<LiveResourceStat>,
+    /// The version last shown as a conflict, which is all that overwriting may replace.
+    reviewed: Option<(ResourceUri, Expected)>,
     recovery_draft_id: Option<String>,
 }
 
@@ -97,40 +113,68 @@ impl TextEditorService {
         Ok((buf, stat))
     }
 
-    fn read_disk_for_conflict(
+    /// Reads the version to show as a conflict and remembers it as the one the user reviewed.
+    /// A file that is there but cannot be read is an error: shown as empty text, it would
+    /// invite the user to overwrite content they never saw.
+    fn review_disk(
         &self,
+        draft_id: &str,
         uri: &ResourceUri,
         preferred_enc: EditorEncoding,
-    ) -> (String, Option<EditorStatSnapshot>) {
-        match self.read_file_bytes_bounded(uri) {
+    ) -> Result<(String, Option<EditorStatSnapshot>), AppError> {
+        let (text, stat, expected) = match self.read_file_bytes_bounded(uri) {
             Ok((bytes, stat)) => {
                 let disk_enc = detect_encoding(&bytes).unwrap_or(preferred_enc);
                 let text = normalize_to_lf(&decode_text(&bytes, disk_enc));
-                (text, stat.as_ref().map(EditorStatSnapshot::from))
+                (
+                    text,
+                    stat,
+                    stat.map_or(Expected::Anything, Expected::Version),
+                )
             }
-            Err(_) => (String::new(), None),
+            Err(err) if err.code == ErrorCode::FileNotFound => {
+                (String::new(), None, Expected::Absent)
+            }
+            Err(err) => {
+                return Err(AppError::new(
+                    err.code,
+                    serde_json::json!({ "reason": "conflict_disk_unreadable" }),
+                    true,
+                ))
+            }
+        };
+        if let Some(draft) = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get_mut(draft_id)
+        {
+            draft.reviewed = Some((uri.clone(), expected));
         }
+        Ok((text, stat.as_ref().map(EditorStatSnapshot::from)))
     }
 
     fn write_target(
         &self,
         uri: &ResourceUri,
         bytes: &[u8],
-        baseline: Option<&LiveResourceStat>,
-        force_overwrite: bool,
+        expected: Expected,
     ) -> Result<LiveResourceStat, AppError> {
-        if force_overwrite {
-            self.fs.write_atomic(uri, bytes, None)
-        } else if let Some(stat) = baseline {
-            self.fs.write_atomic(uri, bytes, Some(stat))
-        } else {
-            self.fs.create_atomic(uri, bytes)
+        match expected {
+            Expected::Anything => self.fs.write_atomic(uri, bytes, None),
+            Expected::Version(stat) => self.fs.write_atomic(uri, bytes, Some(&stat)),
+            Expected::Absent => self.fs.create_atomic(uri, bytes),
         }
     }
 
-    fn is_conflict_error(err: &AppError, had_baseline: bool) -> bool {
-        err.params.get("reason").and_then(|v| v.as_str()) == Some("write_conflict")
-            || (had_baseline && err.code == ErrorCode::FileNotFound)
+    fn is_conflict_error(err: &AppError, expected: Expected) -> bool {
+        match expected {
+            Expected::Anything => false,
+            Expected::Absent => err.params["reason"] == "write_conflict",
+            Expected::Version(_) => {
+                err.params["reason"] == "write_conflict" || err.code == ErrorCode::FileNotFound
+            }
+        }
     }
 }
 
@@ -178,6 +222,7 @@ impl TextEditorPort for TextEditorService {
                     uri: Some(uri.clone()),
                     title: title.clone(),
                     baseline,
+                    reviewed: None,
                     recovery_draft_id: None,
                 },
             );
@@ -275,6 +320,7 @@ impl TextEditorPort for TextEditorService {
                     uri: parsed_uri.clone(),
                     title: title.clone(),
                     baseline,
+                    reviewed: None,
                     recovery_draft_id: recovery_id,
                 },
             );
@@ -295,7 +341,7 @@ impl TextEditorPort for TextEditorService {
     }
 
     fn save(&self, args: EditorSaveArgs) -> Result<EditorSaveResult, AppError> {
-        let (uri, title, baseline, layout) = {
+        let (uri, title, expected, layout) = {
             let sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
             let draft = sessions
                 .get(&args.draft_id)
@@ -304,12 +350,16 @@ impl TextEditorPort for TextEditorService {
                 .uri
                 .clone()
                 .ok_or_else(|| AppError::internal("editor_draft_has_no_uri"))?;
-            (
-                uri,
-                draft.title.clone(),
-                draft.baseline,
-                draft.layout.clone(),
-            )
+            // Without a review there is nothing to overwrite yet: the conflict is shown first.
+            let expected = draft
+                .reviewed
+                .as_ref()
+                .filter(|(shown, _)| args.force_overwrite && *shown == uri)
+                .map_or_else(
+                    || Expected::from_baseline(draft.baseline),
+                    |(_, version)| *version,
+                );
+            (uri, draft.title.clone(), expected, draft.layout.clone())
         };
 
         let normalize_eol = args.normalize_line_endings.unwrap_or(false);
@@ -331,12 +381,13 @@ impl TextEditorPort for TextEditorService {
             ));
         }
 
-        match self.write_target(&uri, &bytes, baseline.as_ref(), args.force_overwrite) {
+        match self.write_target(&uri, &bytes, expected) {
             Ok(new_stat) => {
                 let linked_recovery = {
                     let mut sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
                     if let Some(draft) = sessions.get_mut(&args.draft_id) {
                         draft.baseline = Some(new_stat);
+                        draft.reviewed = None;
                         draft
                             .layout
                             .saved(args.encoding, args.line_ending, normalize_eol);
@@ -369,10 +420,9 @@ impl TextEditorPort for TextEditorService {
                     conflict_truncated: false,
                 })
             }
-            Err(err)
-                if !args.force_overwrite && Self::is_conflict_error(&err, baseline.is_some()) =>
-            {
-                let (disk_text, disk_stat) = self.read_disk_for_conflict(&uri, args.encoding);
+            Err(err) if Self::is_conflict_error(&err, expected) => {
+                let (disk_text, disk_stat) =
+                    self.review_disk(&args.draft_id, &uri, args.encoding)?;
                 let local_lf = normalize_to_lf(&args.content);
                 let (conflict_diff, conflict_truncated) =
                     compute_line_diff(&disk_text, &local_lf, MAX_CONFLICT_DIFF_ROWS);
@@ -421,29 +471,29 @@ impl TextEditorPort for TextEditorService {
             ));
         }
 
-        let (same_as_current, current_baseline) = {
+        let expected = {
             let sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
             let draft = sessions.get(&args.draft_id);
-            let same = draft.and_then(|d| d.uri.as_ref()).is_some_and(|cur| {
+            let same_as_current = draft.and_then(|d| d.uri.as_ref()).is_some_and(|cur| {
                 normalize_uri_for_compare(cur.as_str())
                     == normalize_uri_for_compare(target_uri.as_str())
             });
-            (same, draft.and_then(|d| d.baseline))
+            let reviewed = draft
+                .and_then(|d| d.reviewed.as_ref())
+                .filter(|(shown, _)| args.force_overwrite && *shown == target_uri);
+            match reviewed {
+                Some((_, version)) => *version,
+                None if same_as_current => Expected::from_baseline(draft.and_then(|d| d.baseline)),
+                // Another file, whose replacement the system dialog has already confirmed.
+                None if args.force_overwrite => Expected::Anything,
+                None => Expected::Absent,
+            }
         };
-
-        let expected = if same_as_current {
-            current_baseline.as_ref()
-        } else {
-            None
-        };
-        let new_stat = match self.write_target(&target_uri, &bytes, expected, args.force_overwrite)
-        {
+        let new_stat = match self.write_target(&target_uri, &bytes, expected) {
             Ok(stat) => stat,
-            Err(err)
-                if !args.force_overwrite && Self::is_conflict_error(&err, expected.is_some()) =>
-            {
+            Err(err) if Self::is_conflict_error(&err, expected) => {
                 let (disk_text, disk_stat) =
-                    self.read_disk_for_conflict(&target_uri, args.encoding);
+                    self.review_disk(&args.draft_id, &target_uri, args.encoding)?;
                 let local_lf = normalize_to_lf(&args.content);
                 let (conflict_diff, conflict_truncated) =
                     compute_line_diff(&disk_text, &local_lf, MAX_CONFLICT_DIFF_ROWS);
@@ -468,11 +518,13 @@ impl TextEditorPort for TextEditorService {
                     uri: None,
                     title: title.clone(),
                     baseline: None,
+                    reviewed: None,
                     recovery_draft_id: None,
                 });
             entry.uri = Some(target_uri.clone());
             entry.title = title.clone();
             entry.baseline = Some(new_stat);
+            entry.reviewed = None;
             entry
                 .layout
                 .saved(args.encoding, args.line_ending, normalize_eol);
@@ -1254,6 +1306,104 @@ mod tests {
             .unwrap();
         assert_eq!(saved.status, EditorSaveStatus::Saved);
         assert_eq!(fs.get(uri).unwrap(), b"line1\nlocal\nline3");
+    }
+
+    #[test]
+    fn force_overwrite_only_replaces_the_version_that_was_shown() {
+        let fs = Arc::new(MockEditorFs::default());
+        let uri = "file:///D:/work/app.ini";
+        fs.put(uri, b"opened".to_vec());
+        let svc = TextEditorService::new(
+            Arc::clone(&fs) as Arc<dyn EditorFsPort>,
+            ResourceUri::parse("file:///D:/appdata/").unwrap(),
+        );
+        let snap = svc
+            .open_file(EditorOpenFileArgs {
+                uri: uri.to_string(),
+                preferred_encoding: None,
+                initial_line: None,
+            })
+            .unwrap();
+        let save = |force_overwrite| {
+            svc.save(EditorSaveArgs {
+                draft_id: snap.draft_id.clone(),
+                content: "local".into(),
+                encoding: snap.encoding,
+                line_ending: snap.line_ending,
+                force_overwrite,
+                normalize_line_endings: None,
+            })
+        };
+        let shown = |res: &EditorSaveResult| {
+            res.conflict_diff
+                .iter()
+                .any(|row| row.text.contains("third"))
+        };
+
+        fs.put(uri, b"second version".to_vec());
+        assert_eq!(save(false).unwrap().status, EditorSaveStatus::Conflict);
+        // Changed again while the user was reading the difference.
+        fs.put(uri, b"a third version".to_vec());
+        let again = save(true).unwrap();
+        assert_eq!(again.status, EditorSaveStatus::Conflict);
+        assert!(shown(&again), "the newer text must be shown");
+        assert_eq!(fs.get(uri).unwrap(), b"a third version");
+        assert_eq!(save(true).unwrap().status, EditorSaveStatus::Saved);
+        assert_eq!(fs.get(uri).unwrap(), b"local");
+
+        // Save As goes through the same review.
+        let other = "file:///D:/work/other.ini";
+        fs.put(other, b"theirs".to_vec());
+        let save_as = |force_overwrite| {
+            svc.save_as(EditorSaveAsArgs {
+                draft_id: snap.draft_id.clone(),
+                target_uri: other.into(),
+                content: "local".into(),
+                encoding: snap.encoding,
+                line_ending: snap.line_ending,
+                force_overwrite,
+                normalize_line_endings: None,
+            })
+        };
+        assert_eq!(save_as(false).unwrap().status, EditorSaveStatus::Conflict);
+        fs.put(other, b"a third version".to_vec());
+        assert_eq!(save_as(true).unwrap().status, EditorSaveStatus::Conflict);
+        assert_eq!(fs.get(other).unwrap(), b"a third version");
+        assert_eq!(save_as(true).unwrap().status, EditorSaveStatus::Saved);
+    }
+
+    #[test]
+    fn a_disk_file_that_cannot_be_read_is_an_error_not_an_empty_difference() {
+        let fs = Arc::new(MockEditorFs::default());
+        let uri = "file:///D:/work/app.ini";
+        fs.put(uri, b"opened".to_vec());
+        let svc = TextEditorService::new(
+            Arc::clone(&fs) as Arc<dyn EditorFsPort>,
+            ResourceUri::parse("file:///D:/appdata/").unwrap(),
+        );
+        let snap = svc
+            .open_file(EditorOpenFileArgs {
+                uri: uri.to_string(),
+                preferred_encoding: None,
+                initial_line: None,
+            })
+            .unwrap();
+        let grown = vec![b'x'; MAX_LIGHTWEIGHT_EDIT_BYTES as usize + 1];
+        fs.put(uri, grown.clone());
+        for force_overwrite in [false, true] {
+            let err = svc
+                .save(EditorSaveArgs {
+                    draft_id: snap.draft_id.clone(),
+                    content: "local".into(),
+                    encoding: snap.encoding,
+                    line_ending: snap.line_ending,
+                    force_overwrite,
+                    normalize_line_endings: None,
+                })
+                .unwrap_err();
+            assert_eq!(err.params["reason"], "conflict_disk_unreadable");
+        }
+        assert_eq!(fs.get(uri).unwrap().len(), grown.len());
     }
 
     #[test]
