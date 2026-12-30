@@ -23,6 +23,29 @@ export function rectContains(outer: WorldRect, inner: WorldRect): boolean {
   );
 }
 
+export function pointInRect(wx: number, wy: number, rect: WorldRect): boolean {
+  return wx >= rect.x && wx <= rect.x + rect.w && wy >= rect.y && wy <= rect.y + rect.h;
+}
+
+/** Returns the innermost (smallest area) frame containing (wx, wy), or null. */
+export function enclosingFrameAt(
+  wx: number,
+  wy: number,
+  blocks: readonly CanvasBlockDto[],
+): CanvasBlockDto | null {
+  let best: CanvasBlockDto | null = null;
+  let bestArea = Infinity;
+  for (const b of blocks) {
+    if (!isFrame(b) || !pointInRect(wx, wy, b)) continue;
+    const area = b.w * b.h;
+    if (area < bestArea) {
+      best = b;
+      bestArea = area;
+    }
+  }
+  return best;
+}
+
 /** Smallest rectangle around the given ones, or null when there are none. */
 export function boundsOf(rects: readonly WorldRect[]): WorldRect | null {
   if (rects.length === 0) return null;

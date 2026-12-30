@@ -8,7 +8,29 @@ Phase 2 已获用户批准恢复正式标识并合入本地 `master`。下方按
 - 进度：`e8b7f816` 归档 QA 和存储验证，`955dcdd1` 同步 v0.4.0 发布记录并解决文档冲突。原 677 项编号保留，新增 `QA-06:5`。ADR-026/027 已接受；ADR-023～025 记录已实施范围，草案及 ADR-025 §2.7 待确认部分不代签。
 - [P2-51](#phase2-merge-candidate-1230)（`521b353c`）已通过自动化回归和隔离包体检查。用户确认 [19 项 Windows 验收](manual-qa.md#phase2-package-d)通过，已完成[正式切换条件](#merge-checklist)。冷启动、空载 RSS 仍缺本次原生基准，发布另行确认。
 - 架构复审后的[第 1 包稳定性修复](#phase2-stability-1)已合入 `master`，自测及 AI 实机复验通过，待用户签收。
-- 记事本评审后的[包 A 数据安全与稳定性修复](#phase2-notes-package-a)（`b40dcdae`）与[包 B 核心编辑手感重构](#phase2-notes-package-b)（`bf731972`）已提交至本地 `master`（未推送/未发布）；[包 C 交互打磨与双栏联动增强](#phase2-notes-package-c)（`cd26eed4`）与[画布全细节 E2E 审计修复](#phase2-canvas-e2e-polish)已完成实施与自动化自测，待 Windows 人工 QA（`P2-56` 未提交/未发布）。
+- 记事本评审后的[包 A 数据安全与稳定性修复](#phase2-notes-package-a)（`b40dcdae`）与[包 B 核心编辑手感重构](#phase2-notes-package-b)（`bf731972`）已提交至本地 `master`（未推送/未发布）；[包 C 交互打磨与双栏联动增强](#phase2-notes-package-c)（`cd26eed4`）与[画布全细节 E2E 审计修复](#phase2-canvas-e2e-polish)（`69345fe4`）已提交至本地 `master`（未推送/未发布）；[分区框单击收紧与文本框防重叠](#phase2-frame-no-overlap)已完成实施与自动化自测，待 Windows 人工 QA（`P2-57` 未提交/未发布）。
+
+<a id="phase2-frame-no-overlap"></a>
+### P2-57 · 分区框单击收紧与文本框防重叠（2026-12-30，自测通过，待 Windows 人工 QA）
+
+按用户确认的**方案 B**，收紧分区框内部单击行为，并修复画布与分区框内新建文本框相互重叠的问题（零新增依赖、零迁移、零 IPC 契约变更）。[人工复验](manual-qa.md#phase2-frame-no-overlap)。
+
+| 子项 | 修复内容 | 涉及文件 |
+| --- | --- | --- |
+| 分区框单击收紧 | 新增 `pointInRect` 与 `enclosingFrameAt`（嵌套时取面积最小的最内层分区框）；保留 `CanvasFrame` `pointer-events-none` 以维持框内拖拽框选，仅在 `handleStageMouseUp` 的非拖拽单击分支拦截框内单击，不再误弹出空文本框；双击框内仍可添加文本 | `canvasFrames.ts`、`CanvasFrame.tsx`、`CanvasViewportStage.tsx` |
+| 文本框防重叠几何 | 新增 `FRAME_INNER_PAD`、`rectsOverlap`、`placeTextBoxWithoutOverlap`、`findNonOverlappingPosition`；修复 `fitTextSpawnWidth` 窄缝（`<96px`）回退 `460px` 覆盖右侧块的问题；网格对齐（`SNAP_GRID`）前置于返回结果，避免 `insertBlock` 四舍五入踩进障碍物或框界 | `canvasGeometry.ts` |
+| 新建入口与自动扩框 | `spawnEphemeralTextBlockAt` 与 `createTextBlockAt` 统一走防重叠选位，落在分区框内时受限于框内水平与顶部边界，超出底边且未锁定时在同一撤销快照内自动向下扩展分区框高度；`resolveInsertPosition` 改为矩形防碰撞顺延（不再 `+20px` 斜向叠放）；工具栏与命令面板新建文本统一为 `addTextFromAction`（单选分区框时排入框内） | `CanvasViewportStage.tsx` |
+| 测试与旧用例修正 | 更新 `canvasOneNoteUx.test.tsx` 避让断言并新增工具栏连点/选框扩高回归；修正 `tests/e2e/suites/canvas.mjs` 的 `phase2-canvas-frames-and-shapes` 原点击坐标（原 `at(320, 300)` 实际落在底边 `280` 之外），改为真正在框内 `at(320, 208)` 校验单击不新建、双击新建不重叠 | `canvasOneNoteUx.test.tsx`、`tests/e2e/suites/canvas.mjs` |
+
+- **自决细节**：保留 `handleAutoHeight` 原行为，避免 `ResizeObserver` 初次渲染/字号测量意外推移历史文档块。`createTextBlockAt` 自动扩高复用 `insertBlock` 已压入的撤销快照，确保一次 `Ctrl+Z` 同时还原新块与分区框高度。
+- **契约与依赖**：无新增 Rust/npm 依赖、无数据库迁移、无 IPC 命令/DTO 变更。
+- **ADR-010** 01/04/07/10/14/15/16：改动全部局限于按需加载的画布视图模块，对冷启动与纯只读查看路径零影响。
+- **实测结果**：
+  - `pnpm.cmd --dir apps/desktop typecheck`：**通过（exit 0）**
+  - `python tests/scripts/check_architecture.py`：**通过（0 违规，含 7 语种 i18n 校验）**
+  - Vitest 6 文件（`canvasOneNoteUx`、`canvasObjectOps`、`notesCanvas`、`canvasDataSafety`、`canvasPasteAfterEdit`、`layoutGuard`）：**171/171 通过**
+  - `node tests/e2e/run.mjs phase2-canvas-frames-and-shapes`：**1/1 通过**（`1564 ms`）
+- **未运行项与剩余风险**：未运行全量 E2E 套件、Rust 套件（未改 Rust）及 Windows WebView2 真机复验；改动保留在 `master` 工作区未提交，未删除根目录 `1.png`。
 
 <a id="phase2-canvas-e2e-polish"></a>
 ### P2-56 · 无限画布全细节 E2E 审计修复（2026-12-30，自测通过，待 Windows 人工 QA）

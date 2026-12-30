@@ -1771,19 +1771,19 @@ describe('OneNote-style infinite canvas UX', () => {
     });
 
     // 2. Very close to the left of b-existing (x=300): click wx=265, wy=140 -> x=255.
-    // Empty visual width shrinks to 300 - 255 - 4 = 41px, and placeholder is suppressed.
-    // Once text is typed, visual width expands back to 460px.
+    // Narrow slit (< 96px) pushes the new box cleanly below b-existing instead of overlapping it.
     fireEvent.mouseDown(stage, { button: 0, clientX: 265, clientY: 140 });
     fireEvent.mouseUp(stage, { button: 0, clientX: 265, clientY: 140 });
     const edTight = await screen.findByTestId('canvas-block-textarea');
     const tightBlock = edTight.closest('[data-testid="canvas-block-text"]') as HTMLElement;
-    expect(tightBlock.style.width).toBe('41px');
-    expect(edTight.hasAttribute('data-placeholder')).toBe(false);
+    expect(parseFloat(tightBlock.style.top)).toBeGreaterThanOrEqual(232);
+    expect(tightBlock.style.width).toBe('460px');
 
     edTight.textContent = 'Typed note';
     fireEvent.input(edTight);
     await waitFor(() => {
       expect(tightBlock.style.width).toBe('460px');
+      expect(parseFloat(tightBlock.style.top)).toBeGreaterThanOrEqual(232);
     });
     fireEvent.keyDown(edTight, { key: 'Escape' });
     await waitFor(() => {
@@ -1793,22 +1793,50 @@ describe('OneNote-style infinite canvas UX', () => {
     fireEvent.keyDown(screen.getByTestId('notes-canvas-stage-root'), { key: 'Escape' });
 
     // 3. Slightly above b-existing where vertical bands overlap (y=105-8=97, h=36 -> y2=137 > 116).
+    // Pushed below existing solid blocks instead of overlapping b-existing.
     fireEvent.mouseDown(stage, { button: 0, clientX: 350, clientY: 105 });
     fireEvent.mouseUp(stage, { button: 0, clientX: 350, clientY: 105 });
     const edAbove = await screen.findByTestId('canvas-block-textarea');
-    expect(edAbove.hasAttribute('data-placeholder')).toBe(false);
+    const aboveBlock = edAbove.closest('[data-testid="canvas-block-text"]') as HTMLElement;
+    expect(parseFloat(aboveBlock.style.top)).toBeGreaterThanOrEqual(232);
     fireEvent.keyDown(edAbove, { key: 'Escape' });
     await waitFor(() => {
       expect(screen.queryByTestId('canvas-block-textarea')).toBeNull();
     });
 
-    // 4. Inside an open frame with no nearby solid obstacle -> full 460px width and placeholder shown.
+    // 4. Inside an open frame: single-click does NOT spawn a text box (Scheme B).
     fireEvent.mouseDown(stage, { button: 0, clientX: 850, clientY: 140 });
     fireEvent.mouseUp(stage, { button: 0, clientX: 850, clientY: 140 });
-    const edOpen = await screen.findByTestId('canvas-block-textarea');
-    const openBlock = edOpen.closest('[data-testid="canvas-block-text"]') as HTMLElement;
-    expect(openBlock.style.width).toBe('460px');
-    expect(edOpen.getAttribute('data-placeholder')).toBeTruthy();
+    expect(screen.queryByTestId('canvas-block-textarea')).toBeNull();
+
+    // Double-clicking inside the frame spawns a text box constrained within the frame bounds.
+    fireEvent.doubleClick(stage, { clientX: 850, clientY: 140 });
+    const edOpen1 = await screen.findByTestId('canvas-block-textarea');
+    const openBlock1 = edOpen1.closest('[data-testid="canvas-block-text"]') as HTMLElement;
+    const x1 = parseFloat(openBlock1.style.left);
+    const y1 = parseFloat(openBlock1.style.top);
+    const w1 = parseFloat(openBlock1.style.width);
+    expect(x1).toBeGreaterThanOrEqual(816);
+    expect(x1 + w1).toBeLessThanOrEqual(1384);
+    expect(edOpen1.getAttribute('data-placeholder')).toBeTruthy();
+    edOpen1.textContent = 'First inside frame';
+    fireEvent.input(edOpen1);
+    fireEvent.keyDown(edOpen1, { key: 'Escape' });
+    await waitFor(() => {
+      expect(screen.queryByTestId('canvas-block-textarea')).toBeNull();
+    });
+
+    // Double-clicking at a nearby spot inside the same frame places the second box without overlap.
+    fireEvent.doubleClick(stage, { clientX: 860, clientY: 150 });
+    const edOpen2 = await screen.findByTestId('canvas-block-textarea');
+    const openBlock2 = edOpen2.closest('[data-testid="canvas-block-text"]') as HTMLElement;
+    const x2 = parseFloat(openBlock2.style.left);
+    const y2 = parseFloat(openBlock2.style.top);
+    const w2 = parseFloat(openBlock2.style.width);
+    expect(x2).toBeGreaterThanOrEqual(816);
+    expect(x2 + w2).toBeLessThanOrEqual(1384);
+    expect(y2).toBeGreaterThanOrEqual(y1 + 44);
+    expect(y2).toBeLessThanOrEqual(440);
   });
 
   it('always spawns an input box on blank canvas click across consecutive, editing, jitter, and offscreen-selection cases', async () => {
@@ -1977,5 +2005,92 @@ describe('OneNote-style infinite canvas UX', () => {
     expect(screen.getByTestId('canvas-block-link')).toBeInTheDocument();
     fireEvent.keyDown(urlInput, { key: 'Escape' });
     expect(screen.queryByTestId('canvas-block-link')).toBeNull();
+  });
+
+  it('avoids overlapping text boxes from toolbar add button on blank canvas and inside a selected frame', async () => {
+    const snap: NotePageSnapshot = {
+      page: { id: 'pg-toolbar-nonoverlap', section_id: 'sec-1', title: 'ToolbarNoOverlap', sort_order: 0, updated_at: 100 },
+      viewport: { x: 0, y: 0, zoom: 1 },
+      blocks: [
+        {
+          id: 'fr-tight',
+          page_id: 'pg-toolbar-nonoverlap',
+          block_type: 'frame',
+          x: 40,
+          y: 40,
+          w: 320,
+          h: 120,
+          z_index: 0,
+          payload_json: JSON.stringify({ title: 'Tight Frame', color: 'default' }),
+          attachment_ids: [],
+          source_uri: null,
+          anchor_json: null,
+          source_missing: false,
+          fallback_text: null,
+          schema_version: 1,
+          updated_at: 100,
+        },
+      ],
+      edges: [],
+    };
+    setupTreeAndPage(snap);
+    await renderWithI18n(<NotesCanvasWorkspace viewId="v-toolbar-nonoverlap" />);
+    const addTextBtn = await screen.findByTestId('canvas-add-text-btn');
+
+    // 1. Two consecutive toolbar inserts on the canvas do not overlap.
+    fireEvent.click(addTextBtn);
+    const ed1 = await screen.findByTestId('canvas-block-textarea');
+    ed1.textContent = 'Canvas one';
+    fireEvent.input(ed1);
+    fireEvent.keyDown(ed1, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByTestId('canvas-block-textarea')).toBeNull());
+
+    fireEvent.click(addTextBtn);
+    const ed2 = await screen.findByTestId('canvas-block-textarea');
+    ed2.textContent = 'Canvas two';
+    fireEvent.input(ed2);
+    fireEvent.keyDown(ed2, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByTestId('canvas-block-textarea')).toBeNull());
+
+    const canvasBlocks = screen.getAllByTestId('canvas-block-text');
+    expect(canvasBlocks).toHaveLength(2);
+    const cy1 = parseFloat(canvasBlocks[0]!.style.top);
+    const cy2 = parseFloat(canvasBlocks[1]!.style.top);
+    expect(cy2).toBeGreaterThanOrEqual(cy1 + 44);
+
+    // 2. Selecting a frame and clicking add text twice keeps both inside without overlap and auto-expands the frame.
+    const frameTitle = screen.getByTestId('canvas-frame-title').parentElement!;
+    fireEvent.mouseDown(frameTitle, { button: 0, clientX: 60, clientY: 28 });
+    fireEvent.mouseUp(window, { clientX: 60, clientY: 28 });
+    fireEvent.click(addTextBtn);
+    const fe1 = await screen.findByTestId('canvas-block-textarea');
+    fe1.textContent = 'Frame one';
+    fireEvent.input(fe1);
+    fireEvent.keyDown(fe1, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByTestId('canvas-block-textarea')).toBeNull());
+
+    fireEvent.mouseDown(frameTitle, { button: 0, clientX: 60, clientY: 28 });
+    fireEvent.mouseUp(window, { clientX: 60, clientY: 28 });
+    fireEvent.click(addTextBtn);
+    const fe2 = await screen.findByTestId('canvas-block-textarea');
+    fe2.textContent = 'Frame two';
+    fireEvent.input(fe2);
+    fireEvent.keyDown(fe2, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByTestId('canvas-block-textarea')).toBeNull());
+
+    const frameEl = screen.getByTestId('canvas-block-frame');
+    const frameH = parseFloat(frameEl.style.height);
+    const allTexts = screen.getAllByTestId('canvas-block-text');
+    const inFrame = allTexts.filter((el) => parseFloat(el.style.left) >= 40 && parseFloat(el.style.left) < 360);
+    expect(inFrame).toHaveLength(2);
+    const fy1 = parseFloat(inFrame[0]!.style.top);
+    const fy2 = parseFloat(inFrame[1]!.style.top);
+    const fw1 = parseFloat(inFrame[0]!.style.width);
+    const fw2 = parseFloat(inFrame[1]!.style.width);
+    expect(fy1).toBeGreaterThanOrEqual(56);
+    expect(fy2).toBeGreaterThanOrEqual(fy1 + 44);
+    expect(parseFloat(inFrame[0]!.style.left) + fw1).toBeLessThanOrEqual(344);
+    expect(parseFloat(inFrame[1]!.style.left) + fw2).toBeLessThanOrEqual(344);
+    expect(frameH).toBeGreaterThanOrEqual(fy2 + 44 + 16 - 40);
   });
 });

@@ -1050,12 +1050,25 @@ export const canvas = [
       await ui.ctrl('z');
       await ui.expect('one undo brings all back', `${boxOf(`all('[data-testid=canvas-block-shape]')[0]`)}.x === 120`);
 
-      const inside = at(320, 300);
+      const inside = at(320, 208);
       await app.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...inside, button: 'left', clickCount: 1 });
       await app.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...inside, button: 'left', clickCount: 1 });
+      await ui.expect('single-click inside a frame does not spawn a text box', `!id('canvas-block-textarea')`);
+      await app.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...inside, button: 'left', clickCount: 2 });
+      await app.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...inside, button: 'left', clickCount: 2 });
+      await ui.wait(`active() === id('canvas-block-textarea')`);
       await ui.type('Typed inside');
       await ui.key('Escape');
-      await ui.expect('the inside of a frame takes text like the page', `text(id('canvas-block-text')).includes('Typed inside')`);
+      await ui.expect('double-click inside a frame adds non-overlapping text', `(() => {
+        const t = id('canvas-block-text');
+        if (!t || !text(t).includes('Typed inside')) return false;
+        const tb = ${boxOf(`id('canvas-block-text')`)};
+        return all('[data-testid=canvas-block-shape]').every(s => {
+          const sb = s.getBoundingClientRect();
+          const tr = t.getBoundingClientRect();
+          return tr.right <= sb.left || tr.left >= sb.right || tr.bottom <= sb.top || tr.top >= sb.bottom;
+        });
+      })()`);
 
       await drag(app, await ui.point(`all('[data-testid=canvas-block-shape]')[0]`), at(200, 440), 1);
       await ui.expect('Alt drag leaves the original', `all('[data-testid=canvas-block-shape]').length === 3 && ${boxOf(`all('[data-testid=canvas-block-shape]')[0]`)}.x === 120`);

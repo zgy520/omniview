@@ -1,6 +1,7 @@
 import type { CanvasBlockDto, CanvasEdgeDto } from '../../generated/core';
 import { isLineShape, parseShapePayload, type EdgeCurveKind } from './blockSchemas';
 import { isFrame } from './canvasFrames';
+import type { WorldRect } from './spatialIndex';
 
 export const MIN_ZOOM = 0.1;
 export const MAX_ZOOM = 3.0;
@@ -9,6 +10,7 @@ export const SNAP_THRESHOLD = 6;
 export const DEFAULT_TEXT_SPAWN_WIDTH = 460;
 export const MIN_TEXT_FIT_WIDTH = 96;
 export const TEXT_SPAWN_GUTTER = 12;
+export const FRAME_INNER_PAD = 16;
 export const MIN_PLACEHOLDER_WIDTH = 360;
 
 const MIN_EMPTY_HIT_WIDTH = 24;
@@ -22,13 +24,23 @@ function isSolidTextObstacle(block: CanvasBlockDto): boolean {
   return true;
 }
 
-/** Shrinks a newly spawned text box to fit to the left of any solid neighbor in the same row band. */
+export function rectsOverlap(a: WorldRect, b: WorldRect, pad = 0): boolean {
+  return (
+    a.x < b.x + b.w + pad &&
+    a.x + a.w + pad > b.x &&
+    a.y < b.y + b.h + pad &&
+    a.y + a.h + pad > b.y
+  );
+}
+
+/** Shrinks a newly spawned text box to fit to the left of any solid neighbor or right bound. */
 export function fitTextSpawnWidth(
   x: number,
   y: number,
   h: number,
   blocks: readonly CanvasBlockDto[],
   defaultW = DEFAULT_TEXT_SPAWN_WIDTH,
+  maxRightX = Infinity,
 ): number {
   const y1 = y - CLEARANCE_VERTICAL_PAD;
   const y2 = y + Math.max(h, 36) + CLEARANCE_VERTICAL_PAD;
@@ -39,10 +51,135 @@ export function fitTextSpawnWidth(
       nearestRightX = b.x;
     }
   }
-  if (!Number.isFinite(nearestRightX)) return defaultW;
-  const availableW = Math.floor(nearestRightX - x - TEXT_SPAWN_GUTTER);
-  if (availableW >= MIN_TEXT_FIT_WIDTH && availableW < defaultW) return availableW;
-  return defaultW;
+  const obstacleRight = Number.isFinite(nearestRightX)
+    ? nearestRightX - TEXT_SPAWN_GUTTER
+    : Infinity;
+  const rightBound = Math.min(maxRightX, obstacleRight);
+  if (!Number.isFinite(rightBound)) return defaultW;
+  return Math.min(defaultW, Math.floor(rightBound - x));
+}
+
+export interface PlaceTextBoxOptions {
+  defaultW?: number;
+  minW?: number;
+  enclosingFrame?: WorldRect | null;
+  snap?: boolean;
+}
+
+/**
+ * Places a new text box near (desiredX, desiredY) without overlapping solid obstacles.
+ * When `enclosingFrame` is provided, keeps the box inside its horizontal bounds (and top edge).
+ */
+export function placeTextBoxWithoutOverlap(
+  desiredX: number,
+  desiredY: number,
+  h: number,
+  blocks: readonly CanvasBlockDto[],
+  opts?: PlaceTextBoxOptions,
+): { x: number; y: number; w: number } {
+  const defaultW = opts?.defaultW ?? DEFAULT_TEXT_SPAWN_WIDTH;
+  const minW = opts?.minW ?? MIN_TEXT_FIT_WIDTH;
+  const snap = opts?.snap ?? false;
+  const boxH = Math.max(h, 36);
+  const frame = opts?.enclosingFrame ?? null;
+  let x = desiredX;
+  let y = desiredY;
+  let frameMaxRight = Infinity;
+
+  if (frame) {
+    const innerLeft = frame.x + FRAME_INNER_PAD;
+    const innerRight = frame.x + frame.w - FRAME_INNER_PAD;
+    const innerTop = frame.y + FRAME_INNER_PAD;
+    frameMaxRight = innerRight;
+    x = Math.max(innerLeft, Math.min(desiredX, Math.max(innerLeft, innerRight - minW)));
+    y = Math.max(innerTop, desiredY);
+    if (snap) {
+      x = Math.ceil(x / SNAP_GRID) * SNAP_GRID;
+      if (x < innerLeft) x = innerLeft;
+      y = Math.ceil(y / SNAP_GRID) * SNAP_GRID;
+      if (y < innerTop) y = innerTop;
+      const maxSnapX = Math.max(innerLeft, Math.floor((innerRight - minW) / SNAP_GRID) * SNAP_GRID);
+      if (x > maxSnapX) x = maxSnapX;
+    }
+  } else if (snap) {
+    x = Math.round(x / SNAP_GRID) * SNAP_GRID;
+    y = Math.round(y / SNAP_GRID) * SNAP_GRID;
+  }
+
+  for (let i = 0; i < 24; i += 1) {
+    const availW = fitTextSpawnWidth(x, y, boxH, blocks, defaultW, frameMaxRight);
+    const probeW =
+      availW >= minW
+        ? availW
+        : Math.min(
+            defaultW,
+            Number.isFinite(frameMaxRight) ? Math.max(minW, Math.floor(frameMaxRight - x)) : defaultW,
+          );
+    const y1 = y - CLEARANCE_VERTICAL_PAD;
+    const y2 = y + boxH + CLEARANCE_VERTICAL_PAD;
+    let maxBottom = -Infinity;
+    let hasCollision = false;
+
+    for (const b of blocks) {
+      if (!isSolidTextObstacle(b)) continue;
+      if (!(b.y < y2 && b.y + b.h > y1)) continue;
+      const overlapsProbe = b.x < x + probeW && b.x + b.w > x;
+      const causesNarrowGap = availW < minW && b.x > x && b.x - TEXT_SPAWN_GUTTER - x < minW;
+      if (overlapsProbe || causesNarrowGap) {
+        hasCollision = true;
+        maxBottom = Math.max(maxBottom, b.y + b.h);
+      }
+    }
+
+    if (availW >= minW && !hasCollision) {
+      return { x, y, w: availW };
+    }
+    if (!hasCollision) {
+      return { x, y, w: Math.max(minW, availW) };
+    }
+    y = Math.ceil((maxBottom + TEXT_SPAWN_GUTTER) / SNAP_GRID) * SNAP_GRID;
+  }
+
+  let fallbackBottom = y;
+  for (const b of blocks) {
+    if (isSolidTextObstacle(b)) {
+      fallbackBottom = Math.max(fallbackBottom, b.y + b.h);
+    }
+  }
+  const finalY = Math.ceil((fallbackBottom + TEXT_SPAWN_GUTTER) / SNAP_GRID) * SNAP_GRID;
+  const finalAvailW = fitTextSpawnWidth(x, finalY, boxH, blocks, defaultW, frameMaxRight);
+  return { x, y: finalY, w: Math.max(minW, finalAvailW) };
+}
+
+/** Shifts a fixed-size block downward along the grid until it clears all solid obstacles. */
+export function findNonOverlappingPosition(
+  desiredX: number,
+  desiredY: number,
+  w: number,
+  h: number,
+  blocks: readonly CanvasBlockDto[],
+  opts?: { pad?: number },
+): { x: number; y: number } {
+  const pad = opts?.pad ?? TEXT_SPAWN_GUTTER;
+  const x = Math.round(desiredX / SNAP_GRID) * SNAP_GRID;
+  let y = Math.round(desiredY / SNAP_GRID) * SNAP_GRID;
+
+  for (let i = 0; i < 32; i += 1) {
+    const candidate: WorldRect = { x, y, w, h };
+    let maxBottom = -Infinity;
+    let collided = false;
+    for (const b of blocks) {
+      if (!isSolidTextObstacle(b)) continue;
+      if (rectsOverlap(candidate, b, pad - 1)) {
+        collided = true;
+        maxBottom = Math.max(maxBottom, b.y + b.h);
+      }
+    }
+    if (!collided) return { x, y };
+    y = Math.ceil((maxBottom + pad) / SNAP_GRID) * SNAP_GRID;
+  }
+
+  return { x, y };
 }
 
 export interface EmptyTextClearance {

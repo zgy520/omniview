@@ -28,7 +28,8 @@ const BORDER_STRIPS = [
 
 /**
  * A titled area that carries what lies inside it. Only the title and the border take the
- * mouse, so the inside behaves like the page: click to type, drag to select.
+ * mouse, so dragging inside marquee-selects contents and double-clicking adds text (single-click
+ * inside does not spawn an empty text box).
  */
 export function CanvasFrame({
   block,

@@ -65,9 +65,11 @@ import {
   clampZoom,
   DEFAULT_TEXT_SPAWN_WIDTH,
   edgeEqual,
-  fitTextSpawnWidth,
+  findNonOverlappingPosition,
+  FRAME_INNER_PAD,
   makeId,
   nearestPortSide,
+  placeTextBoxWithoutOverlap,
   portPoint,
   SNAP_GRID,
   SNAP_THRESHOLD,
@@ -91,7 +93,14 @@ import {
   serializeClip,
   type CanvasClip,
 } from './canvasClipboard';
-import { boundsOf, isFrame, rectContains, stackOrder, withFrameContents } from './canvasFrames';
+import {
+  boundsOf,
+  enclosingFrameAt,
+  isFrame,
+  rectContains,
+  stackOrder,
+  withFrameContents,
+} from './canvasFrames';
 import {
   buildScene,
   exportFileName,
@@ -799,30 +808,22 @@ export function CanvasViewportStage({
   const resolveInsertPosition = useCallback(
     (w: number, h: number, opts?: { preferCursor?: boolean }): { wx: number; wy: number } => {
       const anchor = activeAnchorRef.current;
+      let baseX: number;
+      let baseY: number;
       if (anchor && isWorldPointVisible(anchor.wx, anchor.wy)) {
-        const offset = anchor.seq * 20;
+        baseX = anchor.wx;
+        baseY = anchor.wy;
         anchor.seq += 1;
-        return { wx: anchor.wx + offset, wy: anchor.wy + offset };
+      } else if (opts?.preferCursor && lastPointerWorldRef.current) {
+        baseX = lastPointerWorldRef.current.wx;
+        baseY = lastPointerWorldRef.current.wy;
+      } else {
+        const center = centerWorldCoords();
+        baseX = center.wx - w / 2;
+        baseY = center.wy - h / 2;
       }
-      if (opts?.preferCursor && lastPointerWorldRef.current) {
-        return { wx: lastPointerWorldRef.current.wx, wy: lastPointerWorldRef.current.wy };
-      }
-      const center = centerWorldCoords();
-      let wx = center.wx - w / 2;
-      let wy = center.wy - h / 2;
-      let guard = 0;
-      while (
-        guard < 10 &&
-        blocksRef.current.some(
-          (b) => Math.abs(b.x - Math.round(wx / SNAP_GRID) * SNAP_GRID) < 8 &&
-            Math.abs(b.y - Math.round(wy / SNAP_GRID) * SNAP_GRID) < 8,
-        )
-      ) {
-        wx += 24;
-        wy += 24;
-        guard += 1;
-      }
-      return { wx, wy };
+      const pos = findNonOverlappingPosition(baseX, baseY, w, h, blocksRef.current);
+      return { wx: pos.x, wy: pos.y };
     },
     [centerWorldCoords, isWorldPointVisible],
   );
@@ -885,10 +886,15 @@ export function CanvasViewportStage({
       activeAnchorRef.current = { wx, wy, seq: 0 };
       const maxZ = blocksRef.current.reduce((m, b) => Math.max(m, b.z_index), 0);
       const id = makeId('blk');
-      const x = Math.round(wx - 10);
-      const y = Math.round(wy - 8);
       const h = 36;
-      const w = fitTextSpawnWidth(x, y, h, blocksRef.current, DEFAULT_TEXT_SPAWN_WIDTH);
+      const placed = placeTextBoxWithoutOverlap(
+        Math.round(wx - 10),
+        Math.round(wy - 8),
+        h,
+        blocksRef.current,
+        { defaultW: DEFAULT_TEXT_SPAWN_WIDTH },
+      );
+      const { x, y, w } = placed;
       const block: CanvasBlockDto = {
         id,
         page_id: pageId,
@@ -2122,12 +2128,47 @@ export function CanvasViewportStage({
   }, [editingBlockId, runCanvasRedo]);
 
   const createTextBlockAt = useCallback(
-    (wx: number, wy: number) => {
-      const w = fitTextSpawnWidth(wx, wy, 44, blocksRef.current, DEFAULT_TEXT_SPAWN_WIDTH);
-      insertBlock('text', { text: '', bg: 'default' }, { wx, wy, w, h: 44, edit: true });
+    (wx: number, wy: number, targetFrame?: CanvasBlockDto | null) => {
+      const frame = targetFrame ?? enclosingFrameAt(wx, wy, blocksRef.current);
+      const h = 44;
+      const placed = placeTextBoxWithoutOverlap(wx, wy, h, blocksRef.current, {
+        defaultW: DEFAULT_TEXT_SPAWN_WIDTH,
+        enclosingFrame: frame,
+        snap: true,
+      });
+      insertBlock('text', { text: '', bg: 'default' }, {
+        wx: placed.x,
+        wy: placed.y,
+        w: placed.w,
+        h,
+        edit: true,
+      });
+      if (frame && !isBlockLocked(frame.payload_json)) {
+        const neededH = Math.ceil((placed.y + h + FRAME_INNER_PAD - frame.y) / SNAP_GRID) * SNAP_GRID;
+        if (neededH > frame.h) {
+          const now = Date.now();
+          // Share the undo snapshot pushed by insertBlock so one Ctrl+Z reverts both.
+          commitBlocks((prev) =>
+            prev.map((b) => (b.id === frame.id ? { ...b, h: neededH, updated_at: now } : b)),
+          );
+        }
+      }
     },
-    [insertBlock],
+    [commitBlocks, insertBlock],
   );
+
+  const addTextFromAction = useCallback(() => {
+    discardEphemeralBlockIfEmpty();
+    if (selectedBlockIds.size === 1) {
+      const selected = blocksRef.current.find((b) => selectedBlockIds.has(b.id));
+      if (selected && isFrame(selected)) {
+        createTextBlockAt(selected.x + FRAME_INNER_PAD, selected.y + FRAME_INNER_PAD, selected);
+        return;
+      }
+    }
+    const pos = resolveInsertPosition(DEFAULT_TEXT_SPAWN_WIDTH, 44);
+    createTextBlockAt(pos.wx, pos.wy);
+  }, [createTextBlockAt, discardEphemeralBlockIfEmpty, resolveInsertPosition, selectedBlockIds]);
 
   /** Removes the given blocks and their connectors. Locked blocks stay, and stay selected. */
   const deleteBlocks = useCallback(
@@ -2625,7 +2666,9 @@ export function CanvasViewportStage({
         }
       } else if (!drag.additive && !connectMode && !drag.hadSelection) {
         const { wx, wy } = screenToWorld(e.clientX, e.clientY);
-        spawnEphemeralTextBlockAt(wx, wy);
+        if (!enclosingFrameAt(wx, wy, blocksRef.current)) {
+          spawnEphemeralTextBlockAt(wx, wy);
+        }
       }
       setMarquee(null);
       return;
@@ -4038,10 +4081,7 @@ export function CanvasViewportStage({
         id: 'canvas.add_text',
         label: t('notes.new_text_block'),
         group: t('shortcuts.group_canvas'),
-        run: () => {
-          const { wx, wy } = centerWorldCoords();
-          createTextBlockAt(wx - 120, wy - 60);
-        },
+        run: addTextFromAction,
       },
       {
         id: 'canvas.find',
@@ -4110,8 +4150,7 @@ export function CanvasViewportStage({
   }, [
     addFrame,
     addTable,
-    centerWorldCoords,
-    createTextBlockAt,
+    addTextFromAction,
     deleteSelection,
     docId,
     duplicateSelection,
@@ -4930,10 +4969,7 @@ export function CanvasViewportStage({
                 setToolMode(next);
                 setSpaceGuide(null);
               }}
-              onAddText={() => {
-                const pos = resolveInsertPosition(460, 44);
-                createTextBlockAt(pos.wx, pos.wy);
-              }}
+              onAddText={addTextFromAction}
               onAddMedia={() => trackImport(handleImportPickedFiles())}
               shapeKind={shapeKind}
               onPickShape={(kind) => {
