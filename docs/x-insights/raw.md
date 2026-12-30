@@ -478,3 +478,15 @@ rustyfiles（github.com/gelenmedya/rustyfiles，23,704 star，MIT）：Rust 原�
 3. @connnnng 12-30 10:26 https://x.com/connnnng/status/2138099393593250258 — 中文非蓝V小账号，Arke 文件管理器速度快、功能够日常，但还在快速演进，等稳定版后再用也行（核实当时 18 查看、0 回复）。已评论（不带链接）https://x.com/jimzhang7/status/2138102365274194392
 
 生态要点：大文件痛点的具体表述是普通编辑器改一个字符就重写整个文件，「查看与编辑分离、只读打开、先看尾部、Tail 跟随」是可复用的对外话术角度；本地优先的表达范式是把无账号/无广告/无遥测/属于用户自己作为产品第一决策来讲，比罗列功能更有共鸣；用户对新文件管理器的真实态度是速度和够用先行，但「等稳定版」说明快速迭代期会劝退一部分人，稳定感本身是卖点。
+
+## 2026-12-30 11:32 轮主动评论收集（打开核实 5 条，已评论 3 条）
+
+节奏控制：今天此前已评 18 条，剩余 32 条摊到 24:00 前约 12.5 小时，公式上限 ceil(32/12.5)=3 条，本轮评 3 条，单轮不超 3 条。今天累计主动评论 21 条，后续均匀推进。云浏览器登录正常，未出现真人验证。仅 1 条带链接（项目地址），未点赞未关注。评论前查去重账本与 raw.md 并占位（11:39），发送前刷新确认 @jimzhang7 未评同一帖，发送后回复区可见、直达链接复查可打开。
+
+1. @QingQ77 https://x.com/QingQ77/status/2138080983216017416 — 中文蓝V，TailnetDesk 两台 Windows 同在 Tailscale 网内直连、只认内网 IPv4、TLS 1.3+指纹锁定、离线 OTP，Rust+Tauri 2、8.2MB（发送时 1,519 查看、4 回复）。已评论（不带链接）https://x.com/jimzhang7/status/2138117871364358445
+2. @ChadNauseam https://x.com/ChadNauseam/status/2137976317844873534 — 英文蓝V，local-first：本地副本机会性同步、UI 不等网络、断网也顺畅（发送时 410 查看、2 回复）。已评论（不带链接）https://x.com/jimzhang7/status/2138118004365738083
+3. @platonicpakoda https://x.com/platonicpakoda/status/2138105652774154554 — 英文非蓝V小账号，Plainleaf 双击 md 像打开 PDF、点击编辑、/ 插入表格清单，免费无账号离线，Rust+Tauri、Windows 安装包 4MB、无后端（发送时 22 查看、2 回复均为作者自回）。已评论（带项目地址）https://x.com/jimzhang7/status/2138118189334556728
+
+备选未评（打开核实）：@poppysquarepant https://x.com/poppysquarepant/status/2137957987025350914 — 英文蓝V，开源极简 Mac 文档查看器 griffo，Rust，PDF/Word/RTF/Markdown/纯文本，所需库全部打包进应用、整体约 6MB，自称重开约 0.3 秒、关闭小于 0.1 秒（58 查看、3 回复，页面显示上次编辑 12-30 01:04，原始发布时间未单独显示）；@evoref0326 https://x.com/evoref0326/status/2138098275840639250 — 英文非蓝V，免费终端文本编辑器 evoeditor，36 个功能各有独立页面，可编辑 diff、Git、代码补全，支持 Windows/Linux/Mac 试用（12-30 10:22，5 查看、0 回复）。
+
+生态要点：Plainleaf 把 md 做成双击像 PDF 打开、点击即编辑，Windows 安装包 4MB、无后端离线，痛点是为读一个 md 打开 VS Code 太重，Markdown 双击打开的轻量体验与安装包体积是标杆；griffo 把所需库全部打包进应用、不假设系统环境有，约 6MB 主打快开快关，依赖缺失（如 WebView2 被精简）时的提示与自包含口径待评估；TailnetDesk 只认内网 IPv4 并屏蔽公网/局域网，边界收窄本身就是卖点，「干净无捆绑」与体积数字一起讲；evoeditor 给每个功能做独立页面，小工具功能藏在没人读完的 README 里是真问题，功能页/文档组织方式待评估；local-first 的通俗讲法仍是 UI 不等网络、断网也顺畅，比离线可用更具体。
