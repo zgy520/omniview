@@ -509,3 +509,15 @@ rustyfiles（github.com/gelenmedya/rustyfiles，23,704 star，MIT）：Rust 原�
 2. @TIANXXID 12-30 https://x.com/TIANXXID/status/2138126892817609020 — 英文蓝V，「Must-Have Windows Software of 2026」手选清单，含 Darkline PDF Reader、WinShun File Search、MagicView Quick Preview（空格预览图片/视频/PDF/文本）、Arke 系统资源管理器、Fayrouz 截图工具等。已评论（带项目地址）https://x.com/jimzhang7/status/2138147266292539454
 
 生态要点：Winc 把 PPT/SQLite 预览与大文件打开并列当卖点，SQLite 只读预览是多格式预览的自然延伸、待评估；清单类帖把 PDF 阅读、文件搜索、快速预览、截图拆成独立小工具推荐，OmniView 一体只读预览（双栏+递归搜索+PDF/Office/EPUB 预览+截图标注）可对位讲「少装几个」；空格预览在清单里被单独点名，与此前记的空格预览待评估项互相印证。
+
+## 2026-12-30 14:32 轮主动评论收集（打开核实 5 条，已评论 3 条）
+
+节奏控制：今天此前已评 26 条，剩余 24 条摊到 24:00 前约 9.5 小时，公式上限 ceil(24/9.5)=3 条，本轮评 3 条，单轮不超 3 条。今天累计主动评论 29 条，后续均匀推进。云浏览器登录正常，未出现真人验证。仅 1 条带链接（项目地址），未点赞；@denziideng 为蓝V且关注了 @jimzhang7，但核实已是互关，未新增关注。评论前查去重账本与 raw.md 并占位（14:42），发送前逐条刷新确认 @jimzhang7 未评同一帖，发送后回复区可见并直达复查留存。
+
+1. @denziideng 12-30 14:03 https://x.com/denziideng/status/2138154008896524369 — 中文蓝V，整理 8 个离线免费开源工具、强调不注册不登录，含 Win11 右键菜单清理、Rust 电子书阅读器 Torto、本地文件搜索 Kestray、EPUB 阅读、离线截图 Snapyra 等（发送前 146 查看、1 回复，作者亲自回复）。已评论（带项目地址）https://x.com/jimzhang7/status/2138164219287851278
+2. @Yappologistic 12-30 13:56 https://x.com/Yappologistic/status/2138152341924917438 — 英文蓝V，发布自研文件管理器 Maia，Rust+Rune、跨 Windows/Linux/macOS，主打界面与速度并自称比同类快 2 倍（作者自述，未核实；发送前 204 查看、0 回复）。已评论（不带链接）https://x.com/jimzhang7/status/2138164466025963567
+3. @ssraavi 12-30 12:04 https://x.com/ssraavi/status/2138123951717117995 — 英文蓝V，把 Tauri+React API 客户端重写为原生应用 Venule（GPU 绘制 UI、无 WebView/Electron），强调无账号无云、请求不出本机，并征求 Windows 试测（发送前 218 查看、3 回复，作者亲自回复）。已评论（不带链接，未承诺试测）https://x.com/jimzhang7/status/2138164743206514787
+
+备选未评（打开核实）：@tarkelix 12-30 01:14 https://x.com/tarkelix/status/2137960352453472331 — 中文蓝V，自研 Rust Windows 截图工具「轻框」，框选后按 T 浮窗置顶对照报错、滚轮放大、全程不存图，便携包不到 650KB（37 查看、1 回复为作者自补）；@Chendafu0 12-30 12:21 https://x.com/Chendafu0/status/2138128192552468967 — 中文蓝V，推荐开源电子书工具 Libzora 作 Calibre 替代（926 查看、5 回复，作者未回复，且此前发过同一项目，聚合重发）。
+
+生态要点：离线不登录的工具清单作者正在亲自互动、且已关注我方，是把 OmniView 递进后续清单的自然入口；Kestray 把文件名+正文+图片文字+视频字幕全搜且索引推理全在本机，本地搜索的深度在升级，OmniView 目前只有递归文件名搜索，差距要心里有数；新文件管理器仍敢公开对标同类速度，赛道继续拼浏览手感，OmniView 避开速度对标、主打只读安全是对的；开发者愿为去 WebView 重写原生 UI、无账号无云在 API 工具圈同样成立，Tauri 取舍要讲清体积与本地边界；截图新玩法「不落盘浮窗对照报错」与截图标注是两个场景，后续体验可参考。
