@@ -157,6 +157,7 @@ export function TableBlock({
                         value={value}
                         aria-label={t('notes.table_cell', { row: row + 1, col: col + 1 })}
                         data-testid={`canvas-table-cell-${row}-${col}`}
+                        data-canvas-table-cell=""
                         onFocus={() => setActive({ row, col })}
                         onChange={(ev) => {
                           const text = ev.target.value;

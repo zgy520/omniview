@@ -704,13 +704,25 @@ fn render_block_markdown(
         }
         "image" => {
             let caption = text("caption").or_else(|| text("alt"));
-            let missing = att_id
-                .filter(|_| address.is_none())
-                .map(|id| missing_asset_path(id, attachments));
-            match target.or(missing.as_deref()) {
-                Some(path) => format!("!{}", md_link(caption.unwrap_or(""), Some(path))),
-                None => escape_md_label(caption.or(file_name.as_deref()).unwrap_or("")),
+            if let Some(path) = target {
+                return format!("!{}", md_link(caption.unwrap_or(""), Some(path)));
             }
+            // Managed copies can retain the address they were imported from.
+            if let Some(id) = att_id.filter(|id| {
+                address.is_none()
+                    || attachments
+                        .get(*id)
+                        .is_some_and(|att| att.storage_mode == NotesAttachmentMode::Managed)
+            }) {
+                let path = missing_asset_path(id, attachments);
+                // Empty alt text can collapse a broken image to a single pixel.
+                let label = caption
+                    .filter(|s| !s.trim().is_empty())
+                    .or(file_name.as_deref())
+                    .unwrap_or_else(|| path.rsplit('/').next().unwrap_or(&path));
+                return format!("!{}", md_link(label, Some(&path)));
+            }
+            escape_md_label(caption.or(file_name.as_deref()).unwrap_or(""))
         }
         "link" => {
             let url = payload.get("url").and_then(Value::as_str).unwrap_or("");
@@ -1628,7 +1640,15 @@ mod tests {
         };
         let render =
             |block: &CanvasBlockDto| render_block_markdown(block, &BTreeMap::new(), &attachments);
-        assert_eq!(render(&block), "![](assets/lost.png)");
+        assert_eq!(render(&block), "![lost.png](assets/lost.png)");
+        block.source_uri = Some("file:///C:/private/original.png".into());
+        assert_eq!(render(&block), "![original.png](assets/lost.png)");
+        let mut linked = attachments.clone();
+        linked.get_mut("lost").unwrap().storage_mode = NotesAttachmentMode::Linked;
+        assert_eq!(
+            render_block_markdown(&block, &BTreeMap::new(), &linked),
+            "original.png"
+        );
         block.payload_json = r#"{"attachmentId":"lost","caption":"Plan"}"#.into();
         assert_eq!(render(&block), "![Plan](assets/lost.png)");
         // Nothing was ever attached.

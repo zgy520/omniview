@@ -935,6 +935,73 @@
 - [ ] Markdown 实时分屏预览：编辑 `.md` 时点击工具栏「分屏预览」，确认右侧以 50/50 分屏渲染标题、列表、表格、任务项与公式，输入内容约 200 ms 后实时更新，移动光标时预览按段落同步滚动；含 `<script>`/`onerror` 等内容时被安全清洗、不执行任意脚本。
 - [ ] 剪贴板粘贴图片：在已保存的 `.md` 文档中粘贴系统截图（PNG/JPEG/GIF/WebP），确认图片原子写入同级 `assets/` 目录并在光标处插入相对路径 `![](assets/...)`，预览区可引用；在未保存的 `.md` 草稿中粘贴图片应提示先保存文档，不写入临时垃圾文件。
 
+<a id="canvas-repair-1230"></a>
+## 无限画布三项修复复验 · 2026-12-30
+
+[修复说明](phase2-roadmap.md#canvas-repair-1230) · [修复前记录](#canvas-full-1230)。下表是隔离版模拟操作，保留原人工验收状态。本机对照报告为 `tests/.generated/canvas-repair-63d5434/index.html`，证据名相对该目录。验收入口为 `target/canvas-repair-63d5434/release/omniview-desktop.exe`，WebView2 159.0.4402.78，独立构建中间产物已清理。
+
+| 编号 | 操作与预期 | 本轮实际结果 |
+| --- | --- | --- |
+| P2-35:4、6 | 展开侧栏，720×560 新增表格，在首列按 Enter 到第四行并输入，点该格中心，仍能编辑且平移保持关闭。另按上轮四档窗口逐格输入。 | 28/28 命中，四行重启后保留。`native-vZvn4b`、`native-KdL9PH`。 |
+| P2-17:3、P2-35:6 | 打开小地图，720×560 放大到 272%、1024×640 缩小到 44%，Tab 走到第六行，Shift+Tab 退回首格。焦点中心应能点击，表格原点不变。 | 两档各 35 次均符合。另验长查找和小地图共存，12 组尺寸与模拟像素密度下 36 次工具开关及恢复均通过。`native-YpGTUc`、`native-KEooQW`。 |
+| P2-16:1、P2-43:1 | 新建空页，单击空白处后粘贴含前导零与格内换行的表格。Esc、Ctrl+Z 回到空页，Ctrl+Y 只恢复一张表，再撤销保存、退出重开应无空文字块。另验直接粘贴、右键粘贴。 | 独立版合成 HTML、TSV、PNG 输入，单击后两次及直接一次均通过，见 `native-uivCBL`。右键入口通过组件测试。真实 Office 剪贴板待人工核对。 |
+| P2-43:5 | 在隔离样本中让三张图的前两张共用同一受管资源，临时移开该资源。整页与整本的两种导出均应提示缺 1。用阅读器打开单页 Markdown，核对两处缺图和一处正常图，归还后重新导出。 | 浏览器与 Rust 测试桥实测通过。初版空替代文字只显示小点，补入文件名后两处均可辨认，正文没有内部 URI，恢复后三图均为 140×90。见 `reader-checked.log`、`markdown_missing-checked.png`、`markdown_ok-checked.png`。 |
+
+**自动回归**　`regression.json` 记录 43 条相关路径全部通过，含新增两条，无启动重试。定向复跑如下。
+
+```powershell
+node tests/e2e/run.mjs phase2-canvas-table-focus-clearance phase2-canvas-table-paste-undo phase2-canvas-table-navigation
+pnpm.cmd --dir apps/desktop exec vitest run layoutGuard canvas notesCanvas notesBacklinks notesBeside notesMediaBlocks notesOrganization excerptCoverage inlineMarkdown richTextPaste wysiwygMarkdown canvasPasteSources --maxWorkers=1
+pnpm.cmd --dir apps/desktop typecheck
+cargo test --locked -p omniview-notes
+cargo fmt --check -p omniview-notes
+cargo clippy -p omniview-notes --all-targets --locked -- -D warnings
+python tests/scripts/check_architecture.py
+```
+
+<a id="canvas-full-1230"></a>
+## 无限画布全量模拟回归 · 2026-12-30
+
+[结论与优化顺序](phase2-roadmap.md#canvas-full-1230) · 对照基线 `f654cf0` 工作树。复用 `31bfc4d` 独立 Release（`com.omniview.canvas53.qa`，WebView2 159.0.4402.78），在隔离数据中操作鼠标、键盘、滚轮、目录对话框与重启。浏览器组为 Chrome 159.0.8154.113 与 Rust 测试桥。未改人工勾选。以下“通过”仅指表中动作。
+
+**本机记录**　`tests/.generated/full-f654cf0/` 下 `index.html` 可按编号检索，`coverage.csv` 保留全部条目、标准路径、补测结果与日志名，行号取自运行前快照。`run/report.json`、`full.log`、`probes.log` 记录标准执行。下表文件名均相对该目录，临时脚本、截图与大文件未入库。
+
+```powershell
+$env:OV_E2E_HEAVY='1'
+$env:OV_E2E_ROWS='10000'
+$env:OV_E2E_REPEAT='1'
+$env:CARGO_BUILD_JOBS='1'
+$env:CARGO_NET_OFFLINE='true'
+node tests/e2e/run.mjs
+node tests/e2e/canvas-probes.mjs
+```
+
+标准路径 187/187，名称含 canvas 的 32 条，关联 Phase 2 的 65 条，两组可重叠。清单 684 条中 325 条有标准路径，359 条无映射。Phase 2 共 263 条，93 条有标准路径。独立探针 13/13，包括四档宽度各三个按钮命中与音频调速。补测使用 27 份桌面报告，共 81 条进程记录（含重试、重启及对照），另用浏览器验证缺件。进程正常结束不表示后续行为断言通过。
+
+### 失败与阻塞
+
+| 原条目 | 操作、预期和实测 | 证据 |
+| --- | --- | --- |
+| P2-35:4、6 · 复现 | 展开侧栏，100% 缩放，新增表格。从首格 Tab 三次再 Enter 三次，每步输入并检查中心命中。720×560 第四行、720×640（1.5 倍）与 1024×640（1.25 倍）第五行被挡。1280×860 七次正常。另在 720×560 首列连续换行，点第四行中心 (321,445)，预期留在单元格，实际退出编辑并打开平移。重启四行文字仍在。 | `narrow.log`、`focus-click.log`，`native-Cf2YtV/` 的 `before-click.png`、`after-click.png`、`reopened.png` |
+| P2-43:1、P2-16:1 · 新增 | 新建空页，单击相对画布 (105,114)，粘贴带 0012 与格内换行的 2×3 合成表格（HTML、TSV、PNG）。Esc、Ctrl+Z 后应无块，实际有 1 个空文字块。Ctrl+Y 恢复表格，再撤销、保存、正常退出重开，两次均保留空块。对照组直接粘贴，撤销、重启均为 0 块。 | `office.log`、`undo.log`，`native-avSMTm/` 的 `spot-undo.png`、`spot-reload.png`、`spot-repeat-reload.png`、`plain-reload.png` |
+| P2-43:5 · 新增 | 隔离库导入三张图，前两张内容相同。临时移开共享受管副本，单页与整本分别导出 .ovnote、Markdown，四次均提示缺 1 件。Markdown 无内部 URI。打开单页导出，预期两处显示缺图，实际只见 unique0.png、unique1.png 两行文字和一张正常图片。归还副本并逐字节核对，再导出单页两种格式均提示 2 件完整，阅读器显示三张 140×90 图片。 | `missing2.log`、`reader.log`、`markdown_missing.png`、`markdown_ok.png` |
+| P2-03:2、P2-46:6、P2-48:2 · 阻塞 | 拖至面包屑、侧栏的移动已观察。三次尝试后仍只有一个目标目录可见，另一栏为文档或画布。未达到双目录前置条件，未松手验证空目录写入。 | `xf.log`、`dual.log`、`both.log` 中的 `Expected folders visible` |
+
+### 通过的子路径与限制
+
+| 原条目 | 实际操作与观察 | 日志（.log） |
+| --- | --- | --- |
+| P2-17、21、35、37 | 重走[上轮 11 组](#canvas-native-1230)，含八向拖动、分区框、对齐、锁定、连线、搜索、表格和重启。另测平移 80×40、切标签、缩放、重开。长搜索与小地图同开，四档宽度 × 三档模拟像素密度，36 次切换与恢复有效。 | hands、pan、density |
+| P2-06、07、16～22、37、46 | 即写即退、合成中文输入、自动保存与取消关闭、标题、颜色、楷体 20 px、对齐、撤销后改写、超限粘贴、跨底栏拖选、待办续行、斜杠、格式转换、字号撤销重做、中文缩进和长文中段输入回读。 | extras、hands、active、writing |
+| P2-07、12、22、35、43 | 直线、折线、曲线和标签重启，页与分区排序、取消、跨区、独立副本、共享图片恢复。多格式表格保留前导零与换行，已有文字和表格分流，201 行回退为文字，两张合成图重启。 | recheck、tree、shared、writing、office |
+| P2-08、09、12、13、37 | 文件块查看与编辑、文字另存取消和成功、后台改名、摘录回跳、冲突重载、编码和表情、BOM 与 CRLF、搜索与命令、整本含图片与连线导出回导。 | notes、extras、life2、codec、commands2、notebook |
+| P2-07、12、13 | WAV 倍速不移动块，微调 8/24 px，重启播放时间标记。模拟拒绝再用静音流录制约 2 秒并释放。77,704,136 B 外链视频区间读取、复制移除原块、三次拖动与卸载，源哈希未变。 | sim-audio、rec、sim-video |
+| P2-09、35、37 | 千块 PNG 取消无文件，同目录连续导出不覆盖。两图均 12,876×4,970，各 3,735,755 B，1,000/1,000 区域有内容，查看器放大抽查。Ctrl+P 触发打印前后事件并取消。 | same、pixels、reopen、preview |
+
+**复测审计**　10 条桌面驱动未正常完成。两条误读非活动页，三条连线属性或粘贴焦点假设错误，一条误将纯 TSV 当成多格式表格，均另跑相应路径，保留初次日志。剩下一条撤销失败及三条双栏阻塞。缺件初测等待了错误的提示类型，改查整本导出的警告后计数通过。独立的 `focus-click`、`undo`、`reader` 行为检查退出码均为 1。
+
+**计时与未验范围**　万项目录首屏 85 ms，就绪 128 ms。浏览器千块 200 线平移帧间隔 P95 为 16.9 ms，导出 1,193 ms。桌面两次导出约 1,177 / 1,364 ms，含驱动。2,000 段中间输入首键与中位分别为浏览器 19.2 / 3.2 ms、桌面 22.7 / 3.3 ms，未测上屏延迟。并行负载与缓存影响计时。真实 Office 剪贴板、系统输入法候选、麦克风权限、系统 DPI 切换、物理打印、冷启动、120 Hz 与长时内存仍待人工或专项验证。
+
 <a id="canvas-native-1230"></a>
 ## 无限画布 Windows 模拟人工操作 · 2026-12-30
 
